@@ -93,10 +93,6 @@ We ingest all files and attach build labels to nodes for query‑time filtering.
 -   `build_goarch`: []string of arch labels (empty means universal)
 -   `build_tags`: []string of build tags (empty means none)
 
-> [!IMPORTANT] QUESTIONS
->
-> 1. Please explain this to the user!
-
 ### BuildID Implementation (pseudo-code, gopls‑only)
 
 ```go
@@ -140,10 +136,6 @@ func BuildID(ctx context.Context, lsp LSPPort, fileURI string, pos Position) (st
 -   `dgraph.type`
 -   `version_start` (int), `version_end` (int)
 
-> [!IMPORTANT] QUESTIONS
->
-> 1. Explain what `dgraph.type` means here to the user!
-
 ### code.Block predicates
 
 -   `content` (string)
@@ -164,18 +156,19 @@ func BuildID(ctx context.Context, lsp LSPPort, fileURI string, pos Position) (st
 -   `deps_third_party` (list of strings, denormalized for search)
 -   `deps_stdlib` (list of strings, denormalized for search)
 -   `enriched` (bool), `enriched_at` (unix int)
+-   `enrichment_model` (JSON string; provider/interface/model used for this block's summary)
+-   `enrichment_run_id` (string; run that produced the summary)
+-   `is_test` (bool) — true when derived from Go test sources (see design note below)
+-   `external_docs` (JSON object map depID→docstring) for stdlib/third-party targets referenced by this block (see design note)
 -   `latest_commit` (string), `introduced_commit` (string)
 -   `run_id` (string; transient tag during a run) — ULID generated at ingest start
-
-> [!IMPORTANT] QUESTIONS
->
-> 1. With the visibility field, will this work properly for all kinds of go projects and would work similar to how the go docs site works where you can filter the things that are publicly exported for use as a package verse the internal things to make the package work? Also, do we need a third type for things that are exported between packages, say, internal/package_a/code -> internal/package_b/code? Think and discuss this with the user!
 
 **Design Notes**:
 
 -   Dependency slices (`deps_project`, `deps_third_party`, `deps_stdlib`) store IDs directly without suffix
 -   Blocks have `level` attribute for SCC traversal ordering
 -   `visibility` (public/private) + `internal` (bool) enable filtering: public API excludes both private blocks and `/internal/` packages > QUESTION: Does this address the question from `### code.Block predicates` section?
+-   `is_test` enables fast filtering of Go test code (derived from `_test.go` + `Test*/Benchmark*/Fuzz*/Example*` entrypoints) without conflating API visibility.
 
 ### code.Package
 
@@ -191,11 +184,6 @@ Attributes saved on `code.Package`:
 -   `internal` (bool) derived from import path containing `/internal/`
 -   `code.contains` edges to direct child declarations
 
-> [!IMPORTANT] QUESTIONS
->
-> 1. `content` is this even possible or needed at the package level considering we can't have ALL the code for the package here!
-> 2. Explain the [`build_goos`, `build_goarch`, `build_tags`] to the user!
-
 ### code.Project
 
 Attributes saved on `code.Project`:
@@ -209,11 +197,6 @@ Attributes saved on `code.Project`:
 -   `code.contains` edges to packages
 
 Multi‑module repos: create one `code.Project` per `go.mod` under the same `repo_ref`. Each package attaches to the nearest module’s project (nearest `go.mod`). Project nodes have no parent.
-
-> [!IMPORTANT] QUESTIONS
->
-> 1. `content` is this even possible or needed at the package level considering we can't have ALL the code for the package here!
-> 2. Explain the [`build_goos`, `build_goarch`, `build_tags`] to the user!
 
 ### Edges
 
@@ -242,19 +225,21 @@ Multi‑module repos: create one `code.Project` per `go.mod` under the same `rep
 -   `target_commit` (git SHA for the current run)
 -   `last_processed_tag` (optional semantic version tag)
 -   `processed_at` (datetime, UTC), `ingest_version`, `schema_rev`
+-   `enrichment_models` (JSON array; provider enum: `openai|anthropic`; interface enum scoped by provider: OpenAI=`api|codex`, Anthropic=`api|claude_code`; fields: `model`, `version`, optional `temperature`)
+-   `embedding_model` (JSON object; currently provider `openai` only, interface `api`, fields `model`, `version`)
 
 ### Index plan
 
--   `repo_ref`, `id`, `block_kind`, `visibility`, `parent_id`, `internal`: @index(hash)
+-   `repo_ref`, `id`, `block_kind`, `visibility`, `parent_id`, `internal`, `is_test`: @index(hash)
 -   `deps_project`, `deps_third_party`, `deps_stdlib`: [string] @index(exact)
 -   `build_goos`, `build_goarch`, `build_tags`: [string] @index(exact)
 -   Optional `content` term/fulltext; embed vectors on selected predicates only
 
 **Note**: Nodes with content or summary have corresponding `content_embedding` and `summary_embedding` (singular) fields indexed for vector search.
 
-> [!IMPORTANT] QUESTIONS
->
-> 1. Explain why `content` is marked as optional here to the user. If it is a code block, WE ALWAYS need the content.
+**Test detection**: `is_test` is derived for Go blocks from `_test.go` files and canonical Go test entrypoints (`Test*`, `Benchmark*`, `Fuzz*`, `Example*`). Used for filtering, impact analysis, and optional exclusion from public API views.
+
+**Clarification**: `code.Block.content` is REQUIRED (ground truth for search and summaries). `content` is optional only on `code.Package`/`code.Project`, where it may hold a short excerpt (e.g., README snippet or file listing), never full code.
 
 ### DQL Schema Definition
 
@@ -267,6 +252,7 @@ node_domain: string @index(hash) .
 id: string @index(hash) .
 parent_id: string @index(hash) .
 internal: bool @index(hash) .
+is_test: bool @index(hash) .
 version_start: int .
 version_end: int .
 
@@ -288,6 +274,8 @@ scc_size: int .
 level: int .
 receiver_type_id: string @index(hash) .
     import_aliases: string .  # JSON object alias->importPath for all imports declared in this block; validated before write
+external_docs: string .  # JSON map depID->docstring for stdlib/third-party deps referenced here
+is_test: bool @index(hash) .
 
 # Denormalized dependency slices
 deps_project: [string] @index(exact) .
@@ -296,8 +284,10 @@ deps_stdlib: [string] @index(exact) .
 
 run_id: string @index(hash) .
 summary_context_ids: [string] .
-    enriched: bool .
-    enriched_at: datetime .
+enriched: bool .
+enriched_at: datetime .
+enrichment_model: string .
+enrichment_run_id: string @index(hash) .
 latest_commit: string .
 introduced_commit: string .
 
@@ -317,6 +307,8 @@ processed_at: datetime .
 ingest_version: string .
 schema_rev: string .
 current_snapshot: int .
+enrichment_models: string .
+embedding_model: string .
 
 # Type definitions
 type code.Project {
@@ -346,6 +338,7 @@ type code.Package {
     node_domain
     parent_id
     internal
+    is_test
     version_start
     version_end
     content
@@ -368,6 +361,8 @@ type code.Block {
     node_domain
     parent_id
     internal
+    external_docs
+    is_test
     version_start
     version_end
     content
@@ -389,6 +384,8 @@ type code.Block {
     summary_context_ids
     enriched
     enriched_at
+    enrichment_model
+    enrichment_run_id
     latest_commit
     introduced_commit
     code.depends_on
@@ -406,6 +403,8 @@ type repo.Metadata {
     ingest_version
     schema_rev
     current_snapshot
+    enrichment_models
+    embedding_model
 }
 
 # repo.Index predicates
@@ -524,10 +523,6 @@ Snapshot definition and naming:
 -   `EnrichmentPort`: Summarize/Embed with idempotency (input_digest) and budgeting
 -   `LedgerPort`: Create/update/query `ingest.Task` entries and resume pending work
 
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this the most sensible way of doing this? Is this the GO Way? Will it be easy to reuse this all of this for other languages, for instance when we start adding the ability to ingest python. We want a separation of concerns that will easily demark things that are universal and things that are language specific so we don't have a major refactor when we add other languages. Think and discuss this with the user!
-
 ### Adapters (in `internal/adapters/...`)
 
 -   `storage/dgraph`: dgo v25 client, schema install, mutations/queries, facets
@@ -537,9 +532,11 @@ Snapshot definition and naming:
 -   `enrich/<provider>`: LLM + embedding providers (OpenAI embeddings; Anthropic or OpenAI LLM selectable)
 -   `ledger/dgraph`: task persistence (or `ledger/memory` in tests)
 
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this the most sensible way of doing this? Is this the GO Way? Will it be easy to reuse this all of this for other languages, for instance when we start adding the ability to ingest javascript or whatever. We want a separation of concerns that will easily demark things that are universal and things that are language specific so we don't have a major refactor when we add other languages. Think and discuss this with the user!
+LLM/embedding provider modes (MVP):
+
+-   OpenAI API and Codex headless (`codex exec`) for LLM; embeddings via OpenAI API only (single configured embedding model).
+-   Anthropic API and Claude Code headless (`claude -p`); wrap API via official Anthropic SDK, headless via CLI adapter.
+-   Enrichment config constrained enums: provider `openai|anthropic`; interface scoped by provider (OpenAI: `api|codex`; Anthropic: `api|claude_code`).
 
 ### Domain models (in `internal/code`)
 
@@ -558,10 +555,6 @@ type StoragePort interface {
 // Users cannot modify the schema - it's defined by Hylla's domain model
 ```
 
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this complete enough pseudo-code for this stage? Let the user know what you think after you consider it!
-
 ## 5) Processing Pipeline (Incremental + Idempotent)
 
 ### Initialization
@@ -572,7 +565,7 @@ type StoragePort interface {
     - Go workspace load/build check (e.g., `gopls` workspace load or `go list -deps ./...`).
     - If the code does not load/build, abort the run with a clear error; do not start structural staging. This prevents wasted LLM calls and inconsistent structural graphs.
 
-**Branch Management**: Auto-detect current git branch; warn only when creating a NEW graph on non-`main` branch (not when copying). Support `hylla branch copy` to duplicate graphs to feature branches and in-place updates for development, this prevents rerunning LLM calls for the whole project when only a few blocks got changed on the new version or whatever. Version tracking uses closed intervals where `version_end` marks the last valid snapshot (not 0 for current).
+**Branch Management**: Auto-detect current git branch; warn only when creating a NEW graph on non-`main` branch (not when copying). Support `hylla branch copy` to duplicate graphs to feature branches and in-place updates for development, this prevents rerunning LLM calls for the whole project when only a few blocks got changed on the new version or whatever. Version tracking uses closed intervals where `version_end == 0` means “current/open”; on each Activation we stamp `latest_commit` on the touched set while unchanged records stay open with `version_end = 0`.
 
 ### Diff scope
 
@@ -593,24 +586,23 @@ type StoragePort interface {
 4. Build `code.depends_on` edges (one per referenced internal block); attach `module_version` for third‑party deps.
 5. Add `code.depends_on_package` edges from package import declarations (relation="imports").
 6. Populate denormalized lists for search: `deps_project`, `deps_third_party`, `deps_stdlib`.
-7. No cross‑repo edges; external deps are represented by IDs and denormalized lists for client/server traversal.
+7. Derive `is_test` for Go blocks from `_test.go` files and canonical Go test entrypoints (`Test*`, `Benchmark*`, `Fuzz*`, `Example*`).
+8. For external deps (stdlib/third‑party), fetch docstrings from LSP/godoc and store per block in `external_docs` map keyed by dep ID (truncate to reasonable size); reuse for enrichment to avoid re-querying LSP.
+9. No cross‑repo edges; external deps are represented by IDs and denormalized lists for client/server traversal.
 
 ### SCC and levels (impacted subgraph and leveling)
 
 -   Impacted set (I): the nodes and edges that changed or are affected by changes and need new summaries
     -   Start with blocks structurally changed by git diff (added/modified/deleted).
     -   Add all reverse dependents reachable via `~code.depends_on` within the same `repo_ref` (transitively).
-    -   External deps (stdlib/third‑party) are excluded from I; they are treated as pre‑existing context (gopls provides their godoc for LLM context).
+-   External deps (stdlib/third‑party) are excluded from I; they are treated as pre‑existing context. We still capture their docstrings once per block in `external_docs` during extraction so enrichment can rely on cached text without additional LSP calls.
 -   Induced subgraph G[I]: the subgraph formed by I, containing only edges where both ends are in I.
 -   Compute SCCs on G[I] (Tarjan/Kosaraju). Condense to SCC DAG D. Assign: (NOTE: `Tarjan/Kosaraju` are references to the [code-graph-paper](resources/arxiv/2504.08975.txt))
     -   Level 0: SCCs with no outgoing edges in D (members depend only on external or no internal deps).
     -   Level n (n ≥ 1): SCCs whose dependencies are all at lower levels (ensuring bottom-up processing).
         For each SCC, assign `level` to all members. An SCC (Strongly Connected Component) is a set of nodes that mutually reach each other. We write the same SCC summary to each member to ensure deterministic roll‑up when cycles exist.
 
-> [!IMPORTANT] NOTE
->
-> 1. `-   External deps (stdlib/third‑party) are excluded from I; they are treated as pre‑existing context (gopls provides their godoc for LLM context).` We should actually have each code block store the go docs for the external deps in the attributes of the code blocks. So we need to update ALL sections of the plan above. This will save LSP runs and prevent any issues from LSP during enrichment phase. Discuss how this should look to the user and if there is anything else that we need to consider for this!
-> 2. `Induced subgraph G[I]: the subgraph formed by I, containing only edges where both ends are in I.` This seems incorrect. Shouldn't this subgraph be ALL the code blocks affected by the changed code. Meaning, if level 0 code is changed, even in a small way, ALL code blocks that are its parent or depend on it will have their summaries updated during enrichment, including the stuff at the project level. Or is the user misunderstanding the purpose of this sub graph? We need to make sure that ALL summaries are properly updated, remember, summaries for parent and blocks that depend on other blocks need the complete and accurate summaries from all their children and dependents blocks to make sure their summary is accurate. This goes all the way to the top, the project level!
+**Impact closure clarification**: I includes (a) changed blocks/statements, (b) their ancestors up to package/project, and (c) all reverse dependents within the repo_ref; this ensures summaries roll up all the way to package and project even for small changes at level 0.
 
 ### Concurrent Processing Flow
 
@@ -638,11 +630,6 @@ type StoragePort interface {
     - Progress tracked via ingest.Task ledger
 ```
 
-> [!IMPORTANT] NOTE
->
-> 1. We also need to not here that our fail catching stuff is only updated after a successful block write, so we don't think we don't have to redo a batch that didn't properly save after a crash.
-> 2. Remember, idiomatic go error handling and propagation with clear messages so we know exactly what is going wrong at any stage, e.g. redoing a batch because of a crash. Please discuss this with the user and make sure it is clear throughout the PLAN.md file!
-
 ### Two-phase ingest + Activation
 
 **Structural (txn A)**
@@ -655,12 +642,10 @@ type StoragePort interface {
     -   Statement nodes under changed declarations.
 -   For every item in I:
     -   Close the prior record by setting `version_end = S-1` (or edge facet `version_end = S-1`).
-    -   Create a new record with `version_start = S` and `version_end = S`.
-    -   Set `introduced_commit = target_commit` and `latest_commit = target_commit` (edge facets for edges). > QUESTION: Should this be only for "new" blocks, or updated ones too? Discuss with the user!
+    -   Create a new record with `version_start = S` and `version_end = 0` (open/current).
+    -   Set `introduced_commit = target_commit` and `latest_commit = target_commit` (edge facets for edges).
     -   Tag new nodes with `run_id = $current_run` and retarget edges to the new UIDs.
--   For every non-impacted node/edge currently open:
-    -   Do not mutate these records during structural staging. Record their identifiers for extension at Activation (set `version_end = S` then).
-    -   Their `latest_commit` may be updated at Activation as part of the commit boundary write.
+-   For every non-impacted node/edge currently open: do not mutate; they stay open with `version_end = 0` and retain their prior `latest_commit`.
 -   Mark an `ingest.Task` as `structural_done` for each newly created declaration record.
 
 **Enrichment (txn B)**
@@ -673,10 +658,6 @@ type StoragePort interface {
 -   Set `repo.Metadata.current_snapshot = next_snapshot`, set `processed_at = nowUTC`, update `last_processed_commit = target_commit`, and clear `target_commit`.
 -   Update `repo.Index` for this `repo_id`: set/confirm `default_branch`, update `branches[branch].head`, append the new `CommitRange`, append the new snapshot string to `branches[branch].snapshots`, update `versions` and `modules.version_index` for any new tags; set `updated_at = nowUTC`.
 -   Remove `run_id` from nodes tagged with `$current_run`.
-
-> [!IMPORtANT] QUESTIONS
->
-> 1. `Remove `run_id`from nodes tagged with`$current_run`.` explain this to the user!
 
 ### Crash Recovery via Ledger
 
@@ -716,6 +697,7 @@ _:b <node_domain> "code" .
 _:b <repo_ref> "github.com/evanmschultz/hylla@main" .
 _:b <id> "github.com/evanmschultz/hylla/internal/ingest/Process" .
 _:b <version_start> "1020004" .
+_:b <version_end> "0" .
 _:b <block_kind> "func" .
 _:b <visibility> "public" .
 _:b <content> "func Process(...) { ... }" .
@@ -729,10 +711,6 @@ _:b <run_id> "run-2025-09-02T12:34:56Z" .
 # Bump current snapshot on repo.Metadata at activation
 <0xmeta> <current_snapshot> "1020004" .
 ```
-
-> [!IMPORtANT] QUESTIONS
->
-> 1. Is this accurate and complete?
 
 ### Enum example (Const → Type)
 
@@ -765,10 +743,6 @@ _:c2 <visibility> "public" .
 _:c2 <version_start> "1020004" .
 _:c2 <code.defines_value_of> _:t .
 ```
-
-> [!IMPORtANT] QUESTIONS
->
-> 1. Is this accurate and complete?
 
 ## 6) Summarization Roll-up (HCGS Learnings Applied)
 
@@ -809,10 +783,6 @@ Use a consistent summary schema so prompts and stored summaries are predictable.
 ```
 
 Child summaries are injected into parent prompts (bottom-up context propagation) via `summary_context_ids`.
-
-> [!IMPORtANT] QUESTIONS
->
-> 1. Is this accurate and complete?
 
 ### Test Identification
 
@@ -856,10 +826,6 @@ Tests are identified via `file_path` containing `_test.go`. No extra attributes 
 
 External test packages (`foo_test`) are naturally `internal=false` but still filterable via file path pattern.
 
-> [!IMPORtANT] QUESTIONS
->
-> 1. Is this accurate and complete?
-
 **TODO**: Develop comprehensive multi-shot prompts for each `block_kind` with examples and best practices for summary generation.
 
 ### Processing order
@@ -869,13 +835,16 @@ External test packages (`foo_test`) are naturally `internal=false` but still fil
 -   Packages: summarize after all direct child blocks enriched; set package `level = max(child.level)+1`; include direct child block summaries in `summary_context_ids` (exported API emphasized is a display concern; the summary is complete regardless of exported/private).
 -   Project: summarize after all packages enriched; set project `level = max(package.level)+1`; include direct package summaries in `summary_context_ids`; highlight entry points (packages named `main` under `cmd/...`).
 
-> [!IMPORtANT] NOTE
->
-> 1. Remember, we start with level 0 code blocks and then go up!
-
 ### Context-aware embeddings
 
 Generate embeddings from structured summaries (not raw code only) to capture dependency context. (NOTE: BOTH content and summaries of `code.Block`'s get embeddings so we can do a vector search on both simultaneously because a summary might not capture everything and 'raw' code wouldn't work great for natural language searches!)
+
+### Structured LLM outputs
+
+-   OpenAI API: Structured Outputs / JSON Schema; use tool-calling or `response_format` to enforce schema.
+-   Codex headless (`codex exec`): `--output-schema` enables schema-validated JSON; emits JSONL when `--json`.
+-   Anthropic API: structured outputs via beta header `structured-outputs-2025-11-13` (Sonnet 4.5 / Opus 4.1) with `output_format: json_schema` or `strict: true` tool use.
+-   Claude Code headless (`claude -p --output-format json`): returns JSON but not schema-validated; keep prompt constraints and post-validate against the same schema used in templates.
 
 ### Bounded parallelism and batching
 
@@ -889,8 +858,7 @@ We keep summaries, edges, and vectors in Dgraph v25 (HNSW), simplifying ops.
 ### Production ingest safety
 
 Two-phase ingest (structural → enrichment) plus Activation and an ingest ledger with input_digest for crash-safe, idempotent runs.
-
-**TODO**: Create prompt system with `embed` package for template strings with interpolation. Block-kind-specific prompts for optimal summaries.
+Prompt templates: embed typed templates (per `block_kind`, `visibility`, `internal`) via Go `embed` under `embed/prompts/`; resolve at runtime and include the JSON schema expected from the LLM. Validate responses (e.g., `sjsonschema`) before accepting summaries/embeddings.
 
 ## 7) Namespace & Branch Management
 
@@ -898,8 +866,6 @@ Two-phase ingest (structural → enrichment) plus Activation and an ingest ledge
 
 -   No Dgraph namespaces. Use `repo_id` + `branch`, and composite `repo_ref = repo_id@branch` as filter keys
 -   OSS: single cluster for all languages. Prod: one cluster per language. No cross‑repo edges in MVP; cross‑repo traversal is handled client/server‑side using dependency IDs.
-
-> Decision: No cross‑repo edges in MVP; server/client handle traversal.
 
 ### Branch duplication
 
@@ -915,10 +881,9 @@ Two-phase ingest (structural → enrichment) plus Activation and an ingest ledge
 
 ### Ingest snapshots
 
--   Closed intervals. `version_start` is the snapshot when a record becomes valid (inclusive);
-    `version_end` is the latest snapshot where the record is current (inclusive). On each run at snapshot S:
-    -   Impacted items get a new record with `version_start = S` and `version_end = S`, while their prior record is closed at `S-1`.
-    -   Unchanged items extend their existing record by setting `version_end = S` (no new record).
+-   Closed intervals with open-ended current: `version_start` is the snapshot when a record becomes valid (inclusive); `version_end == 0` means “still current”. On each run at snapshot S:
+    -   Impacted items: close the prior record at `S-1` (set its `version_end = S-1`), then create a new record with `version_start = S`, `version_end = 0`, and `latest_commit = target_commit`.
+    -   Unchanged items: no write; they remain open with `version_end = 0` from the last time they changed.
 
 > [!IMPORTANT] NOTE:
 >
@@ -960,6 +925,8 @@ Two-phase ingest (structural → enrichment) plus Activation and an ingest ledge
 >
 > -   This test project should have its own git that can be saved in the Hylla project repo so any dev of the OSS hylla project can use that, with real git stuff to make sure things are working right. Is that possible? how do we do that? discuss with the user!
 
+Decision: author a small MIT-licensed Go fixture repo under `testdata/fixture-repo/.git` with curated history (renames/moves, build tags, std/third-party deps). Use `testcontainers-go` to mount it for integration tests so runs stay deterministic and license-safe.
+
 ### Enrichment + Ledger tests
 
 -   Structural→Enrichment sequencing per node; idempotent re-runs
@@ -988,6 +955,8 @@ Coverage target: ≥90% for all code.
 
 Hylla allows arbitrary queries; it does not force internal snapshot filters. The system is designed to keep graphs complete (mandatory preflight; automatic cleanup on structural failure; resume on enhancement). For deterministic results, most queries should filter by version (Git tag as used in go.mod) or by commit hash. Snapshot filtering is an internal time‑travel mechanism; use it only when you intentionally need a historical view of the graph.
 
+Convention: `version_end == 0` means the record is open/current.
+
 ```dql
 {
   snap(func: eq(repo_ref, "github.com/evanmschultz/hylla@main")) @filter(type(repo.Metadata)) {
@@ -1006,10 +975,6 @@ Hylla allows arbitrary queries; it does not force internal snapshot filters. The
 }
 ```
 
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this accurate? Discuss with user!
-
 ### Time-travel at snapshot S
 
 ```dql
@@ -1024,10 +989,6 @@ Hylla allows arbitrary queries; it does not force internal snapshot filters. The
   }
 }
 ```
-
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this accurate? Discuss with user!
 
 ### Dependency traversal
 
@@ -1045,10 +1006,6 @@ Hylla allows arbitrary queries; it does not force internal snapshot filters. The
   }
 }
 ```
-
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this accurate? Discuss with user!
 
 ### FindReferences (reverse traversal)
 
@@ -1069,10 +1026,6 @@ Hylla allows arbitrary queries; it does not force internal snapshot filters. The
 }
 ```
 
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this accurate? Discuss with user!
-
 ### List enum values for a type (reverse traversal)
 
 ```dql
@@ -1088,10 +1041,6 @@ Hylla allows arbitrary queries; it does not force internal snapshot filters. The
   }
 }
 ```
-
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this accurate? Discuss with user!
 
 ## 11) Developer UX & Impact Analysis
 
@@ -1121,10 +1070,6 @@ func FindReferences(blockID string) ([]Reference, error) {
     return references, nil
 }
 ```
-
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this accurate? Discuss with user!
 
 ## Node & Edge Examples (Go, Complete)
 
@@ -1223,10 +1168,6 @@ _:pkg <code.contains> _:callee .
 _:pkg <code.contains> _:init .
 ```
 
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this accurate? Discuss with user!
-
 ### 3) Enum (Const → Type) and reverse traversal (see also earlier example)
 
 ```
@@ -1256,10 +1197,6 @@ _:green <version_start> "1020004" .
 _:green <code.defines_value_of> _:color .
 ```
 
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this accurate? Discuss with user!
-
 ### 4) Enrichment updates (summaries + provenance)
 
 ```
@@ -1282,10 +1219,6 @@ _:green <code.defines_value_of> _:color .
 <0xProj> <summary> "Hylla orchestrates graph ingest and retrieval..." .
 <0xProj> <summary_context_ids> "github.com/evanmschultz/hylla/internal/repo" .
 ```
-
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this accurate? Discuss with user!
 
 ### 5) Queries
 
@@ -1346,10 +1279,6 @@ Impacted set (reverse dependents) sketch:
 }
 ```
 
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this accurate? Discuss with user!
-
 ### Pre-commit workflow
 
 ```bash
@@ -1375,9 +1304,12 @@ git commit -m "Refactored Repository.Create API"
 hylla update  # Runs incremental ingest
 ```
 
-> [!IMPORTANT] QUESTIONS
->
-> 1. Is this accurate? Discuss with user!
+### Configuration (hylla.toml, env, CLI)
+
+-   Primary config file: `hylla.toml` with sections `[enrichment]`, `[embedding]`, `[dgraph]`, `[lsp]`, `[ingest]`, `[cli]`.
+-   Provider fields: `provider` (`openai|anthropic` for LLM; `openai` for embeddings), `interface` (OpenAI: `api|codex`; Anthropic: `api|claude_code`), `model`, `version`, optional `temperature`, plus budget/timeout settings.
+-   Precedence: CLI flags > environment variables (`HYLLA_*`) > `hylla.toml` defaults.
+-   CLI UX: choose a Charmbracelet CLI-focused library (not full TUI) to keep the interface responsive and styled; record the concrete choice when selected.
 
 ## 12) Acceptance (MVP)
 
@@ -1389,28 +1321,3 @@ Given a small Go repo with renames and interface calls, running `hylla update` b
 -   SCCs and `level` assigned for blocks in the touched subgraph
 -   Two-phase ingest (Structural → Enrichment), crash-safe via ingest ledger; idempotent via `input_digest`
 -   Activation sets `repo.Metadata.current_snapshot` atomically and advances `last_processed_commit` to `target_commit`
-
-## 13) USER ADDED NOTES FOR THE WHOLE PLAN
-
-1.  We need a field in the metadata node that include information like the model used for enrichment, e.g.
-
-        - ```json
-          {
-          	"enrichment_model": {
-              "org": "OpenAI",
-              "format": "Codex", // or api or whatever
-              "model": "5.1"
-            }
-          ```
-
-    > [!IMPORTANT] NOTE
-    >
-    > 1. Please discuss all of this in detail with the user and come up with a better way to do this than currently proposed.
-
-2.  For enrichment we need to add multiple model, orgs or however we should work it. We need to be able to use `codex exec`, `claude -p` (codex and claude code headless modes), and openai and anthropic api calls for the MVP.
-    -   We need to research if langchain-go has this ability to use those headless so it is easier and faster to make. Although, it wouldn't be hard to do ourselves. We will use langchaingo for the api calls though!
-3.  We need to use bubbletea, or another charmbracelet library to make the cli nice and interactive, clean, and clear. Research online and suggest the best, simplest library from them for our purposes and then discuss with the user!
-4.  We need prompts based on block type and so on. So, we need a prompt template library of sorts that would be embedded using go embeddings for fast retrieval and use during enrichment based on block type!
-5.  We need to make sure we have a good a consistent way to get the summary back. Make sure the LLM sends response in JSON so we never have "summary": "Here is the summary the user asked for...". We want clean summaries so we need tool calling or whatever it is we will need to get structured responses! Research online if codex and claude code headless can give structured json responses!
-6.  We need simple toml processing and configs for things like model and so on. Discuss this with the user!
-7.  We should have a `is_test` bool field in the code blocks. That way we can more easily filter for them. Or with dgraph indexing, could we filter by if the id has `test` in it? How would this work in go, what should we do? Discuss with the user!
