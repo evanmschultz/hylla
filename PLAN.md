@@ -182,6 +182,7 @@ Attributes saved on `code.Package`:
 -   `build_goarch`
 -   `build_tags` (lists)
 -   `internal` (bool) derived from import path containing `/internal/`
+-   `is_test` (bool) — true when the package name ends with `_test` or the package consists solely of Go test files
 -   `code.contains` edges to direct child declarations
 
 ### code.Project
@@ -490,7 +491,7 @@ Time semantics (UTC):
 Snapshot definition and naming:
 
 -   **Snapshot** is the Hylla graph version counter incremented at Activation. A new snapshot is created only after a complete, successful update run, regardless of whether that run advanced commits, tags, or both. Store as strings in JSON; keep `current_snapshot` as `int` in schema.
--   Snapshots enable time-travel queries by filtering nodes/edges with `version_start <= snapshot <= version_end`.
+-   Snapshots enable time-travel queries by filtering nodes/edges with `version_start <= snapshot <= version_end`, treating `version_end == 0` as “open/current” (i.e., greater than any snapshot value).
 
 ## 4) Architecture (Ports/Adapters)
 
@@ -516,7 +517,14 @@ Snapshot definition and naming:
 
 ### Ports (interfaces in `internal/ports`, all methods take `context.Context`)
 
--   `StoragePort` (v25): `Query`, `Mutate`; explicit version-safe writes; facet support; helpers for batch mutations (schema setup is internal to adapter)
+-   `StoragePort` (internal adapter):
+    - `Query(ctx, dql string, vars map[string]string) (*QueryResult, error)`
+    - `Mutate(ctx, setNQ, delNQ string, commitNow bool) (*MutationResult, error)` — `setNQ`/`delNQ` may include facets; adapter owns txn boundaries and retries.
+    - `DeleteRun(ctx, repoRef, runID string) error` — structural rollback only (clear staged `run_id` data after structural failure/crash). Enrichment failures resume by selecting `enriched=false`, not by deletion.
+    - Result structs may include `Latency time.Duration` for internal metrics; wrappers can ignore.
+
+-   Retriever (read-only wrapper): exposes only query/search atop `StoragePort.Query` (and vector client) to prevent accidental writes; houses fusion/dedup/ranking (vector + graph + keyword).
+
 -   `GitPort`: Branch, current commit, target commit, `diffNameStatus(from,to)` with `-M -C` (rename/copy detection)
 -   `ParserPort`: Parse Go files into intermediate CST (name, kind, receiver, file path, positions)
 -   `LSPPort`: Resolve definitions and type info per reference; method receiver details; package metadata as needed
@@ -545,14 +553,36 @@ Strongly typed `Block`, `Package`, `Project`; enums for `Visibility` and `BlockK
 ### Storage Port Interface
 
 ```go
-type StoragePort interface {
-    // Schema management is internal to the adapter implementation - not exposed to users
-    Query(ctx context.Context, dql string, vars map[string]string) (*Result, error)
-    Mutate(ctx context.Context, setNQ, delNQ string, commitNow bool) (*Result, error)
+type QueryResult struct {
+    JSON    []byte
+    Latency time.Duration // optional; internal metrics
 }
 
-// Internal adapter implementation handles schema setup during initialization
-// Users cannot modify the schema - it's defined by Hylla's domain model
+**JSON contract**: `QueryResult.JSON` MUST encode a stable envelope so downstream retrievers can explain why a node surfaced. The recommended payload:
+
+-   `search`: exact user intent that produced this result set (query text, filters, snapshot/version, pagination cursors, knobs like vector weight vs keyword weight). This captures “what search was done”.
+-   `results`: ordered array of deduplicated hits. Each hit returns the full node object fetched from Dgraph (bounded by the retriever’s allowlist) plus computed metadata: canonical `id`, fused `score`, summary, and a `sources` map. The `sources` map is a per-method ballot (`vector`, `keyword`, `graph`, `hybrid`, etc.) recording how many times the node surfaced before dedup and the method-specific score slice. That ballot captures “what results” actually landed and how strongly each retrieval path voted for them.
+-   `method_counts`: global aggregate counts per method computed after dedup (e.g., `{ "vector": 32, "keyword": 18, "graph": 11 }`). This lets the client describe distribution without recomputing.
+-   Optional `debug`: gated by config to expose raw candidate IDs, latency per method, or tracing spans.
+
+We will add a GraphQL API over the same storage so clients can request narrower field projections or tailor result envelopes, but the default DQL adapter always returns the complete node to keep caching deterministic.
+
+This structure keeps provenance in band, survives logging/analytics, and enforces that every response narrates both the user query and how each retrieval path contributed after internal deduplication.
+
+type MutationResult struct {
+    UIDs    map[string]string // assigned uids for blank nodes
+    Mutated int               // number of nquads applied
+    Latency time.Duration     // optional; internal metrics
+}
+
+type StoragePort interface {
+    // Schema management is internal to the adapter implementation - not exposed to users
+    Query(ctx context.Context, dql string, vars map[string]string) (*QueryResult, error)
+    Mutate(ctx context.Context, setNQ, delNQ string, commitNow bool) (*MutationResult, error) // facets allowed; adapter handles txns/retries
+    DeleteRun(ctx context.Context, repoRef, runID string) error                                // structural rollback only
+}
+
+// Internal adapter installs schema at init; callers cannot change it. Enrichment resumes on enriched=false rather than deleting.
 ```
 
 ## 5) Processing Pipeline (Incremental + Idempotent)
@@ -826,7 +856,7 @@ Tests are identified via `file_path` containing `_test.go`. No extra attributes 
 
 External test packages (`foo_test`) are naturally `internal=false` but still filterable via file path pattern.
 
-**TODO**: Develop comprehensive multi-shot prompts for each `block_kind` with examples and best practices for summary generation.
+**Deferred**: Develop multi-shot prompt examples per `block_kind` with best practices (tracked separately once templates stabilize).
 
 ### Processing order
 
@@ -897,8 +927,8 @@ Prompt templates: embed typed templates (per `block_kind`, `visibility`, `intern
 
 ### Queries
 
--   Current view: obtain `current_snapshot` from `repo.Metadata` and filter `version_start <= current_snapshot <= version_end`, alongside `repo_ref` and domain/type
--   Time‑travel: `version_start <= V <= version_end`
+-   Current view: obtain `current_snapshot` from `repo.Metadata` and filter `version_start <= current_snapshot <= version_end` (with `version_end == 0` treated as open/current), alongside `repo_ref` and domain/type
+-   Time‑travel: `version_start <= V <= version_end` (with `version_end == 0` treated as open/current)
 
 ### Deletions
 
