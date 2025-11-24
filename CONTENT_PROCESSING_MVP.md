@@ -12,7 +12,7 @@ Focus of MVP (must ship):
 
 -   Deterministic extraction of Go code structure and dependencies.
 -   Canonical ID scheme derived from import paths and symbols (no origin prefixes).
--   Dgraph v24 schema for code domain types and typed edges with relation facets.
+-   Dgraph v25 schema for code domain types and typed edges with relation facets.
 -   Incremental updates via git diff with rename/copy detection.
 -   Versioning and time‑travel using integer versions plus git SHAs.
 -   Branch management using repo_ref semantics.
@@ -38,7 +38,7 @@ Goals
 Format
 
 -   `<importPath>/<pkgRelPath>/<SymbolOrReceiver.Method>`
--   If the module uses a Semantic Import Version (SIV) segment (e.g., `/v2`, `/v240`), it appears in `<importPath>` as usual.
+-   If the module uses a Semantic Import Version (SIV) segment (e.g., `/v2`, `/v250`), it appears in `<importPath>` as usual.
 -   Do not include minor/patch versions in the ID; record module version on dependency edges as metadata.
 
 Symbols
@@ -60,6 +60,10 @@ Examples
 -   Local method: `github.com/evanmschultz/hylla/internal/repo/Repository.Create`
 -   Stdlib: `encoding/json/Unmarshal`
 -   Third‑party (with SIV): `github.com/dgraph-io/dgo/v240/dgo.NewTxn`
+
+> [!IMPORTANT] QUESTIONS
+>
+> 1. Comparing this to the @PLAN.md file, is this section accurate? Find any errors and discuss with the user!
 
 ## 3) Data Model (Dgraph v24)
 
@@ -115,6 +119,10 @@ Index plan
 -   `repo_ref` (hash), `id` (hash/exact), `block_kind` (hash), `visibility` (hash)
 -   Optional `content` term/fulltext; embed vectors on selected predicates only
 
+> [!IMPORTANT] QUESTIONS
+>
+> 1. Comparing this to the @PLAN.md file, is this section accurate? Find any errors and discuss with the user! The user notes that there are facets that are missing here. Instead of updating this section, we should have it point to the relevant sections in the @PLAN.md file, and if there is anything here that is missing in the plan md, discuss those with the user!
+
 ## 4) Architecture (Ports/Adapters)
 
 Ports (interfaces in `internal/ports`, all methods take `context.Context`):
@@ -138,6 +146,10 @@ Adapters (in `internal/adapters/...`):
 -   `ledger/dgraph`: task persistence (or `ledger/memory` in tests).
 
 Domain models (in `internal/code`): strongly typed `Block`, `Package`, `Project`; enums for `Visibility` and `BlockKind`.
+
+> [!IMPORTANT] NOTES
+>
+> 1. This is likely out of date and incorrect. Let's compare it to the @PLAN.md content, if anything is here that isn't there, discuss with the user, otherwise we should have this section point to the relevant sections in the plan.md file.
 
 ## 5) Processing Pipeline (Incremental + Idempotent)
 
@@ -187,9 +199,13 @@ Modes
 -   Dev: Iterate on the current branch; use activation gating to keep reads consistent.
 -   Release: On go.mod tag change, create new versions and close prior ones; tag repo.Metadata with `last_processed_tag`.
 
+> [!IMPORTANT] QUESTIONS
+>
+> 1. Comparing this to the @PLAN.md file, is this section accurate? Find any errors and discuss with the user!
+
 ## 6) Namespace & Branch Management
 
-Semantics (v24):
+Semantics (v25):
 
 -   No Dgraph namespaces. Use `repo_id` + `branch`, and composite `repo_ref = repo_id@branch` as filter keys.
 -   OSS: single cluster for all languages (native edges across repos). Prod: one cluster per language; cross‑cluster links resolved server‑side using dependency IDs.
@@ -198,6 +214,10 @@ Branch duplication (optional):
 
 -   Copy nodes/edges from source `repo_ref` to target `repo_ref`, remapping in‑graph UIDs and preserving external links.
 -   Create a fresh `repo.Metadata` for the target and reset commit/version pointers.
+
+> [!IMPORTANT] QUESTIONS
+>
+> 1. Comparing this to the @PLAN.md file, is this section accurate? Find any errors and discuss with the user! This is likely duplicate information and as such, should point to the relevant sections in the plan.md file. discuss this with the user after doing an in depth analysis!
 
 ## 7) Versioning & Time Travel
 
@@ -218,6 +238,10 @@ Queries
 Deletions
 
 -   Close by setting `version_end = currentVersionInt`; keep historical records for time travel.
+
+> [!IMPORTANT] QUESTIONS
+>
+> 1. Comparing this to the @PLAN.md file, is this section accurate? Find any errors and discuss with the user! This is likely missing from the @PLAN.md file and as such should be moved there. discuss with the user.
 
 ## 8) Testing Strategy (Table‑Driven + testcontainers)
 
@@ -250,6 +274,10 @@ Ports tests:
 
 Coverage target: ≥90% for `internal/code`, `internal/ingest`, `internal/adapters/storage/dgraph`.
 
+> [!IMPORTANT] QUESTIONS
+>
+> 1. Comparing this to the @PLAN.md file, is this section accurate? Find any errors and discuss with the user! This is likely missing from the @PLAN.md file and as such should be moved there. discuss with the user.
+
 ## 9) Open Decisions (to resolve before wireframe)
 
 1. Canonical ID: drop origin prefixes (`std/`, `local/`, `mod/`); keep the SIV segment when present (e.g., `/v2`).
@@ -257,6 +285,10 @@ Coverage target: ≥90% for `internal/code`, `internal/ingest`, `internal/adapte
 3. Build context: expose flags (`--tags`, `--goos`, `--goarch`) to control extraction set; persist context on nodes.
 4. Edge metadata: use facets now for `relation`; consider `module_version` facet for third‑party dependencies.
 5. Enrichment: summaries + embeddings are in MVP; define providers, budgets, and `input_digest` idempotency.
+
+> [!IMPORTANT] QUESTIONS
+>
+> 1. Comparing this to the @PLAN.md file, is this section accurate? Find any errors and discuss with the user! This is likely duplicate information and as such, should point to the relevant sections in the plan.md file. discuss this with the user after doing an in depth analysis!
 
 ## 10) Roadmap & Acceptance Criteria
 
@@ -291,6 +323,10 @@ Acceptance Criteria (MVP)
     -   Activation flips current data atomically; `repo.Metadata.last_processed_commit` advances to `target_commit`.
     -   Optional branch duplication creates a logically identical graph under the new `repo_ref` and preserves external links.
 
+> [!IMPORTANT] QUESTIONS
+>
+> 1. Comparing this to the @PLAN.md file, is this section accurate? Find any errors and discuss with the user! This is likely missing from the @PLAN.md file and as such should be moved there. discuss with the user.
+
 ## 11) Future Work (Post‑MVP)
 
 -   LLM summaries and embeddings for blocks/packages/projects and edge summaries (facets).
@@ -299,14 +335,21 @@ Acceptance Criteria (MVP)
 -   Dgraph v25 true namespaces migration path.
 -   Performance tuning (batch sizes, predicate selection, facets compression) based on measurement.
 
+> [!IMPORTANT] QUESTIONS
+>
+> 1. Comparing this to the @PLAN.md file, is this section accurate? Find any errors and discuss with the user! I think there are issues here because the summaries and embeddings need to be there for everything but edges!
+
 ## 12) Learnings from HCGS (Code‑Craft) and How We Apply Them
 
 HCGS (arXiv:2504.08975) validates our core design. We adopt these concrete practices:
 
 -   Level‑based summarization: Compute SCCs, assign topological levels, process one level at a time (parallel within a level), then move upward. Deterministic, scalable, and cycle‑safe.
+    -   NOTE: WE DO NOT wait until all of each level is done before processing higher levels. For each block its summary is run as soon as ALL dependents and children are processed. so if there is a path that is 2 levels long, that will likely complete before one that is 6 levels long because it will wait less for dependents. however, ALL dependents must be done, so packages and projects will have to wait until all its children and dependents are completed!
 -   Structured summaries: Use a consistent summary schema so prompts and stored summaries are predictable; child summaries are injected into parent prompts (bottom‑up context propagation).
+    -   NOTE: ALL dependent/child summaries are added as context in the prompt for the summary, but also all code from the lsp for third-party or stdlib blocks must be added as context too!
 -   LSP‑centric resolution: Use LSP for definitions/references across languages; combine with language‑native package tooling (e.g., go/packages) to get canonical import paths.
 -   Context‑aware embeddings: Generate embeddings from structured summaries (not raw code only) to capture dependency context.
+    -   NOTE: We make and store embeddings for raw code (content) as well as for the summaries.
 -   Bounded parallelism and batching: Explicit per‑level parallelism with rate/budget controls for LLM calls; stream writes to the DB in small batches with retries.
 -   One store for graph + vectors: Unlike HCGS’s separate vector DB, we keep summaries, edges, and vectors in Dgraph v24 (HNSW), simplifying ops.
 -   Production ingest safety: Two‑phase ingest (structural → enrichment) plus Activation and an ingest ledger with input_digest for crash‑safe, idempotent runs.
@@ -316,6 +359,10 @@ Deviations that suit Hylla:
 -   Aggregation unit: We summarize at the Go package level (import path) instead of file level. This maps to Go’s import semantics and our canonical IDs.
 -   Facets on edges: We record relation (calls/uses_type/implements) and module_version for third‑party deps, aiding analysis and time‑travel.
 -   Enum modeling: Add `code.defines_value_of` edges (Const→Type) to make “list enum values” queries and summaries straightforward.
+
+> [!IMPORTANT] QUESTIONS
+>
+> 1. Comparing this to the @PLAN.md file, is this section accurate? Find any errors and discuss with the user! This is likely missing from the @PLAN.md file and as such should be moved there. discuss with the user.
 
 ## 13) Note — Cross‑Language Import Units (Python, etc.)
 
@@ -334,3 +381,7 @@ Deviations that suit Hylla:
 -   Namespace packages (PEP 420): represent as a single logical Package keyed by `import_path` and store physical parts as metadata (list of directories). Alternate “per‑part” modeling is possible later if needed.
 -   Summarization roll‑up: Block → Package(import unit) → Project, regardless of language.
 -   Cross‑repo edges: same import‑path ID rules; Python uses dotted import paths; Go uses module import paths (with SIV segment when present).
+
+> [!IMPORTANT] QUESTIONS
+>
+> 1. Comparing this to the @PLAN.md file, is this section accurate? Find any errors and discuss with the user! This is likely missing from the @PLAN.md file and as such should be moved there. discuss with the user.
