@@ -3,7 +3,7 @@
 
 # Default recipe to display help
 default:
-    @just --list
+    @just --list --justfile {{justfile()}}
 
 # Run Hylla (ensures DGraph is running first)
 run: dgraph-ensure
@@ -74,10 +74,16 @@ dgraph-ensure:
 # Start DGraph container
 dgraph-start:
     @echo "Starting DGraph..."
-    docker run -d --name hylla-dgraph \
-        -p 8080:8080 -p 9080:9080 \
-        --restart unless-stopped \
-        dgraph/standalone:latest
+    @if docker ps -a --format '{{{{.Names}}}}' | grep -q '^hylla-dgraph$$'; then \
+        echo "Found existing container. Starting..."; \
+        docker start hylla-dgraph; \
+    else \
+        docker run -d --name hylla-dgraph \
+            -p 8080:8080 -p 9080:9080 \
+            -v hylla-dgraph-data:/dgraph \
+            --restart unless-stopped \
+            dgraph/standalone:latest; \
+    fi
     @echo "Waiting for DGraph to be ready..."
     @sleep 5
     @curl -sf http://localhost:8080/health >/dev/null && echo "✓ DGraph is ready" || echo "⚠ DGraph may still be starting"
@@ -86,17 +92,17 @@ dgraph-start:
 dgraph-stop:
     @echo "Stopping DGraph..."
     @docker stop hylla-dgraph 2>/dev/null || true
-    @docker rm hylla-dgraph 2>/dev/null || true
 
 # View DGraph logs
 dgraph-logs:
     docker logs -f hylla-dgraph
 
 # Clean restart of DGraph (wipes all data)
+# WARNING: This removes the container and persistent data volume.
 dgraph-clean: dgraph-stop
     @echo "Cleaning DGraph data..."
-    docker volume rm hylla-dgraph-data 2>/dev/null || true
-    just dgraph-start
+    @docker rm hylla-dgraph 2>/dev/null || true
+    @docker volume rm hylla-dgraph-data 2>/dev/null || true
 
 # Check DGraph health
 dgraph-health:

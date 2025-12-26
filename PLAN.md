@@ -545,6 +545,7 @@ Snapshot definition and naming:
 -   `lsp/gopls`: definitions/references/types; method receiver qualified names; package metadata
 -   `enrich/<provider>`: LLM + embedding providers (OpenAI embeddings; Anthropic or OpenAI LLM selectable)
 -   `ledger/dgraph`: task persistence (or `ledger/memory` in tests)
+-   `observability/logging`: use `github.com/charmbracelet/log` for CLI-friendly structured logging
 
 -   `api/mcp`: MCP server adapter (stdio by default, optional HTTP) exposing a narrow method set for editors/agents; shares retriever/ingest services; explicitly disallows zen/serena MCPs.
 

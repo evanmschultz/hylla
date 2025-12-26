@@ -13,7 +13,7 @@ Status: Draft aligned with PLAN.md (2025-11-24)
 -   Deterministic, testable pipeline (TDD, table-driven tests, integration via testcontainers).
 -   Clear separation of language-agnostic core vs language-specific logic.
 -   Dependency injection everywhere; no global singletons.
--   Clear config logic with cli, toml, defaults priority. (CODEX: User added, please reword for clarity!)
+-   Configuration precedence is explicit: CLI flags > environment variables > `hylla.toml` > defaults.
 
 ## Layered View
 
@@ -34,7 +34,7 @@ Status: Draft aligned with PLAN.md (2025-11-24)
         - LSP clients (ports implementations) for defs/refs/type info.
         - Build-context handlers (e.g., Go build tags).
         - ID builders (reuse core format rules; language-specific symbol shaping).
-    - Expose language-specific DTOs that map into core domain types.
+    - Expose language-specific DTOs (Data Transfer Objects) that map into core domain types.
 
     > [!IMPORTANT] NOTE:
     >
@@ -54,7 +54,7 @@ Status: Draft aligned with PLAN.md (2025-11-24)
     - Enrichment: LLM/embedding providers (`enrich/openai`, `enrich/anthropic`).
     - Ledger: Dgraph or in-memory for tests.
     - Config: `hylla.toml` loader + env + CLI flags precedence.
-    - API delivery: MCP adapter (`internal/adapters/api/mcp`) using stdio/Unix socket by default (optional HTTP later). GraphQL server is deferred/post-MVP and will only run when explicitly started (opt-in), remaining a thin adapter over application services.
+    - API delivery: CLI retains built-in `query`/`find-references` (no server required). MCP adapter (`internal/adapters/api/mcp`) uses stdio/Unix socket by default (optional HTTP later). GraphQL server is deferred/post-MVP and will only run when explicitly started (opt-in), remaining a thin adapter over application services.
 
 ## Package Layout (proposed)
 
@@ -99,24 +99,16 @@ Status: Draft aligned with PLAN.md (2025-11-24)
 
 ## Testing Strategy Hooks
 
--   Unit: pure domain services (IDs, SCC/levels, snapshot math).
--   Integration: storage adapter (Dgraph v25 via testcontainers), go-git diff parity (rename/copy) on fixture repo, LSP resolution cases, parser extraction.
+-   Integration-first: prefer real storage, git, parser, and LSP via testcontainers and fixture repos.
+-   Unit tests are allowed only for pure, deterministic functions (e.g., ID normalization, snapshot math, SCC/leveling).
 -   End-to-end: ingest small fixture repo with renames/build tags/std+third-party deps; verify IDs/edges/snapshots/enrichment sequencing.
 -   Real provider opt-in tests: LLM/embedding with env-gated keys.
 
-> [!IMPORTANT] NOTE:
->
-> 1. NO UNIT TESTS!!! ONLY TEST REAL STUFF, so let's update this section!!!!
-
 ## Observability & Ops
 
--   Structured logging (repo_ref, run_id, snapshot).
+-   Structured logging (repo_ref, run_id, snapshot); use `github.com/charmbracelet/log` for CLI-friendly output.
 -   Metrics for diff size, structural/enrichment durations, LLM budgets, retries.
 -   Tracing spans per port call; inject trace IDs into errors.
-
-> [!IMPORTANT] NOTE:
->
-> 1. Use charmbracelet's logger so it looks good! ADD this the the req's please!
 
 ## Extensibility Notes
 

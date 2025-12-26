@@ -1,0 +1,175 @@
+# Hylla Dgraph v25 schema (from PLAN.md)
+
+# Shared predicates
+repo_id: string @index(hash) .
+branch: string @index(hash) .
+repo_ref: string @index(hash) .
+node_domain: string @index(hash) .
+id: string @index(hash) .
+parent_id: string @index(hash) .
+internal: bool @index(bool) .
+is_test: bool @index(bool) .
+version_start: int .
+version_end: int . # Open/current records use MaxInt64 sentinel.
+version_semver_str: string .
+version_timestamp: int . # Git committer unix seconds UTC (pseudo/untagged ordering)
+
+# Common build-context labels
+build_goos: [string] @index(exact) .
+build_goarch: [string] @index(exact) .
+build_tags: [string] @index(exact) .
+
+# code.Block predicates
+content: string .
+content_embedding: float32vector @index(hnsw(metric:"cosine")) .
+summary: string .
+summary_embedding: float32vector @index(hnsw(metric:"cosine")) .
+visibility: string @index(hash) .
+block_kind: string @index(hash) .
+file_path: string .
+scc_id: string .
+scc_size: int .
+level: int .
+receiver_type_id: string @index(hash) .
+import_aliases: string . # JSON object alias->importPath for this block
+external_docs: string . # JSON map depID->docstring
+
+# Denormalized dependency slices
+deps_project: [string] @index(exact) .
+deps_third_party: [string] @index(exact) .
+deps_stdlib: [string] @index(exact) .
+
+run_id: string @index(hash) .
+summary_context_ids: [string] .
+enriched: bool .
+enriched_at: datetime .
+enrichment_model: string .
+enrichment_run_id: string @index(hash) .
+latest_commit: string .
+introduced_commit: string .
+
+# Edges
+code.contains: [uid] .
+code.depends_on: [uid] @reverse .
+code.depends_on_package: [uid] @reverse .
+code.defines_value_of: [uid] @reverse .
+
+# repo.Metadata predicates
+last_processed_commit: string .
+target_commit: string .
+last_processed_tag: string .
+processed_at: datetime .
+ingest_version: string .
+schema_rev: string .
+current_snapshot: int .
+enrichment_models: string .
+embedding_model: string .
+
+# repo.Index predicates
+index_json: string .
+default_branch: string @index(hash) .
+updated_at: datetime .
+
+# Type definitions
+type code.Project {
+  repo_id
+  branch
+  repo_ref
+  id
+  node_domain
+  version_start
+  version_end
+  content
+  content_embedding
+  summary
+  summary_embedding
+  summary_context_ids
+  build_goos
+  build_goarch
+  build_tags
+  code.contains
+}
+
+type code.Package {
+  repo_id
+  branch
+  repo_ref
+  id
+  node_domain
+  parent_id
+  internal
+  is_test
+  version_start
+  version_end
+  content
+  content_embedding
+  summary
+  summary_embedding
+  summary_context_ids
+  build_goos
+  build_goarch
+  build_tags
+  code.contains
+  code.depends_on_package
+}
+
+type code.Block {
+  repo_id
+  branch
+  repo_ref
+  id
+  node_domain
+  parent_id
+  internal
+  external_docs
+  is_test
+  version_start
+  version_end
+  content
+  content_embedding
+  summary
+  summary_embedding
+  visibility
+  block_kind
+  file_path
+  scc_id
+  scc_size
+  level
+  receiver_type_id
+  import_aliases
+  deps_project
+  deps_third_party
+  deps_stdlib
+  run_id
+  summary_context_ids
+  enriched
+  enriched_at
+  enrichment_model
+  enrichment_run_id
+  latest_commit
+  introduced_commit
+  code.depends_on
+  code.defines_value_of
+}
+
+type repo.Metadata {
+  repo_id
+  branch
+  repo_ref
+  last_processed_commit
+  target_commit
+  last_processed_tag
+  processed_at
+  ingest_version
+  schema_rev
+  current_snapshot
+  enrichment_models
+  embedding_model
+}
+
+type repo.Index {
+  repo_id
+  default_branch
+  index_json
+  updated_at
+}
