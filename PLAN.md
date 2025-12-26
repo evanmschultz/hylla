@@ -38,8 +38,10 @@ This document consolidates the Content Processing plan into a minimal, determini
 -   K: number of worker goroutines
 -   repo_ref: `repo_id@branch` stable handle for a repo branch
 -   run_id: ULID for a single ingest run
--   snapshot: integer counter set at the end of a successful Activation; a new snapshot is created after each end‑to‑end update (commit and/or tag). Used for time‑travel via `version_start/version_end`.
--   current_snapshot: the latest snapshot for a given `repo_ref`.
+-   version_semver_int: semantic version encoded as `major*1_000_000 + minor*1_000 + patch` (reversible); prerelease/build kept in the string twin.
+-   version_semver_str: exact semantic version string (may include prerelease/build or Go pseudo-version).
+-   version_timestamp: unix seconds UTC from git committer date (used when semver is pseudo/untagged for ordering).
+-   version_start/version_end: closed interval using `version_semver_int` (or pseudo semantics); `version_end = MaxInt64` marks open/current.
 -   visibility: `public|private` (Go: exported→public; unexported→private)
 -   internal: boolean derived from import path containing `/internal/` at a path boundary
 -   parent_id: ID of the immediate container (project→package, type→method, decl→statement, etc.)
@@ -134,7 +136,7 @@ func BuildID(ctx context.Context, lsp LSPPort, fileURI string, pos Position) (st
 -   `id` (hash) — ID from section 2
 -   `node_domain` (enum: `code`|`docs`|`paper`|`metadata`)
 -   `dgraph.type`
--   `version_start` (int), `version_end` (int)
+-   `version_start` (int; semver encoded), `version_end` (int; semver encoded, open/current records use `MaxInt64`), `version_semver_str` (string), `version_timestamp` (int64 git committer UTC for pseudo/untagged)
 
 ### code.Block predicates
 
@@ -213,7 +215,9 @@ Multi‑module repos: create one `code.Project` per `go.mod` under the same `rep
 -   `deferred`: bool (true for calls in a `defer` statement)
 -   `line`, `col`: integers for call‑site location
 -   `module_version`: third‑party version resolved via go.mod/go.sum
--   `version_start`, `version_end`: snapshot interval for the edge (closed interval)
+-   `version_start`, `version_end`: semver-encoded interval (closed); open/current edges set `version_end = MaxInt64`
+-   `version_semver_str`: exact module version string (incl. prerelease/build or Go pseudo-version)
+-   `version_timestamp`: git committer unix seconds (UTC) used when semver is pseudo/untagged for ordering within 0.0.0 space
 -   `latest_commit`, `introduced_commit`: commit SHAs for edge provenance
     -   `import_alias`: string (JSON). For call edges, JSON like {"alias":"j","importPath":"encoding/json"}. For package→package, JSON if an alias was used in import. Edge‑level `import_alias` captures the alias used at the specific call/import site; block‑level `import_aliases` lists all aliases declared in the block.
 
@@ -255,7 +259,9 @@ parent_id: string @index(hash) .
 internal: bool @index(hash) .
 is_test: bool @index(hash) .
 version_start: int .
-version_end: int .
+version_end: int .  # semver-encoded; open/current records set to MaxInt64 sentinel
+version_semver_str: string .
+version_timestamp: int .  # git committer unix seconds UTC (used for pseudo/untagged ordering)
 
 # Common build-context labels
 build_goos: [string] @index(exact) .
@@ -491,7 +497,7 @@ Time semantics (UTC):
 Snapshot definition and naming:
 
 -   **Snapshot** is the Hylla graph version counter incremented at Activation. A new snapshot is created only after a complete, successful update run, regardless of whether that run advanced commits, tags, or both. Store as strings in JSON; keep `current_snapshot` as `int` in schema.
--   Snapshots enable time-travel queries by filtering nodes/edges with `version_start <= snapshot <= version_end`, treating `version_end == 0` as “open/current” (i.e., greater than any snapshot value).
+-   Semver intervals enable time-travel queries by filtering nodes/edges with `version_start <= version_int_query` AND `version_end >= version_int_query`, treating `version_end = MaxInt64` as “open/current” (i.e., greater than any released version). For pseudo/untagged versions (0.0.0), use `version_timestamp` as a secondary key when needed.
 
 ## 4) Architecture (Ports/Adapters)
 
@@ -512,7 +518,7 @@ Snapshot definition and naming:
 3. Optionally use `modules[<modulePath>].version_index[tag]` to find the commit SHA for a specific version
 4. Query graph nodes with filters:
     - `repo_ref = repo_id@branch` (isolates the branch)
-    - `version_start <= snapshot <= version_end` (time‑travel to specific snapshot). Hylla does not enforce this; clients should apply it.
+    - `version_start <= version_int_query` AND `version_end >= version_int_query` (time‑travel to a specific semantic version). Use `version_timestamp` as secondary ordering for pseudo/untagged (0.0.0) records.
     - `id = <module_path>` (for specific module/project)
 
 ### Ports (interfaces in `internal/ports`, all methods take `context.Context`)
@@ -525,7 +531,7 @@ Snapshot definition and naming:
 
 -   Retriever (read-only wrapper): exposes only query/search atop `StoragePort.Query` (and vector client) to prevent accidental writes; houses fusion/dedup/ranking (vector + graph + keyword).
 
--   `GitPort`: Branch, current commit, target commit, `diffNameStatus(from,to)` with `-M -C` (rename/copy detection)
+-   `GitPort`: Branch, current commit, target commit, `diffNameStatus(from,to)` with rename/copy detection (go-git equivalent of `-M -C`)
 -   `ParserPort`: Parse Go files into intermediate CST (name, kind, receiver, file path, positions)
 -   `LSPPort`: Resolve definitions and type info per reference; method receiver details; package metadata as needed
 -   `EnrichmentPort`: Summarize/Embed with idempotency (input_digest) and budgeting
@@ -534,11 +540,13 @@ Snapshot definition and naming:
 ### Adapters (in `internal/adapters/...`)
 
 -   `storage/dgraph`: dgo v25 client, schema install, mutations/queries, facets
--   `git/cli`: thin wrapper over `git` for branch/commit/diff using `-M -C` and configurable similarity thresholds (runtime dependency on system `git`) > QUESTION: Let the user know if this should use go-git or what package should we use to make this easiest to build and most robust!
+-   `git/gogit`: pure-Go adapter using go-git for branch/commit/diff with rename/copy detection (tunable similarity thresholds); no system `git` dependency
 -   `parser/treesitter`: Go grammar to extract declarations and CST statement nodes
 -   `lsp/gopls`: definitions/references/types; method receiver qualified names; package metadata
 -   `enrich/<provider>`: LLM + embedding providers (OpenAI embeddings; Anthropic or OpenAI LLM selectable)
 -   `ledger/dgraph`: task persistence (or `ledger/memory` in tests)
+
+-   `api/mcp`: MCP server adapter (stdio by default, optional HTTP) exposing a narrow method set for editors/agents; shares retriever/ingest services; explicitly disallows zen/serena MCPs.
 
 LLM/embedding provider modes (MVP):
 
@@ -565,7 +573,7 @@ type QueryResult struct {
 -   `method_counts`: global aggregate counts per method computed after dedup (e.g., `{ "vector": 32, "keyword": 18, "graph": 11 }`). This lets the client describe distribution without recomputing.
 -   Optional `debug`: gated by config to expose raw candidate IDs, latency per method, or tracing spans.
 
-We will add a GraphQL API over the same storage so clients can request narrower field projections or tailor result envelopes, but the default DQL adapter always returns the complete node to keep caching deterministic.
+GraphQL API is **deferred (post-MVP/enterprise optional)**. For now, retrieval stays DQL via the retriever (CLI direct and MCP stdio). When added later, it will be delivery-only (no business logic) and call the same retriever/ingest services.
 
 This structure keeps provenance in band, survives logging/analytics, and enforces that every response narrates both the user query and how each retrieval path contributed after internal deduplication.
 
@@ -582,6 +590,20 @@ type StoragePort interface {
     DeleteRun(ctx context.Context, repoRef, runID string) error                                // structural rollback only
 }
 
+### MCP surface (delivery adapter)
+
+- Purpose: expose a lightweight agent/editor interface without duplicating business logic. Adapter lives in `internal/adapters/api/mcp` and invokes retriever (read) and ingest orchestrator (write).
+- Methods (initial set): `status(repo_ref)`, `update(repo_ref, target_commit?)`, `query(searchRequest)`, `find_references(blockID, depth, snapshot?)`.
+- Transport: stdio or Unix socket by default; JSON-RPC style payloads; bearer token optional for local dev, required in daemon/remote mode. HTTP transport may be added later but is not required for MVP.
+- Constraints: prohibited MCPs (zen/serena) remain excluded; package as a separate binary or CLI subcommand to keep core clean.
+- Telemetry: reuses logger/metrics/tracing ports; no new global singletons.
+
+### CLI retrieval vs server modes
+
+- CLI retains built-in `query/find-references` using the retriever directly (no server required) for local/offline use.
+- MCP uses retriever via stdio by default.
+- GraphQL is deferred; when added later it will be an **explicit opt-in server mode only** (never auto-started). CLI may optionally target it via a flag for remote/prod deployments; default CLI stays direct.
+
 // Internal adapter installs schema at init; callers cannot change it. Enrichment resumes on enriched=false rather than deleting.
 ```
 
@@ -595,18 +617,18 @@ type StoragePort interface {
     - Go workspace load/build check (e.g., `gopls` workspace load or `go list -deps ./...`).
     - If the code does not load/build, abort the run with a clear error; do not start structural staging. This prevents wasted LLM calls and inconsistent structural graphs.
 
-**Branch Management**: Auto-detect current git branch; warn only when creating a NEW graph on non-`main` branch (not when copying). Support `hylla branch copy` to duplicate graphs to feature branches and in-place updates for development, this prevents rerunning LLM calls for the whole project when only a few blocks got changed on the new version or whatever. Version tracking uses closed intervals where `version_end == 0` means “current/open”; on each Activation we stamp `latest_commit` on the touched set while unchanged records stay open with `version_end = 0`.
+**Branch Management**: Auto-detect current git branch; warn only when creating a NEW graph on non-`main` branch (not when copying). Support `hylla branch copy` to duplicate graphs to feature branches and in-place updates for development, this prevents rerunning LLM calls for the whole project when only a few blocks got changed on the new version or whatever. Version tracking uses closed intervals where `version_end == MaxInt64` means “current/open”; on each Activation we stamp `latest_commit` on the touched set while unchanged records stay open with `version_end = MaxInt64`.
 
 ### Diff scope
 
 -   Load `last_processed_commit` and set `target_commit`
--   Compute `git diff --name-status -M -C <last_processed_commit> <target_commit>`
+-   Compute a name‑status diff with rename/copy detection (`-M -C` equivalent) via go-git between `<last_processed_commit>` and `<target_commit>`
 -   Cases:
--   -   Added → create new records at snapshot S
--   -   Modified → close‑and‑create for changed items
--   -   Deleted → close prior records at S‑1 (no new record)
--   -   Renamed (filesystem path changed, import path unchanged) → update `file_path` only; IDs remain stable
--   -   Import path moved (e.g., package relocated under a new path or module path changed) → IDs change; treat as close‑and‑create (close prior at S‑1; create new at S)
+    -   Added → create new records at snapshot S
+    -   Modified → close‑and‑create for changed items
+    -   Deleted → close prior records at S‑1 (no new record)
+    -   Renamed (filesystem path changed, import path unchanged) → update `file_path` only; IDs remain stable
+    -   Import path moved (e.g., package relocated under a new path or module path changed) → IDs change; treat as close‑and‑create (close prior at S‑1; create new at S)
 
 ### Extraction and dependency resolution (Go-first)
 
@@ -672,10 +694,10 @@ type StoragePort interface {
     -   Statement nodes under changed declarations.
 -   For every item in I:
     -   Close the prior record by setting `version_end = S-1` (or edge facet `version_end = S-1`).
-    -   Create a new record with `version_start = S` and `version_end = 0` (open/current).
+    -   Create a new record with `version_start = S` and `version_end = MaxInt64` (open/current).
     -   Set `introduced_commit = target_commit` and `latest_commit = target_commit` (edge facets for edges).
     -   Tag new nodes with `run_id = $current_run` and retarget edges to the new UIDs.
--   For every non-impacted node/edge currently open: do not mutate; they stay open with `version_end = 0` and retain their prior `latest_commit`.
+-   For every non-impacted node/edge currently open: do not mutate; they stay open with `version_end = MaxInt64` and retain their prior `latest_commit`.
 -   Mark an `ingest.Task` as `structural_done` for each newly created declaration record.
 
 **Enrichment (txn B)**
@@ -727,7 +749,7 @@ _:b <node_domain> "code" .
 _:b <repo_ref> "github.com/evanmschultz/hylla@main" .
 _:b <id> "github.com/evanmschultz/hylla/internal/ingest/Process" .
 _:b <version_start> "1020004" .
-_:b <version_end> "0" .
+_:b <version_end> "9223372036854775807" .
 _:b <block_kind> "func" .
 _:b <visibility> "public" .
 _:b <content> "func Process(...) { ... }" .
@@ -909,11 +931,13 @@ Prompt templates: embed typed templates (per `block_kind`, `visibility`, `intern
 
 ## 8) Versioning & Time Travel
 
-### Ingest snapshots
+### Version intervals (semantic)
 
--   Closed intervals with open-ended current: `version_start` is the snapshot when a record becomes valid (inclusive); `version_end == 0` means “still current”. On each run at snapshot S:
-    -   Impacted items: close the prior record at `S-1` (set its `version_end = S-1`), then create a new record with `version_start = S`, `version_end = 0`, and `latest_commit = target_commit`.
-    -   Unchanged items: no write; they remain open with `version_end = 0` from the last time they changed.
+-   Closed intervals with open-ended current: `version_start` and `version_end` store semver-encoded ints (`major*1_000_000 + minor*1_000 + patch`); `version_end = MaxInt64` marks “still current”.
+-   On each run at version V:
+    -   Impacted items: close the prior record at `V-1` (or previous semver int) by setting `version_end = V-1` (or prior), then create a new record with `version_start = V`, `version_end = MaxInt64`, `version_semver_str = <exact tag or pseudo>`, `version_timestamp = <commit committer unix>`, and `latest_commit = target_commit`.
+    -   Unchanged items: no write; they remain open with `version_end = MaxInt64` from the last time they changed.
+    -   For pseudo/untagged (0.0.0) versions, set `version_semver_int = 0`, `version_semver_str = pseudo string`, and use `version_timestamp` for ordering when comparing untagged records.
 
 > [!IMPORTANT] NOTE:
 >
@@ -927,8 +951,8 @@ Prompt templates: embed typed templates (per `block_kind`, `visibility`, `intern
 
 ### Queries
 
--   Current view: obtain `current_snapshot` from `repo.Metadata` and filter `version_start <= current_snapshot <= version_end` (with `version_end == 0` treated as open/current), alongside `repo_ref` and domain/type
--   Time‑travel: `version_start <= V <= version_end` (with `version_end == 0` treated as open/current)
+-   Current view: obtain desired version as semver-int (or pseudo) and filter `version_start <= version_int_query` AND `version_end >= version_int_query`, alongside `repo_ref` and domain/type; for pseudo/untagged compare `version_timestamp` if `version_int_query` is 0.
+-   Time‑travel: `version_start <= V` AND `version_end >= V` (V = semver-int); if V == 0, also apply timestamp logic.
 
 ### Deletions
 
@@ -941,6 +965,7 @@ Prompt templates: embed typed templates (per `block_kind`, `visibility`, `intern
 -   Schema bootstrap idempotence
 -   Index efficacy on `repo_ref`, `id`, type predicates, version ints
 -   Version close-and-create transitions; edge facet reads/writes
+-   go-git rename/copy detection benchmark against fixture repo history (ensure parity with `git diff -M -C` expectations)
 
 ### Ingest tests with fixture repos (`testdata/`)
 
@@ -981,21 +1006,24 @@ Coverage target: ≥90% for all code.
 
 ## 10) Queries & Time Travel (DQL Examples)
 
+**Cheat sheet (version filters using semver-int + `MaxInt64` sentinel)**
+- Current view: obtain `cs` as the current semver-int (or pseudo) — e.g., from the latest tag or stored `current_version_int`; filter `le(version_start, cs) AND ge(version_end, cs)`. If `cs == 0` (pseudo/untagged), also order by `version_timestamp`.
+- Time-travel to version `V`: filter `le(version_start, V) AND ge(version_end, V)`; if `V == 0`, apply `version_timestamp` to break ties among untagged records.
+- Open/current rows use `version_end = MaxInt64`; no OR clauses are needed.
+
 ### Current view
 
-Hylla allows arbitrary queries; it does not force internal snapshot filters. The system is designed to keep graphs complete (mandatory preflight; automatic cleanup on structural failure; resume on enhancement). For deterministic results, most queries should filter by version (Git tag as used in go.mod) or by commit hash. Snapshot filtering is an internal time‑travel mechanism; use it only when you intentionally need a historical view of the graph.
-
-Convention: `version_end == 0` means the record is open/current.
+Hylla allows arbitrary queries; it does not force internal version filters. The system is designed to keep graphs complete (mandatory preflight; automatic cleanup on structural failure; resume on enhancement). For deterministic results, most queries should filter by semantic version (Git tag as used in go.mod) or by commit hash. Version filtering uses semver-int intervals; open/current rows use `version_end = MaxInt64`.
 
 ```dql
 {
   snap(func: eq(repo_ref, "github.com/evanmschultz/hylla@main")) @filter(type(repo.Metadata)) {
-    cs as current_snapshot
+    cs as current_version_int  # semver encoded; fallback to latest tag-derived int if not stored
   }
   q(func: eq(repo_ref, "github.com/evanmschultz/hylla@main"))
     @filter(type(code.Block)
       AND le(version_start, val(cs))
-      AND (eq(version_end, 0) OR gt(version_end, val(cs)))) {
+      AND ge(version_end, val(cs))) {
     uid
     id
     block_kind
@@ -1011,8 +1039,8 @@ Convention: `version_end == 0` means the record is open/current.
 {
   q(func: eq(repo_ref, "github.com/evanmschultz/hylla@main"))
     @filter(type(code.Block)
-      AND le(version_start, 1020003)
-      AND (eq(version_end, 0) OR gt(version_end, 1020003))) {
+      AND le(version_start, 2001003)    # example: v2.1.3 -> 2,001,003
+      AND ge(version_end, 2001003)) {
     uid
     id
     summary
@@ -1284,7 +1312,7 @@ Current view filtered by current_snapshot:
 {
   snap(func: eq(repo_ref, "github.com/evanmschultz/hylla@main")) @filter(type(repo.Metadata)) { cs as current_snapshot }
   q(func: eq(repo_ref, "github.com/evanmschultz/hylla@main"))
-    @filter(type(code.Block) AND le(version_start, val(cs)) AND (eq(version_end, 0) OR gt(version_end, val(cs)))) {
+    @filter(type(code.Block) AND le(version_start, val(cs)) AND ge(version_end, val(cs))) {
     id
     block_kind
     level
@@ -1351,3 +1379,22 @@ Given a small Go repo with renames and interface calls, running `hylla update` b
 -   SCCs and `level` assigned for blocks in the touched subgraph
 -   Two-phase ingest (Structural → Enrichment), crash-safe via ingest ledger; idempotent via `input_digest`
 -   Activation sets `repo.Metadata.current_snapshot` atomically and advances `last_processed_commit` to `target_commit`
+
+## 13) Cross-Language Import Units (Post-MVP)
+
+-   Scope now remains Go-only; this section records the forward design so IDs stay consistent when other languages arrive.
+-   Definition of “package/import unit” by language: Go → import path (module + package dir); Python → dotted module/package (including namespace packages); others follow their native import semantics.
+-   IDs stay import-path based; Go keeps SIV major segment, Python has no SIV. No origin prefixes.
+-   Metadata per package node (when added later): `language`, `package_kind` (package|module|namespace), `import_path`, optional list of physical paths for namespace packages.
+-   Allowed contains edges: Project → Package(import unit); Package(kind=package) → Package(kind=module) for submodules; Package → Block.
+-   Roll-up: Block → Package(import unit) → Project, regardless of language. Cross-repo edges remain out of scope; traversal across repos uses IDs + module metadata client-side.
+
+## 14) Post-MVP Backlog & Ideas
+
+-   GraphQL delivery adapter (HTTP) over retriever/ingest for remote clients, auth/RBAC, and shaped projections; not required for OSS/MVP.
+
+-   **Docs pipeline (post-MVP)**: Parse/ID sections first (stable section IDs), chunk within sections, embed immediately; run a later LLM pass to detect code references and create edges **from code to docs**. In-repo docs share the repo_ref; external docs live in their own repo_ref but still receive code→docs edges (post-MVP when cross-repo edges are allowed).
+-   **Chunking heuristics**: Code docs → section-aware chunks (~400–800 tokens, minimal overlap, respect headings). Papers → larger flat chunks (~1200–1500 tokens, 10–20% overlap). Measure and tune when implementing docs/papers.
+-   **Important comments signal**: Enrichment task to extract TODO / FIXME / WARNING / DEPRECATED-style comments; store as a typed list (indexed) per block/package for fast filtering; keep full text in content. Deferred to post-MVP.
+-   **Edge summaries (consider)**: Only complex edges (calls, documents, cross-domain) may merit summaries/embeddings; hierarchical `contains` stays summary-free. Decide post-MVP based on value vs cost.
+-   **Edge direction principle**: For non-code content, edges originate at the volatile thing (code) and point to the referent (docs/papers). This aids branch duplication and impact analysis; implement once docs/papers ingestion is added.
