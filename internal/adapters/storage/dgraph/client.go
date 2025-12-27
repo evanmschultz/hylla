@@ -9,12 +9,12 @@ import (
 	"github.com/dgraph-io/dgo/v250/protos/api"
 )
 
-// Client wraps the Dgraph Go client.
+// Client wraps the Dgraph Go client for storage operations.
 type Client struct {
 	inner *dgo.Dgraph
 }
 
-// Open creates a Dgraph client. If addr lacks a scheme, "dgraph://" is assumed.
+// Open connects to Dgraph for the configured address.
 func Open(addr string) (*Client, error) {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
@@ -30,7 +30,7 @@ func Open(addr string) (*Client, error) {
 	return &Client{inner: client}, nil
 }
 
-// Close releases underlying resources.
+// Close releases underlying resources owned by the client.
 func (c *Client) Close() error {
 	if c == nil || c.inner == nil {
 		return nil
@@ -39,7 +39,7 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// SetSchema applies a schema alter operation.
+// SetSchema applies a schema alter operation for the configured client.
 func (c *Client) SetSchema(ctx context.Context, schema string) error {
 	if c == nil || c.inner == nil {
 		return fmt.Errorf("dgraph client is nil")
@@ -51,7 +51,7 @@ func (c *Client) SetSchema(ctx context.Context, schema string) error {
 	return nil
 }
 
-// Query runs a DQL query and returns the raw JSON response.
+// Query executes a DQL query and returns the raw JSON response.
 func (c *Client) Query(ctx context.Context, q string) ([]byte, error) {
 	if c == nil || c.inner == nil {
 		return nil, fmt.Errorf("dgraph client is nil")

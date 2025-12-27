@@ -1,3 +1,4 @@
+// Command hylla is the CLI entrypoint for the Hylla binary.
 package main
 
 import (
@@ -8,8 +9,10 @@ import (
 	"github.com/evanmschultz/hylla/internal/cli"
 )
 
+// version identifies the build for diagnostics and support.
 const version = "dev"
 
+// main wires dependencies and executes the CLI.
 func main() {
 	ctx := context.Background()
 

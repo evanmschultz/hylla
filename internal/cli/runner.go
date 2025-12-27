@@ -1,3 +1,4 @@
+// Package cli wires CLI commands to application services.
 package cli
 
 import (
@@ -6,17 +7,17 @@ import (
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
-// Runner is the minimal CLI entrypoint that wires injected dependencies.
+// Runner owns CLI execution with injected dependencies.
 type Runner struct {
 	logger ports.Logger
 }
 
-// NewRunner constructs a CLI runner with injected dependencies.
+// NewRunner builds a CLI runner for the current process.
 func NewRunner(logger ports.Logger) *Runner {
 	return &Runner{logger: logger}
 }
 
-// Run executes the CLI.
+// Run drives the CLI lifecycle for a single invocation.
 func (r *Runner) Run(ctx context.Context, args []string) error {
 	_ = ctx
 	_ = args

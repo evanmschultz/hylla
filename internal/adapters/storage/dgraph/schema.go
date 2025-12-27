@@ -1,3 +1,4 @@
+// Package dgraph provides Dgraph-specific storage adapters.
 package dgraph
 
 import (
@@ -7,18 +8,18 @@ import (
 	"strings"
 )
 
-// SchemaSetter represents the minimal Dgraph client behavior needed for schema installs.
+// SchemaSetter abstracts schema mutation for adapter testing and DI.
 type SchemaSetter interface {
 	SetSchema(ctx context.Context, schema string) error
 }
 
-// SchemaInstaller installs a Dgraph schema in an idempotent way.
+// SchemaInstaller applies the canonical Dgraph schema for Hylla.
 type SchemaInstaller struct {
 	setter SchemaSetter
 	schema string
 }
 
-// NewSchemaInstaller constructs a schema installer with the provided schema text.
+// NewSchemaInstaller validates inputs and prepares a schema installer.
 func NewSchemaInstaller(setter SchemaSetter, schema string) (*SchemaInstaller, error) {
 	schema = strings.TrimSpace(schema)
 	if schema == "" {
@@ -33,7 +34,7 @@ func NewSchemaInstaller(setter SchemaSetter, schema string) (*SchemaInstaller, e
 	}, nil
 }
 
-// LoadSchemaFile reads a schema file from disk.
+// LoadSchemaFile loads the canonical schema text from disk.
 func LoadSchemaFile(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", fmt.Errorf("schema path is empty")
@@ -49,7 +50,7 @@ func LoadSchemaFile(path string) (string, error) {
 	return schema, nil
 }
 
-// Install applies the schema. Dgraph schema alters are idempotent for identical schemas.
+// Install applies the schema in a safe, repeatable way.
 func (i *SchemaInstaller) Install(ctx context.Context) error {
 	if i == nil {
 		return fmt.Errorf("schema installer is nil")

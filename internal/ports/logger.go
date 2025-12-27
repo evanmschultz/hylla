@@ -1,6 +1,7 @@
+// Package ports defines the interfaces that decouple core behavior from adapters.
 package ports
 
-// Logger captures the minimal structured logging behavior used by the app.
+// Logger defines the minimal structured logging surface needed across the app.
 type Logger interface {
 	Debug(msg string, keyvals ...any)
 	Info(msg string, keyvals ...any)

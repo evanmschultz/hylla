@@ -1,3 +1,4 @@
+// Package dgraph tests exercise the Dgraph storage adapter.
 package dgraph
 
 import (
@@ -14,9 +15,11 @@ import (
 )
 
 const (
+	// dgraphImage pins the integration test container to a known release.
 	dgraphImage = "dgraph/standalone:v25.1.0"
 )
 
+// startDgraph provisions a disposable Dgraph container for integration tests.
 func startDgraph(t *testing.T) (context.Context, *Client) {
 	t.Helper()
 
@@ -72,6 +75,7 @@ func startDgraph(t *testing.T) (context.Context, *Client) {
 	return ctx, client
 }
 
+// openWithRetry waits for Dgraph to accept requests before proceeding.
 func openWithRetry(ctx context.Context, addr string, timeout time.Duration) (*Client, error) {
 	deadline := time.Now().Add(timeout)
 	var lastErr error
@@ -93,6 +97,7 @@ func openWithRetry(ctx context.Context, addr string, timeout time.Duration) (*Cl
 	return nil, lastErr
 }
 
+// dockerUnavailable reports whether an error indicates Docker is unreachable.
 func dockerUnavailable(err error) bool {
 	if err == nil {
 		return false
@@ -114,6 +119,7 @@ func dockerUnavailable(err error) bool {
 	}
 }
 
+// loadSchema reads the canonical schema used in integration tests.
 func loadSchema(t *testing.T) string {
 	t.Helper()
 
@@ -125,6 +131,7 @@ func loadSchema(t *testing.T) string {
 	return schema
 }
 
+// TestSchemaInstaller_Idempotent verifies schema installs are repeatable.
 func TestSchemaInstaller_Idempotent(t *testing.T) {
 	ctx, client := startDgraph(t)
 	schema := loadSchema(t)
@@ -142,6 +149,7 @@ func TestSchemaInstaller_Idempotent(t *testing.T) {
 	}
 }
 
+// TestVersionIntervals_FilterByInterval validates interval filtering behavior.
 func TestVersionIntervals_FilterByInterval(t *testing.T) {
 	ctx, client := startDgraph(t)
 	schema := loadSchema(t)
