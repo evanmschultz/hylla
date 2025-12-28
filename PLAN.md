@@ -547,7 +547,7 @@ Snapshot definition and naming:
 -   `ledger/dgraph`: task persistence (or `ledger/memory` in tests)
 -   `observability/logging`: use `github.com/charmbracelet/log` for CLI-friendly structured logging
 
--   `api/mcp`: MCP server adapter (stdio by default, optional HTTP) exposing a narrow method set for editors/agents; shares retriever/ingest services; explicitly disallows zen/serena MCPs.
+-   `api/mcp`: MCP server adapter (stdio by default, optional HTTP) exposing a narrow method set for editors/agents; shares retriever/ingest services
 
 LLM/embedding provider modes (MVP):
 
@@ -596,7 +596,7 @@ type StoragePort interface {
 - Purpose: expose a lightweight agent/editor interface without duplicating business logic. Adapter lives in `internal/adapters/api/mcp` and invokes retriever (read) and ingest orchestrator (write).
 - Methods (initial set): `status(repo_ref)`, `update(repo_ref, target_commit?)`, `query(searchRequest)`, `find_references(blockID, depth, snapshot?)`.
 - Transport: stdio or Unix socket by default; JSON-RPC style payloads; bearer token optional for local dev, required in daemon/remote mode. HTTP transport may be added later but is not required for MVP.
-- Constraints: prohibited MCPs (zen/serena) remain excluded; package as a separate binary or CLI subcommand to keep core clean.
+- package as a separate binary or CLI subcommand to keep core clean.
 - Telemetry: reuses logger/metrics/tracing ports; no new global singletons.
 
 ### CLI retrieval vs server modes

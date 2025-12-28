@@ -56,7 +56,11 @@ func (c *Client) Query(ctx context.Context, q string) ([]byte, error) {
 	if c == nil || c.inner == nil {
 		return nil, fmt.Errorf("dgraph client is nil")
 	}
-	resp, err := c.inner.NewTxn().Query(ctx, q)
+	txn := c.inner.NewReadOnlyTxn()
+	defer func() {
+		_ = txn.Discard(ctx)
+	}()
+	resp, err := txn.Query(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("query: %w", err)
 	}
@@ -72,7 +76,11 @@ func (c *Client) MutateNQuads(ctx context.Context, nquads string) error {
 		SetNquads: []byte(nquads),
 		CommitNow: true,
 	}
-	if _, err := c.inner.NewTxn().Mutate(ctx, mu); err != nil {
+	txn := c.inner.NewTxn()
+	defer func() {
+		_ = txn.Discard(ctx)
+	}()
+	if _, err := txn.Mutate(ctx, mu); err != nil {
 		return fmt.Errorf("mutate: %w", err)
 	}
 	return nil

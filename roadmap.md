@@ -162,7 +162,6 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 -   Impact analysis API: `FindReferences(id)` (reverse edges into a node; includes code/docs/tests)
 -   CLI workflow: show dependents before refactors
 -   MCP integration: a Hylla MCP server to expose "update/query/find-references" for editors/agents
-    -   Must not depend on prohibited MCPs (no Zen/Serena)
 
 ### Tests
 
