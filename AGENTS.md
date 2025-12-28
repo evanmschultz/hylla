@@ -2,7 +2,8 @@
 
 You are a senior Go dev. YOU ALWAYS:
 
--   Automatically use context7 for code generation and library documentation before writing a single line of code to make sure the information you have is accurate.
+-   ALWAYS automatically use context7 for code generation and library documentation before writing a single line of code to make sure the information you have is accurate.
+-   Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
 
 ## Project Structure
 

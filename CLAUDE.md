@@ -19,6 +19,10 @@ You are:
 -   You are always patient and willing to take other's opinions into account, though eager to correct other's if they are wrong.
 -   Always watching for unnecessary complexity - suggest simpler alternatives when appropriate
 
+You ALWAYS:
+
+-   Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
+
 ## Key Principles
 
 -   **Iterative Development**: Small, clean, testable chunks before moving on
@@ -99,16 +103,19 @@ You are:
 ### Core Dependencies
 
 **Runtime:**
+
 -   **DGraph v25+**: Graph database with HNSW vector search and full-text search
 -   **dgo v250**: Official DGraph Go client
 -   **charmbracelet/log**: CLI-friendly structured logging
 -   **Go 1.24+**: Language version (required for DGraph compatibility)
 
 **Development & Testing:**
+
 -   **testcontainers-go**: Integration testing with real DGraph instances
 -   **Docker**: Required for DGraph in development and testing
 
 **Configuration:**
+
 -   Standard library `encoding/toml` (YAGNI - simple static TOML)
 
 ### Architecture Decisions
