@@ -50,3 +50,13 @@ Consider adding Dockerfiles if:
 Dgraph integration tests will skip when Docker is unavailable. If Docker is
 running, those tests will start a container and exercise schema install and
 version-interval queries.
+
+## Tooling requirements (Go structural ingest)
+
+Hylla's Go ingest relies on two external components:
+
+- `gopls` is required on the system PATH. Install with `go install golang.org/x/tools/gopls@latest`
+  and ensure `GOBIN` (or `$GOPATH/bin`) is on PATH.
+- Tree-sitter is used via Go bindings in the Hylla binary (no separate runtime
+  binary). When building from source, a C toolchain may be required by the
+  bindings; prebuilt releases avoid this.

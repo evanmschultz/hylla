@@ -13,6 +13,7 @@ version_start: int .
 version_end: int . # Open/current records use MaxInt64 sentinel.
 version_semver_str: string .
 version_timestamp: int . # Git committer unix seconds UTC (pseudo/untagged ordering)
+go_version: string .
 
 # Common build-context labels
 build_goos: [string] @index(exact) .
@@ -79,6 +80,7 @@ type code.Project {
   node_domain
   version_start
   version_end
+  go_version
   content
   content_embedding
   summary

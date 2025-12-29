@@ -36,6 +36,7 @@ Thumbs.db
 # Project specific
 /tmp/
 *.log
+hylla
 
 # Agent ignores
 .claude/commands

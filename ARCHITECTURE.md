@@ -62,6 +62,7 @@ Status: Draft aligned with PLAN.md (2025-11-24)
 -   `internal/core/` – domain types, enums, value objects, pure services (IDs, snapshots, SCC/leveling, impacted-set).
 -   `internal/ports/` – interfaces: StoragePort, GitPort, ParserPort, LSPPort, EnrichmentPort, LedgerPort, Clock, Logger, Metrics, Retriever.
 -   `internal/lang/go/` – Go-specific logic (parsing, ID shaping, build labels, test detection).
+-   `internal/lang/go/resolve` – Go-specific resolver that combines parser + LSP data into definitions/IDs.
 -   `internal/lang/<future>/` – placeholders for other languages.
 -   `internal/ingest/` – application services: diff planning, structural writer, enrichment runner, activation, crash-recovery (ledger).
 -   `internal/retrieval/` – read-path utilities (hybrid search, FindReferences).

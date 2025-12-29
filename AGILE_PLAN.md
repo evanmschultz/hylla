@@ -1,6 +1,6 @@
 # Hylla Agile Phases (aligned to PLAN.md & ARCHITECTURE.md)
 
-Status: 2025-12-26 — CLI default direct retrieval; MCP stdio; GraphQL deferred/opt-in
+Status: 2025-12-28 — Phase 2 complete (structural ingest, dependency edges, build labels, tests, SCC/levels)
 
 ## Phase 0 — Doc Hygiene (Immediate)
 
@@ -20,11 +20,18 @@ Status: Complete (2025-12-26)
 
 ## Phase 2 — Structural Ingest (Go-first)
 
--   [ ] Core + ports first: add `internal/core` domain types and `internal/ports` (Storage, GitDiff, Parser, LSP, IDBuilder, BuildLabeler, TestDetector, Clock). Add `internal/lang/go` DTOs and Go-specific helpers (ID shaping, build tags, `is_test`, `internal`).
--   [ ] Adapters: git (rename/copy), parser (Tree-sitter), LSP (gopls), ID builder, build labels, is_test detection.
--   [ ] Structural ingest pipeline: diff → plan → parse → resolve → write to Dgraph with `run_id` staging; rollback on failure. (Integration-first: real Dgraph, real gopls, real tree-sitter; avoid mocks.)
--   [ ] SCC + level computation on impacted subgraph; dependency slices and receiver_type edges.
--   [ ] Tooling requirements & errors: `gopls` must be installed on PATH (preflight check with clear fix instructions). Tree-sitter uses Go bindings (cgo/toolchain required when building from source).
+Status: In progress (2025-12-29) — dependency relation maps + external version maps pending
+
+-   [x] Core + ports first: add `internal/core` domain types and `internal/ports` (Storage, GitDiff, Parser, LSP, IDBuilder, BuildLabeler, TestDetector, Clock). Add `internal/lang/go` DTOs and Go-specific helpers (ID shaping, build tags, `is_test`, `internal`).
+-   [x] Adapters: git (rename/copy), parser (Tree-sitter), LSP (gopls), ID builder, build labels, is_test detection.
+-   [x] Structural ingest pipeline: diff → plan → parse → resolve → write to Dgraph with `run_id` staging; rollback on failure. (Integration-first: real Dgraph, real gopls, real tree-sitter; avoid mocks.)
+-   [x] SCC + level computation on impacted subgraph; dependency slices and receiver_type edges.
+-   [x] AST-based dependency relation classification for `code.depends_on` (calls/uses_type/reads/writes/converts/asserts/embeds/implements/panics).
+-   [x] Expand integration coverage for build tags, test entrypoints, and dependency edges (no mocks).
+-   [x] Tooling requirements & errors: `gopls` must be installed on PATH (preflight check with clear fix instructions). Tree-sitter uses Go bindings (cgo/toolchain required when building from source).
+-   [ ] Store dependency relation maps on blocks (`dependency_relations_project|third_party|stdlib`) and make `code.depends_on` structural-only. (PLAN.md §3 code.Block predicates, §3 Edges, §3 Three Dependency Slices)
+-   [ ] Store external dependency version maps (`deps_third_party_versions`, `deps_stdlib_versions` from go.mod/toolchain). (PLAN.md §3 code.Block predicates, §3 code.Project, §3 Three Dependency Slices)
+-   [ ] Add introduced/definition metadata fields and semantics for versioning (`introduced_*`, `definition_*`, `latest_commit`). (PLAN.md §3 Shared predicates, §3 code.Block predicates, §3 code.Package, §3 code.Project)
 
 ## Phase 3 — Enrichment
 

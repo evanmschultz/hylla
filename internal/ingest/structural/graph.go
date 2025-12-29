@@ -1,0 +1,299 @@
+// Package structural orchestrates structural ingest for code.
+package structural
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/evanmschultz/hylla/internal/core"
+)
+
+// assignDependencySlices fills denormalized dependency slices on blocks.
+func assignDependencySlices(
+	blocks map[string]core.Block,
+	deps map[string]core.DependencyEdge,
+	blockPackages map[string]string,
+	packageImports map[string]map[string]struct{},
+	packages map[string]core.Package,
+) {
+	projectDeps := make(map[string]map[string]struct{}, len(blocks))
+	for _, dep := range deps {
+		if _, ok := blocks[dep.FromID]; !ok {
+			continue
+		}
+		if _, ok := blocks[dep.ToID]; !ok {
+			continue
+		}
+		if projectDeps[dep.FromID] == nil {
+			projectDeps[dep.FromID] = make(map[string]struct{})
+		}
+		projectDeps[dep.FromID][dep.ToID] = struct{}{}
+	}
+
+	for id, block := range blocks {
+		block.DepsProject = sortedKeys(projectDeps[id])
+		pkgID := blockPackages[id]
+		modulePath := packages[pkgID].ModulePath
+		imports := packageImports[pkgID]
+
+		stdlib := make(map[string]struct{})
+		thirdParty := make(map[string]struct{})
+		for imp := range imports {
+			switch classifyImportPath(imp, modulePath) {
+			case importStdlib:
+				stdlib[imp] = struct{}{}
+			case importThirdParty:
+				thirdParty[imp] = struct{}{}
+			case importProject:
+				// Project imports are captured by block dependencies.
+			}
+		}
+
+		block.DepsStdlib = sortedKeys(stdlib)
+		block.DepsThirdParty = sortedKeys(thirdParty)
+		blocks[id] = block
+	}
+}
+
+// assignSCCAndLevels computes SCC metadata and dependency levels for blocks.
+func assignSCCAndLevels(blocks map[string]core.Block, deps map[string]core.DependencyEdge, repoRef core.RepoRef, snapshot int64) {
+	if len(blocks) == 0 {
+		return
+	}
+	adjacency := buildAdjacency(blocks, deps)
+	nodes := sortedMapKeys(adjacency)
+	components := tarjanSCC(nodes, adjacency)
+
+	sccIDByNode := make(map[string]string, len(blocks))
+	sccSizeByNode := make(map[string]int, len(blocks))
+	for _, comp := range components {
+		sort.Strings(comp)
+		sccID := sccHash(repoRef, snapshot, comp)
+		for _, node := range comp {
+			sccIDByNode[node] = sccID
+			sccSizeByNode[node] = len(comp)
+		}
+	}
+
+	levelBySCC := computeSCCLevels(adjacency, sccIDByNode)
+	for id, block := range blocks {
+		block.SCCID = sccIDByNode[id]
+		block.SCCSize = sccSizeByNode[id]
+		block.Level = levelBySCC[block.SCCID]
+		blocks[id] = block
+	}
+}
+
+// sccHash builds a deterministic SCC identifier scoped to a repo snapshot.
+func sccHash(repoRef core.RepoRef, snapshot int64, members []string) string {
+	parts := []string{
+		repoRef.String(),
+		strconv.FormatInt(snapshot, 10),
+		strings.Join(members, ","),
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
+	return hex.EncodeToString(sum[:])
+}
+
+// buildAdjacency builds an adjacency list for dependency edges within the block set.
+func buildAdjacency(blocks map[string]core.Block, deps map[string]core.DependencyEdge) map[string][]string {
+	adjacency := make(map[string][]string, len(blocks))
+	for id := range blocks {
+		adjacency[id] = nil
+	}
+	for _, dep := range deps {
+		if _, ok := blocks[dep.FromID]; !ok {
+			continue
+		}
+		if _, ok := blocks[dep.ToID]; !ok {
+			continue
+		}
+		adjacency[dep.FromID] = appendUnique(adjacency[dep.FromID], dep.ToID)
+	}
+	for _, edges := range adjacency {
+		sort.Strings(edges)
+	}
+	return adjacency
+}
+
+// tarjanSCC computes strongly connected components using Tarjan's algorithm.
+func tarjanSCC(nodes []string, adjacency map[string][]string) [][]string {
+	var (
+		index   int
+		stack   []string
+		onStack = make(map[string]bool, len(nodes))
+		indices = make(map[string]int, len(nodes))
+		lowlink = make(map[string]int, len(nodes))
+		result  [][]string
+	)
+
+	var strongConnect func(string)
+	strongConnect = func(node string) {
+		indices[node] = index
+		lowlink[node] = index
+		index++
+		stack = append(stack, node)
+		onStack[node] = true
+
+		for _, next := range adjacency[node] {
+			if _, ok := indices[next]; !ok {
+				strongConnect(next)
+				lowlink[node] = minInt(lowlink[node], lowlink[next])
+			} else if onStack[next] {
+				lowlink[node] = minInt(lowlink[node], indices[next])
+			}
+		}
+
+		if lowlink[node] == indices[node] {
+			var component []string
+			for {
+				n := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				onStack[n] = false
+				component = append(component, n)
+				if n == node {
+					break
+				}
+			}
+			result = append(result, component)
+		}
+	}
+
+	for _, node := range nodes {
+		if _, ok := indices[node]; !ok {
+			strongConnect(node)
+		}
+	}
+	return result
+}
+
+// computeSCCLevels assigns levels for SCCs where 0 indicates no outgoing deps.
+func computeSCCLevels(adjacency map[string][]string, sccIDByNode map[string]string) map[string]int {
+	outgoing := make(map[string]map[string]struct{})
+	for from, tos := range adjacency {
+		fromSCC := sccIDByNode[from]
+		for _, to := range tos {
+			toSCC := sccIDByNode[to]
+			if fromSCC == "" || toSCC == "" || fromSCC == toSCC {
+				continue
+			}
+			if outgoing[fromSCC] == nil {
+				outgoing[fromSCC] = make(map[string]struct{})
+			}
+			outgoing[fromSCC][toSCC] = struct{}{}
+		}
+	}
+
+	levels := make(map[string]int)
+	var dfs func(string) int
+	dfs = func(scc string) int {
+		if level, ok := levels[scc]; ok {
+			return level
+		}
+		maxChild := -1
+		for dep := range outgoing[scc] {
+			depLevel := dfs(dep)
+			if depLevel > maxChild {
+				maxChild = depLevel
+			}
+		}
+		if maxChild < 0 {
+			levels[scc] = 0
+		} else {
+			levels[scc] = maxChild + 1
+		}
+		return levels[scc]
+	}
+
+	sccs := make(map[string]struct{})
+	for _, scc := range sccIDByNode {
+		if scc == "" {
+			continue
+		}
+		sccs[scc] = struct{}{}
+	}
+	for scc := range sccs {
+		_ = dfs(scc)
+	}
+	return levels
+}
+
+// importClass labels a dependency for denormalized slicing.
+type importClass string
+
+const (
+	// importProject indicates a dependency within the current module.
+	importProject importClass = "project"
+	// importStdlib indicates a Go standard library dependency.
+	importStdlib importClass = "stdlib"
+	// importThirdParty indicates a third-party dependency.
+	importThirdParty importClass = "third_party"
+)
+
+// classifyImportPath assigns an import path to a dependency class.
+func classifyImportPath(path, modulePath string) importClass {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return importThirdParty
+	}
+	if modulePath != "" && strings.HasPrefix(path, modulePath) {
+		return importProject
+	}
+	if isStdlibImport(path) {
+		return importStdlib
+	}
+	return importThirdParty
+}
+
+// isStdlibImport reports whether an import path belongs to the standard library.
+func isStdlibImport(path string) bool {
+	if path == "C" {
+		return true
+	}
+	root := strings.Split(path, "/")[0]
+	return !strings.Contains(root, ".")
+}
+
+// sortedKeys returns a sorted slice of map keys.
+func sortedKeys(values map[string]struct{}) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// sortedMapKeys returns sorted keys for a map of string slices.
+func sortedMapKeys(values map[string][]string) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// appendUnique appends a value if it's not already present.
+func appendUnique(values []string, value string) []string {
+	for _, existing := range values {
+		if existing == value {
+			return values
+		}
+	}
+	return append(values, value)
+}
+
+// minInt returns the smaller of two ints.
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

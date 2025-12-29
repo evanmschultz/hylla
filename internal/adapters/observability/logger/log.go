@@ -96,6 +96,7 @@ func (l *Logger) SetPrefix(prefix string) {
 	l.inner.SetPrefix(prefix)
 }
 
+// toCharmLevel maps port log levels to Charmbracelet log levels.
 func toCharmLevel(level ports.LogLevel) log.Level {
 	switch level {
 	case ports.LogLevelDebug:

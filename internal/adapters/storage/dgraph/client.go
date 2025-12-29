@@ -85,3 +85,22 @@ func (c *Client) MutateNQuads(ctx context.Context, nquads string) error {
 	}
 	return nil
 }
+
+// DeleteNQuads applies an RDF N-Quads delete mutation and commits immediately.
+func (c *Client) DeleteNQuads(ctx context.Context, nquads string) error {
+	if c == nil || c.inner == nil {
+		return fmt.Errorf("dgraph client is nil")
+	}
+	mu := &api.Mutation{
+		DelNquads: []byte(nquads),
+		CommitNow: true,
+	}
+	txn := c.inner.NewTxn()
+	defer func() {
+		_ = txn.Discard(ctx)
+	}()
+	if _, err := txn.Mutate(ctx, mu); err != nil {
+		return fmt.Errorf("delete: %w", err)
+	}
+	return nil
+}

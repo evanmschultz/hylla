@@ -16,7 +16,7 @@ This document consolidates the Content Processing plan into a minimal, determini
 
 -   Deterministic extraction of Go code structure and dependencies via TreeSitter (CST) + LSP (gopls)
 -   ID scheme derived from import paths and symbols
--   Dgraph v25 schema for code domain types and typed edges with relation facets
+-   Dgraph v25 schema for code domain types, structural edges, and dependency relation maps
 -   Incremental updates via git diff with rename/copy detection
 -   Versioning and time-travel using integer versions plus git SHAs
 -   Branch management using repo_ref semantics
@@ -137,6 +137,12 @@ func BuildID(ctx context.Context, lsp LSPPort, fileURI string, pos Position) (st
 -   `node_domain` (enum: `code`|`docs`|`paper`|`metadata`)
 -   `dgraph.type`
 -   `version_start` (int; semver encoded), `version_end` (int; semver encoded, open/current records use `MaxInt64`), `version_semver_str` (string), `version_timestamp` (int64 git committer UTC for pseudo/untagged)
+-   `introduced_version` (int; first snapshot where this ID appears)
+-   `introduced_commit` (string; first commit where this ID appears)
+-   `definition_version_start` (int; when this node's own code/content last changed)
+-   `definition_version_end` (int; when this node's own code/content stopped being current)
+-   `definition_commit_start` (string; commit where this node's own code/content last changed)
+-   `definition_commit_end` (string; commit where this node's own code/content stopped being current)
 
 ### code.Block predicates
 
@@ -157,17 +163,27 @@ func BuildID(ctx context.Context, lsp LSPPort, fileURI string, pos Position) (st
 -   `deps_project` (list of strings, denormalized for search)
 -   `deps_third_party` (list of strings, denormalized for search)
 -   `deps_stdlib` (list of strings, denormalized for search)
+-   `deps_third_party_versions` (JSON map importPath→module version)
+-   `deps_stdlib_versions` (JSON map importPath→Go stdlib version)
+-   `dependency_relations_project` (JSON map blockID→[]relation)
+-   `dependency_relations_third_party` (JSON map importPath→[]relation)
+-   `dependency_relations_stdlib` (JSON map importPath→[]relation)
 -   `enriched` (bool), `enriched_at` (unix int)
 -   `enrichment_model` (JSON string; provider/interface/model used for this block's summary)
 -   `enrichment_run_id` (string; run that produced the summary)
 -   `is_test` (bool) — true when derived from Go test sources (see design note below)
 -   `external_docs` (JSON object map depID→docstring) for stdlib/third-party targets referenced by this block (see design note)
--   `latest_commit` (string), `introduced_commit` (string)
+-   `latest_commit` (string)
 -   `run_id` (string; transient tag during a run) — ULID generated at ingest start
 
 **Design Notes**:
 
--   Dependency slices (`deps_project`, `deps_third_party`, `deps_stdlib`) store IDs directly without suffix
+-   Dependency slices (`deps_project`, `deps_third_party`, `deps_stdlib`) store IDs/import paths directly without suffix
+-   Dependency relation maps capture **all** relation types for a given dependency target; `code.depends_on` is structural only
+-   `deps_third_party_versions` derives module versions from go.mod/go.sum (importPath→version)
+-   `deps_stdlib_versions` derives the Go standard library version from the module/toolchain (importPath→go_version)
+-   Dgraph schema does not provide a native map type; JSON maps are stored as serialized JSON strings in string predicates and validated before write.
+-   `introduced_*` fields are immutable per ID; `definition_*` fields move only when the node’s own code/content changes
 -   Blocks have `level` attribute for SCC traversal ordering
 -   `visibility` (public/private) + `internal` (bool) enable filtering: public API excludes both private blocks and `/internal/` packages > QUESTION: Does this address the question from `### code.Block predicates` section?
 -   `is_test` enables fast filtering of Go test code (derived from `_test.go` + `Test*/Benchmark*/Fuzz*/Example*` entrypoints) without conflating API visibility.
@@ -177,6 +193,8 @@ func BuildID(ctx context.Context, lsp LSPPort, fileURI string, pos Position) (st
 Attributes saved on `code.Package`:
 
 -   `id = <importPath>`; `parent_id = <project id>`
+-   `version_start`, `version_end`, `introduced_version`, `introduced_commit`
+-   `definition_version_start`, `definition_version_end`, `definition_commit_start`, `definition_commit_end`, `latest_commit`
 -   `summary`
 -   `summary_embedding`
 -   `content` (optional minimal listing)
@@ -192,6 +210,8 @@ Attributes saved on `code.Package`:
 Attributes saved on `code.Project`:
 
 -   `id = <module path>`
+-   `version_start`, `version_end`, `introduced_version`, `introduced_commit`
+-   `definition_version_start`, `definition_version_end`, `definition_commit_start`, `definition_commit_end`, `latest_commit`
 -   `summary`
 -   `summary_embedding`
 -   `content` (optional top README excerpt later)
@@ -204,22 +224,16 @@ Multi‑module repos: create one `code.Project` per `go.mod` under the same `rep
 ### Edges
 
 -   `code.contains` (Project→Package, Package→Declaration, Type→Method, Declaration→Statement)
--   `code.depends_on` (Block→Block) — emitted from declaration blocks and call‑expression statement blocks; targets are resolved via LSP
+-   `code.depends_on` (Block→Block) — structural dependency edge (no external edges); relation details live in `dependency_relations_*` maps
 -   `code.depends_on_package` (Package→Package) — package‑level import edges (derived from import declarations)
 -   `code.defines_value_of` (Const→Type) — for Go enum patterns
 
 ### Edge facets
 
--   `relation`: `calls|uses_type|implements|embeds|reads|writes|converts|asserts|panics`
--   `async`: bool (true for calls in a `go` statement)
--   `deferred`: bool (true for calls in a `defer` statement)
--   `line`, `col`: integers for call‑site location
--   `module_version`: third‑party version resolved via go.mod/go.sum
--   `version_start`, `version_end`: semver-encoded interval (closed); open/current edges set `version_end = MaxInt64`
--   `version_semver_str`: exact module version string (incl. prerelease/build or Go pseudo-version)
--   `version_timestamp`: git committer unix seconds (UTC) used when semver is pseudo/untagged for ordering within 0.0.0 space
--   `latest_commit`, `introduced_commit`: commit SHAs for edge provenance
-    -   `import_alias`: string (JSON). For call edges, JSON like {"alias":"j","importPath":"encoding/json"}. For package→package, JSON if an alias was used in import. Edge‑level `import_alias` captures the alias used at the specific call/import site; block‑level `import_aliases` lists all aliases declared in the block.
+-   `async`: bool (true for calls in a `go` statement; representative only)
+-   `deferred`: bool (true for calls in a `defer` statement; representative only)
+-   `line`, `col`: integers for a representative call‑site location (relation lists live in `dependency_relations_*`)
+-   `import_alias`: string (JSON). For package→package edges, JSON if an alias was used in import; block‑level `import_aliases` lists all aliases declared in the block.
 
 **Decision**: No cross‑repo edges in MVP. Clients/servers resolve across repos using IDs and module metadata.
 
@@ -262,6 +276,12 @@ version_start: int .
 version_end: int .  # semver-encoded; open/current records set to MaxInt64 sentinel
 version_semver_str: string .
 version_timestamp: int .  # git committer unix seconds UTC (used for pseudo/untagged ordering)
+introduced_version: int .
+introduced_commit: string .
+definition_version_start: int .
+definition_version_end: int .
+definition_commit_start: string .
+definition_commit_end: string .
 
 # Common build-context labels
 build_goos: [string] @index(exact) .
@@ -288,6 +308,11 @@ is_test: bool @index(hash) .
 deps_project: [string] @index(exact) .
 deps_third_party: [string] @index(exact) .
 deps_stdlib: [string] @index(exact) .
+deps_third_party_versions: string . # JSON map importPath->module version
+deps_stdlib_versions: string . # JSON map importPath->go_version
+dependency_relations_project: string . # JSON map blockID->[]relation
+dependency_relations_third_party: string . # JSON map importPath->[]relation
+dependency_relations_stdlib: string . # JSON map importPath->[]relation
 
 run_id: string @index(hash) .
 summary_context_ids: [string] .
@@ -326,6 +351,13 @@ type code.Project {
     node_domain
     version_start
     version_end
+    introduced_version
+    introduced_commit
+    definition_version_start
+    definition_version_end
+    definition_commit_start
+    definition_commit_end
+    latest_commit
     content
     content_embedding
     summary
@@ -348,6 +380,13 @@ type code.Package {
     is_test
     version_start
     version_end
+    introduced_version
+    introduced_commit
+    definition_version_start
+    definition_version_end
+    definition_commit_start
+    definition_commit_end
+    latest_commit
     content
     content_embedding
     summary
@@ -372,6 +411,12 @@ type code.Block {
     is_test
     version_start
     version_end
+    introduced_version
+    introduced_commit
+    definition_version_start
+    definition_version_end
+    definition_commit_start
+    definition_commit_end
     content
     content_embedding
     summary
@@ -387,6 +432,11 @@ type code.Block {
     deps_project
     deps_third_party
     deps_stdlib
+    deps_third_party_versions
+    deps_stdlib_versions
+    dependency_relations_project
+    dependency_relations_third_party
+    dependency_relations_stdlib
     run_id
     summary_context_ids
     enriched
@@ -394,7 +444,6 @@ type code.Block {
     enrichment_model
     enrichment_run_id
     latest_commit
-    introduced_commit
     code.depends_on
     code.defines_value_of
 }
@@ -429,13 +478,13 @@ type repo.Index {
 
 ### Three Dependency Slices (logical view)
 
-Dependencies are stored as `code.depends_on` (Block→Block) and `code.depends_on_package` (Package→Package) edges, and can be logically grouped:
+Dependencies are stored as `code.depends_on` (Block→Block, in-repo only) and `code.depends_on_package` (Package→Package) edges, and can be logically grouped:
 
 -   **Project**: Dependencies within the same repo_ref
--   **ThirdParty**: External module dependencies (with module_version facet on edges; full go.mod table stored on Project node)
--   **Language**: Standard library dependencies (simple import paths like `encoding/json`)
+-   **ThirdParty**: External module dependencies (import paths; module versions stored in `deps_third_party_versions`)
+-   **Language**: Standard library dependencies (import paths; Go stdlib version stored in `deps_stdlib_versions`)
 
-This grouping is for API convenience; storage truth is the edges with facets. We also materialize the three lists (`deps_project`, `deps_third_party`, `deps_stdlib`) on each block for fast equality search. Origin is implied by which list contains the dependency.
+This grouping is for API convenience; storage truth is the structural edges plus the relation maps on blocks. We also materialize the three lists (`deps_project`, `deps_third_party`, `deps_stdlib`) on each block for fast equality search. Origin is implied by which list contains the dependency.
 
 Package→package edges are included in MVP to support fast topology queries and cycle detection.
 
@@ -634,11 +683,11 @@ type StoragePort interface {
 ### Extraction and dependency resolution (Go-first)
 
 1. Parser (Tree‑sitter) extracts candidate blocks/symbols per changed file.
-2. LSP (gopls) loads packages on‑demand and is the authority for import paths and symbol resolution (Semantic Import Versioning, SIV, honored); it resolves referenced definitions to IDs; set `relation` facet on edges.
-3. Methods: record `receiver_type_id` for each method (fully-qualified type ID via LSP) and add an edge method → receiver type with `relation="uses_type"`.
-4. Build `code.depends_on` edges (one per referenced internal block); attach `module_version` for third‑party deps.
-5. Add `code.depends_on_package` edges from package import declarations (relation="imports").
-6. Populate denormalized lists for search: `deps_project`, `deps_third_party`, `deps_stdlib`.
+2. LSP (gopls) loads packages on‑demand and is the authority for import paths and symbol resolution (Semantic Import Versioning, SIV, honored); it resolves referenced definitions to IDs; record relation types in `dependency_relations_*` maps keyed by target ID or import path.
+3. Methods: record `receiver_type_id` for each method (fully-qualified type ID via LSP) and add a structural edge method → receiver type; add `uses_type` to `dependency_relations_project` for that target.
+4. Build `code.depends_on` edges (one per referenced internal block only); no external edges.
+5. Add `code.depends_on_package` edges from package import declarations (aliases captured in `import_alias` when present).
+6. Populate denormalized lists for search: `deps_project`, `deps_third_party`, `deps_stdlib`, plus version maps `deps_third_party_versions` and `deps_stdlib_versions`.
 7. Derive `is_test` for Go blocks from `_test.go` files and canonical Go test entrypoints (`Test*`, `Benchmark*`, `Fuzz*`, `Example*`).
 8. For external deps (stdlib/third‑party), fetch docstrings from LSP/godoc and store per block in `external_docs` map keyed by dep ID (truncate to reasonable size); reuse for enrichment to avoid re-querying LSP.
 9. No cross‑repo edges; external deps are represented by IDs and denormalized lists for client/server traversal.
@@ -755,8 +804,9 @@ _:b <block_kind> "func" .
 _:b <visibility> "public" .
 _:b <content> "func Process(...) { ... }" .
 
-# Create edge with facets
-_:b <code.depends_on> <0xabc> (relation="calls", module_version="v0.9.1") .
+# Create structural edge (relation details live on the block)
+_:b <code.depends_on> <0xabc> .
+_:b <dependency_relations_project> "{\"github.com/evanmschultz/hylla/internal/foo/Bar\":[\"calls\"]}" .
 
 # Tag with run_id for this ingest run
 _:b <run_id> "run-2025-09-02T12:34:56Z" .
@@ -1057,7 +1107,8 @@ Hylla allows arbitrary queries; it does not force internal version filters. The 
     @filter(type(code.Block)) {
     uid
     id
-    code.depends_on @facets(relation, module_version) {
+    dependency_relations_project
+    code.depends_on {
       uid
       id
       summary
@@ -1075,7 +1126,7 @@ Hylla allows arbitrary queries; it does not force internal version filters. The 
     @filter(type(code.Block)) {
     uid
     id
-    ~code.depends_on @facets(relation) {
+    ~code.depends_on {
       uid
       id
       file_path
@@ -1113,12 +1164,13 @@ func FindReferences(blockID string) ([]Reference, error) {
         refs(func: eq(id, $id)) @filter(type(code.Block)) {
             uid
             id
-            ~code.depends_on @facets(relation) {
+            ~code.depends_on {
                 uid
                 id
                 file_path
                 block_kind
                 summary
+                dependency_relations_project
             }
         }
     }`
@@ -1193,10 +1245,10 @@ _:m <receiver_type_id> "github.com/evanmschultz/hylla/internal/repo/Repository" 
 _:m <file_path> "internal/repo/repository.go" .
 _:m <version_start> "1020004" .
 
-# Edge: method uses its receiver type
-_:m <code.depends_on> _:typ (relation="uses_type") .
+# Structural edge: method depends on its receiver type
+_:m <code.depends_on> _:typ .
 
-# Edge: method calls a local function (illustrative)
+# Structural edge: method calls a local function (illustrative)
 _:callee <dgraph.type> "code.Block" .
 _:callee <node_domain> "code" .
 _:callee <repo_ref> "github.com/evanmschultz/hylla@main" .
@@ -1204,7 +1256,8 @@ _:callee <id> "github.com/evanmschultz/hylla/internal/repo/validateInput" .
 _:callee <block_kind> "func" .
 _:callee <visibility> "private" .
 _:callee <version_start> "1020004" .
-_:m <code.depends_on> _:callee (relation="calls") .
+_:m <code.depends_on> _:callee .
+_:m <dependency_relations_project> "{\"github.com/evanmschultz/hylla/internal/repo/Repository\":[\"uses_type\"],\"github.com/evanmschultz/hylla/internal/repo/validateInput\":[\"calls\"]}" .
 
 # Init function (treated like any block; gated on its deps)
 _:init <dgraph.type> "code.Block" .
@@ -1215,10 +1268,13 @@ _:init <block_kind> "init" .
 _:init <visibility> "private" .
 _:init <version_start> "1020004" .
 # Example dependency of init
-_:init <code.depends_on> _:typ (relation="uses_type") .
+_:init <code.depends_on> _:typ .
+_:init <dependency_relations_project> "{\"github.com/evanmschultz/hylla/internal/repo/Repository\":[\"uses_type\"]}" .
 
-# Third-party dependency with module version facet
-_:m <code.depends_on> <0x3party> (relation="calls", module_version="v1.2.3") .
+# Third-party dependency recorded via maps (no external edges)
+_:m <deps_third_party> "github.com/other/dep" .
+_:m <deps_third_party_versions> "{\"github.com/other/dep\":\"v1.2.3\"}" .
+_:m <dependency_relations_third_party> "{\"github.com/other/dep\":[\"calls\"]}" .
 
 # Contains (package -> blocks)
 _:pkg <code.contains> _:typ .
@@ -1288,7 +1344,8 @@ Receiver and method association:
   m(func: eq(id, "github.com/evanmschultz/hylla/internal/repo/Repository.Create")) @filter(type(code.Block)) {
     id
     receiver_type_id
-    code.depends_on @facets(relation) {
+    dependency_relations_project
+    code.depends_on {
       id
     }
   }
@@ -1375,8 +1432,9 @@ hylla update  # Runs incremental ingest
 Given a small Go repo with renames and interface calls, running `hylla update` builds a graph with:
 
 -   Stable IDs across file renames; IDs change only when import paths change (no origin prefixes)
--   `code.depends_on` edges per referenced block with facets `relation` and `module_version` where determinable
--   Three dependency slices materialized on each block: `deps_project`, `deps_third_party`, `deps_stdlib`
+-   `code.depends_on` edges per referenced internal block (structural only)
+-   Dependency relation maps per block: `dependency_relations_project`, `dependency_relations_third_party`, `dependency_relations_stdlib`
+-   Dependency slices + version maps per block: `deps_project`, `deps_third_party`, `deps_stdlib`, `deps_third_party_versions`, `deps_stdlib_versions`
 -   SCCs and `level` assigned for blocks in the touched subgraph
 -   Two-phase ingest (Structural → Enrichment), crash-safe via ingest ledger; idempotent via `input_digest`
 -   Activation sets `repo.Metadata.current_snapshot` atomically and advances `last_processed_commit` to `target_commit`

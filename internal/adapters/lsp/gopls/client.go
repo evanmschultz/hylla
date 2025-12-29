@@ -1,0 +1,690 @@
+// Package gopls implements the LSP port using the gopls language server.
+package gopls
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	golang "github.com/evanmschultz/hylla/internal/lang/go"
+	"golang.org/x/tools/go/packages"
+)
+
+// lspJSONRPCVersion identifies the JSON-RPC version used by LSP.
+const lspJSONRPCVersion = "2.0"
+
+// Client speaks LSP over stdio to gopls.
+type Client struct {
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	stdout   *bufio.Reader
+	rootURI  string
+	rootName string
+	opened   map[string]bool
+	content  map[string][]byte
+	mu       sync.Mutex
+	nextID   int64
+}
+
+// New starts gopls in stdio mode and performs initialization.
+func New(ctx context.Context, rootDir string) (*Client, error) {
+	rootDir = strings.TrimSpace(rootDir)
+	if rootDir == "" {
+		return nil, fmt.Errorf("root dir is empty")
+	}
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return nil, fmt.Errorf("abs root: %w", err)
+	}
+
+	cmd := exec.CommandContext(ctx, "gopls", "-mode=stdio")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("gopls stdin: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("gopls stdout: %w", err)
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start gopls: %w", err)
+	}
+
+	client := &Client{
+		cmd:      cmd,
+		stdin:    stdin,
+		stdout:   bufio.NewReader(stdout),
+		rootURI:  fileURI(absRoot),
+		rootName: filepath.Base(absRoot),
+		opened:   make(map[string]bool),
+		content:  make(map[string][]byte),
+	}
+	if err := client.initialize(ctx); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
+// Close shuts down the gopls process.
+func (c *Client) Close() error {
+	if c == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_ = c.call(ctx, "shutdown", nil, nil)
+	_ = c.notify(ctx, "exit", nil)
+
+	if c.cmd != nil {
+		return c.cmd.Wait()
+	}
+	return nil
+}
+
+// Definition resolves the canonical definition of the symbol at the given position.
+func (c *Client) Definition(ctx context.Context, fileURI string, pos golang.Position) (golang.Definition, error) {
+	if err := c.didOpen(ctx, fileURI); err != nil {
+		return golang.Definition{}, err
+	}
+	content, err := c.contentForURI(fileURI)
+	if err != nil {
+		return golang.Definition{}, err
+	}
+	lspPos := golang.PositionToUTF16(pos, content)
+	params := map[string]any{
+		"textDocument": map[string]any{"uri": fileURI},
+		"position":     map[string]any{"line": lspPos.Line, "character": lspPos.Column},
+	}
+	var raw json.RawMessage
+	if err := c.call(ctx, "textDocument/definition", params, &raw); err != nil {
+		return golang.Definition{}, err
+	}
+	loc, err := parseLocation(raw)
+	if err != nil {
+		return golang.Definition{}, err
+	}
+	if loc.URI != "" {
+		targetContent, err := c.contentForURI(loc.URI)
+		if err != nil {
+			return golang.Definition{}, err
+		}
+		loc.Range.Start = golang.PositionFromUTF16(loc.Range.Start, targetContent)
+		loc.Range.End = golang.PositionFromUTF16(loc.Range.End, targetContent)
+	}
+	return golang.Definition{
+		URI:      loc.URI,
+		Position: loc.Range.Start,
+	}, nil
+}
+
+// PackageInfo returns package metadata for the file; TODO: enrich with gopls.
+func (c *Client) PackageInfo(ctx context.Context, fileURI string) (golang.PackageInfo, error) {
+	path, err := uriToPath(fileURI)
+	if err != nil {
+		return golang.PackageInfo{}, err
+	}
+	info, err := packageInfoFromPath(ctx, path)
+	if err != nil {
+		return golang.PackageInfo{}, err
+	}
+	return info, nil
+}
+
+// References returns reference locations for the symbol at the given position.
+func (c *Client) References(ctx context.Context, fileURI string, pos golang.Position) ([]golang.Reference, error) {
+	if err := c.didOpen(ctx, fileURI); err != nil {
+		return nil, err
+	}
+	content, err := c.contentForURI(fileURI)
+	if err != nil {
+		return nil, err
+	}
+	lspPos := golang.PositionToUTF16(pos, content)
+	params := map[string]any{
+		"textDocument": map[string]any{"uri": fileURI},
+		"position":     map[string]any{"line": lspPos.Line, "character": lspPos.Column},
+		"context":      map[string]any{"includeDeclaration": true},
+	}
+	var raw json.RawMessage
+	if err := c.call(ctx, "textDocument/references", params, &raw); err != nil {
+		return nil, err
+	}
+	locations, err := parseLocations(raw)
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]golang.Reference, 0, len(locations))
+	for _, loc := range locations {
+		if loc.URI != "" {
+			targetContent, err := c.contentForURI(loc.URI)
+			if err != nil {
+				return nil, err
+			}
+			loc.Range.Start = golang.PositionFromUTF16(loc.Range.Start, targetContent)
+			loc.Range.End = golang.PositionFromUTF16(loc.Range.End, targetContent)
+		}
+		refs = append(refs, golang.Reference{
+			URI:   loc.URI,
+			Range: loc.Range,
+		})
+	}
+	return refs, nil
+}
+
+// initialize sends the LSP initialize request and the initialized notification.
+func (c *Client) initialize(ctx context.Context) error {
+	params := map[string]any{
+		"processId": os.Getpid(),
+		"rootUri":   c.rootURI,
+		"capabilities": map[string]any{
+			"workspace": map[string]any{
+				"workspaceFolders": true,
+			},
+		},
+		"workspaceFolders": []map[string]any{
+			{"uri": c.rootURI, "name": c.rootName},
+		},
+	}
+	var result json.RawMessage
+	if err := c.call(ctx, "initialize", params, &result); err != nil {
+		return fmt.Errorf("gopls initialize: %w", err)
+	}
+	if err := c.notify(ctx, "initialized", map[string]any{}); err != nil {
+		return fmt.Errorf("gopls initialized: %w", err)
+	}
+	return nil
+}
+
+// didOpen ensures a document is opened with gopls before queries.
+func (c *Client) didOpen(ctx context.Context, fileURI string) error {
+	c.mu.Lock()
+	opened := c.opened[fileURI]
+	if !opened {
+		c.opened[fileURI] = true
+	}
+	c.mu.Unlock()
+	if opened {
+		return nil
+	}
+
+	path, err := uriToPath(fileURI)
+	if err != nil {
+		return err
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read source: %w", err)
+	}
+	c.mu.Lock()
+	c.content[fileURI] = content
+	c.mu.Unlock()
+	params := map[string]any{
+		"textDocument": map[string]any{
+			"uri":        fileURI,
+			"languageId": "go",
+			"version":    1,
+			"text":       string(content),
+		},
+	}
+	return c.notify(ctx, "textDocument/didOpen", params)
+}
+
+// contentForURI returns cached file contents or reads them from disk.
+func (c *Client) contentForURI(fileURI string) ([]byte, error) {
+	if c == nil {
+		return nil, fmt.Errorf("client is nil")
+	}
+	c.mu.Lock()
+	if content, ok := c.content[fileURI]; ok {
+		c.mu.Unlock()
+		return content, nil
+	}
+	c.mu.Unlock()
+
+	path, err := uriToPath(fileURI)
+	if err != nil {
+		return nil, err
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read source: %w", err)
+	}
+	c.mu.Lock()
+	c.content[fileURI] = content
+	c.mu.Unlock()
+	return content, nil
+}
+
+// call sends a JSON-RPC request and waits for the matching response.
+func (c *Client) call(ctx context.Context, method string, params any, result any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	id := atomic.AddInt64(&c.nextID, 1)
+	req := map[string]any{
+		"jsonrpc": lspJSONRPCVersion,
+		"id":      id,
+		"method":  method,
+		"params":  params,
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return fmt.Errorf("marshal request: %w", err)
+	}
+	if err := writeMessage(c.stdin, payload); err != nil {
+		return err
+	}
+
+	for {
+		msg, err := readMessage(ctx, c.stdout)
+		if err != nil {
+			return err
+		}
+		if msg.Method != "" && msg.ID != nil {
+			if err := c.handleServerRequest(ctx, msg); err != nil {
+				return err
+			}
+			continue
+		}
+		if msg.ID == nil {
+			continue
+		}
+		if *msg.ID != id {
+			continue
+		}
+		if msg.Error != nil {
+			return fmt.Errorf("gopls %s: %s", method, msg.Error.Message)
+		}
+		if result != nil {
+			if err := json.Unmarshal(msg.Result, result); err != nil {
+				return fmt.Errorf("decode response: %w", err)
+			}
+		}
+		return nil
+	}
+}
+
+// notify sends a JSON-RPC notification with no response.
+func (c *Client) notify(ctx context.Context, method string, params any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	req := map[string]any{
+		"jsonrpc": lspJSONRPCVersion,
+		"method":  method,
+		"params":  params,
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return fmt.Errorf("marshal notification: %w", err)
+	}
+	return writeMessage(c.stdin, payload)
+}
+
+// handleServerRequest responds to gopls-initiated requests to avoid deadlocks.
+func (c *Client) handleServerRequest(ctx context.Context, msg rpcMessage) error {
+	_ = ctx
+	if c == nil {
+		return fmt.Errorf("client is nil")
+	}
+	if msg.ID == nil {
+		return nil
+	}
+	switch msg.Method {
+	case "workspace/configuration":
+		var params struct {
+			Items []struct{} `json:"items"`
+		}
+		_ = json.Unmarshal(msg.Params, &params)
+		result := make([]map[string]any, len(params.Items))
+		for i := range result {
+			result[i] = map[string]any{}
+		}
+		return c.respond(*msg.ID, result, nil)
+	case "window/workDoneProgress/create", "client/registerCapability", "client/unregisterCapability":
+		return c.respond(*msg.ID, nil, nil)
+	default:
+		return c.respond(*msg.ID, nil, nil)
+	}
+}
+
+// respond sends a JSON-RPC response payload to gopls.
+func (c *Client) respond(id int64, result any, errResp *rpcError) error {
+	payload := map[string]any{
+		"jsonrpc": lspJSONRPCVersion,
+		"id":      id,
+	}
+	if errResp != nil {
+		payload["error"] = errResp
+	} else {
+		payload["result"] = result
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal response: %w", err)
+	}
+	return writeMessage(c.stdin, raw)
+}
+
+// rpcMessage captures a JSON-RPC response envelope.
+type rpcMessage struct {
+	ID     *int64          `json:"id,omitempty"`
+	Method string          `json:"method,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *rpcError       `json:"error,omitempty"`
+}
+
+// rpcError captures a JSON-RPC error response.
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+// readMessage reads a single JSON-RPC message from the stream.
+func readMessage(ctx context.Context, r *bufio.Reader) (rpcMessage, error) {
+	var msg rpcMessage
+	length := 0
+
+	for {
+		select {
+		case <-ctx.Done():
+			return msg, ctx.Err()
+		default:
+		}
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return msg, fmt.Errorf("read header: %w", err)
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			break
+		}
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		if strings.EqualFold(parts[0], "Content-Length") {
+			value := strings.TrimSpace(parts[1])
+			parsed, err := strconv.Atoi(value)
+			if err != nil {
+				return msg, fmt.Errorf("parse content length: %w", err)
+			}
+			length = parsed
+		}
+	}
+	if length <= 0 {
+		return msg, fmt.Errorf("missing content length")
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return msg, fmt.Errorf("read body: %w", err)
+	}
+	if err := json.Unmarshal(payload, &msg); err != nil {
+		return msg, fmt.Errorf("decode message: %w", err)
+	}
+	return msg, nil
+}
+
+// writeMessage writes a JSON-RPC message with Content-Length framing.
+func writeMessage(w io.Writer, payload []byte) error {
+	_, err := fmt.Fprintf(w, "Content-Length: %d\r\n\r\n%s", len(payload), payload)
+	if err != nil {
+		return fmt.Errorf("write message: %w", err)
+	}
+	return nil
+}
+
+// location models LSP Location or LocationLink payloads.
+type location struct {
+	URI         string       `json:"uri"`
+	Range       golang.Range `json:"range"`
+	TargetURI   string       `json:"targetUri"`
+	TargetRange golang.Range `json:"targetRange"`
+}
+
+// parseLocation decodes a definition response into a single location.
+func parseLocation(raw json.RawMessage) (location, error) {
+	if len(raw) == 0 {
+		return location{}, fmt.Errorf("empty location result")
+	}
+
+	var loc location
+	if err := json.Unmarshal(raw, &loc); err == nil && loc.URI != "" {
+		return loc, nil
+	}
+
+	var list []location
+	if err := json.Unmarshal(raw, &list); err == nil && len(list) > 0 {
+		return list[0], nil
+	}
+
+	var links []location
+	if err := json.Unmarshal(raw, &links); err == nil && len(links) > 0 {
+		link := links[0]
+		return location{
+			URI:   link.TargetURI,
+			Range: link.TargetRange,
+		}, nil
+	}
+	return location{}, fmt.Errorf("unsupported location response")
+}
+
+// parseLocations decodes a references response into a list of locations.
+func parseLocations(raw json.RawMessage) ([]location, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var list []location
+	if err := json.Unmarshal(raw, &list); err == nil {
+		return list, nil
+	}
+	var single location
+	if err := json.Unmarshal(raw, &single); err == nil && single.URI != "" {
+		return []location{single}, nil
+	}
+	return nil, fmt.Errorf("unsupported locations response")
+}
+
+// fileURI converts a filesystem path to a file:// URI.
+func fileURI(path string) string {
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
+	return uri.String()
+}
+
+// uriToPath converts a file:// URI to a filesystem path.
+func uriToPath(uri string) (string, error) {
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		return "", fmt.Errorf("parse uri: %w", err)
+	}
+	return filepath.FromSlash(parsed.Path), nil
+}
+
+// packageInfoFromPath resolves package metadata for the directory containing a file.
+func packageInfoFromPath(ctx context.Context, filePath string) (golang.PackageInfo, error) {
+	if strings.TrimSpace(filePath) == "" {
+		return golang.PackageInfo{}, fmt.Errorf("file path is empty")
+	}
+	cfg := &packages.Config{
+		Context: ctx,
+		Dir:     filepath.Dir(filePath),
+		Mode:    packages.NeedName | packages.NeedModule | packages.NeedFiles | packages.NeedCompiledGoFiles,
+	}
+	pkgs, err := packages.Load(cfg, "file="+filePath)
+	if err != nil {
+		return golang.PackageInfo{}, fmt.Errorf("load package: %w", err)
+	}
+	if len(pkgs) == 0 {
+		return packageInfoFromModuleRoot(filePath)
+	}
+	pkg := pkgs[0]
+	if err := packageLoadError(pkg); err != nil {
+		if isBuildConstraintError(err) {
+			return packageInfoFromModuleRoot(filePath)
+		}
+		return golang.PackageInfo{}, err
+	}
+	info := golang.PackageInfo{
+		ImportPath: pkg.PkgPath,
+		Name:       pkg.Name,
+	}
+	if pkg.Module != nil {
+		info.ModulePath = pkg.Module.Path
+		info.ModuleVersion = pkg.Module.Version
+		info.GoVersion = pkg.Module.GoVersion
+	}
+	return info, nil
+}
+
+// packageLoadError joins package load errors into a single failure.
+func packageLoadError(pkg *packages.Package) error {
+	if pkg == nil {
+		return fmt.Errorf("package is nil")
+	}
+	if len(pkg.Errors) == 0 {
+		return nil
+	}
+	var parts []string
+	for _, err := range pkg.Errors {
+		parts = append(parts, err.Error())
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return fmt.Errorf("package load errors: %s", strings.Join(parts, "; "))
+}
+
+// isBuildConstraintError reports whether a package load error is build-tag related.
+func isBuildConstraintError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "build constraints exclude all go files") ||
+		strings.Contains(msg, "no go files in") ||
+		strings.Contains(msg, "no go files")
+}
+
+// packageInfoFromModuleRoot derives package info from go.mod when build tags exclude files.
+func packageInfoFromModuleRoot(filePath string) (golang.PackageInfo, error) {
+	root, err := moduleRootFromPath(filePath)
+	if err != nil {
+		return golang.PackageInfo{}, err
+	}
+	modulePath, goVersion, err := moduleInfoFromGoMod(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return golang.PackageInfo{}, err
+	}
+	rel, err := filepath.Rel(root, filepath.Dir(filePath))
+	if err != nil {
+		return golang.PackageInfo{}, fmt.Errorf("relative import path: %w", err)
+	}
+	importPath := modulePath
+	if rel != "." {
+		importPath = modulePath + "/" + filepath.ToSlash(rel)
+	}
+	name, _ := packageNameFromFile(filePath)
+	return golang.PackageInfo{
+		ImportPath: importPath,
+		Name:       name,
+		ModulePath: modulePath,
+		GoVersion:  goVersion,
+	}, nil
+}
+
+// moduleRootFromPath walks upward to find a go.mod file.
+func moduleRootFromPath(filePath string) (string, error) {
+	if strings.TrimSpace(filePath) == "" {
+		return "", fmt.Errorf("file path is empty")
+	}
+	dir := filepath.Dir(filePath)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("go.mod not found for %s", filePath)
+		}
+		dir = parent
+	}
+}
+
+// moduleInfoFromGoMod extracts module path and Go version from a go.mod file.
+func moduleInfoFromGoMod(path string) (string, string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", "", fmt.Errorf("open go.mod: %w", err)
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	var modulePath string
+	var goVersion string
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "//") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		switch fields[0] {
+		case "module":
+			modulePath = fields[1]
+		case "go":
+			goVersion = fields[1]
+		}
+		if modulePath != "" && goVersion != "" {
+			break
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", "", fmt.Errorf("scan go.mod: %w", err)
+	}
+	if modulePath == "" {
+		return "", "", fmt.Errorf("module path missing in go.mod")
+	}
+	return modulePath, goVersion, nil
+}
+
+// packageNameFromFile extracts the package name from a Go source file.
+func packageNameFromFile(path string) (string, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read source: %w", err)
+	}
+	scanner := bufio.NewScanner(strings.NewReader(string(content)))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "package ") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				return fields[1], nil
+			}
+			break
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("scan package name: %w", err)
+	}
+	return "", fmt.Errorf("package name not found in %s", path)
+}
