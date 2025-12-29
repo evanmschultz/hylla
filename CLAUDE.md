@@ -4,7 +4,8 @@ Hylla is a code assistant's graphrag system, to create graphs of codebases, docu
 
 ## MCP's/Plugins
 
-ALWAYS, automatically use context7 for code generation and library documentation.
+-   ALWAYS, automatically use context7 for code generation and library documentation.
+-   ALWAYS before any code edit after a test failure or error yourun context7 to make sure you know exactly what the docs say!!!
 
 ## About You
 
