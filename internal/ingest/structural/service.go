@@ -23,10 +23,12 @@ type Service struct {
 
 // Request describes a structural ingest run for a set of files.
 type Request struct {
-	RepoRef   core.RepoRef
-	RunID     string
-	Version   core.VersionInterval
-	FilePaths []string
+	RepoRef         core.RepoRef
+	RunID           string
+	Version         core.VersionInterval
+	Commit          string // Commit is the git hash associated with this structural ingest.
+	FilePaths       []string
+	DefinitionPaths []string // DefinitionPaths lists files whose content changed.
 }
 
 // NewService builds a structural ingest service with required ports.
@@ -49,6 +51,9 @@ func (s *Service) Ingest(ctx context.Context, req Request) error {
 	if err != nil {
 		return err
 	}
+	if err := s.applyVersionMetadata(ctx, req, &batch); err != nil {
+		return err
+	}
 	if err := s.storage.WriteStructural(ctx, batch); err != nil {
 		if req.RunID != "" {
 			if cleanupErr := s.storage.DeleteRun(ctx, req.RepoRef, req.RunID); cleanupErr != nil {
@@ -57,19 +62,80 @@ func (s *Service) Ingest(ctx context.Context, req Request) error {
 		}
 		return fmt.Errorf("write structural: %w", err)
 	}
+	if err := s.closePriorVersions(ctx, req, batch); err != nil {
+		if req.RunID != "" {
+			if cleanupErr := s.storage.DeleteRun(ctx, req.RepoRef, req.RunID); cleanupErr != nil {
+				return fmt.Errorf("close prior versions: %w; cleanup run: %v", err, cleanupErr)
+			}
+		}
+		return fmt.Errorf("close prior versions: %w", err)
+	}
 	return nil
 }
 
-// DeleteFiles removes structural data for removed files.
-func (s *Service) DeleteFiles(ctx context.Context, repoRef core.RepoRef, paths []string) error {
+// DeleteFiles closes structural data for removed files.
+func (s *Service) DeleteFiles(ctx context.Context, repoRef core.RepoRef, versionPaths []string, definitionPaths []string, currentStart int64, commit string) error {
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
-	if len(paths) == 0 {
+	if len(versionPaths) == 0 {
 		return nil
 	}
-	if err := s.storage.DeleteFilePaths(ctx, repoRef, paths); err != nil {
-		return fmt.Errorf("delete file paths: %w", err)
+	previous, err := s.storage.PreviousSnapshot(ctx, repoRef, currentStart)
+	if err != nil {
+		return err
+	}
+	if previous == 0 {
+		return nil
+	}
+	commit = strings.TrimSpace(commit)
+	packageIDs, err := s.storage.PackageIDsForFilePaths(ctx, repoRef, versionPaths)
+	if err != nil {
+		return err
+	}
+	if len(definitionPaths) > 0 {
+		if err := s.storage.CloseFilePathsDefinition(ctx, repoRef, definitionPaths, previous, commit); err != nil {
+			return fmt.Errorf("close file definitions: %w", err)
+		}
+	}
+	if err := s.storage.CloseFilePaths(ctx, repoRef, versionPaths, previous); err != nil {
+		return fmt.Errorf("close file paths: %w", err)
+	}
+	if len(packageIDs) == 0 {
+		return nil
+	}
+	emptyPackages, err := s.storage.EmptyPackageIDs(ctx, repoRef, packageIDs)
+	if err != nil {
+		return err
+	}
+	if len(emptyPackages) == 0 {
+		return nil
+	}
+	if err := s.storage.ClosePackagesDefinition(ctx, repoRef, emptyPackages, previous, commit, currentStart); err != nil {
+		return err
+	}
+	if err := s.storage.ClosePackages(ctx, repoRef, emptyPackages, previous, currentStart); err != nil {
+		return err
+	}
+	projectIDs, err := s.storage.ProjectIDsForPackageIDs(ctx, repoRef, emptyPackages)
+	if err != nil {
+		return err
+	}
+	if len(projectIDs) == 0 {
+		return nil
+	}
+	emptyProjects, err := s.storage.EmptyProjectIDs(ctx, repoRef, projectIDs)
+	if err != nil {
+		return err
+	}
+	if len(emptyProjects) == 0 {
+		return nil
+	}
+	if err := s.storage.CloseProjectsDefinition(ctx, repoRef, emptyProjects, previous, commit, currentStart); err != nil {
+		return err
+	}
+	if err := s.storage.CloseProjects(ctx, repoRef, emptyProjects, previous, currentStart); err != nil {
+		return err
 	}
 	return nil
 }
@@ -83,9 +149,13 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		return core.StructuralBatch{}, nil
 	}
 
-	files, refIndex, err := s.expandFileSet(ctx, req.FilePaths)
+	files, refIndex, roots, err := s.expandFileSet(ctx, req.FilePaths)
 	if err != nil {
 		return core.StructuralBatch{}, err
+	}
+	fileURISet := make(map[string]struct{}, len(files))
+	for _, file := range files {
+		fileURISet[file.URI] = struct{}{}
 	}
 
 	resolver, err := resolve.NewResolver(s.lsp, s.parser)
@@ -97,6 +167,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	projects := make(map[string]core.Project)
 	packages := make(map[string]core.Package)
 	packageImports := make(map[string]map[string]struct{})
+	packageGoVersion := make(map[string]string)
 
 	for _, file := range files {
 		pkgInfo, err := s.lsp.PackageInfo(ctx, file.URI)
@@ -134,9 +205,16 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				ModulePath: pkgInfo.ModulePath,
 			}
 		}
+		if pkgInfo.GoVersion != "" && packageGoVersion[pkgInfo.ImportPath] == "" {
+			packageGoVersion[pkgInfo.ImportPath] = pkgInfo.GoVersion
+		}
 	}
 
 	cache := newFileCache(s.parser, s.lsp, files, pkgByURI)
+	moduleVersions, err := loadModuleVersions(files)
+	if err != nil {
+		return core.StructuralBatch{}, err
+	}
 
 	typeIndex := make(map[string]map[string]string)
 	for _, file := range files {
@@ -157,6 +235,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	blockPackages := make(map[string]string)
 	containsEdges := make(map[string]core.ContainsEdge)
 	dependencyEdges := make(map[string]core.DependencyEdge)
+	projectRelations := make(map[string]map[string]map[core.DependencyRelation]struct{})
 	packageDependencies := make(map[string]core.PackageDependencyEdge)
 	declTargets := make([]declTarget, 0)
 	for _, pkg := range packages {
@@ -220,7 +299,8 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 			addContains(containsEdges, pkg.ID, id)
 			if decl.Receiver != "" {
 				addContains(containsEdges, receiverID, id)
-				addDependencyEdge(dependencyEdges, id, receiverID, core.RelationUsesType, decl.ReceiverRange.Start, "")
+				addDependencyEdge(dependencyEdges, id, receiverID, decl.ReceiverRange.Start)
+				addDependencyRelation(projectRelations, id, receiverID, core.RelationUsesType)
 			}
 
 			declTargets = append(declTargets, declTarget{
@@ -230,6 +310,11 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				PkgInfo: pkgInfo,
 			})
 		}
+	}
+
+	externalRelations, err := buildExternalRelations(ctx, resolver, cache, files)
+	if err != nil {
+		return core.StructuralBatch{}, err
 	}
 
 	for _, target := range declTargets {
@@ -242,7 +327,20 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 			return core.StructuralBatch{}, fmt.Errorf("reference cache miss for %s", target.Decl.Name)
 		}
 		for _, ref := range refs {
+			if strings.TrimSpace(ref.URI) == "" {
+				continue
+			}
 			if samePosition(ref.URI, ref.Range.Start, target.FileURI, target.Decl.NameRange.Start) {
+				continue
+			}
+			if _, ok := fileURISet[ref.URI]; !ok {
+				refPath, err := golang.PathFromURI(ref.URI)
+				if err != nil {
+					return core.StructuralBatch{}, fmt.Errorf("reference path: %w", err)
+				}
+				if isUnderRoots(refPath, roots) {
+					return core.StructuralBatch{}, fmt.Errorf("reference missing from batch: %s", refPath)
+				}
 				continue
 			}
 			fromDecl, fromPkg, ok, err := cache.DeclAt(ctx, ref.URI, ref.Range.Start)
@@ -264,11 +362,12 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 			if rel, ok := golang.RelationForUsage(astFile, ref.Range.Start, target.Decl.Kind); ok {
 				relation = rel
 			}
-			addDependencyEdge(dependencyEdges, fromID, target.BlockID, relation, ref.Range.Start, target.PkgInfo.ModuleVersion)
+			addDependencyEdge(dependencyEdges, fromID, target.BlockID, ref.Range.Start)
+			addDependencyRelation(projectRelations, fromID, target.BlockID, relation)
 		}
 	}
 
-	assignDependencySlices(blocks, dependencyEdges, blockPackages, packageImports, packages)
+	assignDependencyMetadata(blocks, dependencyEdges, projectRelations, externalRelations, blockPackages, packageImports, packages, moduleVersions, packageGoVersion)
 	assignSCCAndLevels(blocks, dependencyEdges, req.RepoRef, req.Version.Start)
 
 	batch := core.StructuralBatch{
@@ -507,22 +606,102 @@ func mergeStrings(values ...[]string) []string {
 }
 
 // addDependencyEdge adds a dependency edge if both endpoints are set.
-func addDependencyEdge(edges map[string]core.DependencyEdge, fromID, toID string, relation core.DependencyRelation, pos golang.Position, moduleVersion string) {
+func addDependencyEdge(edges map[string]core.DependencyEdge, fromID, toID string, pos golang.Position) {
 	if fromID == "" || toID == "" {
 		return
 	}
-	key := fromID + "->" + toID + ":" + string(relation)
-	if _, ok := edges[key]; ok {
+	key := fromID + "->" + toID
+	if existing, ok := edges[key]; ok {
+		if existing.Line == 0 && pos.Line >= 0 {
+			existing.Line = pos.Line + 1
+			existing.Column = pos.Column + 1
+			edges[key] = existing
+		}
 		return
 	}
 	edges[key] = core.DependencyEdge{
-		FromID:        fromID,
-		ToID:          toID,
-		Relation:      relation,
-		Line:          pos.Line + 1,
-		Column:        pos.Column + 1,
-		ModuleVersion: moduleVersion,
+		FromID: fromID,
+		ToID:   toID,
+		Line:   pos.Line + 1,
+		Column: pos.Column + 1,
 	}
+}
+
+// addDependencyRelation records a relation for the given source and target.
+func addDependencyRelation(relations map[string]map[string]map[core.DependencyRelation]struct{}, fromID, toID string, relation core.DependencyRelation) {
+	if fromID == "" || toID == "" || relation == "" {
+		return
+	}
+	if relations[fromID] == nil {
+		relations[fromID] = make(map[string]map[core.DependencyRelation]struct{})
+	}
+	if relations[fromID][toID] == nil {
+		relations[fromID][toID] = make(map[core.DependencyRelation]struct{})
+	}
+	relations[fromID][toID][relation] = struct{}{}
+}
+
+// buildExternalRelations derives dependency relations for external imports per block ID.
+func buildExternalRelations(ctx context.Context, resolver *resolve.Resolver, cache *fileCache, files []golang.File) (map[string]map[string]map[core.DependencyRelation]struct{}, error) {
+	if resolver == nil {
+		return nil, fmt.Errorf("resolver is nil")
+	}
+	if cache == nil {
+		return nil, fmt.Errorf("file cache is nil")
+	}
+	relations := make(map[string]map[string]map[core.DependencyRelation]struct{})
+	for _, file := range files {
+		astFile, err := cache.AST(ctx, file.URI)
+		if err != nil {
+			return nil, err
+		}
+		selectorRelations := golang.SelectorRelations(astFile)
+		if len(selectorRelations) == 0 {
+			continue
+		}
+		for _, selector := range selectorRelations {
+			decl, pkg, ok, err := cache.DeclAt(ctx, file.URI, selector.Position)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+			def, defPkg, err := resolver.ResolveDefinition(ctx, file.URI, selector.Position)
+			if err != nil {
+				return nil, err
+			}
+			importPath := strings.TrimSpace(defPkg.ImportPath)
+			if importPath == "" {
+				continue
+			}
+			if def.PackageImportPath != "" {
+				importPath = def.PackageImportPath
+			}
+			switch classifyImportPath(importPath, pkg.ModulePath) {
+			case importProject:
+				continue
+			case importStdlib, importThirdParty:
+			}
+			fromID := golang.BuildID(pkg.ImportPath, golang.Definition{Name: decl.Name, Receiver: decl.Receiver})
+			addExternalRelation(relations, fromID, importPath, selector.Relation)
+		}
+	}
+	return relations, nil
+}
+
+// addExternalRelation records an external relation for a block and import path.
+func addExternalRelation(relations map[string]map[string]map[core.DependencyRelation]struct{}, fromID, importPath string, relation core.DependencyRelation) {
+	if fromID == "" || importPath == "" || relation == "" {
+		return
+	}
+	if relations[fromID] == nil {
+		relations[fromID] = make(map[string]map[core.DependencyRelation]struct{})
+	}
+	if relations[fromID][importPath] == nil {
+		relations[fromID][importPath] = make(map[core.DependencyRelation]struct{})
+	}
+	relations[fromID][importPath][relation] = struct{}{}
 }
 
 // addPackageDependency adds a package import dependency edge.

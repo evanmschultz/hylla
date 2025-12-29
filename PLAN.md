@@ -42,6 +42,7 @@ This document consolidates the Content Processing plan into a minimal, determini
 -   version_semver_str: exact semantic version string (may include prerelease/build or Go pseudo-version).
 -   version_timestamp: unix seconds UTC from git committer date (used when semver is pseudo/untagged for ordering).
 -   version_start/version_end: closed interval using `version_semver_int` (or pseudo semantics); `version_end = MaxInt64` marks open/current.
+-   previous_snapshot: the most recent ingested snapshot before the current one, resolved from `repo.Metadata.snapshot_ledger` (supports non‑contiguous version numbers). If the ledger is missing (legacy data), fall back to the latest `version_start` < current.
 -   visibility: `public|private` (Go: exported→public; unexported→private)
 -   internal: boolean derived from import path containing `/internal/` at a path boundary
 -   parent_id: ID of the immediate container (project→package, type→method, decl→statement, etc.)
@@ -183,7 +184,7 @@ func BuildID(ctx context.Context, lsp LSPPort, fileURI string, pos Position) (st
 -   `deps_third_party_versions` derives module versions from go.mod/go.sum (importPath→version)
 -   `deps_stdlib_versions` derives the Go standard library version from the module/toolchain (importPath→go_version)
 -   Dgraph schema does not provide a native map type; JSON maps are stored as serialized JSON strings in string predicates and validated before write.
--   `introduced_*` fields are immutable per ID; `definition_*` fields move only when the node’s own code/content changes
+-   `introduced_*` fields are immutable per ID and always reflect the **first-ever** appearance of that ID across history (even if the ID disappears and is later reintroduced); ingestion must look up historical nodes by `id` to carry forward the earliest values without mutating closed nodes. If the earliest record lacks `introduced_commit`, do not backfill it with the current commit; leave it empty. `definition_*` fields move only when the node’s own code/content changes.
 -   Blocks have `level` attribute for SCC traversal ordering
 -   `visibility` (public/private) + `internal` (bool) enable filtering: public API excludes both private blocks and `/internal/` packages > QUESTION: Does this address the question from `### code.Block predicates` section?
 -   `is_test` enables fast filtering of Go test code (derived from `_test.go` + `Test*/Benchmark*/Fuzz*/Example*` entrypoints) without conflating API visibility.
@@ -244,6 +245,7 @@ Multi‑module repos: create one `code.Project` per `go.mod` under the same `rep
 -   `target_commit` (git SHA for the current run)
 -   `last_processed_tag` (optional semantic version tag)
 -   `processed_at` (datetime, UTC), `ingest_version`, `schema_rev`
+-   `snapshot_ledger` (JSON array of objects `{version_int, commit, timestamp}` in ascending order; authoritative for resolving `previous_snapshot`)
 -   `enrichment_models` (JSON array; provider enum: `openai|anthropic`; interface enum scoped by provider: OpenAI=`api|codex`, Anthropic=`api|claude_code`; fields: `model`, `version`, optional `temperature`)
 -   `embedding_model` (JSON object; currently provider `openai` only, interface `api`, fields `model`, `version`)
 
@@ -339,6 +341,7 @@ processed_at: datetime .
 ingest_version: string .
 schema_rev: string .
 current_snapshot: int .
+snapshot_ledger: string . # JSON array of {version_int, commit, timestamp} records
 enrichment_models: string .
 embedding_model: string .
 
@@ -459,6 +462,7 @@ type repo.Metadata {
     ingest_version
     schema_rev
     current_snapshot
+    snapshot_ledger
     enrichment_models
     embedding_model
 }
@@ -742,11 +746,13 @@ type StoragePort interface {
     -   Parents of changed declarations (type → package → project; methods’ receiver types).
     -   Internal dependents of changed declarations whose summaries must reflect the change.
     -   Statement nodes under changed declarations.
+    -   Renames with content changes count as definition changes (definition_version_* advances even when the ID is stable).
 -   For every item in I:
-    -   Close the prior record by setting `version_end = S-1` (or edge facet `version_end = S-1`).
+    -   Close the prior record by setting `version_end = previous_snapshot` (or edge facet `version_end = previous_snapshot`), where `previous_snapshot` is resolved from `repo.Metadata.snapshot_ledger`. If no prior snapshot exists, do not close.
     -   Create a new record with `version_start = S` and `version_end = MaxInt64` (open/current).
     -   Set `introduced_commit = target_commit` and `latest_commit = target_commit` (edge facets for edges).
     -   Tag new nodes with `run_id = $current_run` and retarget edges to the new UIDs.
+    -   If a package or project becomes empty after deletions, close the prior record and do not create a new record for this snapshot.
 -   For every non-impacted node/edge currently open: do not mutate; they stay open with `version_end = MaxInt64` and retain their prior `latest_commit`.
 -   Mark an `ingest.Task` as `structural_done` for each newly created declaration record.
 
@@ -758,6 +764,7 @@ type StoragePort interface {
 **Activation (txn C)** (atomic): After all tasks for this run are enriched, in a single transaction:
 
 -   Set `repo.Metadata.current_snapshot = next_snapshot`, set `processed_at = nowUTC`, update `last_processed_commit = target_commit`, and clear `target_commit`.
+-   Append `{version_int: next_snapshot, commit: target_commit, timestamp: <committer unix>}` to `repo.Metadata.snapshot_ledger` (JSON array, ordered).
 -   Update `repo.Index` for this `repo_id`: set/confirm `default_branch`, update `branches[branch].head`, append the new `CommitRange`, append the new snapshot string to `branches[branch].snapshots`, update `versions` and `modules.version_index` for any new tags; set `updated_at = nowUTC`.
 -   Remove `run_id` from nodes tagged with `$current_run`.
 
@@ -986,7 +993,7 @@ Prompt templates: embed typed templates (per `block_kind`, `visibility`, `intern
 
 -   Closed intervals with open-ended current: `version_start` and `version_end` store semver-encoded ints (`major*1_000_000 + minor*1_000 + patch`); `version_end = MaxInt64` marks “still current”.
 -   On each run at version V:
-    -   Impacted items: close the prior record at `V-1` (or previous semver int) by setting `version_end = V-1` (or prior), then create a new record with `version_start = V`, `version_end = MaxInt64`, `version_semver_str = <exact tag or pseudo>`, `version_timestamp = <commit committer unix>`, and `latest_commit = target_commit`.
+-   Impacted items: close the prior record at `previous_snapshot` (resolved from `repo.Metadata.snapshot_ledger`) by setting `version_end = previous_snapshot`, then create a new record with `version_start = V`, `version_end = MaxInt64`, `version_semver_str = <exact tag or pseudo>`, `version_timestamp = <commit committer unix>`, and `latest_commit = target_commit`.
     -   Unchanged items: no write; they remain open with `version_end = MaxInt64` from the last time they changed.
     -   For pseudo/untagged (0.0.0) versions, set `version_semver_int = 0`, `version_semver_str = pseudo string`, and use `version_timestamp` for ordering when comparing untagged records.
 
@@ -1007,7 +1014,7 @@ Prompt templates: embed typed templates (per `block_kind`, `visibility`, `intern
 
 ### Deletions
 
--   If a declaration or edge is removed by diff at snapshot S, close its prior record with `version_end = S-1` and do not create a new record. Historical records remain for time travel
+-   If a declaration or edge is removed by diff at snapshot S, close its prior record with `version_end = previous_snapshot` and do not create a new record. Historical records remain for time travel.
 
 ## 9) Testing Strategy (Table-Driven + testcontainers)
 

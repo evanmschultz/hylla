@@ -5,23 +5,25 @@ import (
 	"bufio"
 	"bytes"
 	"go/build/constraint"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
-// BuildLabelsFromSource extracts build labels from a Go source file header.
-func BuildLabelsFromSource(src []byte) core.BuildLabels {
+// BuildLabelsFromSource extracts build labels from a Go source file.
+func BuildLabelsFromSource(path string, src []byte) core.BuildLabels {
 	exprs := buildConstraintExprs(src)
 	if len(exprs) == 0 {
-		return core.BuildLabels{}
+		return buildLabelsFromFilename(path)
 	}
 	tags := make(map[string]struct{})
+	negated := make(map[string]struct{})
 	for _, expr := range exprs {
-		collectTags(expr, tags)
+		collectTags(expr, false, tags, negated)
 	}
-	labels := core.BuildLabels{}
+	labels := buildLabelsFromFilename(path)
 	for tag := range tags {
 		switch {
 		case isGoosTag(tag):
@@ -31,6 +33,9 @@ func BuildLabelsFromSource(src []byte) core.BuildLabels {
 		default:
 			labels.Tags = append(labels.Tags, tag)
 		}
+	}
+	for tag := range negated {
+		labels.Tags = append(labels.Tags, "!"+tag)
 	}
 	sort.Strings(labels.Goos)
 	sort.Strings(labels.Goarch)
@@ -76,21 +81,53 @@ func buildConstraintExprs(src []byte) []constraint.Expr {
 }
 
 // collectTags adds all tag identifiers referenced by a build expression.
-func collectTags(expr constraint.Expr, tags map[string]struct{}) {
+func collectTags(expr constraint.Expr, negate bool, tags, negated map[string]struct{}) {
 	switch node := expr.(type) {
 	case *constraint.TagExpr:
 		if node.Tag != "" {
-			tags[node.Tag] = struct{}{}
+			if negate {
+				negated[node.Tag] = struct{}{}
+			} else {
+				tags[node.Tag] = struct{}{}
+			}
 		}
 	case *constraint.NotExpr:
-		collectTags(node.X, tags)
+		collectTags(node.X, !negate, tags, negated)
 	case *constraint.AndExpr:
-		collectTags(node.X, tags)
-		collectTags(node.Y, tags)
+		collectTags(node.X, negate, tags, negated)
+		collectTags(node.Y, negate, tags, negated)
 	case *constraint.OrExpr:
-		collectTags(node.X, tags)
-		collectTags(node.Y, tags)
+		collectTags(node.X, negate, tags, negated)
+		collectTags(node.Y, negate, tags, negated)
 	}
+}
+
+// buildLabelsFromFilename extracts GOOS/GOARCH labels from the file name.
+func buildLabelsFromFilename(path string) core.BuildLabels {
+	base := filepath.Base(path)
+	if !strings.HasSuffix(base, ".go") {
+		return core.BuildLabels{}
+	}
+	name := strings.TrimSuffix(base, ".go")
+	name = strings.TrimSuffix(name, "_test")
+	parts := strings.Split(name, "_")
+	if len(parts) == 0 {
+		return core.BuildLabels{}
+	}
+	labels := core.BuildLabels{}
+	last := parts[len(parts)-1]
+	if isGoosTag(last) {
+		labels.Goos = append(labels.Goos, last)
+	} else if isGoarchTag(last) {
+		labels.Goarch = append(labels.Goarch, last)
+	}
+	if len(parts) >= 2 {
+		prev := parts[len(parts)-2]
+		if isGoosTag(prev) && isGoarchTag(last) {
+			labels.Goos = append(labels.Goos, prev)
+		}
+	}
+	return labels
 }
 
 // isGoosTag reports whether the tag is a recognized GOOS value.

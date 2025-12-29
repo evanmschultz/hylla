@@ -35,8 +35,32 @@ func TestClient_Diff_RenameCopy(t *testing.T) {
 	}
 
 	changes := changeIndex(diff.Changes)
-	assertChange(t, changes, "b.go", core.DiffChangeRename, "a.go")
-	assertChange(t, changes, "c.go", core.DiffChangeCopy, "a.go")
+	assertChange(t, changes, "b.go", core.DiffChangeRename, "a.go", false)
+	assertChange(t, changes, "c.go", core.DiffChangeCopy, "a.go", true)
+}
+
+// TestClient_Diff_RenameModify verifies rename detection with content changes.
+func TestClient_Diff_RenameModify(t *testing.T) {
+	repoDir := t.TempDir()
+	repo := initRepo(t, repoDir)
+
+	writeFile(t, repoDir, "a.go", "package main\n\nfunc Run() {}\n")
+	hash1 := commitAll(t, repo, "first commit")
+
+	if err := os.Rename(filepath.Join(repoDir, "a.go"), filepath.Join(repoDir, "b.go")); err != nil {
+		t.Fatalf("rename file: %v", err)
+	}
+	writeFile(t, repoDir, "b.go", "package main\n\nfunc Run() {}\n\nfunc Extra() {}\n")
+	hash2 := commitAll(t, repo, "second commit")
+
+	client := New()
+	diff, err := client.Diff(context.Background(), repoDir, hash1.String(), hash2.String())
+	if err != nil {
+		t.Fatalf("diff: %v", err)
+	}
+
+	changes := changeIndex(diff.Changes)
+	assertChange(t, changes, "b.go", core.DiffChangeRename, "a.go", true)
 }
 
 // initRepo initializes a git repository for testing.
@@ -95,7 +119,7 @@ func changeIndex(changes []core.DiffChange) map[string]core.DiffChange {
 }
 
 // assertChange verifies a diff change matches expectation.
-func assertChange(t *testing.T, changes map[string]core.DiffChange, path string, kind core.DiffChangeKind, oldPath string) {
+func assertChange(t *testing.T, changes map[string]core.DiffChange, path string, kind core.DiffChangeKind, oldPath string, contentChanged bool) {
 	t.Helper()
 
 	change, ok := changes[path]
@@ -107,5 +131,8 @@ func assertChange(t *testing.T, changes map[string]core.DiffChange, path string,
 	}
 	if change.OldPath != oldPath {
 		t.Fatalf("expected %q old path %q, got %q", path, oldPath, change.OldPath)
+	}
+	if change.ContentChanged != contentChanged {
+		t.Fatalf("expected %q content changed %t, got %t", path, contentChanged, change.ContentChanged)
 	}
 }

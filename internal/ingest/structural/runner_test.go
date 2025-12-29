@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,7 +23,162 @@ import (
 	"github.com/evanmschultz/hylla/internal/adapters/parser/treesitter"
 	"github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
+	golang "github.com/evanmschultz/hylla/internal/lang/go"
 )
+
+// TestDefinitionChangedGoFiles verifies rename-only diffs do not mark definitions as changed.
+func TestDefinitionChangedGoFiles(t *testing.T) {
+	repoRoot := filepath.Join(string(os.PathSeparator), "repo")
+	tests := []struct {
+		name string
+		diff core.Diff
+		want map[string]struct{}
+	}{
+		{
+			name: "rename without content change",
+			diff: core.Diff{
+				Changes: []core.DiffChange{
+					{
+						Path:           "renamed.go",
+						OldPath:        "original.go",
+						Kind:           core.DiffChangeRename,
+						ContentChanged: false,
+					},
+				},
+			},
+			want: map[string]struct{}{},
+		},
+		{
+			name: "rename with content change",
+			diff: core.Diff{
+				Changes: []core.DiffChange{
+					{
+						Path:           "renamed.go",
+						OldPath:        "original.go",
+						Kind:           core.DiffChangeRename,
+						ContentChanged: true,
+					},
+				},
+			},
+			want: map[string]struct{}{
+				filepath.Join(repoRoot, "renamed.go"): {},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			got := definitionChangedGoFiles(repoRoot, test.diff)
+			if len(got) != len(test.want) {
+				t.Fatalf("expected %d paths, got %d", len(test.want), len(got))
+			}
+			for _, path := range got {
+				if _, ok := test.want[path]; !ok {
+					t.Fatalf("unexpected path %q", path)
+				}
+			}
+		})
+	}
+}
+
+// TestRunner_IngestRange_RenameAcrossPackage_ClosesDefinition verifies cross-package renames close definitions.
+func TestRunner_IngestRange_RenameAcrossPackage_ClosesDefinition(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping docker integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, addr, client := startDgraphRunner(t)
+	schema := loadSchemaRunner(t)
+
+	storage, err := dgraph.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	repo := initRepoRunner(t, repoDir)
+
+	pkg1Dir := filepath.Join(repoDir, "pkg1")
+	if err := os.MkdirAll(pkg1Dir, 0o700); err != nil {
+		t.Fatalf("mkdir pkg1: %v", err)
+	}
+	fileA := filepath.Join(pkg1Dir, "run.go")
+	writeFileRunner(t, repoDir, filepath.Join("pkg1", "run.go"), "package pkg1\n\nfunc Run() {}\n")
+	hash1 := commitAllRunner(t, repo, "first commit")
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service, err := NewService(parser, lspClient, storage)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	req1 := Request{
+		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:           "run-1",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64Runner()},
+		Commit:          hash1.String(),
+		FilePaths:       []string{fileA},
+		DefinitionPaths: []string{fileA},
+	}
+	if err := service.Ingest(ctx, req1); err != nil {
+		t.Fatalf("ingest v1: %v", err)
+	}
+
+	pkg2Dir := filepath.Join(repoDir, "pkg2")
+	if err := os.MkdirAll(pkg2Dir, 0o700); err != nil {
+		t.Fatalf("mkdir pkg2: %v", err)
+	}
+	fileB := filepath.Join(pkg2Dir, "run.go")
+	if err := os.Rename(fileA, fileB); err != nil {
+		t.Fatalf("rename file: %v", err)
+	}
+	hash2 := commitAllRunner(t, repo, "second commit")
+
+	diffClient := gogit.New()
+	runner, err := NewRunner(diffClient, service)
+	if err != nil {
+		t.Fatalf("new runner: %v", err)
+	}
+	req2 := Request{
+		RepoRef: core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:   "run-2",
+		Version: core.VersionInterval{Start: 2, End: maxInt64Runner()},
+		Commit:  hash2.String(),
+	}
+	if err := runner.IngestRange(ctx, repoDir, hash1.String(), hash2.String(), req2); err != nil {
+		t.Fatalf("ingest range: %v", err)
+	}
+
+	oldPkg, err := lspClient.PackageInfo(ctx, fileURIForRunner(fileA))
+	if err != nil {
+		t.Fatalf("package info old: %v", err)
+	}
+	oldID := golang.BuildID(oldPkg.ImportPath, golang.Definition{Name: "Run"})
+	oldNodes := fetchBlocksByIDRunner(t, client, oldID)
+	assertDefinitionEndRunner(t, oldNodes, 1, 1)
+
+	newPkg, err := lspClient.PackageInfo(ctx, fileURIForRunner(fileB))
+	if err != nil {
+		t.Fatalf("package info new: %v", err)
+	}
+	newID := golang.BuildID(newPkg.ImportPath, golang.Definition{Name: "Run"})
+	newNodes := fetchBlocksByIDRunner(t, client, newID)
+	assertDefinitionEndRunner(t, newNodes, 2, maxInt64Runner())
+}
 
 // TestRunner_IngestRange_Smoke verifies diff planning with real git history.
 func TestRunner_IngestRange_Smoke(t *testing.T) {
@@ -78,6 +234,7 @@ func TestRunner_IngestRange_Smoke(t *testing.T) {
 		RepoRef: core.RepoRef{RepoID: "example.com/test", Branch: "main"},
 		RunID:   "run-2",
 		Version: core.VersionInterval{Start: 1, End: maxInt64Runner()},
+		Commit:  hash2.String(),
 	}
 	if err := runner.IngestRange(ctx, repoDir, hash1.String(), hash2.String(), req); err != nil {
 		t.Fatalf("ingest range: %v", err)
@@ -221,6 +378,62 @@ func assertBlockRunner(t *testing.T, client *dgraph.Client, id string) {
 	if len(result.Q) != 1 || result.Q[0].ID != id {
 		t.Fatalf("expected block %q, got %+v", id, result.Q)
 	}
+}
+
+// versionedBlockRunner captures version metadata for a block ID.
+type versionedBlockRunner struct {
+	ID                   string `json:"id"`
+	VersionStart         int64  `json:"version_start"`
+	DefinitionVersionEnd int64  `json:"definition_version_end"`
+}
+
+// fetchBlocksByIDRunner loads all block versions for a given ID.
+func fetchBlocksByIDRunner(t *testing.T, client *dgraph.Client, id string) []versionedBlockRunner {
+	t.Helper()
+
+	query := fmt.Sprintf(`{
+		q(func: eq(id, %q)) @filter(type(code.Block)) {
+			id
+			version_start
+			definition_version_end
+		}
+	}`, id)
+	raw, err := client.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("query versions: %v", err)
+	}
+	var result struct {
+		Q []versionedBlockRunner `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("unmarshal versions: %v", err)
+	}
+	if len(result.Q) == 0 {
+		t.Fatalf("expected versions for %q", id)
+	}
+	return result.Q
+}
+
+// assertDefinitionEndRunner verifies definition_version_end for a specific version_start.
+func assertDefinitionEndRunner(t *testing.T, nodes []versionedBlockRunner, start, expectedEnd int64) {
+	t.Helper()
+
+	for _, node := range nodes {
+		if node.VersionStart != start {
+			continue
+		}
+		if node.DefinitionVersionEnd != expectedEnd {
+			t.Fatalf("expected definition_end %d for version_start %d, got %d", expectedEnd, start, node.DefinitionVersionEnd)
+		}
+		return
+	}
+	t.Fatalf("missing node with version_start %d", start)
+}
+
+// fileURIForRunner converts a filesystem path into a file:// URI.
+func fileURIForRunner(path string) string {
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
+	return uri.String()
 }
 
 // maxInt64Runner returns the max int64 sentinel used for open version ranges.

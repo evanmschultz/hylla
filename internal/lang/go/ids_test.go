@@ -68,3 +68,25 @@ func TestBuildID(t *testing.T) {
 		})
 	}
 }
+
+// TestPackageIDFromBlockID verifies package ID derivation from block IDs.
+func TestPackageIDFromBlockID(t *testing.T) {
+	tests := []struct {
+		name    string
+		blockID string
+		want    string
+	}{
+		{name: "func", blockID: "github.com/acme/proj/pkg/Run", want: "github.com/acme/proj/pkg"},
+		{name: "method", blockID: "github.com/acme/proj/pkg/Thing.Do", want: "github.com/acme/proj/pkg"},
+		{name: "stdlib", blockID: "encoding/json/Marshal", want: "encoding/json"},
+		{name: "empty", blockID: "", want: ""},
+	}
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			if got := PackageIDFromBlockID(test.blockID); got != test.want {
+				t.Fatalf("expected %q, got %q", test.want, got)
+			}
+		})
+	}
+}

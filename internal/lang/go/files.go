@@ -48,7 +48,12 @@ func IsInternalImport(importPath string) bool {
 		return false
 	}
 	normalized := filepath.ToSlash(importPath)
-	return strings.Contains(normalized, "/internal/")
+	for _, segment := range strings.Split(normalized, "/") {
+		if segment == "internal" {
+			return true
+		}
+	}
+	return false
 }
 
 // isTestName reports whether name starts with prefix and is a valid test identifier.

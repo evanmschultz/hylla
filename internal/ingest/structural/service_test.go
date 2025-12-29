@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -74,10 +75,12 @@ func Run() {}
 	}
 
 	req := Request{
-		RepoRef:   core.RepoRef{RepoID: "example.com/test", Branch: "main"},
-		RunID:     "run-1",
-		Version:   core.VersionInterval{Start: 1, End: maxInt64()},
-		FilePaths: []string{sourcePath},
+		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:           "run-1",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "deadbeef",
+		FilePaths:       []string{sourcePath},
+		DefinitionPaths: []string{sourcePath},
 	}
 	if err := service.Ingest(ctx, req); err != nil {
 		t.Fatalf("ingest: %v", err)
@@ -125,6 +128,7 @@ func Run() {
 	t.Do()
 }
 `
+
 	sourcePath := filepath.Join(repoDir, "main.go")
 	if err := os.WriteFile(sourcePath, []byte(source), 0o600); err != nil {
 		t.Fatalf("write source: %v", err)
@@ -155,10 +159,12 @@ func TestRun(t *testing.T) { Run() }
 	}
 
 	req := Request{
-		RepoRef:   core.RepoRef{RepoID: "example.com/test", Branch: "main"},
-		RunID:     "run-2",
-		Version:   core.VersionInterval{Start: 1, End: maxInt64()},
-		FilePaths: []string{sourcePath, testPath},
+		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:           "run-2",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "deadbeef",
+		FilePaths:       []string{sourcePath, testPath},
+		DefinitionPaths: []string{sourcePath, testPath},
 	}
 	if err := service.Ingest(ctx, req); err != nil {
 		t.Fatalf("ingest: %v", err)
@@ -174,6 +180,329 @@ func TestRun(t *testing.T) { Run() }
 	if !testBlock.IsTest {
 		t.Fatalf("expected TestRun to be marked as test")
 	}
+}
+
+// TestService_Ingest_CloseAndCreate verifies close-and-create versioning for changed dependencies.
+func TestService_Ingest_CloseAndCreate(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping docker integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, addr, client := startDgraph(t)
+	schema := loadSchema(t)
+
+	storage, err := dgraph.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+
+	fileA := filepath.Join(repoDir, "a.go")
+	fileB := filepath.Join(repoDir, "b.go")
+	if err := os.WriteFile(fileB, []byte(`package main
+
+type Thing struct{}
+
+func (t *Thing) Do() {}
+`), 0o600); err != nil {
+		t.Fatalf("write b.go: %v", err)
+	}
+	if err := os.WriteFile(fileA, []byte(`package main
+
+func Run() {
+	var t Thing
+	t.Do()
+}
+`), 0o600); err != nil {
+		t.Fatalf("write a.go: %v", err)
+	}
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service, err := NewService(parser, lspClient, storage)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	req1 := Request{
+		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:           "run-1",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "c1",
+		FilePaths:       []string{fileA, fileB},
+		DefinitionPaths: []string{fileA, fileB},
+	}
+	if err := service.Ingest(ctx, req1); err != nil {
+		t.Fatalf("ingest v1: %v", err)
+	}
+	setRepoMetadata(t, client, req1.RepoRef, 1, []snapshotEntry{
+		{VersionInt: 1, Commit: req1.Commit, Timestamp: time.Now().Unix()},
+	})
+
+	if err := os.WriteFile(fileB, []byte(`package main
+
+type Thing struct{
+	Name string
+}
+
+func (t *Thing) Do() {}
+`), 0o600); err != nil {
+		t.Fatalf("write b.go v2: %v", err)
+	}
+
+	req2 := Request{
+		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:           "run-2",
+		Version:         core.VersionInterval{Start: 2, End: maxInt64()},
+		Commit:          "c2",
+		FilePaths:       []string{fileB},
+		DefinitionPaths: []string{fileB},
+	}
+	if err := service.Ingest(ctx, req2); err != nil {
+		t.Fatalf("ingest v2: %v", err)
+	}
+	setRepoMetadata(t, client, req2.RepoRef, 2, []snapshotEntry{
+		{VersionInt: 1, Commit: req1.Commit, Timestamp: time.Now().Unix()},
+		{VersionInt: 2, Commit: req2.Commit, Timestamp: time.Now().Unix()},
+	})
+
+	runNodes := fetchBlocksByID(t, client, "example.com/test/Run")
+	assertVersionedNodes(t, runNodes, versionExpectation{
+		CurrentStart:      2,
+		PreviousStart:     1,
+		PreviousEnd:       1,
+		DefinitionStart:   1,
+		IntroducedVersion: 1,
+	})
+
+	thingNodes := fetchBlocksByID(t, client, "example.com/test/Thing")
+	assertVersionedNodes(t, thingNodes, versionExpectation{
+		CurrentStart:      2,
+		PreviousStart:     1,
+		PreviousEnd:       1,
+		DefinitionStart:   2,
+		IntroducedVersion: 1,
+	})
+	assertDefinitionEnd(t, thingNodes, 1, 1)
+
+	if err := service.DeleteFiles(ctx, req2.RepoRef, []string{fileB}, []string{fileB}, 3, "c3"); err != nil {
+		t.Fatalf("delete b.go: %v", err)
+	}
+
+	if err := os.WriteFile(fileB, []byte(`package main
+
+type Thing struct{}
+
+func (t *Thing) Do() {}
+`), 0o600); err != nil {
+		t.Fatalf("write b.go v3: %v", err)
+	}
+
+	req3 := Request{
+		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:           "run-3",
+		Version:         core.VersionInterval{Start: 3, End: maxInt64()},
+		Commit:          "c3",
+		FilePaths:       []string{fileB},
+		DefinitionPaths: []string{fileB},
+	}
+	if err := service.Ingest(ctx, req3); err != nil {
+		t.Fatalf("ingest v3: %v", err)
+	}
+
+	runNodes = fetchBlocksByID(t, client, "example.com/test/Run")
+	assertVersionedNodes(t, runNodes, versionExpectation{
+		CurrentStart:      3,
+		PreviousStart:     2,
+		PreviousEnd:       2,
+		DefinitionStart:   1,
+		IntroducedVersion: 1,
+	})
+
+	thingNodes = fetchBlocksByID(t, client, "example.com/test/Thing")
+	assertVersionedNodes(t, thingNodes, versionExpectation{
+		CurrentStart:      3,
+		PreviousStart:     2,
+		PreviousEnd:       2,
+		DefinitionStart:   3,
+		IntroducedVersion: 1,
+	})
+	assertDefinitionEnd(t, thingNodes, 2, 2)
+}
+
+// TestService_Ingest_RenameOnly_DefinitionStaysOpen verifies rename-only changes keep definition bounds open.
+func TestService_Ingest_RenameOnly_DefinitionStaysOpen(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping docker integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, addr, client := startDgraph(t)
+	schema := loadSchema(t)
+
+	storage, err := dgraph.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	fileA := filepath.Join(repoDir, "a.go")
+	if err := os.WriteFile(fileA, []byte(`package main
+
+func Run() {}
+`), 0o600); err != nil {
+		t.Fatalf("write a.go: %v", err)
+	}
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service, err := NewService(parser, lspClient, storage)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	req1 := Request{
+		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:           "run-1",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "c1",
+		FilePaths:       []string{fileA},
+		DefinitionPaths: []string{fileA},
+	}
+	if err := service.Ingest(ctx, req1); err != nil {
+		t.Fatalf("ingest v1: %v", err)
+	}
+
+	fileB := filepath.Join(repoDir, "b.go")
+	if err := os.Rename(fileA, fileB); err != nil {
+		t.Fatalf("rename file: %v", err)
+	}
+	if err := service.DeleteFiles(ctx, req1.RepoRef, []string{fileA}, nil, 2, "c2"); err != nil {
+		t.Fatalf("delete a.go: %v", err)
+	}
+
+	req2 := Request{
+		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:           "run-2",
+		Version:         core.VersionInterval{Start: 2, End: maxInt64()},
+		Commit:          "c2",
+		FilePaths:       []string{fileB},
+		DefinitionPaths: nil,
+	}
+	if err := service.Ingest(ctx, req2); err != nil {
+		t.Fatalf("ingest v2: %v", err)
+	}
+
+	nodes := fetchBlocksByID(t, client, "example.com/test/Run")
+	assertDefinitionEnd(t, nodes, 1, maxInt64())
+	assertDefinitionEnd(t, nodes, 2, maxInt64())
+}
+
+// TestService_DeleteFiles_ClosesEmptyPackages verifies empty packages and projects are closed on delete.
+func TestService_DeleteFiles_ClosesEmptyPackages(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping docker integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, addr, client := startDgraph(t)
+	schema := loadSchema(t)
+
+	storage, err := dgraph.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	pkgDir := filepath.Join(repoDir, "pkg")
+	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
+		t.Fatalf("mkdir pkg: %v", err)
+	}
+	filePath := filepath.Join(pkgDir, "foo.go")
+	if err := os.WriteFile(filePath, []byte(`package pkg
+
+func Foo() {}
+`), 0o600); err != nil {
+		t.Fatalf("write foo.go: %v", err)
+	}
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service, err := NewService(parser, lspClient, storage)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	req := Request{
+		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:           "run-1",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "c1",
+		FilePaths:       []string{filePath},
+		DefinitionPaths: []string{filePath},
+	}
+	if err := service.Ingest(ctx, req); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	setRepoMetadata(t, client, req.RepoRef, 1, []snapshotEntry{
+		{VersionInt: 1, Commit: req.Commit, Timestamp: time.Now().Unix()},
+	})
+
+	if err := service.DeleteFiles(ctx, req.RepoRef, []string{filePath}, []string{filePath}, 2, "c2"); err != nil {
+		t.Fatalf("delete foo.go: %v", err)
+	}
+
+	assertClosedNode(t, client, "code.Package", "example.com/test/pkg", 1)
+	assertClosedNode(t, client, "code.Project", "example.com/test", 1)
+	assertDefinitionClosedNode(t, client, "code.Package", "example.com/test/pkg", 1)
+	assertDefinitionClosedNode(t, client, "code.Project", "example.com/test", 1)
 }
 
 // startDgraph provisions a disposable Dgraph container for integration tests.
@@ -317,18 +646,44 @@ func maxInt64() int64 {
 
 // blockResult captures a subset of block fields from Dgraph.
 type blockResult struct {
-	ID             string           `json:"id"`
-	BuildGoos      []string         `json:"build_goos"`
-	BuildGoarch    []string         `json:"build_goarch"`
-	IsTest         bool             `json:"is_test"`
-	ReceiverTypeID string           `json:"receiver_type_id"`
-	DependsOn      []dependencyEdge `json:"code.depends_on"`
+	ID                         string           `json:"id"`
+	BuildGoos                  []string         `json:"build_goos"`
+	BuildGoarch                []string         `json:"build_goarch"`
+	IsTest                     bool             `json:"is_test"`
+	ReceiverTypeID             string           `json:"receiver_type_id"`
+	DependsOn                  []dependencyEdge `json:"code.depends_on"`
+	DependencyRelationsProject string           `json:"dependency_relations_project"`
 }
 
-// dependencyEdge captures a dependency edge and its relation facet.
+// versionedBlock captures version metadata for a block ID.
+type versionedBlock struct {
+	ID                     string `json:"id"`
+	VersionStart           int64  `json:"version_start"`
+	VersionEnd             int64  `json:"version_end"`
+	DefinitionVersionStart int64  `json:"definition_version_start"`
+	DefinitionVersionEnd   int64  `json:"definition_version_end"`
+	IntroducedVersion      int64  `json:"introduced_version"`
+	IntroducedCommit       string `json:"introduced_commit"`
+}
+
+// snapshotEntry captures a snapshot ledger entry for tests.
+type snapshotEntry struct {
+	VersionInt int64  `json:"version_int"`
+	Commit     string `json:"commit"`
+	Timestamp  int64  `json:"timestamp"`
+}
+
+// dependencyEdge captures a dependency edge reference.
 type dependencyEdge struct {
-	ID       string `json:"id"`
-	Relation string `json:"code.depends_on|relation"`
+	ID string `json:"id"`
+}
+
+// versionedNode captures version metadata for a non-block node.
+type versionedNode struct {
+	ID                   string `json:"id"`
+	VersionStart         int64  `json:"version_start"`
+	VersionEnd           int64  `json:"version_end"`
+	DefinitionVersionEnd int64  `json:"definition_version_end"` // DefinitionVersionEnd captures definition_end for the node.
 }
 
 // fetchBlock loads block metadata and edges from Dgraph.
@@ -342,7 +697,8 @@ func fetchBlock(t *testing.T, client *dgraph.Client, id string) blockResult {
 			build_goarch
 			is_test
 			receiver_type_id
-			code.depends_on @facets(relation) {
+			dependency_relations_project
+			code.depends_on {
 				id
 			}
 		}
@@ -363,16 +719,210 @@ func fetchBlock(t *testing.T, client *dgraph.Client, id string) blockResult {
 	return result.Q[0]
 }
 
+// fetchBlocksByID loads all block versions for a given ID.
+func fetchBlocksByID(t *testing.T, client *dgraph.Client, id string) []versionedBlock {
+	t.Helper()
+
+	query := fmt.Sprintf(`{
+		q(func: eq(id, %q)) @filter(type(code.Block)) {
+			id
+			version_start
+			version_end
+			definition_version_start
+			definition_version_end
+			introduced_version
+			introduced_commit
+		}
+	}`, id)
+	raw, err := client.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("query versions: %v", err)
+	}
+	var result struct {
+		Q []versionedBlock `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("unmarshal versions: %v", err)
+	}
+	if len(result.Q) == 0 {
+		t.Fatalf("expected versions for %q", id)
+	}
+	return result.Q
+}
+
+// fetchNodesByID loads all node versions for a given ID and type.
+func fetchNodesByID(t *testing.T, client *dgraph.Client, typeName, id string) []versionedNode {
+	t.Helper()
+
+	query := fmt.Sprintf(`{
+		q(func: eq(id, %q)) @filter(type(%s)) {
+			id
+			version_start
+			version_end
+			definition_version_end
+		}
+	}`, id, typeName)
+	raw, err := client.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("query nodes: %v", err)
+	}
+	var result struct {
+		Q []versionedNode `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("unmarshal nodes: %v", err)
+	}
+	if len(result.Q) == 0 {
+		t.Fatalf("expected versions for %q", id)
+	}
+	return result.Q
+}
+
+// assertClosedNode verifies a node is closed at the expected version end.
+func assertClosedNode(t *testing.T, client *dgraph.Client, typeName, id string, expectedEnd int64) {
+	t.Helper()
+
+	nodes := fetchNodesByID(t, client, typeName, id)
+	if len(nodes) != 1 {
+		t.Fatalf("expected 1 version for %q, got %d", id, len(nodes))
+	}
+	node := nodes[0]
+	if node.VersionEnd != expectedEnd {
+		t.Fatalf("expected %q version_end %d, got %d", id, expectedEnd, node.VersionEnd)
+	}
+}
+
+// assertDefinitionClosedNode verifies a node definition is closed at the expected definition end.
+func assertDefinitionClosedNode(t *testing.T, client *dgraph.Client, typeName, id string, expectedEnd int64) {
+	t.Helper()
+
+	nodes := fetchNodesByID(t, client, typeName, id)
+	if len(nodes) != 1 {
+		t.Fatalf("expected 1 version for %q, got %d", id, len(nodes))
+	}
+	node := nodes[0]
+	if node.DefinitionVersionEnd != expectedEnd {
+		t.Fatalf("expected %q definition_version_end %d, got %d", id, expectedEnd, node.DefinitionVersionEnd)
+	}
+}
+
+// setRepoMetadata upserts repo.Metadata with the snapshot ledger for a repo_ref.
+func setRepoMetadata(t *testing.T, client *dgraph.Client, ref core.RepoRef, currentSnapshot int64, ledger []snapshotEntry) {
+	t.Helper()
+
+	query := fmt.Sprintf(`{
+		q(func: eq(repo_ref, %q)) @filter(type(repo.Metadata)) { uid }
+	}`, ref.String())
+	raw, err := client.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("query repo metadata: %v", err)
+	}
+	var result struct {
+		Q []struct {
+			UID string `json:"uid"`
+		} `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("decode repo metadata: %v", err)
+	}
+
+	subject := "_:meta"
+	if len(result.Q) > 0 && result.Q[0].UID != "" {
+		subject = "<" + result.Q[0].UID + ">"
+	}
+	payload, err := json.Marshal(ledger)
+	if err != nil {
+		t.Fatalf("marshal snapshot ledger: %v", err)
+	}
+	builder := &strings.Builder{}
+	fmt.Fprintf(builder, "%s <dgraph.type> %s .\n", subject, strconv.Quote("repo.Metadata"))
+	fmt.Fprintf(builder, "%s <repo_id> %s .\n", subject, strconv.Quote(ref.RepoID))
+	fmt.Fprintf(builder, "%s <branch> %s .\n", subject, strconv.Quote(ref.Branch))
+	fmt.Fprintf(builder, "%s <repo_ref> %s .\n", subject, strconv.Quote(ref.String()))
+	fmt.Fprintf(builder, "%s <current_snapshot> %s .\n", subject, strconv.Quote(strconv.FormatInt(currentSnapshot, 10)))
+	fmt.Fprintf(builder, "%s <snapshot_ledger> %s .\n", subject, strconv.Quote(string(payload)))
+	if err := client.MutateNQuads(context.Background(), builder.String()); err != nil {
+		t.Fatalf("mutate repo metadata: %v", err)
+	}
+}
+
+// versionExpectation captures expected versioning outcomes for a block ID.
+type versionExpectation struct {
+	CurrentStart      int64
+	PreviousStart     int64
+	PreviousEnd       int64
+	DefinitionStart   int64
+	IntroducedVersion int64
+}
+
+// assertVersionedNodes verifies close-and-create metadata semantics.
+func assertVersionedNodes(t *testing.T, nodes []versionedBlock, expect versionExpectation) {
+	t.Helper()
+
+	var (
+		current  *versionedBlock
+		previous *versionedBlock
+	)
+	for i := range nodes {
+		node := nodes[i]
+		switch node.VersionStart {
+		case expect.CurrentStart:
+			current = &node
+		case expect.PreviousStart:
+			previous = &node
+		}
+	}
+	if current == nil {
+		t.Fatalf("missing current node with version_start %d", expect.CurrentStart)
+	}
+	if previous == nil {
+		t.Fatalf("missing previous node with version_start %d", expect.PreviousStart)
+	}
+	if previous.VersionEnd != expect.PreviousEnd {
+		t.Fatalf("expected previous version_end %d, got %d", expect.PreviousEnd, previous.VersionEnd)
+	}
+	if current.VersionEnd != maxInt64() {
+		t.Fatalf("expected current version_end %d, got %d", maxInt64(), current.VersionEnd)
+	}
+	if current.DefinitionVersionStart != expect.DefinitionStart {
+		t.Fatalf("expected definition_start %d, got %d", expect.DefinitionStart, current.DefinitionVersionStart)
+	}
+	if expect.IntroducedVersion != 0 && current.IntroducedVersion != expect.IntroducedVersion {
+		t.Fatalf("expected introduced_version %d, got %d", expect.IntroducedVersion, current.IntroducedVersion)
+	}
+	if current.IntroducedCommit == "" {
+		t.Fatalf("expected introduced_commit to be set")
+	}
+}
+
+// assertDefinitionEnd verifies definition_version_end for a specific version_start.
+func assertDefinitionEnd(t *testing.T, nodes []versionedBlock, start, expectedEnd int64) {
+	t.Helper()
+
+	for _, node := range nodes {
+		if node.VersionStart != start {
+			continue
+		}
+		if node.DefinitionVersionEnd != expectedEnd {
+			t.Fatalf("expected definition_end %d for version_start %d, got %d", expectedEnd, start, node.DefinitionVersionEnd)
+		}
+		return
+	}
+	t.Fatalf("missing node with version_start %d", start)
+}
+
 // assertDependency verifies a dependency edge is present with the relation.
 func assertDependency(t *testing.T, block blockResult, id string, relation core.DependencyRelation) {
 	t.Helper()
 
-	for _, dep := range block.DependsOn {
-		if dep.ID == id && dep.Relation == string(relation) {
+	relations := parseRelationMap(t, block.DependencyRelationsProject)
+	values := relations[id]
+	for _, value := range values {
+		if value == string(relation) {
 			return
 		}
 	}
-	t.Fatalf("expected dependency %q with relation %q, got %+v", id, relation, block.DependsOn)
+	t.Fatalf("expected dependency %q with relation %q, got %+v", id, relation, relations)
 }
 
 // assertStringContains ensures a slice contains the target string.
@@ -385,4 +935,18 @@ func assertStringContains(t *testing.T, values []string, want string) {
 		}
 	}
 	t.Fatalf("expected %q in %+v", want, values)
+}
+
+// parseRelationMap decodes a JSON relation map string into a map.
+func parseRelationMap(t *testing.T, raw string) map[string][]string {
+	t.Helper()
+
+	if strings.TrimSpace(raw) == "" {
+		return map[string][]string{}
+	}
+	var decoded map[string][]string
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatalf("unmarshal relation map: %v", err)
+	}
+	return decoded
 }

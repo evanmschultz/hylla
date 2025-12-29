@@ -3,6 +3,7 @@ package gopls
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,15 +27,26 @@ const lspJSONRPCVersion = "2.0"
 
 // Client speaks LSP over stdio to gopls.
 type Client struct {
-	cmd      *exec.Cmd
-	stdin    io.WriteCloser
-	stdout   *bufio.Reader
-	rootURI  string
+	// cmd manages the gopls process lifecycle.
+	cmd *exec.Cmd
+	// stdin writes LSP requests to gopls.
+	stdin io.WriteCloser
+	// stdout reads LSP responses from gopls.
+	stdout *bufio.Reader
+	// rootURI anchors workspace-relative LSP requests.
+	rootURI string
+	// rootName names the workspace folder.
 	rootName string
-	opened   map[string]bool
-	content  map[string][]byte
-	mu       sync.Mutex
-	nextID   int64
+	// opened tracks which file URIs have been opened in gopls.
+	opened map[string]bool
+	// content caches the latest on-disk bytes sent to gopls per URI.
+	content map[string][]byte
+	// versions tracks LSP document versions for didChange.
+	versions map[string]int
+	// mu guards the client caches and JSON-RPC state.
+	mu sync.Mutex
+	// nextID increments JSON-RPC request identifiers.
+	nextID int64
 }
 
 // New starts gopls in stdio mode and performs initialization.
@@ -70,6 +82,7 @@ func New(ctx context.Context, rootDir string) (*Client, error) {
 		rootName: filepath.Base(absRoot),
 		opened:   make(map[string]bool),
 		content:  make(map[string][]byte),
+		versions: make(map[string]int),
 	}
 	if err := client.initialize(ctx); err != nil {
 		_ = client.Close()
@@ -209,18 +222,8 @@ func (c *Client) initialize(ctx context.Context) error {
 	return nil
 }
 
-// didOpen ensures a document is opened with gopls before queries.
+// didOpen ensures a document is opened with gopls and refreshed before queries.
 func (c *Client) didOpen(ctx context.Context, fileURI string) error {
-	c.mu.Lock()
-	opened := c.opened[fileURI]
-	if !opened {
-		c.opened[fileURI] = true
-	}
-	c.mu.Unlock()
-	if opened {
-		return nil
-	}
-
 	path, err := uriToPath(fileURI)
 	if err != nil {
 		return err
@@ -229,18 +232,46 @@ func (c *Client) didOpen(ctx context.Context, fileURI string) error {
 	if err != nil {
 		return fmt.Errorf("read source: %w", err)
 	}
+
 	c.mu.Lock()
+	opened := c.opened[fileURI]
+	cached := c.content[fileURI]
+	version := c.versions[fileURI]
+	if !opened {
+		version = 1
+		c.opened[fileURI] = true
+		c.content[fileURI] = content
+		c.versions[fileURI] = version
+		c.mu.Unlock()
+		params := map[string]any{
+			"textDocument": map[string]any{
+				"uri":        fileURI,
+				"languageId": "go",
+				"version":    version,
+				"text":       string(content),
+			},
+		}
+		return c.notify(ctx, "textDocument/didOpen", params)
+	}
+	if bytes.Equal(cached, content) {
+		c.mu.Unlock()
+		return nil
+	}
+	version++
 	c.content[fileURI] = content
+	c.versions[fileURI] = version
 	c.mu.Unlock()
+
 	params := map[string]any{
 		"textDocument": map[string]any{
-			"uri":        fileURI,
-			"languageId": "go",
-			"version":    1,
-			"text":       string(content),
+			"uri":     fileURI,
+			"version": version,
+		},
+		"contentChanges": []map[string]any{
+			{"text": string(content)},
 		},
 	}
-	return c.notify(ctx, "textDocument/didOpen", params)
+	return c.notify(ctx, "textDocument/didChange", params)
 }
 
 // contentForURI returns cached file contents or reads them from disk.

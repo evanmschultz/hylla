@@ -13,6 +13,13 @@ version_start: int .
 version_end: int . # Open/current records use MaxInt64 sentinel.
 version_semver_str: string .
 version_timestamp: int . # Git committer unix seconds UTC (pseudo/untagged ordering)
+introduced_version: int .
+introduced_commit: string .
+definition_version_start: int .
+definition_version_end: int .
+definition_commit_start: string .
+definition_commit_end: string .
+latest_commit: string .
 go_version: string .
 
 # Common build-context labels
@@ -39,6 +46,11 @@ external_docs: string . # JSON map depID->docstring
 deps_project: [string] @index(exact) .
 deps_third_party: [string] @index(exact) .
 deps_stdlib: [string] @index(exact) .
+deps_third_party_versions: string . # JSON map importPath->module version
+deps_stdlib_versions: string . # JSON map importPath->go version
+dependency_relations_project: string . # JSON map blockID->[]relation
+dependency_relations_third_party: string . # JSON map importPath->[]relation
+dependency_relations_stdlib: string . # JSON map importPath->[]relation
 
 run_id: string @index(hash) .
 summary_context_ids: [string] .
@@ -46,8 +58,6 @@ enriched: bool .
 enriched_at: datetime .
 enrichment_model: string .
 enrichment_run_id: string @index(hash) .
-latest_commit: string .
-introduced_commit: string .
 
 # Edges
 code.contains: [uid] .
@@ -63,6 +73,7 @@ processed_at: datetime .
 ingest_version: string .
 schema_rev: string .
 current_snapshot: int .
+snapshot_ledger: string .
 enrichment_models: string .
 embedding_model: string .
 
@@ -80,6 +91,13 @@ type code.Project {
   node_domain
   version_start
   version_end
+  introduced_version
+  introduced_commit
+  definition_version_start
+  definition_version_end
+  definition_commit_start
+  definition_commit_end
+  latest_commit
   go_version
   content
   content_embedding
@@ -103,6 +121,13 @@ type code.Package {
   is_test
   version_start
   version_end
+  introduced_version
+  introduced_commit
+  definition_version_start
+  definition_version_end
+  definition_commit_start
+  definition_commit_end
+  latest_commit
   content
   content_embedding
   summary
@@ -127,6 +152,13 @@ type code.Block {
   is_test
   version_start
   version_end
+  introduced_version
+  introduced_commit
+  definition_version_start
+  definition_version_end
+  definition_commit_start
+  definition_commit_end
+  latest_commit
   content
   content_embedding
   summary
@@ -142,14 +174,17 @@ type code.Block {
   deps_project
   deps_third_party
   deps_stdlib
+  deps_third_party_versions
+  deps_stdlib_versions
+  dependency_relations_project
+  dependency_relations_third_party
+  dependency_relations_stdlib
   run_id
   summary_context_ids
   enriched
   enriched_at
   enrichment_model
   enrichment_run_id
-  latest_commit
-  introduced_commit
   code.depends_on
   code.defines_value_of
 }
@@ -165,6 +200,7 @@ type repo.Metadata {
   ingest_version
   schema_rev
   current_snapshot
+  snapshot_ledger
   enrichment_models
   embedding_model
 }

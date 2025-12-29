@@ -32,27 +32,27 @@ func declKeyFor(fileURI string, decl golang.Decl) declKey {
 }
 
 // expandFileSet expands seed files to include full packages and reference origins.
-func (s *Service) expandFileSet(ctx context.Context, seed []string) ([]golang.File, referenceIndex, error) {
+func (s *Service) expandFileSet(ctx context.Context, seed []string) ([]golang.File, referenceIndex, []string, error) {
 	if s == nil {
-		return nil, nil, fmt.Errorf("service is nil")
+		return nil, nil, nil, fmt.Errorf("service is nil")
 	}
 	if len(seed) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	roots, err := moduleRoots(seed)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	fileSet, err := packageFileSet(seed)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	for {
 		paths := sortedPaths(fileSet)
 		files, err := s.parser.ParseFiles(ctx, paths)
 		if err != nil {
-			return nil, nil, fmt.Errorf("parse files: %w", err)
+			return nil, nil, nil, fmt.Errorf("parse files: %w", err)
 		}
 		refs := make(referenceIndex)
 		newDirs := make(map[string]struct{})
@@ -64,17 +64,21 @@ func (s *Service) expandFileSet(ctx context.Context, seed []string) ([]golang.Fi
 				key := declKeyFor(file.URI, decl)
 				locations, err := s.lsp.References(ctx, file.URI, decl.NameRange.Start)
 				if err != nil {
-					return nil, nil, fmt.Errorf("references: %w", err)
+					if isReferenceBuildConstraintError(err) {
+						refs[key] = nil
+						continue
+					}
+					return nil, nil, nil, fmt.Errorf("references: %w", err)
 				}
 				refs[key] = locations
 				for _, ref := range locations {
 					refPath, err := golang.PathFromURI(ref.URI)
 					if err != nil {
-						return nil, nil, fmt.Errorf("reference path: %w", err)
+						return nil, nil, nil, fmt.Errorf("reference path: %w", err)
 					}
 					absRefPath, err := filepath.Abs(refPath)
 					if err != nil {
-						return nil, nil, fmt.Errorf("abs reference path: %w", err)
+						return nil, nil, nil, fmt.Errorf("abs reference path: %w", err)
 					}
 					refPath = absRefPath
 					if !isUnderRoots(refPath, roots) {
@@ -88,12 +92,26 @@ func (s *Service) expandFileSet(ctx context.Context, seed []string) ([]golang.Fi
 			}
 		}
 		if len(newDirs) == 0 {
-			return files, refs, nil
+			return files, refs, roots, nil
 		}
 		if err := addGoFilesFromDirs(fileSet, newDirs); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
+}
+
+// isReferenceBuildConstraintError reports whether a reference error is build-constraint related.
+func isReferenceBuildConstraintError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "build constraints exclude") ||
+		strings.Contains(msg, "no packages found") ||
+		strings.Contains(msg, "no package found") ||
+		strings.Contains(msg, "excluded by build tags") ||
+		strings.Contains(msg, "no go files") ||
+		strings.Contains(msg, "no go files in")
 }
 
 // packageFileSet expands seed paths to all Go files in their directories.

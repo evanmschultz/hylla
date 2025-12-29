@@ -26,6 +26,18 @@ type VersionInterval struct {
 	End   int64
 }
 
+// NodeMetadata carries versioning metadata for an existing node ID.
+type NodeMetadata struct {
+	ID                     string // ID is the stable identifier for the node.
+	IntroducedVersion      int64  // IntroducedVersion is the first snapshot where this ID appears.
+	IntroducedCommit       string // IntroducedCommit is the first commit where this ID appears.
+	DefinitionVersionStart int64  // DefinitionVersionStart is when the node's own code/content last changed.
+	DefinitionVersionEnd   int64  // DefinitionVersionEnd is when the node's own code/content stopped being current.
+	DefinitionCommitStart  string // DefinitionCommitStart is the commit where the node's own code/content last changed.
+	DefinitionCommitEnd    string // DefinitionCommitEnd is the commit where the node's own code/content stopped being current.
+	LatestCommit           string // LatestCommit is the most recent commit observed for this node UID.
+}
+
 // BuildLabels capture build-constraint labels for filtering.
 type BuildLabels struct {
 	Goos   []string
@@ -95,46 +107,72 @@ const (
 
 // Project carries structural data needed to persist a project node.
 type Project struct {
-	ID        string
-	RepoRef   RepoRef
-	Version   VersionInterval
-	RunID     string
-	GoVersion string
+	ID                     string
+	RepoRef                RepoRef
+	Version                VersionInterval // Version spans the lifetime of this node UID.
+	IntroducedVersion      int64           // IntroducedVersion is the first snapshot where this ID appeared.
+	IntroducedCommit       string          // IntroducedCommit is the commit hash where this ID first appeared.
+	DefinitionVersionStart int64           // DefinitionVersionStart is when this node's own code/content last changed.
+	DefinitionVersionEnd   int64           // DefinitionVersionEnd is when this node's own code/content stopped being current.
+	DefinitionCommitStart  string          // DefinitionCommitStart is the commit where this node's own code/content last changed.
+	DefinitionCommitEnd    string          // DefinitionCommitEnd is the commit where this node's own code/content stopped being current.
+	LatestCommit           string          // LatestCommit records the most recent commit observed for this node UID.
+	RunID                  string
+	GoVersion              string
 }
 
 // Package carries structural data needed to persist a package node.
 type Package struct {
-	ID         string
-	ParentID   string
-	RepoRef    RepoRef
-	Version    VersionInterval
-	RunID      string
-	Build      BuildLabels
-	Internal   bool
-	IsTest     bool
-	ModulePath string
+	ID                     string
+	ParentID               string
+	RepoRef                RepoRef
+	Version                VersionInterval // Version spans the lifetime of this node UID.
+	IntroducedVersion      int64           // IntroducedVersion is the first snapshot where this ID appeared.
+	IntroducedCommit       string          // IntroducedCommit is the commit hash where this ID first appeared.
+	DefinitionVersionStart int64           // DefinitionVersionStart is when this node's own code/content last changed.
+	DefinitionVersionEnd   int64           // DefinitionVersionEnd is when this node's own code/content stopped being current.
+	DefinitionCommitStart  string          // DefinitionCommitStart is the commit where this node's own code/content last changed.
+	DefinitionCommitEnd    string          // DefinitionCommitEnd is the commit where this node's own code/content stopped being current.
+	LatestCommit           string          // LatestCommit records the most recent commit observed for this node UID.
+	RunID                  string
+	Build                  BuildLabels
+	Internal               bool
+	IsTest                 bool
+	ModulePath             string
 }
 
 // Block carries structural data needed to persist a code block node.
 type Block struct {
-	ID             string
-	ParentID       string
-	RepoRef        RepoRef
-	Version        VersionInterval
-	RunID          string
-	Kind           BlockKind
-	Visibility     Visibility
-	FilePath       string
-	ReceiverTypeID string
-	Internal       bool     // Internal reports whether the block lives under an internal package path.
-	SCCID          string   // SCCID groups blocks in the same strongly connected component.
-	SCCSize        int      // SCCSize reports the size of the strongly connected component.
-	Level          int      // Level orders blocks by dependency depth within the impacted graph.
-	DepsProject    []string // DepsProject lists internal dependency IDs for search filters.
-	DepsThirdParty []string // DepsThirdParty lists third-party package imports for search filters.
-	DepsStdlib     []string // DepsStdlib lists standard library imports for search filters.
-	Build          BuildLabels
-	IsTest         bool
+	ID                            string
+	ParentID                      string
+	RepoRef                       RepoRef
+	Version                       VersionInterval // Version spans the lifetime of this node UID.
+	IntroducedVersion             int64           // IntroducedVersion is the first snapshot where this ID appeared.
+	IntroducedCommit              string          // IntroducedCommit is the commit hash where this ID first appeared.
+	DefinitionVersionStart        int64           // DefinitionVersionStart is when this node's own code/content last changed.
+	DefinitionVersionEnd          int64           // DefinitionVersionEnd is when this node's own code/content stopped being current.
+	DefinitionCommitStart         string          // DefinitionCommitStart is the commit where this node's own code/content last changed.
+	DefinitionCommitEnd           string          // DefinitionCommitEnd is the commit where this node's own code/content stopped being current.
+	LatestCommit                  string          // LatestCommit records the most recent commit observed for this node UID.
+	RunID                         string
+	Kind                          BlockKind
+	Visibility                    Visibility
+	FilePath                      string
+	ReceiverTypeID                string
+	Internal                      bool                            // Internal reports whether the block lives under an internal package path.
+	SCCID                         string                          // SCCID groups blocks in the same strongly connected component.
+	SCCSize                       int                             // SCCSize reports the size of the strongly connected component.
+	Level                         int                             // Level orders blocks by dependency depth within the impacted graph.
+	DepsProject                   []string                        // DepsProject lists internal dependency IDs for search filters.
+	DepsThirdParty                []string                        // DepsThirdParty lists third-party package imports for search filters.
+	DepsStdlib                    []string                        // DepsStdlib lists standard library imports for search filters.
+	DepsThirdPartyVersions        map[string]string               // DepsThirdPartyVersions maps import path to module version.
+	DepsStdlibVersions            map[string]string               // DepsStdlibVersions maps stdlib import to Go version.
+	DependencyRelationsProject    map[string][]DependencyRelation // DependencyRelationsProject maps internal IDs to relations.
+	DependencyRelationsThirdParty map[string][]DependencyRelation // DependencyRelationsThirdParty maps import path to relations.
+	DependencyRelationsStdlib     map[string][]DependencyRelation // DependencyRelationsStdlib maps stdlib import to relations.
+	Build                         BuildLabels
+	IsTest                        bool
 }
 
 // ContainsEdge captures containment relationships for structural nodes.
@@ -145,14 +183,12 @@ type ContainsEdge struct {
 
 // DependencyEdge captures a block-level dependency relationship.
 type DependencyEdge struct {
-	FromID        string
-	ToID          string
-	Relation      DependencyRelation
-	Async         bool
-	Deferred      bool
-	Line          int
-	Column        int
-	ModuleVersion string
+	FromID   string // FromID is the dependent block ID.
+	ToID     string // ToID is the dependency block ID.
+	Async    bool   // Async reports whether the dependency occurs in a go statement.
+	Deferred bool   // Deferred reports whether the dependency occurs in a defer statement.
+	Line     int    // Line is a representative call-site line (1-based).
+	Column   int    // Column is a representative call-site column (1-based).
 }
 
 // PackageDependencyEdge captures a package import relationship.

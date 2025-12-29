@@ -11,13 +11,17 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
-// assignDependencySlices fills denormalized dependency slices on blocks.
-func assignDependencySlices(
+// assignDependencyMetadata fills dependency slices, relation maps, and version maps on blocks.
+func assignDependencyMetadata(
 	blocks map[string]core.Block,
 	deps map[string]core.DependencyEdge,
+	projectRelations map[string]map[string]map[core.DependencyRelation]struct{},
+	externalRelations map[string]map[string]map[core.DependencyRelation]struct{},
 	blockPackages map[string]string,
 	packageImports map[string]map[string]struct{},
 	packages map[string]core.Package,
+	moduleVersions map[string]map[string]string,
+	packageGoVersion map[string]string,
 ) {
 	projectDeps := make(map[string]map[string]struct{}, len(blocks))
 	for _, dep := range deps {
@@ -35,18 +39,49 @@ func assignDependencySlices(
 
 	for id, block := range blocks {
 		block.DepsProject = sortedKeys(projectDeps[id])
+		block.DependencyRelationsProject = normalizeRelationMap(projectRelations[id], projectDeps[id])
 		pkgID := blockPackages[id]
 		modulePath := packages[pkgID].ModulePath
 		imports := packageImports[pkgID]
+		goVersion := packageGoVersion[pkgID]
+		moduleDeps := moduleVersions[modulePath]
 
 		stdlib := make(map[string]struct{})
 		thirdParty := make(map[string]struct{})
+		stdlibVersions := make(map[string]string)
+		thirdPartyVersions := make(map[string]string)
+		stdlibRelationSets := make(map[string]map[core.DependencyRelation]struct{})
+		thirdPartyRelationSets := make(map[string]map[core.DependencyRelation]struct{})
+		for imp, rels := range externalRelations[id] {
+			switch classifyImportPath(imp, modulePath) {
+			case importStdlib:
+				stdlib[imp] = struct{}{}
+				if goVersion != "" {
+					stdlibVersions[imp] = goVersion
+				}
+				stdlibRelationSets[imp] = rels
+			case importThirdParty:
+				thirdParty[imp] = struct{}{}
+				if version, ok := moduleVersionForImport(imp, moduleDeps); ok {
+					thirdPartyVersions[imp] = version
+				}
+				thirdPartyRelationSets[imp] = rels
+			case importProject:
+				// Project imports are captured by block dependencies.
+			}
+		}
 		for imp := range imports {
 			switch classifyImportPath(imp, modulePath) {
 			case importStdlib:
 				stdlib[imp] = struct{}{}
+				if goVersion != "" {
+					stdlibVersions[imp] = goVersion
+				}
 			case importThirdParty:
 				thirdParty[imp] = struct{}{}
+				if version, ok := moduleVersionForImport(imp, moduleDeps); ok {
+					thirdPartyVersions[imp] = version
+				}
 			case importProject:
 				// Project imports are captured by block dependencies.
 			}
@@ -54,6 +89,20 @@ func assignDependencySlices(
 
 		block.DepsStdlib = sortedKeys(stdlib)
 		block.DepsThirdParty = sortedKeys(thirdParty)
+		if len(stdlibVersions) > 0 {
+			block.DepsStdlibVersions = stdlibVersions
+		}
+		if len(thirdPartyVersions) > 0 {
+			block.DepsThirdPartyVersions = thirdPartyVersions
+		}
+		stdlibRelations := normalizeRelationMap(stdlibRelationSets, stdlib)
+		thirdPartyRelations := normalizeRelationMap(thirdPartyRelationSets, thirdParty)
+		if len(stdlibRelations) > 0 {
+			block.DependencyRelationsStdlib = stdlibRelations
+		}
+		if len(thirdPartyRelations) > 0 {
+			block.DependencyRelationsThirdParty = thirdPartyRelations
+		}
 		blocks[id] = block
 	}
 }
@@ -239,13 +288,77 @@ func classifyImportPath(path, modulePath string) importClass {
 	if path == "" {
 		return importThirdParty
 	}
-	if modulePath != "" && strings.HasPrefix(path, modulePath) {
+	if modulePath != "" && hasPathPrefix(path, modulePath) {
 		return importProject
 	}
 	if isStdlibImport(path) {
 		return importStdlib
 	}
 	return importThirdParty
+}
+
+// hasPathPrefix reports whether path is equal to prefix or has prefix as a path segment.
+func hasPathPrefix(path, prefix string) bool {
+	if path == prefix {
+		return true
+	}
+	return strings.HasPrefix(path, prefix+"/")
+}
+
+// moduleVersionForImport finds the module version for a given import path.
+func moduleVersionForImport(importPath string, versions map[string]string) (string, bool) {
+	if importPath == "" || len(versions) == 0 {
+		return "", false
+	}
+	longest := ""
+	version := ""
+	for modulePath, modVersion := range versions {
+		if !hasPathPrefix(importPath, modulePath) {
+			continue
+		}
+		if len(modulePath) > len(longest) {
+			longest = modulePath
+			version = modVersion
+		}
+	}
+	if longest == "" {
+		return "", false
+	}
+	return version, true
+}
+
+// normalizeRelationMap converts relation sets into sorted slices per target.
+func normalizeRelationMap(relations map[string]map[core.DependencyRelation]struct{}, deps map[string]struct{}) map[string][]core.DependencyRelation {
+	if len(relations) == 0 && len(deps) == 0 {
+		return nil
+	}
+	normalized := make(map[string][]core.DependencyRelation)
+	for target, rels := range relations {
+		normalized[target] = sortedRelations(rels)
+	}
+	for target := range deps {
+		if _, ok := normalized[target]; !ok {
+			normalized[target] = []core.DependencyRelation{core.RelationUsesType}
+		}
+	}
+	return normalized
+}
+
+// sortedRelations converts a relation set to a sorted slice.
+func sortedRelations(rels map[core.DependencyRelation]struct{}) []core.DependencyRelation {
+	if len(rels) == 0 {
+		return nil
+	}
+	values := make([]string, 0, len(rels))
+	for rel := range rels {
+		values = append(values, string(rel))
+	}
+	sort.Strings(values)
+	relations := make([]core.DependencyRelation, 0, len(values))
+	for _, rel := range values {
+		relations = append(relations, core.DependencyRelation(rel))
+	}
+	return relations
 }
 
 // isStdlibImport reports whether an import path belongs to the standard library.

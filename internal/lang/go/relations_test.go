@@ -141,6 +141,43 @@ func TestRelationForUsage_NoIdent(t *testing.T) {
 	}
 }
 
+// TestSelectorRelations verifies relation extraction for selector expressions.
+func TestSelectorRelations(t *testing.T) {
+	source := `package main
+
+import (
+	"fmt"
+	tp "github.com/acme/pkg"
+)
+
+func run() {
+	fmt.Println("hello")
+	_ = tp.Type{}
+	_ = tp.Value
+}
+`
+	astFile, err := ParseAST("test.go", []byte(source))
+	if err != nil {
+		t.Fatalf("parse ast: %v", err)
+	}
+	relations := SelectorRelations(astFile)
+	got := make(map[core.DependencyRelation]int)
+	for _, rel := range relations {
+		got[rel.Relation]++
+	}
+	assertRelationCount(t, got, core.RelationCalls)
+	assertRelationCount(t, got, core.RelationUsesType)
+	assertRelationCount(t, got, core.RelationReads)
+}
+
+// assertRelationCount verifies that a relation appears at least once.
+func assertRelationCount(t *testing.T, got map[core.DependencyRelation]int, relation core.DependencyRelation) {
+	t.Helper()
+	if got[relation] == 0 {
+		t.Fatalf("expected relation %q", relation)
+	}
+}
+
 // positionFromMarker locates a marker and returns clean source with its position.
 func positionFromMarker(t *testing.T, source string) ([]byte, Position) {
 	t.Helper()

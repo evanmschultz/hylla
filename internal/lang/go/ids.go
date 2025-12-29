@@ -19,3 +19,11 @@ func BuildID(importPath string, def Definition) string {
 	}
 	return path.Join(importPath, symbol)
 }
+
+// PackageIDFromBlockID derives the package import path from a block ID.
+func PackageIDFromBlockID(blockID string) string {
+	if blockID == "" {
+		return ""
+	}
+	return path.Dir(blockID)
+}

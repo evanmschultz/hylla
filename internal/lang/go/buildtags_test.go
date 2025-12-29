@@ -12,7 +12,7 @@ package main
 func main() {}
 `)
 
-	labels := BuildLabelsFromSource(source)
+	labels := BuildLabelsFromSource("main_linux_amd64.go", source)
 	assertStringSliceContains(t, labels.Goos, "linux")
 	assertStringSliceContains(t, labels.Goarch, "amd64")
 	assertStringSliceContains(t, labels.Tags, "tag1")
@@ -26,7 +26,7 @@ func TestBuildLabelsFromSource_PlusBuild(t *testing.T) {
 package main
 `)
 
-	labels := BuildLabelsFromSource(source)
+	labels := BuildLabelsFromSource("main_darwin_arm64.go", source)
 	assertStringSliceContains(t, labels.Goos, "darwin")
 	assertStringSliceContains(t, labels.Goarch, "arm64")
 	assertStringSliceContains(t, labels.Tags, "tag2")
@@ -39,8 +39,8 @@ func TestBuildLabelsFromSource_Negation(t *testing.T) {
 package main
 `)
 
-	labels := BuildLabelsFromSource(source)
-	assertStringSliceContains(t, labels.Goos, "windows")
+	labels := BuildLabelsFromSource("main.go", source)
+	assertStringSliceContains(t, labels.Tags, "!windows")
 	assertStringSliceContains(t, labels.Tags, "tag3")
 }
 
@@ -51,7 +51,7 @@ func TestBuildLabelsFromSource_Empty(t *testing.T) {
 func main() {}
 `)
 
-	labels := BuildLabelsFromSource(source)
+	labels := BuildLabelsFromSource("main.go", source)
 	if len(labels.Goos) != 0 || len(labels.Goarch) != 0 || len(labels.Tags) != 0 {
 		t.Fatalf("expected empty labels, got %+v", labels)
 	}
@@ -67,9 +67,19 @@ Licensed under the Apache License.
 package main
 `)
 
-	labels := BuildLabelsFromSource(source)
+	labels := BuildLabelsFromSource("main_linux.go", source)
 	assertStringSliceContains(t, labels.Goos, "linux")
 	assertStringSliceContains(t, labels.Tags, "tag4")
+}
+
+// TestBuildLabelsFromSource_Filename verifies filename constraints are applied.
+func TestBuildLabelsFromSource_Filename(t *testing.T) {
+	source := []byte(`package main
+`)
+
+	labels := BuildLabelsFromSource("widget_windows_amd64_test.go", source)
+	assertStringSliceContains(t, labels.Goos, "windows")
+	assertStringSliceContains(t, labels.Goarch, "amd64")
 }
 
 // assertStringSliceContains ensures a value is present in a slice.

@@ -107,6 +107,8 @@ func TestIsInternalImport(t *testing.T) {
 		want bool
 	}{
 		{name: "internal path", path: filepath.ToSlash("example.com/foo/internal/bar"), want: true},
+		{name: "internal prefix", path: filepath.ToSlash("internal/foo"), want: true},
+		{name: "internal suffix", path: filepath.ToSlash("example.com/foo/internal"), want: true},
 		{name: "non internal path", path: "example.com/foo/bar", want: false},
 		{name: "empty", path: "", want: false},
 	}

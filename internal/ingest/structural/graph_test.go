@@ -34,8 +34,8 @@ func TestAssignSCCAndLevels(t *testing.T) {
 	assertBlockGraph(t, blocks["d"], sccD, 1, 0)
 }
 
-// TestAssignDependencySlices verifies denormalized dependency slices.
-func TestAssignDependencySlices(t *testing.T) {
+// TestAssignDependencyMetadata verifies denormalized dependency metadata.
+func TestAssignDependencyMetadata(t *testing.T) {
 	block1 := core.Block{ID: "github.com/acme/proj/pkg1/Run"}
 	block2 := core.Block{ID: "github.com/acme/proj/pkg2/Do"}
 	blocks := map[string]core.Block{
@@ -53,19 +53,41 @@ func TestAssignDependencySlices(t *testing.T) {
 	deps := map[string]core.DependencyEdge{
 		"dep": {FromID: block1.ID, ToID: block2.ID},
 	}
+	projectRelations := map[string]map[string]map[core.DependencyRelation]struct{}{
+		block1.ID: {
+			block2.ID: {core.RelationCalls: {}},
+		},
+	}
+	externalRelations := map[string]map[string]map[core.DependencyRelation]struct{}{
+		block1.ID: {
+			"fmt":                {core.RelationCalls: {}},
+			"github.com/other/x": {core.RelationUsesType: {}},
+		},
+	}
 	packageImports := map[string]map[string]struct{}{
 		"github.com/acme/proj/pkg1": {
 			"fmt":                {},
 			"github.com/other/x": {},
 		},
 	}
+	moduleVersions := map[string]map[string]string{
+		"github.com/acme/proj": {"github.com/other/x": "v1.2.3"},
+	}
+	packageGoVersion := map[string]string{
+		"github.com/acme/proj/pkg1": "1.25.0",
+	}
 
-	assignDependencySlices(blocks, deps, blockPackages, packageImports, packages)
+	assignDependencyMetadata(blocks, deps, projectRelations, externalRelations, blockPackages, packageImports, packages, moduleVersions, packageGoVersion)
 
 	block1 = blocks[block1.ID]
 	assertSliceContains(t, block1.DepsProject, block2.ID)
 	assertSliceContains(t, block1.DepsStdlib, "fmt")
 	assertSliceContains(t, block1.DepsThirdParty, "github.com/other/x")
+	assertRelationContains(t, block1.DependencyRelationsProject, block2.ID, core.RelationCalls)
+	assertRelationContains(t, block1.DependencyRelationsThirdParty, "github.com/other/x", core.RelationUsesType)
+	assertRelationContains(t, block1.DependencyRelationsStdlib, "fmt", core.RelationCalls)
+	assertVersionContains(t, block1.DepsThirdPartyVersions, "github.com/other/x", "v1.2.3")
+	assertVersionContains(t, block1.DepsStdlibVersions, "fmt", "1.25.0")
 }
 
 // assertBlockGraph checks SCC and level metadata on a block.
@@ -93,4 +115,26 @@ func assertSliceContains(t *testing.T, values []string, want string) {
 		}
 	}
 	t.Fatalf("expected %q in %+v", want, values)
+}
+
+// assertRelationContains ensures a relation map includes a relation for the target.
+func assertRelationContains(t *testing.T, relations map[string][]core.DependencyRelation, target string, want core.DependencyRelation) {
+	t.Helper()
+
+	values := relations[target]
+	for _, value := range values {
+		if value == want {
+			return
+		}
+	}
+	t.Fatalf("expected %q in relations for %q, got %+v", want, target, values)
+}
+
+// assertVersionContains ensures a version map contains the expected entry.
+func assertVersionContains(t *testing.T, versions map[string]string, key, want string) {
+	t.Helper()
+
+	if versions[key] != want {
+		t.Fatalf("expected version %q for %q, got %q", want, key, versions[key])
+	}
 }

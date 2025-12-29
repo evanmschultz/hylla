@@ -94,16 +94,27 @@ func (c *Client) Diff(ctx context.Context, repoRoot, fromRev, toRev string) (cor
 			}
 		case merkletrie.Modify:
 			if change.From.Name != "" && change.To.Name != "" && change.From.Name != change.To.Name {
+				contentChanged := true
+				if fromHash, ok := entryHash(change.From); ok {
+					if toHash, ok := entryHash(change.To); ok && fromHash == toHash {
+						contentChanged = false
+					}
+				}
 				results = append(results, core.DiffChange{
-					Path:    change.To.Name,
-					OldPath: change.From.Name,
-					Kind:    core.DiffChangeRename,
+					Path:           change.To.Name,
+					OldPath:        change.From.Name,
+					Kind:           core.DiffChangeRename,
+					ContentChanged: contentChanged,
 				})
 				continue
 			}
 			path := changePath(change)
 			if path != "" {
-				results = append(results, core.DiffChange{Path: path, Kind: core.DiffChangeModify})
+				results = append(results, core.DiffChange{
+					Path:           path,
+					Kind:           core.DiffChangeModify,
+					ContentChanged: true,
+				})
 			}
 		default:
 			return core.Diff{}, fmt.Errorf("unsupported change action: %v", action)
@@ -116,27 +127,37 @@ func (c *Client) Diff(ctx context.Context, repoRoot, fromRev, toRev string) (cor
 			oldPath := paths[0]
 			deleteMap[insert.hash] = paths[1:]
 			results = append(results, core.DiffChange{
-				Path:    insert.path,
-				OldPath: oldPath,
-				Kind:    core.DiffChangeRename,
+				Path:           insert.path,
+				OldPath:        oldPath,
+				Kind:           core.DiffChangeRename,
+				ContentChanged: false,
 			})
 			continue
 		}
 		if sources := fromHashes[insert.hash]; len(sources) > 0 {
 			results = append(results, core.DiffChange{
-				Path:    insert.path,
-				OldPath: sources[0],
-				Kind:    core.DiffChangeCopy,
+				Path:           insert.path,
+				OldPath:        sources[0],
+				Kind:           core.DiffChangeCopy,
+				ContentChanged: true,
 			})
 			continue
 		}
-		results = append(results, core.DiffChange{Path: insert.path, Kind: core.DiffChangeAdd})
+		results = append(results, core.DiffChange{
+			Path:           insert.path,
+			Kind:           core.DiffChangeAdd,
+			ContentChanged: true,
+		})
 	}
 
 	for hash, paths := range deleteMap {
 		_ = hash
 		for _, path := range paths {
-			results = append(results, core.DiffChange{Path: path, Kind: core.DiffChangeDelete})
+			results = append(results, core.DiffChange{
+				Path:           path,
+				Kind:           core.DiffChangeDelete,
+				ContentChanged: false,
+			})
 		}
 	}
 

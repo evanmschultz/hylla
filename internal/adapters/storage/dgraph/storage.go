@@ -20,6 +20,9 @@ type Storage struct {
 	client *Client
 }
 
+// maxInt64Value is the sentinel for open-ended version intervals.
+const maxInt64Value = int64(^uint64(0) >> 1)
+
 // NewStorage prepares a Dgraph-backed storage adapter.
 func NewStorage(addr, schema string) (*Storage, error) {
 	addr = strings.TrimSpace(addr)
@@ -82,6 +85,13 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "id", project.ID)
 		writeInt(builder, subject, "version_start", project.Version.Start)
 		writeInt(builder, subject, "version_end", project.Version.End)
+		writeInt(builder, subject, "introduced_version", project.IntroducedVersion)
+		writeString(builder, subject, "introduced_commit", project.IntroducedCommit)
+		writeInt(builder, subject, "definition_version_start", project.DefinitionVersionStart)
+		writeInt(builder, subject, "definition_version_end", project.DefinitionVersionEnd)
+		writeString(builder, subject, "definition_commit_start", project.DefinitionCommitStart)
+		writeString(builder, subject, "definition_commit_end", project.DefinitionCommitEnd)
+		writeString(builder, subject, "latest_commit", project.LatestCommit)
 		writeString(builder, subject, "run_id", project.RunID)
 		writeString(builder, subject, "go_version", project.GoVersion)
 	}
@@ -95,6 +105,13 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "parent_id", pkg.ParentID)
 		writeInt(builder, subject, "version_start", pkg.Version.Start)
 		writeInt(builder, subject, "version_end", pkg.Version.End)
+		writeInt(builder, subject, "introduced_version", pkg.IntroducedVersion)
+		writeString(builder, subject, "introduced_commit", pkg.IntroducedCommit)
+		writeInt(builder, subject, "definition_version_start", pkg.DefinitionVersionStart)
+		writeInt(builder, subject, "definition_version_end", pkg.DefinitionVersionEnd)
+		writeString(builder, subject, "definition_commit_start", pkg.DefinitionCommitStart)
+		writeString(builder, subject, "definition_commit_end", pkg.DefinitionCommitEnd)
+		writeString(builder, subject, "latest_commit", pkg.LatestCommit)
 		writeString(builder, subject, "run_id", pkg.RunID)
 		writeBool(builder, subject, "internal", pkg.Internal)
 		writeBool(builder, subject, "is_test", pkg.IsTest)
@@ -112,6 +129,13 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "parent_id", block.ParentID)
 		writeInt(builder, subject, "version_start", block.Version.Start)
 		writeInt(builder, subject, "version_end", block.Version.End)
+		writeInt(builder, subject, "introduced_version", block.IntroducedVersion)
+		writeString(builder, subject, "introduced_commit", block.IntroducedCommit)
+		writeInt(builder, subject, "definition_version_start", block.DefinitionVersionStart)
+		writeInt(builder, subject, "definition_version_end", block.DefinitionVersionEnd)
+		writeString(builder, subject, "definition_commit_start", block.DefinitionCommitStart)
+		writeString(builder, subject, "definition_commit_end", block.DefinitionCommitEnd)
+		writeString(builder, subject, "latest_commit", block.LatestCommit)
 		writeString(builder, subject, "run_id", block.RunID)
 		writeString(builder, subject, "block_kind", string(block.Kind))
 		writeString(builder, subject, "visibility", string(block.Visibility))
@@ -124,6 +148,21 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeStrings(builder, subject, "deps_project", block.DepsProject)
 		writeStrings(builder, subject, "deps_third_party", block.DepsThirdParty)
 		writeStrings(builder, subject, "deps_stdlib", block.DepsStdlib)
+		if err := writeJSON(builder, subject, "deps_third_party_versions", block.DepsThirdPartyVersions); err != nil {
+			return err
+		}
+		if err := writeJSON(builder, subject, "deps_stdlib_versions", block.DepsStdlibVersions); err != nil {
+			return err
+		}
+		if err := writeJSON(builder, subject, "dependency_relations_project", block.DependencyRelationsProject); err != nil {
+			return err
+		}
+		if err := writeJSON(builder, subject, "dependency_relations_third_party", block.DependencyRelationsThirdParty); err != nil {
+			return err
+		}
+		if err := writeJSON(builder, subject, "dependency_relations_stdlib", block.DependencyRelationsStdlib); err != nil {
+			return err
+		}
 		writeBool(builder, subject, "is_test", block.IsTest)
 		writeStrings(builder, subject, "build_goos", block.Build.Goos)
 		writeStrings(builder, subject, "build_goarch", block.Build.Goarch)
@@ -151,7 +190,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		if !ok {
 			return fmt.Errorf("missing target node for dependency edge: %s", dep.ToID)
 		}
-		facets := formatFacets(dep.Relation, dep.Async, dep.Deferred, dep.Line, dep.Column, dep.ModuleVersion)
+		facets := formatFacets(dep.Async, dep.Deferred, dep.Line, dep.Column)
 		fmt.Fprintf(builder, "%s <code.depends_on> %s%s .\n", from, to, facets)
 	}
 
@@ -176,6 +215,259 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		return fmt.Errorf("write structural batch: %w", err)
 	}
 	return nil
+}
+
+// LookupProjects returns latest project metadata keyed by ID.
+func (s *Storage) LookupProjects(ctx context.Context, repoRef core.RepoRef, ids []string) (map[string]core.NodeMetadata, error) {
+	return s.lookupNodes(ctx, repoRef, ids, "code.Project")
+}
+
+// LookupProjectsIntroduced returns earliest introduced metadata for project IDs.
+func (s *Storage) LookupProjectsIntroduced(ctx context.Context, repoRef core.RepoRef, ids []string) (map[string]core.NodeMetadata, error) {
+	return s.lookupIntroduced(ctx, repoRef, ids, "code.Project")
+}
+
+// PreviousSnapshot resolves the prior ingested snapshot for the repo_ref.
+func (s *Storage) PreviousSnapshot(ctx context.Context, repoRef core.RepoRef, currentStart int64) (int64, error) {
+	if s == nil {
+		return 0, fmt.Errorf("storage is nil")
+	}
+	if currentStart <= 0 {
+		return 0, nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return 0, err
+	}
+	query := fmt.Sprintf(`{
+		q(func: eq(repo_ref, %q)) @filter(type(repo.Metadata)) {
+			current_snapshot
+			snapshot_ledger
+		}
+	}`, repoRef.String())
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return 0, fmt.Errorf("query repo metadata: %w", err)
+	}
+	var result struct {
+		Q []struct {
+			CurrentSnapshot int64  `json:"current_snapshot"`
+			SnapshotLedger  string `json:"snapshot_ledger"`
+		} `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return 0, fmt.Errorf("decode repo metadata: %w", err)
+	}
+	if len(result.Q) == 0 {
+		return s.previousSnapshotFromData(ctx, repoRef, currentStart)
+	}
+	meta := result.Q[0]
+	if strings.TrimSpace(meta.SnapshotLedger) == "" {
+		return s.previousSnapshotFromData(ctx, repoRef, currentStart)
+	}
+	previous, err := previousSnapshotFromLedger(currentStart, meta.CurrentSnapshot, meta.SnapshotLedger)
+	if err != nil {
+		return 0, err
+	}
+	return previous, nil
+}
+
+// LookupPackages returns latest package metadata keyed by ID.
+func (s *Storage) LookupPackages(ctx context.Context, repoRef core.RepoRef, ids []string) (map[string]core.NodeMetadata, error) {
+	return s.lookupNodes(ctx, repoRef, ids, "code.Package")
+}
+
+// LookupPackagesIntroduced returns earliest introduced metadata for package IDs.
+func (s *Storage) LookupPackagesIntroduced(ctx context.Context, repoRef core.RepoRef, ids []string) (map[string]core.NodeMetadata, error) {
+	return s.lookupIntroduced(ctx, repoRef, ids, "code.Package")
+}
+
+// PackageIDsForFilePaths returns open package IDs containing blocks at the given file paths.
+func (s *Storage) PackageIDsForFilePaths(ctx context.Context, repoRef core.RepoRef, paths []string) ([]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	filter := buildFilePathFilter(paths)
+	if filter == "" {
+		return nil, nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query := fmt.Sprintf(`{
+		q(func: eq(repo_ref, %q)) @filter(type(code.Package) AND eq(version_end, %d)) {
+			id
+			hits: count(code.contains @filter(eq(version_end, %d) AND (%s)))
+		}
+	}`, repoRef.String(), maxInt64Value, maxInt64Value, filter)
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("query packages for paths: %w", err)
+	}
+	var result struct {
+		Q []struct {
+			ID   string `json:"id"`
+			Hits int64  `json:"hits"`
+		} `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("decode packages for paths: %w", err)
+	}
+	return idsWithCount(result.Q), nil
+}
+
+// EmptyPackageIDs returns the subset of package IDs with no open blocks remaining.
+func (s *Storage) EmptyPackageIDs(ctx context.Context, repoRef core.RepoRef, packageIDs []string) ([]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	packageIDs = sanitizeIDs(packageIDs)
+	if len(packageIDs) == 0 {
+		return nil, nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	filter := buildIDFilter(packageIDs)
+	query := fmt.Sprintf(`{
+		q(func: eq(repo_ref, %q)) @filter(type(code.Package) AND eq(version_end, %d) AND (%s)) {
+			id
+			count: count(code.contains @filter(eq(version_end, %d)))
+		}
+	}`, repoRef.String(), maxInt64Value, filter, maxInt64Value)
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("query empty packages: %w", err)
+	}
+	var result struct {
+		Q []struct {
+			ID    string `json:"id"`
+			Count int64  `json:"count"`
+		} `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("decode empty packages: %w", err)
+	}
+	return idsWithZero(result.Q), nil
+}
+
+// ProjectIDsForPackageIDs returns project IDs for the provided package IDs.
+func (s *Storage) ProjectIDsForPackageIDs(ctx context.Context, repoRef core.RepoRef, packageIDs []string) ([]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	packageIDs = sanitizeIDs(packageIDs)
+	if len(packageIDs) == 0 {
+		return nil, nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	filter := buildIDFilter(packageIDs)
+	query := fmt.Sprintf(`{
+		q(func: eq(repo_ref, %q)) @filter(type(code.Package) AND (%s)) {
+			parent_id
+		}
+	}`, repoRef.String(), filter)
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("query package parents: %w", err)
+	}
+	var result struct {
+		Q []struct {
+			ParentID string `json:"parent_id"`
+		} `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("decode package parents: %w", err)
+	}
+	ids := make([]string, 0, len(result.Q))
+	for _, row := range result.Q {
+		if strings.TrimSpace(row.ParentID) == "" {
+			continue
+		}
+		ids = append(ids, row.ParentID)
+	}
+	return uniqueStrings(ids), nil
+}
+
+// EmptyProjectIDs returns the subset of project IDs with no open packages remaining.
+func (s *Storage) EmptyProjectIDs(ctx context.Context, repoRef core.RepoRef, projectIDs []string) ([]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	projectIDs = sanitizeIDs(projectIDs)
+	if len(projectIDs) == 0 {
+		return nil, nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	filter := buildIDFilter(projectIDs)
+	query := fmt.Sprintf(`{
+		q(func: eq(repo_ref, %q)) @filter(type(code.Project) AND eq(version_end, %d) AND (%s)) {
+			id
+			count: count(code.contains @filter(eq(version_end, %d)))
+		}
+	}`, repoRef.String(), maxInt64Value, filter, maxInt64Value)
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("query empty projects: %w", err)
+	}
+	var result struct {
+		Q []struct {
+			ID    string `json:"id"`
+			Count int64  `json:"count"`
+		} `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("decode empty projects: %w", err)
+	}
+	return idsWithZero(result.Q), nil
+}
+
+// LookupBlocks returns latest block metadata keyed by ID.
+func (s *Storage) LookupBlocks(ctx context.Context, repoRef core.RepoRef, ids []string) (map[string]core.NodeMetadata, error) {
+	return s.lookupNodes(ctx, repoRef, ids, "code.Block")
+}
+
+// LookupBlocksIntroduced returns earliest introduced metadata for block IDs.
+func (s *Storage) LookupBlocksIntroduced(ctx context.Context, repoRef core.RepoRef, ids []string) (map[string]core.NodeMetadata, error) {
+	return s.lookupIntroduced(ctx, repoRef, ids, "code.Block")
+}
+
+// CloseProjects closes open project nodes by ID at the specified version end before currentStart.
+func (s *Storage) CloseProjects(ctx context.Context, repoRef core.RepoRef, ids []string, versionEnd int64, currentStart int64) error {
+	return s.closeNodes(ctx, repoRef, ids, "code.Project", &versionEnd, nil, nil, currentStart)
+}
+
+// CloseProjectsDefinition closes project definitions by ID at the specified definition end before currentStart.
+func (s *Storage) CloseProjectsDefinition(ctx context.Context, repoRef core.RepoRef, ids []string, definitionVersionEnd int64, definitionCommitEnd string, currentStart int64) error {
+	return s.closeNodes(ctx, repoRef, ids, "code.Project", nil, &definitionVersionEnd, &definitionCommitEnd, currentStart)
+}
+
+// ClosePackages closes open package nodes by ID at the specified version end before currentStart.
+func (s *Storage) ClosePackages(ctx context.Context, repoRef core.RepoRef, ids []string, versionEnd int64, currentStart int64) error {
+	return s.closeNodes(ctx, repoRef, ids, "code.Package", &versionEnd, nil, nil, currentStart)
+}
+
+// ClosePackagesDefinition closes package definitions by ID at the specified definition end before currentStart.
+func (s *Storage) ClosePackagesDefinition(ctx context.Context, repoRef core.RepoRef, ids []string, definitionVersionEnd int64, definitionCommitEnd string, currentStart int64) error {
+	return s.closeNodes(ctx, repoRef, ids, "code.Package", nil, &definitionVersionEnd, &definitionCommitEnd, currentStart)
+}
+
+// CloseBlocks closes open block nodes by ID at the specified version end before currentStart.
+func (s *Storage) CloseBlocks(ctx context.Context, repoRef core.RepoRef, ids []string, versionEnd int64, currentStart int64) error {
+	return s.closeNodes(ctx, repoRef, ids, "code.Block", &versionEnd, nil, nil, currentStart)
+}
+
+// CloseBlocksDefinition closes block definitions by ID at the specified definition end before currentStart.
+func (s *Storage) CloseBlocksDefinition(ctx context.Context, repoRef core.RepoRef, ids []string, definitionVersionEnd int64, definitionCommitEnd string, currentStart int64) error {
+	return s.closeNodes(ctx, repoRef, ids, "code.Block", nil, &definitionVersionEnd, &definitionCommitEnd, currentStart)
 }
 
 // DeleteRun deletes staged nodes and edges for a run_id under a repo_ref.
@@ -218,8 +510,8 @@ func (s *Storage) DeleteRun(ctx context.Context, repoRef core.RepoRef, runID str
 	return nil
 }
 
-// DeleteFilePaths deletes blocks for the repo_ref matching the file paths.
-func (s *Storage) DeleteFilePaths(ctx context.Context, repoRef core.RepoRef, paths []string) error {
+// CloseFilePaths closes open blocks for the repo_ref matching the file paths.
+func (s *Storage) CloseFilePaths(ctx context.Context, repoRef core.RepoRef, paths []string, versionEnd int64) error {
 	if s == nil {
 		return fmt.Errorf("storage is nil")
 	}
@@ -242,8 +534,8 @@ func (s *Storage) DeleteFilePaths(ctx context.Context, repoRef core.RepoRef, pat
 		return nil
 	}
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(type(code.Block) AND (%s)) { uid }
-	}`, repoRef.String(), strings.Join(filters, " OR "))
+		q(func: eq(repo_ref, %q)) @filter(type(code.Block) AND eq(version_end, %d) AND (%s)) { uid }
+	}`, repoRef.String(), maxInt64Value, strings.Join(filters, " OR "))
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query file paths: %w", err)
@@ -261,10 +553,322 @@ func (s *Storage) DeleteFilePaths(ctx context.Context, repoRef core.RepoRef, pat
 	}
 	builder := &strings.Builder{}
 	for _, node := range result.Q {
-		fmt.Fprintf(builder, "<%s> * * .\n", node.UID)
+		subject := uidSubject(node.UID)
+		writeInt(builder, subject, "version_end", versionEnd)
 	}
-	if err := client.DeleteNQuads(ctx, builder.String()); err != nil {
-		return fmt.Errorf("delete file path data: %w", err)
+	if err := client.MutateNQuads(ctx, builder.String()); err != nil {
+		return fmt.Errorf("close file path data: %w", err)
+	}
+	return nil
+}
+
+// CloseFilePathsDefinition closes definition metadata for blocks at the given file paths.
+func (s *Storage) CloseFilePathsDefinition(ctx context.Context, repoRef core.RepoRef, paths []string, definitionVersionEnd int64, definitionCommitEnd string) error {
+	if s == nil {
+		return fmt.Errorf("storage is nil")
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return err
+	}
+	filters := make([]string, 0, len(paths))
+	for _, path := range paths {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
+		}
+		filters = append(filters, fmt.Sprintf("eq(file_path, %q)", path))
+	}
+	if len(filters) == 0 {
+		return nil
+	}
+	query := fmt.Sprintf(`{
+		q(func: eq(repo_ref, %q)) @filter(type(code.Block) AND eq(version_end, %d) AND (%s)) { uid }
+	}`, repoRef.String(), maxInt64Value, strings.Join(filters, " OR "))
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return fmt.Errorf("query definition file paths: %w", err)
+	}
+	var result struct {
+		Q []struct {
+			UID string `json:"uid"`
+		} `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return fmt.Errorf("decode definition file path query: %w", err)
+	}
+	if len(result.Q) == 0 {
+		return nil
+	}
+	builder := &strings.Builder{}
+	for _, node := range result.Q {
+		subject := uidSubject(node.UID)
+		writeInt(builder, subject, "definition_version_end", definitionVersionEnd)
+		writeString(builder, subject, "definition_commit_end", definitionCommitEnd)
+	}
+	if err := client.MutateNQuads(ctx, builder.String()); err != nil {
+		return fmt.Errorf("close definition file path data: %w", err)
+	}
+	return nil
+}
+
+// lookupNodes fetches latest node metadata keyed by ID.
+func (s *Storage) lookupNodes(ctx context.Context, repoRef core.RepoRef, ids []string, typeName string) (map[string]core.NodeMetadata, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	ids = sanitizeIDs(ids)
+	if len(ids) == 0 {
+		return map[string]core.NodeMetadata{}, nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	results := make(map[string]core.NodeMetadata)
+	versionStarts := make(map[string]int64)
+	for _, chunk := range chunkStrings(ids, 50) {
+		filter := buildIDFilter(chunk)
+		query := fmt.Sprintf(`{
+			q(func: eq(repo_ref, %q)) @filter(type(%s) AND (%s)) {
+				id
+				version_start
+				introduced_version
+				introduced_commit
+				definition_version_start
+				definition_version_end
+				definition_commit_start
+				definition_commit_end
+				latest_commit
+			}
+		}`, repoRef.String(), typeName, filter)
+		raw, err := client.Query(ctx, query)
+		if err != nil {
+			return nil, fmt.Errorf("query %s nodes: %w", typeName, err)
+		}
+		var result struct {
+			Q []struct {
+				ID                     string `json:"id"`
+				VersionStart           int64  `json:"version_start"`
+				IntroducedVersion      int64  `json:"introduced_version"`
+				IntroducedCommit       string `json:"introduced_commit"`
+				DefinitionVersionStart int64  `json:"definition_version_start"`
+				DefinitionVersionEnd   int64  `json:"definition_version_end"`
+				DefinitionCommitStart  string `json:"definition_commit_start"`
+				DefinitionCommitEnd    string `json:"definition_commit_end"`
+				LatestCommit           string `json:"latest_commit"`
+			} `json:"q"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return nil, fmt.Errorf("decode %s nodes: %w", typeName, err)
+		}
+		for _, node := range result.Q {
+			if node.ID == "" {
+				continue
+			}
+			currentStart, ok := versionStarts[node.ID]
+			if ok && node.VersionStart <= currentStart {
+				continue
+			}
+			versionStarts[node.ID] = node.VersionStart
+			results[node.ID] = core.NodeMetadata{
+				ID:                     node.ID,
+				IntroducedVersion:      node.IntroducedVersion,
+				IntroducedCommit:       node.IntroducedCommit,
+				DefinitionVersionStart: node.DefinitionVersionStart,
+				DefinitionVersionEnd:   node.DefinitionVersionEnd,
+				DefinitionCommitStart:  node.DefinitionCommitStart,
+				DefinitionCommitEnd:    node.DefinitionCommitEnd,
+				LatestCommit:           node.LatestCommit,
+			}
+		}
+	}
+	return results, nil
+}
+
+// lookupIntroduced fetches the earliest introduced metadata for IDs across all history.
+func (s *Storage) lookupIntroduced(ctx context.Context, repoRef core.RepoRef, ids []string, typeName string) (map[string]core.NodeMetadata, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	ids = sanitizeIDs(ids)
+	if len(ids) == 0 {
+		return map[string]core.NodeMetadata{}, nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	results := make(map[string]core.NodeMetadata)
+	for _, chunk := range chunkStrings(ids, 50) {
+		filter := buildIDFilter(chunk)
+		query := fmt.Sprintf(`{
+			q(func: eq(repo_ref, %q)) @filter(type(%s) AND (%s)) {
+				id
+				introduced_version
+				introduced_commit
+			}
+		}`, repoRef.String(), typeName, filter)
+		raw, err := client.Query(ctx, query)
+		if err != nil {
+			return nil, fmt.Errorf("query %s introduced nodes: %w", typeName, err)
+		}
+		var result struct {
+			Q []struct {
+				ID                string `json:"id"`
+				IntroducedVersion int64  `json:"introduced_version"`
+				IntroducedCommit  string `json:"introduced_commit"`
+			} `json:"q"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return nil, fmt.Errorf("decode %s introduced nodes: %w", typeName, err)
+		}
+		for _, node := range result.Q {
+			if node.ID == "" {
+				continue
+			}
+			current, ok := results[node.ID]
+			if !ok {
+				results[node.ID] = core.NodeMetadata{
+					ID:                node.ID,
+					IntroducedVersion: node.IntroducedVersion,
+					IntroducedCommit:  node.IntroducedCommit,
+				}
+				continue
+			}
+			if node.IntroducedVersion > 0 && (current.IntroducedVersion == 0 || node.IntroducedVersion < current.IntroducedVersion) {
+				current.IntroducedVersion = node.IntroducedVersion
+				current.IntroducedCommit = node.IntroducedCommit
+				results[node.ID] = current
+				continue
+			}
+			if node.IntroducedVersion == current.IntroducedVersion && current.IntroducedCommit == "" && node.IntroducedCommit != "" {
+				current.IntroducedCommit = node.IntroducedCommit
+				results[node.ID] = current
+			}
+		}
+	}
+	return results, nil
+}
+
+// snapshotEntry captures a single entry in the snapshot ledger.
+type snapshotEntry struct {
+	VersionInt int64  `json:"version_int"`
+	Commit     string `json:"commit"`
+	Timestamp  int64  `json:"timestamp"`
+}
+
+// previousSnapshotFromLedger returns the latest snapshot before currentStart.
+func previousSnapshotFromLedger(currentStart int64, currentSnapshot int64, rawLedger string) (int64, error) {
+	previous := int64(0)
+	if strings.TrimSpace(rawLedger) != "" {
+		var ledger []snapshotEntry
+		if err := json.Unmarshal([]byte(rawLedger), &ledger); err != nil {
+			return 0, fmt.Errorf("parse snapshot ledger: %w", err)
+		}
+		for _, entry := range ledger {
+			if entry.VersionInt > 0 && entry.VersionInt < currentStart && entry.VersionInt > previous {
+				previous = entry.VersionInt
+			}
+		}
+	}
+	if previous == 0 && currentSnapshot > 0 && currentSnapshot < currentStart {
+		previous = currentSnapshot
+	}
+	return previous, nil
+}
+
+// previousSnapshotFromData queries for the latest version_start before currentStart.
+func (s *Storage) previousSnapshotFromData(ctx context.Context, repoRef core.RepoRef, currentStart int64) (int64, error) {
+	if s == nil {
+		return 0, fmt.Errorf("storage is nil")
+	}
+	if currentStart <= 0 {
+		return 0, nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return 0, err
+	}
+	query := fmt.Sprintf(`{
+		q(func: eq(repo_ref, %q), orderdesc: version_start, first: 1) @filter(type(code.Block) AND lt(version_start, %d)) {
+			version_start
+		}
+	}`, repoRef.String(), currentStart)
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return 0, fmt.Errorf("query prior snapshots: %w", err)
+	}
+	var result struct {
+		Q []struct {
+			VersionStart int64 `json:"version_start"`
+		} `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return 0, fmt.Errorf("decode prior snapshots: %w", err)
+	}
+	if len(result.Q) == 0 {
+		return 0, nil
+	}
+	return result.Q[0].VersionStart, nil
+}
+
+// closeNodes closes open nodes by ID with optional definition metadata updates before currentStart.
+func (s *Storage) closeNodes(ctx context.Context, repoRef core.RepoRef, ids []string, typeName string, versionEnd *int64, definitionVersionEnd *int64, definitionCommitEnd *string, currentStart int64) error {
+	if s == nil {
+		return fmt.Errorf("storage is nil")
+	}
+	ids = sanitizeIDs(ids)
+	if len(ids) == 0 {
+		return nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return err
+	}
+	for _, chunk := range chunkStrings(ids, 50) {
+		filter := buildIDFilter(chunk)
+		startClause := ""
+		if currentStart > 0 {
+			startClause = fmt.Sprintf(" AND lt(version_start, %d)", currentStart)
+		}
+		query := fmt.Sprintf(`{
+			q(func: eq(repo_ref, %q)) @filter(type(%s) AND eq(version_end, %d)%s AND (%s)) { uid }
+		}`, repoRef.String(), typeName, maxInt64Value, startClause, filter)
+		raw, err := client.Query(ctx, query)
+		if err != nil {
+			return fmt.Errorf("query %s uids: %w", typeName, err)
+		}
+		var result struct {
+			Q []struct {
+				UID string `json:"uid"`
+			} `json:"q"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return fmt.Errorf("decode %s uids: %w", typeName, err)
+		}
+		if len(result.Q) == 0 {
+			continue
+		}
+		builder := &strings.Builder{}
+		for _, node := range result.Q {
+			subject := uidSubject(node.UID)
+			if versionEnd != nil {
+				writeInt(builder, subject, "version_end", *versionEnd)
+			}
+			if definitionVersionEnd != nil {
+				writeInt(builder, subject, "definition_version_end", *definitionVersionEnd)
+			}
+			if definitionCommitEnd != nil {
+				writeString(builder, subject, "definition_commit_end", *definitionCommitEnd)
+			}
+		}
+		if err := client.MutateNQuads(ctx, builder.String()); err != nil {
+			return fmt.Errorf("close %s nodes: %w", typeName, err)
+		}
 	}
 	return nil
 }
@@ -317,6 +921,29 @@ func writeStrings(b *strings.Builder, subject, predicate string, values []string
 	}
 }
 
+// writeJSON marshals value as JSON and writes it as a string predicate.
+func writeJSON(b *strings.Builder, subject, predicate string, value any) error {
+	if subject == "" || predicate == "" || value == nil {
+		return nil
+	}
+	switch typed := value.(type) {
+	case map[string]string:
+		if len(typed) == 0 {
+			return nil
+		}
+	case map[string][]core.DependencyRelation:
+		if len(typed) == 0 {
+			return nil
+		}
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("marshal %s: %w", predicate, err)
+	}
+	writeString(b, subject, predicate, string(raw))
+	return nil
+}
+
 // writeInt emits an int predicate triple.
 func writeInt(b *strings.Builder, subject, predicate string, value int64) {
 	if subject == "" || predicate == "" {
@@ -334,11 +961,8 @@ func writeBool(b *strings.Builder, subject, predicate string, value bool) {
 }
 
 // formatFacets builds the Dgraph facet list for a block dependency edge.
-func formatFacets(relation core.DependencyRelation, async, deferred bool, line, col int, moduleVersion string) string {
+func formatFacets(async, deferred bool, line, col int) string {
 	var parts []string
-	if relation != "" {
-		parts = append(parts, fmt.Sprintf("relation=%s", strconv.Quote(string(relation))))
-	}
 	if async {
 		parts = append(parts, "async=true")
 	}
@@ -350,9 +974,6 @@ func formatFacets(relation core.DependencyRelation, async, deferred bool, line, 
 	}
 	if col > 0 {
 		parts = append(parts, fmt.Sprintf("col=%d", col))
-	}
-	if moduleVersion != "" {
-		parts = append(parts, fmt.Sprintf("module_version=%s", strconv.Quote(moduleVersion)))
 	}
 	if len(parts) == 0 {
 		return ""
@@ -366,4 +987,117 @@ func formatPackageFacets(moduleVersion string) string {
 		return ""
 	}
 	return " (module_version=" + strconv.Quote(moduleVersion) + ")"
+}
+
+// sanitizeIDs trims and filters empty IDs.
+func sanitizeIDs(ids []string) []string {
+	clean := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		clean = append(clean, id)
+	}
+	return clean
+}
+
+// uniqueStrings returns unique values in insertion order.
+func uniqueStrings(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	unique := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		unique = append(unique, value)
+	}
+	return unique
+}
+
+// buildFilePathFilter builds an OR filter for file_path predicates.
+func buildFilePathFilter(paths []string) string {
+	parts := make([]string, 0, len(paths))
+	for _, path := range paths {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("eq(file_path, %q)", path))
+	}
+	return strings.Join(parts, " OR ")
+}
+
+// idsWithCount extracts IDs from result rows that have a positive hit count.
+func idsWithCount(rows []struct {
+	ID   string `json:"id"`
+	Hits int64  `json:"hits"`
+},
+) []string {
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row.Hits <= 0 || strings.TrimSpace(row.ID) == "" {
+			continue
+		}
+		ids = append(ids, row.ID)
+	}
+	return uniqueStrings(ids)
+}
+
+// idsWithZero extracts IDs from result rows that have a zero count.
+func idsWithZero(rows []struct {
+	ID    string `json:"id"`
+	Count int64  `json:"count"`
+},
+) []string {
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row.Count != 0 || strings.TrimSpace(row.ID) == "" {
+			continue
+		}
+		ids = append(ids, row.ID)
+	}
+	return uniqueStrings(ids)
+}
+
+// chunkStrings splits a slice into fixed-size chunks.
+func chunkStrings(values []string, size int) [][]string {
+	if size <= 0 || len(values) == 0 {
+		return nil
+	}
+	var chunks [][]string
+	for start := 0; start < len(values); start += size {
+		end := start + size
+		if end > len(values) {
+			end = len(values)
+		}
+		chunks = append(chunks, values[start:end])
+	}
+	return chunks
+}
+
+// buildIDFilter builds an OR filter for the provided IDs.
+func buildIDFilter(ids []string) string {
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		parts = append(parts, fmt.Sprintf("eq(id, %q)", id))
+	}
+	return strings.Join(parts, " OR ")
+}
+
+// uidSubject wraps a uid string for NQuad subjects.
+func uidSubject(uid string) string {
+	uid = strings.TrimSpace(uid)
+	if uid == "" {
+		return ""
+	}
+	if strings.HasPrefix(uid, "<") {
+		return uid
+	}
+	return "<" + uid + ">"
 }

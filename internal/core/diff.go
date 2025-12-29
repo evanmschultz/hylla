@@ -19,9 +19,10 @@ const (
 
 // DiffChange represents a single file-level change.
 type DiffChange struct {
-	Path    string
-	OldPath string
-	Kind    DiffChangeKind
+	Path           string
+	OldPath        string
+	Kind           DiffChangeKind
+	ContentChanged bool // ContentChanged reports whether file contents differ between revisions.
 }
 
 // Diff captures the file changes needed to plan an ingest run.

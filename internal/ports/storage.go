@@ -13,8 +13,44 @@ type StoragePort interface {
 	InstallSchema(ctx context.Context) error
 	// WriteStructural persists a single structural batch for a run.
 	WriteStructural(ctx context.Context, batch core.StructuralBatch) error
+	// LookupProjects returns latest project metadata for the provided IDs.
+	LookupProjects(ctx context.Context, repoRef core.RepoRef, ids []string) (map[string]core.NodeMetadata, error)
+	// LookupProjectsIntroduced returns earliest introduced metadata for projects, including closed nodes.
+	LookupProjectsIntroduced(ctx context.Context, repoRef core.RepoRef, ids []string) (map[string]core.NodeMetadata, error)
+	// PreviousSnapshot resolves the prior ingested snapshot for the repo_ref.
+	PreviousSnapshot(ctx context.Context, repoRef core.RepoRef, currentStart int64) (int64, error)
+	// LookupPackages returns latest package metadata for the provided IDs.
+	LookupPackages(ctx context.Context, repoRef core.RepoRef, ids []string) (map[string]core.NodeMetadata, error)
+	// LookupPackagesIntroduced returns earliest introduced metadata for packages, including closed nodes.
+	LookupPackagesIntroduced(ctx context.Context, repoRef core.RepoRef, ids []string) (map[string]core.NodeMetadata, error)
+	// PackageIDsForFilePaths returns open package IDs containing blocks at the given file paths.
+	PackageIDsForFilePaths(ctx context.Context, repoRef core.RepoRef, paths []string) ([]string, error)
+	// EmptyPackageIDs returns the subset of package IDs with no open blocks remaining.
+	EmptyPackageIDs(ctx context.Context, repoRef core.RepoRef, packageIDs []string) ([]string, error)
+	// ProjectIDsForPackageIDs returns project IDs for the provided package IDs.
+	ProjectIDsForPackageIDs(ctx context.Context, repoRef core.RepoRef, packageIDs []string) ([]string, error)
+	// EmptyProjectIDs returns the subset of project IDs with no open packages remaining.
+	EmptyProjectIDs(ctx context.Context, repoRef core.RepoRef, projectIDs []string) ([]string, error)
+	// LookupBlocks returns latest block metadata for the provided IDs.
+	LookupBlocks(ctx context.Context, repoRef core.RepoRef, ids []string) (map[string]core.NodeMetadata, error)
+	// LookupBlocksIntroduced returns earliest introduced metadata for blocks, including closed nodes.
+	LookupBlocksIntroduced(ctx context.Context, repoRef core.RepoRef, ids []string) (map[string]core.NodeMetadata, error)
+	// CloseProjects closes open project nodes by ID at the specified version end before currentStart.
+	CloseProjects(ctx context.Context, repoRef core.RepoRef, ids []string, versionEnd int64, currentStart int64) error
+	// CloseProjectsDefinition closes project definitions by ID at the specified definition end before currentStart.
+	CloseProjectsDefinition(ctx context.Context, repoRef core.RepoRef, ids []string, definitionVersionEnd int64, definitionCommitEnd string, currentStart int64) error
+	// ClosePackages closes open package nodes by ID at the specified version end before currentStart.
+	ClosePackages(ctx context.Context, repoRef core.RepoRef, ids []string, versionEnd int64, currentStart int64) error
+	// ClosePackagesDefinition closes package definitions by ID at the specified definition end before currentStart.
+	ClosePackagesDefinition(ctx context.Context, repoRef core.RepoRef, ids []string, definitionVersionEnd int64, definitionCommitEnd string, currentStart int64) error
+	// CloseBlocks closes open block nodes by ID at the specified version end before currentStart.
+	CloseBlocks(ctx context.Context, repoRef core.RepoRef, ids []string, versionEnd int64, currentStart int64) error
+	// CloseBlocksDefinition closes block definitions by ID at the specified definition end before currentStart.
+	CloseBlocksDefinition(ctx context.Context, repoRef core.RepoRef, ids []string, definitionVersionEnd int64, definitionCommitEnd string, currentStart int64) error
 	// DeleteRun removes staged data for the given repo_ref and run id.
 	DeleteRun(ctx context.Context, repoRef core.RepoRef, runID string) error
-	// DeleteFilePaths removes block data for the given repo_ref and file paths.
-	DeleteFilePaths(ctx context.Context, repoRef core.RepoRef, paths []string) error
+	// CloseFilePaths closes block nodes for the given repo_ref and file paths.
+	CloseFilePaths(ctx context.Context, repoRef core.RepoRef, paths []string, versionEnd int64) error
+	// CloseFilePathsDefinition closes definition metadata for block nodes at the given file paths.
+	CloseFilePathsDefinition(ctx context.Context, repoRef core.RepoRef, paths []string, definitionVersionEnd int64, definitionCommitEnd string) error
 }

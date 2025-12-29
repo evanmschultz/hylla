@@ -1,0 +1,281 @@
+// Package structural orchestrates structural ingest for code.
+package structural
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/evanmschultz/hylla/internal/core"
+	golang "github.com/evanmschultz/hylla/internal/lang/go"
+)
+
+// applyVersionMetadata hydrates versioning metadata for the current batch.
+func (s *Service) applyVersionMetadata(ctx context.Context, req Request, batch *core.StructuralBatch) error {
+	if s == nil {
+		return fmt.Errorf("service is nil")
+	}
+	if batch == nil {
+		return fmt.Errorf("batch is nil")
+	}
+	commit := strings.TrimSpace(req.Commit)
+	definitionPaths, err := absPathSet(req.DefinitionPaths)
+	if err != nil {
+		return err
+	}
+
+	blockDefChanged := make(map[string]bool)
+	packageDefChanged := make(map[string]bool)
+	projectDefChanged := make(map[string]bool)
+
+	for _, block := range batch.Blocks {
+		if _, ok := definitionPaths[block.FilePath]; !ok {
+			continue
+		}
+		blockDefChanged[block.ID] = true
+		pkgID := golang.PackageIDFromBlockID(block.ID)
+		if pkgID != "" {
+			packageDefChanged[pkgID] = true
+		}
+	}
+	for _, pkg := range batch.Packages {
+		if packageDefChanged[pkg.ID] {
+			projectDefChanged[pkg.ParentID] = true
+		}
+	}
+
+	projectMeta, err := s.storage.LookupProjects(ctx, req.RepoRef, idsForProjects(batch.Projects))
+	if err != nil {
+		return err
+	}
+	projectIntroduced, err := s.storage.LookupProjectsIntroduced(ctx, req.RepoRef, idsForProjects(batch.Projects))
+	if err != nil {
+		return err
+	}
+	packageMeta, err := s.storage.LookupPackages(ctx, req.RepoRef, idsForPackages(batch.Packages))
+	if err != nil {
+		return err
+	}
+	packageIntroduced, err := s.storage.LookupPackagesIntroduced(ctx, req.RepoRef, idsForPackages(batch.Packages))
+	if err != nil {
+		return err
+	}
+	blockMeta, err := s.storage.LookupBlocks(ctx, req.RepoRef, idsForBlocks(batch.Blocks))
+	if err != nil {
+		return err
+	}
+	blockIntroduced, err := s.storage.LookupBlocksIntroduced(ctx, req.RepoRef, idsForBlocks(batch.Blocks))
+	if err != nil {
+		return err
+	}
+
+	for i, project := range batch.Projects {
+		meta, ok := projectMeta[project.ID]
+		introMeta, hasIntro := projectIntroduced[project.ID]
+		introVersion, introCommit, defStart, defEnd, defCommitStart, defCommitEnd, latest := resolveMetadata(meta, ok, introMeta, hasIntro, projectDefChanged[project.ID], commit, project.Version)
+		project.IntroducedVersion = introVersion
+		project.IntroducedCommit = introCommit
+		project.DefinitionVersionStart = defStart
+		project.DefinitionVersionEnd = defEnd
+		project.DefinitionCommitStart = defCommitStart
+		project.DefinitionCommitEnd = defCommitEnd
+		project.LatestCommit = latest
+		batch.Projects[i] = project
+	}
+
+	for i, pkg := range batch.Packages {
+		meta, ok := packageMeta[pkg.ID]
+		introMeta, hasIntro := packageIntroduced[pkg.ID]
+		introVersion, introCommit, defStart, defEnd, defCommitStart, defCommitEnd, latest := resolveMetadata(meta, ok, introMeta, hasIntro, packageDefChanged[pkg.ID], commit, pkg.Version)
+		pkg.IntroducedVersion = introVersion
+		pkg.IntroducedCommit = introCommit
+		pkg.DefinitionVersionStart = defStart
+		pkg.DefinitionVersionEnd = defEnd
+		pkg.DefinitionCommitStart = defCommitStart
+		pkg.DefinitionCommitEnd = defCommitEnd
+		pkg.LatestCommit = latest
+		batch.Packages[i] = pkg
+	}
+
+	for i, block := range batch.Blocks {
+		meta, ok := blockMeta[block.ID]
+		introMeta, hasIntro := blockIntroduced[block.ID]
+		introVersion, introCommit, defStart, defEnd, defCommitStart, defCommitEnd, latest := resolveMetadata(meta, ok, introMeta, hasIntro, blockDefChanged[block.ID], commit, block.Version)
+		block.IntroducedVersion = introVersion
+		block.IntroducedCommit = introCommit
+		block.DefinitionVersionStart = defStart
+		block.DefinitionVersionEnd = defEnd
+		block.DefinitionCommitStart = defCommitStart
+		block.DefinitionCommitEnd = defCommitEnd
+		block.LatestCommit = latest
+		batch.Blocks[i] = block
+	}
+
+	return nil
+}
+
+// closePriorVersions closes previous versions for the nodes in the current batch.
+func (s *Service) closePriorVersions(ctx context.Context, req Request, batch core.StructuralBatch) error {
+	if s == nil {
+		return fmt.Errorf("service is nil")
+	}
+	versionEnd, err := s.storage.PreviousSnapshot(ctx, req.RepoRef, req.Version.Start)
+	if err != nil {
+		return err
+	}
+	if versionEnd <= 0 {
+		// No prior snapshot exists, so nothing to close.
+		return nil
+	}
+
+	definitionPaths, err := absPathSet(req.DefinitionPaths)
+	if err != nil {
+		return err
+	}
+	blockDefIDs := make([]string, 0)
+	packageDefIDs := make([]string, 0)
+	projectDefIDs := make([]string, 0)
+	for _, block := range batch.Blocks {
+		if _, ok := definitionPaths[block.FilePath]; ok {
+			blockDefIDs = append(blockDefIDs, block.ID)
+		}
+	}
+	if len(blockDefIDs) > 0 {
+		packageDefIDs = append(packageDefIDs, packageIDsForBlocks(blockDefIDs)...)
+	}
+	packageDefSet := make(map[string]struct{}, len(packageDefIDs))
+	for _, id := range packageDefIDs {
+		packageDefSet[id] = struct{}{}
+	}
+	for _, pkg := range batch.Packages {
+		if _, ok := packageDefSet[pkg.ID]; ok {
+			projectDefIDs = append(projectDefIDs, pkg.ParentID)
+		}
+	}
+
+	currentStart := req.Version.Start
+	commitEnd := strings.TrimSpace(req.Commit)
+	if err := s.storage.CloseBlocksDefinition(ctx, req.RepoRef, blockDefIDs, versionEnd, commitEnd, currentStart); err != nil {
+		return err
+	}
+	if err := s.storage.ClosePackagesDefinition(ctx, req.RepoRef, uniqueStrings(packageDefIDs), versionEnd, commitEnd, currentStart); err != nil {
+		return err
+	}
+	if err := s.storage.CloseProjectsDefinition(ctx, req.RepoRef, uniqueStrings(projectDefIDs), versionEnd, commitEnd, currentStart); err != nil {
+		return err
+	}
+	if err := s.storage.CloseBlocks(ctx, req.RepoRef, idsForBlocks(batch.Blocks), versionEnd, currentStart); err != nil {
+		return err
+	}
+	if err := s.storage.ClosePackages(ctx, req.RepoRef, idsForPackages(batch.Packages), versionEnd, currentStart); err != nil {
+		return err
+	}
+	if err := s.storage.CloseProjects(ctx, req.RepoRef, idsForProjects(batch.Projects), versionEnd, currentStart); err != nil {
+		return err
+	}
+	return nil
+}
+
+// resolveMetadata determines the metadata values for the next node version.
+func resolveMetadata(existing core.NodeMetadata, hasExisting bool, introduced core.NodeMetadata, hasIntroduced bool, definitionChanged bool, commit string, version core.VersionInterval) (int64, string, int64, int64, string, string, string) {
+	introducedVersion := version.Start
+	introducedCommit := ""
+	definitionStart := version.Start
+	definitionEnd := version.End
+	definitionCommitStart := commit
+	definitionCommitEnd := ""
+	if hasIntroduced {
+		if introduced.IntroducedVersion != 0 {
+			introducedVersion = introduced.IntroducedVersion
+		}
+		if introduced.IntroducedCommit != "" {
+			introducedCommit = introduced.IntroducedCommit
+		}
+	} else if hasExisting {
+		if existing.IntroducedVersion != 0 {
+			introducedVersion = existing.IntroducedVersion
+		}
+		if existing.IntroducedCommit != "" {
+			introducedCommit = existing.IntroducedCommit
+		}
+	} else {
+		introducedCommit = commit
+	}
+	if hasExisting && !definitionChanged {
+		definitionStart = existing.DefinitionVersionStart
+		definitionEnd = existing.DefinitionVersionEnd
+		definitionCommitStart = existing.DefinitionCommitStart
+		definitionCommitEnd = existing.DefinitionCommitEnd
+	}
+	return introducedVersion, introducedCommit, definitionStart, definitionEnd, definitionCommitStart, definitionCommitEnd, commit
+}
+
+// absPathSet resolves absolute paths and returns them as a set.
+func absPathSet(paths []string) (map[string]struct{}, error) {
+	values := make(map[string]struct{})
+	for _, path := range paths {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
+		}
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return nil, fmt.Errorf("abs path: %w", err)
+		}
+		values[abs] = struct{}{}
+	}
+	return values, nil
+}
+
+// idsForProjects returns project IDs for a batch.
+func idsForProjects(projects []core.Project) []string {
+	ids := make([]string, 0, len(projects))
+	for _, project := range projects {
+		ids = append(ids, project.ID)
+	}
+	return ids
+}
+
+// idsForPackages returns package IDs for a batch.
+func idsForPackages(packages []core.Package) []string {
+	ids := make([]string, 0, len(packages))
+	for _, pkg := range packages {
+		ids = append(ids, pkg.ID)
+	}
+	return ids
+}
+
+// idsForBlocks returns block IDs for a batch.
+func idsForBlocks(blocks []core.Block) []string {
+	ids := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		ids = append(ids, block.ID)
+	}
+	return ids
+}
+
+// packageIDsForBlocks derives package IDs from block IDs.
+func packageIDsForBlocks(blockIDs []string) []string {
+	ids := make([]string, 0, len(blockIDs))
+	for _, blockID := range blockIDs {
+		if pkgID := golang.PackageIDFromBlockID(blockID); pkgID != "" {
+			ids = append(ids, pkgID)
+		}
+	}
+	return ids
+}
+
+// uniqueStrings returns a de-duplicated slice of strings.
+func uniqueStrings(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	unique := make([]string, 0, len(values))
+	for _, value := range values {
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		unique = append(unique, value)
+	}
+	return unique
+}
