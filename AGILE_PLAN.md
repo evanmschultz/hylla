@@ -39,11 +39,26 @@ Status: Complete (2025-12-29)
 
 ## Phase 3 — Enrichment
 
--   [ ] EnrichmentPort adapters (OpenAI/Anthropic) with input_digest, budgets, retries.
--   [ ] Bottom-up summaries + embeddings (block→package→project) with provenance fields.
--   [ ] Crash/resume between structural txn A and enrichment txn B via ledger.
--   [ ] Activation metadata updates (repo snapshots/commit index) remain in Phase 4; Phase 3 must not advance repo.Metadata snapshots.
--   [ ] Integration tests (no mocks): real Dgraph + real provider when env-gated keys are present; otherwise skip.
+-   [x] Phase 3A — Ledger + ports: add EnrichmentPort + LedgerPort + ingest task types/queries; schema + storage updates for ingest.Task (pending → structural_done → enriched) with resume rules.
+-   [x] Phase 3B — Structural prerequisites: persist `block.content` during structural ingest; cache LSP hover content (`external_docs`) for external deps; create ingest tasks only after structural txn A succeeds for the full run.
+-   [x] Phase 3C — Enrichment pipeline: full structural completion gate; bottom-up summaries + embeddings (block→package→project) with provenance fields. Scheduling is dependency-ready (a node waits only on direct children + direct dependency summaries, no full-level barriers). SCCs summarized as units (shared summary). Idempotency via input_digest with copy-forward of summary/embeddings when unchanged. Crash/resume via ledger (no snapshot advance).
+-   [x] Phase 3D — Provider adapters: **use official Go SDKs only** (OpenAI `github.com/openai/openai-go`, Anthropic `github.com/anthropics/anthropic-sdk-go`) with input_digest, budgets, retries; embeddings via OpenAI API only (Anthropic lacks embeddings, so OpenAI API key is required even when Anthropic handles summaries), and allow split summary/embedding providers via a composite adapter.
+-   [x] Phase 3E — Prompt templates: **write templates now** as human-readable, dev-editable files under `resources/prompts/blocks/<block_kind>.tmpl` (one per `block_kind`); embed via `go:embed` and use string interpolation with strict validation (missing/extra fields, parse errors) and clear, actionable errors when the template format is invalid.
+-   [x] Phase 3F — Integration tests (no mocks): real Dgraph + real provider when env-gated keys are present; otherwise skip. Include crash/resume tests for ledger state.
+-   [x] Phase 3G — Minimal fixture repo: create a small local `testdata/fixture-repo/.git` with a few commits to exercise structural failure gating and ledger resume (no network dependency).
+-   [x] Activation metadata updates (repo snapshots/commit index) remain in Phase 4; Phase 3 must not advance repo.Metadata snapshots.
+
+### Phase 3 Checklist (implementation order)
+
+1) Ports + core types (EnrichmentPort, LedgerPort, IngestTask, input_digest helpers).
+2) Schema + storage updates (`ingest.Task` + enrichment predicates).
+3) Structural prerequisites: persist `code.Block.content`, cache `external_docs` (LSP hover content).
+4) Enrichment engine: dependency-ready scheduling, SCC unit summaries, roll-ups (block→package→project).
+5) Idempotency: input_digest copy-forward for unchanged summaries/embeddings.
+6) Crash/resume: ledger states + resume behavior (no deletes on enrichment failure).
+7) Provider adapters: OpenAI + Anthropic official SDKs with budgets/retries/timeouts; OpenAI required for embeddings; composite adapter supports split summary/embedding providers.
+8) Prompt templates: `resources/prompts/blocks/*.tmpl` + go:embed + strict validation.
+9) Tests: Dgraph + ledger + crash/resume + env-gated real providers; minimal fixture repo.
 
 ## Phase 4 — Activation & Branch Ops
 
@@ -53,7 +68,7 @@ Status: Complete (2025-12-29)
 
 ## Phase 5 — Fixtures, Tests, CI
 
--   [ ] MIT-licensed fixture repo under `testdata/fixture-repo/.git` with renames/build tags/std+3p deps.
+-   [ ] Expand local fixture repo under `testdata/fixture-repo/.git` to cover renames/build tags/std+3p deps, version tags, and multi-commit diffs (no network dependency).
 -   [ ] Integration suites (no mocks): storage, diff parity, LSP resolution, ingest E2E, enrichment sequencing; optional real LLM gated by env.
 -   [ ] `just check`/`just coverage`; docs for running real-LLM tests.
 
@@ -69,3 +84,7 @@ Status: Complete (2025-12-29)
 -   [ ] Check code quality (good complete comments everywhere, no orphaned dead code, no instances of type Any, etc.)
 -   [ ] Tighten external dependency relation precision (avoid package-wide stdlib/third-party overclassification). (PLAN.md §3 dependency_relations_*)
 -   [ ] Represent build constraint semantics (negation/conjunction) more precisely in build labels. (PLAN.md §2 Build Context)
+-   [ ] Optional statement summaries (config-gated) if we need more granular summaries beyond blocks (deferred due to cost/complexity vs limited MVP value).
+-   [ ] Optional external code context (token-limited) for external deps when LSP hover content is insufficient.
+-   [ ] Optional guard in WriteEnrichment to validate or group mixed repo_ref/version_start updates (avoid silent skips if future callers mix batches).
+-   [ ] Rationale note: block-only summaries are preferred in MVP for cost/latency/complexity; statement summaries can be added later if retrieval quality demands finer granularity.

@@ -1,10 +1,6 @@
 # Hylla Architecture (Hexagonal, Go-first, Multi-language Ready)
 
-Status: Draft aligned with PLAN.md (2025-11-24)
-
-> [!IMPORTANT] NOTE:
->
-> 1. Read and address all notes or sections that start with `(CODEX:`
+Status: Draft aligned with PLAN.md and AGILE_PLAN.md (2025-12-30; Phase 2 complete, Phase 3 planned)
 
 ## Goals
 
@@ -19,13 +15,9 @@ Status: Draft aligned with PLAN.md (2025-11-24)
 
 1. **Domain (core, language-agnostic)**
 
-    - Concepts: Project, Package, Block, Snapshot, RepoRef, Dependency relation enums, Visibility, Build labels.
-    - Services (pure functions where possible): ID normalization helpers, snapshot/version arithmetic, SCC/leveling, impacted-set expansion.
+    - Concepts: Project, Package, Block, IngestTask, Snapshot, RepoRef, Dependency relation enums, Visibility, Build labels, InputDigest.
+    - Services (pure functions where possible): ID normalization helpers, snapshot/version arithmetic, SCC/leveling, impacted-set expansion, digest computation.
     - Interfaces for cross-cutting concerns: Clock, Logger, Tracer, Metrics.
-
-    > [!IMPORTANT] NOTE:
-    >
-    > 1. All structs here should only have things that are universal across all languages, be language agnostic!
 
 2. **Language Modules**
 
@@ -34,16 +26,12 @@ Status: Draft aligned with PLAN.md (2025-11-24)
         - LSP clients (ports implementations) for defs/refs/type info.
         - Build-context handlers (e.g., Go build tags).
         - ID builders (reuse core format rules; language-specific symbol shaping).
-    - Expose language-specific DTOs (Data Transfer Objects) that map into core domain types.
-
-    > [!IMPORTANT] NOTE:
-    >
-    > 1. Explain to user what DTO means
+    - Expose language-specific DTOs (Data Transfer Objects): thin structs that map parser/LSP output into core domain types.
 
 3. **Application / Use-cases**
 
     - Orchestrators: Ingest (structural → enrichment), Branch copy, Cleanup.
-    - Schedulers: work graph for enrichment ordering (SCC/levels), bounded worker pools.
+    - Schedulers: dependency-ready work graph for enrichment ordering (SCC units), bounded worker pools; no global level barriers.
     - Services compose ports and domain logic; no infrastructure details leak in.
 
 4. **Adapters (infrastructure)**
@@ -51,22 +39,24 @@ Status: Draft aligned with PLAN.md (2025-11-24)
     - Git: go-git diff/rename/copy (`internal/adapters/git/gogit`).
     - Parser: Tree-sitter bindings (`internal/adapters/parser/treesitter`).
     - LSP: gopls (`internal/adapters/lsp/gopls`); future others under `lsp/<lang>`.
-    - Enrichment: LLM/embedding providers (`enrich/openai`, `enrich/anthropic`).
-    - Ledger: Dgraph or in-memory for tests.
+    - Enrichment: LLM/embedding providers (`internal/adapters/enrich/openai`, `internal/adapters/enrich/anthropic`); embeddings are OpenAI-only (Anthropic summaries only), with a composite adapter available when summary and embedding providers differ.
+    - Ledger: Dgraph or in-memory for tests (`internal/adapters/ledger/dgraph`, `internal/adapters/ledger/memory`).
+    - Prompt templates: `resources/prompts/blocks/*.tmpl` embedded via `go:embed` with strict validation.
     - Config: `hylla.toml` loader + env + CLI flags precedence.
     - API delivery: CLI retains built-in `query`/`find-references` (no server required). MCP adapter (`internal/adapters/api/mcp`) uses stdio/Unix socket by default (optional HTTP later). GraphQL server is deferred/post-MVP and will only run when explicitly started (opt-in), remaining a thin adapter over application services.
 
 ## Package Layout (proposed)
 
 -   `cmd/hylla/` – CLI wiring; DI container; no business logic.
--   `internal/core/` – domain types, enums, value objects, pure services (IDs, snapshots, SCC/leveling, impacted-set).
+-   `internal/core/` – domain types, enums, value objects, pure services (IDs, snapshots, SCC/leveling, impacted-set, digests).
 -   `internal/ports/` – interfaces: StoragePort, GitPort, ParserPort, LSPPort, EnrichmentPort, LedgerPort, Clock, Logger, Metrics, Retriever.
--   `internal/lang/go/` – Go-specific logic (parsing, ID shaping, build labels, test detection).
+-   `internal/lang/go/` – Go-specific logic (parsing, ID shaping, build labels, test detection, external_docs from gopls).
 -   `internal/lang/go/resolve` – Go-specific resolver that combines parser + LSP data into definitions/IDs.
 -   `internal/lang/<future>/` – placeholders for other languages.
 -   `internal/ingest/` – application services: diff planning, structural writer, enrichment runner, activation, crash-recovery (ledger).
 -   `internal/retrieval/` – read-path utilities (hybrid search, FindReferences).
 -   `internal/adapters/...` – concrete implementations per port (storage, git, parser, lsp, enrich, ledger, config, observability).
+-   `resources/prompts/` – LLM prompt templates (go:embed).
 -   `testdata/` – fixture repos, prompt fixtures, schema fixtures.
 
 ## Ports & DI Principles
@@ -79,31 +69,35 @@ Status: Draft aligned with PLAN.md (2025-11-24)
 ## Language-Agnostic vs Go-Specific Boundaries
 
 -   Shared ID rules: import-path based; no origin prefixes; SIV major segment honored.
--   Core types (`Project`, `Package`, `Block`) are neutral; language modules supply the data to populate them.
--   Go-specific: build tags/goos/goarch labeling, receiver.method naming, `_test.go` detection, external_docs from gopls; lives under `internal/lang/go`.
+-   Core types (`Project`, `Package`, `Block`, `IngestTask`) are neutral; language modules supply the data to populate them.
+-   Go-specific: build tags/goos/goarch labeling, receiver.method naming, `_test.go` detection, external_docs from gopls hover content; lives under `internal/lang/go`.
 -   Future languages add their own parsers/LSP adapters without changing core ingest orchestration.
+-   External code context (beyond LSP hover content) is deferred to post-MVP.
 
 ## Data & Schema Alignment
 
 -   Single Dgraph schema defined in PLAN.md; adapters own install/migrate.
 -   Closed-interval versioning with `version_end = MaxInt64` sentinel.
--   Edge facets: relation, async/deferred, line/col, module_version, commits, version bounds.
+-   Enrichment predicates include `summary`, `summary_embedding`, `content_embedding`, `summary_context_ids`, `enriched`, `enriched_at`, `enrichment_model`, `enrichment_run_id`.
+-   `ingest.Task` nodes capture ledger state (`pending → structural_done → enriched`), input_digest, attempts, and last error.
+-   `code.Block.content` is required for summarization; external_docs are cached from LSP hover content for external deps.
 
 ## Orchestration Flow (per PLAN.md)
 
 1. Preflight (workspace load/build).
 2. Diff (go-git with rename/copy).
 3. Structural ingest: Tree-sitter enumerate → LSP resolve → IDs → edges/predicates → staged writes with run_id.
-4. Enrichment: summaries + embeddings (content & summary), input_digest reuse.
-5. Activation: snapshot bump, repo.Metadata, repo.Index update, clear run_id.
-6. Cleanup on structural failure: delete staged run_id data.
+4. If structural fails: abort before any LLM calls; delete staged run_id data.
+5. If structural succeeds: create ledger tasks and begin enrichment.
+6. Enrichment: dependency-ready scheduling (no level barriers), SCC summarized as units, summaries + embeddings (content & summary) with input_digest reuse and ledger resume.
+7. Activation: snapshot bump, repo.Metadata, repo.Index update, clear run_id (Phase 4).
 
 ## Testing Strategy Hooks
 
 -   Integration-first: prefer real storage, git, parser, and LSP via testcontainers and fixture repos.
 -   Unit tests are allowed only for pure, deterministic functions (e.g., ID normalization, snapshot math, SCC/leveling).
--   End-to-end: ingest small fixture repo with renames/build tags/std+third-party deps; verify IDs/edges/snapshots/enrichment sequencing.
--   Real provider opt-in tests: LLM/embedding with env-gated keys.
+-   End-to-end: ingest a local fixture repo under `testdata/fixture-repo/.git` (no network dependency). Start minimal for structural failure gating + ledger resume, then expand to renames/build tags/std+third-party deps and version tags; verify IDs/edges/snapshots/enrichment sequencing.
+-   Real provider opt-in tests: LLM/embedding with env-gated keys; ledger crash/resume coverage.
 
 ## Observability & Ops
 
@@ -115,3 +109,4 @@ Status: Draft aligned with PLAN.md (2025-11-24)
 
 -   Adding a language: implement parser + LSP adapters + language module; register in orchestrator factory; reuse core ports/storage/enrichment.
 -   Adding docs/papers (post-MVP): reuse storage/enrichment; add doc/paper adapters and chunkers; respect edge direction (code → docs/papers) per PLAN backlog.
+-   Statement summaries and external code context are deferred post-MVP (config-gated if added).

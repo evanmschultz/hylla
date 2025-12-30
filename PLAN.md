@@ -173,7 +173,7 @@ func BuildID(ctx context.Context, lsp LSPPort, fileURI string, pos Position) (st
 -   `enrichment_model` (JSON string; provider/interface/model used for this block's summary)
 -   `enrichment_run_id` (string; run that produced the summary)
 -   `is_test` (bool) — true when derived from Go test sources (see design note below)
--   `external_docs` (JSON object map depID→docstring) for stdlib/third-party targets referenced by this block (see design note)
+-   `external_docs` (JSON object map depID→LSP hover content) for stdlib/third-party targets referenced by this block (see design note)
 -   `latest_commit` (string)
 -   `run_id` (string; transient tag during a run) — ULID generated at ingest start
 
@@ -303,7 +303,7 @@ scc_size: int .
 level: int .
 receiver_type_id: string @index(hash) .
     import_aliases: string .  # JSON object alias->importPath for all imports declared in this block; validated before write
-external_docs: string .  # JSON map depID->docstring for stdlib/third-party deps referenced here
+external_docs: string .  # JSON map depID->LSP hover content for stdlib/third-party deps referenced here
 is_test: bool @index(hash) .
 
 # Denormalized dependency slices
@@ -693,7 +693,7 @@ type StoragePort interface {
 5. Add `code.depends_on_package` edges from package import declarations (aliases captured in `import_alias` when present).
 6. Populate denormalized lists for search: `deps_project`, `deps_third_party`, `deps_stdlib`, plus version maps `deps_third_party_versions` and `deps_stdlib_versions`.
 7. Derive `is_test` for Go blocks from `_test.go` files and canonical Go test entrypoints (`Test*`, `Benchmark*`, `Fuzz*`, `Example*`).
-8. For external deps (stdlib/third‑party), fetch docstrings from LSP/godoc and store per block in `external_docs` map keyed by dep ID (truncate to reasonable size); reuse for enrichment to avoid re-querying LSP.
+8. For external deps (stdlib/third‑party), fetch LSP hover content (docstrings + signatures/type info) and store per block in `external_docs` map keyed by dep ID (truncate to reasonable size); reuse for enrichment to avoid re-querying LSP.
 9. No cross‑repo edges; external deps are represented by IDs and denormalized lists for client/server traversal.
 
 ### SCC and levels (impacted subgraph and leveling)
@@ -701,7 +701,7 @@ type StoragePort interface {
 -   Impacted set (I): the nodes and edges that changed or are affected by changes and need new summaries
     -   Start with blocks structurally changed by git diff (added/modified/deleted).
     -   Add all reverse dependents reachable via `~code.depends_on` within the same `repo_ref` (transitively).
--   External deps (stdlib/third‑party) are excluded from I; they are treated as pre‑existing context. We still capture their docstrings once per block in `external_docs` during extraction so enrichment can rely on cached text without additional LSP calls.
+-   External deps (stdlib/third‑party) are excluded from I; they are treated as pre‑existing context. We still capture their LSP hover content once per block in `external_docs` during extraction so enrichment can rely on cached text without additional LSP calls. External code content is deferred (Phase 7).
 -   Induced subgraph G[I]: the subgraph formed by I, containing only edges where both ends are in I.
 -   Compute SCCs on G[I] (Tarjan/Kosaraju). Condense to SCC DAG D. Assign: (NOTE: `Tarjan/Kosaraju` are references to the [code-graph-paper](resources/arxiv/2504.08975.txt))
     -   Level 0: SCCs with no outgoing edges in D (members depend only on external or no internal deps).
@@ -720,20 +720,17 @@ type StoragePort interface {
     - Resolves dependencies via LSP
     - Sends results to writer channel
 
-2. Writer goroutine(s) for batched mutations (batching is for DB write efficiency; scheduling is dependency‑ready — no global level barrier)
+2. Writer goroutine(s) for batched structural mutations (batching is for DB write efficiency)
 
     - Receives blocks from workers via channel
-    - Batches mutations (e.g., 100 blocks per batch)
-    - Executes two-phase ingest per batch (batching is for DB write efficiency; scheduling is dependency-ready - nodes enrich as soon as their deps are ready):
-      a. Structural mutations
-      b. Enrichment calls
+    - Batches structural mutations (e.g., 100 blocks per batch)
     - Implements retry with exponential backoff
     - Includes repo_ref in all error contexts (adds repo_ref to error messages for debugging multi-repo scenarios)
 
-3. Streaming writes prevent memory accumulation
-    - Blocks are written as soon as batch is ready
-    - No need to hold entire codebase in memory
-    - Progress tracked via ingest.Task ledger
+3. Enrichment starts only after structural phase succeeds for the full run
+    - No summaries or embeddings are generated until structural ingest completes without error.
+    - Enrichment scheduling is dependency-ready (a node waits only on direct children + direct dependency summaries; no global level barriers).
+    - Progress is tracked via ingest.Task ledger (resume pending/structural_done tasks).
 ```
 
 ### Two-phase ingest + Activation
@@ -754,12 +751,14 @@ type StoragePort interface {
     -   Tag new nodes with `run_id = $current_run` and retarget edges to the new UIDs.
     -   If a package or project becomes empty after deletions, close the prior record and do not create a new record for this snapshot.
 -   For every non-impacted node/edge currently open: do not mutate; they stay open with `version_end = MaxInt64` and retain their prior `latest_commit`.
--   Mark an `ingest.Task` as `structural_done` for each newly created declaration record.
+-   After the full structural phase succeeds, create `ingest.Task` entries for each newly created declaration record with `status = structural_done` (or `pending`, then immediately promoted). No tasks are created if structural ingest fails.
 
 **Enrichment (txn B)**
 
--   For each newly created declaration (and, if configured, statement) record: compute `input_digest` and summarize/embed. If the digest matches the prior snapshot, copy forward `enriched` state and embeddings; otherwise write new `summary`/embeddings.
--   Mark task `enriched` on success. Scheduling follows prerequisites (see Summarization Roll‑up).
+-   Enrichment begins only after structural ingest completes successfully for the full run.
+-   For each newly created declaration record (statements are deferred post‑MVP): compute `input_digest` and summarize/embed. If the digest matches the prior snapshot, copy forward `enriched` state and embeddings; otherwise write new `summary`/embeddings.
+-   Scheduling follows prerequisites (see Summarization Roll‑up) and is dependency-ready (no global level barriers). SCCs are summarized as units and written back to each member.
+-   Mark task `enriched` on success. Failures remain in the ledger for resume; no structural deletion occurs on enrichment failure.
 
 **Activation (txn C)** (atomic): After all tasks for this run are enriched, in a single transaction:
 
@@ -869,10 +868,10 @@ HCGS (arXiv:2504.08975) validates our core design. We adopt these concrete pract
 
 ### Structured summaries and context
 
-Use a consistent summary schema so prompts and stored summaries are predictable. For Go (all nodes are summarized; statement nodes use short, block‑kind specific prompts):
+Use a consistent summary schema so prompts and stored summaries are predictable. For Go (blocks, packages, and projects are summarized; statement summaries are deferred due to cost/complexity vs limited MVP benefit):
 
 -   Internal context: inject summaries of `summary_context_ids` — the sorted, deduplicated set of direct internal deps (and methods for types) actually used for this summary. (NOTE: and 'children' of the block!)
--   External context: always attempt to inject Go doc/signatures for stdlib/third‑party symbols referenced by the node. If the LSP/go tooling returns no doc, inject an empty string; summarization never waits on external docs.
+-   External context: always attempt to inject Go doc/signatures for stdlib/third‑party symbols referenced by the node. If the LSP/go tooling returns no doc, inject an empty string; summarization never waits on external docs. External code snippets are deferred post‑MVP.
 -   Prompt focus: summarize what this unit does and why, using child summaries and deps summaries for context; do not restate callees’ internal details (the graph already stores edges/attributes for that).
 
 ```json
@@ -958,7 +957,7 @@ Generate embeddings from structured summaries (not raw code only) to capture dep
 
 ### Bounded parallelism and batching
 
--   Explicit per-level parallelism with rate/budget controls for LLM calls
+-   Dependency-ready parallelism with rate/budget controls for LLM calls (no global level barriers)
 -   Stream writes to the DB in small batches with retries
 
 ### One store for graph + vectors
@@ -967,8 +966,8 @@ We keep summaries, edges, and vectors in Dgraph v25 (HNSW), simplifying ops.
 
 ### Production ingest safety
 
-Two-phase ingest (structural → enrichment) plus Activation and an ingest ledger with input_digest for crash-safe, idempotent runs.
-Prompt templates: embed typed templates (per `block_kind`, `visibility`, `internal`) via Go `embed` under `embed/prompts/`; resolve at runtime and include the JSON schema expected from the LLM. Validate responses (e.g., `sjsonschema`) before accepting summaries/embeddings.
+Two-phase ingest (structural → enrichment) plus Activation and an ingest ledger with input_digest for crash-safe, idempotent runs. Enrichment starts only after full structural success for the run.
+Prompt templates: embed typed templates (one per `block_kind`, optionally scoped by `visibility`/`internal`) via Go `embed` under `resources/prompts/blocks/*.tmpl`; resolve at runtime and include the JSON schema expected from the LLM. Validate responses (e.g., `sjsonschema`) before accepting summaries/embeddings.
 
 ## 7) Namespace & Branch Management
 
@@ -1034,11 +1033,9 @@ Prompt templates: embed typed templates (per `block_kind`, `visibility`, `intern
 
 > [!IMPORTANT] NOTE:
 >
-> 1. We NEED REAL data to test against and NOT just simple single files. We NEED a small, but real project to test this on. Test the go way, with real shit, integrations and table driven!
->
-> -   This test project should have its own git that can be saved in the Hylla project repo so any dev of the OSS hylla project can use that, with real git stuff to make sure things are working right. Is that possible? how do we do that? discuss with the user!
+> 1. Use a real, local fixture repo (not one-off files) so integration tests are deterministic and run offline.
 
-Decision: author a small MIT-licensed Go fixture repo under `testdata/fixture-repo/.git` with curated history (renames/moves, build tags, std/third-party deps). Use `testcontainers-go` to mount it for integration tests so runs stay deterministic and license-safe.
+Decision: keep a local MIT-licensed Go fixture repo under `testdata/fixture-repo/.git` (no network dependency). Start with a minimal history to test structural failure gating and ledger resume, then expand it to cover renames/moves, build tags, std/third-party deps, and version tags. Use `testcontainers-go` to mount it for integration tests so runs stay deterministic and license-safe.
 
 ### Enrichment + Ledger tests
 
@@ -1462,5 +1459,7 @@ Given a small Go repo with renames and interface calls, running `hylla update` b
 -   **Docs pipeline (post-MVP)**: Parse/ID sections first (stable section IDs), chunk within sections, embed immediately; run a later LLM pass to detect code references and create edges **from code to docs**. In-repo docs share the repo_ref; external docs live in their own repo_ref but still receive code→docs edges (post-MVP when cross-repo edges are allowed).
 -   **Chunking heuristics**: Code docs → section-aware chunks (~400–800 tokens, minimal overlap, respect headings). Papers → larger flat chunks (~1200–1500 tokens, 10–20% overlap). Measure and tune when implementing docs/papers.
 -   **Important comments signal**: Enrichment task to extract TODO / FIXME / WARNING / DEPRECATED-style comments; store as a typed list (indexed) per block/package for fast filtering; keep full text in content. Deferred to post-MVP.
+-   **Optional statement summaries**: Config-gated summaries for statement nodes if we need more granular retrieval than block-level. Deferred to post-MVP.
+-   **Optional external code context**: Token-limited external source snippets (prefer LSP hover content first) for third-party/stdlib deps when summaries need more than LSP docs. Deferred to post-MVP.
 -   **Edge summaries (consider)**: Only complex edges (calls, documents, cross-domain) may merit summaries/embeddings; hierarchical `contains` stays summary-free. Decide post-MVP based on value vs cost.
 -   **Edge direction principle**: For non-code content, edges originate at the volatile thing (code) and point to the referent (docs/papers). This aids branch duplication and impact analysis; implement once docs/papers ingestion is added.
