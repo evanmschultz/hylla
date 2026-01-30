@@ -2,7 +2,7 @@
 
 Status: September 2, 2025
 
-This roadmap sequences work from a production-viable Code MVP to Docs and Papers, with clear deliverables, tests, and acceptance criteria. It complements PLAN.md (single source of truth for the MVP) and DGRAPH_DEPLOYMENT.md (ops).
+This roadmap sequences work from a production-viable Code MVP to Docs and Papers, with clear deliverables, tests, and acceptance criteria. It complements ARCHITECTURE.md (SSOT for the MVP) and DGRAPH_DEPLOYMENT.md (ops).
 
 **Guiding principles**:
 
@@ -88,7 +88,29 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 -   Ingests a sample Go repo; `hylla query` returns relevant blocks via vector search; follows depends_on edges coherently
 -   Reruns are idempotent; crash-resume passes; Activation gating holds consistent reads
 
-> [!IMPORTANT] Decide final LLM/embedding provider(s) and budgets; wire `input_digest` cache policy.
+> [!IMPORTANT] MVP uses OpenAI for embeddings and OpenAI/Anthropic for summaries; provider-compatibility and embedding provider selection are deferred to Phase 1.5.
+
+---
+
+## Phase 1.5 — Provider Compatibility (Parallel Track)
+
+### Deliverables
+
+-   Summary provider selection: provider/interface/model/version with base_url + headers for OpenAI-compatible or Anthropic-compatible endpoints.
+-   Embedding provider selection: provider/interface/model/dimensions with base_url + headers (independent from summaries).
+-   Composite adapter remains the split-point for summary vs embedding providers.
+-   Config surface: hylla.toml + env + CLI flags for summary/embedding providers and compatibility fields (base_url, headers, extra JSON/body fields).
+
+### Tests
+
+-   Integration tests with a local HTTP server to verify base_url routing, headers, and extra JSON/body fields are honored.
+-   End-to-end smoke with an OpenAI-compatible provider and Anthropic-compatible provider (env-gated).
+
+### Acceptance
+
+-   Users can point summaries at OpenAI-compatible or Anthropic-compatible endpoints via base_url + headers.
+-   Users can select a non-OpenAI embedding provider + model when the provider supports embeddings.
+-   Default behavior remains MVP-safe (OpenAI embeddings; OpenAI/Anthropic summaries) when compatibility fields are unset.
 
 ---
 
@@ -105,7 +127,7 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 -   Parse docs → section graph
 -   For each section, extract references; resolve to code IDs (require code already ingested)
 
-### Details (moved from PLAN.md)
+### Details (aligned with ARCHITECTURE.md)
 
 -   Docs ingestion runs after code is ingested for the same `repo_ref`
 -   Minimal MVP path: aggregate all docs into a repo-level docs.Project summary and embedding
@@ -144,7 +166,7 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 
 -   Papers stored and retrievable by vector search; coherent metadata present
 
-### Details (moved from PLAN.md)
+### Details (aligned with ARCHITECTURE.md)
 
 -   Ingestion runs after docs; minimal MVP: flat chunking (e.g., 1200–1500 tokens) with overlap
 -   Generate embeddings immediately; store under `node_domain="paper"`

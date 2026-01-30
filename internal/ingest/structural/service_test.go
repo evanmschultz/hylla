@@ -12,13 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
-
 	"github.com/evanmschultz/hylla/internal/adapters/lsp/gopls"
 	"github.com/evanmschultz/hylla/internal/adapters/parser/treesitter"
 	"github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/testutil"
 )
 
 const dgraphImage = "dgraph/standalone:v25.1.0"
@@ -505,47 +503,11 @@ func Foo() {}
 	assertDefinitionClosedNode(t, client, "code.Project", "example.com/test", 1)
 }
 
-// startDgraph provisions a disposable Dgraph container for integration tests.
+// startDgraph provisions a Dgraph container for integration tests, reusing when configured.
 func startDgraph(t *testing.T) (context.Context, string, *dgraph.Client) {
 	t.Helper()
 
-	ctx := context.Background()
-	defer func() {
-		if r := recover(); r != nil {
-			t.Skipf("docker unavailable: %v", r)
-		}
-	}()
-
-	container, err := testcontainers.Run(
-		ctx,
-		dgraphImage,
-		testcontainers.WithExposedPorts("9080/tcp", "8080/tcp"),
-		testcontainers.WithWaitStrategy(
-			wait.ForHTTP("/health").
-				WithPort("8080/tcp").
-				WithStartupTimeout(2*time.Minute),
-		),
-	)
-	if err != nil {
-		if dockerUnavailable(err) {
-			t.Skipf("docker unavailable: %v", err)
-		}
-		t.Fatalf("start dgraph container: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = container.Terminate(ctx)
-	})
-
-	host, err := container.Host(ctx)
-	if err != nil {
-		t.Fatalf("dgraph container host: %v", err)
-	}
-	port, err := container.MappedPort(ctx, "9080/tcp")
-	if err != nil {
-		t.Fatalf("dgraph container port: %v", err)
-	}
-
-	addr := fmt.Sprintf("%s:%s", host, port.Port())
+	ctx, addr := testutil.StartDgraphContainer(t, dgraphImage)
 	client, err := openWithRetry(ctx, addr, 30*time.Second)
 	if err != nil {
 		t.Fatalf("open dgraph client: %v", err)
@@ -577,28 +539,6 @@ func openWithRetry(ctx context.Context, addr string, timeout time.Duration) (*dg
 		lastErr = fmt.Errorf("unknown error")
 	}
 	return nil, lastErr
-}
-
-// dockerUnavailable reports whether an error indicates Docker is unreachable.
-func dockerUnavailable(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	switch {
-	case strings.Contains(msg, "cannot connect to the docker daemon"):
-		return true
-	case strings.Contains(msg, "docker daemon is not running"):
-		return true
-	case strings.Contains(msg, "is the docker daemon running"):
-		return true
-	case strings.Contains(msg, "dial unix") && strings.Contains(msg, "docker.sock"):
-		return true
-	case strings.Contains(msg, "docker host") && strings.Contains(msg, "not found"):
-		return true
-	default:
-		return false
-	}
 }
 
 // loadSchema reads the canonical schema used in integration tests.

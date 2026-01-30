@@ -1,0 +1,23 @@
+You are summarizing a Go {{.BlockKind}}.
+ID: {{.ID}}
+
+Source:
+{{.Content}}
+
+Internal context:
+{{- if .Context}}
+{{range .Context}}- {{.ID}}: {{.Summary}}
+{{end}}
+{{- else}}
+(none)
+{{- end}}
+
+External docs:
+{{- if .ExternalDocs}}
+{{range .ExternalDocs}}- {{.ID}}: {{.Summary}}
+{{end}}
+{{- else}}
+(none)
+{{- end}}
+
+Return a concise summary in plain text. {{.SummarySchema}}

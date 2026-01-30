@@ -15,4 +15,6 @@ type LSPPort interface {
 	PackageInfo(ctx context.Context, fileURI string) (golang.PackageInfo, error)
 	// References resolves reference locations for a symbol.
 	References(ctx context.Context, fileURI string, pos golang.Position) ([]golang.Reference, error)
+	// Doc returns external documentation for the symbol at the position.
+	Doc(ctx context.Context, fileURI string, pos golang.Position) (string, error)
 }

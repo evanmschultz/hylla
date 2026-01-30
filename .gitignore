@@ -38,6 +38,9 @@ Thumbs.db
 *.log
 hylla
 
+# Test fixture repos (cloned from GitHub, not tracked)
+.test-fixtures/
+
 # Agent ignores
 .claude/commands
 .claude/agents

@@ -1,4 +1,4 @@
-# Hylla Dgraph v25 schema (from PLAN.md)
+# Hylla Dgraph v25 schema (from ARCHITECTURE.md)
 
 # Shared predicates
 repo_id: string @index(hash) .
@@ -6,6 +6,7 @@ branch: string @index(hash) .
 repo_ref: string @index(hash) .
 node_domain: string @index(hash) .
 id: string @index(hash) .
+target_id: string @index(hash) .
 parent_id: string @index(hash) .
 internal: bool @index(bool) .
 is_test: bool @index(bool) .
@@ -40,7 +41,7 @@ scc_size: int .
 level: int .
 receiver_type_id: string @index(hash) .
 import_aliases: string . # JSON object alias->importPath for this block
-external_docs: string . # JSON map depID->docstring
+external_docs: string . # JSON map depID->LSP hover content
 
 # Denormalized dependency slices
 deps_project: [string] @index(exact) .
@@ -58,9 +59,15 @@ enriched: bool .
 enriched_at: datetime .
 enrichment_model: string .
 enrichment_run_id: string @index(hash) .
+input_digest: string @index(hash) .
+task_status: string @index(hash) .
+task_attempts: int .
+task_error: string .
+task_created_at: datetime .
+task_updated_at: datetime .
 
 # Edges
-code.contains: [uid] .
+code.contains: [uid] @reverse .
 code.depends_on: [uid] @reverse .
 code.depends_on_package: [uid] @reverse .
 code.defines_value_of: [uid] @reverse .
@@ -108,6 +115,22 @@ type code.Project {
   build_goarch
   build_tags
   code.contains
+}
+
+type ingest.Task {
+  repo_id
+  branch
+  repo_ref
+  node_domain
+  target_id
+  version_start
+  run_id
+  task_status
+  task_attempts
+  task_error
+  input_digest
+  task_created_at
+  task_updated_at
 }
 
 type code.Package {

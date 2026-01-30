@@ -25,6 +25,7 @@ type File struct {
 	Decls             []Decl
 	Imports           []Import
 	DocComment        string
+	Source            []byte // Source holds the raw file contents.
 }
 
 // Import captures a single import statement for dependency planning.

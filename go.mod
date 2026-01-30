@@ -2,7 +2,11 @@ module github.com/evanmschultz/hylla
 
 go 1.24.0
 
-require github.com/charmbracelet/log v0.4.2
+require (
+	github.com/anthropics/anthropic-sdk-go v1.19.0
+	github.com/charmbracelet/log v0.4.2
+	github.com/openai/openai-go/v3 v3.15.0
+)
 
 require (
 	github.com/dgraph-io/dgo/v250 v250.0.0
@@ -79,6 +83,10 @@ require (
 	github.com/sirupsen/logrus v1.9.3 // indirect
 	github.com/skeema/knownhosts v1.3.1 // indirect
 	github.com/stretchr/testify v1.11.1 // indirect
+	github.com/tidwall/gjson v1.18.0 // indirect
+	github.com/tidwall/match v1.1.1 // indirect
+	github.com/tidwall/pretty v1.2.1 // indirect
+	github.com/tidwall/sjson v1.2.5 // indirect
 	github.com/tklauser/go-sysconf v0.3.12 // indirect
 	github.com/tklauser/numcpus v0.6.1 // indirect
 	github.com/xanzy/ssh-agent v0.3.3 // indirect

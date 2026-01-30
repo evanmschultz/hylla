@@ -1,112 +1,200 @@
 # Hylla Architecture (Hexagonal, Go-first, Multi-language Ready)
 
-Status: Draft aligned with PLAN.md and AGILE_PLAN.md (2025-12-30; Phase 2 complete, Phase 3 planned)
+Status: 2026-01-30 — Phase 3 complete. ARCHITECTURE.md is the SSOT for MVP requirements and design.
+
+## Single Source of Truth
+
+- ARCHITECTURE.md defines requirements, data model, and flows.
+- AGILE_PLAN.md tracks phase status and checklists only.
+- roadmap.md sequences longer-term work and must not introduce new requirements.
 
 ## Goals
 
--   Hexagonal architecture with strict dependency inversion: domain depends on ports (interfaces), not on adapters.
--   Go-first implementation without future refactor tax when adding new languages.
--   Deterministic, testable pipeline (TDD, table-driven tests, integration via testcontainers).
--   Clear separation of language-agnostic core vs language-specific logic.
--   Dependency injection everywhere; no global singletons.
--   Configuration precedence is explicit: CLI flags > environment variables > `hylla.toml` > defaults.
+- Hexagonal architecture with strict dependency inversion: domain depends on ports (interfaces), not adapters.
+- Go-first implementation without future refactor tax when adding new languages.
+- Deterministic, testable pipeline (TDD, table-driven tests, integration via testcontainers).
+- Clear separation of language-agnostic core vs language-specific logic.
+- Dependency injection everywhere; no global singletons.
+- Configuration precedence is explicit: CLI flags > environment variables > hylla.toml > defaults.
 
-## Layered View
+## Scope and MVP Boundaries
 
-1. **Domain (core, language-agnostic)**
+- In scope now: Go code ingestion, summaries, and embeddings.
+- Next: docs and papers ingestion are defined as post-MVP phases.
+- Out of scope: GraphQL server, edge summaries, and advanced retrieval heuristics.
+- Later phase (parallel track): provider-agnostic summaries and embeddings via OpenAI-compatible/Anthropic-compatible endpoints, with selectable embedding provider/model.
 
-    - Concepts: Project, Package, Block, IngestTask, Snapshot, RepoRef, Dependency relation enums, Visibility, Build labels, InputDigest.
-    - Services (pure functions where possible): ID normalization helpers, snapshot/version arithmetic, SCC/leveling, impacted-set expansion, digest computation.
-    - Interfaces for cross-cutting concerns: Clock, Logger, Tracer, Metrics.
+## IDs and Scoping
 
-2. **Language Modules**
+- ID format: <importPath>/<pkgRelPath>/<SymbolOrReceiver.Method>.
+- IDs are derived from import paths, never file paths. File paths are metadata only.
+- Methods use Receiver.Method (ignore pointer-ness; store separately if needed).
+- Standard library IDs are plain import paths (e.g., encoding/json/Unmarshal).
+- SIV major segment is retained in the import path (e.g., /v2).
+- Build labels are stored on nodes (build_goos, build_goarch, build_tags) for query-time filtering.
 
-    - Per language folder under `internal/lang/<language>` implementing:
-        - Parsers (Tree-sitter grammars), symbol enumerators.
-        - LSP clients (ports implementations) for defs/refs/type info.
-        - Build-context handlers (e.g., Go build tags).
-        - ID builders (reuse core format rules; language-specific symbol shaping).
-    - Expose language-specific DTOs (Data Transfer Objects): thin structs that map parser/LSP output into core domain types.
+## Data Model (Dgraph v25)
 
-3. **Application / Use-cases**
+Types:
+- code.Project, code.Package, code.Block
+- repo.Metadata (ingest state)
+- ingest.Task (ledger)
+- repo.Index (activation metadata)
 
-    - Orchestrators: Ingest (structural → enrichment), Branch copy, Cleanup.
-    - Schedulers: dependency-ready work graph for enrichment ordering (SCC units), bounded worker pools; no global level barriers.
-    - Services compose ports and domain logic; no infrastructure details leak in.
+Shared predicates (selected):
+- repo_id, branch, repo_ref, id, node_domain
+- version_start, version_end (MaxInt64 sentinel for open/current)
+- introduced_version/commit (first-ever appearance for an ID)
+- definition_version_start/end and definition_commit_start/end (content changes only)
+- latest_commit, go_version, run_id
 
-4. **Adapters (infrastructure)**
-    - Storage: Dgraph v25 (`internal/adapters/storage/dgraph`).
-    - Git: go-git diff/rename/copy (`internal/adapters/git/gogit`).
-    - Parser: Tree-sitter bindings (`internal/adapters/parser/treesitter`).
-    - LSP: gopls (`internal/adapters/lsp/gopls`); future others under `lsp/<lang>`.
-    - Enrichment: LLM/embedding providers (`internal/adapters/enrich/openai`, `internal/adapters/enrich/anthropic`); embeddings are OpenAI-only (Anthropic summaries only), with a composite adapter available when summary and embedding providers differ.
-    - Ledger: Dgraph or in-memory for tests (`internal/adapters/ledger/dgraph`, `internal/adapters/ledger/memory`).
-    - Prompt templates: `resources/prompts/blocks/*.tmpl` embedded via `go:embed` with strict validation.
-    - Config: `hylla.toml` loader + env + CLI flags precedence.
-    - API delivery: CLI retains built-in `query`/`find-references` (no server required). MCP adapter (`internal/adapters/api/mcp`) uses stdio/Unix socket by default (optional HTTP later). GraphQL server is deferred/post-MVP and will only run when explicitly started (opt-in), remaining a thin adapter over application services.
+code.Block:
+- content, summary, content_embedding, summary_embedding
+- visibility, block_kind, file_path, receiver_type_id
+- scc_id, scc_size, level
+- build_goos, build_goarch, build_tags
+- deps_project, deps_third_party, deps_stdlib (denormalized)
+- deps_third_party_versions, deps_stdlib_versions (JSON maps)
+- dependency_relations_project/third_party/stdlib (JSON maps)
+- external_docs: JSON map depID -> LSP hover content
+- enrichment metadata: enriched, enriched_at, enrichment_model, enrichment_run_id
 
-## Package Layout (proposed)
+code.Package:
+- id = import path; parent_id = project id
+- build labels, internal, is_test
+- content (optional), summary, summary_embedding
+- code.contains edges to child declarations
 
--   `cmd/hylla/` – CLI wiring; DI container; no business logic.
--   `internal/core/` – domain types, enums, value objects, pure services (IDs, snapshots, SCC/leveling, impacted-set, digests).
--   `internal/ports/` – interfaces: StoragePort, GitPort, ParserPort, LSPPort, EnrichmentPort, LedgerPort, Clock, Logger, Metrics, Retriever.
--   `internal/lang/go/` – Go-specific logic (parsing, ID shaping, build labels, test detection, external_docs from gopls).
--   `internal/lang/go/resolve` – Go-specific resolver that combines parser + LSP data into definitions/IDs.
--   `internal/lang/<future>/` – placeholders for other languages.
--   `internal/ingest/` – application services: diff planning, structural writer, enrichment runner, activation, crash-recovery (ledger).
--   `internal/retrieval/` – read-path utilities (hybrid search, FindReferences).
--   `internal/adapters/...` – concrete implementations per port (storage, git, parser, lsp, enrich, ledger, config, observability).
--   `resources/prompts/` – LLM prompt templates (go:embed).
--   `testdata/` – fixture repos, prompt fixtures, schema fixtures.
+code.Project:
+- id = module path; no parent
+- build labels (optional union), content (optional), summary, summary_embedding
+- code.contains edges to packages
+- go_version and dependency table (JSON)
 
-## Ports & DI Principles
+repo.Metadata:
+- last_processed_commit, target_commit, last_processed_tag
+- snapshot_ledger (authoritative history of snapshots)
+- current_snapshot, processed_at, schema_rev
+- enrichment_models, embedding_model
 
--   All ports live in `internal/ports`; depend only on core types.
--   Adapters implement a single port package; avoid side-effects on import.
--   DI via constructors; pass contexts; wrap errors with `%w` and include `repo_ref`.
--   No global singletons; logging/metrics/tracing passed in.
+ingest.Task:
+- task_status, input_digest, task_attempts, task_error, task_created_at, task_updated_at
 
-## Language-Agnostic vs Go-Specific Boundaries
+Edges:
+- code.contains (Project -> Package, Package -> Block, Type -> Method, Decl -> Statement)
+- code.depends_on (Block -> Block)
+- code.depends_on_package (Package -> Package)
+- code.defines_value_of (Const -> Type)
+- Schema marks these edges with `@reverse` to support bidirectional traversal in DQL and Ratel.
 
--   Shared ID rules: import-path based; no origin prefixes; SIV major segment honored.
--   Core types (`Project`, `Package`, `Block`, `IngestTask`) are neutral; language modules supply the data to populate them.
--   Go-specific: build tags/goos/goarch labeling, receiver.method naming, `_test.go` detection, external_docs from gopls hover content; lives under `internal/lang/go`.
--   Future languages add their own parsers/LSP adapters without changing core ingest orchestration.
--   External code context (beyond LSP hover content) is deferred to post-MVP.
+Edge facets:
+- async, deferred, line, col, import_alias
 
-## Data & Schema Alignment
+## Processing Pipeline (Structural -> Enrichment -> Activation)
 
--   Single Dgraph schema defined in PLAN.md; adapters own install/migrate.
--   Closed-interval versioning with `version_end = MaxInt64` sentinel.
--   Enrichment predicates include `summary`, `summary_embedding`, `content_embedding`, `summary_context_ids`, `enriched`, `enriched_at`, `enrichment_model`, `enrichment_run_id`.
--   `ingest.Task` nodes capture ledger state (`pending → structural_done → enriched`), input_digest, attempts, and last error.
--   `code.Block.content` is required for summarization; external_docs are cached from LSP hover content for external deps.
+1. Preflight
+   - Resolve repo_ref, target commit, and previous snapshot (from snapshot_ledger).
+   - Compute git diff with rename/copy detection.
 
-## Orchestration Flow (per PLAN.md)
+2. Structural ingest (deterministic)
+   - Tree-sitter enumerates declarations; gopls resolves definitions and hover info.
+   - Build IDs and dependency edges; compute SCCs and levels on impacted subgraph.
+   - Write data with run_id staging; rollback on failure.
+   - Do not advance snapshots on structural failure.
 
-1. Preflight (workspace load/build).
-2. Diff (go-git with rename/copy).
-3. Structural ingest: Tree-sitter enumerate → LSP resolve → IDs → edges/predicates → staged writes with run_id.
-4. If structural fails: abort before any LLM calls; delete staged run_id data.
-5. If structural succeeds: create ledger tasks and begin enrichment.
-6. Enrichment: dependency-ready scheduling (no level barriers), SCC summarized as units, summaries + embeddings (content & summary) with input_digest reuse and ledger resume.
-7. Activation: snapshot bump, repo.Metadata, repo.Index update, clear run_id (Phase 4).
+3. Enrichment (LLM)
+   - Runs only after structural completion for the run.
+   - Dependency-ready scheduling (no level barriers); SCCs summarized as units.
+   - Containment edges make parents wait on child summaries; child blocks do not wait on ancestor summaries to avoid cycles.
+   - Bottom-up rollups: blocks -> packages -> projects.
+   - Idempotency via input_digest; reuse summaries/embeddings when unchanged.
+   - Crash/resume via ledger (ingest.Task) without snapshot advance.
 
-## Testing Strategy Hooks
+4. Activation (Phase 4)
+   - Snapshot bump, repo.Metadata updates, repo.Index write, clear run_id.
 
--   Integration-first: prefer real storage, git, parser, and LSP via testcontainers and fixture repos.
--   Unit tests are allowed only for pure, deterministic functions (e.g., ID normalization, snapshot math, SCC/leveling).
--   End-to-end: ingest a local fixture repo under `testdata/fixture-repo/.git` (no network dependency). Start minimal for structural failure gating + ledger resume, then expand to renames/build tags/std+third-party deps and version tags; verify IDs/edges/snapshots/enrichment sequencing.
--   Real provider opt-in tests: LLM/embedding with env-gated keys; ledger crash/resume coverage.
+## Summaries and Embeddings
 
-## Observability & Ops
+- external_docs captures LSP hover content for external deps during structural ingest.
+- MVP: summaries via OpenAI or Anthropic; embeddings via OpenAI.
+- Later phase: summary and embedding providers are independently selectable; OpenAI-compatible and Anthropic-compatible endpoints supported via base_url + headers while keeping the composite adapter.
+- Prompt templates live in resources/prompts/blocks/*.tmpl, embedded via go:embed with strict validation.
 
--   Structured logging (repo_ref, run_id, snapshot); use `github.com/charmbracelet/log` for CLI-friendly output.
--   Metrics for diff size, structural/enrichment durations, LLM budgets, retries.
--   Tracing spans per port call; inject trace IDs into errors.
+## Versioning and Time Travel
+
+- Closed intervals using version_start/version_end; MaxInt64 marks open/current.
+- introduced_* fields are immutable and reflect first-ever appearance of an ID.
+- definition_* fields only move when the node's content changes.
+- previous_snapshot resolved from snapshot_ledger; fallback to latest version_start < current when missing.
+
+## Branch and Repo Management
+
+- repo_ref = repo_id@branch; ledger scoped by repo_ref.
+- Multi-module repos: one code.Project per go.mod; packages attach to nearest module.
+
+## Package Layout
+
+- cmd/hylla/ — CLI wiring; DI container; no business logic.
+- internal/core/ — domain types, enums, pure services.
+- internal/ports/ — interfaces for adapters and cross-cutting concerns.
+- internal/lang/go/ — Go-specific parsing, build labels, test detection, external_docs.
+- internal/lang/go/resolve — Go resolver bridging parser and LSP.
+- internal/ingest/ — orchestration services (structural, enrichment, activation).
+- internal/retrieval/ — read-path utilities (query, find-references).
+- internal/adapters/ — concrete implementations (storage, git, parser, lsp, enrich, ledger, config, observability).
+- resources/prompts/ — LLM prompt templates (go:embed).
+- testdata/ — small fixtures (non-git), prompt fixtures, schema fixtures.
+
+## Testing Strategy
+
+- Integration-first: real Dgraph, gopls, tree-sitter, and git via testcontainers.
+- Fixture repos live in external GitHub repos and are cloned into .test-fixtures/ via Justfile.
+- Use just inspect-graph to build a clean Dgraph graph for UI inspection; clean with just dgraph-test-clean.
+- Live LLM tests are opt-in (check-llm) and require exported API keys.
+
+## Developer UX and Queries
+
+- CLI retains query and find-references commands (no server required).
+- DQL examples and Ratel workflow live in docs/README_NOTES.md.
+
+## Configuration Summary
+
+- Primary config file: hylla.toml with sections [enrichment], [embedding], [dgraph], [lsp], [ingest], [cli].
+- Provider fields (MVP):
+  - [enrichment]: provider (openai|anthropic), interface (OpenAI: api|codex; Anthropic: api|claude_code), model, version, max_tokens, temperature, timeout, retry_max, budget_calls.
+  - [embedding]: provider = openai, interface = api, model, dimensions, timeout, retry_max, budget_calls, budget_inputs.
+- Provider fields (Phase 4B):
+  - [enrichment]: base_url, headers, extra_body for OpenAI-compatible or Anthropic-compatible endpoints.
+  - [embedding]: provider/interface/model/dimensions plus base_url, headers, extra_body for provider selection independent of summaries.
+- Precedence: CLI flags > environment variables (HYLLA_*) > hylla.toml > defaults.
+
+## MVP Acceptance Criteria
+
+- Stable IDs across file renames; IDs change only when import paths change (no origin prefixes).
+- code.depends_on edges per referenced internal block (structural only).
+- Dependency relation maps per block: dependency_relations_project, dependency_relations_third_party, dependency_relations_stdlib.
+- Dependency slices + version maps per block: deps_project, deps_third_party, deps_stdlib, deps_third_party_versions, deps_stdlib_versions.
+- SCCs and level assigned for blocks in the touched subgraph.
+- Two-phase ingest (Structural -> Enrichment), crash-safe via ingest ledger; idempotent via input_digest.
+- Activation sets repo.Metadata.current_snapshot atomically and advances last_processed_commit to target_commit (Phase 4).
+
+## Observability and Ops
+
+- Structured logging (repo_ref, run_id, snapshot); Charmbracelet log for CLI.
+- Metrics for diff size, ingest durations, and LLM budgets.
+- Tracing spans per port call; inject trace IDs into errors.
+
+## Post-MVP Backlog (Summary)
+
+- Docs/papers ingestion with code->docs/papers edges.
+- Important comments signal: TODO/FIXME/WARNING extraction per block/package.
+- Optional statement summaries (config-gated).
+- Optional external code context (token-limited) for external deps.
+- Edge summaries for complex edges if retrieval quality requires it.
 
 ## Extensibility Notes
 
--   Adding a language: implement parser + LSP adapters + language module; register in orchestrator factory; reuse core ports/storage/enrichment.
--   Adding docs/papers (post-MVP): reuse storage/enrichment; add doc/paper adapters and chunkers; respect edge direction (code → docs/papers) per PLAN backlog.
--   Statement summaries and external code context are deferred post-MVP (config-gated if added).
+- Adding a language: implement parser + LSP adapters + language module; register in orchestrator; reuse core ports and storage.
+- Cross-language import units: define per-language import semantics (import path or module name) while keeping IDs import-path based and origin-prefix free; add package_kind metadata when needed.
+- Docs/papers ingestion and external code context are post-MVP.
+- Statement summaries are deferred and config-gated if added later.

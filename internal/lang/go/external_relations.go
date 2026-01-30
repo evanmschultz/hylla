@@ -10,8 +10,9 @@ import (
 
 // SelectorRelation captures a dependency relation for a selector expression.
 type SelectorRelation struct {
-	Position Position
-	Relation core.DependencyRelation
+	Position Position                // Position is the selector location in the source.
+	Name     string                  // Name is the selector identifier.
+	Relation core.DependencyRelation // Relation classifies the selector usage.
 }
 
 // SelectorRelations extracts dependency relations for selector expressions.
@@ -45,6 +46,7 @@ func SelectorRelations(astFile *ASTFile) []SelectorRelation {
 		}
 		relations = append(relations, SelectorRelation{
 			Position: pos,
+			Name:     selector.Sel.Name,
 			Relation: relation,
 		})
 		return true

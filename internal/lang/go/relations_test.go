@@ -163,6 +163,9 @@ func run() {
 	relations := SelectorRelations(astFile)
 	got := make(map[core.DependencyRelation]int)
 	for _, rel := range relations {
+		if strings.TrimSpace(rel.Name) == "" {
+			t.Fatalf("expected selector name")
+		}
 		got[rel.Relation]++
 	}
 	assertRelationCount(t, got, core.RelationCalls)

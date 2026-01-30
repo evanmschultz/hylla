@@ -53,4 +53,14 @@ type StoragePort interface {
 	CloseFilePaths(ctx context.Context, repoRef core.RepoRef, paths []string, versionEnd int64) error
 	// CloseFilePathsDefinition closes definition metadata for block nodes at the given file paths.
 	CloseFilePathsDefinition(ctx context.Context, repoRef core.RepoRef, paths []string, definitionVersionEnd int64, definitionCommitEnd string) error
+	// WriteEnrichment persists enrichment updates for code nodes.
+	WriteEnrichment(ctx context.Context, updates []core.EnrichmentUpdate) error
+	// LoadBlockEnrichmentInputs returns enrichment inputs for block IDs at the snapshot.
+	LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error)
+	// LoadPackageEnrichmentInputs returns enrichment inputs for package IDs at the snapshot.
+	LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error)
+	// LoadProjectEnrichmentInputs returns enrichment inputs for project IDs at the snapshot.
+	LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error)
+	// LookupEnrichmentSnapshots returns prior enrichment data for the IDs at the snapshot.
+	LookupEnrichmentSnapshots(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64, nodeType core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error)
 }

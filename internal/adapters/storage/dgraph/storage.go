@@ -141,6 +141,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "visibility", string(block.Visibility))
 		writeString(builder, subject, "file_path", block.FilePath)
 		writeString(builder, subject, "receiver_type_id", block.ReceiverTypeID)
+		writeString(builder, subject, "content", block.Content)
 		writeBool(builder, subject, "internal", block.Internal)
 		writeString(builder, subject, "scc_id", block.SCCID)
 		writeInt(builder, subject, "scc_size", int64(block.SCCSize))
@@ -161,6 +162,9 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 			return err
 		}
 		if err := writeJSON(builder, subject, "dependency_relations_stdlib", block.DependencyRelationsStdlib); err != nil {
+			return err
+		}
+		if err := writeJSON(builder, subject, "external_docs", block.ExternalDocs); err != nil {
 			return err
 		}
 		writeBool(builder, subject, "is_test", block.IsTest)

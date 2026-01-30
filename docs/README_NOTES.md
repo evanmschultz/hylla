@@ -60,3 +60,231 @@ Hylla's Go ingest relies on two external components:
 - Tree-sitter is used via Go bindings in the Hylla binary (no separate runtime
   binary). When building from source, a C toolchain may be required by the
   bindings; prebuilt releases avoid this.
+
+## Test fixture repos
+
+Hylla fixture repos live in separate GitHub repositories and are cloned into
+`.test-fixtures/` (gitignored) for local and CI tests.
+
+Use the Justfile recipes to manage fixtures:
+
+```
+just clone-test-repos
+just ci-check
+just refresh-test-repos
+just remove-test-repos
+just fixture-deps hylla-fixture-go
+just fixture-test hylla-fixture-go
+```
+
+To commit/push fixture changes without touching this repo:
+
+```
+just fixture-commit hylla-fixture-go "feat: add rename case"
+just fixture-push hylla-fixture-go
+```
+
+`just clone-test-repos` also prefetches fixture dependencies using
+`go list -test ./...` so LSP/enrichment runs against real third-party imports
+without requiring extra manual steps.
+
+## Inspecting a graph in Ratel
+
+Tests write many overlapping snapshots, so use the dedicated inspect flow instead
+of preserving test runs.
+
+1) Build a clean inspect graph (includes summaries + embeddings; requires OPENAI_API_KEY):
+
+```
+just inspect-graph
+```
+
+To use Anthropic summaries (OpenAI embeddings still required):
+
+```
+just inspect-graph-llm summary_provider=anthropic
+```
+
+Under the hood this runs:
+`hylla inspect --enrich --repo-dir .test-fixtures/hylla-fixture-go` (defaults to cwd when omitted).
+The inspect flow uses OpenAI for embeddings; set `summary_provider=anthropic` to use Anthropic summaries.
+If you run the binary outside the repo root, set `HYLLA_SCHEMA_PATH` to the
+absolute path of `resources/schema/dgraph_v25.dql`.
+
+If you want structural-only inspection (no summaries/embeddings), run:
+
+```
+HYLLA_DGRAPH_ADDR=localhost:<grpc_port> go run ./cmd/hylla inspect --repo-dir .test-fixtures/hylla-fixture-go
+```
+
+2) Start Ratel:
+
+```
+docker run --rm -p 8000:8000 dgraph/ratel:latest
+```
+
+3) Find the Dgraph HTTP port and connect:
+
+```
+docker port hylla-dgraph-test 8080
+```
+
+Open `http://localhost:8000`, click the connection (plug) icon, and set the
+endpoint to `http://localhost:<port>` from the command above.
+Leave ACL credentials empty (we do not enable ACLs in tests).
+
+### Recommended queries
+
+Connected graph view (Graph tab, replace the repo_id if needed):
+
+```
+{
+  project(func: type(code.Project))
+    @filter(eq(repo_id, "github.com/evanmschultz/hylla-fixture-go") AND eq(version_end, 9223372036854775807))
+    @recurse(depth: 6, loop: true) {
+    uid
+    dgraph.type
+    repo_id
+    id
+    block_kind
+    code.contains
+    code.depends_on @facets
+    code.depends_on_package @facets
+    code.defines_value_of @facets
+  }
+}
+```
+
+Full JSON dump (JSON tab):
+
+```
+{
+  projects(func: type(code.Project), first: 1000) {
+    uid
+    dgraph.type
+    expand(_all_)
+  }
+  packages(func: type(code.Package), first: 5000) {
+    uid
+    dgraph.type
+    expand(_all_)
+  }
+  blocks(func: type(code.Block), first: 20000) {
+    uid
+    dgraph.type
+    expand(_all_)
+  }
+  metadata(func: type(repo.Metadata), first: 1000) {
+    uid
+    dgraph.type
+    expand(_all_)
+  }
+  tasks(func: type(ingest.Task), first: 20000) {
+    uid
+    dgraph.type
+    expand(_all_)
+  }
+}
+```
+
+Edges with facets (JSON tab, explicit edges; use for detailed inspection):
+
+```
+{
+  projects(func: type(code.Project), first: 1000) {
+    uid
+    id
+    code.contains { uid id }
+  }
+  packages(func: type(code.Package), first: 5000) {
+    uid
+    id
+    code.contains { uid id }
+    code.depends_on_package @facets { uid id }
+  }
+  blocks(func: type(code.Block), first: 20000) {
+    uid
+    id
+    block_kind
+    code.depends_on @facets { uid id block_kind }
+    code.defines_value_of @facets { uid id }
+  }
+}
+```
+
+Notes:
+
+- `expand(_all_)` requires nodes to have types; if you hit “expand is only compatible with type filters,” use `func: type(...)` or a `type(...)` filter on the query block. `expand(_all_)` does not support facets; use the explicit edge query above for facet inspection.
+- Reverse traversal (`~code.contains`) requires `@reverse` in the schema. If you update the schema, rebuild the inspect graph.
+
+Cleanup when you are done:
+
+```
+just dgraph-test-clean
+just remove-test-repos
+```
+
+## Enrichment provider note
+
+Embeddings are OpenAI-only right now. Anthropic does not provide embeddings, so
+an OpenAI API key is required even if Anthropic is selected for summaries.
+Use the composite enrichment adapter when summaries and embeddings come from
+different providers.
+
+Planned (Phase 4B): summaries and embeddings become independently selectable,
+with OpenAI-compatible or Anthropic-compatible endpoints via base_url + headers.
+
+### Provider compatibility config (planned)
+
+This is the intended hylla.toml shape once Phase 4B lands (names may adjust
+slightly during implementation):
+
+```
+[enrichment]
+provider = "openai"          # or "anthropic"
+interface = "api"            # OpenAI: api|codex; Anthropic: api|claude_code
+model = "gpt-4o-mini"
+version = ""
+max_tokens = 1024
+temperature = 0.2
+timeout = "30s"
+retry_max = 2
+budget_calls = 200
+base_url = "https://llm.example.com/v1"
+headers = { "X-API-Key" = "replace-me" }
+extra_body = { "user" = "hylla" }
+
+[embedding]
+provider = "openai"
+interface = "api"
+model = "text-embedding-3-small"
+dimensions = 1536
+timeout = "30s"
+retry_max = 2
+budget_calls = 1000
+budget_inputs = 20000
+base_url = "https://llm.example.com/v1"
+headers = { "X-API-Key" = "replace-me" }
+extra_body = { "encoding_format" = "float" }
+```
+
+## Live LLM tests
+
+By default, live LLM tests are opt-in and will not run even if API keys are set.
+Use `just check-llm` to run the full check suite with live tests enabled.
+
+Live tests require:
+- `OPENAI_API_KEY`
+- `ANTHROPIC_API_KEY`
+
+The `HYLLA_LLM_LIVE=1` flag gates the live adapter tests to avoid surprise API
+usage during normal test runs.
+Default test models are the cheapest options unless overridden by:
+- `HYLLA_OPENAI_SUMMARY_MODEL`
+- `HYLLA_OPENAI_EMBED_MODEL`
+- `HYLLA_ANTHROPIC_SUMMARY_MODEL`
+
+## Phase 7 idea (future hardening)
+
+Add a guard in `WriteEnrichment` to validate or group mixed `repo_ref` /
+`version_start` updates so future callers do not silently skip updates.

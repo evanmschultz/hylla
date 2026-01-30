@@ -1,0 +1,476 @@
+// Package dgraph provides Dgraph-specific storage adapters.
+package dgraph
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/evanmschultz/hylla/internal/core"
+)
+
+// WriteEnrichment persists enrichment updates for code nodes.
+func (s *Storage) WriteEnrichment(ctx context.Context, updates []core.EnrichmentUpdate) error {
+	if s == nil {
+		return fmt.Errorf("storage is nil")
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	byType := make(map[core.EnrichmentNodeType][]core.EnrichmentUpdate)
+	for _, update := range updates {
+		byType[update.NodeType] = append(byType[update.NodeType], update)
+	}
+	builder := &strings.Builder{}
+	deleteBuilder := &strings.Builder{}
+	for nodeType, group := range byType {
+		typeName, err := dgraphTypeForNode(nodeType)
+		if err != nil {
+			return err
+		}
+		uids, err := s.lookupUIDs(ctx, group, typeName)
+		if err != nil {
+			return err
+		}
+		for _, update := range group {
+			uid := uids[update.ID]
+			if uid == "" {
+				continue
+			}
+			subject := uidSubject(uid)
+			writeString(builder, subject, "summary", update.Summary)
+			if err := writeVector(builder, subject, "summary_embedding", update.SummaryEmbedding); err != nil {
+				return err
+			}
+			if err := writeVector(builder, subject, "content_embedding", update.ContentEmbedding); err != nil {
+				return err
+			}
+			if err := writeJSON(builder, subject, "enrichment_model", update.EnrichmentModel); err != nil {
+				return err
+			}
+			writeString(builder, subject, "enrichment_run_id", update.EnrichmentRunID)
+			writeBool(builder, subject, "enriched", update.Enriched)
+			writeTime(builder, subject, "enriched_at", update.EnrichedAt)
+			writeDeletePredicate(deleteBuilder, subject, "summary_context_ids")
+			if len(update.SummaryContextIDs) > 0 {
+				writeStrings(builder, subject, "summary_context_ids", update.SummaryContextIDs)
+			}
+		}
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return err
+	}
+	deleteNQuads := strings.TrimSpace(deleteBuilder.String())
+	if deleteNQuads != "" {
+		if err := client.DeleteNQuads(ctx, deleteNQuads); err != nil {
+			return fmt.Errorf("clear summary_context_ids: %w", err)
+		}
+	}
+	nquads := strings.TrimSpace(builder.String())
+	if nquads == "" {
+		return nil
+	}
+	if err := client.MutateNQuads(ctx, nquads); err != nil {
+		return fmt.Errorf("write enrichment: %w", err)
+	}
+	return nil
+}
+
+// LoadBlockEnrichmentInputs returns enrichment inputs for block IDs at the snapshot.
+func (s *Storage) LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	if len(ids) == 0 {
+		return map[string]core.EnrichmentInput{}, nil
+	}
+	query := buildEnrichmentQuery(repoRef, ids, snapshot, "code.Block", []string{
+		"id",
+		"block_kind",
+		"parent_id",
+		"receiver_type_id",
+		"scc_id",
+		"level",
+		"content",
+		"external_docs",
+		"deps_project",
+		`code.contains { id }`,
+	})
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("load block inputs: %w", err)
+	}
+	return decodeBlockInputs(raw, snapshot)
+}
+
+// LoadPackageEnrichmentInputs returns enrichment inputs for package IDs at the snapshot.
+func (s *Storage) LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	if len(ids) == 0 {
+		return map[string]core.EnrichmentInput{}, nil
+	}
+	query := buildEnrichmentQuery(repoRef, ids, snapshot, "code.Package", []string{
+		"id",
+		"parent_id",
+		`code.contains { id }`,
+	})
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("load package inputs: %w", err)
+	}
+	return decodeContainerInputs(raw, snapshot, core.EnrichmentNodePackage)
+}
+
+// LoadProjectEnrichmentInputs returns enrichment inputs for project IDs at the snapshot.
+func (s *Storage) LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	if len(ids) == 0 {
+		return map[string]core.EnrichmentInput{}, nil
+	}
+	query := buildEnrichmentQuery(repoRef, ids, snapshot, "code.Project", []string{
+		"id",
+		`code.contains { id }`,
+	})
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("load project inputs: %w", err)
+	}
+	return decodeContainerInputs(raw, snapshot, core.EnrichmentNodeProject)
+}
+
+// LookupEnrichmentSnapshots returns prior enrichment data for the IDs at the snapshot.
+func (s *Storage) LookupEnrichmentSnapshots(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64, nodeType core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	if len(ids) == 0 {
+		return map[string]core.EnrichmentSnapshot{}, nil
+	}
+	typeName, err := dgraphTypeForNode(nodeType)
+	if err != nil {
+		return nil, err
+	}
+	query := buildEnrichmentQuery(repoRef, ids, snapshot, typeName, []string{
+		"id",
+		"summary",
+		"summary_embedding",
+		"content_embedding",
+		"summary_context_ids",
+		"enriched",
+		"enriched_at",
+		"enrichment_model",
+		"enrichment_run_id",
+	})
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("lookup enrichment snapshots: %w", err)
+	}
+	return decodeSnapshots(raw)
+}
+
+// dgraphTypeForNode maps node types to Dgraph types.
+func dgraphTypeForNode(nodeType core.EnrichmentNodeType) (string, error) {
+	switch nodeType {
+	case core.EnrichmentNodeBlock:
+		return "code.Block", nil
+	case core.EnrichmentNodePackage:
+		return "code.Package", nil
+	case core.EnrichmentNodeProject:
+		return "code.Project", nil
+	default:
+		return "", fmt.Errorf("unknown node type: %s", nodeType)
+	}
+}
+
+// buildEnrichmentQuery builds a filtered DQL query for enrichment nodes.
+func buildEnrichmentQuery(repoRef core.RepoRef, ids []string, snapshot int64, typeName string, fields []string) string {
+	filter := []string{
+		fmt.Sprintf("eq(repo_ref, %q)", repoRef.String()),
+		fmt.Sprintf("type(%s)", typeName),
+	}
+	if snapshot != 0 {
+		filter = append(filter, fmt.Sprintf("le(version_start, %d) AND ge(version_end, %d)", snapshot, snapshot))
+	}
+	if len(ids) > 0 {
+		parts := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if strings.TrimSpace(id) == "" {
+				continue
+			}
+			parts = append(parts, fmt.Sprintf("eq(id, %q)", id))
+		}
+		if len(parts) > 0 {
+			filter = append(filter, fmt.Sprintf("(%s)", strings.Join(parts, " OR ")))
+		}
+	}
+	return fmt.Sprintf(`{
+  nodes(func: eq(repo_ref, %q)) @filter(%s) {
+    %s
+  }
+}`, repoRef.String(), strings.Join(filter, " AND "), strings.Join(fields, "\n    "))
+}
+
+// decodeBlockInputs converts Dgraph JSON into enrichment inputs for blocks.
+func decodeBlockInputs(raw []byte, snapshot int64) (map[string]core.EnrichmentInput, error) {
+	var result struct {
+		Nodes []struct {
+			ID             string   `json:"id"`
+			BlockKind      string   `json:"block_kind"`
+			ParentID       string   `json:"parent_id"`
+			ReceiverTypeID string   `json:"receiver_type_id"`
+			SCCID          string   `json:"scc_id"`
+			Level          int      `json:"level"`
+			Content        string   `json:"content"`
+			ExternalDocs   string   `json:"external_docs"`
+			DepsProject    []string `json:"deps_project"`
+			Children       []struct {
+				ID string `json:"id"`
+			} `json:"code.contains"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("parse block inputs: %w", err)
+	}
+	output := make(map[string]core.EnrichmentInput)
+	for _, node := range result.Nodes {
+		docs := make(map[string]string)
+		if strings.TrimSpace(node.ExternalDocs) != "" {
+			if err := json.Unmarshal([]byte(node.ExternalDocs), &docs); err != nil {
+				return nil, fmt.Errorf("parse external docs: %w", err)
+			}
+		}
+		children := make([]string, 0, len(node.Children))
+		for _, child := range node.Children {
+			if child.ID != "" {
+				children = append(children, child.ID)
+			}
+		}
+		output[node.ID] = core.EnrichmentInput{
+			ID:             node.ID,
+			NodeType:       core.EnrichmentNodeBlock,
+			BlockKind:      core.BlockKind(node.BlockKind),
+			ParentID:       node.ParentID,
+			ReceiverTypeID: node.ReceiverTypeID,
+			VersionStart:   snapshot,
+			SCCID:          node.SCCID,
+			Level:          node.Level,
+			Content:        node.Content,
+			ExternalDocs:   docs,
+			DepsProject:    node.DepsProject,
+			ChildIDs:       children,
+		}
+	}
+	return output, nil
+}
+
+// decodeContainerInputs converts Dgraph JSON into enrichment inputs for packages/projects.
+func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentNodeType) (map[string]core.EnrichmentInput, error) {
+	var result struct {
+		Nodes []struct {
+			ID       string `json:"id"`
+			ParentID string `json:"parent_id"`
+			Children []struct {
+				ID string `json:"id"`
+			} `json:"code.contains"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("parse container inputs: %w", err)
+	}
+	output := make(map[string]core.EnrichmentInput)
+	for _, node := range result.Nodes {
+		children := make([]string, 0, len(node.Children))
+		for _, child := range node.Children {
+			if child.ID != "" {
+				children = append(children, child.ID)
+			}
+		}
+		output[node.ID] = core.EnrichmentInput{
+			ID:           node.ID,
+			NodeType:     nodeType,
+			ParentID:     node.ParentID,
+			VersionStart: snapshot,
+			ChildIDs:     children,
+		}
+	}
+	return output, nil
+}
+
+// decodeSnapshots converts Dgraph JSON into enrichment snapshots.
+func decodeSnapshots(raw []byte) (map[string]core.EnrichmentSnapshot, error) {
+	var result struct {
+		Nodes []struct {
+			ID               string    `json:"id"`
+			Summary          string    `json:"summary"`
+			SummaryEmbedding []float64 `json:"summary_embedding"`
+			ContentEmbedding []float64 `json:"content_embedding"`
+			SummaryContext   []string  `json:"summary_context_ids"`
+			Enriched         bool      `json:"enriched"`
+			EnrichedAt       string    `json:"enriched_at"`
+			EnrichmentModel  string    `json:"enrichment_model"`
+			EnrichmentRunID  string    `json:"enrichment_run_id"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("parse snapshots: %w", err)
+	}
+	output := make(map[string]core.EnrichmentSnapshot)
+	for _, node := range result.Nodes {
+		enrichedAt, _ := time.Parse(time.RFC3339Nano, node.EnrichedAt)
+		output[node.ID] = core.EnrichmentSnapshot{
+			ID:                node.ID,
+			Summary:           node.Summary,
+			SummaryEmbedding:  float64To32(node.SummaryEmbedding),
+			ContentEmbedding:  float64To32(node.ContentEmbedding),
+			SummaryContextIDs: node.SummaryContext,
+			Enriched:          node.Enriched,
+			EnrichedAt:        enrichedAt,
+			EnrichmentModel:   node.EnrichmentModel,
+			EnrichmentRunID:   node.EnrichmentRunID,
+		}
+	}
+	return output, nil
+}
+
+// lookupUIDs resolves Dgraph UIDs for updates.
+func (s *Storage) lookupUIDs(ctx context.Context, updates []core.EnrichmentUpdate, typeName string) (map[string]string, error) {
+	if len(updates) == 0 {
+		return map[string]string{}, nil
+	}
+	ids := make([]string, 0, len(updates))
+	var (
+		repoRef  core.RepoRef
+		snapshot int64
+	)
+	for _, update := range updates {
+		if repoRef.RepoID == "" {
+			repoRef = update.RepoRef
+		}
+		if snapshot == 0 {
+			snapshot = update.VersionStart
+		}
+		if update.ID != "" {
+			ids = append(ids, update.ID)
+		}
+	}
+	if repoRef.RepoID == "" || snapshot == 0 || len(ids) == 0 {
+		return map[string]string{}, nil
+	}
+	query := buildUIDQuery(repoRef, ids, snapshot, typeName)
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("lookup uids: %w", err)
+	}
+	var result struct {
+		Nodes []struct {
+			ID  string `json:"id"`
+			UID string `json:"uid"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("parse uids: %w", err)
+	}
+	uids := make(map[string]string)
+	for _, node := range result.Nodes {
+		if node.ID == "" || node.UID == "" {
+			continue
+		}
+		uids[node.ID] = node.UID
+	}
+	return uids, nil
+}
+
+// buildUIDQuery builds a DQL query to fetch UIDs for IDs at a snapshot.
+func buildUIDQuery(repoRef core.RepoRef, ids []string, snapshot int64, typeName string) string {
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("eq(id, %q)", id))
+	}
+	filter := []string{
+		fmt.Sprintf("eq(repo_ref, %q)", repoRef.String()),
+		fmt.Sprintf("type(%s)", typeName),
+	}
+	if snapshot != 0 {
+		filter = append(filter, fmt.Sprintf("le(version_start, %d) AND ge(version_end, %d)", snapshot, snapshot))
+	}
+	if len(parts) > 0 {
+		filter = append(filter, fmt.Sprintf("(%s)", strings.Join(parts, " OR ")))
+	}
+	return fmt.Sprintf(`{
+  nodes(func: eq(repo_ref, %q)) @filter(%s) {
+    uid
+    id
+  }
+}`, repoRef.String(), strings.Join(filter, " AND "))
+}
+
+// writeVector marshals a float32 vector and writes it as a string predicate.
+func writeVector(b *strings.Builder, subject, predicate string, values []float32) error {
+	if subject == "" || predicate == "" || len(values) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(values)
+	if err != nil {
+		return fmt.Errorf("marshal %s: %w", predicate, err)
+	}
+	writeString(b, subject, predicate, string(raw))
+	return nil
+}
+
+// writeTime emits a datetime predicate triple.
+func writeTime(b *strings.Builder, subject, predicate string, value time.Time) {
+	if subject == "" || predicate == "" || value.IsZero() {
+		return
+	}
+	writeString(b, subject, predicate, value.UTC().Format(time.RFC3339Nano))
+}
+
+// writeDeletePredicate emits a delete triple for all values of a predicate.
+func writeDeletePredicate(b *strings.Builder, subject, predicate string) {
+	if subject == "" || predicate == "" {
+		return
+	}
+	fmt.Fprintf(b, "%s <%s> * .\n", subject, predicate)
+}
+
+// float64To32 converts float64 slices to float32.
+func float64To32(values []float64) []float32 {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]float32, 0, len(values))
+	for _, value := range values {
+		out = append(out, float32(value))
+	}
+	return out
+}

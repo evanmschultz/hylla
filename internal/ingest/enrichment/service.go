@@ -1,0 +1,965 @@
+// Package enrichment orchestrates LLM summaries and embeddings after structural ingest.
+package enrichment
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ports"
+	"github.com/evanmschultz/hylla/resources/prompts"
+)
+
+// Service coordinates enrichment for structural nodes.
+type Service struct {
+	storage    ports.StoragePort
+	ledger     ports.LedgerPort
+	summarizer ports.EnrichmentPort
+	embedder   ports.EnrichmentPort
+	templates  *prompts.TemplateStore
+}
+
+// Request configures an enrichment run for a snapshot.
+type Request struct {
+	RepoRef               core.RepoRef  // RepoRef scopes the enrichment run.
+	RunID                 string        // RunID tags this enrichment run.
+	VersionStart          int64         // VersionStart is the snapshot to enrich.
+	SummaryProvider       string        // SummaryProvider identifies the summary vendor.
+	SummaryInterface      string        // SummaryInterface identifies the provider interface.
+	SummaryVersion        string        // SummaryVersion captures the model version.
+	SummaryModel          string        // SummaryModel selects the summarization model.
+	SummaryMaxTokens      int           // SummaryMaxTokens caps summary output tokens.
+	SummaryTemperature    float64       // SummaryTemperature controls sampling.
+	SummaryRetryMax       int           // SummaryRetryMax overrides provider retries (0 uses default, negative disables).
+	SummaryBudgetCalls    int           // SummaryBudgetCalls caps summary calls per run when set.
+	EmbeddingModel        string        // EmbeddingModel selects the embedding model.
+	EmbeddingDimensions   int           // EmbeddingDimensions sets vector size when supported.
+	EmbeddingRetryMax     int           // EmbeddingRetryMax overrides provider retries (0 uses default, negative disables).
+	EmbeddingBudgetCalls  int           // EmbeddingBudgetCalls caps embedding calls per run when set.
+	EmbeddingBudgetInputs int           // EmbeddingBudgetInputs caps total embedding inputs per run when set.
+	Timeout               time.Duration // Timeout bounds provider calls.
+}
+
+// CreateTasksRequest describes the tasks to seed after structural ingest.
+type CreateTasksRequest struct {
+	RepoRef      core.RepoRef // RepoRef scopes the ingest tasks.
+	RunID        string       // RunID ties tasks to a run.
+	VersionStart int64        // VersionStart is the snapshot to enrich.
+	BlockIDs     []string     // BlockIDs lists block IDs to enrich.
+	PackageIDs   []string     // PackageIDs lists package IDs to enrich.
+	ProjectIDs   []string     // ProjectIDs lists project IDs to enrich.
+}
+
+// NewService builds an enrichment service with required dependencies.
+func NewService(storage ports.StoragePort, ledger ports.LedgerPort, summarizer ports.EnrichmentPort, embedder ports.EnrichmentPort, templates *prompts.TemplateStore) (*Service, error) {
+	if storage == nil {
+		return nil, fmt.Errorf("storage port is nil")
+	}
+	if ledger == nil {
+		return nil, fmt.Errorf("ledger port is nil")
+	}
+	if summarizer == nil {
+		return nil, fmt.Errorf("summary enrichment port is nil")
+	}
+	if embedder == nil {
+		return nil, fmt.Errorf("embedding enrichment port is nil")
+	}
+	if templates == nil {
+		return nil, fmt.Errorf("template store is nil")
+	}
+	return &Service{
+		storage:    storage,
+		ledger:     ledger,
+		summarizer: summarizer,
+		embedder:   embedder,
+		templates:  templates,
+	}, nil
+}
+
+// CreateTasks seeds ingest tasks after a successful structural run.
+func (s *Service) CreateTasks(ctx context.Context, req CreateTasksRequest) error {
+	if s == nil {
+		return fmt.Errorf("service is nil")
+	}
+	if req.RepoRef.RepoID == "" || req.VersionStart == 0 {
+		return fmt.Errorf("repo_ref or version_start is empty")
+	}
+	now := time.Now().UTC()
+	tasks := make([]core.IngestTask, 0, len(req.BlockIDs)+len(req.PackageIDs)+len(req.ProjectIDs))
+	appendTasks := func(ids []string) {
+		for _, id := range ids {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			tasks = append(tasks, core.IngestTask{
+				RepoRef:      req.RepoRef,
+				NodeDomain:   "code",
+				TargetID:     id,
+				VersionStart: req.VersionStart,
+				RunID:        req.RunID,
+				Status:       core.IngestTaskStructuralDone,
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			})
+		}
+	}
+	appendTasks(req.BlockIDs)
+	appendTasks(req.PackageIDs)
+	appendTasks(req.ProjectIDs)
+	return s.ledger.CreateTasks(ctx, tasks)
+}
+
+// Run executes enrichment for pending or structural_done tasks.
+func (s *Service) Run(ctx context.Context, req Request) error {
+	if s == nil {
+		return fmt.Errorf("service is nil")
+	}
+	if req.RepoRef.RepoID == "" || req.VersionStart == 0 {
+		return fmt.Errorf("repo_ref or version_start is empty")
+	}
+	tasks, err := s.ledger.ListTasks(ctx, req.RepoRef, req.VersionStart, []core.IngestTaskStatus{
+		core.IngestTaskPending,
+		core.IngestTaskStructuralDone,
+	})
+	if err != nil {
+		return err
+	}
+	if len(tasks) == 0 {
+		return nil
+	}
+	taskIDs := uniqueTaskIDs(tasks)
+
+	blockInputs, err := s.storage.LoadBlockEnrichmentInputs(ctx, req.RepoRef, taskIDs, req.VersionStart)
+	if err != nil {
+		return err
+	}
+	packageInputs, err := s.storage.LoadPackageEnrichmentInputs(ctx, req.RepoRef, taskIDs, req.VersionStart)
+	if err != nil {
+		return err
+	}
+	projectInputs, err := s.storage.LoadProjectEnrichmentInputs(ctx, req.RepoRef, taskIDs, req.VersionStart)
+	if err != nil {
+		return err
+	}
+
+	taskByID := mapTasksByID(tasks)
+	blockTaskIDs := mapKeySet(blockInputs)
+	packageTaskIDs := mapKeySet(packageInputs)
+	projectTaskIDs := mapKeySet(projectInputs)
+	if err := verifyTaskCoverage(taskByID, blockTaskIDs, packageTaskIDs, projectTaskIDs); err != nil {
+		return err
+	}
+
+	blockGroups, blockWorkByID := buildBlockGroups(blockInputs, blockTaskIDs)
+	packageWorkByID := prefixWorkIDs(packageTaskIDs, "pkg:")
+
+	workItems := make(map[string]*workItem)
+	for _, group := range blockGroups {
+		workItems[group.ID] = group
+	}
+	for id, input := range packageInputs {
+		item := newContainerWorkItem("pkg:"+id, core.EnrichmentNodePackage, input)
+		workItems[item.ID] = item
+	}
+	for id, input := range projectInputs {
+		item := newContainerWorkItem("proj:"+id, core.EnrichmentNodeProject, input)
+		workItems[item.ID] = item
+	}
+
+	for _, item := range workItems {
+		switch item.NodeType {
+		case core.EnrichmentNodeBlock:
+			assignBlockDependencies(item, blockWorkByID, blockTaskIDs)
+		case core.EnrichmentNodePackage:
+			assignContainerDependencies(item, blockWorkByID, blockTaskIDs)
+		case core.EnrichmentNodeProject:
+			assignContainerDependencies(item, packageWorkByID, packageTaskIDs)
+		}
+	}
+
+	externalSummaries, err := s.loadExternalSummaries(ctx, req.RepoRef, req.VersionStart, workItems, blockTaskIDs, packageTaskIDs)
+	if err != nil {
+		return err
+	}
+
+	previousSnapshot, err := s.storage.PreviousSnapshot(ctx, req.RepoRef, req.VersionStart)
+	if err != nil {
+		return err
+	}
+
+	budget := newBudgetState(req)
+	return s.runScheduler(ctx, req, workItems, taskByID, externalSummaries, previousSnapshot, budget)
+}
+
+// workItem groups tasks and dependencies for enrichment scheduling.
+type workItem struct {
+	ID         string                  // ID is the scheduler identifier.
+	NodeType   core.EnrichmentNodeType // NodeType distinguishes block/package/project.
+	BlockKind  core.BlockKind          // BlockKind is the block kind for block groups.
+	BlockIDs   []string                // BlockIDs are members of an SCC group.
+	Inputs     []core.EnrichmentInput  // Inputs provide structural data.
+	ContextIDs []string                // ContextIDs capture child/dependency IDs.
+	Deps       []string                // Deps lists prerequisite work IDs.
+}
+
+// budgetState tracks summary and embedding budgets for a single run.
+type budgetState struct {
+	summaryCalls  int // summaryCalls tracks completed summary calls.
+	embedCalls    int // embedCalls tracks completed embedding calls.
+	embedInputs   int // embedInputs tracks total embedding inputs.
+	summaryLimit  int // summaryLimit caps summary calls when set.
+	embedLimit    int // embedLimit caps embedding calls when set.
+	embedInputMax int // embedInputMax caps total embedding inputs when set.
+}
+
+// newBudgetState initializes budget tracking from the request.
+func newBudgetState(req Request) *budgetState {
+	return &budgetState{
+		summaryLimit:  req.SummaryBudgetCalls,
+		embedLimit:    req.EmbeddingBudgetCalls,
+		embedInputMax: req.EmbeddingBudgetInputs,
+	}
+}
+
+// chargeSummary records a summary call against the budget.
+func (b *budgetState) chargeSummary() error {
+	if b == nil {
+		return nil
+	}
+	if b.summaryLimit > 0 && b.summaryCalls >= b.summaryLimit {
+		return fmt.Errorf("summary budget exceeded")
+	}
+	b.summaryCalls++
+	return nil
+}
+
+// chargeEmbedding records an embedding call against the budget.
+func (b *budgetState) chargeEmbedding(inputs int) error {
+	if b == nil {
+		return nil
+	}
+	if b.embedLimit > 0 && b.embedCalls >= b.embedLimit {
+		return fmt.Errorf("embedding budget exceeded")
+	}
+	if b.embedInputMax > 0 && b.embedInputs+inputs > b.embedInputMax {
+		return fmt.Errorf("embedding input budget exceeded")
+	}
+	b.embedCalls++
+	b.embedInputs += inputs
+	return nil
+}
+
+// newContainerWorkItem builds a work item for a package or project.
+func newContainerWorkItem(id string, nodeType core.EnrichmentNodeType, input core.EnrichmentInput) *workItem {
+	return &workItem{
+		ID:         id,
+		NodeType:   nodeType,
+		Inputs:     []core.EnrichmentInput{input},
+		ContextIDs: append([]string(nil), input.ChildIDs...),
+	}
+}
+
+// buildBlockGroups groups block inputs into SCC work items based on structural SCC IDs.
+func buildBlockGroups(inputs map[string]core.EnrichmentInput, taskIDs map[string]struct{}) ([]*workItem, map[string]string) {
+	groups := make(map[string]*workItem)
+	blockToWork := make(map[string]string)
+	parentByID := buildParentByID(inputs)
+	for id, input := range inputs {
+		if _, ok := taskIDs[id]; !ok {
+			continue
+		}
+		sccID := strings.TrimSpace(input.SCCID)
+		if sccID == "" {
+			sccID = "solo:" + id
+		}
+		workID := "scc:" + sccID
+		group := groups[workID]
+		if group == nil {
+			group = &workItem{
+				ID:       workID,
+				NodeType: core.EnrichmentNodeBlock,
+			}
+			groups[workID] = group
+		}
+		group.BlockIDs = append(group.BlockIDs, id)
+		group.Inputs = append(group.Inputs, input)
+		blockToWork[id] = workID
+	}
+	list := make([]*workItem, 0, len(groups))
+	for _, group := range groups {
+		sort.Slice(group.Inputs, func(i, j int) bool {
+			return group.Inputs[i].ID < group.Inputs[j].ID
+		})
+		sort.Strings(group.BlockIDs)
+		group.BlockKind = resolveGroupBlockKind(group.Inputs)
+		group.ContextIDs = buildGroupContextIDs(group.Inputs, blockToWork, taskIDs, group.ID, parentByID)
+		list = append(list, group)
+	}
+	return list, blockToWork
+}
+
+// assignBlockDependencies populates prerequisites for a block work item.
+func assignBlockDependencies(item *workItem, blockWorkByID map[string]string, taskIDs map[string]struct{}) {
+	if item == nil {
+		return
+	}
+	deps := make(map[string]struct{})
+	for _, id := range item.ContextIDs {
+		if _, ok := taskIDs[id]; !ok {
+			continue
+		}
+		if workID := blockWorkByID[id]; workID != "" && workID != item.ID {
+			deps[workID] = struct{}{}
+		}
+	}
+	item.Deps = mapKeysSorted(deps)
+}
+
+// assignContainerDependencies populates prerequisites for package/project work items.
+func assignContainerDependencies(item *workItem, workByID map[string]string, taskIDs map[string]struct{}) {
+	if item == nil || len(item.Inputs) == 0 {
+		return
+	}
+	deps := make(map[string]struct{})
+	for _, child := range item.ContextIDs {
+		if _, ok := taskIDs[child]; !ok {
+			continue
+		}
+		if workID := workByID[child]; workID != "" && workID != item.ID {
+			deps[workID] = struct{}{}
+		}
+	}
+	item.Deps = mapKeysSorted(deps)
+}
+
+// loadExternalSummaries preloads summaries for context IDs outside the task set.
+func (s *Service) loadExternalSummaries(ctx context.Context, repoRef core.RepoRef, snapshot int64, workItems map[string]*workItem, blockTaskIDs, packageTaskIDs map[string]struct{}) (map[string]string, error) {
+	blockIDs := make(map[string]struct{})
+	packageIDs := make(map[string]struct{})
+	for _, item := range workItems {
+		switch item.NodeType {
+		case core.EnrichmentNodeBlock:
+			for _, id := range item.ContextIDs {
+				if _, ok := blockTaskIDs[id]; ok {
+					continue
+				}
+				blockIDs[id] = struct{}{}
+			}
+		case core.EnrichmentNodePackage:
+			for _, id := range item.ContextIDs {
+				if _, ok := blockTaskIDs[id]; ok {
+					continue
+				}
+				blockIDs[id] = struct{}{}
+			}
+		case core.EnrichmentNodeProject:
+			for _, id := range item.ContextIDs {
+				if _, ok := packageTaskIDs[id]; ok {
+					continue
+				}
+				packageIDs[id] = struct{}{}
+			}
+		}
+	}
+	external := make(map[string]string)
+	if len(blockIDs) > 0 {
+		ids := mapKeys(blockIDs)
+		snapshots, err := s.storage.LookupEnrichmentSnapshots(ctx, repoRef, ids, snapshot, core.EnrichmentNodeBlock)
+		if err != nil {
+			return nil, err
+		}
+		for id, snap := range snapshots {
+			external[id] = snap.Summary
+		}
+	}
+	if len(packageIDs) > 0 {
+		ids := mapKeys(packageIDs)
+		snapshots, err := s.storage.LookupEnrichmentSnapshots(ctx, repoRef, ids, snapshot, core.EnrichmentNodePackage)
+		if err != nil {
+			return nil, err
+		}
+		for id, snap := range snapshots {
+			external[id] = snap.Summary
+		}
+	}
+	return external, nil
+}
+
+// runScheduler performs dependency-ready enrichment until completion.
+func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[string]*workItem, tasks map[string]core.IngestTask, externalSummaries map[string]string, previousSnapshot int64, budget *budgetState) error {
+	depCounts := make(map[string]int)
+	dependents := make(map[string][]string)
+	for id, item := range workItems {
+		depCounts[id] = len(item.Deps)
+		for _, dep := range item.Deps {
+			dependents[dep] = append(dependents[dep], id)
+		}
+	}
+	ready := make([]string, 0)
+	for id, count := range depCounts {
+		if count == 0 {
+			ready = append(ready, id)
+		}
+	}
+	sort.Strings(ready)
+
+	completed := make(map[string]string)
+	for len(ready) > 0 {
+		currentID := ready[0]
+		ready = ready[1:]
+		item := workItems[currentID]
+		if item == nil {
+			continue
+		}
+		summaries, err := s.processItem(ctx, req, item, tasks, completed, externalSummaries, previousSnapshot, budget)
+		if err != nil {
+			return err
+		}
+		for id, summary := range summaries {
+			completed[id] = summary
+		}
+		for _, dependent := range dependents[currentID] {
+			depCounts[dependent]--
+			if depCounts[dependent] == 0 {
+				ready = append(ready, dependent)
+			}
+		}
+		sort.Strings(ready)
+	}
+	return nil
+}
+
+// processItem summarizes a single work item and persists updates.
+func (s *Service) processItem(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, completed, external map[string]string, previousSnapshot int64, budget *budgetState) (map[string]string, error) {
+	if item == nil {
+		return nil, fmt.Errorf("work item is nil")
+	}
+	context := buildContextMap(item.ContextIDs, completed, external)
+	summaryContextIDs := uniqueSorted(item.ContextIDs)
+	switch item.NodeType {
+	case core.EnrichmentNodeBlock:
+		return s.processBlockGroup(ctx, req, item, tasks, context, summaryContextIDs, previousSnapshot, budget)
+	case core.EnrichmentNodePackage, core.EnrichmentNodeProject:
+		return s.processContainer(ctx, req, item, tasks, context, summaryContextIDs, previousSnapshot, budget)
+	default:
+		return nil, fmt.Errorf("unsupported node type: %s", item.NodeType)
+	}
+}
+
+// processBlockGroup summarizes a block SCC group and persists updates.
+func (s *Service) processBlockGroup(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, context map[string]string, summaryContextIDs []string, previousSnapshot int64, budget *budgetState) (map[string]string, error) {
+	content, externalDocs := groupContentAndDocs(item.Inputs)
+	templateName := string(item.BlockKind)
+	digest, err := InputDigest(core.EnrichmentNodeBlock, item.BlockKind, templateName, content, context, externalDocs)
+	if err != nil {
+		return nil, err
+	}
+	shouldCopy, err := s.shouldCopyForward(ctx, item.BlockIDs, tasks, digest, previousSnapshot)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	if shouldCopy {
+		return s.copyForwardBlocks(ctx, req, item, tasks, digest, summaryContextIDs, previousSnapshot, now)
+	}
+
+	prompt, err := s.buildBlockPrompt(item, content, context, externalDocs)
+	if err != nil {
+		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
+		return nil, err
+	}
+	summary, summaryEmbedding, contentEmbeddings, err := s.summarizeBlocks(ctx, req, prompt, item, budget)
+	if err != nil {
+		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
+		return nil, err
+	}
+	updates := make([]core.EnrichmentUpdate, 0, len(item.Inputs))
+	summaryByID := make(map[string]string, len(item.Inputs))
+	for i, input := range item.Inputs {
+		summaryByID[input.ID] = summary
+		update := core.EnrichmentUpdate{
+			RepoRef:           req.RepoRef,
+			ID:                input.ID,
+			NodeType:          core.EnrichmentNodeBlock,
+			VersionStart:      req.VersionStart,
+			Summary:           summary,
+			SummaryEmbedding:  summaryEmbedding,
+			ContentEmbedding:  contentEmbeddings[i],
+			SummaryContextIDs: summaryContextIDs,
+			Enriched:          true,
+			EnrichedAt:        now,
+			EnrichmentModel:   enrichmentModel(req),
+			EnrichmentRunID:   req.RunID,
+		}
+		updates = append(updates, update)
+	}
+	if err := s.storage.WriteEnrichment(ctx, updates); err != nil {
+		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
+		return nil, err
+	}
+	if err := s.markTasksEnriched(ctx, item.BlockIDs, tasks, digest, now); err != nil {
+		return nil, err
+	}
+	return summaryByID, nil
+}
+
+// processContainer summarizes a package/project and persists updates.
+func (s *Service) processContainer(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, context map[string]string, summaryContextIDs []string, previousSnapshot int64, budget *budgetState) (map[string]string, error) {
+	if len(item.Inputs) != 1 {
+		return nil, fmt.Errorf("container work item missing input")
+	}
+	input := item.Inputs[0]
+	templateName := string(item.NodeType)
+	digest, err := InputDigest(item.NodeType, "", templateName, "", context, nil)
+	if err != nil {
+		return nil, err
+	}
+	task := tasks[input.ID]
+	prevTask, ok, err := s.ledger.LatestTask(ctx, req.RepoRef, input.ID, req.VersionStart)
+	if err != nil {
+		return nil, err
+	}
+	if ok && previousSnapshot != 0 && prevTask.InputDigest == digest {
+		return s.copyForwardContainer(ctx, req, item, input.ID, tasks, digest, summaryContextIDs, previousSnapshot, time.Now().UTC())
+	}
+
+	prompt := buildContainerPrompt(item.NodeType, input.ID, context)
+	if err := budget.chargeSummary(); err != nil {
+		_ = s.markTaskFailed(ctx, input.ID, tasks, task.Attempts+1, err)
+		return nil, err
+	}
+	summaryResult, err := s.summarizer.Summarize(ctx, core.SummaryRequest{
+		Model:       req.SummaryModel,
+		Prompt:      prompt,
+		Timeout:     req.Timeout,
+		MaxTokens:   req.SummaryMaxTokens,
+		Temperature: req.SummaryTemperature,
+		RetryMax:    req.SummaryRetryMax,
+	})
+	if err != nil {
+		_ = s.markTaskFailed(ctx, input.ID, tasks, task.Attempts+1, err)
+		return nil, err
+	}
+	if err := budget.chargeEmbedding(1); err != nil {
+		_ = s.markTaskFailed(ctx, input.ID, tasks, task.Attempts+1, err)
+		return nil, err
+	}
+	embedResult, err := s.embedder.Embed(ctx, core.EmbeddingRequest{
+		Model:      req.EmbeddingModel,
+		Inputs:     []string{summaryResult.Text},
+		Dimensions: req.EmbeddingDimensions,
+		Timeout:    req.Timeout,
+		RetryMax:   req.EmbeddingRetryMax,
+	})
+	if err != nil {
+		_ = s.markTaskFailed(ctx, input.ID, tasks, task.Attempts+1, err)
+		return nil, err
+	}
+	summaryEmbedding := pickVector(embedResult.Vectors, 0)
+	update := core.EnrichmentUpdate{
+		RepoRef:           req.RepoRef,
+		ID:                input.ID,
+		NodeType:          item.NodeType,
+		VersionStart:      req.VersionStart,
+		Summary:           summaryResult.Text,
+		SummaryEmbedding:  summaryEmbedding,
+		SummaryContextIDs: summaryContextIDs,
+		Enriched:          true,
+		EnrichedAt:        time.Now().UTC(),
+		EnrichmentModel:   enrichmentModel(req),
+		EnrichmentRunID:   req.RunID,
+	}
+	if err := s.storage.WriteEnrichment(ctx, []core.EnrichmentUpdate{update}); err != nil {
+		return nil, err
+	}
+	if err := s.markTasksEnriched(ctx, []string{input.ID}, tasks, digest, update.EnrichedAt); err != nil {
+		return nil, err
+	}
+	return map[string]string{input.ID: summaryResult.Text}, nil
+}
+
+// buildBlockPrompt renders the block template using current context.
+func (s *Service) buildBlockPrompt(item *workItem, content string, context map[string]string, externalDocs map[string]string) (string, error) {
+	data := prompts.PromptData{
+		ID:            strings.Join(item.BlockIDs, ", "),
+		BlockKind:     blockKindLabel(item.BlockKind, item.Inputs),
+		Content:       content,
+		Context:       sortedPromptContext(context),
+		ExternalDocs:  sortedPromptContext(externalDocs),
+		SummarySchema: "",
+	}
+	return s.templates.RenderBlockPrompt(string(item.BlockKind), data)
+}
+
+// summarizeBlocks runs summary and embedding generation for a block group.
+func (s *Service) summarizeBlocks(ctx context.Context, req Request, prompt string, item *workItem, budget *budgetState) (string, []float32, [][]float32, error) {
+	if err := budget.chargeSummary(); err != nil {
+		return "", nil, nil, err
+	}
+	summaryResult, err := s.summarizer.Summarize(ctx, core.SummaryRequest{
+		Model:       req.SummaryModel,
+		Prompt:      prompt,
+		Timeout:     req.Timeout,
+		MaxTokens:   req.SummaryMaxTokens,
+		Temperature: req.SummaryTemperature,
+		RetryMax:    req.SummaryRetryMax,
+	})
+	if err != nil {
+		return "", nil, nil, err
+	}
+	inputs := make([]string, 0, len(item.Inputs)+1)
+	inputs = append(inputs, summaryResult.Text)
+	for _, input := range item.Inputs {
+		inputs = append(inputs, input.Content)
+	}
+	if err := budget.chargeEmbedding(len(inputs)); err != nil {
+		return "", nil, nil, err
+	}
+	embedResult, err := s.embedder.Embed(ctx, core.EmbeddingRequest{
+		Model:      req.EmbeddingModel,
+		Inputs:     inputs,
+		Dimensions: req.EmbeddingDimensions,
+		Timeout:    req.Timeout,
+		RetryMax:   req.EmbeddingRetryMax,
+	})
+	if err != nil {
+		return "", nil, nil, err
+	}
+	summaryEmbedding := pickVector(embedResult.Vectors, 0)
+	contentEmbeddings := make([][]float32, 0, len(item.Inputs))
+	for i := range item.Inputs {
+		contentEmbeddings = append(contentEmbeddings, pickVector(embedResult.Vectors, i+1))
+	}
+	return summaryResult.Text, summaryEmbedding, contentEmbeddings, nil
+}
+
+// copyForwardBlocks reuses summaries and embeddings from a previous snapshot.
+func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, digest string, summaryContextIDs []string, previousSnapshot int64, now time.Time) (map[string]string, error) {
+	snapshots, err := s.storage.LookupEnrichmentSnapshots(ctx, req.RepoRef, item.BlockIDs, previousSnapshot, core.EnrichmentNodeBlock)
+	if err != nil {
+		return nil, err
+	}
+	updates := make([]core.EnrichmentUpdate, 0, len(item.Inputs))
+	summaryByID := make(map[string]string, len(item.Inputs))
+	for _, input := range item.Inputs {
+		snap, ok := snapshots[input.ID]
+		if !ok {
+			return nil, fmt.Errorf("missing snapshot for %s", input.ID)
+		}
+		summaryByID[input.ID] = snap.Summary
+		update := core.EnrichmentUpdate{
+			RepoRef:           req.RepoRef,
+			ID:                input.ID,
+			NodeType:          core.EnrichmentNodeBlock,
+			VersionStart:      req.VersionStart,
+			Summary:           snap.Summary,
+			SummaryEmbedding:  snap.SummaryEmbedding,
+			ContentEmbedding:  snap.ContentEmbedding,
+			SummaryContextIDs: summaryContextIDs,
+			Enriched:          true,
+			EnrichedAt:        now,
+			EnrichmentModel:   enrichmentModel(req),
+			EnrichmentRunID:   req.RunID,
+		}
+		updates = append(updates, update)
+	}
+	if err := s.storage.WriteEnrichment(ctx, updates); err != nil {
+		return nil, err
+	}
+	if err := s.markTasksEnriched(ctx, item.BlockIDs, tasks, digest, now); err != nil {
+		return nil, err
+	}
+	return summaryByID, nil
+}
+
+// copyForwardContainer reuses summary data from a previous snapshot.
+func (s *Service) copyForwardContainer(ctx context.Context, req Request, item *workItem, id string, tasks map[string]core.IngestTask, digest string, summaryContextIDs []string, previousSnapshot int64, now time.Time) (map[string]string, error) {
+	snapshots, err := s.storage.LookupEnrichmentSnapshots(ctx, req.RepoRef, []string{id}, previousSnapshot, item.NodeType)
+	if err != nil {
+		return nil, err
+	}
+	snap, ok := snapshots[id]
+	if !ok {
+		return nil, fmt.Errorf("missing snapshot for %s", id)
+	}
+	update := core.EnrichmentUpdate{
+		RepoRef:           req.RepoRef,
+		ID:                id,
+		NodeType:          item.NodeType,
+		VersionStart:      req.VersionStart,
+		Summary:           snap.Summary,
+		SummaryEmbedding:  snap.SummaryEmbedding,
+		SummaryContextIDs: summaryContextIDs,
+		Enriched:          true,
+		EnrichedAt:        now,
+		EnrichmentModel:   enrichmentModel(req),
+		EnrichmentRunID:   req.RunID,
+	}
+	if err := s.storage.WriteEnrichment(ctx, []core.EnrichmentUpdate{update}); err != nil {
+		return nil, err
+	}
+	if err := s.markTasksEnriched(ctx, []string{id}, tasks, digest, now); err != nil {
+		return nil, err
+	}
+	return map[string]string{id: snap.Summary}, nil
+}
+
+// shouldCopyForward checks whether all tasks in a block group match the digest.
+func (s *Service) shouldCopyForward(ctx context.Context, blockIDs []string, tasks map[string]core.IngestTask, digest string, previousSnapshot int64) (bool, error) {
+	if previousSnapshot == 0 {
+		return false, nil
+	}
+	for _, id := range blockIDs {
+		prev, ok, err := s.ledger.LatestTask(ctx, tasks[id].RepoRef, id, tasks[id].VersionStart)
+		if err != nil {
+			return false, err
+		}
+		if !ok || prev.InputDigest != digest {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// markTasksEnriched updates ledger tasks as enriched.
+func (s *Service) markTasksEnriched(ctx context.Context, ids []string, tasks map[string]core.IngestTask, digest string, now time.Time) error {
+	for _, id := range ids {
+		task := tasks[id]
+		update := core.IngestTaskUpdate{
+			RepoRef:      task.RepoRef,
+			TargetID:     task.TargetID,
+			VersionStart: task.VersionStart,
+			Status:       core.IngestTaskEnriched,
+			Attempts:     task.Attempts + 1,
+			Error:        "",
+			InputDigest:  digest,
+			UpdatedAt:    now,
+		}
+		if err := s.ledger.UpdateTask(ctx, update); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// markTaskFailed updates ledger task error state.
+func (s *Service) markTaskFailed(ctx context.Context, id string, tasks map[string]core.IngestTask, attempts int, err error) error {
+	task := tasks[id]
+	update := core.IngestTaskUpdate{
+		RepoRef:      task.RepoRef,
+		TargetID:     task.TargetID,
+		VersionStart: task.VersionStart,
+		Status:       task.Status,
+		Attempts:     attempts,
+		Error:        err.Error(),
+		InputDigest:  task.InputDigest,
+		UpdatedAt:    time.Now().UTC(),
+	}
+	return s.ledger.UpdateTask(ctx, update)
+}
+
+// markGroupFailed records an error for each block in a group.
+func (s *Service) markGroupFailed(ctx context.Context, blockIDs []string, tasks map[string]core.IngestTask, err error) error {
+	for _, id := range blockIDs {
+		task := tasks[id]
+		if task.TargetID == "" {
+			continue
+		}
+		if updateErr := s.markTaskFailed(ctx, id, tasks, task.Attempts+1, err); updateErr != nil {
+			return updateErr
+		}
+	}
+	return nil
+}
+
+// buildContextMap builds a map of context IDs to summary strings.
+func buildContextMap(contextIDs []string, completed, external map[string]string) map[string]string {
+	context := make(map[string]string)
+	for _, id := range contextIDs {
+		if summary, ok := completed[id]; ok {
+			context[id] = summary
+			continue
+		}
+		if summary, ok := external[id]; ok {
+			context[id] = summary
+			continue
+		}
+		context[id] = ""
+	}
+	return context
+}
+
+// sortedPromptContext converts a summary map into a stable list.
+func sortedPromptContext(values map[string]string) []prompts.PromptContext {
+	items := make([]prompts.PromptContext, 0, len(values))
+	for id, summary := range values {
+		items = append(items, prompts.PromptContext{ID: id, Summary: summary})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].ID < items[j].ID
+	})
+	return items
+}
+
+// groupContentAndDocs merges content and external docs for a block group.
+func groupContentAndDocs(inputs []core.EnrichmentInput) (string, map[string]string) {
+	var parts []string
+	combinedDocs := make(map[string]string)
+	for _, input := range inputs {
+		if strings.TrimSpace(input.Content) != "" {
+			parts = append(parts, fmt.Sprintf("ID: %s\n%s", input.ID, input.Content))
+		}
+		for id, doc := range input.ExternalDocs {
+			if strings.TrimSpace(doc) == "" {
+				continue
+			}
+			if _, ok := combinedDocs[id]; !ok {
+				combinedDocs[id] = doc
+			}
+		}
+	}
+	return strings.Join(parts, "\n\n"), combinedDocs
+}
+
+// buildContainerPrompt renders a package or project prompt.
+func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, context map[string]string) string {
+	var builder strings.Builder
+	fmt.Fprintf(&builder, "You are summarizing a %s.\n", nodeType)
+	fmt.Fprintf(&builder, "ID: %s\n\n", id)
+	fmt.Fprintf(&builder, "Child summaries:\n")
+	if len(context) == 0 {
+		fmt.Fprintf(&builder, "(none)\n")
+		return strings.TrimSpace(builder.String())
+	}
+	items := sortedPromptContext(context)
+	for _, item := range items {
+		fmt.Fprintf(&builder, "- %s: %s\n", item.ID, item.Summary)
+	}
+	fmt.Fprintf(&builder, "\nReturn a concise summary in plain text.")
+	return strings.TrimSpace(builder.String())
+}
+
+// enrichmentModel builds a provenance struct from request settings.
+func enrichmentModel(req Request) core.EnrichmentModel {
+	return core.EnrichmentModel{
+		Provider:    req.SummaryProvider,
+		Interface:   req.SummaryInterface,
+		Model:       req.SummaryModel,
+		Version:     req.SummaryVersion,
+		Temperature: req.SummaryTemperature,
+	}
+}
+
+// uniqueTaskIDs returns a stable list of task target IDs.
+func uniqueTaskIDs(tasks []core.IngestTask) []string {
+	seen := make(map[string]struct{})
+	var ids []string
+	for _, task := range tasks {
+		if _, ok := seen[task.TargetID]; ok {
+			continue
+		}
+		seen[task.TargetID] = struct{}{}
+		ids = append(ids, task.TargetID)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// mapTasksByID maps tasks by target ID.
+func mapTasksByID(tasks []core.IngestTask) map[string]core.IngestTask {
+	out := make(map[string]core.IngestTask)
+	for _, task := range tasks {
+		out[task.TargetID] = task
+	}
+	return out
+}
+
+// mapKeySet converts a map's keys into a string set.
+func mapKeySet[T any](values map[string]T) map[string]struct{} {
+	if len(values) == 0 {
+		return map[string]struct{}{}
+	}
+	set := make(map[string]struct{}, len(values))
+	for key := range values {
+		if strings.TrimSpace(key) == "" {
+			continue
+		}
+		set[key] = struct{}{}
+	}
+	return set
+}
+
+// mapKeys returns the keys of a string-set map.
+func mapKeys(m map[string]struct{}) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// mapKeysSorted returns sorted keys for a dependency set.
+func mapKeysSorted(m map[string]struct{}) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// prefixWorkIDs builds work IDs for container tasks.
+func prefixWorkIDs(ids map[string]struct{}, prefix string) map[string]string {
+	out := make(map[string]string)
+	for id := range ids {
+		out[id] = prefix + id
+	}
+	return out
+}
+
+// uniqueSorted deduplicates and sorts a string slice.
+func uniqueSorted(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" {
+			continue
+		}
+		seen[value] = struct{}{}
+	}
+	keys := make([]string, 0, len(seen))
+	for key := range seen {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// verifyTaskCoverage ensures each task ID maps to exactly one node type.
+func verifyTaskCoverage(tasks map[string]core.IngestTask, blocks, packages, projects map[string]struct{}) error {
+	for id := range tasks {
+		_, isBlock := blocks[id]
+		_, isPackage := packages[id]
+		_, isProject := projects[id]
+		if isBlock || isPackage || isProject {
+			continue
+		}
+		return fmt.Errorf("task target not found in storage: %s", id)
+	}
+	return nil
+}
+
+// pickVector returns a vector by index, or nil if missing.
+func pickVector(vectors [][]float32, index int) []float32 {
+	if index < 0 || index >= len(vectors) {
+		return nil
+	}
+	return vectors[index]
+}

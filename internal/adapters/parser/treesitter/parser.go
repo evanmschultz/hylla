@@ -64,6 +64,7 @@ func (p *Parser) ParseFiles(ctx context.Context, paths []string) ([]golang.File,
 			Decls:             decls,
 			Imports:           imports,
 			DocComment:        "",
+			Source:            content,
 		})
 	}
 	return files, nil

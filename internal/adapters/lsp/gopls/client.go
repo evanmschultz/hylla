@@ -198,6 +198,27 @@ func (c *Client) References(ctx context.Context, fileURI string, pos golang.Posi
 	return refs, nil
 }
 
+// Doc returns hover documentation for the symbol at the given position.
+func (c *Client) Doc(ctx context.Context, fileURI string, pos golang.Position) (string, error) {
+	if err := c.didOpen(ctx, fileURI); err != nil {
+		return "", err
+	}
+	content, err := c.contentForURI(fileURI)
+	if err != nil {
+		return "", err
+	}
+	lspPos := golang.PositionToUTF16(pos, content)
+	params := map[string]any{
+		"textDocument": map[string]any{"uri": fileURI},
+		"position":     map[string]any{"line": lspPos.Line, "character": lspPos.Column},
+	}
+	var raw json.RawMessage
+	if err := c.call(ctx, "textDocument/hover", params, &raw); err != nil {
+		return "", err
+	}
+	return parseHoverContents(raw)
+}
+
 // initialize sends the LSP initialize request and the initialized notification.
 func (c *Client) initialize(ctx context.Context) error {
 	params := map[string]any{
@@ -529,6 +550,42 @@ func parseLocations(raw json.RawMessage) ([]location, error) {
 		return []location{single}, nil
 	}
 	return nil, fmt.Errorf("unsupported locations response")
+}
+
+// parseHoverContents extracts plain text from an LSP hover response.
+func parseHoverContents(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	var envelope struct {
+		Contents any `json:"contents"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return "", fmt.Errorf("parse hover response: %w", err)
+	}
+	text := hoverContentsToString(envelope.Contents)
+	return strings.TrimSpace(text), nil
+}
+
+// hoverContentsToString normalizes hover payloads into a single string.
+func hoverContentsToString(contents any) string {
+	switch val := contents.(type) {
+	case nil:
+		return ""
+	case string:
+		return val
+	case map[string]any:
+		if value, ok := val["value"].(string); ok {
+			return value
+		}
+	case []any:
+		parts := make([]string, 0, len(val))
+		for _, item := range val {
+			parts = append(parts, hoverContentsToString(item))
+		}
+		return strings.Join(parts, "\n\n")
+	}
+	return ""
 }
 
 // fileURI converts a filesystem path to a file:// URI.

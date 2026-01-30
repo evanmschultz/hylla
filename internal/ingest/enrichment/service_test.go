@@ -1,0 +1,360 @@
+// Package enrichment provides integration tests for the enrichment service.
+package enrichment
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	ledgerdgraph "github.com/evanmschultz/hylla/internal/adapters/ledger/dgraph"
+	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/testutil"
+	"github.com/evanmschultz/hylla/resources/prompts"
+)
+
+const (
+	// dgraphImageEnrichment pins the integration test container to a known release.
+	dgraphImageEnrichment = "dgraph/standalone:v25.1.0"
+)
+
+// TestService_Run_CrashResume verifies enrichment resume after a failure.
+func TestService_Run_CrashResume(t *testing.T) {
+	ctx, addr, client := startDgraphEnrichment(t)
+	schema := loadSchemaEnrichment(t)
+
+	storage, err := dgraphstore.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	ledger, err := ledgerdgraph.NewLedger(client)
+	if err != nil {
+		t.Fatalf("new ledger: %v", err)
+	}
+
+	templates, err := prompts.NewTemplateStore()
+	if err != nil {
+		t.Fatalf("templates: %v", err)
+	}
+
+	enricher := &flakyEnricher{failCount: 1}
+	service, err := NewService(storage, ledger, enricher, enricher, templates)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	versionStart := int64(1)
+	blockID := "example.com/mod/Hello"
+
+	block := core.Block{
+		ID:                     blockID,
+		RepoRef:                ref,
+		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
+		IntroducedVersion:      versionStart,
+		DefinitionVersionStart: versionStart,
+		DefinitionVersionEnd:   maxInt64Enrichment(),
+		Kind:                   core.BlockKindFunc,
+		Visibility:             core.VisibilityPublic,
+		Content:                "func Hello() {}",
+	}
+
+	if err := storage.WriteStructural(ctx, core.StructuralBatch{Blocks: []core.Block{block}}); err != nil {
+		t.Fatalf("write structural: %v", err)
+	}
+
+	now := time.Now().UTC()
+	task := core.IngestTask{
+		RepoRef:      ref,
+		NodeDomain:   "code",
+		TargetID:     blockID,
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskStructuralDone,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := ledger.CreateTasks(ctx, []core.IngestTask{task}); err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+
+	req := Request{
+		RepoRef:             ref,
+		RunID:               "run-1",
+		VersionStart:        versionStart,
+		SummaryProvider:     "test",
+		SummaryInterface:    "unit",
+		SummaryVersion:      "v1",
+		SummaryModel:        "test-model",
+		SummaryMaxTokens:    64,
+		SummaryTemperature:  0.2,
+		EmbeddingModel:      "test-embed",
+		EmbeddingDimensions: 3,
+		Timeout:             5 * time.Second,
+	}
+
+	if err := service.Run(ctx, req); err == nil {
+		t.Fatalf("expected failure on first run")
+	}
+
+	failed, ok, err := ledger.GetTask(ctx, ref, blockID, versionStart)
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if !ok {
+		t.Fatalf("expected task")
+	}
+	if failed.Attempts != 1 {
+		t.Fatalf("expected 1 attempt, got %d", failed.Attempts)
+	}
+	if failed.Error == "" {
+		t.Fatalf("expected task error to be recorded")
+	}
+
+	if err := service.Run(ctx, req); err != nil {
+		t.Fatalf("resume run: %v", err)
+	}
+
+	enriched, ok, err := ledger.GetTask(ctx, ref, blockID, versionStart)
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if !ok {
+		t.Fatalf("expected task")
+	}
+	if enriched.Status != core.IngestTaskEnriched {
+		t.Fatalf("expected enriched status, got %s", enriched.Status)
+	}
+	if enriched.InputDigest == "" {
+		t.Fatalf("expected input digest to be set")
+	}
+
+	snapshots, err := storage.LookupEnrichmentSnapshots(ctx, ref, []string{blockID}, versionStart, core.EnrichmentNodeBlock)
+	if err != nil {
+		t.Fatalf("lookup snapshot: %v", err)
+	}
+	snapshot, ok := snapshots[blockID]
+	if !ok {
+		t.Fatalf("expected snapshot")
+	}
+	if snapshot.Summary == "" {
+		t.Fatalf("expected summary to be written")
+	}
+}
+
+// TestService_Run_BlockContainmentCycle verifies cycles between parent/child blocks still enrich.
+func TestService_Run_BlockContainmentCycle(t *testing.T) {
+	ctx, addr, client := startDgraphEnrichment(t)
+	schema := loadSchemaEnrichment(t)
+
+	storage, err := dgraphstore.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	ledger, err := ledgerdgraph.NewLedger(client)
+	if err != nil {
+		t.Fatalf("new ledger: %v", err)
+	}
+
+	templates, err := prompts.NewTemplateStore()
+	if err != nil {
+		t.Fatalf("templates: %v", err)
+	}
+
+	enricher := &flakyEnricher{failCount: 0}
+	service, err := NewService(storage, ledger, enricher, enricher, templates)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	versionStart := int64(1)
+	structID := "example.com/mod/Greeter"
+	methodID := "example.com/mod/Greeter.Say"
+
+	structBlock := core.Block{
+		ID:                     structID,
+		ParentID:               "example.com/mod/pkg",
+		RepoRef:                ref,
+		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
+		IntroducedVersion:      versionStart,
+		DefinitionVersionStart: versionStart,
+		DefinitionVersionEnd:   maxInt64Enrichment(),
+		Kind:                   core.BlockKindStruct,
+		Visibility:             core.VisibilityPublic,
+		Content:                "Greeter struct { Name string }",
+	}
+
+	methodBlock := core.Block{
+		ID:                     methodID,
+		ParentID:               structID,
+		RepoRef:                ref,
+		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
+		IntroducedVersion:      versionStart,
+		DefinitionVersionStart: versionStart,
+		DefinitionVersionEnd:   maxInt64Enrichment(),
+		Kind:                   core.BlockKindMethod,
+		ReceiverTypeID:         structID,
+		Visibility:             core.VisibilityPublic,
+		DepsProject:            []string{structID},
+		Content:                "func (g Greeter) Say() string { return \"hello\" }",
+	}
+
+	batch := core.StructuralBatch{
+		Blocks: []core.Block{structBlock, methodBlock},
+		ContainsEdges: []core.ContainsEdge{
+			{ParentID: structID, ChildID: methodID},
+		},
+	}
+	if err := storage.WriteStructural(ctx, batch); err != nil {
+		t.Fatalf("write structural: %v", err)
+	}
+
+	now := time.Now().UTC()
+	tasks := []core.IngestTask{
+		{
+			RepoRef:      ref,
+			NodeDomain:   "code",
+			TargetID:     structID,
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+		{
+			RepoRef:      ref,
+			NodeDomain:   "code",
+			TargetID:     methodID,
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+	}
+	if err := ledger.CreateTasks(ctx, tasks); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+
+	req := Request{
+		RepoRef:             ref,
+		RunID:               "run-1",
+		VersionStart:        versionStart,
+		SummaryProvider:     "test",
+		SummaryInterface:    "unit",
+		SummaryVersion:      "v1",
+		SummaryModel:        "test-model",
+		SummaryMaxTokens:    64,
+		SummaryTemperature:  0.2,
+		EmbeddingModel:      "test-embed",
+		EmbeddingDimensions: 3,
+		Timeout:             5 * time.Second,
+	}
+
+	if err := service.Run(ctx, req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+
+	for _, id := range []string{structID, methodID} {
+		task, ok, err := ledger.GetTask(ctx, ref, id, versionStart)
+		if err != nil {
+			t.Fatalf("get task: %v", err)
+		}
+		if !ok {
+			t.Fatalf("expected task for %s", id)
+		}
+		if task.Status != core.IngestTaskEnriched {
+			t.Fatalf("expected enriched status for %s, got %s", id, task.Status)
+		}
+	}
+
+	snapshots, err := storage.LookupEnrichmentSnapshots(ctx, ref, []string{structID, methodID}, versionStart, core.EnrichmentNodeBlock)
+	if err != nil {
+		t.Fatalf("lookup snapshots: %v", err)
+	}
+	for _, id := range []string{structID, methodID} {
+		snapshot, ok := snapshots[id]
+		if !ok {
+			t.Fatalf("expected snapshot for %s", id)
+		}
+		if snapshot.Summary == "" {
+			t.Fatalf("expected summary for %s", id)
+		}
+		if len(snapshot.SummaryEmbedding) == 0 {
+			t.Fatalf("expected summary embedding for %s", id)
+		}
+		if len(snapshot.ContentEmbedding) == 0 {
+			t.Fatalf("expected content embedding for %s", id)
+		}
+	}
+}
+
+// flakyEnricher simulates transient enrichment failures.
+type flakyEnricher struct {
+	failCount int
+}
+
+// Summarize fails once, then returns a stable summary.
+func (f *flakyEnricher) Summarize(ctx context.Context, req core.SummaryRequest) (core.SummaryResult, error) {
+	_ = ctx
+	if f.failCount > 0 {
+		f.failCount--
+		return core.SummaryResult{}, fmt.Errorf("synthetic failure")
+	}
+	return core.SummaryResult{Text: "summary", Model: req.Model}, nil
+}
+
+// Embed returns deterministic embeddings for each input.
+func (f *flakyEnricher) Embed(ctx context.Context, req core.EmbeddingRequest) (core.EmbeddingResult, error) {
+	_ = ctx
+	vectors := make([][]float32, 0, len(req.Inputs))
+	for range req.Inputs {
+		vectors = append(vectors, []float32{0.1, 0.2, 0.3})
+	}
+	return core.EmbeddingResult{Vectors: vectors, Model: req.Model}, nil
+}
+
+// startDgraphEnrichment provisions a Dgraph container for integration tests, reusing when configured.
+func startDgraphEnrichment(t *testing.T) (context.Context, string, *dgraphstore.Client) {
+	t.Helper()
+
+	ctx, addr := testutil.StartDgraphContainer(t, dgraphImageEnrichment)
+	client, err := dgraphstore.Open(addr)
+	if err != nil {
+		t.Fatalf("open dgraph: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = client.Close()
+	})
+
+	return ctx, addr, client
+}
+
+// loadSchemaEnrichment reads the canonical schema for integration tests.
+func loadSchemaEnrichment(t *testing.T) string {
+	t.Helper()
+
+	path := filepath.Join("..", "..", "..", "resources", "schema", "dgraph_v25.dql")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read schema: %v", err)
+	}
+	return string(data)
+}
+
+// maxInt64Enrichment returns the max int64 sentinel for open intervals.
+func maxInt64Enrichment() int64 {
+	return int64(^uint64(0) >> 1)
+}

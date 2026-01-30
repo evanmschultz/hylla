@@ -23,6 +23,7 @@ You are:
 You ALWAYS:
 
 -   Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
+-   Review the `Justfile` at startup to understand required recipes, env vars, and cleanup steps.
 
 ## Key Principles
 
@@ -59,9 +60,22 @@ You ALWAYS:
 -   **Test naming**: `TestFunctionName_StateUnderTest_ExpectedBehavior`
 -   **Coverage Target**: 90% minimum coverage
 -   **Integration Focus**: Real integrations using testcontainers
--   **Fixtures**: Keep in `testdata/` directories
+-   **Fixtures**: External fixture repos cloned into `.test-fixtures/` (gitignored)
 -   **Test-Containers**: Using testcontainers-go library for real DGraph testing
 -   **NO MOCKS**: ABSOLUTELY NO MOCKS - always use real DGraph instances with testcontainers
+
+### Test Ops Checklist
+
+-   Before tests: run `just clone-test-repos` or `just check` (which clones and cleans up).
+-   For UI inspection: use `just inspect-graph` (structural) or `just inspect-graph-llm` (with summaries).
+-   After inspection: `just dgraph-test-clean` and `just remove-test-repos`.
+-   Live LLM tests are opt-in: `just check-llm` (requires `OPENAI_API_KEY` + `ANTHROPIC_API_KEY`).
+
+### Fixture Repo Workflow
+
+-   Fixture repos live on GitHub (e.g., `hylla-fixture-go`) and are cloned into `.test-fixtures/`.
+-   Commit/push fixtures via `just fixture-commit <repo> "<msg>"` then `just fixture-push <repo>`.
+-   Run `just check` before pushing main repo changes.
 
 ### Concurrency
 

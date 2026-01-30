@@ -1,6 +1,11 @@
 # Hylla Development Commands
 # https://github.com/casey/just
 
+# Test fixture repo settings (locked to Go fixtures for now).
+FIXTURE_DIR := ".test-fixtures"
+FIXTURE_GO_NAME := "hylla-fixture-go"
+FIXTURE_GO_REPO := "https://github.com/evanmschultz/hylla-fixture-go.git"
+
 # Default recipe to display help
 default:
     @just --list --justfile {{justfile()}}
@@ -42,9 +47,98 @@ test-race path="./...":
 # Quick check during development (format, vet, lint, test)
 quick path="./...": fmt vet lint test
 
-# Run the complete check suite (format, vet, lint, test with race, build)
-check: fmt vet lint test-race build
+# Run the core check suite without fixture management or cleanup.
+check-core: fmt vet lint test-race build
     @echo "✓ All checks passed"
+
+# Run the complete check suite, then remove fixture repos and any reusable test Dgraph container.
+check: clone-test-repos check-core remove-test-repos dgraph-test-clean
+
+# Run the complete check suite with live LLM tests enabled.
+# Requires OPENAI_API_KEY and ANTHROPIC_API_KEY; uses HYLLA_LLM_LIVE=1 to opt in.
+check-llm: clone-test-repos
+    #!/usr/bin/env bash
+    set -euo pipefail
+    openai_key="$(printenv OPENAI_API_KEY || true)"
+    if [ -z "$openai_key" ]; then
+        echo "OPENAI_API_KEY is required for live LLM tests and must be exported"
+        exit 1
+    fi
+    anthropic_key="$(printenv ANTHROPIC_API_KEY || true)"
+    if [ -z "$anthropic_key" ]; then
+        echo "ANTHROPIC_API_KEY is required for live LLM tests and must be exported"
+        exit 1
+    fi
+    HYLLA_LLM_LIVE=1 just check-core
+
+# Run checks without live LLM tests (default behavior).
+check-no-llm: check
+
+# CI entrypoint for tests (clones fixtures, runs checks, cleans up).
+ci-check: check
+
+# Run a clean inspect ingest into a reusable Dgraph container for UI inspection.
+# NOTE: This is the preferred way to preserve a graph for Ratel (includes summaries/embeddings).
+inspect-graph: clone-test-repos dgraph-test-clean
+    #!/usr/bin/env bash
+    set -euo pipefail
+    openai_key="$(printenv OPENAI_API_KEY || true)"
+    if [ -z "$openai_key" ]; then
+        echo "OPENAI_API_KEY is required for inspect enrichment and must be exported"
+        exit 1
+    fi
+    echo "Starting inspect Dgraph container..."
+    docker run -d --name hylla-dgraph-test -p 0:8080 -p 0:9080 dgraph/standalone:v25.1.0 >/dev/null
+    http_port="$(docker port hylla-dgraph-test 8080 | sed 's/.*://')"
+    grpc_port="$(docker port hylla-dgraph-test 9080 | sed 's/.*://')"
+    echo "Waiting for Dgraph on ${http_port}..."
+    for _ in 1 2 3 4 5; do
+        if curl -sf "http://localhost:${http_port}/health" >/dev/null; then
+            break
+        fi
+        sleep 2
+    done
+    HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla inspect --enrich --repo-dir "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"
+    echo "Dgraph HTTP endpoint: http://localhost:${http_port}"
+    echo "Dgraph gRPC address: localhost:${grpc_port}"
+    echo "Ratel UI: http://localhost:8000 (set endpoint to http://localhost:${http_port})"
+
+# Run inspect ingest with enrichment enabled (requires OPENAI_API_KEY).
+# Optional: pass summary_provider=anthropic to use Anthropic summaries (requires ANTHROPIC_API_KEY).
+inspect-graph-llm summary_provider="openai": clone-test-repos dgraph-test-clean
+    #!/usr/bin/env bash
+    set -euo pipefail
+    openai_key="$(printenv OPENAI_API_KEY || true)"
+    if [ -z "$openai_key" ]; then
+        echo "OPENAI_API_KEY is required for inspect enrichment and must be exported"
+        exit 1
+    fi
+    provider="{{summary_provider}}"
+    if [ "$provider" = "anthropic" ]; then
+        anthropic_key="$(printenv ANTHROPIC_API_KEY || true)"
+        if [ -z "$anthropic_key" ]; then
+            echo "ANTHROPIC_API_KEY is required for anthropic summaries and must be exported"
+            exit 1
+        fi
+    fi
+    echo "Starting inspect Dgraph container..."
+    docker run -d --name hylla-dgraph-test -p 0:8080 -p 0:9080 dgraph/standalone:v25.1.0 >/dev/null
+    http_port="$(docker port hylla-dgraph-test 8080 | sed 's/.*://')"
+    grpc_port="$(docker port hylla-dgraph-test 9080 | sed 's/.*://')"
+    echo "Waiting for Dgraph on ${http_port}..."
+    for _ in 1 2 3 4 5; do
+        if curl -sf "http://localhost:${http_port}/health" >/dev/null; then
+            break
+        fi
+        sleep 2
+    done
+    HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla inspect --enrich --summary-provider "$provider" --repo-dir "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"
+    echo "Dgraph HTTP endpoint: http://localhost:${http_port}"
+    echo "Dgraph gRPC address: localhost:${grpc_port}"
+    echo "Ratel UI: http://localhost:8000 (set endpoint to http://localhost:${http_port})"
+
+# Backwards-compatible alias (deprecated): preserve now means inspect only.
+check-preserve: inspect-graph
 
 # Generate test coverage report
 coverage path="./...":
@@ -103,6 +197,54 @@ dgraph-clean: dgraph-stop
     @echo "Cleaning DGraph data..."
     @docker rm hylla-dgraph 2>/dev/null || true
     @docker volume rm hylla-dgraph-data 2>/dev/null || true
+
+# Remove the reusable test Dgraph container if it exists (safe for normal dev Dgraph).
+dgraph-test-clean:
+    @docker rm -f hylla-dgraph-test 2>/dev/null || true
+
+# Test fixture repo helpers
+# =========================
+
+# Clone the Go fixture repo into the ignored test fixture directory.
+# This keeps fixture history out of the main repo while staying local for tests.
+clone-test-repos:
+    @mkdir -p {{FIXTURE_DIR}}
+    @if [ ! -d "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}/.git" ]; then \
+        echo "Cloning {{FIXTURE_GO_NAME}}..."; \
+        git clone {{FIXTURE_GO_REPO}} "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"; \
+    else \
+        echo "{{FIXTURE_GO_NAME}} already present"; \
+    fi
+    @just fixture-deps {{FIXTURE_GO_NAME}}
+
+# Remove all cloned fixture repos (fixture worktrees only, no main repo data).
+remove-test-repos:
+    @rm -rf "{{FIXTURE_DIR}}"
+
+# Refresh fixture repos by removing and recloning (use after fixture history changes).
+refresh-test-repos: remove-test-repos clone-test-repos
+
+# Prefetch fixture dependencies (usage: just fixture-deps repo).
+# Uses 'go list -test' to download only the modules needed to build and test the fixture.
+fixture-deps repo:
+    @echo "Prefetching {{repo}} dependencies..."
+    @GOWORK=off go -C "{{FIXTURE_DIR}}/{{repo}}" list -test ./... >/dev/null
+
+# Run fixture repo tests (usage: just fixture-test repo).
+fixture-test repo:
+    @GOWORK=off go -C "{{FIXTURE_DIR}}/{{repo}}" test ./...
+
+# Commit changes inside a fixture repo (usage: just fixture-commit repo \"message\").
+# This stages all fixture changes and commits within the fixture repo only.
+fixture-commit repo message:
+    @git -C "{{FIXTURE_DIR}}/{{repo}}" add -A
+    @git -C "{{FIXTURE_DIR}}/{{repo}}" commit -m "{{message}}"
+
+# Push changes from a fixture repo (usage: just fixture-push repo).
+# Run from the fixture repo to avoid touching the main repo Git state.
+# Sets upstream on first push to reduce manual setup.
+fixture-push repo:
+    @git -C "{{FIXTURE_DIR}}/{{repo}}" push -u origin HEAD
 
 # Check DGraph health
 dgraph-health:

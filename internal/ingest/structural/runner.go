@@ -30,24 +30,31 @@ func NewRunner(diff ports.GitDiffPort, service *Service) (*Runner, error) {
 
 // IngestRange computes the diff and ingests the changed Go files.
 func (r *Runner) IngestRange(ctx context.Context, repoRoot, fromRev, toRev string, req Request) error {
+	_, err := r.IngestRangeWithBatch(ctx, repoRoot, fromRev, toRev, req)
+	return err
+}
+
+// IngestRangeWithBatch computes the diff and ingests the changed Go files.
+func (r *Runner) IngestRangeWithBatch(ctx context.Context, repoRoot, fromRev, toRev string, req Request) (core.StructuralBatch, error) {
 	if r == nil {
-		return fmt.Errorf("runner is nil")
+		return core.StructuralBatch{}, fmt.Errorf("runner is nil")
 	}
 	diff, err := r.diff.Diff(ctx, repoRoot, fromRev, toRev)
 	if err != nil {
-		return fmt.Errorf("diff revisions: %w", err)
+		return core.StructuralBatch{}, fmt.Errorf("diff revisions: %w", err)
 	}
 	deleted := deletedGoFiles(repoRoot, diff)
 	definitionClosed := definitionClosedGoFiles(repoRoot, diff)
 	if err := r.service.DeleteFiles(ctx, req.RepoRef, deleted, definitionClosed, req.Version.Start, req.Commit); err != nil {
-		return err
+		return core.StructuralBatch{}, err
 	}
 	req.FilePaths = changedGoFiles(repoRoot, diff)
 	req.DefinitionPaths = definitionChangedGoFiles(repoRoot, diff)
-	if err := r.service.Ingest(ctx, req); err != nil {
-		return err
+	batch, err := r.service.IngestWithBatch(ctx, req)
+	if err != nil {
+		return core.StructuralBatch{}, err
 	}
-	return nil
+	return batch, nil
 }
 
 // changedGoFiles filters diff changes to a unique list of Go source files.

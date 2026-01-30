@@ -47,30 +47,36 @@ func NewService(parser ports.ParserPort, lsp ports.LSPPort, storage ports.Storag
 
 // Ingest parses files, builds structural nodes, and writes them to storage.
 func (s *Service) Ingest(ctx context.Context, req Request) error {
+	_, err := s.IngestWithBatch(ctx, req)
+	return err
+}
+
+// IngestWithBatch parses files, builds structural nodes, and writes them to storage.
+func (s *Service) IngestWithBatch(ctx context.Context, req Request) (core.StructuralBatch, error) {
 	batch, err := s.BuildBatch(ctx, req)
 	if err != nil {
-		return err
+		return core.StructuralBatch{}, err
 	}
 	if err := s.applyVersionMetadata(ctx, req, &batch); err != nil {
-		return err
+		return core.StructuralBatch{}, err
 	}
 	if err := s.storage.WriteStructural(ctx, batch); err != nil {
 		if req.RunID != "" {
 			if cleanupErr := s.storage.DeleteRun(ctx, req.RepoRef, req.RunID); cleanupErr != nil {
-				return fmt.Errorf("write structural: %w; cleanup run: %v", err, cleanupErr)
+				return core.StructuralBatch{}, fmt.Errorf("write structural: %w; cleanup run: %v", err, cleanupErr)
 			}
 		}
-		return fmt.Errorf("write structural: %w", err)
+		return core.StructuralBatch{}, fmt.Errorf("write structural: %w", err)
 	}
 	if err := s.closePriorVersions(ctx, req, batch); err != nil {
 		if req.RunID != "" {
 			if cleanupErr := s.storage.DeleteRun(ctx, req.RepoRef, req.RunID); cleanupErr != nil {
-				return fmt.Errorf("close prior versions: %w; cleanup run: %v", err, cleanupErr)
+				return core.StructuralBatch{}, fmt.Errorf("close prior versions: %w; cleanup run: %v", err, cleanupErr)
 			}
 		}
-		return fmt.Errorf("close prior versions: %w", err)
+		return core.StructuralBatch{}, fmt.Errorf("close prior versions: %w", err)
 	}
-	return nil
+	return batch, nil
 }
 
 // DeleteFiles closes structural data for removed files.
@@ -292,6 +298,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				Internal:       pkg.Internal,
 				Build:          file.Build,
 				IsTest:         isTest,
+				Content:        contentForDecl(file, decl),
 			}
 			blocks[id] = block
 			blockPackages[id] = pkg.ID
@@ -312,7 +319,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		}
 	}
 
-	externalRelations, err := buildExternalRelations(ctx, resolver, cache, files)
+	externalRelations, externalDocs, err := buildExternalRelations(ctx, resolver, cache, files)
 	if err != nil {
 		return core.StructuralBatch{}, err
 	}
@@ -368,6 +375,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	}
 
 	assignDependencyMetadata(blocks, dependencyEdges, projectRelations, externalRelations, blockPackages, packageImports, packages, moduleVersions, packageGoVersion)
+	assignExternalDocs(blocks, externalDocs)
 	assignSCCAndLevels(blocks, dependencyEdges, req.RepoRef, req.Version.Start)
 
 	batch := core.StructuralBatch{
@@ -438,6 +446,7 @@ type fileCache struct {
 	files    map[string]golang.File
 	packages map[string]golang.PackageInfo
 	asts     map[string]*golang.ASTFile
+	docs     map[string]string
 }
 
 // newFileCache seeds a file cache from pre-parsed files and package info.
@@ -456,6 +465,7 @@ func newFileCache(parser ports.ParserPort, lsp ports.LSPPort, files []golang.Fil
 		files:    byURI,
 		packages: byPkg,
 		asts:     make(map[string]*golang.ASTFile),
+		docs:     make(map[string]string),
 	}
 }
 
@@ -540,6 +550,28 @@ func (c *fileCache) DeclAt(ctx context.Context, uri string, pos golang.Position)
 		return golang.Decl{}, golang.PackageInfo{}, false, err
 	}
 	return decl, pkg, true, nil
+}
+
+// ExternalDoc returns cached hover documentation for a dependency symbol.
+func (c *fileCache) ExternalDoc(ctx context.Context, uri string, pos golang.Position, cacheKey string) (string, error) {
+	if c == nil {
+		return "", fmt.Errorf("file cache is nil")
+	}
+	key := strings.TrimSpace(cacheKey)
+	if key != "" {
+		if doc, ok := c.docs[key]; ok {
+			return doc, nil
+		}
+	}
+	doc, err := c.lsp.Doc(ctx, uri, pos)
+	if err != nil {
+		return "", err
+	}
+	doc = strings.TrimSpace(doc)
+	if key != "" {
+		c.docs[key] = doc
+	}
+	return doc, nil
 }
 
 // resolveReceiverTypeID resolves a method receiver to its fully qualified ID.
@@ -641,19 +673,47 @@ func addDependencyRelation(relations map[string]map[string]map[core.DependencyRe
 	relations[fromID][toID][relation] = struct{}{}
 }
 
+// contentForDecl extracts the source span for a declaration.
+func contentForDecl(file golang.File, decl golang.Decl) string {
+	if len(file.Source) == 0 {
+		return ""
+	}
+	span, ok := golang.BytesForRange(file.Source, decl.SpanRange)
+	if !ok {
+		return ""
+	}
+	return string(span)
+}
+
+// assignExternalDocs attaches cached external hover content to blocks by ID.
+func assignExternalDocs(blocks map[string]core.Block, docs map[string]map[string]string) {
+	if len(docs) == 0 {
+		return
+	}
+	for id, docMap := range docs {
+		block, ok := blocks[id]
+		if !ok {
+			continue
+		}
+		block.ExternalDocs = docMap
+		blocks[id] = block
+	}
+}
+
 // buildExternalRelations derives dependency relations for external imports per block ID.
-func buildExternalRelations(ctx context.Context, resolver *resolve.Resolver, cache *fileCache, files []golang.File) (map[string]map[string]map[core.DependencyRelation]struct{}, error) {
+func buildExternalRelations(ctx context.Context, resolver *resolve.Resolver, cache *fileCache, files []golang.File) (map[string]map[string]map[core.DependencyRelation]struct{}, map[string]map[string]string, error) {
 	if resolver == nil {
-		return nil, fmt.Errorf("resolver is nil")
+		return nil, nil, fmt.Errorf("resolver is nil")
 	}
 	if cache == nil {
-		return nil, fmt.Errorf("file cache is nil")
+		return nil, nil, fmt.Errorf("file cache is nil")
 	}
 	relations := make(map[string]map[string]map[core.DependencyRelation]struct{})
+	externalDocs := make(map[string]map[string]string)
 	for _, file := range files {
 		astFile, err := cache.AST(ctx, file.URI)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		selectorRelations := golang.SelectorRelations(astFile)
 		if len(selectorRelations) == 0 {
@@ -662,14 +722,14 @@ func buildExternalRelations(ctx context.Context, resolver *resolve.Resolver, cac
 		for _, selector := range selectorRelations {
 			decl, pkg, ok, err := cache.DeclAt(ctx, file.URI, selector.Position)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if !ok {
 				continue
 			}
 			def, defPkg, err := resolver.ResolveDefinition(ctx, file.URI, selector.Position)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			importPath := strings.TrimSpace(defPkg.ImportPath)
 			if importPath == "" {
@@ -685,9 +745,38 @@ func buildExternalRelations(ctx context.Context, resolver *resolve.Resolver, cac
 			}
 			fromID := golang.BuildID(pkg.ImportPath, golang.Definition{Name: decl.Name, Receiver: decl.Receiver})
 			addExternalRelation(relations, fromID, importPath, selector.Relation)
+			docKey := externalDocKey(importPath, def, selector)
+			if docKey == "" {
+				continue
+			}
+			if doc, err := cache.ExternalDoc(ctx, file.URI, selector.Position, docKey); err == nil && strings.TrimSpace(doc) != "" {
+				if externalDocs[fromID] == nil {
+					externalDocs[fromID] = make(map[string]string)
+				}
+				externalDocs[fromID][docKey] = doc
+			}
 		}
 	}
-	return relations, nil
+	return relations, externalDocs, nil
+}
+
+// externalDocKey builds a stable key for an external dependency hover entry.
+func externalDocKey(importPath string, def golang.Definition, selector golang.SelectorRelation) string {
+	importPath = strings.TrimSpace(importPath)
+	if importPath == "" {
+		return ""
+	}
+	symbol := strings.TrimSpace(golang.BuildSymbol(def))
+	if strings.HasSuffix(symbol, ".") {
+		symbol = ""
+	}
+	if symbol == "" {
+		symbol = strings.TrimSpace(selector.Name)
+	}
+	if symbol == "" {
+		return importPath
+	}
+	return golang.BuildID(importPath, golang.Definition{Name: symbol})
 }
 
 // addExternalRelation records an external relation for a block and import path.

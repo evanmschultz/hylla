@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
 
 	"github.com/evanmschultz/hylla/internal/adapters/observability/logger"
 	"github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
@@ -12,6 +13,12 @@ import (
 
 // version identifies the build for diagnostics and support.
 const version = "dev"
+
+// schemaPathEnv overrides the default schema file location.
+const schemaPathEnv = "HYLLA_SCHEMA_PATH"
+
+// defaultSchemaPath points to the canonical schema in the repository.
+const defaultSchemaPath = "resources/schema/dgraph_v25.dql"
 
 // main wires dependencies and executes the CLI.
 func main() {
@@ -22,15 +29,32 @@ func main() {
 	if addr == "" {
 		addr = "localhost:9080"
 	}
-	storage, err := dgraph.NewStorage(addr, "")
+
+	schemaPath := schemaPathFromEnv()
+	schema, err := dgraph.LoadSchemaFile(schemaPath)
+	if err != nil {
+		logger.Error("hylla schema load failed", "err", err, "schema_path", schemaPath)
+		os.Exit(1)
+	}
+
+	storage, err := dgraph.NewStorage(addr, schema)
 	if err != nil {
 		logger.Error("hylla storage init failed", "err", err)
 		os.Exit(1)
 	}
-	runner := cli.NewRunner(logger, storage)
+	runner := cli.NewRunner(logger, storage, addr)
 
 	if err := runner.Run(ctx, os.Args[1:]); err != nil {
 		logger.Error("hylla cli failed", "err", err)
 		os.Exit(1)
 	}
+}
+
+// schemaPathFromEnv resolves the schema path override or the default path.
+func schemaPathFromEnv() string {
+	path := os.Getenv(schemaPathEnv)
+	if path == "" {
+		path = defaultSchemaPath
+	}
+	return filepath.Clean(path)
 }

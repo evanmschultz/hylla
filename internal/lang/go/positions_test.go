@@ -39,3 +39,30 @@ func TestPositionToUTF16_RoundTripUnicode(t *testing.T) {
 		t.Fatalf("expected byte column %d, got %d", posAfter.Column, backAfter.Column)
 	}
 }
+
+// TestOffsetForPosition verifies byte offsets for line/column pairs.
+func TestOffsetForPosition(t *testing.T) {
+	source := []byte("abc\ndef")
+	offset, ok := OffsetForPosition(source, Position{Line: 1, Column: 2})
+	if !ok {
+		t.Fatalf("expected offset")
+	}
+	if offset != 6 {
+		t.Fatalf("expected offset 6, got %d", offset)
+	}
+}
+
+// TestBytesForRange verifies range slicing across lines.
+func TestBytesForRange(t *testing.T) {
+	source := []byte("one\ntwo\nthree")
+	span, ok := BytesForRange(source, Range{
+		Start: Position{Line: 0, Column: 1},
+		End:   Position{Line: 1, Column: 2},
+	})
+	if !ok {
+		t.Fatalf("expected span")
+	}
+	if string(span) != "ne\ntw" {
+		t.Fatalf("expected %q, got %q", "ne\ntw", string(span))
+	}
+}

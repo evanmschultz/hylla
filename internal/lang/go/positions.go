@@ -61,6 +61,37 @@ func lineBounds(src []byte, line int) (int, int, bool) {
 	return 0, 0, false
 }
 
+// OffsetForPosition returns the byte offset for a Position in the source.
+func OffsetForPosition(src []byte, pos Position) (int, bool) {
+	start, end, ok := lineBounds(src, pos.Line)
+	if !ok {
+		return 0, false
+	}
+	if pos.Column < 0 {
+		return 0, false
+	}
+	if pos.Column > end-start {
+		return 0, false
+	}
+	return start + pos.Column, true
+}
+
+// BytesForRange returns the source bytes for a given range.
+func BytesForRange(src []byte, r Range) ([]byte, bool) {
+	start, ok := OffsetForPosition(src, r.Start)
+	if !ok {
+		return nil, false
+	}
+	end, ok := OffsetForPosition(src, r.End)
+	if !ok {
+		return nil, false
+	}
+	if end < start {
+		return nil, false
+	}
+	return src[start:end], true
+}
+
 // byteColumnToUTF16 converts a byte column to UTF-16 code units.
 func byteColumnToUTF16(line []byte, column int) int {
 	if column < 0 {

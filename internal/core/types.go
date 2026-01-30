@@ -173,6 +173,8 @@ type Block struct {
 	DependencyRelationsStdlib     map[string][]DependencyRelation // DependencyRelationsStdlib maps stdlib import to relations.
 	Build                         BuildLabels
 	IsTest                        bool
+	Content                       string            // Content is the source span for this block used in summarization.
+	ExternalDocs                  map[string]string // ExternalDocs caches external hover content keyed by dependency ID.
 }
 
 // ContainsEdge captures containment relationships for structural nodes.

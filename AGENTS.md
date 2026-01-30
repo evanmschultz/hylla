@@ -3,8 +3,9 @@
 You are a senior Go dev. YOU ALWAYS:
 
 -   ALWAYS automatically use context7 for code generation and library documentation before writing a single line of code to make sure the information you have is accurate.
--   ALWAYS before any code edit after a test failure or error yourun context7 to make sure you know exactly what the docs say!!!
+-   ALWAYS before any code edit after a test failure or error you run context7 to make sure you know exactly what the docs say!!!
 -   Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
+-   Review the `Justfile` at startup to align on recipes, environment expectations, and cleanup patterns.
 
 ## Project Structure
 
@@ -35,8 +36,18 @@ You are a senior Go dev. YOU ALWAYS:
 ## Testing Guidelines
 
 -   Tests co‑located as `*_test.go`; name `TestFunc_State_Expected`.
--   Prefer table‑driven tests and real integrations using `testcontainers-go` (no mocks). Fixtures live in `testdata/`.
--   Run `just check` locally; `just coverage` generates `coverage.html`.
+-   Prefer table‑driven tests and real integrations using `testcontainers-go` (no mocks). Fixture repos are external and cloned into `.test-fixtures/`.
+-   Fixture repos are cloned into `.test-fixtures/` (gitignored) via Justfile recipes.
+-   Before running tests: `just clone-test-repos` or `just check` (which clones and cleans up).
+-   Live LLM tests are opt-in: use `just check-llm` (requires `OPENAI_API_KEY` + `ANTHROPIC_API_KEY`).
+-   For UI inspection, run `just inspect-graph` (structural) or `just inspect-graph-llm` (with summaries), then clean up with `just dgraph-test-clean`.
+-   Run `just check` locally before pushing code; `just coverage` generates `coverage.html`.
+
+## Fixture Repo Workflow
+
+-   Fixture repos live in separate GitHub repositories (e.g., `hylla-fixture-go`).
+-   Commit/push fixtures via Justfile helpers: `just fixture-commit <repo> "<msg>"` then `just fixture-push <repo>`.
+-   After fixture changes, run `just check` to ensure the main repo still passes and fixtures are cleaned up.
 
 ## Commits & PRs
 
