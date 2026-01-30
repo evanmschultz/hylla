@@ -4,6 +4,13 @@ ID: {{.ID}}
 Source:
 {{.Content}}
 
+Docstring:
+{{- if .Docstring}}
+{{.Docstring}}
+{{- else}}
+(none)
+{{- end}}
+
 Internal context:
 {{- if .Context}}
 {{range .Context}}- {{.ID}}: {{.Summary}}
@@ -20,4 +27,5 @@ External docs:
 (none)
 {{- end}}
 
-Return a concise summary in plain text. {{.SummarySchema}}
+Return a JSON object matching this schema:
+{{.SummarySchema}}

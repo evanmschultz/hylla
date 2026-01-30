@@ -89,8 +89,8 @@ inspect-graph: clone-test-repos dgraph-test-clean
     fi
     echo "Starting inspect Dgraph container..."
     docker run -d --name hylla-dgraph-test -p 0:8080 -p 0:9080 dgraph/standalone:v25.1.0 >/dev/null
-    http_port="$(docker port hylla-dgraph-test 8080 | sed 's/.*://')"
-    grpc_port="$(docker port hylla-dgraph-test 9080 | sed 's/.*://')"
+    http_port="$(docker port hylla-dgraph-test 8080 | head -n1 | sed 's/.*://')"
+    grpc_port="$(docker port hylla-dgraph-test 9080 | head -n1 | sed 's/.*://')"
     echo "Waiting for Dgraph on ${http_port}..."
     for _ in 1 2 3 4 5; do
         if curl -sf "http://localhost:${http_port}/health" >/dev/null; then
@@ -123,8 +123,8 @@ inspect-graph-llm summary_provider="openai": clone-test-repos dgraph-test-clean
     fi
     echo "Starting inspect Dgraph container..."
     docker run -d --name hylla-dgraph-test -p 0:8080 -p 0:9080 dgraph/standalone:v25.1.0 >/dev/null
-    http_port="$(docker port hylla-dgraph-test 8080 | sed 's/.*://')"
-    grpc_port="$(docker port hylla-dgraph-test 9080 | sed 's/.*://')"
+    http_port="$(docker port hylla-dgraph-test 8080 | head -n1 | sed 's/.*://')"
+    grpc_port="$(docker port hylla-dgraph-test 9080 | head -n1 | sed 's/.*://')"
     echo "Waiting for Dgraph on ${http_port}..."
     for _ in 1 2 3 4 5; do
         if curl -sf "http://localhost:${http_port}/health" >/dev/null; then

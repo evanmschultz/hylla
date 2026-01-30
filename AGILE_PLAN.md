@@ -1,6 +1,6 @@
 # Hylla Agile Phases (aligned to ARCHITECTURE.md)
 
-Status: 2026-01-30 — Phase 2 complete (structural ingest + versioning correctness)
+Status: 2026-01-30 — Phase 3 complete (enrichment pipeline + structured summaries)
 
 ## Phase 0 — Doc Hygiene (Immediate)
 
@@ -41,7 +41,7 @@ Status: Complete (2025-12-29)
 
 -   [x] Phase 3A — Ledger + ports: add EnrichmentPort + LedgerPort + ingest task types/queries; schema + storage updates for ingest.Task (pending → structural_done → enriched) with resume rules.
 -   [x] Phase 3B — Structural prerequisites: persist `block.content` during structural ingest; cache LSP hover content (`external_docs`) for external deps; create ingest tasks only after structural txn A succeeds for the full run.
--   [x] Phase 3C — Enrichment pipeline: full structural completion gate; bottom-up summaries + embeddings (block→package→project) with provenance fields. Scheduling is dependency-ready (a node waits only on direct children + direct dependency summaries, no full-level barriers). SCCs summarized as units (shared summary). Idempotency via input_digest with copy-forward of summary/embeddings when unchanged. Crash/resume via ledger (no snapshot advance).
+-   [x] Phase 3C — Enrichment pipeline: full structural completion gate; bottom-up summaries + embeddings (block→package→project) with provenance fields. Scheduling is dependency-ready (a node waits only on direct children + direct dependency summaries, no full-level barriers). SCCs summarized as units (shared summary). Idempotency via input_digest with copy-forward of summary/embeddings when unchanged. Crash/resume via ledger (no snapshot advance). Summaries are structured JSON (summary + docstring accuracy/completeness + important comments) with validation, retries, and fallback warnings. Docstring embeddings are required.
 -   [x] Phase 3D — Provider adapters: **use official Go SDKs only** (OpenAI `github.com/openai/openai-go`, Anthropic `github.com/anthropics/anthropic-sdk-go`) with input_digest, budgets, retries; MVP embeddings via OpenAI API only (Anthropic lacks embeddings, so OpenAI API key is required even when Anthropic handles summaries), and allow split summary/embedding providers via a composite adapter. Provider-compatibility + embedding provider selection is deferred to Phase 4B.
 -   [x] Phase 3E — Prompt templates: **write templates now** as human-readable, dev-editable files under `resources/prompts/blocks/<block_kind>.tmpl` (one per `block_kind`); embed via `go:embed` and use string interpolation with strict validation (missing/extra fields, parse errors) and clear, actionable errors when the template format is invalid.
 -   [x] Phase 3F — Integration tests (no mocks): real Dgraph + real provider when env-gated keys are present; otherwise skip. Include crash/resume tests for ledger state.
@@ -57,8 +57,9 @@ Status: Complete (2025-12-29)
 5) Idempotency: input_digest copy-forward for unchanged summaries/embeddings.
 6) Crash/resume: ledger states + resume behavior (no deletes on enrichment failure).
 7) Provider adapters: OpenAI + Anthropic official SDKs with budgets/retries/timeouts; OpenAI required for embeddings; composite adapter supports split summary/embedding providers.
-8) Prompt templates: `resources/prompts/blocks/*.tmpl` + go:embed + strict validation.
-9) Tests: Dgraph + ledger + crash/resume + env-gated real providers; external fixture repo(s) via `.test-fixtures/`.
+8) Structured summary output: JSON schema enforcement, validation + retry, fallback warnings, and docstring/important-comment fields persisted; docstring embeddings required.
+9) Prompt templates: `resources/prompts/blocks/*.tmpl` + go:embed + strict validation.
+10) Tests: Dgraph + ledger + crash/resume + env-gated real providers; external fixture repo(s) via `.test-fixtures/`.
 
 ## Phase 4 — Activation & Branch Ops
 

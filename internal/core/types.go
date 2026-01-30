@@ -119,6 +119,7 @@ type Project struct {
 	LatestCommit           string          // LatestCommit records the most recent commit observed for this node UID.
 	RunID                  string
 	GoVersion              string
+	Docstring              string // Docstring is the package-style comment for the project when available.
 }
 
 // Package carries structural data needed to persist a package node.
@@ -139,6 +140,7 @@ type Package struct {
 	Internal               bool
 	IsTest                 bool
 	ModulePath             string
+	Docstring              string // Docstring is the package comment for this package.
 }
 
 // Block carries structural data needed to persist a code block node.
@@ -174,6 +176,7 @@ type Block struct {
 	Build                         BuildLabels
 	IsTest                        bool
 	Content                       string            // Content is the source span for this block used in summarization.
+	Docstring                     string            // Docstring is the parsed doc comment for this block.
 	ExternalDocs                  map[string]string // ExternalDocs caches external hover content keyed by dependency ID.
 }
 

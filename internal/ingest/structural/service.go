@@ -190,6 +190,13 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				Version:   req.Version,
 				RunID:     req.RunID,
 				GoVersion: pkgInfo.GoVersion,
+				Docstring: projectDocstring(pkgInfo, projectID, file.DocComment),
+			}
+		} else if file.DocComment != "" {
+			project := projects[projectID]
+			if project.Docstring == "" {
+				project.Docstring = projectDocstring(pkgInfo, projectID, file.DocComment)
+				projects[projectID] = project
 			}
 		}
 
@@ -197,6 +204,9 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		if existing, ok := packages[pkgInfo.ImportPath]; ok {
 			existing.IsTest = existing.IsTest || testPkg
 			existing.Build = mergeBuildLabels(existing.Build, file.Build)
+			if existing.Docstring == "" && file.DocComment != "" {
+				existing.Docstring = file.DocComment
+			}
 			packages[pkgInfo.ImportPath] = existing
 		} else {
 			packages[pkgInfo.ImportPath] = core.Package{
@@ -209,6 +219,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				Internal:   golang.IsInternalImport(pkgInfo.ImportPath),
 				IsTest:     testPkg,
 				ModulePath: pkgInfo.ModulePath,
+				Docstring:  file.DocComment,
 			}
 		}
 		if pkgInfo.GoVersion != "" && packageGoVersion[pkgInfo.ImportPath] == "" {
@@ -299,6 +310,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				Build:          file.Build,
 				IsTest:         isTest,
 				Content:        contentForDecl(file, decl),
+				Docstring:      decl.Doc,
 			}
 			blocks[id] = block
 			blockPackages[id] = pkg.ID
@@ -398,6 +410,23 @@ func projectIDForPackage(repoRef core.RepoRef, info golang.PackageInfo) string {
 		return repoRef.RepoID
 	}
 	return info.ImportPath
+}
+
+// projectDocstring selects a package doc comment for the project when appropriate.
+func projectDocstring(info golang.PackageInfo, projectID string, docstring string) string {
+	if strings.TrimSpace(docstring) == "" {
+		return ""
+	}
+	if strings.TrimSpace(projectID) == "" {
+		return ""
+	}
+	if info.ImportPath == projectID {
+		return docstring
+	}
+	if info.ModulePath != "" && info.ModulePath == projectID && info.ImportPath == info.ModulePath {
+		return docstring
+	}
+	return ""
 }
 
 // isTypeDeclKind reports whether a block kind represents a named type.

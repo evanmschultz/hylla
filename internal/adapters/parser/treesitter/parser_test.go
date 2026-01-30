@@ -16,26 +16,37 @@ func TestParser_ParseFiles_Smoke(t *testing.T) {
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "main.go")
-	source := []byte(`package main
+	source := []byte(`// Package main does things.
+// It spans multiple lines.
+package main
 
 import "fmt"
 import alias "strings"
 
+// Const group docs.
 const (
+	// A doc.
 	A = 1
 	B = 2
 )
 
+// Vars docs.
 var X, Y int
 
+// Thing doc.
 type Thing struct{}
+// Alias doc.
 type Alias = string
+// MyInt doc.
 type MyInt int
 
+// init doc.
 func init() {}
 
+// Run doc.
 func Run() {}
 
+// Do doc.
 func (t *Thing) Do() {}
 
 func main() {
@@ -56,18 +67,21 @@ func main() {
 	if files[0].PackageName != "main" {
 		t.Fatalf("expected package name main, got %q", files[0].PackageName)
 	}
+	if files[0].DocComment != "Package main does things.\nIt spans multiple lines." {
+		t.Fatalf("expected package doc comment, got %q", files[0].DocComment)
+	}
 
 	decls := declIndex(files[0].Decls)
-	assertDecl(t, decls, "A", core.BlockKindConst, "")
-	assertDecl(t, decls, "B", core.BlockKindConst, "")
-	assertDecl(t, decls, "X", core.BlockKindVar, "")
-	assertDecl(t, decls, "Y", core.BlockKindVar, "")
-	assertDecl(t, decls, "Thing", core.BlockKindStruct, "")
-	assertDecl(t, decls, "Alias", core.BlockKindTypeAlias, "")
-	assertDecl(t, decls, "MyInt", core.BlockKindTypeAlias, "")
-	assertDecl(t, decls, "init", core.BlockKindInit, "")
-	assertDecl(t, decls, "Run", core.BlockKindFunc, "")
-	assertDecl(t, decls, "Do", core.BlockKindMethod, "Thing")
+	assertDecl(t, decls, "A", core.BlockKindConst, "", "A doc.")
+	assertDecl(t, decls, "B", core.BlockKindConst, "", "Const group docs.")
+	assertDecl(t, decls, "X", core.BlockKindVar, "", "Vars docs.")
+	assertDecl(t, decls, "Y", core.BlockKindVar, "", "Vars docs.")
+	assertDecl(t, decls, "Thing", core.BlockKindStruct, "", "Thing doc.")
+	assertDecl(t, decls, "Alias", core.BlockKindTypeAlias, "", "Alias doc.")
+	assertDecl(t, decls, "MyInt", core.BlockKindTypeAlias, "", "MyInt doc.")
+	assertDecl(t, decls, "init", core.BlockKindInit, "", "init doc.")
+	assertDecl(t, decls, "Run", core.BlockKindFunc, "", "Run doc.")
+	assertDecl(t, decls, "Do", core.BlockKindMethod, "Thing", "Do doc.")
 
 	imports := importIndex(files[0].Imports)
 	if imports["fmt"] != "" {
@@ -87,8 +101,8 @@ func declIndex(decls []golang.Decl) map[string]golang.Decl {
 	return index
 }
 
-// assertDecl checks a declaration's kind and receiver.
-func assertDecl(t *testing.T, decls map[string]golang.Decl, name string, kind core.BlockKind, receiver string) {
+// assertDecl checks a declaration's kind, receiver, and doc comment.
+func assertDecl(t *testing.T, decls map[string]golang.Decl, name string, kind core.BlockKind, receiver string, doc string) {
 	t.Helper()
 	decl, ok := decls[name]
 	if !ok {
@@ -99,6 +113,9 @@ func assertDecl(t *testing.T, decls map[string]golang.Decl, name string, kind co
 	}
 	if decl.Receiver != receiver {
 		t.Fatalf("expected %s receiver %q, got %q", name, receiver, decl.Receiver)
+	}
+	if decl.Doc != doc {
+		t.Fatalf("expected %s doc %q, got %q", name, doc, decl.Doc)
 	}
 }
 

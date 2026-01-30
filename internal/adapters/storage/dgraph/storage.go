@@ -94,6 +94,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "latest_commit", project.LatestCommit)
 		writeString(builder, subject, "run_id", project.RunID)
 		writeString(builder, subject, "go_version", project.GoVersion)
+		writeString(builder, subject, "docstring", project.Docstring)
 	}
 
 	for _, pkg := range batch.Packages {
@@ -118,6 +119,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeStrings(builder, subject, "build_goos", pkg.Build.Goos)
 		writeStrings(builder, subject, "build_goarch", pkg.Build.Goarch)
 		writeStrings(builder, subject, "build_tags", pkg.Build.Tags)
+		writeString(builder, subject, "docstring", pkg.Docstring)
 	}
 
 	for _, block := range batch.Blocks {
@@ -142,6 +144,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "file_path", block.FilePath)
 		writeString(builder, subject, "receiver_type_id", block.ReceiverTypeID)
 		writeString(builder, subject, "content", block.Content)
+		writeString(builder, subject, "docstring", block.Docstring)
 		writeBool(builder, subject, "internal", block.Internal)
 		writeString(builder, subject, "scc_id", block.SCCID)
 		writeInt(builder, subject, "scc_size", int64(block.SCCSize))

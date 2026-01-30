@@ -4,6 +4,7 @@ package anthropic
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
@@ -49,6 +50,27 @@ func (c *Client) Summarize(ctx context.Context, req core.SummaryRequest) (core.S
 			}},
 		}},
 	}
+	toolName := ""
+	if req.Schema != nil {
+		toolName = strings.TrimSpace(req.Schema.Name)
+		if toolName == "" {
+			toolName = "hylla_summary"
+		}
+		toolSchema := anthropic.ToolInputSchemaParam{
+			Properties: req.Schema.Properties,
+			Required:   req.Schema.Required,
+		}
+		if req.Schema.Strict {
+			toolSchema.ExtraFields = map[string]any{"additionalProperties": false}
+		}
+		tool := anthropic.ToolParam{
+			Name:        toolName,
+			Description: anthropic.String(req.Schema.Description),
+			InputSchema: toolSchema,
+		}
+		params.Tools = []anthropic.ToolUnionParam{{OfTool: &tool}}
+		params.ToolChoice = anthropic.ToolChoiceParamOfTool(toolName)
+	}
 	if req.Temperature > 0 {
 		params.Temperature = anthropic.Float(req.Temperature)
 	}
@@ -59,6 +81,13 @@ func (c *Client) Summarize(ctx context.Context, req core.SummaryRequest) (core.S
 	}
 	if message == nil {
 		return core.SummaryResult{}, fmt.Errorf("anthropic response is nil")
+	}
+	if req.Schema != nil {
+		text, err := extractToolUseInput(message, toolName)
+		if err != nil {
+			return core.SummaryResult{}, err
+		}
+		return core.SummaryResult{Text: text, Model: string(message.Model)}, nil
 	}
 	text := extractMessageText(message)
 	if text == "" {
@@ -85,6 +114,26 @@ func extractMessageText(message *anthropic.Message) string {
 		}
 	}
 	return ""
+}
+
+// extractToolUseInput returns the JSON tool input payload for the requested tool.
+func extractToolUseInput(message *anthropic.Message, toolName string) (string, error) {
+	if message == nil {
+		return "", fmt.Errorf("anthropic response is nil")
+	}
+	for _, block := range message.Content {
+		if block.Type != "tool_use" {
+			continue
+		}
+		if toolName != "" && block.Name != toolName {
+			continue
+		}
+		if len(block.Input) == 0 {
+			return "", fmt.Errorf("anthropic tool use input is empty")
+		}
+		return string(block.Input), nil
+	}
+	return "", fmt.Errorf("anthropic response missing tool_use block")
 }
 
 // withTimeout applies a timeout when requested.

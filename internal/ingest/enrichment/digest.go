@@ -16,6 +16,7 @@ type digestPayload struct {
 	BlockKind string       `json:"block_kind,omitempty"`
 	Template  string       `json:"template"`
 	Content   string       `json:"content"`
+	Docstring string       `json:"docstring"`
 	Context   []digestItem `json:"context"`
 	External  []digestItem `json:"external_docs"`
 }
@@ -27,12 +28,13 @@ type digestItem struct {
 }
 
 // InputDigest computes a stable digest for enrichment inputs.
-func InputDigest(nodeType core.EnrichmentNodeType, kind core.BlockKind, templateName string, content string, context map[string]string, externalDocs map[string]string) (string, error) {
+func InputDigest(nodeType core.EnrichmentNodeType, kind core.BlockKind, templateName string, content string, docstring string, context map[string]string, externalDocs map[string]string) (string, error) {
 	payload := digestPayload{
 		NodeType:  string(nodeType),
 		BlockKind: string(kind),
 		Template:  templateName,
 		Content:   content,
+		Docstring: docstring,
 		Context:   mapToDigestItems(context),
 		External:  mapToDigestItems(externalDocs),
 	}

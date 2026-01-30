@@ -19,7 +19,7 @@ Status: 2026-01-30 — Phase 3 complete. ARCHITECTURE.md is the SSOT for MVP req
 
 ## Scope and MVP Boundaries
 
-- In scope now: Go code ingestion, summaries, and embeddings.
+- In scope now: Go code ingestion, summaries, docstrings, and embeddings (summary/content/docstring).
 - Next: docs and papers ingestion are defined as post-MVP phases.
 - Out of scope: GraphQL server, edge summaries, and advanced retrieval heuristics.
 - Later phase (parallel track): provider-agnostic summaries and embeddings via OpenAI-compatible/Anthropic-compatible endpoints, with selectable embedding provider/model.
@@ -50,6 +50,9 @@ Shared predicates (selected):
 
 code.Block:
 - content, summary, content_embedding, summary_embedding
+- docstring, docstring_embedding
+- docstring_accuracy, docstring_completeness (enum values persisted as strings)
+- important_comments (JSON array), important_comment_types (indexed string list)
 - visibility, block_kind, file_path, receiver_type_id
 - scc_id, scc_size, level
 - build_goos, build_goarch, build_tags
@@ -63,11 +66,17 @@ code.Package:
 - id = import path; parent_id = project id
 - build labels, internal, is_test
 - content (optional), summary, summary_embedding
+- docstring (package comment), docstring_embedding
+- docstring_accuracy, docstring_completeness (enum values persisted as strings)
+- important_comments (JSON array), important_comment_types (indexed string list)
 - code.contains edges to child declarations
 
 code.Project:
 - id = module path; no parent
 - build labels (optional union), content (optional), summary, summary_embedding
+- docstring/docstring_embedding optional (language-specific)
+- docstring_accuracy, docstring_completeness (enum values persisted as strings)
+- important_comments (JSON array), important_comment_types (indexed string list)
 - code.contains edges to packages
 - go_version and dependency table (JSON)
 
@@ -97,7 +106,8 @@ Edge facets:
    - Compute git diff with rename/copy detection.
 
 2. Structural ingest (deterministic)
-   - Tree-sitter enumerates declarations; gopls resolves definitions and hover info.
+   - Tree-sitter enumerates declarations and docstrings (file/package comments and decl comments, including grouped decls); gopls resolves definitions and hover info.
+   - Blocks are declaration-granularity for Go (no statement-level nodes in MVP). Other languages should match or exceed this granularity when added.
    - Build IDs and dependency edges; compute SCCs and levels on impacted subgraph.
    - Write data with run_id staging; rollback on failure.
    - Do not advance snapshots on structural failure.
@@ -108,6 +118,7 @@ Edge facets:
    - Containment edges make parents wait on child summaries; child blocks do not wait on ancestor summaries to avoid cycles.
    - Bottom-up rollups: blocks -> packages -> projects.
    - Idempotency via input_digest; reuse summaries/embeddings when unchanged.
+   - Summaries return structured JSON: summary + docstring eval + important comments; parse/validate with retries and log warnings on fallback.
    - Crash/resume via ledger (ingest.Task) without snapshot advance.
 
 4. Activation (Phase 4)
@@ -117,6 +128,8 @@ Edge facets:
 
 - external_docs captures LSP hover content for external deps during structural ingest.
 - MVP: summaries via OpenAI or Anthropic; embeddings via OpenAI.
+- Docstring embeddings are generated for docstrings captured during structural ingest.
+- LLM output is structured JSON and includes summary + docstring accuracy/completeness + important comments.
 - Later phase: summary and embedding providers are independently selectable; OpenAI-compatible and Anthropic-compatible endpoints supported via base_url + headers while keeping the composite adapter.
 - Prompt templates live in resources/prompts/blocks/*.tmpl, embedded via go:embed with strict validation.
 
@@ -174,6 +187,8 @@ Edge facets:
 - code.depends_on edges per referenced internal block (structural only).
 - Dependency relation maps per block: dependency_relations_project, dependency_relations_third_party, dependency_relations_stdlib.
 - Dependency slices + version maps per block: deps_project, deps_third_party, deps_stdlib, deps_third_party_versions, deps_stdlib_versions.
+- Docstrings are persisted when available; docstring embeddings and docstring quality enums are stored per node.
+- Important comments are extracted into structured JSON with indexed type tags for search.
 - SCCs and level assigned for blocks in the touched subgraph.
 - Two-phase ingest (Structural -> Enrichment), crash-safe via ingest ledger; idempotent via input_digest.
 - Activation sets repo.Metadata.current_snapshot atomically and advances last_processed_commit to target_commit (Phase 4).
@@ -187,7 +202,6 @@ Edge facets:
 ## Post-MVP Backlog (Summary)
 
 - Docs/papers ingestion with code->docs/papers edges.
-- Important comments signal: TODO/FIXME/WARNING extraction per block/package.
 - Optional statement summaries (config-gated).
 - Optional external code context (token-limited) for external deps.
 - Edge summaries for complex edges if retrieval quality requires it.
@@ -198,3 +212,4 @@ Edge facets:
 - Cross-language import units: define per-language import semantics (import path or module name) while keeping IDs import-path based and origin-prefix free; add package_kind metadata when needed.
 - Docs/papers ingestion and external code context are post-MVP.
 - Statement summaries are deferred and config-gated if added later.
+- Docstrings and comment signals are language-specific, but stored in shared predicates for cross-language querying.

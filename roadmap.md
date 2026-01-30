@@ -1,6 +1,6 @@
 # Hylla Roadmap (from MVP to Docs and Papers)
 
-Status: September 2, 2025
+Status: September 2, 2025 (historical). This file is a non-SSOT roadmap; see ARCHITECTURE.md and AGILE_PLAN.md for current requirements and status.
 
 This roadmap sequences work from a production-viable Code MVP to Docs and Papers, with clear deliverables, tests, and acceptance criteria. It complements ARCHITECTURE.md (SSOT for the MVP) and DGRAPH_DEPLOYMENT.md (ops).
 

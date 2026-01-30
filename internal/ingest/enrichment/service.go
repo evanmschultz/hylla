@@ -20,6 +20,9 @@ type Service struct {
 	summarizer ports.EnrichmentPort
 	embedder   ports.EnrichmentPort
 	templates  *prompts.TemplateStore
+	logger     ports.Logger
+	schema     core.StructuredOutputSchema
+	schemaText string
 }
 
 // Request configures an enrichment run for a snapshot.
@@ -54,7 +57,7 @@ type CreateTasksRequest struct {
 }
 
 // NewService builds an enrichment service with required dependencies.
-func NewService(storage ports.StoragePort, ledger ports.LedgerPort, summarizer ports.EnrichmentPort, embedder ports.EnrichmentPort, templates *prompts.TemplateStore) (*Service, error) {
+func NewService(storage ports.StoragePort, ledger ports.LedgerPort, summarizer ports.EnrichmentPort, embedder ports.EnrichmentPort, templates *prompts.TemplateStore, logger ports.Logger) (*Service, error) {
 	if storage == nil {
 		return nil, fmt.Errorf("storage port is nil")
 	}
@@ -70,12 +73,20 @@ func NewService(storage ports.StoragePort, ledger ports.LedgerPort, summarizer p
 	if templates == nil {
 		return nil, fmt.Errorf("template store is nil")
 	}
+	schema := summarySchema()
+	schemaText, err := summarySchemaText(schema)
+	if err != nil {
+		return nil, err
+	}
 	return &Service{
 		storage:    storage,
 		ledger:     ledger,
 		summarizer: summarizer,
 		embedder:   embedder,
 		templates:  templates,
+		logger:     ensureLogger(logger),
+		schema:     schema,
+		schemaText: schemaText,
 	}, nil
 }
 
@@ -453,8 +464,9 @@ func (s *Service) processItem(ctx context.Context, req Request, item *workItem, 
 // processBlockGroup summarizes a block SCC group and persists updates.
 func (s *Service) processBlockGroup(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, context map[string]string, summaryContextIDs []string, previousSnapshot int64, budget *budgetState) (map[string]string, error) {
 	content, externalDocs := groupContentAndDocs(item.Inputs)
+	docstring := groupDocstrings(item.Inputs)
 	templateName := string(item.BlockKind)
-	digest, err := InputDigest(core.EnrichmentNodeBlock, item.BlockKind, templateName, content, context, externalDocs)
+	digest, err := InputDigest(core.EnrichmentNodeBlock, item.BlockKind, templateName, content, docstring, context, externalDocs)
 	if err != nil {
 		return nil, err
 	}
@@ -467,33 +479,45 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 		return s.copyForwardBlocks(ctx, req, item, tasks, digest, summaryContextIDs, previousSnapshot, now)
 	}
 
-	prompt, err := s.buildBlockPrompt(item, content, context, externalDocs)
+	prompt, err := s.buildBlockPrompt(item, content, docstring, context, externalDocs)
 	if err != nil {
 		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
 		return nil, err
 	}
-	summary, summaryEmbedding, contentEmbeddings, err := s.summarizeBlocks(ctx, req, prompt, item, budget)
+	summary, payloadAccuracy, payloadCompleteness, importantComments, summaryEmbedding, contentEmbeddings, docstringEmbeddings, err := s.summarizeBlocks(ctx, req, prompt, item, budget)
 	if err != nil {
 		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
 		return nil, err
 	}
+	commentTypes := importantCommentTypes(importantComments)
 	updates := make([]core.EnrichmentUpdate, 0, len(item.Inputs))
 	summaryByID := make(map[string]string, len(item.Inputs))
 	for i, input := range item.Inputs {
 		summaryByID[input.ID] = summary
+		docAccuracy := payloadAccuracy
+		docCompleteness := payloadCompleteness
+		if strings.TrimSpace(input.Docstring) == "" {
+			docAccuracy = core.DocstringAccuracyNotApplicable
+			docCompleteness = core.DocstringCompletenessNotApplicable
+		}
 		update := core.EnrichmentUpdate{
-			RepoRef:           req.RepoRef,
-			ID:                input.ID,
-			NodeType:          core.EnrichmentNodeBlock,
-			VersionStart:      req.VersionStart,
-			Summary:           summary,
-			SummaryEmbedding:  summaryEmbedding,
-			ContentEmbedding:  contentEmbeddings[i],
-			SummaryContextIDs: summaryContextIDs,
-			Enriched:          true,
-			EnrichedAt:        now,
-			EnrichmentModel:   enrichmentModel(req),
-			EnrichmentRunID:   req.RunID,
+			RepoRef:               req.RepoRef,
+			ID:                    input.ID,
+			NodeType:              core.EnrichmentNodeBlock,
+			VersionStart:          req.VersionStart,
+			Summary:               summary,
+			SummaryEmbedding:      summaryEmbedding,
+			ContentEmbedding:      contentEmbeddings[i],
+			DocstringEmbedding:    docstringEmbeddings[i],
+			SummaryContextIDs:     summaryContextIDs,
+			DocstringAccuracy:     docAccuracy,
+			DocstringCompleteness: docCompleteness,
+			ImportantComments:     importantComments,
+			ImportantCommentTypes: commentTypes,
+			Enriched:              true,
+			EnrichedAt:            now,
+			EnrichmentModel:       enrichmentModel(req),
+			EnrichmentRunID:       req.RunID,
 		}
 		updates = append(updates, update)
 	}
@@ -514,7 +538,7 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 	}
 	input := item.Inputs[0]
 	templateName := string(item.NodeType)
-	digest, err := InputDigest(item.NodeType, "", templateName, "", context, nil)
+	digest, err := InputDigest(item.NodeType, "", templateName, "", input.Docstring, context, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -527,51 +551,35 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 		return s.copyForwardContainer(ctx, req, item, input.ID, tasks, digest, summaryContextIDs, previousSnapshot, time.Now().UTC())
 	}
 
-	prompt := buildContainerPrompt(item.NodeType, input.ID, context)
-	if err := budget.chargeSummary(); err != nil {
-		_ = s.markTaskFailed(ctx, input.ID, tasks, task.Attempts+1, err)
-		return nil, err
-	}
-	summaryResult, err := s.summarizer.Summarize(ctx, core.SummaryRequest{
-		Model:       req.SummaryModel,
-		Prompt:      prompt,
-		Timeout:     req.Timeout,
-		MaxTokens:   req.SummaryMaxTokens,
-		Temperature: req.SummaryTemperature,
-		RetryMax:    req.SummaryRetryMax,
-	})
+	prompt := buildContainerPrompt(item.NodeType, input.ID, input.Docstring, s.schemaText, context)
+	payload, summaryEmbedding, docstringEmbedding, err := s.summarizeContainer(ctx, req, prompt, input.Docstring, item.NodeType, input.ID, budget)
 	if err != nil {
 		_ = s.markTaskFailed(ctx, input.ID, tasks, task.Attempts+1, err)
 		return nil, err
 	}
-	if err := budget.chargeEmbedding(1); err != nil {
-		_ = s.markTaskFailed(ctx, input.ID, tasks, task.Attempts+1, err)
-		return nil, err
+	docAccuracy := payload.DocstringAccuracy
+	docCompleteness := payload.DocstringCompleteness
+	if strings.TrimSpace(input.Docstring) == "" {
+		docAccuracy = core.DocstringAccuracyNotApplicable
+		docCompleteness = core.DocstringCompletenessNotApplicable
 	}
-	embedResult, err := s.embedder.Embed(ctx, core.EmbeddingRequest{
-		Model:      req.EmbeddingModel,
-		Inputs:     []string{summaryResult.Text},
-		Dimensions: req.EmbeddingDimensions,
-		Timeout:    req.Timeout,
-		RetryMax:   req.EmbeddingRetryMax,
-	})
-	if err != nil {
-		_ = s.markTaskFailed(ctx, input.ID, tasks, task.Attempts+1, err)
-		return nil, err
-	}
-	summaryEmbedding := pickVector(embedResult.Vectors, 0)
 	update := core.EnrichmentUpdate{
-		RepoRef:           req.RepoRef,
-		ID:                input.ID,
-		NodeType:          item.NodeType,
-		VersionStart:      req.VersionStart,
-		Summary:           summaryResult.Text,
-		SummaryEmbedding:  summaryEmbedding,
-		SummaryContextIDs: summaryContextIDs,
-		Enriched:          true,
-		EnrichedAt:        time.Now().UTC(),
-		EnrichmentModel:   enrichmentModel(req),
-		EnrichmentRunID:   req.RunID,
+		RepoRef:               req.RepoRef,
+		ID:                    input.ID,
+		NodeType:              item.NodeType,
+		VersionStart:          req.VersionStart,
+		Summary:               payload.Summary,
+		SummaryEmbedding:      summaryEmbedding,
+		DocstringEmbedding:    docstringEmbedding,
+		SummaryContextIDs:     summaryContextIDs,
+		DocstringAccuracy:     docAccuracy,
+		DocstringCompleteness: docCompleteness,
+		ImportantComments:     payload.ImportantComments,
+		ImportantCommentTypes: importantCommentTypes(payload.ImportantComments),
+		Enriched:              true,
+		EnrichedAt:            time.Now().UTC(),
+		EnrichmentModel:       enrichmentModel(req),
+		EnrichmentRunID:       req.RunID,
 	}
 	if err := s.storage.WriteEnrichment(ctx, []core.EnrichmentUpdate{update}); err != nil {
 		return nil, err
@@ -579,45 +587,52 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 	if err := s.markTasksEnriched(ctx, []string{input.ID}, tasks, digest, update.EnrichedAt); err != nil {
 		return nil, err
 	}
-	return map[string]string{input.ID: summaryResult.Text}, nil
+	return map[string]string{input.ID: payload.Summary}, nil
 }
 
 // buildBlockPrompt renders the block template using current context.
-func (s *Service) buildBlockPrompt(item *workItem, content string, context map[string]string, externalDocs map[string]string) (string, error) {
+func (s *Service) buildBlockPrompt(item *workItem, content string, docstring string, context map[string]string, externalDocs map[string]string) (string, error) {
 	data := prompts.PromptData{
 		ID:            strings.Join(item.BlockIDs, ", "),
 		BlockKind:     blockKindLabel(item.BlockKind, item.Inputs),
 		Content:       content,
+		Docstring:     docstring,
 		Context:       sortedPromptContext(context),
 		ExternalDocs:  sortedPromptContext(externalDocs),
-		SummarySchema: "",
+		SummarySchema: s.schemaText,
 	}
 	return s.templates.RenderBlockPrompt(string(item.BlockKind), data)
 }
 
 // summarizeBlocks runs summary and embedding generation for a block group.
-func (s *Service) summarizeBlocks(ctx context.Context, req Request, prompt string, item *workItem, budget *budgetState) (string, []float32, [][]float32, error) {
-	if err := budget.chargeSummary(); err != nil {
-		return "", nil, nil, err
+func (s *Service) summarizeBlocks(ctx context.Context, req Request, prompt string, item *workItem, budget *budgetState) (string, core.DocstringAccuracy, core.DocstringCompleteness, []core.ImportantComment, []float32, [][]float32, [][]float32, error) {
+	logFields := []any{
+		"node_type", item.NodeType,
+		"block_kind", item.BlockKind,
+		"block_ids", strings.Join(item.BlockIDs, ","),
 	}
-	summaryResult, err := s.summarizer.Summarize(ctx, core.SummaryRequest{
-		Model:       req.SummaryModel,
-		Prompt:      prompt,
-		Timeout:     req.Timeout,
-		MaxTokens:   req.SummaryMaxTokens,
-		Temperature: req.SummaryTemperature,
-		RetryMax:    req.SummaryRetryMax,
-	})
+	payload, err := s.summarizeStructured(ctx, req, prompt, budget, logFields)
 	if err != nil {
-		return "", nil, nil, err
+		return "", core.DocstringAccuracyUnknown, core.DocstringCompletenessUnknown, nil, nil, nil, nil, err
 	}
-	inputs := make([]string, 0, len(item.Inputs)+1)
-	inputs = append(inputs, summaryResult.Text)
-	for _, input := range item.Inputs {
+	inputs := make([]string, 0, 1+len(item.Inputs)*2)
+	contentIndex := make([]int, len(item.Inputs))
+	docIndex := make([]int, len(item.Inputs))
+	inputs = append(inputs, payload.Summary)
+	for i, input := range item.Inputs {
+		contentIndex[i] = len(inputs)
 		inputs = append(inputs, input.Content)
 	}
+	for i, input := range item.Inputs {
+		if strings.TrimSpace(input.Docstring) == "" {
+			docIndex[i] = -1
+			continue
+		}
+		docIndex[i] = len(inputs)
+		inputs = append(inputs, input.Docstring)
+	}
 	if err := budget.chargeEmbedding(len(inputs)); err != nil {
-		return "", nil, nil, err
+		return "", core.DocstringAccuracyUnknown, core.DocstringCompletenessUnknown, nil, nil, nil, nil, err
 	}
 	embedResult, err := s.embedder.Embed(ctx, core.EmbeddingRequest{
 		Model:      req.EmbeddingModel,
@@ -627,14 +642,113 @@ func (s *Service) summarizeBlocks(ctx context.Context, req Request, prompt strin
 		RetryMax:   req.EmbeddingRetryMax,
 	})
 	if err != nil {
-		return "", nil, nil, err
+		return "", core.DocstringAccuracyUnknown, core.DocstringCompletenessUnknown, nil, nil, nil, nil, err
 	}
 	summaryEmbedding := pickVector(embedResult.Vectors, 0)
-	contentEmbeddings := make([][]float32, 0, len(item.Inputs))
+	contentEmbeddings := make([][]float32, len(item.Inputs))
+	docstringEmbeddings := make([][]float32, len(item.Inputs))
 	for i := range item.Inputs {
-		contentEmbeddings = append(contentEmbeddings, pickVector(embedResult.Vectors, i+1))
+		contentEmbeddings[i] = pickVector(embedResult.Vectors, contentIndex[i])
+		if docIndex[i] >= 0 {
+			docstringEmbeddings[i] = pickVector(embedResult.Vectors, docIndex[i])
+		}
 	}
-	return summaryResult.Text, summaryEmbedding, contentEmbeddings, nil
+	return payload.Summary, payload.DocstringAccuracy, payload.DocstringCompleteness, payload.ImportantComments, summaryEmbedding, contentEmbeddings, docstringEmbeddings, nil
+}
+
+// summarizeContainer runs summary and embedding generation for a package/project.
+func (s *Service) summarizeContainer(ctx context.Context, req Request, prompt string, docstring string, nodeType core.EnrichmentNodeType, nodeID string, budget *budgetState) (summaryPayload, []float32, []float32, error) {
+	logFields := []any{
+		"node_type", nodeType,
+		"node_id", nodeID,
+	}
+	payload, err := s.summarizeStructured(ctx, req, prompt, budget, logFields)
+	if err != nil {
+		return summaryPayload{}, nil, nil, err
+	}
+	inputs := []string{payload.Summary}
+	docIndex := -1
+	if strings.TrimSpace(docstring) != "" {
+		docIndex = len(inputs)
+		inputs = append(inputs, docstring)
+	}
+	if err := budget.chargeEmbedding(len(inputs)); err != nil {
+		return summaryPayload{}, nil, nil, err
+	}
+	embedResult, err := s.embedder.Embed(ctx, core.EmbeddingRequest{
+		Model:      req.EmbeddingModel,
+		Inputs:     inputs,
+		Dimensions: req.EmbeddingDimensions,
+		Timeout:    req.Timeout,
+		RetryMax:   req.EmbeddingRetryMax,
+	})
+	if err != nil {
+		return summaryPayload{}, nil, nil, err
+	}
+	summaryEmbedding := pickVector(embedResult.Vectors, 0)
+	var docstringEmbedding []float32
+	if docIndex >= 0 {
+		docstringEmbedding = pickVector(embedResult.Vectors, docIndex)
+	}
+	return payload, summaryEmbedding, docstringEmbedding, nil
+}
+
+// summarizeStructured requests a structured summary with retries and fallback.
+func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt string, budget *budgetState, logFields []any) (summaryPayload, error) {
+	attempts := summaryAttempts(req.SummaryRetryMax)
+	var lastErr error
+	var lastText string
+	baseFields := []any{
+		"repo_ref", req.RepoRef.String(),
+		"run_id", req.RunID,
+	}
+	fields := append(baseFields, logFields...)
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if err := budget.chargeSummary(); err != nil {
+			return summaryPayload{}, err
+		}
+		result, err := s.summarizer.Summarize(ctx, core.SummaryRequest{
+			Model:       req.SummaryModel,
+			Prompt:      prompt,
+			Timeout:     req.Timeout,
+			MaxTokens:   req.SummaryMaxTokens,
+			Temperature: req.SummaryTemperature,
+			RetryMax:    req.SummaryRetryMax,
+			Schema:      &s.schema,
+		})
+		if err != nil {
+			lastErr = err
+			s.logger.Warn("structured summary request failed", append(fields, "attempt", attempt, "error", err)...)
+			continue
+		}
+		lastText = result.Text
+		payload, err := parseSummaryPayload(result.Text)
+		if err == nil {
+			return payload, nil
+		}
+		lastErr = err
+		s.logger.Warn("invalid structured summary payload", append(fields, "attempt", attempt, "error", err)...)
+	}
+	if strings.TrimSpace(lastText) != "" {
+		s.logger.Warn("falling back to raw summary text", append(fields, "error", lastErr)...)
+		fallback := fallbackSummaryPayload(lastText)
+		if fallback.Summary == "" {
+			return summaryPayload{}, fmt.Errorf("fallback summary is empty")
+		}
+		return fallback, nil
+	}
+	if lastErr != nil {
+		return summaryPayload{}, lastErr
+	}
+	return summaryPayload{}, fmt.Errorf("structured summary failed with no response")
+}
+
+// summaryAttempts returns the number of summary attempts based on retry settings.
+func summaryAttempts(retryMax int) int {
+	if retryMax <= 0 {
+		return 1
+	}
+	return retryMax + 1
 }
 
 // copyForwardBlocks reuses summaries and embeddings from a previous snapshot.
@@ -652,18 +766,23 @@ func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *work
 		}
 		summaryByID[input.ID] = snap.Summary
 		update := core.EnrichmentUpdate{
-			RepoRef:           req.RepoRef,
-			ID:                input.ID,
-			NodeType:          core.EnrichmentNodeBlock,
-			VersionStart:      req.VersionStart,
-			Summary:           snap.Summary,
-			SummaryEmbedding:  snap.SummaryEmbedding,
-			ContentEmbedding:  snap.ContentEmbedding,
-			SummaryContextIDs: summaryContextIDs,
-			Enriched:          true,
-			EnrichedAt:        now,
-			EnrichmentModel:   enrichmentModel(req),
-			EnrichmentRunID:   req.RunID,
+			RepoRef:               req.RepoRef,
+			ID:                    input.ID,
+			NodeType:              core.EnrichmentNodeBlock,
+			VersionStart:          req.VersionStart,
+			Summary:               snap.Summary,
+			SummaryEmbedding:      snap.SummaryEmbedding,
+			ContentEmbedding:      snap.ContentEmbedding,
+			DocstringEmbedding:    snap.DocstringEmbedding,
+			SummaryContextIDs:     summaryContextIDs,
+			DocstringAccuracy:     snap.DocstringAccuracy,
+			DocstringCompleteness: snap.DocstringCompleteness,
+			ImportantComments:     snap.ImportantComments,
+			ImportantCommentTypes: snap.ImportantCommentTypes,
+			Enriched:              true,
+			EnrichedAt:            now,
+			EnrichmentModel:       enrichmentModel(req),
+			EnrichmentRunID:       req.RunID,
 		}
 		updates = append(updates, update)
 	}
@@ -687,17 +806,22 @@ func (s *Service) copyForwardContainer(ctx context.Context, req Request, item *w
 		return nil, fmt.Errorf("missing snapshot for %s", id)
 	}
 	update := core.EnrichmentUpdate{
-		RepoRef:           req.RepoRef,
-		ID:                id,
-		NodeType:          item.NodeType,
-		VersionStart:      req.VersionStart,
-		Summary:           snap.Summary,
-		SummaryEmbedding:  snap.SummaryEmbedding,
-		SummaryContextIDs: summaryContextIDs,
-		Enriched:          true,
-		EnrichedAt:        now,
-		EnrichmentModel:   enrichmentModel(req),
-		EnrichmentRunID:   req.RunID,
+		RepoRef:               req.RepoRef,
+		ID:                    id,
+		NodeType:              item.NodeType,
+		VersionStart:          req.VersionStart,
+		Summary:               snap.Summary,
+		SummaryEmbedding:      snap.SummaryEmbedding,
+		DocstringEmbedding:    snap.DocstringEmbedding,
+		SummaryContextIDs:     summaryContextIDs,
+		DocstringAccuracy:     snap.DocstringAccuracy,
+		DocstringCompleteness: snap.DocstringCompleteness,
+		ImportantComments:     snap.ImportantComments,
+		ImportantCommentTypes: snap.ImportantCommentTypes,
+		Enriched:              true,
+		EnrichedAt:            now,
+		EnrichmentModel:       enrichmentModel(req),
+		EnrichmentRunID:       req.RunID,
 	}
 	if err := s.storage.WriteEnrichment(ctx, []core.EnrichmentUpdate{update}); err != nil {
 		return nil, err
@@ -825,23 +949,90 @@ func groupContentAndDocs(inputs []core.EnrichmentInput) (string, map[string]stri
 	return strings.Join(parts, "\n\n"), combinedDocs
 }
 
+// groupDocstrings merges docstrings for a block SCC group into a prompt-friendly string.
+func groupDocstrings(inputs []core.EnrichmentInput) string {
+	if len(inputs) == 0 {
+		return ""
+	}
+	if len(inputs) == 1 {
+		return strings.TrimSpace(inputs[0].Docstring)
+	}
+	parts := make([]string, 0, len(inputs))
+	for _, input := range inputs {
+		doc := strings.TrimSpace(input.Docstring)
+		if doc == "" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("ID: %s\n%s", input.ID, doc))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
 // buildContainerPrompt renders a package or project prompt.
-func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, context map[string]string) string {
+func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, docstring string, schemaText string, context map[string]string) string {
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "You are summarizing a %s.\n", nodeType)
 	fmt.Fprintf(&builder, "ID: %s\n\n", id)
+	fmt.Fprintf(&builder, "Docstring:\n")
+	if strings.TrimSpace(docstring) == "" {
+		fmt.Fprintf(&builder, "(none)\n\n")
+	} else {
+		fmt.Fprintf(&builder, "%s\n\n", strings.TrimSpace(docstring))
+	}
 	fmt.Fprintf(&builder, "Child summaries:\n")
 	if len(context) == 0 {
 		fmt.Fprintf(&builder, "(none)\n")
+		fmt.Fprintf(&builder, "\nReturn a JSON object matching this schema:\n%s", schemaText)
 		return strings.TrimSpace(builder.String())
 	}
 	items := sortedPromptContext(context)
 	for _, item := range items {
 		fmt.Fprintf(&builder, "- %s: %s\n", item.ID, item.Summary)
 	}
-	fmt.Fprintf(&builder, "\nReturn a concise summary in plain text.")
+	fmt.Fprintf(&builder, "\nReturn a JSON object matching this schema:\n%s", schemaText)
 	return strings.TrimSpace(builder.String())
 }
+
+// ensureLogger defaults to a no-op logger when none is provided.
+func ensureLogger(logger ports.Logger) ports.Logger {
+	if logger == nil {
+		return &noopLogger{}
+	}
+	return logger
+}
+
+// noopLogger implements ports.Logger without emitting logs.
+type noopLogger struct{}
+
+// Debug logs a debug-level message.
+func (n *noopLogger) Debug(msg string, keyvals ...any) {}
+
+// Info logs an info-level message.
+func (n *noopLogger) Info(msg string, keyvals ...any) {}
+
+// Warn logs a warning-level message.
+func (n *noopLogger) Warn(msg string, keyvals ...any) {}
+
+// Error logs an error-level message.
+func (n *noopLogger) Error(msg string, keyvals ...any) {}
+
+// With returns a derived no-op logger.
+func (n *noopLogger) With(keyvals ...any) ports.Logger { return n }
+
+// SetLevel ignores log level updates.
+func (n *noopLogger) SetLevel(level ports.LogLevel) {}
+
+// SetReportTimestamp ignores timestamp reporting updates.
+func (n *noopLogger) SetReportTimestamp(enabled bool) {}
+
+// SetReportCaller ignores caller reporting updates.
+func (n *noopLogger) SetReportCaller(enabled bool) {}
+
+// SetTimeFormat ignores time format updates.
+func (n *noopLogger) SetTimeFormat(layout string) {}
+
+// SetPrefix ignores prefix updates.
+func (n *noopLogger) SetPrefix(prefix string) {}
 
 // enrichmentModel builds a provenance struct from request settings.
 func enrichmentModel(req Request) core.EnrichmentModel {

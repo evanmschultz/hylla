@@ -33,6 +33,12 @@ content: string .
 content_embedding: float32vector @index(hnsw(metric:"cosine")) .
 summary: string .
 summary_embedding: float32vector @index(hnsw(metric:"cosine")) .
+docstring: string .
+docstring_embedding: float32vector @index(hnsw(metric:"cosine")) .
+docstring_accuracy: string @index(hash) .
+docstring_completeness: string @index(hash) .
+important_comments: string . # JSON array of comment objects (type, text, location, etc).
+important_comment_types: [string] @index(exact) .
 visibility: string @index(hash) .
 block_kind: string @index(hash) .
 file_path: string .
@@ -110,6 +116,12 @@ type code.Project {
   content_embedding
   summary
   summary_embedding
+  docstring
+  docstring_embedding
+  docstring_accuracy
+  docstring_completeness
+  important_comments
+  important_comment_types
   summary_context_ids
   build_goos
   build_goarch
@@ -155,6 +167,12 @@ type code.Package {
   content_embedding
   summary
   summary_embedding
+  docstring
+  docstring_embedding
+  docstring_accuracy
+  docstring_completeness
+  important_comments
+  important_comment_types
   summary_context_ids
   build_goos
   build_goarch
@@ -186,6 +204,12 @@ type code.Block {
   content_embedding
   summary
   summary_embedding
+  docstring
+  docstring_embedding
+  docstring_accuracy
+  docstring_completeness
+  important_comments
+  important_comment_types
   visibility
   block_kind
   file_path

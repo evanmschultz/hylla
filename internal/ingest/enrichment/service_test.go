@@ -4,12 +4,14 @@ package enrichment
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	ledgerdgraph "github.com/evanmschultz/hylla/internal/adapters/ledger/dgraph"
+	applogger "github.com/evanmschultz/hylla/internal/adapters/observability/logger"
 	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/testutil"
@@ -45,7 +47,7 @@ func TestService_Run_CrashResume(t *testing.T) {
 	}
 
 	enricher := &flakyEnricher{failCount: 1}
-	service, err := NewService(storage, ledger, enricher, enricher, templates)
+	service, err := NewService(storage, ledger, enricher, enricher, templates, applogger.New(io.Discard))
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
@@ -64,6 +66,7 @@ func TestService_Run_CrashResume(t *testing.T) {
 		Kind:                   core.BlockKindFunc,
 		Visibility:             core.VisibilityPublic,
 		Content:                "func Hello() {}",
+		Docstring:              "Hello doc.",
 	}
 
 	if err := storage.WriteStructural(ctx, core.StructuralBatch{Blocks: []core.Block{block}}); err != nil {
@@ -147,6 +150,9 @@ func TestService_Run_CrashResume(t *testing.T) {
 	if snapshot.Summary == "" {
 		t.Fatalf("expected summary to be written")
 	}
+	if len(snapshot.DocstringEmbedding) == 0 {
+		t.Fatalf("expected docstring embedding to be written")
+	}
 }
 
 // TestService_Run_BlockContainmentCycle verifies cycles between parent/child blocks still enrich.
@@ -173,7 +179,7 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 	}
 
 	enricher := &flakyEnricher{failCount: 0}
-	service, err := NewService(storage, ledger, enricher, enricher, templates)
+	service, err := NewService(storage, ledger, enricher, enricher, templates, applogger.New(io.Discard))
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
@@ -194,6 +200,7 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 		Kind:                   core.BlockKindStruct,
 		Visibility:             core.VisibilityPublic,
 		Content:                "Greeter struct { Name string }",
+		Docstring:              "Greeter doc.",
 	}
 
 	methodBlock := core.Block{
@@ -209,6 +216,7 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 		Visibility:             core.VisibilityPublic,
 		DepsProject:            []string{structID},
 		Content:                "func (g Greeter) Say() string { return \"hello\" }",
+		Docstring:              "Say doc.",
 	}
 
 	batch := core.StructuralBatch{
@@ -298,6 +306,9 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 		if len(snapshot.ContentEmbedding) == 0 {
 			t.Fatalf("expected content embedding for %s", id)
 		}
+		if len(snapshot.DocstringEmbedding) == 0 {
+			t.Fatalf("expected docstring embedding for %s", id)
+		}
 	}
 }
 
@@ -312,6 +323,12 @@ func (f *flakyEnricher) Summarize(ctx context.Context, req core.SummaryRequest) 
 	if f.failCount > 0 {
 		f.failCount--
 		return core.SummaryResult{}, fmt.Errorf("synthetic failure")
+	}
+	if req.Schema != nil {
+		return core.SummaryResult{
+			Text:  `{"summary":"summary","docstring_accuracy":"not_applicable","docstring_completeness":"not_applicable","important_comments":[]}`,
+			Model: req.Model,
+		}, nil
 	}
 	return core.SummaryResult{Text: "summary", Model: req.Model}, nil
 }

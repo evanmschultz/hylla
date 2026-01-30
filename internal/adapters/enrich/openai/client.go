@@ -39,6 +39,18 @@ func (c *Client) Summarize(ctx context.Context, req core.SummaryRequest) (core.S
 			openai.UserMessage(req.Prompt),
 		},
 	}
+	if req.Schema != nil {
+		schema := req.Schema.JSONSchemaObject()
+		schemaParam := openai.ResponseFormatJSONSchemaJSONSchemaParam{
+			Name:        req.Schema.Name,
+			Description: openai.String(req.Schema.Description),
+			Schema:      schema,
+			Strict:      openai.Bool(req.Schema.Strict),
+		}
+		params.ResponseFormat = openai.ChatCompletionNewParamsResponseFormatUnion{
+			OfJSONSchema: &openai.ResponseFormatJSONSchemaParam{JSONSchema: schemaParam},
+		}
+	}
 	if req.MaxTokens > 0 {
 		params.MaxTokens = openai.Int(int64(req.MaxTokens))
 	}

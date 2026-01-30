@@ -155,37 +155,174 @@ Connected graph view (Graph tab, replace the repo_id if needed):
 }
 ```
 
-Full JSON dump (JSON tab):
+Full JSON dump without embeddings (explicit fields, JSON tab):
 
 ```
 {
   projects(func: type(code.Project), first: 1000) {
     uid
     dgraph.type
-    expand(_all_)
+    repo_id
+    branch
+    repo_ref
+    id
+    node_domain
+    version_start
+    version_end
+    introduced_version
+    introduced_commit
+    definition_version_start
+    definition_version_end
+    definition_commit_start
+    definition_commit_end
+    latest_commit
+    go_version
+    content
+    docstring
+    docstring_accuracy
+    docstring_completeness
+    important_comments
+    important_comment_types
+    summary
+    summary_context_ids
+    build_goos
+    build_goarch
+    build_tags
+    code.contains { uid id }
   }
   packages(func: type(code.Package), first: 5000) {
     uid
     dgraph.type
-    expand(_all_)
+    repo_id
+    branch
+    repo_ref
+    id
+    node_domain
+    parent_id
+    internal
+    is_test
+    version_start
+    version_end
+    introduced_version
+    introduced_commit
+    definition_version_start
+    definition_version_end
+    definition_commit_start
+    definition_commit_end
+    latest_commit
+    content
+    docstring
+    docstring_accuracy
+    docstring_completeness
+    important_comments
+    important_comment_types
+    summary
+    summary_context_ids
+    build_goos
+    build_goarch
+    build_tags
+    code.contains { uid id }
+    code.depends_on_package @facets { uid id }
   }
   blocks(func: type(code.Block), first: 20000) {
     uid
     dgraph.type
-    expand(_all_)
+    repo_id
+    branch
+    repo_ref
+    id
+    node_domain
+    parent_id
+    internal
+    external_docs
+    is_test
+    version_start
+    version_end
+    introduced_version
+    introduced_commit
+    definition_version_start
+    definition_version_end
+    definition_commit_start
+    definition_commit_end
+    latest_commit
+    content
+    docstring
+    docstring_accuracy
+    docstring_completeness
+    important_comments
+    important_comment_types
+    summary
+    visibility
+    block_kind
+    file_path
+    scc_id
+    scc_size
+    level
+    receiver_type_id
+    import_aliases
+    deps_project
+    deps_third_party
+    deps_stdlib
+    deps_third_party_versions
+    deps_stdlib_versions
+    dependency_relations_project
+    dependency_relations_third_party
+    dependency_relations_stdlib
+    enriched
+    enriched_at
+    enrichment_model
+    enrichment_run_id
+    summary_context_ids
+    code.contains { uid id }
+    code.depends_on @facets { uid id block_kind }
+    code.defines_value_of @facets { uid id }
   }
   metadata(func: type(repo.Metadata), first: 1000) {
     uid
     dgraph.type
-    expand(_all_)
+    repo_id
+    branch
+    repo_ref
+    last_processed_commit
+    target_commit
+    last_processed_tag
+    processed_at
+    ingest_version
+    schema_rev
+    current_snapshot
+    snapshot_ledger
+    enrichment_models
+    embedding_model
   }
   tasks(func: type(ingest.Task), first: 20000) {
     uid
     dgraph.type
-    expand(_all_)
+    repo_id
+    branch
+    repo_ref
+    node_domain
+    target_id
+    version_start
+    run_id
+    task_status
+    task_attempts
+    task_error
+    input_digest
+    task_created_at
+    task_updated_at
   }
 }
 ```
+
+Why this query is useful:
+- **Visual inspection**: load the JSON tab in Ratel to confirm every node, edge, and facet exists as expected.
+- **LLM validation**: paste the JSON into an LLM to verify summary correctness, dependency ordering, and docstring evaluation without sending huge embeddings.
+
+How to read the response:
+- `projects`, `packages`, `blocks`, `metadata`, and `tasks` are the **actual node sets** returned.
+- `extensions.metrics.num_uids` is **counts of predicates** present in the response, not real field values.  
+  Example: `"repo_ref": 10` means 10 returned nodes have a `repo_ref` predicate.
+- For field meanings, use ARCHITECTURE.md (Data Model) as the definitive reference.
 
 Edges with facets (JSON tab, explicit edges; use for detailed inspection):
 
@@ -214,7 +351,8 @@ Edges with facets (JSON tab, explicit edges; use for detailed inspection):
 
 Notes:
 
-- `expand(_all_)` requires nodes to have types; if you hit “expand is only compatible with type filters,” use `func: type(...)` or a `type(...)` filter on the query block. `expand(_all_)` does not support facets; use the explicit edge query above for facet inspection.
+- `expand(_all_)` requires a `func: type(...)` root. `has(...)` + `@filter(type(...))` will error.
+- `expand(_all_)` does not support facets; use the explicit edge query above for facet inspection.
 - Reverse traversal (`~code.contains`) requires `@reverse` in the schema. If you update the schema, rebuild the inspect graph.
 
 Cleanup when you are done:
@@ -233,6 +371,26 @@ different providers.
 
 Planned (Phase 4B): summaries and embeddings become independently selectable,
 with OpenAI-compatible or Anthropic-compatible endpoints via base_url + headers.
+
+## Structured summary outputs (current)
+
+We require LLM responses to return structured JSON for summaries, including:
+
+- summary text
+- docstring accuracy/completeness enums
+- important_comments array with indexed type tags
+
+Anthropic structured output is enforced via tool use + JSON schema. If the model
+returns invalid JSON, the caller retries up to the configured limit; after
+retries are exhausted, it falls back to plain-text summaries and logs warnings
+with enough context to diagnose prompt or model issues.
+
+Docstring embeddings are required (not optional). These are stored alongside
+summary and content embeddings so retrieval can be docstring-only when needed.
+
+Docstring capture uses tree-sitter for Go (package and decl comments). For other
+languages, the parser should capture the language’s doc-comment equivalents
+before enabling enrichment.
 
 ### Provider compatibility config (planned)
 

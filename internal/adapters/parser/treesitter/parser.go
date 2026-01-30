@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
 	tree_sitter_go "github.com/tree-sitter/tree-sitter-go/bindings/go"
@@ -45,6 +46,7 @@ func (p *Parser) ParseFiles(ctx context.Context, paths []string) ([]golang.File,
 		tree := parser.Parse(content, nil)
 		root := tree.RootNode()
 		pkgName := findPackageName(root, content)
+		docComment := findFileDocComment(root, content)
 		decls := findDecls(root, content)
 		imports := findImports(root, content)
 		tree.Close()
@@ -63,7 +65,7 @@ func (p *Parser) ParseFiles(ctx context.Context, paths []string) ([]golang.File,
 			Build:             golang.BuildLabelsFromSource(absPath, content),
 			Decls:             decls,
 			Imports:           imports,
-			DocComment:        "",
+			DocComment:        docComment,
 			Source:            content,
 		})
 	}
@@ -91,6 +93,20 @@ func findPackageName(root *tree_sitter.Node, src []byte) string {
 			if ident.Kind() == "package_identifier" || ident.Kind() == "identifier" {
 				return ident.Utf8Text(src)
 			}
+		}
+	}
+	return ""
+}
+
+// findFileDocComment returns the package-level doc comment when present.
+func findFileDocComment(root *tree_sitter.Node, src []byte) string {
+	if root == nil {
+		return ""
+	}
+	for i := uint(0); i < uint(root.NamedChildCount()); i++ {
+		child := root.NamedChild(i)
+		if child.Kind() == "package_clause" {
+			return docCommentForNode(child, src)
 		}
 	}
 	return ""
@@ -156,6 +172,7 @@ func declFromFunction(node *tree_sitter.Node, src []byte) golang.Decl {
 		Kind:      kind,
 		NameRange: rangeFromNode(nameNode),
 		SpanRange: rangeFromNode(node),
+		Doc:       docCommentForNode(node, src),
 	}
 }
 
@@ -171,6 +188,7 @@ func declFromMethod(node *tree_sitter.Node, src []byte) golang.Decl {
 		NameRange:     rangeFromNode(nameNode),
 		SpanRange:     rangeFromNode(node),
 		ReceiverRange: rangeFromNode(receiverType),
+		Doc:           docCommentForNode(node, src),
 	}
 }
 
@@ -204,22 +222,32 @@ func declFromTypeSpec(node *tree_sitter.Node, src []byte) golang.Decl {
 			kind = core.BlockKindInterface
 		}
 	}
+	doc := docCommentForNode(node, src)
+	if doc == "" {
+		doc = docCommentForNode(node.Parent(), src)
+	}
 	return golang.Decl{
 		Name:      nodeText(nameNode, src),
 		Kind:      kind,
 		NameRange: rangeFromNode(nameNode),
 		SpanRange: rangeFromNode(node),
+		Doc:       doc,
 	}
 }
 
 // declFromTypeAlias builds a declaration from a type_alias node.
 func declFromTypeAlias(node *tree_sitter.Node, src []byte) golang.Decl {
 	nameNode := node.ChildByFieldName("name")
+	doc := docCommentForNode(node, src)
+	if doc == "" {
+		doc = docCommentForNode(node.Parent(), src)
+	}
 	return golang.Decl{
 		Name:      nodeText(nameNode, src),
 		Kind:      core.BlockKindTypeAlias,
 		NameRange: rangeFromNode(nameNode),
 		SpanRange: rangeFromNode(node),
+		Doc:       doc,
 	}
 }
 
@@ -228,12 +256,17 @@ func declsFromValueSpecs(node *tree_sitter.Node, src []byte, specKind string, ki
 	specs := findNamedNodes(node, specKind)
 	decls := make([]golang.Decl, 0)
 	for _, spec := range specs {
+		doc := docCommentForNode(spec, src)
+		if doc == "" {
+			doc = docCommentForNode(spec.Parent(), src)
+		}
 		for _, nameNode := range specNameNodes(spec) {
 			decls = append(decls, golang.Decl{
 				Name:      nodeText(nameNode, src),
 				Kind:      kind,
 				NameRange: rangeFromNode(nameNode),
 				SpanRange: rangeFromNode(spec),
+				Doc:       doc,
 			})
 		}
 	}
@@ -351,6 +384,101 @@ func nodeText(node *tree_sitter.Node, src []byte) string {
 		return ""
 	}
 	return node.Utf8Text(src)
+}
+
+// docCommentForNode extracts the leading doc comment for a node.
+func docCommentForNode(node *tree_sitter.Node, src []byte) string {
+	if node == nil {
+		return ""
+	}
+	return joinDocComments(leadingCommentNodes(node, src), src)
+}
+
+// leadingCommentNodes collects consecutive comment siblings immediately before node.
+func leadingCommentNodes(node *tree_sitter.Node, src []byte) []*tree_sitter.Node {
+	if node == nil {
+		return nil
+	}
+	var comments []*tree_sitter.Node
+	nextStart := node.StartByte()
+	for prev := node.PrevNamedSibling(); prev != nil; prev = prev.PrevNamedSibling() {
+		if prev.Kind() != "comment" {
+			break
+		}
+		if hasBlankLineBetween(src, prev.EndByte(), nextStart) {
+			break
+		}
+		comments = append([]*tree_sitter.Node{prev}, comments...)
+		nextStart = prev.StartByte()
+	}
+	return comments
+}
+
+// joinDocComments normalizes and joins comment nodes into a docstring.
+func joinDocComments(nodes []*tree_sitter.Node, src []byte) string {
+	if len(nodes) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		text := strings.TrimSpace(nodeText(node, src))
+		if text == "" {
+			continue
+		}
+		parts = append(parts, normalizeComment(text))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n"))
+}
+
+// normalizeComment strips Go comment delimiters and leading markers.
+func normalizeComment(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "//") {
+		lines := strings.Split(raw, "\n")
+		for i, line := range lines {
+			line = strings.TrimLeft(line, " \t")
+			line = strings.TrimPrefix(line, "//")
+			line = strings.TrimPrefix(line, " ")
+			lines[i] = line
+		}
+		return strings.TrimSpace(strings.Join(lines, "\n"))
+	}
+	if strings.HasPrefix(raw, "/*") {
+		raw = strings.TrimPrefix(raw, "/*")
+		raw = strings.TrimSuffix(raw, "*/")
+		lines := strings.Split(raw, "\n")
+		for i, line := range lines {
+			line = strings.TrimSpace(line)
+			line = strings.TrimPrefix(line, "*")
+			line = strings.TrimPrefix(line, " ")
+			lines[i] = line
+		}
+		return strings.TrimSpace(strings.Join(lines, "\n"))
+	}
+	return strings.TrimSpace(raw)
+}
+
+// hasBlankLineBetween reports whether the slice contains a blank line.
+func hasBlankLineBetween(src []byte, start, end uint) bool {
+	if int(start) >= len(src) || int(end) > len(src) || start >= end {
+		return false
+	}
+	for i := int(start); i < int(end); i++ {
+		if src[i] != '\n' {
+			continue
+		}
+		j := i + 1
+		for j < int(end) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r') {
+			j++
+		}
+		if j < int(end) && src[j] == '\n' {
+			return true
+		}
+	}
+	return false
 }
 
 // rangeFromNode converts a tree-sitter node range into a DTO range.

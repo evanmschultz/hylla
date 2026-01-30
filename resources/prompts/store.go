@@ -35,6 +35,7 @@ type PromptData struct {
 	ID            string          // ID is the stable node identifier.
 	BlockKind     string          // BlockKind is the block kind string.
 	Content       string          // Content is the source span for the block.
+	Docstring     string          // Docstring is the parsed doc comment for the block.
 	Context       []PromptContext // Context includes child/dependency summaries.
 	ExternalDocs  []PromptContext // ExternalDocs includes external hover content.
 	SummarySchema string          // SummarySchema describes the expected output shape.
@@ -49,6 +50,8 @@ func (d PromptData) FieldValue(name string) (any, bool) {
 		return d.BlockKind, true
 	case "Content":
 		return d.Content, true
+	case "Docstring":
+		return d.Docstring, true
 	case "Context":
 		return d.Context, true
 	case "ExternalDocs":
@@ -204,6 +207,7 @@ func validateTemplateFields(name string, fields map[string]struct{}) error {
 		"ID":            {},
 		"BlockKind":     {},
 		"Content":       {},
+		"Docstring":     {},
 		"Context":       {},
 		"ExternalDocs":  {},
 		"SummarySchema": {},

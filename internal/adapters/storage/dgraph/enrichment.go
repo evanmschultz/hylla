@@ -47,6 +47,19 @@ func (s *Storage) WriteEnrichment(ctx context.Context, updates []core.Enrichment
 			if err := writeVector(builder, subject, "content_embedding", update.ContentEmbedding); err != nil {
 				return err
 			}
+			if err := writeVector(builder, subject, "docstring_embedding", update.DocstringEmbedding); err != nil {
+				return err
+			}
+			writeString(builder, subject, "docstring_accuracy", string(update.DocstringAccuracy))
+			writeString(builder, subject, "docstring_completeness", string(update.DocstringCompleteness))
+			if len(update.ImportantComments) > 0 {
+				if err := writeJSON(builder, subject, "important_comments", update.ImportantComments); err != nil {
+					return err
+				}
+			}
+			if len(update.ImportantCommentTypes) > 0 {
+				writeStrings(builder, subject, "important_comment_types", update.ImportantCommentTypes)
+			}
 			if err := writeJSON(builder, subject, "enrichment_model", update.EnrichmentModel); err != nil {
 				return err
 			}
@@ -54,6 +67,9 @@ func (s *Storage) WriteEnrichment(ctx context.Context, updates []core.Enrichment
 			writeBool(builder, subject, "enriched", update.Enriched)
 			writeTime(builder, subject, "enriched_at", update.EnrichedAt)
 			writeDeletePredicate(deleteBuilder, subject, "summary_context_ids")
+			writeDeletePredicate(deleteBuilder, subject, "docstring_embedding")
+			writeDeletePredicate(deleteBuilder, subject, "important_comments")
+			writeDeletePredicate(deleteBuilder, subject, "important_comment_types")
 			if len(update.SummaryContextIDs) > 0 {
 				writeStrings(builder, subject, "summary_context_ids", update.SummaryContextIDs)
 			}
@@ -95,6 +111,7 @@ func (s *Storage) LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.Re
 		"scc_id",
 		"level",
 		"content",
+		"docstring",
 		"external_docs",
 		"deps_project",
 		`code.contains { id }`,
@@ -121,6 +138,7 @@ func (s *Storage) LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.
 	query := buildEnrichmentQuery(repoRef, ids, snapshot, "code.Package", []string{
 		"id",
 		"parent_id",
+		"docstring",
 		`code.contains { id }`,
 	})
 	client, err := s.getClient(ctx)
@@ -144,6 +162,7 @@ func (s *Storage) LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.
 	}
 	query := buildEnrichmentQuery(repoRef, ids, snapshot, "code.Project", []string{
 		"id",
+		"docstring",
 		`code.contains { id }`,
 	})
 	client, err := s.getClient(ctx)
@@ -174,7 +193,12 @@ func (s *Storage) LookupEnrichmentSnapshots(ctx context.Context, repoRef core.Re
 		"summary",
 		"summary_embedding",
 		"content_embedding",
+		"docstring_embedding",
 		"summary_context_ids",
+		"docstring_accuracy",
+		"docstring_completeness",
+		"important_comments",
+		"important_comment_types",
 		"enriched",
 		"enriched_at",
 		"enrichment_model",
@@ -244,6 +268,7 @@ func decodeBlockInputs(raw []byte, snapshot int64) (map[string]core.EnrichmentIn
 			SCCID          string   `json:"scc_id"`
 			Level          int      `json:"level"`
 			Content        string   `json:"content"`
+			Docstring      string   `json:"docstring"`
 			ExternalDocs   string   `json:"external_docs"`
 			DepsProject    []string `json:"deps_project"`
 			Children       []struct {
@@ -278,6 +303,7 @@ func decodeBlockInputs(raw []byte, snapshot int64) (map[string]core.EnrichmentIn
 			SCCID:          node.SCCID,
 			Level:          node.Level,
 			Content:        node.Content,
+			Docstring:      node.Docstring,
 			ExternalDocs:   docs,
 			DepsProject:    node.DepsProject,
 			ChildIDs:       children,
@@ -290,9 +316,10 @@ func decodeBlockInputs(raw []byte, snapshot int64) (map[string]core.EnrichmentIn
 func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentNodeType) (map[string]core.EnrichmentInput, error) {
 	var result struct {
 		Nodes []struct {
-			ID       string `json:"id"`
-			ParentID string `json:"parent_id"`
-			Children []struct {
+			ID        string `json:"id"`
+			ParentID  string `json:"parent_id"`
+			Docstring string `json:"docstring"`
+			Children  []struct {
 				ID string `json:"id"`
 			} `json:"code.contains"`
 		} `json:"nodes"`
@@ -312,6 +339,7 @@ func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentN
 			ID:           node.ID,
 			NodeType:     nodeType,
 			ParentID:     node.ParentID,
+			Docstring:    node.Docstring,
 			VersionStart: snapshot,
 			ChildIDs:     children,
 		}
@@ -323,15 +351,20 @@ func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentN
 func decodeSnapshots(raw []byte) (map[string]core.EnrichmentSnapshot, error) {
 	var result struct {
 		Nodes []struct {
-			ID               string    `json:"id"`
-			Summary          string    `json:"summary"`
-			SummaryEmbedding []float64 `json:"summary_embedding"`
-			ContentEmbedding []float64 `json:"content_embedding"`
-			SummaryContext   []string  `json:"summary_context_ids"`
-			Enriched         bool      `json:"enriched"`
-			EnrichedAt       string    `json:"enriched_at"`
-			EnrichmentModel  string    `json:"enrichment_model"`
-			EnrichmentRunID  string    `json:"enrichment_run_id"`
+			ID                    string    `json:"id"`
+			Summary               string    `json:"summary"`
+			SummaryEmbedding      []float64 `json:"summary_embedding"`
+			ContentEmbedding      []float64 `json:"content_embedding"`
+			DocstringEmbedding    []float64 `json:"docstring_embedding"`
+			SummaryContext        []string  `json:"summary_context_ids"`
+			DocstringAccuracy     string    `json:"docstring_accuracy"`
+			DocstringCompleteness string    `json:"docstring_completeness"`
+			ImportantComments     string    `json:"important_comments"`
+			ImportantCommentTypes []string  `json:"important_comment_types"`
+			Enriched              bool      `json:"enriched"`
+			EnrichedAt            string    `json:"enriched_at"`
+			EnrichmentModel       string    `json:"enrichment_model"`
+			EnrichmentRunID       string    `json:"enrichment_run_id"`
 		} `json:"nodes"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -340,16 +373,27 @@ func decodeSnapshots(raw []byte) (map[string]core.EnrichmentSnapshot, error) {
 	output := make(map[string]core.EnrichmentSnapshot)
 	for _, node := range result.Nodes {
 		enrichedAt, _ := time.Parse(time.RFC3339Nano, node.EnrichedAt)
+		var comments []core.ImportantComment
+		if strings.TrimSpace(node.ImportantComments) != "" {
+			if err := json.Unmarshal([]byte(node.ImportantComments), &comments); err != nil {
+				return nil, fmt.Errorf("parse important comments: %w", err)
+			}
+		}
 		output[node.ID] = core.EnrichmentSnapshot{
-			ID:                node.ID,
-			Summary:           node.Summary,
-			SummaryEmbedding:  float64To32(node.SummaryEmbedding),
-			ContentEmbedding:  float64To32(node.ContentEmbedding),
-			SummaryContextIDs: node.SummaryContext,
-			Enriched:          node.Enriched,
-			EnrichedAt:        enrichedAt,
-			EnrichmentModel:   node.EnrichmentModel,
-			EnrichmentRunID:   node.EnrichmentRunID,
+			ID:                    node.ID,
+			Summary:               node.Summary,
+			SummaryEmbedding:      float64To32(node.SummaryEmbedding),
+			ContentEmbedding:      float64To32(node.ContentEmbedding),
+			DocstringEmbedding:    float64To32(node.DocstringEmbedding),
+			SummaryContextIDs:     node.SummaryContext,
+			DocstringAccuracy:     core.DocstringAccuracy(node.DocstringAccuracy),
+			DocstringCompleteness: core.DocstringCompleteness(node.DocstringCompleteness),
+			ImportantComments:     comments,
+			ImportantCommentTypes: node.ImportantCommentTypes,
+			Enriched:              node.Enriched,
+			EnrichedAt:            enrichedAt,
+			EnrichmentModel:       node.EnrichmentModel,
+			EnrichmentRunID:       node.EnrichmentRunID,
 		}
 	}
 	return output, nil

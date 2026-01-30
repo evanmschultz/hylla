@@ -389,7 +389,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	if err != nil {
 		return fmt.Errorf("template store: %w", err)
 	}
-	service, err := enrichment.NewService(r.storage, ledger, summarizer, openAIClient, templates)
+	service, err := enrichment.NewService(r.storage, ledger, summarizer, openAIClient, templates, r.logger)
 	if err != nil {
 		return fmt.Errorf("enrichment service: %w", err)
 	}
