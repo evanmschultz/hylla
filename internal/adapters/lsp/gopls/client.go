@@ -99,13 +99,36 @@ func (c *Client) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	_ = c.call(ctx, "shutdown", nil, nil)
-	_ = c.notify(ctx, "exit", nil)
+	shutdownDone := make(chan struct{})
+	go func() {
+		_ = c.call(ctx, "shutdown", nil, nil)
+		_ = c.notify(ctx, "exit", nil)
+		close(shutdownDone)
+	}()
 
-	if c.cmd != nil {
-		return c.cmd.Wait()
+	select {
+	case <-shutdownDone:
+	case <-ctx.Done():
 	}
-	return nil
+
+	if c.cmd == nil {
+		return nil
+	}
+
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- c.cmd.Wait()
+	}()
+
+	select {
+	case err := <-waitDone:
+		return err
+	case <-ctx.Done():
+		if c.cmd.Process != nil {
+			_ = c.cmd.Process.Kill()
+		}
+		return <-waitDone
+	}
 }
 
 // Definition resolves the canonical definition of the symbol at the given position.

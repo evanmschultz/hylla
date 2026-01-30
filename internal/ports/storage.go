@@ -63,4 +63,20 @@ type StoragePort interface {
 	LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error)
 	// LookupEnrichmentSnapshots returns prior enrichment data for the IDs at the snapshot.
 	LookupEnrichmentSnapshots(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64, nodeType core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error)
+	// LoadRepoMetadata loads activation metadata for the repo_ref when present.
+	LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (core.RepoMetadata, bool, error)
+	// UpsertRepoMetadata writes activation metadata for the repo_ref.
+	UpsertRepoMetadata(ctx context.Context, metadata core.RepoMetadata) error
+	// LoadRepoIndex loads the repo index for a repo_id when present.
+	LoadRepoIndex(ctx context.Context, repoID string) (core.RepoIndex, bool, error)
+	// UpsertRepoIndex writes the repo index for a repo_id.
+	UpsertRepoIndex(ctx context.Context, index core.RepoIndex) error
+	// DeleteRepoIndex removes the repo index for a repo_id.
+	DeleteRepoIndex(ctx context.Context, repoID string) error
+	// ClearRunID clears run_id values for nodes in the repo_ref/run_id scope.
+	ClearRunID(ctx context.Context, repoRef core.RepoRef, runID string) error
+	// CopyBranch duplicates all code nodes and edges from source to target with new UIDs.
+	CopyBranch(ctx context.Context, source core.RepoRef, target core.RepoRef) error
+	// DeleteBranch removes all code nodes and activation metadata for the repo_ref.
+	DeleteBranch(ctx context.Context, repoRef core.RepoRef) error
 }

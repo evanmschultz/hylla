@@ -68,7 +68,9 @@ func StartDgraphContainer(t *testing.T, image string) (context.Context, string) 
 	}
 	if !DgraphReuseEnabled() {
 		t.Cleanup(func() {
-			_ = container.Terminate(ctx)
+			stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_ = container.Terminate(stopCtx, testcontainers.StopTimeout(20*time.Second))
 		})
 	}
 

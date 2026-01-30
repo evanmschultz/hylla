@@ -9,6 +9,7 @@ require (
 )
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/dgraph-io/dgo/v250 v250.0.0
 	github.com/go-git/go-git/v5 v5.16.0
 	github.com/testcontainers/testcontainers-go v0.40.0

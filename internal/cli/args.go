@@ -10,27 +10,29 @@ import (
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
-// globalOptions captures CLI flags that apply to all commands.
-type globalOptions struct {
+// GlobalOptions captures CLI flags that apply to all commands.
+type GlobalOptions struct {
 	ConfigPath string
 	LogLevel   string
+	DgraphAddr string
 }
 
-// parseGlobalArgs parses global CLI flags and returns remaining args.
-func parseGlobalArgs(args []string) (globalOptions, []string, error) {
-	var options globalOptions
+// ParseGlobalArgs parses global CLI flags and returns remaining args.
+func ParseGlobalArgs(args []string) (GlobalOptions, []string, error) {
+	var options GlobalOptions
 	fs := flag.NewFlagSet("hylla", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(&options.ConfigPath, "config", "", "Path to a config file (unused)")
+	fs.StringVar(&options.ConfigPath, "config", "", "Path to a config file")
 	fs.StringVar(&options.LogLevel, "log-level", "", "Log level (debug, info, warn, error)")
+	fs.StringVar(&options.DgraphAddr, "dgraph-addr", "", "Dgraph gRPC address override")
 	if err := fs.Parse(args); err != nil {
-		return globalOptions{}, nil, err
+		return GlobalOptions{}, nil, err
 	}
 	return options, fs.Args(), nil
 }
 
-// applyLogLevel updates the logger level if a value is provided.
-func applyLogLevel(logger ports.Logger, value string) error {
+// ApplyLogLevel updates the logger level if a value is provided.
+func ApplyLogLevel(logger ports.Logger, value string) error {
 	if logger == nil {
 		return fmt.Errorf("logger is nil")
 	}

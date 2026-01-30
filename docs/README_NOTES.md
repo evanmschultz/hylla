@@ -322,7 +322,15 @@ How to read the response:
 - `projects`, `packages`, `blocks`, `metadata`, and `tasks` are the **actual node sets** returned.
 - `extensions.metrics.num_uids` is **counts of predicates** present in the response, not real field values.  
   Example: `"repo_ref": 10` means 10 returned nodes have a `repo_ref` predicate.
-- For field meanings, use ARCHITECTURE.md (Data Model) as the definitive reference.
+- The edges in this dump are:
+  - `code.contains`: containment (project → package → block, and struct → methods).
+  - `code.depends_on`: per-block dependencies, with facet positions (line/col).
+  - `code.depends_on_package`: package-level dependency edges.
+- `summary_context_ids` lists the IDs used as context for that summary (children + direct deps).
+- `external_docs` contains LSP hover content for referenced symbols (stdlib/third‑party).
+- `docstring_accuracy`/`docstring_completeness` are LLM-provided enums about docstring truthfulness.
+- `important_comments` and `important_comment_types` come from LLM extraction (TODO/WARN/DEPRECATED/etc).
+- For full field meanings, use ARCHITECTURE.md (Data Model) as the definitive reference.
 
 Edges with facets (JSON tab, explicit edges; use for detailed inspection):
 
@@ -430,6 +438,8 @@ extra_body = { "encoding_format" = "float" }
 
 By default, live LLM tests are opt-in and will not run even if API keys are set.
 Use `just check-llm` to run the full check suite with live tests enabled.
+Do not run `just check` and `just check-llm` at the same time; both spin up
+Docker containers and gopls processes and can interfere with each other.
 
 Live tests require:
 - `OPENAI_API_KEY`

@@ -69,6 +69,7 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	config := r.config
 	repoRoot, err := resolveRepoRoot(options.RepoDir)
 	if err != nil {
 		return err
@@ -120,9 +121,19 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 	if len(files) == 0 {
 		return fmt.Errorf("no Go files found under %s", repoRoot)
 	}
+	if config.Ingest.MaxFiles > 0 && len(files) > config.Ingest.MaxFiles {
+		files = files[:config.Ingest.MaxFiles]
+		r.logger.Warn("inspect file list capped by config", "max_files", config.Ingest.MaxFiles)
+	}
 
 	parser := treesitter.New()
-	lspClient, err := gopls.New(ctx, repoRoot)
+	lspCtx := ctx
+	if config.LSP.Timeout > 0 {
+		var cancel context.CancelFunc
+		lspCtx, cancel = context.WithTimeout(ctx, config.LSP.Timeout)
+		defer cancel()
+	}
+	lspClient, err := gopls.New(lspCtx, repoRoot)
 	if err != nil {
 		return err
 	}
@@ -340,7 +351,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	if r == nil {
 		return fmt.Errorf("runner is nil")
 	}
-	if strings.TrimSpace(r.dgraphAddr) == "" {
+	if strings.TrimSpace(r.config.Dgraph.Addr) == "" {
 		return fmt.Errorf("dgraph address is empty")
 	}
 	openAIKey := strings.TrimSpace(os.Getenv(openAIKeyEnv))
@@ -348,13 +359,20 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		return fmt.Errorf("OPENAI_API_KEY is required for inspect enrichment")
 	}
 
-	summaryProvider := normalizeSummaryProvider(options.SummaryProvider)
+	summaryProvider := strings.TrimSpace(options.SummaryProvider)
+	if summaryProvider == "" {
+		summaryProvider = r.config.Enrichment.Provider
+	}
+	summaryProvider = normalizeSummaryProvider(summaryProvider)
 	if summaryProvider != "openai" && summaryProvider != "anthropic" {
 		return fmt.Errorf("unsupported summary provider %q", summaryProvider)
 	}
-	summaryModel := resolveSummaryModel(summaryProvider, options)
-	embeddingModel := resolveEmbeddingModel(options)
+	summaryModel := resolveSummaryModel(summaryProvider, options, r.config)
+	embeddingModel := resolveEmbeddingModel(options, r.config)
 	summaryInterface := summaryInterfaceName(summaryProvider)
+	if strings.TrimSpace(r.config.Enrichment.Interface) != "" {
+		summaryInterface = strings.TrimSpace(r.config.Enrichment.Interface)
+	}
 
 	openAIClient, err := openai.NewClient(openAIKey)
 	if err != nil {
@@ -374,7 +392,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		summarizer = anthropicClient
 	}
 
-	ledgerClient, err := dgraphstore.Open(r.dgraphAddr)
+	ledgerClient, err := dgraphstore.Open(r.config.Dgraph.Addr)
 	if err != nil {
 		return fmt.Errorf("ledger client: %w", err)
 	}
@@ -407,16 +425,23 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	}
 	r.logger.Info("running inspect enrichment", "repo_ref", req.RepoRef.String(), "run_id", req.RunID)
 	return service.Run(ctx, enrichment.Request{
-		RepoRef:            req.RepoRef,
-		RunID:              req.RunID,
-		VersionStart:       req.Version.Start,
-		SummaryProvider:    summaryProvider,
-		SummaryInterface:   summaryInterface,
-		SummaryModel:       summaryModel,
-		SummaryMaxTokens:   256,
-		SummaryTemperature: 0.2,
-		EmbeddingModel:     embeddingModel,
-		Timeout:            60 * time.Second,
+		RepoRef:               req.RepoRef,
+		RunID:                 req.RunID,
+		VersionStart:          req.Version.Start,
+		SummaryProvider:       summaryProvider,
+		SummaryInterface:      summaryInterface,
+		SummaryVersion:        r.config.Enrichment.Version,
+		SummaryModel:          summaryModel,
+		SummaryMaxTokens:      r.config.Enrichment.MaxTokens,
+		SummaryTemperature:    r.config.Enrichment.Temperature,
+		SummaryRetryMax:       r.config.Enrichment.RetryMax,
+		SummaryBudgetCalls:    r.config.Enrichment.BudgetCalls,
+		EmbeddingModel:        embeddingModel,
+		EmbeddingDimensions:   r.config.Embedding.Dimensions,
+		EmbeddingRetryMax:     r.config.Embedding.RetryMax,
+		EmbeddingBudgetCalls:  r.config.Embedding.BudgetCalls,
+		EmbeddingBudgetInputs: r.config.Embedding.BudgetInputs,
+		Timeout:               resolveTimeout(r.config),
 	})
 }
 
@@ -507,31 +532,41 @@ func summaryInterfaceName(provider string) string {
 }
 
 // resolveSummaryModel picks the summary model for inspect runs.
-func resolveSummaryModel(provider string, options inspectOptions) string {
+func resolveSummaryModel(provider string, options inspectOptions, config core.Config) string {
 	if model := strings.TrimSpace(options.SummaryModel); model != "" {
 		return model
 	}
-	switch provider {
-	case "anthropic":
-		return envOrDefault(anthropicSummaryModelEnv, defaultAnthropicSummaryModel)
-	default:
-		return envOrDefault(openAISummaryModelEnv, defaultOpenAISummaryModel)
+	if model := strings.TrimSpace(config.Enrichment.Model); model != "" {
+		if provider == "anthropic" && model == defaultOpenAISummaryModel {
+			return defaultAnthropicSummaryModel
+		}
+		return model
 	}
+	if provider == "anthropic" {
+		return defaultAnthropicSummaryModel
+	}
+	return defaultOpenAISummaryModel
 }
 
 // resolveEmbeddingModel picks the embedding model for inspect runs.
-func resolveEmbeddingModel(options inspectOptions) string {
+func resolveEmbeddingModel(options inspectOptions, config core.Config) string {
 	if model := strings.TrimSpace(options.EmbeddingModel); model != "" {
 		return model
 	}
-	return envOrDefault(openAIEmbeddingModelEnv, defaultOpenAIEmbeddingModel)
+	if model := strings.TrimSpace(config.Embedding.Model); model != "" {
+		return model
+	}
+	return defaultOpenAIEmbeddingModel
 }
 
-// envOrDefault returns the trimmed env var or a fallback.
-func envOrDefault(key, fallback string) string {
-	value := strings.TrimSpace(os.Getenv(key))
-	if value == "" {
-		return fallback
+// resolveTimeout picks the max timeout across enrichment and embedding settings.
+func resolveTimeout(config core.Config) time.Duration {
+	timeout := config.Enrichment.Timeout
+	if config.Embedding.Timeout > timeout {
+		timeout = config.Embedding.Timeout
 	}
-	return value
+	if timeout == 0 {
+		return 60 * time.Second
+	}
+	return timeout
 }

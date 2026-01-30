@@ -25,10 +25,21 @@ func main() {
 	ctx := context.Background()
 
 	logger := logger.New(os.Stderr).With("version", version)
-	addr := os.Getenv("HYLLA_DGRAPH_ADDR")
-	if addr == "" {
-		addr = "localhost:9080"
+	options, remaining, err := cli.ParseGlobalArgs(os.Args[1:])
+	if err != nil {
+		logger.Error("hylla cli failed", "err", err)
+		os.Exit(1)
 	}
+	config, err := cli.ResolveConfig(options)
+	if err != nil {
+		logger.Error("hylla config load failed", "err", err)
+		os.Exit(1)
+	}
+	if err := cli.ApplyLogLevel(logger, config.CLI.LogLevel); err != nil {
+		logger.Error("hylla log level failed", "err", err)
+		os.Exit(1)
+	}
+	logger.Info("hylla cli starting")
 
 	schemaPath := schemaPathFromEnv()
 	schema, err := dgraph.LoadSchemaFile(schemaPath)
@@ -37,14 +48,18 @@ func main() {
 		os.Exit(1)
 	}
 
+	addr := config.Dgraph.Addr
+	if addr == "" {
+		addr = "localhost:9080"
+	}
 	storage, err := dgraph.NewStorage(addr, schema)
 	if err != nil {
 		logger.Error("hylla storage init failed", "err", err)
 		os.Exit(1)
 	}
-	runner := cli.NewRunner(logger, storage, addr)
+	runner := cli.NewRunner(logger, storage, config)
 
-	if err := runner.Run(ctx, os.Args[1:]); err != nil {
+	if err := runner.Run(ctx, remaining); err != nil {
 		logger.Error("hylla cli failed", "err", err)
 		os.Exit(1)
 	}

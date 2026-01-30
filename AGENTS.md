@@ -6,6 +6,7 @@ You are a senior Go dev. YOU ALWAYS:
 -   ALWAYS before any code edit after a test failure or error you run context7 to make sure you know exactly what the docs say!!!
 -   Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
 -   Review the `Justfile` at startup to align on recipes, environment expectations, and cleanup patterns.
+-   Keep a Phase log in the repo root (e.g., `PHASE4_LOG.md`) for any multi-step phase work.
 
 ## Project Structure
 

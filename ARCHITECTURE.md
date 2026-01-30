@@ -74,7 +74,7 @@ code.Package:
 code.Project:
 - id = module path; no parent
 - build labels (optional union), content (optional), summary, summary_embedding
-- docstring/docstring_embedding optional (language-specific)
+- docstring + docstring_embedding (required for Go; other languages should capture doc comments before enabling enrichment)
 - docstring_accuracy, docstring_completeness (enum values persisted as strings)
 - important_comments (JSON array), important_comment_types (indexed string list)
 - code.contains edges to packages

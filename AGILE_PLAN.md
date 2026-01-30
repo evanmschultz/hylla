@@ -63,25 +63,25 @@ Status: Complete (2025-12-29)
 
 ## Phase 4 — Activation & Branch Ops
 
--   [ ] Activation gating: snapshot bump, current_snapshot set, last_processed_commit/target_commit rules, repo.Index update.
--   [ ] Branch copy/delete with UID remap and fresh metadata.
--   [ ] Config precedence (CLI > env > toml) enforced; Charmbracelet-styled CLI wiring.
-
-## Phase 4B — Provider Compatibility (Parallel Track)
-
-Status: Planned (parallelizable with Phase 4/5; not a blocker for Activation)
-
--   [ ] Add OpenAI-compatible routing for summaries and embeddings (base_url + headers) using the OpenAI Go SDK request options.
--   [ ] Add Anthropic-compatible routing for summaries (base_url + headers) using the Anthropic Go SDK request options.
--   [ ] Make embedding provider + model configurable (provider/interface/model/base_url/headers), keeping the composite adapter for split summary/embedding providers.
--   [ ] Extend config surface (hylla.toml + env + CLI) to support summary + embedding provider selection and compatibility fields.
--   [ ] Add integration tests with a local HTTP server to assert base_url + headers are honored (no mocks).
+-   [x] Activation gating: snapshot bump, current_snapshot set, last_processed_commit/target_commit rules, repo.Index update.
+-   [x] Branch copy/delete with UID remap and fresh metadata.
+-   [x] Config precedence (CLI > env > toml) enforced; Charmbracelet-styled CLI wiring.
 
 ## Phase 5 — Fixtures, Tests, CI
 
 -   [ ] Expand external fixture repos under `.test-fixtures/` (GitHub) to cover renames/build tags/std+3p deps, version tags, and multi-commit diffs.
 -   [ ] Integration suites (no mocks): storage, diff parity, LSP resolution, ingest E2E, enrichment sequencing; optional real LLM gated by env.
 -   [ ] `just check`/`just coverage`; docs for running real-LLM tests.
+
+## Phase 5B — Provider Compatibility (Parallel Track)
+
+Status: Planned 
+
+-   [ ] Add OpenAI-compatible routing for summaries and embeddings (base_url + headers) using the OpenAI Go SDK request options.
+-   [ ] Add Anthropic-compatible routing for summaries (base_url + headers) using the Anthropic Go SDK request options.
+-   [ ] Make embedding provider + model configurable (provider/interface/model/base_url/headers), keeping the composite adapter for split summary/embedding providers.
+-   [ ] Extend config surface (hylla.toml + env + CLI) to support summary + embedding provider selection and compatibility fields.
+-   [ ] Add integration tests with a local HTTP server to assert base_url + headers are honored (no mocks).
 
 ## Phase 6 — Post-MVP Hooks
 
