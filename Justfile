@@ -5,6 +5,8 @@
 FIXTURE_DIR := ".test-fixtures"
 FIXTURE_GO_NAME := "hylla-fixture-go"
 FIXTURE_GO_REPO := "https://github.com/evanmschultz/hylla-fixture-go.git"
+FIXTURE_GO2_NAME := "hylla-fixture-go-2"
+FIXTURE_GO2_REPO := "https://github.com/evanmschultz/hylla-fixture-go-2.git"
 
 # Default recipe to display help
 default:
@@ -90,9 +92,15 @@ check: clone-test-repos check-core remove-test-repos dgraph-test-clean
 
 # Run the complete check suite with live LLM tests enabled.
 # Uses HYLLA_LLM_LIVE=1 to opt in.
-check-llm: clone-test-repos
+check-llm:
     #!/usr/bin/env bash
     set -euo pipefail
+    cleanup() {
+        just remove-test-repos
+        just dgraph-test-clean
+    }
+    trap cleanup EXIT
+    just clone-test-repos
     config="${HYLLA_CONFIG:-}"
     if [ -z "$config" ] && [ -f "hylla.toml.local" ]; then
         config="hylla.toml.local"
@@ -262,7 +270,14 @@ clone-test-repos:
     else \
         echo "{{FIXTURE_GO_NAME}} already present"; \
     fi
+    @if [ ! -d "{{FIXTURE_DIR}}/{{FIXTURE_GO2_NAME}}/.git" ]; then \
+        echo "Cloning {{FIXTURE_GO2_NAME}}..."; \
+        git clone {{FIXTURE_GO2_REPO}} "{{FIXTURE_DIR}}/{{FIXTURE_GO2_NAME}}"; \
+    else \
+        echo "{{FIXTURE_GO2_NAME}} already present"; \
+    fi
     @just fixture-deps {{FIXTURE_GO_NAME}}
+    @just fixture-deps {{FIXTURE_GO2_NAME}}
 
 # Remove all cloned fixture repos (fixture worktrees only, no main repo data).
 remove-test-repos:

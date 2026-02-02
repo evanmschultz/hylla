@@ -7,17 +7,19 @@ This document captures the fixture repo workflow for Hylla.
 - Fixture repos live in separate GitHub repositories.
 - Local/CI tests clone them into `.test-fixtures/` (gitignored).
 - A dedicated inspect graph can be built for UI inspection.
+- `hylla-fixture-go` imports `hylla-fixture-go-2` to exercise cross-graph ID resolution.
 
 ## Repository naming
 
 - Go fixture repo: `hylla-fixture-go`
+- Go cross-graph fixture repo: `hylla-fixture-go-2`
 - Future language repos follow: `hylla-fixture-<lang>`
 
 ## Initial setup (one-time)
 
-1) Create the GitHub repo (public): `hylla-fixture-go`.
+1) Create the GitHub repos (public): `hylla-fixture-go` and `hylla-fixture-go-2`.
 2) Initialize it locally and push the fixture history.
-3) Update `FIXTURE_GO_REPO` in `Justfile` if the URL changes.
+3) Update `FIXTURE_GO_REPO` / `FIXTURE_GO2_REPO` in `Justfile` if the URLs change.
 
 ## Clone fixtures locally
 
@@ -33,6 +35,7 @@ so real third-party imports resolve without extra manual setup.
 
 ```
 just fixture-deps hylla-fixture-go
+just fixture-deps hylla-fixture-go-2
 ```
 
 Use this after updating fixture dependencies.
@@ -42,12 +45,15 @@ Use this after updating fixture dependencies.
 ```
 just fixture-commit hylla-fixture-go "feat: add rename case"
 just fixture-push hylla-fixture-go
+just fixture-commit hylla-fixture-go-2 "feat: add ping fixture"
+just fixture-push hylla-fixture-go-2
 ```
 
 ## Run fixture tests
 
 ```
 just fixture-test hylla-fixture-go
+just fixture-test hylla-fixture-go-2
 ```
 
 ## Refresh fixtures
@@ -64,9 +70,9 @@ Build a single, clean graph for UI inspection:
 just inspect-graph
 ```
 
-This runs an enriched ingest (summaries + embeddings) against the fixture repo
-and leaves the test Dgraph container running for Ratel inspection. It requires
-the provider API keys referenced by your config to be exported.
+This runs an enriched ingest (summaries + embeddings) against the primary
+fixture repo and leaves the test Dgraph container running for Ratel inspection.
+It requires the provider API keys referenced by your config to be exported.
 
 To override the summary provider (uses provider_ref from config by default):
 

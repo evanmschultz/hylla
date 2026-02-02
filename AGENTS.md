@@ -47,7 +47,7 @@ You are a senior Go dev. YOU ALWAYS:
 
 ## Fixture Repo Workflow
 
--   Fixture repos live in separate GitHub repositories (e.g., `hylla-fixture-go`).
+-   Fixture repos live in separate GitHub repositories (e.g., `hylla-fixture-go`, `hylla-fixture-go-2`).
 -   Commit/push fixtures via Justfile helpers: `just fixture-commit <repo> "<msg>"` then `just fixture-push <repo>`.
 -   After fixture changes, run `just check` to ensure the main repo still passes and fixtures are cleaned up.
 
