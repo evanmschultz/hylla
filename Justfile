@@ -11,12 +11,46 @@ default:
     @just --list --justfile {{justfile()}}
 
 # Run Hylla (ensures DGraph is running first)
-run: dgraph-ensure
-    go run ./cmd/hylla --config hylla.toml
+run config="": dgraph-ensure
+    #!/usr/bin/env bash
+    set -euo pipefail
+    config="{{config}}"
+    if [ -z "$config" ]; then
+        config="${HYLLA_CONFIG:-}"
+    fi
+    if [ -z "$config" ]; then
+        if [ -f "hylla.toml.local" ]; then
+            config="hylla.toml.local"
+        elif [ -f "hylla.toml" ]; then
+            config="hylla.toml"
+        fi
+    fi
+    if [ -n "$config" ]; then
+        go run ./cmd/hylla --config "$config"
+    else
+        go run ./cmd/hylla
+    fi
 
 # Run in development mode with debug logging
-dev: dgraph-ensure
-    go run ./cmd/hylla --config hylla.toml --log-level debug
+dev config="": dgraph-ensure
+    #!/usr/bin/env bash
+    set -euo pipefail
+    config="{{config}}"
+    if [ -z "$config" ]; then
+        config="${HYLLA_CONFIG:-}"
+    fi
+    if [ -z "$config" ]; then
+        if [ -f "hylla.toml.local" ]; then
+            config="hylla.toml.local"
+        elif [ -f "hylla.toml" ]; then
+            config="hylla.toml"
+        fi
+    fi
+    if [ -n "$config" ]; then
+        go run ./cmd/hylla --config "$config" --log-level debug
+    else
+        go run ./cmd/hylla --log-level debug
+    fi
 
 # Build the Hylla binary
 build:
@@ -55,21 +89,21 @@ check-core: fmt vet lint test-race build
 check: clone-test-repos check-core remove-test-repos dgraph-test-clean
 
 # Run the complete check suite with live LLM tests enabled.
-# Requires OPENAI_API_KEY and ANTHROPIC_API_KEY; uses HYLLA_LLM_LIVE=1 to opt in.
+# Uses HYLLA_LLM_LIVE=1 to opt in.
 check-llm: clone-test-repos
     #!/usr/bin/env bash
     set -euo pipefail
-    openai_key="$(printenv OPENAI_API_KEY || true)"
-    if [ -z "$openai_key" ]; then
-        echo "OPENAI_API_KEY is required for live LLM tests and must be exported"
+    config="${HYLLA_CONFIG:-}"
+    if [ -z "$config" ] && [ -f "hylla.toml.local" ]; then
+        config="hylla.toml.local"
+    fi
+    if [ -z "$config" ]; then
+        echo "HYLLA_CONFIG or hylla.toml.local is required for live LLM tests"
         exit 1
     fi
-    anthropic_key="$(printenv ANTHROPIC_API_KEY || true)"
-    if [ -z "$anthropic_key" ]; then
-        echo "ANTHROPIC_API_KEY is required for live LLM tests and must be exported"
-        exit 1
-    fi
-    HYLLA_LLM_LIVE=1 just check-core
+    echo "HYLLA_CONFIG=$config"
+    go run ./cmd/hylla --config "$config" llm-config
+    HYLLA_CONFIG="$config" HYLLA_LLM_LIVE=1 just check-core
 
 # Run checks without live LLM tests (default behavior).
 check-no-llm: check
@@ -79,13 +113,19 @@ ci-check: check
 
 # Run a clean inspect ingest into a reusable Dgraph container for UI inspection.
 # NOTE: This is the preferred way to preserve a graph for Ratel (includes summaries/embeddings).
-inspect-graph: clone-test-repos dgraph-test-clean
+inspect-graph config="": clone-test-repos dgraph-test-clean
     #!/usr/bin/env bash
     set -euo pipefail
-    openai_key="$(printenv OPENAI_API_KEY || true)"
-    if [ -z "$openai_key" ]; then
-        echo "OPENAI_API_KEY is required for inspect enrichment and must be exported"
-        exit 1
+    config="{{config}}"
+    if [ -z "$config" ]; then
+        config="${HYLLA_CONFIG:-}"
+    fi
+    if [ -z "$config" ]; then
+        if [ -f "hylla.toml.local" ]; then
+            config="hylla.toml.local"
+        elif [ -f "hylla.toml" ]; then
+            config="hylla.toml"
+        fi
     fi
     echo "Starting inspect Dgraph container..."
     docker run -d --name hylla-dgraph-test -p 0:8080 -p 0:9080 dgraph/standalone:v25.1.0 >/dev/null
@@ -98,29 +138,32 @@ inspect-graph: clone-test-repos dgraph-test-clean
         fi
         sleep 2
     done
-    HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla inspect --enrich --repo-dir "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"
+    if [ -n "$config" ]; then
+        HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla --config "$config" inspect --enrich --repo-dir "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"
+    else
+        HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla inspect --enrich --repo-dir "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"
+    fi
     echo "Dgraph HTTP endpoint: http://localhost:${http_port}"
     echo "Dgraph gRPC address: localhost:${grpc_port}"
     echo "Ratel UI: http://localhost:8000 (set endpoint to http://localhost:${http_port})"
 
-# Run inspect ingest with enrichment enabled (requires OPENAI_API_KEY).
-# Optional: pass summary_provider=anthropic to use Anthropic summaries (requires ANTHROPIC_API_KEY).
-inspect-graph-llm summary_provider="openai": clone-test-repos dgraph-test-clean
+# Run inspect ingest with enrichment enabled (requires provider API keys from config).
+# Optional: pass summary_provider=<provider_ref> to override the summary provider.
+inspect-graph-llm summary_provider="openai" config="": clone-test-repos dgraph-test-clean
     #!/usr/bin/env bash
     set -euo pipefail
-    openai_key="$(printenv OPENAI_API_KEY || true)"
-    if [ -z "$openai_key" ]; then
-        echo "OPENAI_API_KEY is required for inspect enrichment and must be exported"
-        exit 1
+    config="{{config}}"
+    if [ -z "$config" ]; then
+        config="${HYLLA_CONFIG:-}"
     fi
-    provider="{{summary_provider}}"
-    if [ "$provider" = "anthropic" ]; then
-        anthropic_key="$(printenv ANTHROPIC_API_KEY || true)"
-        if [ -z "$anthropic_key" ]; then
-            echo "ANTHROPIC_API_KEY is required for anthropic summaries and must be exported"
-            exit 1
+    if [ -z "$config" ]; then
+        if [ -f "hylla.toml.local" ]; then
+            config="hylla.toml.local"
+        elif [ -f "hylla.toml" ]; then
+            config="hylla.toml"
         fi
     fi
+    provider="{{summary_provider}}"
     echo "Starting inspect Dgraph container..."
     docker run -d --name hylla-dgraph-test -p 0:8080 -p 0:9080 dgraph/standalone:v25.1.0 >/dev/null
     http_port="$(docker port hylla-dgraph-test 8080 | head -n1 | sed 's/.*://')"
@@ -132,7 +175,11 @@ inspect-graph-llm summary_provider="openai": clone-test-repos dgraph-test-clean
         fi
         sleep 2
     done
-    HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla inspect --enrich --summary-provider "$provider" --repo-dir "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"
+    if [ -n "$config" ]; then
+        HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla --config "$config" inspect --enrich --summary-provider "$provider" --repo-dir "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"
+    else
+        HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla inspect --enrich --summary-provider "$provider" --repo-dir "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"
+    fi
     echo "Dgraph HTTP endpoint: http://localhost:${http_port}"
     echo "Dgraph gRPC address: localhost:${grpc_port}"
     echo "Ratel UI: http://localhost:8000 (set endpoint to http://localhost:${http_port})"

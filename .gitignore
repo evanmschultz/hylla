@@ -36,7 +36,10 @@ Thumbs.db
 # Project specific
 /tmp/
 *.log
-hylla
+/hylla
+/hylla.toml
+/hylla.toml.local
+/PRIVATE_COSTS_NOTES.md
 
 # Test fixture repos (cloned from GitHub, not tracked)
 .test-fixtures/
