@@ -185,6 +185,23 @@ Status: Complete (2026-01-31)
 -   [ ] MCP issue templates should require installed version + latest release
       and prompt users to update before filing allowlist issues.
 
+## Phase 8 -- LLM Endpoint CI Verification
+
+-   [ ] Add GitHub Actions workflows that validate real LLM calls across a
+      provider matrix (providers selected by us).
+-   [ ] Run `just check-llm` against:
+      - Together.ai for embeddings + summaries (baseline path).
+      - Additional providers as we choose (OpenAI, OpenRouter, Anthropic, etc.).
+-   [ ] Credentials setup (no secrets in repo):
+      - Use GitHub Actions **repository/org secrets** for API keys.
+      - Store provider keys as `OPENAI_API_KEY`, `TOGETHERAI_API_KEY`, etc.
+      - Use protected environments or required approvals if needed.
+      - PRs from forks **do not** get secrets; run LLM checks only on trusted
+        branches, or gate via maintainers/labels.
+-   [ ] LLM CI results should be **required checks** before merge for trusted
+      branches; for fork PRs, run a reduced non-secret check and require
+      maintainers to re-run LLM checks before merge.
+
 -   [ ] Add charmbracelet bubbles or another one of their good cli rendering things that will graphically display a table with progress information, time etc etc that is adaptable to terminal size changes, as well as adding a nice cli menu so users can dynamically pick flags from a graphic ui, as well as a beautiful charmbracelet help display
 -   [ ] Check code quality (error handling and idiomatic propagation, complete full logging with log file output chose, confirm full config setup and right and what we need, good complete comments everywhere, no orphaned dead code, no instances of type Any, etc.)
 -   [ ] get every package to at least 70% test coverage

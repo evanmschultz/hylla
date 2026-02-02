@@ -98,16 +98,23 @@ ingest modes, graph registry, guardrails, and task progress notifications.
    - Auto-commit to main when verification passes; open PR/issue when unclear.
    - Auto-release patch versions and update package managers (Brew, etc).
 
-10) Docs ingestion (post-MVP)
+10) LLM endpoint CI verification (Phase 8)
+   - GitHub Actions run `just check-llm` against Together.ai (embeddings +
+     summaries) and a provider matrix we select.
+   - Secrets via GitHub Actions repo/org secrets; no secrets in repo.
+   - Fork PRs cannot access secrets; LLM checks run only on trusted branches or
+     after maintainer approval.
+
+11) Docs ingestion (post-MVP)
    - MVP path vs section graph; linking rules and versioning alignment.
 
-11) Papers ingestion (post-MVP)
+12) Papers ingestion (post-MVP)
    - Chunking policy, metadata fields, and storage schema updates.
 
-12) GraphQL server adapter (opt-in)
+13) GraphQL server adapter (opt-in)
    - Confirm it remains deferred; define criteria if pulled forward.
 
-13) OSS licensing + release hygiene
+14) OSS licensing + release hygiene
    - Confirm Apache-2.0 and add LICENSE.
    - Any additional repo hygiene for public release?
 
