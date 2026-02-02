@@ -192,6 +192,9 @@ Status: Complete (2026-01-31)
 -   [ ] Run `just check-llm` against:
       - Together.ai for embeddings + summaries (baseline path).
       - Additional providers as we choose (OpenAI, OpenRouter, Anthropic, etc.).
+-   [ ] Add a committed CI config (e.g., `hylla.ci.toml`) that uses **cheap**
+      models and short timeouts for CI runs; set `HYLLA_CONFIG` to this file in
+      workflows. Keep API keys in GitHub Secrets only.
 -   [ ] Credentials setup (no secrets in repo):
       - Use GitHub Actions **repository/org secrets** for API keys.
       - Store provider keys as `OPENAI_API_KEY`, `TOGETHERAI_API_KEY`, etc.

@@ -34,8 +34,10 @@ Start: 2026-01-30
 - 2026-02-02: Expanded OSS release checklist with org ownership/email guidance and fixture PR workflow + CI gating plan.
 - 2026-02-02: Updated CI to install golangci-lint v2 via the official install script to match v2 config format.
 - 2026-02-02: Documented local golangci-lint v2 requirement and install command to keep local checks aligned with CI.
+- 2026-02-02: Added Phase 8 notes for a committed CI LLM config (cheap models + HYLLA_CONFIG) and documented it in README_NOTES.md.
 - 2026-02-01: Added repo-local graph discovery via `.hylla/graph/graph.toml`, local graph discovery paths, graph_dir metadata, and CLI/config overrides; updated MCP docs and tests.
 - 2026-02-01: Added MCP config refresh tool, config path metadata, and private cost/distribution notes; updated docs and tests.
 - 2026-02-01: Documented OSS export/restore sharing workflow and added config refresh path override support.
 - 2026-02-01: Fixed task manager race in MCP tasks and clarified dev graph-sharing notes.
 - 2026-02-02: Added second Go fixture repo and MCP multi-graph integration test to validate cross-graph ID lookups via third-party deps.
+- 2026-02-02: Added deterministic live MCP enrichment tests (embeddings + summary) and fixture sentinel token for LLM validation.

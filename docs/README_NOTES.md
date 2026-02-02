@@ -599,6 +599,12 @@ Default test models come from your config unless overridden by:
 - `HYLLA_SUMMARY_MODEL`
 - `HYLLA_EMBEDDING_MODEL`
 
+### Planned CI LLM config
+
+When we add LLM checks to GitHub Actions, use a **committed** CI config file
+(e.g., `hylla.ci.toml`) with cheap models + shorter timeouts. Workflows should
+set `HYLLA_CONFIG` to this file and source API keys from GitHub Secrets only.
+
 Example (default local config uses OpenAI summaries + Together embeddings):
 
 ```
