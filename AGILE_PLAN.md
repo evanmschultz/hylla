@@ -201,6 +201,13 @@ Status: Complete (2026-01-31)
 -   [ ] LLM CI results should be **required checks** before merge for trusted
       branches; for fork PRs, run a reduced non-secret check and require
       maintainers to re-run LLM checks before merge.
+-   [ ] CI optimization: avoid full `just check` on doc-only changes.
+      - Use workflow `paths` filters to skip CI for docs-only changes.
+      - Add an in-job change detector to run:
+        - full `just check` if Go/code/config/schema changed
+        - docs-only lint/link checks if only markdown/docs changed
+        - CI/YAML lint if only workflow/config files changed
+      - Allow manual override (label or workflow_dispatch) to force full checks.
 
 -   [ ] Add charmbracelet bubbles or another one of their good cli rendering things that will graphically display a table with progress information, time etc etc that is adaptable to terminal size changes, as well as adding a nice cli menu so users can dynamically pick flags from a graphic ui, as well as a beautiful charmbracelet help display
 -   [ ] Check code quality (error handling and idiomatic propagation, complete full logging with log file output chose, confirm full config setup and right and what we need, good complete comments everywhere, no orphaned dead code, no instances of type Any, etc.)
