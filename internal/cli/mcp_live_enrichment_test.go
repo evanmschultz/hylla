@@ -1,0 +1,466 @@
+// Package cli provides live MCP enrichment tests.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/testutil"
+	"github.com/mark3labs/mcp-go/mcp"
+)
+
+const (
+	// liveEmbeddingTimeout caps each live ingest run to avoid hanging the suite.
+	liveEmbeddingTimeout = 6 * time.Minute
+	// sentinelToken is the deterministic token stored in fixture-go-2 for live tests.
+	sentinelToken = "HYLLA_SENTINEL_TOKEN_V1"
+)
+
+// TestMCP_LiveEmbeddings_VectorSearch validates embedding ingest + vector search via MCP.
+func TestMCP_LiveEmbeddings_VectorSearch(t *testing.T) {
+	requireLiveLLM(t)
+	requireGopls(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), liveEmbeddingTimeout)
+	defer cancel()
+
+	_, addr := testutil.StartDgraphContainer(t, dgraphImageMulti)
+	server := newLiveMCPServer(t, addr)
+
+	repoDir := testutil.FixtureRepoPath(t, "hylla-fixture-go-2")
+	repoRef := mustRepoRefForFixture(t, repoDir)
+	sentinelID := fmt.Sprintf("%s/pkg/ping/Sentinel", repoRef.RepoID)
+
+	runMCPIngest(t, ctx, server, ingestArgs{
+		GraphRef:       "local",
+		RepoDir:        repoDir,
+		RepoID:         repoRef.RepoID,
+		Branch:         repoRef.Branch,
+		EnrichmentMode: core.EnrichmentModeEmbeddingsOnly,
+	})
+
+	block, err := loadBlockEmbeddings(ctx, server, "local", repoRef.String(), sentinelID)
+	if err != nil {
+		t.Fatalf("load embeddings: %v", err)
+	}
+	if len(block.ContentEmbedding) == 0 {
+		t.Fatalf("expected content embeddings for %q", sentinelID)
+	}
+
+	results, err := runVectorSearch(ctx, server, "local", repoRef.String(), sentinelToken)
+	if err != nil {
+		t.Fatalf("vector search: %v", err)
+	}
+	if len(results) == 0 {
+		t.Fatalf("expected vector results, got none")
+	}
+	if !containsResultID(results, sentinelID) {
+		t.Fatalf("expected results to include %q, got %+v", sentinelID, results)
+	}
+
+	meta, err := loadRepoMetadata(ctx, server, "local", repoRef.String())
+	if err != nil {
+		t.Fatalf("load repo metadata: %v", err)
+	}
+	if meta.SummaryAvailable {
+		t.Fatalf("expected summaries disabled for embeddings-only ingest")
+	}
+	if meta.EmbeddingMode != core.EmbeddingModeContentDocstring {
+		t.Fatalf("expected embedding_mode %q, got %q", core.EmbeddingModeContentDocstring, meta.EmbeddingMode)
+	}
+	expectedEmbeddingModel := resolveEmbeddingModel(inspectOptions{}, server.config)
+	if strings.TrimSpace(expectedEmbeddingModel) == "" {
+		t.Fatalf("embedding model is empty")
+	}
+	if meta.EmbeddingModel != expectedEmbeddingModel {
+		t.Fatalf("expected embedding_model %q, got %q", expectedEmbeddingModel, meta.EmbeddingModel)
+	}
+}
+
+// TestMCP_LiveSummary_Deterministic validates summary generation + embeddings via MCP.
+func TestMCP_LiveSummary_Deterministic(t *testing.T) {
+	requireLiveLLM(t)
+	requireGopls(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), liveEmbeddingTimeout)
+	defer cancel()
+
+	_, addr := testutil.StartDgraphContainer(t, dgraphImageMulti)
+	server := newLiveMCPServer(t, addr)
+
+	repoDir := testutil.FixtureRepoPath(t, "hylla-fixture-go-2")
+	repoRef := mustRepoRefForFixture(t, repoDir)
+	sentinelID := fmt.Sprintf("%s/pkg/ping/Sentinel", repoRef.RepoID)
+
+	runMCPIngest(t, ctx, server, ingestArgs{
+		GraphRef:       "local",
+		RepoDir:        repoDir,
+		RepoID:         repoRef.RepoID,
+		Branch:         repoRef.Branch,
+		EnrichmentMode: core.EnrichmentModeFull,
+	})
+
+	summary, err := loadBlockSummary(ctx, server, "local", repoRef.String(), sentinelID)
+	if err != nil {
+		t.Fatalf("load summary: %v", err)
+	}
+	if strings.TrimSpace(summary.Summary) == "" {
+		t.Fatalf("expected summary text for %q", sentinelID)
+	}
+	if !containsAnyToken(summary.Summary, []string{sentinelToken, "SentinelToken", "Sentinel"}) {
+		t.Fatalf("expected summary to include sentinel tokens, got %q", summary.Summary)
+	}
+	if len(summary.SummaryEmbedding) == 0 {
+		t.Fatalf("expected summary embeddings for %q", sentinelID)
+	}
+
+	meta, err := loadRepoMetadata(ctx, server, "local", repoRef.String())
+	if err != nil {
+		t.Fatalf("load repo metadata: %v", err)
+	}
+	if !meta.SummaryAvailable {
+		t.Fatalf("expected summaries enabled for full ingest")
+	}
+	if meta.EmbeddingMode != core.EmbeddingModeSummaryContentDocstring {
+		t.Fatalf("expected embedding_mode %q, got %q", core.EmbeddingModeSummaryContentDocstring, meta.EmbeddingMode)
+	}
+	expectedEmbeddingModel := resolveEmbeddingModel(inspectOptions{}, server.config)
+	if strings.TrimSpace(expectedEmbeddingModel) == "" {
+		t.Fatalf("embedding model is empty")
+	}
+	if meta.EmbeddingModel != expectedEmbeddingModel {
+		t.Fatalf("expected embedding_model %q, got %q", expectedEmbeddingModel, meta.EmbeddingModel)
+	}
+}
+
+// requireLiveLLM skips the test unless live LLM execution is enabled.
+func requireLiveLLM(t *testing.T) {
+	t.Helper()
+	if strings.TrimSpace(os.Getenv(liveLLMEnv)) == "" {
+		t.Skip("HYLLA_LLM_LIVE not set; skipping live MCP tests")
+	}
+}
+
+// requireGopls skips the test when gopls is unavailable.
+func requireGopls(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+}
+
+// newLiveMCPServer builds an MCP server wired to the provided Dgraph address.
+func newLiveMCPServer(t *testing.T, addr string) *mcpServer {
+	t.Helper()
+
+	schemaPath := filepath.Join("..", "..", "resources", "schema", "dgraph_v25.dql")
+	schema, err := dgraphstore.LoadSchemaFile(schemaPath)
+	if err != nil {
+		t.Fatalf("load schema: %v", err)
+	}
+
+	config, err := ResolveConfig(GlobalOptions{})
+	if err != nil {
+		t.Fatalf("resolve config: %v", err)
+	}
+	config.Dgraph.Addr = addr
+	config.Graphs = core.GraphRegistry{
+		"local": {Backend: "dgraph", Addr: addr},
+	}
+	config.MCP.DefaultGraph = "local"
+	strict := true
+	config.MCP.StrictGraphRef = &strict
+	disable := false
+	config.MCP.DiscoverRepoGraph = &disable
+	config.MCP.DiscoverLocalGraphs = &disable
+
+	server, err := newMCPServer(&stubLogger{}, nil, config, schema, GlobalOptions{})
+	if err != nil {
+		t.Fatalf("new MCP server: %v", err)
+	}
+	return server
+}
+
+// runMCPIngest invokes the MCP ingest tool and waits for completion.
+func runMCPIngest(t *testing.T, ctx context.Context, server *mcpServer, args ingestArgs) {
+	t.Helper()
+	if server == nil {
+		t.Fatalf("mcp server is nil")
+	}
+	payload, err := callMCPTool(ctx, server.handleIngest, map[string]any{
+		"graph_ref":       args.GraphRef,
+		"repo_dir":        args.RepoDir,
+		"repo_id":         args.RepoID,
+		"branch":          args.Branch,
+		"enrichment_mode": args.EnrichmentMode,
+	})
+	if err != nil {
+		t.Fatalf("ingest tool: %v", err)
+	}
+	var response struct {
+		Task taskRecord `json:"task"`
+	}
+	if err := json.Unmarshal(payload, &response); err != nil {
+		t.Fatalf("decode ingest payload: %v", err)
+	}
+	if response.Task.ID == "" {
+		t.Fatalf("ingest task id missing")
+	}
+	waitForTask(t, ctx, server.tasks, response.Task.ID)
+}
+
+// waitForTask blocks until the task completes or fails.
+func waitForTask(t *testing.T, ctx context.Context, manager *taskManager, id string) {
+	t.Helper()
+	if manager == nil {
+		t.Fatalf("task manager is nil")
+	}
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("task %s timed out: %v", id, ctx.Err())
+		case <-ticker.C:
+			record, ok := manager.Get(id)
+			if !ok {
+				t.Fatalf("task %s missing", id)
+			}
+			switch record.Status {
+			case "completed":
+				return
+			case "failed":
+				t.Fatalf("task %s failed: %s", id, record.Error)
+			}
+		}
+	}
+}
+
+// callMCPTool invokes an MCP tool handler and returns the JSON payload bytes.
+func callMCPTool(ctx context.Context, handler func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error), args map[string]any) ([]byte, error) {
+	if handler == nil {
+		return nil, fmt.Errorf("tool handler is nil")
+	}
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: args,
+		},
+	}
+	result, err := handler(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil || len(result.Content) == 0 {
+		return nil, fmt.Errorf("empty tool result")
+	}
+	text := mcp.GetTextFromContent(result.Content[0])
+	if strings.TrimSpace(text) == "" {
+		return nil, fmt.Errorf("empty tool payload")
+	}
+	return []byte(text), nil
+}
+
+// loadBlockEmbeddings fetches embeddings for a single block.
+func loadBlockEmbeddings(ctx context.Context, server *mcpServer, graphRef string, repoRef string, blockID string) (struct {
+	ContentEmbedding []float32 `json:"content_embedding"`
+}, error,
+) {
+	query := fmt.Sprintf(`{
+  block(func: eq(id, %q), first: 1) @filter(eq(repo_ref, %q)) {
+    content_embedding
+  }
+}`, blockID, repoRef)
+	var response struct {
+		Block []struct {
+			ContentEmbedding []float32 `json:"content_embedding"`
+		} `json:"block"`
+	}
+	if err := callDQL(ctx, server, graphRef, repoRef, query, &response); err != nil {
+		return struct {
+			ContentEmbedding []float32 `json:"content_embedding"`
+		}{}, err
+	}
+	if len(response.Block) == 0 {
+		return struct {
+			ContentEmbedding []float32 `json:"content_embedding"`
+		}{}, fmt.Errorf("block %q not found", blockID)
+	}
+	return response.Block[0], nil
+}
+
+// loadBlockSummary fetches summary content and embeddings for a block.
+func loadBlockSummary(ctx context.Context, server *mcpServer, graphRef string, repoRef string, blockID string) (struct {
+	Summary          string    `json:"summary"`
+	SummaryEmbedding []float32 `json:"summary_embedding"`
+}, error,
+) {
+	query := fmt.Sprintf(`{
+  block(func: eq(id, %q), first: 1) @filter(eq(repo_ref, %q)) {
+    summary
+    summary_embedding
+  }
+}`, blockID, repoRef)
+	var response struct {
+		Block []struct {
+			Summary          string    `json:"summary"`
+			SummaryEmbedding []float32 `json:"summary_embedding"`
+		} `json:"block"`
+	}
+	if err := callDQL(ctx, server, graphRef, repoRef, query, &response); err != nil {
+		return struct {
+			Summary          string    `json:"summary"`
+			SummaryEmbedding []float32 `json:"summary_embedding"`
+		}{}, err
+	}
+	if len(response.Block) == 0 {
+		return struct {
+			Summary          string    `json:"summary"`
+			SummaryEmbedding []float32 `json:"summary_embedding"`
+		}{}, fmt.Errorf("block %q not found", blockID)
+	}
+	return response.Block[0], nil
+}
+
+// loadRepoMetadata fetches repo metadata for the given repo_ref.
+func loadRepoMetadata(ctx context.Context, server *mcpServer, graphRef string, repoRef string) (struct {
+	SummaryAvailable bool   `json:"summary_available"`
+	EmbeddingMode    string `json:"embedding_mode"`
+	EmbeddingModel   string `json:"embedding_model"`
+}, error,
+) {
+	query := fmt.Sprintf(`{
+  metadata(func: eq(repo_ref, %q), first: 1) @filter(type(repo.Metadata)) {
+    summary_available
+    embedding_mode
+    embedding_model
+  }
+}`, repoRef)
+	var response struct {
+		Metadata []struct {
+			SummaryAvailable bool   `json:"summary_available"`
+			EmbeddingMode    string `json:"embedding_mode"`
+			EmbeddingModel   string `json:"embedding_model"`
+		} `json:"metadata"`
+	}
+	if err := callDQL(ctx, server, graphRef, repoRef, query, &response); err != nil {
+		return struct {
+			SummaryAvailable bool   `json:"summary_available"`
+			EmbeddingMode    string `json:"embedding_mode"`
+			EmbeddingModel   string `json:"embedding_model"`
+		}{}, err
+	}
+	if len(response.Metadata) == 0 {
+		return struct {
+			SummaryAvailable bool   `json:"summary_available"`
+			EmbeddingMode    string `json:"embedding_mode"`
+			EmbeddingModel   string `json:"embedding_model"`
+		}{}, fmt.Errorf("repo metadata not found for %q", repoRef)
+	}
+	return response.Metadata[0], nil
+}
+
+// vectorResult captures vector search result IDs.
+type vectorResult struct {
+	ID string `json:"id"`
+}
+
+// runVectorSearch executes MCP vector search and returns block IDs.
+func runVectorSearch(ctx context.Context, server *mcpServer, graphRef string, repoRef string, queryText string) ([]vectorResult, error) {
+	payload, err := callMCPTool(ctx, server.handleVectorSearch, map[string]any{
+		"graph_ref":  graphRef,
+		"repo_ref":   repoRef,
+		"node_type":  "block",
+		"field":      "content",
+		"query_text": queryText,
+		"limit":      5,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var toolResponse struct {
+		Response json.RawMessage `json:"response"`
+	}
+	if err := json.Unmarshal(payload, &toolResponse); err != nil {
+		return nil, fmt.Errorf("decode vector payload: %w", err)
+	}
+	if len(toolResponse.Response) == 0 {
+		return nil, fmt.Errorf("empty vector response")
+	}
+	var response struct {
+		Results []vectorResult `json:"results"`
+	}
+	if err := json.Unmarshal(toolResponse.Response, &response); err != nil {
+		return nil, fmt.Errorf("decode vector response: %w", err)
+	}
+	return response.Results, nil
+}
+
+// containsResultID reports whether the results include the target ID.
+func containsResultID(results []vectorResult, target string) bool {
+	for _, result := range results {
+		if result.ID == target {
+			return true
+		}
+	}
+	return false
+}
+
+// containsAnyToken reports whether summary contains any of the target tokens.
+func containsAnyToken(summary string, tokens []string) bool {
+	for _, token := range tokens {
+		if token == "" {
+			continue
+		}
+		if strings.Contains(summary, token) {
+			return true
+		}
+	}
+	return false
+}
+
+// callDQL executes the MCP DQL tool with an optional repo_ref and decodes the response.
+func callDQL(ctx context.Context, server *mcpServer, graphRef string, repoRef string, query string, target any) error {
+	args := map[string]any{
+		"graph_ref": graphRef,
+		"query":     query,
+	}
+	if strings.TrimSpace(repoRef) != "" {
+		args["repo_ref"] = repoRef
+	}
+	payload, err := callMCPTool(ctx, server.handleDQLQuery, args)
+	if err != nil {
+		return err
+	}
+	var toolResponse struct {
+		Response json.RawMessage `json:"response"`
+	}
+	if err := json.Unmarshal(payload, &toolResponse); err != nil {
+		return fmt.Errorf("decode dql payload: %w", err)
+	}
+	if len(toolResponse.Response) == 0 {
+		return fmt.Errorf("empty dql response")
+	}
+	if err := json.Unmarshal(toolResponse.Response, target); err != nil {
+		return fmt.Errorf("decode dql response: %w", err)
+	}
+	return nil
+}
+
+// mustRepoRefForFixture wraps repoRefForFixture and fails the test on error.
+func mustRepoRefForFixture(t *testing.T, repoDir string) core.RepoRef {
+	t.Helper()
+	ref, err := repoRefForFixture(context.Background(), repoDir)
+	if err != nil {
+		t.Fatalf("repo ref: %v", err)
+	}
+	return ref
+}
