@@ -66,12 +66,12 @@ just inspect-graph
 
 This runs an enriched ingest (summaries + embeddings) against the fixture repo
 and leaves the test Dgraph container running for Ratel inspection. It requires
-`OPENAI_API_KEY` to be exported.
+the provider API keys referenced by your config to be exported.
 
-To use Anthropic summaries (OpenAI embeddings still required):
+To override the summary provider (uses provider_ref from config by default):
 
 ```
-just inspect-graph-llm summary_provider=anthropic
+just inspect-graph-llm summary_provider=openrouter
 ```
 
 ## Cleanup
@@ -85,3 +85,4 @@ just remove-test-repos
 
 - Use `just check` in CI and normal development. It clones fixtures and cleans up.
 - Use `just inspect-graph` for UI inspection (it is separate from tests).
+- Live LLM tests are opt-in: export the API key env vars referenced by your config, then run `just check-llm`.

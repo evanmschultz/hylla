@@ -21,7 +21,7 @@ Status: 2026-01-30 — Phase 3 complete. ARCHITECTURE.md is the SSOT for MVP req
 
 - In scope now: Go code ingestion, summaries, docstrings, and embeddings (summary/content/docstring).
 - Next: docs and papers ingestion are defined as post-MVP phases.
-- Out of scope: GraphQL server, edge summaries, and advanced retrieval heuristics.
+- Out of scope: GraphQL server (optional later), edge summaries, and advanced retrieval heuristics.
 - Later phase (parallel track): provider-agnostic summaries and embeddings via OpenAI-compatible/Anthropic-compatible endpoints, with selectable embedding provider/model.
 
 ## IDs and Scoping
@@ -85,6 +85,8 @@ repo.Metadata:
 - snapshot_ledger (authoritative history of snapshots)
 - current_snapshot, processed_at, schema_rev
 - enrichment_models, embedding_model
+- enrichment_mode (structural_only|embeddings_only|full_enrichment)
+- summary_available, embedding_mode
 
 ingest.Task:
 - task_status, input_digest, task_attempts, task_error, task_created_at, task_updated_at
@@ -99,6 +101,43 @@ Edges:
 Edge facets:
 - async, deferred, line, col, import_alias
 
+## Planned Phase 7 Metadata (Quality + Risk Signals)
+
+Planned additions (not yet implemented) to capture deterministic metrics and
+LLM advisory signals. These should be stored as explicit predicates or as
+typed JSON blobs with clear versioning and provenance.
+
+Node-level (code.Block / code.Package / code.Project):
+
+- Deterministic metrics: docstring coverage, complexity (cyclomatic, nesting),
+  coupling (fan-in/out), churn (recent changes), test density, lint findings.
+- LLM advisory signals: docstring accuracy, summary clarity, risk flags, each
+  with confidence + short reasoning (never treated as ground truth).
+- Sources + evidence: tool versions, rule sets, and timestamps.
+
+Repo-level (repo.Metadata):
+
+- `scorecard`: JSON dict of category scores (docs, complexity, testing,
+  security, dependency health, freshness), with `coverage`, `confidence`, and
+  `llm_contrib_pct`.
+- `scorecard_sources`: OSV, deps.dev, Go vuln DB, OpenSSF Scorecard, optional
+  Libraries.io, with versions + timestamps.
+- `scorecard_generated_at`: time the rollup was computed.
+- `vulnerability_summary`: counts by severity, affected packages, and
+  confidence; do not auto-file issues.
+
+Rollup guidance:
+- Weighted aggregation: `sum(weight * value * confidence) / sum(weight * confidence)`
+- Store per-category details and confidence so downstream tools can explain
+  the scorecard and filter by trust level.
+
+References:
+- OSV API: https://google.github.io/osv.dev/
+- deps.dev API: https://docs.deps.dev/api/v3/
+- Go vulnerability database: https://go.dev/doc/security/vuln/database
+- OpenSSF Scorecard: https://www.scorecard.dev/
+- Libraries.io API: https://libraries.io/api
+
 ## Processing Pipeline (Structural -> Enrichment -> Activation)
 
 1. Preflight
@@ -112,7 +151,18 @@ Edge facets:
    - Write data with run_id staging; rollback on failure.
    - Do not advance snapshots on structural failure.
 
-3. Enrichment (LLM)
+3. Enrichment modes (optional)
+   - `structural_only`: no LLM calls.
+   - `embeddings_only`: content/docstring embeddings only (no summaries).
+   - `full_enrichment`: summaries + embeddings.
+   - Repo metadata records `enrichment_mode`, `summary_available`, and
+     `embedding_mode` so queries can fail fast when summaries/embeddings are
+     unavailable.
+   - `embedding_mode` values:
+     - `content_docstring` (embeddings-only)
+     - `summary_content_docstring` (full enrichment)
+
+4. Enrichment (LLM)
    - Runs only after structural completion for the run.
    - Dependency-ready scheduling (no level barriers); SCCs summarized as units.
    - Containment edges make parents wait on child summaries; child blocks do not wait on ancestor summaries to avoid cycles.
@@ -121,17 +171,25 @@ Edge facets:
    - Summaries return structured JSON: summary + docstring eval + important comments; parse/validate with retries and log warnings on fallback.
    - Crash/resume via ledger (ingest.Task) without snapshot advance.
 
-4. Activation (Phase 4)
+5. Activation (Phase 4)
    - Snapshot bump, repo.Metadata updates, repo.Index write, clear run_id.
 
 ## Summaries and Embeddings
 
 - external_docs captures LSP hover content for external deps during structural ingest.
-- MVP: summaries via OpenAI or Anthropic; embeddings via OpenAI.
+- Fantasy providers (openai, anthropic, openrouter, openai-compat, azure, bedrock, google) power summaries/embeddings; embeddings supported for OpenAI + OpenAI-compatible providers (openrouter/openai-compat/azure), Anthropic remains summary-only.
 - Docstring embeddings are generated for docstrings captured during structural ingest.
 - LLM output is structured JSON and includes summary + docstring accuracy/completeness + important comments.
-- Later phase: summary and embedding providers are independently selectable; OpenAI-compatible and Anthropic-compatible endpoints supported via base_url + headers while keeping the composite adapter.
+- Structured outputs use JSON schema; Fantasy providers use ObjectMode (auto|json|tool|text), with openrouter/openaicompat normalized to tool/text.
+- Structured summary models must be allowlisted in resources/llm/structured_models.json; Hylla fails fast if a structured model is not approved.
+- Providers are independently selectable (provider_ref); composite adapter remains for split summary vs embedding providers.
 - Prompt templates live in resources/prompts/blocks/*.tmpl, embedded via go:embed with strict validation.
+- Prompt caching should be enabled when providers support it; templates must keep
+  static content first to maximize cache hits, and each template must include
+  examples for score calibration (high/medium/low). Prompt caching must be
+  configurable per provider (provider-specific options + per-request overrides
+  where supported); avoid model-specific caching knobs unless a provider API
+  requires it.
 
 ## Versioning and Time Travel
 
@@ -170,15 +228,38 @@ Edge facets:
 - CLI retains query and find-references commands (no server required).
 - DQL examples and Ratel workflow live in docs/README_NOTES.md.
 
+## MCP Query Surface (DQL-first)
+
+- MCP uses DQL as the single query language (native Dgraph).
+- MCP query tool is read-only DQL; **no raw DQL mutations** via MCP.
+- Mutations run through explicit MCP tools (ingest/rebuild/activate) and are
+  surfaced as long-running tasks with task IDs + progress notifications.
+- MCP control tools include `hylla.graph.list` and `hylla.config.refresh` for
+  refreshing the graph registry when config/manifest files change (optional
+  config path override supported).
+- Guardrails are mandatory: explicit limits required, hard cap of 50 unique
+  nodes per response, capped recurse depth, timeouts, and cost budgets.
+- `expand(_all_)` is allowed only through helper operations; ad-hoc DQL must
+  request explicit fields.
+- Multi-graph selection is explicit when multiple graphs are configured.
+  Cross-graph queries are executed and merged by MCP, not Dgraph.
+- Graph registry lives in hylla.toml and supports multiple local + remote
+  graphs; remote defaults to Hylla (`backend = "hylla"`).
+- Repo-local graphs are auto-discovered from `.hylla/graph/graph.toml` and
+  treated as the default graph for the current working directory.
+
 ## Configuration Summary
 
-- Primary config file: hylla.toml with sections [enrichment], [embedding], [dgraph], [lsp], [ingest], [cli].
-- Provider fields (MVP):
-  - [enrichment]: provider (openai|anthropic), interface (OpenAI: api|codex; Anthropic: api|claude_code), model, version, max_tokens, temperature, timeout, retry_max, budget_calls.
-  - [embedding]: provider = openai, interface = api, model, dimensions, timeout, retry_max, budget_calls, budget_inputs.
-- Provider fields (Phase 4B):
-  - [enrichment]: base_url, headers, extra_body for OpenAI-compatible or Anthropic-compatible endpoints.
-  - [embedding]: provider/interface/model/dimensions plus base_url, headers, extra_body for provider selection independent of summaries.
+- Primary config file: hylla.toml with sections [providers], [enrichment], [embedding], [dgraph], [lsp], [ingest], [cli], [mcp], [graphs].
+- Provider registry fields:
+  - [providers.<name>]: type (openai|anthropic|openai-compat|openrouter|azure|bedrock|google), api_key_env, base_url, headers, object_mode, provider_options, use_responses_api.
+- Provider selection:
+  - [enrichment]: provider_ref, model, version, max_tokens, temperature, timeout, retry_max, budget_calls.
+  - [embedding]: provider_ref, model, dimensions, timeout, retry_max, budget_calls, budget_inputs.
+- MCP + graph registry:
+  - [mcp]: default_graph, strict_graph_ref, discover_repo_graph,
+    discover_local_graphs, local_graph_paths.
+  - [graphs.<name>]: backend (dgraph|hylla), addr/base_url, auth_env, graph_dir.
 - Precedence: CLI flags > environment variables (HYLLA_*) > hylla.toml > defaults.
 
 ## MVP Acceptance Criteria

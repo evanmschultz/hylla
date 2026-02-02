@@ -8,7 +8,7 @@ Status: Complete (2025-12-26)
 
 -   [x] Reword config precedence note and define DTO; add Charmbracelet logger requirement.
 -   [x] Resolve testing note contradiction: integration-first; unit tests only for pure funcs.
--   [x] Make server modes explicit: CLI keeps built-in query/find-refs; MCP stdio default (optional HTTP later); GraphQL deferred and opt-in only.
+-   [x] Make server modes explicit: CLI keeps built-in query/find-refs; MCP ships with stdio + HTTP; DQL is the MCP query language; GraphQL is optional and deferred.
 
 ## Phase 1 — Schema & Infra Baseline
 
@@ -42,7 +42,7 @@ Status: Complete (2025-12-29)
 -   [x] Phase 3A — Ledger + ports: add EnrichmentPort + LedgerPort + ingest task types/queries; schema + storage updates for ingest.Task (pending → structural_done → enriched) with resume rules.
 -   [x] Phase 3B — Structural prerequisites: persist `block.content` during structural ingest; cache LSP hover content (`external_docs`) for external deps; create ingest tasks only after structural txn A succeeds for the full run.
 -   [x] Phase 3C — Enrichment pipeline: full structural completion gate; bottom-up summaries + embeddings (block→package→project) with provenance fields. Scheduling is dependency-ready (a node waits only on direct children + direct dependency summaries, no full-level barriers). SCCs summarized as units (shared summary). Idempotency via input_digest with copy-forward of summary/embeddings when unchanged. Crash/resume via ledger (no snapshot advance). Summaries are structured JSON (summary + docstring accuracy/completeness + important comments) with validation, retries, and fallback warnings. Docstring embeddings are required.
--   [x] Phase 3D — Provider adapters: **use official Go SDKs only** (OpenAI `github.com/openai/openai-go`, Anthropic `github.com/anthropics/anthropic-sdk-go`) with input_digest, budgets, retries; MVP embeddings via OpenAI API only (Anthropic lacks embeddings, so OpenAI API key is required even when Anthropic handles summaries), and allow split summary/embedding providers via a composite adapter. Provider-compatibility + embedding provider selection is deferred to Phase 4B.
+-   [x] Phase 3D — Provider adapters: Fantasy-based providers with structured outputs + embeddings; composite adapter supports split summary/embedding providers. (Superseded by Phase 5B cleanup removing SDK-only paths.)
 -   [x] Phase 3E — Prompt templates: **write templates now** as human-readable, dev-editable files under `resources/prompts/blocks/<block_kind>.tmpl` (one per `block_kind`); embed via `go:embed` and use string interpolation with strict validation (missing/extra fields, parse errors) and clear, actionable errors when the template format is invalid.
 -   [x] Phase 3F — Integration tests (no mocks): real Dgraph + real provider when env-gated keys are present; otherwise skip. Include crash/resume tests for ledger state.
 -   [x] Phase 3G — Minimal fixture repo: external GitHub fixture repos (cloned into `.test-fixtures/` via Justfile) with a few commits to exercise structural failure gating and ledger resume.
@@ -56,7 +56,7 @@ Status: Complete (2025-12-29)
 4) Enrichment engine: dependency-ready scheduling, SCC unit summaries, roll-ups (block→package→project).
 5) Idempotency: input_digest copy-forward for unchanged summaries/embeddings.
 6) Crash/resume: ledger states + resume behavior (no deletes on enrichment failure).
-7) Provider adapters: OpenAI + Anthropic official SDKs with budgets/retries/timeouts; OpenAI required for embeddings; composite adapter supports split summary/embedding providers.
+7) Provider adapters: Fantasy provider adapters with budgets/retries/timeouts; composite adapter supports split summary/embedding providers.
 8) Structured summary output: JSON schema enforcement, validation + retry, fallback warnings, and docstring/important-comment fields persisted; docstring embeddings required.
 9) Prompt templates: `resources/prompts/blocks/*.tmpl` + go:embed + strict validation.
 10) Tests: Dgraph + ledger + crash/resume + env-gated real providers; external fixture repo(s) via `.test-fixtures/`.
@@ -69,30 +69,126 @@ Status: Complete (2025-12-29)
 
 ## Phase 5 — Fixtures, Tests, CI
 
--   [ ] Expand external fixture repos under `.test-fixtures/` (GitHub) to cover renames/build tags/std+3p deps, version tags, and multi-commit diffs.
--   [ ] Integration suites (no mocks): storage, diff parity, LSP resolution, ingest E2E, enrichment sequencing; optional real LLM gated by env.
--   [ ] `just check`/`just coverage`; docs for running real-LLM tests.
+-   [x] Expand external fixture repos under `.test-fixtures/` (GitHub) to cover renames/build tags/std+3p deps, version tags, and multi-commit diffs.
+-   [x] Integration suites (no mocks): storage, diff parity, LSP resolution, ingest E2E, enrichment sequencing; optional real LLM gated by env.
+-   [x] `just check`/`just coverage`; docs for running real-LLM tests.
 
 ## Phase 5B — Provider Compatibility (Parallel Track)
 
-Status: Planned 
+Status: Complete (2026-01-31)
 
--   [ ] Add OpenAI-compatible routing for summaries and embeddings (base_url + headers) using the OpenAI Go SDK request options.
--   [ ] Add Anthropic-compatible routing for summaries (base_url + headers) using the Anthropic Go SDK request options.
--   [ ] Make embedding provider + model configurable (provider/interface/model/base_url/headers), keeping the composite adapter for split summary/embedding providers.
--   [ ] Extend config surface (hylla.toml + env + CLI) to support summary + embedding provider selection and compatibility fields.
--   [ ] Add integration tests with a local HTTP server to assert base_url + headers are honored (no mocks).
+-   [x] Add provider registry in hylla.toml: [providers.<name>] with type (openai|anthropic|openai-compat|openrouter|azure|bedrock|google), api_key_env, base_url, headers, object_mode, provider_options, use_responses_api.
+-   [x] Add provider_ref for [enrichment] and [embedding]; make embedding provider explicit (no legacy fallback).
+-   [x] Remove legacy provider/interface/base_url/headers/extra_body fields and SDK adapters; Fantasy is the only LLM API.
+-   [x] Add Fantasy adapter(s) using charm.land/fantasy; composite remains the split point.
+-   [x] Support Fantasy structured outputs via ObjectMode (auto|json|tool|text) with provider-specific normalization (openrouter/openaicompat use tool/text).
+-   [x] Temporary go.mod replace for fantasy embeddings fork until upstream merges.
+-   [x] Add hylla.toml.example and gitignore local hylla.toml/hylla.toml.local for dogfooding.
+-   [x] Tests: config precedence + provider_ref selection; fantasy wiring; env-gated live tests for fantasy only.
+-   [x] Enforce structured summary model allowlist (resources/llm/structured_models.json) with fail-fast errors when a schema model is not approved.
 
 ## Phase 6 — Post-MVP Hooks
 
--   [ ] GraphQL server adapter (opt-in) over retriever/ingest for remote clients (OSS optional, enterprise hardened).
+> [!IMPORTANT] NOTE
+> This phase needs to be planned out and broken up into smaller phases
+> For instance we need to plan if we should break things up into separate modules for instance one that is the "graph", one uses that for docs, papers, etc., and one for code, both the code and docs modules would rely on the "graph" one under the hood and the code one would use the docs one to create a connection between them we need to discuss the overall plan and decide what would be best for this!
+
+-   [x] MCP (DQL-first) — **required for dogfooding before all other Phase 6 work**.
+    - Explicit graph selection when multiple graphs exist (local + remote).
+    - Graph registry in `hylla.toml`; multiple local + remote graphs; remote defaults to Hylla (`backend = "hylla"`).
+    - Read-only DQL queries (no raw DQL mutations); mutations via MCP tools + tasks.
+    - Guardrails: hard cap 50 unique nodes, explicit limits required, recurse caps, timeouts/cost.
+      `expand(_all_)` is helper-only.
+    - Named DQL helper operations + ad-hoc DQL (both guardrailed).
+    - stdio + Streamable HTTP from day one; task IDs + progress notifications for long jobs.
+    - Enrichment modes: `structural_only`, `embeddings_only`, `full_enrichment` with repo metadata flags to fail fast.
+    - `embedding_mode` values: `content_docstring` and `summary_content_docstring`.
+    - OSS MCP returns explicit errors for remote Hylla backends until enterprise service wiring lands.
+    - Repo-local graph discovery via `.hylla/graph/graph.toml`; opt-in local discovery across paths.
+-   [ ] Distribution plan: release binaries + Homebrew/Scoop/apt/yum packaging; document install + upgrades.
+-      - Release artifacts: signed `hylla` binary for macOS/Linux/Windows (checksums + release notes).
+-      - Package managers: Homebrew (tap), Scoop/winget (Windows), apt/yum (Linux).
+-      - Prefer a single binary (`hylla`) with an MCP subcommand; optionally ship a `hylla-mcp` shim/alias in packages for MCP-only users.
+-   [ ] Global config support for installable binaries (OS-specific config path + precedence).
+-      - macOS: `~/Library/Application Support/hylla/hylla.toml`
+-      - Linux: `${XDG_CONFIG_HOME:-~/.config}/hylla/hylla.toml`
+-      - Windows: `%AppData%\\hylla\\hylla.toml`
+-      - Precedence: CLI `--config` > `HYLLA_CONFIG` > nearest repo `hylla.toml.local` > nearest repo `hylla.toml` > global config > defaults.
+-   [ ] MCP tool to file **Hylla-repo** GitHub issues for Hylla-specific problems
+      (including missing structured-output models) when a user/agent explicitly
+      wants to report something telemetry would not catch.
+-   [ ] Hylla-repo MCP issues must always append a fixed Hylla footer so we can
+      identify programmatic origin (non-configurable; no special attribution
+      beyond the footer).
+-   [ ] Hylla-repo MCP issue template (required fields + footer):
+      - Required fields: issue_type, summary, expected_vs_actual, repo_ref,
+        commit_sha, hylla_version, os/arch, provider_ref + model, graph_ref,
+        error_snippet (redacted), and evidence link for allowlist requests.
+      - Fixed footer (always appended):
+        `Created via Hylla MCP | hylla_version=<v> | request_id=<id>`
+-   [ ] Advanced LSP benchmark suite (post-MCP): fixtures + tests to validate
+      goroutine/resource leaks, context misuse, lock hazards, data races,
+      error-handling gaps, panic paths, and logging gaps.
+-   [ ] GraphQL server adapter (opt-in, deferred). Only revisit if DQL proves insufficient.
 -   [ ] OSS licensing: use Apache-2.0 for the open-source release.
 -   [ ] Additional backlog: docs/papers ingestion, edge summaries, impact-analysis UX.
--   [ ] Metrics/tracing observability adapters (telemetry) and wiring.
 
-## Phase 7 -- Cleanup
+## Phase 7 -- Telemetry + Cleanup
 
--   [ ] Check code quality (good complete comments everywhere, no orphaned dead code, no instances of type Any, etc.)
+-   [ ] Telemetry + observability (Hylla-only; **research/discussion required
+      before implementation**):
+      - Event schema: MCP errors, ingest/enrichment failures, structured-output
+        schema failures, allowlist misses, provider/Dgraph errors.
+      - Proposed event fields: event_id, occurred_at, hylla_version, command,
+        repo_ref_hash, graph_ref, provider_ref + model, error_kind, error_stage,
+        error_snippet (redacted), duration_ms, retry_count.
+      - Privacy/opt-in: redact secrets, avoid source/code content by default,
+        hash repo refs, configurable sampling.
+      - Sampling: opt-in, default off; send all fatal errors, sample warnings,
+        throttle repeats via event_id + dedupe window.
+      - Pipeline: local buffer + batch, retries/backoff, rate limiting + dedupe,
+        HTTPS transport to telemetry endpoint, storage + dashboards + alerting.
+      - Telemetry does **not** auto-file GitHub issues; Hylla-repo issues are
+      filed via MCP only when a user/agent explicitly reports.
+-   [ ] Quality + risk metadata (deterministic-first; **research/discussion required**):
+      - Node-level deterministic metrics (doc coverage, complexity, churn,
+        coupling, test density, lint findings).
+      - LLM advisory signals with confidence + reasoning; never treated as
+        ground truth.
+      - Repo-level scorecard rollup (category scores + coverage + confidence
+        + LLM contribution percentage) stored on repo.Metadata.
+      - Data sources: OSV (vulns), deps.dev (deps + metadata), Go vuln DB,
+        OpenSSF Scorecard, optional Libraries.io (rate-limited).
+      - Fail-safe: OSV is an aggregator; corrections go to upstream sources.
+        If upstream is unresponsive, file OSV `data quality` issues.
+      - Post-release final addition: automated OSV issue submission after
+        extensive validation (no auto-issue before release).
+      - Prompt caching enabled for supported providers; templates must include
+        examples for score calibration (high/medium/low).
+      - Add provider-level prompt caching configuration (provider-specific
+        options, allow per-request overrides). Avoid model-specific caching
+        knobs unless a provider’s API explicitly requires it.
+-   [ ] Defer cross-repo issue/PR creation (with configurable credit footer) to a
+      later phase (likely Phase 8); requires planning and discussion.
+
+## Phase 7B -- Allowlist Automation + Micro Releases (Post Phase 7)
+
+-   [ ] Daily CI job to refresh structured-output allowlist:
+      - Call provider "list models" APIs.
+      - Codex verifies **explicit** structured-output guarantees from docs.
+      - Update `resources/llm/structured_models.json` with evidence links.
+      - If evidence is ambiguous, open a PR/issue instead of merging.
+-   [ ] Auto-commit to `main` when verification passes (bot identity + audit
+      trail).
+-   [ ] Auto-release micro patch versions on allowlist changes.
+-   [ ] Update Brew tap + other package-manager manifests on each micro release.
+-   [ ] MCP issue templates should require installed version + latest release
+      and prompt users to update before filing allowlist issues.
+
+-   [ ] Add charmbracelet bubbles or another one of their good cli rendering things that will graphically display a table with progress information, time etc etc that is adaptable to terminal size changes, as well as adding a nice cli menu so users can dynamically pick flags from a graphic ui, as well as a beautiful charmbracelet help display
+-   [ ] Check code quality (error handling and idiomatic propagation, complete full logging with log file output chose, confirm full config setup and right and what we need, good complete comments everywhere, no orphaned dead code, no instances of type Any, etc.)
+-   [ ] get every package to at least 70% test coverage
+-   [ ] enhance and improve, complete logging (using charmbracelet's logging package)
 -   [ ] Tighten external dependency relation precision (avoid package-wide stdlib/third-party overclassification). (ARCHITECTURE.md: Data Model)
 -   [ ] Represent build constraint semantics (negation/conjunction) more precisely in build labels. (ARCHITECTURE.md: IDs & Scoping)
 -   [ ] Optional statement summaries (config-gated) if we need more granular summaries beyond blocks (deferred due to cost/complexity vs limited MVP value).

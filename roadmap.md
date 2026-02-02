@@ -73,7 +73,7 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 6. **CLI minimal**
     - `hylla init` (schema bootstrap; ensure repo.Metadata)
     - `hylla update` (runs Phase 1 ingest for the current repo/branch)
-    - `hylla query` (basic queries; show depends_on with facets)
+    - `hylla query` (DQL helpers; show depends_on with facets)
 
 ### Tests
 
@@ -88,29 +88,31 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 -   Ingests a sample Go repo; `hylla query` returns relevant blocks via vector search; follows depends_on edges coherently
 -   Reruns are idempotent; crash-resume passes; Activation gating holds consistent reads
 
-> [!IMPORTANT] MVP uses OpenAI for embeddings and OpenAI/Anthropic for summaries; provider-compatibility and embedding provider selection are deferred to Phase 1.5.
+> [!IMPORTANT] Provider registry + Fantasy integration are the sole LLM path; SDK adapters are removed in Phase 5B.
 
 ---
 
-## Phase 1.5 — Provider Compatibility (Parallel Track)
+## Phase 5B — Provider Compatibility (Parallel Track)
 
 ### Deliverables
 
--   Summary provider selection: provider/interface/model/version with base_url + headers for OpenAI-compatible or Anthropic-compatible endpoints.
--   Embedding provider selection: provider/interface/model/dimensions with base_url + headers (independent from summaries).
--   Composite adapter remains the split-point for summary vs embedding providers.
--   Config surface: hylla.toml + env + CLI flags for summary/embedding providers and compatibility fields (base_url, headers, extra JSON/body fields).
+-   Provider registry in hylla.toml: [providers.<name>] with type (openai|anthropic|openai-compat|openrouter|azure|bedrock|google).
+-   provider_ref selection for summaries and embeddings; embeddings require explicit provider_ref (no legacy fallback).
+-   Fantasy adapters are the only LLM API; composite adapter remains for split summary vs embedding providers.
+-   Structured outputs via Fantasy ObjectMode (auto|json|tool|text) with openrouter/openai-compat normalized to tool/text.
+-   Config surface: registry + provider_ref fields only.
 
 ### Tests
 
--   Integration tests with a local HTTP server to verify base_url routing, headers, and extra JSON/body fields are honored.
--   End-to-end smoke with an OpenAI-compatible provider and Anthropic-compatible provider (env-gated).
+-   Integration tests with a local HTTP server to verify base_url routing, headers, and provider_options are honored.
+-   End-to-end smoke with Fantasy providers (openai-compat/openrouter) only (env-gated).
 
 ### Acceptance
 
--   Users can point summaries at OpenAI-compatible or Anthropic-compatible endpoints via base_url + headers.
--   Users can select a non-OpenAI embedding provider + model when the provider supports embeddings.
--   Default behavior remains MVP-safe (OpenAI embeddings; OpenAI/Anthropic summaries) when compatibility fields are unset.
+-   Users can point summaries and embeddings at Fantasy providers via provider_ref, including openrouter and openai-compat.
+-   Users can select a non-OpenAI embedding provider + model when the provider supports embeddings (OpenAI-compatible).
+-   Legacy config is removed; provider_ref is required.
+-   SDKs removed; Fantasy is the only LLM API.
 
 ---
 
@@ -183,17 +185,30 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 
 -   Impact analysis API: `FindReferences(id)` (reverse edges into a node; includes code/docs/tests)
 -   CLI workflow: show dependents before refactors
--   MCP integration: a Hylla MCP server to expose "update/query/find-references" for editors/agents
+-   MCP integration (DQL-first):
+    - Read-only DQL query tool (no raw DQL mutations)
+    - Named DQL helper operations + ad-hoc DQL (both guardrailed)
+    - Guardrails: explicit limits required, hard cap 50 unique nodes, recurse caps, timeouts
+    - `expand(_all_)` allowed only via helper operations
+    - Explicit graph selection when multiple graphs exist (local + remote)
+    - Graph registry in `hylla.toml`; remote defaults to Hylla (`backend = "hylla"`)
+    - stdio + Streamable HTTP from day one
+    - Long-running tasks return task IDs + MCP progress notifications
+    - Enrichment modes: `structural_only`, `embeddings_only`, `full_enrichment`
+    - Single `hylla` binary with `mcp` subcommand; optional `hylla-mcp` shim
 
 ### Tests
 
 -   End-to-end CLI flows and editor integration smoke tests
+-   MCP DQL guardrail enforcement + limit failures
+-   Graph selection routing (local + remote) with explicit graph refs
 
 ### Acceptance
 
 -   Editing flow uses Hylla to surface affected entities; returns meaningful, fast results
+-   MCP accepts DQL + helper operations and fails hard on unbounded queries
 
-> [!IMPORTANT] Define the MCP protocol surface (methods, auth, transport) and package it separately.
+> [!IMPORTANT] Define the MCP protocol surface (methods, auth, transport) and ship it via the single `hylla` binary (`hylla mcp`).
 
 ---
 
@@ -353,7 +368,8 @@ type LanguageAdapter interface {
 -   **Summarization prompt schema**: lock fields and examples; add per-domain variations as needed
 -   **Docs section ID generation**: finalize stable anchor format and renaming rules
 -   **Papers entity model**: define or defer until after initial chunking
--   **MCP protocol surface and packaging**
+-   **MCP protocol surface and packaging**: DQL-only queries, helper ops catalog,
+    guardrails, explicit graph selection, stdio + HTTP transport.
 
 ---
 

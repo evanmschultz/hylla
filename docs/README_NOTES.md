@@ -77,6 +77,14 @@ just fixture-deps hylla-fixture-go
 just fixture-test hylla-fixture-go
 ```
 
+To run live LLM tests (optional, env-gated):
+
+```
+cp hylla.toml.example hylla.toml.local
+export TOGETHERAI_API_KEY=... # or whatever api_key_env you set in hylla.toml.local
+just check-llm
+```
+
 To commit/push fixture changes without touching this repo:
 
 ```
@@ -93,21 +101,21 @@ without requiring extra manual steps.
 Tests write many overlapping snapshots, so use the dedicated inspect flow instead
 of preserving test runs.
 
-1) Build a clean inspect graph (includes summaries + embeddings; requires OPENAI_API_KEY):
+1) Build a clean inspect graph (includes summaries + embeddings; requires provider API keys from your config):
 
 ```
 just inspect-graph
 ```
 
-To use Anthropic summaries (OpenAI embeddings still required):
+To override the summary provider (uses provider_ref from config by default):
 
 ```
-just inspect-graph-llm summary_provider=anthropic
+just inspect-graph-llm summary_provider=openrouter
 ```
 
 Under the hood this runs:
 `hylla inspect --enrich --repo-dir .test-fixtures/hylla-fixture-go` (defaults to cwd when omitted).
-The inspect flow uses OpenAI for embeddings; set `summary_provider=anthropic` to use Anthropic summaries.
+The inspect flow uses provider refs from your config; set `summary_provider=<provider_ref>` to override summaries.
 If you run the binary outside the repo root, set `HYLLA_SCHEMA_PATH` to the
 absolute path of `resources/schema/dgraph_v25.dql`.
 
@@ -372,13 +380,13 @@ just remove-test-repos
 
 ## Enrichment provider note
 
-Embeddings are OpenAI-only right now. Anthropic does not provide embeddings, so
-an OpenAI API key is required even if Anthropic is selected for summaries.
-Use the composite enrichment adapter when summaries and embeddings come from
-different providers.
+Embeddings require a provider that supports them. With Fantasy, embeddings are
+available for OpenAI and OpenAI-compatible providers (including OpenRouter and
+Azure). Anthropic remains summary-only. Use the composite enrichment adapter
+when summaries and embeddings come from different providers.
 
-Planned (Phase 4B): summaries and embeddings become independently selectable,
-with OpenAI-compatible or Anthropic-compatible endpoints via base_url + headers.
+Phase 5B adds a provider registry and provider_ref selection with Fantasy as the
+only LLM API. There are no legacy provider fields or SDK fallbacks.
 
 ## Structured summary outputs (current)
 
@@ -400,39 +408,166 @@ Docstring capture uses tree-sitter for Go (package and decl comments). For other
 languages, the parser should capture the language’s doc-comment equivalents
 before enabling enrichment.
 
-### Provider compatibility config (planned)
+### Provider registry config (Phase 5B)
 
-This is the intended hylla.toml shape once Phase 4B lands (names may adjust
-slightly during implementation):
+This is the intended hylla.toml shape once Phase 5B lands (names may adjust
+slightly during implementation). provider_ref selects from [providers.<name>].
+Provider-specific knobs are configured under providers.<name>.provider_options.
+Provider-level knobs are configured directly on providers.<name>, including
+organization/project, vertex_project/vertex_location, azure_api_version,
+google_backend/google_project/google_location, skip_auth, use_responses_api,
+object_mode, base_url, and headers.
 
 ```
+[providers.openai]
+type = "openai"
+api_key_env = "OPENAI_API_KEY"
+object_mode = "tool"
+
+[providers.openaicompat]
+type = "openai-compat"
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+headers = { "X-App" = "hylla" }
+
 [enrichment]
-provider = "openai"          # or "anthropic"
-interface = "api"            # OpenAI: api|codex; Anthropic: api|claude_code
-model = "gpt-4o-mini"
+provider_ref = "openai"
+model = "gpt-4o-mini-2024-07-18"
 version = ""
 max_tokens = 1024
 temperature = 0.2
 timeout = "30s"
 retry_max = 2
 budget_calls = 200
-base_url = "https://llm.example.com/v1"
-headers = { "X-API-Key" = "replace-me" }
-extra_body = { "user" = "hylla" }
 
 [embedding]
-provider = "openai"
-interface = "api"
+provider_ref = "openai"
 model = "text-embedding-3-small"
-dimensions = 1536
 timeout = "30s"
 retry_max = 2
 budget_calls = 1000
 budget_inputs = 20000
-base_url = "https://llm.example.com/v1"
-headers = { "X-API-Key" = "replace-me" }
-extra_body = { "encoding_format" = "float" }
 ```
+
+### Local config files
+
+Use `hylla.toml.local` for developer-local configs (gitignored). An example
+config lives at `hylla.toml.example` in the repo for reference. Each developer
+can pick their own provider + models by changing `providers.*` entries and the
+`enrichment` / `embedding` provider_ref + model values, then setting the
+matching `api_key_env` variable in their shell. Our local config defaults to
+OpenAI for summaries and Together for embeddings, so developers should set both
+`OPENAI_API_KEY` and `TOGETHERAI_API_KEY` (or swap providers to match their
+available keys). Some OpenAI-compatible providers do not accept a
+`dimensions` parameter for embeddings, so omit the `dimensions` field when your
+provider rejects it. Hylla defaults to leaving `embedding.dimensions` unset, so
+only add it when you know your provider supports dimension overrides.
+
+### Config precedence (current + planned)
+
+Current resolution order:
+
+- `--config` (explicit path)
+- `HYLLA_CONFIG` (explicit path)
+- nearest `hylla.toml.local` (cwd → parents)
+- nearest `hylla.toml` (cwd → parents)
+- defaults
+
+Planned for installable binaries:
+
+- add a user-level config file (OS-specific) after repo configs and before defaults:
+  - macOS: `~/Library/Application Support/hylla/hylla.toml`
+  - Linux: `${XDG_CONFIG_HOME:-~/.config}/hylla/hylla.toml`
+  - Windows: `%AppData%\\hylla\\hylla.toml`
+
+### Structured output allowlist
+
+Hylla requires structured JSON outputs for summaries. To avoid schema failures
+at runtime, summary models must be allowlisted in
+`resources/llm/structured_models.json`. The allowlist is intentionally strict;
+if a summary model is not listed, Hylla fails fast with a clear error. Use it
+only for providers that explicitly guarantee schema-validated structured output
+(for example OpenAI response_format json_schema, Gemini structured output, or
+Anthropic tool use). OpenAI-compatible JSON mode alone is not sufficient. To
+add a model, update the JSON allowlist and include a source link showing
+structured JSON support. `model_id` supports a trailing `*` for prefix matches
+(e.g. `openai/gpt-4o*`).
+
+Planned: expose an MCP tool for filing **Hylla-repo** GitHub issues when a
+user/agent knows a model supports schema-validated structured output but it is
+missing from the list (or another Hylla-specific issue needs reporting). Issues
+created this way must always append a fixed Hylla footer to mark programmatic
+origin (non-configurable for Hylla-repo issues). Cross-repo issue/PR creation
+with configurable credit footer is deferred to a later phase.
+
+### Allowlist automation + micro releases (planned)
+
+The structured-output allowlist is embedded into the Hylla binary. To keep
+package-manager installs (Brew, etc.) up to date, we plan to:
+
+- run a daily CI job that checks provider model lists
+- use Codex to verify structured-output guarantees and update the allowlist
+- ship a micro release (patch bump) on every allowlist change
+
+This keeps `brew upgrade hylla` aligned with the latest allowlist.
+Details live in `docs/CI_ALLOWLIST_AUTOMATION.md`.
+
+Issue guidance: when a model fails the allowlist check, users should update to
+the latest Hylla release first. MCP issue templates should include the
+installed version and latest release version for verification.
+
+### Prompt caching (planned)
+
+When a provider supports prompt caching, Hylla should enable it for **all**
+prompt templates (language-specific included). This is an optimization only and
+does not change correctness.
+
+Caching must be **configurable per provider** because each provider exposes
+different cache controls. Plan to add provider-level config fields for caching
+policies (and allow per-request overrides when a provider supports them). Avoid
+model-specific caching knobs unless a provider explicitly ties caching behavior
+to a model.
+
+Guidelines:
+
+- Put static content (system rules, scoring rubric, examples, tool definitions)
+  **first** so cache prefixes are stable across requests.
+- Put variable content (code, repo context, user query) at the end.
+- Use provider-specific cache controls where required (some providers require
+  explicit cache breakpoints).
+- Document any minimum token thresholds for caching and avoid tiny prompts that
+  cannot cache.
+- Log cached token usage when providers expose it.
+
+References:
+- OpenAI prompt caching: https://platform.openai.com/docs/guides/prompt-caching
+- Anthropic prompt caching: https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching
+- Gemini context caching: https://ai.google.dev/gemini-api/docs/caching
+- OpenRouter prompt caching: https://openrouter.ai/docs/features/prompt-caching
+
+### Prompt template examples (planned)
+
+All prompt templates must include **examples** that demonstrate:
+
+- High / medium / low docstring accuracy + completeness.
+- Clear, ambiguous, and misleading summaries.
+- Typical important-comment extraction (TODO/WARN/DEPRECATED).
+
+Each language template should include language-specific examples with expected
+scores and confidence values so LLM outputs are consistent across languages.
+
+### Hylla-repo issue template (planned)
+
+Required fields:
+- issue_type, summary, expected_vs_actual
+- repo_ref, commit_sha, graph_ref
+- hylla_version, os/arch
+- provider_ref + model
+- error_snippet (redacted)
+- evidence link (for allowlist requests)
+
+Fixed footer (always appended):
+`Created via Hylla MCP | hylla_version=<v> | request_id=<id>`
 
 ## Live LLM tests
 
@@ -441,18 +576,327 @@ Use `just check-llm` to run the full check suite with live tests enabled.
 Do not run `just check` and `just check-llm` at the same time; both spin up
 Docker containers and gopls processes and can interfere with each other.
 
-Live tests require:
-- `OPENAI_API_KEY`
-- `ANTHROPIC_API_KEY`
+Live tests require API keys referenced by the providers in your config (for
+example `OPENAI_API_KEY` or `TOGETHERAI_API_KEY`).
+Live tests read provider_ref + model settings from `HYLLA_CONFIG` (if set) or
+`hylla.toml.local` in the repo root.
 
 The `HYLLA_LLM_LIVE=1` flag gates the live adapter tests to avoid surprise API
 usage during normal test runs.
-Default test models are the cheapest options unless overridden by:
-- `HYLLA_OPENAI_SUMMARY_MODEL`
-- `HYLLA_OPENAI_EMBED_MODEL`
-- `HYLLA_ANTHROPIC_SUMMARY_MODEL`
+Default test models come from your config unless overridden by:
+- `HYLLA_SUMMARY_PROVIDER_REF`
+- `HYLLA_EMBEDDING_PROVIDER_REF`
+- `HYLLA_SUMMARY_MODEL`
+- `HYLLA_EMBEDDING_MODEL`
 
-## Phase 7 idea (future hardening)
+Example (default local config uses OpenAI summaries + Together embeddings):
 
-Add a guard in `WriteEnrichment` to validate or group mixed `repo_ref` /
-`version_start` updates so future callers do not silently skip updates.
+```
+export OPENAI_API_KEY=...
+export TOGETHERAI_API_KEY=...
+just check-llm
+```
+
+Why `just check-llm` can be much faster than `just check`:
+- `check-llm` runs the same `check-core` pipeline (fmt/vet/lint/test-race/build).
+- The speed difference is usually Go test caching: if tests are cached, most
+  packages show `(cached)` and the long-running integration suites do not re-run.
+- `check` also runs cleanup steps (`remove-test-repos`, `dgraph-test-clean`) after
+  the tests, which adds a bit of time.
+- To force a full re-run, clear the cache first with `go clean -testcache`.
+
+`just check-llm` also prints the resolved summary/embedding provider + model
+before running tests, so contributors can confirm which configuration is live.
+
+## Distribution (planned)
+
+We plan to ship signed release binaries and package them for common managers:
+Homebrew (macOS/Linux), Scoop/winget (Windows), and apt/yum (Linux). The current
+direction is a **single `hylla` binary** with an MCP subcommand (for version
+alignment), plus an optional `hylla-mcp` shim/alias in packages for users who
+only want MCP. If we decide to publish separate binaries, they will share the
+same release version and config precedence.
+
+## MCP dogfooding (Phase 6 planning)
+
+Hylla dogfooding is MCP-first. The MCP server is the primary interface for
+agents and editor clients, and all other post-MCP work (module split,
+telemetry/observability, docs/papers ingestion) waits until MCP is complete.
+
+### MCP CLI entrypoint
+
+Run MCP locally via the single binary:
+
+```
+hylla mcp --transport stdio
+# or
+hylla mcp --transport streamablehttp --listen :8080 --endpoint /mcp
+```
+
+Transport defaults to `stdio` and can be overridden with `MCP_TRANSPORT`.
+
+### Query language: DQL (single language)
+
+Hylla uses DQL as the single query language for MCP. DQL is the native Dgraph
+query language and provides the full graph feature set (facets, recurse,
+reverse edges, variable blocks). GraphQL is optional and deferred.
+
+### MCP query surface (read-only)
+
+- MCP query tool accepts **DQL queries only** (no raw DQL mutations).
+- DQL mutations are executed via explicit MCP tools (ingest/rebuild/activate)
+  and always run as long-running tasks with progress notifications + task IDs.
+
+### MCP control tools
+
+- `hylla.graph.list` returns the current graph registry snapshot.
+- `hylla.config.refresh` reloads config (CLI/env/toml) and refreshes the graph
+  registry when manifests or config files change. Accepts optional
+  `config_path` to reload a specific file.
+
+### DQL helper operations (guardrailed)
+
+MCP exposes named DQL helper operations for common workflows and LLM safety.
+These are preferred over ad-hoc DQL:
+
+- repo overview (project/package rollups, summaries, docstrings)
+- graph navigation (code.contains, code.depends_on, code.depends_on_package)
+- find-references / impact analysis (reverse edges, caller/callee)
+- vector similarity search (summary/docstring embeddings)
+- keyword search (summary/docstring/content predicates)
+
+Ad-hoc DQL remains available, but all queries are guardrailed.
+
+### Guardrails (fail-hard)
+
+All MCP queries fail fast when limits are missing or exceed thresholds.
+Guardrails are mandatory for both local and enterprise deployments.
+
+Current defaults:
+
+- Hard cap: **50 unique nodes** per response.
+- Explicit `first`/`limit` required in the root query.
+- `@recurse` depth is capped.
+- `expand(_all_)` is **helper-only** (ad-hoc DQL must be explicit).
+- Timeouts and cost budgets are enforced per request.
+
+### Enrichment modes (structural-only supported)
+
+Hylla must support ingest without summaries when desired:
+
+- `structural_only`: no LLM calls.
+- `embeddings_only`: content/docstring embeddings only (no summaries).
+- `full_enrichment`: summaries + embeddings (current default).
+
+Repo metadata tracks enrichment availability so queries can fail fast:
+
+- `enrichment_mode`
+- `summary_available`
+- `embedding_mode`
+- `enrichment_models` / `embedding_model`
+
+Embedding mode values:
+
+- `content_docstring` (embeddings-only)
+- `summary_content_docstring` (full enrichment)
+
+Default ingest mode is configured via `[ingest].enrichment_mode`.
+
+MCP should check cached repo metadata before running queries and fail fast if a
+request needs summaries or embeddings that do not exist. This avoids extra
+database calls per request (metadata is cached per graph with TTL or refreshed
+after ingest tasks complete).
+
+### Multi-graph selection (explicit)
+
+Hylla supports multiple graphs (local + remote) but **requires explicit graph
+selection** when more than one graph is configured.
+
+- OSS does **not** use Dgraph multitenancy/namespaces.
+- Cross-graph queries are executed and merged by MCP, not by Dgraph.
+- Repo-local graphs are auto-discovered by default and treated as the default
+  graph for the current working directory (even when strict graph_ref is on).
+- Local discovery across other repos is opt-in via `discover_local_graphs`.
+
+Graph registry lives in `hylla.toml`, supports multiple local + remote graphs,
+and defaults remote backends to Hylla:
+
+```
+[mcp]
+default_graph = "local"
+strict_graph_ref = true
+discover_repo_graph = true
+discover_local_graphs = false
+local_graph_paths = []
+
+[graphs.local]
+backend = "dgraph"
+addr = "localhost:9080"
+graph_dir = ".hylla/graph"
+
+[graphs.remote]
+backend = "hylla"
+base_url = "https://api.hylla.ai"
+auth_env = "HYLLA_API_KEY"
+```
+
+#### Repo-local graph bundles (auto-discovery)
+
+Hylla discovers repo-local graphs via a manifest at:
+
+```
+<repo>/.hylla/graph/graph.toml
+```
+
+Minimal manifest example:
+
+```
+addr = "localhost:9080"
+```
+
+Optional fields:
+
+- `name` (explicit graph registry name)
+- `backend` (`dgraph` or `hylla`)
+- `addr` (Dgraph gRPC address)
+- `base_url` + `auth_env` (remote Hylla graphs)
+- `graph_dir` (graph data directory; defaults to the manifest directory)
+
+If `graph_dir` does not exist, MCP logs a warning but still starts, so agents
+can create a graph after MCP is running.
+
+#### Export/restore workflow (OSS sharing)
+
+OSS users should share graphs via **Dgraph export artifacts**, not raw Dgraph
+data directories. Exports are portable across machines and avoid committing
+large, opaque storage files to git.
+
+Recommended flow:
+
+- Generate a Dgraph export from the local graph (Dgraph admin export).
+- Store the export artifact (compressed) in a shared location (release asset,
+  artifact store, or file share), and commit only the manifest + pointer.
+- On a new machine, restore/import the export into a local Dgraph instance.
+
+Sharing between devs:
+
+- Teams publish the export artifact to their preferred storage (GitHub release,
+  CI artifact store, or shared bucket) and keep `.hylla/graph/graph.toml` in the
+  repo so other devs can restore the graph with a single download + import.
+
+Enterprise can offer hosted graphs with optional export downloads, but export
+size/count limits belong in the hosted service (not OSS).
+
+`graph_dir` is intended to point at a repo-local graph bundle (Dgraph data dir)
+so teams can share the graph alongside the repo when desired.
+
+#### Local discovery across repos (opt-in)
+
+To discover graphs outside the current repo, enable discovery and list paths:
+
+```
+[mcp]
+discover_local_graphs = true
+local_graph_paths = ["/path/to/repo-a", "/path/to/repo-b/.hylla/graph/graph.toml"]
+```
+
+CLI overrides:
+
+- `--mcp-discover-repo-graph=true|false`
+- `--mcp-discover-local-graphs=true|false`
+- `--mcp-local-graph-path <path>` (repeatable)
+
+When multiple graphs exist and no repo-local graph is detected, strict mode
+still requires an explicit `graph_ref`.
+
+#### Concurrency note
+
+Dgraph supports multiple clients concurrently; Hylla MCP assumes multiple
+agents can read/write the same graph at the same time.
+
+### Auth model
+
+- Local stdio transport: no auth; environment variables only.
+- Remote HTTP transport (enterprise): OAuth 2.1 (client-credentials).
+  API keys may be issued to users but are used to mint OAuth tokens.
+
+### Progress + long-running tasks
+
+Ingest/rebuild flows must return task IDs and emit MCP progress notifications.
+MCP clients should be able to wait on tasks (poll or subscribe) and surface
+progress updates in the editor/agent UI.
+
+### Telemetry + observability (planned)
+
+Research/discussion required before implementation. Proposed event schema:
+- event_id, occurred_at, hylla_version, command, repo_ref_hash, graph_ref
+- provider_ref + model, error_kind, error_stage, error_snippet (redacted)
+- duration_ms, retry_count
+
+Privacy/sampling (proposed):
+- opt-in, default off; no source/code content by default; redact secrets
+- hash repo refs; send all fatal errors, sample warnings
+- throttle repeats via event_id + dedupe window
+
+## Advanced LSP analogy (planned, must be validated)
+
+Hylla aims to act as an advanced, graph-native LSP for repo understanding and
+analysis. We will **not** claim these capabilities as guaranteed until tests
+and fixtures validate them:
+
+- Goroutine leaks (missing cancellation, blocked receives).
+- Resource leaks (`Close()` missing on files/conns/rows).
+- Context misuse (incorrect roots, dropped deadlines).
+- Deadlocks / lock-order hazards.
+- Data races / shared-state hazards.
+- Error-handling gaps (ignored or unwrapped errors).
+- Panic paths (nil deref, failed type assertions).
+- Logging gaps (missing context, missing error fields).
+
+Planned validation:
+
+- Add fixture repos that contain each of the above issues while still passing
+  formatting, vet, and lint (no trivial failures).
+- Add tests that prove Hylla’s graph + summaries surface the signals needed to
+  identify each issue.
+- Treat these tests as a benchmark suite for comparing LLMs.
+
+## Phase 7 ideas (future hardening)
+
+Phase 7 includes quality/risk metadata, scorecards, and vulnerability
+enrichment. Planned scope:
+
+- Deterministic, node-level metrics: docstring coverage, complexity, churn,
+  coupling, test density, lint findings (from static tooling, not LLM).
+- LLM-derived signals (advisory only): docstring accuracy, summary clarity,
+  risk flags, each with a confidence score and short reasoning.
+- Repo-level scorecard rollup stored in repo.Metadata:
+  - Weighted aggregate scores per category (docs, complexity, testing, security,
+    dependency health, freshness).
+  - Coverage + confidence; track percentage of LLM contribution.
+  - `generated_at`, `sources`, and `model_refs` for auditability.
+- Vulnerability metadata sources (planned):
+  - OSV API for known vulnerabilities.
+  - deps.dev for dependency graph + package metadata.
+  - Go vulnerability database for Go-specific module advisories.
+  - OpenSSF Scorecard for repo hygiene/security signals.
+  - Libraries.io for supplementary metadata (rate-limited, scraped; optional).
+- OSV is an **aggregator**; corrections should go to the authoritative source.
+  If that fails, file an OSV `data quality` issue. Direct OSV submissions are
+  only for new data sources and require validation; consider this only after
+  release and significant testing.
+- Prompt caching must be enabled where supported and template examples must be
+  present before enabling quality scoring in production.
+
+References:
+- OSV API + querybatch: https://google.github.io/osv.dev/post-v1-querybatch/
+- OSV FAQ (data quality guidance): https://google.github.io/osv.dev/faq
+- OSV new data source process: https://google.github.io/osv.dev/data/new
+- deps.dev API: https://docs.deps.dev/api/v3/
+- Go vulnerability database: https://go.dev/doc/security/vuln/database
+- OpenSSF Scorecard: https://www.scorecard.dev/
+- Libraries.io API: https://libraries.io/api
+
+Keep the existing Phase 7 hardening guard:
+- Add a guard in `WriteEnrichment` to validate or group mixed `repo_ref` /
+  `version_start` updates so future callers do not silently skip updates.

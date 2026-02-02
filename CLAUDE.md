@@ -40,7 +40,7 @@ You are a senior Go dev. YOU ALWAYS:
 -   Prefer table‑driven tests and real integrations using `testcontainers-go` (no mocks). Fixture repos are external and cloned into `.test-fixtures/`.
 -   Fixture repos are cloned into `.test-fixtures/` (gitignored) via Justfile recipes.
 -   Before running tests: `just clone-test-repos` or `just check` (which clones and cleans up).
--   Live LLM tests are opt-in: use `just check-llm` (requires `OPENAI_API_KEY` + `ANTHROPIC_API_KEY`).
+-   Live LLM tests are opt-in: use `just check-llm` (requires provider API keys referenced by your config).
 -   For UI inspection, run `just inspect-graph` (structural) or `just inspect-graph-llm` (with summaries), then clean up with `just dgraph-test-clean`.
 -   Run `just check` locally before pushing code; `just coverage` generates `coverage.html`.
 -   Coverage below 70% is a failure; stop and fix coverage before continuing work.
