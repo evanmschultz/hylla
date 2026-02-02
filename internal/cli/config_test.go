@@ -5,15 +5,18 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/evanmschultz/hylla/internal/core"
 )
 
 // TestResolveConfig_Precedence verifies CLI > env > toml > defaults precedence.
 func TestResolveConfig_Precedence(t *testing.T) {
 	t.Setenv("HYLLA_DGRAPH_ADDR", "env:9080")
 	t.Setenv("HYLLA_LOG_LEVEL", "debug")
-	t.Setenv("HYLLA_SUMMARY_PROVIDER", "openai")
-	t.Setenv(openAISummaryModelEnv, "env-summary")
-	t.Setenv(openAIEmbeddingModelEnv, "env-embed")
+	t.Setenv(summaryProviderRefEnv, "openrouter")
+	t.Setenv(embeddingProviderRefEnv, "openrouter")
+	t.Setenv(summaryModelEnv, "env-summary")
+	t.Setenv(embeddingModelEnv, "env-embed")
 
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "hylla.toml")
@@ -24,11 +27,23 @@ addr = "toml:9080"
 [cli]
 log_level = "info"
 
+[providers.openrouter]
+driver = "fantasy"
+type = "openrouter"
+api_key_env = "OPENROUTER_API_KEY"
+
+[providers.openai_compat]
+driver = "fantasy"
+type = "openai-compat"
+base_url = "https://api.example.com/v1"
+api_key_env = "EXAMPLE_API_KEY"
+
 [enrichment]
-provider = "anthropic"
+provider_ref = "openai_compat"
 model = "toml-summary"
 
 [embedding]
+provider_ref = "openai_compat"
 model = "toml-embed"
 `
 	if err := os.WriteFile(configPath, []byte(configBody), 0o600); err != nil {
@@ -52,13 +67,241 @@ model = "toml-embed"
 	if config.CLI.LogLevel != "warn" {
 		t.Fatalf("expected CLI log level, got %q", config.CLI.LogLevel)
 	}
-	if config.Enrichment.Provider != "openai" {
-		t.Fatalf("expected env summary provider, got %q", config.Enrichment.Provider)
+	if config.Enrichment.ProviderRef != "openrouter" {
+		t.Fatalf("expected env summary provider_ref, got %q", config.Enrichment.ProviderRef)
 	}
 	if config.Enrichment.Model != "env-summary" {
 		t.Fatalf("expected env summary model, got %q", config.Enrichment.Model)
 	}
 	if config.Embedding.Model != "env-embed" {
 		t.Fatalf("expected env embed model, got %q", config.Embedding.Model)
+	}
+	if config.Embedding.ProviderRef != "openrouter" {
+		t.Fatalf("expected env embedding provider_ref, got %q", config.Embedding.ProviderRef)
+	}
+	if config.Providers["openrouter"].Driver != "fantasy" {
+		t.Fatalf("expected provider registry to load, got %q", config.Providers["openrouter"].Driver)
+	}
+}
+
+// TestResolveConfig_ConfigPath verifies config path metadata is populated.
+func TestResolveConfig_ConfigPath(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "hylla.toml")
+	if err := os.WriteFile(configPath, []byte("[cli]\nlog_level = \"info\"\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	config, err := ResolveConfig(GlobalOptions{ConfigPath: configPath})
+	if err != nil {
+		t.Fatalf("resolve config: %v", err)
+	}
+	if config.Meta.ConfigPath != configPath {
+		t.Fatalf("expected config_path %q, got %q", configPath, config.Meta.ConfigPath)
+	}
+}
+
+// TestLoadConfigFile_EnvPath verifies config loading via HYLLA_CONFIG.
+func TestLoadConfigFile_EnvPath(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(configPath, []byte("[cli]\nlog_level = \"debug\"\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	t.Setenv(configPathEnv, configPath)
+
+	config, err := loadConfigFile("")
+	if err != nil {
+		t.Fatalf("load config file: %v", err)
+	}
+	if config.CLI.LogLevel != "debug" {
+		t.Fatalf("expected log level debug, got %q", config.CLI.LogLevel)
+	}
+}
+
+// TestLoadConfigFile_DefaultLocal verifies hylla.toml.local detection.
+func TestLoadConfigFile_DefaultLocal(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "hylla.toml.local"), []byte("[cli]\nlog_level = \"info\"\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("get cwd: %v", err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(originalDir) })
+
+	config, err := loadConfigFile("")
+	if err != nil {
+		t.Fatalf("load config file: %v", err)
+	}
+	if config.CLI.LogLevel != "info" {
+		t.Fatalf("expected log level info, got %q", config.CLI.LogLevel)
+	}
+}
+
+// TestLoadConfigFile_EnvPathRelativeParent verifies relative HYLLA_CONFIG resolves via parent search.
+func TestLoadConfigFile_EnvPathRelativeParent(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "hylla.toml.local")
+	if err := os.WriteFile(configPath, []byte("[cli]\nlog_level = \"warn\"\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	child := filepath.Join(root, "child")
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("get cwd: %v", err)
+	}
+	if err := os.Chdir(child); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(originalDir) })
+	t.Setenv(configPathEnv, "hylla.toml.local")
+
+	config, err := loadConfigFile("")
+	if err != nil {
+		t.Fatalf("load config file: %v", err)
+	}
+	if config.CLI.LogLevel != "warn" {
+		t.Fatalf("expected log level warn, got %q", config.CLI.LogLevel)
+	}
+}
+
+// TestMergeProviderConfig_Overrides verifies provider override merging.
+func TestMergeProviderConfig_Overrides(t *testing.T) {
+	base := core.ProviderConfig{Type: providerTypeOpenAI}
+	overrides := core.ProviderConfig{
+		Driver:          providerDriverFantasy,
+		Type:            providerTypeOpenAICompat,
+		APIKeyEnv:       "API_KEY",
+		BaseURL:         "https://example.com",
+		Headers:         map[string]string{"X-Test": "1"},
+		ObjectMode:      "tool",
+		ProviderOptions: map[string]any{"user": "hylla"},
+		UseResponsesAPI: true,
+		Organization:    "org",
+		Project:         "proj",
+		VertexProject:   "vp",
+		VertexLocation:  "loc",
+		SkipAuth:        true,
+		AzureAPIVersion: "2025-01-01-preview",
+		GoogleBackend:   "vertex",
+		GoogleProject:   "gp",
+		GoogleLocation:  "gl",
+	}
+	merged := mergeProviderConfig(base, overrides)
+	if merged.Type != providerTypeOpenAICompat {
+		t.Fatalf("expected type override, got %q", merged.Type)
+	}
+	if merged.APIKeyEnv != "API_KEY" || merged.BaseURL == "" || merged.ObjectMode == "" {
+		t.Fatalf("expected provider overrides to apply")
+	}
+}
+
+// TestMergeConfig_EnrichmentEmbedding verifies enrichment and embedding merges.
+func TestMergeConfig_EnrichmentEmbedding(t *testing.T) {
+	base := core.Config{}
+	overrides := core.Config{
+		Enrichment: core.EnrichmentConfig{
+			ProviderRef: "summary",
+			Model:       "model",
+			MaxTokens:   10,
+			Temperature: 0.3,
+			Timeout:     5,
+			RetryMax:    1,
+			BudgetCalls: 9,
+		},
+		Embedding: core.EmbeddingConfig{
+			ProviderRef:  "embed",
+			Model:        "embed-model",
+			Dimensions:   32,
+			Timeout:      7,
+			RetryMax:     2,
+			BudgetCalls:  3,
+			BudgetInputs: 100,
+		},
+	}
+	merged := mergeConfig(base, overrides)
+	if merged.Enrichment.ProviderRef != "summary" || merged.Embedding.ProviderRef != "embed" {
+		t.Fatalf("expected provider refs to merge")
+	}
+	if merged.Enrichment.MaxTokens != 10 || merged.Embedding.Dimensions != 32 {
+		t.Fatalf("expected enrichment/embedding overrides to merge")
+	}
+}
+
+// TestMergeConfig_MCPGraphs verifies MCP and graph registry merging.
+func TestMergeConfig_MCPGraphs(t *testing.T) {
+	base := core.Config{}
+	strict := true
+	discoverRepo := false
+	discoverLocal := true
+	overrides := core.Config{
+		MCP: core.MCPConfig{
+			DefaultGraph:        "remote",
+			StrictGraphRef:      &strict,
+			DiscoverRepoGraph:   &discoverRepo,
+			DiscoverLocalGraphs: &discoverLocal,
+			LocalGraphPaths:     []string{"/tmp/repo-a"},
+		},
+		Graphs: core.GraphRegistry{
+			"local":  {Backend: "dgraph", Addr: "localhost:9080", GraphDir: "/tmp/graph"},
+			"remote": {Backend: "hylla", BaseURL: "https://api.hylla.ai", AuthEnv: "HYLLA_API_KEY"},
+		},
+		Ingest: core.IngestConfig{
+			EnrichmentMode: core.EnrichmentModeEmbeddingsOnly,
+		},
+	}
+	merged := mergeConfig(base, overrides)
+	if merged.MCP.DefaultGraph != "remote" {
+		t.Fatalf("expected MCP default graph override")
+	}
+	if merged.MCP.StrictGraphRef == nil || !*merged.MCP.StrictGraphRef {
+		t.Fatalf("expected strict graph ref override")
+	}
+	if merged.MCP.DiscoverRepoGraph == nil || *merged.MCP.DiscoverRepoGraph {
+		t.Fatalf("expected discover_repo_graph override")
+	}
+	if merged.MCP.DiscoverLocalGraphs == nil || !*merged.MCP.DiscoverLocalGraphs {
+		t.Fatalf("expected discover_local_graphs override")
+	}
+	if len(merged.MCP.LocalGraphPaths) != 1 {
+		t.Fatalf("expected local graph paths override")
+	}
+	if len(merged.Graphs) != 2 {
+		t.Fatalf("expected graph registry to merge")
+	}
+	if merged.Graphs["local"].GraphDir == "" {
+		t.Fatalf("expected graph_dir override")
+	}
+	if merged.Ingest.EnrichmentMode != core.EnrichmentModeEmbeddingsOnly {
+		t.Fatalf("expected enrichment_mode override")
+	}
+}
+
+// TestApplyGlobalOverrides_MCP verifies CLI MCP overrides are applied.
+func TestApplyGlobalOverrides_MCP(t *testing.T) {
+	config := core.DefaultConfig()
+	repo := false
+	local := true
+	options := GlobalOptions{
+		MCPDiscoverRepoGraph:   &repo,
+		MCPDiscoverLocalGraphs: &local,
+		MCPLocalGraphPaths:     []string{"/tmp/repo-a"},
+	}
+	updated := applyGlobalOverrides(config, options)
+	if updated.MCP.DiscoverRepoGraph == nil || *updated.MCP.DiscoverRepoGraph {
+		t.Fatalf("expected discover_repo_graph=false override")
+	}
+	if updated.MCP.DiscoverLocalGraphs == nil || !*updated.MCP.DiscoverLocalGraphs {
+		t.Fatalf("expected discover_local_graphs=true override")
+	}
+	if len(updated.MCP.LocalGraphPaths) != 1 {
+		t.Fatalf("expected local graph paths override")
 	}
 }
