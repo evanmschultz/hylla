@@ -1,0 +1,120 @@
+// Package cli provides tests for MCP ingest helpers.
+package cli
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/mark3labs/mcp-go/mcp"
+)
+
+// TestResolveEnrichmentMode_Default verifies defaulting behavior.
+func TestResolveEnrichmentMode_Default(t *testing.T) {
+	config := defaultTestConfig()
+	mode, err := resolveEnrichmentMode("", config)
+	if err != nil {
+		t.Fatalf("resolveEnrichmentMode: %v", err)
+	}
+	if mode != config.Ingest.EnrichmentMode {
+		t.Fatalf("expected default mode %q, got %q", config.Ingest.EnrichmentMode, mode)
+	}
+}
+
+// TestResolveEnrichmentMode_Invalid verifies invalid mode handling.
+func TestResolveEnrichmentMode_Invalid(t *testing.T) {
+	if _, err := resolveEnrichmentMode("invalid", defaultTestConfig()); err == nil {
+		t.Fatalf("expected invalid mode error")
+	}
+}
+
+// TestUpdateRepoMetadata_EmbeddingsOnly verifies metadata updates for embeddings-only mode.
+func TestUpdateRepoMetadata_EmbeddingsOnly(t *testing.T) {
+	storage := &stubStorage{
+		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"}},
+		loadRepoMetadataOK: true,
+	}
+	graph := &graphTarget{
+		name:          "local",
+		backend:       "dgraph",
+		storage:       storage,
+		metadataCache: newRepoMetadataCache(1),
+	}
+	server := newTestMCPServer(storage)
+	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	if err := server.updateRepoMetadata(context.Background(), graph, repoRef, core.EnrichmentModeEmbeddingsOnly, nil, "embed-model"); err != nil {
+		t.Fatalf("updateRepoMetadata: %v", err)
+	}
+	if storage.upsertRepoMetadata.EmbeddingMode != core.EmbeddingModeContentDocstring {
+		t.Fatalf("expected content/docstring embedding mode")
+	}
+	if storage.upsertRepoMetadata.SummaryAvailable {
+		t.Fatalf("expected summary_available false")
+	}
+	if storage.upsertRepoMetadata.EmbeddingModel != "embed-model" {
+		t.Fatalf("expected embedding model set")
+	}
+}
+
+// TestEmbedQueryText_MissingProvider verifies missing provider refs error.
+func TestEmbedQueryText_MissingProvider(t *testing.T) {
+	server := newTestMCPServer(&stubStorage{})
+	server.config.Providers = core.ProviderRegistry{}
+	server.config.Embedding.ProviderRef = ""
+	if _, err := server.embedQueryText(context.Background(), "text", ""); err == nil {
+		t.Fatalf("expected missing provider error")
+	}
+}
+
+// TestHandleIngest_NilServer verifies nil server handling.
+func TestHandleIngest_NilServer(t *testing.T) {
+	var server *mcpServer
+	result, err := server.handleIngest(context.Background(), mcp.CallToolRequest{})
+	if err != nil {
+		t.Fatalf("handleIngest error: %v", err)
+	}
+	if result == nil || !result.IsError {
+		t.Fatalf("expected error result for nil server")
+	}
+}
+
+// TestTaskNotifierFromContext_NoServer verifies notifier is nil without MCP server context.
+func TestTaskNotifierFromContext_NoServer(t *testing.T) {
+	if notifier := taskNotifierFromContext(&stubLogger{}, context.Background()); notifier != nil {
+		t.Fatalf("expected nil notifier without MCP server context")
+	}
+}
+
+// TestRunIngest_NilGraph verifies nil graph errors.
+func TestRunIngest_NilGraph(t *testing.T) {
+	server := newTestMCPServer(&stubStorage{})
+	if err := server.runIngest(context.Background(), &taskState{}, nil, ingestArgs{}); err == nil {
+		t.Fatalf("expected nil graph error")
+	}
+}
+
+// TestRunIngest_GoplsMissing verifies ingest fails when gopls is unavailable.
+func TestRunIngest_GoplsMissing(t *testing.T) {
+	repoRoot := t.TempDir()
+	goMod := []byte("module example.com/repo\n\ngo 1.25\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), goMod, 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	source := []byte("package main\n\nfunc main() {}\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), source, 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	storage := &stubStorage{}
+	graph := &graphTarget{
+		name:    "local",
+		backend: "dgraph",
+		storage: storage,
+	}
+	server := newTestMCPServer(storage)
+	t.Setenv("PATH", "")
+	if err := server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{RepoDir: repoRoot}); err == nil {
+		t.Fatalf("expected gopls failure")
+	}
+}

@@ -1,0 +1,102 @@
+// Package cli provides tests for global CLI args and log level helpers.
+package cli
+
+import (
+	"testing"
+
+	"github.com/evanmschultz/hylla/internal/ports"
+)
+
+// TestParseGlobalArgs verifies flag parsing and remaining args.
+func TestParseGlobalArgs(t *testing.T) {
+	options, remaining, err := ParseGlobalArgs([]string{
+		"--config", "config.toml",
+		"--log-level", "debug",
+		"--dgraph-addr", "localhost:9080",
+		"inspect",
+	})
+	if err != nil {
+		t.Fatalf("parse args: %v", err)
+	}
+	if options.ConfigPath != "config.toml" {
+		t.Fatalf("expected config path, got %q", options.ConfigPath)
+	}
+	if options.LogLevel != "debug" {
+		t.Fatalf("expected log level, got %q", options.LogLevel)
+	}
+	if options.DgraphAddr != "localhost:9080" {
+		t.Fatalf("expected dgraph addr, got %q", options.DgraphAddr)
+	}
+	if len(remaining) != 1 || remaining[0] != "inspect" {
+		t.Fatalf("expected remaining inspect arg, got %v", remaining)
+	}
+}
+
+// TestParseGlobalArgs_MCPFlags verifies MCP discovery flags.
+func TestParseGlobalArgs_MCPFlags(t *testing.T) {
+	options, remaining, err := ParseGlobalArgs([]string{
+		"--mcp-discover-repo-graph=true",
+		"--mcp-discover-local-graphs=false",
+		"--mcp-local-graph-path", "/tmp/repo-a",
+		"--mcp-local-graph-path", "/tmp/repo-b",
+		"mcp",
+	})
+	if err != nil {
+		t.Fatalf("parse args: %v", err)
+	}
+	if options.MCPDiscoverRepoGraph == nil || !*options.MCPDiscoverRepoGraph {
+		t.Fatalf("expected repo discovery enabled")
+	}
+	if options.MCPDiscoverLocalGraphs == nil || *options.MCPDiscoverLocalGraphs {
+		t.Fatalf("expected local discovery disabled")
+	}
+	if len(options.MCPLocalGraphPaths) != 2 {
+		t.Fatalf("expected 2 local graph paths, got %v", options.MCPLocalGraphPaths)
+	}
+	if len(remaining) != 1 || remaining[0] != "mcp" {
+		t.Fatalf("expected remaining mcp arg, got %v", remaining)
+	}
+}
+
+// TestParseGlobalArgs_MCPFlagsInvalid verifies invalid boolean flags are rejected.
+func TestParseGlobalArgs_MCPFlagsInvalid(t *testing.T) {
+	if _, _, err := ParseGlobalArgs([]string{"--mcp-discover-repo-graph=maybe"}); err == nil {
+		t.Fatalf("expected error for invalid repo discovery flag")
+	}
+	if _, _, err := ParseGlobalArgs([]string{"--mcp-discover-local-graphs=maybe"}); err == nil {
+		t.Fatalf("expected error for invalid local discovery flag")
+	}
+}
+
+// TestApplyLogLevel verifies logger updates and invalid inputs.
+func TestApplyLogLevel(t *testing.T) {
+	cases := []struct {
+		value string
+		level ports.LogLevel
+	}{
+		{value: "debug", level: ports.LogLevelDebug},
+		{value: "info", level: ports.LogLevelInfo},
+		{value: "warn", level: ports.LogLevelWarn},
+		{value: "warning", level: ports.LogLevelWarn},
+		{value: "error", level: ports.LogLevelError},
+	}
+	for _, testCase := range cases {
+		logger := &stubLogger{}
+		if err := ApplyLogLevel(logger, testCase.value); err != nil {
+			t.Fatalf("apply log level %q: %v", testCase.value, err)
+		}
+		if logger.level != testCase.level {
+			t.Fatalf("expected %v for %q, got %v", testCase.level, testCase.value, logger.level)
+		}
+	}
+
+	if err := ApplyLogLevel(&stubLogger{}, ""); err != nil {
+		t.Fatalf("expected no error for empty log level")
+	}
+	if err := ApplyLogLevel(nil, "debug"); err == nil {
+		t.Fatalf("expected error for nil logger")
+	}
+	if err := ApplyLogLevel(&stubLogger{}, "invalid"); err == nil {
+		t.Fatalf("expected error for invalid log level")
+	}
+}

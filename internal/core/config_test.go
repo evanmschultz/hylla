@@ -1,0 +1,59 @@
+// Package core provides tests for core configuration helpers.
+package core
+
+import "testing"
+
+// TestDefaultConfig_Values verifies defaults remain stable.
+func TestDefaultConfig_Values(t *testing.T) {
+	config := DefaultConfig()
+	if config.Dgraph.Addr == "" {
+		t.Fatalf("expected default Dgraph addr to be set")
+	}
+	if config.Embedding.Model == "" {
+		t.Fatalf("expected default embedding model to be set")
+	}
+	if config.Providers == nil {
+		t.Fatalf("expected providers registry to be initialized")
+	}
+	if config.MCP.DefaultGraph == "" {
+		t.Fatalf("expected default MCP graph to be set")
+	}
+	if config.MCP.StrictGraphRef == nil || !*config.MCP.StrictGraphRef {
+		t.Fatalf("expected strict graph ref to default true")
+	}
+	if config.MCP.DiscoverRepoGraph == nil || !*config.MCP.DiscoverRepoGraph {
+		t.Fatalf("expected discover_repo_graph to default true")
+	}
+	if config.MCP.DiscoverLocalGraphs == nil || *config.MCP.DiscoverLocalGraphs {
+		t.Fatalf("expected discover_local_graphs to default false")
+	}
+	if config.Ingest.EnrichmentMode != EnrichmentModeFull {
+		t.Fatalf("expected default enrichment mode to be %q", EnrichmentModeFull)
+	}
+}
+
+// TestStructuredOutputSchema_JSONSchemaObject verifies JSON schema conversion.
+func TestStructuredOutputSchema_JSONSchemaObject(t *testing.T) {
+	schema := StructuredOutputSchema{
+		Properties: map[string]any{
+			"summary": map[string]any{"type": "string"},
+		},
+		Required: []string{"summary"},
+		Strict:   true,
+	}
+	result := schema.JSONSchemaObject()
+	if result["type"] != "object" {
+		t.Fatalf("expected object type, got %#v", result["type"])
+	}
+	if result["additionalProperties"] != false {
+		t.Fatalf("expected additionalProperties=false when strict")
+	}
+}
+
+// TestRepoRef_String verifies RepoRef formatting.
+func TestRepoRef_String(t *testing.T) {
+	ref := RepoRef{RepoID: "repo", Branch: "main"}
+	if ref.String() != "repo@main" {
+		t.Fatalf("expected repo@main, got %q", ref.String())
+	}
+}

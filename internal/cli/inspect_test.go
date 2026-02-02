@@ -1,0 +1,264 @@
+// Package cli provides tests for inspect helpers.
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/evanmschultz/hylla/internal/core"
+)
+
+// TestParseInspectArgs_Defaults verifies default inspect options.
+func TestParseInspectArgs_Defaults(t *testing.T) {
+	opts, err := parseInspectArgs([]string{})
+	if err != nil {
+		t.Fatalf("parse args: %v", err)
+	}
+	if opts.RepoDir != "" {
+		t.Fatalf("expected empty repo dir, got %q", opts.RepoDir)
+	}
+	if opts.Enrich {
+		t.Fatalf("expected enrich default false")
+	}
+}
+
+// TestResolveRepoRoot_GoMod verifies repo root detection with go.mod.
+func TestResolveRepoRoot_GoMod(t *testing.T) {
+	root := t.TempDir()
+	goMod := filepath.Join(root, "go.mod")
+	if err := os.WriteFile(goMod, []byte("module example.com/test\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	nested := filepath.Join(root, "nested", "dir")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	resolved, err := resolveRepoRoot(nested)
+	if err != nil {
+		t.Fatalf("resolve repo root: %v", err)
+	}
+	if resolved != root {
+		t.Fatalf("expected root %q, got %q", root, resolved)
+	}
+}
+
+// TestFindRepoRoot_NotFound verifies error when repo root is missing.
+func TestFindRepoRoot_NotFound(t *testing.T) {
+	root := t.TempDir()
+	_, err := findRepoRoot(root)
+	if err == nil {
+		t.Fatalf("expected error when repo root missing")
+	}
+}
+
+// TestModulePathFromGoMod verifies module path parsing.
+func TestModulePathFromGoMod(t *testing.T) {
+	root := t.TempDir()
+	goMod := filepath.Join(root, "go.mod")
+	if err := os.WriteFile(goMod, []byte("module example.com/test\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	path, err := modulePathFromGoMod(root)
+	if err != nil {
+		t.Fatalf("module path: %v", err)
+	}
+	if path != "example.com/test" {
+		t.Fatalf("expected module path, got %q", path)
+	}
+}
+
+// TestCollectGoFiles_SkipsDirectories verifies file discovery skips ignored dirs.
+func TestCollectGoFiles_SkipsDirectories(t *testing.T) {
+	root := t.TempDir()
+	files := []string{
+		filepath.Join(root, "main.go"),
+		filepath.Join(root, "pkg", "pkg.go"),
+		filepath.Join(root, "vendor", "vend.go"),
+		filepath.Join(root, "testdata", "fixture.go"),
+	}
+	for _, file := range files {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(file, []byte("package main\n"), 0o600); err != nil {
+			t.Fatalf("write file: %v", err)
+		}
+	}
+	found, err := collectGoFiles(root)
+	if err != nil {
+		t.Fatalf("collect go files: %v", err)
+	}
+	joined := strings.Join(found, ",")
+	if !strings.Contains(joined, "main.go") || !strings.Contains(joined, "pkg.go") {
+		t.Fatalf("expected main.go and pkg.go, got %v", found)
+	}
+	if strings.Contains(joined, "vendor") || strings.Contains(joined, "testdata") {
+		t.Fatalf("expected vendor/testdata to be skipped, got %v", found)
+	}
+}
+
+// TestUniqueIDs verifies ID de-duplication helpers.
+func TestUniqueIDs(t *testing.T) {
+	blocks := []core.Block{{ID: "a"}, {ID: "a"}, {ID: "b"}}
+	packages := []core.Package{{ID: "p"}, {ID: ""}, {ID: "p2"}}
+	projects := []core.Project{{ID: "x"}, {ID: "x"}, {ID: "y"}}
+
+	if got := uniqueBlockIDs(blocks); len(got) != 2 {
+		t.Fatalf("expected 2 block ids, got %d", len(got))
+	}
+	if got := uniquePackageIDs(packages); len(got) != 2 {
+		t.Fatalf("expected 2 package ids, got %d", len(got))
+	}
+	if got := uniqueProjectIDs(projects); len(got) != 2 {
+		t.Fatalf("expected 2 project ids, got %d", len(got))
+	}
+}
+
+// TestResolveModels verifies model selection behavior.
+func TestResolveModels(t *testing.T) {
+	options := inspectOptions{}
+	config := core.DefaultConfig()
+
+	model := resolveSummaryModel(options, config)
+	if model == "" {
+		t.Fatalf("expected summary model to be resolved")
+	}
+
+	embedding := resolveEmbeddingModel(options, config)
+	if embedding == "" {
+		t.Fatalf("expected embedding model to be resolved")
+	}
+}
+
+// TestResolveTimeout verifies timeout selection.
+func TestResolveTimeout(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Enrichment.Timeout = 10 * time.Second
+	config.Embedding.Timeout = 20 * time.Second
+	if resolveTimeout(config) != 20*time.Second {
+		t.Fatalf("expected embedding timeout to win")
+	}
+}
+
+// TestMaxInt64 verifies the max int64 sentinel.
+func TestMaxInt64(t *testing.T) {
+	if maxInt64() <= 0 {
+		t.Fatalf("expected positive max int64")
+	}
+}
+
+// TestBatchIDs verifies batch ID extraction.
+func TestBatchIDs(t *testing.T) {
+	batch := core.StructuralBatch{
+		Blocks: []core.Block{{ID: "a"}, {ID: "b"}, {ID: "a"}},
+		Packages: []core.Package{
+			{ID: "p"},
+		},
+		Projects: []core.Project{
+			{ID: "x"},
+		},
+	}
+	blocks, packages, projects := batchIDs(batch)
+	if len(blocks) != 2 || len(packages) != 1 || len(projects) != 1 {
+		t.Fatalf("unexpected batch ids: %v %v %v", blocks, packages, projects)
+	}
+}
+
+// TestRunInspect_NoGoFiles verifies early error when repo has no Go files.
+func TestRunInspect_NoGoFiles(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/test\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.DefaultConfig()}
+	err := runner.runInspect(contextBackground(), []string{"--repo-dir", root})
+	if err == nil || !strings.Contains(err.Error(), "no Go files") {
+		t.Fatalf("expected no Go files error, got %v", err)
+	}
+}
+
+// TestRunInspect_InvalidRepo verifies invalid repo paths surface errors.
+func TestRunInspect_InvalidRepo(t *testing.T) {
+	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.DefaultConfig()}
+	err := runner.runInspect(contextBackground(), []string{"--repo-dir", filepath.Join(t.TempDir(), "missing")})
+	if err == nil || !strings.Contains(err.Error(), "stat repo dir") {
+		t.Fatalf("expected stat error, got %v", err)
+	}
+}
+
+// TestRunInspectEnrichment_MissingDgraph verifies early Dgraph error.
+func TestRunInspectEnrichment_MissingDgraph(t *testing.T) {
+	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.Config{}}
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{})
+	if err == nil || !strings.Contains(err.Error(), "dgraph address") {
+		t.Fatalf("expected dgraph address error, got %v", err)
+	}
+}
+
+// TestRunInspectEnrichment_NilRunner verifies nil runner handling.
+func TestRunInspectEnrichment_NilRunner(t *testing.T) {
+	var runner *Runner
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{})
+	if err == nil || !strings.Contains(err.Error(), "runner is nil") {
+		t.Fatalf("expected runner nil error, got %v", err)
+	}
+}
+
+// TestRunInspectEnrichment_InvalidSummaryProvider verifies summary provider errors surface.
+func TestRunInspectEnrichment_InvalidSummaryProvider(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Dgraph.Addr = "localhost:9080"
+	config.Enrichment.ProviderRef = "missing"
+	runner := &Runner{logger: &stubLogger{}, storage: nil, config: config}
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{})
+	if err == nil || !strings.Contains(err.Error(), "summary provider_ref") {
+		t.Fatalf("expected summary provider_ref error, got %v", err)
+	}
+}
+
+// TestRunInspectEnrichment_MissingEmbeddingProvider verifies embedding provider errors surface.
+func TestRunInspectEnrichment_MissingEmbeddingProvider(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Dgraph.Addr = "localhost:9080"
+	config.Providers = core.ProviderRegistry{
+		"summary": {
+			Driver:  providerDriverFantasy,
+			Type:    providerTypeOpenAICompat,
+			BaseURL: "https://example.com/v1",
+		},
+	}
+	config.Enrichment.ProviderRef = "summary"
+	config.Embedding.ProviderRef = "missing"
+	runner := &Runner{logger: &stubLogger{}, storage: nil, config: config}
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{})
+	if err == nil || !strings.Contains(err.Error(), "provider_ref") {
+		t.Fatalf("expected provider_ref error, got %v", err)
+	}
+}
+
+// TestResolveSummaryModel_Overrides verifies summary model resolution precedence.
+func TestResolveSummaryModel_Overrides(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Enrichment.Model = "custom-model"
+	if model := resolveSummaryModel(inspectOptions{SummaryModel: "override"}, config); model != "override" {
+		t.Fatalf("expected override model, got %q", model)
+	}
+	if model := resolveSummaryModel(inspectOptions{}, config); model != "custom-model" {
+		t.Fatalf("expected config model, got %q", model)
+	}
+}
+
+// TestResolveEmbeddingModel_Overrides verifies embedding model resolution precedence.
+func TestResolveEmbeddingModel_Overrides(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Embedding.Model = "embed-default"
+	if model := resolveEmbeddingModel(inspectOptions{EmbeddingModel: "embed-override"}, config); model != "embed-override" {
+		t.Fatalf("expected embedding override, got %q", model)
+	}
+	if model := resolveEmbeddingModel(inspectOptions{}, config); model != "embed-default" {
+		t.Fatalf("expected embedding config model, got %q", model)
+	}
+}
