@@ -57,6 +57,10 @@ Hylla's Go ingest relies on two external components:
 
 - `gopls` is required on the system PATH. Install with `go install golang.org/x/tools/gopls@latest`
   and ensure `GOBIN` (or `$GOPATH/bin`) is on PATH.
+- `golangci-lint` **v2** is required to match CI. Install with:
+  `curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b "$(go env GOPATH)/bin" v2.8.0`
+  and ensure `GOBIN` (or `$GOPATH/bin`) is on PATH. Older v1 installs will
+  fail because `.golangci.yml` uses the v2 config format.
 - Tree-sitter is used via Go bindings in the Hylla binary (no separate runtime
   binary). When building from source, a C toolchain may be required by the
   bindings; prebuilt releases avoid this.
@@ -515,6 +519,12 @@ Details live in `docs/CI_ALLOWLIST_AUTOMATION.md`.
 Issue guidance: when a model fails the allowlist check, users should update to
 the latest Hylla release first. MCP issue templates should include the
 installed version and latest release version for verification.
+
+### OSS launch checklist (planned)
+
+Before making the repo public, complete the checklist in
+`docs/OSS_RELEASE_CHECKLIST.md` (branch protections, CODE_OF_CONDUCT,
+CONTRIBUTING, SECURITY, templates, CODEOWNERS, release workflow, etc).
 
 ### Prompt caching (planned)
 
