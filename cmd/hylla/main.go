@@ -57,7 +57,7 @@ func main() {
 		logger.Error("hylla storage init failed", "err", err)
 		os.Exit(1)
 	}
-	runner := cli.NewRunner(logger, storage, config)
+	runner := cli.NewRunner(logger, storage, config, schema, options)
 
 	if err := runner.Run(ctx, remaining); err != nil {
 		logger.Error("hylla cli failed", "err", err)

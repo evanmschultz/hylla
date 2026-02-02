@@ -15,11 +15,19 @@ type Runner struct {
 	logger  ports.Logger      // logger reports CLI lifecycle events.
 	storage ports.StoragePort // storage writes structural/enrichment data.
 	config  core.Config       // config holds resolved CLI defaults.
+	schema  string            // schema holds the Dgraph schema text.
+	options GlobalOptions     // options capture CLI overrides for refresh.
 }
 
 // NewRunner builds a CLI runner for the current process.
-func NewRunner(logger ports.Logger, storage ports.StoragePort, config core.Config) *Runner {
-	return &Runner{logger: logger, storage: storage, config: config}
+func NewRunner(logger ports.Logger, storage ports.StoragePort, config core.Config, schema string, options GlobalOptions) *Runner {
+	return &Runner{
+		logger:  logger,
+		storage: storage,
+		config:  config,
+		schema:  schema,
+		options: options,
+	}
 }
 
 // Run drives the CLI lifecycle for a single invocation.
@@ -37,6 +45,10 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 	switch strings.TrimSpace(args[0]) {
 	case "inspect":
 		return r.runInspect(ctx, args[1:])
+	case "llm-config":
+		return r.runLLMConfig(ctx)
+	case "mcp":
+		return r.runMCP(ctx, args[1:])
 	default:
 		return fmt.Errorf("unknown command %q", strings.TrimSpace(args[0]))
 	}

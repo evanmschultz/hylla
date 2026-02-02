@@ -23,6 +23,9 @@ type RepoMetadata struct {
 	SchemaRev           string          // SchemaRev records the schema revision used during ingest.
 	EnrichmentModels    string          // EnrichmentModels records summary model selections as JSON.
 	EmbeddingModel      string          // EmbeddingModel records the embedding model selection.
+	EnrichmentMode      string          // EnrichmentMode selects structural_only|embeddings_only|full_enrichment.
+	SummaryAvailable    bool            // SummaryAvailable reports whether summaries exist for this repo_ref.
+	EmbeddingMode       string          // EmbeddingMode reports the embedding mode used for this repo_ref.
 }
 
 // RepoIndexBranch captures the activation index for a single branch.

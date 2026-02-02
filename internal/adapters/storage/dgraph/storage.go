@@ -53,6 +53,21 @@ func (s *Storage) InstallSchema(ctx context.Context) error {
 	return nil
 }
 
+// Query executes a read-only DQL query with optional variables.
+func (s *Storage) Query(ctx context.Context, query string, vars map[string]string) ([]byte, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(vars) == 0 {
+		return client.Query(ctx, query)
+	}
+	return client.QueryWithVars(ctx, query, vars)
+}
+
 // WriteStructural persists a structural ingest batch in Dgraph.
 func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatch) error {
 	if s == nil {

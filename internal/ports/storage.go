@@ -11,6 +11,8 @@ import (
 type StoragePort interface {
 	// InstallSchema applies the canonical schema to the backing store.
 	InstallSchema(ctx context.Context) error
+	// Query executes a read-only DQL query with optional variables.
+	Query(ctx context.Context, query string, vars map[string]string) ([]byte, error)
 	// WriteStructural persists a single structural batch for a run.
 	WriteStructural(ctx context.Context, batch core.StructuralBatch) error
 	// LookupProjects returns latest project metadata for the provided IDs.

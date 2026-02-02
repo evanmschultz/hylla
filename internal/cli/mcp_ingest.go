@@ -1,0 +1,422 @@
+// Package cli wires CLI commands to application services.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	dgraphledger "github.com/evanmschultz/hylla/internal/adapters/ledger/dgraph"
+	"github.com/evanmschultz/hylla/internal/adapters/lsp/gopls"
+	"github.com/evanmschultz/hylla/internal/adapters/parser/treesitter"
+	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ingest/embeddings"
+	"github.com/evanmschultz/hylla/internal/ingest/enrichment"
+	"github.com/evanmschultz/hylla/internal/ingest/structural"
+	"github.com/evanmschultz/hylla/internal/ports"
+	"github.com/evanmschultz/hylla/resources/prompts"
+	"github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+)
+
+// handleIngest schedules a repo ingest task.
+func (s *mcpServer) handleIngest(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if s == nil {
+		return toolError(fmt.Errorf("mcp server is nil"))
+	}
+	var args ingestArgs
+	if err := req.BindArguments(&args); err != nil {
+		return toolError(fmt.Errorf("parse arguments: %w", err))
+	}
+	graph, err := s.registry.selectGraph(args.GraphRef)
+	if err != nil {
+		return toolError(err)
+	}
+	notify := taskNotifierFromContext(s.logger, ctx)
+	task, err := s.tasks.Start(context.Background(), "ingest", notify, func(taskCtx context.Context, state *taskState) error {
+		return s.runIngest(taskCtx, state, graph, args)
+	})
+	if err != nil {
+		return toolError(err)
+	}
+	return toolResult(map[string]any{
+		"task": task,
+	})
+}
+
+// taskNotifierFromContext returns a notifier that emits MCP progress updates.
+func taskNotifierFromContext(logger ports.Logger, ctx context.Context) taskNotifier {
+	server := mcpserver.ServerFromContext(ctx)
+	if server == nil {
+		return nil
+	}
+	return func(task taskRecord) {
+		payload := map[string]any{
+			"task_id":  task.ID,
+			"status":   task.Status,
+			"progress": task.Progress,
+			"total":    task.Total,
+			"message":  task.Message,
+			"error":    task.Error,
+		}
+		if err := server.SendNotificationToClient(ctx, "hylla.task.progress", payload); err != nil && logger != nil {
+			logger.Warn("mcp notify failed", "err", err)
+		}
+	}
+}
+
+// runIngest executes a full ingest pipeline for MCP.
+func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *graphTarget, args ingestArgs) error {
+	if s == nil {
+		return fmt.Errorf("mcp server is nil")
+	}
+	if graph == nil {
+		return fmt.Errorf("graph target is nil")
+	}
+	state.Update(5, 100, "resolving repo root")
+	repoRoot, err := resolveRepoRoot(args.RepoDir)
+	if err != nil {
+		return err
+	}
+	repoID := strings.TrimSpace(args.RepoID)
+	if repoID == "" {
+		modulePath, err := modulePathFromGoMod(repoRoot)
+		if err != nil {
+			s.logger.Warn("module path unavailable; falling back to repo dir name", "err", err, "repo_root", repoRoot)
+		} else {
+			repoID = strings.TrimSpace(modulePath)
+		}
+	}
+	if repoID == "" {
+		repoID = filepath.Base(repoRoot)
+		s.logger.Warn("repo id derived from path", "repo_id", repoID, "repo_root", repoRoot)
+	}
+
+	branch := strings.TrimSpace(args.Branch)
+	commit := strings.TrimSpace(args.Commit)
+	if branch == "" || commit == "" {
+		foundBranch, foundCommit, err := gitMetadata(ctx, repoRoot)
+		if err != nil {
+			s.logger.Warn("git metadata unavailable", "err", err)
+		}
+		if branch == "" {
+			branch = strings.TrimSpace(foundBranch)
+		}
+		if commit == "" {
+			commit = strings.TrimSpace(foundCommit)
+		}
+	}
+	if branch == "" {
+		branch = "main"
+	}
+	if commit == "" {
+		commit = "ingest"
+	}
+
+	runID := strings.TrimSpace(args.RunID)
+	if runID == "" {
+		runID = fmt.Sprintf("ingest-%s", time.Now().UTC().Format("20060102T150405Z"))
+	}
+
+	state.Update(15, 100, "collecting files")
+	files, err := collectGoFiles(repoRoot)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("no Go files found under %s", repoRoot)
+	}
+	if s.config.Ingest.MaxFiles > 0 && len(files) > s.config.Ingest.MaxFiles {
+		files = files[:s.config.Ingest.MaxFiles]
+		s.logger.Warn("ingest file list capped by config", "max_files", s.config.Ingest.MaxFiles)
+	}
+
+	state.Update(25, 100, "starting parser and LSP")
+	parser := treesitter.New()
+	lspCtx := ctx
+	if s.config.LSP.Timeout > 0 {
+		var cancel context.CancelFunc
+		lspCtx, cancel = context.WithTimeout(ctx, s.config.LSP.Timeout)
+		defer cancel()
+	}
+	lspClient, err := gopls.New(lspCtx, repoRoot)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = lspClient.Close()
+	}()
+
+	storage, err := graph.requireDgraphStorage()
+	if err != nil {
+		return err
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		return fmt.Errorf("install schema: %w", err)
+	}
+	service, err := structural.NewService(parser, lspClient, storage)
+	if err != nil {
+		return err
+	}
+	req := structural.Request{
+		RepoRef:         core.RepoRef{RepoID: repoID, Branch: branch},
+		RunID:           runID,
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          commit,
+		FilePaths:       files,
+		DefinitionPaths: files,
+	}
+
+	state.Update(45, 100, "running structural ingest")
+	batch, err := service.IngestWithBatch(ctx, req)
+	if err != nil {
+		return err
+	}
+
+	mode, err := resolveEnrichmentMode(args.EnrichmentMode, s.config)
+	if err != nil {
+		return err
+	}
+
+	state.Update(65, 100, "running enrichment")
+	var enrichmentModel *core.EnrichmentModel
+	embeddingModel := resolveEmbeddingModel(inspectOptions{}, s.config)
+	switch mode {
+	case core.EnrichmentModeStructuralOnly:
+		embeddingModel = ""
+	case core.EnrichmentModeEmbeddingsOnly:
+		if err := s.runEmbeddingsOnly(ctx, graph, req, batch); err != nil {
+			return err
+		}
+	case core.EnrichmentModeFull:
+		model, err := s.runFullEnrichment(ctx, graph, req, batch)
+		if err != nil {
+			return err
+		}
+		enrichmentModel = &model
+	default:
+		return fmt.Errorf("unknown enrichment_mode %q", mode)
+	}
+
+	state.Update(90, 100, "updating repo metadata")
+	if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, mode, enrichmentModel, embeddingModel); err != nil {
+		return err
+	}
+	state.Update(100, 100, "ingest complete")
+	return nil
+}
+
+// resolveEnrichmentMode validates enrichment_mode overrides.
+func resolveEnrichmentMode(value string, config core.Config) (string, error) {
+	mode := strings.TrimSpace(value)
+	if mode == "" {
+		mode = strings.TrimSpace(config.Ingest.EnrichmentMode)
+	}
+	if mode == "" {
+		mode = core.EnrichmentModeFull
+	}
+	switch mode {
+	case core.EnrichmentModeStructuralOnly, core.EnrichmentModeEmbeddingsOnly, core.EnrichmentModeFull:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("invalid enrichment_mode %q", mode)
+	}
+}
+
+// runEmbeddingsOnly executes the embedding-only pipeline.
+func (s *mcpServer) runEmbeddingsOnly(ctx context.Context, graph *graphTarget, req structural.Request, batch core.StructuralBatch) error {
+	factory := newProviderFactory(s.logger, s.config)
+	embeddingRef, err := resolveEmbeddingProviderRef(s.config)
+	if err != nil {
+		return err
+	}
+	embedder, err := factory.buildEmbeddingProvider(embeddingRef)
+	if err != nil {
+		return err
+	}
+	service, err := embeddings.NewService(graph.storage, embedder, s.logger)
+	if err != nil {
+		return err
+	}
+	blockIDs, packageIDs, projectIDs := batchIDs(batch)
+	return service.Run(ctx, embeddings.Request{
+		RepoRef:               req.RepoRef,
+		RunID:                 req.RunID,
+		VersionStart:          req.Version.Start,
+		BlockIDs:              blockIDs,
+		PackageIDs:            packageIDs,
+		ProjectIDs:            projectIDs,
+		EmbeddingModel:        resolveEmbeddingModel(inspectOptions{}, s.config),
+		EmbeddingDimensions:   s.config.Embedding.Dimensions,
+		EmbeddingRetryMax:     s.config.Embedding.RetryMax,
+		EmbeddingBudgetCalls:  s.config.Embedding.BudgetCalls,
+		EmbeddingBudgetInputs: s.config.Embedding.BudgetInputs,
+		Timeout:               s.config.Embedding.Timeout,
+	})
+}
+
+// runFullEnrichment executes the full enrichment pipeline.
+func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, req structural.Request, batch core.StructuralBatch) (core.EnrichmentModel, error) {
+	if strings.TrimSpace(graph.addr) == "" {
+		return core.EnrichmentModel{}, fmt.Errorf("graph dgraph addr is empty")
+	}
+	factory := newProviderFactory(s.logger, s.config)
+	summaryRef, err := resolveSummaryProviderRef(inspectOptions{}, s.config)
+	if err != nil {
+		return core.EnrichmentModel{}, err
+	}
+	embeddingRef, err := resolveEmbeddingProviderRef(s.config)
+	if err != nil {
+		return core.EnrichmentModel{}, err
+	}
+	summarizer, summaryMeta, err := factory.buildSummaryProvider(summaryRef)
+	if err != nil {
+		return core.EnrichmentModel{}, err
+	}
+	embedder, err := factory.buildEmbeddingProvider(embeddingRef)
+	if err != nil {
+		return core.EnrichmentModel{}, err
+	}
+	summaryModel := resolveSummaryModel(inspectOptions{}, s.config)
+	embeddingModel := resolveEmbeddingModel(inspectOptions{}, s.config)
+
+	ledgerClient, err := dgraphstore.Open(graph.addr)
+	if err != nil {
+		return core.EnrichmentModel{}, fmt.Errorf("ledger client: %w", err)
+	}
+	defer func() {
+		_ = ledgerClient.Close()
+	}()
+	ledger, err := dgraphledger.NewLedger(ledgerClient)
+	if err != nil {
+		return core.EnrichmentModel{}, fmt.Errorf("ledger: %w", err)
+	}
+	templates, err := prompts.NewTemplateStore()
+	if err != nil {
+		return core.EnrichmentModel{}, fmt.Errorf("template store: %w", err)
+	}
+	service, err := enrichment.NewService(graph.storage, ledger, summarizer, embedder, templates, s.logger)
+	if err != nil {
+		return core.EnrichmentModel{}, fmt.Errorf("enrichment service: %w", err)
+	}
+
+	blockIDs, packageIDs, projectIDs := batchIDs(batch)
+	if err := service.CreateTasks(ctx, enrichment.CreateTasksRequest{
+		RepoRef:      req.RepoRef,
+		RunID:        req.RunID,
+		VersionStart: req.Version.Start,
+		BlockIDs:     blockIDs,
+		PackageIDs:   packageIDs,
+		ProjectIDs:   projectIDs,
+	}); err != nil {
+		return core.EnrichmentModel{}, fmt.Errorf("create enrichment tasks: %w", err)
+	}
+	if err := service.Run(ctx, enrichment.Request{
+		RepoRef:               req.RepoRef,
+		RunID:                 req.RunID,
+		VersionStart:          req.Version.Start,
+		SummaryProvider:       summaryMeta.Provider,
+		SummaryInterface:      summaryMeta.Interface,
+		SummaryVersion:        s.config.Enrichment.Version,
+		SummaryModel:          summaryModel,
+		SummaryMaxTokens:      s.config.Enrichment.MaxTokens,
+		SummaryTemperature:    s.config.Enrichment.Temperature,
+		SummaryRetryMax:       s.config.Enrichment.RetryMax,
+		SummaryBudgetCalls:    s.config.Enrichment.BudgetCalls,
+		EmbeddingModel:        embeddingModel,
+		EmbeddingDimensions:   s.config.Embedding.Dimensions,
+		EmbeddingRetryMax:     s.config.Embedding.RetryMax,
+		EmbeddingBudgetCalls:  s.config.Embedding.BudgetCalls,
+		EmbeddingBudgetInputs: s.config.Embedding.BudgetInputs,
+		Timeout:               resolveTimeout(s.config),
+	}); err != nil {
+		return core.EnrichmentModel{}, err
+	}
+	return core.EnrichmentModel{
+		Provider:    summaryMeta.Provider,
+		Interface:   summaryMeta.Interface,
+		Model:       summaryModel,
+		Version:     s.config.Enrichment.Version,
+		Temperature: s.config.Enrichment.Temperature,
+	}, nil
+}
+
+// updateRepoMetadata writes enrichment availability for the repo.
+func (s *mcpServer) updateRepoMetadata(ctx context.Context, graph *graphTarget, repoRef core.RepoRef, mode string, model *core.EnrichmentModel, embeddingModel string) error {
+	storage, err := graph.requireDgraphStorage()
+	if err != nil {
+		return err
+	}
+	metadata, _, err := storage.LoadRepoMetadata(ctx, repoRef)
+	if err != nil {
+		return err
+	}
+	if metadata.RepoRef.RepoID == "" {
+		metadata.RepoRef = repoRef
+	}
+	metadata.EnrichmentMode = mode
+	switch mode {
+	case core.EnrichmentModeFull:
+		metadata.SummaryAvailable = true
+		metadata.EmbeddingMode = core.EmbeddingModeSummaryContentDocstring
+	case core.EnrichmentModeEmbeddingsOnly:
+		metadata.SummaryAvailable = false
+		metadata.EmbeddingMode = core.EmbeddingModeContentDocstring
+	default:
+		metadata.SummaryAvailable = false
+		metadata.EmbeddingMode = core.EmbeddingModeNone
+	}
+	metadata.EmbeddingModel = embeddingModel
+	if model != nil {
+		raw, err := json.Marshal(model)
+		if err != nil {
+			return fmt.Errorf("marshal enrichment model: %w", err)
+		}
+		metadata.EnrichmentModels = string(raw)
+	} else {
+		metadata.EnrichmentModels = ""
+	}
+	if err := storage.UpsertRepoMetadata(ctx, metadata); err != nil {
+		return err
+	}
+	graph.setRepoMetadata(repoRef, metadata, true)
+	return nil
+}
+
+// embedQueryText produces a single embedding for a text query.
+func (s *mcpServer) embedQueryText(ctx context.Context, text string, overrideModel string) ([]float32, error) {
+	factory := newProviderFactory(s.logger, s.config)
+	embeddingRef, err := resolveEmbeddingProviderRef(s.config)
+	if err != nil {
+		return nil, err
+	}
+	embedder, err := factory.buildEmbeddingProvider(embeddingRef)
+	if err != nil {
+		return nil, err
+	}
+	model := strings.TrimSpace(overrideModel)
+	if model == "" {
+		model = resolveEmbeddingModel(inspectOptions{}, s.config)
+	}
+	if model == "" {
+		return nil, fmt.Errorf("embedding model is empty")
+	}
+	result, err := embedder.Embed(ctx, core.EmbeddingRequest{
+		Model:      model,
+		Inputs:     []string{text},
+		Dimensions: s.config.Embedding.Dimensions,
+		Timeout:    s.config.Embedding.Timeout,
+		RetryMax:   s.config.Embedding.RetryMax,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Vectors) == 0 {
+		return nil, fmt.Errorf("embedding provider returned no vectors")
+	}
+	return result.Vectors[0], nil
+}

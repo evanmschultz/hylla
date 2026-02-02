@@ -38,6 +38,9 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 			schema_rev
 			enrichment_models
 			embedding_model
+			enrichment_mode
+			summary_available
+			embedding_mode
 		}
 	}`, repoRef.String())
 	raw, err := client.Query(ctx, query)
@@ -59,6 +62,9 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 			SchemaRev           string `json:"schema_rev"`
 			EnrichmentModels    string `json:"enrichment_models"`
 			EmbeddingModel      string `json:"embedding_model"`
+			EnrichmentMode      string `json:"enrichment_mode"`
+			SummaryAvailable    bool   `json:"summary_available"`
+			EmbeddingMode       string `json:"embedding_mode"`
 		} `json:"q"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -92,6 +98,9 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 		SchemaRev:           node.SchemaRev,
 		EnrichmentModels:    node.EnrichmentModels,
 		EmbeddingModel:      node.EmbeddingModel,
+		EnrichmentMode:      node.EnrichmentMode,
+		SummaryAvailable:    node.SummaryAvailable,
+		EmbeddingMode:       node.EmbeddingMode,
 	}, true, nil
 }
 
@@ -143,6 +152,9 @@ func (s *Storage) UpsertRepoMetadata(ctx context.Context, metadata core.RepoMeta
 	writeString(builder, subject, "schema_rev", metadata.SchemaRev)
 	writeString(builder, subject, "enrichment_models", metadata.EnrichmentModels)
 	writeString(builder, subject, "embedding_model", metadata.EmbeddingModel)
+	writeString(builder, subject, "enrichment_mode", metadata.EnrichmentMode)
+	writeBool(builder, subject, "summary_available", metadata.SummaryAvailable)
+	writeString(builder, subject, "embedding_mode", metadata.EmbeddingMode)
 	nquads := strings.TrimSpace(builder.String())
 	if nquads == "" {
 		return nil

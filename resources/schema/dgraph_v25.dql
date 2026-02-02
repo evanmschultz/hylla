@@ -29,11 +29,11 @@ build_goarch: [string] @index(exact) .
 build_tags: [string] @index(exact) .
 
 # code.Block predicates
-content: string .
+content: string @index(term) .
 content_embedding: float32vector @index(hnsw(metric:"cosine")) .
-summary: string .
+summary: string @index(term) .
 summary_embedding: float32vector @index(hnsw(metric:"cosine")) .
-docstring: string .
+docstring: string @index(term) .
 docstring_embedding: float32vector @index(hnsw(metric:"cosine")) .
 docstring_accuracy: string @index(hash) .
 docstring_completeness: string @index(hash) .
@@ -89,6 +89,9 @@ current_snapshot: int .
 snapshot_ledger: string .
 enrichment_models: string .
 embedding_model: string .
+enrichment_mode: string @index(hash) .
+summary_available: bool @index(bool) .
+embedding_mode: string @index(hash) .
 
 # repo.Index predicates
 index_json: string .
@@ -250,6 +253,9 @@ type repo.Metadata {
   snapshot_ledger
   enrichment_models
   embedding_model
+  enrichment_mode
+  summary_available
+  embedding_mode
 }
 
 type repo.Index {

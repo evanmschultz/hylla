@@ -5,12 +5,63 @@ import "time"
 
 // Config captures runtime configuration resolved from files, env, and CLI flags.
 type Config struct {
-	Dgraph     DgraphConfig     `toml:"dgraph"`
-	CLI        CLIConfig        `toml:"cli"`
+	// Meta holds non-serialized config metadata.
+	Meta ConfigMeta `toml:"-"`
+	// Dgraph configures the Dgraph connection.
+	Dgraph DgraphConfig `toml:"dgraph"`
+	// MCP configures the MCP server defaults.
+	MCP MCPConfig `toml:"mcp"`
+	// Graphs registers named graph backends for MCP.
+	Graphs GraphRegistry `toml:"graphs"`
+	// CLI configures CLI defaults.
+	CLI CLIConfig `toml:"cli"`
+	// Providers holds the named provider registry.
+	Providers ProviderRegistry `toml:"providers"`
+	// Enrichment configures summary generation.
 	Enrichment EnrichmentConfig `toml:"enrichment"`
-	Embedding  EmbeddingConfig  `toml:"embedding"`
-	LSP        LSPConfig        `toml:"lsp"`
-	Ingest     IngestConfig     `toml:"ingest"`
+	// Embedding configures embedding generation.
+	Embedding EmbeddingConfig `toml:"embedding"`
+	// LSP configures language server settings.
+	LSP LSPConfig `toml:"lsp"`
+	// Ingest configures ingest orchestration.
+	Ingest IngestConfig `toml:"ingest"`
+}
+
+// ConfigMeta captures config metadata that is not serialized in TOML.
+type ConfigMeta struct {
+	// ConfigPath records the resolved config file path when present.
+	ConfigPath string `toml:"-"`
+}
+
+// MCPConfig configures MCP defaults.
+type MCPConfig struct {
+	// DefaultGraph selects the default graph registry key.
+	DefaultGraph string `toml:"default_graph"`
+	// StrictGraphRef requires explicit graph selection when multiple graphs exist.
+	StrictGraphRef *bool `toml:"strict_graph_ref"`
+	// DiscoverRepoGraph enables repo-local graph discovery from the current directory.
+	DiscoverRepoGraph *bool `toml:"discover_repo_graph"`
+	// DiscoverLocalGraphs enables local graph discovery from configured paths.
+	DiscoverLocalGraphs *bool `toml:"discover_local_graphs"`
+	// LocalGraphPaths lists local repo roots or manifest files for discovery.
+	LocalGraphPaths []string `toml:"local_graph_paths"`
+}
+
+// GraphRegistry maps graph IDs to graph configuration.
+type GraphRegistry map[string]GraphConfig
+
+// GraphConfig describes a graph backend configuration.
+type GraphConfig struct {
+	// Backend selects the graph backend (dgraph|hylla).
+	Backend string `toml:"backend"`
+	// Addr is the Dgraph gRPC address for the graph.
+	Addr string `toml:"addr"`
+	// BaseURL is the Hylla API base URL for remote graphs.
+	BaseURL string `toml:"base_url"`
+	// AuthEnv names the environment variable used for remote auth.
+	AuthEnv string `toml:"auth_env"`
+	// GraphDir points to a local graph data directory (optional).
+	GraphDir string `toml:"graph_dir"`
 }
 
 // DgraphConfig configures the Dgraph connection.
@@ -23,35 +74,70 @@ type CLIConfig struct {
 	LogLevel string `toml:"log_level"`
 }
 
+// ProviderRegistry maps provider IDs to provider configuration.
+type ProviderRegistry map[string]ProviderConfig
+
+// ProviderConfig describes a provider entry in the registry.
+type ProviderConfig struct {
+	// Driver selects the provider driver (fantasy).
+	Driver string `toml:"driver"`
+	// Type selects the provider type (openai|anthropic|openai-compat|openrouter|azure|bedrock|google).
+	Type string `toml:"type"`
+	// APIKeyEnv names the environment variable containing the API key.
+	APIKeyEnv string `toml:"api_key_env"`
+	// BaseURL overrides the provider base URL when supported.
+	BaseURL string `toml:"base_url"`
+	// Headers injects provider request headers when supported.
+	Headers map[string]string `toml:"headers"`
+	// ObjectMode selects the structured output mode (auto|json|tool|text).
+	ObjectMode string `toml:"object_mode"`
+	// ProviderOptions configures provider-specific request options.
+	ProviderOptions map[string]any `toml:"provider_options"`
+	// UseResponsesAPI enables OpenAI Responses API when supported.
+	UseResponsesAPI bool `toml:"use_responses_api"`
+	// Organization sets the OpenAI organization header when supported.
+	Organization string `toml:"organization"`
+	// Project sets the OpenAI project header when supported.
+	Project string `toml:"project"`
+	// VertexProject selects the Vertex AI project for Anthropic/Google providers.
+	VertexProject string `toml:"vertex_project"`
+	// VertexLocation selects the Vertex AI location for Anthropic/Google providers.
+	VertexLocation string `toml:"vertex_location"`
+	// SkipAuth disables auth for providers that support it.
+	SkipAuth bool `toml:"skip_auth"`
+	// AzureAPIVersion overrides the Azure OpenAI API version.
+	AzureAPIVersion string `toml:"azure_api_version"`
+	// GoogleBackend selects the Google backend (gemini|vertex).
+	GoogleBackend string `toml:"google_backend"`
+	// GoogleProject selects the Google project when using Vertex.
+	GoogleProject string `toml:"google_project"`
+	// GoogleLocation selects the Google location when using Vertex.
+	GoogleLocation string `toml:"google_location"`
+}
+
 // EnrichmentConfig configures summary generation.
 type EnrichmentConfig struct {
-	Provider    string            `toml:"provider"`
-	Interface   string            `toml:"interface"`
-	Model       string            `toml:"model"`
-	Version     string            `toml:"version"`
-	MaxTokens   int               `toml:"max_tokens"`
-	Temperature float64           `toml:"temperature"`
-	Timeout     time.Duration     `toml:"timeout"`
-	RetryMax    int               `toml:"retry_max"`
-	BudgetCalls int               `toml:"budget_calls"`
-	BaseURL     string            `toml:"base_url"`
-	Headers     map[string]string `toml:"headers"`
-	ExtraBody   map[string]any    `toml:"extra_body"`
+	// ProviderRef selects a provider from the registry.
+	ProviderRef string        `toml:"provider_ref"`
+	Model       string        `toml:"model"`
+	Version     string        `toml:"version"`
+	MaxTokens   int           `toml:"max_tokens"`
+	Temperature float64       `toml:"temperature"`
+	Timeout     time.Duration `toml:"timeout"`
+	RetryMax    int           `toml:"retry_max"`
+	BudgetCalls int           `toml:"budget_calls"`
 }
 
 // EmbeddingConfig configures embedding generation.
 type EmbeddingConfig struct {
-	Provider     string            `toml:"provider"`
-	Interface    string            `toml:"interface"`
-	Model        string            `toml:"model"`
-	Dimensions   int               `toml:"dimensions"`
-	Timeout      time.Duration     `toml:"timeout"`
-	RetryMax     int               `toml:"retry_max"`
-	BudgetCalls  int               `toml:"budget_calls"`
-	BudgetInputs int               `toml:"budget_inputs"`
-	BaseURL      string            `toml:"base_url"`
-	Headers      map[string]string `toml:"headers"`
-	ExtraBody    map[string]any    `toml:"extra_body"`
+	// ProviderRef selects a provider from the registry.
+	ProviderRef  string        `toml:"provider_ref"`
+	Model        string        `toml:"model"`
+	Dimensions   int           `toml:"dimensions"`
+	Timeout      time.Duration `toml:"timeout"`
+	RetryMax     int           `toml:"retry_max"`
+	BudgetCalls  int           `toml:"budget_calls"`
+	BudgetInputs int           `toml:"budget_inputs"`
 }
 
 // LSPConfig configures language server settings.
@@ -61,7 +147,10 @@ type LSPConfig struct {
 
 // IngestConfig configures ingest orchestration.
 type IngestConfig struct {
+	// MaxFiles caps the number of files ingested when set.
 	MaxFiles int `toml:"max_files"`
+	// EnrichmentMode selects structural_only|embeddings_only|full_enrichment.
+	EnrichmentMode string `toml:"enrichment_mode"`
 }
 
 // DefaultConfig returns the baseline configuration values.
@@ -70,13 +159,19 @@ func DefaultConfig() Config {
 		Dgraph: DgraphConfig{
 			Addr: "localhost:9080",
 		},
+		MCP: MCPConfig{
+			DefaultGraph:        "local",
+			StrictGraphRef:      boolPtr(true),
+			DiscoverRepoGraph:   boolPtr(true),
+			DiscoverLocalGraphs: boolPtr(false),
+		},
 		CLI: CLIConfig{
 			LogLevel: "",
 		},
+		Graphs:    GraphRegistry{},
+		Providers: ProviderRegistry{},
 		Enrichment: EnrichmentConfig{
-			Provider:    "openai",
-			Interface:   "api",
-			Model:       "gpt-4o-mini",
+			Model:       "gpt-4o-mini-2024-07-18",
 			MaxTokens:   256,
 			Temperature: 0.2,
 			Timeout:     30 * time.Second,
@@ -84,10 +179,8 @@ func DefaultConfig() Config {
 			BudgetCalls: 200,
 		},
 		Embedding: EmbeddingConfig{
-			Provider:     "openai",
-			Interface:    "api",
 			Model:        "text-embedding-3-small",
-			Dimensions:   1536,
+			Dimensions:   0,
 			Timeout:      30 * time.Second,
 			RetryMax:     2,
 			BudgetCalls:  1000,
@@ -97,7 +190,13 @@ func DefaultConfig() Config {
 			Timeout: 30 * time.Second,
 		},
 		Ingest: IngestConfig{
-			MaxFiles: 0,
+			MaxFiles:       0,
+			EnrichmentMode: EnrichmentModeFull,
 		},
 	}
+}
+
+// boolPtr returns a pointer to the provided bool value.
+func boolPtr(value bool) *bool {
+	return &value
 }

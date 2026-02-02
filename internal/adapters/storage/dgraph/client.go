@@ -67,6 +67,22 @@ func (c *Client) Query(ctx context.Context, q string) ([]byte, error) {
 	return resp.Json, nil
 }
 
+// QueryWithVars executes a DQL query with variables and returns the raw JSON response.
+func (c *Client) QueryWithVars(ctx context.Context, q string, vars map[string]string) ([]byte, error) {
+	if c == nil || c.inner == nil {
+		return nil, fmt.Errorf("dgraph client is nil")
+	}
+	txn := c.inner.NewReadOnlyTxn()
+	defer func() {
+		_ = txn.Discard(ctx)
+	}()
+	resp, err := txn.QueryWithVars(ctx, q, vars)
+	if err != nil {
+		return nil, fmt.Errorf("query with vars: %w", err)
+	}
+	return resp.Json, nil
+}
+
 // MutateNQuads applies an RDF N-Quads mutation and commits immediately.
 func (c *Client) MutateNQuads(ctx context.Context, nquads string) error {
 	if c == nil || c.inner == nil {
