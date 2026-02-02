@@ -29,6 +29,7 @@ Start: 2026-01-30
 - 2026-02-01: Added MCP/embedding unit tests to keep coverage above thresholds; updated Phase 6 planning notes and roadmap docs.
 - 2026-02-01: Updated planning/docs for Phase 7 quality + risk metadata, prompt caching requirements, template examples, and vulnerability data sources (OSV, deps.dev, Go vuln DB, Scorecard, Libraries.io).
 - 2026-02-01: Added docs for allowlist automation + micro releases (Phase 7B) and created docs/CI_ALLOWLIST_AUTOMATION.md with Codex CI guidance.
+- 2026-02-02: Updated CI workflow to use Go 1.25.x so golangci-lint builds with the repo target Go version.
 - 2026-02-01: Added repo-local graph discovery via `.hylla/graph/graph.toml`, local graph discovery paths, graph_dir metadata, and CLI/config overrides; updated MCP docs and tests.
 - 2026-02-01: Added MCP config refresh tool, config path metadata, and private cost/distribution notes; updated docs and tests.
 - 2026-02-01: Documented OSS export/restore sharing workflow and added config refresh path override support.
