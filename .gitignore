@@ -35,6 +35,7 @@ Thumbs.db
 
 # Project specific
 /tmp/
+/.tmp/
 *.log
 /hylla
 /hylla.toml
