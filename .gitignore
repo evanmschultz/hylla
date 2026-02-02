@@ -21,6 +21,9 @@ go.work.sum
 # Environment variables
 .env
 .env.local
+.envrc
+.tool-versions
+.direnv/
 
 # IDE specific files
 .idea/
@@ -42,6 +45,8 @@ Thumbs.db
 /hylla.toml
 /hylla.toml.local
 /PRIVATE_COSTS_NOTES.md
+coverage.out
+coverage.html
 
 # Test fixture repos (cloned from GitHub, not tracked)
 .test-fixtures/
