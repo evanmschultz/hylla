@@ -38,3 +38,4 @@ Start: 2026-01-30
 - 2026-02-01: Added MCP config refresh tool, config path metadata, and private cost/distribution notes; updated docs and tests.
 - 2026-02-01: Documented OSS export/restore sharing workflow and added config refresh path override support.
 - 2026-02-01: Fixed task manager race in MCP tasks and clarified dev graph-sharing notes.
+- 2026-02-02: Added second Go fixture repo and MCP multi-graph integration test to validate cross-graph ID lookups via third-party deps.
