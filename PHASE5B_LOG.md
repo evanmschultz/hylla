@@ -41,3 +41,4 @@ Start: 2026-01-30
 - 2026-02-01: Fixed task manager race in MCP tasks and clarified dev graph-sharing notes.
 - 2026-02-02: Added second Go fixture repo and MCP multi-graph integration test to validate cross-graph ID lookups via third-party deps.
 - 2026-02-02: Added deterministic live MCP enrichment tests (embeddings + summary) and fixture sentinel token for LLM validation.
+- 2026-02-02: Added Phase 7C dogfood cleanup checklist to AGILE_PLAN.md.

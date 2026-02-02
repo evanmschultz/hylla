@@ -185,6 +185,26 @@ Status: Complete (2026-01-31)
 -   [ ] MCP issue templates should require installed version + latest release
       and prompt users to update before filing allowlist issues.
 
+## Phase 7C -- Dogfood Cleanup + Release Readiness (Post Phase 7)
+
+-   [ ] Dogfood/cleanup checklist before release:
+      - Replace remaining anonymous/`any` payload decode structs with named
+        types for stronger typing in MCP + tests (fail-fast on schema drift).
+      - Ensure all MCP error paths are explicit, actionable, and deterministic.
+      - Verify **every** package has >= 70% test coverage (no exceptions).
+      - Audit public + internal docstrings for completeness and accuracy
+        (update stale comments, add missing ones).
+      - Re-run dogfood flows end-to-end:
+        - local ingest (structural-only, embeddings-only, full)
+        - MCP queries (keyword/vector/graph nav/node full)
+        - cross-graph lookups
+      - Confirm LLM live tests cover embeddings + summaries deterministically
+        and do not depend on cached/previous data.
+      - Validate prompt caching configuration for supported providers.
+      - Audit for any remaining `any` usage outside narrow decode boundaries.
+      - Confirm repo metadata fast-fails for missing summaries/embeddings.
+      - Ensure logging is complete, consistent, and user-actionable.
+
 ## Phase 8 -- LLM Endpoint CI Verification
 
 -   [ ] Add GitHub Actions workflows that validate real LLM calls across a
