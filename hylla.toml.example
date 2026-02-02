@@ -1,0 +1,59 @@
+# Example Hylla configuration (copy to hylla.toml.local for local use).
+
+[dgraph]
+addr = "localhost:9080"
+
+[mcp]
+default_graph = "local"
+strict_graph_ref = true
+discover_repo_graph = true
+discover_local_graphs = false
+local_graph_paths = []
+
+[graphs.local]
+backend = "dgraph"
+addr = "localhost:9080"
+graph_dir = ".hylla/graph"
+
+[graphs.remote]
+backend = "hylla"
+base_url = "https://api.hylla.ai"
+auth_env = "HYLLA_API_KEY"
+
+[cli]
+log_level = "info"
+
+[providers.openai]
+type = "openai"
+api_key_env = "OPENAI_API_KEY"
+object_mode = "tool"
+
+[providers.openai_compat]
+type = "openai-compat"
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+headers = { "X-App" = "hylla" }
+
+[enrichment]
+provider_ref = "openai"
+model = "gpt-4o-mini-2024-07-18"
+max_tokens = 256
+temperature = 0.2
+timeout = "30s"
+retry_max = 2
+budget_calls = 200
+
+[embedding]
+provider_ref = "openai"
+model = "text-embedding-3-small"
+timeout = "30s"
+retry_max = 2
+budget_calls = 1000
+budget_inputs = 20000
+
+[lsp]
+timeout = "30s"
+
+[ingest]
+max_files = 0
+enrichment_mode = "full_enrichment"

@@ -1,0 +1,327 @@
+// Package fantasy provides a Fantasy-backed enrichment adapter.
+package fantasy
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	fantasyai "charm.land/fantasy"
+	fantasyschema "charm.land/fantasy/schema"
+	"github.com/evanmschultz/hylla/internal/core"
+)
+
+// Client implements the enrichment port using the Fantasy SDK.
+type Client struct {
+	provider        fantasyai.Provider
+	embedder        fantasyai.EmbeddingProvider
+	providerOptions fantasyai.ProviderOptions
+}
+
+// NewClient constructs a Fantasy adapter with the provided provider.
+func NewClient(provider fantasyai.Provider, providerOptions fantasyai.ProviderOptions) (*Client, error) {
+	if provider == nil {
+		return nil, fmt.Errorf("fantasy provider is nil")
+	}
+	embedder, _ := provider.(fantasyai.EmbeddingProvider)
+	return &Client{
+		provider:        provider,
+		embedder:        embedder,
+		providerOptions: providerOptions,
+	}, nil
+}
+
+// Summarize generates a summary using Fantasy structured output APIs.
+func (c *Client) Summarize(ctx context.Context, req core.SummaryRequest) (core.SummaryResult, error) {
+	if c == nil {
+		return core.SummaryResult{}, fmt.Errorf("fantasy client is nil")
+	}
+	if c.provider == nil {
+		return core.SummaryResult{}, fmt.Errorf("fantasy provider is nil")
+	}
+	ctx, cancel := withTimeout(ctx, req.Timeout)
+	defer cancel()
+
+	model, err := c.provider.LanguageModel(ctx, req.Model)
+	if err != nil {
+		return core.SummaryResult{}, fmt.Errorf("fantasy language model: %w", err)
+	}
+	prompt := fantasyai.Prompt{fantasyai.NewUserMessage(req.Prompt)}
+
+	if req.Schema == nil {
+		response, err := model.Generate(ctx, fantasyai.Call{
+			Prompt:          prompt,
+			MaxOutputTokens: int64Ptr(req.MaxTokens),
+			Temperature:     float64Ptr(req.Temperature),
+			ProviderOptions: c.providerOptions,
+		})
+		if err != nil {
+			return core.SummaryResult{}, err
+		}
+		return core.SummaryResult{Text: response.Content.Text(), Model: model.Model()}, nil
+	}
+
+	call := fantasyai.ObjectCall{
+		Prompt:            prompt,
+		Schema:            schemaFromStructuredOutput(*req.Schema),
+		SchemaName:        req.Schema.Name,
+		SchemaDescription: req.Schema.Description,
+		MaxOutputTokens:   int64Ptr(req.MaxTokens),
+		Temperature:       float64Ptr(req.Temperature),
+		ProviderOptions:   c.providerOptions,
+	}
+	response, err := model.GenerateObject(ctx, call)
+	if err != nil {
+		return core.SummaryResult{}, err
+	}
+	payload, err := objectPayload(response)
+	if err != nil {
+		return core.SummaryResult{}, err
+	}
+	return core.SummaryResult{Text: payload, Model: model.Model()}, nil
+}
+
+// Embed generates embeddings using Fantasy embedding providers.
+func (c *Client) Embed(ctx context.Context, req core.EmbeddingRequest) (core.EmbeddingResult, error) {
+	if c == nil {
+		return core.EmbeddingResult{}, fmt.Errorf("fantasy client is nil")
+	}
+	if c.embedder == nil {
+		return core.EmbeddingResult{}, fmt.Errorf("fantasy provider does not support embeddings")
+	}
+	if len(req.Inputs) == 0 {
+		return core.EmbeddingResult{}, fmt.Errorf("embedding inputs are empty")
+	}
+	ctx, cancel := withTimeout(ctx, req.Timeout)
+	defer cancel()
+
+	model, err := c.embedder.EmbeddingModel(ctx, req.Model)
+	if err != nil {
+		return core.EmbeddingResult{}, fmt.Errorf("fantasy embedding model: %w", err)
+	}
+	call := fantasyai.EmbeddingCall{
+		ProviderOptions: c.providerOptions,
+		Dimensions:      int64Ptr(req.Dimensions),
+	}
+	if len(req.Inputs) == 1 {
+		call.Input = stringPtr(req.Inputs[0])
+	} else {
+		call.Inputs = req.Inputs
+	}
+	response, err := model.Embed(ctx, call)
+	if err != nil {
+		return core.EmbeddingResult{}, err
+	}
+	if response == nil {
+		return core.EmbeddingResult{}, fmt.Errorf("fantasy embedding response is nil")
+	}
+	vectors := make([][]float32, 0, len(response.Embeddings))
+	for _, embedding := range response.Embeddings {
+		vector := make([]float32, len(embedding.Vector))
+		copy(vector, embedding.Vector)
+		vectors = append(vectors, vector)
+	}
+	return core.EmbeddingResult{Vectors: vectors, Model: response.Model}, nil
+}
+
+// objectPayload returns the JSON payload for a structured response.
+func objectPayload(response *fantasyai.ObjectResponse) (string, error) {
+	if response == nil {
+		return "", fmt.Errorf("fantasy object response is nil")
+	}
+	if response.RawText != "" {
+		return response.RawText, nil
+	}
+	jsonBytes, err := json.Marshal(response.Object)
+	if err != nil {
+		return "", fmt.Errorf("marshal object response: %w", err)
+	}
+	return string(jsonBytes), nil
+}
+
+// schemaFromStructuredOutput converts a core schema into a Fantasy schema.
+func schemaFromStructuredOutput(schema core.StructuredOutputSchema) fantasyschema.Schema {
+	result := fantasyschema.Schema{
+		Type:        "object",
+		Description: schema.Description,
+		Required:    append([]string(nil), schema.Required...),
+		Properties:  map[string]*fantasyschema.Schema{},
+	}
+	for name, raw := range schema.Properties {
+		prop, ok := schemaFromAny(raw)
+		if !ok {
+			continue
+		}
+		result.Properties[name] = &prop
+	}
+	return result
+}
+
+// schemaFromAny converts a generic schema fragment into a Fantasy schema.
+func schemaFromAny(raw any) (fantasyschema.Schema, bool) {
+	switch value := raw.(type) {
+	case map[string]any:
+		return schemaFromMap(value), true
+	default:
+		return fantasyschema.Schema{}, false
+	}
+}
+
+// schemaFromMap converts a JSON schema map into a Fantasy schema.
+func schemaFromMap(raw map[string]any) fantasyschema.Schema {
+	var schema fantasyschema.Schema
+	if value, ok := raw["type"].(string); ok {
+		schema.Type = value
+	}
+	if value, ok := raw["description"].(string); ok {
+		schema.Description = value
+	}
+	if value, ok := raw["format"].(string); ok {
+		schema.Format = value
+	}
+	if value, ok := raw["enum"].([]any); ok {
+		schema.Enum = value
+	}
+	if value, ok := raw["properties"]; ok {
+		if props, ok := value.(map[string]any); ok {
+			schema.Properties = make(map[string]*fantasyschema.Schema, len(props))
+			for key, prop := range props {
+				converted, ok := schemaFromAny(prop)
+				if !ok {
+					continue
+				}
+				schema.Properties[key] = &converted
+			}
+		}
+	}
+	if value, ok := raw["required"]; ok {
+		schema.Required = stringSlice(value)
+	}
+	if value, ok := raw["items"]; ok {
+		if items, ok := value.(map[string]any); ok {
+			itemSchema := schemaFromMap(items)
+			schema.Items = &itemSchema
+		}
+	}
+	if value, ok := raw["minimum"]; ok {
+		schema.Minimum = float64PtrFromAny(value)
+	}
+	if value, ok := raw["maximum"]; ok {
+		schema.Maximum = float64PtrFromAny(value)
+	}
+	if value, ok := raw["minLength"]; ok {
+		schema.MinLength = intPtrFromAny(value)
+	}
+	if value, ok := raw["maxLength"]; ok {
+		schema.MaxLength = intPtrFromAny(value)
+	}
+	return schema
+}
+
+// stringSlice converts mixed slices to a string slice.
+func stringSlice(value any) []string {
+	switch typed := value.(type) {
+	case []string:
+		return append([]string(nil), typed...)
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if str, ok := item.(string); ok {
+				out = append(out, str)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// int64Ptr converts an int value into an int64 pointer when valid.
+func int64Ptr(value int) *int64 {
+	if value <= 0 {
+		return nil
+	}
+	val := int64(value)
+	return &val
+}
+
+// float64Ptr converts a float value into a float64 pointer when valid.
+func float64Ptr(value float64) *float64 {
+	if value <= 0 {
+		return nil
+	}
+	val := value
+	return &val
+}
+
+// intPtrFromAny converts numeric values into an int pointer when possible.
+func intPtrFromAny(value any) *int {
+	switch typed := value.(type) {
+	case int:
+		if typed <= 0 {
+			return nil
+		}
+		val := typed
+		return &val
+	case int64:
+		if typed <= 0 {
+			return nil
+		}
+		val := int(typed)
+		return &val
+	case float64:
+		if typed <= 0 {
+			return nil
+		}
+		val := int(typed)
+		return &val
+	default:
+		return nil
+	}
+}
+
+// float64PtrFromAny converts numeric values into a float64 pointer when possible.
+func float64PtrFromAny(value any) *float64 {
+	switch typed := value.(type) {
+	case float64:
+		if typed == 0 {
+			return nil
+		}
+		val := typed
+		return &val
+	case float32:
+		if typed == 0 {
+			return nil
+		}
+		val := float64(typed)
+		return &val
+	case int:
+		if typed == 0 {
+			return nil
+		}
+		val := float64(typed)
+		return &val
+	case int64:
+		if typed == 0 {
+			return nil
+		}
+		val := float64(typed)
+		return &val
+	default:
+		return nil
+	}
+}
+
+// stringPtr returns a pointer to a string.
+func stringPtr(value string) *string {
+	return &value
+}
+
+// withTimeout applies a timeout when requested.
+func withTimeout(ctx context.Context, timeout time.Duration) (context.Context, func()) {
+	if timeout <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
+}

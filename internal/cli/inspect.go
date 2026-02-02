@@ -16,8 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/evanmschultz/hylla/internal/adapters/enrich/anthropic"
-	"github.com/evanmschultz/hylla/internal/adapters/enrich/openai"
 	dgraphledger "github.com/evanmschultz/hylla/internal/adapters/ledger/dgraph"
 	"github.com/evanmschultz/hylla/internal/adapters/lsp/gopls"
 	"github.com/evanmschultz/hylla/internal/adapters/parser/treesitter"
@@ -25,7 +23,6 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ingest/enrichment"
 	"github.com/evanmschultz/hylla/internal/ingest/structural"
-	"github.com/evanmschultz/hylla/internal/ports"
 	"github.com/evanmschultz/hylla/resources/prompts"
 )
 
@@ -47,20 +44,6 @@ const (
 	openAIKeyEnv = "OPENAI_API_KEY"
 	// anthropicKeyEnv is the Anthropic API key env var.
 	anthropicKeyEnv = "ANTHROPIC_API_KEY"
-	// openAISummaryModelEnv overrides the OpenAI summary model.
-	openAISummaryModelEnv = "HYLLA_OPENAI_SUMMARY_MODEL"
-	// openAIEmbeddingModelEnv overrides the OpenAI embedding model.
-	openAIEmbeddingModelEnv = "HYLLA_OPENAI_EMBED_MODEL"
-	// anthropicSummaryModelEnv overrides the Anthropic summary model.
-	anthropicSummaryModelEnv = "HYLLA_ANTHROPIC_SUMMARY_MODEL"
-	// defaultSummaryProvider is the default summary provider for inspect enrichment.
-	defaultSummaryProvider = "openai"
-	// defaultOpenAISummaryModel is the lowest-cost OpenAI summary model.
-	defaultOpenAISummaryModel = "gpt-4o-mini"
-	// defaultOpenAIEmbeddingModel is the lowest-cost OpenAI embedding model.
-	defaultOpenAIEmbeddingModel = "text-embedding-3-small"
-	// defaultAnthropicSummaryModel is the lowest-cost Anthropic summary model.
-	defaultAnthropicSummaryModel = "claude-3-5-haiku-latest"
 )
 
 // runInspect performs a structural ingest for a single repo snapshot.
@@ -179,9 +162,9 @@ func parseInspectArgs(args []string) (inspectOptions, error) {
 	fs.StringVar(&options.Commit, "commit", "", "Commit hash override (default: git HEAD)")
 	fs.StringVar(&options.RunID, "run-id", "", "Run ID override (default: inspect-<timestamp>)")
 	fs.BoolVar(&options.Enrich, "enrich", false, "Run enrichment after structural ingest (requires API keys)")
-	fs.StringVar(&options.SummaryProvider, "summary-provider", "", "Summary provider override (openai|anthropic)")
-	fs.StringVar(&options.SummaryModel, "summary-model", "", "Summary model override (defaults to provider cheapest)")
-	fs.StringVar(&options.EmbeddingModel, "embedding-model", "", "Embedding model override (default: OpenAI cheapest)")
+	fs.StringVar(&options.SummaryProvider, "summary-provider", "", "Summary provider override (providers registry key)")
+	fs.StringVar(&options.SummaryModel, "summary-model", "", "Summary model override (default: config)")
+	fs.StringVar(&options.EmbeddingModel, "embedding-model", "", "Embedding model override (default: config)")
 	if err := fs.Parse(args); err != nil {
 		return inspectOptions{}, err
 	}
@@ -354,43 +337,29 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	if strings.TrimSpace(r.config.Dgraph.Addr) == "" {
 		return fmt.Errorf("dgraph address is empty")
 	}
-	openAIKey := strings.TrimSpace(os.Getenv(openAIKeyEnv))
-	if openAIKey == "" {
-		return fmt.Errorf("OPENAI_API_KEY is required for inspect enrichment")
-	}
 
-	summaryProvider := strings.TrimSpace(options.SummaryProvider)
-	if summaryProvider == "" {
-		summaryProvider = r.config.Enrichment.Provider
-	}
-	summaryProvider = normalizeSummaryProvider(summaryProvider)
-	if summaryProvider != "openai" && summaryProvider != "anthropic" {
-		return fmt.Errorf("unsupported summary provider %q", summaryProvider)
-	}
-	summaryModel := resolveSummaryModel(summaryProvider, options, r.config)
-	embeddingModel := resolveEmbeddingModel(options, r.config)
-	summaryInterface := summaryInterfaceName(summaryProvider)
-	if strings.TrimSpace(r.config.Enrichment.Interface) != "" {
-		summaryInterface = strings.TrimSpace(r.config.Enrichment.Interface)
-	}
-
-	openAIClient, err := openai.NewClient(openAIKey)
+	factory := newProviderFactory(r.logger, r.config)
+	summaryRef, err := resolveSummaryProviderRef(options, r.config)
 	if err != nil {
-		return fmt.Errorf("openai client: %w", err)
+		return err
+	}
+	embeddingRef, err := resolveEmbeddingProviderRef(r.config)
+	if err != nil {
+		return err
+	}
+	summarizer, summaryMeta, err := factory.buildSummaryProvider(summaryRef)
+	if err != nil {
+		return err
+	}
+	embedder, err := factory.buildEmbeddingProvider(embeddingRef)
+	if err != nil {
+		return err
 	}
 
-	var summarizer ports.EnrichmentPort = openAIClient
-	if summaryProvider == "anthropic" {
-		anthropicKey := strings.TrimSpace(os.Getenv(anthropicKeyEnv))
-		if anthropicKey == "" {
-			return fmt.Errorf("ANTHROPIC_API_KEY is required for anthropic summaries")
-		}
-		anthropicClient, err := anthropic.NewClient(anthropicKey)
-		if err != nil {
-			return fmt.Errorf("anthropic client: %w", err)
-		}
-		summarizer = anthropicClient
-	}
+	summaryProvider := summaryMeta.Provider
+	summaryInterface := summaryMeta.Interface
+	summaryModel := resolveSummaryModel(options, r.config)
+	embeddingModel := resolveEmbeddingModel(options, r.config)
 
 	ledgerClient, err := dgraphstore.Open(r.config.Dgraph.Addr)
 	if err != nil {
@@ -407,7 +376,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	if err != nil {
 		return fmt.Errorf("template store: %w", err)
 	}
-	service, err := enrichment.NewService(r.storage, ledger, summarizer, openAIClient, templates, r.logger)
+	service, err := enrichment.NewService(r.storage, ledger, summarizer, embedder, templates, r.logger)
 	if err != nil {
 		return fmt.Errorf("enrichment service: %w", err)
 	}
@@ -510,42 +479,15 @@ func uniqueProjectIDs(projects []core.Project) []string {
 	return ids
 }
 
-// normalizeSummaryProvider resolves the summary provider name.
-func normalizeSummaryProvider(provider string) string {
-	provider = strings.ToLower(strings.TrimSpace(provider))
-	if provider == "" {
-		return defaultSummaryProvider
-	}
-	return provider
-}
-
-// summaryInterfaceName returns the provider interface label.
-func summaryInterfaceName(provider string) string {
-	switch provider {
-	case "anthropic":
-		return "api"
-	case "openai":
-		return "api"
-	default:
-		return "api"
-	}
-}
-
 // resolveSummaryModel picks the summary model for inspect runs.
-func resolveSummaryModel(provider string, options inspectOptions, config core.Config) string {
+func resolveSummaryModel(options inspectOptions, config core.Config) string {
 	if model := strings.TrimSpace(options.SummaryModel); model != "" {
 		return model
 	}
 	if model := strings.TrimSpace(config.Enrichment.Model); model != "" {
-		if provider == "anthropic" && model == defaultOpenAISummaryModel {
-			return defaultAnthropicSummaryModel
-		}
 		return model
 	}
-	if provider == "anthropic" {
-		return defaultAnthropicSummaryModel
-	}
-	return defaultOpenAISummaryModel
+	return ""
 }
 
 // resolveEmbeddingModel picks the embedding model for inspect runs.
@@ -556,7 +498,7 @@ func resolveEmbeddingModel(options inspectOptions, config core.Config) string {
 	if model := strings.TrimSpace(config.Embedding.Model); model != "" {
 		return model
 	}
-	return defaultOpenAIEmbeddingModel
+	return ""
 }
 
 // resolveTimeout picks the max timeout across enrichment and embedding settings.
