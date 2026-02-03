@@ -41,6 +41,10 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 			enrichment_mode
 			summary_available
 			embedding_mode
+			enrichment_status
+			enrichment_error
+			enrichment_started_at
+			enrichment_ended_at
 		}
 	}`, repoRef.String())
 	raw, err := client.Query(ctx, query)
@@ -65,6 +69,10 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 			EnrichmentMode      string `json:"enrichment_mode"`
 			SummaryAvailable    bool   `json:"summary_available"`
 			EmbeddingMode       string `json:"embedding_mode"`
+			EnrichmentStatus    string `json:"enrichment_status"`
+			EnrichmentError     string `json:"enrichment_error"`
+			EnrichmentStartedAt string `json:"enrichment_started_at"`
+			EnrichmentEndedAt   string `json:"enrichment_ended_at"`
 		} `json:"q"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -86,6 +94,18 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 			processedAt = parsed
 		}
 	}
+	enrichmentStartedAt := time.Time{}
+	if strings.TrimSpace(node.EnrichmentStartedAt) != "" {
+		if parsed, err := time.Parse(time.RFC3339Nano, node.EnrichmentStartedAt); err == nil {
+			enrichmentStartedAt = parsed
+		}
+	}
+	enrichmentEndedAt := time.Time{}
+	if strings.TrimSpace(node.EnrichmentEndedAt) != "" {
+		if parsed, err := time.Parse(time.RFC3339Nano, node.EnrichmentEndedAt); err == nil {
+			enrichmentEndedAt = parsed
+		}
+	}
 	return core.RepoMetadata{
 		RepoRef:             core.RepoRef{RepoID: node.RepoID, Branch: node.Branch},
 		CurrentSnapshot:     node.CurrentSnapshot,
@@ -101,6 +121,10 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 		EnrichmentMode:      node.EnrichmentMode,
 		SummaryAvailable:    node.SummaryAvailable,
 		EmbeddingMode:       node.EmbeddingMode,
+		EnrichmentStatus:    core.EnrichmentStatus(node.EnrichmentStatus),
+		EnrichmentError:     node.EnrichmentError,
+		EnrichmentStartedAt: enrichmentStartedAt,
+		EnrichmentEndedAt:   enrichmentEndedAt,
 	}, true, nil
 }
 
@@ -155,6 +179,10 @@ func (s *Storage) UpsertRepoMetadata(ctx context.Context, metadata core.RepoMeta
 	writeString(builder, subject, "enrichment_mode", metadata.EnrichmentMode)
 	writeBool(builder, subject, "summary_available", metadata.SummaryAvailable)
 	writeString(builder, subject, "embedding_mode", metadata.EmbeddingMode)
+	writeString(builder, subject, "enrichment_status", string(metadata.EnrichmentStatus))
+	writeString(builder, subject, "enrichment_error", metadata.EnrichmentError)
+	writeTime(builder, subject, "enrichment_started_at", metadata.EnrichmentStartedAt)
+	writeTime(builder, subject, "enrichment_ended_at", metadata.EnrichmentEndedAt)
 	nquads := strings.TrimSpace(builder.String())
 	if nquads == "" {
 		return nil

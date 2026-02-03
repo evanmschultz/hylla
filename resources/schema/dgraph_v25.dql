@@ -92,6 +92,10 @@ embedding_model: string .
 enrichment_mode: string @index(hash) .
 summary_available: bool @index(bool) .
 embedding_mode: string @index(hash) .
+enrichment_status: string @index(hash) .
+enrichment_error: string .
+enrichment_started_at: datetime .
+enrichment_ended_at: datetime .
 
 # repo.Index predicates
 index_json: string .
@@ -256,6 +260,10 @@ type repo.Metadata {
   enrichment_mode
   summary_available
   embedding_mode
+  enrichment_status
+  enrichment_error
+  enrichment_started_at
+  enrichment_ended_at
 }
 
 type repo.Index {

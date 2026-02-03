@@ -12,20 +12,24 @@ type SnapshotEntry struct {
 
 // RepoMetadata captures activation state for a repo branch.
 type RepoMetadata struct {
-	RepoRef             RepoRef         // RepoRef scopes metadata to a repo branch.
-	CurrentSnapshot     int64           // CurrentSnapshot is the latest activated snapshot number.
-	SnapshotLedger      []SnapshotEntry // SnapshotLedger records activated snapshots in order.
-	LastProcessedCommit string          // LastProcessedCommit is the last commit activated for this branch.
-	TargetCommit        string          // TargetCommit is the commit currently targeted for activation.
-	LastProcessedTag    string          // LastProcessedTag is the last tag activated for this branch, when applicable.
-	ProcessedAt         time.Time       // ProcessedAt is the timestamp of the last activation.
-	IngestVersion       string          // IngestVersion records the ingest pipeline version.
-	SchemaRev           string          // SchemaRev records the schema revision used during ingest.
-	EnrichmentModels    string          // EnrichmentModels records summary model selections as JSON.
-	EmbeddingModel      string          // EmbeddingModel records the embedding model selection.
-	EnrichmentMode      string          // EnrichmentMode selects structural_only|embeddings_only|full_enrichment.
-	SummaryAvailable    bool            // SummaryAvailable reports whether summaries exist for this repo_ref.
-	EmbeddingMode       string          // EmbeddingMode reports the embedding mode used for this repo_ref.
+	RepoRef             RepoRef          // RepoRef scopes metadata to a repo branch.
+	CurrentSnapshot     int64            // CurrentSnapshot is the latest activated snapshot number.
+	SnapshotLedger      []SnapshotEntry  // SnapshotLedger records activated snapshots in order.
+	LastProcessedCommit string           // LastProcessedCommit is the last commit activated for this branch.
+	TargetCommit        string           // TargetCommit is the commit currently targeted for activation.
+	LastProcessedTag    string           // LastProcessedTag is the last tag activated for this branch, when applicable.
+	ProcessedAt         time.Time        // ProcessedAt is the timestamp of the last activation.
+	IngestVersion       string           // IngestVersion records the ingest pipeline version.
+	SchemaRev           string           // SchemaRev records the schema revision used during ingest.
+	EnrichmentModels    string           // EnrichmentModels records summary model selections as JSON.
+	EmbeddingModel      string           // EmbeddingModel records the embedding model selection.
+	EnrichmentMode      string           // EnrichmentMode selects structural_only|embeddings_only|full_enrichment.
+	SummaryAvailable    bool             // SummaryAvailable reports whether summaries exist for this repo_ref.
+	EmbeddingMode       string           // EmbeddingMode reports the embedding mode used for this repo_ref.
+	EnrichmentStatus    EnrichmentStatus // EnrichmentStatus reports the latest enrichment lifecycle state.
+	EnrichmentError     string           // EnrichmentError records the last enrichment failure message.
+	EnrichmentStartedAt time.Time        // EnrichmentStartedAt marks when the latest enrichment run began.
+	EnrichmentEndedAt   time.Time        // EnrichmentEndedAt marks when the latest enrichment run ended.
 }
 
 // RepoIndexBranch captures the activation index for a single branch.
