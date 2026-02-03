@@ -104,10 +104,6 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 	if len(files) == 0 {
 		return fmt.Errorf("no Go files found under %s", repoRoot)
 	}
-	if config.Ingest.MaxFiles > 0 && len(files) > config.Ingest.MaxFiles {
-		files = files[:config.Ingest.MaxFiles]
-		r.logger.Warn("inspect file list capped by config", "max_files", config.Ingest.MaxFiles)
-	}
 
 	parser := treesitter.New()
 	lspCtx := ctx
@@ -116,7 +112,14 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 		lspCtx, cancel = context.WithTimeout(ctx, config.LSP.Timeout)
 		defer cancel()
 	}
-	lspClient, err := gopls.New(lspCtx, repoRoot)
+	debugLogging := config.LSP.DebugLogging || strings.EqualFold(config.CLI.LogLevel, "debug")
+	lspClient, err := gopls.New(
+		lspCtx,
+		repoRoot,
+		gopls.WithCacheDir(config.LSP.CacheDir),
+		gopls.WithLogger(r.logger),
+		gopls.WithDebugLogging(debugLogging),
+	)
 	if err != nil {
 		return err
 	}

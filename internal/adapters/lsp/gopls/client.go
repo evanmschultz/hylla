@@ -43,6 +43,20 @@ type Client struct {
 	content map[string][]byte
 	// versions tracks LSP document versions for didChange.
 	versions map[string]int
+	// env stores the environment used for gopls and go list.
+	env []string
+	// logger emits debug-level diagnostics for gopls operations.
+	logger Logger
+	// debugLogging toggles extra gopls diagnostics like logfiles and rpc traces.
+	debugLogging bool
+	// stderrLog closes any gopls stderr logfile opened for diagnostics.
+	stderrLog io.Closer
+	// logFile stores the gopls logfile path when diagnostics are enabled.
+	logFile string
+	// stderrFile stores the gopls stderr logfile path when diagnostics are enabled.
+	stderrFile string
+	// cacheRoot stores the resolved cache root for diagnostics.
+	cacheRoot string
 	// mu guards the client caches and JSON-RPC state.
 	mu sync.Mutex
 	// nextID increments JSON-RPC request identifiers.
@@ -50,7 +64,7 @@ type Client struct {
 }
 
 // New starts gopls in stdio mode and performs initialization.
-func New(ctx context.Context, rootDir string) (*Client, error) {
+func New(ctx context.Context, rootDir string, optionFns ...Option) (*Client, error) {
 	rootDir = strings.TrimSpace(rootDir)
 	if rootDir == "" {
 		return nil, fmt.Errorf("root dir is empty")
@@ -60,7 +74,40 @@ func New(ctx context.Context, rootDir string) (*Client, error) {
 		return nil, fmt.Errorf("abs root: %w", err)
 	}
 
-	cmd := exec.CommandContext(ctx, "gopls", "-mode=stdio")
+	opts := lspOptions{}
+	for _, apply := range optionFns {
+		if apply == nil {
+			continue
+		}
+		apply(&opts)
+	}
+	cacheEnv, err := resolveCacheEnv(absRoot, opts.cacheDir)
+	if err != nil {
+		return nil, err
+	}
+
+	goplsArgs := []string{"-mode=stdio"}
+	var stderrLog io.Closer
+	var logFile string
+	var stderrFile string
+	if opts.debugLogging {
+		logDir := filepath.Join(cacheEnv.Root, "gopls-logs")
+		if err := ensureWritableDir(logDir); err != nil {
+			return nil, fmt.Errorf("gopls log dir: %w", err)
+		}
+		logFile, err = openLogFile(logDir, "gopls")
+		if err != nil {
+			return nil, fmt.Errorf("gopls logfile: %w", err)
+		}
+		stderrFile, stderrLog, err = openLogFileWithHandle(logDir, "gopls-stderr")
+		if err != nil {
+			return nil, fmt.Errorf("gopls stderr logfile: %w", err)
+		}
+		goplsArgs = append(goplsArgs, "-logfile="+logFile, "-rpc.trace")
+	}
+
+	cmd := exec.CommandContext(ctx, "gopls", goplsArgs...)
+	cmd.Env = cacheEnv.Env
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("gopls stdin: %w", err)
@@ -69,21 +116,51 @@ func New(ctx context.Context, rootDir string) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gopls stdout: %w", err)
 	}
-	cmd.Stderr = os.Stderr
+	if stderrLog != nil {
+		if stderrWriter, ok := stderrLog.(io.Writer); ok {
+			cmd.Stderr = stderrWriter
+		} else {
+			cmd.Stderr = os.Stderr
+		}
+	} else {
+		cmd.Stderr = os.Stderr
+	}
+
+	if opts.logger != nil {
+		opts.logger.Debug(
+			"gopls start",
+			"root", absRoot,
+			"cache_root", cacheEnv.Root,
+			"gocache", cacheEnv.BuildDir,
+			"gomodcache", cacheEnv.ModDir,
+			"xdg_cache_home", cacheEnv.XDGDir,
+			"logfile", logFile,
+			"stderr_log", stderrFile,
+			"debug_logging", opts.debugLogging,
+		)
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start gopls: %w", err)
 	}
 
 	client := &Client{
-		cmd:      cmd,
-		stdin:    stdin,
-		stdout:   bufio.NewReader(stdout),
-		rootURI:  fileURI(absRoot),
-		rootName: filepath.Base(absRoot),
-		opened:   make(map[string]bool),
-		content:  make(map[string][]byte),
-		versions: make(map[string]int),
+		cmd:          cmd,
+		stdin:        stdin,
+		stdout:       bufio.NewReader(stdout),
+		rootURI:      fileURI(absRoot),
+		rootName:     filepath.Base(absRoot),
+		opened:       make(map[string]bool),
+		content:      make(map[string][]byte),
+		versions:     make(map[string]int),
+		env:          cacheEnv.Env,
+		logger:       opts.logger,
+		debugLogging: opts.debugLogging,
+		stderrLog:    stderrLog,
+		logFile:      logFile,
+		stderrFile:   stderrFile,
+		cacheRoot:    cacheEnv.Root,
 	}
+	client.debug("gopls started", "pid", cmd.Process.Pid, "logfile", logFile, "stderr_log", stderrFile)
 	if err := client.initialize(ctx); err != nil {
 		_ = client.Close()
 		return nil, err
@@ -96,6 +173,7 @@ func (c *Client) Close() error {
 	if c == nil {
 		return nil
 	}
+	c.debug("gopls shutdown requested", "logfile", c.logFile, "stderr_log", c.stderrFile)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -122,17 +200,31 @@ func (c *Client) Close() error {
 
 	select {
 	case err := <-waitDone:
+		c.debug("gopls exited", "err", err)
+		if c.stderrLog != nil {
+			_ = c.stderrLog.Close()
+		}
 		return err
 	case <-ctx.Done():
 		if c.cmd.Process != nil {
 			_ = c.cmd.Process.Kill()
 		}
-		return <-waitDone
+		err := <-waitDone
+		c.debug("gopls exited after kill", "err", err)
+		if c.stderrLog != nil {
+			_ = c.stderrLog.Close()
+		}
+		return err
 	}
 }
 
 // Definition resolves the canonical definition of the symbol at the given position.
-func (c *Client) Definition(ctx context.Context, fileURI string, pos golang.Position) (golang.Definition, error) {
+func (c *Client) Definition(ctx context.Context, fileURI string, pos golang.Position) (def golang.Definition, err error) {
+	start := time.Now()
+	c.debug("gopls definition start", "uri", fileURI, "pos", pos)
+	defer func() {
+		c.debug("gopls definition done", "uri", fileURI, "pos", pos, "duration", time.Since(start), "err", err)
+	}()
 	if err := c.didOpen(ctx, fileURI); err != nil {
 		return golang.Definition{}, err
 	}
@@ -168,12 +260,17 @@ func (c *Client) Definition(ctx context.Context, fileURI string, pos golang.Posi
 }
 
 // PackageInfo returns package metadata for the file; TODO: enrich with gopls.
-func (c *Client) PackageInfo(ctx context.Context, fileURI string) (golang.PackageInfo, error) {
+func (c *Client) PackageInfo(ctx context.Context, fileURI string) (info golang.PackageInfo, err error) {
+	start := time.Now()
+	c.debug("gopls package info start", "uri", fileURI)
+	defer func() {
+		c.debug("gopls package info done", "uri", fileURI, "duration", time.Since(start), "err", err)
+	}()
 	path, err := uriToPath(fileURI)
 	if err != nil {
 		return golang.PackageInfo{}, err
 	}
-	info, err := packageInfoFromPath(ctx, path)
+	info, err = packageInfoFromPath(ctx, path, c.env)
 	if err != nil {
 		return golang.PackageInfo{}, err
 	}
@@ -181,7 +278,19 @@ func (c *Client) PackageInfo(ctx context.Context, fileURI string) (golang.Packag
 }
 
 // References returns reference locations for the symbol at the given position.
-func (c *Client) References(ctx context.Context, fileURI string, pos golang.Position) ([]golang.Reference, error) {
+func (c *Client) References(ctx context.Context, fileURI string, pos golang.Position) (refs []golang.Reference, err error) {
+	start := time.Now()
+	c.debug("gopls references start", "uri", fileURI, "pos", pos)
+	defer func() {
+		c.debug(
+			"gopls references done",
+			"uri", fileURI,
+			"pos", pos,
+			"duration", time.Since(start),
+			"count", len(refs),
+			"err", err,
+		)
+	}()
 	if err := c.didOpen(ctx, fileURI); err != nil {
 		return nil, err
 	}
@@ -203,7 +312,7 @@ func (c *Client) References(ctx context.Context, fileURI string, pos golang.Posi
 	if err != nil {
 		return nil, err
 	}
-	refs := make([]golang.Reference, 0, len(locations))
+	refs = make([]golang.Reference, 0, len(locations))
 	for _, loc := range locations {
 		if loc.URI != "" {
 			targetContent, err := c.contentForURI(loc.URI)
@@ -222,7 +331,19 @@ func (c *Client) References(ctx context.Context, fileURI string, pos golang.Posi
 }
 
 // Doc returns hover documentation for the symbol at the given position.
-func (c *Client) Doc(ctx context.Context, fileURI string, pos golang.Position) (string, error) {
+func (c *Client) Doc(ctx context.Context, fileURI string, pos golang.Position) (doc string, err error) {
+	start := time.Now()
+	c.debug("gopls doc start", "uri", fileURI, "pos", pos)
+	defer func() {
+		c.debug(
+			"gopls doc done",
+			"uri", fileURI,
+			"pos", pos,
+			"duration", time.Since(start),
+			"doc_len", len(doc),
+			"err", err,
+		)
+	}()
 	if err := c.didOpen(ctx, fileURI); err != nil {
 		return "", err
 	}
@@ -239,7 +360,11 @@ func (c *Client) Doc(ctx context.Context, fileURI string, pos golang.Position) (
 	if err := c.call(ctx, "textDocument/hover", params, &raw); err != nil {
 		return "", err
 	}
-	return parseHoverContents(raw)
+	doc, err = parseHoverContents(raw)
+	if err != nil {
+		return "", err
+	}
+	return doc, nil
 }
 
 // initialize sends the LSP initialize request and the initialized notification.
@@ -345,7 +470,7 @@ func (c *Client) contentForURI(fileURI string) ([]byte, error) {
 }
 
 // call sends a JSON-RPC request and waits for the matching response.
-func (c *Client) call(ctx context.Context, method string, params any, result any) error {
+func (c *Client) call(ctx context.Context, method string, params any, result any) (err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -361,12 +486,16 @@ func (c *Client) call(ctx context.Context, method string, params any, result any
 		return fmt.Errorf("marshal request: %w", err)
 	}
 	if err := writeMessage(c.stdin, payload); err != nil {
+		err = fmt.Errorf("gopls %s write: %w", method, err)
+		c.debug("gopls request write failed", "method", method, "err", err)
 		return err
 	}
 
 	for {
 		msg, err := readMessage(ctx, c.stdout)
 		if err != nil {
+			err = fmt.Errorf("gopls %s read: %w", method, err)
+			c.debug("gopls request read failed", "method", method, "err", err)
 			return err
 		}
 		if msg.Method != "" && msg.ID != nil {
@@ -382,11 +511,15 @@ func (c *Client) call(ctx context.Context, method string, params any, result any
 			continue
 		}
 		if msg.Error != nil {
-			return fmt.Errorf("gopls %s: %s", method, msg.Error.Message)
+			err := fmt.Errorf("gopls %s: %s", method, msg.Error.Message)
+			c.debug("gopls request returned error", "method", method, "err", err)
+			return err
 		}
 		if result != nil {
 			if err := json.Unmarshal(msg.Result, result); err != nil {
-				return fmt.Errorf("decode response: %w", err)
+				err = fmt.Errorf("decode response: %w", err)
+				c.debug("gopls request decode failed", "method", method, "err", err)
+				return err
 			}
 		}
 		return nil
@@ -407,7 +540,12 @@ func (c *Client) notify(ctx context.Context, method string, params any) error {
 	if err != nil {
 		return fmt.Errorf("marshal notification: %w", err)
 	}
-	return writeMessage(c.stdin, payload)
+	if err := writeMessage(c.stdin, payload); err != nil {
+		err = fmt.Errorf("gopls %s write: %w", method, err)
+		c.debug("gopls notification write failed", "method", method, "err", err)
+		return err
+	}
+	return nil
 }
 
 // handleServerRequest responds to gopls-initiated requests to avoid deadlocks.
@@ -453,6 +591,39 @@ func (c *Client) respond(id int64, result any, errResp *rpcError) error {
 		return fmt.Errorf("marshal response: %w", err)
 	}
 	return writeMessage(c.stdin, raw)
+}
+
+// debug emits a debug-level diagnostic when a logger is configured.
+func (c *Client) debug(msg string, keyvals ...any) {
+	if c == nil || c.logger == nil {
+		return
+	}
+	c.logger.Debug(msg, keyvals...)
+}
+
+// openLogFile returns a logfile path within the directory.
+func openLogFile(dir, prefix string) (string, error) {
+	if strings.TrimSpace(dir) == "" {
+		return "", fmt.Errorf("log dir is empty")
+	}
+	if strings.TrimSpace(prefix) == "" {
+		return "", fmt.Errorf("log prefix is empty")
+	}
+	name := fmt.Sprintf("%s-%d.log", prefix, time.Now().UTC().UnixNano())
+	return filepath.Join(dir, name), nil
+}
+
+// openLogFileWithHandle creates a logfile and returns its path and handle.
+func openLogFileWithHandle(dir, prefix string) (string, io.Closer, error) {
+	path, err := openLogFile(dir, prefix)
+	if err != nil {
+		return "", nil, err
+	}
+	handle, err := os.Create(path)
+	if err != nil {
+		return "", nil, err
+	}
+	return path, handle, nil
 }
 
 // rpcMessage captures a JSON-RPC response envelope.
@@ -627,7 +798,7 @@ func uriToPath(uri string) (string, error) {
 }
 
 // packageInfoFromPath resolves package metadata for the directory containing a file.
-func packageInfoFromPath(ctx context.Context, filePath string) (golang.PackageInfo, error) {
+func packageInfoFromPath(ctx context.Context, filePath string, env []string) (golang.PackageInfo, error) {
 	if strings.TrimSpace(filePath) == "" {
 		return golang.PackageInfo{}, fmt.Errorf("file path is empty")
 	}
@@ -635,6 +806,9 @@ func packageInfoFromPath(ctx context.Context, filePath string) (golang.PackageIn
 		Context: ctx,
 		Dir:     filepath.Dir(filePath),
 		Mode:    packages.NeedName | packages.NeedModule | packages.NeedFiles | packages.NeedCompiledGoFiles,
+	}
+	if len(env) > 0 {
+		cfg.Env = env
 	}
 	pkgs, err := packages.Load(cfg, "file="+filePath)
 	if err != nil {
