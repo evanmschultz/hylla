@@ -58,6 +58,7 @@ func (r *Resolver) ResolveDefinition(ctx context.Context, fileURI string, pos go
 		def.Name = decl.Name
 		def.Receiver = decl.Receiver
 		def.Kind = decl.Kind
+		def.Doc = decl.Doc
 	}
 	return def, pkg, nil
 }

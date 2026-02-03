@@ -1,0 +1,124 @@
+// Package structural orchestrates structural ingest for code.
+package structural
+
+import (
+	"fmt"
+	"go/build"
+	"go/doc"
+	"go/parser"
+	"go/token"
+	"os"
+	"path"
+	"strings"
+)
+
+// loadStdlibDocs parses Go stdlib sources and returns docstrings keyed by Hylla IDs.
+func loadStdlibDocs(importPath string) (map[string]string, error) {
+	importPath = strings.TrimSpace(importPath)
+	if importPath == "" {
+		return nil, fmt.Errorf("import path is empty")
+	}
+	pkg, err := build.Default.Import(importPath, "", build.IgnoreVendor)
+	if err != nil {
+		return nil, fmt.Errorf("import stdlib package: %w", err)
+	}
+	allowed := make(map[string]struct{})
+	for _, name := range pkg.GoFiles {
+		allowed[name] = struct{}{}
+	}
+	for _, name := range pkg.CgoFiles {
+		allowed[name] = struct{}{}
+	}
+	if len(allowed) == 0 {
+		return nil, fmt.Errorf("stdlib package has no go files: %s", importPath)
+	}
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, pkg.Dir, stdlibDocFilter(allowed), parser.ParseComments)
+	if err != nil {
+		return nil, fmt.Errorf("parse stdlib package: %w", err)
+	}
+	astPkg := pkgs[pkg.Name]
+	if astPkg == nil {
+		for _, candidate := range pkgs {
+			astPkg = candidate
+			break
+		}
+	}
+	if astPkg == nil {
+		return nil, fmt.Errorf("stdlib package not found: %s", importPath)
+	}
+	docPkg := doc.New(astPkg, importPath, doc.AllDecls|doc.AllMethods)
+	return stdlibDocsFromPackage(importPath, docPkg), nil
+}
+
+// stdlibDocFilter filters parsed files to those selected by the Go build.
+func stdlibDocFilter(allowed map[string]struct{}) func(os.FileInfo) bool {
+	return func(info os.FileInfo) bool {
+		if info == nil {
+			return false
+		}
+		if allowed == nil {
+			return false
+		}
+		_, ok := allowed[info.Name()]
+		return ok
+	}
+}
+
+// stdlibDocsFromPackage builds a symbol doc map from a go/doc package.
+func stdlibDocsFromPackage(importPath string, pkg *doc.Package) map[string]string {
+	docs := make(map[string]string)
+	if pkg == nil {
+		return docs
+	}
+	if text := strings.TrimSpace(pkg.Doc); text != "" {
+		docs[importPath] = text
+	}
+	for _, fn := range pkg.Funcs {
+		addStdlibDoc(docs, importPath, fn.Name, fn.Doc)
+	}
+	for _, typ := range pkg.Types {
+		addStdlibDoc(docs, importPath, typ.Name, typ.Doc)
+		for _, method := range typ.Methods {
+			addStdlibDoc(docs, importPath, typ.Name+"."+method.Name, method.Doc)
+			addStdlibDoc(docs, importPath, "*"+typ.Name+"."+method.Name, method.Doc)
+		}
+		for _, fn := range typ.Funcs {
+			addStdlibDoc(docs, importPath, fn.Name, fn.Doc)
+		}
+	}
+	for _, value := range pkg.Vars {
+		addStdlibValueDocs(docs, importPath, value)
+	}
+	for _, value := range pkg.Consts {
+		addStdlibValueDocs(docs, importPath, value)
+	}
+	return docs
+}
+
+// addStdlibValueDocs adds docs for each name in a const/var group.
+func addStdlibValueDocs(docs map[string]string, importPath string, value *doc.Value) {
+	if value == nil {
+		return
+	}
+	text := strings.TrimSpace(value.Doc)
+	if text == "" {
+		return
+	}
+	for _, name := range value.Names {
+		addStdlibDoc(docs, importPath, name, text)
+	}
+}
+
+// addStdlibDoc records a docstring for a single stdlib symbol.
+func addStdlibDoc(docs map[string]string, importPath string, symbol string, text string) {
+	if docs == nil {
+		return
+	}
+	symbol = strings.TrimSpace(symbol)
+	text = strings.TrimSpace(text)
+	if symbol == "" || text == "" {
+		return
+	}
+	docs[path.Join(importPath, symbol)] = text
+}

@@ -88,6 +88,311 @@ func Run() {}
 	assertBlock(t, client, "example.com/test/Thing.Do")
 }
 
+// TestService_Ingest_PackageDocstringPrefersNonTest verifies package docstrings prefer non-test files.
+func TestService_Ingest_PackageDocstringPrefersNonTest(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping docker integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, addr, client := startDgraph(t)
+	schema := loadSchema(t)
+
+	storage, err := dgraph.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	pkgDir := filepath.Join(repoDir, "pkg")
+	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
+		t.Fatalf("mkdir pkg: %v", err)
+	}
+
+	mainSource := `// Package pkg provides core functionality.
+package pkg
+
+type Thing struct{}
+`
+	mainPath := filepath.Join(pkgDir, "pkg.go")
+	if err := os.WriteFile(mainPath, []byte(mainSource), 0o600); err != nil {
+		t.Fatalf("write pkg.go: %v", err)
+	}
+
+	testSource := `// Package pkg provides tests for pkg.
+package pkg
+
+import "testing"
+
+func TestThing(t *testing.T) {}
+`
+	testPath := filepath.Join(pkgDir, "pkg_test.go")
+	if err := os.WriteFile(testPath, []byte(testSource), 0o600); err != nil {
+		t.Fatalf("write pkg_test.go: %v", err)
+	}
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service, err := NewService(parser, lspClient, storage)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	req := Request{
+		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:           "run-1",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "deadbeef",
+		FilePaths:       []string{mainPath, testPath},
+		DefinitionPaths: []string{mainPath, testPath},
+	}
+	if err := service.Ingest(ctx, req); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+
+	pkg := fetchPackage(t, client, "example.com/test/pkg")
+	if pkg.Docstring != "Package pkg provides core functionality." {
+		t.Fatalf("expected non-test docstring, got %q", pkg.Docstring)
+	}
+	if pkg.IsTest {
+		t.Fatalf("expected package is_test to be false")
+	}
+}
+
+// TestService_Ingest_ProjectDocstringFallback verifies project docstring fallback to module packages.
+func TestService_Ingest_ProjectDocstringFallback(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping docker integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, addr, client := startDgraph(t)
+	schema := loadSchema(t)
+
+	storage, err := dgraph.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	pkgDir := filepath.Join(repoDir, "pkg")
+	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
+		t.Fatalf("mkdir pkg: %v", err)
+	}
+
+	source := `// Package pkg describes the module.
+package pkg
+
+type Thing struct{}
+`
+	sourcePath := filepath.Join(pkgDir, "pkg.go")
+	if err := os.WriteFile(sourcePath, []byte(source), 0o600); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service, err := NewService(parser, lspClient, storage)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	req := Request{
+		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:           "run-1",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "deadbeef",
+		FilePaths:       []string{sourcePath},
+		DefinitionPaths: []string{sourcePath},
+	}
+	if err := service.Ingest(ctx, req); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+
+	project := fetchProject(t, client, "example.com/test")
+	if project.Docstring != "Package pkg describes the module." {
+		t.Fatalf("expected module docstring fallback, got %q", project.Docstring)
+	}
+}
+
+// TestService_Ingest_DefinesValueEdges verifies explicit type annotations create edges.
+func TestService_Ingest_DefinesValueEdges(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping docker integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, addr, client := startDgraph(t)
+	schema := loadSchema(t)
+
+	storage, err := dgraph.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	source := `package main
+
+type Config struct{}
+
+var DefaultConfig Config
+var PointerConfig *Config
+var InlineConfig = Config{}
+`
+	sourcePath := filepath.Join(repoDir, "main.go")
+	if err := os.WriteFile(sourcePath, []byte(source), 0o600); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service, err := NewService(parser, lspClient, storage)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	req := Request{
+		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:           "run-1",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "deadbeef",
+		FilePaths:       []string{sourcePath},
+		DefinitionPaths: []string{sourcePath},
+	}
+	if err := service.Ingest(ctx, req); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+
+	configID := "example.com/test/Config"
+	defaultTargets := fetchDefinesValueTargets(t, client, "example.com/test/DefaultConfig")
+	if len(defaultTargets) != 1 || defaultTargets[0] != configID {
+		t.Fatalf("expected DefaultConfig defines_value_of %q, got %v", configID, defaultTargets)
+	}
+	pointerTargets := fetchDefinesValueTargets(t, client, "example.com/test/PointerConfig")
+	if len(pointerTargets) != 1 || pointerTargets[0] != configID {
+		t.Fatalf("expected PointerConfig defines_value_of %q, got %v", configID, pointerTargets)
+	}
+	inlineTargets := fetchDefinesValueTargets(t, client, "example.com/test/InlineConfig")
+	if len(inlineTargets) != 0 {
+		t.Fatalf("expected InlineConfig to omit defines_value_of, got %v", inlineTargets)
+	}
+}
+
+// TestService_Ingest_ExternalDocsFallback verifies external docs fallback for hover failures.
+func TestService_Ingest_ExternalDocsFallback(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping docker integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, addr, client := startDgraph(t)
+	schema := loadSchema(t)
+
+	storage, err := dgraph.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	source := `package main
+
+import "fmt"
+
+func Say() {
+	fmt.Println("hi")
+}
+`
+	sourcePath := filepath.Join(repoDir, "main.go")
+	if err := os.WriteFile(sourcePath, []byte(source), 0o600); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service, err := NewService(parser, lspClient, storage)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	req := Request{
+		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		RunID:           "run-1",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "deadbeef",
+		FilePaths:       []string{sourcePath},
+		DefinitionPaths: []string{sourcePath},
+	}
+	if err := service.Ingest(ctx, req); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+
+	docs := fetchExternalDocs(t, client, "example.com/test/Say")
+	doc, ok := docs["fmt/Println"]
+	if !ok || strings.TrimSpace(doc) == "" {
+		t.Fatalf("expected external docs for fmt/Println, got %v", docs)
+	}
+}
+
 // TestService_Ingest_BuildTagsAndDeps verifies build labels and dependency edges.
 func TestService_Ingest_BuildTagsAndDeps(t *testing.T) {
 	if testing.Short() {
@@ -595,6 +900,31 @@ type blockResult struct {
 	DependencyRelationsProject string           `json:"dependency_relations_project"`
 }
 
+// packageResult captures a subset of package fields from Dgraph.
+type packageResult struct {
+	ID        string `json:"id"`
+	Docstring string `json:"docstring"`
+	IsTest    bool   `json:"is_test"`
+}
+
+// projectResult captures a subset of project fields from Dgraph.
+type projectResult struct {
+	ID        string `json:"id"`
+	Docstring string `json:"docstring"`
+}
+
+// definesValueResult captures defines_value_of edges for a block.
+type definesValueResult struct {
+	ID             string           `json:"id"`
+	DefinesValueOf []dependencyEdge `json:"code.defines_value_of"`
+}
+
+// externalDocsResult captures serialized external docs for a block.
+type externalDocsResult struct {
+	ID           string `json:"id"`
+	ExternalDocs string `json:"external_docs"`
+}
+
 // versionedBlock captures version metadata for a block ID.
 type versionedBlock struct {
 	ID                     string `json:"id"`
@@ -624,6 +954,122 @@ type versionedNode struct {
 	VersionStart         int64  `json:"version_start"`
 	VersionEnd           int64  `json:"version_end"`
 	DefinitionVersionEnd int64  `json:"definition_version_end"` // DefinitionVersionEnd captures definition_end for the node.
+}
+
+// fetchPackage loads package metadata from Dgraph.
+func fetchPackage(t *testing.T, client *dgraph.Client, id string) packageResult {
+	t.Helper()
+
+	query := fmt.Sprintf(`{
+		q(func: eq(id, %q)) @filter(type(code.Package)) {
+			id
+			docstring
+			is_test
+		}
+	}`, id)
+	raw, err := client.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	var result struct {
+		Q []packageResult `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("unmarshal query response: %v", err)
+	}
+	if len(result.Q) != 1 {
+		t.Fatalf("expected package %q, got %+v", id, result.Q)
+	}
+	return result.Q[0]
+}
+
+// fetchProject loads project metadata from Dgraph.
+func fetchProject(t *testing.T, client *dgraph.Client, id string) projectResult {
+	t.Helper()
+
+	query := fmt.Sprintf(`{
+		q(func: eq(id, %q)) @filter(type(code.Project)) {
+			id
+			docstring
+		}
+	}`, id)
+	raw, err := client.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	var result struct {
+		Q []projectResult `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("unmarshal query response: %v", err)
+	}
+	if len(result.Q) != 1 {
+		t.Fatalf("expected project %q, got %+v", id, result.Q)
+	}
+	return result.Q[0]
+}
+
+// fetchDefinesValueTargets loads define-value targets from Dgraph.
+func fetchDefinesValueTargets(t *testing.T, client *dgraph.Client, id string) []string {
+	t.Helper()
+
+	query := fmt.Sprintf(`{
+		q(func: eq(id, %q)) @filter(type(code.Block)) {
+			id
+			code.defines_value_of { id }
+		}
+	}`, id)
+	raw, err := client.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	var result struct {
+		Q []definesValueResult `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("unmarshal query response: %v", err)
+	}
+	if len(result.Q) != 1 {
+		t.Fatalf("expected block %q, got %+v", id, result.Q)
+	}
+	targets := make([]string, 0, len(result.Q[0].DefinesValueOf))
+	for _, edge := range result.Q[0].DefinesValueOf {
+		targets = append(targets, edge.ID)
+	}
+	return targets
+}
+
+// fetchExternalDocs loads external docs payloads from Dgraph.
+func fetchExternalDocs(t *testing.T, client *dgraph.Client, id string) map[string]string {
+	t.Helper()
+
+	query := fmt.Sprintf(`{
+		q(func: eq(id, %q)) @filter(type(code.Block)) {
+			id
+			external_docs
+		}
+	}`, id)
+	raw, err := client.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	var result struct {
+		Q []externalDocsResult `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("unmarshal query response: %v", err)
+	}
+	if len(result.Q) != 1 {
+		t.Fatalf("expected block %q, got %+v", id, result.Q)
+	}
+	if strings.TrimSpace(result.Q[0].ExternalDocs) == "" {
+		return map[string]string{}
+	}
+	var docs map[string]string
+	if err := json.Unmarshal([]byte(result.Q[0].ExternalDocs), &docs); err != nil {
+		t.Fatalf("unmarshal external docs: %v", err)
+	}
+	return docs
 }
 
 // fetchBlock loads block metadata and edges from Dgraph.

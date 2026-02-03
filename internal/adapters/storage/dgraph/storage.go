@@ -216,6 +216,18 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		fmt.Fprintf(builder, "%s <code.depends_on> %s%s .\n", from, to, facets)
 	}
 
+	for _, edge := range batch.DefinesValueEdges {
+		from, ok := idToBlank[edge.FromID]
+		if !ok {
+			return fmt.Errorf("missing source node for defines_value_of edge: %s", edge.FromID)
+		}
+		to, ok := idToBlank[edge.ToID]
+		if !ok {
+			return fmt.Errorf("missing target node for defines_value_of edge: %s", edge.ToID)
+		}
+		fmt.Fprintf(builder, "%s <code.defines_value_of> %s .\n", from, to)
+	}
+
 	for _, dep := range batch.PackageDependencies {
 		from, ok := idToBlank[dep.FromID]
 		if !ok {

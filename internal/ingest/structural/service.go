@@ -4,6 +4,8 @@ package structural
 import (
 	"context"
 	"fmt"
+	"go/ast"
+	"go/token"
 	"os"
 	"sort"
 	"strings"
@@ -155,7 +157,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		return core.StructuralBatch{}, nil
 	}
 
-	files, refIndex, roots, err := s.expandFileSet(ctx, req.FilePaths)
+	files, refIndex, roots, pkgInfoByURI, typeIndex, err := s.expandFileSet(ctx, req.FilePaths)
 	if err != nil {
 		return core.StructuralBatch{}, err
 	}
@@ -164,10 +166,11 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		fileURISet[file.URI] = struct{}{}
 	}
 
-	resolver, err := resolve.NewResolver(s.lsp, s.parser)
+	lspResolver, err := resolve.NewResolver(s.lsp, s.parser)
 	if err != nil {
 		return core.StructuralBatch{}, fmt.Errorf("resolver: %w", err)
 	}
+	resolver := newCompositeResolver(typeIndex, lspResolver)
 
 	pkgByURI := make(map[string]golang.PackageInfo, len(files))
 	projects := make(map[string]core.Project)
@@ -176,13 +179,27 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	packageGoVersion := make(map[string]string)
 
 	for _, file := range files {
-		pkgInfo, err := s.lsp.PackageInfo(ctx, file.URI)
-		if err != nil {
-			return core.StructuralBatch{}, fmt.Errorf("package info: %w", err)
+		fileIsTestFile := golang.IsTestFile(file.Path)
+		fileIsTestPackage := golang.IsTestPackage(file.PackageName)
+		projectDoc := file.DocComment
+		if fileIsTestFile {
+			projectDoc = ""
+		}
+		packageDoc := file.DocComment
+		if fileIsTestFile && !fileIsTestPackage {
+			packageDoc = ""
+		}
+		pkgInfo, ok := pkgInfoByURI[file.URI]
+		if !ok || strings.TrimSpace(pkgInfo.ImportPath) == "" {
+			pkgInfo, err = s.lsp.PackageInfo(ctx, file.URI)
+			if err != nil {
+				return core.StructuralBatch{}, fmt.Errorf("package info: %w", err)
+			}
 		}
 		pkgByURI[file.URI] = pkgInfo
 
 		projectID := projectIDForPackage(req.RepoRef, pkgInfo)
+		projectDocstring := projectDocstring(pkgInfo, projectID, projectDoc)
 		if _, ok := projects[projectID]; !ok {
 			projects[projectID] = core.Project{
 				ID:        projectID,
@@ -190,22 +207,22 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				Version:   req.Version,
 				RunID:     req.RunID,
 				GoVersion: pkgInfo.GoVersion,
-				Docstring: projectDocstring(pkgInfo, projectID, file.DocComment),
+				Docstring: projectDocstring,
 			}
-		} else if file.DocComment != "" {
+		} else if projectDocstring != "" {
 			project := projects[projectID]
-			if project.Docstring == "" {
-				project.Docstring = projectDocstring(pkgInfo, projectID, file.DocComment)
+			if project.Docstring == "" || isProjectRootPackage(pkgInfo, projectID) {
+				project.Docstring = projectDocstring
 				projects[projectID] = project
 			}
 		}
 
-		testPkg := golang.IsTestPackage(file.PackageName) || golang.IsTestFile(file.Path)
+		testPkg := fileIsTestPackage
 		if existing, ok := packages[pkgInfo.ImportPath]; ok {
 			existing.IsTest = existing.IsTest || testPkg
 			existing.Build = mergeBuildLabels(existing.Build, file.Build)
-			if existing.Docstring == "" && file.DocComment != "" {
-				existing.Docstring = file.DocComment
+			if existing.Docstring == "" && packageDoc != "" {
+				existing.Docstring = packageDoc
 			}
 			packages[pkgInfo.ImportPath] = existing
 		} else {
@@ -219,7 +236,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				Internal:   golang.IsInternalImport(pkgInfo.ImportPath),
 				IsTest:     testPkg,
 				ModulePath: pkgInfo.ModulePath,
-				Docstring:  file.DocComment,
+				Docstring:  packageDoc,
 			}
 		}
 		if pkgInfo.GoVersion != "" && packageGoVersion[pkgInfo.ImportPath] == "" {
@@ -233,7 +250,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		return core.StructuralBatch{}, err
 	}
 
-	typeIndex := make(map[string]map[string]string)
+	localTypeIndex := make(map[string]map[string]string)
 	for _, file := range files {
 		pkgInfo := pkgByURI[file.URI]
 		for _, decl := range file.Decls {
@@ -241,10 +258,10 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				continue
 			}
 			id := golang.BuildID(pkgInfo.ImportPath, golang.Definition{Name: decl.Name})
-			if typeIndex[pkgInfo.ImportPath] == nil {
-				typeIndex[pkgInfo.ImportPath] = make(map[string]string)
+			if localTypeIndex[pkgInfo.ImportPath] == nil {
+				localTypeIndex[pkgInfo.ImportPath] = make(map[string]string)
 			}
-			typeIndex[pkgInfo.ImportPath][decl.Name] = id
+			localTypeIndex[pkgInfo.ImportPath][decl.Name] = id
 		}
 	}
 
@@ -252,6 +269,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	blockPackages := make(map[string]string)
 	containsEdges := make(map[string]core.ContainsEdge)
 	dependencyEdges := make(map[string]core.DependencyEdge)
+	definesValueEdges := make(map[string]core.DefinesValueEdge)
 	projectRelations := make(map[string]map[string]map[core.DependencyRelation]struct{})
 	packageDependencies := make(map[string]core.PackageDependencyEdge)
 	declTargets := make([]declTarget, 0)
@@ -281,7 +299,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 			parentID := pkg.ID
 			receiverID := ""
 			if decl.Receiver != "" {
-				receiverID, err = resolveReceiverTypeID(ctx, resolver, file.URI, decl, pkgInfo, typeIndex[pkgInfo.ImportPath])
+				receiverID, err = resolveReceiverTypeID(ctx, resolver, file.URI, decl, pkgInfo, localTypeIndex[pkgInfo.ImportPath])
 				if err != nil {
 					return core.StructuralBatch{}, err
 				}
@@ -329,6 +347,10 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				PkgInfo: pkgInfo,
 			})
 		}
+	}
+
+	if err := collectDefinesValueEdges(ctx, resolver, cache, files, pkgByURI, blocks, definesValueEdges); err != nil {
+		return core.StructuralBatch{}, err
 	}
 
 	externalRelations, externalDocs, err := buildExternalRelations(ctx, resolver, cache, files)
@@ -396,6 +418,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		Blocks:              mapValues(blocks),
 		ContainsEdges:       mapValues(containsEdges),
 		BlockDependencies:   mapValues(dependencyEdges),
+		DefinesValueEdges:   mapValues(definesValueEdges),
 		PackageDependencies: mapValues(packageDependencies),
 	}
 	return batch, nil
@@ -420,13 +443,24 @@ func projectDocstring(info golang.PackageInfo, projectID string, docstring strin
 	if strings.TrimSpace(projectID) == "" {
 		return ""
 	}
-	if info.ImportPath == projectID {
+	if isProjectRootPackage(info, projectID) {
 		return docstring
 	}
-	if info.ModulePath != "" && info.ModulePath == projectID && info.ImportPath == info.ModulePath {
+	if info.ModulePath != "" && info.ModulePath == projectID {
 		return docstring
 	}
 	return ""
+}
+
+// isProjectRootPackage reports whether the package is rooted at the project ID.
+func isProjectRootPackage(info golang.PackageInfo, projectID string) bool {
+	if strings.TrimSpace(projectID) == "" {
+		return false
+	}
+	if info.ImportPath == projectID {
+		return true
+	}
+	return info.ModulePath != "" && info.ModulePath == projectID && info.ImportPath == info.ModulePath
 }
 
 // isTypeDeclKind reports whether a block kind represents a named type.
@@ -476,6 +510,7 @@ type fileCache struct {
 	packages map[string]golang.PackageInfo
 	asts     map[string]*golang.ASTFile
 	docs     map[string]string
+	stdlib   map[string]map[string]string // stdlib caches stdlib docs keyed by import path.
 }
 
 // newFileCache seeds a file cache from pre-parsed files and package info.
@@ -495,6 +530,7 @@ func newFileCache(parser ports.ParserPort, lsp ports.LSPPort, files []golang.Fil
 		packages: byPkg,
 		asts:     make(map[string]*golang.ASTFile),
 		docs:     make(map[string]string),
+		stdlib:   make(map[string]map[string]string),
 	}
 }
 
@@ -597,14 +633,45 @@ func (c *fileCache) ExternalDoc(ctx context.Context, uri string, pos golang.Posi
 		return "", err
 	}
 	doc = strings.TrimSpace(doc)
-	if key != "" {
+	if key != "" && doc != "" {
 		c.docs[key] = doc
 	}
 	return doc, nil
 }
 
+// StdlibDoc returns cached documentation for a stdlib dependency symbol.
+func (c *fileCache) StdlibDoc(importPath string, docKey string) string {
+	if c == nil {
+		return ""
+	}
+	importPath = strings.TrimSpace(importPath)
+	docKey = strings.TrimSpace(docKey)
+	if importPath == "" || docKey == "" {
+		return ""
+	}
+	if docs, ok := c.stdlib[importPath]; ok {
+		return strings.TrimSpace(docs[docKey])
+	}
+	docs, err := loadStdlibDocs(importPath)
+	if err != nil {
+		c.stdlib[importPath] = map[string]string{}
+		return ""
+	}
+	c.stdlib[importPath] = docs
+	for key, doc := range docs {
+		doc = strings.TrimSpace(doc)
+		if doc == "" {
+			continue
+		}
+		if _, ok := c.docs[key]; !ok {
+			c.docs[key] = doc
+		}
+	}
+	return strings.TrimSpace(docs[docKey])
+}
+
 // resolveReceiverTypeID resolves a method receiver to its fully qualified ID.
-func resolveReceiverTypeID(ctx context.Context, resolver *resolve.Resolver, fileURI string, decl golang.Decl, pkgInfo golang.PackageInfo, typeIndex map[string]string) (string, error) {
+func resolveReceiverTypeID(ctx context.Context, resolver definitionResolver, fileURI string, decl golang.Decl, pkgInfo golang.PackageInfo, typeIndex map[string]string) (string, error) {
 	if decl.Receiver == "" {
 		return "", nil
 	}
@@ -702,6 +769,133 @@ func addDependencyRelation(relations map[string]map[string]map[core.DependencyRe
 	relations[fromID][toID][relation] = struct{}{}
 }
 
+// collectDefinesValueEdges gathers explicit type annotations for const/var declarations.
+func collectDefinesValueEdges(ctx context.Context, resolver definitionResolver, cache *fileCache, files []golang.File, pkgByURI map[string]golang.PackageInfo, blocks map[string]core.Block, edges map[string]core.DefinesValueEdge) error {
+	if resolver == nil {
+		return fmt.Errorf("resolver is nil")
+	}
+	if cache == nil {
+		return fmt.Errorf("file cache is nil")
+	}
+	for _, file := range files {
+		astFile, err := cache.AST(ctx, file.URI)
+		if err != nil {
+			return err
+		}
+		pkgInfo, ok := pkgByURI[file.URI]
+		if !ok || strings.TrimSpace(pkgInfo.ImportPath) == "" {
+			continue
+		}
+		for _, decl := range astFile.File.Decls {
+			genDecl, ok := decl.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			if genDecl.Tok != token.CONST && genDecl.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range genDecl.Specs {
+				valueSpec, ok := spec.(*ast.ValueSpec)
+				if !ok || valueSpec.Type == nil {
+					continue
+				}
+				typePos, ok := namedTypePosition(astFile, valueSpec.Type)
+				if !ok {
+					continue
+				}
+				def, defPkg, err := resolver.ResolveDefinition(ctx, file.URI, typePos)
+				if err != nil {
+					return err
+				}
+				if def.Name == "" {
+					continue
+				}
+				if defPkg.ImportPath == "" {
+					defPkg = pkgInfo
+				}
+				typeID := golang.BuildID(defPkg.ImportPath, def)
+				typeBlock, ok := blocks[typeID]
+				if !ok || !isTypeDeclKind(typeBlock.Kind) {
+					continue
+				}
+				for _, name := range valueSpec.Names {
+					if name == nil || name.Name == "" || name.Name == "_" {
+						continue
+					}
+					fromID := golang.BuildID(pkgInfo.ImportPath, golang.Definition{Name: name.Name})
+					if _, ok := blocks[fromID]; !ok {
+						continue
+					}
+					addDefinesValueEdge(edges, fromID, typeID)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// namedTypePosition resolves the position of a named type within a type expression.
+func namedTypePosition(astFile *golang.ASTFile, expr ast.Expr) (golang.Position, bool) {
+	if astFile == nil || astFile.Fset == nil || expr == nil {
+		return golang.Position{}, false
+	}
+	pos := namedTypeTokenPos(expr)
+	if pos == token.NoPos {
+		return golang.Position{}, false
+	}
+	return positionForToken(astFile.Fset, pos)
+}
+
+// namedTypeTokenPos finds the token position for a named type expression.
+func namedTypeTokenPos(expr ast.Expr) token.Pos {
+	switch value := expr.(type) {
+	case *ast.Ident:
+		return value.Pos()
+	case *ast.SelectorExpr:
+		if value.Sel != nil {
+			return value.Sel.Pos()
+		}
+	case *ast.StarExpr:
+		return namedTypeTokenPos(value.X)
+	case *ast.IndexExpr:
+		return namedTypeTokenPos(value.X)
+	case *ast.IndexListExpr:
+		return namedTypeTokenPos(value.X)
+	case *ast.ParenExpr:
+		return namedTypeTokenPos(value.X)
+	}
+	return token.NoPos
+}
+
+// positionForToken converts a token position into a 0-based line/column pair.
+func positionForToken(fset *token.FileSet, pos token.Pos) (golang.Position, bool) {
+	if fset == nil || pos == token.NoPos {
+		return golang.Position{}, false
+	}
+	filePos := fset.Position(pos)
+	if !filePos.IsValid() {
+		return golang.Position{}, false
+	}
+	line := filePos.Line - 1
+	column := filePos.Column - 1
+	if line < 0 || column < 0 {
+		return golang.Position{}, false
+	}
+	return golang.Position{Line: line, Column: column}, true
+}
+
+// addDefinesValueEdge records an explicit type annotation edge for a const/var.
+func addDefinesValueEdge(edges map[string]core.DefinesValueEdge, fromID string, toID string) {
+	if fromID == "" || toID == "" {
+		return
+	}
+	key := fromID + "->" + toID
+	if _, ok := edges[key]; ok {
+		return
+	}
+	edges[key] = core.DefinesValueEdge{FromID: fromID, ToID: toID}
+}
+
 // contentForDecl extracts the source span for a declaration.
 func contentForDecl(file golang.File, decl golang.Decl) string {
 	if len(file.Source) == 0 {
@@ -712,6 +906,46 @@ func contentForDecl(file golang.File, decl golang.Decl) string {
 		return ""
 	}
 	return string(span)
+}
+
+// definitionDocstring loads a doc comment for a resolved definition when available.
+func definitionDocstring(ctx context.Context, cache *fileCache, def golang.Definition) string {
+	if cache == nil {
+		return ""
+	}
+	uri := strings.TrimSpace(def.URI)
+	if uri == "" {
+		return ""
+	}
+	file, err := cache.File(ctx, uri)
+	if err != nil {
+		return ""
+	}
+	decl, ok := golang.FindDeclAt([]golang.File{file}, uri, def.Position)
+	if !ok {
+		decl, ok = findDeclByName(file, def)
+		if !ok {
+			return ""
+		}
+	}
+	return strings.TrimSpace(decl.Doc)
+}
+
+// findDeclByName locates a declaration by name when position matching fails.
+func findDeclByName(file golang.File, def golang.Definition) (golang.Decl, bool) {
+	if strings.TrimSpace(def.Name) == "" {
+		return golang.Decl{}, false
+	}
+	for _, decl := range file.Decls {
+		if decl.Name != def.Name {
+			continue
+		}
+		if def.Receiver != "" && decl.Receiver != def.Receiver {
+			continue
+		}
+		return decl, true
+	}
+	return golang.Decl{}, false
 }
 
 // assignExternalDocs attaches cached external hover content to blocks by ID.
@@ -730,7 +964,7 @@ func assignExternalDocs(blocks map[string]core.Block, docs map[string]map[string
 }
 
 // buildExternalRelations derives dependency relations for external imports per block ID.
-func buildExternalRelations(ctx context.Context, resolver *resolve.Resolver, cache *fileCache, files []golang.File) (map[string]map[string]map[core.DependencyRelation]struct{}, map[string]map[string]string, error) {
+func buildExternalRelations(ctx context.Context, resolver definitionResolver, cache *fileCache, files []golang.File) (map[string]map[string]map[core.DependencyRelation]struct{}, map[string]map[string]string, error) {
 	if resolver == nil {
 		return nil, nil, fmt.Errorf("resolver is nil")
 	}
@@ -767,7 +1001,8 @@ func buildExternalRelations(ctx context.Context, resolver *resolve.Resolver, cac
 			if def.PackageImportPath != "" {
 				importPath = def.PackageImportPath
 			}
-			switch classifyImportPath(importPath, pkg.ModulePath) {
+			classification := classifyImportPath(importPath, pkg.ModulePath)
+			switch classification {
 			case importProject:
 				continue
 			case importStdlib, importThirdParty:
@@ -778,12 +1013,31 @@ func buildExternalRelations(ctx context.Context, resolver *resolve.Resolver, cac
 			if docKey == "" {
 				continue
 			}
-			if doc, err := cache.ExternalDoc(ctx, file.URI, selector.Position, docKey); err == nil && strings.TrimSpace(doc) != "" {
-				if externalDocs[fromID] == nil {
-					externalDocs[fromID] = make(map[string]string)
-				}
-				externalDocs[fromID][docKey] = doc
+			doc := ""
+			if hover, err := cache.ExternalDoc(ctx, file.URI, selector.Position, docKey); err == nil {
+				doc = strings.TrimSpace(hover)
 			}
+			if doc == "" && strings.TrimSpace(def.URI) != "" {
+				if hover, err := cache.ExternalDoc(ctx, def.URI, def.Position, docKey); err == nil {
+					doc = strings.TrimSpace(hover)
+				}
+			}
+			if doc == "" {
+				doc = strings.TrimSpace(def.Doc)
+			}
+			if doc == "" {
+				doc = definitionDocstring(ctx, cache, def)
+			}
+			if doc == "" && classification == importStdlib {
+				doc = cache.StdlibDoc(importPath, docKey)
+			}
+			if doc == "" {
+				continue
+			}
+			if externalDocs[fromID] == nil {
+				externalDocs[fromID] = make(map[string]string)
+			}
+			externalDocs[fromID][docKey] = doc
 		}
 	}
 	return relations, externalDocs, nil
