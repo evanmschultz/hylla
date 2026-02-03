@@ -36,6 +36,13 @@ type Service struct {
 	logger   ports.Logger // logger reports embed lifecycle events.
 }
 
+const (
+	// retryBaseDelay sets the initial delay for embedding retries.
+	retryBaseDelay = 500 * time.Millisecond
+	// retryMaxDelay caps the exponential backoff delay for retries.
+	retryMaxDelay = 10 * time.Second
+)
+
 // Request describes an embedding-only run for a snapshot.
 type Request struct {
 	RepoRef               core.RepoRef  // RepoRef scopes the embedding run.
@@ -153,15 +160,9 @@ func (s *Service) embedInput(ctx context.Context, req Request, input core.Enrich
 		docIndex = len(parts)
 		parts = append(parts, docstring)
 	}
-	if err := budget.consume(len(parts)); err != nil {
-		return core.EnrichmentUpdate{}, false, err
-	}
-	result, err := s.embedder.Embed(ctx, core.EmbeddingRequest{
-		Model:      req.EmbeddingModel,
-		Inputs:     parts,
-		Dimensions: req.EmbeddingDimensions,
-		Timeout:    req.Timeout,
-		RetryMax:   req.EmbeddingRetryMax,
+	result, err := s.embedWithRetry(ctx, req, parts, budget, []any{
+		"node_type", input.NodeType,
+		"node_id", input.ID,
 	})
 	if err != nil {
 		return core.EnrichmentUpdate{}, false, err
@@ -190,6 +191,87 @@ func (s *Service) embedInput(ctx context.Context, req Request, input core.Enrich
 		EnrichmentRunID:       req.RunID,
 	}
 	return update, true, nil
+}
+
+// embedWithRetry runs embedding calls with exponential backoff between attempts.
+func (s *Service) embedWithRetry(ctx context.Context, req Request, inputs []string, budget *embeddingBudget, logFields []any) (core.EmbeddingResult, error) {
+	attempts := retryAttempts(req.EmbeddingRetryMax)
+	var lastErr error
+	fields := append([]any{
+		"repo_ref", req.RepoRef.String(),
+		"run_id", req.RunID,
+		"embedding_model", req.EmbeddingModel,
+	}, logFields...)
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if attempt > 1 {
+			delay := retryDelay(attempt, retryBaseDelay, retryMaxDelay)
+			s.logger.Warn("embedding retrying", append(fields, "attempt", attempt, "backoff", delay, "error", lastErr)...)
+			if err := sleepWithContext(ctx, delay); err != nil {
+				return core.EmbeddingResult{}, err
+			}
+		}
+		if err := budget.consume(len(inputs)); err != nil {
+			return core.EmbeddingResult{}, err
+		}
+		result, err := s.embedder.Embed(ctx, core.EmbeddingRequest{
+			Model:      req.EmbeddingModel,
+			Inputs:     inputs,
+			Dimensions: req.EmbeddingDimensions,
+			Timeout:    req.Timeout,
+			RetryMax:   req.EmbeddingRetryMax,
+		})
+		if err != nil {
+			lastErr = err
+			s.logger.Warn("embedding request failed", append(fields, "attempt", attempt, "error", err)...)
+			continue
+		}
+		return result, nil
+	}
+	if lastErr != nil {
+		return core.EmbeddingResult{}, lastErr
+	}
+	return core.EmbeddingResult{}, fmt.Errorf("embedding failed with no response")
+}
+
+// retryAttempts returns the number of attempts based on retry settings.
+func retryAttempts(retryMax int) int {
+	if retryMax <= 0 {
+		return 1
+	}
+	return retryMax + 1
+}
+
+// retryDelay computes the exponential backoff delay for a retry attempt.
+func retryDelay(attempt int, base, max time.Duration) time.Duration {
+	if attempt <= 1 {
+		return 0
+	}
+	delay := base
+	for i := 2; i < attempt; i++ {
+		if delay >= max {
+			return max
+		}
+		delay *= 2
+	}
+	if delay > max {
+		return max
+	}
+	return delay
+}
+
+// sleepWithContext pauses for the delay or returns early if the context ends.
+func sleepWithContext(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // pickVector safely returns the vector at index when available.

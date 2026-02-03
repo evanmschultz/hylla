@@ -27,5 +27,18 @@ External docs:
 (none)
 {{- end}}
 
-Return a JSON object matching this schema:
+Identifiers:
+{{- if .Identifiers}}
+{{range .Identifiers}}- {{.}}
+{{end}}
+{{- else}}
+(none)
+{{- end}}
+
+Summary requirements:
+- Mention at least one identifier from the list above.
+- Do not describe the schema.
+
+Return ONLY a valid JSON object that matches this schema. Do not include any other text or the schema itself.
+Schema:
 {{.SummarySchema}}

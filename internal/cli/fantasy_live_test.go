@@ -75,7 +75,7 @@ func TestFantasyLiveProviders(t *testing.T) {
 		Model:       summaryModel,
 		MaxTokens:   config.Enrichment.MaxTokens,
 		Temperature: config.Enrichment.Temperature,
-		Timeout:     config.Enrichment.Timeout,
+		Timeout:     0,
 		RetryMax:    config.Enrichment.RetryMax,
 		Schema:      &schema,
 	})

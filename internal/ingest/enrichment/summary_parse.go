@@ -135,11 +135,3 @@ func importantCommentTypes(comments []core.ImportantComment) []string {
 }
 
 // fallbackSummaryPayload builds a best-effort payload from raw text.
-func fallbackSummaryPayload(text string) summaryPayload {
-	return summaryPayload{
-		Summary:               strings.TrimSpace(text),
-		DocstringAccuracy:     core.DocstringAccuracyUnknown,
-		DocstringCompleteness: core.DocstringCompletenessUnknown,
-		ImportantComments:     nil,
-	}
-}

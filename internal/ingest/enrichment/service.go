@@ -4,6 +4,7 @@ package enrichment
 import (
 	"context"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -24,6 +25,13 @@ type Service struct {
 	schema     core.StructuredOutputSchema
 	schemaText string
 }
+
+const (
+	// retryBaseDelay sets the initial delay for enrichment retries.
+	retryBaseDelay = 500 * time.Millisecond
+	// retryMaxDelay caps the exponential backoff delay for retries.
+	retryMaxDelay = 10 * time.Second
+)
 
 // Request configures an enrichment run for a snapshot.
 type Request struct {
@@ -599,6 +607,7 @@ func (s *Service) buildBlockPrompt(item *workItem, content string, docstring str
 		Docstring:     docstring,
 		Context:       sortedPromptContext(context),
 		ExternalDocs:  sortedPromptContext(externalDocs),
+		Identifiers:   blockIdentifierHints(item.BlockIDs),
 		SummarySchema: s.schemaText,
 	}
 	return s.templates.RenderBlockPrompt(string(item.BlockKind), data)
@@ -631,16 +640,7 @@ func (s *Service) summarizeBlocks(ctx context.Context, req Request, prompt strin
 		docIndex[i] = len(inputs)
 		inputs = append(inputs, input.Docstring)
 	}
-	if err := budget.chargeEmbedding(len(inputs)); err != nil {
-		return "", core.DocstringAccuracyUnknown, core.DocstringCompletenessUnknown, nil, nil, nil, nil, err
-	}
-	embedResult, err := s.embedder.Embed(ctx, core.EmbeddingRequest{
-		Model:      req.EmbeddingModel,
-		Inputs:     inputs,
-		Dimensions: req.EmbeddingDimensions,
-		Timeout:    req.Timeout,
-		RetryMax:   req.EmbeddingRetryMax,
-	})
+	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields)
 	if err != nil {
 		return "", core.DocstringAccuracyUnknown, core.DocstringCompletenessUnknown, nil, nil, nil, nil, err
 	}
@@ -672,16 +672,7 @@ func (s *Service) summarizeContainer(ctx context.Context, req Request, prompt st
 		docIndex = len(inputs)
 		inputs = append(inputs, docstring)
 	}
-	if err := budget.chargeEmbedding(len(inputs)); err != nil {
-		return summaryPayload{}, nil, nil, err
-	}
-	embedResult, err := s.embedder.Embed(ctx, core.EmbeddingRequest{
-		Model:      req.EmbeddingModel,
-		Inputs:     inputs,
-		Dimensions: req.EmbeddingDimensions,
-		Timeout:    req.Timeout,
-		RetryMax:   req.EmbeddingRetryMax,
-	})
+	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields)
 	if err != nil {
 		return summaryPayload{}, nil, nil, err
 	}
@@ -695,15 +686,23 @@ func (s *Service) summarizeContainer(ctx context.Context, req Request, prompt st
 
 // summarizeStructured requests a structured summary with retries and fallback.
 func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt string, budget *budgetState, logFields []any) (summaryPayload, error) {
-	attempts := summaryAttempts(req.SummaryRetryMax)
+	attempts := retryAttempts(req.SummaryRetryMax)
 	var lastErr error
-	var lastText string
 	baseFields := []any{
 		"repo_ref", req.RepoRef.String(),
 		"run_id", req.RunID,
+		"summary_provider", req.SummaryProvider,
+		"summary_model", req.SummaryModel,
 	}
 	fields := append(baseFields, logFields...)
 	for attempt := 1; attempt <= attempts; attempt++ {
+		if attempt > 1 {
+			delay := retryDelay(attempt, retryBaseDelay, retryMaxDelay)
+			s.logger.Warn("structured summary retrying", append(fields, "attempt", attempt, "backoff", delay, "error", lastErr)...)
+			if err := sleepWithContext(ctx, delay); err != nil {
+				return summaryPayload{}, err
+			}
+		}
 		if err := budget.chargeSummary(); err != nil {
 			return summaryPayload{}, err
 		}
@@ -721,7 +720,6 @@ func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt s
 			s.logger.Warn("structured summary request failed", append(fields, "attempt", attempt, "error", err)...)
 			continue
 		}
-		lastText = result.Text
 		payload, err := parseSummaryPayload(result.Text)
 		if err == nil {
 			return payload, nil
@@ -729,26 +727,91 @@ func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt s
 		lastErr = err
 		s.logger.Warn("invalid structured summary payload", append(fields, "attempt", attempt, "error", err)...)
 	}
-	if strings.TrimSpace(lastText) != "" {
-		s.logger.Warn("falling back to raw summary text", append(fields, "error", lastErr)...)
-		fallback := fallbackSummaryPayload(lastText)
-		if fallback.Summary == "" {
-			return summaryPayload{}, fmt.Errorf("fallback summary is empty")
-		}
-		return fallback, nil
-	}
 	if lastErr != nil {
-		return summaryPayload{}, lastErr
+		return summaryPayload{}, fmt.Errorf("structured summary failed: %w", lastErr)
 	}
 	return summaryPayload{}, fmt.Errorf("structured summary failed with no response")
 }
 
-// summaryAttempts returns the number of summary attempts based on retry settings.
-func summaryAttempts(retryMax int) int {
+// embedWithRetry runs embeddings with exponential backoff between attempts.
+func (s *Service) embedWithRetry(ctx context.Context, req Request, inputs []string, budget *budgetState, logFields []any) (core.EmbeddingResult, error) {
+	attempts := retryAttempts(req.EmbeddingRetryMax)
+	var lastErr error
+	fields := append([]any{
+		"repo_ref", req.RepoRef.String(),
+		"run_id", req.RunID,
+		"embedding_model", req.EmbeddingModel,
+	}, logFields...)
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if attempt > 1 {
+			delay := retryDelay(attempt, retryBaseDelay, retryMaxDelay)
+			s.logger.Warn("embedding retrying", append(fields, "attempt", attempt, "backoff", delay, "error", lastErr)...)
+			if err := sleepWithContext(ctx, delay); err != nil {
+				return core.EmbeddingResult{}, err
+			}
+		}
+		if err := budget.chargeEmbedding(len(inputs)); err != nil {
+			return core.EmbeddingResult{}, err
+		}
+		result, err := s.embedder.Embed(ctx, core.EmbeddingRequest{
+			Model:      req.EmbeddingModel,
+			Inputs:     inputs,
+			Dimensions: req.EmbeddingDimensions,
+			Timeout:    req.Timeout,
+			RetryMax:   req.EmbeddingRetryMax,
+		})
+		if err != nil {
+			lastErr = err
+			s.logger.Warn("embedding request failed", append(fields, "attempt", attempt, "error", err)...)
+			continue
+		}
+		return result, nil
+	}
+	if lastErr != nil {
+		return core.EmbeddingResult{}, lastErr
+	}
+	return core.EmbeddingResult{}, fmt.Errorf("embedding failed with no response")
+}
+
+// retryAttempts returns the number of attempts based on retry settings.
+func retryAttempts(retryMax int) int {
 	if retryMax <= 0 {
 		return 1
 	}
 	return retryMax + 1
+}
+
+// retryDelay computes the exponential backoff delay for a retry attempt.
+func retryDelay(attempt int, base, max time.Duration) time.Duration {
+	if attempt <= 1 {
+		return 0
+	}
+	delay := base
+	for i := 2; i < attempt; i++ {
+		if delay >= max {
+			return max
+		}
+		delay *= 2
+	}
+	if delay > max {
+		return max
+	}
+	return delay
+}
+
+// sleepWithContext pauses for the delay or returns early if the context ends.
+func sleepWithContext(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // copyForwardBlocks reuses summaries and embeddings from a previous snapshot.
@@ -929,6 +992,28 @@ func sortedPromptContext(values map[string]string) []prompts.PromptContext {
 	return items
 }
 
+// blockIdentifierHints collects symbol names from block IDs for prompt anchoring.
+func blockIdentifierHints(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		name := strings.TrimSpace(path.Base(id))
+		if name == "" || name == "." || name == "/" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // groupContentAndDocs merges content and external docs for a block group.
 func groupContentAndDocs(inputs []core.EnrichmentInput) (string, map[string]string) {
 	var parts []string
@@ -982,14 +1067,16 @@ func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, docstring
 	fmt.Fprintf(&builder, "Child summaries:\n")
 	if len(context) == 0 {
 		fmt.Fprintf(&builder, "(none)\n")
-		fmt.Fprintf(&builder, "\nReturn a JSON object matching this schema:\n%s", schemaText)
+		fmt.Fprintf(&builder, "\nSummary requirements:\n- Mention at least one identifier from the ID or child summaries.\n- Do not describe the schema.\n\n")
+		fmt.Fprintf(&builder, "Return ONLY a valid JSON object that matches this schema. Do not include any other text or the schema itself.\nSchema:\n%s", schemaText)
 		return strings.TrimSpace(builder.String())
 	}
 	items := sortedPromptContext(context)
 	for _, item := range items {
 		fmt.Fprintf(&builder, "- %s: %s\n", item.ID, item.Summary)
 	}
-	fmt.Fprintf(&builder, "\nReturn a JSON object matching this schema:\n%s", schemaText)
+	fmt.Fprintf(&builder, "\nSummary requirements:\n- Mention at least one identifier from the ID or child summaries.\n- Do not describe the schema.\n\n")
+	fmt.Fprintf(&builder, "Return ONLY a valid JSON object that matches this schema. Do not include any other text or the schema itself.\nSchema:\n%s", schemaText)
 	return strings.TrimSpace(builder.String())
 }
 

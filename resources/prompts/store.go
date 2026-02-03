@@ -38,6 +38,7 @@ type PromptData struct {
 	Docstring     string          // Docstring is the parsed doc comment for the block.
 	Context       []PromptContext // Context includes child/dependency summaries.
 	ExternalDocs  []PromptContext // ExternalDocs includes external hover content.
+	Identifiers   []string        // Identifiers lists symbol names to anchor summaries.
 	SummarySchema string          // SummarySchema describes the expected output shape.
 }
 
@@ -56,6 +57,8 @@ func (d PromptData) FieldValue(name string) (any, bool) {
 		return d.Context, true
 	case "ExternalDocs":
 		return d.ExternalDocs, true
+	case "Identifiers":
+		return d.Identifiers, true
 	case "SummarySchema":
 		return d.SummarySchema, true
 	default:
@@ -210,6 +213,7 @@ func validateTemplateFields(name string, fields map[string]struct{}) error {
 		"Docstring":     {},
 		"Context":       {},
 		"ExternalDocs":  {},
+		"Identifiers":   {},
 		"SummarySchema": {},
 	}
 	for field := range fields {

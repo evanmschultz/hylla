@@ -1,382 +1,388 @@
 {
-  "sources": {
-    "openai_structured_outputs": [
-      "https://openai.com/index/introducing-structured-outputs-in-the-api/",
-      "https://platform.openai.com/docs/guides/structured-outputs/supported-schemas"
-    ],
-    "openai_model_pages": [
-      "https://platform.openai.com/docs/models/gpt-4o",
-      "https://platform.openai.com/docs/models/gpt-4.1",
-      "https://platform.openai.com/docs/models/gpt-4.1-mini",
-      "https://platform.openai.com/docs/models/gpt-4.1-nano",
-      "https://platform.openai.com/docs/models/gpt-5",
-      "https://platform.openai.com/docs/models/gpt-5-mini",
-      "https://platform.openai.com/docs/models/gpt-5-nano",
-      "https://platform.openai.com/docs/models/gpt-5.2",
-      "https://platform.openai.com/docs/models/gpt-5.1-codex-mini"
-    ],
-    "openai_latest_model_guide": [
-      "https://platform.openai.com/docs/guides/latest-model"
-    ],
-    "anthropic_structured_outputs": [
-      "https://platform.claude.com/docs/en/build-with-claude/structured-outputs",
-      "https://anthropic.mintlify.app/en/release-notes/overview"
-    ],
-    "anthropic_tool_use": [
-      "https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview"
-    ],
-    "openrouter_structured_outputs": [
-      "https://openrouter.ai/docs/guides/features/structured-outputs",
-      "https://openrouter.ai/docs/overview/models"
-    ],
-    "together_structured_outputs": [
-      "https://docs.together.ai/docs/json-mode",
-      "https://togetherai-migration.mintlify.app/docs/json-mode"
-    ],
-    "prompt_caching": {
-      "openai": "https://platform.openai.com/docs/guides/prompt-caching",
-      "anthropic": "https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching",
-      "openrouter": "https://openrouter.ai/docs/features/prompt-caching",
-      "together_dedicated": "https://docs.together.ai/docs/dedicated-inference"
-    }
-  },
-  "prompt_caching": {
-    "openai": {
-      "supported": true,
-      "mode": "automatic",
-      "min_prompt_tokens": 1024,
-      "request_fields": [
-        "prompt_cache_key",
-        "prompt_cache_retention"
-      ],
-      "retention_options": [
-        "in_memory",
-        "24h"
-      ],
-      "usage_field": "usage.prompt_tokens_details.cached_tokens",
-      "notes": "Prompt caching is automatic for prompts >=1024 tokens. Retention defaults to in_memory and can be set per request."
-    },
-    "anthropic": {
-      "supported": true,
-      "mode": "cache_control_breakpoints",
-      "max_breakpoints": 4,
-      "ttl_default": "5m",
-      "ttl_options": [
-        "5m",
-        "1h"
-      ],
-      "min_prompt_tokens": {
-        "default": 1024,
-        "haiku": 2048
-      },
-      "usage_fields": [
-        "cache_read_input_tokens",
-        "cache_creation_input_tokens"
-      ],
-      "notes": "Use cache_control blocks (type=ephemeral, ttl optional). Prompt caching supported on Opus 4.1/4, Sonnet 4/3.7, Haiku 3.5/3, Opus 3 (deprecated)."
-    },
-    "openrouter": {
-      "supported": true,
-      "mode": "provider_specific",
-      "usage_field": "usage.cached_tokens",
-      "notes": "OpenRouter exposes cached_tokens and cache_discount; caching behavior varies by underlying provider.",
-      "providers": {
-        "openai": {
-          "mode": "automatic",
-          "min_prompt_tokens": 1024
-        },
-        "anthropic": {
-          "mode": "cache_control_breakpoints",
-          "max_breakpoints": 4,
-          "ttl_options": [
-            "5m",
-            "1h"
-          ]
-        },
-        "google": {
-          "mode": "provider_managed",
-          "notes": "Gemini caching has model-specific minimums and TTL behavior on OpenRouter."
-        }
-      }
-    },
-    "openai-compat": {
-      "together_ai": {
-        "supported": "dedicated_endpoints_only",
-        "mode": "always_on",
-        "notes": "Prompt caching is enabled by default on Together Dedicated Endpoints; disable_prompt_cache is deprecated and ignored."
-      }
-    }
-  },
-  "models": [
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-4o",
-      "mode": "json_schema",
-      "notes": "OpenAI Structured Outputs (response_format json_schema) supported on gpt-4o snapshots >= 2024-08-06."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-4o-2024-08-06",
-      "mode": "json_schema",
-      "notes": "OpenAI Structured Outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-4o-2024-11-20",
-      "mode": "json_schema",
-      "notes": "OpenAI Structured Outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-4o-mini",
-      "mode": "json_schema",
-      "notes": "OpenAI Structured Outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-4o-mini-2024-07-18",
-      "mode": "json_schema",
-      "notes": "OpenAI Structured Outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-4.1",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs via strict tool use (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-4.1-2025-04-14",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs via strict tool use (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-4.1-mini",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs via strict tool use (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-4.1-mini-2025-04-14",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs via strict tool use (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-4.1-nano",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs via strict tool use (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-4.1-nano-2025-04-14",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs via strict tool use (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-5",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs supported (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-5-2025-08-07",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs supported (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-5-mini",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs supported (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-5-mini-2025-08-07",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs supported (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-5-nano",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs supported (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-5-nano-2025-08-07",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs supported (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-5.2",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs supported (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-5.2-2025-12-11",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs supported (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-5.2-codex",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs supported (function calling)."
-    },
-    {
-      "provider_type": "openai",
-      "model_id": "gpt-5.1-codex-mini",
-      "mode": "tools",
-      "notes": "OpenAI Structured Outputs supported (function calling)."
-    },
-    {
-      "provider_type": "openrouter",
-      "model_id": "openai/gpt-4o",
-      "mode": "json_schema",
-      "notes": "OpenRouter structured outputs for OpenAI GPT-4o family."
-    },
-    {
-      "provider_type": "openrouter",
-      "model_id": "openai/gpt-4o-2024-08-06",
-      "mode": "json_schema",
-      "notes": "OpenRouter structured outputs for OpenAI GPT-4o family."
-    },
-    {
-      "provider_type": "openrouter",
-      "model_id": "openai/gpt-4o-2024-11-20",
-      "mode": "json_schema",
-      "notes": "OpenRouter structured outputs for OpenAI GPT-4o family."
-    },
-    {
-      "provider_type": "openrouter",
-      "model_id": "openai/gpt-4o-mini",
-      "mode": "json_schema",
-      "notes": "OpenRouter structured outputs for OpenAI GPT-4o mini family."
-    },
-    {
-      "provider_type": "openrouter",
-      "model_id": "openai/gpt-4o-mini-2024-07-18",
-      "mode": "json_schema",
-      "notes": "OpenRouter structured outputs for OpenAI GPT-4o mini family."
-    },
-    {
-      "provider_type": "openrouter",
-      "model_id": "google/gemini-*",
-      "mode": "json_schema",
-      "notes": "OpenRouter Gemini models with structured outputs."
-    },
-    {
-      "provider_type": "openrouter",
-      "model_id": "anthropic/claude-opus-4-1*",
-      "mode": "json_schema",
-      "notes": "OpenRouter Anthropic Opus 4.1 structured outputs."
-    },
-    {
-      "provider_type": "openrouter",
-      "model_id": "anthropic/claude-sonnet-4-5*",
-      "mode": "json_schema",
-      "notes": "OpenRouter Anthropic Sonnet 4.5 structured outputs."
-    },
-    {
-      "provider_type": "openrouter",
-      "model_id": "fireworks/*",
-      "mode": "json_schema",
-      "notes": "OpenRouter reports structured outputs for all Fireworks-provided models."
-    },
-    {
-      "provider_type": "google",
-      "model_id": "gemini-*",
-      "mode": "json_schema",
-      "notes": "Gemini structured outputs with JSON Schema."
-    },
-    {
-      "provider_type": "anthropic",
-      "model_id": "claude-opus-4-1*",
-      "mode": "json_schema",
-      "notes": "Claude structured outputs (JSON schema or strict tool use)."
-    },
-    {
-      "provider_type": "anthropic",
-      "model_id": "claude-sonnet-4-5*",
-      "mode": "json_schema",
-      "notes": "Claude structured outputs (JSON schema or strict tool use)."
-    },
-    {
-      "provider_type": "openai-compat",
-      "model_id": "openai/gpt-oss-120b",
-      "mode": "json_schema",
-      "notes": "Together structured outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai-compat",
-      "model_id": "openai/gpt-oss-20b",
-      "mode": "json_schema",
-      "notes": "Together structured outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai-compat",
-      "model_id": "moonshotai/Kimi-K2-Instruct",
-      "mode": "json_schema",
-      "notes": "Together structured outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai-compat",
-      "model_id": "zai-org/GLM-4.5-Air-FP8",
-      "mode": "json_schema",
-      "notes": "Together structured outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai-compat",
-      "model_id": "Qwen/Qwen3-Next-80B-A3B-Instruct",
-      "mode": "json_schema",
-      "notes": "Together structured outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai-compat",
-      "model_id": "Qwen/Qwen3-Next-80B-A3B-Thinking",
-      "mode": "json_schema",
-      "notes": "Together structured outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai-compat",
-      "model_id": "Qwen/Qwen3-235B-A22B-Thinking-2507",
-      "mode": "json_schema",
-      "notes": "Together structured outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai-compat",
-      "model_id": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
-      "mode": "json_schema",
-      "notes": "Together structured outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai-compat",
-      "model_id": "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
-      "mode": "json_schema",
-      "notes": "Together structured outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai-compat",
-      "model_id": "meta-llama/Llama-3.2-3B-Instruct-Turbo",
-      "mode": "json_schema",
-      "notes": "Together structured outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai-compat",
-      "model_id": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-      "mode": "json_schema",
-      "notes": "Together structured outputs (response_format json_schema)."
-    },
-    {
-      "provider_type": "openai-compat",
-      "model_id": "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
-      "mode": "json_schema",
-      "notes": "Together structured outputs (response_format json_schema)."
-    }
-  ]
+	"sources": {
+		"openai_structured_outputs": [
+			"https://openai.com/index/introducing-structured-outputs-in-the-api/",
+			"https://platform.openai.com/docs/guides/structured-outputs/supported-schemas"
+		],
+		"openai_model_pages": [
+			"https://platform.openai.com/docs/models/gpt-4o",
+			"https://platform.openai.com/docs/models/gpt-4.1",
+			"https://platform.openai.com/docs/models/gpt-4.1-mini",
+			"https://platform.openai.com/docs/models/gpt-4.1-nano",
+			"https://platform.openai.com/docs/models/gpt-5",
+			"https://platform.openai.com/docs/models/gpt-5-mini",
+			"https://platform.openai.com/docs/models/gpt-5-nano",
+			"https://platform.openai.com/docs/models/gpt-5.2",
+			"https://platform.openai.com/docs/models/gpt-5.1-codex-mini"
+		],
+		"openai_latest_model_guide": [
+			"https://platform.openai.com/docs/guides/latest-model"
+		],
+		"anthropic_structured_outputs": [
+			"https://platform.claude.com/docs/en/build-with-claude/structured-outputs",
+			"https://anthropic.mintlify.app/en/release-notes/overview"
+		],
+		"anthropic_tool_use": [
+			"https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview"
+		],
+		"openrouter_structured_outputs": [
+			"https://openrouter.ai/docs/guides/features/structured-outputs",
+			"https://openrouter.ai/docs/overview/models"
+		],
+		"together_structured_outputs": [
+			"https://docs.together.ai/docs/json-mode",
+			"https://togetherai-migration.mintlify.app/docs/json-mode"
+		],
+		"prompt_caching": {
+			"openai": "https://platform.openai.com/docs/guides/prompt-caching",
+			"anthropic": "https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching",
+			"openrouter": "https://openrouter.ai/docs/features/prompt-caching",
+			"together_dedicated": "https://docs.together.ai/docs/dedicated-inference"
+		}
+	},
+	"prompt_caching": {
+		"openai": {
+			"supported": true,
+			"mode": "automatic",
+			"min_prompt_tokens": 1024,
+			"request_fields": ["prompt_cache_key", "prompt_cache_retention"],
+			"retention_options": ["in_memory", "24h"],
+			"usage_field": "usage.prompt_tokens_details.cached_tokens",
+			"notes": "Prompt caching is automatic for prompts >=1024 tokens. Retention defaults to in_memory and can be set per request."
+		},
+		"anthropic": {
+			"supported": true,
+			"mode": "cache_control_breakpoints",
+			"max_breakpoints": 4,
+			"ttl_default": "5m",
+			"ttl_options": ["5m", "1h"],
+			"min_prompt_tokens": {
+				"default": 1024,
+				"haiku": 2048
+			},
+			"usage_fields": [
+				"cache_read_input_tokens",
+				"cache_creation_input_tokens"
+			],
+			"notes": "Use cache_control blocks (type=ephemeral, ttl optional). Prompt caching supported on Opus 4.1/4, Sonnet 4/3.7, Haiku 3.5/3, Opus 3 (deprecated)."
+		},
+		"openrouter": {
+			"supported": true,
+			"mode": "provider_specific",
+			"usage_field": "usage.cached_tokens",
+			"notes": "OpenRouter exposes cached_tokens and cache_discount; caching behavior varies by underlying provider.",
+			"providers": {
+				"openai": {
+					"mode": "automatic",
+					"min_prompt_tokens": 1024
+				},
+				"anthropic": {
+					"mode": "cache_control_breakpoints",
+					"max_breakpoints": 4,
+					"ttl_options": ["5m", "1h"]
+				},
+				"google": {
+					"mode": "provider_managed",
+					"notes": "Gemini caching has model-specific minimums and TTL behavior on OpenRouter."
+				}
+			}
+		},
+		"openai-compat": {
+			"together_ai": {
+				"supported": "dedicated_endpoints_only",
+				"mode": "always_on",
+				"notes": "Prompt caching is enabled by default on Together Dedicated Endpoints; disable_prompt_cache is deprecated and ignored."
+			}
+		}
+	},
+	"models": [
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-4o",
+			"mode": "json_schema",
+			"notes": "OpenAI Structured Outputs (response_format json_schema) supported on gpt-4o snapshots >= 2024-08-06."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-4o-2024-08-06",
+			"mode": "json_schema",
+			"notes": "OpenAI Structured Outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-4o-2024-11-20",
+			"mode": "json_schema",
+			"notes": "OpenAI Structured Outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-4o-mini",
+			"mode": "json_schema",
+			"notes": "OpenAI Structured Outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-4o-mini-2024-07-18",
+			"mode": "json_schema",
+			"notes": "OpenAI Structured Outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-4.1",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs via strict tool use (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-4.1-2025-04-14",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs via strict tool use (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-4.1-mini",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs via strict tool use (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-4.1-mini-2025-04-14",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs via strict tool use (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-4.1-nano",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs via strict tool use (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-4.1-nano-2025-04-14",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs via strict tool use (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-5",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs supported (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-5-2025-08-07",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs supported (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-5-mini",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs supported (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-5-mini-2025-08-07",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs supported (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-5-nano",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs supported (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-5-nano-2025-08-07",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs supported (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-5.2",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs supported (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-5.2-2025-12-11",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs supported (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-5.2-codex",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs supported (function calling)."
+		},
+		{
+			"provider_type": "openai",
+			"model_id": "gpt-5.1-codex-mini",
+			"mode": "tools",
+			"notes": "OpenAI Structured Outputs supported (function calling)."
+		},
+		{
+			"provider_type": "openrouter",
+			"model_id": "openai/gpt-4o",
+			"mode": "json_schema",
+			"notes": "OpenRouter structured outputs for OpenAI GPT-4o family."
+		},
+		{
+			"provider_type": "openrouter",
+			"model_id": "openai/gpt-4o-2024-08-06",
+			"mode": "json_schema",
+			"notes": "OpenRouter structured outputs for OpenAI GPT-4o family."
+		},
+		{
+			"provider_type": "openrouter",
+			"model_id": "openai/gpt-4o-2024-11-20",
+			"mode": "json_schema",
+			"notes": "OpenRouter structured outputs for OpenAI GPT-4o family."
+		},
+		{
+			"provider_type": "openrouter",
+			"model_id": "openai/gpt-4o-mini",
+			"mode": "json_schema",
+			"notes": "OpenRouter structured outputs for OpenAI GPT-4o mini family."
+		},
+		{
+			"provider_type": "openrouter",
+			"model_id": "openai/gpt-4o-mini-2024-07-18",
+			"mode": "json_schema",
+			"notes": "OpenRouter structured outputs for OpenAI GPT-4o mini family."
+		},
+		{
+			"provider_type": "openrouter",
+			"model_id": "google/gemini-*",
+			"mode": "json_schema",
+			"notes": "OpenRouter Gemini models with structured outputs."
+		},
+		{
+			"provider_type": "openrouter",
+			"model_id": "anthropic/claude-opus-4-1*",
+			"mode": "json_schema",
+			"notes": "OpenRouter Anthropic Opus 4.1 structured outputs."
+		},
+		{
+			"provider_type": "openrouter",
+			"model_id": "anthropic/claude-sonnet-4-5*",
+			"mode": "json_schema",
+			"notes": "OpenRouter Anthropic Sonnet 4.5 structured outputs."
+		},
+		{
+			"provider_type": "openrouter",
+			"model_id": "fireworks/*",
+			"mode": "json_schema",
+			"notes": "OpenRouter reports structured outputs for all Fireworks-provided models."
+		},
+		{
+			"provider_type": "google",
+			"model_id": "gemini-*",
+			"mode": "json_schema",
+			"notes": "Gemini structured outputs with JSON Schema."
+		},
+		{
+			"provider_type": "anthropic",
+			"model_id": "claude-opus-4-1*",
+			"mode": "json_schema",
+			"notes": "Claude structured outputs (JSON schema or strict tool use)."
+		},
+		{
+			"provider_type": "anthropic",
+			"model_id": "claude-sonnet-4-5*",
+			"mode": "json_schema",
+			"notes": "Claude structured outputs (JSON schema or strict tool use)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "openai/gpt-oss-120b",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "openai/gpt-oss-20b",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "moonshotai/Kimi-K2-Instruct",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "moonshotai/Kimi-K2.5",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "zai-org/GLM-4.5-Air-FP8",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "Qwen/Qwen3-Next-80B-A3B-Instruct",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "Qwen/Qwen3-Next-80B-A3B-Thinking",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "Qwen/Qwen3-235B-A22B-Thinking-2507",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "Qwen/Qwen2.5-Coder-32B-Instruct",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "meta-llama/Llama-3.2-3B-Instruct-Turbo",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
+			"mode": "json_schema",
+			"notes": "Together structured outputs (response_format json_schema)."
+		}
+	]
 }

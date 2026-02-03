@@ -31,6 +31,24 @@ func (s stubEnrichmentPort) Embed(ctx context.Context, req core.EmbeddingRequest
 	return s.embed(ctx, req)
 }
 
+// TestStructuredModelGuard_NewNilProvider verifies nil enrichment port errors.
+func TestStructuredModelGuard_NewNilProvider(t *testing.T) {
+	if _, err := newStructuredModelGuard("openai", nil); err == nil {
+		t.Fatalf("expected error for nil enrichment port")
+	}
+}
+
+// TestStructuredModelGuard_NilReceiver verifies nil receiver guards return errors.
+func TestStructuredModelGuard_NilReceiver(t *testing.T) {
+	var guard *structuredModelGuard
+	if _, err := guard.Summarize(context.Background(), core.SummaryRequest{}); err == nil {
+		t.Fatalf("expected summarize error for nil guard")
+	}
+	if _, err := guard.Embed(context.Background(), core.EmbeddingRequest{}); err == nil {
+		t.Fatalf("expected embed error for nil guard")
+	}
+}
+
 // TestStructuredModelGuard_RejectsUnknownModel verifies allowlist enforcement.
 func TestStructuredModelGuard_RejectsUnknownModel(t *testing.T) {
 	guard, err := newStructuredModelGuard("openai", stubEnrichmentPort{

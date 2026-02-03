@@ -4,7 +4,10 @@ package fantasy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"strings"
 	"time"
 
 	fantasyai "charm.land/fantasy"
@@ -73,13 +76,103 @@ func (c *Client) Summarize(ctx context.Context, req core.SummaryRequest) (core.S
 	}
 	response, err := model.GenerateObject(ctx, call)
 	if err != nil {
-		return core.SummaryResult{}, err
+		return c.fallbackStructuredSummary(ctx, model, prompt, req, err)
 	}
 	payload, err := objectPayload(response)
 	if err != nil {
 		return core.SummaryResult{}, err
 	}
 	return core.SummaryResult{Text: payload, Model: model.Model()}, nil
+}
+
+// fallbackStructuredSummary attempts to recover a structured summary when object generation fails.
+func (c *Client) fallbackStructuredSummary(ctx context.Context, model fantasyai.LanguageModel, prompt fantasyai.Prompt, req core.SummaryRequest, cause error) (core.SummaryResult, error) {
+	if result, ok := salvageObjectFailure(model, req.Schema, cause); ok {
+		return result, nil
+	}
+	var providerErr *fantasyai.ProviderError
+	if !errors.As(cause, &providerErr) || providerErr.StatusCode != http.StatusBadRequest {
+		return core.SummaryResult{}, cause
+	}
+	result, err := c.generateJSONFallback(ctx, model, prompt, req)
+	if err != nil {
+		return core.SummaryResult{}, fmt.Errorf("structured summary failed: %w; fallback failed: %v", cause, err)
+	}
+	return result, nil
+}
+
+// salvageObjectFailure attempts to parse JSON from raw object generation failures.
+func salvageObjectFailure(model fantasyai.LanguageModel, schema *core.StructuredOutputSchema, cause error) (core.SummaryResult, bool) {
+	var noObject *fantasyai.NoObjectGeneratedError
+	if !errors.As(cause, &noObject) {
+		return core.SummaryResult{}, false
+	}
+	if strings.TrimSpace(noObject.RawText) == "" {
+		return core.SummaryResult{}, false
+	}
+	normalized, err := normalizeJSONPayload(noObject.RawText, schema)
+	if err != nil {
+		return core.SummaryResult{}, false
+	}
+	return core.SummaryResult{Text: normalized, Model: model.Model()}, true
+}
+
+// generateJSONFallback retries summary generation without structured output enforcement.
+func (c *Client) generateJSONFallback(ctx context.Context, model fantasyai.LanguageModel, prompt fantasyai.Prompt, req core.SummaryRequest) (core.SummaryResult, error) {
+	response, err := model.Generate(ctx, fantasyai.Call{
+		Prompt:          prompt,
+		MaxOutputTokens: int64Ptr(req.MaxTokens),
+		Temperature:     float64Ptr(req.Temperature),
+		ProviderOptions: c.providerOptions,
+	})
+	if err != nil {
+		return core.SummaryResult{}, err
+	}
+	if response == nil {
+		return core.SummaryResult{}, fmt.Errorf("fallback summary response is nil")
+	}
+	normalized, err := normalizeJSONPayload(response.Content.Text(), req.Schema)
+	if err != nil {
+		return core.SummaryResult{}, err
+	}
+	return core.SummaryResult{Text: normalized, Model: model.Model()}, nil
+}
+
+// normalizeJSONPayload ensures a summary response is valid JSON and meets schema requirements.
+func normalizeJSONPayload(raw string, schema *core.StructuredOutputSchema) (string, error) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return "", fmt.Errorf("summary payload is empty")
+	}
+	if !json.Valid([]byte(text)) {
+		extracted := extractJSONObject(text)
+		if extracted == "" || !json.Valid([]byte(extracted)) {
+			return "", fmt.Errorf("summary payload is not valid JSON")
+		}
+		text = extracted
+	}
+	if schema != nil && len(schema.Required) > 0 {
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(text), &payload); err != nil {
+			return "", fmt.Errorf("summary payload invalid JSON: %w", err)
+		}
+		for _, key := range schema.Required {
+			if _, ok := payload[key]; !ok {
+				return "", fmt.Errorf("summary payload missing required field %q", key)
+			}
+		}
+	}
+	return text, nil
+}
+
+// extractJSONObject returns the first JSON object found in a text response.
+func extractJSONObject(text string) string {
+	start := strings.Index(text, "{")
+	end := strings.LastIndex(text, "}")
+	if start == -1 || end == -1 || end <= start {
+		return ""
+	}
+	return text[start : end+1]
 }
 
 // Embed generates embeddings using Fantasy embedding providers.
