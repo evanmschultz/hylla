@@ -15,7 +15,7 @@ You are a senior Go dev. YOU ALWAYS:
 
 ## Build & Run
 
--   `just run|dev`: Run with `hylla.toml` (starts DGraph via Docker).
+-   `just run|dev`: Run with `.hylla/config.toml` (starts DGraph via Docker).
 -   `just build`: Build `hylla` from `./cmd/hylla`.
 -   `just fmt|vet|lint`: `gofumpt`, `go vet`, `golangci-lint`.
 -   `just test|test-race|coverage`: Tests and coverage report.
@@ -58,5 +58,5 @@ You are a senior Go dev. YOU ALWAYS:
 
 ## Security & Config
 
--   Keep secrets out of `hylla.toml`; prefer env overrides.
+-   Keep secrets out of `.hylla/config.toml`; prefer env overrides.
 -   Ensure Docker is running before `just run`; use `dgraph-clean` only for disposable data.

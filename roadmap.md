@@ -96,7 +96,7 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 
 ### Deliverables
 
--   Provider registry in hylla.toml: [providers.<name>] with type (openai|anthropic|openai-compat|openrouter|azure|bedrock|google).
+-   Provider registry in `.hylla/config.toml`: [providers.<name>] with type (openai|anthropic|openai-compat|openrouter|azure|bedrock|google).
 -   provider_ref selection for summaries and embeddings; embeddings require explicit provider_ref (no legacy fallback).
 -   Fantasy adapters are the only LLM API; composite adapter remains for split summary vs embedding providers.
 -   Structured outputs via Fantasy ObjectMode (auto|json|tool|text) with openrouter/openai-compat normalized to tool/text.
@@ -191,8 +191,8 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
     - Guardrails: explicit limits required, hard cap 50 unique nodes, recurse caps, timeouts
     - `expand(_all_)` allowed only via helper operations
     - Explicit graph selection when multiple graphs exist (local + remote)
-    - Graph registry in `hylla.toml`; remote defaults to Hylla (`backend = "hylla"`)
-    - stdio + Streamable HTTP from day one
+    - Graph registry in `.hylla/config.toml`; remote defaults to Hylla (`backend = "hylla"`)
+    - Streamable HTTP only (stdio not supported)
     - Long-running tasks return task IDs + MCP progress notifications
     - Enrichment modes: `structural_only`, `embeddings_only`, `full_enrichment`
     - Single `hylla` binary with `mcp` subcommand; optional `hylla-mcp` shim
@@ -369,7 +369,7 @@ type LanguageAdapter interface {
 -   **Docs section ID generation**: finalize stable anchor format and renaming rules
 -   **Papers entity model**: define or defer until after initial chunking
 -   **MCP protocol surface and packaging**: DQL-only queries, helper ops catalog,
-    guardrails, explicit graph selection, stdio + HTTP transport.
+    guardrails, explicit graph selection, HTTP transport default.
 
 ---
 

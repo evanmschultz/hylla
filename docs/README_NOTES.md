@@ -84,8 +84,9 @@ just fixture-test hylla-fixture-go
 To run live LLM tests (optional, env-gated):
 
 ```
-cp hylla.toml.example hylla.toml.local
-export TOGETHERAI_API_KEY=... # or whatever api_key_env you set in hylla.toml.local
+mkdir -p .hylla
+cp .hylla/config.example.toml .hylla/config.toml
+export TOGETHERAI_API_KEY=... # or whatever api_key_env you set in .hylla/config.toml
 just check-llm
 ```
 
@@ -166,6 +167,12 @@ Connected graph view (Graph tab, replace the repo_id if needed):
   }
 }
 ```
+
+## Structural dogfood notes (2026-02-03)
+
+- `external_docs` uses LSP hover when available, with doc-comment fallback when hover is missing.
+- MCP queries now default to `version_end == MaxInt64` to avoid historical duplicates.
+- `code.defines_value_of` edges are emitted for explicit const/var type annotations (including pointers/generics).
 
 Full JSON dump without embeddings (explicit fields, JSON tab):
 
@@ -414,7 +421,7 @@ before enabling enrichment.
 
 ### Provider registry config (Phase 5B)
 
-This is the intended hylla.toml shape once Phase 5B lands (names may adjust
+This is the intended `.hylla/config.toml` shape once Phase 5B lands (names may adjust
 slightly during implementation). provider_ref selects from [providers.<name>].
 Provider-specific knobs are configured under providers.<name>.provider_options.
 Provider-level knobs are configured directly on providers.<name>, including
@@ -455,8 +462,8 @@ budget_inputs = 20000
 
 ### Local config files
 
-Use `hylla.toml.local` for developer-local configs (gitignored). An example
-config lives at `hylla.toml.example` in the repo for reference. Each developer
+Use `.hylla/config.toml` for developer-local configs (gitignored). An example
+config lives at `.hylla/config.example.toml` in the repo for reference. Each developer
 can pick their own provider + models by changing `providers.*` entries and the
 `enrichment` / `embedding` provider_ref + model values, then setting the
 matching `api_key_env` variable in their shell. Our local config defaults to
@@ -469,20 +476,13 @@ only add it when you know your provider supports dimension overrides.
 
 ### Config precedence (current + planned)
 
-Current resolution order:
+Resolution order:
 
 - `--config` (explicit path)
 - `HYLLA_CONFIG` (explicit path)
-- nearest `hylla.toml.local` (cwd → parents)
-- nearest `hylla.toml` (cwd → parents)
+- nearest `.hylla/config.toml` (cwd → parents)
+- global `${XDG_CONFIG_HOME:-~/.config}/hylla/config.toml`
 - defaults
-
-Planned for installable binaries:
-
-- add a user-level config file (OS-specific) after repo configs and before defaults:
-  - macOS: `~/Library/Application Support/hylla/hylla.toml`
-  - Linux: `${XDG_CONFIG_HOME:-~/.config}/hylla/hylla.toml`
-  - Windows: `%AppData%\\hylla\\hylla.toml`
 
 ### Structured output allowlist
 
@@ -586,10 +586,17 @@ Use `just check-llm` to run the full check suite with live tests enabled.
 Do not run `just check` and `just check-llm` at the same time; both spin up
 Docker containers and gopls processes and can interfere with each other.
 
+For faster iteration on a single package, use:
+
+```
+just test-pkg ./internal/cli
+just test-pkg-race ./internal/cli
+```
+
 Live tests require API keys referenced by the providers in your config (for
 example `OPENAI_API_KEY` or `TOGETHERAI_API_KEY`).
 Live tests read provider_ref + model settings from `HYLLA_CONFIG` (if set) or
-`hylla.toml.local` in the repo root.
+`.hylla/config.toml` in the repo root.
 
 The `HYLLA_LLM_LIVE=1` flag gates the live adapter tests to avoid surprise API
 usage during normal test runs.
@@ -644,12 +651,49 @@ telemetry/observability, docs/papers ingestion) waits until MCP is complete.
 Run MCP locally via the single binary:
 
 ```
-hylla mcp --transport stdio
-# or
-hylla mcp --transport streamablehttp --listen :8080 --endpoint /mcp
+hylla mcp --transport streamablehttp --listen :8090 --endpoint /mcp
 ```
 
-Transport defaults to `stdio` and can be overridden with `MCP_TRANSPORT`.
+HTTP is the only supported transport for local + remote parity.
+
+For local dev convenience, the Justfile includes a combined recipe that starts
+Dgraph, Ratel, and the MCP server:
+
+```
+just mcp-dev
+```
+
+Ratel UI will be available at http://localhost:8000 (Dgraph HTTP at :8080).
+
+### Codex local MCP config (optional)
+
+If you want Codex to run Hylla MCP locally for this repo, create a project-
+scoped config file (ignored by git) and point it at the local binary.
+
+```
+just build
+mkdir -p .codex
+cat <<'EOF' > .codex/config.toml
+[mcp_servers.hylla]
+url = "http://localhost:8090/mcp"
+EOF
+```
+
+Notes:
+
+- `.codex/config.toml` is intentionally gitignored (local-only).
+- Start the MCP server in a separate terminal: `hylla mcp --transport streamablehttp --listen :8090 --endpoint /mcp`.
+- The MCP server stays scoped to this repo directory.
+
+### MCP client progress updates
+
+Long-running tools emit `hylla.task.progress` notifications. Clients must
+either keep a Streamable HTTP SSE listener open or request streaming mode:
+
+- Open a GET `/mcp` listener and reuse the same `Mcp-Session-Id` header as tool calls.
+- Or pass `stream=true` to `hylla.ingest` to keep the tool call open and stream progress over the response.
+
+Full tool and notification docs live in `docs/MCP_TOOLS.md`.
 
 ### Query language: DQL (single language)
 
@@ -678,10 +722,25 @@ These are preferred over ad-hoc DQL:
 - repo overview (project/package rollups, summaries, docstrings)
 - graph navigation (code.contains, code.depends_on, code.depends_on_package)
 - find-references / impact analysis (reverse edges, caller/callee)
+- hybrid search (keyword + vector) with per-node dedupe metadata
 - vector similarity search (summary/docstring embeddings)
 - keyword search (summary/docstring/content predicates)
 
 Ad-hoc DQL remains available, but all queries are guardrailed.
+
+### Search response shape (keyword/vector/hybrid)
+
+Search responses always return dedup metadata, even for single-source searches:
+
+- `results`: array of nodes with `metadata`:
+  - `sources`: count per search source (keyword/vector).
+  - `ranks`: best (lowest) rank per source.
+  - `score`: sum of per-source scores where each score is `(limit - rank + 1)`.
+  - `total_hits`: total source hits merged into the node.
+- `search`: parameters used (sources, limit, node_type, keyword_fields, vector_field, deduped).
+- `response` / `responses`: raw Dgraph payload(s) for debugging.
+
+Ordering is by `score` desc, then `total_hits` desc, then `id` asc.
 
 ### Guardrails (fail-hard)
 
@@ -734,7 +793,7 @@ selection** when more than one graph is configured.
   graph for the current working directory (even when strict graph_ref is on).
 - Local discovery across other repos is opt-in via `discover_local_graphs`.
 
-Graph registry lives in `hylla.toml`, supports multiple local + remote graphs,
+Graph registry lives in `.hylla/config.toml`, supports multiple local + remote graphs,
 and defaults remote backends to Hylla:
 
 ```
@@ -832,7 +891,7 @@ agents can read/write the same graph at the same time.
 
 ### Auth model
 
-- Local stdio transport: no auth; environment variables only.
+- Local HTTP transport: no auth; environment variables only.
 - Remote HTTP transport (enterprise): OAuth 2.1 (client-credentials).
   API keys may be issued to users but are used to mint OAuth tokens.
 

@@ -25,7 +25,7 @@ Purpose: capture the discussion order, locked decisions, and open questions for 
    - Additional caps: recursion depth, timeouts, and total cost.
    - `expand(_all_)` allowed only in helper operations.
 7) Auth model:
-   - Local stdio: no auth; environment variables only.
+   - Local HTTP: no auth; environment variables only.
    - Remote HTTP (enterprise): OAuth 2.1 (client-credentials), API key may mint token.
 8) Progress for long-running operations:
    - MCP task IDs + progress notifications for ingest/rebuild.
@@ -44,7 +44,7 @@ ingest modes, graph registry, guardrails, and task progress notifications.
 
 2) MCP completion scope (implementation details)
    - Tool list (current): `hylla.graph.list`, `hylla.dql.query`, `hylla.repo.overview`,
-     `hylla.search.keyword`, `hylla.search.vector`, `hylla.refs.find`,
+     `hylla.search` (hybrid), `hylla.search.keyword`, `hylla.search.vector`, `hylla.refs.find`,
      `hylla.graph.nav`, `hylla.node.full`, `hylla.ingest`, `hylla.task.get`.
    - Tools to add later: rebuild/activate/status/health (if needed for enterprise ops).
    - Hylla-repo issue reporting via MCP (fixed footer, explicit user/agent action).
@@ -53,7 +53,7 @@ ingest modes, graph registry, guardrails, and task progress notifications.
      error_snippet (redacted), evidence link for allowlist requests, fixed footer.
    - DQL helper catalog and parameters.
    - Guardrail enforcement rules and error contracts.
-   - Transport: stdio + Streamable HTTP from day one.
+   - Transport: Streamable HTTP only; stdio not supported.
    - Packaging: prefer a single `hylla` binary with an MCP subcommand; optional `hylla-mcp` shim/alias in packages if needed.
    - Global config for installable binaries (OS-specific path + precedence over defaults, after repo configs).
 
@@ -65,6 +65,8 @@ ingest modes, graph registry, guardrails, and task progress notifications.
 4) Advanced LSP analogies (planned test/fixture validation)
    - Goroutine leaks, resource leaks, context misuse, lock ordering, data races.
    - Error-handling gaps, panic paths, logging gaps.
+   - Evaluate statement-level nodes for fine-grained resource lifecycle tracking
+     (defer/Close/Unlock/Cancel/Stop) once block-level graph is stable.
    - Update fixtures + tests to prove these claims before documenting them as guarantees.
 
 5) Server vs MCP balance (after MCP ships)

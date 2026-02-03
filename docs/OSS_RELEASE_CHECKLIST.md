@@ -103,7 +103,7 @@ an explicit branch or SHA using `actions/checkout` with `repository` + `ref`.
 
 ## Release Readiness Notes
 
-- [ ] Ensure `hylla.toml.example` and docs are up to date.
+- [ ] Ensure `.hylla/config.example.toml` and docs are up to date.
 - [ ] Confirm config precedence and local overrides are documented.
 - [ ] Validate schema + DQL examples in docs/README_NOTES.md.
 - [ ] Ensure allowlist + structured output policy is documented.

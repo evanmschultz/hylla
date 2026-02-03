@@ -15,7 +15,7 @@ Status: 2026-01-30 — Phase 3 complete. ARCHITECTURE.md is the SSOT for MVP req
 - Deterministic, testable pipeline (TDD, table-driven tests, integration via testcontainers).
 - Clear separation of language-agnostic core vs language-specific logic.
 - Dependency injection everywhere; no global singletons.
-- Configuration precedence is explicit: CLI flags > environment variables > hylla.toml > defaults.
+- Configuration precedence is explicit: CLI flags > environment variables > nearest `.hylla/config.toml` > global config > defaults.
 
 ## Scope and MVP Boundaries
 
@@ -59,7 +59,7 @@ code.Block:
 - deps_project, deps_third_party, deps_stdlib (denormalized)
 - deps_third_party_versions, deps_stdlib_versions (JSON maps)
 - dependency_relations_project/third_party/stdlib (JSON maps)
-- external_docs: JSON map depID -> LSP hover content
+- external_docs: JSON map depID -> external docs (hover preferred, doc-comment fallback)
 - enrichment metadata: enriched, enriched_at, enrichment_model, enrichment_run_id
 
 code.Package:
@@ -145,7 +145,7 @@ References:
    - Compute git diff with rename/copy detection.
 
 2. Structural ingest (deterministic)
-   - Tree-sitter enumerates declarations and docstrings (file/package comments and decl comments, including grouped decls); gopls resolves definitions and hover info.
+   - Tree-sitter enumerates declarations and docstrings (file/package comments and decl comments, including grouped decls); gopls resolves definitions and hover info (doc-comment fallback when hover is missing).
    - Blocks are declaration-granularity for Go (no statement-level nodes in MVP). Other languages should match or exceed this granularity when added.
    - Build IDs and dependency edges; compute SCCs and levels on impacted subgraph.
    - Write data with run_id staging; rollback on failure.
@@ -168,7 +168,7 @@ References:
    - Containment edges make parents wait on child summaries; child blocks do not wait on ancestor summaries to avoid cycles.
    - Bottom-up rollups: blocks -> packages -> projects.
    - Idempotency via input_digest; reuse summaries/embeddings when unchanged.
-   - Summaries return structured JSON: summary + docstring eval + important comments; parse/validate with retries and log warnings on fallback.
+   - Summaries return structured JSON: summary + docstring eval + important comments; parse/validate with retries and fail if invalid.
    - Crash/resume via ledger (ingest.Task) without snapshot advance.
 
 5. Activation (Phase 4)
@@ -176,7 +176,7 @@ References:
 
 ## Summaries and Embeddings
 
-- external_docs captures LSP hover content for external deps during structural ingest.
+- external_docs captures hover content for external deps during structural ingest (doc-comment fallback when hover is missing).
 - Fantasy providers (openai, anthropic, openrouter, openai-compat, azure, bedrock, google) power summaries/embeddings; embeddings supported for OpenAI + OpenAI-compatible providers (openrouter/openai-compat/azure), Anthropic remains summary-only.
 - Docstring embeddings are generated for docstrings captured during structural ingest.
 - LLM output is structured JSON and includes summary + docstring accuracy/completeness + important comments.
@@ -239,18 +239,19 @@ References:
   config path override supported).
 - Guardrails are mandatory: explicit limits required, hard cap of 50 unique
   nodes per response, capped recurse depth, timeouts, and cost budgets.
+- MCP transport uses Streamable HTTP; stdio is not supported.
 - `expand(_all_)` is allowed only through helper operations; ad-hoc DQL must
   request explicit fields.
 - Multi-graph selection is explicit when multiple graphs are configured.
   Cross-graph queries are executed and merged by MCP, not Dgraph.
-- Graph registry lives in hylla.toml and supports multiple local + remote
+- Graph registry lives in `.hylla/config.toml` and supports multiple local + remote
   graphs; remote defaults to Hylla (`backend = "hylla"`).
 - Repo-local graphs are auto-discovered from `.hylla/graph/graph.toml` and
   treated as the default graph for the current working directory.
 
 ## Configuration Summary
 
-- Primary config file: hylla.toml with sections [providers], [enrichment], [embedding], [dgraph], [lsp], [ingest], [cli], [mcp], [graphs].
+- Primary config file: `.hylla/config.toml` with sections [providers], [enrichment], [embedding], [dgraph], [lsp], [ingest], [cli], [mcp], [graphs].
 - Provider registry fields:
   - [providers.<name>]: type (openai|anthropic|openai-compat|openrouter|azure|bedrock|google), api_key_env, base_url, headers, object_mode, provider_options, use_responses_api.
 - Provider selection:
@@ -260,7 +261,7 @@ References:
   - [mcp]: default_graph, strict_graph_ref, discover_repo_graph,
     discover_local_graphs, local_graph_paths.
   - [graphs.<name>]: backend (dgraph|hylla), addr/base_url, auth_env, graph_dir.
-- Precedence: CLI flags > environment variables (HYLLA_*) > hylla.toml > defaults.
+- Precedence: CLI flags > environment variables (HYLLA_*) > nearest `.hylla/config.toml` > global config > defaults.
 
 ## MVP Acceptance Criteria
 

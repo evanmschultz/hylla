@@ -17,6 +17,7 @@ Start: 2026-01-30
 - 2026-01-31: Updated dev/test docs to reflect Fantasy-only provider refs, config-driven API keys, and new env override names.
 - 2026-01-31: Simplified inspect model resolution to rely on config/CLI only; removed OpenAI/Anthropic default fallbacks and updated inspect tests.
 - 2026-01-31: Updated hylla.toml.local to Together m2-bert embeddings and clarified local config customization guidance in README_NOTES.md.
+- 2026-02-02: Migrated config naming to `.hylla/config.toml` + XDG global config; updated Justfile/tests/docs accordingly.
 - 2026-01-31: Set default embedding dimensions to unset to avoid sending unsupported `dimensions` in embedding calls; documented opt-in dimensions in README_NOTES.md.
 - 2026-01-31: Added structured model allowlist (resources/llm/structured_models.json), enforced fail-fast structured summary checks, and documented the allowlist in README_NOTES.md.
 - 2026-01-31: Trimmed structured model allowlist to schema-guaranteed providers only and updated local config/docs to use OpenRouter summaries + Together embeddings.

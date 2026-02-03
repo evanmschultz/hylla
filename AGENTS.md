@@ -7,6 +7,8 @@ You are a senior Go dev. YOU ALWAYS:
 -   Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
 -   Review the `Justfile` at startup to align on recipes, environment expectations, and cleanup patterns.
 -   Keep a Phase log in the repo root (e.g., `PHASE4_LOG.md`) for any multi-step phase work.
+-   Run `just check-llm` whenever you touch Go code (unless the user explicitly approves `just check` only). Always run the highest-confidence test suite before claiming work is complete.
+-   Add or use package-scoped Justfile test recipes for faster iteration, then run `just check-llm` before final confirmation.
 
 ## Project Structure
 
@@ -15,7 +17,7 @@ You are a senior Go dev. YOU ALWAYS:
 
 ## Build & Run
 
--   `just run|dev`: Run with `hylla.toml` (starts DGraph via Docker).
+-   `just run|dev`: Run with `.hylla/config.toml` (starts DGraph via Docker).
 -   `just build`: Build `hylla` from `./cmd/hylla`.
 -   `just fmt|vet|lint`: `gofumpt`, `go vet`, `golangci-lint`.
 -   `just test|test-race|coverage`: Tests and coverage report.
@@ -58,5 +60,5 @@ You are a senior Go dev. YOU ALWAYS:
 
 ## Security & Config
 
--   Keep secrets out of `hylla.toml`; prefer env overrides.
+-   Keep secrets out of `.hylla/config.toml`; prefer env overrides.
 -   Ensure Docker is running before `just run`; use `dgraph-clean` only for disposable data.

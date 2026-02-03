@@ -2,13 +2,20 @@
 
 Status: 2026-01-30 — Phase 3 complete (enrichment pipeline + structured summaries)
 
+## Dogfood Corrections (2026-02-03)
+
+-   [ ] Populate `external_docs` with hover-first + doc-comment fallback for external deps.
+-   [ ] Persist `code.defines_value_of` edges for explicit const/var type annotations.
+-   [ ] Fall back to module package docstrings when root package is absent.
+-   [ ] Default MCP queries to `version_end == MaxInt64` to avoid duplicates.
+
 ## Phase 0 — Doc Hygiene (Immediate)
 
 Status: Complete (2025-12-26)
 
 -   [x] Reword config precedence note and define DTO; add Charmbracelet logger requirement.
 -   [x] Resolve testing note contradiction: integration-first; unit tests only for pure funcs.
--   [x] Make server modes explicit: CLI keeps built-in query/find-refs; MCP ships with stdio + HTTP; DQL is the MCP query language; GraphQL is optional and deferred.
+-   [x] Make server modes explicit: CLI keeps built-in query/find-refs; MCP ships with Streamable HTTP (HTTP-only default); DQL is the MCP query language; GraphQL is optional and deferred.
 
 ## Phase 1 — Schema & Infra Baseline
 
@@ -41,7 +48,7 @@ Status: Complete (2025-12-29)
 
 -   [x] Phase 3A — Ledger + ports: add EnrichmentPort + LedgerPort + ingest task types/queries; schema + storage updates for ingest.Task (pending → structural_done → enriched) with resume rules.
 -   [x] Phase 3B — Structural prerequisites: persist `block.content` during structural ingest; cache LSP hover content (`external_docs`) for external deps; create ingest tasks only after structural txn A succeeds for the full run.
--   [x] Phase 3C — Enrichment pipeline: full structural completion gate; bottom-up summaries + embeddings (block→package→project) with provenance fields. Scheduling is dependency-ready (a node waits only on direct children + direct dependency summaries, no full-level barriers). SCCs summarized as units (shared summary). Idempotency via input_digest with copy-forward of summary/embeddings when unchanged. Crash/resume via ledger (no snapshot advance). Summaries are structured JSON (summary + docstring accuracy/completeness + important comments) with validation, retries, and fallback warnings. Docstring embeddings are required.
+-   [x] Phase 3C — Enrichment pipeline: full structural completion gate; bottom-up summaries + embeddings (block→package→project) with provenance fields. Scheduling is dependency-ready (a node waits only on direct children + direct dependency summaries, no full-level barriers). SCCs summarized as units (shared summary). Idempotency via input_digest with copy-forward of summary/embeddings when unchanged. Crash/resume via ledger (no snapshot advance). Summaries are structured JSON (summary + docstring accuracy/completeness + important comments) with validation and retries; failures abort enrichment. Docstring embeddings are required.
 -   [x] Phase 3D — Provider adapters: Fantasy-based providers with structured outputs + embeddings; composite adapter supports split summary/embedding providers. (Superseded by Phase 5B cleanup removing SDK-only paths.)
 -   [x] Phase 3E — Prompt templates: **write templates now** as human-readable, dev-editable files under `resources/prompts/blocks/<block_kind>.tmpl` (one per `block_kind`); embed via `go:embed` and use string interpolation with strict validation (missing/extra fields, parse errors) and clear, actionable errors when the template format is invalid.
 -   [x] Phase 3F — Integration tests (no mocks): real Dgraph + real provider when env-gated keys are present; otherwise skip. Include crash/resume tests for ledger state.
@@ -57,7 +64,7 @@ Status: Complete (2025-12-29)
 5) Idempotency: input_digest copy-forward for unchanged summaries/embeddings.
 6) Crash/resume: ledger states + resume behavior (no deletes on enrichment failure).
 7) Provider adapters: Fantasy provider adapters with budgets/retries/timeouts; composite adapter supports split summary/embedding providers.
-8) Structured summary output: JSON schema enforcement, validation + retry, fallback warnings, and docstring/important-comment fields persisted; docstring embeddings required.
+8) Structured summary output: JSON schema enforcement, validation + retry, and docstring/important-comment fields persisted; docstring embeddings required (invalid payloads fail).
 9) Prompt templates: `resources/prompts/blocks/*.tmpl` + go:embed + strict validation.
 10) Tests: Dgraph + ledger + crash/resume + env-gated real providers; external fixture repo(s) via `.test-fixtures/`.
 
@@ -77,13 +84,13 @@ Status: Complete (2025-12-29)
 
 Status: Complete (2026-01-31)
 
--   [x] Add provider registry in hylla.toml: [providers.<name>] with type (openai|anthropic|openai-compat|openrouter|azure|bedrock|google), api_key_env, base_url, headers, object_mode, provider_options, use_responses_api.
+-   [x] Add provider registry in `.hylla/config.toml`: [providers.<name>] with type (openai|anthropic|openai-compat|openrouter|azure|bedrock|google), api_key_env, base_url, headers, object_mode, provider_options, use_responses_api.
 -   [x] Add provider_ref for [enrichment] and [embedding]; make embedding provider explicit (no legacy fallback).
 -   [x] Remove legacy provider/interface/base_url/headers/extra_body fields and SDK adapters; Fantasy is the only LLM API.
 -   [x] Add Fantasy adapter(s) using charm.land/fantasy; composite remains the split point.
 -   [x] Support Fantasy structured outputs via ObjectMode (auto|json|tool|text) with provider-specific normalization (openrouter/openaicompat use tool/text).
 -   [x] Temporary go.mod replace for fantasy embeddings fork until upstream merges.
--   [x] Add hylla.toml.example and gitignore local hylla.toml/hylla.toml.local for dogfooding.
+-   [x] Add `.hylla/config.example.toml` and gitignore `.hylla/config.toml` for dogfooding.
 -   [x] Tests: config precedence + provider_ref selection; fantasy wiring; env-gated live tests for fantasy only.
 -   [x] Enforce structured summary model allowlist (resources/llm/structured_models.json) with fail-fast errors when a schema model is not approved.
 
@@ -95,25 +102,31 @@ Status: Complete (2026-01-31)
 
 -   [x] MCP (DQL-first) — **required for dogfooding before all other Phase 6 work**.
     - Explicit graph selection when multiple graphs exist (local + remote).
-    - Graph registry in `hylla.toml`; multiple local + remote graphs; remote defaults to Hylla (`backend = "hylla"`).
+    - Graph registry in `.hylla/config.toml`; multiple local + remote graphs; remote defaults to Hylla (`backend = "hylla"`).
     - Read-only DQL queries (no raw DQL mutations); mutations via MCP tools + tasks.
     - Guardrails: hard cap 50 unique nodes, explicit limits required, recurse caps, timeouts/cost.
       `expand(_all_)` is helper-only.
     - Named DQL helper operations + ad-hoc DQL (both guardrailed).
-    - stdio + Streamable HTTP from day one; task IDs + progress notifications for long jobs.
+    - Hybrid search helper (keyword + vector) with per-node dedupe metadata and source counts.
+    - Streamable HTTP from day one (HTTP-only default); task IDs + progress notifications for long jobs.
+    - Add MCP health endpoint (`GET /mcp/health`) for readiness checks (currently missing; 404).
+    - MCP HTTP compatibility: expose standard `/mcp/*` endpoints (`/mcp/initialize`, `/mcp/tools/list`, `/mcp/tools/call`)
+      so Codex can auto-discover tools without manual JSON-RPC session handling.
     - Enrichment modes: `structural_only`, `embeddings_only`, `full_enrichment` with repo metadata flags to fail fast.
     - `embedding_mode` values: `content_docstring` and `summary_content_docstring`.
     - OSS MCP returns explicit errors for remote Hylla backends until enterprise service wiring lands.
     - Repo-local graph discovery via `.hylla/graph/graph.toml`; opt-in local discovery across paths.
+    - Dev UX: local run currently requires Dgraph + Hylla MCP as separate processes. Provide a **single-command** UX
+      (Charm Bubbles) to start Dgraph + MCP (and optional Ratel) with clear logs and shutdown handling.
+    - Multi-instance: make it easy to run multiple Dgraph instances (ports + graph_dir) and point the MCP registry
+      at multiple endpoints simultaneously; document “named instances” + port templates for local dev.
 -   [ ] Distribution plan: release binaries + Homebrew/Scoop/apt/yum packaging; document install + upgrades.
 -      - Release artifacts: signed `hylla` binary for macOS/Linux/Windows (checksums + release notes).
 -      - Package managers: Homebrew (tap), Scoop/winget (Windows), apt/yum (Linux).
 -      - Prefer a single binary (`hylla`) with an MCP subcommand; optionally ship a `hylla-mcp` shim/alias in packages for MCP-only users.
 -   [ ] Global config support for installable binaries (OS-specific config path + precedence).
--      - macOS: `~/Library/Application Support/hylla/hylla.toml`
--      - Linux: `${XDG_CONFIG_HOME:-~/.config}/hylla/hylla.toml`
--      - Windows: `%AppData%\\hylla\\hylla.toml`
--      - Precedence: CLI `--config` > `HYLLA_CONFIG` > nearest repo `hylla.toml.local` > nearest repo `hylla.toml` > global config > defaults.
+-      - Global config: `${XDG_CONFIG_HOME:-~/.config}/hylla/config.toml`
+-      - Precedence: CLI `--config` > `HYLLA_CONFIG` > nearest repo `.hylla/config.toml` > global config > defaults.
 -   [ ] MCP tool to file **Hylla-repo** GitHub issues for Hylla-specific problems
       (including missing structured-output models) when a user/agent explicitly
       wants to report something telemetry would not catch.

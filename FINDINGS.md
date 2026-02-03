@@ -1,0 +1,191 @@
+# Hylla MCP Dogfood Findings
+
+Start time: 2026-02-02T22:48:12Z
+Repo: hylla (local)
+Config: .hylla/config.toml
+MCP transport: HTTP (streamablehttp)
+
+## Goals
+- Validate MCP workflows end-to-end: ingest -> wait -> query -> verify results.
+- Measure search accuracy and dedupe metadata across multiple retrieval paths.
+- Identify gaps or regressions without changing code (notes only).
+
+## Ingest Plan
+- Trigger ingest via MCP tool `hylla_ingest`.
+- Wait for completion via `hylla_task_get` before any queries.
+- Record duration, final status, and any warnings/errors.
+
+## Metrics
+- Hit@K: Did the exact target node appear in top K (K = 1, 3, 10)?
+- MRR: Reciprocal rank for each retrieval path.
+- Latency: Start/end timestamps per query.
+- Dedupe metadata: Source counts and total_hits correctness.
+- Summary quality: Does summary match source content (when present)?
+
+## Retrieval Paths Per Target
+1) Keyword search (content/docstring/summary)
+2) Vector search (content embeddings)
+3) Hybrid search (`hylla_search`)
+4) Refs inbound (`hylla_refs_find` inbound)
+5) Refs outbound (`hylla_refs_find` outbound)
+6) Graph nav (`hylla_graph_nav` with depth 1-2)
+
+## Test Categories (repeat across different target blocks)
+1) Exact-block retrieval (content search)
+2) Call-site discovery (refs)
+3) Graph-nav pathing
+4) Repo overview coverage
+5) Node expansion correctness
+6) DQL parity check
+
+## Run Log (per target block)
+Target ID / file / snippet:
+
+Ground truth notes:
+
+Queries:
+- Keyword:
+- Vector:
+- Hybrid:
+- Refs inbound:
+- Refs outbound:
+- Graph nav:
+
+Results:
+- Hit@1:
+- Hit@3:
+- Hit@10:
+- MRR:
+- Dedupe metadata checks:
+- Summary correctness:
+- Notes:
+
+## Ingest Attempts
+- 2026-02-02T22:48:24Z (task-b1f9d825e6a73627): failed at structural ingest (45%).
+  - Error: resolve receiver type: lsp definition: read header: EOF
+- 2026-02-02T22:50:55Z (task-02bfa98930782a00): failed at structural ingest (45%).
+  - Error: resolve receiver type: lsp definition: write message: write |1: broken pipe
+  - Local repro: `gopls check ./cmd/hylla/main.go` fails with permission errors writing to
+    `/Users/evanschultz/Library/Caches/goimports/...` inside the sandbox. Setting `HOME=/tmp/hylla-home`
+    allows `gopls check` to complete, but MCP tool invocations cannot inherit that env override.
+- 2026-02-02T23:32:20Z (task-3209052287ba3b28): failed at structural ingest (45%).
+  - Error: resolve receiver type: lsp definition: write message: write |1: broken pipe
+- 2026-02-02T23:34:08Z (task-0fde79fdf4b1b975): failed at structural ingest (45%).
+  - Error: resolve receiver type: lsp definition: read header: EOF
+- 2026-02-02T23:35:56Z (task-4c4795e951d8e587): still running at structural ingest (45%) after 5+ minutes.
+  - Config changes applied: `lsp.timeout = "5m"`.
+- 2026-02-02T23:39:18Z (task-2af30493ca5f0da4): still running at structural ingest (45%) after 4+ minutes.
+  - Config changes applied: `lsp.timeout = "5m"`.
+- 2026-02-02T23:43:15Z (task-3730fa18a8724747): still running at structural ingest (45%) after 2+ minutes.
+  - Config changes applied: `lsp.timeout = "5m"`.
+- 2026-02-02T17:03:17-07:00 (inspect CLI, debug): failed during structural ingest.
+  - Error: lsp definition: write message: write |1: broken pipe
+  - Config changes applied: `lsp.timeout = "5m"`, `cli.log_level = debug` (via flag).
+
+## Aggregate Notes
+- Patterns / failure modes:
+- MCP ingest fails when gopls cannot write cache files under the default HOME path; sandbox blocks writes
+  to `~/Library/Caches/goimports`. This prevents structural ingest and blocks all downstream retrieval tests.
+- After cache fix, structural ingest still stalls at 45% for multiple tasks; no progress updates or repo
+  metadata available via `hylla_repo_overview`, so retrieval paths and DQL parity checks could not run.
+- Improvement ideas (no code changes yet):
+- Add per-request LSP timeouts (definition/references/doc) and surface timeouts as warnings so ingest
+  can complete even if gopls stalls on a symbol.
+- Emit gopls stderr/logfile path in task logs for faster diagnosis of LSP exits or hangs.
+- Environment note: Ratel container warns about amd64 image on arm64 host (Docker emulation). Not blocking MCP tests.
+
+## 2026-02-03 Structural-Only MCP Validation (local repo)
+
+Setup:
+- MCP server: `./hylla --config .hylla/config.toml --log-level debug mcp --transport streamablehttp --listen :8090 --endpoint /mcp`
+- Ingest: `hylla_ingest` with `structural_only` against repo root.
+- Post-ingest checks via `hylla_repo_overview`, `hylla_graph_nav`, `hylla_node_full`, and DQL probes.
+
+Findings:
+1) `external_docs` missing on all blocks
+   - DQL probe: `q(func: has(external_docs))` returned zero results.
+   - Expected: external doc cache for stdlib/third-party references (e.g., fmt.Println).
+
+2) `code.defines_value_of` edges missing
+   - DQL probe: `q(func: has(defines_value_of))` returned zero results.
+   - Expected: explicit type annotations on const/var should link to the type block.
+
+3) Project docstring empty for module-root project
+   - DQL probe: `q(func: type(code.Project)) { id docstring }` showed empty docstring for repo project.
+   - Expected: module docstring should be populated even when the root package has no files.
+
+4) MCP queries return duplicate nodes across versions
+   - `hylla_repo_overview`, `hylla_graph_nav`, `hylla_refs_find`, and `hylla_node_full` included closed version rows.
+   - Expected: MCP tools should filter to `version_end == MaxInt64` by default.
+
+5) Keyword search recall is limited for natural-language queries
+   - `hylla_search_keyword` with full-sentence query returned no hits even when exact docstrings exist.
+   - Root cause: Dgraph `anyofterms` is unranked and does not match broader phrasing.
+   - Expected: shorter queries or explicit field targets; consider query rewriter or term extraction.
+
+Action items:
+- Populate `external_docs` with hover-first + doc-comment fallback for stdlib/third-party.
+- Persist `code.defines_value_of` edges for explicit const/var type annotations.
+- Allow project docstring fallback to module packages when root package is absent.
+- Filter MCP queries to open versions by default to prevent duplicates.
+
+Resolution (2026-02-03):
+- `external_docs`: implemented stdlib/doc fallback using Go stdlib parsing when hover/doc-comment are empty; type-index now returns import paths for dependency symbols so stdlib lookups resolve. Added coverage tests.
+- `code.defines_value_of`: explicit const/var type annotations now emit `defines_value_of` edges (stored on blocks).
+- Project docstring fallback: module-root project pulls docstrings from in-module packages when the root package is missing.
+- MCP version filtering: `version_end == MaxInt64` added to repo overview, graph nav, refs, node full, keyword, and vector MCP queries.
+
+## 2026-02-03 Structural-Only MCP Validation (repeat)
+
+Ingest:
+- 2026-02-03T19:16:53Z (task-fc8af33a4d513392): completed structural ingest (run_id: ingest-20260203T191136Z).
+
+Metadata:
+- `hylla_repo_overview` reports `enrichment_mode=structural_only`, `summary_available=false`, `enrichment_status=skipped`.
+- Project docstring populated from module packages.
+
+Targets (keyword + hybrid share results because embeddings are skipped):
+
+1) Target: `internal/ingest/structural/Service.Ingest`
+- Keyword query: "Ingest parses files builds structural nodes"
+- Keyword rank: 4 (Hit@1: no, Hit@3: no, Hit@10: yes, MRR: 0.25)
+- Hybrid rank: 4 (Hit@1: no, Hit@3: no, Hit@10: yes, MRR: 0.25)
+- Vector: skipped (`enrichment skipped`)
+- Refs inbound: multiple tests reference `Service.Ingest`
+- Refs outbound: `Service.IngestWithBatch`, `Request`, `Service`
+- Graph nav (depends_on): same three edges
+
+2) Target: `internal/cli/mcpServer.runEmbeddingsOnly`
+- Keyword query: "runEmbeddingsOnly"
+- Keyword rank: 1 (Hit@1: yes, MRR: 1.0)
+- Hybrid rank: 1 (Hit@1: yes, MRR: 1.0)
+- Vector: skipped (`enrichment skipped`)
+- Refs inbound: `mcpServer.runIngest`
+- Refs outbound: embedding pipeline deps (provider factory, resolve helpers, `ingest/embeddings/Service.Run`, etc)
+
+3) Target: `resources/llm/allowlist` (var)
+- Keyword query: "allowlist StructuredModelAllowlist"
+- Keyword rank: 3 (Hit@1: no, Hit@3: yes, MRR: 0.33)
+- Hybrid rank: 3 (Hit@1: no, Hit@3: yes, MRR: 0.33)
+- Vector: skipped (`enrichment skipped`)
+- Refs inbound: `LoadStructuredModelAllowlist`
+
+4) Target: `internal/core/BlockKindTypeAlias` (const)
+- Keyword query: "BlockKindTypeAlias"
+- Keyword rank: 1 (Hit@1: yes, MRR: 1.0)
+- Hybrid rank: 1 (Hit@1: yes, MRR: 1.0)
+- Vector: skipped (`enrichment skipped`)
+
+Structural coverage checks:
+- Block kinds present: func, method, struct, interface, type_alias, const, var.
+- No statement-level block kinds (param/field/result) exist in the current model.
+- `code.defines_value_of` edges present in DQL (e.g., `BlockKindTypeAlias -> BlockKind`).
+- `external_docs` present for stdlib + third-party (stdlib includes `context.Context`; third-party includes `tree-sitter` types).
+
+Notable quirks observed:
+- Some MCP responses include duplicate nodes even when top-level results are deduped (e.g., `runEmbeddingsOnly`, `BlockKindTypeAlias`, `buildExternalRelations`).
+- `hylla_graph_nav` sometimes returns duplicate `nav` entries for the same root node.
+- DQL cannot filter on `version_end` because it is not indexed (guardrail prevents direct `lt` filters).
+
+Follow-up plan:
+- See `INGEST_GUARDRAILS.md` for the ingest guardrails + duplicate-diagnosis plan.
