@@ -66,7 +66,7 @@ func TestNewRunner(t *testing.T) {
 	if runner.logger != logger {
 		t.Fatalf("expected logger to be set")
 	}
-	if runner.config.Ingest.MaxFiles != config.Ingest.MaxFiles {
+	if runner.config.Ingest.EnrichmentMode != config.Ingest.EnrichmentMode {
 		t.Fatalf("expected config to be set")
 	}
 }

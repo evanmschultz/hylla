@@ -1,4 +1,4 @@
-# Example Hylla configuration (copy to hylla.toml.local for local use).
+# Example Hylla configuration (copy to .hylla/config.toml for local use).
 
 [dgraph]
 addr = "localhost:9080"
@@ -52,8 +52,9 @@ budget_calls = 1000
 budget_inputs = 20000
 
 [lsp]
+cache_dir = ""
+debug_logging = false
 timeout = "30s"
 
 [ingest]
-max_files = 0
 enrichment_mode = "full_enrichment"

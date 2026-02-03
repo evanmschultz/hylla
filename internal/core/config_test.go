@@ -18,6 +18,9 @@ func TestDefaultConfig_Values(t *testing.T) {
 	if config.MCP.DefaultGraph == "" {
 		t.Fatalf("expected default MCP graph to be set")
 	}
+	if config.MCP.AuthMode != "none" {
+		t.Fatalf("expected default MCP auth_mode to be %q, got %q", "none", config.MCP.AuthMode)
+	}
 	if config.MCP.StrictGraphRef == nil || !*config.MCP.StrictGraphRef {
 		t.Fatalf("expected strict graph ref to default true")
 	}

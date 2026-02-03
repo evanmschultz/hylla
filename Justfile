@@ -21,10 +21,8 @@ run config="": dgraph-ensure
         config="${HYLLA_CONFIG:-}"
     fi
     if [ -z "$config" ]; then
-        if [ -f "hylla.toml.local" ]; then
-            config="hylla.toml.local"
-        elif [ -f "hylla.toml" ]; then
-            config="hylla.toml"
+        if [ -f ".hylla/config.toml" ]; then
+            config=".hylla/config.toml"
         fi
     fi
     if [ -n "$config" ]; then
@@ -42,10 +40,8 @@ dev config="": dgraph-ensure
         config="${HYLLA_CONFIG:-}"
     fi
     if [ -z "$config" ]; then
-        if [ -f "hylla.toml.local" ]; then
-            config="hylla.toml.local"
-        elif [ -f "hylla.toml" ]; then
-            config="hylla.toml"
+        if [ -f ".hylla/config.toml" ]; then
+            config=".hylla/config.toml"
         fi
     fi
     if [ -n "$config" ]; then
@@ -75,8 +71,18 @@ test path="./...":
     go test {{path}} -cover
     @go clean -cache
 
+# Run tests for a single package with coverage (usage: just test-pkg ./internal/cli).
+test-pkg path:
+    go test {{path}} -cover
+    @go clean -cache
+
 # Run tests with race detection
 test-race path="./...":
+    go test {{path}} -race -cover
+    @go clean -cache
+
+# Run race tests for a single package (usage: just test-pkg-race ./internal/cli).
+test-pkg-race path:
     go test {{path}} -race -cover
     @go clean -cache
 
@@ -102,11 +108,11 @@ check-llm:
     trap cleanup EXIT
     just clone-test-repos
     config="${HYLLA_CONFIG:-}"
-    if [ -z "$config" ] && [ -f "hylla.toml.local" ]; then
-        config="hylla.toml.local"
+    if [ -z "$config" ] && [ -f ".hylla/config.toml" ]; then
+        config=".hylla/config.toml"
     fi
     if [ -z "$config" ]; then
-        echo "HYLLA_CONFIG or hylla.toml.local is required for live LLM tests"
+        echo "HYLLA_CONFIG or .hylla/config.toml is required for live LLM tests"
         exit 1
     fi
     echo "HYLLA_CONFIG=$config"
@@ -129,10 +135,8 @@ inspect-graph config="": clone-test-repos dgraph-test-clean
         config="${HYLLA_CONFIG:-}"
     fi
     if [ -z "$config" ]; then
-        if [ -f "hylla.toml.local" ]; then
-            config="hylla.toml.local"
-        elif [ -f "hylla.toml" ]; then
-            config="hylla.toml"
+        if [ -f ".hylla/config.toml" ]; then
+            config=".hylla/config.toml"
         fi
     fi
     echo "Starting inspect Dgraph container..."
@@ -165,10 +169,8 @@ inspect-graph-llm summary_provider="openai" config="": clone-test-repos dgraph-t
         config="${HYLLA_CONFIG:-}"
     fi
     if [ -z "$config" ]; then
-        if [ -f "hylla.toml.local" ]; then
-            config="hylla.toml.local"
-        elif [ -f "hylla.toml" ]; then
-            config="hylla.toml"
+        if [ -f ".hylla/config.toml" ]; then
+            config=".hylla/config.toml"
         fi
     fi
     provider="{{summary_provider}}"
@@ -236,6 +238,41 @@ dgraph-start:
     @echo "Waiting for DGraph to be ready..."
     @sleep 5
     @curl -sf http://localhost:8080/health >/dev/null && echo "✓ DGraph is ready" || echo "⚠ DGraph may still be starting"
+
+# Start Ratel UI (Dgraph browser)
+ratel-start:
+    @echo "Starting Ratel..."
+    @if docker ps -a --format '{{{{.Names}}}}' | grep -q '^hylla-ratel$$'; then \
+        echo "Found existing Ratel container. Starting..."; \
+        docker start hylla-ratel; \
+    else \
+        docker run -d --name hylla-ratel \
+            -p 8000:8000 \
+            --restart unless-stopped \
+            dgraph/ratel:latest; \
+    fi
+
+# Stop Ratel UI
+ratel-stop:
+    @echo "Stopping Ratel..."
+    @docker stop hylla-ratel 2>/dev/null || true
+
+# Start Dgraph + Ratel and run the MCP server (Streamable HTTP).
+mcp-dev config="": dgraph-ensure ratel-start
+    #!/usr/bin/env bash
+    set -euo pipefail
+    config="{{config}}"
+    if [ -z "$config" ]; then
+        config="${HYLLA_CONFIG:-}"
+    fi
+    if [ -z "$config" ] && [ -f ".hylla/config.toml" ]; then
+        config=".hylla/config.toml"
+    fi
+    if [ -z "$config" ]; then
+        echo "HYLLA_CONFIG or .hylla/config.toml is required to run MCP"
+        exit 1
+    fi
+    go run ./cmd/hylla --config "$config" mcp --transport streamablehttp --listen :8090 --endpoint /mcp
 
 # Stop DGraph container
 dgraph-stop:

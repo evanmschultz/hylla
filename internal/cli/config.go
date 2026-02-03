@@ -14,6 +14,10 @@ import (
 const (
 	// configPathEnv is the environment variable for config path overrides.
 	configPathEnv = "HYLLA_CONFIG"
+	// configDirName is the project-local config directory name.
+	configDirName = ".hylla"
+	// configFileName is the config file name within configDirName.
+	configFileName = "config.toml"
 	// logLevelEnv overrides the CLI log level.
 	logLevelEnv = "HYLLA_LOG_LEVEL"
 	// summaryProviderRefEnv overrides the summary provider registry selection.
@@ -72,11 +76,12 @@ func resolveConfigPath(path string) (string, error) {
 		return resolveExplicitConfigPath(path)
 	}
 
-	if found := findConfigInParents("hylla.toml.local"); found != "" {
+	if found := findConfigInParents(defaultConfigRelativePath()); found != "" {
 		return found, nil
 	}
-	if found := findConfigInParents("hylla.toml"); found != "" {
-		return found, nil
+	global := resolveGlobalConfigPath()
+	if fileExists(global) {
+		return global, nil
 	}
 	return "", nil
 }
@@ -100,6 +105,24 @@ func resolveExplicitConfigPath(path string) (string, error) {
 		return found, nil
 	}
 	return "", fmt.Errorf("read config file: %w", os.ErrNotExist)
+}
+
+// defaultConfigRelativePath returns the project-local config path suffix.
+func defaultConfigRelativePath() string {
+	return filepath.Join(configDirName, configFileName)
+}
+
+// resolveGlobalConfigPath returns the XDG global config path.
+func resolveGlobalConfigPath() string {
+	base := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME"))
+	if base == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		base = filepath.Join(home, ".config")
+	}
+	return filepath.Clean(filepath.Join(base, "hylla", configFileName))
 }
 
 // findConfigInParents walks up the directory tree to locate a config file.
@@ -139,11 +162,12 @@ func mergeConfig(base core.Config, overrides core.Config) core.Config {
 	base.Providers = mergeProviders(base.Providers, overrides.Providers)
 	base.Enrichment = mergeEnrichment(base.Enrichment, overrides.Enrichment)
 	base.Embedding = mergeEmbedding(base.Embedding, overrides.Embedding)
+	if strings.TrimSpace(overrides.LSP.CacheDir) != "" {
+		base.LSP.CacheDir = strings.TrimSpace(overrides.LSP.CacheDir)
+	}
+	base.LSP.DebugLogging = overrides.LSP.DebugLogging
 	if overrides.LSP.Timeout != 0 {
 		base.LSP.Timeout = overrides.LSP.Timeout
-	}
-	if overrides.Ingest.MaxFiles != 0 {
-		base.Ingest.MaxFiles = overrides.Ingest.MaxFiles
 	}
 	if strings.TrimSpace(overrides.Ingest.EnrichmentMode) != "" {
 		base.Ingest.EnrichmentMode = strings.TrimSpace(overrides.Ingest.EnrichmentMode)
@@ -155,6 +179,9 @@ func mergeConfig(base core.Config, overrides core.Config) core.Config {
 func mergeMCPConfig(base, overrides core.MCPConfig) core.MCPConfig {
 	if strings.TrimSpace(overrides.DefaultGraph) != "" {
 		base.DefaultGraph = strings.TrimSpace(overrides.DefaultGraph)
+	}
+	if strings.TrimSpace(overrides.AuthMode) != "" {
+		base.AuthMode = strings.TrimSpace(overrides.AuthMode)
 	}
 	if overrides.StrictGraphRef != nil {
 		base.StrictGraphRef = overrides.StrictGraphRef

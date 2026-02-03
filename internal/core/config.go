@@ -37,6 +37,8 @@ type ConfigMeta struct {
 type MCPConfig struct {
 	// DefaultGraph selects the default graph registry key.
 	DefaultGraph string `toml:"default_graph"`
+	// AuthMode selects the MCP auth mode (none|oauth).
+	AuthMode string `toml:"auth_mode"`
 	// StrictGraphRef requires explicit graph selection when multiple graphs exist.
 	StrictGraphRef *bool `toml:"strict_graph_ref"`
 	// DiscoverRepoGraph enables repo-local graph discovery from the current directory.
@@ -142,13 +144,15 @@ type EmbeddingConfig struct {
 
 // LSPConfig configures language server settings.
 type LSPConfig struct {
-	Timeout time.Duration `toml:"timeout"`
+	// CacheDir overrides the default cache root for LSP and Go tool caches.
+	CacheDir string `toml:"cache_dir"`
+	// DebugLogging enables gopls logfiles and rpc tracing for diagnostics.
+	DebugLogging bool          `toml:"debug_logging"`
+	Timeout      time.Duration `toml:"timeout"`
 }
 
 // IngestConfig configures ingest orchestration.
 type IngestConfig struct {
-	// MaxFiles caps the number of files ingested when set.
-	MaxFiles int `toml:"max_files"`
 	// EnrichmentMode selects structural_only|embeddings_only|full_enrichment.
 	EnrichmentMode string `toml:"enrichment_mode"`
 }
@@ -161,6 +165,7 @@ func DefaultConfig() Config {
 		},
 		MCP: MCPConfig{
 			DefaultGraph:        "local",
+			AuthMode:            "none",
 			StrictGraphRef:      boolPtr(true),
 			DiscoverRepoGraph:   boolPtr(true),
 			DiscoverLocalGraphs: boolPtr(false),
@@ -187,10 +192,10 @@ func DefaultConfig() Config {
 			BudgetInputs: 20000,
 		},
 		LSP: LSPConfig{
-			Timeout: 30 * time.Second,
+			CacheDir: "",
+			Timeout:  30 * time.Second,
 		},
 		Ingest: IngestConfig{
-			MaxFiles:       0,
 			EnrichmentMode: EnrichmentModeFull,
 		},
 	}

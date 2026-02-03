@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/evanmschultz/hylla/internal/core"
 )
@@ -19,7 +20,11 @@ func TestResolveConfig_Precedence(t *testing.T) {
 	t.Setenv(embeddingModelEnv, "env-embed")
 
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hylla.toml")
+	configDir := filepath.Join(dir, ".hylla")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	configPath := filepath.Join(configDir, "config.toml")
 	configBody := `
 [dgraph]
 addr = "toml:9080"
@@ -45,6 +50,11 @@ model = "toml-summary"
 [embedding]
 provider_ref = "openai_compat"
 model = "toml-embed"
+
+[lsp]
+cache_dir = "/tmp/hylla-cache"
+debug_logging = true
+timeout = "2m"
 `
 	if err := os.WriteFile(configPath, []byte(configBody), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
@@ -82,12 +92,25 @@ model = "toml-embed"
 	if config.Providers["openrouter"].Driver != "fantasy" {
 		t.Fatalf("expected provider registry to load, got %q", config.Providers["openrouter"].Driver)
 	}
+	if config.LSP.CacheDir != "/tmp/hylla-cache" {
+		t.Fatalf("expected LSP cache dir, got %q", config.LSP.CacheDir)
+	}
+	if !config.LSP.DebugLogging {
+		t.Fatalf("expected LSP debug logging enabled")
+	}
+	if config.LSP.Timeout != 2*time.Minute {
+		t.Fatalf("expected LSP timeout 2m, got %s", config.LSP.Timeout)
+	}
 }
 
 // TestResolveConfig_ConfigPath verifies config path metadata is populated.
 func TestResolveConfig_ConfigPath(t *testing.T) {
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hylla.toml")
+	configDir := filepath.Join(dir, ".hylla")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	configPath := filepath.Join(configDir, "config.toml")
 	if err := os.WriteFile(configPath, []byte("[cli]\nlog_level = \"info\"\n"), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
@@ -103,7 +126,11 @@ func TestResolveConfig_ConfigPath(t *testing.T) {
 // TestLoadConfigFile_EnvPath verifies config loading via HYLLA_CONFIG.
 func TestLoadConfigFile_EnvPath(t *testing.T) {
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "config.toml")
+	configDir := filepath.Join(dir, ".hylla")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	configPath := filepath.Join(configDir, "config.toml")
 	if err := os.WriteFile(configPath, []byte("[cli]\nlog_level = \"debug\"\n"), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
@@ -118,10 +145,14 @@ func TestLoadConfigFile_EnvPath(t *testing.T) {
 	}
 }
 
-// TestLoadConfigFile_DefaultLocal verifies hylla.toml.local detection.
+// TestLoadConfigFile_DefaultLocal verifies .hylla/config.toml detection.
 func TestLoadConfigFile_DefaultLocal(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "hylla.toml.local"), []byte("[cli]\nlog_level = \"info\"\n"), 0o600); err != nil {
+	configDir := filepath.Join(dir, ".hylla")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte("[cli]\nlog_level = \"info\"\n"), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 	originalDir, err := os.Getwd()
@@ -145,7 +176,11 @@ func TestLoadConfigFile_DefaultLocal(t *testing.T) {
 // TestLoadConfigFile_EnvPathRelativeParent verifies relative HYLLA_CONFIG resolves via parent search.
 func TestLoadConfigFile_EnvPathRelativeParent(t *testing.T) {
 	root := t.TempDir()
-	configPath := filepath.Join(root, "hylla.toml.local")
+	configDir := filepath.Join(root, ".hylla")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	configPath := filepath.Join(configDir, "config.toml")
 	if err := os.WriteFile(configPath, []byte("[cli]\nlog_level = \"warn\"\n"), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
@@ -161,7 +196,7 @@ func TestLoadConfigFile_EnvPathRelativeParent(t *testing.T) {
 		t.Fatalf("chdir: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chdir(originalDir) })
-	t.Setenv(configPathEnv, "hylla.toml.local")
+	t.Setenv(configPathEnv, filepath.Join(".hylla", "config.toml"))
 
 	config, err := loadConfigFile("")
 	if err != nil {
@@ -169,6 +204,41 @@ func TestLoadConfigFile_EnvPathRelativeParent(t *testing.T) {
 	}
 	if config.CLI.LogLevel != "warn" {
 		t.Fatalf("expected log level warn, got %q", config.CLI.LogLevel)
+	}
+}
+
+// TestLoadConfigFile_GlobalXDG verifies XDG global config detection.
+func TestLoadConfigFile_GlobalXDG(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv(configPathEnv, "")
+	configDir := filepath.Join(dir, "hylla")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	configPath := filepath.Join(configDir, "config.toml")
+	if err := os.WriteFile(configPath, []byte("[cli]\nlog_level = \"error\"\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("get cwd: %v", err)
+	}
+	other := filepath.Join(dir, "other")
+	if err := os.MkdirAll(other, 0o700); err != nil {
+		t.Fatalf("mkdir other: %v", err)
+	}
+	if err := os.Chdir(other); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(originalDir) })
+
+	config, err := loadConfigFile("")
+	if err != nil {
+		t.Fatalf("load config file: %v", err)
+	}
+	if config.CLI.LogLevel != "error" {
+		t.Fatalf("expected global log level error, got %q", config.CLI.LogLevel)
 	}
 }
 
