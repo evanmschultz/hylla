@@ -30,6 +30,9 @@ func TestBuildRepoOverviewQuery_IncludesSummary(t *testing.T) {
 	if !strings.Contains(query, "summary") {
 		t.Fatalf("expected summary field in query")
 	}
+	if !strings.Contains(query, "version_end") {
+		t.Fatalf("expected version_end filter in query")
+	}
 }
 
 // TestBuildVectorSearchQuery_EmptyVector verifies empty vectors are rejected.
@@ -87,6 +90,9 @@ func TestKeywordSearchQuery(t *testing.T) {
 	if !strings.Contains(query, "type(code.Block)") || !strings.Contains(query, repoRef.String()) {
 		t.Fatalf("expected repo filter in query")
 	}
+	if !strings.Contains(query, "version_end") {
+		t.Fatalf("expected version_end filter in query")
+	}
 }
 
 // TestBuildFindReferencesQuery verifies inbound/outbound edge selection.
@@ -95,6 +101,9 @@ func TestBuildFindReferencesQuery(t *testing.T) {
 	query := buildFindReferencesQuery("code.depends_on", true, repoRef, "id", 2)
 	if !strings.Contains(query, "~code.depends_on") {
 		t.Fatalf("expected inbound edge in query")
+	}
+	if !strings.Contains(query, "version_end") {
+		t.Fatalf("expected version_end filter in query")
 	}
 }
 
@@ -105,6 +114,12 @@ func TestBuildGraphNavQuery(t *testing.T) {
 	if !strings.Contains(query, "code.contains") {
 		t.Fatalf("expected edge in query")
 	}
+	if !strings.Contains(query, "depth: 3") {
+		t.Fatalf("expected depth to include root and two hops")
+	}
+	if !strings.Contains(query, "version_end") {
+		t.Fatalf("expected version_end filter in query")
+	}
 }
 
 // TestBuildNodeFullQuery verifies node expansion query construction.
@@ -113,6 +128,9 @@ func TestBuildNodeFullQuery(t *testing.T) {
 	query := buildNodeFullQuery(repoRef, "id", 3)
 	if !strings.Contains(query, "expand(_all_)") {
 		t.Fatalf("expected expand(_all_) in query")
+	}
+	if !strings.Contains(query, "version_end") {
+		t.Fatalf("expected version_end filter in query")
 	}
 }
 

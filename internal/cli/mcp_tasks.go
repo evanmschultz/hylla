@@ -75,6 +75,9 @@ func (m *taskManager) Start(ctx context.Context, name string, notify taskNotifie
 	if notify != nil {
 		notify(snapshot)
 	}
+	if m.logger != nil {
+		m.logger.Info("task queued", "task_id", snapshot.ID, "task_name", snapshot.Name, "status", snapshot.Status, "progress", snapshot.Progress, "total", snapshot.Total)
+	}
 	state := &taskState{manager: m, id: taskID, notify: notify}
 	go func() {
 		m.setStatus(taskID, "running", "", notify)
@@ -86,6 +89,48 @@ func (m *taskManager) Start(ctx context.Context, name string, notify taskNotifie
 		m.setStatus(taskID, "completed", "", notify)
 	}()
 	return snapshot, nil
+}
+
+// StartInline runs a task synchronously and returns the final record.
+func (m *taskManager) StartInline(ctx context.Context, name string, notify taskNotifier, run func(context.Context, *taskState) error) (taskRecord, error) {
+	if m == nil {
+		return taskRecord{}, fmt.Errorf("task manager is nil")
+	}
+	taskID, err := newTaskID()
+	if err != nil {
+		return taskRecord{}, err
+	}
+	record := &taskRecord{
+		ID:        taskID,
+		Name:      name,
+		Status:    "queued",
+		Progress:  0,
+		Total:     100,
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}
+	m.mu.Lock()
+	m.tasks[taskID] = record
+	snapshot := *record
+	m.mu.Unlock()
+	if notify != nil {
+		notify(snapshot)
+	}
+	if m.logger != nil {
+		m.logger.Info("task queued", "task_id", snapshot.ID, "task_name", snapshot.Name, "status", snapshot.Status, "progress", snapshot.Progress, "total", snapshot.Total)
+	}
+	state := &taskState{manager: m, id: taskID, notify: notify}
+	m.setStatus(taskID, "running", "", notify)
+	runErr := run(ctx, state)
+	if runErr != nil {
+		m.setStatus(taskID, "failed", runErr.Error(), notify)
+	} else {
+		m.setStatus(taskID, "completed", "", notify)
+	}
+	m.mu.Lock()
+	finalSnapshot := *m.tasks[taskID]
+	m.mu.Unlock()
+	return finalSnapshot, runErr
 }
 
 // Get returns a task record by ID.
@@ -132,6 +177,19 @@ func (m *taskManager) updateProgress(id string, progress, total int, message str
 	if ok && notify != nil {
 		notify(snapshot)
 	}
+	if ok && m.logger != nil {
+		fields := []any{
+			"task_id", snapshot.ID,
+			"task_name", snapshot.Name,
+			"status", snapshot.Status,
+			"progress", snapshot.Progress,
+			"total", snapshot.Total,
+		}
+		if snapshot.Message != "" {
+			fields = append(fields, "message", snapshot.Message)
+		}
+		m.logger.Info("task progress", fields...)
+	}
 }
 
 // setStatus updates the task status and optional error.
@@ -148,6 +206,17 @@ func (m *taskManager) setStatus(id string, status string, errMsg string, notify 
 	m.mu.Unlock()
 	if ok && notify != nil {
 		notify(snapshot)
+	}
+	if ok && m.logger != nil {
+		fields := []any{
+			"task_id", snapshot.ID,
+			"task_name", snapshot.Name,
+			"status", snapshot.Status,
+		}
+		if snapshot.Error != "" {
+			fields = append(fields, "error", snapshot.Error)
+		}
+		m.logger.Info("task status", fields...)
 	}
 }
 

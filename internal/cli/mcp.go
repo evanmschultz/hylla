@@ -2,13 +2,17 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 
+	mcp "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -17,7 +21,7 @@ import (
 
 // mcpOptions captures configuration for the MCP subcommand.
 type mcpOptions struct {
-	Transport    string // Transport selects the MCP transport (stdio|streamablehttp).
+	Transport    string // Transport selects the MCP transport (streamablehttp).
 	ListenAddr   string // ListenAddr is the HTTP listen address for Streamable HTTP.
 	EndpointPath string // EndpointPath is the HTTP path for the MCP endpoint.
 }
@@ -45,10 +49,10 @@ func parseMCPArgs(args []string) (mcpOptions, error) {
 	fs.SetOutput(io.Discard)
 	defaultTransport := strings.TrimSpace(os.Getenv("MCP_TRANSPORT"))
 	if defaultTransport == "" {
-		defaultTransport = "stdio"
+		defaultTransport = "streamablehttp"
 	}
-	fs.StringVar(&options.Transport, "transport", defaultTransport, "MCP transport (stdio|streamablehttp)")
-	fs.StringVar(&options.ListenAddr, "listen", ":8080", "Streamable HTTP listen address")
+	fs.StringVar(&options.Transport, "transport", defaultTransport, "MCP transport (streamablehttp)")
+	fs.StringVar(&options.ListenAddr, "listen", ":8090", "Streamable HTTP listen address")
 	fs.StringVar(&options.EndpointPath, "endpoint", "/mcp", "Streamable HTTP endpoint path")
 	if err := fs.Parse(args); err != nil {
 		return mcpOptions{}, err
@@ -91,22 +95,242 @@ func (s *mcpServer) serve(ctx context.Context, options mcpOptions) error {
 	if s == nil {
 		return fmt.Errorf("mcp server is nil")
 	}
-	mcpSrv := mcpserver.NewMCPServer("Hylla", "dev",
+	serverOptions := []mcpserver.ServerOption{
 		mcpserver.WithToolCapabilities(true),
 		mcpserver.WithRecovery(),
-	)
+	}
+	if hooks := newMCPHooks(s.logger); hooks != nil {
+		serverOptions = append(serverOptions, mcpserver.WithHooks(hooks))
+	}
+	mcpSrv := mcpserver.NewMCPServer("Hylla", "dev", serverOptions...)
 	s.registerTools(mcpSrv)
 
 	transport := strings.TrimSpace(strings.ToLower(options.Transport))
 	switch transport {
-	case "", "stdio":
-		return mcpserver.ServeStdio(mcpSrv)
-	case "streamablehttp":
+	case "", "streamablehttp":
+		endpoint := strings.TrimSpace(options.EndpointPath)
+		if endpoint == "" {
+			endpoint = "/mcp"
+		}
+		listenAddr := strings.TrimSpace(options.ListenAddr)
+		if listenAddr == "" {
+			listenAddr = ":8090"
+		}
+
+		// Wire a custom HTTP server so we can log incoming MCP requests.
+		customServer := &http.Server{}
 		httpServer := mcpserver.NewStreamableHTTPServer(mcpSrv,
-			mcpserver.WithEndpointPath(strings.TrimSpace(options.EndpointPath)),
+			mcpserver.WithEndpointPath(endpoint),
+			mcpserver.WithStreamableHTTPServer(customServer),
 		)
-		return httpServer.Start(strings.TrimSpace(options.ListenAddr))
+		customServer.Handler = s.mcpHTTPMux(endpoint, httpServer)
+		return httpServer.Start(listenAddr)
 	default:
 		return fmt.Errorf("unknown MCP transport %q", options.Transport)
 	}
+}
+
+// mcpHTTPMux returns an HTTP mux that logs MCP requests before routing them.
+func (s *mcpServer) mcpHTTPMux(endpoint string, handler http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle(endpoint, s.mcpHTTPLogger(handler))
+	if s.mcpOAuthEnabled() {
+		wellKnown := "/.well-known/oauth-authorization-server"
+		mcpWellKnown := strings.TrimRight(endpoint, "/") + wellKnown
+		mux.Handle(wellKnown, s.mcpHTTPLogger(s.mcpOAuthDiscoveryHandler()))
+		mux.Handle(wellKnown+"/", s.mcpHTTPLogger(s.mcpOAuthDiscoveryHandler()))
+		mux.Handle(mcpWellKnown, s.mcpHTTPLogger(s.mcpOAuthDiscoveryHandler()))
+		mux.Handle(mcpWellKnown+"/", s.mcpHTTPLogger(s.mcpOAuthDiscoveryHandler()))
+	}
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		s.logMCPRequest(r, http.StatusNotFound, "", "")
+		http.NotFound(w, r)
+	})
+	return mux
+}
+
+// mcpOAuthEnabled reports whether OAuth discovery should be served.
+func (s *mcpServer) mcpOAuthEnabled() bool {
+	if s == nil {
+		return false
+	}
+	mode := strings.ToLower(strings.TrimSpace(s.config.MCP.AuthMode))
+	return mode == "oauth"
+}
+
+// mcpHTTPLogger logs inbound MCP requests with basic request metadata.
+func (s *mcpServer) mcpHTTPLogger(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			next.ServeHTTP(w, r)
+			s.logMCPRequest(r, 0, "", "")
+			return
+		}
+		rpcMethod, rpcID, bodyCopy := s.mcpRPCInfo(r)
+		if bodyCopy != nil {
+			r.Body = io.NopCloser(bytes.NewReader(bodyCopy))
+		}
+		recorder := &mcpResponseRecorder{ResponseWriter: w}
+		next.ServeHTTP(recorder, r)
+		status := recorder.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		s.logMCPRequest(r, status, rpcMethod, rpcID)
+	})
+}
+
+// mcpOAuthDiscoveryHandler serves OAuth authorization server metadata for MCP clients.
+func (s *mcpServer) mcpOAuthDiscoveryHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		issuer := s.mcpOAuthIssuer(r)
+		payload := map[string]any{
+			"issuer":                                issuer,
+			"authorization_endpoint":                issuer + "/oauth/authorize",
+			"token_endpoint":                        issuer + "/oauth/token",
+			"response_types_supported":              []string{"code"},
+			"grant_types_supported":                 []string{"authorization_code", "client_credentials"},
+			"code_challenge_methods_supported":      []string{"S256"},
+			"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if err := json.NewEncoder(w).Encode(payload); err != nil && s != nil && s.logger != nil {
+			s.logger.Warn("mcp oauth discovery encode failed", "err", err)
+		}
+	}
+}
+
+// mcpOAuthIssuer derives the issuer URL for OAuth discovery responses.
+func (s *mcpServer) mcpOAuthIssuer(r *http.Request) string {
+	if r == nil {
+		return "http://localhost:8090"
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	host := r.Host
+	if host == "" {
+		host = r.URL.Host
+	}
+	if host == "" {
+		host = "localhost:8090"
+	}
+	return scheme + "://" + host
+}
+
+// newMCPHooks builds request lifecycle hooks for MCP diagnostics.
+func newMCPHooks(logger ports.Logger) *mcpserver.Hooks {
+	if logger == nil {
+		return nil
+	}
+	hooks := &mcpserver.Hooks{}
+	hooks.AddBeforeAny(func(_ context.Context, id any, method mcp.MCPMethod, _ any) {
+		logger.Info("mcp request start", "method", string(method), "id", id)
+	})
+	hooks.AddOnSuccess(func(_ context.Context, id any, method mcp.MCPMethod, _ any, _ any) {
+		logger.Info("mcp request success", "method", string(method), "id", id)
+	})
+	hooks.AddOnError(func(_ context.Context, id any, method mcp.MCPMethod, _ any, err error) {
+		logger.Warn("mcp request error", "method", string(method), "id", id, "err", err)
+	})
+	return hooks
+}
+
+// mcpResponseRecorder captures HTTP response status for logging.
+type mcpResponseRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+// WriteHeader records the response status code.
+func (recorder *mcpResponseRecorder) WriteHeader(code int) {
+	if recorder != nil {
+		recorder.status = code
+	}
+	recorder.ResponseWriter.WriteHeader(code)
+}
+
+// Write ensures a status code is recorded before writing the body.
+func (recorder *mcpResponseRecorder) Write(data []byte) (int, error) {
+	if recorder != nil && recorder.status == 0 {
+		recorder.status = http.StatusOK
+	}
+	return recorder.ResponseWriter.Write(data)
+}
+
+// mcpRPCInfo extracts JSON-RPC metadata from the request when possible.
+func (s *mcpServer) mcpRPCInfo(r *http.Request) (string, string, []byte) {
+	if r == nil || r.Method != http.MethodPost {
+		return "", "", nil
+	}
+	if !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+		return "", "", nil
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil || len(body) == 0 {
+		return "", "", nil
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return "", "", body
+	}
+	if trimmed[0] == '[' {
+		var batch []map[string]any
+		if err := json.Unmarshal(trimmed, &batch); err != nil {
+			return "", "", body
+		}
+		return mcpRPCInfoFromBatch(batch), "", body
+	}
+	var single map[string]any
+	if err := json.Unmarshal(trimmed, &single); err != nil {
+		return "", "", body
+	}
+	return mcpRPCInfoFromMap(single), "", body
+}
+
+// mcpRPCInfoFromBatch formats the method name for a batch request.
+func mcpRPCInfoFromBatch(batch []map[string]any) string {
+	if len(batch) == 0 {
+		return ""
+	}
+	method := mcpRPCInfoFromMap(batch[0])
+	if len(batch) > 1 && method != "" {
+		return fmt.Sprintf("%s(+%d)", method, len(batch)-1)
+	}
+	return method
+}
+
+// mcpRPCInfoFromMap extracts the method name from a JSON-RPC envelope.
+func mcpRPCInfoFromMap(message map[string]any) string {
+	if message == nil {
+		return ""
+	}
+	method, _ := message["method"].(string)
+	return method
+}
+
+// logMCPRequest emits a structured log for MCP HTTP requests.
+func (s *mcpServer) logMCPRequest(r *http.Request, status int, rpcMethod, rpcID string) {
+	if s == nil || s.logger == nil || r == nil {
+		return
+	}
+	fields := []any{
+		"method", r.Method,
+		"path", r.URL.Path,
+		"remote", r.RemoteAddr,
+		"session_id", r.Header.Get("Mcp-Session-Id"),
+		"user_agent", r.UserAgent(),
+	}
+	if status != 0 {
+		fields = append(fields, "status", status)
+	}
+	if rpcMethod != "" {
+		fields = append(fields, "rpc_method", rpcMethod)
+	}
+	if rpcID != "" {
+		fields = append(fields, "rpc_id", rpcID)
+	}
+	s.logger.Info("mcp http request", fields...)
 }

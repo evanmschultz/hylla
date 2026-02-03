@@ -44,7 +44,11 @@ func TestUpdateRepoMetadata_EmbeddingsOnly(t *testing.T) {
 	}
 	server := newTestMCPServer(storage)
 	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
-	if err := server.updateRepoMetadata(context.Background(), graph, repoRef, core.EnrichmentModeEmbeddingsOnly, nil, "embed-model"); err != nil {
+	if err := server.updateRepoMetadata(context.Background(), graph, repoRef, repoEnrichmentUpdate{
+		Mode:           core.EnrichmentModeEmbeddingsOnly,
+		EmbeddingModel: "embed-model",
+		Status:         core.EnrichmentStatusComplete,
+	}); err != nil {
 		t.Fatalf("updateRepoMetadata: %v", err)
 	}
 	if storage.upsertRepoMetadata.EmbeddingMode != core.EmbeddingModeContentDocstring {
@@ -82,7 +86,7 @@ func TestHandleIngest_NilServer(t *testing.T) {
 
 // TestTaskNotifierFromContext_NoServer verifies notifier is nil without MCP server context.
 func TestTaskNotifierFromContext_NoServer(t *testing.T) {
-	if notifier := taskNotifierFromContext(&stubLogger{}, context.Background()); notifier != nil {
+	if notifier := taskNotifierFromContext(&stubLogger{}, context.Background(), ""); notifier != nil {
 		t.Fatalf("expected nil notifier without MCP server context")
 	}
 }

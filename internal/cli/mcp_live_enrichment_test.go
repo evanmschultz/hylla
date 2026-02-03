@@ -266,6 +266,9 @@ func callMCPTool(ctx context.Context, handler func(context.Context, mcp.CallTool
 	if strings.TrimSpace(text) == "" {
 		return nil, fmt.Errorf("empty tool payload")
 	}
+	if result.IsError {
+		return nil, fmt.Errorf("tool error: %s", text)
+	}
 	return []byte(text), nil
 }
 
@@ -386,20 +389,11 @@ func runVectorSearch(ctx context.Context, server *mcpServer, graphRef string, re
 	if err != nil {
 		return nil, err
 	}
-	var toolResponse struct {
-		Response json.RawMessage `json:"response"`
-	}
-	if err := json.Unmarshal(payload, &toolResponse); err != nil {
-		return nil, fmt.Errorf("decode vector payload: %w", err)
-	}
-	if len(toolResponse.Response) == 0 {
-		return nil, fmt.Errorf("empty vector response")
-	}
 	var response struct {
 		Results []vectorResult `json:"results"`
 	}
-	if err := json.Unmarshal(toolResponse.Response, &response); err != nil {
-		return nil, fmt.Errorf("decode vector response: %w", err)
+	if err := json.Unmarshal(payload, &response); err != nil {
+		return nil, fmt.Errorf("decode vector payload: %w", err)
 	}
 	return response.Results, nil
 }

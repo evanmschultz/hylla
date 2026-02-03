@@ -10,7 +10,12 @@ import (
 
 // stubStorage implements ports.StoragePort for MCP handler tests.
 type stubStorage struct {
-	queryResponse         []byte
+	// queryResponse is the default response for Query calls.
+	queryResponse []byte
+	// queryResponses returns sequential responses when set.
+	queryResponses [][]byte
+	// queryResponseIndex tracks which sequential response is next.
+	queryResponseIndex    int
 	queryErr              error
 	lastQuery             string
 	lastVars              map[string]string
@@ -37,6 +42,17 @@ func (s *stubStorage) Query(_ context.Context, query string, vars map[string]str
 	s.lastVars = vars
 	if s.queryErr != nil {
 		return nil, s.queryErr
+	}
+	if len(s.queryResponses) > 0 {
+		if s.queryResponseIndex < len(s.queryResponses) {
+			response := s.queryResponses[s.queryResponseIndex]
+			s.queryResponseIndex++
+			if response == nil {
+				return []byte(`{}`), nil
+			}
+			return response, nil
+		}
+		return []byte(`{}`), nil
 	}
 	if s.queryResponse == nil {
 		return []byte(`{}`), nil

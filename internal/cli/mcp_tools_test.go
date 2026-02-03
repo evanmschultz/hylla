@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,7 +83,11 @@ func TestHandleGraphList(t *testing.T) {
 // TestHandleConfigRefresh verifies config refresh reloads graph registry data.
 func TestHandleConfigRefresh(t *testing.T) {
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hylla.toml")
+	configDir := filepath.Join(dir, ".hylla")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	configPath := filepath.Join(configDir, "config.toml")
 	configBody := `
 [mcp]
 default_graph = "remote"
@@ -287,6 +292,9 @@ func TestHandleGraphNav(t *testing.T) {
 	if storage.lastQuery == "" {
 		t.Fatalf("expected nav query to run")
 	}
+	if !strings.Contains(storage.lastQuery, "depth: 3") {
+		t.Fatalf("expected graph nav to include root and two hops")
+	}
 	var response map[string]any
 	decodeToolJSON(t, result, &response)
 	if response["graph_ref"] != "local" {
@@ -370,6 +378,18 @@ func TestToolError_Nil(t *testing.T) {
 	}
 }
 
+// TestToolResult_MarshalError verifies toolResult reports marshal failures.
+func TestToolResult_MarshalError(t *testing.T) {
+	ch := make(chan int)
+	result, err := toolResult(ch)
+	if err != nil {
+		t.Fatalf("toolResult: %v", err)
+	}
+	if result == nil || !result.IsError {
+		t.Fatalf("expected error result")
+	}
+}
+
 // TestToolHelpers verifies helper mappings for predicates and edges.
 func TestToolHelpers(t *testing.T) {
 	if embeddingPredicate("summary") != "summary_embedding" {
@@ -392,5 +412,22 @@ func TestToolHelpers(t *testing.T) {
 	}
 	if navEdge("unknown") != "code.depends_on" {
 		t.Fatalf("expected default depends_on edge")
+	}
+}
+
+// TestReferenceEdge verifies reference edge selection for node types.
+func TestReferenceEdge(t *testing.T) {
+	if referenceEdge("package") != "code.depends_on_package" {
+		t.Fatalf("expected package reference edge")
+	}
+	if referenceEdge("block") != "code.depends_on" {
+		t.Fatalf("expected default reference edge")
+	}
+}
+
+// TestNormalizeKeywordFields_Invalid verifies invalid field errors.
+func TestNormalizeKeywordFields_Invalid(t *testing.T) {
+	if _, err := normalizeKeywordFields([]string{"nope"}); err == nil {
+		t.Fatalf("expected unknown field error")
 	}
 }

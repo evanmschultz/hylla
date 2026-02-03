@@ -46,6 +46,27 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithBoolean("include_summary", mcp.Description("Include summaries in results")),
 	), s.handleRepoOverview)
 
+	server.AddTool(mcp.NewTool("hylla.search",
+		mcp.WithDescription("Hybrid search across keyword and vector signals (deduped with metadata)."),
+		mcp.WithArray("search_types",
+			mcp.Description("Search modes to run"),
+			mcp.WithStringEnumItems([]string{"keyword", "vector"}),
+		),
+		mcp.WithString("query", mcp.Description("Search terms")),
+		mcp.WithArray("fields",
+			mcp.Description("Fields to search"),
+			mcp.WithStringEnumItems([]string{"summary", "docstring", "content"}),
+		),
+		mcp.WithString("field", mcp.Description("Embedding field"), mcp.Enum("summary", "content", "docstring")),
+		mcp.WithArray("vector", mcp.Description("Embedding vector"), mcp.WithNumberItems()),
+		mcp.WithString("query_text", mcp.Description("Optional text to embed for the query")),
+		mcp.WithString("embedding_model", mcp.Description("Optional embedding model override")),
+		mcp.WithString("node_type", mcp.Description("block|package|project|any"), mcp.Enum("block", "package", "project", "any")),
+		mcp.WithNumber("limit", mcp.Description("Max results per type")),
+		mcp.WithString("repo_ref", mcp.Description("Repo ref (repo@branch)")),
+		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
+	), s.handleSearch)
+
 	server.AddTool(mcp.NewTool("hylla.search.keyword",
 		mcp.WithDescription("Keyword search across summaries/docstrings/content."),
 		mcp.WithString("query", mcp.Required(), mcp.Description("Search terms")),
@@ -107,6 +128,7 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("branch", mcp.Description("Override git branch")),
 		mcp.WithString("commit", mcp.Description("Override git commit hash")),
 		mcp.WithString("run_id", mcp.Description("Override ingest run ID")),
+		mcp.WithBoolean("stream", mcp.Description("Stream progress in the tool response (blocks until completion).")),
 		mcp.WithString("enrichment_mode", mcp.Description("structural_only|embeddings_only|full_enrichment"),
 			mcp.Enum(core.EnrichmentModeStructuralOnly, core.EnrichmentModeEmbeddingsOnly, core.EnrichmentModeFull),
 		),
@@ -247,20 +269,16 @@ func (s *mcpServer) handleRepoOverview(ctx context.Context, req mcp.CallToolRequ
 	})
 }
 
-// handleKeywordSearch runs keyword search against indexed fields.
-func (s *mcpServer) handleKeywordSearch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+// handleSearch runs hybrid search across keyword/vector signals.
+func (s *mcpServer) handleSearch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if s == nil {
 		return toolError(fmt.Errorf("mcp server is nil"))
 	}
-	var args keywordSearchArgs
+	var args searchArgs
 	if err := req.BindArguments(&args); err != nil {
 		return toolError(fmt.Errorf("parse arguments: %w", err))
 	}
 	limit, err := normalizeLimit(args.Limit, 10, 50)
-	if err != nil {
-		return toolError(err)
-	}
-	fields, err := normalizeKeywordFields(args.Fields)
 	if err != nil {
 		return toolError(err)
 	}
@@ -276,62 +294,109 @@ func (s *mcpServer) handleKeywordSearch(ctx context.Context, req mcp.CallToolReq
 	if err != nil {
 		return toolError(err)
 	}
-	if containsString(fields, "summary") {
-		if repoRef.RepoID == "" {
-			return toolError(fmt.Errorf("repo_ref is required when searching summaries"))
-		}
-		if err := s.ensureQueryMetadata(ctx, graph, repoRef, queryNeeds{Summary: true}); err != nil {
-			return toolError(err)
+	nodeType := normalizeNodeType(args.NodeType, "block")
+	searchTypes, err := normalizeSearchTypes(args.SearchTypes, args.Query, args.QueryText, args.Vector)
+	if err != nil {
+		return toolError(err)
+	}
+	vectorField := ""
+	if containsString(searchTypes, string(searchSourceVector)) {
+		vectorField = normalizeEmbeddingField(args.Field)
+		if vectorField == "" {
+			return toolError(fmt.Errorf("field must be summary, content, or docstring"))
 		}
 	}
-	filter, err := buildKeywordFilter(fields, args.Query)
+
+	var hits []searchHit
+	responses := map[string]json.RawMessage{}
+	meta := searchResponseMeta{
+		Sources:  searchTypes,
+		Limit:    limit,
+		NodeType: nodeType,
+	}
+	if repoRef.RepoID != "" {
+		meta.RepoRef = repoRef.String()
+	}
+
+	for _, searchType := range searchTypes {
+		switch searchType {
+		case string(searchSourceKeyword):
+			exec, err := s.executeKeywordSearch(ctx, graph, storage, repoRef, args.Query, args.Fields, nodeType, limit)
+			if err != nil {
+				return toolError(err)
+			}
+			hits = append(hits, exec.Hits...)
+			meta.KeywordFields = exec.KeywordFields
+			responses[string(searchSourceKeyword)] = exec.Raw
+		case string(searchSourceVector):
+			exec, err := s.executeVectorSearch(ctx, graph, storage, repoRef, vectorField, args.Vector, args.QueryText, args.EmbeddingModel, nodeType, limit)
+			if err != nil {
+				return toolError(err)
+			}
+			hits = append(hits, exec.Hits...)
+			meta.VectorField = exec.VectorField
+			responses[string(searchSourceVector)] = exec.Raw
+		default:
+			return toolError(fmt.Errorf("unknown search_type %q", searchType))
+		}
+	}
+	results, deduped := mergeSearchHits(hits, limit)
+	meta.Deduped = deduped
+	return toolResult(searchEnvelope{
+		GraphRef:  graph.name,
+		Results:   results,
+		Search:    meta,
+		Responses: responses,
+	})
+}
+
+// handleKeywordSearch runs keyword search against indexed fields.
+func (s *mcpServer) handleKeywordSearch(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if s == nil {
+		return toolError(fmt.Errorf("mcp server is nil"))
+	}
+	var args keywordSearchArgs
+	if err := req.BindArguments(&args); err != nil {
+		return toolError(fmt.Errorf("parse arguments: %w", err))
+	}
+	limit, err := normalizeLimit(args.Limit, 10, 50)
+	if err != nil {
+		return toolError(err)
+	}
+	graph, err := s.registry.selectGraph(args.GraphRef)
+	if err != nil {
+		return toolError(err)
+	}
+	storage, err := graph.requireDgraphStorage()
+	if err != nil {
+		return toolError(err)
+	}
+	repoRef, err := parseOptionalRepoRef(args.RepoRef)
 	if err != nil {
 		return toolError(err)
 	}
 	nodeType := normalizeNodeType(args.NodeType, "block")
-	switch nodeType {
-	case "block", "package", "project", "any":
-	default:
-		return toolError(fmt.Errorf("unknown node_type %q", nodeType))
-	}
-	switch nodeType {
-	case "block", "package", "project", "any":
-	default:
-		return toolError(fmt.Errorf("unknown node_type %q", nodeType))
-	}
-	response := map[string]any{
-		"graph_ref": graph.name,
-	}
-	if nodeType == "any" {
-		filterClause := filter
-		if repoRef.RepoID != "" {
-			filterClause = fmt.Sprintf("eq(repo_ref, %q) AND (%s)", repoRef.String(), filter)
-		}
-		query := fmt.Sprintf(`{
-  blocks(func: type(code.Block), first: %d) @filter(%s) {
-    id repo_ref parent_id file_path block_kind docstring summary
-  }
-  packages(func: type(code.Package), first: %d) @filter(%s) {
-    id repo_ref parent_id docstring summary
-  }
-  projects(func: type(code.Project), first: %d) @filter(%s) {
-    id repo_ref docstring summary
-  }
-}`, limit, filterClause, limit, filterClause, limit, filterClause)
-		raw, err := storage.Query(ctx, query, nil)
-		if err != nil {
-			return toolError(err)
-		}
-		response["response"] = json.RawMessage(raw)
-		return toolResult(response)
-	}
-	query := keywordSearchQuery(dgraphTypeForSearch(nodeType), filter, repoRef, limit)
-	raw, err := storage.Query(ctx, query, nil)
+	exec, err := s.executeKeywordSearch(ctx, graph, storage, repoRef, args.Query, args.Fields, nodeType, limit)
 	if err != nil {
 		return toolError(err)
 	}
-	response["response"] = json.RawMessage(raw)
-	return toolResult(response)
+	results, deduped := mergeSearchHits(exec.Hits, limit)
+	meta := searchResponseMeta{
+		Sources:       []string{string(exec.Source)},
+		Limit:         limit,
+		NodeType:      nodeType,
+		KeywordFields: exec.KeywordFields,
+		Deduped:       deduped,
+	}
+	if repoRef.RepoID != "" {
+		meta.RepoRef = repoRef.String()
+	}
+	return toolResult(searchEnvelope{
+		GraphRef: graph.name,
+		Results:  results,
+		Search:   meta,
+		Response: exec.Raw,
+	})
 }
 
 // handleVectorSearch runs vector similarity search.
@@ -347,10 +412,6 @@ func (s *mcpServer) handleVectorSearch(ctx context.Context, req mcp.CallToolRequ
 	if err != nil {
 		return toolError(err)
 	}
-	field := normalizeEmbeddingField(args.Field)
-	if field == "" {
-		return toolError(fmt.Errorf("field must be summary, content, or docstring"))
-	}
 	graph, err := s.registry.selectGraph(args.GraphRef)
 	if err != nil {
 		return toolError(err)
@@ -363,60 +424,32 @@ func (s *mcpServer) handleVectorSearch(ctx context.Context, req mcp.CallToolRequ
 	if err != nil {
 		return toolError(err)
 	}
-	if repoRef.RepoID == "" {
-		return toolError(fmt.Errorf("repo_ref is required for vector search"))
+	field := normalizeEmbeddingField(args.Field)
+	if field == "" {
+		return toolError(fmt.Errorf("field must be summary, content, or docstring"))
 	}
-	if err := s.ensureVectorMetadata(ctx, graph, repoRef, field); err != nil {
-		return toolError(err)
-	}
-	vector := args.Vector
-	if len(vector) == 0 && strings.TrimSpace(args.QueryText) == "" {
-		return toolError(fmt.Errorf("vector or query_text is required"))
-	}
-	if len(vector) == 0 {
-		embedded, err := s.embedQueryText(ctx, strings.TrimSpace(args.QueryText), args.EmbeddingModel)
-		if err != nil {
-			return toolError(err)
-		}
-		vector = embedded
-	}
-	predicate := embeddingPredicate(field)
 	nodeType := normalizeNodeType(args.NodeType, "block")
-	response := map[string]any{
-		"graph_ref": graph.name,
-	}
-	if nodeType == "any" {
-		blockRoot, err := buildVectorSearchRoot("blocks", "code.Block", predicate, repoRef, limit, vector)
-		if err != nil {
-			return toolError(err)
-		}
-		packageRoot, err := buildVectorSearchRoot("packages", "code.Package", predicate, repoRef, limit, vector)
-		if err != nil {
-			return toolError(err)
-		}
-		projectRoot, err := buildVectorSearchRoot("projects", "code.Project", predicate, repoRef, limit, vector)
-		if err != nil {
-			return toolError(err)
-		}
-		query := fmt.Sprintf("{\n  %s\n  %s\n  %s\n}", blockRoot, packageRoot, projectRoot)
-		raw, err := storage.Query(ctx, query, nil)
-		if err != nil {
-			return toolError(err)
-		}
-		response["response"] = json.RawMessage(raw)
-		return toolResult(response)
-	}
-	dgraphType := dgraphTypeForSearch(nodeType)
-	query, err := buildVectorSearchQuery(dgraphType, predicate, repoRef, limit, vector)
+	exec, err := s.executeVectorSearch(ctx, graph, storage, repoRef, field, args.Vector, args.QueryText, args.EmbeddingModel, nodeType, limit)
 	if err != nil {
 		return toolError(err)
 	}
-	raw, err := storage.Query(ctx, query, nil)
-	if err != nil {
-		return toolError(err)
+	results, deduped := mergeSearchHits(exec.Hits, limit)
+	meta := searchResponseMeta{
+		Sources:     []string{string(exec.Source)},
+		Limit:       limit,
+		NodeType:    nodeType,
+		VectorField: exec.VectorField,
+		Deduped:     deduped,
 	}
-	response["response"] = json.RawMessage(raw)
-	return toolResult(response)
+	if repoRef.RepoID != "" {
+		meta.RepoRef = repoRef.String()
+	}
+	return toolResult(searchEnvelope{
+		GraphRef: graph.name,
+		Results:  results,
+		Search:   meta,
+		Response: exec.Raw,
+	})
 }
 
 // handleFindReferences returns inbound/outbound references.
@@ -603,6 +636,17 @@ func (s *mcpServer) ensureQueryMetadata(ctx context.Context, graph *graphTarget,
 	if !exists {
 		return fmt.Errorf("repo metadata not found for %s", repoRef.String())
 	}
+	switch metadata.EnrichmentStatus {
+	case core.EnrichmentStatusFailed:
+		if strings.TrimSpace(metadata.EnrichmentError) != "" {
+			return fmt.Errorf("enrichment failed for %s: %s", repoRef.String(), metadata.EnrichmentError)
+		}
+		return fmt.Errorf("enrichment failed for %s", repoRef.String())
+	case core.EnrichmentStatusRunning:
+		return fmt.Errorf("enrichment still running for %s", repoRef.String())
+	case core.EnrichmentStatusSkipped:
+		return fmt.Errorf("enrichment skipped for %s", repoRef.String())
+	}
 	if needs.Summary && !metadata.SummaryAvailable {
 		return fmt.Errorf("summaries unavailable for %s (enrichment_mode=%s)", repoRef.String(), metadata.EnrichmentMode)
 	}
@@ -646,6 +690,52 @@ func normalizeDirection(value string, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+// validateSearchNodeType ensures node_type is one of the supported values.
+func validateSearchNodeType(nodeType string) error {
+	switch strings.ToLower(strings.TrimSpace(nodeType)) {
+	case "block", "package", "project", "any":
+		return nil
+	default:
+		return fmt.Errorf("unknown node_type %q", nodeType)
+	}
+}
+
+// normalizeSearchTypes resolves requested search types or infers them.
+func normalizeSearchTypes(requested []string, query string, queryText string, vector []float32) ([]string, error) {
+	if len(requested) == 0 {
+		types := make([]string, 0, 2)
+		if strings.TrimSpace(query) != "" {
+			types = append(types, string(searchSourceKeyword))
+		}
+		if len(vector) > 0 || strings.TrimSpace(queryText) != "" {
+			types = append(types, string(searchSourceVector))
+		}
+		if len(types) == 0 {
+			return nil, fmt.Errorf("search_types are required when query inputs are empty")
+		}
+		return types, nil
+	}
+	seen := map[string]struct{}{}
+	types := make([]string, 0, len(requested))
+	for _, raw := range requested {
+		value := strings.ToLower(strings.TrimSpace(raw))
+		switch value {
+		case string(searchSourceKeyword), string(searchSourceVector):
+			if _, ok := seen[value]; ok {
+				continue
+			}
+			seen[value] = struct{}{}
+			types = append(types, value)
+		default:
+			return nil, fmt.Errorf("unknown search_type %q", raw)
+		}
+	}
+	if len(types) == 0 {
+		return nil, fmt.Errorf("search_types are empty")
+	}
+	return types, nil
 }
 
 // normalizeEmbeddingField validates the vector field.

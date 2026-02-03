@@ -11,6 +11,9 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
+// openVersionEnd is the sentinel used for open version ranges.
+const openVersionEnd = int64(^uint64(0) >> 1)
+
 // queryNeeds captures enrichment requirements inferred from a DQL query.
 type queryNeeds struct {
 	Summary            bool // Summary reports whether summary text is required.
@@ -108,6 +111,11 @@ func normalizeDQLVars(vars map[string]string) map[string]string {
 	return normalized
 }
 
+// latestVersionFilter returns a DQL filter expression for open version_end nodes.
+func latestVersionFilter() string {
+	return fmt.Sprintf("eq(version_end, %d)", openVersionEnd)
+}
+
 // buildRepoOverviewQuery builds a summary DQL query for a repo.
 func buildRepoOverviewQuery(repoRef core.RepoRef, limit int, includeSummary bool) string {
 	fields := []string{"id", "repo_ref", "docstring"}
@@ -117,6 +125,7 @@ func buildRepoOverviewQuery(repoRef core.RepoRef, limit int, includeSummary bool
 	projectFields := strings.Join(fields, "\n    ")
 	packageFields := strings.Join(append(fields, "parent_id"), "\n    ")
 	blockFields := strings.Join(append(fields, "file_path", "block_kind"), "\n    ")
+	filter := fmt.Sprintf("eq(repo_ref, %q) AND %s", repoRef.String(), latestVersionFilter())
 	return fmt.Sprintf(`{
   metadata(func: eq(repo_ref, %q)) @filter(type(repo.Metadata)) {
     repo_ref
@@ -124,29 +133,33 @@ func buildRepoOverviewQuery(repoRef core.RepoRef, limit int, includeSummary bool
     enrichment_mode
     summary_available
     embedding_mode
+    enrichment_status
+    enrichment_error
+    enrichment_started_at
+    enrichment_ended_at
     enrichment_models
     embedding_model
     processed_at
   }
-  projects(func: type(code.Project), first: %d) @filter(eq(repo_ref, %q)) {
+  projects(func: type(code.Project), first: %d) @filter(%s) {
     %s
   }
-  packages(func: type(code.Package), first: %d) @filter(eq(repo_ref, %q)) {
+  packages(func: type(code.Package), first: %d) @filter(%s) {
     %s
   }
-  blocks(func: type(code.Block), first: %d) @filter(eq(repo_ref, %q)) {
+  blocks(func: type(code.Block), first: %d) @filter(%s) {
     %s
   }
-}`, repoRef.String(), limit, repoRef.String(), projectFields, limit, repoRef.String(), packageFields, limit, repoRef.String(), blockFields)
+}`, repoRef.String(), limit, filter, projectFields, limit, filter, packageFields, limit, filter, blockFields)
 }
 
 // keywordSearchQuery builds a DQL query for keyword search.
 func keywordSearchQuery(nodeType string, filter string, repoRef core.RepoRef, limit int) string {
 	typeFilter := ""
 	if repoRef.RepoID != "" {
-		typeFilter = fmt.Sprintf(" @filter(eq(repo_ref, %q) AND (%s))", repoRef.String(), filter)
+		typeFilter = fmt.Sprintf(" @filter(eq(repo_ref, %q) AND %s AND (%s))", repoRef.String(), latestVersionFilter(), filter)
 	} else {
-		typeFilter = fmt.Sprintf(" @filter(%s)", filter)
+		typeFilter = fmt.Sprintf(" @filter(%s AND (%s))", latestVersionFilter(), filter)
 	}
 	return fmt.Sprintf(`{
   results(func: type(%s), first: %d)%s {
@@ -206,7 +219,9 @@ func buildVectorSearchRoot(rootName string, nodeType string, predicate string, r
 	vectorLiteral := fmt.Sprintf("\"%s\"", string(raw))
 	filter := ""
 	if repoRef.RepoID != "" {
-		filter = fmt.Sprintf(" @filter(eq(repo_ref, %q))", repoRef.String())
+		filter = fmt.Sprintf(" @filter(eq(repo_ref, %q) AND %s)", repoRef.String(), latestVersionFilter())
+	} else {
+		filter = fmt.Sprintf(" @filter(%s)", latestVersionFilter())
 	}
 	return fmt.Sprintf(`%s(func: similar_to(%s, %d, %s))%s {
     id
@@ -225,11 +240,12 @@ func buildFindReferencesQuery(edge string, inbound bool, repoRef core.RepoRef, n
 	if inbound {
 		target = "~" + edge
 	}
+	filter := fmt.Sprintf("eq(repo_ref, %q) AND %s", repoRef.String(), latestVersionFilter())
 	return fmt.Sprintf(`{
-  root(func: eq(id, %q), first: 1) @filter(eq(repo_ref, %q)) {
+  root(func: eq(id, %q), first: 1) @filter(%s) {
     id
     repo_ref
-    refs: %s (first: %d) @filter(eq(repo_ref, %q)) {
+    refs: %s (first: %d) @filter(%s) {
       id
       repo_ref
       parent_id
@@ -237,7 +253,7 @@ func buildFindReferencesQuery(edge string, inbound bool, repoRef core.RepoRef, n
       block_kind
     }
   }
-}`, nodeID, repoRef.String(), target, limit, repoRef.String())
+}`, nodeID, filter, target, limit, filter)
 }
 
 // buildGraphNavQuery builds a DQL recurse query for graph navigation.
@@ -246,8 +262,14 @@ func buildGraphNavQuery(edge string, inbound bool, repoRef core.RepoRef, nodeID 
 	if inbound {
 		target = "~" + edge
 	}
+	filter := fmt.Sprintf("eq(repo_ref, %q) AND %s", repoRef.String(), latestVersionFilter())
+	target = fmt.Sprintf("%s @filter(%s)", target, filter)
+	recurseDepth := depth + 1
+	if depth < 1 {
+		recurseDepth = 1
+	}
 	return fmt.Sprintf(`{
-  nav(func: eq(id, %q), first: %d) @filter(eq(repo_ref, %q)) @recurse(depth: %d, loop: false) {
+  nav(func: eq(id, %q), first: %d) @filter(%s) @recurse(depth: %d, loop: false) {
     id
     repo_ref
     parent_id
@@ -255,17 +277,18 @@ func buildGraphNavQuery(edge string, inbound bool, repoRef core.RepoRef, nodeID 
     block_kind
     %s
   }
-}`, nodeID, limit, repoRef.String(), depth, target)
+}`, nodeID, limit, filter, recurseDepth, target)
 }
 
 // buildNodeFullQuery builds a DQL query that expands a node and reverse edges.
 func buildNodeFullQuery(repoRef core.RepoRef, nodeID string, limit int) string {
+	filter := fmt.Sprintf("eq(repo_ref, %q) AND %s", repoRef.String(), latestVersionFilter())
 	return fmt.Sprintf(`{
-  node(func: eq(id, %q), first: 1) @filter(eq(repo_ref, %q)) {
+  node(func: eq(id, %q), first: 1) @filter(%s) {
     expand(_all_)
-    callers: ~code.depends_on (first: %d) { id repo_ref parent_id file_path block_kind }
-    callers_pkg: ~code.depends_on_package (first: %d) { id repo_ref parent_id }
-    contains: ~code.contains (first: %d) { id repo_ref parent_id file_path block_kind }
+    callers: ~code.depends_on (first: %d) @filter(%s) { id repo_ref parent_id file_path block_kind }
+    callers_pkg: ~code.depends_on_package (first: %d) @filter(%s) { id repo_ref parent_id }
+    contains: ~code.contains (first: %d) @filter(%s) { id repo_ref parent_id file_path block_kind }
   }
-}`, nodeID, repoRef.String(), limit, limit, limit)
+}`, nodeID, filter, limit, filter, limit, filter, limit, filter)
 }

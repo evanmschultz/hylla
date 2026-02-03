@@ -17,6 +17,21 @@ type repoOverviewArgs struct {
 	IncludeSummary bool   `json:"include_summary"` // IncludeSummary toggles summary fields.
 }
 
+// searchArgs describes arguments for hybrid search helper.
+type searchArgs struct {
+	GraphRef       string    `json:"graph_ref"`       // GraphRef selects a graph registry entry.
+	RepoRef        string    `json:"repo_ref"`        // RepoRef scopes the search.
+	Query          string    `json:"query"`           // Query holds keyword terms.
+	Fields         []string  `json:"fields"`          // Fields selects predicates to search.
+	Field          string    `json:"field"`           // Field selects the embedding predicate.
+	QueryText      string    `json:"query_text"`      // QueryText is optional text to embed.
+	Vector         []float32 `json:"vector"`          // Vector is the query embedding.
+	EmbeddingModel string    `json:"embedding_model"` // EmbeddingModel overrides the default model.
+	NodeType       string    `json:"node_type"`       // NodeType filters code blocks/packages/projects.
+	Limit          int       `json:"limit"`           // Limit caps returned nodes per type.
+	SearchTypes    []string  `json:"search_types"`    // SearchTypes selects keyword/vector searches.
+}
+
 // keywordSearchArgs describes arguments for keyword search helper.
 type keywordSearchArgs struct {
 	GraphRef string   `json:"graph_ref"` // GraphRef selects a graph registry entry.
@@ -56,7 +71,7 @@ type graphNavArgs struct {
 	NodeID    string `json:"node_id"`   // NodeID is the stable node identifier.
 	Edge      string `json:"edge"`      // Edge selects the predicate to traverse.
 	Direction string `json:"direction"` // Direction selects inbound/outbound traversal.
-	Depth     int    `json:"depth"`     // Depth caps recursion depth.
+	Depth     int    `json:"depth"`     // Depth caps hop count from the root node.
 	Limit     int    `json:"limit"`     // Limit caps root nodes.
 }
 
@@ -77,6 +92,7 @@ type ingestArgs struct {
 	Commit         string `json:"commit"`          // Commit overrides git commit detection.
 	RunID          string `json:"run_id"`          // RunID overrides the ingest run ID.
 	EnrichmentMode string `json:"enrichment_mode"` // EnrichmentMode selects ingest mode.
+	Stream         bool   `json:"stream"`          // Stream keeps the tool call open for progress updates.
 }
 
 // taskGetArgs describes arguments for retrieving task status.

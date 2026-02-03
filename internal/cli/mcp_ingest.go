@@ -36,7 +36,19 @@ func (s *mcpServer) handleIngest(ctx context.Context, req mcp.CallToolRequest) (
 	if err != nil {
 		return toolError(err)
 	}
-	notify := taskNotifierFromContext(s.logger, ctx)
+	sessionID := strings.TrimSpace(req.Header.Get(mcpserver.HeaderKeySessionID))
+	notify := taskNotifierFromContext(s.logger, ctx, sessionID)
+	if args.Stream {
+		task, err := s.tasks.StartInline(ctx, "ingest", notify, func(taskCtx context.Context, state *taskState) error {
+			return s.runIngest(taskCtx, state, graph, args)
+		})
+		if err != nil {
+			return toolError(err)
+		}
+		return toolResult(map[string]any{
+			"task": task,
+		})
+	}
 	task, err := s.tasks.Start(context.Background(), "ingest", notify, func(taskCtx context.Context, state *taskState) error {
 		return s.runIngest(taskCtx, state, graph, args)
 	})
@@ -48,12 +60,13 @@ func (s *mcpServer) handleIngest(ctx context.Context, req mcp.CallToolRequest) (
 	})
 }
 
-// taskNotifierFromContext returns a notifier that emits MCP progress updates.
-func taskNotifierFromContext(logger ports.Logger, ctx context.Context) taskNotifier {
+// taskNotifierFromContext returns a notifier that emits MCP progress updates for a session.
+func taskNotifierFromContext(logger ports.Logger, ctx context.Context, sessionID string) taskNotifier {
 	server := mcpserver.ServerFromContext(ctx)
 	if server == nil {
 		return nil
 	}
+	sessionID = strings.TrimSpace(sessionID)
 	return func(task taskRecord) {
 		payload := map[string]any{
 			"task_id":  task.ID,
@@ -63,8 +76,14 @@ func taskNotifierFromContext(logger ports.Logger, ctx context.Context) taskNotif
 			"message":  task.Message,
 			"error":    task.Error,
 		}
-		if err := server.SendNotificationToClient(ctx, "hylla.task.progress", payload); err != nil && logger != nil {
-			logger.Warn("mcp notify failed", "err", err)
+		var err error
+		if sessionID != "" {
+			err = server.SendNotificationToSpecificClient(sessionID, "hylla.task.progress", payload)
+		} else {
+			err = server.SendNotificationToClient(ctx, "hylla.task.progress", payload)
+		}
+		if err != nil && logger != nil {
+			logger.Warn("mcp notify failed", "err", err, "session_id", sessionID, "task_id", task.ID, "task_status", task.Status)
 		}
 	}
 }
@@ -130,10 +149,6 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if len(files) == 0 {
 		return fmt.Errorf("no Go files found under %s", repoRoot)
 	}
-	if s.config.Ingest.MaxFiles > 0 && len(files) > s.config.Ingest.MaxFiles {
-		files = files[:s.config.Ingest.MaxFiles]
-		s.logger.Warn("ingest file list capped by config", "max_files", s.config.Ingest.MaxFiles)
-	}
 
 	state.Update(25, 100, "starting parser and LSP")
 	parser := treesitter.New()
@@ -143,7 +158,14 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		lspCtx, cancel = context.WithTimeout(ctx, s.config.LSP.Timeout)
 		defer cancel()
 	}
-	lspClient, err := gopls.New(lspCtx, repoRoot)
+	debugLogging := s.config.LSP.DebugLogging || strings.EqualFold(s.config.CLI.LogLevel, "debug")
+	lspClient, err := gopls.New(
+		lspCtx,
+		repoRoot,
+		gopls.WithCacheDir(s.config.LSP.CacheDir),
+		gopls.WithLogger(s.logger),
+		gopls.WithDebugLogging(debugLogging),
+	)
 	if err != nil {
 		return err
 	}
@@ -185,16 +207,61 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	state.Update(65, 100, "running enrichment")
 	var enrichmentModel *core.EnrichmentModel
 	embeddingModel := resolveEmbeddingModel(inspectOptions{}, s.config)
+	enrichmentStart := time.Now().UTC()
 	switch mode {
 	case core.EnrichmentModeStructuralOnly:
 		embeddingModel = ""
+		state.Update(90, 100, "updating repo metadata")
+		if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+			Mode:           mode,
+			Status:         core.EnrichmentStatusSkipped,
+			StartedAt:      enrichmentStart,
+			EndedAt:        enrichmentStart,
+			EmbeddingModel: embeddingModel,
+		}); err != nil {
+			return err
+		}
+		state.Update(100, 100, "ingest complete")
+		return nil
 	case core.EnrichmentModeEmbeddingsOnly:
+		if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+			Mode:           mode,
+			Status:         core.EnrichmentStatusRunning,
+			StartedAt:      enrichmentStart,
+			EmbeddingModel: embeddingModel,
+		}); err != nil {
+			return err
+		}
 		if err := s.runEmbeddingsOnly(ctx, graph, req, batch); err != nil {
+			_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+				Mode:           mode,
+				Status:         core.EnrichmentStatusFailed,
+				Error:          err,
+				StartedAt:      enrichmentStart,
+				EndedAt:        time.Now().UTC(),
+				EmbeddingModel: embeddingModel,
+			})
 			return err
 		}
 	case core.EnrichmentModeFull:
+		if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+			Mode:           mode,
+			Status:         core.EnrichmentStatusRunning,
+			StartedAt:      enrichmentStart,
+			EmbeddingModel: embeddingModel,
+		}); err != nil {
+			return err
+		}
 		model, err := s.runFullEnrichment(ctx, graph, req, batch)
 		if err != nil {
+			_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+				Mode:           mode,
+				Status:         core.EnrichmentStatusFailed,
+				Error:          err,
+				StartedAt:      enrichmentStart,
+				EndedAt:        time.Now().UTC(),
+				EmbeddingModel: embeddingModel,
+			})
 			return err
 		}
 		enrichmentModel = &model
@@ -203,7 +270,14 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	}
 
 	state.Update(90, 100, "updating repo metadata")
-	if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, mode, enrichmentModel, embeddingModel); err != nil {
+	if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+		Mode:           mode,
+		Model:          enrichmentModel,
+		EmbeddingModel: embeddingModel,
+		Status:         core.EnrichmentStatusComplete,
+		StartedAt:      enrichmentStart,
+		EndedAt:        time.Now().UTC(),
+	}); err != nil {
 		return err
 	}
 	state.Update(100, 100, "ingest complete")
@@ -345,8 +419,19 @@ func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, r
 	}, nil
 }
 
+// repoEnrichmentUpdate captures repo metadata changes after enrichment attempts.
+type repoEnrichmentUpdate struct {
+	Mode           string                // Mode selects the ingest enrichment mode.
+	Model          *core.EnrichmentModel // Model records summary model provenance when available.
+	EmbeddingModel string                // EmbeddingModel records the embedding model name.
+	Status         core.EnrichmentStatus // Status records the enrichment lifecycle state.
+	Error          error                 // Error records the failure causing a failed status.
+	StartedAt      time.Time             // StartedAt records when the run began.
+	EndedAt        time.Time             // EndedAt records when the run finished.
+}
+
 // updateRepoMetadata writes enrichment availability for the repo.
-func (s *mcpServer) updateRepoMetadata(ctx context.Context, graph *graphTarget, repoRef core.RepoRef, mode string, model *core.EnrichmentModel, embeddingModel string) error {
+func (s *mcpServer) updateRepoMetadata(ctx context.Context, graph *graphTarget, repoRef core.RepoRef, update repoEnrichmentUpdate) error {
 	storage, err := graph.requireDgraphStorage()
 	if err != nil {
 		return err
@@ -358,26 +443,53 @@ func (s *mcpServer) updateRepoMetadata(ctx context.Context, graph *graphTarget, 
 	if metadata.RepoRef.RepoID == "" {
 		metadata.RepoRef = repoRef
 	}
-	metadata.EnrichmentMode = mode
-	switch mode {
-	case core.EnrichmentModeFull:
-		metadata.SummaryAvailable = true
-		metadata.EmbeddingMode = core.EmbeddingModeSummaryContentDocstring
-	case core.EnrichmentModeEmbeddingsOnly:
-		metadata.SummaryAvailable = false
-		metadata.EmbeddingMode = core.EmbeddingModeContentDocstring
+	if strings.TrimSpace(update.Mode) != "" {
+		metadata.EnrichmentMode = update.Mode
+	}
+	if update.Status != "" {
+		metadata.EnrichmentStatus = update.Status
+		if update.Status == core.EnrichmentStatusRunning {
+			metadata.EnrichmentEndedAt = time.Time{}
+		}
+	}
+	if update.Error != nil {
+		metadata.EnrichmentError = update.Error.Error()
+	} else if update.Status != "" {
+		metadata.EnrichmentError = ""
+	}
+	if !update.StartedAt.IsZero() {
+		metadata.EnrichmentStartedAt = update.StartedAt
+	}
+	if !update.EndedAt.IsZero() {
+		metadata.EnrichmentEndedAt = update.EndedAt
+	}
+	switch update.Status {
+	case core.EnrichmentStatusComplete:
+		switch update.Mode {
+		case core.EnrichmentModeFull:
+			metadata.SummaryAvailable = true
+			metadata.EmbeddingMode = core.EmbeddingModeSummaryContentDocstring
+		case core.EnrichmentModeEmbeddingsOnly:
+			metadata.SummaryAvailable = false
+			metadata.EmbeddingMode = core.EmbeddingModeContentDocstring
+		default:
+			metadata.SummaryAvailable = false
+			metadata.EmbeddingMode = core.EmbeddingModeNone
+		}
 	default:
 		metadata.SummaryAvailable = false
 		metadata.EmbeddingMode = core.EmbeddingModeNone
 	}
-	metadata.EmbeddingModel = embeddingModel
-	if model != nil {
-		raw, err := json.Marshal(model)
+	if strings.TrimSpace(update.EmbeddingModel) != "" || update.Mode == core.EnrichmentModeStructuralOnly {
+		metadata.EmbeddingModel = update.EmbeddingModel
+	}
+	if update.Model != nil {
+		raw, err := json.Marshal(update.Model)
 		if err != nil {
 			return fmt.Errorf("marshal enrichment model: %w", err)
 		}
 		metadata.EnrichmentModels = string(raw)
-	} else {
+	} else if update.Status != core.EnrichmentStatusComplete {
 		metadata.EnrichmentModels = ""
 	}
 	if err := storage.UpsertRepoMetadata(ctx, metadata); err != nil {

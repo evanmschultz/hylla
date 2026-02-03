@@ -1,0 +1,104 @@
+// Package cli provides tests for search aggregation helpers.
+package cli
+
+import (
+	"context"
+	"testing"
+
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/mark3labs/mcp-go/mcp"
+)
+
+// TestMergeSearchHits_DedupMetadata verifies dedupe metadata and scoring.
+func TestMergeSearchHits_DedupMetadata(t *testing.T) {
+	hits := []searchHit{
+		{
+			Node:        searchNode{ID: "id1", RepoRef: "repo@main", NodeType: "block"},
+			Source:      searchSourceKeyword,
+			Rank:        1,
+			SourceLimit: 5,
+		},
+		{
+			Node:        searchNode{ID: "id1", RepoRef: "repo@main", NodeType: "block"},
+			Source:      searchSourceVector,
+			Rank:        2,
+			SourceLimit: 5,
+		},
+		{
+			Node:        searchNode{ID: "id2", RepoRef: "repo@main", NodeType: "block"},
+			Source:      searchSourceVector,
+			Rank:        1,
+			SourceLimit: 5,
+		},
+	}
+	results, deduped := mergeSearchHits(hits, 10)
+	if deduped != 1 {
+		t.Fatalf("expected deduped=1, got %d", deduped)
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(results))
+	}
+	var merged searchResult
+	for _, result := range results {
+		if result.ID == "id1" {
+			merged = result
+		}
+	}
+	if merged.ID == "" {
+		t.Fatalf("expected merged id1 result")
+	}
+	if merged.Metadata.Sources["keyword"] != 1 || merged.Metadata.Sources["vector"] != 1 {
+		t.Fatalf("expected source counts to include keyword+vector")
+	}
+	if merged.Metadata.TotalHits != 2 {
+		t.Fatalf("expected total_hits=2, got %d", merged.Metadata.TotalHits)
+	}
+	if merged.Metadata.Score == 0 {
+		t.Fatalf("expected non-zero score")
+	}
+}
+
+// TestHandleSearch_Hybrid verifies hybrid search executes and dedupes results.
+func TestHandleSearch_Hybrid(t *testing.T) {
+	storage := &stubStorage{
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"results":[{"id":"id1","repo_ref":"repo@main","docstring":"alpha"}]}}`),
+			[]byte(`{"data":{"results":[{"id":"id1","repo_ref":"repo@main","docstring":"alpha"},{"id":"id2","repo_ref":"repo@main","docstring":"beta"}]}}`),
+		},
+		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"}, EmbeddingMode: core.EmbeddingModeContentDocstring},
+		loadRepoMetadataOK: true,
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"repo_ref":     "repo@main",
+				"search_types": []string{"keyword", "vector"},
+				"query":        "alpha",
+				"fields":       []string{"content"},
+				"field":        "content",
+				"vector":       []float32{0.1, 0.2},
+				"node_type":    "block",
+				"limit":        5,
+			},
+		},
+	}
+	result, err := server.handleSearch(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleSearch: %v", err)
+	}
+	var response searchEnvelope
+	decodeToolJSON(t, result, &response)
+	if response.GraphRef != "local" {
+		t.Fatalf("expected graph_ref local, got %q", response.GraphRef)
+	}
+	if len(response.Results) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(response.Results))
+	}
+	if len(response.Search.Sources) != 2 {
+		t.Fatalf("expected two sources, got %v", response.Search.Sources)
+	}
+	if response.Search.Deduped != 1 {
+		t.Fatalf("expected deduped=1, got %d", response.Search.Deduped)
+	}
+}
