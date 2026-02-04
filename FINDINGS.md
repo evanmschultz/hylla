@@ -190,3 +190,82 @@ Notable quirks observed:
 Follow-up plan:
 - See `INGEST_GUARDRAILS.md` for the ingest guardrails + duplicate-diagnosis plan.
 - Track implementation progress in `INGEST_GUARDRAILS_PROGRESS.md`.
+
+## 2026-02-04 Structural-Only MCP Validation (local repo)
+
+Ingest:
+- 2026-02-04T00:55:29Z (task-9eb2a01eda53b6de): completed structural ingest.
+  - run_id observed on nodes: `ingest-20260204T005529Z`.
+
+Metadata:
+- `hylla_repo_overview` reports `enrichment_mode=structural_only`, `summary_available=false`, `enrichment_status=skipped`.
+- `last_structural_commit` updated to `64026fc7edf53402f59decaa21caee72d625499e`.
+
+Targets:
+1) Target: `internal/ingest/structural/Service.Ingest`
+   - Keyword query: "Ingest parses files builds structural nodes"
+   - Keyword rank: not in top 20 (Hit@1: no, Hit@3: no, Hit@10: no)
+   - Hybrid rank: same as keyword (embeddings skipped)
+   - Refs inbound: test + runner call sites (as expected)
+   - Refs outbound: `Service`, `Service.IngestWithBatch`, `Request`
+   - Graph nav (depends_on): same three edges
+
+2) Target: `internal/cli/mcpServer.runEmbeddingsOnly`
+   - Keyword query: "runEmbeddingsOnly"
+   - Keyword rank: 1 (Hit@1: yes)
+   - Refs inbound: `mcpServer.runIngest`
+   - Refs outbound: provider + embeddings service deps
+   - Graph nav (depends_on): all expected deps, no dupes
+
+3) Target: `resources/llm/StructuredModelAllowlist`
+   - Keyword query: "allowlist StructuredModelAllowlist"
+   - Keyword rank: 1 (Hit@1: yes)
+
+4) Target: `internal/core/BlockKindTypeAlias`
+   - Keyword query: "BlockKindTypeAlias"
+   - Keyword rank: 1 (Hit@1: yes)
+   - `defines_value_of` visible via MCP `node_full`
+
+Structural coverage checks:
+- Block kinds present: func, method, struct, interface, type_alias, const, var, generic_func.
+- `code.defines_value_of` edges present in DQL. Note: `defines_value_of` predicate name is `code.defines_value_of` in Dgraph.
+- `external_docs` present for stdlib + third-party (e.g., `context.Context`, `charm.land/fantasy/schema.Schema`).
+
+Notable quirks observed:
+- Natural-language keyword queries still miss the intended target (expected for `anyofterms`).
+- No duplicate nodes observed in `graph_nav`, `node_full`, `refs`, or keyword search for this run.
+
+## 2026-02-04 Embeddings-Only MCP Validation (local repo)
+
+Config:
+- Summary model: `gpt-4.1-nano` (OpenAI)
+- Embedding model: `text-embedding-3-small` (OpenAI)
+
+Ingest:
+- 2026-02-04T01:25:03Z (task-420abb00ab4d9b79): failed during enrichment.
+  - Error: `load block inputs: query: rpc error: code = ResourceExhausted desc = grpc: received message larger than max (6346598 vs. 4194304)`
+
+Metadata:
+- `enrichment_mode=embeddings_only`, `summary_available=false`, `enrichment_status=failed`.
+- `enrichment_error` matches the grpc size failure.
+
+Checks:
+- `hylla_search_vector` returns error because enrichment failed (no embeddings usable).
+- Structural nodes remain queryable (repo overview + node full still return data), but vector search is blocked.
+
+## 2026-02-04 Full Enrichment MCP Validation (local repo)
+
+Config:
+- Summary model: `gpt-4.1-nano` (OpenAI)
+- Embedding model: `text-embedding-3-small` (OpenAI)
+
+Ingest:
+- 2026-02-04T01:25:09Z (task-f3239dc14a605f61): failed during enrichment.
+  - Error: `load block inputs: query: rpc error: code = ResourceExhausted desc = grpc: received message larger than max (6346598 vs. 4194304)`
+
+Metadata:
+- `enrichment_mode=full_enrichment`, `summary_available=false`, `enrichment_status=failed`.
+- `enrichment_error` matches the grpc size failure.
+
+Checks:
+- Summary availability remains false; summary checks skipped due to enrichment failure.
