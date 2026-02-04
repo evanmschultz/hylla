@@ -963,6 +963,11 @@ func assignExternalDocs(blocks map[string]core.Block, docs map[string]map[string
 	}
 }
 
+const (
+	// externalDocEmptyPlaceholder is stored when an external dependency has no docstring.
+	externalDocEmptyPlaceholder = "Docstring empty; no comment available."
+)
+
 // buildExternalRelations derives dependency relations for external imports per block ID.
 func buildExternalRelations(ctx context.Context, resolver definitionResolver, cache *fileCache, files []golang.File) (map[string]map[string]map[core.DependencyRelation]struct{}, map[string]map[string]string, error) {
 	if resolver == nil {
@@ -1013,18 +1018,7 @@ func buildExternalRelations(ctx context.Context, resolver definitionResolver, ca
 			if docKey == "" {
 				continue
 			}
-			doc := ""
-			if hover, err := cache.ExternalDoc(ctx, file.URI, selector.Position, docKey); err == nil {
-				doc = strings.TrimSpace(hover)
-			}
-			if doc == "" && strings.TrimSpace(def.URI) != "" {
-				if hover, err := cache.ExternalDoc(ctx, def.URI, def.Position, docKey); err == nil {
-					doc = strings.TrimSpace(hover)
-				}
-			}
-			if doc == "" {
-				doc = strings.TrimSpace(def.Doc)
-			}
+			doc := strings.TrimSpace(def.Doc)
 			if doc == "" {
 				doc = definitionDocstring(ctx, cache, def)
 			}
@@ -1032,7 +1026,7 @@ func buildExternalRelations(ctx context.Context, resolver definitionResolver, ca
 				doc = cache.StdlibDoc(importPath, docKey)
 			}
 			if doc == "" {
-				continue
+				doc = externalDocEmptyPlaceholder
 			}
 			if externalDocs[fromID] == nil {
 				externalDocs[fromID] = make(map[string]string)
