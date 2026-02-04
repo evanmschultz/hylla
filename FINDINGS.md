@@ -186,6 +186,8 @@ Notable quirks observed:
 - Some MCP responses include duplicate nodes even when top-level results are deduped (e.g., `runEmbeddingsOnly`, `BlockKindTypeAlias`, `buildExternalRelations`).
 - `hylla_graph_nav` sometimes returns duplicate `nav` entries for the same root node.
 - DQL cannot filter on `version_end` because it is not indexed (guardrail prevents direct `lt` filters).
+- MCP task notifications can fail with `session not found` during ingest, so the client must poll `hylla_task_get` to see progress/completion. Logs still show progress; need to fix session handling so clients receive push updates without polling.
+- Resume-after-failure validation was blocked by the dirty-worktree guardrail (ingest failed with `dirty worktree; commit or stash changes before ingest: M FINDINGS.md`). Re-run on a clean tree to validate resume logic.
 
 Follow-up plan:
 - See `INGEST_GUARDRAILS.md` for the ingest guardrails + duplicate-diagnosis plan.
