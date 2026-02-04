@@ -1,1 +1,0 @@
-1. need statement level blocks. the idea is for languages like c we would be able to track down memory opening and closing so we could use a graph nav to ensure there are no memory leaks. for go we want this for go routines and the like.

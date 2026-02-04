@@ -285,3 +285,112 @@ Ingest:
 Notes:
 - MCP provides no push updates for ingest progress; task status required polling via `hylla_task_get`.
 - Remediation: removed positional comment fields from summary schema, hardened prompts with enums/examples, and added a repair prompt for structured summary validation failures.
+
+## 2026-02-04 Full Enrichment MCP Validation (local repo, post budget increase)
+
+Config:
+- Summary model: `gpt-4.1-nano` (OpenAI)
+- Embedding model: `text-embedding-3-small` (OpenAI)
+- Summary budget: raised to 10000 (prior run failed with `summary budget exceeded`).
+
+Ingest:
+- 2026-02-04T06:41:54Z → 2026-02-04T07:20:53Z (task-7252b8a082c3ba61): completed full enrichment.
+- `hylla_repo_overview`: `enrichment_mode=full_enrichment`, `summary_available=true`, `enrichment_status=complete`.
+- `last_structural_commit` and `last_enrichment_commit`: `ba490f9aebe202dcfb0056ac885b6fc366f4aa64`.
+
+## 2026-02-04 Embeddings + Summary MCP Validation (local repo, successful enrichment)
+
+Targets:
+1) Target: `internal/ingest/structural/Service.Ingest`
+   - Summary/docstring fields:
+     - Summary present; matches implementation (delegates to `IngestWithBatch` and returns errors).
+     - `docstring_accuracy=accurate`, `docstring_completeness=partial`.
+     - Embeddings: content=1, summary=1, docstring=1.
+   - Keyword query: "Ingest parses files builds structural nodes"
+     - Keyword rank: not in top 20 (Hit@1/3/10: no; MRR: 0).
+     - Hybrid rank: same as keyword (Hit@1/3/10: no; MRR: 0).
+   - Vector (content): rank 17 (Hit@1/3/10: no; MRR: 0.0588).
+   - Vector (summary): rank 17 (Hit@1/3/10: no; MRR: 0.0588).
+   - Vector (docstring): not in top 20.
+   - Refs inbound: multiple structural ingest tests (e.g., `TestService_Ingest_Smoke`).
+   - Refs outbound: `Request`, `Service`, `Service.IngestWithBatch`.
+
+2) Target: `internal/cli/mcpServer.runEmbeddingsOnly`
+   - Summary/docstring fields:
+     - Summary present; matches implementation (provider resolution + embeddings service + run request).
+     - `docstring_accuracy=accurate`, `docstring_completeness=complete`.
+     - Embeddings: content=1, summary=1, docstring=1.
+   - Keyword query: "runEmbeddingsOnly"
+     - Keyword rank: 1 (Hit@1: yes; MRR: 1.0).
+     - Hybrid rank: same as keyword (Hit@1: yes; MRR: 1.0).
+   - Vector (content): not in top 20 (Hit@1/3/10: no; MRR: 0).
+   - Vector (summary): not in top 20 (Hit@1/3/10: no; MRR: 0).
+   - Vector (docstring): rank 11 (Hit@1/3/10: no; MRR: 0.0909).
+   - Refs inbound: `mcpServer.runIngest`.
+   - Refs outbound: `graphTarget`, `inspectOptions`, `newProviderFactory`, `providerFactory.buildEmbeddingProvider`,
+     `resolveEmbeddingProviderRef`, `resolveEmbeddingModel`, `embeddings.Service.Run`.
+
+## 2026-02-04 Embeddings + Summary Investigation (LLM Enriched Graph)
+
+Start time: 2026-02-04T08:25:13Z
+Repo ref: `github.com/evanmschultz/hylla@main`
+
+Initial MCP checks:
+- DQL `has(repo_ref)` shows populated data for repo ref `github.com/evanmschultz/hylla@main`.
+- `hylla_repo_overview` reports `enrichment_mode=full_enrichment`, `summary_available=true`, `embedding_model=text-embedding-3-small`.
+- Enrichment metadata: provider `openai`, model `gpt-4.1-nano`, temperature `0.2`, status `complete` (start `2026-02-04T06:41:54Z`, end `2026-02-04T07:20:53Z`).
+
+Next: sample blocks/files/packages/projects to verify summary accuracy, embedding coverage, and cumulative summary construction.
+
+Iteration 1 findings (coverage + accuracy spot-checks):
+- Enrichment coverage gaps:
+  - Project `github.com/evanmschultz/hylla` has no `summary`/`enriched` fields; task remains `structural_done` (run_id `ingest-20260204T064154Z`).
+  - Packages `github.com/evanmschultz/hylla/internal/cli` and `github.com/evanmschultz/hylla/cmd/hylla` are not enriched (tasks still `structural_done`), so repo-level accumulation stops at package level for key entrypoints.
+  - Many block nodes in `internal/cli` (e.g., `mcpServer.runIngest`, `waitForTask`, `runDQLQuery`) lack summaries/embeddings; they appear in `code.Block` with `enriched=false`.
+- Docstring accuracy/completeness fields are often wrong when docstrings exist:
+  - `internal/core/DocstringAccuracyInaccurate` and `DocstringAccuracyPartiallyAccurate` are marked `docstring_accuracy=inaccurate/partially_accurate` and `docstring_completeness=not_applicable`, even though their docstrings accurately describe the constants.
+  - Several stub methods with real docstrings are tagged `docstring_completeness=missing` or `docstring_accuracy=not_applicable` (e.g., `internal/cli/stubStorage.ClosePackages`, `internal/cli/stubStorage.CloseFilePathsDefinition`).
+  - This suggests the prompt is letting the model infer docstring accuracy from the identifier semantics instead of evaluating the docstring vs. source.
+- `important_comments` is being populated with non-comment content:
+  - `internal/cli/Runner.runInspectEnrichment` has a `note` entry that repeats the docstring rather than a code comment.
+  - Test nodes like `internal/ingest/structural/TestService_Ingest_ExternalDocsFallback` include long `note` lists that are effectively summaries of other blocks (likely copied from context), not actual comments in the test source.
+- Accumulation sanity checks (positive):
+  - Block summaries that include `summary_context_ids` (e.g., `parseGoMod`) reference dependencies whose summaries are present and enriched.
+  - Package `internal/testutil` summary context IDs all resolve to enriched blocks with summaries; package summary matches those blocks well.
+- Minor summary typo: `StructuredModelAllowlist` summary says "StructedModelAllowlist" (missing "u").
+
+Prompt/Go pipeline improvement ideas (based on above):
+- Update block and container prompts (and `appendSummaryFormat`) to explicitly state:
+  - `docstring_accuracy`/`docstring_completeness` must evaluate the *docstring vs. source*, not the identifier semantics; only use `not_applicable` when docstring is empty.
+  - `important_comments` must be extracted only from Source/Docstring comments with TODO/FIXME/DEPRECATED/WARNING/NOTE markers; do not fabricate notes from internal context or external docs.
+  - Use exact identifier spellings when referencing identifiers in summaries.
+- Consider filtering test-only blocks from package/project child-summary context (or at least de-prioritize tests) to avoid summaries overemphasizing tests.
+
+Iteration 2 findings (context coverage + additional accuracy samples):
+- `resources/llm` package context IDs all resolve to enriched blocks with summaries, so package-level accumulation is working where enrichment ran.
+- Additional summary accuracy issues spotted:
+  - `resources/llm/allowlistErr` summary claims "error type" and points at a non-existent package path; it is a package-level error variable, not a type.
+  - `internal/core/DocstringAccuracyInaccurate` summary incorrectly calls the const a "type alias".
+- More docstring metadata mismatches:
+  - Several real docstrings are tagged `docstring_accuracy=not_applicable` even though docstring text is present (e.g., `stubStorage.CloseFilePathsDefinition`, `contentForDecl`, `idsForBlocks`).
+  - Constants that *describe* docstring completeness are marked `docstring_completeness=missing/not_applicable`, conflating identifier meaning with docstring evaluation.
+
+Implication: docstring accuracy/completeness signals are currently unreliable for downstream UX; prompt-level tightening (and possibly post-validation in Go) is needed.
+
+Iteration 3 findings (enrichment gap diagnosis):
+- Large set of tasks remain `structural_done` with `task_attempts=0` and no `task_error`, while other tasks in the same run (`ingest-20260204T064154Z`) are `enriched`.
+- `task_updated_at` for these entries is the initial ingest timestamp (06:41:54Z), suggesting they were never scheduled/processed by enrichment.
+- `runScheduler` stops when the ready queue is empty and does **not** validate that all work items were processed. If the dependency graph has a cycle or references only to still-pending items, enrichment exits “successfully” leaving tasks unprocessed.
+- Recommendation: detect leftover work items after the scheduler loop and mark remaining tasks as failed (or at minimum return an error) so repo metadata can reflect the incomplete run.
+
+Iteration 4 changes (in progress):
+- Updated block prompt templates to enforce exact identifier spelling, docstring evaluation against Source, and verbatim comment extraction.
+- Tightened container prompt rules (ID spelling, docstring evaluation against child summaries, important_comments only from docstring).
+- Added guardrails in enrichment pipeline:
+  - Force docstring enums to align with docstring presence.
+  - Drop line/col from important_comments and filter comments to those appearing in Source/Docstring.
+  - Detect scheduler stalls (unprocessed work items) and mark remaining tasks with error.
+
+Iteration 5 notes (verification pending):
+- `just check-llm` failed during fixture clone (no network access to GitHub). Re-run required to validate changes end-to-end.
+- After code changes, re-run `inspect-graph-llm` (or full ingest) is needed to confirm docstring metrics and important_comments quality improvements, plus scheduler stall detection behavior.

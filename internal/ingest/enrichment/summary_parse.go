@@ -84,12 +84,8 @@ func normalizeImportantComments(comments []core.ImportantComment) []core.Importa
 		}
 		comment.Text = text
 		comment.Type = normalizeCommentType(comment.Type)
-		if comment.Line < 0 {
-			comment.Line = 0
-		}
-		if comment.Column < 0 {
-			comment.Column = 0
-		}
+		comment.Line = 0
+		comment.Column = 0
 		out = append(out, comment)
 	}
 	return out

@@ -1,60 +1,60 @@
 # Example Hylla configuration (copy to .hylla/config.toml for local use).
 
 [dgraph]
-addr = "localhost:9080"
+    addr = "localhost:9080"
 
 [mcp]
-default_graph = "local"
-strict_graph_ref = true
-discover_repo_graph = true
-discover_local_graphs = false
-local_graph_paths = []
+    default_graph         = "local"
+    discover_local_graphs = false
+    discover_repo_graph   = true
+    local_graph_paths     = []
+    strict_graph_ref      = true
 
 [graphs.local]
-backend = "dgraph"
-addr = "localhost:9080"
-graph_dir = ".hylla/graph"
+    addr      = "localhost:9080"
+    backend   = "dgraph"
+    graph_dir = ".hylla/graph"
 
 [graphs.remote]
-backend = "hylla"
-base_url = "https://api.hylla.ai"
-auth_env = "HYLLA_API_KEY"
+    auth_env = "HYLLA_API_KEY"
+    backend  = "hylla"
+    base_url = "https://api.hylla.ai"
 
 [cli]
-log_level = "info"
+    log_level = "info"
 
 [providers.openai]
-type = "openai"
-api_key_env = "OPENAI_API_KEY"
-object_mode = "tool"
+    api_key_env = "OPENAI_API_KEY"
+    object_mode = "tool"
+    type        = "openai"
 
 [providers.openai_compat]
-type = "openai-compat"
-base_url = "https://api.deepseek.com/v1"
-api_key_env = "DEEPSEEK_API_KEY"
-headers = { "X-App" = "hylla" }
+    api_key_env = "DEEPSEEK_API_KEY"
+    base_url    = "https://api.deepseek.com/v1"
+    headers     = { "X-App" = "hylla" }
+    type        = "openai-compat"
 
 [enrichment]
-provider_ref = "openai"
-model = "gpt-4o-mini-2024-07-18"
-max_tokens = 256
-temperature = 0.2
-timeout = "30s"
-retry_max = 2
-budget_calls = 200
+    budget_calls = 5_000
+    max_tokens   = 256
+    model        = "gpt-4o-mini-2024-07-18"
+    provider_ref = "openai"
+    retry_max    = 2
+    temperature  = 0.2
+    timeout      = "30s"
 
 [embedding]
-provider_ref = "openai"
-model = "text-embedding-3-small"
-timeout = "30s"
-retry_max = 2
-budget_calls = 1000
-budget_inputs = 20000
+    budget_calls  = 10_000
+    budget_inputs = 2_000_000
+    model         = "text-embedding-3-small"
+    provider_ref  = "openai"
+    retry_max     = 2
+    timeout       = "30s"
 
 [lsp]
-cache_dir = ""
-debug_logging = false
-timeout = "30s"
+    cache_dir     = ""
+    debug_logging = false
+    timeout       = "30s"
 
 [ingest]
-enrichment_mode = "full_enrichment"
+    enrichment_mode = "full_enrichment"

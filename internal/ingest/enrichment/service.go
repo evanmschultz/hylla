@@ -443,6 +443,7 @@ func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[s
 	sort.Strings(ready)
 
 	completed := make(map[string]string)
+	processed := make(map[string]struct{}, total)
 	completedCount := 0
 	for len(ready) > 0 {
 		currentID := ready[0]
@@ -455,6 +456,7 @@ func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[s
 		if err != nil {
 			return err
 		}
+		processed[currentID] = struct{}{}
 		completedCount++
 		s.reportProgress(req, core.ProgressUpdate{
 			Phase:     core.ProgressPhaseEnrichment,
@@ -472,6 +474,32 @@ func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[s
 			}
 		}
 		sort.Strings(ready)
+	}
+	if completedCount != total {
+		stalled := unprocessedWorkItems(workItems, processed)
+		stalledErr := fmt.Errorf("enrichment scheduler stalled: completed %d of %d work items", completedCount, total)
+		for _, item := range stalled {
+			if item == nil {
+				continue
+			}
+			unresolved := missingDeps(item.Deps, processed)
+			message := "enrichment stalled; unresolved deps"
+			if len(unresolved) > 0 {
+				message = fmt.Sprintf("%s: %s", message, strings.Join(unresolved, ", "))
+			}
+			itemErr := fmt.Errorf("%s", message)
+			switch item.NodeType {
+			case core.EnrichmentNodeBlock:
+				_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, itemErr)
+			case core.EnrichmentNodePackage, core.EnrichmentNodeProject:
+				if len(item.Inputs) == 0 {
+					continue
+				}
+				task := tasks[item.Inputs[0].ID]
+				_ = s.markTaskFailed(ctx, item.Inputs[0].ID, tasks, task.Attempts+1, itemErr)
+			}
+		}
+		return stalledErr
 	}
 	return nil
 }
@@ -521,17 +549,14 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
 		return nil, err
 	}
+	payloadAccuracy, payloadCompleteness = enforceDocstringEvaluation(docstring, payloadAccuracy, payloadCompleteness)
+	importantComments = filterImportantCommentsBySource(importantComments, content, docstring)
 	commentTypes := importantCommentTypes(importantComments)
 	updates := make([]core.EnrichmentUpdate, 0, len(item.Inputs))
 	summaryByID := make(map[string]string, len(item.Inputs))
 	for i, input := range item.Inputs {
 		summaryByID[input.ID] = summary
-		docAccuracy := payloadAccuracy
-		docCompleteness := payloadCompleteness
-		if strings.TrimSpace(input.Docstring) == "" {
-			docAccuracy = core.DocstringAccuracyNotApplicable
-			docCompleteness = core.DocstringCompletenessNotApplicable
-		}
+		docAccuracy, docCompleteness := enforceDocstringEvaluation(input.Docstring, payloadAccuracy, payloadCompleteness)
 		update := core.EnrichmentUpdate{
 			RepoRef:               req.RepoRef,
 			ID:                    input.ID,
@@ -589,12 +614,8 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 		_ = s.markTaskFailed(ctx, input.ID, tasks, task.Attempts+1, err)
 		return nil, err
 	}
-	docAccuracy := payload.DocstringAccuracy
-	docCompleteness := payload.DocstringCompleteness
-	if strings.TrimSpace(input.Docstring) == "" {
-		docAccuracy = core.DocstringAccuracyNotApplicable
-		docCompleteness = core.DocstringCompletenessNotApplicable
-	}
+	docAccuracy, docCompleteness := enforceDocstringEvaluation(input.Docstring, payload.DocstringAccuracy, payload.DocstringCompleteness)
+	importantComments := filterImportantCommentsBySource(payload.ImportantComments, input.Docstring)
 	update := core.EnrichmentUpdate{
 		RepoRef:               req.RepoRef,
 		ID:                    input.ID,
@@ -606,8 +627,8 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 		SummaryContextIDs:     summaryContextIDs,
 		DocstringAccuracy:     docAccuracy,
 		DocstringCompleteness: docCompleteness,
-		ImportantComments:     payload.ImportantComments,
-		ImportantCommentTypes: importantCommentTypes(payload.ImportantComments),
+		ImportantComments:     importantComments,
+		ImportantCommentTypes: importantCommentTypes(importantComments),
 		Enriched:              true,
 		EnrichedAt:            time.Now().UTC(),
 		EnrichmentModel:       enrichmentModel(req),
@@ -1004,6 +1025,55 @@ func buildContextMap(contextIDs []string, completed, external map[string]string)
 	return context
 }
 
+// unprocessedWorkItems returns work items that were never processed by the scheduler.
+func unprocessedWorkItems(workItems map[string]*workItem, processed map[string]struct{}) []*workItem {
+	if len(workItems) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(workItems))
+	for id := range workItems {
+		if _, ok := processed[id]; ok {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	sort.Strings(ids)
+	out := make([]*workItem, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, workItems[id])
+	}
+	return out
+}
+
+// missingDeps collects unresolved dependency IDs for a work item.
+func missingDeps(deps []string, processed map[string]struct{}) []string {
+	if len(deps) == 0 {
+		return nil
+	}
+	missing := make(map[string]struct{})
+	for _, dep := range deps {
+		if dep == "" {
+			continue
+		}
+		if _, ok := processed[dep]; ok {
+			continue
+		}
+		missing[dep] = struct{}{}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(missing))
+	for dep := range missing {
+		keys = append(keys, dep)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 // sortedPromptContext converts a summary map into a stable list.
 func sortedPromptContext(values map[string]string) []prompts.PromptContext {
 	items := make([]prompts.PromptContext, 0, len(values))
@@ -1104,8 +1174,8 @@ func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, docstring
 
 // appendSummaryFormat writes the shared summary output rules and examples.
 func appendSummaryFormat(builder *strings.Builder, schemaText string) {
-	fmt.Fprintf(builder, "\nSummary requirements:\n- Mention at least one identifier from the ID or child summaries.\n- Do not describe the schema.\n\n")
-	fmt.Fprintf(builder, "Output rules:\n- Return ONLY a valid JSON object that matches this schema.\n- Do not include any other text or the schema itself.\n- Use ONLY these enum values:\n  - docstring_accuracy: accurate, partially_accurate, inaccurate, not_applicable\n  - docstring_completeness: complete, partial, missing, not_applicable\n  - important_comments[].type: todo, fixme, deprecated, warning, note, other\n- Do NOT include line/col fields in important_comments.\n- If there are no important comments, return an empty array.\n\n")
+	fmt.Fprintf(builder, "\nSummary requirements:\n- Mention at least one identifier from the ID or child summaries.\n- Use exact identifier spelling from the ID or child summaries.\n- Do not describe the schema.\n\n")
+	fmt.Fprintf(builder, "Output rules:\n- Return ONLY a valid JSON object that matches this schema.\n- Do not include any other text or the schema itself.\n- Use ONLY these enum values:\n  - docstring_accuracy: accurate, partially_accurate, inaccurate, not_applicable\n  - docstring_completeness: complete, partial, missing, not_applicable\n  - important_comments[].type: todo, fixme, deprecated, warning, note, other\n- Do NOT include line/col fields in important_comments.\n- docstring_accuracy/docstring_completeness must evaluate the docstring against the child summaries; do not infer from identifier names.\n- Only use not_applicable for docstring fields when the docstring is empty.\n- important_comments must quote TODO/FIXME/DEPRECATED/WARNING/NOTE text that appears verbatim in the Docstring. Do not invent or paraphrase comments.\n- If there are no important comments, return an empty array.\n\n")
 	fmt.Fprintf(builder, "Examples (valid JSON):\n{\n  \"summary\": \"Explains what the code does in 1-2 sentences.\",\n  \"docstring_accuracy\": \"not_applicable\",\n  \"docstring_completeness\": \"not_applicable\",\n  \"important_comments\": []\n}\n{\n  \"summary\": \"Summarizes the behavior and mentions an identifier.\",\n  \"docstring_accuracy\": \"accurate\",\n  \"docstring_completeness\": \"partial\",\n  \"important_comments\": [\n    {\"type\": \"todo\", \"text\": \"Add retry handling\"}\n  ]\n}\n\n")
 	fmt.Fprintf(builder, "Schema:\n%s", schemaText)
 }

@@ -187,16 +187,16 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 -   Impact analysis API: `FindReferences(id)` (reverse edges into a node; includes code/docs/tests)
 -   CLI workflow: show dependents before refactors
 -   MCP integration (DQL-first):
-    - Read-only DQL query tool (no raw DQL mutations)
-    - Named DQL helper operations + ad-hoc DQL (both guardrailed)
-    - Guardrails: explicit limits required, hard cap 50 unique nodes, recurse caps, timeouts
-    - `expand(_all_)` allowed only via helper operations
-    - Explicit graph selection when multiple graphs exist (local + remote)
-    - Graph registry in `.hylla/config.toml`; remote defaults to Hylla (`backend = "hylla"`)
-    - Streamable HTTP only (stdio not supported)
-    - Long-running tasks return task IDs + MCP progress notifications
-    - Enrichment modes: `structural_only`, `embeddings_only`, `full_enrichment`
-    - Single `hylla` binary with `mcp` subcommand; optional `hylla-mcp` shim
+    -   Read-only DQL query tool (no raw DQL mutations)
+    -   Named DQL helper operations + ad-hoc DQL (both guardrailed)
+    -   Guardrails: explicit limits required, hard cap 50 unique nodes, recurse caps, timeouts
+    -   `expand(_all_)` allowed only via helper operations
+    -   Explicit graph selection when multiple graphs exist (local + remote)
+    -   Graph registry in `.hylla/config.toml`; remote defaults to Hylla (`backend = "hylla"`)
+    -   Streamable HTTP only (stdio not supported)
+    -   Long-running tasks return task IDs + MCP progress notifications
+    -   Enrichment modes: `structural_only`, `embeddings_only`, `full_enrichment`
+    -   Single `hylla` binary with `mcp` subcommand; optional `hylla-mcp` shim
 
 ### Tests
 
@@ -414,3 +414,7 @@ type LanguageAdapter interface {
 -   ✅ Sub-second graph traversals at scale
 -   ✅ MCP integration works with major editors
 -   ✅ Used daily by development teams
+
+## User additions that need organization and discussion
+
+1. need statement level blocks. the idea is for languages like c we would be able to track down memory opening and closing so we could use a graph nav to ensure there are no memory leaks. for go we want this for go routines and the like.

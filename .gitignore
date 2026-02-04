@@ -61,8 +61,5 @@ coverage.html
 .test-fixtures/
 
 # Agent ignores
-.claude/commands
-.claude/agents
-.claude/settings.json
-.claude/settings.local.json
+.claude/
 .codex/

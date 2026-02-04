@@ -8,6 +8,7 @@ Status: 2026-01-30 — Phase 3 complete (enrichment pipeline + structured summar
 -   [ ] Persist `code.defines_value_of` edges for explicit const/var type annotations.
 -   [ ] Fall back to module package docstrings when root package is absent.
 -   [ ] Default MCP queries to `version_end == MaxInt64` to avoid duplicates.
+-   [ ] Make `embeddings_only` ingest crash-resumable (ledger or incremental writes) and add a resume test.
 
 ## Phase 0 — Doc Hygiene (Immediate)
 

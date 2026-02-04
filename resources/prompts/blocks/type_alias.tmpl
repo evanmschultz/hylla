@@ -37,6 +37,7 @@ Identifiers:
 
 Summary requirements:
 - Mention at least one identifier from the list above.
+- Use exact identifier spelling from the list above.
 - Do not describe the schema.
 
 Output rules:
@@ -47,6 +48,9 @@ Output rules:
   - docstring_completeness: complete, partial, missing, not_applicable
   - important_comments[].type: todo, fixme, deprecated, warning, note, other
 - Do NOT include line/col fields in important_comments.
+- docstring_accuracy/docstring_completeness must evaluate the docstring against the Source; do not infer from identifier names.
+- Only use not_applicable for docstring fields when the docstring is empty.
+- important_comments must quote actual comment text from Source/Docstring with TODO/FIXME/DEPRECATED/WARNING/NOTE markers. Do not invent or paraphrase comments.
 - If there are no important comments, return an empty array.
 
 Examples (valid JSON):
