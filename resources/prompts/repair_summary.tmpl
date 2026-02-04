@@ -1,0 +1,37 @@
+You are repairing a JSON summary so it matches the required schema.
+
+Validation error:
+{{.Error}}
+
+Invalid JSON:
+{{.RawText}}
+
+Repair requirements:
+- Return ONLY corrected JSON that matches the schema.
+- Do not include any extra text or the schema itself.
+- If a required field is missing, add it.
+- Use ONLY these enum values:
+  - docstring_accuracy: accurate, partially_accurate, inaccurate, not_applicable
+  - docstring_completeness: complete, partial, missing, not_applicable
+  - important_comments[].type: todo, fixme, deprecated, warning, note, other
+- Do NOT include line/col fields in important_comments.
+- If there are no important comments, return an empty array.
+
+Examples (valid JSON):
+{
+  "summary": "Explains what the code does in 1-2 sentences.",
+  "docstring_accuracy": "not_applicable",
+  "docstring_completeness": "not_applicable",
+  "important_comments": []
+}
+{
+  "summary": "Summarizes the behavior and mentions an identifier.",
+  "docstring_accuracy": "accurate",
+  "docstring_completeness": "partial",
+  "important_comments": [
+    {"type": "todo", "text": "Add retry handling"}
+  ]
+}
+
+Schema:
+{{.SummarySchema}}

@@ -13,6 +13,7 @@ import (
 	fantasyai "charm.land/fantasy"
 	fantasyschema "charm.land/fantasy/schema"
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/resources/prompts"
 )
 
 // Client implements the enrichment port using the Fantasy SDK.
@@ -87,6 +88,9 @@ func (c *Client) Summarize(ctx context.Context, req core.SummaryRequest) (core.S
 
 // fallbackStructuredSummary attempts to recover a structured summary when object generation fails.
 func (c *Client) fallbackStructuredSummary(ctx context.Context, model fantasyai.LanguageModel, prompt fantasyai.Prompt, req core.SummaryRequest, cause error) (core.SummaryResult, error) {
+	if result, ok := c.repairStructuredSummary(ctx, model, prompt, req, cause); ok {
+		return result, nil
+	}
 	if result, ok := salvageObjectFailure(model, req.Schema, cause); ok {
 		return result, nil
 	}
@@ -99,6 +103,40 @@ func (c *Client) fallbackStructuredSummary(ctx context.Context, model fantasyai.
 		return core.SummaryResult{}, fmt.Errorf("structured summary failed: %w; fallback failed: %v", cause, err)
 	}
 	return result, nil
+}
+
+// repairStructuredSummary retries with a repair prompt when validation fails.
+func (c *Client) repairStructuredSummary(ctx context.Context, model fantasyai.LanguageModel, prompt fantasyai.Prompt, req core.SummaryRequest, cause error) (core.SummaryResult, bool) {
+	if req.Schema == nil {
+		return core.SummaryResult{}, false
+	}
+	rawText, detail, ok := extractRepairText(cause)
+	if !ok {
+		return core.SummaryResult{}, false
+	}
+	if detail == nil {
+		detail = cause
+	}
+	schemaText, err := summarySchemaText(req.Schema)
+	if err != nil {
+		return core.SummaryResult{}, false
+	}
+	repairPrompt, err := prompts.RenderSummaryRepairPrompt(prompts.RepairPromptData{
+		Error:         detail.Error(),
+		RawText:       rawText,
+		SummarySchema: schemaText,
+	})
+	if err == nil {
+		result, err := c.generateJSONFallback(ctx, model, fantasyai.Prompt{fantasyai.NewUserMessage(repairPrompt)}, req)
+		if err == nil {
+			return result, true
+		}
+	}
+	result, err := c.generateJSONFallback(ctx, model, prompt, req)
+	if err != nil {
+		return core.SummaryResult{}, false
+	}
+	return result, true
 }
 
 // salvageObjectFailure attempts to parse JSON from raw object generation failures.
@@ -115,6 +153,37 @@ func salvageObjectFailure(model fantasyai.LanguageModel, schema *core.Structured
 		return core.SummaryResult{}, false
 	}
 	return core.SummaryResult{Text: normalized, Model: model.Model()}, true
+}
+
+// extractRepairText returns the raw JSON output from a failed structured response.
+func extractRepairText(cause error) (string, error, bool) {
+	var parseErr *fantasyschema.ParseError
+	if errors.As(cause, &parseErr) {
+		if strings.TrimSpace(parseErr.RawText) == "" {
+			return "", nil, false
+		}
+		if parseErr.ValidationError != nil {
+			return parseErr.RawText, parseErr.ValidationError, true
+		}
+		if parseErr.ParseError != nil {
+			return parseErr.RawText, parseErr.ParseError, true
+		}
+		return parseErr.RawText, parseErr, true
+	}
+	var noObject *fantasyai.NoObjectGeneratedError
+	if errors.As(cause, &noObject) {
+		if strings.TrimSpace(noObject.RawText) == "" {
+			return "", nil, false
+		}
+		if noObject.ValidationError != nil {
+			return noObject.RawText, noObject.ValidationError, true
+		}
+		if noObject.ParseError != nil {
+			return noObject.RawText, noObject.ParseError, true
+		}
+		return noObject.RawText, noObject, true
+	}
+	return "", nil, false
 }
 
 // generateJSONFallback retries summary generation without structured output enforcement.
@@ -163,6 +232,18 @@ func normalizeJSONPayload(raw string, schema *core.StructuredOutputSchema) (stri
 		}
 	}
 	return text, nil
+}
+
+// summarySchemaText renders a JSON schema for inclusion in repair prompts.
+func summarySchemaText(schema *core.StructuredOutputSchema) (string, error) {
+	if schema == nil {
+		return "", fmt.Errorf("schema is nil")
+	}
+	raw, err := json.MarshalIndent(schema.JSONSchemaObject(), "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("marshal schema: %w", err)
+	}
+	return string(raw), nil
 }
 
 // extractJSONObject returns the first JSON object found in a text response.

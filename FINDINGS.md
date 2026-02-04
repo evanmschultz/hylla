@@ -269,3 +269,17 @@ Metadata:
 
 Checks:
 - Summary availability remains false; summary checks skipped due to enrichment failure.
+
+## 2026-02-04 Full Enrichment MCP Validation (local repo, post grpc limit)
+
+Config:
+- Summary model: `gpt-4.1-nano` (OpenAI)
+- Embedding model: `text-embedding-3-small` (OpenAI)
+
+Ingest:
+- 2026-02-04T01:55:39Z (task-7ba29992ba9315f6): failed during enrichment.
+  - Error: `structured summary failed: object validation failed: validation failed: properties: Property {property} does not match the schema; required: Required property {property} is missing`
+
+Notes:
+- MCP provides no push updates for ingest progress; task status required polling via `hylla_task_get`.
+- Remediation: removed positional comment fields from summary schema, hardened prompts with enums/examples, and added a repair prompt for structured summary validation failures.

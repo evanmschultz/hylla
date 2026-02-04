@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	fantasyai "charm.land/fantasy"
+	fantasyschema "charm.land/fantasy/schema"
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
@@ -51,12 +54,16 @@ type stubLanguageModel struct {
 	model        string
 	generateResp *fantasyai.Response
 	generateErr  error
+	generateFn   func(fantasyai.Call) (*fantasyai.Response, error)
 	objectResp   *fantasyai.ObjectResponse
 	objectErr    error
 }
 
 // Generate returns a canned response or error.
-func (m stubLanguageModel) Generate(_ context.Context, _ fantasyai.Call) (*fantasyai.Response, error) {
+func (m stubLanguageModel) Generate(_ context.Context, call fantasyai.Call) (*fantasyai.Response, error) {
+	if m.generateFn != nil {
+		return m.generateFn(call)
+	}
 	if m.generateErr != nil {
 		return nil, m.generateErr
 	}
@@ -200,6 +207,61 @@ func TestSummarize_WithSchema(t *testing.T) {
 	}
 }
 
+// TestSummarize_WithSchema_RepairOnValidationError verifies repair prompt fallback on validation errors.
+func TestSummarize_WithSchema_RepairOnValidationError(t *testing.T) {
+	response := &fantasyai.Response{Content: fantasyai.ResponseContent{fantasyai.TextContent{Text: `{"summary":"fixed","docstring_accuracy":"accurate","docstring_completeness":"complete","important_comments":[]}`}}}
+	parseErr := &fantasyschema.ParseError{
+		RawText:         `{"summary":"oops"}`,
+		ValidationError: fmt.Errorf("validation failed: required field missing"),
+	}
+	model := stubLanguageModel{
+		provider:     "stub",
+		model:        "model-3",
+		objectErr:    parseErr,
+		generateResp: response,
+	}
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	schema := core.StructuredOutputSchema{
+		Name:        "summary",
+		Description: "summary schema",
+		Required:    []string{"summary", "docstring_accuracy", "docstring_completeness", "important_comments"},
+		Properties: map[string]any{
+			"summary": map[string]any{"type": "string"},
+			"docstring_accuracy": map[string]any{
+				"type": "string",
+				"enum": []string{"accurate", "partially_accurate", "inaccurate", "not_applicable"},
+			},
+			"docstring_completeness": map[string]any{
+				"type": "string",
+				"enum": []string{"complete", "partial", "missing", "not_applicable"},
+			},
+			"important_comments": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"type": map[string]any{"type": "string"},
+						"text": map[string]any{"type": "string"},
+					},
+					"required":             []string{"type", "text"},
+					"additionalProperties": false,
+				},
+			},
+		},
+		Strict: true,
+	}
+	result, err := client.Summarize(context.Background(), core.SummaryRequest{Prompt: "hi", Model: "model-3", Schema: &schema})
+	if err != nil {
+		t.Fatalf("summarize: %v", err)
+	}
+	if !strings.Contains(result.Text, "\"summary\":\"fixed\"") {
+		t.Fatalf("expected repaired summary, got %q", result.Text)
+	}
+}
+
 // TestEmbed_NilClient verifies nil client handling.
 func TestEmbed_NilClient(t *testing.T) {
 	var client *Client
@@ -339,6 +401,225 @@ func TestSchemaFromStructuredOutput(t *testing.T) {
 	if converted.Properties["count"].Minimum == nil || *converted.Properties["count"].Minimum != 1 {
 		t.Fatalf("expected count minimum")
 	}
+}
+
+// TestNormalizeJSONPayload_MissingRequired verifies required field validation.
+func TestNormalizeJSONPayload_MissingRequired(t *testing.T) {
+	schema := &core.StructuredOutputSchema{
+		Required: []string{"summary"},
+	}
+	if _, err := normalizeJSONPayload(`{"docstring_accuracy":"accurate"}`, schema); err == nil {
+		t.Fatalf("expected missing required field error")
+	}
+}
+
+// TestNormalizeJSONPayload_InvalidJSON verifies invalid JSON is rejected.
+func TestNormalizeJSONPayload_InvalidJSON(t *testing.T) {
+	if _, err := normalizeJSONPayload("not-json", nil); err == nil {
+		t.Fatalf("expected invalid JSON error")
+	}
+}
+
+// TestNormalizeJSONPayload_ExtractsJSONObject verifies JSON extraction from mixed text.
+func TestNormalizeJSONPayload_ExtractsJSONObject(t *testing.T) {
+	text := "prefix {\"summary\":\"ok\"} suffix"
+	out, err := normalizeJSONPayload(text, nil)
+	if err != nil {
+		t.Fatalf("normalize JSON payload: %v", err)
+	}
+	if !strings.Contains(out, "\"summary\":\"ok\"") {
+		t.Fatalf("expected normalized JSON, got %q", out)
+	}
+}
+
+// TestExtractRepairText_ParseError verifies raw text extraction from schema parse errors.
+func TestExtractRepairText_ParseError(t *testing.T) {
+	parseErr := &fantasyschema.ParseError{
+		RawText:         `{"summary":"oops"}`,
+		ValidationError: fmt.Errorf("validation failed"),
+	}
+	raw, detail, ok := extractRepairText(parseErr)
+	if !ok {
+		t.Fatalf("expected repair extraction to succeed")
+	}
+	if raw == "" {
+		t.Fatalf("expected raw text")
+	}
+	if detail == nil {
+		t.Fatalf("expected detail error")
+	}
+}
+
+// TestRepairStructuredSummary_Succeeds verifies repair fallback returns corrected JSON.
+func TestRepairStructuredSummary_Succeeds(t *testing.T) {
+	response := &fantasyai.Response{Content: fantasyai.ResponseContent{fantasyai.TextContent{Text: `{"summary":"fixed","docstring_accuracy":"accurate","docstring_completeness":"complete","important_comments":[]}`}}}
+	parseErr := &fantasyschema.ParseError{
+		RawText:         `{"summary":"oops"}`,
+		ValidationError: fmt.Errorf("validation failed: required field missing"),
+	}
+	model := stubLanguageModel{
+		provider:     "stub",
+		model:        "model-4",
+		objectErr:    parseErr,
+		generateResp: response,
+	}
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	schema := core.StructuredOutputSchema{
+		Name:        "summary",
+		Description: "summary schema",
+		Required:    []string{"summary", "docstring_accuracy", "docstring_completeness", "important_comments"},
+		Properties: map[string]any{
+			"summary": map[string]any{"type": "string"},
+			"docstring_accuracy": map[string]any{
+				"type": "string",
+				"enum": []string{"accurate", "partially_accurate", "inaccurate", "not_applicable"},
+			},
+			"docstring_completeness": map[string]any{
+				"type": "string",
+				"enum": []string{"complete", "partial", "missing", "not_applicable"},
+			},
+			"important_comments": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"type": map[string]any{"type": "string"},
+						"text": map[string]any{"type": "string"},
+					},
+					"required":             []string{"type", "text"},
+					"additionalProperties": false,
+				},
+			},
+		},
+		Strict: true,
+	}
+	result, ok := client.repairStructuredSummary(context.Background(), model, fantasyai.Prompt{fantasyai.NewUserMessage("repair")}, core.SummaryRequest{Schema: &schema}, parseErr)
+	if !ok {
+		t.Fatalf("expected repair to succeed")
+	}
+	if !strings.Contains(result.Text, "\"summary\":\"fixed\"") {
+		t.Fatalf("expected repaired summary, got %q", result.Text)
+	}
+}
+
+// TestRepairStructuredSummary_FallsBackToOriginalPrompt verifies original prompt fallback when repair generation fails.
+func TestRepairStructuredSummary_FallsBackToOriginalPrompt(t *testing.T) {
+	response := &fantasyai.Response{Content: fantasyai.ResponseContent{fantasyai.TextContent{Text: `{"summary":"fixed","docstring_accuracy":"accurate","docstring_completeness":"complete","important_comments":[]}`}}}
+	parseErr := &fantasyschema.ParseError{
+		RawText:         `{"summary":"oops"}`,
+		ValidationError: fmt.Errorf("validation failed: required field missing"),
+	}
+	var sawRepair bool
+	model := stubLanguageModel{
+		provider:  "stub",
+		model:     "model-5",
+		objectErr: parseErr,
+		generateFn: func(call fantasyai.Call) (*fantasyai.Response, error) {
+			if strings.Contains(promptText(call.Prompt), "Repair requirements:") {
+				sawRepair = true
+				return nil, fmt.Errorf("repair failed")
+			}
+			return response, nil
+		},
+	}
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	schema := core.StructuredOutputSchema{
+		Name:        "summary",
+		Description: "summary schema",
+		Required:    []string{"summary", "docstring_accuracy", "docstring_completeness", "important_comments"},
+		Properties: map[string]any{
+			"summary": map[string]any{"type": "string"},
+			"docstring_accuracy": map[string]any{
+				"type": "string",
+				"enum": []string{"accurate", "partially_accurate", "inaccurate", "not_applicable"},
+			},
+			"docstring_completeness": map[string]any{
+				"type": "string",
+				"enum": []string{"complete", "partial", "missing", "not_applicable"},
+			},
+			"important_comments": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"type": map[string]any{"type": "string"},
+						"text": map[string]any{"type": "string"},
+					},
+					"required":             []string{"type", "text"},
+					"additionalProperties": false,
+				},
+			},
+		},
+		Strict: true,
+	}
+	result, ok := client.repairStructuredSummary(context.Background(), model, fantasyai.Prompt{fantasyai.NewUserMessage("original prompt")}, core.SummaryRequest{Schema: &schema}, parseErr)
+	if !ok {
+		t.Fatalf("expected repair fallback to succeed")
+	}
+	if !sawRepair {
+		t.Fatalf("expected repair attempt before fallback")
+	}
+	if !strings.Contains(result.Text, "\"summary\":\"fixed\"") {
+		t.Fatalf("expected repaired summary, got %q", result.Text)
+	}
+}
+
+// TestGenerateJSONFallback_NilResponse verifies nil responses error.
+func TestGenerateJSONFallback_NilResponse(t *testing.T) {
+	model := stubLanguageModel{provider: "stub", model: "model-6", generateResp: nil}
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	if _, err := client.generateJSONFallback(context.Background(), model, fantasyai.Prompt{fantasyai.NewUserMessage("hi")}, core.SummaryRequest{}); err == nil {
+		t.Fatalf("expected nil response error")
+	}
+}
+
+// TestSummarySchemaText_NilSchema verifies nil schema errors.
+func TestSummarySchemaText_NilSchema(t *testing.T) {
+	if _, err := summarySchemaText(nil); err == nil {
+		t.Fatalf("expected nil schema error")
+	}
+}
+
+// TestExtractRepairText_NoObject verifies extraction from no-object errors.
+func TestExtractRepairText_NoObject(t *testing.T) {
+	noObject := &fantasyai.NoObjectGeneratedError{
+		RawText:         `{"summary":"oops"}`,
+		ValidationError: fmt.Errorf("validation failed"),
+	}
+	raw, detail, ok := extractRepairText(noObject)
+	if !ok {
+		t.Fatalf("expected repair extraction to succeed")
+	}
+	if raw == "" {
+		t.Fatalf("expected raw text")
+	}
+	if detail == nil {
+		t.Fatalf("expected detail error")
+	}
+}
+
+// promptText returns the concatenated text parts of a prompt.
+func promptText(prompt fantasyai.Prompt) string {
+	var builder strings.Builder
+	for _, message := range prompt {
+		for _, part := range message.Content {
+			textPart, ok := fantasyai.AsMessagePart[fantasyai.TextPart](part)
+			if !ok {
+				continue
+			}
+			builder.WriteString(textPart.Text)
+		}
+	}
+	return builder.String()
 }
 
 // TestSchemaFromAny_Unsupported verifies unsupported schema fragments are dropped.

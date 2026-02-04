@@ -67,19 +67,11 @@ func summarySchema() core.StructuredOutputSchema {
 							"type":        "string",
 							"description": "Raw comment text.",
 						},
-						"line": map[string]any{
-							"type":        "integer",
-							"description": "1-based line number when known; use 0 if unknown.",
-						},
-						"col": map[string]any{
-							"type":        "integer",
-							"description": "1-based column number when known; use 0 if unknown.",
-						},
 					},
-					"required":             []string{"type", "text", "line", "col"},
+					"required":             []string{"type", "text"},
 					"additionalProperties": false,
 				},
-				"description": "Structured list of important comments (TODO, warnings, etc).",
+				"description": "Structured list of important comments (TODO, warnings, etc). Do not include positional data.",
 			},
 		},
 		Required: []string{

@@ -1067,17 +1067,23 @@ func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, docstring
 	fmt.Fprintf(&builder, "Child summaries:\n")
 	if len(context) == 0 {
 		fmt.Fprintf(&builder, "(none)\n")
-		fmt.Fprintf(&builder, "\nSummary requirements:\n- Mention at least one identifier from the ID or child summaries.\n- Do not describe the schema.\n\n")
-		fmt.Fprintf(&builder, "Return ONLY a valid JSON object that matches this schema. Do not include any other text or the schema itself.\nSchema:\n%s", schemaText)
+		appendSummaryFormat(&builder, schemaText)
 		return strings.TrimSpace(builder.String())
 	}
 	items := sortedPromptContext(context)
 	for _, item := range items {
 		fmt.Fprintf(&builder, "- %s: %s\n", item.ID, item.Summary)
 	}
-	fmt.Fprintf(&builder, "\nSummary requirements:\n- Mention at least one identifier from the ID or child summaries.\n- Do not describe the schema.\n\n")
-	fmt.Fprintf(&builder, "Return ONLY a valid JSON object that matches this schema. Do not include any other text or the schema itself.\nSchema:\n%s", schemaText)
+	appendSummaryFormat(&builder, schemaText)
 	return strings.TrimSpace(builder.String())
+}
+
+// appendSummaryFormat writes the shared summary output rules and examples.
+func appendSummaryFormat(builder *strings.Builder, schemaText string) {
+	fmt.Fprintf(builder, "\nSummary requirements:\n- Mention at least one identifier from the ID or child summaries.\n- Do not describe the schema.\n\n")
+	fmt.Fprintf(builder, "Output rules:\n- Return ONLY a valid JSON object that matches this schema.\n- Do not include any other text or the schema itself.\n- Use ONLY these enum values:\n  - docstring_accuracy: accurate, partially_accurate, inaccurate, not_applicable\n  - docstring_completeness: complete, partial, missing, not_applicable\n  - important_comments[].type: todo, fixme, deprecated, warning, note, other\n- Do NOT include line/col fields in important_comments.\n- If there are no important comments, return an empty array.\n\n")
+	fmt.Fprintf(builder, "Examples (valid JSON):\n{\n  \"summary\": \"Explains what the code does in 1-2 sentences.\",\n  \"docstring_accuracy\": \"not_applicable\",\n  \"docstring_completeness\": \"not_applicable\",\n  \"important_comments\": []\n}\n{\n  \"summary\": \"Summarizes the behavior and mentions an identifier.\",\n  \"docstring_accuracy\": \"accurate\",\n  \"docstring_completeness\": \"partial\",\n  \"important_comments\": [\n    {\"type\": \"todo\", \"text\": \"Add retry handling\"}\n  ]\n}\n\n")
+	fmt.Fprintf(builder, "Schema:\n%s", schemaText)
 }
 
 // ensureLogger defaults to a no-op logger when none is provided.
