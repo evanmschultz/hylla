@@ -401,3 +401,8 @@ Iteration 6 findings (summary-empty failure dig: parseHoverContents):
 - No raw LLM response is persisted in Dgraph/ledger for this failure; only the error string is stored, so we cannot inspect the actual payload without adding explicit response logging/persistence.
 - The func prompt template includes Source/Docstring/Identifiers and a required identifier mention, so the prompt is not empty for this block (identifier list should include `parseHoverContents`).
 - External docs attached to this block are very large (full stdlib doc blobs for `json.RawMessage`, `json.Unmarshal`, `fmt.Errorf`, `strings.TrimSpace`), which could be inflating prompts and increasing structured-output failure risk.
+
+Iteration 7 findings (summary-empty failure artifact for decodeSnapshots):
+- Failure artifact shows the model returned JSON with empty `summary`, empty docstring enum fields, and a placeholder important_comment. Example payload: `{ "summary": "", "docstring_accuracy": "", "docstring_completeness": "", "important_comments": [{"text": "// Raw comment text.", "type": "other"}] }`.
+- The prompt is non-empty (~20k chars) and includes full Source, Docstring, and large external docs; output failure is model noncompliance, not a prompt omission.
+- This indicates the provider did not enforce the schema (empty enum strings), so downstream validation rejected it. Consider tightening schema (minLength / enforced object mode) or trimming external docs to reduce failure rate.

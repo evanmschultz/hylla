@@ -5,3 +5,5 @@
 - 2026-02-04T20:33:14Z: Added roadmap note for enterprise failure artifacts and drafted `LLM_FAILURE_ARTIFACTS_PLAN.md` for OSS failure capture implementation steps.
 - 2026-02-04T20:47:27Z: Added structured summary failure artifact writer (always includes prompt), wired into summary retries, and gitignored `.hylla/logs/`.
 - 2026-02-04T20:59:15Z: Fixed failure artifact path resolution to anchor at repo root (avoids per-package `.hylla`), removed stray `internal/ingest/enrichment/.hylla`, reran `just check`.
+- 2026-02-04T21:24:55Z: Inspected failure artifact for decodeSnapshots; model returned empty summary/docstring fields despite non-empty prompt (~20k chars).
+- 2026-02-04T21:42:34Z: Ran `just check` (passed; ld warnings persist on macOS).

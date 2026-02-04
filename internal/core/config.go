@@ -91,7 +91,7 @@ type ProviderConfig struct {
 	BaseURL string `toml:"base_url"`
 	// Headers injects provider request headers when supported.
 	Headers map[string]string `toml:"headers"`
-	// ObjectMode selects the structured output mode (auto|json|tool|text).
+	// ObjectMode selects the structured output mode (auto|json|tool|text). Empty defaults to json.
 	ObjectMode string `toml:"object_mode"`
 	// ProviderOptions configures provider-specific request options.
 	ProviderOptions map[string]any `toml:"provider_options"`

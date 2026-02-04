@@ -387,7 +387,7 @@ func resolveObjectMode(value string) (fantasyai.ObjectMode, error) {
 	mode := strings.ToLower(strings.TrimSpace(value))
 	switch mode {
 	case "":
-		return "", nil
+		return fantasyai.ObjectModeJSON, nil
 	case "auto":
 		return fantasyai.ObjectModeAuto, nil
 	case "json":

@@ -281,3 +281,14 @@ func TestResolveObjectMode_Auto(t *testing.T) {
 		t.Fatalf("expected auto mode, got %q", mode)
 	}
 }
+
+// TestResolveObjectMode_DefaultJSON verifies empty values default to JSON mode.
+func TestResolveObjectMode_DefaultJSON(t *testing.T) {
+	mode, err := resolveObjectMode("")
+	if err != nil {
+		t.Fatalf("resolve object mode: %v", err)
+	}
+	if !strings.EqualFold(string(mode), "json") {
+		t.Fatalf("expected json mode, got %q", mode)
+	}
+}
