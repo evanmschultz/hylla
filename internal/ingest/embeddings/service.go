@@ -45,18 +45,19 @@ const (
 
 // Request describes an embedding-only run for a snapshot.
 type Request struct {
-	RepoRef               core.RepoRef  // RepoRef scopes the embedding run.
-	RunID                 string        // RunID tags the embedding run.
-	VersionStart          int64         // VersionStart is the snapshot to embed.
-	BlockIDs              []string      // BlockIDs lists block IDs to embed.
-	PackageIDs            []string      // PackageIDs lists package IDs to embed.
-	ProjectIDs            []string      // ProjectIDs lists project IDs to embed.
-	EmbeddingModel        string        // EmbeddingModel selects the embedding model.
-	EmbeddingDimensions   int           // EmbeddingDimensions selects embedding size when supported.
-	EmbeddingRetryMax     int           // EmbeddingRetryMax overrides provider retries.
-	EmbeddingBudgetCalls  int           // EmbeddingBudgetCalls caps embedding API calls.
-	EmbeddingBudgetInputs int           // EmbeddingBudgetInputs caps total embedding inputs.
-	Timeout               time.Duration // Timeout bounds provider calls.
+	RepoRef               core.RepoRef          // RepoRef scopes the embedding run.
+	RunID                 string                // RunID tags the embedding run.
+	VersionStart          int64                 // VersionStart is the snapshot to embed.
+	BlockIDs              []string              // BlockIDs lists block IDs to embed.
+	PackageIDs            []string              // PackageIDs lists package IDs to embed.
+	ProjectIDs            []string              // ProjectIDs lists project IDs to embed.
+	EmbeddingModel        string                // EmbeddingModel selects the embedding model.
+	EmbeddingDimensions   int                   // EmbeddingDimensions selects embedding size when supported.
+	EmbeddingRetryMax     int                   // EmbeddingRetryMax overrides provider retries.
+	EmbeddingBudgetCalls  int                   // EmbeddingBudgetCalls caps embedding API calls.
+	EmbeddingBudgetInputs int                   // EmbeddingBudgetInputs caps total embedding inputs.
+	Timeout               time.Duration         // Timeout bounds provider calls.
+	Progress              core.ProgressReporter // Progress reports embedding-only progress updates when configured.
 }
 
 // NewService constructs an embedding-only service.
@@ -87,35 +88,62 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 
 	budget := newEmbeddingBudget(req)
 	updates := make([]core.EnrichmentUpdate, 0, len(req.BlockIDs)+len(req.PackageIDs)+len(req.ProjectIDs))
+	s.logger.Info("embedding run starting", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "version_start", req.VersionStart)
 
+	var blockInputs map[string]core.EnrichmentInput
+	var packageInputs map[string]core.EnrichmentInput
+	var projectInputs map[string]core.EnrichmentInput
 	if len(req.BlockIDs) > 0 {
 		inputs, err := s.storage.LoadBlockEnrichmentInputs(ctx, req.RepoRef, req.BlockIDs, req.VersionStart)
 		if err != nil {
 			return err
 		}
-		blockUpdates, err := s.embedInputs(ctx, req, inputs, budget)
-		if err != nil {
-			return err
-		}
-		updates = append(updates, blockUpdates...)
+		blockInputs = inputs
 	}
 	if len(req.PackageIDs) > 0 {
 		inputs, err := s.storage.LoadPackageEnrichmentInputs(ctx, req.RepoRef, req.PackageIDs, req.VersionStart)
 		if err != nil {
 			return err
 		}
-		packageUpdates, err := s.embedInputs(ctx, req, inputs, budget)
-		if err != nil {
-			return err
-		}
-		updates = append(updates, packageUpdates...)
+		packageInputs = inputs
 	}
 	if len(req.ProjectIDs) > 0 {
 		inputs, err := s.storage.LoadProjectEnrichmentInputs(ctx, req.RepoRef, req.ProjectIDs, req.VersionStart)
 		if err != nil {
 			return err
 		}
-		projectUpdates, err := s.embedInputs(ctx, req, inputs, budget)
+		projectInputs = inputs
+	}
+
+	total := countEmbeddableInputs(blockInputs) + countEmbeddableInputs(packageInputs) + countEmbeddableInputs(projectInputs)
+	if total == 0 {
+		s.logger.Info("embedding run skipped", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "version_start", req.VersionStart)
+		return nil
+	}
+	tracker := newProgressTracker(total)
+	s.reportProgress(req, core.ProgressUpdate{
+		Phase:     core.ProgressPhaseEmbeddings,
+		Completed: 0,
+		Total:     total,
+		Message:   fmt.Sprintf("%s 0/%d", core.ProgressPhaseEmbeddings, total),
+	})
+
+	if len(blockInputs) > 0 {
+		blockUpdates, err := s.embedInputs(ctx, req, blockInputs, budget, tracker)
+		if err != nil {
+			return err
+		}
+		updates = append(updates, blockUpdates...)
+	}
+	if len(packageInputs) > 0 {
+		packageUpdates, err := s.embedInputs(ctx, req, packageInputs, budget, tracker)
+		if err != nil {
+			return err
+		}
+		updates = append(updates, packageUpdates...)
+	}
+	if len(projectInputs) > 0 {
+		projectUpdates, err := s.embedInputs(ctx, req, projectInputs, budget, tracker)
 		if err != nil {
 			return err
 		}
@@ -124,11 +152,15 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 	if len(updates) == 0 {
 		return nil
 	}
-	return s.storage.WriteEnrichment(ctx, updates)
+	if err := s.storage.WriteEnrichment(ctx, updates); err != nil {
+		return err
+	}
+	s.logger.Info("embedding run completed", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "version_start", req.VersionStart, "updates", len(updates))
+	return nil
 }
 
 // embedInputs generates embeddings for a map of enrichment inputs.
-func (s *Service) embedInputs(ctx context.Context, req Request, inputs map[string]core.EnrichmentInput, budget *embeddingBudget) ([]core.EnrichmentUpdate, error) {
+func (s *Service) embedInputs(ctx context.Context, req Request, inputs map[string]core.EnrichmentInput, budget *embeddingBudget, tracker *progressTracker) ([]core.EnrichmentUpdate, error) {
 	updates := make([]core.EnrichmentUpdate, 0, len(inputs))
 	for _, input := range inputs {
 		update, ok, err := s.embedInput(ctx, req, input, budget)
@@ -137,6 +169,7 @@ func (s *Service) embedInputs(ctx context.Context, req Request, inputs map[strin
 		}
 		if ok {
 			updates = append(updates, update)
+			s.advanceProgress(req, tracker)
 		}
 	}
 	return updates, nil
@@ -318,4 +351,62 @@ func (b *embeddingBudget) consume(inputs int) error {
 		b.remainingInputs -= inputs
 	}
 	return nil
+}
+
+// progressTracker keeps embedding progress totals and counters.
+type progressTracker struct {
+	total     int
+	completed int
+}
+
+// newProgressTracker initializes a tracker for the total work items.
+func newProgressTracker(total int) *progressTracker {
+	return &progressTracker{total: total}
+}
+
+// advanceProgress increments progress and emits a progress update.
+func (s *Service) advanceProgress(req Request, tracker *progressTracker) {
+	if tracker == nil || tracker.total <= 0 {
+		return
+	}
+	tracker.completed++
+	s.reportProgress(req, core.ProgressUpdate{
+		Phase:     core.ProgressPhaseEmbeddings,
+		Completed: tracker.completed,
+		Total:     tracker.total,
+		Message:   fmt.Sprintf("%s %d/%d", core.ProgressPhaseEmbeddings, tracker.completed, tracker.total),
+	})
+}
+
+// reportProgress emits embedding progress updates through the configured reporter.
+func (s *Service) reportProgress(req Request, update core.ProgressUpdate) {
+	if s == nil {
+		return
+	}
+	if update.Phase == "" {
+		update.Phase = core.ProgressPhaseEmbeddings
+	}
+	if update.Total <= 0 {
+		return
+	}
+	if strings.TrimSpace(update.Message) == "" {
+		update.Message = fmt.Sprintf("%s %d/%d", update.Phase, update.Completed, update.Total)
+	}
+	if req.Progress != nil {
+		req.Progress(update)
+		s.logger.Debug("embedding progress", "phase", update.Phase, "completed", update.Completed, "total", update.Total, "message", update.Message)
+		return
+	}
+	s.logger.Info("embedding progress", "phase", update.Phase, "completed", update.Completed, "total", update.Total, "message", update.Message)
+}
+
+// countEmbeddableInputs returns the number of inputs with content or docstrings.
+func countEmbeddableInputs(inputs map[string]core.EnrichmentInput) int {
+	total := 0
+	for _, input := range inputs {
+		if strings.TrimSpace(input.Content) != "" || strings.TrimSpace(input.Docstring) != "" {
+			total++
+		}
+	}
+	return total
 }

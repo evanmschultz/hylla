@@ -23,6 +23,16 @@ const (
 	dgraphImageEnrichment = "dgraph/standalone:v25.1.0"
 )
 
+// progressRecorder captures enrichment progress updates.
+type progressRecorder struct {
+	updates []core.ProgressUpdate
+}
+
+// Report records the progress update for assertions.
+func (p *progressRecorder) Report(update core.ProgressUpdate) {
+	p.updates = append(p.updates, update)
+}
+
 // TestService_Run_CrashResume verifies enrichment resume after a failure.
 func TestService_Run_CrashResume(t *testing.T) {
 	ctx, addr, client := startDgraphEnrichment(t)
@@ -152,6 +162,162 @@ func TestService_Run_CrashResume(t *testing.T) {
 	}
 	if len(snapshot.DocstringEmbedding) == 0 {
 		t.Fatalf("expected docstring embedding to be written")
+	}
+}
+
+// TestService_Run_ContainerSummaries verifies package/project summaries and progress updates.
+func TestService_Run_ContainerSummaries(t *testing.T) {
+	ctx, addr, client := startDgraphEnrichment(t)
+	schema := loadSchemaEnrichment(t)
+
+	storage, err := dgraphstore.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	ledger, err := ledgerdgraph.NewLedger(client)
+	if err != nil {
+		t.Fatalf("new ledger: %v", err)
+	}
+
+	templates, err := prompts.NewTemplateStore()
+	if err != nil {
+		t.Fatalf("templates: %v", err)
+	}
+
+	enricher := &flakyEnricher{failCount: 0}
+	service, err := NewService(storage, ledger, enricher, enricher, templates, applogger.New(io.Discard))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	versionStart := int64(1)
+	projectID := "example.com/mod"
+	packageID := "example.com/mod/pkg"
+
+	project := core.Project{
+		ID:                     projectID,
+		RepoRef:                ref,
+		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
+		IntroducedVersion:      versionStart,
+		DefinitionVersionStart: versionStart,
+		DefinitionVersionEnd:   maxInt64Enrichment(),
+		Docstring:              "Project doc.",
+	}
+	pkg := core.Package{
+		ID:                     packageID,
+		ParentID:               projectID,
+		RepoRef:                ref,
+		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
+		IntroducedVersion:      versionStart,
+		DefinitionVersionStart: versionStart,
+		DefinitionVersionEnd:   maxInt64Enrichment(),
+		Docstring:              "Package doc.",
+	}
+
+	batch := core.StructuralBatch{
+		Projects: []core.Project{project},
+		Packages: []core.Package{pkg},
+		ContainsEdges: []core.ContainsEdge{
+			{ParentID: projectID, ChildID: packageID},
+		},
+	}
+	if err := storage.WriteStructural(ctx, batch); err != nil {
+		t.Fatalf("write structural: %v", err)
+	}
+
+	now := time.Now().UTC()
+	tasks := []core.IngestTask{
+		{
+			RepoRef:      ref,
+			NodeDomain:   "code",
+			TargetID:     projectID,
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+		{
+			RepoRef:      ref,
+			NodeDomain:   "code",
+			TargetID:     packageID,
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+	}
+	if err := ledger.CreateTasks(ctx, tasks); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+
+	recorder := &progressRecorder{}
+	req := Request{
+		RepoRef:             ref,
+		RunID:               "run-1",
+		VersionStart:        versionStart,
+		SummaryProvider:     "test",
+		SummaryInterface:    "unit",
+		SummaryVersion:      "v1",
+		SummaryModel:        "test-model",
+		SummaryMaxTokens:    64,
+		SummaryTemperature:  0.2,
+		EmbeddingModel:      "test-embed",
+		EmbeddingDimensions: 3,
+		Timeout:             5 * time.Second,
+		Progress:            recorder.Report,
+	}
+
+	if err := service.Run(ctx, req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+
+	for _, id := range []string{projectID, packageID} {
+		task, ok, err := ledger.GetTask(ctx, ref, id, versionStart)
+		if err != nil {
+			t.Fatalf("get task: %v", err)
+		}
+		if !ok {
+			t.Fatalf("expected task for %s", id)
+		}
+		if task.Status != core.IngestTaskEnriched {
+			t.Fatalf("expected enriched status for %s, got %s", id, task.Status)
+		}
+	}
+
+	packageSnapshots, err := storage.LookupEnrichmentSnapshots(ctx, ref, []string{packageID}, versionStart, core.EnrichmentNodePackage)
+	if err != nil {
+		t.Fatalf("lookup package snapshots: %v", err)
+	}
+	if snapshot, ok := packageSnapshots[packageID]; !ok || snapshot.Summary == "" {
+		t.Fatalf("expected package summary")
+	}
+	projectSnapshots, err := storage.LookupEnrichmentSnapshots(ctx, ref, []string{projectID}, versionStart, core.EnrichmentNodeProject)
+	if err != nil {
+		t.Fatalf("lookup project snapshots: %v", err)
+	}
+	if snapshot, ok := projectSnapshots[projectID]; !ok || snapshot.Summary == "" {
+		t.Fatalf("expected project summary")
+	}
+
+	if len(recorder.updates) == 0 {
+		t.Fatalf("expected progress updates")
+	}
+	last := recorder.updates[len(recorder.updates)-1]
+	if last.Total != 2 {
+		t.Fatalf("expected total 2, got %d", last.Total)
+	}
+	if last.Completed != 2 {
+		t.Fatalf("expected completed 2, got %d", last.Completed)
+	}
+	if last.Phase != core.ProgressPhaseEnrichment {
+		t.Fatalf("expected enrichment phase, got %q", last.Phase)
 	}
 }
 

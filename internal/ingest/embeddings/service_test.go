@@ -83,6 +83,24 @@ func (stubLogger) SetTimeFormat(string) {}
 // SetPrefix changes the log line prefix.
 func (stubLogger) SetPrefix(string) {}
 
+// progressRecorder captures progress updates for assertions.
+type progressRecorder struct {
+	updates []core.ProgressUpdate
+}
+
+// Report records the progress update.
+func (p *progressRecorder) Report(update core.ProgressUpdate) {
+	p.updates = append(p.updates, update)
+}
+
+// errorEmbedder fails all embedding requests for testing.
+type errorEmbedder struct{}
+
+// Embed returns an error for testing error handling.
+func (errorEmbedder) Embed(_ context.Context, _ core.EmbeddingRequest) (core.EmbeddingResult, error) {
+	return core.EmbeddingResult{}, context.Canceled
+}
+
 // TestService_Run_EmbedsContentAndDocstring verifies embeddings are written.
 func TestService_Run_EmbedsContentAndDocstring(t *testing.T) {
 	storage := &stubStorage{
@@ -120,6 +138,89 @@ func TestService_Run_EmbedsContentAndDocstring(t *testing.T) {
 	}
 }
 
+// TestService_Run_EmbedsPackageAndProject verifies package/project embeddings are written.
+func TestService_Run_EmbedsPackageAndProject(t *testing.T) {
+	storage := &stubStorage{
+		packageInputs: map[string]core.EnrichmentInput{
+			"pkg": {
+				ID:        "pkg",
+				NodeType:  core.EnrichmentNodePackage,
+				Docstring: "package doc",
+			},
+		},
+		projectInputs: map[string]core.EnrichmentInput{
+			"proj": {
+				ID:        "proj",
+				NodeType:  core.EnrichmentNodeProject,
+				Docstring: "project doc",
+			},
+		},
+	}
+	service, err := NewService(storage, stubEmbedder{}, stubLogger{})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	req := Request{
+		RepoRef:        core.RepoRef{RepoID: "repo", Branch: "main"},
+		VersionStart:   1,
+		PackageIDs:     []string{"pkg"},
+		ProjectIDs:     []string{"proj"},
+		EmbeddingModel: "embed",
+	}
+	if err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(storage.updates) != 2 {
+		t.Fatalf("expected two updates, got %d", len(storage.updates))
+	}
+}
+
+// TestService_Run_ProgressReporter verifies progress updates are emitted.
+func TestService_Run_ProgressReporter(t *testing.T) {
+	storage := &stubStorage{
+		blockInputs: map[string]core.EnrichmentInput{
+			"b1": {
+				ID:        "b1",
+				NodeType:  core.EnrichmentNodeBlock,
+				Content:   "content",
+				Docstring: "doc",
+			},
+			"b2": {
+				ID:       "b2",
+				NodeType: core.EnrichmentNodeBlock,
+			},
+		},
+	}
+	recorder := &progressRecorder{}
+	service, err := NewService(storage, stubEmbedder{}, stubLogger{})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	req := Request{
+		RepoRef:        core.RepoRef{RepoID: "repo", Branch: "main"},
+		VersionStart:   1,
+		BlockIDs:       []string{"b1", "b2"},
+		EmbeddingModel: "embed",
+		Progress:       recorder.Report,
+	}
+	if err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(recorder.updates) == 0 {
+		t.Fatalf("expected progress updates")
+	}
+	last := recorder.updates[len(recorder.updates)-1]
+	if last.Total != 1 {
+		t.Fatalf("expected total 1, got %d", last.Total)
+	}
+	if last.Completed != 1 {
+		t.Fatalf("expected completed 1, got %d", last.Completed)
+	}
+	if last.Phase != core.ProgressPhaseEmbeddings {
+		t.Fatalf("expected embeddings phase, got %q", last.Phase)
+	}
+}
+
 // TestService_Run_BudgetExceeded verifies call budgets are enforced.
 func TestService_Run_BudgetExceeded(t *testing.T) {
 	storage := &stubStorage{
@@ -141,6 +242,43 @@ func TestService_Run_BudgetExceeded(t *testing.T) {
 	}
 	if err := service.Run(context.Background(), req); err == nil {
 		t.Fatalf("expected budget error")
+	}
+}
+
+// TestService_Run_MissingEmbeddingModel verifies required embedding model validation.
+func TestService_Run_MissingEmbeddingModel(t *testing.T) {
+	service, err := NewService(&stubStorage{}, stubEmbedder{}, stubLogger{})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	req := Request{
+		RepoRef:      core.RepoRef{RepoID: "repo", Branch: "main"},
+		VersionStart: 1,
+	}
+	if err := service.Run(context.Background(), req); err == nil {
+		t.Fatalf("expected missing embedding model error")
+	}
+}
+
+// TestService_Run_EmbedderError verifies errors propagate from the embedder.
+func TestService_Run_EmbedderError(t *testing.T) {
+	storage := &stubStorage{
+		blockInputs: map[string]core.EnrichmentInput{
+			"b1": {ID: "b1", NodeType: core.EnrichmentNodeBlock, Content: "content"},
+		},
+	}
+	service, err := NewService(storage, errorEmbedder{}, stubLogger{})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	req := Request{
+		RepoRef:        core.RepoRef{RepoID: "repo", Branch: "main"},
+		VersionStart:   1,
+		BlockIDs:       []string{"b1"},
+		EmbeddingModel: "embed",
+	}
+	if err := service.Run(context.Background(), req); err == nil {
+		t.Fatalf("expected embedder error")
 	}
 }
 

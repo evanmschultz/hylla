@@ -290,7 +290,8 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		if err != nil {
 			return err
 		}
-		if err := s.runEmbeddingsOnly(ctx, graph, req, blockIDs, packageIDs, projectIDs); err != nil {
+		progressReporter := newIngestProgressReporter(state, enrichmentProgressStart, enrichmentProgressSpan, core.ProgressPhaseEmbeddings)
+		if err := s.runEmbeddingsOnly(ctx, graph, req, blockIDs, packageIDs, projectIDs, progressReporter); err != nil {
 			_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
 				Mode:           mode,
 				Status:         core.EnrichmentStatusFailed,
@@ -321,7 +322,8 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		if err != nil {
 			return err
 		}
-		model, err := s.runFullEnrichment(ctx, graph, req, blockIDs, packageIDs, projectIDs)
+		progressReporter := newIngestProgressReporter(state, enrichmentProgressStart, enrichmentProgressSpan, core.ProgressPhaseEnrichment)
+		model, err := s.runFullEnrichment(ctx, graph, req, blockIDs, packageIDs, projectIDs, progressReporter)
 		if err != nil {
 			_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
 				Mode:           mode,
@@ -378,7 +380,7 @@ func resolveEnrichmentMode(value string, config core.Config) (string, error) {
 }
 
 // runEmbeddingsOnly executes the embedding-only pipeline.
-func (s *mcpServer) runEmbeddingsOnly(ctx context.Context, graph *graphTarget, req structural.Request, blockIDs, packageIDs, projectIDs []string) error {
+func (s *mcpServer) runEmbeddingsOnly(ctx context.Context, graph *graphTarget, req structural.Request, blockIDs, packageIDs, projectIDs []string, progress core.ProgressReporter) error {
 	factory := newProviderFactory(s.logger, s.config)
 	embeddingRef, err := resolveEmbeddingProviderRef(s.config)
 	if err != nil {
@@ -405,11 +407,12 @@ func (s *mcpServer) runEmbeddingsOnly(ctx context.Context, graph *graphTarget, r
 		EmbeddingBudgetCalls:  s.config.Embedding.BudgetCalls,
 		EmbeddingBudgetInputs: s.config.Embedding.BudgetInputs,
 		Timeout:               s.config.Embedding.Timeout,
+		Progress:              progress,
 	})
 }
 
 // runFullEnrichment executes the full enrichment pipeline.
-func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, req structural.Request, blockIDs, packageIDs, projectIDs []string) (core.EnrichmentModel, error) {
+func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, req structural.Request, blockIDs, packageIDs, projectIDs []string, progress core.ProgressReporter) (core.EnrichmentModel, error) {
 	if strings.TrimSpace(graph.addr) == "" {
 		return core.EnrichmentModel{}, fmt.Errorf("graph dgraph addr is empty")
 	}
@@ -481,6 +484,7 @@ func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, r
 		EmbeddingBudgetCalls:  s.config.Embedding.BudgetCalls,
 		EmbeddingBudgetInputs: s.config.Embedding.BudgetInputs,
 		Timeout:               resolveTimeout(s.config),
+		Progress:              progress,
 	}); err != nil {
 		return core.EnrichmentModel{}, err
 	}

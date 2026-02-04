@@ -12,3 +12,4 @@
 - Hardened summary prompts with enums + examples and removed positional comment fields from schema.
 - Added summary repair prompt template and repair fallback path for structured output validation failures.
 - Added tests for repair prompt rendering, schema shape, and repair flow coverage.
+- Added enrichment/embedding progress reporting hooks with MCP task notifications and logging.

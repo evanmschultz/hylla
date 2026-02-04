@@ -35,23 +35,24 @@ const (
 
 // Request configures an enrichment run for a snapshot.
 type Request struct {
-	RepoRef               core.RepoRef  // RepoRef scopes the enrichment run.
-	RunID                 string        // RunID tags this enrichment run.
-	VersionStart          int64         // VersionStart is the snapshot to enrich.
-	SummaryProvider       string        // SummaryProvider identifies the summary vendor.
-	SummaryInterface      string        // SummaryInterface identifies the provider interface.
-	SummaryVersion        string        // SummaryVersion captures the model version.
-	SummaryModel          string        // SummaryModel selects the summarization model.
-	SummaryMaxTokens      int           // SummaryMaxTokens caps summary output tokens.
-	SummaryTemperature    float64       // SummaryTemperature controls sampling.
-	SummaryRetryMax       int           // SummaryRetryMax overrides provider retries (0 uses default, negative disables).
-	SummaryBudgetCalls    int           // SummaryBudgetCalls caps summary calls per run when set.
-	EmbeddingModel        string        // EmbeddingModel selects the embedding model.
-	EmbeddingDimensions   int           // EmbeddingDimensions sets vector size when supported.
-	EmbeddingRetryMax     int           // EmbeddingRetryMax overrides provider retries (0 uses default, negative disables).
-	EmbeddingBudgetCalls  int           // EmbeddingBudgetCalls caps embedding calls per run when set.
-	EmbeddingBudgetInputs int           // EmbeddingBudgetInputs caps total embedding inputs per run when set.
-	Timeout               time.Duration // Timeout bounds provider calls.
+	RepoRef               core.RepoRef          // RepoRef scopes the enrichment run.
+	RunID                 string                // RunID tags this enrichment run.
+	VersionStart          int64                 // VersionStart is the snapshot to enrich.
+	SummaryProvider       string                // SummaryProvider identifies the summary vendor.
+	SummaryInterface      string                // SummaryInterface identifies the provider interface.
+	SummaryVersion        string                // SummaryVersion captures the model version.
+	SummaryModel          string                // SummaryModel selects the summarization model.
+	SummaryMaxTokens      int                   // SummaryMaxTokens caps summary output tokens.
+	SummaryTemperature    float64               // SummaryTemperature controls sampling.
+	SummaryRetryMax       int                   // SummaryRetryMax overrides provider retries (0 uses default, negative disables).
+	SummaryBudgetCalls    int                   // SummaryBudgetCalls caps summary calls per run when set.
+	EmbeddingModel        string                // EmbeddingModel selects the embedding model.
+	EmbeddingDimensions   int                   // EmbeddingDimensions sets vector size when supported.
+	EmbeddingRetryMax     int                   // EmbeddingRetryMax overrides provider retries (0 uses default, negative disables).
+	EmbeddingBudgetCalls  int                   // EmbeddingBudgetCalls caps embedding calls per run when set.
+	EmbeddingBudgetInputs int                   // EmbeddingBudgetInputs caps total embedding inputs per run when set.
+	Timeout               time.Duration         // Timeout bounds provider calls.
+	Progress              core.ProgressReporter // Progress reports enrichment progress updates when configured.
 }
 
 // CreateTasksRequest describes the tasks to seed after structural ingest.
@@ -148,8 +149,10 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 		return err
 	}
 	if len(tasks) == 0 {
+		s.logger.Info("enrichment run skipped", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "version_start", req.VersionStart)
 		return nil
 	}
+	s.logger.Info("enrichment run starting", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "version_start", req.VersionStart, "tasks", len(tasks))
 	taskIDs := uniqueTaskIDs(tasks)
 
 	blockInputs, err := s.storage.LoadBlockEnrichmentInputs(ctx, req.RepoRef, taskIDs, req.VersionStart)
@@ -211,7 +214,11 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 	}
 
 	budget := newBudgetState(req)
-	return s.runScheduler(ctx, req, workItems, taskByID, externalSummaries, previousSnapshot, budget)
+	if err := s.runScheduler(ctx, req, workItems, taskByID, externalSummaries, previousSnapshot, budget); err != nil {
+		return err
+	}
+	s.logger.Info("enrichment run completed", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "version_start", req.VersionStart, "work_items", len(workItems))
+	return nil
 }
 
 // workItem groups tasks and dependencies for enrichment scheduling.
@@ -410,6 +417,15 @@ func (s *Service) loadExternalSummaries(ctx context.Context, repoRef core.RepoRe
 
 // runScheduler performs dependency-ready enrichment until completion.
 func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[string]*workItem, tasks map[string]core.IngestTask, externalSummaries map[string]string, previousSnapshot int64, budget *budgetState) error {
+	total := len(workItems)
+	if total > 0 {
+		s.reportProgress(req, core.ProgressUpdate{
+			Phase:     core.ProgressPhaseEnrichment,
+			Completed: 0,
+			Total:     total,
+			Message:   fmt.Sprintf("%s 0/%d", core.ProgressPhaseEnrichment, total),
+		})
+	}
 	depCounts := make(map[string]int)
 	dependents := make(map[string][]string)
 	for id, item := range workItems {
@@ -427,6 +443,7 @@ func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[s
 	sort.Strings(ready)
 
 	completed := make(map[string]string)
+	completedCount := 0
 	for len(ready) > 0 {
 		currentID := ready[0]
 		ready = ready[1:]
@@ -438,6 +455,13 @@ func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[s
 		if err != nil {
 			return err
 		}
+		completedCount++
+		s.reportProgress(req, core.ProgressUpdate{
+			Phase:     core.ProgressPhaseEnrichment,
+			Completed: completedCount,
+			Total:     total,
+			Message:   fmt.Sprintf("%s %d/%d", core.ProgressPhaseEnrichment, completedCount, total),
+		})
 		for id, summary := range summaries {
 			completed[id] = summary
 		}
