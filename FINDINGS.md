@@ -394,3 +394,10 @@ Iteration 4 changes (in progress):
 Iteration 5 notes (verification pending):
 - `just check-llm` failed during fixture clone (no network access to GitHub). Re-run required to validate changes end-to-end.
 - After code changes, re-run `inspect-graph-llm` (or full ingest) is needed to confirm docstring metrics and important_comments quality improvements, plus scheduler stall detection behavior.
+
+Iteration 6 findings (summary-empty failure dig: parseHoverContents):
+- MCP `node_full` for `internal/adapters/lsp/gopls/parseHoverContents` confirms `content` and docstring are present; the block is not enriched (no summary fields attached).
+- Ledger task for target ID shows `task_status=structural_done`, `task_attempts=1`, `task_error="structured summary failed: summary is empty"`, run_id `inspect-20260204T185019Z` (updated `2026-02-04T19:07:29Z`).
+- No raw LLM response is persisted in Dgraph/ledger for this failure; only the error string is stored, so we cannot inspect the actual payload without adding explicit response logging/persistence.
+- The func prompt template includes Source/Docstring/Identifiers and a required identifier mention, so the prompt is not empty for this block (identifier list should include `parseHoverContents`).
+- External docs attached to this block are very large (full stdlib doc blobs for `json.RawMessage`, `json.Unmarshal`, `fmt.Errorf`, `strings.TrimSpace`), which could be inflating prompts and increasing structured-output failure risk.

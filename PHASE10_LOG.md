@@ -1,3 +1,4 @@
 - 2026-02-04T09:12:10Z: Added Iteration 3 findings (structural_done tasks with attempts=0; likely scheduler leaving items unprocessed; recommend detection/error).
 - 2026-02-04T09:19:30Z: Implemented prompt + pipeline guardrails (docstring evaluation, comment filtering, scheduler stall detection) and added unit tests.
 - 2026-02-04T09:24:20Z: Ran `just test-pkg ./internal/ingest/enrichment` (ok, 73.9% coverage). `just check-llm` failed due to inability to clone fixture repo (no GitHub network access).
+- 2026-02-04T20:06:13Z: Started MCP server (`just mcp-dev`), inspected block `parseHoverContents`; task shows `structured summary failed: summary is empty` and no raw LLM payload is persisted. Noted large external docs in prompt context.
