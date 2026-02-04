@@ -87,6 +87,12 @@ ingest_version: string .
 schema_rev: string .
 current_snapshot: int .
 snapshot_ledger: string .
+ingest_snapshot: int .
+ingest_snapshot_ledger: string .
+last_structural_commit: string .
+last_embedding_commit: string .
+last_enrichment_commit: string .
+latest_tag: string .
 enrichment_models: string .
 embedding_model: string .
 enrichment_mode: string @index(hash) .
@@ -255,6 +261,12 @@ type repo.Metadata {
   schema_rev
   current_snapshot
   snapshot_ledger
+  ingest_snapshot
+  ingest_snapshot_ledger
+  last_structural_commit
+  last_embedding_commit
+  last_enrichment_commit
+  latest_tag
   enrichment_models
   embedding_model
   enrichment_mode

@@ -39,6 +39,12 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 			enrichment_models
 			embedding_model
 			enrichment_mode
+			ingest_snapshot
+			ingest_snapshot_ledger
+			last_structural_commit
+			last_embedding_commit
+			last_enrichment_commit
+			latest_tag
 			summary_available
 			embedding_mode
 			enrichment_status
@@ -53,26 +59,32 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 	}
 	var result struct {
 		Q []struct {
-			RepoID              string `json:"repo_id"`
-			Branch              string `json:"branch"`
-			RepoRef             string `json:"repo_ref"`
-			CurrentSnapshot     int64  `json:"current_snapshot"`
-			SnapshotLedger      string `json:"snapshot_ledger"`
-			LastProcessedCommit string `json:"last_processed_commit"`
-			TargetCommit        string `json:"target_commit"`
-			LastProcessedTag    string `json:"last_processed_tag"`
-			ProcessedAt         string `json:"processed_at"`
-			IngestVersion       string `json:"ingest_version"`
-			SchemaRev           string `json:"schema_rev"`
-			EnrichmentModels    string `json:"enrichment_models"`
-			EmbeddingModel      string `json:"embedding_model"`
-			EnrichmentMode      string `json:"enrichment_mode"`
-			SummaryAvailable    bool   `json:"summary_available"`
-			EmbeddingMode       string `json:"embedding_mode"`
-			EnrichmentStatus    string `json:"enrichment_status"`
-			EnrichmentError     string `json:"enrichment_error"`
-			EnrichmentStartedAt string `json:"enrichment_started_at"`
-			EnrichmentEndedAt   string `json:"enrichment_ended_at"`
+			RepoID               string `json:"repo_id"`
+			Branch               string `json:"branch"`
+			RepoRef              string `json:"repo_ref"`
+			CurrentSnapshot      int64  `json:"current_snapshot"`
+			SnapshotLedger       string `json:"snapshot_ledger"`
+			LastProcessedCommit  string `json:"last_processed_commit"`
+			TargetCommit         string `json:"target_commit"`
+			LastProcessedTag     string `json:"last_processed_tag"`
+			ProcessedAt          string `json:"processed_at"`
+			IngestVersion        string `json:"ingest_version"`
+			SchemaRev            string `json:"schema_rev"`
+			IngestSnapshot       int64  `json:"ingest_snapshot"`
+			IngestSnapshotLedger string `json:"ingest_snapshot_ledger"`
+			LastStructuralCommit string `json:"last_structural_commit"`
+			LastEmbeddingCommit  string `json:"last_embedding_commit"`
+			LastEnrichmentCommit string `json:"last_enrichment_commit"`
+			LatestTag            string `json:"latest_tag"`
+			EnrichmentModels     string `json:"enrichment_models"`
+			EmbeddingModel       string `json:"embedding_model"`
+			EnrichmentMode       string `json:"enrichment_mode"`
+			SummaryAvailable     bool   `json:"summary_available"`
+			EmbeddingMode        string `json:"embedding_mode"`
+			EnrichmentStatus     string `json:"enrichment_status"`
+			EnrichmentError      string `json:"enrichment_error"`
+			EnrichmentStartedAt  string `json:"enrichment_started_at"`
+			EnrichmentEndedAt    string `json:"enrichment_ended_at"`
 		} `json:"q"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -86,6 +98,12 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 	if strings.TrimSpace(node.SnapshotLedger) != "" {
 		if err := json.Unmarshal([]byte(node.SnapshotLedger), &ledger); err != nil {
 			return core.RepoMetadata{}, false, fmt.Errorf("decode snapshot ledger: %w", err)
+		}
+	}
+	ingestLedger := make([]core.SnapshotEntry, 0)
+	if strings.TrimSpace(node.IngestSnapshotLedger) != "" {
+		if err := json.Unmarshal([]byte(node.IngestSnapshotLedger), &ingestLedger); err != nil {
+			return core.RepoMetadata{}, false, fmt.Errorf("decode ingest snapshot ledger: %w", err)
 		}
 	}
 	processedAt := time.Time{}
@@ -107,24 +125,30 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 		}
 	}
 	return core.RepoMetadata{
-		RepoRef:             core.RepoRef{RepoID: node.RepoID, Branch: node.Branch},
-		CurrentSnapshot:     node.CurrentSnapshot,
-		SnapshotLedger:      ledger,
-		LastProcessedCommit: node.LastProcessedCommit,
-		TargetCommit:        node.TargetCommit,
-		LastProcessedTag:    node.LastProcessedTag,
-		ProcessedAt:         processedAt,
-		IngestVersion:       node.IngestVersion,
-		SchemaRev:           node.SchemaRev,
-		EnrichmentModels:    node.EnrichmentModels,
-		EmbeddingModel:      node.EmbeddingModel,
-		EnrichmentMode:      node.EnrichmentMode,
-		SummaryAvailable:    node.SummaryAvailable,
-		EmbeddingMode:       node.EmbeddingMode,
-		EnrichmentStatus:    core.EnrichmentStatus(node.EnrichmentStatus),
-		EnrichmentError:     node.EnrichmentError,
-		EnrichmentStartedAt: enrichmentStartedAt,
-		EnrichmentEndedAt:   enrichmentEndedAt,
+		RepoRef:              core.RepoRef{RepoID: node.RepoID, Branch: node.Branch},
+		CurrentSnapshot:      node.CurrentSnapshot,
+		SnapshotLedger:       ledger,
+		LastProcessedCommit:  node.LastProcessedCommit,
+		TargetCommit:         node.TargetCommit,
+		LastProcessedTag:     node.LastProcessedTag,
+		ProcessedAt:          processedAt,
+		IngestVersion:        node.IngestVersion,
+		SchemaRev:            node.SchemaRev,
+		IngestSnapshot:       node.IngestSnapshot,
+		IngestSnapshotLedger: ingestLedger,
+		LastStructuralCommit: node.LastStructuralCommit,
+		LastEmbeddingCommit:  node.LastEmbeddingCommit,
+		LastEnrichmentCommit: node.LastEnrichmentCommit,
+		LatestTag:            node.LatestTag,
+		EnrichmentModels:     node.EnrichmentModels,
+		EmbeddingModel:       node.EmbeddingModel,
+		EnrichmentMode:       node.EnrichmentMode,
+		SummaryAvailable:     node.SummaryAvailable,
+		EmbeddingMode:        node.EmbeddingMode,
+		EnrichmentStatus:     core.EnrichmentStatus(node.EnrichmentStatus),
+		EnrichmentError:      node.EnrichmentError,
+		EnrichmentStartedAt:  enrichmentStartedAt,
+		EnrichmentEndedAt:    enrichmentEndedAt,
 	}, true, nil
 }
 
@@ -163,14 +187,24 @@ func (s *Storage) UpsertRepoMetadata(ctx context.Context, metadata core.RepoMeta
 	if err != nil {
 		return fmt.Errorf("marshal snapshot ledger: %w", err)
 	}
+	ingestLedgerRaw, err := json.Marshal(metadata.IngestSnapshotLedger)
+	if err != nil {
+		return fmt.Errorf("marshal ingest snapshot ledger: %w", err)
+	}
 	builder := &strings.Builder{}
 	writeType(builder, subject, "repo.Metadata")
 	writeRepoRef(builder, subject, metadata.RepoRef)
 	writeInt(builder, subject, "current_snapshot", metadata.CurrentSnapshot)
 	writeString(builder, subject, "snapshot_ledger", string(ledgerRaw))
+	writeInt(builder, subject, "ingest_snapshot", metadata.IngestSnapshot)
+	writeString(builder, subject, "ingest_snapshot_ledger", string(ingestLedgerRaw))
 	writeString(builder, subject, "last_processed_commit", metadata.LastProcessedCommit)
 	writeString(builder, subject, "target_commit", metadata.TargetCommit)
 	writeString(builder, subject, "last_processed_tag", metadata.LastProcessedTag)
+	writeString(builder, subject, "last_structural_commit", metadata.LastStructuralCommit)
+	writeString(builder, subject, "last_embedding_commit", metadata.LastEmbeddingCommit)
+	writeString(builder, subject, "last_enrichment_commit", metadata.LastEnrichmentCommit)
+	writeString(builder, subject, "latest_tag", metadata.LatestTag)
 	writeTime(builder, subject, "processed_at", metadata.ProcessedAt)
 	writeString(builder, subject, "ingest_version", metadata.IngestVersion)
 	writeString(builder, subject, "schema_rev", metadata.SchemaRev)

@@ -189,3 +189,4 @@ Notable quirks observed:
 
 Follow-up plan:
 - See `INGEST_GUARDRAILS.md` for the ingest guardrails + duplicate-diagnosis plan.
+- Track implementation progress in `INGEST_GUARDRAILS_PROGRESS.md`.

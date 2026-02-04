@@ -1,0 +1,85 @@
+// Package cli wires CLI commands to application services.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ports"
+)
+
+// resolveEnrichmentIDs returns block, package, and project IDs for enrichment.
+func resolveEnrichmentIDs(ctx context.Context, storage ports.StoragePort, repoRef core.RepoRef, snapshot int64, batch core.StructuralBatch) ([]string, []string, []string, error) {
+	blockIDs, packageIDs, projectIDs := batchIDs(batch)
+	if len(blockIDs)+len(packageIDs)+len(projectIDs) > 0 {
+		return blockIDs, packageIDs, projectIDs, nil
+	}
+	if snapshot == 0 {
+		return nil, nil, nil, fmt.Errorf("snapshot is empty")
+	}
+	return listIDsAtSnapshot(ctx, storage, repoRef, snapshot)
+}
+
+// listIDsAtSnapshot fetches all IDs for the snapshot.
+func listIDsAtSnapshot(ctx context.Context, storage ports.StoragePort, repoRef core.RepoRef, snapshot int64) ([]string, []string, []string, error) {
+	if storage == nil {
+		return nil, nil, nil, fmt.Errorf("storage is nil")
+	}
+	if repoRef.RepoID == "" {
+		return nil, nil, nil, fmt.Errorf("repo_ref is empty")
+	}
+	if snapshot == 0 {
+		return nil, nil, nil, fmt.Errorf("snapshot is empty")
+	}
+	filter := fmt.Sprintf("eq(repo_ref, %q) AND le(version_start, %d) AND ge(version_end, %d)", repoRef.String(), snapshot, snapshot)
+	query := fmt.Sprintf(`{
+  blocks(func: type(code.Block)) @filter(%s) { id }
+  packages(func: type(code.Package)) @filter(%s) { id }
+  projects(func: type(code.Project)) @filter(%s) { id }
+}`, filter, filter, filter)
+	raw, err := storage.Query(ctx, query, nil)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var envelope struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err == nil && len(envelope.Data) > 0 {
+		raw = envelope.Data
+	}
+	var result struct {
+		Blocks   []idRecord `json:"blocks"`
+		Packages []idRecord `json:"packages"`
+		Projects []idRecord `json:"projects"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, nil, nil, fmt.Errorf("decode snapshot ids: %w", err)
+	}
+	return extractIDs(result.Blocks), extractIDs(result.Packages), extractIDs(result.Projects), nil
+}
+
+// idRecord captures an ID payload for DQL decoding.
+type idRecord struct {
+	ID string `json:"id"`
+}
+
+// extractIDs collects IDs from a list of structs.
+func extractIDs(entries []idRecord) []string {
+	ids := make([]string, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		id := strings.TrimSpace(entry.ID)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
+}

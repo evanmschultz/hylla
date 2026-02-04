@@ -3,6 +3,7 @@ package cli
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -169,11 +170,33 @@ func TestBatchIDs(t *testing.T) {
 
 // TestRunInspect_NoGoFiles verifies early error when repo has no Go files.
 func TestRunInspect_NoGoFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/test\n"), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
-	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.DefaultConfig()}
+	if _, err := runGit(contextBackground(), root, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(contextBackground(), root, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(contextBackground(), root, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if _, err := runGit(contextBackground(), root, "add", "go.mod"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(contextBackground(), root, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	storage := &stubStorage{
+		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "example.com/test", Branch: "main"}},
+		loadRepoMetadataOK: true,
+	}
+	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
 	err := runner.runInspect(contextBackground(), []string{"--repo-dir", root})
 	if err == nil || !strings.Contains(err.Error(), "no Go files") {
 		t.Fatalf("expected no Go files error, got %v", err)
@@ -182,7 +205,7 @@ func TestRunInspect_NoGoFiles(t *testing.T) {
 
 // TestRunInspect_InvalidRepo verifies invalid repo paths surface errors.
 func TestRunInspect_InvalidRepo(t *testing.T) {
-	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.DefaultConfig()}
+	runner := &Runner{logger: &stubLogger{}, storage: &stubStorage{}, config: core.DefaultConfig()}
 	err := runner.runInspect(contextBackground(), []string{"--repo-dir", filepath.Join(t.TempDir(), "missing")})
 	if err == nil || !strings.Contains(err.Error(), "stat repo dir") {
 		t.Fatalf("expected stat error, got %v", err)

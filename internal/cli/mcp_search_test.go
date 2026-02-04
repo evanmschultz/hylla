@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -100,5 +101,38 @@ func TestHandleSearch_Hybrid(t *testing.T) {
 	}
 	if response.Search.Deduped != 1 {
 		t.Fatalf("expected deduped=1, got %d", response.Search.Deduped)
+	}
+}
+
+// TestDecodeSearchHitsAny verifies multi-root search decoding.
+func TestDecodeSearchHitsAny(t *testing.T) {
+	raw := []byte(`{"data":{"blocks":[{"id":"b1","repo_ref":"repo@main"}],"packages":[{"id":"p1","repo_ref":"repo@main"}],"projects":[{"id":"proj1","repo_ref":"repo@main"}]}}`)
+	hits, err := decodeSearchHitsAny(raw, searchSourceKeyword, 10)
+	if err != nil {
+		t.Fatalf("decodeSearchHitsAny: %v", err)
+	}
+	if len(hits) != 3 {
+		t.Fatalf("expected 3 hits, got %d", len(hits))
+	}
+	for _, hit := range hits {
+		if hit.Node.NodeType == "" {
+			t.Fatalf("expected node_type to be populated")
+		}
+	}
+}
+
+// TestSummarizeRaw verifies raw payload truncation behavior.
+func TestSummarizeRaw(t *testing.T) {
+	short := summarizeRaw([]byte("ok"), 10)
+	if short != "ok" {
+		t.Fatalf("expected full string, got %q", short)
+	}
+	empty := summarizeRaw([]byte("ignored"), 0)
+	if empty != "" {
+		t.Fatalf("expected empty string, got %q", empty)
+	}
+	long := summarizeRaw([]byte("abcdefghijklmnopqrstuvwxyz"), 5)
+	if !strings.HasSuffix(long, "…") {
+		t.Fatalf("expected ellipsis suffix, got %q", long)
 	}
 }

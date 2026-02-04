@@ -558,9 +558,19 @@ func (s *mcpServer) handleGraphNav(ctx context.Context, req mcp.CallToolRequest)
 	if err != nil {
 		return toolError(err)
 	}
+	edgeField := edge
+	if inbound {
+		edgeField = "~" + edge
+	}
+	results, dedupe, err := dedupeGraphNav(raw, edgeField)
+	if err != nil {
+		return toolError(err)
+	}
 	return toolResult(map[string]any{
 		"graph_ref": graph.name,
 		"response":  json.RawMessage(raw),
+		"results":   results,
+		"dedupe":    dedupe,
 	})
 }
 

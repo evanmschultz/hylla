@@ -1,5 +1,7 @@
 # Ingest Guardrails + Duplicate Diagnostics
 
+Progress tracking: `INGEST_GUARDRAILS_PROGRESS.md`.
+
 ## Context
 
 We observed duplicate IDs in MCP search responses during structural-only runs. The likely causes are:
@@ -11,23 +13,27 @@ This document defines guardrails to prevent accidental re-ingest and a diagnosti
 
 ## Guardrails to Add
 
-1) Dirty worktree gate (default fail)
-- Add an ingest option (e.g., `allow_dirty_worktree`) that defaults to false.
-- If the repo has uncommitted or untracked changes and the option is false, abort the ingest with a clear error:
-  - Include `git status --porcelain` summary.
-  - Explain how to re-run with `allow_dirty_worktree=true` if intentionally ingesting local changes.
+1) Dirty worktree gate (hard fail)
+- Abort ingest if the repo has uncommitted or untracked changes.
+- Include `git status --porcelain` summary in the error.
 
-2) Commit hash monotonicity (all modes)
+2) Commit hash monotonicity (all modes, hard fail)
 - For each ingest mode (structural_only, embeddings_only, full_enrichment):
   - If the latest commit hash equals the last successful ingest commit for that mode, abort.
   - If the latest commit hash is older than the last successful ingest commit, abort.
-- Require an explicit override (e.g., `force=true`) to re-run the same commit.
 
 3) Diff-scoped ingest enforcement
 - Ingest should apply updates only to nodes affected by `git diff` between last ingested commit and current.
 - Add tests that verify:
   - no-op ingest when the diff is empty (no new nodes, no new run_id, no snapshot advance).
   - only changed nodes receive new versions/run_id when diff is non-empty.
+
+4) Commit-to-snapshot ledger
+- Persist a structural ingest snapshot ledger per repo branch.
+- Map commit -> snapshot for commit-filtered queries without losing version-based filtering.
+
+5) Release version tracking
+- Record latest reachable git tag as the repo release version (go.mod only stores the Go toolchain version).
 
 ## Duplicate Diagnostics
 

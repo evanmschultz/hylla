@@ -59,6 +59,7 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
     - Diff from `last_processed_commit` → `target_commit`
     - Parse/LSP/PackageInfo; build edges with facets
     - SCC + level assignment on touched subgraph
+    - Future: optional commit-range metadata per snapshot (from/to commits) for commit-filtered queries
     - Two-phase ingest + Activation:
         - Txn A Structural: close old, create new, retarget edges; mark ingest.Task `structural_done`
         - Txn B Enrichment: structured summary + embeddings; mark `enriched` with `input_digest`

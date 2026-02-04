@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/evanmschultz/hylla/internal/adapters/git/gogit"
 	dgraphledger "github.com/evanmschultz/hylla/internal/adapters/ledger/dgraph"
 	"github.com/evanmschultz/hylla/internal/adapters/lsp/gopls"
 	"github.com/evanmschultz/hylla/internal/adapters/parser/treesitter"
@@ -141,60 +142,20 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		runID = fmt.Sprintf("ingest-%s", time.Now().UTC().Format("20060102T150405Z"))
 	}
 
-	state.Update(15, 100, "collecting files")
-	files, err := collectGoFiles(repoRoot)
-	if err != nil {
-		return err
-	}
-	if len(files) == 0 {
-		return fmt.Errorf("no Go files found under %s", repoRoot)
-	}
-
-	state.Update(25, 100, "starting parser and LSP")
-	parser := treesitter.New()
-	lspCtx := ctx
-	if s.config.LSP.Timeout > 0 {
-		var cancel context.CancelFunc
-		lspCtx, cancel = context.WithTimeout(ctx, s.config.LSP.Timeout)
-		defer cancel()
-	}
-	debugLogging := s.config.LSP.DebugLogging || strings.EqualFold(s.config.CLI.LogLevel, "debug")
-	lspClient, err := gopls.New(
-		lspCtx,
-		repoRoot,
-		gopls.WithCacheDir(s.config.LSP.CacheDir),
-		gopls.WithLogger(s.logger),
-		gopls.WithDebugLogging(debugLogging),
-	)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = lspClient.Close()
-	}()
-
+	state.Update(15, 100, "loading repo metadata")
 	storage, err := graph.requireDgraphStorage()
 	if err != nil {
 		return err
 	}
-	if err := storage.InstallSchema(ctx); err != nil {
-		return fmt.Errorf("install schema: %w", err)
-	}
-	service, err := structural.NewService(parser, lspClient, storage)
+	repoRef := core.RepoRef{RepoID: repoID, Branch: branch}
+	metadata, _, err := storage.LoadRepoMetadata(ctx, repoRef)
 	if err != nil {
 		return err
 	}
-	req := structural.Request{
-		RepoRef:         core.RepoRef{RepoID: repoID, Branch: branch},
-		RunID:           runID,
-		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
-		Commit:          commit,
-		FilePaths:       files,
-		DefinitionPaths: files,
+	if err := ensureCleanWorktree(ctx, repoRoot); err != nil {
+		return err
 	}
-
-	state.Update(45, 100, "running structural ingest")
-	batch, err := service.IngestWithBatch(ctx, req)
+	latestTag, err := gitLatestTag(ctx, repoRoot)
 	if err != nil {
 		return err
 	}
@@ -203,11 +164,104 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if err != nil {
 		return err
 	}
+	if err := ensureCommitMonotonic(ctx, repoRoot, mode, lastCommitForMode(metadata, mode), commit); err != nil {
+		return err
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		return fmt.Errorf("install schema: %w", err)
+	}
+
+	diffClient := gogit.New()
+	plan, err := planStructuralIngest(ctx, repoRoot, repoRef, commit, metadata, storage, diffClient)
+	if err != nil {
+		return err
+	}
+	req := structural.Request{
+		RepoRef: repoRef,
+		RunID:   runID,
+		Version: core.VersionInterval{
+			Start: plan.VersionStart,
+			End:   maxInt64(),
+		},
+		Commit: commit,
+	}
+	batch := core.StructuralBatch{}
+	if !plan.RunStructural {
+		state.Update(45, 100, "no Go changes; skipping structural ingest")
+	}
+	if plan.RunStructural {
+		state.Update(25, 100, "starting parser and LSP")
+		parser := treesitter.New()
+		lspCtx := ctx
+		if s.config.LSP.Timeout > 0 {
+			var cancel context.CancelFunc
+			lspCtx, cancel = context.WithTimeout(ctx, s.config.LSP.Timeout)
+			defer cancel()
+		}
+		debugLogging := s.config.LSP.DebugLogging || strings.EqualFold(s.config.CLI.LogLevel, "debug")
+		lspClient, err := gopls.New(
+			lspCtx,
+			repoRoot,
+			gopls.WithCacheDir(s.config.LSP.CacheDir),
+			gopls.WithLogger(s.logger),
+			gopls.WithDebugLogging(debugLogging),
+		)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			_ = lspClient.Close()
+		}()
+		service, err := structural.NewService(parser, lspClient, storage)
+		if err != nil {
+			return err
+		}
+		state.Update(45, 100, "running structural ingest")
+		if plan.FromRev == "" {
+			files, filesErr := collectGoFiles(repoRoot)
+			if filesErr != nil {
+				return filesErr
+			}
+			if len(files) == 0 {
+				return fmt.Errorf("no Go files found under %s", repoRoot)
+			}
+			req.FilePaths = files
+			req.DefinitionPaths = files
+			batch, err = service.IngestWithBatch(ctx, req)
+		} else {
+			runner, runnerErr := structural.NewRunner(diffClient, service)
+			if runnerErr != nil {
+				return runnerErr
+			}
+			batch, err = runner.IngestRangeWithBatch(ctx, repoRoot, plan.FromRev, plan.ToRev, req)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if plan.Snapshot == 0 && plan.RunStructural {
+		return fmt.Errorf("structural snapshot is empty")
+	}
+	if plan.Snapshot == 0 && !plan.RunStructural {
+		return fmt.Errorf("no structural snapshot available for %s", repoRef.String())
+	}
+	ledgerEntry := &core.SnapshotEntry{VersionInt: plan.Snapshot, Commit: commit}
+	updatedMeta, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
+		Snapshot:             plan.Snapshot,
+		LedgerEntry:          ledgerEntry,
+		LastStructuralCommit: commit,
+		LatestTag:            latestTag,
+	})
+	if err != nil {
+		return err
+	}
+	graph.setRepoMetadata(repoRef, updatedMeta, true)
 
 	state.Update(65, 100, "running enrichment")
 	var enrichmentModel *core.EnrichmentModel
 	embeddingModel := resolveEmbeddingModel(inspectOptions{}, s.config)
 	enrichmentStart := time.Now().UTC()
+	snapshot := plan.Snapshot
 	switch mode {
 	case core.EnrichmentModeStructuralOnly:
 		embeddingModel = ""
@@ -232,7 +286,11 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		}); err != nil {
 			return err
 		}
-		if err := s.runEmbeddingsOnly(ctx, graph, req, batch); err != nil {
+		blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(ctx, storage, repoRef, snapshot, batch)
+		if err != nil {
+			return err
+		}
+		if err := s.runEmbeddingsOnly(ctx, graph, req, blockIDs, packageIDs, projectIDs); err != nil {
 			_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
 				Mode:           mode,
 				Status:         core.EnrichmentStatusFailed,
@@ -243,6 +301,13 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			})
 			return err
 		}
+		if updated, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
+			LastEmbeddingCommit: commit,
+		}); err != nil {
+			return err
+		} else {
+			graph.setRepoMetadata(repoRef, updated, true)
+		}
 	case core.EnrichmentModeFull:
 		if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
 			Mode:           mode,
@@ -252,7 +317,11 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		}); err != nil {
 			return err
 		}
-		model, err := s.runFullEnrichment(ctx, graph, req, batch)
+		blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(ctx, storage, repoRef, snapshot, batch)
+		if err != nil {
+			return err
+		}
+		model, err := s.runFullEnrichment(ctx, graph, req, blockIDs, packageIDs, projectIDs)
 		if err != nil {
 			_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
 				Mode:           mode,
@@ -265,6 +334,13 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			return err
 		}
 		enrichmentModel = &model
+		if updated, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
+			LastEnrichmentCommit: commit,
+		}); err != nil {
+			return err
+		} else {
+			graph.setRepoMetadata(repoRef, updated, true)
+		}
 	default:
 		return fmt.Errorf("unknown enrichment_mode %q", mode)
 	}
@@ -302,7 +378,7 @@ func resolveEnrichmentMode(value string, config core.Config) (string, error) {
 }
 
 // runEmbeddingsOnly executes the embedding-only pipeline.
-func (s *mcpServer) runEmbeddingsOnly(ctx context.Context, graph *graphTarget, req structural.Request, batch core.StructuralBatch) error {
+func (s *mcpServer) runEmbeddingsOnly(ctx context.Context, graph *graphTarget, req structural.Request, blockIDs, packageIDs, projectIDs []string) error {
 	factory := newProviderFactory(s.logger, s.config)
 	embeddingRef, err := resolveEmbeddingProviderRef(s.config)
 	if err != nil {
@@ -316,7 +392,6 @@ func (s *mcpServer) runEmbeddingsOnly(ctx context.Context, graph *graphTarget, r
 	if err != nil {
 		return err
 	}
-	blockIDs, packageIDs, projectIDs := batchIDs(batch)
 	return service.Run(ctx, embeddings.Request{
 		RepoRef:               req.RepoRef,
 		RunID:                 req.RunID,
@@ -334,7 +409,7 @@ func (s *mcpServer) runEmbeddingsOnly(ctx context.Context, graph *graphTarget, r
 }
 
 // runFullEnrichment executes the full enrichment pipeline.
-func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, req structural.Request, batch core.StructuralBatch) (core.EnrichmentModel, error) {
+func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, req structural.Request, blockIDs, packageIDs, projectIDs []string) (core.EnrichmentModel, error) {
 	if strings.TrimSpace(graph.addr) == "" {
 		return core.EnrichmentModel{}, fmt.Errorf("graph dgraph addr is empty")
 	}
@@ -378,7 +453,6 @@ func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, r
 		return core.EnrichmentModel{}, fmt.Errorf("enrichment service: %w", err)
 	}
 
-	blockIDs, packageIDs, projectIDs := batchIDs(batch)
 	if err := service.CreateTasks(ctx, enrichment.CreateTasksRequest{
 		RepoRef:      req.RepoRef,
 		RunID:        req.RunID,

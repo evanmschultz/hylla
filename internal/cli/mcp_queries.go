@@ -130,6 +130,12 @@ func buildRepoOverviewQuery(repoRef core.RepoRef, limit int, includeSummary bool
   metadata(func: eq(repo_ref, %q)) @filter(type(repo.Metadata)) {
     repo_ref
     current_snapshot
+    ingest_snapshot
+    ingest_snapshot_ledger
+    last_structural_commit
+    last_embedding_commit
+    last_enrichment_commit
+    latest_tag
     enrichment_mode
     summary_available
     embedding_mode
@@ -286,9 +292,10 @@ func buildNodeFullQuery(repoRef core.RepoRef, nodeID string, limit int) string {
 	return fmt.Sprintf(`{
   node(func: eq(id, %q), first: 1) @filter(%s) {
     expand(_all_)
+    defines_value_of: code.defines_value_of (first: %d) @filter(%s) { id repo_ref parent_id file_path block_kind }
     callers: ~code.depends_on (first: %d) @filter(%s) { id repo_ref parent_id file_path block_kind }
     callers_pkg: ~code.depends_on_package (first: %d) @filter(%s) { id repo_ref parent_id }
     contains: ~code.contains (first: %d) @filter(%s) { id repo_ref parent_id file_path block_kind }
   }
-}`, nodeID, filter, limit, filter, limit, filter, limit, filter)
+}`, nodeID, filter, limit, filter, limit, filter, limit, filter, limit, filter)
 }

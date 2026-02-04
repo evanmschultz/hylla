@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/evanmschultz/hylla/internal/adapters/git/gogit"
 	dgraphledger "github.com/evanmschultz/hylla/internal/adapters/ledger/dgraph"
 	"github.com/evanmschultz/hylla/internal/adapters/lsp/gopls"
 	"github.com/evanmschultz/hylla/internal/adapters/parser/treesitter"
@@ -97,61 +98,117 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 		runID = fmt.Sprintf("inspect-%s", time.Now().UTC().Format("20060102T150405Z"))
 	}
 
-	files, err := collectGoFiles(repoRoot)
+	repoRef := core.RepoRef{RepoID: repoID, Branch: branch}
+	metadata, _, err := r.storage.LoadRepoMetadata(ctx, repoRef)
 	if err != nil {
 		return err
 	}
-	if len(files) == 0 {
-		return fmt.Errorf("no Go files found under %s", repoRoot)
+	if err := ensureCleanWorktree(ctx, repoRoot); err != nil {
+		return err
 	}
-
-	parser := treesitter.New()
-	lspCtx := ctx
-	if config.LSP.Timeout > 0 {
-		var cancel context.CancelFunc
-		lspCtx, cancel = context.WithTimeout(ctx, config.LSP.Timeout)
-		defer cancel()
-	}
-	debugLogging := config.LSP.DebugLogging || strings.EqualFold(config.CLI.LogLevel, "debug")
-	lspClient, err := gopls.New(
-		lspCtx,
-		repoRoot,
-		gopls.WithCacheDir(config.LSP.CacheDir),
-		gopls.WithLogger(r.logger),
-		gopls.WithDebugLogging(debugLogging),
-	)
+	latestTag, err := gitLatestTag(ctx, repoRoot)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = lspClient.Close()
-	}()
-
-	service, err := structural.NewService(parser, lspClient, r.storage)
-	if err != nil {
+	mode := core.EnrichmentModeStructuralOnly
+	if options.Enrich {
+		mode = core.EnrichmentModeFull
+	}
+	if err := ensureCommitMonotonic(ctx, repoRoot, mode, lastCommitForMode(metadata, mode), commit); err != nil {
 		return err
 	}
 	if err := r.storage.InstallSchema(ctx); err != nil {
 		return fmt.Errorf("install schema: %w", err)
 	}
-	req := structural.Request{
-		RepoRef:         core.RepoRef{RepoID: repoID, Branch: branch},
-		RunID:           runID,
-		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
-		Commit:          commit,
-		FilePaths:       files,
-		DefinitionPaths: files,
-	}
 
-	r.logger.Info("running inspect ingest", "repo_root", repoRoot, "repo_id", repoID, "branch", branch, "commit", commit, "run_id", runID)
-	batch, err := service.IngestWithBatch(ctx, req)
+	diffClient := gogit.New()
+	plan, err := planStructuralIngest(ctx, repoRoot, repoRef, commit, metadata, r.storage, diffClient)
 	if err != nil {
+		return err
+	}
+	req := structural.Request{
+		RepoRef: repoRef,
+		RunID:   runID,
+		Version: core.VersionInterval{
+			Start: plan.VersionStart,
+			End:   maxInt64(),
+		},
+		Commit: commit,
+	}
+	batch := core.StructuralBatch{}
+	if plan.RunStructural {
+		parser := treesitter.New()
+		lspCtx := ctx
+		if config.LSP.Timeout > 0 {
+			var cancel context.CancelFunc
+			lspCtx, cancel = context.WithTimeout(ctx, config.LSP.Timeout)
+			defer cancel()
+		}
+		debugLogging := config.LSP.DebugLogging || strings.EqualFold(config.CLI.LogLevel, "debug")
+		lspClient, err := gopls.New(
+			lspCtx,
+			repoRoot,
+			gopls.WithCacheDir(config.LSP.CacheDir),
+			gopls.WithLogger(r.logger),
+			gopls.WithDebugLogging(debugLogging),
+		)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			_ = lspClient.Close()
+		}()
+		service, err := structural.NewService(parser, lspClient, r.storage)
+		if err != nil {
+			return err
+		}
+		r.logger.Info("running inspect ingest", "repo_root", repoRoot, "repo_id", repoID, "branch", branch, "commit", commit, "run_id", runID)
+		if plan.FromRev == "" {
+			files, filesErr := collectGoFiles(repoRoot)
+			if filesErr != nil {
+				return filesErr
+			}
+			if len(files) == 0 {
+				return fmt.Errorf("no Go files found under %s", repoRoot)
+			}
+			req.FilePaths = files
+			req.DefinitionPaths = files
+			batch, err = service.IngestWithBatch(ctx, req)
+		} else {
+			runner, runnerErr := structural.NewRunner(diffClient, service)
+			if runnerErr != nil {
+				return runnerErr
+			}
+			batch, err = runner.IngestRangeWithBatch(ctx, repoRoot, plan.FromRev, plan.ToRev, req)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if plan.Snapshot == 0 && !plan.RunStructural {
+		return fmt.Errorf("no structural snapshot available for %s", repoRef.String())
+	}
+	if _, err := updateRepoIngestMetadata(ctx, r.storage, repoRef, repoIngestUpdate{
+		Snapshot:             plan.Snapshot,
+		LedgerEntry:          &core.SnapshotEntry{VersionInt: plan.Snapshot, Commit: commit},
+		LastStructuralCommit: commit,
+		LatestTag:            latestTag,
+	}); err != nil {
 		return err
 	}
 	if !options.Enrich {
 		return nil
 	}
-	return r.runInspectEnrichment(ctx, req, batch, options)
+	err = r.runInspectEnrichment(ctx, req, batch, options)
+	if err != nil {
+		return err
+	}
+	if _, err := updateRepoIngestMetadata(ctx, r.storage, repoRef, repoIngestUpdate{
+		LastEnrichmentCommit: commit,
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // parseInspectArgs parses inspect subcommand flags.
@@ -384,7 +441,10 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		return fmt.Errorf("enrichment service: %w", err)
 	}
 
-	blockIDs, packageIDs, projectIDs := batchIDs(batch)
+	blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(ctx, r.storage, req.RepoRef, req.Version.Start, batch)
+	if err != nil {
+		return err
+	}
 	if err := service.CreateTasks(ctx, enrichment.CreateTasksRequest{
 		RepoRef:      req.RepoRef,
 		RunID:        req.RunID,

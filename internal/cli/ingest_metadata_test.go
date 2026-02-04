@@ -1,0 +1,64 @@
+// Package cli provides tests for ingest metadata helpers.
+package cli
+
+import (
+	"context"
+	"testing"
+
+	"github.com/evanmschultz/hylla/internal/core"
+)
+
+// TestUpdateRepoIngestMetadata verifies ingest metadata updates are persisted.
+func TestUpdateRepoIngestMetadata(t *testing.T) {
+	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	storage := &stubStorage{
+		loadRepoMetadata:   core.RepoMetadata{RepoRef: repoRef},
+		loadRepoMetadataOK: true,
+	}
+	entry := core.SnapshotEntry{VersionInt: 2, Commit: "abc123"}
+	meta, err := updateRepoIngestMetadata(context.Background(), storage, repoRef, repoIngestUpdate{
+		Snapshot:             2,
+		LedgerEntry:          &entry,
+		LastStructuralCommit: "abc123",
+		LatestTag:            "v1.2.3",
+	})
+	if err != nil {
+		t.Fatalf("updateRepoIngestMetadata: %v", err)
+	}
+	if meta.IngestSnapshot != 2 {
+		t.Fatalf("expected ingest snapshot 2, got %d", meta.IngestSnapshot)
+	}
+	if len(meta.IngestSnapshotLedger) != 1 {
+		t.Fatalf("expected ingest ledger entry")
+	}
+	if storage.upsertRepoMetadata.LastStructuralCommit != "abc123" {
+		t.Fatalf("expected last structural commit to be stored")
+	}
+	if storage.upsertRepoMetadata.LatestTag != "v1.2.3" {
+		t.Fatalf("expected latest tag to be stored")
+	}
+}
+
+// TestResolveEnrichmentIDs_Fallback verifies snapshot ID lookup when batch is empty.
+func TestResolveEnrichmentIDs_Fallback(t *testing.T) {
+	storage := &stubStorage{
+		queryResponse: []byte(`{"data":{"blocks":[{"id":"b1"}],"packages":[{"id":"p1"}],"projects":[{"id":"proj1"}]}}`),
+	}
+	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(context.Background(), storage, repoRef, 7, core.StructuralBatch{})
+	if err != nil {
+		t.Fatalf("resolveEnrichmentIDs: %v", err)
+	}
+	if len(blockIDs) != 1 || blockIDs[0] != "b1" {
+		t.Fatalf("unexpected block IDs: %v", blockIDs)
+	}
+	if len(packageIDs) != 1 || packageIDs[0] != "p1" {
+		t.Fatalf("unexpected package IDs: %v", packageIDs)
+	}
+	if len(projectIDs) != 1 || projectIDs[0] != "proj1" {
+		t.Fatalf("unexpected project IDs: %v", projectIDs)
+	}
+	if storage.lastQuery == "" {
+		t.Fatalf("expected snapshot query to run")
+	}
+}

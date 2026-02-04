@@ -754,6 +754,7 @@ Current defaults:
 - `@recurse` depth is capped.
 - `expand(_all_)` is **helper-only** (ad-hoc DQL must be explicit).
 - Timeouts and cost budgets are enforced per request.
+- Structural ingest requires a clean worktree; dirty changes are not included in commit-based diffs.
 
 ### Enrichment modes (structural-only supported)
 
@@ -769,6 +770,9 @@ Repo metadata tracks enrichment availability so queries can fail fast:
 - `summary_available`
 - `embedding_mode`
 - `enrichment_models` / `embedding_model`
+- `ingest_snapshot` / `ingest_snapshot_ledger`
+- `last_structural_commit`, `last_embedding_commit`, `last_enrichment_commit`
+- `latest_tag` (release tag; Go toolchain version remains in go.mod)
 
 Embedding mode values:
 

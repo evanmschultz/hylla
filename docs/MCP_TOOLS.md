@@ -148,7 +148,7 @@ Arguments:
 - `limit` (number, optional): Max roots.
 - `graph_ref` (string, optional): Graph registry key.
 
-Response: Graph traversal payload.
+Response: Graph traversal payload plus `results` (deduped nodes) and `dedupe` counts.
 
 ### hylla.node.full
 

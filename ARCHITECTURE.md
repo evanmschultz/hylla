@@ -84,6 +84,9 @@ repo.Metadata:
 - last_processed_commit, target_commit, last_processed_tag
 - snapshot_ledger (authoritative history of snapshots)
 - current_snapshot, processed_at, schema_rev
+- ingest_snapshot, ingest_snapshot_ledger (structural ingest snapshots + commit ledger)
+- last_structural_commit, last_embedding_commit, last_enrichment_commit
+- latest_tag (release tag; Go toolchain version is in go.mod)
 - enrichment_models, embedding_model
 - enrichment_mode (structural_only|embeddings_only|full_enrichment)
 - summary_available, embedding_mode
