@@ -198,6 +198,10 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
     -   Enrichment modes: `structural_only`, `embeddings_only`, `full_enrichment`
     -   Single `hylla` binary with `mcp` subcommand; optional `hylla-mcp` shim
 
+### Notes
+
+-   Enterprise: retain full LLM failure artifacts for all Hylla-made graphs, excluding user-owned graphs by default (expect few user graphs).
+
 ### Tests
 
 -   End-to-end CLI flows and editor integration smoke tests
