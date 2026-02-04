@@ -3,3 +3,5 @@
 - 2026-02-04T09:24:20Z: Ran `just test-pkg ./internal/ingest/enrichment` (ok, 73.9% coverage). `just check-llm` failed due to inability to clone fixture repo (no GitHub network access).
 - 2026-02-04T20:06:13Z: Started MCP server (`just mcp-dev`), inspected block `parseHoverContents`; task shows `structured summary failed: summary is empty` and no raw LLM payload is persisted. Noted large external docs in prompt context.
 - 2026-02-04T20:33:14Z: Added roadmap note for enterprise failure artifacts and drafted `LLM_FAILURE_ARTIFACTS_PLAN.md` for OSS failure capture implementation steps.
+- 2026-02-04T20:47:27Z: Added structured summary failure artifact writer (always includes prompt), wired into summary retries, and gitignored `.hylla/logs/`.
+- 2026-02-04T20:59:15Z: Fixed failure artifact path resolution to anchor at repo root (avoids per-package `.hylla`), removed stray `internal/ingest/enrichment/.hylla`, reran `just check`.

@@ -665,7 +665,8 @@ func (s *Service) summarizeBlocks(ctx context.Context, req Request, prompt strin
 		"block_kind", item.BlockKind,
 		"block_ids", strings.Join(item.BlockIDs, ","),
 	}
-	payload, err := s.summarizeStructured(ctx, req, prompt, budget, logFields)
+	blockLabel := strings.Join(item.BlockIDs, ",")
+	payload, err := s.summarizeStructured(ctx, req, prompt, budget, logFields, item.NodeType, blockLabel, item.BlockKind)
 	if err != nil {
 		return "", core.DocstringAccuracyUnknown, core.DocstringCompletenessUnknown, nil, nil, nil, nil, err
 	}
@@ -707,7 +708,7 @@ func (s *Service) summarizeContainer(ctx context.Context, req Request, prompt st
 		"node_type", nodeType,
 		"node_id", nodeID,
 	}
-	payload, err := s.summarizeStructured(ctx, req, prompt, budget, logFields)
+	payload, err := s.summarizeStructured(ctx, req, prompt, budget, logFields, nodeType, nodeID, "")
 	if err != nil {
 		return summaryPayload{}, nil, nil, err
 	}
@@ -730,9 +731,10 @@ func (s *Service) summarizeContainer(ctx context.Context, req Request, prompt st
 }
 
 // summarizeStructured requests a structured summary with retries and fallback.
-func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt string, budget *budgetState, logFields []any) (summaryPayload, error) {
+func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt string, budget *budgetState, logFields []any, nodeType core.EnrichmentNodeType, nodeID string, blockKind core.BlockKind) (summaryPayload, error) {
 	attempts := retryAttempts(req.SummaryRetryMax)
 	var lastErr error
+	var artifact *summaryFailureArtifact
 	baseFields := []any{
 		"repo_ref", req.RepoRef.String(),
 		"run_id", req.RunID,
@@ -762,6 +764,7 @@ func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt s
 		})
 		if err != nil {
 			lastErr = err
+			artifact = buildSummaryFailureArtifact(req, nodeType, nodeID, blockKind, prompt, "", err, s.schemaText)
 			s.logger.Warn("structured summary request failed", append(fields, "attempt", attempt, "error", err)...)
 			continue
 		}
@@ -770,9 +773,17 @@ func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt s
 			return payload, nil
 		}
 		lastErr = err
+		artifact = buildSummaryFailureArtifact(req, nodeType, nodeID, blockKind, prompt, result.Text, err, s.schemaText)
 		s.logger.Warn("invalid structured summary payload", append(fields, "attempt", attempt, "error", err)...)
 	}
 	if lastErr != nil {
+		if artifact != nil {
+			if path, err := writeSummaryFailureArtifact(summaryFailureArtifactDir, *artifact); err != nil {
+				s.logger.Warn("failed to write summary failure artifact", append(fields, "error", err)...)
+			} else {
+				s.logger.Warn("wrote summary failure artifact", append(fields, "path", path)...)
+			}
+		}
 		return summaryPayload{}, fmt.Errorf("structured summary failed: %w", lastErr)
 	}
 	return summaryPayload{}, fmt.Errorf("structured summary failed with no response")

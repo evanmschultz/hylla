@@ -53,6 +53,7 @@ Thumbs.db
 /.hylla/config.toml
 /.hylla/graph/
 /.hylla/cache/
+/.hylla/logs/
 /PRIVATE_COSTS_NOTES.md
 coverage.out
 coverage.html
