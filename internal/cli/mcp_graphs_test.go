@@ -43,7 +43,7 @@ func TestGraphRegistry_StrictRequiresGraphRef(t *testing.T) {
 	config.MCP.DiscoverLocalGraphs = &disable
 	config.Graphs = map[string]core.GraphConfig{
 		"local":  {Backend: "dgraph", Addr: "localhost:9080"},
-		"remote": {Backend: "hylla", BaseURL: "https://api.hylla.ai", AuthEnv: "HYLLA_API_KEY"},
+		"remote": {Backend: "hylla", BaseURL: "https://api.example.com", AuthEnv: "HYLLA_API_KEY"},
 	}
 	registry, err := newGraphRegistry(&stubLogger{}, config, "schema", nil)
 	if err != nil {
@@ -65,7 +65,7 @@ func TestGraphRegistry_DefaultWhenNotStrict(t *testing.T) {
 	config.MCP.DiscoverLocalGraphs = &disable
 	config.Graphs = map[string]core.GraphConfig{
 		"local":  {Backend: "dgraph", Addr: "localhost:9080"},
-		"remote": {Backend: "hylla", BaseURL: "https://api.hylla.ai", AuthEnv: "HYLLA_API_KEY"},
+		"remote": {Backend: "hylla", BaseURL: "https://api.example.com", AuthEnv: "HYLLA_API_KEY"},
 	}
 	registry, err := newGraphRegistry(&stubLogger{}, config, "schema", nil)
 	if err != nil {

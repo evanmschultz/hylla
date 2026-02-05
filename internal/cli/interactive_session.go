@@ -1,0 +1,218 @@
+// Package cli wires CLI commands to application services.
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/charmbracelet/huh"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+
+	"github.com/evanmschultz/hylla/internal/adapters/observability/logger"
+	"github.com/evanmschultz/hylla/internal/ports"
+)
+
+// interactiveSession tracks interactive state across menu actions.
+type interactiveSession struct {
+	runner       *Runner        // runner executes CLI actions.
+	mcpServers   []*mcpInstance // mcpServers holds running MCP servers started in-session.
+	nextServerID int            // nextServerID increments for new MCP servers.
+}
+
+// newInteractiveSession builds an interactive session for the runner.
+func newInteractiveSession(runner *Runner) *interactiveSession {
+	return &interactiveSession{runner: runner}
+}
+
+// runInspect executes the inspect flow with CLI args.
+func (s *interactiveSession) runInspect(ctx context.Context, args []string) error {
+	if s == nil || s.runner == nil {
+		return fmt.Errorf("interactive session is not initialized")
+	}
+	return s.runner.runInspect(ctx, args)
+}
+
+// runMCP starts an MCP server and launches the log view.
+func (s *interactiveSession) runMCP(ctx context.Context, args []string) error {
+	if s == nil || s.runner == nil {
+		return fmt.Errorf("interactive session is not initialized")
+	}
+	options, err := parseMCPArgs(args)
+	if err != nil {
+		return err
+	}
+	instance, err := s.startMCPServer(ctx, options)
+	if err != nil {
+		return err
+	}
+	return s.showMCPLogs(ctx, instance)
+}
+
+// runDgraphStart starts a Dgraph Docker container.
+func (s *interactiveSession) runDgraphStart(ctx context.Context, options dgraphStartOptions) error {
+	if s == nil || s.runner == nil {
+		return fmt.Errorf("interactive session is not initialized")
+	}
+	return s.runner.runDgraphStart(ctx, options)
+}
+
+// runStatusView renders the interactive status screen.
+func (s *interactiveSession) runStatusView(ctx context.Context) error {
+	if s == nil || s.runner == nil {
+		return fmt.Errorf("interactive session is not initialized")
+	}
+	return s.showStatus(ctx)
+}
+
+// runLLMConfig prints the resolved LLM configuration.
+func (s *interactiveSession) runLLMConfig(ctx context.Context) error {
+	if s == nil || s.runner == nil {
+		return fmt.Errorf("interactive session is not initialized")
+	}
+	return s.runner.runLLMConfig(ctx)
+}
+
+// stopAllMCP stops all MCP servers started in this session.
+func (s *interactiveSession) stopAllMCP(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	if ctx == nil || ctx.Err() != nil {
+		ctx = context.Background()
+	}
+	shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for _, instance := range s.mcpServers {
+		if instance == nil {
+			continue
+		}
+		_ = instance.stop(shutdownCtx)
+	}
+}
+
+// startMCPServer starts an MCP server instance in the background.
+func (s *interactiveSession) startMCPServer(ctx context.Context, options mcpOptions) (*mcpInstance, error) {
+	if s == nil || s.runner == nil {
+		return nil, fmt.Errorf("interactive session is not initialized")
+	}
+	s.nextServerID++
+	instanceID := fmt.Sprintf("mcp-%02d", s.nextServerID)
+	logs := newLogBuffer(2000)
+	log := logger.New(logs)
+	log.SetPrefix(instanceID)
+	runtime, err := s.runner.buildMCPRuntime(ctx, options, log)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureTCPAddrAvailable(runtime.listenAddr); err != nil {
+		return nil, err
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runtime.httpServer.Start(runtime.listenAddr)
+	}()
+	instance := &mcpInstance{
+		ID:         instanceID,
+		Options:    options,
+		ListenAddr: runtime.listenAddr,
+		Endpoint:   runtime.endpoint,
+		StartedAt:  time.Now(),
+		Logs:       logs,
+		logger:     log,
+		errCh:      errCh,
+		server:     runtime.httpServer,
+	}
+	s.mcpServers = append(s.mcpServers, instance)
+	return instance, nil
+}
+
+// showMCPLogs renders the log view for an MCP server.
+func (s *interactiveSession) showMCPLogs(ctx context.Context, instance *mcpInstance) error {
+	if instance == nil {
+		return fmt.Errorf("mcp instance is nil")
+	}
+	view := newMCPLogView(instance)
+	result, err := view.Run()
+	if err != nil {
+		return err
+	}
+	switch result {
+	case logViewStop:
+		return instance.stop(ctx)
+	case logViewExit:
+		return huh.ErrUserAborted
+	default:
+		return nil
+	}
+}
+
+// mcpInstance tracks a running MCP server instance.
+type mcpInstance struct {
+	ID         string                          // ID identifies the instance in interactive mode.
+	Options    mcpOptions                      // Options are the MCP server options used at start.
+	ListenAddr string                          // ListenAddr is the listening address.
+	Endpoint   string                          // Endpoint is the MCP endpoint path.
+	StartedAt  time.Time                       // StartedAt is when the server started.
+	Logs       *logBuffer                      // Logs captures server output.
+	logger     ports.Logger                    // logger emits log output.
+	errCh      chan error                      // errCh captures server exit errors.
+	server     *mcpserver.StreamableHTTPServer // server handles shutdown.
+	stopOnce   bool                            // stopOnce guards stop calls.
+	stopErr    error                           // stopErr captures stop errors.
+}
+
+// status returns the current status string for the MCP instance.
+func (m *mcpInstance) status() string {
+	if m == nil {
+		return "unknown"
+	}
+	if m.isStopped() {
+		if m.stopErr != nil {
+			return "error"
+		}
+		return "stopped"
+	}
+	return "running"
+}
+
+// isStopped reports whether the server has stopped.
+func (m *mcpInstance) isStopped() bool {
+	if m == nil {
+		return true
+	}
+	select {
+	case err := <-m.errCh:
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, http.ErrServerClosed) {
+			m.stopErr = err
+		}
+		m.stopOnce = true
+		return true
+	default:
+		return m.stopOnce
+	}
+}
+
+// stop shuts down the MCP server.
+func (m *mcpInstance) stop(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	if m.stopOnce {
+		return m.stopErr
+	}
+	if m.server == nil {
+		m.stopOnce = true
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := m.server.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		m.stopErr = err
+	}
+	m.stopOnce = true
+	return m.stopErr
+}

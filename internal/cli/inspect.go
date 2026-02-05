@@ -22,26 +22,31 @@ import (
 	"github.com/evanmschultz/hylla/internal/adapters/parser/treesitter"
 	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ingest/activation"
 	"github.com/evanmschultz/hylla/internal/ingest/enrichment"
 	"github.com/evanmschultz/hylla/internal/ingest/structural"
+	"github.com/evanmschultz/hylla/internal/ports"
 	"github.com/evanmschultz/hylla/resources/prompts"
 )
 
 // inspectOptions captures configuration for the inspect command.
 type inspectOptions struct {
-	RepoDir         string // RepoDir is the local repo path.
-	RepoURL         string // RepoURL is the GitHub repo URL to clone.
-	RepoID          string // RepoID overrides module-based detection.
-	Branch          string // Branch overrides git branch detection.
-	Commit          string // Commit overrides git commit detection.
-	Ref             string // Ref selects a git ref (tag/branch/commit).
-	Version         string // Version selects a semver tag.
-	RunID           string // RunID overrides the inspect run ID.
-	Enrich          bool   // Enrich enables enrichment after structural ingest.
-	Interactive     bool   // Interactive enables prompts when version is missing.
-	SummaryProvider string // SummaryProvider overrides provider selection.
-	SummaryModel    string // SummaryModel overrides the summary model.
-	EmbeddingModel  string // EmbeddingModel overrides the embedding model.
+	RepoDir         string             // RepoDir is the local repo path.
+	RepoURL         string             // RepoURL is the GitHub repo URL to clone.
+	RepoID          string             // RepoID overrides module-based detection.
+	Branch          string             // Branch overrides git branch detection.
+	Commit          string             // Commit overrides git commit detection.
+	Ref             string             // Ref selects a git ref (tag/branch/commit).
+	Version         string             // Version selects a semver tag.
+	RunID           string             // RunID overrides the inspect run ID.
+	Enrich          bool               // Enrich enables enrichment after structural ingest.
+	Interactive     bool               // Interactive enables prompts when version is missing.
+	GraphRef        string             // GraphRef selects a named Dgraph graph for ingest.
+	DgraphAddr      string             // DgraphAddr overrides the Dgraph gRPC address.
+	DgraphStart     dgraphStartOptions // DgraphStart configures Docker startup overrides.
+	SummaryProvider string             // SummaryProvider overrides provider selection.
+	SummaryModel    string             // SummaryModel overrides the summary model.
+	EmbeddingModel  string             // EmbeddingModel overrides the embedding model.
 }
 
 const (
@@ -58,6 +63,27 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 		return err
 	}
 	config := r.config
+	target, err := resolveInspectDgraphTarget(config, options)
+	if err != nil {
+		return err
+	}
+	if options.DgraphStart.Enabled {
+		instance, err := startInspectDgraph(ctx, target, options.DgraphStart)
+		if err != nil {
+			return err
+		}
+		target.Addr = instance.Addr
+	}
+	if err := dgraphReachabilityCheck(ctx, target.Addr); err != nil {
+		return err
+	}
+	storage := r.storage
+	if strings.TrimSpace(target.Addr) != strings.TrimSpace(config.Dgraph.Addr) {
+		storage, err = dgraphstore.NewStorage(target.Addr, r.schema)
+		if err != nil {
+			return err
+		}
+	}
 	tempBase := resolveIngestTempBase(config)
 	runID := strings.TrimSpace(options.RunID)
 	if runID == "" {
@@ -118,19 +144,42 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	latestSemver, err := gitLatestSemverTag(ctx, repoRoot)
+	if err != nil {
+		return err
+	}
+	versioned := supportsVersionSelection(latestRelease, latestSemver)
+	if source.RepoURL != "" && strings.TrimSpace(options.Version) != "" && !versioned {
+		return fmt.Errorf("version tags are not available for this repo; use --ref with a commit hash")
+	}
+	if source.RepoURL != "" && requestedRef != "" && !versioned {
+		if !isLikelyGitHash(requestedRef) {
+			return fmt.Errorf("repo has no semver tags; use --ref with a commit hash")
+		}
+	}
 
 	if source.RepoURL != "" {
 		if requestedRef == "" {
-			if options.Interactive {
-				selected, err := promptRepoRefSelection(latestRelease, latestTag)
+			if !versioned {
+				if options.Interactive {
+					selected, err := promptCommitSelection()
+					if err != nil {
+						return err
+					}
+					requestedRef = selected
+				} else {
+					return fmt.Errorf("repo has no semver tags; provide --ref with a commit hash")
+				}
+			} else if options.Interactive {
+				selected, err := promptRepoRefSelection(latestRelease, latestSemver)
 				if err != nil {
 					return err
 				}
 				requestedRef = selected
 			} else {
-				requestedRef = defaultRepoRef(latestRelease, latestTag)
+				requestedRef = defaultRepoRef(latestRelease, latestSemver)
 			}
-		} else if options.Interactive && latestRelease != "" && latestRelease != requestedRef {
+		} else if options.Interactive && versioned && latestRelease != "" && latestRelease != requestedRef {
 			useLatest, err := promptUseLatestRelease(latestRelease, requestedRef)
 			if err != nil {
 				return err
@@ -181,7 +230,7 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 	}
 
 	repoRef := core.RepoRef{RepoID: repoID, Branch: branch}
-	metadata, _, err := r.storage.LoadRepoMetadata(ctx, repoRef)
+	metadata, _, err := storage.LoadRepoMetadata(ctx, repoRef)
 	if err != nil {
 		return err
 	}
@@ -195,12 +244,12 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 	if err := ensureCommitMonotonic(ctx, repoRoot, mode, lastCommitForMode(metadata, mode), commit); err != nil {
 		return err
 	}
-	if err := r.storage.InstallSchema(ctx); err != nil {
+	if err := storage.InstallSchema(ctx); err != nil {
 		return fmt.Errorf("install schema: %w", err)
 	}
 
 	diffClient := gogit.New()
-	plan, err := planStructuralIngest(ctx, repoRoot, repoRef, commit, metadata, r.storage, diffClient)
+	plan, err := planStructuralIngest(ctx, repoRoot, repoRef, commit, metadata, storage, diffClient)
 	if err != nil {
 		return err
 	}
@@ -236,7 +285,7 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 		defer func() {
 			_ = lspClient.Close()
 		}()
-		service, err := structural.NewService(parser, lspClient, r.storage)
+		service, err := structural.NewService(parser, lspClient, storage)
 		if err != nil {
 			return err
 		}
@@ -270,7 +319,7 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := updateRepoIngestMetadata(ctx, r.storage, repoRef, repoIngestUpdate{
+	if _, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
 		Snapshot:             plan.Snapshot,
 		LedgerEntry:          &core.SnapshotEntry{VersionInt: plan.Snapshot, Commit: commit},
 		LastStructuralCommit: commit,
@@ -283,20 +332,124 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 	}
 	r.logger.Info("inspect ingest complete", "repo_ref", repoRef.String(), "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
 	if !options.Enrich {
+		now := time.Now().UTC()
+		if err := activateSnapshot(ctx, storage, target.Addr, r.logger, activation.ActivateRequest{
+			RepoRef:       repoRef,
+			RunID:         runID,
+			VersionStart:  plan.Snapshot,
+			TargetCommit:  commit,
+			DefaultBranch: branch,
+			Now:           now,
+		}); err != nil {
+			return err
+		}
+		if _, err := updateRepoEnrichmentMetadata(ctx, storage, repoRef, repoEnrichmentUpdate{
+			Mode:           core.EnrichmentModeStructuralOnly,
+			Status:         core.EnrichmentStatusSkipped,
+			StartedAt:      now,
+			EndedAt:        now,
+			EmbeddingModel: "",
+		}); err != nil {
+			return err
+		}
 		success = true
 		return nil
 	}
-	err = r.runInspectEnrichment(ctx, req, batch, options)
+	err = r.runInspectEnrichment(ctx, req, batch, options, target, storage)
 	if err != nil {
 		return err
 	}
-	if _, err := updateRepoIngestMetadata(ctx, r.storage, repoRef, repoIngestUpdate{
+	if _, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
 		LastEnrichmentCommit: commit,
 	}); err != nil {
 		return err
 	}
 	success = true
 	return nil
+}
+
+// inspectDgraphTarget captures the resolved Dgraph graph selection for inspect.
+type inspectDgraphTarget struct {
+	GraphRef string // GraphRef is the optional graph registry key.
+	Addr     string // Addr is the resolved Dgraph gRPC address.
+}
+
+// resolveInspectDgraphTarget resolves the Dgraph address for an inspect run.
+func resolveInspectDgraphTarget(config core.Config, options inspectOptions) (inspectDgraphTarget, error) {
+	graphRef := strings.TrimSpace(options.GraphRef)
+	addrOverride := strings.TrimSpace(options.DgraphAddr)
+	if graphRef != "" && addrOverride != "" {
+		return inspectDgraphTarget{}, fmt.Errorf("use either --graph or --dgraph-addr, not both")
+	}
+	addr := addrOverride
+	if graphRef != "" {
+		resolved, err := resolveGraphDgraphAddr(config, graphRef)
+		if err != nil {
+			return inspectDgraphTarget{}, err
+		}
+		addr = resolved
+	}
+	if addr == "" {
+		addr = strings.TrimSpace(config.Dgraph.Addr)
+	}
+	if addr == "" {
+		return inspectDgraphTarget{}, fmt.Errorf("dgraph address is empty")
+	}
+	return inspectDgraphTarget{GraphRef: graphRef, Addr: addr}, nil
+}
+
+// resolveGraphDgraphAddr resolves a Dgraph address for a named graph.
+func resolveGraphDgraphAddr(config core.Config, graphRef string) (string, error) {
+	graphRef = strings.TrimSpace(graphRef)
+	if graphRef == "" {
+		return "", fmt.Errorf("graph ref is empty")
+	}
+	if graphRef == "local" {
+		addr := strings.TrimSpace(config.Dgraph.Addr)
+		if addr == "" {
+			return "", fmt.Errorf("graph %q missing dgraph addr", graphRef)
+		}
+		return addr, nil
+	}
+	if config.Graphs == nil {
+		return "", fmt.Errorf("graph %q not found", graphRef)
+	}
+	graph, ok := config.Graphs[graphRef]
+	if !ok {
+		return "", fmt.Errorf("graph %q not found", graphRef)
+	}
+	backend := strings.TrimSpace(graph.Backend)
+	if backend == "" {
+		if strings.TrimSpace(graph.BaseURL) != "" {
+			backend = "hylla"
+		} else {
+			backend = "dgraph"
+		}
+	}
+	if backend != "dgraph" {
+		return "", fmt.Errorf("graph %q backend %q is not dgraph", graphRef, backend)
+	}
+	addr := strings.TrimSpace(graph.Addr)
+	if addr == "" {
+		addr = strings.TrimSpace(config.Dgraph.Addr)
+	}
+	if addr == "" {
+		return "", fmt.Errorf("graph %q missing dgraph addr", graphRef)
+	}
+	return addr, nil
+}
+
+// startInspectDgraph starts a Dgraph Docker container for inspect if needed.
+func startInspectDgraph(ctx context.Context, target inspectDgraphTarget, overrides dgraphStartOptions) (dgraphDockerInstance, error) {
+	graphTarget := dgraphGraphTarget{
+		Name: target.GraphRef,
+		Addr: target.Addr,
+	}
+	options, err := dgraphDockerOptionsForTarget(graphTarget, overrides)
+	if err != nil {
+		return dgraphDockerInstance{}, err
+	}
+	return startDgraphDocker(ctx, options)
 }
 
 // parseInspectArgs parses inspect subcommand flags.
@@ -314,6 +467,14 @@ func parseInspectArgs(args []string) (inspectOptions, error) {
 	fs.StringVar(&options.RunID, "run-id", "", "Run ID override (default: inspect-<timestamp>)")
 	fs.BoolVar(&options.Enrich, "enrich", false, "Run enrichment after structural ingest (requires API keys)")
 	fs.BoolVar(&options.Interactive, "interactive", true, "Prompt for version selection when missing")
+	fs.StringVar(&options.GraphRef, "graph", "", "Graph registry key to ingest into (dgraph only)")
+	fs.StringVar(&options.DgraphAddr, "dgraph-addr", "", "Dgraph gRPC address override (default: config)")
+	fs.BoolVar(&options.DgraphStart.Enabled, "dgraph-start", false, "Start a Dgraph Docker container before ingest")
+	fs.StringVar(&options.DgraphStart.Name, "dgraph-name", "", "Dgraph Docker container name override")
+	fs.IntVar(&options.DgraphStart.GRPCPort, "dgraph-grpc-port", 0, "Dgraph gRPC host port override")
+	fs.IntVar(&options.DgraphStart.HTTPPort, "dgraph-http-port", 0, "Dgraph HTTP host port override")
+	fs.StringVar(&options.DgraphStart.Image, "dgraph-image", "", "Dgraph Docker image override")
+	fs.StringVar(&options.DgraphStart.Volume, "dgraph-volume", "", "Dgraph Docker volume name override")
 	fs.StringVar(&options.SummaryProvider, "summary-provider", "", "Summary provider override (providers registry key)")
 	fs.StringVar(&options.SummaryModel, "summary-model", "", "Summary model override (default: config)")
 	fs.StringVar(&options.EmbeddingModel, "embedding-model", "", "Embedding model override (default: config)")
@@ -482,11 +643,11 @@ func maxInt64() int64 {
 }
 
 // runInspectEnrichment runs the enrichment pipeline after a successful inspect ingest.
-func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Request, batch core.StructuralBatch, options inspectOptions) error {
+func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Request, batch core.StructuralBatch, options inspectOptions, target inspectDgraphTarget, storage ports.StoragePort) error {
 	if r == nil {
 		return fmt.Errorf("runner is nil")
 	}
-	if strings.TrimSpace(r.config.Dgraph.Addr) == "" {
+	if strings.TrimSpace(target.Addr) == "" {
 		return fmt.Errorf("dgraph address is empty")
 	}
 
@@ -512,8 +673,24 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	summaryInterface := summaryMeta.Interface
 	summaryModel := resolveSummaryModel(options, r.config)
 	embeddingModel := resolveEmbeddingModel(options, r.config)
+	enrichmentStart := time.Now().UTC()
+	if _, err := updateRepoEnrichmentMetadata(ctx, storage, req.RepoRef, repoEnrichmentUpdate{
+		Mode:           core.EnrichmentModeFull,
+		Status:         core.EnrichmentStatusRunning,
+		StartedAt:      enrichmentStart,
+		EmbeddingModel: embeddingModel,
+	}); err != nil {
+		return err
+	}
+	modelMeta := core.EnrichmentModel{
+		Provider:    summaryProvider,
+		Interface:   summaryInterface,
+		Model:       summaryModel,
+		Version:     r.config.Enrichment.Version,
+		Temperature: r.config.Enrichment.Temperature,
+	}
 
-	ledgerClient, err := dgraphstore.Open(r.config.Dgraph.Addr)
+	ledgerClient, err := dgraphstore.Open(target.Addr)
 	if err != nil {
 		return fmt.Errorf("ledger client: %w", err)
 	}
@@ -528,12 +705,12 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	if err != nil {
 		return fmt.Errorf("template store: %w", err)
 	}
-	service, err := enrichment.NewService(r.storage, ledger, summarizer, embedder, templates, r.logger)
+	service, err := enrichment.NewService(storage, ledger, summarizer, embedder, templates, r.logger)
 	if err != nil {
 		return fmt.Errorf("enrichment service: %w", err)
 	}
 
-	blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(ctx, r.storage, req.RepoRef, req.Version.Start, batch)
+	blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(ctx, storage, req.RepoRef, req.Version.Start, batch)
 	if err != nil {
 		return err
 	}
@@ -545,10 +722,18 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		PackageIDs:   packageIDs,
 		ProjectIDs:   projectIDs,
 	}); err != nil {
+		_, _ = updateRepoEnrichmentMetadata(ctx, storage, req.RepoRef, repoEnrichmentUpdate{
+			Mode:           core.EnrichmentModeFull,
+			Status:         core.EnrichmentStatusFailed,
+			Error:          err,
+			StartedAt:      enrichmentStart,
+			EndedAt:        time.Now().UTC(),
+			EmbeddingModel: embeddingModel,
+		})
 		return fmt.Errorf("create enrichment tasks: %w", err)
 	}
 	r.logger.Info("running inspect enrichment", "repo_ref", req.RepoRef.String(), "run_id", req.RunID)
-	return service.Run(ctx, enrichment.Request{
+	if err := service.Run(ctx, enrichment.Request{
 		RepoRef:               req.RepoRef,
 		RunID:                 req.RunID,
 		VersionStart:          req.Version.Start,
@@ -566,7 +751,47 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		EmbeddingBudgetCalls:  r.config.Embedding.BudgetCalls,
 		EmbeddingBudgetInputs: r.config.Embedding.BudgetInputs,
 		Timeout:               resolveTimeout(r.config),
-	})
+	}); err != nil {
+		_, _ = updateRepoEnrichmentMetadata(ctx, storage, req.RepoRef, repoEnrichmentUpdate{
+			Mode:           core.EnrichmentModeFull,
+			Status:         core.EnrichmentStatusFailed,
+			Error:          err,
+			StartedAt:      enrichmentStart,
+			EndedAt:        time.Now().UTC(),
+			EmbeddingModel: embeddingModel,
+		})
+		return err
+	}
+	activationNow := time.Now().UTC()
+	if err := activateSnapshot(ctx, storage, target.Addr, r.logger, activation.ActivateRequest{
+		RepoRef:       req.RepoRef,
+		RunID:         req.RunID,
+		VersionStart:  req.Version.Start,
+		TargetCommit:  req.Commit,
+		DefaultBranch: req.RepoRef.Branch,
+		Now:           activationNow,
+	}); err != nil {
+		_, _ = updateRepoEnrichmentMetadata(ctx, storage, req.RepoRef, repoEnrichmentUpdate{
+			Mode:           core.EnrichmentModeFull,
+			Status:         core.EnrichmentStatusFailed,
+			Error:          err,
+			StartedAt:      enrichmentStart,
+			EndedAt:        time.Now().UTC(),
+			EmbeddingModel: embeddingModel,
+		})
+		return err
+	}
+	if _, err := updateRepoEnrichmentMetadata(ctx, storage, req.RepoRef, repoEnrichmentUpdate{
+		Mode:           core.EnrichmentModeFull,
+		Model:          &modelMeta,
+		EmbeddingModel: embeddingModel,
+		Status:         core.EnrichmentStatusComplete,
+		StartedAt:      enrichmentStart,
+		EndedAt:        activationNow,
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // batchIDs extracts unique node IDs from a structural batch.

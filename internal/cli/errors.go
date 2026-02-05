@@ -38,7 +38,7 @@ func isHyllaUsageError(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := err.Error()
+	msg := strings.ToLower(err.Error())
 	for _, prefix := range []string{
 		"flag needs an argument:",
 		"unknown flag:",

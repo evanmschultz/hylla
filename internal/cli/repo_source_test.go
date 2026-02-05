@@ -163,6 +163,29 @@ func TestResolveRepoSource_Conflicts(t *testing.T) {
 	}
 }
 
+// TestResolveRepoSource_StateMismatch verifies mismatched temp state errors.
+func TestResolveRepoSource_StateMismatch(t *testing.T) {
+	tempBase := t.TempDir()
+	runID := "run-123"
+	tempDir := ingestTempDir(runID, tempBase)
+	if err := os.MkdirAll(tempDir, 0o755); err != nil {
+		t.Fatalf("mkdir temp dir: %v", err)
+	}
+	statePath := filepath.Join(tempDir, "state.json")
+	state := tempRepoState{RepoURL: "https://github.com/example/other.git"}
+	if err := writeTempRepoState(statePath, state); err != nil {
+		t.Fatalf("write state: %v", err)
+	}
+	_, err := resolveRepoSource(repoSourceOptions{
+		RepoURL: "https://github.com/charmbracelet/fang.git",
+		RunID:   runID,
+		TempDir: tempBase,
+	})
+	if err == nil {
+		t.Fatalf("expected repo url mismatch error")
+	}
+}
+
 // TestCheckoutRepoRef verifies checking out a tag reference.
 func TestCheckoutRepoRef(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {

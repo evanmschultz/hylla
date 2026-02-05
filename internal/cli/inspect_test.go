@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +30,39 @@ func TestParseInspectArgs_Defaults(t *testing.T) {
 	}
 	if !opts.Interactive {
 		t.Fatalf("expected interactive default true")
+	}
+	if opts.GraphRef != "" {
+		t.Fatalf("expected empty graph ref, got %q", opts.GraphRef)
+	}
+	if opts.DgraphAddr != "" {
+		t.Fatalf("expected empty dgraph addr, got %q", opts.DgraphAddr)
+	}
+}
+
+// TestParseInspectArgs_Custom verifies custom inspect options.
+func TestParseInspectArgs_Custom(t *testing.T) {
+	opts, err := parseInspectArgs([]string{
+		"--repo-dir", "/tmp/repo",
+		"--graph", "graph-a",
+		"--dgraph-addr", "localhost:9191",
+		"--dgraph-start",
+		"--dgraph-name", "hylla-dgraph-a",
+		"--dgraph-grpc-port", "9191",
+		"--dgraph-http-port", "8191",
+		"--dgraph-image", "dgraph/standalone:v25.1.0",
+		"--dgraph-volume", "hylla-dgraph-data-a",
+	})
+	if err != nil {
+		t.Fatalf("parse args: %v", err)
+	}
+	if opts.GraphRef != "graph-a" {
+		t.Fatalf("graph ref = %q", opts.GraphRef)
+	}
+	if opts.DgraphAddr != "localhost:9191" {
+		t.Fatalf("dgraph addr = %q", opts.DgraphAddr)
+	}
+	if !opts.DgraphStart.Enabled || opts.DgraphStart.GRPCPort != 9191 || opts.DgraphStart.HTTPPort != 8191 {
+		t.Fatalf("unexpected dgraph start options: %#v", opts.DgraphStart)
 	}
 }
 
@@ -140,6 +174,118 @@ func TestResolveModels(t *testing.T) {
 	}
 }
 
+// TestResolveInspectDgraphTarget_Default verifies default addr resolution.
+func TestResolveInspectDgraphTarget_Default(t *testing.T) {
+	config := core.DefaultConfig()
+	target, err := resolveInspectDgraphTarget(config, inspectOptions{})
+	if err != nil {
+		t.Fatalf("resolveInspectDgraphTarget: %v", err)
+	}
+	if target.Addr != config.Dgraph.Addr {
+		t.Fatalf("addr = %q, want %q", target.Addr, config.Dgraph.Addr)
+	}
+}
+
+// TestResolveInspectDgraphTarget_GraphRef verifies graph selection.
+func TestResolveInspectDgraphTarget_GraphRef(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Graphs = core.GraphRegistry{
+		"graph-a": {Backend: "dgraph", Addr: "localhost:9191"},
+	}
+	target, err := resolveInspectDgraphTarget(config, inspectOptions{GraphRef: "graph-a"})
+	if err != nil {
+		t.Fatalf("resolveInspectDgraphTarget: %v", err)
+	}
+	if target.Addr != "localhost:9191" {
+		t.Fatalf("addr = %q, want %q", target.Addr, "localhost:9191")
+	}
+}
+
+// TestResolveInspectDgraphTarget_GraphMissing verifies missing graph errors.
+func TestResolveInspectDgraphTarget_GraphMissing(t *testing.T) {
+	config := core.DefaultConfig()
+	_, err := resolveInspectDgraphTarget(config, inspectOptions{GraphRef: "missing"})
+	if err == nil {
+		t.Fatalf("expected missing graph error")
+	}
+}
+
+// TestResolveInspectDgraphTarget_Conflict verifies conflicting overrides.
+func TestResolveInspectDgraphTarget_Conflict(t *testing.T) {
+	config := core.DefaultConfig()
+	_, err := resolveInspectDgraphTarget(config, inspectOptions{
+		GraphRef:   "local",
+		DgraphAddr: "localhost:9191",
+	})
+	if err == nil {
+		t.Fatalf("expected conflict error")
+	}
+}
+
+// TestResolveGraphDgraphAddr_LocalMissing verifies local graph errors.
+func TestResolveGraphDgraphAddr_LocalMissing(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Dgraph.Addr = ""
+	if _, err := resolveGraphDgraphAddr(config, "local"); err == nil {
+		t.Fatalf("expected error for missing dgraph addr")
+	}
+}
+
+// TestResolveGraphDgraphAddr_Hylla verifies backend mismatch errors.
+func TestResolveGraphDgraphAddr_Hylla(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Graphs = core.GraphRegistry{
+		"remote": {Backend: "hylla", BaseURL: "https://example.com"},
+	}
+	if _, err := resolveGraphDgraphAddr(config, "remote"); err == nil {
+		t.Fatalf("expected error for hylla backend")
+	}
+}
+
+// TestResolveGraphDgraphAddr_MissingAddr verifies missing addr errors.
+func TestResolveGraphDgraphAddr_MissingAddr(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Dgraph.Addr = ""
+	config.Graphs = core.GraphRegistry{
+		"graph-a": {Backend: "dgraph"},
+	}
+	if _, err := resolveGraphDgraphAddr(config, "graph-a"); err == nil {
+		t.Fatalf("expected error for missing dgraph addr")
+	}
+}
+
+// TestResolveGraphDgraphAddr_EmptyRef verifies empty ref errors.
+func TestResolveGraphDgraphAddr_EmptyRef(t *testing.T) {
+	config := core.DefaultConfig()
+	if _, err := resolveGraphDgraphAddr(config, " "); err == nil {
+		t.Fatalf("expected error for empty graph ref")
+	}
+}
+
+// TestResolveGraphDgraphAddr_NotFound verifies missing graph errors.
+func TestResolveGraphDgraphAddr_NotFound(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Graphs = core.GraphRegistry{
+		"graph-a": {Backend: "dgraph", Addr: "localhost:9191"},
+	}
+	if _, err := resolveGraphDgraphAddr(config, "graph-b"); err == nil {
+		t.Fatalf("expected error for missing graph")
+	}
+}
+
+// TestDockerNameFromGraph verifies docker container naming.
+func TestDockerNameFromGraph(t *testing.T) {
+	if got := dockerNameFromGraph(""); got != defaultDgraphName {
+		t.Fatalf("name = %q, want %q", got, defaultDgraphName)
+	}
+	if got := dockerNameFromGraph("graph-a"); got != "hylla-dgraph-graph-a" {
+		t.Fatalf("name = %q, want %q", got, "hylla-dgraph-graph-a")
+	}
+	if got := dockerNameFromGraph("Graph A"); got != "hylla-dgraph-graph-a" {
+		t.Fatalf("name = %q, want %q", got, "hylla-dgraph-graph-a")
+	}
+}
+
 // TestResolveTimeout verifies timeout selection.
 func TestResolveTimeout(t *testing.T) {
 	config := core.DefaultConfig()
@@ -179,6 +325,9 @@ func TestRunInspect_NoGoFiles(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
+	prev := dgraphReachabilityCheck
+	dgraphReachabilityCheck = func(_ context.Context, _ string) error { return nil }
+	t.Cleanup(func() { dgraphReachabilityCheck = prev })
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/test\n"), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
@@ -211,6 +360,9 @@ func TestRunInspect_NoGoFiles(t *testing.T) {
 
 // TestRunInspect_InvalidRepo verifies invalid repo paths surface errors.
 func TestRunInspect_InvalidRepo(t *testing.T) {
+	prev := dgraphReachabilityCheck
+	dgraphReachabilityCheck = func(_ context.Context, _ string) error { return nil }
+	t.Cleanup(func() { dgraphReachabilityCheck = prev })
 	runner := &Runner{logger: &stubLogger{}, storage: &stubStorage{}, config: core.DefaultConfig()}
 	err := runner.runInspect(contextBackground(), []string{"--repo-dir", filepath.Join(t.TempDir(), "missing")})
 	if err == nil || !strings.Contains(err.Error(), "stat repo dir") {
@@ -221,7 +373,7 @@ func TestRunInspect_InvalidRepo(t *testing.T) {
 // TestRunInspectEnrichment_MissingDgraph verifies early Dgraph error.
 func TestRunInspectEnrichment_MissingDgraph(t *testing.T) {
 	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.Config{}}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{})
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "dgraph address") {
 		t.Fatalf("expected dgraph address error, got %v", err)
 	}
@@ -230,7 +382,7 @@ func TestRunInspectEnrichment_MissingDgraph(t *testing.T) {
 // TestRunInspectEnrichment_NilRunner verifies nil runner handling.
 func TestRunInspectEnrichment_NilRunner(t *testing.T) {
 	var runner *Runner
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{})
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "runner is nil") {
 		t.Fatalf("expected runner nil error, got %v", err)
 	}
@@ -242,7 +394,7 @@ func TestRunInspectEnrichment_InvalidSummaryProvider(t *testing.T) {
 	config.Dgraph.Addr = "localhost:9080"
 	config.Enrichment.ProviderRef = "missing"
 	runner := &Runner{logger: &stubLogger{}, storage: nil, config: config}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{})
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "summary provider_ref") {
 		t.Fatalf("expected summary provider_ref error, got %v", err)
 	}
@@ -262,7 +414,7 @@ func TestRunInspectEnrichment_MissingEmbeddingProvider(t *testing.T) {
 	config.Enrichment.ProviderRef = "summary"
 	config.Embedding.ProviderRef = "missing"
 	runner := &Runner{logger: &stubLogger{}, storage: nil, config: config}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{})
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "provider_ref") {
 		t.Fatalf("expected provider_ref error, got %v", err)
 	}

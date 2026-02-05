@@ -321,7 +321,7 @@ func TestMergeConfig_MCPGraphs(t *testing.T) {
 		},
 		Graphs: core.GraphRegistry{
 			"local":  {Backend: "dgraph", Addr: "localhost:9080", GraphDir: "/tmp/graph"},
-			"remote": {Backend: "hylla", BaseURL: "https://api.hylla.ai", AuthEnv: "HYLLA_API_KEY"},
+			"remote": {Backend: "hylla", BaseURL: "https://api.example.com", AuthEnv: "HYLLA_API_KEY"},
 		},
 		Ingest: core.IngestConfig{
 			EnrichmentMode: core.EnrichmentModeEmbeddingsOnly,

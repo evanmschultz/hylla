@@ -4,6 +4,7 @@ package cli
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/evanmschultz/hylla/internal/core"
 )
@@ -72,5 +73,69 @@ func TestResolveEnrichmentIDs_Fallback(t *testing.T) {
 	}
 	if storage.lastQuery == "" {
 		t.Fatalf("expected snapshot query to run")
+	}
+}
+
+// TestUpdateRepoEnrichmentMetadata_CompleteFull verifies full enrichment updates metadata.
+func TestUpdateRepoEnrichmentMetadata_CompleteFull(t *testing.T) {
+	now := time.Date(2026, 2, 5, 12, 0, 0, 0, time.UTC)
+	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	storage := &stubStorage{
+		loadRepoMetadata:   core.RepoMetadata{RepoRef: repoRef},
+		loadRepoMetadataOK: true,
+	}
+	model := core.EnrichmentModel{
+		Provider:    "openai",
+		Interface:   "api",
+		Model:       "gpt-4o",
+		Version:     "2024-08-06",
+		Temperature: 0.2,
+	}
+	meta, err := updateRepoEnrichmentMetadata(context.Background(), storage, repoRef, repoEnrichmentUpdate{
+		Mode:           core.EnrichmentModeFull,
+		Model:          &model,
+		EmbeddingModel: "embed-model",
+		Status:         core.EnrichmentStatusComplete,
+		StartedAt:      now.Add(-time.Minute),
+		EndedAt:        now,
+	})
+	if err != nil {
+		t.Fatalf("updateRepoEnrichmentMetadata: %v", err)
+	}
+	if meta.EnrichmentMode != core.EnrichmentModeFull {
+		t.Fatalf("expected enrichment mode to be full")
+	}
+	if !meta.SummaryAvailable {
+		t.Fatalf("expected summaries to be available")
+	}
+	if meta.EmbeddingMode != core.EmbeddingModeSummaryContentDocstring {
+		t.Fatalf("expected embedding mode summary_content_docstring, got %s", meta.EmbeddingMode)
+	}
+	if storage.upsertRepoMetadata.EmbeddingModel != "embed-model" {
+		t.Fatalf("expected embedding model to be stored")
+	}
+	if storage.upsertRepoMetadata.EnrichmentModels == "" {
+		t.Fatalf("expected enrichment model metadata to be stored")
+	}
+	if storage.upsertRepoMetadata.EnrichmentError != "" {
+		t.Fatalf("expected enrichment error to be cleared")
+	}
+	if storage.upsertRepoMetadata.EnrichmentEndedAt.IsZero() {
+		t.Fatalf("expected enrichment ended at to be set")
+	}
+}
+
+// TestUpsertSnapshotLedger_AssignsTimestamp verifies timestamps are applied when missing.
+func TestUpsertSnapshotLedger_AssignsTimestamp(t *testing.T) {
+	entry := core.SnapshotEntry{VersionInt: 1, Commit: "abc123"}
+	ledger := upsertSnapshotLedger(nil, entry)
+	if len(ledger) != 1 {
+		t.Fatalf("expected ledger entry, got %d", len(ledger))
+	}
+	if ledger[0].Timestamp == 0 {
+		t.Fatalf("expected timestamp to be set")
+	}
+	if ledger[0].Commit != "abc123" {
+		t.Fatalf("expected commit to be preserved")
 	}
 }

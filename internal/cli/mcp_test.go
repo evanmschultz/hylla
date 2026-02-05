@@ -26,12 +26,34 @@ func TestParseMCPArgs_Defaults(t *testing.T) {
 
 // TestParseMCPArgs_Custom verifies custom MCP flag values.
 func TestParseMCPArgs_Custom(t *testing.T) {
-	options, err := parseMCPArgs([]string{"--transport", "streamablehttp", "--listen", ":9090", "--endpoint", "/x"})
+	options, err := parseMCPArgs([]string{
+		"--transport", "streamablehttp",
+		"--listen", ":9090",
+		"--endpoint", "/x",
+		"--default-graph", "graph-a",
+		"--graph", "graph-a",
+		"--graph", "graph-b",
+		"--dgraph-start",
+		"--dgraph-name", "hylla-dgraph-a",
+		"--dgraph-grpc-port", "9191",
+		"--dgraph-http-port", "8191",
+		"--dgraph-image", "dgraph/standalone:v25.1.0",
+		"--dgraph-volume", "hylla-dgraph-data-a",
+	})
 	if err != nil {
 		t.Fatalf("parseMCPArgs: %v", err)
 	}
 	if options.Transport != "streamablehttp" || options.ListenAddr != ":9090" || options.EndpointPath != "/x" {
 		t.Fatalf("unexpected options: %#v", options)
+	}
+	if options.DefaultGraph != "graph-a" {
+		t.Fatalf("default graph = %q", options.DefaultGraph)
+	}
+	if len(options.GraphRefs) != 2 {
+		t.Fatalf("expected 2 graph refs, got %d", len(options.GraphRefs))
+	}
+	if !options.DgraphStart.Enabled || options.DgraphStart.GRPCPort != 9191 || options.DgraphStart.HTTPPort != 8191 {
+		t.Fatalf("unexpected dgraph start options: %#v", options.DgraphStart)
 	}
 }
 
@@ -53,6 +75,9 @@ func TestMCPServer_ServeStdioRejected(t *testing.T) {
 
 // TestRunner_RunMCPInvalidTransport verifies runMCP returns errors for bad transport.
 func TestRunner_RunMCPInvalidTransport(t *testing.T) {
+	prev := dgraphReachabilityCheck
+	dgraphReachabilityCheck = func(_ context.Context, _ string) error { return nil }
+	t.Cleanup(func() { dgraphReachabilityCheck = prev })
 	config := defaultTestConfig()
 	disable := false
 	config.MCP.DiscoverRepoGraph = &disable

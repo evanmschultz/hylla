@@ -21,9 +21,12 @@ import (
 
 // mcpOptions captures configuration for the MCP subcommand.
 type mcpOptions struct {
-	Transport    string // Transport selects the MCP transport (streamablehttp).
-	ListenAddr   string // ListenAddr is the HTTP listen address for Streamable HTTP.
-	EndpointPath string // EndpointPath is the HTTP path for the MCP endpoint.
+	Transport    string             // Transport selects the MCP transport (streamablehttp).
+	ListenAddr   string             // ListenAddr is the HTTP listen address for Streamable HTTP.
+	EndpointPath string             // EndpointPath is the HTTP path for the MCP endpoint.
+	DefaultGraph string             // DefaultGraph overrides the configured default graph.
+	GraphRefs    []string           // GraphRefs restrict the graphs served by MCP.
+	DgraphStart  dgraphStartOptions // DgraphStart configures Docker startup overrides.
 }
 
 // runMCP starts the MCP server for the current process.
@@ -35,11 +38,14 @@ func (r *Runner) runMCP(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	server, err := newMCPServer(r.logger, r.storage, r.config, r.schema, r.options)
+	runtime, err := r.buildMCPRuntime(ctx, options, r.logger)
 	if err != nil {
 		return err
 	}
-	return server.serve(ctx, options)
+	if err := ensureTCPAddrAvailable(runtime.listenAddr); err != nil {
+		return err
+	}
+	return runtime.httpServer.Start(runtime.listenAddr)
 }
 
 // parseMCPArgs parses flags for the MCP subcommand.
@@ -54,6 +60,14 @@ func parseMCPArgs(args []string) (mcpOptions, error) {
 	fs.StringVar(&options.Transport, "transport", defaultTransport, "MCP transport (streamablehttp)")
 	fs.StringVar(&options.ListenAddr, "listen", ":8090", "Streamable HTTP listen address")
 	fs.StringVar(&options.EndpointPath, "endpoint", "/mcp", "Streamable HTTP endpoint path")
+	fs.StringVar(&options.DefaultGraph, "default-graph", "", "Default graph registry key override")
+	fs.Var(newStringSliceValue(&options.GraphRefs), "graph", "Graph registry key to serve (repeatable)")
+	fs.BoolVar(&options.DgraphStart.Enabled, "dgraph-start", false, "Start Dgraph Docker containers for graphs before serving")
+	fs.StringVar(&options.DgraphStart.Name, "dgraph-name", "", "Dgraph Docker container name override (single graph)")
+	fs.IntVar(&options.DgraphStart.GRPCPort, "dgraph-grpc-port", 0, "Dgraph gRPC host port override (single graph)")
+	fs.IntVar(&options.DgraphStart.HTTPPort, "dgraph-http-port", 0, "Dgraph HTTP host port override (single graph)")
+	fs.StringVar(&options.DgraphStart.Image, "dgraph-image", "", "Dgraph Docker image override")
+	fs.StringVar(&options.DgraphStart.Volume, "dgraph-volume", "", "Dgraph Docker volume name override")
 	if err := fs.Parse(args); err != nil {
 		return mcpOptions{}, err
 	}
@@ -95,6 +109,33 @@ func (s *mcpServer) serve(ctx context.Context, options mcpOptions) error {
 	if s == nil {
 		return fmt.Errorf("mcp server is nil")
 	}
+	httpServer, listenAddr, _, err := s.streamableHTTPServer(options)
+	if err != nil {
+		return err
+	}
+	if err := ensureTCPAddrAvailable(listenAddr); err != nil {
+		return err
+	}
+	return httpServer.Start(listenAddr)
+}
+
+// streamableHTTPServer builds the MCP Streamable HTTP server and resolves defaults.
+func (s *mcpServer) streamableHTTPServer(options mcpOptions) (*mcpserver.StreamableHTTPServer, string, string, error) {
+	if s == nil {
+		return nil, "", "", fmt.Errorf("mcp server is nil")
+	}
+	transport := strings.TrimSpace(strings.ToLower(options.Transport))
+	if transport != "" && transport != "streamablehttp" {
+		return nil, "", "", fmt.Errorf("unknown MCP transport %q", options.Transport)
+	}
+	endpoint := strings.TrimSpace(options.EndpointPath)
+	if endpoint == "" {
+		endpoint = "/mcp"
+	}
+	listenAddr := strings.TrimSpace(options.ListenAddr)
+	if listenAddr == "" {
+		listenAddr = ":8090"
+	}
 	serverOptions := []mcpserver.ServerOption{
 		mcpserver.WithToolCapabilities(true),
 		mcpserver.WithRecovery(),
@@ -105,29 +146,14 @@ func (s *mcpServer) serve(ctx context.Context, options mcpOptions) error {
 	mcpSrv := mcpserver.NewMCPServer("Hylla", "dev", serverOptions...)
 	s.registerTools(mcpSrv)
 
-	transport := strings.TrimSpace(strings.ToLower(options.Transport))
-	switch transport {
-	case "", "streamablehttp":
-		endpoint := strings.TrimSpace(options.EndpointPath)
-		if endpoint == "" {
-			endpoint = "/mcp"
-		}
-		listenAddr := strings.TrimSpace(options.ListenAddr)
-		if listenAddr == "" {
-			listenAddr = ":8090"
-		}
-
-		// Wire a custom HTTP server so we can log incoming MCP requests.
-		customServer := &http.Server{}
-		httpServer := mcpserver.NewStreamableHTTPServer(mcpSrv,
-			mcpserver.WithEndpointPath(endpoint),
-			mcpserver.WithStreamableHTTPServer(customServer),
-		)
-		customServer.Handler = s.mcpHTTPMux(endpoint, httpServer)
-		return httpServer.Start(listenAddr)
-	default:
-		return fmt.Errorf("unknown MCP transport %q", options.Transport)
-	}
+	// Wire a custom HTTP server so we can log incoming MCP requests.
+	customServer := &http.Server{}
+	httpServer := mcpserver.NewStreamableHTTPServer(mcpSrv,
+		mcpserver.WithEndpointPath(endpoint),
+		mcpserver.WithStreamableHTTPServer(customServer),
+	)
+	customServer.Handler = s.mcpHTTPMux(endpoint, httpServer)
+	return httpServer, listenAddr, endpoint, nil
 }
 
 // mcpHTTPMux returns an HTTP mux that logs MCP requests before routing them.

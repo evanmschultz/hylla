@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"testing"
 	"time"
@@ -182,5 +183,29 @@ func TestGitExactSemverTag_NonSemver(t *testing.T) {
 	}
 	if tag != "" {
 		t.Fatalf("expected empty tag, got %q", tag)
+	}
+}
+
+// TestGitCommitTime verifies commit timestamps are parsed.
+func TestGitCommitTime(t *testing.T) {
+	pathEnv := os.Getenv("PATH")
+	if pathEnv == "" {
+		pathEnv = "/usr/bin:/bin:/usr/local/bin"
+	}
+	t.Setenv("PATH", pathEnv)
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := initGitRepo(t)
+	commit, err := runGit(context.Background(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	stamp, err := gitCommitTime(context.Background(), repo, commit)
+	if err != nil {
+		t.Fatalf("gitCommitTime: %v", err)
+	}
+	if stamp.IsZero() {
+		t.Fatalf("expected non-zero commit time")
 	}
 }

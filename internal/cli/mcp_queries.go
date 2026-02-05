@@ -163,12 +163,16 @@ func buildRepoOverviewQuery(repoRef core.RepoRef, limit int, includeSummary bool
 }
 
 // keywordSearchQuery builds a DQL query for keyword search.
-func keywordSearchQuery(nodeType string, filter string, repoRef core.RepoRef, limit int) string {
+func keywordSearchQuery(nodeType string, filter string, repoRef core.RepoRef, limit int, includeSummary bool) string {
 	typeFilter := ""
 	if repoRef.RepoID != "" {
 		typeFilter = fmt.Sprintf(" @filter(eq(repo_ref, %q) AND %s AND (%s))", repoRef.String(), latestVersionFilter(), filter)
 	} else {
 		typeFilter = fmt.Sprintf(" @filter(%s AND (%s))", latestVersionFilter(), filter)
+	}
+	summaryField := ""
+	if includeSummary {
+		summaryField = "\n    summary"
 	}
 	return fmt.Sprintf(`{
   results(func: type(%s), first: %d)%s {
@@ -178,9 +182,9 @@ func keywordSearchQuery(nodeType string, filter string, repoRef core.RepoRef, li
     file_path
     block_kind
     docstring
-    summary
+%s
   }
-}`, nodeType, limit, typeFilter)
+}`, nodeType, limit, typeFilter, summaryField)
 }
 
 // buildKeywordFilter constructs an anyofterms OR filter across fields.

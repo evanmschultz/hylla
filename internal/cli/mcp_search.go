@@ -108,7 +108,8 @@ func (s *mcpServer) executeKeywordSearch(
 	if err != nil {
 		return searchExecution{}, err
 	}
-	if containsString(fields, "summary") {
+	includeSummary := containsString(fields, "summary")
+	if includeSummary {
 		if repoRef.RepoID == "" {
 			return searchExecution{}, fmt.Errorf("repo_ref is required when searching summaries")
 		}
@@ -130,20 +131,24 @@ func (s *mcpServer) executeKeywordSearch(
 		if repoRef.RepoID != "" {
 			filterClause = fmt.Sprintf("eq(repo_ref, %q) AND (%s)", repoRef.String(), filter)
 		}
+		summaryField := ""
+		if includeSummary {
+			summaryField = " summary"
+		}
 		query := fmt.Sprintf(`{
   blocks(func: type(code.Block), first: %d) @filter(%s) {
-    id repo_ref parent_id file_path block_kind docstring summary
+    id repo_ref parent_id file_path block_kind docstring%s
   }
   packages(func: type(code.Package), first: %d) @filter(%s) {
-    id repo_ref parent_id docstring summary
+    id repo_ref parent_id docstring%s
   }
   projects(func: type(code.Project), first: %d) @filter(%s) {
-    id repo_ref docstring summary
+    id repo_ref docstring%s
   }
-}`, limit, filterClause, limit, filterClause, limit, filterClause)
+}`, limit, filterClause, summaryField, limit, filterClause, summaryField, limit, filterClause, summaryField)
 		raw, err = storage.Query(ctx, query, nil)
 	} else {
-		query := keywordSearchQuery(dgraphTypeForSearch(nodeType), filter, repoRef, limit)
+		query := keywordSearchQuery(dgraphTypeForSearch(nodeType), filter, repoRef, limit, includeSummary)
 		raw, err = storage.Query(ctx, query, nil)
 	}
 	if err != nil {

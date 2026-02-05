@@ -20,6 +20,11 @@ func TestIsHyllaUsageError_Prefixes(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "bad flag syntax uppercase",
+			err:  errors.New("Bad flag syntax: ---help"),
+			want: true,
+		},
+		{
 			name: "unknown flag",
 			err:  errors.New("unknown flag: --balls"),
 			want: true,

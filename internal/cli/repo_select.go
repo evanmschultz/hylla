@@ -32,6 +32,11 @@ func defaultRepoRef(latestRelease string, latestTag string) string {
 	return "HEAD"
 }
 
+// supportsVersionSelection reports whether version tags/releases are available.
+func supportsVersionSelection(latestRelease string, latestTag string) bool {
+	return strings.TrimSpace(latestRelease) != "" || strings.TrimSpace(latestTag) != ""
+}
+
 // promptRepoRefSelection prompts for a repo ref choice.
 func promptRepoRefSelection(latestRelease string, latestTag string) (string, error) {
 	latestRelease = strings.TrimSpace(latestRelease)
@@ -69,6 +74,54 @@ func promptRepoRefSelection(latestRelease string, latestTag string) (string, err
 		return "", fmt.Errorf("ref is required")
 	}
 	return ref, nil
+}
+
+// promptCommitSelection prompts for a commit hash when version tags are unavailable.
+func promptCommitSelection() (string, error) {
+	var ref string
+	if err := huh.NewInput().
+		Title("Enter a git commit hash").
+		Description("This repo does not publish semver tags. Use a commit hash.").
+		Validate(validateCommitHash).
+		Value(&ref).
+		Run(); err != nil {
+		return "", err
+	}
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", fmt.Errorf("commit hash is required")
+	}
+	return ref, nil
+}
+
+// validateCommitHash validates that the input looks like a git commit hash.
+func validateCommitHash(value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fmt.Errorf("commit hash is required")
+	}
+	if !isLikelyGitHash(value) {
+		return fmt.Errorf("commit hash must be 7-40 hex characters")
+	}
+	return nil
+}
+
+// isLikelyGitHash reports whether the value looks like a git commit hash.
+func isLikelyGitHash(value string) bool {
+	value = strings.TrimSpace(value)
+	if len(value) < 7 || len(value) > 40 {
+		return false
+	}
+	for _, r := range value {
+		switch {
+		case r >= '0' && r <= '9':
+		case r >= 'a' && r <= 'f':
+		case r >= 'A' && r <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // promptUseLatestRelease asks whether to prefer the latest GitHub release.

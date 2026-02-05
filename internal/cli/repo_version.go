@@ -15,7 +15,7 @@ type RepoVersionInfo struct {
 	LatestTag     string // LatestTag is the latest reachable git tag.
 	LatestRelease string // LatestRelease is the latest GitHub release tag.
 	GitDescribe   string // GitDescribe is the git describe string for the commit.
-	ModuleVersion string // ModuleVersion is the Go module version for the commit.
+	ModuleVersion string // ModuleVersion is the Go module version for the commit (0 when no semver tags exist).
 }
 
 // buildRepoVersionInfo resolves version metadata for an ingested commit.
@@ -38,12 +38,16 @@ func buildRepoVersionInfo(ctx context.Context, repoRoot string, repoID string, c
 	}
 	moduleVersion := exactTag
 	if moduleVersion == "" {
-		commitTime, err := gitCommitTime(ctx, repoRoot, commit)
-		if err != nil {
-			return RepoVersionInfo{}, err
+		if latestSemver == "" {
+			moduleVersion = "0"
+		} else {
+			commitTime, err := gitCommitTime(ctx, repoRoot, commit)
+			if err != nil {
+				return RepoVersionInfo{}, err
+			}
+			major := modulePathMajor(repoID)
+			moduleVersion = pseudoVersion(latestSemver, major, commitTime, commit)
 		}
-		major := modulePathMajor(repoID)
-		moduleVersion = pseudoVersion(latestSemver, major, commitTime, commit)
 	}
 	return RepoVersionInfo{
 		Commit:        commit,

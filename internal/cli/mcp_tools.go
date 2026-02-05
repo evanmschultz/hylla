@@ -607,15 +607,71 @@ func (s *mcpServer) handleNodeFull(ctx context.Context, req mcp.CallToolRequest)
 	if err != nil {
 		return toolError(err)
 	}
+	metadata, exists, err := graph.loadRepoMetadata(ctx, repoRef)
+	if err != nil {
+		return toolError(err)
+	}
+	if !exists {
+		return toolError(fmt.Errorf("repo metadata not found for %s", repoRef.String()))
+	}
 	query := buildNodeFullQuery(repoRef, nodeID, limit)
 	raw, err := storage.Query(ctx, query, nil)
 	if err != nil {
 		return toolError(err)
 	}
+	filtered, err := redactNodeFullResponse(raw, metadata)
+	if err != nil {
+		return toolError(err)
+	}
 	return toolResult(map[string]any{
 		"graph_ref": graph.name,
-		"response":  json.RawMessage(raw),
+		"response":  json.RawMessage(filtered),
 	})
+}
+
+// redactNodeFullResponse strips summary and embedding fields that are unavailable.
+func redactNodeFullResponse(raw []byte, metadata core.RepoMetadata) ([]byte, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("decode node_full response: %w", err)
+	}
+	data := payload
+	if nested, ok := payload["data"].(map[string]any); ok {
+		data = nested
+	}
+	nodes, ok := data["node"].([]any)
+	if !ok {
+		return raw, nil
+	}
+	for _, node := range nodes {
+		fields, ok := node.(map[string]any)
+		if !ok {
+			continue
+		}
+		if !metadata.SummaryAvailable {
+			for _, field := range []string{"summary", "summary_context_ids", "docstring_accuracy", "docstring_completeness", "important_comments", "important_comment_types"} {
+				delete(fields, field)
+			}
+		}
+		switch metadata.EmbeddingMode {
+		case core.EmbeddingModeSummaryContentDocstring:
+			// Keep all embeddings.
+		case core.EmbeddingModeContentDocstring:
+			delete(fields, "summary_embedding")
+		default:
+			delete(fields, "summary_embedding")
+			delete(fields, "content_embedding")
+			delete(fields, "docstring_embedding")
+		}
+	}
+	filtered, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("encode node_full response: %w", err)
+	}
+	return filtered, nil
 }
 
 // handleTaskGet returns the current status for a task.

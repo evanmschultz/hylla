@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -23,6 +24,17 @@ type repoIngestUpdate struct {
 	LatestRelease        string              // LatestRelease is the latest GitHub release tag at ingest time.
 	ModuleVersion        string              // ModuleVersion is the Go module version for the ingested commit.
 	GitDescribe          string              // GitDescribe is the git describe output for the ingested commit.
+}
+
+// repoEnrichmentUpdate captures repo metadata changes after enrichment attempts.
+type repoEnrichmentUpdate struct {
+	Mode           string                // Mode selects the ingest enrichment mode.
+	Model          *core.EnrichmentModel // Model records summary model provenance when available.
+	EmbeddingModel string                // EmbeddingModel records the embedding model name.
+	Status         core.EnrichmentStatus // Status records the enrichment lifecycle state.
+	Error          error                 // Error records the failure causing a failed status.
+	StartedAt      time.Time             // StartedAt records when the run began.
+	EndedAt        time.Time             // EndedAt records when the run finished.
 }
 
 // updateRepoIngestMetadata applies ingest metadata changes to storage.
@@ -63,6 +75,73 @@ func updateRepoIngestMetadata(ctx context.Context, storage ports.StoragePort, re
 	}
 	if strings.TrimSpace(update.GitDescribe) != "" {
 		metadata.GitDescribe = strings.TrimSpace(update.GitDescribe)
+	}
+	if err := storage.UpsertRepoMetadata(ctx, metadata); err != nil {
+		return core.RepoMetadata{}, err
+	}
+	return metadata, nil
+}
+
+// updateRepoEnrichmentMetadata applies enrichment metadata changes to storage.
+func updateRepoEnrichmentMetadata(ctx context.Context, storage ports.StoragePort, repoRef core.RepoRef, update repoEnrichmentUpdate) (core.RepoMetadata, error) {
+	if storage == nil {
+		return core.RepoMetadata{}, fmt.Errorf("storage is nil")
+	}
+	metadata, _, err := storage.LoadRepoMetadata(ctx, repoRef)
+	if err != nil {
+		return core.RepoMetadata{}, err
+	}
+	if metadata.RepoRef.RepoID == "" {
+		metadata.RepoRef = repoRef
+	}
+	if strings.TrimSpace(update.Mode) != "" {
+		metadata.EnrichmentMode = update.Mode
+	}
+	if update.Status != "" {
+		metadata.EnrichmentStatus = update.Status
+		if update.Status == core.EnrichmentStatusRunning {
+			metadata.EnrichmentEndedAt = time.Time{}
+		}
+	}
+	if update.Error != nil {
+		metadata.EnrichmentError = update.Error.Error()
+	} else if update.Status != "" {
+		metadata.EnrichmentError = ""
+	}
+	if !update.StartedAt.IsZero() {
+		metadata.EnrichmentStartedAt = update.StartedAt
+	}
+	if !update.EndedAt.IsZero() {
+		metadata.EnrichmentEndedAt = update.EndedAt
+	}
+	switch update.Status {
+	case core.EnrichmentStatusComplete:
+		switch update.Mode {
+		case core.EnrichmentModeFull:
+			metadata.SummaryAvailable = true
+			metadata.EmbeddingMode = core.EmbeddingModeSummaryContentDocstring
+		case core.EnrichmentModeEmbeddingsOnly:
+			metadata.SummaryAvailable = false
+			metadata.EmbeddingMode = core.EmbeddingModeContentDocstring
+		default:
+			metadata.SummaryAvailable = false
+			metadata.EmbeddingMode = core.EmbeddingModeNone
+		}
+	default:
+		metadata.SummaryAvailable = false
+		metadata.EmbeddingMode = core.EmbeddingModeNone
+	}
+	if strings.TrimSpace(update.EmbeddingModel) != "" || update.Mode == core.EnrichmentModeStructuralOnly {
+		metadata.EmbeddingModel = update.EmbeddingModel
+	}
+	if update.Model != nil {
+		raw, err := json.Marshal(update.Model)
+		if err != nil {
+			return core.RepoMetadata{}, fmt.Errorf("marshal enrichment model: %w", err)
+		}
+		metadata.EnrichmentModels = string(raw)
+	} else if update.Status != core.EnrichmentStatusComplete {
+		metadata.EnrichmentModels = ""
 	}
 	if err := storage.UpsertRepoMetadata(ctx, metadata); err != nil {
 		return core.RepoMetadata{}, err

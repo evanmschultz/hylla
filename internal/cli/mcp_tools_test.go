@@ -304,7 +304,11 @@ func TestHandleGraphNav(t *testing.T) {
 
 // TestHandleNodeFull verifies node expansion queries run.
 func TestHandleNodeFull(t *testing.T) {
-	storage := &stubStorage{queryResponse: []byte(`{"data":{"node":[]}}`)}
+	storage := &stubStorage{
+		queryResponse:      []byte(`{"data":{"node":[]}}`),
+		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"}},
+		loadRepoMetadataOK: true,
+	}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{

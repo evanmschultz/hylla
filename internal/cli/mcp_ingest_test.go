@@ -74,6 +74,23 @@ func TestEmbedQueryText_MissingProvider(t *testing.T) {
 	}
 }
 
+// TestEmbedQueryText_EmptyModel verifies empty model errors after provider resolution.
+func TestEmbedQueryText_EmptyModel(t *testing.T) {
+	server := newTestMCPServer(&stubStorage{})
+	server.config.Providers = core.ProviderRegistry{
+		"embed": {
+			Type:      "openai",
+			APIKeyEnv: "TEST_API_KEY",
+		},
+	}
+	server.config.Embedding.ProviderRef = "embed"
+	server.config.Embedding.Model = ""
+	t.Setenv("TEST_API_KEY", "dummy-key")
+	if _, err := server.embedQueryText(context.Background(), "text", ""); err == nil {
+		t.Fatalf("expected empty model error")
+	}
+}
+
 // TestHandleIngest_NilServer verifies nil server handling.
 func TestHandleIngest_NilServer(t *testing.T) {
 	var server *mcpServer
@@ -86,10 +103,58 @@ func TestHandleIngest_NilServer(t *testing.T) {
 	}
 }
 
+// TestHandleIngest_InvalidRepoURL verifies invalid repo URLs return errors.
+func TestHandleIngest_InvalidRepoURL(t *testing.T) {
+	server := newTestMCPServer(&stubStorage{})
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"repo_url": "not-a-url",
+			},
+		},
+	}
+	result, err := server.handleIngest(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleIngest: %v", err)
+	}
+	if result == nil || !result.IsError {
+		t.Fatalf("expected error result")
+	}
+}
+
 // TestTaskNotifierFromContext_NoServer verifies notifier is nil without MCP server context.
 func TestTaskNotifierFromContext_NoServer(t *testing.T) {
 	if notifier := taskNotifierFromContext(&stubLogger{}, context.Background(), ""); notifier != nil {
 		t.Fatalf("expected nil notifier without MCP server context")
+	}
+}
+
+// TestRunFullEnrichment_EmptyAddr verifies missing graph addresses fail fast.
+func TestRunFullEnrichment_EmptyAddr(t *testing.T) {
+	server := newTestMCPServer(&stubStorage{})
+	_, err := server.runFullEnrichment(context.Background(), &graphTarget{}, structuralRequest(), nil, nil, nil, nil)
+	if err == nil {
+		t.Fatalf("expected empty addr error")
+	}
+}
+
+// TestRunEmbeddingsOnly_MissingProvider verifies embedding-only runs fail without a provider.
+func TestRunEmbeddingsOnly_MissingProvider(t *testing.T) {
+	server := newTestMCPServer(&stubStorage{})
+	server.config.Providers = core.ProviderRegistry{}
+	server.config.Embedding.ProviderRef = ""
+	err := server.runEmbeddingsOnly(context.Background(), &graphTarget{storage: &stubStorage{}}, structuralRequest(), nil, nil, nil, nil)
+	if err == nil {
+		t.Fatalf("expected missing provider error")
+	}
+}
+
+// TestRunIngest_MissingRepoSource verifies missing repo inputs fail fast.
+func TestRunIngest_MissingRepoSource(t *testing.T) {
+	server := newTestMCPServer(&stubStorage{})
+	graph := &graphTarget{name: "local", backend: "dgraph", storage: &stubStorage{}}
+	if err := server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{}); err == nil {
+		t.Fatalf("expected missing repo source error")
 	}
 }
 

@@ -26,10 +26,30 @@ type stubStorage struct {
 	loadRepoMetadataCalls int
 	upsertRepoMetadata    core.RepoMetadata
 	upsertRepoMetadataErr error
+	// ledgerTasks holds tasks returned by ListTasks.
+	ledgerTasks []core.IngestTask
+	// ledgerListErr overrides ListTasks errors.
+	ledgerListErr error
+	// ledgerGetTask stores the task returned by GetTask.
+	ledgerGetTask core.IngestTask
+	// ledgerGetTaskOK reports whether GetTask should return a result.
+	ledgerGetTaskOK bool
+	// ledgerGetTaskErr overrides GetTask errors.
+	ledgerGetTaskErr error
+	// ledgerLatestTask stores the task returned by LatestTask.
+	ledgerLatestTask core.IngestTask
+	// ledgerLatestTaskOK reports whether LatestTask should return a result.
+	ledgerLatestTaskOK bool
+	// ledgerLatestTaskErr overrides LatestTask errors.
+	ledgerLatestTaskErr error
 }
 
 // Ensure stubStorage satisfies StoragePort.
-var _ ports.StoragePort = (*stubStorage)(nil)
+var (
+	_ ports.StoragePort = (*stubStorage)(nil)
+	// Ensure stubStorage satisfies LedgerPort.
+	_ ports.LedgerPort = (*stubStorage)(nil)
+)
 
 // InstallSchema records the request and returns the configured error.
 func (s *stubStorage) InstallSchema(_ context.Context) error {
@@ -233,4 +253,45 @@ func (s *stubStorage) CopyBranch(_ context.Context, _ core.RepoRef, _ core.RepoR
 // DeleteBranch is a no-op for tests.
 func (s *stubStorage) DeleteBranch(_ context.Context, _ core.RepoRef) error {
 	return nil
+}
+
+// CreateTasks records tasks for ledger tests.
+func (s *stubStorage) CreateTasks(_ context.Context, tasks []core.IngestTask) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	s.ledgerTasks = append(s.ledgerTasks, tasks...)
+	return nil
+}
+
+// UpdateTask is a no-op for ledger tests.
+func (s *stubStorage) UpdateTask(_ context.Context, _ core.IngestTaskUpdate) error {
+	return nil
+}
+
+// ListTasks returns configured ledger tasks for tests.
+func (s *stubStorage) ListTasks(_ context.Context, _ core.RepoRef, _ int64, _ []core.IngestTaskStatus) ([]core.IngestTask, error) {
+	if s.ledgerListErr != nil {
+		return nil, s.ledgerListErr
+	}
+	if s.ledgerTasks == nil {
+		return nil, nil
+	}
+	return append([]core.IngestTask(nil), s.ledgerTasks...), nil
+}
+
+// GetTask returns the configured ledger task for tests.
+func (s *stubStorage) GetTask(_ context.Context, _ core.RepoRef, _ string, _ int64) (core.IngestTask, bool, error) {
+	if s.ledgerGetTaskErr != nil {
+		return core.IngestTask{}, false, s.ledgerGetTaskErr
+	}
+	return s.ledgerGetTask, s.ledgerGetTaskOK, nil
+}
+
+// LatestTask returns the configured latest ledger task for tests.
+func (s *stubStorage) LatestTask(_ context.Context, _ core.RepoRef, _ string, _ int64) (core.IngestTask, bool, error) {
+	if s.ledgerLatestTaskErr != nil {
+		return core.IngestTask{}, false, s.ledgerLatestTaskErr
+	}
+	return s.ledgerLatestTask, s.ledgerLatestTaskOK, nil
 }

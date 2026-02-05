@@ -3,7 +3,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/evanmschultz/hylla/internal/adapters/parser/treesitter"
 	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ingest/activation"
 	"github.com/evanmschultz/hylla/internal/ingest/embeddings"
 	"github.com/evanmschultz/hylla/internal/ingest/enrichment"
 	"github.com/evanmschultz/hylla/internal/ingest/structural"
@@ -59,7 +59,7 @@ func (s *mcpServer) handleIngest(ctx context.Context, req mcp.CallToolRequest) (
 			"repo_url":       repo.CloneURL,
 			"latest_release": latestRelease,
 			"default_ref":    defaultRepoRef(latestRelease, ""),
-			"message":        "Provide version or ref to continue ingest.",
+			"message":        "Provide a ref (commit hash recommended) or version tag to continue ingest.",
 		}
 		return toolResult(response)
 	}
@@ -174,6 +174,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		return fmt.Errorf("ref/version requires repo_url or a locally checked-out repo at that ref")
 	}
 	latestRelease := ""
+	var latestTag string
 	if source.RepoURL != "" {
 		release, err := latestGitHubRelease(ctx, source.Owner, source.Name)
 		if err != nil {
@@ -182,13 +183,25 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			latestRelease = release
 		}
 	}
-	latestTag, err := gitLatestTag(ctx, repoRoot)
+	latestSemver, err := gitLatestSemverTag(ctx, repoRoot)
 	if err != nil {
 		return err
 	}
+	versioned := supportsVersionSelection(latestRelease, latestSemver)
+	if source.RepoURL != "" && strings.TrimSpace(args.Version) != "" && !versioned {
+		return fmt.Errorf("version tags are not available for this repo; use ref with a commit hash")
+	}
+	if source.RepoURL != "" && requestedRef != "" && !versioned {
+		if !isLikelyGitHash(requestedRef) {
+			return fmt.Errorf("repo has no semver tags; use ref with a commit hash")
+		}
+	}
 	if source.RepoURL != "" {
 		if requestedRef == "" {
-			requestedRef = defaultRepoRef(latestRelease, latestTag)
+			if !versioned {
+				return fmt.Errorf("repo has no semver tags; provide ref with a commit hash")
+			}
+			requestedRef = defaultRepoRef(latestRelease, latestSemver)
 		}
 		if requestedRef != "" {
 			checkedCommit, err := checkoutRepoRef(repoRoot, requestedRef)
@@ -361,12 +374,31 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	switch mode {
 	case core.EnrichmentModeStructuralOnly:
 		embeddingModel = ""
+		activationNow := time.Now().UTC()
+		if err := activateSnapshot(ctx, storage, graph.addr, s.logger, activation.ActivateRequest{
+			RepoRef:       req.RepoRef,
+			RunID:         req.RunID,
+			VersionStart:  snapshot,
+			TargetCommit:  commit,
+			DefaultBranch: branch,
+			Now:           activationNow,
+		}); err != nil {
+			_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+				Mode:           mode,
+				Status:         core.EnrichmentStatusFailed,
+				Error:          err,
+				StartedAt:      enrichmentStart,
+				EndedAt:        time.Now().UTC(),
+				EmbeddingModel: embeddingModel,
+			})
+			return err
+		}
 		state.Update(90, 100, "updating repo metadata")
 		if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
 			Mode:           mode,
 			Status:         core.EnrichmentStatusSkipped,
 			StartedAt:      enrichmentStart,
-			EndedAt:        enrichmentStart,
+			EndedAt:        activationNow,
 			EmbeddingModel: embeddingModel,
 		}); err != nil {
 			return err
@@ -407,6 +439,25 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		} else {
 			graph.setRepoMetadata(repoRef, updated, true)
 		}
+		activationNow := time.Now().UTC()
+		if err := activateSnapshot(ctx, storage, graph.addr, s.logger, activation.ActivateRequest{
+			RepoRef:       req.RepoRef,
+			RunID:         req.RunID,
+			VersionStart:  snapshot,
+			TargetCommit:  commit,
+			DefaultBranch: branch,
+			Now:           activationNow,
+		}); err != nil {
+			_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+				Mode:           mode,
+				Status:         core.EnrichmentStatusFailed,
+				Error:          err,
+				StartedAt:      enrichmentStart,
+				EndedAt:        time.Now().UTC(),
+				EmbeddingModel: embeddingModel,
+			})
+			return err
+		}
 	case core.EnrichmentModeFull:
 		if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
 			Mode:           mode,
@@ -440,6 +491,25 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			return err
 		} else {
 			graph.setRepoMetadata(repoRef, updated, true)
+		}
+		activationNow := time.Now().UTC()
+		if err := activateSnapshot(ctx, storage, graph.addr, s.logger, activation.ActivateRequest{
+			RepoRef:       req.RepoRef,
+			RunID:         req.RunID,
+			VersionStart:  snapshot,
+			TargetCommit:  commit,
+			DefaultBranch: branch,
+			Now:           activationNow,
+		}); err != nil {
+			_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+				Mode:           mode,
+				Status:         core.EnrichmentStatusFailed,
+				Error:          err,
+				StartedAt:      enrichmentStart,
+				EndedAt:        time.Now().UTC(),
+				EmbeddingModel: embeddingModel,
+			})
+			return err
 		}
 	default:
 		return fmt.Errorf("unknown enrichment_mode %q", mode)
@@ -597,80 +667,14 @@ func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, r
 	}, nil
 }
 
-// repoEnrichmentUpdate captures repo metadata changes after enrichment attempts.
-type repoEnrichmentUpdate struct {
-	Mode           string                // Mode selects the ingest enrichment mode.
-	Model          *core.EnrichmentModel // Model records summary model provenance when available.
-	EmbeddingModel string                // EmbeddingModel records the embedding model name.
-	Status         core.EnrichmentStatus // Status records the enrichment lifecycle state.
-	Error          error                 // Error records the failure causing a failed status.
-	StartedAt      time.Time             // StartedAt records when the run began.
-	EndedAt        time.Time             // EndedAt records when the run finished.
-}
-
 // updateRepoMetadata writes enrichment availability for the repo.
 func (s *mcpServer) updateRepoMetadata(ctx context.Context, graph *graphTarget, repoRef core.RepoRef, update repoEnrichmentUpdate) error {
 	storage, err := graph.requireDgraphStorage()
 	if err != nil {
 		return err
 	}
-	metadata, _, err := storage.LoadRepoMetadata(ctx, repoRef)
+	metadata, err := updateRepoEnrichmentMetadata(ctx, storage, repoRef, update)
 	if err != nil {
-		return err
-	}
-	if metadata.RepoRef.RepoID == "" {
-		metadata.RepoRef = repoRef
-	}
-	if strings.TrimSpace(update.Mode) != "" {
-		metadata.EnrichmentMode = update.Mode
-	}
-	if update.Status != "" {
-		metadata.EnrichmentStatus = update.Status
-		if update.Status == core.EnrichmentStatusRunning {
-			metadata.EnrichmentEndedAt = time.Time{}
-		}
-	}
-	if update.Error != nil {
-		metadata.EnrichmentError = update.Error.Error()
-	} else if update.Status != "" {
-		metadata.EnrichmentError = ""
-	}
-	if !update.StartedAt.IsZero() {
-		metadata.EnrichmentStartedAt = update.StartedAt
-	}
-	if !update.EndedAt.IsZero() {
-		metadata.EnrichmentEndedAt = update.EndedAt
-	}
-	switch update.Status {
-	case core.EnrichmentStatusComplete:
-		switch update.Mode {
-		case core.EnrichmentModeFull:
-			metadata.SummaryAvailable = true
-			metadata.EmbeddingMode = core.EmbeddingModeSummaryContentDocstring
-		case core.EnrichmentModeEmbeddingsOnly:
-			metadata.SummaryAvailable = false
-			metadata.EmbeddingMode = core.EmbeddingModeContentDocstring
-		default:
-			metadata.SummaryAvailable = false
-			metadata.EmbeddingMode = core.EmbeddingModeNone
-		}
-	default:
-		metadata.SummaryAvailable = false
-		metadata.EmbeddingMode = core.EmbeddingModeNone
-	}
-	if strings.TrimSpace(update.EmbeddingModel) != "" || update.Mode == core.EnrichmentModeStructuralOnly {
-		metadata.EmbeddingModel = update.EmbeddingModel
-	}
-	if update.Model != nil {
-		raw, err := json.Marshal(update.Model)
-		if err != nil {
-			return fmt.Errorf("marshal enrichment model: %w", err)
-		}
-		metadata.EnrichmentModels = string(raw)
-	} else if update.Status != core.EnrichmentStatusComplete {
-		metadata.EnrichmentModels = ""
-	}
-	if err := storage.UpsertRepoMetadata(ctx, metadata); err != nil {
 		return err
 	}
 	graph.setRepoMetadata(repoRef, metadata, true)

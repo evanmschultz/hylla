@@ -6,9 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
+
+	"github.com/evanmschultz/hylla/internal/core"
 )
 
 // menuAction identifies the high-level CLI action selected in interactive mode.
@@ -23,6 +28,10 @@ const (
 	menuActionInspect menuAction = "inspect"
 	// menuActionMCP starts the MCP server.
 	menuActionMCP menuAction = "mcp"
+	// menuActionDgraphStart starts a Dgraph Docker container.
+	menuActionDgraphStart menuAction = "dgraph-start"
+	// menuActionStatus shows running instance status.
+	menuActionStatus menuAction = "status"
 	// menuActionLLMConfig prints the resolved LLM config.
 	menuActionLLMConfig menuAction = "llm-config"
 	// menuActionExit exits the interactive menu without action.
@@ -41,11 +50,13 @@ const (
 
 // inspectMenuOptions captures interactive selections for inspect.
 type inspectMenuOptions struct {
-	Source   inspectSourceKind    // Source describes the repo location.
-	RepoDir  string               // RepoDir is the local repo path.
-	RepoURL  string               // RepoURL is the GitHub repo URL.
-	Enrich   bool                 // Enrich enables enrichment after ingest.
-	Advanced inspectAdvancedInput // Advanced holds optional overrides.
+	Source     inspectSourceKind    // Source describes the repo location.
+	RepoDir    string               // RepoDir is the local repo path.
+	RepoURL    string               // RepoURL is the GitHub repo URL.
+	GraphRef   string               // GraphRef selects the Dgraph graph to ingest into.
+	DgraphAddr string               // DgraphAddr overrides the Dgraph gRPC address.
+	Enrich     bool                 // Enrich enables enrichment after ingest.
+	Advanced   inspectAdvancedInput // Advanced holds optional overrides.
 	// AdvancedSet reports whether advanced overrides were explicitly configured.
 	AdvancedSet bool
 }
@@ -66,31 +77,144 @@ type inspectAdvancedInput struct {
 
 // interactivePlan records the menu selection and resulting options.
 type interactivePlan struct {
-	Action  menuAction         // Action is the selected menu action.
-	Inspect inspectMenuOptions // Inspect holds inspect inputs when selected.
-	MCP     mcpOptions         // MCP holds MCP server options when selected.
+	Action      menuAction         // Action is the selected menu action.
+	Inspect     inspectMenuOptions // Inspect holds inspect inputs when selected.
+	MCP         mcpOptions         // MCP holds MCP server options when selected.
+	DgraphStart dgraphStartOptions // DgraphStart holds Dgraph startup options when selected.
 }
 
 // menuDefaults supplies default values for interactive prompts.
 type menuDefaults struct {
-	RepoDir string     // RepoDir is the default local repo directory.
-	MCP     mcpOptions // MCP holds default MCP server settings.
+	RepoDir      string              // RepoDir is the default local repo directory.
+	MCP          mcpOptions          // MCP holds default MCP server settings.
+	DgraphGraphs []dgraphGraphTarget // DgraphGraphs lists selectable Dgraph graph targets.
+	MCPGraphs    []menuGraphOption   // MCPGraphs lists graph options for MCP selection.
+	DefaultGraph string              // DefaultGraph is the configured MCP default graph.
+}
+
+// menuGraphOption describes a graph option in the interactive menu.
+type menuGraphOption struct {
+	Name  string // Name is the graph registry key.
+	Label string // Label is the formatted display string.
+}
+
+// menuValidationError reports a user-correctable menu input issue.
+type menuValidationError struct {
+	title  string // title is the short error summary.
+	detail string // detail is the human-readable explanation.
+}
+
+// Error returns the validation error message.
+func (e *menuValidationError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if strings.TrimSpace(e.detail) != "" {
+		return e.detail
+	}
+	return e.title
+}
+
+// menuModel wraps a Huh form in a Bubble Tea model.
+type menuModel struct {
+	form    *huh.Form // form is the active interactive form.
+	aborted bool      // aborted indicates whether the user aborted the menu.
+}
+
+// runMenuProgram executes a Bubble Tea program for the provided model.
+var runMenuProgram = func(model tea.Model) (tea.Model, error) {
+	program := tea.NewProgram(model)
+	return program.Run()
+}
+
+// newMenuModel returns a Bubble Tea model for a Huh form.
+func newMenuModel(form *huh.Form) *menuModel {
+	return &menuModel{form: form}
+}
+
+// Init initializes the Bubble Tea model.
+func (m *menuModel) Init() tea.Cmd {
+	if m == nil || m.form == nil {
+		return nil
+	}
+	return m.form.Init()
+}
+
+// Update handles Bubble Tea messages and updates the form state.
+func (m *menuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m == nil || m.form == nil {
+		return m, nil
+	}
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "ctrl+c":
+			m.aborted = true
+			return m, tea.Quit
+		}
+	}
+
+	form, cmd := m.form.Update(msg)
+	if updated, ok := form.(*huh.Form); ok {
+		m.form = updated
+	}
+	if m.form.State == huh.StateCompleted {
+		return m, tea.Quit
+	}
+	return m, cmd
+}
+
+// View renders the Bubble Tea view for the menu.
+func (m *menuModel) View() string {
+	if m == nil || m.form == nil {
+		return ""
+	}
+	view := strings.TrimRight(m.form.View(), "\n")
+	help := m.form.Help().ShortHelpView(m.form.KeyBinds())
+	if help == "" {
+		return view
+	}
+	if view == "" {
+		return help
+	}
+	return view + "\n\n" + help
 }
 
 // runInteractive collects interactive input and executes the chosen action.
 func (r *Runner) runInteractive(ctx context.Context) error {
-	defaults, err := defaultMenuDefaults()
+	defaults, err := defaultMenuDefaults(r.config)
 	if err != nil {
 		return err
 	}
-	plan, err := promptInteractivePlan(defaults)
-	if err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
+	session := newInteractiveSession(r)
+	defer session.stopAllMCP(ctx)
+	for {
+		plan, err := promptInteractivePlan(defaults)
+		if err != nil {
+			if errors.Is(err, huh.ErrUserAborted) {
+				return nil
+			}
+			return err
+		}
+		if plan.Action == menuActionExit {
 			return nil
 		}
-		return err
+		if err := executeInteractivePlan(ctx, session, plan); err != nil {
+			if errors.Is(err, huh.ErrUserAborted) {
+				return nil
+			}
+			if handled, handleErr := handleInteractiveError(err); handled {
+				if handleErr != nil {
+					if errors.Is(handleErr, huh.ErrUserAborted) {
+						return nil
+					}
+					return handleErr
+				}
+				continue
+			}
+			return err
+		}
 	}
-	return executeInteractivePlan(ctx, r, plan)
 }
 
 // promptInteractivePlan gathers interactive selections in a single multi-step form.
@@ -99,10 +223,23 @@ func promptInteractivePlan(defaults menuDefaults) (interactivePlan, error) {
 	source := inspectSourceLocal
 	repoDir := strings.TrimSpace(defaults.RepoDir)
 	repoURL := ""
+	inspectGraphChoice := defaultInspectGraphChoice(defaults)
+	dgraphAddr := ""
 	enrich := false
 	advanced := false
 	advancedOptions := defaultInspectAdvancedInput()
 	mcpOptions := defaults.MCP
+	if strings.TrimSpace(mcpOptions.DefaultGraph) == "" {
+		mcpOptions.DefaultGraph = defaults.DefaultGraph
+	}
+	startDgraphName := ""
+	startDgraphGRPCPort := ""
+	startDgraphHTTPPort := ""
+	startDgraphImage := ""
+	startDgraphVolume := ""
+
+	inspectGraphOptions := buildDgraphMenuOptions(defaults.DgraphGraphs)
+	mcpGraphOptions := buildGraphMenuOptions(defaults.MCPGraphs)
 
 	form := huh.NewForm(
 		huh.NewGroup(
@@ -113,6 +250,8 @@ func promptInteractivePlan(defaults menuDefaults) (interactivePlan, error) {
 					[]string{
 						"- Ingest a repo (inspect): build or refresh a repo snapshot in the graph.",
 						"- Run MCP server: expose the graph over MCP for agents and tools.",
+						"- Start Dgraph (Docker): launch a local Dgraph container for ingest + MCP.",
+						"- View running instances: check MCP + Dgraph status.",
 						"- Print LLM config: show the resolved provider/model settings.",
 						"- Exit: quit without running anything.",
 					},
@@ -121,11 +260,48 @@ func promptInteractivePlan(defaults menuDefaults) (interactivePlan, error) {
 				Options(
 					huh.NewOption("Ingest a repo (inspect)", menuActionInspect),
 					huh.NewOption("Run MCP server", menuActionMCP),
+					huh.NewOption("Start Dgraph (Docker)", menuActionDgraphStart),
+					huh.NewOption("View running instances", menuActionStatus),
 					huh.NewOption("Print LLM config", menuActionLLMConfig),
 					huh.NewOption("Exit", menuActionExit),
 				).
 				Value(&action),
 		),
+		huh.NewGroup(
+			huh.NewInput().
+				Title("Dgraph container name (optional)").
+				Placeholder(defaultDgraphName).
+				Value(&startDgraphName),
+			huh.NewInput().
+				Title("Dgraph gRPC port (optional)").
+				Placeholder(fmt.Sprintf("%d", defaultDgraphGRPCPort)).
+				Value(&startDgraphGRPCPort),
+			huh.NewInput().
+				Title("Dgraph HTTP port (optional)").
+				Placeholder(fmt.Sprintf("%d", defaultDgraphHTTPPort)).
+				Value(&startDgraphHTTPPort),
+			huh.NewInput().
+				Title("Dgraph image (optional)").
+				Placeholder(defaultDgraphImage).
+				Value(&startDgraphImage),
+			huh.NewInput().
+				Title("Dgraph volume (optional)").
+				Placeholder(defaultDgraphVolume(defaultDgraphName)).
+				Value(&startDgraphVolume),
+		).Title("Start Dgraph (Docker)").
+			Description(menuDescription(
+				"",
+				[]string{
+					"- Starts or reuses a local Dgraph Docker container.",
+					fmt.Sprintf("- Default name: %s", defaultDgraphName),
+					fmt.Sprintf("- Default gRPC port: %d", defaultDgraphGRPCPort),
+					fmt.Sprintf("- Default HTTP port: %d", defaultDgraphHTTPPort),
+					fmt.Sprintf("- Default image: %s", defaultDgraphImage),
+					"- Default volume: hylla-dgraph-data (or hylla-dgraph-data-<name>).",
+				},
+				"",
+			)).
+			WithHideFunc(func() bool { return action != menuActionDgraphStart }),
 		huh.NewGroup(
 			huh.NewSelect[inspectSourceKind]().
 				Title("Select repo source").
@@ -167,6 +343,30 @@ func promptInteractivePlan(defaults menuDefaults) (interactivePlan, error) {
 				Placeholder("https://github.com/org/repo.git").
 				Value(&repoURL),
 		).WithHideFunc(func() bool { return action != menuActionInspect || source != inspectSourceGitHub }),
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("Select Dgraph graph").
+				Description(menuDescription(
+					"",
+					[]string{
+						"- Choose the Dgraph graph that will receive this ingest.",
+						"- Graphs are defined in config under [graphs].",
+					},
+					"",
+				)).
+				Options(inspectGraphOptions...).
+				Value(&inspectGraphChoice),
+		).WithHideFunc(func() bool { return action != menuActionInspect }),
+		huh.NewGroup(
+			huh.NewInput().
+				Title("Dgraph gRPC address").
+				Description(menuDescription(
+					"",
+					[]string{"- Example: localhost:9080"},
+					"",
+				)).
+				Value(&dgraphAddr),
+		).WithHideFunc(func() bool { return action != menuActionInspect || inspectGraphChoice != "custom" }),
 		huh.NewGroup(
 			huh.NewConfirm().
 				Title("Run enrichment after ingest?").
@@ -267,6 +467,32 @@ func promptInteractivePlan(defaults menuDefaults) (interactivePlan, error) {
 			)).
 			WithHideFunc(func() bool { return action != menuActionInspect || !advanced || !enrich }),
 		huh.NewGroup(
+			huh.NewMultiSelect[string]().
+				Title("Select graphs to serve").
+				Description(menuDescription(
+					"",
+					[]string{
+						"- Leave empty to serve all configured graphs.",
+						"- Dgraph graphs require a reachable Dgraph instance.",
+						"- To start a new Dgraph container, return to the main menu.",
+					},
+					"",
+				)).
+				Options(mcpGraphOptions...).
+				Value(&mcpOptions.GraphRefs),
+		).WithHideFunc(func() bool { return action != menuActionMCP }),
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("Default graph for MCP").
+				Description(menuDescription(
+					"",
+					[]string{"- Used when graph_ref is omitted in MCP calls."},
+					"",
+				)).
+				Options(mcpGraphOptions...).
+				Value(&mcpOptions.DefaultGraph),
+		).WithHideFunc(func() bool { return action != menuActionMCP }),
+		huh.NewGroup(
 			huh.NewSelect[string]().
 				Title("MCP transport").
 				Options(mcpTransportOptions(mcpOptions.Transport)...).
@@ -287,36 +513,92 @@ func promptInteractivePlan(defaults menuDefaults) (interactivePlan, error) {
 				"",
 			)).
 			WithHideFunc(func() bool { return action != menuActionMCP }),
-	).WithShowHelp(true)
+	).WithShowHelp(false)
 
-	if err := form.Run(); err != nil {
+	model := newMenuModel(form)
+	finalModel, err := runMenuProgram(model)
+	if err != nil {
+		if errors.Is(err, tea.ErrInterrupted) {
+			return interactivePlan{}, huh.ErrUserAborted
+		}
 		return interactivePlan{}, err
 	}
-	return planFromSelections(action, source, repoDir, repoURL, enrich, advanced, advancedOptions, mcpOptions)
+	finalMenu, ok := finalModel.(*menuModel)
+	if !ok {
+		return interactivePlan{}, fmt.Errorf("interactive menu returned unexpected model")
+	}
+	if finalMenu.aborted || finalMenu.form.State != huh.StateCompleted {
+		return interactivePlan{}, huh.ErrUserAborted
+	}
+	var parseErr error
+	graphRef := strings.TrimSpace(inspectGraphChoice)
+	addrOverride := strings.TrimSpace(dgraphAddr)
+	if graphRef == "custom" {
+		graphRef = ""
+	} else {
+		addrOverride = ""
+	}
+	var startOptions dgraphStartOptions
+	if action == menuActionDgraphStart {
+		startOptions = dgraphStartOptions{
+			Enabled: true,
+			Name:    startDgraphName,
+			Image:   startDgraphImage,
+			Volume:  startDgraphVolume,
+		}
+		startOptions.GRPCPort, parseErr = parseOptionalPort(startDgraphGRPCPort)
+		if parseErr != nil {
+			return interactivePlan{}, parseErr
+		}
+		startOptions.HTTPPort, parseErr = parseOptionalPort(startDgraphHTTPPort)
+		if parseErr != nil {
+			return interactivePlan{}, parseErr
+		}
+	}
+	return planFromSelections(action, source, repoDir, repoURL, graphRef, addrOverride, enrich, advanced, startOptions, advancedOptions, mcpOptions)
 }
 
 // planFromSelections normalizes form selections into an executable plan.
-func planFromSelections(action menuAction, source inspectSourceKind, repoDir string, repoURL string, enrich bool, advanced bool, advancedOptions inspectAdvancedInput, mcpOptions mcpOptions) (interactivePlan, error) {
+func planFromSelections(action menuAction, source inspectSourceKind, repoDir string, repoURL string, graphRef string, dgraphAddr string, enrich bool, advanced bool, dgraphStart dgraphStartOptions, advancedOptions inspectAdvancedInput, mcpOptions mcpOptions) (interactivePlan, error) {
 	switch action {
 	case menuActionInspect:
 		repoDir = strings.TrimSpace(repoDir)
 		repoURL = strings.TrimSpace(repoURL)
+		graphRef = strings.TrimSpace(graphRef)
+		dgraphAddr = strings.TrimSpace(dgraphAddr)
 		switch source {
 		case inspectSourceLocal, inspectSourceGitHub:
 		default:
 			return interactivePlan{}, fmt.Errorf("unknown inspect source %q", source)
 		}
 		if source == inspectSourceLocal {
+			repoURL = ""
 			if repoDir == "" {
-				return interactivePlan{}, fmt.Errorf("repo directory is required")
+				return interactivePlan{}, &menuValidationError{
+					title:  "Repo directory required",
+					detail: "Local repo directory is required",
+				}
 			}
 		}
 		if source == inspectSourceGitHub {
+			repoDir = ""
 			if repoURL == "" {
-				return interactivePlan{}, fmt.Errorf("repo url is required")
+				return interactivePlan{}, &menuValidationError{
+					title:  "Repo URL required",
+					detail: "GitHub repo URL is required",
+				}
 			}
 			if _, err := parseGitHubRepoURL(repoURL); err != nil {
-				return interactivePlan{}, err
+				return interactivePlan{}, &menuValidationError{
+					title:  "Invalid GitHub URL",
+					detail: err.Error(),
+				}
+			}
+		}
+		if graphRef != "" && dgraphAddr != "" {
+			return interactivePlan{}, &menuValidationError{
+				title:  "Graph selection conflict",
+				detail: "Choose either graph selection or dgraph address override, not both",
 			}
 		}
 		advancedOptions = normalizeInspectAdvanced(advancedOptions)
@@ -324,6 +606,8 @@ func planFromSelections(action menuAction, source inspectSourceKind, repoDir str
 			Source:      source,
 			RepoDir:     repoDir,
 			RepoURL:     repoURL,
+			GraphRef:    graphRef,
+			DgraphAddr:  dgraphAddr,
 			Enrich:      enrich,
 			Advanced:    advancedOptions,
 			AdvancedSet: advanced,
@@ -331,6 +615,13 @@ func planFromSelections(action menuAction, source inspectSourceKind, repoDir str
 		return interactivePlan{Action: action, Inspect: plan}, nil
 	case menuActionMCP:
 		return interactivePlan{Action: action, MCP: mcpOptions}, nil
+	case menuActionDgraphStart:
+		if !dgraphStart.Enabled {
+			dgraphStart.Enabled = true
+		}
+		return interactivePlan{Action: action, DgraphStart: dgraphStart}, nil
+	case menuActionStatus:
+		return interactivePlan{Action: action}, nil
 	case menuActionLLMConfig:
 		return interactivePlan{Action: action}, nil
 	case menuActionExit:
@@ -342,29 +633,182 @@ func planFromSelections(action menuAction, source inspectSourceKind, repoDir str
 
 // menuDescription formats menu descriptions with bullets and a hint line.
 func menuDescription(intro string, bullets []string, hint string) string {
-	var builder strings.Builder
+	var sections []string
 	intro = strings.TrimSpace(intro)
 	if intro != "" {
-		builder.WriteString(intro)
+		sections = append(sections, intro)
 	}
 	if len(bullets) > 0 {
-		if builder.Len() > 0 {
-			builder.WriteString("\n\n")
-		}
-		builder.WriteString(strings.Join(bullets, "\n"))
+		sections = append(sections, strings.Join(bullets, "\n"))
 	}
 	hint = strings.TrimSpace(hint)
 	if hint != "" {
-		if builder.Len() > 0 {
-			builder.WriteString("\n\n")
-		}
-		builder.WriteString(hint)
+		sections = append(sections, hint)
 	}
-	if builder.Len() == 0 {
+	if len(sections) == 0 {
 		return ""
 	}
-	builder.WriteString("\n")
-	return builder.String()
+	return strings.Join(sections, "\n\n")
+}
+
+// handleInteractiveError decides whether an interactive error should be handled in-menu.
+func handleInteractiveError(err error) (bool, error) {
+	var unavailable *dgraphUnavailableError
+	if errors.As(err, &unavailable) {
+		return true, promptDgraphUnavailableFn(unavailable)
+	}
+	var portErr *portInUseError
+	if errors.As(err, &portErr) {
+		return true, promptPortInUseFn(portErr)
+	}
+	var validation *menuValidationError
+	if errors.As(err, &validation) {
+		return true, promptMenuValidationFn(validation)
+	}
+	return false, nil
+}
+
+// promptDgraphUnavailableFn allows tests to stub the Dgraph error prompt.
+var (
+	promptDgraphUnavailableFn = promptDgraphUnavailable
+	// promptPortInUseFn allows tests to stub the port error prompt.
+	promptPortInUseFn = promptPortInUse
+	// promptMenuValidationFn allows tests to stub menu validation prompts.
+	promptMenuValidationFn = promptMenuValidation
+)
+
+// promptDgraphUnavailable displays a menu error for unreachable Dgraph.
+func promptDgraphUnavailable(unavailable *dgraphUnavailableError) error {
+	if unavailable == nil {
+		return nil
+	}
+	description := menuDescription(
+		"",
+		[]string{
+			fmt.Sprintf("- Dgraph is not reachable at %s.", unavailable.addr),
+			"- Return to the main menu to start Dgraph.",
+		},
+		"",
+	)
+	backToMenu := false
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewConfirm().
+				Title("Dgraph is not reachable").
+				Description(description).
+				Affirmative("Back to main menu").
+				Negative("Exit").
+				Value(&backToMenu),
+		),
+	).WithShowHelp(false).WithShowErrors(false)
+
+	model := newMenuModel(form)
+	finalModel, err := runMenuProgram(model)
+	if err != nil {
+		if errors.Is(err, tea.ErrInterrupted) {
+			return huh.ErrUserAborted
+		}
+		return err
+	}
+	finalMenu, ok := finalModel.(*menuModel)
+	if !ok {
+		return fmt.Errorf("interactive menu returned unexpected model")
+	}
+	if finalMenu.aborted || !backToMenu {
+		return huh.ErrUserAborted
+	}
+	return nil
+}
+
+// promptPortInUse displays a menu error for port conflicts.
+func promptPortInUse(portErr *portInUseError) error {
+	if portErr == nil {
+		return nil
+	}
+	description := menuDescription(
+		"",
+		[]string{
+			fmt.Sprintf("- %s.", portErr.Error()),
+			"- Choose a different port and try again.",
+		},
+		"",
+	)
+	backToMenu := false
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewConfirm().
+				Title("Port conflict").
+				Description(description).
+				Affirmative("Back to main menu").
+				Negative("Exit").
+				Value(&backToMenu),
+		),
+	).WithShowHelp(false).WithShowErrors(false)
+
+	model := newMenuModel(form)
+	finalModel, err := runMenuProgram(model)
+	if err != nil {
+		if errors.Is(err, tea.ErrInterrupted) {
+			return huh.ErrUserAborted
+		}
+		return err
+	}
+	finalMenu, ok := finalModel.(*menuModel)
+	if !ok {
+		return fmt.Errorf("interactive menu returned unexpected model")
+	}
+	if finalMenu.aborted || !backToMenu {
+		return huh.ErrUserAborted
+	}
+	return nil
+}
+
+// promptMenuValidation displays a menu error for invalid menu inputs.
+func promptMenuValidation(validation *menuValidationError) error {
+	if validation == nil {
+		return nil
+	}
+	title := strings.TrimSpace(validation.title)
+	if title == "" {
+		title = "Menu input error"
+	}
+	detail := strings.TrimSpace(validation.Error())
+	description := menuDescription(
+		"",
+		[]string{
+			fmt.Sprintf("- %s.", strings.TrimSuffix(detail, ".")),
+			"- Return to the main menu to update your selection.",
+		},
+		"",
+	)
+	backToMenu := false
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewConfirm().
+				Title(title).
+				Description(description).
+				Affirmative("Back to main menu").
+				Negative("Exit").
+				Value(&backToMenu),
+		),
+	).WithShowHelp(false).WithShowErrors(false)
+
+	model := newMenuModel(form)
+	finalModel, err := runMenuProgram(model)
+	if err != nil {
+		if errors.Is(err, tea.ErrInterrupted) {
+			return huh.ErrUserAborted
+		}
+		return err
+	}
+	finalMenu, ok := finalModel.(*menuModel)
+	if !ok {
+		return fmt.Errorf("interactive menu returned unexpected model")
+	}
+	if finalMenu.aborted || !backToMenu {
+		return huh.ErrUserAborted
+	}
+	return nil
 }
 
 // executeInteractivePlan runs the selected action for an interactive plan.
@@ -376,6 +820,10 @@ func executeInteractivePlan(ctx context.Context, executor menuExecutor, plan int
 	case menuActionMCP:
 		args := buildMCPArgs(plan.MCP)
 		return executor.runMCP(ctx, args)
+	case menuActionDgraphStart:
+		return executor.runDgraphStart(ctx, plan.DgraphStart)
+	case menuActionStatus:
+		return executor.runStatusView(ctx)
 	case menuActionLLMConfig:
 		return executor.runLLMConfig(ctx)
 	case menuActionExit:
@@ -391,12 +839,16 @@ type menuExecutor interface {
 	runInspect(ctx context.Context, args []string) error
 	// runMCP executes the MCP server flow with CLI args.
 	runMCP(ctx context.Context, args []string) error
+	// runDgraphStart starts a local Dgraph Docker container.
+	runDgraphStart(ctx context.Context, options dgraphStartOptions) error
+	// runStatusView shows running instance status.
+	runStatusView(ctx context.Context) error
 	// runLLMConfig prints the resolved LLM configuration.
 	runLLMConfig(ctx context.Context) error
 }
 
 // defaultMenuDefaults builds defaults for interactive prompts.
-func defaultMenuDefaults() (menuDefaults, error) {
+func defaultMenuDefaults(config core.Config) (menuDefaults, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return menuDefaults{}, fmt.Errorf("get cwd: %w", err)
@@ -405,7 +857,117 @@ func defaultMenuDefaults() (menuDefaults, error) {
 	if err != nil {
 		return menuDefaults{}, err
 	}
-	return menuDefaults{RepoDir: cwd, MCP: mcpDefaults}, nil
+	mcpDefaults.DefaultGraph = strings.TrimSpace(config.MCP.DefaultGraph)
+	dgraphTargets, err := allDgraphGraphTargets(config)
+	if err != nil {
+		return menuDefaults{}, err
+	}
+	return menuDefaults{
+		RepoDir:      cwd,
+		MCP:          mcpDefaults,
+		DgraphGraphs: dgraphTargets,
+		MCPGraphs:    buildMenuGraphOptions(config),
+		DefaultGraph: strings.TrimSpace(config.MCP.DefaultGraph),
+	}, nil
+}
+
+// buildMenuGraphOptions formats graph entries for the interactive menu.
+func buildMenuGraphOptions(config core.Config) []menuGraphOption {
+	options := map[string]menuGraphOption{}
+	addOption := func(name string, label string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		if _, ok := options[name]; ok {
+			return
+		}
+		options[name] = menuGraphOption{Name: name, Label: label}
+	}
+
+	localGraph, hasLocal := config.Graphs["local"]
+	if !hasLocal || graphBackend(localGraph) != "dgraph" {
+		if addr := strings.TrimSpace(config.Dgraph.Addr); addr != "" {
+			addOption("local", fmt.Sprintf("local (dgraph %s)", addr))
+		}
+	}
+
+	for name, graph := range config.Graphs {
+		if graphBackend(graph) != "dgraph" {
+			// TODO: expose non-dgraph graph targets in the interactive menu once remote backends are supported.
+			continue
+		}
+		addr := strings.TrimSpace(graph.Addr)
+		if addr == "" {
+			addr = strings.TrimSpace(config.Dgraph.Addr)
+		}
+		label := fmt.Sprintf("%s (dgraph)", name)
+		if addr != "" {
+			label = fmt.Sprintf("%s (dgraph %s)", name, addr)
+		}
+		addOption(name, label)
+	}
+
+	sorted := make([]menuGraphOption, 0, len(options))
+	for _, option := range options {
+		sorted = append(sorted, option)
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		return sorted[i].Name < sorted[j].Name
+	})
+	return sorted
+}
+
+// defaultInspectGraphChoice selects the default graph option for inspect.
+func defaultInspectGraphChoice(defaults menuDefaults) string {
+	for _, target := range defaults.DgraphGraphs {
+		if strings.TrimSpace(target.Name) != "" {
+			return target.Name
+		}
+	}
+	return "custom"
+}
+
+// buildDgraphMenuOptions builds select options for Dgraph graphs.
+func buildDgraphMenuOptions(targets []dgraphGraphTarget) []huh.Option[string] {
+	options := make([]huh.Option[string], 0, len(targets)+1)
+	for _, target := range targets {
+		label := target.Name
+		if strings.TrimSpace(target.Addr) != "" {
+			label = fmt.Sprintf("%s (dgraph %s)", target.Name, target.Addr)
+		} else if label != "" {
+			label = fmt.Sprintf("%s (dgraph)", target.Name)
+		}
+		options = append(options, huh.NewOption(label, target.Name))
+	}
+	options = append(options, huh.NewOption("Custom address", "custom"))
+	return options
+}
+
+// buildGraphMenuOptions builds select options for MCP graph selection.
+func buildGraphMenuOptions(graphs []menuGraphOption) []huh.Option[string] {
+	options := make([]huh.Option[string], 0, len(graphs))
+	for _, graph := range graphs {
+		label := strings.TrimSpace(graph.Label)
+		if label == "" {
+			label = graph.Name
+		}
+		options = append(options, huh.NewOption(label, graph.Name))
+	}
+	return options
+}
+
+// parseOptionalPort parses a numeric port override from a string.
+func parseOptionalPort(value string) (int, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, nil
+	}
+	port, err := strconv.Atoi(value)
+	if err != nil || port <= 0 {
+		return 0, fmt.Errorf("invalid port %q", value)
+	}
+	return port, nil
 }
 
 // defaultInspectAdvancedInput returns the default advanced inspect overrides.
@@ -415,12 +977,18 @@ func defaultInspectAdvancedInput() inspectAdvancedInput {
 
 // buildInspectArgs converts menu selections into inspect CLI flags.
 func buildInspectArgs(options inspectMenuOptions) []string {
-	args := make([]string, 0, 16)
-	if strings.TrimSpace(options.RepoDir) != "" {
+	args := make([]string, 0, 24)
+	if options.Source == inspectSourceLocal && strings.TrimSpace(options.RepoDir) != "" {
 		args = append(args, "--repo-dir", options.RepoDir)
 	}
-	if strings.TrimSpace(options.RepoURL) != "" {
+	if options.Source == inspectSourceGitHub && strings.TrimSpace(options.RepoURL) != "" {
 		args = append(args, "--repo-url", options.RepoURL)
+	}
+	if strings.TrimSpace(options.GraphRef) != "" {
+		args = append(args, "--graph", options.GraphRef)
+	}
+	if strings.TrimSpace(options.DgraphAddr) != "" {
+		args = append(args, "--dgraph-addr", options.DgraphAddr)
 	}
 	if options.Enrich {
 		args = append(args, "--enrich")
@@ -489,7 +1057,7 @@ func normalizeInspectAdvanced(options inspectAdvancedInput) inspectAdvancedInput
 
 // buildMCPArgs converts interactive MCP options into CLI flags.
 func buildMCPArgs(options mcpOptions) []string {
-	args := make([]string, 0, 6)
+	args := make([]string, 0, 12)
 	transport := strings.TrimSpace(options.Transport)
 	if transport != "" {
 		args = append(args, "--transport", transport)
@@ -501,6 +1069,34 @@ func buildMCPArgs(options mcpOptions) []string {
 	endpoint := strings.TrimSpace(options.EndpointPath)
 	if endpoint != "" {
 		args = append(args, "--endpoint", endpoint)
+	}
+	if strings.TrimSpace(options.DefaultGraph) != "" {
+		args = append(args, "--default-graph", options.DefaultGraph)
+	}
+	for _, ref := range options.GraphRefs {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			continue
+		}
+		args = append(args, "--graph", ref)
+	}
+	if options.DgraphStart.Enabled {
+		args = append(args, "--dgraph-start")
+	}
+	if options.DgraphStart.Enabled && strings.TrimSpace(options.DgraphStart.Name) != "" {
+		args = append(args, "--dgraph-name", options.DgraphStart.Name)
+	}
+	if options.DgraphStart.Enabled && options.DgraphStart.GRPCPort != 0 {
+		args = append(args, "--dgraph-grpc-port", fmt.Sprintf("%d", options.DgraphStart.GRPCPort))
+	}
+	if options.DgraphStart.Enabled && options.DgraphStart.HTTPPort != 0 {
+		args = append(args, "--dgraph-http-port", fmt.Sprintf("%d", options.DgraphStart.HTTPPort))
+	}
+	if options.DgraphStart.Enabled && strings.TrimSpace(options.DgraphStart.Image) != "" {
+		args = append(args, "--dgraph-image", options.DgraphStart.Image)
+	}
+	if options.DgraphStart.Enabled && strings.TrimSpace(options.DgraphStart.Volume) != "" {
+		args = append(args, "--dgraph-volume", options.DgraphStart.Volume)
 	}
 	return args
 }
