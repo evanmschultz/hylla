@@ -1,0 +1,205 @@
+// Command hylla is the CLI entrypoint for the Hylla binary.
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"testing"
+
+	"github.com/evanmschultz/hylla/internal/cli"
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ports"
+)
+
+// stubLogger captures error calls for tests.
+type stubLogger struct {
+	errorCalls int
+}
+
+// Debug is a no-op for tests.
+func (s *stubLogger) Debug(string, ...any) {}
+
+// Info is a no-op for tests.
+func (s *stubLogger) Info(string, ...any) {}
+
+// Warn is a no-op for tests.
+func (s *stubLogger) Warn(string, ...any) {}
+
+// Error records error calls for tests.
+func (s *stubLogger) Error(string, ...any) {
+	s.errorCalls++
+}
+
+// With returns the same stub logger.
+func (s *stubLogger) With(...any) ports.Logger {
+	return s
+}
+
+// SetLevel is a no-op for tests.
+func (s *stubLogger) SetLevel(ports.LogLevel) {}
+
+// SetReportTimestamp is a no-op for tests.
+func (s *stubLogger) SetReportTimestamp(bool) {}
+
+// SetReportCaller is a no-op for tests.
+func (s *stubLogger) SetReportCaller(bool) {}
+
+// SetTimeFormat is a no-op for tests.
+func (s *stubLogger) SetTimeFormat(string) {}
+
+// SetPrefix is a no-op for tests.
+func (s *stubLogger) SetPrefix(string) {}
+
+// stubRunner records args and returns a configured error.
+type stubRunner struct {
+	args []string
+	err  error
+}
+
+// Run records args and returns the configured error.
+func (s *stubRunner) Run(_ context.Context, args []string) error {
+	s.args = append([]string{}, args...)
+	return s.err
+}
+
+// TestSchemaPathFromEnv verifies schema path overrides are respected.
+func TestSchemaPathFromEnv(t *testing.T) {
+	const override = "custom/schema.dql"
+	t.Setenv(schemaPathEnv, override)
+	got := schemaPathFromEnv()
+	if got != override {
+		t.Fatalf("schemaPathFromEnv = %q, want %q", got, override)
+	}
+}
+
+// TestRun_Success verifies run wiring on a successful path.
+func TestRun_Success(t *testing.T) {
+	log := &stubLogger{}
+	runner := &stubRunner{}
+	deps := runDependencies{
+		newLogger: func(io.Writer) ports.Logger { return log },
+		parseGlobalArgs: func(args []string) (cli.GlobalOptions, []string, error) {
+			return cli.GlobalOptions{}, args, nil
+		},
+		resolveConfig: func(cli.GlobalOptions) (core.Config, error) {
+			return core.Config{}, nil
+		},
+		applyLogLevel: func(ports.Logger, string) error { return nil },
+		loadSchemaFile: func(string) (string, error) {
+			return "schema", nil
+		},
+		newStorage: func(string, string) (ports.StoragePort, error) {
+			return nil, nil
+		},
+		newRunner: func(ports.Logger, ports.StoragePort, core.Config, string, cli.GlobalOptions) cliRunner {
+			return runner
+		},
+		schemaPath: func() string { return "schema" },
+	}
+	if err := run(context.Background(), []string{"inspect"}, deps); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(runner.args) != 1 || runner.args[0] != "inspect" {
+		t.Fatalf("expected runner args to include inspect, got %v", runner.args)
+	}
+	if log.errorCalls != 0 {
+		t.Fatalf("expected no error logs, got %d", log.errorCalls)
+	}
+}
+
+// TestRun_ErrorPaths verifies errors are returned when dependencies fail.
+func TestRun_ErrorPaths(t *testing.T) {
+	errParse := errors.New("parse")
+	deps := runDependencies{
+		newLogger: func(io.Writer) ports.Logger { return &stubLogger{} },
+		parseGlobalArgs: func([]string) (cli.GlobalOptions, []string, error) {
+			return cli.GlobalOptions{}, nil, errParse
+		},
+	}
+	if err := run(context.Background(), nil, deps); !errors.Is(err, errParse) {
+		t.Fatalf("expected parse error, got %v", err)
+	}
+
+	errResolve := errors.New("resolve")
+	deps = runDependencies{
+		newLogger: func(io.Writer) ports.Logger { return &stubLogger{} },
+		parseGlobalArgs: func(args []string) (cli.GlobalOptions, []string, error) {
+			return cli.GlobalOptions{}, args, nil
+		},
+		resolveConfig: func(cli.GlobalOptions) (core.Config, error) {
+			return core.Config{}, errResolve
+		},
+	}
+	if err := run(context.Background(), nil, deps); !errors.Is(err, errResolve) {
+		t.Fatalf("expected resolve error, got %v", err)
+	}
+
+	errLogLevel := errors.New("loglevel")
+	deps = runDependencies{
+		newLogger: func(io.Writer) ports.Logger { return &stubLogger{} },
+		parseGlobalArgs: func(args []string) (cli.GlobalOptions, []string, error) {
+			return cli.GlobalOptions{}, args, nil
+		},
+		resolveConfig: func(cli.GlobalOptions) (core.Config, error) {
+			return core.Config{CLI: core.CLIConfig{LogLevel: "debug"}}, nil
+		},
+		applyLogLevel: func(ports.Logger, string) error { return errLogLevel },
+	}
+	if err := run(context.Background(), nil, deps); !errors.Is(err, errLogLevel) {
+		t.Fatalf("expected loglevel error, got %v", err)
+	}
+
+	errSchema := errors.New("schema")
+	deps = runDependencies{
+		newLogger: func(io.Writer) ports.Logger { return &stubLogger{} },
+		parseGlobalArgs: func(args []string) (cli.GlobalOptions, []string, error) {
+			return cli.GlobalOptions{}, args, nil
+		},
+		resolveConfig: func(cli.GlobalOptions) (core.Config, error) {
+			return core.Config{}, nil
+		},
+		applyLogLevel:  func(ports.Logger, string) error { return nil },
+		loadSchemaFile: func(string) (string, error) { return "", errSchema },
+	}
+	if err := run(context.Background(), nil, deps); !errors.Is(err, errSchema) {
+		t.Fatalf("expected schema error, got %v", err)
+	}
+
+	errStorage := errors.New("storage")
+	deps = runDependencies{
+		newLogger: func(io.Writer) ports.Logger { return &stubLogger{} },
+		parseGlobalArgs: func(args []string) (cli.GlobalOptions, []string, error) {
+			return cli.GlobalOptions{}, args, nil
+		},
+		resolveConfig: func(cli.GlobalOptions) (core.Config, error) {
+			return core.Config{}, nil
+		},
+		applyLogLevel:  func(ports.Logger, string) error { return nil },
+		loadSchemaFile: func(string) (string, error) { return "schema", nil },
+		newStorage:     func(string, string) (ports.StoragePort, error) { return nil, errStorage },
+	}
+	if err := run(context.Background(), nil, deps); !errors.Is(err, errStorage) {
+		t.Fatalf("expected storage error, got %v", err)
+	}
+
+	errRunner := errors.New("runner")
+	deps = runDependencies{
+		newLogger: func(io.Writer) ports.Logger { return &stubLogger{} },
+		parseGlobalArgs: func(args []string) (cli.GlobalOptions, []string, error) {
+			return cli.GlobalOptions{}, args, nil
+		},
+		resolveConfig: func(cli.GlobalOptions) (core.Config, error) {
+			return core.Config{}, nil
+		},
+		applyLogLevel:  func(ports.Logger, string) error { return nil },
+		loadSchemaFile: func(string) (string, error) { return "schema", nil },
+		newStorage:     func(string, string) (ports.StoragePort, error) { return nil, nil },
+		newRunner: func(ports.Logger, ports.StoragePort, core.Config, string, cli.GlobalOptions) cliRunner {
+			return &stubRunner{err: errRunner}
+		},
+	}
+	if err := run(context.Background(), nil, deps); !errors.Is(err, errRunner) {
+		t.Fatalf("expected runner error, got %v", err)
+	}
+}

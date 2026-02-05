@@ -3,8 +3,13 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"os"
 	"strings"
+
+	"github.com/charmbracelet/fang"
 
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -40,16 +45,20 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return fmt.Errorf("preflight failed:\n- %s", strings.Join(errs, "\n- "))
 	}
 	if len(args) == 0 {
-		return nil
+		args = []string{interactiveCommandName}
 	}
-	switch strings.TrimSpace(args[0]) {
-	case "inspect":
-		return r.runInspect(ctx, args[1:])
-	case "llm-config":
-		return r.runLLMConfig(ctx)
-	case "mcp":
-		return r.runMCP(ctx, args[1:])
-	default:
-		return fmt.Errorf("unknown command %q", strings.TrimSpace(args[0]))
+	command := r.rootCommand(ctx)
+	command.SetArgs(args)
+	if err := fang.Execute(
+		ctx,
+		command,
+		fang.WithNotifySignal(os.Interrupt),
+		fang.WithErrorHandler(hyllaErrorHandler),
+	); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
 	}
+	return nil
 }

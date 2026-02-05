@@ -2,8 +2,11 @@
 package cli
 
 import (
+	"errors"
+	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -28,6 +31,10 @@ func TestRunner_Run_UnknownCommand(t *testing.T) {
 	if err := os.WriteFile(goplsPath, []byte(""), 0o700); err != nil {
 		t.Fatalf("write gopls: %v", err)
 	}
+	gitPath := filepath.Join(pathDir, "git")
+	if err := os.WriteFile(gitPath, []byte(""), 0o700); err != nil {
+		t.Fatalf("write git: %v", err)
+	}
 	originalPath := os.Getenv("PATH")
 	t.Setenv("PATH", pathDir)
 	t.Cleanup(func() { _ = os.Setenv("PATH", originalPath) })
@@ -38,20 +45,49 @@ func TestRunner_Run_UnknownCommand(t *testing.T) {
 	}
 }
 
-// TestRunner_Run_NoArgs verifies empty args return nil when preflight passes.
+// TestRunner_Run_NoArgs verifies empty args attempt interactive mode.
 func TestRunner_Run_NoArgs(t *testing.T) {
 	pathDir := t.TempDir()
 	goplsPath := filepath.Join(pathDir, "gopls")
 	if err := os.WriteFile(goplsPath, []byte(""), 0o700); err != nil {
 		t.Fatalf("write gopls: %v", err)
 	}
+	gitPath := filepath.Join(pathDir, "git")
+	if err := os.WriteFile(gitPath, []byte(""), 0o700); err != nil {
+		t.Fatalf("write git: %v", err)
+	}
 	originalPath := os.Getenv("PATH")
 	t.Setenv("PATH", pathDir)
 	t.Cleanup(func() { _ = os.Setenv("PATH", originalPath) })
 
 	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.DefaultConfig()}
-	if err := runner.Run(contextBackground(), []string{}); err != nil {
-		t.Fatalf("expected nil error, got %v", err)
+	err := runner.Run(contextBackground(), []string{})
+	if err == nil {
+		t.Fatalf("expected interactive error in non-tty test environment")
+	}
+	if !strings.Contains(err.Error(), "TTY") && !strings.Contains(err.Error(), "tty") {
+		t.Fatalf("expected tty error, got %v", err)
+	}
+}
+
+// TestRunner_Run_Help verifies help requests do not error.
+func TestRunner_Run_Help(t *testing.T) {
+	pathDir := t.TempDir()
+	goplsPath := filepath.Join(pathDir, "gopls")
+	if err := os.WriteFile(goplsPath, []byte(""), 0o700); err != nil {
+		t.Fatalf("write gopls: %v", err)
+	}
+	gitPath := filepath.Join(pathDir, "git")
+	if err := os.WriteFile(gitPath, []byte(""), 0o700); err != nil {
+		t.Fatalf("write git: %v", err)
+	}
+	originalPath := os.Getenv("PATH")
+	t.Setenv("PATH", pathDir)
+	t.Cleanup(func() { _ = os.Setenv("PATH", originalPath) })
+
+	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.DefaultConfig()}
+	if err := runner.Run(contextBackground(), []string{"--help"}); err != nil && !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("expected nil help error, got %v", err)
 	}
 }
 
