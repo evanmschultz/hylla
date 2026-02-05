@@ -29,15 +29,19 @@ import (
 
 // inspectOptions captures configuration for the inspect command.
 type inspectOptions struct {
-	RepoDir         string
-	RepoID          string
-	Branch          string
-	Commit          string
-	RunID           string
-	Enrich          bool
-	SummaryProvider string
-	SummaryModel    string
-	EmbeddingModel  string
+	RepoDir         string // RepoDir is the local repo path.
+	RepoURL         string // RepoURL is the GitHub repo URL to clone.
+	RepoID          string // RepoID overrides module-based detection.
+	Branch          string // Branch overrides git branch detection.
+	Commit          string // Commit overrides git commit detection.
+	Ref             string // Ref selects a git ref (tag/branch/commit).
+	Version         string // Version selects a semver tag.
+	RunID           string // RunID overrides the inspect run ID.
+	Enrich          bool   // Enrich enables enrichment after structural ingest.
+	Interactive     bool   // Interactive enables prompts when version is missing.
+	SummaryProvider string // SummaryProvider overrides provider selection.
+	SummaryModel    string // SummaryModel overrides the summary model.
+	EmbeddingModel  string // EmbeddingModel overrides the embedding model.
 }
 
 const (
@@ -54,22 +58,99 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 		return err
 	}
 	config := r.config
-	repoRoot, err := resolveRepoRoot(options.RepoDir)
+	tempBase := resolveIngestTempBase(config)
+	runID := strings.TrimSpace(options.RunID)
+	if runID == "" {
+		runID = fmt.Sprintf("inspect-%s", time.Now().UTC().Format("20060102T150405Z"))
+	}
+	source, err := resolveRepoSource(repoSourceOptions{
+		RepoDir: options.RepoDir,
+		RepoURL: options.RepoURL,
+		RunID:   runID,
+		TempDir: tempBase,
+	})
 	if err != nil {
 		return err
 	}
+	success := false
+	if source.Cleanup != nil {
+		defer func() {
+			_ = source.Cleanup(success)
+		}()
+	}
+	repoRoot := source.RepoRoot
 	repoID := strings.TrimSpace(options.RepoID)
 	if repoID == "" {
-		modulePath, err := modulePathFromGoMod(repoRoot)
-		if err != nil {
-			r.logger.Warn("module path unavailable; falling back to repo dir name", "err", err, "repo_root", repoRoot)
+		if source.RepoID != "" {
+			repoID = source.RepoID
 		} else {
-			repoID = strings.TrimSpace(modulePath)
+			modulePath, err := modulePathFromGoMod(repoRoot)
+			if err != nil {
+				r.logger.Warn("module path unavailable; falling back to repo dir name", "err", err, "repo_root", repoRoot)
+			} else {
+				repoID = strings.TrimSpace(modulePath)
+			}
 		}
 	}
 	if repoID == "" {
 		repoID = filepath.Base(repoRoot)
 		r.logger.Warn("repo id derived from path", "repo_id", repoID, "repo_root", repoRoot)
+	}
+
+	requestedRef := resolveRequestedRef(options.Ref, options.Version)
+	if requestedRef == "" && source.State.Ref != "" {
+		requestedRef = source.State.Ref
+	}
+	if source.RepoURL == "" && requestedRef != "" {
+		return fmt.Errorf("ref/version requires repo_url or a locally checked-out repo at that ref")
+	}
+
+	latestRelease := ""
+	if source.RepoURL != "" {
+		release, err := latestGitHubRelease(ctx, source.Owner, source.Name)
+		if err != nil {
+			r.logger.Warn("github latest release lookup failed", "err", err, "repo_url", source.RepoURL)
+		} else {
+			latestRelease = release
+		}
+	}
+	latestTag, err := gitLatestTag(ctx, repoRoot)
+	if err != nil {
+		return err
+	}
+
+	if source.RepoURL != "" {
+		if requestedRef == "" {
+			if options.Interactive {
+				selected, err := promptRepoRefSelection(latestRelease, latestTag)
+				if err != nil {
+					return err
+				}
+				requestedRef = selected
+			} else {
+				requestedRef = defaultRepoRef(latestRelease, latestTag)
+			}
+		} else if options.Interactive && latestRelease != "" && latestRelease != requestedRef {
+			useLatest, err := promptUseLatestRelease(latestRelease, requestedRef)
+			if err != nil {
+				return err
+			}
+			if useLatest {
+				requestedRef = latestRelease
+			}
+		}
+		if requestedRef != "" {
+			checkedCommit, err := checkoutRepoRef(repoRoot, requestedRef)
+			if err != nil {
+				return err
+			}
+			if checkedCommit != "" {
+				options.Commit = checkedCommit
+			}
+			if err := updateTempRepoState(source.TempDir, source.State, repoID, requestedRef, options.Commit); err != nil {
+				return err
+			}
+		}
 	}
 
 	branch := strings.TrimSpace(options.Branch)
@@ -86,16 +167,17 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 			commit = strings.TrimSpace(foundCommit)
 		}
 	}
-	if branch == "" {
-		branch = "main"
+	if branch == "" || branch == "HEAD" {
+		if options.Branch != "" {
+			branch = strings.TrimSpace(options.Branch)
+		} else if requestedRef != "" {
+			branch = requestedRef
+		} else {
+			branch = "main"
+		}
 	}
 	if commit == "" {
 		commit = "inspect"
-	}
-
-	runID := strings.TrimSpace(options.RunID)
-	if runID == "" {
-		runID = fmt.Sprintf("inspect-%s", time.Now().UTC().Format("20060102T150405Z"))
 	}
 
 	repoRef := core.RepoRef{RepoID: repoID, Branch: branch}
@@ -104,10 +186,6 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 		return err
 	}
 	if err := ensureCleanWorktree(ctx, repoRoot); err != nil {
-		return err
-	}
-	latestTag, err := gitLatestTag(ctx, repoRoot)
-	if err != nil {
 		return err
 	}
 	mode := core.EnrichmentModeStructuralOnly
@@ -188,15 +266,24 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 	if plan.Snapshot == 0 && !plan.RunStructural {
 		return fmt.Errorf("no structural snapshot available for %s", repoRef.String())
 	}
+	versionInfo, err := buildRepoVersionInfo(ctx, repoRoot, repoID, commit, latestTag, latestRelease)
+	if err != nil {
+		return err
+	}
 	if _, err := updateRepoIngestMetadata(ctx, r.storage, repoRef, repoIngestUpdate{
 		Snapshot:             plan.Snapshot,
 		LedgerEntry:          &core.SnapshotEntry{VersionInt: plan.Snapshot, Commit: commit},
 		LastStructuralCommit: commit,
 		LatestTag:            latestTag,
+		LatestRelease:        latestRelease,
+		ModuleVersion:        versionInfo.ModuleVersion,
+		GitDescribe:          versionInfo.GitDescribe,
 	}); err != nil {
 		return err
 	}
+	r.logger.Info("inspect ingest complete", "repo_ref", repoRef.String(), "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
 	if !options.Enrich {
+		success = true
 		return nil
 	}
 	err = r.runInspectEnrichment(ctx, req, batch, options)
@@ -208,6 +295,7 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 	}); err != nil {
 		return err
 	}
+	success = true
 	return nil
 }
 
@@ -217,11 +305,15 @@ func parseInspectArgs(args []string) (inspectOptions, error) {
 	fs := flag.NewFlagSet("inspect", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&options.RepoDir, "repo-dir", "", "Path to the repository root (default: cwd)")
+	fs.StringVar(&options.RepoURL, "repo-url", "", "GitHub repo URL to ingest (https://github.com/org/repo.git)")
 	fs.StringVar(&options.RepoID, "repo-id", "", "Repo ID override (default: go.mod module path)")
 	fs.StringVar(&options.Branch, "branch", "", "Branch name override (default: git branch or main)")
 	fs.StringVar(&options.Commit, "commit", "", "Commit hash override (default: git HEAD)")
+	fs.StringVar(&options.Ref, "ref", "", "Git ref override (tag/branch/commit)")
+	fs.StringVar(&options.Version, "version", "", "Semver tag override")
 	fs.StringVar(&options.RunID, "run-id", "", "Run ID override (default: inspect-<timestamp>)")
 	fs.BoolVar(&options.Enrich, "enrich", false, "Run enrichment after structural ingest (requires API keys)")
+	fs.BoolVar(&options.Interactive, "interactive", true, "Prompt for version selection when missing")
 	fs.StringVar(&options.SummaryProvider, "summary-provider", "", "Summary provider override (providers registry key)")
 	fs.StringVar(&options.SummaryModel, "summary-model", "", "Summary model override (default: config)")
 	fs.StringVar(&options.EmbeddingModel, "embedding-model", "", "Embedding model override (default: config)")

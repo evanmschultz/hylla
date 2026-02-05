@@ -37,6 +37,32 @@ func (s *mcpServer) handleIngest(ctx context.Context, req mcp.CallToolRequest) (
 	if err != nil {
 		return toolError(err)
 	}
+	interactive := true
+	if args.Interactive != nil {
+		interactive = *args.Interactive
+	}
+	if interactive && strings.TrimSpace(args.RepoURL) != "" && strings.TrimSpace(args.Ref) == "" && strings.TrimSpace(args.Version) == "" {
+		repo, err := parseGitHubRepoURL(args.RepoURL)
+		if err != nil {
+			return toolError(err)
+		}
+		latestRelease, err := latestGitHubRelease(ctx, repo.Owner, repo.Name)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("github latest release lookup failed", "err", err, "repo_url", args.RepoURL)
+			}
+			latestRelease = ""
+		}
+		response := map[string]any{
+			"status":         "needs_input",
+			"reason":         "version_required",
+			"repo_url":       repo.CloneURL,
+			"latest_release": latestRelease,
+			"default_ref":    defaultRepoRef(latestRelease, ""),
+			"message":        "Provide version or ref to continue ingest.",
+		}
+		return toolResult(response)
+	}
 	sessionID := strings.TrimSpace(req.Header.Get(mcpserver.HeaderKeySessionID))
 	notify := taskNotifierFromContext(s.logger, ctx, sessionID)
 	if args.Stream {
@@ -97,23 +123,85 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if graph == nil {
 		return fmt.Errorf("graph target is nil")
 	}
-	state.Update(5, 100, "resolving repo root")
-	repoRoot, err := resolveRepoRoot(args.RepoDir)
+	if strings.TrimSpace(args.RepoDir) == "" && strings.TrimSpace(args.RepoURL) == "" {
+		return fmt.Errorf("repo_dir or repo_url is required")
+	}
+	runID := strings.TrimSpace(args.RunID)
+	if runID == "" {
+		runID = fmt.Sprintf("ingest-%s", time.Now().UTC().Format("20060102T150405Z"))
+	}
+	state.Update(5, 100, "resolving repo source")
+	tempBase := resolveIngestTempBase(s.config)
+	source, err := resolveRepoSource(repoSourceOptions{
+		RepoDir: args.RepoDir,
+		RepoURL: args.RepoURL,
+		RunID:   runID,
+		TempDir: tempBase,
+	})
 	if err != nil {
 		return err
 	}
+	success := false
+	if source.Cleanup != nil {
+		defer func() {
+			_ = source.Cleanup(success)
+		}()
+	}
+	repoRoot := source.RepoRoot
 	repoID := strings.TrimSpace(args.RepoID)
 	if repoID == "" {
-		modulePath, err := modulePathFromGoMod(repoRoot)
-		if err != nil {
-			s.logger.Warn("module path unavailable; falling back to repo dir name", "err", err, "repo_root", repoRoot)
+		if source.RepoID != "" {
+			repoID = source.RepoID
 		} else {
-			repoID = strings.TrimSpace(modulePath)
+			modulePath, err := modulePathFromGoMod(repoRoot)
+			if err != nil {
+				s.logger.Warn("module path unavailable; falling back to repo dir name", "err", err, "repo_root", repoRoot)
+			} else {
+				repoID = strings.TrimSpace(modulePath)
+			}
 		}
 	}
 	if repoID == "" {
 		repoID = filepath.Base(repoRoot)
 		s.logger.Warn("repo id derived from path", "repo_id", repoID, "repo_root", repoRoot)
+	}
+
+	requestedRef := resolveRequestedRef(args.Ref, args.Version)
+	if requestedRef == "" && source.State.Ref != "" {
+		requestedRef = source.State.Ref
+	}
+	if source.RepoURL == "" && requestedRef != "" {
+		return fmt.Errorf("ref/version requires repo_url or a locally checked-out repo at that ref")
+	}
+	latestRelease := ""
+	if source.RepoURL != "" {
+		release, err := latestGitHubRelease(ctx, source.Owner, source.Name)
+		if err != nil {
+			s.logger.Warn("github latest release lookup failed", "err", err, "repo_url", source.RepoURL)
+		} else {
+			latestRelease = release
+		}
+	}
+	latestTag, err := gitLatestTag(ctx, repoRoot)
+	if err != nil {
+		return err
+	}
+	if source.RepoURL != "" {
+		if requestedRef == "" {
+			requestedRef = defaultRepoRef(latestRelease, latestTag)
+		}
+		if requestedRef != "" {
+			checkedCommit, err := checkoutRepoRef(repoRoot, requestedRef)
+			if err != nil {
+				return err
+			}
+			if checkedCommit != "" {
+				args.Commit = checkedCommit
+			}
+			if err := updateTempRepoState(source.TempDir, source.State, repoID, requestedRef, args.Commit); err != nil {
+				return err
+			}
+		}
 	}
 
 	branch := strings.TrimSpace(args.Branch)
@@ -130,16 +218,17 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			commit = strings.TrimSpace(foundCommit)
 		}
 	}
-	if branch == "" {
-		branch = "main"
+	if branch == "" || branch == "HEAD" {
+		if args.Branch != "" {
+			branch = strings.TrimSpace(args.Branch)
+		} else if requestedRef != "" {
+			branch = requestedRef
+		} else {
+			branch = "main"
+		}
 	}
 	if commit == "" {
 		commit = "ingest"
-	}
-
-	runID := strings.TrimSpace(args.RunID)
-	if runID == "" {
-		runID = fmt.Sprintf("ingest-%s", time.Now().UTC().Format("20060102T150405Z"))
 	}
 
 	state.Update(15, 100, "loading repo metadata")
@@ -155,7 +244,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if err := ensureCleanWorktree(ctx, repoRoot); err != nil {
 		return err
 	}
-	latestTag, err := gitLatestTag(ctx, repoRoot)
+	latestTag, err = gitLatestTag(ctx, repoRoot)
 	if err != nil {
 		return err
 	}
@@ -245,12 +334,19 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if plan.Snapshot == 0 && !plan.RunStructural {
 		return fmt.Errorf("no structural snapshot available for %s", repoRef.String())
 	}
+	versionInfo, err := buildRepoVersionInfo(ctx, repoRoot, repoID, commit, latestTag, latestRelease)
+	if err != nil {
+		return err
+	}
 	ledgerEntry := &core.SnapshotEntry{VersionInt: plan.Snapshot, Commit: commit}
 	updatedMeta, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
 		Snapshot:             plan.Snapshot,
 		LedgerEntry:          ledgerEntry,
 		LastStructuralCommit: commit,
 		LatestTag:            latestTag,
+		LatestRelease:        latestRelease,
+		ModuleVersion:        versionInfo.ModuleVersion,
+		GitDescribe:          versionInfo.GitDescribe,
 	})
 	if err != nil {
 		return err
@@ -275,7 +371,9 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		}); err != nil {
 			return err
 		}
+		s.logger.Info("ingest complete", "repo_ref", repoRef.String(), "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
 		state.Update(100, 100, "ingest complete")
+		success = true
 		return nil
 	case core.EnrichmentModeEmbeddingsOnly:
 		if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
@@ -358,7 +456,9 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	}); err != nil {
 		return err
 	}
+	s.logger.Info("ingest complete", "repo_ref", repoRef.String(), "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
 	state.Update(100, 100, "ingest complete")
+	success = true
 	return nil
 }
 

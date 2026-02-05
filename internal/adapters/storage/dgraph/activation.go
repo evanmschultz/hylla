@@ -45,6 +45,9 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 			last_embedding_commit
 			last_enrichment_commit
 			latest_tag
+			latest_release
+			module_version
+			git_describe
 			summary_available
 			embedding_mode
 			enrichment_status
@@ -76,6 +79,9 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 			LastEmbeddingCommit  string `json:"last_embedding_commit"`
 			LastEnrichmentCommit string `json:"last_enrichment_commit"`
 			LatestTag            string `json:"latest_tag"`
+			LatestRelease        string `json:"latest_release"`
+			ModuleVersion        string `json:"module_version"`
+			GitDescribe          string `json:"git_describe"`
 			EnrichmentModels     string `json:"enrichment_models"`
 			EmbeddingModel       string `json:"embedding_model"`
 			EnrichmentMode       string `json:"enrichment_mode"`
@@ -140,6 +146,9 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 		LastEmbeddingCommit:  node.LastEmbeddingCommit,
 		LastEnrichmentCommit: node.LastEnrichmentCommit,
 		LatestTag:            node.LatestTag,
+		LatestRelease:        node.LatestRelease,
+		ModuleVersion:        node.ModuleVersion,
+		GitDescribe:          node.GitDescribe,
 		EnrichmentModels:     node.EnrichmentModels,
 		EmbeddingModel:       node.EmbeddingModel,
 		EnrichmentMode:       node.EnrichmentMode,
@@ -205,6 +214,9 @@ func (s *Storage) UpsertRepoMetadata(ctx context.Context, metadata core.RepoMeta
 	writeString(builder, subject, "last_embedding_commit", metadata.LastEmbeddingCommit)
 	writeString(builder, subject, "last_enrichment_commit", metadata.LastEnrichmentCommit)
 	writeString(builder, subject, "latest_tag", metadata.LatestTag)
+	writeString(builder, subject, "latest_release", metadata.LatestRelease)
+	writeString(builder, subject, "module_version", metadata.ModuleVersion)
+	writeString(builder, subject, "git_describe", metadata.GitDescribe)
 	writeTime(builder, subject, "processed_at", metadata.ProcessedAt)
 	writeString(builder, subject, "ingest_version", metadata.IngestVersion)
 	writeString(builder, subject, "schema_rev", metadata.SchemaRev)

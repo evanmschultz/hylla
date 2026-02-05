@@ -93,6 +93,9 @@ last_structural_commit: string .
 last_embedding_commit: string .
 last_enrichment_commit: string .
 latest_tag: string .
+latest_release: string .
+module_version: string .
+git_describe: string .
 enrichment_models: string .
 embedding_model: string .
 enrichment_mode: string @index(hash) .
@@ -267,6 +270,9 @@ type repo.Metadata {
   last_embedding_commit
   last_enrichment_commit
   latest_tag
+  latest_release
+  module_version
+  git_describe
   enrichment_models
   embedding_model
   enrichment_mode

@@ -14,12 +14,15 @@ import (
 
 // repoIngestUpdate captures structural ingest metadata updates.
 type repoIngestUpdate struct {
-	Snapshot             int64
-	LedgerEntry          *core.SnapshotEntry
-	LastStructuralCommit string
-	LastEmbeddingCommit  string
-	LastEnrichmentCommit string
-	LatestTag            string
+	Snapshot             int64               // Snapshot is the latest structural snapshot number.
+	LedgerEntry          *core.SnapshotEntry // LedgerEntry records the snapshot ledger update.
+	LastStructuralCommit string              // LastStructuralCommit is the latest structural commit hash.
+	LastEmbeddingCommit  string              // LastEmbeddingCommit is the latest embeddings-only commit hash.
+	LastEnrichmentCommit string              // LastEnrichmentCommit is the latest full enrichment commit hash.
+	LatestTag            string              // LatestTag is the latest reachable git tag at ingest time.
+	LatestRelease        string              // LatestRelease is the latest GitHub release tag at ingest time.
+	ModuleVersion        string              // ModuleVersion is the Go module version for the ingested commit.
+	GitDescribe          string              // GitDescribe is the git describe output for the ingested commit.
 }
 
 // updateRepoIngestMetadata applies ingest metadata changes to storage.
@@ -51,6 +54,15 @@ func updateRepoIngestMetadata(ctx context.Context, storage ports.StoragePort, re
 	}
 	if strings.TrimSpace(update.LatestTag) != "" {
 		metadata.LatestTag = strings.TrimSpace(update.LatestTag)
+	}
+	if strings.TrimSpace(update.LatestRelease) != "" {
+		metadata.LatestRelease = strings.TrimSpace(update.LatestRelease)
+	}
+	if strings.TrimSpace(update.ModuleVersion) != "" {
+		metadata.ModuleVersion = strings.TrimSpace(update.ModuleVersion)
+	}
+	if strings.TrimSpace(update.GitDescribe) != "" {
+		metadata.GitDescribe = strings.TrimSpace(update.GitDescribe)
 	}
 	if err := storage.UpsertRepoMetadata(ctx, metadata); err != nil {
 		return core.RepoMetadata{}, err

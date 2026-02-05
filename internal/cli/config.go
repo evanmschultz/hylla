@@ -172,6 +172,9 @@ func mergeConfig(base core.Config, overrides core.Config) core.Config {
 	if strings.TrimSpace(overrides.Ingest.EnrichmentMode) != "" {
 		base.Ingest.EnrichmentMode = strings.TrimSpace(overrides.Ingest.EnrichmentMode)
 	}
+	if strings.TrimSpace(overrides.Ingest.TempDir) != "" {
+		base.Ingest.TempDir = strings.TrimSpace(overrides.Ingest.TempDir)
+	}
 	return base
 }
 
@@ -387,6 +390,9 @@ func applyGlobalOverrides(config core.Config, options GlobalOptions) core.Config
 	}
 	if strings.TrimSpace(options.LogLevel) != "" {
 		config.CLI.LogLevel = strings.TrimSpace(options.LogLevel)
+	}
+	if strings.TrimSpace(options.TempDir) != "" {
+		config.Ingest.TempDir = strings.TrimSpace(options.TempDir)
 	}
 	if options.MCPDiscoverRepoGraph != nil {
 		config.MCP.DiscoverRepoGraph = options.MCPDiscoverRepoGraph

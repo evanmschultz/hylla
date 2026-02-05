@@ -52,4 +52,59 @@ func TestBuildRepoOverviewQuery_Metadata(t *testing.T) {
 	if !strings.Contains(query, "last_structural_commit") {
 		t.Fatalf("expected last_structural_commit field, got %s", query)
 	}
+	if !strings.Contains(query, "latest_release") {
+		t.Fatalf("expected latest_release field, got %s", query)
+	}
+	if !strings.Contains(query, "module_version") {
+		t.Fatalf("expected module_version field, got %s", query)
+	}
+}
+
+// TestNormalizeDQLVars verifies variable normalization adds $ prefix.
+func TestNormalizeDQLVars(t *testing.T) {
+	input := map[string]string{
+		"foo":  "1",
+		"$bar": "2",
+		"   ":  "3",
+	}
+	normalized := normalizeDQLVars(input)
+	if normalized == nil {
+		t.Fatalf("expected normalized vars")
+	}
+	if _, ok := normalized["$foo"]; !ok {
+		t.Fatalf("expected $foo key")
+	}
+	if _, ok := normalized["$bar"]; !ok {
+		t.Fatalf("expected $bar key")
+	}
+	if _, ok := normalized["   "]; ok {
+		t.Fatalf("expected blank key to be skipped")
+	}
+}
+
+// TestNormalizeDQLVars_Empty verifies empty inputs return nil.
+func TestNormalizeDQLVars_Empty(t *testing.T) {
+	if got := normalizeDQLVars(nil); got != nil {
+		t.Fatalf("expected nil for empty vars")
+	}
+	if got := normalizeDQLVars(map[string]string{}); got != nil {
+		t.Fatalf("expected nil for empty map")
+	}
+}
+
+// TestParseRepoRef verifies repo_ref parsing.
+func TestParseRepoRef(t *testing.T) {
+	ref, err := parseRepoRef("github.com/acme/foo@main")
+	if err != nil {
+		t.Fatalf("parse repo ref: %v", err)
+	}
+	if ref.RepoID != "github.com/acme/foo" || ref.Branch != "main" {
+		t.Fatalf("unexpected ref: %+v", ref)
+	}
+	if _, err := parseRepoRef(""); err == nil {
+		t.Fatalf("expected empty repo_ref error")
+	}
+	if _, err := parseRepoRef("@main"); err == nil {
+		t.Fatalf("expected empty repo id error")
+	}
 }

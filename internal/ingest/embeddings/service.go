@@ -88,7 +88,7 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 
 	budget := newEmbeddingBudget(req)
 	updates := make([]core.EnrichmentUpdate, 0, len(req.BlockIDs)+len(req.PackageIDs)+len(req.ProjectIDs))
-	s.logger.Info("embedding run starting", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "version_start", req.VersionStart)
+	s.logger.Info("embedding run starting", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart)
 
 	var blockInputs map[string]core.EnrichmentInput
 	var packageInputs map[string]core.EnrichmentInput
@@ -117,7 +117,7 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 
 	total := countEmbeddableInputs(blockInputs) + countEmbeddableInputs(packageInputs) + countEmbeddableInputs(projectInputs)
 	if total == 0 {
-		s.logger.Info("embedding run skipped", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "version_start", req.VersionStart)
+		s.logger.Info("embedding run skipped", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart)
 		return nil
 	}
 	tracker := newProgressTracker(total)
@@ -155,7 +155,7 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 	if err := s.storage.WriteEnrichment(ctx, updates); err != nil {
 		return err
 	}
-	s.logger.Info("embedding run completed", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "version_start", req.VersionStart, "updates", len(updates))
+	s.logger.Info("embedding run completed", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "updates", len(updates))
 	return nil
 }
 

@@ -13,6 +13,7 @@ func TestParseGlobalArgs(t *testing.T) {
 		"--config", "config.toml",
 		"--log-level", "debug",
 		"--dgraph-addr", "localhost:9080",
+		"--tmp-dir", "/tmp/hylla",
 		"inspect",
 	})
 	if err != nil {
@@ -26,6 +27,9 @@ func TestParseGlobalArgs(t *testing.T) {
 	}
 	if options.DgraphAddr != "localhost:9080" {
 		t.Fatalf("expected dgraph addr, got %q", options.DgraphAddr)
+	}
+	if options.TempDir != "/tmp/hylla" {
+		t.Fatalf("expected temp dir, got %q", options.TempDir)
 	}
 	if len(remaining) != 1 || remaining[0] != "inspect" {
 		t.Fatalf("expected remaining inspect arg, got %v", remaining)
@@ -65,6 +69,20 @@ func TestParseGlobalArgs_MCPFlagsInvalid(t *testing.T) {
 	}
 	if _, _, err := ParseGlobalArgs([]string{"--mcp-discover-local-graphs=maybe"}); err == nil {
 		t.Fatalf("expected error for invalid local discovery flag")
+	}
+}
+
+// TestParseGlobalArgs_Help verifies help is routed to Cobra.
+func TestParseGlobalArgs_Help(t *testing.T) {
+	options, remaining, err := ParseGlobalArgs([]string{"--help"})
+	if err != nil {
+		t.Fatalf("parse args: %v", err)
+	}
+	if options.ConfigPath != "" || options.LogLevel != "" || options.DgraphAddr != "" {
+		t.Fatalf("expected empty options on help, got %+v", options)
+	}
+	if len(remaining) != 1 || remaining[0] != "--help" {
+		t.Fatalf("expected remaining --help, got %v", remaining)
 	}
 }
 

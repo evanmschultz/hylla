@@ -87,12 +87,16 @@ type nodeFullArgs struct {
 type ingestArgs struct {
 	GraphRef       string `json:"graph_ref"`       // GraphRef selects a graph registry entry.
 	RepoDir        string `json:"repo_dir"`        // RepoDir points to the repo root.
+	RepoURL        string `json:"repo_url"`        // RepoURL points to a GitHub repo URL to clone.
 	RepoID         string `json:"repo_id"`         // RepoID overrides module-based detection.
 	Branch         string `json:"branch"`          // Branch overrides git branch detection.
 	Commit         string `json:"commit"`          // Commit overrides git commit detection.
+	Ref            string `json:"ref"`             // Ref selects a git ref (tag/branch/commit).
+	Version        string `json:"version"`         // Version selects a semver tag ref.
 	RunID          string `json:"run_id"`          // RunID overrides the ingest run ID.
 	EnrichmentMode string `json:"enrichment_mode"` // EnrichmentMode selects ingest mode.
 	Stream         bool   `json:"stream"`          // Stream keeps the tool call open for progress updates.
+	Interactive    *bool  `json:"interactive"`     // Interactive enables multi-step prompts when missing version info.
 }
 
 // taskGetArgs describes arguments for retrieving task status.

@@ -1,0 +1,227 @@
+// Package cli provides tests for repo source helpers.
+package cli
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// TestParseGitHubRepoURL_HTTP verifies https parsing.
+func TestParseGitHubRepoURL_HTTP(t *testing.T) {
+	repo, err := parseGitHubRepoURL("https://github.com/charmbracelet/fang.git")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if repo.Owner != "charmbracelet" || repo.Name != "fang" {
+		t.Fatalf("unexpected repo: %+v", repo)
+	}
+	if repo.RepoID != "github.com/charmbracelet/fang" {
+		t.Fatalf("unexpected repo id: %q", repo.RepoID)
+	}
+}
+
+// TestParseGitHubRepoURL_SSH verifies ssh parsing.
+func TestParseGitHubRepoURL_SSH(t *testing.T) {
+	repo, err := parseGitHubRepoURL("git@github.com:charmbracelet/huh.git")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if repo.Owner != "charmbracelet" || repo.Name != "huh" {
+		t.Fatalf("unexpected repo: %+v", repo)
+	}
+}
+
+// TestParseGitHubRepoURL_Short verifies short form parsing.
+func TestParseGitHubRepoURL_Short(t *testing.T) {
+	repo, err := parseGitHubRepoURL("github.com/charmbracelet/fang")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if repo.CloneURL != "https://github.com/charmbracelet/fang.git" {
+		t.Fatalf("unexpected clone url: %q", repo.CloneURL)
+	}
+}
+
+// TestParseGitHubRepoURL_NonGitHub verifies unsupported URL errors.
+func TestParseGitHubRepoURL_NonGitHub(t *testing.T) {
+	if _, err := parseGitHubRepoURL("https://gitlab.com/org/repo"); err == nil {
+		t.Fatalf("expected error for non-github url")
+	}
+}
+
+// TestParseGitHubRepoURL_InvalidPath verifies invalid GitHub paths error.
+func TestParseGitHubRepoURL_InvalidPath(t *testing.T) {
+	if _, err := parseGitHubRepoURL("https://github.com/charmbracelet"); err == nil {
+		t.Fatalf("expected error for incomplete repo path")
+	}
+	if _, err := parseGitHubRepoURL(""); err == nil {
+		t.Fatalf("expected error for empty repo url")
+	}
+	if _, err := parseGitHubRepoURL("git@github.com:"); err == nil {
+		t.Fatalf("expected error for empty ssh path")
+	}
+}
+
+// TestLoadTempRepoState_Missing verifies missing state reports false.
+func TestLoadTempRepoState_Missing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	state, ok, err := loadTempRepoState(path)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if ok {
+		t.Fatalf("expected missing state to return ok=false")
+	}
+	if state.RepoURL != "" || state.RepoID != "" {
+		t.Fatalf("expected empty state, got %+v", state)
+	}
+}
+
+// TestTempRepoState_RoundTrip verifies write/read of temp state.
+func TestTempRepoState_RoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	when := time.Date(2025, 2, 5, 12, 0, 0, 0, time.UTC)
+	input := tempRepoState{
+		RepoURL:   "https://github.com/charmbracelet/fang.git",
+		RepoID:    "github.com/charmbracelet/fang",
+		Ref:       "v0.4.4",
+		Commit:    "abc123",
+		UpdatedAt: when,
+	}
+	if err := writeTempRepoState(path, input); err != nil {
+		t.Fatalf("write state: %v", err)
+	}
+	output, ok, err := loadTempRepoState(path)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if !ok {
+		t.Fatalf("expected state to be present")
+	}
+	if output.RepoURL != input.RepoURL || output.RepoID != input.RepoID || output.Ref != input.Ref || output.Commit != input.Commit {
+		t.Fatalf("unexpected state: %+v", output)
+	}
+	if !output.UpdatedAt.Equal(when) {
+		t.Fatalf("unexpected timestamp: %v", output.UpdatedAt)
+	}
+}
+
+// TestUpdateTempRepoState verifies state updates and writes.
+func TestUpdateTempRepoState(t *testing.T) {
+	tempDir := t.TempDir()
+	state := tempRepoState{RepoURL: "https://github.com/charmbracelet/huh.git"}
+	if err := updateTempRepoState(tempDir, state, "github.com/charmbracelet/huh", "main", "deadbeef"); err != nil {
+		t.Fatalf("update state: %v", err)
+	}
+	path := filepath.Join(tempDir, "state.json")
+	output, ok, err := loadTempRepoState(path)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if !ok {
+		t.Fatalf("expected state to be present")
+	}
+	if output.RepoID != "github.com/charmbracelet/huh" || output.Ref != "main" || output.Commit != "deadbeef" {
+		t.Fatalf("unexpected state: %+v", output)
+	}
+}
+
+// TestResolveRepoSource_RepoDir verifies local repo resolution.
+func TestResolveRepoSource_RepoDir(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/test\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	source, err := resolveRepoSource(repoSourceOptions{RepoDir: root})
+	if err != nil {
+		t.Fatalf("resolve repo source: %v", err)
+	}
+	if source.RepoRoot != root {
+		t.Fatalf("expected repo root %q, got %q", root, source.RepoRoot)
+	}
+}
+
+// TestResolveRepoSource_Conflicts verifies invalid option combinations error.
+func TestResolveRepoSource_Conflicts(t *testing.T) {
+	_, err := resolveRepoSource(repoSourceOptions{
+		RepoDir: "/tmp/repo",
+		RepoURL: "https://github.com/charmbracelet/fang.git",
+		RunID:   "run",
+	})
+	if err == nil {
+		t.Fatalf("expected repo_dir/repo_url conflict error")
+	}
+	_, err = resolveRepoSource(repoSourceOptions{
+		RepoURL: "https://github.com/charmbracelet/fang.git",
+	})
+	if err == nil {
+		t.Fatalf("expected missing run_id error")
+	}
+}
+
+// TestCheckoutRepoRef verifies checking out a tag reference.
+func TestCheckoutRepoRef(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo, first, _ := gitRepoWithTwoCommits(t)
+	if _, err := runGit(context.Background(), repo, "tag", "v0.1.0", first); err != nil {
+		t.Fatalf("git tag: %v", err)
+	}
+	commit, err := checkoutRepoRef(repo, "v0.1.0")
+	if err != nil {
+		t.Fatalf("checkout ref: %v", err)
+	}
+	if commit != first {
+		t.Fatalf("expected commit %q, got %q", first, commit)
+	}
+	head, err := runGit(context.Background(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	if head != first {
+		t.Fatalf("expected HEAD %q, got %q", first, head)
+	}
+}
+
+// TestCheckoutRepoRef_Empty verifies empty refs are no-ops.
+func TestCheckoutRepoRef_Empty(t *testing.T) {
+	commit, err := checkoutRepoRef("ignored", "")
+	if err != nil {
+		t.Fatalf("expected empty ref to succeed, got %v", err)
+	}
+	if commit != "" {
+		t.Fatalf("expected empty commit, got %q", commit)
+	}
+}
+
+// TestIngestTempDir verifies the temp ingest path format.
+func TestIngestTempDir(t *testing.T) {
+	got := ingestTempDir("run-123", filepath.Join("base", "dir"))
+	want := filepath.Join("base", "dir", "ingest", "run-123")
+	if got != want {
+		t.Fatalf("expected %q, got %q", want, got)
+	}
+}
+
+// TestDirExists verifies directory existence detection.
+func TestDirExists(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file.txt")
+	if err := os.WriteFile(file, []byte("ok"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if !dirExists(dir) {
+		t.Fatalf("expected dir to exist")
+	}
+	if dirExists(file) {
+		t.Fatalf("expected file to not be treated as dir")
+	}
+	if dirExists(filepath.Join(dir, "missing")) {
+		t.Fatalf("expected missing path to be false")
+	}
+}

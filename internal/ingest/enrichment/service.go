@@ -153,10 +153,10 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 		return err
 	}
 	if len(tasks) == 0 {
-		s.logger.Info("enrichment run skipped", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "version_start", req.VersionStart)
+		s.logger.Info("enrichment run skipped", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart)
 		return nil
 	}
-	s.logger.Info("enrichment run starting", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "version_start", req.VersionStart, "tasks", len(tasks))
+	s.logger.Info("enrichment run starting", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "tasks", len(tasks))
 	taskIDs := uniqueTaskIDs(tasks)
 
 	blockInputs, err := s.storage.LoadBlockEnrichmentInputs(ctx, req.RepoRef, taskIDs, req.VersionStart)
@@ -221,7 +221,7 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 	if err := s.runScheduler(ctx, req, workItems, taskByID, externalSummaries, previousSnapshot, budget); err != nil {
 		return err
 	}
-	s.logger.Info("enrichment run completed", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "version_start", req.VersionStart, "work_items", len(workItems))
+	s.logger.Info("enrichment run completed", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "work_items", len(workItems))
 	return nil
 }
 

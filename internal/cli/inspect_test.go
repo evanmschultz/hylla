@@ -21,8 +21,14 @@ func TestParseInspectArgs_Defaults(t *testing.T) {
 	if opts.RepoDir != "" {
 		t.Fatalf("expected empty repo dir, got %q", opts.RepoDir)
 	}
+	if opts.RepoURL != "" {
+		t.Fatalf("expected empty repo url, got %q", opts.RepoURL)
+	}
 	if opts.Enrich {
 		t.Fatalf("expected enrich default false")
+	}
+	if !opts.Interactive {
+		t.Fatalf("expected interactive default true")
 	}
 }
 

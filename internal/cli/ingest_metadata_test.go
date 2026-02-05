@@ -21,6 +21,9 @@ func TestUpdateRepoIngestMetadata(t *testing.T) {
 		LedgerEntry:          &entry,
 		LastStructuralCommit: "abc123",
 		LatestTag:            "v1.2.3",
+		LatestRelease:        "v1.2.2",
+		ModuleVersion:        "v1.2.3",
+		GitDescribe:          "v1.2.3-1-gabc1234",
 	})
 	if err != nil {
 		t.Fatalf("updateRepoIngestMetadata: %v", err)
@@ -36,6 +39,15 @@ func TestUpdateRepoIngestMetadata(t *testing.T) {
 	}
 	if storage.upsertRepoMetadata.LatestTag != "v1.2.3" {
 		t.Fatalf("expected latest tag to be stored")
+	}
+	if storage.upsertRepoMetadata.LatestRelease != "v1.2.2" {
+		t.Fatalf("expected latest release to be stored")
+	}
+	if storage.upsertRepoMetadata.ModuleVersion != "v1.2.3" {
+		t.Fatalf("expected module version to be stored")
+	}
+	if storage.upsertRepoMetadata.GitDescribe != "v1.2.3-1-gabc1234" {
+		t.Fatalf("expected git describe to be stored")
 	}
 }
 

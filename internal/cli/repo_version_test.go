@@ -1,0 +1,186 @@
+// Package cli provides tests for repo version helpers.
+package cli
+
+import (
+	"context"
+	"os/exec"
+	"testing"
+	"time"
+)
+
+// TestParseSemverTag_Valid verifies semver parsing for stable tags.
+func TestParseSemverTag_Valid(t *testing.T) {
+	parsed, ok := parseSemverTag("v1.2.3")
+	if !ok {
+		t.Fatalf("expected semver to parse")
+	}
+	if parsed.Major != 1 || parsed.Minor != 2 || parsed.Patch != 3 || parsed.Pre != "" {
+		t.Fatalf("unexpected parts: %+v", parsed)
+	}
+}
+
+// TestParseSemverTag_PreRelease verifies prerelease parsing.
+func TestParseSemverTag_PreRelease(t *testing.T) {
+	parsed, ok := parseSemverTag("v1.2.3-rc.1")
+	if !ok {
+		t.Fatalf("expected prerelease to parse")
+	}
+	if parsed.Pre != "rc.1" {
+		t.Fatalf("expected prerelease rc.1, got %q", parsed.Pre)
+	}
+}
+
+// TestLatestSemverTagFromList verifies highest semver is selected.
+func TestLatestSemverTagFromList(t *testing.T) {
+	tags := []string{"v1.2.3", "v1.3.0", "v1.2.3-rc.1", "not-a-tag"}
+	latest := latestSemverTagFromList(tags)
+	if latest != "v1.3.0" {
+		t.Fatalf("expected v1.3.0, got %q", latest)
+	}
+}
+
+// TestPseudoVersion_FromRelease verifies patch bump pseudo-version formatting.
+func TestPseudoVersion_FromRelease(t *testing.T) {
+	stamp := time.Date(2025, 2, 5, 12, 34, 56, 0, time.UTC)
+	got := pseudoVersion("v0.4.4", "v0", stamp, "3b93b3b1c60ff8e4957e62e20f35c6b12c5a6ad1")
+	want := "v0.4.5-0.20250205123456-3b93b3b1c60f"
+	if got != want {
+		t.Fatalf("expected %q, got %q", want, got)
+	}
+}
+
+// TestPseudoVersion_PreRelease verifies prerelease pseudo-version formatting.
+func TestPseudoVersion_PreRelease(t *testing.T) {
+	stamp := time.Date(2025, 2, 5, 12, 34, 56, 0, time.UTC)
+	got := pseudoVersion("v1.2.3-rc.1", "v1", stamp, "abc1234567890")
+	want := "v1.2.3-rc.1.0.20250205123456-abc123456789"
+	if got != want {
+		t.Fatalf("expected %q, got %q", want, got)
+	}
+}
+
+// TestPseudoVersion_NoBase verifies pseudo-version when no tags exist.
+func TestPseudoVersion_NoBase(t *testing.T) {
+	stamp := time.Date(2025, 2, 5, 12, 34, 56, 0, time.UTC)
+	got := pseudoVersion("", "v2", stamp, "abc1234567890")
+	want := "v2.0.0-20250205123456-abc123456789"
+	if got != want {
+		t.Fatalf("expected %q, got %q", want, got)
+	}
+}
+
+// TestModulePathMajor verifies module major extraction.
+func TestModulePathMajor(t *testing.T) {
+	if got := modulePathMajor("github.com/acme/foo/v2"); got != "v2" {
+		t.Fatalf("expected v2, got %q", got)
+	}
+	if got := modulePathMajor("github.com/acme/foo"); got != "v0" {
+		t.Fatalf("expected v0, got %q", got)
+	}
+}
+
+// TestResolveRequestedRef verifies ref precedence.
+func TestResolveRequestedRef(t *testing.T) {
+	if got := resolveRequestedRef("main", "v1.0.0"); got != "main" {
+		t.Fatalf("expected main, got %q", got)
+	}
+	if got := resolveRequestedRef("", "v1.0.0"); got != "v1.0.0" {
+		t.Fatalf("expected v1.0.0, got %q", got)
+	}
+}
+
+// TestDefaultRepoRef verifies the default ref selection order.
+func TestDefaultRepoRef(t *testing.T) {
+	if got := defaultRepoRef("v1.2.3", "v1.2.0"); got != "v1.2.3" {
+		t.Fatalf("expected v1.2.3, got %q", got)
+	}
+	if got := defaultRepoRef("", "v1.2.0"); got != "v1.2.0" {
+		t.Fatalf("expected v1.2.0, got %q", got)
+	}
+	if got := defaultRepoRef("", ""); got != "HEAD" {
+		t.Fatalf("expected HEAD, got %q", got)
+	}
+}
+
+// TestParseSemverTag_Invalid verifies invalid tags are rejected.
+func TestParseSemverTag_Invalid(t *testing.T) {
+	if _, ok := parseSemverTag("1.2.3"); ok {
+		t.Fatalf("expected non-v tag to be invalid")
+	}
+	if _, ok := parseSemverTag("v1.2"); ok {
+		t.Fatalf("expected incomplete tag to be invalid")
+	}
+	if _, ok := parseSemverTag("v1.2.x"); ok {
+		t.Fatalf("expected non-numeric patch to be invalid")
+	}
+}
+
+// TestSemverCompare verifies comparison ordering.
+func TestSemverCompare(t *testing.T) {
+	a, _ := parseSemverTag("v1.2.3")
+	b, _ := parseSemverTag("v1.2.4")
+	if semverCompare(a, b) >= 0 {
+		t.Fatalf("expected v1.2.3 < v1.2.4")
+	}
+	if semverCompare(b, a) <= 0 {
+		t.Fatalf("expected v1.2.4 > v1.2.3")
+	}
+	pre, _ := parseSemverTag("v1.2.3-rc.1")
+	if semverCompare(pre, a) >= 0 {
+		t.Fatalf("expected prerelease to sort below stable")
+	}
+}
+
+// TestShortHash verifies hash shortening.
+func TestShortHash(t *testing.T) {
+	if got := shortHash("abc"); got != "abc" {
+		t.Fatalf("expected short hash to stay, got %q", got)
+	}
+	if got := shortHash("1234567890abcdef"); got != "1234567890ab" {
+		t.Fatalf("expected 12-char hash, got %q", got)
+	}
+}
+
+// TestGitExactSemverTag verifies exact semver tag discovery.
+func TestGitExactSemverTag(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := initGitRepo(t)
+	commit, err := runGit(context.Background(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "v1.2.3"); err != nil {
+		t.Fatalf("git tag: %v", err)
+	}
+	tag, err := gitExactSemverTag(context.Background(), repo, commit)
+	if err != nil {
+		t.Fatalf("gitExactSemverTag: %v", err)
+	}
+	if tag != "v1.2.3" {
+		t.Fatalf("expected v1.2.3, got %q", tag)
+	}
+}
+
+// TestGitExactSemverTag_NonSemver verifies non-semver tags are ignored.
+func TestGitExactSemverTag_NonSemver(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := initGitRepo(t)
+	commit, err := runGit(context.Background(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "not-semver"); err != nil {
+		t.Fatalf("git tag: %v", err)
+	}
+	tag, err := gitExactSemverTag(context.Background(), repo, commit)
+	if err != nil {
+		t.Fatalf("gitExactSemverTag: %v", err)
+	}
+	if tag != "" {
+		t.Fatalf("expected empty tag, got %q", tag)
+	}
+}

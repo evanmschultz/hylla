@@ -155,6 +155,8 @@ type LSPConfig struct {
 type IngestConfig struct {
 	// EnrichmentMode selects structural_only|embeddings_only|full_enrichment.
 	EnrichmentMode string `toml:"enrichment_mode"`
+	// TempDir overrides the base directory for temporary ingest clones.
+	TempDir string `toml:"temp_dir"`
 }
 
 // DefaultConfig returns the baseline configuration values.

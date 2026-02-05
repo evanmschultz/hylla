@@ -2,9 +2,7 @@
 package cli
 
 import (
-	"flag"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -15,6 +13,7 @@ type GlobalOptions struct {
 	ConfigPath string
 	LogLevel   string
 	DgraphAddr string
+	TempDir    string
 	// MCPDiscoverRepoGraph overrides repo graph discovery.
 	MCPDiscoverRepoGraph *bool
 	// MCPDiscoverLocalGraphs overrides local graph discovery.
@@ -26,40 +25,131 @@ type GlobalOptions struct {
 // ParseGlobalArgs parses global CLI flags and returns remaining args.
 func ParseGlobalArgs(args []string) (GlobalOptions, []string, error) {
 	var options GlobalOptions
-	var discoverRepoFlag string
-	var discoverLocalFlag string
-	fs := flag.NewFlagSet("hylla", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.StringVar(&options.ConfigPath, "config", "", "Path to a config file")
-	fs.StringVar(&options.LogLevel, "log-level", "", "Log level (debug, info, warn, error)")
-	fs.StringVar(&options.DgraphAddr, "dgraph-addr", "", "Dgraph gRPC address override")
-	fs.StringVar(&discoverRepoFlag, "mcp-discover-repo-graph", "", "Enable repo graph discovery (true|false)")
-	fs.StringVar(&discoverLocalFlag, "mcp-discover-local-graphs", "", "Enable local graph discovery (true|false)")
-	fs.Func("mcp-local-graph-path", "Add a local graph discovery path", func(value string) error {
-		value = strings.TrimSpace(value)
-		if value != "" {
-			options.MCPLocalGraphPaths = append(options.MCPLocalGraphPaths, value)
+	remaining := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			remaining = append(remaining, args[i:]...)
+			break
 		}
-		return nil
-	})
-	if err := fs.Parse(args); err != nil {
-		return GlobalOptions{}, nil, err
-	}
-	if discoverRepoFlag != "" {
-		parsed, err := parseBoolValue(discoverRepoFlag)
-		if err != nil {
-			return GlobalOptions{}, nil, fmt.Errorf("mcp-discover-repo-graph: %w", err)
+		if strings.HasPrefix(arg, "--config=") {
+			options.ConfigPath = strings.TrimSpace(strings.TrimPrefix(arg, "--config="))
+			continue
 		}
-		options.MCPDiscoverRepoGraph = &parsed
-	}
-	if discoverLocalFlag != "" {
-		parsed, err := parseBoolValue(discoverLocalFlag)
-		if err != nil {
-			return GlobalOptions{}, nil, fmt.Errorf("mcp-discover-local-graphs: %w", err)
+		if arg == "--config" {
+			value, ok := nextArgValue(args, &i)
+			if !ok {
+				remaining = append(remaining, args[i:]...)
+				break
+			}
+			options.ConfigPath = value
+			continue
 		}
-		options.MCPDiscoverLocalGraphs = &parsed
+		if strings.HasPrefix(arg, "--log-level=") {
+			options.LogLevel = strings.TrimSpace(strings.TrimPrefix(arg, "--log-level="))
+			continue
+		}
+		if arg == "--log-level" {
+			value, ok := nextArgValue(args, &i)
+			if !ok {
+				remaining = append(remaining, args[i:]...)
+				break
+			}
+			options.LogLevel = value
+			continue
+		}
+		if strings.HasPrefix(arg, "--dgraph-addr=") {
+			options.DgraphAddr = strings.TrimSpace(strings.TrimPrefix(arg, "--dgraph-addr="))
+			continue
+		}
+		if arg == "--dgraph-addr" {
+			value, ok := nextArgValue(args, &i)
+			if !ok {
+				remaining = append(remaining, args[i:]...)
+				break
+			}
+			options.DgraphAddr = value
+			continue
+		}
+		if strings.HasPrefix(arg, "--tmp-dir=") {
+			options.TempDir = strings.TrimSpace(strings.TrimPrefix(arg, "--tmp-dir="))
+			continue
+		}
+		if arg == "--tmp-dir" {
+			value, ok := nextArgValue(args, &i)
+			if !ok {
+				remaining = append(remaining, args[i:]...)
+				break
+			}
+			options.TempDir = value
+			continue
+		}
+		if strings.HasPrefix(arg, "--mcp-discover-repo-graph=") {
+			value := strings.TrimSpace(strings.TrimPrefix(arg, "--mcp-discover-repo-graph="))
+			parsed, err := parseBoolValue(value)
+			if err != nil {
+				return GlobalOptions{}, nil, fmt.Errorf("mcp-discover-repo-graph: %w", err)
+			}
+			options.MCPDiscoverRepoGraph = &parsed
+			continue
+		}
+		if arg == "--mcp-discover-repo-graph" {
+			value, ok := nextArgValue(args, &i)
+			if !ok {
+				remaining = append(remaining, args[i:]...)
+				break
+			}
+			parsed, err := parseBoolValue(value)
+			if err != nil {
+				return GlobalOptions{}, nil, fmt.Errorf("mcp-discover-repo-graph: %w", err)
+			}
+			options.MCPDiscoverRepoGraph = &parsed
+			continue
+		}
+		if strings.HasPrefix(arg, "--mcp-discover-local-graphs=") {
+			value := strings.TrimSpace(strings.TrimPrefix(arg, "--mcp-discover-local-graphs="))
+			parsed, err := parseBoolValue(value)
+			if err != nil {
+				return GlobalOptions{}, nil, fmt.Errorf("mcp-discover-local-graphs: %w", err)
+			}
+			options.MCPDiscoverLocalGraphs = &parsed
+			continue
+		}
+		if arg == "--mcp-discover-local-graphs" {
+			value, ok := nextArgValue(args, &i)
+			if !ok {
+				remaining = append(remaining, args[i:]...)
+				break
+			}
+			parsed, err := parseBoolValue(value)
+			if err != nil {
+				return GlobalOptions{}, nil, fmt.Errorf("mcp-discover-local-graphs: %w", err)
+			}
+			options.MCPDiscoverLocalGraphs = &parsed
+			continue
+		}
+		if strings.HasPrefix(arg, "--mcp-local-graph-path=") {
+			value := strings.TrimSpace(strings.TrimPrefix(arg, "--mcp-local-graph-path="))
+			if value != "" {
+				options.MCPLocalGraphPaths = append(options.MCPLocalGraphPaths, value)
+			}
+			continue
+		}
+		if arg == "--mcp-local-graph-path" {
+			value, ok := nextArgValue(args, &i)
+			if !ok {
+				remaining = append(remaining, args[i:]...)
+				break
+			}
+			if value != "" {
+				options.MCPLocalGraphPaths = append(options.MCPLocalGraphPaths, value)
+			}
+			continue
+		}
+
+		remaining = append(remaining, arg)
 	}
-	return options, fs.Args(), nil
+	return options, remaining, nil
 }
 
 // ApplyLogLevel updates the logger level if a value is provided.
@@ -96,4 +186,17 @@ func parseBoolValue(value string) (bool, error) {
 	default:
 		return false, fmt.Errorf("invalid bool value %q", value)
 	}
+}
+
+// nextArgValue returns the next arg value and advances the index when present.
+func nextArgValue(args []string, index *int) (string, bool) {
+	if index == nil {
+		return "", false
+	}
+	next := *index + 1
+	if next >= len(args) {
+		return "", false
+	}
+	*index = next
+	return strings.TrimSpace(args[next]), true
 }

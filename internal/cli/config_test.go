@@ -325,6 +325,7 @@ func TestMergeConfig_MCPGraphs(t *testing.T) {
 		},
 		Ingest: core.IngestConfig{
 			EnrichmentMode: core.EnrichmentModeEmbeddingsOnly,
+			TempDir:        "/tmp/hylla",
 		},
 	}
 	merged := mergeConfig(base, overrides)
@@ -352,6 +353,9 @@ func TestMergeConfig_MCPGraphs(t *testing.T) {
 	if merged.Ingest.EnrichmentMode != core.EnrichmentModeEmbeddingsOnly {
 		t.Fatalf("expected enrichment_mode override")
 	}
+	if merged.Ingest.TempDir != "/tmp/hylla" {
+		t.Fatalf("expected temp_dir override")
+	}
 }
 
 // TestApplyGlobalOverrides_MCP verifies CLI MCP overrides are applied.
@@ -363,6 +367,7 @@ func TestApplyGlobalOverrides_MCP(t *testing.T) {
 		MCPDiscoverRepoGraph:   &repo,
 		MCPDiscoverLocalGraphs: &local,
 		MCPLocalGraphPaths:     []string{"/tmp/repo-a"},
+		TempDir:                "/tmp/hylla",
 	}
 	updated := applyGlobalOverrides(config, options)
 	if updated.MCP.DiscoverRepoGraph == nil || *updated.MCP.DiscoverRepoGraph {
@@ -373,5 +378,8 @@ func TestApplyGlobalOverrides_MCP(t *testing.T) {
 	}
 	if len(updated.MCP.LocalGraphPaths) != 1 {
 		t.Fatalf("expected local graph paths override")
+	}
+	if updated.Ingest.TempDir != "/tmp/hylla" {
+		t.Fatalf("expected temp dir override")
 	}
 }

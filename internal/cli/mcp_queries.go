@@ -136,6 +136,9 @@ func buildRepoOverviewQuery(repoRef core.RepoRef, limit int, includeSummary bool
     last_embedding_commit
     last_enrichment_commit
     latest_tag
+    latest_release
+    module_version
+    git_describe
     enrichment_mode
     summary_available
     embedding_mode

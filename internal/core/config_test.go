@@ -33,6 +33,9 @@ func TestDefaultConfig_Values(t *testing.T) {
 	if config.Ingest.EnrichmentMode != EnrichmentModeFull {
 		t.Fatalf("expected default enrichment mode to be %q", EnrichmentModeFull)
 	}
+	if config.Ingest.TempDir != "" {
+		t.Fatalf("expected default temp_dir to be empty")
+	}
 }
 
 // TestStructuredOutputSchema_JSONSchemaObject verifies JSON schema conversion.
