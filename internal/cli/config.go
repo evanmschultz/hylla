@@ -246,7 +246,7 @@ func mergeEnrichment(base core.EnrichmentConfig, overrides core.EnrichmentConfig
 	if overrides.MaxTokens != 0 {
 		base.MaxTokens = overrides.MaxTokens
 	}
-	if overrides.Temperature != 0 {
+	if overrides.Temperature > 0 && overrides.Temperature <= 1 {
 		base.Temperature = overrides.Temperature
 	}
 	if overrides.Timeout != 0 {

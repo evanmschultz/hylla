@@ -446,7 +446,7 @@ provider_ref = "openai"
 model = "gpt-4o-mini-2024-07-18"
 version = ""
 max_tokens = 1024
-temperature = 0.2
+temperature = 0.0
 timeout = "30s"
 retry_max = 2
 budget_calls = 200
@@ -474,6 +474,14 @@ available keys). Some OpenAI-compatible providers do not accept a
 provider rejects it. Hylla defaults to leaving `embedding.dimensions` unset, so
 only add it when you know your provider supports dimension overrides.
 
+### Worktrees (optional)
+
+We recommend Git worktrees for parallel branch work, but they are not required.
+The repo remains a normal clone; worktrees are linked checkouts that let you
+keep multiple branches active without mixing changes. Codex should be launched
+from the main worktree (repo root). When working on a branch, `cd` into that
+worktree to edit, test, and commit. See `docs/WORKTREES.md` for details.
+
 ### Config precedence (current + planned)
 
 Resolution order:
@@ -496,6 +504,13 @@ Anthropic tool use). OpenAI-compatible JSON mode alone is not sufficient. To
 add a model, update the JSON allowlist and include a source link showing
 structured JSON support. `model_id` supports a trailing `*` for prefix matches
 (e.g. `openai/gpt-4o*`).
+
+### Structured summary failure artifacts
+
+When structured summaries exhaust their retry budget, Hylla writes a JSON
+failure artifact containing the prompt, raw response (if any), model metadata,
+and schema to `.hylla/logs/llm-failures/`. The directory is created only on
+failure, and `.hylla/logs/` is gitignored by default.
 
 Planned: expose an MCP tool for filing **Hylla-repo** GitHub issues when a
 user/agent knows a model supports schema-validated structured output but it is

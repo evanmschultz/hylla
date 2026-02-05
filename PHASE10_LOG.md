@@ -12,3 +12,5 @@
 - 2026-02-05T03:33:01Z: Ran Cloning hylla-fixture-go... (passed; macOS ld warnings persist in go test output).
 - 2026-02-05T03:33:39Z: Ran just check (passed; macOS ld warnings persist in go test output).
 - 2026-02-05T03:33:45Z: Accidental command substitution triggered a just check attempt that failed to clone fixtures (no DNS resolution).
+- 2026-02-05T04:07:25Z: Set default enrichment temperature to 0.0 and only apply overrides in (0,1], updated config docs/examples.
+- 2026-02-05T04:13:53Z: Ran just check (passed; macOS ld warnings persist in go test output).

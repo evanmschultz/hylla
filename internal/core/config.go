@@ -178,7 +178,7 @@ func DefaultConfig() Config {
 		Enrichment: EnrichmentConfig{
 			Model:       "gpt-4o-mini-2024-07-18",
 			MaxTokens:   256,
-			Temperature: 0.2,
+			Temperature: 0,
 			Timeout:     30 * time.Second,
 			RetryMax:    2,
 			BudgetCalls: 200,
