@@ -4,6 +4,7 @@ Status: 2026-01-30 — Phase 3 complete (enrichment pipeline + structured summar
 
 ## Dogfood Corrections (2026-02-03)
 
+-   [x] Require commit-hash refs when repos lack semver tags; record module_version as 0.
 -   [ ] Populate `external_docs` with hover-first + doc-comment fallback for external deps.
 -   [ ] Persist `code.defines_value_of` edges for explicit const/var type annotations.
 -   [ ] Fall back to module package docstrings when root package is absent.

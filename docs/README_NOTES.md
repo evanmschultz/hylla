@@ -37,6 +37,37 @@ docker ps | grep hylla-dgraph
 curl -sf http://localhost:8080/health
 ```
 
+## Interactive TUI: Dgraph + MCP management
+
+Running `hylla` without subcommands launches the Bubble Tea + Huh interactive
+menu. It can:
+
+- Start Dgraph Docker containers (custom name/image/ports/volume).
+- Run MCP servers (custom listen/endpoint).
+- Show running Dgraph containers and MCP servers.
+- View MCP logs or stop MCP servers.
+
+Notes:
+
+- The TUI stops any MCP servers it started when you exit, but it **does not**
+  stop or remove Docker containers.
+- To connect ingest/MCP to a non-default Dgraph port, select “Custom address”
+  in the menu or pass `--dgraph-addr` on the CLI.
+- MCP graph selection only includes Dgraph-backed graphs. Start new Dgraph
+  containers from the main menu before launching ingest or MCP.
+- If a port is already in use, Hylla reports a Fang error and asks you to pick
+  a different port.
+
+Docker cleanup (manual for now):
+
+- Stop a container: `just dgraph-stop` or `docker stop <container>`
+- Remove a container + data: `just dgraph-clean` or `docker rm <container>` and
+  `docker volume rm <volume>`
+- List running containers: `docker ps -a | grep hylla-dgraph`
+
+Removing a Dgraph container + volume is how you delete a graph’s stored data.
+Hylla does not delete graphs automatically.
+
 ## When to add Dockerfiles
 
 Consider adding Dockerfiles if:
@@ -50,6 +81,15 @@ Consider adding Dockerfiles if:
 Dgraph integration tests will skip when Docker is unavailable. If Docker is
 running, those tests will start a container and exercise schema install and
 version-interval queries.
+
+## Prompt sizing and model context windows
+
+Hylla enforces prompt-size guardrails during enrichment:
+
+- Structured summary models are allowlisted in `resources/llm/structured_models.json` with per-model context windows.
+- Prompt tokens are counted with tiktoken and capped at 70% of the context window.
+- If over budget, stdlib docstrings are dropped first, then third-party docstrings (dependency names remain).
+- If still too large, enrichment stops and writes a failure artifact to `.hylla/logs/llm-failures/summary_failure_run_*.json`.
 
 ## Tooling requirements (Go structural ingest)
 
@@ -180,7 +220,7 @@ Advanced flags:
 - `--branch` (override branch name recorded in metadata)
 - `--commit` (override commit hash recorded in metadata)
 - `--ref` (checkout a tag/branch/commit before ingest; GitHub URL only)
-- `--version` (override recorded semver tag; GitHub URL only)
+- `--version` (override recorded semver tag; GitHub URL only; requires semver tags)
 - `--run-id` (override ingest run ID)
 - `--interactive=false` (disable version selection prompts for GitHub URLs)
 - `--summary-provider` (override summary provider ref)
@@ -190,6 +230,14 @@ Advanced flags:
 When you choose “No, use config defaults” in the interactive menu’s advanced
 prompt, Hylla does **not** add any of the above overrides and falls back to
 config values + inferred defaults.
+
+Version-selection behavior:
+
+- If the repo has semver tags/releases, Hylla suggests the latest release/tag
+  and records a Go module-style version string for the ingested commit.
+- If the repo has **no** semver tags, Hylla requires a commit hash ref for
+  GitHub URL ingests. In that case, `module_version` is recorded as `0`, and
+  version filters should rely on commit hashes instead of tags.
 
 2) Start Ratel:
 
@@ -231,7 +279,7 @@ Connected graph view (Graph tab, replace the repo_id if needed):
 
 ## Structural dogfood notes (2026-02-03)
 
-- `external_docs` uses LSP hover when available, with doc-comment fallback when hover is missing.
+- `external_docs` stores external docstrings only (stdlib + third-party doc comments).
 - MCP queries now default to `version_end == MaxInt64` to avoid historical duplicates.
 - `code.defines_value_of` edges are emitted for explicit const/var type annotations (including pointers/generics).
 
@@ -407,7 +455,7 @@ How to read the response:
   - `code.depends_on`: per-block dependencies, with facet positions (line/col).
   - `code.depends_on_package`: package-level dependency edges.
 - `summary_context_ids` lists the IDs used as context for that summary (children + direct deps).
-- `external_docs` contains LSP hover content for referenced symbols (stdlib/third‑party).
+- `external_docs` contains docstrings for referenced symbols (stdlib/third‑party).
 - `docstring_accuracy`/`docstring_completeness` are LLM-provided enums about docstring truthfulness.
 - `important_comments` and `important_comment_types` come from LLM extraction (TODO/WARN/DEPRECATED/etc).
 - For full field meanings, use ARCHITECTURE.md (Data Model) as the definitive reference.
@@ -577,6 +625,11 @@ Anthropic tool use). OpenAI-compatible JSON mode alone is not sufficient. To
 add a model, update the JSON allowlist and include a source link showing
 structured JSON support. `model_id` supports a trailing `*` for prefix matches
 (e.g. `openai/gpt-4o*`).
+
+Each allowlisted model also records a `context_window`. Hylla enforces a 70%
+prompt budget using that window by dropping stdlib docstrings first, then
+third-party docstrings, before failing the run and logging a summary failure
+artifact if the prompt is still too large.
 
 ### Structured summary failure artifacts
 
@@ -860,7 +913,9 @@ Repo metadata tracks enrichment availability so queries can fail fast:
 - `enrichment_models` / `embedding_model`
 - `ingest_snapshot` / `ingest_snapshot_ledger`
 - `last_structural_commit`, `last_embedding_commit`, `last_enrichment_commit`
-- `latest_tag` (release tag; Go toolchain version remains in go.mod)
+- `latest_tag` (latest reachable git tag at ingest time)
+- `latest_release` (latest GitHub release tag at ingest time)
+- `module_version` (exact semver tag, or pseudo-version when tags exist; `0` when no semver tags)
 
 Embedding mode values:
 
@@ -903,7 +958,7 @@ graph_dir = ".hylla/graph"
 
 [graphs.remote]
 backend = "hylla"
-base_url = "https://api.hylla.ai"
+base_url = "https://api.example.com"
 auth_env = "HYLLA_API_KEY"
 ```
 

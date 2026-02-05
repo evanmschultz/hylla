@@ -4,6 +4,11 @@ Status: September 2, 2025 (historical). This file is a non-SSOT roadmap; see ARC
 
 This roadmap sequences work from a production-viable Code MVP to Docs and Papers, with clear deliverables, tests, and acceptance criteria. It complements ARCHITECTURE.md (SSOT for the MVP) and DGRAPH_DEPLOYMENT.md (ops).
 
+## Active Refactor Notes (2026-02-05)
+
+-   TUI/chat work will live in `internal/cli/tui` as a separate package to avoid further growth of `internal/cli`.
+-   Future hex-aligned refactor: move `internal/cli/tui` → `internal/adapters/tui` and shift the TUI interface into `internal/ports` (or an app layer), leaving `internal/cli` as a thin Cobra/Fang adapter.
+
 **Guiding principles**:
 
 -   Ship small, testable increments (hexagonal architecture, injected deps, TDD)

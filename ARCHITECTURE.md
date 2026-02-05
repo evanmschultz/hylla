@@ -59,7 +59,7 @@ code.Block:
 - deps_project, deps_third_party, deps_stdlib (denormalized)
 - deps_third_party_versions, deps_stdlib_versions (JSON maps)
 - dependency_relations_project/third_party/stdlib (JSON maps)
-- external_docs: JSON map depID -> external docs (hover preferred, doc-comment fallback)
+- external_docs: JSON map depID -> external docstrings (doc comments + stdlib docstrings)
 - enrichment metadata: enriched, enriched_at, enrichment_model, enrichment_run_id
 
 code.Package:
@@ -72,7 +72,7 @@ code.Package:
 - code.contains edges to child declarations
 
 code.Project:
-- id = module path; no parent
+- id = project:<module path>; no parent
 - build labels (optional union), content (optional), summary, summary_embedding
 - docstring + docstring_embedding (required for Go; other languages should capture doc comments before enabling enrichment)
 - docstring_accuracy, docstring_completeness (enum values persisted as strings)
@@ -86,7 +86,9 @@ repo.Metadata:
 - current_snapshot, processed_at, schema_rev
 - ingest_snapshot, ingest_snapshot_ledger (structural ingest snapshots + commit ledger)
 - last_structural_commit, last_embedding_commit, last_enrichment_commit
-- latest_tag (release tag; Go toolchain version is in go.mod)
+- latest_tag (latest reachable git tag at ingest time)
+- latest_release (latest GitHub release tag at ingest time)
+- module_version (exact semver tag or pseudo-version; `0` when no semver tags exist; use commit hashes in that case)
 - enrichment_models, embedding_model
 - enrichment_mode (structural_only|embeddings_only|full_enrichment)
 - summary_available, embedding_mode
@@ -148,7 +150,7 @@ References:
    - Compute git diff with rename/copy detection.
 
 2. Structural ingest (deterministic)
-   - Tree-sitter enumerates declarations and docstrings (file/package comments and decl comments, including grouped decls); gopls resolves definitions and hover info (doc-comment fallback when hover is missing).
+   - Tree-sitter enumerates declarations and docstrings (file/package comments and decl comments, including grouped decls); gopls resolves definitions and references, while stdlib docstrings are loaded from stdlib source when needed.
    - Blocks are declaration-granularity for Go (no statement-level nodes in MVP). Other languages should match or exceed this granularity when added.
    - Build IDs and dependency edges; compute SCCs and levels on impacted subgraph.
    - Write data with run_id staging; rollback on failure.
@@ -179,7 +181,8 @@ References:
 
 ## Summaries and Embeddings
 
-- external_docs captures hover content for external deps during structural ingest (doc-comment fallback when hover is missing).
+- external_docs captures docstrings for external deps during structural ingest (stdlib + third-party).
+- Prompt assembly enforces a 70% context window budget using tiktoken token counts and structured model context windows; stdlib docstrings are dropped first, then third-party docstrings, and failures are logged as `summary_failure_run_...` artifacts.
 - Fantasy providers (openai, anthropic, openrouter, openai-compat, azure, bedrock, google) power summaries/embeddings; embeddings supported for OpenAI + OpenAI-compatible providers (openrouter/openai-compat/azure), Anthropic remains summary-only.
 - Docstring embeddings are generated for docstrings captured during structural ingest.
 - LLM output is structured JSON and includes summary + docstring accuracy/completeness + important comments.

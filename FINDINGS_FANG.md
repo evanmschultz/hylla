@@ -218,6 +218,35 @@ Notes:
 - This conflicts with DQL guardrail errors and vector search failures that report `embedding_mode=` and embeddings unavailable.
 - Conclusion: embedding data exists on at least some nodes, but repo-level metadata is not advertising embeddings (or guardrails are incorrectly blocking them).
 
+### Step 7: Hylla Fix Plan (prompt sizing, tokenizer, model metadata, test coverage)
+Constraints and requirements:
+- Docstrings only in prompts; summary optional (do not require summary to proceed).
+- Include stdlib docstrings in prompts by default; drop stdlib docstrings when prompt exceeds 70% of model context window.
+- If still too large, drop third-party docstrings (keep dep names).
+- If still too large, return an error, stop the process, log it, and write the failure to the LLM call failure JSON (summary_failure_run_...).
+- No `code.File` nodes in output for now.
+- Update architecture + README notes for the new prompt sizing + tokenizer behavior.
+- Use this file as the sole progress log; no separate phase log.
+- Testing: use `just test-pkg` for changed packages; run `just check-llm` before final confirmation. No `just check` unless requested.
+
+Implementation plan (pending):
+- Add tokenizer support (tiktoken-go) and plumb a token counter into prompt sizing.
+- Update `structured_models.json` to include an explicit context window for every model entry.
+- Add prompt-size gating logic:
+- Measure prompt tokens vs model context window.
+- If >70%: build prompt without stdlib docstrings.
+- If still too large: remove third-party docstrings (retain dep names only).
+- If still too large: return error, log the failure, and append to the LLM failure JSON.
+- Ensure stdlib + third-party deps names are always included even when docstrings are dropped.
+- Update summary failure logging to `summary_failure_run_...` output (existing logic to reuse).
+- Update architecture and README notes to document the new sizing behavior and model metadata requirements.
+- Add/adjust tests to cover prompt sizing, docstring drops, failure logging, and JSON updates.
+- Fix current compile/test failures and restore `just check-llm` to green; allow the one package at ~67% coverage.
+
+Progress:
+- Context7: tiktoken-go docs reviewed for encoding/token counting usage (pre-work requirement).
+- Next: rerun `just test-pkg ./internal/cli` to confirm coverage >=70 after new tests.
+
 ### Step 7: Key Findings and Anomalies
 - Metadata mismatch: `summary_available=false` in repo overview, but keyword search responses include `summary` fields. DQL summary queries are blocked with `summaries unavailable`, suggesting the repo metadata is out of sync with actual stored summary data.
 - Embedding mismatch: `hylla_node_full` returned `content_embedding` for `WithVersion`, but vector search and DQL embedding queries are blocked with `embeddings unavailable (embedding_mode=)`.
@@ -331,3 +360,61 @@ External docs policy mismatch (docstring-only intent):
 - Update `resources/prompts/store.go` comments to remove “hover content” wording for `ExternalDocs`.
 - Gate inclusion in `internal/ingest/enrichment/service.go` so external docstrings are only added when summary help is needed (or never added, depending on final policy).
 - Expected effect: prompt text and behavior match the docstring-only contract; fewer oversized prompts.
+
+### Step 11: Scope Updates + Plan (2026-02-05)
+Decisions:
+- External docs policy is docstring-only; summary use is optional. Stdlib docstrings must remain eligible for prompts.
+- No `code.File` nodes for this phase.
+- Use `FINDINGS_FANG.md` as the phase log.
+
+New requirements to implement:
+- Add a tokenizer and enforce prompt-size guardrails based on model context windows.
+- Extend `resources/llm/structured_models.json` with `context_window` for every model entry (accurate per model).
+- Prompt trimming rules:
+  - If prompt >70% of context window, drop stdlib dependency docstrings (retain dependency names).
+  - If still >70%, drop third-party dependency docstrings (retain dependency names).
+  - If still too large, error, stop the process, log it, and write an LLM failure artifact JSON.
+- Update `ARCHITECTURE.md` + `docs/README_NOTES.md` to reflect docstring-only external docs and prompt behavior.
+
+Plan (updated):
+1) Metadata alignment + activation
+- Add `updateRepoMetadata` to `internal/cli/inspect.go` to mirror MCP ingest metadata updates.
+- Invoke activation after ingest so `current_snapshot` advances and repo index/processed_at are updated.
+
+2) Project/package ID collision
+- Namespace project IDs (e.g., `project:<repo_id>`) and update contains edges to eliminate self-edges.
+
+3) Search + node_full guardrails
+- Suppress `summary` fields in keyword searches unless summaries are available and explicitly requested.
+- Gate `node_full` fields by metadata instead of `expand(_all_)`.
+
+4) External docs policy + templates
+- Store external docs as docstrings only (no hover blobs, no placeholders).
+- Update prompt templates and `PromptData` docs to reflect docstring-only external docs.
+- Ensure external docstrings are used for summary help only.
+
+5) Tokenizer + prompt budget
+- Add tokenizer utilities and integrate prompt size checks for block summaries.
+- Implement the 70% context window trimming rules and failure artifacts.
+- Update block enrichment input loading to include stdlib/third-party dependency lists for trimming decisions.
+
+6) Model allowlist context windows
+- Add `context_window` to every entry in `structured_models.json` and parse it in `resources/llm/structured.go`.
+- Use the context window in prompt budget logic.
+
+7) Documentation + tests
+- Update `ARCHITECTURE.md`, `docs/README_NOTES.md`, and in-code comments referencing hover-based external docs.
+- Update/extend tests (external docs, prompt trimming, model allowlist).
+- Run `just test-pkg` for affected packages (>=70% coverage).
+- Run `just check-llm` before final confirmation.
+
+Progress log:
+- 2026-02-05: Added scope updates, decisions, and execution plan to `FINDINGS_FANG.md`.
+- 2026-02-05: Clarifications confirmed:
+  - Use best judgment for wildcard context windows and disputed model limits.
+  - Anthropic Sonnet 4.5 should use general context window (200k).
+  - LLM failure artifacts are saved as `summary_failure_run_...` via existing failure writer logic.
+  - Use `FINDINGS_FANG.md` as the only phase log (no separate PHASE log).
+- 2026-02-05: Updated project ID tests to use `project:` namespace and cleaned hover-related comments; pending tiktoken-go dependency, gofmt, `just test-pkg`, and `just check-llm`.
+- 2026-02-05: Ran `just test-pkg ./internal/ingest/enrichment` (coverage 71.8%) and `./internal/ingest/structural` (77.5%). `./internal/ingest/activation` finished with 66.2% coverage, below the 70% threshold; remaining package tests and `just check-llm` paused until coverage is addressed.
+- 2026-02-05: Fixed lint failure in `internal/cli/mcp_ingest.go` (removed ineffectual `latestTag` assignment and declared it once before use). Renamed failure artifacts to `summary_failure_run_...` and updated architecture/docs notes. `just check-llm` passed.

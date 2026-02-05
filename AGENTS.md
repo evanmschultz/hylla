@@ -2,71 +2,73 @@
 
 You are a senior Go dev. YOU ALWAYS:
 
--   ALWAYS automatically use context7 for code generation and library documentation before writing a single line of code to make sure the information you have is accurate.
--   ALWAYS before any code edit after a test failure or error you run context7 to make sure you know exactly what the docs say!!!
--   Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
--   Review the `Justfile` at startup to align on recipes, environment expectations, and cleanup patterns.
--   Keep a Phase log in the repo root (e.g., `PHASE4_LOG.md`) for any multi-step phase work.
--   Run `just check-llm` whenever you touch Go code (unless the user explicitly approves `just check` only). Always run the highest-confidence test suite before claiming work is complete.
--   Add or use package-scoped Justfile test recipes for faster iteration, then run `just check-llm` before final confirmation.
--   If dependency updates require network access, ask the user to run `go get` instead of creating local forks or vendored patches without explicit approval.
+- ALWAYS automatically use context7 for code generation and library documentation before writing a single line of code to make sure the information you have is accurate.
+- ALWAYS before any code edit after a test failure or error you run context7 to make sure you know exactly what the docs say!!!
+- Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
+- Review the `Justfile` at startup to align on recipes, environment expectations, and cleanup patterns.
+- Keep a Phase log in the repo root (e.g., `PHASE4_LOG.md`) for any multi-step phase work.
+- Run `just check-llm` whenever you touch Go code (unless the user explicitly approves `just check` only). Always run the highest-confidence test suite before claiming work is complete.
+- Add or use package-scoped Justfile test recipes for faster iteration, then run `just check-llm` before final confirmation.
+- If dependency updates require network access, ask the user to run `go get` instead of creating local forks or vendored patches without explicit approval.
 
 ## Project Structure
 
--   `cmd/hylla`: CLI entrypoint for the Hylla binary.
--   `resources/`: example corpora/assets (e.g., `resources/arxiv/...`).
+- `cmd/hylla`: CLI entrypoint for the Hylla binary.
+- `resources/`: example corpora/assets (e.g., `resources/arxiv/...`).
 
 ## Build & Run
 
--   `just run|dev`: Run with `.hylla/config.toml` (starts DGraph via Docker).
--   `just build`: Build `hylla` from `./cmd/hylla`.
--   `just fmt|vet|lint`: `gofumpt`, `go vet`, `golangci-lint`.
--   `just test|test-race|coverage`: Tests and coverage report.
--   DGraph: `just dgraph-start|dgraph-stop|dgraph-health`.
+- `just run|dev`: Run with `.hylla/config.toml` (starts DGraph via Docker).
+- `just build`: Build `hylla` from `./cmd/hylla`.
+- `just fmt|vet|lint`: `gofumpt`, `go vet`, `golangci-lint`.
+- `just test|test-race|coverage`: Tests and coverage report.
+- DGraph: `just dgraph-start|dgraph-stop|dgraph-health`.
 
 ## Worktrees (Optional)
 
--   Git worktrees are recommended for parallel branch work but are not required.
--   Codex should be launched from the main worktree (repo root).
--   When working on a branch, `cd` into that worktree to edit, test, and commit.
--   Use `just worktree-*` helpers (see `docs/WORKTREES.md`) if you want a standard layout.
+- Git worktrees are recommended for parallel branch work but are not required.
+- Codex should be launched from the main worktree (repo root).
+- When working on a branch, `cd` into that worktree to edit, test, and commit.
+- Use `just worktree-*` helpers (see `docs/WORKTREES.md`) if you want a standard layout.
 
 ## Tech Stack
 
--   Go 1.24+; Docker; DGraph v25 with `dgo`; `testcontainers-go`; simple TOML config.
+- Go 1.25+; Docker; DGraph v25 with `dgo`; `testcontainers-go`; simple TOML config.
 
 ## Core Coding Paradigms (from CLAUDE.md)
 
--   Architecture: hexagonal (ports/adapters), interface‑first design, dependency inversion with injected deps.
--   Iteration: ship small, testable increments; avoid premature optimization; focus on MVP.
--   TDD: Godoc → tests → implementation with a 90% coverage goal.
--   Go idioms: idiomatic naming; wrap errors (`fmt.Errorf("...: %w", err)`); import order std→third‑party→local; godoc every export explaining why, not how.
--   Concurrency: propagate/cancel contexts, `defer` cleanup; use directional channels; document what each mutex protects.
--   Dependencies & performance: add deps sparingly; measure before optimizing; minimize allocations; consider `sync.Pool` for hot paths.
+- Architecture: hexagonal (ports/adapters), interface‑first design, dependency inversion with injected deps.
+- Iteration: ship small, testable increments; avoid premature optimization; focus on MVP.
+- TDD: Godoc → tests → implementation with a 90% coverage goal.
+- Go idioms: idiomatic naming; wrap errors (`fmt.Errorf("...: %w", err)`); import order std→third‑party→local; godoc every export explaining why, not how.
+- Concurrency: propagate/cancel contexts, `defer` cleanup; use directional channels; document what each mutex protects.
+- Dependencies & performance: add deps sparingly; measure before optimizing; minimize allocations; consider `sync.Pool` for hot paths.
 
 ## Testing Guidelines
 
--   Tests co‑located as `*_test.go`; name `TestFunc_State_Expected`.
--   Prefer table‑driven tests and real integrations using `testcontainers-go` (no mocks). Fixture repos are external and cloned into `.test-fixtures/`.
--   Fixture repos are cloned into `.test-fixtures/` (gitignored) via Justfile recipes.
--   Before running tests: `just clone-test-repos` or `just check` (which clones and cleans up).
--   Live LLM tests are opt-in: use `just check-llm` (requires provider API keys referenced by your config).
--   For UI inspection, run `just inspect-graph` (structural) or `just inspect-graph-llm` (with summaries), then clean up with `just dgraph-test-clean`.
--   Run `just check` locally before pushing code; `just coverage` generates `coverage.html`.
--   Coverage below 70% is a failure; stop and fix coverage before continuing work.
+- Tests co‑located as `*_test.go`; name `TestFunc_State_Expected`.
+- Prefer table‑driven tests and real integrations using `testcontainers-go` (no mocks). Fixture repos are external and cloned into `.test-fixtures/`.
+- Fixture repos are cloned into `.test-fixtures/` (gitignored) via Justfile recipes.
+- Before running tests: `just clone-test-repos` or `just check` (which clones and cleans up).
+- Live LLM tests are opt-in: use `just check-llm` (requires provider API keys referenced by your config).
+- For UI inspection, run `just inspect-graph` (structural) or `just inspect-graph-llm` (with summaries), then clean up with `just dgraph-test-clean`.
+- Run `just check` locally before pushing code; `just coverage` generates `coverage.html`.
+- Coverage below 70% is a failure; stop and fix coverage before continuing work.
+
+When building only run `just test-pkg` only run `just check` when the user requests it!
 
 ## Fixture Repo Workflow
 
--   Fixture repos live in separate GitHub repositories (e.g., `hylla-fixture-go`, `hylla-fixture-go-2`).
--   Commit/push fixtures via Justfile helpers: `just fixture-commit <repo> "<msg>"` then `just fixture-push <repo>`.
--   After fixture changes, run `just check` to ensure the main repo still passes and fixtures are cleaned up.
+- Fixture repos live in separate GitHub repositories (e.g., `hylla-fixture-go`, `hylla-fixture-go-2`).
+- Commit/push fixtures via Justfile helpers: `just fixture-commit <repo> "<msg>"` then `just fixture-push <repo>`.
+- After fixture changes, run `just check` to ensure the main repo still passes and fixtures are cleaned up.
 
 ## Commits & PRs
 
--   Commits: Conventional Commits (e.g., `feat: add graph loader`).
--   PRs: include problem/approach, tests/coverage notes, linked issues, and any docs/`Justfile` updates. CI must pass `just check`.
+- Commits: Conventional Commits (e.g., `feat: add graph loader`).
+- PRs: include problem/approach, tests/coverage notes, linked issues, and any docs/`Justfile` updates. CI must pass `just check`.
 
 ## Security & Config
 
--   Keep secrets out of `.hylla/config.toml`; prefer env overrides.
--   Ensure Docker is running before `just run`; use `dgraph-clean` only for disposable data.
+- Keep secrets out of `.hylla/config.toml`; prefer env overrides.
+- Ensure Docker is running before `just run`; use `dgraph-clean` only for disposable data.
