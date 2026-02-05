@@ -8,3 +8,7 @@
 - 2026-02-04T21:24:55Z: Inspected failure artifact for decodeSnapshots; model returned empty summary/docstring fields despite non-empty prompt (~20k chars).
 - 2026-02-04T21:42:34Z: Ran `just check` (passed; ld warnings persist on macOS).
 - 2026-02-04T22:07:59Z: Updated external docs to docstrings-only with empty placeholder and ran `just check` (passed; ld warnings persist on macOS).
+- 2026-02-05T03:26:34Z: Added per-node enrichment completion logs (work_id, ids, summary_chars) to correlate progress updates with node completion.
+- 2026-02-05T03:33:01Z: Ran Cloning hylla-fixture-go... (passed; macOS ld warnings persist in go test output).
+- 2026-02-05T03:33:39Z: Ran just check (passed; macOS ld warnings persist in go test output).
+- 2026-02-05T03:33:45Z: Accidental command substitution triggered a just check attempt that failed to clone fixtures (no DNS resolution).

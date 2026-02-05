@@ -31,6 +31,10 @@ const (
 	retryBaseDelay = 500 * time.Millisecond
 	// retryMaxDelay caps the exponential backoff delay for retries.
 	retryMaxDelay = 10 * time.Second
+	// enrichmentSummarySource labels completion when a fresh summary was generated.
+	enrichmentSummarySource = "summary"
+	// enrichmentCopyForwardSource labels completion when prior summaries were reused.
+	enrichmentCopyForwardSource = "copy_forward"
 )
 
 // Request configures an enrichment run for a snapshot.
@@ -585,6 +589,7 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 	if err := s.markTasksEnriched(ctx, item.BlockIDs, tasks, digest, now); err != nil {
 		return nil, err
 	}
+	s.logEnrichmentCompleted(req, item, enrichmentSummarySource, item.BlockIDs, summary)
 	return summaryByID, nil
 }
 
@@ -640,6 +645,7 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 	if err := s.markTasksEnriched(ctx, []string{input.ID}, tasks, digest, update.EnrichedAt); err != nil {
 		return nil, err
 	}
+	s.logEnrichmentCompleted(req, item, enrichmentSummarySource, []string{input.ID}, payload.Summary)
 	return map[string]string{input.ID: payload.Summary}, nil
 }
 
@@ -911,6 +917,11 @@ func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *work
 	if err := s.markTasksEnriched(ctx, item.BlockIDs, tasks, digest, now); err != nil {
 		return nil, err
 	}
+	logSummary := ""
+	if len(item.BlockIDs) > 0 {
+		logSummary = summaryByID[item.BlockIDs[0]]
+	}
+	s.logEnrichmentCompleted(req, item, enrichmentCopyForwardSource, item.BlockIDs, logSummary)
 	return summaryByID, nil
 }
 
@@ -948,7 +959,30 @@ func (s *Service) copyForwardContainer(ctx context.Context, req Request, item *w
 	if err := s.markTasksEnriched(ctx, []string{id}, tasks, digest, now); err != nil {
 		return nil, err
 	}
+	s.logEnrichmentCompleted(req, item, enrichmentCopyForwardSource, []string{id}, snap.Summary)
 	return map[string]string{id: snap.Summary}, nil
+}
+
+// logEnrichmentCompleted reports per-node completion to correlate with progress updates.
+func (s *Service) logEnrichmentCompleted(req Request, item *workItem, source string, ids []string, summary string) {
+	if s == nil || item == nil {
+		return
+	}
+	summaryChars := len(strings.TrimSpace(summary))
+	fields := []any{
+		"repo_ref", req.RepoRef.String(),
+		"run_id", req.RunID,
+		"node_type", item.NodeType,
+		"work_id", item.ID,
+		"source", source,
+		"summary_chars", summaryChars,
+	}
+	if item.NodeType == core.EnrichmentNodeBlock {
+		fields = append(fields, "block_kind", item.BlockKind, "block_ids", strings.Join(ids, ","))
+	} else if len(ids) > 0 {
+		fields = append(fields, "node_id", ids[0])
+	}
+	s.logger.Info("enrichment node completed", fields...)
 }
 
 // shouldCopyForward checks whether all tasks in a block group match the digest.
