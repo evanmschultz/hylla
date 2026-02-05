@@ -9,6 +9,7 @@ You are a senior Go dev. YOU ALWAYS:
 -   Keep a Phase log in the repo root (e.g., `PHASE4_LOG.md`) for any multi-step phase work.
 -   Run `just check-llm` whenever you touch Go code (unless the user explicitly approves `just check` only). Always run the highest-confidence test suite before claiming work is complete.
 -   Add or use package-scoped Justfile test recipes for faster iteration, then run `just check-llm` before final confirmation.
+-   If dependency updates require network access, ask the user to run `go get` instead of creating local forks or vendored patches without explicit approval.
 
 ## Project Structure
 
@@ -22,6 +23,13 @@ You are a senior Go dev. YOU ALWAYS:
 -   `just fmt|vet|lint`: `gofumpt`, `go vet`, `golangci-lint`.
 -   `just test|test-race|coverage`: Tests and coverage report.
 -   DGraph: `just dgraph-start|dgraph-stop|dgraph-health`.
+
+## Worktrees (Optional)
+
+-   Git worktrees are recommended for parallel branch work but are not required.
+-   Codex should be launched from the main worktree (repo root).
+-   When working on a branch, `cd` into that worktree to edit, test, and commit.
+-   Use `just worktree-*` helpers (see `docs/WORKTREES.md`) if you want a standard layout.
 
 ## Tech Stack
 

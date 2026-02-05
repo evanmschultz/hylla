@@ -58,3 +58,6 @@
 
 [ingest]
     enrichment_mode = "full_enrichment"
+    # temp_dir overrides the base directory for temporary ingest clones.
+    # Defaults to the OS user cache directory when empty.
+    temp_dir = ""

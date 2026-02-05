@@ -7,6 +7,7 @@ FIXTURE_GO_NAME := "hylla-fixture-go"
 FIXTURE_GO_REPO := "https://github.com/evanmschultz/hylla-fixture-go.git"
 FIXTURE_GO2_NAME := "hylla-fixture-go-2"
 FIXTURE_GO2_REPO := "https://github.com/evanmschultz/hylla-fixture-go-2.git"
+WORKTREE_ROOT := "../hylla.worktrees"
 
 # Default recipe to display help
 default:
@@ -293,6 +294,106 @@ dgraph-clean: dgraph-stop
 # Remove the reusable test Dgraph container if it exists (safe for normal dev Dgraph).
 dgraph-test-clean:
     @docker rm -f hylla-dgraph-test 2>/dev/null || true
+
+# Worktree helpers (optional)
+# ===========================
+
+# Print the default worktree root. Override per-recipe with worktree_root=...
+worktree-root:
+    @echo "{{WORKTREE_ROOT}}"
+
+# List all worktrees.
+worktree-list:
+    @git worktree list
+
+# Add a new branch in a new worktree (optionally from a start point).
+worktree-add branch worktree_root="{{WORKTREE_ROOT}}" start_point="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{worktree_root}}"
+    branch="{{branch}}"
+    start_point="{{start_point}}"
+    mkdir -p "$root"
+    if [ -n "$start_point" ]; then
+        git worktree add -b "$branch" "$root/$branch" "$start_point"
+    else
+        git worktree add -b "$branch" "$root/$branch"
+    fi
+
+# Add an existing local branch in a new worktree.
+worktree-add-existing branch worktree_root="{{WORKTREE_ROOT}}":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{worktree_root}}"
+    branch="{{branch}}"
+    mkdir -p "$root"
+    git worktree add "$root/$branch" "$branch"
+
+# Add a remote-tracking branch in a new worktree.
+worktree-add-remote branch remote="origin" worktree_root="{{WORKTREE_ROOT}}":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{worktree_root}}"
+    branch="{{branch}}"
+    remote="{{remote}}"
+    mkdir -p "$root"
+    git worktree add --track -b "$branch" "$root/$branch" "$remote/$branch"
+
+# Add a detached worktree for review or exploration.
+worktree-add-detach name commit worktree_root="{{WORKTREE_ROOT}}":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{worktree_root}}"
+    name="{{name}}"
+    commit="{{commit}}"
+    mkdir -p "$root"
+    git worktree add --detach "$root/$name" "$commit"
+
+# Lock a worktree to prevent prune/move/remove. Optional reason.
+worktree-lock branch worktree_root="{{WORKTREE_ROOT}}" reason="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{worktree_root}}"
+    branch="{{branch}}"
+    reason="{{reason}}"
+    if [ -n "$reason" ]; then
+        git worktree lock "$root/$branch" --reason "$reason"
+    else
+        git worktree lock "$root/$branch"
+    fi
+
+# Unlock a worktree.
+worktree-unlock branch worktree_root="{{WORKTREE_ROOT}}":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{worktree_root}}"
+    branch="{{branch}}"
+    git worktree unlock "$root/$branch"
+
+# Move a worktree to a new location.
+worktree-move branch new_path worktree_root="{{WORKTREE_ROOT}}":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{worktree_root}}"
+    branch="{{branch}}"
+    new_path="{{new_path}}"
+    git worktree move "$root/$branch" "$new_path"
+
+# Remove a worktree (requires clean worktree unless forced).
+worktree-remove branch worktree_root="{{WORKTREE_ROOT}}":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{worktree_root}}"
+    branch="{{branch}}"
+    git worktree remove "$root/$branch"
+
+# Prune stale worktree metadata.
+worktree-prune:
+    @git worktree prune
+
+# Repair worktree administrative files (useful after manual moves).
+worktree-repair:
+    @git worktree repair
 
 # Test fixture repo helpers
 # =========================

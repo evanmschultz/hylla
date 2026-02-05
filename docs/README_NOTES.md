@@ -57,6 +57,39 @@ Hylla's Go ingest relies on two external components:
 
 - `gopls` is required on the system PATH. Install with `go install golang.org/x/tools/gopls@latest`
   and ensure `GOBIN` (or `$GOPATH/bin`) is on PATH.
+- `git` is required on the system PATH for local ingest and version metadata (tags, describe, status).
+  Install by system:
+
+macOS (Homebrew):
+
+```
+brew install git
+```
+
+Ubuntu/Debian:
+
+```
+sudo apt-get update
+sudo apt-get install git
+```
+
+Fedora:
+
+```
+sudo dnf install git
+```
+
+Arch:
+
+```
+sudo pacman -S git
+```
+
+Windows (winget):
+
+```
+winget install --id Git.Git -e --source winget
+```
 - `golangci-lint` **v2** is required to match CI. Install with:
   `curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b "$(go env GOPATH)/bin" v2.8.0`
   and ensure `GOBIN` (or `$GOPATH/bin`) is on PATH. Older v1 installs will
@@ -129,6 +162,34 @@ If you want structural-only inspection (no summaries/embeddings), run:
 ```
 HYLLA_DGRAPH_ADDR=localhost:<grpc_port> go run ./cmd/hylla inspect --repo-dir .test-fixtures/hylla-fixture-go
 ```
+
+#### Inspect advanced flags (CLI + interactive menu)
+
+Advanced flags override config values and inferred defaults. `hylla inspect --help`
+includes a brief summary; this section is the detailed reference.
+
+Precedence order:
+
+1. CLI flags (including interactive menu overrides)
+2. Config TOML values
+3. Inferred defaults (module path from `go.mod`, git branch/commit, timestamped run ID)
+
+Advanced flags:
+
+- `--repo-id` (override module-derived repo ID)
+- `--branch` (override branch name recorded in metadata)
+- `--commit` (override commit hash recorded in metadata)
+- `--ref` (checkout a tag/branch/commit before ingest; GitHub URL only)
+- `--version` (override recorded semver tag; GitHub URL only)
+- `--run-id` (override ingest run ID)
+- `--interactive=false` (disable version selection prompts for GitHub URLs)
+- `--summary-provider` (override summary provider ref)
+- `--summary-model` (override summary model)
+- `--embedding-model` (override embedding model)
+
+When you choose “No, use config defaults” in the interactive menu’s advanced
+prompt, Hylla does **not** add any of the above overrides and falls back to
+config values + inferred defaults.
 
 2) Start Ratel:
 
@@ -473,6 +534,18 @@ available keys). Some OpenAI-compatible providers do not accept a
 `dimensions` parameter for embeddings, so omit the `dimensions` field when your
 provider rejects it. Hylla defaults to leaving `embedding.dimensions` unset, so
 only add it when you know your provider supports dimension overrides.
+
+### Temp ingest clones
+
+Repo URL ingests clone into a temp directory under the OS user cache by default:
+
+- macOS: `~/Library/Caches/hylla/ingest/<run_id>`
+- Linux: `$XDG_CACHE_HOME/hylla/ingest/<run_id>` (or `~/.cache/hylla/ingest/<run_id>`)
+- Windows: `%LocalAppData%\hylla\ingest\<run_id>`
+
+Override with `ingest.temp_dir` in `.hylla/config.toml` or `--tmp-dir` on the CLI.
+Relative override paths resolve against the config file directory. Successful runs
+clean up the temp directory; failures leave it for debugging.
 
 ### Worktrees (optional)
 

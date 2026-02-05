@@ -186,6 +186,7 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 
 -   Impact analysis API: `FindReferences(id)` (reverse edges into a node; includes code/docs/tests)
 -   CLI workflow: show dependents before refactors
+-   CLI help: document advanced inspect overrides and precedence (README_NOTES is the detailed reference)
 -   MCP integration (DQL-first):
     -   Read-only DQL query tool (no raw DQL mutations)
     -   Named DQL helper operations + ad-hoc DQL (both guardrailed)
@@ -201,6 +202,7 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 ### Notes
 
 -   Enterprise: retain full LLM failure artifacts for all Hylla-made graphs, excluding user-owned graphs by default (expect few user graphs).
+-   Future: optionally surface full structured-summary failure artifacts to clients (CLI/MCP) when retries are exhausted, to speed debugging.
 
 ### Tests
 

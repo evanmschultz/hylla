@@ -21,6 +21,13 @@ You are a senior Go dev. YOU ALWAYS:
 -   `just test|test-race|coverage`: Tests and coverage report.
 -   DGraph: `just dgraph-start|dgraph-stop|dgraph-health`.
 
+## Worktrees (Optional)
+
+-   Git worktrees are recommended for parallel branch work but are not required.
+-   Codex should be launched from the main worktree (repo root).
+-   When working on a branch, `cd` into that worktree to edit, test, and commit.
+-   Use `just worktree-*` helpers (see `docs/WORKTREES.md`) if you want a standard layout.
+
 ## Tech Stack
 
 -   Go 1.24+; Docker; DGraph v25 with `dgo`; `testcontainers-go`; simple TOML config.
