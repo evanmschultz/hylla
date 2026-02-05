@@ -239,7 +239,7 @@ type Thing struct{}
 		t.Fatalf("ingest: %v", err)
 	}
 
-	project := fetchProject(t, client, "example.com/test")
+	project := fetchProject(t, client, "project:example.com/test")
 	if project.Docstring != "Package pkg describes the module." {
 		t.Fatalf("expected module docstring fallback, got %q", project.Docstring)
 	}
@@ -323,8 +323,8 @@ var InlineConfig = Config{}
 	}
 }
 
-// TestService_Ingest_ExternalDocsFallback verifies external docs fallback for hover failures.
-func TestService_Ingest_ExternalDocsFallback(t *testing.T) {
+// TestService_Ingest_ExternalDocstrings verifies docstring-only external docs.
+func TestService_Ingest_ExternalDocstrings(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping docker integration test in short mode")
 	}
@@ -803,9 +803,9 @@ func Foo() {}
 	}
 
 	assertClosedNode(t, client, "code.Package", "example.com/test/pkg", 1)
-	assertClosedNode(t, client, "code.Project", "example.com/test", 1)
+	assertClosedNode(t, client, "code.Project", "project:example.com/test", 1)
 	assertDefinitionClosedNode(t, client, "code.Package", "example.com/test/pkg", 1)
-	assertDefinitionClosedNode(t, client, "code.Project", "example.com/test", 1)
+	assertDefinitionClosedNode(t, client, "code.Project", "project:example.com/test", 1)
 }
 
 // startDgraph provisions a Dgraph container for integration tests, reusing when configured.

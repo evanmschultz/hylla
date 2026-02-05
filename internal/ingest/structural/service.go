@@ -198,8 +198,9 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		}
 		pkgByURI[file.URI] = pkgInfo
 
-		projectID := projectIDForPackage(req.RepoRef, pkgInfo)
-		projectDocstring := projectDocstring(pkgInfo, projectID, projectDoc)
+		projectKey := projectKeyForPackage(req.RepoRef, pkgInfo)
+		projectID := projectIDForPackage(projectKey)
+		projectDocstring := projectDocstring(pkgInfo, projectKey, projectDoc)
 		if _, ok := projects[projectID]; !ok {
 			projects[projectID] = core.Project{
 				ID:        projectID,
@@ -211,7 +212,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 			}
 		} else if projectDocstring != "" {
 			project := projects[projectID]
-			if project.Docstring == "" || isProjectRootPackage(pkgInfo, projectID) {
+			if project.Docstring == "" || isProjectRootPackage(pkgInfo, projectKey) {
 				project.Docstring = projectDocstring
 				projects[projectID] = project
 			}
@@ -424,8 +425,8 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	return batch, nil
 }
 
-// projectIDForPackage determines the project ID for a package.
-func projectIDForPackage(repoRef core.RepoRef, info golang.PackageInfo) string {
+// projectKeyForPackage determines the stable project key for a package.
+func projectKeyForPackage(repoRef core.RepoRef, info golang.PackageInfo) string {
 	if strings.TrimSpace(info.ModulePath) != "" {
 		return info.ModulePath
 	}
@@ -435,32 +436,41 @@ func projectIDForPackage(repoRef core.RepoRef, info golang.PackageInfo) string {
 	return info.ImportPath
 }
 
+// projectIDForPackage returns the namespaced project ID for a project key.
+func projectIDForPackage(projectKey string) string {
+	projectKey = strings.TrimSpace(projectKey)
+	if projectKey == "" {
+		return ""
+	}
+	return "project:" + projectKey
+}
+
 // projectDocstring selects a package doc comment for the project when appropriate.
-func projectDocstring(info golang.PackageInfo, projectID string, docstring string) string {
+func projectDocstring(info golang.PackageInfo, projectKey string, docstring string) string {
 	if strings.TrimSpace(docstring) == "" {
 		return ""
 	}
-	if strings.TrimSpace(projectID) == "" {
+	if strings.TrimSpace(projectKey) == "" {
 		return ""
 	}
-	if isProjectRootPackage(info, projectID) {
+	if isProjectRootPackage(info, projectKey) {
 		return docstring
 	}
-	if info.ModulePath != "" && info.ModulePath == projectID {
+	if info.ModulePath != "" && info.ModulePath == projectKey {
 		return docstring
 	}
 	return ""
 }
 
 // isProjectRootPackage reports whether the package is rooted at the project ID.
-func isProjectRootPackage(info golang.PackageInfo, projectID string) bool {
-	if strings.TrimSpace(projectID) == "" {
+func isProjectRootPackage(info golang.PackageInfo, projectKey string) bool {
+	if strings.TrimSpace(projectKey) == "" {
 		return false
 	}
-	if info.ImportPath == projectID {
+	if info.ImportPath == projectKey {
 		return true
 	}
-	return info.ModulePath != "" && info.ModulePath == projectID && info.ImportPath == info.ModulePath
+	return info.ModulePath != "" && info.ModulePath == projectKey && info.ImportPath == info.ModulePath
 }
 
 // isTypeDeclKind reports whether a block kind represents a named type.
@@ -617,7 +627,7 @@ func (c *fileCache) DeclAt(ctx context.Context, uri string, pos golang.Position)
 	return decl, pkg, true, nil
 }
 
-// ExternalDoc returns cached hover documentation for a dependency symbol.
+// ExternalDoc returns cached LSP hover documentation for a dependency symbol.
 func (c *fileCache) ExternalDoc(ctx context.Context, uri string, pos golang.Position, cacheKey string) (string, error) {
 	if c == nil {
 		return "", fmt.Errorf("file cache is nil")
@@ -948,7 +958,7 @@ func findDeclByName(file golang.File, def golang.Definition) (golang.Decl, bool)
 	return golang.Decl{}, false
 }
 
-// assignExternalDocs attaches cached external hover content to blocks by ID.
+// assignExternalDocs attaches cached external docstrings to blocks by ID.
 func assignExternalDocs(blocks map[string]core.Block, docs map[string]map[string]string) {
 	if len(docs) == 0 {
 		return
@@ -962,11 +972,6 @@ func assignExternalDocs(blocks map[string]core.Block, docs map[string]map[string
 		blocks[id] = block
 	}
 }
-
-const (
-	// externalDocEmptyPlaceholder is stored when an external dependency has no docstring.
-	externalDocEmptyPlaceholder = "Docstring empty; no comment available."
-)
 
 // buildExternalRelations derives dependency relations for external imports per block ID.
 func buildExternalRelations(ctx context.Context, resolver definitionResolver, cache *fileCache, files []golang.File) (map[string]map[string]map[core.DependencyRelation]struct{}, map[string]map[string]string, error) {
@@ -1018,15 +1023,12 @@ func buildExternalRelations(ctx context.Context, resolver definitionResolver, ca
 			if docKey == "" {
 				continue
 			}
-			doc := strings.TrimSpace(def.Doc)
-			if doc == "" {
-				doc = definitionDocstring(ctx, cache, def)
-			}
+			doc := definitionDocstring(ctx, cache, def)
 			if doc == "" && classification == importStdlib {
 				doc = cache.StdlibDoc(importPath, docKey)
 			}
 			if doc == "" {
-				doc = externalDocEmptyPlaceholder
+				continue
 			}
 			if externalDocs[fromID] == nil {
 				externalDocs[fromID] = make(map[string]string)
@@ -1037,7 +1039,7 @@ func buildExternalRelations(ctx context.Context, resolver definitionResolver, ca
 	return relations, externalDocs, nil
 }
 
-// externalDocKey builds a stable key for an external dependency hover entry.
+// externalDocKey builds a stable key for an external dependency docstring entry.
 func externalDocKey(importPath string, def golang.Definition, selector golang.SelectorRelation) string {
 	importPath = strings.TrimSpace(importPath)
 	if importPath == "" {

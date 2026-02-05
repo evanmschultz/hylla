@@ -392,7 +392,7 @@ func loadSchemaActivation(t *testing.T) string {
 func seedStructuralActivation(t *testing.T, ctx context.Context, storage *dgraphstore.Storage, ref core.RepoRef, runID string, versionStart int64) (string, string, string) {
 	t.Helper()
 
-	projectID := ref.RepoID
+	projectID := "project:" + ref.RepoID
 	packageID := fmt.Sprintf("%s/pkg", ref.RepoID)
 	blockID := fmt.Sprintf("%s/pkg/Hello", ref.RepoID)
 	versionEnd := maxInt64Activation()

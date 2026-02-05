@@ -177,7 +177,7 @@ type Block struct {
 	IsTest                        bool
 	Content                       string            // Content is the source span for this block used in summarization.
 	Docstring                     string            // Docstring is the parsed doc comment for this block.
-	ExternalDocs                  map[string]string // ExternalDocs caches external symbol docs keyed by dependency ID (hover preferred, doc comment fallback).
+	ExternalDocs                  map[string]string // ExternalDocs caches external docstrings keyed by dependency ID.
 }
 
 // ContainsEdge captures containment relationships for structural nodes.
