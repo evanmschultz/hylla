@@ -136,7 +136,7 @@ func failureArtifactFilename(artifact summaryFailureArtifact) string {
 	nodeType := safeFilenameComponent(artifact.NodeType, 16)
 	hash := shortHash(artifact.NodeID)
 	timestamp := safeFilenameComponent(artifact.TimestampUTC, 32)
-	return fmt.Sprintf("summary-failure-%s-%s-%s-%s.json", runID, nodeType, hash, timestamp)
+	return fmt.Sprintf("summary_failure_run_%s_%s_%s_%s.json", runID, nodeType, hash, timestamp)
 }
 
 // safeFilenameComponent sanitizes a value for filesystem-safe filenames.

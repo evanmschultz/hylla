@@ -11,6 +11,7 @@ import (
 
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
+	"github.com/evanmschultz/hylla/resources/llm"
 	"github.com/evanmschultz/hylla/resources/prompts"
 )
 
@@ -22,6 +23,7 @@ type Service struct {
 	embedder   ports.EnrichmentPort
 	templates  *prompts.TemplateStore
 	logger     ports.Logger
+	tokens     tokenCounter // tokens counts prompt tokens for budget enforcement.
 	schema     core.StructuredOutputSchema
 	schemaText string
 }
@@ -98,6 +100,7 @@ func NewService(storage ports.StoragePort, ledger ports.LedgerPort, summarizer p
 		embedder:   embedder,
 		templates:  templates,
 		logger:     ensureLogger(logger),
+		tokens:     newTiktokenCounter(),
 		schema:     schema,
 		schemaText: schemaText,
 	}, nil
@@ -527,10 +530,16 @@ func (s *Service) processItem(ctx context.Context, req Request, item *workItem, 
 
 // processBlockGroup summarizes a block SCC group and persists updates.
 func (s *Service) processBlockGroup(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, context map[string]string, summaryContextIDs []string, previousSnapshot int64, budget *budgetState) (map[string]string, error) {
-	content, externalDocs := groupContentAndDocs(item.Inputs)
+	content, externalDocstrings := groupContentAndDocs(item.Inputs)
 	docstring := groupDocstrings(item.Inputs)
+	deps := collectDependencySets(item.Inputs)
+	promptResult, err := s.buildBlockPromptWithBudget(ctx, req, item, content, docstring, context, externalDocstrings, deps)
+	if err != nil {
+		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
+		return nil, err
+	}
 	templateName := string(item.BlockKind)
-	digest, err := InputDigest(core.EnrichmentNodeBlock, item.BlockKind, templateName, content, docstring, context, externalDocs)
+	digest, err := InputDigest(core.EnrichmentNodeBlock, item.BlockKind, templateName, content, docstring, context, promptResult.ExternalDocs)
 	if err != nil {
 		return nil, err
 	}
@@ -543,12 +552,7 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 		return s.copyForwardBlocks(ctx, req, item, tasks, digest, summaryContextIDs, previousSnapshot, now)
 	}
 
-	prompt, err := s.buildBlockPrompt(item, content, docstring, context, externalDocs)
-	if err != nil {
-		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
-		return nil, err
-	}
-	summary, payloadAccuracy, payloadCompleteness, importantComments, summaryEmbedding, contentEmbeddings, docstringEmbeddings, err := s.summarizeBlocks(ctx, req, prompt, item, budget)
+	summary, payloadAccuracy, payloadCompleteness, importantComments, summaryEmbedding, contentEmbeddings, docstringEmbeddings, err := s.summarizeBlocks(ctx, req, promptResult.Prompt, item, budget)
 	if err != nil {
 		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
 		return nil, err
@@ -662,6 +666,125 @@ func (s *Service) buildBlockPrompt(item *workItem, content string, docstring str
 		SummarySchema: s.schemaText,
 	}
 	return s.templates.RenderBlockPrompt(string(item.BlockKind), data)
+}
+
+// promptBudgetResult captures the prompt output and sizing data.
+type promptBudgetResult struct {
+	Prompt       string            // Prompt is the rendered block prompt text.
+	ExternalDocs map[string]string // ExternalDocs is the finalized external docstring map.
+	TokenCount   int               // TokenCount is the prompt token count.
+}
+
+// buildBlockPromptWithBudget renders a block prompt and enforces context window sizing.
+func (s *Service) buildBlockPromptWithBudget(ctx context.Context, req Request, item *workItem, content string, docstring string, context map[string]string, externalDocstrings map[string]string, deps dependencySets) (promptBudgetResult, error) {
+	if s == nil {
+		return promptBudgetResult{}, fmt.Errorf("service is nil")
+	}
+	contextWindow, err := s.contextWindowForRequest(req)
+	if err != nil {
+		return promptBudgetResult{}, err
+	}
+	limit, err := promptTokenLimit(contextWindow)
+	if err != nil {
+		return promptBudgetResult{}, err
+	}
+	stages := []struct {
+		includeStdlibDocs     bool
+		includeThirdPartyDocs bool
+		label                 string
+	}{
+		{includeStdlibDocs: true, includeThirdPartyDocs: true, label: "full"},
+		{includeStdlibDocs: false, includeThirdPartyDocs: true, label: "no_stdlib_docstrings"},
+		{includeStdlibDocs: false, includeThirdPartyDocs: false, label: "no_third_party_docstrings"},
+	}
+	for index, stage := range stages {
+		externalDocs := buildPromptExternalDocs(externalDocstrings, deps, stage.includeStdlibDocs, stage.includeThirdPartyDocs)
+		prompt, err := s.buildBlockPrompt(item, content, docstring, context, externalDocs)
+		if err != nil {
+			return promptBudgetResult{}, err
+		}
+		tokenCount, err := s.countPromptTokens(req.SummaryModel, prompt)
+		if err != nil {
+			return promptBudgetResult{}, err
+		}
+		if tokenCount <= limit {
+			return promptBudgetResult{Prompt: prompt, ExternalDocs: externalDocs, TokenCount: tokenCount}, nil
+		}
+		if index < len(stages)-1 {
+			s.logger.Warn(
+				"prompt budget exceeded; trimming external docstrings",
+				"stage", stage.label,
+				"token_count", tokenCount,
+				"token_limit", limit,
+				"context_window", contextWindow,
+				"node_type", item.NodeType,
+				"block_kind", item.BlockKind,
+				"block_ids", strings.Join(item.BlockIDs, ","),
+			)
+		}
+	}
+	externalDocs := buildPromptExternalDocs(externalDocstrings, deps, false, false)
+	prompt, err := s.buildBlockPrompt(item, content, docstring, context, externalDocs)
+	if err != nil {
+		return promptBudgetResult{}, err
+	}
+	tokenCount, err := s.countPromptTokens(req.SummaryModel, prompt)
+	if err != nil {
+		return promptBudgetResult{}, err
+	}
+	limitErr := fmt.Errorf("prompt tokens %d exceed %d (70%% of context window %d) after trimming stdlib and third-party docstrings", tokenCount, limit, contextWindow)
+	s.recordPromptBudgetFailure(ctx, req, item, prompt, limitErr)
+	return promptBudgetResult{}, limitErr
+}
+
+// contextWindowForRequest resolves the configured context window for a summary request.
+func (s *Service) contextWindowForRequest(req Request) (int, error) {
+	model := strings.TrimSpace(req.SummaryModel)
+	if model == "" {
+		return 0, fmt.Errorf("summary model is empty")
+	}
+	providerType := strings.TrimSpace(req.SummaryProvider)
+	if providerType == "" {
+		return 0, fmt.Errorf("summary provider is empty")
+	}
+	allowlist, err := llm.LoadStructuredModelAllowlist()
+	if err != nil {
+		return 0, err
+	}
+	entry, ok := llm.MatchStructuredModel(providerType, model, allowlist)
+	if !ok {
+		return 0, fmt.Errorf("summary model %q (provider_type %q) is not allowlisted", model, providerType)
+	}
+	if entry.ContextWindow <= 0 {
+		return 0, fmt.Errorf("summary model %q (provider_type %q) missing context window", model, providerType)
+	}
+	return entry.ContextWindow, nil
+}
+
+// countPromptTokens returns the prompt token count using the configured counter.
+func (s *Service) countPromptTokens(model string, prompt string) (int, error) {
+	if s == nil || s.tokens == nil {
+		return 0, fmt.Errorf("token counter is nil")
+	}
+	return s.tokens.CountTokens(model, prompt)
+}
+
+// recordPromptBudgetFailure writes a failure artifact for prompt budget violations.
+func (s *Service) recordPromptBudgetFailure(ctx context.Context, req Request, item *workItem, prompt string, err error) {
+	if err == nil || item == nil || len(item.BlockIDs) == 0 {
+		return
+	}
+	nodeID := item.BlockIDs[0]
+	artifact := buildSummaryFailureArtifact(req, core.EnrichmentNodeBlock, nodeID, item.BlockKind, prompt, "", err, s.schemaText)
+	if artifact == nil {
+		return
+	}
+	artifactPath, writeErr := writeSummaryFailureArtifact(summaryFailureArtifactDir, *artifact)
+	if writeErr != nil {
+		s.logger.Warn("failed to write summary failure artifact", "error", writeErr, "node_id", nodeID)
+		return
+	}
+	s.logger.Warn("wrote summary failure artifact", "path", artifactPath, "node_id", nodeID)
 }
 
 // summarizeBlocks runs summary and embedding generation for a block group.
@@ -1153,7 +1276,7 @@ func blockIdentifierHints(ids []string) []string {
 	return out
 }
 
-// groupContentAndDocs merges content and external docs for a block group.
+// groupContentAndDocs merges content and external docstrings for a block group.
 func groupContentAndDocs(inputs []core.EnrichmentInput) (string, map[string]string) {
 	var parts []string
 	combinedDocs := make(map[string]string)

@@ -61,6 +61,7 @@ func TestService_Run_CrashResume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
+	service.tokens = stubTokenCounter{}
 
 	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
 	versionStart := int64(1)
@@ -102,10 +103,10 @@ func TestService_Run_CrashResume(t *testing.T) {
 		RepoRef:             ref,
 		RunID:               "run-1",
 		VersionStart:        versionStart,
-		SummaryProvider:     "test",
+		SummaryProvider:     "openai",
 		SummaryInterface:    "unit",
 		SummaryVersion:      "v1",
-		SummaryModel:        "test-model",
+		SummaryModel:        "gpt-4o-mini-2024-07-18",
 		SummaryMaxTokens:    64,
 		SummaryTemperature:  0.2,
 		EmbeddingModel:      "test-embed",
@@ -193,10 +194,11 @@ func TestService_Run_ContainerSummaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
+	service.tokens = stubTokenCounter{}
 
 	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
 	versionStart := int64(1)
-	projectID := "example.com/mod"
+	projectID := "project:example.com/mod"
 	packageID := "example.com/mod/pkg"
 
 	project := core.Project{
@@ -262,10 +264,10 @@ func TestService_Run_ContainerSummaries(t *testing.T) {
 		RepoRef:             ref,
 		RunID:               "run-1",
 		VersionStart:        versionStart,
-		SummaryProvider:     "test",
+		SummaryProvider:     "openai",
 		SummaryInterface:    "unit",
 		SummaryVersion:      "v1",
-		SummaryModel:        "test-model",
+		SummaryModel:        "gpt-4o-mini-2024-07-18",
 		SummaryMaxTokens:    64,
 		SummaryTemperature:  0.2,
 		EmbeddingModel:      "test-embed",
@@ -349,6 +351,7 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
+	service.tokens = stubTokenCounter{}
 
 	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
 	versionStart := int64(1)
@@ -426,10 +429,10 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 		RepoRef:             ref,
 		RunID:               "run-1",
 		VersionStart:        versionStart,
-		SummaryProvider:     "test",
+		SummaryProvider:     "openai",
 		SummaryInterface:    "unit",
 		SummaryVersion:      "v1",
-		SummaryModel:        "test-model",
+		SummaryModel:        "gpt-4o-mini-2024-07-18",
 		SummaryMaxTokens:    64,
 		SummaryTemperature:  0.2,
 		EmbeddingModel:      "test-embed",

@@ -139,6 +139,7 @@ func newUnitService(t *testing.T, storage *stubStorage, ledger *stubLedger) *Ser
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
+	service.tokens = stubTokenCounter{}
 	return service
 }
 
@@ -200,10 +201,10 @@ func TestService_Run_UnitProgress(t *testing.T) {
 		RepoRef:             ref,
 		RunID:               "run-1",
 		VersionStart:        versionStart,
-		SummaryProvider:     "test",
+		SummaryProvider:     "openai",
 		SummaryInterface:    "unit",
 		SummaryVersion:      "v1",
-		SummaryModel:        "test-model",
+		SummaryModel:        "gpt-4o-mini-2024-07-18",
 		SummaryMaxTokens:    64,
 		SummaryTemperature:  0.2,
 		EmbeddingModel:      "test-embed",

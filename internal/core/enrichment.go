@@ -92,8 +92,10 @@ type EnrichmentInput struct {
 	Level             int                // Level orders nodes by dependency depth.
 	Content           string             // Content is the primary source text for summaries.
 	Docstring         string             // Docstring is the parsed doc comment for the node.
-	ExternalDocs      map[string]string  // ExternalDocs caches external hover content.
+	ExternalDocs      map[string]string  // ExternalDocs caches external docstrings.
 	DepsProject       []string           // DepsProject lists direct internal dependency IDs.
+	DepsStdlib        []string           // DepsStdlib lists standard library dependency imports.
+	DepsThirdParty    []string           // DepsThirdParty lists third-party dependency imports.
 	ChildIDs          []string           // ChildIDs are direct contains edges.
 	Summary           string             // Summary holds the current summary (if any).
 	SummaryContext    map[string]string  // SummaryContext maps context ID to summary text.
