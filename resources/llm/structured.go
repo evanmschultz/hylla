@@ -17,6 +17,8 @@ type StructuredModel struct {
 	ModelID string `json:"model_id"`
 	// Mode describes the structured output mechanism (json_schema|tools).
 	Mode string `json:"mode"`
+	// ContextWindow is the model's maximum prompt context size in tokens.
+	ContextWindow int `json:"context_window"`
 	// Notes capture source context for the entry.
 	Notes string `json:"notes,omitempty"`
 }
@@ -50,6 +52,12 @@ func LoadStructuredModelAllowlist() (StructuredModelAllowlist, error) {
 			allowlistErr = fmt.Errorf("decode structured models: %w", err)
 			return
 		}
+		for _, entry := range allowlist.Models {
+			if entry.ContextWindow <= 0 {
+				allowlistErr = fmt.Errorf("structured model %q (provider_type %q) missing context_window", entry.ModelID, entry.ProviderType)
+				return
+			}
+		}
 	})
 	if allowlistErr != nil {
 		return StructuredModelAllowlist{}, allowlistErr
@@ -73,6 +81,15 @@ func MatchStructuredModel(providerType, modelID string, allowlist StructuredMode
 		}
 	}
 	return StructuredModel{}, false
+}
+
+// ContextWindowForStructuredModel returns the context window for a matched allowlist entry.
+func ContextWindowForStructuredModel(providerType, modelID string, allowlist StructuredModelAllowlist) (int, bool) {
+	entry, ok := MatchStructuredModel(providerType, modelID, allowlist)
+	if !ok || entry.ContextWindow <= 0 {
+		return 0, false
+	}
+	return entry.ContextWindow, true
 }
 
 // modelMatches reports whether a model ID matches an allowlist pattern.

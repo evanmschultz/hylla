@@ -47,7 +47,7 @@ scc_size: int .
 level: int .
 receiver_type_id: string @index(hash) .
 import_aliases: string . # JSON object alias->importPath for this block
-external_docs: string . # JSON map depID->LSP hover content
+external_docs: string . # JSON map depID->docstring text
 
 # Denormalized dependency slices
 deps_project: [string] @index(exact) .

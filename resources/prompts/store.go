@@ -37,7 +37,7 @@ type PromptData struct {
 	Content       string          // Content is the source span for the block.
 	Docstring     string          // Docstring is the parsed doc comment for the block.
 	Context       []PromptContext // Context includes child/dependency summaries.
-	ExternalDocs  []PromptContext // ExternalDocs includes external hover content.
+	ExternalDocs  []PromptContext // ExternalDocs includes external docstrings.
 	Identifiers   []string        // Identifiers lists symbol names to anchor summaries.
 	SummarySchema string          // SummarySchema describes the expected output shape.
 }

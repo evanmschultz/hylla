@@ -13,14 +13,19 @@ func TestLoadStructuredModelAllowlist(t *testing.T) {
 		t.Fatalf("expected structured model allowlist to have entries")
 	}
 	allowed := false
+	contextWindow := 0
 	for _, entry := range allowlist.Models {
 		if entry.ProviderType == "openai" && entry.ModelID == "gpt-4o-mini-2024-07-18" {
 			allowed = true
+			contextWindow = entry.ContextWindow
 			break
 		}
 	}
 	if !allowed {
 		t.Fatalf("expected openai gpt-4o-mini-2024-07-18 to be allowlisted")
+	}
+	if contextWindow <= 0 {
+		t.Fatalf("expected allowlisted model to include context_window")
 	}
 }
 

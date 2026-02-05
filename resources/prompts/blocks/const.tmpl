@@ -19,9 +19,9 @@ Internal context:
 (none)
 {{- end}}
 
-External docs:
+External docstrings:
 {{- if .ExternalDocs}}
-{{range .ExternalDocs}}- {{.ID}}: {{.Summary}}
+{{range .ExternalDocs}}- {{.ID}}{{if .Summary}}: {{.Summary}}{{end}}
 {{end}}
 {{- else}}
 (none)
