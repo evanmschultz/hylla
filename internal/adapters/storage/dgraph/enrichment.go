@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -114,6 +115,8 @@ func (s *Storage) LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.Re
 		"docstring",
 		"external_docs",
 		"deps_project",
+		"dependency_relations_stdlib",
+		"dependency_relations_third_party",
 		`code.contains { id }`,
 	})
 	client, err := s.getClient(ctx)
@@ -261,17 +264,19 @@ func buildEnrichmentQuery(repoRef core.RepoRef, ids []string, snapshot int64, ty
 func decodeBlockInputs(raw []byte, snapshot int64) (map[string]core.EnrichmentInput, error) {
 	var result struct {
 		Nodes []struct {
-			ID             string   `json:"id"`
-			BlockKind      string   `json:"block_kind"`
-			ParentID       string   `json:"parent_id"`
-			ReceiverTypeID string   `json:"receiver_type_id"`
-			SCCID          string   `json:"scc_id"`
-			Level          int      `json:"level"`
-			Content        string   `json:"content"`
-			Docstring      string   `json:"docstring"`
-			ExternalDocs   string   `json:"external_docs"`
-			DepsProject    []string `json:"deps_project"`
-			Children       []struct {
+			ID                        string   `json:"id"`
+			BlockKind                 string   `json:"block_kind"`
+			ParentID                  string   `json:"parent_id"`
+			ReceiverTypeID            string   `json:"receiver_type_id"`
+			SCCID                     string   `json:"scc_id"`
+			Level                     int      `json:"level"`
+			Content                   string   `json:"content"`
+			Docstring                 string   `json:"docstring"`
+			ExternalDocs              string   `json:"external_docs"`
+			DepsProject               []string `json:"deps_project"`
+			DependencyRelationsStdlib string   `json:"dependency_relations_stdlib"`
+			DependencyRelationsThird  string   `json:"dependency_relations_third_party"`
+			Children                  []struct {
 				ID string `json:"id"`
 			} `json:"code.contains"`
 		} `json:"nodes"`
@@ -293,6 +298,14 @@ func decodeBlockInputs(raw []byte, snapshot int64) (map[string]core.EnrichmentIn
 				children = append(children, child.ID)
 			}
 		}
+		stdlibDeps, err := parseDependencyRelationKeys(node.DependencyRelationsStdlib)
+		if err != nil {
+			return nil, fmt.Errorf("parse stdlib deps: %w", err)
+		}
+		thirdPartyDeps, err := parseDependencyRelationKeys(node.DependencyRelationsThird)
+		if err != nil {
+			return nil, fmt.Errorf("parse third-party deps: %w", err)
+		}
 		output[node.ID] = core.EnrichmentInput{
 			ID:             node.ID,
 			NodeType:       core.EnrichmentNodeBlock,
@@ -306,10 +319,29 @@ func decodeBlockInputs(raw []byte, snapshot int64) (map[string]core.EnrichmentIn
 			Docstring:      node.Docstring,
 			ExternalDocs:   docs,
 			DepsProject:    node.DepsProject,
+			DepsStdlib:     stdlibDeps,
+			DepsThirdParty: thirdPartyDeps,
 			ChildIDs:       children,
 		}
 	}
 	return output, nil
+}
+
+// parseDependencyRelationKeys extracts sorted dependency import paths from a relation map.
+func parseDependencyRelationKeys(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	relations := make(map[string][]core.DependencyRelation)
+	if err := json.Unmarshal([]byte(raw), &relations); err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(relations))
+	for key := range relations {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys, nil
 }
 
 // decodeContainerInputs converts Dgraph JSON into enrichment inputs for packages/projects.

@@ -80,6 +80,9 @@ func StartDgraphContainer(t *testing.T, image string) (context.Context, string) 
 	}
 	port, err := container.MappedPort(ctx, "9080/tcp")
 	if err != nil {
+		if DockerUnavailable(err) || strings.Contains(strings.ToLower(err.Error()), "port") {
+			t.Skipf("docker unavailable: %v", err)
+		}
 		t.Fatalf("dgraph container port: %v", err)
 	}
 
