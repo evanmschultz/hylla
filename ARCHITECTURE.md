@@ -15,7 +15,8 @@ Status: 2026-01-30 — Phase 3 complete. ARCHITECTURE.md is the SSOT for MVP req
 - Deterministic, testable pipeline (TDD, table-driven tests, integration via testcontainers).
 - Clear separation of language-agnostic core vs language-specific logic.
 - Dependency injection everywhere; no global singletons.
-- Configuration precedence is explicit: CLI flags > environment variables > nearest `.hylla/config.toml` > global config > defaults.
+- Configuration precedence is explicit: CLI flags > OS env vars > `.hylla/.env` > nearest `.hylla/config.toml` > global config > defaults.
+- Chat defaults live under `[chat]` (provider_ref + model) and can be overridden per chat/session.
 
 ## Scope and MVP Boundaries
 
@@ -212,6 +213,8 @@ References:
 ## Package Layout
 
 - cmd/hylla/ — CLI wiring; DI container; no business logic.
+- internal/cli/ — CLI commands, interactive flows, and runtime wiring.
+- internal/cli/tui/ — Bubble Tea + Huh TUI screens and chat UI.
 - internal/core/ — domain types, enums, pure services.
 - internal/ports/ — interfaces for adapters and cross-cutting concerns.
 - internal/lang/go/ — Go-specific parsing, build labels, test detection, external_docs.
@@ -257,7 +260,8 @@ References:
 
 ## Configuration Summary
 
-- Primary config file: `.hylla/config.toml` with sections [providers], [enrichment], [embedding], [dgraph], [lsp], [ingest], [cli], [mcp], [graphs].
+- Primary config file: `.hylla/config.toml` with sections [providers], [enrichment], [embedding], [chat], [dgraph], [lsp], [ingest], [cli], [mcp], [graphs].
+- API keys live in environment variables (or `.hylla/.env`), not TOML.
 - Provider registry fields:
   - [providers.<name>]: type (openai|anthropic|openai-compat|openrouter|azure|bedrock|google), api_key_env, base_url, headers, object_mode, provider_options, use_responses_api.
 - Provider selection:

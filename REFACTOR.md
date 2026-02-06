@@ -1,33 +1,88 @@
-# Refactor Plan Whatever
+# Hylla Refactor Plan (Distribution + Modular Components)
 
-We need to refactor for maintainability, testability, and extensibility.
+Status: 2026-02-06 (draft)
+
+## Intent
+
+Hylla should be remote-first and consumption-first. Non-dev users should be able
+to query/consume remote graphs without installing local developer dependencies
+like `git` or Docker. Local graph creation should be optional via additional
+components.
 
 ## Goals
 
-Break up all the packages and code into good logical separate modules/binaries
+- Modular distribution: a small base install plus optional components.
+- Keep non-dev install lightweight and dependency-free.
+- Enable power users to add local graph creation and language support as needed.
+- Keep all Hylla components compatible and easy to update.
 
-## Reqs
+## Confirmed Decisions
 
-We need a package management type system in the controllable in the cli and tui. The idea is that when installing with a package manager, such as brew, it sends a small-ish binary of just the most basic and necessary functionality.
+- A single monolithic binary is not acceptable long-term due to multi-language
+  support.
+- The base install is remote-first and retrieval-only (consume before create).
+- Graph management and retrieval are separate SDK/MCP surfaces; graph creation
+  requires the management components, retrieval does not.
+- Each language is a separate binary. Languages are never combined into one
+  binary.
+- Go is the first supported language package; it will include additional
+  language modules needed for Go (exact list TBD).
+- `brew upgrade hylla` must update all internal Hylla components to their
+  latest versions, even when versions do not match.
+- Component versions are independent (no global version lockstep).
+- The base binary checks installed Hylla components at launch; if out of date,
+  it prompts to update.
+- External deps (`git`, Docker, etc.) are not managed by Hylla; they are
+  detected and version-checked and must be present for local dev workflows.
+- The internal manager is called **components**.
+- Cross-OS builds and smoke tests will run in a CI matrix for macOS, Linux, and
+  Windows.
 
-- Hylla "package management" where the cli or tui can control which binaries are downloaded and used. This would need to auto update every binary picked by the user when the whole thing is updated using brew or whatever download system used so everything stays up to date. But users only download what they need and want!
+## Component Model (Confirmed)
 
-> [!IMPORTANT] QUESTIONS:
->
-> 1. Considering this is going to work as a Dev used development tool but also a remote db graph management system for our hylla db system that users will connect to to use as an external rag system, but we would likely need a cli type thing to manage that and build, extend, manage the db (right?), but we couldn't or wouldn't want a tui for that right? would a tui even if not used be bad in that system because it would be nice to not split the cli and tui binaries since the tui would need to ship with the cli.
+Base binary (`hylla`):
+- Remote SDK and/or MCP for retrieval use cases.
+- No local graph construction or management.
+- Bundles TUI dependencies for ease of use.
 
-### Most Basic Necessary Functionality in the Package Management Downloaded Binary
+Graph management components (separate from base):
+- Separate SDK and MCP for graph creation/maintenance.
 
-- SDK and MCP to connect to a remote server with OAuth and API Key, namely our Hylla remote server
+Language modules:
+- One binary per language.
+- Additional language modules can be grouped into install packs (e.g., Go pack).
 
-#### What is not included in simple download
+Go language module:
+- May bundle `gopls` with Hylla-provided binaries.
+- Local dev workflows may still require external tools (`git`, Docker).
 
-No graph construction or management:
+## Update and Install Behavior (Confirmed)
 
-- Local docker dgraph services
-- Language support
-- Graph management MCP
+- A Hylla components manager handles installation and updates of Hylla
+  components only.
+- On every base launch, Hylla checks component versions and prompts to update
+  if out of date.
+- If required external deps are missing or unsupported, Hylla blocks the
+  workflow and shows an actionable modal.
 
-## Languages
+## Distribution Targets (Known)
 
-This is meant to work with multiple languages, and even with a single language it will require other language support, for instance go would require json additionally. let me know what others we would need. Each language though should be its own binary. but the hylla internal package manager thing would need to package languages into groups, so if the user wants to add go support they would also be downloading the json, tmpl, and so on binaries with it. Language download would only be a thing and the tui would render differently based on this, if the user had first added the graph management hylla binary/system/app whatever we call it!
+- Homebrew is a first-class distribution channel.
+- Other OS package managers (Scoop/apt/yum/winget) should be supported, but
+  testing strategy is TBD.
+
+## Open Questions (Need Decisions)
+
+- What exactly is in the base “remote” install: retrieval SDK, retrieval MCP,
+  or both?
+- Should there be a separate `hylla-cli` binary for flags/one-shot commands,
+  or keep everything under `hylla`?
+- Are TUI dependencies acceptable in headless/cloud installs, and are there
+  build or size concerns?
+- Where should Hylla components be installed by default (e.g., `~/.hylla/bin`),
+  and should that be configurable?
+- What is the initial Go dependency module list (json/toml/tmpl/etc.) and how
+  are those grouped into packs?
+- What is the update security model (signatures, checksums, trust root)?
+- How should cross-OS artifacts be built and validated given limited local
+  testing capacity?

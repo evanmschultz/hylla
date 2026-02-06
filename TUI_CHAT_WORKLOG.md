@@ -132,3 +132,25 @@ These are explicit steps we will take **now** to reduce future refactor cost whi
 - Isolate process management (MCP, ingest, Dgraph) behind the interface so the TUI can be moved to `internal/adapters/tui` later with minimal edits.
 
 These items are intended to make the later refactor (TUI → `internal/adapters/tui`, interface → `internal/ports`) mostly mechanical.
+
+## Additional Requirement Notes (2026-02-05)
+
+- **Spinner/working state**: starting MCP server or Dgraph Docker should show an in‑TUI spinner and status text so users know work is in progress. This should be part of the TUI flow (not just logs).
+- **Preferred model/provider config**: add a config field for preferred LLM provider/model for chat defaults; update example config + parsing logic.
+- **Embedded README for chat**: include a small embedded README/quickstart for the “Getting started with Hylla” chat prompt; replace with full README at ship time.
+- **.env entry UI**: TUI must allow writing `.hylla/.env` and, if env vars are already present in the process env, ask whether to use them.
+
+---
+
+## Implementation Progress
+
+- [x] TUI package scaffolding (`internal/cli/tui`) and runner adapter.
+- [x] Config updates: chat defaults + `.hylla/.env` load + API key TOML guard.
+- [x] Chat system (sessions, sidebar, viewport, markdown rendering).
+- [x] Embedded README viewer and get-started chat prompt.
+- [x] Modal system (errors, confirmations, quit, close chat).
+- [x] Spinner screens for long-running operations.
+- [x] TUI screens for Dgraph/MCP/Inspect/Status + log views.
+- [x] Dgraph selection/availability polish (filter non-Dgraph, running containers only, clearer errors).
+- [x] Form reset + navigation fixes for error states (avoid stuck completed forms).
+- [ ] Docs updates + tests (`just test-pkg`).

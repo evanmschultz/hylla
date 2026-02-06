@@ -37,15 +37,18 @@ docker ps | grep hylla-dgraph
 curl -sf http://localhost:8080/health
 ```
 
-## Interactive TUI: Dgraph + MCP management
+## Interactive TUI: Dgraph + MCP + Chat
 
 Running `hylla` without subcommands launches the Bubble Tea + Huh interactive
 menu. It can:
 
 - Start Dgraph Docker containers (custom name/image/ports/volume).
 - Run MCP servers (custom listen/endpoint).
-- Show running Dgraph containers and MCP servers.
-- View MCP logs or stop MCP servers.
+- Show running Dgraph containers, MCP servers, and ingest runs.
+- View MCP logs, view ingest logs, or stop MCP servers.
+- Chat with a graph or the embedded Getting Started guide.
+- Manage API keys in `.hylla/.env`.
+- View the embedded README offline.
 
 Notes:
 
@@ -53,10 +56,17 @@ Notes:
   stop or remove Docker containers.
 - To connect ingest/MCP to a non-default Dgraph port, select “Custom address”
   in the menu or pass `--dgraph-addr` on the CLI.
-- MCP graph selection only includes Dgraph-backed graphs. Start new Dgraph
-  containers from the main menu before launching ingest or MCP.
-- If a port is already in use, Hylla reports a Fang error and asks you to pick
+- MCP graph selection only includes **running** Dgraph-backed graphs. Remote
+  graph backends are not yet exposed in the TUI.
+- Start new Dgraph containers from the main menu before launching ingest or MCP.
+- If Dgraph is unavailable, the TUI shows an error modal and prompts you to
+  return to the main menu to start Dgraph.
+- If a port is already in use, Hylla shows an error modal and asks you to pick
   a different port.
+- MCP logs are viewable in a scrollable screen; press `s` there to stop a
+  running MCP server.
+- LLM overrides in the TUI use the allowlisted models from
+  `resources/llm/structured_models.json`, plus a Custom option.
 
 Docker cleanup (manual for now):
 
@@ -67,6 +77,24 @@ Docker cleanup (manual for now):
 
 Removing a Dgraph container + volume is how you delete a graph’s stored data.
 Hylla does not delete graphs automatically.
+
+## Local runtime files (.hylla + temp clones)
+
+Hylla stores runtime files under the user home by default:
+
+- `~/.hylla/.env` holds API keys and is loaded on startup if the same key is not
+  already present in your shell environment.
+- Override the base directory with `HYLLA_HOME=/path/to/dir`.
+
+Temporary GitHub clones (for ingest) are stored under the OS user cache dir:
+
+- macOS: `~/Library/Caches/hylla/ingest/<run_id>`
+- Linux: `~/.cache/hylla/ingest/<run_id>`
+
+You can override the temp base directory with:
+
+- `ingest.temp_dir` in `.hylla/config.toml`
+- `--tmp-dir` on the CLI
 
 ## When to add Dockerfiles
 
@@ -567,6 +595,10 @@ timeout = "30s"
 retry_max = 2
 budget_calls = 1000
 budget_inputs = 20000
+
+[chat]
+provider_ref = "openai"
+model = "gpt-4o-mini-2024-07-18"
 ```
 
 ### Local config files
@@ -574,14 +606,24 @@ budget_inputs = 20000
 Use `.hylla/config.toml` for developer-local configs (gitignored). An example
 config lives at `.hylla/config.example.toml` in the repo for reference. Each developer
 can pick their own provider + models by changing `providers.*` entries and the
-`enrichment` / `embedding` provider_ref + model values, then setting the
-matching `api_key_env` variable in their shell. Our local config defaults to
+`enrichment` / `embedding` / `chat` provider_ref + model values, then setting the
+matching `api_key_env` variable in their shell or `.hylla/.env`. Our local config defaults to
 OpenAI for summaries and Together for embeddings, so developers should set both
 `OPENAI_API_KEY` and `TOGETHERAI_API_KEY` (or swap providers to match their
 available keys). Some OpenAI-compatible providers do not accept a
 `dimensions` parameter for embeddings, so omit the `dimensions` field when your
 provider rejects it. Hylla defaults to leaving `embedding.dimensions` unset, so
 only add it when you know your provider supports dimension overrides.
+
+API keys must **not** be stored in `.hylla/config.toml`. Hylla validates config
+files and will error if it detects `api_key` fields in TOML.
+
+### Local env file (.hylla/.env)
+
+Hylla loads `.hylla/.env` on startup and treats it as a local override for
+provider keys. The TUI can manage these keys via “Manage API keys (.env)”.
+
+Default path: `~/.hylla/.env` (override with `HYLLA_HOME`).
 
 ### Temp ingest clones
 

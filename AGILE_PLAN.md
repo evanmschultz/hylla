@@ -119,9 +119,11 @@ Status: Complete (2026-01-31)
     - OSS MCP returns explicit errors for remote Hylla backends until enterprise service wiring lands.
     - Repo-local graph discovery via `.hylla/graph/graph.toml`; opt-in local discovery across paths.
     - Dev UX: local run currently requires Dgraph + Hylla MCP as separate processes. Provide a **single-command** UX
-      (Charm Bubbles) to start Dgraph + MCP (and optional Ratel) with clear logs and shutdown handling.
+      (Bubble Tea TUI) to start Dgraph + MCP (and optional Ratel) with clear logs and shutdown handling. In progress:
+      the TUI now starts Dgraph containers, runs MCP servers, shows logs, and supports chat; Ratel remains manual.
     - Multi-instance: make it easy to run multiple Dgraph instances (ports + graph_dir) and point the MCP registry
-      at multiple endpoints simultaneously; document “named instances” + port templates for local dev.
+      at multiple endpoints simultaneously; document “named instances” + port templates for local dev. In progress:
+      the TUI supports multiple Dgraph containers and MCP servers per session.
 -   [ ] Distribution plan: release binaries + Homebrew/Scoop/apt/yum packaging; document install + upgrades.
 -      - Release artifacts: signed `hylla` binary for macOS/Linux/Windows (checksums + release notes).
 -      - Package managers: Homebrew (tap), Scoop/winget (Windows), apt/yum (Linux).

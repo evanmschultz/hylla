@@ -1,408 +1,371 @@
-# Hylla MCP Dogfood Findings
+# Hylla MCP Fang Findings (Rerun)
 
-Start time: 2026-02-02T22:48:12Z
-Repo: hylla (local)
-Config: .hylla/config.toml
-MCP transport: HTTP (streamablehttp)
+Start time: 2026-02-06T00:00:45Z
+Repo: .tmp/fang (local)
+Repo ref: github.com/charmbracelet/fang@main
+Graph: local
 
 ## Goals
-- Validate MCP workflows end-to-end: ingest -> wait -> query -> verify results.
-- Measure search accuracy and dedupe metadata across multiple retrieval paths.
-- Identify gaps or regressions without changing code (notes only).
-
-## Ingest Plan
-- Trigger ingest via MCP tool `hylla_ingest`.
-- Wait for completion via `hylla_task_get` before any queries.
-- Record duration, final status, and any warnings/errors.
-
-## Metrics
-- Hit@K: Did the exact target node appear in top K (K = 1, 3, 10)?
-- MRR: Reciprocal rank for each retrieval path.
-- Latency: Start/end timestamps per query.
-- Dedupe metadata: Source counts and total_hits correctness.
-- Summary quality: Does summary match source content (when present)?
-
-## Retrieval Paths Per Target
-1) Keyword search (content/docstring/summary)
-2) Vector search (content embeddings)
-3) Hybrid search (`hylla_search`)
-4) Refs inbound (`hylla_refs_find` inbound)
-5) Refs outbound (`hylla_refs_find` outbound)
-6) Graph nav (`hylla_graph_nav` with depth 1-2)
-
-## Test Categories (repeat across different target blocks)
-1) Exact-block retrieval (content search)
-2) Call-site discovery (refs)
-3) Graph-nav pathing
-4) Repo overview coverage
-5) Node expansion correctness
-6) DQL parity check
-
-## Run Log (per target block)
-Target ID / file / snippet:
-
-Ground truth notes:
-
-Queries:
-- Keyword:
-- Vector:
-- Hybrid:
-- Refs inbound:
-- Refs outbound:
-- Graph nav:
-
-Results:
-- Hit@1:
-- Hit@3:
-- Hit@10:
-- MRR:
-- Dedupe metadata checks:
-- Summary correctness:
-- Notes:
-
-## Ingest Attempts
-- 2026-02-02T22:48:24Z (task-b1f9d825e6a73627): failed at structural ingest (45%).
-  - Error: resolve receiver type: lsp definition: read header: EOF
-- 2026-02-02T22:50:55Z (task-02bfa98930782a00): failed at structural ingest (45%).
-  - Error: resolve receiver type: lsp definition: write message: write |1: broken pipe
-  - Local repro: `gopls check ./cmd/hylla/main.go` fails with permission errors writing to
-    `/Users/evanschultz/Library/Caches/goimports/...` inside the sandbox. Setting `HOME=/tmp/hylla-home`
-    allows `gopls check` to complete, but MCP tool invocations cannot inherit that env override.
-- 2026-02-02T23:32:20Z (task-3209052287ba3b28): failed at structural ingest (45%).
-  - Error: resolve receiver type: lsp definition: write message: write |1: broken pipe
-- 2026-02-02T23:34:08Z (task-0fde79fdf4b1b975): failed at structural ingest (45%).
-  - Error: resolve receiver type: lsp definition: read header: EOF
-- 2026-02-02T23:35:56Z (task-4c4795e951d8e587): still running at structural ingest (45%) after 5+ minutes.
-  - Config changes applied: `lsp.timeout = "5m"`.
-- 2026-02-02T23:39:18Z (task-2af30493ca5f0da4): still running at structural ingest (45%) after 4+ minutes.
-  - Config changes applied: `lsp.timeout = "5m"`.
-- 2026-02-02T23:43:15Z (task-3730fa18a8724747): still running at structural ingest (45%) after 2+ minutes.
-  - Config changes applied: `lsp.timeout = "5m"`.
-- 2026-02-02T17:03:17-07:00 (inspect CLI, debug): failed during structural ingest.
-  - Error: lsp definition: write message: write |1: broken pipe
-  - Config changes applied: `lsp.timeout = "5m"`, `cli.log_level = debug` (via flag).
-
-## Aggregate Notes
-- Patterns / failure modes:
-- MCP ingest fails when gopls cannot write cache files under the default HOME path; sandbox blocks writes
-  to `~/Library/Caches/goimports`. This prevents structural ingest and blocks all downstream retrieval tests.
-- After cache fix, structural ingest still stalls at 45% for multiple tasks; no progress updates or repo
-  metadata available via `hylla_repo_overview`, so retrieval paths and DQL parity checks could not run.
-- Improvement ideas (no code changes yet):
-- Add per-request LSP timeouts (definition/references/doc) and surface timeouts as warnings so ingest
-  can complete even if gopls stalls on a symbol.
-- Emit gopls stderr/logfile path in task logs for faster diagnosis of LSP exits or hangs.
-- Environment note: Ratel container warns about amd64 image on arm64 host (Docker emulation). Not blocking MCP tests.
-
-## 2026-02-03 Structural-Only MCP Validation (local repo)
-
-Setup:
-- MCP server: `./hylla --config .hylla/config.toml --log-level debug mcp --transport streamablehttp --listen :8090 --endpoint /mcp`
-- Ingest: `hylla_ingest` with `structural_only` against repo root.
-- Post-ingest checks via `hylla_repo_overview`, `hylla_graph_nav`, `hylla_node_full`, and DQL probes.
-
-Findings:
-1) `external_docs` missing on all blocks
-   - DQL probe: `q(func: has(external_docs))` returned zero results.
-   - Expected: external doc cache for stdlib/third-party references (e.g., fmt.Println).
-
-2) `code.defines_value_of` edges missing
-   - DQL probe: `q(func: has(defines_value_of))` returned zero results.
-   - Expected: explicit type annotations on const/var should link to the type block.
-
-3) Project docstring empty for module-root project
-   - DQL probe: `q(func: type(code.Project)) { id docstring }` showed empty docstring for repo project.
-   - Expected: module docstring should be populated even when the root package has no files.
-
-4) MCP queries return duplicate nodes across versions
-   - `hylla_repo_overview`, `hylla_graph_nav`, `hylla_refs_find`, and `hylla_node_full` included closed version rows.
-   - Expected: MCP tools should filter to `version_end == MaxInt64` by default.
-
-5) Keyword search recall is limited for natural-language queries
-   - `hylla_search_keyword` with full-sentence query returned no hits even when exact docstrings exist.
-   - Root cause: Dgraph `anyofterms` is unranked and does not match broader phrasing.
-   - Expected: shorter queries or explicit field targets; consider query rewriter or term extraction.
-
-Action items:
-- Populate `external_docs` with hover-first + doc-comment fallback for stdlib/third-party.
-- Persist `code.defines_value_of` edges for explicit const/var type annotations.
-- Allow project docstring fallback to module packages when root package is absent.
-- Filter MCP queries to open versions by default to prevent duplicates.
-
-Resolution (2026-02-03):
-- `external_docs`: implemented stdlib/doc fallback using Go stdlib parsing when hover/doc-comment are empty; type-index now returns import paths for dependency symbols so stdlib lookups resolve. Added coverage tests.
-- `code.defines_value_of`: explicit const/var type annotations now emit `defines_value_of` edges (stored on blocks).
-- Project docstring fallback: module-root project pulls docstrings from in-module packages when the root package is missing.
-- MCP version filtering: `version_end == MaxInt64` added to repo overview, graph nav, refs, node full, keyword, and vector MCP queries.
-
-## 2026-02-03 Structural-Only MCP Validation (repeat)
-
-Ingest:
-- 2026-02-03T19:16:53Z (task-fc8af33a4d513392): completed structural ingest (run_id: ingest-20260203T191136Z).
-
-Metadata:
-- `hylla_repo_overview` reports `enrichment_mode=structural_only`, `summary_available=false`, `enrichment_status=skipped`.
-- Project docstring populated from module packages.
-
-Targets (keyword + hybrid share results because embeddings are skipped):
-
-1) Target: `internal/ingest/structural/Service.Ingest`
-- Keyword query: "Ingest parses files builds structural nodes"
-- Keyword rank: 4 (Hit@1: no, Hit@3: no, Hit@10: yes, MRR: 0.25)
-- Hybrid rank: 4 (Hit@1: no, Hit@3: no, Hit@10: yes, MRR: 0.25)
-- Vector: skipped (`enrichment skipped`)
-- Refs inbound: multiple tests reference `Service.Ingest`
-- Refs outbound: `Service.IngestWithBatch`, `Request`, `Service`
-- Graph nav (depends_on): same three edges
-
-2) Target: `internal/cli/mcpServer.runEmbeddingsOnly`
-- Keyword query: "runEmbeddingsOnly"
-- Keyword rank: 1 (Hit@1: yes, MRR: 1.0)
-- Hybrid rank: 1 (Hit@1: yes, MRR: 1.0)
-- Vector: skipped (`enrichment skipped`)
-- Refs inbound: `mcpServer.runIngest`
-- Refs outbound: embedding pipeline deps (provider factory, resolve helpers, `ingest/embeddings/Service.Run`, etc)
-
-3) Target: `resources/llm/allowlist` (var)
-- Keyword query: "allowlist StructuredModelAllowlist"
-- Keyword rank: 3 (Hit@1: no, Hit@3: yes, MRR: 0.33)
-- Hybrid rank: 3 (Hit@1: no, Hit@3: yes, MRR: 0.33)
-- Vector: skipped (`enrichment skipped`)
-- Refs inbound: `LoadStructuredModelAllowlist`
-
-4) Target: `internal/core/BlockKindTypeAlias` (const)
-- Keyword query: "BlockKindTypeAlias"
-- Keyword rank: 1 (Hit@1: yes, MRR: 1.0)
-- Hybrid rank: 1 (Hit@1: yes, MRR: 1.0)
-- Vector: skipped (`enrichment skipped`)
-
-Structural coverage checks:
-- Block kinds present: func, method, struct, interface, type_alias, const, var.
-- No statement-level block kinds (param/field/result) exist in the current model.
-- `code.defines_value_of` edges present in DQL (e.g., `BlockKindTypeAlias -> BlockKind`).
-- `external_docs` present for stdlib + third-party (stdlib includes `context.Context`; third-party includes `tree-sitter` types).
-
-Notable quirks observed:
-- Some MCP responses include duplicate nodes even when top-level results are deduped (e.g., `runEmbeddingsOnly`, `BlockKindTypeAlias`, `buildExternalRelations`).
-- `hylla_graph_nav` sometimes returns duplicate `nav` entries for the same root node.
-- DQL cannot filter on `version_end` because it is not indexed (guardrail prevents direct `lt` filters).
-- MCP task notifications can fail with `session not found` during ingest, so the client must poll `hylla_task_get` to see progress/completion. Logs still show progress; need to fix session handling so clients receive push updates without polling.
-- Resume-after-failure validation was blocked by the dirty-worktree guardrail (ingest failed with `dirty worktree; commit or stash changes before ingest: M FINDINGS.md`). Re-run on a clean tree to validate resume logic.
-
-Follow-up plan:
-- See `INGEST_GUARDRAILS.md` for the ingest guardrails + duplicate-diagnosis plan.
-- Track implementation progress in `INGEST_GUARDRAILS_PROGRESS.md`.
-
-## 2026-02-04 Structural-Only MCP Validation (local repo)
-
-Ingest:
-- 2026-02-04T00:55:29Z (task-9eb2a01eda53b6de): completed structural ingest.
-  - run_id observed on nodes: `ingest-20260204T005529Z`.
-
-Metadata:
-- `hylla_repo_overview` reports `enrichment_mode=structural_only`, `summary_available=false`, `enrichment_status=skipped`.
-- `last_structural_commit` updated to `64026fc7edf53402f59decaa21caee72d625499e`.
-
-Targets:
-1) Target: `internal/ingest/structural/Service.Ingest`
-   - Keyword query: "Ingest parses files builds structural nodes"
-   - Keyword rank: not in top 20 (Hit@1: no, Hit@3: no, Hit@10: no)
-   - Hybrid rank: same as keyword (embeddings skipped)
-   - Refs inbound: test + runner call sites (as expected)
-   - Refs outbound: `Service`, `Service.IngestWithBatch`, `Request`
-   - Graph nav (depends_on): same three edges
-
-2) Target: `internal/cli/mcpServer.runEmbeddingsOnly`
-   - Keyword query: "runEmbeddingsOnly"
-   - Keyword rank: 1 (Hit@1: yes)
-   - Refs inbound: `mcpServer.runIngest`
-   - Refs outbound: provider + embeddings service deps
-   - Graph nav (depends_on): all expected deps, no dupes
-
-3) Target: `resources/llm/StructuredModelAllowlist`
-   - Keyword query: "allowlist StructuredModelAllowlist"
-   - Keyword rank: 1 (Hit@1: yes)
-
-4) Target: `internal/core/BlockKindTypeAlias`
-   - Keyword query: "BlockKindTypeAlias"
-   - Keyword rank: 1 (Hit@1: yes)
-   - `defines_value_of` visible via MCP `node_full`
-
-Structural coverage checks:
-- Block kinds present: func, method, struct, interface, type_alias, const, var, generic_func.
-- `code.defines_value_of` edges present in DQL. Note: `defines_value_of` predicate name is `code.defines_value_of` in Dgraph.
-- `external_docs` present for stdlib + third-party (e.g., `context.Context`, `charm.land/fantasy/schema.Schema`).
-
-Notable quirks observed:
-- Natural-language keyword queries still miss the intended target (expected for `anyofterms`).
-- No duplicate nodes observed in `graph_nav`, `node_full`, `refs`, or keyword search for this run.
-
-## 2026-02-04 Embeddings-Only MCP Validation (local repo)
-
-Config:
-- Summary model: `gpt-4.1-nano` (OpenAI)
-- Embedding model: `text-embedding-3-small` (OpenAI)
-
-Ingest:
-- 2026-02-04T01:25:03Z (task-420abb00ab4d9b79): failed during enrichment.
-  - Error: `load block inputs: query: rpc error: code = ResourceExhausted desc = grpc: received message larger than max (6346598 vs. 4194304)`
-
-Metadata:
-- `enrichment_mode=embeddings_only`, `summary_available=false`, `enrichment_status=failed`.
-- `enrichment_error` matches the grpc size failure.
-
-Checks:
-- `hylla_search_vector` returns error because enrichment failed (no embeddings usable).
-- Structural nodes remain queryable (repo overview + node full still return data), but vector search is blocked.
-
-## 2026-02-04 Full Enrichment MCP Validation (local repo)
-
-Config:
-- Summary model: `gpt-4.1-nano` (OpenAI)
-- Embedding model: `text-embedding-3-small` (OpenAI)
-
-Ingest:
-- 2026-02-04T01:25:09Z (task-f3239dc14a605f61): failed during enrichment.
-  - Error: `load block inputs: query: rpc error: code = ResourceExhausted desc = grpc: received message larger than max (6346598 vs. 4194304)`
-
-Metadata:
-- `enrichment_mode=full_enrichment`, `summary_available=false`, `enrichment_status=failed`.
-- `enrichment_error` matches the grpc size failure.
-
-Checks:
-- Summary availability remains false; summary checks skipped due to enrichment failure.
-
-## 2026-02-04 Full Enrichment MCP Validation (local repo, post grpc limit)
-
-Config:
-- Summary model: `gpt-4.1-nano` (OpenAI)
-- Embedding model: `text-embedding-3-small` (OpenAI)
-
-Ingest:
-- 2026-02-04T01:55:39Z (task-7ba29992ba9315f6): failed during enrichment.
-  - Error: `structured summary failed: object validation failed: validation failed: properties: Property {property} does not match the schema; required: Required property {property} is missing`
-
-Notes:
-- MCP provides no push updates for ingest progress; task status required polling via `hylla_task_get`.
-- Remediation: removed positional comment fields from summary schema, hardened prompts with enums/examples, and added a repair prompt for structured summary validation failures.
-
-## 2026-02-04 Full Enrichment MCP Validation (local repo, post budget increase)
-
-Config:
-- Summary model: `gpt-4.1-nano` (OpenAI)
-- Embedding model: `text-embedding-3-small` (OpenAI)
-- Summary budget: raised to 10000 (prior run failed with `summary budget exceeded`).
-
-Ingest:
-- 2026-02-04T06:41:54Z → 2026-02-04T07:20:53Z (task-7252b8a082c3ba61): completed full enrichment.
-- `hylla_repo_overview`: `enrichment_mode=full_enrichment`, `summary_available=true`, `enrichment_status=complete`.
-- `last_structural_commit` and `last_enrichment_commit`: `ba490f9aebe202dcfb0056ac885b6fc366f4aa64`.
-
-## 2026-02-04 Embeddings + Summary MCP Validation (local repo, successful enrichment)
-
-Targets:
-1) Target: `internal/ingest/structural/Service.Ingest`
-   - Summary/docstring fields:
-     - Summary present; matches implementation (delegates to `IngestWithBatch` and returns errors).
-     - `docstring_accuracy=accurate`, `docstring_completeness=partial`.
-     - Embeddings: content=1, summary=1, docstring=1.
-   - Keyword query: "Ingest parses files builds structural nodes"
-     - Keyword rank: not in top 20 (Hit@1/3/10: no; MRR: 0).
-     - Hybrid rank: same as keyword (Hit@1/3/10: no; MRR: 0).
-   - Vector (content): rank 17 (Hit@1/3/10: no; MRR: 0.0588).
-   - Vector (summary): rank 17 (Hit@1/3/10: no; MRR: 0.0588).
-   - Vector (docstring): not in top 20.
-   - Refs inbound: multiple structural ingest tests (e.g., `TestService_Ingest_Smoke`).
-   - Refs outbound: `Request`, `Service`, `Service.IngestWithBatch`.
-
-2) Target: `internal/cli/mcpServer.runEmbeddingsOnly`
-   - Summary/docstring fields:
-     - Summary present; matches implementation (provider resolution + embeddings service + run request).
-     - `docstring_accuracy=accurate`, `docstring_completeness=complete`.
-     - Embeddings: content=1, summary=1, docstring=1.
-   - Keyword query: "runEmbeddingsOnly"
-     - Keyword rank: 1 (Hit@1: yes; MRR: 1.0).
-     - Hybrid rank: same as keyword (Hit@1: yes; MRR: 1.0).
-   - Vector (content): not in top 20 (Hit@1/3/10: no; MRR: 0).
-   - Vector (summary): not in top 20 (Hit@1/3/10: no; MRR: 0).
-   - Vector (docstring): rank 11 (Hit@1/3/10: no; MRR: 0.0909).
-   - Refs inbound: `mcpServer.runIngest`.
-   - Refs outbound: `graphTarget`, `inspectOptions`, `newProviderFactory`, `providerFactory.buildEmbeddingProvider`,
-     `resolveEmbeddingProviderRef`, `resolveEmbeddingModel`, `embeddings.Service.Run`.
-
-## 2026-02-04 Embeddings + Summary Investigation (LLM Enriched Graph)
-
-Start time: 2026-02-04T08:25:13Z
-Repo ref: `github.com/evanmschultz/hylla@main`
-
-Initial MCP checks:
-- DQL `has(repo_ref)` shows populated data for repo ref `github.com/evanmschultz/hylla@main`.
-- `hylla_repo_overview` reports `enrichment_mode=full_enrichment`, `summary_available=true`, `embedding_model=text-embedding-3-small`.
-- Enrichment metadata: provider `openai`, model `gpt-4.1-nano`, temperature `0.2`, status `complete` (start `2026-02-04T06:41:54Z`, end `2026-02-04T07:20:53Z`).
-
-Next: sample blocks/files/packages/projects to verify summary accuracy, embedding coverage, and cumulative summary construction.
-
-Iteration 1 findings (coverage + accuracy spot-checks):
-- Enrichment coverage gaps:
-  - Project `github.com/evanmschultz/hylla` has no `summary`/`enriched` fields; task remains `structural_done` (run_id `ingest-20260204T064154Z`).
-  - Packages `github.com/evanmschultz/hylla/internal/cli` and `github.com/evanmschultz/hylla/cmd/hylla` are not enriched (tasks still `structural_done`), so repo-level accumulation stops at package level for key entrypoints.
-  - Many block nodes in `internal/cli` (e.g., `mcpServer.runIngest`, `waitForTask`, `runDQLQuery`) lack summaries/embeddings; they appear in `code.Block` with `enriched=false`.
-- Docstring accuracy/completeness fields are often wrong when docstrings exist:
-  - `internal/core/DocstringAccuracyInaccurate` and `DocstringAccuracyPartiallyAccurate` are marked `docstring_accuracy=inaccurate/partially_accurate` and `docstring_completeness=not_applicable`, even though their docstrings accurately describe the constants.
-  - Several stub methods with real docstrings are tagged `docstring_completeness=missing` or `docstring_accuracy=not_applicable` (e.g., `internal/cli/stubStorage.ClosePackages`, `internal/cli/stubStorage.CloseFilePathsDefinition`).
-  - This suggests the prompt is letting the model infer docstring accuracy from the identifier semantics instead of evaluating the docstring vs. source.
-- `important_comments` is being populated with non-comment content:
-  - `internal/cli/Runner.runInspectEnrichment` has a `note` entry that repeats the docstring rather than a code comment.
-  - Test nodes like `internal/ingest/structural/TestService_Ingest_ExternalDocsFallback` include long `note` lists that are effectively summaries of other blocks (likely copied from context), not actual comments in the test source.
-- Accumulation sanity checks (positive):
-  - Block summaries that include `summary_context_ids` (e.g., `parseGoMod`) reference dependencies whose summaries are present and enriched.
-  - Package `internal/testutil` summary context IDs all resolve to enriched blocks with summaries; package summary matches those blocks well.
-- Minor summary typo: `StructuredModelAllowlist` summary says "StructedModelAllowlist" (missing "u").
-
-Prompt/Go pipeline improvement ideas (based on above):
-- Update block and container prompts (and `appendSummaryFormat`) to explicitly state:
-  - `docstring_accuracy`/`docstring_completeness` must evaluate the *docstring vs. source*, not the identifier semantics; only use `not_applicable` when docstring is empty.
-  - `important_comments` must be extracted only from Source/Docstring comments with TODO/FIXME/DEPRECATED/WARNING/NOTE markers; do not fabricate notes from internal context or external docs.
-  - Use exact identifier spellings when referencing identifiers in summaries.
-- Consider filtering test-only blocks from package/project child-summary context (or at least de-prioritize tests) to avoid summaries overemphasizing tests.
-
-Iteration 2 findings (context coverage + additional accuracy samples):
-- `resources/llm` package context IDs all resolve to enriched blocks with summaries, so package-level accumulation is working where enrichment ran.
-- Additional summary accuracy issues spotted:
-  - `resources/llm/allowlistErr` summary claims "error type" and points at a non-existent package path; it is a package-level error variable, not a type.
-  - `internal/core/DocstringAccuracyInaccurate` summary incorrectly calls the const a "type alias".
-- More docstring metadata mismatches:
-  - Several real docstrings are tagged `docstring_accuracy=not_applicable` even though docstring text is present (e.g., `stubStorage.CloseFilePathsDefinition`, `contentForDecl`, `idsForBlocks`).
-  - Constants that *describe* docstring completeness are marked `docstring_completeness=missing/not_applicable`, conflating identifier meaning with docstring evaluation.
-
-Implication: docstring accuracy/completeness signals are currently unreliable for downstream UX; prompt-level tightening (and possibly post-validation in Go) is needed.
-
-Iteration 3 findings (enrichment gap diagnosis):
-- Large set of tasks remain `structural_done` with `task_attempts=0` and no `task_error`, while other tasks in the same run (`ingest-20260204T064154Z`) are `enriched`.
-- `task_updated_at` for these entries is the initial ingest timestamp (06:41:54Z), suggesting they were never scheduled/processed by enrichment.
-- `runScheduler` stops when the ready queue is empty and does **not** validate that all work items were processed. If the dependency graph has a cycle or references only to still-pending items, enrichment exits “successfully” leaving tasks unprocessed.
-- Recommendation: detect leftover work items after the scheduler loop and mark remaining tasks as failed (or at minimum return an error) so repo metadata can reflect the incomplete run.
-
-Iteration 4 changes (in progress):
-- Updated block prompt templates to enforce exact identifier spelling, docstring evaluation against Source, and verbatim comment extraction.
-- Tightened container prompt rules (ID spelling, docstring evaluation against child summaries, important_comments only from docstring).
-- Added guardrails in enrichment pipeline:
-  - Force docstring enums to align with docstring presence.
-  - Drop line/col from important_comments and filter comments to those appearing in Source/Docstring.
-  - Detect scheduler stalls (unprocessed work items) and mark remaining tasks with error.
-
-Iteration 5 notes (verification pending):
-- `just check-llm` failed during fixture clone (no network access to GitHub). Re-run required to validate changes end-to-end.
-- After code changes, re-run `inspect-graph-llm` (or full ingest) is needed to confirm docstring metrics and important_comments quality improvements, plus scheduler stall detection behavior.
-
-Iteration 6 findings (summary-empty failure dig: parseHoverContents):
-- MCP `node_full` for `internal/adapters/lsp/gopls/parseHoverContents` confirms `content` and docstring are present; the block is not enriched (no summary fields attached).
-- Ledger task for target ID shows `task_status=structural_done`, `task_attempts=1`, `task_error="structured summary failed: summary is empty"`, run_id `inspect-20260204T185019Z` (updated `2026-02-04T19:07:29Z`).
-- No raw LLM response is persisted in Dgraph/ledger for this failure; only the error string is stored, so we cannot inspect the actual payload without adding explicit response logging/persistence.
-- The func prompt template includes Source/Docstring/Identifiers and a required identifier mention, so the prompt is not empty for this block (identifier list should include `parseHoverContents`).
-- External docs attached to this block are very large (full stdlib doc blobs for `json.RawMessage`, `json.Unmarshal`, `fmt.Errorf`, `strings.TrimSpace`), which could be inflating prompts and increasing structured-output failure risk.
-
-Iteration 7 findings (summary-empty failure artifact for decodeSnapshots):
-- Failure artifact shows the model returned JSON with empty `summary`, empty docstring enum fields, and a placeholder important_comment. Example payload: `{ "summary": "", "docstring_accuracy": "", "docstring_completeness": "", "important_comments": [{"text": "// Raw comment text.", "type": "other"}] }`.
-- The prompt is non-empty (~20k chars) and includes full Source, Docstring, and large external docs; output failure is model noncompliance, not a prompt omission.
-- This indicates the provider did not enforce the schema (empty enum strings), so downstream validation rejected it. Consider tightening schema (minLength / enforced object mode) or trimming external docs to reduce failure rate.
+- Re-run the full Fang MCP validation from scratch with 100% coverage.
+- Enumerate every node and edge captured for the repo and verify structural accuracy.
+- Verify summary/docstring quality for every node (or record absence/failures).
+- Cross-check edge accuracy against source code and ensure examples include code edges.
+
+## Run Log
+
+### Step 0: Rerun Setup
+- Ingest: `hylla_ingest` reported full enrichment already ingested for commit `3b93b3b1c60ff8e4957e62e20f35c6b12c5a6ad1`.
+
+### Step 1: Repo Overview (metadata + top-level nodes)
+- `hylla_repo_overview` (include_summary=false) returned:
+- Metadata:
+- repo_ref: github.com/charmbracelet/fang@main
+- current_snapshot: 1
+- ingest_snapshot: 1
+- ingest_snapshot_ledger: [{"VersionInt":1,"Commit":"3b93b3b1c60ff8e4957e62e20f35c6b12c5a6ad1","Timestamp":1770334998}]
+- last_structural_commit: 3b93b3b1c60ff8e4957e62e20f35c6b12c5a6ad1
+- last_enrichment_commit: 3b93b3b1c60ff8e4957e62e20f35c6b12c5a6ad1
+- latest_tag: v0.4.4
+- module_version: v0.4.5-0.20251220172123-3b93b3b1c60f
+- git_describe: v0.4.4-1-g3b93b3b
+- enrichment_mode: full_enrichment
+- summary_available: true
+- embedding_mode: summary_content_docstring
+- enrichment_status: complete
+- enrichment_started_at: 2026-02-05T23:43:18.158147Z
+- enrichment_ended_at: 2026-02-05T23:52:46.705356Z
+- enrichment_models: {"Provider":"openai","Interface":"fantasy","Model":"gpt-5-mini","Version":"","Temperature":0}
+- embedding_model: text-embedding-3-small
+- processed_at: 2026-02-05T23:52:46.705356Z
+- Project nodes (overview sample):
+- project:github.com/charmbracelet/fang (docstring: "Package fang provides styling for cobra commands.")
+- Package nodes (overview sample):
+- github.com/charmbracelet/fang (docstring present)
+- github.com/charmbracelet/fang_test (no docstring)
+- github.com/charmbracelet/fang/example (docstring: "Package main is a fang example.")
+- Block nodes (overview sample): returned a mixed sample; full enumeration captured in Step 2.
+### Step 2: Node Inventory (projects, packages, files, blocks)
+Projects (1 total):
+- id=project:github.com/charmbracelet/fang | docstring=yes | parent_id=(none)
+
+Packages (3 total):
+- id=github.com/charmbracelet/fang | docstring=yes | parent_id=project:github.com/charmbracelet/fang
+- id=github.com/charmbracelet/fang/example | docstring=yes | parent_id=project:github.com/charmbracelet/fang
+- id=github.com/charmbracelet/fang_test | docstring=no | parent_id=project:github.com/charmbracelet/fang
+
+Files (0 total):
+- No `code.File` nodes found for this repo.
+
+Blocks (56 total):
+| ID | Kind | Parent | File | Docstring |
+| --- | --- | --- | --- | --- |
+| github.com/charmbracelet/fang/AnsiColorScheme | func | github.com/charmbracelet/fang | `.tmp/fang/theme.go` | yes |
+| github.com/charmbracelet/fang/Codeblock | struct | github.com/charmbracelet/fang | `.tmp/fang/theme.go` | yes |
+| github.com/charmbracelet/fang/ColorScheme | struct | github.com/charmbracelet/fang | `.tmp/fang/theme.go` | yes |
+| github.com/charmbracelet/fang/ColorSchemeFunc | type_alias | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | yes |
+| github.com/charmbracelet/fang/DefaultColorScheme | func | github.com/charmbracelet/fang | `.tmp/fang/theme.go` | yes |
+| github.com/charmbracelet/fang/DefaultErrorHandler | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | yes |
+| github.com/charmbracelet/fang/DefaultTheme | func | github.com/charmbracelet/fang | `.tmp/fang/theme.go` | yes |
+| github.com/charmbracelet/fang/ErrorHandler | type_alias | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | yes |
+| github.com/charmbracelet/fang/Execute | func | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | yes |
+| github.com/charmbracelet/fang/Option | type_alias | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | yes |
+| github.com/charmbracelet/fang/Program | struct | github.com/charmbracelet/fang | `.tmp/fang/theme.go` | yes |
+| github.com/charmbracelet/fang/Styles | struct | github.com/charmbracelet/fang | `.tmp/fang/theme.go` | yes |
+| github.com/charmbracelet/fang/TestIsUsageError | func | github.com/charmbracelet/fang | `.tmp/fang/help_test.go` | no |
+| github.com/charmbracelet/fang/WithColorSchemeFunc | func | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | yes |
+| github.com/charmbracelet/fang/WithCommit | func | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | yes |
+| github.com/charmbracelet/fang/WithErrorHandler | func | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | yes |
+| github.com/charmbracelet/fang/WithNotifySignal | func | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | yes |
+| github.com/charmbracelet/fang/WithTheme | func | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | yes |
+| github.com/charmbracelet/fang/WithVersion | func | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | yes |
+| github.com/charmbracelet/fang/WithoutCompletions | func | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | yes |
+| github.com/charmbracelet/fang/WithoutManpage | func | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | yes |
+| github.com/charmbracelet/fang/WithoutVersion | func | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | yes |
+| github.com/charmbracelet/fang/buildVersion | func | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | no |
+| github.com/charmbracelet/fang/calculateSpace | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/enableVirtualTerminalProcessing | func | github.com/charmbracelet/fang | `.tmp/fang/fang_other.go` | no |
+| github.com/charmbracelet/fang/evalCmds | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | yes (non-GoDoc) |
+| github.com/charmbracelet/fang/evalFlags | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/evalGroups | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/example/main | func | github.com/charmbracelet/fang/example | `.tmp/fang/example/main.go` | no |
+| github.com/charmbracelet/fang/getKey | func | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | no |
+| github.com/charmbracelet/fang/helpFn | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/isRedirect | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/isSubCommand | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/isUsageError | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | yes (non-GoDoc) |
+| github.com/charmbracelet/fang/longPad | const | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/makeStyles | func | github.com/charmbracelet/fang | `.tmp/fang/theme.go` | no |
+| github.com/charmbracelet/fang/minSpace | const | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/mustColorscheme | func | github.com/charmbracelet/fang | `.tmp/fang/theme.go` | no |
+| github.com/charmbracelet/fang/otherArgsRe | var | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/redirectPrefixes | var | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/renderGroup | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/settings | struct | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | no |
+| github.com/charmbracelet/fang/shaLen | const | github.com/charmbracelet/fang | `.tmp/fang/fang.go` | no |
+| github.com/charmbracelet/fang/shortPad | const | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/styleExample | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/styleExamples | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | yes |
+| github.com/charmbracelet/fang/styleUsage | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | yes |
+| github.com/charmbracelet/fang/titleFirstWord | func | github.com/charmbracelet/fang | `.tmp/fang/theme.go` | no |
+| github.com/charmbracelet/fang/width | var | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang/writeLongShort | func | github.com/charmbracelet/fang | `.tmp/fang/help.go` | no |
+| github.com/charmbracelet/fang_test/TestSetup | func | github.com/charmbracelet/fang_test | `.tmp/fang/fang_test.go` | no |
+| github.com/charmbracelet/fang_test/assertError | func | github.com/charmbracelet/fang_test | `.tmp/fang/fang_test.go` | no |
+| github.com/charmbracelet/fang_test/assertNoError | func | github.com/charmbracelet/fang_test | `.tmp/fang/fang_test.go` | no |
+| github.com/charmbracelet/fang_test/doExercise | func | github.com/charmbracelet/fang_test | `.tmp/fang/fang_test.go` | no |
+| github.com/charmbracelet/fang_test/exercise | func | github.com/charmbracelet/fang_test | `.tmp/fang/fang_test.go` | no |
+| github.com/charmbracelet/fang_test/toMkroot | func | github.com/charmbracelet/fang_test | `.tmp/fang/fang_test.go` | no |
+
+### Step 3: Edge Inventory (every edge captured)
+code.contains edges (4 parents):
+- from=project:github.com/charmbracelet/fang -> children=[github.com/charmbracelet/fang, github.com/charmbracelet/fang/example, github.com/charmbracelet/fang_test]
+- from=github.com/charmbracelet/fang/example -> children=[github.com/charmbracelet/fang/example/main]
+- from=github.com/charmbracelet/fang_test -> children=[github.com/charmbracelet/fang_test/assertError, github.com/charmbracelet/fang_test/toMkroot, github.com/charmbracelet/fang_test/assertNoError, github.com/charmbracelet/fang_test/doExercise, github.com/charmbracelet/fang_test/exercise, github.com/charmbracelet/fang_test/TestSetup]
+- from=github.com/charmbracelet/fang -> children=[github.com/charmbracelet/fang/minSpace, github.com/charmbracelet/fang/longPad, github.com/charmbracelet/fang/WithVersion, github.com/charmbracelet/fang/shaLen, github.com/charmbracelet/fang/WithoutVersion, github.com/charmbracelet/fang/isUsageError, github.com/charmbracelet/fang/WithoutManpage, github.com/charmbracelet/fang/DefaultErrorHandler, github.com/charmbracelet/fang/calculateSpace, github.com/charmbracelet/fang/DefaultColorScheme, github.com/charmbracelet/fang/WithErrorHandler, github.com/charmbracelet/fang/ColorScheme, github.com/charmbracelet/fang/evalFlags, github.com/charmbracelet/fang/Program, github.com/charmbracelet/fang/evalGroups, github.com/charmbracelet/fang/ColorSchemeFunc, github.com/charmbracelet/fang/Option, github.com/charmbracelet/fang/Codeblock, github.com/charmbracelet/fang/WithoutCompletions, github.com/charmbracelet/fang/WithCommit, github.com/charmbracelet/fang/renderGroup, github.com/charmbracelet/fang/TestIsUsageError, github.com/charmbracelet/fang/mustColorscheme, github.com/charmbracelet/fang/writeLongShort, github.com/charmbracelet/fang/shortPad, github.com/charmbracelet/fang/width, github.com/charmbracelet/fang/buildVersion, github.com/charmbracelet/fang/isSubCommand, github.com/charmbracelet/fang/makeStyles, github.com/charmbracelet/fang/ErrorHandler, github.com/charmbracelet/fang/evalCmds, github.com/charmbracelet/fang/styleUsage, github.com/charmbracelet/fang/isRedirect, github.com/charmbracelet/fang/WithNotifySignal, github.com/charmbracelet/fang/styleExamples, github.com/charmbracelet/fang/DefaultTheme, github.com/charmbracelet/fang/enableVirtualTerminalProcessing, github.com/charmbracelet/fang/titleFirstWord, github.com/charmbracelet/fang/redirectPrefixes, github.com/charmbracelet/fang/WithColorSchemeFunc, github.com/charmbracelet/fang/getKey, github.com/charmbracelet/fang/Execute, github.com/charmbracelet/fang/WithTheme, github.com/charmbracelet/fang/Styles, github.com/charmbracelet/fang/styleExample, github.com/charmbracelet/fang/AnsiColorScheme, github.com/charmbracelet/fang/helpFn, github.com/charmbracelet/fang/otherArgsRe, github.com/charmbracelet/fang/settings]
+
+code.depends_on edges (38 parents):
+- from=github.com/charmbracelet/fang/AnsiColorScheme -> deps=[github.com/charmbracelet/fang/ColorScheme]
+- from=github.com/charmbracelet/fang/Codeblock -> deps=[github.com/charmbracelet/fang/Program]
+- from=github.com/charmbracelet/fang/ColorSchemeFunc -> deps=[github.com/charmbracelet/fang/ColorScheme]
+- from=github.com/charmbracelet/fang/DefaultColorScheme -> deps=[github.com/charmbracelet/fang/ColorScheme]
+- from=github.com/charmbracelet/fang/DefaultErrorHandler -> deps=[github.com/charmbracelet/fang/isUsageError, github.com/charmbracelet/fang/Styles]
+- from=github.com/charmbracelet/fang/DefaultTheme -> deps=[github.com/charmbracelet/fang/DefaultColorScheme, github.com/charmbracelet/fang/ColorScheme]
+- from=github.com/charmbracelet/fang/ErrorHandler -> deps=[github.com/charmbracelet/fang/Styles]
+- from=github.com/charmbracelet/fang/Execute -> deps=[github.com/charmbracelet/fang/DefaultErrorHandler, github.com/charmbracelet/fang/DefaultColorScheme, github.com/charmbracelet/fang/Option, github.com/charmbracelet/fang/mustColorscheme, github.com/charmbracelet/fang/buildVersion, github.com/charmbracelet/fang/makeStyles, github.com/charmbracelet/fang/enableVirtualTerminalProcessing, github.com/charmbracelet/fang/helpFn, github.com/charmbracelet/fang/settings]
+- from=github.com/charmbracelet/fang/Option -> deps=[github.com/charmbracelet/fang/settings]
+- from=github.com/charmbracelet/fang/Styles -> deps=[github.com/charmbracelet/fang/Program, github.com/charmbracelet/fang/Codeblock]
+- from=github.com/charmbracelet/fang/TestIsUsageError -> deps=[github.com/charmbracelet/fang/isUsageError]
+- from=github.com/charmbracelet/fang/WithColorSchemeFunc -> deps=[github.com/charmbracelet/fang/ColorSchemeFunc, github.com/charmbracelet/fang/Option, github.com/charmbracelet/fang/settings]
+- from=github.com/charmbracelet/fang/WithCommit -> deps=[github.com/charmbracelet/fang/Option, github.com/charmbracelet/fang/settings]
+- from=github.com/charmbracelet/fang/WithErrorHandler -> deps=[github.com/charmbracelet/fang/Option, github.com/charmbracelet/fang/ErrorHandler, github.com/charmbracelet/fang/settings]
+- from=github.com/charmbracelet/fang/WithNotifySignal -> deps=[github.com/charmbracelet/fang/Option, github.com/charmbracelet/fang/settings]
+- from=github.com/charmbracelet/fang/WithTheme -> deps=[github.com/charmbracelet/fang/ColorScheme, github.com/charmbracelet/fang/Option, github.com/charmbracelet/fang/settings]
+- from=github.com/charmbracelet/fang/WithVersion -> deps=[github.com/charmbracelet/fang/Option, github.com/charmbracelet/fang/settings]
+- from=github.com/charmbracelet/fang/WithoutCompletions -> deps=[github.com/charmbracelet/fang/Option, github.com/charmbracelet/fang/settings]
+- from=github.com/charmbracelet/fang/WithoutManpage -> deps=[github.com/charmbracelet/fang/Option, github.com/charmbracelet/fang/settings]
+- from=github.com/charmbracelet/fang/WithoutVersion -> deps=[github.com/charmbracelet/fang/Option, github.com/charmbracelet/fang/settings]
+- from=github.com/charmbracelet/fang/buildVersion -> deps=[github.com/charmbracelet/fang/shaLen, github.com/charmbracelet/fang/getKey, github.com/charmbracelet/fang/settings]
+- from=github.com/charmbracelet/fang/calculateSpace -> deps=[github.com/charmbracelet/fang/minSpace]
+- from=github.com/charmbracelet/fang/evalCmds -> deps=[github.com/charmbracelet/fang/styleUsage, github.com/charmbracelet/fang/Styles]
+- from=github.com/charmbracelet/fang/evalFlags -> deps=[github.com/charmbracelet/fang/Styles]
+- from=github.com/charmbracelet/fang/helpFn -> deps=[github.com/charmbracelet/fang/calculateSpace, github.com/charmbracelet/fang/evalFlags, github.com/charmbracelet/fang/evalGroups, github.com/charmbracelet/fang/renderGroup, github.com/charmbracelet/fang/writeLongShort, github.com/charmbracelet/fang/width, github.com/charmbracelet/fang/evalCmds, github.com/charmbracelet/fang/styleUsage, github.com/charmbracelet/fang/styleExamples, github.com/charmbracelet/fang/Styles]
+- from=github.com/charmbracelet/fang/isRedirect -> deps=[github.com/charmbracelet/fang/redirectPrefixes]
+- from=github.com/charmbracelet/fang/makeStyles -> deps=[github.com/charmbracelet/fang/ColorScheme, github.com/charmbracelet/fang/Program, github.com/charmbracelet/fang/Codeblock, github.com/charmbracelet/fang/width, github.com/charmbracelet/fang/titleFirstWord, github.com/charmbracelet/fang/Styles]
+- from=github.com/charmbracelet/fang/mustColorscheme -> deps=[github.com/charmbracelet/fang/ColorScheme]
+- from=github.com/charmbracelet/fang/renderGroup -> deps=[github.com/charmbracelet/fang/longPad, github.com/charmbracelet/fang/Styles]
+- from=github.com/charmbracelet/fang/settings -> deps=[github.com/charmbracelet/fang/ColorSchemeFunc, github.com/charmbracelet/fang/ErrorHandler]
+- from=github.com/charmbracelet/fang/styleExample -> deps=[github.com/charmbracelet/fang/Codeblock, github.com/charmbracelet/fang/isSubCommand, github.com/charmbracelet/fang/isRedirect]
+- from=github.com/charmbracelet/fang/styleExamples -> deps=[github.com/charmbracelet/fang/Styles, github.com/charmbracelet/fang/styleExample]
+- from=github.com/charmbracelet/fang/styleUsage -> deps=[github.com/charmbracelet/fang/Program, github.com/charmbracelet/fang/otherArgsRe]
+- from=github.com/charmbracelet/fang/writeLongShort -> deps=[github.com/charmbracelet/fang/shortPad, github.com/charmbracelet/fang/width, github.com/charmbracelet/fang/Styles]
+- from=github.com/charmbracelet/fang_test/TestSetup -> deps=[github.com/charmbracelet/fang/WithVersion, github.com/charmbracelet/fang/WithoutVersion, github.com/charmbracelet/fang_test/assertError, github.com/charmbracelet/fang/WithoutManpage, github.com/charmbracelet/fang_test/toMkroot, github.com/charmbracelet/fang/WithErrorHandler, github.com/charmbracelet/fang/WithoutCompletions, github.com/charmbracelet/fang/WithCommit, github.com/charmbracelet/fang_test/assertNoError, github.com/charmbracelet/fang_test/doExercise, github.com/charmbracelet/fang_test/exercise, github.com/charmbracelet/fang/Styles]
+- from=github.com/charmbracelet/fang_test/doExercise -> deps=[github.com/charmbracelet/fang/Option, github.com/charmbracelet/fang/Execute]
+- from=github.com/charmbracelet/fang_test/exercise -> deps=[github.com/charmbracelet/fang_test/assertError, github.com/charmbracelet/fang/Option, github.com/charmbracelet/fang_test/assertNoError, github.com/charmbracelet/fang_test/doExercise]
+
+code.depends_on_package edges (2 parents):
+- from=github.com/charmbracelet/fang/example -> deps=[github.com/charmbracelet/fang]
+- from=github.com/charmbracelet/fang_test -> deps=[github.com/charmbracelet/fang]
+
+code.defines_value_of edges: none found for this repo.
+
+### Step 4: External Docs + Important Comments Coverage
+- `external_docs` present on 42 blocks (listed below).
+- Blocks with `external_docs`:
+- github.com/charmbracelet/fang/AnsiColorScheme
+- github.com/charmbracelet/fang/Codeblock
+- github.com/charmbracelet/fang/ColorScheme
+- github.com/charmbracelet/fang/ColorSchemeFunc
+- github.com/charmbracelet/fang/DefaultColorScheme
+- github.com/charmbracelet/fang/DefaultErrorHandler
+- github.com/charmbracelet/fang/DefaultTheme
+- github.com/charmbracelet/fang/ErrorHandler
+- github.com/charmbracelet/fang/Execute
+- github.com/charmbracelet/fang/Program
+- github.com/charmbracelet/fang/Styles
+- github.com/charmbracelet/fang/TestIsUsageError
+- github.com/charmbracelet/fang/WithNotifySignal
+- github.com/charmbracelet/fang/WithTheme
+- github.com/charmbracelet/fang/buildVersion
+- github.com/charmbracelet/fang/calculateSpace
+- github.com/charmbracelet/fang/enableVirtualTerminalProcessing
+- github.com/charmbracelet/fang/evalCmds
+- github.com/charmbracelet/fang/evalFlags
+- github.com/charmbracelet/fang/evalGroups
+- github.com/charmbracelet/fang/example/main
+- github.com/charmbracelet/fang/getKey
+- github.com/charmbracelet/fang/helpFn
+- github.com/charmbracelet/fang/isRedirect
+- github.com/charmbracelet/fang/isSubCommand
+- github.com/charmbracelet/fang/isUsageError
+- github.com/charmbracelet/fang/makeStyles
+- github.com/charmbracelet/fang/mustColorscheme
+- github.com/charmbracelet/fang/otherArgsRe
+- github.com/charmbracelet/fang/renderGroup
+- github.com/charmbracelet/fang/settings
+- github.com/charmbracelet/fang/styleExample
+- github.com/charmbracelet/fang/styleExamples
+- github.com/charmbracelet/fang/styleUsage
+- github.com/charmbracelet/fang/titleFirstWord
+- github.com/charmbracelet/fang/width
+- github.com/charmbracelet/fang/writeLongShort
+- github.com/charmbracelet/fang_test/TestSetup
+- github.com/charmbracelet/fang_test/assertError
+- github.com/charmbracelet/fang_test/assertNoError
+- github.com/charmbracelet/fang_test/doExercise
+- github.com/charmbracelet/fang_test/exercise
+- github.com/charmbracelet/fang_test/toMkroot
+
+- `important_comments` present on 6 blocks:
+- github.com/charmbracelet/fang/DefaultTheme -> note + deprecated comment from docstring
+- github.com/charmbracelet/fang/WithTheme -> note + deprecated comment from docstring
+- github.com/charmbracelet/fang/evalFlags -> multiline flag handling note
+- github.com/charmbracelet/fang/example/main -> "This is where the magic happens."
+- github.com/charmbracelet/fang/isUsageError -> hack warning + link
+- github.com/charmbracelet/fang/styleExample -> //nolint:nestif
+
+- Observations:
+- `external_docs` payloads include large stdlib/third-party docstrings (e.g., Execute, DefaultColorScheme); docstrings are present but not size-trimmed, and prompts can still include dependency-name-only entries, which is misaligned with the strict docstring-only policy described in `FINDINGS_FANG.md`.
+- `important_comments` includes docstring lines and lint directives, not just TODO/FIXME/NOTE markers.
+- Follow-up: DQL spot-check of `github.com/charmbracelet/fang/Execute` shows `external_docs` entries are docstrings from stdlib/third-party (no hover signatures). However, some selector keys appear to map to incorrect docstrings (e.g., `github.com/spf13/cobra/CompletionOptions` vs `github.com/spf13/cobra/DisableDefaultCmd`), which suggests definition→docstring mapping can drift for external symbols.
+
+### Step 5: Retrieval Path Checks (keyword, hybrid, vector, refs, graph nav)
+Target A: `github.com/charmbracelet/fang/Execute`
+- Keyword query: "Execute applies fang to the command and executes it" (limit 20)
+- Result: Execute not present in top 20. Hit@1/3/10/20=no, MRR=0.
+- Hybrid query (same text): identical to keyword; Execute not present in top 20.
+- Vector (content): rank 16 (Hit@10=no, Hit@20=yes, MRR=0.0625).
+- Vector (summary): rank 15 (Hit@10=no, Hit@20=yes, MRR=0.0667).
+- Vector (docstring): rank 19 (Hit@20=yes, MRR=0.0526).
+- Refs inbound: `github.com/charmbracelet/fang_test/doExercise`.
+- Refs outbound: DefaultErrorHandler, DefaultColorScheme, Option, mustColorscheme, buildVersion, makeStyles, enableVirtualTerminalProcessing, helpFn, settings.
+- Graph nav (`code.depends_on`, depth=2): total=36, unique=29, duplicates=7.
+
+Target B: `github.com/charmbracelet/fang/Option`
+- Keyword query: "Option changes fang settings" (limit 10)
+- Result: Option rank 5 (Hit@1/3=no, Hit@10=yes, MRR=0.2).
+- Hybrid query: same as keyword (keyword-only results).
+- Vector (content): rank 3 (Hit@3=yes, MRR=0.333).
+- Refs inbound: WithVersion, WithoutVersion, WithoutManpage, WithErrorHandler, WithoutCompletions, WithCommit, WithNotifySignal, WithColorSchemeFunc, WithTheme, Execute, doExercise, exercise.
+- Refs outbound: settings.
+
+Target C: `github.com/charmbracelet/fang/minSpace`
+- Keyword query: "minSpace" (limit 10)
+- Result: minSpace rank 1 (Hit@1=yes, MRR=1.0).
+- Vector (content): rank 1 (Hit@1=yes, MRR=1.0).
+- Refs inbound: calculateSpace.
+- Refs outbound: none.
+
+Note: Targets D–I use node_type=block, limit=20, keyword fields=docstring+content, vector field=content.
+
+Target D: `github.com/charmbracelet/fang/DefaultErrorHandler`
+- Keyword query: "DefaultErrorHandler is the default ErrorHandler implementation"
+- Result: rank 4 (Hit@1/3=no, Hit@10=yes, Hit@20=yes, MRR=0.25).
+- Hybrid query: same as keyword (rank 4).
+- Vector (content): rank 3 (Hit@3=yes, Hit@10=yes, MRR=0.333).
+
+Target E: `github.com/charmbracelet/fang/styleExample`
+- Keyword query: "styleExample formats a single example line for a command using Codeblock styles"
+- Result: not in top 20 (Hit@20=no, MRR=0).
+- Hybrid query: same as keyword (not in top 20).
+- Vector (content): rank 18 (Hit@10=no, Hit@20=yes, MRR=0.056).
+
+Target F: `github.com/charmbracelet/fang/helpFn`
+- Keyword query: "helpFn formats and writes help output with usage and examples"
+- Result: rank 15 (Hit@10=no, Hit@20=yes, MRR=0.067).
+- Hybrid query: same as keyword (rank 15).
+- Vector (content): rank 19 (Hit@20=yes, MRR=0.053).
+
+Target G: `github.com/charmbracelet/fang/makeStyles`
+- Keyword query: "makeStyles constructs Styles from a ColorScheme"
+- Result: rank 13 (Hit@10=no, Hit@20=yes, MRR=0.077).
+- Hybrid query: same as keyword (rank 13).
+- Vector (content): rank 9 (Hit@10=yes, MRR=0.111).
+
+Target H: `github.com/charmbracelet/fang/buildVersion`
+- Keyword query: "buildVersion returns a version string using build info and short commit"
+- Result: rank 15 (Hit@10=no, Hit@20=yes, MRR=0.067).
+- Hybrid query: same as keyword (rank 15).
+- Vector (content): rank 10 (Hit@10=yes, MRR=0.1).
+
+Target I: `github.com/charmbracelet/fang/width`
+- Keyword query: "width returns terminal width with __FANG_TEST_WIDTH override"
+- Result: rank 3 (Hit@3=yes, Hit@10=yes, MRR=0.333).
+- Hybrid query: same as keyword (rank 3).
+- Vector (content): rank 9 (Hit@10=yes, MRR=0.111).
+### Step 6: Structure + Summary Quality Review (every block)
+| ID | Summary Quality | Docstring Accuracy/Completeness (model) | Notes |
+| --- | --- | --- | --- |
+| github.com/charmbracelet/fang/AnsiColorScheme | accurate (partial detail) | accurate / partial |  |
+| github.com/charmbracelet/fang/Codeblock | accurate (partial detail) | accurate / partial |  |
+| github.com/charmbracelet/fang/ColorScheme | accurate (partial detail) | accurate / partial |  |
+| github.com/charmbracelet/fang/ColorSchemeFunc | accurate | accurate / partial |  |
+| github.com/charmbracelet/fang/DefaultColorScheme | accurate (partial detail) | accurate / partial |  |
+| github.com/charmbracelet/fang/DefaultErrorHandler | accurate (partial detail) | accurate / partial |  |
+| github.com/charmbracelet/fang/DefaultTheme | accurate | accurate / partial |  |
+| github.com/charmbracelet/fang/ErrorHandler | accurate | partially_accurate / partial | Docstring reads accurate; model likely too strict. |
+| github.com/charmbracelet/fang/Execute | accurate (partial detail) | partially_accurate / partial | Docstring is accurate but minimal; model marked partially_accurate. |
+| github.com/charmbracelet/fang/Option | accurate | accurate / partial |  |
+| github.com/charmbracelet/fang/Program | accurate | accurate / partial |  |
+| github.com/charmbracelet/fang/Styles | accurate | accurate / partial |  |
+| github.com/charmbracelet/fang/TestIsUsageError | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/WithColorSchemeFunc | accurate | accurate / partial |  |
+| github.com/charmbracelet/fang/WithCommit | accurate | accurate / complete |  |
+| github.com/charmbracelet/fang/WithErrorHandler | accurate | accurate / complete |  |
+| github.com/charmbracelet/fang/WithNotifySignal | accurate | accurate / complete |  |
+| github.com/charmbracelet/fang/WithTheme | accurate | accurate / partial |  |
+| github.com/charmbracelet/fang/WithVersion | accurate | accurate / complete |  |
+| github.com/charmbracelet/fang/WithoutCompletions | accurate | accurate / complete |  |
+| github.com/charmbracelet/fang/WithoutManpage | accurate | accurate / complete |  |
+| github.com/charmbracelet/fang/WithoutVersion | accurate | accurate / complete |  |
+| github.com/charmbracelet/fang/buildVersion | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/calculateSpace | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/enableVirtualTerminalProcessing | accurate (non-windows stub) | not_applicable / not_applicable | Windows implementation exists in build-tagged file and is not captured here. |
+| github.com/charmbracelet/fang/evalCmds | accurate | accurate / partial | Non-GoDoc comment captured as docstring. |
+| github.com/charmbracelet/fang/evalFlags | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/evalGroups | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/example/main | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/getKey | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/helpFn | accurate (partial detail) | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/isRedirect | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/isSubCommand | accurate (see note) | not_applicable / not_applicable | Operator precedence could evaluate aliases even if cmd is nil; summary reflects intended logic. |
+| github.com/charmbracelet/fang/isUsageError | accurate | accurate / partial | Non-GoDoc comment captured as docstring. |
+| github.com/charmbracelet/fang/longPad | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/makeStyles | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/minSpace | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/mustColorscheme | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/otherArgsRe | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/redirectPrefixes | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/renderGroup | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/settings | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/shaLen | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/shortPad | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/styleExample | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/styleExamples | accurate | partially_accurate / partial | Docstring claims it prints Use + Example, but function only handles Example. |
+| github.com/charmbracelet/fang/styleUsage | accurate | partially_accurate / partial | Docstring is minimal but correct; model marked partially_accurate. |
+| github.com/charmbracelet/fang/titleFirstWord | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/width | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang/writeLongShort | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang_test/TestSetup | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang_test/assertError | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang_test/assertNoError | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang_test/doExercise | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang_test/exercise | accurate | not_applicable / not_applicable |  |
+| github.com/charmbracelet/fang_test/toMkroot | accurate | not_applicable / not_applicable |  |
+
+### Phase Notes (moved from PHASE11_LOG.md)
+- Start time: 2026-02-06T00:00:45Z
+- Scope: Fang MCP rerun with full node/edge inventory and structure/summary quality checks.
+- 2026-02-06: Phase 11 started for comprehensive fang validation.
+- 2026-02-06: Repo overview confirmed full enrichment, summaries, and embeddings available.
+- 2026-02-06: Completed full node and edge inventory for fang; wrote comprehensive summary + structure review.
+- 2026-02-06: Retrieval-path checks and external_docs/important_comments audit captured; noted remaining mismatches.
+## Summary Actions (append-only)
+- Initialized rerun and confirmed full enrichment already ingested for the current commit.
+- Captured repo overview metadata; summaries and embeddings are available with full enrichment complete.
+- Enumerated all projects/packages/blocks and verified full edge inventories (contains, depends_on, depends_on_package; defines_value_of absent as expected).
+- Audited external_docs and important_comments coverage; policy mismatch persists due to large stdlib/third-party docstrings, dependency-name placeholders, and docstring-derived notes.
+- Ran retrieval-path checks for Execute, Option, and minSpace; keyword/hybrid recall remains weak for Execute while vector ranks it only mid-pack.
+- Completed per-block structure and summary review; summaries accurate overall with a few docstring-accuracy mismatches and non-GoDoc comments treated as docstrings.
+- Moved Phase 11 notes into this findings file and removed the separate phase log.
+- DQL spot-check verified `external_docs` are docstring-only but exposed mismatched selector docstrings for some external symbols.
+- Extended retrieval checks to DefaultErrorHandler, styleExample, helpFn, makeStyles, buildVersion, and width; keyword/hybrid remains weak for several targets while vector ranks vary (styleExample/helpFn remain low).
