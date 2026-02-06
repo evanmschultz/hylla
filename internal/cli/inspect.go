@@ -62,6 +62,11 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	return r.runInspectWithOptions(ctx, options)
+}
+
+// runInspectWithOptions performs a structural ingest using parsed options.
+func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptions) error {
 	config := r.config
 	target, err := resolveInspectDgraphTarget(config, options)
 	if err != nil {

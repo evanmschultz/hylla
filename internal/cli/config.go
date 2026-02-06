@@ -28,6 +28,10 @@ const (
 	summaryModelEnv = "HYLLA_SUMMARY_MODEL"
 	// embeddingModelEnv overrides the embedding model selection.
 	embeddingModelEnv = "HYLLA_EMBEDDING_MODEL"
+	// chatProviderRefEnv overrides the chat provider registry selection.
+	chatProviderRefEnv = "HYLLA_CHAT_PROVIDER_REF"
+	// chatModelEnv overrides the chat model selection.
+	chatModelEnv = "HYLLA_CHAT_MODEL"
 )
 
 // ResolveConfig loads configuration using CLI flags, environment, and TOML files.
@@ -39,6 +43,9 @@ func ResolveConfig(options GlobalOptions) (core.Config, error) {
 	}
 	fileConfig, err := loadConfigFile(options.ConfigPath)
 	if err != nil {
+		return core.Config{}, err
+	}
+	if err := loadHyllaEnvFile(); err != nil {
 		return core.Config{}, err
 	}
 	config = mergeConfig(config, fileConfig)
@@ -58,8 +65,12 @@ func loadConfigFile(path string) (core.Config, error) {
 	if resolved == "" {
 		return overrides, nil
 	}
-	if _, err := toml.DecodeFile(resolved, &overrides); err != nil {
+	meta, err := toml.DecodeFile(resolved, &overrides)
+	if err != nil {
 		return core.Config{}, fmt.Errorf("decode config file: %w", err)
+	}
+	if err := validateConfigForAPIKeys(meta, overrides); err != nil {
+		return core.Config{}, err
 	}
 	return overrides, nil
 }
@@ -160,6 +171,7 @@ func mergeConfig(base core.Config, overrides core.Config) core.Config {
 		base.CLI.LogLevel = overrides.CLI.LogLevel
 	}
 	base.Providers = mergeProviders(base.Providers, overrides.Providers)
+	base.Chat = mergeChat(base.Chat, overrides.Chat)
 	base.Enrichment = mergeEnrichment(base.Enrichment, overrides.Enrichment)
 	base.Embedding = mergeEmbedding(base.Embedding, overrides.Embedding)
 	if strings.TrimSpace(overrides.LSP.CacheDir) != "" {
@@ -174,6 +186,17 @@ func mergeConfig(base core.Config, overrides core.Config) core.Config {
 	}
 	if strings.TrimSpace(overrides.Ingest.TempDir) != "" {
 		base.Ingest.TempDir = strings.TrimSpace(overrides.Ingest.TempDir)
+	}
+	return base
+}
+
+// mergeChat merges chat config overrides.
+func mergeChat(base core.ChatConfig, overrides core.ChatConfig) core.ChatConfig {
+	if strings.TrimSpace(overrides.ProviderRef) != "" {
+		base.ProviderRef = strings.TrimSpace(overrides.ProviderRef)
+	}
+	if strings.TrimSpace(overrides.Model) != "" {
+		base.Model = strings.TrimSpace(overrides.Model)
 	}
 	return base
 }
@@ -379,6 +402,12 @@ func applyEnvOverrides(config core.Config) core.Config {
 	}
 	if value := strings.TrimSpace(os.Getenv(embeddingModelEnv)); value != "" {
 		config.Embedding.Model = value
+	}
+	if value := strings.TrimSpace(os.Getenv(chatProviderRefEnv)); value != "" {
+		config.Chat.ProviderRef = value
+	}
+	if value := strings.TrimSpace(os.Getenv(chatModelEnv)); value != "" {
+		config.Chat.Model = value
 	}
 	return config
 }

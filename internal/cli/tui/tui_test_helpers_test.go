@@ -1,0 +1,253 @@
+// Package tui provides the Bubble Tea-driven interactive UI.
+package tui
+
+import (
+	"context"
+	"errors"
+
+	"github.com/evanmschultz/hylla/internal/core"
+)
+
+// stubLogBuffer is a lightweight LogBuffer implementation for tests.
+type stubLogBuffer struct {
+	content string
+	changed bool
+}
+
+// String returns the buffered log content.
+func (s *stubLogBuffer) String() string {
+	if s == nil {
+		return ""
+	}
+	return s.content
+}
+
+// ConsumeChanged reports whether the buffer changed since the last call.
+func (s *stubLogBuffer) ConsumeChanged() bool {
+	if s == nil {
+		return false
+	}
+	if s.changed {
+		s.changed = false
+		return true
+	}
+	return false
+}
+
+// stubService implements Service for unit tests.
+type stubService struct {
+	config           core.Config
+	dgraphContainers []DgraphContainer
+	dgraphOptions    []GraphOption
+	mcpOptions       []GraphOption
+	mcpInstances     []MCPInstance
+	inspectInstances []InspectInstance
+	startDgraphErr   error
+	startMCPFn       func(MCPOptions) (*MCPInstance, error)
+	startInspectFn   func(InspectPlan) (*InspectInstance, error)
+	resolveVersionFn func(string, string) (RepoVersionOptions, error)
+	llmConfigReport  string
+	searchFn         func(SearchRequest) ([]SearchResult, error)
+	chatFn           func(ChatRequest) (string, error)
+	envPath          string
+	envEntries       map[string]string
+	upsertEnvErr     error
+	stopMCPFn        func(string) error
+}
+
+// Config returns the stub configuration.
+func (s *stubService) Config() core.Config {
+	if s == nil {
+		return core.Config{}
+	}
+	return s.config
+}
+
+// ListDgraphContainers returns stubbed container data.
+func (s *stubService) ListDgraphContainers(_ context.Context) ([]DgraphContainer, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	return s.dgraphContainers, nil
+}
+
+// StartDgraph records a Dgraph start request.
+func (s *stubService) StartDgraph(_ context.Context, _ DgraphStartOptions) error {
+	if s == nil {
+		return errors.New("service unavailable")
+	}
+	return s.startDgraphErr
+}
+
+// DgraphDefaults returns stubbed defaults.
+func (s *stubService) DgraphDefaults() DgraphStartOptions {
+	if s == nil {
+		return DgraphStartOptions{}
+	}
+	return DgraphStartOptions{
+		Name:     "hylla-dgraph",
+		GRPCPort: 9080,
+		HTTPPort: 8080,
+		Image:    "dgraph/standalone:latest",
+		Volume:   "hylla-dgraph-data",
+	}
+}
+
+// DgraphGraphOptions returns stubbed Dgraph graph options.
+func (s *stubService) DgraphGraphOptions(_ context.Context) ([]GraphOption, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if len(s.dgraphOptions) > 0 {
+		return s.dgraphOptions, nil
+	}
+	return []GraphOption{{Name: "local", Label: "local (dgraph localhost:9080)"}}, nil
+}
+
+// MCPGraphOptions returns stubbed MCP graph options.
+func (s *stubService) MCPGraphOptions(ctx context.Context) ([]GraphOption, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if len(s.mcpOptions) > 0 {
+		return s.mcpOptions, nil
+	}
+	return s.DgraphGraphOptions(ctx)
+}
+
+// StartMCP launches a stub MCP server.
+func (s *stubService) StartMCP(_ context.Context, opts MCPOptions) (*MCPInstance, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if s.startMCPFn != nil {
+		return s.startMCPFn(opts)
+	}
+	return &MCPInstance{
+		ID:         "mcp-1",
+		ListenAddr: opts.ListenAddr,
+		Endpoint:   opts.Endpoint,
+		Status:     "running",
+		Logs:       &stubLogBuffer{content: "mcp logs", changed: true},
+	}, nil
+}
+
+// StopMCP stops a stub MCP server.
+func (s *stubService) StopMCP(_ context.Context, id string) error {
+	if s == nil {
+		return errors.New("service unavailable")
+	}
+	if s.stopMCPFn != nil {
+		return s.stopMCPFn(id)
+	}
+	return nil
+}
+
+// MCPInstances returns stubbed MCP instances.
+func (s *stubService) MCPInstances() []MCPInstance {
+	if s == nil {
+		return nil
+	}
+	return s.mcpInstances
+}
+
+// InspectInstances returns stubbed ingest instances.
+func (s *stubService) InspectInstances() []InspectInstance {
+	if s == nil {
+		return nil
+	}
+	return s.inspectInstances
+}
+
+// StartInspect launches a stub ingest job.
+func (s *stubService) StartInspect(_ context.Context, plan InspectPlan) (*InspectInstance, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if s.startInspectFn != nil {
+		return s.startInspectFn(plan)
+	}
+	return &InspectInstance{
+		ID:     "inspect-1",
+		Status: "running",
+		Logs:   &stubLogBuffer{content: "inspect logs", changed: true},
+	}, nil
+}
+
+// ResolveRepoVersion returns stubbed version metadata.
+func (s *stubService) ResolveRepoVersion(_ context.Context, repoURL string, runID string) (RepoVersionOptions, error) {
+	if s == nil {
+		return RepoVersionOptions{}, errors.New("service unavailable")
+	}
+	if s.resolveVersionFn != nil {
+		return s.resolveVersionFn(repoURL, runID)
+	}
+	return RepoVersionOptions{RunID: runID, LatestRelease: "v0.1.0", LatestSemver: "v0.1.0", Versioned: true}, nil
+}
+
+// LLMConfigReport returns a stubbed LLM config report.
+func (s *stubService) LLMConfigReport(_ context.Context) (string, error) {
+	if s == nil {
+		return "", errors.New("service unavailable")
+	}
+	if s.llmConfigReport == "" {
+		return "LLM config", nil
+	}
+	return s.llmConfigReport, nil
+}
+
+// SearchContext returns stubbed chat search results.
+func (s *stubService) SearchContext(_ context.Context, req SearchRequest) ([]SearchResult, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if s.searchFn != nil {
+		return s.searchFn(req)
+	}
+	return nil, nil
+}
+
+// ChatCompletion returns a stubbed chat response.
+func (s *stubService) ChatCompletion(_ context.Context, req ChatRequest) (string, error) {
+	if s == nil {
+		return "", errors.New("service unavailable")
+	}
+	if s.chatFn != nil {
+		return s.chatFn(req)
+	}
+	return "hello", nil
+}
+
+// EnvPath returns the stubbed env path.
+func (s *stubService) EnvPath() (string, error) {
+	if s == nil {
+		return "", errors.New("service unavailable")
+	}
+	return s.envPath, nil
+}
+
+// ReadEnvFile returns stubbed env entries.
+func (s *stubService) ReadEnvFile() (map[string]string, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if s.envEntries == nil {
+		return map[string]string{}, nil
+	}
+	return s.envEntries, nil
+}
+
+// UpsertEnvEntry records an env entry write.
+func (s *stubService) UpsertEnvEntry(key, value string) error {
+	if s == nil {
+		return errors.New("service unavailable")
+	}
+	if s.upsertEnvErr != nil {
+		return s.upsertEnvErr
+	}
+	if s.envEntries == nil {
+		s.envEntries = map[string]string{}
+	}
+	s.envEntries[key] = value
+	return nil
+}

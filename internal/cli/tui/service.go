@@ -1,0 +1,178 @@
+// Package tui provides the Bubble Tea-driven interactive UI.
+package tui
+
+import (
+	"context"
+	"time"
+
+	"github.com/evanmschultz/hylla/internal/core"
+)
+
+// Service bridges the TUI to the CLI runtime.
+type Service interface {
+	// Config returns the resolved configuration.
+	Config() core.Config
+	// ListDgraphContainers returns status for running Dgraph containers.
+	ListDgraphContainers(ctx context.Context) ([]DgraphContainer, error)
+	// StartDgraph launches a Dgraph Docker container.
+	StartDgraph(ctx context.Context, opts DgraphStartOptions) error
+	// DgraphDefaults returns the default Dgraph Docker settings.
+	DgraphDefaults() DgraphStartOptions
+	// DgraphGraphOptions returns selectable Dgraph graph targets.
+	DgraphGraphOptions(ctx context.Context) ([]GraphOption, error)
+	// MCPGraphOptions returns selectable MCP graph targets.
+	MCPGraphOptions(ctx context.Context) ([]GraphOption, error)
+	// StartMCP launches an MCP server and returns instance metadata.
+	StartMCP(ctx context.Context, opts MCPOptions) (*MCPInstance, error)
+	// StopMCP stops a running MCP server instance.
+	StopMCP(ctx context.Context, id string) error
+	// MCPInstances returns the current MCP server instances.
+	MCPInstances() []MCPInstance
+	// InspectInstances returns the current ingest instances.
+	InspectInstances() []InspectInstance
+	// StartInspect launches an ingest run and returns a running instance.
+	StartInspect(ctx context.Context, plan InspectPlan) (*InspectInstance, error)
+	// ResolveRepoVersion loads version metadata for a GitHub repo URL.
+	ResolveRepoVersion(ctx context.Context, repoURL string, runID string) (RepoVersionOptions, error)
+	// LLMConfigReport returns the resolved LLM config report.
+	LLMConfigReport(ctx context.Context) (string, error)
+	// SearchContext runs a keyword search for chat context.
+	SearchContext(ctx context.Context, req SearchRequest) ([]SearchResult, error)
+	// ChatCompletion runs a chat completion with the configured provider.
+	ChatCompletion(ctx context.Context, req ChatRequest) (string, error)
+	// EnvPath returns the path to the Hylla env file.
+	EnvPath() (string, error)
+	// ReadEnvFile reads the current env file entries.
+	ReadEnvFile() (map[string]string, error)
+	// UpsertEnvEntry writes an env var to the env file.
+	UpsertEnvEntry(key, value string) error
+}
+
+// LogBuffer exposes log content for viewports.
+type LogBuffer interface {
+	String() string
+	ConsumeChanged() bool
+}
+
+// GraphOption describes a selectable graph target.
+type GraphOption struct {
+	Name    string
+	Label   string
+	Backend string
+	Addr    string
+}
+
+// DgraphContainer summarizes a Docker container status.
+type DgraphContainer struct {
+	Name   string
+	Status string
+	Ports  string
+}
+
+// DgraphStartOptions capture Docker startup overrides.
+type DgraphStartOptions struct {
+	Name     string
+	GRPCPort int
+	HTTPPort int
+	Image    string
+	Volume   string
+}
+
+// MCPOptions configure MCP server startup.
+type MCPOptions struct {
+	ListenAddr string
+	Endpoint   string
+	GraphRefs  []string
+	// StartDgraph requests launching Dgraph before MCP.
+	StartDgraph bool
+	Dgraph      DgraphStartOptions
+}
+
+// MCPInstance describes a running MCP server.
+type MCPInstance struct {
+	ID         string
+	ListenAddr string
+	Endpoint   string
+	StartedAt  time.Time
+	Status     string
+	Logs       LogBuffer
+}
+
+// InspectPlan captures an ingest request from the TUI.
+type InspectPlan struct {
+	RepoDir  string
+	RepoURL  string
+	GraphRef string
+	Enrich   bool
+	// DgraphAddr overrides the Dgraph address.
+	DgraphAddr string
+	// Ref overrides the Git ref selection.
+	Ref string
+	// Version overrides the semver selection.
+	Version string
+	// RunID overrides the inspect run ID.
+	RunID string
+	// Advanced contains optional overrides.
+	Advanced InspectAdvanced
+	// AdvancedSet reports whether advanced overrides were configured.
+	AdvancedSet bool
+}
+
+// InspectAdvanced captures advanced inspect overrides.
+type InspectAdvanced struct {
+	RepoID          string
+	Branch          string
+	Commit          string
+	Ref             string
+	Version         string
+	RunID           string
+	SummaryProvider string
+	SummaryModel    string
+	EmbeddingModel  string
+}
+
+// InspectInstance describes a running ingest job.
+type InspectInstance struct {
+	ID        string
+	StartedAt time.Time
+	Status    string
+	Logs      LogBuffer
+	Done      <-chan error
+}
+
+// RepoVersionOptions capture version metadata for GitHub ingest prompts.
+type RepoVersionOptions struct {
+	RunID         string
+	LatestRelease string
+	LatestTag     string
+	LatestSemver  string
+	Versioned     bool
+}
+
+// SearchRequest captures chat retrieval requests.
+type SearchRequest struct {
+	GraphRefs []string
+	Query     string
+	Limit     int
+}
+
+// SearchResult captures a single search result.
+type SearchResult struct {
+	GraphRef  string
+	NodeType  string
+	RepoRef   string
+	FilePath  string
+	BlockKind string
+	Summary   string
+	Docstring string
+}
+
+// ChatRequest captures a chat completion request.
+type ChatRequest struct {
+	ProviderRef string
+	Model       string
+	Prompt      string
+	MaxTokens   int
+	Temperature float64
+	Timeout     time.Duration
+}

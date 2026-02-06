@@ -30,6 +30,9 @@ func TestDefaultConfig_Values(t *testing.T) {
 	if config.MCP.DiscoverLocalGraphs == nil || *config.MCP.DiscoverLocalGraphs {
 		t.Fatalf("expected discover_local_graphs to default false")
 	}
+	if config.Chat.ProviderRef != "" || config.Chat.Model != "" {
+		t.Fatalf("expected chat defaults to be empty")
+	}
 	if config.Ingest.EnrichmentMode != EnrichmentModeFull {
 		t.Fatalf("expected default enrichment mode to be %q", EnrichmentModeFull)
 	}

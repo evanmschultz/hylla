@@ -18,6 +18,8 @@ func TestResolveConfig_Precedence(t *testing.T) {
 	t.Setenv(embeddingProviderRefEnv, "openrouter")
 	t.Setenv(summaryModelEnv, "env-summary")
 	t.Setenv(embeddingModelEnv, "env-embed")
+	t.Setenv(chatProviderRefEnv, "openrouter")
+	t.Setenv(chatModelEnv, "env-chat")
 
 	dir := t.TempDir()
 	configDir := filepath.Join(dir, ".hylla")
@@ -50,6 +52,10 @@ model = "toml-summary"
 [embedding]
 provider_ref = "openai_compat"
 model = "toml-embed"
+
+[chat]
+provider_ref = "openai_compat"
+model = "toml-chat"
 
 [lsp]
 cache_dir = "/tmp/hylla-cache"
@@ -89,6 +95,12 @@ timeout = "2m"
 	if config.Embedding.ProviderRef != "openrouter" {
 		t.Fatalf("expected env embedding provider_ref, got %q", config.Embedding.ProviderRef)
 	}
+	if config.Chat.ProviderRef != "openrouter" {
+		t.Fatalf("expected env chat provider_ref, got %q", config.Chat.ProviderRef)
+	}
+	if config.Chat.Model != "env-chat" {
+		t.Fatalf("expected env chat model, got %q", config.Chat.Model)
+	}
 	if config.Providers["openrouter"].Driver != "fantasy" {
 		t.Fatalf("expected provider registry to load, got %q", config.Providers["openrouter"].Driver)
 	}
@@ -100,6 +112,80 @@ timeout = "2m"
 	}
 	if config.LSP.Timeout != 2*time.Minute {
 		t.Fatalf("expected LSP timeout 2m, got %s", config.LSP.Timeout)
+	}
+}
+
+// TestResolveConfig_EnvFile verifies .hylla/.env is loaded as a fallback.
+func TestResolveConfig_EnvFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(hyllaHomeEnv, dir)
+	t.Cleanup(func() {
+		_ = os.Unsetenv(summaryModelEnv)
+	})
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("HYLLA_SUMMARY_MODEL=envfile-summary\n"), 0o600); err != nil {
+		t.Fatalf("write env file: %v", err)
+	}
+	config, err := ResolveConfig(GlobalOptions{})
+	if err != nil {
+		t.Fatalf("resolve config: %v", err)
+	}
+	if config.Enrichment.Model != "envfile-summary" {
+		t.Fatalf("expected envfile summary model, got %q", config.Enrichment.Model)
+	}
+}
+
+// TestResolveConfig_EnvFile_RespectsOS verifies OS env overrides .env.
+func TestResolveConfig_EnvFile_RespectsOS(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(hyllaHomeEnv, dir)
+	t.Setenv(summaryModelEnv, "os-summary")
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("HYLLA_SUMMARY_MODEL=envfile-summary\n"), 0o600); err != nil {
+		t.Fatalf("write env file: %v", err)
+	}
+	config, err := ResolveConfig(GlobalOptions{})
+	if err != nil {
+		t.Fatalf("resolve config: %v", err)
+	}
+	if config.Enrichment.Model != "os-summary" {
+		t.Fatalf("expected os summary model, got %q", config.Enrichment.Model)
+	}
+}
+
+// TestLoadConfigFile_BlocksAPIKey ensures API keys are rejected in TOML.
+func TestLoadConfigFile_BlocksAPIKey(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.toml")
+	configBody := `
+[providers.openai]
+driver = "fantasy"
+type = "openai"
+api_key = "sk-not-allowed"
+`
+	if err := os.WriteFile(configPath, []byte(configBody), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	if _, err := ResolveConfig(GlobalOptions{ConfigPath: configPath}); err == nil {
+		t.Fatalf("expected API key validation error")
+	}
+}
+
+// TestLoadConfigFile_BlocksInvalidAPIKeyEnv ensures api_key_env is validated.
+func TestLoadConfigFile_BlocksInvalidAPIKeyEnv(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.toml")
+	configBody := `
+[providers.openai]
+driver = "fantasy"
+type = "openai"
+api_key_env = "sk-not-allowed"
+`
+	if err := os.WriteFile(configPath, []byte(configBody), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	if _, err := ResolveConfig(GlobalOptions{ConfigPath: configPath}); err == nil {
+		t.Fatalf("expected api_key_env validation error")
 	}
 }
 

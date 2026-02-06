@@ -58,11 +58,52 @@ func formatDgraphPorts(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	type portMapping struct {
-		container string
-		host      string
+	mappings, order := parseDockerPortMappings(raw)
+	if len(mappings) == 0 {
+		return raw
 	}
-	mappings := map[string]portMapping{}
+	labels := []string{}
+	addLabel := func(label string, container string) {
+		if host, ok := mappings[container]; ok {
+			if host != "" {
+				labels = append(labels, fmt.Sprintf("%s :%s", label, host))
+			}
+			delete(mappings, container)
+		}
+	}
+	addLabel("http", "8080")
+	addLabel("grpc", "9080")
+	for _, container := range order {
+		if host, ok := mappings[container]; ok {
+			if host != "" {
+				labels = append(labels, fmt.Sprintf("port %s :%s", container, host))
+			}
+		}
+	}
+	if len(labels) == 0 {
+		return raw
+	}
+	return strings.Join(labels, ", ")
+}
+
+// dgraphAddrFromPorts extracts the Dgraph gRPC address from a docker ports string.
+func dgraphAddrFromPorts(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	mappings, _ := parseDockerPortMappings(raw)
+	hostPort := strings.TrimSpace(mappings["9080"])
+	if hostPort == "" {
+		return ""
+	}
+	return fmt.Sprintf("localhost:%s", hostPort)
+}
+
+func parseDockerPortMappings(raw string) (map[string]string, []string) {
+	raw = strings.ReplaceAll(raw, "\n", ",")
+	raw = strings.ReplaceAll(raw, "\r", ",")
+	mappings := map[string]string{}
 	order := []string{}
 	for _, part := range strings.Split(raw, ",") {
 		part = strings.TrimSpace(part)
@@ -88,32 +129,11 @@ func formatDgraphPorts(raw string) string {
 		if _, ok := mappings[containerPort]; ok {
 			continue
 		}
-		mappings[containerPort] = portMapping{container: containerPort, host: hostPort}
+		if hostPort == "" {
+			continue
+		}
+		mappings[containerPort] = hostPort
 		order = append(order, containerPort)
 	}
-	if len(mappings) == 0 {
-		return raw
-	}
-	labels := []string{}
-	addLabel := func(label string, container string) {
-		if mapping, ok := mappings[container]; ok {
-			if mapping.host != "" {
-				labels = append(labels, fmt.Sprintf("%s %s", label, mapping.host))
-			}
-			delete(mappings, container)
-		}
-	}
-	addLabel("http", "8080")
-	addLabel("grpc", "9080")
-	for _, container := range order {
-		if mapping, ok := mappings[container]; ok {
-			if mapping.host != "" {
-				labels = append(labels, fmt.Sprintf("port %s %s", mapping.container, mapping.host))
-			}
-		}
-	}
-	if len(labels) == 0 {
-		return raw
-	}
-	return strings.Join(labels, ", ")
+	return mappings, order
 }

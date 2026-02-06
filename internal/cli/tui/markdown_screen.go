@@ -1,0 +1,91 @@
+// Package tui provides the Bubble Tea-driven interactive UI.
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/glamour"
+)
+
+// markdownScreen renders markdown content in a viewport.
+type markdownScreen struct {
+	id       screenID
+	title    string
+	content  string
+	renderer *glamour.TermRenderer
+	viewport viewport.Model
+	ready    bool
+}
+
+func newMarkdownScreen(id screenID, title string, content string) screen {
+	return &markdownScreen{
+		id:      id,
+		title:   title,
+		content: content,
+	}
+}
+
+func (m *markdownScreen) ID() screenID { return m.id }
+
+func (m *markdownScreen) Init() tea.Cmd { return nil }
+
+func (m *markdownScreen) SetSize(width, height int) {
+	if m.viewport.Width == 0 {
+		m.viewport = viewport.New(width, height)
+	}
+	headerHeight := 2
+	footerHeight := 1
+	available := height - headerHeight - footerHeight
+	if available < 1 {
+		available = 1
+	}
+	m.viewport.Width = width
+	m.viewport.Height = available
+	m.viewport.MouseWheelEnabled = true
+	m.viewport.MouseWheelDelta = 3
+	m.ready = true
+	if m.renderer == nil {
+		renderer, err := glamour.NewTermRenderer(
+			glamour.WithAutoStyle(),
+			glamour.WithWordWrap(width-4),
+		)
+		if err == nil {
+			m.renderer = renderer
+		}
+	}
+	m.render()
+}
+
+func (m *markdownScreen) Help() string {
+	return "↑/↓ scroll • b back • q quit"
+}
+
+func (m *markdownScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
+	if m.ready {
+		var cmd tea.Cmd
+		m.viewport, cmd = m.viewport.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m *markdownScreen) View() string {
+	header := m.title + "\n" + strings.Repeat("─", len(m.title))
+	return fmt.Sprintf("%s\n%s", header, m.viewport.View())
+}
+
+func (m *markdownScreen) render() {
+	if m.renderer == nil {
+		m.viewport.SetContent(m.content)
+		return
+	}
+	rendered, err := m.renderer.Render(m.content)
+	if err != nil {
+		m.viewport.SetContent(m.content)
+		return
+	}
+	m.viewport.SetContent(rendered)
+}

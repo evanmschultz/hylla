@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
 
+	"github.com/evanmschultz/hylla/internal/cli/tui"
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
@@ -182,39 +183,11 @@ func (m *menuModel) View() string {
 
 // runInteractive collects interactive input and executes the chosen action.
 func (r *Runner) runInteractive(ctx context.Context) error {
-	defaults, err := defaultMenuDefaults(r.config)
+	app, err := tui.NewApp(ctx, newTUIService(r))
 	if err != nil {
 		return err
 	}
-	session := newInteractiveSession(r)
-	defer session.stopAllMCP(ctx)
-	for {
-		plan, err := promptInteractivePlan(defaults)
-		if err != nil {
-			if errors.Is(err, huh.ErrUserAborted) {
-				return nil
-			}
-			return err
-		}
-		if plan.Action == menuActionExit {
-			return nil
-		}
-		if err := executeInteractivePlan(ctx, session, plan); err != nil {
-			if errors.Is(err, huh.ErrUserAborted) {
-				return nil
-			}
-			if handled, handleErr := handleInteractiveError(err); handled {
-				if handleErr != nil {
-					if errors.Is(handleErr, huh.ErrUserAborted) {
-						return nil
-					}
-					return handleErr
-				}
-				continue
-			}
-			return err
-		}
-	}
+	return app.Run()
 }
 
 // promptInteractivePlan gathers interactive selections in a single multi-step form.

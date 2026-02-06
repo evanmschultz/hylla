@@ -15,10 +15,13 @@
     backend   = "dgraph"
     graph_dir = ".hylla/graph"
 
-[graphs.remote]
-    auth_env = "HYLLA_API_KEY"
-    backend  = "hylla"
-    base_url = "https://api.hylla.ai"
+# TODO: Remote Hylla graphs are not yet wired into the TUI.
+# auth_env is the *name* of an environment variable. Never store API keys in TOML.
+# Put secrets in .hylla/.env or export them in your shell.
+# [graphs.remote]
+#     auth_env = "HYLLA_API_KEY"
+#     backend  = "hylla"
+#     base_url = ""
 
 [cli]
     log_level = "info"
@@ -42,6 +45,10 @@
     retry_max    = 2
     temperature  = 0.0
     timeout      = "30s"
+
+[chat]
+    provider_ref = "openai"
+    model        = "gpt-4o-mini-2024-07-18"
 
 [embedding]
     budget_calls  = 10_000

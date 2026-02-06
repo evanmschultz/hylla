@@ -25,9 +25,33 @@ func TestParseDgraphContainerOutput(t *testing.T) {
 func TestFormatDgraphPorts(t *testing.T) {
 	raw := "0.0.0.0:8080->8080/tcp, [::]:8080->8080/tcp, 0.0.0.0:9080->9080/tcp, [::]:9080->9080/tcp"
 	got := formatDgraphPorts(raw)
-	want := "http 8080, grpc 9080"
+	want := "http :8080, grpc :9080"
 	if got != want {
 		t.Fatalf("expected %q, got %q", want, got)
+	}
+}
+
+// TestDgraphAddrFromPorts verifies gRPC address extraction from docker ports output.
+func TestDgraphAddrFromPorts(t *testing.T) {
+	raw := "0.0.0.0:8080->8080/tcp, [::]:8080->8080/tcp, 0.0.0.0:9080->9080/tcp, [::]:9080->9080/tcp"
+	got := dgraphAddrFromPorts(raw)
+	if got != "localhost:9080" {
+		t.Fatalf("expected localhost:9080, got %q", got)
+	}
+}
+
+// TestParseDockerPortMappings_Newlines verifies newline separators are handled.
+func TestParseDockerPortMappings_Newlines(t *testing.T) {
+	raw := "0.0.0.0:8080->8080/tcp\n0.0.0.0:9080->9080/tcp"
+	mappings, order := parseDockerPortMappings(raw)
+	if mappings["8080"] != "8080" {
+		t.Fatalf("expected mapping for 8080, got %q", mappings["8080"])
+	}
+	if mappings["9080"] != "9080" {
+		t.Fatalf("expected mapping for 9080, got %q", mappings["9080"])
+	}
+	if len(order) != 2 {
+		t.Fatalf("expected 2 ports, got %d", len(order))
 	}
 }
 

@@ -15,6 +15,8 @@ type Config struct {
 	Graphs GraphRegistry `toml:"graphs"`
 	// CLI configures CLI defaults.
 	CLI CLIConfig `toml:"cli"`
+	// Chat configures chat defaults for the TUI.
+	Chat ChatConfig `toml:"chat"`
 	// Providers holds the named provider registry.
 	Providers ProviderRegistry `toml:"providers"`
 	// Enrichment configures summary generation.
@@ -74,6 +76,14 @@ type DgraphConfig struct {
 // CLIConfig configures CLI defaults.
 type CLIConfig struct {
 	LogLevel string `toml:"log_level"`
+}
+
+// ChatConfig configures TUI chat defaults.
+type ChatConfig struct {
+	// ProviderRef selects a provider from the registry for chat.
+	ProviderRef string `toml:"provider_ref"`
+	// Model selects the default chat model.
+	Model string `toml:"model"`
 }
 
 // ProviderRegistry maps provider IDs to provider configuration.
@@ -174,6 +184,10 @@ func DefaultConfig() Config {
 		},
 		CLI: CLIConfig{
 			LogLevel: "",
+		},
+		Chat: ChatConfig{
+			ProviderRef: "",
+			Model:       "",
 		},
 		Graphs:    GraphRegistry{},
 		Providers: ProviderRegistry{},
