@@ -60,10 +60,10 @@ func TestHandleGitHubPlan_Workflow(t *testing.T) {
 
 // TestKeyMatchers verifies back and quit key helpers.
 func TestKeyMatchers(t *testing.T) {
-	if !matchesBackKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("b")}) {
+	if !matchesBackKey(tea.KeyMsg{Type: tea.KeyEsc}) {
 		t.Fatalf("expected back key match")
 	}
-	if !matchesQuitKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")}) {
+	if !matchesQuitKey(tea.KeyMsg{Type: tea.KeyCtrlC}) {
 		t.Fatalf("expected quit key match")
 	}
 }
@@ -195,13 +195,28 @@ func TestViewportDefault(t *testing.T) {
 // TestChatCompletion_Request guards ensure chat request path.
 func TestChatCompletion_Request(t *testing.T) {
 	service := newStubServiceForTUI(t)
+	service.config.Chat.MaxTokens = 12000
+	called := false
+	service.mcpChatFn = func(req MCPChatRequest) (string, error) {
+		called = true
+		if len(req.InstanceIDs) != 1 || req.InstanceIDs[0] != "mcp-1" {
+			t.Fatalf("instance ids = %#v, want [mcp-1]", req.InstanceIDs)
+		}
+		if req.MaxTokens != 12000 {
+			t.Fatalf("max tokens = %d, want %d", req.MaxTokens, 12000)
+		}
+		return "ok", nil
+	}
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
-	session := &chatSession{ID: "chat-01", Kind: chatKindGraph, GraphRefs: []string{"local"}, Provider: "openai", Model: "gpt-4o-mini"}
+	session := &chatSession{ID: "chat-01", Kind: chatKindGraph, MCPServers: []string{"mcp-1"}, GraphRefs: []string{"local"}, Provider: "openai", Model: "gpt-4o-mini"}
 	cmd := screen.requestCompletion(session, "hello")
 	if cmd == nil {
 		t.Fatalf("expected request completion cmd")
 	}
 	_ = cmd()
+	if !called {
+		t.Fatalf("expected MCP chat completion call")
+	}
 }
 
 // TestContextSearchWithMissingService covers nil service handling.
@@ -217,4 +232,127 @@ func TestContextSearchWithMissingService(t *testing.T) {
 func TestServiceSearchContext_NoGraphs(t *testing.T) {
 	service := newStubServiceForTUI(t)
 	_, _ = service.SearchContext(context.Background(), SearchRequest{})
+}
+
+// TestChatScreen_StreamTick ensures streamed assistant responses append incrementally.
+func TestChatScreen_StreamTick(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+		Viewport: defaultViewport(),
+	})
+	screen.store.setActiveByID("chat-01")
+	screen.SetSize(100, 30)
+	cmd := screen.handleChatResponse(chatResponseMsg{SessionID: "chat-01", Response: "streamed reply"})
+	if cmd == nil {
+		t.Fatalf("expected stream tick command")
+	}
+	for i := 0; i < 8; i++ {
+		_, _ = screen.Update(chatStreamTickMsg{})
+	}
+	session := screen.store.sessionByID("chat-01")
+	if session == nil {
+		t.Fatalf("expected chat session")
+	}
+	if len(session.Messages) == 0 {
+		t.Fatalf("expected assistant message")
+	}
+	last := session.Messages[len(session.Messages)-1]
+	if last.Role != "assistant" {
+		t.Fatalf("expected assistant role, got %q", last.Role)
+	}
+	if last.Content == "" {
+		t.Fatalf("expected streamed content")
+	}
+}
+
+// TestChatScreen_EmptyResponse opens an actionable error modal for empty provider output.
+func TestChatScreen_EmptyResponse(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+		Viewport: defaultViewport(),
+	})
+	cmd := screen.handleChatResponse(chatResponseMsg{SessionID: "chat-01", Response: "   "})
+	if cmd == nil {
+		t.Fatalf("expected modal command")
+	}
+	msg := cmd()
+	modalMsg, ok := msg.(openModalMsg)
+	if !ok {
+		t.Fatalf("expected openModalMsg, got %T", msg)
+	}
+	if modalMsg.modal == nil || modalMsg.modal.id != "chat-empty" {
+		t.Fatalf("expected chat-empty modal, got %#v", modalMsg.modal)
+	}
+	session := screen.store.sessionByID("chat-01")
+	if session == nil {
+		t.Fatalf("expected chat session")
+	}
+	if len(session.Messages) != 0 {
+		t.Fatalf("expected no assistant message for empty response")
+	}
+}
+
+// TestMCPScreen_ManageAction routes to the status screen when running MCP instances exist.
+func TestMCPScreen_ManageAction(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{{
+		ID:         "mcp-1",
+		ListenAddr: ":8090",
+		Endpoint:   "/mcp",
+		Status:     "running",
+	}}
+	screen := newMCPScreen(service).(*mcpScreen)
+	screen.action = mcpActionManage
+	screen.form.State = huh.StateCompleted
+	_, cmd := screen.Update(nil)
+	if cmd == nil {
+		t.Fatalf("expected command")
+	}
+	msg := cmd()
+	batch, ok := msg.(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("expected batch message, got %T", msg)
+	}
+	foundStatusPush := false
+	for _, command := range batch {
+		if command == nil {
+			continue
+		}
+		commandMsg := command()
+		pushMsg, ok := commandMsg.(pushScreenMsg)
+		if !ok {
+			continue
+		}
+		if _, ok := pushMsg.screen.(*statusScreen); ok {
+			foundStatusPush = true
+		}
+	}
+	if !foundStatusPush {
+		t.Fatalf("expected push to status screen")
+	}
+}
+
+// TestChatSetupScreen_GraphDefaultSelection ensures a single graph is preselected.
+func TestChatSetupScreen_GraphDefaultSelection(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{{ID: "mcp-1", ListenAddr: ":8090", Endpoint: "/mcp", GraphRefs: []string{"local"}}}
+	screen := newChatSetup(service, newChatStore(), chatKindGraph, "guide").(*chatSetupScreen)
+	screen.step = 2
+	screen.buildGraphForm()
+	if len(screen.mcpServers) != 1 {
+		t.Fatalf("mcp servers len = %d, want 1", len(screen.mcpServers))
+	}
+	if screen.mcpServers[0] != "mcp-1" {
+		t.Fatalf("mcp server = %q, want %q", screen.mcpServers[0], "mcp-1")
+	}
 }

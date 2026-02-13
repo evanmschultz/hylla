@@ -4,9 +4,75 @@ package tui
 import (
 	"context"
 	"errors"
+	"testing"
+	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/exp/teatest"
 	"github.com/evanmschultz/hylla/internal/core"
 )
+
+const (
+	// teatestWidth is the fixed terminal width used by Bubble Tea program tests.
+	teatestWidth = 100
+	// teatestHeight is the fixed terminal height used by Bubble Tea program tests.
+	teatestHeight = 32
+	// teatestTimeout bounds program shutdown for deterministic tests.
+	teatestTimeout = 3 * time.Second
+)
+
+// newTeatestModel creates a Bubble Tea test harness with deterministic defaults.
+func newTeatestModel(tb testing.TB, model tea.Model) *teatest.TestModel {
+	tb.Helper()
+	tm := teatest.NewTestModel(
+		tb,
+		model,
+		teatest.WithInitialTermSize(teatestWidth, teatestHeight),
+	)
+	tb.Cleanup(func() {
+		_ = tm.Quit()
+		tm.WaitFinished(tb, teatest.WithFinalTimeout(teatestTimeout))
+	})
+	return tm
+}
+
+// screenModelAdapter adapts a TUI screen to the tea.Model interface for tests.
+type screenModelAdapter struct {
+	screen screen
+}
+
+// newScreenModelAdapter wraps a screen for program-level Bubble Tea tests.
+func newScreenModelAdapter(target screen) *screenModelAdapter {
+	return &screenModelAdapter{screen: target}
+}
+
+// Init delegates initialization to the wrapped screen.
+func (m *screenModelAdapter) Init() tea.Cmd {
+	if m == nil || m.screen == nil {
+		return nil
+	}
+	return m.screen.Init()
+}
+
+// Update delegates message handling to the wrapped screen.
+func (m *screenModelAdapter) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m == nil || m.screen == nil {
+		return m, nil
+	}
+	next, cmd := m.screen.Update(msg)
+	if next != nil {
+		m.screen = next
+	}
+	return m, cmd
+}
+
+// View delegates rendering to the wrapped screen.
+func (m *screenModelAdapter) View() string {
+	if m == nil || m.screen == nil {
+		return ""
+	}
+	return m.screen.View()
+}
 
 // stubLogBuffer is a lightweight LogBuffer implementation for tests.
 type stubLogBuffer struct {
@@ -49,6 +115,7 @@ type stubService struct {
 	llmConfigReport  string
 	searchFn         func(SearchRequest) ([]SearchResult, error)
 	chatFn           func(ChatRequest) (string, error)
+	mcpChatFn        func(MCPChatRequest) (string, error)
 	envPath          string
 	envEntries       map[string]string
 	upsertEnvErr     error
@@ -127,6 +194,7 @@ func (s *stubService) StartMCP(_ context.Context, opts MCPOptions) (*MCPInstance
 		ID:         "mcp-1",
 		ListenAddr: opts.ListenAddr,
 		Endpoint:   opts.Endpoint,
+		GraphRefs:  append([]string{}, opts.GraphRefs...),
 		Status:     "running",
 		Logs:       &stubLogBuffer{content: "mcp logs", changed: true},
 	}, nil
@@ -149,6 +217,17 @@ func (s *stubService) MCPInstances() []MCPInstance {
 		return nil
 	}
 	return s.mcpInstances
+}
+
+// MCPChatCompletion returns a stubbed MCP-backed chat response.
+func (s *stubService) MCPChatCompletion(_ context.Context, req MCPChatRequest) (string, error) {
+	if s == nil {
+		return "", errors.New("service unavailable")
+	}
+	if s.mcpChatFn != nil {
+		return s.mcpChatFn(req)
+	}
+	return "mcp chat response", nil
 }
 
 // InspectInstances returns stubbed ingest instances.

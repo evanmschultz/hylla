@@ -68,7 +68,7 @@ func (i *inspectVersionScreen) SetSize(width, height int) {
 }
 
 func (i *inspectVersionScreen) Help() string {
-	return "↑/↓ move • enter select • b back • q quit"
+	return renderHelpLine(0, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
 }
 
 func (i *inspectVersionScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
@@ -282,7 +282,7 @@ func (i *inspectVersionScreen) startInspect() tea.Cmd {
 			)),
 		)
 	}
-	return replaceScreenCmd(newLogScreen("Ingest logs", instance.Logs, instance.Done, nil))
+	return replaceScreenCmd(newLogScreenWithMeta("Ingest logs", instance.Logs, instance.Done, nil, i.service, "ingest", instance.ID))
 }
 
 // resetForm rebuilds the current version form to clear completion state.

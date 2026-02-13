@@ -63,7 +63,11 @@ func (c *Client) Summarize(ctx context.Context, req core.SummaryRequest) (core.S
 		if err != nil {
 			return core.SummaryResult{}, err
 		}
-		return core.SummaryResult{Text: response.Content.Text(), Model: model.Model()}, nil
+		text := summarizedText(response.Content)
+		if strings.TrimSpace(text) == "" {
+			return core.SummaryResult{}, fmt.Errorf("provider returned no response text")
+		}
+		return core.SummaryResult{Text: text, Model: model.Model()}, nil
 	}
 
 	call := fantasyai.ObjectCall{
@@ -312,6 +316,29 @@ func objectPayload(response *fantasyai.ObjectResponse) (string, error) {
 		return "", fmt.Errorf("marshal object response: %w", err)
 	}
 	return string(jsonBytes), nil
+}
+
+// summarizedText returns all non-empty text content segments from a model response.
+func summarizedText(content fantasyai.ResponseContent) string {
+	if len(content) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(content))
+	for _, part := range content {
+		if part.GetType() != fantasyai.ContentTypeText {
+			continue
+		}
+		textPart, ok := fantasyai.AsContentType[fantasyai.TextContent](part)
+		if !ok {
+			continue
+		}
+		text := strings.TrimSpace(textPart.Text)
+		if text == "" {
+			continue
+		}
+		parts = append(parts, text)
+	}
+	return strings.Join(parts, "\n")
 }
 
 // schemaFromStructuredOutput converts a core schema into a Fantasy schema.

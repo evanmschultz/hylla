@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -325,6 +326,32 @@ func (r *graphRegistry) names() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// close releases closeable graph resources.
+func (r *graphRegistry) close() error {
+	if r == nil {
+		return nil
+	}
+	seen := make(map[ports.StoragePort]struct{}, len(r.graphs))
+	var errs []error
+	for _, target := range r.graphs {
+		if target == nil || target.storage == nil {
+			continue
+		}
+		if _, ok := seen[target.storage]; ok {
+			continue
+		}
+		seen[target.storage] = struct{}{}
+		closer, ok := target.storage.(interface{ Close() error })
+		if !ok {
+			continue
+		}
+		if err := closer.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close graph %q storage: %w", target.name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // requireDgraphStorage returns the Dgraph storage or an error for unsupported backends.

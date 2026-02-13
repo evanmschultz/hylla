@@ -128,6 +128,15 @@ var runMenuProgram = func(model tea.Model) (tea.Model, error) {
 	return program.Run()
 }
 
+// runInteractiveApp executes the interactive TUI application.
+var runInteractiveApp = func(ctx context.Context, service tui.Service) error {
+	app, err := tui.NewApp(ctx, service)
+	if err != nil {
+		return err
+	}
+	return app.Run()
+}
+
 // newMenuModel returns a Bubble Tea model for a Huh form.
 func newMenuModel(form *huh.Form) *menuModel {
 	return &menuModel{form: form}
@@ -183,11 +192,18 @@ func (m *menuModel) View() string {
 
 // runInteractive collects interactive input and executes the chosen action.
 func (r *Runner) runInteractive(ctx context.Context) error {
-	app, err := tui.NewApp(ctx, newTUIService(r))
-	if err != nil {
-		return err
+	if r != nil && r.logger != nil {
+		r.logger.Info("interactive tui starting")
 	}
-	return app.Run()
+	err := runInteractiveApp(ctx, newTUIService(r))
+	if r != nil && r.logger != nil {
+		if err != nil {
+			r.logger.Error("interactive tui failed", "err", err)
+		} else {
+			r.logger.Info("interactive tui stopped")
+		}
+	}
+	return err
 }
 
 // promptInteractivePlan gathers interactive selections in a single multi-step form.

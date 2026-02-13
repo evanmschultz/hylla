@@ -16,7 +16,7 @@ Status: 2026-01-30 — Phase 3 complete. ARCHITECTURE.md is the SSOT for MVP req
 - Clear separation of language-agnostic core vs language-specific logic.
 - Dependency injection everywhere; no global singletons.
 - Configuration precedence is explicit: CLI flags > OS env vars > `.hylla/.env` > nearest `.hylla/config.toml` > global config > defaults.
-- Chat defaults live under `[chat]` (provider_ref + model) and can be overridden per chat/session.
+- Chat defaults live under `[chat]` (provider_ref + model + max_tokens) and can be overridden per chat/session.
 
 ## Scope and MVP Boundaries
 

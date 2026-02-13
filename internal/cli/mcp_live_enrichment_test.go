@@ -1,3 +1,6 @@
+//go:build llm_live
+// +build llm_live
+
 // Package cli provides live MCP enrichment tests.
 package cli
 
@@ -187,6 +190,11 @@ func newLiveMCPServer(t *testing.T, addr string) *mcpServer {
 	if err != nil {
 		t.Fatalf("new MCP server: %v", err)
 	}
+	t.Cleanup(func() {
+		if err := server.close(); err != nil {
+			t.Logf("close mcp server resources: %v", err)
+		}
+	})
 	return server
 }
 

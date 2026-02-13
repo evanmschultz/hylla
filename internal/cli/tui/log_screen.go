@@ -6,8 +6,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // logScreen renders log output in a scrollable viewport.
@@ -16,22 +18,59 @@ type logScreen struct {
 	title    string
 	logs     LogBuffer
 	viewport viewport.Model
+	procList list.Model
 	ready    bool
 	done     <-chan error
 	status   string
 	stopFn   func() error
+	service  Service
+	activeID string
+	// activeKind is either "mcp", "ingest", or empty.
+	activeKind string
+	width      int
+	height     int
+	sidebarW   int
 }
 
 // newLogScreen constructs a log screen.
 func newLogScreen(title string, logs LogBuffer, done <-chan error, stopFn func() error) screen {
-	return &logScreen{
-		id:     screenLogs,
-		title:  title,
-		logs:   logs,
-		done:   done,
-		status: "running",
-		stopFn: stopFn,
+	return newLogScreenWithMeta(title, logs, done, stopFn, nil, "", "")
+}
+
+// newLogScreenWithMeta constructs a log screen with optional process metadata.
+func newLogScreenWithMeta(
+	title string,
+	logs LogBuffer,
+	done <-chan error,
+	stopFn func() error,
+	service Service,
+	activeKind string,
+	activeID string,
+) screen {
+	procList := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
+	procList.SetShowStatusBar(false)
+	procList.SetShowHelp(false)
+	procList.SetShowFilter(false)
+	procList.SetShowPagination(false)
+	procList.SetFilteringEnabled(false)
+	procList.DisableQuitKeybindings()
+	procList.Styles.Title = selectedOptionStyle().Padding(0, 1)
+	procList.Styles.NoItems = bulletStyle()
+
+	screen := &logScreen{
+		id:         screenLogs,
+		title:      title,
+		logs:       logs,
+		done:       done,
+		status:     "running",
+		stopFn:     stopFn,
+		service:    service,
+		activeKind: strings.TrimSpace(strings.ToLower(activeKind)),
+		activeID:   strings.TrimSpace(activeID),
+		procList:   procList,
 	}
+	screen.syncProcessList()
+	return screen
 }
 
 func (l *logScreen) ID() screenID { return l.id }
@@ -39,6 +78,8 @@ func (l *logScreen) ID() screenID { return l.id }
 func (l *logScreen) Init() tea.Cmd { return logTick() }
 
 func (l *logScreen) SetSize(width, height int) {
+	l.width = width
+	l.height = height
 	if l.viewport.Width == 0 {
 		l.viewport = viewport.New(width, height)
 	}
@@ -48,11 +89,22 @@ func (l *logScreen) SetSize(width, height int) {
 	if available < 1 {
 		available = 1
 	}
-	l.viewport.Width = width
+	l.sidebarW = 0
+	logWidth := width
+	if l.showSidebar() {
+		l.sidebarW = clampSidebarWidth(width)
+		logWidth = width - l.sidebarW - 1
+		if logWidth < 30 {
+			logWidth = 30
+		}
+		l.procList.SetSize(l.sidebarW, height)
+	}
+	l.viewport.Width = logWidth
 	l.viewport.Height = available
 	l.viewport.MouseWheelEnabled = true
 	l.viewport.MouseWheelDelta = 3
 	l.ready = true
+	l.syncProcessList()
 	if l.logs != nil {
 		l.viewport.SetContent(l.logs.String())
 		l.viewport.GotoBottom()
@@ -61,9 +113,9 @@ func (l *logScreen) SetSize(width, height int) {
 
 func (l *logScreen) Help() string {
 	if l.stopFn != nil {
-		return "↑/↓ scroll • s stop • b back • q quit"
+		return renderHelpLine(0, keyUpDownScroll, keyStop, keyEscBack, keyCtrlCQuit)
 	}
-	return "↑/↓ scroll • b back • q quit"
+	return renderHelpLine(0, keyUpDownScroll, keyEscBack, keyCtrlCQuit)
 }
 
 func (l *logScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
@@ -81,6 +133,7 @@ func (l *logScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			return l, nil
 		}
 	case logTickMsg:
+		l.syncProcessList()
 		if l.logs != nil && l.logs.ConsumeChanged() {
 			atBottom := l.viewport.AtBottom()
 			l.viewport.SetContent(l.logs.String())
@@ -118,11 +171,102 @@ func (l *logScreen) View() string {
 	if strings.TrimSpace(l.status) != "" {
 		header = fmt.Sprintf("%s (%s)", l.title, l.status)
 	}
-	headerLine := header + "\n" + strings.Repeat("─", len(header))
-	return fmt.Sprintf("%s\n%s", headerLine, l.viewport.View())
+	lineWidth := l.viewport.Width
+	if lineWidth < len(header) {
+		lineWidth = len(header)
+	}
+	headerLine := header + "\n" + dividerStyle().Render(strings.Repeat("─", lineWidth))
+	main := fmt.Sprintf("%s\n%s", headerLine, l.viewport.View())
+	if !l.showSidebar() {
+		return main
+	}
+	return lipgloss.JoinHorizontal(
+		lipgloss.Top,
+		l.renderSidebar(),
+		l.renderDivider(),
+		lipgloss.NewStyle().PaddingLeft(1).Render(main),
+	)
 }
 
 type logTickMsg time.Time
+
+// logProcessItem models a process row in the log sidebar.
+type logProcessItem struct {
+	title string
+}
+
+// Title returns the list item title.
+func (i logProcessItem) Title() string { return i.title }
+
+// Description returns the list item description.
+func (i logProcessItem) Description() string { return "" }
+
+// FilterValue returns the list filter value.
+func (i logProcessItem) FilterValue() string { return i.title }
+
+// showSidebar reports whether process sidebar should render for this viewport size.
+func (l *logScreen) showSidebar() bool {
+	return l != nil && l.service != nil && l.width >= 96
+}
+
+// renderSidebar renders current process status in a compact list panel.
+func (l *logScreen) renderSidebar() string {
+	content := strings.TrimRight(l.procList.View(), "\n")
+	return lipgloss.NewStyle().
+		Width(l.sidebarW).
+		PaddingRight(1).
+		Render(content)
+}
+
+// renderDivider draws the vertical separator between sidebar and log viewport.
+func (l *logScreen) renderDivider() string {
+	height := l.height
+	if height <= 0 {
+		height = 1
+	}
+	return lipgloss.NewStyle().
+		Foreground(colorBorder).
+		Height(height).
+		Render("│")
+}
+
+// syncProcessList updates sidebar rows from live service state.
+func (l *logScreen) syncProcessList() {
+	if l == nil || l.service == nil {
+		return
+	}
+	var items []list.Item
+	activeKey := strings.TrimSpace(strings.ToLower(l.activeKind)) + ":" + strings.TrimSpace(l.activeID)
+	for _, instance := range l.service.MCPInstances() {
+		key := "mcp:" + strings.TrimSpace(instance.ID)
+		prefix := "•"
+		if key == activeKey {
+			prefix = ">"
+		}
+		label := fmt.Sprintf("%s MCP %s", prefix, strings.TrimSpace(instance.ID))
+		if status := strings.TrimSpace(instance.Status); status != "" {
+			label = fmt.Sprintf("%s (%s)", label, status)
+		}
+		items = append(items, logProcessItem{title: label})
+	}
+	for _, instance := range l.service.InspectInstances() {
+		key := "ingest:" + strings.TrimSpace(instance.ID)
+		prefix := "•"
+		if key == activeKey {
+			prefix = ">"
+		}
+		label := fmt.Sprintf("%s Ingest %s", prefix, strings.TrimSpace(instance.ID))
+		if status := strings.TrimSpace(instance.Status); status != "" {
+			label = fmt.Sprintf("%s (%s)", label, status)
+		}
+		items = append(items, logProcessItem{title: label})
+	}
+	if len(items) == 0 {
+		items = append(items, logProcessItem{title: "No running jobs"})
+	}
+	l.procList.Title = "Processes"
+	l.procList.SetItems(items)
+}
 
 func logTick() tea.Cmd {
 	return tea.Tick(250*time.Millisecond, func(t time.Time) tea.Msg {

@@ -6,10 +6,11 @@ You are a senior Go dev. YOU ALWAYS:
 - ALWAYS before any code edit after a test failure or error you run context7 to make sure you know exactly what the docs say!!!
 - Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
 - Review the `Justfile` at startup to align on recipes, environment expectations, and cleanup patterns.
-- Keep a Phase log in the repo root (e.g., `PHASE4_LOG.md`) for any multi-step phase work.
 - Run `just check-llm` whenever you touch Go code (unless the user explicitly approves `just check` only). Always run the highest-confidence test suite before claiming work is complete.
 - Add or use package-scoped Justfile test recipes for faster iteration, then run `just check-llm` before final confirmation.
 - If dependency updates require network access, ask the user to run `go get` instead of creating local forks or vendored patches without explicit approval.
+- Never use dependency-fetch sandbox workarounds (for example `GOPROXY=direct`, `GOSUMDB=off`, or checksum bypass flags). If dependencies are missing or updates are required, ask the user to run the exact commands (`go get ...`, `go mod tidy`, and related module commands) directly in their own shell.
+- Never delete files or directories without explicit user approval. If deletion appears necessary, record it in the active worklog and discuss after implementation.
 
 ## Project Structure
 
@@ -52,6 +53,9 @@ You are a senior Go dev. YOU ALWAYS:
 - Before running tests: `just clone-test-repos` or `just check` (which clones and cleans up).
 - Live LLM tests are opt-in: use `just check-llm` (requires provider API keys referenced by your config).
 - For UI inspection, run `just inspect-graph` (structural) or `just inspect-graph-llm` (with summaries), then clean up with `just dgraph-test-clean`.
+- TUI VHS coverage is defined in tracked repo paths under `internal/cli/tui/testdata/vhs/` and exercised by `internal/cli/tui/vhs_test.go`.
+- Run TUI VHS scenarios with `just tui-vhs .tmp/vhs-artifacts` or a specific test with `just tui-vhs .tmp/vhs-artifacts TestTUIVHS_RuntimeCoverage`.
+- VHS artifacts are outputs only; they must go to a `.tmp/...` artifact directory and never be used as source-of-truth test logic.
 - Run `just check` locally before pushing code; `just coverage` generates `coverage.html`.
 - Coverage below 70% is a failure; stop and fix coverage before continuing work.
 

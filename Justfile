@@ -77,6 +77,20 @@ test-pkg path:
     go test {{path}} -cover
     @go clean -cache
 
+# Run TUI VHS screenshot coverage and keep artifacts in a repo-local directory.
+# Usage:
+#   just tui-vhs .tmp/vhs-artifacts
+#   just tui-vhs .tmp/vhs-artifacts TestTUIVHS_RuntimeCoverage
+tui-vhs dir=".tmp/vhs-artifacts" run="TestTUIVHS_":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="{{dir}}"
+    mkdir -p "$out"
+    HYLLA_TUI_VHS=1 HYLLA_TUI_VHS_ARTIFACT_DIR="$out" go test ./internal/cli/tui -run "{{run}}" -count=1 -v
+    echo "VHS artifacts:"
+    echo "  Base:  $out"
+    find "$out" -maxdepth 2 -type f | sort
+
 # Run tests with race detection
 test-race path="./...":
     go test {{path}} -race -cover
@@ -98,7 +112,7 @@ check-core: fmt vet lint test-race build
 check: clone-test-repos check-core remove-test-repos dgraph-test-clean
 
 # Run the complete check suite with live LLM tests enabled.
-# Uses HYLLA_LLM_LIVE=1 to opt in.
+# Runs deterministic checks first, then live tests tagged with `llm_live`.
 check-llm:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -108,7 +122,19 @@ check-llm:
     }
     trap cleanup EXIT
     just clone-test-repos
-    config="${HYLLA_CONFIG:-}"
+    just check-core
+    just test-llm-live
+
+# Run only live LLM tests behind the `llm_live` build tag.
+# Usage: just test-llm-live
+# Usage: just test-llm-live .hylla/config.toml
+test-llm-live config="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    config="{{config}}"
+    if [ -z "$config" ]; then
+        config="${HYLLA_CONFIG:-}"
+    fi
     if [ -z "$config" ] && [ -f ".hylla/config.toml" ]; then
         config=".hylla/config.toml"
     fi
@@ -118,7 +144,7 @@ check-llm:
     fi
     echo "HYLLA_CONFIG=$config"
     go run ./cmd/hylla --config "$config" llm-config
-    HYLLA_CONFIG="$config" HYLLA_LLM_LIVE=1 just check-core
+    HYLLA_CONFIG="$config" HYLLA_LLM_LIVE=1 go test -tags llm_live ./internal/cli -run 'TestFantasyLiveProviders|TestMCP_Live' -count=1 -v
 
 # Run checks without live LLM tests (default behavior).
 check-no-llm: check
@@ -425,10 +451,11 @@ remove-test-repos:
 refresh-test-repos: remove-test-repos clone-test-repos
 
 # Prefetch fixture dependencies (usage: just fixture-deps repo).
-# Uses 'go list -test' to download only the modules needed to build and test the fixture.
+# Uses tolerant dependency discovery so missing/optional fixture imports don't fail repo checks.
+# '-e' keeps listing even when some imports cannot be resolved in the current environment.
 fixture-deps repo:
     @echo "Prefetching {{repo}} dependencies..."
-    @GOWORK=off go -C "{{FIXTURE_DIR}}/{{repo}}" list -test ./... >/dev/null
+    @GOWORK=off go -C "{{FIXTURE_DIR}}/{{repo}}" list -e -test -deps ./... >/dev/null
 
 # Run fixture repo tests (usage: just fixture-test repo).
 fixture-test repo:

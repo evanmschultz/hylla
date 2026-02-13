@@ -3,6 +3,7 @@ package tui
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
@@ -10,10 +11,12 @@ import (
 
 // workScreen renders a spinner while a task runs.
 type workScreen struct {
-	title   string
-	message string
-	spinner spinner.Model
-	work    func() (tea.Cmd, error)
+	title    string
+	message  string
+	spinner  spinner.Model
+	work     func() (tea.Cmd, error)
+	done     chan workDoneMsg
+	finished bool
 }
 
 // workDoneMsg reports task completion.
@@ -40,10 +43,14 @@ func (w *workScreen) Init() tea.Cmd {
 	if w.work == nil {
 		return nil
 	}
-	return tea.Batch(w.spinner.Tick, func() tea.Msg {
-		next, err := w.work()
-		return workDoneMsg{err: err, next: next}
-	})
+	if w.done == nil {
+		w.done = make(chan workDoneMsg, 1)
+		go func() {
+			next, err := w.work()
+			w.done <- workDoneMsg{err: err, next: next}
+		}()
+	}
+	return w.spinner.Tick
 }
 
 func (w *workScreen) SetSize(width, height int) {
@@ -52,7 +59,7 @@ func (w *workScreen) SetSize(width, height int) {
 }
 
 func (w *workScreen) Help() string {
-	return "working… • b back • q quit"
+	return renderHelpLine(0, keyEscBack, keyCtrlCQuit)
 }
 
 func (w *workScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
@@ -60,31 +67,66 @@ func (w *workScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	case spinner.TickMsg:
 		var cmd tea.Cmd
 		w.spinner, cmd = w.spinner.Update(msg)
+		if result, ok := w.pollDone(); ok {
+			return w.handleWorkDone(result)
+		}
 		return w, cmd
 	case workDoneMsg:
-		if msg.err != nil {
-			return w, openModalCmd(newErrorModal(
-				"Operation failed",
-				[]string{msg.err.Error()},
-				"work-error",
-			))
-		}
-		if msg.next != nil {
-			return w, msg.next
-		}
-		return w, openModalCmd(newErrorModal(
-			"Done",
-			[]string{"Operation completed successfully."},
-			"work-done",
-		))
+		return w.handleWorkDone(msg)
+	}
+	if result, ok := w.pollDone(); ok {
+		return w.handleWorkDone(result)
 	}
 	return w, nil
 }
 
 func (w *workScreen) View() string {
-	line := fmt.Sprintf("%s %s", w.spinner.View(), w.message)
+	indicator := strings.TrimSpace(w.spinner.View())
+	if indicator == "" {
+		indicator = "..."
+	}
+	line := fmt.Sprintf("%s %s", indicator, w.message)
 	if w.title == "" {
 		return line
 	}
 	return w.title + "\n\n" + line
+}
+
+// pollDone consumes the async work result once available.
+func (w *workScreen) pollDone() (workDoneMsg, bool) {
+	if w == nil || w.done == nil || w.finished {
+		return workDoneMsg{}, false
+	}
+	select {
+	case result := <-w.done:
+		w.finished = true
+		return result, true
+	default:
+		return workDoneMsg{}, false
+	}
+}
+
+// handleWorkDone returns commands for completed async work.
+func (w *workScreen) handleWorkDone(msg workDoneMsg) (screen, tea.Cmd) {
+	if msg.err != nil {
+		return w, tea.Batch(
+			popScreenCmd(),
+			openModalCmd(newErrorModal(
+				"Operation failed",
+				[]string{msg.err.Error()},
+				"work-error",
+			)),
+		)
+	}
+	if msg.next != nil {
+		return w, msg.next
+	}
+	return w, tea.Batch(
+		popScreenCmd(),
+		openModalCmd(newErrorModal(
+			"Done",
+			[]string{"Operation completed successfully."},
+			"work-done",
+		)),
+	)
 }

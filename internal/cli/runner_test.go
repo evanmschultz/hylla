@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/evanmschultz/hylla/internal/cli/tui"
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
@@ -59,14 +61,24 @@ func TestRunner_Run_NoArgs(t *testing.T) {
 	originalPath := os.Getenv("PATH")
 	t.Setenv("PATH", pathDir)
 	t.Cleanup(func() { _ = os.Setenv("PATH", originalPath) })
+	originalRunInteractive := runInteractiveApp
+	called := false
+	runInteractiveApp = func(_ context.Context, _ tui.Service) error {
+		called = true
+		return errors.New("interactive stub")
+	}
+	t.Cleanup(func() { runInteractiveApp = originalRunInteractive })
 
 	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.DefaultConfig()}
 	err := runner.Run(contextBackground(), []string{})
 	if err == nil {
-		t.Fatalf("expected interactive error in non-tty test environment")
+		t.Fatalf("expected interactive error from stubbed run")
 	}
-	if !strings.Contains(err.Error(), "TTY") && !strings.Contains(err.Error(), "tty") {
-		t.Fatalf("expected tty error, got %v", err)
+	if !strings.Contains(err.Error(), "interactive stub") {
+		t.Fatalf("expected stubbed interactive error, got %v", err)
+	}
+	if !called {
+		t.Fatalf("expected interactive runner to be called")
 	}
 }
 

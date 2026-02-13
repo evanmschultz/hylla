@@ -24,6 +24,11 @@
 #     base_url = ""
 
 [cli]
+    # Optional explicit override for CLI + TUI logs (append mode).
+    # When empty, Hylla chooses:
+    # - source clone/dev run: <repo>/.hylla/logs/hylla.log
+    # - installed app run:    <OS user config dir>/hylla/logs/hylla.log
+    log_file  = ""
     log_level = "info"
 
 [providers.openai]
@@ -47,6 +52,8 @@
     timeout      = "30s"
 
 [chat]
+    # Chat output token cap. Raise for long graph-context responses.
+    max_tokens   = 8192
     provider_ref = "openai"
     model        = "gpt-4o-mini-2024-07-18"
 

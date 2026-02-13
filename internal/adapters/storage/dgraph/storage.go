@@ -925,6 +925,21 @@ func (s *Storage) getClient(ctx context.Context) (*Client, error) {
 	return client, nil
 }
 
+// Close releases the lazily initialized Dgraph client.
+func (s *Storage) Close() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	client := s.client
+	s.client = nil
+	s.mu.Unlock()
+	if client == nil {
+		return nil
+	}
+	return client.Close()
+}
+
 // writeType emits a dgraph.type triple for a subject.
 func writeType(b *strings.Builder, subject, dgraphType string) {
 	if subject == "" || dgraphType == "" {

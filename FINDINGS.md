@@ -11,6 +11,27 @@ Graph: local
 - Verify summary/docstring quality for every node (or record absence/failures).
 - Cross-check edge accuracy against source code and ensure examples include code edges.
 
+## Current Code Status (verified)
+- Verified_at_utc: 2026-02-07T06:36:06Z
+- Checked_commit: 71b6070
+- Scope: repository code audit against findings-derived issues (no new ingest run in this section).
+
+| Issue | Status | Notes |
+| --- | --- | --- |
+| GoDoc-only docstring extraction | not_fixed | `decl.Doc` is still accepted directly, so non-GoDoc leading comments can become docstrings. |
+| External docs are docstrings (not hover payloads) | partially_fixed | External docs are sourced from parsed docstrings, but hover code path still exists as dead code. |
+| Remove hover for external docs | not_fixed | `fileCache.ExternalDoc` remains present and callable, though currently unused. |
+| Prompt external docs must be docstring-only (no dependency placeholders) | not_fixed | Prompt builder still injects dependency-name entries with empty summaries. |
+| Selector-level external doc mapping correctness | not_fixed | Mapping can still drift for external symbols; no guard/fix landed. |
+| important_comments marker enforcement (TODO/FIXME/DEPRECATED/WARNING/NOTE) | not_fixed | Guardrail still validates source presence but not marker policy. |
+| Prompt budget behavior (drop-only + 70% cap + failure artifact) | fixed | Behavior matches expected design. |
+| Graph nav duplicate exposure | not_fixed | Tool still returns raw `response` alongside deduped `results`; clients can still show duplicates if they read raw payload. |
+| Retrieval regression metrics harness | not_fixed | No automated hit-rate/MRR regression harness found. |
+
+Current quality call:
+- Findings remain directionally correct, but most proposed fixes are still pending implementation.
+- The only clearly implemented behavior from the fixes list is prompt-budget enforcement.
+
 ## Run Log
 
 ### Step 0: Rerun Setup

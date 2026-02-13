@@ -40,6 +40,9 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 	if r == nil {
 		return fmt.Errorf("runner is nil")
 	}
+	if r.logger != nil {
+		r.logger.Debug("runner invocation", "args", args)
+	}
 
 	if errs := preflightErrors(); len(errs) > 0 {
 		return fmt.Errorf("preflight failed:\n- %s", strings.Join(errs, "\n- "))
@@ -58,7 +61,13 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
+		if r.logger != nil {
+			r.logger.Error("runner command failed", "err", err, "args", args)
+		}
 		return err
+	}
+	if r.logger != nil {
+		r.logger.Debug("runner command completed", "args", args)
 	}
 	return nil
 }

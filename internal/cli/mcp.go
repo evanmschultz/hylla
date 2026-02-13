@@ -104,6 +104,14 @@ func newMCPServer(logger ports.Logger, storage ports.StoragePort, config core.Co
 	}, nil
 }
 
+// close releases graph-backed resources owned by the MCP server.
+func (s *mcpServer) close() error {
+	if s == nil || s.registry == nil {
+		return nil
+	}
+	return s.registry.close()
+}
+
 // serve starts the MCP server using the requested transport.
 func (s *mcpServer) serve(ctx context.Context, options mcpOptions) error {
 	if s == nil {

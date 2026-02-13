@@ -11,6 +11,7 @@ import (
 // menuOption describes a selectable menu action.
 type menuOption struct {
 	Label    string
+	LabelFn  func() string
 	Selected func() tea.Cmd
 }
 
@@ -47,9 +48,9 @@ func (m *menuScreen) Help() string {
 		return m.help
 	}
 	if m.hideBackKey {
-		return "↑/↓ move • enter select • q quit"
+		return renderHelpLine(m.width, keyUpDownMove, keyEnterSelect, keyCtrlCQuit)
 	}
-	return "↑/↓ move • enter select • b back • q quit"
+	return renderHelpLine(m.width, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
 }
 
 func (m *menuScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
@@ -78,29 +79,43 @@ func (m *menuScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 func (m *menuScreen) View() string {
 	var lines []string
 	if strings.TrimSpace(m.title) != "" {
-		lines = append(lines, m.title)
+		lines = append(lines, titleStyle().Render(m.title))
 	}
 	if intro := strings.TrimSpace(m.intro); intro != "" {
 		if len(lines) > 0 {
 			lines = append(lines, "")
 		}
-		lines = append(lines, intro)
+		lines = append(lines, introStyle().Render(intro))
 	}
 	if len(m.bullets) > 0 {
 		lines = append(lines, "")
-		lines = append(lines, m.bullets...)
+		for _, bullet := range m.bullets {
+			lines = append(lines, bulletStyle().Render(bullet))
+		}
 	}
 	if hint := strings.TrimSpace(m.hint); hint != "" {
 		lines = append(lines, "")
-		lines = append(lines, hint)
+		lines = append(lines, hintStyle().Render(hint))
 	}
 	lines = append(lines, "")
 	for i, option := range m.options {
 		cursor := " "
+		style := plainOptionStyle()
 		if i == m.cursor {
 			cursor = ">"
+			style = selectedOptionStyle()
 		}
-		lines = append(lines, fmt.Sprintf("%s %s", cursor, option.Label))
+		lines = append(lines, style.Render(fmt.Sprintf("%s %s", cursor, option.label())))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// label resolves a menu option label, preferring a dynamic function when present.
+func (m menuOption) label() string {
+	if m.LabelFn != nil {
+		if value := strings.TrimSpace(m.LabelFn()); value != "" {
+			return value
+		}
+	}
+	return m.Label
 }

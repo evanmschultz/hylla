@@ -7,12 +7,12 @@ import tea "github.com/charmbracelet/bubbletea"
 func newMainMenu(service Service, store *chatStore, guide string) screen {
 	return &menuScreen{
 		id:    screenMainMenu,
-		title: "What do you want to do?",
+		title: hyllaASCIIBanner(),
 		intro: "Hylla ingests source repositories into a queryable graph, then serves that data via MCP.",
 		bullets: []string{
 			"- Chat: talk with Hylla or a graph-backed chat.",
 			"- Ingest a repo (inspect): build or refresh a repo snapshot in the graph.",
-			"- Run MCP server: expose the graph over MCP for agents and tools.",
+			"- Run/manage MCP server: expose the graph and manage running MCP servers.",
 			"- Start Dgraph (Docker): launch a local Dgraph container for ingest + MCP.",
 			"- View running instances: check MCP + Dgraph status.",
 			"- Print LLM config: show the resolved provider/model settings.",
@@ -22,7 +22,6 @@ func newMainMenu(service Service, store *chatStore, guide string) screen {
 		hint:        "Advanced overrides are available as CLI flags. Run `hylla inspect --help` to use them.",
 		options:     mainMenuOptions(service, store, guide),
 		cursor:      0,
-		help:        "↑/↓ move • enter select • q quit",
 		hideBackKey: true,
 	}
 }
@@ -42,7 +41,7 @@ func mainMenuOptions(service Service, store *chatStore, guide string) []menuOpti
 			},
 		},
 		{
-			Label: "Run MCP server",
+			Label: "Run/manage MCP server",
 			Selected: func() tea.Cmd {
 				return pushScreenCmd(newMCPScreen(service))
 			},
@@ -88,16 +87,12 @@ func mainMenuOptions(service Service, store *chatStore, guide string) []menuOpti
 
 // newChatMenu builds the chat menu.
 func newChatMenu(service Service, store *chatStore, guide string) screen {
-	resumeLabel := "Resume chat"
-	if store == nil || store.count() == 0 {
-		resumeLabel = "Resume chat (no chats yet)"
-	}
 	return &menuScreen{
 		id:    screenChatMenu,
 		title: "Chat options",
 		intro: "Start a new chat or resume an existing session.",
 		bullets: []string{
-			"- Chat with a graph: pick one or more graphs and ask questions.",
+			"- Chat with a graph: select running MCP server(s) and ask questions against served graphs.",
 			"- Getting started: chat with the embedded Hylla guide.",
 		},
 		options: []menuOption{
@@ -120,7 +115,9 @@ func newChatMenu(service Service, store *chatStore, guide string) screen {
 				},
 			},
 			{
-				Label: resumeLabel,
+				LabelFn: func() string {
+					return resumeChatLabel(store)
+				},
 				Selected: func() tea.Cmd {
 					if store == nil || store.count() == 0 {
 						return nil
@@ -136,6 +133,24 @@ func newChatMenu(service Service, store *chatStore, guide string) screen {
 			},
 		},
 		cursor: 0,
-		help:   "↑/↓ move • enter select • b back • q quit",
 	}
+}
+
+// resumeChatLabel returns the dynamic resume-chat menu label.
+func resumeChatLabel(store *chatStore) string {
+	if store == nil || store.count() == 0 {
+		return "Resume chat (no chats yet)"
+	}
+	return "Resume chat"
+}
+
+// hyllaASCIIBanner returns the primary main-menu title banner.
+func hyllaASCIIBanner() string {
+	return ` _   _       _ _
+| | | |_   _| | | __ _
+| |_| | | | | | |/ _  |
+|  _  | |_| | | | (_| |
+|_| |_|\__, |_|_|\__,_|
+       |___/
+`
 }

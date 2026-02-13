@@ -28,6 +28,8 @@ type Service interface {
 	StopMCP(ctx context.Context, id string) error
 	// MCPInstances returns the current MCP server instances.
 	MCPInstances() []MCPInstance
+	// MCPChatCompletion runs graph chat through one or more running MCP servers.
+	MCPChatCompletion(ctx context.Context, req MCPChatRequest) (string, error)
 	// InspectInstances returns the current ingest instances.
 	InspectInstances() []InspectInstance
 	// StartInspect launches an ingest run and returns a running instance.
@@ -93,9 +95,22 @@ type MCPInstance struct {
 	ID         string
 	ListenAddr string
 	Endpoint   string
+	GraphRefs  []string
 	StartedAt  time.Time
 	Status     string
 	Logs       LogBuffer
+}
+
+// MCPChatRequest captures a graph chat request routed through MCP tool calls.
+type MCPChatRequest struct {
+	InstanceIDs []string
+	Query       string
+	Prompt      string
+	ProviderRef string
+	Model       string
+	MaxTokens   int
+	Temperature float64
+	Timeout     time.Duration
 }
 
 // InspectPlan captures an ingest request from the TUI.

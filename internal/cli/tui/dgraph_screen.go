@@ -53,7 +53,7 @@ func (d *dgraphScreen) SetSize(width, height int) {
 }
 
 func (d *dgraphScreen) Help() string {
-	return "↑/↓ move • enter select • b back • q quit"
+	return renderHelpLine(0, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
 }
 
 func (d *dgraphScreen) Update(msg tea.Msg) (screen, tea.Cmd) {

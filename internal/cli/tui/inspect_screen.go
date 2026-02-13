@@ -52,7 +52,7 @@ func (i *inspectScreen) SetSize(width, height int) {
 }
 
 func (i *inspectScreen) Help() string {
-	return "↑/↓ move • enter select • b back • q quit"
+	return renderHelpLine(0, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
 }
 
 func (i *inspectScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
@@ -535,7 +535,7 @@ func (i *inspectScreen) startInspectCmd(plan InspectPlan, replace bool) (tea.Cmd
 	if instance == nil {
 		return nil, fmt.Errorf("inspect did not start")
 	}
-	logScreen := newLogScreen("Ingest logs", instance.Logs, instance.Done, nil)
+	logScreen := newLogScreenWithMeta("Ingest logs", instance.Logs, instance.Done, nil, i.service, "ingest", instance.ID)
 	if replace {
 		return replaceScreenCmd(logScreen), nil
 	}

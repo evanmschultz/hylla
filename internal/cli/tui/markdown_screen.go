@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
+	"github.com/charmbracelet/glamour/styles"
 )
 
 // markdownScreen renders markdown content in a viewport.
@@ -18,6 +19,7 @@ type markdownScreen struct {
 	renderer *glamour.TermRenderer
 	viewport viewport.Model
 	ready    bool
+	width    int
 }
 
 func newMarkdownScreen(id screenID, title string, content string) screen {
@@ -33,6 +35,7 @@ func (m *markdownScreen) ID() screenID { return m.id }
 func (m *markdownScreen) Init() tea.Cmd { return nil }
 
 func (m *markdownScreen) SetSize(width, height int) {
+	m.width = width
 	if m.viewport.Width == 0 {
 		m.viewport = viewport.New(width, height)
 	}
@@ -49,7 +52,7 @@ func (m *markdownScreen) SetSize(width, height int) {
 	m.ready = true
 	if m.renderer == nil {
 		renderer, err := glamour.NewTermRenderer(
-			glamour.WithAutoStyle(),
+			glamour.WithStandardStyle(styles.DarkStyle),
 			glamour.WithWordWrap(width-4),
 		)
 		if err == nil {
@@ -60,7 +63,7 @@ func (m *markdownScreen) SetSize(width, height int) {
 }
 
 func (m *markdownScreen) Help() string {
-	return "↑/↓ scroll • b back • q quit"
+	return renderHelpLine(m.width, keyUpDownScroll, keyEscBack, keyCtrlCQuit)
 }
 
 func (m *markdownScreen) Update(msg tea.Msg) (screen, tea.Cmd) {

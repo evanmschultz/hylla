@@ -9,7 +9,7 @@ Welcome to Hylla! This is a short, embedded guide that will evolve into the full
 2. Ingest a repo:
    - `hylla` → Ingest a repo (inspect)
 3. Run MCP:
-   - `hylla` → Run MCP server
+   - `hylla` → Run/manage MCP server
 
 ## Next Steps
 

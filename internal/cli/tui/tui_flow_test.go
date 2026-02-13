@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
@@ -44,12 +45,13 @@ func TestChatScreen_SubmitMessageFlow(t *testing.T) {
 	}
 	store := newChatStore()
 	store.add(&chatSession{
-		ID:        "chat-01",
-		Kind:      chatKindGraph,
-		GraphRefs: []string{"local"},
-		Provider:  "openai",
-		Model:     "gpt-4o-mini",
-		Viewport:  defaultViewport(),
+		ID:         "chat-01",
+		Kind:       chatKindGraph,
+		MCPServers: []string{"mcp-1"},
+		GraphRefs:  []string{"local"},
+		Provider:   "openai",
+		Model:      "gpt-4o-mini",
+		Viewport:   defaultViewport(),
 	})
 	store.setActive(0)
 	screen := newChatScreen(service, store).(*chatScreen)
@@ -63,9 +65,16 @@ func TestChatScreen_SubmitMessageFlow(t *testing.T) {
 		t.Fatalf("expected submit cmd")
 	}
 	msg := cmd()
-	screen.Update(msg)
+	processCmdMsg(t, screen, msg, 0)
+	for i := 0; i < 12; i++ {
+		screen.Update(chatStreamTickMsg{})
+	}
 	if view := screen.View(); view == "" {
 		t.Fatalf("expected view content")
+	}
+	session := store.activeSession()
+	if session == nil || len(session.Messages) < 2 {
+		t.Fatalf("expected user and assistant messages")
 	}
 	screen.closeActive()
 }
@@ -88,7 +97,7 @@ func TestChatSetupScreen_GraphFlow(t *testing.T) {
 	screen.customModel = "gpt-4o-mini"
 	screen.form.State = huh.StateCompleted
 	screen.Update(nil)
-	screen.graphRefs = []string{"local"}
+	screen.mcpServers = []string{"mcp-1"}
 	screen.form.State = huh.StateCompleted
 	screen.Update(nil)
 	screen.resetForm()
@@ -253,6 +262,7 @@ func newStubServiceForTUI(t *testing.T) *stubService {
 		Chat: core.ChatConfig{
 			ProviderRef: "openai",
 			Model:       "gpt-4o-mini",
+			MaxTokens:   core.DefaultChatMaxTokens,
 		},
 		Enrichment: core.EnrichmentConfig{
 			ProviderRef: "openai",
@@ -264,7 +274,17 @@ func newStubServiceForTUI(t *testing.T) *stubService {
 		},
 	}
 	return &stubService{
-		config:  config,
+		config: config,
+		mcpInstances: []MCPInstance{
+			{
+				ID:         "mcp-1",
+				ListenAddr: ":8090",
+				Endpoint:   "/mcp",
+				GraphRefs:  []string{"local"},
+				Status:     "running",
+				Logs:       &stubLogBuffer{content: "mcp logs"},
+			},
+		},
 		envPath: filepath.Join(t.TempDir(), ".env"),
 	}
 }
@@ -272,4 +292,34 @@ func newStubServiceForTUI(t *testing.T) *stubService {
 // defaultViewport creates a basic viewport for chat sessions.
 func defaultViewport() viewport.Model {
 	return viewport.New(0, 0)
+}
+
+// processCmdMsg applies command output, including batched command messages.
+func processCmdMsg(t *testing.T, screen *chatScreen, msg tea.Msg, depth int) {
+	t.Helper()
+	if depth > 32 {
+		return
+	}
+	switch batch := msg.(type) {
+	case tea.BatchMsg:
+		for _, cmd := range batch {
+			if cmd == nil {
+				continue
+			}
+			next := cmd()
+			if _, ok := next.(spinner.TickMsg); ok {
+				continue
+			}
+			processCmdMsg(t, screen, next, depth+1)
+		}
+	default:
+		_, next := screen.Update(msg)
+		if next != nil {
+			nextMsg := next()
+			if _, ok := nextMsg.(spinner.TickMsg); ok {
+				return
+			}
+			processCmdMsg(t, screen, nextMsg, depth+1)
+		}
+	}
 }

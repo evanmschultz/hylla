@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -96,10 +97,29 @@ func run(ctx context.Context, args []string, deps runDependencies) error {
 		log.Error("hylla config load failed", "err", err)
 		return err
 	}
+	primaryWriter := io.Writer(os.Stderr)
+	if suppressTerminalLogsForArgs(remaining) {
+		primaryWriter = io.Discard
+	}
+	writer, closer, err := cli.CombineLogOutputs(primaryWriter, config.CLI.LogFile)
+	if err != nil {
+		log.Error("hylla log file init failed", "err", err, "log_file", config.CLI.LogFile)
+		return err
+	}
+	if closer != nil {
+		defer func() {
+			if closeErr := closer.Close(); closeErr != nil {
+				fmt.Fprintf(os.Stderr, "hylla: close log file: %v\n", closeErr)
+			}
+		}()
+	}
+	log = deps.newLogger(writer)
+	log.Debug("hylla cli globals parsed", "config_path", options.ConfigPath, "log_level_flag", options.LogLevel, "log_file", config.CLI.LogFile, "remaining_args", remaining)
 	if err := deps.applyLogLevel(log, config.CLI.LogLevel); err != nil {
 		log.Error("hylla log level failed", "err", err)
 		return err
 	}
+	log.Info("hylla cli starting", "dgraph_addr", config.Dgraph.Addr)
 	path := deps.schemaPath()
 	schema, err := deps.loadSchemaFile(path)
 	if err != nil {
@@ -117,7 +137,17 @@ func run(ctx context.Context, args []string, deps runDependencies) error {
 	}
 	runner := deps.newRunner(log, storage, config, schema, options)
 	if err := runner.Run(ctx, remaining); err != nil {
+		log.Error("hylla cli failed", "err", err)
 		return err
 	}
+	log.Info("hylla cli completed")
 	return nil
+}
+
+// suppressTerminalLogsForArgs reports whether command output should avoid writing logger lines to stderr.
+func suppressTerminalLogsForArgs(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	return strings.TrimSpace(args[0]) == "interactive"
 }

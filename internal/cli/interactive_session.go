@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -101,13 +102,24 @@ func (s *interactiveSession) startMCPServer(ctx context.Context, options mcpOpti
 	s.nextServerID++
 	instanceID := fmt.Sprintf("mcp-%02d", s.nextServerID)
 	logs := newLogBuffer(2000)
-	log := logger.New(logs)
-	log.SetPrefix(instanceID)
-	runtime, err := s.runner.buildMCPRuntime(ctx, options, log)
+	writer, logCloser, err := CombineLogOutputs(logs, s.runner.config.CLI.LogFile)
 	if err != nil {
 		return nil, err
 	}
+	log := logger.New(writer)
+	log.SetPrefix(instanceID)
+	log.Info("interactive mcp start requested", "listen_addr", options.ListenAddr, "endpoint", options.EndpointPath, "graph_refs", options.GraphRefs)
+	runtime, err := s.runner.buildMCPRuntime(ctx, options, log)
+	if err != nil {
+		if logCloser != nil {
+			_ = logCloser.Close()
+		}
+		return nil, err
+	}
 	if err := ensureTCPAddrAvailable(runtime.listenAddr); err != nil {
+		if logCloser != nil {
+			_ = logCloser.Close()
+		}
 		return nil, err
 	}
 	errCh := make(chan error, 1)
@@ -122,6 +134,7 @@ func (s *interactiveSession) startMCPServer(ctx context.Context, options mcpOpti
 		StartedAt:  time.Now(),
 		Logs:       logs,
 		logger:     log,
+		logCloser:  logCloser,
 		errCh:      errCh,
 		server:     runtime.httpServer,
 	}
@@ -158,6 +171,7 @@ type mcpInstance struct {
 	StartedAt  time.Time                       // StartedAt is when the server started.
 	Logs       *logBuffer                      // Logs captures server output.
 	logger     ports.Logger                    // logger emits log output.
+	logCloser  io.Closer                       // logCloser closes optional file log output.
 	errCh      chan error                      // errCh captures server exit errors.
 	server     *mcpserver.StreamableHTTPServer // server handles shutdown.
 	stopOnce   bool                            // stopOnce guards stop calls.
@@ -189,6 +203,7 @@ func (m *mcpInstance) isStopped() bool {
 			m.stopErr = err
 		}
 		m.stopOnce = true
+		m.closeLogOutput()
 		return true
 	default:
 		return m.stopOnce
@@ -201,10 +216,12 @@ func (m *mcpInstance) stop(ctx context.Context) error {
 		return nil
 	}
 	if m.stopOnce {
+		m.closeLogOutput()
 		return m.stopErr
 	}
 	if m.server == nil {
 		m.stopOnce = true
+		m.closeLogOutput()
 		return nil
 	}
 	if ctx == nil {
@@ -214,5 +231,15 @@ func (m *mcpInstance) stop(ctx context.Context) error {
 		m.stopErr = err
 	}
 	m.stopOnce = true
+	m.closeLogOutput()
 	return m.stopErr
+}
+
+// closeLogOutput closes optional file-backed log output.
+func (m *mcpInstance) closeLogOutput() {
+	if m == nil || m.logCloser == nil {
+		return
+	}
+	_ = m.logCloser.Close()
+	m.logCloser = nil
 }

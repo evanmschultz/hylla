@@ -9,6 +9,7 @@ import (
 
 	"github.com/evanmschultz/hylla/internal/cli/tui"
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/mark3labs/mcp-go/mcp"
 )
 
 // TestIsDgraphContainerRunning verifies status string detection.
@@ -117,6 +118,23 @@ func TestTUIService_Config_Uninitialized(t *testing.T) {
 	if config.Dgraph.Addr != "" {
 		t.Fatalf("expected empty dgraph addr, got %q", config.Dgraph.Addr)
 	}
+}
+
+// TestTUIService_LogHelpers verifies log helper methods are nil-safe.
+func TestTUIService_LogHelpers(t *testing.T) {
+	var nilService *tuiService
+	nilService.logInfo("info message")
+	nilService.logDebug("debug message")
+	nilService.logWarn("warn message")
+	nilService.Debug("debug message")
+	nilService.Warn("warn message")
+
+	service := newTUIService(&Runner{logger: &stubLogger{}})
+	service.logInfo("info message")
+	service.logDebug("debug message")
+	service.logWarn("warn message")
+	service.Debug("debug message")
+	service.Warn("warn message")
 }
 
 // TestTUIService_ListDgraphContainers verifies container status formatting.
@@ -362,10 +380,250 @@ func TestTUIService_StartMCP_Uninitialized(t *testing.T) {
 	}
 }
 
+// TestTUIService_StartMCP_DuplicateEndpoint verifies duplicate in-session MCP starts are rejected.
+func TestTUIService_StartMCP_DuplicateEndpoint(t *testing.T) {
+	service := newTUIService(&Runner{config: core.Config{}})
+	service.session.mcpInstances = []*mcpInstance{{
+		ID:         "mcp-01",
+		ListenAddr: ":8090",
+		Endpoint:   "/mcp",
+		errCh:      make(chan error, 1),
+	}}
+	_, err := service.StartMCP(context.Background(), tui.MCPOptions{
+		ListenAddr: ":8090",
+		Endpoint:   "/mcp",
+	})
+	if err == nil {
+		t.Fatalf("expected duplicate endpoint error")
+	}
+	if !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// TestTUIService_ResolveRepoVersion_Uninitialized verifies guardrail errors for missing services.
+func TestTUIService_ResolveRepoVersion_Uninitialized(t *testing.T) {
+	var service *tuiService
+	if _, err := service.ResolveRepoVersion(context.Background(), "https://github.com/charmbracelet/fang.git", ""); err == nil {
+		t.Fatalf("expected resolve repo version error")
+	}
+}
+
+// TestTUIService_SearchContext_Uninitialized verifies guardrail errors for missing services.
+func TestTUIService_SearchContext_Uninitialized(t *testing.T) {
+	var service *tuiService
+	if _, err := service.SearchContext(context.Background(), tui.SearchRequest{}); err == nil {
+		t.Fatalf("expected search context error")
+	}
+}
+
+// TestTUIService_ChatCompletion_Uninitialized verifies guardrail errors for missing services.
+func TestTUIService_ChatCompletion_Uninitialized(t *testing.T) {
+	var service *tuiService
+	if _, err := service.ChatCompletion(context.Background(), tui.ChatRequest{}); err == nil {
+		t.Fatalf("expected chat completion error")
+	}
+}
+
+// TestTUIService_MCPChatCompletion_Uninitialized verifies guardrail errors for missing services.
+func TestTUIService_MCPChatCompletion_Uninitialized(t *testing.T) {
+	var service *tuiService
+	if _, err := service.MCPChatCompletion(context.Background(), tui.MCPChatRequest{}); err == nil {
+		t.Fatalf("expected mcp chat completion error")
+	}
+}
+
 // TestTUIService_StartInspect_Uninitialized verifies guardrail errors for missing services.
 func TestTUIService_StartInspect_Uninitialized(t *testing.T) {
 	var service *tuiService
 	if _, err := service.StartInspect(context.Background(), tui.InspectPlan{}); err == nil {
 		t.Fatalf("expected start inspect error")
 	}
+}
+
+// TestTruncateForLog verifies preview truncation semantics.
+func TestTruncateForLog(t *testing.T) {
+	value := truncateForLog("line one\nline two", 64)
+	if !strings.Contains(value, "\\n") {
+		t.Fatalf("expected newline escape, got %q", value)
+	}
+	truncated := truncateForLog("line one\nline two", 8)
+	if !strings.HasSuffix(truncated, "...") {
+		t.Fatalf("expected ellipsis suffix, got %q", truncated)
+	}
+}
+
+// TestMCPBaseURL verifies MCP endpoint URL normalization.
+func TestMCPBaseURL(t *testing.T) {
+	if got := mcpBaseURL(":8090", "/mcp"); got != "http://127.0.0.1:8090/mcp" {
+		t.Fatalf("mcpBaseURL = %q", got)
+	}
+	if got := mcpBaseURL("localhost:8090", "mcp"); got != "http://localhost:8090/mcp" {
+		t.Fatalf("mcpBaseURL = %q", got)
+	}
+}
+
+// TestFlattenMCPToolResult verifies text extraction from tool results.
+func TestFlattenMCPToolResult(t *testing.T) {
+	result := &mcp.CallToolResult{
+		Content: []mcp.Content{
+			mcp.NewTextContent("hello"),
+		},
+	}
+	got := flattenMCPToolResult(result)
+	if got != "hello" {
+		t.Fatalf("flattenMCPToolResult = %q, want %q", got, "hello")
+	}
+}
+
+// TestNormalizedGraphRefs verifies graph fallback selection behavior.
+func TestNormalizedGraphRefs(t *testing.T) {
+	got := normalizedGraphRefs([]string{"local", "local", "alt"}, "fallback")
+	if strings.Join(got, ",") != "local,alt" {
+		t.Fatalf("normalizedGraphRefs = %#v", got)
+	}
+	got = normalizedGraphRefs(nil, "fallback")
+	if len(got) != 1 || got[0] != "fallback" {
+		t.Fatalf("normalizedGraphRefs fallback = %#v", got)
+	}
+}
+
+// TestDedupeStringList verifies value deduplication and trimming.
+func TestDedupeStringList(t *testing.T) {
+	got := dedupeStringList([]string{" a ", "a", "b", ""})
+	if strings.Join(got, ",") != "a,b" {
+		t.Fatalf("dedupeStringList = %#v", got)
+	}
+}
+
+// TestInitializeMCPClient_Nil verifies nil client guardrails.
+func TestInitializeMCPClient_Nil(t *testing.T) {
+	if err := initializeMCPClient(context.Background(), nil); err == nil {
+		t.Fatalf("expected nil client error")
+	}
+}
+
+// TestCollectMCPToolContext_Success verifies MCP tool context aggregation.
+func TestCollectMCPToolContext_Success(t *testing.T) {
+	service := newTUIService(&Runner{
+		config: core.Config{
+			MCP: core.MCPConfig{DefaultGraph: "local"},
+		},
+	})
+	service.session = &tuiSession{
+		runner: service.runner,
+		mcpInstances: []*mcpInstance{
+			{
+				ID:         "mcp-01",
+				ListenAddr: ":8090",
+				Endpoint:   "/mcp",
+				Options: mcpOptions{
+					GraphRefs: []string{"local"},
+				},
+				errCh: make(chan error, 1),
+			},
+		},
+	}
+	stub := &stubMCPClient{
+		initResult: &mcp.InitializeResult{},
+		callResults: []*mcp.CallToolResult{
+			{Content: []mcp.Content{mcp.NewTextContent(`{"hits":[{"file_path":"main.go"}]}`)}},
+		},
+	}
+	originalFactory := newMCPToolClient
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return stub, nil
+	}
+	t.Cleanup(func() { newMCPToolClient = originalFactory })
+
+	contextText, err := service.collectMCPToolContext(context.Background(), []string{"mcp-01"}, "hello")
+	if err != nil {
+		t.Fatalf("collectMCPToolContext: %v", err)
+	}
+	if !strings.Contains(contextText, "MCP mcp-01") {
+		t.Fatalf("expected instance label in context: %q", contextText)
+	}
+	if !strings.Contains(contextText, "main.go") {
+		t.Fatalf("expected tool result content in context: %q", contextText)
+	}
+	if len(stub.calls) != 1 {
+		t.Fatalf("call count = %d, want 1", len(stub.calls))
+	}
+}
+
+// TestCollectMCPToolContext_StoppedInstance verifies selection errors for stopped instances.
+func TestCollectMCPToolContext_StoppedInstance(t *testing.T) {
+	service := newTUIService(&Runner{config: core.Config{}})
+	service.session = &tuiSession{
+		runner: service.runner,
+		mcpInstances: []*mcpInstance{
+			{
+				ID:       "mcp-02",
+				stopOnce: true,
+				errCh:    make(chan error, 1),
+			},
+		},
+	}
+	if _, err := service.collectMCPToolContext(context.Background(), []string{"mcp-02"}, "hello"); err == nil {
+		t.Fatalf("expected stopped instance error")
+	}
+}
+
+// TestMCPChatCompletion_NoInstanceIDs verifies request validation.
+func TestMCPChatCompletion_NoInstanceIDs(t *testing.T) {
+	service := newTUIService(&Runner{config: core.Config{}})
+	service.session = &tuiSession{runner: service.runner}
+	_, err := service.MCPChatCompletion(context.Background(), tui.MCPChatRequest{
+		Query: "hello",
+	})
+	if err == nil {
+		t.Fatalf("expected validation error")
+	}
+}
+
+// stubMCPClient is a deterministic MCP client used for adapter unit tests.
+type stubMCPClient struct {
+	startErr    error
+	initErr     error
+	callErr     error
+	initResult  *mcp.InitializeResult
+	callResults []*mcp.CallToolResult
+	calls       []mcp.CallToolRequest
+}
+
+// Start records transport startup.
+func (s *stubMCPClient) Start(_ context.Context) error {
+	return s.startErr
+}
+
+// Initialize records protocol negotiation and returns a canned result.
+func (s *stubMCPClient) Initialize(_ context.Context, _ mcp.InitializeRequest) (*mcp.InitializeResult, error) {
+	if s.initErr != nil {
+		return nil, s.initErr
+	}
+	if s.initResult != nil {
+		return s.initResult, nil
+	}
+	return &mcp.InitializeResult{
+		ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
+	}, nil
+}
+
+// CallTool records tool calls and returns queued results.
+func (s *stubMCPClient) CallTool(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	s.calls = append(s.calls, req)
+	if s.callErr != nil {
+		return nil, s.callErr
+	}
+	if len(s.callResults) == 0 {
+		return &mcp.CallToolResult{Content: []mcp.Content{mcp.NewTextContent("ok")}}, nil
+	}
+	result := s.callResults[0]
+	s.callResults = s.callResults[1:]
+	return result, nil
+}
+
+// Close closes the stub client.
+func (s *stubMCPClient) Close() error {
+	return nil
 }

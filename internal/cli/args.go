@@ -11,6 +11,7 @@ import (
 // GlobalOptions captures CLI flags that apply to all commands.
 type GlobalOptions struct {
 	ConfigPath string
+	LogFile    string
 	LogLevel   string
 	DgraphAddr string
 	TempDir    string
@@ -49,6 +50,10 @@ func ParseGlobalArgs(args []string) (GlobalOptions, []string, error) {
 			options.LogLevel = strings.TrimSpace(strings.TrimPrefix(arg, "--log-level="))
 			continue
 		}
+		if strings.HasPrefix(arg, "--log-file=") {
+			options.LogFile = strings.TrimSpace(strings.TrimPrefix(arg, "--log-file="))
+			continue
+		}
 		if arg == "--log-level" {
 			value, ok := nextArgValue(args, &i)
 			if !ok {
@@ -56,6 +61,15 @@ func ParseGlobalArgs(args []string) (GlobalOptions, []string, error) {
 				break
 			}
 			options.LogLevel = value
+			continue
+		}
+		if arg == "--log-file" {
+			value, ok := nextArgValue(args, &i)
+			if !ok {
+				remaining = append(remaining, args[i:]...)
+				break
+			}
+			options.LogFile = value
 			continue
 		}
 		if strings.HasPrefix(arg, "--dgraph-addr=") {

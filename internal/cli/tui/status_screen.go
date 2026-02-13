@@ -48,7 +48,7 @@ func (s *statusScreen) SetSize(width, height int) {
 }
 
 func (s *statusScreen) Help() string {
-	return "↑/↓ move • enter select • b back • q quit"
+	return renderHelpLine(0, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
 }
 
 func (s *statusScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
@@ -83,7 +83,7 @@ func (s *statusScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			resetCmd := s.resetForm()
 			return s, tea.Batch(
 				resetCmd,
-				pushScreenCmd(newLogScreen("MCP logs", instance.Logs, nil, stopFn)),
+				pushScreenCmd(newLogScreenWithMeta("MCP logs", instance.Logs, nil, stopFn, s.service, "mcp", instance.ID)),
 			)
 		case statusStopMCP:
 			instance, ok := s.findMCPInstance()
@@ -134,7 +134,7 @@ func (s *statusScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			resetCmd := s.resetForm()
 			return s, tea.Batch(
 				resetCmd,
-				pushScreenCmd(newLogScreen("Ingest logs", instance.Logs, instance.Done, nil)),
+				pushScreenCmd(newLogScreenWithMeta("Ingest logs", instance.Logs, instance.Done, nil, s.service, "ingest", instance.ID)),
 			)
 		}
 	}

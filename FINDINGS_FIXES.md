@@ -22,6 +22,22 @@ Scope: Identify system fixes for Fang ingest/enrichment/retrieval based on the r
 - `external_docs` stores large stdlib/third-party docstrings and prompts can include dependency-name-only placeholders; strict docstring-only policy is not enforced.
 - Graph nav returns duplicates even while reporting dedupe counts.
 - Keyword/hybrid recall for `Execute` is weak.
+
+## Implementation Status (current)
+- Verified_at_utc: 2026-02-07T06:36:06Z
+- Checked_commit: 71b6070
+
+| Proposed fix area | Status | Current code reality |
+| --- | --- | --- |
+| GoDoc-only docstring extraction | not_started | Structural ingest still stores any `decl.Doc` leading comment block. |
+| Remove gopls hover for external docs | not_started | Hover method still exists; currently unused in ingest flow. |
+| External symbol docstring mapping precision | not_started | Fallback lookup/mapping path still unchanged. |
+| Docstring-only prompt external docs | not_started | Empty dependency placeholders still emitted/rendered. |
+| Prompt examples/rules hardening | partial | Prompt instructions mention marker policy, but enforcement remains weak post-parse. |
+| important_comments marker enforcement in guardrails | not_started | Filter checks source inclusion but not TODO/FIXME/DEPRECATED/WARNING/NOTE markers. |
+| Graph-nav duplicate-safe payload contract | not_started | Tool still returns both raw recurse response and deduped results. |
+| Retrieval regression harness (Hit@k/MRR) | not_started | No dedicated automated harness checked in. |
+| Prompt budget truncation/failure artifacts | complete | Drop-only trimming and failure artifact flow are implemented. |
 ## Investigation Log (append-only)
 - 2026-02-06: Initialized fixes doc and captured known issues from rerun findings.
 - 2026-02-06: Confirmed external-doc flow in `internal/ingest/structural/service.go` uses `definitionDocstring` and stdlib docs (`StdlibDoc`) when available. `fileCache.ExternalDoc` (LSP hover) exists but is unused in `buildExternalRelations`, so hover payloads should not be entering `external_docs` via this path.
@@ -44,3 +60,12 @@ Scope: Identify system fixes for Fang ingest/enrichment/retrieval based on the r
 - Strengthen prompt examples in `resources/prompts/blocks/*.tmpl`: add examples that correctly label short-but-accurate docstrings as `accurate/partial`, and examples that reject `important_comments` without TODO/FIXME/DEPRECATED/WARNING/NOTE markers.
 - Graph nav UX: return only deduped `results` (or add a toggle to omit raw `response`) and always include `dedupe` counts; update client callers to consume `results` to prevent duplicate nodes from appearing.
 - Add a lightweight retrieval regression harness (Hit@k/MRR for a fixed target list) to quantify keyword/hybrid recall and catch regressions.
+
+## Priority Order (recommended)
+1. Enforce GoDoc-only docstring capture (high policy impact; low implementation scope).
+2. Enforce docstring-only external-doc prompt payloads (remove empty dependency placeholders).
+3. Remove hover-based external-doc path entirely; require discussion before any reintroduction.
+4. Add marker enforcement for `important_comments` post-filter.
+5. Tighten external symbol docstring mapping for selector keys and add targeted tests.
+6. Lock graph-nav contract to deduped results by default.
+7. Add retrieval regression metrics to prevent silent quality drift.

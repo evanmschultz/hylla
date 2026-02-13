@@ -131,6 +131,11 @@ Status: Complete (2026-01-31)
 -   [ ] Global config support for installable binaries (OS-specific config path + precedence).
 -      - Global config: `${XDG_CONFIG_HOME:-~/.config}/hylla/config.toml`
 -      - Precedence: CLI `--config` > `HYLLA_CONFIG` > nearest repo `.hylla/config.toml` > global config > defaults.
+-   [ ] Runtime home + log/state path policy (dev vs installed parity; no system-root writes).
+-      - Dev/source checkout: keep runtime artifacts local to repo `.hylla/` for dogfooding/debugging.
+-      - Installed binary: use user-scoped OS paths by default (XDG/AppData), with `HYLLA_HOME` override for all runtime artifacts.
+-      - Unify path policy across config/env/logs/tmp so `.env`, logs, caches, and temp clones resolve from one runtime root.
+-      - Keep logs user-scoped by default; stdout/stderr-first for managed/server deployments, file logging configurable via `--log-file` / `HYLLA_LOG_FILE` / `[cli].log_file`.
 -   [ ] MCP tool to file **Hylla-repo** GitHub issues for Hylla-specific problems
       (including missing structured-output models) when a user/agent explicitly
       wants to report something telemetry would not catch.

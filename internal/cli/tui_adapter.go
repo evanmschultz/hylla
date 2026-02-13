@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -12,12 +13,35 @@ import (
 	"github.com/evanmschultz/hylla/internal/adapters/observability/logger"
 	"github.com/evanmschultz/hylla/internal/cli/tui"
 	"github.com/evanmschultz/hylla/internal/core"
+	mcpclient "github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/mcp"
+)
+
+const (
+	// tuiMCPStartTimeout bounds MCP startup preflight to keep the UI responsive.
+	tuiMCPStartTimeout = 20 * time.Second
 )
 
 // tuiService adapts Runner behavior for the Bubble Tea TUI.
 type tuiService struct {
 	runner  *Runner
 	session *tuiSession
+}
+
+// mcpToolClient captures the MCP client operations used by graph chat.
+type mcpToolClient interface {
+	// Start initializes the transport.
+	Start(ctx context.Context) error
+	// Initialize negotiates protocol capabilities.
+	Initialize(ctx context.Context, request mcp.InitializeRequest) (*mcp.InitializeResult, error)
+	// CallTool executes an MCP tool call.
+	CallTool(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error)
+	// Close releases transport resources.
+	Close() error
+}
+
+var newMCPToolClient = func(baseURL string) (mcpToolClient, error) {
+	return mcpclient.NewStreamableHttpClient(baseURL)
 }
 
 // tuiSession tracks running MCP servers and ingest jobs for the TUI.
@@ -47,6 +71,40 @@ func newTUIService(runner *Runner) *tuiService {
 			graphAddrOverrides: map[string]string{},
 		},
 	}
+}
+
+// logInfo emits an info log when the runner logger is configured.
+func (s *tuiService) logInfo(message string, kv ...any) {
+	if s == nil || s.runner == nil || s.runner.logger == nil {
+		return
+	}
+	s.runner.logger.Info(message, kv...)
+}
+
+// logDebug emits a debug log when the runner logger is configured.
+func (s *tuiService) logDebug(message string, kv ...any) {
+	if s == nil || s.runner == nil || s.runner.logger == nil {
+		return
+	}
+	s.runner.logger.Debug(message, kv...)
+}
+
+// logWarn emits a warning log when the runner logger is configured.
+func (s *tuiService) logWarn(message string, kv ...any) {
+	if s == nil || s.runner == nil || s.runner.logger == nil {
+		return
+	}
+	s.runner.logger.Warn(message, kv...)
+}
+
+// Debug emits a debug log line for TUI screen-level instrumentation.
+func (s *tuiService) Debug(message string, kv ...any) {
+	s.logDebug(message, kv...)
+}
+
+// Warn emits a warning log line for TUI screen-level instrumentation.
+func (s *tuiService) Warn(message string, kv ...any) {
+	s.logWarn(message, kv...)
 }
 
 // Config returns the resolved configuration.
@@ -79,6 +137,7 @@ func (s *tuiService) StartDgraph(ctx context.Context, opts tui.DgraphStartOption
 	if s == nil || s.runner == nil {
 		return fmt.Errorf("tui service is not initialized")
 	}
+	s.logInfo("tui dgraph start requested", "name", opts.Name, "grpc_port", opts.GRPCPort, "http_port", opts.HTTPPort, "image", opts.Image, "volume", opts.Volume)
 	options := dgraphStartOptions{
 		Enabled:  true,
 		Name:     strings.TrimSpace(opts.Name),
@@ -274,6 +333,16 @@ func (s *tuiService) StartMCP(ctx context.Context, opts tui.MCPOptions) (*tui.MC
 	if s == nil || s.session == nil || s.runner == nil {
 		return nil, fmt.Errorf("tui service is not initialized")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		startCtx, cancel := context.WithTimeout(ctx, tuiMCPStartTimeout)
+		defer cancel()
+		ctx = startCtx
+	}
+	s.logInfo("tui mcp start requested", "listen_addr", opts.ListenAddr, "endpoint", opts.Endpoint, "graph_refs", opts.GraphRefs, "start_dgraph", opts.StartDgraph)
+	s.logDebug("tui mcp start phase", "phase", "discover_graphs")
 	s.refreshDgraphOverrides(ctx)
 	options := mcpOptions{
 		Transport:    "streamablehttp",
@@ -289,21 +358,70 @@ func (s *tuiService) StartMCP(ctx context.Context, opts tui.MCPOptions) (*tui.MC
 			Volume:   strings.TrimSpace(opts.Dgraph.Volume),
 		},
 	}
+	requestedListenAddr := normalizedMCPListenAddr(options.ListenAddr)
+	requestedEndpoint := normalizedMCPEndpoint(options.EndpointPath)
+	if running := s.findRunningMCPInstanceByEndpoint(requestedListenAddr, requestedEndpoint); running != nil {
+		return nil, fmt.Errorf("mcp server %q is already running at %s%s", running.ID, running.ListenAddr, running.Endpoint)
+	}
 	s.session.nextMCPID++
 	instanceID := fmt.Sprintf("mcp-%02d", s.session.nextMCPID)
 	logs := newLogBuffer(2000)
-	log := logger.New(logs)
-	log.SetPrefix(instanceID)
-	runtime, err := s.runner.buildMCPRuntime(ctx, options, log)
+	writer, logCloser, err := CombineLogOutputs(logs, s.runner.config.CLI.LogFile)
 	if err != nil {
-		return nil, mapDgraphUnavailable(err)
-	}
-	if err := ensureTCPAddrAvailable(runtime.listenAddr); err != nil {
 		return nil, err
 	}
-	errCh := make(chan error, 1)
+	log := logger.New(writer)
+	log.SetPrefix(instanceID)
+	s.logDebug("tui mcp start phase", "phase", "build_runtime", "instance_id", instanceID)
+	type runtimeResult struct {
+		runtime *mcpRuntime
+		err     error
+	}
+	runtimeCh := make(chan runtimeResult, 1)
 	go func() {
-		errCh <- runtime.httpServer.Start(runtime.listenAddr)
+		runtime, runErr := s.runner.buildMCPRuntime(ctx, options, log)
+		runtimeCh <- runtimeResult{runtime: runtime, err: runErr}
+	}()
+	var runtime *mcpRuntime
+	select {
+	case <-ctx.Done():
+		if logCloser != nil {
+			_ = logCloser.Close()
+		}
+		s.logWarn("tui mcp start failed", "phase", "build_runtime", "instance_id", instanceID, "err", ctx.Err())
+		return nil, fmt.Errorf("mcp startup timed out during runtime setup: %w", ctx.Err())
+	case result := <-runtimeCh:
+		runtime = result.runtime
+		err = result.err
+	}
+	if err != nil {
+		if logCloser != nil {
+			_ = logCloser.Close()
+		}
+		mappedErr := mapDgraphUnavailable(err)
+		s.logWarn("tui mcp start failed", "phase", "build_runtime", "instance_id", instanceID, "err", mappedErr)
+		return nil, fmt.Errorf("mcp startup failed during runtime setup: %w", mappedErr)
+	}
+	if err := ensureTCPAddrAvailable(runtime.listenAddr); err != nil {
+		if logCloser != nil {
+			_ = logCloser.Close()
+		}
+		if running := s.findRunningMCPInstanceByEndpoint(runtime.listenAddr, runtime.endpoint); running != nil {
+			return nil, fmt.Errorf("mcp server %q is already running at %s%s", running.ID, running.ListenAddr, running.Endpoint)
+		}
+		s.logWarn("tui mcp start failed", "phase", "bind_listen", "instance_id", instanceID, "listen_addr", runtime.listenAddr, "err", err)
+		return nil, fmt.Errorf("mcp startup failed during listen address check: %w", err)
+	}
+	errCh := make(chan error, 1)
+	s.logDebug("tui mcp start phase", "phase", "serve", "instance_id", instanceID, "listen_addr", runtime.listenAddr, "endpoint", runtime.endpoint)
+	go func() {
+		serveErr := runtime.httpServer.Start(runtime.listenAddr)
+		if serveErr != nil {
+			log.Warn("tui mcp server exited", "instance_id", instanceID, "listen_addr", runtime.listenAddr, "err", serveErr)
+		} else {
+			log.Info("tui mcp server exited", "instance_id", instanceID, "listen_addr", runtime.listenAddr)
+		}
+		errCh <- serveErr
 	}()
 	instance := &mcpInstance{
 		ID:         instanceID,
@@ -313,18 +431,57 @@ func (s *tuiService) StartMCP(ctx context.Context, opts tui.MCPOptions) (*tui.MC
 		StartedAt:  time.Now(),
 		Logs:       logs,
 		logger:     log,
+		logCloser:  logCloser,
 		errCh:      errCh,
 		server:     runtime.httpServer,
 	}
 	s.session.mcpInstances = append(s.session.mcpInstances, instance)
+	s.logInfo("tui mcp started", "instance_id", instanceID, "listen_addr", runtime.listenAddr, "endpoint", runtime.endpoint, "graph_refs", instance.Options.GraphRefs)
 	return &tui.MCPInstance{
 		ID:         instance.ID,
 		ListenAddr: instance.ListenAddr,
 		Endpoint:   instance.Endpoint,
+		GraphRefs:  append([]string{}, instance.Options.GraphRefs...),
 		StartedAt:  instance.StartedAt,
 		Status:     instance.status(),
 		Logs:       instance.Logs,
 	}, nil
+}
+
+// normalizedMCPListenAddr resolves MCP listen defaults used for deduplicating in-session instances.
+func normalizedMCPListenAddr(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ":8090"
+	}
+	return value
+}
+
+// normalizedMCPEndpoint resolves MCP endpoint defaults used for deduplicating in-session instances.
+func normalizedMCPEndpoint(value string) string {
+	value = "/" + strings.TrimLeft(strings.TrimSpace(value), "/")
+	if value == "/" {
+		return "/mcp"
+	}
+	return value
+}
+
+// findRunningMCPInstanceByEndpoint returns a running instance matching listen and endpoint values.
+func (s *tuiService) findRunningMCPInstanceByEndpoint(listenAddr string, endpoint string) *mcpInstance {
+	if s == nil || s.session == nil {
+		return nil
+	}
+	listenAddr = normalizedMCPListenAddr(listenAddr)
+	endpoint = normalizedMCPEndpoint(endpoint)
+	for _, instance := range s.session.mcpInstances {
+		if instance == nil || instance.isStopped() {
+			continue
+		}
+		if normalizedMCPListenAddr(instance.ListenAddr) == listenAddr && normalizedMCPEndpoint(instance.Endpoint) == endpoint {
+			return instance
+		}
+	}
+	return nil
 }
 
 // StopMCP stops a running MCP server instance.
@@ -337,6 +494,7 @@ func (s *tuiService) StopMCP(ctx context.Context, id string) error {
 			continue
 		}
 		if instance.ID == id {
+			s.logInfo("tui mcp stop requested", "instance_id", id)
 			return instance.stop(ctx)
 		}
 	}
@@ -357,12 +515,234 @@ func (s *tuiService) MCPInstances() []tui.MCPInstance {
 			ID:         instance.ID,
 			ListenAddr: instance.ListenAddr,
 			Endpoint:   instance.Endpoint,
+			GraphRefs:  append([]string{}, instance.Options.GraphRefs...),
 			StartedAt:  instance.StartedAt,
 			Status:     instance.status(),
 			Logs:       instance.Logs,
 		})
 	}
 	return instances
+}
+
+// MCPChatCompletion executes graph chat by calling MCP search tools on selected servers,
+// then sending the tool output to the configured chat model.
+func (s *tuiService) MCPChatCompletion(ctx context.Context, req tui.MCPChatRequest) (string, error) {
+	if s == nil || s.runner == nil || s.session == nil {
+		return "", fmt.Errorf("tui service is not initialized")
+	}
+	instanceIDs := dedupeStringList(req.InstanceIDs)
+	if len(instanceIDs) == 0 {
+		return "", fmt.Errorf("no MCP server selected for graph chat")
+	}
+	query := strings.TrimSpace(req.Query)
+	if query == "" {
+		return "", fmt.Errorf("chat query is empty")
+	}
+	s.logDebug("tui mcp chat requested", "instance_ids", instanceIDs, "query_len", len(query))
+	toolContext, err := s.collectMCPToolContext(ctx, instanceIDs, query)
+	if err != nil {
+		return "", err
+	}
+	prompt := strings.TrimSpace(req.Prompt)
+	if prompt == "" {
+		prompt = query
+	}
+	finalPrompt := "You are a Hylla graph assistant. Use MCP tool outputs as primary evidence.\n\n" +
+		"MCP tool output:\n" + toolContext + "\n\n" +
+		"Conversation:\n" + prompt
+	return s.ChatCompletion(ctx, tui.ChatRequest{
+		ProviderRef: req.ProviderRef,
+		Model:       req.Model,
+		Prompt:      finalPrompt,
+		MaxTokens:   req.MaxTokens,
+		Temperature: req.Temperature,
+		Timeout:     req.Timeout,
+	})
+}
+
+// collectMCPToolContext gathers search snippets from selected MCP server instances.
+func (s *tuiService) collectMCPToolContext(ctx context.Context, instanceIDs []string, query string) (string, error) {
+	sections := make([]string, 0, len(instanceIDs))
+	for _, instanceID := range instanceIDs {
+		instance := s.findMCPInstance(instanceID)
+		if instance == nil || instance.isStopped() {
+			return "", fmt.Errorf("selected MCP server %q is not running", instanceID)
+		}
+		baseURL := mcpBaseURL(instance.ListenAddr, instance.Endpoint)
+		client, err := newMCPToolClient(baseURL)
+		if err != nil {
+			return "", fmt.Errorf("connect to MCP server %q at %s: %w", instanceID, baseURL, err)
+		}
+		section, callErr := func() (string, error) {
+			defer func() { _ = client.Close() }()
+			if err := initializeMCPClient(ctx, client); err != nil {
+				return "", fmt.Errorf("initialize MCP server %q: %w", instanceID, err)
+			}
+			graphRefs := normalizedGraphRefs(instance.Options.GraphRefs, s.runner.config.MCP.DefaultGraph)
+			if len(graphRefs) == 0 {
+				graphRefs = []string{""}
+			}
+			results := make([]string, 0, len(graphRefs))
+			for _, graphRef := range graphRefs {
+				args := map[string]any{
+					"query": query,
+					"limit": 6,
+				}
+				if strings.TrimSpace(graphRef) != "" {
+					args["graph_ref"] = graphRef
+				}
+				callReq := mcp.CallToolRequest{
+					Params: mcp.CallToolParams{
+						Name:      "hylla.search.keyword",
+						Arguments: args,
+					},
+				}
+				callResult, err := client.CallTool(ctx, callReq)
+				if err != nil {
+					return "", fmt.Errorf("MCP tool call hylla.search.keyword failed on %q: %w", instanceID, err)
+				}
+				rendered := flattenMCPToolResult(callResult)
+				label := strings.TrimSpace(graphRef)
+				if label == "" {
+					label = "<default>"
+				}
+				results = append(results, fmt.Sprintf("graph_ref=%s\n%s", label, rendered))
+				s.logDebug(
+					"tui mcp chat tool call completed",
+					"instance_id", instanceID,
+					"graph_ref", label,
+					"query_len", len(query),
+					"output_len", len(rendered),
+				)
+			}
+			return fmt.Sprintf("MCP %s (%s%s)\n%s", instanceID, instance.ListenAddr, instance.Endpoint, strings.Join(results, "\n\n")), nil
+		}()
+		if callErr != nil {
+			return "", callErr
+		}
+		sections = append(sections, section)
+	}
+	if len(sections) == 0 {
+		return "", fmt.Errorf("no MCP tool output collected")
+	}
+	return strings.Join(sections, "\n\n"), nil
+}
+
+// findMCPInstance returns the running instance matching a stable ID.
+func (s *tuiService) findMCPInstance(id string) *mcpInstance {
+	if s == nil || s.session == nil {
+		return nil
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	for _, instance := range s.session.mcpInstances {
+		if instance == nil {
+			continue
+		}
+		if instance.ID == id {
+			return instance
+		}
+	}
+	return nil
+}
+
+// initializeMCPClient starts and initializes an MCP client session.
+func initializeMCPClient(ctx context.Context, client mcpToolClient) error {
+	if client == nil {
+		return fmt.Errorf("mcp client is nil")
+	}
+	if err := client.Start(ctx); err != nil {
+		return err
+	}
+	initReq := mcp.InitializeRequest{}
+	initReq.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+	initReq.Params.ClientInfo = mcp.Implementation{
+		Name:    "hylla-tui-chat",
+		Version: "dev",
+	}
+	initReq.Params.Capabilities = mcp.ClientCapabilities{}
+	_, err := client.Initialize(ctx, initReq)
+	return err
+}
+
+// mcpBaseURL normalizes listen/endpoint values into an MCP base URL.
+func mcpBaseURL(listenAddr string, endpoint string) string {
+	listenAddr = strings.TrimSpace(listenAddr)
+	if strings.HasPrefix(listenAddr, ":") {
+		listenAddr = "127.0.0.1" + listenAddr
+	}
+	if !strings.HasPrefix(listenAddr, "http://") && !strings.HasPrefix(listenAddr, "https://") {
+		listenAddr = "http://" + listenAddr
+	}
+	endpoint = "/" + strings.TrimLeft(strings.TrimSpace(endpoint), "/")
+	if endpoint == "/" {
+		endpoint = "/mcp"
+	}
+	return strings.TrimRight(listenAddr, "/") + endpoint
+}
+
+// flattenMCPToolResult converts tool content into plain text for prompt injection/logging.
+func flattenMCPToolResult(result *mcp.CallToolResult) string {
+	if result == nil {
+		return "_no MCP tool output_"
+	}
+	parts := make([]string, 0, len(result.Content)+1)
+	for _, content := range result.Content {
+		text := strings.TrimSpace(mcp.GetTextFromContent(content))
+		if text == "" {
+			raw, err := json.Marshal(content)
+			if err == nil {
+				text = string(raw)
+			}
+		}
+		text = strings.TrimSpace(text)
+		if text != "" {
+			parts = append(parts, text)
+		}
+	}
+	if len(parts) == 0 && result.StructuredContent != nil {
+		raw, err := json.Marshal(result.StructuredContent)
+		if err == nil && len(raw) > 0 {
+			parts = append(parts, string(raw))
+		}
+	}
+	if len(parts) == 0 {
+		return "_no MCP tool output_"
+	}
+	return strings.Join(parts, "\n")
+}
+
+// normalizedGraphRefs deduplicates graph refs while preserving order.
+func normalizedGraphRefs(graphRefs []string, defaultGraph string) []string {
+	refs := dedupeStringList(graphRefs)
+	if len(refs) > 0 {
+		return refs
+	}
+	defaultGraph = strings.TrimSpace(defaultGraph)
+	if defaultGraph == "" {
+		return nil
+	}
+	return []string{defaultGraph}
+}
+
+// dedupeStringList trims and deduplicates values while preserving first-seen order.
+func dedupeStringList(values []string) []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	return out
 }
 
 // InspectInstances returns running inspect runs.
@@ -391,20 +771,31 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 	if s == nil || s.session == nil || s.runner == nil {
 		return nil, fmt.Errorf("tui service is not initialized")
 	}
+	s.logInfo("tui inspect start requested", "repo_dir", plan.RepoDir, "repo_url", plan.RepoURL, "graph_ref", plan.GraphRef, "enrich", plan.Enrich, "run_id", plan.RunID)
 	s.refreshDgraphOverrides(ctx)
 	s.session.nextInspectID++
 	instanceID := fmt.Sprintf("inspect-%02d", s.session.nextInspectID)
 	logs := newLogBuffer(2000)
-	log := logger.New(logs)
+	writer, logCloser, err := CombineLogOutputs(logs, s.runner.config.CLI.LogFile)
+	if err != nil {
+		return nil, err
+	}
+	log := logger.New(writer)
 	log.SetPrefix(instanceID)
 	runner := NewRunner(log, s.runner.storage, s.runner.config, s.runner.schema, s.runner.options)
 	options := inspectOptionsFromPlan(plan)
 	if _, err := resolveInspectDgraphTarget(s.runner.config, options); err != nil {
+		if logCloser != nil {
+			_ = logCloser.Close()
+		}
 		return nil, mapDgraphUnavailable(err)
 	}
 	done := make(chan error, 1)
 	go func() {
 		err := runner.runInspectWithOptions(ctx, options)
+		if logCloser != nil {
+			_ = logCloser.Close()
+		}
 		done <- mapDgraphUnavailable(err)
 	}()
 	instance := &inspectInstance{
@@ -436,6 +827,7 @@ func (s *tuiService) ResolveRepoVersion(ctx context.Context, repoURL string, run
 	if s == nil || s.runner == nil {
 		return tui.RepoVersionOptions{}, fmt.Errorf("tui service is not initialized")
 	}
+	s.logDebug("tui resolve repo version", "repo_url", repoURL, "run_id", runID)
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
 		runID = fmt.Sprintf("inspect-%s", time.Now().UTC().Format("20060102T150405Z"))
@@ -452,7 +844,7 @@ func (s *tuiService) ResolveRepoVersion(ctx context.Context, repoURL string, run
 	if source.RepoURL != "" {
 		release, err := latestGitHubRelease(ctx, source.Owner, source.Name)
 		if err != nil {
-			s.runner.logger.Warn("github latest release lookup failed", "err", err, "repo_url", source.RepoURL)
+			s.logWarn("github latest release lookup failed", "err", err, "repo_url", source.RepoURL)
 		} else {
 			latestRelease = release
 		}
@@ -479,6 +871,7 @@ func (s *tuiService) SearchContext(ctx context.Context, req tui.SearchRequest) (
 	if s == nil || s.runner == nil {
 		return nil, fmt.Errorf("tui service is not initialized")
 	}
+	s.logDebug("tui chat context search", "graph_refs", req.GraphRefs, "query_len", len(strings.TrimSpace(req.Query)), "limit", req.Limit)
 	server, err := newMCPServer(s.runner.logger, s.runner.storage, s.runner.config, s.runner.schema, s.runner.options)
 	if err != nil {
 		return nil, err
@@ -497,10 +890,11 @@ func (s *tuiService) SearchContext(ctx context.Context, req tui.SearchRequest) (
 		if graph == nil {
 			return nil, fmt.Errorf("graph %q not found", graphRef)
 		}
-		exec, err := server.executeKeywordSearch(ctx, graph, graph.storage, core.RepoRef{}, strings.TrimSpace(req.Query), []string{"docstring"}, "any", req.Limit)
+		exec, err := server.executeKeywordSearch(ctx, graph, graph.storage, core.RepoRef{}, strings.TrimSpace(req.Query), nil, "any", req.Limit)
 		if err != nil {
 			return nil, mapDgraphUnavailable(err)
 		}
+		s.logDebug("tui chat context search graph hits", "graph_ref", graphRef, "hits", len(exec.Hits))
 		for _, hit := range exec.Hits {
 			results = append(results, tui.SearchResult{
 				GraphRef:  graphRef,
@@ -513,6 +907,7 @@ func (s *tuiService) SearchContext(ctx context.Context, req tui.SearchRequest) (
 			})
 		}
 	}
+	s.logDebug("tui chat context search completed", "graph_refs", graphRefs, "result_count", len(results))
 	return results, nil
 }
 
@@ -521,6 +916,7 @@ func (s *tuiService) ChatCompletion(ctx context.Context, req tui.ChatRequest) (s
 	if s == nil || s.runner == nil {
 		return "", fmt.Errorf("tui service is not initialized")
 	}
+	s.logDebug("tui chat completion requested", "provider_ref", req.ProviderRef, "model", req.Model, "prompt_len", len(strings.TrimSpace(req.Prompt)))
 	factory := newProviderFactory(s.runner.logger, s.runner.config)
 	ref := strings.TrimSpace(req.ProviderRef)
 	if ref == "" {
@@ -554,7 +950,27 @@ func (s *tuiService) ChatCompletion(ctx context.Context, req tui.ChatRequest) (s
 	if err != nil {
 		return "", err
 	}
-	return result.Text, nil
+	text := strings.TrimSpace(result.Text)
+	s.logDebug("tui chat completion response", "provider_ref", ref, "model", model, "response_len", len(text), "response_preview", truncateForLog(text, 280))
+	if text == "" {
+		s.logWarn("tui chat completion returned empty text", "provider_ref", ref, "model", model)
+		return "", fmt.Errorf("provider returned no response text")
+	}
+	return text, nil
+}
+
+// truncateForLog returns a bounded, single-line preview suitable for debug logs.
+func truncateForLog(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if limit <= 0 {
+		limit = 160
+	}
+	value = strings.ReplaceAll(value, "\n", "\\n")
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit]) + "..."
 }
 
 // EnvPath returns the Hylla env file path.

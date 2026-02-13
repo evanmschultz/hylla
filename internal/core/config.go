@@ -3,6 +3,11 @@ package core
 
 import "time"
 
+const (
+	// DefaultChatMaxTokens caps TUI chat output tokens when chat.max_tokens is not overridden.
+	DefaultChatMaxTokens = 8192
+)
+
 // Config captures runtime configuration resolved from files, env, and CLI flags.
 type Config struct {
 	// Meta holds non-serialized config metadata.
@@ -75,6 +80,8 @@ type DgraphConfig struct {
 
 // CLIConfig configures CLI defaults.
 type CLIConfig struct {
+	// LogFile configures the optional log file path for CLI and TUI diagnostics.
+	LogFile  string `toml:"log_file"`
 	LogLevel string `toml:"log_level"`
 }
 
@@ -84,6 +91,8 @@ type ChatConfig struct {
 	ProviderRef string `toml:"provider_ref"`
 	// Model selects the default chat model.
 	Model string `toml:"model"`
+	// MaxTokens caps chat completion output tokens.
+	MaxTokens int `toml:"max_tokens"`
 }
 
 // ProviderRegistry maps provider IDs to provider configuration.
@@ -183,11 +192,13 @@ func DefaultConfig() Config {
 			DiscoverLocalGraphs: boolPtr(false),
 		},
 		CLI: CLIConfig{
+			LogFile:  "",
 			LogLevel: "",
 		},
 		Chat: ChatConfig{
 			ProviderRef: "",
 			Model:       "",
+			MaxTokens:   DefaultChatMaxTokens,
 		},
 		Graphs:    GraphRegistry{},
 		Providers: ProviderRegistry{},

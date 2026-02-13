@@ -20,6 +20,8 @@ const (
 	configFileName = "config.toml"
 	// logLevelEnv overrides the CLI log level.
 	logLevelEnv = "HYLLA_LOG_LEVEL"
+	// logFileEnv overrides the CLI log file path.
+	logFileEnv = "HYLLA_LOG_FILE"
 	// summaryProviderRefEnv overrides the summary provider registry selection.
 	summaryProviderRefEnv = "HYLLA_SUMMARY_PROVIDER_REF"
 	// embeddingProviderRefEnv overrides the embedding provider registry selection.
@@ -51,8 +53,63 @@ func ResolveConfig(options GlobalOptions) (core.Config, error) {
 	config = mergeConfig(config, fileConfig)
 	config = applyEnvOverrides(config)
 	config = applyGlobalOverrides(config, options)
+	config.CLI.LogFile = resolveDefaultLogFile(config.CLI.LogFile)
 	config.Meta.ConfigPath = resolvedPath
 	return config, nil
+}
+
+// resolveDefaultLogFile returns a runtime default log path when no override is set.
+func resolveDefaultLogFile(current string) string {
+	current = strings.TrimSpace(current)
+	if current != "" {
+		return current
+	}
+	if repoRoot := findHyllaRepoRoot(); repoRoot != "" {
+		return filepath.Join(repoRoot, configDirName, "logs", "hylla.log")
+	}
+	configHome, err := os.UserConfigDir()
+	if err == nil && strings.TrimSpace(configHome) != "" {
+		return filepath.Join(configHome, "hylla", "logs", "hylla.log")
+	}
+	home, err := os.UserHomeDir()
+	if err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".hylla", "logs", "hylla.log")
+	}
+	return filepath.Join(os.TempDir(), "hylla", "logs", "hylla.log")
+}
+
+// findHyllaRepoRoot walks upward from cwd to locate the Hylla source repository root.
+func findHyllaRepoRoot() string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	for dir := cwd; ; dir = filepath.Dir(dir) {
+		goModPath := filepath.Join(dir, "go.mod")
+		if fileExists(goModPath) && isHyllaGoModule(goModPath) {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+	}
+}
+
+// isHyllaGoModule reports whether a go.mod file belongs to the Hylla module.
+func isHyllaGoModule(goModPath string) bool {
+	content, err := os.ReadFile(goModPath)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(content), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "module ") {
+			modulePath := strings.TrimSpace(strings.TrimPrefix(line, "module "))
+			return modulePath == "github.com/evanmschultz/hylla"
+		}
+	}
+	return false
 }
 
 // loadConfigFile loads TOML config from a path or default locations.
@@ -170,6 +227,9 @@ func mergeConfig(base core.Config, overrides core.Config) core.Config {
 	if overrides.CLI.LogLevel != "" {
 		base.CLI.LogLevel = overrides.CLI.LogLevel
 	}
+	if strings.TrimSpace(overrides.CLI.LogFile) != "" {
+		base.CLI.LogFile = strings.TrimSpace(overrides.CLI.LogFile)
+	}
 	base.Providers = mergeProviders(base.Providers, overrides.Providers)
 	base.Chat = mergeChat(base.Chat, overrides.Chat)
 	base.Enrichment = mergeEnrichment(base.Enrichment, overrides.Enrichment)
@@ -197,6 +257,9 @@ func mergeChat(base core.ChatConfig, overrides core.ChatConfig) core.ChatConfig 
 	}
 	if strings.TrimSpace(overrides.Model) != "" {
 		base.Model = strings.TrimSpace(overrides.Model)
+	}
+	if overrides.MaxTokens > 0 {
+		base.MaxTokens = overrides.MaxTokens
 	}
 	return base
 }
@@ -391,6 +454,9 @@ func applyEnvOverrides(config core.Config) core.Config {
 	if value := strings.TrimSpace(os.Getenv(logLevelEnv)); value != "" {
 		config.CLI.LogLevel = value
 	}
+	if value := strings.TrimSpace(os.Getenv(logFileEnv)); value != "" {
+		config.CLI.LogFile = value
+	}
 	if value := strings.TrimSpace(os.Getenv(summaryProviderRefEnv)); value != "" {
 		config.Enrichment.ProviderRef = value
 	}
@@ -419,6 +485,9 @@ func applyGlobalOverrides(config core.Config, options GlobalOptions) core.Config
 	}
 	if strings.TrimSpace(options.LogLevel) != "" {
 		config.CLI.LogLevel = strings.TrimSpace(options.LogLevel)
+	}
+	if strings.TrimSpace(options.LogFile) != "" {
+		config.CLI.LogFile = strings.TrimSpace(options.LogFile)
 	}
 	if strings.TrimSpace(options.TempDir) != "" {
 		config.Ingest.TempDir = strings.TrimSpace(options.TempDir)

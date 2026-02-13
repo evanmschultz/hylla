@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
@@ -52,7 +53,8 @@ func TestMCP_MultiGraphCrossRepoLookup(t *testing.T) {
 	}
 	t.Setenv(testutil.DgraphReuseEnv, "false")
 
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
 	_, addrA := testutil.StartDgraphContainer(t, dgraphImageMulti)
 	_, addrB := testutil.StartDgraphContainer(t, dgraphImageMulti)
 	if addrA == addrB {
@@ -82,6 +84,11 @@ func TestMCP_MultiGraphCrossRepoLookup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new MCP server: %v", err)
 	}
+	t.Cleanup(func() {
+		if err := server.close(); err != nil {
+			t.Logf("close mcp server resources: %v", err)
+		}
+	})
 
 	repoA := testutil.FixtureRepoPath(t, "hylla-fixture-go")
 	repoB := testutil.FixtureRepoPath(t, "hylla-fixture-go-2")

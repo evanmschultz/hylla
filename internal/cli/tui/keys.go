@@ -1,22 +1,32 @@
 // Package tui provides the Bubble Tea-driven interactive UI.
 package tui
 
-import tea "github.com/charmbracelet/bubbletea"
+import (
+	"github.com/charmbracelet/bubbles/key"
+	tea "github.com/charmbracelet/bubbletea"
+)
 
+// Shared key bindings for consistent help output across screens.
+var (
+	keyUpDownMove   = key.NewBinding(key.WithKeys("up", "down", "k", "j"), key.WithHelp("↑/↓", "move"))
+	keyUpDownScroll = key.NewBinding(key.WithKeys("up", "down", "k", "j"), key.WithHelp("↑/↓", "scroll"))
+	keyEnterSelect  = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "select"))
+	keyEnterNext    = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "next"))
+	keyEnterSend    = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "send"))
+	keySpaceToggle  = key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "toggle"))
+	keyTabNext      = key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "next pane"))
+	keyShiftTabPrev = key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "prev pane"))
+	keyEscBack      = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back"))
+	keyCtrlCQuit    = key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c", "quit"))
+	keyStop         = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "stop"))
+)
+
+// matchesBackKey reports whether a key should trigger a back action.
 func matchesBackKey(msg tea.KeyMsg) bool {
-	switch msg.String() {
-	case "b", "esc":
-		return true
-	default:
-		return false
-	}
+	return msg.String() == "esc"
 }
 
+// matchesQuitKey reports whether a key should trigger quit handling.
 func matchesQuitKey(msg tea.KeyMsg) bool {
-	switch msg.String() {
-	case "q", "ctrl+c":
-		return true
-	default:
-		return false
-	}
+	return msg.String() == "ctrl+c"
 }

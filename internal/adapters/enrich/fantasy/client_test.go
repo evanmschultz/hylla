@@ -167,6 +167,46 @@ func TestSummarize_NoSchema(t *testing.T) {
 	}
 }
 
+// TestSummarize_NoSchema_MultiText verifies all text parts are preserved.
+func TestSummarize_NoSchema_MultiText(t *testing.T) {
+	response := &fantasyai.Response{
+		Content: fantasyai.ResponseContent{
+			fantasyai.TextContent{Text: ""},
+			fantasyai.TextContent{Text: "hello"},
+			fantasyai.TextContent{Text: "world"},
+		},
+	}
+	model := stubLanguageModel{provider: "stub", model: "model-1", generateResp: response}
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	result, err := client.Summarize(context.Background(), core.SummaryRequest{Prompt: "hi", Model: "model-1"})
+	if err != nil {
+		t.Fatalf("summarize: %v", err)
+	}
+	if result.Text != "hello\nworld" {
+		t.Fatalf("expected combined summary text, got %q", result.Text)
+	}
+}
+
+// TestSummarize_NoSchema_EmptyText verifies empty text responses return an error.
+func TestSummarize_NoSchema_EmptyText(t *testing.T) {
+	response := &fantasyai.Response{
+		Content: fantasyai.ResponseContent{
+			fantasyai.ReasoningContent{Text: "thinking"},
+		},
+	}
+	model := stubLanguageModel{provider: "stub", model: "model-1", generateResp: response}
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	if _, err := client.Summarize(context.Background(), core.SummaryRequest{Prompt: "hi", Model: "model-1"}); err == nil {
+		t.Fatalf("expected empty text error")
+	}
+}
+
 // TestSummarize_LanguageModelError verifies language model errors bubble up.
 func TestSummarize_LanguageModelError(t *testing.T) {
 	client, err := NewClient(stubProvider{name: "stub"}, nil)

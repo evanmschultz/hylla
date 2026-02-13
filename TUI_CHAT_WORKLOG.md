@@ -153,4 +153,52 @@ These items are intended to make the later refactor (TUI → `internal/adapters/
 - [x] TUI screens for Dgraph/MCP/Inspect/Status + log views.
 - [x] Dgraph selection/availability polish (filter non-Dgraph, running containers only, clearer errors).
 - [x] Form reset + navigation fixes for error states (avoid stuck completed forms).
+- [x] Chat pending spinner + incremental assistant rendering.
+- [x] Debug logging for chat lifecycle (request, context hits, response preview, render completion).
+- [x] Graph preselection fix for chat setup (single-option and persisted selection).
+- [x] VHS screenshot test scaffold for menu-path inspection.
+- [x] Graph chat now selects running MCP server instances and uses MCP tool-call context.
+- [x] Added runtime VHS scenario for MCP start + ingest log viewport coverage.
 - [ ] Docs updates + tests (`just test-pkg`).
+
+## 2026-02-07 Updates
+
+- Refactored graph chat setup to require running MCP instances (`MCP selection`) instead of raw Dgraph refs.
+- Added adapter path `MCPChatCompletion` to execute `hylla.search.keyword` via running MCP Streamable HTTP endpoints and feed tool output into chat completion.
+- Added TUI styling pass (`internal/cli/tui/styles.go`) for menu, modal, divider, and chat pane consistency.
+- Expanded VHS to multi-scenario coverage:
+  - `TestTUIVHS_MenuCoverage`
+  - `TestTUIVHS_RuntimeCoverage` (temporary Docker Dgraph + MCP + ingest logs).
+- Added contributor guide: `docs/CONTRIBUTOR_TUI_VHS.md`.
+
+## 2026-02-07 TUI Polish Cycle (Current)
+
+### Scope
+- Fix stale navigation state after reverse navigation (chat menu resume label and flow consistency).
+- Add vertical separators and sidebars on long-running process screens (ingest/MCP log views).
+- Improve main menu header styling from plain question text to Hylla-branded ASCII heading.
+- Expand VHS flow coverage for reverse navigation paths and runtime process transitions.
+- Keep cleanup behavior deterministic for temporary Docker resources used by runtime VHS tests.
+
+### Constraints
+- Do not delete any files or directories during this cycle without explicit user approval.
+- If deletion becomes necessary, log the exact target path(s) here and raise it for discussion after implementation.
+
+### Deletion Requests Log
+- None at this time.
+
+### Progress Notes (Current Cycle)
+- Added dynamic menu labels so `Resume chat` updates after chats are created (no stale `no chats yet` text on reverse navigation).
+- Changed chat setup completion to `replace` the setup screen with chat screen so `esc back` returns to the chat menu instead of stale setup state.
+- Updated main menu header to a Hylla ASCII banner (replacing the plain `What do you want to do?` heading).
+- Added two-pane log screens with a process sidebar and vertical separator:
+  - `newLogScreenWithMeta(...)` tracks active `mcp`/`ingest` IDs.
+  - Ingest/MCP/status flows now pass metadata so active jobs are highlighted in sidebar rows.
+- Expanded VHS runtime scenario to cover reverse navigation around chat setup/resume:
+  - captures chat entry, back to chat menu, and resume-chat return path screenshots.
+- 2026-02-08: Fixed MCP launch hang path:
+  - Added bounded startup context in `internal/cli/tui/mcp_screen.go` (`mcpStartTimeout`) and bounded graph discovery timeout (`mcpGraphOptionsTimeout`).
+  - MCP graph selection now preselects discovered running graphs and validates that at least one graph is selected before launch.
+  - Hardened `internal/cli/tui/work_screen.go` to run work asynchronously, keep spinner updates responsive, and pop back with a modal on failure instead of leaving users stuck on `Launching...`.
+  - Added startup phase logging in `internal/cli/tui_adapter.go` for MCP (`discover_graphs`, `build_runtime`, `serve`) and server exit diagnostics.
+  - Validation runs: `just test-pkg ./internal/cli/tui`, `just test-pkg ./internal/cli`, and full `just check-llm` all passing.

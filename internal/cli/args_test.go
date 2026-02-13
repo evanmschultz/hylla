@@ -11,6 +11,7 @@ import (
 func TestParseGlobalArgs(t *testing.T) {
 	options, remaining, err := ParseGlobalArgs([]string{
 		"--config", "config.toml",
+		"--log-file", "/tmp/hylla.log",
 		"--log-level", "debug",
 		"--dgraph-addr", "localhost:9080",
 		"--tmp-dir", "/tmp/hylla",
@@ -24,6 +25,9 @@ func TestParseGlobalArgs(t *testing.T) {
 	}
 	if options.LogLevel != "debug" {
 		t.Fatalf("expected log level, got %q", options.LogLevel)
+	}
+	if options.LogFile != "/tmp/hylla.log" {
+		t.Fatalf("expected log file, got %q", options.LogFile)
 	}
 	if options.DgraphAddr != "localhost:9080" {
 		t.Fatalf("expected dgraph addr, got %q", options.DgraphAddr)
@@ -78,7 +82,7 @@ func TestParseGlobalArgs_Help(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse args: %v", err)
 	}
-	if options.ConfigPath != "" || options.LogLevel != "" || options.DgraphAddr != "" {
+	if options.ConfigPath != "" || options.LogLevel != "" || options.LogFile != "" || options.DgraphAddr != "" {
 		t.Fatalf("expected empty options on help, got %+v", options)
 	}
 	if len(remaining) != 1 || remaining[0] != "--help" {

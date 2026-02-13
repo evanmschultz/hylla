@@ -1,0 +1,372 @@
+// Package tui provides the Bubble Tea-driven interactive UI.
+package tui
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	// vhsEnabledEnv gates expensive VHS screenshot coverage runs.
+	vhsEnabledEnv = "HYLLA_TUI_VHS"
+	// vhsArtifactDirEnv overrides where VHS test artifacts are written.
+	vhsArtifactDirEnv = "HYLLA_TUI_VHS_ARTIFACT_DIR"
+)
+
+// vhsCase describes one VHS scenario.
+type vhsCase struct {
+	// Name identifies the case and its artifact directory.
+	Name string
+	// TapeTemplate is the template file name under internal/cli/tui/testdata/vhs.
+	TapeTemplate string
+	// ConfigTOML is written to the per-case config.toml.
+	ConfigTOML string
+	// ExpectedShots must exist after VHS completes.
+	ExpectedShots []string
+	// ExtraEnv holds optional environment variable overrides for VHS process.
+	ExtraEnv []string
+}
+
+// tempDgraph tracks a temporary Docker Dgraph instance for VHS coverage.
+type tempDgraph struct {
+	Name     string
+	GRPCAddr string
+	cleanup  func()
+}
+
+// TestTUIVHS_MenuCoverage captures static menu/screen coverage without starting runtime services.
+func TestTUIVHS_MenuCoverage(t *testing.T) {
+	runVHSCase(t, vhsCase{
+		Name:         "menu_coverage",
+		TapeTemplate: "menu_coverage.tape",
+		ConfigTOML:   vhsConfigTOML("localhost:9080"),
+		ExpectedShots: []string{
+			"01-main-menu.png",
+			"02-chat-menu.png",
+			"03-chat-provider.png",
+			"04-chat-model.png",
+			"05-chat-mcp-required.png",
+			"06-chat-options-return.png",
+			"07-chat-env.png",
+			"08-inspect.png",
+			"09-mcp.png",
+			"10-dgraph.png",
+			"11-status.png",
+			"12-quit-modal.png",
+		},
+	})
+}
+
+// TestTUIVHS_RuntimeCoverage captures running MCP and ingest log views with a temporary Dgraph container.
+func TestTUIVHS_RuntimeCoverage(t *testing.T) {
+	container, err := startTempDgraphContainer()
+	if err != nil {
+		t.Skipf("skip runtime VHS coverage: %v", err)
+	}
+	t.Cleanup(container.cleanup)
+	runVHSCase(t, vhsCase{
+		Name:         "runtime_coverage",
+		TapeTemplate: "runtime_coverage.tape",
+		ConfigTOML:   vhsConfigTOML(container.GRPCAddr),
+		ExpectedShots: []string{
+			"01-main-menu.png",
+			"02-mcp-form.png",
+			"03-mcp-logs.png",
+			"04-chat-mcp-selection.png",
+			"05-chat-screen.png",
+			"06-chat-options-resume.png",
+			"07-chat-resumed.png",
+			"08-ingest-logs.png",
+			"09-status-running.png",
+		},
+	})
+}
+
+// runVHSCase builds hylla, materializes a tape, and asserts expected screenshots.
+func runVHSCase(t *testing.T, tc vhsCase) {
+	t.Helper()
+	if os.Getenv(vhsEnabledEnv) != "1" {
+		t.Skip("set HYLLA_TUI_VHS=1 to run VHS screenshot coverage")
+	}
+	if _, err := exec.LookPath("vhs"); err != nil {
+		t.Skip("vhs binary not found in PATH")
+	}
+	repoRoot, err := findHyllaRepoRoot()
+	if err != nil {
+		t.Fatalf("find repo root: %v", err)
+	}
+	runDir, err := resolveVHSRunDir(repoRoot, tc.Name)
+	if err != nil {
+		t.Fatalf("resolve run dir: %v", err)
+	}
+	workDir := filepath.Join(runDir, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatalf("mkdir work dir: %v", err)
+	}
+
+	hyllaBin := filepath.Join(workDir, "hylla")
+	if err := runCommand(repoRoot, "go", "build", "-o", hyllaBin, "./cmd/hylla"); err != nil {
+		t.Fatalf("build hylla: %v", err)
+	}
+
+	configPath := filepath.Join(workDir, "config.toml")
+	if err := os.WriteFile(configPath, []byte(tc.ConfigTOML), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	hyllaHome := filepath.Join(workDir, ".hylla")
+	if err := os.MkdirAll(hyllaHome, 0o755); err != nil {
+		t.Fatalf("mkdir hylla home: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(hyllaHome, ".first_run_seen"), []byte("seen\n"), 0o600); err != nil {
+		t.Fatalf("write first-run sentinel: %v", err)
+	}
+
+	shotDir := filepath.Join(runDir, "shots")
+	if err := os.RemoveAll(shotDir); err != nil {
+		t.Fatalf("clear shots dir: %v", err)
+	}
+	if err := os.MkdirAll(shotDir, 0o755); err != nil {
+		t.Fatalf("mkdir shots dir: %v", err)
+	}
+	outputGIF := filepath.Join(runDir, tc.Name+".gif")
+
+	tapePath, err := materializeVHSTape(repoRoot, runDir, tc.TapeTemplate, hyllaBin, configPath, shotDir, outputGIF)
+	if err != nil {
+		t.Fatalf("materialize tape: %v", err)
+	}
+
+	vhsCmd := exec.Command("vhs", tapePath)
+	vhsCmd.Dir = repoRoot
+	vhsCmd.Env = append(os.Environ(), "HYLLA_HOME="+hyllaHome)
+	vhsCmd.Env = append(vhsCmd.Env, tc.ExtraEnv...)
+	output, err := vhsCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run vhs: %v\n%s", err, string(output))
+	}
+
+	for _, name := range tc.ExpectedShots {
+		path := filepath.Join(shotDir, name)
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("missing screenshot %s: %v", path, err)
+		}
+	}
+}
+
+// resolveVHSRunDir resolves and creates a stable scenario-specific artifact directory.
+func resolveVHSRunDir(repoRoot, caseName string) (string, error) {
+	if strings.TrimSpace(caseName) == "" {
+		caseName = "vhs"
+	}
+	base := ""
+	if override := strings.TrimSpace(os.Getenv(vhsArtifactDirEnv)); override != "" {
+		if !filepath.IsAbs(override) {
+			override = filepath.Join(repoRoot, override)
+		}
+		abs, err := filepath.Abs(override)
+		if err != nil {
+			return "", err
+		}
+		base = abs
+	} else {
+		base = filepath.Join(os.TempDir(), "hylla-vhs")
+	}
+	runDir := filepath.Join(base, caseName)
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		return "", err
+	}
+	return filepath.Clean(runDir), nil
+}
+
+// materializeVHSTape expands placeholders in a tape template into a concrete tape file.
+func materializeVHSTape(repoRoot, runDir, templateFile, hyllaBin, configPath, shotDir, outputGIF string) (string, error) {
+	templatePath := filepath.Join(repoRoot, "internal", "cli", "tui", "testdata", "vhs", templateFile)
+	raw, err := os.ReadFile(templatePath)
+	if err != nil {
+		return "", err
+	}
+	replacer := strings.NewReplacer(
+		"__REPO_ROOT__", escapePathForTape(repoRoot),
+		"__HYLLA_BIN__", escapePathForTape(hyllaBin),
+		"__HYLLA_CONFIG__", escapePathForTape(configPath),
+		"__SHOT_DIR__", escapePathForTape(shotDir),
+		"__OUTPUT_GIF__", escapePathForTape(outputGIF),
+	)
+	expanded := replacer.Replace(string(raw))
+	tapePath := filepath.Join(runDir, strings.TrimSuffix(templateFile, filepath.Ext(templateFile))+".generated.tape")
+	if err := os.WriteFile(tapePath, []byte(expanded), 0o600); err != nil {
+		return "", err
+	}
+	return tapePath, nil
+}
+
+// escapePathForTape escapes backslashes so VHS tape literals remain valid.
+func escapePathForTape(path string) string {
+	return strings.ReplaceAll(path, "\\", "\\\\")
+}
+
+// runCommand executes a command in a specific working directory.
+func runCommand(workdir string, name string, args ...string) error {
+	_, err := runCommandOutput(workdir, name, args...)
+	return err
+}
+
+// runCommandOutput executes a command and returns combined output.
+func runCommandOutput(workdir string, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = workdir
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return string(output), &commandError{
+			Command: name + " " + strings.Join(args, " "),
+			Output:  string(output),
+			Err:     err,
+		}
+	}
+	return string(output), nil
+}
+
+// commandError carries command output for failures.
+type commandError struct {
+	Command string
+	Output  string
+	Err     error
+}
+
+// Error formats command failure details.
+func (e *commandError) Error() string {
+	if e == nil {
+		return "command failed"
+	}
+	return e.Command + ": " + e.Err.Error() + "\n" + e.Output
+}
+
+// findHyllaRepoRoot resolves the repository root for VHS test assets.
+func findHyllaRepoRoot() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for dir := cwd; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			if strings.HasPrefix(filepath.ToSlash(dir), filepath.ToSlash(cwd)) || strings.HasPrefix(filepath.ToSlash(cwd), filepath.ToSlash(dir)) {
+				return dir, nil
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+	}
+	return "", os.ErrNotExist
+}
+
+// startTempDgraphContainer launches a temporary Dgraph standalone container for runtime VHS coverage.
+func startTempDgraphContainer() (*tempDgraph, error) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		return nil, err
+	}
+	name := fmt.Sprintf("hylla-vhs-%d", time.Now().UnixNano())
+	if _, err := runCommandOutput("", "docker", "run", "-d", "--name", name, "-p", "0:8080", "-p", "0:9080", "dgraph/standalone:v25.1.0"); err != nil {
+		return nil, err
+	}
+	cleanup := func() {
+		_, _ = runCommandOutput("", "docker", "rm", "-f", name)
+	}
+	grpcPort, err := dockerMappedPort(name, "9080")
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	httpPort, err := dockerMappedPort(name, "8080")
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	if err := waitForHTTPHealth("http://localhost:"+httpPort+"/health", 30*time.Second); err != nil {
+		cleanup()
+		return nil, err
+	}
+	return &tempDgraph{
+		Name:     name,
+		GRPCAddr: "localhost:" + grpcPort,
+		cleanup:  cleanup,
+	}, nil
+}
+
+// dockerMappedPort resolves the host port for a published container port.
+func dockerMappedPort(containerName, containerPort string) (string, error) {
+	output, err := runCommandOutput("", "docker", "port", containerName, containerPort)
+	if err != nil {
+		return "", err
+	}
+	line := strings.TrimSpace(strings.Split(output, "\n")[0])
+	if line == "" {
+		return "", fmt.Errorf("docker port returned empty mapping for %s:%s", containerName, containerPort)
+	}
+	idx := strings.LastIndex(line, ":")
+	if idx < 0 || idx == len(line)-1 {
+		return "", fmt.Errorf("unexpected docker port mapping %q", line)
+	}
+	return strings.TrimSpace(line[idx+1:]), nil
+}
+
+// waitForHTTPHealth polls an HTTP endpoint until it returns a 2xx status or times out.
+func waitForHTTPHealth(url string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	client := &http.Client{Timeout: 2 * time.Second}
+	for time.Now().Before(deadline) {
+		resp, err := client.Get(url)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return nil
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return fmt.Errorf("timed out waiting for health endpoint %s", url)
+}
+
+// vhsConfigTOML returns minimal deterministic config for VHS coverage.
+func vhsConfigTOML(grpcAddr string) string {
+	grpcAddr = strings.TrimSpace(grpcAddr)
+	if grpcAddr == "" {
+		grpcAddr = "localhost:9080"
+	}
+	return fmt.Sprintf(`
+[dgraph]
+addr = %q
+
+[mcp]
+default_graph = "local"
+
+[graphs.local]
+backend = "dgraph"
+addr = %q
+
+[providers.openai]
+driver = "fantasy"
+type = "openai"
+api_key_env = "OPENAI_API_KEY"
+skip_auth = true
+
+[chat]
+provider_ref = "openai"
+model = "gpt-5-mini"
+
+[enrichment]
+provider_ref = "openai"
+model = "gpt-5-mini"
+
+[embedding]
+provider_ref = "openai"
+model = "text-embedding-3-small"
+`, grpcAddr, grpcAddr)
+}

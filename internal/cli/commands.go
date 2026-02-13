@@ -112,6 +112,7 @@ func (r *Runner) interactiveCommand(ctx context.Context) *cobra.Command {
 // registerGlobalFlags registers persistent flags that apply to all commands.
 func registerGlobalFlags(root *cobra.Command) {
 	root.PersistentFlags().String("config", "", "Path to a config file")
+	root.PersistentFlags().String("log-file", "", "Path to a log file (append mode)")
 	root.PersistentFlags().String("log-level", "", "Log level (debug, info, warn, error)")
 	root.PersistentFlags().String("dgraph-addr", "", "Dgraph gRPC address override")
 	root.PersistentFlags().String("tmp-dir", "", "Temporary ingest directory override")

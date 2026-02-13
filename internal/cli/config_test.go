@@ -10,9 +10,16 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
+// clearConfigPathEnv clears HYLLA_CONFIG in tests that rely on default path discovery.
+func clearConfigPathEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv(configPathEnv, "")
+}
+
 // TestResolveConfig_Precedence verifies CLI > env > toml > defaults precedence.
 func TestResolveConfig_Precedence(t *testing.T) {
 	t.Setenv("HYLLA_DGRAPH_ADDR", "env:9080")
+	t.Setenv(logFileEnv, "/tmp/hylla-env.log")
 	t.Setenv("HYLLA_LOG_LEVEL", "debug")
 	t.Setenv(summaryProviderRefEnv, "openrouter")
 	t.Setenv(embeddingProviderRefEnv, "openrouter")
@@ -32,6 +39,7 @@ func TestResolveConfig_Precedence(t *testing.T) {
 addr = "toml:9080"
 
 [cli]
+log_file = "/tmp/hylla-toml.log"
 log_level = "info"
 
 [providers.openrouter]
@@ -56,6 +64,7 @@ model = "toml-embed"
 [chat]
 provider_ref = "openai_compat"
 model = "toml-chat"
+max_tokens = 16384
 
 [lsp]
 cache_dir = "/tmp/hylla-cache"
@@ -68,6 +77,7 @@ timeout = "2m"
 
 	options := GlobalOptions{
 		ConfigPath: configPath,
+		LogFile:    "/tmp/hylla-cli.log",
 		LogLevel:   "warn",
 		DgraphAddr: "cli:9080",
 	}
@@ -82,6 +92,9 @@ timeout = "2m"
 	}
 	if config.CLI.LogLevel != "warn" {
 		t.Fatalf("expected CLI log level, got %q", config.CLI.LogLevel)
+	}
+	if config.CLI.LogFile != "/tmp/hylla-cli.log" {
+		t.Fatalf("expected CLI log file, got %q", config.CLI.LogFile)
 	}
 	if config.Enrichment.ProviderRef != "openrouter" {
 		t.Fatalf("expected env summary provider_ref, got %q", config.Enrichment.ProviderRef)
@@ -101,6 +114,9 @@ timeout = "2m"
 	if config.Chat.Model != "env-chat" {
 		t.Fatalf("expected env chat model, got %q", config.Chat.Model)
 	}
+	if config.Chat.MaxTokens != 16384 {
+		t.Fatalf("expected chat max_tokens from TOML, got %d", config.Chat.MaxTokens)
+	}
 	if config.Providers["openrouter"].Driver != "fantasy" {
 		t.Fatalf("expected provider registry to load, got %q", config.Providers["openrouter"].Driver)
 	}
@@ -117,6 +133,8 @@ timeout = "2m"
 
 // TestResolveConfig_EnvFile verifies .hylla/.env is loaded as a fallback.
 func TestResolveConfig_EnvFile(t *testing.T) {
+	clearConfigPathEnv(t)
+
 	dir := t.TempDir()
 	t.Setenv(hyllaHomeEnv, dir)
 	t.Cleanup(func() {
@@ -137,6 +155,8 @@ func TestResolveConfig_EnvFile(t *testing.T) {
 
 // TestResolveConfig_EnvFile_RespectsOS verifies OS env overrides .env.
 func TestResolveConfig_EnvFile_RespectsOS(t *testing.T) {
+	clearConfigPathEnv(t)
+
 	dir := t.TempDir()
 	t.Setenv(hyllaHomeEnv, dir)
 	t.Setenv(summaryModelEnv, "os-summary")
@@ -150,6 +170,79 @@ func TestResolveConfig_EnvFile_RespectsOS(t *testing.T) {
 	}
 	if config.Enrichment.Model != "os-summary" {
 		t.Fatalf("expected os summary model, got %q", config.Enrichment.Model)
+	}
+}
+
+// TestResolveConfig_DefaultLogFile_RepoRoot verifies repo-local default logging when running from source.
+func TestResolveConfig_DefaultLogFile_RepoRoot(t *testing.T) {
+	clearConfigPathEnv(t)
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module github.com/evanmschultz/hylla\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	subdir := filepath.Join(dir, "internal", "cli")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatalf("mkdir subdir: %v", err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(subdir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(originalDir) })
+
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+	t.Setenv(logFileEnv, "")
+
+	config, err := ResolveConfig(GlobalOptions{})
+	if err != nil {
+		t.Fatalf("resolve config: %v", err)
+	}
+	if realDir, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = realDir
+	}
+	want := filepath.Join(dir, ".hylla", "logs", "hylla.log")
+	if config.CLI.LogFile != want {
+		t.Fatalf("log file = %q, want %q", config.CLI.LogFile, want)
+	}
+}
+
+// TestResolveConfig_DefaultLogFile_UserConfig verifies installed default logging path when not in repo source.
+func TestResolveConfig_DefaultLogFile_UserConfig(t *testing.T) {
+	clearConfigPathEnv(t)
+
+	dir := t.TempDir()
+	workingDir := filepath.Join(dir, "workspace")
+	if err := os.MkdirAll(workingDir, 0o755); err != nil {
+		t.Fatalf("mkdir workspace: %v", err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(workingDir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(originalDir) })
+
+	xdgConfigHome := filepath.Join(dir, "xdg-config")
+	t.Setenv("XDG_CONFIG_HOME", xdgConfigHome)
+	t.Setenv(logFileEnv, "")
+
+	config, err := ResolveConfig(GlobalOptions{})
+	if err != nil {
+		t.Fatalf("resolve config: %v", err)
+	}
+	configHome, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("user config dir: %v", err)
+	}
+	want := filepath.Join(configHome, "hylla", "logs", "hylla.log")
+	if config.CLI.LogFile != want {
+		t.Fatalf("log file = %q, want %q", config.CLI.LogFile, want)
 	}
 }
 
@@ -233,6 +326,8 @@ func TestLoadConfigFile_EnvPath(t *testing.T) {
 
 // TestLoadConfigFile_DefaultLocal verifies .hylla/config.toml detection.
 func TestLoadConfigFile_DefaultLocal(t *testing.T) {
+	clearConfigPathEnv(t)
+
 	dir := t.TempDir()
 	configDir := filepath.Join(dir, ".hylla")
 	if err := os.MkdirAll(configDir, 0o700); err != nil {

@@ -88,14 +88,12 @@ func (m *modal) View() string {
 	if m == nil {
 		return ""
 	}
-	titleStyle := lipgloss.NewStyle().Bold(true)
-	bodyStyle := lipgloss.NewStyle()
-	buttonStyle := lipgloss.NewStyle().Padding(0, 1)
-	activeButton := buttonStyle.Reverse(true)
+	titleTextStyle := titleStyle()
+	bodyStyle := introStyle()
 
 	var lines []string
 	if m.title != "" {
-		lines = append(lines, titleStyle.Render(m.title))
+		lines = append(lines, titleTextStyle.Render(m.title))
 	}
 	for _, line := range m.body {
 		if strings.TrimSpace(line) == "" {
@@ -107,25 +105,14 @@ func (m *modal) View() string {
 
 	var buttons []string
 	if m.confirmLabel != "" {
-		style := buttonStyle
-		if m.selection == 0 {
-			style = activeButton
-		}
-		buttons = append(buttons, style.Render(m.confirmLabel))
+		buttons = append(buttons, modalActionStyle(m.selection == 0).Render(m.confirmLabel))
 	}
 	if m.cancelLabel != "" {
-		style := buttonStyle
-		if m.selection == 1 {
-			style = activeButton
-		}
-		buttons = append(buttons, style.Render(m.cancelLabel))
+		buttons = append(buttons, modalActionStyle(m.selection == 1).Render(m.cancelLabel))
 	}
 	lines = append(lines, "")
 	lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Center, buttons...))
 
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		Padding(1, 2).
-		Render(strings.Join(lines, "\n"))
+	box := modalBorderStyle().Render(strings.Join(lines, "\n"))
 	return box
 }

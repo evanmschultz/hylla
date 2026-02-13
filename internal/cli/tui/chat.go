@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/charmbracelet/bubbles/list"
+	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
+	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -31,6 +35,7 @@ type chatSession struct {
 	ID         string
 	Title      string
 	Kind       chatKind
+	MCPServers []string
 	GraphRefs  []string
 	Provider   string
 	Model      string
@@ -38,6 +43,7 @@ type chatSession struct {
 	Viewport   viewport.Model
 	LastRender int
 	Guide      string
+	Pending    bool
 }
 
 type chatStore struct {
@@ -74,6 +80,19 @@ func (s *chatStore) setActive(index int) {
 	s.active = index
 }
 
+// setActiveByID selects the chat session matching the provided ID.
+func (s *chatStore) setActiveByID(id string) {
+	if s == nil {
+		return
+	}
+	for idx, session := range s.sessions {
+		if session.ID == id {
+			s.active = idx
+			return
+		}
+	}
+}
+
 func (s *chatStore) add(session *chatSession) {
 	if s == nil || session == nil {
 		return
@@ -96,23 +115,98 @@ func (s *chatStore) removeActive() {
 	}
 }
 
+// sessionByID returns the session for a stable ID.
+func (s *chatStore) sessionByID(id string) *chatSession {
+	if s == nil {
+		return nil
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	for _, session := range s.sessions {
+		if session != nil && session.ID == id {
+			return session
+		}
+	}
+	return nil
+}
+
+// chatListItemKind identifies sidebar list entries.
+type chatListItemKind int
+
+const (
+	// chatListItemChat represents a chat session entry.
+	chatListItemChat chatListItemKind = iota
+	// chatListItemClose represents the close chat action.
+	chatListItemClose
+)
+
+// chatListItem models a chat sidebar entry.
+type chatListItem struct {
+	kind  chatListItemKind
+	id    string
+	title string
+}
+
+// Title returns the list item title.
+func (i chatListItem) Title() string { return i.title }
+
+// Description returns the list item description.
+func (i chatListItem) Description() string { return "" }
+
+// FilterValue returns the filter value for list searches.
+func (i chatListItem) FilterValue() string { return i.title }
+
+// processListItem models a process entry in the sidebar.
+type processListItem struct {
+	title string
+}
+
+// Title returns the list item title.
+func (i processListItem) Title() string { return i.title }
+
+// Description returns the list item description.
+func (i processListItem) Description() string { return "" }
+
+// FilterValue returns the filter value for list searches.
+func (i processListItem) FilterValue() string { return i.title }
+
 // chatScreen renders chat sessions with a sidebar.
 type chatScreen struct {
 	service  Service
 	store    *chatStore
 	textarea textarea.Model
+	chatList list.Model
+	procList list.Model
 	width    int
 	height   int
 	focus    chatFocus
 	renderer *glamour.TermRenderer
+	sidebarW int
+	spinner  spinner.Model
+	stream   *chatStreamState
 }
 
 type chatFocus int
 
 const (
-	chatFocusInput chatFocus = iota
-	chatFocusSidebar
+	chatFocusSidebar chatFocus = iota
+	chatFocusViewport
+	chatFocusInput
+	// chatDefaultMaxTokens is used when chat.max_tokens is unset or invalid.
+	chatDefaultMaxTokens = 8192
 )
+
+// chatStreamState tracks incremental assistant rendering.
+type chatStreamState struct {
+	SessionID string
+	Runes     []rune
+	Offset    int
+}
+
+// chatStreamTickMsg advances streamed assistant rendering.
+type chatStreamTickMsg struct{}
 
 // newChatScreen constructs the chat view.
 func newChatScreen(service Service, store *chatStore) screen {
@@ -125,12 +219,42 @@ func newChatScreen(service Service, store *chatStore) screen {
 	ta.ShowLineNumbers = false
 	ta.KeyMap.InsertNewline.SetEnabled(false)
 
-	return &chatScreen{
+	chatList := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
+	chatList.Title = "Chats"
+	chatList.SetShowStatusBar(false)
+	chatList.SetShowHelp(false)
+	chatList.SetShowFilter(false)
+	chatList.SetShowPagination(false)
+	chatList.SetFilteringEnabled(false)
+	chatList.DisableQuitKeybindings()
+	chatList.Styles.Title = selectedOptionStyle().Padding(0, 1)
+	chatList.Styles.NoItems = bulletStyle()
+
+	procList := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
+	procList.Title = "Processes"
+	procList.SetShowStatusBar(false)
+	procList.SetShowHelp(false)
+	procList.SetShowFilter(false)
+	procList.SetShowPagination(false)
+	procList.SetFilteringEnabled(false)
+	procList.DisableQuitKeybindings()
+	procList.Styles.Title = selectedOptionStyle().Padding(0, 1)
+	procList.Styles.NoItems = bulletStyle()
+
+	spin := spinner.New()
+	spin.Spinner = spinner.Dot
+
+	screen := &chatScreen{
 		service:  service,
 		store:    store,
 		textarea: ta,
+		chatList: chatList,
+		procList: procList,
 		focus:    chatFocusInput,
+		spinner:  spin,
 	}
+	screen.syncLists()
+	return screen
 }
 
 func (c *chatScreen) ID() screenID {
@@ -144,136 +268,327 @@ func (c *chatScreen) Init() tea.Cmd {
 func (c *chatScreen) SetSize(width, height int) {
 	c.width = width
 	c.height = height
+	c.sidebarW = clampSidebarWidth(width)
+	c.resizeLists()
+	c.textarea.SetWidth(c.chatWidth())
 	c.ensureViewport()
 }
 
 func (c *chatScreen) Help() string {
-	return "↑/↓ scroll • tab switch pane • enter send • x close chat • b back • q quit"
+	switch c.focus {
+	case chatFocusSidebar:
+		return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyTabNext, keyShiftTabPrev, keyEscBack, keyCtrlCQuit)
+	case chatFocusViewport:
+		return renderHelpLine(c.width, keyUpDownScroll, keyTabNext, keyShiftTabPrev, keyEscBack, keyCtrlCQuit)
+	default:
+		return renderHelpLine(c.width, keyEnterSend, keyTabNext, keyShiftTabPrev, keyEscBack, keyCtrlCQuit)
+	}
 }
 
 func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
+	c.syncProcessList()
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "tab":
-			if c.focus == chatFocusInput {
-				c.focus = chatFocusSidebar
-				c.textarea.Blur()
-			} else {
-				c.focus = chatFocusInput
-				c.textarea.Focus()
-			}
+			c.advanceFocus(1)
 			return c, nil
-		case "up", "k":
-			if c.focus == chatFocusSidebar {
-				c.store.setActive(c.store.active - 1)
-				c.ensureViewport()
-				return c, nil
-			}
-		case "down", "j":
-			if c.focus == chatFocusSidebar {
-				c.store.setActive(c.store.active + 1)
-				c.ensureViewport()
-				return c, nil
-			}
+		case "shift+tab":
+			c.advanceFocus(-1)
+			return c, nil
 		case "enter":
 			if c.focus == chatFocusInput {
 				return c, c.submitMessage()
 			}
-		case "x":
-			if c.focus == chatFocusSidebar && c.store != nil && c.store.activeSession() != nil {
-				return c, openModalCmd(newConfirmModal(
-					"Close chat?",
-					[]string{"Closing a chat removes it from this session."},
-					"Close chat",
-					"Cancel",
-					"close-chat",
-				))
+			if c.focus == chatFocusSidebar {
+				return c, c.handleSidebarEnter()
 			}
+		}
+	case spinner.TickMsg:
+		if c.hasPendingSession() {
+			var cmd tea.Cmd
+			c.spinner, cmd = c.spinner.Update(msg)
+			return c, cmd
 		}
 	case chatResponseMsg:
 		return c, c.handleChatResponse(msg)
+	case chatStreamTickMsg:
+		return c, c.handleChatStreamTick()
 	}
 
 	var cmds []tea.Cmd
-	if c.focus == chatFocusInput {
+	switch c.focus {
+	case chatFocusInput:
 		var cmd tea.Cmd
 		c.textarea, cmd = c.textarea.Update(msg)
 		cmds = append(cmds, cmd)
-	}
-	session := c.store.activeSession()
-	if session != nil {
+	case chatFocusSidebar:
 		var cmd tea.Cmd
-		session.Viewport, cmd = session.Viewport.Update(msg)
+		c.chatList, cmd = c.chatList.Update(msg)
 		cmds = append(cmds, cmd)
+		c.syncActiveFromList()
+	case chatFocusViewport:
+		session := c.store.activeSession()
+		if session != nil {
+			var cmd tea.Cmd
+			session.Viewport, cmd = session.Viewport.Update(msg)
+			cmds = append(cmds, cmd)
+		}
 	}
 	return c, tea.Batch(cmds...)
 }
 
 func (c *chatScreen) View() string {
-	session := c.store.activeSession()
-	if session == nil {
-		return "No chats yet. Start a chat from the menu."
-	}
 	sidebar := c.renderSidebar()
-	chat := c.renderChat(session)
-	return lipgloss.JoinHorizontal(lipgloss.Top, sidebar, chat)
+	divider := c.renderDivider()
+	chat := c.renderChat(c.store.activeSession())
+	return lipgloss.JoinHorizontal(lipgloss.Top, sidebar, divider, chat)
 }
 
 func (c *chatScreen) renderSidebar() string {
-	if c.store == nil {
-		return ""
+	sidebarWidth := c.sidebarW
+	if sidebarWidth == 0 {
+		sidebarWidth = clampSidebarWidth(c.width)
 	}
-	width := 26
-	style := lipgloss.NewStyle().Width(width).PaddingRight(1)
-	lines := []string{"Chats"}
-	for i, session := range c.store.sessions {
-		label := session.Title
-		if label == "" {
-			label = session.ID
-		}
-		prefix := " "
-		if i == c.store.active {
-			prefix = ">"
-		}
-		lines = append(lines, fmt.Sprintf("%s %s", prefix, label))
+	chatView := c.chatList.View()
+	procView := c.procList.View()
+	divider := dividerStyle().Render(strings.Repeat("─", sidebarWidth))
+	content := strings.TrimRight(chatView, "\n") + "\n" + divider + "\n" + strings.TrimRight(procView, "\n")
+	return lipgloss.NewStyle().
+		Width(sidebarWidth).
+		PaddingRight(1).
+		Render(content)
+}
+
+func (c *chatScreen) renderChat(session *chatSession) string {
+	width := c.chatWidth()
+	if session == nil {
+		empty := "No chats yet. Start a chat from the menu."
+		return lipgloss.NewStyle().Width(width).Render(empty)
 	}
-	lines = append(lines, "", "Processes")
+	body := session.Viewport.View()
+	status := ""
+	if session.Pending {
+		status = fmt.Sprintf("%s Waiting for assistant response...", c.spinner.View())
+	}
+	input := c.textarea.View()
+	divider := dividerStyle().Render(strings.Repeat("─", width))
+	parts := []string{body}
+	if status != "" {
+		parts = append(parts, hintStyle().Render(status))
+	}
+	parts = append(parts, divider, input)
+	return lipgloss.NewStyle().
+		Width(width).
+		PaddingLeft(1).
+		Render(strings.Join(parts, "\n"))
+}
+
+// renderDivider draws a vertical separator between the sidebar and chat pane.
+func (c *chatScreen) renderDivider() string {
+	height := c.height
+	if height <= 0 {
+		height = 1
+	}
+	divider := lipgloss.NewStyle().
+		Foreground(colorBorder).
+		Height(height).
+		Render("│")
+	return divider
+}
+
+// clampSidebarWidth computes a readable sidebar width for the given terminal width.
+func clampSidebarWidth(total int) int {
+	if total <= 0 {
+		return 26
+	}
+	width := total / 3
+	if width < 24 {
+		width = 24
+	}
+	if width > 32 {
+		width = 32
+	}
+	return width
+}
+
+// chatWidth returns the available width for the chat pane.
+func (c *chatScreen) chatWidth() int {
+	if c.sidebarW == 0 {
+		c.sidebarW = clampSidebarWidth(c.width)
+	}
+	width := c.width - c.sidebarW - 1
+	if width < 20 {
+		width = 20
+	}
+	return width
+}
+
+// sidebarHeights splits available height between chats and process lists.
+func (c *chatScreen) sidebarHeights() (int, int) {
+	total := c.height
+	if total < 10 {
+		total = 10
+	}
+	procHeight := int(float64(total) * 0.3)
+	if procHeight < 4 {
+		procHeight = 4
+	}
+	chatHeight := total - procHeight - 1
+	if chatHeight < 4 {
+		chatHeight = 4
+	}
+	return chatHeight, procHeight
+}
+
+// resizeLists applies the current width/height layout to sidebar lists.
+func (c *chatScreen) resizeLists() {
+	if c.sidebarW == 0 {
+		return
+	}
+	chatHeight, procHeight := c.sidebarHeights()
+	c.chatList.SetSize(c.sidebarW, chatHeight)
+	c.procList.SetSize(c.sidebarW, procHeight)
+}
+
+// advanceFocus moves focus forward or backward across chat panes.
+func (c *chatScreen) advanceFocus(delta int) {
+	order := []chatFocus{chatFocusSidebar, chatFocusViewport, chatFocusInput}
+	index := 0
+	for i, focus := range order {
+		if focus == c.focus {
+			index = i
+			break
+		}
+	}
+	index = (index + delta + len(order)) % len(order)
+	c.setFocus(order[index])
+}
+
+// setFocus updates the active focus and input state.
+func (c *chatScreen) setFocus(next chatFocus) {
+	c.focus = next
+	if next == chatFocusInput {
+		c.textarea.Focus()
+		return
+	}
+	c.textarea.Blur()
+}
+
+// syncLists refreshes sidebar chat and process lists.
+func (c *chatScreen) syncLists() {
+	c.syncChatList()
+	c.syncProcessList()
+}
+
+// syncChatList rebuilds the chat list items from the store.
+func (c *chatScreen) syncChatList() {
+	var items []list.Item
+	if c.store != nil {
+		if c.store.activeSession() == nil && len(c.store.sessions) > 0 {
+			c.store.active = 0
+		}
+		for _, session := range c.store.sessions {
+			label := session.Title
+			if strings.TrimSpace(label) == "" {
+				label = session.ID
+			}
+			if session.Pending {
+				label = fmt.Sprintf("%s (waiting)", label)
+			}
+			items = append(items, chatListItem{kind: chatListItemChat, id: session.ID, title: label})
+		}
+		if len(items) > 0 {
+			items = append(items, chatListItem{kind: chatListItemClose, title: "Close active chat"})
+		}
+	}
+	c.chatList.SetItems(items)
+	c.syncListSelection()
+}
+
+// syncProcessList rebuilds the process list from active service state.
+func (c *chatScreen) syncProcessList() {
+	var items []list.Item
 	if c.service == nil {
-		lines = append(lines, "- unavailable")
+		items = append(items, processListItem{title: "Unavailable"})
 	} else {
-		running := false
 		for _, instance := range c.service.MCPInstances() {
-			running = true
 			label := fmt.Sprintf("MCP %s", instance.ID)
 			if instance.Status != "" {
 				label = fmt.Sprintf("%s (%s)", label, instance.Status)
 			}
-			lines = append(lines, "- "+label)
+			items = append(items, processListItem{title: label})
 		}
 		for _, instance := range c.service.InspectInstances() {
-			running = true
 			label := fmt.Sprintf("Ingest %s", instance.ID)
 			if instance.Status != "" {
 				label = fmt.Sprintf("%s (%s)", label, instance.Status)
 			}
-			lines = append(lines, "- "+label)
-		}
-		if !running {
-			lines = append(lines, "- No running jobs")
+			items = append(items, processListItem{title: label})
 		}
 	}
-	return style.Render(strings.Join(lines, "\n"))
+	if len(items) == 0 {
+		items = append(items, processListItem{title: "No running jobs"})
+	}
+	c.procList.SetItems(items)
 }
 
-func (c *chatScreen) renderChat(session *chatSession) string {
-	if session == nil {
-		return ""
+// syncActiveFromList updates the active chat based on the list selection.
+func (c *chatScreen) syncActiveFromList() {
+	item, ok := c.chatList.SelectedItem().(chatListItem)
+	if !ok || item.kind != chatListItemChat {
+		return
 	}
-	body := session.Viewport.View()
-	input := c.textarea.View()
-	gap := "\n\n"
-	return lipgloss.NewStyle().PaddingLeft(1).Render(body + gap + input)
+	if c.store == nil {
+		return
+	}
+	if session := c.store.activeSession(); session != nil && session.ID == item.id {
+		return
+	}
+	c.store.setActiveByID(item.id)
+	c.ensureViewport()
+}
+
+// syncListSelection aligns the list cursor with the active chat session.
+func (c *chatScreen) syncListSelection() {
+	if c.store == nil {
+		return
+	}
+	active := c.store.activeSession()
+	if active == nil {
+		return
+	}
+	for idx, item := range c.chatList.Items() {
+		chatItem, ok := item.(chatListItem)
+		if !ok || chatItem.kind != chatListItemChat {
+			continue
+		}
+		if chatItem.id == active.ID {
+			c.chatList.Select(idx)
+			return
+		}
+	}
+}
+
+// handleSidebarEnter triggers actions from the sidebar selection.
+func (c *chatScreen) handleSidebarEnter() tea.Cmd {
+	item, ok := c.chatList.SelectedItem().(chatListItem)
+	if !ok {
+		return nil
+	}
+	if item.kind != chatListItemClose {
+		return nil
+	}
+	if c.store == nil || c.store.activeSession() == nil {
+		return nil
+	}
+	return openModalCmd(newConfirmModal(
+		"Close chat?",
+		[]string{"Closing a chat removes it from this session."},
+		"Close chat",
+		"Cancel",
+		"close-chat",
+	))
 }
 
 func (c *chatScreen) ensureViewport() {
@@ -284,8 +599,7 @@ func (c *chatScreen) ensureViewport() {
 	if session.Viewport.Width == 0 {
 		session.Viewport = viewport.New(0, 0)
 	}
-	sidebarWidth := 26
-	availableWidth := c.width - sidebarWidth - 1
+	availableWidth := c.chatWidth()
 	if availableWidth < 20 {
 		availableWidth = 20
 	}
@@ -299,7 +613,7 @@ func (c *chatScreen) ensureViewport() {
 	session.Viewport.MouseWheelDelta = 3
 	if c.renderer == nil || session.LastRender != availableWidth {
 		renderer, err := glamour.NewTermRenderer(
-			glamour.WithAutoStyle(),
+			glamour.WithStandardStyle(styles.DarkStyle),
 			glamour.WithWordWrap(availableWidth-2),
 		)
 		if err == nil {
@@ -315,14 +629,27 @@ func (c *chatScreen) submitMessage() tea.Cmd {
 	if session == nil {
 		return nil
 	}
+	if session.Pending {
+		c.logDebug("tui chat submit ignored while pending", "session_id", session.ID)
+		return nil
+	}
 	content := strings.TrimSpace(c.textarea.Value())
 	if content == "" {
 		return nil
 	}
 	c.textarea.Reset()
 	session.Messages = append(session.Messages, chatMessage{Role: "user", Content: content})
+	session.Pending = true
+	c.logDebug(
+		"tui chat message submitted",
+		"session_id", session.ID,
+		"kind", session.Kind,
+		"mcp_servers", session.MCPServers,
+		"graph_refs", session.GraphRefs,
+		"content_len", len(content),
+	)
 	c.renderSession(session)
-	return c.requestCompletion(session, content)
+	return tea.Batch(c.spinner.Tick, c.requestCompletion(session, content))
 }
 
 func (c *chatScreen) requestCompletion(session *chatSession, userMessage string) tea.Cmd {
@@ -334,26 +661,31 @@ func (c *chatScreen) requestCompletion(session *chatSession, userMessage string)
 			return chatResponseMsg{SessionID: session.ID, Err: err}
 		}
 	}
+	maxTokens := c.configuredMaxTokens()
 	return func() tea.Msg {
 		ctx := context.Background()
-		var contextResults []SearchResult
 		if session.Kind == chatKindGraph {
-			results, err := c.service.SearchContext(ctx, SearchRequest{
-				GraphRefs: session.GraphRefs,
-				Query:     userMessage,
-				Limit:     6,
+			prompt := buildChatPrompt(session, userMessage, nil)
+			response, err := c.service.MCPChatCompletion(ctx, MCPChatRequest{
+				InstanceIDs: append([]string{}, session.MCPServers...),
+				Query:       userMessage,
+				Prompt:      prompt,
+				ProviderRef: session.Provider,
+				Model:       session.Model,
+				MaxTokens:   maxTokens,
+				Temperature: 0.2,
 			})
 			if err != nil {
 				return chatResponseMsg{SessionID: session.ID, Err: err}
 			}
-			contextResults = results
+			return chatResponseMsg{SessionID: session.ID, Response: response}
 		}
-		prompt := buildChatPrompt(session, userMessage, contextResults)
+		prompt := buildChatPrompt(session, userMessage, nil)
 		response, err := c.service.ChatCompletion(ctx, ChatRequest{
 			ProviderRef: session.Provider,
 			Model:       session.Model,
 			Prompt:      prompt,
-			MaxTokens:   512,
+			MaxTokens:   maxTokens,
 			Temperature: 0.2,
 		})
 		if err != nil {
@@ -363,11 +695,26 @@ func (c *chatScreen) requestCompletion(session *chatSession, userMessage string)
 	}
 }
 
+// configuredMaxTokens returns the chat output token cap from config.
+func (c *chatScreen) configuredMaxTokens() int {
+	if c == nil || c.service == nil {
+		return chatDefaultMaxTokens
+	}
+	configured := c.service.Config().Chat.MaxTokens
+	if configured <= 0 {
+		return chatDefaultMaxTokens
+	}
+	return configured
+}
+
 func (c *chatScreen) handleChatResponse(msg chatResponseMsg) tea.Cmd {
-	session := c.store.activeSession()
-	if session == nil || session.ID != msg.SessionID {
+	session := c.store.sessionByID(msg.SessionID)
+	if session == nil {
+		c.logWarn("tui chat response dropped; session missing", "session_id", msg.SessionID)
 		return nil
 	}
+	session.Pending = false
+	c.logDebug("tui chat response received", "session_id", msg.SessionID, "response_len", len(strings.TrimSpace(msg.Response)), "has_error", msg.Err != nil)
 	if msg.Err != nil {
 		return openModalCmd(newErrorModal(
 			"Chat failed",
@@ -375,9 +722,66 @@ func (c *chatScreen) handleChatResponse(msg chatResponseMsg) tea.Cmd {
 			"chat-error",
 		))
 	}
-	session.Messages = append(session.Messages, chatMessage{Role: "assistant", Content: msg.Response})
+	response := strings.TrimSpace(msg.Response)
+	if response == "" {
+		c.logWarn("tui chat response was empty", "session_id", msg.SessionID)
+		return openModalCmd(newErrorModal(
+			"Chat failed",
+			[]string{
+				"Provider returned an empty response.",
+				"Try again, switch model/provider, or check provider status and limits.",
+			},
+			"chat-empty",
+		))
+	}
+	session.Messages = append(session.Messages, chatMessage{Role: "assistant", Content: ""})
+	c.stream = &chatStreamState{
+		SessionID: msg.SessionID,
+		Runes:     []rune(response),
+		Offset:    0,
+	}
 	c.renderSession(session)
-	return nil
+	return c.nextStreamTick()
+}
+
+// handleChatStreamTick appends the next response chunk into the assistant message.
+func (c *chatScreen) handleChatStreamTick() tea.Cmd {
+	if c.stream == nil || c.store == nil {
+		return nil
+	}
+	session := c.store.sessionByID(c.stream.SessionID)
+	if session == nil {
+		c.logWarn("tui chat stream cancelled; session missing", "session_id", c.stream.SessionID)
+		c.stream = nil
+		return nil
+	}
+	if len(session.Messages) == 0 || session.Messages[len(session.Messages)-1].Role != "assistant" {
+		session.Messages = append(session.Messages, chatMessage{Role: "assistant", Content: ""})
+	}
+	const chunkSize = 24
+	start := c.stream.Offset
+	end := start + chunkSize
+	if end > len(c.stream.Runes) {
+		end = len(c.stream.Runes)
+	}
+	chunk := string(c.stream.Runes[start:end])
+	last := len(session.Messages) - 1
+	session.Messages[last].Content += chunk
+	c.stream.Offset = end
+	c.renderSession(session)
+	if c.stream.Offset >= len(c.stream.Runes) {
+		c.logDebug("tui chat stream completed", "session_id", session.ID, "response_len", len(session.Messages[last].Content))
+		c.stream = nil
+		return nil
+	}
+	return c.nextStreamTick()
+}
+
+// nextStreamTick schedules the next streamed response chunk render.
+func (c *chatScreen) nextStreamTick() tea.Cmd {
+	return tea.Tick(20*time.Millisecond, func(time.Time) tea.Msg {
+		return chatStreamTickMsg{}
+	})
 }
 
 func (c *chatScreen) renderSession(session *chatSession) {
@@ -396,12 +800,14 @@ func (c *chatScreen) renderSession(session *chatSession) {
 		content := fmt.Sprintf("**%s:**\n\n%s", label, message.Content)
 		rendered, err := c.renderer.Render(content)
 		if err != nil {
+			c.logWarn("tui chat markdown render fallback", "session_id", session.ID, "err", err)
 			rendered = content
 		}
 		chunks = append(chunks, strings.TrimSuffix(rendered, "\n"))
 	}
 	session.Viewport.SetContent(strings.Join(chunks, "\n\n"))
 	session.Viewport.GotoBottom()
+	c.logDebug("tui chat viewport rendered", "session_id", session.ID, "messages", len(session.Messages), "viewport_chars", len(session.Viewport.View()))
 }
 
 func (c *chatScreen) closeActive() {
@@ -409,6 +815,55 @@ func (c *chatScreen) closeActive() {
 		return
 	}
 	c.store.removeActive()
+	c.syncLists()
+	c.ensureViewport()
+}
+
+// hasPendingSession reports whether any chat request is currently in flight.
+func (c *chatScreen) hasPendingSession() bool {
+	if c == nil || c.store == nil {
+		return false
+	}
+	for _, session := range c.store.sessions {
+		if session != nil && session.Pending {
+			return true
+		}
+	}
+	return false
+}
+
+// debugLogWriter captures optional debug logging capabilities from the service adapter.
+type debugLogWriter interface {
+	Debug(message string, kv ...any)
+}
+
+// warnLogWriter captures optional warning logging capabilities from the service adapter.
+type warnLogWriter interface {
+	Warn(message string, kv ...any)
+}
+
+// logDebug writes a debug event when the TUI service supports it.
+func (c *chatScreen) logDebug(message string, kv ...any) {
+	if c == nil || c.service == nil {
+		return
+	}
+	log, ok := c.service.(debugLogWriter)
+	if !ok {
+		return
+	}
+	log.Debug(message, kv...)
+}
+
+// logWarn writes a warning event when the TUI service supports it.
+func (c *chatScreen) logWarn(message string, kv ...any) {
+	if c == nil || c.service == nil {
+		return
+	}
+	log, ok := c.service.(warnLogWriter)
+	if !ok {
+		return
+	}
+	log.Warn(message, kv...)
 }
 
 func (c *chatScreen) ensureChatAuth(session *chatSession) error {
@@ -448,7 +903,13 @@ func buildChatPrompt(session *chatSession, userMessage string, context []SearchR
 		builder.WriteString(session.Guide)
 		builder.WriteString("\n\n")
 	case chatKindGraph:
-		builder.WriteString("You are a Hylla graph assistant. Use the context below when helpful.\n\n")
+		builder.WriteString("You are a Hylla graph assistant. Use MCP tool outputs when they are provided.\n\n")
+		if len(session.MCPServers) > 0 {
+			builder.WriteString(fmt.Sprintf("Selected MCP servers: %s\n\n", strings.Join(session.MCPServers, ", ")))
+		}
+		if len(session.GraphRefs) > 0 {
+			builder.WriteString(fmt.Sprintf("Selected graphs: %s\n\n", strings.Join(session.GraphRefs, ", ")))
+		}
 		if len(context) > 0 {
 			builder.WriteString("Context:\n")
 			for i, item := range context {
@@ -494,7 +955,9 @@ type chatSetupScreen struct {
 	providerRef string
 	model       string
 	customModel string
+	mcpServers  []string
 	graphRefs   []string
+	mcpCount    int
 	guide       string
 }
 
@@ -526,7 +989,10 @@ func (c *chatSetupScreen) SetSize(width, height int) {
 }
 
 func (c *chatSetupScreen) Help() string {
-	return "↑/↓ move • enter select • b back • q quit"
+	if c.step == 2 {
+		return renderHelpLine(c.width, keyUpDownMove, keySpaceToggle, keyEnterNext, keyEscBack, keyCtrlCQuit)
+	}
+	return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
 }
 
 func (c *chatSetupScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
@@ -553,18 +1019,32 @@ func (c *chatSetupScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			if c.kind == chatKindGraph {
 				c.step = 2
 				c.buildGraphForm()
+				if c.mcpCount == 0 {
+					return c, tea.Batch(
+						replaceScreenCmd(newChatMenu(c.service, c.store, c.guide)),
+						openModalCmd(newErrorModal(
+							"MCP server required",
+							[]string{
+								"Graph chat needs a running MCP server.",
+								"Start one from the main menu: Run/manage MCP server.",
+							},
+							"chat-mcp-required",
+						)),
+					)
+				}
 				return c, c.form.Init()
 			}
 			return c, c.finalizeChat()
 		case 2:
-			if len(c.graphRefs) == 0 {
+			c.graphRefs = c.selectedGraphRefs()
+			if len(c.mcpServers) == 0 {
 				resetCmd := c.resetForm()
 				return c, tea.Batch(
 					resetCmd,
 					openModalCmd(newErrorModal(
-						"Select a graph",
-						[]string{"Choose at least one graph for chat."},
-						"chat-graph",
+						"Select an MCP server",
+						[]string{"Choose at least one running MCP server for graph chat."},
+						"chat-mcp",
 					)),
 				)
 			}
@@ -669,30 +1149,115 @@ func (c *chatSetupScreen) buildModelForm() {
 
 func (c *chatSetupScreen) buildGraphForm() {
 	options := []huh.Option[string]{}
-	graphs, err := c.service.DgraphGraphOptions(context.Background())
-	if err == nil {
-		for _, graph := range dedupeGraphOptions(graphs) {
-			label := graph.Label
-			if strings.TrimSpace(label) == "" {
-				label = graph.Name
-			}
-			options = append(options, huh.NewOption(label, graph.Name))
+	instances := []MCPInstance{}
+	if c.service != nil {
+		instances = c.service.MCPInstances()
+	}
+	sort.Slice(instances, func(i, j int) bool { return instances[i].ID < instances[j].ID })
+	for _, instance := range instances {
+		id := strings.TrimSpace(instance.ID)
+		if id == "" {
+			continue
+		}
+		label := formatMCPInstanceLabel(instance)
+		options = append(options, huh.NewOption(label, id))
+	}
+	c.mcpCount = len(options)
+	if len(options) > 0 && len(c.mcpServers) == 0 {
+		c.mcpServers = []string{options[0].Value}
+	}
+	selected := map[string]struct{}{}
+	for _, ref := range c.mcpServers {
+		selected[strings.TrimSpace(ref)] = struct{}{}
+	}
+	for idx := range options {
+		if _, ok := selected[options[idx].Value]; ok {
+			options[idx] = options[idx].Selected(true)
 		}
 	}
-	description := "Select one or more Dgraph graphs. Return to the main menu to start Dgraph if needed."
+	c.graphRefs = c.selectedGraphRefs()
+	description := "Select one or more running MCP servers. Return to the main menu to start MCP if needed."
 	if len(options) == 0 {
-		description = "No running Dgraph graphs detected. Start Dgraph from the main menu, then try again."
+		description = "No running MCP servers detected. Start one from the main menu, then try again."
 	}
 	c.form = huh.NewForm(
 		huh.NewGroup(
 			huh.NewMultiSelect[string]().
-				Title("Select graphs to chat with").
+				Title("Select MCP servers to chat with").
+				Description("Use space to toggle selections.").
 				Options(options...).
-				Value(&c.graphRefs),
+				Validate(func(values []string) error {
+					if len(values) == 0 {
+						return fmt.Errorf("choose at least one MCP server")
+					}
+					return nil
+				}).
+				Value(&c.mcpServers),
 		).
-			Title("Graph selection").
+			Title("MCP selection").
 			Description(description),
-	).WithShowHelp(false).WithShowErrors(false)
+	).WithShowHelp(false).WithShowErrors(true)
+}
+
+// selectedGraphRefs resolves graph refs from currently selected MCP servers.
+func (c *chatSetupScreen) selectedGraphRefs() []string {
+	if c == nil || c.service == nil {
+		return nil
+	}
+	selected := map[string]struct{}{}
+	for _, id := range c.mcpServers {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			selected[id] = struct{}{}
+		}
+	}
+	if len(selected) == 0 {
+		return nil
+	}
+	refs := map[string]struct{}{}
+	for _, instance := range c.service.MCPInstances() {
+		if _, ok := selected[strings.TrimSpace(instance.ID)]; !ok {
+			continue
+		}
+		for _, ref := range instance.GraphRefs {
+			ref = strings.TrimSpace(ref)
+			if ref != "" {
+				refs[ref] = struct{}{}
+			}
+		}
+	}
+	out := make([]string, 0, len(refs))
+	for ref := range refs {
+		out = append(out, ref)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// formatMCPInstanceLabel renders human-readable MCP server details for selection.
+func formatMCPInstanceLabel(instance MCPInstance) string {
+	id := strings.TrimSpace(instance.ID)
+	listen := strings.TrimSpace(instance.ListenAddr)
+	endpoint := strings.TrimSpace(instance.Endpoint)
+	if endpoint == "" {
+		endpoint = "/mcp"
+	}
+	base := id
+	if listen != "" {
+		base = fmt.Sprintf("%s (%s%s)", id, listen, endpoint)
+	}
+	graphRefs := make([]string, 0, len(instance.GraphRefs))
+	for _, ref := range instance.GraphRefs {
+		ref = strings.TrimSpace(ref)
+		if ref != "" {
+			graphRefs = append(graphRefs, ref)
+		}
+	}
+	sort.Strings(graphRefs)
+	if len(graphRefs) == 0 {
+		return base + " - graphs: <default>"
+	}
+	return base + " - graphs: " + strings.Join(graphRefs, ", ")
 }
 
 func (c *chatSetupScreen) finalizeChat() tea.Cmd {
@@ -701,23 +1266,27 @@ func (c *chatSetupScreen) finalizeChat() tea.Cmd {
 	}
 	c.store.nextID++
 	session := &chatSession{
-		ID:        fmt.Sprintf("chat-%02d", c.store.nextID),
-		Kind:      c.kind,
-		GraphRefs: append([]string{}, c.graphRefs...),
-		Provider:  strings.TrimSpace(c.providerRef),
-		Model:     strings.TrimSpace(c.model),
-		Messages:  []chatMessage{},
-		Viewport:  viewport.New(0, 0),
-		Guide:     c.guide,
+		ID:         fmt.Sprintf("chat-%02d", c.store.nextID),
+		Kind:       c.kind,
+		MCPServers: append([]string{}, c.mcpServers...),
+		GraphRefs:  append([]string{}, c.graphRefs...),
+		Provider:   strings.TrimSpace(c.providerRef),
+		Model:      strings.TrimSpace(c.model),
+		Messages:   []chatMessage{},
+		Viewport:   viewport.New(0, 0),
+		Guide:      c.guide,
 	}
 	if c.kind == chatKindGettingStarted {
 		session.Title = "Getting started"
 		session.Guide = c.guide
 	} else {
 		session.Title = "Graph chat"
+		if len(session.MCPServers) > 0 {
+			session.Title = fmt.Sprintf("Graph chat (%s)", strings.Join(session.MCPServers, ","))
+		}
 	}
 	c.store.add(session)
-	return pushScreenCmd(newChatScreen(c.service, c.store))
+	return replaceScreenCmd(newChatScreen(c.service, c.store))
 }
 
 // resetForm rebuilds the current form step to clear completion state.

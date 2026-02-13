@@ -63,7 +63,9 @@ func NewApp(ctx context.Context, service Service) (*App, error) {
 
 // Run executes the Bubble Tea program.
 func (a *App) Run() error {
-	program := tea.NewProgram(a, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	// Mouse reporting is intentionally disabled to avoid leaking terminal mouse
+	// escape mode when interactive runs are interrupted.
+	program := tea.NewProgram(a, tea.WithAltScreen())
 	_, err := program.Run()
 	if err != nil {
 		return err
@@ -97,18 +99,26 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case pushScreenMsg:
 		if msg.screen != nil {
 			a.pushScreen(msg.screen)
+			if a.screen != nil {
+				return a, a.screen.Init()
+			}
 		}
+		return a, nil
 	case replaceScreenMsg:
 		if msg.screen != nil {
 			a.screen = msg.screen
 			a.screen.SetSize(a.width, a.height)
+			return a, a.screen.Init()
 		}
+		return a, nil
 	case popScreenMsg:
 		a.popScreen()
+		return a, nil
 	case openModalMsg:
 		if msg.modal != nil {
 			a.modal = msg.modal
 		}
+		return a, nil
 	case modalResultMsg:
 		return a.handleModalResult(msg)
 	}

@@ -1,3 +1,6 @@
+//go:build llm_live
+// +build llm_live
+
 // Package cli provides live Fantasy adapter tests.
 package cli
 

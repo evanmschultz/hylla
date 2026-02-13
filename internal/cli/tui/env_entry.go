@@ -46,7 +46,7 @@ func (e *envEntryScreen) SetSize(width, height int) {
 }
 
 func (e *envEntryScreen) Help() string {
-	return "↑/↓ move • enter select • b back • q quit"
+	return renderHelpLine(0, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
 }
 
 func (e *envEntryScreen) Update(msg tea.Msg) (screen, tea.Cmd) {

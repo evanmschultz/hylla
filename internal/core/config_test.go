@@ -33,6 +33,12 @@ func TestDefaultConfig_Values(t *testing.T) {
 	if config.Chat.ProviderRef != "" || config.Chat.Model != "" {
 		t.Fatalf("expected chat defaults to be empty")
 	}
+	if config.Chat.MaxTokens != DefaultChatMaxTokens {
+		t.Fatalf("expected default chat max_tokens to be %d, got %d", DefaultChatMaxTokens, config.Chat.MaxTokens)
+	}
+	if config.CLI.LogFile != "" {
+		t.Fatalf("expected cli log file default empty")
+	}
 	if config.Ingest.EnrichmentMode != EnrichmentModeFull {
 		t.Fatalf("expected default enrichment mode to be %q", EnrichmentModeFull)
 	}

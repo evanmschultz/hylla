@@ -50,6 +50,10 @@ menu. It can:
 - Manage API keys in `.hylla/.env`.
 - View the embedded README offline.
 
+`Inspect` in the UI/CLI means ingest:
+- It scans a repo snapshot and writes/refreshes graph data in the selected Dgraph graph.
+- In commands, `hylla inspect ...` is the ingest entrypoint.
+
 Notes:
 
 - The TUI stops any MCP servers it started when you exit, but it **does not**
@@ -95,6 +99,74 @@ You can override the temp base directory with:
 
 - `ingest.temp_dir` in `.hylla/config.toml`
 - `--tmp-dir` on the CLI
+
+## Runtime logging to file (CLI + TUI)
+
+Hylla can stream logs to stderr and append them to a file at the same time.
+
+Configuration options (highest to lowest precedence):
+
+- `--log-file /path/to/hylla.log`
+- `HYLLA_LOG_FILE=/path/to/hylla.log`
+- `[cli].log_file` in `.hylla/config.toml`
+
+Default when unset:
+
+- Running from a Hylla source clone: `<repo>/.hylla/logs/hylla.log`
+- Running as an installed app: `<OS user config dir>/hylla/logs/hylla.log`
+  - macOS example: `~/Library/Application Support/hylla/logs/hylla.log`
+  - Linux example: `~/.config/hylla/logs/hylla.log`
+  - Windows example: `%AppData%\\hylla\\logs\\hylla.log`
+
+Related log level controls:
+
+- `--log-level debug|info|warn|error`
+- `HYLLA_LOG_LEVEL=...`
+- `[cli].log_level` in `.hylla/config.toml`
+
+Examples:
+
+```
+./hylla --log-level debug
+./hylla mcp --listen :8090 --log-level debug
+./hylla inspect --repo-dir . --enrich --log-level debug
+```
+
+Chat debug logs now include:
+
+- Graph context search start/finish with per-graph hit counts.
+- Completion request metadata (`provider_ref`, `model`, prompt length).
+- Completion response metadata (length + truncated preview).
+- TUI render events (viewport render count and streamed response completion).
+
+This makes it easier to tell whether:
+
+- The LLM responded.
+- The response was empty.
+- The chat viewport actually rendered the assistant output.
+
+## VHS screenshot coverage for TUI
+
+Use VHS to record repeatable TUI screenshots for menu/chat path debugging.
+
+Run:
+
+```
+HYLLA_TUI_VHS=1 go test ./internal/cli/tui -run TestTUIVHS_ -count=1 -v
+```
+
+Or use the Justfile helper (recommended) to keep artifacts in a stable path:
+
+```
+just tui-vhs .tmp/vhs-artifacts
+```
+
+Notes:
+
+- Requires `vhs` installed and available on `PATH`.
+- The test writes screenshots into scenario-specific artifact directories and verifies expected images exist.
+- Tape templates are tracked in `internal/cli/tui/testdata/vhs/`.
+- Full contributor runbook: `docs/CONTRIBUTOR_TUI_VHS.md`.
 
 ## When to add Dockerfiles
 
@@ -599,6 +671,7 @@ budget_inputs = 20000
 [chat]
 provider_ref = "openai"
 model = "gpt-4o-mini-2024-07-18"
+max_tokens = 8192
 ```
 
 ### Local config files
@@ -606,7 +679,7 @@ model = "gpt-4o-mini-2024-07-18"
 Use `.hylla/config.toml` for developer-local configs (gitignored). An example
 config lives at `.hylla/config.example.toml` in the repo for reference. Each developer
 can pick their own provider + models by changing `providers.*` entries and the
-`enrichment` / `embedding` / `chat` provider_ref + model values, then setting the
+`enrichment` / `embedding` / `chat` provider_ref + model values (and `chat.max_tokens`), then setting the
 matching `api_key_env` variable in their shell or `.hylla/.env`. Our local config defaults to
 OpenAI for summaries and Together for embeddings, so developers should set both
 `OPENAI_API_KEY` and `TOGETHERAI_API_KEY` (or swap providers to match their

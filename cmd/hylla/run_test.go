@@ -203,3 +203,22 @@ func TestRun_ErrorPaths(t *testing.T) {
 		t.Fatalf("expected runner error, got %v", err)
 	}
 }
+
+// TestSuppressTerminalLogsForArgs verifies TUI invocations suppress stderr logging.
+func TestSuppressTerminalLogsForArgs(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{name: "empty args", args: nil, want: true},
+		{name: "interactive command", args: []string{"interactive"}, want: true},
+		{name: "inspect command", args: []string{"inspect"}, want: false},
+		{name: "help command", args: []string{"--help"}, want: false},
+	}
+	for _, tc := range cases {
+		if got := suppressTerminalLogsForArgs(tc.args); got != tc.want {
+			t.Fatalf("%s: suppressTerminalLogsForArgs(%v) = %v, want %v", tc.name, tc.args, got, tc.want)
+		}
+	}
+}
