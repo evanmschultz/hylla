@@ -124,6 +124,14 @@ Status: Complete (2026-01-31)
     - Multi-instance: make it easy to run multiple Dgraph instances (ports + graph_dir) and point the MCP registry
       at multiple endpoints simultaneously; document “named instances” + port templates for local dev. In progress:
       the TUI supports multiple Dgraph containers and MCP servers per session.
+    - Dogfood blocker (2026-02-16): graph chat planner can loop on tool calls and fail with `planner exceeded 8 steps`
+      without returning a final answer. The current `Step x/8` flow is hardcoded, so the UI always implies exactly
+      8 planner steps regardless of task complexity. Replace this with dynamic planning limits/progress that reflect
+      real work needed per turn (and are configurable), improve finalization/repair logic for placeholder planner
+      responses, and add tests that force multi-step tool plans to complete with a user-facing final answer.
+    - Dogfood blocker (2026-02-16): graph chat currently renders pseudo-streamed text from an already-complete response,
+      so users do not receive true token-by-token output. Implement real provider streaming for planner and final
+      responses (including tool-call progress updates) so content is rendered incrementally while work is happening.
 -   [ ] Distribution plan: release binaries + Homebrew/Scoop/apt/yum packaging; document install + upgrades.
 -      - Release artifacts: signed `hylla` binary for macOS/Linux/Windows (checksums + release notes).
 -      - Package managers: Homebrew (tap), Scoop/winget (Windows), apt/yum (Linux).
