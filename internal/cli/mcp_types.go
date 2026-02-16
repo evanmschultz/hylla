@@ -17,6 +17,12 @@ type repoOverviewArgs struct {
 	IncludeSummary bool   `json:"include_summary"` // IncludeSummary toggles summary fields.
 }
 
+// repoListArgs describes arguments for listing repos in a graph.
+type repoListArgs struct {
+	GraphRef string `json:"graph_ref"` // GraphRef selects a graph registry entry.
+	Limit    int    `json:"limit"`     // Limit caps returned repo refs.
+}
+
 // searchArgs describes arguments for hybrid search helper.
 type searchArgs struct {
 	GraphRef       string    `json:"graph_ref"`       // GraphRef selects a graph registry entry.

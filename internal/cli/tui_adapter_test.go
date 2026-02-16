@@ -773,8 +773,8 @@ func TestRunMCPToolLoop_RetriesPlaceholderFinal(t *testing.T) {
 	}
 }
 
-// TestRunPlannerCompletion_DisablesStructuredModeForToolObjectMode verifies planner schema mode is skipped for tool object_mode.
-func TestRunPlannerCompletion_DisablesStructuredModeForToolObjectMode(t *testing.T) {
+// TestRunPlannerCompletion_UsesStructuredModeForToolObjectMode verifies planner schema mode still runs for tool object_mode.
+func TestRunPlannerCompletion_UsesStructuredModeForToolObjectMode(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Chat.ProviderRef = "openai"
 	config.Providers = core.ProviderRegistry{
@@ -813,8 +813,8 @@ func TestRunPlannerCompletion_DisablesStructuredModeForToolObjectMode(t *testing
 	if calls != 1 {
 		t.Fatalf("call count = %d, want %d", calls, 1)
 	}
-	if usedSchema {
-		t.Fatalf("expected schema mode to be disabled for object_mode=tool")
+	if !usedSchema {
+		t.Fatalf("expected schema mode to be used for object_mode=tool")
 	}
 }
 
@@ -878,6 +878,284 @@ func TestRunMCPToolLoop_SynthesizesFinalAfterRepeatedToolCalls(t *testing.T) {
 	}
 }
 
+// TestRunMCPToolLoop_UsesDeterministicRepoListIntent verifies plain repo-list requests bypass planner loops.
+func TestRunMCPToolLoop_UsesDeterministicRepoListIntent(t *testing.T) {
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	service.session.mcpInstances = []*mcpInstance{
+		{
+			ID:         "mcp-01",
+			ListenAddr: ":8090",
+			Endpoint:   "/mcp",
+			Options:    mcpOptions{GraphRefs: []string{"local"}},
+			errCh:      make(chan error, 1),
+		},
+	}
+
+	stub := &stubMCPClient{
+		initResult: &mcp.InitializeResult{},
+		listToolsResult: &mcp.ListToolsResult{
+			Tools: []mcp.Tool{
+				{Name: "hylla.repo.list"},
+			},
+		},
+		callResults: []*mcp.CallToolResult{
+			{
+				Content: []mcp.Content{
+					mcp.NewTextContent(`{"graph_ref":"local","repos":[{"repo_ref":"github.com/charmbracelet/fang@main","source":"repo.Metadata"}],"count":1}`),
+				},
+			},
+		},
+	}
+	clientFactory := newMCPToolClient
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return stub, nil
+	}
+	t.Cleanup(func() { newMCPToolClient = clientFactory })
+
+	chatFn := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = chatFn })
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, _ tui.ChatRequest) (string, error) {
+		t.Fatalf("planner completion should not run for deterministic repo-list intent")
+		return "", nil
+	}
+
+	response, err := service.runMCPToolLoop(
+		context.Background(),
+		tui.MCPChatRequest{
+			Query:       "simply list the repos in the db!",
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+			MaxTokens:   2048,
+		},
+		[]string{"mcp-01"},
+		"User: simply list the repos in the db!",
+	)
+	if err != nil {
+		t.Fatalf("runMCPToolLoop: %v", err)
+	}
+	if !strings.Contains(response, "github.com/charmbracelet/fang@main") {
+		t.Fatalf("response = %q", response)
+	}
+	if len(stub.calls) != 1 {
+		t.Fatalf("call count = %d, want 1", len(stub.calls))
+	}
+	if got := stub.calls[0].Params.Name; got != "hylla.repo.list" {
+		t.Fatalf("tool call = %q, want %q", got, "hylla.repo.list")
+	}
+}
+
+// TestRunMCPToolLoop_ReusesSessionHistoryAcrossTurns verifies tool evidence persists per chat session.
+func TestRunMCPToolLoop_ReusesSessionHistoryAcrossTurns(t *testing.T) {
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	service.session.mcpInstances = []*mcpInstance{
+		{
+			ID:         "mcp-01",
+			ListenAddr: ":8090",
+			Endpoint:   "/mcp",
+			errCh:      make(chan error, 1),
+		},
+	}
+
+	stub := &stubMCPClient{
+		initResult: &mcp.InitializeResult{},
+		listToolsResult: &mcp.ListToolsResult{
+			Tools: []mcp.Tool{
+				{Name: "hylla.graph.list"},
+			},
+		},
+	}
+	clientFactory := newMCPToolClient
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return stub, nil
+	}
+	t.Cleanup(func() { newMCPToolClient = clientFactory })
+
+	chatFn := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = chatFn })
+	callCount := 0
+	secondTurnPrompt := ""
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, req tui.ChatRequest) (string, error) {
+		callCount++
+		switch callCount {
+		case 1:
+			return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.graph.list","arguments":{}}]}`, nil
+		case 2:
+			return `{"action":"final","response":"graphs listed","tool_calls":[]}`, nil
+		default:
+			secondTurnPrompt = req.Prompt
+			return `{"action":"final","response":"reused history","tool_calls":[]}`, nil
+		}
+	}
+
+	_, err := service.runMCPToolLoop(
+		context.Background(),
+		tui.MCPChatRequest{
+			SessionID:   "chat-01",
+			Query:       "list graphs",
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+			MaxTokens:   2048,
+		},
+		[]string{"mcp-01"},
+		"User: list graphs",
+	)
+	if err != nil {
+		t.Fatalf("first runMCPToolLoop: %v", err)
+	}
+	_, err = service.runMCPToolLoop(
+		context.Background(),
+		tui.MCPChatRequest{
+			SessionID:   "chat-01",
+			Query:       "what did you find?",
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+			MaxTokens:   2048,
+		},
+		[]string{"mcp-01"},
+		"User: what did you find?",
+	)
+	if err != nil {
+		t.Fatalf("second runMCPToolLoop: %v", err)
+	}
+	if !strings.Contains(secondTurnPrompt, `"tool_name": "hylla.graph.list"`) {
+		t.Fatalf("second turn prompt missing persisted tool history: %q", secondTurnPrompt)
+	}
+}
+
+// TestRunMCPToolLoop_DeterministicRepoListPersistsHistory verifies deterministic repo-list calls are retained in session history.
+func TestRunMCPToolLoop_DeterministicRepoListPersistsHistory(t *testing.T) {
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	service.session.mcpInstances = []*mcpInstance{
+		{
+			ID:         "mcp-01",
+			ListenAddr: ":8090",
+			Endpoint:   "/mcp",
+			Options:    mcpOptions{GraphRefs: []string{"local"}},
+			errCh:      make(chan error, 1),
+		},
+	}
+
+	stub := &stubMCPClient{
+		initResult: &mcp.InitializeResult{},
+		listToolsResult: &mcp.ListToolsResult{
+			Tools: []mcp.Tool{
+				{Name: "hylla.repo.list"},
+			},
+		},
+		callResults: []*mcp.CallToolResult{
+			{
+				Content: []mcp.Content{
+					mcp.NewTextContent(`{"graph_ref":"local","repos":[{"repo_ref":"github.com/charmbracelet/fang@main"}],"count":1}`),
+				},
+			},
+		},
+	}
+	clientFactory := newMCPToolClient
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return stub, nil
+	}
+	t.Cleanup(func() { newMCPToolClient = clientFactory })
+
+	chatFn := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = chatFn })
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, _ tui.ChatRequest) (string, error) {
+		t.Fatalf("planner completion should not run for deterministic repo-list intent")
+		return "", nil
+	}
+
+	_, err := service.runMCPToolLoop(
+		context.Background(),
+		tui.MCPChatRequest{
+			SessionID:   "chat-02",
+			Query:       "list repos",
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+			MaxTokens:   2048,
+		},
+		[]string{"mcp-01"},
+		"User: list repos",
+	)
+	if err != nil {
+		t.Fatalf("runMCPToolLoop: %v", err)
+	}
+	history := service.loadMCPToolHistory("chat-02")
+	if len(history) == 0 {
+		t.Fatalf("expected deterministic repo-list call to persist history")
+	}
+	if got := history[len(history)-1].ToolName; got != "hylla.repo.list" {
+		t.Fatalf("last tool = %q, want %q", got, "hylla.repo.list")
+	}
+}
+
+// TestRunMCPToolLoop_ProgressStepNumbersIncrease verifies progress labels use monotonic step numbers.
+func TestRunMCPToolLoop_ProgressStepNumbersIncrease(t *testing.T) {
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	service.session.mcpInstances = []*mcpInstance{
+		{
+			ID:         "mcp-01",
+			ListenAddr: ":8090",
+			Endpoint:   "/mcp",
+			errCh:      make(chan error, 1),
+		},
+	}
+
+	stub := &stubMCPClient{
+		initResult: &mcp.InitializeResult{},
+		listToolsResult: &mcp.ListToolsResult{
+			Tools: []mcp.Tool{
+				{Name: "hylla.graph.list"},
+			},
+		},
+	}
+	clientFactory := newMCPToolClient
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return stub, nil
+	}
+	t.Cleanup(func() { newMCPToolClient = clientFactory })
+
+	chatFn := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = chatFn })
+	callCount := 0
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, _ tui.ChatRequest) (string, error) {
+		callCount++
+		if callCount == 1 {
+			return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.graph.list","arguments":{}}]}`, nil
+		}
+		return `{"action":"final","response":"done","tool_calls":[]}`, nil
+	}
+
+	progress := make([]string, 0, 8)
+	_, err := service.runMCPToolLoop(
+		context.Background(),
+		tui.MCPChatRequest{
+			Query:       "list graphs",
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+			MaxTokens:   2048,
+			Progress: func(update tui.MCPChatProgress) {
+				progress = append(progress, strings.TrimSpace(update.Detail))
+			},
+		},
+		[]string{"mcp-01"},
+		"User: list graphs",
+	)
+	if err != nil {
+		t.Fatalf("runMCPToolLoop: %v", err)
+	}
+	if len(progress) == 0 {
+		t.Fatalf("expected progress updates")
+	}
+	for idx, line := range progress {
+		var step int
+		if _, err := fmt.Sscanf(line, "Step %d:", &step); err != nil {
+			t.Fatalf("progress line %d missing step prefix: %q", idx, line)
+		}
+		if step != idx+1 {
+			t.Fatalf("progress step at index %d = %d, want %d (line=%q)", idx, step, idx+1, line)
+		}
+	}
+}
+
 // TestPlannerFinalResponseNeedsRetry verifies placeholder final response detection.
 func TestPlannerFinalResponseNeedsRetry(t *testing.T) {
 	cases := []struct {
@@ -916,6 +1194,115 @@ func TestPlannerFinalResponseNeedsRetry(t *testing.T) {
 		if got := plannerFinalResponseNeedsRetry(tc.response); got != tc.want {
 			t.Fatalf("%s: plannerFinalResponseNeedsRetry(%q) = %v, want %v", tc.name, tc.response, got, tc.want)
 		}
+	}
+}
+
+// TestDecodeMCPToolPlannerResponse_ExtractsJSONCandidate verifies JSON object extraction from mixed text.
+func TestDecodeMCPToolPlannerResponse_ExtractsJSONCandidate(t *testing.T) {
+	raw := strings.Join([]string{
+		"I will plan now.",
+		`{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.graph.list","arguments":{"graph_ref":"local"}}]}`,
+		"Done.",
+	}, "\n")
+	plan, err := decodeMCPToolPlannerResponse(raw)
+	if err != nil {
+		t.Fatalf("decodeMCPToolPlannerResponse: %v", err)
+	}
+	if plan.Action != "tool_calls" {
+		t.Fatalf("action = %q, want %q", plan.Action, "tool_calls")
+	}
+	if len(plan.ToolCalls) != 1 {
+		t.Fatalf("tool call count = %d, want 1", len(plan.ToolCalls))
+	}
+	if got := plan.ToolCalls[0].ToolName; got != "hylla.graph.list" {
+		t.Fatalf("tool = %q, want %q", got, "hylla.graph.list")
+	}
+}
+
+// TestDecodeMCPToolPlannerResponse_PlainTextFinal verifies plain text falls back to a final response.
+func TestDecodeMCPToolPlannerResponse_PlainTextFinal(t *testing.T) {
+	plan, err := decodeMCPToolPlannerResponse("The graph currently has one repo: github.com/charmbracelet/fang@main.")
+	if err != nil {
+		t.Fatalf("decodeMCPToolPlannerResponse: %v", err)
+	}
+	if plan.Action != "final" {
+		t.Fatalf("action = %q, want %q", plan.Action, "final")
+	}
+	if !strings.Contains(plan.Response, "github.com/charmbracelet/fang@main") {
+		t.Fatalf("response = %q", plan.Response)
+	}
+}
+
+// TestQueryRequestsRepoListOnly verifies deterministic repo-list intent detection.
+func TestQueryRequestsRepoListOnly(t *testing.T) {
+	cases := []struct {
+		query string
+		want  bool
+	}{
+		{query: "simply list the repos in the db", want: true},
+		{query: "show repos", want: true},
+		{query: "list repos and tell me what they do", want: false},
+		{query: "what tools do you have", want: false},
+	}
+	for _, tc := range cases {
+		if got := queryRequestsRepoListOnly(tc.query); got != tc.want {
+			t.Fatalf("queryRequestsRepoListOnly(%q) = %v, want %v", tc.query, got, tc.want)
+		}
+	}
+}
+
+// TestRenderRepoListResponse verifies repo list rendering is deduped and sorted.
+func TestRenderRepoListResponse(t *testing.T) {
+	rows := []mcpRepoListRow{
+		{InstanceID: "mcp-01", GraphRef: "local", RepoRef: "b/repo@main"},
+		{InstanceID: "mcp-01", GraphRef: "local", RepoRef: "a/repo@main"},
+		{InstanceID: "mcp-01", GraphRef: "local", RepoRef: "a/repo@main"},
+	}
+	text := renderRepoListResponse(rows)
+	if !strings.Contains(text, "Repos in selected graph(s):") {
+		t.Fatalf("response = %q", text)
+	}
+	if !strings.Contains(text, "- [local] a/repo@main") {
+		t.Fatalf("response = %q", text)
+	}
+	if !strings.Contains(text, "- [local] b/repo@main") {
+		t.Fatalf("response = %q", text)
+	}
+	if !strings.Contains(text, "Total repos: 2") {
+		t.Fatalf("response = %q", text)
+	}
+}
+
+// TestDecodeRepoListRowsFromToolResult_StructuredContent verifies row extraction from structured tool payloads.
+func TestDecodeRepoListRowsFromToolResult_StructuredContent(t *testing.T) {
+	result := &mcp.CallToolResult{
+		StructuredContent: map[string]any{
+			"graph_ref": "local",
+			"repos": []any{
+				map[string]any{"repo_ref": "github.com/charmbracelet/fang@main", "source": "repo.Metadata"},
+			},
+		},
+	}
+	rows := decodeRepoListRowsFromToolResult(result, "", "mcp-01")
+	if len(rows) != 1 {
+		t.Fatalf("row count = %d, want 1", len(rows))
+	}
+	if rows[0].RepoRef != "github.com/charmbracelet/fang@main" {
+		t.Fatalf("repo_ref = %q", rows[0].RepoRef)
+	}
+	if rows[0].GraphRef != "local" {
+		t.Fatalf("graph_ref = %q", rows[0].GraphRef)
+	}
+}
+
+// TestNormalizeTUIChatProviderError_ContextWindow verifies context window provider errors are normalized.
+func TestNormalizeTUIChatProviderError_ContextWindow(t *testing.T) {
+	err := normalizeTUIChatProviderError(fmt.Errorf("400 Bad Request: context_length_exceeded"))
+	if err == nil {
+		t.Fatalf("expected normalized error")
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "context window exceeded") {
+		t.Fatalf("error = %q", err.Error())
 	}
 }
 

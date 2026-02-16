@@ -116,6 +116,31 @@ func latestVersionFilter() string {
 	return fmt.Sprintf("eq(version_end, %d)", openVersionEnd)
 }
 
+// buildRepoListMetadataQuery builds a DQL query listing repo metadata rows.
+func buildRepoListMetadataQuery(limit int) string {
+	return fmt.Sprintf(`{
+  repos(func: type(repo.Metadata), first: %d) {
+    repo_ref
+    current_snapshot
+    ingest_snapshot
+    latest_tag
+    latest_release
+    enrichment_status
+    summary_available
+    processed_at
+  }
+}`, limit)
+}
+
+// buildRepoListProjectFallbackQuery builds a DQL query listing latest project repo refs.
+func buildRepoListProjectFallbackQuery(limit int) string {
+	return fmt.Sprintf(`{
+  projects(func: type(code.Project), first: %d) @filter(%s) {
+    repo_ref
+  }
+}`, limit, latestVersionFilter())
+}
+
 // buildRepoOverviewQuery builds a summary DQL query for a repo.
 func buildRepoOverviewQuery(repoRef core.RepoRef, limit int, includeSummary bool) string {
 	fields := []string{"id", "repo_ref", "docstring"}

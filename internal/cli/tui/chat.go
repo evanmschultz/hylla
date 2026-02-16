@@ -25,7 +25,7 @@ const (
 	chatKindGraph          chatKind = "graph"
 	chatKindGettingStarted chatKind = "getting-started"
 	// chatPendingStepLimit caps visible in-flight progress rows.
-	chatPendingStepLimit = 6
+	chatPendingStepLimit = 4
 )
 
 type chatMessage struct {
@@ -887,6 +887,7 @@ func (c *chatScreen) runCompletionWorker(session *chatSession, userMessage strin
 		if session.Kind == chatKindGraph {
 			prompt := buildChatPrompt(session, userMessage, nil)
 			response, err := c.service.MCPChatCompletion(ctx, MCPChatRequest{
+				SessionID:   session.ID,
 				InstanceIDs: append([]string{}, session.MCPServers...),
 				Query:       userMessage,
 				Prompt:      prompt,
@@ -1019,6 +1020,13 @@ func chatFailureDetails(err error) []string {
 	}
 	message := strings.TrimSpace(err.Error())
 	lower := strings.ToLower(message)
+	if chatFailureLooksLikeContextWindow(lower) {
+		return []string{
+			message,
+			"The request exceeded the model context/token window for this turn.",
+			"Start a new chat, shorten the request, or reduce retained history/context before retrying.",
+		}
+	}
 	if strings.Contains(lower, "failed to parse object") || strings.Contains(lower, "no tool call generated") {
 		return []string{
 			message,
@@ -1037,6 +1045,31 @@ func chatFailureDetails(err error) []string {
 		message,
 		"Check provider and API key settings, then retry.",
 	}
+}
+
+// chatFailureLooksLikeContextWindow reports whether a chat error indicates model context/token limits were exceeded.
+func chatFailureLooksLikeContextWindow(lower string) bool {
+	if strings.TrimSpace(lower) == "" {
+		return false
+	}
+	hints := []string{
+		"context length exceeded",
+		"context_length_exceeded",
+		"maximum context length",
+		"max context length",
+		"context window",
+		"too many tokens",
+		"token limit exceeded",
+		"prompt is too long",
+		"request is too large",
+		"input is too long",
+	}
+	for _, hint := range hints {
+		if strings.Contains(lower, hint) {
+			return true
+		}
+	}
+	return false
 }
 
 // handleChatStreamTick appends the next response chunk into the assistant message.

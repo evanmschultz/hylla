@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -45,6 +46,12 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithNumber("limit", mcp.Description("Max items per section")),
 		mcp.WithBoolean("include_summary", mcp.Description("Include summaries in results")),
 	), s.handleRepoOverview)
+
+	server.AddTool(mcp.NewTool("hylla.repo.list",
+		mcp.WithDescription("List repo refs available in the selected graph."),
+		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
+		mcp.WithNumber("limit", mcp.Description("Max repos to return")),
+	), s.handleRepoList)
 
 	server.AddTool(mcp.NewTool("hylla.search",
 		mcp.WithDescription("Hybrid search across keyword and vector signals (deduped with metadata)."),
@@ -271,6 +278,160 @@ func (s *mcpServer) handleRepoOverview(ctx context.Context, req mcp.CallToolRequ
 		"graph_ref": graph.name,
 		"response":  json.RawMessage(raw),
 	})
+}
+
+// repoListItem captures one repo row returned by hylla.repo.list.
+type repoListItem struct {
+	RepoRef          string `json:"repo_ref"`                    // RepoRef is the canonical repo@branch identifier.
+	CurrentSnapshot  int64  `json:"current_snapshot,omitempty"`  // CurrentSnapshot is the activated snapshot number.
+	IngestSnapshot   int64  `json:"ingest_snapshot,omitempty"`   // IngestSnapshot is the latest structural snapshot.
+	LatestTag        string `json:"latest_tag,omitempty"`        // LatestTag is the latest reachable git tag.
+	LatestRelease    string `json:"latest_release,omitempty"`    // LatestRelease is the latest GitHub release tag.
+	EnrichmentStatus string `json:"enrichment_status,omitempty"` // EnrichmentStatus reports latest enrichment lifecycle state.
+	SummaryAvailable bool   `json:"summary_available,omitempty"` // SummaryAvailable reports whether summaries are available.
+	ProcessedAt      string `json:"processed_at,omitempty"`      // ProcessedAt is the latest ingest timestamp.
+	Source           string `json:"source"`                      // Source identifies the query source backing this row.
+}
+
+// handleRepoList returns a deterministic list of repo refs in the selected graph.
+func (s *mcpServer) handleRepoList(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if s == nil {
+		return toolError(fmt.Errorf("mcp server is nil"))
+	}
+	var args repoListArgs
+	if err := req.BindArguments(&args); err != nil {
+		return toolError(fmt.Errorf("parse arguments: %w", err))
+	}
+	limit, err := normalizeLimit(args.Limit, 50, 200)
+	if err != nil {
+		return toolError(err)
+	}
+	graph, err := s.registry.selectGraph(args.GraphRef)
+	if err != nil {
+		return toolError(err)
+	}
+	storage, err := graph.requireDgraphStorage()
+	if err != nil {
+		return toolError(err)
+	}
+
+	metadataRaw, err := storage.Query(ctx, buildRepoListMetadataQuery(limit), nil)
+	if err != nil {
+		return toolError(err)
+	}
+	repos, err := decodeRepoListMetadata(metadataRaw)
+	if err != nil {
+		return toolError(err)
+	}
+	source := "repo.Metadata"
+	var projectsRaw []byte
+	if len(repos) == 0 {
+		projectsRaw, err = storage.Query(ctx, buildRepoListProjectFallbackQuery(limit), nil)
+		if err != nil {
+			return toolError(err)
+		}
+		repos, err = decodeRepoListProjectFallback(projectsRaw)
+		if err != nil {
+			return toolError(err)
+		}
+		source = "code.Project"
+	}
+	sort.Slice(repos, func(i, j int) bool {
+		if repos[i].RepoRef != repos[j].RepoRef {
+			return repos[i].RepoRef < repos[j].RepoRef
+		}
+		return repos[i].Source < repos[j].Source
+	})
+	if len(repos) > limit {
+		repos = append([]repoListItem{}, repos[:limit]...)
+	}
+	response := map[string]any{
+		"graph_ref": graph.name,
+		"count":     len(repos),
+		"source":    source,
+		"repos":     repos,
+	}
+	return toolResult(response)
+}
+
+// decodeRepoListMetadata parses repo.Metadata query responses into list rows.
+func decodeRepoListMetadata(raw []byte) ([]repoListItem, error) {
+	type payload struct {
+		Data struct {
+			Repos []repoListItem `json:"repos"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	var decoded payload
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return nil, fmt.Errorf("decode repo metadata list response: %w", err)
+	}
+	if len(decoded.Errors) > 0 {
+		return nil, fmt.Errorf("repo metadata list query error: %s", strings.TrimSpace(decoded.Errors[0].Message))
+	}
+	deduped := make([]repoListItem, 0, len(decoded.Data.Repos))
+	seen := map[string]struct{}{}
+	for _, repo := range decoded.Data.Repos {
+		repoRef := strings.TrimSpace(repo.RepoRef)
+		if repoRef == "" {
+			continue
+		}
+		if _, exists := seen[repoRef]; exists {
+			continue
+		}
+		repo.RepoRef = repoRef
+		repo.Source = "repo.Metadata"
+		deduped = append(deduped, repo)
+		seen[repoRef] = struct{}{}
+	}
+	return deduped, nil
+}
+
+// decodeRepoListProjectFallback parses code.Project fallback query responses into list rows.
+func decodeRepoListProjectFallback(raw []byte) ([]repoListItem, error) {
+	type projectRow struct {
+		RepoRef string `json:"repo_ref"`
+	}
+	type payload struct {
+		Data struct {
+			Projects []projectRow `json:"projects"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	var decoded payload
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return nil, fmt.Errorf("decode project fallback list response: %w", err)
+	}
+	if len(decoded.Errors) > 0 {
+		return nil, fmt.Errorf("project fallback list query error: %s", strings.TrimSpace(decoded.Errors[0].Message))
+	}
+	repos := make([]repoListItem, 0, len(decoded.Data.Projects))
+	seen := map[string]struct{}{}
+	for _, row := range decoded.Data.Projects {
+		repoRef := strings.TrimSpace(row.RepoRef)
+		if repoRef == "" {
+			continue
+		}
+		if _, exists := seen[repoRef]; exists {
+			continue
+		}
+		repos = append(repos, repoListItem{
+			RepoRef: repoRef,
+			Source:  "code.Project",
+		})
+		seen[repoRef] = struct{}{}
+	}
+	return repos, nil
 }
 
 // handleSearch runs hybrid search across keyword/vector signals.

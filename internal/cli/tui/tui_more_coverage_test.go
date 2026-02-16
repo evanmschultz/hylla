@@ -416,6 +416,17 @@ func TestChatFailureDetails_ObjectModeError(t *testing.T) {
 	}
 }
 
+// TestChatFailureDetails_ContextWindowError verifies explicit context window guidance for token-limit failures.
+func TestChatFailureDetails_ContextWindowError(t *testing.T) {
+	lines := chatFailureDetails(fmt.Errorf("graph chat tool loop failed: provider context window exceeded: maximum context length reached"))
+	if len(lines) < 3 {
+		t.Fatalf("expected context window guidance, got %#v", lines)
+	}
+	if !strings.Contains(strings.ToLower(lines[1]), "context/token window") {
+		t.Fatalf("expected context window guidance line, got %#v", lines)
+	}
+}
+
 // TestMCPScreen_ManageAction routes to the status screen when running MCP instances exist.
 func TestMCPScreen_ManageAction(t *testing.T) {
 	service := newStubServiceForTUI(t)

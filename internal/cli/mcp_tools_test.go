@@ -181,6 +181,74 @@ func TestHandleRepoOverview(t *testing.T) {
 	}
 }
 
+// TestHandleRepoList_Metadata verifies repo list resolves from repo metadata.
+func TestHandleRepoList_Metadata(t *testing.T) {
+	storage := &stubStorage{queryResponse: []byte(`{"data":{"repos":[{"repo_ref":"github.com/charmbracelet/fang@main","current_snapshot":7}]}}`)}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"limit": 20,
+			},
+		},
+	}
+	result, err := server.handleRepoList(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleRepoList: %v", err)
+	}
+	if !strings.Contains(storage.lastQuery, "type(repo.Metadata)") {
+		t.Fatalf("expected repo.Metadata query, got %q", storage.lastQuery)
+	}
+	var response map[string]any
+	decodeToolJSON(t, result, &response)
+	if response["graph_ref"] != "local" {
+		t.Fatalf("expected graph_ref local, got %v", response["graph_ref"])
+	}
+	if response["source"] != "repo.Metadata" {
+		t.Fatalf("expected source repo.Metadata, got %v", response["source"])
+	}
+	if int(response["count"].(float64)) != 1 {
+		t.Fatalf("expected count 1, got %v", response["count"])
+	}
+	repos, ok := response["repos"].([]any)
+	if !ok || len(repos) != 1 {
+		t.Fatalf("expected one repo row, got %#v", response["repos"])
+	}
+	row, ok := repos[0].(map[string]any)
+	if !ok {
+		t.Fatalf("expected repo row object, got %#v", repos[0])
+	}
+	if row["repo_ref"] != "github.com/charmbracelet/fang@main" {
+		t.Fatalf("expected fang repo_ref, got %v", row["repo_ref"])
+	}
+}
+
+// TestHandleRepoList_ProjectFallback verifies code.Project fallback when repo metadata is empty.
+func TestHandleRepoList_ProjectFallback(t *testing.T) {
+	storage := &stubStorage{
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"repos":[]}}`),
+			[]byte(`{"data":{"projects":[{"repo_ref":"github.com/charmbracelet/fang@main"},{"repo_ref":"github.com/charmbracelet/fang@main"},{"repo_ref":"example.com/other@main"}]}}`),
+		},
+	}
+	server := newTestMCPServer(storage)
+	result, err := server.handleRepoList(context.Background(), mcp.CallToolRequest{})
+	if err != nil {
+		t.Fatalf("handleRepoList: %v", err)
+	}
+	if storage.queryResponseIndex != 2 {
+		t.Fatalf("expected two queries (metadata + project fallback), got %d", storage.queryResponseIndex)
+	}
+	var response map[string]any
+	decodeToolJSON(t, result, &response)
+	if response["source"] != "code.Project" {
+		t.Fatalf("expected source code.Project, got %v", response["source"])
+	}
+	if int(response["count"].(float64)) != 2 {
+		t.Fatalf("expected deduped count 2, got %v", response["count"])
+	}
+}
+
 // TestHandleKeywordSearch verifies keyword search queries run.
 func TestHandleKeywordSearch(t *testing.T) {
 	storage := &stubStorage{queryResponse: []byte(`{"data":{"results":[]}}`)}
