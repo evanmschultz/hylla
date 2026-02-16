@@ -18,6 +18,7 @@ var (
 	keyShiftTabPrev = key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "prev pane"))
 	keyEscBack      = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back"))
 	keyCtrlCQuit    = key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c", "quit"))
+	keyQuestionHelp = key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help"))
 	keyStop         = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "stop"))
 )
 
@@ -29,4 +30,9 @@ func matchesBackKey(msg tea.KeyMsg) bool {
 // matchesQuitKey reports whether a key should trigger quit handling.
 func matchesQuitKey(msg tea.KeyMsg) bool {
 	return msg.String() == "ctrl+c"
+}
+
+// matchesHelpKey reports whether a key should open the shortcuts help modal.
+func matchesHelpKey(msg tea.KeyMsg) bool {
+	return msg.String() == "?"
 }

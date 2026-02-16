@@ -103,7 +103,7 @@ func (i *inspectScreen) View() string {
 	if i.form == nil {
 		return ""
 	}
-	return strings.TrimRight(i.form.View(), "\n")
+	return screenFrameStyle().Render(strings.TrimRight(i.form.View(), "\n"))
 }
 
 func (i *inspectScreen) buildForm() {

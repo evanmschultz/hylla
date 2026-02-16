@@ -128,7 +128,7 @@ func (e *envEntryScreen) View() string {
 	if e.form == nil {
 		return ""
 	}
-	return strings.TrimRight(e.form.View(), "\n")
+	return screenFrameStyle().Render(strings.TrimRight(e.form.View(), "\n"))
 }
 
 func (e *envEntryScreen) buildKeyForm() {

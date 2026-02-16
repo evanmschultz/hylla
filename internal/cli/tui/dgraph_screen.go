@@ -91,7 +91,7 @@ func (d *dgraphScreen) View() string {
 	if d.form == nil {
 		return ""
 	}
-	return strings.TrimRight(d.form.View(), "\n")
+	return screenFrameStyle().Render(strings.TrimRight(d.form.View(), "\n"))
 }
 
 func (d *dgraphScreen) buildForm() {

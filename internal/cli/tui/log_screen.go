@@ -83,9 +83,9 @@ func (l *logScreen) SetSize(width, height int) {
 	if l.viewport.Width == 0 {
 		l.viewport = viewport.New(width, height)
 	}
+	frameWidth, frameHeight := logPaneFrameSize()
 	headerHeight := 2
-	footerHeight := 1
-	available := height - headerHeight - footerHeight
+	available := height - headerHeight - frameHeight
 	if available < 1 {
 		available = 1
 	}
@@ -94,12 +94,24 @@ func (l *logScreen) SetSize(width, height int) {
 	if l.showSidebar() {
 		l.sidebarW = clampSidebarWidth(width)
 		logWidth = width - l.sidebarW - 1
-		if logWidth < 30 {
-			logWidth = 30
+		minLogWidth := 20 + frameWidth
+		if logWidth < minLogWidth {
+			logWidth = minLogWidth
 		}
-		l.procList.SetSize(l.sidebarW, height)
+		sidebarInnerWidth := l.sidebarW - frameWidth
+		if sidebarInnerWidth < 12 {
+			sidebarInnerWidth = 12
+		}
+		sidebarInnerHeight := height - frameHeight
+		if sidebarInnerHeight < 1 {
+			sidebarInnerHeight = 1
+		}
+		l.procList.SetSize(sidebarInnerWidth, sidebarInnerHeight)
 	}
-	l.viewport.Width = logWidth
+	l.viewport.Width = logWidth - frameWidth
+	if l.viewport.Width < 20 {
+		l.viewport.Width = 20
+	}
 	l.viewport.Height = available
 	l.viewport.MouseWheelEnabled = true
 	l.viewport.MouseWheelDelta = 3
@@ -113,9 +125,9 @@ func (l *logScreen) SetSize(width, height int) {
 
 func (l *logScreen) Help() string {
 	if l.stopFn != nil {
-		return renderHelpLine(0, keyUpDownScroll, keyStop, keyEscBack, keyCtrlCQuit)
+		return renderHelpLine(l.width, keyUpDownScroll, keyStop, keyEscBack, keyCtrlCQuit)
 	}
-	return renderHelpLine(0, keyUpDownScroll, keyEscBack, keyCtrlCQuit)
+	return renderHelpLine(l.width, keyUpDownScroll, keyEscBack, keyCtrlCQuit)
 }
 
 func (l *logScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
@@ -171,20 +183,25 @@ func (l *logScreen) View() string {
 	if strings.TrimSpace(l.status) != "" {
 		header = fmt.Sprintf("%s (%s)", l.title, l.status)
 	}
-	lineWidth := l.viewport.Width
-	if lineWidth < len(header) {
-		lineWidth = len(header)
+	lineWidth := len(strings.TrimSpace(header))
+	if lineWidth < 20 {
+		lineWidth = 20
 	}
-	headerLine := header + "\n" + dividerStyle().Render(strings.Repeat("─", lineWidth))
-	main := fmt.Sprintf("%s\n%s", headerLine, l.viewport.View())
+	main := fmt.Sprintf(
+		"%s\n%s\n%s",
+		titleStyle().Render(header),
+		dividerStyle().Render(strings.Repeat("─", lineWidth)),
+		l.viewport.View(),
+	)
+	mainPanel := paneFrameStyle(true).Render(main)
 	if !l.showSidebar() {
-		return main
+		return mainPanel
 	}
 	return lipgloss.JoinHorizontal(
 		lipgloss.Top,
 		l.renderSidebar(),
-		l.renderDivider(),
-		lipgloss.NewStyle().PaddingLeft(1).Render(main),
+		" ",
+		mainPanel,
 	)
 }
 
@@ -212,22 +229,7 @@ func (l *logScreen) showSidebar() bool {
 // renderSidebar renders current process status in a compact list panel.
 func (l *logScreen) renderSidebar() string {
 	content := strings.TrimRight(l.procList.View(), "\n")
-	return lipgloss.NewStyle().
-		Width(l.sidebarW).
-		PaddingRight(1).
-		Render(content)
-}
-
-// renderDivider draws the vertical separator between sidebar and log viewport.
-func (l *logScreen) renderDivider() string {
-	height := l.height
-	if height <= 0 {
-		height = 1
-	}
-	return lipgloss.NewStyle().
-		Foreground(colorBorder).
-		Height(height).
-		Render("│")
+	return paneFrameStyle(false).Render(content)
 }
 
 // syncProcessList updates sidebar rows from live service state.
@@ -272,4 +274,10 @@ func logTick() tea.Cmd {
 	return tea.Tick(250*time.Millisecond, func(t time.Time) tea.Msg {
 		return logTickMsg(t)
 	})
+}
+
+// logPaneFrameSize returns horizontal and vertical frame costs for log panes.
+func logPaneFrameSize() (int, int) {
+	style := paneFrameStyle(false)
+	return style.GetHorizontalFrameSize(), style.GetVerticalFrameSize()
 }

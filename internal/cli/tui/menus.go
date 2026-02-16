@@ -19,10 +19,9 @@ func newMainMenu(service Service, store *chatStore, guide string) screen {
 			"- View README: read the embedded Hylla guide.",
 			"- Exit: quit without running anything.",
 		},
-		hint:        "Advanced overrides are available as CLI flags. Run `hylla inspect --help` to use them.",
-		options:     mainMenuOptions(service, store, guide),
-		cursor:      0,
-		hideBackKey: true,
+		hint:    "Advanced overrides are available as CLI flags. Run `hylla inspect --help` to use them.",
+		options: mainMenuOptions(service, store, guide),
+		cursor:  0,
 	}
 }
 

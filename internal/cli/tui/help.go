@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/help"
@@ -25,12 +26,159 @@ func (h helpKeyMap) FullHelp() [][]key.Binding {
 
 // renderHelpLine builds a one-line help string using Charm defaults.
 func renderHelpLine(width int, bindings ...key.Binding) string {
-	if len(bindings) == 0 {
+	normalized := dedupeHelpBindings(withHelpBinding(bindings...))
+	if len(normalized) == 0 {
 		return ""
 	}
 	model := help.New()
 	if width > 0 {
 		model.Width = width
 	}
-	return strings.TrimSpace(model.View(helpKeyMap{bindings: bindings}))
+	return strings.TrimSpace(model.View(helpKeyMap{bindings: normalized}))
+}
+
+// newShortcutModal builds a context-aware shortcuts modal for the active screen.
+func newShortcutModal(active screen) *modal {
+	body := []string{"Detailed keyboard shortcuts for this screen:"}
+	for _, section := range helpSectionsForScreen(active) {
+		bindings := dedupeHelpBindings(withHelpBinding(section.bindings...))
+		if len(bindings) == 0 {
+			continue
+		}
+		body = append(body, "")
+		if title := strings.TrimSpace(section.title); title != "" {
+			body = append(body, title)
+		}
+		for _, binding := range bindings {
+			info := binding.Help()
+			keys := strings.TrimSpace(info.Key)
+			desc := strings.TrimSpace(info.Desc)
+			if keys == "" || desc == "" {
+				continue
+			}
+			body = append(body, fmt.Sprintf("- %s: %s", keys, desc))
+		}
+	}
+	body = append(body, "", "Press enter or esc to close.")
+	return newErrorModal("Keyboard shortcuts", body, "shortcuts")
+}
+
+// canOpenShortcutModal reports whether '?' should trigger the shortcuts modal.
+func canOpenShortcutModal(active screen) bool {
+	chat, ok := active.(*chatScreen)
+	if !ok {
+		return true
+	}
+	return chat.focus != chatFocusInput
+}
+
+// helpSection groups related shortcuts for the modal view.
+type helpSection struct {
+	title    string
+	bindings []key.Binding
+}
+
+// helpSectionsForScreen returns detailed shortcut groups for the active screen.
+func helpSectionsForScreen(active screen) []helpSection {
+	switch current := active.(type) {
+	case *chatScreen:
+		return []helpSection{
+			{
+				title:    "Sidebar",
+				bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyTabNext, keyShiftTabPrev, keyEscBack, keyCtrlCQuit},
+			},
+			{
+				title:    "Conversation",
+				bindings: []key.Binding{keyUpDownScroll, keyTabNext, keyShiftTabPrev, keyEscBack, keyCtrlCQuit},
+			},
+			{
+				title:    "Composer",
+				bindings: []key.Binding{keyEnterSend, keyTabNext, keyShiftTabPrev, keyEscBack, keyCtrlCQuit},
+			},
+		}
+	case *chatSetupScreen:
+		if current.step == 2 {
+			return []helpSection{
+				{
+					title:    "Selection",
+					bindings: []key.Binding{keyUpDownMove, keySpaceToggle, keyEnterNext, keyEscBack, keyCtrlCQuit},
+				},
+			}
+		}
+		return []helpSection{
+			{
+				title:    "Selection",
+				bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit},
+			},
+		}
+	case *logScreen:
+		bindings := []key.Binding{keyUpDownScroll, keyEscBack, keyCtrlCQuit}
+		if current.stopFn != nil {
+			bindings = []key.Binding{keyUpDownScroll, keyStop, keyEscBack, keyCtrlCQuit}
+		}
+		return []helpSection{
+			{
+				title:    "Logs",
+				bindings: bindings,
+			},
+		}
+	case *markdownScreen:
+		return []helpSection{
+			{
+				title:    "Document",
+				bindings: []key.Binding{keyUpDownScroll, keyEscBack, keyCtrlCQuit},
+			},
+		}
+	case *workScreen:
+		return []helpSection{
+			{
+				title:    "Task",
+				bindings: []key.Binding{keyEscBack, keyCtrlCQuit},
+			},
+		}
+	default:
+		return []helpSection{
+			{
+				title:    "Navigation",
+				bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit},
+			},
+		}
+	}
+}
+
+// withHelpBinding ensures the global help key appears in every shortcut list.
+func withHelpBinding(bindings ...key.Binding) []key.Binding {
+	result := append([]key.Binding{}, bindings...)
+	for _, binding := range result {
+		info := binding.Help()
+		keys := info.Key
+		if strings.Contains(strings.TrimSpace(keys), "?") {
+			return result
+		}
+	}
+	return append(result, keyQuestionHelp)
+}
+
+// dedupeHelpBindings removes repeated help entries while preserving order.
+func dedupeHelpBindings(bindings []key.Binding) []key.Binding {
+	if len(bindings) == 0 {
+		return nil
+	}
+	out := make([]key.Binding, 0, len(bindings))
+	seen := map[string]struct{}{}
+	for _, binding := range bindings {
+		info := binding.Help()
+		keys := strings.TrimSpace(info.Key)
+		desc := strings.TrimSpace(info.Desc)
+		if keys == "" && desc == "" {
+			continue
+		}
+		id := keys + "|" + desc
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, binding)
+	}
+	return out
 }

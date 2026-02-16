@@ -76,8 +76,17 @@ func (m *markdownScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 }
 
 func (m *markdownScreen) View() string {
-	header := m.title + "\n" + strings.Repeat("─", len(m.title))
-	return fmt.Sprintf("%s\n%s", header, m.viewport.View())
+	dividerWidth := len(strings.TrimSpace(m.title))
+	if dividerWidth < 16 {
+		dividerWidth = 16
+	}
+	content := fmt.Sprintf(
+		"%s\n%s\n%s",
+		titleStyle().Render(m.title),
+		dividerStyle().Render(strings.Repeat("─", dividerWidth)),
+		m.viewport.View(),
+	)
+	return screenFrameStyle().Render(content)
 }
 
 func (m *markdownScreen) render() {

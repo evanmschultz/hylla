@@ -145,7 +145,7 @@ func (s *statusScreen) View() string {
 	if s.form == nil {
 		return ""
 	}
-	return strings.TrimRight(s.form.View(), "\n")
+	return screenFrameStyle().Render(strings.TrimRight(s.form.View(), "\n"))
 }
 
 func (s *statusScreen) buildForm() {

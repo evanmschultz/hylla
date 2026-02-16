@@ -93,9 +93,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		a.width = msg.Width
 		a.height = msg.Height
-		if a.screen != nil {
-			a.screen.SetSize(a.width, a.height)
-		}
+		a.applyScreenSize()
 	case pushScreenMsg:
 		if msg.screen != nil {
 			a.pushScreen(msg.screen)
@@ -107,7 +105,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case replaceScreenMsg:
 		if msg.screen != nil {
 			a.screen = msg.screen
-			a.screen.SetSize(a.width, a.height)
+			a.applyScreenSize()
 			return a, a.screen.Init()
 		}
 		return a, nil
@@ -123,18 +121,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.handleModalResult(msg)
 	}
 
-	if a.modal != nil {
-		var cmd tea.Cmd
-		a.modal, cmd = a.modal.Update(msg)
-		return a, cmd
-	}
-
-	if key, ok := msg.(tea.KeyMsg); ok {
-		if matchesBackKey(key) {
-			a.popScreen()
-			return a, nil
-		}
-		if matchesQuitKey(key) {
+	if key, ok := msg.(tea.KeyMsg); ok && matchesQuitKey(key) {
+		// Allow Ctrl+C to force-quit even when a modal is visible.
+		if a.modal == nil {
 			a.modal = newConfirmModal(
 				"Exit Hylla?",
 				[]string{"Any running MCP servers will be stopped."},
@@ -142,6 +131,27 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				"Cancel",
 				"quit",
 			)
+			return a, nil
+		}
+		a.modal = nil
+		a.stopAllMCP()
+		a.quitting = true
+		return a, tea.Quit
+	}
+
+	if a.modal != nil {
+		var cmd tea.Cmd
+		a.modal, cmd = a.modal.Update(msg)
+		return a, cmd
+	}
+
+	if key, ok := msg.(tea.KeyMsg); ok {
+		if matchesHelpKey(key) && canOpenShortcutModal(a.screen) {
+			a.modal = newShortcutModal(a.screen)
+			return a, nil
+		}
+		if matchesBackKey(key) {
+			a.popScreen()
 			return a, nil
 		}
 	}
@@ -152,7 +162,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	nextScreen, cmd := a.screen.Update(msg)
 	if nextScreen != nil {
 		a.screen = nextScreen
-		a.screen.SetSize(a.width, a.height)
+		a.applyScreenSize()
 	}
 	return a, cmd
 }
@@ -178,7 +188,7 @@ func (a *App) pushScreen(next screen) {
 		a.history = append(a.history, a.screen)
 	}
 	a.screen = next
-	a.screen.SetSize(a.width, a.height)
+	a.applyScreenSize()
 }
 
 func (a *App) popScreen() {
@@ -188,7 +198,34 @@ func (a *App) popScreen() {
 	last := a.history[len(a.history)-1]
 	a.history = a.history[:len(a.history)-1]
 	a.screen = last
+	a.applyScreenSize()
+}
+
+// applyScreenSize keeps room for the footer help line so pane borders stay visible.
+func (a *App) applyScreenSize() {
+	if a == nil || a.screen == nil {
+		return
+	}
 	a.screen.SetSize(a.width, a.height)
+	helpLines := helpHeight(a.screen.Help())
+	availableHeight := a.height - helpLines
+	if availableHeight < 1 {
+		availableHeight = 1
+	}
+	if availableHeight == a.height {
+		return
+	}
+	a.screen.SetSize(a.width, availableHeight)
+}
+
+// helpHeight returns the vertical rows consumed by rendered footer help.
+func helpHeight(helpText string) int {
+	helpText = strings.TrimSpace(helpText)
+	if helpText == "" {
+		return 0
+	}
+	// App.View inserts one spacer row before the help text.
+	return strings.Count(helpText, "\n") + 2
 }
 
 func (a *App) handleModalResult(msg modalResultMsg) (tea.Model, tea.Cmd) {

@@ -78,6 +78,9 @@ func (m *modal) Update(msg tea.Msg) (*modal, tea.Cmd) {
 					return modalResultMsg{ID: m.id, Confirmed: false}
 				}
 			}
+			return m, func() tea.Msg {
+				return modalResultMsg{ID: m.id, Confirmed: true}
+			}
 		}
 	}
 	return m, nil

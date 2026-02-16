@@ -24,6 +24,8 @@ type chatKind string
 const (
 	chatKindGraph          chatKind = "graph"
 	chatKindGettingStarted chatKind = "getting-started"
+	// chatPendingStepLimit caps visible in-flight progress rows.
+	chatPendingStepLimit = 6
 )
 
 type chatMessage struct {
@@ -44,6 +46,10 @@ type chatSession struct {
 	LastRender int
 	Guide      string
 	Pending    bool
+	// PendingStatus contains the latest progress summary for the current request.
+	PendingStatus string
+	// PendingSteps contains recent progress events while a request is running.
+	PendingSteps []string
 }
 
 type chatStore struct {
@@ -208,6 +214,36 @@ type chatStreamState struct {
 // chatStreamTickMsg advances streamed assistant rendering.
 type chatStreamTickMsg struct{}
 
+// chatWorkerEventKind identifies async chat worker event categories.
+type chatWorkerEventKind int
+
+const (
+	// chatWorkerEventProgress represents an in-flight progress update.
+	chatWorkerEventProgress chatWorkerEventKind = iota
+	// chatWorkerEventDone represents a completed response or error.
+	chatWorkerEventDone
+)
+
+// chatWorkerEvent carries one async chat worker update.
+type chatWorkerEvent struct {
+	Kind     chatWorkerEventKind
+	Progress string
+	Response string
+	Err      error
+}
+
+// chatWorkerEventMsg wraps one worker event with its source stream.
+type chatWorkerEventMsg struct {
+	SessionID string
+	Stream    <-chan chatWorkerEvent
+	Event     chatWorkerEvent
+}
+
+// chatWorkerClosedMsg reports that a worker event stream has closed.
+type chatWorkerClosedMsg struct {
+	SessionID string
+}
+
 // newChatScreen constructs the chat view.
 func newChatScreen(service Service, store *chatStore) screen {
 	ta := textarea.New()
@@ -270,7 +306,7 @@ func (c *chatScreen) SetSize(width, height int) {
 	c.height = height
 	c.sidebarW = clampSidebarWidth(width)
 	c.resizeLists()
-	c.textarea.SetWidth(c.chatWidth())
+	c.textarea.SetWidth(c.chatInnerWidth())
 	c.ensureViewport()
 }
 
@@ -312,6 +348,10 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		}
 	case chatResponseMsg:
 		return c, c.handleChatResponse(msg)
+	case chatWorkerEventMsg:
+		return c, c.handleChatWorkerEvent(msg)
+	case chatWorkerClosedMsg:
+		return c, c.handleChatWorkerClosed(msg)
 	case chatStreamTickMsg:
 		return c, c.handleChatStreamTick()
 	}
@@ -340,61 +380,50 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 
 func (c *chatScreen) View() string {
 	sidebar := c.renderSidebar()
-	divider := c.renderDivider()
 	chat := c.renderChat(c.store.activeSession())
-	return lipgloss.JoinHorizontal(lipgloss.Top, sidebar, divider, chat)
+	return lipgloss.JoinHorizontal(lipgloss.Top, sidebar, " ", chat)
 }
 
 func (c *chatScreen) renderSidebar() string {
-	sidebarWidth := c.sidebarW
-	if sidebarWidth == 0 {
-		sidebarWidth = clampSidebarWidth(c.width)
-	}
 	chatView := c.chatList.View()
 	procView := c.procList.View()
-	divider := dividerStyle().Render(strings.Repeat("─", sidebarWidth))
-	content := strings.TrimRight(chatView, "\n") + "\n" + divider + "\n" + strings.TrimRight(procView, "\n")
-	return lipgloss.NewStyle().
-		Width(sidebarWidth).
-		PaddingRight(1).
-		Render(content)
+	chatPanel := paneFrameStyle(c.focus == chatFocusSidebar).Render(strings.TrimRight(chatView, "\n"))
+	procPanel := paneFrameStyle(false).Render(strings.TrimRight(procView, "\n"))
+	return lipgloss.JoinVertical(
+		lipgloss.Left,
+		chatPanel,
+		"",
+		procPanel,
+	)
 }
 
 func (c *chatScreen) renderChat(session *chatSession) string {
-	width := c.chatWidth()
+	bodyHeight := c.chatBodyInnerHeight()
 	if session == nil {
-		empty := "No chats yet. Start a chat from the menu."
-		return lipgloss.NewStyle().Width(width).Render(empty)
+		body := lipgloss.NewStyle().
+			Width(c.chatInnerWidth()).
+			Height(bodyHeight).
+			Render("No chats yet. Start a chat from the menu.")
+		bodyPanel := paneFrameStyle(c.focus == chatFocusViewport).Render(body)
+		inputPanel := paneFrameStyle(c.focus == chatFocusInput).Render(strings.TrimRight(c.textarea.View(), "\n"))
+		return lipgloss.JoinVertical(lipgloss.Left, bodyPanel, inputPanel)
 	}
 	body := session.Viewport.View()
-	status := ""
-	if session.Pending {
-		status = fmt.Sprintf("%s Waiting for assistant response...", c.spinner.View())
-	}
-	input := c.textarea.View()
-	divider := dividerStyle().Render(strings.Repeat("─", width))
+	status := c.pendingStatusLabel(session)
 	parts := []string{body}
+	if session.Pending && len(session.PendingSteps) > 0 {
+		parts = append(parts, "", hintStyle().Render(strings.Join(session.PendingSteps, "\n")))
+	}
 	if status != "" {
-		parts = append(parts, hintStyle().Render(status))
+		parts = append(parts, "", hintStyle().Render(status))
 	}
-	parts = append(parts, divider, input)
-	return lipgloss.NewStyle().
-		Width(width).
-		PaddingLeft(1).
+	bodyContent := lipgloss.NewStyle().
+		Width(c.chatInnerWidth()).
+		Height(bodyHeight).
 		Render(strings.Join(parts, "\n"))
-}
-
-// renderDivider draws a vertical separator between the sidebar and chat pane.
-func (c *chatScreen) renderDivider() string {
-	height := c.height
-	if height <= 0 {
-		height = 1
-	}
-	divider := lipgloss.NewStyle().
-		Foreground(colorBorder).
-		Height(height).
-		Render("│")
-	return divider
+	bodyPanel := paneFrameStyle(c.focus == chatFocusViewport).Render(bodyContent)
+	inputPanel := paneFrameStyle(c.focus == chatFocusInput).Render(strings.TrimRight(c.textarea.View(), "\n"))
+	return lipgloss.JoinVertical(lipgloss.Left, bodyPanel, inputPanel)
 }
 
 // clampSidebarWidth computes a readable sidebar width for the given terminal width.
@@ -414,12 +443,34 @@ func clampSidebarWidth(total int) int {
 
 // chatWidth returns the available width for the chat pane.
 func (c *chatScreen) chatWidth() int {
+	frameWidth, _ := chatPaneFrameSize()
 	if c.sidebarW == 0 {
 		c.sidebarW = clampSidebarWidth(c.width)
 	}
 	width := c.width - c.sidebarW - 1
+	minWidth := 20 + frameWidth
+	if width < minWidth {
+		width = minWidth
+	}
+	return width
+}
+
+// chatInnerWidth returns the content width inside bordered chat panes.
+func (c *chatScreen) chatInnerWidth() int {
+	frameWidth, _ := chatPaneFrameSize()
+	width := c.chatWidth() - frameWidth
 	if width < 20 {
 		width = 20
+	}
+	return width
+}
+
+// sidebarInnerWidth returns the content width inside sidebar panes.
+func (c *chatScreen) sidebarInnerWidth() int {
+	frameWidth, _ := chatPaneFrameSize()
+	width := c.sidebarW - frameWidth
+	if width < 12 {
+		width = 12
 	}
 	return width
 }
@@ -447,8 +498,18 @@ func (c *chatScreen) resizeLists() {
 		return
 	}
 	chatHeight, procHeight := c.sidebarHeights()
-	c.chatList.SetSize(c.sidebarW, chatHeight)
-	c.procList.SetSize(c.sidebarW, procHeight)
+	_, frameHeight := chatPaneFrameSize()
+	chatInnerHeight := chatHeight - frameHeight
+	if chatInnerHeight < 1 {
+		chatInnerHeight = 1
+	}
+	procInnerHeight := procHeight - frameHeight
+	if procInnerHeight < 1 {
+		procInnerHeight = 1
+	}
+	sidebarInnerWidth := c.sidebarInnerWidth()
+	c.chatList.SetSize(sidebarInnerWidth, chatInnerHeight)
+	c.procList.SetSize(sidebarInnerWidth, procInnerHeight)
 }
 
 // advanceFocus moves focus forward or backward across chat panes.
@@ -592,36 +653,114 @@ func (c *chatScreen) handleSidebarEnter() tea.Cmd {
 }
 
 func (c *chatScreen) ensureViewport() {
-	session := c.store.activeSession()
-	if session == nil {
+	if c == nil || c.store == nil {
+		return
+	}
+	c.ensureViewportForSession(c.store.activeSession())
+}
+
+// ensureViewportForSession recalculates viewport dimensions for one chat session.
+func (c *chatScreen) ensureViewportForSession(session *chatSession) {
+	if c == nil || session == nil {
 		return
 	}
 	if session.Viewport.Width == 0 {
 		session.Viewport = viewport.New(0, 0)
 	}
-	availableWidth := c.chatWidth()
-	if availableWidth < 20 {
-		availableWidth = 20
-	}
-	availableHeight := c.height - c.textarea.Height() - 2
-	if availableHeight < 5 {
-		availableHeight = 5
+	frameWidth, _ := chatPaneFrameSize()
+	availableWidth := c.chatInnerWidth()
+	availableHeight := c.chatBodyInnerHeight() - c.pendingMetaLines(session)
+	if availableHeight < 3 {
+		availableHeight = 3
 	}
 	session.Viewport.Width = availableWidth
 	session.Viewport.Height = availableHeight
 	session.Viewport.MouseWheelEnabled = true
 	session.Viewport.MouseWheelDelta = 3
 	if c.renderer == nil || session.LastRender != availableWidth {
+		wrapWidth := availableWidth - frameWidth/2
+		if wrapWidth < 16 {
+			wrapWidth = 16
+		}
 		renderer, err := glamour.NewTermRenderer(
 			glamour.WithStandardStyle(styles.DarkStyle),
-			glamour.WithWordWrap(availableWidth-2),
+			glamour.WithWordWrap(wrapWidth),
 		)
 		if err == nil {
 			c.renderer = renderer
 		}
 		session.LastRender = availableWidth
-		c.renderSession(session)
 	}
+}
+
+// chatBodyInnerHeight returns the available content height for the message viewport + pending rows.
+func (c *chatScreen) chatBodyInnerHeight() int {
+	if c == nil {
+		return 5
+	}
+	_, frameHeight := chatPaneFrameSize()
+	inputInnerHeight := lipgloss.Height(strings.TrimRight(c.textarea.View(), "\n"))
+	if inputInnerHeight < c.textarea.Height() {
+		inputInnerHeight = c.textarea.Height()
+	}
+	inputOuterHeight := inputInnerHeight + frameHeight
+	bodyOuterHeight := c.height - inputOuterHeight
+	minBodyOuter := frameHeight + 5
+	if bodyOuterHeight < minBodyOuter {
+		bodyOuterHeight = minBodyOuter
+	}
+	bodyInnerHeight := bodyOuterHeight - frameHeight
+	if bodyInnerHeight < 5 {
+		bodyInnerHeight = 5
+	}
+	return bodyInnerHeight
+}
+
+// pendingStatusLabel returns the spinner/status text rendered below the viewport while pending.
+func (c *chatScreen) pendingStatusLabel(session *chatSession) string {
+	if c == nil || session == nil || !session.Pending {
+		return ""
+	}
+	label := strings.TrimSpace(session.PendingStatus)
+	if label == "" {
+		label = "Waiting for assistant response..."
+	}
+	return c.normalizePendingLabel(fmt.Sprintf("%s %s", c.spinner.View(), label))
+}
+
+// pendingMetaLines returns how many lines are reserved for pending rows beneath the viewport.
+func (c *chatScreen) pendingMetaLines(session *chatSession) int {
+	if c == nil || session == nil || !session.Pending {
+		return 0
+	}
+	lines := 0
+	if len(session.PendingSteps) > 0 {
+		lines += 1 + lipgloss.Height(hintStyle().Render(strings.Join(session.PendingSteps, "\n")))
+	}
+	if status := c.pendingStatusLabel(session); status != "" {
+		lines += 1 + lipgloss.Height(hintStyle().Render(status))
+	}
+	return lines
+}
+
+// normalizePendingLabel keeps pending rows to one visual line so they don't wrap the layout.
+func (c *chatScreen) normalizePendingLabel(label string) string {
+	label = strings.Join(strings.Fields(strings.TrimSpace(label)), " ")
+	if label == "" {
+		return ""
+	}
+	max := c.chatInnerWidth() - 4
+	if max < 24 {
+		max = 24
+	}
+	runes := []rune(label)
+	if len(runes) <= max {
+		return label
+	}
+	if max <= 3 {
+		return string(runes[:max])
+	}
+	return string(runes[:max-3]) + "..."
 }
 
 func (c *chatScreen) submitMessage() tea.Cmd {
@@ -640,6 +779,9 @@ func (c *chatScreen) submitMessage() tea.Cmd {
 	c.textarea.Reset()
 	session.Messages = append(session.Messages, chatMessage{Role: "user", Content: content})
 	session.Pending = true
+	session.PendingStatus = "Planning tool actions..."
+	session.PendingSteps = nil
+	c.ensureViewportForSession(session)
 	c.logDebug(
 		"tui chat message submitted",
 		"session_id", session.ID,
@@ -662,7 +804,85 @@ func (c *chatScreen) requestCompletion(session *chatSession, userMessage string)
 		}
 	}
 	maxTokens := c.configuredMaxTokens()
+	events := make(chan chatWorkerEvent, 256)
+	return tea.Batch(
+		c.runCompletionWorker(session, userMessage, maxTokens, events),
+		c.waitForChatWorkerEvent(session.ID, events),
+	)
+}
+
+// handleChatWorkerEvent consumes one async worker update and schedules the next receive.
+func (c *chatScreen) handleChatWorkerEvent(msg chatWorkerEventMsg) tea.Cmd {
+	next := c.waitForChatWorkerEvent(msg.SessionID, msg.Stream)
+	if c == nil || c.store == nil {
+		return next
+	}
+	session := c.store.sessionByID(msg.SessionID)
+	if session == nil {
+		c.logWarn("tui chat worker event dropped; session missing", "session_id", msg.SessionID, "kind", msg.Event.Kind)
+		return next
+	}
+	switch msg.Event.Kind {
+	case chatWorkerEventProgress:
+		label := c.normalizePendingLabel(msg.Event.Progress)
+		if label == "" {
+			label = "Running MCP tools..."
+		}
+		session.PendingStatus = label
+		session.PendingSteps = appendPendingStep(session.PendingSteps, label, chatPendingStepLimit)
+		c.ensureViewportForSession(session)
+		c.renderSession(session)
+		return next
+	case chatWorkerEventDone:
+		responseCmd := c.handleChatResponse(chatResponseMsg{
+			SessionID: msg.SessionID,
+			Response:  msg.Event.Response,
+			Err:       msg.Event.Err,
+		})
+		if responseCmd == nil {
+			return next
+		}
+		return tea.Batch(responseCmd, next)
+	default:
+		return next
+	}
+}
+
+// handleChatWorkerClosed clears any stuck pending state when a worker closes unexpectedly.
+func (c *chatScreen) handleChatWorkerClosed(msg chatWorkerClosedMsg) tea.Cmd {
+	if c == nil || c.store == nil {
+		return nil
+	}
+	session := c.store.sessionByID(msg.SessionID)
+	if session == nil {
+		return nil
+	}
+	if !session.Pending {
+		return nil
+	}
+	session.Pending = false
+	session.PendingStatus = ""
+	session.PendingSteps = nil
+	c.ensureViewportForSession(session)
+	c.logWarn("tui chat worker closed before completion", "session_id", msg.SessionID)
+	c.renderSession(session)
+	return openModalCmd(newErrorModal(
+		"Chat failed",
+		[]string{
+			"Chat worker closed before a final response was returned.",
+			"Retry the request.",
+		},
+		"chat-worker-closed",
+	))
+}
+
+// runCompletionWorker executes one chat request and publishes progress/final events.
+func (c *chatScreen) runCompletionWorker(session *chatSession, userMessage string, maxTokens int, events chan<- chatWorkerEvent) tea.Cmd {
+	if c == nil || c.service == nil || session == nil {
+		return nil
+	}
 	return func() tea.Msg {
+		defer close(events)
 		ctx := context.Background()
 		if session.Kind == chatKindGraph {
 			prompt := buildChatPrompt(session, userMessage, nil)
@@ -674,11 +894,12 @@ func (c *chatScreen) requestCompletion(session *chatSession, userMessage string)
 				Model:       session.Model,
 				MaxTokens:   maxTokens,
 				Temperature: 0.2,
+				Progress: func(progress MCPChatProgress) {
+					c.emitChatWorkerProgress(events, progress)
+				},
 			})
-			if err != nil {
-				return chatResponseMsg{SessionID: session.ID, Err: err}
-			}
-			return chatResponseMsg{SessionID: session.ID, Response: response}
+			c.emitChatWorkerDone(events, response, err)
+			return nil
 		}
 		prompt := buildChatPrompt(session, userMessage, nil)
 		response, err := c.service.ChatCompletion(ctx, ChatRequest{
@@ -688,10 +909,53 @@ func (c *chatScreen) requestCompletion(session *chatSession, userMessage string)
 			MaxTokens:   maxTokens,
 			Temperature: 0.2,
 		})
-		if err != nil {
-			return chatResponseMsg{SessionID: session.ID, Err: err}
+		c.emitChatWorkerDone(events, response, err)
+		return nil
+	}
+}
+
+// waitForChatWorkerEvent blocks until the next async chat worker event is available.
+func (c *chatScreen) waitForChatWorkerEvent(sessionID string, stream <-chan chatWorkerEvent) tea.Cmd {
+	if strings.TrimSpace(sessionID) == "" || stream == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		event, ok := <-stream
+		if !ok {
+			return chatWorkerClosedMsg{SessionID: sessionID}
 		}
-		return chatResponseMsg{SessionID: session.ID, Response: response}
+		return chatWorkerEventMsg{
+			SessionID: sessionID,
+			Stream:    stream,
+			Event:     event,
+		}
+	}
+}
+
+// emitChatWorkerProgress enqueues one progress update without blocking the worker.
+func (c *chatScreen) emitChatWorkerProgress(events chan<- chatWorkerEvent, progress MCPChatProgress) {
+	if c == nil || events == nil {
+		return
+	}
+	label := strings.TrimSpace(progress.Detail)
+	if label == "" {
+		label = "Running MCP tools..."
+	}
+	select {
+	case events <- chatWorkerEvent{Kind: chatWorkerEventProgress, Progress: label}:
+	default:
+	}
+}
+
+// emitChatWorkerDone enqueues the terminal worker event.
+func (c *chatScreen) emitChatWorkerDone(events chan<- chatWorkerEvent, response string, err error) {
+	if c == nil || events == nil {
+		return
+	}
+	events <- chatWorkerEvent{
+		Kind:     chatWorkerEventDone,
+		Response: response,
+		Err:      err,
 	}
 }
 
@@ -714,11 +978,15 @@ func (c *chatScreen) handleChatResponse(msg chatResponseMsg) tea.Cmd {
 		return nil
 	}
 	session.Pending = false
+	session.PendingStatus = ""
+	session.PendingSteps = nil
+	c.ensureViewportForSession(session)
 	c.logDebug("tui chat response received", "session_id", msg.SessionID, "response_len", len(strings.TrimSpace(msg.Response)), "has_error", msg.Err != nil)
 	if msg.Err != nil {
+		body := chatFailureDetails(msg.Err)
 		return openModalCmd(newErrorModal(
 			"Chat failed",
-			[]string{msg.Err.Error(), "Check your provider API key settings."},
+			body,
 			"chat-error",
 		))
 	}
@@ -742,6 +1010,33 @@ func (c *chatScreen) handleChatResponse(msg chatResponseMsg) tea.Cmd {
 	}
 	c.renderSession(session)
 	return c.nextStreamTick()
+}
+
+// chatFailureDetails returns actionable error text for common chat failure classes.
+func chatFailureDetails(err error) []string {
+	if err == nil {
+		return []string{"Unknown chat error.", "Retry the request."}
+	}
+	message := strings.TrimSpace(err.Error())
+	lower := strings.ToLower(message)
+	if strings.Contains(lower, "failed to parse object") || strings.Contains(lower, "no tool call generated") {
+		return []string{
+			message,
+			"The model failed structured output generation for this turn.",
+			"Retry, switch model, or set providers.<name>.object_mode = \"json\" in .hylla/config.toml.",
+		}
+	}
+	if strings.Contains(lower, "graph chat tool loop failed") {
+		return []string{
+			message,
+			"Graph chat planner failed before tool execution completed.",
+			"Retry, switch model, or set providers.<name>.object_mode = \"json\" in .hylla/config.toml.",
+		}
+	}
+	return []string{
+		message,
+		"Check provider and API key settings, then retry.",
+	}
 }
 
 // handleChatStreamTick appends the next response chunk into the assistant message.
@@ -808,6 +1103,12 @@ func (c *chatScreen) renderSession(session *chatSession) {
 	session.Viewport.SetContent(strings.Join(chunks, "\n\n"))
 	session.Viewport.GotoBottom()
 	c.logDebug("tui chat viewport rendered", "session_id", session.ID, "messages", len(session.Messages), "viewport_chars", len(session.Viewport.View()))
+}
+
+// chatPaneFrameSize returns horizontal and vertical frame costs for chat panes.
+func chatPaneFrameSize() (int, int) {
+	style := paneFrameStyle(false)
+	return style.GetHorizontalFrameSize(), style.GetVerticalFrameSize()
 }
 
 func (c *chatScreen) closeActive() {
@@ -894,6 +1195,25 @@ type chatResponseMsg struct {
 	Err       error
 }
 
+// appendPendingStep appends a bounded progress row history and drops adjacent duplicates.
+func appendPendingStep(steps []string, label string, max int) []string {
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return steps
+	}
+	if max <= 0 {
+		max = 1
+	}
+	if len(steps) > 0 && strings.TrimSpace(steps[len(steps)-1]) == label {
+		return steps
+	}
+	next := append(steps, label)
+	if len(next) <= max {
+		return next
+	}
+	return append([]string{}, next[len(next)-max:]...)
+}
+
 func buildChatPrompt(session *chatSession, userMessage string, context []SearchResult) string {
 	var builder strings.Builder
 	switch session.Kind {
@@ -938,8 +1258,24 @@ func buildChatPrompt(session *chatSession, userMessage string, context []SearchR
 		}
 		builder.WriteString(fmt.Sprintf("%s: %s\n", role, message.Content))
 	}
-	builder.WriteString(fmt.Sprintf("User: %s\nAssistant:", userMessage))
+	userMessage = strings.TrimSpace(userMessage)
+	if userMessage != "" && !chatHistoryEndsWithUserMessage(session.Messages, userMessage) {
+		builder.WriteString(fmt.Sprintf("User: %s\n", userMessage))
+	}
+	builder.WriteString("Assistant:")
 	return builder.String()
+}
+
+// chatHistoryEndsWithUserMessage reports whether the latest conversation turn already matches userMessage.
+func chatHistoryEndsWithUserMessage(messages []chatMessage, userMessage string) bool {
+	if len(messages) == 0 {
+		return false
+	}
+	last := messages[len(messages)-1]
+	if strings.ToLower(strings.TrimSpace(last.Role)) != "user" {
+		return false
+	}
+	return strings.TrimSpace(last.Content) == strings.TrimSpace(userMessage)
 }
 
 // chatSetupScreen collects inputs for a new chat.
@@ -1058,7 +1394,7 @@ func (c *chatSetupScreen) View() string {
 	if c.form == nil {
 		return ""
 	}
-	return strings.TrimRight(c.form.View(), "\n")
+	return screenFrameStyle().Render(strings.TrimRight(c.form.View(), "\n"))
 }
 
 func (c *chatSetupScreen) buildProviderForm() {

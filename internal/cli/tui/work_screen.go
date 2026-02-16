@@ -85,11 +85,11 @@ func (w *workScreen) View() string {
 	if indicator == "" {
 		indicator = "..."
 	}
-	line := fmt.Sprintf("%s %s", indicator, w.message)
+	line := introStyle().Render(fmt.Sprintf("%s %s", indicator, w.message))
 	if w.title == "" {
-		return line
+		return screenFrameStyle().Render(line)
 	}
-	return w.title + "\n\n" + line
+	return screenFrameStyle().Render(titleStyle().Render(w.title) + "\n\n" + line)
 }
 
 // pollDone consumes the async work result once available.

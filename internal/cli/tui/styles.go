@@ -7,7 +7,7 @@ var (
 	colorPrimary = lipgloss.AdaptiveColor{Light: "#1F3FB3", Dark: "#8EA6FF"}
 	colorMuted   = lipgloss.AdaptiveColor{Light: "#5C6173", Dark: "#8A8EA3"}
 	colorBorder  = lipgloss.AdaptiveColor{Light: "#A7ABC0", Dark: "#4A4E64"}
-	colorAccent  = lipgloss.AdaptiveColor{Light: "#5A36C0", Dark: "#C38BFF"}
+	colorAccent  = lipgloss.AdaptiveColor{Light: "#0F6B57", Dark: "#57D7BD"}
 )
 
 // titleStyle renders prominent screen titles.
@@ -55,6 +55,26 @@ func modalActionStyle(active bool) lipgloss.Style {
 	style := lipgloss.NewStyle().Padding(0, 1).Foreground(colorAccent)
 	if active {
 		return style.Reverse(true).Bold(true)
+	}
+	return style
+}
+
+// screenFrameStyle renders a consistent frame around single-pane screens.
+func screenFrameStyle() lipgloss.Style {
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(colorBorder).
+		Padding(1, 2)
+}
+
+// paneFrameStyle renders bordered sections (chat panes, sidebars, logs).
+func paneFrameStyle(active bool) lipgloss.Style {
+	style := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(colorBorder).
+		Padding(0, 1)
+	if active {
+		style = style.BorderForeground(colorPrimary)
 	}
 	return style
 }

@@ -137,7 +137,7 @@ func (m *mcpScreen) View() string {
 	if m.form == nil {
 		return ""
 	}
-	return strings.TrimRight(m.form.View(), "\n")
+	return screenFrameStyle().Render(strings.TrimRight(m.form.View(), "\n"))
 }
 
 func (m *mcpScreen) buildForm() {

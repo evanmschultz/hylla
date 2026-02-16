@@ -17,17 +17,16 @@ type menuOption struct {
 
 // menuScreen renders a basic selection menu with descriptions.
 type menuScreen struct {
-	id          screenID
-	title       string
-	intro       string
-	bullets     []string
-	hint        string
-	options     []menuOption
-	cursor      int
-	help        string
-	width       int
-	height      int
-	hideBackKey bool
+	id      screenID
+	title   string
+	intro   string
+	bullets []string
+	hint    string
+	options []menuOption
+	cursor  int
+	help    string
+	width   int
+	height  int
 }
 
 func (m *menuScreen) ID() screenID {
@@ -46,9 +45,6 @@ func (m *menuScreen) SetSize(width, height int) {
 func (m *menuScreen) Help() string {
 	if m.help != "" {
 		return m.help
-	}
-	if m.hideBackKey {
-		return renderHelpLine(m.width, keyUpDownMove, keyEnterSelect, keyCtrlCQuit)
 	}
 	return renderHelpLine(m.width, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
 }
@@ -107,7 +103,7 @@ func (m *menuScreen) View() string {
 		}
 		lines = append(lines, style.Render(fmt.Sprintf("%s %s", cursor, option.label())))
 	}
-	return strings.Join(lines, "\n")
+	return screenFrameStyle().Render(strings.Join(lines, "\n"))
 }
 
 // label resolves a menu option label, preferring a dynamic function when present.
