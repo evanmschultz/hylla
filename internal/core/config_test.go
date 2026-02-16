@@ -36,6 +36,15 @@ func TestDefaultConfig_Values(t *testing.T) {
 	if config.Chat.MaxTokens != DefaultChatMaxTokens {
 		t.Fatalf("expected default chat max_tokens to be %d, got %d", DefaultChatMaxTokens, config.Chat.MaxTokens)
 	}
+	if config.Chat.PlannerMaxSteps != DefaultChatPlannerMaxSteps {
+		t.Fatalf("expected default planner_max_steps to be %d, got %d", DefaultChatPlannerMaxSteps, config.Chat.PlannerMaxSteps)
+	}
+	if config.Chat.PlannerMaxToolCalls != DefaultChatPlannerMaxToolCalls {
+		t.Fatalf("expected default planner_max_tool_calls to be %d, got %d", DefaultChatPlannerMaxToolCalls, config.Chat.PlannerMaxToolCalls)
+	}
+	if config.Chat.PlannerNoProgressLimit != DefaultChatPlannerNoProgressLimit {
+		t.Fatalf("expected default planner_no_progress_limit to be %d, got %d", DefaultChatPlannerNoProgressLimit, config.Chat.PlannerNoProgressLimit)
+	}
 	if config.CLI.LogFile != "" {
 		t.Fatalf("expected cli log file default empty")
 	}

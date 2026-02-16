@@ -132,6 +132,24 @@ Status: Complete (2026-01-31)
     - Dogfood blocker (2026-02-16): graph chat currently renders pseudo-streamed text from an already-complete response,
       so users do not receive true token-by-token output. Implement real provider streaming for planner and final
       responses (including tool-call progress updates) so content is rendered incrementally while work is happening.
+    - Dogfood blocker (2026-02-17): planner repo discovery is using retrieval-style `hylla.search` (`query="*"`,
+      `node_type=project|any`) as if it were an enumeration API, which can return empty results even when repos exist.
+      Add a deterministic `hylla.repo.list` MCP tool for repo enumeration (latest version only by default), and update
+      graph chat to use `hylla.repo.list` for "list repos" intent instead of wildcard search.
+    - Dogfood blocker (2026-02-17): repo/project terminology is currently ambiguous in assistant responses. Align chat
+      language with architecture semantics: repository inventory should come from repo-level records, while `code.Project`
+      remains module-level (multiple projects can exist per repo). Add prompt and post-processing guardrails so answers
+      explicitly distinguish repo, project/module, and graph scope.
+    - Dogfood blocker (2026-02-17): planner progress accounting is confusing because multiple sub-events reuse the same
+      step index (`Step N` repeated for planning/tool_start/tool_done), so users cannot tell whether work advanced.
+      Split planner-phase progress from tool-event progress and render monotonic counters for each (e.g.,
+      `Planner step 2/5`, `Tool call 3/7`) with explicit current action text.
+    - Dogfood blocker (2026-02-17): graph chat currently over-relies on planner free-form decisions for simple intents
+      ("list tools", "list graphs", "list repos"). Add deterministic intent routing in the app layer for these commands,
+      bypassing multi-step planner loops and reducing model variance/latency.
+    - Dogfood blocker (2026-02-17): tool failures in progress UI are too generic (`tool ... returned an error`) and hide
+      actionable details (validation/guardrail/message). Surface normalized error summaries from MCP tool responses in the
+      progress pane so users can immediately correct inputs.
 -   [ ] Distribution plan: release binaries + Homebrew/Scoop/apt/yum packaging; document install + upgrades.
 -      - Release artifacts: signed `hylla` binary for macOS/Linux/Windows (checksums + release notes).
 -      - Package managers: Homebrew (tap), Scoop/winget (Windows), apt/yum (Linux).

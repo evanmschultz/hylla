@@ -53,9 +53,15 @@
 
 [chat]
     # Chat output token cap. Raise for long graph-context responses.
-    max_tokens   = 8192
-    provider_ref = "openai"
-    model        = "gpt-4o-mini-2024-07-18"
+    max_tokens              = 8192
+    # Planner baseline step budget for MCP graph chat.
+    planner_max_steps       = 16
+    # Planner per-step MCP tool call cap.
+    planner_max_tool_calls  = 4
+    # Consecutive no-progress planner steps before forced final synthesis.
+    planner_no_progress_limit = 3
+    provider_ref            = "openai"
+    model                   = "gpt-4o-mini-2024-07-18"
 
 [embedding]
     budget_calls  = 10_000

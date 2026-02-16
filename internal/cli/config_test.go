@@ -65,6 +65,9 @@ model = "toml-embed"
 provider_ref = "openai_compat"
 model = "toml-chat"
 max_tokens = 16384
+planner_max_steps = 24
+planner_max_tool_calls = 3
+planner_no_progress_limit = 2
 
 [lsp]
 cache_dir = "/tmp/hylla-cache"
@@ -116,6 +119,15 @@ timeout = "2m"
 	}
 	if config.Chat.MaxTokens != 16384 {
 		t.Fatalf("expected chat max_tokens from TOML, got %d", config.Chat.MaxTokens)
+	}
+	if config.Chat.PlannerMaxSteps != 24 {
+		t.Fatalf("expected chat planner_max_steps from TOML, got %d", config.Chat.PlannerMaxSteps)
+	}
+	if config.Chat.PlannerMaxToolCalls != 3 {
+		t.Fatalf("expected chat planner_max_tool_calls from TOML, got %d", config.Chat.PlannerMaxToolCalls)
+	}
+	if config.Chat.PlannerNoProgressLimit != 2 {
+		t.Fatalf("expected chat planner_no_progress_limit from TOML, got %d", config.Chat.PlannerNoProgressLimit)
 	}
 	if config.Providers["openrouter"].Driver != "fantasy" {
 		t.Fatalf("expected provider registry to load, got %q", config.Providers["openrouter"].Driver)

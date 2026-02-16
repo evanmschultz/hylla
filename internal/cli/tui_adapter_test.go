@@ -773,6 +773,111 @@ func TestRunMCPToolLoop_RetriesPlaceholderFinal(t *testing.T) {
 	}
 }
 
+// TestRunPlannerCompletion_DisablesStructuredModeForToolObjectMode verifies planner schema mode is skipped for tool object_mode.
+func TestRunPlannerCompletion_DisablesStructuredModeForToolObjectMode(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Chat.ProviderRef = "openai"
+	config.Providers = core.ProviderRegistry{
+		"openai": {
+			ObjectMode: "tool",
+		},
+	}
+	service := newTUIService(&Runner{config: config})
+
+	chatFn := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = chatFn })
+	calls := 0
+	usedSchema := false
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, req tui.ChatRequest) (string, error) {
+		calls++
+		if req.Schema != nil {
+			usedSchema = true
+		}
+		return `{"action":"final","response":"ok","tool_calls":[]}`, nil
+	}
+
+	schema := mcpToolPlannerSchema()
+	response, err := service.runPlannerCompletion(
+		context.Background(),
+		tui.MCPChatRequest{ProviderRef: "openai", Model: "gpt-5-mini"},
+		"planner prompt",
+		1024,
+		&schema,
+	)
+	if err != nil {
+		t.Fatalf("runPlannerCompletion: %v", err)
+	}
+	if response == "" {
+		t.Fatalf("expected non-empty response")
+	}
+	if calls != 1 {
+		t.Fatalf("call count = %d, want %d", calls, 1)
+	}
+	if usedSchema {
+		t.Fatalf("expected schema mode to be disabled for object_mode=tool")
+	}
+}
+
+// TestRunMCPToolLoop_SynthesizesFinalAfterRepeatedToolCalls verifies loop fallback final synthesis.
+func TestRunMCPToolLoop_SynthesizesFinalAfterRepeatedToolCalls(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Chat.PlannerMaxSteps = 4
+	config.Chat.PlannerNoProgressLimit = 2
+	service := newTUIService(&Runner{config: config})
+	service.session.mcpInstances = []*mcpInstance{
+		{
+			ID:         "mcp-01",
+			ListenAddr: ":8090",
+			Endpoint:   "/mcp",
+			errCh:      make(chan error, 1),
+		},
+	}
+
+	clientFactory := newMCPToolClient
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return &stubMCPClient{
+			initResult: &mcp.InitializeResult{},
+			listToolsResult: &mcp.ListToolsResult{
+				Tools: []mcp.Tool{
+					{Name: "hylla.graph.list"},
+				},
+			},
+		}, nil
+	}
+	t.Cleanup(func() { newMCPToolClient = clientFactory })
+
+	chatFn := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = chatFn })
+	sawSynthesis := false
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, req tui.ChatRequest) (string, error) {
+		if strings.Contains(req.Prompt, "synthesis_reason:") {
+			sawSynthesis = true
+			return "Final answer from synthesized MCP output.", nil
+		}
+		return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.graph.list","arguments":{}}]}`, nil
+	}
+
+	response, err := service.runMCPToolLoop(
+		context.Background(),
+		tui.MCPChatRequest{
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+			MaxTokens:   2048,
+		},
+		[]string{"mcp-01"},
+		"list all tools and repos",
+	)
+	if err != nil {
+		t.Fatalf("runMCPToolLoop: %v", err)
+	}
+	if !sawSynthesis {
+		t.Fatalf("expected final synthesis prompt to be used")
+	}
+	if !strings.Contains(response, "Final answer from synthesized MCP output.") {
+		t.Fatalf("response = %q", response)
+	}
+}
+
 // TestPlannerFinalResponseNeedsRetry verifies placeholder final response detection.
 func TestPlannerFinalResponseNeedsRetry(t *testing.T) {
 	cases := []struct {

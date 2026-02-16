@@ -6,6 +6,12 @@ import "time"
 const (
 	// DefaultChatMaxTokens caps TUI chat output tokens when chat.max_tokens is not overridden.
 	DefaultChatMaxTokens = 8192
+	// DefaultChatPlannerMaxSteps is the baseline MCP planner step budget for graph chat.
+	DefaultChatPlannerMaxSteps = 16
+	// DefaultChatPlannerMaxToolCalls caps tool invocations per planner step.
+	DefaultChatPlannerMaxToolCalls = 4
+	// DefaultChatPlannerNoProgressLimit bounds repeated no-progress planner steps before final synthesis.
+	DefaultChatPlannerNoProgressLimit = 3
 )
 
 // Config captures runtime configuration resolved from files, env, and CLI flags.
@@ -93,6 +99,12 @@ type ChatConfig struct {
 	Model string `toml:"model"`
 	// MaxTokens caps chat completion output tokens.
 	MaxTokens int `toml:"max_tokens"`
+	// PlannerMaxSteps sets the baseline MCP planner step budget for graph chat.
+	PlannerMaxSteps int `toml:"planner_max_steps"`
+	// PlannerMaxToolCalls caps MCP tool invocations per planner step.
+	PlannerMaxToolCalls int `toml:"planner_max_tool_calls"`
+	// PlannerNoProgressLimit bounds repeated no-progress steps before forced final synthesis.
+	PlannerNoProgressLimit int `toml:"planner_no_progress_limit"`
 }
 
 // ProviderRegistry maps provider IDs to provider configuration.
@@ -196,9 +208,12 @@ func DefaultConfig() Config {
 			LogLevel: "",
 		},
 		Chat: ChatConfig{
-			ProviderRef: "",
-			Model:       "",
-			MaxTokens:   DefaultChatMaxTokens,
+			ProviderRef:            "",
+			Model:                  "",
+			MaxTokens:              DefaultChatMaxTokens,
+			PlannerMaxSteps:        DefaultChatPlannerMaxSteps,
+			PlannerMaxToolCalls:    DefaultChatPlannerMaxToolCalls,
+			PlannerNoProgressLimit: DefaultChatPlannerNoProgressLimit,
 		},
 		Graphs:    GraphRegistry{},
 		Providers: ProviderRegistry{},

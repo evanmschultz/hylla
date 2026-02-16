@@ -261,6 +261,15 @@ func mergeChat(base core.ChatConfig, overrides core.ChatConfig) core.ChatConfig 
 	if overrides.MaxTokens > 0 {
 		base.MaxTokens = overrides.MaxTokens
 	}
+	if overrides.PlannerMaxSteps > 0 {
+		base.PlannerMaxSteps = overrides.PlannerMaxSteps
+	}
+	if overrides.PlannerMaxToolCalls > 0 {
+		base.PlannerMaxToolCalls = overrides.PlannerMaxToolCalls
+	}
+	if overrides.PlannerNoProgressLimit > 0 {
+		base.PlannerNoProgressLimit = overrides.PlannerNoProgressLimit
+	}
 	return base
 }
 
