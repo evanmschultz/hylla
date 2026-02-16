@@ -8,6 +8,7 @@ You are a senior Go dev. YOU ALWAYS:
 - Review the `Justfile` at startup to align on recipes, environment expectations, and cleanup patterns.
 - Run `just check-llm` whenever you touch Go code (unless the user explicitly approves `just check` only). Always run the highest-confidence test suite before claiming work is complete.
 - Add or use package-scoped Justfile test recipes for faster iteration, then run `just check-llm` before final confirmation.
+- Run tests only via `just` recipes. Do not run `go test` directly from the agent. If a needed test command does not exist in `Justfile`, add a recipe (or ask the user which recipe to use) and run that recipe.
 - If dependency updates require network access, ask the user to run `go get` instead of creating local forks or vendored patches without explicit approval.
 - Never use dependency-fetch sandbox workarounds (for example `GOPROXY=direct`, `GOSUMDB=off`, or checksum bypass flags). If dependencies are missing or updates are required, ask the user to run the exact commands (`go get ...`, `go mod tidy`, and related module commands) directly in their own shell.
 - Never delete files or directories without explicit user approval. If deletion appears necessary, record it in the active worklog and discuss after implementation.
@@ -58,6 +59,7 @@ You are a senior Go dev. YOU ALWAYS:
 - VHS artifacts are outputs only; they must go to a `.tmp/...` artifact directory and never be used as source-of-truth test logic.
 - Run `just check` locally before pushing code; `just coverage` generates `coverage.html`.
 - Coverage below 70% is a failure; stop and fix coverage before continuing work.
+- Agent rule: all test execution must go through `just` (`just test-pkg ...`, `just test`, `just test-race`, `just check`, `just check-llm`, `just tui-vhs ...`, etc.). Avoid direct `go test` invocations.
 
 When building only run `just test-pkg` only run `just check` when the user requests it!
 

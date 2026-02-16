@@ -1,31 +1,31 @@
 name: ci
 
 on:
-  push:
-  pull_request:
-  workflow_dispatch:
+    push:
+    pull_request:
+    workflow_dispatch:
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+    check:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v4
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.25.x'
+            - name: Set up Go
+              uses: actions/setup-go@v5
+              with:
+                  go-version: '1.26.x'
 
-      - name: Install system deps
-        run: sudo apt-get update && sudo apt-get install -y just
+            - name: Install system deps
+              run: sudo apt-get update && sudo apt-get install -y just
 
-      - name: Install Go tools
-        run: |
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          go install mvdan.cc/gofumpt@latest
-          curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b "$(go env GOPATH)/bin" v2.8.0
-          go install golang.org/x/tools/gopls@latest
+            - name: Install Go tools
+              run: |
+                  echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+                  go install mvdan.cc/gofumpt@latest
+                  curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b "$(go env GOPATH)/bin" v2.9.0
+                  go install golang.org/x/tools/gopls@latest
 
-      - name: Run checks
-        run: just check
+            - name: Run checks
+              run: just check
