@@ -3,10 +3,13 @@ package tui
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // TestInspectVersionScreen_CustomAndConfirm covers custom ref and confirm flows.
@@ -213,7 +216,17 @@ func TestChatCompletion_Request(t *testing.T) {
 	if cmd == nil {
 		t.Fatalf("expected request completion cmd")
 	}
-	_ = cmd()
+	msg := cmd()
+	batch, ok := msg.(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("expected tea.BatchMsg, got %T", msg)
+	}
+	for _, command := range batch {
+		if command == nil {
+			continue
+		}
+		_ = command()
+	}
 	if !called {
 		t.Fatalf("expected MCP chat completion call")
 	}
@@ -299,6 +312,107 @@ func TestChatScreen_EmptyResponse(t *testing.T) {
 	}
 	if len(session.Messages) != 0 {
 		t.Fatalf("expected no assistant message for empty response")
+	}
+}
+
+// TestChatScreen_WorkerProgress ensures MCP worker progress updates chat status.
+func TestChatScreen_WorkerProgress(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+		Viewport: defaultViewport(),
+		Pending:  true,
+	})
+	cmd := screen.handleChatWorkerEvent(chatWorkerEventMsg{
+		SessionID: "chat-01",
+		Event: chatWorkerEvent{
+			Kind:     chatWorkerEventProgress,
+			Progress: "Step 1/8: planning tool actions",
+		},
+	})
+	if cmd != nil {
+		_ = cmd()
+	}
+	session := screen.store.sessionByID("chat-01")
+	if session == nil {
+		t.Fatalf("expected chat session")
+	}
+	if session.PendingStatus == "" {
+		t.Fatalf("expected pending status")
+	}
+	if len(session.PendingSteps) != 1 {
+		t.Fatalf("pending steps len = %d, want 1", len(session.PendingSteps))
+	}
+}
+
+// TestChatScreen_RenderHeightStableWithPendingRows verifies progress rows don't grow the chat pane height.
+func TestChatScreen_RenderHeightStableWithPendingRows(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+		Viewport: defaultViewport(),
+		Messages: []chatMessage{
+			{Role: "user", Content: "hello"},
+			{Role: "assistant", Content: "world"},
+		},
+	})
+	screen.store.setActiveByID("chat-01")
+	screen.SetSize(120, 32)
+	session := screen.store.sessionByID("chat-01")
+	if session == nil {
+		t.Fatalf("expected chat session")
+	}
+	screen.ensureViewportForSession(session)
+	screen.renderSession(session)
+	baseHeight := lipgloss.Height(screen.renderChat(session))
+	session.Pending = true
+	session.PendingStatus = "Step 1/8: planning tool actions"
+	session.PendingSteps = []string{
+		"Step 1/8: planning tool actions",
+		"Step 1/8: executing 2 tool call(s)",
+		"Step 1/8: completed mcp-01.hylla.graph.list",
+	}
+	screen.ensureViewportForSession(session)
+	screen.renderSession(session)
+	pendingHeight := lipgloss.Height(screen.renderChat(session))
+	if pendingHeight != baseHeight {
+		t.Fatalf("chat height changed with pending rows: got %d, want %d", pendingHeight, baseHeight)
+	}
+}
+
+// TestBuildChatPrompt_NoDuplicateTrailingUser verifies the latest user turn is not duplicated.
+func TestBuildChatPrompt_NoDuplicateTrailingUser(t *testing.T) {
+	session := &chatSession{
+		Kind: chatKindGraph,
+		Messages: []chatMessage{
+			{Role: "user", Content: "hello"},
+		},
+	}
+	prompt := buildChatPrompt(session, "hello", nil)
+	if strings.Count(prompt, "User: hello") != 1 {
+		t.Fatalf("expected one trailing user turn, got prompt: %q", prompt)
+	}
+}
+
+// TestChatFailureDetails_ObjectModeError verifies chat failure guidance for structured output parser errors.
+func TestChatFailureDetails_ObjectModeError(t *testing.T) {
+	lines := chatFailureDetails(fmt.Errorf("graph chat tool loop failed: failed to parse object: no tool call generated"))
+	if len(lines) < 3 {
+		t.Fatalf("expected detailed guidance lines, got %#v", lines)
+	}
+	if !strings.Contains(lines[1], "structured output") {
+		t.Fatalf("expected structured output guidance, got %#v", lines)
+	}
+	if !strings.Contains(lines[2], "object_mode") {
+		t.Fatalf("expected object_mode guidance, got %#v", lines)
 	}
 }
 

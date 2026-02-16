@@ -31,6 +31,8 @@ type vhsCase struct {
 	ExpectedShots []string
 	// ExtraEnv holds optional environment variable overrides for VHS process.
 	ExtraEnv []string
+	// SkipFirstRunSentinel leaves first-run onboarding enabled for this case.
+	SkipFirstRunSentinel bool
 }
 
 // tempDgraph tracks a temporary Docker Dgraph instance for VHS coverage.
@@ -58,7 +60,44 @@ func TestTUIVHS_MenuCoverage(t *testing.T) {
 			"09-mcp.png",
 			"10-dgraph.png",
 			"11-status.png",
-			"12-quit-modal.png",
+			"12-llm-config.png",
+			"13-readme.png",
+			"14-shortcuts-modal.png",
+			"15-quit-modal.png",
+		},
+	})
+}
+
+// TestTUIVHS_FirstRunCoverage captures first-run onboarding and navigation.
+func TestTUIVHS_FirstRunCoverage(t *testing.T) {
+	runVHSCase(t, vhsCase{
+		Name:                 "first_run_coverage",
+		TapeTemplate:         "first_run_coverage.tape",
+		ConfigTOML:           vhsConfigTOML("localhost:9080"),
+		SkipFirstRunSentinel: true,
+		ExpectedShots: []string{
+			"01-first-run-modal.png",
+			"02-first-run-chat-provider.png",
+			"03-first-run-main-menu.png",
+			"04-first-run-chat-options.png",
+		},
+	})
+}
+
+// TestTUIVHS_EnvCoverage captures API key entry branches for existing and new values.
+func TestTUIVHS_EnvCoverage(t *testing.T) {
+	runVHSCase(t, vhsCase{
+		Name:         "env_coverage",
+		TapeTemplate: "env_coverage.tape",
+		ConfigTOML:   vhsConfigTOML("localhost:9080"),
+		ExpectedShots: []string{
+			"01-env-key-select.png",
+			"02-env-use-existing.png",
+			"03-env-using-existing-modal.png",
+			"04-env-saved-modal.png",
+		},
+		ExtraEnv: []string{
+			"OPENAI_API_KEY=vhs-existing-openai-key",
 		},
 	})
 }
@@ -78,12 +117,20 @@ func TestTUIVHS_RuntimeCoverage(t *testing.T) {
 			"01-main-menu.png",
 			"02-mcp-form.png",
 			"03-mcp-logs.png",
-			"04-chat-mcp-selection.png",
-			"05-chat-screen.png",
-			"06-chat-options-resume.png",
-			"07-chat-resumed.png",
-			"08-ingest-logs.png",
-			"09-status-running.png",
+			"04-mcp-manage-status.png",
+			"05-chat-mcp-selection.png",
+			"06-chat-graph-screen.png",
+			"07-chat-graph-response.png",
+			"08-chat-shortcuts-modal.png",
+			"09-chat-close-modal.png",
+			"10-chat-no-sessions.png",
+			"11-chat-options-resume-empty.png",
+			"12-chat-getting-started-response.png",
+			"13-ingest-logs.png",
+			"14-status-running.png",
+			"15-status-mcp-logs.png",
+			"16-status-ingest-logs.png",
+			"17-quit-modal.png",
 		},
 	})
 }
@@ -114,6 +161,10 @@ func runVHSCase(t *testing.T, tc vhsCase) {
 	if err := runCommand(repoRoot, "go", "build", "-o", hyllaBin, "./cmd/hylla"); err != nil {
 		t.Fatalf("build hylla: %v", err)
 	}
+	ingestRepoPath := filepath.Join(workDir, "ingest-repo")
+	if err := prepareVHSIngestRepo(repoRoot, ingestRepoPath); err != nil {
+		t.Fatalf("prepare ingest repo: %v", err)
+	}
 
 	configPath := filepath.Join(workDir, "config.toml")
 	if err := os.WriteFile(configPath, []byte(tc.ConfigTOML), 0o600); err != nil {
@@ -124,8 +175,15 @@ func runVHSCase(t *testing.T, tc vhsCase) {
 	if err := os.MkdirAll(hyllaHome, 0o755); err != nil {
 		t.Fatalf("mkdir hylla home: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(hyllaHome, ".first_run_seen"), []byte("seen\n"), 0o600); err != nil {
-		t.Fatalf("write first-run sentinel: %v", err)
+	firstRunSentinel := filepath.Join(hyllaHome, ".first_run_seen")
+	if tc.SkipFirstRunSentinel {
+		if err := os.Remove(firstRunSentinel); err != nil && !os.IsNotExist(err) {
+			t.Fatalf("remove first-run sentinel: %v", err)
+		}
+	} else {
+		if err := os.WriteFile(firstRunSentinel, []byte("seen\n"), 0o600); err != nil {
+			t.Fatalf("write first-run sentinel: %v", err)
+		}
 	}
 
 	shotDir := filepath.Join(runDir, "shots")
@@ -137,7 +195,7 @@ func runVHSCase(t *testing.T, tc vhsCase) {
 	}
 	outputGIF := filepath.Join(runDir, tc.Name+".gif")
 
-	tapePath, err := materializeVHSTape(repoRoot, runDir, tc.TapeTemplate, hyllaBin, configPath, shotDir, outputGIF)
+	tapePath, err := materializeVHSTape(repoRoot, runDir, tc.TapeTemplate, hyllaBin, configPath, ingestRepoPath, shotDir, outputGIF)
 	if err != nil {
 		t.Fatalf("materialize tape: %v", err)
 	}
@@ -185,7 +243,7 @@ func resolveVHSRunDir(repoRoot, caseName string) (string, error) {
 }
 
 // materializeVHSTape expands placeholders in a tape template into a concrete tape file.
-func materializeVHSTape(repoRoot, runDir, templateFile, hyllaBin, configPath, shotDir, outputGIF string) (string, error) {
+func materializeVHSTape(repoRoot, runDir, templateFile, hyllaBin, configPath, ingestRepoPath, shotDir, outputGIF string) (string, error) {
 	templatePath := filepath.Join(repoRoot, "internal", "cli", "tui", "testdata", "vhs", templateFile)
 	raw, err := os.ReadFile(templatePath)
 	if err != nil {
@@ -195,6 +253,7 @@ func materializeVHSTape(repoRoot, runDir, templateFile, hyllaBin, configPath, sh
 		"__REPO_ROOT__", escapePathForTape(repoRoot),
 		"__HYLLA_BIN__", escapePathForTape(hyllaBin),
 		"__HYLLA_CONFIG__", escapePathForTape(configPath),
+		"__INGEST_REPO__", escapePathForTape(ingestRepoPath),
 		"__SHOT_DIR__", escapePathForTape(shotDir),
 		"__OUTPUT_GIF__", escapePathForTape(outputGIF),
 	)
@@ -204,6 +263,61 @@ func materializeVHSTape(repoRoot, runDir, templateFile, hyllaBin, configPath, sh
 		return "", err
 	}
 	return tapePath, nil
+}
+
+// prepareVHSIngestRepo creates a tiny local git repo for deterministic ingest scenarios.
+func prepareVHSIngestRepo(_ string, dest string) error {
+	if err := os.RemoveAll(dest); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return err
+	}
+	files := map[string]string{
+		"go.mod": "module example.com/hylla/vhsrepo\n\ngo 1.25\n",
+		"lib/lib.go": `package lib
+
+// Add returns the sum of two integers.
+func Add(a, b int) int {
+	return a + b
+}
+`,
+		"lib/use.go": `package lib
+
+// AddThree returns the sum of three integers.
+func AddThree(a, b, c int) int {
+	return Add(Add(a, b), c)
+}
+`,
+	}
+	for path, content := range files {
+		target := filepath.Join(dest, path)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
+			return err
+		}
+	}
+	if _, err := runCommandOutput(dest, "git", "init"); err != nil {
+		return err
+	}
+	if _, err := runCommandOutput(dest, "git", "add", "."); err != nil {
+		return err
+	}
+	if _, err := runCommandOutput(
+		dest,
+		"git",
+		"-c", "user.name=hylla-vhs",
+		"-c", "user.email=hylla-vhs@example.com",
+		"commit",
+		"--no-gpg-sign",
+		"-m",
+		"init",
+	); err != nil {
+		return err
+	}
+	return nil
 }
 
 // escapePathForTape escapes backslashes so VHS tape literals remain valid.

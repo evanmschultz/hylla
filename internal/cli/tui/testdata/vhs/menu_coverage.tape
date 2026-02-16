@@ -3,6 +3,7 @@ Output "__OUTPUT_GIF__"
 Set Width 1600
 Set Height 900
 Set TypingSpeed 0ms
+Set WaitTimeout 30s
 
 Hide
 Type "cd __REPO_ROOT__"
@@ -56,21 +57,21 @@ Wait+Screen /Hylla ingests source repositories/
 
 Type "j"
 Enter
-Wait+Screen /Repo source/
+Wait+Screen /GitHub repo URL/
 Sleep 350ms
 Screenshot "__SHOT_DIR__/08-inspect.png"
 
 Escape
 Wait+Screen /Hylla ingests source repositories/
 Type "j"
-Type "j"
 Enter
-Wait+Screen /MCP server/
+Wait+Screen /MCP action/
 Sleep 350ms
 Screenshot "__SHOT_DIR__/09-mcp.png"
 
 Escape
 Wait+Screen /Hylla ingests source repositories/
+Type "j"
 Enter
 Wait+Screen /Dgraph Docker settings/
 Sleep 350ms
@@ -86,10 +87,33 @@ Screenshot "__SHOT_DIR__/11-status.png"
 
 Escape
 Wait+Screen /Hylla ingests source repositories/
+Type "j"
+Enter
+Wait+Screen /LLM config \(resolved\)/
+Sleep 300ms
+Screenshot "__SHOT_DIR__/12-llm-config.png"
+
+Escape
+Wait+Screen /Hylla ingests source repositories/
+Type "j"
+Enter
+Wait+Screen /Hylla Getting Started/
+Sleep 300ms
+Screenshot "__SHOT_DIR__/13-readme.png"
+
+Escape
+Wait+Screen /Hylla ingests source repositories/
+Type "?"
+Wait+Screen /Keyboard shortcuts/
+Sleep 300ms
+Screenshot "__SHOT_DIR__/14-shortcuts-modal.png"
+Enter
+Wait+Screen /Hylla ingests source repositories/
+
 Ctrl+C
 Wait+Screen /Exit Hylla/
 Sleep 250ms
-Screenshot "__SHOT_DIR__/12-quit-modal.png"
+Screenshot "__SHOT_DIR__/15-quit-modal.png"
 Enter
 
 Wait+Screen /Hylla exited cleanly/
