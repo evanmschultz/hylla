@@ -16,6 +16,11 @@ import (
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
+const (
+	// mcpShutdownTimeout bounds MCP shutdown so stop actions cannot hang forever.
+	mcpShutdownTimeout = 5 * time.Second
+)
+
 // interactiveSession tracks interactive state across menu actions.
 type interactiveSession struct {
 	runner       *Runner        // runner executes CLI actions.
@@ -81,10 +86,7 @@ func (s *interactiveSession) stopAllMCP(ctx context.Context) {
 	if s == nil {
 		return
 	}
-	if ctx == nil || ctx.Err() != nil {
-		ctx = context.Background()
-	}
-	shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	shutdownCtx, cancel := mcpShutdownContext(ctx)
 	defer cancel()
 	for _, instance := range s.mcpServers {
 		if instance == nil {
@@ -224,15 +226,31 @@ func (m *mcpInstance) stop(ctx context.Context) error {
 		m.closeLogOutput()
 		return nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := m.server.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	shutdownCtx, cancel := mcpShutdownContext(ctx)
+	defer cancel()
+	if err := m.server.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		m.stopErr = err
+		// Keep the instance running when shutdown times out so callers can retry.
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return m.stopErr
+		}
+		return m.stopErr
 	}
 	m.stopOnce = true
+	m.stopErr = nil
 	m.closeLogOutput()
 	return m.stopErr
+}
+
+// mcpShutdownContext returns a bounded context for MCP server shutdown.
+func mcpShutdownContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil || ctx.Err() != nil {
+		return context.WithTimeout(context.Background(), mcpShutdownTimeout)
+	}
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, mcpShutdownTimeout)
 }
 
 // closeLogOutput closes optional file-backed log output.

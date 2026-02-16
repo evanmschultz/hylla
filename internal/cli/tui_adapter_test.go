@@ -4,6 +4,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -503,7 +504,7 @@ func TestInitializeMCPClient_Nil(t *testing.T) {
 	}
 }
 
-// TestCollectMCPToolContext_Success verifies MCP tool context aggregation.
+// TestCollectMCPToolContext_Success verifies MCP keyword and follow-up context aggregation.
 func TestCollectMCPToolContext_Success(t *testing.T) {
 	service := newTUIService(&Runner{
 		config: core.Config{
@@ -527,7 +528,21 @@ func TestCollectMCPToolContext_Success(t *testing.T) {
 	stub := &stubMCPClient{
 		initResult: &mcp.InitializeResult{},
 		callResults: []*mcp.CallToolResult{
-			{Content: []mcp.Content{mcp.NewTextContent(`{"hits":[{"file_path":"main.go"}]}`)}},
+			{
+				Content: []mcp.Content{
+					mcp.NewTextContent(`{"graph_ref":"local","results":[{"id":"github.com/example/repo/Foo","repo_ref":"github.com/example/repo@main","file_path":"main.go","node_type":"block"}]}`),
+				},
+			},
+			{
+				Content: []mcp.Content{
+					mcp.NewTextContent(`{"graph_ref":"local","response":{"node":{"id":"github.com/example/repo/Foo"}}}`),
+				},
+			},
+			{
+				Content: []mcp.Content{
+					mcp.NewTextContent(`{"graph_ref":"local","response":{"repo":"github.com/example/repo@main"}}`),
+				},
+			},
 		},
 	}
 	originalFactory := newMCPToolClient
@@ -546,8 +561,26 @@ func TestCollectMCPToolContext_Success(t *testing.T) {
 	if !strings.Contains(contextText, "main.go") {
 		t.Fatalf("expected tool result content in context: %q", contextText)
 	}
-	if len(stub.calls) != 1 {
-		t.Fatalf("call count = %d, want 1", len(stub.calls))
+	if !strings.Contains(contextText, "tool=hylla.search.keyword") {
+		t.Fatalf("expected keyword section in context: %q", contextText)
+	}
+	if !strings.Contains(contextText, "tool=hylla.node.full") {
+		t.Fatalf("expected node.full section in context: %q", contextText)
+	}
+	if !strings.Contains(contextText, "tool=hylla.repo.overview") {
+		t.Fatalf("expected repo.overview section in context: %q", contextText)
+	}
+	if len(stub.calls) != 3 {
+		t.Fatalf("call count = %d, want 3", len(stub.calls))
+	}
+	if got := stub.calls[0].Params.Name; got != "hylla.search.keyword" {
+		t.Fatalf("first tool call = %q, want %q", got, "hylla.search.keyword")
+	}
+	if got := stub.calls[1].Params.Name; got != "hylla.node.full" {
+		t.Fatalf("second tool call = %q, want %q", got, "hylla.node.full")
+	}
+	if got := stub.calls[2].Params.Name; got != "hylla.repo.overview" {
+		t.Fatalf("third tool call = %q, want %q", got, "hylla.repo.overview")
 	}
 }
 
@@ -581,14 +614,216 @@ func TestMCPChatCompletion_NoInstanceIDs(t *testing.T) {
 	}
 }
 
+// TestRunPlannerCompletion_StructuredRetry verifies planner fallback to plain-text completion.
+func TestRunPlannerCompletion_StructuredRetry(t *testing.T) {
+	service := &tuiService{}
+	original := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = original })
+
+	callCount := 0
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, req tui.ChatRequest) (string, error) {
+		callCount++
+		if callCount == 1 {
+			if req.Schema == nil {
+				t.Fatalf("expected structured schema on first call")
+			}
+			return "", fmt.Errorf("failed to parse object: no tool call generated")
+		}
+		if req.Schema != nil {
+			t.Fatalf("expected plain-text retry without schema")
+		}
+		return `{"action":"final","response":"ok","tool_calls":[]}`, nil
+	}
+
+	schema := mcpToolPlannerSchema()
+	response, err := service.runPlannerCompletion(
+		context.Background(),
+		tui.MCPChatRequest{ProviderRef: "openai", Model: "gpt-5-mini"},
+		"planner prompt",
+		120,
+		&schema,
+	)
+	if err != nil {
+		t.Fatalf("runPlannerCompletion: %v", err)
+	}
+	if response != `{"action":"final","response":"ok","tool_calls":[]}` {
+		t.Fatalf("response = %q", response)
+	}
+	if callCount != 2 {
+		t.Fatalf("call count = %d, want 2", callCount)
+	}
+}
+
+// TestRunMCPToolLoop_UsesConfiguredMaxTokens verifies graph planner requests honor configured chat max_tokens.
+func TestRunMCPToolLoop_UsesConfiguredMaxTokens(t *testing.T) {
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	service.session.mcpInstances = []*mcpInstance{
+		{
+			ID:         "mcp-01",
+			ListenAddr: ":8090",
+			Endpoint:   "/mcp",
+			errCh:      make(chan error, 1),
+		},
+	}
+
+	clientFactory := newMCPToolClient
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return &stubMCPClient{
+			initResult: &mcp.InitializeResult{},
+			listToolsResult: &mcp.ListToolsResult{
+				Tools: []mcp.Tool{
+					{Name: "hylla.graph.list"},
+				},
+			},
+		}, nil
+	}
+	t.Cleanup(func() { newMCPToolClient = clientFactory })
+
+	chatFn := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = chatFn })
+	requestedMaxTokens := 0
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, req tui.ChatRequest) (string, error) {
+		requestedMaxTokens = req.MaxTokens
+		return `{"action":"final","response":"ok","tool_calls":[]}`, nil
+	}
+
+	response, err := service.runMCPToolLoop(
+		context.Background(),
+		tui.MCPChatRequest{
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+			MaxTokens:   64000,
+		},
+		[]string{"mcp-01"},
+		"list tools",
+	)
+	if err != nil {
+		t.Fatalf("runMCPToolLoop: %v", err)
+	}
+	if response != "ok" {
+		t.Fatalf("response = %q, want %q", response, "ok")
+	}
+	if requestedMaxTokens != 64000 {
+		t.Fatalf("requested max tokens = %d, want %d", requestedMaxTokens, 64000)
+	}
+}
+
+// TestRunMCPToolLoop_RetriesPlaceholderFinal verifies placeholder planner finals are rejected and retried.
+func TestRunMCPToolLoop_RetriesPlaceholderFinal(t *testing.T) {
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	service.session.mcpInstances = []*mcpInstance{
+		{
+			ID:         "mcp-01",
+			ListenAddr: ":8090",
+			Endpoint:   "/mcp",
+			errCh:      make(chan error, 1),
+		},
+	}
+
+	clientFactory := newMCPToolClient
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return &stubMCPClient{
+			initResult: &mcp.InitializeResult{},
+			listToolsResult: &mcp.ListToolsResult{
+				Tools: []mcp.Tool{
+					{Name: "hylla.graph.list"},
+				},
+			},
+		}, nil
+	}
+	t.Cleanup(func() { newMCPToolClient = clientFactory })
+
+	chatFn := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = chatFn })
+	callCount := 0
+	prompts := make([]string, 0, 2)
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, req tui.ChatRequest) (string, error) {
+		callCount++
+		prompts = append(prompts, req.Prompt)
+		if callCount == 1 {
+			return `{"action":"final","response":"I'll return the available MCP tools and explain how to use hylla.graph.list to list graphs.","tool_calls":[]}`, nil
+		}
+		return `{"action":"final","response":"Available MCP tools: hylla.graph.list.","tool_calls":[]}`, nil
+	}
+
+	response, err := service.runMCPToolLoop(
+		context.Background(),
+		tui.MCPChatRequest{
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+			MaxTokens:   1024,
+		},
+		[]string{"mcp-01"},
+		"what mcp tools do you have?",
+	)
+	if err != nil {
+		t.Fatalf("runMCPToolLoop: %v", err)
+	}
+	if !strings.Contains(response, "hylla.graph.list") {
+		t.Fatalf("response = %q", response)
+	}
+	if callCount != 2 {
+		t.Fatalf("call count = %d, want 2", callCount)
+	}
+	if len(prompts) < 2 {
+		t.Fatalf("prompt count = %d, want >= 2", len(prompts))
+	}
+	if !strings.Contains(prompts[1], "planner_feedback:") {
+		t.Fatalf("expected planner feedback in second prompt")
+	}
+}
+
+// TestPlannerFinalResponseNeedsRetry verifies placeholder final response detection.
+func TestPlannerFinalResponseNeedsRetry(t *testing.T) {
+	cases := []struct {
+		name     string
+		response string
+		want     bool
+	}{
+		{
+			name:     "placeholder promise",
+			response: "I'll return the available MCP tools.",
+			want:     true,
+		},
+		{
+			name:     "placeholder gerund",
+			response: "Returning available MCP tools now.",
+			want:     true,
+		},
+		{
+			name:     "normal answer",
+			response: "Available MCP tools: hylla.graph.list, hylla.search.keyword.",
+			want:     false,
+		},
+		{
+			name:     "meta planner instruction",
+			response: "Use existing hylla.graph.list output and available_tools to produce a final answer summarizing available MCP tools and the graphs/repos in the DB; no further MCP tool calls needed.",
+			want:     true,
+		},
+		{
+			name:     "multi-line answer",
+			response: "Available tools:\n- hylla.graph.list\n- hylla.search.keyword",
+			want:     false,
+		},
+	}
+
+	for _, tc := range cases {
+		if got := plannerFinalResponseNeedsRetry(tc.response); got != tc.want {
+			t.Fatalf("%s: plannerFinalResponseNeedsRetry(%q) = %v, want %v", tc.name, tc.response, got, tc.want)
+		}
+	}
+}
+
 // stubMCPClient is a deterministic MCP client used for adapter unit tests.
 type stubMCPClient struct {
-	startErr    error
-	initErr     error
-	callErr     error
-	initResult  *mcp.InitializeResult
-	callResults []*mcp.CallToolResult
-	calls       []mcp.CallToolRequest
+	startErr        error
+	initErr         error
+	listToolsErr    error
+	callErr         error
+	initResult      *mcp.InitializeResult
+	listToolsResult *mcp.ListToolsResult
+	callResults     []*mcp.CallToolResult
+	calls           []mcp.CallToolRequest
 }
 
 // Start records transport startup.
@@ -607,6 +842,17 @@ func (s *stubMCPClient) Initialize(_ context.Context, _ mcp.InitializeRequest) (
 	return &mcp.InitializeResult{
 		ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
 	}, nil
+}
+
+// ListTools records tool discovery and returns a canned result.
+func (s *stubMCPClient) ListTools(_ context.Context, _ mcp.ListToolsRequest) (*mcp.ListToolsResult, error) {
+	if s.listToolsErr != nil {
+		return nil, s.listToolsErr
+	}
+	if s.listToolsResult != nil {
+		return s.listToolsResult, nil
+	}
+	return &mcp.ListToolsResult{}, nil
 }
 
 // CallTool records tool calls and returns queued results.

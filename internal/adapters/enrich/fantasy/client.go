@@ -98,6 +98,14 @@ func (c *Client) fallbackStructuredSummary(ctx context.Context, model fantasyai.
 	if result, ok := salvageObjectFailure(model, req.Schema, cause); ok {
 		return result, nil
 	}
+	var noObjectErr *fantasyai.NoObjectGeneratedError
+	if errors.As(cause, &noObjectErr) {
+		result, err := c.generateJSONFallback(ctx, model, prompt, req)
+		if err != nil {
+			return core.SummaryResult{}, fmt.Errorf("structured summary failed: %w; fallback failed: %v", cause, err)
+		}
+		return result, nil
+	}
 	var providerErr *fantasyai.ProviderError
 	if !errors.As(cause, &providerErr) || providerErr.StatusCode != http.StatusBadRequest {
 		return core.SummaryResult{}, cause

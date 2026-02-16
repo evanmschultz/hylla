@@ -302,6 +302,42 @@ func TestSummarize_WithSchema_RepairOnValidationError(t *testing.T) {
 	}
 }
 
+// TestSummarize_WithSchema_NoObjectGeneratedFallback verifies no-object failures fall back to JSON generation.
+func TestSummarize_WithSchema_NoObjectGeneratedFallback(t *testing.T) {
+	response := &fantasyai.Response{
+		Content: fantasyai.ResponseContent{
+			fantasyai.TextContent{Text: `{"summary":"from-fallback"}`},
+		},
+	}
+	noObject := &fantasyai.NoObjectGeneratedError{
+		ParseError: fmt.Errorf("no tool call generated"),
+	}
+	model := stubLanguageModel{
+		provider:     "stub",
+		model:        "model-4",
+		objectErr:    noObject,
+		generateResp: response,
+	}
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	schema := core.StructuredOutputSchema{
+		Name:     "summary",
+		Required: []string{"summary"},
+		Properties: map[string]any{
+			"summary": map[string]any{"type": "string"},
+		},
+	}
+	result, err := client.Summarize(context.Background(), core.SummaryRequest{Prompt: "hi", Model: "model-4", Schema: &schema})
+	if err != nil {
+		t.Fatalf("summarize: %v", err)
+	}
+	if !strings.Contains(result.Text, "\"summary\":\"from-fallback\"") {
+		t.Fatalf("expected fallback summary, got %q", result.Text)
+	}
+}
+
 // TestEmbed_NilClient verifies nil client handling.
 func TestEmbed_NilClient(t *testing.T) {
 	var client *Client

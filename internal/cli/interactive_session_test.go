@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 )
 
 // TestInteractiveSession_ErrorPaths verifies nil session handling.
@@ -62,5 +63,52 @@ func TestMCPInstanceStopNil(t *testing.T) {
 	}
 	if !instance.stopOnce {
 		t.Fatalf("expected stopOnce to be set")
+	}
+}
+
+// TestMCPShutdownContext_DefaultTimeout verifies bounded shutdown contexts are created.
+func TestMCPShutdownContext_DefaultTimeout(t *testing.T) {
+	ctx, cancel := mcpShutdownContext(context.Background())
+	defer cancel()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatalf("expected shutdown deadline")
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		t.Fatalf("expected positive deadline, got %s", remaining)
+	}
+	if remaining > mcpShutdownTimeout+time.Second {
+		t.Fatalf("expected deadline near %s, got %s", mcpShutdownTimeout, remaining)
+	}
+}
+
+// TestMCPShutdownContext_RespectsExistingDeadline verifies callers can provide stricter deadlines.
+func TestMCPShutdownContext_RespectsExistingDeadline(t *testing.T) {
+	parent, cancelParent := context.WithTimeout(context.Background(), time.Second)
+	defer cancelParent()
+	ctx, cancel := mcpShutdownContext(parent)
+	defer cancel()
+	parentDeadline, parentOK := parent.Deadline()
+	deadline, ok := ctx.Deadline()
+	if !parentOK || !ok {
+		t.Fatalf("expected both contexts to have deadlines")
+	}
+	if !deadline.Equal(parentDeadline) {
+		t.Fatalf("expected deadline %v, got %v", parentDeadline, deadline)
+	}
+}
+
+// TestMCPShutdownContext_ReplacesDoneContext verifies expired contexts are replaced.
+func TestMCPShutdownContext_ReplacesDoneContext(t *testing.T) {
+	parent, cancelParent := context.WithCancel(context.Background())
+	cancelParent()
+	ctx, cancel := mcpShutdownContext(parent)
+	defer cancel()
+	if ctx.Err() != nil {
+		t.Fatalf("expected fresh context, got err %v", ctx.Err())
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		t.Fatalf("expected replacement timeout deadline")
 	}
 }

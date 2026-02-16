@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +21,26 @@ import (
 const (
 	// tuiMCPStartTimeout bounds MCP startup preflight to keep the UI responsive.
 	tuiMCPStartTimeout = 20 * time.Second
+	// tuiMCPChatPlannerMaxSteps bounds iterative MCP tool planning turns.
+	tuiMCPChatPlannerMaxSteps = 8
+	// tuiMCPChatPlannerMaxToolCalls bounds tool invocations generated per planning step.
+	tuiMCPChatPlannerMaxToolCalls = 4
+	// tuiMCPChatPlannerDefaultOutputTokens is used when chat max_tokens is unset.
+	tuiMCPChatPlannerDefaultOutputTokens = core.DefaultChatMaxTokens
+	// tuiMCPChatToolHistoryLimit caps serialized tool history length in planner prompts.
+	tuiMCPChatToolHistoryLimit = 8000
+	// tuiMCPChatKeywordLimit caps initial keyword hits gathered for graph chat evidence.
+	tuiMCPChatKeywordLimit = 12
+	// tuiMCPChatNodeFullTargets caps node expansion calls per graph to control prompt size.
+	tuiMCPChatNodeFullTargets = 3
+	// tuiMCPChatRepoOverviewTargets caps repo overview calls per graph.
+	tuiMCPChatRepoOverviewTargets = 2
+	// tuiMCPChatNodeFullLimit caps reverse edges returned by node.full follow-up calls.
+	tuiMCPChatNodeFullLimit = 8
+	// tuiMCPChatRepoOverviewLimit caps examples returned by repo.overview follow-up calls.
+	tuiMCPChatRepoOverviewLimit = 4
+	// tuiMCPChatToolOutputLimit caps rendered tool payload size injected into the prompt.
+	tuiMCPChatToolOutputLimit = 4000
 )
 
 // tuiService adapts Runner behavior for the Bubble Tea TUI.
@@ -34,6 +55,8 @@ type mcpToolClient interface {
 	Start(ctx context.Context) error
 	// Initialize negotiates protocol capabilities.
 	Initialize(ctx context.Context, request mcp.InitializeRequest) (*mcp.InitializeResult, error)
+	// ListTools discovers tools provided by the server.
+	ListTools(ctx context.Context, request mcp.ListToolsRequest) (*mcp.ListToolsResult, error)
 	// CallTool executes an MCP tool call.
 	CallTool(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error)
 	// Close releases transport resources.
@@ -42,6 +65,11 @@ type mcpToolClient interface {
 
 var newMCPToolClient = func(baseURL string) (mcpToolClient, error) {
 	return mcpclient.NewStreamableHttpClient(baseURL)
+}
+
+// tuiChatCompletion executes one chat completion request and is overrideable in tests.
+var tuiChatCompletion = func(s *tuiService, ctx context.Context, req tui.ChatRequest) (string, error) {
+	return s.ChatCompletion(ctx, req)
 }
 
 // tuiSession tracks running MCP servers and ingest jobs for the TUI.
@@ -416,8 +444,10 @@ func (s *tuiService) StartMCP(ctx context.Context, opts tui.MCPOptions) (*tui.MC
 	s.logDebug("tui mcp start phase", "phase", "serve", "instance_id", instanceID, "listen_addr", runtime.listenAddr, "endpoint", runtime.endpoint)
 	go func() {
 		serveErr := runtime.httpServer.Start(runtime.listenAddr)
-		if serveErr != nil {
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && !errors.Is(serveErr, context.Canceled) {
 			log.Warn("tui mcp server exited", "instance_id", instanceID, "listen_addr", runtime.listenAddr, "err", serveErr)
+		} else if serveErr != nil {
+			log.Info("tui mcp server exited", "instance_id", instanceID, "listen_addr", runtime.listenAddr)
 		} else {
 			log.Info("tui mcp server exited", "instance_id", instanceID, "listen_addr", runtime.listenAddr)
 		}
@@ -539,28 +569,659 @@ func (s *tuiService) MCPChatCompletion(ctx context.Context, req tui.MCPChatReque
 		return "", fmt.Errorf("chat query is empty")
 	}
 	s.logDebug("tui mcp chat requested", "instance_ids", instanceIDs, "query_len", len(query))
-	toolContext, err := s.collectMCPToolContext(ctx, instanceIDs, query)
-	if err != nil {
-		return "", err
-	}
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
 		prompt = query
 	}
-	finalPrompt := "You are a Hylla graph assistant. Use MCP tool outputs as primary evidence.\n\n" +
-		"MCP tool output:\n" + toolContext + "\n\n" +
-		"Conversation:\n" + prompt
-	return s.ChatCompletion(ctx, tui.ChatRequest{
-		ProviderRef: req.ProviderRef,
-		Model:       req.Model,
-		Prompt:      finalPrompt,
-		MaxTokens:   req.MaxTokens,
-		Temperature: req.Temperature,
-		Timeout:     req.Timeout,
-	})
+	answer, err := s.runMCPToolLoop(ctx, req, instanceIDs, prompt)
+	if err != nil {
+		s.logWarn("tui mcp tool loop failed", "err", err)
+		return "", fmt.Errorf("graph chat tool loop failed: %w", err)
+	}
+	return answer, nil
 }
 
-// collectMCPToolContext gathers search snippets from selected MCP server instances.
+// mcpToolSession holds a connected MCP client and discovered tool definitions.
+type mcpToolSession struct {
+	InstanceID string
+	ListenAddr string
+	Endpoint   string
+	Client     mcpToolClient
+	Tools      map[string]mcp.Tool
+}
+
+// mcpToolCatalogEntry describes one tool endpoint surfaced to the planner.
+type mcpToolCatalogEntry struct {
+	InstanceID  string         `json:"instance_id"`
+	ToolName    string         `json:"tool_name"`
+	Description string         `json:"description,omitempty"`
+	InputSchema map[string]any `json:"input_schema,omitempty"`
+}
+
+// mcpToolCallPlan captures one planned MCP tool invocation emitted by the planner.
+type mcpToolCallPlan struct {
+	InstanceID string         `json:"instance_id"`
+	ToolName   string         `json:"tool_name"`
+	Arguments  map[string]any `json:"arguments"`
+}
+
+// mcpToolPlannerResponse captures one planner step from the model.
+type mcpToolPlannerResponse struct {
+	Action    string            `json:"action"`
+	Response  string            `json:"response"`
+	ToolCalls []mcpToolCallPlan `json:"tool_calls"`
+}
+
+// mcpToolExecutionRecord stores executed MCP calls and outputs for iterative planning.
+type mcpToolExecutionRecord struct {
+	Step      int            `json:"step"`
+	Instance  string         `json:"instance_id"`
+	ToolName  string         `json:"tool_name"`
+	Arguments map[string]any `json:"arguments"`
+	Output    string         `json:"output,omitempty"`
+	Error     string         `json:"error,omitempty"`
+}
+
+// runMCPToolLoop executes iterative MCP tool planning and calls until the model returns a final answer.
+func (s *tuiService) runMCPToolLoop(
+	ctx context.Context,
+	req tui.MCPChatRequest,
+	instanceIDs []string,
+	conversation string,
+) (string, error) {
+	sessions, err := s.openMCPToolSessions(ctx, instanceIDs)
+	if err != nil {
+		return "", err
+	}
+	defer closeMCPToolSessions(sessions)
+	catalog := buildMCPToolCatalog(sessions)
+	if len(catalog) == 0 {
+		return "", fmt.Errorf("selected MCP servers expose no tools")
+	}
+	plannerSchema := mcpToolPlannerSchema()
+	history := make([]mcpToolExecutionRecord, 0, tuiMCPChatPlannerMaxSteps*tuiMCPChatPlannerMaxToolCalls)
+	plannerFeedback := ""
+	for step := 1; step <= tuiMCPChatPlannerMaxSteps; step++ {
+		emitMCPChatProgress(req, tui.MCPChatProgress{
+			Step:    step,
+			StepMax: tuiMCPChatPlannerMaxSteps,
+			Stage:   "plan",
+			Detail:  fmt.Sprintf("Step %d/%d: planning tool actions", step, tuiMCPChatPlannerMaxSteps),
+		})
+		plannerPrompt := buildMCPPlannerPrompt(catalog, history, conversation, plannerFeedback)
+		plannerFeedback = ""
+		maxTokens := req.MaxTokens
+		if maxTokens <= 0 {
+			maxTokens = tuiMCPChatPlannerDefaultOutputTokens
+		}
+		planText, err := s.runPlannerCompletion(ctx, req, plannerPrompt, maxTokens, &plannerSchema)
+		if err != nil {
+			return "", err
+		}
+		plan, err := decodeMCPToolPlannerResponse(planText)
+		if err != nil {
+			s.logWarn("tui mcp planner response parse failed; retrying plain-text planner completion", "err", err, "step", step)
+			retryText, retryErr := s.runPlannerCompletion(ctx, req, plannerPrompt, maxTokens, nil)
+			if retryErr != nil {
+				return "", fmt.Errorf("parse planner response: %w", err)
+			}
+			plan, err = decodeMCPToolPlannerResponse(retryText)
+			if err != nil {
+				return "", fmt.Errorf("parse planner response after retry: %w", err)
+			}
+		}
+		if plan.Action == "final" {
+			final := strings.TrimSpace(plan.Response)
+			if final != "" {
+				if plannerFinalResponseNeedsRetry(final) {
+					emitMCPChatProgress(req, tui.MCPChatProgress{
+						Step:    step,
+						StepMax: tuiMCPChatPlannerMaxSteps,
+						Stage:   "retry",
+						Detail:  fmt.Sprintf("Step %d/%d: planner returned a placeholder final; retrying", step, tuiMCPChatPlannerMaxSteps),
+					})
+					plannerFeedback = "Your previous final response was rejected because it was a placeholder/progress note. Return the complete final answer now."
+					continue
+				}
+				emitMCPChatProgress(req, tui.MCPChatProgress{
+					Step:    step,
+					StepMax: tuiMCPChatPlannerMaxSteps,
+					Stage:   "final",
+					Detail:  fmt.Sprintf("Step %d/%d: drafting final answer", step, tuiMCPChatPlannerMaxSteps),
+				})
+				return final, nil
+			}
+		}
+		if len(plan.ToolCalls) > 0 {
+			emitMCPChatProgress(req, tui.MCPChatProgress{
+				Step:    step,
+				StepMax: tuiMCPChatPlannerMaxSteps,
+				Stage:   "tool_calls",
+				Detail:  fmt.Sprintf("Step %d/%d: executing %d tool call(s)", step, tuiMCPChatPlannerMaxSteps, len(plan.ToolCalls)),
+			})
+		}
+		callsExecuted := 0
+		for _, call := range plan.ToolCalls {
+			if callsExecuted >= tuiMCPChatPlannerMaxToolCalls {
+				break
+			}
+			instanceID := strings.TrimSpace(call.InstanceID)
+			toolName := strings.TrimSpace(call.ToolName)
+			if instanceID == "" {
+				instanceID = "selected-server"
+			}
+			emitMCPChatProgress(req, tui.MCPChatProgress{
+				Step:       step,
+				StepMax:    tuiMCPChatPlannerMaxSteps,
+				Stage:      "tool_call_start",
+				InstanceID: instanceID,
+				ToolName:   toolName,
+				Detail:     fmt.Sprintf("Step %d/%d: running %s.%s", step, tuiMCPChatPlannerMaxSteps, instanceID, toolName),
+			})
+			output, callErr := s.executeMCPToolCall(ctx, sessions, call)
+			record := mcpToolExecutionRecord{
+				Step:      step,
+				Instance:  strings.TrimSpace(call.InstanceID),
+				ToolName:  strings.TrimSpace(call.ToolName),
+				Arguments: cloneMCPArguments(call.Arguments),
+				Output:    truncateMCPToolOutput(output, tuiMCPChatToolOutputLimit),
+			}
+			if callErr != nil {
+				record.Error = callErr.Error()
+				emitMCPChatProgress(req, tui.MCPChatProgress{
+					Step:       step,
+					StepMax:    tuiMCPChatPlannerMaxSteps,
+					Stage:      "tool_call_error",
+					InstanceID: instanceID,
+					ToolName:   toolName,
+					Detail:     fmt.Sprintf("Step %d/%d: %s.%s failed (%s)", step, tuiMCPChatPlannerMaxSteps, instanceID, toolName, callErr.Error()),
+				})
+			} else {
+				emitMCPChatProgress(req, tui.MCPChatProgress{
+					Step:       step,
+					StepMax:    tuiMCPChatPlannerMaxSteps,
+					Stage:      "tool_call_done",
+					InstanceID: instanceID,
+					ToolName:   toolName,
+					Detail:     fmt.Sprintf("Step %d/%d: completed %s.%s", step, tuiMCPChatPlannerMaxSteps, instanceID, toolName),
+				})
+			}
+			history = append(history, record)
+			callsExecuted++
+		}
+		if callsExecuted == 0 {
+			fallback := strings.TrimSpace(plan.Response)
+			if fallback != "" {
+				if plannerFinalResponseNeedsRetry(fallback) {
+					emitMCPChatProgress(req, tui.MCPChatProgress{
+						Step:    step,
+						StepMax: tuiMCPChatPlannerMaxSteps,
+						Stage:   "retry",
+						Detail:  fmt.Sprintf("Step %d/%d: placeholder response rejected; retrying", step, tuiMCPChatPlannerMaxSteps),
+					})
+					plannerFeedback = "Your previous response was rejected because it was a placeholder/progress note. Return the complete final answer now."
+					continue
+				}
+				emitMCPChatProgress(req, tui.MCPChatProgress{
+					Step:    step,
+					StepMax: tuiMCPChatPlannerMaxSteps,
+					Stage:   "final",
+					Detail:  fmt.Sprintf("Step %d/%d: drafting final answer", step, tuiMCPChatPlannerMaxSteps),
+				})
+				return fallback, nil
+			}
+			emitMCPChatProgress(req, tui.MCPChatProgress{
+				Step:    step,
+				StepMax: tuiMCPChatPlannerMaxSteps,
+				Stage:   "retry",
+				Detail:  fmt.Sprintf("Step %d/%d: planner returned no tool calls; retrying", step, tuiMCPChatPlannerMaxSteps),
+			})
+			plannerFeedback = "No tool calls or final answer were returned. Either call tools now or return the complete final answer."
+			continue
+		}
+	}
+	return "", fmt.Errorf("planner exceeded %d steps without final response", tuiMCPChatPlannerMaxSteps)
+}
+
+// emitMCPChatProgress reports graph-chat planner/tool progress when a callback is configured.
+func emitMCPChatProgress(req tui.MCPChatRequest, progress tui.MCPChatProgress) {
+	if req.Progress == nil {
+		return
+	}
+	defer func() {
+		_ = recover()
+	}()
+	req.Progress(progress)
+}
+
+// runPlannerCompletion requests one planner response and retries in plain text mode when schema mode fails.
+func (s *tuiService) runPlannerCompletion(
+	ctx context.Context,
+	req tui.MCPChatRequest,
+	plannerPrompt string,
+	maxTokens int,
+	schema *core.StructuredOutputSchema,
+) (string, error) {
+	chatReq := tui.ChatRequest{
+		ProviderRef: req.ProviderRef,
+		Model:       req.Model,
+		Prompt:      plannerPrompt,
+		MaxTokens:   maxTokens,
+		Temperature: 0.0,
+		Timeout:     req.Timeout,
+		Schema:      schema,
+	}
+	planText, err := tuiChatCompletion(s, ctx, chatReq)
+	if err == nil {
+		return planText, nil
+	}
+	if schema == nil {
+		return "", err
+	}
+	s.logWarn("tui mcp planner structured completion failed; retrying plain-text completion", "err", err)
+	chatReq.Schema = nil
+	plainText, retryErr := tuiChatCompletion(s, ctx, chatReq)
+	if retryErr != nil {
+		return "", fmt.Errorf("planner completion failed (structured: %v; plain-text: %w)", err, retryErr)
+	}
+	return plainText, nil
+}
+
+// mcpToolPlannerSchema defines the structured planner payload for MCP graph chat.
+func mcpToolPlannerSchema() core.StructuredOutputSchema {
+	return core.StructuredOutputSchema{
+		Name:        "hylla_mcp_tool_plan_v1",
+		Description: "Planner response for MCP graph chat with either tool calls or a final answer.",
+		Properties: map[string]any{
+			"action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"tool_calls", "final"},
+				"description": "Planner action for this step.",
+			},
+			"response": map[string]any{
+				"type":        "string",
+				"description": "Final answer text or a short planner note.",
+			},
+			"tool_calls": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"instance_id": map[string]any{
+							"type":        "string",
+							"description": "Target MCP instance ID from the available tool catalog.",
+						},
+						"tool_name": map[string]any{
+							"type":        "string",
+							"description": "Exact MCP tool name to execute.",
+						},
+						"arguments": map[string]any{
+							"type":                 "object",
+							"additionalProperties": true,
+							"description":          "Tool arguments payload.",
+						},
+					},
+					"required":             []string{"instance_id", "tool_name", "arguments"},
+					"additionalProperties": false,
+				},
+			},
+		},
+		Required: []string{"action", "response", "tool_calls"},
+		Strict:   true,
+	}
+}
+
+// openMCPToolSessions connects to selected servers and discovers available MCP tools.
+func (s *tuiService) openMCPToolSessions(ctx context.Context, instanceIDs []string) (map[string]*mcpToolSession, error) {
+	sessions := make(map[string]*mcpToolSession, len(instanceIDs))
+	for _, instanceID := range instanceIDs {
+		instance := s.findMCPInstance(instanceID)
+		if instance == nil || instance.isStopped() {
+			closeMCPToolSessions(sessions)
+			return nil, fmt.Errorf("selected MCP server %q is not running", instanceID)
+		}
+		baseURL := mcpBaseURL(instance.ListenAddr, instance.Endpoint)
+		client, err := newMCPToolClient(baseURL)
+		if err != nil {
+			closeMCPToolSessions(sessions)
+			return nil, fmt.Errorf("connect to MCP server %q at %s: %w", instanceID, baseURL, err)
+		}
+		if err := initializeMCPClient(ctx, client); err != nil {
+			_ = client.Close()
+			closeMCPToolSessions(sessions)
+			return nil, fmt.Errorf("initialize MCP server %q: %w", instanceID, err)
+		}
+		toolResult, err := client.ListTools(ctx, mcp.ListToolsRequest{})
+		if err != nil {
+			_ = client.Close()
+			closeMCPToolSessions(sessions)
+			return nil, fmt.Errorf("list MCP tools for %q: %w", instanceID, err)
+		}
+		tools := map[string]mcp.Tool{}
+		for _, tool := range toolResult.Tools {
+			name := strings.TrimSpace(tool.Name)
+			if name == "" {
+				continue
+			}
+			tools[name] = tool
+		}
+		s.logDebug("tui mcp chat tools discovered", "instance_id", instanceID, "tool_count", len(tools))
+		sessions[instanceID] = &mcpToolSession{
+			InstanceID: instanceID,
+			ListenAddr: instance.ListenAddr,
+			Endpoint:   instance.Endpoint,
+			Client:     client,
+			Tools:      tools,
+		}
+	}
+	return sessions, nil
+}
+
+// closeMCPToolSessions releases all open MCP transport clients.
+func closeMCPToolSessions(sessions map[string]*mcpToolSession) {
+	for _, session := range sessions {
+		if session == nil || session.Client == nil {
+			continue
+		}
+		_ = session.Client.Close()
+	}
+}
+
+// buildMCPToolCatalog flattens discovered tools into planner-facing descriptors.
+func buildMCPToolCatalog(sessions map[string]*mcpToolSession) []mcpToolCatalogEntry {
+	if len(sessions) == 0 {
+		return nil
+	}
+	catalog := make([]mcpToolCatalogEntry, 0)
+	for _, session := range sessions {
+		if session == nil {
+			continue
+		}
+		for name, tool := range session.Tools {
+			catalog = append(catalog, mcpToolCatalogEntry{
+				InstanceID:  session.InstanceID,
+				ToolName:    name,
+				Description: strings.TrimSpace(tool.Description),
+				InputSchema: toolInputSchema(tool),
+			})
+		}
+	}
+	sort.Slice(catalog, func(i, j int) bool {
+		if catalog[i].InstanceID != catalog[j].InstanceID {
+			return catalog[i].InstanceID < catalog[j].InstanceID
+		}
+		return catalog[i].ToolName < catalog[j].ToolName
+	})
+	return catalog
+}
+
+// toolInputSchema normalizes a tool argument schema into a planner-friendly map.
+func toolInputSchema(tool mcp.Tool) map[string]any {
+	if len(tool.RawInputSchema) > 0 {
+		var raw map[string]any
+		if err := json.Unmarshal(tool.RawInputSchema, &raw); err == nil {
+			return raw
+		}
+	}
+	raw, err := json.Marshal(tool.InputSchema)
+	if err != nil {
+		return nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+// buildMCPPlannerPrompt renders planner instructions with live tool catalog and execution history.
+func buildMCPPlannerPrompt(
+	catalog []mcpToolCatalogEntry,
+	history []mcpToolExecutionRecord,
+	conversation string,
+	feedback string,
+) string {
+	catalogJSON := marshalPlannerJSON(catalog)
+	historyJSON := marshalPlannerJSON(history)
+	historyJSON = truncateMCPToolOutput(historyJSON, tuiMCPChatToolHistoryLimit)
+	feedback = strings.TrimSpace(feedback)
+	return strings.Join([]string{
+		"You are Hylla's MCP tool orchestrator.",
+		"Decide whether to call MCP tools or return a final answer.",
+		"Never invent tool results; only use results present in tool execution history.",
+		"If the user asks what tools are available, answer directly from available_tools.",
+		"Do not return placeholder/progress text such as \"I'll return...\", \"Returning...\", or \"Preparing to...\".",
+		"Do not return self-instructions like \"Use existing ... to produce a final answer\".",
+		"When action is \"final\", response must be the complete answer for the user in this turn.",
+		"Return ONLY valid JSON in this exact shape:",
+		`{"action":"tool_calls|final","response":"string","tool_calls":[{"instance_id":"string","tool_name":"string","arguments":{}}]}`,
+		"When action is \"final\", tool_calls must be empty.",
+		"When action is \"tool_calls\", response should be empty unless providing a short progress note.",
+		"",
+		"planner_feedback:",
+		ifEmpty(feedback, "(none)"),
+		"",
+		"available_tools:",
+		catalogJSON,
+		"",
+		"tool_execution_history:",
+		historyJSON,
+		"",
+		"user_conversation:",
+		strings.TrimSpace(conversation),
+	}, "\n")
+}
+
+// plannerFinalResponseNeedsRetry returns true when a planner "final" response is a meta placeholder.
+func plannerFinalResponseNeedsRetry(response string) bool {
+	trimmed := strings.TrimSpace(response)
+	if strings.Contains(trimmed, "\n") || strings.Contains(trimmed, "\r") {
+		return false
+	}
+	text := strings.ToLower(strings.Join(strings.Fields(trimmed), " "))
+	if text == "" {
+		return true
+	}
+	if len(text) > 220 {
+		return false
+	}
+	placeholderPrefixes := []string{
+		"i'll return",
+		"i will return",
+		"returning ",
+		"preparing to ",
+		"calling tools",
+		"running tools",
+		"use existing tool outputs",
+		"using existing tool outputs",
+		"using tool outputs",
+		"i can do that now",
+		"i can do that",
+		"i can run that",
+		"please provide",
+		"please confirm",
+		"i can do that -",
+	}
+	for _, prefix := range placeholderPrefixes {
+		if strings.HasPrefix(text, prefix) {
+			return true
+		}
+	}
+	placeholderFragments := []string{
+		"do not run additional mcp tools",
+		"i only have the keyword-search results",
+		"need your confirmation",
+		"to produce a final answer",
+		"no further mcp tool calls needed",
+		"use existing hylla.graph.list output",
+	}
+	for _, fragment := range placeholderFragments {
+		if strings.Contains(text, fragment) {
+			return true
+		}
+	}
+	return false
+}
+
+// ifEmpty returns fallback when value is empty after trimming space.
+func ifEmpty(value string, fallback string) string {
+	if strings.TrimSpace(value) == "" {
+		return fallback
+	}
+	return value
+}
+
+// marshalPlannerJSON serializes planner context to indented JSON with a safe fallback.
+func marshalPlannerJSON(value any) string {
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
+}
+
+// decodeMCPToolPlannerResponse parses planner JSON into a normalized action payload.
+func decodeMCPToolPlannerResponse(raw string) (mcpToolPlannerResponse, error) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return mcpToolPlannerResponse{}, fmt.Errorf("planner response is empty")
+	}
+	if !json.Valid([]byte(text)) {
+		start := strings.Index(text, "{")
+		end := strings.LastIndex(text, "}")
+		if start == -1 || end == -1 || end <= start {
+			return mcpToolPlannerResponse{}, fmt.Errorf("planner response is not valid JSON")
+		}
+		text = text[start : end+1]
+		if !json.Valid([]byte(text)) {
+			return mcpToolPlannerResponse{}, fmt.Errorf("planner response JSON is invalid")
+		}
+	}
+	var plan mcpToolPlannerResponse
+	if err := json.Unmarshal([]byte(text), &plan); err != nil {
+		return mcpToolPlannerResponse{}, fmt.Errorf("decode planner JSON: %w", err)
+	}
+	plan.Action = strings.ToLower(strings.TrimSpace(plan.Action))
+	plan.Response = strings.TrimSpace(plan.Response)
+	for idx := range plan.ToolCalls {
+		plan.ToolCalls[idx].InstanceID = strings.TrimSpace(plan.ToolCalls[idx].InstanceID)
+		plan.ToolCalls[idx].ToolName = strings.TrimSpace(plan.ToolCalls[idx].ToolName)
+		if plan.ToolCalls[idx].Arguments == nil {
+			plan.ToolCalls[idx].Arguments = map[string]any{}
+		}
+	}
+	switch plan.Action {
+	case "tool_calls":
+		if len(plan.ToolCalls) == 0 && plan.Response != "" {
+			plan.Action = "final"
+		}
+	case "final":
+		if plan.Response == "" && len(plan.ToolCalls) > 0 {
+			plan.Action = "tool_calls"
+		}
+	case "":
+		if len(plan.ToolCalls) > 0 {
+			plan.Action = "tool_calls"
+		} else {
+			plan.Action = "final"
+		}
+	default:
+		return mcpToolPlannerResponse{}, fmt.Errorf("unknown planner action %q", plan.Action)
+	}
+	return plan, nil
+}
+
+// executeMCPToolCall executes a validated planner tool call against the selected MCP server.
+func (s *tuiService) executeMCPToolCall(
+	ctx context.Context,
+	sessions map[string]*mcpToolSession,
+	call mcpToolCallPlan,
+) (string, error) {
+	session, err := resolveToolSessionForCall(sessions, call.InstanceID)
+	if err != nil {
+		return "", err
+	}
+	toolName := strings.TrimSpace(call.ToolName)
+	if toolName == "" {
+		return "", fmt.Errorf("tool_name is empty")
+	}
+	if _, ok := session.Tools[toolName]; !ok {
+		return "", fmt.Errorf("tool %q is not available on %s", toolName, session.InstanceID)
+	}
+	args := cloneMCPArguments(call.Arguments)
+	callReq := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name:      toolName,
+			Arguments: args,
+		},
+	}
+	result, err := session.Client.CallTool(ctx, callReq)
+	if err != nil {
+		return "", fmt.Errorf("tool %s on %s failed: %w", toolName, session.InstanceID, err)
+	}
+	rendered := flattenMCPToolResult(result)
+	if result != nil && result.IsError {
+		return rendered, fmt.Errorf("tool %s on %s returned an error", toolName, session.InstanceID)
+	}
+	return rendered, nil
+}
+
+// resolveToolSessionForCall selects the target MCP session for one planner tool call.
+func resolveToolSessionForCall(sessions map[string]*mcpToolSession, instanceID string) (*mcpToolSession, error) {
+	if len(sessions) == 0 {
+		return nil, fmt.Errorf("no active MCP sessions")
+	}
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		if len(sessions) == 1 {
+			for _, session := range sessions {
+				return session, nil
+			}
+		}
+		return nil, fmt.Errorf("instance_id is required when multiple MCP servers are selected")
+	}
+	session, ok := sessions[instanceID]
+	if !ok || session == nil {
+		return nil, fmt.Errorf("mcp instance %q is not selected", instanceID)
+	}
+	return session, nil
+}
+
+// cloneMCPArguments copies tool arguments for safe planner/tool history use.
+func cloneMCPArguments(args map[string]any) map[string]any {
+	if len(args) == 0 {
+		return map[string]any{}
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		out := make(map[string]any, len(args))
+		for key, value := range args {
+			out[key] = value
+		}
+		return out
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		out = make(map[string]any, len(args))
+		for key, value := range args {
+			out[key] = value
+		}
+		return out
+	}
+	if out == nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+// mcpKeywordSearchHit captures the minimal fields needed for graph-chat follow-up calls.
+type mcpKeywordSearchHit struct {
+	GraphRef string
+	RepoRef  string
+	NodeID   string
+}
+
+// collectMCPToolContext gathers keyword hits and follow-up MCP evidence per selected server.
 func (s *tuiService) collectMCPToolContext(ctx context.Context, instanceIDs []string, query string) (string, error) {
 	sections := make([]string, 0, len(instanceIDs))
 	for _, instanceID := range instanceIDs {
@@ -582,40 +1243,126 @@ func (s *tuiService) collectMCPToolContext(ctx context.Context, instanceIDs []st
 			if len(graphRefs) == 0 {
 				graphRefs = []string{""}
 			}
-			results := make([]string, 0, len(graphRefs))
+			graphSections := make([]string, 0, len(graphRefs))
 			for _, graphRef := range graphRefs {
-				args := map[string]any{
+				graphArg := strings.TrimSpace(graphRef)
+				graphLabel := graphArg
+				if graphLabel == "" {
+					graphLabel = "<default>"
+				}
+
+				keywordArgs := map[string]any{
 					"query": query,
-					"limit": 6,
+					"limit": tuiMCPChatKeywordLimit,
 				}
-				if strings.TrimSpace(graphRef) != "" {
-					args["graph_ref"] = graphRef
+				if graphArg != "" {
+					keywordArgs["graph_ref"] = graphArg
 				}
-				callReq := mcp.CallToolRequest{
-					Params: mcp.CallToolParams{
-						Name:      "hylla.search.keyword",
-						Arguments: args,
-					},
-				}
-				callResult, err := client.CallTool(ctx, callReq)
+				keywordResult, keywordRendered, err := s.callMCPTool(ctx, client, instanceID, "hylla.search.keyword", keywordArgs)
 				if err != nil {
-					return "", fmt.Errorf("MCP tool call hylla.search.keyword failed on %q: %w", instanceID, err)
+					return "", err
 				}
-				rendered := flattenMCPToolResult(callResult)
-				label := strings.TrimSpace(graphRef)
-				if label == "" {
-					label = "<default>"
+				perGraphSections := []string{
+					formatMCPToolSection("hylla.search.keyword", map[string]string{
+						"graph_ref": graphLabel,
+					}, keywordRendered),
 				}
-				results = append(results, fmt.Sprintf("graph_ref=%s\n%s", label, rendered))
-				s.logDebug(
-					"tui mcp chat tool call completed",
-					"instance_id", instanceID,
-					"graph_ref", label,
-					"query_len", len(query),
-					"output_len", len(rendered),
-				)
+
+				targets := selectNodeFullTargets(keywordResult, graphArg, tuiMCPChatNodeFullTargets)
+				collectedRepoRefs := make([]string, 0, tuiMCPChatRepoOverviewTargets)
+				seenRepoRefs := map[string]struct{}{}
+				for _, target := range targets {
+					nodeArgs := map[string]any{
+						"repo_ref": target.RepoRef,
+						"node_id":  target.NodeID,
+						"limit":    tuiMCPChatNodeFullLimit,
+					}
+					if strings.TrimSpace(target.GraphRef) != "" {
+						nodeArgs["graph_ref"] = target.GraphRef
+					}
+					_, nodeRendered, err := s.callMCPTool(ctx, client, instanceID, "hylla.node.full", nodeArgs)
+					if err != nil {
+						s.logWarn(
+							"tui mcp chat optional tool call failed",
+							"instance_id", instanceID,
+							"tool", "hylla.node.full",
+							"node_id", target.NodeID,
+							"err", err,
+						)
+						continue
+					}
+					perGraphSections = append(perGraphSections, formatMCPToolSection("hylla.node.full", map[string]string{
+						"graph_ref": fallbackText(target.GraphRef, graphLabel),
+						"repo_ref":  target.RepoRef,
+						"node_id":   target.NodeID,
+					}, nodeRendered))
+					if _, exists := seenRepoRefs[target.RepoRef]; !exists && len(collectedRepoRefs) < tuiMCPChatRepoOverviewTargets {
+						seenRepoRefs[target.RepoRef] = struct{}{}
+						collectedRepoRefs = append(collectedRepoRefs, target.RepoRef)
+					}
+				}
+
+				for _, repoRef := range extractRepoRefsFromKeywordResults(keywordResult, tuiMCPChatRepoOverviewTargets) {
+					if len(collectedRepoRefs) >= tuiMCPChatRepoOverviewTargets {
+						break
+					}
+					if _, exists := seenRepoRefs[repoRef]; exists {
+						continue
+					}
+					seenRepoRefs[repoRef] = struct{}{}
+					collectedRepoRefs = append(collectedRepoRefs, repoRef)
+				}
+				for _, repoRef := range collectedRepoRefs {
+					overviewArgs := map[string]any{
+						"repo_ref":        repoRef,
+						"limit":           tuiMCPChatRepoOverviewLimit,
+						"include_summary": true,
+					}
+					if graphArg != "" {
+						overviewArgs["graph_ref"] = graphArg
+					}
+					_, overviewRendered, err := s.callMCPTool(ctx, client, instanceID, "hylla.repo.overview", overviewArgs)
+					if err != nil {
+						s.logWarn(
+							"tui mcp chat optional tool call failed",
+							"instance_id", instanceID,
+							"tool", "hylla.repo.overview",
+							"repo_ref", repoRef,
+							"err", err,
+						)
+						continue
+					}
+					perGraphSections = append(perGraphSections, formatMCPToolSection("hylla.repo.overview", map[string]string{
+						"graph_ref": graphLabel,
+						"repo_ref":  repoRef,
+					}, overviewRendered))
+				}
+
+				if queryAsksForCount(query) {
+					dqlArgs := map[string]any{
+						"query": "query { total(func: has(dgraph.type)) { total: count(uid) } }",
+					}
+					if graphArg != "" {
+						dqlArgs["graph_ref"] = graphArg
+					}
+					_, dqlRendered, err := s.callMCPTool(ctx, client, instanceID, "hylla.dql.query", dqlArgs)
+					if err != nil {
+						s.logWarn(
+							"tui mcp chat optional tool call failed",
+							"instance_id", instanceID,
+							"tool", "hylla.dql.query",
+							"err", err,
+						)
+					} else {
+						perGraphSections = append(perGraphSections, formatMCPToolSection("hylla.dql.query", map[string]string{
+							"graph_ref": graphLabel,
+						}, dqlRendered))
+					}
+				}
+
+				graphSections = append(graphSections, strings.Join(perGraphSections, "\n\n"))
 			}
-			return fmt.Sprintf("MCP %s (%s%s)\n%s", instanceID, instance.ListenAddr, instance.Endpoint, strings.Join(results, "\n\n")), nil
+			return fmt.Sprintf("MCP %s (%s%s)\n%s", instanceID, instance.ListenAddr, instance.Endpoint, strings.Join(graphSections, "\n\n")), nil
 		}()
 		if callErr != nil {
 			return "", callErr
@@ -626,6 +1373,232 @@ func (s *tuiService) collectMCPToolContext(ctx context.Context, instanceIDs []st
 		return "", fmt.Errorf("no MCP tool output collected")
 	}
 	return strings.Join(sections, "\n\n"), nil
+}
+
+// callMCPTool executes and flattens one MCP tool call for graph-chat prompt context.
+func (s *tuiService) callMCPTool(
+	ctx context.Context,
+	client mcpToolClient,
+	instanceID string,
+	toolName string,
+	args map[string]any,
+) (*mcp.CallToolResult, string, error) {
+	callReq := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name:      toolName,
+			Arguments: args,
+		},
+	}
+	callResult, err := client.CallTool(ctx, callReq)
+	if err != nil {
+		return nil, "", fmt.Errorf("MCP tool call %s failed on %q: %w", toolName, instanceID, err)
+	}
+	rendered := truncateMCPToolOutput(flattenMCPToolResult(callResult), tuiMCPChatToolOutputLimit)
+	s.logDebug(
+		"tui mcp chat tool call completed",
+		"instance_id", instanceID,
+		"tool", toolName,
+		"graph_ref", mcpToolArgString(args, "graph_ref"),
+		"output_len", len(rendered),
+	)
+	return callResult, rendered, nil
+}
+
+// formatMCPToolSection renders a stable header plus body for one MCP call result.
+func formatMCPToolSection(toolName string, meta map[string]string, body string) string {
+	headerParts := []string{fmt.Sprintf("tool=%s", strings.TrimSpace(toolName))}
+	keys := make([]string, 0, len(meta))
+	for key := range meta {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		value := strings.TrimSpace(meta[key])
+		if value == "" {
+			continue
+		}
+		headerParts = append(headerParts, fmt.Sprintf("%s=%s", key, value))
+	}
+	return strings.Join(headerParts, " ") + "\n" + strings.TrimSpace(body)
+}
+
+// truncateMCPToolOutput limits tool payload size to keep prompts responsive and readable.
+func truncateMCPToolOutput(text string, maxRunes int) string {
+	text = strings.TrimSpace(text)
+	if maxRunes <= 0 {
+		return text
+	}
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return text
+	}
+	if maxRunes <= 1 {
+		return string(runes[:maxRunes])
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+}
+
+// selectNodeFullTargets chooses a bounded set of node.full follow-up targets.
+func selectNodeFullTargets(result *mcp.CallToolResult, fallbackGraphRef string, limit int) []mcpKeywordSearchHit {
+	if limit <= 0 {
+		return nil
+	}
+	hits := decodeKeywordSearchHits(result)
+	seen := map[string]struct{}{}
+	targets := make([]mcpKeywordSearchHit, 0, limit)
+	for _, hit := range hits {
+		nodeID := strings.TrimSpace(hit.NodeID)
+		repoRef := strings.TrimSpace(hit.RepoRef)
+		if nodeID == "" || repoRef == "" {
+			continue
+		}
+		graphRef := strings.TrimSpace(hit.GraphRef)
+		if graphRef == "" {
+			graphRef = strings.TrimSpace(fallbackGraphRef)
+		}
+		key := graphRef + "|" + repoRef + "|" + nodeID
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		targets = append(targets, mcpKeywordSearchHit{
+			GraphRef: graphRef,
+			RepoRef:  repoRef,
+			NodeID:   nodeID,
+		})
+		if len(targets) >= limit {
+			break
+		}
+	}
+	return targets
+}
+
+// extractRepoRefsFromKeywordResults returns deduplicated repo refs from keyword tool output.
+func extractRepoRefsFromKeywordResults(result *mcp.CallToolResult, limit int) []string {
+	if limit <= 0 {
+		return nil
+	}
+	hits := decodeKeywordSearchHits(result)
+	repoRefs := make([]string, 0, limit)
+	seen := map[string]struct{}{}
+	for _, hit := range hits {
+		repoRef := strings.TrimSpace(hit.RepoRef)
+		if repoRef == "" {
+			continue
+		}
+		if _, exists := seen[repoRef]; exists {
+			continue
+		}
+		seen[repoRef] = struct{}{}
+		repoRefs = append(repoRefs, repoRef)
+		if len(repoRefs) >= limit {
+			break
+		}
+	}
+	return repoRefs
+}
+
+// decodeKeywordSearchHits parses hylla.search.keyword payloads from MCP call content.
+func decodeKeywordSearchHits(result *mcp.CallToolResult) []mcpKeywordSearchHit {
+	if result == nil {
+		return nil
+	}
+	type keywordResult struct {
+		ID      string `json:"id"`
+		RepoRef string `json:"repo_ref"`
+	}
+	type keywordEnvelope struct {
+		GraphRef string          `json:"graph_ref"`
+		Results  []keywordResult `json:"results"`
+	}
+	out := make([]mcpKeywordSearchHit, 0)
+	decode := func(raw []byte) {
+		var payload keywordEnvelope
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return
+		}
+		if len(payload.Results) == 0 {
+			return
+		}
+		for _, item := range payload.Results {
+			out = append(out, mcpKeywordSearchHit{
+				GraphRef: strings.TrimSpace(payload.GraphRef),
+				RepoRef:  strings.TrimSpace(item.RepoRef),
+				NodeID:   strings.TrimSpace(item.ID),
+			})
+		}
+	}
+	for _, content := range result.Content {
+		text := strings.TrimSpace(mcp.GetTextFromContent(content))
+		if text == "" {
+			continue
+		}
+		decode([]byte(text))
+	}
+	if len(out) > 0 {
+		return out
+	}
+	if result.StructuredContent == nil {
+		return nil
+	}
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		return nil
+	}
+	decode(raw)
+	return out
+}
+
+// queryAsksForCount heuristically detects requests that need a graph-wide count query.
+func queryAsksForCount(query string) bool {
+	value := strings.ToLower(strings.TrimSpace(query))
+	if value == "" {
+		return false
+	}
+	markers := []string{
+		"how many",
+		"node count",
+		"count nodes",
+		"count of nodes",
+		"total nodes",
+		"number of nodes",
+		"count(",
+		"return count",
+	}
+	for _, marker := range markers {
+		if strings.Contains(value, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// mcpToolArgString safely renders a string-like MCP argument from an argument map.
+func mcpToolArgString(args map[string]any, key string) string {
+	if args == nil {
+		return ""
+	}
+	value, ok := args[key]
+	if !ok || value == nil {
+		return ""
+	}
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case fmt.Stringer:
+		return strings.TrimSpace(typed.String())
+	default:
+		return strings.TrimSpace(fmt.Sprintf("%v", typed))
+	}
+}
+
+// fallbackText returns fallback when the preferred value is blank.
+func fallbackText(preferred string, fallback string) string {
+	preferred = strings.TrimSpace(preferred)
+	if preferred != "" {
+		return preferred
+	}
+	return strings.TrimSpace(fallback)
 }
 
 // findMCPInstance returns the running instance matching a stable ID.
@@ -946,6 +1919,7 @@ func (s *tuiService) ChatCompletion(ctx context.Context, req tui.ChatRequest) (s
 		Timeout:     timeout,
 		MaxTokens:   req.MaxTokens,
 		Temperature: req.Temperature,
+		Schema:      req.Schema,
 	})
 	if err != nil {
 		return "", err

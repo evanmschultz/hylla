@@ -111,6 +111,18 @@ type MCPChatRequest struct {
 	MaxTokens   int
 	Temperature float64
 	Timeout     time.Duration
+	// Progress receives planner/tool-loop updates during graph chat execution.
+	Progress func(MCPChatProgress)
+}
+
+// MCPChatProgress captures one progress update emitted by the graph chat tool loop.
+type MCPChatProgress struct {
+	Step       int
+	StepMax    int
+	Stage      string
+	InstanceID string
+	ToolName   string
+	Detail     string
 }
 
 // InspectPlan captures an ingest request from the TUI.
@@ -190,4 +202,6 @@ type ChatRequest struct {
 	MaxTokens   int
 	Temperature float64
 	Timeout     time.Duration
+	// Schema requests structured JSON output from supported providers when set.
+	Schema *core.StructuredOutputSchema
 }
