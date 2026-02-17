@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/exp/teatest"
 )
@@ -118,6 +119,144 @@ func TestAppUpdate_ReplaceScreenInitializesNewScreen(t *testing.T) {
 	}
 	if _, ok := cmd().(initProbeMsg); !ok {
 		t.Fatalf("expected initProbeMsg")
+	}
+}
+
+// TestAppUpdate_ChatWorkerProgress_RoutesWhileOffscreen ensures progress events are still consumed when chat is not visible.
+func TestAppUpdate_ChatWorkerProgress_RoutesWhileOffscreen(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	chat := newChatScreen(service, app.store).(*chatScreen)
+	_, cmd := app.Update(pushScreenMsg{screen: chat})
+	if cmd != nil {
+		_ = cmd()
+	}
+	app.store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Provider: "openai",
+		Model:    "gpt-5-mini",
+		Viewport: defaultViewport(),
+		Pending:  true,
+	})
+	other := &initProbeScreen{}
+	_, cmd = app.Update(pushScreenMsg{screen: other})
+	if cmd != nil {
+		_ = cmd()
+	}
+	if app.screen != other {
+		t.Fatalf("expected active screen to be off-chat target")
+	}
+	_, cmd = app.Update(chatWorkerEventMsg{
+		SessionID: "chat-01",
+		Stream:    make(chan chatWorkerEvent),
+		Event: chatWorkerEvent{
+			Kind:     chatWorkerEventProgress,
+			Progress: "Step 1: planning tool actions",
+		},
+	})
+	if cmd == nil {
+		t.Fatalf("expected command to continue worker event consumption")
+	}
+	session := app.store.sessionByID("chat-01")
+	if session == nil {
+		t.Fatalf("expected chat session")
+	}
+	if session.PendingStatus == "" {
+		t.Fatalf("expected pending status to be updated offscreen")
+	}
+}
+
+// TestAppUpdate_ChatWorkerDone_RoutesWhileOffscreen ensures final responses apply when users are on another screen.
+func TestAppUpdate_ChatWorkerDone_RoutesWhileOffscreen(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	chat := newChatScreen(service, app.store).(*chatScreen)
+	_, cmd := app.Update(pushScreenMsg{screen: chat})
+	if cmd != nil {
+		_ = cmd()
+	}
+	app.store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Provider: "openai",
+		Model:    "gpt-5-mini",
+		Viewport: defaultViewport(),
+		Messages: []chatMessage{
+			{Role: "user", Content: "question"},
+			{Role: "assistant", Content: "par"},
+		},
+		Pending:         true,
+		PendingStreamed: true,
+	})
+	other := &initProbeScreen{}
+	_, cmd = app.Update(pushScreenMsg{screen: other})
+	if cmd != nil {
+		_ = cmd()
+	}
+	_, cmd = app.Update(chatWorkerEventMsg{
+		SessionID: "chat-01",
+		Event: chatWorkerEvent{
+			Kind:     chatWorkerEventDone,
+			Response: "final answer",
+		},
+	})
+	if cmd != nil {
+		_ = cmd()
+	}
+	session := app.store.sessionByID("chat-01")
+	if session == nil {
+		t.Fatalf("expected chat session")
+	}
+	if session.Pending {
+		t.Fatalf("expected pending to clear after offscreen completion")
+	}
+	if len(session.Messages) == 0 {
+		t.Fatalf("expected chat history")
+	}
+	last := session.Messages[len(session.Messages)-1]
+	if last.Role != "assistant" || last.Content != "final answer" {
+		t.Fatalf("assistant message = %#v, want final answer", last)
+	}
+}
+
+// TestAppUpdate_ChatSpinnerTick_RoutesWhileOffscreen ensures pending chat spinner ticks keep running offscreen.
+func TestAppUpdate_ChatSpinnerTick_RoutesWhileOffscreen(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	chat := newChatScreen(service, app.store).(*chatScreen)
+	_, cmd := app.Update(pushScreenMsg{screen: chat})
+	if cmd != nil {
+		_ = cmd()
+	}
+	app.store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Provider: "openai",
+		Model:    "gpt-5-mini",
+		Viewport: defaultViewport(),
+		Pending:  true,
+	})
+	other := &initProbeScreen{}
+	_, cmd = app.Update(pushScreenMsg{screen: other})
+	if cmd != nil {
+		_ = cmd()
+	}
+	_, cmd = app.Update(spinner.TickMsg{})
+	if cmd == nil {
+		t.Fatalf("expected spinner tick command while chat is pending offscreen")
 	}
 }
 

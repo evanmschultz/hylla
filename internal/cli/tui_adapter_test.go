@@ -642,6 +642,7 @@ func TestRunPlannerCompletion_StructuredRetry(t *testing.T) {
 		"planner prompt",
 		120,
 		&schema,
+		false,
 	)
 	if err != nil {
 		t.Fatalf("runPlannerCompletion: %v", err)
@@ -803,6 +804,7 @@ func TestRunPlannerCompletion_UsesStructuredModeForToolObjectMode(t *testing.T) 
 		"planner prompt",
 		1024,
 		&schema,
+		false,
 	)
 	if err != nil {
 		t.Fatalf("runPlannerCompletion: %v", err)
@@ -1184,6 +1186,21 @@ func TestPlannerFinalResponseNeedsRetry(t *testing.T) {
 			want:     true,
 		},
 		{
+			name:     "incident tool execution history variant",
+			response: "I will answer using the existing tool execution history (graph.list and repo.list). No additional tool calls are needed.",
+			want:     true,
+		},
+		{
+			name:     "incident tool_execution_history variant",
+			response: "Use existing tool_execution_history (hylla.graph.list and hylla.repo.list) to answer the user.",
+			want:     true,
+		},
+		{
+			name:     "incident plan prefix variant",
+			response: "Plan: answer the user identity question and include current graph/repo status.",
+			want:     true,
+		},
+		{
 			name:     "multi-line answer",
 			response: "Available tools:\n- hylla.graph.list\n- hylla.search.keyword",
 			want:     false,
@@ -1194,6 +1211,98 @@ func TestPlannerFinalResponseNeedsRetry(t *testing.T) {
 		if got := plannerFinalResponseNeedsRetry(tc.response); got != tc.want {
 			t.Fatalf("%s: plannerFinalResponseNeedsRetry(%q) = %v, want %v", tc.name, tc.response, got, tc.want)
 		}
+	}
+}
+
+// TestMCPPlannerStepBudget_UsesAlgorithmicInputs verifies planner budgets scale with tool/query complexity.
+func TestMCPPlannerStepBudget_UsesAlgorithmicInputs(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Chat.PlannerMaxSteps = 24
+	service := newTUIService(&Runner{config: config})
+
+	simple := service.mcpPlannerStepBudget(2, "list repos", "User: list repos", 0)
+	complex := service.mcpPlannerStepBudget(
+		14,
+		"list graphs and repos, then explain each repo and compare their purposes",
+		"User: list graphs and repos, then explain each repo and compare their purposes",
+		42,
+	)
+	if simple <= 0 {
+		t.Fatalf("simple budget = %d, want > 0", simple)
+	}
+	if complex <= simple {
+		t.Fatalf("complex budget = %d, want > simple budget %d", complex, simple)
+	}
+	if complex > config.Chat.PlannerMaxSteps {
+		t.Fatalf("complex budget = %d, want <= %d", complex, config.Chat.PlannerMaxSteps)
+	}
+}
+
+// TestPlannerStepBudgetFromHint verifies planner hints can shrink or expand budgets within safety bounds.
+func TestPlannerStepBudgetFromHint(t *testing.T) {
+	if got := plannerStepBudgetFromHint(6, 20, 3, nil); got != 6 {
+		t.Fatalf("nil hint budget = %d, want 6", got)
+	}
+	hintLow := 2
+	if got := plannerStepBudgetFromHint(6, 20, 3, &hintLow); got != 3 {
+		t.Fatalf("low hint budget = %d, want 3", got)
+	}
+	hintHigh := 40
+	if got := plannerStepBudgetFromHint(6, 12, 3, &hintHigh); got != 12 {
+		t.Fatalf("high hint budget = %d, want 12", got)
+	}
+	hintValid := 9
+	if got := plannerStepBudgetFromHint(6, 20, 3, &hintValid); got != 9 {
+		t.Fatalf("valid hint budget = %d, want 9", got)
+	}
+}
+
+// TestResolvePlannerFinalAnswer_NoStream verifies planner finals are returned directly when streaming is disabled.
+func TestResolvePlannerFinalAnswer_NoStream(t *testing.T) {
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	out, err := service.resolvePlannerFinalAnswer(
+		context.Background(),
+		tui.MCPChatRequest{},
+		nil,
+		nil,
+		"User: hi",
+		"test",
+		"  done  ",
+	)
+	if err != nil {
+		t.Fatalf("resolvePlannerFinalAnswer: %v", err)
+	}
+	if out != "done" {
+		t.Fatalf("out = %q, want %q", out, "done")
+	}
+}
+
+// TestResolvePlannerFinalAnswer_StreamFallback verifies failed synthesis falls back to the planner final text.
+func TestResolvePlannerFinalAnswer_StreamFallback(t *testing.T) {
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	original := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = original })
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, _ tui.ChatRequest) (string, error) {
+		return "", fmt.Errorf("synthetic failure")
+	}
+	out, err := service.resolvePlannerFinalAnswer(
+		context.Background(),
+		tui.MCPChatRequest{
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+			Stream:      func(string) {},
+		},
+		nil,
+		nil,
+		"User: hi",
+		"test",
+		"planner final",
+	)
+	if err != nil {
+		t.Fatalf("resolvePlannerFinalAnswer: %v", err)
+	}
+	if out != "planner final" {
+		t.Fatalf("out = %q, want %q", out, "planner final")
 	}
 }
 

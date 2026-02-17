@@ -82,6 +82,12 @@ var tuiChatCompletion = func(s *tuiService, ctx context.Context, req tui.ChatReq
 	return s.ChatCompletion(ctx, req)
 }
 
+// summaryStreamingPort describes enrichment providers that can stream text deltas.
+type summaryStreamingPort interface {
+	// SummarizeStream streams one summary response while yielding text deltas.
+	SummarizeStream(ctx context.Context, req core.SummaryRequest, onDelta func(string) error) (core.SummaryResult, error)
+}
+
 // tuiSession tracks running MCP servers and ingest jobs for the TUI.
 type tuiSession struct {
 	runner             *Runner
@@ -618,9 +624,10 @@ type mcpToolCallPlan struct {
 
 // mcpToolPlannerResponse captures one planner step from the model.
 type mcpToolPlannerResponse struct {
-	Action    string            `json:"action"`
-	Response  string            `json:"response"`
-	ToolCalls []mcpToolCallPlan `json:"tool_calls"`
+	Action         string            `json:"action"`
+	Response       string            `json:"response"`
+	ToolCalls      []mcpToolCallPlan `json:"tool_calls"`
+	StepBudgetHint *int              `json:"step_budget_hint,omitempty"`
 }
 
 // mcpToolExecutionRecord stores executed MCP calls and outputs for iterative planning.
@@ -657,13 +664,13 @@ func (s *tuiService) runMCPToolLoop(
 	if len(catalog) == 0 {
 		return "", fmt.Errorf("selected MCP servers expose no tools")
 	}
-	stepBudget := s.mcpPlannerStepBudget(len(catalog))
-	toolCallLimit := s.mcpPlannerToolCallLimit()
-	noProgressLimit := s.mcpPlannerNoProgressLimit()
-	hardStepCap := s.mcpPlannerHardStepCap()
-	plannerSchema := mcpToolPlannerSchema()
 	sessionID := strings.TrimSpace(req.SessionID)
 	history := s.loadMCPToolHistory(sessionID)
+	stepBudget := s.mcpPlannerStepBudget(len(catalog), req.Query, conversation, len(history))
+	hardStepCap := s.mcpPlannerHardStepCap(stepBudget)
+	toolCallLimit := s.mcpPlannerToolCallLimit()
+	noProgressLimit := s.mcpPlannerNoProgressLimit()
+	plannerSchema := mcpToolPlannerSchema()
 	if history == nil {
 		history = make([]mcpToolExecutionRecord, 0, stepBudget*toolCallLimit)
 	}
@@ -718,7 +725,7 @@ func (s *tuiService) runMCPToolLoop(
 		if maxTokens <= 0 {
 			maxTokens = tuiMCPChatPlannerDefaultOutputTokens
 		}
-		planText, err := s.runPlannerCompletion(ctx, req, plannerPrompt, maxTokens, &plannerSchema)
+		planText, err := s.runPlannerCompletion(ctx, req, plannerPrompt, maxTokens, &plannerSchema, false)
 		if err != nil {
 			emitProgress(step, "retry", "planner completion failed; retrying", "", "")
 			plannerFeedback = fmt.Sprintf("Planner completion failed: %v. Return valid planner JSON or the complete final user answer now.", err)
@@ -731,12 +738,20 @@ func (s *tuiService) runMCPToolLoop(
 		plan, err := decodeMCPToolPlannerResponse(planText)
 		if err != nil {
 			s.logWarn("tui mcp planner response parse failed; retrying plain-text planner completion", "err", err, "step", step)
-			retryText, retryErr := s.runPlannerCompletion(ctx, req, plannerPrompt, maxTokens, nil)
+			retryText, retryErr := s.runPlannerCompletion(ctx, req, plannerPrompt, maxTokens, nil, false)
 			if retryErr != nil {
 				fallback := strings.TrimSpace(extractPlannerFinalText(planText))
 				if fallback != "" && !plannerFinalResponseNeedsRetry(fallback) {
 					emitProgress(step, "final", "drafting final answer", "", "")
-					return fallback, nil
+					return s.resolvePlannerFinalAnswer(
+						ctx,
+						req,
+						catalog,
+						history,
+						conversation,
+						"planner parse failed; falling back to extracted final",
+						fallback,
+					)
 				}
 				emitProgress(step, "retry", "planner response parse failed; retrying", "", "")
 				plannerFeedback = "Your previous response could not be parsed. Return valid planner JSON or the complete final user answer now."
@@ -754,7 +769,15 @@ func (s *tuiService) runMCPToolLoop(
 				}
 				if fallback != "" && !plannerFinalResponseNeedsRetry(fallback) {
 					emitProgress(step, "final", "drafting final answer", "", "")
-					return fallback, nil
+					return s.resolvePlannerFinalAnswer(
+						ctx,
+						req,
+						catalog,
+						history,
+						conversation,
+						"planner returned invalid JSON; falling back to extracted final",
+						fallback,
+					)
 				}
 				emitProgress(step, "retry", "planner returned invalid JSON; retrying", "", "")
 				plannerFeedback = "Your previous response was invalid planner JSON. Return valid planner JSON or the complete final answer now."
@@ -765,6 +788,7 @@ func (s *tuiService) runMCPToolLoop(
 				continue
 			}
 		}
+		stepBudget = plannerStepBudgetFromHint(stepBudget, hardStepCap, step, plan.StepBudgetHint)
 		if plan.Action == "final" {
 			final := strings.TrimSpace(plan.Response)
 			if final != "" {
@@ -774,7 +798,15 @@ func (s *tuiService) runMCPToolLoop(
 					continue
 				}
 				emitProgress(step, "final", "drafting final answer", "", "")
-				return final, nil
+				return s.resolvePlannerFinalAnswer(
+					ctx,
+					req,
+					catalog,
+					history,
+					conversation,
+					"planner selected final response",
+					final,
+				)
 			}
 		}
 		if len(plan.ToolCalls) > 0 {
@@ -823,7 +855,15 @@ func (s *tuiService) runMCPToolLoop(
 					continue
 				}
 				emitProgress(step, "final", "drafting final answer", "", "")
-				return fallback, nil
+				return s.resolvePlannerFinalAnswer(
+					ctx,
+					req,
+					catalog,
+					history,
+					conversation,
+					"planner returned response without tool calls",
+					fallback,
+				)
 			}
 			emitProgress(step, "retry", "planner returned no tool calls; retrying", "", "")
 			plannerFeedback = "No tool calls or final answer were returned. Either call tools now or return the complete final answer."
@@ -853,6 +893,31 @@ func (s *tuiService) runMCPToolLoop(
 		return "", fmt.Errorf("planner exceeded %d steps without final response: %w", stepBudget, err)
 	}
 	return final, nil
+}
+
+// resolvePlannerFinalAnswer returns the planner final directly or synthesizes a streamed answer when requested.
+func (s *tuiService) resolvePlannerFinalAnswer(
+	ctx context.Context,
+	req tui.MCPChatRequest,
+	catalog []mcpToolCatalogEntry,
+	history []mcpToolExecutionRecord,
+	conversation string,
+	reason string,
+	final string,
+) (string, error) {
+	final = strings.TrimSpace(final)
+	if final == "" {
+		return "", fmt.Errorf("planner final response is empty")
+	}
+	if req.Stream == nil {
+		return final, nil
+	}
+	synthesized, err := s.synthesizeMCPToolLoopFinal(ctx, req, catalog, history, conversation, reason)
+	if err != nil {
+		s.logWarn("tui mcp planner final synthesis fallback failed; returning planner final", "err", err)
+		return final, nil
+	}
+	return synthesized, nil
 }
 
 // tryHandleDeterministicMCPIntent bypasses the planner for stable, single-purpose intents.
@@ -1179,22 +1244,36 @@ func renderRepoListResponse(rows []mcpRepoListRow) string {
 	return strings.Join(lines, "\n")
 }
 
-// mcpPlannerStepBudget returns a dynamic planner step budget for this graph-chat turn.
-func (s *tuiService) mcpPlannerStepBudget(toolCount int) int {
-	base := core.DefaultChatPlannerMaxSteps
+// mcpPlannerStepBudget returns an algorithmic planner budget for this graph-chat turn.
+func (s *tuiService) mcpPlannerStepBudget(toolCount int, query string, conversation string, historyLen int) int {
+	maxConfigured := core.DefaultChatPlannerMaxSteps
 	if s != nil && s.runner != nil && s.runner.config.Chat.PlannerMaxSteps > 0 {
-		base = s.runner.config.Chat.PlannerMaxSteps
+		maxConfigured = s.runner.config.Chat.PlannerMaxSteps
 	}
-	if base <= 0 {
-		base = core.DefaultChatPlannerMaxSteps
+	if maxConfigured <= 0 {
+		maxConfigured = core.DefaultChatPlannerMaxSteps
 	}
-	_ = toolCount
-	return base
+	minBudget := 3
+	if toolCount > 0 {
+		// Scale budget by available tool breadth so larger catalogs can still plan effectively.
+		minBudget += (toolCount + 5) / 6
+	}
+	complexityBonus := mcpPlannerComplexityBonus(query, conversation, historyLen)
+	budget := minBudget + complexityBonus
+	if budget > maxConfigured {
+		budget = maxConfigured
+	}
+	if budget < 1 {
+		budget = 1
+	}
+	return budget
 }
 
 // mcpPlannerHardStepCap returns an absolute planner loop ceiling.
-func (s *tuiService) mcpPlannerHardStepCap() int {
-	base := s.mcpPlannerStepBudget(0)
+func (s *tuiService) mcpPlannerHardStepCap(base int) int {
+	if base <= 0 {
+		base = core.DefaultChatPlannerMaxSteps
+	}
 	cap := base + tuiMCPChatPlannerStepBonusCap
 	if cap < base {
 		cap = base
@@ -1206,6 +1285,71 @@ func (s *tuiService) mcpPlannerHardStepCap() int {
 		return tuiMCPChatPlannerAbsoluteStepCap
 	}
 	return cap
+}
+
+// mcpPlannerComplexityBonus estimates additional planning budget from query and turn complexity.
+func mcpPlannerComplexityBonus(query string, conversation string, historyLen int) int {
+	normalizedQuery := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(query)), " "))
+	normalizedConversation := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(conversation)), " "))
+	text := normalizedQuery
+	if text == "" {
+		text = normalizedConversation
+	}
+	bonus := 0
+	cues := []string{
+		" and ",
+		" then ",
+		" also ",
+		" compare ",
+		" summarize ",
+		" explain ",
+		" why ",
+		" how ",
+		" each ",
+		" every ",
+	}
+	for _, cue := range cues {
+		if strings.Contains(text, cue) {
+			bonus++
+		}
+		if bonus >= 4 {
+			break
+		}
+	}
+	if strings.Count(text, "?") > 1 {
+		bonus++
+	}
+	if historyLen >= 12 {
+		bonus++
+	}
+	if historyLen >= 36 {
+		bonus++
+	}
+	if bonus > 6 {
+		bonus = 6
+	}
+	if bonus < 0 {
+		return 0
+	}
+	return bonus
+}
+
+// plannerStepBudgetFromHint applies an optional planner-provided budget hint with safety bounds.
+func plannerStepBudgetFromHint(current int, hardCap int, currentStep int, hint *int) int {
+	if hint == nil {
+		return current
+	}
+	next := *hint
+	if next < currentStep {
+		next = currentStep
+	}
+	if next < 1 {
+		next = 1
+	}
+	if hardCap > 0 && next > hardCap {
+		next = hardCap
+	}
+	return next
 }
 
 // mcpPlannerToolCallLimit returns the per-step tool call cap for planner execution.
@@ -1246,11 +1390,22 @@ func (s *tuiService) synthesizeMCPToolLoopFinal(
 		maxTokens = tuiMCPChatPlannerDefaultOutputTokens
 	}
 	prompt := buildMCPFinalSynthesisPrompt(catalog, history, conversation, reason)
-	response, err := s.runPlannerCompletion(ctx, req, prompt, maxTokens, nil)
+	allowStreaming := req.Stream != nil
+	response, err := s.runPlannerCompletion(ctx, req, prompt, maxTokens, nil, allowStreaming)
 	if err != nil {
 		return "", err
 	}
 	final := extractPlannerFinalText(response)
+	if allowStreaming {
+		final = strings.TrimSpace(final)
+		if final == "" {
+			return "", fmt.Errorf("final synthesis response is empty")
+		}
+		if plannerFinalResponseNeedsRetry(final) {
+			return "", fmt.Errorf("final synthesis returned placeholder response")
+		}
+		return final, nil
+	}
 	if plannerFinalResponseNeedsRetry(final) || strings.TrimSpace(final) == "" {
 		retryPrompt := strings.Join([]string{
 			prompt,
@@ -1260,7 +1415,7 @@ func (s *tuiService) synthesizeMCPToolLoopFinal(
 			"- Do not output a planning note or placeholder text.",
 			"- Do not ask for additional confirmation.",
 		}, "\n")
-		retryText, retryErr := s.runPlannerCompletion(ctx, req, retryPrompt, maxTokens, nil)
+		retryText, retryErr := s.runPlannerCompletion(ctx, req, retryPrompt, maxTokens, nil, false)
 		if retryErr != nil {
 			return "", fmt.Errorf("final synthesis retry failed: %w", retryErr)
 		}
@@ -1324,6 +1479,7 @@ func (s *tuiService) runPlannerCompletion(
 	plannerPrompt string,
 	maxTokens int,
 	schema *core.StructuredOutputSchema,
+	allowStream bool,
 ) (string, error) {
 	chatReq := tui.ChatRequest{
 		ProviderRef: req.ProviderRef,
@@ -1333,6 +1489,9 @@ func (s *tuiService) runPlannerCompletion(
 		Temperature: 0.0,
 		Timeout:     req.Timeout,
 		Schema:      schema,
+	}
+	if allowStream && schema == nil && req.Stream != nil {
+		chatReq.Stream = req.Stream
 	}
 	planText, err := tuiChatCompletion(s, ctx, chatReq)
 	if err == nil {
@@ -1387,7 +1546,13 @@ func mcpToolPlannerSchema() core.StructuredOutputSchema {
 			},
 			"response": map[string]any{
 				"type":        "string",
-				"description": "Final answer text or a short planner note.",
+				"description": "Complete user-facing final answer text for this turn.",
+			},
+			"step_budget_hint": map[string]any{
+				"type":        "integer",
+				"minimum":     1,
+				"maximum":     tuiMCPChatPlannerAbsoluteStepCap,
+				"description": "Optional total planner-step estimate for this turn.",
 			},
 			"tool_calls": map[string]any{
 				"type": "array",
@@ -1555,8 +1720,10 @@ func buildMCPPlannerPrompt(
 		"Do not return placeholder/progress text such as \"I'll return...\", \"Returning...\", or \"Preparing to...\".",
 		"Do not return self-instructions like \"Use existing ... to produce a final answer\".",
 		"When action is \"final\", response must be the complete answer for the user in this turn.",
+		"Provide step_budget_hint as your total planner-step estimate (1-40) for this turn.",
+		"When finalizing now, set step_budget_hint to the current step number.",
 		"Return ONLY valid JSON in this exact shape:",
-		`{"action":"tool_calls|final","response":"string","tool_calls":[{"instance_id":"string","tool_name":"string","arguments":{}}]}`,
+		`{"action":"tool_calls|final","response":"string","tool_calls":[{"instance_id":"string","tool_name":"string","arguments":{}}],"step_budget_hint":1}`,
 		"When action is \"final\", tool_calls must be empty.",
 		"When action is \"tool_calls\", response must be empty.",
 		"",
@@ -1614,24 +1781,35 @@ func buildMCPFinalSynthesisPrompt(
 
 // plannerFinalResponseNeedsRetry returns true when a planner "final" response is a meta placeholder.
 func plannerFinalResponseNeedsRetry(response string) bool {
-	trimmed := strings.TrimSpace(response)
-	if strings.Contains(trimmed, "\n") || strings.Contains(trimmed, "\r") {
-		return false
-	}
-	text := strings.ToLower(strings.Join(strings.Fields(trimmed), " "))
+	text := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(response)), " "))
 	if text == "" {
 		return true
 	}
-	if len(text) > 220 {
-		return false
+	internalMarkers := []string{
+		"tool_execution_history",
+		"available_tools",
+		`action="final"`,
+		"tool_calls",
+	}
+	for _, marker := range internalMarkers {
+		if strings.Contains(text, marker) {
+			return true
+		}
 	}
 	placeholderPrefixes := []string{
+		"plan:",
+		"i will answer",
+		"i'll answer",
+		"i will use",
+		"i'll use",
 		"i'll return",
 		"i will return",
 		"returning ",
 		"preparing to ",
 		"calling tools",
 		"running tools",
+		"use existing ",
+		"using existing ",
 		"use existing tool outputs",
 		"using existing tool outputs",
 		"using tool outputs",
@@ -1652,9 +1830,11 @@ func plannerFinalResponseNeedsRetry(response string) bool {
 		"i only have the keyword-search results",
 		"need your confirmation",
 		"to produce a final answer",
+		"no additional tool calls are needed",
 		"no further mcp tool calls needed",
 		"use existing hylla.graph.list output",
 		"use existing hylla.repo.list output",
+		"no further tool calls needed",
 	}
 	for _, fragment := range placeholderFragments {
 		if strings.Contains(text, fragment) {
@@ -2610,14 +2790,31 @@ func (s *tuiService) ChatCompletion(ctx context.Context, req tui.ChatRequest) (s
 	if timeout == 0 {
 		timeout = s.runner.config.Enrichment.Timeout
 	}
-	result, err := port.Summarize(ctx, core.SummaryRequest{
+	summaryReq := core.SummaryRequest{
 		Model:       model,
 		Prompt:      req.Prompt,
 		Timeout:     timeout,
 		MaxTokens:   req.MaxTokens,
 		Temperature: req.Temperature,
 		Schema:      req.Schema,
-	})
+	}
+	var result core.SummaryResult
+	streamingEnabled := req.Stream != nil && req.Schema == nil
+	if streamingEnabled {
+		if streamingPort, ok := port.(summaryStreamingPort); ok {
+			result, err = streamingPort.SummarizeStream(ctx, summaryReq, func(delta string) error {
+				if req.Stream == nil || delta == "" {
+					return nil
+				}
+				req.Stream(delta)
+				return nil
+			})
+		} else {
+			result, err = port.Summarize(ctx, summaryReq)
+		}
+	} else {
+		result, err = port.Summarize(ctx, summaryReq)
+	}
 	if err != nil {
 		return "", normalizeTUIChatProviderError(err)
 	}

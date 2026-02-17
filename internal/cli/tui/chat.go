@@ -50,6 +50,8 @@ type chatSession struct {
 	PendingStatus string
 	// PendingSteps contains recent progress events while a request is running.
 	PendingSteps []string
+	// PendingStreamed reports whether the current in-flight response emitted text deltas.
+	PendingStreamed bool
 }
 
 type chatStore struct {
@@ -220,6 +222,8 @@ type chatWorkerEventKind int
 const (
 	// chatWorkerEventProgress represents an in-flight progress update.
 	chatWorkerEventProgress chatWorkerEventKind = iota
+	// chatWorkerEventDelta represents one streamed text delta.
+	chatWorkerEventDelta
 	// chatWorkerEventDone represents a completed response or error.
 	chatWorkerEventDone
 )
@@ -228,6 +232,7 @@ const (
 type chatWorkerEvent struct {
 	Kind     chatWorkerEventKind
 	Progress string
+	Delta    string
 	Response string
 	Err      error
 }
@@ -781,6 +786,7 @@ func (c *chatScreen) submitMessage() tea.Cmd {
 	session.Pending = true
 	session.PendingStatus = "Planning tool actions..."
 	session.PendingSteps = nil
+	session.PendingStreamed = false
 	c.ensureViewportForSession(session)
 	c.logDebug(
 		"tui chat message submitted",
@@ -833,6 +839,20 @@ func (c *chatScreen) handleChatWorkerEvent(msg chatWorkerEventMsg) tea.Cmd {
 		c.ensureViewportForSession(session)
 		c.renderSession(session)
 		return next
+	case chatWorkerEventDelta:
+		delta := msg.Event.Delta
+		if delta == "" {
+			return next
+		}
+		if len(session.Messages) == 0 || session.Messages[len(session.Messages)-1].Role != "assistant" {
+			session.Messages = append(session.Messages, chatMessage{Role: "assistant", Content: ""})
+		}
+		last := len(session.Messages) - 1
+		session.Messages[last].Content += delta
+		session.PendingStreamed = true
+		c.ensureViewportForSession(session)
+		c.renderSession(session)
+		return next
 	case chatWorkerEventDone:
 		responseCmd := c.handleChatResponse(chatResponseMsg{
 			SessionID: msg.SessionID,
@@ -863,6 +883,7 @@ func (c *chatScreen) handleChatWorkerClosed(msg chatWorkerClosedMsg) tea.Cmd {
 	session.Pending = false
 	session.PendingStatus = ""
 	session.PendingSteps = nil
+	session.PendingStreamed = false
 	c.ensureViewportForSession(session)
 	c.logWarn("tui chat worker closed before completion", "session_id", msg.SessionID)
 	c.renderSession(session)
@@ -895,6 +916,9 @@ func (c *chatScreen) runCompletionWorker(session *chatSession, userMessage strin
 				Model:       session.Model,
 				MaxTokens:   maxTokens,
 				Temperature: 0.2,
+				Stream: func(delta string) {
+					c.emitChatWorkerDelta(events, delta)
+				},
 				Progress: func(progress MCPChatProgress) {
 					c.emitChatWorkerProgress(events, progress)
 				},
@@ -909,6 +933,9 @@ func (c *chatScreen) runCompletionWorker(session *chatSession, userMessage strin
 			Prompt:      prompt,
 			MaxTokens:   maxTokens,
 			Temperature: 0.2,
+			Stream: func(delta string) {
+				c.emitChatWorkerDelta(events, delta)
+			},
 		})
 		c.emitChatWorkerDone(events, response, err)
 		return nil
@@ -948,6 +975,17 @@ func (c *chatScreen) emitChatWorkerProgress(events chan<- chatWorkerEvent, progr
 	}
 }
 
+// emitChatWorkerDelta enqueues one streamed response chunk and preserves ordering.
+func (c *chatScreen) emitChatWorkerDelta(events chan<- chatWorkerEvent, delta string) {
+	if c == nil || events == nil {
+		return
+	}
+	if delta == "" {
+		return
+	}
+	events <- chatWorkerEvent{Kind: chatWorkerEventDelta, Delta: delta}
+}
+
 // emitChatWorkerDone enqueues the terminal worker event.
 func (c *chatScreen) emitChatWorkerDone(events chan<- chatWorkerEvent, response string, err error) {
 	if c == nil || events == nil {
@@ -981,6 +1019,8 @@ func (c *chatScreen) handleChatResponse(msg chatResponseMsg) tea.Cmd {
 	session.Pending = false
 	session.PendingStatus = ""
 	session.PendingSteps = nil
+	streamed := session.PendingStreamed
+	session.PendingStreamed = false
 	c.ensureViewportForSession(session)
 	c.logDebug("tui chat response received", "session_id", msg.SessionID, "response_len", len(strings.TrimSpace(msg.Response)), "has_error", msg.Err != nil)
 	if msg.Err != nil {
@@ -992,7 +1032,7 @@ func (c *chatScreen) handleChatResponse(msg chatResponseMsg) tea.Cmd {
 		))
 	}
 	response := strings.TrimSpace(msg.Response)
-	if response == "" {
+	if response == "" && !streamed {
 		c.logWarn("tui chat response was empty", "session_id", msg.SessionID)
 		return openModalCmd(newErrorModal(
 			"Chat failed",
@@ -1002,6 +1042,17 @@ func (c *chatScreen) handleChatResponse(msg chatResponseMsg) tea.Cmd {
 			},
 			"chat-empty",
 		))
+	}
+	if streamed {
+		if len(session.Messages) == 0 || session.Messages[len(session.Messages)-1].Role != "assistant" {
+			session.Messages = append(session.Messages, chatMessage{Role: "assistant", Content: ""})
+		}
+		if response != "" {
+			last := len(session.Messages) - 1
+			session.Messages[last].Content = response
+		}
+		c.renderSession(session)
+		return nil
 	}
 	session.Messages = append(session.Messages, chatMessage{Role: "assistant", Content: ""})
 	c.stream = &chatStreamState{
@@ -1258,10 +1309,10 @@ func buildChatPrompt(session *chatSession, userMessage string, context []SearchR
 	case chatKindGraph:
 		builder.WriteString("You are a Hylla graph assistant. Use MCP tool outputs when they are provided.\n\n")
 		if len(session.MCPServers) > 0 {
-			builder.WriteString(fmt.Sprintf("Selected MCP servers: %s\n\n", strings.Join(session.MCPServers, ", ")))
+			_, _ = fmt.Fprintf(&builder, "Selected MCP servers: %s\n\n", strings.Join(session.MCPServers, ", "))
 		}
 		if len(session.GraphRefs) > 0 {
-			builder.WriteString(fmt.Sprintf("Selected graphs: %s\n\n", strings.Join(session.GraphRefs, ", ")))
+			_, _ = fmt.Fprintf(&builder, "Selected graphs: %s\n\n", strings.Join(session.GraphRefs, ", "))
 		}
 		if len(context) > 0 {
 			builder.WriteString("Context:\n")
@@ -1276,7 +1327,7 @@ func buildChatPrompt(session *chatSession, userMessage string, context []SearchR
 				if snippet == "" {
 					continue
 				}
-				builder.WriteString(fmt.Sprintf("- [%s] %s: %s\n", item.GraphRef, item.FilePath, snippet))
+				_, _ = fmt.Fprintf(&builder, "- [%s] %s: %s\n", item.GraphRef, item.FilePath, snippet)
 			}
 			builder.WriteString("\n")
 		}
@@ -1289,11 +1340,11 @@ func buildChatPrompt(session *chatSession, userMessage string, context []SearchR
 		} else {
 			role = strings.ToUpper(role[:1]) + role[1:]
 		}
-		builder.WriteString(fmt.Sprintf("%s: %s\n", role, message.Content))
+		_, _ = fmt.Fprintf(&builder, "%s: %s\n", role, message.Content)
 	}
 	userMessage = strings.TrimSpace(userMessage)
 	if userMessage != "" && !chatHistoryEndsWithUserMessage(session.Messages, userMessage) {
-		builder.WriteString(fmt.Sprintf("User: %s\n", userMessage))
+		_, _ = fmt.Fprintf(&builder, "User: %s\n", userMessage)
 	}
 	builder.WriteString("Assistant:")
 	return builder.String()

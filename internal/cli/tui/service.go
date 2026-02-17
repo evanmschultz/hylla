@@ -113,6 +113,8 @@ type MCPChatRequest struct {
 	MaxTokens   int
 	Temperature float64
 	Timeout     time.Duration
+	// Stream receives text deltas from the user-facing final LLM answer.
+	Stream func(string)
 	// Progress receives planner/tool-loop updates during graph chat execution.
 	Progress func(MCPChatProgress)
 }
@@ -204,6 +206,8 @@ type ChatRequest struct {
 	MaxTokens   int
 	Temperature float64
 	Timeout     time.Duration
+	// Stream receives text deltas emitted by streaming-capable providers.
+	Stream func(string)
 	// Schema requests structured JSON output from supported providers when set.
 	Schema *core.StructuredOutputSchema
 }

@@ -349,6 +349,78 @@ func TestChatScreen_WorkerProgress(t *testing.T) {
 	}
 }
 
+// TestChatScreen_WorkerDelta ensures streamed deltas append to an assistant draft while pending.
+func TestChatScreen_WorkerDelta(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+		Viewport: defaultViewport(),
+		Messages: []chatMessage{
+			{Role: "user", Content: "hello"},
+		},
+		Pending: true,
+	})
+	_ = screen.handleChatWorkerEvent(chatWorkerEventMsg{
+		SessionID: "chat-01",
+		Event: chatWorkerEvent{
+			Kind:  chatWorkerEventDelta,
+			Delta: "streamed",
+		},
+	})
+	session := screen.store.sessionByID("chat-01")
+	if session == nil {
+		t.Fatalf("expected chat session")
+	}
+	if !session.PendingStreamed {
+		t.Fatalf("expected pending streamed flag")
+	}
+	if len(session.Messages) < 2 {
+		t.Fatalf("expected assistant draft message")
+	}
+	last := session.Messages[len(session.Messages)-1]
+	if last.Role != "assistant" {
+		t.Fatalf("expected assistant role, got %q", last.Role)
+	}
+	if last.Content != "streamed" {
+		t.Fatalf("assistant content = %q, want %q", last.Content, "streamed")
+	}
+}
+
+// TestChatScreen_HandleResponse_AfterWorkerDelta ensures final responses overwrite streamed drafts without local tick animation.
+func TestChatScreen_HandleResponse_AfterWorkerDelta(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+		Viewport: defaultViewport(),
+		Messages: []chatMessage{
+			{Role: "user", Content: "hello"},
+			{Role: "assistant", Content: "stre"},
+		},
+		Pending:         true,
+		PendingStreamed: true,
+	})
+	cmd := screen.handleChatResponse(chatResponseMsg{SessionID: "chat-01", Response: "streamed reply"})
+	if cmd != nil {
+		t.Fatalf("expected no stream-tick command after worker deltas")
+	}
+	session := screen.store.sessionByID("chat-01")
+	if session == nil {
+		t.Fatalf("expected chat session")
+	}
+	last := session.Messages[len(session.Messages)-1]
+	if last.Content != "streamed reply" {
+		t.Fatalf("assistant content = %q, want %q", last.Content, "streamed reply")
+	}
+}
+
 // TestChatScreen_RenderHeightStableWithPendingRows verifies progress rows don't grow the chat pane height.
 func TestChatScreen_RenderHeightStableWithPendingRows(t *testing.T) {
 	service := newStubServiceForTUI(t)
@@ -399,6 +471,31 @@ func TestBuildChatPrompt_NoDuplicateTrailingUser(t *testing.T) {
 	prompt := buildChatPrompt(session, "hello", nil)
 	if strings.Count(prompt, "User: hello") != 1 {
 		t.Fatalf("expected one trailing user turn, got prompt: %q", prompt)
+	}
+}
+
+// TestBuildChatPrompt_IncludesEntireHistory verifies all prior chat turns are preserved in the prompt.
+func TestBuildChatPrompt_IncludesEntireHistory(t *testing.T) {
+	session := &chatSession{
+		Kind: chatKindGraph,
+		Messages: []chatMessage{
+			{Role: "user", Content: "first question"},
+			{Role: "assistant", Content: "first answer"},
+			{Role: "user", Content: "second question"},
+			{Role: "assistant", Content: "second answer"},
+		},
+	}
+	prompt := buildChatPrompt(session, "third question", nil)
+	for _, expected := range []string{
+		"User: first question",
+		"Assistant: first answer",
+		"User: second question",
+		"Assistant: second answer",
+		"User: third question",
+	} {
+		if !strings.Contains(prompt, expected) {
+			t.Fatalf("prompt missing history line %q: %q", expected, prompt)
+		}
 	}
 }
 

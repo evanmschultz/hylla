@@ -33,6 +33,7 @@ func loadStdlibDocs(importPath string) (map[string]string, error) {
 		return nil, fmt.Errorf("stdlib package has no go files: %s", importPath)
 	}
 	fset := token.NewFileSet()
+	//nolint:staticcheck // Allowed files are already resolved by go/build for the current build context.
 	pkgs, err := parser.ParseDir(fset, pkg.Dir, stdlibDocFilter(allowed), parser.ParseComments)
 	if err != nil {
 		return nil, fmt.Errorf("parse stdlib package: %w", err)

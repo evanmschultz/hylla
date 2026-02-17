@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -25,6 +26,9 @@ type App struct {
 	sentinel   string
 	getStarted string
 	store      *chatStore
+	// chatScreen mirrors the most-recently opened chat screen so background
+	// chat worker messages can still be consumed while another screen is active.
+	chatScreen *chatScreen
 }
 
 // NewApp constructs a TUI App.
@@ -105,6 +109,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case replaceScreenMsg:
 		if msg.screen != nil {
 			a.screen = msg.screen
+			a.rememberChatScreen(msg.screen)
 			a.applyScreenSize()
 			return a, a.screen.Init()
 		}
@@ -119,6 +124,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case modalResultMsg:
 		return a.handleModalResult(msg)
+	}
+	if cmd, handled := a.routeBackgroundChatMessage(msg); handled {
+		return a, cmd
 	}
 
 	if key, ok := msg.(tea.KeyMsg); ok && matchesQuitKey(key) {
@@ -188,6 +196,7 @@ func (a *App) pushScreen(next screen) {
 		a.history = append(a.history, a.screen)
 	}
 	a.screen = next
+	a.rememberChatScreen(next)
 	a.applyScreenSize()
 }
 
@@ -198,7 +207,41 @@ func (a *App) popScreen() {
 	last := a.history[len(a.history)-1]
 	a.history = a.history[:len(a.history)-1]
 	a.screen = last
+	a.rememberChatScreen(last)
 	a.applyScreenSize()
+}
+
+// rememberChatScreen persists the latest chat screen for background message routing.
+func (a *App) rememberChatScreen(target screen) {
+	if a == nil {
+		return
+	}
+	chat, ok := target.(*chatScreen)
+	if !ok || chat == nil {
+		return
+	}
+	a.chatScreen = chat
+}
+
+// routeBackgroundChatMessage dispatches chat worker messages even when chat is not visible.
+func (a *App) routeBackgroundChatMessage(msg tea.Msg) (tea.Cmd, bool) {
+	if a == nil || a.chatScreen == nil {
+		return nil, false
+	}
+	switch msg.(type) {
+	case chatResponseMsg, chatWorkerEventMsg, chatWorkerClosedMsg, chatStreamTickMsg:
+		_, cmd := a.chatScreen.Update(msg)
+		return cmd, true
+	case spinner.TickMsg:
+		// Keep spinner animation alive for pending chats while users inspect other screens.
+		if !a.chatScreen.hasPendingSession() {
+			return nil, false
+		}
+		_, cmd := a.chatScreen.Update(msg)
+		return cmd, true
+	default:
+		return nil, false
+	}
 }
 
 // applyScreenSize keeps room for the footer help line so pane borders stay visible.

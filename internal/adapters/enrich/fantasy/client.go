@@ -90,6 +90,62 @@ func (c *Client) Summarize(ctx context.Context, req core.SummaryRequest) (core.S
 	return core.SummaryResult{Text: payload, Model: model.Model()}, nil
 }
 
+// SummarizeStream generates a summary while forwarding text deltas to the caller.
+func (c *Client) SummarizeStream(ctx context.Context, req core.SummaryRequest, onDelta func(string) error) (core.SummaryResult, error) {
+	if c == nil {
+		return core.SummaryResult{}, fmt.Errorf("fantasy client is nil")
+	}
+	if c.provider == nil {
+		return core.SummaryResult{}, fmt.Errorf("fantasy provider is nil")
+	}
+	if onDelta == nil || req.Schema != nil {
+		return c.Summarize(ctx, req)
+	}
+
+	ctx, cancel := withTimeout(ctx, req.Timeout)
+	defer cancel()
+
+	model, err := c.provider.LanguageModel(ctx, req.Model)
+	if err != nil {
+		return core.SummaryResult{}, fmt.Errorf("fantasy language model: %w", err)
+	}
+	prompt := fantasyai.Prompt{fantasyai.NewUserMessage(req.Prompt)}
+	stream, err := model.Stream(ctx, fantasyai.Call{
+		Prompt:          prompt,
+		MaxOutputTokens: int64Ptr(req.MaxTokens),
+		Temperature:     float64Ptr(req.Temperature),
+		ProviderOptions: c.providerOptions,
+	})
+	if err != nil {
+		return core.SummaryResult{}, err
+	}
+
+	var textBuilder strings.Builder
+	for part := range stream {
+		switch part.Type {
+		case fantasyai.StreamPartTypeTextDelta:
+			if part.Delta == "" {
+				continue
+			}
+			textBuilder.WriteString(part.Delta)
+			if err := onDelta(part.Delta); err != nil {
+				return core.SummaryResult{}, err
+			}
+		case fantasyai.StreamPartTypeError:
+			if part.Error != nil {
+				return core.SummaryResult{}, part.Error
+			}
+			return core.SummaryResult{}, fmt.Errorf("provider stream failed")
+		}
+	}
+
+	text := strings.TrimSpace(textBuilder.String())
+	if text == "" {
+		return core.SummaryResult{}, fmt.Errorf("provider returned no response text")
+	}
+	return core.SummaryResult{Text: text, Model: model.Model()}, nil
+}
+
 // fallbackStructuredSummary attempts to recover a structured summary when object generation fails.
 func (c *Client) fallbackStructuredSummary(ctx context.Context, model fantasyai.LanguageModel, prompt fantasyai.Prompt, req core.SummaryRequest, cause error) (core.SummaryResult, error) {
 	if result, ok := c.repairStructuredSummary(ctx, model, prompt, req, cause); ok {
