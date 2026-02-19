@@ -28,7 +28,10 @@ type Request struct {
 	RepoRef         core.RepoRef
 	RunID           string
 	Version         core.VersionInterval
-	Commit          string // Commit is the git hash associated with this structural ingest.
+	Commit          string   // Commit is the git hash associated with this structural ingest.
+	TargetGOOS      string   // TargetGOOS overrides GOOS for build-tag evaluation during structural ingest.
+	TargetGOARCH    string   // TargetGOARCH overrides GOARCH for build-tag evaluation during structural ingest.
+	BuildTags       []string // BuildTags applies additional Go build tags (equivalent to `-tags`) during structural ingest.
 	FilePaths       []string
 	DefinitionPaths []string // DefinitionPaths lists files whose content changed.
 }
@@ -157,7 +160,12 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		return core.StructuralBatch{}, nil
 	}
 
-	files, refIndex, roots, pkgInfoByURI, typeIndex, err := s.expandFileSet(ctx, req.FilePaths)
+	target := buildTarget{
+		GOOS:   req.TargetGOOS,
+		GOARCH: req.TargetGOARCH,
+		Tags:   req.BuildTags,
+	}
+	files, refIndex, roots, pkgInfoByURI, typeIndex, err := s.expandFileSet(ctx, req.FilePaths, target)
 	if err != nil {
 		return core.StructuralBatch{}, err
 	}

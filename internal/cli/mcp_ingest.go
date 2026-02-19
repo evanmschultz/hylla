@@ -299,7 +299,10 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			Start: plan.VersionStart,
 			End:   maxInt64(),
 		},
-		Commit: commit,
+		Commit:       commit,
+		TargetGOOS:   strings.TrimSpace(args.TargetGOOS),
+		TargetGOARCH: strings.TrimSpace(args.TargetGOARCH),
+		BuildTags:    append([]string(nil), args.BuildTags...),
 	}
 	batch := core.StructuralBatch{}
 	if !plan.RunStructural {

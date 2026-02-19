@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -30,15 +31,32 @@ type typeIndex struct {
 	pkgInfoByURI map[string]golang.PackageInfo
 	// pkgInfoByImport maps import paths to package metadata.
 	pkgInfoByImport map[string]golang.PackageInfo
+	// activePaths stores the active compiled files for the selected build context.
+	activePaths map[string]struct{}
+}
+
+// buildTarget captures optional build-context overrides for package loading.
+type buildTarget struct {
+	// GOOS overrides the target operating system.
+	GOOS string
+	// GOARCH overrides the target architecture.
+	GOARCH string
+	// Tags applies additional build tags for package loading.
+	Tags []string
+}
+
+// Enabled reports whether any build-context override was provided.
+func (t buildTarget) Enabled() bool {
+	return strings.TrimSpace(t.GOOS) != "" || strings.TrimSpace(t.GOARCH) != "" || len(normalizeBuildTags(t.Tags)) > 0
 }
 
 // buildTypeIndex loads packages for the module roots and precomputes references/definitions.
-func buildTypeIndex(ctx context.Context, roots []string) (*typeIndex, error) {
+func buildTypeIndex(ctx context.Context, roots []string, target buildTarget) (*typeIndex, error) {
 	if len(roots) == 0 {
 		return nil, fmt.Errorf("module roots are empty")
 	}
 	fset := token.NewFileSet()
-	pkgs, err := loadPackages(ctx, fset, roots)
+	pkgs, err := loadPackages(ctx, fset, roots, target)
 	if err != nil {
 		return nil, err
 	}
@@ -49,6 +67,7 @@ func buildTypeIndex(ctx context.Context, roots []string) (*typeIndex, error) {
 		objsByPos:       make(map[declKey]types.Object),
 		pkgInfoByURI:    make(map[string]golang.PackageInfo),
 		pkgInfoByImport: make(map[string]golang.PackageInfo),
+		activePaths:     make(map[string]struct{}),
 	}
 	index.indexPackages(pkgs)
 	return index, nil
@@ -70,6 +89,18 @@ func (t *typeIndex) References(key declKey) ([]golang.Reference, bool) {
 	}
 	refs, ok := t.refs[key]
 	return refs, ok
+}
+
+// IsActivePath reports whether a file path is active for the selected build context.
+func (t *typeIndex) IsActivePath(path string) bool {
+	if t == nil {
+		return false
+	}
+	if len(t.activePaths) == 0 {
+		return true
+	}
+	_, ok := t.activePaths[normalizeFilePath(path)]
+	return ok
 }
 
 // ResolveDefinition resolves a definition at a position using type info.
@@ -109,7 +140,9 @@ func (t *typeIndex) indexPackages(pkgs []*packages.Package) {
 		}
 		info := packageInfoFromPackage(pkg)
 		for _, path := range packageFilePaths(pkg) {
-			uri := fileURIFromPath(path)
+			normalizedPath := normalizeFilePath(path)
+			t.activePaths[normalizedPath] = struct{}{}
+			uri := fileURIFromPath(normalizedPath)
 			if _, ok := t.pkgInfoByURI[uri]; !ok {
 				t.pkgInfoByURI[uri] = info
 			}
@@ -199,17 +232,22 @@ func (t *typeIndex) packageInfoForObject(obj types.Object, uri string) golang.Pa
 }
 
 // loadPackages loads packages for each module root using go/packages.
-func loadPackages(ctx context.Context, fset *token.FileSet, roots []string) ([]*packages.Package, error) {
+func loadPackages(ctx context.Context, fset *token.FileSet, roots []string, target buildTarget) ([]*packages.Package, error) {
 	if len(roots) == 0 {
 		return nil, fmt.Errorf("module roots are empty")
 	}
 	uniqueRoots := append([]string(nil), roots...)
 	sort.Strings(uniqueRoots)
+	normalizedTarget := normalizeBuildTarget(target)
 	cfg := &packages.Config{
 		Context: ctx,
 		Mode:    packages.NeedName | packages.NeedModule | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps | packages.NeedForTest,
 		Fset:    fset,
 		Tests:   true,
+	}
+	if normalizedTarget.Enabled() {
+		cfg.Env = packagesEnv(normalizedTarget)
+		cfg.BuildFlags = packagesBuildFlags(normalizedTarget)
 	}
 	var all []*packages.Package
 	for _, root := range uniqueRoots {
@@ -235,6 +273,70 @@ func loadPackages(ctx context.Context, fset *token.FileSet, roots []string) ([]*
 		all = append(all, pkgs...)
 	}
 	return all, nil
+}
+
+// normalizeBuildTarget trims and canonicalizes build-target inputs.
+func normalizeBuildTarget(target buildTarget) buildTarget {
+	return buildTarget{
+		GOOS:   strings.TrimSpace(target.GOOS),
+		GOARCH: strings.TrimSpace(target.GOARCH),
+		Tags:   normalizeBuildTags(target.Tags),
+	}
+}
+
+// normalizeBuildTags trims, deduplicates, and sorts build tags.
+func normalizeBuildTags(tags []string) []string {
+	if len(tags) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(tags))
+	normalized := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		if tag == "" {
+			continue
+		}
+		if _, ok := seen[tag]; ok {
+			continue
+		}
+		seen[tag] = struct{}{}
+		normalized = append(normalized, tag)
+	}
+	sort.Strings(normalized)
+	return normalized
+}
+
+// packagesEnv builds the process environment for go/packages with target overrides.
+func packagesEnv(target buildTarget) []string {
+	env := append([]string(nil), os.Environ()...)
+	if target.GOOS != "" {
+		env = append(env, "GOOS="+target.GOOS)
+	}
+	if target.GOARCH != "" {
+		env = append(env, "GOARCH="+target.GOARCH)
+	}
+	return env
+}
+
+// packagesBuildFlags builds go/packages build flags for optional build tags.
+func packagesBuildFlags(target buildTarget) []string {
+	if len(target.Tags) == 0 {
+		return nil
+	}
+	return []string{"-tags=" + strings.Join(target.Tags, ",")}
+}
+
+// normalizeFilePath canonicalizes a file path for stable map keys.
+func normalizeFilePath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	return filepath.Clean(abs)
 }
 
 // packageInfoFromPackage builds package metadata from a loaded package.

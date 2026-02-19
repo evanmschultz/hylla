@@ -32,7 +32,7 @@ func declKeyFor(fileURI string, decl golang.Decl) declKey {
 }
 
 // expandFileSet expands seed files to include full packages and reference origins.
-func (s *Service) expandFileSet(ctx context.Context, seed []string) ([]golang.File, referenceIndex, []string, map[string]golang.PackageInfo, *typeIndex, error) {
+func (s *Service) expandFileSet(ctx context.Context, seed []string, target buildTarget) ([]golang.File, referenceIndex, []string, map[string]golang.PackageInfo, *typeIndex, error) {
 	if s == nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("service is nil")
 	}
@@ -47,13 +47,17 @@ func (s *Service) expandFileSet(ctx context.Context, seed []string) ([]golang.Fi
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
-	typeIndex, err := buildTypeIndex(ctx, roots)
+	typeIndex, err := buildTypeIndex(ctx, roots, target)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
 
 	for {
 		paths := sortedPaths(fileSet)
+		paths = filterActivePaths(paths, typeIndex, target)
+		if len(paths) == 0 {
+			return nil, make(referenceIndex), roots, typeIndex.pkgInfoByURI, typeIndex, nil
+		}
 		files, err := s.parser.ParseFiles(ctx, paths)
 		if err != nil {
 			return nil, nil, nil, nil, nil, fmt.Errorf("parse files: %w", err)
@@ -105,6 +109,20 @@ func (s *Service) expandFileSet(ctx context.Context, seed []string) ([]golang.Fi
 			return nil, nil, nil, nil, nil, err
 		}
 	}
+}
+
+// filterActivePaths restricts parse candidates to files selected by the active build target.
+func filterActivePaths(paths []string, index *typeIndex, target buildTarget) []string {
+	if !target.Enabled() || index == nil {
+		return paths
+	}
+	filtered := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if index.IsActivePath(path) {
+			filtered = append(filtered, path)
+		}
+	}
+	return filtered
 }
 
 // isReferenceBuildConstraintError reports whether a reference error is build-constraint related.
