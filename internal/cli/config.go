@@ -258,6 +258,9 @@ func mergeChat(base core.ChatConfig, overrides core.ChatConfig) core.ChatConfig 
 	if strings.TrimSpace(overrides.Model) != "" {
 		base.Model = strings.TrimSpace(overrides.Model)
 	}
+	if overrides.PromptTokenLimit > 0 {
+		base.PromptTokenLimit = overrides.PromptTokenLimit
+	}
 	if overrides.MaxTokens > 0 {
 		base.MaxTokens = overrides.MaxTokens
 	}

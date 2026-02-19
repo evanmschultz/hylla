@@ -6,6 +6,8 @@ import "time"
 const (
 	// DefaultChatMaxTokens caps TUI chat output tokens when chat.max_tokens is not overridden.
 	DefaultChatMaxTokens = 8192
+	// DefaultChatPromptTokenLimit caps chat prompt input tokens before oldest turns are trimmed.
+	DefaultChatPromptTokenLimit = 48000
 	// DefaultChatPlannerMaxSteps is the baseline MCP planner step budget for graph chat.
 	DefaultChatPlannerMaxSteps = 16
 	// DefaultChatPlannerMaxToolCalls caps tool invocations per planner step.
@@ -97,6 +99,8 @@ type ChatConfig struct {
 	ProviderRef string `toml:"provider_ref"`
 	// Model selects the default chat model.
 	Model string `toml:"model"`
+	// PromptTokenLimit caps prompt input tokens before older turns are trimmed.
+	PromptTokenLimit int `toml:"prompt_token_limit"`
 	// MaxTokens caps chat completion output tokens.
 	MaxTokens int `toml:"max_tokens"`
 	// PlannerMaxSteps sets the baseline MCP planner step budget for graph chat.
@@ -210,6 +214,7 @@ func DefaultConfig() Config {
 		Chat: ChatConfig{
 			ProviderRef:            "",
 			Model:                  "",
+			PromptTokenLimit:       DefaultChatPromptTokenLimit,
 			MaxTokens:              DefaultChatMaxTokens,
 			PlannerMaxSteps:        DefaultChatPlannerMaxSteps,
 			PlannerMaxToolCalls:    DefaultChatPlannerMaxToolCalls,

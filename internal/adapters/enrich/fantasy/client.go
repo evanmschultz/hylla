@@ -16,6 +16,13 @@ import (
 	"github.com/evanmschultz/hylla/resources/prompts"
 )
 
+const (
+	// summaryStreamMetaPrefix marks stream metadata deltas routed through onDelta.
+	summaryStreamMetaPrefix = "[hylla-stream:"
+	// summaryStreamMetaSuffix terminates stream metadata markers.
+	summaryStreamMetaSuffix = "]"
+)
+
 // Client implements the enrichment port using the Fantasy SDK.
 type Client struct {
 	provider        fantasyai.Provider
@@ -131,6 +138,36 @@ func (c *Client) SummarizeStream(ctx context.Context, req core.SummaryRequest, o
 			if err := onDelta(part.Delta); err != nil {
 				return core.SummaryResult{}, err
 			}
+		case fantasyai.StreamPartTypeReasoningDelta:
+			if part.Delta == "" {
+				continue
+			}
+			if err := onDelta(formatSummaryStreamMeta("reasoning", part.Delta)); err != nil {
+				return core.SummaryResult{}, err
+			}
+		case fantasyai.StreamPartTypeToolInputDelta:
+			if part.Delta == "" {
+				continue
+			}
+			if err := onDelta(formatSummaryStreamMeta("tool_input", part.Delta)); err != nil {
+				return core.SummaryResult{}, err
+			}
+		case fantasyai.StreamPartTypeToolCall:
+			detail := strings.TrimSpace(part.ToolCallName)
+			if detail == "" {
+				detail = strings.TrimSpace(part.ToolCallInput)
+			}
+			if err := onDelta(formatSummaryStreamMeta("tool_call", detail)); err != nil {
+				return core.SummaryResult{}, err
+			}
+		case fantasyai.StreamPartTypeToolResult:
+			detail := strings.TrimSpace(part.ToolCallName)
+			if detail == "" {
+				detail = fmt.Sprintf("provider_executed=%t", part.ProviderExecuted)
+			}
+			if err := onDelta(formatSummaryStreamMeta("tool_result", detail)); err != nil {
+				return core.SummaryResult{}, err
+			}
 		case fantasyai.StreamPartTypeError:
 			if part.Error != nil {
 				return core.SummaryResult{}, part.Error
@@ -144,6 +181,13 @@ func (c *Client) SummarizeStream(ctx context.Context, req core.SummaryRequest, o
 		return core.SummaryResult{}, fmt.Errorf("provider returned no response text")
 	}
 	return core.SummaryResult{Text: text, Model: model.Model()}, nil
+}
+
+// formatSummaryStreamMeta encodes non-text stream events in a parseable prefix format.
+func formatSummaryStreamMeta(kind string, detail string) string {
+	kind = strings.TrimSpace(kind)
+	detail = strings.TrimSpace(detail)
+	return summaryStreamMetaPrefix + kind + summaryStreamMetaSuffix + detail
 }
 
 // fallbackStructuredSummary attempts to recover a structured summary when object generation fails.

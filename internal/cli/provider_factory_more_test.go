@@ -222,7 +222,7 @@ func TestResolveEmbeddingProviderRef_Missing(t *testing.T) {
 
 // TestParseFantasyProviderOptions_Unsupported verifies unsupported provider options.
 func TestParseFantasyProviderOptions_Unsupported(t *testing.T) {
-	if _, err := parseFantasyProviderOptions("azure", map[string]any{"foo": "bar"}); err == nil {
+	if _, err := parseFantasyProviderOptions("azure", false, map[string]any{"foo": "bar"}); err == nil {
 		t.Fatalf("expected provider options error")
 	}
 }
@@ -239,13 +239,27 @@ func TestParseFantasyProviderOptions_Supported(t *testing.T) {
 		{provider: providerTypeAnthropic, options: map[string]any{"send_reasoning": true}},
 	}
 	for _, testCase := range cases {
-		opts, err := parseFantasyProviderOptions(testCase.provider, testCase.options)
+		opts, err := parseFantasyProviderOptions(testCase.provider, false, testCase.options)
 		if err != nil {
 			t.Fatalf("parse provider options for %s: %v", testCase.provider, err)
 		}
 		if opts == nil {
 			t.Fatalf("expected provider options for %s", testCase.provider)
 		}
+	}
+}
+
+// TestParseFantasyProviderOptions_OpenAIResponses verifies OpenAI Responses options parsing.
+func TestParseFantasyProviderOptions_OpenAIResponses(t *testing.T) {
+	opts, err := parseFantasyProviderOptions(providerTypeOpenAI, true, map[string]any{
+		"strict_json_schema": true,
+		"max_tool_calls":     8,
+	})
+	if err != nil {
+		t.Fatalf("parse responses provider options: %v", err)
+	}
+	if opts == nil {
+		t.Fatalf("expected parsed OpenAI Responses provider options")
 	}
 }
 

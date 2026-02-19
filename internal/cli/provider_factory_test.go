@@ -67,7 +67,7 @@ func TestRequireAPIKeyWithEnv(t *testing.T) {
 
 // TestParseFantasyProviderOptions_Empty verifies empty options behavior.
 func TestParseFantasyProviderOptions_Empty(t *testing.T) {
-	opts, err := parseFantasyProviderOptions(providerTypeOpenAI, nil)
+	opts, err := parseFantasyProviderOptions(providerTypeOpenAI, false, nil)
 	if err != nil {
 		t.Fatalf("parse options: %v", err)
 	}

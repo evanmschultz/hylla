@@ -108,7 +108,7 @@ func (f providerFactory) buildFantasyProvider(ref, providerType string, requireE
 	if err != nil {
 		return nil, providerMeta{}, err
 	}
-	providerOptions, err := parseFantasyProviderOptions(providerType, cfg.ProviderOptions)
+	providerOptions, err := parseFantasyProviderOptions(providerType, cfg.UseResponsesAPI, cfg.ProviderOptions)
 	if err != nil {
 		return nil, providerMeta{}, err
 	}
@@ -402,12 +402,19 @@ func resolveObjectMode(value string) (fantasyai.ObjectMode, error) {
 }
 
 // parseFantasyProviderOptions parses provider-specific options for Fantasy calls.
-func parseFantasyProviderOptions(providerType string, opts map[string]any) (fantasyai.ProviderOptions, error) {
+func parseFantasyProviderOptions(providerType string, useResponsesAPI bool, opts map[string]any) (fantasyai.ProviderOptions, error) {
 	if len(opts) == 0 {
 		return nil, nil
 	}
 	switch providerType {
 	case providerTypeOpenAI:
+		if useResponsesAPI {
+			parsed, err := fantasyopenai.ParseResponsesOptions(opts)
+			if err != nil {
+				return nil, fmt.Errorf("parse openai responses provider options: %w", err)
+			}
+			return fantasyopenai.NewResponsesProviderOptions(parsed), nil
+		}
 		parsed, err := fantasyopenai.ParseOptions(opts)
 		if err != nil {
 			return nil, fmt.Errorf("parse openai provider options: %w", err)
