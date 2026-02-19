@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
@@ -322,6 +323,7 @@ func TestChatScreen_WorkerProgress(t *testing.T) {
 	screen.store.add(&chatSession{
 		ID:       "chat-01",
 		Title:    "Graph chat",
+		Kind:     chatKindGraph,
 		Provider: "openai",
 		Model:    "gpt-4o-mini",
 		Viewport: defaultViewport(),
@@ -346,6 +348,39 @@ func TestChatScreen_WorkerProgress(t *testing.T) {
 	}
 	if len(session.PendingSteps) != 1 {
 		t.Fatalf("pending steps len = %d, want 1", len(session.PendingSteps))
+	}
+	if len(session.Messages) != 1 {
+		t.Fatalf("messages len = %d, want 1", len(session.Messages))
+	}
+	if session.Messages[0].Role != "progress" {
+		t.Fatalf("expected progress role, got %q", session.Messages[0].Role)
+	}
+	if !strings.Contains(session.Messages[0].Content, "Step 1/8") {
+		t.Fatalf("expected persisted progress content, got %q", session.Messages[0].Content)
+	}
+}
+
+// TestChatScreen_EmitWorkerProgress_NoDropUnderBackpressure verifies progress events are delivered when buffers briefly fill.
+func TestChatScreen_EmitWorkerProgress_NoDropUnderBackpressure(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	events := make(chan chatWorkerEvent, 1)
+	events <- chatWorkerEvent{Kind: chatWorkerEventDelta, Delta: "prefill"}
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		<-events
+	}()
+	screen.emitChatWorkerProgress(events, MCPChatProgress{Detail: "Step 1: planning tool actions"})
+	select {
+	case event := <-events:
+		if event.Kind != chatWorkerEventProgress {
+			t.Fatalf("event kind = %d, want %d", event.Kind, chatWorkerEventProgress)
+		}
+		if strings.TrimSpace(event.Progress) == "" {
+			t.Fatalf("expected non-empty progress label")
+		}
+	case <-time.After(250 * time.Millisecond):
+		t.Fatalf("expected progress event delivery under backpressure")
 	}
 }
 
@@ -390,6 +425,47 @@ func TestChatScreen_WorkerDelta(t *testing.T) {
 	}
 }
 
+// TestChatScreen_WorkerDelta_StreamMeta ensures stream metadata deltas route to progress state.
+func TestChatScreen_WorkerDelta_StreamMeta(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Kind:     chatKindGraph,
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+		Viewport: defaultViewport(),
+		Pending:  true,
+	})
+	_ = screen.handleChatWorkerEvent(chatWorkerEventMsg{
+		SessionID: "chat-01",
+		Event: chatWorkerEvent{
+			Kind:  chatWorkerEventDelta,
+			Delta: "[hylla-stream:reasoning]looking at repo metadata",
+		},
+	})
+	session := screen.store.sessionByID("chat-01")
+	if session == nil {
+		t.Fatalf("expected chat session")
+	}
+	if session.PendingStatus == "" {
+		t.Fatalf("expected pending status from stream metadata")
+	}
+	if len(session.PendingTrace) == 0 {
+		t.Fatalf("expected pending trace from stream metadata")
+	}
+	if len(session.Messages) != 1 {
+		t.Fatalf("expected one persisted progress message, got %d", len(session.Messages))
+	}
+	if session.Messages[0].Role != "progress" {
+		t.Fatalf("expected progress role, got %q", session.Messages[0].Role)
+	}
+	if strings.TrimSpace(session.Messages[0].Content) == "" {
+		t.Fatalf("expected non-empty progress message content")
+	}
+}
+
 // TestChatScreen_HandleResponse_AfterWorkerDelta ensures final responses overwrite streamed drafts without local tick animation.
 func TestChatScreen_HandleResponse_AfterWorkerDelta(t *testing.T) {
 	service := newStubServiceForTUI(t)
@@ -418,6 +494,113 @@ func TestChatScreen_HandleResponse_AfterWorkerDelta(t *testing.T) {
 	last := session.Messages[len(session.Messages)-1]
 	if last.Content != "streamed reply" {
 		t.Fatalf("assistant content = %q, want %q", last.Content, "streamed reply")
+	}
+}
+
+// TestChatScreen_HandleResponse_PersistsProgressTrace ensures graph traces persist in chat history.
+func TestChatScreen_HandleResponse_PersistsProgressTrace(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.store.add(&chatSession{
+		ID:            "chat-01",
+		Title:         "Graph chat",
+		Kind:          chatKindGraph,
+		Provider:      "openai",
+		Model:         "gpt-4o-mini",
+		Viewport:      defaultViewport(),
+		Pending:       true,
+		PendingStatus: "Step 3: finalizing answer",
+		PendingTrace: []string{
+			"Step 1: planning tool actions",
+			"Step 2: completed mcp-01.hylla.repo.list",
+		},
+	})
+	cmd := screen.handleChatResponse(chatResponseMsg{SessionID: "chat-01", Response: "final answer"})
+	if cmd == nil {
+		t.Fatalf("expected stream tick command")
+	}
+	session := screen.store.sessionByID("chat-01")
+	if session == nil {
+		t.Fatalf("expected chat session")
+	}
+	foundProgress := false
+	for _, message := range session.Messages {
+		if message.Role == "progress" && strings.Contains(message.Content, "Execution trace") {
+			foundProgress = true
+			break
+		}
+	}
+	if !foundProgress {
+		t.Fatalf("expected persisted progress transcript entry")
+	}
+}
+
+// TestChatScreen_HandleResponse_LiveProgressSkipsSummary ensures live progress history does not duplicate completion summary blocks.
+func TestChatScreen_HandleResponse_LiveProgressSkipsSummary(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.store.add(&chatSession{
+		ID:                  "chat-01",
+		Title:               "Graph chat",
+		Kind:                chatKindGraph,
+		Provider:            "openai",
+		Model:               "gpt-4o-mini",
+		Viewport:            defaultViewport(),
+		Pending:             true,
+		PendingStatus:       "Step 2: finalizing answer",
+		PendingProgressLive: true,
+		PendingTrace: []string{
+			"Step 1: planning tool actions",
+			"Step 2: completed mcp-01.hylla.repo.list",
+		},
+		Messages: []chatMessage{
+			{Role: "progress", Content: "Step 1: planning tool actions"},
+		},
+	})
+	cmd := screen.handleChatResponse(chatResponseMsg{SessionID: "chat-01", Response: "final answer"})
+	if cmd == nil {
+		t.Fatalf("expected stream tick command")
+	}
+	session := screen.store.sessionByID("chat-01")
+	if session == nil {
+		t.Fatalf("expected chat session")
+	}
+	for _, message := range session.Messages {
+		if message.Role == "progress" && strings.Contains(message.Content, "Execution trace") {
+			t.Fatalf("did not expect duplicated execution-trace summary when live progress is present")
+		}
+	}
+}
+
+// TestChatScreen_RenderChat_LiveProgressKeepsStatus verifies pending status remains visible when live progress rows are persisted.
+func TestChatScreen_RenderChat_LiveProgressKeepsStatus(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.store.add(&chatSession{
+		ID:                  "chat-01",
+		Title:               "Graph chat",
+		Kind:                chatKindGraph,
+		Provider:            "openai",
+		Model:               "gpt-4o-mini",
+		Viewport:            defaultViewport(),
+		Pending:             true,
+		PendingStatus:       "Step 2: finalizing answer",
+		PendingProgressLive: true,
+		Messages: []chatMessage{
+			{Role: "progress", Content: "Step 1: planning tool actions"},
+		},
+	})
+	screen.store.setActiveByID("chat-01")
+	screen.SetSize(120, 32)
+	session := screen.store.sessionByID("chat-01")
+	if session == nil {
+		t.Fatalf("expected chat session")
+	}
+	screen.ensureViewportForSession(session)
+	screen.renderSession(session)
+	rendered := screen.renderChat(session)
+	if !strings.Contains(rendered, "Step 2: finalizing answer") {
+		t.Fatalf("expected pending status in render, got %q", rendered)
 	}
 }
 
@@ -499,6 +682,66 @@ func TestBuildChatPrompt_IncludesEntireHistory(t *testing.T) {
 	}
 }
 
+// TestBuildChatPrompt_ExcludesProgressTranscript verifies control/progress rows are omitted from model prompts.
+func TestBuildChatPrompt_ExcludesProgressTranscript(t *testing.T) {
+	session := &chatSession{
+		Kind: chatKindGraph,
+		Messages: []chatMessage{
+			{Role: "user", Content: "first question"},
+			{Role: "progress", Content: "Execution trace\n- Step 1: planning"},
+			{Role: "assistant", Content: "first answer"},
+		},
+	}
+	prompt := buildChatPrompt(session, "next question", nil)
+	if strings.Contains(prompt, "Planner:") {
+		t.Fatalf("prompt unexpectedly includes planner role: %q", prompt)
+	}
+	if strings.Contains(prompt, "Execution trace") {
+		t.Fatalf("prompt unexpectedly includes progress transcript: %q", prompt)
+	}
+	for _, expected := range []string{
+		"User: first question",
+		"Assistant: first answer",
+		"User: next question",
+	} {
+		if !strings.Contains(prompt, expected) {
+			t.Fatalf("prompt missing expected line %q: %q", expected, prompt)
+		}
+	}
+}
+
+// TestTrimChatPromptToTokenBudget_TrimsOldTurns ensures token budgeting removes oldest turns first.
+func TestTrimChatPromptToTokenBudget_TrimsOldTurns(t *testing.T) {
+	prompt := strings.Join([]string{
+		"You are a Hylla graph assistant.",
+		"",
+		"Conversation:",
+		"User: first question",
+		"Assistant: first answer",
+		"User: second question",
+		"Assistant: second answer",
+		"User: third question",
+		"Assistant:",
+	}, "\n")
+	fullTokens, err := promptTokenCounter.countTokens("gpt-4o-mini", prompt)
+	if err != nil {
+		t.Fatalf("count tokens: %v", err)
+	}
+	if fullTokens < 16 {
+		t.Fatalf("unexpectedly small token count: %d", fullTokens)
+	}
+	trimmed := trimChatPromptToTokenBudget(prompt, "gpt-4o-mini", fullTokens-8)
+	if trimmed == prompt {
+		t.Fatalf("expected prompt trim to run")
+	}
+	if !strings.Contains(trimmed, "User: third question") {
+		t.Fatalf("expected newest turn to remain: %q", trimmed)
+	}
+	if strings.Contains(trimmed, "User: first question") {
+		t.Fatalf("expected oldest turn to be removed: %q", trimmed)
+	}
+}
+
 // TestChatFailureDetails_ObjectModeError verifies chat failure guidance for structured output parser errors.
 func TestChatFailureDetails_ObjectModeError(t *testing.T) {
 	lines := chatFailureDetails(fmt.Errorf("graph chat tool loop failed: failed to parse object: no tool call generated"))
@@ -576,5 +819,55 @@ func TestChatSetupScreen_GraphDefaultSelection(t *testing.T) {
 	}
 	if screen.mcpServers[0] != "mcp-1" {
 		t.Fatalf("mcp server = %q, want %q", screen.mcpServers[0], "mcp-1")
+	}
+}
+
+// TestMCPScreen_DefaultGraphSelection verifies MCP graph defaults prefer configured default graph.
+func TestMCPScreen_DefaultGraphSelection(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	service.config.MCP.DefaultGraph = "local"
+	service.mcpOptions = []GraphOption{
+		{Name: "alt", Label: "alt (dgraph localhost:9180)"},
+		{Name: "local", Label: "local (dgraph localhost:9080)"},
+	}
+	screen := newMCPScreen(service).(*mcpScreen)
+	if len(screen.graphRefs) != 1 {
+		t.Fatalf("graph refs len = %d, want 1", len(screen.graphRefs))
+	}
+	if screen.graphRefs[0] != "local" {
+		t.Fatalf("default graph ref = %q, want %q", screen.graphRefs[0], "local")
+	}
+}
+
+// TestMCPScreen_DefaultGraphSelection_Fallback verifies MCP graph defaults fall back to first option.
+func TestMCPScreen_DefaultGraphSelection_Fallback(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	service.config.MCP.DefaultGraph = "missing"
+	service.mcpOptions = []GraphOption{
+		{Name: "alt", Label: "alt (dgraph localhost:9180)"},
+		{Name: "local", Label: "local (dgraph localhost:9080)"},
+	}
+	screen := newMCPScreen(service).(*mcpScreen)
+	if len(screen.graphRefs) != 1 {
+		t.Fatalf("graph refs len = %d, want 1", len(screen.graphRefs))
+	}
+	if screen.graphRefs[0] != "alt" {
+		t.Fatalf("fallback graph ref = %q, want %q", screen.graphRefs[0], "alt")
+	}
+}
+
+// TestDefaultMCPListenAddr verifies listen-address defaults are deterministic.
+func TestDefaultMCPListenAddr(t *testing.T) {
+	t.Setenv("HYLLA_TUI_DEFAULT_MCP_LISTEN_ADDR", "")
+	if got := defaultMCPListenAddr(); got != ":8090" {
+		t.Fatalf("defaultMCPListenAddr = %q, want %q", got, ":8090")
+	}
+}
+
+// TestDefaultMCPListenAddr_EnvOverride verifies tests and power users can override the deterministic default.
+func TestDefaultMCPListenAddr_EnvOverride(t *testing.T) {
+	t.Setenv("HYLLA_TUI_DEFAULT_MCP_LISTEN_ADDR", ":18090")
+	if got := defaultMCPListenAddr(); got != ":18090" {
+		t.Fatalf("defaultMCPListenAddr override = %q, want %q", got, ":18090")
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/evanmschultz/hylla/internal/core"
 )
 
 type chatKind string
@@ -26,6 +27,12 @@ const (
 	chatKindGettingStarted chatKind = "getting-started"
 	// chatPendingStepLimit caps visible in-flight progress rows.
 	chatPendingStepLimit = 4
+	// chatPendingTraceLimit caps persisted per-request progress trace rows.
+	chatPendingTraceLimit = 48
+	// chatStreamMetaPrefix marks non-text streaming metadata chunks.
+	chatStreamMetaPrefix = "[hylla-stream:"
+	// chatStreamMetaSuffix terminates non-text streaming metadata chunks.
+	chatStreamMetaSuffix = "]"
 )
 
 type chatMessage struct {
@@ -52,6 +59,10 @@ type chatSession struct {
 	PendingSteps []string
 	// PendingStreamed reports whether the current in-flight response emitted text deltas.
 	PendingStreamed bool
+	// PendingTrace captures the full bounded progress trace for the in-flight request.
+	PendingTrace []string
+	// PendingProgressLive reports whether progress events were persisted live into chat history.
+	PendingProgressLive bool
 }
 
 type chatStore struct {
@@ -416,7 +427,7 @@ func (c *chatScreen) renderChat(session *chatSession) string {
 	body := session.Viewport.View()
 	status := c.pendingStatusLabel(session)
 	parts := []string{body}
-	if session.Pending && len(session.PendingSteps) > 0 {
+	if session.Pending && !session.PendingProgressLive && len(session.PendingSteps) > 0 {
 		parts = append(parts, "", hintStyle().Render(strings.Join(session.PendingSteps, "\n")))
 	}
 	if status != "" {
@@ -739,7 +750,7 @@ func (c *chatScreen) pendingMetaLines(session *chatSession) int {
 		return 0
 	}
 	lines := 0
-	if len(session.PendingSteps) > 0 {
+	if !session.PendingProgressLive && len(session.PendingSteps) > 0 {
 		lines += 1 + lipgloss.Height(hintStyle().Render(strings.Join(session.PendingSteps, "\n")))
 	}
 	if status := c.pendingStatusLabel(session); status != "" {
@@ -786,7 +797,9 @@ func (c *chatScreen) submitMessage() tea.Cmd {
 	session.Pending = true
 	session.PendingStatus = "Planning tool actions..."
 	session.PendingSteps = nil
+	session.PendingTrace = nil
 	session.PendingStreamed = false
+	session.PendingProgressLive = false
 	c.ensureViewportForSession(session)
 	c.logDebug(
 		"tui chat message submitted",
@@ -810,7 +823,7 @@ func (c *chatScreen) requestCompletion(session *chatSession, userMessage string)
 		}
 	}
 	maxTokens := c.configuredMaxTokens()
-	events := make(chan chatWorkerEvent, 256)
+	events := make(chan chatWorkerEvent, 1024)
 	return tea.Batch(
 		c.runCompletionWorker(session, userMessage, maxTokens, events),
 		c.waitForChatWorkerEvent(session.ID, events),
@@ -836,12 +849,30 @@ func (c *chatScreen) handleChatWorkerEvent(msg chatWorkerEventMsg) tea.Cmd {
 		}
 		session.PendingStatus = label
 		session.PendingSteps = appendPendingStep(session.PendingSteps, label, chatPendingStepLimit)
+		session.PendingTrace = appendPendingStep(session.PendingTrace, label, chatPendingTraceLimit)
+		if appendLiveProgressMessage(session, label) {
+			session.PendingProgressLive = true
+		}
 		c.ensureViewportForSession(session)
 		c.renderSession(session)
 		return next
 	case chatWorkerEventDelta:
 		delta := msg.Event.Delta
 		if delta == "" {
+			return next
+		}
+		if kind, detail, ok := parseChatStreamMeta(delta); ok {
+			label := c.normalizePendingLabel(renderChatStreamMetaLabel(kind, detail))
+			if label != "" {
+				session.PendingStatus = label
+				session.PendingSteps = appendPendingStep(session.PendingSteps, label, chatPendingStepLimit)
+				session.PendingTrace = appendPendingStep(session.PendingTrace, label, chatPendingTraceLimit)
+				if appendLiveProgressMessage(session, label) {
+					session.PendingProgressLive = true
+				}
+				c.ensureViewportForSession(session)
+				c.renderSession(session)
+			}
 			return next
 		}
 		if len(session.Messages) == 0 || session.Messages[len(session.Messages)-1].Role != "assistant" {
@@ -883,7 +914,9 @@ func (c *chatScreen) handleChatWorkerClosed(msg chatWorkerClosedMsg) tea.Cmd {
 	session.Pending = false
 	session.PendingStatus = ""
 	session.PendingSteps = nil
+	session.PendingTrace = nil
 	session.PendingStreamed = false
+	session.PendingProgressLive = false
 	c.ensureViewportForSession(session)
 	c.logWarn("tui chat worker closed before completion", "session_id", msg.SessionID)
 	c.renderSession(session)
@@ -907,6 +940,7 @@ func (c *chatScreen) runCompletionWorker(session *chatSession, userMessage strin
 		ctx := context.Background()
 		if session.Kind == chatKindGraph {
 			prompt := buildChatPrompt(session, userMessage, nil)
+			prompt = trimChatPromptToTokenBudget(prompt, session.Model, c.configuredPromptTokenLimit())
 			response, err := c.service.MCPChatCompletion(ctx, MCPChatRequest{
 				SessionID:   session.ID,
 				InstanceIDs: append([]string{}, session.MCPServers...),
@@ -927,6 +961,7 @@ func (c *chatScreen) runCompletionWorker(session *chatSession, userMessage strin
 			return nil
 		}
 		prompt := buildChatPrompt(session, userMessage, nil)
+		prompt = trimChatPromptToTokenBudget(prompt, session.Model, c.configuredPromptTokenLimit())
 		response, err := c.service.ChatCompletion(ctx, ChatRequest{
 			ProviderRef: session.Provider,
 			Model:       session.Model,
@@ -960,7 +995,7 @@ func (c *chatScreen) waitForChatWorkerEvent(sessionID string, stream <-chan chat
 	}
 }
 
-// emitChatWorkerProgress enqueues one progress update without blocking the worker.
+// emitChatWorkerProgress enqueues one progress update.
 func (c *chatScreen) emitChatWorkerProgress(events chan<- chatWorkerEvent, progress MCPChatProgress) {
 	if c == nil || events == nil {
 		return
@@ -969,10 +1004,7 @@ func (c *chatScreen) emitChatWorkerProgress(events chan<- chatWorkerEvent, progr
 	if label == "" {
 		label = "Running MCP tools..."
 	}
-	select {
-	case events <- chatWorkerEvent{Kind: chatWorkerEventProgress, Progress: label}:
-	default:
-	}
+	c.emitChatWorkerEvent(events, chatWorkerEvent{Kind: chatWorkerEventProgress, Progress: label})
 }
 
 // emitChatWorkerDelta enqueues one streamed response chunk and preserves ordering.
@@ -983,7 +1015,7 @@ func (c *chatScreen) emitChatWorkerDelta(events chan<- chatWorkerEvent, delta st
 	if delta == "" {
 		return
 	}
-	events <- chatWorkerEvent{Kind: chatWorkerEventDelta, Delta: delta}
+	c.emitChatWorkerEvent(events, chatWorkerEvent{Kind: chatWorkerEventDelta, Delta: delta})
 }
 
 // emitChatWorkerDone enqueues the terminal worker event.
@@ -991,11 +1023,22 @@ func (c *chatScreen) emitChatWorkerDone(events chan<- chatWorkerEvent, response 
 	if c == nil || events == nil {
 		return
 	}
-	events <- chatWorkerEvent{
+	c.emitChatWorkerEvent(events, chatWorkerEvent{
 		Kind:     chatWorkerEventDone,
 		Response: response,
 		Err:      err,
+	})
+}
+
+// emitChatWorkerEvent sends one worker event while guarding against closed-channel panics.
+func (c *chatScreen) emitChatWorkerEvent(events chan<- chatWorkerEvent, event chatWorkerEvent) {
+	if c == nil || events == nil {
+		return
 	}
+	defer func() {
+		_ = recover()
+	}()
+	events <- event
 }
 
 // configuredMaxTokens returns the chat output token cap from config.
@@ -1010,17 +1053,34 @@ func (c *chatScreen) configuredMaxTokens() int {
 	return configured
 }
 
+// configuredPromptTokenLimit returns the configured chat prompt input token budget.
+func (c *chatScreen) configuredPromptTokenLimit() int {
+	if c == nil || c.service == nil {
+		return core.DefaultChatPromptTokenLimit
+	}
+	configured := c.service.Config().Chat.PromptTokenLimit
+	if configured <= 0 {
+		return core.DefaultChatPromptTokenLimit
+	}
+	return configured
+}
+
 func (c *chatScreen) handleChatResponse(msg chatResponseMsg) tea.Cmd {
 	session := c.store.sessionByID(msg.SessionID)
 	if session == nil {
 		c.logWarn("tui chat response dropped; session missing", "session_id", msg.SessionID)
 		return nil
 	}
+	pendingStatus := strings.TrimSpace(session.PendingStatus)
+	pendingTrace := append([]string{}, session.PendingTrace...)
 	session.Pending = false
 	session.PendingStatus = ""
 	session.PendingSteps = nil
+	session.PendingTrace = nil
 	streamed := session.PendingStreamed
 	session.PendingStreamed = false
+	progressLive := session.PendingProgressLive
+	session.PendingProgressLive = false
 	c.ensureViewportForSession(session)
 	c.logDebug("tui chat response received", "session_id", msg.SessionID, "response_len", len(strings.TrimSpace(msg.Response)), "has_error", msg.Err != nil)
 	if msg.Err != nil {
@@ -1051,8 +1111,14 @@ func (c *chatScreen) handleChatResponse(msg chatResponseMsg) tea.Cmd {
 			last := len(session.Messages) - 1
 			session.Messages[last].Content = response
 		}
+		if !progressLive {
+			appendCompletedProgressTrace(session, pendingStatus, pendingTrace)
+		}
 		c.renderSession(session)
 		return nil
+	}
+	if !progressLive {
+		appendCompletedProgressTrace(session, pendingStatus, pendingTrace)
 	}
 	session.Messages = append(session.Messages, chatMessage{Role: "assistant", Content: ""})
 	c.stream = &chatStreamState{
@@ -1173,8 +1239,11 @@ func (c *chatScreen) renderSession(session *chatSession) {
 	var chunks []string
 	for _, message := range session.Messages {
 		label := "Assistant"
-		if message.Role == "user" {
+		switch message.Role {
+		case "user":
 			label = "You"
+		case "progress":
+			label = "Planner"
 		}
 		content := fmt.Sprintf("**%s:**\n\n%s", label, message.Content)
 		rendered, err := c.renderer.Render(content)
@@ -1298,6 +1367,124 @@ func appendPendingStep(steps []string, label string, max int) []string {
 	return append([]string{}, next[len(next)-max:]...)
 }
 
+// appendLiveProgressMessage persists one in-flight progress row into visible chat history.
+func appendLiveProgressMessage(session *chatSession, label string) bool {
+	if session == nil || session.Kind != chatKindGraph {
+		return false
+	}
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return false
+	}
+	if len(session.Messages) > 0 {
+		last := session.Messages[len(session.Messages)-1]
+		if strings.TrimSpace(strings.ToLower(last.Role)) == "progress" && strings.TrimSpace(last.Content) == label {
+			return false
+		}
+	}
+	session.Messages = append(session.Messages, chatMessage{
+		Role:    "progress",
+		Content: label,
+	})
+	return true
+}
+
+// appendCompletedProgressTrace persists one bounded progress trace into chat history.
+func appendCompletedProgressTrace(session *chatSession, pendingStatus string, pendingTrace []string) {
+	if session == nil || session.Kind != chatKindGraph {
+		return
+	}
+	content := completedProgressTraceText(pendingStatus, pendingTrace)
+	if content == "" {
+		return
+	}
+	if len(session.Messages) > 0 {
+		last := session.Messages[len(session.Messages)-1]
+		if strings.TrimSpace(strings.ToLower(last.Role)) == "progress" && strings.TrimSpace(last.Content) == strings.TrimSpace(content) {
+			return
+		}
+	}
+	session.Messages = append(session.Messages, chatMessage{
+		Role:    "progress",
+		Content: content,
+	})
+}
+
+// completedProgressTraceText renders one user-visible progress transcript block.
+func completedProgressTraceText(pendingStatus string, pendingTrace []string) string {
+	lines := make([]string, 0, len(pendingTrace)+2)
+	lines = append(lines, "Execution trace")
+	for _, step := range pendingTrace {
+		step = strings.TrimSpace(step)
+		if step == "" {
+			continue
+		}
+		lines = append(lines, "- "+step)
+	}
+	pendingStatus = strings.TrimSpace(pendingStatus)
+	if pendingStatus != "" {
+		if len(lines) == 1 || !strings.EqualFold(strings.TrimPrefix(lines[len(lines)-1], "- "), pendingStatus) {
+			lines = append(lines, "- "+pendingStatus)
+		}
+	}
+	if len(lines) <= 1 {
+		return ""
+	}
+	return strings.Join(lines, "\n")
+}
+
+// parseChatStreamMeta parses non-text stream metadata payloads.
+func parseChatStreamMeta(delta string) (string, string, bool) {
+	delta = strings.TrimSpace(delta)
+	if !strings.HasPrefix(delta, chatStreamMetaPrefix) {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(delta, chatStreamMetaPrefix)
+	end := strings.Index(rest, chatStreamMetaSuffix)
+	if end <= 0 {
+		return "", "", false
+	}
+	kind := strings.TrimSpace(rest[:end])
+	detail := strings.TrimSpace(rest[end+1:])
+	if kind == "" {
+		return "", "", false
+	}
+	return kind, detail, true
+}
+
+// renderChatStreamMetaLabel converts stream metadata chunks into progress labels.
+func renderChatStreamMetaLabel(kind string, detail string) string {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	detail = strings.TrimSpace(detail)
+	switch kind {
+	case "reasoning":
+		if detail == "" {
+			return "Reasoning..."
+		}
+		return "Reasoning: " + detail
+	case "tool_input":
+		if detail == "" {
+			return "Streaming tool input..."
+		}
+		return "Tool input: " + detail
+	case "tool_call":
+		if detail == "" {
+			return "Calling tool..."
+		}
+		return "Tool call: " + detail
+	case "tool_result":
+		if detail == "" {
+			return "Tool returned output..."
+		}
+		return "Tool result: " + detail
+	default:
+		if detail == "" {
+			return "Streaming intermediate output..."
+		}
+		return detail
+	}
+}
+
 func buildChatPrompt(session *chatSession, userMessage string, context []SearchResult) string {
 	var builder strings.Builder
 	switch session.Kind {
@@ -1334,11 +1521,15 @@ func buildChatPrompt(session *chatSession, userMessage string, context []SearchR
 	}
 	builder.WriteString("Conversation:\n")
 	for _, message := range session.Messages {
-		role := message.Role
-		if role == "" {
-			role = "User"
-		} else {
-			role = strings.ToUpper(role[:1]) + role[1:]
+		normalizedRole := strings.ToLower(strings.TrimSpace(message.Role))
+		if normalizedRole == "progress" {
+			// Keep progress/control traces visible in UI history, but do not feed
+			// control transcript rows back into model prompts.
+			continue
+		}
+		role := "User"
+		if normalizedRole != "" {
+			role = strings.ToUpper(normalizedRole[:1]) + normalizedRole[1:]
 		}
 		_, _ = fmt.Fprintf(&builder, "%s: %s\n", role, message.Content)
 	}
