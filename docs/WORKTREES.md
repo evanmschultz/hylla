@@ -37,13 +37,13 @@ Sibling layout (Justfile default):
 Create a new branch worktree from current `HEAD`:
 
 ```
-just worktree-add feature-x worktree_root=.worktrees
+just worktree-add feature-x .worktrees
 ```
 
 Add an existing local branch:
 
 ```
-just worktree-add-existing bugfix-123 worktree_root=.worktrees
+just worktree-add-existing bugfix-123 .worktrees
 ```
 
 Raw Git equivalent:
@@ -141,14 +141,59 @@ git worktree prune
 
 ## Justfile helpers (optional)
 
-These default to `../hylla.worktrees`. Override with
-`worktree_root=/path/to/worktrees` (for example, `worktree_root=.worktrees`):
+These default to `../hylla.worktrees`.
+
+### Just recipe argument order (important)
+
+`just worktree-*` recipe arguments are positional.
+
+Do not pass recipe arguments as `key=value` text.
+
+Wrong:
+
+```
+just worktree-add tui start_point=main
+```
+
+That invocation is interpreted positionally as:
+
+- `branch=tui`
+- `worktree_root=start_point=main`
+- `start_point=""`
+
+Correct examples:
+
+- Default root (`../hylla.worktrees`) from current `HEAD`:
+
+```
+just worktree-add tui
+```
+
+- In-repo root:
+
+```
+just worktree-add tui .worktrees
+```
+
+- In-repo root with explicit start point:
+
+```
+just worktree-add tui .worktrees main
+```
+
+- Existing branch in in-repo root:
+
+```
+just worktree-add-existing tui .worktrees
+```
+
+Common helper usage:
 
 ```
 just worktree-add feature-x
 just worktree-add-existing bugfix-123
-just worktree-add-remote release-1.2 remote=origin
-just worktree-add-detach review-123 commit=<commit>
+just worktree-add-remote release-1.2 origin
+just worktree-add-detach review-123 <commit>
 just worktree-list
 just worktree-remove feature-x
 just worktree-prune
@@ -157,7 +202,7 @@ just worktree-prune
 Pattern B usage from `.worktrees/main`:
 
 ```
-just worktree-add feature-x worktree_root=..
+just worktree-add feature-x ..
 just worktree-list
 ```
 
