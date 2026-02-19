@@ -87,6 +87,11 @@ Arguments:
 
 Response: Results array with dedupe metadata and raw query responses.
 
+Defaults:
+
+- `node_type` defaults to `block` when omitted.
+- `search_types` auto-selects from provided inputs (keyword and/or vector).
+
 ### hylla.search.keyword
 
 Purpose: Keyword search across summaries/docstrings/content.
@@ -101,6 +106,10 @@ Arguments:
 - `graph_ref` (string, optional): Graph registry key.
 
 Response: Results array with dedupe metadata and raw query response.
+
+Defaults:
+
+- `node_type` defaults to `block` when omitted.
 
 ### hylla.search.vector
 
@@ -118,6 +127,18 @@ Arguments:
 - `graph_ref` (string, optional): Graph registry key.
 
 Response: Results array with dedupe metadata and raw query response.
+
+Defaults:
+
+- `node_type` defaults to `block` when omitted.
+
+Query orchestration note:
+
+- `hylla.search.keyword`, `hylla.graph.nav`, and `hylla.search.vector` are separate tool calls.
+- For code investigation, the default recommended flow is:
+  1. `hylla.search.keyword`
+  2. `hylla.graph.nav`
+  3. `hylla.search.vector`
 
 ### hylla.refs.find
 

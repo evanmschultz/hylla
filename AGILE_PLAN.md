@@ -124,6 +124,8 @@ Status: Complete (2026-01-31)
     - Multi-instance: make it easy to run multiple Dgraph instances (ports + graph_dir) and point the MCP registry
       at multiple endpoints simultaneously; document “named instances” + port templates for local dev. In progress:
       the TUI supports multiple Dgraph containers and MCP servers per session.
+      Runtime MCP registry entries are now pruned when instances stop (running-only state), and TUI startup
+      auto-attaches reachable preexisting local MCP servers.
     - Dogfood blocker (2026-02-16): graph chat planner can loop on tool calls and fail with `planner exceeded 8 steps`
       without returning a final answer. The current `Step x/8` flow is hardcoded, so the UI always implies exactly
       8 planner steps regardless of task complexity. Replace this with dynamic planning limits/progress that reflect

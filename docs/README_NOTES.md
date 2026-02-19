@@ -69,6 +69,11 @@ Notes:
   a different port.
 - MCP logs are viewable in a scrollable screen; press `s` there to stop a
   running MCP server.
+- The TUI auto-attaches reachable MCP servers already running from other local
+  Hylla processes (`hylla mcp`) and shows them in the runtime process list.
+- Attached external MCP instances are read-only from the TUI (stop from the
+  owning process), and their log pane is bootstrapped from the configured
+  Hylla log file.
 - LLM overrides in the TUI use the allowlisted models from
   `resources/llm/structured_models.json`, plus a Custom option.
 
@@ -88,6 +93,9 @@ Hylla stores runtime files under the user home by default:
 
 - `~/.hylla/.env` holds API keys and is loaded on startup if the same key is not
   already present in your shell environment.
+- `~/.hylla/runtime/mcp_instances.json` stores MCP runtime endpoint state used
+  for local process discovery/attachment. Entries are running-only; stale or
+  stopped instances are pruned automatically.
 - Override the base directory with `HYLLA_HOME=/path/to/dir`.
 
 Temporary GitHub clones (for ingest) are stored under the OS user cache dir:

@@ -249,6 +249,10 @@ References:
 - Guardrails are mandatory: explicit limits required, hard cap of 50 unique
   nodes per response, capped recurse depth, timeouts, and cost budgets.
 - MCP transport uses Streamable HTTP; stdio is not supported.
+- Search tools (`hylla.search`, `hylla.search.keyword`, `hylla.search.vector`)
+  default `node_type` to `block` when omitted to keep code retrieval block-first.
+- Keyword search, graph navigation, and vector similarity are composed as
+  separate MCP tool calls (not a single combined query primitive).
 - `expand(_all_)` is allowed only through helper operations; ad-hoc DQL must
   request explicit fields.
 - Multi-graph selection is explicit when multiple graphs are configured.
