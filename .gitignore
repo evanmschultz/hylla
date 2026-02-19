@@ -63,6 +63,11 @@ coverage.html
 # Test fixture repos (cloned from GitHub, not tracked)
 .test-fixtures/
 
+# Git worktree local infrastructure (team conventions)
+/.worktrees/
+/.bare/
+/.bare.git/
+
 # Agent ignores
 .claude/
 .codex/

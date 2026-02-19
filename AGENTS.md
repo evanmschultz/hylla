@@ -29,9 +29,11 @@ You are a senior Go dev. YOU ALWAYS:
 ## Worktrees (Optional)
 
 - Git worktrees are recommended for parallel branch work but are not required.
-- Codex should be launched from the main worktree (repo root).
+- Choose a supported worktree layout from `docs/WORKTREES.md` (Pattern A in-place non-bare, or Pattern B bare-control).
+- Launch Codex from the main development worktree for your chosen pattern (`repo root` for Pattern A, `.worktrees/main` for Pattern B).
+- Pattern B requires a one-time manual bootstrap from the bare control root before `just worktree-*` commands are available from `.worktrees/main`.
 - When working on a branch, `cd` into that worktree to edit, test, and commit.
-- Use `just worktree-*` helpers (see `docs/WORKTREES.md`) if you want a standard layout.
+- Use `just worktree-*` helpers from `docs/WORKTREES.md` for standard commands and path conventions.
 
 ## Tech Stack
 

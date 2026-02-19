@@ -2,6 +2,27 @@
 
 This file captures short explanations we can later fold into the README and docs.
 
+## Worktree quick start
+
+Worktrees are recommended for parallel branch work. Team-supported patterns and
+full commands are documented in `docs/WORKTREES.md`.
+
+Quick options:
+
+- Pattern A (in-place, non-bare): keep repo root checked out and create branch
+  worktrees under `/.worktrees/<branch>` (or sibling `../hylla.worktrees/<branch>`).
+- Pattern B (bare control): keep a bare control repo (for example `/.bare/`)
+  and put all branch checkouts under `/.worktrees/<branch>` including `main`.
+- Pattern B has a one-time manual bootstrap from the control root (raw `git`
+  commands), then day-to-day `just worktree-*` runs from `.worktrees/main`.
+
+Examples:
+
+```
+just worktree-add feature-x worktree_root=.worktrees
+just worktree-list
+```
+
 ## Why there are no Dgraph Dockerfiles (yet)
 
 We run Dgraph using official Docker images. For development and tests, the project
