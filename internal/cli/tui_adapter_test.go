@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/evanmschultz/hylla/internal/cli/tui"
 	"github.com/evanmschultz/hylla/internal/core"
@@ -89,8 +90,10 @@ func TestTUIDgraphGraphOptions_RunningContainers(t *testing.T) {
 		t.Fatalf("options length = %d, want 2", len(options))
 	}
 	gotAddrs := map[string]struct{}{}
+	gotNames := map[string]struct{}{}
 	for _, option := range options {
 		gotAddrs[option.Addr] = struct{}{}
+		gotNames[option.Name] = struct{}{}
 	}
 	if _, ok := gotAddrs["localhost:9080"]; !ok {
 		t.Fatalf("expected graph option for localhost:9080")
@@ -98,8 +101,98 @@ func TestTUIDgraphGraphOptions_RunningContainers(t *testing.T) {
 	if _, ok := gotAddrs["localhost:9180"]; !ok {
 		t.Fatalf("expected graph option for localhost:9180")
 	}
+	if _, ok := gotNames["local"]; !ok {
+		t.Fatalf("expected canonical graph option name local")
+	}
+	if _, ok := gotNames["alt"]; !ok {
+		t.Fatalf("expected canonical graph option name alt")
+	}
 	if len(service.session.graphAddrOverrides) != 2 {
 		t.Fatalf("graph overrides = %d, want 2", len(service.session.graphAddrOverrides))
+	}
+}
+
+// TestTUIDgraphGraphOptions_CanonicalizeContainerAlias verifies container-name aliases resolve to stable graph refs.
+func TestTUIDgraphGraphOptions_CanonicalizeContainerAlias(t *testing.T) {
+	original := listDgraphContainersFn
+	listDgraphContainersFn = func(_ context.Context) ([]dgraphContainerStatus, error) {
+		return []dgraphContainerStatus{
+			{
+				Name:   "hylla-dgraph",
+				Status: "Up 2 minutes",
+				Ports:  "0.0.0.0:8080->8080/tcp, 0.0.0.0:9080->9080/tcp",
+			},
+		}, nil
+	}
+	t.Cleanup(func() { listDgraphContainersFn = original })
+
+	config := core.Config{
+		Dgraph: core.DgraphConfig{Addr: "localhost:9080"},
+		Graphs: core.GraphRegistry{
+			"local":        {Backend: "dgraph", Addr: "localhost:9080"},
+			"hylla-dgraph": {Backend: "dgraph", Addr: "localhost:9080"},
+		},
+	}
+	service := newTUIService(&Runner{config: config})
+	options, err := service.DgraphGraphOptions(context.Background())
+	if err != nil {
+		t.Fatalf("DgraphGraphOptions: %v", err)
+	}
+	if len(options) != 1 {
+		t.Fatalf("options length = %d, want 1", len(options))
+	}
+	if got := options[0].Name; got != "local" {
+		t.Fatalf("option name = %q, want %q", got, "local")
+	}
+	if got := service.session.graphAddrOverrides["local"]; got != "localhost:9080" {
+		t.Fatalf("local override = %q, want %q", got, "localhost:9080")
+	}
+	if _, ok := service.session.graphAddrOverrides["hylla-dgraph"]; ok {
+		t.Fatalf("unexpected hylla-dgraph override alias persisted")
+	}
+}
+
+// TestTUIDgraphGraphOptions_IgnoreUnconfiguredContainers verifies strict address mapping ignores unrelated containers.
+func TestTUIDgraphGraphOptions_IgnoreUnconfiguredContainers(t *testing.T) {
+	original := listDgraphContainersFn
+	listDgraphContainersFn = func(_ context.Context) ([]dgraphContainerStatus, error) {
+		return []dgraphContainerStatus{
+			{
+				Name:   "hylla-dgraph",
+				Status: "Up 9 hours",
+				Ports:  "0.0.0.0:8080->8080/tcp, 0.0.0.0:9080->9080/tcp",
+			},
+			{
+				Name:   "hylla-vhs-123",
+				Status: "Up 1 minute",
+				Ports:  "0.0.0.0:18080->8080/tcp, 0.0.0.0:19080->9080/tcp",
+			},
+		}, nil
+	}
+	t.Cleanup(func() { listDgraphContainersFn = original })
+
+	config := core.Config{
+		Dgraph: core.DgraphConfig{Addr: "localhost:19080"},
+		Graphs: core.GraphRegistry{
+			"local": {Backend: "dgraph", Addr: "localhost:19080"},
+		},
+	}
+	service := newTUIService(&Runner{config: config})
+	options, err := service.DgraphGraphOptions(context.Background())
+	if err != nil {
+		t.Fatalf("DgraphGraphOptions: %v", err)
+	}
+	if len(options) != 1 {
+		t.Fatalf("options length = %d, want 1", len(options))
+	}
+	if got := options[0].Name; got != "local" {
+		t.Fatalf("option name = %q, want %q", got, "local")
+	}
+	if got := options[0].Addr; got != "localhost:19080" {
+		t.Fatalf("option addr = %q, want %q", got, "localhost:19080")
+	}
+	if _, ok := service.session.graphAddrOverrides["hylla-dgraph"]; ok {
+		t.Fatalf("unexpected unrelated container override")
 	}
 }
 
@@ -163,6 +256,45 @@ func TestTUIService_ListDgraphContainers(t *testing.T) {
 	}
 	if containers[0].Ports == "" {
 		t.Fatalf("expected formatted ports")
+	}
+}
+
+// TestTUIService_ListDgraphContainers_StrictMapping verifies unrelated containers are filtered when config has explicit Dgraph addresses.
+func TestTUIService_ListDgraphContainers_StrictMapping(t *testing.T) {
+	original := listDgraphContainersFn
+	listDgraphContainersFn = func(_ context.Context) ([]dgraphContainerStatus, error) {
+		return []dgraphContainerStatus{
+			{
+				Name:   "hylla-dgraph",
+				Status: "Up 9 hours",
+				Ports:  "0.0.0.0:8080->8080/tcp, 0.0.0.0:9080->9080/tcp",
+			},
+			{
+				Name:   "hylla-vhs-123",
+				Status: "Up 1 minute",
+				Ports:  "0.0.0.0:18080->8080/tcp, 0.0.0.0:19080->9080/tcp",
+			},
+		}, nil
+	}
+	t.Cleanup(func() { listDgraphContainersFn = original })
+
+	service := newTUIService(&Runner{
+		config: core.Config{
+			Dgraph: core.DgraphConfig{Addr: "localhost:19080"},
+			Graphs: core.GraphRegistry{
+				"local": {Backend: "dgraph", Addr: "localhost:19080"},
+			},
+		},
+	})
+	containers, err := service.ListDgraphContainers(context.Background())
+	if err != nil {
+		t.Fatalf("ListDgraphContainers: %v", err)
+	}
+	if len(containers) != 1 {
+		t.Fatalf("containers length = %d, want 1", len(containers))
+	}
+	if got := containers[0].Name; got != "hylla-vhs-123" {
+		t.Fatalf("container name = %q, want %q", got, "hylla-vhs-123")
 	}
 }
 
@@ -454,6 +586,39 @@ func TestTruncateForLog(t *testing.T) {
 	}
 }
 
+// TestTruncateMCPToolOutput_TokenBudget verifies MCP tool output truncation respects token limits.
+func TestTruncateMCPToolOutput_TokenBudget(t *testing.T) {
+	full := strings.TrimSpace(strings.Repeat("alpha beta gamma delta epsilon zeta eta theta iota kappa ", 80))
+	fullTokens, err := mcpToolTokenCounter.countTokens(full)
+	if err != nil {
+		t.Skipf("token counter unavailable: %v", err)
+	}
+	if fullTokens <= 64 {
+		t.Fatalf("test fixture unexpectedly small (%d tokens)", fullTokens)
+	}
+	truncated := truncateMCPToolOutput(full, 64)
+	if truncated == full {
+		t.Fatalf("expected truncation for oversized payload")
+	}
+	if !strings.HasSuffix(truncated, "…") {
+		t.Fatalf("expected ellipsis suffix, got %q", truncated)
+	}
+	truncatedTokens, err := mcpToolTokenCounter.countTokens(truncated)
+	if err != nil {
+		t.Fatalf("count truncated tokens: %v", err)
+	}
+	if truncatedTokens > 64 {
+		t.Fatalf("truncated token count = %d, want <= 64", truncatedTokens)
+	}
+}
+
+// TestTruncateMCPToolOutput_NoBudget verifies non-positive budgets keep trimmed payload text.
+func TestTruncateMCPToolOutput_NoBudget(t *testing.T) {
+	if got := truncateMCPToolOutput("  hello  ", 0); got != "hello" {
+		t.Fatalf("truncateMCPToolOutput no budget = %q, want %q", got, "hello")
+	}
+}
+
 // TestMCPBaseURL verifies MCP endpoint URL normalization.
 func TestMCPBaseURL(t *testing.T) {
 	if got := mcpBaseURL(":8090", "/mcp"); got != "http://127.0.0.1:8090/mcp" {
@@ -489,6 +654,76 @@ func TestNormalizedGraphRefs(t *testing.T) {
 	}
 }
 
+// TestCanonicalDgraphAddrKey verifies loopback aliases resolve to a stable address key.
+func TestCanonicalDgraphAddrKey(t *testing.T) {
+	localhost := canonicalDgraphAddrKey("localhost:9080")
+	if localhost == "" {
+		t.Fatalf("expected canonical key for localhost")
+	}
+	if got := canonicalDgraphAddrKey("127.0.0.1:9080"); got != localhost {
+		t.Fatalf("canonical loopback key mismatch: %q vs %q", got, localhost)
+	}
+	if got := canonicalDgraphAddrKey("dgraph://0.0.0.0:9080"); got != localhost {
+		t.Fatalf("canonical docker host key mismatch: %q vs %q", got, localhost)
+	}
+	if got := canonicalDgraphAddrKey("not-an-addr"); got != "" {
+		t.Fatalf("expected empty key for invalid addr, got %q", got)
+	}
+}
+
+// TestPreferredDgraphGraphRefForAddr verifies canonical graph-ref preference ordering by address.
+func TestPreferredDgraphGraphRefForAddr(t *testing.T) {
+	config := core.Config{
+		Dgraph: core.DgraphConfig{Addr: "localhost:9080"},
+		MCP:    core.MCPConfig{DefaultGraph: "local"},
+		Graphs: core.GraphRegistry{
+			"local":        {Backend: "dgraph", Addr: "localhost:9080"},
+			"hylla-dgraph": {Backend: "dgraph", Addr: "localhost:9080"},
+			"alt":          {Backend: "dgraph", Addr: "localhost:9180"},
+		},
+	}
+	if got := preferredDgraphGraphRefForAddr(config, "127.0.0.1:9080", "hylla-dgraph"); got != "local" {
+		t.Fatalf("preferred graph ref = %q, want %q", got, "local")
+	}
+	if got := preferredDgraphGraphRefForAddr(config, "localhost:9180", "hylla-dgraph-alt"); got != "alt" {
+		t.Fatalf("preferred graph ref = %q, want %q", got, "alt")
+	}
+	if got := preferredDgraphGraphRefForAddr(config, "localhost:9999", "hylla-dgraph-extra"); got != "hylla-dgraph-extra" {
+		t.Fatalf("preferred fallback graph ref = %q, want %q", got, "hylla-dgraph-extra")
+	}
+	if got := preferredDgraphGraphRefForAddr(config, "localhost:9999", ""); got != "" {
+		t.Fatalf("preferred graph ref with empty fallback = %q, want empty", got)
+	}
+}
+
+// TestHasConfiguredDgraphAddr verifies configured Dgraph-address detection.
+func TestHasConfiguredDgraphAddr(t *testing.T) {
+	if !hasConfiguredDgraphAddr(core.Config{Dgraph: core.DgraphConfig{Addr: "localhost:9080"}}) {
+		t.Fatalf("expected configured address for dgraph.addr")
+	}
+	if hasConfiguredDgraphAddr(core.Config{Dgraph: core.DgraphConfig{Addr: ""}}) {
+		t.Fatalf("expected no configured address for empty config")
+	}
+}
+
+// TestCanonicalMCPGraphRefs verifies selected MCP graph refs are normalized to stable keys.
+func TestCanonicalMCPGraphRefs(t *testing.T) {
+	service := newTUIService(&Runner{
+		config: core.Config{
+			Dgraph: core.DgraphConfig{Addr: "localhost:9080"},
+			Graphs: core.GraphRegistry{
+				"local":        {Backend: "dgraph", Addr: "localhost:9080"},
+				"hylla-dgraph": {Backend: "dgraph", Addr: "localhost:9080"},
+				"alt":          {Backend: "dgraph", Addr: "localhost:9180"},
+			},
+		},
+	})
+	got := service.canonicalMCPGraphRefs([]string{"hylla-dgraph", "alt", "local"})
+	if strings.Join(got, ",") != "local,alt" {
+		t.Fatalf("canonicalMCPGraphRefs = %#v", got)
+	}
+}
+
 // TestDedupeStringList verifies value deduplication and trimming.
 func TestDedupeStringList(t *testing.T) {
 	got := dedupeStringList([]string{" a ", "a", "b", ""})
@@ -501,6 +736,98 @@ func TestDedupeStringList(t *testing.T) {
 func TestInitializeMCPClient_Nil(t *testing.T) {
 	if err := initializeMCPClient(context.Background(), nil); err == nil {
 		t.Fatalf("expected nil client error")
+	}
+}
+
+// TestWaitForMCPServerReady_RetriesUntilReady verifies startup readiness probes retry transient handshake failures.
+func TestWaitForMCPServerReady_RetriesUntilReady(t *testing.T) {
+	originalFactory := newMCPToolClient
+	t.Cleanup(func() { newMCPToolClient = originalFactory })
+	attempts := 0
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		attempts++
+		if attempts < 3 {
+			return &stubMCPClient{initErr: fmt.Errorf("not ready")}, nil
+		}
+		return &stubMCPClient{
+			initResult: &mcp.InitializeResult{},
+			listToolsResult: &mcp.ListToolsResult{
+				Tools: []mcp.Tool{{Name: "hylla.graph.list"}},
+			},
+		}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := waitForMCPServerReady(ctx, "mcp-01", "http://127.0.0.1:8090/mcp", make(chan error, 1)); err != nil {
+		t.Fatalf("waitForMCPServerReady: %v", err)
+	}
+	if attempts < 3 {
+		t.Fatalf("expected readiness retries, got %d attempt(s)", attempts)
+	}
+}
+
+// TestWaitForMCPServerReady_ServerExit verifies readiness probing reports early server exit.
+func TestWaitForMCPServerReady_ServerExit(t *testing.T) {
+	originalFactory := newMCPToolClient
+	t.Cleanup(func() { newMCPToolClient = originalFactory })
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return &stubMCPClient{initErr: fmt.Errorf("not ready")}, nil
+	}
+	errCh := make(chan error, 1)
+	errCh <- fmt.Errorf("synthetic exit")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := waitForMCPServerReady(ctx, "mcp-01", "http://127.0.0.1:8090/mcp", errCh)
+	if err == nil {
+		t.Fatalf("expected readiness error")
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "exited before readiness") {
+		t.Fatalf("unexpected readiness error: %v", err)
+	}
+}
+
+// TestOpenMCPToolSessions_RetryHandshake verifies chat MCP session discovery retries transient initialize failures.
+func TestOpenMCPToolSessions_RetryHandshake(t *testing.T) {
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	service.session.mcpInstances = []*mcpInstance{
+		{
+			ID:         "mcp-01",
+			ListenAddr: ":8090",
+			Endpoint:   "/mcp",
+			errCh:      make(chan error, 1),
+		},
+	}
+	originalFactory := newMCPToolClient
+	t.Cleanup(func() { newMCPToolClient = originalFactory })
+	attempts := 0
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		attempts++
+		if attempts == 1 {
+			return &stubMCPClient{initErr: fmt.Errorf("warming up")}, nil
+		}
+		return &stubMCPClient{
+			initResult: &mcp.InitializeResult{},
+			listToolsResult: &mcp.ListToolsResult{
+				Tools: []mcp.Tool{{Name: "hylla.graph.list"}},
+			},
+		}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	sessions, err := service.openMCPToolSessions(ctx, []string{"mcp-01"})
+	if err != nil {
+		t.Fatalf("openMCPToolSessions: %v", err)
+	}
+	t.Cleanup(func() { closeMCPToolSessions(sessions) })
+	if attempts < 2 {
+		t.Fatalf("expected retry attempts, got %d", attempts)
+	}
+	session := sessions["mcp-01"]
+	if session == nil {
+		t.Fatalf("expected mcp-01 session")
+	}
+	if _, ok := session.Tools["hylla.graph.list"]; !ok {
+		t.Fatalf("expected discovered hylla.graph.list tool")
 	}
 }
 
@@ -632,7 +959,7 @@ func TestRunPlannerCompletion_StructuredRetry(t *testing.T) {
 		if req.Schema != nil {
 			t.Fatalf("expected plain-text retry without schema")
 		}
-		return `{"action":"final","response":"ok","tool_calls":[]}`, nil
+		return `{"action":"final","response":"ok","tool_calls":[],"step":{"index":1,"total":1,"title":"final","done":true}}`, nil
 	}
 
 	schema := mcpToolPlannerSchema()
@@ -647,7 +974,7 @@ func TestRunPlannerCompletion_StructuredRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runPlannerCompletion: %v", err)
 	}
-	if response != `{"action":"final","response":"ok","tool_calls":[]}` {
+	if response != `{"action":"final","response":"ok","tool_calls":[],"step":{"index":1,"total":1,"title":"final","done":true}}` {
 		t.Fatalf("response = %q", response)
 	}
 	if callCount != 2 {
@@ -685,7 +1012,7 @@ func TestRunMCPToolLoop_UsesConfiguredMaxTokens(t *testing.T) {
 	requestedMaxTokens := 0
 	tuiChatCompletion = func(_ *tuiService, _ context.Context, req tui.ChatRequest) (string, error) {
 		requestedMaxTokens = req.MaxTokens
-		return `{"action":"final","response":"ok","tool_calls":[]}`, nil
+		return `{"action":"final","response":"ok","tool_calls":[],"step":{"index":1,"total":1,"title":"final","done":true}}`, nil
 	}
 
 	response, err := service.runMCPToolLoop(
@@ -742,9 +1069,9 @@ func TestRunMCPToolLoop_RetriesPlaceholderFinal(t *testing.T) {
 		callCount++
 		prompts = append(prompts, req.Prompt)
 		if callCount == 1 {
-			return `{"action":"final","response":"I'll return the available MCP tools and explain how to use hylla.graph.list to list graphs.","tool_calls":[]}`, nil
+			return `{"action":"final","response":"I'll return the available MCP tools and explain how to use hylla.graph.list to list graphs.","tool_calls":[],"step":{"index":1,"total":2,"title":"draft final","done":true}}`, nil
 		}
-		return `{"action":"final","response":"Available MCP tools: hylla.graph.list.","tool_calls":[]}`, nil
+		return `{"action":"final","response":"Available MCP tools: hylla.graph.list.","tool_calls":[],"step":{"index":2,"total":2,"title":"final","done":true}}`, nil
 	}
 
 	response, err := service.runMCPToolLoop(
@@ -774,6 +1101,62 @@ func TestRunMCPToolLoop_RetriesPlaceholderFinal(t *testing.T) {
 	}
 }
 
+// TestRunMCPToolLoop_ExtendsBudgetAfterHintedSingleStepPlaceholder verifies one-step hints still allow retry after placeholder finals.
+func TestRunMCPToolLoop_ExtendsBudgetAfterHintedSingleStepPlaceholder(t *testing.T) {
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	service.session.mcpInstances = []*mcpInstance{
+		{
+			ID:         "mcp-01",
+			ListenAddr: ":8090",
+			Endpoint:   "/mcp",
+			errCh:      make(chan error, 1),
+		},
+	}
+
+	clientFactory := newMCPToolClient
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return &stubMCPClient{
+			initResult: &mcp.InitializeResult{},
+			listToolsResult: &mcp.ListToolsResult{
+				Tools: []mcp.Tool{
+					{Name: "hylla.graph.list"},
+				},
+			},
+		}, nil
+	}
+	t.Cleanup(func() { newMCPToolClient = clientFactory })
+
+	chatFn := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = chatFn })
+	callCount := 0
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, req tui.ChatRequest) (string, error) {
+		callCount++
+		if callCount == 1 {
+			return `{"action":"final","response":"I can do that now.","tool_calls":[],"step":{"index":1,"total":1,"title":"draft final","done":true}}`, nil
+		}
+		return `{"action":"final","response":"Final grounded answer.","tool_calls":[],"step":{"index":2,"total":2,"title":"final","done":true}}`, nil
+	}
+
+	response, err := service.runMCPToolLoop(
+		context.Background(),
+		tui.MCPChatRequest{
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+		},
+		[]string{"mcp-01"},
+		"summarize the graph",
+	)
+	if err != nil {
+		t.Fatalf("runMCPToolLoop: %v", err)
+	}
+	if !strings.Contains(response, "Final grounded answer.") {
+		t.Fatalf("response = %q", response)
+	}
+	if callCount != 2 {
+		t.Fatalf("call count = %d, want 2", callCount)
+	}
+}
+
 // TestRunPlannerCompletion_UsesStructuredModeForToolObjectMode verifies planner schema mode still runs for tool object_mode.
 func TestRunPlannerCompletion_UsesStructuredModeForToolObjectMode(t *testing.T) {
 	config := core.DefaultConfig()
@@ -794,7 +1177,7 @@ func TestRunPlannerCompletion_UsesStructuredModeForToolObjectMode(t *testing.T) 
 		if req.Schema != nil {
 			usedSchema = true
 		}
-		return `{"action":"final","response":"ok","tool_calls":[]}`, nil
+		return `{"action":"final","response":"ok","tool_calls":[],"step":{"index":1,"total":1,"title":"final","done":true}}`, nil
 	}
 
 	schema := mcpToolPlannerSchema()
@@ -856,7 +1239,7 @@ func TestRunMCPToolLoop_SynthesizesFinalAfterRepeatedToolCalls(t *testing.T) {
 			sawSynthesis = true
 			return "Final answer from synthesized MCP output.", nil
 		}
-		return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.graph.list","arguments":{}}]}`, nil
+		return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.graph.list","arguments":{"graph_ref":"local"}}],"step":{"index":1,"total":2,"title":"list graphs","done":false}}`, nil
 	}
 
 	response, err := service.runMCPToolLoop(
@@ -946,8 +1329,151 @@ func TestRunMCPToolLoop_UsesDeterministicRepoListIntent(t *testing.T) {
 	}
 }
 
-// TestRunMCPToolLoop_ReusesSessionHistoryAcrossTurns verifies tool evidence persists per chat session.
-func TestRunMCPToolLoop_ReusesSessionHistoryAcrossTurns(t *testing.T) {
+// TestRunMCPToolLoop_RepoOverviewAutoRecoversMissingRepoRef verifies repo.overview planning can auto-hydrate repo_ref via repo.list.
+func TestRunMCPToolLoop_RepoOverviewAutoRecoversMissingRepoRef(t *testing.T) {
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	service.session.mcpInstances = []*mcpInstance{
+		{
+			ID:         "mcp-01",
+			ListenAddr: ":8090",
+			Endpoint:   "/mcp",
+			Options:    mcpOptions{GraphRefs: []string{"local"}},
+			errCh:      make(chan error, 1),
+		},
+	}
+
+	stub := &stubMCPClient{
+		initResult: &mcp.InitializeResult{},
+		listToolsResult: &mcp.ListToolsResult{
+			Tools: []mcp.Tool{
+				{Name: "hylla.repo.list"},
+				{Name: "hylla.repo.overview"},
+			},
+		},
+		callResults: []*mcp.CallToolResult{
+			{
+				Content: []mcp.Content{
+					mcp.NewTextContent(`{"graph_ref":"local","repos":[{"repo_ref":"github.com/charmbracelet/fang@v0.4.3"}],"count":1}`),
+				},
+			},
+			{
+				Content: []mcp.Content{
+					mcp.NewTextContent(`{"graph_ref":"local","response":{"metadata":[{"repo_ref":"github.com/charmbracelet/fang@v0.4.3"}]}}`),
+				},
+			},
+		},
+	}
+	clientFactory := newMCPToolClient
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return stub, nil
+	}
+	t.Cleanup(func() { newMCPToolClient = clientFactory })
+
+	chatFn := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = chatFn })
+	callCount := 0
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, _ tui.ChatRequest) (string, error) {
+		callCount++
+		if callCount == 1 {
+			return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.repo.overview","arguments":{}}],"step":{"index":1,"total":1,"title":"run repo overview","done":false},"step_budget_hint":1}`, nil
+		}
+		return `{"action":"final","response":"Fang is a CLI framework for Go apps.","tool_calls":[],"step":{"index":2,"total":2,"title":"final","done":true}}`, nil
+	}
+
+	response, err := service.runMCPToolLoop(
+		context.Background(),
+		tui.MCPChatRequest{
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+			MaxTokens:   2048,
+		},
+		[]string{"mcp-01"},
+		"what does github.com/charmbracelet/fang do?",
+	)
+	if err != nil {
+		t.Fatalf("runMCPToolLoop: %v", err)
+	}
+	if !strings.Contains(response, "Fang is a CLI framework") {
+		t.Fatalf("response = %q", response)
+	}
+	if callCount != 2 {
+		t.Fatalf("planner call count = %d, want 2", callCount)
+	}
+	if len(stub.calls) != 2 {
+		t.Fatalf("tool calls = %d, want 2", len(stub.calls))
+	}
+	if got := stub.calls[0].Params.Name; got != "hylla.repo.list" {
+		t.Fatalf("first tool call = %q, want %q", got, "hylla.repo.list")
+	}
+	if got := stub.calls[1].Params.Name; got != "hylla.repo.overview" {
+		t.Fatalf("second tool call = %q, want %q", got, "hylla.repo.overview")
+	}
+	secondArgs, _ := stub.calls[1].Params.Arguments.(map[string]any)
+	if got := strings.TrimSpace(mcpToolArgString(secondArgs, "repo_ref")); got != "github.com/charmbracelet/fang@v0.4.3" {
+		t.Fatalf("repo_ref = %q, want %q", got, "github.com/charmbracelet/fang@v0.4.3")
+	}
+}
+
+// TestRunMCPToolLoop_PersistentPlaceholderSynthesisReturnsFallback verifies planner loops return a deterministic fallback instead of hard-failing.
+func TestRunMCPToolLoop_PersistentPlaceholderSynthesisReturnsFallback(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Chat.PlannerNoProgressLimit = 1
+	service := newTUIService(&Runner{config: config})
+	service.session.mcpInstances = []*mcpInstance{
+		{
+			ID:         "mcp-01",
+			ListenAddr: ":8090",
+			Endpoint:   "/mcp",
+			errCh:      make(chan error, 1),
+		},
+	}
+
+	clientFactory := newMCPToolClient
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return &stubMCPClient{
+			initResult: &mcp.InitializeResult{},
+			listToolsResult: &mcp.ListToolsResult{
+				Tools: []mcp.Tool{
+					{Name: "hylla.graph.list"},
+				},
+			},
+		}, nil
+	}
+	t.Cleanup(func() { newMCPToolClient = clientFactory })
+
+	chatFn := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = chatFn })
+	callCount := 0
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, req tui.ChatRequest) (string, error) {
+		callCount++
+		if strings.Contains(req.Prompt, "synthesis_reason:") {
+			return "I don't have tool output yet (tool_execution_history is empty).", nil
+		}
+		return `{"action":"final","response":"I can do that now.","tool_calls":[],"step":{"index":1,"total":1,"title":"draft final","done":true}}`, nil
+	}
+
+	response, err := service.runMCPToolLoop(
+		context.Background(),
+		tui.MCPChatRequest{
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+		},
+		[]string{"mcp-01"},
+		"describe this graph",
+	)
+	if err != nil {
+		t.Fatalf("runMCPToolLoop: %v", err)
+	}
+	if !strings.Contains(response, "No usable MCP tool results were produced in this turn.") {
+		t.Fatalf("response = %q", response)
+	}
+	if callCount != 3 {
+		t.Fatalf("call count = %d, want 3", callCount)
+	}
+}
+
+// TestRunMCPToolLoop_DoesNotReuseSessionHistoryAcrossTurns verifies planner history stays turn-scoped.
+func TestRunMCPToolLoop_DoesNotReuseSessionHistoryAcrossTurns(t *testing.T) {
 	service := newTUIService(&Runner{config: core.DefaultConfig()})
 	service.session.mcpInstances = []*mcpInstance{
 		{
@@ -980,12 +1506,12 @@ func TestRunMCPToolLoop_ReusesSessionHistoryAcrossTurns(t *testing.T) {
 		callCount++
 		switch callCount {
 		case 1:
-			return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.graph.list","arguments":{}}]}`, nil
+			return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.graph.list","arguments":{"graph_ref":"local"}}],"step":{"index":1,"total":2,"title":"list graphs","done":false}}`, nil
 		case 2:
-			return `{"action":"final","response":"graphs listed","tool_calls":[]}`, nil
+			return `{"action":"final","response":"graphs listed","tool_calls":[],"step":{"index":2,"total":2,"title":"final","done":true}}`, nil
 		default:
 			secondTurnPrompt = req.Prompt
-			return `{"action":"final","response":"reused history","tool_calls":[]}`, nil
+			return `{"action":"final","response":"fresh turn","tool_calls":[],"step":{"index":1,"total":1,"title":"final","done":true}}`, nil
 		}
 	}
 
@@ -1019,13 +1545,13 @@ func TestRunMCPToolLoop_ReusesSessionHistoryAcrossTurns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second runMCPToolLoop: %v", err)
 	}
-	if !strings.Contains(secondTurnPrompt, `"tool_name": "hylla.graph.list"`) {
-		t.Fatalf("second turn prompt missing persisted tool history: %q", secondTurnPrompt)
+	if !strings.Contains(secondTurnPrompt, "tool_execution_history:\n[]") {
+		t.Fatalf("second turn prompt should have empty turn-local tool history: %q", secondTurnPrompt)
 	}
 }
 
-// TestRunMCPToolLoop_DeterministicRepoListPersistsHistory verifies deterministic repo-list calls are retained in session history.
-func TestRunMCPToolLoop_DeterministicRepoListPersistsHistory(t *testing.T) {
+// TestRunMCPToolLoop_DeterministicRepoListStatelessAcrossTurns verifies deterministic repo-list calls stay stateless across turns.
+func TestRunMCPToolLoop_DeterministicRepoListStatelessAcrossTurns(t *testing.T) {
 	service := newTUIService(&Runner{config: core.DefaultConfig()})
 	service.session.mcpInstances = []*mcpInstance{
 		{
@@ -1080,12 +1606,23 @@ func TestRunMCPToolLoop_DeterministicRepoListPersistsHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runMCPToolLoop: %v", err)
 	}
-	history := service.loadMCPToolHistory("chat-02")
-	if len(history) == 0 {
-		t.Fatalf("expected deterministic repo-list call to persist history")
+	_, err = service.runMCPToolLoop(
+		context.Background(),
+		tui.MCPChatRequest{
+			SessionID:   "chat-02",
+			Query:       "list repos again",
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+			MaxTokens:   2048,
+		},
+		[]string{"mcp-01"},
+		"User: list repos again",
+	)
+	if err != nil {
+		t.Fatalf("second runMCPToolLoop: %v", err)
 	}
-	if got := history[len(history)-1].ToolName; got != "hylla.repo.list" {
-		t.Fatalf("last tool = %q, want %q", got, "hylla.repo.list")
+	if len(stub.calls) != 2 {
+		t.Fatalf("expected one repo.list call per turn, got %d total calls", len(stub.calls))
 	}
 }
 
@@ -1121,9 +1658,9 @@ func TestRunMCPToolLoop_ProgressStepNumbersIncrease(t *testing.T) {
 	tuiChatCompletion = func(_ *tuiService, _ context.Context, _ tui.ChatRequest) (string, error) {
 		callCount++
 		if callCount == 1 {
-			return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.graph.list","arguments":{}}]}`, nil
+			return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.graph.list","arguments":{"graph_ref":"local"}}],"step":{"index":1,"total":2,"title":"list graphs","done":false}}`, nil
 		}
-		return `{"action":"final","response":"done","tool_calls":[]}`, nil
+		return `{"action":"final","response":"done","tool_calls":[],"step":{"index":2,"total":2,"title":"final","done":true}}`, nil
 	}
 
 	progress := make([]string, 0, 8)
@@ -1277,20 +1814,25 @@ func TestResolvePlannerFinalAnswer_NoStream(t *testing.T) {
 	}
 }
 
-// TestResolvePlannerFinalAnswer_StreamFallback verifies failed synthesis falls back to the planner final text.
-func TestResolvePlannerFinalAnswer_StreamFallback(t *testing.T) {
+// TestResolvePlannerFinalAnswer_StreamEmitsPlannerFinal verifies streaming emits the accepted planner final.
+func TestResolvePlannerFinalAnswer_StreamEmitsPlannerFinal(t *testing.T) {
 	service := newTUIService(&Runner{config: core.DefaultConfig()})
 	original := tuiChatCompletion
 	t.Cleanup(func() { tuiChatCompletion = original })
+	callCount := 0
 	tuiChatCompletion = func(_ *tuiService, _ context.Context, _ tui.ChatRequest) (string, error) {
-		return "", fmt.Errorf("synthetic failure")
+		callCount++
+		return "", fmt.Errorf("unexpected synthesis call")
 	}
+	streamed := ""
 	out, err := service.resolvePlannerFinalAnswer(
 		context.Background(),
 		tui.MCPChatRequest{
 			ProviderRef: "openai",
 			Model:       "gpt-5-mini",
-			Stream:      func(string) {},
+			Stream: func(delta string) {
+				streamed += delta
+			},
 		},
 		nil,
 		nil,
@@ -1304,13 +1846,19 @@ func TestResolvePlannerFinalAnswer_StreamFallback(t *testing.T) {
 	if out != "planner final" {
 		t.Fatalf("out = %q, want %q", out, "planner final")
 	}
+	if streamed != "planner final" {
+		t.Fatalf("streamed = %q, want %q", streamed, "planner final")
+	}
+	if callCount != 0 {
+		t.Fatalf("planner final should not invoke synthesis call, got %d", callCount)
+	}
 }
 
 // TestDecodeMCPToolPlannerResponse_ExtractsJSONCandidate verifies JSON object extraction from mixed text.
 func TestDecodeMCPToolPlannerResponse_ExtractsJSONCandidate(t *testing.T) {
 	raw := strings.Join([]string{
 		"I will plan now.",
-		`{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.graph.list","arguments":{"graph_ref":"local"}}]}`,
+		`{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.graph.list","arguments":{"graph_ref":"local"}}],"step":{"index":1,"total":2,"title":"list graphs","done":false}}`,
 		"Done.",
 	}, "\n")
 	plan, err := decodeMCPToolPlannerResponse(raw)
@@ -1328,17 +1876,10 @@ func TestDecodeMCPToolPlannerResponse_ExtractsJSONCandidate(t *testing.T) {
 	}
 }
 
-// TestDecodeMCPToolPlannerResponse_PlainTextFinal verifies plain text falls back to a final response.
+// TestDecodeMCPToolPlannerResponse_PlainTextFinal verifies plain text planner output is rejected.
 func TestDecodeMCPToolPlannerResponse_PlainTextFinal(t *testing.T) {
-	plan, err := decodeMCPToolPlannerResponse("The graph currently has one repo: github.com/charmbracelet/fang@main.")
-	if err != nil {
-		t.Fatalf("decodeMCPToolPlannerResponse: %v", err)
-	}
-	if plan.Action != "final" {
-		t.Fatalf("action = %q, want %q", plan.Action, "final")
-	}
-	if !strings.Contains(plan.Response, "github.com/charmbracelet/fang@main") {
-		t.Fatalf("response = %q", plan.Response)
+	if _, err := decodeMCPToolPlannerResponse("The graph currently has one repo: github.com/charmbracelet/fang@main."); err == nil {
+		t.Fatalf("expected strict planner JSON parse error")
 	}
 }
 
@@ -1412,6 +1953,105 @@ func TestNormalizeTUIChatProviderError_ContextWindow(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(err.Error()), "context window exceeded") {
 		t.Fatalf("error = %q", err.Error())
+	}
+}
+
+// TestExpandPlannerToolCall_RepoOverviewFromHistory verifies repo.overview expansion from prior repo.list evidence.
+func TestExpandPlannerToolCall_RepoOverviewFromHistory(t *testing.T) {
+	history := []mcpToolExecutionRecord{
+		{
+			Instance: "mcp-01",
+			ToolName: "hylla.repo.list",
+			Output:   `{"graph_ref":"local","repos":[{"repo_ref":"github.com/a/repo@main"},{"repo_ref":"github.com/b/repo@main"}]}`,
+		},
+	}
+	expanded, err := expandPlannerToolCall(mcpToolCallPlan{
+		InstanceID: "mcp-01",
+		ToolName:   "hylla.repo.overview",
+		Arguments: map[string]any{
+			"graph_ref": "local",
+			"repo_ref":  "all",
+		},
+	}, history)
+	if err != nil {
+		t.Fatalf("expandPlannerToolCall: %v", err)
+	}
+	if len(expanded) != 2 {
+		t.Fatalf("expanded calls = %d, want 2", len(expanded))
+	}
+	for _, call := range expanded {
+		repoRef := strings.TrimSpace(mcpToolArgString(call.Arguments, "repo_ref"))
+		if repoRef == "" || strings.EqualFold(repoRef, "all") {
+			t.Fatalf("expanded repo_ref = %q", repoRef)
+		}
+	}
+	if _, err := expandPlannerToolCall(mcpToolCallPlan{
+		InstanceID: "mcp-01",
+		ToolName:   "hylla.repo.overview",
+		Arguments:  map[string]any{},
+	}, nil); err == nil {
+		t.Fatalf("expected repo.overview expansion error without repo.list evidence")
+	}
+}
+
+// TestExecuteMCPToolCall_AllGraphsRepoListAggregates verifies graph_ref=all fanout aggregation.
+func TestExecuteMCPToolCall_AllGraphsRepoListAggregates(t *testing.T) {
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	stub := &stubMCPClient{
+		callResults: []*mcp.CallToolResult{
+			{
+				Content: []mcp.Content{
+					mcp.NewTextContent(`{"graph_ref":"graph-a","repos":[{"repo_ref":"github.com/a/repo@main"},{"repo_ref":"github.com/shared/repo@main"}]}`),
+				},
+			},
+			{
+				Content: []mcp.Content{
+					mcp.NewTextContent(`{"graph_ref":"graph-b","repos":[{"repo_ref":"github.com/b/repo@main"},{"repo_ref":"github.com/shared/repo@main"}]}`),
+				},
+			},
+		},
+	}
+	sessions := map[string]*mcpToolSession{
+		"mcp-01": {
+			InstanceID: "mcp-01",
+			GraphRefs:  []string{"graph-a", "graph-b"},
+			Client:     stub,
+			Tools: map[string]mcp.Tool{
+				"hylla.repo.list": {Name: "hylla.repo.list"},
+			},
+		},
+	}
+	output, err := service.executeMCPToolCall(context.Background(), sessions, mcpToolCallPlan{
+		InstanceID: "mcp-01",
+		ToolName:   "hylla.repo.list",
+		Arguments: map[string]any{
+			"graph_ref": "all",
+			"limit":     200,
+		},
+	})
+	if err != nil {
+		t.Fatalf("executeMCPToolCall: %v", err)
+	}
+	if !strings.Contains(output, `"graph_ref":"all"`) {
+		t.Fatalf("expected all-graph aggregate output: %q", output)
+	}
+	if !strings.Contains(output, `"graph_count":2`) {
+		t.Fatalf("expected graph_count aggregate output: %q", output)
+	}
+	rows := decodeRepoListRowsFromText(output, "all", "mcp-01")
+	if len(rows) != 3 {
+		t.Fatalf("decoded row count = %d, want 3", len(rows))
+	}
+	if len(stub.calls) != 2 {
+		t.Fatalf("tool calls = %d, want 2", len(stub.calls))
+	}
+	firstArgs, _ := stub.calls[0].Params.Arguments.(map[string]any)
+	if got := strings.TrimSpace(mcpToolArgString(firstArgs, "graph_ref")); got != "graph-a" {
+		t.Fatalf("first graph_ref = %q, want graph-a", got)
+	}
+	secondArgs, _ := stub.calls[1].Params.Arguments.(map[string]any)
+	if got := strings.TrimSpace(mcpToolArgString(secondArgs, "graph_ref")); got != "graph-b" {
+		t.Fatalf("second graph_ref = %q, want graph-b", got)
 	}
 }
 

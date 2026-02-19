@@ -103,7 +103,7 @@ type MCPInstance struct {
 
 // MCPChatRequest captures a graph chat request routed through MCP tool calls.
 type MCPChatRequest struct {
-	// SessionID ties a graph-chat request to one chat session for cross-turn tool evidence reuse.
+	// SessionID identifies the originating chat session for UI/log correlation.
 	SessionID   string
 	InstanceIDs []string
 	Query       string

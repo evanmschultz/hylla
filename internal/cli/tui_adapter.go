@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/evanmschultz/hylla/internal/adapters/observability/logger"
@@ -22,6 +22,18 @@ import (
 const (
 	// tuiMCPStartTimeout bounds MCP startup preflight to keep the UI responsive.
 	tuiMCPStartTimeout = 20 * time.Second
+	// tuiMCPReadyProbeAttemptTimeout bounds one readiness attempt (initialize + tools/list).
+	tuiMCPReadyProbeAttemptTimeout = 2 * time.Second
+	// tuiMCPReadyProbeInitialBackoff is the first readiness retry delay.
+	tuiMCPReadyProbeInitialBackoff = 100 * time.Millisecond
+	// tuiMCPReadyProbeMaxBackoff caps readiness retry delay growth.
+	tuiMCPReadyProbeMaxBackoff = 1 * time.Second
+	// tuiMCPToolSessionOpenTimeout bounds MCP client open/handshake during chat.
+	tuiMCPToolSessionOpenTimeout = 12 * time.Second
+	// tuiMCPToolSessionRetryInitialBackoff is the first chat session open retry delay.
+	tuiMCPToolSessionRetryInitialBackoff = 100 * time.Millisecond
+	// tuiMCPToolSessionRetryMaxBackoff caps chat session open retry delay growth.
+	tuiMCPToolSessionRetryMaxBackoff = 1 * time.Second
 	// tuiMCPChatPlannerDefaultOutputTokens is used when chat max_tokens is unset.
 	tuiMCPChatPlannerDefaultOutputTokens = core.DefaultChatMaxTokens
 	// tuiMCPChatPlannerStepBonusCap limits dynamic per-session planner step bonus.
@@ -44,19 +56,12 @@ const (
 	tuiMCPChatRepoOverviewLimit = 4
 	// tuiMCPChatToolOutputLimit caps rendered tool payload size injected into the prompt.
 	tuiMCPChatToolOutputLimit = 4000
-	// tuiMCPChatSessionHistoryLimit caps persisted per-session MCP tool records reused across turns.
-	tuiMCPChatSessionHistoryLimit = 96
-	// tuiMCPChatSessionHistoryMapLimit caps total persisted MCP chat sessions.
-	tuiMCPChatSessionHistoryMapLimit = 64
 )
 
 // tuiService adapts Runner behavior for the Bubble Tea TUI.
 type tuiService struct {
 	runner  *Runner
 	session *tuiSession
-	// mcpToolHistoryBySession stores per-chat MCP tool execution evidence for multi-turn continuity.
-	mcpToolHistoryMu        sync.Mutex
-	mcpToolHistoryBySession map[string][]mcpToolExecutionRecord
 }
 
 // mcpToolClient captures the MCP client operations used by graph chat.
@@ -81,6 +86,9 @@ var newMCPToolClient = func(baseURL string) (mcpToolClient, error) {
 var tuiChatCompletion = func(s *tuiService, ctx context.Context, req tui.ChatRequest) (string, error) {
 	return s.ChatCompletion(ctx, req)
 }
+
+// errPlannerRepoOverviewNeedsRepoList signals repo.overview expansion requires prior repo.list evidence.
+var errPlannerRepoOverviewNeedsRepoList = errors.New("hylla.repo.overview requires repo_ref from prior hylla.repo.list output")
 
 // summaryStreamingPort describes enrichment providers that can stream text deltas.
 type summaryStreamingPort interface {
@@ -114,7 +122,6 @@ func newTUIService(runner *Runner) *tuiService {
 			runner:             runner,
 			graphAddrOverrides: map[string]string{},
 		},
-		mcpToolHistoryBySession: map[string][]mcpToolExecutionRecord{},
 	}
 }
 
@@ -166,8 +173,22 @@ func (s *tuiService) ListDgraphContainers(ctx context.Context) ([]tui.DgraphCont
 	if err != nil {
 		return nil, err
 	}
+	config := core.Config{}
+	if s != nil && s.runner != nil {
+		config = s.runner.config
+	}
+	strictMapping := hasConfiguredDgraphAddr(config)
 	containers := make([]tui.DgraphContainer, 0, len(statuses))
 	for _, status := range statuses {
+		if strictMapping {
+			addr := strings.TrimSpace(dgraphAddrFromPorts(status.Ports))
+			if addr == "" {
+				continue
+			}
+			if graphRef := strings.TrimSpace(preferredDgraphGraphRefForAddr(config, addr, "")); graphRef == "" {
+				continue
+			}
+		}
 		containers = append(containers, tui.DgraphContainer{
 			Name:   status.Name,
 			Status: status.Status,
@@ -234,81 +255,33 @@ func (s *tuiService) dgraphGraphOptions(ctx context.Context) ([]tui.GraphOption,
 	if s == nil || s.runner == nil {
 		return nil, fmt.Errorf("tui service is not initialized")
 	}
-	config := s.runner.config
-	options := map[string]tui.GraphOption{}
-	seenAddrs := map[string]struct{}{}
-	addOption := func(name string, addr string) {
+	overrides := s.refreshDgraphOverrides(ctx)
+	if len(overrides) == 0 {
+		return nil, nil
+	}
+	result := make([]tui.GraphOption, 0, len(overrides))
+	names := make([]string, 0, len(overrides))
+	for name := range overrides {
 		name = strings.TrimSpace(name)
-		addr = strings.TrimSpace(addr)
-		if name == "" || addr == "" {
-			return
+		if name == "" {
+			continue
 		}
-		if !isValidDgraphAddr(addr) {
-			return
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		addr := strings.TrimSpace(overrides[name])
+		if addr == "" || !isValidDgraphAddr(addr) {
+			continue
 		}
-		if _, ok := seenAddrs[addr]; ok {
-			return
-		}
-		if _, ok := options[name]; ok {
-			return
-		}
-		seenAddrs[addr] = struct{}{}
-		options[name] = tui.GraphOption{
+		option := tui.GraphOption{
 			Name:    name,
 			Label:   fmt.Sprintf("%s (dgraph %s)", name, addr),
 			Backend: "dgraph",
 			Addr:    addr,
 		}
-	}
-
-	overrides := s.refreshDgraphOverrides(ctx)
-	runningAddrs := map[string]struct{}{}
-	for _, addr := range overrides {
-		if !isValidDgraphAddr(addr) {
-			continue
-		}
-		runningAddrs[addr] = struct{}{}
-	}
-	allowAddr := func(addr string) bool {
-		if len(runningAddrs) == 0 {
-			return false
-		}
-		_, ok := runningAddrs[addr]
-		return ok
-	}
-	hasLocal := false
-	for name, graph := range config.Graphs {
-		if graphBackend(graph) != "dgraph" {
-			continue
-		}
-		if name == "local" {
-			hasLocal = true
-		}
-		addr := strings.TrimSpace(graph.Addr)
-		if addr == "" {
-			addr = strings.TrimSpace(config.Dgraph.Addr)
-		}
-		if allowAddr(addr) {
-			addOption(name, addr)
-		}
-	}
-	if !hasLocal {
-		addr := strings.TrimSpace(config.Dgraph.Addr)
-		if allowAddr(addr) {
-			addOption("local", addr)
-		}
-	}
-	for name, addr := range overrides {
-		addOption(name, addr)
-	}
-
-	result := make([]tui.GraphOption, 0, len(options))
-	for _, option := range options {
 		result = append(result, option)
 	}
-	sort.Slice(result, func(i, j int) bool {
-		return result[i].Name < result[j].Name
-	})
 	return result, nil
 }
 
@@ -317,8 +290,12 @@ func (s *tuiService) refreshDgraphOverrides(ctx context.Context) map[string]stri
 		return nil
 	}
 	overrides := map[string]string{}
+	strictMapping := hasConfiguredDgraphAddr(s.runner.config)
 	statuses, err := listDgraphContainersFn(ctx)
 	if err == nil {
+		sort.Slice(statuses, func(i, j int) bool {
+			return strings.TrimSpace(statuses[i].Name) < strings.TrimSpace(statuses[j].Name)
+		})
 		for _, status := range statuses {
 			if !isDgraphContainerRunning(status.Status) {
 				continue
@@ -327,7 +304,16 @@ func (s *tuiService) refreshDgraphOverrides(ctx context.Context) map[string]stri
 			if strings.TrimSpace(addr) == "" {
 				continue
 			}
-			overrides[status.Name] = addr
+			fallbackGraphRef := strings.TrimSpace(status.Name)
+			if strictMapping {
+				fallbackGraphRef = ""
+			}
+			graphRef := preferredDgraphGraphRefForAddr(s.runner.config, addr, fallbackGraphRef)
+			graphRef = strings.TrimSpace(graphRef)
+			if graphRef == "" {
+				continue
+			}
+			overrides[graphRef] = addr
 		}
 	}
 	s.session.graphAddrOverrides = overrides
@@ -370,6 +356,133 @@ func (s *tuiService) mergeGraphOverrides(overrides map[string]string) {
 		graph.Backend = "dgraph"
 		graph.Addr = addr
 		s.runner.config.Graphs[name] = graph
+		if name == "local" {
+			s.runner.config.Dgraph.Addr = addr
+		}
+	}
+}
+
+// canonicalMCPGraphRefs rewrites selected graph refs to stable canonical keys.
+func (s *tuiService) canonicalMCPGraphRefs(graphRefs []string) []string {
+	refs := dedupeStringList(graphRefs)
+	if len(refs) == 0 {
+		return nil
+	}
+	if s == nil || s.runner == nil {
+		return refs
+	}
+	canonical := make([]string, 0, len(refs))
+	seen := map[string]struct{}{}
+	for _, ref := range refs {
+		next := strings.TrimSpace(ref)
+		if next == "" {
+			continue
+		}
+		addr, err := resolveGraphDgraphAddr(s.runner.config, next)
+		if err == nil {
+			mapped := strings.TrimSpace(preferredDgraphGraphRefForAddr(s.runner.config, addr, next))
+			if mapped != "" {
+				next = mapped
+			}
+		}
+		if _, ok := seen[next]; ok {
+			continue
+		}
+		seen[next] = struct{}{}
+		canonical = append(canonical, next)
+	}
+	return canonical
+}
+
+// preferredDgraphGraphRefForAddr chooses a stable graph ref for a Dgraph address.
+func preferredDgraphGraphRefForAddr(config core.Config, addr string, fallback string) string {
+	addrKey := canonicalDgraphAddrKey(addr)
+	fallback = strings.TrimSpace(fallback)
+	if addrKey == "" {
+		return fallback
+	}
+	candidates := map[string]struct{}{}
+	addCandidate := func(name string, candidateAddr string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		if canonicalDgraphAddrKey(candidateAddr) != addrKey {
+			return
+		}
+		candidates[name] = struct{}{}
+	}
+	addCandidate("local", strings.TrimSpace(config.Dgraph.Addr))
+	for name, graph := range config.Graphs {
+		if graphBackend(graph) != "dgraph" {
+			continue
+		}
+		candidateAddr := strings.TrimSpace(graph.Addr)
+		if candidateAddr == "" {
+			candidateAddr = strings.TrimSpace(config.Dgraph.Addr)
+		}
+		addCandidate(name, candidateAddr)
+	}
+	if len(candidates) == 0 {
+		return fallback
+	}
+	defaultGraph := strings.TrimSpace(config.MCP.DefaultGraph)
+	if defaultGraph != "" {
+		if _, ok := candidates[defaultGraph]; ok {
+			return defaultGraph
+		}
+	}
+	if _, ok := candidates["local"]; ok {
+		return "local"
+	}
+	ordered := make([]string, 0, len(candidates))
+	for name := range candidates {
+		ordered = append(ordered, name)
+	}
+	sort.Strings(ordered)
+	return ordered[0]
+}
+
+// hasConfiguredDgraphAddr reports whether config contains at least one valid Dgraph address.
+func hasConfiguredDgraphAddr(config core.Config) bool {
+	if isValidDgraphAddr(strings.TrimSpace(config.Dgraph.Addr)) {
+		return true
+	}
+	for _, graph := range config.Graphs {
+		if graphBackend(graph) != "dgraph" {
+			continue
+		}
+		addr := strings.TrimSpace(graph.Addr)
+		if addr == "" {
+			addr = strings.TrimSpace(config.Dgraph.Addr)
+		}
+		if isValidDgraphAddr(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// canonicalDgraphAddrKey normalizes a Dgraph address for stable equality checks.
+func canonicalDgraphAddrKey(addr string) string {
+	host, port, err := dgraphHostPort(addr)
+	if err != nil {
+		return ""
+	}
+	host = normalizeLoopbackHost(strings.TrimSpace(strings.ToLower(host)))
+	if host == "" {
+		host = "localhost"
+	}
+	return host + ":" + strconv.Itoa(port)
+}
+
+// normalizeLoopbackHost collapses loopback aliases to localhost for address matching.
+func normalizeLoopbackHost(host string) string {
+	switch strings.TrimSpace(strings.ToLower(host)) {
+	case "", "localhost", "127.0.0.1", "::1", "0.0.0.0":
+		return "localhost"
+	default:
+		return strings.TrimSpace(strings.ToLower(host))
 	}
 }
 
@@ -389,11 +502,12 @@ func (s *tuiService) StartMCP(ctx context.Context, opts tui.MCPOptions) (*tui.MC
 	s.logInfo("tui mcp start requested", "listen_addr", opts.ListenAddr, "endpoint", opts.Endpoint, "graph_refs", opts.GraphRefs, "start_dgraph", opts.StartDgraph)
 	s.logDebug("tui mcp start phase", "phase", "discover_graphs")
 	s.refreshDgraphOverrides(ctx)
+	selectedGraphRefs := s.canonicalMCPGraphRefs(opts.GraphRefs)
 	options := mcpOptions{
 		Transport:    "streamablehttp",
 		ListenAddr:   strings.TrimSpace(opts.ListenAddr),
 		EndpointPath: strings.TrimSpace(opts.Endpoint),
-		GraphRefs:    append([]string{}, opts.GraphRefs...),
+		GraphRefs:    append([]string{}, selectedGraphRefs...),
 		DgraphStart: dgraphStartOptions{
 			Enabled:  opts.StartDgraph,
 			Name:     strings.TrimSpace(opts.Dgraph.Name),
@@ -482,7 +596,17 @@ func (s *tuiService) StartMCP(ctx context.Context, opts tui.MCPOptions) (*tui.MC
 		errCh:      errCh,
 		server:     runtime.httpServer,
 	}
+	baseURL := mcpBaseURL(runtime.listenAddr, runtime.endpoint)
+	if err := waitForMCPServerReady(ctx, instanceID, baseURL, errCh); err != nil {
+		s.logWarn("tui mcp start failed", "phase", "readiness", "instance_id", instanceID, "listen_addr", runtime.listenAddr, "endpoint", runtime.endpoint, "err", err)
+		stopErr := instance.stop(context.Background())
+		if stopErr != nil && !errors.Is(stopErr, http.ErrServerClosed) && !errors.Is(stopErr, context.Canceled) {
+			s.logWarn("tui mcp readiness cleanup failed", "instance_id", instanceID, "err", stopErr)
+		}
+		return nil, fmt.Errorf("mcp startup failed during readiness probe: %w", err)
+	}
 	s.session.mcpInstances = append(s.session.mcpInstances, instance)
+	s.syncMCPRuntimeAndClientConfig()
 	s.logInfo("tui mcp started", "instance_id", instanceID, "listen_addr", runtime.listenAddr, "endpoint", runtime.endpoint, "graph_refs", instance.Options.GraphRefs)
 	return &tui.MCPInstance{
 		ID:         instance.ID,
@@ -542,7 +666,9 @@ func (s *tuiService) StopMCP(ctx context.Context, id string) error {
 		}
 		if instance.ID == id {
 			s.logInfo("tui mcp stop requested", "instance_id", id)
-			return instance.stop(ctx)
+			err := instance.stop(ctx)
+			s.syncMCPRuntimeAndClientConfig()
+			return err
 		}
 	}
 	return fmt.Errorf("mcp instance %q not found", id)
@@ -603,6 +729,7 @@ type mcpToolSession struct {
 	InstanceID string
 	ListenAddr string
 	Endpoint   string
+	GraphRefs  []string
 	Client     mcpToolClient
 	Tools      map[string]mcp.Tool
 }
@@ -622,12 +749,21 @@ type mcpToolCallPlan struct {
 	Arguments  map[string]any `json:"arguments"`
 }
 
+// mcpPlannerStepState captures planner-reported step metadata for this turn.
+type mcpPlannerStepState struct {
+	Index int    `json:"index"`
+	Total int    `json:"total"`
+	Title string `json:"title"`
+	Done  bool   `json:"done"`
+}
+
 // mcpToolPlannerResponse captures one planner step from the model.
 type mcpToolPlannerResponse struct {
-	Action         string            `json:"action"`
-	Response       string            `json:"response"`
-	ToolCalls      []mcpToolCallPlan `json:"tool_calls"`
-	StepBudgetHint *int              `json:"step_budget_hint,omitempty"`
+	Action         string              `json:"action"`
+	Response       string              `json:"response"`
+	ToolCalls      []mcpToolCallPlan   `json:"tool_calls"`
+	Step           mcpPlannerStepState `json:"step"`
+	StepBudgetHint *int                `json:"step_budget_hint,omitempty"`
 }
 
 // mcpToolExecutionRecord stores executed MCP calls and outputs for iterative planning.
@@ -664,20 +800,15 @@ func (s *tuiService) runMCPToolLoop(
 	if len(catalog) == 0 {
 		return "", fmt.Errorf("selected MCP servers expose no tools")
 	}
-	sessionID := strings.TrimSpace(req.SessionID)
-	history := s.loadMCPToolHistory(sessionID)
+	// Keep tool evidence scoped to the current turn to avoid stale cross-turn reuse.
+	history := make([]mcpToolExecutionRecord, 0)
 	stepBudget := s.mcpPlannerStepBudget(len(catalog), req.Query, conversation, len(history))
 	hardStepCap := s.mcpPlannerHardStepCap(stepBudget)
 	toolCallLimit := s.mcpPlannerToolCallLimit()
 	noProgressLimit := s.mcpPlannerNoProgressLimit()
 	plannerSchema := mcpToolPlannerSchema()
-	if history == nil {
+	if cap(history) == 0 {
 		history = make([]mcpToolExecutionRecord, 0, stepBudget*toolCallLimit)
-	}
-	if sessionID != "" {
-		defer func() {
-			s.saveMCPToolHistory(sessionID, history)
-		}()
 	}
 	seenCallSignatures := map[string]struct{}{}
 	for _, record := range history {
@@ -691,6 +822,18 @@ func (s *tuiService) runMCPToolLoop(
 	noProgressSteps := 0
 	plannerFeedback := ""
 	progressStep := 0
+	ensureRetryBudget := func(currentStep int) {
+		if currentStep < stepBudget {
+			return
+		}
+		if stepBudget >= hardStepCap {
+			return
+		}
+		stepBudget = currentStep + 1
+		if stepBudget > hardStepCap {
+			stepBudget = hardStepCap
+		}
+	}
 	emitProgress := func(plannerStep int, stage string, detail string, instanceID string, toolName string) {
 		progressStep++
 		detail = strings.TrimSpace(detail)
@@ -733,6 +876,7 @@ func (s *tuiService) runMCPToolLoop(
 			if noProgressSteps >= noProgressLimit {
 				break
 			}
+			ensureRetryBudget(step)
 			continue
 		}
 		plan, err := decodeMCPToolPlannerResponse(planText)
@@ -740,61 +884,43 @@ func (s *tuiService) runMCPToolLoop(
 			s.logWarn("tui mcp planner response parse failed; retrying plain-text planner completion", "err", err, "step", step)
 			retryText, retryErr := s.runPlannerCompletion(ctx, req, plannerPrompt, maxTokens, nil, false)
 			if retryErr != nil {
-				fallback := strings.TrimSpace(extractPlannerFinalText(planText))
-				if fallback != "" && !plannerFinalResponseNeedsRetry(fallback) {
-					emitProgress(step, "final", "drafting final answer", "", "")
-					return s.resolvePlannerFinalAnswer(
-						ctx,
-						req,
-						catalog,
-						history,
-						conversation,
-						"planner parse failed; falling back to extracted final",
-						fallback,
-					)
-				}
 				emitProgress(step, "retry", "planner response parse failed; retrying", "", "")
-				plannerFeedback = "Your previous response could not be parsed. Return valid planner JSON or the complete final user answer now."
+				plannerFeedback = "Your previous response could not be parsed. Return strict planner JSON only."
 				noProgressSteps++
 				if noProgressSteps >= noProgressLimit {
 					break
 				}
+				ensureRetryBudget(step)
 				continue
 			}
 			plan, err = decodeMCPToolPlannerResponse(retryText)
 			if err != nil {
-				fallback := strings.TrimSpace(extractPlannerFinalText(retryText))
-				if fallback == "" {
-					fallback = strings.TrimSpace(extractPlannerFinalText(planText))
-				}
-				if fallback != "" && !plannerFinalResponseNeedsRetry(fallback) {
-					emitProgress(step, "final", "drafting final answer", "", "")
-					return s.resolvePlannerFinalAnswer(
-						ctx,
-						req,
-						catalog,
-						history,
-						conversation,
-						"planner returned invalid JSON; falling back to extracted final",
-						fallback,
-					)
-				}
 				emitProgress(step, "retry", "planner returned invalid JSON; retrying", "", "")
-				plannerFeedback = "Your previous response was invalid planner JSON. Return valid planner JSON or the complete final answer now."
+				plannerFeedback = "Your previous response was invalid planner JSON. Return strict planner JSON only."
 				noProgressSteps++
 				if noProgressSteps >= noProgressLimit {
 					break
 				}
+				ensureRetryBudget(step)
 				continue
 			}
 		}
-		stepBudget = plannerStepBudgetFromHint(stepBudget, hardStepCap, step, plan.StepBudgetHint)
+		stepHint := plan.StepBudgetHint
+		if plan.Step.Total > 0 {
+			stepHint = &plan.Step.Total
+		}
+		stepBudget = plannerStepBudgetFromHint(stepBudget, hardStepCap, step, stepHint)
 		if plan.Action == "final" {
 			final := strings.TrimSpace(plan.Response)
 			if final != "" {
 				if plannerFinalResponseNeedsRetry(final) {
 					emitProgress(step, "retry", "planner returned a placeholder final; retrying", "", "")
 					plannerFeedback = "Your previous final response was rejected because it was a placeholder/progress note. Return the complete final answer now."
+					noProgressSteps++
+					if noProgressSteps >= noProgressLimit {
+						break
+					}
+					ensureRetryBudget(step)
 					continue
 				}
 				emitProgress(step, "final", "drafting final answer", "", "")
@@ -814,37 +940,123 @@ func (s *tuiService) runMCPToolLoop(
 		}
 		callsExecuted := 0
 		stepIntroducedNewCall := false
+		stepNeedsRetry := false
 		for _, call := range plan.ToolCalls {
 			if callsExecuted >= toolCallLimit {
 				break
 			}
-			instanceID := strings.TrimSpace(call.InstanceID)
-			toolName := strings.TrimSpace(call.ToolName)
-			if instanceID == "" {
-				instanceID = "selected-server"
+			expandedCalls, expandErr := expandPlannerToolCall(call, history)
+			if errors.Is(expandErr, errPlannerRepoOverviewNeedsRepoList) {
+				recoveryArgs := map[string]any{
+					"limit": 200,
+				}
+				recoveryGraphRef := strings.TrimSpace(mcpToolArgString(call.Arguments, "graph_ref"))
+				if recoveryGraphRef != "" {
+					recoveryArgs["graph_ref"] = recoveryGraphRef
+				}
+				recoveryCall := mcpToolCallPlan{
+					InstanceID: call.InstanceID,
+					ToolName:   "hylla.repo.list",
+					Arguments:  recoveryArgs,
+				}
+				recoveryInstanceID := strings.TrimSpace(recoveryCall.InstanceID)
+				if recoveryInstanceID == "" {
+					recoveryInstanceID = "selected-server"
+				}
+				emitProgress(
+					step,
+					"tool_call_start",
+					fmt.Sprintf("running %s.hylla.repo.list (auto-recovery)", recoveryInstanceID),
+					recoveryInstanceID,
+					"hylla.repo.list",
+				)
+				recoveryOutput, recoveryErr := s.executeMCPToolCall(ctx, sessions, recoveryCall)
+				recoveryRecord := mcpToolExecutionRecord{
+					Step:      step,
+					Instance:  strings.TrimSpace(recoveryCall.InstanceID),
+					ToolName:  "hylla.repo.list",
+					Arguments: cloneMCPArguments(recoveryArgs),
+					Output:    truncateMCPToolOutput(recoveryOutput, tuiMCPChatToolOutputLimit),
+				}
+				if recoveryErr != nil {
+					recoveryRecord.Error = recoveryErr.Error()
+					appendMCPHistoryRecord(&history, recoveryRecord)
+					emitProgress(
+						step,
+						"tool_call_error",
+						fmt.Sprintf("%s.hylla.repo.list failed (%s)", recoveryInstanceID, recoveryErr.Error()),
+						recoveryInstanceID,
+						"hylla.repo.list",
+					)
+					plannerFeedback = fmt.Sprintf(
+						"Invalid tool call: %v. Automatic hylla.repo.list recovery failed: %v. Return corrected planner JSON.",
+						expandErr,
+						recoveryErr,
+					)
+					stepNeedsRetry = true
+					break
+				}
+				appendMCPHistoryRecord(&history, recoveryRecord)
+				emitProgress(
+					step,
+					"tool_call_done",
+					fmt.Sprintf("completed %s.hylla.repo.list (auto-recovery)", recoveryInstanceID),
+					recoveryInstanceID,
+					"hylla.repo.list",
+				)
+				recoverySignature := plannerToolCallSignature(recoveryCall)
+				if _, exists := seenCallSignatures[recoverySignature]; !exists {
+					seenCallSignatures[recoverySignature] = struct{}{}
+					stepIntroducedNewCall = true
+				}
+				expandedCalls, expandErr = expandPlannerToolCall(call, history)
 			}
-			emitProgress(step, "tool_call_start", fmt.Sprintf("running %s.%s", instanceID, toolName), instanceID, toolName)
-			output, callErr := s.executeMCPToolCall(ctx, sessions, call)
-			record := mcpToolExecutionRecord{
-				Step:      step,
-				Instance:  strings.TrimSpace(call.InstanceID),
-				ToolName:  strings.TrimSpace(call.ToolName),
-				Arguments: cloneMCPArguments(call.Arguments),
-				Output:    truncateMCPToolOutput(output, tuiMCPChatToolOutputLimit),
+			if expandErr != nil {
+				emitProgress(step, "tool_call_error", expandErr.Error(), strings.TrimSpace(call.InstanceID), strings.TrimSpace(call.ToolName))
+				plannerFeedback = fmt.Sprintf("Invalid tool call: %v. Return corrected planner JSON.", expandErr)
+				stepNeedsRetry = true
+				break
 			}
-			if callErr != nil {
-				record.Error = callErr.Error()
-				emitProgress(step, "tool_call_error", fmt.Sprintf("%s.%s failed (%s)", instanceID, toolName, callErr.Error()), instanceID, toolName)
-			} else {
-				emitProgress(step, "tool_call_done", fmt.Sprintf("completed %s.%s", instanceID, toolName), instanceID, toolName)
+			for _, expandedCall := range expandedCalls {
+				if callsExecuted >= toolCallLimit {
+					break
+				}
+				instanceID := strings.TrimSpace(expandedCall.InstanceID)
+				toolName := strings.TrimSpace(expandedCall.ToolName)
+				if instanceID == "" {
+					instanceID = "selected-server"
+				}
+				emitProgress(step, "tool_call_start", fmt.Sprintf("running %s.%s", instanceID, toolName), instanceID, toolName)
+				output, callErr := s.executeMCPToolCall(ctx, sessions, expandedCall)
+				record := mcpToolExecutionRecord{
+					Step:      step,
+					Instance:  strings.TrimSpace(expandedCall.InstanceID),
+					ToolName:  strings.TrimSpace(expandedCall.ToolName),
+					Arguments: cloneMCPArguments(expandedCall.Arguments),
+					Output:    truncateMCPToolOutput(output, tuiMCPChatToolOutputLimit),
+				}
+				if callErr != nil {
+					record.Error = callErr.Error()
+					emitProgress(step, "tool_call_error", fmt.Sprintf("%s.%s failed (%s)", instanceID, toolName, callErr.Error()), instanceID, toolName)
+				} else {
+					emitProgress(step, "tool_call_done", fmt.Sprintf("completed %s.%s", instanceID, toolName), instanceID, toolName)
+				}
+				signature := plannerToolCallSignature(expandedCall)
+				if _, exists := seenCallSignatures[signature]; !exists {
+					seenCallSignatures[signature] = struct{}{}
+					stepIntroducedNewCall = true
+				}
+				history = append(history, record)
+				callsExecuted++
 			}
-			signature := plannerToolCallSignature(call)
-			if _, exists := seenCallSignatures[signature]; !exists {
-				seenCallSignatures[signature] = struct{}{}
-				stepIntroducedNewCall = true
+		}
+		if stepNeedsRetry {
+			noProgressSteps++
+			if noProgressSteps >= noProgressLimit {
+				break
 			}
-			history = append(history, record)
-			callsExecuted++
+			ensureRetryBudget(step)
+			continue
 		}
 		if callsExecuted == 0 {
 			fallback := strings.TrimSpace(plan.Response)
@@ -852,6 +1064,11 @@ func (s *tuiService) runMCPToolLoop(
 				if plannerFinalResponseNeedsRetry(fallback) {
 					emitProgress(step, "retry", "placeholder response rejected; retrying", "", "")
 					plannerFeedback = "Your previous response was rejected because it was a placeholder/progress note. Return the complete final answer now."
+					noProgressSteps++
+					if noProgressSteps >= noProgressLimit {
+						break
+					}
+					ensureRetryBudget(step)
 					continue
 				}
 				emitProgress(step, "final", "drafting final answer", "", "")
@@ -866,11 +1083,14 @@ func (s *tuiService) runMCPToolLoop(
 				)
 			}
 			emitProgress(step, "retry", "planner returned no tool calls; retrying", "", "")
-			plannerFeedback = "No tool calls or final answer were returned. Either call tools now or return the complete final answer."
+			if strings.TrimSpace(plannerFeedback) == "" {
+				plannerFeedback = "No tool calls or final answer were returned. Either call tools now or return the complete final answer."
+			}
 			noProgressSteps++
 			if noProgressSteps >= noProgressLimit {
 				break
 			}
+			ensureRetryBudget(step)
 			continue
 		}
 		if stepIntroducedNewCall {
@@ -895,29 +1115,26 @@ func (s *tuiService) runMCPToolLoop(
 	return final, nil
 }
 
-// resolvePlannerFinalAnswer returns the planner final directly or synthesizes a streamed answer when requested.
+// resolvePlannerFinalAnswer returns the accepted planner final answer directly.
+//
+// When streaming is enabled, the planner final is streamed as-is to preserve
+// the accepted final text and avoid a second synthesis completion that can
+// contaminate user-visible output.
 func (s *tuiService) resolvePlannerFinalAnswer(
-	ctx context.Context,
+	_ context.Context,
 	req tui.MCPChatRequest,
-	catalog []mcpToolCatalogEntry,
-	history []mcpToolExecutionRecord,
-	conversation string,
-	reason string,
+	_ []mcpToolCatalogEntry,
+	_ []mcpToolExecutionRecord,
+	_ string,
+	_ string,
 	final string,
 ) (string, error) {
 	final = strings.TrimSpace(final)
 	if final == "" {
 		return "", fmt.Errorf("planner final response is empty")
 	}
-	if req.Stream == nil {
-		return final, nil
-	}
-	synthesized, err := s.synthesizeMCPToolLoopFinal(ctx, req, catalog, history, conversation, reason)
-	if err != nil {
-		s.logWarn("tui mcp planner final synthesis fallback failed; returning planner final", "err", err)
-		return final, nil
-	}
-	return synthesized, nil
+	emitMCPChatFinalStream(req, final)
+	return final, nil
 }
 
 // tryHandleDeterministicMCPIntent bypasses the planner for stable, single-purpose intents.
@@ -957,7 +1174,7 @@ func (s *tuiService) tryHandleDeterministicMCPIntent(
 			continue
 		}
 		foundRepoListTool = true
-		graphRefs := []string{""}
+		graphRefs := []string{"all"}
 		if instance := s.findMCPInstance(instanceID); instance != nil {
 			defaultGraph := ""
 			if s != nil && s.runner != nil {
@@ -965,7 +1182,7 @@ func (s *tuiService) tryHandleDeterministicMCPIntent(
 			}
 			graphRefs = normalizedGraphRefs(instance.Options.GraphRefs, defaultGraph)
 			if len(graphRefs) == 0 {
-				graphRefs = []string{""}
+				graphRefs = []string{"all"}
 			}
 		}
 		for _, graphRef := range graphRefs {
@@ -976,17 +1193,20 @@ func (s *tuiService) tryHandleDeterministicMCPIntent(
 			args := map[string]any{
 				"limit": 200,
 			}
-			if strings.TrimSpace(graphRef) != "" {
-				args["graph_ref"] = strings.TrimSpace(graphRef)
-			}
+			args["graph_ref"] = strings.TrimSpace(graphRef)
 			emit("tool_call_start", fmt.Sprintf("running %s.hylla.repo.list (graph=%s)", instanceID, graphLabel), instanceID, "hylla.repo.list")
-			result, rendered, err := s.callMCPTool(ctx, session.Client, instanceID, "hylla.repo.list", args)
+			rendered, err := s.executeMCPToolCall(ctx, sessions, mcpToolCallPlan{
+				InstanceID: instanceID,
+				ToolName:   "hylla.repo.list",
+				Arguments:  args,
+			})
 			if err != nil {
 				appendMCPHistoryRecord(history, mcpToolExecutionRecord{
 					Step:      0,
 					Instance:  instanceID,
 					ToolName:  "hylla.repo.list",
 					Arguments: cloneMCPArguments(args),
+					Output:    truncateMCPToolOutput(rendered, tuiMCPChatToolOutputLimit),
 					Error:     err.Error(),
 				})
 				emit("tool_call_error", fmt.Sprintf("%s.hylla.repo.list failed (%s)", instanceID, err.Error()), instanceID, "hylla.repo.list")
@@ -999,15 +1219,9 @@ func (s *tuiService) tryHandleDeterministicMCPIntent(
 				Arguments: cloneMCPArguments(args),
 				Output:    truncateMCPToolOutput(rendered, tuiMCPChatToolOutputLimit),
 			}
-			if result != nil && result.IsError {
-				record.Error = rendered
-				appendMCPHistoryRecord(history, record)
-				emit("tool_call_error", fmt.Sprintf("%s.hylla.repo.list failed (%s)", instanceID, rendered), instanceID, "hylla.repo.list")
-				return "", true, fmt.Errorf("tool hylla.repo.list on %s returned an error", instanceID)
-			}
 			appendMCPHistoryRecord(history, record)
 			emit("tool_call_done", fmt.Sprintf("completed %s.hylla.repo.list (graph=%s)", instanceID, graphLabel), instanceID, "hylla.repo.list")
-			allRows = append(allRows, decodeRepoListRowsFromToolResult(result, graphRef, instanceID)...)
+			allRows = append(allRows, decodeRepoListRowsFromText(rendered, graphRef, instanceID)...)
 		}
 	}
 	if !foundRepoListTool {
@@ -1023,71 +1237,6 @@ func appendMCPHistoryRecord(history *[]mcpToolExecutionRecord, record mcpToolExe
 		return
 	}
 	*history = append(*history, record)
-}
-
-// loadMCPToolHistory returns a safe copy of persisted MCP tool history for one chat session.
-func (s *tuiService) loadMCPToolHistory(sessionID string) []mcpToolExecutionRecord {
-	if s == nil {
-		return nil
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return nil
-	}
-	s.mcpToolHistoryMu.Lock()
-	defer s.mcpToolHistoryMu.Unlock()
-	history := s.mcpToolHistoryBySession[sessionID]
-	return cloneMCPToolHistory(history)
-}
-
-// saveMCPToolHistory persists bounded MCP tool history for one chat session.
-func (s *tuiService) saveMCPToolHistory(sessionID string, history []mcpToolExecutionRecord) {
-	if s == nil {
-		return
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return
-	}
-	persisted := cloneMCPToolHistory(history)
-	if len(persisted) > tuiMCPChatSessionHistoryLimit {
-		persisted = append([]mcpToolExecutionRecord{}, persisted[len(persisted)-tuiMCPChatSessionHistoryLimit:]...)
-	}
-	s.mcpToolHistoryMu.Lock()
-	defer s.mcpToolHistoryMu.Unlock()
-	if s.mcpToolHistoryBySession == nil {
-		s.mcpToolHistoryBySession = map[string][]mcpToolExecutionRecord{}
-	}
-	s.mcpToolHistoryBySession[sessionID] = persisted
-	if len(s.mcpToolHistoryBySession) <= tuiMCPChatSessionHistoryMapLimit {
-		return
-	}
-	for key := range s.mcpToolHistoryBySession {
-		if key == sessionID {
-			continue
-		}
-		delete(s.mcpToolHistoryBySession, key)
-		break
-	}
-}
-
-// cloneMCPToolHistory deep-copies tool history for safe reuse across goroutines.
-func cloneMCPToolHistory(history []mcpToolExecutionRecord) []mcpToolExecutionRecord {
-	if len(history) == 0 {
-		return nil
-	}
-	out := make([]mcpToolExecutionRecord, 0, len(history))
-	for _, record := range history {
-		out = append(out, mcpToolExecutionRecord{
-			Step:      record.Step,
-			Instance:  strings.TrimSpace(record.Instance),
-			ToolName:  strings.TrimSpace(record.ToolName),
-			Arguments: cloneMCPArguments(record.Arguments),
-			Output:    record.Output,
-			Error:     record.Error,
-		})
-	}
-	return out
 }
 
 // queryRequestsRepoListOnly reports whether the user asked for a plain repo listing.
@@ -1132,8 +1281,9 @@ func queryRequestsRepoListOnly(query string) bool {
 // decodeRepoListRowsFromToolResult extracts repo rows from hylla.repo.list tool output.
 func decodeRepoListRowsFromToolResult(result *mcp.CallToolResult, fallbackGraphRef string, instanceID string) []mcpRepoListRow {
 	type repoRow struct {
-		RepoRef string `json:"repo_ref"`
-		Source  string `json:"source"`
+		GraphRef string `json:"graph_ref"`
+		RepoRef  string `json:"repo_ref"`
+		Source   string `json:"source"`
 	}
 	type payload struct {
 		GraphRef string    `json:"graph_ref"`
@@ -1157,9 +1307,13 @@ func decodeRepoListRowsFromToolResult(result *mcp.CallToolResult, fallbackGraphR
 			if repoRef == "" {
 				continue
 			}
+			rowGraphRef := strings.TrimSpace(repo.GraphRef)
+			if rowGraphRef == "" {
+				rowGraphRef = graphRef
+			}
 			rows = append(rows, mcpRepoListRow{
 				InstanceID: instanceID,
-				GraphRef:   graphRef,
+				GraphRef:   rowGraphRef,
 				RepoRef:    repoRef,
 				Source:     strings.TrimSpace(repo.Source),
 			})
@@ -1242,6 +1396,117 @@ func renderRepoListResponse(rows []mcpRepoListRow) string {
 	}
 	lines = append(lines, fmt.Sprintf("Total repos: %d", len(unique)))
 	return strings.Join(lines, "\n")
+}
+
+// decodeRepoListRowsFromText extracts repo rows from serialized tool history output.
+func decodeRepoListRowsFromText(raw string, fallbackGraphRef string, instanceID string) []mcpRepoListRow {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	type repoRow struct {
+		GraphRef string `json:"graph_ref"`
+		RepoRef  string `json:"repo_ref"`
+		Source   string `json:"source"`
+	}
+	type payload struct {
+		GraphRef string    `json:"graph_ref"`
+		Repos    []repoRow `json:"repos"`
+	}
+	rows := make([]mcpRepoListRow, 0)
+	for _, candidate := range plannerJSONCandidates(raw) {
+		var parsed payload
+		if err := json.Unmarshal([]byte(candidate), &parsed); err != nil {
+			continue
+		}
+		graphRef := strings.TrimSpace(parsed.GraphRef)
+		if graphRef == "" || strings.EqualFold(graphRef, "all") {
+			graphRef = strings.TrimSpace(fallbackGraphRef)
+		}
+		for _, repo := range parsed.Repos {
+			repoRef := strings.TrimSpace(repo.RepoRef)
+			if repoRef == "" {
+				continue
+			}
+			rowGraphRef := strings.TrimSpace(repo.GraphRef)
+			if rowGraphRef == "" || strings.EqualFold(rowGraphRef, "all") {
+				rowGraphRef = graphRef
+			}
+			rows = append(rows, mcpRepoListRow{
+				InstanceID: instanceID,
+				GraphRef:   rowGraphRef,
+				RepoRef:    repoRef,
+				Source:     strings.TrimSpace(repo.Source),
+			})
+		}
+	}
+	return rows
+}
+
+// repoRefsFromToolHistory returns deduped repo refs from prior hylla.repo.list records.
+func repoRefsFromToolHistory(history []mcpToolExecutionRecord, instanceID string, graphRef string) []string {
+	graphRef = strings.TrimSpace(graphRef)
+	repoRefs := make([]string, 0)
+	seen := map[string]struct{}{}
+	for _, record := range history {
+		if strings.TrimSpace(record.ToolName) != "hylla.repo.list" {
+			continue
+		}
+		if strings.TrimSpace(instanceID) != "" && strings.TrimSpace(record.Instance) != strings.TrimSpace(instanceID) {
+			continue
+		}
+		for _, row := range decodeRepoListRowsFromText(record.Output, graphRef, record.Instance) {
+			if row.RepoRef == "" {
+				continue
+			}
+			if graphRef != "" && !strings.EqualFold(graphRef, "all") {
+				rowGraphRef := strings.TrimSpace(row.GraphRef)
+				if rowGraphRef != "" && !strings.EqualFold(rowGraphRef, graphRef) {
+					continue
+				}
+			}
+			key := strings.TrimSpace(row.RepoRef)
+			if key == "" {
+				continue
+			}
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			repoRefs = append(repoRefs, key)
+		}
+	}
+	sort.Strings(repoRefs)
+	return repoRefs
+}
+
+// expandPlannerToolCall rewrites dependent planner calls into safe executable call sets.
+func expandPlannerToolCall(call mcpToolCallPlan, history []mcpToolExecutionRecord) ([]mcpToolCallPlan, error) {
+	toolName := strings.TrimSpace(call.ToolName)
+	if toolName != "hylla.repo.overview" {
+		return []mcpToolCallPlan{call}, nil
+	}
+	args := cloneMCPArguments(call.Arguments)
+	repoRef := strings.TrimSpace(mcpToolArgString(args, "repo_ref"))
+	graphRef := strings.TrimSpace(mcpToolArgString(args, "graph_ref"))
+	if repoRef != "" && !strings.EqualFold(repoRef, "all") {
+		return []mcpToolCallPlan{call}, nil
+	}
+	repoRefs := repoRefsFromToolHistory(history, call.InstanceID, graphRef)
+	if len(repoRefs) == 0 {
+		return nil, errPlannerRepoOverviewNeedsRepoList
+	}
+	expanded := make([]mcpToolCallPlan, 0, len(repoRefs))
+	for _, discoveredRepo := range repoRefs {
+		nextArgs := cloneMCPArguments(args)
+		nextArgs["repo_ref"] = discoveredRepo
+		expanded = append(expanded, mcpToolCallPlan{
+			InstanceID: call.InstanceID,
+			ToolName:   call.ToolName,
+			Arguments:  nextArgs,
+		})
+	}
+	return expanded, nil
 }
 
 // mcpPlannerStepBudget returns an algorithmic planner budget for this graph-chat turn.
@@ -1393,16 +1658,17 @@ func (s *tuiService) synthesizeMCPToolLoopFinal(
 	allowStreaming := req.Stream != nil
 	response, err := s.runPlannerCompletion(ctx, req, prompt, maxTokens, nil, allowStreaming)
 	if err != nil {
-		return "", err
+		fallback := plannerLoopFallbackResponse(history, err)
+		emitMCPChatFinalStream(req, fallback)
+		return fallback, nil
 	}
 	final := extractPlannerFinalText(response)
 	if allowStreaming {
 		final = strings.TrimSpace(final)
-		if final == "" {
-			return "", fmt.Errorf("final synthesis response is empty")
-		}
-		if plannerFinalResponseNeedsRetry(final) {
-			return "", fmt.Errorf("final synthesis returned placeholder response")
+		if final == "" || plannerFinalResponseNeedsRetry(final) {
+			fallback := plannerLoopFallbackResponse(history, nil)
+			emitMCPChatFinalStream(req, fallback)
+			return fallback, nil
 		}
 		return final, nil
 	}
@@ -1417,18 +1683,50 @@ func (s *tuiService) synthesizeMCPToolLoopFinal(
 		}, "\n")
 		retryText, retryErr := s.runPlannerCompletion(ctx, req, retryPrompt, maxTokens, nil, false)
 		if retryErr != nil {
-			return "", fmt.Errorf("final synthesis retry failed: %w", retryErr)
+			fallback := plannerLoopFallbackResponse(history, fmt.Errorf("final synthesis retry failed: %w", retryErr))
+			return fallback, nil
 		}
 		final = extractPlannerFinalText(retryText)
 	}
 	final = strings.TrimSpace(final)
-	if final == "" {
-		return "", fmt.Errorf("final synthesis response is empty")
-	}
-	if plannerFinalResponseNeedsRetry(final) {
-		return "", fmt.Errorf("final synthesis returned placeholder response")
+	if final == "" || plannerFinalResponseNeedsRetry(final) {
+		return plannerLoopFallbackResponse(history, nil), nil
 	}
 	return final, nil
+}
+
+// plannerLoopFallbackResponse returns a deterministic non-placeholder final response when synthesis fails.
+func plannerLoopFallbackResponse(history []mcpToolExecutionRecord, synthErr error) string {
+	repoRefs := repoRefsFromToolHistory(history, "", "")
+	toolErrs := make([]string, 0, 3)
+	seen := map[string]struct{}{}
+	for i := len(history) - 1; i >= 0 && len(toolErrs) < 3; i-- {
+		value := strings.TrimSpace(history[i].Error)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		toolErrs = append(toolErrs, value)
+	}
+	lines := []string{
+		"I couldn't complete this graph chat turn with a grounded final answer.",
+	}
+	if len(repoRefs) > 0 {
+		lines = append(lines, fmt.Sprintf("Observed repo refs: %s.", strings.Join(repoRefs, ", ")))
+	} else {
+		lines = append(lines, "No usable MCP tool results were produced in this turn.")
+	}
+	if len(toolErrs) > 0 {
+		lines = append(lines, fmt.Sprintf("Recent tool errors: %s.", strings.Join(toolErrs, " | ")))
+	}
+	if synthErr != nil {
+		lines = append(lines, fmt.Sprintf("Final synthesis error: %s.", strings.TrimSpace(synthErr.Error())))
+	}
+	lines = append(lines, "Retry the request, or list repos first and then request repo details.")
+	return strings.Join(lines, "\n")
 }
 
 // extractPlannerFinalText normalizes completion text and unwraps structured planner JSON when present.
@@ -1470,6 +1768,21 @@ func emitMCPChatProgress(req tui.MCPChatRequest, progress tui.MCPChatProgress) {
 		_ = recover()
 	}()
 	req.Progress(progress)
+}
+
+// emitMCPChatFinalStream emits planner-final answer text to the stream callback.
+func emitMCPChatFinalStream(req tui.MCPChatRequest, final string) {
+	if req.Stream == nil {
+		return
+	}
+	final = strings.TrimSpace(final)
+	if final == "" {
+		return
+	}
+	defer func() {
+		_ = recover()
+	}()
+	req.Stream(final)
 }
 
 // runPlannerCompletion requests one planner response and retries in plain text mode when schema mode fails.
@@ -1548,6 +1861,32 @@ func mcpToolPlannerSchema() core.StructuredOutputSchema {
 				"type":        "string",
 				"description": "Complete user-facing final answer text for this turn.",
 			},
+			"step": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"index": map[string]any{
+						"type":        "integer",
+						"minimum":     1,
+						"description": "Current planner step index (1-based).",
+					},
+					"total": map[string]any{
+						"type":        "integer",
+						"minimum":     1,
+						"maximum":     tuiMCPChatPlannerAbsoluteStepCap,
+						"description": "Estimated total planner steps for this turn.",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Short step label shown to the user.",
+					},
+					"done": map[string]any{
+						"type":        "boolean",
+						"description": "True when the planner has completed this step.",
+					},
+				},
+				"required":             []string{"index", "total", "title", "done"},
+				"additionalProperties": false,
+			},
 			"step_budget_hint": map[string]any{
 				"type":        "integer",
 				"minimum":     1,
@@ -1578,13 +1917,21 @@ func mcpToolPlannerSchema() core.StructuredOutputSchema {
 				},
 			},
 		},
-		Required: []string{"action", "response", "tool_calls"},
+		Required: []string{"action", "response", "tool_calls", "step"},
 		Strict:   true,
 	}
 }
 
 // openMCPToolSessions connects to selected servers and discovers available MCP tools.
 func (s *tuiService) openMCPToolSessions(ctx context.Context, instanceIDs []string) (map[string]*mcpToolSession, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		openCtx, cancel := context.WithTimeout(ctx, tuiMCPToolSessionOpenTimeout)
+		defer cancel()
+		ctx = openCtx
+	}
 	sessions := make(map[string]*mcpToolSession, len(instanceIDs))
 	for _, instanceID := range instanceIDs {
 		instance := s.findMCPInstance(instanceID)
@@ -1592,39 +1939,14 @@ func (s *tuiService) openMCPToolSessions(ctx context.Context, instanceIDs []stri
 			closeMCPToolSessions(sessions)
 			return nil, fmt.Errorf("selected MCP server %q is not running", instanceID)
 		}
-		baseURL := mcpBaseURL(instance.ListenAddr, instance.Endpoint)
-		client, err := newMCPToolClient(baseURL)
+		session, err := s.openMCPToolSessionWithRetry(ctx, instance)
 		if err != nil {
 			closeMCPToolSessions(sessions)
-			return nil, fmt.Errorf("connect to MCP server %q at %s: %w", instanceID, baseURL, err)
+			return nil, err
 		}
-		if err := initializeMCPClient(ctx, client); err != nil {
-			_ = client.Close()
-			closeMCPToolSessions(sessions)
-			return nil, fmt.Errorf("initialize MCP server %q: %w", instanceID, err)
-		}
-		toolResult, err := client.ListTools(ctx, mcp.ListToolsRequest{})
-		if err != nil {
-			_ = client.Close()
-			closeMCPToolSessions(sessions)
-			return nil, fmt.Errorf("list MCP tools for %q: %w", instanceID, err)
-		}
-		tools := map[string]mcp.Tool{}
-		for _, tool := range toolResult.Tools {
-			name := strings.TrimSpace(tool.Name)
-			if name == "" {
-				continue
-			}
-			tools[name] = tool
-		}
-		s.logDebug("tui mcp chat tools discovered", "instance_id", instanceID, "tool_count", len(tools))
-		sessions[instanceID] = &mcpToolSession{
-			InstanceID: instanceID,
-			ListenAddr: instance.ListenAddr,
-			Endpoint:   instance.Endpoint,
-			Client:     client,
-			Tools:      tools,
-		}
+		graphRefs := normalizedGraphRefs(instance.Options.GraphRefs, s.runner.config.MCP.DefaultGraph)
+		session.GraphRefs = append([]string{}, graphRefs...)
+		sessions[instanceID] = session
 	}
 	return sessions, nil
 }
@@ -1637,6 +1959,78 @@ func closeMCPToolSessions(sessions map[string]*mcpToolSession) {
 		}
 		_ = session.Client.Close()
 	}
+}
+
+// openMCPToolSessionWithRetry opens one MCP tool session with bounded retry/backoff.
+func (s *tuiService) openMCPToolSessionWithRetry(ctx context.Context, instance *mcpInstance) (*mcpToolSession, error) {
+	if instance == nil {
+		return nil, fmt.Errorf("mcp instance is nil")
+	}
+	backoff := tuiMCPToolSessionRetryInitialBackoff
+	attempts := 0
+	var lastErr error
+	for {
+		attempts++
+		session, err := s.openMCPToolSessionOnce(ctx, instance)
+		if err == nil {
+			if attempts > 1 {
+				s.logInfo("tui mcp tool session opened after retry", "instance_id", instance.ID, "attempts", attempts)
+			}
+			return session, nil
+		}
+		lastErr = err
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, fmt.Errorf("open MCP session for %q failed after %d attempts: %w (last error: %v)", strings.TrimSpace(instance.ID), attempts, ctx.Err(), lastErr)
+		case <-timer.C:
+		}
+		if backoff < tuiMCPToolSessionRetryMaxBackoff {
+			backoff *= 2
+			if backoff > tuiMCPToolSessionRetryMaxBackoff {
+				backoff = tuiMCPToolSessionRetryMaxBackoff
+			}
+		}
+	}
+}
+
+// openMCPToolSessionOnce opens one MCP tool session and lists available tools.
+func (s *tuiService) openMCPToolSessionOnce(ctx context.Context, instance *mcpInstance) (*mcpToolSession, error) {
+	if instance == nil {
+		return nil, fmt.Errorf("mcp instance is nil")
+	}
+	instanceID := strings.TrimSpace(instance.ID)
+	baseURL := mcpBaseURL(instance.ListenAddr, instance.Endpoint)
+	client, err := newMCPToolClient(baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("connect to MCP server %q at %s: %w", instanceID, baseURL, err)
+	}
+	if err := initializeMCPClient(ctx, client); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("initialize MCP server %q: %w", instanceID, err)
+	}
+	toolResult, err := client.ListTools(ctx, mcp.ListToolsRequest{})
+	if err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("list MCP tools for %q: %w", instanceID, err)
+	}
+	tools := map[string]mcp.Tool{}
+	for _, tool := range toolResult.Tools {
+		name := strings.TrimSpace(tool.Name)
+		if name == "" {
+			continue
+		}
+		tools[name] = tool
+	}
+	s.logDebug("tui mcp chat tools discovered", "instance_id", instanceID, "tool_count", len(tools))
+	return &mcpToolSession{
+		InstanceID: instanceID,
+		ListenAddr: instance.ListenAddr,
+		Endpoint:   instance.Endpoint,
+		Client:     client,
+		Tools:      tools,
+	}, nil
 }
 
 // buildMCPToolCatalog flattens discovered tools into planner-facing descriptors.
@@ -1703,14 +2097,17 @@ func buildMCPPlannerPrompt(
 		"Write final answers in natural language and start with the direct answer.",
 		"If the request has multiple parts, satisfy every part before returning action=\"final\".",
 		"Never invent tool results; only use results present in tool_execution_history.",
-		"tool_execution_history may include evidence from earlier turns in this same chat session.",
-		"When the user asks follow-up questions, reuse prior tool evidence from tool_execution_history directly.",
+		"tool_execution_history contains evidence collected in this turn only.",
 		"If required evidence is missing, call tools directly; do not ask the user for permission.",
 		"If the user asks what tools are available, answer directly from available_tools.",
 		"If the user asks what graphs are configured, call hylla.graph.list unless tool_execution_history already has current graph.list output.",
 		"If the user asks to list repos in the graph/DB, call hylla.repo.list (not hylla.search with wildcard queries).",
 		"If the user asks what those repos do, call hylla.repo.overview for each repo_ref returned by hylla.repo.list.",
+		"Never call hylla.repo.overview without repo_ref.",
+		"If the user asks for all repos, use repo_ref=\"all\" only after hylla.repo.list has provided repo refs.",
 		"Do not ask the user for repo_ref when hylla.repo.list can discover repos.",
+		"For every graph-scoped tool call, set arguments.graph_ref explicitly.",
+		"Use arguments.graph_ref=\"all\" when the request requires selected-graph fanout.",
 		"When the user asks what repos/codebases do, answer with short purpose statements, not raw metadata dumps.",
 		"When the user does not ask for raw metadata, summarize meaning instead of dumping timestamps/IDs/config fields.",
 		"Do not repeat the same tool call with identical arguments if it already ran in tool_execution_history.",
@@ -1720,10 +2117,12 @@ func buildMCPPlannerPrompt(
 		"Do not return placeholder/progress text such as \"I'll return...\", \"Returning...\", or \"Preparing to...\".",
 		"Do not return self-instructions like \"Use existing ... to produce a final answer\".",
 		"When action is \"final\", response must be the complete answer for the user in this turn.",
+		"Return strict JSON only. Do not include markdown, prose wrappers, or code fences.",
+		"Always populate step.index, step.total, step.title, and step.done.",
 		"Provide step_budget_hint as your total planner-step estimate (1-40) for this turn.",
 		"When finalizing now, set step_budget_hint to the current step number.",
 		"Return ONLY valid JSON in this exact shape:",
-		`{"action":"tool_calls|final","response":"string","tool_calls":[{"instance_id":"string","tool_name":"string","arguments":{}}],"step_budget_hint":1}`,
+		`{"action":"tool_calls|final","response":"string","tool_calls":[{"instance_id":"string","tool_name":"string","arguments":{"graph_ref":"string|all"}}],"step":{"index":1,"total":1,"title":"string","done":false},"step_budget_hint":1}`,
 		"When action is \"final\", tool_calls must be empty.",
 		"When action is \"tool_calls\", response must be empty.",
 		"",
@@ -1755,7 +2154,7 @@ func buildMCPFinalSynthesisPrompt(
 	return strings.Join([]string{
 		"You are Hylla's MCP graph assistant.",
 		"Tool execution has finished for this turn.",
-		"tool_execution_history may include evidence from earlier turns in this same chat session.",
+		"tool_execution_history contains evidence collected in this turn only.",
 		"Return the final user-facing answer now using ONLY tool_execution_history evidence.",
 		"Answer the user's latest request directly and naturally.",
 		"Start with the answer, then include brief supporting evidence.",
@@ -1869,13 +2268,7 @@ func decodeMCPToolPlannerResponse(raw string) (mcpToolPlannerResponse, error) {
 	}
 	candidates := plannerJSONCandidates(text)
 	if len(candidates) == 0 {
-		if strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") {
-			return mcpToolPlannerResponse{}, fmt.Errorf("planner response JSON is invalid")
-		}
-		return normalizePlannerResponse(mcpToolPlannerResponse{
-			Action:   "final",
-			Response: text,
-		})
+		return mcpToolPlannerResponse{}, fmt.Errorf("planner response did not contain JSON")
 	}
 	var decoded []mcpToolPlannerResponse
 	for _, candidate := range candidates {
@@ -1980,6 +2373,7 @@ func extractPlannerJSONObjectCandidates(text string) []string {
 func normalizePlannerResponse(plan mcpToolPlannerResponse) (mcpToolPlannerResponse, error) {
 	plan.Action = strings.ToLower(strings.TrimSpace(plan.Action))
 	plan.Response = strings.TrimSpace(plan.Response)
+	plan.Step.Title = strings.TrimSpace(plan.Step.Title)
 	for idx := range plan.ToolCalls {
 		plan.ToolCalls[idx].InstanceID = strings.TrimSpace(plan.ToolCalls[idx].InstanceID)
 		plan.ToolCalls[idx].ToolName = strings.TrimSpace(plan.ToolCalls[idx].ToolName)
@@ -1987,21 +2381,38 @@ func normalizePlannerResponse(plan mcpToolPlannerResponse) (mcpToolPlannerRespon
 			plan.ToolCalls[idx].Arguments = map[string]any{}
 		}
 	}
+	if plan.Step.Index <= 0 {
+		return mcpToolPlannerResponse{}, fmt.Errorf("planner step.index must be >= 1")
+	}
+	if plan.Step.Total <= 0 {
+		return mcpToolPlannerResponse{}, fmt.Errorf("planner step.total must be >= 1")
+	}
+	if plan.Step.Total > tuiMCPChatPlannerAbsoluteStepCap {
+		return mcpToolPlannerResponse{}, fmt.Errorf("planner step.total exceeds max %d", tuiMCPChatPlannerAbsoluteStepCap)
+	}
+	if plan.Step.Index > plan.Step.Total {
+		return mcpToolPlannerResponse{}, fmt.Errorf("planner step.index exceeds step.total")
+	}
+	if plan.Step.Title == "" {
+		return mcpToolPlannerResponse{}, fmt.Errorf("planner step.title is empty")
+	}
 	switch plan.Action {
 	case "tool_calls":
-		if len(plan.ToolCalls) == 0 && plan.Response != "" {
-			plan.Action = "final"
+		if len(plan.ToolCalls) == 0 {
+			return mcpToolPlannerResponse{}, fmt.Errorf("planner action tool_calls requires at least one tool call")
+		}
+		if plan.Response != "" {
+			return mcpToolPlannerResponse{}, fmt.Errorf("planner action tool_calls requires empty response")
 		}
 	case "final":
-		if plan.Response == "" && len(plan.ToolCalls) > 0 {
-			plan.Action = "tool_calls"
+		if plan.Response == "" {
+			return mcpToolPlannerResponse{}, fmt.Errorf("planner action final requires non-empty response")
+		}
+		if len(plan.ToolCalls) > 0 {
+			return mcpToolPlannerResponse{}, fmt.Errorf("planner action final requires empty tool_calls")
 		}
 	case "":
-		if len(plan.ToolCalls) > 0 {
-			plan.Action = "tool_calls"
-		} else {
-			plan.Action = "final"
-		}
+		return mcpToolPlannerResponse{}, fmt.Errorf("planner action is empty")
 	default:
 		return mcpToolPlannerResponse{}, fmt.Errorf("unknown planner action %q", plan.Action)
 	}
@@ -2026,6 +2437,16 @@ func (s *tuiService) executeMCPToolCall(
 		return "", fmt.Errorf("tool %q is not available on %s", toolName, session.InstanceID)
 	}
 	args := cloneMCPArguments(call.Arguments)
+	if mcpToolRequiresGraphRef(toolName) {
+		args = ensureToolCallGraphRef(args, session.GraphRefs)
+		graphRef := strings.TrimSpace(mcpToolArgString(args, "graph_ref"))
+		if strings.EqualFold(graphRef, "all") {
+			return executeMCPToolCallAcrossGraphs(ctx, session, toolName, args)
+		}
+		if graphRef == "" {
+			return "", fmt.Errorf("graph_ref is required for %s", toolName)
+		}
+	}
 	callReq := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Name:      toolName,
@@ -2041,6 +2462,251 @@ func (s *tuiService) executeMCPToolCall(
 		return rendered, fmt.Errorf("tool %s on %s returned an error", toolName, session.InstanceID)
 	}
 	return rendered, nil
+}
+
+// mcpToolRequiresGraphRef reports whether a tool should always receive explicit graph_ref/all scoping.
+func mcpToolRequiresGraphRef(toolName string) bool {
+	switch strings.TrimSpace(toolName) {
+	case "hylla.graph.list", "hylla.config.refresh", "hylla.task.get":
+		return false
+	default:
+		return strings.HasPrefix(strings.TrimSpace(toolName), "hylla.")
+	}
+}
+
+// ensureToolCallGraphRef injects graph_ref/all for graph-scoped tool calls when missing.
+func ensureToolCallGraphRef(args map[string]any, graphRefs []string) map[string]any {
+	if args == nil {
+		args = map[string]any{}
+	}
+	graphRef := strings.TrimSpace(mcpToolArgString(args, "graph_ref"))
+	if graphRef != "" {
+		return args
+	}
+	graphRefs = dedupeStringList(graphRefs)
+	if len(graphRefs) == 1 {
+		args["graph_ref"] = graphRefs[0]
+		return args
+	}
+	args["graph_ref"] = "all"
+	return args
+}
+
+// executeMCPToolCallAcrossGraphs fans a graph-scoped tool call across selected graphs and aggregates output.
+func executeMCPToolCallAcrossGraphs(
+	ctx context.Context,
+	session *mcpToolSession,
+	toolName string,
+	args map[string]any,
+) (string, error) {
+	if session == nil || session.Client == nil {
+		return "", fmt.Errorf("mcp session is not initialized")
+	}
+	graphRefs := dedupeStringList(session.GraphRefs)
+	if len(graphRefs) == 0 {
+		discovered, err := discoverSessionGraphRefs(ctx, session)
+		if err != nil {
+			return "", err
+		}
+		graphRefs = dedupeStringList(discovered)
+		if len(graphRefs) == 0 {
+			return "", fmt.Errorf("graph_ref=\"all\" requires selected graph refs for %s", toolName)
+		}
+	}
+
+	type perGraphSummary struct {
+		GraphRef string `json:"graph_ref"`
+		Count    int    `json:"count,omitempty"`
+		Error    string `json:"error,omitempty"`
+	}
+
+	perGraph := make([]perGraphSummary, 0, len(graphRefs))
+	var callErrs []string
+
+	if toolName == "hylla.repo.list" {
+		allRows := make([]mcpRepoListRow, 0)
+		totalRaw := 0
+		for _, graphRef := range graphRefs {
+			callArgs := cloneMCPArguments(args)
+			callArgs["graph_ref"] = graphRef
+			callReq := mcp.CallToolRequest{
+				Params: mcp.CallToolParams{
+					Name:      toolName,
+					Arguments: callArgs,
+				},
+			}
+			result, err := session.Client.CallTool(ctx, callReq)
+			rows := decodeRepoListRowsFromToolResult(result, graphRef, session.InstanceID)
+			totalRaw += len(rows)
+			summary := perGraphSummary{
+				GraphRef: graphRef,
+				Count:    len(rows),
+			}
+			if err != nil {
+				summary.Error = err.Error()
+				callErrs = append(callErrs, fmt.Sprintf("%s: %v", graphRef, err))
+			} else if result != nil && result.IsError {
+				summary.Error = fmt.Sprintf("tool %s on %s returned an error", toolName, session.InstanceID)
+				callErrs = append(callErrs, fmt.Sprintf("%s: %s", graphRef, summary.Error))
+			} else {
+				allRows = append(allRows, rows...)
+			}
+			perGraph = append(perGraph, summary)
+		}
+
+		deduped := make([]mcpRepoListRow, 0, len(allRows))
+		seen := map[string]struct{}{}
+		for _, row := range allRows {
+			key := strings.TrimSpace(row.RepoRef)
+			if key == "" {
+				continue
+			}
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			deduped = append(deduped, row)
+		}
+		sort.Slice(deduped, func(i, j int) bool {
+			if deduped[i].GraphRef != deduped[j].GraphRef {
+				return deduped[i].GraphRef < deduped[j].GraphRef
+			}
+			return deduped[i].RepoRef < deduped[j].RepoRef
+		})
+
+		type repoRow struct {
+			GraphRef string `json:"graph_ref"`
+			RepoRef  string `json:"repo_ref"`
+			Source   string `json:"source,omitempty"`
+		}
+		repos := make([]repoRow, 0, len(deduped))
+		for _, row := range deduped {
+			repos = append(repos, repoRow{
+				GraphRef: strings.TrimSpace(row.GraphRef),
+				RepoRef:  strings.TrimSpace(row.RepoRef),
+				Source:   strings.TrimSpace(row.Source),
+			})
+		}
+		payload := map[string]any{
+			"graph_ref":             "all",
+			"graph_count":           len(graphRefs),
+			"graph_refs":            graphRefs,
+			"result_count_total":    totalRaw,
+			"result_count_returned": len(repos),
+			"deduped_count":         totalRaw - len(repos),
+			"count":                 len(repos),
+			"repos":                 repos,
+			"per_graph":             perGraph,
+		}
+		raw, _ := json.Marshal(payload)
+		if len(callErrs) > 0 {
+			return string(raw), fmt.Errorf("graph fanout errors: %s", strings.Join(callErrs, "; "))
+		}
+		return string(raw), nil
+	}
+
+	type genericGraphResult struct {
+		GraphRef string `json:"graph_ref"`
+		Output   string `json:"output,omitempty"`
+		Error    string `json:"error,omitempty"`
+	}
+	results := make([]genericGraphResult, 0, len(graphRefs))
+	for _, graphRef := range graphRefs {
+		callArgs := cloneMCPArguments(args)
+		callArgs["graph_ref"] = graphRef
+		callReq := mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Name:      toolName,
+				Arguments: callArgs,
+			},
+		}
+		result, err := session.Client.CallTool(ctx, callReq)
+		rendered := flattenMCPToolResult(result)
+		entry := genericGraphResult{
+			GraphRef: graphRef,
+			Output:   rendered,
+		}
+		if err != nil {
+			entry.Error = err.Error()
+			callErrs = append(callErrs, fmt.Sprintf("%s: %v", graphRef, err))
+		} else if result != nil && result.IsError {
+			entry.Error = fmt.Sprintf("tool %s on %s returned an error", toolName, session.InstanceID)
+			callErrs = append(callErrs, fmt.Sprintf("%s: %s", graphRef, entry.Error))
+		}
+		results = append(results, entry)
+	}
+	payload := map[string]any{
+		"graph_ref":             "all",
+		"graph_count":           len(graphRefs),
+		"graph_refs":            graphRefs,
+		"result_count_total":    len(results),
+		"result_count_returned": len(results),
+		"deduped_count":         0,
+		"results":               results,
+	}
+	raw, _ := json.Marshal(payload)
+	if len(callErrs) > 0 {
+		return string(raw), fmt.Errorf("graph fanout errors: %s", strings.Join(callErrs, "; "))
+	}
+	return string(raw), nil
+}
+
+// discoverSessionGraphRefs discovers graph names for fanout calls via hylla.graph.list when available.
+func discoverSessionGraphRefs(ctx context.Context, session *mcpToolSession) ([]string, error) {
+	if session == nil || session.Client == nil {
+		return nil, fmt.Errorf("mcp session is not initialized")
+	}
+	if _, ok := session.Tools["hylla.graph.list"]; !ok {
+		return nil, nil
+	}
+	result, err := session.Client.CallTool(ctx, mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name:      "hylla.graph.list",
+			Arguments: map[string]any{},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("discover graph refs with hylla.graph.list: %w", err)
+	}
+	type graph struct {
+		Name string `json:"name"`
+	}
+	type payload struct {
+		Graphs []graph `json:"graphs"`
+	}
+	refs := make([]string, 0)
+	appendFromRaw := func(raw []byte) {
+		var parsed payload
+		if len(raw) == 0 {
+			return
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return
+		}
+		for _, graph := range parsed.Graphs {
+			name := strings.TrimSpace(graph.Name)
+			if name == "" {
+				continue
+			}
+			refs = append(refs, name)
+		}
+	}
+	if result != nil {
+		for _, content := range result.Content {
+			text := strings.TrimSpace(mcp.GetTextFromContent(content))
+			if text == "" {
+				continue
+			}
+			appendFromRaw([]byte(text))
+		}
+		if len(refs) == 0 && result.StructuredContent != nil {
+			raw, marshalErr := json.Marshal(result.StructuredContent)
+			if marshalErr == nil {
+				appendFromRaw(raw)
+			}
+		}
+	}
+	return dedupeStringList(refs), nil
 }
 
 // resolveToolSessionForCall selects the target MCP session for one planner tool call.
@@ -2299,20 +2965,9 @@ func formatMCPToolSection(toolName string, meta map[string]string, body string) 
 	return strings.Join(headerParts, " ") + "\n" + strings.TrimSpace(body)
 }
 
-// truncateMCPToolOutput limits tool payload size to keep prompts responsive and readable.
-func truncateMCPToolOutput(text string, maxRunes int) string {
-	text = strings.TrimSpace(text)
-	if maxRunes <= 0 {
-		return text
-	}
-	runes := []rune(text)
-	if len(runes) <= maxRunes {
-		return text
-	}
-	if maxRunes <= 1 {
-		return string(runes[:maxRunes])
-	}
-	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+// truncateMCPToolOutput limits tool payload size by token budget for prompt stability.
+func truncateMCPToolOutput(text string, maxTokens int) string {
+	return truncateTextToTokenBudget(text, maxTokens)
 }
 
 // selectNodeFullTargets chooses a bounded set of node.full follow-up targets.
@@ -2514,6 +3169,65 @@ func initializeMCPClient(ctx context.Context, client mcpToolClient) error {
 	}
 	initReq.Params.Capabilities = mcp.ClientCapabilities{}
 	_, err := client.Initialize(ctx, initReq)
+	return err
+}
+
+// waitForMCPServerReady polls a freshly started MCP server until initialize/tools/list succeeds.
+func waitForMCPServerReady(ctx context.Context, instanceID string, baseURL string, errCh <-chan error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		waitCtx, cancel := context.WithTimeout(ctx, tuiMCPStartTimeout)
+		defer cancel()
+		ctx = waitCtx
+	}
+	attempts := 0
+	backoff := tuiMCPReadyProbeInitialBackoff
+	var lastErr error
+	for {
+		attempts++
+		attemptCtx, cancel := context.WithTimeout(ctx, tuiMCPReadyProbeAttemptTimeout)
+		lastErr = probeMCPServerTools(attemptCtx, baseURL)
+		cancel()
+		if lastErr == nil {
+			return nil
+		}
+		select {
+		case serveErr := <-errCh:
+			if serveErr == nil {
+				return fmt.Errorf("mcp server %q stopped before readiness probe succeeded", instanceID)
+			}
+			return fmt.Errorf("mcp server %q exited before readiness probe succeeded: %w", instanceID, serveErr)
+		default:
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("mcp server %q readiness timed out after %d attempts: %w (last error: %v)", instanceID, attempts, ctx.Err(), lastErr)
+		case <-timer.C:
+		}
+		if backoff < tuiMCPReadyProbeMaxBackoff {
+			backoff *= 2
+			if backoff > tuiMCPReadyProbeMaxBackoff {
+				backoff = tuiMCPReadyProbeMaxBackoff
+			}
+		}
+	}
+}
+
+// probeMCPServerTools verifies initialize + tools/list for one MCP server URL.
+func probeMCPServerTools(ctx context.Context, baseURL string) error {
+	client, err := newMCPToolClient(baseURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = client.Close() }()
+	if err := initializeMCPClient(ctx, client); err != nil {
+		return err
+	}
+	_, err = client.ListTools(ctx, mcp.ListToolsRequest{})
 	return err
 }
 
