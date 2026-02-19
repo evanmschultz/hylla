@@ -250,16 +250,21 @@ func buildVectorSearchRoot(rootName string, nodeType string, predicate string, r
 	if len(vector) == 0 {
 		return "", fmt.Errorf("vector is empty")
 	}
+	nodeType = strings.TrimSpace(nodeType)
+	if nodeType == "" {
+		return "", fmt.Errorf("node type is empty")
+	}
 	raw, err := json.Marshal(vector)
 	if err != nil {
 		return "", fmt.Errorf("marshal vector: %w", err)
 	}
 	vectorLiteral := fmt.Sprintf("\"%s\"", string(raw))
+	typeFilter := fmt.Sprintf("type(%s)", nodeType)
 	filter := ""
 	if repoRef.RepoID != "" {
-		filter = fmt.Sprintf(" @filter(eq(repo_ref, %q) AND %s)", repoRef.String(), latestVersionFilter())
+		filter = fmt.Sprintf(" @filter(%s AND eq(repo_ref, %q) AND %s)", typeFilter, repoRef.String(), latestVersionFilter())
 	} else {
-		filter = fmt.Sprintf(" @filter(%s)", latestVersionFilter())
+		filter = fmt.Sprintf(" @filter(%s AND %s)", typeFilter, latestVersionFilter())
 	}
 	return fmt.Sprintf(`%s(func: similar_to(%s, %d, %s))%s {
     id

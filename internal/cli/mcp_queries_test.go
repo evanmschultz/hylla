@@ -60,6 +60,21 @@ func TestBuildRepoOverviewQuery_Metadata(t *testing.T) {
 	}
 }
 
+// TestBuildVectorSearchQuery_TypeFilter verifies vector search roots enforce the requested node type.
+func TestBuildVectorSearchQuery_TypeFilter(t *testing.T) {
+	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	query, err := buildVectorSearchQuery("code.Block", "summary_embedding", repoRef, 5, []float32{0.1, 0.2})
+	if err != nil {
+		t.Fatalf("buildVectorSearchQuery: %v", err)
+	}
+	if !strings.Contains(query, "@filter(type(code.Block)") {
+		t.Fatalf("expected type filter in vector query, got %s", query)
+	}
+	if !strings.Contains(query, `similar_to(summary_embedding, 5`) {
+		t.Fatalf("expected vector predicate in query, got %s", query)
+	}
+}
+
 // TestNormalizeDQLVars verifies variable normalization adds $ prefix.
 func TestNormalizeDQLVars(t *testing.T) {
 	input := map[string]string{
