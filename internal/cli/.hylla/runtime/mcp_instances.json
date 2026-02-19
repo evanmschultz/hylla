@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "updated_at": "2026-02-19T19:11:25.198475Z",
+  "instances": {
+    "http:/mcp": {
+      "id": "mcp-02",
+      "pid": 71717,
+      "listen_addr": ":8090",
+      "endpoint": "/mcp",
+      "base_url": "http:/mcp",
+      "graph_refs": [],
+      "status": "stopped",
+      "started_at": "0001-01-01T00:00:00Z",
+      "updated_at": "2026-02-19T19:11:25.198475Z"
+    }
+  }
+}

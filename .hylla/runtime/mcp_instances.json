@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "updated_at": "2026-02-19T19:14:43.265602Z",
+  "instances": {
+    "http://127.0.0.1:65432/mcp": {
+      "id": "mcp-01",
+      "pid": 39957,
+      "listen_addr": ":65432",
+      "endpoint": "/mcp",
+      "base_url": "http://127.0.0.1:65432/mcp",
+      "graph_refs": [
+        "local"
+      ],
+      "status": "stopped",
+      "started_at": "2026-02-19T17:18:34.069802Z",
+      "updated_at": "2026-02-19T17:19:33.471365Z"
+    },
+    "http://127.0.0.1:8090/mcp": {
+      "id": "mcp-01",
+      "pid": 73731,
+      "listen_addr": ":8090",
+      "endpoint": "/mcp",
+      "base_url": "http://127.0.0.1:8090/mcp",
+      "graph_refs": [
+        "local"
+      ],
+      "status": "running",
+      "started_at": "2026-02-19T19:14:43.261409Z",
+      "updated_at": "2026-02-19T19:14:43.265602Z"
+    }
+  }
+}
