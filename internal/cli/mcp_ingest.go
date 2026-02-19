@@ -63,8 +63,7 @@ func (s *mcpServer) handleIngest(ctx context.Context, req mcp.CallToolRequest) (
 		}
 		return toolResult(response)
 	}
-	sessionID := strings.TrimSpace(req.Header.Get(mcpserver.HeaderKeySessionID))
-	notify := taskNotifierFromContext(s.logger, ctx, sessionID)
+	notify := taskNotifierFromContext(s.logger, ctx)
 	if args.Stream {
 		task, err := s.tasks.StartInline(ctx, "ingest", notify, func(taskCtx context.Context, state *taskState) error {
 			return s.runIngest(taskCtx, state, graph, args)
@@ -88,12 +87,16 @@ func (s *mcpServer) handleIngest(ctx context.Context, req mcp.CallToolRequest) (
 }
 
 // taskNotifierFromContext returns a notifier that emits MCP progress updates for a session.
-func taskNotifierFromContext(logger ports.Logger, ctx context.Context, sessionID string) taskNotifier {
+func taskNotifierFromContext(logger ports.Logger, ctx context.Context) taskNotifier {
 	server := mcpserver.ServerFromContext(ctx)
+	return taskNotifierWithServer(logger, server, ctx)
+}
+
+// taskNotifierWithServer returns a notifier that emits MCP task progress for one server instance.
+func taskNotifierWithServer(logger ports.Logger, server *mcpserver.MCPServer, ctx context.Context) taskNotifier {
 	if server == nil {
 		return nil
 	}
-	sessionID = strings.TrimSpace(sessionID)
 	return func(task taskRecord) {
 		payload := map[string]any{
 			"task_id":  task.ID,
@@ -103,16 +106,27 @@ func taskNotifierFromContext(logger ports.Logger, ctx context.Context, sessionID
 			"message":  task.Message,
 			"error":    task.Error,
 		}
-		var err error
-		if sessionID != "" {
-			err = server.SendNotificationToSpecificClient(sessionID, "hylla.task.progress", payload)
-		} else {
-			err = server.SendNotificationToClient(ctx, "hylla.task.progress", payload)
-		}
+		err := sendTaskProgressNotification(server, ctx, payload)
 		if err != nil && logger != nil {
-			logger.Warn("mcp notify failed", "err", err, "session_id", sessionID, "task_id", task.ID, "task_status", task.Status)
+			logger.Warn("mcp notify failed", "err", err, "task_id", task.ID, "task_status", task.Status)
 		}
 	}
+}
+
+// sendTaskProgressNotification emits one task progress notification with multi-client fallback behavior.
+func sendTaskProgressNotification(server *mcpserver.MCPServer, ctx context.Context, payload map[string]any) error {
+	if server == nil {
+		return fmt.Errorf("mcp server is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := server.SendNotificationToClient(ctx, "hylla.task.progress", payload); err == nil {
+		return nil
+	}
+	// Stateless fallback: best-effort broadcast to active clients.
+	server.SendNotificationToAllClients("hylla.task.progress", payload)
+	return nil
 }
 
 // runIngest executes a full ingest pipeline for MCP.

@@ -34,8 +34,9 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("repo_ref", mcp.Description("Repo ref for enrichment checks (repo@branch)")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 		mcp.WithObject("vars",
+			// Keep schema broad here for cross-client compatibility; handler binding
+			// still enforces map[string]string for execution.
 			mcp.Description("DQL variables map"),
-			mcp.AdditionalProperties(map[string]any{"type": "string"}),
 		),
 	), s.handleDQLQuery)
 
@@ -357,7 +358,8 @@ func (s *mcpServer) handleRepoList(ctx context.Context, req mcp.CallToolRequest)
 // decodeRepoListMetadata parses repo.Metadata query responses into list rows.
 func decodeRepoListMetadata(raw []byte) ([]repoListItem, error) {
 	type payload struct {
-		Data struct {
+		Repos []repoListItem `json:"repos"`
+		Data  struct {
 			Repos []repoListItem `json:"repos"`
 		} `json:"data"`
 		Errors []struct {
@@ -374,9 +376,13 @@ func decodeRepoListMetadata(raw []byte) ([]repoListItem, error) {
 	if len(decoded.Errors) > 0 {
 		return nil, fmt.Errorf("repo metadata list query error: %s", strings.TrimSpace(decoded.Errors[0].Message))
 	}
-	deduped := make([]repoListItem, 0, len(decoded.Data.Repos))
+	rows := decoded.Repos
+	if len(rows) == 0 && len(decoded.Data.Repos) > 0 {
+		rows = decoded.Data.Repos
+	}
+	deduped := make([]repoListItem, 0, len(rows))
 	seen := map[string]struct{}{}
-	for _, repo := range decoded.Data.Repos {
+	for _, repo := range rows {
 		repoRef := strings.TrimSpace(repo.RepoRef)
 		if repoRef == "" {
 			continue
@@ -398,7 +404,8 @@ func decodeRepoListProjectFallback(raw []byte) ([]repoListItem, error) {
 		RepoRef string `json:"repo_ref"`
 	}
 	type payload struct {
-		Data struct {
+		Projects []projectRow `json:"projects"`
+		Data     struct {
 			Projects []projectRow `json:"projects"`
 		} `json:"data"`
 		Errors []struct {
@@ -415,9 +422,13 @@ func decodeRepoListProjectFallback(raw []byte) ([]repoListItem, error) {
 	if len(decoded.Errors) > 0 {
 		return nil, fmt.Errorf("project fallback list query error: %s", strings.TrimSpace(decoded.Errors[0].Message))
 	}
-	repos := make([]repoListItem, 0, len(decoded.Data.Projects))
+	rows := decoded.Projects
+	if len(rows) == 0 && len(decoded.Data.Projects) > 0 {
+		rows = decoded.Data.Projects
+	}
+	repos := make([]repoListItem, 0, len(rows))
 	seen := map[string]struct{}{}
-	for _, row := range decoded.Data.Projects {
+	for _, row := range rows {
 		repoRef := strings.TrimSpace(row.RepoRef)
 		if repoRef == "" {
 			continue

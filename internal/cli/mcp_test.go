@@ -126,11 +126,14 @@ func TestMCPServer_OAuthDiscoveryPaths(t *testing.T) {
 		if payload["token_endpoint"] == "" || payload["authorization_endpoint"] == "" {
 			t.Fatalf("missing endpoints for %s", path)
 		}
+		if payload["authorization_required"] != true {
+			t.Fatalf("expected authorization_required=true for %s", path)
+		}
 	}
 }
 
-// TestMCPServer_OAuthDiscoveryDisabled verifies well-known paths are not served when OAuth is disabled.
-func TestMCPServer_OAuthDiscoveryDisabled(t *testing.T) {
+// TestMCPServer_OAuthDiscoveryCompatibility_NoAuth verifies discovery endpoints remain available when OAuth is disabled.
+func TestMCPServer_OAuthDiscoveryCompatibility_NoAuth(t *testing.T) {
 	server := &mcpServer{
 		logger: &stubLogger{},
 		config: core.Config{MCP: core.MCPConfig{AuthMode: "none"}},
@@ -144,8 +147,139 @@ func TestMCPServer_OAuthDiscoveryDisabled(t *testing.T) {
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 when oauth disabled, got %d", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when oauth disabled, got %d", rec.Code)
+	}
+	var payload map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode oauth discovery: %v", err)
+	}
+	if payload["authorization_required"] != false {
+		t.Fatalf("expected authorization_required=false, got %v", payload["authorization_required"])
+	}
+	if endpoint, ok := payload["authorization_endpoint"]; ok && endpoint != "" {
+		t.Fatalf("expected authorization_endpoint omitted/empty when oauth disabled, got %v", endpoint)
+	}
+	if endpoint, ok := payload["token_endpoint"]; ok && endpoint != "" {
+		t.Fatalf("expected token_endpoint omitted/empty when oauth disabled, got %v", endpoint)
+	}
+	if methods, ok := payload["token_endpoint_auth_methods_supported"].([]any); ok && len(methods) > 0 {
+		t.Fatalf("expected no token endpoint auth methods when oauth disabled, got %v", methods)
+	}
+}
+
+// TestMCPServer_ProtectedResourceDiscoveryPaths verifies protected resource discovery responses for compatibility paths.
+func TestMCPServer_ProtectedResourceDiscoveryPaths(t *testing.T) {
+	server := &mcpServer{
+		logger: &stubLogger{},
+		config: core.Config{MCP: core.MCPConfig{AuthMode: "none"}},
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	})
+	mux := server.mcpHTTPMux("/mcp", handler)
+
+	paths := []string{
+		"http://example.com/.well-known/oauth-protected-resource",
+		"http://example.com/.well-known/oauth-protected-resource/mcp",
+		"http://example.com/mcp/.well-known/oauth-protected-resource",
+	}
+	for _, path := range paths {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for %s, got %d", path, rec.Code)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(rec.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode protected-resource discovery: %v", err)
+		}
+		resource, _ := payload["resource"].(string)
+		if resource != "http://example.com/mcp" {
+			t.Fatalf("unexpected resource for %s: %v", path, payload["resource"])
+		}
+		if payload["authorization_required"] != false {
+			t.Fatalf("expected authorization_required=false for %s", path)
+		}
+		if servers, ok := payload["authorization_servers"].([]any); ok && len(servers) != 0 {
+			t.Fatalf("expected empty authorization_servers for %s, got %v", path, servers)
+		}
+		if methods, ok := payload["bearer_methods_supported"].([]any); ok && len(methods) != 0 {
+			t.Fatalf("expected empty bearer_methods_supported for %s, got %v", path, methods)
+		}
+	}
+}
+
+// TestMCPServer_DiscoveryThenHandshakeToolsList verifies discovery-compatible clients can initialize and list tools.
+func TestMCPServer_DiscoveryThenHandshakeToolsList(t *testing.T) {
+	server := newTestMCPServer(&stubStorage{})
+	httpServer, _, endpoint, err := server.streamableHTTPServer(mcpOptions{EndpointPath: "/mcp"})
+	if err != nil {
+		t.Fatalf("streamableHTTPServer: %v", err)
+	}
+	mux := server.mcpHTTPMux(endpoint, httpServer)
+	httpTestServer := httptest.NewServer(mux)
+	t.Cleanup(func() { httpTestServer.Close() })
+	t.Cleanup(func() { _ = httpServer.Shutdown(context.Background()) })
+
+	discoveryPaths := []string{
+		"/.well-known/oauth-authorization-server",
+		"/.well-known/oauth-authorization-server/mcp",
+		"/mcp/.well-known/oauth-authorization-server",
+	}
+	for _, path := range discoveryPaths {
+		resp, err := http.Get(httpTestServer.URL + path)
+		if err != nil {
+			t.Fatalf("discovery get %s: %v", path, err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Fatalf("close discovery response body for %s: %v", path, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("discovery status for %s = %d, want %d", path, resp.StatusCode, http.StatusOK)
+		}
+	}
+
+	initializeEnvelope := callJSONRPC(t, httpTestServer.URL+endpoint, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params": map[string]any{
+			"protocolVersion": "2025-03-26",
+			"capabilities":    map[string]any{},
+			"clientInfo": map[string]any{
+				"name":    "hylla-test-client",
+				"version": "dev",
+			},
+		},
+	})
+	if initializeEnvelope["error"] != nil {
+		t.Fatalf("initialize returned error: %#v", initializeEnvelope["error"])
+	}
+	if _, ok := initializeEnvelope["result"].(map[string]any); !ok {
+		t.Fatalf("initialize result missing map payload: %#v", initializeEnvelope["result"])
+	}
+
+	toolsEnvelope := callJSONRPC(t, httpTestServer.URL+endpoint, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/list",
+		"params":  map[string]any{},
+	})
+	if toolsEnvelope["error"] != nil {
+		t.Fatalf("tools/list returned error: %#v", toolsEnvelope["error"])
+	}
+	result, ok := toolsEnvelope["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("tools/list result missing map payload: %#v", toolsEnvelope["result"])
+	}
+	tools, ok := result["tools"].([]any)
+	if !ok {
+		t.Fatalf("tools/list result missing tools: %#v", result)
+	}
+	if len(tools) == 0 {
+		t.Fatalf("expected non-empty tool list")
 	}
 }
 
@@ -163,6 +297,51 @@ func TestMCPRPCInfo_Single(t *testing.T) {
 	if !bytes.Equal(body, payload) {
 		t.Fatalf("expected body to be preserved")
 	}
+}
+
+// callJSONRPC posts one JSON-RPC envelope and decodes the response payload.
+func callJSONRPC(t *testing.T, endpoint string, payload map[string]any) map[string]any {
+	t.Helper()
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("post rpc: %v", err)
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			t.Fatalf("close rpc response body: %v", closeErr)
+		}
+	}()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rpc status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+	var envelope map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+		t.Fatalf("decode envelope: %v", err)
+	}
+	if envelope == nil {
+		t.Fatalf("decoded envelope is nil")
+	}
+	id, ok := envelope["id"].(float64)
+	if !ok {
+		t.Fatalf("missing numeric id in envelope: %#v", envelope)
+	}
+	wantID, ok := payload["id"].(int)
+	if !ok {
+		t.Fatalf("missing int id in payload: %#v", payload)
+	}
+	if id != float64(wantID) {
+		t.Fatalf("rpc id = %v, want %d", id, wantID)
+	}
+	return envelope
 }
 
 // TestMCPRPCInfo_Batch verifies JSON-RPC method extraction for batch requests.

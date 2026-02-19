@@ -183,7 +183,7 @@ func TestHandleRepoOverview(t *testing.T) {
 
 // TestHandleRepoList_Metadata verifies repo list resolves from repo metadata.
 func TestHandleRepoList_Metadata(t *testing.T) {
-	storage := &stubStorage{queryResponse: []byte(`{"data":{"repos":[{"repo_ref":"github.com/charmbracelet/fang@main","current_snapshot":7}]}}`)}
+	storage := &stubStorage{queryResponse: []byte(`{"repos":[{"repo_ref":"github.com/charmbracelet/fang@main","current_snapshot":7}]}`)}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
@@ -227,8 +227,8 @@ func TestHandleRepoList_Metadata(t *testing.T) {
 func TestHandleRepoList_ProjectFallback(t *testing.T) {
 	storage := &stubStorage{
 		queryResponses: [][]byte{
-			[]byte(`{"data":{"repos":[]}}`),
-			[]byte(`{"data":{"projects":[{"repo_ref":"github.com/charmbracelet/fang@main"},{"repo_ref":"github.com/charmbracelet/fang@main"},{"repo_ref":"example.com/other@main"}]}}`),
+			[]byte(`{"repos":[]}`),
+			[]byte(`{"projects":[{"repo_ref":"github.com/charmbracelet/fang@main"},{"repo_ref":"github.com/charmbracelet/fang@main"},{"repo_ref":"example.com/other@main"}]}`),
 		},
 	}
 	server := newTestMCPServer(storage)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
 )
 
 // TestResolveEnrichmentMode_Default verifies defaulting behavior.
@@ -124,10 +125,90 @@ func TestHandleIngest_InvalidRepoURL(t *testing.T) {
 
 // TestTaskNotifierFromContext_NoServer verifies notifier is nil without MCP server context.
 func TestTaskNotifierFromContext_NoServer(t *testing.T) {
-	if notifier := taskNotifierFromContext(&stubLogger{}, context.Background(), ""); notifier != nil {
+	if notifier := taskNotifierFromContext(&stubLogger{}, context.Background()); notifier != nil {
 		t.Fatalf("expected nil notifier without MCP server context")
 	}
 }
+
+// TestSendTaskProgressNotification_ContextClient verifies direct context-client notifications.
+func TestSendTaskProgressNotification_ContextClient(t *testing.T) {
+	server := mcpserver.NewMCPServer("test", "dev")
+	session := &testMCPClientSession{
+		id:          "session-a",
+		initialized: true,
+		ch:          make(chan mcp.JSONRPCNotification, 2),
+	}
+	if err := server.RegisterSession(context.Background(), session); err != nil {
+		t.Fatalf("RegisterSession: %v", err)
+	}
+	sessionCtx := server.WithContext(context.Background(), session)
+	payload := map[string]any{"task_id": "task-1"}
+	if err := sendTaskProgressNotification(server, sessionCtx, payload); err != nil {
+		t.Fatalf("sendTaskProgressNotification: %v", err)
+	}
+	select {
+	case notification := <-session.ch:
+		if notification.Method != "hylla.task.progress" {
+			t.Fatalf("method = %q, want hylla.task.progress", notification.Method)
+		}
+	default:
+		t.Fatalf("expected notification for specific session")
+	}
+}
+
+// TestSendTaskProgressNotification_FallbackBroadcast verifies missing-session fallback broadcasts to active clients.
+func TestSendTaskProgressNotification_FallbackBroadcast(t *testing.T) {
+	server := mcpserver.NewMCPServer("test", "dev")
+	sessionA := &testMCPClientSession{
+		id:          "session-a",
+		initialized: true,
+		ch:          make(chan mcp.JSONRPCNotification, 2),
+	}
+	sessionB := &testMCPClientSession{
+		id:          "session-b",
+		initialized: true,
+		ch:          make(chan mcp.JSONRPCNotification, 2),
+	}
+	if err := server.RegisterSession(context.Background(), sessionA); err != nil {
+		t.Fatalf("RegisterSession(sessionA): %v", err)
+	}
+	if err := server.RegisterSession(context.Background(), sessionB); err != nil {
+		t.Fatalf("RegisterSession(sessionB): %v", err)
+	}
+	payload := map[string]any{"task_id": "task-2"}
+	if err := sendTaskProgressNotification(server, context.Background(), payload); err != nil {
+		t.Fatalf("sendTaskProgressNotification: %v", err)
+	}
+	for _, session := range []*testMCPClientSession{sessionA, sessionB} {
+		select {
+		case notification := <-session.ch:
+			if notification.Method != "hylla.task.progress" {
+				t.Fatalf("method = %q, want hylla.task.progress", notification.Method)
+			}
+		default:
+			t.Fatalf("expected broadcast notification for session %q", session.id)
+		}
+	}
+}
+
+// testMCPClientSession is a minimal in-memory MCP session for notification tests.
+type testMCPClientSession struct {
+	id          string
+	initialized bool
+	ch          chan mcp.JSONRPCNotification
+}
+
+// SessionID returns the stable session identifier.
+func (s *testMCPClientSession) SessionID() string { return s.id }
+
+// NotificationChannel returns the channel used for server notifications.
+func (s *testMCPClientSession) NotificationChannel() chan<- mcp.JSONRPCNotification { return s.ch }
+
+// Initialize marks the session initialized.
+func (s *testMCPClientSession) Initialize() { s.initialized = true }
+
+// Initialized reports whether the session completed initialization.
+func (s *testMCPClientSession) Initialized() bool { return s.initialized }
 
 // TestRunFullEnrichment_EmptyAddr verifies missing graph addresses fail fast.
 func TestRunFullEnrichment_EmptyAddr(t *testing.T) {

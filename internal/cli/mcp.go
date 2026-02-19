@@ -158,6 +158,8 @@ func (s *mcpServer) streamableHTTPServer(options mcpOptions) (*mcpserver.Streama
 	customServer := &http.Server{}
 	httpServer := mcpserver.NewStreamableHTTPServer(mcpSrv,
 		mcpserver.WithEndpointPath(endpoint),
+		// Prefer stateless Streamable HTTP session handling for local multi-client access.
+		mcpserver.WithStateLess(true),
 		mcpserver.WithStreamableHTTPServer(customServer),
 	)
 	customServer.Handler = s.mcpHTTPMux(endpoint, httpServer)
@@ -168,14 +170,7 @@ func (s *mcpServer) streamableHTTPServer(options mcpOptions) (*mcpserver.Streama
 func (s *mcpServer) mcpHTTPMux(endpoint string, handler http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle(endpoint, s.mcpHTTPLogger(handler))
-	if s.mcpOAuthEnabled() {
-		wellKnown := "/.well-known/oauth-authorization-server"
-		mcpWellKnown := strings.TrimRight(endpoint, "/") + wellKnown
-		mux.Handle(wellKnown, s.mcpHTTPLogger(s.mcpOAuthDiscoveryHandler()))
-		mux.Handle(wellKnown+"/", s.mcpHTTPLogger(s.mcpOAuthDiscoveryHandler()))
-		mux.Handle(mcpWellKnown, s.mcpHTTPLogger(s.mcpOAuthDiscoveryHandler()))
-		mux.Handle(mcpWellKnown+"/", s.mcpHTTPLogger(s.mcpOAuthDiscoveryHandler()))
-	}
+	s.registerMCPDiscoveryHandlers(mux, endpoint)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		s.logMCPRequest(r, http.StatusNotFound, "", "")
 		http.NotFound(w, r)
@@ -183,24 +178,64 @@ func (s *mcpServer) mcpHTTPMux(endpoint string, handler http.Handler) http.Handl
 	return mux
 }
 
-// mcpOAuthEnabled reports whether OAuth discovery should be served.
-func (s *mcpServer) mcpOAuthEnabled() bool {
+// registerMCPDiscoveryHandlers installs well-known MCP auth/discovery endpoints for client compatibility.
+func (s *mcpServer) registerMCPDiscoveryHandlers(mux *http.ServeMux, endpoint string) {
+	if mux == nil {
+		return
+	}
+	s.registerMCPWellKnownHandler(mux, endpoint, "/.well-known/oauth-authorization-server", s.mcpOAuthDiscoveryHandler())
+	s.registerMCPWellKnownHandler(mux, endpoint, "/.well-known/oauth-protected-resource", s.mcpProtectedResourceDiscoveryHandler(endpoint))
+}
+
+// registerMCPWellKnownHandler registers all compatibility path variants for one discovery endpoint.
+func (s *mcpServer) registerMCPWellKnownHandler(mux *http.ServeMux, endpoint string, basePath string, handler http.Handler) {
+	if mux == nil || handler == nil {
+		return
+	}
+	endpoint = "/" + strings.Trim(strings.TrimSpace(endpoint), "/")
+	if endpoint == "/" {
+		endpoint = "/mcp"
+	}
+	basePath = "/" + strings.Trim(strings.TrimSpace(basePath), "/")
+	if basePath == "/" {
+		return
+	}
+	paths := map[string]struct{}{
+		basePath: {},
+		strings.TrimRight(basePath, "/") + endpoint: {},
+		strings.TrimRight(endpoint, "/") + basePath: {},
+	}
+	for path := range paths {
+		path = "/" + strings.Trim(strings.TrimSpace(path), "/")
+		if path == "/" {
+			continue
+		}
+		logged := s.mcpHTTPLogger(handler)
+		mux.Handle(path, logged)
+		mux.Handle(path+"/", logged)
+	}
+}
+
+// mcpAuthMode returns the configured MCP auth mode.
+func (s *mcpServer) mcpAuthMode() string {
 	if s == nil {
-		return false
+		return "none"
 	}
 	mode := strings.ToLower(strings.TrimSpace(s.config.MCP.AuthMode))
-	return mode == "oauth"
+	if mode == "" {
+		return "none"
+	}
+	return mode
 }
 
 // mcpHTTPLogger logs inbound MCP requests with basic request metadata.
 func (s *mcpServer) mcpHTTPLogger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			next.ServeHTTP(w, r)
-			s.logMCPRequest(r, 0, "", "")
-			return
+		rpcMethod, rpcID := "", ""
+		var bodyCopy []byte
+		if r.Method == http.MethodPost {
+			rpcMethod, rpcID, bodyCopy = s.mcpRPCInfo(r)
 		}
-		rpcMethod, rpcID, bodyCopy := s.mcpRPCInfo(r)
 		if bodyCopy != nil {
 			r.Body = io.NopCloser(bytes.NewReader(bodyCopy))
 		}
@@ -218,19 +253,64 @@ func (s *mcpServer) mcpHTTPLogger(next http.Handler) http.Handler {
 func (s *mcpServer) mcpOAuthDiscoveryHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		issuer := s.mcpOAuthIssuer(r)
+		authMode := s.mcpAuthMode()
 		payload := map[string]any{
-			"issuer":                                issuer,
-			"authorization_endpoint":                issuer + "/oauth/authorize",
-			"token_endpoint":                        issuer + "/oauth/token",
-			"response_types_supported":              []string{"code"},
-			"grant_types_supported":                 []string{"authorization_code", "client_credentials"},
-			"code_challenge_methods_supported":      []string{"S256"},
-			"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
+			"issuer":                 issuer,
+			"authorization_required": authMode == "oauth",
+			"hylla_auth_mode":        authMode,
+		}
+		if authMode == "oauth" {
+			payload["authorization_endpoint"] = issuer + "/oauth/authorize"
+			payload["token_endpoint"] = issuer + "/oauth/token"
+			payload["response_types_supported"] = []string{"code"}
+			payload["grant_types_supported"] = []string{"authorization_code", "client_credentials"}
+			payload["code_challenge_methods_supported"] = []string{"S256"}
+			payload["token_endpoint_auth_methods_supported"] = []string{"client_secret_basic", "client_secret_post", "none"}
+		} else {
+			// Keep compatibility probing responses available while clearly signaling
+			// that OSS/local mode does not require any OAuth login flow.
+			payload["response_types_supported"] = []string{}
+			payload["grant_types_supported"] = []string{}
+			payload["code_challenge_methods_supported"] = []string{}
+			payload["token_endpoint_auth_methods_supported"] = []string{}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		if err := json.NewEncoder(w).Encode(payload); err != nil && s != nil && s.logger != nil {
 			s.logger.Warn("mcp oauth discovery encode failed", "err", err)
+		}
+	}
+}
+
+// mcpProtectedResourceDiscoveryHandler serves OAuth protected resource metadata for MCP clients.
+func (s *mcpServer) mcpProtectedResourceDiscoveryHandler(endpoint string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		issuer := s.mcpOAuthIssuer(r)
+		endpoint = "/" + strings.Trim(strings.TrimSpace(endpoint), "/")
+		if endpoint == "/" {
+			endpoint = "/mcp"
+		}
+		resource := strings.TrimRight(issuer, "/") + endpoint
+		authMode := s.mcpAuthMode()
+		authorizationServers := []string{}
+		if authMode == "oauth" {
+			authorizationServers = append(authorizationServers, issuer)
+		}
+		bearerMethods := []string{}
+		if authMode == "oauth" {
+			bearerMethods = append(bearerMethods, "header")
+		}
+		payload := map[string]any{
+			"resource":                 resource,
+			"authorization_servers":    authorizationServers,
+			"bearer_methods_supported": bearerMethods,
+			"authorization_required":   authMode == "oauth",
+			"hylla_auth_mode":          authMode,
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if err := json.NewEncoder(w).Encode(payload); err != nil && s != nil && s.logger != nil {
+			s.logger.Warn("mcp protected-resource discovery encode failed", "err", err)
 		}
 	}
 }
