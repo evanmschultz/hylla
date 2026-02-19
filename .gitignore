@@ -55,6 +55,7 @@ Thumbs.db
 /.hylla/graph/
 /.hylla/cache/
 /.hylla/logs/
+**/.hylla/runtime/
 /PRIVATE_COSTS_NOTES.md
 coverage.out
 coverage.html
@@ -65,3 +66,5 @@ coverage.html
 # Agent ignores
 .claude/
 .codex/
+
+/.hylla/runtime/

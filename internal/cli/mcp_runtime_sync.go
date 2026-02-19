@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/evanmschultz/hylla/internal/core"
 )
 
 const (
@@ -89,14 +90,18 @@ func (s *tuiService) syncMCPRuntimeRegistry() error {
 
 	activeKeys := map[string]struct{}{}
 	for _, instance := range s.session.mcpInstances {
-		if instance == nil {
+		if instance == nil || instance.isExternallyManaged() {
 			continue
 		}
 		key := mcpRuntimeRegistryKey(instance.ListenAddr, instance.Endpoint)
 		activeKeys[key] = struct{}{}
+		pid := instance.PID
+		if pid <= 0 {
+			pid = os.Getpid()
+		}
 		registry.Instances[key] = mcpRuntimeRegistryInstance{
 			ID:         strings.TrimSpace(instance.ID),
-			PID:        os.Getpid(),
+			PID:        pid,
 			ListenAddr: normalizedMCPListenAddr(instance.ListenAddr),
 			Endpoint:   normalizedMCPEndpoint(instance.Endpoint),
 			BaseURL:    mcpBaseURL(instance.ListenAddr, instance.Endpoint),
@@ -107,18 +112,21 @@ func (s *tuiService) syncMCPRuntimeRegistry() error {
 		}
 	}
 
-	// Mark previously tracked instances from this process as stopped when they
-	// are no longer present in active session state.
+	// Prune entries that are no longer running, including in-process entries
+	// that disappeared from active session state.
 	for key, entry := range registry.Instances {
+		status := strings.TrimSpace(strings.ToLower(entry.Status))
+		if status != "" && status != "running" {
+			delete(registry.Instances, key)
+			continue
+		}
 		if entry.PID != os.Getpid() {
 			continue
 		}
 		if _, ok := activeKeys[key]; ok {
 			continue
 		}
-		entry.Status = "stopped"
-		entry.UpdatedAt = now
-		registry.Instances[key] = entry
+		delete(registry.Instances, key)
 	}
 
 	raw, err := json.MarshalIndent(registry, "", "  ")
@@ -343,6 +351,78 @@ func loadMCPRuntimeRegistry(path string) (mcpRuntimeRegistry, error) {
 	return registry, nil
 }
 
+// upsertMCPRuntimeRegistryEntry creates or replaces one runtime registry entry.
+func upsertMCPRuntimeRegistryEntry(path string, key string, entry mcpRuntimeRegistryInstance) error {
+	path = strings.TrimSpace(path)
+	key = strings.TrimSpace(key)
+	if path == "" {
+		return fmt.Errorf("runtime registry path is empty")
+	}
+	if key == "" {
+		return fmt.Errorf("runtime registry key is empty")
+	}
+	registry, err := loadMCPRuntimeRegistry(path)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if registry.Instances == nil {
+		registry.Instances = map[string]mcpRuntimeRegistryInstance{}
+	}
+	registry.Version = mcpRuntimeRegistryVersion
+	registry.UpdatedAt = now
+	entry.ID = strings.TrimSpace(entry.ID)
+	entry.ListenAddr = normalizedMCPListenAddr(entry.ListenAddr)
+	entry.Endpoint = normalizedMCPEndpoint(entry.Endpoint)
+	entry.BaseURL = mcpBaseURL(entry.ListenAddr, entry.Endpoint)
+	entry.GraphRefs = append([]string{}, dedupeStringList(entry.GraphRefs)...)
+	entry.Status = strings.TrimSpace(strings.ToLower(entry.Status))
+	if entry.Status == "" {
+		entry.Status = "running"
+	}
+	if entry.StartedAt.IsZero() {
+		entry.StartedAt = now
+	}
+	entry.StartedAt = entry.StartedAt.UTC()
+	entry.UpdatedAt = now
+	registry.Instances[key] = entry
+	return writeMCPRuntimeRegistry(path, registry)
+}
+
+// markMCPRuntimeRegistryStopped removes one runtime registry entry when the owning MCP process stops.
+func markMCPRuntimeRegistryStopped(path string, key string, pid int) error {
+	path = strings.TrimSpace(path)
+	key = strings.TrimSpace(key)
+	if path == "" || key == "" {
+		return nil
+	}
+	registry, err := loadMCPRuntimeRegistry(path)
+	if err != nil {
+		return err
+	}
+	entry, ok := registry.Instances[key]
+	if !ok {
+		return nil
+	}
+	if pid > 0 && entry.PID > 0 && entry.PID != pid {
+		return nil
+	}
+	now := time.Now().UTC()
+	registry.Version = mcpRuntimeRegistryVersion
+	registry.UpdatedAt = now
+	delete(registry.Instances, key)
+	return writeMCPRuntimeRegistry(path, registry)
+}
+
+// writeMCPRuntimeRegistry writes one runtime registry payload to disk.
+func writeMCPRuntimeRegistry(path string, registry mcpRuntimeRegistry) error {
+	raw, err := json.MarshalIndent(registry, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal mcp runtime registry: %w", err)
+	}
+	return writeFileAtomic(path, append(raw, '\n'), 0o600)
+}
+
 // loadTOMLDocument reads a TOML file into a map-backed document.
 func loadTOMLDocument(path string) (map[string]any, error) {
 	doc := map[string]any{}
@@ -413,11 +493,10 @@ func anyToString(value any) string {
 
 // mcpRuntimeRegistryPath resolves the local runtime registry path for this TUI session.
 func (s *tuiService) mcpRuntimeRegistryPath() (string, error) {
-	projectRoot, err := s.tuiProjectRoot()
-	if err != nil {
-		return "", err
+	if s != nil && s.runner != nil {
+		return mcpRuntimeRegistryPathForConfig(s.runner.config)
 	}
-	return filepath.Join(projectRoot, configDirName, mcpRuntimeRegistryDirName, mcpRuntimeRegistryFileName), nil
+	return mcpRuntimeRegistryPathForConfig(core.Config{})
 }
 
 // codexConfigPath resolves the project-local Codex config path for MCP endpoint syncing.
@@ -432,21 +511,36 @@ func (s *tuiService) codexConfigPath() (string, error) {
 // tuiProjectRoot resolves the current project root used for local runtime/config syncing.
 func (s *tuiService) tuiProjectRoot() (string, error) {
 	if s != nil && s.runner != nil {
-		configPath := strings.TrimSpace(s.runner.config.Meta.ConfigPath)
-		if configPath != "" {
-			if !filepath.IsAbs(configPath) {
-				absPath, err := filepath.Abs(configPath)
-				if err != nil {
-					return "", fmt.Errorf("resolve config path %q: %w", configPath, err)
-				}
-				configPath = absPath
+		return projectRootForConfigPath(s.runner.config.Meta.ConfigPath)
+	}
+	return projectRootForConfigPath("")
+}
+
+// mcpRuntimeRegistryPathForConfig resolves the runtime registry path from a resolved config.
+func mcpRuntimeRegistryPathForConfig(config core.Config) (string, error) {
+	projectRoot, err := projectRootForConfigPath(config.Meta.ConfigPath)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(projectRoot, configDirName, mcpRuntimeRegistryDirName, mcpRuntimeRegistryFileName), nil
+}
+
+// projectRootForConfigPath resolves the project root based on a config path fallback.
+func projectRootForConfigPath(configPath string) (string, error) {
+	configPath = strings.TrimSpace(configPath)
+	if configPath != "" {
+		if !filepath.IsAbs(configPath) {
+			absPath, err := filepath.Abs(configPath)
+			if err != nil {
+				return "", fmt.Errorf("resolve config path %q: %w", configPath, err)
 			}
-			configDir := filepath.Dir(configPath)
-			if filepath.Base(configDir) == configDirName {
-				return filepath.Dir(configDir), nil
-			}
-			return configDir, nil
+			configPath = absPath
 		}
+		configDir := filepath.Dir(configPath)
+		if filepath.Base(configDir) == configDirName {
+			return filepath.Dir(configDir), nil
+		}
+		return configDir, nil
 	}
 	cwd, err := os.Getwd()
 	if err != nil {

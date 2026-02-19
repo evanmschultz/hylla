@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +36,10 @@ const (
 	tuiMCPToolSessionRetryInitialBackoff = 100 * time.Millisecond
 	// tuiMCPToolSessionRetryMaxBackoff caps chat session open retry delay growth.
 	tuiMCPToolSessionRetryMaxBackoff = 1 * time.Second
+	// tuiMCPAttachProbeTimeout bounds auto-attach endpoint probing for external MCP instances.
+	tuiMCPAttachProbeTimeout = 1 * time.Second
+	// tuiMCPAttachLogTailBytes caps external attached log bootstrap reads.
+	tuiMCPAttachLogTailBytes = 256 * 1024
 	// tuiMCPChatPlannerDefaultOutputTokens is used when chat max_tokens is unset.
 	tuiMCPChatPlannerDefaultOutputTokens = core.DefaultChatMaxTokens
 	// tuiMCPChatPlannerStepBonusCap limits dynamic per-session planner step bonus.
@@ -116,13 +122,175 @@ type inspectInstance struct {
 
 // newTUIService constructs a TUI service adapter.
 func newTUIService(runner *Runner) *tuiService {
-	return &tuiService{
+	service := &tuiService{
 		runner: runner,
 		session: &tuiSession{
 			runner:             runner,
 			graphAddrOverrides: map[string]string{},
 		},
 	}
+	service.attachRuntimeMCPInstances()
+	return service
+}
+
+// attachRuntimeMCPInstances attaches reachable runtime-managed MCP entries started by other processes.
+func (s *tuiService) attachRuntimeMCPInstances() {
+	if s == nil || s.session == nil || s.runner == nil {
+		return
+	}
+	if strings.TrimSpace(s.runner.config.Meta.ConfigPath) == "" {
+		return
+	}
+	registryPath, err := mcpRuntimeRegistryPathForConfig(s.runner.config)
+	if err != nil {
+		s.logWarn("tui mcp runtime attach path resolution failed", "err", err)
+		return
+	}
+	registry, err := loadMCPRuntimeRegistry(registryPath)
+	if err != nil {
+		s.logWarn("tui mcp runtime attach load failed", "err", err, "path", registryPath)
+		return
+	}
+	if len(registry.Instances) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(registry.Instances))
+	for key := range registry.Instances {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	externalIndex := 1
+	for _, key := range keys {
+		entry := registry.Instances[key]
+		if strings.TrimSpace(strings.ToLower(entry.Status)) != "running" {
+			continue
+		}
+		listenAddr := normalizedMCPListenAddr(entry.ListenAddr)
+		endpoint := normalizedMCPEndpoint(entry.Endpoint)
+		if running := s.findRunningMCPInstanceByEndpoint(listenAddr, endpoint); running != nil {
+			continue
+		}
+		baseURL := mcpBaseURL(listenAddr, endpoint)
+		if !isMCPBaseURLReachable(baseURL) {
+			continue
+		}
+		instanceID := strings.TrimSpace(entry.ID)
+		if instanceID == "" {
+			instanceID = fmt.Sprintf("mcp-external-%02d", externalIndex)
+			externalIndex++
+		}
+		startedAt := entry.StartedAt
+		if startedAt.IsZero() {
+			startedAt = time.Now().UTC()
+		} else {
+			startedAt = startedAt.UTC()
+		}
+		logs := newLogBuffer(2000)
+		if err := seedLogBufferFromFileTail(logs, s.runner.config.CLI.LogFile, tuiMCPAttachLogTailBytes); err != nil {
+			s.logWarn("tui mcp runtime attach log bootstrap failed", "err", err, "log_file", s.runner.config.CLI.LogFile)
+		}
+		s.session.mcpInstances = append(s.session.mcpInstances, &mcpInstance{
+			ID:         instanceID,
+			Managed:    false,
+			Options:    mcpOptions{GraphRefs: append([]string{}, dedupeStringList(entry.GraphRefs)...)},
+			ListenAddr: listenAddr,
+			Endpoint:   endpoint,
+			StartedAt:  startedAt,
+			Logs:       logs,
+			PID:        entry.PID,
+			StatusHint: "running",
+		})
+	}
+	s.session.nextMCPID = maxMCPInstanceNumericID(s.session.mcpInstances)
+}
+
+// seedLogBufferFromFileTail appends recent log-file bytes into a buffer for attached MCP log views.
+func seedLogBufferFromFileTail(buffer *logBuffer, logFilePath string, maxBytes int64) error {
+	if buffer == nil {
+		return nil
+	}
+	logFilePath = strings.TrimSpace(logFilePath)
+	if logFilePath == "" {
+		return nil
+	}
+	resolved, err := resolveLogFilePath(logFilePath)
+	if err != nil {
+		return err
+	}
+	payload, err := readFileTail(resolved, maxBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buffer.Write(payload)
+	return err
+}
+
+// readFileTail reads the trailing maxBytes bytes of one file.
+func readFileTail(path string, maxBytes int64) ([]byte, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, fmt.Errorf("file path is empty")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	if size <= 0 {
+		return nil, nil
+	}
+	if maxBytes <= 0 || maxBytes > size {
+		maxBytes = size
+	}
+	start := size - maxBytes
+	if start < 0 {
+		start = 0
+	}
+	if _, err := file.Seek(start, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(file)
+}
+
+// isMCPBaseURLReachable reports whether an MCP endpoint responds to initialize + tools/list.
+func isMCPBaseURLReachable(baseURL string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), tuiMCPAttachProbeTimeout)
+	defer cancel()
+	return probeMCPServerTools(ctx, baseURL) == nil
+}
+
+// maxMCPInstanceNumericID returns the largest `mcp-XX` style numeric suffix in the instance list.
+func maxMCPInstanceNumericID(instances []*mcpInstance) int {
+	maxID := 0
+	for _, instance := range instances {
+		if instance == nil {
+			continue
+		}
+		id := strings.TrimSpace(instance.ID)
+		if !strings.HasPrefix(id, "mcp-") {
+			continue
+		}
+		suffix := strings.TrimPrefix(id, "mcp-")
+		value, err := strconv.Atoi(suffix)
+		if err != nil || value <= maxID {
+			continue
+		}
+		maxID = value
+	}
+	return maxID
 }
 
 // logInfo emits an info log when the runner logger is configured.
@@ -586,10 +754,12 @@ func (s *tuiService) StartMCP(ctx context.Context, opts tui.MCPOptions) (*tui.MC
 	}()
 	instance := &mcpInstance{
 		ID:         instanceID,
+		Managed:    true,
 		Options:    options,
 		ListenAddr: runtime.listenAddr,
 		Endpoint:   runtime.endpoint,
 		StartedAt:  time.Now(),
+		PID:        os.Getpid(),
 		Logs:       logs,
 		logger:     log,
 		logCloser:  logCloser,
@@ -3233,17 +3403,14 @@ func probeMCPServerTools(ctx context.Context, baseURL string) error {
 
 // mcpBaseURL normalizes listen/endpoint values into an MCP base URL.
 func mcpBaseURL(listenAddr string, endpoint string) string {
-	listenAddr = strings.TrimSpace(listenAddr)
+	listenAddr = normalizedMCPListenAddr(listenAddr)
 	if strings.HasPrefix(listenAddr, ":") {
 		listenAddr = "127.0.0.1" + listenAddr
 	}
 	if !strings.HasPrefix(listenAddr, "http://") && !strings.HasPrefix(listenAddr, "https://") {
 		listenAddr = "http://" + listenAddr
 	}
-	endpoint = "/" + strings.TrimLeft(strings.TrimSpace(endpoint), "/")
-	if endpoint == "/" {
-		endpoint = "/mcp"
-	}
+	endpoint = normalizedMCPEndpoint(endpoint)
 	return strings.TrimRight(listenAddr, "/") + endpoint
 }
 

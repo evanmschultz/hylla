@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -626,6 +628,172 @@ func TestMCPBaseURL(t *testing.T) {
 	}
 	if got := mcpBaseURL("localhost:8090", "mcp"); got != "http://localhost:8090/mcp" {
 		t.Fatalf("mcpBaseURL = %q", got)
+	}
+}
+
+// TestNewTUIService_AttachesReachableRuntimeMCPInstances verifies startup attaches runtime MCP entries that pass readiness probes.
+func TestNewTUIService_AttachesReachableRuntimeMCPInstances(t *testing.T) {
+	projectRoot := t.TempDir()
+	logPath := filepath.Join(projectRoot, ".hylla", "logs", "hylla.log")
+	config := core.Config{
+		CLI: core.CLIConfig{
+			LogFile: logPath,
+		},
+		Meta: core.ConfigMeta{
+			ConfigPath: filepath.Join(projectRoot, ".hylla", "config.toml"),
+		},
+	}
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatalf("mkdir log path: %v", err)
+	}
+	if err := os.WriteFile(logPath, []byte("attach test log line\n"), 0o600); err != nil {
+		t.Fatalf("write log file: %v", err)
+	}
+	registryPath, err := mcpRuntimeRegistryPathForConfig(config)
+	if err != nil {
+		t.Fatalf("mcpRuntimeRegistryPathForConfig: %v", err)
+	}
+	startedAt := nowForTest(t).Add(-5 * time.Minute)
+	entry := mcpRuntimeRegistryInstance{
+		ID:         "mcp-09",
+		PID:        4242,
+		ListenAddr: ":8090",
+		Endpoint:   "/mcp",
+		GraphRefs:  []string{"local", "alt", "local"},
+		Status:     "running",
+		StartedAt:  startedAt,
+		UpdatedAt:  startedAt,
+	}
+	registry := mcpRuntimeRegistry{
+		Version:   mcpRuntimeRegistryVersion,
+		UpdatedAt: startedAt,
+		Instances: map[string]mcpRuntimeRegistryInstance{
+			mcpRuntimeRegistryKey(entry.ListenAddr, entry.Endpoint): entry,
+		},
+	}
+	if err := writeMCPRuntimeRegistry(registryPath, registry); err != nil {
+		t.Fatalf("writeMCPRuntimeRegistry: %v", err)
+	}
+
+	originalFactory := newMCPToolClient
+	t.Cleanup(func() { newMCPToolClient = originalFactory })
+	probedURLs := []string{}
+	newMCPToolClient = func(baseURL string) (mcpToolClient, error) {
+		probedURLs = append(probedURLs, baseURL)
+		return &stubMCPClient{
+			initResult:      &mcp.InitializeResult{},
+			listToolsResult: &mcp.ListToolsResult{},
+		}, nil
+	}
+
+	service := newTUIService(&Runner{config: config})
+	if len(probedURLs) != 1 || probedURLs[0] != "http://127.0.0.1:8090/mcp" {
+		t.Fatalf("probed URLs = %#v, want [http://127.0.0.1:8090/mcp]", probedURLs)
+	}
+	if len(service.session.mcpInstances) != 1 {
+		t.Fatalf("mcpInstances length = %d, want 1", len(service.session.mcpInstances))
+	}
+	instance := service.session.mcpInstances[0]
+	if instance == nil {
+		t.Fatalf("expected attached instance")
+	}
+	if instance.Managed {
+		t.Fatalf("expected attached instance to be externally managed")
+	}
+	if instance.ID != "mcp-09" {
+		t.Fatalf("instance ID = %q, want %q", instance.ID, "mcp-09")
+	}
+	if instance.PID != 4242 {
+		t.Fatalf("instance PID = %d, want %d", instance.PID, 4242)
+	}
+	if instance.ListenAddr != ":8090" {
+		t.Fatalf("listen addr = %q, want %q", instance.ListenAddr, ":8090")
+	}
+	if instance.Endpoint != "/mcp" {
+		t.Fatalf("endpoint = %q, want %q", instance.Endpoint, "/mcp")
+	}
+	if instance.StatusHint != "running" {
+		t.Fatalf("status hint = %q, want %q", instance.StatusHint, "running")
+	}
+	if got := strings.Join(instance.Options.GraphRefs, ","); got != "local,alt" {
+		t.Fatalf("graph refs = %q, want %q", got, "local,alt")
+	}
+	if instance.Logs == nil {
+		t.Fatalf("expected attached instance logs buffer")
+	}
+	if !strings.Contains(instance.Logs.String(), "attach test log line") {
+		t.Fatalf("expected attached logs to include file-backed content, got %q", instance.Logs.String())
+	}
+	if service.session.nextMCPID != 9 {
+		t.Fatalf("nextMCPID = %d, want %d", service.session.nextMCPID, 9)
+	}
+}
+
+// TestNewTUIService_AttachSkipsUnreachableRuntimeMCPInstances verifies unreachable runtime MCP entries are not attached at startup.
+func TestNewTUIService_AttachSkipsUnreachableRuntimeMCPInstances(t *testing.T) {
+	projectRoot := t.TempDir()
+	config := core.Config{
+		Meta: core.ConfigMeta{
+			ConfigPath: filepath.Join(projectRoot, ".hylla", "config.toml"),
+		},
+	}
+	registryPath, err := mcpRuntimeRegistryPathForConfig(config)
+	if err != nil {
+		t.Fatalf("mcpRuntimeRegistryPathForConfig: %v", err)
+	}
+	startedAt := nowForTest(t).Add(-5 * time.Minute)
+	entry := mcpRuntimeRegistryInstance{
+		ID:         "mcp-11",
+		PID:        1111,
+		ListenAddr: ":8091",
+		Endpoint:   "/mcp",
+		GraphRefs:  []string{"local"},
+		Status:     "running",
+		StartedAt:  startedAt,
+		UpdatedAt:  startedAt,
+	}
+	registry := mcpRuntimeRegistry{
+		Version:   mcpRuntimeRegistryVersion,
+		UpdatedAt: startedAt,
+		Instances: map[string]mcpRuntimeRegistryInstance{
+			mcpRuntimeRegistryKey(entry.ListenAddr, entry.Endpoint): entry,
+		},
+	}
+	if err := writeMCPRuntimeRegistry(registryPath, registry); err != nil {
+		t.Fatalf("writeMCPRuntimeRegistry: %v", err)
+	}
+
+	originalFactory := newMCPToolClient
+	t.Cleanup(func() { newMCPToolClient = originalFactory })
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return &stubMCPClient{initErr: errors.New("dial refused")}, nil
+	}
+
+	service := newTUIService(&Runner{config: config})
+	if len(service.session.mcpInstances) != 0 {
+		t.Fatalf("mcpInstances length = %d, want 0", len(service.session.mcpInstances))
+	}
+	if service.session.nextMCPID != 0 {
+		t.Fatalf("nextMCPID = %d, want %d", service.session.nextMCPID, 0)
+	}
+}
+
+// TestSeedLogBufferFromFileTail verifies attached log bootstrap reads trailing file bytes.
+func TestSeedLogBufferFromFileTail(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "hylla.log")
+	content := strings.Repeat("0123456789", 20)
+	if err := os.WriteFile(logPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write log file: %v", err)
+	}
+	buffer := newLogBuffer(2000)
+	if err := seedLogBufferFromFileTail(buffer, logPath, 25); err != nil {
+		t.Fatalf("seedLogBufferFromFileTail: %v", err)
+	}
+	got := buffer.String()
+	want := content[len(content)-25:]
+	if got != want {
+		t.Fatalf("tail bootstrap = %q, want %q", got, want)
 	}
 }
 

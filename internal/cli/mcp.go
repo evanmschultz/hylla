@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	mcp "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -44,6 +45,35 @@ func (r *Runner) runMCP(ctx context.Context, args []string) error {
 	}
 	if err := ensureTCPAddrAvailable(runtime.listenAddr); err != nil {
 		return err
+	}
+	registryPath, pathErr := mcpRuntimeRegistryPathForConfig(r.config)
+	if pathErr != nil {
+		if r.logger != nil {
+			r.logger.Warn("mcp runtime registry path resolution failed", "err", pathErr)
+		}
+	}
+	registryKey := mcpRuntimeRegistryKey(runtime.listenAddr, runtime.endpoint)
+	if strings.TrimSpace(registryPath) != "" {
+		startedAt := time.Now().UTC()
+		entry := mcpRuntimeRegistryInstance{
+			ID:         fmt.Sprintf("mcp-cli-%d", os.Getpid()),
+			PID:        os.Getpid(),
+			ListenAddr: normalizedMCPListenAddr(runtime.listenAddr),
+			Endpoint:   normalizedMCPEndpoint(runtime.endpoint),
+			BaseURL:    mcpBaseURL(runtime.listenAddr, runtime.endpoint),
+			GraphRefs:  append([]string{}, dedupeStringList(options.GraphRefs)...),
+			Status:     "running",
+			StartedAt:  startedAt,
+		}
+		if err := upsertMCPRuntimeRegistryEntry(registryPath, registryKey, entry); err != nil && r.logger != nil {
+			r.logger.Warn("mcp runtime registry running-state write failed", "err", err, "path", registryPath, "key", registryKey)
+		} else {
+			defer func() {
+				if stopErr := markMCPRuntimeRegistryStopped(registryPath, registryKey, os.Getpid()); stopErr != nil && r.logger != nil {
+					r.logger.Warn("mcp runtime registry stop-state write failed", "err", stopErr, "path", registryPath, "key", registryKey)
+				}
+			}()
+		}
 	}
 	return runtime.httpServer.Start(runtime.listenAddr)
 }

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/huh"
@@ -130,10 +132,12 @@ func (s *interactiveSession) startMCPServer(ctx context.Context, options mcpOpti
 	}()
 	instance := &mcpInstance{
 		ID:         instanceID,
+		Managed:    true,
 		Options:    options,
 		ListenAddr: runtime.listenAddr,
 		Endpoint:   runtime.endpoint,
 		StartedAt:  time.Now(),
+		PID:        os.Getpid(),
 		Logs:       logs,
 		logger:     log,
 		logCloser:  logCloser,
@@ -167,11 +171,14 @@ func (s *interactiveSession) showMCPLogs(ctx context.Context, instance *mcpInsta
 // mcpInstance tracks a running MCP server instance.
 type mcpInstance struct {
 	ID         string                          // ID identifies the instance in interactive mode.
+	Managed    bool                            // Managed reports whether this process owns the MCP server lifecycle.
 	Options    mcpOptions                      // Options are the MCP server options used at start.
 	ListenAddr string                          // ListenAddr is the listening address.
 	Endpoint   string                          // Endpoint is the MCP endpoint path.
 	StartedAt  time.Time                       // StartedAt is when the server started.
 	Logs       *logBuffer                      // Logs captures server output.
+	PID        int                             // PID records the owning process for runtime metadata.
+	StatusHint string                          // StatusHint stores externally reported lifecycle status.
 	logger     ports.Logger                    // logger emits log output.
 	logCloser  io.Closer                       // logCloser closes optional file log output.
 	errCh      chan error                      // errCh captures server exit errors.
@@ -184,6 +191,13 @@ type mcpInstance struct {
 func (m *mcpInstance) status() string {
 	if m == nil {
 		return "unknown"
+	}
+	if m.isExternallyManaged() {
+		status := strings.TrimSpace(strings.ToLower(m.StatusHint))
+		if status == "" {
+			return "running"
+		}
+		return status
 	}
 	if m.isStopped() {
 		if m.stopErr != nil {
@@ -198,6 +212,10 @@ func (m *mcpInstance) status() string {
 func (m *mcpInstance) isStopped() bool {
 	if m == nil {
 		return true
+	}
+	if m.isExternallyManaged() {
+		status := strings.TrimSpace(strings.ToLower(m.StatusHint))
+		return status == "stopped" || status == "error"
 	}
 	select {
 	case err := <-m.errCh:
@@ -216,6 +234,9 @@ func (m *mcpInstance) isStopped() bool {
 func (m *mcpInstance) stop(ctx context.Context) error {
 	if m == nil {
 		return nil
+	}
+	if m.isExternallyManaged() {
+		return fmt.Errorf("mcp instance %q is externally managed; stop it from its owning process", strings.TrimSpace(m.ID))
 	}
 	if m.stopOnce {
 		m.closeLogOutput()
@@ -240,6 +261,14 @@ func (m *mcpInstance) stop(ctx context.Context) error {
 	m.stopErr = nil
 	m.closeLogOutput()
 	return m.stopErr
+}
+
+// isExternallyManaged reports whether this instance is attached to another process.
+func (m *mcpInstance) isExternallyManaged() bool {
+	if m == nil || m.Managed {
+		return false
+	}
+	return m.PID > 0 || strings.TrimSpace(m.StatusHint) != ""
 }
 
 // mcpShutdownContext returns a bounded context for MCP server shutdown.

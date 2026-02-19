@@ -146,8 +146,8 @@ func TestSyncCodexMCPConfig_PreservesRemoteHyllaAlias(t *testing.T) {
 	}
 }
 
-// TestSyncMCPRuntimeRegistry_MarksMissingProcessEntriesStopped verifies removed in-process instances are marked stopped in runtime state.
-func TestSyncMCPRuntimeRegistry_MarksMissingProcessEntriesStopped(t *testing.T) {
+// TestSyncMCPRuntimeRegistry_RemovesMissingProcessEntries verifies removed in-process instances are pruned from runtime state.
+func TestSyncMCPRuntimeRegistry_RemovesMissingProcessEntries(t *testing.T) {
 	projectRoot := t.TempDir()
 	service := newTUIService(&Runner{
 		config: core.Config{
@@ -194,12 +194,8 @@ func TestSyncMCPRuntimeRegistry_MarksMissingProcessEntriesStopped(t *testing.T) 
 	if err != nil {
 		t.Fatalf("loadMCPRuntimeRegistry second run: %v", err)
 	}
-	entry, ok = registry.Instances[key]
-	if !ok {
-		t.Fatalf("expected runtime entry for %s after removal", key)
-	}
-	if entry.Status != "stopped" {
-		t.Fatalf("status = %q, want %q", entry.Status, "stopped")
+	if _, ok := registry.Instances[key]; ok {
+		t.Fatalf("expected runtime entry for %s to be removed after sync", key)
 	}
 }
 
@@ -221,6 +217,57 @@ func TestTUIProjectRoot_UsesConfigDirectoryWhenNotHylla(t *testing.T) {
 	}
 	if got != projectRoot {
 		t.Fatalf("tuiProjectRoot = %q, want %q", got, projectRoot)
+	}
+}
+
+// TestRuntimeRegistryEntryHelpers_UpsertAndMarkStopped verifies standalone MCP entries can be written and pruned on stop.
+func TestRuntimeRegistryEntryHelpers_UpsertAndMarkStopped(t *testing.T) {
+	projectRoot := t.TempDir()
+	config := core.Config{
+		Meta: core.ConfigMeta{
+			ConfigPath: filepath.Join(projectRoot, ".hylla", "config.toml"),
+		},
+	}
+	registryPath, err := mcpRuntimeRegistryPathForConfig(config)
+	if err != nil {
+		t.Fatalf("mcpRuntimeRegistryPathForConfig: %v", err)
+	}
+	key := mcpRuntimeRegistryKey(":8090", "/mcp")
+	entry := mcpRuntimeRegistryInstance{
+		ID:         "mcp-cli-999",
+		PID:        999,
+		ListenAddr: ":8090",
+		Endpoint:   "/mcp",
+		GraphRefs:  []string{"local", "local"},
+		Status:     "running",
+		StartedAt:  nowForTest(t),
+	}
+	if err := upsertMCPRuntimeRegistryEntry(registryPath, key, entry); err != nil {
+		t.Fatalf("upsertMCPRuntimeRegistryEntry: %v", err)
+	}
+	registry, err := loadMCPRuntimeRegistry(registryPath)
+	if err != nil {
+		t.Fatalf("loadMCPRuntimeRegistry after upsert: %v", err)
+	}
+	saved, ok := registry.Instances[key]
+	if !ok {
+		t.Fatalf("expected runtime entry for %s", key)
+	}
+	if saved.BaseURL != "http://127.0.0.1:8090/mcp" {
+		t.Fatalf("base_url = %q, want %q", saved.BaseURL, "http://127.0.0.1:8090/mcp")
+	}
+	if len(saved.GraphRefs) != 1 || saved.GraphRefs[0] != "local" {
+		t.Fatalf("graph_refs = %#v, want [local]", saved.GraphRefs)
+	}
+	if err := markMCPRuntimeRegistryStopped(registryPath, key, 999); err != nil {
+		t.Fatalf("markMCPRuntimeRegistryStopped: %v", err)
+	}
+	registry, err = loadMCPRuntimeRegistry(registryPath)
+	if err != nil {
+		t.Fatalf("loadMCPRuntimeRegistry after stop: %v", err)
+	}
+	if _, ok := registry.Instances[key]; ok {
+		t.Fatalf("expected runtime entry for %s to be removed after stop", key)
 	}
 }
 
