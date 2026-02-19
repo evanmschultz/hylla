@@ -10,7 +10,7 @@ Type "cd __REPO_ROOT__"
 Enter
 Show
 
-Type "__HYLLA_BIN__ --config __HYLLA_CONFIG__ --log-level debug"
+Type "HYLLA_TUI_DEFAULT_MCP_LISTEN_ADDR=__MCP_LISTEN_ADDR__ __HYLLA_BIN__ --config __HYLLA_CONFIG__ --log-level debug"
 Enter
 Wait+Screen /Hylla ingests source repositories/
 Sleep 400ms
@@ -66,9 +66,13 @@ Wait+Screen /enter send • tab next pane/
 Sleep 500ms
 Screenshot "__SHOT_DIR__/06-chat-graph-screen.png"
 
-Type "what did keyword search return?"
+Type "what did keyword search return"
 Enter
-Sleep 1000ms
+Wait+Screen /Planner/
+Sleep 250ms
+Screenshot "__SHOT_DIR__/07a-chat-graph-progress-history.png"
+Wait+Screen /Assistant:/
+Sleep 250ms
 Screenshot "__SHOT_DIR__/07-chat-graph-response.png"
 
 Tab
@@ -103,7 +107,8 @@ Enter
 Wait+Screen /enter send • tab next pane/
 Type "hello hylla"
 Enter
-Sleep 600ms
+Wait+Screen /Assistant:/
+Sleep 250ms
 Screenshot "__SHOT_DIR__/12-chat-getting-started-response.png"
 
 Escape
@@ -122,8 +127,8 @@ Enter
 Enter
 Enter
 Enter
-Wait+Screen /inspect-01/
-Sleep 1800ms
+Wait+Screen /running inspect ingest/
+Sleep 400ms
 Screenshot "__SHOT_DIR__/13-ingest-logs.png"
 
 Escape
@@ -136,7 +141,7 @@ Type "j"
 Type "j"
 Enter
 Wait+Screen /Dgraph containers:/
-Sleep 350ms
+Wait+Screen /Back to main menu/
 Screenshot "__SHOT_DIR__/14-status-running.png"
 
 Type "j"
@@ -163,8 +168,8 @@ Wait+Screen /Select MCP server/
 Enter
 Wait+Screen /Select ingest run/
 Enter
-Wait+Screen /inspect-01/
-Sleep 900ms
+Wait+Screen /inspect-01:/
+Sleep 400ms
 Screenshot "__SHOT_DIR__/16-status-ingest-logs.png"
 
 Escape

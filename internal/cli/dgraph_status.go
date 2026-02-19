@@ -23,11 +23,11 @@ func listDgraphContainers(ctx context.Context) ([]dgraphContainerStatus, error) 
 	if _, err := exec.LookPath("docker"); err != nil {
 		return nil, fmt.Errorf("docker not found on PATH")
 	}
-	output, err := runDockerOutput(ctx, "ps", "-a", "--filter", "name=hylla-dgraph", "--format", "{{.Names}}\t{{.Status}}\t{{.Ports}}")
+	output, err := runDockerOutput(ctx, "ps", "-a", "--format", "{{.Names}}\t{{.Status}}\t{{.Ports}}")
 	if err != nil {
 		return nil, err
 	}
-	return parseDgraphContainerOutput(output), nil
+	return filterHyllaDgraphStatuses(parseDgraphContainerOutput(output)), nil
 }
 
 // parseDgraphContainerOutput parses docker ps output into status entries.
@@ -50,6 +50,28 @@ func parseDgraphContainerOutput(output string) []dgraphContainerStatus {
 		statuses = append(statuses, status)
 	}
 	return statuses
+}
+
+// filterHyllaDgraphStatuses keeps containers managed by Hylla runtime/VHS flows.
+func filterHyllaDgraphStatuses(statuses []dgraphContainerStatus) []dgraphContainerStatus {
+	if len(statuses) == 0 {
+		return nil
+	}
+	filtered := make([]dgraphContainerStatus, 0, len(statuses))
+	for _, status := range statuses {
+		name := strings.TrimSpace(status.Name)
+		if !isHyllaDgraphContainerName(name) {
+			continue
+		}
+		filtered = append(filtered, status)
+	}
+	return filtered
+}
+
+// isHyllaDgraphContainerName reports whether a Docker container name belongs to Hylla-managed Dgraph.
+func isHyllaDgraphContainerName(name string) bool {
+	name = strings.TrimSpace(strings.ToLower(name))
+	return strings.HasPrefix(name, "hylla-dgraph") || strings.HasPrefix(name, "hylla-vhs-")
 }
 
 // formatDgraphPorts returns a human-readable port summary for a docker ports string.

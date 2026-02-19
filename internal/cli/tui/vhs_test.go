@@ -3,6 +3,7 @@ package tui
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -33,6 +34,8 @@ type vhsCase struct {
 	ExtraEnv []string
 	// SkipFirstRunSentinel leaves first-run onboarding enabled for this case.
 	SkipFirstRunSentinel bool
+	// MCPListenAddr overrides the default TUI MCP listen address injected into tapes.
+	MCPListenAddr string
 }
 
 // tempDgraph tracks a temporary Docker Dgraph instance for VHS coverage.
@@ -109,10 +112,15 @@ func TestTUIVHS_RuntimeCoverage(t *testing.T) {
 		t.Skipf("skip runtime VHS coverage: %v", err)
 	}
 	t.Cleanup(container.cleanup)
+	mcpListenAddr, err := reserveLocalTCPListenAddr()
+	if err != nil {
+		t.Skipf("skip runtime VHS coverage: %v", err)
+	}
 	runVHSCase(t, vhsCase{
-		Name:         "runtime_coverage",
-		TapeTemplate: "runtime_coverage.tape",
-		ConfigTOML:   vhsConfigTOML(container.GRPCAddr),
+		Name:          "runtime_coverage",
+		TapeTemplate:  "runtime_coverage.tape",
+		ConfigTOML:    vhsConfigTOML(container.GRPCAddr),
+		MCPListenAddr: mcpListenAddr,
 		ExpectedShots: []string{
 			"01-main-menu.png",
 			"02-mcp-form.png",
@@ -120,6 +128,7 @@ func TestTUIVHS_RuntimeCoverage(t *testing.T) {
 			"04-mcp-manage-status.png",
 			"05-chat-mcp-selection.png",
 			"06-chat-graph-screen.png",
+			"07a-chat-graph-progress-history.png",
 			"07-chat-graph-response.png",
 			"08-chat-shortcuts-modal.png",
 			"09-chat-close-modal.png",
@@ -195,7 +204,7 @@ func runVHSCase(t *testing.T, tc vhsCase) {
 	}
 	outputGIF := filepath.Join(runDir, tc.Name+".gif")
 
-	tapePath, err := materializeVHSTape(repoRoot, runDir, tc.TapeTemplate, hyllaBin, configPath, ingestRepoPath, shotDir, outputGIF)
+	tapePath, err := materializeVHSTape(repoRoot, runDir, tc.TapeTemplate, hyllaBin, configPath, ingestRepoPath, shotDir, outputGIF, tc.MCPListenAddr)
 	if err != nil {
 		t.Fatalf("materialize tape: %v", err)
 	}
@@ -243,11 +252,15 @@ func resolveVHSRunDir(repoRoot, caseName string) (string, error) {
 }
 
 // materializeVHSTape expands placeholders in a tape template into a concrete tape file.
-func materializeVHSTape(repoRoot, runDir, templateFile, hyllaBin, configPath, ingestRepoPath, shotDir, outputGIF string) (string, error) {
+func materializeVHSTape(repoRoot, runDir, templateFile, hyllaBin, configPath, ingestRepoPath, shotDir, outputGIF string, mcpListenAddr string) (string, error) {
 	templatePath := filepath.Join(repoRoot, "internal", "cli", "tui", "testdata", "vhs", templateFile)
 	raw, err := os.ReadFile(templatePath)
 	if err != nil {
 		return "", err
+	}
+	mcpListenAddr = strings.TrimSpace(mcpListenAddr)
+	if mcpListenAddr == "" {
+		mcpListenAddr = ":8090"
 	}
 	replacer := strings.NewReplacer(
 		"__REPO_ROOT__", escapePathForTape(repoRoot),
@@ -256,6 +269,7 @@ func materializeVHSTape(repoRoot, runDir, templateFile, hyllaBin, configPath, in
 		"__INGEST_REPO__", escapePathForTape(ingestRepoPath),
 		"__SHOT_DIR__", escapePathForTape(shotDir),
 		"__OUTPUT_GIF__", escapePathForTape(outputGIF),
+		"__MCP_LISTEN_ADDR__", escapePathForTape(mcpListenAddr),
 	)
 	expanded := replacer.Replace(string(raw))
 	tapePath := filepath.Join(runDir, strings.TrimSuffix(templateFile, filepath.Ext(templateFile))+".generated.tape")
@@ -263,6 +277,22 @@ func materializeVHSTape(repoRoot, runDir, templateFile, hyllaBin, configPath, in
 		return "", err
 	}
 	return tapePath, nil
+}
+
+// reserveLocalTCPListenAddr reserves and returns an available local TCP listen address.
+func reserveLocalTCPListenAddr() (string, error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = listener.Close()
+	}()
+	addr, ok := listener.Addr().(*net.TCPAddr)
+	if !ok || addr == nil || addr.Port <= 0 {
+		return "", fmt.Errorf("unexpected listener address %v", listener.Addr())
+	}
+	return fmt.Sprintf(":%d", addr.Port), nil
 }
 
 // prepareVHSIngestRepo creates a tiny local git repo for deterministic ingest scenarios.

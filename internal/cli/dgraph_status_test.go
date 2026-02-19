@@ -62,3 +62,35 @@ func TestListDgraphContainers_NoDocker(t *testing.T) {
 		t.Fatalf("expected error when docker is missing")
 	}
 }
+
+// TestFilterHyllaDgraphStatuses verifies only Hylla-managed Dgraph containers are retained.
+func TestFilterHyllaDgraphStatuses(t *testing.T) {
+	statuses := []dgraphContainerStatus{
+		{Name: "hylla-dgraph", Status: "Up 1 minute"},
+		{Name: "hylla-vhs-123", Status: "Up 1 minute"},
+		{Name: "postgres", Status: "Up 1 minute"},
+	}
+	filtered := filterHyllaDgraphStatuses(statuses)
+	if len(filtered) != 2 {
+		t.Fatalf("filtered len = %d, want 2", len(filtered))
+	}
+	if filtered[0].Name != "hylla-dgraph" {
+		t.Fatalf("filtered[0] = %q, want hylla-dgraph", filtered[0].Name)
+	}
+	if filtered[1].Name != "hylla-vhs-123" {
+		t.Fatalf("filtered[1] = %q, want hylla-vhs-123", filtered[1].Name)
+	}
+}
+
+// TestIsHyllaDgraphContainerName verifies container-name matching for Hylla Dgraph flows.
+func TestIsHyllaDgraphContainerName(t *testing.T) {
+	if !isHyllaDgraphContainerName("hylla-dgraph") {
+		t.Fatalf("expected hylla-dgraph to match")
+	}
+	if !isHyllaDgraphContainerName("hylla-vhs-123") {
+		t.Fatalf("expected hylla-vhs-123 to match")
+	}
+	if isHyllaDgraphContainerName("redis") {
+		t.Fatalf("expected redis to be excluded")
+	}
+}

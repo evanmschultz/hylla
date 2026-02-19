@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -43,7 +44,7 @@ func newMCPScreen(service Service) screen {
 	screen := &mcpScreen{
 		service:    service,
 		action:     mcpActionStart,
-		listenAddr: ":8090",
+		listenAddr: defaultMCPListenAddr(),
 		endpoint:   "/mcp",
 	}
 	screen.buildForm()
@@ -177,10 +178,17 @@ func (m *mcpScreen) buildForm() {
 	}
 	m.graphRefs = filtered
 	if len(m.graphRefs) == 0 && len(options) > 0 {
-		m.graphRefs = make([]string, 0, len(options))
+		defaultGraph := strings.TrimSpace(m.service.Config().MCP.DefaultGraph)
+		selectedGraphRef := selectDefaultMCPGraphRef(options, defaultGraph)
+		if selectedGraphRef != "" {
+			m.graphRefs = []string{selectedGraphRef}
+		}
 		for idx := range options {
-			m.graphRefs = append(m.graphRefs, options[idx].Value)
-			options[idx] = options[idx].Selected(true)
+			if options[idx].Value == selectedGraphRef {
+				options[idx] = options[idx].Selected(true)
+				continue
+			}
+			options[idx] = options[idx].Selected(false)
 		}
 	} else {
 		selected := map[string]struct{}{}
@@ -302,4 +310,33 @@ func buildMCPInstanceSummary(instances []MCPInstance) string {
 		lines = append(lines, "- "+label)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// defaultMCPListenAddr returns the deterministic default listen address for new MCP servers.
+func defaultMCPListenAddr() string {
+	if override := strings.TrimSpace(os.Getenv("HYLLA_TUI_DEFAULT_MCP_LISTEN_ADDR")); override != "" {
+		return override
+	}
+	// Keep the default deterministic so external MCP clients can depend on a
+	// stable local endpoint without hidden TUI-side port drift.
+	return ":8090"
+}
+
+// selectDefaultMCPGraphRef chooses one default graph option by config preference then list order.
+func selectDefaultMCPGraphRef(options []huh.Option[string], preferred string) string {
+	preferred = strings.TrimSpace(preferred)
+	if preferred != "" {
+		for _, option := range options {
+			if strings.TrimSpace(option.Value) == preferred {
+				return preferred
+			}
+		}
+	}
+	for _, option := range options {
+		value := strings.TrimSpace(option.Value)
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
