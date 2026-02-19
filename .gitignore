@@ -57,6 +57,7 @@ Thumbs.db
 /.hylla/logs/
 **/.hylla/runtime/
 /PRIVATE_COSTS_NOTES.md
+/worklogs/
 coverage.out
 coverage.html
 

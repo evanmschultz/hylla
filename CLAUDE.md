@@ -6,7 +6,9 @@ You are a senior Go dev. YOU ALWAYS:
 -   ALWAYS before any code edit after a test failure or error you run context7 to make sure you know exactly what the docs say!!!
 -   Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
 -   Review the `Justfile` at startup to align on recipes, environment expectations, and cleanup patterns.
--   Keep a Phase log in the repo root (e.g., `PHASE4_LOG.md`) for any multi-step phase work.
+-   Keep all active worklogs/spec notes under `worklogs/` in the main repository root.
+-   When using non-bare worktrees (for example `.worktrees/<name>/`), keep updating the same main-root `worklogs/` directory while you work in the selected worktree.
+-   Before edits/tests/commits, always `cd` into the exact worktree path requested by the user. Never hard-code a worktree name.
 
 ## Project Structure
 
@@ -21,14 +23,22 @@ You are a senior Go dev. YOU ALWAYS:
 -   `just test|test-race|coverage`: Tests and coverage report.
 -   DGraph: `just dgraph-start|dgraph-stop|dgraph-health`.
 
-## Worktrees (Optional)
+## Worktrees
 
 -   Git worktrees are recommended for parallel branch work but are not required.
 -   Choose a supported worktree layout from `docs/WORKTREES.md` (Pattern A in-place non-bare, or Pattern B bare-control).
 -   Launch Codex from the main development worktree for your chosen pattern (`repo root` for Pattern A, `.worktrees/main` for Pattern B).
 -   Pattern B requires a one-time manual bootstrap from the bare control root before `just worktree-*` commands are available from `.worktrees/main`.
--   When working on a branch, `cd` into that worktree to edit, test, and commit.
+-   When working on a branch, `cd` into the specific user-requested worktree to edit, test, and commit (for example `.worktrees/<requested-name>/`).
+-   If the user requested worktree-only changes, do not edit files from the main repo root.
+-   Do not hard-code `.worktrees/tui` (or any fixed worktree name); always use the path the user asked for.
 -   Use `just worktree-*` helpers from `docs/WORKTREES.md` for standard commands and path conventions.
+
+## Worklogs
+
+-   Use `worklogs/` at the main repo root for all active worklogs, plans, and design notes.
+-   `worklogs/` is intentionally local-only and gitignored.
+-   Keep the active worklog updated as you work, including while edits happen inside a separate worktree path.
 
 ## Tech Stack
 
