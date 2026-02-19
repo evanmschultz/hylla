@@ -57,6 +57,7 @@ You are a senior Go dev. YOU ALWAYS:
 - TUI VHS coverage is defined in tracked repo paths under `internal/cli/tui/testdata/vhs/` and exercised by `internal/cli/tui/vhs_test.go`.
 - Run TUI VHS scenarios with `just tui-vhs .tmp/vhs-artifacts` or a specific test with `just tui-vhs .tmp/vhs-artifacts TestTUIVHS_RuntimeCoverage`.
 - VHS artifacts are outputs only; they must go to a `.tmp/...` artifact directory and never be used as source-of-truth test logic.
+- VHS artifacts (PNGs/GIFs) are produced specifically for human visual review and analysis; after `just tui-vhs ...`, inspect the generated images/GIF timeline and validate that the captured UX matches expected behavior before claiming completion.
 - Run `just check` locally before pushing code; `just coverage` generates `coverage.html`.
 - Coverage below 70% is a failure; stop and fix coverage before continuing work.
 - Agent rule: all test execution must go through `just` (`just test-pkg ...`, `just test`, `just test-race`, `just check`, `just check-llm`, `just tui-vhs ...`, etc.). Avoid direct `go test` invocations.
