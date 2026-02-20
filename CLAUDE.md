@@ -35,6 +35,9 @@ You are a senior Go dev. YOU ALWAYS:
 -   If the user requested worktree-only changes, do not edit files from the main repo root.
 -   Do not hard-code `.worktrees/tui` (or any fixed worktree name); always use the path the user asked for.
 -   Use `just worktree-*` helpers from `docs/WORKTREES.md` for standard commands and path conventions.
+-   Worktree completion is **consent-gated**: before syncing `main`, merging into `main`, pushing, deleting a worktree, or deleting a branch, you must ask for explicit user approval in the current conversation.
+-   Without explicit user consent, do **not** run any completion/cleanup git actions (for example `git fetch`, `git pull`, `git merge`, `git rebase`, `git push`, `git worktree remove`, `git branch -d/-D`, or remote branch deletion).
+-   After consent is granted, complete worktree closeout in this order: sync local `main` with `origin/main`, verify branch/commit state, then remove the finished worktree and branch.
 
 ## Worklogs
 
