@@ -19,7 +19,9 @@ var (
 	keyEscBack      = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back"))
 	keyCtrlCQuit    = key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c", "quit"))
 	keyQuestionHelp = key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help"))
-	keyStop         = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "stop"))
+	keyCtrlKHome    = key.NewBinding(key.WithKeys("ctrl+k"), key.WithHelp("ctrl+k", "home"))
+	keyManage       = key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "manage"))
+	keyKill         = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "close/stop"))
 )
 
 // matchesBackKey reports whether a key should trigger a back action.
@@ -35,4 +37,9 @@ func matchesQuitKey(msg tea.KeyMsg) bool {
 // matchesHelpKey reports whether a key should open the shortcuts help modal.
 func matchesHelpKey(msg tea.KeyMsg) bool {
 	return msg.String() == "?"
+}
+
+// matchesHomeKey reports whether a key should open the home/command modal.
+func matchesHomeKey(msg tea.KeyMsg) bool {
+	return msg.String() == "ctrl+k"
 }

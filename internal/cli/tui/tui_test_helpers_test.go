@@ -36,44 +36,6 @@ func newTeatestModel(tb testing.TB, model tea.Model) *teatest.TestModel {
 	return tm
 }
 
-// screenModelAdapter adapts a TUI screen to the tea.Model interface for tests.
-type screenModelAdapter struct {
-	screen screen
-}
-
-// newScreenModelAdapter wraps a screen for program-level Bubble Tea tests.
-func newScreenModelAdapter(target screen) *screenModelAdapter {
-	return &screenModelAdapter{screen: target}
-}
-
-// Init delegates initialization to the wrapped screen.
-func (m *screenModelAdapter) Init() tea.Cmd {
-	if m == nil || m.screen == nil {
-		return nil
-	}
-	return m.screen.Init()
-}
-
-// Update delegates message handling to the wrapped screen.
-func (m *screenModelAdapter) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if m == nil || m.screen == nil {
-		return m, nil
-	}
-	next, cmd := m.screen.Update(msg)
-	if next != nil {
-		m.screen = next
-	}
-	return m, cmd
-}
-
-// View delegates rendering to the wrapped screen.
-func (m *screenModelAdapter) View() string {
-	if m == nil || m.screen == nil {
-		return ""
-	}
-	return m.screen.View()
-}
-
 // stubLogBuffer is a lightweight LogBuffer implementation for tests.
 type stubLogBuffer struct {
 	content string
@@ -120,6 +82,9 @@ type stubService struct {
 	envEntries       map[string]string
 	upsertEnvErr     error
 	stopMCPFn        func(string) error
+	stopInspectFn    func(string) error
+	saveSettingsFn   func(TUISettingsPatch) error
+	savedSettings    []TUISettingsPatch
 }
 
 // Config returns the stub configuration.
@@ -253,6 +218,17 @@ func (s *stubService) StartInspect(_ context.Context, plan InspectPlan) (*Inspec
 	}, nil
 }
 
+// StopInspect stops a stub ingest instance.
+func (s *stubService) StopInspect(_ context.Context, id string) error {
+	if s == nil {
+		return errors.New("service unavailable")
+	}
+	if s.stopInspectFn != nil {
+		return s.stopInspectFn(id)
+	}
+	return nil
+}
+
 // ResolveRepoVersion returns stubbed version metadata.
 func (s *stubService) ResolveRepoVersion(_ context.Context, repoURL string, runID string) (RepoVersionOptions, error) {
 	if s == nil {
@@ -328,5 +304,33 @@ func (s *stubService) UpsertEnvEntry(key, value string) error {
 		s.envEntries = map[string]string{}
 	}
 	s.envEntries[key] = value
+	return nil
+}
+
+// SaveTUISettings records TUI preference updates.
+func (s *stubService) SaveTUISettings(_ context.Context, patch TUISettingsPatch) error {
+	if s == nil {
+		return errors.New("service unavailable")
+	}
+	s.savedSettings = append(s.savedSettings, patch)
+	if s.saveSettingsFn != nil {
+		return s.saveSettingsFn(patch)
+	}
+	if patch.ShowHomeOnStartup != nil {
+		value := *patch.ShowHomeOnStartup
+		s.config.TUI.ShowHomeOnStartup = &value
+	}
+	if patch.ShowPrereqSetupOnStartup != nil {
+		value := *patch.ShowPrereqSetupOnStartup
+		s.config.TUI.ShowPrereqSetupOnStartup = &value
+	}
+	if patch.ShowPlannerProgress != nil {
+		value := *patch.ShowPlannerProgress
+		s.config.TUI.ShowPlannerProgress = &value
+	}
+	if patch.ConfirmAutoPorts != nil {
+		value := *patch.ConfirmAutoPorts
+		s.config.TUI.ConfirmAutoPorts = &value
+	}
 	return nil
 }

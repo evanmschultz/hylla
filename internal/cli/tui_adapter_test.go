@@ -1150,8 +1150,8 @@ func TestRunPlannerCompletion_StructuredRetry(t *testing.T) {
 	}
 }
 
-// TestRunMCPToolLoop_UsesConfiguredMaxTokens verifies graph planner requests honor configured chat max_tokens.
-func TestRunMCPToolLoop_UsesConfiguredMaxTokens(t *testing.T) {
+// TestRunMCPToolLoop_CapsPlannerCompletionMaxTokens verifies planner calls clamp large max_token requests.
+func TestRunMCPToolLoop_CapsPlannerCompletionMaxTokens(t *testing.T) {
 	service := newTUIService(&Runner{config: core.DefaultConfig()})
 	service.session.mcpInstances = []*mcpInstance{
 		{
@@ -1199,8 +1199,8 @@ func TestRunMCPToolLoop_UsesConfiguredMaxTokens(t *testing.T) {
 	if response != "ok" {
 		t.Fatalf("response = %q, want %q", response, "ok")
 	}
-	if requestedMaxTokens != 64000 {
-		t.Fatalf("requested max tokens = %d, want %d", requestedMaxTokens, 64000)
+	if requestedMaxTokens != tuiMCPChatPlannerCompletionTokenCap {
+		t.Fatalf("requested max tokens = %d, want %d", requestedMaxTokens, tuiMCPChatPlannerCompletionTokenCap)
 	}
 }
 
@@ -1325,6 +1325,66 @@ func TestRunMCPToolLoop_ExtendsBudgetAfterHintedSingleStepPlaceholder(t *testing
 	}
 }
 
+// TestRunMCPToolLoop_FinalRequiresDoneAndRetries verifies final actions with step.done=false are rejected and retried.
+func TestRunMCPToolLoop_FinalRequiresDoneAndRetries(t *testing.T) {
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	service.session.mcpInstances = []*mcpInstance{
+		{
+			ID:         "mcp-01",
+			ListenAddr: ":8090",
+			Endpoint:   "/mcp",
+			errCh:      make(chan error, 1),
+		},
+	}
+
+	clientFactory := newMCPToolClient
+	newMCPToolClient = func(_ string) (mcpToolClient, error) {
+		return &stubMCPClient{
+			initResult: &mcp.InitializeResult{},
+			listToolsResult: &mcp.ListToolsResult{
+				Tools: []mcp.Tool{
+					{Name: "hylla.graph.list"},
+				},
+			},
+		}, nil
+	}
+	t.Cleanup(func() { newMCPToolClient = clientFactory })
+
+	chatFn := tuiChatCompletion
+	t.Cleanup(func() { tuiChatCompletion = chatFn })
+	callCount := 0
+	tuiChatCompletion = func(_ *tuiService, _ context.Context, req tui.ChatRequest) (string, error) {
+		callCount++
+		if callCount == 1 {
+			if req.Schema == nil {
+				t.Fatalf("expected structured planner call on first completion")
+			}
+			return `{"action":"final","response":"still drafting","tool_calls":[],"step":{"index":1,"total":2,"title":"draft final","done":false}}`, nil
+		}
+		return `{"action":"final","response":"Grounded final answer.","tool_calls":[],"step":{"index":2,"total":2,"title":"final","done":true}}`, nil
+	}
+
+	response, err := service.runMCPToolLoop(
+		context.Background(),
+		tui.MCPChatRequest{
+			ProviderRef: "openai",
+			Model:       "gpt-5-mini",
+			MaxTokens:   1024,
+		},
+		[]string{"mcp-01"},
+		"summarize this graph",
+	)
+	if err != nil {
+		t.Fatalf("runMCPToolLoop: %v", err)
+	}
+	if !strings.Contains(response, "Grounded final answer.") {
+		t.Fatalf("response = %q", response)
+	}
+	if callCount != 2 {
+		t.Fatalf("call count = %d, want 2", callCount)
+	}
+}
+
 // TestRunPlannerCompletion_UsesStructuredModeForToolObjectMode verifies planner schema mode still runs for tool object_mode.
 func TestRunPlannerCompletion_UsesStructuredModeForToolObjectMode(t *testing.T) {
 	config := core.DefaultConfig()
@@ -1431,8 +1491,8 @@ func TestRunMCPToolLoop_SynthesizesFinalAfterRepeatedToolCalls(t *testing.T) {
 	}
 }
 
-// TestRunMCPToolLoop_UsesDeterministicRepoListIntent verifies plain repo-list requests bypass planner loops.
-func TestRunMCPToolLoop_UsesDeterministicRepoListIntent(t *testing.T) {
+// TestRunMCPToolLoop_RepoListIntentUsesPlannerLoop verifies repo-list requests run through planner JSON decisions.
+func TestRunMCPToolLoop_RepoListIntentUsesPlannerLoop(t *testing.T) {
 	service := newTUIService(&Runner{config: core.DefaultConfig()})
 	service.session.mcpInstances = []*mcpInstance{
 		{
@@ -1467,9 +1527,13 @@ func TestRunMCPToolLoop_UsesDeterministicRepoListIntent(t *testing.T) {
 
 	chatFn := tuiChatCompletion
 	t.Cleanup(func() { tuiChatCompletion = chatFn })
+	plannerCalls := 0
 	tuiChatCompletion = func(_ *tuiService, _ context.Context, _ tui.ChatRequest) (string, error) {
-		t.Fatalf("planner completion should not run for deterministic repo-list intent")
-		return "", nil
+		plannerCalls++
+		if plannerCalls == 1 {
+			return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.repo.list","arguments":{"graph_ref":"local"}}],"step":{"index":1,"total":2,"title":"list repos","done":false}}`, nil
+		}
+		return `{"action":"final","response":"Repos in the graph: github.com/charmbracelet/fang@main.","tool_calls":[],"step":{"index":2,"total":2,"title":"final","done":true}}`, nil
 	}
 
 	response, err := service.runMCPToolLoop(
@@ -1488,6 +1552,9 @@ func TestRunMCPToolLoop_UsesDeterministicRepoListIntent(t *testing.T) {
 	}
 	if !strings.Contains(response, "github.com/charmbracelet/fang@main") {
 		t.Fatalf("response = %q", response)
+	}
+	if plannerCalls != 2 {
+		t.Fatalf("planner call count = %d, want 2", plannerCalls)
 	}
 	if len(stub.calls) != 1 {
 		t.Fatalf("call count = %d, want 1", len(stub.calls))
@@ -1718,82 +1785,6 @@ func TestRunMCPToolLoop_DoesNotReuseSessionHistoryAcrossTurns(t *testing.T) {
 	}
 }
 
-// TestRunMCPToolLoop_DeterministicRepoListStatelessAcrossTurns verifies deterministic repo-list calls stay stateless across turns.
-func TestRunMCPToolLoop_DeterministicRepoListStatelessAcrossTurns(t *testing.T) {
-	service := newTUIService(&Runner{config: core.DefaultConfig()})
-	service.session.mcpInstances = []*mcpInstance{
-		{
-			ID:         "mcp-01",
-			ListenAddr: ":8090",
-			Endpoint:   "/mcp",
-			Options:    mcpOptions{GraphRefs: []string{"local"}},
-			errCh:      make(chan error, 1),
-		},
-	}
-
-	stub := &stubMCPClient{
-		initResult: &mcp.InitializeResult{},
-		listToolsResult: &mcp.ListToolsResult{
-			Tools: []mcp.Tool{
-				{Name: "hylla.repo.list"},
-			},
-		},
-		callResults: []*mcp.CallToolResult{
-			{
-				Content: []mcp.Content{
-					mcp.NewTextContent(`{"graph_ref":"local","repos":[{"repo_ref":"github.com/charmbracelet/fang@main"}],"count":1}`),
-				},
-			},
-		},
-	}
-	clientFactory := newMCPToolClient
-	newMCPToolClient = func(_ string) (mcpToolClient, error) {
-		return stub, nil
-	}
-	t.Cleanup(func() { newMCPToolClient = clientFactory })
-
-	chatFn := tuiChatCompletion
-	t.Cleanup(func() { tuiChatCompletion = chatFn })
-	tuiChatCompletion = func(_ *tuiService, _ context.Context, _ tui.ChatRequest) (string, error) {
-		t.Fatalf("planner completion should not run for deterministic repo-list intent")
-		return "", nil
-	}
-
-	_, err := service.runMCPToolLoop(
-		context.Background(),
-		tui.MCPChatRequest{
-			SessionID:   "chat-02",
-			Query:       "list repos",
-			ProviderRef: "openai",
-			Model:       "gpt-5-mini",
-			MaxTokens:   2048,
-		},
-		[]string{"mcp-01"},
-		"User: list repos",
-	)
-	if err != nil {
-		t.Fatalf("runMCPToolLoop: %v", err)
-	}
-	_, err = service.runMCPToolLoop(
-		context.Background(),
-		tui.MCPChatRequest{
-			SessionID:   "chat-02",
-			Query:       "list repos again",
-			ProviderRef: "openai",
-			Model:       "gpt-5-mini",
-			MaxTokens:   2048,
-		},
-		[]string{"mcp-01"},
-		"User: list repos again",
-	)
-	if err != nil {
-		t.Fatalf("second runMCPToolLoop: %v", err)
-	}
-	if len(stub.calls) != 2 {
-		t.Fatalf("expected one repo.list call per turn, got %d total calls", len(stub.calls))
-	}
-}
-
 // TestRunMCPToolLoop_ProgressStepNumbersIncrease verifies progress labels use monotonic step numbers.
 func TestRunMCPToolLoop_ProgressStepNumbersIncrease(t *testing.T) {
 	service := newTUIService(&Runner{config: core.DefaultConfig()})
@@ -1903,6 +1894,16 @@ func TestPlannerFinalResponseNeedsRetry(t *testing.T) {
 		{
 			name:     "incident plan prefix variant",
 			response: "Plan: answer the user identity question and include current graph/repo status.",
+			want:     true,
+		},
+		{
+			name:     "incident using existing tool outputs mid-sentence",
+			response: "Answer the user with the repo list and short purpose statements, using existing tool outputs.",
+			want:     true,
+		},
+		{
+			name:     "imperative list repos instruction",
+			response: "List repos in graph and short purpose statements.",
 			want:     true,
 		},
 		{
@@ -2051,43 +2052,13 @@ func TestDecodeMCPToolPlannerResponse_PlainTextFinal(t *testing.T) {
 	}
 }
 
-// TestQueryRequestsRepoListOnly verifies deterministic repo-list intent detection.
-func TestQueryRequestsRepoListOnly(t *testing.T) {
-	cases := []struct {
-		query string
-		want  bool
-	}{
-		{query: "simply list the repos in the db", want: true},
-		{query: "show repos", want: true},
-		{query: "list repos and tell me what they do", want: false},
-		{query: "what tools do you have", want: false},
-	}
-	for _, tc := range cases {
-		if got := queryRequestsRepoListOnly(tc.query); got != tc.want {
-			t.Fatalf("queryRequestsRepoListOnly(%q) = %v, want %v", tc.query, got, tc.want)
-		}
-	}
-}
-
-// TestRenderRepoListResponse verifies repo list rendering is deduped and sorted.
-func TestRenderRepoListResponse(t *testing.T) {
-	rows := []mcpRepoListRow{
-		{InstanceID: "mcp-01", GraphRef: "local", RepoRef: "b/repo@main"},
-		{InstanceID: "mcp-01", GraphRef: "local", RepoRef: "a/repo@main"},
-		{InstanceID: "mcp-01", GraphRef: "local", RepoRef: "a/repo@main"},
-	}
-	text := renderRepoListResponse(rows)
-	if !strings.Contains(text, "Repos in selected graph(s):") {
-		t.Fatalf("response = %q", text)
-	}
-	if !strings.Contains(text, "- [local] a/repo@main") {
-		t.Fatalf("response = %q", text)
-	}
-	if !strings.Contains(text, "- [local] b/repo@main") {
-		t.Fatalf("response = %q", text)
-	}
-	if !strings.Contains(text, "Total repos: 2") {
-		t.Fatalf("response = %q", text)
+// TestDecodeMCPToolPlannerResponse_FinalRequiresDone verifies final actions with step.done=false are rejected.
+func TestDecodeMCPToolPlannerResponse_FinalRequiresDone(t *testing.T) {
+	_, err := decodeMCPToolPlannerResponse(
+		`{"action":"final","response":"repos listed","tool_calls":[],"step":{"index":2,"total":2,"title":"final","done":false}}`,
+	)
+	if err == nil {
+		t.Fatalf("expected planner final decode error for step.done=false")
 	}
 }
 

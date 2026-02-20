@@ -3,7 +3,7 @@ Output "__OUTPUT_GIF__"
 Set Width 1600
 Set Height 900
 Set TypingSpeed 0ms
-Set WaitTimeout 30s
+Set WaitTimeout 45s
 
 Hide
 Type "cd __REPO_ROOT__"
@@ -12,14 +12,27 @@ Show
 
 Type "__HYLLA_BIN__ --config __HYLLA_CONFIG__ --log-level debug"
 Enter
-Wait+Screen /Hylla ingests source repositories/
+Wait+Screen /Global navigation and quick actions\./
+Sleep 200ms
+Type "j"
+Type "j"
+Type "j"
+Type "j"
+Type "j"
+Type "j"
+Type "j"
+Wait+Screen /> Manage processes \(workspace\)/
+Type "j"
+Wait+Screen /> Start Dgraph \(custom\)/
+Type "j"
+Wait+Screen /> View running instances \(workspace\)/
+Type "j"
+Wait+Screen /> Print LLM config/
+Type "j"
+Wait+Screen /> Manage API keys/
+Enter
 
-Enter
-Wait+Screen /Chat options/
-Type "j"
-Type "j"
-Enter
-Wait+Screen /API keys/
+Wait+Screen /API keys|Select an API key variable/
 Sleep 250ms
 Screenshot "__SHOT_DIR__/01-env-key-select.png"
 
@@ -34,7 +47,7 @@ Sleep 250ms
 Screenshot "__SHOT_DIR__/03-env-using-existing-modal.png"
 Enter
 
-Wait+Screen /API keys/
+Wait+Screen /API keys|Select an API key variable/
 Enter
 Wait+Screen /Use existing OPENAI_API_KEY\?/
 Type "l"
@@ -48,11 +61,9 @@ Sleep 250ms
 Screenshot "__SHOT_DIR__/04-env-saved-modal.png"
 Enter
 
-Wait+Screen /API keys/
+Wait+Screen /API keys|Select an API key variable/
 Escape
-Wait+Screen /Chat options/
-Escape
-Wait+Screen /Hylla ingests source repositories/
+Wait+Screen /Chats|No chats yet/
 Ctrl+C
 Wait+Screen /Exit Hylla/
 Enter

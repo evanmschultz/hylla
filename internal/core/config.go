@@ -40,6 +40,8 @@ type Config struct {
 	LSP LSPConfig `toml:"lsp"`
 	// Ingest configures ingest orchestration.
 	Ingest IngestConfig `toml:"ingest"`
+	// TUI configures interactive TUI behavior toggles.
+	TUI TUIConfig `toml:"tui"`
 }
 
 // ConfigMeta captures config metadata that is not serialized in TOML.
@@ -194,6 +196,18 @@ type IngestConfig struct {
 	TempDir string `toml:"temp_dir"`
 }
 
+// TUIConfig configures interactive UI behavior preferences.
+type TUIConfig struct {
+	// ShowHomeOnStartup controls whether the home/command modal opens on launch.
+	ShowHomeOnStartup *bool `toml:"show_home_on_startup"`
+	// ShowPrereqSetupOnStartup controls whether prereq setup prompts open on launch.
+	ShowPrereqSetupOnStartup *bool `toml:"show_prereq_setup_on_startup"`
+	// ShowPlannerProgress controls whether planner/tool progress rows are visible in graph chat.
+	ShowPlannerProgress *bool `toml:"show_planner_progress"`
+	// ConfirmAutoPorts controls whether auto-selected ports require confirmation.
+	ConfirmAutoPorts *bool `toml:"confirm_auto_ports"`
+}
+
 // DefaultConfig returns the baseline configuration values.
 func DefaultConfig() Config {
 	return Config{
@@ -245,7 +259,45 @@ func DefaultConfig() Config {
 		Ingest: IngestConfig{
 			EnrichmentMode: EnrichmentModeFull,
 		},
+		TUI: TUIConfig{
+			ShowHomeOnStartup:        boolPtr(true),
+			ShowPrereqSetupOnStartup: boolPtr(true),
+			ShowPlannerProgress:      boolPtr(true),
+			ConfirmAutoPorts:         boolPtr(true),
+		},
 	}
+}
+
+// HomeOnStartup reports whether the home modal should open on app launch.
+func (c TUIConfig) HomeOnStartup() bool {
+	if c.ShowHomeOnStartup == nil {
+		return true
+	}
+	return *c.ShowHomeOnStartup
+}
+
+// PrereqSetupOnStartup reports whether launch-time prereq prompts are enabled.
+func (c TUIConfig) PrereqSetupOnStartup() bool {
+	if c.ShowPrereqSetupOnStartup == nil {
+		return true
+	}
+	return *c.ShowPrereqSetupOnStartup
+}
+
+// PlannerProgressVisible reports whether graph-chat planner progress rows should render.
+func (c TUIConfig) PlannerProgressVisible() bool {
+	if c.ShowPlannerProgress == nil {
+		return true
+	}
+	return *c.ShowPlannerProgress
+}
+
+// AutoPortConfirmation reports whether proposed auto-port changes need explicit confirmation.
+func (c TUIConfig) AutoPortConfirmation() bool {
+	if c.ConfirmAutoPorts == nil {
+		return true
+	}
+	return *c.ConfirmAutoPorts
 }
 
 // boolPtr returns a pointer to the provided bool value.

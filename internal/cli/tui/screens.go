@@ -7,16 +7,12 @@ import tea "github.com/charmbracelet/bubbletea"
 type screenID string
 
 const (
-	screenMainMenu  screenID = "main-menu"
-	screenChatMenu  screenID = "chat-menu"
 	screenChat      screenID = "chat"
+	screenChatSetup screenID = "chat-setup"
 	screenInspect   screenID = "inspect"
-	screenMCP       screenID = "mcp"
 	screenDgraph    screenID = "dgraph"
-	screenStatus    screenID = "status"
 	screenLLMConfig screenID = "llm-config"
 	screenReadme    screenID = "readme"
-	screenLogs      screenID = "logs"
 	screenWork      screenID = "work"
 	screenEnvEntry  screenID = "env-entry"
 )

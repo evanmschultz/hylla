@@ -535,11 +535,11 @@ func (i *inspectScreen) startInspectCmd(plan InspectPlan, replace bool) (tea.Cmd
 	if instance == nil {
 		return nil, fmt.Errorf("inspect did not start")
 	}
-	logScreen := newLogScreenWithMeta("Ingest logs", instance.Logs, instance.Done, nil, i.service, "ingest", instance.ID)
+	selectCmd := selectWorkspaceProcessCmd("ingest", instance.ID)
 	if replace {
-		return replaceScreenCmd(logScreen), nil
+		return selectCmd, nil
 	}
-	return pushScreenCmd(logScreen), nil
+	return selectCmd, nil
 }
 
 func requestedRefFromPlan(plan InspectPlan) (string, bool) {

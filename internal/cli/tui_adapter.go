@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,11 +10,14 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/evanmschultz/hylla/internal/adapters/observability/logger"
 	"github.com/evanmschultz/hylla/internal/cli/tui"
 	"github.com/evanmschultz/hylla/internal/core"
@@ -42,6 +46,10 @@ const (
 	tuiMCPAttachLogTailBytes = 256 * 1024
 	// tuiMCPChatPlannerDefaultOutputTokens is used when chat max_tokens is unset.
 	tuiMCPChatPlannerDefaultOutputTokens = core.DefaultChatMaxTokens
+	// tuiMCPChatPlannerCompletionTokenCap caps per-step planner completion output for latency control.
+	tuiMCPChatPlannerCompletionTokenCap = 2048
+	// tuiMCPChatFinalSynthesisTokenCap caps final synthesis output tokens for latency control.
+	tuiMCPChatFinalSynthesisTokenCap = 3072
 	// tuiMCPChatPlannerStepBonusCap limits dynamic per-session planner step bonus.
 	tuiMCPChatPlannerStepBonusCap = 8
 	// tuiMCPChatPlannerAbsoluteStepCap bounds planner expansion for safety.
@@ -118,6 +126,33 @@ type inspectInstance struct {
 	StartedAt time.Time
 	Logs      *logBuffer
 	Done      chan error
+	Cancel    context.CancelFunc
+	mu        sync.RWMutex
+	status    string
+}
+
+// setStatus updates the ingest instance runtime status.
+func (i *inspectInstance) setStatus(status string) {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.status = strings.TrimSpace(status)
+}
+
+// statusValue returns the ingest instance runtime status with a safe default.
+func (i *inspectInstance) statusValue() string {
+	if i == nil {
+		return ""
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	value := strings.TrimSpace(i.status)
+	if value == "" {
+		return "running"
+	}
+	return value
 }
 
 // newTUIService constructs a TUI service adapter.
@@ -1015,6 +1050,17 @@ func (s *tuiService) runMCPToolLoop(
 		} else {
 			detail = fmt.Sprintf("Step %d: %s", progressStep, detail)
 		}
+		s.logDebug(
+			"tui mcp planner progress",
+			"session_id", strings.TrimSpace(req.SessionID),
+			"planner_step", plannerStep,
+			"planner_step_budget", stepBudget,
+			"event_step", progressStep,
+			"stage", stage,
+			"instance_id", strings.TrimSpace(instanceID),
+			"tool_name", strings.TrimSpace(toolName),
+			"detail", detail,
+		)
 		emitMCPChatProgress(req, tui.MCPChatProgress{
 			Step:       progressStep,
 			StepMax:    stepBudget,
@@ -1024,9 +1070,6 @@ func (s *tuiService) runMCPToolLoop(
 			Detail:     detail,
 		})
 	}
-	if response, handled, err := s.tryHandleDeterministicMCPIntent(ctx, req, instanceIDs, sessions, &history, &progressStep); handled {
-		return response, err
-	}
 	for step := 1; step <= stepBudget; step++ {
 		if step > hardStepCap {
 			break
@@ -1034,11 +1077,17 @@ func (s *tuiService) runMCPToolLoop(
 		emitProgress(step, "plan", "planning tool actions", "", "")
 		plannerPrompt := buildMCPPlannerPrompt(catalog, history, conversation, plannerFeedback)
 		plannerFeedback = ""
-		maxTokens := req.MaxTokens
-		if maxTokens <= 0 {
-			maxTokens = tuiMCPChatPlannerDefaultOutputTokens
-		}
+		maxTokens := plannerCompletionTokenLimit(req.MaxTokens)
+		plannerStart := time.Now()
 		planText, err := s.runPlannerCompletion(ctx, req, plannerPrompt, maxTokens, &plannerSchema, false)
+		s.logDebug(
+			"tui mcp planner completion",
+			"session_id", strings.TrimSpace(req.SessionID),
+			"planner_step", step,
+			"duration_ms", time.Since(plannerStart).Milliseconds(),
+			"max_tokens", maxTokens,
+			"has_error", err != nil,
+		)
 		if err != nil {
 			emitProgress(step, "retry", "planner completion failed; retrying", "", "")
 			plannerFeedback = fmt.Sprintf("Planner completion failed: %v. Return valid planner JSON or the complete final user answer now.", err)
@@ -1065,6 +1114,12 @@ func (s *tuiService) runMCPToolLoop(
 			}
 			plan, err = decodeMCPToolPlannerResponse(retryText)
 			if err != nil {
+				s.logDebug(
+					"tui mcp planner parse fallback failed",
+					"session_id", strings.TrimSpace(req.SessionID),
+					"planner_step", step,
+					"duration_ms", time.Since(plannerStart).Milliseconds(),
+				)
 				emitProgress(step, "retry", "planner returned invalid JSON; retrying", "", "")
 				plannerFeedback = "Your previous response was invalid planner JSON. Return strict planner JSON only."
 				noProgressSteps++
@@ -1307,145 +1362,12 @@ func (s *tuiService) resolvePlannerFinalAnswer(
 	return final, nil
 }
 
-// tryHandleDeterministicMCPIntent bypasses the planner for stable, single-purpose intents.
-func (s *tuiService) tryHandleDeterministicMCPIntent(
-	ctx context.Context,
-	req tui.MCPChatRequest,
-	instanceIDs []string,
-	sessions map[string]*mcpToolSession,
-	history *[]mcpToolExecutionRecord,
-	progressStep *int,
-) (string, bool, error) {
-	if !queryRequestsRepoListOnly(req.Query) {
-		return "", false, nil
-	}
-	emit := func(stage string, detail string, instanceID string, toolName string) {
-		if progressStep == nil {
-			return
-		}
-		*progressStep = *progressStep + 1
-		emitMCPChatProgress(req, tui.MCPChatProgress{
-			Step:       *progressStep,
-			StepMax:    *progressStep,
-			Stage:      stage,
-			InstanceID: instanceID,
-			ToolName:   toolName,
-			Detail:     fmt.Sprintf("Step %d: %s", *progressStep, strings.TrimSpace(detail)),
-		})
-	}
-	allRows := make([]mcpRepoListRow, 0)
-	foundRepoListTool := false
-	for _, instanceID := range instanceIDs {
-		session := sessions[instanceID]
-		if session == nil {
-			continue
-		}
-		if _, ok := session.Tools["hylla.repo.list"]; !ok {
-			continue
-		}
-		foundRepoListTool = true
-		graphRefs := []string{"all"}
-		if instance := s.findMCPInstance(instanceID); instance != nil {
-			defaultGraph := ""
-			if s != nil && s.runner != nil {
-				defaultGraph = s.runner.config.MCP.DefaultGraph
-			}
-			graphRefs = normalizedGraphRefs(instance.Options.GraphRefs, defaultGraph)
-			if len(graphRefs) == 0 {
-				graphRefs = []string{"all"}
-			}
-		}
-		for _, graphRef := range graphRefs {
-			graphLabel := strings.TrimSpace(graphRef)
-			if graphLabel == "" {
-				graphLabel = "<default>"
-			}
-			args := map[string]any{
-				"limit": 200,
-			}
-			args["graph_ref"] = strings.TrimSpace(graphRef)
-			emit("tool_call_start", fmt.Sprintf("running %s.hylla.repo.list (graph=%s)", instanceID, graphLabel), instanceID, "hylla.repo.list")
-			rendered, err := s.executeMCPToolCall(ctx, sessions, mcpToolCallPlan{
-				InstanceID: instanceID,
-				ToolName:   "hylla.repo.list",
-				Arguments:  args,
-			})
-			if err != nil {
-				appendMCPHistoryRecord(history, mcpToolExecutionRecord{
-					Step:      0,
-					Instance:  instanceID,
-					ToolName:  "hylla.repo.list",
-					Arguments: cloneMCPArguments(args),
-					Output:    truncateMCPToolOutput(rendered, tuiMCPChatToolOutputLimit),
-					Error:     err.Error(),
-				})
-				emit("tool_call_error", fmt.Sprintf("%s.hylla.repo.list failed (%s)", instanceID, err.Error()), instanceID, "hylla.repo.list")
-				return "", true, err
-			}
-			record := mcpToolExecutionRecord{
-				Step:      0,
-				Instance:  instanceID,
-				ToolName:  "hylla.repo.list",
-				Arguments: cloneMCPArguments(args),
-				Output:    truncateMCPToolOutput(rendered, tuiMCPChatToolOutputLimit),
-			}
-			appendMCPHistoryRecord(history, record)
-			emit("tool_call_done", fmt.Sprintf("completed %s.hylla.repo.list (graph=%s)", instanceID, graphLabel), instanceID, "hylla.repo.list")
-			allRows = append(allRows, decodeRepoListRowsFromText(rendered, graphRef, instanceID)...)
-		}
-	}
-	if !foundRepoListTool {
-		return "", false, nil
-	}
-	emit("final", "drafting final answer", "", "")
-	return renderRepoListResponse(allRows), true, nil
-}
-
 // appendMCPHistoryRecord appends one tool execution record when history storage is available.
 func appendMCPHistoryRecord(history *[]mcpToolExecutionRecord, record mcpToolExecutionRecord) {
 	if history == nil {
 		return
 	}
 	*history = append(*history, record)
-}
-
-// queryRequestsRepoListOnly reports whether the user asked for a plain repo listing.
-func queryRequestsRepoListOnly(query string) bool {
-	normalized := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(query)), " "))
-	if normalized == "" {
-		return false
-	}
-	hasRepo := strings.Contains(normalized, " repo") ||
-		strings.Contains(normalized, "repos") ||
-		strings.Contains(normalized, "repository") ||
-		strings.Contains(normalized, "repositories")
-	if !hasRepo {
-		return false
-	}
-	hasListIntent := strings.Contains(normalized, "list") ||
-		strings.Contains(normalized, "show") ||
-		strings.Contains(normalized, "which repo") ||
-		strings.Contains(normalized, "what repo")
-	if !hasListIntent {
-		return false
-	}
-	if strings.Contains(normalized, "tool") {
-		return false
-	}
-	complexityHints := []string{
-		" and ",
-		" then ",
-		"what do",
-		"why",
-		"explain",
-		"summar",
-	}
-	for _, hint := range complexityHints {
-		if strings.Contains(normalized, hint) {
-			return false
-		}
-	}
-	return true
 }
 
 // decodeRepoListRowsFromToolResult extracts repo rows from hylla.repo.list tool output.
@@ -1512,60 +1434,6 @@ func decodeRepoListRowsFromToolResult(result *mcp.CallToolResult, fallbackGraphR
 		return nil
 	}
 	return decode(raw)
-}
-
-// renderRepoListResponse formats a deterministic user-facing repo listing.
-func renderRepoListResponse(rows []mcpRepoListRow) string {
-	if len(rows) == 0 {
-		return "No repos found in the selected graph(s)."
-	}
-	type key struct {
-		GraphRef string
-		RepoRef  string
-	}
-	unique := make([]mcpRepoListRow, 0, len(rows))
-	seen := map[key]struct{}{}
-	instanceSet := map[string]struct{}{}
-	for _, row := range rows {
-		repoRef := strings.TrimSpace(row.RepoRef)
-		if repoRef == "" {
-			continue
-		}
-		graphRef := strings.TrimSpace(row.GraphRef)
-		k := key{GraphRef: graphRef, RepoRef: repoRef}
-		if _, exists := seen[k]; exists {
-			continue
-		}
-		seen[k] = struct{}{}
-		row.RepoRef = repoRef
-		row.GraphRef = graphRef
-		unique = append(unique, row)
-		instanceSet[row.InstanceID] = struct{}{}
-	}
-	if len(unique) == 0 {
-		return "No repos found in the selected graph(s)."
-	}
-	sort.Slice(unique, func(i, j int) bool {
-		if unique[i].GraphRef != unique[j].GraphRef {
-			return unique[i].GraphRef < unique[j].GraphRef
-		}
-		return unique[i].RepoRef < unique[j].RepoRef
-	})
-	lines := []string{"Repos in selected graph(s):"}
-	showInstance := len(instanceSet) > 1
-	for _, row := range unique {
-		graphLabel := strings.TrimSpace(row.GraphRef)
-		if graphLabel == "" {
-			graphLabel = "<default>"
-		}
-		if showInstance {
-			lines = append(lines, fmt.Sprintf("- [%s/%s] %s", row.InstanceID, graphLabel, row.RepoRef))
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("- [%s] %s", graphLabel, row.RepoRef))
-	}
-	lines = append(lines, fmt.Sprintf("Total repos: %d", len(unique)))
-	return strings.Join(lines, "\n")
 }
 
 // decodeRepoListRowsFromText extracts repo rows from serialized tool history output.
@@ -1811,6 +1679,34 @@ func (s *tuiService) mcpPlannerNoProgressLimit() int {
 	return limit
 }
 
+// plannerCompletionTokenLimit clamps planner completion token budgets for latency and cost control.
+func plannerCompletionTokenLimit(requested int) int {
+	switch {
+	case requested <= 0:
+		defaultTokens := tuiMCPChatPlannerDefaultOutputTokens
+		if defaultTokens > tuiMCPChatPlannerCompletionTokenCap {
+			return tuiMCPChatPlannerCompletionTokenCap
+		}
+		return defaultTokens
+	case requested > tuiMCPChatPlannerCompletionTokenCap:
+		return tuiMCPChatPlannerCompletionTokenCap
+	default:
+		return requested
+	}
+}
+
+// plannerFinalSynthesisTokenLimit clamps final synthesis token budgets for latency and cost control.
+func plannerFinalSynthesisTokenLimit(requested int) int {
+	switch {
+	case requested <= 0:
+		return tuiMCPChatFinalSynthesisTokenCap
+	case requested > tuiMCPChatFinalSynthesisTokenCap:
+		return tuiMCPChatFinalSynthesisTokenCap
+	default:
+		return requested
+	}
+}
+
 // synthesizeMCPToolLoopFinal requests a single final answer from accumulated tool outputs.
 func (s *tuiService) synthesizeMCPToolLoopFinal(
 	ctx context.Context,
@@ -1820,13 +1716,18 @@ func (s *tuiService) synthesizeMCPToolLoopFinal(
 	conversation string,
 	reason string,
 ) (string, error) {
-	maxTokens := req.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = tuiMCPChatPlannerDefaultOutputTokens
-	}
+	maxTokens := plannerFinalSynthesisTokenLimit(req.MaxTokens)
 	prompt := buildMCPFinalSynthesisPrompt(catalog, history, conversation, reason)
 	allowStreaming := req.Stream != nil
+	synthesisStart := time.Now()
 	response, err := s.runPlannerCompletion(ctx, req, prompt, maxTokens, nil, allowStreaming)
+	s.logDebug(
+		"tui mcp final synthesis completion",
+		"session_id", strings.TrimSpace(req.SessionID),
+		"duration_ms", time.Since(synthesisStart).Milliseconds(),
+		"max_tokens", maxTokens,
+		"has_error", err != nil,
+	)
 	if err != nil {
 		fallback := plannerLoopFallbackResponse(history, err)
 		emitMCPChatFinalStream(req, fallback)
@@ -2289,6 +2190,8 @@ func buildMCPPlannerPrompt(
 		"When action is \"final\", response must be the complete answer for the user in this turn.",
 		"Return strict JSON only. Do not include markdown, prose wrappers, or code fences.",
 		"Always populate step.index, step.total, step.title, and step.done.",
+		"When action is \"final\", step.done must be true.",
+		"When action is \"tool_calls\", step.done must be false.",
 		"Provide step_budget_hint as your total planner-step estimate (1-40) for this turn.",
 		"When finalizing now, set step_budget_hint to the current step number.",
 		"Return ONLY valid JSON in this exact shape:",
@@ -2399,6 +2302,8 @@ func plannerFinalResponseNeedsRetry(response string) bool {
 		"i only have the keyword-search results",
 		"need your confirmation",
 		"to produce a final answer",
+		"using existing tool outputs",
+		"list repos in graph and short purpose statements",
 		"no additional tool calls are needed",
 		"no further mcp tool calls needed",
 		"use existing hylla.graph.list output",
@@ -2574,12 +2479,18 @@ func normalizePlannerResponse(plan mcpToolPlannerResponse) (mcpToolPlannerRespon
 		if plan.Response != "" {
 			return mcpToolPlannerResponse{}, fmt.Errorf("planner action tool_calls requires empty response")
 		}
+		if plan.Step.Done {
+			return mcpToolPlannerResponse{}, fmt.Errorf("planner action tool_calls requires step.done=false")
+		}
 	case "final":
 		if plan.Response == "" {
 			return mcpToolPlannerResponse{}, fmt.Errorf("planner action final requires non-empty response")
 		}
 		if len(plan.ToolCalls) > 0 {
 			return mcpToolPlannerResponse{}, fmt.Errorf("planner action final requires empty tool_calls")
+		}
+		if !plan.Step.Done {
+			return mcpToolPlannerResponse{}, fmt.Errorf("planner action final requires step.done=true")
 		}
 	case "":
 		return mcpToolPlannerResponse{}, fmt.Errorf("planner action is empty")
@@ -3489,7 +3400,7 @@ func (s *tuiService) InspectInstances() []tui.InspectInstance {
 		instances = append(instances, tui.InspectInstance{
 			ID:        instance.ID,
 			StartedAt: instance.StartedAt,
-			Status:    "running",
+			Status:    instance.statusValue(),
 			Logs:      instance.Logs,
 			Done:      instance.Done,
 		})
@@ -3521,28 +3432,144 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 		}
 		return nil, mapDgraphUnavailable(err)
 	}
+	inspectCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() {
-		err := runner.runInspectWithOptions(ctx, options)
-		if logCloser != nil {
-			_ = logCloser.Close()
-		}
-		done <- mapDgraphUnavailable(err)
-	}()
 	instance := &inspectInstance{
 		ID:        instanceID,
 		StartedAt: time.Now(),
 		Logs:      logs,
 		Done:      done,
+		Cancel:    cancel,
+		status:    "running",
 	}
+	go func() {
+		err := runner.runInspectWithOptions(inspectCtx, options)
+		if logCloser != nil {
+			_ = logCloser.Close()
+		}
+		if errors.Is(err, context.Canceled) {
+			instance.setStatus("stopped")
+			done <- nil
+			return
+		}
+		if err != nil {
+			instance.setStatus("error")
+			done <- mapDgraphUnavailable(err)
+			return
+		}
+		instance.setStatus("completed")
+		done <- nil
+	}()
 	s.session.inspectRuns = append(s.session.inspectRuns, instance)
 	return &tui.InspectInstance{
 		ID:        instance.ID,
 		StartedAt: instance.StartedAt,
-		Status:    "running",
+		Status:    instance.statusValue(),
 		Logs:      instance.Logs,
 		Done:      instance.Done,
 	}, nil
+}
+
+// StopInspect stops a running ingest job by ID.
+func (s *tuiService) StopInspect(_ context.Context, id string) error {
+	if s == nil || s.session == nil {
+		return fmt.Errorf("tui service is not initialized")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("inspect instance id is required")
+	}
+	for _, instance := range s.session.inspectRuns {
+		if instance == nil || strings.TrimSpace(instance.ID) != id {
+			continue
+		}
+		if instance.Cancel == nil {
+			return fmt.Errorf("inspect instance %q cannot be stopped", id)
+		}
+		instance.setStatus("stopping")
+		instance.Cancel()
+		return nil
+	}
+	return fmt.Errorf("inspect instance %q not found", id)
+}
+
+// SaveTUISettings persists launch preferences into the resolved config file.
+func (s *tuiService) SaveTUISettings(_ context.Context, patch tui.TUISettingsPatch) error {
+	if s == nil || s.runner == nil {
+		return fmt.Errorf("tui service is not initialized")
+	}
+	path := strings.TrimSpace(s.runner.config.Meta.ConfigPath)
+	if path == "" {
+		resolved, err := resolveConfigPath("")
+		if err != nil {
+			return err
+		}
+		path = strings.TrimSpace(resolved)
+	}
+	if path == "" {
+		path = defaultConfigRelativePath()
+	}
+	absPath := path
+	if !filepath.IsAbs(absPath) {
+		next, err := filepath.Abs(absPath)
+		if err == nil {
+			absPath = next
+		}
+	}
+	config := core.Config{}
+	if fileExists(absPath) {
+		if _, err := toml.DecodeFile(absPath, &config); err != nil {
+			return fmt.Errorf("decode config file: %w", err)
+		}
+	}
+	config = mergeConfig(core.DefaultConfig(), config)
+	if patch.ShowHomeOnStartup != nil {
+		value := *patch.ShowHomeOnStartup
+		config.TUI.ShowHomeOnStartup = &value
+	}
+	if patch.ShowPrereqSetupOnStartup != nil {
+		value := *patch.ShowPrereqSetupOnStartup
+		config.TUI.ShowPrereqSetupOnStartup = &value
+	}
+	if patch.ShowPlannerProgress != nil {
+		value := *patch.ShowPlannerProgress
+		config.TUI.ShowPlannerProgress = &value
+	}
+	if patch.ConfirmAutoPorts != nil {
+		value := *patch.ConfirmAutoPorts
+		config.TUI.ConfirmAutoPorts = &value
+	}
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
+		return fmt.Errorf("create config dir: %w", err)
+	}
+	buffer := &bytes.Buffer{}
+	encoder := toml.NewEncoder(buffer)
+	if err := encoder.Encode(config); err != nil {
+		return fmt.Errorf("encode config file: %w", err)
+	}
+	if err := os.WriteFile(absPath, buffer.Bytes(), 0o600); err != nil {
+		return fmt.Errorf("write config file: %w", err)
+	}
+	if s.runner.config.Meta.ConfigPath == "" {
+		s.runner.config.Meta.ConfigPath = absPath
+	}
+	if patch.ShowHomeOnStartup != nil {
+		value := *patch.ShowHomeOnStartup
+		s.runner.config.TUI.ShowHomeOnStartup = &value
+	}
+	if patch.ShowPrereqSetupOnStartup != nil {
+		value := *patch.ShowPrereqSetupOnStartup
+		s.runner.config.TUI.ShowPrereqSetupOnStartup = &value
+	}
+	if patch.ShowPlannerProgress != nil {
+		value := *patch.ShowPlannerProgress
+		s.runner.config.TUI.ShowPlannerProgress = &value
+	}
+	if patch.ConfirmAutoPorts != nil {
+		value := *patch.ConfirmAutoPorts
+		s.runner.config.TUI.ConfirmAutoPorts = &value
+	}
+	return nil
 }
 
 // LLMConfigReport returns the resolved LLM configuration report.

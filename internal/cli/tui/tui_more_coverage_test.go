@@ -72,23 +72,6 @@ func TestKeyMatchers(t *testing.T) {
 	}
 }
 
-// TestMenuScreen_ID verifies menu screen identity.
-func TestMenuScreen_ID(t *testing.T) {
-	screen := &menuScreen{id: screenMainMenu}
-	if screen.ID() != screenMainMenu {
-		t.Fatalf("expected main menu id")
-	}
-}
-
-// TestMCPScreen_StartMCP verifies explicit MCP start helper.
-func TestMCPScreen_StartMCP(t *testing.T) {
-	service := newStubServiceForTUI(t)
-	screen := newMCPScreen(service).(*mcpScreen)
-	if _, err := screen.startMCP(); err != nil {
-		t.Fatalf("startMCP: %v", err)
-	}
-}
-
 // TestRequestedRefFromPlan covers requested ref selection helper.
 func TestRequestedRefFromPlan(t *testing.T) {
 	ref, isVersion := requestedRefFromPlan(InspectPlan{Ref: "main"})
@@ -132,6 +115,211 @@ func TestChatScreen_Help(t *testing.T) {
 	}
 }
 
+// TestChatScreen_ShortcutsComposerExcludesManage verifies composer shortcuts do not advertise manage/kill.
+func TestChatScreen_ShortcutsComposerExcludesManage(t *testing.T) {
+	screen := newChatScreen(newStubServiceForTUI(t), newChatStore()).(*chatScreen)
+	modal := newShortcutModal(screen)
+	if modal == nil {
+		t.Fatalf("expected shortcuts modal")
+	}
+	body := strings.Join(modal.body, "\n")
+	if strings.Count(body, "- m: manage") != 2 {
+		t.Fatalf("expected manage shortcut in sidebar/conversation only")
+	}
+	if strings.Count(body, "- x: close/stop") != 2 {
+		t.Fatalf("expected close/stop shortcut in sidebar/conversation only")
+	}
+}
+
+// TestChatScreen_ShortcutsProcessLogsContext verifies shortcut help reflects process logs rendering.
+func TestChatScreen_ShortcutsProcessLogsContext(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{{ID: "mcp-01", Status: "running", Logs: &stubLogBuffer{content: "logs"}}}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("mcp", "mcp-01")
+	modal := newShortcutModal(screen)
+	if modal == nil {
+		t.Fatalf("expected shortcuts modal")
+	}
+	body := strings.Join(modal.body, "\n")
+	if !strings.Contains(body, "Process logs") {
+		t.Fatalf("expected process logs section in shortcuts")
+	}
+	if strings.Contains(body, "Composer") {
+		t.Fatalf("did not expect composer section while logs are rendered")
+	}
+}
+
+// TestChatScreen_SidebarGeometryStableAcrossContent verifies sidebar pane widths stay fixed regardless of list content.
+func TestChatScreen_SidebarGeometryStableAcrossContent(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	store := newChatStore()
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(150, 40)
+
+	chatOuter, _ := screen.sidebarPaneOuterHeights(screen.sidebarHeight())
+	assertPaneWidths := func(sidebar string) {
+		t.Helper()
+		lines := strings.Split(sidebar, "\n")
+		if len(lines) < chatOuter {
+			t.Fatalf("sidebar lines = %d, want at least %d", len(lines), chatOuter)
+		}
+		maxWidth := func(rows []string) int {
+			width := 0
+			for _, row := range rows {
+				value := lipgloss.Width(row)
+				if value > width {
+					width = value
+				}
+			}
+			return width
+		}
+		topWidth := maxWidth(lines[:chatOuter])
+		bottomWidth := maxWidth(lines[chatOuter:])
+		if topWidth != screen.sidebarW {
+			t.Fatalf("chat pane width = %d, want %d", topWidth, screen.sidebarW)
+		}
+		if bottomWidth != screen.sidebarW {
+			t.Fatalf("process pane width = %d, want %d", bottomWidth, screen.sidebarW)
+		}
+	}
+
+	emptySidebar := screen.renderSidebar()
+	assertPaneWidths(emptySidebar)
+
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    strings.Repeat("Graph chat (mcp-01) ", 8),
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+		Pending:  true,
+		Viewport: defaultViewport(),
+	})
+	store.add(&chatSession{
+		ID:       "chat-02",
+		Title:    "Graph chat (mcp-01)",
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+		Viewport: defaultViewport(),
+	})
+	store.setActiveByID("chat-02")
+	screen.syncLists()
+
+	filledSidebar := screen.renderSidebar()
+	assertPaneWidths(filledSidebar)
+	if lipgloss.Width(emptySidebar) != lipgloss.Width(filledSidebar) {
+		t.Fatalf("sidebar width changed from %d to %d", lipgloss.Width(emptySidebar), lipgloss.Width(filledSidebar))
+	}
+}
+
+// TestChatScreen_InputHotkeysPassThrough verifies composer focus types manage/kill runes.
+func TestChatScreen_InputHotkeysPassThrough(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+		Viewport: defaultViewport(),
+	})
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.setFocus(chatFocusInput)
+
+	assertNoModal := func(key string, cmd tea.Cmd) {
+		t.Helper()
+		if cmd == nil {
+			return
+		}
+		msg := cmd()
+		if _, ok := msg.(openModalMsg); ok {
+			t.Fatalf("expected no modal command for %s in composer focus", key)
+		}
+	}
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	assertNoModal("m", cmd)
+	_, cmd = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	assertNoModal("x", cmd)
+	if got := screen.textarea.Value(); got != "mx" {
+		t.Fatalf("expected composer input to include typed runes, got %q", got)
+	}
+}
+
+// TestChatScreen_ManageRootFromSidebar verifies manage opens root selector from sidebar focus.
+func TestChatScreen_ManageRootFromSidebar(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+		Viewport: defaultViewport(),
+	})
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.setFocus(chatFocusChats)
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	if cmd == nil {
+		t.Fatalf("expected manage modal command")
+	}
+	msg := cmd()
+	open, ok := msg.(openModalMsg)
+	if !ok {
+		t.Fatalf("expected openModalMsg, got %T", msg)
+	}
+	if open.modal == nil || open.modal.id != "manage-root" {
+		t.Fatalf("expected manage-root modal")
+	}
+}
+
+// TestChatScreen_ManageChatsIncludesCreateActions verifies manage chats always offers create actions.
+func TestChatScreen_ManageChatsIncludesCreateActions(t *testing.T) {
+	screen := newChatScreen(newStubServiceForTUI(t), newChatStore()).(*chatScreen)
+	modal := screen.newManageChatsModal()
+	if modal == nil {
+		t.Fatalf("expected manage chats modal")
+	}
+	var foundGraphDefault bool
+	var foundGraphCustom bool
+	var foundGuide bool
+	for _, option := range modal.options {
+		switch option.Value {
+		case "manage:chat:new:graph-default":
+			foundGraphDefault = true
+		case "manage:chat:new:graph-custom":
+			foundGraphCustom = true
+		case "manage:chat:new:getting-started":
+			foundGuide = true
+		}
+	}
+	if !foundGraphDefault || !foundGraphCustom || !foundGuide {
+		t.Fatalf("expected create chat actions in manage chats modal")
+	}
+}
+
+// TestChatScreen_ManageChatsCreateGraphDefaultCmd verifies create-chat actions route to app-level commands.
+func TestChatScreen_ManageChatsCreateGraphDefaultCmd(t *testing.T) {
+	screen := newChatScreen(newStubServiceForTUI(t), newChatStore()).(*chatScreen)
+	cmd := screen.handleManageChoice("manage:chat:new:graph-default")
+	if cmd == nil {
+		t.Fatalf("expected create chat command")
+	}
+	msg := cmd()
+	createMsg, ok := msg.(createWorkspaceChatMsg)
+	if !ok {
+		t.Fatalf("expected createWorkspaceChatMsg, got %T", msg)
+	}
+	if createMsg.Kind != chatKindGraph || createMsg.Custom {
+		t.Fatalf("unexpected create chat payload: %#v", createMsg)
+	}
+}
+
 // TestInspectScreen_SetSize verifies no-op size handling.
 func TestInspectScreen_SetSize(t *testing.T) {
 	screen := newInspectScreen(newStubServiceForTUI(t)).(*inspectScreen)
@@ -150,14 +338,6 @@ func TestContextHelpers(t *testing.T) {
 func TestMarkdownScreen_Update(t *testing.T) {
 	screen := newMarkdownScreen(screenReadme, "Title", "# Hello").(*markdownScreen)
 	screen.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-}
-
-// TestLogScreen_Help verifies log screen help output.
-func TestLogScreen_Help(t *testing.T) {
-	screen := newLogScreen("Logs", &stubLogBuffer{}, nil, nil).(*logScreen)
-	if screen.Help() == "" {
-		t.Fatalf("expected help output")
-	}
 }
 
 // TestDgraphUnavailableError_Type verifies error construction.
@@ -357,6 +537,40 @@ func TestChatScreen_WorkerProgress(t *testing.T) {
 	}
 	if !strings.Contains(session.Messages[0].Content, "Step 1/8") {
 		t.Fatalf("expected persisted progress content, got %q", session.Messages[0].Content)
+	}
+}
+
+// TestChatScreen_RunCompletionWorker_HidesPlannerProgress verifies planner progress callbacks can be disabled via config.
+func TestChatScreen_RunCompletionWorker_HidesPlannerProgress(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	disabled := false
+	service.config.TUI.ShowPlannerProgress = &disabled
+	progressCallbackPresent := true
+	service.mcpChatFn = func(req MCPChatRequest) (string, error) {
+		progressCallbackPresent = req.Progress != nil
+		if req.Stream != nil {
+			req.Stream("done")
+		}
+		return "done", nil
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	session := &chatSession{
+		ID:         "chat-01",
+		Title:      "Graph chat",
+		Kind:       chatKindGraph,
+		Provider:   "openai",
+		Model:      "gpt-4o-mini",
+		MCPServers: []string{"mcp-1"},
+		Viewport:   defaultViewport(),
+	}
+	events := make(chan chatWorkerEvent, 8)
+	cmd := screen.runCompletionWorker(session, "list repos", 512, events)
+	if cmd == nil {
+		t.Fatalf("expected worker command")
+	}
+	_ = cmd()
+	if progressCallbackPresent {
+		t.Fatalf("expected progress callback to be nil when show_planner_progress=false")
 	}
 }
 
@@ -767,46 +981,6 @@ func TestChatFailureDetails_ContextWindowError(t *testing.T) {
 	}
 }
 
-// TestMCPScreen_ManageAction routes to the status screen when running MCP instances exist.
-func TestMCPScreen_ManageAction(t *testing.T) {
-	service := newStubServiceForTUI(t)
-	service.mcpInstances = []MCPInstance{{
-		ID:         "mcp-1",
-		ListenAddr: ":8090",
-		Endpoint:   "/mcp",
-		Status:     "running",
-	}}
-	screen := newMCPScreen(service).(*mcpScreen)
-	screen.action = mcpActionManage
-	screen.form.State = huh.StateCompleted
-	_, cmd := screen.Update(nil)
-	if cmd == nil {
-		t.Fatalf("expected command")
-	}
-	msg := cmd()
-	batch, ok := msg.(tea.BatchMsg)
-	if !ok {
-		t.Fatalf("expected batch message, got %T", msg)
-	}
-	foundStatusPush := false
-	for _, command := range batch {
-		if command == nil {
-			continue
-		}
-		commandMsg := command()
-		pushMsg, ok := commandMsg.(pushScreenMsg)
-		if !ok {
-			continue
-		}
-		if _, ok := pushMsg.screen.(*statusScreen); ok {
-			foundStatusPush = true
-		}
-	}
-	if !foundStatusPush {
-		t.Fatalf("expected push to status screen")
-	}
-}
-
 // TestChatSetupScreen_GraphDefaultSelection ensures a single graph is preselected.
 func TestChatSetupScreen_GraphDefaultSelection(t *testing.T) {
 	service := newStubServiceForTUI(t)
@@ -819,40 +993,6 @@ func TestChatSetupScreen_GraphDefaultSelection(t *testing.T) {
 	}
 	if screen.mcpServers[0] != "mcp-1" {
 		t.Fatalf("mcp server = %q, want %q", screen.mcpServers[0], "mcp-1")
-	}
-}
-
-// TestMCPScreen_DefaultGraphSelection verifies MCP graph defaults prefer configured default graph.
-func TestMCPScreen_DefaultGraphSelection(t *testing.T) {
-	service := newStubServiceForTUI(t)
-	service.config.MCP.DefaultGraph = "local"
-	service.mcpOptions = []GraphOption{
-		{Name: "alt", Label: "alt (dgraph localhost:9180)"},
-		{Name: "local", Label: "local (dgraph localhost:9080)"},
-	}
-	screen := newMCPScreen(service).(*mcpScreen)
-	if len(screen.graphRefs) != 1 {
-		t.Fatalf("graph refs len = %d, want 1", len(screen.graphRefs))
-	}
-	if screen.graphRefs[0] != "local" {
-		t.Fatalf("default graph ref = %q, want %q", screen.graphRefs[0], "local")
-	}
-}
-
-// TestMCPScreen_DefaultGraphSelection_Fallback verifies MCP graph defaults fall back to first option.
-func TestMCPScreen_DefaultGraphSelection_Fallback(t *testing.T) {
-	service := newStubServiceForTUI(t)
-	service.config.MCP.DefaultGraph = "missing"
-	service.mcpOptions = []GraphOption{
-		{Name: "alt", Label: "alt (dgraph localhost:9180)"},
-		{Name: "local", Label: "local (dgraph localhost:9080)"},
-	}
-	screen := newMCPScreen(service).(*mcpScreen)
-	if len(screen.graphRefs) != 1 {
-		t.Fatalf("graph refs len = %d, want 1", len(screen.graphRefs))
-	}
-	if screen.graphRefs[0] != "alt" {
-		t.Fatalf("fallback graph ref = %q, want %q", screen.graphRefs[0], "alt")
 	}
 }
 

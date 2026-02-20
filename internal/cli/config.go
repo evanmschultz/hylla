@@ -247,6 +247,28 @@ func mergeConfig(base core.Config, overrides core.Config) core.Config {
 	if strings.TrimSpace(overrides.Ingest.TempDir) != "" {
 		base.Ingest.TempDir = strings.TrimSpace(overrides.Ingest.TempDir)
 	}
+	base.TUI = mergeTUI(base.TUI, overrides.TUI)
+	return base
+}
+
+// mergeTUI merges TUI preference overrides when values are explicitly set.
+func mergeTUI(base core.TUIConfig, overrides core.TUIConfig) core.TUIConfig {
+	if overrides.ShowHomeOnStartup != nil {
+		value := *overrides.ShowHomeOnStartup
+		base.ShowHomeOnStartup = &value
+	}
+	if overrides.ShowPrereqSetupOnStartup != nil {
+		value := *overrides.ShowPrereqSetupOnStartup
+		base.ShowPrereqSetupOnStartup = &value
+	}
+	if overrides.ShowPlannerProgress != nil {
+		value := *overrides.ShowPlannerProgress
+		base.ShowPlannerProgress = &value
+	}
+	if overrides.ConfirmAutoPorts != nil {
+		value := *overrides.ConfirmAutoPorts
+		base.ConfirmAutoPorts = &value
+	}
 	return base
 }
 

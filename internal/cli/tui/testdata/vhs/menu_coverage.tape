@@ -3,7 +3,7 @@ Output "__OUTPUT_GIF__"
 Set Width 1600
 Set Height 900
 Set TypingSpeed 0ms
-Set WaitTimeout 30s
+Set WaitTimeout 45s
 
 Hide
 Type "cd __REPO_ROOT__"
@@ -12,108 +12,53 @@ Show
 
 Type "__HYLLA_BIN__ --config __HYLLA_CONFIG__ --log-level debug"
 Enter
-Wait+Screen /Hylla ingests source repositories/
+Wait+Screen /Global navigation and quick actions\./
+Ctrl+K
+Wait+Screen /Global navigation and quick actions\./
 Sleep 400ms
-Screenshot "__SHOT_DIR__/01-main-menu.png"
+Screenshot "__SHOT_DIR__/01-home-modal.png"
 
-Enter
-Wait+Screen /Chat options/
-Sleep 300ms
-Screenshot "__SHOT_DIR__/02-chat-menu.png"
-
+Type "j"
 Enter
 Wait+Screen /Chat provider/
 Sleep 300ms
-Screenshot "__SHOT_DIR__/03-chat-provider.png"
+Screenshot "__SHOT_DIR__/02-chat-provider.png"
 
 Enter
-Wait+Screen /Chat model/
+Wait+Screen /Chat model|Choose a model/
 Sleep 300ms
-Screenshot "__SHOT_DIR__/04-chat-model.png"
+Screenshot "__SHOT_DIR__/03-chat-model.png"
 
 Enter
-Wait+Screen /MCP server required/
+Wait+Screen /MCP selection|Select MCP servers to chat with\./
 Sleep 300ms
-Screenshot "__SHOT_DIR__/05-chat-mcp-required.png"
+Screenshot "__SHOT_DIR__/04-chat-mcp-select.png"
 
 Enter
-
-Escape
-Wait+Screen /Chat options/
-Sleep 250ms
-Screenshot "__SHOT_DIR__/06-chat-options-return.png"
-
-Type "j"
-Type "j"
-Enter
-Wait+Screen /API keys/
+Wait+Screen /Send a message|Graph chat/
 Sleep 300ms
-Screenshot "__SHOT_DIR__/07-chat-env.png"
+Screenshot "__SHOT_DIR__/05-chat-workspace.png"
 
-Escape
-Wait+Screen /Chat options/
-Escape
-Wait+Screen /Hylla ingests source repositories/
-
+Tab
+Type "m"
+Wait+Screen /Choose a workspace management target\./
 Type "j"
 Enter
-Wait+Screen /GitHub repo URL/
-Sleep 350ms
-Screenshot "__SHOT_DIR__/08-inspect.png"
-
-Escape
-Wait+Screen /Hylla ingests source repositories/
-Type "j"
-Enter
-Wait+Screen /MCP action/
-Sleep 350ms
-Screenshot "__SHOT_DIR__/09-mcp.png"
-
-Escape
-Wait+Screen /Hylla ingests source repositories/
-Type "j"
-Enter
-Wait+Screen /Dgraph Docker settings/
-Sleep 350ms
-Screenshot "__SHOT_DIR__/10-dgraph.png"
-
-Escape
-Wait+Screen /Hylla ingests source repositories/
-Type "j"
-Enter
-Wait+Screen /Running instances/
-Sleep 350ms
-Screenshot "__SHOT_DIR__/11-status.png"
-
-Escape
-Wait+Screen /Hylla ingests source repositories/
-Type "j"
-Enter
-Wait+Screen /LLM config \(resolved\)/
+Wait+Screen /Manage processes|Select a process action\./
 Sleep 300ms
-Screenshot "__SHOT_DIR__/12-llm-config.png"
-
+Screenshot "__SHOT_DIR__/06-manage-processes-modal.png"
 Escape
-Wait+Screen /Hylla ingests source repositories/
-Type "j"
-Enter
-Wait+Screen /Hylla Getting Started/
-Sleep 300ms
-Screenshot "__SHOT_DIR__/13-readme.png"
 
-Escape
-Wait+Screen /Hylla ingests source repositories/
 Type "?"
-Wait+Screen /Keyboard shortcuts/
-Sleep 300ms
-Screenshot "__SHOT_DIR__/14-shortcuts-modal.png"
+Wait+Screen /Press enter or esc to close\./
+Sleep 250ms
+Screenshot "__SHOT_DIR__/07-shortcuts-modal.png"
 Enter
-Wait+Screen /Hylla ingests source repositories/
 
 Ctrl+C
 Wait+Screen /Exit Hylla/
 Sleep 250ms
-Screenshot "__SHOT_DIR__/15-quit-modal.png"
+Screenshot "__SHOT_DIR__/08-quit-modal.png"
 Enter
 
 Wait+Screen /Hylla exited cleanly/

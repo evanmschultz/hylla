@@ -3,7 +3,7 @@ Output "__OUTPUT_GIF__"
 Set Width 1600
 Set Height 900
 Set TypingSpeed 0ms
-Set WaitTimeout 45s
+Set WaitTimeout 60s
 
 Hide
 Type "cd __REPO_ROOT__"
@@ -12,175 +12,103 @@ Show
 
 Type "HYLLA_TUI_DEFAULT_MCP_LISTEN_ADDR=__MCP_LISTEN_ADDR__ __HYLLA_BIN__ --config __HYLLA_CONFIG__ --log-level debug"
 Enter
-Wait+Screen /Hylla ingests source repositories/
+Wait+Screen /Global navigation and quick actions\./
+Sleep 350ms
+Screenshot "__SHOT_DIR__/01-home-modal.png"
+
+Type "j"
+Type "j"
+Type "j"
+Type "j"
+Type "j"
+Enter
+Wait+Screen /Starting MCP/
 Sleep 400ms
-Screenshot "__SHOT_DIR__/01-main-menu.png"
+Screenshot "__SHOT_DIR__/02-start-mcp-work-screen.png"
 
-Type "j"
-Type "j"
-Enter
-Wait+Screen /MCP action/
-Sleep 300ms
-Screenshot "__SHOT_DIR__/02-mcp-form.png"
+Wait+Screen /Chats|No chats yet/
+Sleep 600ms
 
+Ctrl+K
+Wait+Screen /Global navigation and quick actions\./
 Enter
-Enter
-Enter
-Enter
-Wait+Screen /s stop/
-Sleep 1200ms
-Screenshot "__SHOT_DIR__/03-mcp-logs.png"
-
-Escape
-Escape
-Escape
-Wait+Screen /Hylla ingests source repositories/
-
-Enter
-Wait+Screen /MCP action/
-Type "j"
-Enter
-Wait+Screen /Running instances/
-Sleep 350ms
-Screenshot "__SHOT_DIR__/04-mcp-manage-status.png"
-
-Escape
-Escape
-Wait+Screen /Hylla ingests source repositories/
-
-Type "k"
-Type "k"
-Enter
-Wait+Screen /Chat options/
-Enter
-Wait+Screen /Chat provider/
-Enter
-Wait+Screen /Chat model/
-Enter
-Wait+Screen /MCP selection/
-Sleep 350ms
-Screenshot "__SHOT_DIR__/05-chat-mcp-selection.png"
-
-Enter
-Wait+Screen /enter send • tab next pane/
-Sleep 500ms
-Screenshot "__SHOT_DIR__/06-chat-graph-screen.png"
+Wait+Screen /enter send|Graph chat|Send a message/
+Sleep 400ms
+Screenshot "__SHOT_DIR__/03-graph-chat-screen.png"
 
 Type "what did keyword search return"
 Enter
-Wait+Screen /Planner/
-Sleep 250ms
-Screenshot "__SHOT_DIR__/07a-chat-graph-progress-history.png"
 Wait+Screen /Assistant:/
-Sleep 250ms
-Screenshot "__SHOT_DIR__/07-chat-graph-response.png"
+Sleep 300ms
+Screenshot "__SHOT_DIR__/04-graph-chat-response.png"
 
 Tab
-Type "?"
-Wait+Screen /Sidebar/
-Sleep 300ms
-Screenshot "__SHOT_DIR__/08-chat-shortcuts-modal.png"
-Enter
-Sleep 200ms
-
+Tab
+Type "m"
+Wait+Screen /Choose a workspace management target\./
+Sleep 250ms
+Screenshot "__SHOT_DIR__/05-manage-root-modal.png"
 Type "j"
 Enter
+Wait+Screen /Select a process action\./
+Sleep 250ms
+Screenshot "__SHOT_DIR__/06-manage-processes-modal.png"
+Sleep 200ms
+Escape
+
+Type "?"
+Wait+Screen /Press enter or esc to close\./
+Sleep 250ms
+Screenshot "__SHOT_DIR__/07-shortcuts-modal.png"
+Sleep 200ms
+Enter
+
+Type "h"
+Type "x"
 Wait+Screen /Close chat\?/
 Sleep 250ms
-Screenshot "__SHOT_DIR__/09-chat-close-modal.png"
-Enter
-
-Sleep 300ms
-Screenshot "__SHOT_DIR__/10-chat-no-sessions.png"
-
-Escape
-Wait+Screen /Chat options/
-Sleep 250ms
-Screenshot "__SHOT_DIR__/11-chat-options-resume-empty.png"
-
-Type "j"
-Enter
-Wait+Screen /Chat provider/
-Enter
-Wait+Screen /Chat model/
-Enter
-Wait+Screen /enter send • tab next pane/
-Type "hello hylla"
-Enter
-Wait+Screen /Assistant:/
-Sleep 250ms
-Screenshot "__SHOT_DIR__/12-chat-getting-started-response.png"
-
-Escape
-Wait+Screen /Chat options/
-Escape
-Wait+Screen /Hylla ingests source repositories/
-
-Type "j"
-Enter
-Wait+Screen /GitHub repo URL/
-Sleep 350ms
-Enter
+Screenshot "__SHOT_DIR__/08-close-chat-modal.png"
 Sleep 200ms
-Type "__INGEST_REPO__"
 Enter
+
+Wait+Screen /No chats yet\. Open Home \(ctrl\+k\) to start a chat\./
+Wait+Screen /m manage/
+Sleep 350ms
+Screenshot "__SHOT_DIR__/09-no-chats-view.png"
+
+Ctrl+K
+Wait+Screen /Global navigation and quick actions\./
+Wait+Screen /> New graph chat \(defaults\)/
+Sleep 250ms
+Type "j"
+Sleep 80ms
+Type "j"
+Sleep 80ms
+Type "j"
+Sleep 80ms
+Type "j"
+Sleep 80ms
+Type "j"
+Sleep 80ms
+Type "j"
+Sleep 80ms
+Type "j"
+Wait+Screen /> Manage processes \(workspace\)/
+Type "j"
+Wait+Screen /> Start Dgraph \(custom\)/
+Type "j"
+Wait+Screen /> View running instances \(workspace\)/
 Enter
-Enter
-Enter
-Wait+Screen /running inspect ingest/
-Sleep 400ms
-Screenshot "__SHOT_DIR__/13-ingest-logs.png"
+Wait+Screen /Logs mode active|mcp-01 \(mcp\)|No running jobs/
+Sleep 350ms
+Screenshot "__SHOT_DIR__/10-status-screen.png"
 
 Escape
-Escape
-Escape
-Wait+Screen /Hylla ingests source repositories/
-
-Type "j"
-Type "j"
-Type "j"
-Enter
-Wait+Screen /Dgraph containers:/
-Wait+Screen /Back to main menu/
-Screenshot "__SHOT_DIR__/14-status-running.png"
-
-Type "j"
-Enter
-Wait+Screen /Select MCP server/
-Enter
-Wait+Screen /s stop/
-Sleep 900ms
-Screenshot "__SHOT_DIR__/15-status-mcp-logs.png"
-
-Escape
-Wait+Screen /Dgraph containers:/
-Escape
-Wait+Screen /Hylla ingests source repositories/
-
-Enter
-Wait+Screen /Dgraph containers:/
-
-Type "j"
-Type "j"
-Type "j"
-Enter
-Wait+Screen /Select MCP server/
-Enter
-Wait+Screen /Select ingest run/
-Enter
-Wait+Screen /inspect-01:/
-Sleep 400ms
-Screenshot "__SHOT_DIR__/16-status-ingest-logs.png"
-
-Escape
-Wait+Screen /Dgraph containers:/
-Escape
-Wait+Screen /Hylla ingests source repositories/
-
+Wait+Screen /Chats|No chats yet/
 Ctrl+C
 Wait+Screen /Exit Hylla/
 Sleep 250ms
-Screenshot "__SHOT_DIR__/17-quit-modal.png"
+Screenshot "__SHOT_DIR__/11-quit-modal.png"
 Enter
 
 Wait+Screen /Hylla exited cleanly/

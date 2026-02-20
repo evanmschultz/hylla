@@ -34,6 +34,8 @@ type Service interface {
 	InspectInstances() []InspectInstance
 	// StartInspect launches an ingest run and returns a running instance.
 	StartInspect(ctx context.Context, plan InspectPlan) (*InspectInstance, error)
+	// StopInspect stops a running ingest instance.
+	StopInspect(ctx context.Context, id string) error
 	// ResolveRepoVersion loads version metadata for a GitHub repo URL.
 	ResolveRepoVersion(ctx context.Context, repoURL string, runID string) (RepoVersionOptions, error)
 	// LLMConfigReport returns the resolved LLM config report.
@@ -48,6 +50,8 @@ type Service interface {
 	ReadEnvFile() (map[string]string, error)
 	// UpsertEnvEntry writes an env var to the env file.
 	UpsertEnvEntry(key, value string) error
+	// SaveTUISettings persists TUI settings into config.toml.
+	SaveTUISettings(ctx context.Context, patch TUISettingsPatch) error
 }
 
 // LogBuffer exposes log content for viewports.
@@ -210,4 +214,16 @@ type ChatRequest struct {
 	Stream func(string)
 	// Schema requests structured JSON output from supported providers when set.
 	Schema *core.StructuredOutputSchema
+}
+
+// TUISettingsPatch captures partial TUI setting updates.
+type TUISettingsPatch struct {
+	// ShowHomeOnStartup controls whether the home modal opens automatically on launch.
+	ShowHomeOnStartup *bool
+	// ShowPrereqSetupOnStartup controls whether prereq setup prompts open on launch.
+	ShowPrereqSetupOnStartup *bool
+	// ShowPlannerProgress controls whether planner/tool progress rows are rendered in graph chat.
+	ShowPlannerProgress *bool
+	// ConfirmAutoPorts controls whether auto-selected ports require user confirmation.
+	ConfirmAutoPorts *bool
 }

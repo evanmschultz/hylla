@@ -2,7 +2,6 @@
 package tui
 
 import (
-	"os"
 	"strconv"
 	"strings"
 
@@ -37,15 +36,6 @@ func trimTrailingWhitespaceLines(view string) string {
 		return ""
 	}
 	return strings.Join(lines[:last], "\n")
-}
-
-// fileExists reports whether a path exists.
-func fileExists(path string) bool {
-	if path == "" {
-		return false
-	}
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 // parsePort parses a port number from a string.

@@ -551,6 +551,24 @@ func TestMergeConfig_MCPGraphs(t *testing.T) {
 	}
 }
 
+// TestMergeConfig_TUIPlannerProgress verifies TUI planner progress overrides merge correctly.
+func TestMergeConfig_TUIPlannerProgress(t *testing.T) {
+	base := core.DefaultConfig()
+	disabled := false
+	overrides := core.Config{
+		TUI: core.TUIConfig{
+			ShowPlannerProgress: &disabled,
+		},
+	}
+	merged := mergeConfig(base, overrides)
+	if merged.TUI.ShowPlannerProgress == nil {
+		t.Fatalf("expected show_planner_progress override pointer")
+	}
+	if merged.TUI.PlannerProgressVisible() {
+		t.Fatalf("expected planner progress visibility override false")
+	}
+}
+
 // TestApplyGlobalOverrides_MCP verifies CLI MCP overrides are applied.
 func TestApplyGlobalOverrides_MCP(t *testing.T) {
 	config := core.DefaultConfig()

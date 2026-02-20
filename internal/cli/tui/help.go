@@ -82,18 +82,34 @@ type helpSection struct {
 func helpSectionsForScreen(active screen) []helpSection {
 	switch current := active.(type) {
 	case *chatScreen:
+		if current.view == workspaceViewProcessLogs {
+			return []helpSection{
+				{
+					title:    "Chats pane",
+					bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+				},
+				{
+					title:    "Processes pane",
+					bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+				},
+				{
+					title:    "Process logs",
+					bindings: []key.Binding{keyUpDownScroll, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+				},
+			}
+		}
 		return []helpSection{
 			{
 				title:    "Sidebar",
-				bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyTabNext, keyShiftTabPrev, keyEscBack, keyCtrlCQuit},
+				bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
 			},
 			{
 				title:    "Conversation",
-				bindings: []key.Binding{keyUpDownScroll, keyTabNext, keyShiftTabPrev, keyEscBack, keyCtrlCQuit},
+				bindings: []key.Binding{keyUpDownScroll, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
 			},
 			{
 				title:    "Composer",
-				bindings: []key.Binding{keyEnterSend, keyTabNext, keyShiftTabPrev, keyEscBack, keyCtrlCQuit},
+				bindings: []key.Binding{keyEnterSend, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
 			},
 		}
 	case *chatSetupScreen:
@@ -109,17 +125,6 @@ func helpSectionsForScreen(active screen) []helpSection {
 			{
 				title:    "Selection",
 				bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit},
-			},
-		}
-	case *logScreen:
-		bindings := []key.Binding{keyUpDownScroll, keyEscBack, keyCtrlCQuit}
-		if current.stopFn != nil {
-			bindings = []key.Binding{keyUpDownScroll, keyStop, keyEscBack, keyCtrlCQuit}
-		}
-		return []helpSection{
-			{
-				title:    "Logs",
-				bindings: bindings,
 			},
 		}
 	case *markdownScreen:

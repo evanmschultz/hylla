@@ -12,16 +12,37 @@ import (
 type modalResultMsg struct {
 	ID        string
 	Confirmed bool
+	Choice    string
 }
 
-// modal presents a simple confirmation or error dialog.
+// modalKind identifies the interactive behavior of one modal instance.
+type modalKind int
+
+const (
+	// modalKindConfirm renders confirm/cancel actions.
+	modalKindConfirm modalKind = iota
+	// modalKindError renders a single acknowledgment action.
+	modalKindError
+	// modalKindMenu renders a selectable list of actions.
+	modalKindMenu
+)
+
+// modalOption describes one selectable action in a menu-style modal.
+type modalOption struct {
+	Label string
+	Value string
+}
+
+// modal presents confirmation, error, or menu interactions.
 type modal struct {
 	id           string
 	title        string
 	body         []string
+	kind         modalKind
 	confirmLabel string
 	cancelLabel  string
 	selection    int
+	options      []modalOption
 }
 
 // newConfirmModal builds a confirmation modal.
@@ -30,6 +51,7 @@ func newConfirmModal(title string, body []string, confirmLabel string, cancelLab
 		id:           id,
 		title:        strings.TrimSpace(title),
 		body:         body,
+		kind:         modalKindConfirm,
 		confirmLabel: confirmLabel,
 		cancelLabel:  cancelLabel,
 		selection:    0,
@@ -42,9 +64,31 @@ func newErrorModal(title string, body []string, id string) *modal {
 		id:           id,
 		title:        strings.TrimSpace(title),
 		body:         body,
+		kind:         modalKindError,
 		confirmLabel: "OK",
 		cancelLabel:  "",
 		selection:    0,
+	}
+}
+
+// newMenuModal builds a selectable menu modal.
+func newMenuModal(title string, body []string, options []modalOption, id string) *modal {
+	filtered := make([]modalOption, 0, len(options))
+	for _, option := range options {
+		label := strings.TrimSpace(option.Label)
+		value := strings.TrimSpace(option.Value)
+		if label == "" || value == "" {
+			continue
+		}
+		filtered = append(filtered, modalOption{Label: label, Value: value})
+	}
+	return &modal{
+		id:        id,
+		title:     strings.TrimSpace(title),
+		body:      body,
+		kind:      modalKindMenu,
+		selection: 0,
+		options:   filtered,
 	}
 }
 
@@ -55,32 +99,76 @@ func (m *modal) Update(msg tea.Msg) (*modal, tea.Cmd) {
 	}
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
-		switch msg.String() {
-		case "left", "h", "up", "k":
-			if m.cancelLabel != "" {
-				m.selection = 0
-			}
-		case "right", "l", "down", "j":
-			if m.cancelLabel != "" {
-				m.selection = 1
-			}
-		case "enter":
-			confirmed := true
-			if m.cancelLabel != "" && m.selection == 1 {
-				confirmed = false
-			}
+		switch m.kind {
+		case modalKindMenu:
+			return m.updateMenu(msg)
+		case modalKindConfirm, modalKindError:
+			return m.updateConfirm(msg)
+		default:
+			return m, nil
+		}
+	}
+	return m, nil
+}
+
+// updateConfirm handles key input for confirm/error modal variants.
+func (m *modal) updateConfirm(msg tea.KeyMsg) (*modal, tea.Cmd) {
+	switch msg.String() {
+	case "left", "h", "up", "k":
+		if m.cancelLabel != "" {
+			m.selection = 0
+		}
+	case "right", "l", "down", "j":
+		if m.cancelLabel != "" {
+			m.selection = 1
+		}
+	case "enter":
+		confirmed := true
+		if m.cancelLabel != "" && m.selection == 1 {
+			confirmed = false
+		}
+		return m, func() tea.Msg {
+			return modalResultMsg{ID: m.id, Confirmed: confirmed}
+		}
+	case "esc":
+		if m.cancelLabel != "" {
 			return m, func() tea.Msg {
-				return modalResultMsg{ID: m.id, Confirmed: confirmed}
+				return modalResultMsg{ID: m.id, Confirmed: false}
 			}
-		case "esc":
-			if m.cancelLabel != "" {
-				return m, func() tea.Msg {
-					return modalResultMsg{ID: m.id, Confirmed: false}
-				}
+		}
+		return m, func() tea.Msg {
+			return modalResultMsg{ID: m.id, Confirmed: true}
+		}
+	}
+	return m, nil
+}
+
+// updateMenu handles key input for menu modals.
+func (m *modal) updateMenu(msg tea.KeyMsg) (*modal, tea.Cmd) {
+	switch msg.String() {
+	case "up", "k":
+		if m.selection > 0 {
+			m.selection--
+		}
+	case "down", "j":
+		if m.selection < len(m.options)-1 {
+			m.selection++
+		}
+	case "enter":
+		if len(m.options) == 0 || m.selection < 0 || m.selection >= len(m.options) {
+			return m, nil
+		}
+		choice := strings.TrimSpace(m.options[m.selection].Value)
+		return m, func() tea.Msg {
+			return modalResultMsg{
+				ID:        m.id,
+				Confirmed: true,
+				Choice:    choice,
 			}
-			return m, func() tea.Msg {
-				return modalResultMsg{ID: m.id, Confirmed: true}
-			}
+		}
+	case "esc":
+		return m, func() tea.Msg {
+			return modalResultMsg{ID: m.id, Confirmed: false}
 		}
 	}
 	return m, nil
@@ -105,17 +193,32 @@ func (m *modal) View() string {
 		}
 		lines = append(lines, bodyStyle.Render(line))
 	}
-
-	var buttons []string
-	if m.confirmLabel != "" {
-		buttons = append(buttons, modalActionStyle(m.selection == 0).Render(m.confirmLabel))
+	switch m.kind {
+	case modalKindMenu:
+		if len(m.options) > 0 {
+			lines = append(lines, "")
+		}
+		for idx, option := range m.options {
+			cursor := " "
+			style := plainOptionStyle()
+			if idx == m.selection {
+				cursor = ">"
+				style = selectedOptionStyle()
+			}
+			lines = append(lines, style.Render(cursor+" "+option.Label))
+		}
+		lines = append(lines, "", hintStyle().Render("enter select  •  esc cancel"))
+	default:
+		var buttons []string
+		if m.confirmLabel != "" {
+			buttons = append(buttons, modalActionStyle(m.selection == 0).Render(m.confirmLabel))
+		}
+		if m.cancelLabel != "" {
+			buttons = append(buttons, modalActionStyle(m.selection == 1).Render(m.cancelLabel))
+		}
+		lines = append(lines, "")
+		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Center, buttons...))
 	}
-	if m.cancelLabel != "" {
-		buttons = append(buttons, modalActionStyle(m.selection == 1).Render(m.cancelLabel))
-	}
-	lines = append(lines, "")
-	lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Center, buttons...))
-
 	box := modalBorderStyle().Render(strings.Join(lines, "\n"))
 	return box
 }

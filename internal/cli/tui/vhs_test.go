@@ -45,49 +45,42 @@ type tempDgraph struct {
 	cleanup  func()
 }
 
-// TestTUIVHS_MenuCoverage captures static menu/screen coverage without starting runtime services.
+// TestTUIVHS_MenuCoverage captures home-modal navigation coverage across key screens.
 func TestTUIVHS_MenuCoverage(t *testing.T) {
 	runVHSCase(t, vhsCase{
 		Name:         "menu_coverage",
 		TapeTemplate: "menu_coverage.tape",
 		ConfigTOML:   vhsConfigTOML("localhost:9080"),
 		ExpectedShots: []string{
-			"01-main-menu.png",
-			"02-chat-menu.png",
-			"03-chat-provider.png",
-			"04-chat-model.png",
-			"05-chat-mcp-required.png",
-			"06-chat-options-return.png",
-			"07-chat-env.png",
-			"08-inspect.png",
-			"09-mcp.png",
-			"10-dgraph.png",
-			"11-status.png",
-			"12-llm-config.png",
-			"13-readme.png",
-			"14-shortcuts-modal.png",
-			"15-quit-modal.png",
+			"01-home-modal.png",
+			"02-chat-provider.png",
+			"03-chat-model.png",
+			"04-chat-mcp-select.png",
+			"05-chat-workspace.png",
+			"06-manage-processes-modal.png",
+			"07-shortcuts-modal.png",
+			"08-quit-modal.png",
 		},
 	})
 }
 
-// TestTUIVHS_FirstRunCoverage captures first-run onboarding and navigation.
+// TestTUIVHS_FirstRunCoverage captures startup-prereq setup and dismissal preferences.
 func TestTUIVHS_FirstRunCoverage(t *testing.T) {
 	runVHSCase(t, vhsCase{
 		Name:                 "first_run_coverage",
 		TapeTemplate:         "first_run_coverage.tape",
-		ConfigTOML:           vhsConfigTOML("localhost:9080"),
+		ConfigTOML:           vhsConfigTOMLWithOptions("localhost:9080", true, true),
 		SkipFirstRunSentinel: true,
 		ExpectedShots: []string{
-			"01-first-run-modal.png",
-			"02-first-run-chat-provider.png",
-			"03-first-run-main-menu.png",
-			"04-first-run-chat-options.png",
+			"01-startup-setup-modal.png",
+			"02-startup-disabled-modal.png",
+			"03-home-modal.png",
+			"04-chat-provider-screen.png",
 		},
 	})
 }
 
-// TestTUIVHS_EnvCoverage captures API key entry branches for existing and new values.
+// TestTUIVHS_EnvCoverage captures API key entry branches for existing and replacement values.
 func TestTUIVHS_EnvCoverage(t *testing.T) {
 	runVHSCase(t, vhsCase{
 		Name:         "env_coverage",
@@ -122,24 +115,17 @@ func TestTUIVHS_RuntimeCoverage(t *testing.T) {
 		ConfigTOML:    vhsConfigTOML(container.GRPCAddr),
 		MCPListenAddr: mcpListenAddr,
 		ExpectedShots: []string{
-			"01-main-menu.png",
-			"02-mcp-form.png",
-			"03-mcp-logs.png",
-			"04-mcp-manage-status.png",
-			"05-chat-mcp-selection.png",
-			"06-chat-graph-screen.png",
-			"07a-chat-graph-progress-history.png",
-			"07-chat-graph-response.png",
-			"08-chat-shortcuts-modal.png",
-			"09-chat-close-modal.png",
-			"10-chat-no-sessions.png",
-			"11-chat-options-resume-empty.png",
-			"12-chat-getting-started-response.png",
-			"13-ingest-logs.png",
-			"14-status-running.png",
-			"15-status-mcp-logs.png",
-			"16-status-ingest-logs.png",
-			"17-quit-modal.png",
+			"01-home-modal.png",
+			"02-start-mcp-work-screen.png",
+			"03-graph-chat-screen.png",
+			"04-graph-chat-response.png",
+			"05-manage-root-modal.png",
+			"06-manage-processes-modal.png",
+			"07-shortcuts-modal.png",
+			"08-close-chat-modal.png",
+			"09-no-chats-view.png",
+			"10-status-screen.png",
+			"11-quit-modal.png",
 		},
 	})
 }
@@ -478,8 +464,13 @@ func waitForHTTPHealth(url string, timeout time.Duration) error {
 	return fmt.Errorf("timed out waiting for health endpoint %s", url)
 }
 
-// vhsConfigTOML returns minimal deterministic config for VHS coverage.
+// vhsConfigTOML returns deterministic config for VHS coverage with home-modal startup.
 func vhsConfigTOML(grpcAddr string) string {
+	return vhsConfigTOMLWithOptions(grpcAddr, false, true)
+}
+
+// vhsConfigTOMLWithOptions returns deterministic config for VHS coverage with TUI startup controls.
+func vhsConfigTOMLWithOptions(grpcAddr string, showPrereq bool, showHome bool) string {
 	grpcAddr = strings.TrimSpace(grpcAddr)
 	if grpcAddr == "" {
 		grpcAddr = "localhost:9080"
@@ -512,5 +503,10 @@ model = "gpt-5-mini"
 [embedding]
 provider_ref = "openai"
 model = "text-embedding-3-small"
-`, grpcAddr, grpcAddr)
+
+[tui]
+show_prereq_setup_on_startup = %t
+show_home_on_startup = %t
+confirm_auto_ports = true
+	`, grpcAddr, grpcAddr, showPrereq, showHome)
 }

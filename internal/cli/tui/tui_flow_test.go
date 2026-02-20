@@ -5,7 +5,6 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -24,13 +23,13 @@ func TestApp_UpdateAndView(t *testing.T) {
 	}
 	_ = app.Init()
 	app.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	app.Update(pushScreenMsg{screen: newChatMenu(service, newChatStore(), "guide")})
+	app.Update(pushScreenMsg{screen: newChatSetup(service, newChatStore(), chatKindGraph, "guide")})
 	app.Update(popScreenMsg{})
 	app.Update(openModalMsg{modal: newConfirmModal("Exit?", []string{"Confirm"}, "Yes", "No", "quit")})
 	if app.View() == "" {
 		t.Fatalf("expected view output")
 	}
-	_, _ = app.handleModalResult(modalResultMsg{ID: "first-run", Confirmed: true})
+	_, _ = app.handleModalResult(modalResultMsg{ID: modalIDHomeMenu, Confirmed: false})
 	_, _ = app.handleModalResult(modalResultMsg{ID: "quit", Confirmed: true})
 }
 
@@ -138,22 +137,6 @@ func TestInspectVersionScreen_SelectHead(t *testing.T) {
 	_ = screen.View()
 }
 
-// TestMCPScreen_Start exercises MCP screen submission.
-func TestMCPScreen_Start(t *testing.T) {
-	service := newStubServiceForTUI(t)
-	service.mcpOptions = []GraphOption{{Name: "local", Label: "local (dgraph localhost:9080)"}}
-	screen := newMCPScreen(service).(*mcpScreen)
-	_ = screen.ID()
-	_ = screen.Init()
-	_ = screen.Help()
-	screen.SetSize(80, 24)
-	screen.graphRefs = []string{"local"}
-	screen.graphCount = 1
-	screen.form.State = huh.StateCompleted
-	screen.Update(nil)
-	_ = screen.View()
-}
-
 // TestDgraphScreen_Start exercises the Dgraph start flow.
 func TestDgraphScreen_Start(t *testing.T) {
 	service := newStubServiceForTUI(t)
@@ -162,27 +145,6 @@ func TestDgraphScreen_Start(t *testing.T) {
 	_ = screen.Init()
 	_ = screen.Help()
 	screen.SetSize(80, 24)
-	screen.form.State = huh.StateCompleted
-	screen.Update(nil)
-	_ = screen.View()
-}
-
-// TestStatusScreen_ViewLogs exercises status screen actions.
-func TestStatusScreen_ViewLogs(t *testing.T) {
-	service := newStubServiceForTUI(t)
-	service.mcpInstances = []MCPInstance{{ID: "mcp-1", Status: "running", Logs: &stubLogBuffer{content: "mcp logs"}}}
-	service.inspectInstances = []InspectInstance{{ID: "inspect-1", Status: "running", Logs: &stubLogBuffer{content: "ingest logs"}}}
-	screen := newStatusScreen(service).(*statusScreen)
-	_ = screen.ID()
-	_ = screen.Init()
-	_ = screen.Help()
-	screen.SetSize(80, 24)
-	screen.action = statusViewLog
-	screen.selectedID = "mcp-1"
-	screen.form.State = huh.StateCompleted
-	screen.Update(nil)
-	screen.action = statusViewIngest
-	screen.selectedIngestID = "inspect-1"
 	screen.form.State = huh.StateCompleted
 	screen.Update(nil)
 	_ = screen.View()
@@ -208,20 +170,8 @@ func TestEnvEntryScreen_UseExisting(t *testing.T) {
 	_ = screen.View()
 }
 
-// TestLogAndWorkScreens exercises log and work screen updates.
-func TestLogAndWorkScreens(t *testing.T) {
-	logs := &stubLogBuffer{content: "logs", changed: true}
-	done := make(chan error, 1)
-	done <- nil
-	screen := newLogScreen("Logs", logs, done, func() error { return nil }).(*logScreen)
-	_ = screen.ID()
-	_ = screen.Init()
-	_ = screen.Help()
-	screen.SetSize(80, 20)
-	screen.Update(logTickMsg(time.Now()))
-	screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
-	_ = screen.View()
-
+// TestWorkScreen exercises work screen update flow.
+func TestWorkScreen(t *testing.T) {
 	work := newWorkScreen("Work", "Doing work...", func() (tea.Cmd, error) { return nil, nil }).(*workScreen)
 	_ = work.ID()
 	_ = work.Help()

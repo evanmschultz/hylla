@@ -3,7 +3,7 @@ Output "__OUTPUT_GIF__"
 Set Width 1600
 Set Height 900
 Set TypingSpeed 0ms
-Set WaitTimeout 30s
+Set WaitTimeout 45s
 
 Hide
 Type "cd __REPO_ROOT__"
@@ -12,28 +12,34 @@ Show
 
 Type "__HYLLA_BIN__ --config __HYLLA_CONFIG__ --log-level debug"
 Enter
-Wait+Screen /First time in Hylla\?/
+Wait+Screen /Runtime setup assistant/
 Sleep 300ms
-Screenshot "__SHOT_DIR__/01-first-run-modal.png"
+Screenshot "__SHOT_DIR__/01-startup-setup-modal.png"
 
+Type "j"
+Type "j"
+Type "j"
+Type "j"
+Enter
+Wait+Screen /Startup updated/
+Sleep 300ms
+Screenshot "__SHOT_DIR__/02-startup-disabled-modal.png"
+Enter
+
+Wait+Screen /Chats|No chats yet/
+Ctrl+K
+Wait+Screen /Global navigation and quick actions\./
+Sleep 250ms
+Screenshot "__SHOT_DIR__/03-home-modal.png"
+
+Type "j"
 Enter
 Wait+Screen /Chat provider/
-Sleep 300ms
-Screenshot "__SHOT_DIR__/02-first-run-chat-provider.png"
+Sleep 250ms
+Screenshot "__SHOT_DIR__/04-chat-provider-screen.png"
 
 Escape
-Wait+Screen /Hylla ingests source repositories/
-Sleep 250ms
-Screenshot "__SHOT_DIR__/03-first-run-main-menu.png"
-
-Enter
-Wait+Screen /Chat options/
-Sleep 250ms
-Screenshot "__SHOT_DIR__/04-first-run-chat-options.png"
-
-Escape
-Wait+Screen /Hylla ingests source repositories/
-
+Wait+Screen /Chats|No chats yet/
 Ctrl+C
 Wait+Screen /Exit Hylla/
 Enter

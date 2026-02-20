@@ -282,7 +282,7 @@ func (i *inspectVersionScreen) startInspect() tea.Cmd {
 			)),
 		)
 	}
-	return replaceScreenCmd(newLogScreenWithMeta("Ingest logs", instance.Logs, instance.Done, nil, i.service, "ingest", instance.ID))
+	return selectWorkspaceProcessCmd("ingest", instance.ID)
 }
 
 // resetForm rebuilds the current version form to clear completion state.

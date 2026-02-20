@@ -151,19 +151,8 @@ func (s *chatStore) sessionByID(id string) *chatSession {
 	return nil
 }
 
-// chatListItemKind identifies sidebar list entries.
-type chatListItemKind int
-
-const (
-	// chatListItemChat represents a chat session entry.
-	chatListItemChat chatListItemKind = iota
-	// chatListItemClose represents the close chat action.
-	chatListItemClose
-)
-
 // chatListItem models a chat sidebar entry.
 type chatListItem struct {
-	kind  chatListItemKind
 	id    string
 	title string
 }
@@ -179,7 +168,11 @@ func (i chatListItem) FilterValue() string { return i.title }
 
 // processListItem models a process entry in the sidebar.
 type processListItem struct {
-	title string
+	kind   string
+	id     string
+	title  string
+	status string
+	logs   LogBuffer
 }
 
 // Title returns the list item title.
@@ -190,6 +183,16 @@ func (i processListItem) Description() string { return "" }
 
 // FilterValue returns the filter value for list searches.
 func (i processListItem) FilterValue() string { return i.title }
+
+// workspaceView identifies the active main viewport mode.
+type workspaceView int
+
+const (
+	// workspaceViewConversation renders the active chat transcript.
+	workspaceViewConversation workspaceView = iota
+	// workspaceViewProcessLogs renders logs for the active process.
+	workspaceViewProcessLogs
+)
 
 // chatScreen renders chat sessions with a sidebar.
 type chatScreen struct {
@@ -205,12 +208,21 @@ type chatScreen struct {
 	sidebarW int
 	spinner  spinner.Model
 	stream   *chatStreamState
+	view     workspaceView
+	logView  viewport.Model
+	// activeProcessKind identifies the selected process type ("mcp" or "ingest").
+	activeProcessKind string
+	// activeProcessID identifies the selected process instance.
+	activeProcessID string
+	// activeProcessLogs points at the selected process log buffer.
+	activeProcessLogs LogBuffer
 }
 
 type chatFocus int
 
 const (
-	chatFocusSidebar chatFocus = iota
+	chatFocusChats chatFocus = iota
+	chatFocusProcesses
 	chatFocusViewport
 	chatFocusInput
 	// chatDefaultMaxTokens is used when chat.max_tokens is unset or invalid.
@@ -304,7 +316,11 @@ func newChatScreen(service Service, store *chatStore) screen {
 		procList: procList,
 		focus:    chatFocusInput,
 		spinner:  spin,
+		view:     workspaceViewConversation,
+		logView:  viewport.New(0, 0),
 	}
+	screen.logView.MouseWheelEnabled = true
+	screen.logView.MouseWheelDelta = 3
 	screen.syncLists()
 	return screen
 }
@@ -314,7 +330,7 @@ func (c *chatScreen) ID() screenID {
 }
 
 func (c *chatScreen) Init() tea.Cmd {
-	return textarea.Blink
+	return tea.Batch(textarea.Blink, logTick())
 }
 
 func (c *chatScreen) SetSize(width, height int) {
@@ -323,23 +339,26 @@ func (c *chatScreen) SetSize(width, height int) {
 	c.sidebarW = clampSidebarWidth(width)
 	c.resizeLists()
 	c.textarea.SetWidth(c.chatInnerWidth())
+	c.resizeLogViewport()
 	c.ensureViewport()
 }
 
 func (c *chatScreen) Help() string {
 	switch c.focus {
-	case chatFocusSidebar:
-		return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyTabNext, keyShiftTabPrev, keyEscBack, keyCtrlCQuit)
+	case chatFocusChats, chatFocusProcesses:
+		return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 	case chatFocusViewport:
-		return renderHelpLine(c.width, keyUpDownScroll, keyTabNext, keyShiftTabPrev, keyEscBack, keyCtrlCQuit)
+		return renderHelpLine(c.width, keyUpDownScroll, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 	default:
-		return renderHelpLine(c.width, keyEnterSend, keyTabNext, keyShiftTabPrev, keyEscBack, keyCtrlCQuit)
+		return renderHelpLine(c.width, keyEnterSend, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 	}
 }
 
 func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	c.syncProcessList()
 	switch msg := msg.(type) {
+	case modalResultMsg:
+		return c, c.handleModalResult(msg)
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "tab":
@@ -348,12 +367,37 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		case "shift+tab":
 			c.advanceFocus(-1)
 			return c, nil
+		case "left", "h":
+			if c.focus == chatFocusProcesses {
+				c.setFocus(chatFocusChats)
+				return c, nil
+			}
+		case "right", "l":
+			if c.focus == chatFocusChats {
+				c.setFocus(chatFocusProcesses)
+				return c, nil
+			}
+		case "m":
+			if c.focus != chatFocusInput {
+				return c, openModalCmd(c.newManageRootModal())
+			}
+		case "x":
+			if c.focus != chatFocusInput {
+				if cmd := c.newQuickActionModalCmd(); cmd != nil {
+					return c, cmd
+				}
+				return c, nil
+			}
 		case "enter":
 			if c.focus == chatFocusInput {
+				if c.view != workspaceViewConversation {
+					return c, nil
+				}
 				return c, c.submitMessage()
 			}
-			if c.focus == chatFocusSidebar {
-				return c, c.handleSidebarEnter()
+			if c.focus == chatFocusChats || c.focus == chatFocusProcesses {
+				c.handleSidebarEnter()
+				return c, nil
 			}
 		}
 	case spinner.TickMsg:
@@ -362,6 +406,9 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			c.spinner, cmd = c.spinner.Update(msg)
 			return c, cmd
 		}
+	case logTickMsg:
+		c.refreshActiveProcess()
+		return c, logTick()
 	case chatResponseMsg:
 		return c, c.handleChatResponse(msg)
 	case chatWorkerEventMsg:
@@ -375,20 +422,34 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	var cmds []tea.Cmd
 	switch c.focus {
 	case chatFocusInput:
+		if c.view != workspaceViewConversation {
+			break
+		}
 		var cmd tea.Cmd
 		c.textarea, cmd = c.textarea.Update(msg)
 		cmds = append(cmds, cmd)
-	case chatFocusSidebar:
+	case chatFocusChats:
 		var cmd tea.Cmd
 		c.chatList, cmd = c.chatList.Update(msg)
-		cmds = append(cmds, cmd)
 		c.syncActiveFromList()
+		cmds = append(cmds, cmd)
+	case chatFocusProcesses:
+		var cmd tea.Cmd
+		c.procList, cmd = c.procList.Update(msg)
+		c.syncActiveProcessFromList()
+		cmds = append(cmds, cmd)
 	case chatFocusViewport:
-		session := c.store.activeSession()
-		if session != nil {
+		if c.view == workspaceViewProcessLogs {
 			var cmd tea.Cmd
-			session.Viewport, cmd = session.Viewport.Update(msg)
+			c.logView, cmd = c.logView.Update(msg)
 			cmds = append(cmds, cmd)
+		} else {
+			session := c.store.activeSession()
+			if session != nil {
+				var cmd tea.Cmd
+				session.Viewport, cmd = session.Viewport.Update(msg)
+				cmds = append(cmds, cmd)
+			}
 		}
 	}
 	return c, tea.Batch(cmds...)
@@ -396,32 +457,69 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 
 func (c *chatScreen) View() string {
 	sidebar := c.renderSidebar()
-	chat := c.renderChat(c.store.activeSession())
-	return lipgloss.JoinHorizontal(lipgloss.Top, sidebar, " ", chat)
+	main := c.renderMain()
+	return lipgloss.JoinHorizontal(lipgloss.Top, sidebar, " ", main)
 }
 
 func (c *chatScreen) renderSidebar() string {
-	chatView := c.chatList.View()
-	procView := c.procList.View()
-	chatPanel := paneFrameStyle(c.focus == chatFocusSidebar).Render(strings.TrimRight(chatView, "\n"))
-	procPanel := paneFrameStyle(false).Render(strings.TrimRight(procView, "\n"))
-	return lipgloss.JoinVertical(
-		lipgloss.Left,
-		chatPanel,
-		"",
-		procPanel,
-	)
+	if c.sidebarW == 0 {
+		c.sidebarW = clampSidebarWidth(c.width)
+		c.resizeLists()
+	}
+	chatOuter, procOuter := c.sidebarPaneOuterHeights(c.sidebarHeight())
+	sidebarInnerWidth := c.sidebarInnerWidth()
+	_, frameHeight := chatPaneFrameSize()
+
+	chatInnerHeight := chatOuter - frameHeight
+	if chatInnerHeight < 1 {
+		chatInnerHeight = 1
+	}
+	procInnerHeight := procOuter - frameHeight
+	if procInnerHeight < 1 {
+		procInnerHeight = 1
+	}
+
+	chatContent := lipgloss.NewStyle().
+		Width(sidebarInnerWidth).
+		MaxWidth(sidebarInnerWidth).
+		Height(chatInnerHeight).
+		MaxHeight(chatInnerHeight).
+		Render(strings.TrimRight(c.chatList.View(), "\n"))
+	procContent := lipgloss.NewStyle().
+		Width(sidebarInnerWidth).
+		MaxWidth(sidebarInnerWidth).
+		Height(procInnerHeight).
+		MaxHeight(procInnerHeight).
+		Render(strings.TrimRight(c.procList.View(), "\n"))
+
+	chats := paneFrameStyle(c.focus == chatFocusChats).Render(chatContent)
+	processes := paneFrameStyle(c.focus == chatFocusProcesses).Render(procContent)
+	return lipgloss.JoinVertical(lipgloss.Left, chats, processes)
 }
 
+// renderMain renders the active main viewport mode.
+func (c *chatScreen) renderMain() string {
+	if c.view == workspaceViewProcessLogs {
+		return c.renderProcessLogs()
+	}
+	return c.renderChat(c.store.activeSession())
+}
+
+// renderChat renders the active conversation viewport and composer.
 func (c *chatScreen) renderChat(session *chatSession) string {
 	bodyHeight := c.chatBodyInnerHeight()
+	inputHeight := c.mainFooterInnerHeight()
+	inputContent := lipgloss.NewStyle().
+		Width(c.chatInnerWidth()).
+		Height(inputHeight).
+		Render(strings.TrimRight(c.textarea.View(), "\n"))
 	if session == nil {
 		body := lipgloss.NewStyle().
 			Width(c.chatInnerWidth()).
 			Height(bodyHeight).
-			Render("No chats yet. Start a chat from the menu.")
+			Render("No chats yet. Open Home (ctrl+k) to start a chat.")
 		bodyPanel := paneFrameStyle(c.focus == chatFocusViewport).Render(body)
-		inputPanel := paneFrameStyle(c.focus == chatFocusInput).Render(strings.TrimRight(c.textarea.View(), "\n"))
+		inputPanel := paneFrameStyle(c.focus == chatFocusInput).Render(inputContent)
 		return lipgloss.JoinVertical(lipgloss.Left, bodyPanel, inputPanel)
 	}
 	body := session.Viewport.View()
@@ -438,7 +536,34 @@ func (c *chatScreen) renderChat(session *chatSession) string {
 		Height(bodyHeight).
 		Render(strings.Join(parts, "\n"))
 	bodyPanel := paneFrameStyle(c.focus == chatFocusViewport).Render(bodyContent)
-	inputPanel := paneFrameStyle(c.focus == chatFocusInput).Render(strings.TrimRight(c.textarea.View(), "\n"))
+	inputPanel := paneFrameStyle(c.focus == chatFocusInput).Render(inputContent)
+	return lipgloss.JoinVertical(lipgloss.Left, bodyPanel, inputPanel)
+}
+
+// renderProcessLogs renders log output for the selected process.
+func (c *chatScreen) renderProcessLogs() string {
+	bodyHeight := c.chatBodyInnerHeight()
+	header := "Process logs"
+	if strings.TrimSpace(c.activeProcessID) != "" {
+		header = fmt.Sprintf("%s (%s)", c.activeProcessID, strings.TrimSpace(c.activeProcessKind))
+	}
+	dividerWidth := len(strings.TrimSpace(header))
+	if dividerWidth < 18 {
+		dividerWidth = 18
+	}
+	body := fmt.Sprintf(
+		"%s\n%s\n%s",
+		titleStyle().Render(header),
+		dividerStyle().Render(strings.Repeat("─", dividerWidth)),
+		c.logView.View(),
+	)
+	bodyContent := lipgloss.NewStyle().Width(c.chatInnerWidth()).Height(bodyHeight).Render(body)
+	bodyPanel := paneFrameStyle(c.focus == chatFocusViewport).Render(bodyContent)
+	status := lipgloss.NewStyle().
+		Width(c.chatInnerWidth()).
+		Height(c.mainFooterInnerHeight()).
+		Render(hintStyle().Render("Logs mode active. Select a process or chat from the left panes."))
+	inputPanel := paneFrameStyle(false).Render(status)
 	return lipgloss.JoinVertical(lipgloss.Left, bodyPanel, inputPanel)
 }
 
@@ -491,46 +616,108 @@ func (c *chatScreen) sidebarInnerWidth() int {
 	return width
 }
 
-// sidebarHeights splits available height between chats and process lists.
-func (c *chatScreen) sidebarHeights() (int, int) {
+// sidebarHeight returns the available sidebar height.
+func (c *chatScreen) sidebarHeight() int {
 	total := c.height
-	if total < 10 {
-		total = 10
+	if total < 2 {
+		total = 2
 	}
-	procHeight := int(float64(total) * 0.3)
-	if procHeight < 4 {
-		procHeight = 4
+	return total
+}
+
+// sidebarPaneOuterHeights splits sidebar height into chat/process pane outer heights.
+func (c *chatScreen) sidebarPaneOuterHeights(total int) (int, int) {
+	_, frameHeight := chatPaneFrameSize()
+	minOuter := frameHeight + 1
+	if total < minOuter*2 {
+		chatOuter := total / 2
+		procOuter := total - chatOuter
+		if chatOuter < frameHeight {
+			chatOuter = frameHeight
+		}
+		if procOuter < frameHeight {
+			procOuter = frameHeight
+		}
+		for chatOuter+procOuter > total {
+			if chatOuter > frameHeight {
+				chatOuter--
+				continue
+			}
+			if procOuter > frameHeight {
+				procOuter--
+				continue
+			}
+			break
+		}
+		sum := chatOuter + procOuter
+		if sum < total {
+			chatOuter += total - sum
+		}
+		return chatOuter, procOuter
 	}
-	chatHeight := total - procHeight - 1
-	if chatHeight < 4 {
-		chatHeight = 4
+	chatOuter := (total * 2) / 3
+	procOuter := total - chatOuter
+	if chatOuter < minOuter {
+		chatOuter = minOuter
 	}
-	return chatHeight, procHeight
+	if procOuter < minOuter {
+		procOuter = minOuter
+	}
+	sum := chatOuter + procOuter
+	if sum > total {
+		overflow := sum - total
+		reducibleChat := chatOuter - minOuter
+		if reducibleChat > 0 {
+			reduce := overflow
+			if reduce > reducibleChat {
+				reduce = reducibleChat
+			}
+			chatOuter -= reduce
+			overflow -= reduce
+		}
+		if overflow > 0 {
+			reducibleProc := procOuter - minOuter
+			if reducibleProc > 0 {
+				reduce := overflow
+				if reduce > reducibleProc {
+					reduce = reducibleProc
+				}
+				procOuter -= reduce
+			}
+		}
+	} else if sum < total {
+		chatOuter += total - sum
+	}
+	return chatOuter, procOuter
 }
 
 // resizeLists applies the current width/height layout to sidebar lists.
 func (c *chatScreen) resizeLists() {
 	if c.sidebarW == 0 {
-		return
+		c.sidebarW = clampSidebarWidth(c.width)
 	}
-	chatHeight, procHeight := c.sidebarHeights()
+	totalHeight := c.sidebarHeight()
 	_, frameHeight := chatPaneFrameSize()
-	chatInnerHeight := chatHeight - frameHeight
+	chatOuter, procOuter := c.sidebarPaneOuterHeights(totalHeight)
+	sidebarInnerWidth := c.sidebarInnerWidth()
+	chatInnerHeight := chatOuter - frameHeight
 	if chatInnerHeight < 1 {
 		chatInnerHeight = 1
 	}
-	procInnerHeight := procHeight - frameHeight
+	procInnerHeight := procOuter - frameHeight
 	if procInnerHeight < 1 {
 		procInnerHeight = 1
 	}
-	sidebarInnerWidth := c.sidebarInnerWidth()
 	c.chatList.SetSize(sidebarInnerWidth, chatInnerHeight)
 	c.procList.SetSize(sidebarInnerWidth, procInnerHeight)
 }
 
 // advanceFocus moves focus forward or backward across chat panes.
 func (c *chatScreen) advanceFocus(delta int) {
-	order := []chatFocus{chatFocusSidebar, chatFocusViewport, chatFocusInput}
+	order := []chatFocus{chatFocusChats, chatFocusProcesses, chatFocusViewport}
+	if c.view == workspaceViewConversation {
+		order = append(order, chatFocusInput)
+	}
 	index := 0
 	for i, focus := range order {
 		if focus == c.focus {
@@ -544,6 +731,9 @@ func (c *chatScreen) advanceFocus(delta int) {
 
 // setFocus updates the active focus and input state.
 func (c *chatScreen) setFocus(next chatFocus) {
+	if next == chatFocusInput && c.view != workspaceViewConversation {
+		next = chatFocusViewport
+	}
 	c.focus = next
 	if next == chatFocusInput {
 		c.textarea.Focus()
@@ -573,10 +763,7 @@ func (c *chatScreen) syncChatList() {
 			if session.Pending {
 				label = fmt.Sprintf("%s (waiting)", label)
 			}
-			items = append(items, chatListItem{kind: chatListItemChat, id: session.ID, title: label})
-		}
-		if len(items) > 0 {
-			items = append(items, chatListItem{kind: chatListItemClose, title: "Close active chat"})
+			items = append(items, chatListItem{id: session.ID, title: label})
 		}
 	}
 	c.chatList.SetItems(items)
@@ -587,33 +774,46 @@ func (c *chatScreen) syncChatList() {
 func (c *chatScreen) syncProcessList() {
 	var items []list.Item
 	if c.service == nil {
-		items = append(items, processListItem{title: "Unavailable"})
+		items = append(items, processListItem{title: "Unavailable", kind: "none", id: ""})
 	} else {
 		for _, instance := range c.service.MCPInstances() {
 			label := fmt.Sprintf("MCP %s", instance.ID)
 			if instance.Status != "" {
 				label = fmt.Sprintf("%s (%s)", label, instance.Status)
 			}
-			items = append(items, processListItem{title: label})
+			items = append(items, processListItem{
+				kind:   "mcp",
+				id:     strings.TrimSpace(instance.ID),
+				title:  label,
+				status: strings.TrimSpace(instance.Status),
+				logs:   instance.Logs,
+			})
 		}
 		for _, instance := range c.service.InspectInstances() {
 			label := fmt.Sprintf("Ingest %s", instance.ID)
 			if instance.Status != "" {
 				label = fmt.Sprintf("%s (%s)", label, instance.Status)
 			}
-			items = append(items, processListItem{title: label})
+			items = append(items, processListItem{
+				kind:   "ingest",
+				id:     strings.TrimSpace(instance.ID),
+				title:  label,
+				status: strings.TrimSpace(instance.Status),
+				logs:   instance.Logs,
+			})
 		}
 	}
 	if len(items) == 0 {
-		items = append(items, processListItem{title: "No running jobs"})
+		items = append(items, processListItem{title: "No running jobs", kind: "none", id: ""})
 	}
 	c.procList.SetItems(items)
+	c.syncActiveProcessFromList()
 }
 
 // syncActiveFromList updates the active chat based on the list selection.
 func (c *chatScreen) syncActiveFromList() {
 	item, ok := c.chatList.SelectedItem().(chatListItem)
-	if !ok || item.kind != chatListItemChat {
+	if !ok {
 		return
 	}
 	if c.store == nil {
@@ -624,6 +824,29 @@ func (c *chatScreen) syncActiveFromList() {
 	}
 	c.store.setActiveByID(item.id)
 	c.ensureViewport()
+}
+
+// syncActiveProcessFromList updates selected process metadata from the process list selection.
+func (c *chatScreen) syncActiveProcessFromList() {
+	item, ok := c.procList.SelectedItem().(processListItem)
+	if !ok {
+		c.activeProcessKind = ""
+		c.activeProcessID = ""
+		c.activeProcessLogs = nil
+		c.logView.SetContent("")
+		return
+	}
+	if strings.TrimSpace(item.id) == "" {
+		c.activeProcessKind = ""
+		c.activeProcessID = ""
+		c.activeProcessLogs = nil
+		c.logView.SetContent("")
+		return
+	}
+	c.activeProcessKind = strings.TrimSpace(item.kind)
+	c.activeProcessID = strings.TrimSpace(item.id)
+	c.activeProcessLogs = item.logs
+	c.refreshActiveProcess()
 }
 
 // syncListSelection aligns the list cursor with the active chat session.
@@ -637,7 +860,7 @@ func (c *chatScreen) syncListSelection() {
 	}
 	for idx, item := range c.chatList.Items() {
 		chatItem, ok := item.(chatListItem)
-		if !ok || chatItem.kind != chatListItemChat {
+		if !ok {
 			continue
 		}
 		if chatItem.id == active.ID {
@@ -647,25 +870,19 @@ func (c *chatScreen) syncListSelection() {
 	}
 }
 
-// handleSidebarEnter triggers actions from the sidebar selection.
-func (c *chatScreen) handleSidebarEnter() tea.Cmd {
-	item, ok := c.chatList.SelectedItem().(chatListItem)
-	if !ok {
-		return nil
+// handleSidebarEnter selects the focused sidebar item and routes the main view.
+func (c *chatScreen) handleSidebarEnter() {
+	if c.focus == chatFocusProcesses {
+		c.syncActiveProcessFromList()
+		c.view = workspaceViewProcessLogs
+		c.setFocus(chatFocusViewport)
+		return
 	}
-	if item.kind != chatListItemClose {
-		return nil
+	if c.focus != chatFocusChats {
+		return
 	}
-	if c.store == nil || c.store.activeSession() == nil {
-		return nil
-	}
-	return openModalCmd(newConfirmModal(
-		"Close chat?",
-		[]string{"Closing a chat removes it from this session."},
-		"Close chat",
-		"Cancel",
-		"close-chat",
-	))
+	c.syncActiveFromList()
+	c.activateConversation()
 }
 
 func (c *chatScreen) ensureViewport() {
@@ -709,25 +926,106 @@ func (c *chatScreen) ensureViewportForSession(session *chatSession) {
 	}
 }
 
+// resizeLogViewport applies layout constraints to the process log viewport.
+func (c *chatScreen) resizeLogViewport() {
+	if c == nil {
+		return
+	}
+	_, frameHeight := chatPaneFrameSize()
+	width := c.chatInnerWidth()
+	height := c.chatBodyInnerHeight() - frameHeight
+	if height < 3 {
+		height = 3
+	}
+	c.logView.Width = width
+	c.logView.Height = height
+	c.logView.MouseWheelEnabled = true
+	c.logView.MouseWheelDelta = 3
+}
+
+// refreshActiveProcess updates process log content while preserving scroll position.
+func (c *chatScreen) refreshActiveProcess() {
+	if c == nil || c.activeProcessLogs == nil {
+		return
+	}
+	atBottom := c.logView.AtBottom()
+	if c.activeProcessLogs.ConsumeChanged() {
+		c.logView.SetContent(c.activeProcessLogs.String())
+		if atBottom {
+			c.logView.GotoBottom()
+		}
+		return
+	}
+	if strings.TrimSpace(c.logView.View()) == "" {
+		c.logView.SetContent(c.activeProcessLogs.String())
+		c.logView.GotoBottom()
+	}
+}
+
+// activateConversation switches to conversation mode and restores input focus.
+func (c *chatScreen) activateConversation() {
+	c.view = workspaceViewConversation
+	if c.focus == chatFocusInput {
+		c.textarea.Focus()
+	}
+}
+
+// selectProcess selects a process and switches the main viewport to logs mode.
+func (c *chatScreen) selectProcess(kind string, id string) {
+	if c == nil {
+		return
+	}
+	kind = strings.TrimSpace(kind)
+	id = strings.TrimSpace(id)
+	if kind == "" || id == "" {
+		return
+	}
+	for index, item := range c.procList.Items() {
+		process, ok := item.(processListItem)
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(process.kind) == kind && strings.TrimSpace(process.id) == id {
+			c.procList.Select(index)
+			c.syncActiveProcessFromList()
+			c.view = workspaceViewProcessLogs
+			c.setFocus(chatFocusViewport)
+			return
+		}
+	}
+}
+
+// mainFooterInnerHeight returns the fixed content height for the lower pane.
+func (c *chatScreen) mainFooterInnerHeight() int {
+	if c == nil {
+		return 1
+	}
+	if c.view == workspaceViewProcessLogs {
+		return 1
+	}
+	height := c.textarea.Height()
+	if height < 3 {
+		height = 3
+	}
+	return height
+}
+
 // chatBodyInnerHeight returns the available content height for the message viewport + pending rows.
 func (c *chatScreen) chatBodyInnerHeight() int {
 	if c == nil {
 		return 5
 	}
 	_, frameHeight := chatPaneFrameSize()
-	inputInnerHeight := lipgloss.Height(strings.TrimRight(c.textarea.View(), "\n"))
-	if inputInnerHeight < c.textarea.Height() {
-		inputInnerHeight = c.textarea.Height()
-	}
+	inputInnerHeight := c.mainFooterInnerHeight()
 	inputOuterHeight := inputInnerHeight + frameHeight
 	bodyOuterHeight := c.height - inputOuterHeight
-	minBodyOuter := frameHeight + 5
+	minBodyOuter := frameHeight + 1
 	if bodyOuterHeight < minBodyOuter {
 		bodyOuterHeight = minBodyOuter
 	}
 	bodyInnerHeight := bodyOuterHeight - frameHeight
-	if bodyInnerHeight < 5 {
-		bodyInnerHeight = 5
+	if bodyInnerHeight < 1 {
+		bodyInnerHeight = 1
 	}
 	return bodyInnerHeight
 }
@@ -777,6 +1075,285 @@ func (c *chatScreen) normalizePendingLabel(label string) string {
 		return string(runes[:max])
 	}
 	return string(runes[:max-3]) + "..."
+}
+
+// newManageRootModal opens the top-level manage selector.
+func (c *chatScreen) newManageRootModal() *modal {
+	return newMenuModal(
+		"Manage",
+		[]string{"Choose a workspace management target."},
+		[]modalOption{
+			{Label: "Manage chats", Value: "manage-root:chats"},
+			{Label: "Manage processes", Value: "manage-root:processes"},
+		},
+		"manage-root",
+	)
+}
+
+// newManageChatsModal builds chat-specific management actions.
+func (c *chatScreen) newManageChatsModal() *modal {
+	options := []modalOption{
+		{Label: "Create chat: Graph (defaults)", Value: "manage:chat:new:graph-default"},
+		{Label: "Create chat: Graph (custom)", Value: "manage:chat:new:graph-custom"},
+		{Label: "Create chat: Getting started", Value: "manage:chat:new:getting-started"},
+	}
+	for _, item := range c.chatList.Items() {
+		chat, ok := item.(chatListItem)
+		if !ok || strings.TrimSpace(chat.id) == "" {
+			continue
+		}
+		options = append(options, modalOption{
+			Label: fmt.Sprintf("Open chat: %s", chat.title),
+			Value: "manage:chat:view:" + chat.id,
+		})
+		options = append(options, modalOption{
+			Label: fmt.Sprintf("Close chat: %s", chat.title),
+			Value: "manage:chat:close:" + chat.id,
+		})
+	}
+	if len(c.chatList.Items()) == 0 {
+		options = append(options, modalOption{Label: "No existing chats yet", Value: "manage:none"})
+	}
+	return newMenuModal(
+		"Manage chats",
+		[]string{"Create or manage chats.", "Close actions require confirmation."},
+		options,
+		"manage-chats",
+	)
+}
+
+// newManageProcessesModal builds process-specific management actions.
+func (c *chatScreen) newManageProcessesModal() *modal {
+	options := []modalOption{}
+	for _, item := range c.procList.Items() {
+		process, ok := item.(processListItem)
+		if !ok || strings.TrimSpace(process.id) == "" {
+			continue
+		}
+		options = append(options, modalOption{
+			Label: fmt.Sprintf("View logs: %s", process.title),
+			Value: "manage:proc:view:" + process.kind + ":" + process.id,
+		})
+		options = append(options, modalOption{
+			Label: fmt.Sprintf("Stop process: %s", process.title),
+			Value: "manage:proc:stop:" + process.kind + ":" + process.id,
+		})
+	}
+	if len(options) == 0 {
+		options = append(options, modalOption{Label: "No running processes", Value: "manage:none"})
+	}
+	return newMenuModal(
+		"Manage processes",
+		[]string{"Select a process action.", "Stop actions require confirmation."},
+		options,
+		"manage-processes",
+	)
+}
+
+// newQuickActionModalCmd builds one-shot close/stop confirmation for the selected item.
+func (c *chatScreen) newQuickActionModalCmd() tea.Cmd {
+	if c.focus == chatFocusProcesses || c.view == workspaceViewProcessLogs {
+		item, ok := c.procList.SelectedItem().(processListItem)
+		if !ok || strings.TrimSpace(item.id) == "" {
+			return nil
+		}
+		return openModalCmd(newConfirmModal(
+			"Stop process?",
+			[]string{fmt.Sprintf("Stop %s now?", item.title)},
+			"Stop",
+			"Cancel",
+			"confirm:proc:stop:"+item.kind+":"+item.id,
+		))
+	}
+	item, ok := c.chatList.SelectedItem().(chatListItem)
+	if !ok || strings.TrimSpace(item.id) == "" {
+		if active := c.store.activeSession(); active != nil && strings.TrimSpace(active.ID) != "" {
+			item = chatListItem{id: active.ID, title: active.Title}
+		} else {
+			return nil
+		}
+	}
+	label := strings.TrimSpace(item.title)
+	if label == "" {
+		label = item.id
+	}
+	return openModalCmd(newConfirmModal(
+		"Close chat?",
+		[]string{fmt.Sprintf("Close %s?", label)},
+		"Close",
+		"Cancel",
+		"confirm:chat:close:"+item.id,
+	))
+}
+
+// handleModalResult handles workspace modal actions routed by App.
+func (c *chatScreen) handleModalResult(msg modalResultMsg) tea.Cmd {
+	if c == nil {
+		return nil
+	}
+	id := strings.TrimSpace(msg.ID)
+	switch {
+	case id == "manage-root":
+		if !msg.Confirmed {
+			return nil
+		}
+		switch strings.TrimSpace(msg.Choice) {
+		case "manage-root:chats":
+			return openModalCmd(c.newManageChatsModal())
+		case "manage-root:processes":
+			return openModalCmd(c.newManageProcessesModal())
+		default:
+			return nil
+		}
+	case id == "manage-chats", id == "manage-processes":
+		if !msg.Confirmed {
+			return nil
+		}
+		return c.handleManageChoice(strings.TrimSpace(msg.Choice))
+	case strings.HasPrefix(id, "confirm:chat:close:"):
+		if !msg.Confirmed {
+			return nil
+		}
+		chatID := strings.TrimSpace(strings.TrimPrefix(id, "confirm:chat:close:"))
+		c.closeChatByID(chatID)
+		return nil
+	case strings.HasPrefix(id, "confirm:proc:stop:"):
+		if !msg.Confirmed {
+			return nil
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(id, "confirm:proc:stop:"))
+		parts := strings.Split(payload, ":")
+		if len(parts) != 2 {
+			return nil
+		}
+		return c.stopProcess(parts[0], parts[1])
+	default:
+		return nil
+	}
+}
+
+// handleManageChoice routes one manage modal choice.
+func (c *chatScreen) handleManageChoice(choice string) tea.Cmd {
+	parts := strings.Split(strings.TrimSpace(choice), ":")
+	if len(parts) < 2 {
+		return nil
+	}
+	if parts[0] == "manage" && strings.TrimSpace(parts[1]) == "none" {
+		return nil
+	}
+	if len(parts) < 4 || parts[0] != "manage" {
+		return nil
+	}
+	switch parts[1] {
+	case "chat":
+		if len(parts) != 4 {
+			return nil
+		}
+		action := strings.TrimSpace(parts[2])
+		id := strings.TrimSpace(parts[3])
+		switch action {
+		case "new":
+			switch id {
+			case "graph-default":
+				return createWorkspaceChatCmd(chatKindGraph, false)
+			case "graph-custom":
+				return createWorkspaceChatCmd(chatKindGraph, true)
+			case "getting-started":
+				return createWorkspaceChatCmd(chatKindGettingStarted, false)
+			default:
+				return nil
+			}
+		case "view":
+			if c.store != nil {
+				c.store.setActiveByID(id)
+			}
+			c.activateConversation()
+			c.ensureViewport()
+			return nil
+		case "close":
+			return openModalCmd(newConfirmModal(
+				"Close chat?",
+				[]string{fmt.Sprintf("Close chat %s?", id)},
+				"Close",
+				"Cancel",
+				"confirm:chat:close:"+id,
+			))
+		}
+	case "proc":
+		if len(parts) != 5 {
+			return nil
+		}
+		action := strings.TrimSpace(parts[2])
+		kind := strings.TrimSpace(parts[3])
+		id := strings.TrimSpace(parts[4])
+		switch action {
+		case "view":
+			c.selectProcess(kind, id)
+			return nil
+		case "stop":
+			return openModalCmd(newConfirmModal(
+				"Stop process?",
+				[]string{fmt.Sprintf("Stop %s %s?", kind, id)},
+				"Stop",
+				"Cancel",
+				"confirm:proc:stop:"+kind+":"+id,
+			))
+		}
+	}
+	return nil
+}
+
+// closeChatByID removes one chat session by ID.
+func (c *chatScreen) closeChatByID(chatID string) {
+	if c == nil || c.store == nil {
+		return
+	}
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return
+	}
+	for index, session := range c.store.sessions {
+		if session == nil || strings.TrimSpace(session.ID) != chatID {
+			continue
+		}
+		c.store.sessions = append(c.store.sessions[:index], c.store.sessions[index+1:]...)
+		if len(c.store.sessions) == 0 {
+			c.store.active = -1
+		} else if c.store.active >= len(c.store.sessions) {
+			c.store.active = len(c.store.sessions) - 1
+		} else if c.store.active > index {
+			c.store.active--
+		}
+		break
+	}
+	c.syncLists()
+	c.ensureViewport()
+}
+
+// stopProcess stops a selected process and refreshes process list state.
+func (c *chatScreen) stopProcess(kind string, id string) tea.Cmd {
+	if c == nil || c.service == nil {
+		return nil
+	}
+	kind = strings.TrimSpace(kind)
+	id = strings.TrimSpace(id)
+	if kind == "" || id == "" {
+		return nil
+	}
+	switch kind {
+	case "mcp":
+		if err := c.service.StopMCP(context.Background(), id); err != nil {
+			return openModalCmd(newErrorModal("Stop failed", []string{err.Error()}, "stop-mcp"))
+		}
+	case "ingest":
+		if err := c.service.StopInspect(context.Background(), id); err != nil {
+			return openModalCmd(newErrorModal("Stop failed", []string{err.Error()}, "stop-ingest"))
+		}
+	default:
+		return nil
+	}
+	c.syncProcessList()
+	return nil
 }
 
 func (c *chatScreen) submitMessage() tea.Cmd {
@@ -939,6 +1516,16 @@ func (c *chatScreen) runCompletionWorker(session *chatSession, userMessage strin
 		defer close(events)
 		ctx := context.Background()
 		if session.Kind == chatKindGraph {
+			showPlannerProgress := true
+			if c.service != nil {
+				showPlannerProgress = c.service.Config().TUI.PlannerProgressVisible()
+			}
+			var progressFn func(MCPChatProgress)
+			if showPlannerProgress {
+				progressFn = func(progress MCPChatProgress) {
+					c.emitChatWorkerProgress(events, progress)
+				}
+			}
 			prompt := buildChatPrompt(session, userMessage, nil)
 			prompt = trimChatPromptToTokenBudget(prompt, session.Model, c.configuredPromptTokenLimit())
 			response, err := c.service.MCPChatCompletion(ctx, MCPChatRequest{
@@ -953,9 +1540,7 @@ func (c *chatScreen) runCompletionWorker(session *chatSession, userMessage strin
 				Stream: func(delta string) {
 					c.emitChatWorkerDelta(events, delta)
 				},
-				Progress: func(progress MCPChatProgress) {
-					c.emitChatWorkerProgress(events, progress)
-				},
+				Progress: progressFn,
 			})
 			c.emitChatWorkerDone(events, response, err)
 			return nil
@@ -1584,7 +2169,7 @@ func newChatSetup(service Service, store *chatStore, kind chatKind, guide string
 }
 
 func (c *chatSetupScreen) ID() screenID {
-	return screenChatMenu
+	return screenChatSetup
 }
 
 func (c *chatSetupScreen) Init() tea.Cmd {
@@ -1618,26 +2203,49 @@ func (c *chatSetupScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		switch c.step {
 		case 0:
 			if strings.TrimSpace(c.providerRef) == "" {
-				return c, replaceScreenCmd(newChatMenu(c.service, c.store, c.guide))
+				c.providerRef = c.defaultProviderRef()
+			}
+			if strings.TrimSpace(c.providerRef) == "" {
+				return c, tea.Batch(
+					showWorkspaceCmd(false),
+					openModalCmd(newErrorModal(
+						"No provider configured",
+						[]string{"Configure at least one provider in .hylla/config.toml."},
+						"chat-provider-missing",
+					)),
+				)
 			}
 			c.step = 1
 			c.buildModelForm()
 			return c, c.form.Init()
 		case 1:
+			if strings.TrimSpace(c.model) == "" {
+				c.model = c.defaultModel()
+			}
 			if strings.TrimSpace(c.model) == "custom" || strings.TrimSpace(c.model) == "" {
 				c.model = strings.TrimSpace(c.customModel)
+			}
+			if strings.TrimSpace(c.model) == "" {
+				return c, tea.Batch(
+					c.resetForm(),
+					openModalCmd(newErrorModal(
+						"No model selected",
+						[]string{"Select a model or choose custom model input."},
+						"chat-model-missing",
+					)),
+				)
 			}
 			if c.kind == chatKindGraph {
 				c.step = 2
 				c.buildGraphForm()
 				if c.mcpCount == 0 {
 					return c, tea.Batch(
-						replaceScreenCmd(newChatMenu(c.service, c.store, c.guide)),
+						showWorkspaceCmd(false),
 						openModalCmd(newErrorModal(
 							"MCP server required",
 							[]string{
 								"Graph chat needs a running MCP server.",
-								"Start one from the main menu: Run/manage MCP server.",
+								"Open Home (ctrl+k): Start MCP (defaults) or Manage processes.",
 							},
 							"chat-mcp-required",
 						)),
@@ -1683,9 +2291,9 @@ func (c *chatSetupScreen) buildProviderForm() {
 		options = append(options, huh.NewOption(label, name))
 	}
 	sort.Slice(options, func(i, j int) bool { return options[i].Value < options[j].Value })
-	defaultRef := strings.TrimSpace(config.Chat.ProviderRef)
-	if defaultRef == "" {
-		defaultRef = strings.TrimSpace(config.Enrichment.ProviderRef)
+	defaultRef := c.defaultProviderRef()
+	if defaultRef != "" {
+		options = append([]huh.Option[string]{huh.NewOption(fmt.Sprintf("Use config default (%s)", defaultRef), "")}, options...)
 	}
 	c.providerRef = defaultRef
 	if len(options) == 0 {
@@ -1717,10 +2325,7 @@ func (c *chatSetupScreen) buildForm() {
 
 func (c *chatSetupScreen) buildModelForm() {
 	models := modelsForProvider(c.service.Config(), c.providerRef)
-	defaultModel := strings.TrimSpace(c.service.Config().Chat.Model)
-	if defaultModel == "" {
-		defaultModel = strings.TrimSpace(c.service.Config().Enrichment.Model)
-	}
+	defaultModel := c.defaultModel()
 	c.model = defaultModel
 	if len(models) == 0 {
 		c.form = huh.NewForm(
@@ -1735,6 +2340,9 @@ func (c *chatSetupScreen) buildModelForm() {
 		return
 	}
 	options := make([]huh.Option[string], 0, len(models)+1)
+	if defaultModel != "" {
+		options = append(options, huh.NewOption(fmt.Sprintf("Use config default (%s)", defaultModel), ""))
+	}
 	for _, model := range models {
 		options = append(options, huh.NewOption(model, model))
 	}
@@ -1756,6 +2364,32 @@ func (c *chatSetupScreen) buildModelForm() {
 			return c.model != "custom"
 		}),
 	).WithShowHelp(false).WithShowErrors(false)
+}
+
+// defaultProviderRef resolves provider defaults from chat then enrichment config.
+func (c *chatSetupScreen) defaultProviderRef() string {
+	if c == nil || c.service == nil {
+		return ""
+	}
+	config := c.service.Config()
+	defaultRef := strings.TrimSpace(config.Chat.ProviderRef)
+	if defaultRef == "" {
+		defaultRef = strings.TrimSpace(config.Enrichment.ProviderRef)
+	}
+	return defaultRef
+}
+
+// defaultModel resolves model defaults from chat then enrichment config.
+func (c *chatSetupScreen) defaultModel() string {
+	if c == nil || c.service == nil {
+		return ""
+	}
+	config := c.service.Config()
+	defaultModel := strings.TrimSpace(config.Chat.Model)
+	if defaultModel == "" {
+		defaultModel = strings.TrimSpace(config.Enrichment.Model)
+	}
+	return defaultModel
 }
 
 func (c *chatSetupScreen) buildGraphForm() {
@@ -1897,7 +2531,7 @@ func (c *chatSetupScreen) finalizeChat() tea.Cmd {
 		}
 	}
 	c.store.add(session)
-	return replaceScreenCmd(newChatScreen(c.service, c.store))
+	return showWorkspaceCmd(false)
 }
 
 // resetForm rebuilds the current form step to clear completion state.

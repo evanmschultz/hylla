@@ -45,6 +45,9 @@ func TestDefaultConfig_Values(t *testing.T) {
 	if config.Chat.PlannerNoProgressLimit != DefaultChatPlannerNoProgressLimit {
 		t.Fatalf("expected default planner_no_progress_limit to be %d, got %d", DefaultChatPlannerNoProgressLimit, config.Chat.PlannerNoProgressLimit)
 	}
+	if !config.TUI.PlannerProgressVisible() {
+		t.Fatalf("expected planner progress visibility default true")
+	}
 	if config.CLI.LogFile != "" {
 		t.Fatalf("expected cli log file default empty")
 	}

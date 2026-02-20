@@ -4,8 +4,9 @@ package tui
 import (
 	"bytes"
 	"context"
-	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,16 +15,90 @@ import (
 	"github.com/charmbracelet/x/exp/teatest"
 )
 
-// TestNewApp_FirstRun verifies the first-run modal is shown.
-func TestNewApp_FirstRun(t *testing.T) {
+var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+
+// TestNewApp_HomeModal verifies the startup home modal is shown when prereqs are ready.
+func TestNewApp_HomeModal(t *testing.T) {
 	dir := t.TempDir()
-	service := &stubService{envPath: filepath.Join(dir, ".env")}
+	service := &stubService{
+		envPath:       filepath.Join(dir, ".env"),
+		dgraphOptions: []GraphOption{{Name: "local", Label: "local"}},
+		mcpInstances: []MCPInstance{
+			{ID: "mcp-1", Status: "running", Logs: &stubLogBuffer{content: "mcp logs"}},
+		},
+	}
 	app, err := NewApp(context.TODO(), service)
 	if err != nil {
 		t.Fatalf("NewApp: %v", err)
 	}
-	if app.modal == nil || app.modal.id != "first-run" {
-		t.Fatalf("expected first-run modal")
+	if app.modal == nil || app.modal.id != modalIDHomeMenu {
+		t.Fatalf("expected startup home modal")
+	}
+	if app.modal == nil || !bytes.Contains([]byte(app.modal.View()), []byte("_   _")) {
+		t.Fatalf("expected home modal to include Hylla ASCII branding")
+	}
+}
+
+// TestAppUpdate_OpenWorkspaceManageProcesses verifies Home manage action stays in workspace shell.
+func TestAppUpdate_OpenWorkspaceManageProcesses(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{{ID: "mcp-1", Status: "running", Logs: &stubLogBuffer{content: "mcp logs"}}}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	_, cmd := app.handleHomeMenuChoice(modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenMCP})
+	runAppCmd(t, app, cmd, 0)
+	if _, ok := app.screen.(*chatScreen); !ok {
+		t.Fatalf("expected workspace screen to stay active")
+	}
+	if app.modal == nil || app.modal.id != "manage-processes" {
+		t.Fatalf("expected manage-processes modal")
+	}
+}
+
+// TestAppUpdate_ShowWorkspaceStatus verifies Home status action routes to workspace process logs.
+func TestAppUpdate_ShowWorkspaceStatus(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{{ID: "mcp-1", Status: "running", Logs: &stubLogBuffer{content: "mcp logs"}}}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	_, cmd := app.handleHomeMenuChoice(modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenStatus})
+	runAppCmd(t, app, cmd, 0)
+	workspace, ok := app.screen.(*chatScreen)
+	if !ok {
+		t.Fatalf("expected workspace screen to stay active")
+	}
+	if workspace.view != workspaceViewProcessLogs {
+		t.Fatalf("expected workspace process logs view")
+	}
+	if workspace.activeProcessID != "mcp-1" {
+		t.Fatalf("expected active process mcp-1, got %q", workspace.activeProcessID)
+	}
+}
+
+// TestAppUpdate_CreateWorkspaceChat verifies app-level chat creation messages work for manage actions.
+func TestAppUpdate_CreateWorkspaceChat(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{ID: "mcp-1", Status: "running", GraphRefs: []string{"local"}, Logs: &stubLogBuffer{content: "mcp logs"}},
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	_, cmd := app.Update(createWorkspaceChatMsg{Kind: chatKindGraph, Custom: false})
+	runAppCmd(t, app, cmd, 0)
+	if app.store.count() == 0 {
+		t.Fatalf("expected a chat session to be created")
+	}
+	if _, ok := app.screen.(*chatScreen); !ok {
+		t.Fatalf("expected workspace screen active")
 	}
 }
 
@@ -56,10 +131,6 @@ func TestAppQuitStopsMCP(t *testing.T) {
 // TestAppRun_QuitsWithTeatest verifies Bubble Tea runtime testing with teatest helpers.
 func TestAppRun_QuitsWithTeatest(t *testing.T) {
 	service := newStubServiceForTUI(t)
-	sentinel := filepath.Join(filepath.Dir(service.envPath), ".first_run_seen")
-	if err := os.WriteFile(sentinel, []byte("seen\n"), 0o600); err != nil {
-		t.Fatalf("write sentinel: %v", err)
-	}
 	app, err := NewApp(context.Background(), service)
 	if err != nil {
 		t.Fatalf("NewApp: %v", err)
@@ -69,7 +140,7 @@ func TestAppRun_QuitsWithTeatest(t *testing.T) {
 		t,
 		tm.Output(),
 		func(out []byte) bool {
-			return bytes.Contains(out, []byte("Hylla"))
+			return bytes.Contains(out, []byte("Home"))
 		},
 		teatest.WithDuration(2*time.Second),
 		teatest.WithCheckInterval(20*time.Millisecond),
@@ -78,6 +149,103 @@ func TestAppRun_QuitsWithTeatest(t *testing.T) {
 		t.Fatalf("Quit: %v", err)
 	}
 	tm.WaitFinished(t, teatest.WithFinalTimeout(teatestTimeout))
+}
+
+// TestAppApplyScreenSize_UsesInsetContentRect verifies screen sizing respects symmetric outer inset and help rows.
+func TestAppApplyScreenSize_UsesInsetContentRect(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 100, Height: 32})
+
+	workspace, ok := app.screen.(*chatScreen)
+	if !ok || workspace == nil {
+		t.Fatalf("expected chat workspace screen")
+	}
+	expectedWidth, expectedHeight := appContentSize(100, 32)
+	expectedHeight -= helpHeight(workspace.Help())
+	if expectedHeight < 1 {
+		expectedHeight = 1
+	}
+	if workspace.width != expectedWidth {
+		t.Fatalf("workspace width = %d, want %d", workspace.width, expectedWidth)
+	}
+	if workspace.height != expectedHeight {
+		t.Fatalf("workspace height = %d, want %d", workspace.height, expectedHeight)
+	}
+}
+
+// TestAppView_OuterInsetTeatest verifies runtime output keeps borders/help away from terminal edges.
+func TestAppView_OuterInsetTeatest(t *testing.T) {
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{ID: "mcp-01", Status: "running", Logs: &stubLogBuffer{content: "mcp logs", changed: true}},
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+
+	tm := newTeatestModel(t, app)
+	teatest.WaitFor(
+		t,
+		tm.Output(),
+		func(out []byte) bool {
+			return bytes.Contains(out, []byte("No chats yet."))
+		},
+		teatest.WithDuration(2*time.Second),
+		teatest.WithCheckInterval(20*time.Millisecond),
+	)
+	if err := tm.Quit(); err != nil {
+		t.Fatalf("Quit: %v", err)
+	}
+	model := tm.FinalModel(t, teatest.WithFinalTimeout(teatestTimeout))
+	finalApp, ok := model.(*App)
+	if !ok || finalApp == nil {
+		t.Fatalf("final model = %T, want *App", model)
+	}
+
+	view := stripANSI(finalApp.View())
+	lines := strings.Split(view, "\n")
+	if len(lines) < 3 {
+		t.Fatalf("expected multiline app view, got %d lines", len(lines))
+	}
+	if strings.TrimSpace(lines[0]) != "" {
+		t.Fatalf("expected top outer gutter row, got %q", lines[0])
+	}
+
+	var borderLine string
+	for _, line := range lines {
+		if strings.ContainsAny(line, "╭┌") {
+			borderLine = line
+			break
+		}
+	}
+	if borderLine == "" {
+		t.Fatalf("expected at least one pane border line in view")
+	}
+	if !strings.HasPrefix(borderLine, " ") {
+		t.Fatalf("expected left outer gutter before pane border, got %q", borderLine)
+	}
+
+	helpLine := ""
+	for _, line := range lines {
+		if strings.Contains(line, "ctrl+k home") {
+			helpLine = line
+			break
+		}
+	}
+	if helpLine == "" {
+		t.Fatalf("expected footer help line in view")
+	}
+	if !strings.HasPrefix(helpLine, " ") {
+		t.Fatalf("expected left outer gutter before help line, got %q", helpLine)
+	}
 }
 
 // TestAppUpdate_PushScreenInitializesNewScreen verifies push navigation initializes the new screen.
@@ -288,3 +456,31 @@ func (s *initProbeScreen) Help() string { return "" }
 
 // SetSize is a no-op for probe tests.
 func (s *initProbeScreen) SetSize(_, _ int) {}
+
+// runAppCmd recursively feeds returned command messages back through app.Update.
+func runAppCmd(t *testing.T, app *App, cmd tea.Cmd, depth int) {
+	t.Helper()
+	if cmd == nil {
+		return
+	}
+	if depth > 24 {
+		t.Fatalf("command recursion exceeded")
+	}
+	msg := cmd()
+	if msg == nil {
+		return
+	}
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, next := range batch {
+			runAppCmd(t, app, next, depth+1)
+		}
+		return
+	}
+	_, next := app.Update(msg)
+	runAppCmd(t, app, next, depth+1)
+}
+
+// stripANSI removes ANSI color/control sequences from rendered views used by assertions.
+func stripANSI(view string) string {
+	return ansiEscapePattern.ReplaceAllString(view, "")
+}
