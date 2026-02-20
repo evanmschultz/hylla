@@ -146,6 +146,14 @@ Status: Complete (2026-01-31)
       step index (`Step N` repeated for planning/tool_start/tool_done), so users cannot tell whether work advanced.
       Split planner-phase progress from tool-event progress and render monotonic counters for each (e.g.,
       `Planner step 2/5`, `Tool call 3/7`) with explicit current action text.
+    - Dogfood blocker (2026-02-20): graph chat planner/final-answer behavior regressed in the SPA refactor. The model
+      can stop early with non-answer placeholder text, while heuristic fallback/repair paths can suppress proper final
+      synthesis and increase end-to-end latency. Rework planner/finalization orchestration so the LLM reliably completes
+      user requests, remove or narrow heuristic branches that short-circuit valid completions, and add regression tests
+      for "answer not produced" and "early stop" scenarios.
+    - Dogfood blocker (2026-02-20): planner progress rows now consume too much chat viewport space for long turns.
+      Keep planner/tool execution visibility, but add an explicit hide/reveal control for planner steps so users can
+      collapse progress noise while preserving status/spinner signals and full trace availability when expanded.
     - Dogfood blocker (2026-02-17): graph chat currently over-relies on planner free-form decisions for simple intents
       ("list tools", "list graphs", "list repos"). Add deterministic intent routing in the app layer for these commands,
       bypassing multi-step planner loops and reducing model variance/latency.
