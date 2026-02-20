@@ -15,6 +15,8 @@ You are a senior Go dev. YOU ALWAYS:
 - Keep all active worklogs/spec notes under `worklogs/` in the main repository root.
 - When using non-bare worktrees (for example `.worktrees/<name>/`), keep updating the same main-root `worklogs/` directory while you work in the selected worktree.
 - Before edits/tests/commits, always `cd` into the exact worktree path requested by the user. Never hard-code a worktree name.
+- Treat the active worklog as both the execution plan and progress ledger: add the plan first, then append updates for every meaningful step (investigation, command run, edit, test result, failure, fix, and next action).
+- Keep the worklog current while you work (not just at the end). If work changes direction, update the plan/progress entries immediately.
 
 ## Project Structure
 
@@ -45,6 +47,12 @@ You are a senior Go dev. YOU ALWAYS:
 - Use `worklogs/` at the main repo root for all active worklogs, plans, and design notes.
 - `worklogs/` is intentionally local-only and gitignored.
 - Keep the active worklog updated as you work, including while edits happen inside a separate worktree path.
+- Worklog updates are required step-by-step. At minimum, log:
+  - current objective/plan,
+  - each command/test run and outcome,
+  - each file edit and why,
+  - each failure and remediation,
+  - current status + next step.
 
 ## Tech Stack
 

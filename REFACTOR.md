@@ -1,88 +1,356 @@
-# Hylla Refactor Plan (Distribution + Modular Components)
+# Hylla Refactor Plan (Core + Components + Pakets)
 
-Status: 2026-02-06 (draft)
+Status: 2026-02-20 (working draft)
 
-## Intent
+## North Star
 
-Hylla should be remote-first and consumption-first. Non-dev users should be able
-to query/consume remote graphs without installing local developer dependencies
-like `git` or Docker. Local graph creation should be optional via additional
-components.
+- Core Hylla install must support remote, retrieval-first workflows immediately.
+- Local graph ingest and language support must be modular and installable/removable without refactoring core.
+- TUI, CLI, and MCP must always know what capabilities are available and fail with actionable, structured errors.
 
-## Goals
+## Terminology (Locked)
 
-- Modular distribution: a small base install plus optional components.
-- Keep non-dev install lightweight and dependency-free.
-- Enable power users to add local graph creation and language support as needed.
-- Keep all Hylla components compatible and easy to update.
+- `component`: smallest installable Hylla capability unit (usually one binary or service capability).
+- `paket`: user-facing bundle of components.
+- `core paket`: required paket with the main `hylla` binary and baseline runtime.
+- `capability`: named feature exposed by installed components (for example `retrieve.query`, `ingest.lang.go`).
+- `components manager`: core runtime subsystem that installs, updates, removes, validates, and inventories components.
 
-## Confirmed Decisions
+## Confirmed Product Decisions
 
-- A single monolithic binary is not acceptable long-term due to multi-language
-  support.
-- The base install is remote-first and retrieval-only (consume before create).
-- Graph management and retrieval are separate SDK/MCP surfaces; graph creation
-  requires the management components, retrieval does not.
-- Each language is a separate binary. Languages are never combined into one
-  binary.
-- Go is the first supported language package; it will include additional
-  language modules needed for Go (exact list TBD).
-- `brew upgrade hylla` must update all internal Hylla components to their
-  latest versions, even when versions do not match.
-- Component versions are independent (no global version lockstep).
-- The base binary checks installed Hylla components at launch; if out of date,
-  it prompts to update.
-- External deps (`git`, Docker, etc.) are not managed by Hylla; they are
-  detected and version-checked and must be present for local dev workflows.
-- The internal manager is called **components**.
-- Cross-OS builds and smoke tests will run in a CI matrix for macOS, Linux, and
-  Windows.
+- Hylla is remote-first and consume-first.
+- Graph retrieval and graph management are separate surfaces.
+- `hylla` remains TUI-first by default.
+- CLI mode is explicit via subcommands/flags; headless/no-TUI mode is required for cloud use.
+- TUI code stays in the core binary.
+- Core must work even when no ingest/language pakets are installed.
+- Local ingest capabilities are optional add-ons.
+- Each language is a separate binary/component. Never combine two languages in one binary.
+- Go is the first language paket.
+- Homebrew installs/upgrades core; Hylla manages optional components/pakets.
+- `brew upgrade hylla` updates core plus component manifests; installed components then update independently to latest compatible versions.
+- Component versions are independent (no lockstep version numbers).
+- External tools (`git`, Docker, etc.) are required only for workflows that need them.
 
-## Component Model (Confirmed)
+## API Layer Rule (Locked)
 
-Base binary (`hylla`):
-- Remote SDK and/or MCP for retrieval use cases.
-- No local graph construction or management.
-- Bundles TUI dependencies for ease of use.
+- Endpoint/business logic lives in shared API-client components.
+- MCP, TUI, CLI, and internal graph flows call the same API-client logic.
+- Retrieval API client and management API client are separate surfaces/components.
+- Retrieval MCP and management MCP must not duplicate endpoint logic; they call the API layer.
 
-Graph management components (separate from base):
-- Separate SDK and MCP for graph creation/maintenance.
+## Core Paket Scope (Required)
 
-Language modules:
-- One binary per language.
-- Additional language modules can be grouped into install packs (e.g., Go pack).
+The `core paket` always includes:
 
-Go language module:
-- May bundle `gopls` with Hylla-provided binaries.
-- Local dev workflows may still require external tools (`git`, Docker).
+- Main `hylla` binary with TUI + CLI routing.
+- Retrieval API client logic.
+- Retrieval MCP server/runtime.
+- Remote auth/session handling.
+- Component inventory + manifest validation.
+- Capability registry and command gating.
+- Shared error/telemetry/logging contracts.
 
-## Update and Install Behavior (Confirmed)
+The `core paket` explicitly excludes:
 
-- A Hylla components manager handles installation and updates of Hylla
-  components only.
-- On every base launch, Hylla checks component versions and prompts to update
-  if out of date.
-- If required external deps are missing or unsupported, Hylla blocks the
-  workflow and shows an actionable modal.
+- Local graph ingest execution.
+- Language parsers/resolvers.
+- Management MCP for graph creation/mutation.
 
-## Distribution Targets (Known)
+## Optional Pakets and Components
 
-- Homebrew is a first-class distribution channel.
-- Other OS package managers (Scoop/apt/yum/winget) should be supported, but
-  testing strategy is TBD.
+- `ingest paket` (optional):
+  - Local ingest orchestrator.
+  - Management API client + management MCP.
+  - LLM triage/review orchestration for uncertain file inclusion.
+- `go paket` (optional):
+  - Go language runtime component.
+  - Tree-sitter Go grammar + query pack.
+  - Go semantic resolver integration (`gopls`/`go/packages` logic).
+  - Go-adjacent format components as separate components (`tmpl`, `json`, `yaml`, `toml`, `sql`, `proto`, `openapi`, Docker/CI formats as needed).
+- Future language pakets follow the same pattern and can reuse format components.
 
-## Open Questions (Need Decisions)
+## Supported Installation Profiles (Target)
 
-- What exactly is in the base “remote” install: retrieval SDK, retrieval MCP,
-  or both?
-- Should there be a separate `hylla-cli` binary for flags/one-shot commands,
-  or keep everything under `hylla`?
-- Are TUI dependencies acceptable in headless/cloud installs, and are there
-  build or size concerns?
-- Where should Hylla components be installed by default (e.g., `~/.hylla/bin`),
-  and should that be configurable?
-- What is the initial Go dependency module list (json/toml/tmpl/etc.) and how
-  are those grouped into packs?
-- What is the update security model (signatures, checksums, trust root)?
-- How should cross-OS artifacts be built and validated given limited local
-  testing capacity?
+- Profile A: `core` only.
+  - Supports remote retrieval + retrieval MCP only.
+- Profile B: `core` + `ingest`.
+  - Supports graph management operations, but only for installed language components.
+- Profile C: `core` + `ingest` + `go`.
+  - Supports Go local ingest + retrieval + management.
+- Profile D: `core` + `ingest` + multiple language pakets.
+  - Supports mixed-language ingest based on installed capabilities.
+
+## Architecture Refactor Target
+
+### 1) Keep adapters only at stable infrastructure boundaries
+
+Adapters should exist for:
+
+- Storage backends.
+- Git transport.
+- LLM provider transport.
+- Observability/logging sinks.
+- Component transport/runtime execution (single generic adapter).
+
+Language-specific logic should not live in core adapter/port surfaces. It belongs inside installable language components.
+
+### 2) Replace Go-shaped ports with capability-driven component contracts
+
+Current core ports are Go-coupled. Refactor to generic component contracts that expose capabilities.
+Every ingest-related component must declare:
+
+- Provided capabilities.
+- Required capabilities/components.
+- Required external tools (with version constraints).
+- Supported OS/arch.
+- Health-check behavior.
+- Component API compatibility range.
+
+### 3) Use out-of-process component execution
+
+To support macOS/Linux/Windows and independent component versions:
+
+- Components run as separate processes.
+- Core communicates through a stable transport contract.
+- Do not use Go `plugin` as the primary extension mechanism.
+
+## Capability Registry and Routing (Must-Have)
+
+At startup, core does:
+
+1. Discover installed component manifests.
+2. Verify signatures/checksums and compatibility.
+3. Build capability graph.
+4. Expose capability state to TUI/CLI/MCP.
+5. Run lightweight health checks on-demand for required capabilities.
+
+Command behavior:
+
+- Commands declare required capabilities.
+- If capability is missing/unhealthy/outdated, command is blocked before execution.
+- Retrieval-only commands never require ingest capabilities or local-ingest external deps.
+- Ingest commands require ingest/language capabilities and their external deps.
+
+## Error and Logging Contract (Must-Have)
+
+All surfaces (TUI/CLI/MCP) consume the same structured failure shape:
+
+- `error_code`
+- `message`
+- `required_capabilities`
+- `missing_components`
+- `missing_external_deps`
+- `suggested_actions`
+- `can_continue_without_unsupported_files`
+- `correlation_id`
+
+Required behavior:
+
+- TUI: modal with install/update/skip/cancel actions.
+- CLI: readable text by default, structured output option for automation.
+- MCP: strict machine-readable error payload for agent follow-up.
+- Logs always include capability + component + version + `correlation_id`.
+
+## Component Lifecycle and Update Behavior
+
+### Install/update
+
+- Core checks installed component versions against manifest at launch.
+- Default UX: prompt to update outdated components on each launch (configurable).
+- Updates are compatibility-aware (component API version range must match core).
+- If update fails, rollback to last known good component version.
+
+### External dependencies
+
+- Checked only when a workflow needs them.
+- Missing/unsupported versions produce actionable guidance.
+- Retrieval workflows must not be blocked by missing local-ingest deps.
+
+### Uninstall/cleanup
+
+- Use OS-default user paths with override.
+- Uninstall removes component binaries and orphaned metadata safely.
+- Keep logs/cache cleanup explicit and reversible.
+- Reference-count shared assets to avoid breaking other components.
+
+## Ingestion File Selection and LLM Triage (Must-Have)
+
+### Deterministic first, LLM for uncertainty
+
+1. Installed components classify files deterministically.
+2. Files with low confidence or unresolved linkage become `uncertain`.
+3. LLM triage reviews uncertain files with repo + graph context.
+4. LLM returns include/exclude + confidence + rationale.
+
+### User/agent interaction
+
+- Modes in config:
+  - `strict`: always require explicit review for uncertain files.
+  - `assist`: prompt only below threshold.
+  - `auto`: LLM decides and logs rationale/confidence.
+- TUI ingestion includes built-in chat review flow.
+- MCP ingestion returns uncertainty decisions for agent action.
+- Users can persist choices in config (including "do not ask again" style behavior).
+- TUI must support safe TOML config discovery/editing for these controls.
+
+### Missing language component behavior
+
+If repo contains files requiring a missing component:
+
+- Core reports missing component/paket.
+- Offer install now, skip unsupported files, or cancel run.
+- If user chooses skip, ingest continues only for supported files and records a warning artifact.
+
+### Docs ingestion dependency
+
+This triage system is a prerequisite for docs ingestion.
+The same uncertainty/review pipeline must be reusable for:
+
+- code file inclusion now.
+- docs-to-code linking and community/cluster inference later.
+
+## Tree-sitter Strategy (Extensibility Constraint)
+
+- Tree-sitter is parser-first for most languages, but not mandatory for every language.
+- Core must not hardcode any grammar.
+- Each language component ships its own grammar + query pack and advertises support via manifest.
+- Format components (`tmpl`, etc.) can map files to parent language components or expose standalone parsing capability.
+- Semantic stages (definitions/references/types) are optional per component and capability-declared.
+
+## Known Go-Coupled Code That Must Be Refactored
+
+These are concrete places where core is currently Go-specific and must move behind component/capability boundaries.
+
+### Port and adapter coupling
+
+- `internal/ports/parser.go:13`
+- `internal/ports/lsp.go:13`
+- `internal/adapters/parser/treesitter/parser.go:13`
+- `internal/adapters/parser/treesitter/parser.go:36`
+- `internal/adapters/lsp/gopls/client.go:418`
+
+### Global preflight coupling
+
+- `internal/cli/runner.go:47`
+- `internal/cli/preflight.go:15`
+- `internal/cli/preflight.go:18`
+
+### CLI/MCP ingest wiring duplication + Go assumptions
+
+- `internal/cli/inspect.go:280`
+- `internal/cli/inspect.go:299`
+- `internal/cli/inspect.go:304`
+- `internal/cli/inspect.go:529`
+- `internal/cli/inspect.go:549`
+- `internal/cli/inspect.go:622`
+- `internal/cli/mcp_ingest.go:321`
+- `internal/cli/mcp_ingest.go:340`
+- `internal/cli/mcp_ingest.go:345`
+
+### Hardcoded `.go` discovery and diff filters
+
+- `internal/ingest/structural/runner.go:71`
+- `internal/ingest/structural/runner.go:99`
+- `internal/ingest/structural/runner.go:137`
+- `internal/ingest/structural/runner.go:212`
+- `internal/ingest/structural/fileset.go:108`
+- `internal/ingest/structural/fileset.go:183`
+- `internal/cli/ingest_plan.go:81`
+- `internal/cli/ingest_plan.go:85`
+
+### Go module/toolchain assumptions in shared flow
+
+- `internal/ingest/structural/fileset.go:225`
+- `internal/ingest/structural/type_index.go:17`
+- `internal/ingest/structural/type_index.go:235`
+- `internal/ingest/structural/moduleinfo.go:17`
+- `internal/lang/go/relations.go:20`
+
+Requirement: run a complete repository audit for additional hardcoded language gates and move all of them behind component discovery/capability logic.
+
+## Edge Cases and Required Behavior (Acceptance Matrix)
+
+- Core-only install: retrieval/TUI/MCP retrieval works with zero ingest components.
+- Headless cloud runtime: `hylla` can run without TUI interaction and without TTY.
+- Missing ingest paket: ingest entrypoints block with actionable install options.
+- Missing language component in mixed-language repo: offer install/skip/cancel.
+- Missing external tool for selected ingest capability: block only that workflow.
+- Outdated component: prompt update; allow deferred choice per policy/config.
+- Incompatible component API version: hard block component usage with rollback guidance.
+- Interrupted update/install: auto-recover to last known good state.
+- Offline mode with required update unavailable: allow non-dependent workflows.
+- Multiple Hylla processes updating simultaneously: prevent corruption with update locking.
+- User chooses skip unsupported files: run succeeds with explicit partial-ingest warnings.
+- MCP/agent workflow: uncertainty and missing-component decisions are always machine-readable.
+- Brew upgrade with non-matching component versions: system remains valid if compatibility checks pass.
+- Uninstall paket: remove only unreferenced components and preserve shared dependencies.
+
+## Cross-OS Test and Release Requirements
+
+- Build/test matrix for macOS, Linux, and Windows in CI.
+- Include smoke tests for each installation profile (A-D).
+- Add scenario tests for capability-missing, component-outdated, and external-dep-missing paths in TUI/CLI/MCP.
+- Test component install/update rollback paths on every OS.
+- Keep local macOS development flow simple; rely on CI for authoritative non-mac validation.
+
+## Refactor Workstreams and Definition of Done
+
+### Workstream A: capability and component runtime foundation
+
+Done when:
+
+- Core discovers installed components and builds capability graph.
+- Command routing is capability-gated across TUI/CLI/MCP.
+- Structured error contract is used end-to-end.
+
+### Workstream B: remove Go assumptions from core orchestration
+
+Done when:
+
+- Shared ingest orchestration is language-agnostic.
+- Global preflight no longer hard-requires Go tooling.
+- All known hardcoded `.go` and `go.mod` discovery logic is moved or capability-gated.
+
+### Workstream C: paket/component manager
+
+Done when:
+
+- Install/update/remove/list/status flows exist and are safe.
+- Manifest signature/checksum validation and rollback are implemented.
+- `brew upgrade hylla` + runtime component updates work coherently.
+
+### Workstream D: LLM uncertainty + review pipeline
+
+Done when:
+
+- `strict|assist|auto` modes are implemented with config persistence.
+- TUI and MCP both support uncertainty resolution.
+- Missing component and skip-path behavior is deterministic and logged.
+
+### Workstream E: go paket as first migrated language
+
+Done when:
+
+- Go ingest runs entirely through the component boundary.
+- Core has no direct dependency on Go parser/LSP DTOs.
+- Mixed supported/unsupported files behave per the acceptance matrix.
+
+## Open Decisions (Need Final Lock)
+
+- User-facing command defaults:
+  - `hylla paket ...` for bundle workflows.
+  - `hylla component ...` for advanced low-level operations.
+- Exact per-OS default paths for:
+  - config
+  - component binaries
+  - mutable component cache/state
+- Default update prompt behavior:
+  - always-on prompt at launch (current preference), with explicit config override.
+- Optional hardened build profile:
+  - default shipping keeps TUI included.
+  - optional build tag to strip TUI for minimal server images is non-default.
+
+---
+
+This document is the working contract for the refactor. New code should only be added if it reinforces this component/capability architecture and does not reintroduce language-specific behavior into core.
