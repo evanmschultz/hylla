@@ -389,11 +389,7 @@ func (c *Client) Embed(ctx context.Context, req core.EmbeddingRequest) (core.Emb
 	call := fantasyai.EmbeddingCall{
 		ProviderOptions: c.providerOptions,
 		Dimensions:      int64Ptr(req.Dimensions),
-	}
-	if len(req.Inputs) == 1 {
-		call.Input = stringPtr(req.Inputs[0])
-	} else {
-		call.Inputs = req.Inputs
+		Inputs:          append([]string{}, req.Inputs...),
 	}
 	response, err := model.Embed(ctx, call)
 	if err != nil {
@@ -620,11 +616,6 @@ func float64PtrFromAny(value any) *float64 {
 	default:
 		return nil
 	}
-}
-
-// stringPtr returns a pointer to a string.
-func stringPtr(value string) *string {
-	return &value
 }
 
 // withTimeout applies a timeout when requested.
