@@ -19,6 +19,7 @@ var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 
 // TestNewApp_HomeModal verifies the startup home modal is shown when prereqs are ready.
 func TestNewApp_HomeModal(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	service := &stubService{
 		envPath:       filepath.Join(dir, ".env"),
@@ -41,6 +42,7 @@ func TestNewApp_HomeModal(t *testing.T) {
 
 // TestAppUpdate_OpenWorkspaceManageProcesses verifies Home manage action stays in workspace shell.
 func TestAppUpdate_OpenWorkspaceManageProcesses(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	service.mcpInstances = []MCPInstance{{ID: "mcp-1", Status: "running", Logs: &stubLogBuffer{content: "mcp logs"}}}
 	app, err := NewApp(context.Background(), service)
@@ -60,6 +62,7 @@ func TestAppUpdate_OpenWorkspaceManageProcesses(t *testing.T) {
 
 // TestAppUpdate_ShowWorkspaceStatus verifies Home status action routes to workspace process logs.
 func TestAppUpdate_ShowWorkspaceStatus(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	service.mcpInstances = []MCPInstance{{ID: "mcp-1", Status: "running", Logs: &stubLogBuffer{content: "mcp logs"}}}
 	app, err := NewApp(context.Background(), service)
@@ -83,6 +86,7 @@ func TestAppUpdate_ShowWorkspaceStatus(t *testing.T) {
 
 // TestAppUpdate_CreateWorkspaceChat verifies app-level chat creation messages work for manage actions.
 func TestAppUpdate_CreateWorkspaceChat(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	service.mcpInstances = []MCPInstance{
 		{ID: "mcp-1", Status: "running", GraphRefs: []string{"local"}, Logs: &stubLogBuffer{content: "mcp logs"}},
@@ -104,6 +108,7 @@ func TestAppUpdate_CreateWorkspaceChat(t *testing.T) {
 
 // TestAppQuitStopsMCP verifies quit stops running MCP servers.
 func TestAppQuitStopsMCP(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	service := &stubService{
 		envPath:      filepath.Join(t.TempDir(), ".env"),
@@ -130,6 +135,7 @@ func TestAppQuitStopsMCP(t *testing.T) {
 
 // TestAppRun_QuitsWithTeatest verifies Bubble Tea runtime testing with teatest helpers.
 func TestAppRun_QuitsWithTeatest(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	app, err := NewApp(context.Background(), service)
 	if err != nil {
@@ -153,6 +159,7 @@ func TestAppRun_QuitsWithTeatest(t *testing.T) {
 
 // TestAppApplyScreenSize_UsesInsetContentRect verifies screen sizing respects symmetric outer inset and help rows.
 func TestAppApplyScreenSize_UsesInsetContentRect(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	app, err := NewApp(context.Background(), service)
 	if err != nil {
@@ -181,6 +188,7 @@ func TestAppApplyScreenSize_UsesInsetContentRect(t *testing.T) {
 
 // TestAppView_OuterInsetTeatest verifies runtime output keeps borders/help away from terminal edges.
 func TestAppView_OuterInsetTeatest(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	service.mcpInstances = []MCPInstance{
 		{ID: "mcp-01", Status: "running", Logs: &stubLogBuffer{content: "mcp logs", changed: true}},
@@ -250,6 +258,7 @@ func TestAppView_OuterInsetTeatest(t *testing.T) {
 
 // TestAppUpdate_PushScreenInitializesNewScreen verifies push navigation initializes the new screen.
 func TestAppUpdate_PushScreenInitializesNewScreen(t *testing.T) {
+	t.Parallel()
 	app, err := NewApp(context.Background(), &stubService{envPath: filepath.Join(t.TempDir(), ".env")})
 	if err != nil {
 		t.Fatalf("NewApp: %v", err)
@@ -271,6 +280,7 @@ func TestAppUpdate_PushScreenInitializesNewScreen(t *testing.T) {
 
 // TestAppUpdate_ReplaceScreenInitializesNewScreen verifies replace navigation initializes the new screen.
 func TestAppUpdate_ReplaceScreenInitializesNewScreen(t *testing.T) {
+	t.Parallel()
 	app, err := NewApp(context.Background(), &stubService{envPath: filepath.Join(t.TempDir(), ".env")})
 	if err != nil {
 		t.Fatalf("NewApp: %v", err)
@@ -292,6 +302,7 @@ func TestAppUpdate_ReplaceScreenInitializesNewScreen(t *testing.T) {
 
 // TestAppUpdate_ChatWorkerProgress_RoutesWhileOffscreen ensures progress events are still consumed when chat is not visible.
 func TestAppUpdate_ChatWorkerProgress_RoutesWhileOffscreen(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	app, err := NewApp(context.Background(), service)
 	if err != nil {
@@ -341,6 +352,7 @@ func TestAppUpdate_ChatWorkerProgress_RoutesWhileOffscreen(t *testing.T) {
 
 // TestAppUpdate_ChatWorkerDone_RoutesWhileOffscreen ensures final responses apply when users are on another screen.
 func TestAppUpdate_ChatWorkerDone_RoutesWhileOffscreen(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	app, err := NewApp(context.Background(), service)
 	if err != nil {
@@ -398,6 +410,7 @@ func TestAppUpdate_ChatWorkerDone_RoutesWhileOffscreen(t *testing.T) {
 
 // TestAppUpdate_ChatSpinnerTick_RoutesWhileOffscreen ensures pending chat spinner ticks keep running offscreen.
 func TestAppUpdate_ChatSpinnerTick_RoutesWhileOffscreen(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	app, err := NewApp(context.Background(), service)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 
 // TestNormalizeProviderType verifies provider type normalization.
 func TestNormalizeProviderType(t *testing.T) {
+	t.Parallel()
 	if normalizeProviderType("openaicompat") != providerTypeOpenAICompat {
 		t.Fatalf("expected openai-compat normalization")
 	}
@@ -19,6 +20,7 @@ func TestNormalizeProviderType(t *testing.T) {
 
 // TestResolveGoogleBackend_VertexMissing verifies vertex validation.
 func TestResolveGoogleBackend_VertexMissing(t *testing.T) {
+	t.Parallel()
 	_, err := resolveGoogleBackend(core.ProviderConfig{GoogleBackend: "vertex"})
 	if err == nil {
 		t.Fatalf("expected error when vertex fields missing")
@@ -27,6 +29,7 @@ func TestResolveGoogleBackend_VertexMissing(t *testing.T) {
 
 // TestResolveSummaryProviderRef_Error verifies provider ref validation.
 func TestResolveSummaryProviderRef_Error(t *testing.T) {
+	t.Parallel()
 	config := core.DefaultConfig()
 	config.Providers = core.ProviderRegistry{}
 	if _, err := resolveSummaryProviderRef(inspectOptions{}, config); err == nil {
@@ -36,6 +39,7 @@ func TestResolveSummaryProviderRef_Error(t *testing.T) {
 
 // TestResolveEmbeddingProviderRef_Error verifies embedding provider ref validation.
 func TestResolveEmbeddingProviderRef_Error(t *testing.T) {
+	t.Parallel()
 	config := core.DefaultConfig()
 	config.Providers = core.ProviderRegistry{}
 	if _, err := resolveEmbeddingProviderRef(config); err == nil {
@@ -45,6 +49,7 @@ func TestResolveEmbeddingProviderRef_Error(t *testing.T) {
 
 // TestResolveObjectMode verifies object mode parsing.
 func TestResolveObjectMode(t *testing.T) {
+	t.Parallel()
 	if _, err := resolveObjectMode("tool"); err != nil {
 		t.Fatalf("resolve object mode: %v", err)
 	}
@@ -67,6 +72,7 @@ func TestRequireAPIKeyWithEnv(t *testing.T) {
 
 // TestParseFantasyProviderOptions_Empty verifies empty options behavior.
 func TestParseFantasyProviderOptions_Empty(t *testing.T) {
+	t.Parallel()
 	opts, err := parseFantasyProviderOptions(providerTypeOpenAI, false, nil)
 	if err != nil {
 		t.Fatalf("parse options: %v", err)
@@ -78,6 +84,7 @@ func TestParseFantasyProviderOptions_Empty(t *testing.T) {
 
 // TestBuildRegistryProvider_FantasyOpenAICompat verifies fantasy provider building.
 func TestBuildRegistryProvider_FantasyOpenAICompat(t *testing.T) {
+	t.Parallel()
 	config := core.DefaultConfig()
 	config.Providers = core.ProviderRegistry{
 		"compat": {
@@ -101,6 +108,7 @@ func TestBuildRegistryProvider_FantasyOpenAICompat(t *testing.T) {
 
 // TestNormalizeProviderDriver verifies driver normalization.
 func TestNormalizeProviderDriver(t *testing.T) {
+	t.Parallel()
 	if normalizeProviderDriver("Fantasy") != providerDriverFantasy {
 		t.Fatalf("expected fantasy normalization")
 	}

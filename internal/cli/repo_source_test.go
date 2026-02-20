@@ -12,6 +12,7 @@ import (
 
 // TestParseGitHubRepoURL_HTTP verifies https parsing.
 func TestParseGitHubRepoURL_HTTP(t *testing.T) {
+	t.Parallel()
 	repo, err := parseGitHubRepoURL("https://github.com/charmbracelet/fang.git")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -26,6 +27,7 @@ func TestParseGitHubRepoURL_HTTP(t *testing.T) {
 
 // TestParseGitHubRepoURL_SSH verifies ssh parsing.
 func TestParseGitHubRepoURL_SSH(t *testing.T) {
+	t.Parallel()
 	repo, err := parseGitHubRepoURL("git@github.com:charmbracelet/huh.git")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -37,6 +39,7 @@ func TestParseGitHubRepoURL_SSH(t *testing.T) {
 
 // TestParseGitHubRepoURL_Short verifies short form parsing.
 func TestParseGitHubRepoURL_Short(t *testing.T) {
+	t.Parallel()
 	repo, err := parseGitHubRepoURL("github.com/charmbracelet/fang")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -48,6 +51,7 @@ func TestParseGitHubRepoURL_Short(t *testing.T) {
 
 // TestParseGitHubRepoURL_NonGitHub verifies unsupported URL errors.
 func TestParseGitHubRepoURL_NonGitHub(t *testing.T) {
+	t.Parallel()
 	if _, err := parseGitHubRepoURL("https://gitlab.com/org/repo"); err == nil {
 		t.Fatalf("expected error for non-github url")
 	}
@@ -55,6 +59,7 @@ func TestParseGitHubRepoURL_NonGitHub(t *testing.T) {
 
 // TestParseGitHubRepoURL_InvalidPath verifies invalid GitHub paths error.
 func TestParseGitHubRepoURL_InvalidPath(t *testing.T) {
+	t.Parallel()
 	if _, err := parseGitHubRepoURL("https://github.com/charmbracelet"); err == nil {
 		t.Fatalf("expected error for incomplete repo path")
 	}
@@ -68,6 +73,7 @@ func TestParseGitHubRepoURL_InvalidPath(t *testing.T) {
 
 // TestLoadTempRepoState_Missing verifies missing state reports false.
 func TestLoadTempRepoState_Missing(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "state.json")
 	state, ok, err := loadTempRepoState(path)
 	if err != nil {
@@ -83,6 +89,7 @@ func TestLoadTempRepoState_Missing(t *testing.T) {
 
 // TestTempRepoState_RoundTrip verifies write/read of temp state.
 func TestTempRepoState_RoundTrip(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "state.json")
 	when := time.Date(2025, 2, 5, 12, 0, 0, 0, time.UTC)
 	input := tempRepoState{
@@ -112,6 +119,7 @@ func TestTempRepoState_RoundTrip(t *testing.T) {
 
 // TestUpdateTempRepoState verifies state updates and writes.
 func TestUpdateTempRepoState(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	state := tempRepoState{RepoURL: "https://github.com/charmbracelet/huh.git"}
 	if err := updateTempRepoState(tempDir, state, "github.com/charmbracelet/huh", "main", "deadbeef"); err != nil {
@@ -132,6 +140,7 @@ func TestUpdateTempRepoState(t *testing.T) {
 
 // TestResolveRepoSource_RepoDir verifies local repo resolution.
 func TestResolveRepoSource_RepoDir(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/test\n"), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
@@ -147,6 +156,7 @@ func TestResolveRepoSource_RepoDir(t *testing.T) {
 
 // TestResolveRepoSource_Conflicts verifies invalid option combinations error.
 func TestResolveRepoSource_Conflicts(t *testing.T) {
+	t.Parallel()
 	_, err := resolveRepoSource(repoSourceOptions{
 		RepoDir: "/tmp/repo",
 		RepoURL: "https://github.com/charmbracelet/fang.git",
@@ -165,6 +175,7 @@ func TestResolveRepoSource_Conflicts(t *testing.T) {
 
 // TestResolveRepoSource_StateMismatch verifies mismatched temp state errors.
 func TestResolveRepoSource_StateMismatch(t *testing.T) {
+	t.Parallel()
 	tempBase := t.TempDir()
 	runID := "run-123"
 	tempDir := ingestTempDir(runID, tempBase)
@@ -188,6 +199,7 @@ func TestResolveRepoSource_StateMismatch(t *testing.T) {
 
 // TestCheckoutRepoRef verifies checking out a tag reference.
 func TestCheckoutRepoRef(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -213,6 +225,7 @@ func TestCheckoutRepoRef(t *testing.T) {
 
 // TestCheckoutRepoRef_Empty verifies empty refs are no-ops.
 func TestCheckoutRepoRef_Empty(t *testing.T) {
+	t.Parallel()
 	commit, err := checkoutRepoRef("ignored", "")
 	if err != nil {
 		t.Fatalf("expected empty ref to succeed, got %v", err)
@@ -224,6 +237,7 @@ func TestCheckoutRepoRef_Empty(t *testing.T) {
 
 // TestIngestTempDir verifies the temp ingest path format.
 func TestIngestTempDir(t *testing.T) {
+	t.Parallel()
 	got := ingestTempDir("run-123", filepath.Join("base", "dir"))
 	want := filepath.Join("base", "dir", "ingest", "run-123")
 	if got != want {
@@ -233,6 +247,7 @@ func TestIngestTempDir(t *testing.T) {
 
 // TestDirExists verifies directory existence detection.
 func TestDirExists(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "file.txt")
 	if err := os.WriteFile(file, []byte("ok"), 0o600); err != nil {

@@ -260,6 +260,7 @@ func TestResolveConfig_DefaultLogFile_UserConfig(t *testing.T) {
 
 // TestLoadConfigFile_BlocksAPIKey ensures API keys are rejected in TOML.
 func TestLoadConfigFile_BlocksAPIKey(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.toml")
 	configBody := `
@@ -278,6 +279,7 @@ api_key = "sk-not-allowed"
 
 // TestLoadConfigFile_BlocksInvalidAPIKeyEnv ensures api_key_env is validated.
 func TestLoadConfigFile_BlocksInvalidAPIKeyEnv(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.toml")
 	configBody := `
@@ -296,6 +298,7 @@ api_key_env = "sk-not-allowed"
 
 // TestResolveConfig_ConfigPath verifies config path metadata is populated.
 func TestResolveConfig_ConfigPath(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	configDir := filepath.Join(dir, ".hylla")
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
@@ -437,6 +440,7 @@ func TestLoadConfigFile_GlobalXDG(t *testing.T) {
 
 // TestMergeProviderConfig_Overrides verifies provider override merging.
 func TestMergeProviderConfig_Overrides(t *testing.T) {
+	t.Parallel()
 	base := core.ProviderConfig{Type: providerTypeOpenAI}
 	overrides := core.ProviderConfig{
 		Driver:          providerDriverFantasy,
@@ -468,6 +472,7 @@ func TestMergeProviderConfig_Overrides(t *testing.T) {
 
 // TestMergeConfig_EnrichmentEmbedding verifies enrichment and embedding merges.
 func TestMergeConfig_EnrichmentEmbedding(t *testing.T) {
+	t.Parallel()
 	base := core.Config{}
 	overrides := core.Config{
 		Enrichment: core.EnrichmentConfig{
@@ -500,6 +505,7 @@ func TestMergeConfig_EnrichmentEmbedding(t *testing.T) {
 
 // TestMergeConfig_MCPGraphs verifies MCP and graph registry merging.
 func TestMergeConfig_MCPGraphs(t *testing.T) {
+	t.Parallel()
 	base := core.Config{}
 	strict := true
 	discoverRepo := false
@@ -553,6 +559,7 @@ func TestMergeConfig_MCPGraphs(t *testing.T) {
 
 // TestMergeConfig_TUIPlannerProgress verifies TUI planner progress overrides merge correctly.
 func TestMergeConfig_TUIPlannerProgress(t *testing.T) {
+	t.Parallel()
 	base := core.DefaultConfig()
 	disabled := false
 	overrides := core.Config{
@@ -571,6 +578,7 @@ func TestMergeConfig_TUIPlannerProgress(t *testing.T) {
 
 // TestApplyGlobalOverrides_MCP verifies CLI MCP overrides are applied.
 func TestApplyGlobalOverrides_MCP(t *testing.T) {
+	t.Parallel()
 	config := core.DefaultConfig()
 	repo := false
 	local := true

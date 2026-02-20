@@ -16,6 +16,7 @@ import (
 
 // TestApp_UpdateAndView exercises the app update loop and view rendering.
 func TestApp_UpdateAndView(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	app, err := NewApp(context.Background(), service)
 	if err != nil {
@@ -35,6 +36,7 @@ func TestApp_UpdateAndView(t *testing.T) {
 
 // TestChatScreen_SubmitMessageFlow exercises chat screen rendering and message flow.
 func TestChatScreen_SubmitMessageFlow(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	service.searchFn = func(req SearchRequest) ([]SearchResult, error) {
 		return []SearchResult{{GraphRef: "local", FilePath: "main.go", Docstring: "hello"}}, nil
@@ -80,6 +82,7 @@ func TestChatScreen_SubmitMessageFlow(t *testing.T) {
 
 // TestChatSetupScreen_GraphFlow exercises the chat setup step transitions.
 func TestChatSetupScreen_GraphFlow(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	store := newChatStore()
 	screen := newChatSetup(service, store, chatKindGraph, "guide").(*chatSetupScreen)
@@ -107,6 +110,7 @@ func TestChatSetupScreen_GraphFlow(t *testing.T) {
 
 // TestInspectScreen_StartInspect exercises the inspect screen submit flow.
 func TestInspectScreen_StartInspect(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	screen := newInspectScreen(service).(*inspectScreen)
 	_ = screen.ID()
@@ -124,6 +128,7 @@ func TestInspectScreen_StartInspect(t *testing.T) {
 
 // TestInspectVersionScreen_SelectHead exercises version selection.
 func TestInspectVersionScreen_SelectHead(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	info := RepoVersionOptions{Versioned: true, LatestRelease: "v0.1.0", LatestSemver: "v0.1.0"}
 	screen := newInspectVersionScreen(service, InspectPlan{RepoURL: "https://github.com/org/repo.git"}, info, "", false).(*inspectVersionScreen)
@@ -139,6 +144,7 @@ func TestInspectVersionScreen_SelectHead(t *testing.T) {
 
 // TestDgraphScreen_Start exercises the Dgraph start flow.
 func TestDgraphScreen_Start(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	screen := newDgraphScreen(service).(*dgraphScreen)
 	_ = screen.ID()
@@ -172,6 +178,7 @@ func TestEnvEntryScreen_UseExisting(t *testing.T) {
 
 // TestWorkScreen exercises work screen update flow.
 func TestWorkScreen(t *testing.T) {
+	t.Parallel()
 	work := newWorkScreen("Work", "Doing work...", func() (tea.Cmd, error) { return nil, nil }).(*workScreen)
 	_ = work.ID()
 	_ = work.Help()
@@ -187,6 +194,7 @@ func TestWorkScreen(t *testing.T) {
 
 // TestMarkdownScreens exercises markdown rendering screens.
 func TestMarkdownScreens(t *testing.T) {
+	t.Parallel()
 	markdown := newMarkdownScreen(screenReadme, "Title", "# Hello").(*markdownScreen)
 	_ = markdown.ID()
 	_ = markdown.Init()

@@ -13,6 +13,7 @@ import (
 
 // TestEnsureLogger_NoOp verifies the no-op logger does not panic.
 func TestEnsureLogger_NoOp(t *testing.T) {
+	t.Parallel()
 	logger := ensureLogger(nil)
 	if logger == nil {
 		t.Fatalf("expected logger")
@@ -31,6 +32,7 @@ func TestEnsureLogger_NoOp(t *testing.T) {
 
 // TestHelperFunctions_MapKeys verifies map helpers return sorted keys.
 func TestHelperFunctions_MapKeys(t *testing.T) {
+	t.Parallel()
 	set := map[string]struct{}{"b": {}, "a": {}, "": {}}
 	keys := mapKeys(set)
 	if len(keys) != 3 {
@@ -54,6 +56,7 @@ func TestHelperFunctions_MapKeys(t *testing.T) {
 
 // TestHelperFunctions_RetryDelay verifies exponential backoff math.
 func TestHelperFunctions_RetryDelay(t *testing.T) {
+	t.Parallel()
 	base := 100 * time.Millisecond
 	max := 400 * time.Millisecond
 	if retryDelay(1, base, max) != 0 {
@@ -72,6 +75,7 @@ func TestHelperFunctions_RetryDelay(t *testing.T) {
 
 // TestHelperFunctions_SleepWithContext verifies cancelation handling.
 func TestHelperFunctions_SleepWithContext(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := sleepWithContext(ctx, 10*time.Millisecond); err == nil {
@@ -84,6 +88,7 @@ func TestHelperFunctions_SleepWithContext(t *testing.T) {
 
 // TestImportantCommentTypes verifies comment types are deduplicated.
 func TestImportantCommentTypes(t *testing.T) {
+	t.Parallel()
 	comments := []core.ImportantComment{
 		{Type: core.ImportantCommentTodo, Text: "a"},
 		{Type: core.ImportantCommentTodo, Text: "b"},
@@ -97,6 +102,7 @@ func TestImportantCommentTypes(t *testing.T) {
 
 // TestBuildContextMap verifies summaries are pulled from completed or external maps.
 func TestBuildContextMap(t *testing.T) {
+	t.Parallel()
 	context := buildContextMap([]string{"a", "b", "c"}, map[string]string{"a": "done"}, map[string]string{"b": "ext"})
 	if context["a"] != "done" {
 		t.Fatalf("expected completed summary")
@@ -111,6 +117,7 @@ func TestBuildContextMap(t *testing.T) {
 
 // TestGroupDocstrings verifies docstring formatting for grouped blocks.
 func TestGroupDocstrings(t *testing.T) {
+	t.Parallel()
 	doc := groupDocstrings([]core.EnrichmentInput{
 		{ID: "a", Docstring: "First"},
 		{ID: "b", Docstring: ""},
@@ -125,6 +132,7 @@ func TestGroupDocstrings(t *testing.T) {
 
 // TestResolveGroupBlockKind verifies generic kind selection.
 func TestResolveGroupBlockKind(t *testing.T) {
+	t.Parallel()
 	kind := resolveGroupBlockKind([]core.EnrichmentInput{
 		{BlockKind: core.BlockKindFunc},
 		{BlockKind: core.BlockKindMethod},
@@ -143,6 +151,7 @@ func TestResolveGroupBlockKind(t *testing.T) {
 
 // TestShouldCopyForward verifies digest checks when prior tasks are available.
 func TestShouldCopyForward(t *testing.T) {
+	t.Parallel()
 	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
 	ledger := &stubLedger{
 		latest:   core.IngestTask{InputDigest: "digest"},
@@ -163,6 +172,7 @@ func TestShouldCopyForward(t *testing.T) {
 
 // TestLoadExternalSummaries verifies external summaries are loaded for context IDs.
 func TestLoadExternalSummaries(t *testing.T) {
+	t.Parallel()
 	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
 	storage := &stubStorage{
 		snapshots: map[string]core.EnrichmentSnapshot{

@@ -12,6 +12,7 @@ import (
 
 // TestSummarizeGitStatus verifies status summaries are compact.
 func TestSummarizeGitStatus(t *testing.T) {
+	t.Parallel()
 	status := " M main.go\n?? new.go\n D old.go"
 	summary := summarizeGitStatus(status, 2)
 	if summary == "" {
@@ -24,6 +25,7 @@ func TestSummarizeGitStatus(t *testing.T) {
 
 // TestEnsureCleanWorktree_Clean verifies clean worktrees pass guardrails.
 func TestEnsureCleanWorktree_Clean(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -35,6 +37,7 @@ func TestEnsureCleanWorktree_Clean(t *testing.T) {
 
 // TestEnsureCleanWorktree_DirtyDisallowed verifies dirty worktrees fail.
 func TestEnsureCleanWorktree_DirtyDisallowed(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -49,6 +52,7 @@ func TestEnsureCleanWorktree_DirtyDisallowed(t *testing.T) {
 
 // TestEnsureCommitMonotonic_SameCommit verifies identical commits fail.
 func TestEnsureCommitMonotonic_SameCommit(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -60,6 +64,7 @@ func TestEnsureCommitMonotonic_SameCommit(t *testing.T) {
 
 // TestEnsureCommitMonotonic_Behind verifies behind commits fail.
 func TestEnsureCommitMonotonic_Behind(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -71,6 +76,7 @@ func TestEnsureCommitMonotonic_Behind(t *testing.T) {
 
 // TestEnsureCommitMonotonic_Forward verifies forward commits pass.
 func TestEnsureCommitMonotonic_Forward(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -82,6 +88,7 @@ func TestEnsureCommitMonotonic_Forward(t *testing.T) {
 
 // TestGitLatestTag_None verifies empty tag results when none exist.
 func TestGitLatestTag_None(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -97,6 +104,7 @@ func TestGitLatestTag_None(t *testing.T) {
 
 // TestGitLatestTag_WithTag verifies tags are detected.
 func TestGitLatestTag_WithTag(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}

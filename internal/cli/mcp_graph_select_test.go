@@ -9,6 +9,7 @@ import (
 
 // TestResolveMCPConfigSelection_Filtered verifies graph filtering behavior.
 func TestResolveMCPConfigSelection_Filtered(t *testing.T) {
+	t.Parallel()
 	config := core.DefaultConfig()
 	config.Graphs = core.GraphRegistry{
 		"graph-a": {Backend: "dgraph", Addr: "localhost:9191"},
@@ -31,6 +32,7 @@ func TestResolveMCPConfigSelection_Filtered(t *testing.T) {
 
 // TestNormalizeGraphRefs verifies de-duplication and trimming.
 func TestNormalizeGraphRefs(t *testing.T) {
+	t.Parallel()
 	refs := normalizeGraphRefs([]string{"graph-a", " graph-a ", "", "graph-b"})
 	if len(refs) != 2 {
 		t.Fatalf("expected 2 refs, got %d", len(refs))
@@ -39,6 +41,7 @@ func TestNormalizeGraphRefs(t *testing.T) {
 
 // TestDgraphTargetsForMCP verifies target selection skips non-dgraph graphs.
 func TestDgraphTargetsForMCP(t *testing.T) {
+	t.Parallel()
 	config := core.DefaultConfig()
 	config.Graphs = core.GraphRegistry{
 		"graph-a": {Backend: "dgraph", Addr: "localhost:9191"},
@@ -55,6 +58,7 @@ func TestDgraphTargetsForMCP(t *testing.T) {
 
 // TestDgraphTargetsForMCP_All verifies fallback to all graphs when refs are empty.
 func TestDgraphTargetsForMCP_All(t *testing.T) {
+	t.Parallel()
 	config := core.Config{Dgraph: core.DgraphConfig{Addr: "localhost:9080"}}
 	targets, err := dgraphTargetsForMCP(config, nil)
 	if err != nil {
@@ -67,6 +71,7 @@ func TestDgraphTargetsForMCP_All(t *testing.T) {
 
 // TestResolveMCPConfigSelection_DefaultFallback verifies default graph fallback.
 func TestResolveMCPConfigSelection_DefaultFallback(t *testing.T) {
+	t.Parallel()
 	config := core.DefaultConfig()
 	config.Graphs = core.GraphRegistry{
 		"graph-a": {Backend: "dgraph", Addr: "localhost:9191"},
@@ -88,6 +93,7 @@ func TestResolveMCPConfigSelection_DefaultFallback(t *testing.T) {
 
 // TestFilterGraphRegistry_LocalMissingAddr verifies missing local addr errors.
 func TestFilterGraphRegistry_LocalMissingAddr(t *testing.T) {
+	t.Parallel()
 	config := core.Config{}
 	if _, err := filterGraphRegistry(config, []string{"local"}); err == nil {
 		t.Fatalf("expected error for missing local addr")
@@ -96,6 +102,7 @@ func TestFilterGraphRegistry_LocalMissingAddr(t *testing.T) {
 
 // TestFilterGraphRegistry_MissingGraph verifies missing graph errors.
 func TestFilterGraphRegistry_MissingGraph(t *testing.T) {
+	t.Parallel()
 	config := core.Config{}
 	if _, err := filterGraphRegistry(config, []string{"graph-a"}); err == nil {
 		t.Fatalf("expected error for missing graph")
@@ -104,6 +111,7 @@ func TestFilterGraphRegistry_MissingGraph(t *testing.T) {
 
 // TestFilterGraphRegistry_UnknownGraph verifies unknown graph errors.
 func TestFilterGraphRegistry_UnknownGraph(t *testing.T) {
+	t.Parallel()
 	config := core.Config{
 		Graphs: core.GraphRegistry{
 			"graph-a": {Backend: "dgraph", Addr: "localhost:9191"},
@@ -116,6 +124,7 @@ func TestFilterGraphRegistry_UnknownGraph(t *testing.T) {
 
 // TestDgraphTargetsForMCP_MissingAddr verifies address resolution errors.
 func TestDgraphTargetsForMCP_MissingAddr(t *testing.T) {
+	t.Parallel()
 	config := core.Config{
 		Graphs: core.GraphRegistry{
 			"graph-a": {Backend: "dgraph"},
@@ -128,6 +137,7 @@ func TestDgraphTargetsForMCP_MissingAddr(t *testing.T) {
 
 // TestDgraphTargetsForMCP_LocalMissingAddr verifies local addr errors.
 func TestDgraphTargetsForMCP_LocalMissingAddr(t *testing.T) {
+	t.Parallel()
 	config := core.Config{}
 	if _, err := dgraphTargetsForMCP(config, []string{"local"}); err == nil {
 		t.Fatalf("expected error for missing local addr")

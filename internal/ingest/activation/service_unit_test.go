@@ -114,6 +114,7 @@ func newUnitService(storage ports.StoragePort, ledger ports.LedgerPort) *Service
 
 // TestNewService_Errors verifies nil dependencies are rejected.
 func TestNewService_Errors(t *testing.T) {
+	t.Parallel()
 	logger := applogger.New(io.Discard)
 	if _, err := NewService(nil, &stubLedger{}, logger); err == nil {
 		t.Fatalf("expected storage error")
@@ -128,6 +129,7 @@ func TestNewService_Errors(t *testing.T) {
 
 // TestService_Activate_ValidationErrors verifies activation input validation.
 func TestService_Activate_ValidationErrors(t *testing.T) {
+	t.Parallel()
 	service := newUnitService(&stubStorage{}, &stubLedger{})
 	ctx := context.Background()
 	if err := service.Activate(ctx, ActivateRequest{}); err == nil {
@@ -143,6 +145,7 @@ func TestService_Activate_ValidationErrors(t *testing.T) {
 
 // TestService_Activate_PendingTasksUnit verifies activation blocks on pending tasks.
 func TestService_Activate_PendingTasksUnit(t *testing.T) {
+	t.Parallel()
 	ledger := &stubLedger{
 		listTasksFn: func(context.Context, core.RepoRef, int64, []core.IngestTaskStatus) ([]core.IngestTask, error) {
 			return []core.IngestTask{{Status: core.IngestTaskPending}}, nil
@@ -161,6 +164,7 @@ func TestService_Activate_PendingTasksUnit(t *testing.T) {
 
 // TestService_Activate_SnapshotBehind verifies activation rejects stale snapshots.
 func TestService_Activate_SnapshotBehind(t *testing.T) {
+	t.Parallel()
 	storage := &stubStorage{
 		loadRepoMetadataFn: func(context.Context, core.RepoRef) (core.RepoMetadata, bool, error) {
 			return core.RepoMetadata{CurrentSnapshot: 5}, true, nil
@@ -184,6 +188,7 @@ func TestService_Activate_SnapshotBehind(t *testing.T) {
 
 // TestService_Activate_UnitSuccess verifies successful activation writes metadata and index updates.
 func TestService_Activate_UnitSuccess(t *testing.T) {
+	t.Parallel()
 	ref := core.RepoRef{RepoID: "example.com/repo", Branch: "main"}
 	now := time.Date(2026, 2, 5, 0, 0, 0, 0, time.UTC)
 	var gotMetadata core.RepoMetadata
@@ -250,6 +255,7 @@ func TestService_Activate_UnitSuccess(t *testing.T) {
 
 // TestService_CopyBranch_ValidationErrors verifies copy branch input validation.
 func TestService_CopyBranch_ValidationErrors(t *testing.T) {
+	t.Parallel()
 	service := newUnitService(&stubStorage{}, &stubLedger{})
 	if err := service.CopyBranch(context.Background(), CopyBranchRequest{}); err == nil {
 		t.Fatalf("expected repo_id error")
@@ -270,6 +276,7 @@ func TestService_CopyBranch_ValidationErrors(t *testing.T) {
 
 // TestService_CopyBranch_TargetExists verifies copy branch halts when target exists.
 func TestService_CopyBranch_TargetExists(t *testing.T) {
+	t.Parallel()
 	target := core.RepoRef{RepoID: "repo", Branch: "dev"}
 	storage := &stubStorage{
 		loadRepoMetadataFn: func(_ context.Context, ref core.RepoRef) (core.RepoMetadata, bool, error) {
@@ -291,6 +298,7 @@ func TestService_CopyBranch_TargetExists(t *testing.T) {
 
 // TestService_CopyBranch_UnitSuccess verifies branch copy writes metadata and index updates.
 func TestService_CopyBranch_UnitSuccess(t *testing.T) {
+	t.Parallel()
 	source := core.RepoRef{RepoID: "repo", Branch: "main"}
 	target := core.RepoRef{RepoID: "repo", Branch: "dev"}
 	var gotMetadata core.RepoMetadata
@@ -346,6 +354,7 @@ func TestService_CopyBranch_UnitSuccess(t *testing.T) {
 
 // TestService_DeleteBranch_ValidationError verifies delete branch input validation.
 func TestService_DeleteBranch_ValidationError(t *testing.T) {
+	t.Parallel()
 	service := newUnitService(&stubStorage{}, &stubLedger{})
 	if err := service.DeleteBranch(context.Background(), core.RepoRef{}); err == nil {
 		t.Fatalf("expected repo_ref error")
@@ -354,6 +363,7 @@ func TestService_DeleteBranch_ValidationError(t *testing.T) {
 
 // TestService_DeleteBranch_NoIndex verifies delete returns nil when no index exists.
 func TestService_DeleteBranch_NoIndex(t *testing.T) {
+	t.Parallel()
 	var deleted core.RepoRef
 	storage := &stubStorage{
 		deleteBranchFn: func(_ context.Context, ref core.RepoRef) error {
@@ -376,6 +386,7 @@ func TestService_DeleteBranch_NoIndex(t *testing.T) {
 
 // TestService_DeleteBranch_UpdatesIndex verifies delete updates index and default branch.
 func TestService_DeleteBranch_UpdatesIndex(t *testing.T) {
+	t.Parallel()
 	ref := core.RepoRef{RepoID: "repo", Branch: "dev"}
 	remaining := core.RepoRef{RepoID: "repo", Branch: "main"}
 	var gotIndex core.RepoIndex
@@ -412,6 +423,7 @@ func TestService_DeleteBranch_UpdatesIndex(t *testing.T) {
 
 // TestUpsertSnapshotEntry_VerifiesInsertAndUpdate covers snapshot ledger helper behavior.
 func TestUpsertSnapshotEntry_VerifiesInsertAndUpdate(t *testing.T) {
+	t.Parallel()
 	entries := upsertSnapshotEntry(nil, core.SnapshotEntry{})
 	if len(entries) != 0 {
 		t.Fatalf("expected empty entries")
@@ -428,6 +440,7 @@ func TestUpsertSnapshotEntry_VerifiesInsertAndUpdate(t *testing.T) {
 
 // TestUpsertBranchIndex_VerifiesInsertAndUpdate covers branch index helper behavior.
 func TestUpsertBranchIndex_VerifiesInsertAndUpdate(t *testing.T) {
+	t.Parallel()
 	ref := core.RepoRef{RepoID: "repo", Branch: "main"}
 	now := time.Date(2026, 2, 5, 0, 0, 0, 0, time.UTC)
 	index := upsertBranchIndex(core.RepoIndex{}, ref, 1, "c1", now)

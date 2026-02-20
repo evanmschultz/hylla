@@ -11,6 +11,7 @@ import (
 
 // TestLatestVersionFilter verifies open version filtering uses the sentinel value.
 func TestLatestVersionFilter(t *testing.T) {
+	t.Parallel()
 	filter := latestVersionFilter()
 	expect := fmt.Sprintf("eq(version_end, %d)", openVersionEnd)
 	if filter != expect {
@@ -20,6 +21,7 @@ func TestLatestVersionFilter(t *testing.T) {
 
 // TestBuildGraphNavQuery_Depth verifies recurse depth translation and filters.
 func TestBuildGraphNavQuery_Depth(t *testing.T) {
+	t.Parallel()
 	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
 	query := buildGraphNavQuery("code.depends_on", false, repoRef, "node", 5, 1)
 	if !strings.Contains(query, "depth: 2") {
@@ -32,6 +34,7 @@ func TestBuildGraphNavQuery_Depth(t *testing.T) {
 
 // TestBuildNodeFullQuery_IncludesDefinesValueOf verifies node_full exposes defines_value_of.
 func TestBuildNodeFullQuery_IncludesDefinesValueOf(t *testing.T) {
+	t.Parallel()
 	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
 	query := buildNodeFullQuery(repoRef, "node", 3)
 	if !strings.Contains(query, "defines_value_of") {
@@ -44,6 +47,7 @@ func TestBuildNodeFullQuery_IncludesDefinesValueOf(t *testing.T) {
 
 // TestBuildRepoOverviewQuery_Metadata verifies repo overview includes ingest metadata.
 func TestBuildRepoOverviewQuery_Metadata(t *testing.T) {
+	t.Parallel()
 	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
 	query := buildRepoOverviewQuery(repoRef, 1, false)
 	if !strings.Contains(query, "ingest_snapshot") {
@@ -62,6 +66,7 @@ func TestBuildRepoOverviewQuery_Metadata(t *testing.T) {
 
 // TestBuildVectorSearchQuery_TypeFilter verifies vector search roots enforce the requested node type.
 func TestBuildVectorSearchQuery_TypeFilter(t *testing.T) {
+	t.Parallel()
 	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
 	query, err := buildVectorSearchQuery("code.Block", "summary_embedding", repoRef, 5, []float32{0.1, 0.2})
 	if err != nil {
@@ -77,6 +82,7 @@ func TestBuildVectorSearchQuery_TypeFilter(t *testing.T) {
 
 // TestNormalizeDQLVars verifies variable normalization adds $ prefix.
 func TestNormalizeDQLVars(t *testing.T) {
+	t.Parallel()
 	input := map[string]string{
 		"foo":  "1",
 		"$bar": "2",
@@ -99,6 +105,7 @@ func TestNormalizeDQLVars(t *testing.T) {
 
 // TestNormalizeDQLVars_Empty verifies empty inputs return nil.
 func TestNormalizeDQLVars_Empty(t *testing.T) {
+	t.Parallel()
 	if got := normalizeDQLVars(nil); got != nil {
 		t.Fatalf("expected nil for empty vars")
 	}
@@ -109,6 +116,7 @@ func TestNormalizeDQLVars_Empty(t *testing.T) {
 
 // TestParseRepoRef verifies repo_ref parsing.
 func TestParseRepoRef(t *testing.T) {
+	t.Parallel()
 	ref, err := parseRepoRef("github.com/acme/foo@main")
 	if err != nil {
 		t.Fatalf("parse repo ref: %v", err)

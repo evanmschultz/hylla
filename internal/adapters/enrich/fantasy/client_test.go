@@ -126,6 +126,7 @@ func (m stubEmbeddingModel) Model() string {
 
 // TestNewClient_NilProvider verifies nil provider handling.
 func TestNewClient_NilProvider(t *testing.T) {
+	t.Parallel()
 	if _, err := NewClient(nil, nil); err == nil {
 		t.Fatalf("expected error for nil provider")
 	}
@@ -133,6 +134,7 @@ func TestNewClient_NilProvider(t *testing.T) {
 
 // TestSummarize_NilClient verifies nil client handling.
 func TestSummarize_NilClient(t *testing.T) {
+	t.Parallel()
 	var client *Client
 	if _, err := client.Summarize(context.Background(), core.SummaryRequest{}); err == nil {
 		t.Fatalf("expected error for nil client")
@@ -141,6 +143,7 @@ func TestSummarize_NilClient(t *testing.T) {
 
 // TestSummarize_NilProvider verifies nil provider handling.
 func TestSummarize_NilProvider(t *testing.T) {
+	t.Parallel()
 	client := &Client{}
 	if _, err := client.Summarize(context.Background(), core.SummaryRequest{}); err == nil {
 		t.Fatalf("expected error for nil provider")
@@ -149,6 +152,7 @@ func TestSummarize_NilProvider(t *testing.T) {
 
 // TestSummarize_NoSchema verifies text responses without schema.
 func TestSummarize_NoSchema(t *testing.T) {
+	t.Parallel()
 	response := &fantasyai.Response{Content: fantasyai.ResponseContent{fantasyai.TextContent{Text: "hello"}}}
 	model := stubLanguageModel{provider: "stub", model: "model-1", generateResp: response}
 	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
@@ -169,6 +173,7 @@ func TestSummarize_NoSchema(t *testing.T) {
 
 // TestSummarize_NoSchema_MultiText verifies all text parts are preserved.
 func TestSummarize_NoSchema_MultiText(t *testing.T) {
+	t.Parallel()
 	response := &fantasyai.Response{
 		Content: fantasyai.ResponseContent{
 			fantasyai.TextContent{Text: ""},
@@ -192,6 +197,7 @@ func TestSummarize_NoSchema_MultiText(t *testing.T) {
 
 // TestSummarize_NoSchema_EmptyText verifies empty text responses return an error.
 func TestSummarize_NoSchema_EmptyText(t *testing.T) {
+	t.Parallel()
 	response := &fantasyai.Response{
 		Content: fantasyai.ResponseContent{
 			fantasyai.ReasoningContent{Text: "thinking"},
@@ -209,6 +215,7 @@ func TestSummarize_NoSchema_EmptyText(t *testing.T) {
 
 // TestSummarize_LanguageModelError verifies language model errors bubble up.
 func TestSummarize_LanguageModelError(t *testing.T) {
+	t.Parallel()
 	client, err := NewClient(stubProvider{name: "stub"}, nil)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -220,6 +227,7 @@ func TestSummarize_LanguageModelError(t *testing.T) {
 
 // TestSummarize_WithSchema verifies structured output handling.
 func TestSummarize_WithSchema(t *testing.T) {
+	t.Parallel()
 	object := map[string]any{"summary": "ok"}
 	model := stubLanguageModel{provider: "stub", model: "model-2", objectResp: &fantasyai.ObjectResponse{Object: object}}
 	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
@@ -249,6 +257,7 @@ func TestSummarize_WithSchema(t *testing.T) {
 
 // TestSummarize_WithSchema_RepairOnValidationError verifies repair prompt fallback on validation errors.
 func TestSummarize_WithSchema_RepairOnValidationError(t *testing.T) {
+	t.Parallel()
 	response := &fantasyai.Response{Content: fantasyai.ResponseContent{fantasyai.TextContent{Text: `{"summary":"fixed","docstring_accuracy":"accurate","docstring_completeness":"complete","important_comments":[]}`}}}
 	parseErr := &fantasyschema.ParseError{
 		RawText:         `{"summary":"oops"}`,
@@ -304,6 +313,7 @@ func TestSummarize_WithSchema_RepairOnValidationError(t *testing.T) {
 
 // TestSummarize_WithSchema_NoObjectGeneratedFallback verifies no-object failures fall back to JSON generation.
 func TestSummarize_WithSchema_NoObjectGeneratedFallback(t *testing.T) {
+	t.Parallel()
 	response := &fantasyai.Response{
 		Content: fantasyai.ResponseContent{
 			fantasyai.TextContent{Text: `{"summary":"from-fallback"}`},
@@ -340,6 +350,7 @@ func TestSummarize_WithSchema_NoObjectGeneratedFallback(t *testing.T) {
 
 // TestEmbed_NilClient verifies nil client handling.
 func TestEmbed_NilClient(t *testing.T) {
+	t.Parallel()
 	var client *Client
 	if _, err := client.Embed(context.Background(), core.EmbeddingRequest{}); err == nil {
 		t.Fatalf("expected error for nil client")
@@ -348,6 +359,7 @@ func TestEmbed_NilClient(t *testing.T) {
 
 // TestEmbed_NoEmbedder verifies providers without embeddings are rejected.
 func TestEmbed_NoEmbedder(t *testing.T) {
+	t.Parallel()
 	client, err := NewClient(stubProvider{name: "stub", model: stubLanguageModel{}}, nil)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -359,6 +371,7 @@ func TestEmbed_NoEmbedder(t *testing.T) {
 
 // TestEmbed_EmptyInputs verifies input validation.
 func TestEmbed_EmptyInputs(t *testing.T) {
+	t.Parallel()
 	provider := stubEmbeddingProvider{stubProvider: stubProvider{name: "stub", model: stubLanguageModel{}}, embedModel: stubEmbeddingModel{}}
 	client, err := NewClient(provider, nil)
 	if err != nil {
@@ -371,6 +384,7 @@ func TestEmbed_EmptyInputs(t *testing.T) {
 
 // TestEmbed_ResponseNil verifies nil embedding responses error.
 func TestEmbed_ResponseNil(t *testing.T) {
+	t.Parallel()
 	provider := stubEmbeddingProvider{
 		stubProvider: stubProvider{name: "stub", model: stubLanguageModel{}},
 		embedModel:   stubEmbeddingModel{response: nil},
@@ -386,6 +400,7 @@ func TestEmbed_ResponseNil(t *testing.T) {
 
 // TestEmbed_SingleInput verifies embedding conversion for a single input.
 func TestEmbed_SingleInput(t *testing.T) {
+	t.Parallel()
 	response := &fantasyai.EmbeddingResponse{
 		Model: "embed-1",
 		Embeddings: []fantasyai.Embedding{{
@@ -415,6 +430,7 @@ func TestEmbed_SingleInput(t *testing.T) {
 
 // TestObjectPayload_RawText verifies raw text payloads are returned as-is.
 func TestObjectPayload_RawText(t *testing.T) {
+	t.Parallel()
 	payload, err := objectPayload(&fantasyai.ObjectResponse{RawText: "{\"ok\":true}"})
 	if err != nil {
 		t.Fatalf("object payload: %v", err)
@@ -426,6 +442,7 @@ func TestObjectPayload_RawText(t *testing.T) {
 
 // TestObjectPayload_Object verifies object payloads are marshaled to JSON.
 func TestObjectPayload_Object(t *testing.T) {
+	t.Parallel()
 	payload, err := objectPayload(&fantasyai.ObjectResponse{Object: map[string]any{"ok": true}})
 	if err != nil {
 		t.Fatalf("object payload: %v", err)
@@ -441,6 +458,7 @@ func TestObjectPayload_Object(t *testing.T) {
 
 // TestObjectPayload_Nil verifies nil responses return errors.
 func TestObjectPayload_Nil(t *testing.T) {
+	t.Parallel()
 	if _, err := objectPayload(nil); err == nil {
 		t.Fatalf("expected error for nil response")
 	}
@@ -448,6 +466,7 @@ func TestObjectPayload_Nil(t *testing.T) {
 
 // TestSchemaFromStructuredOutput verifies schema conversion covers properties and requirements.
 func TestSchemaFromStructuredOutput(t *testing.T) {
+	t.Parallel()
 	input := core.StructuredOutputSchema{
 		Description: "schema",
 		Required:    []string{"title"},
@@ -481,6 +500,7 @@ func TestSchemaFromStructuredOutput(t *testing.T) {
 
 // TestNormalizeJSONPayload_MissingRequired verifies required field validation.
 func TestNormalizeJSONPayload_MissingRequired(t *testing.T) {
+	t.Parallel()
 	schema := &core.StructuredOutputSchema{
 		Required: []string{"summary"},
 	}
@@ -491,6 +511,7 @@ func TestNormalizeJSONPayload_MissingRequired(t *testing.T) {
 
 // TestNormalizeJSONPayload_InvalidJSON verifies invalid JSON is rejected.
 func TestNormalizeJSONPayload_InvalidJSON(t *testing.T) {
+	t.Parallel()
 	if _, err := normalizeJSONPayload("not-json", nil); err == nil {
 		t.Fatalf("expected invalid JSON error")
 	}
@@ -498,6 +519,7 @@ func TestNormalizeJSONPayload_InvalidJSON(t *testing.T) {
 
 // TestNormalizeJSONPayload_ExtractsJSONObject verifies JSON extraction from mixed text.
 func TestNormalizeJSONPayload_ExtractsJSONObject(t *testing.T) {
+	t.Parallel()
 	text := "prefix {\"summary\":\"ok\"} suffix"
 	out, err := normalizeJSONPayload(text, nil)
 	if err != nil {
@@ -510,6 +532,7 @@ func TestNormalizeJSONPayload_ExtractsJSONObject(t *testing.T) {
 
 // TestExtractRepairText_ParseError verifies raw text extraction from schema parse errors.
 func TestExtractRepairText_ParseError(t *testing.T) {
+	t.Parallel()
 	parseErr := &fantasyschema.ParseError{
 		RawText:         `{"summary":"oops"}`,
 		ValidationError: fmt.Errorf("validation failed"),
@@ -528,6 +551,7 @@ func TestExtractRepairText_ParseError(t *testing.T) {
 
 // TestRepairStructuredSummary_Succeeds verifies repair fallback returns corrected JSON.
 func TestRepairStructuredSummary_Succeeds(t *testing.T) {
+	t.Parallel()
 	response := &fantasyai.Response{Content: fantasyai.ResponseContent{fantasyai.TextContent{Text: `{"summary":"fixed","docstring_accuracy":"accurate","docstring_completeness":"complete","important_comments":[]}`}}}
 	parseErr := &fantasyschema.ParseError{
 		RawText:         `{"summary":"oops"}`,
@@ -583,6 +607,7 @@ func TestRepairStructuredSummary_Succeeds(t *testing.T) {
 
 // TestRepairStructuredSummary_FallsBackToOriginalPrompt verifies original prompt fallback when repair generation fails.
 func TestRepairStructuredSummary_FallsBackToOriginalPrompt(t *testing.T) {
+	t.Parallel()
 	response := &fantasyai.Response{Content: fantasyai.ResponseContent{fantasyai.TextContent{Text: `{"summary":"fixed","docstring_accuracy":"accurate","docstring_completeness":"complete","important_comments":[]}`}}}
 	parseErr := &fantasyschema.ParseError{
 		RawText:         `{"summary":"oops"}`,
@@ -648,6 +673,7 @@ func TestRepairStructuredSummary_FallsBackToOriginalPrompt(t *testing.T) {
 
 // TestGenerateJSONFallback_NilResponse verifies nil responses error.
 func TestGenerateJSONFallback_NilResponse(t *testing.T) {
+	t.Parallel()
 	model := stubLanguageModel{provider: "stub", model: "model-6", generateResp: nil}
 	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
 	if err != nil {
@@ -660,6 +686,7 @@ func TestGenerateJSONFallback_NilResponse(t *testing.T) {
 
 // TestSummarySchemaText_NilSchema verifies nil schema errors.
 func TestSummarySchemaText_NilSchema(t *testing.T) {
+	t.Parallel()
 	if _, err := summarySchemaText(nil); err == nil {
 		t.Fatalf("expected nil schema error")
 	}
@@ -667,6 +694,7 @@ func TestSummarySchemaText_NilSchema(t *testing.T) {
 
 // TestExtractRepairText_NoObject verifies extraction from no-object errors.
 func TestExtractRepairText_NoObject(t *testing.T) {
+	t.Parallel()
 	noObject := &fantasyai.NoObjectGeneratedError{
 		RawText:         `{"summary":"oops"}`,
 		ValidationError: fmt.Errorf("validation failed"),
@@ -700,6 +728,7 @@ func promptText(prompt fantasyai.Prompt) string {
 
 // TestSchemaFromAny_Unsupported verifies unsupported schema fragments are dropped.
 func TestSchemaFromAny_Unsupported(t *testing.T) {
+	t.Parallel()
 	if _, ok := schemaFromAny("nope"); ok {
 		t.Fatalf("expected unsupported schema fragment")
 	}
@@ -707,6 +736,7 @@ func TestSchemaFromAny_Unsupported(t *testing.T) {
 
 // TestStringSlice verifies mixed slice conversions.
 func TestStringSlice(t *testing.T) {
+	t.Parallel()
 	stringsOut := stringSlice([]string{"a"})
 	if len(stringsOut) != 1 || stringsOut[0] != "a" {
 		t.Fatalf("expected string slice, got %v", stringsOut)
@@ -722,6 +752,7 @@ func TestStringSlice(t *testing.T) {
 
 // TestPointerHelpers verifies numeric pointer helpers.
 func TestPointerHelpers(t *testing.T) {
+	t.Parallel()
 	if int64Ptr(0) != nil {
 		t.Fatalf("expected nil int64 ptr for zero")
 	}
@@ -744,6 +775,7 @@ func TestPointerHelpers(t *testing.T) {
 
 // TestWithTimeout verifies timeout behavior.
 func TestWithTimeout(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	newCtx, cancel := withTimeout(ctx, 50*time.Millisecond)
 	defer cancel()

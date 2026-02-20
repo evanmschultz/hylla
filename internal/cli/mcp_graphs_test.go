@@ -12,6 +12,7 @@ import (
 
 // TestGraphRegistry_DefaultsToLocal verifies the implicit local graph is created.
 func TestGraphRegistry_DefaultsToLocal(t *testing.T) {
+	t.Parallel()
 	config := defaultTestConfig()
 	disable := false
 	config.MCP.DiscoverRepoGraph = &disable
@@ -35,6 +36,7 @@ func TestGraphRegistry_DefaultsToLocal(t *testing.T) {
 
 // TestGraphRegistry_StrictRequiresGraphRef verifies strict mode requires explicit graph_ref.
 func TestGraphRegistry_StrictRequiresGraphRef(t *testing.T) {
+	t.Parallel()
 	config := defaultTestConfig()
 	strict := true
 	config.MCP.StrictGraphRef = &strict
@@ -56,6 +58,7 @@ func TestGraphRegistry_StrictRequiresGraphRef(t *testing.T) {
 
 // TestGraphRegistry_DefaultWhenNotStrict verifies default graph selection when not strict.
 func TestGraphRegistry_DefaultWhenNotStrict(t *testing.T) {
+	t.Parallel()
 	config := defaultTestConfig()
 	nonStrict := false
 	config.MCP.StrictGraphRef = &nonStrict
@@ -82,6 +85,7 @@ func TestGraphRegistry_DefaultWhenNotStrict(t *testing.T) {
 
 // TestGraphRegistry_RepoDiscovery verifies repo-local graph discovery.
 func TestGraphRegistry_RepoDiscovery(t *testing.T) {
+	t.Parallel()
 	repoRoot := t.TempDir()
 	graphDir := filepath.Join(repoRoot, ".hylla", "graph")
 	if err := os.MkdirAll(graphDir, 0o755); err != nil {
@@ -131,6 +135,7 @@ func TestGraphRegistry_RepoDiscovery(t *testing.T) {
 
 // TestGraphRegistry_LocalDiscovery verifies local discovery from configured paths.
 func TestGraphRegistry_LocalDiscovery(t *testing.T) {
+	t.Parallel()
 	repoRoot := t.TempDir()
 	graphDir := filepath.Join(repoRoot, ".hylla", "graph")
 	if err := os.MkdirAll(graphDir, 0o755); err != nil {
@@ -178,6 +183,7 @@ func canonicalPath(t *testing.T, path string) string {
 
 // TestGraphTarget_LoadRepoMetadata verifies metadata caching.
 func TestGraphTarget_LoadRepoMetadata(t *testing.T) {
+	t.Parallel()
 	storage := &stubStorage{
 		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"}},
 		loadRepoMetadataOK: true,
@@ -207,6 +213,7 @@ func TestGraphTarget_LoadRepoMetadata(t *testing.T) {
 
 // TestGraphTarget_RequireDgraphStorage verifies storage lookup.
 func TestGraphTarget_RequireDgraphStorage(t *testing.T) {
+	t.Parallel()
 	storage := &stubStorage{}
 	graph := &graphTarget{
 		name:    "local",
@@ -224,6 +231,7 @@ func TestGraphTarget_RequireDgraphStorage(t *testing.T) {
 
 // TestGraphRegistry_UniqueNameCollision verifies name collision handling.
 func TestGraphRegistry_UniqueNameCollision(t *testing.T) {
+	t.Parallel()
 	registry := &graphRegistry{
 		logger: &stubLogger{},
 		graphs: map[string]*graphTarget{

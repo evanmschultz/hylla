@@ -69,13 +69,31 @@ lint path="./...":
 
 # Run tests with coverage (testcontainers handles DGraph)
 test path="./...":
-    go test {{path}} -cover
-    @go clean -cache
+    #!/usr/bin/env bash
+    set -euo pipefail
+    path="{{path}}"
+    args=(-cover)
+    if [ -n "${HYLLA_TEST_P:-}" ]; then
+        args+=(-p "${HYLLA_TEST_P}")
+    fi
+    if [ -n "${HYLLA_TEST_PARALLEL:-}" ]; then
+        args+=(-parallel "${HYLLA_TEST_PARALLEL}")
+    fi
+    go test "$path" "${args[@]}"
 
 # Run tests for a single package with coverage (usage: just test-pkg ./internal/cli).
 test-pkg path:
-    go test {{path}} -cover
-    @go clean -cache
+    #!/usr/bin/env bash
+    set -euo pipefail
+    path="{{path}}"
+    args=(-cover)
+    if [ -n "${HYLLA_TEST_P:-}" ]; then
+        args+=(-p "${HYLLA_TEST_P}")
+    fi
+    if [ -n "${HYLLA_TEST_PARALLEL:-}" ]; then
+        args+=(-parallel "${HYLLA_TEST_PARALLEL}")
+    fi
+    go test "$path" "${args[@]}"
 
 # Run TUI VHS screenshot coverage and keep artifacts in a repo-local directory.
 # Usage:
@@ -93,37 +111,120 @@ tui-vhs dir=".tmp/vhs-artifacts" run="TestTUIVHS_":
 
 # Run tests with race detection
 test-race path="./...":
-    go test {{path}} -race -cover
-    @go clean -cache
+    #!/usr/bin/env bash
+    set -euo pipefail
+    path="{{path}}"
+    args=(-race -cover)
+    if [ -n "${HYLLA_TEST_RACE_P:-}" ]; then
+        args+=(-p "${HYLLA_TEST_RACE_P}")
+    elif [ -n "${HYLLA_TEST_P:-}" ]; then
+        args+=(-p "${HYLLA_TEST_P}")
+    fi
+    if [ -n "${HYLLA_TEST_RACE_PARALLEL:-}" ]; then
+        args+=(-parallel "${HYLLA_TEST_RACE_PARALLEL}")
+    elif [ -n "${HYLLA_TEST_PARALLEL:-}" ]; then
+        args+=(-parallel "${HYLLA_TEST_PARALLEL}")
+    fi
+    go test "$path" "${args[@]}"
 
 # Run race tests for a single package (usage: just test-pkg-race ./internal/cli).
 test-pkg-race path:
-    go test {{path}} -race -cover
-    @go clean -cache
+    #!/usr/bin/env bash
+    set -euo pipefail
+    path="{{path}}"
+    args=(-race -cover)
+    if [ -n "${HYLLA_TEST_RACE_P:-}" ]; then
+        args+=(-p "${HYLLA_TEST_RACE_P}")
+    elif [ -n "${HYLLA_TEST_P:-}" ]; then
+        args+=(-p "${HYLLA_TEST_P}")
+    fi
+    if [ -n "${HYLLA_TEST_RACE_PARALLEL:-}" ]; then
+        args+=(-parallel "${HYLLA_TEST_RACE_PARALLEL}")
+    elif [ -n "${HYLLA_TEST_PARALLEL:-}" ]; then
+        args+=(-parallel "${HYLLA_TEST_PARALLEL}")
+    fi
+    go test "$path" "${args[@]}"
 
 # Quick check during development (format, vet, lint, test)
 quick path="./...": fmt vet lint test
 
 # Run the core check suite without fixture management or cleanup.
-check-core: fmt vet lint test-race build
-    @echo "✓ All checks passed"
+check-core:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just fmt
+    just vet
+    just lint
+    just test-race & race_pid="$!"
+    just build & build_pid="$!"
+    wait "$race_pid"
+    wait "$build_pid"
+    echo "✓ All checks passed"
 
 # Run the complete check suite, then remove fixture repos and any reusable test Dgraph container.
-check: clone-test-repos check-core remove-test-repos dgraph-test-clean
+# Also prints UTC start/end timestamps and elapsed seconds.
+check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    keep_test_repos="${HYLLA_KEEP_TEST_REPOS:-}"
+    keep_test_dgraph="${HYLLA_KEEP_TEST_DGRAPH:-}"
+    start_epoch="$(date +%s)"
+    start_ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    echo "[check] start=${start_ts}"
+    cleanup() {
+        status="$?"
+        if [ "$keep_test_repos" != "1" ]; then
+            just remove-test-repos
+        fi
+        if [ "$keep_test_dgraph" != "1" ]; then
+            just dgraph-test-clean
+        fi
+        end_epoch="$(date +%s)"
+        end_ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        elapsed="$((end_epoch - start_epoch))"
+        echo "[check] end=${end_ts}"
+        echo "[check] elapsed_seconds=${elapsed}"
+        echo "[check] status=${status}"
+        exit "${status}"
+    }
+    trap cleanup EXIT
+    just clone-test-repos
+    just check-core
 
 # Run the complete check suite with live LLM tests enabled.
 # Runs deterministic checks first, then live tests tagged with `llm_live`.
 check-llm:
     #!/usr/bin/env bash
     set -euo pipefail
+    keep_test_repos="${HYLLA_KEEP_TEST_REPOS:-}"
+    keep_test_dgraph="${HYLLA_KEEP_TEST_DGRAPH:-}"
+    start_epoch="$(date +%s)"
+    start_ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    echo "[check-llm] start=${start_ts}"
     cleanup() {
-        just remove-test-repos
-        just dgraph-test-clean
+        status="$?"
+        if [ "$keep_test_repos" != "1" ]; then
+            just remove-test-repos
+        fi
+        if [ "$keep_test_dgraph" != "1" ]; then
+            just dgraph-test-clean
+        fi
+        end_epoch="$(date +%s)"
+        end_ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        elapsed="$((end_epoch - start_epoch))"
+        echo "[check-llm] end=${end_ts}"
+        echo "[check-llm] elapsed_seconds=${elapsed}"
+        echo "[check-llm] status=${status}"
+        exit "${status}"
     }
     trap cleanup EXIT
     just clone-test-repos
-    just check-core
-    just test-llm-live
+    status=0
+    just check-core & check_core_pid="$!"
+    just test-llm-live & test_llm_live_pid="$!"
+    wait "$check_core_pid" || status="$?"
+    wait "$test_llm_live_pid" || status="$?"
+    exit "$status"
 
 # Run only live LLM tests behind the `llm_live` build tag.
 # Usage: just test-llm-live

@@ -68,6 +68,7 @@ func decodeToolJSON(t *testing.T, result *mcp.CallToolResult, target any) {
 
 // TestHandleGraphList verifies graph list handler responses.
 func TestHandleGraphList(t *testing.T) {
+	t.Parallel()
 	server := newTestMCPServer(&stubStorage{})
 	result, err := server.handleGraphList(context.Background(), mcp.CallToolRequest{})
 	if err != nil {
@@ -82,6 +83,7 @@ func TestHandleGraphList(t *testing.T) {
 
 // TestHandleConfigRefresh verifies config refresh reloads graph registry data.
 func TestHandleConfigRefresh(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	configDir := filepath.Join(dir, ".hylla")
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
@@ -132,6 +134,7 @@ addr = "localhost:9080"
 
 // TestHandleDQLQuery verifies ad-hoc DQL queries are executed.
 func TestHandleDQLQuery(t *testing.T) {
+	t.Parallel()
 	storage := &stubStorage{queryResponse: []byte(`{"data":{"q":[]}}`)}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
@@ -157,6 +160,7 @@ func TestHandleDQLQuery(t *testing.T) {
 
 // TestHandleRepoOverview verifies repo overview queries run.
 func TestHandleRepoOverview(t *testing.T) {
+	t.Parallel()
 	storage := &stubStorage{queryResponse: []byte(`{"data":{"projects":[]}}`)}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
@@ -183,6 +187,7 @@ func TestHandleRepoOverview(t *testing.T) {
 
 // TestHandleRepoList_Metadata verifies repo list resolves from repo metadata.
 func TestHandleRepoList_Metadata(t *testing.T) {
+	t.Parallel()
 	storage := &stubStorage{queryResponse: []byte(`{"repos":[{"repo_ref":"github.com/charmbracelet/fang@main","current_snapshot":7}]}`)}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
@@ -225,6 +230,7 @@ func TestHandleRepoList_Metadata(t *testing.T) {
 
 // TestHandleRepoList_ProjectFallback verifies code.Project fallback when repo metadata is empty.
 func TestHandleRepoList_ProjectFallback(t *testing.T) {
+	t.Parallel()
 	storage := &stubStorage{
 		queryResponses: [][]byte{
 			[]byte(`{"repos":[]}`),
@@ -251,6 +257,7 @@ func TestHandleRepoList_ProjectFallback(t *testing.T) {
 
 // TestHandleKeywordSearch verifies keyword search queries run.
 func TestHandleKeywordSearch(t *testing.T) {
+	t.Parallel()
 	storage := &stubStorage{queryResponse: []byte(`{"data":{"results":[]}}`)}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
@@ -278,6 +285,7 @@ func TestHandleKeywordSearch(t *testing.T) {
 
 // TestHandleVectorSearch verifies vector search queries run.
 func TestHandleVectorSearch(t *testing.T) {
+	t.Parallel()
 	storage := &stubStorage{
 		queryResponse:      []byte(`{"data":{"results":[]}}`),
 		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"}, EmbeddingMode: core.EmbeddingModeContentDocstring},
@@ -310,6 +318,7 @@ func TestHandleVectorSearch(t *testing.T) {
 
 // TestHandleFindReferences verifies reference queries run.
 func TestHandleFindReferences(t *testing.T) {
+	t.Parallel()
 	storage := &stubStorage{queryResponse: []byte(`{"data":{"root":[]}}`)}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
@@ -339,6 +348,7 @@ func TestHandleFindReferences(t *testing.T) {
 
 // TestHandleGraphNav verifies graph navigation queries run.
 func TestHandleGraphNav(t *testing.T) {
+	t.Parallel()
 	storage := &stubStorage{queryResponse: []byte(`{"data":{"nav":[]}}`)}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
@@ -372,6 +382,7 @@ func TestHandleGraphNav(t *testing.T) {
 
 // TestHandleNodeFull verifies node expansion queries run.
 func TestHandleNodeFull(t *testing.T) {
+	t.Parallel()
 	storage := &stubStorage{
 		queryResponse:      []byte(`{"data":{"node":[]}}`),
 		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"}},
@@ -403,6 +414,7 @@ func TestHandleNodeFull(t *testing.T) {
 
 // TestHandleTaskGet verifies task lookup responses.
 func TestHandleTaskGet(t *testing.T) {
+	t.Parallel()
 	server := newTestMCPServer(&stubStorage{})
 	task, err := server.tasks.Start(context.Background(), "noop", nil, func(context.Context, *taskState) error {
 		return nil
@@ -430,6 +442,7 @@ func TestHandleTaskGet(t *testing.T) {
 
 // TestRegisterTools verifies tool registration does not panic.
 func TestRegisterTools(t *testing.T) {
+	t.Parallel()
 	server := newTestMCPServer(&stubStorage{})
 	registry := mcpserver.NewMCPServer("test", "dev")
 	server.registerTools(registry)
@@ -441,6 +454,7 @@ func TestRegisterTools(t *testing.T) {
 
 // TestToolError_Nil verifies toolError handles nil errors.
 func TestToolError_Nil(t *testing.T) {
+	t.Parallel()
 	result, err := toolError(nil)
 	if err != nil {
 		t.Fatalf("toolError: %v", err)
@@ -452,6 +466,7 @@ func TestToolError_Nil(t *testing.T) {
 
 // TestToolResult_MarshalError verifies toolResult reports marshal failures.
 func TestToolResult_MarshalError(t *testing.T) {
+	t.Parallel()
 	ch := make(chan int)
 	result, err := toolResult(ch)
 	if err != nil {
@@ -464,6 +479,7 @@ func TestToolResult_MarshalError(t *testing.T) {
 
 // TestToolHelpers verifies helper mappings for predicates and edges.
 func TestToolHelpers(t *testing.T) {
+	t.Parallel()
 	if embeddingPredicate("summary") != "summary_embedding" {
 		t.Fatalf("expected summary embedding predicate")
 	}
@@ -489,6 +505,7 @@ func TestToolHelpers(t *testing.T) {
 
 // TestReferenceEdge verifies reference edge selection for node types.
 func TestReferenceEdge(t *testing.T) {
+	t.Parallel()
 	if referenceEdge("package") != "code.depends_on_package" {
 		t.Fatalf("expected package reference edge")
 	}
@@ -499,6 +516,7 @@ func TestReferenceEdge(t *testing.T) {
 
 // TestNormalizeKeywordFields_Invalid verifies invalid field errors.
 func TestNormalizeKeywordFields_Invalid(t *testing.T) {
+	t.Parallel()
 	if _, err := normalizeKeywordFields([]string{"nope"}); err == nil {
 		t.Fatalf("expected unknown field error")
 	}

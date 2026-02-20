@@ -16,6 +16,7 @@ import (
 
 // TestResolveEnrichmentMode_Default verifies defaulting behavior.
 func TestResolveEnrichmentMode_Default(t *testing.T) {
+	t.Parallel()
 	config := defaultTestConfig()
 	mode, err := resolveEnrichmentMode("", config)
 	if err != nil {
@@ -28,6 +29,7 @@ func TestResolveEnrichmentMode_Default(t *testing.T) {
 
 // TestResolveEnrichmentMode_Invalid verifies invalid mode handling.
 func TestResolveEnrichmentMode_Invalid(t *testing.T) {
+	t.Parallel()
 	if _, err := resolveEnrichmentMode("invalid", defaultTestConfig()); err == nil {
 		t.Fatalf("expected invalid mode error")
 	}
@@ -35,6 +37,7 @@ func TestResolveEnrichmentMode_Invalid(t *testing.T) {
 
 // TestUpdateRepoMetadata_EmbeddingsOnly verifies metadata updates for embeddings-only mode.
 func TestUpdateRepoMetadata_EmbeddingsOnly(t *testing.T) {
+	t.Parallel()
 	storage := &stubStorage{
 		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"}},
 		loadRepoMetadataOK: true,
@@ -67,6 +70,7 @@ func TestUpdateRepoMetadata_EmbeddingsOnly(t *testing.T) {
 
 // TestEmbedQueryText_MissingProvider verifies missing provider refs error.
 func TestEmbedQueryText_MissingProvider(t *testing.T) {
+	t.Parallel()
 	server := newTestMCPServer(&stubStorage{})
 	server.config.Providers = core.ProviderRegistry{}
 	server.config.Embedding.ProviderRef = ""
@@ -94,6 +98,7 @@ func TestEmbedQueryText_EmptyModel(t *testing.T) {
 
 // TestHandleIngest_NilServer verifies nil server handling.
 func TestHandleIngest_NilServer(t *testing.T) {
+	t.Parallel()
 	var server *mcpServer
 	result, err := server.handleIngest(context.Background(), mcp.CallToolRequest{})
 	if err != nil {
@@ -106,6 +111,7 @@ func TestHandleIngest_NilServer(t *testing.T) {
 
 // TestHandleIngest_InvalidRepoURL verifies invalid repo URLs return errors.
 func TestHandleIngest_InvalidRepoURL(t *testing.T) {
+	t.Parallel()
 	server := newTestMCPServer(&stubStorage{})
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
@@ -125,6 +131,7 @@ func TestHandleIngest_InvalidRepoURL(t *testing.T) {
 
 // TestTaskNotifierFromContext_NoServer verifies notifier is nil without MCP server context.
 func TestTaskNotifierFromContext_NoServer(t *testing.T) {
+	t.Parallel()
 	if notifier := taskNotifierFromContext(&stubLogger{}, context.Background()); notifier != nil {
 		t.Fatalf("expected nil notifier without MCP server context")
 	}
@@ -132,6 +139,7 @@ func TestTaskNotifierFromContext_NoServer(t *testing.T) {
 
 // TestSendTaskProgressNotification_ContextClient verifies direct context-client notifications.
 func TestSendTaskProgressNotification_ContextClient(t *testing.T) {
+	t.Parallel()
 	server := mcpserver.NewMCPServer("test", "dev")
 	session := &testMCPClientSession{
 		id:          "session-a",
@@ -158,6 +166,7 @@ func TestSendTaskProgressNotification_ContextClient(t *testing.T) {
 
 // TestSendTaskProgressNotification_FallbackBroadcast verifies missing-session fallback broadcasts to active clients.
 func TestSendTaskProgressNotification_FallbackBroadcast(t *testing.T) {
+	t.Parallel()
 	server := mcpserver.NewMCPServer("test", "dev")
 	sessionA := &testMCPClientSession{
 		id:          "session-a",
@@ -212,6 +221,7 @@ func (s *testMCPClientSession) Initialized() bool { return s.initialized }
 
 // TestRunFullEnrichment_EmptyAddr verifies missing graph addresses fail fast.
 func TestRunFullEnrichment_EmptyAddr(t *testing.T) {
+	t.Parallel()
 	server := newTestMCPServer(&stubStorage{})
 	_, err := server.runFullEnrichment(context.Background(), &graphTarget{}, structuralRequest(), nil, nil, nil, nil)
 	if err == nil {
@@ -221,6 +231,7 @@ func TestRunFullEnrichment_EmptyAddr(t *testing.T) {
 
 // TestRunEmbeddingsOnly_MissingProvider verifies embedding-only runs fail without a provider.
 func TestRunEmbeddingsOnly_MissingProvider(t *testing.T) {
+	t.Parallel()
 	server := newTestMCPServer(&stubStorage{})
 	server.config.Providers = core.ProviderRegistry{}
 	server.config.Embedding.ProviderRef = ""
@@ -232,6 +243,7 @@ func TestRunEmbeddingsOnly_MissingProvider(t *testing.T) {
 
 // TestRunIngest_MissingRepoSource verifies missing repo inputs fail fast.
 func TestRunIngest_MissingRepoSource(t *testing.T) {
+	t.Parallel()
 	server := newTestMCPServer(&stubStorage{})
 	graph := &graphTarget{name: "local", backend: "dgraph", storage: &stubStorage{}}
 	if err := server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{}); err == nil {
@@ -241,6 +253,7 @@ func TestRunIngest_MissingRepoSource(t *testing.T) {
 
 // TestRunIngest_NilGraph verifies nil graph errors.
 func TestRunIngest_NilGraph(t *testing.T) {
+	t.Parallel()
 	server := newTestMCPServer(&stubStorage{})
 	if err := server.runIngest(context.Background(), &taskState{}, nil, ingestArgs{}); err == nil {
 		t.Fatalf("expected nil graph error")
@@ -273,6 +286,7 @@ func TestRunIngest_GoplsMissing(t *testing.T) {
 
 // TestRunIngest_SkipStructural verifies ingest skips structural when no Go diff exists.
 func TestRunIngest_SkipStructural(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}

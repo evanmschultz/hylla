@@ -15,6 +15,7 @@ import (
 
 // TestInspectVersionScreen_CustomAndConfirm covers custom ref and confirm flows.
 func TestInspectVersionScreen_CustomAndConfirm(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	info := RepoVersionOptions{Versioned: true, LatestRelease: "v0.1.0", LatestSemver: "v0.1.0"}
 	screen := newInspectVersionScreen(service, InspectPlan{RepoURL: "https://github.com/org/repo.git"}, info, "v0.1.0", true).(*inspectVersionScreen)
@@ -36,6 +37,7 @@ func TestInspectVersionScreen_CustomAndConfirm(t *testing.T) {
 
 // TestHandleGitHubPlan_Workflow exercises version resolution work functions.
 func TestHandleGitHubPlan_Workflow(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	service.resolveVersionFn = func(_, runID string) (RepoVersionOptions, error) {
 		return RepoVersionOptions{RunID: runID, LatestRelease: "v0.1.0", LatestSemver: "v0.1.0", Versioned: true}, nil
@@ -64,6 +66,7 @@ func TestHandleGitHubPlan_Workflow(t *testing.T) {
 
 // TestKeyMatchers verifies back and quit key helpers.
 func TestKeyMatchers(t *testing.T) {
+	t.Parallel()
 	if !matchesBackKey(tea.KeyMsg{Type: tea.KeyEsc}) {
 		t.Fatalf("expected back key match")
 	}
@@ -74,6 +77,7 @@ func TestKeyMatchers(t *testing.T) {
 
 // TestRequestedRefFromPlan covers requested ref selection helper.
 func TestRequestedRefFromPlan(t *testing.T) {
+	t.Parallel()
 	ref, isVersion := requestedRefFromPlan(InspectPlan{Ref: "main"})
 	if ref != "main" || isVersion {
 		t.Fatalf("expected ref main")
@@ -86,6 +90,7 @@ func TestRequestedRefFromPlan(t *testing.T) {
 
 // TestChatStore_SetActive verifies chat store selection updates.
 func TestChatStore_SetActive(t *testing.T) {
+	t.Parallel()
 	store := newChatStore()
 	store.add(&chatSession{ID: "chat-01"})
 	store.add(&chatSession{ID: "chat-02"})
@@ -101,6 +106,7 @@ func TestChatStore_SetActive(t *testing.T) {
 
 // TestChatSetupScreen_View verifies view rendering for setup screens.
 func TestChatSetupScreen_View(t *testing.T) {
+	t.Parallel()
 	screen := newChatSetup(newStubServiceForTUI(t), newChatStore(), chatKindGettingStarted, "guide").(*chatSetupScreen)
 	if screen.View() == "" {
 		t.Fatalf("expected view output")
@@ -109,6 +115,7 @@ func TestChatSetupScreen_View(t *testing.T) {
 
 // TestChatScreen_Help verifies chat help output is populated.
 func TestChatScreen_Help(t *testing.T) {
+	t.Parallel()
 	screen := newChatScreen(newStubServiceForTUI(t), newChatStore()).(*chatScreen)
 	if screen.Help() == "" {
 		t.Fatalf("expected help output")
@@ -117,6 +124,7 @@ func TestChatScreen_Help(t *testing.T) {
 
 // TestChatScreen_ShortcutsComposerExcludesManage verifies composer shortcuts do not advertise manage/kill.
 func TestChatScreen_ShortcutsComposerExcludesManage(t *testing.T) {
+	t.Parallel()
 	screen := newChatScreen(newStubServiceForTUI(t), newChatStore()).(*chatScreen)
 	modal := newShortcutModal(screen)
 	if modal == nil {
@@ -133,6 +141,7 @@ func TestChatScreen_ShortcutsComposerExcludesManage(t *testing.T) {
 
 // TestChatScreen_ShortcutsProcessLogsContext verifies shortcut help reflects process logs rendering.
 func TestChatScreen_ShortcutsProcessLogsContext(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	service.mcpInstances = []MCPInstance{{ID: "mcp-01", Status: "running", Logs: &stubLogBuffer{content: "logs"}}}
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
@@ -154,6 +163,7 @@ func TestChatScreen_ShortcutsProcessLogsContext(t *testing.T) {
 
 // TestChatScreen_SidebarGeometryStableAcrossContent verifies sidebar pane widths stay fixed regardless of list content.
 func TestChatScreen_SidebarGeometryStableAcrossContent(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	store := newChatStore()
 	screen := newChatScreen(service, store).(*chatScreen)
@@ -216,6 +226,7 @@ func TestChatScreen_SidebarGeometryStableAcrossContent(t *testing.T) {
 
 // TestChatScreen_InputHotkeysPassThrough verifies composer focus types manage/kill runes.
 func TestChatScreen_InputHotkeysPassThrough(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	store := newChatStore()
 	store.add(&chatSession{
@@ -251,6 +262,7 @@ func TestChatScreen_InputHotkeysPassThrough(t *testing.T) {
 
 // TestChatScreen_ManageRootFromSidebar verifies manage opens root selector from sidebar focus.
 func TestChatScreen_ManageRootFromSidebar(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	store := newChatStore()
 	store.add(&chatSession{
@@ -280,6 +292,7 @@ func TestChatScreen_ManageRootFromSidebar(t *testing.T) {
 
 // TestChatScreen_ManageChatsIncludesCreateActions verifies manage chats always offers create actions.
 func TestChatScreen_ManageChatsIncludesCreateActions(t *testing.T) {
+	t.Parallel()
 	screen := newChatScreen(newStubServiceForTUI(t), newChatStore()).(*chatScreen)
 	modal := screen.newManageChatsModal()
 	if modal == nil {
@@ -305,6 +318,7 @@ func TestChatScreen_ManageChatsIncludesCreateActions(t *testing.T) {
 
 // TestChatScreen_ManageChatsCreateGraphDefaultCmd verifies create-chat actions route to app-level commands.
 func TestChatScreen_ManageChatsCreateGraphDefaultCmd(t *testing.T) {
+	t.Parallel()
 	screen := newChatScreen(newStubServiceForTUI(t), newChatStore()).(*chatScreen)
 	cmd := screen.handleManageChoice("manage:chat:new:graph-default")
 	if cmd == nil {
@@ -322,12 +336,14 @@ func TestChatScreen_ManageChatsCreateGraphDefaultCmd(t *testing.T) {
 
 // TestInspectScreen_SetSize verifies no-op size handling.
 func TestInspectScreen_SetSize(t *testing.T) {
+	t.Parallel()
 	screen := newInspectScreen(newStubServiceForTUI(t)).(*inspectScreen)
 	screen.SetSize(80, 24)
 }
 
 // TestContextHelpers covers chat context builder.
 func TestContextHelpers(t *testing.T) {
+	t.Parallel()
 	session := &chatSession{Kind: chatKindGettingStarted, Guide: "guide"}
 	if buildChatPrompt(session, "hello", nil) == "" {
 		t.Fatalf("expected prompt")
@@ -336,12 +352,14 @@ func TestContextHelpers(t *testing.T) {
 
 // TestMarkdownScreen_Update covers markdown screen update handling.
 func TestMarkdownScreen_Update(t *testing.T) {
+	t.Parallel()
 	screen := newMarkdownScreen(screenReadme, "Title", "# Hello").(*markdownScreen)
 	screen.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 }
 
 // TestDgraphUnavailableError_Type verifies error construction.
 func TestDgraphUnavailableError_Type(t *testing.T) {
+	t.Parallel()
 	err := NewDgraphUnavailableError("")
 	if err == nil {
 		t.Fatalf("expected error")
@@ -351,6 +369,7 @@ func TestDgraphUnavailableError_Type(t *testing.T) {
 
 // TestChatAuth_MissingProvider verifies auth guard errors.
 func TestChatAuth_MissingProvider(t *testing.T) {
+	t.Parallel()
 	screen := newChatScreen(newStubServiceForTUI(t), newChatStore()).(*chatScreen)
 	err := screen.ensureChatAuth(&chatSession{Provider: "missing"})
 	if err == nil {
@@ -360,6 +379,7 @@ func TestChatAuth_MissingProvider(t *testing.T) {
 
 // TestGraphOptionHelpers covers graph option filtering.
 func TestGraphOptionHelpers(t *testing.T) {
+	t.Parallel()
 	options := dedupeGraphOptions([]GraphOption{
 		{Name: "local", Addr: "localhost:9080"},
 		{Name: "local", Addr: "localhost:9080"},
@@ -371,6 +391,7 @@ func TestGraphOptionHelpers(t *testing.T) {
 
 // TestViewportDefault verifies viewport helpers.
 func TestViewportDefault(t *testing.T) {
+	t.Parallel()
 	if defaultViewport().Width != 0 {
 		t.Fatalf("expected default viewport")
 	}
@@ -378,6 +399,7 @@ func TestViewportDefault(t *testing.T) {
 
 // TestChatCompletion_Request guards ensure chat request path.
 func TestChatCompletion_Request(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	service.config.Chat.MaxTokens = 12000
 	called := false
@@ -415,6 +437,7 @@ func TestChatCompletion_Request(t *testing.T) {
 
 // TestContextSearchWithMissingService covers nil service handling.
 func TestContextSearchWithMissingService(t *testing.T) {
+	t.Parallel()
 	screen := &chatScreen{}
 	cmd := screen.requestCompletion(&chatSession{ID: "chat-01"}, "hello")
 	if cmd != nil {
@@ -424,12 +447,14 @@ func TestContextSearchWithMissingService(t *testing.T) {
 
 // TestServiceSearchContext_NoGraphs covers search handling with default graph.
 func TestServiceSearchContext_NoGraphs(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	_, _ = service.SearchContext(context.Background(), SearchRequest{})
 }
 
 // TestChatScreen_StreamTick ensures streamed assistant responses append incrementally.
 func TestChatScreen_StreamTick(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
 	screen.store.add(&chatSession{
@@ -466,6 +491,7 @@ func TestChatScreen_StreamTick(t *testing.T) {
 
 // TestChatScreen_EmptyResponse opens an actionable error modal for empty provider output.
 func TestChatScreen_EmptyResponse(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
 	screen.store.add(&chatSession{
@@ -498,6 +524,7 @@ func TestChatScreen_EmptyResponse(t *testing.T) {
 
 // TestChatScreen_WorkerProgress ensures MCP worker progress updates chat status.
 func TestChatScreen_WorkerProgress(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
 	screen.store.add(&chatSession{
@@ -542,6 +569,7 @@ func TestChatScreen_WorkerProgress(t *testing.T) {
 
 // TestChatScreen_RunCompletionWorker_HidesPlannerProgress verifies planner progress callbacks can be disabled via config.
 func TestChatScreen_RunCompletionWorker_HidesPlannerProgress(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	disabled := false
 	service.config.TUI.ShowPlannerProgress = &disabled
@@ -576,6 +604,7 @@ func TestChatScreen_RunCompletionWorker_HidesPlannerProgress(t *testing.T) {
 
 // TestChatScreen_EmitWorkerProgress_NoDropUnderBackpressure verifies progress events are delivered when buffers briefly fill.
 func TestChatScreen_EmitWorkerProgress_NoDropUnderBackpressure(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
 	events := make(chan chatWorkerEvent, 1)
@@ -600,6 +629,7 @@ func TestChatScreen_EmitWorkerProgress_NoDropUnderBackpressure(t *testing.T) {
 
 // TestChatScreen_WorkerDelta ensures streamed deltas append to an assistant draft while pending.
 func TestChatScreen_WorkerDelta(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
 	screen.store.add(&chatSession{
@@ -641,6 +671,7 @@ func TestChatScreen_WorkerDelta(t *testing.T) {
 
 // TestChatScreen_WorkerDelta_StreamMeta ensures stream metadata deltas route to progress state.
 func TestChatScreen_WorkerDelta_StreamMeta(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
 	screen.store.add(&chatSession{
@@ -682,6 +713,7 @@ func TestChatScreen_WorkerDelta_StreamMeta(t *testing.T) {
 
 // TestChatScreen_HandleResponse_AfterWorkerDelta ensures final responses overwrite streamed drafts without local tick animation.
 func TestChatScreen_HandleResponse_AfterWorkerDelta(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
 	screen.store.add(&chatSession{
@@ -713,6 +745,7 @@ func TestChatScreen_HandleResponse_AfterWorkerDelta(t *testing.T) {
 
 // TestChatScreen_HandleResponse_PersistsProgressTrace ensures graph traces persist in chat history.
 func TestChatScreen_HandleResponse_PersistsProgressTrace(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
 	screen.store.add(&chatSession{
@@ -751,6 +784,7 @@ func TestChatScreen_HandleResponse_PersistsProgressTrace(t *testing.T) {
 
 // TestChatScreen_HandleResponse_LiveProgressSkipsSummary ensures live progress history does not duplicate completion summary blocks.
 func TestChatScreen_HandleResponse_LiveProgressSkipsSummary(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
 	screen.store.add(&chatSession{
@@ -788,6 +822,7 @@ func TestChatScreen_HandleResponse_LiveProgressSkipsSummary(t *testing.T) {
 
 // TestChatScreen_RenderChat_LiveProgressKeepsStatus verifies pending status remains visible when live progress rows are persisted.
 func TestChatScreen_RenderChat_LiveProgressKeepsStatus(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
 	screen.store.add(&chatSession{
@@ -820,6 +855,7 @@ func TestChatScreen_RenderChat_LiveProgressKeepsStatus(t *testing.T) {
 
 // TestChatScreen_RenderHeightStableWithPendingRows verifies progress rows don't grow the chat pane height.
 func TestChatScreen_RenderHeightStableWithPendingRows(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
 	screen.store.add(&chatSession{
@@ -859,6 +895,7 @@ func TestChatScreen_RenderHeightStableWithPendingRows(t *testing.T) {
 
 // TestBuildChatPrompt_NoDuplicateTrailingUser verifies the latest user turn is not duplicated.
 func TestBuildChatPrompt_NoDuplicateTrailingUser(t *testing.T) {
+	t.Parallel()
 	session := &chatSession{
 		Kind: chatKindGraph,
 		Messages: []chatMessage{
@@ -873,6 +910,7 @@ func TestBuildChatPrompt_NoDuplicateTrailingUser(t *testing.T) {
 
 // TestBuildChatPrompt_IncludesEntireHistory verifies all prior chat turns are preserved in the prompt.
 func TestBuildChatPrompt_IncludesEntireHistory(t *testing.T) {
+	t.Parallel()
 	session := &chatSession{
 		Kind: chatKindGraph,
 		Messages: []chatMessage{
@@ -898,6 +936,7 @@ func TestBuildChatPrompt_IncludesEntireHistory(t *testing.T) {
 
 // TestBuildChatPrompt_ExcludesProgressTranscript verifies control/progress rows are omitted from model prompts.
 func TestBuildChatPrompt_ExcludesProgressTranscript(t *testing.T) {
+	t.Parallel()
 	session := &chatSession{
 		Kind: chatKindGraph,
 		Messages: []chatMessage{
@@ -926,6 +965,7 @@ func TestBuildChatPrompt_ExcludesProgressTranscript(t *testing.T) {
 
 // TestTrimChatPromptToTokenBudget_TrimsOldTurns ensures token budgeting removes oldest turns first.
 func TestTrimChatPromptToTokenBudget_TrimsOldTurns(t *testing.T) {
+	t.Parallel()
 	prompt := strings.Join([]string{
 		"You are a Hylla graph assistant.",
 		"",
@@ -958,6 +998,7 @@ func TestTrimChatPromptToTokenBudget_TrimsOldTurns(t *testing.T) {
 
 // TestChatFailureDetails_ObjectModeError verifies chat failure guidance for structured output parser errors.
 func TestChatFailureDetails_ObjectModeError(t *testing.T) {
+	t.Parallel()
 	lines := chatFailureDetails(fmt.Errorf("graph chat tool loop failed: failed to parse object: no tool call generated"))
 	if len(lines) < 3 {
 		t.Fatalf("expected detailed guidance lines, got %#v", lines)
@@ -972,6 +1013,7 @@ func TestChatFailureDetails_ObjectModeError(t *testing.T) {
 
 // TestChatFailureDetails_ContextWindowError verifies explicit context window guidance for token-limit failures.
 func TestChatFailureDetails_ContextWindowError(t *testing.T) {
+	t.Parallel()
 	lines := chatFailureDetails(fmt.Errorf("graph chat tool loop failed: provider context window exceeded: maximum context length reached"))
 	if len(lines) < 3 {
 		t.Fatalf("expected context window guidance, got %#v", lines)
@@ -983,6 +1025,7 @@ func TestChatFailureDetails_ContextWindowError(t *testing.T) {
 
 // TestChatSetupScreen_GraphDefaultSelection ensures a single graph is preselected.
 func TestChatSetupScreen_GraphDefaultSelection(t *testing.T) {
+	t.Parallel()
 	service := newStubServiceForTUI(t)
 	service.mcpInstances = []MCPInstance{{ID: "mcp-1", ListenAddr: ":8090", Endpoint: "/mcp", GraphRefs: []string{"local"}}}
 	screen := newChatSetup(service, newChatStore(), chatKindGraph, "guide").(*chatSetupScreen)

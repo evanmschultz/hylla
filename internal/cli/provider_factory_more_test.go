@@ -56,6 +56,7 @@ func TestBuildEmbeddingProvider_RegistryOpenAI(t *testing.T) {
 
 // TestBuildRegistryProvider_Errors verifies registry validation errors.
 func TestBuildRegistryProvider_Errors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		ref    string
@@ -151,6 +152,7 @@ func TestBuildFantasyProvider_AnthropicEmbeddingUnsupported(t *testing.T) {
 
 // TestBuildFantasyProvider_GoogleVertex verifies Google vertex configuration.
 func TestBuildFantasyProvider_GoogleVertex(t *testing.T) {
+	t.Parallel()
 	config := core.DefaultConfig()
 	config.Providers = core.ProviderRegistry{
 		"google": {
@@ -177,6 +179,7 @@ func TestBuildFantasyProvider_GoogleVertex(t *testing.T) {
 
 // TestBuildFantasyProvider_OpenRouterBaseURLError verifies openrouter base url validation.
 func TestBuildFantasyProvider_OpenRouterBaseURLError(t *testing.T) {
+	t.Parallel()
 	config := core.DefaultConfig()
 	config.Providers = core.ProviderRegistry{
 		"router": {Driver: providerDriverFantasy, Type: providerTypeOpenRouter, BaseURL: "https://example.com"},
@@ -189,6 +192,7 @@ func TestBuildFantasyProvider_OpenRouterBaseURLError(t *testing.T) {
 
 // TestResolveSummaryProviderRef_Override verifies registry overrides.
 func TestResolveSummaryProviderRef_Override(t *testing.T) {
+	t.Parallel()
 	config := core.DefaultConfig()
 	config.Providers = core.ProviderRegistry{
 		"primary": {Driver: providerDriverFantasy, Type: providerTypeOpenAI},
@@ -204,6 +208,7 @@ func TestResolveSummaryProviderRef_Override(t *testing.T) {
 
 // TestResolveSummaryProviderRef_Missing verifies missing registry entries error.
 func TestResolveSummaryProviderRef_Missing(t *testing.T) {
+	t.Parallel()
 	config := core.DefaultConfig()
 	config.Enrichment.ProviderRef = "missing"
 	if _, err := resolveSummaryProviderRef(inspectOptions{}, config); err == nil {
@@ -213,6 +218,7 @@ func TestResolveSummaryProviderRef_Missing(t *testing.T) {
 
 // TestResolveEmbeddingProviderRef_Missing verifies missing registry entries error.
 func TestResolveEmbeddingProviderRef_Missing(t *testing.T) {
+	t.Parallel()
 	config := core.DefaultConfig()
 	config.Embedding.ProviderRef = "missing"
 	if _, err := resolveEmbeddingProviderRef(config); err == nil {
@@ -222,6 +228,7 @@ func TestResolveEmbeddingProviderRef_Missing(t *testing.T) {
 
 // TestParseFantasyProviderOptions_Unsupported verifies unsupported provider options.
 func TestParseFantasyProviderOptions_Unsupported(t *testing.T) {
+	t.Parallel()
 	if _, err := parseFantasyProviderOptions("azure", false, map[string]any{"foo": "bar"}); err == nil {
 		t.Fatalf("expected provider options error")
 	}
@@ -229,6 +236,7 @@ func TestParseFantasyProviderOptions_Unsupported(t *testing.T) {
 
 // TestParseFantasyProviderOptions_Supported verifies supported options parsing.
 func TestParseFantasyProviderOptions_Supported(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		provider string
 		options  map[string]any
@@ -251,6 +259,7 @@ func TestParseFantasyProviderOptions_Supported(t *testing.T) {
 
 // TestParseFantasyProviderOptions_OpenAIResponses verifies OpenAI Responses options parsing.
 func TestParseFantasyProviderOptions_OpenAIResponses(t *testing.T) {
+	t.Parallel()
 	opts, err := parseFantasyProviderOptions(providerTypeOpenAI, true, map[string]any{
 		"strict_json_schema": true,
 		"max_tool_calls":     8,
@@ -265,6 +274,7 @@ func TestParseFantasyProviderOptions_OpenAIResponses(t *testing.T) {
 
 // TestResolveGoogleBackend_ProjectLocation verifies vertex enablement when project and location are set.
 func TestResolveGoogleBackend_ProjectLocation(t *testing.T) {
+	t.Parallel()
 	useVertex, err := resolveGoogleBackend(core.ProviderConfig{GoogleProject: "proj", GoogleLocation: "loc"})
 	if err != nil {
 		t.Fatalf("resolve google backend: %v", err)
@@ -276,6 +286,7 @@ func TestResolveGoogleBackend_ProjectLocation(t *testing.T) {
 
 // TestRequireAPIKeyWithEnv_Optional verifies optional key handling.
 func TestRequireAPIKeyWithEnv_Optional(t *testing.T) {
+	t.Parallel()
 	value, err := requireAPIKeyWithEnv("", "", false)
 	if err != nil {
 		t.Fatalf("require api key optional: %v", err)
@@ -287,6 +298,7 @@ func TestRequireAPIKeyWithEnv_Optional(t *testing.T) {
 
 // TestResolveObjectMode_Auto verifies supported object mode parsing.
 func TestResolveObjectMode_Auto(t *testing.T) {
+	t.Parallel()
 	mode, err := resolveObjectMode("auto")
 	if err != nil {
 		t.Fatalf("resolve object mode: %v", err)
@@ -298,6 +310,7 @@ func TestResolveObjectMode_Auto(t *testing.T) {
 
 // TestResolveObjectMode_DefaultJSON verifies empty values default to JSON mode.
 func TestResolveObjectMode_DefaultJSON(t *testing.T) {
+	t.Parallel()
 	mode, err := resolveObjectMode("")
 	if err != nil {
 		t.Fatalf("resolve object mode: %v", err)
