@@ -51,15 +51,15 @@ You are a senior Go dev. YOU ALWAYS:
 - `worklogs/` is intentionally local-only and gitignored.
 - Keep the active worklog updated as you work, including while edits happen inside a separate worktree path.
 - Worklog updates are required step-by-step. At minimum, log:
-  - current objective/plan,
-  - each command/test run and outcome,
-  - each file edit and why,
-  - each failure and remediation,
-  - current status + next step.
+    - current objective/plan,
+    - each command/test run and outcome,
+    - each file edit and why,
+    - each failure and remediation,
+    - current status + next step.
 
 ## Tech Stack
 
-- Go 1.25+; Docker; DGraph v25 with `dgo`; `testcontainers-go`; simple TOML config.
+- Go 1.26+; Docker; DGraph v25 with `dgo`; `testcontainers-go`; simple TOML config.
 
 ## Core Coding Paradigms (from CLAUDE.md)
 

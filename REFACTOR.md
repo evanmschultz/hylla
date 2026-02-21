@@ -31,6 +31,8 @@ Status: 2026-02-21 (working draft)
 - `brew upgrade hylla` updates core plus component manifests; installed components then update independently to latest compatible versions.
 - Component versions are independent (no lockstep version numbers).
 - External tools (`git`, Docker, etc.) are required only for workflows that need them.
+- Source topology for this refactor is one repository and one Go module.
+- Runtime/distribution topology is multi-binary via components/pakets.
 - TUI framework migration will be phased (no big-bang cutover).
 - Huh is a transitional dependency and is targeted for full removal from runtime paths.
 
@@ -82,6 +84,37 @@ The `core paket` explicitly excludes:
   - Supports Go local ingest + retrieval + management.
 - Profile D: `core` + `ingest` + multiple language pakets.
   - Supports mixed-language ingest based on installed capabilities.
+
+## Codebase Topology (Locked for Refactor)
+
+- Hylla remains a single repository as the source of truth for core, ingest, MCP, and language components.
+- Hylla remains a single Go module for this refactor horizon.
+- Multiple runtime binaries are built from `cmd/...`; each binary maps to a component capability surface.
+- Components/pakets are runtime packaging and capability units, not automatic Go module boundaries.
+- Shared implementation stays in `internal/...` packages to keep refactors cheap and prevent accidental public API lock-in.
+- Public package surfaces are introduced only when external compatibility guarantees are intentional and resourced.
+- Cross-component contracts are expressed through explicit interfaces/capability manifests, not implicit package coupling.
+- Package boundaries must stay acyclic and capability-oriented so language/runtime additions do not force core rewrites.
+
+## Module and Repository Split Policy (Future, Not Default)
+
+- Default policy: do not split into multiple modules or repos during this refactor unless split triggers are met.
+- Valid split triggers:
+  - Separate ownership/governance with different review/release control needs.
+  - Distinct security/compliance boundaries that require isolated CI, secrets, or access controls.
+  - Stable external API surface that needs independent semantic versioning and compatibility policy.
+  - Persistent dependency/version conflicts that cannot be resolved cleanly inside one module.
+  - Distinct lifecycle/SLA requirements where one subsystem must ship independently of core cadence.
+- Non-triggers (not enough reason alone):
+  - Binary count growth.
+  - Assumed future scale without current operational pain.
+  - Preference for conceptual neatness without measurable maintenance gain.
+- If a split trigger appears, require an explicit design decision record before splitting:
+  - Define ownership boundary.
+  - Define compatibility contract.
+  - Define release and rollback process.
+  - Define CI/test and support cost delta.
+  - Define migration plan for existing users/components.
 
 ## Architecture Refactor Target
 
@@ -380,6 +413,31 @@ Requirement: run a complete repository audit for additional hardcoded language g
 - Add scenario tests for capability-missing, component-outdated, and external-dep-missing paths in TUI/CLI/MCP.
 - Test component install/update rollback paths on every OS.
 - Keep local macOS development flow simple; rely on CI for authoritative non-mac validation.
+
+## CI and Test Strategy (Monomodule + Multi-Binary)
+
+- Keep monomodule developer ergonomics while scaling CI by scope and confidence tiers.
+- PR fast path (required on every PR):
+  - Run lint/format/static checks.
+  - Run tests for changed packages and directly impacted dependents.
+  - Build impacted binaries from `cmd/...`.
+  - Run focused capability smoke tests for touched component surfaces.
+- Extended path (scheduled and pre-release):
+  - Full repository tests across all packages.
+  - Full binary build matrix for macOS/Linux/Windows.
+  - Integration scenarios for retrieval-only, ingest-enabled, and mixed-component installs.
+  - Update/install/rollback scenario coverage.
+- Release gate (must pass before shipping):
+  - Full cross-OS matrix.
+  - Full TUI/CLI/MCP critical-path validation.
+  - Component compatibility and manifest verification.
+- CI optimization rules:
+  - Use package/test result caching aggressively.
+  - Partition long suites by package/component domain.
+  - Keep deterministic tests in required fast path; keep expensive full-suite coverage in scheduled/release tiers.
+- Testing policy objective:
+  - Avoid making every PR pay full matrix cost.
+  - Preserve confidence for component interoperability through scheduled and release-level full coverage.
 
 ## Refactor Workstreams and Definition of Done
 
