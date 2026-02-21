@@ -1,6 +1,6 @@
 # Hylla Refactor Plan (Core + Components + Pakets)
 
-Status: 2026-02-20 (working draft)
+Status: 2026-02-21 (working draft)
 
 ## North Star
 
@@ -31,6 +31,8 @@ Status: 2026-02-20 (working draft)
 - `brew upgrade hylla` updates core plus component manifests; installed components then update independently to latest compatible versions.
 - Component versions are independent (no lockstep version numbers).
 - External tools (`git`, Docker, etc.) are required only for workflows that need them.
+- TUI framework migration will be phased (no big-bang cutover).
+- Huh is a transitional dependency and is targeted for full removal from runtime paths.
 
 ## API Layer Rule (Locked)
 
@@ -218,6 +220,91 @@ The same uncertainty/review pipeline must be reusable for:
 - Format components (`tmpl`, etc.) can map files to parent language components or expose standalone parsing capability.
 - Semantic stages (definitions/references/types) are optional per component and capability-declared.
 
+## TUI Stack Migration (Bubble Tea/Bubbles/Lip Gloss v2 + Huh Removal)
+
+### Current TUI dependency state (2026-02-21 snapshot)
+
+- Mixed stack in-tree:
+  - `charm.land/lipgloss/v2` already used in CLI error rendering.
+  - Most TUI code still imports `github.com/charmbracelet/bubbletea`, `github.com/charmbracelet/bubbles`, and `github.com/charmbracelet/lipgloss`.
+  - TUI and interactive flows currently depend heavily on `github.com/charmbracelet/huh`.
+- Current footprint (approximate, repository scan):
+  - Bubble Tea imports in `internal/cli` + `internal/cli/tui`: 23 files.
+  - Bubbles imports: 9 files.
+  - Lip Gloss v1 imports: 6 files.
+  - Huh usage sites (`huh.`): ~391.
+  - Files importing Huh: 14.
+
+### Why Huh was adopted
+
+- Rapid delivery of multi-step forms/wizards without writing large custom state machines.
+- Declarative `Input`/`Select`/`Confirm` UX reduced implementation time for setup and config flows.
+- Good default form behavior for TUI-first workflows.
+
+### Why we are phasing Huh out
+
+- Huh is the primary blocker/risk point for full TUI stack migration to the v2 module family.
+- It adds an abstraction layer that limits custom interaction control in complex flows.
+- We want one consistent interactive layer (Bubble Tea + Bubbles) to reduce framework coupling.
+- Long-term maintainability and migration speed improve when forms use first-party Bubbles components directly.
+
+### Pros and cons of migrating now
+
+Pros:
+
+- Better alignment with current Charm v2 direction and terminal I/O model.
+- More explicit control over input/output/background/color handling in terminal and remote/SSH contexts.
+- Cleaner long-term architecture by removing mixed v1/v2 runtime dependencies.
+
+Cons:
+
+- Bubble Tea/Bubbles/Lip Gloss v2 are still in prerelease channels (RC/beta as of this date).
+- Huh v2 is not yet a stable tagged release, increasing integration risk if retained.
+- Migration touches many interactive surfaces and test fixtures, so churn is non-trivial.
+
+### Decision and execution approach
+
+- Decision: remove Huh from Hylla runtime paths in phases.
+- Decision: avoid a one-shot migration; keep behavior stable while replacing the form layer.
+- Decision: preserve existing keybindings and user flow semantics during migration.
+
+### Phased plan (locked direction)
+
+Phase 1: isolate form interactions behind Hylla-owned interfaces.
+
+- Introduce internal form abstractions so screens do not depend directly on Huh APIs.
+- Preserve current UX while reducing direct coupling.
+
+Phase 2: replace Huh flows with Bubbles-native implementations.
+
+- Migrate `inspect`, `inspect version`, `dgraph`, env entry, and interactive menu/status forms first.
+- Keep chat and process management behaviors unchanged from user perspective.
+
+Phase 3: complete TUI API migration to Bubble Tea/Bubbles/Lip Gloss v2.
+
+- Move imports to `charm.land/*/v2`.
+- Update model/view contracts and message handling where required.
+- Remove remaining v1-only assumptions and compatibility shims.
+
+Phase 4: decommission Huh dependency.
+
+- Remove Huh imports from runtime code.
+- Keep only temporary test helpers if needed during transition; then remove.
+- Drop Huh from `go.mod` once runtime is clean.
+
+Phase 5: hardening and regression validation.
+
+- Re-run TUI functional coverage and VHS scenario coverage.
+- Validate cross-OS behavior (macOS/Linux/Windows) in CI.
+- Confirm no user-visible regressions in setup, inspect, chat, and process management flows.
+
+### Huh decommission acceptance criteria
+
+- No runtime package imports `github.com/charmbracelet/huh`.
+- TUI/CLI interactive flows preserve existing behavior and keybindings.
+- Bubble Tea/Bubbles/Lip Gloss module usage is internally consistent (no mixed-runtime v1/v2 split in TUI path).
+- All TUI/MCP/CLI interaction tests and VHS coverage pass for migrated flows.
+
 ## Known Go-Coupled Code That Must Be Refactored
 
 These are concrete places where core is currently Go-specific and must move behind component/capability boundaries.
@@ -336,6 +423,15 @@ Done when:
 - Core has no direct dependency on Go parser/LSP DTOs.
 - Mixed supported/unsupported files behave per the acceptance matrix.
 
+### Workstream F: TUI stack migration + Huh decommission
+
+Done when:
+
+- All runtime TUI flows run without Huh.
+- TUI interactive forms are implemented with Hylla-owned abstractions over Bubbles primitives.
+- Bubble Tea/Bubbles/Lip Gloss usage is version-family consistent for the TUI runtime path.
+- Existing TUI behavior (menus, setup, inspect, chat, logs, shortcuts) is preserved and covered by tests/VHS.
+
 ## Open Decisions (Need Final Lock)
 
 - User-facing command defaults:
@@ -350,6 +446,9 @@ Done when:
 - Optional hardened build profile:
   - default shipping keeps TUI included.
   - optional build tag to strip TUI for minimal server images is non-default.
+- v2 timing policy for TUI framework dependencies:
+  - adopt prerelease versions now for faster convergence,
+  - or pin migration branch until the next stable release line.
 
 ---
 
