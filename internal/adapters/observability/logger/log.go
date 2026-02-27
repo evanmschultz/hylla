@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/log"
+	"github.com/muesli/termenv"
 
 	"github.com/evanmschultz/hylla/internal/ports"
 )
@@ -94,6 +95,14 @@ func (l *Logger) SetPrefix(prefix string) {
 		return
 	}
 	l.inner.SetPrefix(prefix)
+}
+
+// SetColorProfile forces the output color profile for text formatter rendering.
+func (l *Logger) SetColorProfile(profile termenv.Profile) {
+	if l == nil || l.inner == nil {
+		return
+	}
+	l.inner.SetColorProfile(profile)
 }
 
 // toCharmLevel maps port log levels to Charmbracelet log levels.

@@ -23,6 +23,7 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/muesli/termenv"
 )
 
 const (
@@ -728,12 +729,20 @@ func (s *tuiService) StartMCP(ctx context.Context, opts tui.MCPOptions) (*tui.MC
 	s.session.nextMCPID++
 	instanceID := fmt.Sprintf("mcp-%02d", s.session.nextMCPID)
 	logs := newLogBuffer(2000)
-	writer, logCloser, err := CombineLogOutputs(logs, s.runner.config.CLI.LogFile)
+	writer, logCloser, err := CombineInteractiveLogOutputs(logs, s.runner.config.CLI.LogFile)
 	if err != nil {
 		return nil, err
 	}
 	log := logger.New(writer)
+	log.SetColorProfile(termenv.ColorProfile())
+	if err := ApplyLogLevel(log, s.runner.config.CLI.LogLevel); err != nil {
+		if logCloser != nil {
+			_ = logCloser.Close()
+		}
+		return nil, fmt.Errorf("apply process log level: %w", err)
+	}
 	log.SetPrefix(instanceID)
+	log.Debug("tui mcp start phase", "phase", "build_runtime", "instance_id", instanceID)
 	s.logDebug("tui mcp start phase", "phase", "build_runtime", "instance_id", instanceID)
 	type runtimeResult struct {
 		runtime *mcpRuntime
@@ -775,6 +784,7 @@ func (s *tuiService) StartMCP(ctx context.Context, opts tui.MCPOptions) (*tui.MC
 		return nil, fmt.Errorf("mcp startup failed during listen address check: %w", err)
 	}
 	errCh := make(chan error, 1)
+	log.Debug("tui mcp start phase", "phase", "serve", "instance_id", instanceID, "listen_addr", runtime.listenAddr, "endpoint", runtime.endpoint)
 	s.logDebug("tui mcp start phase", "phase", "serve", "instance_id", instanceID, "listen_addr", runtime.listenAddr, "endpoint", runtime.endpoint)
 	go func() {
 		serveErr := runtime.httpServer.Start(runtime.listenAddr)
@@ -3418,11 +3428,18 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 	s.session.nextInspectID++
 	instanceID := fmt.Sprintf("inspect-%02d", s.session.nextInspectID)
 	logs := newLogBuffer(2000)
-	writer, logCloser, err := CombineLogOutputs(logs, s.runner.config.CLI.LogFile)
+	writer, logCloser, err := CombineInteractiveLogOutputs(logs, s.runner.config.CLI.LogFile)
 	if err != nil {
 		return nil, err
 	}
 	log := logger.New(writer)
+	log.SetColorProfile(termenv.ColorProfile())
+	if err := ApplyLogLevel(log, s.runner.config.CLI.LogLevel); err != nil {
+		if logCloser != nil {
+			_ = logCloser.Close()
+		}
+		return nil, fmt.Errorf("apply process log level: %w", err)
+	}
 	log.SetPrefix(instanceID)
 	runner := NewRunner(log, s.runner.storage, s.runner.config, s.runner.schema, s.runner.options)
 	options := inspectOptionsFromPlan(plan)

@@ -102,13 +102,18 @@ Notes:
 
 In workspace process logs mode:
 
+- The log viewport is scoped to the currently selected process (for example
+  `mcp-01`), not the full global runtime log stream.
 - `/` focuses the text filter input.
 - `ctrl+o` opens the log-level filter modal.
+- Log-level filters default to all levels enabled (`info`, `warn`, `error`,
+  `debug`, `fatal`, and `other`).
 - In the log-level modal:
   - `space` toggles the selected row,
   - `enter` applies staged changes,
   - `esc` cancels staged changes.
-- `ctrl+y` copies only the currently visible filtered lines.
+- `ctrl+y` copies only the currently visible filtered lines, and strips ANSI
+  color/style escape sequences from clipboard text.
 
 The footer intentionally keeps hints concise. A fuller context-aware `?` shortcut
 reference is planned so users can discover focused commands without crowding the

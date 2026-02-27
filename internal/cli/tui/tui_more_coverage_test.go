@@ -161,6 +161,44 @@ func TestChatScreen_ShortcutsProcessLogsContext(t *testing.T) {
 	}
 }
 
+// TestChatScreen_ProcessSelectionLoadsSnapshotWithoutChangeSignal verifies selecting a different process reloads buffered logs even without a change event.
+func TestChatScreen_ProcessSelectionLoadsSnapshotWithoutChangeSignal(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{
+			ID:     "mcp-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: "2026-02-27T15:12:58-07:00 INFO mcp-01: first",
+			},
+		},
+		{
+			ID:     "mcp-02",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: "2026-02-27T15:12:59-07:00 WARN mcp-02: second",
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+
+	screen.selectProcess("mcp", "mcp-01")
+	if !strings.Contains(screen.filteredProcessLogText, "mcp-01: first") {
+		t.Fatalf("expected first process logs, got %q", screen.filteredProcessLogText)
+	}
+
+	screen.selectProcess("mcp", "mcp-02")
+	if !strings.Contains(screen.filteredProcessLogText, "mcp-02: second") {
+		t.Fatalf("expected second process logs, got %q", screen.filteredProcessLogText)
+	}
+	if strings.Contains(screen.filteredProcessLogText, "mcp-01: first") {
+		t.Fatalf("expected previous process logs to be replaced, got %q", screen.filteredProcessLogText)
+	}
+}
+
 // TestChatScreen_ProcessLogsFilterInput verifies logs mode renders and applies in-memory filter input.
 func TestChatScreen_ProcessLogsFilterInput(t *testing.T) {
 	t.Parallel()
@@ -255,6 +293,54 @@ func TestChatScreen_ProcessLogsCopyFiltered(t *testing.T) {
 	}
 	if !strings.Contains(screen.logsCopyStatus, "Copied 2 lines") {
 		t.Fatalf("expected copy success status, got %q", screen.logsCopyStatus)
+	}
+}
+
+// TestChatScreen_ProcessLogsCopyFiltered_StripsANSI verifies ctrl+y copies plain text without ANSI styling sequences.
+func TestChatScreen_ProcessLogsCopyFiltered_StripsANSI(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{
+			ID:     "mcp-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: strings.Join([]string{
+					"2026-02-27T15:42:59-07:00 \x1b[1;38;5;86mINFO\x1b[0m mcp-01: colored line",
+					"2026-02-27T15:42:59-07:00 \x1b[1;38;5;63mDEBU\x1b[0m mcp-01: colored debug",
+				}, "\n"),
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("mcp", "mcp-01")
+
+	copied := ""
+	screen.copyLogsFn = func(text string) error {
+		copied = text
+		return nil
+	}
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyCtrlY})
+	if cmd == nil {
+		t.Fatalf("expected copy command")
+	}
+	msg := cmd()
+	if msg == nil {
+		t.Fatalf("expected copy result message")
+	}
+	_, _ = screen.Update(msg)
+
+	if strings.Contains(copied, "\x1b[") {
+		t.Fatalf("expected copied text without ANSI escapes, got %q", copied)
+	}
+	if !strings.Contains(copied, "INFO mcp-01: colored line") {
+		t.Fatalf("expected visible info text to remain, got %q", copied)
+	}
+	if !strings.Contains(copied, "DEBU mcp-01: colored debug") {
+		t.Fatalf("expected visible debug text to remain, got %q", copied)
 	}
 }
 
@@ -571,6 +657,87 @@ func TestChatScreen_ProcessLogsFilterModalCancel(t *testing.T) {
 	}
 	if screen.filteredProcessLogLines != 0 {
 		t.Fatalf("expected no fuzzy match after cancel, got %d lines", screen.filteredProcessLogLines)
+	}
+}
+
+// TestDetectProcessLogLevel_TokenParsing verifies level parsing uses the level token, not arbitrary substrings.
+func TestDetectProcessLogLevel_TokenParsing(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		line string
+		want processLogLevel
+	}{
+		{
+			name: "info token",
+			line: "2026-02-27T15:12:58-07:00 INFO mcp-01: started",
+			want: processLogLevelInfo,
+		},
+		{
+			name: "debug token with notifications payload",
+			line: "2026-02-27T15:06:09-07:00 DEBU mcp-01: mcp http request rpc_method=notifications/initialized",
+			want: processLogLevelDebug,
+		},
+		{
+			name: "ansi debug token with notifications payload",
+			line: "2026-02-27T15:06:09-07:00 \x1b[1;94mDEBU\x1b[0m \x1b[1;2mmcp-01:\x1b[0m mcp http request rpc_method=notifications/initialized",
+			want: processLogLevelDebug,
+		},
+		{
+			name: "notifications text without level token",
+			line: "rpc_method=notifications/initialized",
+			want: processLogLevelOther,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := detectProcessLogLevel(testCase.line); got != testCase.want {
+				t.Fatalf("detectProcessLogLevel(%q) = %v, want %v", testCase.line, got, testCase.want)
+			}
+		})
+	}
+}
+
+// TestChatScreen_ProcessLogsFilter_DebugNotMisclassifiedAsInfo verifies DEBUG lines containing "notifications" survive INFO-only toggles.
+func TestChatScreen_ProcessLogsFilter_DebugNotMisclassifiedAsInfo(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{
+			ID:     "mcp-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: strings.Join([]string{
+					"2026-02-27T15:12:58-07:00 INFO mcp-01: started",
+					"2026-02-27T15:12:59-07:00 DEBU mcp-01: mcp http request rpc_method=notifications/initialized",
+				}, "\n"),
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("mcp", "mcp-01")
+	screen.refreshActiveProcess()
+
+	screen.logsLevelFilters = processLogLevelFilters{
+		ShowInfo:  false,
+		ShowWarn:  false,
+		ShowError: false,
+		ShowDebug: true,
+		ShowFatal: false,
+		ShowOther: false,
+	}
+	screen.applyProcessLogFilter(true)
+
+	if screen.filteredProcessLogLines != 1 {
+		t.Fatalf("filtered lines = %d, want 1", screen.filteredProcessLogLines)
+	}
+	if !strings.Contains(screen.filteredProcessLogText, "DEBU mcp-01") {
+		t.Fatalf("expected debug line to remain visible, got %q", screen.filteredProcessLogText)
+	}
+	if strings.Contains(screen.filteredProcessLogText, "INFO mcp-01") {
+		t.Fatalf("expected info line to be filtered out, got %q", screen.filteredProcessLogText)
 	}
 }
 

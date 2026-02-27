@@ -131,3 +131,69 @@ func TestCombineLogOutputs_InvalidPath(t *testing.T) {
 		t.Fatalf("expected error for invalid path")
 	}
 }
+
+// TestCombineInteractiveLogOutputs_FileStripsANSI verifies file logs persist plain text while primary keeps ANSI.
+func TestCombineInteractiveLogOutputs_FileStripsANSI(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "logs", "hylla.log")
+	var primary strings.Builder
+
+	writer, closer, err := CombineInteractiveLogOutputs(&primary, logPath)
+	if err != nil {
+		t.Fatalf("combineInteractiveLogOutputs: %v", err)
+	}
+	if closer == nil {
+		t.Fatalf("expected closer")
+	}
+	t.Cleanup(func() { _ = closer.Close() })
+
+	line := "prefix \x1b[31mred\x1b[0m value\n"
+	if _, err := writer.Write([]byte(line)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if !strings.Contains(primary.String(), "\x1b[31mred\x1b[0m") {
+		t.Fatalf("expected ANSI content in primary output, got %q", primary.String())
+	}
+
+	content, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read file: %v", err)
+	}
+	fileText := string(content)
+	if strings.Contains(fileText, "\x1b[") {
+		t.Fatalf("expected stripped ANSI in file output, got %q", fileText)
+	}
+	if !strings.Contains(fileText, "prefix red value") {
+		t.Fatalf("expected plain text content in file output, got %q", fileText)
+	}
+}
+
+// TestCombineInteractiveLogOutputs_FileOnly verifies ANSI stripping still occurs without a primary writer.
+func TestCombineInteractiveLogOutputs_FileOnly(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "hylla.log")
+
+	writer, closer, err := CombineInteractiveLogOutputs(nil, logPath)
+	if err != nil {
+		t.Fatalf("combineInteractiveLogOutputs: %v", err)
+	}
+	if closer == nil {
+		t.Fatalf("expected closer")
+	}
+	t.Cleanup(func() { _ = closer.Close() })
+
+	if _, err := writer.Write([]byte("\x1b[1mhello\x1b[0m\n")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	content, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read file: %v", err)
+	}
+	fileText := string(content)
+	if strings.Contains(fileText, "\x1b[") {
+		t.Fatalf("expected stripped ANSI in file output, got %q", fileText)
+	}
+	if !strings.Contains(fileText, "hello") {
+		t.Fatalf("expected plain text content in file output, got %q", fileText)
+	}
+}

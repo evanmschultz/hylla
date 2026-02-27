@@ -13,6 +13,7 @@ import (
 
 	"github.com/charmbracelet/huh"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/muesli/termenv"
 
 	"github.com/evanmschultz/hylla/internal/adapters/observability/logger"
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -106,11 +107,18 @@ func (s *interactiveSession) startMCPServer(ctx context.Context, options mcpOpti
 	s.nextServerID++
 	instanceID := fmt.Sprintf("mcp-%02d", s.nextServerID)
 	logs := newLogBuffer(2000)
-	writer, logCloser, err := CombineLogOutputs(logs, s.runner.config.CLI.LogFile)
+	writer, logCloser, err := CombineInteractiveLogOutputs(logs, s.runner.config.CLI.LogFile)
 	if err != nil {
 		return nil, err
 	}
 	log := logger.New(writer)
+	log.SetColorProfile(termenv.ColorProfile())
+	if err := ApplyLogLevel(log, s.runner.config.CLI.LogLevel); err != nil {
+		if logCloser != nil {
+			_ = logCloser.Close()
+		}
+		return nil, fmt.Errorf("apply process log level: %w", err)
+	}
 	log.SetPrefix(instanceID)
 	log.Info("interactive mcp start requested", "listen_addr", options.ListenAddr, "endpoint", options.EndpointPath, "graph_refs", options.GraphRefs)
 	runtime, err := s.runner.buildMCPRuntime(ctx, options, log)

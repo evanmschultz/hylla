@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
@@ -670,7 +671,7 @@ func (c *chatScreen) copyFilteredLogsCmd() tea.Cmd {
 	if c == nil {
 		return nil
 	}
-	text := c.filteredProcessLogText
+	text := stripProcessLogCopyText(c.filteredProcessLogText)
 	lines := c.filteredProcessLogLines
 	copyFn := c.copyLogsFn
 	if copyFn == nil {
@@ -682,6 +683,11 @@ func (c *chatScreen) copyFilteredLogsCmd() tea.Cmd {
 		}
 		return processLogsCopiedMsg{CopiedLines: lines, Err: copyFn(text)}
 	}
+}
+
+// stripProcessLogCopyText removes ANSI control sequences before clipboard copy.
+func stripProcessLogCopyText(text string) string {
+	return ansi.Strip(text)
 }
 
 // handleProcessLogsCopied stores user-facing copy feedback for logs mode.
@@ -1111,13 +1117,23 @@ func (c *chatScreen) syncActiveProcessFromList() {
 		c.resetProcessLogsState()
 		return
 	}
-	if strings.TrimSpace(item.id) == "" {
+	kind := strings.TrimSpace(item.kind)
+	id := strings.TrimSpace(item.id)
+	if id == "" {
 		c.resetProcessLogsState()
 		return
 	}
-	c.activeProcessKind = strings.TrimSpace(item.kind)
-	c.activeProcessID = strings.TrimSpace(item.id)
+	selectionChanged := c.activeProcessKind != kind || c.activeProcessID != id
+	c.activeProcessKind = kind
+	c.activeProcessID = id
 	c.activeProcessLogs = item.logs
+	if selectionChanged && c.activeProcessLogs != nil {
+		// Reload from the selected process snapshot immediately; the new buffer may
+		// have historical lines but no recent change signal.
+		c.rawProcessLogLines = splitProcessLogLines(c.activeProcessLogs.String())
+		c.applyProcessLogFilter(true)
+		return
+	}
 	c.refreshActiveProcess()
 }
 
@@ -1295,21 +1311,46 @@ func (c *chatScreen) applyProcessLogFilter(atBottom bool) {
 
 // detectProcessLogLevel classifies one log line into a coarse level bucket.
 func detectProcessLogLevel(line string) processLogLevel {
-	upper := strings.ToUpper(line)
-	switch {
-	case strings.Contains(upper, "INFO"):
-		return processLogLevelInfo
-	case strings.Contains(upper, "WARN"):
-		return processLogLevelWarn
-	case strings.Contains(upper, "ERRO"), strings.Contains(upper, "ERROR"):
-		return processLogLevelError
-	case strings.Contains(upper, "DEBU"), strings.Contains(upper, "DEBUG"):
-		return processLogLevelDebug
-	case strings.Contains(upper, "FATA"), strings.Contains(upper, "FATAL"):
-		return processLogLevelFatal
-	default:
+	clean := strings.TrimSpace(ansi.Strip(line))
+	if clean == "" {
 		return processLogLevelOther
 	}
+	fields := strings.Fields(strings.ToUpper(clean))
+	limit := len(fields)
+	if limit > 8 {
+		limit = 8
+	}
+	for i := 0; i < limit; i++ {
+		token := trimProcessLogLevelToken(fields[i])
+		level, ok := processLogLevelFromToken(token)
+		if ok {
+			return level
+		}
+	}
+	return processLogLevelOther
+}
+
+// processLogLevelFromToken maps one normalized token to a known level bucket.
+func processLogLevelFromToken(token string) (processLogLevel, bool) {
+	switch token {
+	case "INFO":
+		return processLogLevelInfo, true
+	case "WARN", "WARNING":
+		return processLogLevelWarn, true
+	case "ERRO", "ERROR":
+		return processLogLevelError, true
+	case "DEBU", "DEBUG":
+		return processLogLevelDebug, true
+	case "FATA", "FATAL":
+		return processLogLevelFatal, true
+	default:
+		return processLogLevelOther, false
+	}
+}
+
+// trimProcessLogLevelToken trims punctuation around candidate level tokens.
+func trimProcessLogLevelToken(token string) string {
+	return strings.Trim(token, "[](){}<>,.:;\"'`")
 }
 
 // processLogTextMatches reports whether one line matches the active text query and mode.
