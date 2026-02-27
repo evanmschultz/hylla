@@ -199,6 +199,24 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
     - Long-running tasks return task IDs + MCP progress notifications
     - Enrichment modes: `structural_only`, `embeddings_only`, `full_enrichment`
     - Single `hylla` binary with `mcp` subcommand; optional `hylla-mcp` shim
+    - Product surfaces: two MCP surfaces in docs and UX:
+      - `remote MCP` (Hylla-managed, auth-protected)
+      - `local-dev MCP` (user-managed)
+    - Optional local remote-proxy/bridge is implementation detail, not a third product surface.
+    - Context-load baseline:
+      - stateless endpoints with startup tool-profile selection (preset/custom),
+      - recommendation to run multiple narrow-scope endpoints.
+    - MCP-native dynamic catalog baseline (implement now):
+      - `tools/list` pagination for large tool catalogs,
+      - `notifications/tools/list_changed` on effective tool-catalog changes.
+    - Compatibility baseline:
+      - clients with live refresh update in-session,
+      - clients without live refresh re-sync on reconnect/startup.
+    - Security baseline:
+      - tool filtering/list visibility is not authorization,
+      - enforce auth/capability checks on `tools/call`.
+    - Future checkpoint (advanced adaptive/deferred flows only):
+      - before adding client-specific intent-adaptive/deferred loading layers, re-check MCP standards and real client adoption (including Codex/OpenAI and Anthropic) and only implement approaches that are common/stable at that time.
 
 ### Notes
 

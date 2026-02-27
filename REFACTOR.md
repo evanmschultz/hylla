@@ -33,6 +33,21 @@ Status: 2026-02-21 (working draft)
 - External tools (`git`, Docker, etc.) are required only for workflows that need them.
 - Source topology for this refactor is one repository and one Go module.
 - Runtime/distribution topology is multi-binary via components/pakets.
+- Local MCP transport remains stateless.
+- User-facing MCP surfaces are two:
+  - `remote MCP` (Hylla-managed, auth-protected).
+  - `local-dev MCP` (user-managed for local graph/dev workflows).
+- Any optional local remote-proxy/bridge is an implementation detail, not a third product surface.
+- Local MCP tool exposure is selected at MCP startup (TUI/CLI) via presets/groups.
+- Running multiple local MCP endpoints with different tool profiles is the default strategy for reducing agent context load.
+- Managed remote MCP is a separate surface (not user-managed locally) and exposes a limited remote-first toolset.
+- MCP-native dynamic discovery/update support is in scope now:
+  - `tools/list` pagination support.
+  - `notifications/tools/list_changed` when effective tool availability changes.
+- Tool visibility is not authorization; tool call authorization/capability enforcement happens server-side at call time.
+- Client compatibility fallback is required:
+  - clients with live refresh support benefit immediately from dynamic updates,
+  - clients without live refresh still work via startup/reconnect tool discovery.
 - TUI framework migration will be phased (no big-bang cutover).
 - Huh is a transitional dependency and is targeted for full removal from runtime paths.
 
@@ -49,7 +64,7 @@ The `core paket` always includes:
 
 - Main `hylla` binary with TUI + CLI routing.
 - Retrieval API client logic.
-- Retrieval MCP server/runtime.
+- Local MCP runtime/launcher with profile-based tool exposure.
 - Remote auth/session handling.
 - Component inventory + manifest validation.
 - Capability registry and command gating.
@@ -77,13 +92,50 @@ The `core paket` explicitly excludes:
 ## Supported Installation Profiles (Target)
 
 - Profile A: `core` only.
-  - Supports remote retrieval + retrieval MCP only.
+  - Supports remote retrieval and local retrieval-only MCP profiles.
 - Profile B: `core` + `ingest`.
   - Supports graph management operations, but only for installed language components.
 - Profile C: `core` + `ingest` + `go`.
   - Supports Go local ingest + retrieval + management.
 - Profile D: `core` + `ingest` + multiple language pakets.
   - Supports mixed-language ingest based on installed capabilities.
+
+## MCP Endpoint and Tool-Profile Strategy (Locked for Refactor)
+
+- Treat local and remote MCP as separate surfaces with separate operational models.
+- Use a shared protocol contract across both surfaces, but keep operational/security boundaries distinct.
+- Local MCP (user-managed, TUI/CLI launched):
+  - Uses stateless Streamable HTTP.
+  - Requires tool-profile selection at server creation time.
+  - Supports sensible presets for quick startup plus explicit group selection for advanced users.
+  - Expected pattern for context control is multiple endpoints, each with intentionally narrow tool scope.
+- Remote MCP (managed service, not locally launched by users):
+  - Exposed by Hylla-managed infrastructure.
+  - May be consumed directly by clients or through an optional local bridge/proxy, but remains one remote MCP surface in product docs.
+  - Default toolset is intentionally limited to remote-safe retrieval and lightweight intake actions (for example repo-add requests).
+  - Does not require local TUI orchestration.
+- Dynamic tool-catalog behavior (required in this refactor):
+  - `tools/list` must support pagination for large catalogs.
+  - Servers must emit `notifications/tools/list_changed` when effective tool sets change (deploy rollout, config/profile change, auth/capability change).
+  - Stateless mode must return deterministic tool visibility based on request context (profile/auth/capabilities), without requiring sticky session state.
+  - If a client does not react to live list-changed notifications, behavior remains correct on reconnect/startup `tools/list`.
+- Security/correctness requirement:
+  - Tool filtering in `tools/list` reduces noise but is not a security boundary.
+  - Every `tools/call` must re-check auth/capability/dependency gates and return structured actionable errors on denial/missing prerequisites.
+- Local preset intent (minimum required set):
+  - `retrieval-min`: read/query/navigation tools only.
+  - `retrieval-plus`: retrieval-min + repo/graph discovery helpers.
+  - `dev-local`: retrieval + ingest/management tools when required pakets are installed.
+  - `custom`: explicit group selection.
+- Tool groups must map to capability contracts so unavailable pakets/deps fail with structured actionable errors.
+- TUI and CLI MCP creation flows must expose:
+  - preset shortcuts,
+  - custom group selection,
+  - clear warnings when selected groups depend on missing pakets or external deps.
+- Documentation requirement:
+  - Clearly recommend multiple MCP endpoints for context-window control.
+  - Provide concrete examples of endpoint profiles (for example one retrieval-only endpoint and one local-dev endpoint).
+  - Clarify that remote managed MCP is a separate surface from local MCP instances.
 
 ## Codebase Topology (Locked for Refactor)
 
@@ -490,6 +542,22 @@ Done when:
 - Bubble Tea/Bubbles/Lip Gloss usage is version-family consistent for the TUI runtime path.
 - Existing TUI behavior (menus, setup, inspect, chat, logs, shortcuts) is preserved and covered by tests/VHS.
 
+### Workstream G: MCP profile-scoped tool exposure
+
+Done when:
+
+- Local MCP creation (TUI/CLI) supports preset and custom tool-profile selection.
+- Stateless local MCP mode remains the default and is validated end-to-end.
+- Running multiple local MCP endpoints with different profiles is documented and covered by scenario tests.
+- Remote MCP is documented as a separate surface with limited default tool scope.
+- MCP `tools/list` pagination is implemented and validated for large tool catalogs.
+- MCP `notifications/tools/list_changed` emission is implemented for effective tool-catalog changes.
+- Compatibility fallback is validated:
+  - clients with live refresh update in-session,
+  - clients without live refresh recover correctly on reconnect/startup.
+- Server-side `tools/call` authorization/capability checks are enforced independent of list visibility.
+- Missing capability/paket/dependency behavior for selected tool groups returns structured actionable errors.
+
 ## Open Decisions (Need Final Lock)
 
 - User-facing command defaults:
@@ -507,6 +575,28 @@ Done when:
 - v2 timing policy for TUI framework dependencies:
   - adopt prerelease versions now for faster convergence,
   - or pin migration branch until the next stable release line.
+
+## Roadmap / Possible Future: Advanced Adaptive Tool Selection
+
+This section covers only post-refactor adaptive enhancements beyond the locked baseline above.
+
+- Baseline already in this refactor:
+  - profile-scoped endpoints,
+  - MCP-native dynamic list/update support (`tools/list` pagination + `tools/list_changed`),
+  - deterministic compatibility fallback for non-live-refresh clients.
+- Future scope (not baseline):
+  - intent-driven progressive tool reveal and client-orchestrated discovery flows,
+  - optional per-session adaptive tool planning layers on top of stateless profile baselines,
+  - deeper client-specific deferred-loading integrations when standards/client behavior become stable.
+- Future path to make MCP lighter and more adaptive (post-refactor):
+  - Keep startup minimal with profile-scoped endpoints and dynamic list/update baseline.
+  - Add telemetry on tool discovery payload sizes and planner prompt/tool-catalog token cost.
+  - Evaluate opt-in adaptive modes only after profile-scoped endpoints are stable:
+    - progressive tool reveal by intent/group,
+    - hybrid static+adaptive strategy with deterministic fallback,
+    - client compatibility fallback when live tool refresh is not supported.
+  - If adaptive mode is introduced later, keep static profile endpoints as the guaranteed baseline.
+  - At implementation kickoff for adaptive/deferred loading, re-run standards/adoption research (MCP spec + major MCP clients, including Codex/OpenAI and Anthropic) and only adopt paths that are demonstrably common and production-stable at that time.
 
 ---
 
