@@ -376,6 +376,10 @@ func (a *App) View() string {
 	}
 	view := trimTrailingWhitespaceLines(a.screen.View())
 	help := a.screen.Help()
+	helpLines := helpHeight(help)
+	if header := renderAppHeader(a.width, a.height, helpLines); header != "" {
+		view = header + "\n\n" + view
+	}
 	if help != "" {
 		view = view + "\n\n" + help
 	}
@@ -497,7 +501,7 @@ func (a *App) applyScreenSize() {
 	contentWidth, contentHeight := appContentSize(a.width, a.height)
 	a.screen.SetSize(contentWidth, contentHeight)
 	helpLines := helpHeight(a.screen.Help())
-	availableHeight := contentHeight - helpLines
+	availableHeight := contentHeight - helpLines - appHeaderReservedRows(a.width, a.height, helpLines)
 	if availableHeight < 1 {
 		availableHeight = 1
 	}
@@ -550,7 +554,9 @@ func applyOuterInset(view string, width int, height int) string {
 
 // handleModalResult routes modal outcomes to app-level or screen-level handlers.
 func (a *App) handleModalResult(msg modalResultMsg) (tea.Model, tea.Cmd) {
-	a.modal = nil
+	if !msg.KeepOpen {
+		a.modal = nil
+	}
 	switch msg.ID {
 	case modalIDQuit:
 		if msg.Confirmed {

@@ -161,6 +161,419 @@ func TestChatScreen_ShortcutsProcessLogsContext(t *testing.T) {
 	}
 }
 
+// TestChatScreen_ProcessLogsFilterInput verifies logs mode renders and applies in-memory filter input.
+func TestChatScreen_ProcessLogsFilterInput(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{
+			ID:     "mcp-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: strings.Join([]string{"INFO startup", "ERROR failed", "INFO healthy"}, "\n"),
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("mcp", "mcp-01")
+
+	view := screen.renderProcessLogs()
+	if !strings.Contains(view, "Filter logs:") {
+		t.Fatalf("expected logs filter input in process logs footer")
+	}
+	if strings.Contains(view, "(in-memory)") {
+		t.Fatalf("did not expect in-memory suffix in logs filter hint")
+	}
+	if got := screen.logsFilterInput.Placeholder; got != "substring" {
+		t.Fatalf("placeholder = %q, want substring", got)
+	}
+
+	_, _ = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	if !screen.logsFilterActive {
+		t.Fatalf("expected logs filter to become active")
+	}
+
+	_, _ = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("error")})
+	if screen.filteredProcessLogLines != 1 {
+		t.Fatalf("filtered lines = %d, want 1", screen.filteredProcessLogLines)
+	}
+	if screen.totalProcessLogLines != 3 {
+		t.Fatalf("total lines = %d, want 3", screen.totalProcessLogLines)
+	}
+	if !strings.Contains(strings.ToLower(screen.filteredProcessLogText), "error failed") {
+		t.Fatalf("expected filtered content to include error line")
+	}
+	if !strings.Contains(screen.processLogsStatusText(), "/ filter") {
+		t.Fatalf("expected status line to include slash filter hint")
+	}
+	if !strings.Contains(screen.processLogsStatusText(), "ctrl+o levels") {
+		t.Fatalf("expected status line to include filter-settings hint")
+	}
+}
+
+// TestChatScreen_ProcessLogsCopyFiltered verifies ctrl+y copies currently filtered logs.
+func TestChatScreen_ProcessLogsCopyFiltered(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{
+			ID:     "mcp-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: strings.Join([]string{"INFO startup", "ERROR failed", "ERROR retry"}, "\n"),
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("mcp", "mcp-01")
+
+	copied := ""
+	screen.copyLogsFn = func(text string) error {
+		copied = text
+		return nil
+	}
+
+	_, _ = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	_, _ = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("error")})
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyCtrlY})
+	if cmd == nil {
+		t.Fatalf("expected copy command")
+	}
+	msg := cmd()
+	if msg == nil {
+		t.Fatalf("expected copy result message")
+	}
+	_, _ = screen.Update(msg)
+
+	if strings.Count(copied, "ERROR") != 2 {
+		t.Fatalf("expected two filtered error lines to be copied, got %q", copied)
+	}
+	if !strings.Contains(screen.logsCopyStatus, "Copied 2 lines") {
+		t.Fatalf("expected copy success status, got %q", screen.logsCopyStatus)
+	}
+}
+
+// TestChatScreen_ProcessLogsFuzzyToggle verifies modal-driven fuzzy mode toggles matching behavior.
+func TestChatScreen_ProcessLogsFuzzyToggle(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{
+			ID:     "mcp-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: strings.Join([]string{"service startup completed", "WARN retry"}, "\n"),
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("mcp", "mcp-01")
+
+	_, _ = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	_, _ = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("srvc cmpltd")})
+	if screen.filteredProcessLogLines != 0 {
+		t.Fatalf("expected substring mode to miss fuzzy query, got %d lines", screen.filteredProcessLogLines)
+	}
+	_, _ = screen.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	if cmd == nil {
+		t.Fatalf("expected logs filter modal command")
+	}
+	msg := cmd()
+	open, ok := msg.(openModalMsg)
+	if !ok {
+		t.Fatalf("expected openModalMsg, got %T", msg)
+	}
+	if open.modal == nil || open.modal.id != modalIDLogsFilterSettings {
+		t.Fatalf("expected %s modal", modalIDLogsFilterSettings)
+	}
+
+	_, cmd = screen.Update(modalResultMsg{
+		ID:        modalIDLogsFilterSettings,
+		Confirmed: true,
+		Choice:    "logs-filter:toggle:mode",
+		Selection: 0,
+	})
+	if screen.logsMatchMode != processLogMatchSubstring {
+		t.Fatalf("expected live mode to remain substring until apply, got %s", screen.logsMatchMode.String())
+	}
+	if screen.filteredProcessLogLines != 0 {
+		t.Fatalf("expected no live filter change before apply, got %d lines", screen.filteredProcessLogLines)
+	}
+	if cmd == nil {
+		t.Fatalf("expected modal reopen command after toggle draft edit")
+	}
+
+	_, _ = screen.Update(modalResultMsg{
+		ID:        modalIDLogsFilterSettings,
+		Confirmed: true,
+		Choice:    "logs-filter:apply",
+	})
+	if screen.logsMatchMode != processLogMatchFuzzy {
+		t.Fatalf("expected fuzzy mode after apply, got %s", screen.logsMatchMode.String())
+	}
+	if screen.filteredProcessLogLines != 1 {
+		t.Fatalf("expected fuzzy mode to match one line after apply, got %d", screen.filteredProcessLogLines)
+	}
+}
+
+// TestChatScreen_ProcessLogsLevelToggles verifies modal level toggles trim visible lines.
+func TestChatScreen_ProcessLogsLevelToggles(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{
+			ID:     "mcp-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: strings.Join([]string{"INFO startup", "ERROR failed", "plain line"}, "\n"),
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("mcp", "mcp-01")
+
+	_, _ = screen.Update(modalResultMsg{
+		ID:        modalIDLogsFilterSettings,
+		Confirmed: true,
+		Choice:    "logs-filter:toggle:info",
+		Selection: 1,
+	})
+	if screen.filteredProcessLogLines != 3 {
+		t.Fatalf("expected no live level change before apply, got %d", screen.filteredProcessLogLines)
+	}
+	_, _ = screen.Update(modalResultMsg{
+		ID:        modalIDLogsFilterSettings,
+		Confirmed: true,
+		Choice:    "logs-filter:toggle:error",
+		Selection: 3,
+	})
+	_, _ = screen.Update(modalResultMsg{
+		ID:        modalIDLogsFilterSettings,
+		Confirmed: true,
+		Choice:    "logs-filter:toggle:other",
+		Selection: 6,
+	})
+	_, _ = screen.Update(modalResultMsg{
+		ID:        modalIDLogsFilterSettings,
+		Confirmed: true,
+		Choice:    "logs-filter:apply",
+	})
+	if screen.filteredProcessLogLines != 0 {
+		t.Fatalf("expected all three disabled levels to hide all lines, got %d lines", screen.filteredProcessLogLines)
+	}
+	if !strings.Contains(screen.logView.View(), "No log lines match the current filters.") {
+		t.Fatalf("expected no-match message after disabling visible levels")
+	}
+}
+
+// TestChatScreen_ProcessLogsFilterModalSelectionAdvance verifies toggle actions advance selection to the next row.
+func TestChatScreen_ProcessLogsFilterModalSelectionAdvance(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{
+			ID:     "mcp-01",
+			Status: "running",
+			Logs:   &stubLogBuffer{content: "INFO startup"},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("mcp", "mcp-01")
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	if cmd == nil {
+		t.Fatalf("expected filter modal open command")
+	}
+	msg := cmd()
+	open, ok := msg.(openModalMsg)
+	if !ok || open.modal == nil {
+		t.Fatalf("expected openModalMsg with modal, got %T", msg)
+	}
+	if open.modal.selection != 0 {
+		t.Fatalf("initial modal selection = %d, want 0", open.modal.selection)
+	}
+
+	_, cmd = screen.Update(modalResultMsg{
+		ID:        modalIDLogsFilterSettings,
+		Confirmed: true,
+		Choice:    "logs-filter:toggle:warn",
+		Selection: 2,
+		KeepOpen:  true,
+	})
+	if cmd == nil {
+		t.Fatalf("expected modal refresh command after toggle")
+	}
+	msg = cmd()
+	open, ok = msg.(openModalMsg)
+	if !ok || open.modal == nil {
+		t.Fatalf("expected openModalMsg with modal, got %T", msg)
+	}
+	if open.modal.selection != 3 {
+		t.Fatalf("refreshed modal selection = %d, want 3", open.modal.selection)
+	}
+}
+
+// TestModal_ProcessLogsFilterKeys verifies logs filter modal space/enter/esc semantics.
+func TestModal_ProcessLogsFilterKeys(t *testing.T) {
+	t.Parallel()
+	modal := newMenuModalWithSelection(
+		"Process log filters",
+		[]string{"Toggle match mode and visible log levels."},
+		[]modalOption{
+			{Label: "Match mode: substring", Value: "logs-filter:toggle:mode"},
+			{Label: "INFO level: on", Value: "logs-filter:toggle:info"},
+			{Label: "WARN level: on", Value: "logs-filter:toggle:warn"},
+		},
+		modalIDLogsFilterSettings,
+		1,
+	)
+	if modal == nil {
+		t.Fatalf("expected modal")
+	}
+
+	_, cmd := modal.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")})
+	if cmd == nil {
+		t.Fatalf("expected space command")
+	}
+	msg := cmd()
+	result, ok := msg.(modalResultMsg)
+	if !ok {
+		t.Fatalf("expected modalResultMsg, got %T", msg)
+	}
+	if !result.Confirmed || !result.KeepOpen || result.Choice != "logs-filter:toggle:info" || result.Selection != 1 {
+		t.Fatalf("unexpected space result: %#v", result)
+	}
+
+	_, cmd = modal.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatalf("expected enter command")
+	}
+	msg = cmd()
+	result, ok = msg.(modalResultMsg)
+	if !ok {
+		t.Fatalf("expected modalResultMsg, got %T", msg)
+	}
+	if !result.Confirmed || result.KeepOpen || result.Choice != "logs-filter:apply" {
+		t.Fatalf("unexpected enter result: %#v", result)
+	}
+
+	_, cmd = modal.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if cmd == nil {
+		t.Fatalf("expected esc command")
+	}
+	msg = cmd()
+	result, ok = msg.(modalResultMsg)
+	if !ok {
+		t.Fatalf("expected modalResultMsg, got %T", msg)
+	}
+	if result.Confirmed {
+		t.Fatalf("expected esc to cancel, got %#v", result)
+	}
+}
+
+// TestChatScreen_ProcessLogsFilterModalReset verifies reset restores default mode and level toggles.
+func TestChatScreen_ProcessLogsFilterModalReset(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{
+			ID:     "mcp-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: strings.Join([]string{"INFO startup", "DEBUG trace"}, "\n"),
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("mcp", "mcp-01")
+
+	_, _ = screen.Update(modalResultMsg{ID: modalIDLogsFilterSettings, Confirmed: true, Choice: "logs-filter:toggle:mode", Selection: 0})
+	_, _ = screen.Update(modalResultMsg{ID: modalIDLogsFilterSettings, Confirmed: true, Choice: "logs-filter:toggle:info", Selection: 1})
+	_, _ = screen.Update(modalResultMsg{ID: modalIDLogsFilterSettings, Confirmed: true, Choice: "logs-filter:apply"})
+	if screen.logsMatchMode != processLogMatchFuzzy {
+		t.Fatalf("expected fuzzy mode after staged apply")
+	}
+	if screen.logsLevelFilters.ShowInfo {
+		t.Fatalf("expected INFO to be disabled after staged apply")
+	}
+
+	_, _ = screen.Update(modalResultMsg{ID: modalIDLogsFilterSettings, Confirmed: true, Choice: "logs-filter:reset", Selection: 7})
+	_, _ = screen.Update(modalResultMsg{ID: modalIDLogsFilterSettings, Confirmed: true, Choice: "logs-filter:apply"})
+	if screen.logsMatchMode != processLogMatchSubstring {
+		t.Fatalf("expected reset to restore substring mode, got %s", screen.logsMatchMode.String())
+	}
+	if !screen.logsLevelFilters.ShowInfo || !screen.logsLevelFilters.ShowDebug {
+		t.Fatalf("expected reset to re-enable all levels")
+	}
+}
+
+// TestChatScreen_ProcessLogsFilterModalCancel verifies esc/cancel discards pending draft edits.
+func TestChatScreen_ProcessLogsFilterModalCancel(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{
+			ID:     "mcp-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: strings.Join([]string{"service startup completed", "WARN retry"}, "\n"),
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("mcp", "mcp-01")
+
+	_, _ = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	_, _ = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("srvc cmpltd")})
+	if screen.filteredProcessLogLines != 0 {
+		t.Fatalf("expected no match in substring mode before modal edits")
+	}
+	_, _ = screen.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	_, _ = screen.Update(modalResultMsg{
+		ID:        modalIDLogsFilterSettings,
+		Confirmed: true,
+		Choice:    "logs-filter:toggle:mode",
+		Selection: 0,
+	})
+	if screen.logsMatchMode != processLogMatchSubstring {
+		t.Fatalf("expected live mode unchanged before apply")
+	}
+	_, _ = screen.Update(modalResultMsg{
+		ID:        modalIDLogsFilterSettings,
+		Confirmed: false,
+		Selection: 0,
+	})
+	_, _ = screen.Update(modalResultMsg{
+		ID:        modalIDLogsFilterSettings,
+		Confirmed: true,
+		Choice:    "logs-filter:apply",
+	})
+	if screen.logsMatchMode != processLogMatchSubstring {
+		t.Fatalf("expected cancel to preserve prior mode, got %s", screen.logsMatchMode.String())
+	}
+	if screen.filteredProcessLogLines != 0 {
+		t.Fatalf("expected no fuzzy match after cancel, got %d lines", screen.filteredProcessLogLines)
+	}
+}
+
 // TestChatScreen_SidebarGeometryStableAcrossContent verifies sidebar pane widths stay fixed regardless of list content.
 func TestChatScreen_SidebarGeometryStableAcrossContent(t *testing.T) {
 	t.Parallel()

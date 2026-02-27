@@ -22,6 +22,15 @@ var (
 	keyCtrlKHome    = key.NewBinding(key.WithKeys("ctrl+k"), key.WithHelp("ctrl+k", "home"))
 	keyManage       = key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "manage"))
 	keyKill         = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "close/stop"))
+	keyLogsFilter   = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter logs"))
+	keyLogsOptions  = key.NewBinding(
+		key.WithKeys("ctrl+o"),
+		key.WithHelp("ctrl+o", "log levels"),
+	)
+	keyLogsCopy = key.NewBinding(
+		key.WithKeys("ctrl+y"),
+		key.WithHelp("ctrl+y", "copy logs"),
+	)
 )
 
 // matchesBackKey reports whether a key should trigger a back action.

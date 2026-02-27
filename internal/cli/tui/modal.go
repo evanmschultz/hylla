@@ -13,6 +13,10 @@ type modalResultMsg struct {
 	ID        string
 	Confirmed bool
 	Choice    string
+	// KeepOpen keeps the modal visible after dispatching the result.
+	KeepOpen bool
+	// Selection reports the active menu index when the result was emitted.
+	Selection int
 }
 
 // modalKind identifies the interactive behavior of one modal instance.
@@ -92,6 +96,22 @@ func newMenuModal(title string, body []string, options []modalOption, id string)
 	}
 }
 
+// newMenuModalWithSelection builds a selectable menu modal with an initial selection.
+func newMenuModalWithSelection(title string, body []string, options []modalOption, id string, selection int) *modal {
+	m := newMenuModal(title, body, options, id)
+	if m == nil || len(m.options) == 0 {
+		return m
+	}
+	if selection < 0 {
+		selection = 0
+	}
+	if selection >= len(m.options) {
+		selection = len(m.options) - 1
+	}
+	m.selection = selection
+	return m
+}
+
 // Update processes input for the modal.
 func (m *modal) Update(msg tea.Msg) (*modal, tea.Cmd) {
 	if m == nil {
@@ -154,7 +174,33 @@ func (m *modal) updateMenu(msg tea.KeyMsg) (*modal, tea.Cmd) {
 		if m.selection < len(m.options)-1 {
 			m.selection++
 		}
+	case " ":
+		if m.id == modalIDLogsFilterSettings {
+			if len(m.options) == 0 || m.selection < 0 || m.selection >= len(m.options) {
+				return m, nil
+			}
+			choice := strings.TrimSpace(m.options[m.selection].Value)
+			return m, func() tea.Msg {
+				return modalResultMsg{
+					ID:        m.id,
+					Confirmed: true,
+					Choice:    choice,
+					KeepOpen:  true,
+					Selection: m.selection,
+				}
+			}
+		}
 	case "enter":
+		if m.id == modalIDLogsFilterSettings {
+			return m, func() tea.Msg {
+				return modalResultMsg{
+					ID:        m.id,
+					Confirmed: true,
+					Choice:    "logs-filter:apply",
+					Selection: m.selection,
+				}
+			}
+		}
 		if len(m.options) == 0 || m.selection < 0 || m.selection >= len(m.options) {
 			return m, nil
 		}
@@ -164,11 +210,12 @@ func (m *modal) updateMenu(msg tea.KeyMsg) (*modal, tea.Cmd) {
 				ID:        m.id,
 				Confirmed: true,
 				Choice:    choice,
+				Selection: m.selection,
 			}
 		}
 	case "esc":
 		return m, func() tea.Msg {
-			return modalResultMsg{ID: m.id, Confirmed: false}
+			return modalResultMsg{ID: m.id, Confirmed: false, Selection: m.selection}
 		}
 	}
 	return m, nil
@@ -207,7 +254,11 @@ func (m *modal) View() string {
 			}
 			lines = append(lines, style.Render(cursor+" "+option.Label))
 		}
-		lines = append(lines, "", hintStyle().Render("enter select  •  esc cancel"))
+		hint := "enter select  •  esc cancel"
+		if m.id == modalIDLogsFilterSettings {
+			hint = "space toggle  •  enter apply  •  esc cancel"
+		}
+		lines = append(lines, "", hintStyle().Render(hint))
 	default:
 		var buttons []string
 		if m.confirmLabel != "" {

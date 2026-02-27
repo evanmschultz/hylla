@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
@@ -33,7 +34,113 @@ const (
 	chatStreamMetaPrefix = "[hylla-stream:"
 	// chatStreamMetaSuffix terminates non-text streaming metadata chunks.
 	chatStreamMetaSuffix = "]"
+	// processLogsFooterInnerHeight reserves two footer rows for filter input + status.
+	processLogsFooterInnerHeight = 2
+	// modalIDLogsFilterSettings identifies the process log filter settings modal.
+	modalIDLogsFilterSettings = "logs-filter-settings"
 )
+
+// processLogMatchMode identifies the active text match strategy for process logs.
+type processLogMatchMode int
+
+const (
+	// processLogMatchSubstring enables case-insensitive substring matching.
+	processLogMatchSubstring processLogMatchMode = iota
+	// processLogMatchFuzzy enables subsequence fuzzy matching.
+	processLogMatchFuzzy
+)
+
+// String renders the user-facing match-mode label.
+func (m processLogMatchMode) String() string {
+	switch m {
+	case processLogMatchFuzzy:
+		return "fuzzy"
+	default:
+		return "substring"
+	}
+}
+
+// processLogLevel identifies one coarse log level bucket for filtering.
+type processLogLevel int
+
+const (
+	// processLogLevelInfo identifies INFO-level lines.
+	processLogLevelInfo processLogLevel = iota
+	// processLogLevelWarn identifies WARN-level lines.
+	processLogLevelWarn
+	// processLogLevelError identifies ERROR-level lines.
+	processLogLevelError
+	// processLogLevelDebug identifies DEBUG-level lines.
+	processLogLevelDebug
+	// processLogLevelFatal identifies FATAL-level lines.
+	processLogLevelFatal
+	// processLogLevelOther identifies lines without a recognized level marker.
+	processLogLevelOther
+)
+
+// processLogLevelFilters tracks per-level visibility toggles for process logs.
+type processLogLevelFilters struct {
+	ShowInfo  bool
+	ShowWarn  bool
+	ShowError bool
+	ShowDebug bool
+	ShowFatal bool
+	ShowOther bool
+}
+
+// defaultProcessLogLevelFilters returns the default "show all levels" filter set.
+func defaultProcessLogLevelFilters() processLogLevelFilters {
+	return processLogLevelFilters{
+		ShowInfo:  true,
+		ShowWarn:  true,
+		ShowError: true,
+		ShowDebug: true,
+		ShowFatal: true,
+		ShowOther: true,
+	}
+}
+
+// includes reports whether one detected level should remain visible.
+func (f processLogLevelFilters) includes(level processLogLevel) bool {
+	switch level {
+	case processLogLevelInfo:
+		return f.ShowInfo
+	case processLogLevelWarn:
+		return f.ShowWarn
+	case processLogLevelError:
+		return f.ShowError
+	case processLogLevelDebug:
+		return f.ShowDebug
+	case processLogLevelFatal:
+		return f.ShowFatal
+	default:
+		return f.ShowOther
+	}
+}
+
+// enabledCount returns how many level toggles are currently enabled.
+func (f processLogLevelFilters) enabledCount() int {
+	count := 0
+	if f.ShowInfo {
+		count++
+	}
+	if f.ShowWarn {
+		count++
+	}
+	if f.ShowError {
+		count++
+	}
+	if f.ShowDebug {
+		count++
+	}
+	if f.ShowFatal {
+		count++
+	}
+	if f.ShowOther {
+		count++
+	}
+	return count
+}
 
 type chatMessage struct {
 	Role    string
@@ -199,23 +306,51 @@ type chatScreen struct {
 	service  Service
 	store    *chatStore
 	textarea textarea.Model
-	chatList list.Model
-	procList list.Model
-	width    int
-	height   int
-	focus    chatFocus
-	renderer *glamour.TermRenderer
-	sidebarW int
-	spinner  spinner.Model
-	stream   *chatStreamState
-	view     workspaceView
-	logView  viewport.Model
+	// logsFilterInput captures in-memory process log filtering input.
+	logsFilterInput textinput.Model
+	// logsMatchMode controls whether text filtering uses substring or fuzzy matching.
+	logsMatchMode processLogMatchMode
+	// logsLevelFilters controls which detected log levels remain visible.
+	logsLevelFilters processLogLevelFilters
+	chatList         list.Model
+	procList         list.Model
+	width            int
+	height           int
+	focus            chatFocus
+	renderer         *glamour.TermRenderer
+	sidebarW         int
+	spinner          spinner.Model
+	stream           *chatStreamState
+	view             workspaceView
+	logView          viewport.Model
 	// activeProcessKind identifies the selected process type ("mcp" or "ingest").
 	activeProcessKind string
 	// activeProcessID identifies the selected process instance.
 	activeProcessID string
 	// activeProcessLogs points at the selected process log buffer.
 	activeProcessLogs LogBuffer
+	// rawProcessLogLines holds the selected process log snapshot split into lines.
+	rawProcessLogLines []string
+	// filteredProcessLogText contains the currently filtered logs shown in the viewport.
+	filteredProcessLogText string
+	// filteredProcessLogLines is the count of currently visible filtered lines.
+	filteredProcessLogLines int
+	// totalProcessLogLines is the total line count before filtering.
+	totalProcessLogLines int
+	// logsFilterActive reports whether the process log filter input currently owns key events.
+	logsFilterActive bool
+	// logsCopyStatus contains short feedback after copy attempts.
+	logsCopyStatus string
+	// logsFilterModalActive reports whether filter settings are being edited in a modal.
+	logsFilterModalActive bool
+	// logsFilterModalSelection tracks the selected filter row while modal editing is active.
+	logsFilterModalSelection int
+	// logsFilterModalMode stores the in-progress match mode edited in the modal.
+	logsFilterModalMode processLogMatchMode
+	// logsFilterModalLevels stores in-progress level toggles edited in the modal.
+	logsFilterModalLevels processLogLevelFilters
+	// copyLogsFn allows tests to stub clipboard behavior.
+	copyLogsFn func(text string) error
 }
 
 type chatFocus int
@@ -272,6 +407,12 @@ type chatWorkerClosedMsg struct {
 	SessionID string
 }
 
+// processLogsCopiedMsg reports completion of one filtered-log copy operation.
+type processLogsCopiedMsg struct {
+	CopiedLines int
+	Err         error
+}
+
 // newChatScreen constructs the chat view.
 func newChatScreen(service Service, store *chatStore) screen {
 	ta := textarea.New()
@@ -282,6 +423,11 @@ func newChatScreen(service Service, store *chatStore) screen {
 	ta.SetHeight(3)
 	ta.ShowLineNumbers = false
 	ta.KeyMap.InsertNewline.SetEnabled(false)
+
+	filter := textinput.New()
+	filter.Prompt = "Filter logs: "
+	filter.Placeholder = "substring"
+	filter.CharLimit = 512
 
 	chatList := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
 	chatList.Title = "Chats"
@@ -309,18 +455,25 @@ func newChatScreen(service Service, store *chatStore) screen {
 	spin.Spinner = spinner.Dot
 
 	screen := &chatScreen{
-		service:  service,
-		store:    store,
-		textarea: ta,
-		chatList: chatList,
-		procList: procList,
-		focus:    chatFocusInput,
-		spinner:  spin,
-		view:     workspaceViewConversation,
-		logView:  viewport.New(0, 0),
+		service:               service,
+		store:                 store,
+		textarea:              ta,
+		logsFilterInput:       filter,
+		logsMatchMode:         processLogMatchSubstring,
+		logsLevelFilters:      defaultProcessLogLevelFilters(),
+		logsFilterModalMode:   processLogMatchSubstring,
+		logsFilterModalLevels: defaultProcessLogLevelFilters(),
+		chatList:              chatList,
+		procList:              procList,
+		focus:                 chatFocusInput,
+		spinner:               spin,
+		view:                  workspaceViewConversation,
+		logView:               viewport.New(0, 0),
+		copyLogsFn:            copyTextToClipboard,
 	}
 	screen.logView.MouseWheelEnabled = true
 	screen.logView.MouseWheelDelta = 3
+	screen.logsFilterInput.Blur()
 	screen.syncLists()
 	return screen
 }
@@ -339,11 +492,20 @@ func (c *chatScreen) SetSize(width, height int) {
 	c.sidebarW = clampSidebarWidth(width)
 	c.resizeLists()
 	c.textarea.SetWidth(c.chatInnerWidth())
+	c.resizeLogsFilterInput()
 	c.resizeLogViewport()
 	c.ensureViewport()
 }
 
 func (c *chatScreen) Help() string {
+	if c.view == workspaceViewProcessLogs {
+		switch c.focus {
+		case chatFocusChats, chatFocusProcesses:
+			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+		default:
+			return renderHelpLine(c.width, keyUpDownScroll, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+		}
+	}
 	switch c.focus {
 	case chatFocusChats, chatFocusProcesses:
 		return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
@@ -360,6 +522,11 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	case modalResultMsg:
 		return c, c.handleModalResult(msg)
 	case tea.KeyMsg:
+		if c.view == workspaceViewProcessLogs {
+			if cmd, handled := c.handleProcessLogsKey(msg); handled {
+				return c, cmd
+			}
+		}
 		switch msg.String() {
 		case "tab":
 			c.advanceFocus(1)
@@ -417,6 +584,9 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		return c, c.handleChatWorkerClosed(msg)
 	case chatStreamTickMsg:
 		return c, c.handleChatStreamTick()
+	case processLogsCopiedMsg:
+		c.handleProcessLogsCopied(msg)
+		return c, nil
 	}
 
 	var cmds []tea.Cmd
@@ -453,6 +623,77 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		}
 	}
 	return c, tea.Batch(cmds...)
+}
+
+// handleProcessLogsKey processes logs-mode filtering and copy shortcuts.
+func (c *chatScreen) handleProcessLogsKey(msg tea.KeyMsg) (tea.Cmd, bool) {
+	if c == nil {
+		return nil, false
+	}
+	if msg.String() == "ctrl+o" {
+		c.beginProcessLogFilterModal()
+		return openModalCmd(c.newProcessLogFilterSettingsModal()), true
+	}
+	switch msg.String() {
+	case "/":
+		if !c.logsFilterActive {
+			c.logsFilterActive = true
+			c.logsFilterInput.Focus()
+			c.logsCopyStatus = ""
+			return nil, true
+		}
+	case "ctrl+y":
+		return c.copyFilteredLogsCmd(), true
+	}
+	if !c.logsFilterActive {
+		return nil, false
+	}
+	switch msg.String() {
+	case "enter":
+		c.logsFilterActive = false
+		c.logsFilterInput.Blur()
+		return nil, true
+	case "tab", "shift+tab":
+		c.logsFilterActive = false
+		c.logsFilterInput.Blur()
+		return nil, false
+	}
+	var cmd tea.Cmd
+	c.logsFilterInput, cmd = c.logsFilterInput.Update(msg)
+	c.logsCopyStatus = ""
+	c.applyProcessLogFilter(c.logView.AtBottom())
+	return cmd, true
+}
+
+// copyFilteredLogsCmd copies the currently filtered in-memory logs to the clipboard.
+func (c *chatScreen) copyFilteredLogsCmd() tea.Cmd {
+	if c == nil {
+		return nil
+	}
+	text := c.filteredProcessLogText
+	lines := c.filteredProcessLogLines
+	copyFn := c.copyLogsFn
+	if copyFn == nil {
+		copyFn = copyTextToClipboard
+	}
+	return func() tea.Msg {
+		if strings.TrimSpace(text) == "" || lines == 0 {
+			return processLogsCopiedMsg{Err: fmt.Errorf("no filtered logs to copy")}
+		}
+		return processLogsCopiedMsg{CopiedLines: lines, Err: copyFn(text)}
+	}
+}
+
+// handleProcessLogsCopied stores user-facing copy feedback for logs mode.
+func (c *chatScreen) handleProcessLogsCopied(msg processLogsCopiedMsg) {
+	if c == nil {
+		return
+	}
+	if msg.Err != nil {
+		c.logsCopyStatus = "Copy failed: " + strings.TrimSpace(msg.Err.Error())
+		return
+	}
+	c.logsCopyStatus = fmt.Sprintf("Copied %d lines", msg.CopiedLines)
 }
 
 func (c *chatScreen) View() string {
@@ -559,12 +800,49 @@ func (c *chatScreen) renderProcessLogs() string {
 	)
 	bodyContent := lipgloss.NewStyle().Width(c.chatInnerWidth()).Height(bodyHeight).Render(body)
 	bodyPanel := paneFrameStyle(c.focus == chatFocusViewport).Render(bodyContent)
-	status := lipgloss.NewStyle().
+	footer := c.renderProcessLogsFooter()
+	inputPanel := paneFrameStyle(c.logsFilterActive).Render(footer)
+	return lipgloss.JoinVertical(lipgloss.Left, bodyPanel, inputPanel)
+}
+
+// renderProcessLogsFooter renders the logs filter input and status line.
+func (c *chatScreen) renderProcessLogsFooter() string {
+	if c == nil {
+		return ""
+	}
+	filterLine := strings.TrimRight(c.logsFilterInput.View(), "\n")
+	if strings.TrimSpace(filterLine) == "" {
+		filterLine = "Filter logs: "
+	}
+	statusLine := hintStyle().Render(c.processLogsStatusText())
+	content := strings.Join([]string{filterLine, statusLine}, "\n")
+	return lipgloss.NewStyle().
 		Width(c.chatInnerWidth()).
 		Height(c.mainFooterInnerHeight()).
-		Render(hintStyle().Render("Logs mode active. Select a process or chat from the left panes."))
-	inputPanel := paneFrameStyle(false).Render(status)
-	return lipgloss.JoinVertical(lipgloss.Left, bodyPanel, inputPanel)
+		Render(content)
+}
+
+// processLogsStatusText returns one concise status line for logs mode.
+func (c *chatScreen) processLogsStatusText() string {
+	if c == nil {
+		return ""
+	}
+	countText := fmt.Sprintf("showing %d/%d", c.filteredProcessLogLines, c.totalProcessLogLines)
+	if strings.TrimSpace(c.logsFilterInput.Value()) == "" && c.logsLevelFilters.enabledCount() == 6 {
+		countText = fmt.Sprintf("lines %d", c.totalProcessLogLines)
+	}
+	parts := []string{
+		countText,
+		"/ filter",
+		"mode " + c.logsMatchMode.String(),
+		fmt.Sprintf("levels %d/6", c.logsLevelFilters.enabledCount()),
+		"ctrl+o levels",
+		"ctrl+y copy",
+	}
+	if strings.TrimSpace(c.logsCopyStatus) != "" {
+		parts = append(parts, strings.TrimSpace(c.logsCopyStatus))
+	}
+	return c.normalizeLogsFooterLine(strings.Join(parts, "  •  "))
 }
 
 // clampSidebarWidth computes a readable sidebar width for the given terminal width.
@@ -830,17 +1108,11 @@ func (c *chatScreen) syncActiveFromList() {
 func (c *chatScreen) syncActiveProcessFromList() {
 	item, ok := c.procList.SelectedItem().(processListItem)
 	if !ok {
-		c.activeProcessKind = ""
-		c.activeProcessID = ""
-		c.activeProcessLogs = nil
-		c.logView.SetContent("")
+		c.resetProcessLogsState()
 		return
 	}
 	if strings.TrimSpace(item.id) == "" {
-		c.activeProcessKind = ""
-		c.activeProcessID = ""
-		c.activeProcessLogs = nil
-		c.logView.SetContent("")
+		c.resetProcessLogsState()
 		return
 	}
 	c.activeProcessKind = strings.TrimSpace(item.kind)
@@ -943,28 +1215,168 @@ func (c *chatScreen) resizeLogViewport() {
 	c.logView.MouseWheelDelta = 3
 }
 
+// resizeLogsFilterInput applies logs footer input width constraints.
+func (c *chatScreen) resizeLogsFilterInput() {
+	if c == nil {
+		return
+	}
+	promptWidth := lipgloss.Width(c.logsFilterInput.Prompt)
+	width := c.chatInnerWidth() - promptWidth - 1
+	if width < 8 {
+		width = 8
+	}
+	c.logsFilterInput.Width = width
+}
+
 // refreshActiveProcess updates process log content while preserving scroll position.
 func (c *chatScreen) refreshActiveProcess() {
-	if c == nil || c.activeProcessLogs == nil {
+	if c == nil {
+		return
+	}
+	if c.activeProcessLogs == nil {
+		c.resetProcessLogsState()
 		return
 	}
 	atBottom := c.logView.AtBottom()
 	if c.activeProcessLogs.ConsumeChanged() {
-		c.logView.SetContent(c.activeProcessLogs.String())
-		if atBottom {
-			c.logView.GotoBottom()
-		}
+		c.rawProcessLogLines = splitProcessLogLines(c.activeProcessLogs.String())
+		c.applyProcessLogFilter(atBottom)
 		return
 	}
-	if strings.TrimSpace(c.logView.View()) == "" {
-		c.logView.SetContent(c.activeProcessLogs.String())
+	if len(c.rawProcessLogLines) == 0 && strings.TrimSpace(c.logView.View()) == "" {
+		c.rawProcessLogLines = splitProcessLogLines(c.activeProcessLogs.String())
+		c.applyProcessLogFilter(true)
+	}
+}
+
+// splitProcessLogLines normalizes and splits one in-memory process log snapshot into lines.
+func splitProcessLogLines(content string) []string {
+	content = strings.ReplaceAll(content, "\r\n", "\n")
+	if content == "" {
+		return nil
+	}
+	lines := strings.Split(content, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+// applyProcessLogFilter updates viewport content from in-memory raw logs and current filter text.
+func (c *chatScreen) applyProcessLogFilter(atBottom bool) {
+	if c == nil {
+		return
+	}
+	allLines := c.rawProcessLogLines
+	filterText := strings.TrimSpace(c.logsFilterInput.Value())
+	c.totalProcessLogLines = len(allLines)
+	filtered := make([]string, 0, len(allLines))
+	for _, line := range allLines {
+		level := detectProcessLogLevel(line)
+		if !c.logsLevelFilters.includes(level) {
+			continue
+		}
+		if !processLogTextMatches(line, filterText, c.logsMatchMode) {
+			continue
+		}
+		filtered = append(filtered, line)
+	}
+	c.filteredProcessLogLines = len(filtered)
+	c.filteredProcessLogText = strings.Join(filtered, "\n")
+	displayText := c.filteredProcessLogText
+	if c.filteredProcessLogLines == 0 && c.totalProcessLogLines > 0 {
+		displayText = "No log lines match the current filters."
+	}
+	c.logView.SetContent(displayText)
+	if atBottom {
 		c.logView.GotoBottom()
 	}
+}
+
+// detectProcessLogLevel classifies one log line into a coarse level bucket.
+func detectProcessLogLevel(line string) processLogLevel {
+	upper := strings.ToUpper(line)
+	switch {
+	case strings.Contains(upper, "INFO"):
+		return processLogLevelInfo
+	case strings.Contains(upper, "WARN"):
+		return processLogLevelWarn
+	case strings.Contains(upper, "ERRO"), strings.Contains(upper, "ERROR"):
+		return processLogLevelError
+	case strings.Contains(upper, "DEBU"), strings.Contains(upper, "DEBUG"):
+		return processLogLevelDebug
+	case strings.Contains(upper, "FATA"), strings.Contains(upper, "FATAL"):
+		return processLogLevelFatal
+	default:
+		return processLogLevelOther
+	}
+}
+
+// processLogTextMatches reports whether one line matches the active text query and mode.
+func processLogTextMatches(line string, query string, mode processLogMatchMode) bool {
+	query = strings.TrimSpace(strings.ToLower(query))
+	if query == "" {
+		return true
+	}
+	lowerLine := strings.ToLower(line)
+	switch mode {
+	case processLogMatchFuzzy:
+		return fuzzySubsequenceQueryMatch(lowerLine, query)
+	default:
+		return strings.Contains(lowerLine, query)
+	}
+}
+
+// fuzzySubsequenceQueryMatch returns true when every query token is a subsequence of one line.
+func fuzzySubsequenceQueryMatch(line string, query string) bool {
+	for _, token := range strings.Fields(query) {
+		if !fuzzySubsequenceMatch(line, token) {
+			return false
+		}
+	}
+	return true
+}
+
+// fuzzySubsequenceMatch reports whether all query runes appear in order within one line.
+func fuzzySubsequenceMatch(line string, token string) bool {
+	if token == "" {
+		return true
+	}
+	lineRunes := []rune(line)
+	tokenRunes := []rune(token)
+	matched := 0
+	for _, r := range lineRunes {
+		if r == tokenRunes[matched] {
+			matched++
+			if matched == len(tokenRunes) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// resetProcessLogsState clears selected process metadata and derived viewport/filter snapshots.
+func (c *chatScreen) resetProcessLogsState() {
+	if c == nil {
+		return
+	}
+	c.activeProcessKind = ""
+	c.activeProcessID = ""
+	c.activeProcessLogs = nil
+	c.rawProcessLogLines = nil
+	c.filteredProcessLogText = ""
+	c.filteredProcessLogLines = 0
+	c.totalProcessLogLines = 0
+	c.logsCopyStatus = ""
+	c.logView.SetContent("")
 }
 
 // activateConversation switches to conversation mode and restores input focus.
 func (c *chatScreen) activateConversation() {
 	c.view = workspaceViewConversation
+	c.logsFilterActive = false
+	c.logsFilterInput.Blur()
 	if c.focus == chatFocusInput {
 		c.textarea.Focus()
 	}
@@ -1001,7 +1413,7 @@ func (c *chatScreen) mainFooterInnerHeight() int {
 		return 1
 	}
 	if c.view == workspaceViewProcessLogs {
-		return 1
+		return processLogsFooterInnerHeight
 	}
 	height := c.textarea.Height()
 	if height < 3 {
@@ -1075,6 +1487,141 @@ func (c *chatScreen) normalizePendingLabel(label string) string {
 		return string(runes[:max])
 	}
 	return string(runes[:max-3]) + "..."
+}
+
+// normalizeLogsFooterLine keeps process-log footer status to one visual line.
+func (c *chatScreen) normalizeLogsFooterLine(line string) string {
+	line = strings.Join(strings.Fields(strings.TrimSpace(line)), " ")
+	if line == "" {
+		return ""
+	}
+	max := c.chatInnerWidth() - 2
+	if max < 24 {
+		max = 24
+	}
+	runes := []rune(line)
+	if len(runes) <= max {
+		return line
+	}
+	if max <= 3 {
+		return string(runes[:max])
+	}
+	return string(runes[:max-3]) + "..."
+}
+
+// newProcessLogFilterSettingsModal builds the process log filter settings modal.
+func (c *chatScreen) newProcessLogFilterSettingsModal() *modal {
+	if c == nil {
+		return nil
+	}
+	if !c.logsFilterModalActive {
+		c.beginProcessLogFilterModal()
+	}
+	options := []modalOption{
+		{Label: fmt.Sprintf("Match mode: %s", c.logsFilterModalMode.String()), Value: "logs-filter:toggle:mode"},
+		{Label: fmt.Sprintf("INFO level: %s", onOffLabel(c.logsFilterModalLevels.ShowInfo)), Value: "logs-filter:toggle:info"},
+		{Label: fmt.Sprintf("WARN level: %s", onOffLabel(c.logsFilterModalLevels.ShowWarn)), Value: "logs-filter:toggle:warn"},
+		{Label: fmt.Sprintf("ERROR level: %s", onOffLabel(c.logsFilterModalLevels.ShowError)), Value: "logs-filter:toggle:error"},
+		{Label: fmt.Sprintf("DEBUG level: %s", onOffLabel(c.logsFilterModalLevels.ShowDebug)), Value: "logs-filter:toggle:debug"},
+		{Label: fmt.Sprintf("FATAL level: %s", onOffLabel(c.logsFilterModalLevels.ShowFatal)), Value: "logs-filter:toggle:fatal"},
+		{Label: fmt.Sprintf("OTHER level: %s", onOffLabel(c.logsFilterModalLevels.ShowOther)), Value: "logs-filter:toggle:other"},
+		{Label: "Reset filters", Value: "logs-filter:reset"},
+	}
+	return newMenuModalWithSelection(
+		"Log levels",
+		[]string{"Toggle match mode and visible log levels.", "Use Reset filters to restore defaults."},
+		options,
+		modalIDLogsFilterSettings,
+		c.logsFilterModalSelection,
+	)
+}
+
+// beginProcessLogFilterModal starts one modal edit session from current active log filters.
+func (c *chatScreen) beginProcessLogFilterModal() {
+	if c == nil {
+		return
+	}
+	c.logsFilterActive = false
+	c.logsFilterInput.Blur()
+	c.logsFilterModalActive = true
+	c.logsFilterModalSelection = 0
+	c.logsFilterModalMode = c.logsMatchMode
+	c.logsFilterModalLevels = c.logsLevelFilters
+}
+
+// finishProcessLogFilterModal clears transient filter-modal editing state.
+func (c *chatScreen) finishProcessLogFilterModal() {
+	if c == nil {
+		return
+	}
+	c.logsFilterModalActive = false
+	c.logsFilterModalSelection = 0
+	c.logsFilterModalMode = c.logsMatchMode
+	c.logsFilterModalLevels = c.logsLevelFilters
+}
+
+// handleProcessLogFilterChoice applies one process log filter modal action.
+func (c *chatScreen) handleProcessLogFilterChoice(msg modalResultMsg) tea.Cmd {
+	if c == nil {
+		return nil
+	}
+	if !c.logsFilterModalActive {
+		c.beginProcessLogFilterModal()
+	}
+	if !msg.Confirmed {
+		c.finishProcessLogFilterModal()
+		return nil
+	}
+	choice := strings.TrimSpace(msg.Choice)
+	switch choice {
+	case "logs-filter:apply":
+		c.logsMatchMode = c.logsFilterModalMode
+		c.logsLevelFilters = c.logsFilterModalLevels
+		c.logsCopyStatus = ""
+		c.applyProcessLogFilter(c.logView.AtBottom())
+		c.finishProcessLogFilterModal()
+		return nil
+	case "logs-filter:toggle:mode":
+		if c.logsFilterModalMode == processLogMatchFuzzy {
+			c.logsFilterModalMode = processLogMatchSubstring
+		} else {
+			c.logsFilterModalMode = processLogMatchFuzzy
+		}
+	case "logs-filter:toggle:info":
+		c.logsFilterModalLevels.ShowInfo = !c.logsFilterModalLevels.ShowInfo
+	case "logs-filter:toggle:warn":
+		c.logsFilterModalLevels.ShowWarn = !c.logsFilterModalLevels.ShowWarn
+	case "logs-filter:toggle:error":
+		c.logsFilterModalLevels.ShowError = !c.logsFilterModalLevels.ShowError
+	case "logs-filter:toggle:debug":
+		c.logsFilterModalLevels.ShowDebug = !c.logsFilterModalLevels.ShowDebug
+	case "logs-filter:toggle:fatal":
+		c.logsFilterModalLevels.ShowFatal = !c.logsFilterModalLevels.ShowFatal
+	case "logs-filter:toggle:other":
+		c.logsFilterModalLevels.ShowOther = !c.logsFilterModalLevels.ShowOther
+	case "logs-filter:reset":
+		c.logsFilterModalMode = processLogMatchSubstring
+		c.logsFilterModalLevels = defaultProcessLogLevelFilters()
+	default:
+		c.finishProcessLogFilterModal()
+		return nil
+	}
+	c.logsFilterModalSelection = msg.Selection + 1
+	if c.logsFilterModalSelection < 0 {
+		c.logsFilterModalSelection = 0
+	}
+	if c.logsFilterModalSelection >= 8 {
+		c.logsFilterModalSelection = 7
+	}
+	return openModalCmd(c.newProcessLogFilterSettingsModal())
+}
+
+// onOffLabel formats one boolean toggle as a stable modal label value.
+func onOffLabel(enabled bool) string {
+	if enabled {
+		return "on"
+	}
+	return "off"
 }
 
 // newManageRootModal opens the top-level manage selector.
@@ -1193,6 +1740,8 @@ func (c *chatScreen) handleModalResult(msg modalResultMsg) tea.Cmd {
 	}
 	id := strings.TrimSpace(msg.ID)
 	switch {
+	case id == modalIDLogsFilterSettings:
+		return c.handleProcessLogFilterChoice(msg)
 	case id == "manage-root":
 		if !msg.Confirmed {
 			return nil

@@ -174,7 +174,8 @@ func TestAppApplyScreenSize_UsesInsetContentRect(t *testing.T) {
 		t.Fatalf("expected chat workspace screen")
 	}
 	expectedWidth, expectedHeight := appContentSize(100, 32)
-	expectedHeight -= helpHeight(workspace.Help())
+	helpLines := helpHeight(workspace.Help())
+	expectedHeight -= helpLines + appHeaderReservedRows(100, 32, helpLines)
 	if expectedHeight < 1 {
 		expectedHeight = 1
 	}
@@ -183,6 +184,69 @@ func TestAppApplyScreenSize_UsesInsetContentRect(t *testing.T) {
 	}
 	if workspace.height != expectedHeight {
 		t.Fatalf("workspace height = %d, want %d", workspace.height, expectedHeight)
+	}
+}
+
+// TestAppView_SharedHeaderVisible verifies non-modal screens render the shared HYLLA header when terminal height allows it.
+func TestAppView_SharedHeaderVisible(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 90, Height: 36})
+
+	view := stripANSI(app.View())
+	if !strings.Contains(view, appHeaderTopLine) {
+		t.Fatalf("expected shared header top line")
+	}
+	if !strings.Contains(view, appHeaderMiddleLine) {
+		t.Fatalf("expected shared header middle line")
+	}
+	if !strings.Contains(view, appHeaderBottomLine) {
+		t.Fatalf("expected shared header bottom line")
+	}
+	if strings.Contains(view, "─────-") {
+		t.Fatalf("expected continuous box-line glyphs without mixed hyphen separators")
+	}
+}
+
+// TestAppView_SharedHeaderHiddenForShortTerminal verifies header suppression when the remaining pane height would be cramped.
+func TestAppView_SharedHeaderHiddenForShortTerminal(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	_, _ = app.Update(tea.WindowSizeMsg{
+		Width:  90,
+		Height: 30,
+	})
+
+	view := stripANSI(app.View())
+	if strings.Contains(view, appHeaderTopLine) {
+		t.Fatalf("did not expect shared header when terminal height is below threshold")
+	}
+}
+
+// TestAppView_ModalOverlayExcludesSharedHeader verifies modal renders stay independent from non-modal header chrome.
+func TestAppView_ModalOverlayExcludesSharedHeader(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = newConfirmModal("Exit?", []string{"Confirm"}, "Yes", "No", "quit")
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 90, Height: 28})
+
+	view := stripANSI(app.View())
+	if strings.Contains(view, appHeaderTopLine) {
+		t.Fatalf("did not expect shared non-modal header while modal overlay is active")
 	}
 }
 
