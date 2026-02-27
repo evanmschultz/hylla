@@ -98,6 +98,22 @@ Notes:
 - LLM overrides in the TUI use the allowlisted models from
   `resources/llm/structured_models.json`, plus a Custom option.
 
+### Workspace process logs filter UX
+
+In workspace process logs mode:
+
+- `/` focuses the text filter input.
+- `ctrl+o` opens the log-level filter modal.
+- In the log-level modal:
+  - `space` toggles the selected row,
+  - `enter` applies staged changes,
+  - `esc` cancels staged changes.
+- `ctrl+y` copies only the currently visible filtered lines.
+
+The footer intentionally keeps hints concise. A fuller context-aware `?` shortcut
+reference is planned so users can discover focused commands without crowding the
+bottom status line.
+
 Docker cleanup (manual for now):
 
 - Stop a container: `just dgraph-stop` or `docker stop <container>`

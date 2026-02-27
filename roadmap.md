@@ -188,6 +188,8 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 - Impact analysis API: `FindReferences(id)` (reverse edges into a node; includes code/docs/tests)
 - CLI workflow: show dependents before refactors
 - CLI help: document advanced inspect overrides and precedence (README_NOTES is the detailed reference)
+- Focus-aware shortcuts modal in TUI: `?` opens a context-specific key/command help modal
+  based on the currently focused pane/view, keeping footer hints intentionally minimal
 - MCP integration (DQL-first):
     - Read-only DQL query tool (no raw DQL mutations)
     - Named DQL helper operations + ad-hoc DQL (both guardrailed)
