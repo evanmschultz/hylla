@@ -1342,10 +1342,9 @@ func fuzzySubsequenceMatch(line string, token string) bool {
 	if token == "" {
 		return true
 	}
-	lineRunes := []rune(line)
 	tokenRunes := []rune(token)
 	matched := 0
-	for _, r := range lineRunes {
+	for _, r := range line {
 		if r == tokenRunes[matched] {
 			matched++
 			if matched == len(tokenRunes) {
