@@ -1,7 +1,7 @@
 # Hylla Development Commands
 # https://github.com/casey/just
-
 # Test fixture repo settings (locked to Go fixtures for now).
+
 FIXTURE_DIR := ".test-fixtures"
 FIXTURE_GO_NAME := "hylla-fixture-go"
 FIXTURE_GO_REPO := "https://github.com/evanmschultz/hylla-fixture-go.git"
@@ -11,13 +11,13 @@ WORKTREE_ROOT := "../hylla.worktrees"
 
 # Default recipe to display help
 default:
-    @just --list --justfile {{justfile()}}
+    @just --list --justfile {{ justfile() }}
 
 # Run Hylla (ensures DGraph is running first)
 run config="": dgraph-ensure
     #!/usr/bin/env bash
     set -euo pipefail
-    config="{{config}}"
+    config="{{ config }}"
     if [ -z "$config" ]; then
         config="${HYLLA_CONFIG:-}"
     fi
@@ -36,7 +36,7 @@ run config="": dgraph-ensure
 dev config="": dgraph-ensure
     #!/usr/bin/env bash
     set -euo pipefail
-    config="{{config}}"
+    config="{{ config }}"
     if [ -z "$config" ]; then
         config="${HYLLA_CONFIG:-}"
     fi
@@ -57,21 +57,21 @@ build:
 
 # Format code with gofumpt
 fmt path=".":
-    gofumpt -l -w {{path}}
+    gofumpt -l -w {{ path }}
 
 # Run go vet
 vet path="./...":
-    go vet {{path}}
+    go vet {{ path }}
 
 # Run comprehensive linting
 lint path="./...":
-    golangci-lint run {{path}}
+    golangci-lint run {{ path }}
 
 # Run tests with coverage (testcontainers handles DGraph)
 test path="./...":
     #!/usr/bin/env bash
     set -euo pipefail
-    path="{{path}}"
+    path="{{ path }}"
     args=(-cover)
     if [ -n "${HYLLA_TEST_P:-}" ]; then
         args+=(-p "${HYLLA_TEST_P}")
@@ -85,7 +85,7 @@ test path="./...":
 test-pkg path:
     #!/usr/bin/env bash
     set -euo pipefail
-    path="{{path}}"
+    path="{{ path }}"
     args=(-cover)
     if [ -n "${HYLLA_TEST_P:-}" ]; then
         args+=(-p "${HYLLA_TEST_P}")
@@ -98,13 +98,14 @@ test-pkg path:
 # Run TUI VHS screenshot coverage and keep artifacts in a repo-local directory.
 # Usage:
 #   just tui-vhs .tmp/vhs-artifacts
-#   just tui-vhs .tmp/vhs-artifacts TestTUIVHS_RuntimeCoverage
+
+# just tui-vhs .tmp/vhs-artifacts TestTUIVHS_RuntimeCoverage
 tui-vhs dir=".tmp/vhs-artifacts" run="TestTUIVHS_":
     #!/usr/bin/env bash
     set -euo pipefail
-    out="{{dir}}"
+    out="{{ dir }}"
     mkdir -p "$out"
-    HYLLA_TUI_VHS=1 HYLLA_TUI_VHS_ARTIFACT_DIR="$out" go test ./internal/cli/tui -run "{{run}}" -count=1 -v
+    HYLLA_TUI_VHS=1 HYLLA_TUI_VHS_ARTIFACT_DIR="$out" go test ./internal/cli/tui -run "{{ run }}" -count=1 -v
     echo "VHS artifacts:"
     echo "  Base:  $out"
     find "$out" -maxdepth 2 -type f | sort
@@ -113,7 +114,7 @@ tui-vhs dir=".tmp/vhs-artifacts" run="TestTUIVHS_":
 test-race path="./...":
     #!/usr/bin/env bash
     set -euo pipefail
-    path="{{path}}"
+    path="{{ path }}"
     args=(-race -cover)
     if [ -n "${HYLLA_TEST_RACE_P:-}" ]; then
         args+=(-p "${HYLLA_TEST_RACE_P}")
@@ -131,7 +132,7 @@ test-race path="./...":
 test-pkg-race path:
     #!/usr/bin/env bash
     set -euo pipefail
-    path="{{path}}"
+    path="{{ path }}"
     args=(-race -cover)
     if [ -n "${HYLLA_TEST_RACE_P:-}" ]; then
         args+=(-p "${HYLLA_TEST_RACE_P}")
@@ -162,6 +163,7 @@ check-core:
     echo "✓ All checks passed"
 
 # Run the complete check suite, then remove fixture repos and any reusable test Dgraph container.
+
 # Also prints UTC start/end timestamps and elapsed seconds.
 check:
     #!/usr/bin/env bash
@@ -192,6 +194,7 @@ check:
     just check-core
 
 # Run the complete check suite with live LLM tests enabled.
+
 # Runs deterministic checks first, then live tests tagged with `llm_live`.
 check-llm:
     #!/usr/bin/env bash
@@ -228,11 +231,12 @@ check-llm:
 
 # Run only live LLM tests behind the `llm_live` build tag.
 # Usage: just test-llm-live
+
 # Usage: just test-llm-live .hylla/config.toml
 test-llm-live config="":
     #!/usr/bin/env bash
     set -euo pipefail
-    config="{{config}}"
+    config="{{ config }}"
     if [ -z "$config" ]; then
         config="${HYLLA_CONFIG:-}"
     fi
@@ -254,11 +258,12 @@ check-no-llm: check
 ci-check: check
 
 # Run a clean inspect ingest into a reusable Dgraph container for UI inspection.
+
 # NOTE: This is the preferred way to preserve a graph for Ratel (includes summaries/embeddings).
 inspect-graph config="": clone-test-repos dgraph-test-clean
     #!/usr/bin/env bash
     set -euo pipefail
-    config="{{config}}"
+    config="{{ config }}"
     if [ -z "$config" ]; then
         config="${HYLLA_CONFIG:-}"
     fi
@@ -279,20 +284,21 @@ inspect-graph config="": clone-test-repos dgraph-test-clean
         sleep 2
     done
     if [ -n "$config" ]; then
-        HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla --config "$config" inspect --enrich --repo-dir "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"
+        HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla --config "$config" inspect --enrich --repo-dir "{{ FIXTURE_DIR }}/{{ FIXTURE_GO_NAME }}"
     else
-        HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla inspect --enrich --repo-dir "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"
+        HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla inspect --enrich --repo-dir "{{ FIXTURE_DIR }}/{{ FIXTURE_GO_NAME }}"
     fi
     echo "Dgraph HTTP endpoint: http://localhost:${http_port}"
     echo "Dgraph gRPC address: localhost:${grpc_port}"
     echo "Ratel UI: http://localhost:8000 (set endpoint to http://localhost:${http_port})"
 
 # Run inspect ingest with enrichment enabled (requires provider API keys from config).
+
 # Optional: pass summary_provider=<provider_ref> to override the summary provider.
 inspect-graph-llm summary_provider="openai" config="": clone-test-repos dgraph-test-clean
     #!/usr/bin/env bash
     set -euo pipefail
-    config="{{config}}"
+    config="{{ config }}"
     if [ -z "$config" ]; then
         config="${HYLLA_CONFIG:-}"
     fi
@@ -301,7 +307,7 @@ inspect-graph-llm summary_provider="openai" config="": clone-test-repos dgraph-t
             config=".hylla/config.toml"
         fi
     fi
-    provider="{{summary_provider}}"
+    provider="{{ summary_provider }}"
     echo "Starting inspect Dgraph container..."
     docker run -d --name hylla-dgraph-test -p 0:8080 -p 0:9080 dgraph/standalone:v25.1.0 >/dev/null
     http_port="$(docker port hylla-dgraph-test 8080 | head -n1 | sed 's/.*://')"
@@ -314,9 +320,9 @@ inspect-graph-llm summary_provider="openai" config="": clone-test-repos dgraph-t
         sleep 2
     done
     if [ -n "$config" ]; then
-        HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla --config "$config" inspect --enrich --summary-provider "$provider" --repo-dir "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"
+        HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla --config "$config" inspect --enrich --summary-provider "$provider" --repo-dir "{{ FIXTURE_DIR }}/{{ FIXTURE_GO_NAME }}"
     else
-        HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla inspect --enrich --summary-provider "$provider" --repo-dir "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"
+        HYLLA_DGRAPH_ADDR="localhost:${grpc_port}" go run ./cmd/hylla inspect --enrich --summary-provider "$provider" --repo-dir "{{ FIXTURE_DIR }}/{{ FIXTURE_GO_NAME }}"
     fi
     echo "Dgraph HTTP endpoint: http://localhost:${http_port}"
     echo "Dgraph gRPC address: localhost:${grpc_port}"
@@ -327,7 +333,7 @@ check-preserve: inspect-graph
 
 # Generate test coverage report
 coverage path="./...":
-    go test {{path}} -coverprofile=coverage.out
+    go test {{ path }} -coverprofile=coverage.out
     go tool cover -html=coverage.out -o coverage.html
     @echo "Coverage report generated: coverage.html"
     @go clean -cache
@@ -389,7 +395,7 @@ ratel-stop:
 mcp-dev config="": dgraph-ensure ratel-start
     #!/usr/bin/env bash
     set -euo pipefail
-    config="{{config}}"
+    config="{{ config }}"
     if [ -z "$config" ]; then
         config="${HYLLA_CONFIG:-}"
     fi
@@ -412,6 +418,7 @@ dgraph-logs:
     docker logs -f hylla-dgraph
 
 # Clean restart of DGraph (wipes all data)
+
 # WARNING: This removes the container and persistent data volume.
 dgraph-clean: dgraph-stop
     @echo "Cleaning DGraph data..."
@@ -427,7 +434,7 @@ dgraph-test-clean:
 
 # Print the default worktree root. Override per-recipe with worktree_root=...
 worktree-root:
-    @echo "{{WORKTREE_ROOT}}"
+    @echo "{{ WORKTREE_ROOT }}"
 
 # List all worktrees.
 worktree-list:
@@ -437,9 +444,9 @@ worktree-list:
 worktree-add branch worktree_root="{{WORKTREE_ROOT}}" start_point="":
     #!/usr/bin/env bash
     set -euo pipefail
-    root="{{worktree_root}}"
-    branch="{{branch}}"
-    start_point="{{start_point}}"
+    root="{{ worktree_root }}"
+    branch="{{ branch }}"
+    start_point="{{ start_point }}"
     mkdir -p "$root"
     if [ -n "$start_point" ]; then
         git worktree add -b "$branch" "$root/$branch" "$start_point"
@@ -451,8 +458,8 @@ worktree-add branch worktree_root="{{WORKTREE_ROOT}}" start_point="":
 worktree-add-existing branch worktree_root="{{WORKTREE_ROOT}}":
     #!/usr/bin/env bash
     set -euo pipefail
-    root="{{worktree_root}}"
-    branch="{{branch}}"
+    root="{{ worktree_root }}"
+    branch="{{ branch }}"
     mkdir -p "$root"
     git worktree add "$root/$branch" "$branch"
 
@@ -460,9 +467,9 @@ worktree-add-existing branch worktree_root="{{WORKTREE_ROOT}}":
 worktree-add-remote branch remote="origin" worktree_root="{{WORKTREE_ROOT}}":
     #!/usr/bin/env bash
     set -euo pipefail
-    root="{{worktree_root}}"
-    branch="{{branch}}"
-    remote="{{remote}}"
+    root="{{ worktree_root }}"
+    branch="{{ branch }}"
+    remote="{{ remote }}"
     mkdir -p "$root"
     git worktree add --track -b "$branch" "$root/$branch" "$remote/$branch"
 
@@ -470,9 +477,9 @@ worktree-add-remote branch remote="origin" worktree_root="{{WORKTREE_ROOT}}":
 worktree-add-detach name commit worktree_root="{{WORKTREE_ROOT}}":
     #!/usr/bin/env bash
     set -euo pipefail
-    root="{{worktree_root}}"
-    name="{{name}}"
-    commit="{{commit}}"
+    root="{{ worktree_root }}"
+    name="{{ name }}"
+    commit="{{ commit }}"
     mkdir -p "$root"
     git worktree add --detach "$root/$name" "$commit"
 
@@ -480,9 +487,9 @@ worktree-add-detach name commit worktree_root="{{WORKTREE_ROOT}}":
 worktree-lock branch worktree_root="{{WORKTREE_ROOT}}" reason="":
     #!/usr/bin/env bash
     set -euo pipefail
-    root="{{worktree_root}}"
-    branch="{{branch}}"
-    reason="{{reason}}"
+    root="{{ worktree_root }}"
+    branch="{{ branch }}"
+    reason="{{ reason }}"
     if [ -n "$reason" ]; then
         git worktree lock "$root/$branch" --reason "$reason"
     else
@@ -493,25 +500,25 @@ worktree-lock branch worktree_root="{{WORKTREE_ROOT}}" reason="":
 worktree-unlock branch worktree_root="{{WORKTREE_ROOT}}":
     #!/usr/bin/env bash
     set -euo pipefail
-    root="{{worktree_root}}"
-    branch="{{branch}}"
+    root="{{ worktree_root }}"
+    branch="{{ branch }}"
     git worktree unlock "$root/$branch"
 
 # Move a worktree to a new location.
 worktree-move branch new_path worktree_root="{{WORKTREE_ROOT}}":
     #!/usr/bin/env bash
     set -euo pipefail
-    root="{{worktree_root}}"
-    branch="{{branch}}"
-    new_path="{{new_path}}"
+    root="{{ worktree_root }}"
+    branch="{{ branch }}"
+    new_path="{{ new_path }}"
     git worktree move "$root/$branch" "$new_path"
 
 # Remove a worktree (requires clean worktree unless forced).
 worktree-remove branch worktree_root="{{WORKTREE_ROOT}}":
     #!/usr/bin/env bash
     set -euo pipefail
-    root="{{worktree_root}}"
-    branch="{{branch}}"
+    root="{{ worktree_root }}"
+    branch="{{ branch }}"
     git worktree remove "$root/$branch"
 
 # Prune stale worktree metadata.
@@ -524,61 +531,65 @@ worktree-repair:
 
 # Test fixture repo helpers
 # =========================
-
 # Clone the Go fixture repo into the ignored test fixture directory.
+
 # This keeps fixture history out of the main repo while staying local for tests.
 clone-test-repos:
-    @mkdir -p {{FIXTURE_DIR}}
-    @if [ ! -d "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}/.git" ]; then \
-        echo "Cloning {{FIXTURE_GO_NAME}}..."; \
-        git clone {{FIXTURE_GO_REPO}} "{{FIXTURE_DIR}}/{{FIXTURE_GO_NAME}}"; \
+    @mkdir -p {{ FIXTURE_DIR }}
+    @if [ ! -d "{{ FIXTURE_DIR }}/{{ FIXTURE_GO_NAME }}/.git" ]; then \
+        echo "Cloning {{ FIXTURE_GO_NAME }}..."; \
+        git clone {{ FIXTURE_GO_REPO }} "{{ FIXTURE_DIR }}/{{ FIXTURE_GO_NAME }}"; \
     else \
-        echo "{{FIXTURE_GO_NAME}} already present"; \
+        echo "{{ FIXTURE_GO_NAME }} already present"; \
     fi
-    @if [ ! -d "{{FIXTURE_DIR}}/{{FIXTURE_GO2_NAME}}/.git" ]; then \
-        echo "Cloning {{FIXTURE_GO2_NAME}}..."; \
-        git clone {{FIXTURE_GO2_REPO}} "{{FIXTURE_DIR}}/{{FIXTURE_GO2_NAME}}"; \
+    @if [ ! -d "{{ FIXTURE_DIR }}/{{ FIXTURE_GO2_NAME }}/.git" ]; then \
+        echo "Cloning {{ FIXTURE_GO2_NAME }}..."; \
+        git clone {{ FIXTURE_GO2_REPO }} "{{ FIXTURE_DIR }}/{{ FIXTURE_GO2_NAME }}"; \
     else \
-        echo "{{FIXTURE_GO2_NAME}} already present"; \
+        echo "{{ FIXTURE_GO2_NAME }} already present"; \
     fi
-    @just fixture-deps {{FIXTURE_GO_NAME}}
-    @just fixture-deps {{FIXTURE_GO2_NAME}}
+    @just fixture-deps {{ FIXTURE_GO_NAME }}
+    @just fixture-deps {{ FIXTURE_GO2_NAME }}
 
 # Remove all cloned fixture repos (fixture worktrees only, no main repo data).
 remove-test-repos:
-    @rm -rf "{{FIXTURE_DIR}}"
+    @rm -rf "{{ FIXTURE_DIR }}"
 
 # Refresh fixture repos by removing and recloning (use after fixture history changes).
 refresh-test-repos: remove-test-repos clone-test-repos
 
 # Prefetch fixture dependencies (usage: just fixture-deps repo).
 # Uses tolerant dependency discovery so missing/optional fixture imports don't fail repo checks.
+
 # '-e' keeps listing even when some imports cannot be resolved in the current environment.
 fixture-deps repo:
-    @echo "Prefetching {{repo}} dependencies..."
-    @GOWORK=off go -C "{{FIXTURE_DIR}}/{{repo}}" list -e -test -deps ./... >/dev/null
+    @echo "Prefetching {{ repo }} dependencies..."
+    @GOWORK=off go -C "{{ FIXTURE_DIR }}/{{ repo }}" list -e -test -deps ./... >/dev/null
 
 # Run fixture repo tests (usage: just fixture-test repo).
 fixture-test repo:
-    @GOWORK=off go -C "{{FIXTURE_DIR}}/{{repo}}" test ./...
+    @GOWORK=off go -C "{{ FIXTURE_DIR }}/{{ repo }}" test ./...
 
 # Commit changes inside a fixture repo (usage: just fixture-commit repo \"message\").
+
 # This stages all fixture changes and commits within the fixture repo only.
 fixture-commit repo message:
-    @git -C "{{FIXTURE_DIR}}/{{repo}}" add -A
-    @git -C "{{FIXTURE_DIR}}/{{repo}}" commit -m "{{message}}"
+    @git -C "{{ FIXTURE_DIR }}/{{ repo }}" add -A
+    @git -C "{{ FIXTURE_DIR }}/{{ repo }}" commit -m "{{ message }}"
 
 # Push changes from a fixture repo (usage: just fixture-push repo).
 # Run from the fixture repo to avoid touching the main repo Git state.
+
 # Sets upstream on first push to reduce manual setup.
 fixture-push repo:
-    @git -C "{{FIXTURE_DIR}}/{{repo}}" push -u origin HEAD
+    @git -C "{{ FIXTURE_DIR }}/{{ repo }}" push -u origin HEAD
 
 # Check DGraph health
 dgraph-health:
     @curl -sf http://localhost:8080/health && echo "✓ DGraph is healthy" || echo "✗ DGraph is not responding"
 
 # Aliases for common operations
+
 alias t := test
 alias tr := test-race
 alias c := check
