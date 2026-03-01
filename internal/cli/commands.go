@@ -23,7 +23,7 @@ Run without arguments to launch the interactive menu.`,
   hylla inspect --repo-url https://github.com/charmbracelet/fang.git --ref v0.4.4
 
   # Run the MCP server
-  hylla mcp --listen :8090
+  hylla mcp --listen :7389
 
   # Print resolved LLM config
   hylla llm-config`,
@@ -71,7 +71,7 @@ func (r *Runner) mcpCommand(ctx context.Context) *cobra.Command {
 		Short: "Run the MCP server",
 		Long:  "Starts the MCP server for graph query and ingest tools.",
 		Example: `  hylla mcp
-  hylla mcp --listen :8090 --endpoint /mcp`,
+  hylla mcp --listen :7389 --endpoint /mcp`,
 		GroupID:            "server",
 		DisableFlagParsing: true,
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -149,7 +149,7 @@ func registerInspectFlags(cmd *cobra.Command) {
 // registerMCPFlags registers MCP server flags for Cobra help output.
 func registerMCPFlags(cmd *cobra.Command) {
 	cmd.Flags().String("transport", "streamablehttp", "MCP transport (streamablehttp)")
-	cmd.Flags().String("listen", ":8090", "Streamable HTTP listen address")
+	cmd.Flags().String("listen", defaultMCPListenAddr, "Streamable HTTP listen address")
 	cmd.Flags().String("endpoint", "/mcp", "Streamable HTTP endpoint path")
 	cmd.Flags().String("default-graph", "", "Default graph registry key override")
 	cmd.Flags().StringArray("graph", nil, "Graph registry key to serve (repeatable)")

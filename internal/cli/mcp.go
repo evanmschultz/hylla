@@ -88,7 +88,7 @@ func parseMCPArgs(args []string) (mcpOptions, error) {
 		defaultTransport = "streamablehttp"
 	}
 	fs.StringVar(&options.Transport, "transport", defaultTransport, "MCP transport (streamablehttp)")
-	fs.StringVar(&options.ListenAddr, "listen", ":8090", "Streamable HTTP listen address")
+	fs.StringVar(&options.ListenAddr, "listen", defaultMCPListenAddr, "Streamable HTTP listen address")
 	fs.StringVar(&options.EndpointPath, "endpoint", "/mcp", "Streamable HTTP endpoint path")
 	fs.StringVar(&options.DefaultGraph, "default-graph", "", "Default graph registry key override")
 	fs.Var(newStringSliceValue(&options.GraphRefs), "graph", "Graph registry key to serve (repeatable)")
@@ -172,7 +172,7 @@ func (s *mcpServer) streamableHTTPServer(options mcpOptions) (*mcpserver.Streama
 	}
 	listenAddr := strings.TrimSpace(options.ListenAddr)
 	if listenAddr == "" {
-		listenAddr = ":8090"
+		listenAddr = defaultMCPListenAddr
 	}
 	serverOptions := []mcpserver.ServerOption{
 		mcpserver.WithToolCapabilities(true),
@@ -348,7 +348,7 @@ func (s *mcpServer) mcpProtectedResourceDiscoveryHandler(endpoint string) http.H
 // mcpOAuthIssuer derives the issuer URL for OAuth discovery responses.
 func (s *mcpServer) mcpOAuthIssuer(r *http.Request) string {
 	if r == nil {
-		return "http://localhost:8090"
+		return "http://" + defaultMCPHostPort
 	}
 	scheme := "http"
 	if r.TLS != nil {
@@ -359,7 +359,7 @@ func (s *mcpServer) mcpOAuthIssuer(r *http.Request) string {
 		host = r.URL.Host
 	}
 	if host == "" {
-		host = "localhost:8090"
+		host = defaultMCPHostPort
 	}
 	return scheme + "://" + host
 }

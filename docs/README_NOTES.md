@@ -178,7 +178,7 @@ Examples:
 
 ```
 ./hylla --log-level debug
-./hylla mcp --listen :8090 --log-level debug
+./hylla mcp --listen :7389 --log-level debug
 ./hylla inspect --repo-dir . --enrich --log-level debug
 ```
 
@@ -957,8 +957,10 @@ telemetry/observability, docs/papers ingestion) waits until MCP is complete.
 Run MCP locally via the single binary:
 
 ```
-hylla mcp --transport streamablehttp --listen :8090 --endpoint /mcp
+hylla mcp --transport streamablehttp --listen :7389 --endpoint /mcp
 ```
+
+The default local MCP listen port is `:7389` (mnemonic: approximately `e^2 * 1000`).
 
 HTTP is the only supported transport for local + remote parity.
 
@@ -981,14 +983,14 @@ just build
 mkdir -p .codex
 cat <<'EOF' > .codex/config.toml
 [mcp_servers.hylla]
-url = "http://localhost:8090/mcp"
+url = "http://localhost:7389/mcp"
 EOF
 ```
 
 Notes:
 
 - `.codex/config.toml` is intentionally gitignored (local-only).
-- Start the MCP server in a separate terminal: `hylla mcp --transport streamablehttp --listen :8090 --endpoint /mcp`.
+- Start the MCP server in a separate terminal: `hylla mcp --transport streamablehttp --listen :7389 --endpoint /mcp`.
 - The MCP server stays scoped to this repo directory.
 
 ### MCP client progress updates

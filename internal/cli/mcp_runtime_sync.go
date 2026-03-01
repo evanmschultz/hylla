@@ -248,7 +248,7 @@ func choosePrimaryMCPInstanceURL(instances []*mcpInstance) string {
 		if instance == nil {
 			continue
 		}
-		if normalizedMCPListenAddr(instance.ListenAddr) == ":8090" && normalizedMCPEndpoint(instance.Endpoint) == "/mcp" {
+		if normalizedMCPListenAddr(instance.ListenAddr) == defaultMCPListenAddr && normalizedMCPEndpoint(instance.Endpoint) == "/mcp" {
 			return mcpBaseURL(instance.ListenAddr, instance.Endpoint)
 		}
 	}

@@ -246,7 +246,7 @@ func materializeVHSTape(repoRoot, runDir, templateFile, hyllaBin, configPath, in
 	}
 	mcpListenAddr = strings.TrimSpace(mcpListenAddr)
 	if mcpListenAddr == "" {
-		mcpListenAddr = ":8090"
+		mcpListenAddr = ":7389"
 	}
 	replacer := strings.NewReplacer(
 		"__REPO_ROOT__", escapePathForTape(repoRoot),

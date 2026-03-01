@@ -1622,8 +1622,8 @@ func TestChatSetupScreen_GraphDefaultSelection(t *testing.T) {
 // TestDefaultMCPListenAddr verifies listen-address defaults are deterministic.
 func TestDefaultMCPListenAddr(t *testing.T) {
 	t.Setenv("HYLLA_TUI_DEFAULT_MCP_LISTEN_ADDR", "")
-	if got := defaultMCPListenAddr(); got != ":8090" {
-		t.Fatalf("defaultMCPListenAddr = %q, want %q", got, ":8090")
+	if got := defaultMCPListenAddr(); got != ":7389" {
+		t.Fatalf("defaultMCPListenAddr = %q, want %q", got, ":7389")
 	}
 }
 

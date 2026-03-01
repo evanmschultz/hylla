@@ -838,7 +838,7 @@ func (s *tuiService) StartMCP(ctx context.Context, opts tui.MCPOptions) (*tui.MC
 func normalizedMCPListenAddr(value string) string {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return ":8090"
+		return defaultMCPListenAddr
 	}
 	return value
 }

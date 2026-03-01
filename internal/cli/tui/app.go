@@ -1011,7 +1011,7 @@ func chooseDefaultMCPInstance(config core.Config, instances []MCPInstance) (MCPI
 	return instances[0], nil
 }
 
-// parseListenAddressPort extracts host/port from listen address inputs like :8090 or 127.0.0.1:8090.
+// parseListenAddressPort extracts host/port from listen address inputs like :7389 or 127.0.0.1:7389.
 func parseListenAddressPort(listenAddr string) (string, int, error) {
 	listenAddr = strings.TrimSpace(listenAddr)
 	if listenAddr == "" {

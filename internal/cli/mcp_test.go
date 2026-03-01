@@ -22,6 +22,12 @@ func TestParseMCPArgs_Defaults(t *testing.T) {
 	if options.Transport != "streamablehttp" {
 		t.Fatalf("expected default streamablehttp transport, got %q", options.Transport)
 	}
+	if options.ListenAddr != defaultMCPListenAddr {
+		t.Fatalf("expected default listen address %q, got %q", defaultMCPListenAddr, options.ListenAddr)
+	}
+	if options.EndpointPath != "/mcp" {
+		t.Fatalf("expected default endpoint path /mcp, got %q", options.EndpointPath)
+	}
 }
 
 // TestParseMCPArgs_Custom verifies custom MCP flag values.
@@ -381,7 +387,7 @@ func TestMCPRPCInfo_NonJSON(t *testing.T) {
 // TestMCPOAuthIssuer_Default verifies the default issuer when request is nil.
 func TestMCPOAuthIssuer_Default(t *testing.T) {
 	server := &mcpServer{}
-	if issuer := server.mcpOAuthIssuer(nil); issuer != "http://localhost:8090" {
+	if issuer := server.mcpOAuthIssuer(nil); issuer != "http://localhost:7389" {
 		t.Fatalf("expected default issuer, got %q", issuer)
 	}
 }

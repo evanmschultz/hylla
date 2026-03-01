@@ -25,7 +25,7 @@ func defaultMCPListenAddr() string {
 		return override
 	}
 	// Keep defaults deterministic so local tooling can rely on a stable endpoint.
-	return ":8090"
+	return ":7389"
 }
 
 // hyllaASCIIBanner returns the standard Hylla ASCII banner for branded views.
