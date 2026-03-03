@@ -2,6 +2,7 @@
 package enrichment
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -38,15 +39,52 @@ func isAncestor(parentByID map[string]string, ancestorID, nodeID string) bool {
 	}
 }
 
+// buildProjectDepGraph builds a normalized in-repo dependency graph keyed by block ID.
+func buildProjectDepGraph(inputs map[string]core.EnrichmentInput, taskIDs map[string]struct{}) map[string][]string {
+	graph := make(map[string][]string, len(inputs))
+	for id, input := range inputs {
+		if _, ok := taskIDs[id]; !ok {
+			continue
+		}
+		if len(input.DepsProject) == 0 {
+			continue
+		}
+		seen := make(map[string]struct{}, len(input.DepsProject))
+		for _, dep := range input.DepsProject {
+			dep = strings.TrimSpace(dep)
+			if dep == "" {
+				continue
+			}
+			if _, ok := taskIDs[dep]; !ok {
+				continue
+			}
+			if _, ok := inputs[dep]; !ok {
+				continue
+			}
+			if _, ok := seen[dep]; ok {
+				continue
+			}
+			seen[dep] = struct{}{}
+			graph[id] = append(graph[id], dep)
+		}
+		sort.Strings(graph[id])
+	}
+	return graph
+}
+
 // buildGroupContextIDs collects dependency and child IDs that live outside the work item.
-func buildGroupContextIDs(inputs []core.EnrichmentInput, blockWorkByID map[string]string, taskIDs map[string]struct{}, workID string, parentByID map[string]string) []string {
+func buildGroupContextIDs(inputs []core.EnrichmentInput, blockWorkByID map[string]string, taskIDs map[string]struct{}, workID string, parentByID map[string]string, depGraph map[string][]string, ancestorCache map[string]map[string]struct{}) []string {
 	deps := make(map[string]struct{})
 	for _, input := range inputs {
+		ancestors := ancestorsForNode(parentByID, input.ID, ancestorCache)
 		for _, dep := range input.DepsProject {
 			if _, ok := taskIDs[dep]; !ok {
 				continue
 			}
 			if isAncestor(parentByID, dep, input.ID) {
+				continue
+			}
+			if depReachesAnyAncestor(dep, ancestors, depGraph) {
 				continue
 			}
 			if blockWorkByID[dep] != workID {
@@ -63,6 +101,56 @@ func buildGroupContextIDs(inputs []core.EnrichmentInput, blockWorkByID map[strin
 		}
 	}
 	return mapKeysSorted(deps)
+}
+
+// ancestorsForNode resolves and caches the lexical ancestor set for one block ID.
+func ancestorsForNode(parentByID map[string]string, nodeID string, cache map[string]map[string]struct{}) map[string]struct{} {
+	if cached, ok := cache[nodeID]; ok {
+		return cached
+	}
+	ancestors := make(map[string]struct{})
+	current := nodeID
+	for {
+		parent, ok := parentByID[current]
+		if !ok || parent == "" {
+			break
+		}
+		if _, seen := ancestors[parent]; seen {
+			break
+		}
+		ancestors[parent] = struct{}{}
+		current = parent
+	}
+	cache[nodeID] = ancestors
+	return ancestors
+}
+
+// depReachesAnyAncestor reports whether depID can reach a lexical ancestor via project deps.
+func depReachesAnyAncestor(depID string, ancestors map[string]struct{}, depGraph map[string][]string) bool {
+	if depID == "" || len(ancestors) == 0 {
+		return false
+	}
+	stack := []string{depID}
+	visited := make(map[string]struct{})
+	for len(stack) > 0 {
+		last := len(stack) - 1
+		current := stack[last]
+		stack = stack[:last]
+		if _, ok := visited[current]; ok {
+			continue
+		}
+		visited[current] = struct{}{}
+		if _, ok := ancestors[current]; ok {
+			return true
+		}
+		for _, dep := range depGraph[current] {
+			if _, ok := visited[dep]; ok {
+				continue
+			}
+			stack = append(stack, dep)
+		}
+	}
+	return false
 }
 
 // resolveGroupBlockKind selects a prompt template kind for a block work item.

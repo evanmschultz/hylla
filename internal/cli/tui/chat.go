@@ -39,6 +39,8 @@ const (
 	processLogsFooterInnerHeight = 2
 	// modalIDLogsFilterSettings identifies the process log filter settings modal.
 	modalIDLogsFilterSettings = "logs-filter-settings"
+	// processActionTimeout bounds one stop/dismiss service operation in async commands.
+	processActionTimeout = 10 * time.Second
 )
 
 // processLogMatchMode identifies the active text match strategy for process logs.
@@ -292,6 +294,65 @@ func (i processListItem) Description() string { return "" }
 // FilterValue returns the filter value for list searches.
 func (i processListItem) FilterValue() string { return i.title }
 
+// processRowAction identifies the primary management action for one process row.
+type processRowAction string
+
+const (
+	// processRowActionNone reports that no process action is available.
+	processRowActionNone processRowAction = ""
+	// processRowActionStop indicates active process rows should be stopped.
+	processRowActionStop processRowAction = "stop"
+	// processRowActionDismiss indicates terminal process rows should be dismissed.
+	processRowActionDismiss processRowAction = "dismiss"
+)
+
+// processRowActionForItem resolves the row action for one process list item.
+func processRowActionForItem(item processListItem) processRowAction {
+	return processRowActionForKindStatus(item.kind, item.status)
+}
+
+// processRowActionForKindStatus resolves stop vs dismiss behavior from process kind/status.
+func processRowActionForKindStatus(kind string, status string) processRowAction {
+	kind = strings.TrimSpace(strings.ToLower(kind))
+	if kind == "" || kind == "none" {
+		return processRowActionNone
+	}
+	status = strings.TrimSpace(strings.ToLower(status))
+	switch kind {
+	case "mcp":
+		if isMCPProcessTerminalStatus(status) {
+			return processRowActionDismiss
+		}
+	case "ingest":
+		if isIngestProcessTerminalStatus(status) {
+			return processRowActionDismiss
+		}
+	default:
+		return processRowActionNone
+	}
+	return processRowActionStop
+}
+
+// isMCPProcessTerminalStatus reports whether one MCP lifecycle status is terminal.
+func isMCPProcessTerminalStatus(status string) bool {
+	switch strings.TrimSpace(strings.ToLower(status)) {
+	case "stopped", "error":
+		return true
+	default:
+		return false
+	}
+}
+
+// isIngestProcessTerminalStatus reports whether one ingest lifecycle status is terminal.
+func isIngestProcessTerminalStatus(status string) bool {
+	switch strings.TrimSpace(strings.ToLower(status)) {
+	case "stopped", "completed", "error":
+		return true
+	default:
+		return false
+	}
+}
+
 // workspaceView identifies the active main viewport mode.
 type workspaceView int
 
@@ -412,6 +473,14 @@ type chatWorkerClosedMsg struct {
 type processLogsCopiedMsg struct {
 	CopiedLines int
 	Err         error
+}
+
+// processActionResultMsg reports completion of one async process-management action.
+type processActionResultMsg struct {
+	Action processRowAction
+	Kind   string
+	ID     string
+	Err    error
 }
 
 // newChatScreen constructs the chat view.
@@ -588,6 +657,8 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	case processLogsCopiedMsg:
 		c.handleProcessLogsCopied(msg)
 		return c, nil
+	case processActionResultMsg:
+		return c, c.handleProcessActionResult(msg)
 	}
 
 	var cmds []tea.Cmd
@@ -1721,36 +1792,57 @@ func (c *chatScreen) newManageProcessesModal() *modal {
 			Label: fmt.Sprintf("View logs: %s", process.title),
 			Value: "manage:proc:view:" + process.kind + ":" + process.id,
 		})
-		options = append(options, modalOption{
-			Label: fmt.Sprintf("Stop process: %s", process.title),
-			Value: "manage:proc:stop:" + process.kind + ":" + process.id,
-		})
+		switch processRowActionForItem(process) {
+		case processRowActionStop:
+			options = append(options, modalOption{
+				Label: fmt.Sprintf("Stop process: %s", process.title),
+				Value: "manage:proc:stop:" + process.kind + ":" + process.id,
+			})
+		case processRowActionDismiss:
+			options = append(options, modalOption{
+				Label: fmt.Sprintf("Dismiss process: %s", process.title),
+				Value: "manage:proc:dismiss:" + process.kind + ":" + process.id,
+			})
+		}
 	}
 	if len(options) == 0 {
-		options = append(options, modalOption{Label: "No running processes", Value: "manage:none"})
+		options = append(options, modalOption{Label: "No processes", Value: "manage:none"})
 	}
 	return newMenuModal(
 		"Manage processes",
-		[]string{"Select a process action.", "Stop actions require confirmation."},
+		[]string{"Select a process action.", "Stop and dismiss actions require confirmation."},
 		options,
 		"manage-processes",
 	)
 }
 
-// newQuickActionModalCmd builds one-shot close/stop confirmation for the selected item.
+// newQuickActionModalCmd builds one-shot close/stop/dismiss confirmation for the selected item.
 func (c *chatScreen) newQuickActionModalCmd() tea.Cmd {
 	if c.focus == chatFocusProcesses || c.view == workspaceViewProcessLogs {
 		item, ok := c.procList.SelectedItem().(processListItem)
 		if !ok || strings.TrimSpace(item.id) == "" {
 			return nil
 		}
-		return openModalCmd(newConfirmModal(
-			"Stop process?",
-			[]string{fmt.Sprintf("Stop %s now?", item.title)},
-			"Stop",
-			"Cancel",
-			"confirm:proc:stop:"+item.kind+":"+item.id,
-		))
+		switch processRowActionForItem(item) {
+		case processRowActionStop:
+			return openModalCmd(newConfirmModal(
+				"Stop process?",
+				[]string{fmt.Sprintf("Stop %s now?", item.title)},
+				"Stop",
+				"Cancel",
+				"confirm:proc:stop:"+item.kind+":"+item.id,
+			))
+		case processRowActionDismiss:
+			return openModalCmd(newConfirmModal(
+				"Dismiss process?",
+				[]string{fmt.Sprintf("Dismiss %s from this list?", item.title)},
+				"Dismiss",
+				"Cancel",
+				"confirm:proc:dismiss:"+item.kind+":"+item.id,
+			))
+		default:
+			return nil
+		}
 	}
 	item, ok := c.chatList.SelectedItem().(chatListItem)
 	if !ok || strings.TrimSpace(item.id) == "" {
@@ -1811,11 +1903,21 @@ func (c *chatScreen) handleModalResult(msg modalResultMsg) tea.Cmd {
 			return nil
 		}
 		payload := strings.TrimSpace(strings.TrimPrefix(id, "confirm:proc:stop:"))
-		parts := strings.Split(payload, ":")
-		if len(parts) != 2 {
+		kind, procID, ok := parseProcessKindID(payload)
+		if !ok {
 			return nil
 		}
-		return c.stopProcess(parts[0], parts[1])
+		return c.stopProcess(kind, procID)
+	case strings.HasPrefix(id, "confirm:proc:dismiss:"):
+		if !msg.Confirmed {
+			return nil
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(id, "confirm:proc:dismiss:"))
+		kind, procID, ok := parseProcessKindID(payload)
+		if !ok {
+			return nil
+		}
+		return c.dismissProcess(kind, procID)
 	default:
 		return nil
 	}
@@ -1823,23 +1925,25 @@ func (c *chatScreen) handleModalResult(msg modalResultMsg) tea.Cmd {
 
 // handleManageChoice routes one manage modal choice.
 func (c *chatScreen) handleManageChoice(choice string) tea.Cmd {
-	parts := strings.Split(strings.TrimSpace(choice), ":")
-	if len(parts) < 2 {
+	choice = strings.TrimSpace(choice)
+	if choice == "" {
 		return nil
 	}
-	if parts[0] == "manage" && strings.TrimSpace(parts[1]) == "none" {
+	if choice == "manage:none" {
 		return nil
 	}
-	if len(parts) < 4 || parts[0] != "manage" {
-		return nil
-	}
-	switch parts[1] {
-	case "chat":
-		if len(parts) != 4 {
+	switch {
+	case strings.HasPrefix(choice, "manage:chat:"):
+		rest := strings.TrimSpace(strings.TrimPrefix(choice, "manage:chat:"))
+		parts := strings.SplitN(rest, ":", 2)
+		if len(parts) != 2 {
 			return nil
 		}
-		action := strings.TrimSpace(parts[2])
-		id := strings.TrimSpace(parts[3])
+		action := strings.TrimSpace(parts[0])
+		id := strings.TrimSpace(parts[1])
+		if action == "" || id == "" {
+			return nil
+		}
 		switch action {
 		case "new":
 			switch id {
@@ -1868,13 +1972,18 @@ func (c *chatScreen) handleManageChoice(choice string) tea.Cmd {
 				"confirm:chat:close:"+id,
 			))
 		}
-	case "proc":
-		if len(parts) != 5 {
+	case strings.HasPrefix(choice, "manage:proc:"):
+		rest := strings.TrimSpace(strings.TrimPrefix(choice, "manage:proc:"))
+		parts := strings.SplitN(rest, ":", 3)
+		if len(parts) != 3 {
 			return nil
 		}
-		action := strings.TrimSpace(parts[2])
-		kind := strings.TrimSpace(parts[3])
-		id := strings.TrimSpace(parts[4])
+		action := strings.TrimSpace(parts[0])
+		kind := strings.TrimSpace(parts[1])
+		id := strings.TrimSpace(parts[2])
+		if action == "" || kind == "" || id == "" {
+			return nil
+		}
 		switch action {
 		case "view":
 			c.selectProcess(kind, id)
@@ -1887,9 +1996,31 @@ func (c *chatScreen) handleManageChoice(choice string) tea.Cmd {
 				"Cancel",
 				"confirm:proc:stop:"+kind+":"+id,
 			))
+		case "dismiss":
+			return openModalCmd(newConfirmModal(
+				"Dismiss process?",
+				[]string{fmt.Sprintf("Dismiss %s %s from this list?", kind, id)},
+				"Dismiss",
+				"Cancel",
+				"confirm:proc:dismiss:"+kind+":"+id,
+			))
 		}
 	}
 	return nil
+}
+
+// parseProcessKindID splits one "{kind}:{id}" payload while preserving colons in IDs.
+func parseProcessKindID(payload string) (string, string, bool) {
+	parts := strings.SplitN(strings.TrimSpace(payload), ":", 2)
+	if len(parts) != 2 {
+		return "", "", false
+	}
+	kind := strings.TrimSpace(parts[0])
+	id := strings.TrimSpace(parts[1])
+	if kind == "" || id == "" {
+		return "", "", false
+	}
+	return kind, id, true
 }
 
 // closeChatByID removes one chat session by ID.
@@ -1921,28 +2052,78 @@ func (c *chatScreen) closeChatByID(chatID string) {
 
 // stopProcess stops a selected process and refreshes process list state.
 func (c *chatScreen) stopProcess(kind string, id string) tea.Cmd {
+	return c.runProcessAction(processRowActionStop, kind, id)
+}
+
+// dismissProcess removes a terminal process row from process management.
+func (c *chatScreen) dismissProcess(kind string, id string) tea.Cmd {
+	return c.runProcessAction(processRowActionDismiss, kind, id)
+}
+
+// runProcessAction executes one process-management service call asynchronously.
+func (c *chatScreen) runProcessAction(action processRowAction, kind string, id string) tea.Cmd {
 	if c == nil || c.service == nil {
 		return nil
 	}
+	action = processRowAction(strings.TrimSpace(strings.ToLower(string(action))))
 	kind = strings.TrimSpace(kind)
 	id = strings.TrimSpace(id)
-	if kind == "" || id == "" {
+	if action == processRowActionNone || kind == "" || id == "" {
 		return nil
 	}
-	switch kind {
-	case "mcp":
-		if err := c.service.StopMCP(context.Background(), id); err != nil {
-			return openModalCmd(newErrorModal("Stop failed", []string{err.Error()}, "stop-mcp"))
+	service := c.service
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), processActionTimeout)
+		defer cancel()
+		var err error
+		switch action {
+		case processRowActionStop:
+			switch kind {
+			case "mcp":
+				err = service.StopMCP(ctx, id)
+			case "ingest":
+				err = service.StopInspect(ctx, id)
+			default:
+				err = fmt.Errorf("unknown process kind %q", kind)
+			}
+		case processRowActionDismiss:
+			switch kind {
+			case "mcp":
+				err = service.DismissMCP(ctx, id)
+			case "ingest":
+				err = service.DismissInspect(ctx, id)
+			default:
+				err = fmt.Errorf("unknown process kind %q", kind)
+			}
+		default:
+			err = fmt.Errorf("unknown process action %q", action)
 		}
-	case "ingest":
-		if err := c.service.StopInspect(context.Background(), id); err != nil {
-			return openModalCmd(newErrorModal("Stop failed", []string{err.Error()}, "stop-ingest"))
+		return processActionResultMsg{
+			Action: action,
+			Kind:   kind,
+			ID:     id,
+			Err:    err,
 		}
-	default:
+	}
+}
+
+// handleProcessActionResult updates list state and surfaces process-action errors.
+func (c *chatScreen) handleProcessActionResult(msg processActionResultMsg) tea.Cmd {
+	if c == nil {
 		return nil
 	}
 	c.syncProcessList()
-	return nil
+	if msg.Err == nil {
+		return nil
+	}
+	switch msg.Action {
+	case processRowActionStop:
+		return openModalCmd(newErrorModal("Stop failed", []string{msg.Err.Error()}, "stop-process"))
+	case processRowActionDismiss:
+		return openModalCmd(newErrorModal("Dismiss failed", []string{msg.Err.Error()}, "dismiss-process"))
+	default:
+		return openModalCmd(newErrorModal("Process action failed", []string{msg.Err.Error()}, "process-action"))
+	}
 }
 
 func (c *chatScreen) submitMessage() tea.Cmd {
@@ -2771,6 +2952,7 @@ func (c *chatSetupScreen) Init() tea.Cmd {
 func (c *chatSetupScreen) SetSize(width, height int) {
 	c.width = width
 	c.height = height
+	c.applyFormWidth()
 }
 
 func (c *chatSetupScreen) Help() string {
@@ -2869,6 +3051,14 @@ func (c *chatSetupScreen) View() string {
 	return screenFrameStyle().Render(strings.TrimRight(c.form.View(), "\n"))
 }
 
+// applyFormWidth constrains the chat-setup form to the framed content width.
+func (c *chatSetupScreen) applyFormWidth() {
+	if c == nil || c.form == nil || c.width <= 0 {
+		return
+	}
+	c.form.WithWidth(screenFrameContentWidth(c.width))
+}
+
 func (c *chatSetupScreen) buildProviderForm() {
 	options := []huh.Option[string]{}
 	config := c.service.Config()
@@ -2898,6 +3088,7 @@ func (c *chatSetupScreen) buildProviderForm() {
 			Title("Chat provider").
 			Description("Pick the LLM provider for chat. Configure API keys in .hylla/.env."),
 	).WithShowHelp(false).WithShowErrors(false)
+	c.applyFormWidth()
 }
 
 // buildForm rebuilds the current step form for the chat setup flow.
@@ -2926,6 +3117,7 @@ func (c *chatSetupScreen) buildModelForm() {
 				Title("Chat model").
 				Description("Enter the model name supported by your provider."),
 		).WithShowHelp(false).WithShowErrors(false)
+		c.applyFormWidth()
 		return
 	}
 	options := make([]huh.Option[string], 0, len(models)+1)
@@ -2953,6 +3145,7 @@ func (c *chatSetupScreen) buildModelForm() {
 			return c.model != "custom"
 		}),
 	).WithShowHelp(false).WithShowErrors(false)
+	c.applyFormWidth()
 }
 
 // defaultProviderRef resolves provider defaults from chat then enrichment config.
@@ -3031,6 +3224,7 @@ func (c *chatSetupScreen) buildGraphForm() {
 			Title("MCP selection").
 			Description(description),
 	).WithShowHelp(false).WithShowErrors(true)
+	c.applyFormWidth()
 }
 
 // selectedGraphRefs resolves graph refs from currently selected MCP servers.

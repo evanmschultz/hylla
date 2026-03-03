@@ -110,6 +110,20 @@ tui-vhs dir=".tmp/vhs-artifacts" run="TestTUIVHS_":
     echo "  Base:  $out"
     find "$out" -maxdepth 2 -type f | sort
 
+# Run deterministic TUI golden snapshots with Bubble Tea teatest helpers.
+tui-golden update="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    args=(-count=1 -run '^TestAppGolden_')
+    if [ "{{ update }}" = "1" ]; then
+        args+=(-update)
+    fi
+    go test ./internal/cli/tui "${args[@]}"
+
+# Update deterministic TUI golden snapshot fixtures.
+tui-golden-update:
+    just tui-golden 1
+
 # Run tests with race detection
 test-race path="./...":
     #!/usr/bin/env bash

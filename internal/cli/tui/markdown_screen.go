@@ -13,13 +13,14 @@ import (
 
 // markdownScreen renders markdown content in a viewport.
 type markdownScreen struct {
-	id       screenID
-	title    string
-	content  string
-	renderer *glamour.TermRenderer
-	viewport viewport.Model
-	ready    bool
-	width    int
+	id                screenID
+	title             string
+	content           string
+	renderer          *glamour.TermRenderer
+	rendererWrapWidth int
+	viewport          viewport.Model
+	ready             bool
+	width             int
 }
 
 func newMarkdownScreen(id screenID, title string, content string) screen {
@@ -35,9 +36,10 @@ func (m *markdownScreen) ID() screenID { return m.id }
 func (m *markdownScreen) Init() tea.Cmd { return nil }
 
 func (m *markdownScreen) SetSize(width, height int) {
+	contentWidth := screenFrameContentWidth(width)
 	m.width = width
 	if m.viewport.Width == 0 {
-		m.viewport = viewport.New(width, height)
+		m.viewport = viewport.New(contentWidth, height)
 	}
 	headerHeight := 2
 	footerHeight := 1
@@ -45,18 +47,23 @@ func (m *markdownScreen) SetSize(width, height int) {
 	if available < 1 {
 		available = 1
 	}
-	m.viewport.Width = width
+	m.viewport.Width = contentWidth
 	m.viewport.Height = available
 	m.viewport.MouseWheelEnabled = true
 	m.viewport.MouseWheelDelta = 3
 	m.ready = true
-	if m.renderer == nil {
+	wrapWidth := contentWidth - 4
+	if wrapWidth < 1 {
+		wrapWidth = 1
+	}
+	if m.renderer == nil || m.rendererWrapWidth != wrapWidth {
 		renderer, err := glamour.NewTermRenderer(
 			glamour.WithStandardStyle(styles.DarkStyle),
-			glamour.WithWordWrap(width-4),
+			glamour.WithWordWrap(wrapWidth),
 		)
 		if err == nil {
 			m.renderer = renderer
+			m.rendererWrapWidth = wrapWidth
 		}
 	}
 	m.render()

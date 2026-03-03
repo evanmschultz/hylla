@@ -301,6 +301,8 @@ func buildBlockGroups(inputs map[string]core.EnrichmentInput, taskIDs map[string
 	groups := make(map[string]*workItem)
 	blockToWork := make(map[string]string)
 	parentByID := buildParentByID(inputs)
+	depGraph := buildProjectDepGraph(inputs, taskIDs)
+	ancestorCache := make(map[string]map[string]struct{}, len(inputs))
 	for id, input := range inputs {
 		if _, ok := taskIDs[id]; !ok {
 			continue
@@ -329,7 +331,7 @@ func buildBlockGroups(inputs map[string]core.EnrichmentInput, taskIDs map[string
 		})
 		sort.Strings(group.BlockIDs)
 		group.BlockKind = resolveGroupBlockKind(group.Inputs)
-		group.ContextIDs = buildGroupContextIDs(group.Inputs, blockToWork, taskIDs, group.ID, parentByID)
+		group.ContextIDs = buildGroupContextIDs(group.Inputs, blockToWork, taskIDs, group.ID, parentByID, depGraph, ancestorCache)
 		list = append(list, group)
 	}
 	return list, blockToWork

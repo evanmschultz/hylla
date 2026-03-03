@@ -276,6 +276,7 @@ func TestCloneRepoWith_UsesGitCLIWhenAvailable(t *testing.T) {
 	gitCloneCalled := false
 	goGitCloneCalled := false
 	err := cloneRepoWith(
+		context.Background(),
 		"git@github.com:acme/repo.git",
 		"/tmp/repo",
 		func(file string) (string, error) {
@@ -284,7 +285,7 @@ func TestCloneRepoWith_UsesGitCLIWhenAvailable(t *testing.T) {
 			}
 			return "/usr/bin/git", nil
 		},
-		func(repoURL string, repoRoot string) error {
+		func(_ context.Context, repoURL string, repoRoot string) error {
 			gitCloneCalled = true
 			if repoURL != "git@github.com:acme/repo.git" {
 				t.Fatalf("repo url = %q, want %q", repoURL, "git@github.com:acme/repo.git")
@@ -294,7 +295,7 @@ func TestCloneRepoWith_UsesGitCLIWhenAvailable(t *testing.T) {
 			}
 			return nil
 		},
-		func(string, string) error {
+		func(context.Context, string, string) error {
 			goGitCloneCalled = true
 			return nil
 		},
@@ -317,16 +318,17 @@ func TestCloneRepoWith_UsesGoGitFallbackWhenGitMissing(t *testing.T) {
 	gitCloneCalled := false
 	goGitCloneCalled := false
 	err := cloneRepoWith(
+		context.Background(),
 		"https://github.com/acme/repo.git",
 		"/tmp/repo",
 		func(string) (string, error) {
 			return "", errors.New("not found")
 		},
-		func(string, string) error {
+		func(context.Context, string, string) error {
 			gitCloneCalled = true
 			return nil
 		},
-		func(repoURL string, repoRoot string) error {
+		func(_ context.Context, repoURL string, repoRoot string) error {
 			goGitCloneCalled = true
 			if repoURL != "https://github.com/acme/repo.git" {
 				t.Fatalf("repo url = %q, want %q", repoURL, "https://github.com/acme/repo.git")
@@ -354,15 +356,16 @@ func TestCloneRepoWith_GitCloneError(t *testing.T) {
 
 	cloneErr := errors.New("auth failed")
 	err := cloneRepoWith(
+		context.Background(),
 		"https://github.com/acme/repo.git",
 		"/tmp/repo",
 		func(string) (string, error) {
 			return "/usr/bin/git", nil
 		},
-		func(string, string) error {
+		func(context.Context, string, string) error {
 			return cloneErr
 		},
-		func(string, string) error {
+		func(context.Context, string, string) error {
 			t.Fatalf("unexpected go-git fallback call")
 			return nil
 		},
@@ -372,5 +375,51 @@ func TestCloneRepoWith_GitCloneError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "git cli clone") {
 		t.Fatalf("expected git clone wrapper, got %v", err)
+	}
+}
+
+// TestCloneRepoWith_ContextCancellation verifies clone cancellation returns context canceled.
+func TestCloneRepoWith_ContextCancellation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	errCh := make(chan error, 1)
+
+	go func() {
+		errCh <- cloneRepoWith(
+			ctx,
+			"https://github.com/acme/repo.git",
+			"/tmp/repo",
+			func(string) (string, error) {
+				return "/usr/bin/git", nil
+			},
+			func(cloneCtx context.Context, _, _ string) error {
+				close(started)
+				<-cloneCtx.Done()
+				return cloneCtx.Err()
+			},
+			func(context.Context, string, string) error {
+				t.Fatalf("unexpected go-git fallback call")
+				return nil
+			},
+		)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for clone start")
+	}
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context canceled error, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for canceled clone")
 	}
 }

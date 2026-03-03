@@ -26,6 +26,8 @@ type Service interface {
 	StartMCP(ctx context.Context, opts MCPOptions) (*MCPInstance, error)
 	// StopMCP stops a running MCP server instance.
 	StopMCP(ctx context.Context, id string) error
+	// DismissMCP removes a terminal MCP server instance from the process list.
+	DismissMCP(ctx context.Context, id string) error
 	// MCPInstances returns the current MCP server instances.
 	MCPInstances() []MCPInstance
 	// MCPChatCompletion runs graph chat through one or more running MCP servers.
@@ -36,6 +38,8 @@ type Service interface {
 	StartInspect(ctx context.Context, plan InspectPlan) (*InspectInstance, error)
 	// StopInspect stops a running ingest instance.
 	StopInspect(ctx context.Context, id string) error
+	// DismissInspect removes a terminal ingest instance from the process list.
+	DismissInspect(ctx context.Context, id string) error
 	// ResolveRepoVersion loads version metadata for a GitHub repo URL.
 	ResolveRepoVersion(ctx context.Context, repoURL string, runID string) (RepoVersionOptions, error)
 	// LLMConfigReport returns the resolved LLM config report.

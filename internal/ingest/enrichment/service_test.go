@@ -481,6 +481,165 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 	}
 }
 
+// TestService_Run_BlockContainmentTransitiveAncestorCycle verifies transitive child-to-ancestor cycles do not stall enrichment.
+func TestService_Run_BlockContainmentTransitiveAncestorCycle(t *testing.T) {
+	ctx, addr, client := startDgraphEnrichment(t)
+	schema := loadSchemaEnrichment(t)
+
+	storage, err := dgraphstore.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	ledger, err := ledgerdgraph.NewLedger(client)
+	if err != nil {
+		t.Fatalf("new ledger: %v", err)
+	}
+
+	templates, err := prompts.NewTemplateStore()
+	if err != nil {
+		t.Fatalf("templates: %v", err)
+	}
+
+	enricher := &flakyEnricher{failCount: 0}
+	service, err := NewService(storage, ledger, enricher, enricher, templates, applogger.New(io.Discard))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	service.tokens = stubTokenCounter{}
+
+	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	versionStart := int64(1)
+	typeID := "example.com/mod/AggregateStatus"
+	methodID := "example.com/mod/AggregateStatus.Validate"
+	constID := "example.com/mod/AggregateStatusFailure"
+
+	typeBlock := core.Block{
+		ID:                     typeID,
+		ParentID:               "example.com/mod/pkg",
+		RepoRef:                ref,
+		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
+		IntroducedVersion:      versionStart,
+		DefinitionVersionStart: versionStart,
+		DefinitionVersionEnd:   maxInt64Enrichment(),
+		Kind:                   core.BlockKindTypeAlias,
+		Visibility:             core.VisibilityPublic,
+		Content:                "type AggregateStatus string",
+		Docstring:              "AggregateStatus doc.",
+	}
+	methodBlock := core.Block{
+		ID:                     methodID,
+		ParentID:               typeID,
+		RepoRef:                ref,
+		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
+		IntroducedVersion:      versionStart,
+		DefinitionVersionStart: versionStart,
+		DefinitionVersionEnd:   maxInt64Enrichment(),
+		Kind:                   core.BlockKindMethod,
+		ReceiverTypeID:         typeID,
+		Visibility:             core.VisibilityPublic,
+		DepsProject:            []string{constID},
+		Content:                "func (s AggregateStatus) Validate() error { return nil }",
+		Docstring:              "Validate doc.",
+	}
+	constBlock := core.Block{
+		ID:                     constID,
+		ParentID:               "example.com/mod/pkg",
+		RepoRef:                ref,
+		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
+		IntroducedVersion:      versionStart,
+		DefinitionVersionStart: versionStart,
+		DefinitionVersionEnd:   maxInt64Enrichment(),
+		Kind:                   core.BlockKindConst,
+		Visibility:             core.VisibilityPublic,
+		DepsProject:            []string{typeID},
+		Content:                "const AggregateStatusFailure AggregateStatus = \"failure\"",
+		Docstring:              "AggregateStatusFailure doc.",
+	}
+
+	batch := core.StructuralBatch{
+		Blocks: []core.Block{typeBlock, methodBlock, constBlock},
+		ContainsEdges: []core.ContainsEdge{
+			{ParentID: typeID, ChildID: methodID},
+		},
+	}
+	if err := storage.WriteStructural(ctx, batch); err != nil {
+		t.Fatalf("write structural: %v", err)
+	}
+
+	now := time.Now().UTC()
+	tasks := []core.IngestTask{
+		{
+			RepoRef:      ref,
+			NodeDomain:   "code",
+			TargetID:     typeID,
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+		{
+			RepoRef:      ref,
+			NodeDomain:   "code",
+			TargetID:     methodID,
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+		{
+			RepoRef:      ref,
+			NodeDomain:   "code",
+			TargetID:     constID,
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+	}
+	if err := ledger.CreateTasks(ctx, tasks); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+
+	req := Request{
+		RepoRef:             ref,
+		RunID:               "run-1",
+		VersionStart:        versionStart,
+		SummaryProvider:     "openai",
+		SummaryInterface:    "unit",
+		SummaryVersion:      "v1",
+		SummaryModel:        "gpt-4o-mini-2024-07-18",
+		SummaryMaxTokens:    64,
+		SummaryTemperature:  0.2,
+		EmbeddingModel:      "test-embed",
+		EmbeddingDimensions: 3,
+		Timeout:             5 * time.Second,
+	}
+
+	if err := service.Run(ctx, req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+
+	for _, id := range []string{typeID, methodID, constID} {
+		task, ok, err := ledger.GetTask(ctx, ref, id, versionStart)
+		if err != nil {
+			t.Fatalf("get task: %v", err)
+		}
+		if !ok {
+			t.Fatalf("expected task for %s", id)
+		}
+		if task.Status != core.IngestTaskEnriched {
+			t.Fatalf("expected enriched status for %s, got %s", id, task.Status)
+		}
+	}
+}
+
 // flakyEnricher simulates transient enrichment failures.
 type flakyEnricher struct {
 	failCount int

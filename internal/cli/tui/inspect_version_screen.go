@@ -24,6 +24,8 @@ type inspectVersionScreen struct {
 	service            Service
 	plan               InspectPlan
 	info               RepoVersionOptions
+	width              int
+	height             int
 	requestedRef       string
 	requestedIsVersion bool
 	step               inspectVersionStep
@@ -63,12 +65,13 @@ func (i *inspectVersionScreen) Init() tea.Cmd {
 }
 
 func (i *inspectVersionScreen) SetSize(width, height int) {
-	_ = width
-	_ = height
+	i.width = width
+	i.height = height
+	i.applyFormSize()
 }
 
 func (i *inspectVersionScreen) Help() string {
-	return renderHelpLine(0, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
+	return renderHelpLine(i.width, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
 }
 
 func (i *inspectVersionScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
@@ -101,6 +104,15 @@ func (i *inspectVersionScreen) View() string {
 	return screenFrameStyle().Render(strings.TrimRight(i.form.View(), "\n"))
 }
 
+// applyFormSize constrains the inspect-version form to framed content dimensions.
+func (i *inspectVersionScreen) applyFormSize() {
+	if i == nil || i.form == nil || i.width <= 0 || i.height <= 0 {
+		return
+	}
+	i.form.WithWidth(screenFrameContentWidth(i.width))
+	i.form.WithHeight(screenFrameContentHeight(i.height))
+}
+
 func (i *inspectVersionScreen) buildForm() {
 	switch i.step {
 	case inspectVersionCommit:
@@ -112,6 +124,7 @@ func (i *inspectVersionScreen) buildForm() {
 	default:
 		i.buildSelectForm()
 	}
+	i.applyFormSize()
 }
 
 func (i *inspectVersionScreen) buildSelectForm() {

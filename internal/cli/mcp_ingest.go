@@ -151,6 +151,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		RepoURL: args.RepoURL,
 		RunID:   runID,
 		TempDir: tempBase,
+		Ctx:     ctx,
 	})
 	if err != nil {
 		return err

@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -28,14 +29,19 @@ type repoSource struct {
 
 // repoSourceOptions defines inputs for resolving a repo source.
 type repoSourceOptions struct {
-	RepoDir string // RepoDir is a local repo path.
-	RepoURL string // RepoURL is a GitHub repo URL.
-	RunID   string // RunID scopes temp clone paths.
-	TempDir string // TempDir overrides the base temp directory.
+	RepoDir string          // RepoDir is a local repo path.
+	RepoURL string          // RepoURL is a GitHub repo URL.
+	RunID   string          // RunID scopes temp clone paths.
+	TempDir string          // TempDir overrides the base temp directory.
+	Ctx     context.Context // Ctx carries cancellation for clone and temp repo setup.
 }
 
 // resolveRepoSource resolves a repo source from a local path or GitHub URL.
 func resolveRepoSource(options repoSourceOptions) (repoSource, error) {
+	ctx := options.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.TrimSpace(options.RepoDir) != "" && strings.TrimSpace(options.RepoURL) != "" {
 		return repoSource{}, fmt.Errorf("repo_dir and repo_url cannot both be set")
 	}
@@ -69,7 +75,7 @@ func resolveRepoSource(options repoSourceOptions) (repoSource, error) {
 			return repoSource{}, fmt.Errorf("create temp repo dir: %w", err)
 		}
 		_ = os.RemoveAll(repoRoot)
-		if err := cloneRepo(repo.CloneURL, repoRoot); err != nil {
+		if err := cloneRepo(ctx, repo.CloneURL, repoRoot); err != nil {
 			return repoSource{}, fmt.Errorf("clone repo: %w", err)
 		}
 		state = tempRepoState{RepoURL: repo.CloneURL, RepoID: repo.RepoID, UpdatedAt: time.Now().UTC()}
@@ -197,36 +203,46 @@ func parseGitHubPath(path string, useSSH bool) (gitHubRepo, error) {
 // The system Git CLI is preferred so normal user credential helpers, SSH agent
 // settings, and host-specific auth configuration are reused. If `git` is not
 // installed, this falls back to go-git.
-func cloneRepo(repoURL string, repoRoot string) error {
-	return cloneRepoWith(repoURL, repoRoot, exec.LookPath, cloneRepoWithGitCLI, cloneRepoWithGoGit)
+func cloneRepo(ctx context.Context, repoURL string, repoRoot string) error {
+	return cloneRepoWith(ctx, repoURL, repoRoot, exec.LookPath, cloneRepoWithGitCLI, cloneRepoWithGoGit)
 }
 
 // cloneRepoWith executes clone selection with injected dependencies for tests.
 func cloneRepoWith(
+	ctx context.Context,
 	repoURL string,
 	repoRoot string,
 	lookPath func(string) (string, error),
-	gitClone func(string, string) error,
-	goGitClone func(string, string) error,
+	gitClone func(context.Context, string, string) error,
+	goGitClone func(context.Context, string, string) error,
 ) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if _, err := lookPath("git"); err == nil {
-		if err := gitClone(repoURL, repoRoot); err != nil {
+		if err := gitClone(ctx, repoURL, repoRoot); err != nil {
 			return fmt.Errorf("git cli clone: %w", err)
 		}
 		return nil
 	}
-	if err := goGitClone(repoURL, repoRoot); err != nil {
+	if err := goGitClone(ctx, repoURL, repoRoot); err != nil {
 		return fmt.Errorf("go-git clone fallback: %w", err)
 	}
 	return nil
 }
 
 // cloneRepoWithGitCLI runs `git clone` for the provided repository URL.
-func cloneRepoWithGitCLI(repoURL string, repoRoot string) error {
-	command := exec.Command("git", "clone", repoURL, repoRoot)
+func cloneRepoWithGitCLI(ctx context.Context, repoURL string, repoRoot string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	command := exec.CommandContext(ctx, "git", "clone", repoURL, repoRoot)
 	output, err := command.CombinedOutput()
 	if err == nil {
 		return nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
 	}
 	message := strings.TrimSpace(string(output))
 	if message == "" {
@@ -236,8 +252,11 @@ func cloneRepoWithGitCLI(repoURL string, repoRoot string) error {
 }
 
 // cloneRepoWithGoGit clones with go-git when the Git CLI is unavailable.
-func cloneRepoWithGoGit(repoURL string, repoRoot string) error {
-	if _, err := git.PlainClone(repoRoot, false, &git.CloneOptions{URL: repoURL}); err != nil {
+func cloneRepoWithGoGit(ctx context.Context, repoURL string, repoRoot string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, err := git.PlainCloneContext(ctx, repoRoot, false, &git.CloneOptions{URL: repoURL}); err != nil {
 		return err
 	}
 	return nil

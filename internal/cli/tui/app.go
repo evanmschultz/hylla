@@ -286,13 +286,25 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		workspace.syncLists()
 		workspace.setFocus(chatFocusProcesses)
+		fallbackKind := ""
+		fallbackID := ""
 		for _, item := range workspace.procList.Items() {
 			process, ok := item.(processListItem)
 			if !ok || strings.TrimSpace(process.id) == "" {
 				continue
 			}
+			if fallbackID == "" {
+				fallbackKind = process.kind
+				fallbackID = process.id
+			}
+			if processRowActionForItem(process) != processRowActionStop {
+				continue
+			}
 			workspace.selectProcess(process.kind, process.id)
 			return a, nil
+		}
+		if fallbackID != "" {
+			workspace.selectProcess(fallbackKind, fallbackID)
 		}
 		return a, nil
 	case createWorkspaceChatMsg:
@@ -479,6 +491,10 @@ func (a *App) routeBackgroundChatMessage(msg tea.Msg) (tea.Cmd, bool) {
 	}
 	switch msg.(type) {
 	case chatResponseMsg, chatWorkerEventMsg, chatWorkerClosedMsg, chatStreamTickMsg:
+		_, cmd := a.chatScreen.Update(msg)
+		return cmd, true
+	case logTickMsg:
+		// Keep process-log polling alive while users inspect non-workspace screens.
 		_, cmd := a.chatScreen.Update(msg)
 		return cmd, true
 	case spinner.TickMsg:

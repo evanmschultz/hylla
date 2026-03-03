@@ -16,6 +16,7 @@ type envEntryScreen struct {
 	service       Service
 	step          int
 	form          *huh.Form
+	width         int
 	keyName       string
 	customKeyName string
 	value         string
@@ -40,13 +41,13 @@ func (e *envEntryScreen) Init() tea.Cmd {
 }
 
 func (e *envEntryScreen) SetSize(width, height int) {
-	// no-op
-	_ = width
+	e.width = width
+	e.applyFormWidth()
 	_ = height
 }
 
 func (e *envEntryScreen) Help() string {
-	return renderHelpLine(0, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
+	return renderHelpLine(e.width, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
 }
 
 func (e *envEntryScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
@@ -131,6 +132,14 @@ func (e *envEntryScreen) View() string {
 	return screenFrameStyle().Render(strings.TrimRight(e.form.View(), "\n"))
 }
 
+// applyFormWidth constrains the environment-entry form to the framed content width.
+func (e *envEntryScreen) applyFormWidth() {
+	if e == nil || e.form == nil || e.width <= 0 {
+		return
+	}
+	e.form.WithWidth(screenFrameContentWidth(e.width))
+}
+
 func (e *envEntryScreen) buildKeyForm() {
 	options := []huh.Option[string]{}
 	config := e.service.Config()
@@ -167,6 +176,7 @@ func (e *envEntryScreen) buildKeyForm() {
 			return e.keyName != "custom"
 		}),
 	).WithShowHelp(false).WithShowErrors(false)
+	e.applyFormWidth()
 }
 
 func (e *envEntryScreen) buildUseExistingForm() {
@@ -180,6 +190,7 @@ func (e *envEntryScreen) buildUseExistingForm() {
 				Value(&e.useEnv),
 		),
 	).WithShowHelp(false).WithShowErrors(false)
+	e.applyFormWidth()
 }
 
 func (e *envEntryScreen) buildValueForm() {
@@ -192,6 +203,7 @@ func (e *envEntryScreen) buildValueForm() {
 				Value(&e.value),
 		),
 	).WithShowHelp(false).WithShowErrors(false)
+	e.applyFormWidth()
 }
 
 // resetFormForStep rebuilds the form for a specific step.

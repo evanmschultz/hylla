@@ -888,6 +888,10 @@ func (s *tuiService) StopMCP(ctx context.Context, id string) error {
 	if s == nil || s.session == nil {
 		return fmt.Errorf("tui service is not initialized")
 	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("mcp instance id is required")
+	}
 	for _, instance := range s.session.mcpInstances {
 		if instance == nil {
 			continue
@@ -898,6 +902,30 @@ func (s *tuiService) StopMCP(ctx context.Context, id string) error {
 			s.syncMCPRuntimeAndClientConfig()
 			return err
 		}
+	}
+	return fmt.Errorf("mcp instance %q not found", id)
+}
+
+// DismissMCP removes a terminal MCP server instance from the session process list.
+func (s *tuiService) DismissMCP(_ context.Context, id string) error {
+	if s == nil || s.session == nil {
+		return fmt.Errorf("tui service is not initialized")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("mcp instance id is required")
+	}
+	for index, instance := range s.session.mcpInstances {
+		if instance == nil || strings.TrimSpace(instance.ID) != id {
+			continue
+		}
+		status := strings.TrimSpace(strings.ToLower(instance.status()))
+		if !isDismissableMCPStatus(status) {
+			return fmt.Errorf("mcp instance %q is not terminal (status: %s)", id, fallbackText(status, "unknown"))
+		}
+		s.session.mcpInstances = append(s.session.mcpInstances[:index], s.session.mcpInstances[index+1:]...)
+		s.syncMCPRuntimeAndClientConfig()
+		return nil
 	}
 	return fmt.Errorf("mcp instance %q not found", id)
 }
@@ -3436,14 +3464,11 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 	if s == nil || s.session == nil || s.runner == nil {
 		return nil, fmt.Errorf("tui service is not initialized")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.refreshDgraphOverrides(ctx)
 	options := inspectOptionsFromPlan(plan)
-	resolvedOptions, err := s.resolveInspectRepoSelection(ctx, options)
-	if err != nil {
-		return nil, err
-	}
-	options = resolvedOptions
-	s.logInfo("tui inspect start requested", "repo_dir", options.RepoDir, "repo_url", options.RepoURL, "graph_ref", options.GraphRef, "enrich", options.Enrich, "run_id", options.RunID, "ref", options.Ref, "version", options.Version)
 	s.session.nextInspectID++
 	instanceID := fmt.Sprintf("inspect-%02d", s.session.nextInspectID)
 	logs := newLogBuffer(2000)
@@ -3477,13 +3502,30 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 		Cancel:    cancel,
 		status:    "running",
 	}
+	s.session.inspectRuns = append(s.session.inspectRuns, instance)
 	go func() {
 		defer func() {
 			if logCloser != nil {
 				_ = logCloser.Close()
 			}
 		}()
-		err := runner.runInspectWithOptions(inspectCtx, options)
+		resolvedOptions, err := s.resolveInspectRepoSelection(inspectCtx, options)
+		if errors.Is(err, context.Canceled) {
+			log.Info("inspect run canceled", "run_id", options.RunID)
+			instance.setStatus("stopped")
+			done <- nil
+			return
+		}
+		if err != nil {
+			mappedErr := mapDgraphUnavailable(err)
+			log.Error("inspect preflight failed", "run_id", options.RunID, "err", mappedErr)
+			instance.setStatus("error")
+			done <- mappedErr
+			return
+		}
+		options = resolvedOptions
+		s.logInfo("tui inspect start requested", "repo_dir", options.RepoDir, "repo_url", options.RepoURL, "graph_ref", options.GraphRef, "enrich", options.Enrich, "run_id", options.RunID, "ref", options.Ref, "version", options.Version)
+		err = runner.runInspectWithOptions(inspectCtx, options)
 		if errors.Is(err, context.Canceled) {
 			log.Info("inspect run canceled", "run_id", options.RunID)
 			instance.setStatus("stopped")
@@ -3501,7 +3543,6 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 		instance.setStatus("completed")
 		done <- nil
 	}()
-	s.session.inspectRuns = append(s.session.inspectRuns, instance)
 	return &tui.InspectInstance{
 		ID:        instance.ID,
 		StartedAt: instance.StartedAt,
@@ -3539,6 +3580,49 @@ func (s *tuiService) StopInspect(_ context.Context, id string) error {
 	return fmt.Errorf("inspect instance %q not found", id)
 }
 
+// DismissInspect removes a terminal ingest instance from the session process list.
+func (s *tuiService) DismissInspect(_ context.Context, id string) error {
+	if s == nil || s.session == nil {
+		return fmt.Errorf("tui service is not initialized")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("inspect instance id is required")
+	}
+	for index, instance := range s.session.inspectRuns {
+		if instance == nil || strings.TrimSpace(instance.ID) != id {
+			continue
+		}
+		status := strings.TrimSpace(strings.ToLower(instance.statusValue()))
+		if !isDismissableInspectStatus(status) {
+			return fmt.Errorf("inspect instance %q is not terminal (status: %s)", id, fallbackText(status, "unknown"))
+		}
+		s.session.inspectRuns = append(s.session.inspectRuns[:index], s.session.inspectRuns[index+1:]...)
+		return nil
+	}
+	return fmt.Errorf("inspect instance %q not found", id)
+}
+
+// isDismissableMCPStatus reports whether an MCP instance can be dismissed from TUI state.
+func isDismissableMCPStatus(status string) bool {
+	switch strings.TrimSpace(strings.ToLower(status)) {
+	case "stopped", "error":
+		return true
+	default:
+		return false
+	}
+}
+
+// isDismissableInspectStatus reports whether an ingest instance can be dismissed from TUI state.
+func isDismissableInspectStatus(status string) bool {
+	switch strings.TrimSpace(strings.ToLower(status)) {
+	case "stopped", "completed", "error":
+		return true
+	default:
+		return false
+	}
+}
+
 // resolveInspectRepoSelection fills inspect options that require a concrete repo selection before launch.
 func (s *tuiService) resolveInspectRepoSelection(ctx context.Context, options inspectOptions) (inspectOptions, error) {
 	repoURL := strings.TrimSpace(options.RepoURL)
@@ -3560,6 +3644,7 @@ func (s *tuiService) resolveInspectRepoSelection(ctx context.Context, options in
 		RepoURL: repoURL,
 		RunID:   options.RunID,
 		TempDir: resolveIngestTempBase(s.runner.config),
+		Ctx:     ctx,
 	})
 	if err != nil {
 		return options, err
@@ -3678,6 +3763,7 @@ func (s *tuiService) ResolveRepoVersion(ctx context.Context, repoURL string, run
 		RepoURL: strings.TrimSpace(repoURL),
 		RunID:   runID,
 		TempDir: resolveIngestTempBase(s.runner.config),
+		Ctx:     ctx,
 	})
 	if err != nil {
 		return tui.RepoVersionOptions{}, err

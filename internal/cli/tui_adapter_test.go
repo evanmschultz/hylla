@@ -481,6 +481,35 @@ func TestTUIService_StopMCP(t *testing.T) {
 	}
 }
 
+// TestTUIService_DismissMCP_TerminalRemovesInstance verifies dismiss removes terminal MCP rows.
+func TestTUIService_DismissMCP_TerminalRemovesInstance(t *testing.T) {
+	service := newTUIService(&Runner{config: core.Config{}})
+	service.session.mcpInstances = []*mcpInstance{{
+		ID:       "mcp-02",
+		stopOnce: true,
+	}}
+	if err := service.DismissMCP(context.Background(), "mcp-02"); err != nil {
+		t.Fatalf("DismissMCP: %v", err)
+	}
+	if len(service.session.mcpInstances) != 0 {
+		t.Fatalf("expected dismissed MCP instance to be removed, got %d rows", len(service.session.mcpInstances))
+	}
+}
+
+// TestTUIService_DismissMCP_ActiveRejected verifies dismiss refuses active MCP instances.
+func TestTUIService_DismissMCP_ActiveRejected(t *testing.T) {
+	service := newTUIService(&Runner{config: core.Config{}})
+	service.session.mcpInstances = []*mcpInstance{{
+		ID: "mcp-02",
+	}}
+	if err := service.DismissMCP(context.Background(), "mcp-02"); err == nil {
+		t.Fatalf("expected active dismiss error")
+	}
+	if len(service.session.mcpInstances) != 1 {
+		t.Fatalf("expected active MCP instance to remain, got %d rows", len(service.session.mcpInstances))
+	}
+}
+
 // TestTUIService_InspectInstances verifies inspect instance snapshots are returned.
 func TestTUIService_InspectInstances(t *testing.T) {
 	service := newTUIService(&Runner{config: core.Config{}})
@@ -654,6 +683,144 @@ func TestTUIService_StopInspect_TerminalNoop(t *testing.T) {
 	}
 	if got := instance.statusValue(); got != "error" {
 		t.Fatalf("status = %q, want %q", got, "error")
+	}
+}
+
+// TestTUIService_DismissInspect_TerminalRemovesInstance verifies dismiss removes terminal ingest rows.
+func TestTUIService_DismissInspect_TerminalRemovesInstance(t *testing.T) {
+	service := newTUIService(&Runner{config: core.Config{}})
+	service.session.inspectRuns = []*inspectInstance{{
+		ID:     "inspect-01",
+		status: "completed",
+	}}
+	if err := service.DismissInspect(context.Background(), "inspect-01"); err != nil {
+		t.Fatalf("DismissInspect: %v", err)
+	}
+	if len(service.session.inspectRuns) != 0 {
+		t.Fatalf("expected dismissed ingest instance to be removed, got %d rows", len(service.session.inspectRuns))
+	}
+}
+
+// TestTUIService_DismissInspect_ActiveRejected verifies dismiss refuses active ingest instances.
+func TestTUIService_DismissInspect_ActiveRejected(t *testing.T) {
+	service := newTUIService(&Runner{config: core.Config{}})
+	service.session.inspectRuns = []*inspectInstance{{
+		ID:     "inspect-01",
+		status: "running",
+	}}
+	if err := service.DismissInspect(context.Background(), "inspect-01"); err == nil {
+		t.Fatalf("expected active dismiss error")
+	}
+	if len(service.session.inspectRuns) != 1 {
+		t.Fatalf("expected active ingest instance to remain, got %d rows", len(service.session.inspectRuns))
+	}
+}
+
+// TestTUIService_StopInspect_CancelsPreflightVersionResolution verifies stop cancels inspect before repo version preflight completes.
+func TestTUIService_StopInspect_CancelsPreflightVersionResolution(t *testing.T) {
+	originalResolveRepoVersion := resolveRepoVersionForInspectStart
+	originalResolveRepoSource := resolveRepoSourceForInspectStart
+	t.Cleanup(func() {
+		resolveRepoVersionForInspectStart = originalResolveRepoVersion
+		resolveRepoSourceForInspectStart = originalResolveRepoSource
+	})
+
+	versionStarted := make(chan struct{})
+	resolveRepoVersionForInspectStart = func(_ *tuiService, ctx context.Context, _, _ string) (tui.RepoVersionOptions, error) {
+		close(versionStarted)
+		<-ctx.Done()
+		return tui.RepoVersionOptions{}, ctx.Err()
+	}
+	resolveRepoSourceForInspectStart = func(options repoSourceOptions) (repoSource, error) {
+		t.Fatalf("resolveRepoSourceForInspectStart should not run: %#v", options)
+		return repoSource{}, nil
+	}
+
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	instance, err := service.StartInspect(context.Background(), tui.InspectPlan{
+		RepoURL: "https://github.com/example/project.git",
+	})
+	if err != nil {
+		t.Fatalf("StartInspect: %v", err)
+	}
+
+	select {
+	case <-versionStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for version preflight start")
+	}
+	if err := service.StopInspect(context.Background(), instance.ID); err != nil {
+		t.Fatalf("StopInspect: %v", err)
+	}
+
+	select {
+	case runErr := <-instance.Done:
+		if runErr != nil {
+			t.Fatalf("expected canceled preflight to complete cleanly, got %v", runErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for inspect cancellation")
+	}
+	if got := service.session.inspectRuns[0].statusValue(); got != "stopped" {
+		t.Fatalf("status = %q, want %q", got, "stopped")
+	}
+}
+
+// TestTUIService_StopInspect_CancelsPreflightClone verifies stop cancels inspect while clone preflight is in progress.
+func TestTUIService_StopInspect_CancelsPreflightClone(t *testing.T) {
+	originalResolveRepoVersion := resolveRepoVersionForInspectStart
+	originalResolveRepoSource := resolveRepoSourceForInspectStart
+	originalGitMetadata := gitMetadataForInspectStart
+	t.Cleanup(func() {
+		resolveRepoVersionForInspectStart = originalResolveRepoVersion
+		resolveRepoSourceForInspectStart = originalResolveRepoSource
+		gitMetadataForInspectStart = originalGitMetadata
+	})
+
+	cloneStarted := make(chan struct{})
+	resolveRepoVersionForInspectStart = func(_ *tuiService, _ context.Context, _, _ string) (tui.RepoVersionOptions, error) {
+		return tui.RepoVersionOptions{RunID: "inspect-preflight-clone", Versioned: false}, nil
+	}
+	resolveRepoSourceForInspectStart = func(options repoSourceOptions) (repoSource, error) {
+		if options.Ctx == nil {
+			t.Fatalf("expected preflight clone context")
+		}
+		close(cloneStarted)
+		<-options.Ctx.Done()
+		return repoSource{}, options.Ctx.Err()
+	}
+	gitMetadataForInspectStart = func(context.Context, string) (string, string, error) {
+		t.Fatalf("gitMetadataForInspectStart should not run after clone cancellation")
+		return "", "", nil
+	}
+
+	service := newTUIService(&Runner{config: core.DefaultConfig()})
+	instance, err := service.StartInspect(context.Background(), tui.InspectPlan{
+		RepoURL: "https://github.com/example/project.git",
+	})
+	if err != nil {
+		t.Fatalf("StartInspect: %v", err)
+	}
+
+	select {
+	case <-cloneStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for clone preflight start")
+	}
+	if err := service.StopInspect(context.Background(), instance.ID); err != nil {
+		t.Fatalf("StopInspect: %v", err)
+	}
+
+	select {
+	case runErr := <-instance.Done:
+		if runErr != nil {
+			t.Fatalf("expected canceled clone preflight to complete cleanly, got %v", runErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for inspect cancellation")
+	}
+	if got := service.session.inspectRuns[0].statusValue(); got != "stopped" {
+		t.Fatalf("status = %q, want %q", got, "stopped")
 	}
 }
 

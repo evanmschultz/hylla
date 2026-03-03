@@ -99,6 +99,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		RepoURL: options.RepoURL,
 		RunID:   runID,
 		TempDir: tempBase,
+		Ctx:     ctx,
 	})
 	if err != nil {
 		return err

@@ -82,7 +82,9 @@ type stubService struct {
 	envEntries       map[string]string
 	upsertEnvErr     error
 	stopMCPFn        func(string) error
+	dismissMCPFn     func(string) error
 	stopInspectFn    func(string) error
+	dismissInspectFn func(string) error
 	saveSettingsFn   func(TUISettingsPatch) error
 	savedSettings    []TUISettingsPatch
 }
@@ -176,6 +178,17 @@ func (s *stubService) StopMCP(_ context.Context, id string) error {
 	return nil
 }
 
+// DismissMCP dismisses a terminal stub MCP server.
+func (s *stubService) DismissMCP(_ context.Context, id string) error {
+	if s == nil {
+		return errors.New("service unavailable")
+	}
+	if s.dismissMCPFn != nil {
+		return s.dismissMCPFn(id)
+	}
+	return nil
+}
+
 // MCPInstances returns stubbed MCP instances.
 func (s *stubService) MCPInstances() []MCPInstance {
 	if s == nil {
@@ -225,6 +238,17 @@ func (s *stubService) StopInspect(_ context.Context, id string) error {
 	}
 	if s.stopInspectFn != nil {
 		return s.stopInspectFn(id)
+	}
+	return nil
+}
+
+// DismissInspect dismisses a terminal stub ingest instance.
+func (s *stubService) DismissInspect(_ context.Context, id string) error {
+	if s == nil {
+		return errors.New("service unavailable")
+	}
+	if s.dismissInspectFn != nil {
+		return s.dismissInspectFn(id)
 	}
 	return nil
 }

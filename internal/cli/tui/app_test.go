@@ -15,7 +15,7 @@ import (
 	"github.com/charmbracelet/x/exp/teatest"
 )
 
-var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
 
 // TestNewApp_HomeModal verifies the startup home modal is shown when prereqs are ready.
 func TestNewApp_HomeModal(t *testing.T) {
@@ -81,6 +81,31 @@ func TestAppUpdate_ShowWorkspaceStatus(t *testing.T) {
 	}
 	if workspace.activeProcessID != "mcp-1" {
 		t.Fatalf("expected active process mcp-1, got %q", workspace.activeProcessID)
+	}
+}
+
+// TestAppUpdate_ShowWorkspaceStatus_PrefersActiveRows verifies status routing prefers active rows over terminal rows.
+func TestAppUpdate_ShowWorkspaceStatus_PrefersActiveRows(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{{ID: "mcp-1", Status: "stopped", Logs: &stubLogBuffer{content: "mcp logs"}}}
+	service.inspectInstances = []InspectInstance{{ID: "inspect-1", Status: "running", Logs: &stubLogBuffer{content: "inspect logs"}}}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	_, cmd := app.handleHomeMenuChoice(modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenStatus})
+	runAppCmd(t, app, cmd, 0)
+	workspace, ok := app.screen.(*chatScreen)
+	if !ok {
+		t.Fatalf("expected workspace screen to stay active")
+	}
+	if workspace.view != workspaceViewProcessLogs {
+		t.Fatalf("expected workspace process logs view")
+	}
+	if workspace.activeProcessKind != "ingest" || workspace.activeProcessID != "inspect-1" {
+		t.Fatalf("expected active running process ingest inspect-1, got %s %s", workspace.activeProcessKind, workspace.activeProcessID)
 	}
 }
 
@@ -502,6 +527,31 @@ func TestAppUpdate_ChatSpinnerTick_RoutesWhileOffscreen(t *testing.T) {
 	_, cmd = app.Update(spinner.TickMsg{})
 	if cmd == nil {
 		t.Fatalf("expected spinner tick command while chat is pending offscreen")
+	}
+}
+
+// TestAppUpdate_LogTick_RoutesWhileOffscreen ensures process-log polling continues when workspace is hidden.
+func TestAppUpdate_LogTick_RoutesWhileOffscreen(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	chat := newChatScreen(service, app.store).(*chatScreen)
+	_, cmd := app.Update(pushScreenMsg{screen: chat})
+	if cmd != nil {
+		_ = cmd()
+	}
+	other := &initProbeScreen{}
+	_, cmd = app.Update(pushScreenMsg{screen: other})
+	if cmd != nil {
+		_ = cmd()
+	}
+	_, cmd = app.Update(logTickMsg(time.Now()))
+	if cmd == nil {
+		t.Fatalf("expected log tick command while chat is offscreen")
 	}
 }
 

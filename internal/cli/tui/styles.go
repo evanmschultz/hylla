@@ -64,7 +64,7 @@ func screenFrameStyle() lipgloss.Style {
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(colorBorder).
-		Padding(1, 2)
+		Padding(0, 1)
 }
 
 // paneFrameStyle renders bordered sections (chat panes, sidebars, logs).
@@ -77,4 +77,30 @@ func paneFrameStyle(active bool) lipgloss.Style {
 		style = style.BorderForeground(colorPrimary)
 	}
 	return style
+}
+
+// screenFrameSize returns horizontal and vertical frame costs for single-pane screens.
+func screenFrameSize() (int, int) {
+	style := screenFrameStyle()
+	return style.GetHorizontalFrameSize(), style.GetVerticalFrameSize()
+}
+
+// screenFrameContentWidth converts outer screen width into usable inner content width.
+func screenFrameContentWidth(width int) int {
+	frameWidth, _ := screenFrameSize()
+	contentWidth := width - frameWidth
+	if contentWidth < 1 {
+		return 1
+	}
+	return contentWidth
+}
+
+// screenFrameContentHeight converts outer screen height into usable inner content height.
+func screenFrameContentHeight(height int) int {
+	_, frameHeight := screenFrameSize()
+	contentHeight := height - frameHeight
+	if contentHeight < 1 {
+		return 1
+	}
+	return contentHeight
 }

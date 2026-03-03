@@ -13,6 +13,7 @@ import (
 type dgraphScreen struct {
 	service  Service
 	form     *huh.Form
+	width    int
 	name     string
 	grpcPort string
 	httpPort string
@@ -48,12 +49,13 @@ func (d *dgraphScreen) Init() tea.Cmd {
 }
 
 func (d *dgraphScreen) SetSize(width, height int) {
-	_ = width
+	d.width = width
+	d.applyFormWidth()
 	_ = height
 }
 
 func (d *dgraphScreen) Help() string {
-	return renderHelpLine(0, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
+	return renderHelpLine(d.width, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
 }
 
 func (d *dgraphScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
@@ -94,6 +96,14 @@ func (d *dgraphScreen) View() string {
 	return screenFrameStyle().Render(strings.TrimRight(d.form.View(), "\n"))
 }
 
+// applyFormWidth constrains the Dgraph form to the framed content width.
+func (d *dgraphScreen) applyFormWidth() {
+	if d == nil || d.form == nil || d.width <= 0 {
+		return
+	}
+	d.form.WithWidth(screenFrameContentWidth(d.width))
+}
+
 func (d *dgraphScreen) buildForm() {
 	description := fmt.Sprintf(
 		"Defaults:\n- Name: %s\n- gRPC port: %s\n- HTTP port: %s\n- Image: %s\n- Volume: %s\n\nTip: change the name and ports to run multiple Dgraph instances.",
@@ -114,6 +124,7 @@ func (d *dgraphScreen) buildForm() {
 			Title("Dgraph Docker settings").
 			Description(description),
 	).WithShowHelp(false).WithShowErrors(false)
+	d.applyFormWidth()
 }
 
 // resetForm rebuilds the Dgraph form to clear completion state.

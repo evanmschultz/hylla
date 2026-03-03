@@ -16,6 +16,8 @@ import (
 type inspectScreen struct {
 	service              Service
 	form                 *huh.Form
+	width                int
+	height               int
 	source               string
 	repoDir              string
 	repoURL              string
@@ -47,12 +49,13 @@ func (i *inspectScreen) Init() tea.Cmd {
 }
 
 func (i *inspectScreen) SetSize(width, height int) {
-	_ = width
-	_ = height
+	i.width = width
+	i.height = height
+	i.applyFormSize()
 }
 
 func (i *inspectScreen) Help() string {
-	return renderHelpLine(0, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
+	return renderHelpLine(i.width, keyUpDownMove, keyEnterSelect, keyEscBack, keyCtrlCQuit)
 }
 
 func (i *inspectScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
@@ -104,6 +107,15 @@ func (i *inspectScreen) View() string {
 		return ""
 	}
 	return screenFrameStyle().Render(strings.TrimRight(i.form.View(), "\n"))
+}
+
+// applyFormSize constrains the inspect form to framed content dimensions.
+func (i *inspectScreen) applyFormSize() {
+	if i == nil || i.form == nil || i.width <= 0 || i.height <= 0 {
+		return
+	}
+	i.form.WithWidth(screenFrameContentWidth(i.width))
+	i.form.WithHeight(screenFrameContentHeight(i.height))
 }
 
 func (i *inspectScreen) buildForm() {
@@ -255,6 +267,7 @@ func (i *inspectScreen) buildForm() {
 			Description("Enter a custom embedding model name when needed.").
 			WithHideFunc(func() bool { return !i.advanced || i.embeddingModelChoice != "custom" }),
 	).WithShowHelp(false).WithShowErrors(false)
+	i.applyFormSize()
 }
 
 func (i *inspectScreen) buildPlan() (InspectPlan, error) {

@@ -73,6 +73,66 @@ func TestBuildBlockGroups_FiltersAncestorDeps(t *testing.T) {
 	}
 }
 
+// TestBuildBlockGroups_FiltersTransitiveAncestorDeps verifies transitive ancestor cycles are excluded.
+func TestBuildBlockGroups_FiltersTransitiveAncestorDeps(t *testing.T) {
+	typeID := "example.com/mod/AggregateStatus"
+	methodID := "example.com/mod/AggregateStatus.Validate"
+	constID := "example.com/mod/AggregateStatusFailure"
+
+	inputs := map[string]core.EnrichmentInput{
+		typeID: {
+			ID:        typeID,
+			BlockKind: core.BlockKindTypeAlias,
+			ParentID:  "example.com/mod/pkg",
+			ChildIDs:  []string{methodID},
+		},
+		methodID: {
+			ID:          methodID,
+			BlockKind:   core.BlockKindMethod,
+			ParentID:    typeID,
+			DepsProject: []string{constID},
+		},
+		constID: {
+			ID:          constID,
+			BlockKind:   core.BlockKindConst,
+			ParentID:    "example.com/mod/pkg",
+			DepsProject: []string{typeID},
+		},
+	}
+	taskIDs := map[string]struct{}{
+		typeID:   {},
+		methodID: {},
+		constID:  {},
+	}
+
+	groups, blockToWork := buildBlockGroups(inputs, taskIDs)
+	groupByID := make(map[string]*workItem, len(groups))
+	for _, group := range groups {
+		assignBlockDependencies(group, blockToWork, taskIDs)
+		groupByID[group.ID] = group
+	}
+
+	typeGroup := groupByID[blockToWork[typeID]]
+	methodGroup := groupByID[blockToWork[methodID]]
+	constGroup := groupByID[blockToWork[constID]]
+	if typeGroup == nil || methodGroup == nil || constGroup == nil {
+		t.Fatalf("expected groups for type, method, and const blocks")
+	}
+
+	if !containsString(typeGroup.ContextIDs, methodID) {
+		t.Fatalf("expected type context to include child %s", methodID)
+	}
+	if !containsString(typeGroup.Deps, methodGroup.ID) {
+		t.Fatalf("expected type deps to include child group %s", methodGroup.ID)
+	}
+	if containsString(methodGroup.ContextIDs, constID) {
+		t.Fatalf("expected method context to skip transitive ancestor dep %s", constID)
+	}
+	if containsString(methodGroup.Deps, constGroup.ID) {
+		t.Fatalf("expected method deps to skip const group %s", constGroup.ID)
+	}
+}
+
 // containsString reports whether a string slice contains the target.
 func containsString(values []string, target string) bool {
 	for _, value := range values {

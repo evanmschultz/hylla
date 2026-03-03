@@ -21,7 +21,7 @@ var (
 	keyQuestionHelp = key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help"))
 	keyCtrlKHome    = key.NewBinding(key.WithKeys("ctrl+k"), key.WithHelp("ctrl+k", "home"))
 	keyManage       = key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "manage"))
-	keyKill         = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "close/stop"))
+	keyKill         = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "close/stop/dismiss"))
 	keyLogsFilter   = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter logs"))
 	keyLogsOptions  = key.NewBinding(
 		key.WithKeys("ctrl+o"),

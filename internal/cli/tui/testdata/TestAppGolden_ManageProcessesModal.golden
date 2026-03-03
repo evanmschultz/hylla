@@ -1,0 +1,23 @@
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                       ╭───────────────────────────────────────────────────╮                        
+                       │                                                   │                        
+                       │  Manage processes                                 │                        
+                       │  Select a process action.                         │                        
+                       │  Stop and dismiss actions require confirmation.   │                        
+                       │                                                   │                        
+                       │  > View logs: MCP mcp-1 (running)                 │                        
+                       │    Stop process: MCP mcp-1 (running)              │                        
+                       │    View logs: Ingest inspect-1 (completed)        │                        
+                       │    Dismiss process: Ingest inspect-1 (completed)  │                        
+                       │                                                   │                        
+                       │  enter select  •  esc cancel                      │                        
+                       │                                                   │                        
+                       ╰───────────────────────────────────────────────────╯                        

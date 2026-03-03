@@ -914,11 +914,40 @@ func TestChatScreen_ManageChatsCreateGraphDefaultCmd(t *testing.T) {
 	}
 }
 
-// TestInspectScreen_SetSize verifies no-op size handling.
-func TestInspectScreen_SetSize(t *testing.T) {
+// TestFramedFormScreens_SetSize_ConstrainsViewWidth verifies framed forms never overflow terminal width.
+func TestFramedFormScreens_SetSize_ConstrainsViewWidth(t *testing.T) {
 	t.Parallel()
-	screen := newInspectScreen(newStubServiceForTUI(t)).(*inspectScreen)
-	screen.SetSize(80, 24)
+	service := newStubServiceForTUI(t)
+	info := RepoVersionOptions{Versioned: true, LatestRelease: "v0.1.0", LatestSemver: "v0.1.0"}
+	store := newChatStore()
+	cases := []struct {
+		name   string
+		screen screen
+	}{
+		{name: "inspect", screen: newInspectScreen(service)},
+		{name: "inspect-version", screen: newInspectVersionScreen(service, InspectPlan{RepoURL: "https://github.com/org/repo.git"}, info, "", false)},
+		{name: "dgraph", screen: newDgraphScreen(service)},
+		{name: "env-entry", screen: newEnvEntryScreen(service)},
+		{name: "chat-setup", screen: newChatSetup(service, store, chatKindGettingStarted, "guide")},
+	}
+	const width = 80
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.screen.SetSize(width, 24)
+			max := 0
+			for _, line := range strings.Split(tc.screen.View(), "\n") {
+				value := lipgloss.Width(line)
+				if value > max {
+					max = value
+				}
+			}
+			if max > width {
+				t.Fatalf("view width = %d, want <= %d", max, width)
+			}
+		})
+	}
 }
 
 // TestContextHelpers covers chat context builder.
@@ -935,6 +964,50 @@ func TestMarkdownScreen_Update(t *testing.T) {
 	t.Parallel()
 	screen := newMarkdownScreen(screenReadme, "Title", "# Hello").(*markdownScreen)
 	screen.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+}
+
+// TestMarkdownScreen_SetSize_ConstrainsViewWidth verifies markdown screens stay within terminal width.
+func TestMarkdownScreen_SetSize_ConstrainsViewWidth(t *testing.T) {
+	t.Parallel()
+	screen := newMarkdownScreen(screenReadme, "Title", "# Hello").(*markdownScreen)
+	screen.SetSize(70, 24)
+	max := 0
+	for _, line := range strings.Split(screen.View(), "\n") {
+		value := lipgloss.Width(line)
+		if value > max {
+			max = value
+		}
+	}
+	if max > 70 {
+		t.Fatalf("markdown view width = %d, want <= %d", max, 70)
+	}
+}
+
+// TestInspectScreens_SetSize_ConstrainsViewHeight verifies inspect screens stay within provided height.
+func TestInspectScreens_SetSize_ConstrainsViewHeight(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	info := RepoVersionOptions{Versioned: true, LatestRelease: "v0.1.0", LatestSemver: "v0.1.0"}
+	cases := []struct {
+		name   string
+		screen screen
+	}{
+		{name: "inspect", screen: newInspectScreen(service)},
+		{name: "inspect-version", screen: newInspectVersionScreen(service, InspectPlan{RepoURL: "https://github.com/org/repo.git"}, info, "", false)},
+	}
+	const width = 84
+	const height = 22
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.screen.SetSize(width, height)
+			renderedHeight := lipgloss.Height(tc.screen.View())
+			if renderedHeight > height {
+				t.Fatalf("view height = %d, want <= %d", renderedHeight, height)
+			}
+		})
+	}
 }
 
 // TestDgraphUnavailableError_Type verifies error construction.

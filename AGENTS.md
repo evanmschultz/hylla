@@ -57,6 +57,19 @@ You are a senior Go dev. YOU ALWAYS:
     - each failure and remediation,
     - current status + next step.
 
+## Multi-Agent Workflow
+
+- For non-trivial implementation/debugging work, default to parallel subagent execution:
+  - use explorer agents for codebase/documentation investigation,
+  - use worker agents for concrete code changes,
+  - keep scope ownership explicit per subagent.
+- Treat subagent output as draft quality until reviewed:
+  - run at least one independent QA-oriented subagent pass over the merged result,
+  - run a separate orchestrator/manual QA pass before final sign-off.
+- When subagents are interrupted or time out, re-run with narrower scope until coverage is adequate; document any remaining QA gaps in the worklog before handoff.
+- Log subagent assignments, returned findings, and remediation actions in the active worklog as part of normal progress updates.
+- Before final handoff/commit, rerun targeted `just` tests for all touched packages (and broader suites when requested) after integrating subagent changes.
+
 ## Tech Stack
 
 - Go 1.26+; Docker; DGraph v25 with `dgo`; `testcontainers-go`; simple TOML config.
