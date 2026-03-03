@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -68,7 +69,7 @@ func resolveRepoSource(options repoSourceOptions) (repoSource, error) {
 			return repoSource{}, fmt.Errorf("create temp repo dir: %w", err)
 		}
 		_ = os.RemoveAll(repoRoot)
-		if _, err := git.PlainClone(repoRoot, false, &git.CloneOptions{URL: repo.CloneURL}); err != nil {
+		if err := cloneRepo(repo.CloneURL, repoRoot); err != nil {
 			return repoSource{}, fmt.Errorf("clone repo: %w", err)
 		}
 		state = tempRepoState{RepoURL: repo.CloneURL, RepoID: repo.RepoID, UpdatedAt: time.Now().UTC()}
@@ -145,7 +146,7 @@ type gitHubRepo struct {
 	Owner    string // Owner is the GitHub org/user.
 	Name     string // Name is the repository name.
 	RepoID   string // RepoID is the module-style repo identifier.
-	CloneURL string // CloneURL is the https URL used for cloning.
+	CloneURL string // CloneURL is the GitHub URL used for cloning.
 }
 
 // parseGitHubRepoURL validates and parses a GitHub repo URL.
@@ -159,18 +160,18 @@ func parseGitHubRepoURL(raw string) (gitHubRepo, error) {
 	}
 	if strings.HasPrefix(raw, "git@github.com:") {
 		path := strings.TrimPrefix(raw, "git@github.com:")
-		return parseGitHubPath(path)
+		return parseGitHubPath(path, true)
 	}
 	if strings.HasPrefix(raw, "https://github.com/") || strings.HasPrefix(raw, "http://github.com/") {
 		path := strings.TrimPrefix(raw, "https://github.com/")
 		path = strings.TrimPrefix(path, "http://github.com/")
-		return parseGitHubPath(path)
+		return parseGitHubPath(path, false)
 	}
 	return gitHubRepo{}, fmt.Errorf("non-GitHub repo URLs are not supported yet; please open an issue, discussion, or PR at github.com/evanmschultz/hylla with the URL")
 }
 
 // parseGitHubPath parses owner/repo from a GitHub URL path.
-func parseGitHubPath(path string) (gitHubRepo, error) {
+func parseGitHubPath(path string, useSSH bool) (gitHubRepo, error) {
 	path = strings.TrimPrefix(path, "/")
 	path = strings.TrimSuffix(path, "/")
 	path = strings.TrimSuffix(path, ".git")
@@ -185,7 +186,61 @@ func parseGitHubPath(path string) (gitHubRepo, error) {
 	}
 	repoID := fmt.Sprintf("github.com/%s/%s", owner, repo)
 	cloneURL := fmt.Sprintf("https://github.com/%s/%s.git", owner, repo)
+	if useSSH {
+		cloneURL = fmt.Sprintf("git@github.com:%s/%s.git", owner, repo)
+	}
 	return gitHubRepo{Owner: owner, Name: repo, RepoID: repoID, CloneURL: cloneURL}, nil
+}
+
+// cloneRepo clones a repository URL into a local path.
+//
+// The system Git CLI is preferred so normal user credential helpers, SSH agent
+// settings, and host-specific auth configuration are reused. If `git` is not
+// installed, this falls back to go-git.
+func cloneRepo(repoURL string, repoRoot string) error {
+	return cloneRepoWith(repoURL, repoRoot, exec.LookPath, cloneRepoWithGitCLI, cloneRepoWithGoGit)
+}
+
+// cloneRepoWith executes clone selection with injected dependencies for tests.
+func cloneRepoWith(
+	repoURL string,
+	repoRoot string,
+	lookPath func(string) (string, error),
+	gitClone func(string, string) error,
+	goGitClone func(string, string) error,
+) error {
+	if _, err := lookPath("git"); err == nil {
+		if err := gitClone(repoURL, repoRoot); err != nil {
+			return fmt.Errorf("git cli clone: %w", err)
+		}
+		return nil
+	}
+	if err := goGitClone(repoURL, repoRoot); err != nil {
+		return fmt.Errorf("go-git clone fallback: %w", err)
+	}
+	return nil
+}
+
+// cloneRepoWithGitCLI runs `git clone` for the provided repository URL.
+func cloneRepoWithGitCLI(repoURL string, repoRoot string) error {
+	command := exec.Command("git", "clone", repoURL, repoRoot)
+	output, err := command.CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	message := strings.TrimSpace(string(output))
+	if message == "" {
+		return fmt.Errorf("git clone %q into %q: %w", repoURL, repoRoot, err)
+	}
+	return fmt.Errorf("git clone %q into %q: %w: %s", repoURL, repoRoot, err, message)
+}
+
+// cloneRepoWithGoGit clones with go-git when the Git CLI is unavailable.
+func cloneRepoWithGoGit(repoURL string, repoRoot string) error {
+	if _, err := git.PlainClone(repoRoot, false, &git.CloneOptions{URL: repoURL}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // checkoutRepoRef checks out the requested ref in a repo and returns the commit hash.

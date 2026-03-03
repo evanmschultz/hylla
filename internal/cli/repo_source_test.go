@@ -3,9 +3,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -34,6 +36,9 @@ func TestParseGitHubRepoURL_SSH(t *testing.T) {
 	}
 	if repo.Owner != "charmbracelet" || repo.Name != "huh" {
 		t.Fatalf("unexpected repo: %+v", repo)
+	}
+	if repo.CloneURL != "git@github.com:charmbracelet/huh.git" {
+		t.Fatalf("unexpected clone url: %q", repo.CloneURL)
 	}
 }
 
@@ -261,5 +266,111 @@ func TestDirExists(t *testing.T) {
 	}
 	if dirExists(filepath.Join(dir, "missing")) {
 		t.Fatalf("expected missing path to be false")
+	}
+}
+
+// TestCloneRepoWith_UsesGitCLIWhenAvailable verifies git CLI clone selection.
+func TestCloneRepoWith_UsesGitCLIWhenAvailable(t *testing.T) {
+	t.Parallel()
+
+	gitCloneCalled := false
+	goGitCloneCalled := false
+	err := cloneRepoWith(
+		"git@github.com:acme/repo.git",
+		"/tmp/repo",
+		func(file string) (string, error) {
+			if file != "git" {
+				t.Fatalf("lookPath file = %q, want git", file)
+			}
+			return "/usr/bin/git", nil
+		},
+		func(repoURL string, repoRoot string) error {
+			gitCloneCalled = true
+			if repoURL != "git@github.com:acme/repo.git" {
+				t.Fatalf("repo url = %q, want %q", repoURL, "git@github.com:acme/repo.git")
+			}
+			if repoRoot != "/tmp/repo" {
+				t.Fatalf("repo root = %q, want %q", repoRoot, "/tmp/repo")
+			}
+			return nil
+		},
+		func(string, string) error {
+			goGitCloneCalled = true
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("clone repo: %v", err)
+	}
+	if !gitCloneCalled {
+		t.Fatalf("expected git CLI clone to run")
+	}
+	if goGitCloneCalled {
+		t.Fatalf("expected go-git fallback to be skipped")
+	}
+}
+
+// TestCloneRepoWith_UsesGoGitFallbackWhenGitMissing verifies fallback selection.
+func TestCloneRepoWith_UsesGoGitFallbackWhenGitMissing(t *testing.T) {
+	t.Parallel()
+
+	gitCloneCalled := false
+	goGitCloneCalled := false
+	err := cloneRepoWith(
+		"https://github.com/acme/repo.git",
+		"/tmp/repo",
+		func(string) (string, error) {
+			return "", errors.New("not found")
+		},
+		func(string, string) error {
+			gitCloneCalled = true
+			return nil
+		},
+		func(repoURL string, repoRoot string) error {
+			goGitCloneCalled = true
+			if repoURL != "https://github.com/acme/repo.git" {
+				t.Fatalf("repo url = %q, want %q", repoURL, "https://github.com/acme/repo.git")
+			}
+			if repoRoot != "/tmp/repo" {
+				t.Fatalf("repo root = %q, want %q", repoRoot, "/tmp/repo")
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("clone repo: %v", err)
+	}
+	if gitCloneCalled {
+		t.Fatalf("expected git CLI clone to be skipped")
+	}
+	if !goGitCloneCalled {
+		t.Fatalf("expected go-git fallback clone to run")
+	}
+}
+
+// TestCloneRepoWith_GitCloneError verifies git clone errors are wrapped.
+func TestCloneRepoWith_GitCloneError(t *testing.T) {
+	t.Parallel()
+
+	cloneErr := errors.New("auth failed")
+	err := cloneRepoWith(
+		"https://github.com/acme/repo.git",
+		"/tmp/repo",
+		func(string) (string, error) {
+			return "/usr/bin/git", nil
+		},
+		func(string, string) error {
+			return cloneErr
+		},
+		func(string, string) error {
+			t.Fatalf("unexpected go-git fallback call")
+			return nil
+		},
+	)
+	if err == nil {
+		t.Fatalf("expected clone error")
+	}
+	if !strings.Contains(err.Error(), "git cli clone") {
+		t.Fatalf("expected git clone wrapper, got %v", err)
 	}
 }
