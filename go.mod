@@ -16,6 +16,7 @@ require (
 	github.com/charmbracelet/glamour v0.10.0
 	github.com/charmbracelet/huh v0.8.0
 	github.com/charmbracelet/lipgloss v1.1.1-0.20250404203927-76690c660834
+	github.com/charmbracelet/x/exp/golden v0.0.0-20260216111343-536eb63c1f4c
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/dgraph-io/dgo/v250 v250.0.0
 	github.com/go-git/go-git/v5 v5.16.5
@@ -31,7 +32,6 @@ require (
 
 require (
 	github.com/aymanbagabas/go-udiff v0.4.0 // indirect
-	github.com/charmbracelet/x/exp/golden v0.0.0-20260216111343-536eb63c1f4c // indirect
 	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
 )
 
