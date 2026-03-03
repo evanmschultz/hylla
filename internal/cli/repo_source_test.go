@@ -384,6 +384,7 @@ func TestCloneRepoWith_ContextCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	unexpectedFallbackErr := errors.New("unexpected go-git fallback call")
 	started := make(chan struct{})
 	errCh := make(chan error, 1)
 
@@ -401,8 +402,7 @@ func TestCloneRepoWith_ContextCancellation(t *testing.T) {
 				return cloneCtx.Err()
 			},
 			func(context.Context, string, string) error {
-				t.Fatalf("unexpected go-git fallback call")
-				return nil
+				return unexpectedFallbackErr
 			},
 		)
 	}()
@@ -416,6 +416,9 @@ func TestCloneRepoWith_ContextCancellation(t *testing.T) {
 
 	select {
 	case err := <-errCh:
+		if errors.Is(err, unexpectedFallbackErr) {
+			t.Fatalf("go-git fallback clone should not be called")
+		}
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context canceled error, got %v", err)
 		}
