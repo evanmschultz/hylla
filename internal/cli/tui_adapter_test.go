@@ -499,6 +499,164 @@ func TestTUIService_InspectInstances(t *testing.T) {
 	}
 }
 
+// TestTUIService_ResolveInspectRepoSelection_PreservesExplicitRef verifies explicit refs bypass preflight resolution.
+func TestTUIService_ResolveInspectRepoSelection_PreservesExplicitRef(t *testing.T) {
+	originalResolveRepoVersion := resolveRepoVersionForInspectStart
+	resolveRepoVersionForInspectStart = func(_ *tuiService, _ context.Context, _, _ string) (tui.RepoVersionOptions, error) {
+		t.Fatalf("resolveRepoVersionForInspectStart should not be called when ref is already set")
+		return tui.RepoVersionOptions{}, nil
+	}
+	t.Cleanup(func() { resolveRepoVersionForInspectStart = originalResolveRepoVersion })
+
+	service := newTUIService(&Runner{config: core.Config{}})
+	options := inspectOptions{
+		RepoURL: "https://github.com/example/project.git",
+		RunID:   "inspect-abc",
+		Ref:     "deadbeef",
+	}
+	resolved, err := service.resolveInspectRepoSelection(context.Background(), options)
+	if err != nil {
+		t.Fatalf("resolveInspectRepoSelection: %v", err)
+	}
+	if resolved.Ref != options.Ref {
+		t.Fatalf("resolved ref = %q, want %q", resolved.Ref, options.Ref)
+	}
+	if resolved.RunID != options.RunID {
+		t.Fatalf("resolved run id = %q, want %q", resolved.RunID, options.RunID)
+	}
+}
+
+// TestTUIService_ResolveInspectRepoSelection_UnversionedAutoPin verifies non-versioned repos pin to HEAD commit hash.
+func TestTUIService_ResolveInspectRepoSelection_UnversionedAutoPin(t *testing.T) {
+	originalResolveRepoVersion := resolveRepoVersionForInspectStart
+	originalResolveRepoSource := resolveRepoSourceForInspectStart
+	originalGitMetadata := gitMetadataForInspectStart
+	t.Cleanup(func() {
+		resolveRepoVersionForInspectStart = originalResolveRepoVersion
+		resolveRepoSourceForInspectStart = originalResolveRepoSource
+		gitMetadataForInspectStart = originalGitMetadata
+	})
+
+	resolveRepoVersionForInspectStart = func(_ *tuiService, _ context.Context, repoURL, runID string) (tui.RepoVersionOptions, error) {
+		if repoURL != "https://github.com/example/project.git" {
+			t.Fatalf("repoURL = %q, want %q", repoURL, "https://github.com/example/project.git")
+		}
+		if runID != "" {
+			t.Fatalf("runID = %q, want empty", runID)
+		}
+		return tui.RepoVersionOptions{RunID: "inspect-123", Versioned: false}, nil
+	}
+	resolveRepoSourceForInspectStart = func(options repoSourceOptions) (repoSource, error) {
+		if options.RunID != "inspect-123" {
+			t.Fatalf("repoSource runID = %q, want %q", options.RunID, "inspect-123")
+		}
+		return repoSource{RepoRoot: "/tmp/repo"}, nil
+	}
+	gitMetadataForInspectStart = func(_ context.Context, repoRoot string) (string, string, error) {
+		if repoRoot != "/tmp/repo" {
+			t.Fatalf("repoRoot = %q, want %q", repoRoot, "/tmp/repo")
+		}
+		return "main", "abcdef1234567890", nil
+	}
+
+	service := newTUIService(&Runner{config: core.Config{}})
+	resolved, err := service.resolveInspectRepoSelection(context.Background(), inspectOptions{
+		RepoURL: "https://github.com/example/project.git",
+	})
+	if err != nil {
+		t.Fatalf("resolveInspectRepoSelection: %v", err)
+	}
+	if resolved.RunID != "inspect-123" {
+		t.Fatalf("resolved run id = %q, want %q", resolved.RunID, "inspect-123")
+	}
+	if resolved.Ref != "abcdef1234567890" {
+		t.Fatalf("resolved ref = %q, want %q", resolved.Ref, "abcdef1234567890")
+	}
+	if resolved.Version != "" {
+		t.Fatalf("resolved version = %q, want empty", resolved.Version)
+	}
+}
+
+// TestTUIService_ResolveInspectRepoSelection_VersionedPreservesEmptyRef verifies versioned repos keep unresolved refs for inspect defaults.
+func TestTUIService_ResolveInspectRepoSelection_VersionedPreservesEmptyRef(t *testing.T) {
+	originalResolveRepoVersion := resolveRepoVersionForInspectStart
+	originalResolveRepoSource := resolveRepoSourceForInspectStart
+	t.Cleanup(func() {
+		resolveRepoVersionForInspectStart = originalResolveRepoVersion
+		resolveRepoSourceForInspectStart = originalResolveRepoSource
+	})
+
+	resolveRepoVersionForInspectStart = func(_ *tuiService, _ context.Context, _, _ string) (tui.RepoVersionOptions, error) {
+		return tui.RepoVersionOptions{
+			RunID:         "inspect-456",
+			Versioned:     true,
+			LatestRelease: "v1.2.3",
+		}, nil
+	}
+	resolveRepoSourceForInspectStart = func(options repoSourceOptions) (repoSource, error) {
+		t.Fatalf("resolveRepoSourceForInspectStart should not be called for versioned repo: %#v", options)
+		return repoSource{}, nil
+	}
+
+	service := newTUIService(&Runner{config: core.Config{}})
+	resolved, err := service.resolveInspectRepoSelection(context.Background(), inspectOptions{
+		RepoURL: "https://github.com/example/project.git",
+	})
+	if err != nil {
+		t.Fatalf("resolveInspectRepoSelection: %v", err)
+	}
+	if resolved.RunID != "inspect-456" {
+		t.Fatalf("resolved run id = %q, want %q", resolved.RunID, "inspect-456")
+	}
+	if resolved.Ref != "" {
+		t.Fatalf("resolved ref = %q, want empty", resolved.Ref)
+	}
+}
+
+// TestTUIService_StopInspect_RunningSetsStopping verifies active inspect instances transition to stopping on cancel.
+func TestTUIService_StopInspect_RunningSetsStopping(t *testing.T) {
+	service := newTUIService(&Runner{config: core.Config{}})
+	canceled := false
+	instance := &inspectInstance{
+		ID:     "inspect-01",
+		Cancel: func() { canceled = true },
+		status: "running",
+	}
+	service.session.inspectRuns = []*inspectInstance{instance}
+
+	if err := service.StopInspect(context.Background(), "inspect-01"); err != nil {
+		t.Fatalf("StopInspect: %v", err)
+	}
+	if !canceled {
+		t.Fatalf("expected cancel callback to run")
+	}
+	if got := instance.statusValue(); got != "stopping" {
+		t.Fatalf("status = %q, want %q", got, "stopping")
+	}
+}
+
+// TestTUIService_StopInspect_TerminalNoop verifies terminal inspect states are not overwritten during stop.
+func TestTUIService_StopInspect_TerminalNoop(t *testing.T) {
+	service := newTUIService(&Runner{config: core.Config{}})
+	canceled := false
+	instance := &inspectInstance{
+		ID:     "inspect-01",
+		Cancel: func() { canceled = true },
+		status: "error",
+	}
+	service.session.inspectRuns = []*inspectInstance{instance}
+
+	if err := service.StopInspect(context.Background(), "inspect-01"); err != nil {
+		t.Fatalf("StopInspect: %v", err)
+	}
+	if canceled {
+		t.Fatalf("did not expect cancel callback for terminal state")
+	}
+	if got := instance.statusValue(); got != "error" {
+		t.Fatalf("status = %q, want %q", got, "error")
+	}
+}
+
 // TestTUIService_StartDgraph_Uninitialized verifies guardrail errors for missing services.
 func TestTUIService_StartDgraph_Uninitialized(t *testing.T) {
 	var service *tuiService

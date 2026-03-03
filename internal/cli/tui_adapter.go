@@ -102,6 +102,19 @@ var tuiChatCompletion = func(s *tuiService, ctx context.Context, req tui.ChatReq
 	return s.ChatCompletion(ctx, req)
 }
 
+// resolveRepoVersionForInspectStart resolves repo version metadata for inspect starts.
+var resolveRepoVersionForInspectStart = func(s *tuiService, ctx context.Context, repoURL string, runID string) (tui.RepoVersionOptions, error) {
+	return s.ResolveRepoVersion(ctx, repoURL, runID)
+}
+
+// resolveRepoSourceForInspectStart resolves repo source details for inspect starts.
+var resolveRepoSourceForInspectStart = func(options repoSourceOptions) (repoSource, error) {
+	return resolveRepoSource(options)
+}
+
+// gitMetadataForInspectStart resolves branch and commit metadata for inspect starts.
+var gitMetadataForInspectStart = gitMetadata
+
 // errPlannerRepoOverviewNeedsRepoList signals repo.overview expansion requires prior repo.list evidence.
 var errPlannerRepoOverviewNeedsRepoList = errors.New("hylla.repo.overview requires repo_ref from prior hylla.repo.list output")
 
@@ -3423,8 +3436,14 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 	if s == nil || s.session == nil || s.runner == nil {
 		return nil, fmt.Errorf("tui service is not initialized")
 	}
-	s.logInfo("tui inspect start requested", "repo_dir", plan.RepoDir, "repo_url", plan.RepoURL, "graph_ref", plan.GraphRef, "enrich", plan.Enrich, "run_id", plan.RunID)
 	s.refreshDgraphOverrides(ctx)
+	options := inspectOptionsFromPlan(plan)
+	resolvedOptions, err := s.resolveInspectRepoSelection(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	options = resolvedOptions
+	s.logInfo("tui inspect start requested", "repo_dir", options.RepoDir, "repo_url", options.RepoURL, "graph_ref", options.GraphRef, "enrich", options.Enrich, "run_id", options.RunID, "ref", options.Ref, "version", options.Version)
 	s.session.nextInspectID++
 	instanceID := fmt.Sprintf("inspect-%02d", s.session.nextInspectID)
 	logs := newLogBuffer(2000)
@@ -3442,7 +3461,6 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 	}
 	log.SetPrefix(instanceID)
 	runner := NewRunner(log, s.runner.storage, s.runner.config, s.runner.schema, s.runner.options)
-	options := inspectOptionsFromPlan(plan)
 	if _, err := resolveInspectDgraphTarget(s.runner.config, options); err != nil {
 		if logCloser != nil {
 			_ = logCloser.Close()
@@ -3460,20 +3478,26 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 		status:    "running",
 	}
 	go func() {
+		defer func() {
+			if logCloser != nil {
+				_ = logCloser.Close()
+			}
+		}()
 		err := runner.runInspectWithOptions(inspectCtx, options)
-		if logCloser != nil {
-			_ = logCloser.Close()
-		}
 		if errors.Is(err, context.Canceled) {
+			log.Info("inspect run canceled", "run_id", options.RunID)
 			instance.setStatus("stopped")
 			done <- nil
 			return
 		}
 		if err != nil {
+			mappedErr := mapDgraphUnavailable(err)
+			log.Error("inspect run failed", "run_id", options.RunID, "err", mappedErr)
 			instance.setStatus("error")
-			done <- mapDgraphUnavailable(err)
+			done <- mappedErr
 			return
 		}
+		log.Info("inspect run completed", "run_id", options.RunID)
 		instance.setStatus("completed")
 		done <- nil
 	}()
@@ -3500,6 +3524,11 @@ func (s *tuiService) StopInspect(_ context.Context, id string) error {
 		if instance == nil || strings.TrimSpace(instance.ID) != id {
 			continue
 		}
+		status := instance.statusValue()
+		switch status {
+		case "stopped", "completed", "error", "stopping":
+			return nil
+		}
 		if instance.Cancel == nil {
 			return fmt.Errorf("inspect instance %q cannot be stopped", id)
 		}
@@ -3508,6 +3537,44 @@ func (s *tuiService) StopInspect(_ context.Context, id string) error {
 		return nil
 	}
 	return fmt.Errorf("inspect instance %q not found", id)
+}
+
+// resolveInspectRepoSelection fills inspect options that require a concrete repo selection before launch.
+func (s *tuiService) resolveInspectRepoSelection(ctx context.Context, options inspectOptions) (inspectOptions, error) {
+	repoURL := strings.TrimSpace(options.RepoURL)
+	if repoURL == "" {
+		return options, nil
+	}
+	if strings.TrimSpace(resolveRequestedRef(options.Ref, options.Version)) != "" {
+		return options, nil
+	}
+	info, err := resolveRepoVersionForInspectStart(s, ctx, repoURL, options.RunID)
+	if err != nil {
+		return options, err
+	}
+	options.RunID = strings.TrimSpace(info.RunID)
+	if info.Versioned {
+		return options, nil
+	}
+	source, err := resolveRepoSourceForInspectStart(repoSourceOptions{
+		RepoURL: repoURL,
+		RunID:   options.RunID,
+		TempDir: resolveIngestTempBase(s.runner.config),
+	})
+	if err != nil {
+		return options, err
+	}
+	_, commit, err := gitMetadataForInspectStart(ctx, source.RepoRoot)
+	if err != nil {
+		return options, fmt.Errorf("resolve commit ref: %w", err)
+	}
+	commit = strings.TrimSpace(commit)
+	if commit == "" {
+		return options, fmt.Errorf("resolve commit ref: commit hash is empty")
+	}
+	options.Ref = commit
+	options.Version = ""
+	return options, nil
 }
 
 // SaveTUISettings persists launch preferences into the resolved config file.
