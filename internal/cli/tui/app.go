@@ -365,6 +365,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, nil
 		}
 		if matchesBackKey(key) {
+			if handler, ok := a.screen.(backKeyHandler); ok && handler != nil {
+				if cmd, handled := handler.HandleBack(); handled {
+					return a, cmd
+				}
+			}
 			a.popScreen()
 			return a, nil
 		}

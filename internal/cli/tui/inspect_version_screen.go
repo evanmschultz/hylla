@@ -15,6 +15,8 @@ type inspectVersionStep int
 const (
 	inspectVersionSelect inspectVersionStep = iota
 	inspectVersionCustomRef
+	inspectVersionBranch
+	inspectVersionVersion
 	inspectVersionCommit
 	inspectVersionConfirm
 )
@@ -34,23 +36,53 @@ type inspectVersionScreen struct {
 	customRef          string
 	commitRef          string
 	useLatest          bool
+	commitChoice       string
+	commitOptions      []RepoCommitOption
+	commitLimit        int
+	customRefIsVersion bool
+	customRefIsBranch  bool
+	afterSelect        func(InspectPlan) tea.Cmd
 }
 
 // newInspectVersionScreen constructs a repo version selection screen.
 func newInspectVersionScreen(service Service, plan InspectPlan, info RepoVersionOptions, requestedRef string, requestedIsVersion bool) screen {
+	return newInspectVersionScreenWithNext(service, plan, info, requestedRef, requestedIsVersion, nil)
+}
+
+// newInspectVersionScreenWithNext constructs a repo version selection screen with a post-selection callback.
+func newInspectVersionScreenWithNext(service Service, plan InspectPlan, info RepoVersionOptions, requestedRef string, requestedIsVersion bool, afterSelect func(InspectPlan) tea.Cmd) screen {
 	screen := &inspectVersionScreen{
 		service:            service,
 		plan:               plan,
 		info:               info,
 		requestedRef:       strings.TrimSpace(requestedRef),
 		requestedIsVersion: requestedIsVersion,
+		commitOptions:      append([]RepoCommitOption(nil), info.CommitOptions...),
+		commitLimit:        5,
+		afterSelect:        afterSelect,
 	}
-	screen.step = inspectVersionSelect
-	if !info.Versioned {
-		screen.step = inspectVersionCommit
-	} else if screen.requestedRef != "" && strings.TrimSpace(info.LatestRelease) != "" && strings.TrimSpace(info.LatestRelease) != screen.requestedRef {
-		screen.step = inspectVersionConfirm
+	if len(screen.info.BranchOptions) == 0 {
+		fallbackBranch := strings.TrimSpace(screen.info.DefaultBranch)
+		if fallbackBranch == "" {
+			fallbackBranch = "main"
+		}
+		screen.info.BranchOptions = []RepoBranchOption{
+			{Name: fallbackBranch, Display: fallbackBranch + " (default)"},
+		}
+		screen.info.DefaultBranch = fallbackBranch
 	}
+	screen.step = inspectVersionBranch
+	branch := strings.TrimSpace(plan.Branch)
+	if branch == "" {
+		branch = strings.TrimSpace(info.DefaultBranch)
+	}
+	if branch == "" && len(info.BranchOptions) > 0 {
+		branch = strings.TrimSpace(info.BranchOptions[0].Name)
+	}
+	if branch == "" {
+		branch = "main"
+	}
+	screen.choice = branch
 	screen.buildForm()
 	return screen
 }
@@ -84,10 +116,14 @@ func (i *inspectVersionScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	}
 	if i.form.State == huh.StateCompleted {
 		switch i.step {
+		case inspectVersionBranch:
+			return i.handleBranch()
 		case inspectVersionSelect:
 			return i.handleSelect()
 		case inspectVersionCustomRef:
 			return i.handleCustomRef()
+		case inspectVersionVersion:
+			return i.handleVersion()
 		case inspectVersionCommit:
 			return i.handleCommit()
 		case inspectVersionConfirm:
@@ -115,6 +151,10 @@ func (i *inspectVersionScreen) applyFormSize() {
 
 func (i *inspectVersionScreen) buildForm() {
 	switch i.step {
+	case inspectVersionBranch:
+		i.buildBranchForm()
+	case inspectVersionVersion:
+		i.buildVersionForm()
 	case inspectVersionCommit:
 		i.buildCommitForm()
 	case inspectVersionCustomRef:
@@ -125,6 +165,38 @@ func (i *inspectVersionScreen) buildForm() {
 		i.buildSelectForm()
 	}
 	i.applyFormSize()
+}
+
+func (i *inspectVersionScreen) buildBranchForm() {
+	options := make([]huh.Option[string], 0, len(i.info.BranchOptions)+1)
+	for _, branch := range i.info.BranchOptions {
+		name := strings.TrimSpace(branch.Name)
+		if name == "" {
+			continue
+		}
+		display := strings.TrimSpace(branch.Display)
+		if display == "" {
+			display = name
+		}
+		options = append(options, huh.NewOption(display, name))
+	}
+	options = append(options, huh.NewOption("Enter branch manually", "__manual_branch__"))
+	if strings.TrimSpace(i.choice) == "" && len(i.info.BranchOptions) > 0 {
+		i.choice = strings.TrimSpace(i.info.BranchOptions[0].Name)
+	}
+	if strings.TrimSpace(i.choice) == "" {
+		i.choice = "main"
+	}
+	i.form = huh.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("Select a branch").
+				Options(options...).
+				Value(&i.choice),
+		).
+			Title("Branch selection").
+			Description("Choose the branch lineage for this ingest."),
+	).WithShowHelp(false).WithShowErrors(false)
 }
 
 func (i *inspectVersionScreen) buildSelectForm() {
@@ -149,29 +221,114 @@ func (i *inspectVersionScreen) buildSelectForm() {
 	).WithShowHelp(false).WithShowErrors(false)
 }
 
-func (i *inspectVersionScreen) buildCustomRefForm() {
+func (i *inspectVersionScreen) buildVersionForm() {
+	options := make([]huh.Option[string], 0, len(i.info.VersionOptions)+2)
+	for _, version := range i.info.VersionOptions {
+		tag := strings.TrimSpace(version.Version)
+		if tag == "" {
+			continue
+		}
+		display := strings.TrimSpace(version.Display)
+		if display == "" {
+			display = tag
+		}
+		options = append(options, huh.NewOption(display, "version:"+tag))
+	}
+	options = append(options, huh.NewOption("Use commit hash instead", "__use_commit__"))
+	options = append(options, huh.NewOption("Enter version tag manually", "__manual_version__"))
+	if strings.TrimSpace(i.commitChoice) == "" {
+		for _, version := range i.info.VersionOptions {
+			tag := strings.TrimSpace(version.Version)
+			if tag != "" {
+				i.commitChoice = "version:" + tag
+				break
+			}
+		}
+	}
 	i.form = huh.NewForm(
 		huh.NewGroup(
-			huh.NewInput().
-				Title("Enter a git ref (tag/branch/commit)").
-				Value(&i.customRef),
+			huh.NewSelect[string]().
+				Title("Select a version tag").
+				Options(options...).
+				Value(&i.commitChoice),
+		).
+			Title("Version selection").
+			Description("Defaults to the latest semver tag."),
+	).WithShowHelp(false).WithShowErrors(false)
+}
+
+func (i *inspectVersionScreen) buildCustomRefForm() {
+	title := "Enter a git commit hash"
+	description := "Use a commit hash, or go back to choose from git log."
+	validate := validateCommitHash
+	if i.customRefIsBranch {
+		title = "Enter a branch name"
+		description = "Use a branch like main or release/v1."
+		validate = nil
+	} else if i.customRefIsVersion {
+		title = "Enter a semver version tag"
+		description = "Use a version like v1.2.3."
+		validate = validateSemverVersionTag
+	}
+	input := huh.NewInput().
+		Title(title).
+		Value(&i.customRef)
+	if validate != nil {
+		input = input.Validate(validate)
+	}
+	i.form = huh.NewForm(
+		huh.NewGroup(
+			input,
 		).
 			Title("Custom ref").
-			Description("Use a tag, branch, or commit hash."),
+			Description(description),
 	).WithShowHelp(false).WithShowErrors(false)
 }
 
 func (i *inspectVersionScreen) buildCommitForm() {
+	if len(i.commitOptions) == 0 && i.service != nil {
+		options, err := i.service.ResolveRepoCommits(context.Background(), i.plan.RepoURL, i.plan.RunID, i.commitLimit)
+		if err == nil {
+			i.commitOptions = append([]RepoCommitOption(nil), options...)
+		}
+	}
+	options := make([]huh.Option[string], 0, len(i.commitOptions)+4)
+	for _, commit := range i.commitOptions {
+		hash := strings.TrimSpace(commit.Hash)
+		if hash == "" {
+			continue
+		}
+		display := strings.TrimSpace(commit.Display)
+		if display == "" {
+			display = hash
+		}
+		options = append(options, huh.NewOption(display, "commit:"+hash))
+	}
+	if len(i.info.VersionOptions) > 0 {
+		options = append(options, huh.NewOption("Use version tag instead", "__use_version__"))
+	}
+	if len(i.commitOptions) > 0 {
+		options = append(options, huh.NewOption("Show 5 more commits", "more"))
+	}
+	options = append(options, huh.NewOption("Enter commit hash manually", "__manual_commit__"))
+	if strings.TrimSpace(i.commitChoice) == "" {
+		for _, commit := range i.commitOptions {
+			hash := strings.TrimSpace(commit.Hash)
+			if hash != "" {
+				i.commitChoice = "commit:" + hash
+				break
+			}
+		}
+	}
 	i.form = huh.NewForm(
 		huh.NewGroup(
-			huh.NewInput().
-				Title("Enter a git commit hash").
-				Description("This repo does not publish semver tags; module version will be recorded as 0.").
-				Validate(validateCommitHash).
-				Value(&i.commitRef),
+			huh.NewSelect[string]().
+				Title("Select a commit hash").
+				Options(options...).
+				Value(&i.commitChoice),
 		).
-			Title("Commit hash").
-			Description("Semver tags are unavailable, so a commit hash is required."),
+			Title("Commit selection").
+			Description(fmt.Sprintf("Showing latest %d commit(s).", max(5, i.commitLimit))),
 	).WithShowHelp(false).WithShowErrors(false)
 }
 
@@ -219,6 +376,83 @@ func (i *inspectVersionScreen) handleSelect() (screen, tea.Cmd) {
 	return i, i.startInspect()
 }
 
+func (i *inspectVersionScreen) handleBranch() (screen, tea.Cmd) {
+	branch := strings.TrimSpace(i.choice)
+	if branch == "__manual_branch__" {
+		i.customRefIsBranch = true
+		i.customRefIsVersion = false
+		i.customRef = ""
+		i.step = inspectVersionCustomRef
+		i.buildForm()
+		return i, i.form.Init()
+	}
+	if branch == "" {
+		resetCmd := i.resetForm()
+		return i, tea.Batch(
+			resetCmd,
+			openModalCmd(newErrorModal(
+				"Missing branch",
+				[]string{"Select a branch to continue."},
+				"inspect-branch",
+			)),
+		)
+	}
+	i.plan.Branch = branch
+	if len(i.info.VersionOptions) > 0 {
+		i.commitChoice = ""
+		i.step = inspectVersionVersion
+	} else {
+		i.commitChoice = ""
+		i.step = inspectVersionCommit
+	}
+	i.buildForm()
+	return i, i.form.Init()
+}
+
+func (i *inspectVersionScreen) handleVersion() (screen, tea.Cmd) {
+	choice := strings.TrimSpace(i.commitChoice)
+	switch choice {
+	case "__use_commit__":
+		i.commitChoice = ""
+		i.step = inspectVersionCommit
+		i.buildForm()
+		return i, i.form.Init()
+	case "__manual_version__":
+		i.customRefIsBranch = false
+		i.customRefIsVersion = true
+		i.customRef = ""
+		i.step = inspectVersionCustomRef
+		i.buildForm()
+		return i, i.form.Init()
+	}
+	if strings.HasPrefix(choice, "version:") {
+		version := strings.TrimSpace(strings.TrimPrefix(choice, "version:"))
+		if err := validateSemverVersionTag(version); err != nil {
+			resetCmd := i.resetForm()
+			return i, tea.Batch(
+				resetCmd,
+				openModalCmd(newErrorModal(
+					"Invalid version",
+					[]string{err.Error()},
+					"inspect-version",
+				)),
+			)
+		}
+		i.plan.Version = version
+		i.plan.Ref = ""
+		return i, i.startInspect()
+	}
+	resetCmd := i.resetForm()
+	return i, tea.Batch(
+		resetCmd,
+		openModalCmd(newErrorModal(
+			"Select a version",
+			[]string{"Select a version tag or switch to commit hashes."},
+			"inspect-version",
+		)),
+	)
+}
+
 func (i *inspectVersionScreen) handleCustomRef() (screen, tea.Cmd) {
 	ref := strings.TrimSpace(i.customRef)
 	if ref == "" {
@@ -232,12 +466,95 @@ func (i *inspectVersionScreen) handleCustomRef() (screen, tea.Cmd) {
 			)),
 		)
 	}
-	i.plan.Ref = ref
-	i.plan.Version = ""
+	if i.customRefIsVersion {
+		if err := validateSemverVersionTag(ref); err != nil {
+			resetCmd := i.resetForm()
+			return i, tea.Batch(
+				resetCmd,
+				openModalCmd(newErrorModal(
+					"Invalid version",
+					[]string{err.Error()},
+					"inspect-ref",
+				)),
+			)
+		}
+		i.plan.Version = ref
+		i.plan.Ref = ""
+	} else if i.customRefIsBranch {
+		i.plan.Branch = ref
+		i.plan.Ref = ref
+		i.plan.Version = ""
+	} else {
+		if err := validateCommitHash(ref); err != nil {
+			resetCmd := i.resetForm()
+			return i, tea.Batch(
+				resetCmd,
+				openModalCmd(newErrorModal(
+					"Invalid commit",
+					[]string{err.Error()},
+					"inspect-ref",
+				)),
+			)
+		}
+		i.plan.Ref = ref
+		i.plan.Version = ""
+	}
 	return i, i.startInspect()
 }
 
 func (i *inspectVersionScreen) handleCommit() (screen, tea.Cmd) {
+	choice := strings.TrimSpace(i.commitChoice)
+	if choice == "__use_version__" {
+		i.commitChoice = ""
+		i.step = inspectVersionVersion
+		i.buildForm()
+		return i, i.form.Init()
+	}
+	if strings.HasPrefix(choice, "commit:") {
+		ref := strings.TrimSpace(strings.TrimPrefix(choice, "commit:"))
+		if err := validateCommitHash(ref); err != nil {
+			resetCmd := i.resetForm()
+			return i, tea.Batch(
+				resetCmd,
+				openModalCmd(newErrorModal(
+					"Invalid commit",
+					[]string{err.Error()},
+					"inspect-commit",
+				)),
+			)
+		}
+		i.plan.Ref = ref
+		i.plan.Version = ""
+		return i, i.startInspect()
+	}
+	switch choice {
+	case "more":
+		i.commitLimit += 5
+		if i.service != nil {
+			options, err := i.service.ResolveRepoCommits(context.Background(), i.plan.RepoURL, i.plan.RunID, i.commitLimit)
+			if err != nil {
+				resetCmd := i.resetForm()
+				return i, tea.Batch(
+					resetCmd,
+					openModalCmd(newErrorModal(
+						"Commit history failed",
+						[]string{err.Error()},
+						"inspect-commit-history",
+					)),
+				)
+			}
+			i.commitOptions = append([]RepoCommitOption(nil), options...)
+		}
+		i.buildForm()
+		return i, i.form.Init()
+	case "__manual_commit__":
+		i.customRefIsBranch = false
+		i.customRefIsVersion = false
+		i.customRef = ""
+		i.step = inspectVersionCustomRef
+		i.buildForm()
+		return i, i.form.Init()
+	}
 	ref := strings.TrimSpace(i.commitRef)
 	if ref == "" {
 		resetCmd := i.resetForm()
@@ -272,6 +589,9 @@ func (i *inspectVersionScreen) handleConfirm() (screen, tea.Cmd) {
 }
 
 func (i *inspectVersionScreen) startInspect() tea.Cmd {
+	if i.afterSelect != nil {
+		return i.afterSelect(i.plan)
+	}
 	instance, err := i.service.StartInspect(context.Background(), i.plan)
 	if err != nil {
 		resetCmd := i.resetForm()
@@ -305,4 +625,41 @@ func (i *inspectVersionScreen) resetForm() tea.Cmd {
 		return nil
 	}
 	return i.form.Init()
+}
+
+// HandleBack consumes Esc to move to the previous picker step.
+func (i *inspectVersionScreen) HandleBack() (tea.Cmd, bool) {
+	if i == nil {
+		return nil, false
+	}
+	switch i.step {
+	case inspectVersionBranch, inspectVersionSelect:
+		return replaceScreenCmd(newInspectSourceScreen(i.service, i.plan)), true
+	case inspectVersionCommit:
+		if len(i.info.VersionOptions) > 0 {
+			i.step = inspectVersionVersion
+		} else {
+			i.step = inspectVersionBranch
+		}
+	case inspectVersionVersion:
+		i.step = inspectVersionBranch
+	case inspectVersionCustomRef:
+		switch {
+		case i.customRefIsBranch:
+			i.step = inspectVersionBranch
+		case i.customRefIsVersion:
+			i.step = inspectVersionVersion
+		default:
+			i.step = inspectVersionCommit
+		}
+	case inspectVersionConfirm:
+		i.step = inspectVersionSelect
+	default:
+		return nil, false
+	}
+	i.buildForm()
+	if i.form == nil {
+		return nil, true
+	}
+	return i.form.Init(), true
 }

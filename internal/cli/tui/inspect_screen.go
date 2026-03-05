@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
@@ -13,14 +14,42 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
+type inspectPhase int
+
+const (
+	inspectPhaseSource inspectPhase = iota
+	inspectPhaseRuntime
+)
+
+const (
+	// inspectRepoInputManual keeps manual owner/repo entry enabled.
+	inspectRepoInputManual = "manual"
+	// inspectRepoInputKnown enables prior-ingested repo selection.
+	inspectRepoInputKnown = "known"
+)
+
+const (
+	// inspectKnownRepoPickerModalID identifies the prior-ingested repo picker modal.
+	inspectKnownRepoPickerModalID = "inspect-known-repo-picker"
+)
+
 type inspectScreen struct {
 	service              Service
 	form                 *huh.Form
 	width                int
 	height               int
+	phase                inspectPhase
+	sourcePlan           InspectPlan
 	source               string
 	repoDir              string
 	repoURL              string
+	knownRepoInputMode   string
+	knownRepoInput       string
+	knownRepoConfirmed   bool
+	knownRepoOptions     []KnownGitHubRepoOption
+	branch               string
+	version              string
+	commitHash           string
 	graphRef             string
 	customAddr           string
 	enrich               bool
@@ -33,8 +62,31 @@ type inspectScreen struct {
 	lastSummaryProvider  string
 }
 
+// knownGitHubRepoInputProvider exposes optional known GitHub repo suggestions.
+type knownGitHubRepoInputProvider interface {
+	// KnownGitHubRepoInputs returns known GitHub repo suggestions as owner/repo input values.
+	KnownGitHubRepoInputs(ctx context.Context) ([]KnownGitHubRepoOption, error)
+}
+
 func newInspectScreen(service Service) screen {
-	screen := &inspectScreen{service: service, source: "local"}
+	screen := &inspectScreen{
+		service:            service,
+		source:             "local",
+		phase:              inspectPhaseSource,
+		knownRepoInputMode: inspectRepoInputManual,
+	}
+	screen.buildForm()
+	return screen
+}
+
+func newInspectRuntimeScreen(service Service, sourcePlan InspectPlan) screen {
+	screen := &inspectScreen{
+		service:            service,
+		source:             "local",
+		phase:              inspectPhaseRuntime,
+		sourcePlan:         sourcePlan,
+		knownRepoInputMode: inspectRepoInputManual,
+	}
 	screen.buildForm()
 	return screen
 }
@@ -59,45 +111,30 @@ func (i *inspectScreen) Help() string {
 }
 
 func (i *inspectScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
+	if modalMsg, ok := msg.(modalResultMsg); ok {
+		if handled, cmd := i.handleModalResult(modalMsg); handled {
+			return i, cmd
+		}
+	}
 	if i.form == nil {
 		return i, nil
 	}
+	previousRepoMode := i.knownRepoInputMode
 	form, cmd := i.form.Update(msg)
 	if updated, ok := form.(*huh.Form); ok {
 		i.form = updated
+	}
+	if sourceCmd := i.handleSourceModeTransitions(previousRepoMode, msg); sourceCmd != nil {
+		return i, tea.Batch(cmd, sourceCmd)
 	}
 	if rebuild := i.maybeRebuildForProviderChange(); rebuild != nil {
 		return i, rebuild
 	}
 	if i.form.State == huh.StateCompleted {
-		plan, err := i.buildPlan()
-		if err != nil {
-			resetCmd := i.resetForm()
-			return i, tea.Batch(
-				resetCmd,
-				openModalCmd(newErrorModal(
-					"Ingest failed",
-					[]string{err.Error()},
-					"inspect-error",
-				)),
-			)
+		if i.phase == inspectPhaseSource {
+			return i.handleSourceSubmit()
 		}
-		if err := i.validateEnrichAuth(plan); err != nil {
-			resetCmd := i.resetForm()
-			return i, tea.Batch(
-				resetCmd,
-				openModalCmd(newErrorModal(
-					"Missing API key",
-					[]string{err.Error()},
-					"inspect-auth",
-				)),
-			)
-		}
-		resetCmd := i.resetForm()
-		if plan.RepoURL != "" {
-			return i, tea.Batch(resetCmd, i.handleGitHubPlan(plan))
-		}
-		return i, tea.Batch(resetCmd, i.startInspect(plan))
+		return i.handleRuntimeSubmit()
 	}
 	return i, cmd
 }
@@ -119,6 +156,239 @@ func (i *inspectScreen) applyFormSize() {
 }
 
 func (i *inspectScreen) buildForm() {
+	switch i.phase {
+	case inspectPhaseRuntime:
+		i.buildRuntimeForm()
+	default:
+		i.buildSourceForm()
+	}
+	i.applyFormSize()
+}
+
+func (i *inspectScreen) buildSourceForm() {
+	if strings.TrimSpace(i.knownRepoInputMode) == "" {
+		i.knownRepoInputMode = inspectRepoInputManual
+	}
+	i.knownRepoOptions = i.knownGitHubRepoOptions()
+	i.form = huh.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("Repo source").
+				Options(
+					huh.NewOption("Local repo directory", "local"),
+					huh.NewOption("GitHub repo URL", "github"),
+				).
+				Value(&i.source),
+		).
+			Title("Repo source").
+			Description("Choose a local repo or GitHub URL."),
+		huh.NewGroup(
+			huh.NewInput().
+				Title("Repo directory").
+				Placeholder("/path/to/repo").
+				Value(&i.repoDir),
+		).
+			Title("Local repo").
+			Description("Path to the repository root on disk.").
+			WithHideFunc(func() bool { return i.source != "local" }),
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("GitHub repo input").
+				Options(
+					huh.NewOption("Type owner/repo manually", inspectRepoInputManual),
+					huh.NewOption("Pick prior ingested repo", inspectRepoInputKnown),
+				).
+				Value(&i.knownRepoInputMode),
+		).
+			Title("GitHub repo").
+			Description("Choose manual entry or select from prior ingested repos.").
+			WithHideFunc(func() bool { return i.source != "github" }),
+		huh.NewGroup(
+			huh.NewInput().
+				Title("GitHub repo (owner/repo)").
+				Placeholder("org/repo").
+				Value(&i.repoURL),
+		).
+			Title("GitHub repo").
+			Description("Enter owner/repo manually.").
+			WithHideFunc(func() bool {
+				return i.source != "github" || i.knownRepoInputMode != inspectRepoInputManual
+			}),
+		huh.NewGroup(
+			huh.NewInput().
+				Title("Branch (optional)").
+				Placeholder("main").
+				Value(&i.branch),
+			huh.NewInput().
+				Title("Version tag (optional)").
+				Placeholder("v1.2.3").
+				Value(&i.version),
+			huh.NewInput().
+				Title("Commit hash (optional)").
+				Placeholder("a1b2c3d4").
+				Value(&i.commitHash),
+		).
+			Title("Git refs").
+			Description("Branch defaults to main. Set either a semver version tag or a commit hash (one at a time), or leave both empty to open the picker immediately.").
+			WithHideFunc(func() bool { return i.source != "github" }),
+	).WithShowHelp(false).WithShowErrors(false)
+}
+
+// knownGitHubRepoOptions loads known-repo options when the service supports suggestions.
+func (i *inspectScreen) knownGitHubRepoOptions() []KnownGitHubRepoOption {
+	options := []KnownGitHubRepoOption{}
+	if i == nil || i.service == nil {
+		return options
+	}
+	provider, ok := i.service.(knownGitHubRepoInputProvider)
+	if !ok || provider == nil {
+		return options
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	knownRepos, err := provider.KnownGitHubRepoInputs(ctx)
+	if err != nil {
+		return options
+	}
+	seen := map[string]struct{}{}
+	for _, knownRepo := range knownRepos {
+		value := strings.TrimSpace(knownRepo.Input)
+		if value == "" {
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		label := strings.TrimSpace(knownRepo.Display)
+		if label == "" {
+			label = value
+		}
+		options = append(options, KnownGitHubRepoOption{
+			Input:   value,
+			Display: label,
+		})
+	}
+	return options
+}
+
+// handleModalResult routes inspect-owned modal outcomes.
+func (i *inspectScreen) handleModalResult(msg modalResultMsg) (bool, tea.Cmd) {
+	if i == nil {
+		return false, nil
+	}
+	if strings.TrimSpace(msg.ID) != inspectKnownRepoPickerModalID {
+		return false, nil
+	}
+	if msg.Confirmed {
+		choice := strings.TrimSpace(msg.Choice)
+		if choice != "" {
+			i.knownRepoInputMode = inspectRepoInputKnown
+			i.knownRepoInput = choice
+			i.knownRepoConfirmed = true
+			i.repoURL = ""
+			plan, err := i.buildSourcePlan()
+			if err != nil {
+				return true, openModalCmd(newErrorModal(
+					"Ingest failed",
+					[]string{err.Error()},
+					"inspect-error",
+				))
+			}
+			if strings.TrimSpace(plan.RepoURL) != "" {
+				return true, i.handleGitHubSourcePlan(plan)
+			}
+		}
+	} else {
+		i.knownRepoConfirmed = false
+		if strings.TrimSpace(i.knownRepoInput) == "" {
+			// Keep users moving when canceling initial auto-open with no prior selection.
+			i.knownRepoInputMode = inspectRepoInputManual
+		}
+	}
+	return true, nil
+}
+
+// handleSourceModeTransitions opens the prior-repo picker when source-mode input toggles require it.
+func (i *inspectScreen) handleSourceModeTransitions(previousMode string, msg tea.Msg) tea.Cmd {
+	if i == nil || i.phase != inspectPhaseSource || i.source != "github" {
+		return nil
+	}
+	if strings.TrimSpace(i.knownRepoInputMode) == "" {
+		i.knownRepoInputMode = inspectRepoInputManual
+	}
+	key, ok := msg.(tea.KeyMsg)
+	keyEnter := ok && strings.TrimSpace(key.String()) == "enter"
+	if previousMode != i.knownRepoInputMode {
+		if i.knownRepoInputMode == inspectRepoInputKnown {
+			i.repoURL = ""
+			i.knownRepoConfirmed = false
+			if !keyEnter {
+				return nil
+			}
+			return i.openKnownRepoPicker()
+		}
+		if i.knownRepoInputMode == inspectRepoInputManual && strings.TrimSpace(i.repoURL) == "" {
+			i.repoURL = strings.TrimSpace(i.knownRepoInput)
+		}
+		if i.knownRepoInputMode == inspectRepoInputManual {
+			i.knownRepoConfirmed = false
+		}
+	}
+	if i.knownRepoInputMode != inspectRepoInputKnown {
+		return nil
+	}
+	if keyEnter && !i.knownRepoConfirmed {
+		return i.openKnownRepoPicker()
+	}
+	return nil
+}
+
+// openKnownRepoPicker opens one modal menu for selecting previously ingested GitHub repos.
+func (i *inspectScreen) openKnownRepoPicker() tea.Cmd {
+	if i == nil {
+		return nil
+	}
+	i.knownRepoOptions = i.knownGitHubRepoOptions()
+	options := make([]modalOption, 0, len(i.knownRepoOptions))
+	for _, knownRepo := range i.knownRepoOptions {
+		value := strings.TrimSpace(knownRepo.Input)
+		if value == "" {
+			continue
+		}
+		label := strings.TrimSpace(knownRepo.Display)
+		if label == "" {
+			label = value
+		}
+		options = append(options, modalOption{
+			Label: label,
+			Value: value,
+		})
+	}
+	sort.Slice(options, func(left int, right int) bool {
+		leftLabel := strings.ToLower(strings.TrimSpace(options[left].Label))
+		rightLabel := strings.ToLower(strings.TrimSpace(options[right].Label))
+		if leftLabel == rightLabel {
+			return strings.ToLower(strings.TrimSpace(options[left].Value)) < strings.ToLower(strings.TrimSpace(options[right].Value))
+		}
+		return leftLabel < rightLabel
+	})
+	body := []string{
+		"Type to search prior ingested repositories.",
+		"Use fzf-style filters: 'term (exact), ^prefix, $suffix, and fuzzy tokens.",
+	}
+	if len(options) == 0 {
+		body = append(body, "No prior ingested GitHub repos were found.")
+	}
+	return openModalCmd(newFilterMenuModal(
+		"Prior ingested repos",
+		body,
+		options,
+		inspectKnownRepoPickerModalID,
+	))
+}
+
+func (i *inspectScreen) buildRuntimeForm() {
 	graphs, _ := i.service.DgraphGraphOptions(context.Background())
 	graphs = dedupeGraphOptions(graphs)
 	graphOptions := []huh.Option[string]{}
@@ -153,35 +423,6 @@ func (i *inspectScreen) buildForm() {
 	summaryModelOptions := buildModelOptions(strings.TrimSpace(config.Enrichment.Model), summaryModels)
 	embeddingModelOptions := buildModelOptions(strings.TrimSpace(config.Embedding.Model), embeddingModels)
 	i.form = huh.NewForm(
-		huh.NewGroup(
-			huh.NewSelect[string]().
-				Title("Repo source").
-				Options(
-					huh.NewOption("Local repo directory", "local"),
-					huh.NewOption("GitHub repo URL", "github"),
-				).
-				Value(&i.source),
-		).
-			Title("Repo source").
-			Description("Choose a local repo or GitHub URL. GitHub ingests will prompt for a version when needed."),
-		huh.NewGroup(
-			huh.NewInput().
-				Title("Repo directory").
-				Placeholder("/path/to/repo").
-				Value(&i.repoDir),
-		).
-			Title("Local repo").
-			Description("Path to the repository root on disk.").
-			WithHideFunc(func() bool { return i.source != "local" }),
-		huh.NewGroup(
-			huh.NewInput().
-				Title("GitHub repo URL").
-				Placeholder("https://github.com/org/repo.git").
-				Value(&i.repoURL),
-		).
-			Title("GitHub repo").
-			Description("GitHub URLs only for now.").
-			WithHideFunc(func() bool { return i.source != "github" }),
 		huh.NewGroup(
 			huh.NewSelect[string]().
 				Title("Dgraph graph").
@@ -267,25 +508,194 @@ func (i *inspectScreen) buildForm() {
 			Description("Enter a custom embedding model name when needed.").
 			WithHideFunc(func() bool { return !i.advanced || i.embeddingModelChoice != "custom" }),
 	).WithShowHelp(false).WithShowErrors(false)
-	i.applyFormSize()
+}
+
+func (i *inspectScreen) handleSourceSubmit() (screen, tea.Cmd) {
+	plan, err := i.buildSourcePlan()
+	if err != nil {
+		resetCmd := i.resetForm()
+		return i, tea.Batch(
+			resetCmd,
+			openModalCmd(newErrorModal(
+				"Ingest failed",
+				[]string{err.Error()},
+				"inspect-error",
+			)),
+		)
+	}
+	resetCmd := i.resetForm()
+	if strings.TrimSpace(plan.RepoURL) != "" {
+		return i, tea.Batch(resetCmd, i.handleGitHubSourcePlan(plan))
+	}
+	return i, tea.Batch(
+		resetCmd,
+		replaceScreenCmd(newInspectRuntimeScreen(i.service, plan)),
+	)
+}
+
+func (i *inspectScreen) handleRuntimeSubmit() (screen, tea.Cmd) {
+	plan, err := i.buildRuntimePlan()
+	if err != nil {
+		resetCmd := i.resetForm()
+		return i, tea.Batch(
+			resetCmd,
+			openModalCmd(newErrorModal(
+				"Ingest failed",
+				[]string{err.Error()},
+				"inspect-error",
+			)),
+		)
+	}
+	if err := i.validateEnrichAuth(plan); err != nil {
+		resetCmd := i.resetForm()
+		return i, tea.Batch(
+			resetCmd,
+			openModalCmd(newErrorModal(
+				"Missing API key",
+				[]string{err.Error()},
+				"inspect-auth",
+			)),
+		)
+	}
+	resetCmd := i.resetForm()
+	return i, tea.Batch(resetCmd, i.startInspect(plan))
+}
+
+func (i *inspectScreen) buildSourcePlan() (InspectPlan, error) {
+	version := strings.TrimSpace(i.version)
+	commitHash := strings.TrimSpace(i.commitHash)
+	if version != "" && commitHash != "" {
+		return InspectPlan{}, fmt.Errorf("choose either a version tag or a commit hash")
+	}
+	if version != "" {
+		if err := validateSemverVersionTag(version); err != nil {
+			return InspectPlan{}, err
+		}
+	}
+	if commitHash != "" {
+		if err := validateCommitHash(commitHash); err != nil {
+			return InspectPlan{}, err
+		}
+	}
+	plan := InspectPlan{
+		RepoDir:  strings.TrimSpace(i.repoDir),
+		RepoURL:  strings.TrimSpace(i.repoURL),
+		Branch:   strings.TrimSpace(i.branch),
+		Ref:      commitHash,
+		Version:  version,
+		Advanced: i.advancedIn,
+	}
+	if plan.RepoDir != "" && plan.RepoURL != "" {
+		if i.source == "github" {
+			plan.RepoDir = ""
+		} else {
+			plan.RepoURL = ""
+		}
+	}
+	if i.source == "local" {
+		plan.RepoURL = ""
+		plan.Branch = ""
+		if plan.RepoDir == "" {
+			return InspectPlan{}, fmt.Errorf("repo directory is required")
+		}
+	} else {
+		plan.RepoDir = ""
+		repoInput, err := i.selectedGitHubRepoInput()
+		if err != nil {
+			return InspectPlan{}, err
+		}
+		plan.RepoURL = repoInput
+		normalizedRepoURL, err := normalizeGitHubRepoInput(plan.RepoURL)
+		if err != nil {
+			return InspectPlan{}, err
+		}
+		plan.RepoURL = normalizedRepoURL
+	}
+	return plan, nil
+}
+
+func (i *inspectScreen) buildRuntimePlan() (InspectPlan, error) {
+	plan := i.sourcePlan
+	plan.GraphRef = strings.TrimSpace(i.graphRef)
+	plan.DgraphAddr = strings.TrimSpace(i.customAddr)
+	plan.Enrich = i.enrich
+	plan.Advanced = i.advancedIn
+	plan.AdvancedSet = i.advanced
+	if i.advanced {
+		i.applyAdvancedModelOverrides()
+		plan.Advanced = i.advancedIn
+		if ref := strings.TrimSpace(i.advancedIn.Ref); ref != "" {
+			plan.Ref = ref
+		}
+		if version := strings.TrimSpace(i.advancedIn.Version); version != "" {
+			plan.Version = version
+		}
+		plan.RunID = strings.TrimSpace(i.advancedIn.RunID)
+		if strings.TrimSpace(plan.Ref) == "" && strings.TrimSpace(i.advancedIn.Commit) != "" {
+			plan.Ref = strings.TrimSpace(i.advancedIn.Commit)
+		}
+		if branch := strings.TrimSpace(i.advancedIn.Branch); branch != "" {
+			plan.Branch = branch
+		}
+	}
+	if plan.GraphRef == "custom" {
+		plan.GraphRef = ""
+		if plan.DgraphAddr == "" {
+			return InspectPlan{}, fmt.Errorf("custom Dgraph address is required (or return to select a graph)")
+		}
+	}
+	if plan.GraphRef == "" && plan.DgraphAddr == "" {
+		return InspectPlan{}, fmt.Errorf("no Dgraph graphs available; start Dgraph from the main menu")
+	}
+	if strings.TrimSpace(plan.Ref) != "" && strings.TrimSpace(plan.Version) != "" {
+		return InspectPlan{}, fmt.Errorf("choose either a version tag or a commit hash")
+	}
+	if version := strings.TrimSpace(plan.Version); version != "" {
+		if err := validateSemverVersionTag(version); err != nil {
+			return InspectPlan{}, err
+		}
+	}
+	return plan, nil
 }
 
 func (i *inspectScreen) buildPlan() (InspectPlan, error) {
 	if i.advanced {
 		i.applyAdvancedModelOverrides()
 	}
+	version := strings.TrimSpace(i.version)
+	commitHash := strings.TrimSpace(i.commitHash)
+	if version != "" && commitHash != "" {
+		return InspectPlan{}, fmt.Errorf("choose either a version tag or a commit hash")
+	}
+	if version != "" {
+		if err := validateSemverVersionTag(version); err != nil {
+			return InspectPlan{}, err
+		}
+	}
+	if commitHash != "" {
+		if err := validateCommitHash(commitHash); err != nil {
+			return InspectPlan{}, err
+		}
+	}
 	plan := InspectPlan{
 		RepoDir:     strings.TrimSpace(i.repoDir),
 		RepoURL:     strings.TrimSpace(i.repoURL),
+		Branch:      strings.TrimSpace(i.branch),
 		GraphRef:    strings.TrimSpace(i.graphRef),
 		DgraphAddr:  strings.TrimSpace(i.customAddr),
 		Enrich:      i.enrich,
+		Ref:         commitHash,
+		Version:     version,
 		Advanced:    i.advancedIn,
 		AdvancedSet: i.advanced,
 	}
 	if i.advanced {
-		plan.Ref = strings.TrimSpace(i.advancedIn.Ref)
-		plan.Version = strings.TrimSpace(i.advancedIn.Version)
+		if ref := strings.TrimSpace(i.advancedIn.Ref); ref != "" {
+			plan.Ref = ref
+		}
+		if version := strings.TrimSpace(i.advancedIn.Version); version != "" {
+			plan.Version = version
+		}
 		plan.RunID = strings.TrimSpace(i.advancedIn.RunID)
 		if plan.Ref == "" && strings.TrimSpace(i.advancedIn.Commit) != "" {
 			plan.Ref = strings.TrimSpace(i.advancedIn.Commit)
@@ -300,14 +710,22 @@ func (i *inspectScreen) buildPlan() (InspectPlan, error) {
 	}
 	if i.source == "local" {
 		plan.RepoURL = ""
+		plan.Branch = ""
 		if plan.RepoDir == "" {
 			return InspectPlan{}, fmt.Errorf("repo directory is required")
 		}
 	} else {
 		plan.RepoDir = ""
-		if plan.RepoURL == "" {
-			return InspectPlan{}, fmt.Errorf("repo URL is required")
+		repoInput, err := i.selectedGitHubRepoInput()
+		if err != nil {
+			return InspectPlan{}, err
 		}
+		plan.RepoURL = repoInput
+		normalizedRepoURL, err := normalizeGitHubRepoInput(plan.RepoURL)
+		if err != nil {
+			return InspectPlan{}, err
+		}
+		plan.RepoURL = normalizedRepoURL
 	}
 	if plan.GraphRef == "custom" {
 		plan.GraphRef = ""
@@ -318,7 +736,43 @@ func (i *inspectScreen) buildPlan() (InspectPlan, error) {
 	if plan.GraphRef == "" && plan.DgraphAddr == "" {
 		return InspectPlan{}, fmt.Errorf("no Dgraph graphs available; start Dgraph from the main menu")
 	}
+	if strings.TrimSpace(plan.Ref) != "" && strings.TrimSpace(plan.Version) != "" {
+		return InspectPlan{}, fmt.Errorf("choose either a version tag or a commit hash")
+	}
+	if version := strings.TrimSpace(plan.Version); version != "" {
+		if err := validateSemverVersionTag(version); err != nil {
+			return InspectPlan{}, err
+		}
+	}
 	return plan, nil
+}
+
+// selectedGitHubRepoInput resolves source-phase GitHub repo input based on current entry mode.
+func (i *inspectScreen) selectedGitHubRepoInput() (string, error) {
+	if i == nil {
+		return "", fmt.Errorf("repo URL is required")
+	}
+	switch strings.TrimSpace(i.knownRepoInputMode) {
+	case inspectRepoInputKnown:
+		if !i.knownRepoConfirmed {
+			return "", fmt.Errorf("select a prior ingested repo")
+		}
+		repo := strings.TrimSpace(i.knownRepoInput)
+		if repo == "" {
+			return "", fmt.Errorf("select a prior ingested repo")
+		}
+		return repo, nil
+	default:
+		repo := strings.TrimSpace(i.repoURL)
+		// Preserve legacy tests/callers that still seed knownRepoInput directly.
+		if repo == "" {
+			repo = strings.TrimSpace(i.knownRepoInput)
+		}
+		if repo == "" {
+			return "", fmt.Errorf("repo URL is required")
+		}
+		return repo, nil
+	}
 }
 
 // maybeRebuildForProviderChange refreshes model options when the summary provider changes.
@@ -503,7 +957,7 @@ func (i *inspectScreen) validateEnrichAuth(plan InspectPlan) error {
 	return nil
 }
 
-func (i *inspectScreen) handleGitHubPlan(plan InspectPlan) tea.Cmd {
+func (i *inspectScreen) handleGitHubSourcePlan(plan InspectPlan) tea.Cmd {
 	if i.service == nil {
 		return nil
 	}
@@ -516,20 +970,40 @@ func (i *inspectScreen) handleGitHubPlan(plan InspectPlan) tea.Cmd {
 				return nil, err
 			}
 			plan.RunID = strings.TrimSpace(info.RunID)
+			if strings.TrimSpace(plan.Branch) == "" {
+				plan.Branch = strings.TrimSpace(info.DefaultBranch)
+			}
+			if strings.TrimSpace(plan.Branch) == "" {
+				plan.Branch = "main"
+			}
 			requestedRef, requestedIsVersion := requestedRefFromPlan(plan)
 			if !info.Versioned && requestedRef != "" && !isLikelyGitHash(requestedRef) {
 				return nil, fmt.Errorf("repo has no semver tags; use a commit hash ref")
 			}
 			if shouldPromptVersion(info, requestedRef, requestedIsVersion) {
-				return replaceScreenCmd(newInspectVersionScreen(i.service, plan, info, requestedRef, requestedIsVersion)), nil
+				return replaceScreenCmd(newInspectVersionScreenWithNext(
+					i.service,
+					plan,
+					info,
+					requestedRef,
+					requestedIsVersion,
+					func(selected InspectPlan) tea.Cmd {
+						return replaceScreenCmd(newInspectRuntimeScreen(i.service, selected))
+					},
+				)), nil
 			}
-			return i.startInspectCmd(plan, true)
+			return replaceScreenCmd(newInspectRuntimeScreen(i.service, plan)), nil
 		},
 	))
 }
 
+// handleGitHubPlan preserves legacy test callsites while delegating to source-phase flow.
+func (i *inspectScreen) handleGitHubPlan(plan InspectPlan) tea.Cmd {
+	return i.handleGitHubSourcePlan(plan)
+}
+
 func (i *inspectScreen) startInspect(plan InspectPlan) tea.Cmd {
-	cmd, err := i.startInspectCmd(plan, false)
+	cmd, err := i.startInspectCmd(plan)
 	if err != nil {
 		return openModalCmd(newErrorModal(
 			"Ingest failed",
@@ -540,7 +1014,7 @@ func (i *inspectScreen) startInspect(plan InspectPlan) tea.Cmd {
 	return cmd
 }
 
-func (i *inspectScreen) startInspectCmd(plan InspectPlan, replace bool) (tea.Cmd, error) {
+func (i *inspectScreen) startInspectCmd(plan InspectPlan) (tea.Cmd, error) {
 	instance, err := i.service.StartInspect(context.Background(), plan)
 	if err != nil {
 		return nil, err
@@ -549,9 +1023,6 @@ func (i *inspectScreen) startInspectCmd(plan InspectPlan, replace bool) (tea.Cmd
 		return nil, fmt.Errorf("inspect did not start")
 	}
 	selectCmd := selectWorkspaceProcessCmd("ingest", instance.ID)
-	if replace {
-		return selectCmd, nil
-	}
 	return selectCmd, nil
 }
 
@@ -566,18 +1037,9 @@ func requestedRefFromPlan(plan InspectPlan) (string, bool) {
 }
 
 func shouldPromptVersion(info RepoVersionOptions, requestedRef string, requestedIsVersion bool) bool {
-	requestedRef = strings.TrimSpace(requestedRef)
-	if !info.Versioned {
-		return requestedRef == ""
-	}
-	if requestedRef == "" {
-		return true
-	}
-	if !requestedIsVersion {
-		return false
-	}
-	latestRelease := strings.TrimSpace(info.LatestRelease)
-	return latestRelease != "" && latestRelease != requestedRef
+	_ = info
+	_ = requestedIsVersion
+	return strings.TrimSpace(requestedRef) == ""
 }
 
 // resetForm rebuilds the form to clear completion state while preserving values.
@@ -587,4 +1049,89 @@ func (i *inspectScreen) resetForm() tea.Cmd {
 		return nil
 	}
 	return i.form.Init()
+}
+
+// HandleBack consumes Esc while runtime settings are open and returns to source selection.
+func (i *inspectScreen) HandleBack() (tea.Cmd, bool) {
+	if i == nil {
+		return nil, false
+	}
+	if i.phase != inspectPhaseRuntime {
+		return nil, false
+	}
+	i.phase = inspectPhaseSource
+	i.hydrateSourceFieldsFromPlan()
+	i.buildForm()
+	if i.form == nil {
+		return nil, true
+	}
+	return i.form.Init(), true
+}
+
+// hydrateSourceFieldsFromPlan restores source-form inputs when stepping back from runtime settings.
+func (i *inspectScreen) hydrateSourceFieldsFromPlan() {
+	if i == nil {
+		return
+	}
+	plan := i.sourcePlan
+	if strings.TrimSpace(plan.RepoDir) != "" {
+		i.source = "local"
+		i.repoDir = strings.TrimSpace(plan.RepoDir)
+		i.repoURL = ""
+		i.knownRepoInput = ""
+		i.knownRepoInputMode = inspectRepoInputManual
+		i.knownRepoConfirmed = false
+		i.branch = ""
+		i.version = ""
+		i.commitHash = ""
+		return
+	}
+	i.source = "github"
+	i.repoDir = ""
+	i.branch = strings.TrimSpace(plan.Branch)
+	i.version = strings.TrimSpace(plan.Version)
+	i.commitHash = strings.TrimSpace(plan.Ref)
+	ownerRepo := githubOwnerRepoInput(plan.RepoURL)
+	i.knownRepoInput = ownerRepo
+	if ownerRepo != "" {
+		i.knownRepoInputMode = inspectRepoInputKnown
+		i.knownRepoConfirmed = true
+		i.repoURL = ""
+		return
+	}
+	i.knownRepoInputMode = inspectRepoInputManual
+	i.knownRepoConfirmed = false
+	i.repoURL = strings.TrimSpace(plan.RepoURL)
+}
+
+func newInspectSourceScreen(service Service, sourcePlan InspectPlan) screen {
+	screen := &inspectScreen{
+		service:            service,
+		source:             "local",
+		phase:              inspectPhaseSource,
+		sourcePlan:         sourcePlan,
+		knownRepoInputMode: inspectRepoInputManual,
+	}
+	screen.hydrateSourceFieldsFromPlan()
+	screen.buildForm()
+	return screen
+}
+
+// githubOwnerRepoInput converts a clone URL into owner/repo input when possible.
+func githubOwnerRepoInput(repoURL string) string {
+	normalized, err := normalizeGitHubRepoInput(repoURL)
+	if err != nil {
+		return ""
+	}
+	path := strings.TrimPrefix(normalized, "https://github.com/")
+	path = strings.TrimSuffix(path, ".git")
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	parts := strings.Split(path, "/")
+	if len(parts) != 2 {
+		return ""
+	}
+	return path
 }

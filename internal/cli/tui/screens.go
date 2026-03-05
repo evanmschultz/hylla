@@ -27,6 +27,13 @@ type screen interface {
 	SetSize(width, height int)
 }
 
+// backKeyHandler allows screens to consume Esc for intra-screen back navigation.
+type backKeyHandler interface {
+	// HandleBack consumes one back action and returns any follow-up command.
+	// It returns handled=false when app-level navigation should pop history instead.
+	HandleBack() (cmd tea.Cmd, handled bool)
+}
+
 // pushScreenMsg requests pushing a new screen onto the navigation stack.
 type pushScreenMsg struct {
 	screen screen
