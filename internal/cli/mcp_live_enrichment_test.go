@@ -285,17 +285,24 @@ func loadBlockEmbeddings(ctx context.Context, server *mcpServer, graphRef string
 	ContentEmbedding []float32 `json:"content_embedding"`
 }, error,
 ) {
+	parsedRepoRef, err := parseRepoRef(repoRef)
+	if err != nil {
+		return struct {
+			ContentEmbedding []float32 `json:"content_embedding"`
+		}{}, fmt.Errorf("parse repo ref: %w", err)
+	}
+	filter := repoScopeFilter(parsedRepoRef)
 	query := fmt.Sprintf(`{
-  block(func: eq(id, %q), first: 1) @filter(eq(repo_ref, %q)) {
+  block(func: eq(id, %q), first: 1) @filter(%s) {
     content_embedding
   }
-}`, blockID, repoRef)
+}`, blockID, filter)
 	var response struct {
 		Block []struct {
 			ContentEmbedding []float32 `json:"content_embedding"`
 		} `json:"block"`
 	}
-	if err := callDQL(ctx, server, graphRef, repoRef, query, &response); err != nil {
+	if err := callDQL(ctx, server, graphRef, repoRef, "", query, &response); err != nil {
 		return struct {
 			ContentEmbedding []float32 `json:"content_embedding"`
 		}{}, err
@@ -314,19 +321,27 @@ func loadBlockSummary(ctx context.Context, server *mcpServer, graphRef string, r
 	SummaryEmbedding []float32 `json:"summary_embedding"`
 }, error,
 ) {
+	parsedRepoRef, err := parseRepoRef(repoRef)
+	if err != nil {
+		return struct {
+			Summary          string    `json:"summary"`
+			SummaryEmbedding []float32 `json:"summary_embedding"`
+		}{}, fmt.Errorf("parse repo ref: %w", err)
+	}
+	filter := repoScopeFilter(parsedRepoRef)
 	query := fmt.Sprintf(`{
-  block(func: eq(id, %q), first: 1) @filter(eq(repo_ref, %q)) {
+  block(func: eq(id, %q), first: 1) @filter(%s) {
     summary
     summary_embedding
   }
-}`, blockID, repoRef)
+}`, blockID, filter)
 	var response struct {
 		Block []struct {
 			Summary          string    `json:"summary"`
 			SummaryEmbedding []float32 `json:"summary_embedding"`
 		} `json:"block"`
 	}
-	if err := callDQL(ctx, server, graphRef, repoRef, query, &response); err != nil {
+	if err := callDQL(ctx, server, graphRef, repoRef, "", query, &response); err != nil {
 		return struct {
 			Summary          string    `json:"summary"`
 			SummaryEmbedding []float32 `json:"summary_embedding"`
@@ -348,13 +363,22 @@ func loadRepoMetadata(ctx context.Context, server *mcpServer, graphRef string, r
 	EmbeddingModel   string `json:"embedding_model"`
 }, error,
 ) {
+	parsedRepoRef, err := parseRepoRef(repoRef)
+	if err != nil {
+		return struct {
+			SummaryAvailable bool   `json:"summary_available"`
+			EmbeddingMode    string `json:"embedding_mode"`
+			EmbeddingModel   string `json:"embedding_model"`
+		}{}, fmt.Errorf("parse repo ref: %w", err)
+	}
+	filter := joinFilterClauses("type(repo.Metadata)", repoBranchFilter(parsedRepoRef))
 	query := fmt.Sprintf(`{
-  metadata(func: eq(repo_ref, %q), first: 1) @filter(type(repo.Metadata)) {
+  metadata(func: eq(repo_ref, %q), first: 1) @filter(%s) {
     summary_available
     embedding_mode
     embedding_model
   }
-}`, repoRef)
+}`, repoRefValue(parsedRepoRef), filter)
 	var response struct {
 		Metadata []struct {
 			SummaryAvailable bool   `json:"summary_available"`
@@ -362,7 +386,7 @@ func loadRepoMetadata(ctx context.Context, server *mcpServer, graphRef string, r
 			EmbeddingModel   string `json:"embedding_model"`
 		} `json:"metadata"`
 	}
-	if err := callDQL(ctx, server, graphRef, repoRef, query, &response); err != nil {
+	if err := callDQL(ctx, server, graphRef, repoRefValue(parsedRepoRef), parsedRepoRef.Branch, query, &response); err != nil {
 		return struct {
 			SummaryAvailable bool   `json:"summary_available"`
 			EmbeddingMode    string `json:"embedding_mode"`
@@ -430,13 +454,16 @@ func containsAnyToken(summary string, tokens []string) bool {
 }
 
 // callDQL executes the MCP DQL tool with an optional repo_ref and decodes the response.
-func callDQL(ctx context.Context, server *mcpServer, graphRef string, repoRef string, query string, target any) error {
+func callDQL(ctx context.Context, server *mcpServer, graphRef string, repoRef string, branch string, query string, target any) error {
 	args := map[string]any{
 		"graph_ref": graphRef,
 		"query":     query,
 	}
 	if strings.TrimSpace(repoRef) != "" {
 		args["repo_ref"] = repoRef
+	}
+	if strings.TrimSpace(branch) != "" {
+		args["branch"] = branch
 	}
 	payload, err := callMCPTool(ctx, server.handleDQLQuery, args)
 	if err != nil {

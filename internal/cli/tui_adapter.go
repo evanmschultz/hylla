@@ -3511,7 +3511,7 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 		}()
 		resolvedOptions, err := s.resolveInspectRepoSelection(inspectCtx, options)
 		if errors.Is(err, context.Canceled) {
-			log.Info("inspect run canceled", "run_id", options.RunID)
+			log.Info("ingest run canceled", "run_id", options.RunID)
 			instance.setStatus("stopped")
 			done <- nil
 			return
@@ -3527,19 +3527,19 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 		s.logInfo("tui inspect start requested", "repo_dir", options.RepoDir, "repo_url", options.RepoURL, "graph_ref", options.GraphRef, "enrich", options.Enrich, "run_id", options.RunID, "ref", options.Ref, "version", options.Version)
 		err = runner.runInspectWithOptions(inspectCtx, options)
 		if errors.Is(err, context.Canceled) {
-			log.Info("inspect run canceled", "run_id", options.RunID)
+			log.Info("ingest run canceled", "run_id", options.RunID)
 			instance.setStatus("stopped")
 			done <- nil
 			return
 		}
 		if err != nil {
 			mappedErr := mapDgraphUnavailable(err)
-			log.Error("inspect run failed", "run_id", options.RunID, "err", mappedErr)
+			log.Error("ingest run failed", "run_id", options.RunID, "err", mappedErr)
 			instance.setStatus("error")
 			done <- mappedErr
 			return
 		}
-		log.Info("inspect run completed", "run_id", options.RunID)
+		log.Info("ingest run completed", "run_id", options.RunID)
 		instance.setStatus("completed")
 		done <- nil
 	}()
@@ -3637,6 +3637,12 @@ func (s *tuiService) resolveInspectRepoSelection(ctx context.Context, options in
 		return options, err
 	}
 	options.RunID = strings.TrimSpace(info.RunID)
+	if strings.TrimSpace(options.Branch) == "" {
+		options.Branch = strings.TrimSpace(info.DefaultBranch)
+	}
+	if strings.TrimSpace(options.Branch) == "" {
+		options.Branch = "main"
+	}
 	if info.Versioned {
 		return options, nil
 	}
@@ -3785,13 +3791,439 @@ func (s *tuiService) ResolveRepoVersion(ctx context.Context, repoURL string, run
 	if err != nil {
 		return tui.RepoVersionOptions{}, err
 	}
+	commitOptions, err := listRepoCommitOptions(ctx, source.RepoRoot, 5)
+	if err != nil {
+		return tui.RepoVersionOptions{}, err
+	}
+	versionOptions, err := listRepoVersionOptions(ctx, source.RepoRoot, 250)
+	if err != nil {
+		return tui.RepoVersionOptions{}, err
+	}
+	defaultBranch, err := repoDefaultBranch(ctx, source.RepoRoot)
+	if err != nil {
+		return tui.RepoVersionOptions{}, err
+	}
+	branchOptions, err := listRepoBranchOptions(ctx, source.RepoRoot, 250, defaultBranch)
+	if err != nil {
+		return tui.RepoVersionOptions{}, err
+	}
 	return tui.RepoVersionOptions{
-		RunID:         runID,
-		LatestRelease: strings.TrimSpace(latestRelease),
-		LatestTag:     strings.TrimSpace(latestTag),
-		LatestSemver:  strings.TrimSpace(latestSemver),
-		Versioned:     supportsVersionSelection(latestRelease, latestSemver),
+		RunID:          runID,
+		LatestRelease:  strings.TrimSpace(latestRelease),
+		LatestTag:      strings.TrimSpace(latestTag),
+		LatestSemver:   strings.TrimSpace(latestSemver),
+		DefaultBranch:  strings.TrimSpace(defaultBranch),
+		Versioned:      supportsVersionSelection(latestRelease, latestSemver),
+		BranchOptions:  branchOptions,
+		VersionOptions: versionOptions,
+		CommitOptions:  commitOptions,
 	}, nil
+}
+
+// KnownGitHubRepoInputs returns known ingested repo suggestions for inspect source input.
+func (s *tuiService) KnownGitHubRepoInputs(ctx context.Context) ([]tui.KnownGitHubRepoOption, error) {
+	if s == nil || s.runner == nil {
+		return nil, fmt.Errorf("tui service is not initialized")
+	}
+	if s.runner.storage == nil {
+		return nil, nil
+	}
+	parseDataEnvelope := func(raw []byte) []byte {
+		var envelope struct {
+			Data json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &envelope); err == nil && len(envelope.Data) > 0 {
+			return envelope.Data
+		}
+		return raw
+	}
+	query := `{
+  indexes(func: type(repo.Index)) { repo_id default_branch }
+  metadata(func: type(repo.Metadata)) { repo_id repo_branch }
+}`
+	raw, err := s.runner.storage.Query(ctx, query, nil)
+	if err != nil {
+		return nil, err
+	}
+	raw = parseDataEnvelope(raw)
+	var result struct {
+		Indexes  []repoRefRow `json:"indexes"`
+		Metadata []repoRefRow `json:"metadata"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("decode known repo inputs: %w", err)
+	}
+	type knownRepoCandidate struct {
+		option   tui.KnownGitHubRepoOption // option is the picker row persisted for one repo identity.
+		priority int                       // priority prefers repo.Index rows over metadata/fallback rows.
+	}
+	candidates := map[string]knownRepoCandidate{}
+	sourcePriority := func(source string) int {
+		switch strings.TrimSpace(source) {
+		case "repo.Index":
+			return 3
+		case "repo.Metadata":
+			return 2
+		default:
+			return 1
+		}
+	}
+	appendOption := func(repoID string, source string) {
+		repoID = strings.TrimSpace(repoID)
+		if repoID == "" {
+			return
+		}
+		if idx := strings.Index(repoID, "@"); idx >= 0 {
+			repoID = strings.TrimSpace(repoID[:idx])
+		}
+		if repoID == "" {
+			return
+		}
+		input, ok := ownerRepoFromRepoID(repoID)
+		var display string
+		if ok {
+			display = input
+		} else {
+			display = fmt.Sprintf("%s (non-GitHub repo_id)", repoID)
+		}
+		if !ok {
+			// Preserve non-GitHub rows in picker visibility using canonical repo identity only.
+			input = repoID
+		}
+		key := strings.ToLower(strings.TrimSpace(input))
+		if key == "" {
+			return
+		}
+		candidate := knownRepoCandidate{
+			option: tui.KnownGitHubRepoOption{
+				Input:   input,
+				Display: display,
+			},
+			priority: sourcePriority(source),
+		}
+		existing, exists := candidates[key]
+		if exists && existing.priority >= candidate.priority {
+			return
+		}
+		candidates[key] = candidate
+	}
+	for _, row := range result.Indexes {
+		appendOption(row.RepoID, "repo.Index")
+	}
+	for _, row := range result.Metadata {
+		appendOption(row.RepoID, "repo.Metadata")
+	}
+	if len(candidates) <= 1 {
+		fallbackQuery := `{
+  refs(func: has(repo_id)) { repo_id repo_branch default_branch }
+}`
+		fallbackRaw, fallbackErr := s.runner.storage.Query(ctx, fallbackQuery, nil)
+		if fallbackErr == nil {
+			fallbackRaw = parseDataEnvelope(fallbackRaw)
+			var fallback struct {
+				Refs []repoRefRow `json:"refs"`
+			}
+			if err := json.Unmarshal(fallbackRaw, &fallback); err == nil {
+				for _, row := range fallback.Refs {
+					appendOption(row.RepoID, "repo.Any")
+				}
+			}
+		}
+	}
+	options := make([]tui.KnownGitHubRepoOption, 0, len(candidates))
+	for _, candidate := range candidates {
+		options = append(options, tui.KnownGitHubRepoOption{
+			Input:   candidate.option.Input,
+			Display: candidate.option.Display,
+		})
+	}
+	sort.Slice(options, func(left int, right int) bool {
+		leftDisplay := strings.ToLower(strings.TrimSpace(options[left].Display))
+		rightDisplay := strings.ToLower(strings.TrimSpace(options[right].Display))
+		if leftDisplay == rightDisplay {
+			return strings.ToLower(strings.TrimSpace(options[left].Input)) < strings.ToLower(strings.TrimSpace(options[right].Input))
+		}
+		return leftDisplay < rightDisplay
+	})
+	return options, nil
+}
+
+// ResolveRepoCommits loads commit picker metadata for a GitHub repo URL.
+func (s *tuiService) ResolveRepoCommits(ctx context.Context, repoURL string, runID string, limit int) ([]tui.RepoCommitOption, error) {
+	if s == nil || s.runner == nil {
+		return nil, fmt.Errorf("tui service is not initialized")
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		runID = fmt.Sprintf("inspect-%s", time.Now().UTC().Format("20060102T150405Z"))
+	}
+	source, err := resolveRepoSource(repoSourceOptions{
+		RepoURL: strings.TrimSpace(repoURL),
+		RunID:   runID,
+		TempDir: resolveIngestTempBase(s.runner.config),
+		Ctx:     ctx,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return listRepoCommitOptions(ctx, source.RepoRoot, limit)
+}
+
+// listRepoCommitOptions parses `git log --oneline --decorate` output into picker rows.
+func listRepoCommitOptions(ctx context.Context, repoRoot string, limit int) ([]tui.RepoCommitOption, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	logOutput, err := runGit(ctx, repoRoot, "log", "--oneline", "--decorate", fmt.Sprintf("-%d", limit))
+	if err != nil {
+		return nil, err
+	}
+	options := make([]tui.RepoCommitOption, 0, limit)
+	seen := make(map[string]struct{}, limit)
+	for _, line := range strings.Split(logOutput, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		hash := strings.TrimSpace(fields[0])
+		if !isLikelyGitHash(hash) {
+			continue
+		}
+		if _, ok := seen[hash]; ok {
+			continue
+		}
+		seen[hash] = struct{}{}
+		remainder := strings.TrimSpace(strings.TrimPrefix(line, hash))
+		options = append(options, tui.RepoCommitOption{
+			Hash:    hash,
+			Display: formatRepoOptionDisplay(hash, remainder),
+		})
+	}
+	return options, nil
+}
+
+// repoRefRow captures repo ref fields from DQL query responses.
+type repoRefRow struct {
+	RepoID        string `json:"repo_id"`
+	RepoBranch    string `json:"repo_branch"`
+	DefaultBranch string `json:"default_branch"`
+}
+
+// ownerRepoFromRepoID converts github.com/owner/repo ids into owner/repo shorthand.
+func ownerRepoFromRepoID(repoID string) (string, bool) {
+	repoID = strings.TrimSpace(repoID)
+	if idx := strings.Index(repoID, "@"); idx >= 0 {
+		repoID = strings.TrimSpace(repoID[:idx])
+	}
+	if !strings.HasPrefix(repoID, "github.com/") {
+		return "", false
+	}
+	path := strings.TrimPrefix(repoID, "github.com/")
+	parts := strings.Split(path, "/")
+	if len(parts) < 2 {
+		return "", false
+	}
+	owner := strings.TrimSpace(parts[0])
+	repo := strings.TrimSpace(parts[1])
+	if owner == "" || repo == "" {
+		return "", false
+	}
+	return owner + "/" + repo, true
+}
+
+// listRepoVersionOptions parses semver tags into picker rows with commit metadata.
+func listRepoVersionOptions(ctx context.Context, repoRoot string, limit int) ([]tui.RepoVersionOption, error) {
+	if limit <= 0 {
+		limit = 250
+	}
+	tagOutput, err := runGit(ctx, repoRoot, "tag", "--sort=-version:refname", "--list")
+	if err != nil {
+		return nil, err
+	}
+	options := make([]tui.RepoVersionOption, 0, min(limit, 64))
+	for _, raw := range strings.Split(tagOutput, "\n") {
+		tag := strings.TrimSpace(raw)
+		if tag == "" {
+			continue
+		}
+		if _, ok := parseSemverTag(tag); !ok {
+			continue
+		}
+		commitOutput, err := runGit(ctx, repoRoot, "show", "-s", "--format=%h|%s", tag+"^{commit}")
+		if err != nil {
+			return nil, err
+		}
+		hash, subject := parseRefSummary(commitOutput)
+		options = append(options, tui.RepoVersionOption{
+			Version:     tag,
+			Hash:        hash,
+			Description: subject,
+			Display:     formatRepoOptionDisplay(tag, strings.TrimSpace(hash+" "+subject)),
+		})
+		if len(options) >= limit {
+			break
+		}
+	}
+	return options, nil
+}
+
+// repoDefaultBranch resolves the remote default branch, falling back to main.
+func repoDefaultBranch(ctx context.Context, repoRoot string) (string, error) {
+	headRef, err := runGit(ctx, repoRoot, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	if err == nil {
+		headRef = strings.TrimSpace(headRef)
+		headRef = strings.TrimPrefix(headRef, "origin/")
+		if headRef != "" && !strings.EqualFold(headRef, "HEAD") {
+			return headRef, nil
+		}
+	}
+	branchOutput, listErr := runGit(ctx, repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin")
+	if listErr != nil {
+		if err != nil {
+			return "", err
+		}
+		return "", listErr
+	}
+	for _, raw := range strings.Split(branchOutput, "\n") {
+		name := strings.TrimSpace(raw)
+		name = strings.TrimPrefix(name, "origin/")
+		if name == "" || strings.EqualFold(name, "HEAD") || strings.EqualFold(name, "origin") {
+			continue
+		}
+		if strings.EqualFold(name, "main") {
+			return "main", nil
+		}
+	}
+	for _, raw := range strings.Split(branchOutput, "\n") {
+		name := strings.TrimSpace(raw)
+		name = strings.TrimPrefix(name, "origin/")
+		if name == "" || strings.EqualFold(name, "HEAD") || strings.EqualFold(name, "origin") {
+			continue
+		}
+		return name, nil
+	}
+	return "main", nil
+}
+
+// listRepoBranchOptions parses remote branches into picker rows with commit summaries.
+func listRepoBranchOptions(ctx context.Context, repoRoot string, limit int, defaultBranch string) ([]tui.RepoBranchOption, error) {
+	if limit <= 0 {
+		limit = 250
+	}
+	branchOutput, err := runGit(ctx, repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin")
+	if err != nil {
+		return nil, err
+	}
+	defaultBranch = strings.TrimSpace(defaultBranch)
+	if defaultBranch == "" {
+		defaultBranch = "main"
+	}
+	options := make([]tui.RepoBranchOption, 0, min(limit, 32))
+	seen := map[string]struct{}{}
+	appendOption := func(name string, details string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
+		options = append(options, tui.RepoBranchOption{
+			Name:    name,
+			Display: formatRepoOptionDisplay(name, details),
+		})
+	}
+	for _, raw := range strings.Split(branchOutput, "\n") {
+		name := strings.TrimSpace(raw)
+		name = strings.TrimPrefix(name, "origin/")
+		if name == "" || strings.EqualFold(name, "HEAD") || strings.EqualFold(name, "origin") {
+			continue
+		}
+		summaryOutput, summaryErr := runGit(ctx, repoRoot, "show", "-s", "--format=%h|%s", "origin/"+name)
+		if summaryErr != nil {
+			details := ""
+			if strings.EqualFold(defaultBranch, name) {
+				details = "(default)"
+			}
+			appendOption(name, details)
+			if len(options) >= limit {
+				break
+			}
+			continue
+		}
+		hash, subject := parseRefSummary(summaryOutput)
+		details := strings.TrimSpace(hash + " " + subject)
+		if strings.EqualFold(defaultBranch, name) {
+			details = strings.TrimSpace("(default) " + details)
+		}
+		appendOption(name, details)
+		if len(options) >= limit {
+			break
+		}
+	}
+	appendOption(defaultBranch, "(default)")
+	sort.SliceStable(options, func(i, j int) bool {
+		leftDefault := strings.EqualFold(options[i].Name, defaultBranch)
+		rightDefault := strings.EqualFold(options[j].Name, defaultBranch)
+		if leftDefault != rightDefault {
+			return leftDefault
+		}
+		leftName := strings.ToLower(strings.TrimSpace(options[i].Name))
+		rightName := strings.ToLower(strings.TrimSpace(options[j].Name))
+		if leftName == rightName {
+			return options[i].Name < options[j].Name
+		}
+		return leftName < rightName
+	})
+	if len(options) > limit {
+		options = options[:limit]
+	}
+	return options, nil
+}
+
+// parseRefSummary parses `<hash>|<subject>` output from git show format strings.
+func parseRefSummary(value string) (string, string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", ""
+	}
+	parts := strings.SplitN(value, "|", 2)
+	hash := strings.TrimSpace(parts[0])
+	subject := ""
+	if len(parts) == 2 {
+		subject = strings.TrimSpace(parts[1])
+	}
+	return hash, subject
+}
+
+// formatRepoOptionDisplay builds a stable picker label with truncation.
+func formatRepoOptionDisplay(prefix string, details string) string {
+	prefix = strings.TrimSpace(prefix)
+	details = strings.TrimSpace(details)
+	if details == "" {
+		return prefix
+	}
+	return strings.TrimSpace(prefix + "  " + truncatePickerText(details, 96))
+}
+
+// truncatePickerText shortens long picker labels to keep list rows readable.
+func truncatePickerText(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if limit <= 0 {
+		limit = 96
+	}
+	if len(value) <= limit {
+		return value
+	}
+	if limit <= 3 {
+		return value[:limit]
+	}
+	return strings.TrimSpace(value[:limit-3]) + "..."
 }
 
 // SearchContext runs a keyword-only search for chat context.
@@ -3818,7 +4250,7 @@ func (s *tuiService) SearchContext(ctx context.Context, req tui.SearchRequest) (
 		if graph == nil {
 			return nil, fmt.Errorf("graph %q not found", graphRef)
 		}
-		exec, err := server.executeKeywordSearch(ctx, graph, graph.storage, core.RepoRef{}, strings.TrimSpace(req.Query), nil, "any", req.Limit)
+		exec, err := server.executeKeywordSearch(ctx, graph, graph.storage, core.RepoRef{}, 0, strings.TrimSpace(req.Query), nil, "any", req.Limit)
 		if err != nil {
 			return nil, mapDgraphUnavailable(err)
 		}
@@ -3988,6 +4420,7 @@ func inspectOptionsFromPlan(plan tui.InspectPlan) inspectOptions {
 	options := inspectOptions{
 		RepoDir:    repoDir,
 		RepoURL:    repoURL,
+		Branch:     strings.TrimSpace(plan.Branch),
 		GraphRef:   strings.TrimSpace(plan.GraphRef),
 		DgraphAddr: strings.TrimSpace(plan.DgraphAddr),
 		Enrich:     plan.Enrich,
@@ -3997,7 +4430,9 @@ func inspectOptionsFromPlan(plan tui.InspectPlan) inspectOptions {
 	}
 	if plan.AdvancedSet {
 		options.RepoID = strings.TrimSpace(plan.Advanced.RepoID)
-		options.Branch = strings.TrimSpace(plan.Advanced.Branch)
+		if branch := strings.TrimSpace(plan.Advanced.Branch); branch != "" {
+			options.Branch = branch
+		}
 		options.Commit = strings.TrimSpace(plan.Advanced.Commit)
 		options.SummaryProvider = strings.TrimSpace(plan.Advanced.SummaryProvider)
 		options.SummaryModel = strings.TrimSpace(plan.Advanced.SummaryModel)

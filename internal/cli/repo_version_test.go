@@ -5,6 +5,8 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -95,6 +97,77 @@ func TestResolveRequestedRef(t *testing.T) {
 	}
 	if got := resolveRequestedRef("", "v1.0.0"); got != "v1.0.0" {
 		t.Fatalf("expected v1.0.0, got %q", got)
+	}
+}
+
+// TestBuildRepoVersionInfo_ExactSemverTag verifies exact semver tags are preserved as module versions.
+func TestBuildRepoVersionInfo_ExactSemverTag(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := initGitRepo(t)
+	commit, err := runGit(context.Background(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "v1.2.3", strings.TrimSpace(commit)); err != nil {
+		t.Fatalf("git tag: %v", err)
+	}
+	info, err := buildRepoVersionInfo(context.Background(), repo, "example.com/repo", strings.TrimSpace(commit), "v1.2.3", "v1.2.3")
+	if err != nil {
+		t.Fatalf("buildRepoVersionInfo: %v", err)
+	}
+	if info.Commit != strings.TrimSpace(commit) {
+		t.Fatalf("expected commit %q, got %q", strings.TrimSpace(commit), info.Commit)
+	}
+	if info.ModuleVersion != "v1.2.3" {
+		t.Fatalf("expected module version v1.2.3, got %q", info.ModuleVersion)
+	}
+	if info.LatestTag != "v1.2.3" || info.LatestRelease != "v1.2.3" {
+		t.Fatalf("unexpected latest metadata: latest_tag=%q latest_release=%q", info.LatestTag, info.LatestRelease)
+	}
+}
+
+// TestBuildRepoVersionInfo_PseudoVersionBetweenSemverTags verifies non-tag commits derive pseudo versions.
+func TestBuildRepoVersionInfo_PseudoVersionBetweenSemverTags(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := initGitRepo(t)
+	firstCommit, err := runGit(context.Background(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse first: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "v1.2.3", strings.TrimSpace(firstCommit)); err != nil {
+		t.Fatalf("git tag: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "second.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write second.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "add", "second.go"); err != nil {
+		t.Fatalf("git add second.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "commit", "-m", "second"); err != nil {
+		t.Fatalf("git commit second: %v", err)
+	}
+	secondCommit, err := runGit(context.Background(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse second: %v", err)
+	}
+	info, err := buildRepoVersionInfo(context.Background(), repo, "example.com/repo", strings.TrimSpace(secondCommit), "v1.2.3", "v1.2.3")
+	if err != nil {
+		t.Fatalf("buildRepoVersionInfo: %v", err)
+	}
+	if info.Commit != strings.TrimSpace(secondCommit) {
+		t.Fatalf("expected commit %q, got %q", strings.TrimSpace(secondCommit), info.Commit)
+	}
+	if !strings.HasPrefix(info.ModuleVersion, "v1.2.4-0.") {
+		t.Fatalf("expected pseudo module version with v1.2.4-0 prefix, got %q", info.ModuleVersion)
+	}
+	if !strings.HasSuffix(info.ModuleVersion, shortHash(strings.TrimSpace(secondCommit))) {
+		t.Fatalf("expected pseudo module version to end with short hash %q, got %q", shortHash(strings.TrimSpace(secondCommit)), info.ModuleVersion)
 	}
 }
 

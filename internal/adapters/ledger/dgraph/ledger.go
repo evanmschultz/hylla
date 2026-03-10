@@ -228,8 +228,8 @@ func (l *Ledger) taskUID(ctx context.Context, repoRef core.RepoRef, targetID str
 // buildTaskListQuery builds a DQL query for tasks by status.
 func buildTaskListQuery(repoRef core.RepoRef, versionStart int64, statuses []core.IngestTaskStatus) string {
 	filter := []string{
-		fmt.Sprintf("eq(repo_ref, %q)", repoRef.String()),
 		"type(ingest.Task)",
+		repoBranchFilter(repoRef),
 	}
 	if versionStart != 0 {
 		filter = append(filter, fmt.Sprintf("eq(version_start, %d)", versionStart))
@@ -245,6 +245,7 @@ func buildTaskListQuery(repoRef core.RepoRef, versionStart int64, statuses []cor
   tasks(func: eq(repo_ref, %q)) @filter(%s) {
     uid
     repo_ref
+    branch
     node_domain
     target_id
     version_start
@@ -256,14 +257,14 @@ func buildTaskListQuery(repoRef core.RepoRef, versionStart int64, statuses []cor
     task_created_at
     task_updated_at
   }
-}`, repoRef.String(), strings.Join(filter, " AND "))
+}`, repoRefValue(repoRef), joinFilterClauses(filter...))
 }
 
 // buildTaskQuery builds a DQL query for a single task or latest task.
 func buildTaskQuery(repoRef core.RepoRef, targetID string, versionStart int64, latest bool) string {
 	filter := []string{
-		fmt.Sprintf("eq(repo_ref, %q)", repoRef.String()),
 		"type(ingest.Task)",
+		repoBranchFilter(repoRef),
 	}
 	if targetID != "" {
 		filter = append(filter, fmt.Sprintf("eq(target_id, %q)", targetID))
@@ -275,7 +276,7 @@ func buildTaskQuery(repoRef core.RepoRef, targetID string, versionStart int64, l
 			filter = append(filter, fmt.Sprintf("eq(version_start, %d)", versionStart))
 		}
 	}
-	root := fmt.Sprintf("tasks(func: eq(repo_ref, %q)", repoRef.String())
+	root := fmt.Sprintf("tasks(func: eq(repo_ref, %q)", repoRefValue(repoRef))
 	if latest {
 		root += ", orderdesc: version_start, first: 1"
 	}
@@ -284,6 +285,7 @@ func buildTaskQuery(repoRef core.RepoRef, targetID string, versionStart int64, l
   %s @filter(%s) {
     uid
     repo_ref
+    branch
     node_domain
     target_id
     version_start
@@ -295,7 +297,7 @@ func buildTaskQuery(repoRef core.RepoRef, targetID string, versionStart int64, l
     task_created_at
     task_updated_at
   }
-}`, root, strings.Join(filter, " AND "))
+}`, root, joinFilterClauses(filter...))
 }
 
 // buildTaskUIDQuery builds a DQL query to fetch task UIDs by target IDs.
@@ -308,8 +310,8 @@ func buildTaskUIDQuery(repoRef core.RepoRef, versionStart int64, targetIDs []str
 		parts = append(parts, fmt.Sprintf("eq(target_id, %q)", id))
 	}
 	filter := []string{
-		fmt.Sprintf("eq(repo_ref, %q)", repoRef.String()),
 		"type(ingest.Task)",
+		repoBranchFilter(repoRef),
 	}
 	if versionStart != 0 {
 		filter = append(filter, fmt.Sprintf("eq(version_start, %d)", versionStart))
@@ -322,7 +324,7 @@ func buildTaskUIDQuery(repoRef core.RepoRef, versionStart int64, targetIDs []str
     uid
     target_id
   }
-}`, repoRef.String(), strings.Join(filter, " AND "))
+}`, repoRefValue(repoRef), joinFilterClauses(filter...))
 }
 
 // decodeTasks parses Dgraph JSON into ingest tasks.
@@ -334,6 +336,7 @@ func decodeTasks(raw []byte) ([]core.IngestTask, error) {
 		Tasks []struct {
 			UID         string `json:"uid"`
 			RepoRef     string `json:"repo_ref"`
+			Branch      string `json:"branch"`
 			NodeDomain  string `json:"node_domain"`
 			TargetID    string `json:"target_id"`
 			Version     int64  `json:"version_start"`
@@ -355,7 +358,7 @@ func decodeTasks(raw []byte) ([]core.IngestTask, error) {
 		updatedAt, _ := time.Parse(time.RFC3339Nano, item.UpdatedAt)
 		tasks = append(tasks, core.IngestTask{
 			UID:          item.UID,
-			RepoRef:      parseRepoRef(item.RepoRef),
+			RepoRef:      core.RepoRef{RepoID: strings.TrimSpace(item.RepoRef), Branch: strings.TrimSpace(item.Branch)},
 			NodeDomain:   item.NodeDomain,
 			TargetID:     item.TargetID,
 			VersionStart: item.Version,
@@ -369,15 +372,6 @@ func decodeTasks(raw []byte) ([]core.IngestTask, error) {
 		})
 	}
 	return tasks, nil
-}
-
-// parseRepoRef splits repo_ref into repo_id and branch.
-func parseRepoRef(ref string) core.RepoRef {
-	parts := strings.SplitN(ref, "@", 2)
-	if len(parts) == 2 {
-		return core.RepoRef{RepoID: parts[0], Branch: parts[1]}
-	}
-	return core.RepoRef{RepoID: ref}
 }
 
 // uidSubject wraps a uid string for NQuad subjects.
@@ -404,7 +398,34 @@ func writeType(b *strings.Builder, subject, dgraphType string) {
 func writeRepoRef(b *strings.Builder, subject string, ref core.RepoRef) {
 	writeString(b, subject, "repo_id", ref.RepoID)
 	writeString(b, subject, "branch", ref.Branch)
-	writeString(b, subject, "repo_ref", ref.String())
+	writeString(b, subject, "repo_ref", repoRefValue(ref))
+}
+
+// repoRefValue returns the repo-level repo_ref value stored in Dgraph.
+func repoRefValue(ref core.RepoRef) string {
+	return strings.TrimSpace(ref.RepoID)
+}
+
+// repoBranchFilter returns a branch filter clause when a branch is provided.
+func repoBranchFilter(ref core.RepoRef) string {
+	branch := strings.TrimSpace(ref.Branch)
+	if branch == "" {
+		return ""
+	}
+	return fmt.Sprintf("eq(branch, %q)", branch)
+}
+
+// joinFilterClauses joins non-empty filter clauses with AND.
+func joinFilterClauses(clauses ...string) string {
+	clean := make([]string, 0, len(clauses))
+	for _, clause := range clauses {
+		clause = strings.TrimSpace(clause)
+		if clause == "" {
+			continue
+		}
+		clean = append(clean, clause)
+	}
+	return strings.Join(clean, " AND ")
 }
 
 // writeString emits a string predicate triple.

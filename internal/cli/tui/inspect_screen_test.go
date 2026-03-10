@@ -3,8 +3,10 @@ package tui
 
 import (
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/evanmschultz/hylla/internal/core"
 )
@@ -198,11 +200,11 @@ func TestInspectHandleSourceModeTransitions_KnownModeDoesNotOpenOnHover(t *testi
 		tea.KeyMsg{Type: tea.KeyDown},
 	)
 	if cmd != nil {
-		t.Fatalf("did not expect picker modal command on hover")
+		t.Fatalf("did not expect picker command on hover")
 	}
 }
 
-// TestInspectHandleSourceModeTransitions_KnownModeAutoOpensPicker verifies known mode opens picker on Enter.
+// TestInspectHandleSourceModeTransitions_KnownModeAutoOpensPicker verifies known mode opens the full-screen picker on Enter.
 func TestInspectHandleSourceModeTransitions_KnownModeAutoOpensPicker(t *testing.T) {
 	screen := &inspectScreen{
 		source:             "github",
@@ -218,13 +220,34 @@ func TestInspectHandleSourceModeTransitions_KnownModeAutoOpensPicker(t *testing.
 		inspectRepoInputManual,
 		tea.KeyMsg{Type: tea.KeyEnter},
 	)
-	if cmd == nil {
-		t.Fatalf("expected picker modal command when switching to known mode")
+	_ = cmd
+	if screen.phase != inspectPhaseKnownRepoPicker {
+		t.Fatalf("phase = %v, want known repo picker phase", screen.phase)
 	}
-	msg := cmd()
-	open, ok := msg.(openModalMsg)
-	if !ok || open.modal == nil {
-		t.Fatalf("expected openModalMsg with picker modal, got %T", msg)
+}
+
+// TestInspectUpdate_KnownModeEnterTransitionDoesNotPanic verifies Enter-triggered picker transition returns before source-form completion checks.
+func TestInspectUpdate_KnownModeEnterTransitionDoesNotPanic(t *testing.T) {
+	screen := &inspectScreen{
+		source:             "github",
+		phase:              inspectPhaseSource,
+		knownRepoInputMode: inspectRepoInputKnown,
+		service: &stubService{
+			knownReposFn: func() ([]KnownGitHubRepoOption, error) {
+				return []KnownGitHubRepoOption{{Input: "acme/project", Display: "acme/project"}}, nil
+			},
+		},
+	}
+	screen.buildForm()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			t.Fatalf("Update panicked during known picker transition: %v", recovered)
+		}
+	}()
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_ = cmd
+	if screen.phase != inspectPhaseKnownRepoPicker {
+		t.Fatalf("phase = %v, want known repo picker phase", screen.phase)
 	}
 }
 
@@ -245,38 +268,50 @@ func TestInspectHandleSourceModeTransitions_KnownModeEnterAfterHoverOpensPicker(
 		inspectRepoInputManual,
 		tea.KeyMsg{Type: tea.KeyDown},
 	); cmd != nil {
-		t.Fatalf("did not expect picker modal command on hover")
+		t.Fatalf("did not expect picker command on hover")
 	}
 	cmd := screen.handleSourceModeTransitions(
 		inspectRepoInputKnown,
 		tea.KeyMsg{Type: tea.KeyEnter},
 	)
-	if cmd == nil {
-		t.Fatalf("expected picker modal command after enter confirmation")
-	}
-	msg := cmd()
-	open, ok := msg.(openModalMsg)
-	if !ok || open.modal == nil {
-		t.Fatalf("expected openModalMsg with picker modal, got %T", msg)
+	_ = cmd
+	if screen.phase != inspectPhaseKnownRepoPicker {
+		t.Fatalf("phase = %v, want known repo picker phase", screen.phase)
 	}
 }
 
-// TestInspectHandleModalResult_KnownRepoPickerSelection verifies picker selection hydrates known-repo source input.
-func TestInspectHandleModalResult_KnownRepoPickerSelection(t *testing.T) {
+// TestInspectHandleSourceModeTransitions_KnownModeStaleInvalidSelectionReopensPicker verifies stale non-GitHub confirmation reopens picker on Enter.
+func TestInspectHandleSourceModeTransitions_KnownModeStaleInvalidSelectionReopensPicker(t *testing.T) {
 	screen := &inspectScreen{
-		service:            &stubService{},
 		source:             "github",
 		phase:              inspectPhaseSource,
 		knownRepoInputMode: inspectRepoInputKnown,
+		knownRepoInput:     "charm.land/fang/v2@main",
+		knownRepoConfirmed: true,
 	}
-	handled, cmd := screen.handleModalResult(modalResultMsg{
-		ID:        inspectKnownRepoPickerModalID,
-		Confirmed: true,
-		Choice:    "acme/project",
-	})
-	if !handled {
-		t.Fatalf("expected modal result to be handled")
+	cmd := screen.handleSourceModeTransitions(
+		inspectRepoInputKnown,
+		tea.KeyMsg{Type: tea.KeyEnter},
+	)
+	_ = cmd
+	if screen.phase != inspectPhaseKnownRepoPicker {
+		t.Fatalf("phase = %v, want known repo picker phase", screen.phase)
 	}
+	if screen.knownRepoConfirmed {
+		t.Fatalf("expected stale non-github selection to be cleared")
+	}
+}
+
+// TestInspectHandleKnownRepoPickerSubmit_Selection verifies picker selection hydrates known-repo source input.
+func TestInspectHandleKnownRepoPickerSubmit_Selection(t *testing.T) {
+	screen := &inspectScreen{
+		service:               &stubService{},
+		source:                "github",
+		phase:                 inspectPhaseKnownRepoPicker,
+		knownRepoInputMode:    inspectRepoInputKnown,
+		knownRepoPickerChoice: "acme/project",
+	}
+	_, cmd := screen.handleKnownRepoPickerSubmit()
 	if cmd == nil {
 		t.Fatalf("expected command to continue flow after picker selection")
 	}
@@ -289,59 +324,99 @@ func TestInspectHandleModalResult_KnownRepoPickerSelection(t *testing.T) {
 	if screen.repoURL != "" {
 		t.Fatalf("repoURL = %q, want empty", screen.repoURL)
 	}
-	if _, ok := cmd().(pushScreenMsg); !ok {
-		t.Fatalf("expected pushScreenMsg command after picker selection")
+	if screen.phase != inspectPhaseKnownRepoPicker {
+		t.Fatalf("phase = %v, want known picker phase", screen.phase)
 	}
 }
 
-// TestInspectHandleModalResult_KnownRepoPickerCancel verifies canceling picker preserves existing values.
-func TestInspectHandleModalResult_KnownRepoPickerCancel(t *testing.T) {
+// TestInspectHandleKnownRepoPickerSubmit_EmptyChoice verifies empty picker selection stays on picker without confirmation.
+func TestInspectHandleKnownRepoPickerSubmit_EmptyChoice(t *testing.T) {
 	screen := &inspectScreen{
-		source:             "github",
-		phase:              inspectPhaseSource,
-		knownRepoInputMode: inspectRepoInputKnown,
-		knownRepoInput:     "acme/project",
+		source:                "github",
+		phase:                 inspectPhaseKnownRepoPicker,
+		knownRepoInputMode:    inspectRepoInputKnown,
+		knownRepoInput:        "",
+		knownRepoPickerChoice: inspectKnownRepoEmptyChoice,
 	}
-	handled, cmd := screen.handleModalResult(modalResultMsg{
-		ID:        inspectKnownRepoPickerModalID,
-		Confirmed: false,
-		Choice:    "ignored/repo",
-	})
-	if !handled {
-		t.Fatalf("expected modal result to be handled")
+	_, cmd := screen.handleKnownRepoPickerSubmit()
+	if cmd == nil {
+		t.Fatalf("expected form init command")
 	}
-	if cmd != nil {
-		t.Fatalf("did not expect form reset command")
+	if screen.phase != inspectPhaseKnownRepoPicker {
+		t.Fatalf("phase = %v, want known picker phase", screen.phase)
 	}
-	if screen.knownRepoInput != "acme/project" {
-		t.Fatalf("known repo input = %q, want unchanged", screen.knownRepoInput)
+	if screen.knownRepoConfirmed {
+		t.Fatalf("expected known repo confirmation to remain false")
 	}
 }
 
-// TestInspectUpdate_PickerModalResult verifies Update routes picker modal results before form updates.
-func TestInspectUpdate_PickerModalResult(t *testing.T) {
+// TestInspectHandleKnownRepoPickerSubmit_UnsupportedChoice verifies unsupported rows stay in picker and do not bounce source flow.
+func TestInspectHandleKnownRepoPickerSubmit_UnsupportedChoice(t *testing.T) {
 	screen := &inspectScreen{
-		source:             "github",
-		phase:              inspectPhaseSource,
-		knownRepoInputMode: inspectRepoInputKnown,
+		source:                "github",
+		phase:                 inspectPhaseKnownRepoPicker,
+		knownRepoInputMode:    inspectRepoInputKnown,
+		knownRepoPickerChoice: "gitlab.com/acme/project",
 	}
-	screen.buildForm()
-	if screen.form == nil {
-		t.Fatalf("expected source form")
+	_, cmd := screen.handleKnownRepoPickerSubmit()
+	if cmd == nil {
+		t.Fatalf("expected non-nil command for unsupported picker row feedback")
 	}
-	_, cmd := screen.Update(modalResultMsg{
-		ID:        inspectKnownRepoPickerModalID,
-		Confirmed: true,
-		Choice:    "acme/project",
+	if screen.phase != inspectPhaseKnownRepoPicker {
+		t.Fatalf("phase = %v, want known picker phase", screen.phase)
+	}
+	if screen.knownRepoConfirmed {
+		t.Fatalf("expected unsupported known repo row to remain unconfirmed")
+	}
+}
+
+// TestBuildKnownRepoPickerRows_NonGitHubVisibleNonSelectable verifies non-GitHub rows remain visible and marked non-selectable.
+func TestBuildKnownRepoPickerRows_NonGitHubVisibleNonSelectable(t *testing.T) {
+	rows := buildKnownRepoPickerRows([]KnownGitHubRepoOption{
+		{Input: "charm.land/fang/v2", Display: "charm.land/fang/v2"},
+		{Input: "charmbracelet/fang", Display: "charmbracelet/fang"},
 	})
-	if cmd != nil {
-		t.Fatalf("did not expect reset command after picker result")
+	if len(rows) != 2 {
+		t.Fatalf("rows len = %d, want 2", len(rows))
 	}
-	if screen.knownRepoInput != "acme/project" {
-		t.Fatalf("known repo input = %q, want %q", screen.knownRepoInput, "acme/project")
+	if rows[0].value != "charmbracelet/fang" {
+		t.Fatalf("row[0] value = %q, want github row first", rows[0].value)
 	}
-	if !screen.knownRepoConfirmed {
-		t.Fatalf("expected known repo selection to be confirmed")
+	if rows[1].value != "charm.land/fang/v2" {
+		t.Fatalf("row[1] value = %q, want non-github row", rows[1].value)
+	}
+	if rows[1].selectable {
+		t.Fatalf("expected non-github row to be non-selectable")
+	}
+}
+
+// TestFirstSelectableKnownRepoPickerChoice verifies picker defaults prefer GitHub-selectable rows.
+func TestFirstSelectableKnownRepoPickerChoice(t *testing.T) {
+	rows := []knownRepoPickerRow{
+		{value: "charm.land/fang/v2@main", label: "non-github", selectable: false},
+		{value: "charmbracelet/fang", label: "github", selectable: true},
+	}
+	got := firstSelectableKnownRepoPickerChoice(rows)
+	if got != "charmbracelet/fang" {
+		t.Fatalf("first selectable = %q, want %q", got, "charmbracelet/fang")
+	}
+}
+
+// TestKnownRepoPickerFilterRanks_NoMatch verifies custom list filtering returns no matches when query misses.
+func TestKnownRepoPickerFilterRanks_NoMatch(t *testing.T) {
+	ranks := knownRepoPickerFilterRanks("zzzzzz", []string{"charmbracelet/fang"})
+	if len(ranks) != 0 {
+		t.Fatalf("rank len = %d, want 0", len(ranks))
+	}
+}
+
+// TestKnownRepoPickerListHeight verifies list height respects terminal bounds.
+func TestKnownRepoPickerListHeight(t *testing.T) {
+	if got := knownRepoPickerListHeight(0); got != 12 {
+		t.Fatalf("height without screen size = %d, want 12", got)
+	}
+	if got := knownRepoPickerListHeight(20); got < 3 {
+		t.Fatalf("height for small terminal = %d, want at least 3", got)
 	}
 }
 
@@ -431,8 +506,8 @@ func TestInspectHandleSourceModeTransitions_ManualPrefill(t *testing.T) {
 	}
 }
 
-// TestInspectScreen_HandleBack_RuntimeToSource verifies Esc inside runtime returns to source step.
-func TestInspectScreen_HandleBack_RuntimeToSource(t *testing.T) {
+// TestInspectScreen_HandleBack_RuntimeUsesHistory verifies runtime Esc is handled by app history pop semantics.
+func TestInspectScreen_HandleBack_RuntimeUsesHistory(t *testing.T) {
 	screen := &inspectScreen{
 		phase: inspectPhaseRuntime,
 		sourcePlan: InspectPlan{
@@ -442,46 +517,109 @@ func TestInspectScreen_HandleBack_RuntimeToSource(t *testing.T) {
 		},
 	}
 	cmd, handled := screen.HandleBack()
-	if !handled {
-		t.Fatalf("expected HandleBack to consume runtime back action")
+	if handled {
+		t.Fatalf("expected runtime back to be delegated to app history")
 	}
-	if cmd == nil {
-		t.Fatalf("expected form init command after runtime back")
-	}
-	if screen.phase != inspectPhaseSource {
-		t.Fatalf("phase = %v, want source phase", screen.phase)
-	}
-	if screen.source != "github" {
-		t.Fatalf("source = %q, want github", screen.source)
-	}
-	if screen.version != "v0.5.0" {
-		t.Fatalf("version = %q, want %q", screen.version, "v0.5.0")
+	if cmd != nil {
+		t.Fatalf("expected no runtime-specific back command")
 	}
 }
 
-// TestInspectOpenKnownRepoPicker_Empty verifies picker modal still opens when no known repos exist.
-func TestInspectOpenKnownRepoPicker_Empty(t *testing.T) {
+// TestInspectBeginKnownRepoPicker_Empty verifies full-screen picker still opens when no known repos exist.
+func TestInspectBeginKnownRepoPicker_Empty(t *testing.T) {
 	screen := &inspectScreen{
+		source:             "github",
+		phase:              inspectPhaseSource,
+		knownRepoInputMode: inspectRepoInputKnown,
 		service: &stubService{
 			knownReposFn: func() ([]KnownGitHubRepoOption, error) {
 				return nil, nil
 			},
 		},
 	}
-	cmd := screen.openKnownRepoPicker()
+	cmd := screen.beginKnownRepoPicker()
+	_ = cmd
+	if screen.phase != inspectPhaseKnownRepoPicker {
+		t.Fatalf("phase = %v, want known repo picker phase", screen.phase)
+	}
+	if screen.form != nil {
+		t.Fatalf("expected known repo picker phase to use list state instead of huh form")
+	}
+}
+
+// TestInspectScreen_HandleBack_KnownPickerFilteringClearsFilter verifies Esc first exits list filtering before leaving picker.
+func TestInspectScreen_HandleBack_KnownPickerFilteringClearsFilter(t *testing.T) {
+	screen := &inspectScreen{
+		phase: inspectPhaseKnownRepoPicker,
+	}
+	screen.knownRepoPickerRows = buildKnownRepoPickerRows([]KnownGitHubRepoOption{
+		{Input: "acme/project", Display: "acme/project"},
+	})
+	delegate := list.NewDefaultDelegate()
+	screen.knownRepoPickerList = list.New(knownRepoPickerListItems(screen.knownRepoPickerRows), delegate, 80, 12)
+	screen.knownRepoPickerList.SetShowFilter(true)
+	screen.knownRepoPickerList.SetFilteringEnabled(true)
+	screen.knownRepoPickerList.SetFilterState(list.Filtering)
+	screen.knownRepoPickerList.FilterInput.SetValue("ac")
+
+	cmd, handled := screen.HandleBack()
+	if !handled {
+		t.Fatalf("expected back handler to consume esc while filtering")
+	}
+	_ = cmd
+	if screen.phase != inspectPhaseKnownRepoPicker {
+		t.Fatalf("phase = %v, want known picker phase", screen.phase)
+	}
+	if screen.knownRepoPickerList.FilterState() != list.Unfiltered {
+		t.Fatalf("filter state = %v, want %v", screen.knownRepoPickerList.FilterState(), list.Unfiltered)
+	}
+	if strings.TrimSpace(screen.knownRepoPickerList.FilterValue()) != "" {
+		t.Fatalf("filter value = %q, want empty", screen.knownRepoPickerList.FilterValue())
+	}
+}
+
+// TestInspectScreen_HandleBack_KnownPickerReturnsToSource verifies Esc exits picker phase when list filtering is inactive.
+func TestInspectScreen_HandleBack_KnownPickerReturnsToSource(t *testing.T) {
+	screen := &inspectScreen{
+		phase:  inspectPhaseKnownRepoPicker,
+		source: "github",
+	}
+	delegate := list.NewDefaultDelegate()
+	screen.knownRepoPickerList = list.New([]list.Item{}, delegate, 80, 12)
+
+	cmd, handled := screen.HandleBack()
+	if !handled {
+		t.Fatalf("expected back handler to consume esc in known picker phase")
+	}
+	_ = cmd
+	if screen.phase != inspectPhaseSource {
+		t.Fatalf("phase = %v, want source phase", screen.phase)
+	}
+	if screen.form == nil {
+		t.Fatalf("expected source form after leaving picker phase")
+	}
+}
+
+// TestInspectUpdateKnownRepoPicker_EnterClearsStaleChoice verifies Enter submit does not reuse stale choice when no row is selected.
+func TestInspectUpdateKnownRepoPicker_EnterClearsStaleChoice(t *testing.T) {
+	screen := &inspectScreen{
+		source:                "github",
+		phase:                 inspectPhaseKnownRepoPicker,
+		knownRepoInputMode:    inspectRepoInputKnown,
+		knownRepoPickerChoice: "acme/project",
+	}
+	delegate := list.NewDefaultDelegate()
+	screen.knownRepoPickerList = list.New([]list.Item{}, delegate, 80, 12)
+
+	_, cmd := screen.updateKnownRepoPicker(tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd == nil {
-		t.Fatalf("expected picker modal command")
+		t.Fatalf("expected non-nil command for empty picker selection feedback")
 	}
-	msg := cmd()
-	open, ok := msg.(openModalMsg)
-	if !ok || open.modal == nil {
-		t.Fatalf("expected openModalMsg with picker modal, got %T", msg)
+	if screen.knownRepoPickerChoice != "" {
+		t.Fatalf("picker choice = %q, want cleared empty choice", screen.knownRepoPickerChoice)
 	}
-	if len(open.modal.options) != 0 {
-		t.Fatalf("expected no options, got %d", len(open.modal.options))
-	}
-	if !open.modal.filterEnabled {
-		t.Fatalf("expected filter-enabled modal")
+	if screen.knownRepoConfirmed {
+		t.Fatalf("expected stale known repo selection to remain unconfirmed")
 	}
 }
 

@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +43,180 @@ type packageLookupResponse struct {
 type dqlToolResponse struct {
 	GraphRef string          `json:"graph_ref"`
 	Response json.RawMessage `json:"response"`
+}
+
+// TestMCP_BranchScopedIngest_PreservesRepoRef verifies ingesting two branches keeps repo_ref stable and branch-scoped data isolated.
+func TestMCP_BranchScopedIngest_PreservesRepoRef(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping branch-scope integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+	t.Setenv(testutil.DgraphReuseEnv, "false")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+
+	_, addr := testutil.StartDgraphContainer(t, dgraphImageMulti)
+	schemaPath := filepath.Join("..", "..", "resources", "schema", "dgraph_v25.dql")
+	schema, err := dgraphstore.LoadSchemaFile(schemaPath)
+	if err != nil {
+		t.Fatalf("load schema: %v", err)
+	}
+
+	config := core.DefaultConfig()
+	config.Ingest.EnrichmentMode = core.EnrichmentModeStructuralOnly
+	config.MCP.DefaultGraph = "local"
+	strict := true
+	config.MCP.StrictGraphRef = &strict
+	disable := false
+	config.MCP.DiscoverRepoGraph = &disable
+	config.MCP.DiscoverLocalGraphs = &disable
+	config.Graphs = core.GraphRegistry{
+		"local": {Backend: "dgraph", Addr: addr},
+	}
+
+	server, err := newMCPServer(&stubLogger{}, nil, config, schema, GlobalOptions{})
+	if err != nil {
+		t.Fatalf("new MCP server: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := server.close(); err != nil {
+			t.Logf("close mcp server resources: %v", err)
+		}
+	})
+
+	sourceRepo := testutil.FixtureRepoPath(t, "hylla-fixture-go")
+	const fixtureBranch = "fixture/branch-scope"
+	if err := ensureLocalBranch(ctx, sourceRepo, fixtureBranch); err != nil {
+		t.Fatalf("ensure local fixture branch %s: %v", fixtureBranch, err)
+	}
+	repoDir := filepath.Join(t.TempDir(), "hylla-fixture-go")
+	if output, err := exec.CommandContext(ctx, "git", "clone", sourceRepo, repoDir).CombinedOutput(); err != nil {
+		t.Fatalf("clone fixture repo: %v\n%s", err, string(output))
+	}
+
+	if err := gitCheckout(ctx, repoDir, "main"); err != nil {
+		t.Fatalf("checkout main: %v", err)
+	}
+	mainRef, err := repoRefForFixture(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("main repo ref: %v", err)
+	}
+	mainRef.Branch = "main"
+	if err := ingestFixtureRepo(ctx, server, "local", repoDir, mainRef); err != nil {
+		t.Fatalf("ingest main branch: %v", err)
+	}
+
+	if err := gitCheckout(ctx, repoDir, fixtureBranch); err != nil {
+		t.Fatalf("checkout %s: %v", fixtureBranch, err)
+	}
+	branchRef, err := repoRefForFixture(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("branch repo ref: %v", err)
+	}
+	branchRef.Branch = fixtureBranch
+	branchRef.RepoID = mainRef.RepoID
+	if err := ingestFixtureRepo(ctx, server, "local", repoDir, branchRef); err != nil {
+		t.Fatalf("ingest branch: %v", err)
+	}
+
+	metadataQuery := fmt.Sprintf(`{
+  repos(func: eq(repo_ref, %q), first: 20) @filter(type(repo.Metadata)) {
+    repo_ref
+    branch
+  }
+}`, mainRef.RepoID)
+	var metadata struct {
+		Repos []struct {
+			RepoRef string `json:"repo_ref"`
+			Branch  string `json:"branch"`
+		} `json:"repos"`
+	}
+	if err := runDQLQuery(ctx, server, "local", metadataQuery, &metadata); err != nil {
+		t.Fatalf("query repo metadata: %v", err)
+	}
+	if len(metadata.Repos) < 2 {
+		t.Fatalf("expected metadata rows for two branches, got %+v", metadata.Repos)
+	}
+	branches := map[string]bool{}
+	for _, row := range metadata.Repos {
+		if row.RepoRef != mainRef.RepoID {
+			t.Fatalf("expected repo_ref %q, got %q", mainRef.RepoID, row.RepoRef)
+		}
+		branches[row.Branch] = true
+	}
+	if !branches["main"] || !branches[fixtureBranch] {
+		t.Fatalf("expected metadata branches [main %s], got %+v", fixtureBranch, branches)
+	}
+
+	branchOnlyBlockID := fmt.Sprintf("%s/pkg/beta/BranchScopeGreeting", mainRef.RepoID)
+	mainBranchQuery := fmt.Sprintf(`{
+  blocks(func: eq(id, %q), first: 1) @filter(eq(repo_ref, %q) AND eq(branch, "main")) {
+    id
+  }
+}`, branchOnlyBlockID, mainRef.RepoID)
+	featureBranchQuery := fmt.Sprintf(`{
+  blocks(func: eq(id, %q), first: 1) @filter(eq(repo_ref, %q) AND eq(branch, %q)) {
+    id
+  }
+}`, branchOnlyBlockID, mainRef.RepoID, fixtureBranch)
+	var mainBlocks struct {
+		Blocks []struct {
+			ID string `json:"id"`
+		} `json:"blocks"`
+	}
+	if err := runDQLQuery(ctx, server, "local", mainBranchQuery, &mainBlocks); err != nil {
+		t.Fatalf("query main branch block: %v", err)
+	}
+	if len(mainBlocks.Blocks) != 0 {
+		t.Fatalf("expected branch-only block to be absent on main, got %+v", mainBlocks.Blocks)
+	}
+	var featureBlocks struct {
+		Blocks []struct {
+			ID string `json:"id"`
+		} `json:"blocks"`
+	}
+	if err := runDQLQuery(ctx, server, "local", featureBranchQuery, &featureBlocks); err != nil {
+		t.Fatalf("query feature branch block: %v", err)
+	}
+	if len(featureBlocks.Blocks) != 1 || featureBlocks.Blocks[0].ID != branchOnlyBlockID {
+		t.Fatalf("expected branch-only block on %s, got %+v", fixtureBranch, featureBlocks.Blocks)
+	}
+
+	listPayload, err := callToolPayload(ctx, server.handleRepoList, map[string]any{
+		"graph_ref": "local",
+		"limit":     50,
+	})
+	if err != nil {
+		t.Fatalf("repo.list call: %v", err)
+	}
+	var listResponse struct {
+		Repos []struct {
+			RepoRef string `json:"repo_ref"`
+			Branch  string `json:"branch"`
+		} `json:"repos"`
+	}
+	if err := json.Unmarshal(listPayload, &listResponse); err != nil {
+		t.Fatalf("decode repo.list payload: %v", err)
+	}
+	foundMain := false
+	foundBranch := false
+	for _, row := range listResponse.Repos {
+		if row.RepoRef != mainRef.RepoID {
+			continue
+		}
+		if row.Branch == "main" {
+			foundMain = true
+		}
+		if row.Branch == fixtureBranch {
+			foundBranch = true
+		}
+	}
+	if !foundMain || !foundBranch {
+		t.Fatalf("expected repo.list to include %q on main and %s, got %+v", mainRef.RepoID, fixtureBranch, listResponse.Repos)
+	}
 }
 
 // TestMCP_MultiGraphCrossRepoLookup verifies cross-graph package IDs resolve between graphs.
@@ -137,10 +313,10 @@ func TestMCP_MultiGraphCrossRepoLookup(t *testing.T) {
 	}
 
 	queryB := fmt.Sprintf(`{
-  pkg(func: eq(id, %q), first: 1) @filter(eq(repo_ref, %q)) {
+  pkg(func: eq(id, %q), first: 1) @filter(eq(repo_ref, %q) AND eq(branch, %q)) {
     id
   }
-}`, depID, repoBRef.String())
+}`, depID, repoBRef.RepoID, repoBRef.Branch)
 	responseB := packageLookupResponse{}
 	if err := runDQLQuery(ctx, server, "graph-b", queryB, &responseB); err != nil {
 		t.Fatalf("graph-b query: %v", err)
@@ -148,6 +324,72 @@ func TestMCP_MultiGraphCrossRepoLookup(t *testing.T) {
 	if len(responseB.Pkg) != 1 || responseB.Pkg[0].ID != depID {
 		t.Fatalf("expected graph-b to return %q, got %+v", depID, responseB.Pkg)
 	}
+}
+
+// gitCheckout checks out one branch or ref in a local fixture clone.
+func gitCheckout(ctx context.Context, repoDir string, ref string) error {
+	output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "checkout", ref).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git checkout %q: %w (%s)", ref, err, string(output))
+	}
+	return nil
+}
+
+// ensureLocalBranch ensures the fixture clone exposes branch as a local head.
+func ensureLocalBranch(ctx context.Context, repoDir string, branch string) error {
+	repoDir = strings.TrimSpace(repoDir)
+	branch = strings.TrimSpace(branch)
+	if repoDir == "" || branch == "" {
+		return fmt.Errorf("repo dir and branch are required")
+	}
+	if err := verifyGitRef(ctx, repoDir, "refs/heads/"+branch); err == nil {
+		return nil
+	}
+	remoteRef := "refs/remotes/origin/" + branch
+	if err := verifyGitRef(ctx, repoDir, remoteRef); err == nil {
+		output, branchErr := exec.CommandContext(ctx, "git", "-C", repoDir, "branch", branch, remoteRef).CombinedOutput()
+		if branchErr != nil {
+			return fmt.Errorf("git branch %s %s: %w (%s)", branch, remoteRef, branchErr, string(output))
+		}
+		return nil
+	}
+	return createSyntheticBranchScope(ctx, repoDir, branch)
+}
+
+// verifyGitRef validates that ref exists in repoDir.
+func verifyGitRef(ctx context.Context, repoDir string, ref string) error {
+	output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "show-ref", "--verify", "--quiet", ref).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("verify ref %s: %w (%s)", ref, err, string(output))
+	}
+	return nil
+}
+
+// createSyntheticBranchScope creates a deterministic branch-scope fixture when the expected fixture branch is unavailable.
+func createSyntheticBranchScope(ctx context.Context, repoDir string, branch string) error {
+	if output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "checkout", "-b", branch, "main").CombinedOutput(); err != nil {
+		if fallbackOutput, fallbackErr := exec.CommandContext(ctx, "git", "-C", repoDir, "checkout", "-b", branch).CombinedOutput(); fallbackErr != nil {
+			return fmt.Errorf("git checkout -b %s: %w (%s) (%s)", branch, err, string(output), string(fallbackOutput))
+		}
+	}
+	_, _ = exec.CommandContext(ctx, "git", "-C", repoDir, "config", "user.email", "test@example.com").CombinedOutput()
+	_, _ = exec.CommandContext(ctx, "git", "-C", repoDir, "config", "user.name", "Test").CombinedOutput()
+
+	path := filepath.Join(repoDir, "pkg", "beta", "branch_scope.go")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("mkdir branch scope dir: %w", err)
+	}
+	content := []byte("package beta\n\n// BranchScopeGreeting returns a branch-only greeting.\nfunc BranchScopeGreeting(name string) string {\n\treturn \"branch \" + name\n}\n")
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		return fmt.Errorf("write branch scope fixture: %w", err)
+	}
+	if output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "add", "pkg/beta/branch_scope.go").CombinedOutput(); err != nil {
+		return fmt.Errorf("git add branch scope fixture: %w (%s)", err, string(output))
+	}
+	if output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "commit", "-m", "test: add branch scope fixture").CombinedOutput(); err != nil {
+		return fmt.Errorf("git commit branch scope fixture: %w (%s)", err, string(output))
+	}
+	return nil
 }
 
 // ingestFixtureRepo runs a structural-only ingest for the named graph using the repo ref.
@@ -199,20 +441,31 @@ func runDQLQuery(ctx context.Context, server *mcpServer, graphRef string, query 
 
 // runDQLQueryPayload runs the DQL tool and returns the decoded tool payload.
 func runDQLQueryPayload(ctx context.Context, server *mcpServer, graphRef string, query string) (dqlToolResponse, error) {
-	req := mcp.CallToolRequest{
-		Params: mcp.CallToolParams{
-			Arguments: map[string]any{
-				"query":     query,
-				"graph_ref": graphRef,
-			},
-		},
-	}
-	result, err := server.handleDQLQuery(ctx, req)
+	rawPayload, err := callToolPayload(ctx, server.handleDQLQuery, map[string]any{
+		"query":     query,
+		"graph_ref": graphRef,
+	})
 	if err != nil {
 		return dqlToolResponse{}, err
 	}
+	var payload dqlToolResponse
+	if err := json.Unmarshal(rawPayload, &payload); err != nil {
+		return dqlToolResponse{}, fmt.Errorf("decode tool payload: %w", err)
+	}
+	return payload, nil
+}
+
+// callToolPayload executes one MCP handler and returns raw JSON text payload.
+func callToolPayload(ctx context.Context, handler func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error), args map[string]any) ([]byte, error) {
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{Arguments: args},
+	}
+	result, err := handler(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	if result == nil || len(result.Content) == 0 {
-		return dqlToolResponse{}, fmt.Errorf("empty tool result")
+		return nil, fmt.Errorf("empty tool result")
 	}
 	var raw string
 	switch content := result.Content[0].(type) {
@@ -221,13 +474,12 @@ func runDQLQueryPayload(ctx context.Context, server *mcpServer, graphRef string,
 	case *mcp.TextContent:
 		raw = content.Text
 	default:
-		return dqlToolResponse{}, fmt.Errorf("unexpected content type %T", result.Content[0])
+		return nil, fmt.Errorf("unexpected content type %T", result.Content[0])
 	}
-	var payload dqlToolResponse
-	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-		return dqlToolResponse{}, fmt.Errorf("decode tool payload: %w", err)
+	if result.IsError {
+		return nil, fmt.Errorf("tool error: %s", raw)
 	}
-	return payload, nil
+	return []byte(raw), nil
 }
 
 // findBlockWithThirdPartyDep locates a block that includes the target dep.

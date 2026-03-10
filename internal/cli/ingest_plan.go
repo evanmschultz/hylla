@@ -35,8 +35,11 @@ func planStructuralIngest(ctx context.Context, repoRoot string, repoRef core.Rep
 		VersionStart:   latestSnapshot,
 		ToRev:          strings.TrimSpace(commit),
 	}
-	lastCommit := strings.TrimSpace(metadata.LastStructuralCommit)
-	if lastCommit == "" {
+	baseCommit, err := resolveDiffBaseCommit(ctx, repoRoot, plan.ToRev, metadata)
+	if err != nil {
+		return structuralPlan{}, err
+	}
+	if baseCommit == "" {
 		plan.RunStructural = true
 		plan.Snapshot = latestSnapshot + 1
 		plan.VersionStart = plan.Snapshot
@@ -45,8 +48,8 @@ func planStructuralIngest(ctx context.Context, repoRoot string, repoRef core.Rep
 	if diffClient == nil {
 		return structuralPlan{}, fmt.Errorf("diff client is nil")
 	}
-	plan.FromRev = lastCommit
-	plan.Diff, err = diffClient.Diff(ctx, repoRoot, lastCommit, plan.ToRev)
+	plan.FromRev = baseCommit
+	plan.Diff, err = diffClient.Diff(ctx, repoRoot, baseCommit, plan.ToRev)
 	if err != nil {
 		return structuralPlan{}, err
 	}
@@ -59,6 +62,67 @@ func planStructuralIngest(ctx context.Context, repoRoot string, repoRef core.Rep
 	plan.Snapshot = latestSnapshot + 1
 	plan.VersionStart = plan.Snapshot
 	return plan, nil
+}
+
+// resolveDiffBaseCommit picks the newest prior ingested ancestor for one target commit.
+func resolveDiffBaseCommit(ctx context.Context, repoRoot string, targetCommit string, metadata core.RepoMetadata) (string, error) {
+	targetCommit = strings.TrimSpace(targetCommit)
+	if targetCommit == "" {
+		return "", fmt.Errorf("target commit is empty")
+	}
+	lastCommit := strings.TrimSpace(metadata.LastStructuralCommit)
+	if lastCommit != "" && lastCommit != targetCommit {
+		lastAncestor, err := gitIsAncestor(ctx, repoRoot, lastCommit, targetCommit)
+		if err != nil {
+			return "", err
+		}
+		targetAncestor, err := gitIsAncestor(ctx, repoRoot, targetCommit, lastCommit)
+		if err != nil {
+			return "", err
+		}
+		if !lastAncestor && !targetAncestor {
+			return "", fmt.Errorf("target commit %s diverges from last structural commit %s", targetCommit, lastCommit)
+		}
+	}
+	candidates := ingestLedgerCandidates(metadata)
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	for _, candidate := range candidates {
+		if candidate == targetCommit {
+			continue
+		}
+		ancestor, err := gitIsAncestor(ctx, repoRoot, candidate, targetCommit)
+		if err != nil {
+			return "", err
+		}
+		if ancestor {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("target commit %s has no prior ingested ancestor in structural lineage", targetCommit)
+}
+
+// ingestLedgerCandidates returns unique ingest commit candidates from newest to oldest.
+func ingestLedgerCandidates(metadata core.RepoMetadata) []string {
+	candidates := make([]string, 0, len(metadata.IngestSnapshotLedger)+1)
+	seen := make(map[string]struct{}, len(metadata.IngestSnapshotLedger)+1)
+	add := func(commit string) {
+		commit = strings.TrimSpace(commit)
+		if commit == "" {
+			return
+		}
+		if _, ok := seen[commit]; ok {
+			return
+		}
+		seen[commit] = struct{}{}
+		candidates = append(candidates, commit)
+	}
+	add(metadata.LastStructuralCommit)
+	for i := len(metadata.IngestSnapshotLedger) - 1; i >= 0; i-- {
+		add(metadata.IngestSnapshotLedger[i].Commit)
+	}
+	return candidates
 }
 
 // latestIngestSnapshot resolves the latest structural snapshot for a repo.

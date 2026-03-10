@@ -58,7 +58,7 @@ func TestResolveEnrichmentIDs_Fallback(t *testing.T) {
 		queryResponse: []byte(`{"data":{"blocks":[{"id":"b1"}],"packages":[{"id":"p1"}],"projects":[{"id":"proj1"}]}}`),
 	}
 	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
-	blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(context.Background(), storage, repoRef, 7, core.StructuralBatch{})
+	blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(context.Background(), storage, repoRef, 7, core.StructuralBatch{}, true)
 	if err != nil {
 		t.Fatalf("resolveEnrichmentIDs: %v", err)
 	}

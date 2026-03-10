@@ -44,3 +44,59 @@ func TestActivateSnapshot_UsesStorageLedger(t *testing.T) {
 		t.Fatalf("expected snapshot ledger entry")
 	}
 }
+
+// TestCopyBranchSnapshot_NilStorage verifies nil storage is rejected.
+func TestCopyBranchSnapshot_NilStorage(t *testing.T) {
+	err := copyBranchSnapshot(context.Background(), nil, "", &stubLogger{}, activation.CopyBranchRequest{})
+	if err == nil {
+		t.Fatalf("expected storage error")
+	}
+}
+
+// TestCopyBranchSnapshot_UsesStorageLedger verifies branch copy uses the storage-backed ledger in tests.
+func TestCopyBranchSnapshot_UsesStorageLedger(t *testing.T) {
+	sourceRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	targetRef := core.RepoRef{RepoID: "repo", Branch: "feature/x"}
+	storage := &stubStorage{
+		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
+			sourceRef.String(): {
+				metadata: core.RepoMetadata{
+					RepoRef:             sourceRef,
+					CurrentSnapshot:     3,
+					LastProcessedCommit: "abc1234",
+				},
+				ok: true,
+			},
+		},
+		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
+			sourceRef.RepoID: {
+				index: core.RepoIndex{
+					RepoID: sourceRef.RepoID,
+					Branches: []core.RepoIndexBranch{
+						{RepoRef: sourceRef, CurrentSnapshot: 3, LastProcessedCommit: "abc1234", TargetCommit: "abc1234"},
+					},
+				},
+				ok: true,
+			},
+		},
+	}
+	req := activation.CopyBranchRequest{
+		SourceRef: sourceRef,
+		TargetRef: targetRef,
+	}
+	if err := copyBranchSnapshot(context.Background(), storage, "", &stubLogger{}, req); err != nil {
+		t.Fatalf("copyBranchSnapshot: %v", err)
+	}
+	if len(storage.copyBranchCalls) != 1 {
+		t.Fatalf("expected one CopyBranch call, got %d", len(storage.copyBranchCalls))
+	}
+	if storage.copyBranchCalls[0].sourceRef.String() != sourceRef.String() {
+		t.Fatalf("unexpected source ref in CopyBranch call: %+v", storage.copyBranchCalls[0].sourceRef)
+	}
+	if storage.copyBranchCalls[0].targetRef.String() != targetRef.String() {
+		t.Fatalf("unexpected target ref in CopyBranch call: %+v", storage.copyBranchCalls[0].targetRef)
+	}
+	if storage.upsertRepoMetadata.RepoRef.String() != targetRef.String() {
+		t.Fatalf("expected target metadata upsert, got %q", storage.upsertRepoMetadata.RepoRef.String())
+	}
+}

@@ -74,6 +74,8 @@ type stubService struct {
 	startMCPFn       func(MCPOptions) (*MCPInstance, error)
 	startInspectFn   func(InspectPlan) (*InspectInstance, error)
 	resolveVersionFn func(string, string) (RepoVersionOptions, error)
+	resolveCommitsFn func(string, string, int) ([]RepoCommitOption, error)
+	knownReposFn     func() ([]KnownGitHubRepoOption, error)
 	llmConfigReport  string
 	searchFn         func(SearchRequest) ([]SearchResult, error)
 	chatFn           func(ChatRequest) (string, error)
@@ -261,7 +263,41 @@ func (s *stubService) ResolveRepoVersion(_ context.Context, repoURL string, runI
 	if s.resolveVersionFn != nil {
 		return s.resolveVersionFn(repoURL, runID)
 	}
-	return RepoVersionOptions{RunID: runID, LatestRelease: "v0.1.0", LatestSemver: "v0.1.0", Versioned: true}, nil
+	return RepoVersionOptions{
+		RunID:         runID,
+		LatestRelease: "v0.1.0",
+		LatestSemver:  "v0.1.0",
+		DefaultBranch: "main",
+		Versioned:     true,
+		BranchOptions: []RepoBranchOption{
+			{Name: "main", Display: "main (default)"},
+		},
+	}, nil
+}
+
+// ResolveRepoCommits returns stubbed commit picker options.
+func (s *stubService) ResolveRepoCommits(_ context.Context, repoURL string, runID string, limit int) ([]RepoCommitOption, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if s.resolveCommitsFn != nil {
+		return s.resolveCommitsFn(repoURL, runID, limit)
+	}
+	return []RepoCommitOption{
+		{Hash: "abc1234", Display: "abc1234 (HEAD -> main) latest"},
+		{Hash: "def5678", Display: "def5678 previous"},
+	}, nil
+}
+
+// KnownGitHubRepoInputs returns stubbed known GitHub repo suggestions.
+func (s *stubService) KnownGitHubRepoInputs(_ context.Context) ([]KnownGitHubRepoOption, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if s.knownReposFn != nil {
+		return s.knownReposFn()
+	}
+	return nil, nil
 }
 
 // LLMConfigReport returns a stubbed LLM config report.

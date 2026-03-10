@@ -54,6 +54,36 @@ func TestParseGitHubRepoURL_Short(t *testing.T) {
 	}
 }
 
+// TestParseGitHubRepoURL_OwnerRepo verifies owner/repo shorthand parsing.
+func TestParseGitHubRepoURL_OwnerRepo(t *testing.T) {
+	t.Parallel()
+	repo, err := parseGitHubRepoURL("charmbracelet/fang")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if repo.RepoID != "github.com/charmbracelet/fang" {
+		t.Fatalf("unexpected repo id: %q", repo.RepoID)
+	}
+	if repo.CloneURL != "https://github.com/charmbracelet/fang.git" {
+		t.Fatalf("unexpected clone url: %q", repo.CloneURL)
+	}
+}
+
+// TestParseGitHubRepoURL_OwnerRepoDotGit verifies owner/repo.git shorthand parsing.
+func TestParseGitHubRepoURL_OwnerRepoDotGit(t *testing.T) {
+	t.Parallel()
+	repo, err := parseGitHubRepoURL("charmbracelet/fang.git")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if repo.RepoID != "github.com/charmbracelet/fang" {
+		t.Fatalf("unexpected repo id: %q", repo.RepoID)
+	}
+	if repo.CloneURL != "https://github.com/charmbracelet/fang.git" {
+		t.Fatalf("unexpected clone url: %q", repo.CloneURL)
+	}
+}
+
 // TestParseGitHubRepoURL_NonGitHub verifies unsupported URL errors.
 func TestParseGitHubRepoURL_NonGitHub(t *testing.T) {
 	t.Parallel()
@@ -424,5 +454,129 @@ func TestCloneRepoWith_ContextCancellation(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for canceled clone")
+	}
+}
+
+// TestIsTransientGitCloneFailure_Retryable verifies transient network/server clone failures are retryable.
+func TestIsTransientGitCloneFailure_Retryable(t *testing.T) {
+	t.Parallel()
+	cases := []string{
+		"fatal: unable to access 'https://github.com/org/repo.git/': Could not resolve host: github.com",
+		"remote: Internal Server Error\nfatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 500",
+		"fatal: unable to access 'https://github.com/org/repo.git/': TLS handshake timeout",
+	}
+	for _, output := range cases {
+		output := output
+		t.Run(output, func(t *testing.T) {
+			if !isTransientGitCloneFailure(output, errors.New("exit status 128")) {
+				t.Fatalf("expected transient clone failure for output %q", output)
+			}
+		})
+	}
+}
+
+// TestIsTransientGitCloneFailure_NonRetryable verifies permanent/auth clone failures are not retried.
+func TestIsTransientGitCloneFailure_NonRetryable(t *testing.T) {
+	t.Parallel()
+	cases := []string{
+		"remote: Repository not found.",
+		"fatal: Authentication failed for 'https://github.com/org/repo.git/'",
+		"fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+	}
+	for _, output := range cases {
+		output := output
+		t.Run(output, func(t *testing.T) {
+			if isTransientGitCloneFailure(output, errors.New("exit status 128")) {
+				t.Fatalf("expected non-transient clone failure for output %q", output)
+			}
+		})
+	}
+}
+
+// TestCloneRepoWithGitCLIWith_RetriesTransientThenSucceeds verifies transient clone errors retry before succeeding.
+func TestCloneRepoWithGitCLIWith_RetriesTransientThenSucceeds(t *testing.T) {
+	t.Parallel()
+	attempts := 0
+	sleeps := 0
+	err := cloneRepoWithGitCLIWith(
+		context.Background(),
+		"https://github.com/acme/repo.git",
+		"/tmp/repo",
+		func(context.Context, string, string) (string, error) {
+			attempts++
+			if attempts < 3 {
+				return "remote: Internal Server Error\nfatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 500", errors.New("exit status 128")
+			}
+			return "", nil
+		},
+		func(context.Context, time.Duration) error {
+			sleeps++
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("cloneRepoWithGitCLIWith: %v", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+	if sleeps != 2 {
+		t.Fatalf("sleeps = %d, want 2", sleeps)
+	}
+}
+
+// TestCloneRepoWithGitCLIWith_DoesNotRetryNonTransient verifies permanent clone errors fail fast.
+func TestCloneRepoWithGitCLIWith_DoesNotRetryNonTransient(t *testing.T) {
+	t.Parallel()
+	attempts := 0
+	sleeps := 0
+	err := cloneRepoWithGitCLIWith(
+		context.Background(),
+		"https://github.com/acme/private-repo.git",
+		"/tmp/repo",
+		func(context.Context, string, string) (string, error) {
+			attempts++
+			return "fatal: Authentication failed for 'https://github.com/acme/private-repo.git/'", errors.New("exit status 128")
+		},
+		func(context.Context, time.Duration) error {
+			sleeps++
+			return nil
+		},
+	)
+	if err == nil {
+		t.Fatalf("expected clone error")
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
+	}
+	if sleeps != 0 {
+		t.Fatalf("sleeps = %d, want 0", sleeps)
+	}
+}
+
+// TestCloneRepoWithGitCLIWith_TransientExhausted verifies transient failures surface retry-exhausted errors.
+func TestCloneRepoWithGitCLIWith_TransientExhausted(t *testing.T) {
+	t.Parallel()
+	attempts := 0
+	err := cloneRepoWithGitCLIWith(
+		context.Background(),
+		"https://github.com/acme/repo.git",
+		"/tmp/repo",
+		func(context.Context, string, string) (string, error) {
+			attempts++
+			return "fatal: unable to access 'https://github.com/acme/repo.git/': Could not resolve host: github.com", errors.New("exit status 128")
+		},
+		func(context.Context, time.Duration) error {
+			return nil
+		},
+	)
+	if err == nil {
+		t.Fatalf("expected clone error")
+	}
+	if attempts != gitCloneMaxAttempts {
+		t.Fatalf("attempts = %d, want %d", attempts, gitCloneMaxAttempts)
+	}
+	if !strings.Contains(err.Error(), "failed after 3 attempts") {
+		t.Fatalf("expected retry-exhausted error, got %v", err)
 	}
 }

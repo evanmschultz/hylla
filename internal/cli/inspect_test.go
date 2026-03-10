@@ -370,10 +370,119 @@ func TestRunInspect_InvalidRepo(t *testing.T) {
 	}
 }
 
+// TestRunInspect_BackfillStructuralOnly_SkipsActivation verifies backfill inspect runs preserve active metadata when activation is skipped.
+func TestRunInspect_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	prev := dgraphReachabilityCheck
+	dgraphReachabilityCheck = func(_ context.Context, _ string) error { return nil }
+	t.Cleanup(func() { dgraphReachabilityCheck = prev })
+
+	repoRoot := t.TempDir()
+	goMod := []byte("module example.com/repo\n\ngo 1.25\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), goMod, 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "go.mod", "main.go"); err != nil {
+		t.Fatalf("git add initial: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "first"); err != nil {
+		t.Fatalf("git commit first: %v", err)
+	}
+	firstCommit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse first: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "README.md"), []byte("second"), 0o644); err != nil {
+		t.Fatalf("write readme second: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "README.md"); err != nil {
+		t.Fatalf("git add readme second: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "second"); err != nil {
+		t.Fatalf("git commit second: %v", err)
+	}
+	secondCommit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse second: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "README.md"), []byte("third"), 0o644); err != nil {
+		t.Fatalf("write readme third: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "README.md"); err != nil {
+		t.Fatalf("git add readme third: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "third"); err != nil {
+		t.Fatalf("git commit third: %v", err)
+	}
+	thirdCommit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse third: %v", err)
+	}
+	firstCommit = strings.TrimSpace(firstCommit)
+	secondCommit = strings.TrimSpace(secondCommit)
+	thirdCommit = strings.TrimSpace(thirdCommit)
+
+	repoRef := core.RepoRef{RepoID: "example.com/repo", Branch: "main"}
+	storage := &stubStorage{
+		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
+			repoRef.String(): {
+				metadata: core.RepoMetadata{
+					RepoRef:              repoRef,
+					CurrentSnapshot:      2,
+					SnapshotLedger:       []core.SnapshotEntry{{VersionInt: 1, Commit: firstCommit}, {VersionInt: 2, Commit: thirdCommit}},
+					IngestSnapshot:       2,
+					LastStructuralCommit: thirdCommit,
+					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 1, Commit: firstCommit}, {VersionInt: 2, Commit: thirdCommit}},
+					SummaryAvailable:     true,
+					EmbeddingMode:        core.EmbeddingModeSummaryContentDocstring,
+				},
+				ok: true,
+			},
+		},
+	}
+	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
+	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
+		RepoDir:     repoRoot,
+		RepoID:      repoRef.RepoID,
+		Branch:      repoRef.Branch,
+		Commit:      secondCommit,
+		Interactive: false,
+		Enrich:      false,
+	}); err != nil {
+		t.Fatalf("runInspectWithOptions: %v", err)
+	}
+	if storage.upsertRepoMetadata.CurrentSnapshot != 2 {
+		t.Fatalf("expected current snapshot to remain 2 for backfill inspect, got %d", storage.upsertRepoMetadata.CurrentSnapshot)
+	}
+	if !storage.upsertRepoMetadata.SummaryAvailable {
+		t.Fatalf("expected summary availability to be preserved for non-activated inspect backfill")
+	}
+	if storage.upsertRepoMetadata.EmbeddingMode != core.EmbeddingModeSummaryContentDocstring {
+		t.Fatalf("expected embedding mode to be preserved for non-activated inspect backfill")
+	}
+	if storage.clearRunIDCalls != 1 {
+		t.Fatalf("expected one ClearRunID call, got %d", storage.clearRunIDCalls)
+	}
+}
+
 // TestRunInspectEnrichment_MissingDgraph verifies early Dgraph error.
 func TestRunInspectEnrichment_MissingDgraph(t *testing.T) {
 	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.Config{}}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil)
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false)
 	if err == nil || !strings.Contains(err.Error(), "dgraph address") {
 		t.Fatalf("expected dgraph address error, got %v", err)
 	}
@@ -382,7 +491,7 @@ func TestRunInspectEnrichment_MissingDgraph(t *testing.T) {
 // TestRunInspectEnrichment_NilRunner verifies nil runner handling.
 func TestRunInspectEnrichment_NilRunner(t *testing.T) {
 	var runner *Runner
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil)
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false)
 	if err == nil || !strings.Contains(err.Error(), "runner is nil") {
 		t.Fatalf("expected runner nil error, got %v", err)
 	}
@@ -394,7 +503,7 @@ func TestRunInspectEnrichment_InvalidSummaryProvider(t *testing.T) {
 	config.Dgraph.Addr = "localhost:9080"
 	config.Enrichment.ProviderRef = "missing"
 	runner := &Runner{logger: &stubLogger{}, storage: nil, config: config}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, nil)
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, nil, true, false)
 	if err == nil || !strings.Contains(err.Error(), "summary provider_ref") {
 		t.Fatalf("expected summary provider_ref error, got %v", err)
 	}
@@ -414,7 +523,7 @@ func TestRunInspectEnrichment_MissingEmbeddingProvider(t *testing.T) {
 	config.Enrichment.ProviderRef = "summary"
 	config.Embedding.ProviderRef = "missing"
 	runner := &Runner{logger: &stubLogger{}, storage: nil, config: config}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, nil)
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, nil, true, false)
 	if err == nil || !strings.Contains(err.Error(), "provider_ref") {
 		t.Fatalf("expected provider_ref error, got %v", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -216,6 +217,91 @@ func TestTUIService_Config_Uninitialized(t *testing.T) {
 	}
 }
 
+// TestOwnerRepoFromRepoID verifies repo_id normalization into owner/repo shorthand.
+func TestOwnerRepoFromRepoID(t *testing.T) {
+	input, ok := ownerRepoFromRepoID("github.com/acme/project")
+	if !ok {
+		t.Fatalf("expected github repo id to parse")
+	}
+	if input != "acme/project" {
+		t.Fatalf("ownerRepoFromRepoID = %q, want %q", input, "acme/project")
+	}
+	branchInput, ok := ownerRepoFromRepoID("github.com/acme/project@release/v1")
+	if !ok {
+		t.Fatalf("expected github repo id with branch suffix to parse")
+	}
+	if branchInput != "acme/project" {
+		t.Fatalf("ownerRepoFromRepoID with branch = %q, want %q", branchInput, "acme/project")
+	}
+	if _, ok := ownerRepoFromRepoID("gitlab.com/acme/project"); ok {
+		t.Fatalf("expected non-github repo id to be skipped")
+	}
+}
+
+// TestTUIService_KnownGitHubRepoInputs verifies known repo suggestions are deduped and normalized.
+func TestTUIService_KnownGitHubRepoInputs(t *testing.T) {
+	storage := &stubStorage{
+		queryResponse: []byte(`{"data":{
+			"indexes":[{"repo_id":"github.com/acme/project","default_branch":"main"},{"repo_id":"github.com/zed/tooling","default_branch":"main"}],
+			"metadata":[{"repo_id":"github.com/acme/project","repo_branch":"release/v1"},{"repo_id":"gitlab.com/acme/project","repo_branch":"main"}]
+		}}`),
+	}
+	service := newTUIService(&Runner{storage: storage})
+	options, err := service.KnownGitHubRepoInputs(context.Background())
+	if err != nil {
+		t.Fatalf("KnownGitHubRepoInputs: %v", err)
+	}
+	if len(options) != 3 {
+		t.Fatalf("options len = %d, want 3", len(options))
+	}
+	if options[0].Input != "acme/project" {
+		t.Fatalf("option[0] input = %q, want acme/project", options[0].Input)
+	}
+	if options[1].Input != "gitlab.com/acme/project" {
+		t.Fatalf("option[1] input = %q, want gitlab.com/acme/project", options[1].Input)
+	}
+	if options[2].Input != "zed/tooling" {
+		t.Fatalf("option[2] input = %q, want zed/tooling", options[2].Input)
+	}
+	if !strings.Contains(options[1].Display, "non-GitHub repo_id") {
+		t.Fatalf("expected non-github display marker, got %q", options[1].Display)
+	}
+}
+
+// TestTUIService_KnownGitHubRepoInputs_FallbackHasRepoID verifies has(repo_id) fallback expands sparse type query results.
+func TestTUIService_KnownGitHubRepoInputs_FallbackHasRepoID(t *testing.T) {
+	storage := &stubStorage{
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"indexes":[{"repo_id":"github.com/acme/project","default_branch":"main"}],"metadata":[]}}`),
+			[]byte(`{"data":{"refs":[{"repo_id":"github.com/acme/project","repo_branch":"main"},{"repo_id":"github.com/zed/tooling","repo_branch":"release/v2"},{"repo_id":"gitlab.com/alt/repo","repo_branch":"main"}]}}`),
+		},
+	}
+	service := newTUIService(&Runner{storage: storage})
+	options, err := service.KnownGitHubRepoInputs(context.Background())
+	if err != nil {
+		t.Fatalf("KnownGitHubRepoInputs: %v", err)
+	}
+	if len(options) < 3 {
+		t.Fatalf("options len = %d, want at least 3", len(options))
+	}
+	foundGitHub := false
+	foundNonGitHub := false
+	for _, option := range options {
+		switch option.Input {
+		case "zed/tooling":
+			foundGitHub = true
+		case "gitlab.com/alt/repo":
+			foundNonGitHub = true
+		}
+	}
+	if !foundGitHub {
+		t.Fatalf("expected fallback to include zed/tooling, got %#v", options)
+	}
+	if !foundNonGitHub {
+		t.Fatalf("expected fallback to include non-github repo_id row, got %#v", options)
+	}
+}
+
 // TestTUIService_LogHelpers verifies log helper methods are nil-safe.
 func TestTUIService_LogHelpers(t *testing.T) {
 	var nilService *tuiService
@@ -397,6 +483,18 @@ func TestInspectOptionsFromPlan(t *testing.T) {
 	}
 }
 
+// TestInspectOptionsFromPlan_Branch verifies top-level branch selection is propagated.
+func TestInspectOptionsFromPlan_Branch(t *testing.T) {
+	plan := tui.InspectPlan{
+		RepoURL: "https://github.com/org/repo.git",
+		Branch:  "release/v1",
+	}
+	options := inspectOptionsFromPlan(plan)
+	if options.Branch != "release/v1" {
+		t.Fatalf("branch = %q, want %q", options.Branch, "release/v1")
+	}
+}
+
 // TestMapDgraphUnavailable verifies error mapping for Dgraph connectivity.
 func TestMapDgraphUnavailable(t *testing.T) {
 	mapped := mapDgraphUnavailable(&dgraphUnavailableError{addr: "localhost:9080"})
@@ -555,8 +653,8 @@ func TestTUIService_ResolveInspectRepoSelection_PreservesExplicitRef(t *testing.
 	}
 }
 
-// TestTUIService_ResolveInspectRepoSelection_UnversionedAutoPin verifies non-versioned repos pin to HEAD commit hash.
-func TestTUIService_ResolveInspectRepoSelection_UnversionedAutoPin(t *testing.T) {
+// TestTUIService_ResolveInspectRepoSelection_UnversionedAutoPinsCommit verifies non-versioned repos pin to a concrete commit hash.
+func TestTUIService_ResolveInspectRepoSelection_UnversionedAutoPinsCommit(t *testing.T) {
 	originalResolveRepoVersion := resolveRepoVersionForInspectStart
 	originalResolveRepoSource := resolveRepoSourceForInspectStart
 	originalGitMetadata := gitMetadataForInspectStart
@@ -573,7 +671,7 @@ func TestTUIService_ResolveInspectRepoSelection_UnversionedAutoPin(t *testing.T)
 		if runID != "" {
 			t.Fatalf("runID = %q, want empty", runID)
 		}
-		return tui.RepoVersionOptions{RunID: "inspect-123", Versioned: false}, nil
+		return tui.RepoVersionOptions{RunID: "inspect-123", Versioned: false, DefaultBranch: "main"}, nil
 	}
 	resolveRepoSourceForInspectStart = func(options repoSourceOptions) (repoSource, error) {
 		if options.RunID != "inspect-123" {
@@ -597,6 +695,9 @@ func TestTUIService_ResolveInspectRepoSelection_UnversionedAutoPin(t *testing.T)
 	}
 	if resolved.RunID != "inspect-123" {
 		t.Fatalf("resolved run id = %q, want %q", resolved.RunID, "inspect-123")
+	}
+	if resolved.Branch != "main" {
+		t.Fatalf("resolved branch = %q, want %q", resolved.Branch, "main")
 	}
 	if resolved.Ref != "abcdef1234567890" {
 		t.Fatalf("resolved ref = %q, want %q", resolved.Ref, "abcdef1234567890")
@@ -639,6 +740,9 @@ func TestTUIService_ResolveInspectRepoSelection_VersionedPreservesEmptyRef(t *te
 	}
 	if resolved.Ref != "" {
 		t.Fatalf("resolved ref = %q, want empty", resolved.Ref)
+	}
+	if resolved.Branch != "main" {
+		t.Fatalf("resolved branch = %q, want %q", resolved.Branch, "main")
 	}
 }
 
@@ -766,7 +870,7 @@ func TestTUIService_StopInspect_CancelsPreflightVersionResolution(t *testing.T) 
 	}
 }
 
-// TestTUIService_StopInspect_CancelsPreflightClone verifies stop cancels inspect while clone preflight is in progress.
+// TestTUIService_StopInspect_CancelsPreflightClone verifies stop cancels inspect before clone preflight begins.
 func TestTUIService_StopInspect_CancelsPreflightClone(t *testing.T) {
 	originalResolveRepoVersion := resolveRepoVersionForInspectStart
 	originalResolveRepoSource := resolveRepoSourceForInspectStart
@@ -777,20 +881,18 @@ func TestTUIService_StopInspect_CancelsPreflightClone(t *testing.T) {
 		gitMetadataForInspectStart = originalGitMetadata
 	})
 
-	cloneStarted := make(chan struct{})
-	resolveRepoVersionForInspectStart = func(_ *tuiService, _ context.Context, _, _ string) (tui.RepoVersionOptions, error) {
-		return tui.RepoVersionOptions{RunID: "inspect-preflight-clone", Versioned: false}, nil
+	versionStarted := make(chan struct{})
+	resolveRepoVersionForInspectStart = func(_ *tuiService, ctx context.Context, _, _ string) (tui.RepoVersionOptions, error) {
+		close(versionStarted)
+		<-ctx.Done()
+		return tui.RepoVersionOptions{}, ctx.Err()
 	}
 	resolveRepoSourceForInspectStart = func(options repoSourceOptions) (repoSource, error) {
-		if options.Ctx == nil {
-			t.Fatalf("expected preflight clone context")
-		}
-		close(cloneStarted)
-		<-options.Ctx.Done()
-		return repoSource{}, options.Ctx.Err()
+		t.Fatalf("resolveRepoSourceForInspectStart should not run before cancellation: %#v", options)
+		return repoSource{}, nil
 	}
 	gitMetadataForInspectStart = func(context.Context, string) (string, string, error) {
-		t.Fatalf("gitMetadataForInspectStart should not run after clone cancellation")
+		t.Fatalf("gitMetadataForInspectStart should not run before cancellation")
 		return "", "", nil
 	}
 
@@ -803,9 +905,9 @@ func TestTUIService_StopInspect_CancelsPreflightClone(t *testing.T) {
 	}
 
 	select {
-	case <-cloneStarted:
+	case <-versionStarted:
 	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for clone preflight start")
+		t.Fatalf("timed out waiting for version preflight start")
 	}
 	if err := service.StopInspect(context.Background(), instance.ID); err != nil {
 		t.Fatalf("StopInspect: %v", err)
@@ -2517,6 +2619,144 @@ func TestExecuteMCPToolCall_AllGraphsRepoListAggregates(t *testing.T) {
 	if got := strings.TrimSpace(mcpToolArgString(secondArgs, "graph_ref")); got != "graph-b" {
 		t.Fatalf("second graph_ref = %q, want graph-b", got)
 	}
+}
+
+// TestParseRefSummary verifies git show summary parsing for picker metadata.
+func TestParseRefSummary(t *testing.T) {
+	hash, subject := parseRefSummary("b930df0|feat: add alpha normalize helper")
+	if hash != "b930df0" {
+		t.Fatalf("hash = %q, want b930df0", hash)
+	}
+	if subject != "feat: add alpha normalize helper" {
+		t.Fatalf("subject = %q", subject)
+	}
+}
+
+// TestFormatRepoOptionDisplay_Truncates verifies long picker labels are truncated.
+func TestFormatRepoOptionDisplay_Truncates(t *testing.T) {
+	value := formatRepoOptionDisplay("v0.5.0", strings.Repeat("x", 200))
+	if !strings.HasPrefix(value, "v0.5.0") {
+		t.Fatalf("display missing prefix: %q", value)
+	}
+	if len(value) > 120 {
+		t.Fatalf("display should be truncated, got len=%d", len(value))
+	}
+	if !strings.HasSuffix(value, "...") {
+		t.Fatalf("display should end with ellipsis when truncated: %q", value)
+	}
+}
+
+// TestListRepoBranchOptions_DefaultFirst verifies the configured default branch is first in picker rows.
+func TestListRepoBranchOptions_DefaultFirst(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := testRepoWithRemoteBranches(t)
+	options, err := listRepoBranchOptions(context.Background(), repoRoot, 25, "release/v1")
+	if err != nil {
+		t.Fatalf("listRepoBranchOptions: %v", err)
+	}
+	if len(options) < 2 {
+		t.Fatalf("expected at least two branch options, got %d", len(options))
+	}
+	if options[0].Name != "release/v1" {
+		t.Fatalf("first option = %q, want %q", options[0].Name, "release/v1")
+	}
+	if !strings.Contains(strings.ToLower(options[0].Display), "default") {
+		t.Fatalf("default option display = %q, expected default marker", options[0].Display)
+	}
+}
+
+// TestListRepoBranchOptions_AddsMissingDefault verifies missing defaults are injected and remain first.
+func TestListRepoBranchOptions_AddsMissingDefault(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := testRepoWithRemoteBranches(t)
+	options, err := listRepoBranchOptions(context.Background(), repoRoot, 25, "develop")
+	if err != nil {
+		t.Fatalf("listRepoBranchOptions: %v", err)
+	}
+	if len(options) < 1 {
+		t.Fatalf("expected branch options")
+	}
+	if options[0].Name != "develop" {
+		t.Fatalf("first option = %q, want %q", options[0].Name, "develop")
+	}
+	if !strings.Contains(strings.ToLower(options[0].Display), "default") {
+		t.Fatalf("default option display = %q, expected default marker", options[0].Display)
+	}
+	limited, err := listRepoBranchOptions(context.Background(), repoRoot, 1, "develop")
+	if err != nil {
+		t.Fatalf("listRepoBranchOptions limited: %v", err)
+	}
+	if len(limited) != 1 {
+		t.Fatalf("limited option count = %d, want 1", len(limited))
+	}
+	if limited[0].Name != "develop" {
+		t.Fatalf("limited first option = %q, want %q", limited[0].Name, "develop")
+	}
+}
+
+// testRepoWithRemoteBranches creates a local clone with origin/main and origin/release/v1 branches.
+func testRepoWithRemoteBranches(t *testing.T) string {
+	t.Helper()
+
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	ctx := context.Background()
+	base := t.TempDir()
+	origin := filepath.Join(base, "origin.git")
+	if _, err := runGit(ctx, base, "init", "--bare", origin); err != nil {
+		t.Fatalf("git init --bare: %v", err)
+	}
+	seed := filepath.Join(base, "seed")
+	if err := os.MkdirAll(seed, 0o755); err != nil {
+		t.Fatalf("mkdir seed repo: %v", err)
+	}
+	if _, err := runGit(ctx, seed, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(ctx, seed, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(ctx, seed, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	writeCommit := func(branch string, message string, content string) {
+		t.Helper()
+		fileName := strings.ReplaceAll(branch, "/", "-") + ".txt"
+		if err := os.WriteFile(filepath.Join(seed, fileName), []byte(content), 0o600); err != nil {
+			t.Fatalf("write file %s: %v", fileName, err)
+		}
+		if _, err := runGit(ctx, seed, "add", fileName); err != nil {
+			t.Fatalf("git add %s: %v", fileName, err)
+		}
+		if _, err := runGit(ctx, seed, "commit", "-m", message); err != nil {
+			t.Fatalf("git commit %s: %v", branch, err)
+		}
+	}
+	writeCommit("main", "main commit", "main")
+	if _, err := runGit(ctx, seed, "branch", "-M", "main"); err != nil {
+		t.Fatalf("git branch -M main: %v", err)
+	}
+	if _, err := runGit(ctx, seed, "remote", "add", "origin", origin); err != nil {
+		t.Fatalf("git remote add origin: %v", err)
+	}
+	if _, err := runGit(ctx, seed, "push", "-u", "origin", "main"); err != nil {
+		t.Fatalf("git push main: %v", err)
+	}
+	if _, err := runGit(ctx, seed, "checkout", "-b", "release/v1"); err != nil {
+		t.Fatalf("git checkout release/v1: %v", err)
+	}
+	writeCommit("release/v1", "release commit", "release")
+	if _, err := runGit(ctx, seed, "push", "-u", "origin", "release/v1"); err != nil {
+		t.Fatalf("git push release/v1: %v", err)
+	}
+	clone := filepath.Join(base, "clone")
+	if _, err := runGit(ctx, base, "clone", origin, clone); err != nil {
+		t.Fatalf("git clone: %v", err)
+	}
+	return clone
 }
 
 // stubMCPClient is a deterministic MCP client used for adapter unit tests.

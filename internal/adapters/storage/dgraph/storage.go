@@ -273,20 +273,25 @@ func (s *Storage) PreviousSnapshot(ctx context.Context, repoRef core.RepoRef, cu
 	if err != nil {
 		return 0, err
 	}
+	filter := joinFilterClauses("type(repo.Metadata)", repoBranchFilter(repoRef))
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(type(repo.Metadata)) {
+		q(func: eq(repo_ref, %q)) @filter(%s) {
 			current_snapshot
 			snapshot_ledger
+			ingest_snapshot
+			ingest_snapshot_ledger
 		}
-	}`, repoRef.String())
+	}`, repoRefValue(repoRef), filter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return 0, fmt.Errorf("query repo metadata: %w", err)
 	}
 	var result struct {
 		Q []struct {
-			CurrentSnapshot int64  `json:"current_snapshot"`
-			SnapshotLedger  string `json:"snapshot_ledger"`
+			CurrentSnapshot      int64  `json:"current_snapshot"`
+			SnapshotLedger       string `json:"snapshot_ledger"`
+			IngestSnapshot       int64  `json:"ingest_snapshot"`
+			IngestSnapshotLedger string `json:"ingest_snapshot_ledger"`
 		} `json:"q"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -296,14 +301,21 @@ func (s *Storage) PreviousSnapshot(ctx context.Context, repoRef core.RepoRef, cu
 		return s.previousSnapshotFromData(ctx, repoRef, currentStart)
 	}
 	meta := result.Q[0]
-	if strings.TrimSpace(meta.SnapshotLedger) == "" {
-		return s.previousSnapshotFromData(ctx, repoRef, currentStart)
+	if strings.TrimSpace(meta.IngestSnapshotLedger) != "" || meta.IngestSnapshot > 0 {
+		previous, err := previousSnapshotFromLedger(currentStart, meta.IngestSnapshot, meta.IngestSnapshotLedger)
+		if err != nil {
+			return 0, err
+		}
+		return previous, nil
 	}
-	previous, err := previousSnapshotFromLedger(currentStart, meta.CurrentSnapshot, meta.SnapshotLedger)
-	if err != nil {
-		return 0, err
+	if strings.TrimSpace(meta.SnapshotLedger) != "" || meta.CurrentSnapshot > 0 {
+		previous, err := previousSnapshotFromLedger(currentStart, meta.CurrentSnapshot, meta.SnapshotLedger)
+		if err != nil {
+			return 0, err
+		}
+		return previous, nil
 	}
-	return previous, nil
+	return s.previousSnapshotFromData(ctx, repoRef, currentStart)
 }
 
 // LookupPackages returns latest package metadata keyed by ID.
@@ -329,12 +341,22 @@ func (s *Storage) PackageIDsForFilePaths(ctx context.Context, repoRef core.RepoR
 	if err != nil {
 		return nil, err
 	}
+	scopeFilter := joinFilterClauses(
+		"type(code.Package)",
+		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		repoBranchFilter(repoRef),
+	)
+	hitsFilter := joinFilterClauses(
+		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		repoBranchFilter(repoRef),
+		fmt.Sprintf("(%s)", filter),
+	)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(type(code.Package) AND eq(version_end, %d)) {
+		q(func: eq(repo_ref, %q)) @filter(%s) {
 			id
-			hits: count(code.contains @filter(eq(version_end, %d) AND (%s)))
+			hits: count(code.contains @filter(%s))
 		}
-	}`, repoRef.String(), maxInt64Value, maxInt64Value, filter)
+	}`, repoRefValue(repoRef), scopeFilter, hitsFilter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("query packages for paths: %w", err)
@@ -365,12 +387,22 @@ func (s *Storage) EmptyPackageIDs(ctx context.Context, repoRef core.RepoRef, pac
 		return nil, err
 	}
 	filter := buildIDFilter(packageIDs)
+	queryFilter := joinFilterClauses(
+		"type(code.Package)",
+		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		repoBranchFilter(repoRef),
+		fmt.Sprintf("(%s)", filter),
+	)
+	countFilter := joinFilterClauses(
+		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		repoBranchFilter(repoRef),
+	)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(type(code.Package) AND eq(version_end, %d) AND (%s)) {
+		q(func: eq(repo_ref, %q)) @filter(%s) {
 			id
-			count: count(code.contains @filter(eq(version_end, %d)))
+			count: count(code.contains @filter(%s))
 		}
-	}`, repoRef.String(), maxInt64Value, filter, maxInt64Value)
+	}`, repoRefValue(repoRef), queryFilter, countFilter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("query empty packages: %w", err)
@@ -401,11 +433,12 @@ func (s *Storage) ProjectIDsForPackageIDs(ctx context.Context, repoRef core.Repo
 		return nil, err
 	}
 	filter := buildIDFilter(packageIDs)
+	queryFilter := joinFilterClauses("type(code.Package)", repoBranchFilter(repoRef), fmt.Sprintf("(%s)", filter))
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(type(code.Package) AND (%s)) {
+		q(func: eq(repo_ref, %q)) @filter(%s) {
 			parent_id
 		}
-	}`, repoRef.String(), filter)
+	}`, repoRefValue(repoRef), queryFilter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("query package parents: %w", err)
@@ -442,12 +475,22 @@ func (s *Storage) EmptyProjectIDs(ctx context.Context, repoRef core.RepoRef, pro
 		return nil, err
 	}
 	filter := buildIDFilter(projectIDs)
+	queryFilter := joinFilterClauses(
+		"type(code.Project)",
+		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		repoBranchFilter(repoRef),
+		fmt.Sprintf("(%s)", filter),
+	)
+	countFilter := joinFilterClauses(
+		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		repoBranchFilter(repoRef),
+	)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(type(code.Project) AND eq(version_end, %d) AND (%s)) {
+		q(func: eq(repo_ref, %q)) @filter(%s) {
 			id
-			count: count(code.contains @filter(eq(version_end, %d)))
+			count: count(code.contains @filter(%s))
 		}
-	}`, repoRef.String(), maxInt64Value, filter, maxInt64Value)
+	}`, repoRefValue(repoRef), queryFilter, countFilter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("query empty projects: %w", err)
@@ -516,9 +559,10 @@ func (s *Storage) DeleteRun(ctx context.Context, repoRef core.RepoRef, runID str
 	if err != nil {
 		return err
 	}
+	filter := joinFilterClauses(fmt.Sprintf("eq(run_id, %q)", runID), repoBranchFilter(repoRef))
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(eq(run_id, %q)) { uid }
-	}`, repoRef.String(), runID)
+		q(func: eq(repo_ref, %q)) @filter(%s) { uid }
+	}`, repoRefValue(repoRef), filter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query run nodes: %w", err)
@@ -567,9 +611,15 @@ func (s *Storage) CloseFilePaths(ctx context.Context, repoRef core.RepoRef, path
 	if len(filters) == 0 {
 		return nil
 	}
+	queryFilter := joinFilterClauses(
+		"type(code.Block)",
+		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		repoBranchFilter(repoRef),
+		fmt.Sprintf("(%s)", strings.Join(filters, " OR ")),
+	)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(type(code.Block) AND eq(version_end, %d) AND (%s)) { uid }
-	}`, repoRef.String(), maxInt64Value, strings.Join(filters, " OR "))
+		q(func: eq(repo_ref, %q)) @filter(%s) { uid }
+	}`, repoRefValue(repoRef), queryFilter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query file paths: %w", err)
@@ -619,9 +669,15 @@ func (s *Storage) CloseFilePathsDefinition(ctx context.Context, repoRef core.Rep
 	if len(filters) == 0 {
 		return nil
 	}
+	queryFilter := joinFilterClauses(
+		"type(code.Block)",
+		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		repoBranchFilter(repoRef),
+		fmt.Sprintf("(%s)", strings.Join(filters, " OR ")),
+	)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(type(code.Block) AND eq(version_end, %d) AND (%s)) { uid }
-	}`, repoRef.String(), maxInt64Value, strings.Join(filters, " OR "))
+		q(func: eq(repo_ref, %q)) @filter(%s) { uid }
+	}`, repoRefValue(repoRef), queryFilter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query definition file paths: %w", err)
@@ -666,8 +722,9 @@ func (s *Storage) lookupNodes(ctx context.Context, repoRef core.RepoRef, ids []s
 	versionStarts := make(map[string]int64)
 	for _, chunk := range chunkStrings(ids, 50) {
 		filter := buildIDFilter(chunk)
+		queryFilter := joinFilterClauses("type("+typeName+")", repoBranchFilter(repoRef), fmt.Sprintf("(%s)", filter))
 		query := fmt.Sprintf(`{
-			q(func: eq(repo_ref, %q)) @filter(type(%s) AND (%s)) {
+			q(func: eq(repo_ref, %q)) @filter(%s) {
 				id
 				version_start
 				introduced_version
@@ -678,7 +735,7 @@ func (s *Storage) lookupNodes(ctx context.Context, repoRef core.RepoRef, ids []s
 				definition_commit_end
 				latest_commit
 			}
-		}`, repoRef.String(), typeName, filter)
+		}`, repoRefValue(repoRef), queryFilter)
 		raw, err := client.Query(ctx, query)
 		if err != nil {
 			return nil, fmt.Errorf("query %s nodes: %w", typeName, err)
@@ -739,13 +796,14 @@ func (s *Storage) lookupIntroduced(ctx context.Context, repoRef core.RepoRef, id
 	results := make(map[string]core.NodeMetadata)
 	for _, chunk := range chunkStrings(ids, 50) {
 		filter := buildIDFilter(chunk)
+		queryFilter := joinFilterClauses("type("+typeName+")", repoBranchFilter(repoRef), fmt.Sprintf("(%s)", filter))
 		query := fmt.Sprintf(`{
-			q(func: eq(repo_ref, %q)) @filter(type(%s) AND (%s)) {
+			q(func: eq(repo_ref, %q)) @filter(%s) {
 				id
 				introduced_version
 				introduced_commit
 			}
-		}`, repoRef.String(), typeName, filter)
+		}`, repoRefValue(repoRef), queryFilter)
 		raw, err := client.Query(ctx, query)
 		if err != nil {
 			return nil, fmt.Errorf("query %s introduced nodes: %w", typeName, err)
@@ -827,11 +885,12 @@ func (s *Storage) previousSnapshotFromData(ctx context.Context, repoRef core.Rep
 	if err != nil {
 		return 0, err
 	}
+	queryFilter := joinFilterClauses("type(code.Block)", fmt.Sprintf("lt(version_start, %d)", currentStart), repoBranchFilter(repoRef))
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q), orderdesc: version_start, first: 1) @filter(type(code.Block) AND lt(version_start, %d)) {
+		q(func: eq(repo_ref, %q), orderdesc: version_start, first: 1) @filter(%s) {
 			version_start
 		}
-	}`, repoRef.String(), currentStart)
+	}`, repoRefValue(repoRef), queryFilter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return 0, fmt.Errorf("query prior snapshots: %w", err)
@@ -869,9 +928,15 @@ func (s *Storage) closeNodes(ctx context.Context, repoRef core.RepoRef, ids []st
 		if currentStart > 0 {
 			startClause = fmt.Sprintf(" AND lt(version_start, %d)", currentStart)
 		}
+		queryFilter := joinFilterClauses(
+			"type("+typeName+")",
+			fmt.Sprintf("eq(version_end, %d)", maxInt64Value)+startClause,
+			repoBranchFilter(repoRef),
+			fmt.Sprintf("(%s)", filter),
+		)
 		query := fmt.Sprintf(`{
-			q(func: eq(repo_ref, %q)) @filter(type(%s) AND eq(version_end, %d)%s AND (%s)) { uid }
-		}`, repoRef.String(), typeName, maxInt64Value, startClause, filter)
+			q(func: eq(repo_ref, %q)) @filter(%s) { uid }
+		}`, repoRefValue(repoRef), queryFilter)
 		raw, err := client.Query(ctx, query)
 		if err != nil {
 			return fmt.Errorf("query %s uids: %w", typeName, err)
@@ -952,7 +1017,34 @@ func writeType(b *strings.Builder, subject, dgraphType string) {
 func writeRepoRef(b *strings.Builder, subject string, ref core.RepoRef) {
 	writeString(b, subject, "repo_id", ref.RepoID)
 	writeString(b, subject, "branch", ref.Branch)
-	writeString(b, subject, "repo_ref", ref.String())
+	writeString(b, subject, "repo_ref", repoRefValue(ref))
+}
+
+// repoRefValue returns the repo-level repo_ref value stored in Dgraph.
+func repoRefValue(ref core.RepoRef) string {
+	return strings.TrimSpace(ref.RepoID)
+}
+
+// repoBranchFilter returns a branch filter clause when a branch is provided.
+func repoBranchFilter(ref core.RepoRef) string {
+	branch := strings.TrimSpace(ref.Branch)
+	if branch == "" {
+		return ""
+	}
+	return fmt.Sprintf("eq(branch, %q)", branch)
+}
+
+// joinFilterClauses joins non-empty filter clauses with AND.
+func joinFilterClauses(clauses ...string) string {
+	clean := make([]string, 0, len(clauses))
+	for _, clause := range clauses {
+		clause = strings.TrimSpace(clause)
+		if clause == "" {
+			continue
+		}
+		clean = append(clean, clause)
+	}
+	return strings.Join(clean, " AND ")
 }
 
 // writeString emits a string predicate triple.

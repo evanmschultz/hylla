@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/evanmschultz/hylla/internal/core"
 )
 
 // TestSummarizeGitStatus verifies status summaries are compact.
@@ -62,15 +64,15 @@ func TestEnsureCommitMonotonic_SameCommit(t *testing.T) {
 	}
 }
 
-// TestEnsureCommitMonotonic_Behind verifies behind commits fail.
-func TestEnsureCommitMonotonic_Behind(t *testing.T) {
+// TestEnsureCommitMonotonic_Backfill verifies ancestor backfill commits are allowed.
+func TestEnsureCommitMonotonic_Backfill(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
 	repo, first, second := gitRepoWithTwoCommits(t)
-	if err := ensureCommitMonotonic(context.Background(), repo, "structural_only", second, first); err == nil {
-		t.Fatalf("expected behind-commit error")
+	if err := ensureCommitMonotonic(context.Background(), repo, "structural_only", second, first); err != nil {
+		t.Fatalf("expected ancestor backfill commit to pass, got %v", err)
 	}
 }
 
@@ -83,6 +85,204 @@ func TestEnsureCommitMonotonic_Forward(t *testing.T) {
 	repo, first, second := gitRepoWithTwoCommits(t)
 	if err := ensureCommitMonotonic(context.Background(), repo, "structural_only", first, second); err != nil {
 		t.Fatalf("expected forward commit, got %v", err)
+	}
+}
+
+// TestEnsureCommitMonotonic_Diverged verifies diverged branch commits fail.
+func TestEnsureCommitMonotonic_Diverged(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo, first, second := gitRepoWithTwoCommits(t)
+	mainBranch, _, err := gitMetadata(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("git metadata: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "checkout", "-b", "other", first); err != nil {
+		t.Fatalf("git checkout branch: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "other.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write other file: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "add", "other.go"); err != nil {
+		t.Fatalf("git add other: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "commit", "-m", "other"); err != nil {
+		t.Fatalf("git commit other: %v", err)
+	}
+	otherCommit, err := runGit(context.Background(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse other: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "checkout", strings.TrimSpace(mainBranch)); err != nil {
+		t.Fatalf("git checkout %s: %v", strings.TrimSpace(mainBranch), err)
+	}
+	err = ensureCommitMonotonic(context.Background(), repo, "structural_only", strings.TrimSpace(second), strings.TrimSpace(otherCommit))
+	if err == nil {
+		t.Fatalf("expected diverged lineage error")
+	}
+}
+
+// TestIsBackfillCommit_Forward verifies forward commits are not classified as backfill.
+func TestIsBackfillCommit_Forward(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo, first, second := gitRepoWithTwoCommits(t)
+	backfill, err := isBackfillCommit(context.Background(), repo, first, second)
+	if err != nil {
+		t.Fatalf("isBackfillCommit: %v", err)
+	}
+	if backfill {
+		t.Fatalf("expected forward commit to not be classified as backfill")
+	}
+}
+
+// TestIsBackfillCommit_Backfill verifies ancestor commits are classified as backfill.
+func TestIsBackfillCommit_Backfill(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo, first, second := gitRepoWithTwoCommits(t)
+	backfill, err := isBackfillCommit(context.Background(), repo, second, first)
+	if err != nil {
+		t.Fatalf("isBackfillCommit: %v", err)
+	}
+	if !backfill {
+		t.Fatalf("expected ancestor commit to be classified as backfill")
+	}
+}
+
+// TestIsBackfillCommit_Diverged verifies diverged commits return an error.
+func TestIsBackfillCommit_Diverged(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo, first, second := gitRepoWithTwoCommits(t)
+	mainBranch, _, err := gitMetadata(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("git metadata: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "checkout", "-b", "other", first); err != nil {
+		t.Fatalf("git checkout branch: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "other.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write other file: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "add", "other.go"); err != nil {
+		t.Fatalf("git add other: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "commit", "-m", "other"); err != nil {
+		t.Fatalf("git commit other: %v", err)
+	}
+	otherCommit, err := runGit(context.Background(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse other: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "checkout", strings.TrimSpace(mainBranch)); err != nil {
+		t.Fatalf("git checkout %s: %v", strings.TrimSpace(mainBranch), err)
+	}
+	if _, err := isBackfillCommit(context.Background(), repo, strings.TrimSpace(second), strings.TrimSpace(otherCommit)); err == nil {
+		t.Fatalf("expected diverged lineage error")
+	}
+}
+
+// TestEnsureCommitNotInIngestLedger_Hit verifies previously ingested commits are rejected.
+func TestEnsureCommitNotInIngestLedger_Hit(t *testing.T) {
+	t.Parallel()
+	ledger := []core.SnapshotEntry{
+		{VersionInt: 1, Commit: "abc1234"},
+		{VersionInt: 2, Commit: "def5678"},
+	}
+	if err := ensureCommitNotInIngestLedger("full_enrichment", ledger, "abc1234"); err == nil {
+		t.Fatalf("expected duplicate-ingest error")
+	}
+}
+
+// TestEnsureCommitNotInIngestLedger_Miss verifies unseen commits pass.
+func TestEnsureCommitNotInIngestLedger_Miss(t *testing.T) {
+	t.Parallel()
+	ledger := []core.SnapshotEntry{
+		{VersionInt: 1, Commit: "abc1234"},
+	}
+	if err := ensureCommitNotInIngestLedger("full_enrichment", ledger, "def5678"); err != nil {
+		t.Fatalf("expected unseen commit to pass, got %v", err)
+	}
+}
+
+// TestResumeSnapshotForIncompleteFullEnrichment_AllowsLatestIncomplete verifies incomplete full enrichment runs resume on the latest structural commit.
+func TestResumeSnapshotForIncompleteFullEnrichment_AllowsLatestIncomplete(t *testing.T) {
+	t.Parallel()
+	metadata := core.RepoMetadata{
+		IngestSnapshot:       3,
+		LastStructuralCommit: "def5678",
+		LastEnrichmentCommit: "abc1234",
+		EnrichmentStatus:     core.EnrichmentStatusRunning,
+		IngestSnapshotLedger: []core.SnapshotEntry{
+			{VersionInt: 1, Commit: "abc1234"},
+			{VersionInt: 3, Commit: "def5678"},
+		},
+	}
+	snapshot, ok := resumeSnapshotForIncompleteFullEnrichment(metadata, core.EnrichmentModeFull, "def5678")
+	if !ok {
+		t.Fatalf("expected resume to be allowed")
+	}
+	if snapshot != 3 {
+		t.Fatalf("resume snapshot = %d, want 3", snapshot)
+	}
+}
+
+// TestResumeSnapshotForIncompleteFullEnrichment_BlocksHistoricalCommit verifies historical duplicate commits are not treated as resumable.
+func TestResumeSnapshotForIncompleteFullEnrichment_BlocksHistoricalCommit(t *testing.T) {
+	t.Parallel()
+	metadata := core.RepoMetadata{
+		IngestSnapshot:       3,
+		LastStructuralCommit: "def5678",
+		EnrichmentStatus:     core.EnrichmentStatusRunning,
+		IngestSnapshotLedger: []core.SnapshotEntry{
+			{VersionInt: 1, Commit: "abc1234"},
+			{VersionInt: 3, Commit: "def5678"},
+		},
+	}
+	if _, ok := resumeSnapshotForIncompleteFullEnrichment(metadata, core.EnrichmentModeFull, "abc1234"); ok {
+		t.Fatalf("expected historical commit to remain blocked")
+	}
+}
+
+// TestResumeSnapshotForIncompleteFullEnrichment_BlocksComplete verifies fully completed enrichment commits are not resumed.
+func TestResumeSnapshotForIncompleteFullEnrichment_BlocksComplete(t *testing.T) {
+	t.Parallel()
+	metadata := core.RepoMetadata{
+		IngestSnapshot:       3,
+		LastStructuralCommit: "def5678",
+		LastEnrichmentCommit: "def5678",
+		EnrichmentStatus:     core.EnrichmentStatusComplete,
+		IngestSnapshotLedger: []core.SnapshotEntry{
+			{VersionInt: 3, Commit: "def5678"},
+		},
+	}
+	if _, ok := resumeSnapshotForIncompleteFullEnrichment(metadata, core.EnrichmentModeFull, "def5678"); ok {
+		t.Fatalf("expected completed commit to stay blocked")
+	}
+}
+
+// TestResumeSnapshotForIncompleteFullEnrichment_NonFullMode verifies non-full modes never enter resume behavior.
+func TestResumeSnapshotForIncompleteFullEnrichment_NonFullMode(t *testing.T) {
+	t.Parallel()
+	metadata := core.RepoMetadata{
+		IngestSnapshot:       3,
+		LastStructuralCommit: "def5678",
+		EnrichmentStatus:     core.EnrichmentStatusRunning,
+		IngestSnapshotLedger: []core.SnapshotEntry{
+			{VersionInt: 3, Commit: "def5678"},
+		},
+	}
+	if _, ok := resumeSnapshotForIncompleteFullEnrichment(metadata, core.EnrichmentModeStructuralOnly, "def5678"); ok {
+		t.Fatalf("expected structural mode to skip resume behavior")
 	}
 }
 

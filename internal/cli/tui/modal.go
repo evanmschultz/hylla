@@ -39,14 +39,17 @@ type modalOption struct {
 
 // modal presents confirmation, error, or menu interactions.
 type modal struct {
-	id           string
-	title        string
-	body         []string
-	kind         modalKind
-	confirmLabel string
-	cancelLabel  string
-	selection    int
-	options      []modalOption
+	id            string
+	title         string
+	body          []string
+	kind          modalKind
+	confirmLabel  string
+	cancelLabel   string
+	selection     int
+	options       []modalOption
+	filterEnabled bool
+	filterQuery   string
+	filtered      []modalOption
 }
 
 // newConfirmModal builds a confirmation modal.
@@ -112,6 +115,17 @@ func newMenuModalWithSelection(title string, body []string, options []modalOptio
 	return m
 }
 
+// newFilterMenuModal builds a selectable menu modal with interactive fzf-style filtering.
+func newFilterMenuModal(title string, body []string, options []modalOption, id string) *modal {
+	m := newMenuModal(title, body, options, id)
+	if m == nil {
+		return nil
+	}
+	m.filterEnabled = true
+	m.applyFilter()
+	return m
+}
+
 // Update processes input for the modal.
 func (m *modal) Update(msg tea.Msg) (*modal, tea.Cmd) {
 	if m == nil {
@@ -165,21 +179,25 @@ func (m *modal) updateConfirm(msg tea.KeyMsg) (*modal, tea.Cmd) {
 
 // updateMenu handles key input for menu modals.
 func (m *modal) updateMenu(msg tea.KeyMsg) (*modal, tea.Cmd) {
+	if m.filterEnabled && m.handleFilterInput(msg) {
+		return m, nil
+	}
+	options := m.menuOptions()
 	switch msg.String() {
 	case "up", "k":
 		if m.selection > 0 {
 			m.selection--
 		}
 	case "down", "j":
-		if m.selection < len(m.options)-1 {
+		if m.selection < len(options)-1 {
 			m.selection++
 		}
 	case " ":
 		if m.id == modalIDLogsFilterSettings {
-			if len(m.options) == 0 || m.selection < 0 || m.selection >= len(m.options) {
+			if len(options) == 0 || m.selection < 0 || m.selection >= len(options) {
 				return m, nil
 			}
-			choice := strings.TrimSpace(m.options[m.selection].Value)
+			choice := strings.TrimSpace(options[m.selection].Value)
 			return m, func() tea.Msg {
 				return modalResultMsg{
 					ID:        m.id,
@@ -201,10 +219,10 @@ func (m *modal) updateMenu(msg tea.KeyMsg) (*modal, tea.Cmd) {
 				}
 			}
 		}
-		if len(m.options) == 0 || m.selection < 0 || m.selection >= len(m.options) {
+		if len(options) == 0 || m.selection < 0 || m.selection >= len(options) {
 			return m, nil
 		}
-		choice := strings.TrimSpace(m.options[m.selection].Value)
+		choice := strings.TrimSpace(options[m.selection].Value)
 		return m, func() tea.Msg {
 			return modalResultMsg{
 				ID:        m.id,
@@ -219,6 +237,109 @@ func (m *modal) updateMenu(msg tea.KeyMsg) (*modal, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+// handleFilterInput applies search-query input for filter-enabled modal menus.
+func (m *modal) handleFilterInput(msg tea.KeyMsg) bool {
+	if m == nil || !m.filterEnabled {
+		return false
+	}
+	switch msg.Type {
+	case tea.KeyBackspace, tea.KeyCtrlH, tea.KeyDelete:
+		if m.filterQuery == "" {
+			return true
+		}
+		runes := []rune(m.filterQuery)
+		if len(runes) == 0 {
+			return true
+		}
+		m.filterQuery = string(runes[:len(runes)-1])
+		m.applyFilter()
+		return true
+	case tea.KeyCtrlU:
+		if m.filterQuery == "" {
+			return true
+		}
+		m.filterQuery = ""
+		m.applyFilter()
+		return true
+	case tea.KeyRunes:
+		if len(msg.Runes) == 0 {
+			return false
+		}
+		m.filterQuery += string(msg.Runes)
+		m.applyFilter()
+		return true
+	default:
+		return false
+	}
+}
+
+// applyFilter refreshes filtered menu rows from the current query.
+func (m *modal) applyFilter() {
+	if m == nil {
+		return
+	}
+	if !m.filterEnabled {
+		m.filtered = nil
+		m.clampSelection()
+		return
+	}
+	query := strings.TrimSpace(m.filterQuery)
+	filtered := make([]modalOption, 0, len(m.options))
+	if query == "" {
+		filtered = append(filtered, m.options...)
+	} else {
+		for _, option := range m.options {
+			if modalOptionMatchesFilter(option, query) {
+				filtered = append(filtered, option)
+			}
+		}
+	}
+	m.filtered = filtered
+	m.clampSelection()
+}
+
+// clampSelection keeps menu cursor position within the active option bounds.
+func (m *modal) clampSelection() {
+	if m == nil {
+		return
+	}
+	options := m.menuOptions()
+	if len(options) == 0 {
+		m.selection = 0
+		return
+	}
+	if m.selection < 0 {
+		m.selection = 0
+	}
+	if m.selection >= len(options) {
+		m.selection = len(options) - 1
+	}
+}
+
+// menuOptions returns the currently visible options for menu rendering/selection.
+func (m *modal) menuOptions() []modalOption {
+	if m == nil {
+		return nil
+	}
+	if m.filterEnabled {
+		return m.filtered
+	}
+	return m.options
+}
+
+// modalOptionMatchesFilter reports whether one menu option satisfies the search query.
+func modalOptionMatchesFilter(option modalOption, query string) bool {
+	label := strings.TrimSpace(option.Label)
+	value := strings.TrimSpace(option.Value)
+	if fzfLikeQueryMatch(label, query) {
+		return true
+	}
+	if value != "" && value != label && fzfLikeQueryMatch(value, query) {
+		return true
+	}
+	return fzfLikeQueryMatch(strings.TrimSpace(label+" "+value), query)
 }
 
 // View renders the modal.
@@ -242,10 +363,19 @@ func (m *modal) View() string {
 	}
 	switch m.kind {
 	case modalKindMenu:
-		if len(m.options) > 0 {
+		options := m.menuOptions()
+		if m.filterEnabled {
+			lines = append(lines, "")
+			filterLine := "Search: " + m.filterQuery
+			if strings.TrimSpace(m.filterQuery) == "" {
+				filterLine = "Search: "
+			}
+			lines = append(lines, hintStyle().Render(filterLine))
+		}
+		if len(options) > 0 {
 			lines = append(lines, "")
 		}
-		for idx, option := range m.options {
+		for idx, option := range options {
 			cursor := " "
 			style := plainOptionStyle()
 			if idx == m.selection {
@@ -254,9 +384,14 @@ func (m *modal) View() string {
 			}
 			lines = append(lines, style.Render(cursor+" "+option.Label))
 		}
+		if len(options) == 0 && m.filterEnabled {
+			lines = append(lines, plainOptionStyle().Render("  No matching options"))
+		}
 		hint := "enter select  •  esc cancel"
 		if m.id == modalIDLogsFilterSettings {
 			hint = "space toggle  •  enter apply  •  esc cancel"
+		} else if m.filterEnabled {
+			hint = "type to filter  •  ↑/↓ move  •  enter select  •  esc cancel"
 		}
 		lines = append(lines, "", hintStyle().Render(hint))
 	default:

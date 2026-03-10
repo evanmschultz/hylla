@@ -23,7 +23,7 @@ const (
 func TestAppGolden_StartupHomeModal(t *testing.T) {
 	t.Parallel()
 	app := newGoldenTestApp(t)
-	assertAppGoldenSnapshot(t, app, "Home")
+	assertAppGoldenSnapshot(t, app, "enter select  •  esc cancel")
 }
 
 // TestAppGolden_WorkspaceNoChats snapshots the workspace view before any chats exist.
@@ -31,7 +31,7 @@ func TestAppGolden_WorkspaceNoChats(t *testing.T) {
 	t.Parallel()
 	app := newGoldenTestApp(t)
 	app = applyAppMsg(t, app, modalResultMsg{ID: modalIDHomeMenu, Confirmed: false})
-	assertAppGoldenSnapshot(t, app, "No chats yet. Open Home (ctrl+k) to start a chat.")
+	assertAppGoldenSnapshot(t, app, "enter send • tab next pane")
 }
 
 // TestAppGolden_WorkspaceProcessLogs snapshots the workspace process-log viewport.
@@ -39,7 +39,7 @@ func TestAppGolden_WorkspaceProcessLogs(t *testing.T) {
 	t.Parallel()
 	app := newGoldenTestApp(t)
 	app = applyAppMsg(t, app, modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenStatus})
-	assertAppGoldenSnapshot(t, app, "mcp-1 (mcp)")
+	assertAppGoldenSnapshot(t, app, "↑/↓ scroll • / filter logs")
 }
 
 // TestAppGolden_ManageProcessesModal snapshots the workspace manage-processes modal overlay.
@@ -47,7 +47,7 @@ func TestAppGolden_ManageProcessesModal(t *testing.T) {
 	t.Parallel()
 	app := newGoldenTestApp(t)
 	app = applyAppMsg(t, app, modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenMCP})
-	assertAppGoldenSnapshot(t, app, "Manage processes")
+	assertAppGoldenSnapshot(t, app, "Stop process: MCP mcp-1 (running)")
 }
 
 // TestAppGolden_ManageProcessesModal_NoProcesses snapshots process management when no rows exist.
@@ -55,7 +55,7 @@ func TestAppGolden_ManageProcessesModal_NoProcesses(t *testing.T) {
 	t.Parallel()
 	app := newGoldenTestAppNoProcesses(t)
 	app = applyAppMsg(t, app, modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenMCP})
-	assertAppGoldenSnapshot(t, app, "No processes")
+	assertAppGoldenSnapshot(t, app, "enter select  •  esc cancel")
 }
 
 // newGoldenTestApp constructs one deterministic app instance for golden snapshots.

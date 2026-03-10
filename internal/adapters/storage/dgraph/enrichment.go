@@ -235,8 +235,8 @@ func dgraphTypeForNode(nodeType core.EnrichmentNodeType) (string, error) {
 // buildEnrichmentQuery builds a filtered DQL query for enrichment nodes.
 func buildEnrichmentQuery(repoRef core.RepoRef, ids []string, snapshot int64, typeName string, fields []string) string {
 	filter := []string{
-		fmt.Sprintf("eq(repo_ref, %q)", repoRef.String()),
 		fmt.Sprintf("type(%s)", typeName),
+		repoBranchFilter(repoRef),
 	}
 	if snapshot != 0 {
 		filter = append(filter, fmt.Sprintf("le(version_start, %d) AND ge(version_end, %d)", snapshot, snapshot))
@@ -257,7 +257,7 @@ func buildEnrichmentQuery(repoRef core.RepoRef, ids []string, snapshot int64, ty
   nodes(func: eq(repo_ref, %q)) @filter(%s) {
     %s
   }
-}`, repoRef.String(), strings.Join(filter, " AND "), strings.Join(fields, "\n    "))
+}`, repoRefValue(repoRef), joinFilterClauses(filter...), strings.Join(fields, "\n    "))
 }
 
 // decodeBlockInputs converts Dgraph JSON into enrichment inputs for blocks.
@@ -493,8 +493,8 @@ func buildUIDQuery(repoRef core.RepoRef, ids []string, snapshot int64, typeName 
 		parts = append(parts, fmt.Sprintf("eq(id, %q)", id))
 	}
 	filter := []string{
-		fmt.Sprintf("eq(repo_ref, %q)", repoRef.String()),
 		fmt.Sprintf("type(%s)", typeName),
+		repoBranchFilter(repoRef),
 	}
 	if snapshot != 0 {
 		filter = append(filter, fmt.Sprintf("le(version_start, %d) AND ge(version_end, %d)", snapshot, snapshot))
@@ -507,7 +507,7 @@ func buildUIDQuery(repoRef core.RepoRef, ids []string, snapshot int64, typeName 
     uid
     id
   }
-}`, repoRef.String(), strings.Join(filter, " AND "))
+}`, repoRefValue(repoRef), joinFilterClauses(filter...))
 }
 
 // writeVector marshals a float32 vector and writes it as a string predicate.

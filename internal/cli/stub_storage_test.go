@@ -3,10 +3,31 @@ package cli
 
 import (
 	"context"
+	"strings"
 
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
+
+// stubRepoMetadataRecord captures one repo metadata lookup result for tests.
+type stubRepoMetadataRecord struct {
+	metadata core.RepoMetadata // metadata is the returned metadata payload.
+	ok       bool              // ok reports whether metadata exists for this repo_ref.
+	err      error             // err returns a lookup failure when set.
+}
+
+// stubRepoIndexRecord captures one repo index lookup result for tests.
+type stubRepoIndexRecord struct {
+	index core.RepoIndex // index is the returned repo index payload.
+	ok    bool           // ok reports whether index exists for this repo id.
+	err   error          // err returns a lookup failure when set.
+}
+
+// copyBranchCall captures one CopyBranch invocation for tests.
+type copyBranchCall struct {
+	sourceRef core.RepoRef // sourceRef identifies the source branch.
+	targetRef core.RepoRef // targetRef identifies the target branch.
+}
 
 // stubStorage implements ports.StoragePort for MCP handler tests.
 type stubStorage struct {
@@ -24,8 +45,15 @@ type stubStorage struct {
 	loadRepoMetadataOK    bool
 	loadRepoMetadataErr   error
 	loadRepoMetadataCalls int
+	loadRepoMetadataByRef map[string]stubRepoMetadataRecord
+	loadRepoIndex         core.RepoIndex
+	loadRepoIndexOK       bool
+	loadRepoIndexErr      error
+	loadRepoIndexByRepoID map[string]stubRepoIndexRecord
 	upsertRepoMetadata    core.RepoMetadata
 	upsertRepoMetadataErr error
+	previousSnapshot      int64
+	previousSnapshotErr   error
 	// ledgerTasks holds tasks returned by ListTasks.
 	ledgerTasks []core.IngestTask
 	// ledgerListErr overrides ListTasks errors.
@@ -42,6 +70,12 @@ type stubStorage struct {
 	ledgerLatestTaskOK bool
 	// ledgerLatestTaskErr overrides LatestTask errors.
 	ledgerLatestTaskErr error
+	// copyBranchCalls records CopyBranch invocations.
+	copyBranchCalls []copyBranchCall
+	// copyBranchErr overrides CopyBranch failures.
+	copyBranchErr error
+	// clearRunIDCalls records ClearRunID invocations.
+	clearRunIDCalls int
 }
 
 // Ensure stubStorage satisfies StoragePort.
@@ -97,7 +131,10 @@ func (s *stubStorage) LookupProjectsIntroduced(_ context.Context, _ core.RepoRef
 
 // PreviousSnapshot returns zero for tests.
 func (s *stubStorage) PreviousSnapshot(_ context.Context, _ core.RepoRef, _ int64) (int64, error) {
-	return 0, nil
+	if s.previousSnapshotErr != nil {
+		return 0, s.previousSnapshotErr
+	}
+	return s.previousSnapshot, nil
 }
 
 // LookupPackages returns an empty result for tests.
@@ -211,8 +248,18 @@ func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.RepoRe
 }
 
 // LoadRepoMetadata returns configured metadata for tests.
-func (s *stubStorage) LoadRepoMetadata(_ context.Context, _ core.RepoRef) (core.RepoMetadata, bool, error) {
+func (s *stubStorage) LoadRepoMetadata(_ context.Context, ref core.RepoRef) (core.RepoMetadata, bool, error) {
 	s.loadRepoMetadataCalls++
+	if len(s.loadRepoMetadataByRef) > 0 {
+		record, ok := s.loadRepoMetadataByRef[ref.String()]
+		if !ok {
+			return core.RepoMetadata{}, false, nil
+		}
+		if record.err != nil {
+			return core.RepoMetadata{}, false, record.err
+		}
+		return record.metadata, record.ok, nil
+	}
 	if s.loadRepoMetadataErr != nil {
 		return core.RepoMetadata{}, false, s.loadRepoMetadataErr
 	}
@@ -222,16 +269,41 @@ func (s *stubStorage) LoadRepoMetadata(_ context.Context, _ core.RepoRef) (core.
 // UpsertRepoMetadata records the metadata for tests.
 func (s *stubStorage) UpsertRepoMetadata(_ context.Context, metadata core.RepoMetadata) error {
 	s.upsertRepoMetadata = metadata
+	if len(s.loadRepoMetadataByRef) > 0 && metadata.RepoRef.RepoID != "" {
+		s.loadRepoMetadataByRef[metadata.RepoRef.String()] = stubRepoMetadataRecord{
+			metadata: metadata,
+			ok:       true,
+		}
+	}
 	return s.upsertRepoMetadataErr
 }
 
 // LoadRepoIndex returns an empty result for tests.
-func (s *stubStorage) LoadRepoIndex(_ context.Context, _ string) (core.RepoIndex, bool, error) {
-	return core.RepoIndex{}, false, nil
+func (s *stubStorage) LoadRepoIndex(_ context.Context, repoID string) (core.RepoIndex, bool, error) {
+	if len(s.loadRepoIndexByRepoID) > 0 {
+		record, ok := s.loadRepoIndexByRepoID[repoID]
+		if !ok {
+			return core.RepoIndex{}, false, nil
+		}
+		if record.err != nil {
+			return core.RepoIndex{}, false, record.err
+		}
+		return record.index, record.ok, nil
+	}
+	if s.loadRepoIndexErr != nil {
+		return core.RepoIndex{}, false, s.loadRepoIndexErr
+	}
+	return s.loadRepoIndex, s.loadRepoIndexOK, nil
 }
 
 // UpsertRepoIndex is a no-op for tests.
-func (s *stubStorage) UpsertRepoIndex(_ context.Context, _ core.RepoIndex) error {
+func (s *stubStorage) UpsertRepoIndex(_ context.Context, index core.RepoIndex) error {
+	if len(s.loadRepoIndexByRepoID) > 0 && strings.TrimSpace(index.RepoID) != "" {
+		s.loadRepoIndexByRepoID[strings.TrimSpace(index.RepoID)] = stubRepoIndexRecord{
+			index: index,
+			ok:    true,
+		}
+	}
 	return nil
 }
 
@@ -242,12 +314,17 @@ func (s *stubStorage) DeleteRepoIndex(_ context.Context, _ string) error {
 
 // ClearRunID is a no-op for tests.
 func (s *stubStorage) ClearRunID(_ context.Context, _ core.RepoRef, _ string) error {
+	s.clearRunIDCalls++
 	return nil
 }
 
 // CopyBranch is a no-op for tests.
-func (s *stubStorage) CopyBranch(_ context.Context, _ core.RepoRef, _ core.RepoRef) error {
-	return nil
+func (s *stubStorage) CopyBranch(_ context.Context, sourceRef core.RepoRef, targetRef core.RepoRef) error {
+	s.copyBranchCalls = append(s.copyBranchCalls, copyBranchCall{
+		sourceRef: sourceRef,
+		targetRef: targetRef,
+	})
+	return s.copyBranchErr
 }
 
 // DeleteBranch is a no-op for tests.

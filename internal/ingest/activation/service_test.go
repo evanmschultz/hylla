@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -462,9 +463,10 @@ func seedStructuralActivation(t *testing.T, ctx context.Context, storage *dgraph
 func fetchUID(t *testing.T, client *dgraphstore.Client, ref core.RepoRef, id string) string {
 	t.Helper()
 
+	scopeFilter := activationScopeFilter(ref)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(eq(id, %q)) { uid }
-	}`, ref.String(), id)
+		q(func: eq(repo_ref, %q)) @filter(%s AND eq(id, %q)) { uid }
+	}`, ref.RepoID, scopeFilter, id)
 	raw, err := client.Query(context.Background(), query)
 	if err != nil {
 		t.Fatalf("query uid: %v", err)
@@ -487,11 +489,12 @@ func fetchUID(t *testing.T, client *dgraphstore.Client, ref core.RepoRef, id str
 func fetchContainsIDs(t *testing.T, client *dgraphstore.Client, ref core.RepoRef, id string) map[string]bool {
 	t.Helper()
 
+	scopeFilter := activationScopeFilter(ref)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(eq(id, %q)) {
+		q(func: eq(repo_ref, %q)) @filter(%s AND eq(id, %q)) {
 			code.contains { id }
 		}
-	}`, ref.String(), id)
+	}`, ref.RepoID, scopeFilter, id)
 	raw, err := client.Query(context.Background(), query)
 	if err != nil {
 		t.Fatalf("query contains: %v", err)
@@ -532,11 +535,12 @@ func findBranch(index core.RepoIndex, ref core.RepoRef) (core.RepoIndexBranch, b
 func countRunIDNodes(t *testing.T, client *dgraphstore.Client, ref core.RepoRef, runID string) int {
 	t.Helper()
 
+	scopeFilter := activationScopeFilter(ref)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(eq(run_id, %q) AND (type(code.Project) OR type(code.Package) OR type(code.Block))) {
+		q(func: eq(repo_ref, %q)) @filter(%s AND eq(run_id, %q) AND (type(code.Project) OR type(code.Package) OR type(code.Block))) {
 			count(uid)
 		}
-	}`, ref.String(), runID)
+	}`, ref.RepoID, scopeFilter, runID)
 	raw, err := client.Query(context.Background(), query)
 	if err != nil {
 		t.Fatalf("query run_id: %v", err)
@@ -559,11 +563,12 @@ func countRunIDNodes(t *testing.T, client *dgraphstore.Client, ref core.RepoRef,
 func countNodesByRef(t *testing.T, client *dgraphstore.Client, ref core.RepoRef) int {
 	t.Helper()
 
+	scopeFilter := activationScopeFilter(ref)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(type(code.Project) OR type(code.Package) OR type(code.Block)) {
+		q(func: eq(repo_ref, %q)) @filter(%s AND (type(code.Project) OR type(code.Package) OR type(code.Block))) {
 			count(uid)
 		}
-	}`, ref.String())
+	}`, ref.RepoID, scopeFilter)
 	raw, err := client.Query(context.Background(), query)
 	if err != nil {
 		t.Fatalf("query nodes: %v", err)
@@ -580,6 +585,15 @@ func countNodesByRef(t *testing.T, client *dgraphstore.Client, ref core.RepoRef)
 		return 0
 	}
 	return result.Q[0].Count
+}
+
+// activationScopeFilter returns the repo/branch filter for activation test queries.
+func activationScopeFilter(ref core.RepoRef) string {
+	clauses := []string{fmt.Sprintf("eq(repo_ref, %q)", strings.TrimSpace(ref.RepoID))}
+	if branch := strings.TrimSpace(ref.Branch); branch != "" {
+		clauses = append(clauses, fmt.Sprintf("eq(branch, %q)", branch))
+	}
+	return strings.Join(clauses, " AND ")
 }
 
 // maxInt64Activation returns the max int64 sentinel for open intervals.

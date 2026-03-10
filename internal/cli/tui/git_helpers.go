@@ -3,6 +3,7 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -34,4 +35,86 @@ func validateCommitHash(value string) error {
 		return fmt.Errorf("commit hash must be 7-40 hex characters")
 	}
 	return nil
+}
+
+// isLikelySemverVersionTag reports whether a value looks like vMAJOR.MINOR.PATCH with optional suffixes.
+func isLikelySemverVersionTag(value string) bool {
+	value = strings.TrimSpace(value)
+	if !strings.HasPrefix(value, "v") {
+		return false
+	}
+	core := strings.TrimPrefix(value, "v")
+	core = strings.SplitN(core, "+", 2)[0]
+	if idx := strings.Index(core, "-"); idx >= 0 {
+		core = core[:idx]
+	}
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+		if _, err := strconv.Atoi(part); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// validateSemverVersionTag validates a version tag input for Huh.
+func validateSemverVersionTag(value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fmt.Errorf("version tag is required")
+	}
+	if !isLikelySemverVersionTag(value) {
+		return fmt.Errorf("version tag must look like v1.2.3")
+	}
+	return nil
+}
+
+// normalizeGitHubRepoInput canonicalizes repo input into a GitHub clone URL.
+func normalizeGitHubRepoInput(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", fmt.Errorf("repo URL is required")
+	}
+	switch {
+	case strings.HasPrefix(value, "git@github.com:"):
+		path := strings.TrimPrefix(value, "git@github.com:")
+		return normalizeGitHubRepoPath(path)
+	case strings.HasPrefix(value, "https://github.com/"):
+		path := strings.TrimPrefix(value, "https://github.com/")
+		return normalizeGitHubRepoPath(path)
+	case strings.HasPrefix(value, "http://github.com/"):
+		path := strings.TrimPrefix(value, "http://github.com/")
+		return normalizeGitHubRepoPath(path)
+	case strings.HasPrefix(value, "github.com/"):
+		path := strings.TrimPrefix(value, "github.com/")
+		return normalizeGitHubRepoPath(path)
+	case strings.Contains(value, "://"):
+		return "", fmt.Errorf("only GitHub repos are supported")
+	default:
+		return normalizeGitHubRepoPath(value)
+	}
+}
+
+// normalizeGitHubRepoPath canonicalizes owner/repo path segments into clone URL form.
+func normalizeGitHubRepoPath(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	path = strings.TrimPrefix(path, "/")
+	path = strings.TrimSuffix(path, "/")
+	path = strings.TrimSuffix(path, ".git")
+	parts := strings.Split(path, "/")
+	if len(parts) != 2 {
+		return "", fmt.Errorf("repo must look like owner/repo")
+	}
+	owner := strings.TrimSpace(parts[0])
+	repo := strings.TrimSpace(parts[1])
+	if owner == "" || repo == "" {
+		return "", fmt.Errorf("repo must look like owner/repo")
+	}
+	return fmt.Sprintf("https://github.com/%s/%s.git", owner, repo), nil
 }

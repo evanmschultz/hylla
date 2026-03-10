@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/evanmschultz/hylla/internal/core"
 )
 
 // ensureCleanWorktree fails when git reports uncommitted changes.
@@ -22,7 +24,7 @@ func ensureCleanWorktree(ctx context.Context, repoRoot string) error {
 	return fmt.Errorf("dirty worktree; commit or stash changes before ingest: %s", summarizeGitStatus(status, 8))
 }
 
-// ensureCommitMonotonic fails when current commit is not ahead of the last commit.
+// ensureCommitMonotonic validates one commit stays on the same ancestry lineage.
 func ensureCommitMonotonic(ctx context.Context, repoRoot, mode, lastCommit, currentCommit string) error {
 	lastCommit = strings.TrimSpace(lastCommit)
 	currentCommit = strings.TrimSpace(currentCommit)
@@ -40,9 +42,103 @@ func ensureCommitMonotonic(ctx context.Context, repoRoot, mode, lastCommit, curr
 		return err
 	}
 	if !ancestor {
-		return fmt.Errorf("latest commit %s is behind last %s commit %s", currentCommit, mode, lastCommit)
+		descendant, err := gitIsAncestor(ctx, repoRoot, currentCommit, lastCommit)
+		if err != nil {
+			return err
+		}
+		if !descendant {
+			return fmt.Errorf("latest commit %s diverges from last %s commit %s", currentCommit, mode, lastCommit)
+		}
 	}
 	return nil
+}
+
+// isBackfillCommit reports whether currentCommit is older than lastCommit but on the same lineage.
+func isBackfillCommit(ctx context.Context, repoRoot, lastCommit, currentCommit string) (bool, error) {
+	lastCommit = strings.TrimSpace(lastCommit)
+	currentCommit = strings.TrimSpace(currentCommit)
+	if lastCommit == "" || currentCommit == "" || lastCommit == currentCommit {
+		return false, nil
+	}
+	lastAncestor, err := gitIsAncestor(ctx, repoRoot, lastCommit, currentCommit)
+	if err != nil {
+		return false, err
+	}
+	currentAncestor, err := gitIsAncestor(ctx, repoRoot, currentCommit, lastCommit)
+	if err != nil {
+		return false, err
+	}
+	if !lastAncestor && !currentAncestor {
+		return false, fmt.Errorf("latest commit %s diverges from last commit %s", currentCommit, lastCommit)
+	}
+	return currentAncestor, nil
+}
+
+// ensureCommitNotInIngestLedger fails when one commit already exists in the structural ingest ledger.
+func ensureCommitNotInIngestLedger(mode string, ledger []core.SnapshotEntry, currentCommit string) error {
+	currentCommit = strings.TrimSpace(currentCommit)
+	if currentCommit == "" {
+		return fmt.Errorf("current commit is empty")
+	}
+	for _, entry := range ledger {
+		existingCommit := strings.TrimSpace(entry.Commit)
+		if existingCommit == "" {
+			continue
+		}
+		if !strings.EqualFold(existingCommit, currentCommit) {
+			continue
+		}
+		if entry.VersionInt > 0 {
+			return fmt.Errorf("commit %s is already ingested for this branch lineage at snapshot %d (%s)", currentCommit, entry.VersionInt, mode)
+		}
+		return fmt.Errorf("commit %s is already ingested for this branch lineage (%s)", currentCommit, mode)
+	}
+	return nil
+}
+
+// resumeSnapshotForIncompleteFullEnrichment reports whether one commit should resume enrichment instead of failing duplicate-ingest guardrails.
+func resumeSnapshotForIncompleteFullEnrichment(metadata core.RepoMetadata, mode string, currentCommit string) (int64, bool) {
+	if strings.TrimSpace(mode) != core.EnrichmentModeFull {
+		return 0, false
+	}
+	currentCommit = strings.TrimSpace(currentCommit)
+	if currentCommit == "" {
+		return 0, false
+	}
+	lastStructural := strings.TrimSpace(metadata.LastStructuralCommit)
+	if !strings.EqualFold(lastStructural, currentCommit) {
+		return 0, false
+	}
+	lastEnrichment := strings.TrimSpace(metadata.LastEnrichmentCommit)
+	if strings.EqualFold(lastEnrichment, currentCommit) && metadata.EnrichmentStatus == core.EnrichmentStatusComplete {
+		return 0, false
+	}
+	snapshot := snapshotForCommit(metadata.IngestSnapshotLedger, currentCommit)
+	if snapshot == 0 {
+		snapshot = metadata.IngestSnapshot
+	}
+	if snapshot <= 0 {
+		return 0, false
+	}
+	return snapshot, true
+}
+
+// snapshotForCommit resolves one snapshot version for the commit from the ingest ledger.
+func snapshotForCommit(ledger []core.SnapshotEntry, currentCommit string) int64 {
+	currentCommit = strings.TrimSpace(currentCommit)
+	if currentCommit == "" {
+		return 0
+	}
+	var snapshot int64
+	for _, entry := range ledger {
+		if !strings.EqualFold(strings.TrimSpace(entry.Commit), currentCommit) {
+			continue
+		}
+		if entry.VersionInt > snapshot {
+			snapshot = entry.VersionInt
+		}
+	}
+	return snapshot
 }
 
 // gitStatusPorcelain returns `git status --porcelain` output for the repo.

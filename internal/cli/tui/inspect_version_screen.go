@@ -31,6 +31,7 @@ type inspectVersionScreen struct {
 	requestedRef       string
 	requestedIsVersion bool
 	step               inspectVersionStep
+	stepHistory        []inspectVersionStep
 	form               *huh.Form
 	choice             string
 	customRef          string
@@ -165,6 +166,32 @@ func (i *inspectVersionScreen) buildForm() {
 		i.buildSelectForm()
 	}
 	i.applyFormSize()
+}
+
+// transitionToStep records one forward step transition for exact reverse Esc navigation.
+func (i *inspectVersionScreen) transitionToStep(next inspectVersionStep) {
+	if i == nil {
+		return
+	}
+	if i.step == next {
+		return
+	}
+	i.stepHistory = append(i.stepHistory, i.step)
+	i.step = next
+}
+
+// popPreviousStep restores the previous picker step when one forward transition exists.
+func (i *inspectVersionScreen) popPreviousStep() bool {
+	if i == nil {
+		return false
+	}
+	if len(i.stepHistory) == 0 {
+		return false
+	}
+	last := len(i.stepHistory) - 1
+	i.step = i.stepHistory[last]
+	i.stepHistory = i.stepHistory[:last]
+	return true
 }
 
 func (i *inspectVersionScreen) buildBranchForm() {
@@ -359,7 +386,7 @@ func (i *inspectVersionScreen) handleSelect() (screen, tea.Cmd) {
 		i.plan.Ref = "HEAD"
 		i.plan.Version = ""
 	case "custom":
-		i.step = inspectVersionCustomRef
+		i.transitionToStep(inspectVersionCustomRef)
 		i.buildForm()
 		return i, i.form.Init()
 	default:
@@ -382,7 +409,7 @@ func (i *inspectVersionScreen) handleBranch() (screen, tea.Cmd) {
 		i.customRefIsBranch = true
 		i.customRefIsVersion = false
 		i.customRef = ""
-		i.step = inspectVersionCustomRef
+		i.transitionToStep(inspectVersionCustomRef)
 		i.buildForm()
 		return i, i.form.Init()
 	}
@@ -400,10 +427,10 @@ func (i *inspectVersionScreen) handleBranch() (screen, tea.Cmd) {
 	i.plan.Branch = branch
 	if len(i.info.VersionOptions) > 0 {
 		i.commitChoice = ""
-		i.step = inspectVersionVersion
+		i.transitionToStep(inspectVersionVersion)
 	} else {
 		i.commitChoice = ""
-		i.step = inspectVersionCommit
+		i.transitionToStep(inspectVersionCommit)
 	}
 	i.buildForm()
 	return i, i.form.Init()
@@ -414,14 +441,14 @@ func (i *inspectVersionScreen) handleVersion() (screen, tea.Cmd) {
 	switch choice {
 	case "__use_commit__":
 		i.commitChoice = ""
-		i.step = inspectVersionCommit
+		i.transitionToStep(inspectVersionCommit)
 		i.buildForm()
 		return i, i.form.Init()
 	case "__manual_version__":
 		i.customRefIsBranch = false
 		i.customRefIsVersion = true
 		i.customRef = ""
-		i.step = inspectVersionCustomRef
+		i.transitionToStep(inspectVersionCustomRef)
 		i.buildForm()
 		return i, i.form.Init()
 	}
@@ -506,7 +533,7 @@ func (i *inspectVersionScreen) handleCommit() (screen, tea.Cmd) {
 	choice := strings.TrimSpace(i.commitChoice)
 	if choice == "__use_version__" {
 		i.commitChoice = ""
-		i.step = inspectVersionVersion
+		i.transitionToStep(inspectVersionVersion)
 		i.buildForm()
 		return i, i.form.Init()
 	}
@@ -551,7 +578,7 @@ func (i *inspectVersionScreen) handleCommit() (screen, tea.Cmd) {
 		i.customRefIsBranch = false
 		i.customRefIsVersion = false
 		i.customRef = ""
-		i.step = inspectVersionCustomRef
+		i.transitionToStep(inspectVersionCustomRef)
 		i.buildForm()
 		return i, i.form.Init()
 	}
@@ -632,34 +659,21 @@ func (i *inspectVersionScreen) HandleBack() (tea.Cmd, bool) {
 	if i == nil {
 		return nil, false
 	}
+	if i.popPreviousStep() {
+		i.buildForm()
+		if i.form == nil {
+			return nil, true
+		}
+		return i.form.Init(), true
+	}
 	switch i.step {
 	case inspectVersionBranch, inspectVersionSelect:
-		return replaceScreenCmd(newInspectSourceScreen(i.service, i.plan)), true
-	case inspectVersionCommit:
-		if len(i.info.VersionOptions) > 0 {
-			i.step = inspectVersionVersion
-		} else {
-			i.step = inspectVersionBranch
-		}
-	case inspectVersionVersion:
-		i.step = inspectVersionBranch
-	case inspectVersionCustomRef:
-		switch {
-		case i.customRefIsBranch:
-			i.step = inspectVersionBranch
-		case i.customRefIsVersion:
-			i.step = inspectVersionVersion
-		default:
-			i.step = inspectVersionCommit
-		}
-	case inspectVersionConfirm:
-		i.step = inspectVersionSelect
+		return popScreenCmd(), true
+	case inspectVersionCommit, inspectVersionVersion, inspectVersionCustomRef, inspectVersionConfirm:
+		// Without forward-step history we cannot infer an exact reverse step,
+		// so return to the prior screen instead of guessing.
+		return popScreenCmd(), true
 	default:
 		return nil, false
 	}
-	i.buildForm()
-	if i.form == nil {
-		return nil, true
-	}
-	return i.form.Init(), true
 }

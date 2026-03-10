@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
 
@@ -18,6 +19,7 @@ type inspectPhase int
 
 const (
 	inspectPhaseSource inspectPhase = iota
+	inspectPhaseKnownRepoPicker
 	inspectPhaseRuntime
 )
 
@@ -29,42 +31,74 @@ const (
 )
 
 const (
-	// inspectKnownRepoPickerModalID identifies the prior-ingested repo picker modal.
-	inspectKnownRepoPickerModalID = "inspect-known-repo-picker"
+	// inspectKnownRepoEmptyChoice is the placeholder value used when no prior repos exist.
+	inspectKnownRepoEmptyChoice = "__inspect_known_repo_empty__"
 )
 
-type inspectScreen struct {
-	service              Service
-	form                 *huh.Form
-	width                int
-	height               int
-	phase                inspectPhase
-	sourcePlan           InspectPlan
-	source               string
-	repoDir              string
-	repoURL              string
-	knownRepoInputMode   string
-	knownRepoInput       string
-	knownRepoConfirmed   bool
-	knownRepoOptions     []KnownGitHubRepoOption
-	branch               string
-	version              string
-	commitHash           string
-	graphRef             string
-	customAddr           string
-	enrich               bool
-	advanced             bool
-	advancedIn           InspectAdvanced
-	summaryModelChoice   string
-	summaryModelCustom   string
-	embeddingModelChoice string
-	embeddingModelCustom string
-	lastSummaryProvider  string
+// knownRepoPickerRow stores one rendered known-repo picker row and its selectability.
+type knownRepoPickerRow struct {
+	value      string
+	label      string
+	selectable bool
 }
 
-// knownGitHubRepoInputProvider exposes optional known GitHub repo suggestions.
+// knownRepoPickerListItem is one list item backing the known-repo picker list model.
+type knownRepoPickerListItem struct {
+	value      string
+	label      string
+	selectable bool
+}
+
+// FilterValue returns the search corpus used by list filtering.
+func (item knownRepoPickerListItem) FilterValue() string {
+	return strings.TrimSpace(item.label + " " + item.value)
+}
+
+// Title returns one rendered list row line.
+func (item knownRepoPickerListItem) Title() string {
+	return item.label
+}
+
+// Description returns one optional second line for the list row.
+func (item knownRepoPickerListItem) Description() string {
+	return ""
+}
+
+type inspectScreen struct {
+	service               Service
+	form                  *huh.Form
+	width                 int
+	height                int
+	phase                 inspectPhase
+	sourcePlan            InspectPlan
+	source                string
+	repoDir               string
+	repoURL               string
+	knownRepoInputMode    string
+	knownRepoInput        string
+	knownRepoConfirmed    bool
+	knownRepoOptions      []KnownGitHubRepoOption
+	knownRepoPickerChoice string
+	knownRepoPickerRows   []knownRepoPickerRow
+	knownRepoPickerList   list.Model
+	branch                string
+	version               string
+	commitHash            string
+	graphRef              string
+	customAddr            string
+	enrich                bool
+	advanced              bool
+	advancedIn            InspectAdvanced
+	summaryModelChoice    string
+	summaryModelCustom    string
+	embeddingModelChoice  string
+	embeddingModelCustom  string
+	lastSummaryProvider   string
+}
+
+// knownGitHubRepoInputProvider exposes optional known repo suggestions for GitHub source entry.
 type knownGitHubRepoInputProvider interface {
-	// KnownGitHubRepoInputs returns known GitHub repo suggestions as owner/repo input values.
+	// KnownGitHubRepoInputs returns known repo suggestions as source-input values.
 	KnownGitHubRepoInputs(ctx context.Context) ([]KnownGitHubRepoOption, error)
 }
 
@@ -94,6 +128,9 @@ func newInspectRuntimeScreen(service Service, sourcePlan InspectPlan) screen {
 func (i *inspectScreen) ID() screenID { return screenInspect }
 
 func (i *inspectScreen) Init() tea.Cmd {
+	if i.phase == inspectPhaseKnownRepoPicker {
+		return i.initKnownRepoPicker()
+	}
 	if i.form == nil {
 		return nil
 	}
@@ -103,7 +140,7 @@ func (i *inspectScreen) Init() tea.Cmd {
 func (i *inspectScreen) SetSize(width, height int) {
 	i.width = width
 	i.height = height
-	i.applyFormSize()
+	i.applyLayoutSize()
 }
 
 func (i *inspectScreen) Help() string {
@@ -111,10 +148,8 @@ func (i *inspectScreen) Help() string {
 }
 
 func (i *inspectScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
-	if modalMsg, ok := msg.(modalResultMsg); ok {
-		if handled, cmd := i.handleModalResult(modalMsg); handled {
-			return i, cmd
-		}
+	if i.phase == inspectPhaseKnownRepoPicker {
+		return i.updateKnownRepoPicker(msg)
 	}
 	if i.form == nil {
 		return i, nil
@@ -124,15 +159,21 @@ func (i *inspectScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	if updated, ok := form.(*huh.Form); ok {
 		i.form = updated
 	}
-	if sourceCmd := i.handleSourceModeTransitions(previousRepoMode, msg); sourceCmd != nil {
+	if sourceCmd := i.handleSourceModeTransitions(previousRepoMode, msg); sourceCmd != nil || i.phase == inspectPhaseKnownRepoPicker || i.form == nil {
 		return i, tea.Batch(cmd, sourceCmd)
 	}
 	if rebuild := i.maybeRebuildForProviderChange(); rebuild != nil {
 		return i, rebuild
 	}
+	if i.form == nil {
+		return i, cmd
+	}
 	if i.form.State == huh.StateCompleted {
 		if i.phase == inspectPhaseSource {
 			return i.handleSourceSubmit()
+		}
+		if i.phase == inspectPhaseKnownRepoPicker {
+			return i.handleKnownRepoPickerSubmit()
 		}
 		return i.handleRuntimeSubmit()
 	}
@@ -140,10 +181,25 @@ func (i *inspectScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 }
 
 func (i *inspectScreen) View() string {
+	if i.phase == inspectPhaseKnownRepoPicker {
+		return i.knownRepoPickerView()
+	}
 	if i.form == nil {
 		return ""
 	}
 	return screenFrameStyle().Render(strings.TrimRight(i.form.View(), "\n"))
+}
+
+// applyLayoutSize constrains whichever inspect phase is currently visible.
+func (i *inspectScreen) applyLayoutSize() {
+	if i == nil {
+		return
+	}
+	if i.phase == inspectPhaseKnownRepoPicker {
+		i.applyKnownRepoPickerSize()
+		return
+	}
+	i.applyFormSize()
 }
 
 // applyFormSize constrains the inspect form to framed content dimensions.
@@ -155,14 +211,25 @@ func (i *inspectScreen) applyFormSize() {
 	i.form.WithHeight(screenFrameContentHeight(i.height))
 }
 
+// applyKnownRepoPickerSize constrains known-repo picker controls to framed content dimensions.
+func (i *inspectScreen) applyKnownRepoPickerSize() {
+	if i == nil || i.phase != inspectPhaseKnownRepoPicker || i.width <= 0 || i.height <= 0 {
+		return
+	}
+	contentWidth := screenFrameContentWidth(i.width)
+	i.knownRepoPickerList.SetSize(contentWidth, knownRepoPickerListHeight(i.height))
+}
+
 func (i *inspectScreen) buildForm() {
 	switch i.phase {
+	case inspectPhaseKnownRepoPicker:
+		i.buildKnownRepoPickerForm()
 	case inspectPhaseRuntime:
 		i.buildRuntimeForm()
 	default:
 		i.buildSourceForm()
 	}
-	i.applyFormSize()
+	i.applyLayoutSize()
 }
 
 func (i *inspectScreen) buildSourceForm() {
@@ -256,57 +323,21 @@ func (i *inspectScreen) knownGitHubRepoOptions() []KnownGitHubRepoOption {
 		if value == "" {
 			continue
 		}
-		if _, exists := seen[value]; exists {
-			continue
-		}
-		seen[value] = struct{}{}
 		label := strings.TrimSpace(knownRepo.Display)
 		if label == "" {
 			label = value
 		}
+		key := strings.ToLower(value)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
 		options = append(options, KnownGitHubRepoOption{
 			Input:   value,
 			Display: label,
 		})
 	}
 	return options
-}
-
-// handleModalResult routes inspect-owned modal outcomes.
-func (i *inspectScreen) handleModalResult(msg modalResultMsg) (bool, tea.Cmd) {
-	if i == nil {
-		return false, nil
-	}
-	if strings.TrimSpace(msg.ID) != inspectKnownRepoPickerModalID {
-		return false, nil
-	}
-	if msg.Confirmed {
-		choice := strings.TrimSpace(msg.Choice)
-		if choice != "" {
-			i.knownRepoInputMode = inspectRepoInputKnown
-			i.knownRepoInput = choice
-			i.knownRepoConfirmed = true
-			i.repoURL = ""
-			plan, err := i.buildSourcePlan()
-			if err != nil {
-				return true, openModalCmd(newErrorModal(
-					"Ingest failed",
-					[]string{err.Error()},
-					"inspect-error",
-				))
-			}
-			if strings.TrimSpace(plan.RepoURL) != "" {
-				return true, i.handleGitHubSourcePlan(plan)
-			}
-		}
-	} else {
-		i.knownRepoConfirmed = false
-		if strings.TrimSpace(i.knownRepoInput) == "" {
-			// Keep users moving when canceling initial auto-open with no prior selection.
-			i.knownRepoInputMode = inspectRepoInputManual
-		}
-	}
-	return true, nil
 }
 
 // handleSourceModeTransitions opens the prior-repo picker when source-mode input toggles require it.
@@ -326,7 +357,7 @@ func (i *inspectScreen) handleSourceModeTransitions(previousMode string, msg tea
 			if !keyEnter {
 				return nil
 			}
-			return i.openKnownRepoPicker()
+			return i.beginKnownRepoPicker()
 		}
 		if i.knownRepoInputMode == inspectRepoInputManual && strings.TrimSpace(i.repoURL) == "" {
 			i.repoURL = strings.TrimSpace(i.knownRepoInput)
@@ -338,20 +369,171 @@ func (i *inspectScreen) handleSourceModeTransitions(previousMode string, msg tea
 	if i.knownRepoInputMode != inspectRepoInputKnown {
 		return nil
 	}
-	if keyEnter && !i.knownRepoConfirmed {
-		return i.openKnownRepoPicker()
+	if keyEnter {
+		knownRepoSelection := strings.TrimSpace(i.knownRepoInput)
+		if !i.knownRepoConfirmed || !isKnownRepoPickerChoiceSelectable(knownRepoSelection) {
+			i.knownRepoConfirmed = false
+			return i.beginKnownRepoPicker()
+		}
 	}
 	return nil
 }
 
-// openKnownRepoPicker opens one modal menu for selecting previously ingested GitHub repos.
-func (i *inspectScreen) openKnownRepoPicker() tea.Cmd {
+// beginKnownRepoPicker transitions source setup into the full-screen known-repo picker.
+func (i *inspectScreen) beginKnownRepoPicker() tea.Cmd {
 	if i == nil {
 		return nil
 	}
+	i.phase = inspectPhaseKnownRepoPicker
+	i.knownRepoPickerChoice = ""
+	i.buildForm()
+	return i.initKnownRepoPicker()
+}
+
+// initKnownRepoPicker initializes state for the known-repo picker phase.
+func (i *inspectScreen) initKnownRepoPicker() tea.Cmd {
+	_ = i
+	return nil
+}
+
+// updateKnownRepoPicker handles non-form picker interactions via the list model.
+func (i *inspectScreen) updateKnownRepoPicker(msg tea.Msg) (screen, tea.Cmd) {
+	if i == nil {
+		return i, nil
+	}
+	if key, ok := msg.(tea.KeyMsg); ok && strings.TrimSpace(key.String()) == "enter" && !i.knownRepoPickerList.SettingFilter() {
+		i.knownRepoPickerChoice = strings.TrimSpace(i.selectedKnownRepoPickerChoice())
+		return i.handleKnownRepoPickerSubmit()
+	}
+	updatedList, listCmd := i.knownRepoPickerList.Update(msg)
+	i.knownRepoPickerList = updatedList
+	if choice := i.selectedKnownRepoPickerChoice(); strings.TrimSpace(choice) != "" {
+		i.knownRepoPickerChoice = choice
+	} else {
+		i.knownRepoPickerChoice = ""
+	}
+	return i, listCmd
+}
+
+// knownRepoPickerView renders the full-screen prior-ingested repo picker.
+func (i *inspectScreen) knownRepoPickerView() string {
+	if i == nil {
+		return ""
+	}
+	content := strings.Join([]string{
+		titleStyle().Render("Prior ingested repos"),
+		bulletStyle().Render("Select one GitHub repo to continue. Press / for fuzzy filter, then Enter to apply."),
+		i.knownRepoPickerList.View(),
+	}, "\n\n")
+	return screenFrameStyle().Render(strings.TrimRight(content, "\n"))
+}
+
+// buildKnownRepoPickerForm builds list-backed state for the full-screen known-repo picker phase.
+func (i *inspectScreen) buildKnownRepoPickerForm() {
+	i.form = nil
 	i.knownRepoOptions = i.knownGitHubRepoOptions()
-	options := make([]modalOption, 0, len(i.knownRepoOptions))
-	for _, knownRepo := range i.knownRepoOptions {
+	i.knownRepoPickerRows = buildKnownRepoPickerRows(i.knownRepoOptions)
+
+	delegate := list.NewDefaultDelegate()
+	delegate.ShowDescription = false
+	delegate.SetSpacing(0)
+	delegate.Styles.NormalTitle = plainOptionStyle().PaddingLeft(2)
+	delegate.Styles.SelectedTitle = selectedOptionStyle().PaddingLeft(1)
+	delegate.Styles.DimmedTitle = bulletStyle().PaddingLeft(2)
+
+	items := knownRepoPickerListItems(i.knownRepoPickerRows)
+	i.knownRepoPickerList = list.New(items, delegate, 0, 0)
+	i.knownRepoPickerList.SetShowTitle(false)
+	i.knownRepoPickerList.SetShowStatusBar(false)
+	i.knownRepoPickerList.SetShowHelp(false)
+	i.knownRepoPickerList.SetShowPagination(false)
+	i.knownRepoPickerList.SetShowFilter(true)
+	i.knownRepoPickerList.SetFilteringEnabled(true)
+	i.knownRepoPickerList.DisableQuitKeybindings()
+	i.knownRepoPickerList.Styles.NoItems = bulletStyle()
+	i.knownRepoPickerList.FilterInput.Prompt = "Filter (fzf-style): "
+	i.knownRepoPickerList.FilterInput.Placeholder = "Press / to fuzzy-find repos"
+	i.knownRepoPickerList.FilterInput.CharLimit = 512
+	i.knownRepoPickerList.Filter = knownRepoPickerFilterRanks
+	i.knownRepoPickerList.SetFilterState(list.Unfiltered)
+	if choice := firstSelectableKnownRepoPickerChoice(i.knownRepoPickerRows); choice != "" {
+		if index := knownRepoPickerChoiceIndex(i.knownRepoPickerRows, choice); index >= 0 {
+			i.knownRepoPickerList.Select(index)
+			i.knownRepoPickerChoice = choice
+		}
+	}
+	i.applyKnownRepoPickerSize()
+}
+
+// handleKnownRepoPickerSubmit stores one selected known repo and resumes GitHub source planning.
+func (i *inspectScreen) handleKnownRepoPickerSubmit() (screen, tea.Cmd) {
+	if i == nil {
+		return i, nil
+	}
+	choice := strings.TrimSpace(i.knownRepoPickerChoice)
+	if choice == "" || choice == inspectKnownRepoEmptyChoice {
+		i.knownRepoConfirmed = false
+		resetCmd := i.resetForm()
+		return i, tea.Batch(
+			resetCmd,
+			openModalCmd(newErrorModal(
+				"Pick a repo",
+				[]string{"Choose one GitHub repo from the list, or press esc to go back."},
+				"inspect-known-repo-empty",
+			)),
+		)
+	}
+	if !isKnownRepoPickerChoiceSelectable(choice) {
+		i.knownRepoConfirmed = false
+		resetCmd := i.resetForm()
+		return i, tea.Batch(
+			resetCmd,
+			openModalCmd(newErrorModal(
+				"Unsupported repo row",
+				[]string{"This row is not a GitHub owner/repo entry. Choose a GitHub row or press esc to go back."},
+				"inspect-known-repo-unsupported",
+			)),
+		)
+	}
+	i.knownRepoInputMode = inspectRepoInputKnown
+	i.knownRepoInput = choice
+	i.knownRepoConfirmed = true
+	i.repoURL = ""
+	plan, err := i.buildSourcePlan()
+	if err != nil {
+		i.knownRepoConfirmed = false
+		resetCmd := i.resetForm()
+		return i, tea.Batch(
+			resetCmd,
+			openModalCmd(newErrorModal(
+				"Ingest failed",
+				[]string{err.Error()},
+				"inspect-error",
+			)),
+		)
+	}
+	// Keep this screen in picker mode so Esc from branch/version returns here first.
+	i.buildForm()
+	return i, i.handleGitHubSourcePlan(plan)
+}
+
+// selectedKnownRepoPickerChoice returns one currently highlighted picker row value.
+func (i *inspectScreen) selectedKnownRepoPickerChoice() string {
+	if i == nil {
+		return ""
+	}
+	selected := i.knownRepoPickerList.SelectedItem()
+	item, ok := selected.(knownRepoPickerListItem)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(item.value)
+}
+
+// buildKnownRepoPickerRows shapes and sorts known repo rows for list rendering.
+func buildKnownRepoPickerRows(options []KnownGitHubRepoOption) []knownRepoPickerRow {
+	rows := make([]knownRepoPickerRow, 0, len(options))
+	for _, knownRepo := range options {
 		value := strings.TrimSpace(knownRepo.Input)
 		if value == "" {
 			continue
@@ -360,32 +542,122 @@ func (i *inspectScreen) openKnownRepoPicker() tea.Cmd {
 		if label == "" {
 			label = value
 		}
-		options = append(options, modalOption{
-			Label: label,
-			Value: value,
+		selectable := isKnownRepoPickerChoiceSelectable(value)
+		if !selectable {
+			label = fmt.Sprintf("%s (not selectable in GitHub flow)", label)
+		}
+		rows = append(rows, knownRepoPickerRow{
+			value:      value,
+			label:      label,
+			selectable: selectable,
 		})
 	}
-	sort.Slice(options, func(left int, right int) bool {
-		leftLabel := strings.ToLower(strings.TrimSpace(options[left].Label))
-		rightLabel := strings.ToLower(strings.TrimSpace(options[right].Label))
+	sort.Slice(rows, func(left int, right int) bool {
+		if rows[left].selectable != rows[right].selectable {
+			return rows[left].selectable
+		}
+		leftLabel := strings.ToLower(strings.TrimSpace(rows[left].label))
+		rightLabel := strings.ToLower(strings.TrimSpace(rows[right].label))
 		if leftLabel == rightLabel {
-			return strings.ToLower(strings.TrimSpace(options[left].Value)) < strings.ToLower(strings.TrimSpace(options[right].Value))
+			return strings.ToLower(strings.TrimSpace(rows[left].value)) < strings.ToLower(strings.TrimSpace(rows[right].value))
 		}
 		return leftLabel < rightLabel
 	})
-	body := []string{
-		"Type to search prior ingested repositories.",
-		"Use fzf-style filters: 'term (exact), ^prefix, $suffix, and fuzzy tokens.",
+	if len(rows) == 0 {
+		return []knownRepoPickerRow{
+			{
+				value:      inspectKnownRepoEmptyChoice,
+				label:      "No prior ingested repos found",
+				selectable: false,
+			},
+		}
 	}
-	if len(options) == 0 {
-		body = append(body, "No prior ingested GitHub repos were found.")
+	return rows
+}
+
+// knownRepoPickerListItems maps picker rows into `bubbles/list` items.
+func knownRepoPickerListItems(rows []knownRepoPickerRow) []list.Item {
+	items := make([]list.Item, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, knownRepoPickerListItem{
+			value:      strings.TrimSpace(row.value),
+			label:      strings.TrimSpace(row.label),
+			selectable: row.selectable,
+		})
 	}
-	return openModalCmd(newFilterMenuModal(
-		"Prior ingested repos",
-		body,
-		options,
-		inspectKnownRepoPickerModalID,
-	))
+	return items
+}
+
+// knownRepoPickerChoiceIndex reports one row index for a choice value.
+func knownRepoPickerChoiceIndex(rows []knownRepoPickerRow, value string) int {
+	value = strings.TrimSpace(value)
+	for index, row := range rows {
+		if strings.TrimSpace(row.value) == value {
+			return index
+		}
+	}
+	return -1
+}
+
+// firstSelectableKnownRepoPickerChoice returns the first GitHub-selectable picker value.
+func firstSelectableKnownRepoPickerChoice(rows []knownRepoPickerRow) string {
+	for _, row := range rows {
+		value := strings.TrimSpace(row.value)
+		if !row.selectable || !isKnownRepoPickerChoiceSelectable(value) {
+			continue
+		}
+		return value
+	}
+	return ""
+}
+
+// isKnownRepoPickerChoiceSelectable reports whether one picker value can be normalized to GitHub.
+func isKnownRepoPickerChoiceSelectable(value string) bool {
+	_, err := normalizeGitHubRepoInput(value)
+	return err == nil
+}
+
+// knownRepoPickerFilterRanks applies fzf-like matching while preserving original row order.
+func knownRepoPickerFilterRanks(term string, targets []string) []list.Rank {
+	term = strings.TrimSpace(term)
+	if term == "" {
+		ranks := make([]list.Rank, 0, len(targets))
+		for index := range targets {
+			ranks = append(ranks, list.Rank{Index: index})
+		}
+		return ranks
+	}
+	ranks := make([]list.Rank, 0, len(targets))
+	for index, target := range targets {
+		if !fzfLikeQueryMatch(target, term) {
+			continue
+		}
+		ranks = append(ranks, list.Rank{Index: index})
+	}
+	return ranks
+}
+
+// knownRepoPickerListHeight computes one stable full-height viewport for the picker list.
+func knownRepoPickerListHeight(screenHeight int) int {
+	const (
+		// knownRepoPickerMinRows keeps the select usable on very small terminals.
+		knownRepoPickerMinRows = 3
+		// knownRepoPickerDefaultRows is used before we know terminal height.
+		knownRepoPickerDefaultRows = 12
+		// knownRepoPickerHeaderReserve estimates rows consumed by titles, filter input, and framing.
+		knownRepoPickerHeaderReserve = 8
+	)
+	maxRows := knownRepoPickerDefaultRows
+	if screenHeight > 0 {
+		contentHeight := screenFrameContentHeight(screenHeight)
+		if contentHeight > knownRepoPickerHeaderReserve {
+			maxRows = contentHeight - knownRepoPickerHeaderReserve
+		}
+	}
+	if maxRows < knownRepoPickerMinRows {
+		maxRows = knownRepoPickerMinRows
+	}
+	return maxRows
 }
 
 func (i *inspectScreen) buildRuntimeForm() {
@@ -988,7 +1260,7 @@ func (i *inspectScreen) handleGitHubSourcePlan(plan InspectPlan) tea.Cmd {
 					requestedRef,
 					requestedIsVersion,
 					func(selected InspectPlan) tea.Cmd {
-						return replaceScreenCmd(newInspectRuntimeScreen(i.service, selected))
+						return pushScreenCmd(newInspectRuntimeScreen(i.service, selected))
 					},
 				)), nil
 			}
@@ -1045,93 +1317,40 @@ func shouldPromptVersion(info RepoVersionOptions, requestedRef string, requested
 // resetForm rebuilds the form to clear completion state while preserving values.
 func (i *inspectScreen) resetForm() tea.Cmd {
 	i.buildForm()
+	if i.phase == inspectPhaseKnownRepoPicker {
+		return i.initKnownRepoPicker()
+	}
 	if i.form == nil {
 		return nil
 	}
 	return i.form.Init()
 }
 
-// HandleBack consumes Esc while runtime settings are open and returns to source selection.
+// HandleBack consumes Esc for inspect-owned subphases handled inside this screen.
 func (i *inspectScreen) HandleBack() (tea.Cmd, bool) {
 	if i == nil {
 		return nil, false
 	}
-	if i.phase != inspectPhaseRuntime {
+	if i.phase == inspectPhaseRuntime {
 		return nil, false
 	}
+	if i.phase != inspectPhaseKnownRepoPicker {
+		return nil, false
+	}
+	if i.knownRepoPickerList.SettingFilter() || (i.knownRepoPickerList.FilterState() == list.FilterApplied && strings.TrimSpace(i.knownRepoPickerList.FilterValue()) != "") {
+		updatedList, cmd := i.knownRepoPickerList.Update(tea.KeyMsg{Type: tea.KeyEsc})
+		i.knownRepoPickerList = updatedList
+		if choice := i.selectedKnownRepoPickerChoice(); strings.TrimSpace(choice) != "" {
+			i.knownRepoPickerChoice = choice
+		} else {
+			i.knownRepoPickerChoice = ""
+		}
+		return cmd, true
+	}
 	i.phase = inspectPhaseSource
-	i.hydrateSourceFieldsFromPlan()
 	i.buildForm()
 	if i.form == nil {
 		return nil, true
 	}
 	return i.form.Init(), true
-}
-
-// hydrateSourceFieldsFromPlan restores source-form inputs when stepping back from runtime settings.
-func (i *inspectScreen) hydrateSourceFieldsFromPlan() {
-	if i == nil {
-		return
-	}
-	plan := i.sourcePlan
-	if strings.TrimSpace(plan.RepoDir) != "" {
-		i.source = "local"
-		i.repoDir = strings.TrimSpace(plan.RepoDir)
-		i.repoURL = ""
-		i.knownRepoInput = ""
-		i.knownRepoInputMode = inspectRepoInputManual
-		i.knownRepoConfirmed = false
-		i.branch = ""
-		i.version = ""
-		i.commitHash = ""
-		return
-	}
-	i.source = "github"
-	i.repoDir = ""
-	i.branch = strings.TrimSpace(plan.Branch)
-	i.version = strings.TrimSpace(plan.Version)
-	i.commitHash = strings.TrimSpace(plan.Ref)
-	ownerRepo := githubOwnerRepoInput(plan.RepoURL)
-	i.knownRepoInput = ownerRepo
-	if ownerRepo != "" {
-		i.knownRepoInputMode = inspectRepoInputKnown
-		i.knownRepoConfirmed = true
-		i.repoURL = ""
-		return
-	}
-	i.knownRepoInputMode = inspectRepoInputManual
-	i.knownRepoConfirmed = false
-	i.repoURL = strings.TrimSpace(plan.RepoURL)
-}
-
-func newInspectSourceScreen(service Service, sourcePlan InspectPlan) screen {
-	screen := &inspectScreen{
-		service:            service,
-		source:             "local",
-		phase:              inspectPhaseSource,
-		sourcePlan:         sourcePlan,
-		knownRepoInputMode: inspectRepoInputManual,
-	}
-	screen.hydrateSourceFieldsFromPlan()
-	screen.buildForm()
-	return screen
-}
-
-// githubOwnerRepoInput converts a clone URL into owner/repo input when possible.
-func githubOwnerRepoInput(repoURL string) string {
-	normalized, err := normalizeGitHubRepoInput(repoURL)
-	if err != nil {
-		return ""
-	}
-	path := strings.TrimPrefix(normalized, "https://github.com/")
-	path = strings.TrimSuffix(path, ".git")
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return ""
-	}
-	parts := strings.Split(path, "/")
-	if len(parts) != 2 {
-		return ""
-	}
-	return path
 }

@@ -35,6 +35,24 @@ func TestResolveEnrichmentMode_Invalid(t *testing.T) {
 	}
 }
 
+// TestShouldAllowSnapshotFallback verifies bootstrap runs do not trigger snapshot-wide enrichment fallback.
+func TestShouldAllowSnapshotFallback(t *testing.T) {
+	t.Parallel()
+	plan := structuralPlan{RunStructural: true, FromRev: ""}
+	if !shouldAllowSnapshotFallback(plan, false) {
+		t.Fatalf("expected snapshot fallback for full structural run without bootstrap")
+	}
+	if shouldAllowSnapshotFallback(plan, true) {
+		t.Fatalf("expected snapshot fallback to be disabled when bootstrap was applied")
+	}
+	if shouldAllowSnapshotFallback(structuralPlan{RunStructural: true, FromRev: "abc1234"}, false) {
+		t.Fatalf("expected snapshot fallback disabled when diff base is present")
+	}
+	if shouldAllowSnapshotFallback(structuralPlan{RunStructural: false, FromRev: ""}, false) {
+		t.Fatalf("expected snapshot fallback disabled when structural run is skipped")
+	}
+}
+
 // TestUpdateRepoMetadata_EmbeddingsOnly verifies metadata updates for embeddings-only mode.
 func TestUpdateRepoMetadata_EmbeddingsOnly(t *testing.T) {
 	t.Parallel()
@@ -356,5 +374,372 @@ func TestRunIngest_SkipStructural(t *testing.T) {
 	}
 	if storage.upsertRepoMetadata.IngestSnapshot != 1 {
 		t.Fatalf("expected snapshot to remain 1, got %d", storage.upsertRepoMetadata.IngestSnapshot)
+	}
+}
+
+// TestRunIngest_FullSkipStructural_NoSnapshotFallback verifies full-mode no-op updates avoid snapshot-wide fallback queries.
+func TestRunIngest_FullSkipStructural_NoSnapshotFallback(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repoRoot := t.TempDir()
+	goMod := []byte("module example.com/repo\n\ngo 1.25\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), goMod, 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	source := []byte("package main\n\nfunc main() {}\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), source, 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "go.mod", "main.go"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	firstCommit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "README.md"), []byte("note"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "README.md"); err != nil {
+		t.Fatalf("git add README: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "docs"); err != nil {
+		t.Fatalf("git commit README: %v", err)
+	}
+	secondCommit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse second: %v", err)
+	}
+	storage := &stubStorage{
+		loadRepoMetadata: core.RepoMetadata{
+			RepoRef:              core.RepoRef{RepoID: "example.com/repo", Branch: "main"},
+			IngestSnapshot:       1,
+			LastStructuralCommit: strings.TrimSpace(firstCommit),
+		},
+		loadRepoMetadataOK: true,
+	}
+	graph := &graphTarget{
+		name:          "local",
+		backend:       "dgraph",
+		storage:       storage,
+		metadataCache: newRepoMetadataCache(0),
+	}
+	server := newTestMCPServer(storage)
+	err = server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{
+		RepoDir:        repoRoot,
+		Commit:         strings.TrimSpace(secondCommit),
+		Branch:         "main",
+		EnrichmentMode: core.EnrichmentModeFull,
+	})
+	if err == nil {
+		t.Fatalf("expected full enrichment error with empty graph address")
+	}
+	if !strings.Contains(err.Error(), "graph dgraph addr is empty") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if storage.lastQuery != "" {
+		t.Fatalf("expected no snapshot fallback query for no-op full ingest, got query %q", storage.lastQuery)
+	}
+}
+
+// TestRunIngest_RejectsPreviouslyIngestedCommit verifies historical duplicate commits are blocked.
+func TestRunIngest_RejectsPreviouslyIngestedCommit(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repoRoot := t.TempDir()
+	goMod := []byte("module example.com/repo\n\ngo 1.25\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), goMod, 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	source := []byte("package main\n\nfunc main() {}\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), source, 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "go.mod", "main.go"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	firstCommit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "README.md"), []byte("note"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "README.md"); err != nil {
+		t.Fatalf("git add README: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "docs"); err != nil {
+		t.Fatalf("git commit README: %v", err)
+	}
+	secondCommit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse second: %v", err)
+	}
+	storage := &stubStorage{
+		loadRepoMetadata: core.RepoMetadata{
+			RepoRef:              core.RepoRef{RepoID: "example.com/repo", Branch: "main"},
+			IngestSnapshot:       2,
+			LastStructuralCommit: strings.TrimSpace(secondCommit),
+			IngestSnapshotLedger: []core.SnapshotEntry{
+				{VersionInt: 1, Commit: strings.TrimSpace(firstCommit)},
+				{VersionInt: 2, Commit: strings.TrimSpace(secondCommit)},
+			},
+		},
+		loadRepoMetadataOK: true,
+	}
+	graph := &graphTarget{
+		name:          "local",
+		backend:       "dgraph",
+		storage:       storage,
+		metadataCache: newRepoMetadataCache(0),
+	}
+	server := newTestMCPServer(storage)
+	err = server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{
+		RepoDir:        repoRoot,
+		Commit:         strings.TrimSpace(firstCommit),
+		Branch:         "main",
+		EnrichmentMode: core.EnrichmentModeFull,
+	})
+	if err == nil {
+		t.Fatalf("expected duplicate commit ingest to fail")
+	}
+	if !strings.Contains(err.Error(), "already ingested") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// TestRunIngest_BranchBootstrapExactCommit_NoOp verifies first ingest on a new branch reuses baseline lineage and exits as a no-op when the target commit already exists.
+func TestRunIngest_BranchBootstrapExactCommit_NoOp(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repoRoot := t.TempDir()
+	goMod := []byte("module example.com/repo\n\ngo 1.25\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), goMod, 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	source := []byte("package main\n\nfunc main() {}\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), source, 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "go.mod", "main.go"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	commit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	commit = strings.TrimSpace(commit)
+	const (
+		repoID       = "example.com/repo"
+		sourceBranch = "main"
+		targetBranch = "feature/bootstrap"
+	)
+	storage := &stubStorage{
+		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
+			repoID: {
+				index: core.RepoIndex{
+					RepoID:        repoID,
+					DefaultBranch: sourceBranch,
+					Branches: []core.RepoIndexBranch{
+						{RepoRef: core.RepoRef{RepoID: repoID, Branch: sourceBranch}, CurrentSnapshot: 1, LastProcessedCommit: commit, TargetCommit: commit},
+					},
+				},
+				ok: true,
+			},
+		},
+		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
+			repoID + "@" + sourceBranch: {
+				metadata: core.RepoMetadata{
+					RepoRef:              core.RepoRef{RepoID: repoID, Branch: sourceBranch},
+					CurrentSnapshot:      1,
+					IngestSnapshot:       1,
+					LastStructuralCommit: commit,
+					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 1, Commit: commit}},
+				},
+				ok: true,
+			},
+		},
+	}
+	graph := &graphTarget{
+		name:          "local",
+		backend:       "dgraph",
+		storage:       storage,
+		metadataCache: newRepoMetadataCache(0),
+	}
+	server := newTestMCPServer(storage)
+	if err := server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{
+		RepoDir:        repoRoot,
+		RepoID:         repoID,
+		Branch:         targetBranch,
+		Commit:         commit,
+		EnrichmentMode: core.EnrichmentModeStructuralOnly,
+	}); err != nil {
+		t.Fatalf("runIngest: %v", err)
+	}
+	if len(storage.copyBranchCalls) != 1 {
+		t.Fatalf("expected one copy branch call, got %d", len(storage.copyBranchCalls))
+	}
+	call := storage.copyBranchCalls[0]
+	if call.sourceRef.String() != repoID+"@"+sourceBranch {
+		t.Fatalf("unexpected source ref: %s", call.sourceRef.String())
+	}
+	if call.targetRef.String() != repoID+"@"+targetBranch {
+		t.Fatalf("unexpected target ref: %s", call.targetRef.String())
+	}
+	if storage.upsertRepoMetadata.RepoRef.String() != repoID+"@"+targetBranch {
+		t.Fatalf("expected target branch metadata upsert, got %s", storage.upsertRepoMetadata.RepoRef.String())
+	}
+}
+
+// TestRunIngest_BackfillStructuralOnly_SkipsActivation verifies backfill ingests do not move current_snapshot to an older commit by default.
+func TestRunIngest_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repoRoot := t.TempDir()
+	goMod := []byte("module example.com/repo\n\ngo 1.25\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), goMod, 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "go.mod", "main.go"); err != nil {
+		t.Fatalf("git add initial: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "first"); err != nil {
+		t.Fatalf("git commit first: %v", err)
+	}
+	firstCommit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse first: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "second.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write second.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "second.go"); err != nil {
+		t.Fatalf("git add second.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "second"); err != nil {
+		t.Fatalf("git commit second: %v", err)
+	}
+	secondCommit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse second: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "third.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write third.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "third.go"); err != nil {
+		t.Fatalf("git add third.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "third"); err != nil {
+		t.Fatalf("git commit third: %v", err)
+	}
+	thirdCommit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse third: %v", err)
+	}
+	firstCommit = strings.TrimSpace(firstCommit)
+	secondCommit = strings.TrimSpace(secondCommit)
+	thirdCommit = strings.TrimSpace(thirdCommit)
+
+	repoRef := core.RepoRef{RepoID: "example.com/repo", Branch: "main"}
+	storage := &stubStorage{
+		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
+			repoRef.String(): {
+				metadata: core.RepoMetadata{
+					RepoRef:              repoRef,
+					CurrentSnapshot:      2,
+					SnapshotLedger:       []core.SnapshotEntry{{VersionInt: 1, Commit: firstCommit}, {VersionInt: 2, Commit: thirdCommit}},
+					IngestSnapshot:       2,
+					LastStructuralCommit: thirdCommit,
+					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 1, Commit: firstCommit}, {VersionInt: 2, Commit: thirdCommit}},
+					SummaryAvailable:     true,
+					EmbeddingMode:        core.EmbeddingModeSummaryContentDocstring,
+				},
+				ok: true,
+			},
+		},
+	}
+	graph := &graphTarget{
+		name:          "local",
+		backend:       "dgraph",
+		storage:       storage,
+		metadataCache: newRepoMetadataCache(0),
+	}
+	server := newTestMCPServer(storage)
+	if err := server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{
+		RepoDir:        repoRoot,
+		RepoID:         repoRef.RepoID,
+		Branch:         repoRef.Branch,
+		Commit:         secondCommit,
+		EnrichmentMode: core.EnrichmentModeStructuralOnly,
+	}); err != nil {
+		t.Fatalf("runIngest: %v", err)
+	}
+	if storage.upsertRepoMetadata.CurrentSnapshot != 2 {
+		t.Fatalf("expected current snapshot to remain 2 for backfill ingest, got %d", storage.upsertRepoMetadata.CurrentSnapshot)
+	}
+	if !storage.upsertRepoMetadata.SummaryAvailable {
+		t.Fatalf("expected summary availability to be preserved for non-activated backfill")
+	}
+	if storage.upsertRepoMetadata.EmbeddingMode != core.EmbeddingModeSummaryContentDocstring {
+		t.Fatalf("expected embedding mode to be preserved for non-activated backfill")
+	}
+	if storage.clearRunIDCalls != 1 {
+		t.Fatalf("expected one ClearRunID call, got %d", storage.clearRunIDCalls)
 	}
 }

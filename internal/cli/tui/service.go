@@ -42,6 +42,8 @@ type Service interface {
 	DismissInspect(ctx context.Context, id string) error
 	// ResolveRepoVersion loads version metadata for a GitHub repo URL.
 	ResolveRepoVersion(ctx context.Context, repoURL string, runID string) (RepoVersionOptions, error)
+	// ResolveRepoCommits loads commit picker options for a GitHub repo URL.
+	ResolveRepoCommits(ctx context.Context, repoURL string, runID string, limit int) ([]RepoCommitOption, error)
 	// LLMConfigReport returns the resolved LLM config report.
 	LLMConfigReport(ctx context.Context) (string, error)
 	// SearchContext runs a keyword search for chat context.
@@ -141,6 +143,7 @@ type MCPChatProgress struct {
 type InspectPlan struct {
 	RepoDir  string
 	RepoURL  string
+	Branch   string
 	GraphRef string
 	Enrich   bool
 	// DgraphAddr overrides the Dgraph address.
@@ -181,11 +184,41 @@ type InspectInstance struct {
 
 // RepoVersionOptions capture version metadata for GitHub ingest prompts.
 type RepoVersionOptions struct {
-	RunID         string
-	LatestRelease string
-	LatestTag     string
-	LatestSemver  string
-	Versioned     bool
+	RunID          string
+	LatestRelease  string
+	LatestTag      string
+	LatestSemver   string
+	DefaultBranch  string
+	Versioned      bool
+	BranchOptions  []RepoBranchOption
+	VersionOptions []RepoVersionOption
+	CommitOptions  []RepoCommitOption
+}
+
+// RepoBranchOption captures one branch picker row.
+type RepoBranchOption struct {
+	Name    string
+	Display string
+}
+
+// RepoVersionOption captures one version picker row.
+type RepoVersionOption struct {
+	Version     string
+	Hash        string
+	Description string
+	Display     string
+}
+
+// RepoCommitOption captures one commit picker row.
+type RepoCommitOption struct {
+	Hash    string
+	Display string
+}
+
+// KnownGitHubRepoOption captures one known GitHub repo input suggestion.
+type KnownGitHubRepoOption struct {
+	Input   string // Input is the source value populated when the picker row is selected.
+	Display string // Display is the rendered suggestion label.
 }
 
 // SearchRequest captures chat retrieval requests.

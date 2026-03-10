@@ -231,13 +231,11 @@ func TestInspectVersionPicker_AfterSelectCallback(t *testing.T) {
 	}
 }
 
-// TestInspectVersionScreen_HandleBack verifies Esc navigates to the previous picker step.
+// TestInspectVersionScreen_HandleBack verifies Esc navigates to the previous picker step using history.
 func TestInspectVersionScreen_HandleBack(t *testing.T) {
 	screen := &inspectVersionScreen{
-		info: RepoVersionOptions{
-			VersionOptions: []RepoVersionOption{{Version: "v0.5.0", Display: "v0.5.0"}},
-		},
-		step: inspectVersionCommit,
+		step:        inspectVersionCommit,
+		stepHistory: []inspectVersionStep{inspectVersionBranch, inspectVersionVersion},
 	}
 	cmd, handled := screen.HandleBack()
 	if !handled {
@@ -248,6 +246,24 @@ func TestInspectVersionScreen_HandleBack(t *testing.T) {
 	}
 	if screen.step != inspectVersionVersion {
 		t.Fatalf("step = %v, want version step", screen.step)
+	}
+}
+
+// TestInspectVersionScreen_HandleBack_NoHistoryPopsScreen verifies Esc avoids inferred step jumps without history.
+func TestInspectVersionScreen_HandleBack_NoHistoryPopsScreen(t *testing.T) {
+	screen := &inspectVersionScreen{
+		step: inspectVersionCommit,
+	}
+	cmd, handled := screen.HandleBack()
+	if !handled {
+		t.Fatalf("expected back handler to consume commit step")
+	}
+	if cmd == nil {
+		t.Fatalf("expected pop screen command")
+	}
+	msg := cmd()
+	if _, ok := msg.(popScreenMsg); !ok {
+		t.Fatalf("expected popScreenMsg, got %T", msg)
 	}
 }
 
@@ -265,18 +281,48 @@ func TestInspectVersionScreen_HandleBack_FromBranchToSource(t *testing.T) {
 		t.Fatalf("expected branch back to be handled")
 	}
 	if cmd == nil {
-		t.Fatalf("expected replace screen command")
+		t.Fatalf("expected pop screen command")
 	}
 	msg := cmd()
-	replace, ok := msg.(replaceScreenMsg)
-	if !ok || replace.screen == nil {
-		t.Fatalf("expected replaceScreenMsg, got %T", msg)
+	if _, ok := msg.(popScreenMsg); !ok {
+		t.Fatalf("expected popScreenMsg, got %T", msg)
 	}
-	next, ok := replace.screen.(*inspectScreen)
-	if !ok {
-		t.Fatalf("expected inspectScreen, got %T", replace.screen)
+}
+
+// TestInspectVersionScreen_HandleBack_VersionFromCommitHistory verifies Esc reverses commit->version transitions.
+func TestInspectVersionScreen_HandleBack_VersionFromCommitHistory(t *testing.T) {
+	screen := &inspectVersionScreen{
+		step:        inspectVersionVersion,
+		stepHistory: []inspectVersionStep{inspectVersionBranch, inspectVersionCommit},
 	}
-	if next.phase != inspectPhaseSource {
-		t.Fatalf("phase = %v, want source phase", next.phase)
+	cmd, handled := screen.HandleBack()
+	if !handled {
+		t.Fatalf("expected back handler to consume version step")
+	}
+	if cmd == nil {
+		t.Fatalf("expected form init command")
+	}
+	if screen.step != inspectVersionCommit {
+		t.Fatalf("step = %v, want commit step", screen.step)
+	}
+}
+
+// TestInspectVersionScreen_HandleBack_CustomRefFromSelectHistory verifies Esc reverses select->custom transitions.
+func TestInspectVersionScreen_HandleBack_CustomRefFromSelectHistory(t *testing.T) {
+	screen := &inspectVersionScreen{
+		step:               inspectVersionCustomRef,
+		stepHistory:        []inspectVersionStep{inspectVersionBranch, inspectVersionSelect},
+		customRefIsVersion: false,
+		customRefIsBranch:  false,
+	}
+	cmd, handled := screen.HandleBack()
+	if !handled {
+		t.Fatalf("expected back handler to consume custom step")
+	}
+	if cmd == nil {
+		t.Fatalf("expected form init command")
+	}
+	if screen.step != inspectVersionSelect {
+		t.Fatalf("step = %v, want select step", screen.step)
 	}
 }

@@ -15,6 +15,11 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 )
 
+const (
+	// gitCloneMaxAttempts controls transient retry attempts for git clone.
+	gitCloneMaxAttempts = 3
+)
+
 // repoSource captures the resolved repo location plus cleanup details.
 type repoSource struct {
 	RepoRoot string           // RepoRoot is the absolute path to the repo root.
@@ -161,6 +166,9 @@ func parseGitHubRepoURL(raw string) (gitHubRepo, error) {
 	if raw == "" {
 		return gitHubRepo{}, fmt.Errorf("repo_url is empty")
 	}
+	if repo, ok := parseOwnerRepoInput(raw); ok {
+		return repo, nil
+	}
 	if strings.HasPrefix(raw, "github.com/") {
 		raw = "https://" + raw
 	}
@@ -174,6 +182,29 @@ func parseGitHubRepoURL(raw string) (gitHubRepo, error) {
 		return parseGitHubPath(path, false)
 	}
 	return gitHubRepo{}, fmt.Errorf("non-GitHub repo URLs are not supported yet; please open an issue, discussion, or PR at github.com/evanmschultz/hylla with the URL")
+}
+
+// parseOwnerRepoInput parses owner/repo shorthand into a GitHub clone URL.
+func parseOwnerRepoInput(raw string) (gitHubRepo, bool) {
+	if strings.Contains(raw, "://") || strings.HasPrefix(raw, "git@") || strings.HasPrefix(raw, "github.com/") {
+		return gitHubRepo{}, false
+	}
+	path := strings.TrimSpace(raw)
+	path = strings.TrimPrefix(path, "/")
+	path = strings.TrimSuffix(path, "/")
+	path = strings.TrimSuffix(path, ".git")
+	parts := strings.Split(path, "/")
+	if len(parts) != 2 {
+		return gitHubRepo{}, false
+	}
+	owner := strings.TrimSpace(parts[0])
+	repo := strings.TrimSpace(parts[1])
+	if owner == "" || repo == "" {
+		return gitHubRepo{}, false
+	}
+	repoID := fmt.Sprintf("github.com/%s/%s", owner, repo)
+	cloneURL := fmt.Sprintf("https://github.com/%s/%s.git", owner, repo)
+	return gitHubRepo{Owner: owner, Name: repo, RepoID: repoID, CloneURL: cloneURL}, true
 }
 
 // parseGitHubPath parses owner/repo from a GitHub URL path.
@@ -233,22 +264,132 @@ func cloneRepoWith(
 
 // cloneRepoWithGitCLI runs `git clone` for the provided repository URL.
 func cloneRepoWithGitCLI(ctx context.Context, repoURL string, repoRoot string) error {
+	return cloneRepoWithGitCLIWith(ctx, repoURL, repoRoot, runGitCloneCommand, sleepWithContext)
+}
+
+// cloneRepoWithGitCLIWith runs `git clone` with transient retry support using injected helpers.
+func cloneRepoWithGitCLIWith(
+	ctx context.Context,
+	repoURL string,
+	repoRoot string,
+	runClone func(context.Context, string, string) (string, error),
+	sleep func(context.Context, time.Duration) error,
+) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	lastOutput := ""
+	var lastErr error
+	for attempt := 1; attempt <= gitCloneMaxAttempts; attempt++ {
+		output, err := runClone(ctx, repoURL, repoRoot)
+		if err == nil {
+			return nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		lastOutput = strings.TrimSpace(output)
+		lastErr = err
+		if !isTransientGitCloneFailure(lastOutput, err) || attempt == gitCloneMaxAttempts {
+			break
+		}
+		backoff := gitCloneRetryBackoff(attempt)
+		if err := sleep(ctx, backoff); err != nil {
+			return err
+		}
+	}
+	if lastOutput == "" {
+		if gitCloneMaxAttempts > 1 {
+			return fmt.Errorf("git clone %q into %q failed after %d attempts: %w", repoURL, repoRoot, gitCloneMaxAttempts, lastErr)
+		}
+		return fmt.Errorf("git clone %q into %q: %w", repoURL, repoRoot, lastErr)
+	}
+	if gitCloneMaxAttempts > 1 {
+		return fmt.Errorf("git clone %q into %q failed after %d attempts: %w: %s", repoURL, repoRoot, gitCloneMaxAttempts, lastErr, lastOutput)
+	}
+	return fmt.Errorf("git clone %q into %q: %w: %s", repoURL, repoRoot, lastErr, lastOutput)
+}
+
+// runGitCloneCommand executes one `git clone` command and returns trimmed output.
+func runGitCloneCommand(ctx context.Context, repoURL string, repoRoot string) (string, error) {
 	command := exec.CommandContext(ctx, "git", "clone", repoURL, repoRoot)
 	output, err := command.CombinedOutput()
-	if err == nil {
+	return strings.TrimSpace(string(output)), err
+}
+
+// sleepWithContext blocks for a duration or returns when context is canceled.
+func sleepWithContext(ctx context.Context, duration time.Duration) error {
+	if duration <= 0 {
 		return nil
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxErr
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
-	message := strings.TrimSpace(string(output))
+}
+
+// gitCloneRetryBackoff returns the retry delay for one clone attempt index.
+func gitCloneRetryBackoff(attempt int) time.Duration {
+	if attempt <= 1 {
+		return time.Second
+	}
+	return time.Duration(attempt) * time.Second
+}
+
+// isTransientGitCloneFailure reports whether clone failure output looks temporary/retryable.
+func isTransientGitCloneFailure(output string, err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(strings.TrimSpace(output + " " + err.Error()))
 	if message == "" {
-		return fmt.Errorf("git clone %q into %q: %w", repoURL, repoRoot, err)
+		return false
 	}
-	return fmt.Errorf("git clone %q into %q: %w: %s", repoURL, repoRoot, err, message)
+	if hasAnySubstring(message,
+		"authentication failed",
+		"repository not found",
+		"permission denied",
+		"access denied",
+		"could not read username",
+		"terminal prompts disabled",
+		"not authorized",
+		"invalid username or password",
+	) {
+		return false
+	}
+	return hasAnySubstring(message,
+		"could not resolve host",
+		"temporary failure in name resolution",
+		"requested url returned error: 500",
+		"requested url returned error: 502",
+		"requested url returned error: 503",
+		"requested url returned error: 504",
+		"internal server error",
+		"service unavailable",
+		"connection timed out",
+		"operation timed out",
+		"tls handshake timeout",
+		"connection reset by peer",
+		"empty reply from server",
+		"remote end hung up unexpectedly",
+		"network is unreachable",
+		"connection refused",
+		"eof",
+	)
+}
+
+// hasAnySubstring reports whether message contains any candidate substring.
+func hasAnySubstring(message string, candidates ...string) bool {
+	for _, candidate := range candidates {
+		if strings.Contains(message, candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 // cloneRepoWithGoGit clones with go-git when the Git CLI is unavailable.

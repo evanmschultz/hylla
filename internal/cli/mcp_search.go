@@ -26,6 +26,7 @@ const (
 type searchNode struct {
 	ID        string `json:"id"`
 	RepoRef   string `json:"repo_ref"`
+	Branch    string `json:"branch,omitempty"`
 	ParentID  string `json:"parent_id,omitempty"`
 	FilePath  string `json:"file_path,omitempty"`
 	BlockKind string `json:"block_kind,omitempty"`
@@ -54,6 +55,7 @@ type searchResultMetadata struct {
 type searchResult struct {
 	ID        string               `json:"id"`
 	RepoRef   string               `json:"repo_ref"`
+	Branch    string               `json:"branch,omitempty"`
 	ParentID  string               `json:"parent_id,omitempty"`
 	FilePath  string               `json:"file_path,omitempty"`
 	BlockKind string               `json:"block_kind,omitempty"`
@@ -69,6 +71,7 @@ type searchResponseMeta struct {
 	Limit         int      `json:"limit"`
 	NodeType      string   `json:"node_type"`
 	RepoRef       string   `json:"repo_ref,omitempty"`
+	Branch        string   `json:"branch,omitempty"`
 	KeywordFields []string `json:"keyword_fields,omitempty"`
 	VectorField   string   `json:"vector_field,omitempty"`
 	Deduped       int      `json:"deduped"`
@@ -99,6 +102,7 @@ func (s *mcpServer) executeKeywordSearch(
 	graph *graphTarget,
 	storage ports.StoragePort,
 	repoRef core.RepoRef,
+	snapshot int64,
 	query string,
 	fields []string,
 	nodeType string,
@@ -129,7 +133,7 @@ func (s *mcpServer) executeKeywordSearch(
 	if nodeType == "any" {
 		filterClause := filter
 		if repoRef.RepoID != "" {
-			filterClause = fmt.Sprintf("eq(repo_ref, %q) AND (%s)", repoRef.String(), filter)
+			filterClause = fmt.Sprintf("%s AND %s AND (%s)", repoScopeFilter(repoRef), snapshotVersionFilter(snapshot), filter)
 		}
 		summaryField := ""
 		if includeSummary {
@@ -137,18 +141,18 @@ func (s *mcpServer) executeKeywordSearch(
 		}
 		query := fmt.Sprintf(`{
   blocks(func: type(code.Block), first: %d) @filter(%s) {
-    id repo_ref parent_id file_path block_kind docstring%s
+    id repo_ref branch parent_id file_path block_kind docstring%s
   }
   packages(func: type(code.Package), first: %d) @filter(%s) {
-    id repo_ref parent_id docstring%s
+    id repo_ref branch parent_id docstring%s
   }
   projects(func: type(code.Project), first: %d) @filter(%s) {
-    id repo_ref docstring%s
+    id repo_ref branch docstring%s
   }
 }`, limit, filterClause, summaryField, limit, filterClause, summaryField, limit, filterClause, summaryField)
 		raw, err = storage.Query(ctx, query, nil)
 	} else {
-		query := keywordSearchQuery(dgraphTypeForSearch(nodeType), filter, repoRef, limit, includeSummary)
+		query := keywordSearchQuery(dgraphTypeForSearch(nodeType), filter, repoRef, snapshot, limit, includeSummary)
 		raw, err = storage.Query(ctx, query, nil)
 	}
 	if err != nil {
@@ -173,6 +177,7 @@ func (s *mcpServer) executeVectorSearch(
 	graph *graphTarget,
 	storage ports.StoragePort,
 	repoRef core.RepoRef,
+	snapshot int64,
 	field string,
 	vector []float32,
 	queryText string,
@@ -202,15 +207,15 @@ func (s *mcpServer) executeVectorSearch(
 	predicate := embeddingPredicate(field)
 	var raw []byte
 	if nodeType == "any" {
-		blockRoot, err := buildVectorSearchRoot("blocks", "code.Block", predicate, repoRef, limit, vector)
+		blockRoot, err := buildVectorSearchRoot("blocks", "code.Block", predicate, repoRef, snapshot, limit, vector)
 		if err != nil {
 			return searchExecution{}, err
 		}
-		packageRoot, err := buildVectorSearchRoot("packages", "code.Package", predicate, repoRef, limit, vector)
+		packageRoot, err := buildVectorSearchRoot("packages", "code.Package", predicate, repoRef, snapshot, limit, vector)
 		if err != nil {
 			return searchExecution{}, err
 		}
-		projectRoot, err := buildVectorSearchRoot("projects", "code.Project", predicate, repoRef, limit, vector)
+		projectRoot, err := buildVectorSearchRoot("projects", "code.Project", predicate, repoRef, snapshot, limit, vector)
 		if err != nil {
 			return searchExecution{}, err
 		}
@@ -221,7 +226,7 @@ func (s *mcpServer) executeVectorSearch(
 		}
 	} else {
 		dgraphType := dgraphTypeForSearch(nodeType)
-		query, err := buildVectorSearchQuery(dgraphType, predicate, repoRef, limit, vector)
+		query, err := buildVectorSearchQuery(dgraphType, predicate, repoRef, snapshot, limit, vector)
 		if err != nil {
 			return searchExecution{}, err
 		}
@@ -343,11 +348,13 @@ func mergeSearchHits(hits []searchHit, maxResults int) ([]searchResult, int) {
 		if id == "" {
 			continue
 		}
-		result, ok := byID[id]
+		key := repoBranchIDKey(hit.Node.RepoRef, hit.Node.Branch, hit.Node.ID)
+		result, ok := byID[key]
 		if !ok {
 			result = &searchResult{
 				ID:        hit.Node.ID,
 				RepoRef:   hit.Node.RepoRef,
+				Branch:    hit.Node.Branch,
 				ParentID:  hit.Node.ParentID,
 				FilePath:  hit.Node.FilePath,
 				BlockKind: hit.Node.BlockKind,
@@ -359,7 +366,7 @@ func mergeSearchHits(hits []searchHit, maxResults int) ([]searchResult, int) {
 					Ranks:   map[string]int{},
 				},
 			}
-			byID[id] = result
+			byID[key] = result
 		}
 		source := string(hit.Source)
 		result.Metadata.Sources[source]++
@@ -390,6 +397,11 @@ func mergeSearchHits(hits []searchHit, maxResults int) ([]searchResult, int) {
 		deduped = len(hits) - len(byID)
 	}
 	return results, deduped
+}
+
+// repoBranchIDKey returns a stable dedupe key for scoped node IDs.
+func repoBranchIDKey(repoRef string, branch string, id string) string {
+	return strings.TrimSpace(repoRef) + "\x00" + strings.TrimSpace(branch) + "\x00" + strings.TrimSpace(id)
 }
 
 // scoreFromRank converts a rank into a weighted score.

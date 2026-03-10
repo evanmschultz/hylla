@@ -12,10 +12,13 @@ import (
 )
 
 // resolveEnrichmentIDs returns block, package, and project IDs for enrichment.
-func resolveEnrichmentIDs(ctx context.Context, storage ports.StoragePort, repoRef core.RepoRef, snapshot int64, batch core.StructuralBatch) ([]string, []string, []string, error) {
+func resolveEnrichmentIDs(ctx context.Context, storage ports.StoragePort, repoRef core.RepoRef, snapshot int64, batch core.StructuralBatch, allowSnapshotFallback bool) ([]string, []string, []string, error) {
 	blockIDs, packageIDs, projectIDs := batchIDs(batch)
 	if len(blockIDs)+len(packageIDs)+len(projectIDs) > 0 {
 		return blockIDs, packageIDs, projectIDs, nil
+	}
+	if !allowSnapshotFallback {
+		return nil, nil, nil, nil
 	}
 	if snapshot == 0 {
 		return nil, nil, nil, fmt.Errorf("snapshot is empty")
@@ -34,7 +37,10 @@ func listIDsAtSnapshot(ctx context.Context, storage ports.StoragePort, repoRef c
 	if snapshot == 0 {
 		return nil, nil, nil, fmt.Errorf("snapshot is empty")
 	}
-	filter := fmt.Sprintf("eq(repo_ref, %q) AND le(version_start, %d) AND ge(version_end, %d)", repoRef.String(), snapshot, snapshot)
+	filter := fmt.Sprintf("eq(repo_ref, %q) AND le(version_start, %d) AND ge(version_end, %d)", strings.TrimSpace(repoRef.RepoID), snapshot, snapshot)
+	if branch := strings.TrimSpace(repoRef.Branch); branch != "" {
+		filter = fmt.Sprintf("%s AND eq(branch, %q)", filter, branch)
+	}
 	query := fmt.Sprintf(`{
   blocks(func: type(code.Block)) @filter(%s) { id }
   packages(func: type(code.Package)) @filter(%s) { id }

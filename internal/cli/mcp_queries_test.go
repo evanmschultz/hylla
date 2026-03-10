@@ -19,15 +19,29 @@ func TestLatestVersionFilter(t *testing.T) {
 	}
 }
 
+// TestSnapshotVersionFilter verifies active snapshot filtering uses an interval expression.
+func TestSnapshotVersionFilter(t *testing.T) {
+	t.Parallel()
+	if got := snapshotVersionFilter(7); got != "le(version_start, 7) AND ge(version_end, 7)" {
+		t.Fatalf("snapshotVersionFilter(7) = %q", got)
+	}
+	if got := snapshotVersionFilter(0); got != latestVersionFilter() {
+		t.Fatalf("snapshotVersionFilter(0) = %q", got)
+	}
+}
+
 // TestBuildGraphNavQuery_Depth verifies recurse depth translation and filters.
 func TestBuildGraphNavQuery_Depth(t *testing.T) {
 	t.Parallel()
 	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
-	query := buildGraphNavQuery("code.depends_on", false, repoRef, "node", 5, 1)
+	query := buildGraphNavQuery("code.depends_on", false, repoRef, 7, "node", 5, 1)
 	if !strings.Contains(query, "depth: 2") {
 		t.Fatalf("expected recurse depth 2, got %s", query)
 	}
-	if !strings.Contains(query, repoRef.String()) {
+	if !strings.Contains(query, `eq(repo_ref, "repo")`) {
+		t.Fatalf("expected repo_ref filter, got %s", query)
+	}
+	if !strings.Contains(query, `eq(branch, "main")`) {
 		t.Fatalf("expected repo_ref filter, got %s", query)
 	}
 }
@@ -36,11 +50,14 @@ func TestBuildGraphNavQuery_Depth(t *testing.T) {
 func TestBuildNodeFullQuery_IncludesDefinesValueOf(t *testing.T) {
 	t.Parallel()
 	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
-	query := buildNodeFullQuery(repoRef, "node", 3)
+	query := buildNodeFullQuery(repoRef, 7, "node", 3)
 	if !strings.Contains(query, "defines_value_of") {
 		t.Fatalf("expected defines_value_of in query, got %s", query)
 	}
-	if !strings.Contains(query, repoRef.String()) {
+	if !strings.Contains(query, `eq(repo_ref, "repo")`) {
+		t.Fatalf("expected repo_ref filter, got %s", query)
+	}
+	if !strings.Contains(query, `eq(branch, "main")`) {
 		t.Fatalf("expected repo_ref filter, got %s", query)
 	}
 }
@@ -49,7 +66,7 @@ func TestBuildNodeFullQuery_IncludesDefinesValueOf(t *testing.T) {
 func TestBuildRepoOverviewQuery_Metadata(t *testing.T) {
 	t.Parallel()
 	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
-	query := buildRepoOverviewQuery(repoRef, 1, false)
+	query := buildRepoOverviewQuery(repoRef, 7, 1, false)
 	if !strings.Contains(query, "ingest_snapshot") {
 		t.Fatalf("expected ingest_snapshot field, got %s", query)
 	}
@@ -68,7 +85,7 @@ func TestBuildRepoOverviewQuery_Metadata(t *testing.T) {
 func TestBuildVectorSearchQuery_TypeFilter(t *testing.T) {
 	t.Parallel()
 	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
-	query, err := buildVectorSearchQuery("code.Block", "summary_embedding", repoRef, 5, []float32{0.1, 0.2})
+	query, err := buildVectorSearchQuery("code.Block", "summary_embedding", repoRef, 7, 5, []float32{0.1, 0.2})
 	if err != nil {
 		t.Fatalf("buildVectorSearchQuery: %v", err)
 	}

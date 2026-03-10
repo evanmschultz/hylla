@@ -126,17 +126,25 @@ func TestInspectScreen_StartInspect(t *testing.T) {
 	_ = screen.View()
 }
 
-// TestInspectVersionScreen_SelectHead exercises version selection.
-func TestInspectVersionScreen_SelectHead(t *testing.T) {
+// TestInspectVersionScreen_SelectCommit exercises commit selection.
+func TestInspectVersionScreen_SelectCommit(t *testing.T) {
 	t.Parallel()
 	service := newStubServiceForTUI(t)
-	info := RepoVersionOptions{Versioned: true, LatestRelease: "v0.1.0", LatestSemver: "v0.1.0"}
+	info := RepoVersionOptions{
+		Versioned:     false,
+		DefaultBranch: "main",
+		BranchOptions: []RepoBranchOption{{Name: "main", Display: "main (default)"}},
+		CommitOptions: []RepoCommitOption{{Hash: "abc1234", Display: "abc1234 latest"}},
+	}
 	screen := newInspectVersionScreen(service, InspectPlan{RepoURL: "https://github.com/org/repo.git"}, info, "", false).(*inspectVersionScreen)
 	_ = screen.ID()
 	_ = screen.Init()
 	_ = screen.Help()
 	screen.SetSize(80, 24)
-	screen.choice = "head"
+	screen.choice = "main"
+	screen.form.State = huh.StateCompleted
+	screen.Update(nil)
+	screen.commitChoice = "commit:abc1234"
 	screen.form.State = huh.StateCompleted
 	screen.Update(nil)
 	_ = screen.View()

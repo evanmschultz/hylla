@@ -79,7 +79,7 @@ func TestResolveEnrichmentIDs_UsesBatch(t *testing.T) {
 		},
 		Projects: []core.Project{{ID: "project:example.com/test"}},
 	}
-	blocks, packages, projects, err := resolveEnrichmentIDs(context.Background(), &stubStorage{}, core.RepoRef{RepoID: "example.com/test"}, 0, batch)
+	blocks, packages, projects, err := resolveEnrichmentIDs(context.Background(), &stubStorage{}, core.RepoRef{RepoID: "example.com/test"}, 0, batch, false)
 	if err != nil {
 		t.Fatalf("resolveEnrichmentIDs: %v", err)
 	}
@@ -91,5 +91,22 @@ func TestResolveEnrichmentIDs_UsesBatch(t *testing.T) {
 	}
 	if len(projects) != 1 || projects[0] != "project:example.com/test" {
 		t.Fatalf("unexpected project IDs: %v", projects)
+	}
+}
+
+// TestResolveEnrichmentIDs_NoFallback verifies empty batches do not trigger full snapshot lookups by default.
+func TestResolveEnrichmentIDs_NoFallback(t *testing.T) {
+	storage := &stubStorage{
+		queryResponse: []byte(`{"data":{"blocks":[{"id":"b1"}]}}`),
+	}
+	blocks, packages, projects, err := resolveEnrichmentIDs(context.Background(), storage, core.RepoRef{RepoID: "example.com/test", Branch: "main"}, 2, core.StructuralBatch{}, false)
+	if err != nil {
+		t.Fatalf("resolveEnrichmentIDs: %v", err)
+	}
+	if len(blocks)+len(packages)+len(projects) != 0 {
+		t.Fatalf("expected empty IDs without fallback, got blocks=%v packages=%v projects=%v", blocks, packages, projects)
+	}
+	if storage.lastQuery != "" {
+		t.Fatalf("expected no snapshot query when fallback is disabled")
 	}
 }

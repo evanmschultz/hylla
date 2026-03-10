@@ -23,8 +23,9 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 	if err != nil {
 		return core.RepoMetadata{}, false, err
 	}
+	filter := joinFilterClauses("type(repo.Metadata)", repoBranchFilter(repoRef))
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(type(repo.Metadata)) {
+		q(func: eq(repo_ref, %q)) @filter(%s) {
 			repo_id
 			branch
 			repo_ref
@@ -55,7 +56,7 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 			enrichment_started_at
 			enrichment_ended_at
 		}
-	}`, repoRef.String())
+	}`, repoRefValue(repoRef), filter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return core.RepoMetadata{}, false, fmt.Errorf("query repo metadata: %w", err)
@@ -173,9 +174,10 @@ func (s *Storage) UpsertRepoMetadata(ctx context.Context, metadata core.RepoMeta
 	if err != nil {
 		return err
 	}
+	filter := joinFilterClauses("type(repo.Metadata)", repoBranchFilter(metadata.RepoRef))
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(type(repo.Metadata)) { uid }
-	}`, metadata.RepoRef.String())
+		q(func: eq(repo_ref, %q)) @filter(%s) { uid }
+	}`, repoRefValue(metadata.RepoRef), filter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query repo metadata: %w", err)
@@ -415,11 +417,16 @@ func (s *Storage) ClearRunID(ctx context.Context, repoRef core.RepoRef, runID st
 	if err != nil {
 		return err
 	}
+	filter := joinFilterClauses(
+		fmt.Sprintf("eq(run_id, %q)", runID),
+		"(type(code.Project) OR type(code.Package) OR type(code.Block))",
+		repoBranchFilter(repoRef),
+	)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(eq(run_id, %q) AND (type(code.Project) OR type(code.Package) OR type(code.Block))) {
+		q(func: eq(repo_ref, %q)) @filter(%s) {
 			uid
 		}
-	}`, repoRef.String(), runID)
+	}`, repoRefValue(repoRef), filter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query run nodes: %w", err)
@@ -467,8 +474,12 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.RepoRef, target co
 	if err != nil {
 		return err
 	}
+	filter := joinFilterClauses(
+		"(type(code.Project) OR type(code.Package) OR type(code.Block))",
+		repoBranchFilter(source),
+	)
 	query := fmt.Sprintf(`{
-		nodes(func: eq(repo_ref, %q)) @filter(type(code.Project) OR type(code.Package) OR type(code.Block)) {
+		nodes(func: eq(repo_ref, %q)) @filter(%s) {
 			uid
 			dgraph.type
 			repo_id
@@ -529,7 +540,7 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.RepoRef, target co
 			code.depends_on_package @facets { uid id }
 			code.defines_value_of @facets { uid id }
 		}
-	}`, source.String())
+	}`, repoRefValue(source), filter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query branch nodes: %w", err)
@@ -758,11 +769,15 @@ func (s *Storage) DeleteBranch(ctx context.Context, repoRef core.RepoRef) error 
 	if err != nil {
 		return err
 	}
+	filter := joinFilterClauses(
+		"(type(code.Project) OR type(code.Package) OR type(code.Block) OR type(repo.Metadata) OR type(ingest.Task))",
+		repoBranchFilter(repoRef),
+	)
 	query := fmt.Sprintf(`{
-		nodes(func: eq(repo_ref, %q)) @filter(type(code.Project) OR type(code.Package) OR type(code.Block) OR type(repo.Metadata) OR type(ingest.Task)) {
+		nodes(func: eq(repo_ref, %q)) @filter(%s) {
 			uid
 		}
-	}`, repoRef.String())
+	}`, repoRefValue(repoRef), filter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query branch delete: %w", err)
