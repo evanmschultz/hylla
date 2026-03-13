@@ -64,31 +64,35 @@ func (s *stubLogBuffer) ConsumeChanged() bool {
 
 // stubService implements Service for unit tests.
 type stubService struct {
-	config           core.Config
-	dgraphContainers []DgraphContainer
-	dgraphOptions    []GraphOption
-	mcpOptions       []GraphOption
-	mcpInstances     []MCPInstance
-	inspectInstances []InspectInstance
-	startDgraphErr   error
-	startMCPFn       func(MCPOptions) (*MCPInstance, error)
-	startInspectFn   func(InspectPlan) (*InspectInstance, error)
-	resolveVersionFn func(string, string, string) (RepoVersionOptions, error)
-	resolveCommitsFn func(string, string, string, int) ([]RepoCommitOption, error)
-	knownReposFn     func() ([]KnownGitHubRepoOption, error)
-	llmConfigReport  string
-	searchFn         func(SearchRequest) ([]SearchResult, error)
-	chatFn           func(ChatRequest) (string, error)
-	mcpChatFn        func(MCPChatRequest) (string, error)
-	envPath          string
-	envEntries       map[string]string
-	upsertEnvErr     error
-	stopMCPFn        func(string) error
-	dismissMCPFn     func(string) error
-	stopInspectFn    func(string) error
-	dismissInspectFn func(string) error
-	saveSettingsFn   func(TUISettingsPatch) error
-	savedSettings    []TUISettingsPatch
+	config              core.Config
+	dgraphContainers    []DgraphContainer
+	dgraphOptions       []GraphOption
+	mcpOptions          []GraphOption
+	mcpInstances        []MCPInstance
+	inspectInstances    []InspectInstance
+	startDgraphErr      error
+	startMCPFn          func(MCPOptions) (*MCPInstance, error)
+	startInspectFn      func(InspectPlan) (*InspectInstance, error)
+	resolveVersionFn    func(string, string, string) (RepoVersionOptions, error)
+	resolveCommitsFn    func(string, string, string, int) ([]RepoCommitOption, error)
+	knownReposFn        func() ([]KnownGitHubRepoOption, error)
+	repoDeleteOptionsFn func() ([]RepoDeleteOption, error)
+	repoDeletePreviewFn func(string) (RepoDeletePreview, error)
+	deleteRepoBranchFn  func(string, string) error
+	deleteRepoFn        func(string) error
+	llmConfigReport     string
+	searchFn            func(SearchRequest) ([]SearchResult, error)
+	chatFn              func(ChatRequest) (string, error)
+	mcpChatFn           func(MCPChatRequest) (string, error)
+	envPath             string
+	envEntries          map[string]string
+	upsertEnvErr        error
+	stopMCPFn           func(string) error
+	dismissMCPFn        func(string) error
+	stopInspectFn       func(string) error
+	dismissInspectFn    func(string) error
+	saveSettingsFn      func(TUISettingsPatch) error
+	savedSettings       []TUISettingsPatch
 }
 
 // Config returns the stub configuration.
@@ -298,6 +302,57 @@ func (s *stubService) KnownGitHubRepoInputs(_ context.Context) ([]KnownGitHubRep
 		return s.knownReposFn()
 	}
 	return nil, nil
+}
+
+// RepoDeleteOptions returns stubbed repo delete picker rows.
+func (s *stubService) RepoDeleteOptions(_ context.Context) ([]RepoDeleteOption, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if s.repoDeleteOptionsFn != nil {
+		return s.repoDeleteOptionsFn()
+	}
+	return nil, nil
+}
+
+// RepoDeletePreview returns stubbed repo delete confirmation data.
+func (s *stubService) RepoDeletePreview(_ context.Context, repoID string) (RepoDeletePreview, error) {
+	if s == nil {
+		return RepoDeletePreview{}, errors.New("service unavailable")
+	}
+	if s.repoDeletePreviewFn != nil {
+		return s.repoDeletePreviewFn(repoID)
+	}
+	return RepoDeletePreview{
+		RepoID:        repoID,
+		DefaultBranch: "main",
+		HasRepoIndex:  true,
+		Branches: []RepoDeleteBranch{
+			{Name: "main", Display: "main", CurrentSnapshot: 1, LastProcessedCommit: "abc1234"},
+		},
+	}, nil
+}
+
+// DeleteRepoBranch records a stub branch deletion request.
+func (s *stubService) DeleteRepoBranch(_ context.Context, repoID string, branch string) error {
+	if s == nil {
+		return errors.New("service unavailable")
+	}
+	if s.deleteRepoBranchFn != nil {
+		return s.deleteRepoBranchFn(repoID, branch)
+	}
+	return nil
+}
+
+// DeleteRepo records a stub repo deletion request.
+func (s *stubService) DeleteRepo(_ context.Context, repoID string) error {
+	if s == nil {
+		return errors.New("service unavailable")
+	}
+	if s.deleteRepoFn != nil {
+		return s.deleteRepoFn(repoID)
+	}
+	return nil
 }
 
 // LLMConfigReport returns a stubbed LLM config report.

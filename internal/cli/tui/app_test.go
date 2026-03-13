@@ -60,6 +60,55 @@ func TestAppUpdate_OpenWorkspaceManageProcesses(t *testing.T) {
 	}
 }
 
+// TestAppUpdate_OpenRepoDelete verifies Home remove action opens the repo delete screen.
+func TestAppUpdate_OpenRepoDelete(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.repoDeleteOptionsFn = func() ([]RepoDeleteOption, error) {
+		return []RepoDeleteOption{{RepoID: "github.com/acme/project", Display: "acme/project", BranchCount: 2, DefaultBranch: "main"}}, nil
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	_, cmd := app.handleHomeMenuChoice(modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenRepoDelete})
+	runAppCmd(t, app, cmd, 0)
+	if _, ok := app.screen.(*repoDeleteScreen); !ok {
+		t.Fatalf("expected repo delete screen, got %T", app.screen)
+	}
+}
+
+// TestAppUpdate_BackFromRepoDeleteConfirm verifies app-level Esc routes through the repo delete back handler before popping history.
+func TestAppUpdate_BackFromRepoDeleteConfirm(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.repoDeleteOptionsFn = func() ([]RepoDeleteOption, error) {
+		return []RepoDeleteOption{{RepoID: "github.com/acme/project", Display: "acme/project", BranchCount: 2, DefaultBranch: "main"}}, nil
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	repoDelete := newRepoDeleteScreen(service).(*repoDeleteScreen)
+	repoDelete.phase = repoDeletePhaseConfirm
+	repoDelete.preview = RepoDeletePreview{RepoID: "github.com/acme/project"}
+
+	_, cmd := app.Update(pushScreenMsg{screen: repoDelete})
+	runAppCmd(t, app, cmd, 0)
+	_, cmd = app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	runAppCmd(t, app, cmd, 0)
+
+	screen, ok := app.screen.(*repoDeleteScreen)
+	if !ok {
+		t.Fatalf("expected repo delete screen to remain active, got %T", app.screen)
+	}
+	if screen.phase != repoDeletePhaseScopePicker {
+		t.Fatalf("phase = %v, want scope picker", screen.phase)
+	}
+}
+
 // TestAppUpdate_ShowWorkspaceStatus verifies Home status action routes to workspace process logs.
 func TestAppUpdate_ShowWorkspaceStatus(t *testing.T) {
 	t.Parallel()

@@ -244,7 +244,7 @@ func TestTUIService_KnownGitHubRepoInputs(t *testing.T) {
 	storage := &stubStorage{
 		queryResponse: []byte(`{"data":{
 			"indexes":[{"repo_id":"github.com/acme/project","default_branch":"main"},{"repo_id":"github.com/zed/tooling","default_branch":"main"}],
-			"metadata":[{"repo_id":"github.com/acme/project","repo_branch":"release/v1"},{"repo_id":"gitlab.com/acme/project","repo_branch":"main"}]
+			"metadata":[{"repo_id":"github.com/acme/project","branch":"release/v1"},{"repo_id":"gitlab.com/acme/project","branch":"main"}]
 		}}`),
 	}
 	service := newTUIService(&Runner{storage: storage})
@@ -274,7 +274,7 @@ func TestTUIService_KnownGitHubRepoInputs_FallbackHasRepoID(t *testing.T) {
 	storage := &stubStorage{
 		queryResponses: [][]byte{
 			[]byte(`{"data":{"indexes":[{"repo_id":"github.com/acme/project","default_branch":"main"}],"metadata":[]}}`),
-			[]byte(`{"data":{"refs":[{"repo_id":"github.com/acme/project","repo_branch":"main"},{"repo_id":"github.com/zed/tooling","repo_branch":"release/v2"},{"repo_id":"gitlab.com/alt/repo","repo_branch":"main"}]}}`),
+			[]byte(`{"data":{"refs":[{"repo_id":"github.com/acme/project","branch":"main"},{"repo_id":"github.com/zed/tooling","branch":"release/v2"},{"repo_id":"gitlab.com/alt/repo","branch":"main"}]}}`),
 		},
 	}
 	service := newTUIService(&Runner{storage: storage})
@@ -300,6 +300,593 @@ func TestTUIService_KnownGitHubRepoInputs_FallbackHasRepoID(t *testing.T) {
 	}
 	if !foundNonGitHub {
 		t.Fatalf("expected fallback to include non-github repo_id row, got %#v", options)
+	}
+}
+
+// TestTUIService_RepoDeleteOptions verifies repo delete rows include all repo IDs with branch counts.
+func TestTUIService_RepoDeleteOptions(t *testing.T) {
+	storage := &stubStorage{
+		queryResponse: []byte(`{"data":{
+			"indexes":[
+				{"repo_id":"github.com/acme/project","default_branch":"main","index_json":"{\"RepoID\":\"github.com/acme/project\",\"DefaultBranch\":\"main\",\"Branches\":[{\"RepoRef\":{\"RepoID\":\"github.com/acme/project\",\"Branch\":\"main\"}},{\"RepoRef\":{\"RepoID\":\"github.com/acme/project\",\"Branch\":\"release/v1\"}}]}"},
+				{"repo_id":"charm.land/fang/v2","default_branch":"main","index_json":"{\"RepoID\":\"charm.land/fang/v2\",\"DefaultBranch\":\"main\",\"Branches\":[{\"RepoRef\":{\"RepoID\":\"charm.land/fang/v2\",\"Branch\":\"main\"}}]}"}
+			],
+			"metadata":[
+				{"repo_id":"github.com/acme/project","branch":"release/v1"},
+				{"repo_id":"gitlab.com/acme/project","branch":"main"}
+			]
+		}}`),
+	}
+	service := newTUIService(&Runner{storage: storage})
+	options, err := service.RepoDeleteOptions(context.Background())
+	if err != nil {
+		t.Fatalf("RepoDeleteOptions: %v", err)
+	}
+	if len(options) != 3 {
+		t.Fatalf("options len = %d, want 3", len(options))
+	}
+	optionsByRepoID := make(map[string]tui.RepoDeleteOption, len(options))
+	for _, option := range options {
+		optionsByRepoID[option.RepoID] = option
+	}
+	githubOption, ok := optionsByRepoID["github.com/acme/project"]
+	if !ok || githubOption.BranchCount != 2 {
+		t.Fatalf("github option = %#v, want github.com/acme/project with 2 branches", githubOption)
+	}
+	if githubOption.Display != "acme/project" || githubOption.DefaultBranch != "main" {
+		t.Fatalf("github option display/default = %#v, want acme/project main", githubOption)
+	}
+	gitlabOption, ok := optionsByRepoID["gitlab.com/acme/project"]
+	if !ok || gitlabOption.BranchCount != 1 {
+		t.Fatalf("gitlab option = %#v, want gitlab.com/acme/project with 1 branch", gitlabOption)
+	}
+	if gitlabOption.Display != "gitlab.com/acme/project" {
+		t.Fatalf("gitlab option display = %q, want gitlab.com/acme/project", gitlabOption.Display)
+	}
+	fangOption, ok := optionsByRepoID["charm.land/fang/v2"]
+	if !ok {
+		t.Fatalf("expected charm.land/fang/v2 option in %#v", options)
+	}
+	if fangOption.DefaultBranch != "main" {
+		t.Fatalf("fang option default branch = %q, want main", fangOption.DefaultBranch)
+	}
+}
+
+// TestTUIService_RepoDeleteOptions_CountsLegacyLineages verifies mixed repos count legacy unscoped lineages in picker metadata.
+func TestTUIService_RepoDeleteOptions_CountsLegacyLineages(t *testing.T) {
+	t.Parallel()
+	storage := &stubStorage{
+		queryResponse: []byte(`{"data":{
+			"indexes":[
+				{"repo_id":"github.com/charmbracelet/x","default_branch":"main","index_json":"{\"RepoID\":\"github.com/charmbracelet/x\",\"DefaultBranch\":\"main\",\"Branches\":[{\"RepoRef\":{\"RepoID\":\"github.com/charmbracelet/x\",\"Branch\":\"main\"}},{\"RepoRef\":{\"RepoID\":\"github.com/charmbracelet/x\",\"Branch\":\"\"}}]}"}
+			],
+			"metadata":[]
+		}}`),
+	}
+	service := newTUIService(&Runner{storage: storage})
+	options, err := service.RepoDeleteOptions(context.Background())
+	if err != nil {
+		t.Fatalf("RepoDeleteOptions mixed legacy: %v", err)
+	}
+	if len(options) != 1 {
+		t.Fatalf("options len = %d, want 1", len(options))
+	}
+	if options[0].BranchCount != 2 {
+		t.Fatalf("BranchCount = %d, want 2", options[0].BranchCount)
+	}
+}
+
+// TestTUIService_RepoDeleteOptions_FallbackHasRepoID verifies sparse repo rows still appear in the delete picker.
+func TestTUIService_RepoDeleteOptions_FallbackHasRepoID(t *testing.T) {
+	storage := &stubStorage{
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"indexes":[{"repo_id":"github.com/acme/project","default_branch":"main","index_json":"{\"RepoID\":\"github.com/acme/project\",\"DefaultBranch\":\"main\",\"Branches\":[{\"RepoRef\":{\"RepoID\":\"github.com/acme/project\",\"Branch\":\"main\"}}]}"}],"metadata":[]}}`),
+			[]byte(`{"data":{"refs":[{"repo_id":"github.com/acme/project","branch":"main","default_branch":"main"},{"repo_id":"gitlab.com/acme/project","branch":"main","default_branch":"main"}]}}`),
+		},
+	}
+	service := newTUIService(&Runner{storage: storage})
+	options, err := service.RepoDeleteOptions(context.Background())
+	if err != nil {
+		t.Fatalf("RepoDeleteOptions fallback: %v", err)
+	}
+	if len(options) != 2 {
+		t.Fatalf("options len = %d, want 2", len(options))
+	}
+	foundGitLab := false
+	for _, option := range options {
+		if option.RepoID == "gitlab.com/acme/project" {
+			foundGitLab = true
+			break
+		}
+	}
+	if !foundGitLab {
+		t.Fatalf("expected fallback option for gitlab.com/acme/project in %#v", options)
+	}
+}
+
+// TestTUIService_RepoDeleteOptions_FallbackStillRunsWithMultipleIndexedRepos verifies sparse repos are not masked once more than one indexed repo exists.
+func TestTUIService_RepoDeleteOptions_FallbackStillRunsWithMultipleIndexedRepos(t *testing.T) {
+	storage := &stubStorage{
+		queryResponses: [][]byte{
+			[]byte(`{"data":{
+				"indexes":[
+					{"repo_id":"github.com/acme/project","default_branch":"main","index_json":"{\"RepoID\":\"github.com/acme/project\",\"DefaultBranch\":\"main\",\"Branches\":[{\"RepoRef\":{\"RepoID\":\"github.com/acme/project\",\"Branch\":\"main\"}}]}"},
+					{"repo_id":"charm.land/fang/v2","default_branch":"main","index_json":"{\"RepoID\":\"charm.land/fang/v2\",\"DefaultBranch\":\"main\",\"Branches\":[{\"RepoRef\":{\"RepoID\":\"charm.land/fang/v2\",\"Branch\":\"main\"}}]}"}
+				],
+				"metadata":[]
+			}}`),
+			[]byte(`{"data":{"refs":[
+				{"repo_id":"github.com/acme/project","branch":"main","default_branch":"main"},
+				{"repo_id":"charm.land/fang/v2","branch":"main","default_branch":"main"},
+				{"repo_id":"gitlab.com/acme/project","branch":"main","default_branch":"main"}
+			]}}`),
+		},
+	}
+	service := newTUIService(&Runner{storage: storage})
+	options, err := service.RepoDeleteOptions(context.Background())
+	if err != nil {
+		t.Fatalf("RepoDeleteOptions fallback with multiple indexed repos: %v", err)
+	}
+	if len(options) != 3 {
+		t.Fatalf("options len = %d, want 3", len(options))
+	}
+	foundGitLab := false
+	for _, option := range options {
+		if option.RepoID == "gitlab.com/acme/project" {
+			foundGitLab = true
+			break
+		}
+	}
+	if !foundGitLab {
+		t.Fatalf("expected sparse gitlab.com/acme/project option in %#v", options)
+	}
+}
+
+// TestTUIService_RepoDeletePreview verifies branch preview merges index and metadata branches.
+func TestTUIService_RepoDeletePreview(t *testing.T) {
+	storage := &stubStorage{
+		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
+			"github.com/acme/project": {
+				ok: true,
+				index: core.RepoIndex{
+					RepoID:        "github.com/acme/project",
+					DefaultBranch: "main",
+					Branches: []core.RepoIndexBranch{
+						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}, CurrentSnapshot: 7, LastProcessedCommit: "abc1234"},
+					},
+				},
+			},
+		},
+		queryResponse: []byte(`{"data":{"metadata":[
+			{"repo_id":"github.com/acme/project","branch":"main"},
+			{"repo_id":"github.com/acme/project","branch":"release/v1"}
+		]}}`),
+	}
+	service := newTUIService(&Runner{storage: storage})
+	preview, err := service.RepoDeletePreview(context.Background(), "github.com/acme/project")
+	if err != nil {
+		t.Fatalf("RepoDeletePreview: %v", err)
+	}
+	if !preview.HasRepoIndex {
+		t.Fatalf("expected repo index to be present")
+	}
+	if preview.DefaultBranch != "main" {
+		t.Fatalf("DefaultBranch = %q, want main", preview.DefaultBranch)
+	}
+	if len(preview.Branches) != 2 {
+		t.Fatalf("Branches len = %d, want 2", len(preview.Branches))
+	}
+	if preview.Branches[0].Name != "main" || preview.Branches[0].CurrentSnapshot != 7 {
+		t.Fatalf("Branches[0] = %#v, want main snapshot 7", preview.Branches[0])
+	}
+	if preview.Branches[1].Name != "release/v1" {
+		t.Fatalf("Branches[1] = %#v, want release/v1", preview.Branches[1])
+	}
+	if preview.Branches[0].Display != "main" {
+		t.Fatalf("Branches[0] display = %q, want main", preview.Branches[0].Display)
+	}
+}
+
+// TestTUIService_RepoDeletePreview_MetadataOnly verifies metadata-only repos still produce a delete preview.
+func TestTUIService_RepoDeletePreview_MetadataOnly(t *testing.T) {
+	storage := &stubStorage{
+		queryResponse: []byte(`{"data":{"metadata":[
+			{"repo_id":"github.com/acme/project","branch":"feature/a"},
+			{"repo_id":"github.com/acme/project","branch":"main"}
+		]}}`),
+	}
+	service := newTUIService(&Runner{storage: storage})
+	preview, err := service.RepoDeletePreview(context.Background(), "github.com/acme/project")
+	if err != nil {
+		t.Fatalf("RepoDeletePreview metadata-only: %v", err)
+	}
+	if preview.HasRepoIndex {
+		t.Fatalf("expected metadata-only preview without repo index")
+	}
+	if preview.DefaultBranch != "" {
+		t.Fatalf("DefaultBranch = %q, want empty", preview.DefaultBranch)
+	}
+	if len(preview.Branches) != 2 {
+		t.Fatalf("Branches len = %d, want 2", len(preview.Branches))
+	}
+	if preview.Branches[0].Name != "feature/a" {
+		t.Fatalf("Branches[0] = %#v, want feature/a", preview.Branches[0])
+	}
+	if preview.Branches[1].Name != "main" {
+		t.Fatalf("Branches[1] = %#v, want main", preview.Branches[1])
+	}
+}
+
+// TestTUIService_RepoDeletePreview_LegacyUnscoped verifies empty-branch legacy metadata is exposed as a removable lineage.
+func TestTUIService_RepoDeletePreview_LegacyUnscoped(t *testing.T) {
+	storage := &stubStorage{
+		queryResponse: []byte(`{"data":{"metadata":[
+			{"repo_id":"github.com/charmbracelet/x","branch":""}
+		]}}`),
+	}
+	service := newTUIService(&Runner{storage: storage})
+	preview, err := service.RepoDeletePreview(context.Background(), "github.com/charmbracelet/x")
+	if err != nil {
+		t.Fatalf("RepoDeletePreview legacy: %v", err)
+	}
+	if len(preview.Branches) != 1 {
+		t.Fatalf("Branches len = %d, want 1", len(preview.Branches))
+	}
+	if preview.LegacyUnscopedCount != 1 {
+		t.Fatalf("LegacyUnscopedCount = %d, want 1", preview.LegacyUnscopedCount)
+	}
+	if !preview.Branches[0].LegacyUnscoped {
+		t.Fatalf("expected legacy unscoped branch, got %#v", preview.Branches[0])
+	}
+	if preview.Branches[0].Display != "(legacy unscoped repo_ref)" {
+		t.Fatalf("Display = %q, want legacy label", preview.Branches[0].Display)
+	}
+}
+
+// TestTUIService_RepoDeletePreview_FallbackRefs verifies preview can still load sparse repos discovered through repo-id fallback rows.
+func TestTUIService_RepoDeletePreview_FallbackRefs(t *testing.T) {
+	t.Parallel()
+	storage := &stubStorage{
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"metadata":[]}}`),
+			[]byte(`{"data":{"refs":[{"repo_id":"github.com/charmbracelet/x","branch":"","default_branch":"main"}]}}`),
+		},
+	}
+	service := newTUIService(&Runner{storage: storage})
+	preview, err := service.RepoDeletePreview(context.Background(), "github.com/charmbracelet/x")
+	if err != nil {
+		t.Fatalf("RepoDeletePreview fallback refs: %v", err)
+	}
+	if preview.DefaultBranch != "main" {
+		t.Fatalf("DefaultBranch = %q, want main", preview.DefaultBranch)
+	}
+	if len(preview.Branches) != 1 || !preview.Branches[0].LegacyUnscoped {
+		t.Fatalf("Branches = %#v, want one legacy unscoped lineage", preview.Branches)
+	}
+}
+
+// TestTUIService_DeleteRepo verifies repo deletion removes each branch then the repo index.
+func TestTUIService_DeleteRepo(t *testing.T) {
+	storage := &stubStorage{
+		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
+			"github.com/acme/project": {
+				ok: true,
+				index: core.RepoIndex{
+					RepoID:        "github.com/acme/project",
+					DefaultBranch: "main",
+					Branches: []core.RepoIndexBranch{
+						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
+						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "release/v1"}},
+					},
+				},
+			},
+		},
+		queryResponse: []byte(`{"data":{"metadata":[
+			{"repo_id":"github.com/acme/project","branch":"main"},
+			{"repo_id":"github.com/acme/project","branch":"release/v1"}
+		]}}`),
+	}
+	service := newTUIService(&Runner{
+		storage: storage,
+		logger:  &stubLogger{},
+		config:  core.Config{Dgraph: core.DgraphConfig{Addr: "localhost:9080"}},
+	})
+	if err := service.DeleteRepo(context.Background(), "github.com/acme/project"); err != nil {
+		t.Fatalf("DeleteRepo: %v", err)
+	}
+	if len(storage.deleteBranchCalls) != 2 {
+		t.Fatalf("deleteBranchCalls len = %d, want 2", len(storage.deleteBranchCalls))
+	}
+	if storage.deleteBranchCalls[0].String() != "github.com/acme/project@main" {
+		t.Fatalf("deleteBranchCalls[0] = %s, want main", storage.deleteBranchCalls[0].String())
+	}
+	if storage.deleteBranchCalls[1].String() != "github.com/acme/project@release/v1" {
+		t.Fatalf("deleteBranchCalls[1] = %s, want release/v1", storage.deleteBranchCalls[1].String())
+	}
+	if len(storage.deleteRepoIndexCalls) != 1 || storage.deleteRepoIndexCalls[0] != "github.com/acme/project" {
+		t.Fatalf("deleteRepoIndexCalls = %#v, want github.com/acme/project", storage.deleteRepoIndexCalls)
+	}
+}
+
+// TestTUIService_DeleteRepo_LogsAuditClean verifies successful deletes log the clean audit result.
+func TestTUIService_DeleteRepo_LogsAuditClean(t *testing.T) {
+	t.Parallel()
+	logger := &recordingLogger{}
+	storage := &stubStorage{
+		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
+			"github.com/acme/project": {
+				ok: true,
+				index: core.RepoIndex{
+					RepoID:        "github.com/acme/project",
+					DefaultBranch: "main",
+					Branches: []core.RepoIndexBranch{
+						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
+					},
+				},
+			},
+		},
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"metadata":[{"repo_id":"github.com/acme/project","branch":"main"}]}}`),
+			[]byte(`{"data":{
+				"repo_index":[{"count":0}],
+				"repo_metadata":[{"count":0}],
+				"code_projects":[{"count":0}],
+				"code_packages":[{"count":0}],
+				"code_blocks":[{"count":0}],
+				"ingest_tasks":[{"count":0}],
+				"unexpected_repo_ref":[{"count":0}],
+				"unexpected_repo_id":[{"count":0}]
+			}}`),
+		},
+	}
+	service := newTUIService(&Runner{
+		storage: storage,
+		logger:  logger,
+		config:  core.Config{Dgraph: core.DgraphConfig{Addr: "localhost:9080"}},
+	})
+	if err := service.DeleteRepo(context.Background(), "github.com/acme/project"); err != nil {
+		t.Fatalf("DeleteRepo: %v", err)
+	}
+	foundAuditClean := false
+	for _, entry := range logger.entries {
+		if entry.level == "info" && entry.message == "tui repo delete audit clean" {
+			foundAuditClean = true
+			break
+		}
+	}
+	if !foundAuditClean {
+		t.Fatalf("expected info log for clean delete audit, got %#v", logger.entries)
+	}
+}
+
+// TestTUIService_DeleteRepo_AuditFailure verifies repo deletion fails when the cleanup audit finds leftovers.
+func TestTUIService_DeleteRepo_AuditFailure(t *testing.T) {
+	t.Parallel()
+	logger := &recordingLogger{}
+	storage := &stubStorage{
+		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
+			"github.com/acme/project": {
+				ok: true,
+				index: core.RepoIndex{
+					RepoID:        "github.com/acme/project",
+					DefaultBranch: "main",
+					Branches: []core.RepoIndexBranch{
+						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
+					},
+				},
+			},
+		},
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"metadata":[{"repo_id":"github.com/acme/project","branch":"main"}]}}`),
+			[]byte(`{"data":{
+				"repo_index":[{"count":0}],
+				"repo_metadata":[{"count":0}],
+				"code_projects":[{"count":0}],
+				"code_packages":[{"count":0}],
+				"code_blocks":[{"count":1}],
+				"ingest_tasks":[{"count":0}],
+				"unexpected_repo_ref":[{"count":0}],
+				"unexpected_repo_id":[{"count":0}]
+			}}`),
+		},
+	}
+	service := newTUIService(&Runner{
+		storage: storage,
+		logger:  logger,
+		config:  core.Config{Dgraph: core.DgraphConfig{Addr: "localhost:9080"}},
+	})
+	err := service.DeleteRepo(context.Background(), "github.com/acme/project")
+	if err == nil {
+		t.Fatalf("expected audit failure")
+	}
+	var auditErr *tui.RepoDeleteAuditError
+	if !errors.As(err, &auditErr) {
+		t.Fatalf("expected RepoDeleteAuditError, got %T", err)
+	}
+	if auditErr.Report.RemainingCount != 1 {
+		t.Fatalf("remaining count = %d, want 1", auditErr.Report.RemainingCount)
+	}
+	if logger.countLevel("warn") == 0 {
+		t.Fatalf("expected warn log entry for failed delete audit, got %#v", logger.entries)
+	}
+}
+
+// TestTUIService_DeleteRepo_FallbackRefs verifies repo deletion falls back to repo-scoped refs when metadata is absent.
+func TestTUIService_DeleteRepo_FallbackRefs(t *testing.T) {
+	t.Parallel()
+	storage := &stubStorage{
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"metadata":[]}}`),
+			[]byte(`{"data":{"refs":[{"repo_id":"github.com/charmbracelet/x","branch":""}]}}`),
+		},
+	}
+	service := newTUIService(&Runner{
+		storage: storage,
+		logger:  &stubLogger{},
+		config:  core.Config{Dgraph: core.DgraphConfig{Addr: "localhost:9080"}},
+	})
+	if err := service.DeleteRepo(context.Background(), "github.com/charmbracelet/x"); err != nil {
+		t.Fatalf("DeleteRepo fallback refs: %v", err)
+	}
+	if len(storage.deleteBranchCalls) != 1 {
+		t.Fatalf("deleteBranchCalls len = %d, want 1", len(storage.deleteBranchCalls))
+	}
+	if storage.deleteBranchCalls[0].String() != "github.com/charmbracelet/x" {
+		t.Fatalf("deleteBranchCalls[0] = %s, want legacy unscoped repo ref", storage.deleteBranchCalls[0].String())
+	}
+}
+
+// TestTUIService_DeleteRepoBranch verifies branch-only deletion removes one lineage.
+func TestTUIService_DeleteRepoBranch(t *testing.T) {
+	storage := &stubStorage{
+		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
+			"github.com/acme/project": {
+				ok: true,
+				index: core.RepoIndex{
+					RepoID:        "github.com/acme/project",
+					DefaultBranch: "main",
+					Branches: []core.RepoIndexBranch{
+						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
+						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "release/v1"}},
+					},
+				},
+			},
+		},
+		queryResponse: []byte(`{"data":{"metadata":[
+			{"repo_id":"github.com/acme/project","branch":"main"},
+			{"repo_id":"github.com/acme/project","branch":"release/v1"}
+		]}}`),
+	}
+	service := newTUIService(&Runner{
+		storage: storage,
+		logger:  &stubLogger{},
+		config:  core.Config{Dgraph: core.DgraphConfig{Addr: "localhost:9080"}},
+	})
+	if err := service.DeleteRepoBranch(context.Background(), "github.com/acme/project", "release/v1"); err != nil {
+		t.Fatalf("DeleteRepoBranch: %v", err)
+	}
+	if len(storage.deleteBranchCalls) != 1 {
+		t.Fatalf("deleteBranchCalls len = %d, want 1", len(storage.deleteBranchCalls))
+	}
+	if storage.deleteBranchCalls[0].String() != "github.com/acme/project@release/v1" {
+		t.Fatalf("deleteBranchCalls[0] = %s, want release/v1", storage.deleteBranchCalls[0].String())
+	}
+	if len(storage.deleteRepoIndexCalls) != 0 {
+		t.Fatalf("deleteRepoIndexCalls = %#v, want none", storage.deleteRepoIndexCalls)
+	}
+}
+
+// TestTUIService_DeleteRepoBranch_AuditFailure verifies branch deletion fails when the cleanup audit finds leftovers.
+func TestTUIService_DeleteRepoBranch_AuditFailure(t *testing.T) {
+	t.Parallel()
+	logger := &recordingLogger{}
+	storage := &stubStorage{
+		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
+			"github.com/acme/project": {
+				ok: true,
+				index: core.RepoIndex{
+					RepoID:        "github.com/acme/project",
+					DefaultBranch: "main",
+					Branches: []core.RepoIndexBranch{
+						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
+						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "release/v1"}},
+					},
+				},
+			},
+		},
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"metadata":[
+				{"repo_id":"github.com/acme/project","branch":"main"},
+				{"repo_id":"github.com/acme/project","branch":"release/v1"}
+			]}}`),
+			[]byte(`{"data":{
+					"repo_index":[],
+					"repo_metadata":[{"count":0}],
+					"code_projects":[{"count":0}],
+					"code_packages":[{"count":0}],
+					"code_blocks":[{"count":0}],
+					"ingest_tasks":[{"count":1}],
+					"unexpected_repo_ref":[{"count":0}],
+					"unexpected_repo_id":[{"count":0}]
+				}}`),
+		},
+	}
+	service := newTUIService(&Runner{
+		storage: storage,
+		logger:  logger,
+		config:  core.Config{Dgraph: core.DgraphConfig{Addr: "localhost:9080"}},
+	})
+	err := service.DeleteRepoBranch(context.Background(), "github.com/acme/project", "release/v1")
+	if err == nil {
+		t.Fatalf("expected branch audit failure")
+	}
+	var auditErr *tui.RepoDeleteAuditError
+	if !errors.As(err, &auditErr) {
+		t.Fatalf("expected RepoDeleteAuditError, got %T", err)
+	}
+	if auditErr.Report.ScopeLabel != "github.com/acme/project@release/v1" {
+		t.Fatalf("scope label = %q, want github.com/acme/project@release/v1", auditErr.Report.ScopeLabel)
+	}
+	if auditErr.Report.RemainingCount != 1 {
+		t.Fatalf("remaining count = %d, want 1", auditErr.Report.RemainingCount)
+	}
+	if len(auditErr.Report.AffectedChecks) != 1 || auditErr.Report.AffectedChecks[0].Label != "ingest.Task" {
+		t.Fatalf("affected checks = %#v, want ingest.Task", auditErr.Report.AffectedChecks)
+	}
+	if !strings.Contains(storage.lastQuery, `eq(branch, "release/v1")`) {
+		t.Fatalf("audit query = %q, want branch-scoped filter", storage.lastQuery)
+	}
+	if logger.countLevel("warn") == 0 {
+		t.Fatalf("expected warn log entry for failed branch delete audit, got %#v", logger.entries)
+	}
+}
+
+// TestTUIService_DeleteRepoBranch_LegacyUnscoped verifies branch-only deletion rejects the legacy empty-branch lineage.
+func TestTUIService_DeleteRepoBranch_LegacyUnscoped(t *testing.T) {
+	storage := &stubStorage{
+		queryResponse: []byte(`{"data":{"metadata":[
+			{"repo_id":"github.com/charmbracelet/x","branch":""}
+		]}}`),
+	}
+	service := newTUIService(&Runner{
+		storage: storage,
+		logger:  &stubLogger{},
+		config:  core.Config{Dgraph: core.DgraphConfig{Addr: "localhost:9080"}},
+	})
+	if err := service.DeleteRepoBranch(context.Background(), "github.com/charmbracelet/x", ""); err == nil {
+		t.Fatalf("expected empty branch delete to be rejected")
+	}
+	if len(storage.deleteBranchCalls) != 0 {
+		t.Fatalf("deleteBranchCalls = %#v, want none", storage.deleteBranchCalls)
+	}
+}
+
+// TestTUIService_DeleteRepo_AllowsNilRunnerLogger verifies the adapter supplies a logger when the runner logger is absent.
+func TestTUIService_DeleteRepo_AllowsNilRunnerLogger(t *testing.T) {
+	storage := &stubStorage{
+		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
+			"github.com/acme/project": {
+				ok: true,
+				index: core.RepoIndex{
+					RepoID:        "github.com/acme/project",
+					DefaultBranch: "main",
+					Branches: []core.RepoIndexBranch{
+						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
+					},
+				},
+			},
+		},
+		queryResponse: []byte(`{"data":{"metadata":[{"repo_id":"github.com/acme/project","branch":"main"}]}}`),
+	}
+	service := newTUIService(&Runner{storage: storage, config: core.Config{Dgraph: core.DgraphConfig{Addr: "localhost:9080"}}})
+	if err := service.DeleteRepo(context.Background(), "github.com/acme/project"); err != nil {
+		t.Fatalf("DeleteRepo nil logger: %v", err)
+	}
+	if len(storage.deleteBranchCalls) != 1 {
+		t.Fatalf("deleteBranchCalls len = %d, want 1", len(storage.deleteBranchCalls))
+	}
+	if len(storage.deleteRepoIndexCalls) == 0 {
+		t.Fatalf("expected repo index deletion call")
 	}
 }
 

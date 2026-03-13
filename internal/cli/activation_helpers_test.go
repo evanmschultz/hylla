@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,5 +99,51 @@ func TestCopyBranchSnapshot_UsesStorageLedger(t *testing.T) {
 	}
 	if storage.upsertRepoMetadata.RepoRef.String() != targetRef.String() {
 		t.Fatalf("expected target metadata upsert, got %q", storage.upsertRepoMetadata.RepoRef.String())
+	}
+}
+
+// TestAuditRepoDeleteBranch_StaleRepoIndexEntry verifies branch delete audit fails when repo index still carries the removed lineage.
+func TestAuditRepoDeleteBranch_StaleRepoIndexEntry(t *testing.T) {
+	t.Parallel()
+	storage := &stubStorage{
+		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
+			"github.com/acme/project": {
+				ok: true,
+				index: core.RepoIndex{
+					RepoID:        "github.com/acme/project",
+					DefaultBranch: "main",
+					Branches: []core.RepoIndexBranch{
+						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
+						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "release/v1"}},
+					},
+				},
+			},
+		},
+		queryResponse: []byte(`{"data":{
+			"repo_index":[],
+			"repo_metadata":[{"count":0}],
+			"code_projects":[{"count":0}],
+			"code_packages":[{"count":0}],
+			"code_blocks":[{"count":0}],
+			"ingest_tasks":[{"count":0}],
+			"unexpected_repo_ref":[{"count":0}],
+			"unexpected_repo_id":[{"count":0}]
+		}}`),
+	}
+	report, err := auditRepoDeleteBranch(context.Background(), storage, "github.com/acme/project", "release/v1")
+	if err != nil {
+		t.Fatalf("auditRepoDeleteBranch: %v", err)
+	}
+	if report.clean() {
+		t.Fatalf("expected stale repo index branch entry to fail audit")
+	}
+	if report.remainingCount != 1 {
+		t.Fatalf("remaining count = %d, want 1", report.remainingCount)
+	}
+	if len(report.checks) == 0 || report.checks[0].label != "repo.Index branch entry" || report.checks[0].count != 1 {
+		t.Fatalf("checks = %#v, want repo.Index branch entry count 1", report.checks)
+	}
+	if !strings.Contains(storage.lastQuery, `eq(branch, "release/v1")`) {
+		t.Fatalf("audit query = %q, want branch-scoped filter", storage.lastQuery)
 	}
 }

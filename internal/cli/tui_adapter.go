@@ -3848,7 +3848,7 @@ func (s *tuiService) KnownGitHubRepoInputs(ctx context.Context) ([]tui.KnownGitH
 	}
 	query := `{
   indexes(func: type(repo.Index)) { repo_id default_branch }
-  metadata(func: type(repo.Metadata)) { repo_id repo_branch }
+  metadata(func: type(repo.Metadata)) { repo_id branch }
 }`
 	raw, err := s.runner.storage.Query(ctx, query, nil)
 	if err != nil {
@@ -3924,7 +3924,7 @@ func (s *tuiService) KnownGitHubRepoInputs(ctx context.Context) ([]tui.KnownGitH
 	}
 	if len(candidates) <= 1 {
 		fallbackQuery := `{
-  refs(func: has(repo_id)) { repo_id repo_branch default_branch }
+  refs(func: has(repo_id)) { repo_id branch default_branch }
 }`
 		fallbackRaw, fallbackErr := s.runner.storage.Query(ctx, fallbackQuery, nil)
 		if fallbackErr == nil {
@@ -3955,6 +3955,350 @@ func (s *tuiService) KnownGitHubRepoInputs(ctx context.Context) ([]tui.KnownGitH
 		return leftDisplay < rightDisplay
 	})
 	return options, nil
+}
+
+// RepoDeleteOptions returns deduplicated repo IDs for the TUI delete flow.
+func (s *tuiService) RepoDeleteOptions(ctx context.Context) ([]tui.RepoDeleteOption, error) {
+	if s == nil || s.runner == nil {
+		return nil, fmt.Errorf("tui service is not initialized")
+	}
+	if s.runner.storage == nil {
+		return nil, nil
+	}
+	query := `{
+  indexes(func: type(repo.Index)) { repo_id default_branch index_json }
+  metadata(func: type(repo.Metadata)) { repo_id branch }
+}`
+	raw, err := s.runner.storage.Query(ctx, query, nil)
+	if err != nil {
+		return nil, err
+	}
+	raw = parseDgraphDataEnvelope(raw)
+	var result struct {
+		Indexes  []repoDeleteIndexRow    `json:"indexes"`
+		Metadata []repoDeleteMetadataRow `json:"metadata"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("decode repo delete options: %w", err)
+	}
+	entries := map[string]*tui.RepoDeleteOption{}
+	branchSets := map[string]map[string]struct{}{}
+	ensureEntry := func(repoID string) *tui.RepoDeleteOption {
+		repoID = strings.TrimSpace(repoID)
+		if repoID == "" {
+			return nil
+		}
+		entry, ok := entries[repoID]
+		if !ok {
+			display := repoID
+			if input, ok := ownerRepoFromRepoID(repoID); ok {
+				display = input
+			}
+			entry = &tui.RepoDeleteOption{
+				RepoID:  repoID,
+				Display: display,
+			}
+			entries[repoID] = entry
+		}
+		if _, ok := branchSets[repoID]; !ok {
+			branchSets[repoID] = map[string]struct{}{}
+		}
+		return entry
+	}
+	appendMetadataBranch := func(repoID string, branch string) {
+		entry := ensureEntry(repoID)
+		if entry == nil {
+			return
+		}
+		branch = strings.TrimSpace(branch)
+		if branch == "" {
+			branchSets[entry.RepoID]["__legacy_unscoped__"] = struct{}{}
+			return
+		}
+		branchSets[entry.RepoID][branch] = struct{}{}
+	}
+	for _, row := range result.Indexes {
+		entry := ensureEntry(row.RepoID)
+		if entry == nil {
+			continue
+		}
+		entry.DefaultBranch = strings.TrimSpace(row.DefaultBranch)
+		if entry.DefaultBranch != "" {
+			branchSets[entry.RepoID][entry.DefaultBranch] = struct{}{}
+		}
+		if strings.TrimSpace(row.IndexJSON) != "" {
+			var index core.RepoIndex
+			if err := json.Unmarshal([]byte(row.IndexJSON), &index); err == nil {
+				for _, branch := range index.Branches {
+					name := strings.TrimSpace(branch.RepoRef.Branch)
+					if name == "" {
+						branchSets[entry.RepoID]["__legacy_unscoped__"] = struct{}{}
+						continue
+					}
+					branchSets[entry.RepoID][name] = struct{}{}
+				}
+			}
+		}
+	}
+	for _, row := range result.Metadata {
+		appendMetadataBranch(row.RepoID, row.Branch)
+	}
+	fallbackQuery := `{
+  refs(func: has(repo_id)) { repo_id branch default_branch }
+}`
+	fallbackRaw, fallbackErr := s.runner.storage.Query(ctx, fallbackQuery, nil)
+	if fallbackErr == nil {
+		fallbackRaw = parseDgraphDataEnvelope(fallbackRaw)
+		var fallback struct {
+			Refs []repoRefRow `json:"refs"`
+		}
+		if err := json.Unmarshal(fallbackRaw, &fallback); err == nil {
+			for _, row := range fallback.Refs {
+				entry := ensureEntry(row.RepoID)
+				if entry == nil {
+					continue
+				}
+				if entry.DefaultBranch == "" {
+					entry.DefaultBranch = strings.TrimSpace(row.DefaultBranch)
+				}
+				if entry.DefaultBranch != "" {
+					branchSets[entry.RepoID][entry.DefaultBranch] = struct{}{}
+				}
+				appendMetadataBranch(row.RepoID, row.Branch)
+			}
+		}
+	}
+	options := make([]tui.RepoDeleteOption, 0, len(entries))
+	for repoID, entry := range entries {
+		entry.BranchCount = len(branchSets[repoID])
+		if entry.BranchCount == 0 {
+			entry.BranchCount = 1
+		}
+		options = append(options, *entry)
+	}
+	sort.Slice(options, func(left int, right int) bool {
+		leftDisplay := strings.ToLower(strings.TrimSpace(options[left].Display))
+		rightDisplay := strings.ToLower(strings.TrimSpace(options[right].Display))
+		if leftDisplay == rightDisplay {
+			return strings.ToLower(strings.TrimSpace(options[left].RepoID)) < strings.ToLower(strings.TrimSpace(options[right].RepoID))
+		}
+		return leftDisplay < rightDisplay
+	})
+	return options, nil
+}
+
+// RepoDeletePreview returns branch and index details for one repo deletion confirmation.
+func (s *tuiService) RepoDeletePreview(ctx context.Context, repoID string) (tui.RepoDeletePreview, error) {
+	if s == nil || s.runner == nil {
+		return tui.RepoDeletePreview{}, fmt.Errorf("tui service is not initialized")
+	}
+	if s.runner.storage == nil {
+		return tui.RepoDeletePreview{}, fmt.Errorf("storage is not initialized")
+	}
+	repoID = strings.TrimSpace(repoID)
+	if repoID == "" {
+		return tui.RepoDeletePreview{}, fmt.Errorf("repo_id is empty")
+	}
+	preview := tui.RepoDeletePreview{RepoID: repoID}
+	branchMap := map[string]tui.RepoDeleteBranch{}
+	index, ok, err := s.runner.storage.LoadRepoIndex(ctx, repoID)
+	if err != nil {
+		return tui.RepoDeletePreview{}, err
+	}
+	if ok {
+		preview.HasRepoIndex = true
+		preview.DefaultBranch = strings.TrimSpace(index.DefaultBranch)
+		for _, branch := range index.Branches {
+			appendRepoDeletePreviewBranch(&preview, branchMap, branch.RepoRef.Branch, branch.CurrentSnapshot, branch.LastProcessedCommit)
+		}
+	}
+	query := fmt.Sprintf(`{
+  metadata(func: eq(repo_id, %q)) @filter(type(repo.Metadata)) { repo_id branch }
+}`, repoID)
+	raw, err := s.runner.storage.Query(ctx, query, nil)
+	if err != nil {
+		return tui.RepoDeletePreview{}, err
+	}
+	raw = parseDgraphDataEnvelope(raw)
+	var result struct {
+		Metadata []repoDeleteMetadataRow `json:"metadata"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return tui.RepoDeletePreview{}, fmt.Errorf("decode repo delete preview: %w", err)
+	}
+	for _, row := range result.Metadata {
+		if strings.TrimSpace(row.RepoID) != repoID {
+			continue
+		}
+		appendRepoDeletePreviewBranch(&preview, branchMap, row.Branch, 0, "")
+	}
+	if len(branchMap) == 0 && !preview.HasRepoIndex {
+		fallbackQuery := fmt.Sprintf(`{
+  refs(func: eq(repo_id, %q)) { repo_id branch default_branch }
+}`, repoID)
+		fallbackRaw, fallbackErr := s.runner.storage.Query(ctx, fallbackQuery, nil)
+		if fallbackErr == nil {
+			fallbackRaw = parseDgraphDataEnvelope(fallbackRaw)
+			var fallback struct {
+				Refs []repoRefRow `json:"refs"`
+			}
+			if err := json.Unmarshal(fallbackRaw, &fallback); err == nil {
+				for _, row := range fallback.Refs {
+					if strings.TrimSpace(row.RepoID) != repoID {
+						continue
+					}
+					if preview.DefaultBranch == "" {
+						preview.DefaultBranch = strings.TrimSpace(row.DefaultBranch)
+					}
+					appendRepoDeletePreviewBranch(&preview, branchMap, row.Branch, 0, "")
+				}
+			}
+		}
+	}
+	if len(branchMap) == 0 && !preview.HasRepoIndex {
+		return tui.RepoDeletePreview{}, fmt.Errorf("repo %q was not found", repoID)
+	}
+	preview.Branches = make([]tui.RepoDeleteBranch, 0, len(branchMap))
+	for _, branch := range branchMap {
+		preview.Branches = append(preview.Branches, branch)
+	}
+	sort.Slice(preview.Branches, func(left int, right int) bool {
+		leftName := strings.ToLower(strings.TrimSpace(preview.Branches[left].Name))
+		rightName := strings.ToLower(strings.TrimSpace(preview.Branches[right].Name))
+		leftIsDefault := strings.TrimSpace(preview.Branches[left].Name) == preview.DefaultBranch && preview.DefaultBranch != ""
+		rightIsDefault := strings.TrimSpace(preview.Branches[right].Name) == preview.DefaultBranch && preview.DefaultBranch != ""
+		if leftIsDefault != rightIsDefault {
+			return leftIsDefault
+		}
+		leftIsLegacy := preview.Branches[left].LegacyUnscoped
+		rightIsLegacy := preview.Branches[right].LegacyUnscoped
+		if leftIsLegacy != rightIsLegacy {
+			return !leftIsLegacy
+		}
+		if leftName == rightName {
+			return strings.TrimSpace(preview.Branches[left].Name) < strings.TrimSpace(preview.Branches[right].Name)
+		}
+		return leftName < rightName
+	})
+	return preview, nil
+}
+
+// DeleteRepoBranch removes one named branch lineage for a repo.
+func (s *tuiService) DeleteRepoBranch(ctx context.Context, repoID string, branch string) error {
+	if s == nil || s.runner == nil {
+		return fmt.Errorf("tui service is not initialized")
+	}
+	if s.runner.storage == nil {
+		return fmt.Errorf("storage is not initialized")
+	}
+	if strings.TrimSpace(branch) == "" {
+		return fmt.Errorf("branch is empty")
+	}
+	repoID = strings.TrimSpace(repoID)
+	branch = strings.TrimSpace(branch)
+	s.logInfo("tui repo branch delete requested", "repo_id", repoID, "branch", branch)
+	serviceLogger := s.runner.logger
+	if serviceLogger == nil {
+		serviceLogger = logger.New(io.Discard)
+	}
+	if err := deleteRepoBranch(ctx, s.runner.storage, s.runner.config.Dgraph.Addr, serviceLogger, repoID, branch); err != nil {
+		s.logWarn("tui repo branch delete failed", "repo_id", repoID, "branch", branch, "err", err)
+		return err
+	}
+	report, err := auditRepoDeleteBranch(ctx, s.runner.storage, repoID, branch)
+	if err != nil {
+		s.logWarn("tui repo branch delete audit failed", "repo_id", repoID, "branch", branch, "err", err)
+		return err
+	}
+	if !report.clean() {
+		tuiReport := toTUIRepoDeleteAuditReport(report)
+		s.logWarn("tui repo branch delete audit incomplete", append(repoDeleteAuditLogFields(tuiReport), "remaining_total", tuiReport.RemainingCount)...)
+		return &tui.RepoDeleteAuditError{Report: tuiReport}
+	}
+	s.logInfo("tui repo branch delete audit clean", append(repoDeleteAuditLogFields(toTUIRepoDeleteAuditReport(report)), "remaining_total", 0)...)
+	return nil
+}
+
+// DeleteRepo removes all branch-scoped ingested data for one repo.
+func (s *tuiService) DeleteRepo(ctx context.Context, repoID string) error {
+	if s == nil || s.runner == nil {
+		return fmt.Errorf("tui service is not initialized")
+	}
+	if s.runner.storage == nil {
+		return fmt.Errorf("storage is not initialized")
+	}
+	repoID = strings.TrimSpace(repoID)
+	s.logInfo("tui repo delete requested", "repo_id", repoID)
+	serviceLogger := s.runner.logger
+	if serviceLogger == nil {
+		serviceLogger = logger.New(io.Discard)
+	}
+	if err := deleteRepo(ctx, s.runner.storage, s.runner.config.Dgraph.Addr, serviceLogger, repoID); err != nil {
+		s.logWarn("tui repo delete failed", "repo_id", repoID, "err", err)
+		return err
+	}
+	report, err := auditRepoDelete(ctx, s.runner.storage, repoID)
+	if err != nil {
+		s.logWarn("tui repo delete audit failed", "repo_id", repoID, "err", err)
+		return err
+	}
+	if !report.clean() {
+		tuiReport := toTUIRepoDeleteAuditReport(report)
+		s.logWarn("tui repo delete audit incomplete", append(repoDeleteAuditLogFields(tuiReport), "remaining_total", tuiReport.RemainingCount)...)
+		return &tui.RepoDeleteAuditError{Report: tuiReport}
+	}
+	s.logInfo("tui repo delete audit clean", append(repoDeleteAuditLogFields(toTUIRepoDeleteAuditReport(report)), "remaining_total", 0)...)
+	return nil
+}
+
+// repoDeleteBranchDisplay renders one branch label for deletion flows.
+func repoDeleteBranchDisplay(branch string) string {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return "(legacy unscoped repo_ref)"
+	}
+	return branch
+}
+
+// toTUIRepoDeleteAuditReport converts an internal audit report into the TUI-facing audit payload.
+func toTUIRepoDeleteAuditReport(report repoDeleteAuditReport) tui.RepoDeleteAuditReport {
+	tuiReport := tui.RepoDeleteAuditReport{
+		RepoID:         strings.TrimSpace(report.repoID),
+		Branch:         strings.TrimSpace(report.branch),
+		ScopeLabel:     strings.TrimSpace(report.scopeLabel),
+		RemainingCount: report.remainingCount,
+		AffectedChecks: make([]tui.RepoDeleteAuditCheck, 0, len(report.checks)),
+	}
+	for _, check := range report.checks {
+		if check.count <= 0 {
+			continue
+		}
+		tuiReport.AffectedChecks = append(tuiReport.AffectedChecks, tui.RepoDeleteAuditCheck{
+			Label: check.label,
+			Count: check.count,
+		})
+	}
+	return tuiReport
+}
+
+// repoDeleteAuditLogFields formats one audit report into structured logger fields.
+func repoDeleteAuditLogFields(report tui.RepoDeleteAuditReport) []any {
+	fields := []any{
+		"repo_id", strings.TrimSpace(report.RepoID),
+		"scope", strings.TrimSpace(report.ScopeLabel),
+	}
+	if branch := strings.TrimSpace(report.Branch); branch != "" {
+		fields = append(fields, "branch", branch)
+	}
+	for _, check := range report.AffectedChecks {
+		key := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(check.Label), " ", "_"))
+		key = strings.ReplaceAll(key, ".", "_")
+		if key == "" {
+			continue
+		}
+		fields = append(fields, key, check.Count)
+	}
+	return fields
 }
 
 // ResolveRepoCommits loads commit picker metadata for a GitHub repo URL scoped to one branch lineage.
@@ -4026,8 +4370,53 @@ func listRepoCommitOptionsForRef(ctx context.Context, repoRoot string, ref strin
 // repoRefRow captures repo ref fields from DQL query responses.
 type repoRefRow struct {
 	RepoID        string `json:"repo_id"`
-	RepoBranch    string `json:"repo_branch"`
+	Branch        string `json:"branch"`
 	DefaultBranch string `json:"default_branch"`
+}
+
+// repoDeleteIndexRow captures repo index fields used by the repo delete flow.
+type repoDeleteIndexRow struct {
+	RepoID        string `json:"repo_id"`
+	DefaultBranch string `json:"default_branch"`
+	IndexJSON     string `json:"index_json"`
+}
+
+// repoDeleteMetadataRow captures repo metadata fields used by the repo delete flow.
+type repoDeleteMetadataRow struct {
+	RepoID string `json:"repo_id"`
+	Branch string `json:"branch"`
+}
+
+// appendRepoDeletePreviewBranch merges one discovered lineage into the delete preview.
+func appendRepoDeletePreviewBranch(preview *tui.RepoDeletePreview, branchMap map[string]tui.RepoDeleteBranch, branch string, currentSnapshot int64, lastProcessedCommit string) {
+	if preview == nil || branchMap == nil {
+		return
+	}
+	name := strings.TrimSpace(branch)
+	if name == "" {
+		if _, exists := branchMap[name]; !exists {
+			preview.LegacyUnscopedCount++
+		}
+	}
+	if existing, ok := branchMap[name]; ok {
+		if existing.CurrentSnapshot == 0 && currentSnapshot > 0 {
+			existing.CurrentSnapshot = currentSnapshot
+		}
+		if existing.LastProcessedCommit == "" && strings.TrimSpace(lastProcessedCommit) != "" {
+			existing.LastProcessedCommit = strings.TrimSpace(lastProcessedCommit)
+		}
+		existing.LegacyUnscoped = existing.LegacyUnscoped || name == ""
+		existing.Display = repoDeleteBranchDisplay(name)
+		branchMap[name] = existing
+		return
+	}
+	branchMap[name] = tui.RepoDeleteBranch{
+		Name:                name,
+		Display:             repoDeleteBranchDisplay(name),
+		CurrentSnapshot:     currentSnapshot,
+		LastProcessedCommit: strings.TrimSpace(lastProcessedCommit),
+		LegacyUnscoped:      name == "",
+	}
 }
 
 // ownerRepoFromRepoID converts github.com/owner/repo ids into owner/repo shorthand.

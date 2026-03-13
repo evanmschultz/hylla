@@ -74,6 +74,16 @@ type stubStorage struct {
 	copyBranchCalls []copyBranchCall
 	// copyBranchErr overrides CopyBranch failures.
 	copyBranchErr error
+	// deleteBranchCalls records DeleteBranch invocations.
+	deleteBranchCalls []core.RepoRef
+	// deleteBranchErr overrides DeleteBranch failures.
+	deleteBranchErr error
+	// deleteBranchPreserveIndex keeps repo index entries intact after DeleteBranch for targeted regressions.
+	deleteBranchPreserveIndex bool
+	// deleteRepoIndexCalls records DeleteRepoIndex invocations.
+	deleteRepoIndexCalls []string
+	// deleteRepoIndexErr overrides DeleteRepoIndex failures.
+	deleteRepoIndexErr error
 	// clearRunIDCalls records ClearRunID invocations.
 	clearRunIDCalls int
 }
@@ -307,9 +317,10 @@ func (s *stubStorage) UpsertRepoIndex(_ context.Context, index core.RepoIndex) e
 	return nil
 }
 
-// DeleteRepoIndex is a no-op for tests.
-func (s *stubStorage) DeleteRepoIndex(_ context.Context, _ string) error {
-	return nil
+// DeleteRepoIndex records repo index deletion for tests.
+func (s *stubStorage) DeleteRepoIndex(_ context.Context, repoID string) error {
+	s.deleteRepoIndexCalls = append(s.deleteRepoIndexCalls, repoID)
+	return s.deleteRepoIndexErr
 }
 
 // ClearRunID is a no-op for tests.
@@ -327,9 +338,26 @@ func (s *stubStorage) CopyBranch(_ context.Context, sourceRef core.RepoRef, targ
 	return s.copyBranchErr
 }
 
-// DeleteBranch is a no-op for tests.
-func (s *stubStorage) DeleteBranch(_ context.Context, _ core.RepoRef) error {
-	return nil
+// DeleteBranch records branch deletion for tests.
+func (s *stubStorage) DeleteBranch(_ context.Context, repoRef core.RepoRef) error {
+	s.deleteBranchCalls = append(s.deleteBranchCalls, repoRef)
+	if !s.deleteBranchPreserveIndex && len(s.loadRepoIndexByRepoID) > 0 {
+		repoID := strings.TrimSpace(repoRef.RepoID)
+		record, ok := s.loadRepoIndexByRepoID[repoID]
+		if ok {
+			branches := make([]core.RepoIndexBranch, 0, len(record.index.Branches))
+			targetBranch := strings.TrimSpace(repoRef.Branch)
+			for _, branch := range record.index.Branches {
+				if strings.TrimSpace(branch.RepoRef.Branch) == targetBranch {
+					continue
+				}
+				branches = append(branches, branch)
+			}
+			record.index.Branches = branches
+			s.loadRepoIndexByRepoID[repoID] = record
+		}
+	}
+	return s.deleteBranchErr
 }
 
 // CreateTasks records tasks for ledger tests.

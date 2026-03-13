@@ -47,6 +47,8 @@ const (
 	homeChoiceStartMCPDefault = "home:start-mcp-default"
 	// homeChoiceOpenInspect opens the ingest setup screen.
 	homeChoiceOpenInspect = "home:open-inspect"
+	// homeChoiceOpenRepoDelete opens the repo deletion flow.
+	homeChoiceOpenRepoDelete = "home:open-repo-delete"
 	// homeChoiceOpenMCP opens process management in the unified workspace.
 	homeChoiceOpenMCP = "home:open-mcp"
 	// homeChoiceOpenDgraph opens the Dgraph setup screen.
@@ -630,6 +632,8 @@ func (a *App) handleHomeMenuChoice(msg modalResultMsg) (tea.Model, tea.Cmd) {
 		return a, a.startDefaultMCPWithAutoPort(false)
 	case homeChoiceOpenInspect:
 		return a, pushScreenCmd(newInspectScreen(a.service))
+	case homeChoiceOpenRepoDelete:
+		return a, pushScreenCmd(newRepoDeleteScreen(a.service))
 	case homeChoiceOpenMCP:
 		return a, openWorkspaceManageCmd("processes")
 	case homeChoiceOpenDgraph:
@@ -920,6 +924,7 @@ func newHomeMenuModal(showStartupToggle bool) *modal {
 		{Label: "Start Dgraph (defaults)", Value: homeChoiceStartDgraphDefault},
 		{Label: "Start MCP (defaults)", Value: homeChoiceStartMCPDefault},
 		{Label: "Ingest a repo (inspect)", Value: homeChoiceOpenInspect},
+		{Label: "Remove an ingested repo", Value: homeChoiceOpenRepoDelete},
 		{Label: "Manage processes (workspace)", Value: homeChoiceOpenMCP},
 		{Label: "Start Dgraph (custom)", Value: homeChoiceOpenDgraph},
 		{Label: "View running instances (workspace)", Value: homeChoiceOpenStatus},

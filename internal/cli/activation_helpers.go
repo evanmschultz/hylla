@@ -3,14 +3,37 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	dgraphledger "github.com/evanmschultz/hylla/internal/adapters/ledger/dgraph"
 	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
+	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ingest/activation"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
+
+// repoDeleteAuditCheck captures one backend audit bucket and its remaining node count.
+type repoDeleteAuditCheck struct {
+	label string
+	count int
+}
+
+// repoDeleteAuditReport captures backend post-delete audit results.
+type repoDeleteAuditReport struct {
+	repoID         string
+	branch         string
+	scopeLabel     string
+	remainingCount int
+	checks         []repoDeleteAuditCheck
+}
+
+// clean reports whether the audit found any remaining repo-owned nodes.
+func (r repoDeleteAuditReport) clean() bool {
+	return r.remainingCount == 0
+}
 
 // activateSnapshot updates repo metadata and index state for a snapshot.
 func activateSnapshot(ctx context.Context, storage ports.StoragePort, addr string, logger ports.Logger, req activation.ActivateRequest) error {
@@ -86,4 +109,445 @@ func copyBranchSnapshot(ctx context.Context, storage ports.StoragePort, addr str
 		return err
 	}
 	return nil
+}
+
+// deleteRepo removes all ingested branches and the repo index for one repo.
+func deleteRepo(ctx context.Context, storage ports.StoragePort, addr string, logger ports.Logger, repoID string) error {
+	if storage == nil {
+		return fmt.Errorf("storage is nil")
+	}
+	repoID = strings.TrimSpace(repoID)
+	if repoID == "" {
+		return fmt.Errorf("repo_id is empty")
+	}
+	var (
+		ledger ports.LedgerPort
+		client *dgraphstore.Client
+	)
+	if storageLedger, ok := storage.(ports.LedgerPort); ok {
+		ledger = storageLedger
+	} else {
+		if strings.TrimSpace(addr) == "" {
+			return fmt.Errorf("dgraph address is empty")
+		}
+		var err error
+		client, err = dgraphstore.Open(addr)
+		if err != nil {
+			return fmt.Errorf("ledger client: %w", err)
+		}
+		defer func() {
+			_ = client.Close()
+		}()
+		ledger, err = dgraphledger.NewLedger(client)
+		if err != nil {
+			return fmt.Errorf("ledger: %w", err)
+		}
+	}
+	service, err := activation.NewService(storage, ledger, logger)
+	if err != nil {
+		return err
+	}
+	index, indexOK, err := storage.LoadRepoIndex(ctx, repoID)
+	if err != nil {
+		return err
+	}
+	refs, err := repoDeleteRefs(ctx, storage, repoID)
+	if err != nil {
+		return err
+	}
+	if len(refs) == 0 {
+		if indexOK && len(index.Branches) == 0 {
+			if err := storage.DeleteRepoIndex(ctx, repoID); err != nil {
+				return fmt.Errorf("delete repo index %q: %w", repoID, err)
+			}
+		}
+		return nil
+	}
+	for _, repoRef := range refs {
+		if err := service.DeleteBranch(ctx, repoRef); err != nil {
+			return fmt.Errorf("delete branch %s: %w", repoRef.String(), err)
+		}
+	}
+	return nil
+}
+
+// deleteRepoBranch removes one ingested branch lineage for a repo.
+func deleteRepoBranch(ctx context.Context, storage ports.StoragePort, addr string, logger ports.Logger, repoID string, branch string) error {
+	if storage == nil {
+		return fmt.Errorf("storage is nil")
+	}
+	repoID = strings.TrimSpace(repoID)
+	if repoID == "" {
+		return fmt.Errorf("repo_id is empty")
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return fmt.Errorf("branch is empty")
+	}
+	var (
+		ledger ports.LedgerPort
+		client *dgraphstore.Client
+	)
+	if storageLedger, ok := storage.(ports.LedgerPort); ok {
+		ledger = storageLedger
+	} else {
+		if strings.TrimSpace(addr) == "" {
+			return fmt.Errorf("dgraph address is empty")
+		}
+		var err error
+		client, err = dgraphstore.Open(addr)
+		if err != nil {
+			return fmt.Errorf("ledger client: %w", err)
+		}
+		defer func() {
+			_ = client.Close()
+		}()
+		ledger, err = dgraphledger.NewLedger(client)
+		if err != nil {
+			return fmt.Errorf("ledger: %w", err)
+		}
+	}
+	service, err := activation.NewService(storage, ledger, logger)
+	if err != nil {
+		return err
+	}
+	refs, err := repoDeleteRefs(ctx, storage, repoID)
+	if err != nil {
+		return err
+	}
+	for _, repoRef := range refs {
+		if strings.TrimSpace(repoRef.Branch) != branch {
+			continue
+		}
+		if err := service.DeleteBranch(ctx, repoRef); err != nil {
+			return fmt.Errorf("delete branch %s: %w", repoRef.String(), err)
+		}
+		return nil
+	}
+	return fmt.Errorf("branch %q for repo %q was not found", branch, repoID)
+}
+
+// repoDeleteRefs collects branch-scoped repo refs that should be removed for one repo.
+func repoDeleteRefs(ctx context.Context, storage ports.StoragePort, repoID string) ([]core.RepoRef, error) {
+	repoID = strings.TrimSpace(repoID)
+	if repoID == "" {
+		return nil, fmt.Errorf("repo_id is empty")
+	}
+	refSet := map[string]core.RepoRef{}
+	index, ok, err := storage.LoadRepoIndex(ctx, repoID)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		for _, branch := range index.Branches {
+			if strings.TrimSpace(branch.RepoRef.RepoID) != repoID {
+				continue
+			}
+			key := strings.TrimSpace(branch.RepoRef.String())
+			if key == "" {
+				continue
+			}
+			refSet[key] = branch.RepoRef
+		}
+	}
+	query := fmt.Sprintf(`{
+  metadata(func: eq(repo_id, %q)) @filter(type(repo.Metadata)) { repo_id branch }
+}`, repoID)
+	raw, err := storage.Query(ctx, query, nil)
+	if err != nil {
+		return nil, fmt.Errorf("query repo branches: %w", err)
+	}
+	raw = parseDgraphDataEnvelope(raw)
+	var result struct {
+		Metadata []struct {
+			RepoID string `json:"repo_id"`
+			Branch string `json:"branch"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("decode repo branches: %w", err)
+	}
+	for _, row := range result.Metadata {
+		if strings.TrimSpace(row.RepoID) != repoID {
+			continue
+		}
+		repoRef := core.RepoRef{RepoID: repoID, Branch: strings.TrimSpace(row.Branch)}
+		key := strings.TrimSpace(repoRef.String())
+		if key == "" {
+			continue
+		}
+		refSet[key] = repoRef
+	}
+	if len(refSet) == 0 {
+		fallbackQuery := fmt.Sprintf(`{
+  refs(func: eq(repo_id, %q)) { repo_id branch }
+}`, repoID)
+		fallbackRaw, fallbackErr := storage.Query(ctx, fallbackQuery, nil)
+		if fallbackErr == nil {
+			fallbackRaw = parseDgraphDataEnvelope(fallbackRaw)
+			var fallback struct {
+				Refs []struct {
+					RepoID string `json:"repo_id"`
+					Branch string `json:"branch"`
+				} `json:"refs"`
+			}
+			if err := json.Unmarshal(fallbackRaw, &fallback); err == nil {
+				for _, row := range fallback.Refs {
+					if strings.TrimSpace(row.RepoID) != repoID {
+						continue
+					}
+					repoRef := core.RepoRef{RepoID: repoID, Branch: strings.TrimSpace(row.Branch)}
+					key := strings.TrimSpace(repoRef.String())
+					if key == "" {
+						continue
+					}
+					refSet[key] = repoRef
+				}
+			}
+		}
+	}
+	if len(refSet) == 0 {
+		if ok {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("repo %q was not found", repoID)
+	}
+	refs := make([]core.RepoRef, 0, len(refSet))
+	for _, repoRef := range refSet {
+		refs = append(refs, repoRef)
+	}
+	defaultBranch := ""
+	if ok {
+		defaultBranch = strings.TrimSpace(index.DefaultBranch)
+	}
+	sort.Slice(refs, func(left int, right int) bool {
+		leftBranch := strings.TrimSpace(refs[left].Branch)
+		rightBranch := strings.TrimSpace(refs[right].Branch)
+		leftIsDefault := leftBranch == defaultBranch && defaultBranch != ""
+		rightIsDefault := rightBranch == defaultBranch && defaultBranch != ""
+		if leftIsDefault != rightIsDefault {
+			return leftIsDefault
+		}
+		leftName := strings.ToLower(leftBranch)
+		rightName := strings.ToLower(rightBranch)
+		if leftName == rightName {
+			return strings.ToLower(strings.TrimSpace(refs[left].String())) < strings.ToLower(strings.TrimSpace(refs[right].String()))
+		}
+		return leftName < rightName
+	})
+	return refs, nil
+}
+
+// auditRepoDelete checks whether a repo-wide delete left any repo-owned nodes behind.
+func auditRepoDelete(ctx context.Context, storage ports.StoragePort, repoID string) (repoDeleteAuditReport, error) {
+	return auditDeleteScope(ctx, storage, repoID, "")
+}
+
+// auditRepoDeleteBranch checks whether a branch delete left any branch-scoped nodes behind.
+func auditRepoDeleteBranch(ctx context.Context, storage ports.StoragePort, repoID string, branch string) (repoDeleteAuditReport, error) {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return repoDeleteAuditReport{}, fmt.Errorf("branch is empty")
+	}
+	return auditDeleteScope(ctx, storage, repoID, branch)
+}
+
+// auditDeleteScope queries remaining repo-owned nodes for either a repo-wide or branch-scoped delete target.
+func auditDeleteScope(ctx context.Context, storage ports.StoragePort, repoID string, branch string) (repoDeleteAuditReport, error) {
+	if storage == nil {
+		return repoDeleteAuditReport{}, fmt.Errorf("storage is nil")
+	}
+	repoID = strings.TrimSpace(repoID)
+	if repoID == "" {
+		return repoDeleteAuditReport{}, fmt.Errorf("repo_id is empty")
+	}
+	branch = strings.TrimSpace(branch)
+	report := repoDeleteAuditReport{
+		repoID:     repoID,
+		branch:     branch,
+		scopeLabel: repoID,
+	}
+	index, indexOK, err := storage.LoadRepoIndex(ctx, repoID)
+	if err != nil {
+		return repoDeleteAuditReport{}, fmt.Errorf("load repo index for delete audit: %w", err)
+	}
+	if branch != "" {
+		report.scopeLabel = core.RepoRef{RepoID: repoID, Branch: branch}.String()
+	}
+	repoRefFilter := strings.TrimSpace(auditDeleteScopeFilter(branch))
+	repoIDFilter := strings.TrimSpace(auditDeleteRepoIDScopeFilter(branch))
+	query := fmt.Sprintf(`{
+  repo_index(func: eq(repo_id, %q)) @filter(type(repo.Index)) {
+    count(uid)
+  }
+  repo_metadata(func: eq(repo_ref, %q)) @filter(%s) {
+    count(uid)
+  }
+  code_projects(func: eq(repo_ref, %q)) @filter(%s) {
+    count(uid)
+  }
+  code_packages(func: eq(repo_ref, %q)) @filter(%s) {
+    count(uid)
+  }
+  code_blocks(func: eq(repo_ref, %q)) @filter(%s) {
+    count(uid)
+  }
+  ingest_tasks(func: eq(repo_ref, %q)) @filter(%s) {
+    count(uid)
+  }
+  unexpected_repo_ref(func: eq(repo_ref, %q)) @filter(%s) {
+    count(uid)
+  }
+  unexpected_repo_id(func: eq(repo_id, %q)) @filter(%s) {
+    count(uid)
+  }
+}`, repoID,
+		repoID, repoRefFilterWithType(repoRefFilter, "type(repo.Metadata)"),
+		repoID, repoRefFilterWithType(repoRefFilter, "type(code.Project)"),
+		repoID, repoRefFilterWithType(repoRefFilter, "type(code.Package)"),
+		repoID, repoRefFilterWithType(repoRefFilter, "type(code.Block)"),
+		repoID, repoRefFilterWithType(repoRefFilter, "type(ingest.Task)"),
+		repoID, repoRefFilterWithType(repoRefFilter, repoDeleteUnexpectedRepoRefFilter()),
+		repoID, repoIDFilterWithType(repoIDFilter, repoDeleteUnexpectedRepoIDFilter(branch == "")),
+	)
+	raw, err := storage.Query(ctx, query, nil)
+	if err != nil {
+		return repoDeleteAuditReport{}, fmt.Errorf("query delete audit: %w", err)
+	}
+	raw = parseDgraphDataEnvelope(raw)
+	var result struct {
+		RepoIndex []struct {
+			Count int `json:"count"`
+		} `json:"repo_index"`
+		RepoMetadata []struct {
+			Count int `json:"count"`
+		} `json:"repo_metadata"`
+		CodeProjects []struct {
+			Count int `json:"count"`
+		} `json:"code_projects"`
+		CodePackages []struct {
+			Count int `json:"count"`
+		} `json:"code_packages"`
+		CodeBlocks []struct {
+			Count int `json:"count"`
+		} `json:"code_blocks"`
+		IngestTasks []struct {
+			Count int `json:"count"`
+		} `json:"ingest_tasks"`
+		UnexpectedRepoRef []struct {
+			Count int `json:"count"`
+		} `json:"unexpected_repo_ref"`
+		UnexpectedRepoID []struct {
+			Count int `json:"count"`
+		} `json:"unexpected_repo_id"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return repoDeleteAuditReport{}, fmt.Errorf("decode delete audit: %w", err)
+	}
+	if branch == "" {
+		report.checks = append(report.checks, repoDeleteAuditCheck{label: "repo.Index", count: firstAuditCount(result.RepoIndex)})
+	} else if indexOK {
+		report.checks = append(report.checks, repoDeleteAuditCheck{label: "repo.Index branch entry", count: repoIndexBranchCount(index, branch)})
+	}
+	report.checks = append(report.checks,
+		repoDeleteAuditCheck{label: "repo.Metadata", count: firstAuditCount(result.RepoMetadata)},
+		repoDeleteAuditCheck{label: "code.Project", count: firstAuditCount(result.CodeProjects)},
+		repoDeleteAuditCheck{label: "code.Package", count: firstAuditCount(result.CodePackages)},
+		repoDeleteAuditCheck{label: "code.Block", count: firstAuditCount(result.CodeBlocks)},
+		repoDeleteAuditCheck{label: "ingest.Task", count: firstAuditCount(result.IngestTasks)},
+		repoDeleteAuditCheck{label: "unexpected repo_ref nodes", count: firstAuditCount(result.UnexpectedRepoRef)},
+		repoDeleteAuditCheck{label: "unexpected repo_id nodes", count: firstAuditCount(result.UnexpectedRepoID)},
+	)
+	for _, check := range report.checks {
+		report.remainingCount += check.count
+	}
+	return report, nil
+}
+
+// repoIndexBranchCount reports how many repo index branch entries still point at the target branch lineage.
+func repoIndexBranchCount(index core.RepoIndex, branch string) int {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return 0
+	}
+	count := 0
+	for _, entry := range index.Branches {
+		if strings.TrimSpace(entry.RepoRef.Branch) == branch {
+			count++
+		}
+	}
+	return count
+}
+
+// auditDeleteScopeFilter returns a Dgraph filter clause for repo_ref-scoped audit queries.
+func auditDeleteScopeFilter(branch string) string {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return ""
+	}
+	return fmt.Sprintf("eq(branch, %q)", branch)
+}
+
+// auditDeleteRepoIDScopeFilter returns a Dgraph filter clause for repo_id-scoped audit queries.
+func auditDeleteRepoIDScopeFilter(branch string) string {
+	return auditDeleteScopeFilter(branch)
+}
+
+// repoRefFilterWithType joins a repo_ref scope filter with a type predicate.
+func repoRefFilterWithType(scopeFilter string, typeFilter string) string {
+	return joinAuditFilters(scopeFilter, typeFilter)
+}
+
+// repoIDFilterWithType joins a repo_id scope filter with a type predicate.
+func repoIDFilterWithType(scopeFilter string, typeFilter string) string {
+	return joinAuditFilters(scopeFilter, typeFilter)
+}
+
+// joinAuditFilters joins non-empty Dgraph audit filter clauses with AND.
+func joinAuditFilters(filters ...string) string {
+	clean := make([]string, 0, len(filters))
+	for _, filter := range filters {
+		filter = strings.TrimSpace(filter)
+		if filter == "" {
+			continue
+		}
+		clean = append(clean, filter)
+	}
+	return strings.Join(clean, " AND ")
+}
+
+// repoDeleteUnexpectedRepoRefFilter captures leftover repo_ref-scoped nodes outside the known delete-owned types.
+func repoDeleteUnexpectedRepoRefFilter() string {
+	return "NOT (type(repo.Metadata) OR type(code.Project) OR type(code.Package) OR type(code.Block) OR type(ingest.Task))"
+}
+
+// repoDeleteUnexpectedRepoIDFilter captures leftover repo_id-scoped nodes outside the known delete-owned types.
+func repoDeleteUnexpectedRepoIDFilter(includeRepoIndex bool) string {
+	filters := []string{"type(repo.Metadata)", "type(code.Project)", "type(code.Package)", "type(code.Block)", "type(ingest.Task)"}
+	if includeRepoIndex {
+		filters = append(filters, "type(repo.Index)")
+	}
+	return fmt.Sprintf("NOT (%s)", strings.Join(filters, " OR "))
+}
+
+// firstAuditCount returns the first Dgraph count row or zero when none are present.
+func firstAuditCount(rows []struct {
+	Count int `json:"count"`
+},
+) int {
+	if len(rows) == 0 {
+		return 0
+	}
+	return rows[0].Count
+}
+
+// parseDgraphDataEnvelope unwraps a Dgraph JSON response when it is nested under `data`.
+func parseDgraphDataEnvelope(raw []byte) []byte {
+	var envelope struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err == nil && len(envelope.Data) > 0 {
+		return envelope.Data
+	}
+	return raw
 }

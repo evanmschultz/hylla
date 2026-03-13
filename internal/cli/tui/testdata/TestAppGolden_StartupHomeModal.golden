@@ -1,4 +1,3 @@
-                             ╭────────────────────────────────────────╮                             
                              │                                        │                             
                              │  Home                                  │                             
                              │   _   _       _ _                      │                             
@@ -18,6 +17,7 @@
                              │    Start Dgraph (defaults)             │                             
                              │    Start MCP (defaults)                │                             
                              │    Ingest a repo (inspect)             │                             
+                             │    Remove an ingested repo             │                             
                              │    Manage processes (workspace)        │                             
                              │    Start Dgraph (custom)               │                             
                              │    View running instances (workspace)  │                             

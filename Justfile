@@ -95,6 +95,13 @@ test-pkg path:
     fi
     go test "$path" "${args[@]}"
 
+# Run the repo-delete related package suites for local iteration.
+test-delete-flow:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just test-pkg ./internal/cli/tui
+    just test-pkg ./internal/cli
+
 # Run TUI VHS screenshot coverage and keep artifacts in a repo-local directory.
 # Usage:
 #   just tui-vhs .tmp/vhs-artifacts

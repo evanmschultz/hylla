@@ -3,6 +3,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -44,6 +45,14 @@ type Service interface {
 	ResolveRepoVersion(ctx context.Context, repoURL string, runID string, branch string) (RepoVersionOptions, error)
 	// ResolveRepoCommits loads branch-scoped commit picker options for a GitHub repo URL.
 	ResolveRepoCommits(ctx context.Context, repoURL string, runID string, branch string, limit int) ([]RepoCommitOption, error)
+	// RepoDeleteOptions returns selectable repos for the TUI delete flow.
+	RepoDeleteOptions(ctx context.Context) ([]RepoDeleteOption, error)
+	// RepoDeletePreview returns branch/index details for one repo delete confirmation step.
+	RepoDeletePreview(ctx context.Context, repoID string) (RepoDeletePreview, error)
+	// DeleteRepoBranch removes one ingested branch lineage for a repo.
+	DeleteRepoBranch(ctx context.Context, repoID string, branch string) error
+	// DeleteRepo removes all ingested data for one repo across every branch lineage.
+	DeleteRepo(ctx context.Context, repoID string) error
 	// LLMConfigReport returns the resolved LLM config report.
 	LLMConfigReport(ctx context.Context) (string, error)
 	// SearchContext runs a keyword search for chat context.
@@ -237,6 +246,88 @@ type RepoCommitOption struct {
 type KnownGitHubRepoOption struct {
 	Input   string // Input is the source value populated when the picker row is selected.
 	Display string // Display is the rendered suggestion label.
+}
+
+// RepoDeleteOption captures one repo row for the TUI delete picker.
+type RepoDeleteOption struct {
+	RepoID        string
+	Display       string
+	BranchCount   int
+	DefaultBranch string
+}
+
+// RepoDeletePreview captures repo details shown before destructive deletion.
+type RepoDeletePreview struct {
+	RepoID        string
+	DefaultBranch string
+	Branches      []RepoDeleteBranch
+	HasRepoIndex  bool
+	// LegacyUnscopedCount reports how many empty-branch legacy lineages exist for repo-wide cleanup only.
+	LegacyUnscopedCount int
+}
+
+// RepoDeleteBranch captures one branch lineage affected by repo deletion.
+type RepoDeleteBranch struct {
+	// Name is the stored branch value. The empty string represents a legacy unscoped lineage.
+	Name string
+	// Display is the UI-facing branch label.
+	Display             string
+	CurrentSnapshot     int64
+	LastProcessedCommit string
+	// LegacyUnscoped reports whether this row represents an empty branch legacy lineage.
+	LegacyUnscoped bool
+}
+
+// RepoDeleteAuditCheck captures one audit bucket and its remaining node count.
+type RepoDeleteAuditCheck struct {
+	Label string
+	Count int
+}
+
+// RepoDeleteAuditReport captures post-delete audit results for one repo or branch lineage.
+type RepoDeleteAuditReport struct {
+	RepoID         string
+	Branch         string
+	ScopeLabel     string
+	RemainingCount int
+	AffectedChecks []RepoDeleteAuditCheck
+}
+
+// Clean reports whether the audit found any remaining repo-owned nodes.
+func (r RepoDeleteAuditReport) Clean() bool {
+	return r.RemainingCount == 0
+}
+
+// SummaryLines renders the audit report into user-facing modal lines.
+func (r RepoDeleteAuditReport) SummaryLines() []string {
+	lines := []string{
+		"Deletion completed, but the cleanup audit found remaining repo-owned nodes.",
+		fmt.Sprintf("Target: %s", r.ScopeLabel),
+		fmt.Sprintf("Remaining nodes: %d", r.RemainingCount),
+	}
+	for _, check := range r.AffectedChecks {
+		if check.Count <= 0 {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%s: %d", check.Label, check.Count))
+	}
+	return lines
+}
+
+// RepoDeleteAuditError reports that a delete operation finished but the cleanup audit found leftovers.
+type RepoDeleteAuditError struct {
+	Report RepoDeleteAuditReport
+}
+
+// Error formats a concise audit failure summary.
+func (e *RepoDeleteAuditError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Report.ScopeLabel != "" {
+		return fmt.Sprintf("delete audit failed for %s: %d remaining repo-owned nodes", e.Report.ScopeLabel, e.Report.RemainingCount)
+	}
+	return fmt.Sprintf("delete audit failed: %d remaining repo-owned nodes", e.Report.RemainingCount)
 }
 
 // SearchRequest captures chat retrieval requests.

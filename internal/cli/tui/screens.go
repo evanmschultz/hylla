@@ -7,14 +7,15 @@ import tea "github.com/charmbracelet/bubbletea"
 type screenID string
 
 const (
-	screenChat      screenID = "chat"
-	screenChatSetup screenID = "chat-setup"
-	screenInspect   screenID = "inspect"
-	screenDgraph    screenID = "dgraph"
-	screenLLMConfig screenID = "llm-config"
-	screenReadme    screenID = "readme"
-	screenWork      screenID = "work"
-	screenEnvEntry  screenID = "env-entry"
+	screenChat       screenID = "chat"
+	screenChatSetup  screenID = "chat-setup"
+	screenInspect    screenID = "inspect"
+	screenRepoDelete screenID = "repo-delete"
+	screenDgraph     screenID = "dgraph"
+	screenLLMConfig  screenID = "llm-config"
+	screenReadme     screenID = "readme"
+	screenWork       screenID = "work"
+	screenEnvEntry   screenID = "env-entry"
 )
 
 // screen is the shared interface for UI screens.
