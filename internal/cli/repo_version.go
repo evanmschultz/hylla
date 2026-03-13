@@ -37,6 +37,9 @@ func buildRepoVersionInfo(ctx context.Context, repoRoot string, repoID string, c
 		return RepoVersionInfo{}, err
 	}
 	moduleVersion := exactTag
+	if canonical, _, ok := semverCoreFromTag(moduleVersion); ok {
+		moduleVersion = canonical
+	}
 	if moduleVersion == "" {
 		if latestSemver == "" {
 			moduleVersion = "0"
@@ -109,6 +112,7 @@ func gitCommitTime(ctx context.Context, repoRoot string, commit string) (time.Ti
 func latestSemverTagFromList(tags []string) string {
 	var best semverParts
 	var found bool
+	var foundUnprefixed bool
 	for _, raw := range tags {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
@@ -118,7 +122,22 @@ func latestSemverTagFromList(tags []string) string {
 		if !ok {
 			continue
 		}
-		if !found || semverCompare(parsed, best) > 0 {
+		if parsed.Prefix == "" {
+			if !foundUnprefixed {
+				best = parsed
+				found = true
+				foundUnprefixed = true
+				continue
+			}
+			if semverCompare(parsed, best) > 0 || (semverCompare(parsed, best) == 0 && parsed.Raw > best.Raw) {
+				best = parsed
+			}
+			continue
+		}
+		if foundUnprefixed {
+			continue
+		}
+		if !found || semverCompare(parsed, best) > 0 || (semverCompare(parsed, best) == 0 && parsed.Raw > best.Raw) {
 			best = parsed
 			found = true
 		}
@@ -165,20 +184,22 @@ func pseudoVersion(baseTag string, major string, commitTime time.Time, commit st
 
 // semverParts holds parsed semver components.
 type semverParts struct {
-	Raw   string // Raw is the original tag string.
-	Major int    // Major is the semver major.
-	Minor int    // Minor is the semver minor.
-	Patch int    // Patch is the semver patch.
-	Pre   string // Pre holds the prerelease segment without leading '-'.
+	Raw    string // Raw is the original tag string.
+	Prefix string // Prefix is the optional module tag path (for example, "subdir").
+	Major  int    // Major is the semver major.
+	Minor  int    // Minor is the semver minor.
+	Patch  int    // Patch is the semver patch.
+	Pre    string // Pre holds the prerelease segment without leading '-'.
 }
 
-// parseSemverTag parses a vMAJOR.MINOR.PATCH tag with optional prerelease.
+// parseSemverTag parses vMAJOR.MINOR.PATCH tags with optional module prefixes/prereleases.
 func parseSemverTag(tag string) (semverParts, bool) {
-	tag = strings.TrimSpace(tag)
-	if !strings.HasPrefix(tag, "v") {
+	rawTag := strings.TrimSpace(tag)
+	coreTag, prefix, ok := semverCoreFromTag(rawTag)
+	if !ok {
 		return semverParts{}, false
 	}
-	core := strings.TrimPrefix(tag, "v")
+	core := strings.TrimPrefix(coreTag, "v")
 	core = strings.SplitN(core, "+", 2)[0]
 	pre := ""
 	if idx := strings.Index(core, "-"); idx >= 0 {
@@ -201,7 +222,40 @@ func parseSemverTag(tag string) (semverParts, bool) {
 	if err != nil {
 		return semverParts{}, false
 	}
-	return semverParts{Raw: tag, Major: major, Minor: minor, Patch: patch, Pre: pre}, true
+	return semverParts{Raw: rawTag, Prefix: prefix, Major: major, Minor: minor, Patch: patch, Pre: pre}, true
+}
+
+// semverCoreFromTag returns the semver-looking segment and optional prefix from a tag.
+func semverCoreFromTag(tag string) (core string, prefix string, ok bool) {
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return "", "", false
+	}
+	if idx := strings.LastIndex(tag, "/"); idx >= 0 {
+		prefix = strings.TrimSpace(tag[:idx])
+		if !isValidTagPrefix(prefix) {
+			return "", "", false
+		}
+		tag = strings.TrimSpace(tag[idx+1:])
+	}
+	if !strings.HasPrefix(tag, "v") {
+		return "", "", false
+	}
+	return tag, prefix, true
+}
+
+// isValidTagPrefix reports whether a module prefix contains non-empty path segments.
+func isValidTagPrefix(prefix string) bool {
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" || strings.HasPrefix(prefix, "/") || strings.HasSuffix(prefix, "/") {
+		return false
+	}
+	for _, segment := range strings.Split(prefix, "/") {
+		if strings.TrimSpace(segment) == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // semverCompare compares two semver parts, returning 1 if a>b, -1 if a<b.

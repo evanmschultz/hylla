@@ -3813,7 +3813,7 @@ func (s *tuiService) ResolveRepoVersion(ctx context.Context, repoURL string, run
 		LatestTag:      strings.TrimSpace(latestTag),
 		LatestSemver:   strings.TrimSpace(latestSemver),
 		DefaultBranch:  strings.TrimSpace(defaultBranch),
-		Versioned:      supportsVersionSelection(latestRelease, latestSemver),
+		Versioned:      supportsVersionSelection(latestRelease, latestSemver) || len(versionOptions) > 0,
 		BranchOptions:  branchOptions,
 		VersionOptions: versionOptions,
 		CommitOptions:  commitOptions,

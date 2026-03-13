@@ -9,7 +9,70 @@ import (
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ports"
 )
+
+// recordedLogEntry captures one log call for assertion checks.
+type recordedLogEntry struct {
+	level   string
+	message string
+}
+
+// recordingLogger collects log levels/messages emitted during tests.
+type recordingLogger struct {
+	level   ports.LogLevel
+	entries []recordedLogEntry
+}
+
+// Debug records one debug-level log call.
+func (l *recordingLogger) Debug(message string, _ ...any) {
+	l.entries = append(l.entries, recordedLogEntry{level: "debug", message: strings.TrimSpace(message)})
+}
+
+// Info records one info-level log call.
+func (l *recordingLogger) Info(message string, _ ...any) {
+	l.entries = append(l.entries, recordedLogEntry{level: "info", message: strings.TrimSpace(message)})
+}
+
+// Warn records one warn-level log call.
+func (l *recordingLogger) Warn(message string, _ ...any) {
+	l.entries = append(l.entries, recordedLogEntry{level: "warn", message: strings.TrimSpace(message)})
+}
+
+// Error records one error-level log call.
+func (l *recordingLogger) Error(message string, _ ...any) {
+	l.entries = append(l.entries, recordedLogEntry{level: "error", message: strings.TrimSpace(message)})
+}
+
+// With returns the same logger for chained logging contexts.
+func (l *recordingLogger) With(_ ...any) ports.Logger { return l }
+
+// SetLevel updates the current log level.
+func (l *recordingLogger) SetLevel(level ports.LogLevel) { l.level = level }
+
+// SetReportTimestamp is a no-op for test logger compatibility.
+func (l *recordingLogger) SetReportTimestamp(_ bool) {}
+
+// SetReportCaller is a no-op for test logger compatibility.
+func (l *recordingLogger) SetReportCaller(_ bool) {}
+
+// SetTimeFormat is a no-op for test logger compatibility.
+func (l *recordingLogger) SetTimeFormat(_ string) {}
+
+// SetPrefix is a no-op for test logger compatibility.
+func (l *recordingLogger) SetPrefix(_ string) {}
+
+// countLevel returns how many log entries were recorded for one level.
+func (l *recordingLogger) countLevel(level string) int {
+	level = strings.TrimSpace(strings.ToLower(level))
+	count := 0
+	for _, entry := range l.entries {
+		if strings.ToLower(strings.TrimSpace(entry.level)) == level {
+			count++
+		}
+	}
+	return count
+}
 
 // TestResolveRepoID_PrefersModulePath verifies module paths win over source-derived repo IDs.
 func TestResolveRepoID_PrefersModulePath(t *testing.T) {
@@ -21,6 +84,64 @@ func TestResolveRepoID_PrefersModulePath(t *testing.T) {
 	got := resolveRepoID(repo, "", "github.com/example/repo", &stubLogger{})
 	if got != "example.com/module/repo" {
 		t.Fatalf("resolveRepoID() = %q, want %q", got, "example.com/module/repo")
+	}
+}
+
+// TestResolveRepoID_RootlessGoWork_UsesSourceRepoID_LogsInfoNotWarn verifies expected rootless fallbacks are informational.
+func TestResolveRepoID_RootlessGoWork_UsesSourceRepoID_LogsInfoNotWarn(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "go.work"), []byte("go 1.26\n"), 0o600); err != nil {
+		t.Fatalf("write go.work: %v", err)
+	}
+	logger := &recordingLogger{}
+	got := resolveRepoID(repo, "", "github.com/example/repo", logger)
+	if got != "github.com/example/repo" {
+		t.Fatalf("resolveRepoID() = %q, want %q", got, "github.com/example/repo")
+	}
+	if logger.countLevel("warn") != 0 {
+		t.Fatalf("expected no warn-level logs for rootless go.work fallback, got %#v", logger.entries)
+	}
+	if logger.countLevel("info") == 0 {
+		t.Fatalf("expected info-level fallback logs, got %#v", logger.entries)
+	}
+}
+
+// TestResolveRepoID_RootlessGoWork_DerivesPath_LogsInfoNotWarn verifies path-derived IDs in rootless repos are informational.
+func TestResolveRepoID_RootlessGoWork_DerivesPath_LogsInfoNotWarn(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "go.work"), []byte("go 1.26\n"), 0o600); err != nil {
+		t.Fatalf("write go.work: %v", err)
+	}
+	logger := &recordingLogger{}
+	got := resolveRepoID(repo, "", "", logger)
+	want := filepath.Base(repo)
+	if got != want {
+		t.Fatalf("resolveRepoID() = %q, want %q", got, want)
+	}
+	if logger.countLevel("warn") != 0 {
+		t.Fatalf("expected no warn-level logs for rootless go.work fallback, got %#v", logger.entries)
+	}
+	if logger.countLevel("info") < 2 {
+		t.Fatalf("expected two info-level fallback logs, got %#v", logger.entries)
+	}
+}
+
+// TestResolveRepoID_MalformedGoMod_StillWarns verifies malformed root go.mod files keep warning behavior.
+func TestResolveRepoID_MalformedGoMod_StillWarns(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("go 1.26\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	logger := &recordingLogger{}
+	got := resolveRepoID(repo, "", "github.com/example/repo", logger)
+	if got != "github.com/example/repo" {
+		t.Fatalf("resolveRepoID() = %q, want %q", got, "github.com/example/repo")
+	}
+	if logger.countLevel("warn") == 0 {
+		t.Fatalf("expected warn-level logs for malformed go.mod fallback, got %#v", logger.entries)
 	}
 }
 

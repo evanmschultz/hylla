@@ -34,8 +34,17 @@ func TestIsLikelySemverVersionTag(t *testing.T) {
 	if !isLikelySemverVersionTag("v1.2.3-rc.1") {
 		t.Fatalf("expected prerelease tag to be valid")
 	}
+	if !isLikelySemverVersionTag("sub/v1.2.3") {
+		t.Fatalf("expected module-prefixed version tag to be valid")
+	}
 	if isLikelySemverVersionTag("1.2.3") {
 		t.Fatalf("expected version tag without prefix to be invalid")
+	}
+	if isLikelySemverVersionTag("sub/1.2.3") {
+		t.Fatalf("expected module prefix without semver v-tag to be invalid")
+	}
+	if isLikelySemverVersionTag("sub//v1.2.3") {
+		t.Fatalf("expected malformed module prefix to be invalid")
 	}
 }
 
@@ -47,8 +56,17 @@ func TestValidateSemverVersionTag(t *testing.T) {
 	if err := validateSemverVersionTag("0.4.0"); err == nil {
 		t.Fatalf("expected missing-v version to be invalid")
 	}
+	if err := validateSemverVersionTag("sub/0.4.0"); err == nil {
+		t.Fatalf("expected missing-v module-prefixed version to be invalid")
+	}
+	if err := validateSemverVersionTag("sub//v0.4.0"); err == nil {
+		t.Fatalf("expected malformed module-prefixed version to be invalid")
+	}
 	if err := validateSemverVersionTag("v0.4.0"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := validateSemverVersionTag("sub/v0.4.0"); err != nil {
+		t.Fatalf("unexpected module-prefixed error: %v", err)
 	}
 }
 

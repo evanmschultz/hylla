@@ -37,10 +37,10 @@ func validateCommitHash(value string) error {
 	return nil
 }
 
-// isLikelySemverVersionTag reports whether a value looks like vMAJOR.MINOR.PATCH with optional suffixes.
+// isLikelySemverVersionTag reports whether a value looks like vMAJOR.MINOR.PATCH or module/vMAJOR.MINOR.PATCH.
 func isLikelySemverVersionTag(value string) bool {
-	value = strings.TrimSpace(value)
-	if !strings.HasPrefix(value, "v") {
+	value, ok := semverTagCore(value)
+	if !ok {
 		return false
 	}
 	core := strings.TrimPrefix(value, "v")
@@ -63,6 +63,39 @@ func isLikelySemverVersionTag(value string) bool {
 	return true
 }
 
+// semverTagCore extracts the semver segment from a tag, allowing optional module prefixes.
+func semverTagCore(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", false
+	}
+	if idx := strings.LastIndex(value, "/"); idx >= 0 {
+		prefix := strings.TrimSpace(value[:idx])
+		if !isValidVersionTagPrefix(prefix) {
+			return "", false
+		}
+		value = strings.TrimSpace(value[idx+1:])
+	}
+	if !strings.HasPrefix(value, "v") {
+		return "", false
+	}
+	return value, true
+}
+
+// isValidVersionTagPrefix reports whether a module prefix contains non-empty path segments.
+func isValidVersionTagPrefix(prefix string) bool {
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" || strings.HasPrefix(prefix, "/") || strings.HasSuffix(prefix, "/") {
+		return false
+	}
+	for _, segment := range strings.Split(prefix, "/") {
+		if strings.TrimSpace(segment) == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // validateSemverVersionTag validates a version tag input for Huh.
 func validateSemverVersionTag(value string) error {
 	value = strings.TrimSpace(value)
@@ -70,7 +103,7 @@ func validateSemverVersionTag(value string) error {
 		return fmt.Errorf("version tag is required")
 	}
 	if !isLikelySemverVersionTag(value) {
-		return fmt.Errorf("version tag must look like v1.2.3")
+		return fmt.Errorf("version tag must look like v1.2.3 or module/v1.2.3")
 	}
 	return nil
 }

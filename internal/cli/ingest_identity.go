@@ -3,7 +3,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -17,20 +19,39 @@ func resolveRepoID(repoRoot string, explicitRepoID string, sourceRepoID string, 
 		return repoID
 	}
 	modulePath, err := modulePathFromGoMod(repoRoot)
+	rootlessGoWork := err != nil && errors.Is(err, os.ErrNotExist) && hasRootGoWork(repoRoot)
 	if err == nil && strings.TrimSpace(modulePath) != "" {
 		return strings.TrimSpace(modulePath)
 	}
 	if err != nil && logger != nil {
-		logger.Warn("module path unavailable; falling back to source/path repo id", "err", err, "repo_root", repoRoot)
+		if rootlessGoWork {
+			logger.Info("module path unavailable at repo root; root go.work detected; falling back to source/path repo id", "repo_root", repoRoot)
+		} else {
+			logger.Warn("module path unavailable; falling back to source/path repo id", "err", err, "repo_root", repoRoot)
+		}
 	}
 	if repoID := strings.TrimSpace(sourceRepoID); repoID != "" {
 		return repoID
 	}
 	repoID := filepath.Base(repoRoot)
 	if logger != nil {
-		logger.Warn("repo id derived from path", "repo_id", repoID, "repo_root", repoRoot)
+		if rootlessGoWork {
+			logger.Info("repo id derived from path", "repo_id", repoID, "repo_root", repoRoot)
+		} else {
+			logger.Warn("repo id derived from path", "repo_id", repoID, "repo_root", repoRoot)
+		}
 	}
 	return repoID
+}
+
+// hasRootGoWork reports whether go.work exists directly at the repo root.
+func hasRootGoWork(repoRoot string) bool {
+	repoRoot = strings.TrimSpace(repoRoot)
+	if repoRoot == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(repoRoot, "go.work"))
+	return err == nil && !info.IsDir()
 }
 
 // resolveRepoBranch resolves a stable branch for repo_ref lineage tracking.

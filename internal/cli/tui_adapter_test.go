@@ -971,6 +971,47 @@ func TestTUIService_ResolveRepoVersion_Uninitialized(t *testing.T) {
 	}
 }
 
+// TestListRepoVersionOptions_ModulePrefixed verifies module-prefixed semver tags appear in version picker options.
+func TestListRepoVersionOptions_ModulePrefixed(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := initGitRepo(t)
+	if _, err := runGit(context.Background(), repo, "tag", "sub/v0.0.9"); err != nil {
+		t.Fatalf("git tag sub/v0.0.9: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "sub/v0.0.10"); err != nil {
+		t.Fatalf("git tag sub/v0.0.10: %v", err)
+	}
+	options, err := listRepoVersionOptions(context.Background(), repo, 10)
+	if err != nil {
+		t.Fatalf("listRepoVersionOptions: %v", err)
+	}
+	if len(options) < 2 {
+		t.Fatalf("options len = %d, want at least 2", len(options))
+	}
+	if options[0].Version != "sub/v0.0.10" {
+		t.Fatalf("option[0].Version = %q, want %q", options[0].Version, "sub/v0.0.10")
+	}
+	if options[1].Version != "sub/v0.0.9" {
+		t.Fatalf("option[1].Version = %q, want %q", options[1].Version, "sub/v0.0.9")
+	}
+	if options[0].Hash == "" || options[0].Description == "" || options[0].Display == "" {
+		t.Fatalf("expected populated option metadata, got %#v", options[0])
+	}
+	seen := map[string]struct{}{}
+	for _, option := range options {
+		seen[option.Version] = struct{}{}
+	}
+	if _, ok := seen["sub/v0.0.9"]; !ok {
+		t.Fatalf("expected sub/v0.0.9 in options, got %#v", options)
+	}
+	if _, ok := seen["sub/v0.0.10"]; !ok {
+		t.Fatalf("expected sub/v0.0.10 in options, got %#v", options)
+	}
+}
+
 // TestTUIService_SearchContext_Uninitialized verifies guardrail errors for missing services.
 func TestTUIService_SearchContext_Uninitialized(t *testing.T) {
 	var service *tuiService

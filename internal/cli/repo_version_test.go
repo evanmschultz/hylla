@@ -35,6 +35,21 @@ func TestParseSemverTag_PreRelease(t *testing.T) {
 	}
 }
 
+// TestParseSemverTag_ModulePrefixed verifies module-prefixed semver tag parsing.
+func TestParseSemverTag_ModulePrefixed(t *testing.T) {
+	t.Parallel()
+	parsed, ok := parseSemverTag("submodule/v1.2.3")
+	if !ok {
+		t.Fatalf("expected module-prefixed semver to parse")
+	}
+	if parsed.Prefix != "submodule" {
+		t.Fatalf("expected prefix submodule, got %q", parsed.Prefix)
+	}
+	if parsed.Major != 1 || parsed.Minor != 2 || parsed.Patch != 3 {
+		t.Fatalf("unexpected parts: %+v", parsed)
+	}
+}
+
 // TestLatestSemverTagFromList verifies highest semver is selected.
 func TestLatestSemverTagFromList(t *testing.T) {
 	t.Parallel()
@@ -42,6 +57,26 @@ func TestLatestSemverTagFromList(t *testing.T) {
 	latest := latestSemverTagFromList(tags)
 	if latest != "v1.3.0" {
 		t.Fatalf("expected v1.3.0, got %q", latest)
+	}
+}
+
+// TestLatestSemverTagFromList_ModulePrefixed verifies module-prefixed semver tags are considered.
+func TestLatestSemverTagFromList_ModulePrefixed(t *testing.T) {
+	t.Parallel()
+	tags := []string{"sub/v0.0.9", "sub/v0.0.10", "not-a-tag"}
+	latest := latestSemverTagFromList(tags)
+	if latest != "sub/v0.0.10" {
+		t.Fatalf("expected sub/v0.0.10, got %q", latest)
+	}
+}
+
+// TestLatestSemverTagFromList_PrefersUnprefixed verifies root tags win when both root and module tags exist.
+func TestLatestSemverTagFromList_PrefersUnprefixed(t *testing.T) {
+	t.Parallel()
+	tags := []string{"v1.2.3", "sub/v9.9.9"}
+	latest := latestSemverTagFromList(tags)
+	if latest != "v1.2.3" {
+		t.Fatalf("expected v1.2.3, got %q", latest)
 	}
 }
 
@@ -129,6 +164,29 @@ func TestBuildRepoVersionInfo_ExactSemverTag(t *testing.T) {
 	}
 }
 
+// TestBuildRepoVersionInfo_ExactSemverTag_ModulePrefixed verifies module versions stay canonical when tags are module-prefixed.
+func TestBuildRepoVersionInfo_ExactSemverTag_ModulePrefixed(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := initGitRepo(t)
+	commit, err := runGit(context.Background(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "sub/v1.2.3", strings.TrimSpace(commit)); err != nil {
+		t.Fatalf("git tag: %v", err)
+	}
+	info, err := buildRepoVersionInfo(context.Background(), repo, "example.com/repo", strings.TrimSpace(commit), "sub/v1.2.3", "sub/v1.2.3")
+	if err != nil {
+		t.Fatalf("buildRepoVersionInfo: %v", err)
+	}
+	if info.ModuleVersion != "v1.2.3" {
+		t.Fatalf("expected canonical module version v1.2.3, got %q", info.ModuleVersion)
+	}
+}
+
 // TestBuildRepoVersionInfo_PseudoVersionBetweenSemverTags verifies non-tag commits derive pseudo versions.
 func TestBuildRepoVersionInfo_PseudoVersionBetweenSemverTags(t *testing.T) {
 	t.Parallel()
@@ -196,6 +254,12 @@ func TestParseSemverTag_Invalid(t *testing.T) {
 	}
 	if _, ok := parseSemverTag("v1.2.x"); ok {
 		t.Fatalf("expected non-numeric patch to be invalid")
+	}
+	if _, ok := parseSemverTag("sub/1.2.3"); ok {
+		t.Fatalf("expected prefix without semver v-tag to be invalid")
+	}
+	if _, ok := parseSemverTag("sub//v1.2.3"); ok {
+		t.Fatalf("expected malformed prefix tag to be invalid")
 	}
 }
 
@@ -270,6 +334,73 @@ func TestGitExactSemverTag_NonSemver(t *testing.T) {
 	}
 	if tag != "" {
 		t.Fatalf("expected empty tag, got %q", tag)
+	}
+}
+
+// TestGitExactSemverTag_ModulePrefixed verifies exact module-prefixed semver tags are discovered.
+func TestGitExactSemverTag_ModulePrefixed(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := initGitRepo(t)
+	commit, err := runGit(context.Background(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "sub/v1.2.3"); err != nil {
+		t.Fatalf("git tag: %v", err)
+	}
+	tag, err := gitExactSemverTag(context.Background(), repo, commit)
+	if err != nil {
+		t.Fatalf("gitExactSemverTag: %v", err)
+	}
+	if tag != "sub/v1.2.3" {
+		t.Fatalf("expected sub/v1.2.3, got %q", tag)
+	}
+}
+
+// TestGitLatestSemverTag_ModulePrefixed verifies latest semver discovery includes module-prefixed tags.
+func TestGitLatestSemverTag_ModulePrefixed(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := initGitRepo(t)
+	if _, err := runGit(context.Background(), repo, "tag", "sub/v0.0.9"); err != nil {
+		t.Fatalf("git tag sub/v0.0.9: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "sub/v0.0.10"); err != nil {
+		t.Fatalf("git tag sub/v0.0.10: %v", err)
+	}
+	tag, err := gitLatestSemverTag(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("gitLatestSemverTag: %v", err)
+	}
+	if tag != "sub/v0.0.10" {
+		t.Fatalf("expected sub/v0.0.10, got %q", tag)
+	}
+}
+
+// TestGitLatestSemverTag_PrefersUnprefixed verifies mixed tag sets default to root tags when available.
+func TestGitLatestSemverTag_PrefersUnprefixed(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := initGitRepo(t)
+	if _, err := runGit(context.Background(), repo, "tag", "v1.2.3"); err != nil {
+		t.Fatalf("git tag v1.2.3: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "sub/v9.9.9"); err != nil {
+		t.Fatalf("git tag sub/v9.9.9: %v", err)
+	}
+	tag, err := gitLatestSemverTag(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("gitLatestSemverTag: %v", err)
+	}
+	if tag != "v1.2.3" {
+		t.Fatalf("expected v1.2.3, got %q", tag)
 	}
 }
 
