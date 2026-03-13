@@ -3984,7 +3984,11 @@ func listRepoCommitOptionsForRef(ctx context.Context, repoRoot string, ref strin
 		limit = 5
 	}
 	args := []string{"log", "--oneline", "--decorate", fmt.Sprintf("-%d", limit)}
-	if resolvedRef := strings.TrimSpace(repoRefForBranch(ctx, repoRoot, ref)); resolvedRef != "" {
+	resolvedRef, err := repoRefForBranch(ctx, repoRoot, ref)
+	if err != nil {
+		return nil, err
+	}
+	if resolvedRef = strings.TrimSpace(resolvedRef); resolvedRef != "" {
 		args = append(args, resolvedRef)
 	}
 	logOutput, err := runGit(ctx, repoRoot, args...)
@@ -4059,7 +4063,11 @@ func listRepoVersionOptionsForRef(ctx context.Context, repoRoot string, ref stri
 		limit = 250
 	}
 	args := []string{"tag", "--sort=-version:refname", "--list"}
-	if resolvedRef := strings.TrimSpace(repoRefForBranch(ctx, repoRoot, ref)); resolvedRef != "" {
+	resolvedRef, err := repoRefForBranch(ctx, repoRoot, ref)
+	if err != nil {
+		return nil, err
+	}
+	if resolvedRef = strings.TrimSpace(resolvedRef); resolvedRef != "" {
 		args = []string{"tag", "--merged", resolvedRef, "--sort=-version:refname", "--list"}
 	}
 	tagOutput, err := runGit(ctx, repoRoot, args...)
@@ -4095,7 +4103,11 @@ func listRepoVersionOptionsForRef(ctx context.Context, repoRoot string, ref stri
 
 // gitLatestTagForRef returns the latest reachable git tag for one branch lineage, if available.
 func gitLatestTagForRef(ctx context.Context, repoRoot string, ref string) (string, error) {
-	resolvedRef := strings.TrimSpace(repoRefForBranch(ctx, repoRoot, ref))
+	resolvedRef, err := repoRefForBranch(ctx, repoRoot, ref)
+	if err != nil {
+		return "", err
+	}
+	resolvedRef = strings.TrimSpace(resolvedRef)
 	if resolvedRef == "" {
 		return gitLatestTag(ctx, repoRoot)
 	}
@@ -4118,7 +4130,11 @@ func gitLatestTagForRef(ctx context.Context, repoRoot string, ref string) (strin
 
 // gitLatestSemverTagForRef returns the latest semver tag reachable from one branch lineage.
 func gitLatestSemverTagForRef(ctx context.Context, repoRoot string, ref string) (string, error) {
-	resolvedRef := strings.TrimSpace(repoRefForBranch(ctx, repoRoot, ref))
+	resolvedRef, err := repoRefForBranch(ctx, repoRoot, ref)
+	if err != nil {
+		return "", err
+	}
+	resolvedRef = strings.TrimSpace(resolvedRef)
 	if resolvedRef == "" {
 		return gitLatestSemverTag(ctx, repoRoot)
 	}
@@ -4202,23 +4218,23 @@ func repoModuleLabel(module string) string {
 }
 
 // repoRefForBranch resolves a branch name into a git ref used for branch-scoped history and tag queries.
-func repoRefForBranch(ctx context.Context, repoRoot string, branch string) string {
+func repoRefForBranch(ctx context.Context, repoRoot string, branch string) (string, error) {
 	branch = strings.TrimSpace(branch)
 	if branch == "" || strings.EqualFold(branch, "HEAD") {
-		return "HEAD"
+		return "HEAD", nil
 	}
 	if strings.HasPrefix(branch, "refs/") || strings.HasPrefix(branch, "origin/") {
-		return branch
+		return branch, nil
 	}
 	remoteRef := "refs/remotes/origin/" + branch
 	if _, err := runGit(ctx, repoRoot, "rev-parse", "--verify", "--quiet", remoteRef); err == nil {
-		return "origin/" + branch
+		return "origin/" + branch, nil
 	}
 	localRef := "refs/heads/" + branch
 	if _, err := runGit(ctx, repoRoot, "rev-parse", "--verify", "--quiet", localRef); err == nil {
-		return branch
+		return branch, nil
 	}
-	return branch
+	return "", fmt.Errorf("branch %q was not found in the cloned repo", branch)
 }
 
 // repoDefaultBranch resolves the remote default branch, falling back to main.

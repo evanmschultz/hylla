@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"errors"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -327,6 +328,40 @@ func TestInspectVersionCustomRef_BranchAdvancesToVersion(t *testing.T) {
 	}
 	if startedInspect {
 		t.Fatalf("did not expect manual branch entry to start ingest")
+	}
+}
+
+// TestInspectVersionCustomRef_BranchErrorShowsModal verifies manual branch lookup failures surface a user-facing error.
+func TestInspectVersionCustomRef_BranchErrorShowsModal(t *testing.T) {
+	service := &stubService{
+		resolveVersionFn: func(_, _, _ string) (RepoVersionOptions, error) {
+			return RepoVersionOptions{}, errors.New("branch not found")
+		},
+	}
+	screen := newInspectVersionScreen(service, InspectPlan{
+		RepoURL: "https://github.com/acme/repo.git",
+		RunID:   "run-1",
+	}, RepoVersionOptions{
+		Versioned:     true,
+		DefaultBranch: "main",
+		BranchOptions: []RepoBranchOption{{Name: "main", Display: "main (default)"}},
+	}, "", false).(*inspectVersionScreen)
+	screen.customRefIsBranch = true
+	screen.customRef = "does-not-exist"
+	_, cmd := screen.handleCustomRef()
+	if cmd == nil {
+		t.Fatalf("expected error command")
+	}
+	msg := cmd()
+	batchMsg, ok := msg.(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("expected tea.BatchMsg, got %T", msg)
+	}
+	if len(batchMsg) != 2 {
+		t.Fatalf("batch msg len = %d, want 2", len(batchMsg))
+	}
+	if _, ok := batchMsg[1]().(openModalMsg); !ok {
+		t.Fatalf("expected error modal message, got %T", batchMsg[1]())
 	}
 }
 

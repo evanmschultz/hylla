@@ -492,6 +492,34 @@ func TestRunInspect_BranchBootstrapInheritedCommit_NoOp(t *testing.T) {
 	}
 }
 
+// TestShouldNoOpAfterBranchBootstrap_ResumeEnrichmentSkipsNoOp verifies incomplete full enrichment does not get dropped as a bootstrap no-op.
+func TestShouldNoOpAfterBranchBootstrap_ResumeEnrichmentSkipsNoOp(t *testing.T) {
+	const commit = "abc1234"
+	metadata := core.RepoMetadata{
+		LastStructuralCommit: commit,
+		LastEnrichmentCommit: "older5678",
+		EnrichmentStatus:     core.EnrichmentStatusRunning,
+		IngestSnapshot:       3,
+		IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 3, Commit: commit}},
+	}
+	if shouldNoOpAfterBranchBootstrap(metadata, core.EnrichmentModeFull, commit) {
+		t.Fatalf("expected incomplete full enrichment to skip bootstrap no-op")
+	}
+}
+
+// TestShouldNoOpAfterBranchBootstrap_StructuralOnlyNoOps verifies copied structural commits no-op when no enrichment resume is needed.
+func TestShouldNoOpAfterBranchBootstrap_StructuralOnlyNoOps(t *testing.T) {
+	const commit = "abc1234"
+	metadata := core.RepoMetadata{
+		LastStructuralCommit: commit,
+		IngestSnapshot:       2,
+		IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 2, Commit: commit}},
+	}
+	if !shouldNoOpAfterBranchBootstrap(metadata, core.EnrichmentModeStructuralOnly, commit) {
+		t.Fatalf("expected structural-only bootstrap copy to no-op")
+	}
+}
+
 // TestRunInspect_BackfillStructuralOnly_SkipsActivation verifies backfill inspect runs preserve active metadata when activation is skipped.
 func TestRunInspect_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {

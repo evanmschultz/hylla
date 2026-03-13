@@ -239,7 +239,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		if !metadataExists {
 			return fmt.Errorf("branch bootstrap did not materialize metadata for %s", repoRef.String())
 		}
-		if metadataHasStructuralCommit(metadata, commit) {
+		if shouldNoOpAfterBranchBootstrap(metadata, mode, commit) {
 			r.logger.Info(
 				"inspect noop after branch bootstrap",
 				"repo_ref", repoRef.String(),
@@ -421,6 +421,15 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	}
 	success = true
 	return nil
+}
+
+// shouldNoOpAfterBranchBootstrap reports whether a copied branch lineage already satisfies the requested inspect work.
+func shouldNoOpAfterBranchBootstrap(metadata core.RepoMetadata, mode string, commit string) bool {
+	if !metadataHasStructuralCommit(metadata, commit) {
+		return false
+	}
+	_, ok := resumeSnapshotForIncompleteFullEnrichment(metadata, mode, commit)
+	return !ok
 }
 
 // inspectDgraphTarget captures the resolved Dgraph graph selection for inspect.
