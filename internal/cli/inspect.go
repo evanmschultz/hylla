@@ -239,12 +239,14 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		if !metadataExists {
 			return fmt.Errorf("branch bootstrap did not materialize metadata for %s", repoRef.String())
 		}
-		if bootstrapResult.ExactCommitCopy && metadataHasStructuralCommit(metadata, commit) {
+		if metadataHasStructuralCommit(metadata, commit) {
 			r.logger.Info(
 				"inspect noop after branch bootstrap",
 				"repo_ref", repoRef.String(),
 				"commit", commit,
 				"source", bootstrapResult.SourceRef.String(),
+				"base_commit", bootstrapResult.BaseCommit,
+				"exact_commit_copy", bootstrapResult.ExactCommitCopy,
 			)
 			success = true
 			return nil

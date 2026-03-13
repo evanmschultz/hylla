@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -919,6 +920,9 @@ func (i *inspectScreen) buildRuntimePlan() (InspectPlan, error) {
 	if plan.GraphRef == "" && plan.DgraphAddr == "" {
 		return InspectPlan{}, fmt.Errorf("no Dgraph graphs available; start Dgraph from the main menu")
 	}
+	if len(plan.BatchVersions) > 0 && (strings.TrimSpace(plan.Ref) != "" || strings.TrimSpace(plan.Version) != "") {
+		return InspectPlan{}, fmt.Errorf("batch latest-for-all cannot be combined with a specific version tag or commit hash")
+	}
 	if strings.TrimSpace(plan.Ref) != "" && strings.TrimSpace(plan.Version) != "" {
 		return InspectPlan{}, fmt.Errorf("choose either a version tag or a commit hash")
 	}
@@ -1237,7 +1241,7 @@ func (i *inspectScreen) handleGitHubSourcePlan(plan InspectPlan) tea.Cmd {
 		"Checking repo version",
 		"Resolving tags and releases...",
 		func() (tea.Cmd, error) {
-			info, err := i.service.ResolveRepoVersion(context.Background(), plan.RepoURL, plan.RunID)
+			info, err := i.service.ResolveRepoVersion(context.Background(), plan.RepoURL, plan.RunID, plan.Branch)
 			if err != nil {
 				return nil, err
 			}
@@ -1275,30 +1279,13 @@ func (i *inspectScreen) handleGitHubPlan(plan InspectPlan) tea.Cmd {
 }
 
 func (i *inspectScreen) startInspect(plan InspectPlan) tea.Cmd {
-	cmd, err := i.startInspectCmd(plan)
-	if err != nil {
-		return openModalCmd(newErrorModal(
-			"Ingest failed",
-			[]string{err.Error()},
-			"inspect-error",
-		))
-	}
-	return cmd
-}
-
-func (i *inspectScreen) startInspectCmd(plan InspectPlan) (tea.Cmd, error) {
-	instance, err := i.service.StartInspect(context.Background(), plan)
-	if err != nil {
-		return nil, err
-	}
-	if instance == nil {
-		return nil, fmt.Errorf("inspect did not start")
-	}
-	selectCmd := selectWorkspaceProcessCmd("ingest", instance.ID)
-	return selectCmd, nil
+	return startInspectSelection(i.service, plan)
 }
 
 func requestedRefFromPlan(plan InspectPlan) (string, bool) {
+	if len(plan.BatchVersions) > 0 {
+		return "", false
+	}
 	if ref := strings.TrimSpace(plan.Ref); ref != "" {
 		return ref, false
 	}
@@ -1312,6 +1299,194 @@ func shouldPromptVersion(info RepoVersionOptions, requestedRef string, requested
 	_ = info
 	_ = requestedIsVersion
 	return strings.TrimSpace(requestedRef) == ""
+}
+
+// startInspectSelection starts one inspect run, or expands a batch module selection into multiple runs.
+func startInspectSelection(service Service, plan InspectPlan) tea.Cmd {
+	if service == nil {
+		return openModalCmd(newErrorModal(
+			"Ingest failed",
+			[]string{"tui service is unavailable"},
+			"inspect-error",
+		))
+	}
+	if len(plan.BatchVersions) > 0 {
+		return startBatchInspectSelection(service, plan)
+	}
+	instance, err := service.StartInspect(context.Background(), plan)
+	if err != nil {
+		return openModalCmd(newErrorModal(
+			"Ingest failed",
+			[]string{err.Error()},
+			"inspect-error",
+		))
+	}
+	if instance == nil {
+		return openModalCmd(newErrorModal(
+			"Ingest failed",
+			[]string{"inspect did not start"},
+			"inspect-error",
+		))
+	}
+	return selectWorkspaceProcessCmd("ingest", instance.ID)
+}
+
+// startBatchInspectSelection starts one ingest per selected module version and focuses the first started job.
+func startBatchInspectSelection(service Service, plan InspectPlan) tea.Cmd {
+	plans, err := expandBatchInspectPlans(plan)
+	if err != nil {
+		return openModalCmd(newErrorModal(
+			"Ingest failed",
+			[]string{err.Error()},
+			"inspect-error",
+		))
+	}
+	started := 0
+	firstInstanceID := ""
+	for _, batchPlan := range plans {
+		instance, startErr := service.StartInspect(context.Background(), batchPlan)
+		if startErr != nil {
+			message := startErr.Error()
+			if started > 0 {
+				message = fmt.Sprintf("started %d ingest job(s) before failure: %s", started, startErr)
+			}
+			if strings.TrimSpace(firstInstanceID) == "" {
+				return openModalCmd(newErrorModal(
+					"Ingest failed",
+					[]string{message},
+					"inspect-error",
+				))
+			}
+			return tea.Batch(
+				batchInspectFocusCmd(firstInstanceID),
+				openModalCmd(newErrorModal(
+					"Ingest failed",
+					[]string{message},
+					"inspect-error",
+				)),
+			)
+		}
+		if instance == nil {
+			message := "inspect did not start"
+			if started > 0 {
+				message = fmt.Sprintf("started %d ingest job(s) before failure: inspect did not start", started)
+			}
+			if strings.TrimSpace(firstInstanceID) == "" {
+				return openModalCmd(newErrorModal(
+					"Ingest failed",
+					[]string{message},
+					"inspect-error",
+				))
+			}
+			return tea.Batch(
+				batchInspectFocusCmd(firstInstanceID),
+				openModalCmd(newErrorModal(
+					"Ingest failed",
+					[]string{message},
+					"inspect-error",
+				)),
+			)
+		}
+		started++
+		if strings.TrimSpace(firstInstanceID) == "" {
+			firstInstanceID = strings.TrimSpace(instance.ID)
+		}
+	}
+	if started == 0 {
+		return openModalCmd(newErrorModal(
+			"Ingest failed",
+			[]string{"no module versions were selected"},
+			"inspect-error",
+		))
+	}
+	return batchInspectFocusCmd(firstInstanceID)
+}
+
+// batchInspectFocusCmd routes batch ingest completion to the first started ingest when one is available.
+func batchInspectFocusCmd(firstInstanceID string) tea.Cmd {
+	firstInstanceID = strings.TrimSpace(firstInstanceID)
+	if firstInstanceID == "" {
+		return showWorkspaceStatusCmd()
+	}
+	return selectWorkspaceProcessCmd("ingest", firstInstanceID)
+}
+
+// expandBatchInspectPlans converts one batch selection into unique single-version inspect plans.
+func expandBatchInspectPlans(plan InspectPlan) ([]InspectPlan, error) {
+	versions := make([]string, 0, len(plan.BatchVersions))
+	seen := map[string]struct{}{}
+	for _, raw := range plan.BatchVersions {
+		version := strings.TrimSpace(raw)
+		if version == "" {
+			continue
+		}
+		if _, ok := seen[version]; ok {
+			continue
+		}
+		seen[version] = struct{}{}
+		versions = append(versions, version)
+	}
+	if len(versions) == 0 {
+		return nil, fmt.Errorf("no module versions were selected")
+	}
+	baseRunID := strings.TrimSpace(plan.RunID)
+	if baseRunID == "" {
+		baseRunID = fmt.Sprintf("inspect-%s", time.Now().UTC().Format("20060102T150405Z"))
+	}
+	plans := make([]InspectPlan, 0, len(versions))
+	for index, version := range versions {
+		next := plan
+		next.BatchVersions = nil
+		next.Version = version
+		next.Ref = ""
+		next.RunID = batchInspectRunID(baseRunID, version, index)
+		plans = append(plans, next)
+	}
+	return plans, nil
+}
+
+// batchInspectRunID derives one child run id for a batch-expanded inspect plan.
+func batchInspectRunID(baseRunID string, version string, index int) string {
+	baseRunID = strings.TrimSpace(baseRunID)
+	if baseRunID == "" {
+		baseRunID = "inspect"
+	}
+	suffix := sanitizeInspectRunIDSegment(version)
+	if suffix == "" {
+		suffix = "batch"
+	}
+	return baseRunID + "-" + suffix + "-" + strconv.Itoa(index+1)
+}
+
+// sanitizeInspectRunIDSegment normalizes tag text into a safe inspect run id suffix.
+func sanitizeInspectRunIDSegment(value string) string {
+	value = strings.TrimSpace(strings.ToLower(value))
+	if value == "" {
+		return ""
+	}
+	var builder strings.Builder
+	lastHyphen := false
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z':
+			builder.WriteRune(r)
+			lastHyphen = false
+		case r >= '0' && r <= '9':
+			builder.WriteRune(r)
+			lastHyphen = false
+		default:
+			if lastHyphen {
+				continue
+			}
+			builder.WriteByte('-')
+			lastHyphen = true
+		}
+	}
+	result := strings.Trim(builder.String(), "-")
+	if len(result) > 48 {
+		result = strings.Trim(result[:48], "-")
+	}
+	return result
 }
 
 // resetForm rebuilds the form to clear completion state while preserving values.

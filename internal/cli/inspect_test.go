@@ -371,6 +371,128 @@ func TestRunInspect_InvalidRepo(t *testing.T) {
 }
 
 // TestRunInspect_BackfillStructuralOnly_SkipsActivation verifies backfill inspect runs preserve active metadata when activation is skipped.
+func TestRunInspect_BranchBootstrapInheritedCommit_NoOp(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	prev := dgraphReachabilityCheck
+	dgraphReachabilityCheck = func(_ context.Context, _ string) error { return nil }
+	t.Cleanup(func() { dgraphReachabilityCheck = prev })
+
+	repoRoot := t.TempDir()
+	goMod := []byte("module example.com/repo\n\ngo 1.25\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), goMod, 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "go.mod", "main.go"); err != nil {
+		t.Fatalf("git add initial: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "first"); err != nil {
+		t.Fatalf("git commit first: %v", err)
+	}
+	firstCommit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse first: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "README.md"), []byte("second"), 0o644); err != nil {
+		t.Fatalf("write readme second: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "README.md"); err != nil {
+		t.Fatalf("git add readme second: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "second"); err != nil {
+		t.Fatalf("git commit second: %v", err)
+	}
+	secondCommit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse second: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "README.md"), []byte("third"), 0o644); err != nil {
+		t.Fatalf("write readme third: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "README.md"); err != nil {
+		t.Fatalf("git add readme third: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "third"); err != nil {
+		t.Fatalf("git commit third: %v", err)
+	}
+	thirdCommit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse third: %v", err)
+	}
+	firstCommit = strings.TrimSpace(firstCommit)
+	secondCommit = strings.TrimSpace(secondCommit)
+	thirdCommit = strings.TrimSpace(thirdCommit)
+
+	const (
+		repoID       = "example.com/repo"
+		sourceBranch = "main"
+		targetBranch = "feature/bootstrap"
+	)
+	storage := &stubStorage{
+		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
+			repoID: {
+				index: core.RepoIndex{
+					RepoID:        repoID,
+					DefaultBranch: sourceBranch,
+					Branches: []core.RepoIndexBranch{
+						{RepoRef: core.RepoRef{RepoID: repoID, Branch: sourceBranch}, CurrentSnapshot: 3, LastProcessedCommit: thirdCommit, TargetCommit: thirdCommit},
+					},
+				},
+				ok: true,
+			},
+		},
+		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
+			repoID + "@" + sourceBranch: {
+				metadata: core.RepoMetadata{
+					RepoRef:              core.RepoRef{RepoID: repoID, Branch: sourceBranch},
+					CurrentSnapshot:      3,
+					IngestSnapshot:       3,
+					LastStructuralCommit: thirdCommit,
+					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 1, Commit: firstCommit}, {VersionInt: 2, Commit: secondCommit}, {VersionInt: 3, Commit: thirdCommit}},
+				},
+				ok: true,
+			},
+		},
+	}
+	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
+	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
+		RepoDir:     repoRoot,
+		RepoID:      repoID,
+		Branch:      targetBranch,
+		Commit:      secondCommit,
+		Interactive: false,
+		Enrich:      false,
+	}); err != nil {
+		t.Fatalf("runInspectWithOptions: %v", err)
+	}
+	if len(storage.copyBranchCalls) != 1 {
+		t.Fatalf("expected one copy branch call, got %d", len(storage.copyBranchCalls))
+	}
+	if storage.copyBranchCalls[0].sourceRef.String() != repoID+"@"+sourceBranch {
+		t.Fatalf("unexpected source ref: %s", storage.copyBranchCalls[0].sourceRef.String())
+	}
+	if storage.copyBranchCalls[0].targetRef.String() != repoID+"@"+targetBranch {
+		t.Fatalf("unexpected target ref: %s", storage.copyBranchCalls[0].targetRef.String())
+	}
+	if storage.clearRunIDCalls != 0 {
+		t.Fatalf("expected no ClearRunID calls for bootstrap no-op, got %d", storage.clearRunIDCalls)
+	}
+}
+
+// TestRunInspect_BackfillStructuralOnly_SkipsActivation verifies backfill inspect runs preserve active metadata when activation is skipped.
 func TestRunInspect_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")

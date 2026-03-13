@@ -40,10 +40,10 @@ type Service interface {
 	StopInspect(ctx context.Context, id string) error
 	// DismissInspect removes a terminal ingest instance from the process list.
 	DismissInspect(ctx context.Context, id string) error
-	// ResolveRepoVersion loads version metadata for a GitHub repo URL.
-	ResolveRepoVersion(ctx context.Context, repoURL string, runID string) (RepoVersionOptions, error)
-	// ResolveRepoCommits loads commit picker options for a GitHub repo URL.
-	ResolveRepoCommits(ctx context.Context, repoURL string, runID string, limit int) ([]RepoCommitOption, error)
+	// ResolveRepoVersion loads branch-scoped version metadata for a GitHub repo URL.
+	ResolveRepoVersion(ctx context.Context, repoURL string, runID string, branch string) (RepoVersionOptions, error)
+	// ResolveRepoCommits loads branch-scoped commit picker options for a GitHub repo URL.
+	ResolveRepoCommits(ctx context.Context, repoURL string, runID string, branch string, limit int) ([]RepoCommitOption, error)
 	// LLMConfigReport returns the resolved LLM config report.
 	LLMConfigReport(ctx context.Context) (string, error)
 	// SearchContext runs a keyword search for chat context.
@@ -146,6 +146,8 @@ type InspectPlan struct {
 	Branch   string
 	GraphRef string
 	Enrich   bool
+	// BatchVersions carries selected version tags for multi-module batch ingest.
+	BatchVersions []string
 	// DgraphAddr overrides the Dgraph address.
 	DgraphAddr string
 	// Ref overrides the Git ref selection.
@@ -192,7 +194,9 @@ type RepoVersionOptions struct {
 	Versioned      bool
 	BranchOptions  []RepoBranchOption
 	VersionOptions []RepoVersionOption
-	CommitOptions  []RepoCommitOption
+	// ModuleLatestOptions groups the latest semver tag per module prefix for batch selection.
+	ModuleLatestOptions []RepoModuleLatestOption
+	CommitOptions       []RepoCommitOption
 }
 
 // RepoBranchOption captures one branch picker row.
@@ -207,6 +211,20 @@ type RepoVersionOption struct {
 	Hash        string
 	Description string
 	Display     string
+}
+
+// RepoModuleLatestOption captures the latest semver tag for one module prefix.
+type RepoModuleLatestOption struct {
+	// Module is the semver tag prefix. The empty string represents the repo root module.
+	Module string
+	// Version is the selected latest semver tag for the module.
+	Version string
+	// Hash is the short commit hash for the tagged commit.
+	Hash string
+	// Description is the tagged commit subject line.
+	Description string
+	// Display is the rendered picker label.
+	Display string
 }
 
 // RepoCommitOption captures one commit picker row.

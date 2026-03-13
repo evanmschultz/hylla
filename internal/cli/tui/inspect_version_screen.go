@@ -21,6 +21,10 @@ const (
 	inspectVersionConfirm
 )
 
+const (
+	inspectVersionAllModulesChoice = "__latest_all_modules__"
+)
+
 // inspectVersionScreen collects repo ref selection for GitHub ingests.
 type inspectVersionScreen struct {
 	service            Service
@@ -82,6 +86,9 @@ func newInspectVersionScreenWithNext(service Service, plan InspectPlan, info Rep
 	}
 	if branch == "" {
 		branch = "main"
+	}
+	if strings.TrimSpace(screen.info.DefaultBranch) == "" {
+		screen.info.DefaultBranch = branch
 	}
 	screen.choice = branch
 	screen.buildForm()
@@ -249,7 +256,13 @@ func (i *inspectVersionScreen) buildSelectForm() {
 }
 
 func (i *inspectVersionScreen) buildVersionForm() {
-	options := make([]huh.Option[string], 0, len(i.info.VersionOptions)+2)
+	options := make([]huh.Option[string], 0, len(i.info.VersionOptions)+3)
+	if count := len(i.info.ModuleLatestOptions); count > 1 {
+		options = append(options, huh.NewOption(
+			fmt.Sprintf("Latest for all modules (%d modules)", count),
+			inspectVersionAllModulesChoice,
+		))
+	}
 	for _, version := range i.info.VersionOptions {
 		tag := strings.TrimSpace(version.Version)
 		if tag == "" {
@@ -264,11 +277,15 @@ func (i *inspectVersionScreen) buildVersionForm() {
 	options = append(options, huh.NewOption("Use commit hash instead", "__use_commit__"))
 	options = append(options, huh.NewOption("Enter version tag manually", "__manual_version__"))
 	if strings.TrimSpace(i.commitChoice) == "" {
-		for _, version := range i.info.VersionOptions {
-			tag := strings.TrimSpace(version.Version)
-			if tag != "" {
-				i.commitChoice = "version:" + tag
-				break
+		if len(i.info.ModuleLatestOptions) > 1 {
+			i.commitChoice = inspectVersionAllModulesChoice
+		} else {
+			for _, version := range i.info.VersionOptions {
+				tag := strings.TrimSpace(version.Version)
+				if tag != "" {
+					i.commitChoice = "version:" + tag
+					break
+				}
 			}
 		}
 	}
@@ -280,8 +297,19 @@ func (i *inspectVersionScreen) buildVersionForm() {
 				Value(&i.commitChoice),
 		).
 			Title("Version selection").
-			Description("Defaults to the latest semver tag."),
+			Description(i.versionSelectionDescription()),
 	).WithShowHelp(false).WithShowErrors(false)
+}
+
+// versionSelectionDescription describes the default action for the current version picker state.
+func (i *inspectVersionScreen) versionSelectionDescription() string {
+	if i == nil {
+		return "Defaults to the latest semver tag."
+	}
+	if len(i.info.ModuleLatestOptions) > 1 {
+		return "Defaults to the latest tag for every module prefix in this repo."
+	}
+	return "Defaults to the latest semver tag."
 }
 
 func (i *inspectVersionScreen) buildCustomRefForm() {
@@ -314,7 +342,7 @@ func (i *inspectVersionScreen) buildCustomRefForm() {
 
 func (i *inspectVersionScreen) buildCommitForm() {
 	if len(i.commitOptions) == 0 && i.service != nil {
-		options, err := i.service.ResolveRepoCommits(context.Background(), i.plan.RepoURL, i.plan.RunID, i.commitLimit)
+		options, err := i.service.ResolveRepoCommits(context.Background(), i.plan.RepoURL, i.plan.RunID, i.plan.Branch, i.commitLimit)
 		if err == nil {
 			i.commitOptions = append([]RepoCommitOption(nil), options...)
 		}
@@ -359,6 +387,57 @@ func (i *inspectVersionScreen) buildCommitForm() {
 	).WithShowHelp(false).WithShowErrors(false)
 }
 
+// reloadBranchInfo refreshes branch-scoped tag and commit picker metadata after branch selection changes.
+func (i *inspectVersionScreen) reloadBranchInfo(branch string) error {
+	if i == nil {
+		return nil
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return fmt.Errorf("branch is empty")
+	}
+	currentBranch := strings.TrimSpace(i.plan.Branch)
+	if currentBranch == "" {
+		currentBranch = strings.TrimSpace(i.info.DefaultBranch)
+	}
+	i.plan.Branch = branch
+	i.plan.Ref = ""
+	i.plan.Version = ""
+	i.plan.BatchVersions = nil
+	if strings.EqualFold(branch, currentBranch) &&
+		(len(i.info.VersionOptions) > 0 || len(i.info.CommitOptions) > 0 || len(i.info.ModuleLatestOptions) > 0 || strings.TrimSpace(i.info.LatestSemver) != "") {
+		i.commitOptions = append([]RepoCommitOption(nil), i.info.CommitOptions...)
+		i.commitChoice = ""
+		i.commitRef = ""
+		return nil
+	}
+	if i.service == nil {
+		i.commitOptions = append([]RepoCommitOption(nil), i.info.CommitOptions...)
+		return nil
+	}
+	info, err := i.service.ResolveRepoVersion(context.Background(), i.plan.RepoURL, i.plan.RunID, branch)
+	if err != nil {
+		return err
+	}
+	i.info = info
+	i.plan.RunID = strings.TrimSpace(info.RunID)
+	i.commitOptions = append([]RepoCommitOption(nil), info.CommitOptions...)
+	i.commitChoice = ""
+	i.commitRef = ""
+	return nil
+}
+
+// advanceFromBranch routes the picker to the first branch-scoped selection step.
+func (i *inspectVersionScreen) advanceFromBranch() (screen, tea.Cmd) {
+	if len(i.info.VersionOptions) > 0 {
+		i.transitionToStep(inspectVersionVersion)
+	} else {
+		i.transitionToStep(inspectVersionCommit)
+	}
+	i.buildForm()
+	return i, i.form.Init()
+}
+
 func (i *inspectVersionScreen) buildConfirmForm() {
 	latest := strings.TrimSpace(i.info.LatestRelease)
 	i.useLatest = false
@@ -377,12 +456,15 @@ func (i *inspectVersionScreen) buildConfirmForm() {
 func (i *inspectVersionScreen) handleSelect() (screen, tea.Cmd) {
 	switch strings.TrimSpace(i.choice) {
 	case "latest-release":
+		i.plan.BatchVersions = nil
 		i.plan.Version = strings.TrimSpace(i.info.LatestRelease)
 		i.plan.Ref = ""
 	case "latest-tag":
+		i.plan.BatchVersions = nil
 		i.plan.Version = strings.TrimSpace(i.info.LatestSemver)
 		i.plan.Ref = ""
 	case "head":
+		i.plan.BatchVersions = nil
 		i.plan.Ref = "HEAD"
 		i.plan.Version = ""
 	case "custom":
@@ -424,21 +506,40 @@ func (i *inspectVersionScreen) handleBranch() (screen, tea.Cmd) {
 			)),
 		)
 	}
-	i.plan.Branch = branch
-	if len(i.info.VersionOptions) > 0 {
-		i.commitChoice = ""
-		i.transitionToStep(inspectVersionVersion)
-	} else {
-		i.commitChoice = ""
-		i.transitionToStep(inspectVersionCommit)
+	if err := i.reloadBranchInfo(branch); err != nil {
+		resetCmd := i.resetForm()
+		return i, tea.Batch(
+			resetCmd,
+			openModalCmd(newErrorModal(
+				"Branch metadata failed",
+				[]string{err.Error()},
+				"inspect-branch",
+			)),
+		)
 	}
-	i.buildForm()
-	return i, i.form.Init()
+	return i.advanceFromBranch()
 }
 
 func (i *inspectVersionScreen) handleVersion() (screen, tea.Cmd) {
 	choice := strings.TrimSpace(i.commitChoice)
 	switch choice {
+	case inspectVersionAllModulesChoice:
+		versions := i.selectedLatestModuleVersions()
+		if len(versions) == 0 {
+			resetCmd := i.resetForm()
+			return i, tea.Batch(
+				resetCmd,
+				openModalCmd(newErrorModal(
+					"Missing module versions",
+					[]string{"No latest module tags were available for batch ingest."},
+					"inspect-version-all-modules",
+				)),
+			)
+		}
+		i.plan.BatchVersions = versions
+		i.plan.Version = ""
+		i.plan.Ref = ""
+		return i, i.startInspect()
 	case "__use_commit__":
 		i.commitChoice = ""
 		i.transitionToStep(inspectVersionCommit)
@@ -465,6 +566,7 @@ func (i *inspectVersionScreen) handleVersion() (screen, tea.Cmd) {
 				)),
 			)
 		}
+		i.plan.BatchVersions = nil
 		i.plan.Version = version
 		i.plan.Ref = ""
 		return i, i.startInspect()
@@ -505,12 +607,23 @@ func (i *inspectVersionScreen) handleCustomRef() (screen, tea.Cmd) {
 				)),
 			)
 		}
+		i.plan.BatchVersions = nil
 		i.plan.Version = ref
 		i.plan.Ref = ""
 	} else if i.customRefIsBranch {
-		i.plan.Branch = ref
-		i.plan.Ref = ref
-		i.plan.Version = ""
+		if err := i.reloadBranchInfo(ref); err != nil {
+			resetCmd := i.resetForm()
+			return i, tea.Batch(
+				resetCmd,
+				openModalCmd(newErrorModal(
+					"Branch metadata failed",
+					[]string{err.Error()},
+					"inspect-ref",
+				)),
+			)
+		}
+		i.customRef = ""
+		return i.advanceFromBranch()
 	} else {
 		if err := validateCommitHash(ref); err != nil {
 			resetCmd := i.resetForm()
@@ -523,6 +636,7 @@ func (i *inspectVersionScreen) handleCustomRef() (screen, tea.Cmd) {
 				)),
 			)
 		}
+		i.plan.BatchVersions = nil
 		i.plan.Ref = ref
 		i.plan.Version = ""
 	}
@@ -550,6 +664,7 @@ func (i *inspectVersionScreen) handleCommit() (screen, tea.Cmd) {
 				)),
 			)
 		}
+		i.plan.BatchVersions = nil
 		i.plan.Ref = ref
 		i.plan.Version = ""
 		return i, i.startInspect()
@@ -558,7 +673,7 @@ func (i *inspectVersionScreen) handleCommit() (screen, tea.Cmd) {
 	case "more":
 		i.commitLimit += 5
 		if i.service != nil {
-			options, err := i.service.ResolveRepoCommits(context.Background(), i.plan.RepoURL, i.plan.RunID, i.commitLimit)
+			options, err := i.service.ResolveRepoCommits(context.Background(), i.plan.RepoURL, i.plan.RunID, i.plan.Branch, i.commitLimit)
 			if err != nil {
 				resetCmd := i.resetForm()
 				return i, tea.Batch(
@@ -595,20 +710,24 @@ func (i *inspectVersionScreen) handleCommit() (screen, tea.Cmd) {
 		)
 	}
 	i.plan.Ref = ref
+	i.plan.BatchVersions = nil
 	i.plan.Version = ""
 	return i, i.startInspect()
 }
 
 func (i *inspectVersionScreen) handleConfirm() (screen, tea.Cmd) {
 	if i.useLatest {
+		i.plan.BatchVersions = nil
 		i.plan.Version = strings.TrimSpace(i.info.LatestRelease)
 		i.plan.Ref = ""
 		return i, i.startInspect()
 	}
 	if i.requestedIsVersion {
+		i.plan.BatchVersions = nil
 		i.plan.Version = strings.TrimSpace(i.requestedRef)
 		i.plan.Ref = ""
 	} else {
+		i.plan.BatchVersions = nil
 		i.plan.Ref = strings.TrimSpace(i.requestedRef)
 		i.plan.Version = ""
 	}
@@ -619,30 +738,23 @@ func (i *inspectVersionScreen) startInspect() tea.Cmd {
 	if i.afterSelect != nil {
 		return i.afterSelect(i.plan)
 	}
-	instance, err := i.service.StartInspect(context.Background(), i.plan)
-	if err != nil {
-		resetCmd := i.resetForm()
-		return tea.Batch(
-			resetCmd,
-			openModalCmd(newErrorModal(
-				"Ingest failed",
-				[]string{err.Error()},
-				"inspect-error",
-			)),
-		)
+	return startInspectSelection(i.service, i.plan)
+}
+
+// selectedLatestModuleVersions returns the latest selected tag for each module prefix.
+func (i *inspectVersionScreen) selectedLatestModuleVersions() []string {
+	if i == nil {
+		return nil
 	}
-	if instance == nil {
-		resetCmd := i.resetForm()
-		return tea.Batch(
-			resetCmd,
-			openModalCmd(newErrorModal(
-				"Ingest failed",
-				[]string{"inspect did not start"},
-				"inspect-error",
-			)),
-		)
+	versions := make([]string, 0, len(i.info.ModuleLatestOptions))
+	for _, option := range i.info.ModuleLatestOptions {
+		version := strings.TrimSpace(option.Version)
+		if version == "" {
+			continue
+		}
+		versions = append(versions, version)
 	}
-	return selectWorkspaceProcessCmd("ingest", instance.ID)
+	return versions
 }
 
 // resetForm rebuilds the current version form to clear completion state.

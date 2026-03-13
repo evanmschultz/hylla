@@ -39,7 +39,7 @@ func TestInspectVersionScreen_CustomAndConfirm(t *testing.T) {
 func TestHandleGitHubPlan_Workflow(t *testing.T) {
 	t.Parallel()
 	service := newStubServiceForTUI(t)
-	service.resolveVersionFn = func(_, runID string) (RepoVersionOptions, error) {
+	service.resolveVersionFn = func(_, runID, _ string) (RepoVersionOptions, error) {
 		return RepoVersionOptions{RunID: runID, LatestRelease: "v0.1.0", LatestSemver: "v0.1.0", Versioned: true}, nil
 	}
 	screen := newInspectScreen(service).(*inspectScreen)

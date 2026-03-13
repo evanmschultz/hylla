@@ -48,6 +48,87 @@ func TestInspectVersionBranch_AdvanceToVersion(t *testing.T) {
 	}
 }
 
+// TestInspectVersionBranch_RefreshesBranchScopedInfo verifies branch selection reloads version metadata for the selected branch.
+func TestInspectVersionBranch_RefreshesBranchScopedInfo(t *testing.T) {
+	observedBranch := ""
+	service := &stubService{
+		resolveVersionFn: func(_, _, branch string) (RepoVersionOptions, error) {
+			observedBranch = branch
+			return RepoVersionOptions{
+				RunID:         "run-2",
+				Versioned:     true,
+				DefaultBranch: "main",
+				BranchOptions: []RepoBranchOption{
+					{Name: "main", Display: "main (default)"},
+					{Name: "release/v1", Display: "release/v1"},
+				},
+				VersionOptions: []RepoVersionOption{
+					{Version: "v1.0.0", Display: "v1.0.0"},
+				},
+				CommitOptions: []RepoCommitOption{
+					{Hash: "feedface", Display: "feedface release tip"},
+				},
+			}, nil
+		},
+	}
+	screen := newInspectVersionScreen(service, InspectPlan{
+		RepoURL: "https://github.com/acme/repo.git",
+		RunID:   "run-1",
+	}, RepoVersionOptions{
+		Versioned:     true,
+		DefaultBranch: "main",
+		BranchOptions: []RepoBranchOption{{Name: "main", Display: "main (default)"}, {Name: "release/v1", Display: "release/v1"}},
+		VersionOptions: []RepoVersionOption{
+			{Version: "v0.5.0", Display: "v0.5.0"},
+		},
+	}, "", false).(*inspectVersionScreen)
+	screen.choice = "release/v1"
+	_, _ = screen.handleBranch()
+	if observedBranch != "release/v1" {
+		t.Fatalf("observed branch = %q, want %q", observedBranch, "release/v1")
+	}
+	if screen.plan.Branch != "release/v1" {
+		t.Fatalf("plan branch = %q, want %q", screen.plan.Branch, "release/v1")
+	}
+	if screen.plan.RunID != "run-2" {
+		t.Fatalf("plan run id = %q, want %q", screen.plan.RunID, "run-2")
+	}
+	if got := screen.info.VersionOptions[0].Version; got != "v1.0.0" {
+		t.Fatalf("version option = %q, want %q", got, "v1.0.0")
+	}
+	if got := screen.commitOptions[0].Hash; got != "feedface" {
+		t.Fatalf("commit option hash = %q, want %q", got, "feedface")
+	}
+}
+
+// TestInspectVersionBranch_MultiModuleDefaultsToBatch verifies multi-module repos default to latest-for-all.
+func TestInspectVersionBranch_MultiModuleDefaultsToBatch(t *testing.T) {
+	service := &stubService{}
+	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git"}
+	info := RepoVersionOptions{
+		Versioned:     true,
+		DefaultBranch: "main",
+		BranchOptions: []RepoBranchOption{{Name: "main", Display: "main (default)"}},
+		VersionOptions: []RepoVersionOption{
+			{Version: "input/v0.3.7", Display: "input/v0.3.7"},
+			{Version: "term/v0.2.2", Display: "term/v0.2.2"},
+		},
+		ModuleLatestOptions: []RepoModuleLatestOption{
+			{Module: "input", Version: "input/v0.3.7"},
+			{Module: "term", Version: "term/v0.2.2"},
+		},
+	}
+	screen := newInspectVersionScreen(service, plan, info, "", false).(*inspectVersionScreen)
+	screen.choice = "main"
+	_, _ = screen.handleBranch()
+	if screen.step != inspectVersionVersion {
+		t.Fatalf("step = %v, want version step", screen.step)
+	}
+	if screen.commitChoice != inspectVersionAllModulesChoice {
+		t.Fatalf("commitChoice = %q, want %q", screen.commitChoice, inspectVersionAllModulesChoice)
+	}
+}
+
 // TestInspectVersionBranch_AdvanceToCommit verifies branch selection advances to commit list when tags are unavailable.
 func TestInspectVersionBranch_AdvanceToCommit(t *testing.T) {
 	service := &stubService{}
@@ -99,7 +180,8 @@ func TestInspectVersionPicker_UseCommitFromVersionStep(t *testing.T) {
 	service := &stubService{}
 	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git"}
 	info := RepoVersionOptions{
-		Versioned: true,
+		Versioned:     true,
+		DefaultBranch: "main",
 		VersionOptions: []RepoVersionOption{
 			{Version: "v0.5.0", Display: "v0.5.0"},
 		},
@@ -148,8 +230,10 @@ func TestInspectVersionCommitPicker_Select(t *testing.T) {
 // TestInspectVersionCommitPicker_ShowMore verifies commit pagination increments by five.
 func TestInspectVersionCommitPicker_ShowMore(t *testing.T) {
 	observedLimit := 0
+	observedBranch := ""
 	service := &stubService{
-		resolveCommitsFn: func(_, _ string, limit int) ([]RepoCommitOption, error) {
+		resolveCommitsFn: func(_, _, branch string, limit int) ([]RepoCommitOption, error) {
+			observedBranch = branch
 			observedLimit = limit
 			return []RepoCommitOption{{Hash: "3b93b3b1", Display: "3b93b3b1 latest"}}, nil
 		},
@@ -172,6 +256,9 @@ func TestInspectVersionCommitPicker_ShowMore(t *testing.T) {
 	if observedLimit != 10 {
 		t.Fatalf("expected resolve commits limit 10, got %d", observedLimit)
 	}
+	if observedBranch != "main" {
+		t.Fatalf("expected branch-scoped commit lookup for main, got %q", observedBranch)
+	}
 }
 
 // TestInspectVersionCustomRef_InvalidVersion verifies invalid manual version input does not update the plan.
@@ -184,6 +271,62 @@ func TestInspectVersionCustomRef_InvalidVersion(t *testing.T) {
 	_, _ = screen.handleCustomRef()
 	if screen.plan.Version != "" {
 		t.Fatalf("expected version to remain unset, got %q", screen.plan.Version)
+	}
+}
+
+// TestInspectVersionCustomRef_BranchAdvancesToVersion verifies manual branch entry reloads branch-scoped metadata before continuing.
+func TestInspectVersionCustomRef_BranchAdvancesToVersion(t *testing.T) {
+	observedBranch := ""
+	startedInspect := false
+	service := &stubService{
+		startInspectFn: func(plan InspectPlan) (*InspectInstance, error) {
+			startedInspect = true
+			return &InspectInstance{ID: "inspect-1"}, nil
+		},
+		resolveVersionFn: func(_, _, branch string) (RepoVersionOptions, error) {
+			observedBranch = branch
+			return RepoVersionOptions{
+				RunID:         "run-2",
+				Versioned:     true,
+				DefaultBranch: "main",
+				BranchOptions: []RepoBranchOption{
+					{Name: "main", Display: "main (default)"},
+					{Name: "release/v1", Display: "release/v1"},
+				},
+				VersionOptions: []RepoVersionOption{
+					{Version: "v1.2.3", Display: "v1.2.3"},
+				},
+			}, nil
+		},
+	}
+	screen := newInspectVersionScreen(service, InspectPlan{
+		RepoURL: "https://github.com/acme/repo.git",
+		RunID:   "run-1",
+	}, RepoVersionOptions{
+		Versioned:     true,
+		DefaultBranch: "main",
+		BranchOptions: []RepoBranchOption{{Name: "main", Display: "main (default)"}},
+	}, "", false).(*inspectVersionScreen)
+	screen.customRefIsBranch = true
+	screen.customRef = "release/v1"
+	_, _ = screen.handleCustomRef()
+	if observedBranch != "release/v1" {
+		t.Fatalf("resolved branch = %q, want %q", observedBranch, "release/v1")
+	}
+	if screen.step != inspectVersionVersion {
+		t.Fatalf("step = %v, want version step", screen.step)
+	}
+	if screen.plan.Branch != "release/v1" {
+		t.Fatalf("plan branch = %q, want %q", screen.plan.Branch, "release/v1")
+	}
+	if screen.plan.Ref != "" {
+		t.Fatalf("plan ref = %q, want empty", screen.plan.Ref)
+	}
+	if screen.plan.RunID != "run-2" {
+		t.Fatalf("plan runID = %q, want %q", screen.plan.RunID, "run-2")
+	}
+	if startedInspect {
+		t.Fatalf("did not expect manual branch entry to start ingest")
 	}
 }
 
@@ -228,6 +371,107 @@ func TestInspectVersionPicker_AfterSelectCallback(t *testing.T) {
 	}
 	if startedInspect {
 		t.Fatalf("did not expect StartInspect when callback is configured")
+	}
+}
+
+// TestInspectVersionPicker_LatestForAllModules verifies batch module selection is carried into the next screen plan.
+func TestInspectVersionPicker_LatestForAllModules(t *testing.T) {
+	service := &stubService{}
+	callbackCalled := false
+	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git"}
+	info := RepoVersionOptions{
+		Versioned:     true,
+		DefaultBranch: "main",
+		VersionOptions: []RepoVersionOption{
+			{Version: "input/v0.3.7", Display: "input/v0.3.7"},
+			{Version: "term/v0.2.2", Display: "term/v0.2.2"},
+		},
+		ModuleLatestOptions: []RepoModuleLatestOption{
+			{Module: "input", Version: "input/v0.3.7"},
+			{Module: "term", Version: "term/v0.2.2"},
+		},
+		BranchOptions: []RepoBranchOption{{Name: "main", Display: "main (default)"}},
+	}
+	screen := newInspectVersionScreenWithNext(
+		service,
+		plan,
+		info,
+		"",
+		false,
+		func(selected InspectPlan) tea.Cmd {
+			callbackCalled = true
+			if len(selected.BatchVersions) != 2 {
+				t.Fatalf("batch versions len = %d, want 2", len(selected.BatchVersions))
+			}
+			if selected.Version != "" || selected.Ref != "" {
+				t.Fatalf("expected batch selection to clear Version/Ref, got version=%q ref=%q", selected.Version, selected.Ref)
+			}
+			return nil
+		},
+	).(*inspectVersionScreen)
+	screen.choice = "main"
+	_, _ = screen.handleBranch()
+	screen.commitChoice = inspectVersionAllModulesChoice
+	_, _ = screen.handleVersion()
+	if !callbackCalled {
+		t.Fatalf("expected callback to be called")
+	}
+}
+
+// TestInspectVersionPicker_LatestForAllModulesRequiresVersions verifies the batch option errors when no module versions are available.
+func TestInspectVersionPicker_LatestForAllModulesRequiresVersions(t *testing.T) {
+	screen := newInspectVersionScreen(&stubService{}, InspectPlan{
+		RepoURL: "https://github.com/acme/repo.git",
+	}, RepoVersionOptions{
+		Versioned:     true,
+		BranchOptions: []RepoBranchOption{{Name: "main", Display: "main (default)"}},
+	}, "", false).(*inspectVersionScreen)
+	screen.choice = "main"
+	_, _ = screen.handleBranch()
+	screen.commitChoice = inspectVersionAllModulesChoice
+	_, cmd := screen.handleVersion()
+	if cmd == nil {
+		t.Fatalf("expected error command")
+	}
+	msg := cmd()
+	batchMsg, ok := msg.(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("expected tea.BatchMsg, got %T", msg)
+	}
+	if len(batchMsg) != 2 {
+		t.Fatalf("batch msg len = %d, want 2", len(batchMsg))
+	}
+	if _, ok := batchMsg[1]().(openModalMsg); !ok {
+		t.Fatalf("expected error modal message, got %T", batchMsg[1]())
+	}
+}
+
+// TestInspectVersionPicker_SelectVersionClearsBatchVersions verifies single-version selection resets prior batch state.
+func TestInspectVersionPicker_SelectVersionClearsBatchVersions(t *testing.T) {
+	service := &stubService{
+		startInspectFn: func(plan InspectPlan) (*InspectInstance, error) {
+			return &InspectInstance{ID: "inspect-1"}, nil
+		},
+	}
+	screen := newInspectVersionScreen(service, InspectPlan{
+		RepoURL:       "https://github.com/acme/repo.git",
+		BatchVersions: []string{"input/v0.3.7"},
+	}, RepoVersionOptions{
+		Versioned: true,
+		VersionOptions: []RepoVersionOption{
+			{Version: "v0.5.0", Display: "v0.5.0"},
+		},
+		BranchOptions: []RepoBranchOption{{Name: "main", Display: "main (default)"}},
+	}, "", false).(*inspectVersionScreen)
+	screen.choice = "main"
+	_, _ = screen.handleBranch()
+	screen.commitChoice = "version:v0.5.0"
+	_, _ = screen.handleVersion()
+	if len(screen.plan.BatchVersions) != 0 {
+		t.Fatalf("batch versions len = %d, want 0", len(screen.plan.BatchVersions))
+	}
+	if screen.plan.Version != "v0.5.0" {
+		t.Fatalf("version = %q, want %q", screen.plan.Version, "v0.5.0")
 	}
 }
 

@@ -103,8 +103,8 @@ var tuiChatCompletion = func(s *tuiService, ctx context.Context, req tui.ChatReq
 }
 
 // resolveRepoVersionForInspectStart resolves repo version metadata for inspect starts.
-var resolveRepoVersionForInspectStart = func(s *tuiService, ctx context.Context, repoURL string, runID string) (tui.RepoVersionOptions, error) {
-	return s.ResolveRepoVersion(ctx, repoURL, runID)
+var resolveRepoVersionForInspectStart = func(s *tuiService, ctx context.Context, repoURL string, runID string, branch string) (tui.RepoVersionOptions, error) {
+	return s.ResolveRepoVersion(ctx, repoURL, runID, branch)
 }
 
 // resolveRepoSourceForInspectStart resolves repo source details for inspect starts.
@@ -3632,7 +3632,7 @@ func (s *tuiService) resolveInspectRepoSelection(ctx context.Context, options in
 	if strings.TrimSpace(resolveRequestedRef(options.Ref, options.Version)) != "" {
 		return options, nil
 	}
-	info, err := resolveRepoVersionForInspectStart(s, ctx, repoURL, options.RunID)
+	info, err := resolveRepoVersionForInspectStart(s, ctx, repoURL, options.RunID, options.Branch)
 	if err != nil {
 		return options, err
 	}
@@ -3755,12 +3755,12 @@ func (s *tuiService) LLMConfigReport(_ context.Context) (string, error) {
 	return buildLLMConfigReport(s.runner.config)
 }
 
-// ResolveRepoVersion loads version metadata for a GitHub repo URL.
-func (s *tuiService) ResolveRepoVersion(ctx context.Context, repoURL string, runID string) (tui.RepoVersionOptions, error) {
+// ResolveRepoVersion loads version metadata for a GitHub repo URL scoped to one branch lineage.
+func (s *tuiService) ResolveRepoVersion(ctx context.Context, repoURL string, runID string, branch string) (tui.RepoVersionOptions, error) {
 	if s == nil || s.runner == nil {
 		return tui.RepoVersionOptions{}, fmt.Errorf("tui service is not initialized")
 	}
-	s.logDebug("tui resolve repo version", "repo_url", repoURL, "run_id", runID)
+	s.logDebug("tui resolve repo version", "repo_url", repoURL, "run_id", runID, "branch", branch)
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
 		runID = fmt.Sprintf("inspect-%s", time.Now().UTC().Format("20060102T150405Z"))
@@ -3783,40 +3783,49 @@ func (s *tuiService) ResolveRepoVersion(ctx context.Context, repoURL string, run
 			latestRelease = release
 		}
 	}
-	latestTag, err := gitLatestTag(ctx, source.RepoRoot)
-	if err != nil {
-		return tui.RepoVersionOptions{}, err
-	}
-	latestSemver, err := gitLatestSemverTag(ctx, source.RepoRoot)
-	if err != nil {
-		return tui.RepoVersionOptions{}, err
-	}
-	commitOptions, err := listRepoCommitOptions(ctx, source.RepoRoot, 5)
-	if err != nil {
-		return tui.RepoVersionOptions{}, err
-	}
-	versionOptions, err := listRepoVersionOptions(ctx, source.RepoRoot, 250)
-	if err != nil {
-		return tui.RepoVersionOptions{}, err
-	}
 	defaultBranch, err := repoDefaultBranch(ctx, source.RepoRoot)
 	if err != nil {
 		return tui.RepoVersionOptions{}, err
 	}
+	selectedBranch := strings.TrimSpace(branch)
+	if selectedBranch == "" {
+		selectedBranch = strings.TrimSpace(defaultBranch)
+	}
+	if selectedBranch == "" {
+		selectedBranch = "main"
+	}
+	latestTag, err := gitLatestTagForRef(ctx, source.RepoRoot, selectedBranch)
+	if err != nil {
+		return tui.RepoVersionOptions{}, err
+	}
+	latestSemver, err := gitLatestSemverTagForRef(ctx, source.RepoRoot, selectedBranch)
+	if err != nil {
+		return tui.RepoVersionOptions{}, err
+	}
+	commitOptions, err := listRepoCommitOptionsForRef(ctx, source.RepoRoot, selectedBranch, 5)
+	if err != nil {
+		return tui.RepoVersionOptions{}, err
+	}
+	versionOptions, err := listRepoVersionOptionsForRef(ctx, source.RepoRoot, selectedBranch, 250)
+	if err != nil {
+		return tui.RepoVersionOptions{}, err
+	}
+	moduleLatestOptions := buildRepoModuleLatestOptions(versionOptions)
 	branchOptions, err := listRepoBranchOptions(ctx, source.RepoRoot, 250, defaultBranch)
 	if err != nil {
 		return tui.RepoVersionOptions{}, err
 	}
 	return tui.RepoVersionOptions{
-		RunID:          runID,
-		LatestRelease:  strings.TrimSpace(latestRelease),
-		LatestTag:      strings.TrimSpace(latestTag),
-		LatestSemver:   strings.TrimSpace(latestSemver),
-		DefaultBranch:  strings.TrimSpace(defaultBranch),
-		Versioned:      supportsVersionSelection(latestRelease, latestSemver) || len(versionOptions) > 0,
-		BranchOptions:  branchOptions,
-		VersionOptions: versionOptions,
-		CommitOptions:  commitOptions,
+		RunID:               runID,
+		LatestRelease:       strings.TrimSpace(latestRelease),
+		LatestTag:           strings.TrimSpace(latestTag),
+		LatestSemver:        strings.TrimSpace(latestSemver),
+		DefaultBranch:       strings.TrimSpace(defaultBranch),
+		Versioned:           len(versionOptions) > 0,
+		BranchOptions:       branchOptions,
+		VersionOptions:      versionOptions,
+		ModuleLatestOptions: moduleLatestOptions,
+		CommitOptions:       commitOptions,
 	}, nil
 }
 
@@ -3948,8 +3957,8 @@ func (s *tuiService) KnownGitHubRepoInputs(ctx context.Context) ([]tui.KnownGitH
 	return options, nil
 }
 
-// ResolveRepoCommits loads commit picker metadata for a GitHub repo URL.
-func (s *tuiService) ResolveRepoCommits(ctx context.Context, repoURL string, runID string, limit int) ([]tui.RepoCommitOption, error) {
+// ResolveRepoCommits loads commit picker metadata for a GitHub repo URL scoped to one branch lineage.
+func (s *tuiService) ResolveRepoCommits(ctx context.Context, repoURL string, runID string, branch string, limit int) ([]tui.RepoCommitOption, error) {
 	if s == nil || s.runner == nil {
 		return nil, fmt.Errorf("tui service is not initialized")
 	}
@@ -3966,15 +3975,19 @@ func (s *tuiService) ResolveRepoCommits(ctx context.Context, repoURL string, run
 	if err != nil {
 		return nil, err
 	}
-	return listRepoCommitOptions(ctx, source.RepoRoot, limit)
+	return listRepoCommitOptionsForRef(ctx, source.RepoRoot, branch, limit)
 }
 
-// listRepoCommitOptions parses `git log --oneline --decorate` output into picker rows.
-func listRepoCommitOptions(ctx context.Context, repoRoot string, limit int) ([]tui.RepoCommitOption, error) {
+// listRepoCommitOptionsForRef parses branch-scoped `git log --oneline --decorate` output into picker rows.
+func listRepoCommitOptionsForRef(ctx context.Context, repoRoot string, ref string, limit int) ([]tui.RepoCommitOption, error) {
 	if limit <= 0 {
 		limit = 5
 	}
-	logOutput, err := runGit(ctx, repoRoot, "log", "--oneline", "--decorate", fmt.Sprintf("-%d", limit))
+	args := []string{"log", "--oneline", "--decorate", fmt.Sprintf("-%d", limit)}
+	if resolvedRef := strings.TrimSpace(repoRefForBranch(ctx, repoRoot, ref)); resolvedRef != "" {
+		args = append(args, resolvedRef)
+	}
+	logOutput, err := runGit(ctx, repoRoot, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -4037,10 +4050,19 @@ func ownerRepoFromRepoID(repoID string) (string, bool) {
 
 // listRepoVersionOptions parses semver tags into picker rows with commit metadata.
 func listRepoVersionOptions(ctx context.Context, repoRoot string, limit int) ([]tui.RepoVersionOption, error) {
+	return listRepoVersionOptionsForRef(ctx, repoRoot, "", limit)
+}
+
+// listRepoVersionOptionsForRef parses branch-reachable semver tags into picker rows with commit metadata.
+func listRepoVersionOptionsForRef(ctx context.Context, repoRoot string, ref string, limit int) ([]tui.RepoVersionOption, error) {
 	if limit <= 0 {
 		limit = 250
 	}
-	tagOutput, err := runGit(ctx, repoRoot, "tag", "--sort=-version:refname", "--list")
+	args := []string{"tag", "--sort=-version:refname", "--list"}
+	if resolvedRef := strings.TrimSpace(repoRefForBranch(ctx, repoRoot, ref)); resolvedRef != "" {
+		args = []string{"tag", "--merged", resolvedRef, "--sort=-version:refname", "--list"}
+	}
+	tagOutput, err := runGit(ctx, repoRoot, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -4069,6 +4091,134 @@ func listRepoVersionOptions(ctx context.Context, repoRoot string, limit int) ([]
 		}
 	}
 	return options, nil
+}
+
+// gitLatestTagForRef returns the latest reachable git tag for one branch lineage, if available.
+func gitLatestTagForRef(ctx context.Context, repoRoot string, ref string) (string, error) {
+	resolvedRef := strings.TrimSpace(repoRefForBranch(ctx, repoRoot, ref))
+	if resolvedRef == "" {
+		return gitLatestTag(ctx, repoRoot)
+	}
+	tag, err := runGit(ctx, repoRoot, "describe", "--tags", "--abbrev=0", resolvedRef)
+	if err == nil && strings.TrimSpace(tag) != "" {
+		return strings.TrimSpace(tag), nil
+	}
+	listing, listErr := runGit(ctx, repoRoot, "tag", "--merged", resolvedRef, "--list", "--sort=-v:refname")
+	if listErr != nil {
+		return "", nil
+	}
+	for _, line := range strings.Split(listing, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			return line, nil
+		}
+	}
+	return "", nil
+}
+
+// gitLatestSemverTagForRef returns the latest semver tag reachable from one branch lineage.
+func gitLatestSemverTagForRef(ctx context.Context, repoRoot string, ref string) (string, error) {
+	resolvedRef := strings.TrimSpace(repoRefForBranch(ctx, repoRoot, ref))
+	if resolvedRef == "" {
+		return gitLatestSemverTag(ctx, repoRoot)
+	}
+	listing, err := runGit(ctx, repoRoot, "tag", "--merged", resolvedRef, "--list")
+	if err != nil {
+		return "", err
+	}
+	return latestSemverTagFromList(strings.Split(listing, "\n")), nil
+}
+
+// buildRepoModuleLatestOptions groups version picker rows by module prefix and keeps the latest semver tag per module.
+func buildRepoModuleLatestOptions(versionOptions []tui.RepoVersionOption) []tui.RepoModuleLatestOption {
+	type moduleLatestCandidate struct {
+		option tui.RepoModuleLatestOption
+		parsed semverParts
+	}
+
+	candidates := make(map[string]moduleLatestCandidate, len(versionOptions))
+	for _, versionOption := range versionOptions {
+		parsed, ok := parseSemverTag(versionOption.Version)
+		if !ok {
+			continue
+		}
+		module := strings.TrimSpace(parsed.Prefix)
+		details := strings.TrimSpace(strings.Join([]string{
+			strings.TrimSpace(versionOption.Version),
+			strings.TrimSpace(versionOption.Hash),
+			strings.TrimSpace(versionOption.Description),
+		}, " "))
+		candidate := moduleLatestCandidate{
+			option: tui.RepoModuleLatestOption{
+				Module:      module,
+				Version:     strings.TrimSpace(versionOption.Version),
+				Hash:        strings.TrimSpace(versionOption.Hash),
+				Description: strings.TrimSpace(versionOption.Description),
+				Display:     formatRepoOptionDisplay(repoModuleLabel(module), details),
+			},
+			parsed: parsed,
+		}
+		existing, ok := candidates[module]
+		if !ok {
+			candidates[module] = candidate
+			continue
+		}
+		comparison := semverCompare(candidate.parsed, existing.parsed)
+		if comparison > 0 || (comparison == 0 && candidate.option.Version > existing.option.Version) {
+			candidates[module] = candidate
+		}
+	}
+
+	moduleKeys := make([]string, 0, len(candidates))
+	for module := range candidates {
+		moduleKeys = append(moduleKeys, module)
+	}
+	sort.Slice(moduleKeys, func(left int, right int) bool {
+		leftModule := strings.TrimSpace(moduleKeys[left])
+		rightModule := strings.TrimSpace(moduleKeys[right])
+		if leftModule == "" {
+			return rightModule != ""
+		}
+		if rightModule == "" {
+			return false
+		}
+		return leftModule < rightModule
+	})
+
+	options := make([]tui.RepoModuleLatestOption, 0, len(moduleKeys))
+	for _, module := range moduleKeys {
+		options = append(options, candidates[module].option)
+	}
+	return options
+}
+
+// repoModuleLabel returns the picker label for one module prefix.
+func repoModuleLabel(module string) string {
+	module = strings.TrimSpace(module)
+	if module == "" {
+		return "root"
+	}
+	return module
+}
+
+// repoRefForBranch resolves a branch name into a git ref used for branch-scoped history and tag queries.
+func repoRefForBranch(ctx context.Context, repoRoot string, branch string) string {
+	branch = strings.TrimSpace(branch)
+	if branch == "" || strings.EqualFold(branch, "HEAD") {
+		return "HEAD"
+	}
+	if strings.HasPrefix(branch, "refs/") || strings.HasPrefix(branch, "origin/") {
+		return branch
+	}
+	remoteRef := "refs/remotes/origin/" + branch
+	if _, err := runGit(ctx, repoRoot, "rev-parse", "--verify", "--quiet", remoteRef); err == nil {
+		return "origin/" + branch
+	}
+	localRef := "refs/heads/" + branch
+	if _, err := runGit(ctx, repoRoot, "rev-parse", "--verify", "--quiet", localRef); err == nil {
+		return branch
+	}
+	return branch
 }
 
 // repoDefaultBranch resolves the remote default branch, falling back to main.

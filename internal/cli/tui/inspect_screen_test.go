@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -657,6 +658,244 @@ func TestInspectBuildRuntimePlan_RequiresGraph(t *testing.T) {
 	}
 	if _, err := screen.buildRuntimePlan(); err == nil {
 		t.Fatalf("expected missing graph error")
+	}
+}
+
+// TestInspectBuildRuntimePlan_BatchRejectsSpecificRef verifies batch latest-for-all cannot mix with specific refs.
+func TestInspectBuildRuntimePlan_BatchRejectsSpecificRef(t *testing.T) {
+	screen := &inspectScreen{
+		service:  &stubService{},
+		phase:    inspectPhaseRuntime,
+		graphRef: "local",
+		sourcePlan: InspectPlan{
+			RepoURL:       "https://github.com/charmbracelet/x.git",
+			BatchVersions: []string{"input/v0.3.7", "term/v0.2.2"},
+			Version:       "v0.1.0",
+		},
+	}
+	if _, err := screen.buildRuntimePlan(); err == nil {
+		t.Fatalf("expected batch/version conflict error")
+	}
+}
+
+// TestExpandBatchInspectPlans verifies batch selections become unique single-version plans.
+func TestExpandBatchInspectPlans(t *testing.T) {
+	plans, err := expandBatchInspectPlans(InspectPlan{
+		RepoURL:       "https://github.com/charmbracelet/x.git",
+		RunID:         "inspect-123",
+		BatchVersions: []string{"input/v0.3.7", "term/v0.2.2", "input/v0.3.7"},
+	})
+	if err != nil {
+		t.Fatalf("expandBatchInspectPlans: %v", err)
+	}
+	if len(plans) != 2 {
+		t.Fatalf("plans len = %d, want 2", len(plans))
+	}
+	if plans[0].Version != "input/v0.3.7" || plans[1].Version != "term/v0.2.2" {
+		t.Fatalf("unexpected batch versions: %#v", plans)
+	}
+	if plans[0].RunID == plans[1].RunID {
+		t.Fatalf("expected unique run ids, got %q", plans[0].RunID)
+	}
+	if len(plans[0].BatchVersions) != 0 || len(plans[1].BatchVersions) != 0 {
+		t.Fatalf("expected expanded plans to clear BatchVersions, got %#v", plans)
+	}
+}
+
+// TestStartInspectSelection_BatchFocusesFirstIngest verifies batch ingest starts multiple jobs then focuses the first ingest log.
+func TestStartInspectSelection_BatchFocusesFirstIngest(t *testing.T) {
+	started := []InspectPlan{}
+	service := &stubService{
+		startInspectFn: func(plan InspectPlan) (*InspectInstance, error) {
+			started = append(started, plan)
+			return &InspectInstance{ID: "inspect-" + plan.RunID}, nil
+		},
+	}
+	cmd := startInspectSelection(service, InspectPlan{
+		RepoURL:       "https://github.com/charmbracelet/x.git",
+		RunID:         "inspect-123",
+		BatchVersions: []string{"input/v0.3.7", "term/v0.2.2"},
+	})
+	if cmd == nil {
+		t.Fatalf("expected workspace selection command")
+	}
+	msg := cmd()
+	selectMsg, ok := msg.(selectWorkspaceProcessMsg)
+	if !ok {
+		t.Fatalf("expected selectWorkspaceProcessMsg, got %T", msg)
+	}
+	if selectMsg.Kind != "ingest" {
+		t.Fatalf("select kind = %q, want %q", selectMsg.Kind, "ingest")
+	}
+	if selectMsg.ID != "inspect-inspect-123-input-v0-3-7-1" {
+		t.Fatalf("select id = %q, want %q", selectMsg.ID, "inspect-inspect-123-input-v0-3-7-1")
+	}
+	if len(started) != 2 {
+		t.Fatalf("started len = %d, want 2", len(started))
+	}
+	if started[0].Version == "" || started[1].Version == "" {
+		t.Fatalf("expected per-plan versions to be set, got %#v", started)
+	}
+}
+
+// TestStartInspectSelection_BatchPartialFailureKeepsFirstIngestFocused verifies partial batch failures preserve focus on the first started ingest.
+func TestStartInspectSelection_BatchPartialFailureKeepsFirstIngestFocused(t *testing.T) {
+	started := []InspectPlan{}
+	service := &stubService{
+		startInspectFn: func(plan InspectPlan) (*InspectInstance, error) {
+			started = append(started, plan)
+			if len(started) == 2 {
+				return nil, errors.New("second ingest failed")
+			}
+			return &InspectInstance{ID: "inspect-" + plan.RunID}, nil
+		},
+	}
+	cmd := startInspectSelection(service, InspectPlan{
+		RepoURL:       "https://github.com/charmbracelet/x.git",
+		RunID:         "inspect-123",
+		BatchVersions: []string{"input/v0.3.7", "term/v0.2.2"},
+	})
+	if cmd == nil {
+		t.Fatalf("expected batch command")
+	}
+	msg := cmd()
+	batchMsg, ok := msg.(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("expected tea.BatchMsg, got %T", msg)
+	}
+	if len(batchMsg) != 2 {
+		t.Fatalf("batch msg len = %d, want 2", len(batchMsg))
+	}
+	firstMsg := batchMsg[0]()
+	selectMsg, ok := firstMsg.(selectWorkspaceProcessMsg)
+	if !ok {
+		t.Fatalf("expected first batch message to select workspace process, got %T", firstMsg)
+	}
+	if selectMsg.ID != "inspect-inspect-123-input-v0-3-7-1" {
+		t.Fatalf("select id = %q, want %q", selectMsg.ID, "inspect-inspect-123-input-v0-3-7-1")
+	}
+	secondMsg := batchMsg[1]()
+	if _, ok := secondMsg.(openModalMsg); !ok {
+		t.Fatalf("expected second batch message to open error modal, got %T", secondMsg)
+	}
+	if len(started) != 2 {
+		t.Fatalf("started len = %d, want 2", len(started))
+	}
+}
+
+// TestStartInspectSelection_BatchNilInstanceKeepsFirstIngestFocused verifies nil instance failures preserve focus on the first started ingest.
+func TestStartInspectSelection_BatchNilInstanceKeepsFirstIngestFocused(t *testing.T) {
+	started := []InspectPlan{}
+	service := &stubService{
+		startInspectFn: func(plan InspectPlan) (*InspectInstance, error) {
+			started = append(started, plan)
+			if len(started) == 2 {
+				return nil, nil
+			}
+			return &InspectInstance{ID: "inspect-" + plan.RunID}, nil
+		},
+	}
+	cmd := startInspectSelection(service, InspectPlan{
+		RepoURL:       "https://github.com/charmbracelet/x.git",
+		RunID:         "inspect-123",
+		BatchVersions: []string{"input/v0.3.7", "term/v0.2.2"},
+	})
+	if cmd == nil {
+		t.Fatalf("expected batch command")
+	}
+	msg := cmd()
+	batchMsg, ok := msg.(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("expected tea.BatchMsg, got %T", msg)
+	}
+	if len(batchMsg) != 2 {
+		t.Fatalf("batch msg len = %d, want 2", len(batchMsg))
+	}
+	firstMsg := batchMsg[0]()
+	selectMsg, ok := firstMsg.(selectWorkspaceProcessMsg)
+	if !ok {
+		t.Fatalf("expected first batch message to select workspace process, got %T", firstMsg)
+	}
+	if selectMsg.ID != "inspect-inspect-123-input-v0-3-7-1" {
+		t.Fatalf("select id = %q, want %q", selectMsg.ID, "inspect-inspect-123-input-v0-3-7-1")
+	}
+	secondMsg := batchMsg[1]()
+	if _, ok := secondMsg.(openModalMsg); !ok {
+		t.Fatalf("expected second batch message to open error modal, got %T", secondMsg)
+	}
+}
+
+// TestInspectHandleRuntimeSubmit_BatchLatestForAll verifies runtime submit preserves batch selections through plan build and batch start.
+func TestInspectHandleRuntimeSubmit_BatchLatestForAll(t *testing.T) {
+	started := []InspectPlan{}
+	screen := &inspectScreen{
+		service: &stubService{startInspectFn: func(plan InspectPlan) (*InspectInstance, error) {
+			started = append(started, plan)
+			return &InspectInstance{ID: "inspect-" + plan.RunID}, nil
+		}},
+		phase:    inspectPhaseRuntime,
+		graphRef: "local",
+		sourcePlan: InspectPlan{
+			RepoURL:       "https://github.com/charmbracelet/x.git",
+			BatchVersions: []string{"input/v0.3.7", "term/v0.2.2"},
+		},
+	}
+	_, cmd := screen.handleRuntimeSubmit()
+	if cmd == nil {
+		t.Fatalf("expected runtime submit command")
+	}
+	msg := cmd()
+	batchMsg, ok := msg.(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("expected tea.BatchMsg, got %T", msg)
+	}
+	if len(batchMsg) != 2 {
+		t.Fatalf("batch msg len = %d, want 2", len(batchMsg))
+	}
+	selectMsg, ok := batchMsg[1]().(selectWorkspaceProcessMsg)
+	if !ok {
+		t.Fatalf("expected final batch message to select workspace process, got %T", batchMsg[1]())
+	}
+	if selectMsg.Kind != "ingest" {
+		t.Fatalf("select kind = %q, want %q", selectMsg.Kind, "ingest")
+	}
+	if len(started) != 2 {
+		t.Fatalf("started len = %d, want 2", len(started))
+	}
+	if started[0].GraphRef != "local" || started[1].GraphRef != "local" {
+		t.Fatalf("expected graph ref to propagate, got %#v", started)
+	}
+	if started[0].Version != "input/v0.3.7" || started[1].Version != "term/v0.2.2" {
+		t.Fatalf("expected batch versions to propagate, got %#v", started)
+	}
+}
+
+// TestBatchInspectRunID_CollisionSafe verifies colliding sanitized version tags still produce unique child run IDs.
+func TestBatchInspectRunID_CollisionSafe(t *testing.T) {
+	first := batchInspectRunID("inspect-123", "module/this-tag-name-is-very-long-and-will-be-truncated-before-it-ends-v0.1.0", 0)
+	second := batchInspectRunID("inspect-123", "module/this-tag-name-is-very-long-and-will-be-truncated-before-it-ends-v0.2.0", 1)
+	if first == second {
+		t.Fatalf("expected unique run ids, got %q", first)
+	}
+	if !strings.HasSuffix(first, "-1") {
+		t.Fatalf("first run id = %q, want -1 suffix", first)
+	}
+	if !strings.HasSuffix(second, "-2") {
+		t.Fatalf("second run id = %q, want -2 suffix", second)
+	}
+}
+
+// TestStartBatchInspectSelection_EmptySelectionShowsError verifies empty batch selections fail before any ingest starts.
+func TestStartBatchInspectSelection_EmptySelectionShowsError(t *testing.T) {
+	cmd := startBatchInspectSelection(&stubService{}, InspectPlan{
+		RepoURL:       "https://github.com/charmbracelet/x.git",
+		BatchVersions: []string{"", "   "},
+	})
+	if cmd == nil {
+		t.Fatalf("expected error command")
+	}
+	if _, ok := cmd().(openModalMsg); !ok {
+		t.Fatalf("expected openModalMsg, got %T", cmd())
 	}
 }
 

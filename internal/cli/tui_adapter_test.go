@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -629,7 +630,7 @@ func TestTUIService_InspectInstances(t *testing.T) {
 // TestTUIService_ResolveInspectRepoSelection_PreservesExplicitRef verifies explicit refs bypass preflight resolution.
 func TestTUIService_ResolveInspectRepoSelection_PreservesExplicitRef(t *testing.T) {
 	originalResolveRepoVersion := resolveRepoVersionForInspectStart
-	resolveRepoVersionForInspectStart = func(_ *tuiService, _ context.Context, _, _ string) (tui.RepoVersionOptions, error) {
+	resolveRepoVersionForInspectStart = func(_ *tuiService, _ context.Context, _, _, _ string) (tui.RepoVersionOptions, error) {
 		t.Fatalf("resolveRepoVersionForInspectStart should not be called when ref is already set")
 		return tui.RepoVersionOptions{}, nil
 	}
@@ -664,12 +665,15 @@ func TestTUIService_ResolveInspectRepoSelection_UnversionedAutoPinsCommit(t *tes
 		gitMetadataForInspectStart = originalGitMetadata
 	})
 
-	resolveRepoVersionForInspectStart = func(_ *tuiService, _ context.Context, repoURL, runID string) (tui.RepoVersionOptions, error) {
+	resolveRepoVersionForInspectStart = func(_ *tuiService, _ context.Context, repoURL, runID, branch string) (tui.RepoVersionOptions, error) {
 		if repoURL != "https://github.com/example/project.git" {
 			t.Fatalf("repoURL = %q, want %q", repoURL, "https://github.com/example/project.git")
 		}
 		if runID != "" {
 			t.Fatalf("runID = %q, want empty", runID)
+		}
+		if branch != "" {
+			t.Fatalf("branch = %q, want empty", branch)
 		}
 		return tui.RepoVersionOptions{RunID: "inspect-123", Versioned: false, DefaultBranch: "main"}, nil
 	}
@@ -716,7 +720,7 @@ func TestTUIService_ResolveInspectRepoSelection_VersionedPreservesEmptyRef(t *te
 		resolveRepoSourceForInspectStart = originalResolveRepoSource
 	})
 
-	resolveRepoVersionForInspectStart = func(_ *tuiService, _ context.Context, _, _ string) (tui.RepoVersionOptions, error) {
+	resolveRepoVersionForInspectStart = func(_ *tuiService, _ context.Context, _, _, _ string) (tui.RepoVersionOptions, error) {
 		return tui.RepoVersionOptions{
 			RunID:         "inspect-456",
 			Versioned:     true,
@@ -830,7 +834,7 @@ func TestTUIService_StopInspect_CancelsPreflightVersionResolution(t *testing.T) 
 	})
 
 	versionStarted := make(chan struct{})
-	resolveRepoVersionForInspectStart = func(_ *tuiService, ctx context.Context, _, _ string) (tui.RepoVersionOptions, error) {
+	resolveRepoVersionForInspectStart = func(_ *tuiService, ctx context.Context, _, _, _ string) (tui.RepoVersionOptions, error) {
 		close(versionStarted)
 		<-ctx.Done()
 		return tui.RepoVersionOptions{}, ctx.Err()
@@ -882,7 +886,7 @@ func TestTUIService_StopInspect_CancelsPreflightClone(t *testing.T) {
 	})
 
 	versionStarted := make(chan struct{})
-	resolveRepoVersionForInspectStart = func(_ *tuiService, ctx context.Context, _, _ string) (tui.RepoVersionOptions, error) {
+	resolveRepoVersionForInspectStart = func(_ *tuiService, ctx context.Context, _, _, _ string) (tui.RepoVersionOptions, error) {
 		close(versionStarted)
 		<-ctx.Done()
 		return tui.RepoVersionOptions{}, ctx.Err()
@@ -966,7 +970,7 @@ func TestTUIService_StartMCP_DuplicateEndpoint(t *testing.T) {
 // TestTUIService_ResolveRepoVersion_Uninitialized verifies guardrail errors for missing services.
 func TestTUIService_ResolveRepoVersion_Uninitialized(t *testing.T) {
 	var service *tuiService
-	if _, err := service.ResolveRepoVersion(context.Background(), "https://github.com/charmbracelet/fang.git", ""); err == nil {
+	if _, err := service.ResolveRepoVersion(context.Background(), "https://github.com/charmbracelet/fang.git", "", ""); err == nil {
 		t.Fatalf("expected resolve repo version error")
 	}
 }
@@ -1009,6 +1013,299 @@ func TestListRepoVersionOptions_ModulePrefixed(t *testing.T) {
 	}
 	if _, ok := seen["sub/v0.0.10"]; !ok {
 		t.Fatalf("expected sub/v0.0.10 in options, got %#v", options)
+	}
+}
+
+// TestListRepoVersionOptionsForRef_BranchScoped verifies branch-scoped version options only include tags reachable from that branch.
+func TestListRepoVersionOptionsForRef_BranchScoped(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	repo := initGitRepo(t)
+	if _, err := runGit(context.Background(), repo, "branch", "-M", "main"); err != nil {
+		t.Fatalf("git branch -M main: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "v0.1.0"); err != nil {
+		t.Fatalf("git tag v0.1.0: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "checkout", "-b", "feature"); err != nil {
+		t.Fatalf("git checkout -b feature: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "feature.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write feature.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "add", "feature.go"); err != nil {
+		t.Fatalf("git add feature.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "commit", "-m", "feature"); err != nil {
+		t.Fatalf("git commit feature: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "v0.2.0"); err != nil {
+		t.Fatalf("git tag v0.2.0: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "checkout", "main"); err != nil {
+		t.Fatalf("git checkout main: %v", err)
+	}
+
+	options, err := listRepoVersionOptionsForRef(context.Background(), repo, "main", 10)
+	if err != nil {
+		t.Fatalf("listRepoVersionOptionsForRef: %v", err)
+	}
+	if len(options) != 1 {
+		t.Fatalf("options len = %d, want 1", len(options))
+	}
+	if options[0].Version != "v0.1.0" {
+		t.Fatalf("option[0].Version = %q, want %q", options[0].Version, "v0.1.0")
+	}
+}
+
+// TestListRepoCommitOptionsForRef_BranchScoped verifies branch-scoped commit options exclude commits from other branches.
+func TestListRepoCommitOptionsForRef_BranchScoped(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	repo := initGitRepo(t)
+	if _, err := runGit(context.Background(), repo, "branch", "-M", "main"); err != nil {
+		t.Fatalf("git branch -M main: %v", err)
+	}
+	mainHead, err := runGit(context.Background(), repo, "rev-parse", "--short", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse main HEAD: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "checkout", "-b", "feature"); err != nil {
+		t.Fatalf("git checkout -b feature: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "feature.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write feature.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "add", "feature.go"); err != nil {
+		t.Fatalf("git add feature.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "commit", "-m", "feature"); err != nil {
+		t.Fatalf("git commit feature: %v", err)
+	}
+	featureHead, err := runGit(context.Background(), repo, "rev-parse", "--short", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse feature HEAD: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "checkout", "main"); err != nil {
+		t.Fatalf("git checkout main: %v", err)
+	}
+
+	options, err := listRepoCommitOptionsForRef(context.Background(), repo, "main", 10)
+	if err != nil {
+		t.Fatalf("listRepoCommitOptionsForRef: %v", err)
+	}
+	if len(options) == 0 {
+		t.Fatalf("expected at least one commit option")
+	}
+	if got := options[0].Hash; got != strings.TrimSpace(mainHead) {
+		t.Fatalf("option[0].Hash = %q, want %q", got, strings.TrimSpace(mainHead))
+	}
+	for _, option := range options {
+		if option.Hash == strings.TrimSpace(featureHead) {
+			t.Fatalf("unexpected feature-branch commit %q in main-scoped options: %#v", featureHead, options)
+		}
+	}
+}
+
+// TestListRepoVersionOptionsForRef_RemoteBranchScoped verifies remote branch refs constrain reachable tags.
+func TestListRepoVersionOptionsForRef_RemoteBranchScoped(t *testing.T) {
+	t.Parallel()
+	repoRoot := testRepoWithRemoteBranches(t)
+	ctx := context.Background()
+	mainHash, err := runGit(ctx, repoRoot, "rev-parse", "origin/main")
+	if err != nil {
+		t.Fatalf("git rev-parse origin/main: %v", err)
+	}
+	releaseHash, err := runGit(ctx, repoRoot, "rev-parse", "origin/release/v1")
+	if err != nil {
+		t.Fatalf("git rev-parse origin/release/v1: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "tag", "v0.1.0", strings.TrimSpace(mainHash)); err != nil {
+		t.Fatalf("git tag v0.1.0: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "tag", "v0.2.0", strings.TrimSpace(releaseHash)); err != nil {
+		t.Fatalf("git tag v0.2.0: %v", err)
+	}
+
+	mainOptions, err := listRepoVersionOptionsForRef(ctx, repoRoot, "main", 10)
+	if err != nil {
+		t.Fatalf("listRepoVersionOptionsForRef main: %v", err)
+	}
+	if len(mainOptions) != 1 || mainOptions[0].Version != "v0.1.0" {
+		t.Fatalf("main options = %#v, want only v0.1.0", mainOptions)
+	}
+
+	releaseOptions, err := listRepoVersionOptionsForRef(ctx, repoRoot, "release/v1", 10)
+	if err != nil {
+		t.Fatalf("listRepoVersionOptionsForRef release/v1: %v", err)
+	}
+	if len(releaseOptions) != 2 {
+		t.Fatalf("release options len = %d, want 2", len(releaseOptions))
+	}
+	if releaseOptions[0].Version != "v0.2.0" || releaseOptions[1].Version != "v0.1.0" {
+		t.Fatalf("release options = %#v, want v0.2.0 then v0.1.0", releaseOptions)
+	}
+}
+
+// TestListRepoCommitOptionsForRef_RemoteBranchScoped verifies remote branch refs constrain commit history.
+func TestListRepoCommitOptionsForRef_RemoteBranchScoped(t *testing.T) {
+	t.Parallel()
+	repoRoot := testRepoWithRemoteBranches(t)
+	ctx := context.Background()
+
+	mainOptions, err := listRepoCommitOptionsForRef(ctx, repoRoot, "main", 10)
+	if err != nil {
+		t.Fatalf("listRepoCommitOptionsForRef main: %v", err)
+	}
+	if len(mainOptions) == 0 {
+		t.Fatalf("expected main commit options")
+	}
+	if !strings.Contains(mainOptions[0].Display, "main commit") {
+		t.Fatalf("main first display = %q, want main commit", mainOptions[0].Display)
+	}
+	for _, option := range mainOptions {
+		if strings.Contains(option.Display, "release commit") {
+			t.Fatalf("main options should not include release commit: %#v", mainOptions)
+		}
+	}
+
+	releaseOptions, err := listRepoCommitOptionsForRef(ctx, repoRoot, "release/v1", 10)
+	if err != nil {
+		t.Fatalf("listRepoCommitOptionsForRef release/v1: %v", err)
+	}
+	if len(releaseOptions) < 2 {
+		t.Fatalf("expected release branch to include branch tip and base commit, got %#v", releaseOptions)
+	}
+	if !strings.Contains(releaseOptions[0].Display, "release commit") {
+		t.Fatalf("release first display = %q, want release commit", releaseOptions[0].Display)
+	}
+}
+
+// TestBuildRepoModuleLatestOptions_Grouped verifies the latest semver tag is retained per module prefix.
+func TestBuildRepoModuleLatestOptions_Grouped(t *testing.T) {
+	t.Parallel()
+
+	options := buildRepoModuleLatestOptions([]tui.RepoVersionOption{
+		{
+			Version:     "sub/v0.1.0",
+			Hash:        "bbbbbbb",
+			Description: "sub stable",
+		},
+		{
+			Version:     "tools/v2.0.0",
+			Hash:        "ccccccc",
+			Description: "tools stable",
+		},
+		{
+			Version:     "v1.2.3",
+			Hash:        "aaaaaaa",
+			Description: "root stable",
+		},
+		{
+			Version:     "sub/v0.0.9",
+			Hash:        "ddddddd",
+			Description: "sub old",
+		},
+	})
+	if len(options) != 3 {
+		t.Fatalf("options len = %d, want 3", len(options))
+	}
+	if options[0].Module != "" || options[0].Version != "v1.2.3" {
+		t.Fatalf("options[0] = %#v, want root v1.2.3", options[0])
+	}
+	if options[1].Module != "sub" || options[1].Version != "sub/v0.1.0" {
+		t.Fatalf("options[1] = %#v, want sub/v0.1.0", options[1])
+	}
+	if options[2].Module != "tools" || options[2].Version != "tools/v2.0.0" {
+		t.Fatalf("options[2] = %#v, want tools/v2.0.0", options[2])
+	}
+	for _, option := range options {
+		if strings.TrimSpace(option.Display) == "" {
+			t.Fatalf("expected populated display for %#v", option)
+		}
+	}
+}
+
+// TestTUIService_ResolveRepoVersion_ModuleLatestOptions verifies grouped module latest tags and versioned state for module-only repos.
+func TestTUIService_ResolveRepoVersion_ModuleLatestOptions(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	restore := stubHTTPTransport(t, http.StatusNotFound, "")
+	defer restore()
+
+	runID := "inspect-module-latest"
+	tempBase := t.TempDir()
+	repoRoot := filepath.Join(tempBase, "ingest", runID, "repo")
+	if err := os.MkdirAll(repoRoot, 0o755); err != nil {
+		t.Fatalf("mkdir repo root: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "main.go"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "tag", "sub/v0.0.9"); err != nil {
+		t.Fatalf("git tag sub/v0.0.9: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "tag", "sub/v0.1.0"); err != nil {
+		t.Fatalf("git tag sub/v0.1.0: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "tag", "tools/v2.0.0"); err != nil {
+		t.Fatalf("git tag tools/v2.0.0: %v", err)
+	}
+	state := tempRepoState{
+		RepoURL:   "https://github.com/acme/project.git",
+		RepoID:    "github.com/acme/project",
+		UpdatedAt: time.Now().UTC(),
+	}
+	if err := writeTempRepoState(filepath.Join(tempBase, "ingest", runID, "state.json"), state); err != nil {
+		t.Fatalf("write temp repo state: %v", err)
+	}
+
+	service := newTUIService(&Runner{
+		config: core.Config{
+			Ingest: core.IngestConfig{TempDir: tempBase},
+		},
+	})
+	options, err := service.ResolveRepoVersion(context.Background(), "acme/project", runID, "")
+	if err != nil {
+		t.Fatalf("ResolveRepoVersion: %v", err)
+	}
+	if !options.Versioned {
+		t.Fatalf("expected module-prefixed tags to enable versioned selection")
+	}
+	if options.LatestSemver != "tools/v2.0.0" {
+		t.Fatalf("LatestSemver = %q, want %q", options.LatestSemver, "tools/v2.0.0")
+	}
+	if len(options.ModuleLatestOptions) != 2 {
+		t.Fatalf("ModuleLatestOptions len = %d, want 2", len(options.ModuleLatestOptions))
+	}
+	if options.ModuleLatestOptions[0].Module != "sub" || options.ModuleLatestOptions[0].Version != "sub/v0.1.0" {
+		t.Fatalf("ModuleLatestOptions[0] = %#v, want sub/v0.1.0", options.ModuleLatestOptions[0])
+	}
+	if options.ModuleLatestOptions[1].Module != "tools" || options.ModuleLatestOptions[1].Version != "tools/v2.0.0" {
+		t.Fatalf("ModuleLatestOptions[1] = %#v, want tools/v2.0.0", options.ModuleLatestOptions[1])
 	}
 }
 

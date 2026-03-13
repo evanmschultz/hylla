@@ -73,8 +73,8 @@ type stubService struct {
 	startDgraphErr   error
 	startMCPFn       func(MCPOptions) (*MCPInstance, error)
 	startInspectFn   func(InspectPlan) (*InspectInstance, error)
-	resolveVersionFn func(string, string) (RepoVersionOptions, error)
-	resolveCommitsFn func(string, string, int) ([]RepoCommitOption, error)
+	resolveVersionFn func(string, string, string) (RepoVersionOptions, error)
+	resolveCommitsFn func(string, string, string, int) ([]RepoCommitOption, error)
 	knownReposFn     func() ([]KnownGitHubRepoOption, error)
 	llmConfigReport  string
 	searchFn         func(SearchRequest) ([]SearchResult, error)
@@ -256,12 +256,12 @@ func (s *stubService) DismissInspect(_ context.Context, id string) error {
 }
 
 // ResolveRepoVersion returns stubbed version metadata.
-func (s *stubService) ResolveRepoVersion(_ context.Context, repoURL string, runID string) (RepoVersionOptions, error) {
+func (s *stubService) ResolveRepoVersion(_ context.Context, repoURL string, runID string, branch string) (RepoVersionOptions, error) {
 	if s == nil {
 		return RepoVersionOptions{}, errors.New("service unavailable")
 	}
 	if s.resolveVersionFn != nil {
-		return s.resolveVersionFn(repoURL, runID)
+		return s.resolveVersionFn(repoURL, runID, branch)
 	}
 	return RepoVersionOptions{
 		RunID:         runID,
@@ -276,12 +276,12 @@ func (s *stubService) ResolveRepoVersion(_ context.Context, repoURL string, runI
 }
 
 // ResolveRepoCommits returns stubbed commit picker options.
-func (s *stubService) ResolveRepoCommits(_ context.Context, repoURL string, runID string, limit int) ([]RepoCommitOption, error) {
+func (s *stubService) ResolveRepoCommits(_ context.Context, repoURL string, runID string, branch string, limit int) ([]RepoCommitOption, error) {
 	if s == nil {
 		return nil, errors.New("service unavailable")
 	}
 	if s.resolveCommitsFn != nil {
-		return s.resolveCommitsFn(repoURL, runID, limit)
+		return s.resolveCommitsFn(repoURL, runID, branch, limit)
 	}
 	return []RepoCommitOption{
 		{Hash: "abc1234", Display: "abc1234 (HEAD -> main) latest"},
