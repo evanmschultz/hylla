@@ -26,6 +26,31 @@ func TestInspectVersionBranch_Defaults(t *testing.T) {
 	}
 }
 
+// TestInspectVersionBranch_DefaultsToHeadFallback verifies repos without a resolvable default branch fall back to HEAD semantics.
+func TestInspectVersionBranch_DefaultsToHeadFallback(t *testing.T) {
+	service := &stubService{}
+	screen := newInspectVersionScreen(service, InspectPlan{RepoURL: "https://github.com/acme/repo.git"}, RepoVersionOptions{
+		Versioned: false,
+	}, "", false).(*inspectVersionScreen)
+	if screen.choice != "HEAD" {
+		t.Fatalf("branch choice = %q, want HEAD", screen.choice)
+	}
+	if len(screen.info.BranchOptions) != 1 {
+		t.Fatalf("branch options len = %d, want 1", len(screen.info.BranchOptions))
+	}
+	if screen.info.BranchOptions[0].Display != "HEAD (current checkout)" {
+		t.Fatalf("branch display = %q, want HEAD fallback label", screen.info.BranchOptions[0].Display)
+	}
+	if screen.info.DefaultBranch != "" {
+		t.Fatalf("default branch = %q, want empty for HEAD fallback", screen.info.DefaultBranch)
+	}
+	screen.step = inspectVersionSelect
+	screen.buildForm()
+	if screen.form == nil {
+		t.Fatalf("expected select form to be built")
+	}
+}
+
 // TestInspectVersionBranch_AdvanceToVersion verifies branch selection advances to version list when tags exist.
 func TestInspectVersionBranch_AdvanceToVersion(t *testing.T) {
 	service := &stubService{}

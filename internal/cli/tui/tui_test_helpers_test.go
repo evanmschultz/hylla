@@ -4,6 +4,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,7 @@ type stubService struct {
 	startDgraphErr      error
 	startMCPFn          func(MCPOptions) (*MCPInstance, error)
 	startInspectFn      func(InspectPlan) (*InspectInstance, error)
+	startInspectBatchFn func(InspectPlan) (*InspectInstance, error)
 	resolveVersionFn    func(string, string, string) (RepoVersionOptions, error)
 	resolveCommitsFn    func(string, string, string, int) ([]RepoCommitOption, error)
 	knownReposFn        func() ([]KnownGitHubRepoOption, error)
@@ -232,8 +234,35 @@ func (s *stubService) StartInspect(_ context.Context, plan InspectPlan) (*Inspec
 	}
 	return &InspectInstance{
 		ID:     "inspect-1",
+		Title:  "Ingest inspect-1",
 		Status: "running",
 		Logs:   &stubLogBuffer{content: "inspect logs", changed: true},
+	}, nil
+}
+
+// StartInspectBatch launches a stub batch ingest job.
+func (s *stubService) StartInspectBatch(_ context.Context, plan InspectPlan) (*InspectInstance, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if s.startInspectBatchFn != nil {
+		return s.startInspectBatchFn(plan)
+	}
+	hasVersion := false
+	for _, version := range plan.BatchVersions {
+		if strings.TrimSpace(version) != "" {
+			hasVersion = true
+			break
+		}
+	}
+	if !hasVersion {
+		return nil, errors.New("no module versions were selected")
+	}
+	return &InspectInstance{
+		ID:     "inspect-batch-1",
+		Title:  "Batch ingest inspect-batch-1",
+		Status: "running",
+		Logs:   &stubLogBuffer{content: "batch inspect logs", changed: true},
 	}, nil
 }
 

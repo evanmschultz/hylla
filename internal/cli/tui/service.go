@@ -37,6 +37,8 @@ type Service interface {
 	InspectInstances() []InspectInstance
 	// StartInspect launches an ingest run and returns a running instance.
 	StartInspect(ctx context.Context, plan InspectPlan) (*InspectInstance, error)
+	// StartInspectBatch launches one parent ingest process plus one child ingest per selected module version.
+	StartInspectBatch(ctx context.Context, plan InspectPlan) (*InspectInstance, error)
 	// StopInspect stops a running ingest instance.
 	StopInspect(ctx context.Context, id string) error
 	// DismissInspect removes a terminal ingest instance from the process list.
@@ -187,6 +189,7 @@ type InspectAdvanced struct {
 // InspectInstance describes a running ingest job.
 type InspectInstance struct {
 	ID        string
+	Title     string
 	StartedAt time.Time
 	Status    string
 	Logs      LogBuffer

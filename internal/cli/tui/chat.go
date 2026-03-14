@@ -1145,7 +1145,10 @@ func (c *chatScreen) syncProcessList() {
 			})
 		}
 		for _, instance := range c.service.InspectInstances() {
-			label := fmt.Sprintf("Ingest %s", instance.ID)
+			label := strings.TrimSpace(instance.Title)
+			if label == "" {
+				label = fmt.Sprintf("Ingest %s", instance.ID)
+			}
 			if instance.Status != "" {
 				label = fmt.Sprintf("%s (%s)", label, instance.Status)
 			}

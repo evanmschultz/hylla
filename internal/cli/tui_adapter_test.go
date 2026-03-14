@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/evanmschultz/hylla/internal/adapters/observability/logger"
 	"github.com/evanmschultz/hylla/internal/cli/tui"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -1201,9 +1203,10 @@ func TestTUIService_InspectInstances(t *testing.T) {
 	service := newTUIService(&Runner{config: core.Config{}})
 	done := make(chan error, 1)
 	service.session.inspectRuns = []*inspectInstance{{
-		ID:   "inspect-01",
-		Logs: newLogBuffer(10),
-		Done: done,
+		ID:    "inspect-01",
+		Title: "Ingest v0.1.0",
+		Logs:  newLogBuffer(10),
+		Done:  done,
 	}}
 	instances := service.InspectInstances()
 	if len(instances) != 1 {
@@ -1211,6 +1214,158 @@ func TestTUIService_InspectInstances(t *testing.T) {
 	}
 	if instances[0].ID != "inspect-01" {
 		t.Fatalf("instance id = %q, want %q", instances[0].ID, "inspect-01")
+	}
+	if instances[0].Title != "Ingest v0.1.0" {
+		t.Fatalf("instance title = %q, want %q", instances[0].Title, "Ingest v0.1.0")
+	}
+}
+
+// TestInspectInstance_TitleValue_BatchProgress verifies synthetic batch parents expose aggregate progress in their title.
+func TestInspectInstance_TitleValue_BatchProgress(t *testing.T) {
+	t.Parallel()
+	instance := &inspectInstance{
+		ID: "inspect-01",
+		batch: &inspectBatchState{
+			repoLabel: "charmbracelet/x",
+			total:     19,
+			running:   7,
+			completed: 11,
+			failed:    1,
+			stopped:   0,
+		},
+	}
+	if got := instance.titleValue(); got != "Batch ingest charmbracelet/x (11/19 finished, 1 failed, 0 stopped, 7 running)" {
+		t.Fatalf("titleValue = %q", got)
+	}
+}
+
+// TestExpandInspectBatchPlans verifies the adapter batch expander produces unique child plans.
+func TestExpandInspectBatchPlans(t *testing.T) {
+	t.Parallel()
+	plans, err := expandInspectBatchPlans(tui.InspectPlan{
+		RepoURL:       "https://github.com/charmbracelet/x.git",
+		RunID:         "inspect-123",
+		BatchVersions: []string{"input/v0.3.7", "term/v0.2.2", "input/v0.3.7"},
+	})
+	if err != nil {
+		t.Fatalf("expandInspectBatchPlans: %v", err)
+	}
+	if len(plans) != 2 {
+		t.Fatalf("plans len = %d, want 2", len(plans))
+	}
+	if plans[0].RunID != "inspect-123-input-v0-3-7-1" || plans[1].RunID != "inspect-123-term-v0-2-2-2" {
+		t.Fatalf("unexpected run ids: %#v", plans)
+	}
+	if len(plans[0].BatchVersions) != 0 || len(plans[1].BatchVersions) != 0 {
+		t.Fatalf("expected child plans to clear BatchVersions, got %#v", plans)
+	}
+}
+
+// TestTUIService_RecordBatchLifecycle verifies parent batch counters and logs update across child start and completion events.
+func TestTUIService_RecordBatchLifecycle(t *testing.T) {
+	t.Parallel()
+	service := newTUIService(&Runner{config: core.Config{}})
+	parent := &inspectInstance{
+		ID: "inspect-batch-01",
+		batch: &inspectBatchState{
+			repoLabel: "charmbracelet/x",
+			total:     2,
+		},
+		status: "running",
+	}
+	buffer := &bytes.Buffer{}
+	log := logger.New(buffer)
+	service.recordBatchChildLaunch(parent, "inspect-01", "input/v0.3.7", nil, log)
+	service.recordBatchChildCompletion(parent, "inspect-01", "input/v0.3.7", "completed", nil, log)
+	if got := parent.titleValue(); got != "Batch ingest charmbracelet/x (1/2 finished, 0 failed, 0 stopped, 0 running)" {
+		t.Fatalf("titleValue = %q", got)
+	}
+	text := buffer.String()
+	if !strings.Contains(text, "batch child started") {
+		t.Fatalf("expected launch log, got %q", text)
+	}
+	if !strings.Contains(text, "batch child completed") {
+		t.Fatalf("expected completion log, got %q", text)
+	}
+}
+
+// TestTUIService_RecordBatchLifecycle_StoppedChild verifies stopped child runs are surfaced distinctly from successful completion.
+func TestTUIService_RecordBatchLifecycle_StoppedChild(t *testing.T) {
+	t.Parallel()
+	service := newTUIService(&Runner{config: core.Config{}})
+	parent := &inspectInstance{
+		ID: "inspect-batch-01",
+		batch: &inspectBatchState{
+			repoLabel: "charmbracelet/x",
+			total:     1,
+			running:   1,
+		},
+		status: "running",
+	}
+	buffer := &bytes.Buffer{}
+	log := logger.New(buffer)
+	service.recordBatchChildCompletion(parent, "inspect-01", "input/v0.3.7", "stopped", nil, log)
+	if got := parent.titleValue(); got != "Batch ingest charmbracelet/x (1/1 finished, 0 failed, 1 stopped, 0 running)" {
+		t.Fatalf("titleValue = %q", got)
+	}
+	text := buffer.String()
+	if !strings.Contains(text, "batch child stopped") {
+		t.Fatalf("expected stopped-child log, got %q", text)
+	}
+}
+
+// TestTUIService_RecordBatchLifecycle_CanceledLaunch verifies cancellation-driven launch skips are counted as stopped rather than failed.
+func TestTUIService_RecordBatchLifecycle_CanceledLaunch(t *testing.T) {
+	t.Parallel()
+	service := newTUIService(&Runner{config: core.Config{}})
+	parent := &inspectInstance{
+		ID: "inspect-batch-01",
+		batch: &inspectBatchState{
+			repoLabel: "charmbracelet/x",
+			total:     2,
+		},
+		status: "stopping",
+	}
+	buffer := &bytes.Buffer{}
+	log := logger.New(buffer)
+	service.recordBatchChildLaunch(parent, "", "input/v0.3.7", context.Canceled, log)
+	if got := parent.titleValue(); got != "Batch ingest charmbracelet/x (0/2 finished, 0 failed, 1 stopped, 0 running)" {
+		t.Fatalf("titleValue = %q", got)
+	}
+	text := buffer.String()
+	if !strings.Contains(text, "batch child launch canceled") {
+		t.Fatalf("expected canceled-launch log, got %q", text)
+	}
+	if strings.Contains(text, "batch child launch failed") {
+		t.Fatalf("expected canceled launch to avoid failure log, got %q", text)
+	}
+}
+
+// TestTUIService_FinishBatchInspect_Failure verifies aggregate failures leave the batch parent in an error state.
+func TestTUIService_FinishBatchInspect_Failure(t *testing.T) {
+	t.Parallel()
+	service := newTUIService(&Runner{config: core.Config{}})
+	parent := &inspectInstance{
+		ID: "inspect-batch-01",
+		batch: &inspectBatchState{
+			repoLabel: "charmbracelet/x",
+			total:     3,
+			completed: 2,
+			failed:    1,
+		},
+		status: "running",
+	}
+	buffer := &bytes.Buffer{}
+	log := logger.New(buffer)
+	err := service.finishBatchInspect(parent, log, 0)
+	if err == nil {
+		t.Fatalf("expected finishBatchInspect to fail")
+	}
+	if got := parent.statusValue(); got != "error" {
+		t.Fatalf("status = %q, want error", got)
+	}
+	if !strings.Contains(buffer.String(), "batch ingest completed with failures") {
+		t.Fatalf("expected failure log, got %q", buffer.String())
 	}
 }
 
@@ -1332,8 +1487,25 @@ func TestTUIService_ResolveInspectRepoSelection_VersionedPreservesEmptyRef(t *te
 	if resolved.Ref != "" {
 		t.Fatalf("resolved ref = %q, want empty", resolved.Ref)
 	}
-	if resolved.Branch != "main" {
-		t.Fatalf("resolved branch = %q, want %q", resolved.Branch, "main")
+	if resolved.Branch != "" {
+		t.Fatalf("resolved branch = %q, want empty", resolved.Branch)
+	}
+}
+
+// TestTUIService_StartInspectBatch_Guards verifies batch startup keeps the same nil-context and uninitialized-service guardrails as single inspect startup.
+func TestTUIService_StartInspectBatch_Guards(t *testing.T) {
+	t.Parallel()
+
+	var uninitialized *tuiService
+	if _, err := uninitialized.StartInspectBatch(context.Background(), tui.InspectPlan{BatchVersions: []string{"input/v0.3.7"}}); err == nil {
+		t.Fatalf("expected uninitialized service error")
+	}
+
+	service := newTUIService(&Runner{config: core.Config{}})
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := service.StartInspectBatch(canceledCtx, tui.InspectPlan{BatchVersions: []string{"input/v0.3.7"}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("StartInspectBatch canceled context err = %v, want %v", err, context.Canceled)
 	}
 }
 
@@ -1852,6 +2024,9 @@ func TestTUIService_ResolveRepoVersion_ModuleLatestOptions(t *testing.T) {
 	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
 		t.Fatalf("git commit: %v", err)
 	}
+	if _, err := runGit(context.Background(), repoRoot, "branch", "-M", "master"); err != nil {
+		t.Fatalf("git branch -M master: %v", err)
+	}
 	if _, err := runGit(context.Background(), repoRoot, "tag", "sub/v0.0.9"); err != nil {
 		t.Fatalf("git tag sub/v0.0.9: %v", err)
 	}
@@ -1882,6 +2057,9 @@ func TestTUIService_ResolveRepoVersion_ModuleLatestOptions(t *testing.T) {
 	if !options.Versioned {
 		t.Fatalf("expected module-prefixed tags to enable versioned selection")
 	}
+	if options.DefaultBranch != "" {
+		t.Fatalf("DefaultBranch = %q, want empty when no branch ref resolves", options.DefaultBranch)
+	}
 	if options.LatestSemver != "tools/v2.0.0" {
 		t.Fatalf("LatestSemver = %q, want %q", options.LatestSemver, "tools/v2.0.0")
 	}
@@ -1893,6 +2071,48 @@ func TestTUIService_ResolveRepoVersion_ModuleLatestOptions(t *testing.T) {
 	}
 	if options.ModuleLatestOptions[1].Module != "tools" || options.ModuleLatestOptions[1].Version != "tools/v2.0.0" {
 		t.Fatalf("ModuleLatestOptions[1] = %#v, want tools/v2.0.0", options.ModuleLatestOptions[1])
+	}
+}
+
+// TestTUIService_ResolveRepoVersion_ExplicitMissingBranch verifies explicit branch lookups stay strict when the branch is absent.
+func TestTUIService_ResolveRepoVersion_ExplicitMissingBranch(t *testing.T) {
+	t.Parallel()
+	tempBase := t.TempDir()
+	runID := "inspect-branch-missing"
+	repoRoot := filepath.Join(tempBase, "ingest", runID, "repo")
+	if _, err := runGit(context.Background(), tempBase, "init", repoRoot); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "main.go"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	state := tempRepoState{
+		RepoURL:   "https://github.com/acme/project.git",
+		RepoID:    "github.com/acme/project",
+		UpdatedAt: time.Now().UTC(),
+	}
+	if err := writeTempRepoState(filepath.Join(tempBase, "ingest", runID, "state.json"), state); err != nil {
+		t.Fatalf("write temp repo state: %v", err)
+	}
+	service := newTUIService(&Runner{
+		config: core.Config{
+			Ingest: core.IngestConfig{TempDir: tempBase},
+		},
+	})
+	if _, err := service.ResolveRepoVersion(context.Background(), "acme/project", runID, "release/does-not-exist"); err == nil {
+		t.Fatalf("expected explicit missing branch to fail")
 	}
 }
 

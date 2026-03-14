@@ -1249,9 +1249,6 @@ func (i *inspectScreen) handleGitHubSourcePlan(plan InspectPlan) tea.Cmd {
 			if strings.TrimSpace(plan.Branch) == "" {
 				plan.Branch = strings.TrimSpace(info.DefaultBranch)
 			}
-			if strings.TrimSpace(plan.Branch) == "" {
-				plan.Branch = "main"
-			}
 			requestedRef, requestedIsVersion := requestedRefFromPlan(plan)
 			if !info.Versioned && requestedRef != "" && !isLikelyGitHash(requestedRef) {
 				return nil, fmt.Errorf("repo has no semver tags; use a commit hash ref")
@@ -1311,7 +1308,22 @@ func startInspectSelection(service Service, plan InspectPlan) tea.Cmd {
 		))
 	}
 	if len(plan.BatchVersions) > 0 {
-		return startBatchInspectSelection(service, plan)
+		instance, err := service.StartInspectBatch(context.Background(), plan)
+		if err != nil {
+			return openModalCmd(newErrorModal(
+				"Ingest failed",
+				[]string{err.Error()},
+				"inspect-error",
+			))
+		}
+		if instance == nil {
+			return openModalCmd(newErrorModal(
+				"Ingest failed",
+				[]string{"inspect batch did not start"},
+				"inspect-error",
+			))
+		}
+		return selectWorkspaceProcessCmd("ingest", instance.ID)
 	}
 	instance, err := service.StartInspect(context.Background(), plan)
 	if err != nil {
@@ -1329,86 +1341,6 @@ func startInspectSelection(service Service, plan InspectPlan) tea.Cmd {
 		))
 	}
 	return selectWorkspaceProcessCmd("ingest", instance.ID)
-}
-
-// startBatchInspectSelection starts one ingest per selected module version and focuses the first started job.
-func startBatchInspectSelection(service Service, plan InspectPlan) tea.Cmd {
-	plans, err := expandBatchInspectPlans(plan)
-	if err != nil {
-		return openModalCmd(newErrorModal(
-			"Ingest failed",
-			[]string{err.Error()},
-			"inspect-error",
-		))
-	}
-	started := 0
-	firstInstanceID := ""
-	for _, batchPlan := range plans {
-		instance, startErr := service.StartInspect(context.Background(), batchPlan)
-		if startErr != nil {
-			message := startErr.Error()
-			if started > 0 {
-				message = fmt.Sprintf("started %d ingest job(s) before failure: %s", started, startErr)
-			}
-			if strings.TrimSpace(firstInstanceID) == "" {
-				return openModalCmd(newErrorModal(
-					"Ingest failed",
-					[]string{message},
-					"inspect-error",
-				))
-			}
-			return tea.Batch(
-				batchInspectFocusCmd(firstInstanceID),
-				openModalCmd(newErrorModal(
-					"Ingest failed",
-					[]string{message},
-					"inspect-error",
-				)),
-			)
-		}
-		if instance == nil {
-			message := "inspect did not start"
-			if started > 0 {
-				message = fmt.Sprintf("started %d ingest job(s) before failure: inspect did not start", started)
-			}
-			if strings.TrimSpace(firstInstanceID) == "" {
-				return openModalCmd(newErrorModal(
-					"Ingest failed",
-					[]string{message},
-					"inspect-error",
-				))
-			}
-			return tea.Batch(
-				batchInspectFocusCmd(firstInstanceID),
-				openModalCmd(newErrorModal(
-					"Ingest failed",
-					[]string{message},
-					"inspect-error",
-				)),
-			)
-		}
-		started++
-		if strings.TrimSpace(firstInstanceID) == "" {
-			firstInstanceID = strings.TrimSpace(instance.ID)
-		}
-	}
-	if started == 0 {
-		return openModalCmd(newErrorModal(
-			"Ingest failed",
-			[]string{"no module versions were selected"},
-			"inspect-error",
-		))
-	}
-	return batchInspectFocusCmd(firstInstanceID)
-}
-
-// batchInspectFocusCmd routes batch ingest completion to the first started ingest when one is available.
-func batchInspectFocusCmd(firstInstanceID string) tea.Cmd {
-	firstInstanceID = strings.TrimSpace(firstInstanceID)
-	if firstInstanceID == "" {
-		return showWorkspaceStatusCmd()
-	}
-	return selectWorkspaceProcessCmd("ingest", firstInstanceID)
 }
 
 // expandBatchInspectPlans converts one batch selection into unique single-version inspect plans.

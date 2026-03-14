@@ -69,12 +69,14 @@ func newInspectVersionScreenWithNext(service Service, plan InspectPlan, info Rep
 	if len(screen.info.BranchOptions) == 0 {
 		fallbackBranch := strings.TrimSpace(screen.info.DefaultBranch)
 		if fallbackBranch == "" {
-			fallbackBranch = "main"
+			fallbackBranch = "HEAD"
 		}
 		screen.info.BranchOptions = []RepoBranchOption{
-			{Name: fallbackBranch, Display: fallbackBranch + " (default)"},
+			{Name: fallbackBranch, Display: fallbackBranchDisplay(fallbackBranch)},
 		}
-		screen.info.DefaultBranch = fallbackBranch
+		if !strings.EqualFold(fallbackBranch, "HEAD") {
+			screen.info.DefaultBranch = fallbackBranch
+		}
 	}
 	screen.step = inspectVersionBranch
 	branch := strings.TrimSpace(plan.Branch)
@@ -84,10 +86,7 @@ func newInspectVersionScreenWithNext(service Service, plan InspectPlan, info Rep
 	if branch == "" && len(info.BranchOptions) > 0 {
 		branch = strings.TrimSpace(info.BranchOptions[0].Name)
 	}
-	if branch == "" {
-		branch = "main"
-	}
-	if strings.TrimSpace(screen.info.DefaultBranch) == "" {
+	if strings.TrimSpace(screen.info.DefaultBranch) == "" && !strings.EqualFold(branch, "HEAD") {
 		screen.info.DefaultBranch = branch
 	}
 	screen.choice = branch
@@ -219,7 +218,7 @@ func (i *inspectVersionScreen) buildBranchForm() {
 		i.choice = strings.TrimSpace(i.info.BranchOptions[0].Name)
 	}
 	if strings.TrimSpace(i.choice) == "" {
-		i.choice = "main"
+		i.choice = "HEAD"
 	}
 	i.form = huh.NewForm(
 		huh.NewGroup(
@@ -241,7 +240,11 @@ func (i *inspectVersionScreen) buildSelectForm() {
 	if tag := strings.TrimSpace(i.info.LatestSemver); tag != "" && tag != strings.TrimSpace(i.info.LatestRelease) {
 		options = append(options, huh.NewOption(fmt.Sprintf("Latest tag (%s)", tag), "latest-tag"))
 	}
-	options = append(options, huh.NewOption("HEAD (default branch)", "head"))
+	headLabel := "HEAD (default branch)"
+	if strings.TrimSpace(i.info.DefaultBranch) == "" {
+		headLabel = "HEAD (current checkout)"
+	}
+	options = append(options, huh.NewOption(headLabel, "head"))
 	options = append(options, huh.NewOption("Custom ref...", "custom"))
 	i.form = huh.NewForm(
 		huh.NewGroup(
@@ -425,6 +428,18 @@ func (i *inspectVersionScreen) reloadBranchInfo(branch string) error {
 	i.commitChoice = ""
 	i.commitRef = ""
 	return nil
+}
+
+// fallbackBranchDisplay formats one synthetic branch picker fallback row.
+func fallbackBranchDisplay(branch string) string {
+	branch = strings.TrimSpace(branch)
+	if strings.EqualFold(branch, "HEAD") {
+		return "HEAD (current checkout)"
+	}
+	if branch == "" {
+		return "HEAD (current checkout)"
+	}
+	return branch + " (default)"
 }
 
 // advanceFromBranch routes the picker to the first branch-scoped selection step.

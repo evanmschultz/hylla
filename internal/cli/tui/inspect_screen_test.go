@@ -702,13 +702,13 @@ func TestExpandBatchInspectPlans(t *testing.T) {
 	}
 }
 
-// TestStartInspectSelection_BatchFocusesFirstIngest verifies batch ingest starts multiple jobs then focuses the first ingest log.
-func TestStartInspectSelection_BatchFocusesFirstIngest(t *testing.T) {
+// TestStartInspectSelection_BatchFocusesParent verifies batch ingest routes focus to the synthetic batch parent process.
+func TestStartInspectSelection_BatchFocusesParent(t *testing.T) {
 	started := []InspectPlan{}
 	service := &stubService{
-		startInspectFn: func(plan InspectPlan) (*InspectInstance, error) {
+		startInspectBatchFn: func(plan InspectPlan) (*InspectInstance, error) {
 			started = append(started, plan)
-			return &InspectInstance{ID: "inspect-" + plan.RunID}, nil
+			return &InspectInstance{ID: "inspect-batch-1", Title: "Batch ingest charmbracelet/x"}, nil
 		},
 	}
 	cmd := startInspectSelection(service, InspectPlan{
@@ -727,27 +727,22 @@ func TestStartInspectSelection_BatchFocusesFirstIngest(t *testing.T) {
 	if selectMsg.Kind != "ingest" {
 		t.Fatalf("select kind = %q, want %q", selectMsg.Kind, "ingest")
 	}
-	if selectMsg.ID != "inspect-inspect-123-input-v0-3-7-1" {
-		t.Fatalf("select id = %q, want %q", selectMsg.ID, "inspect-inspect-123-input-v0-3-7-1")
+	if selectMsg.ID != "inspect-batch-1" {
+		t.Fatalf("select id = %q, want %q", selectMsg.ID, "inspect-batch-1")
 	}
-	if len(started) != 2 {
-		t.Fatalf("started len = %d, want 2", len(started))
+	if len(started) != 1 {
+		t.Fatalf("started len = %d, want 1", len(started))
 	}
-	if started[0].Version == "" || started[1].Version == "" {
-		t.Fatalf("expected per-plan versions to be set, got %#v", started)
+	if len(started[0].BatchVersions) != 2 {
+		t.Fatalf("expected batch versions to be preserved, got %#v", started[0])
 	}
 }
 
-// TestStartInspectSelection_BatchPartialFailureKeepsFirstIngestFocused verifies partial batch failures preserve focus on the first started ingest.
-func TestStartInspectSelection_BatchPartialFailureKeepsFirstIngestFocused(t *testing.T) {
-	started := []InspectPlan{}
+// TestStartInspectSelection_BatchFailureShowsModal verifies batch start failures surface a user-facing modal.
+func TestStartInspectSelection_BatchFailureShowsModal(t *testing.T) {
 	service := &stubService{
-		startInspectFn: func(plan InspectPlan) (*InspectInstance, error) {
-			started = append(started, plan)
-			if len(started) == 2 {
-				return nil, errors.New("second ingest failed")
-			}
-			return &InspectInstance{ID: "inspect-" + plan.RunID}, nil
+		startInspectBatchFn: func(plan InspectPlan) (*InspectInstance, error) {
+			return nil, errors.New("batch ingest failed")
 		},
 	}
 	cmd := startInspectSelection(service, InspectPlan{
@@ -759,40 +754,16 @@ func TestStartInspectSelection_BatchPartialFailureKeepsFirstIngestFocused(t *tes
 		t.Fatalf("expected batch command")
 	}
 	msg := cmd()
-	batchMsg, ok := msg.(tea.BatchMsg)
-	if !ok {
-		t.Fatalf("expected tea.BatchMsg, got %T", msg)
-	}
-	if len(batchMsg) != 2 {
-		t.Fatalf("batch msg len = %d, want 2", len(batchMsg))
-	}
-	firstMsg := batchMsg[0]()
-	selectMsg, ok := firstMsg.(selectWorkspaceProcessMsg)
-	if !ok {
-		t.Fatalf("expected first batch message to select workspace process, got %T", firstMsg)
-	}
-	if selectMsg.ID != "inspect-inspect-123-input-v0-3-7-1" {
-		t.Fatalf("select id = %q, want %q", selectMsg.ID, "inspect-inspect-123-input-v0-3-7-1")
-	}
-	secondMsg := batchMsg[1]()
-	if _, ok := secondMsg.(openModalMsg); !ok {
-		t.Fatalf("expected second batch message to open error modal, got %T", secondMsg)
-	}
-	if len(started) != 2 {
-		t.Fatalf("started len = %d, want 2", len(started))
+	if _, ok := msg.(openModalMsg); !ok {
+		t.Fatalf("expected openModalMsg, got %T", msg)
 	}
 }
 
-// TestStartInspectSelection_BatchNilInstanceKeepsFirstIngestFocused verifies nil instance failures preserve focus on the first started ingest.
-func TestStartInspectSelection_BatchNilInstanceKeepsFirstIngestFocused(t *testing.T) {
-	started := []InspectPlan{}
+// TestStartInspectSelection_BatchNilInstanceShowsModal verifies nil batch starts are rejected.
+func TestStartInspectSelection_BatchNilInstanceShowsModal(t *testing.T) {
 	service := &stubService{
-		startInspectFn: func(plan InspectPlan) (*InspectInstance, error) {
-			started = append(started, plan)
-			if len(started) == 2 {
-				return nil, nil
-			}
-			return &InspectInstance{ID: "inspect-" + plan.RunID}, nil
+		startInspectBatchFn: func(plan InspectPlan) (*InspectInstance, error) {
+			return nil, nil
 		},
 	}
 	cmd := startInspectSelection(service, InspectPlan{
@@ -804,24 +775,8 @@ func TestStartInspectSelection_BatchNilInstanceKeepsFirstIngestFocused(t *testin
 		t.Fatalf("expected batch command")
 	}
 	msg := cmd()
-	batchMsg, ok := msg.(tea.BatchMsg)
-	if !ok {
-		t.Fatalf("expected tea.BatchMsg, got %T", msg)
-	}
-	if len(batchMsg) != 2 {
-		t.Fatalf("batch msg len = %d, want 2", len(batchMsg))
-	}
-	firstMsg := batchMsg[0]()
-	selectMsg, ok := firstMsg.(selectWorkspaceProcessMsg)
-	if !ok {
-		t.Fatalf("expected first batch message to select workspace process, got %T", firstMsg)
-	}
-	if selectMsg.ID != "inspect-inspect-123-input-v0-3-7-1" {
-		t.Fatalf("select id = %q, want %q", selectMsg.ID, "inspect-inspect-123-input-v0-3-7-1")
-	}
-	secondMsg := batchMsg[1]()
-	if _, ok := secondMsg.(openModalMsg); !ok {
-		t.Fatalf("expected second batch message to open error modal, got %T", secondMsg)
+	if _, ok := msg.(openModalMsg); !ok {
+		t.Fatalf("expected openModalMsg, got %T", msg)
 	}
 }
 
@@ -829,9 +784,9 @@ func TestStartInspectSelection_BatchNilInstanceKeepsFirstIngestFocused(t *testin
 func TestInspectHandleRuntimeSubmit_BatchLatestForAll(t *testing.T) {
 	started := []InspectPlan{}
 	screen := &inspectScreen{
-		service: &stubService{startInspectFn: func(plan InspectPlan) (*InspectInstance, error) {
+		service: &stubService{startInspectBatchFn: func(plan InspectPlan) (*InspectInstance, error) {
 			started = append(started, plan)
-			return &InspectInstance{ID: "inspect-" + plan.RunID}, nil
+			return &InspectInstance{ID: "inspect-batch-1", Title: "Batch ingest charmbracelet/x"}, nil
 		}},
 		phase:    inspectPhaseRuntime,
 		graphRef: "local",
@@ -859,13 +814,16 @@ func TestInspectHandleRuntimeSubmit_BatchLatestForAll(t *testing.T) {
 	if selectMsg.Kind != "ingest" {
 		t.Fatalf("select kind = %q, want %q", selectMsg.Kind, "ingest")
 	}
-	if len(started) != 2 {
-		t.Fatalf("started len = %d, want 2", len(started))
+	if selectMsg.ID != "inspect-batch-1" {
+		t.Fatalf("select id = %q, want %q", selectMsg.ID, "inspect-batch-1")
 	}
-	if started[0].GraphRef != "local" || started[1].GraphRef != "local" {
+	if len(started) != 1 {
+		t.Fatalf("started len = %d, want 1", len(started))
+	}
+	if started[0].GraphRef != "local" {
 		t.Fatalf("expected graph ref to propagate, got %#v", started)
 	}
-	if started[0].Version != "input/v0.3.7" || started[1].Version != "term/v0.2.2" {
+	if len(started[0].BatchVersions) != 2 {
 		t.Fatalf("expected batch versions to propagate, got %#v", started)
 	}
 }
@@ -885,9 +843,9 @@ func TestBatchInspectRunID_CollisionSafe(t *testing.T) {
 	}
 }
 
-// TestStartBatchInspectSelection_EmptySelectionShowsError verifies empty batch selections fail before any ingest starts.
-func TestStartBatchInspectSelection_EmptySelectionShowsError(t *testing.T) {
-	cmd := startBatchInspectSelection(&stubService{}, InspectPlan{
+// TestStartInspectSelection_EmptyBatchSelectionShowsError verifies empty batch selections fail before any ingest starts.
+func TestStartInspectSelection_EmptyBatchSelectionShowsError(t *testing.T) {
+	cmd := startInspectSelection(&stubService{}, InspectPlan{
 		RepoURL:       "https://github.com/charmbracelet/x.git",
 		BatchVersions: []string{"", "   "},
 	})
