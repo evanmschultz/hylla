@@ -389,6 +389,8 @@ type chatScreen struct {
 	activeProcessKind string
 	// activeProcessID identifies the selected process instance.
 	activeProcessID string
+	// activeProcessTitle is the selected process title shown in the process log header.
+	activeProcessTitle string
 	// activeProcessLogs points at the selected process log buffer.
 	activeProcessLogs LogBuffer
 	// rawProcessLogLines holds the selected process log snapshot split into lines.
@@ -862,7 +864,9 @@ func (c *chatScreen) renderChat(session *chatSession) string {
 func (c *chatScreen) renderProcessLogs() string {
 	bodyHeight := c.chatBodyInnerHeight()
 	header := "Process logs"
-	if strings.TrimSpace(c.activeProcessID) != "" {
+	if title := strings.TrimSpace(c.activeProcessTitle); title != "" {
+		header = title
+	} else if strings.TrimSpace(c.activeProcessID) != "" {
 		header = fmt.Sprintf("%s (%s)", c.activeProcessID, strings.TrimSpace(c.activeProcessKind))
 	}
 	dividerWidth := len(strings.TrimSpace(header))
@@ -1200,6 +1204,7 @@ func (c *chatScreen) syncActiveProcessFromList() {
 	selectionChanged := c.activeProcessKind != kind || c.activeProcessID != id
 	c.activeProcessKind = kind
 	c.activeProcessID = id
+	c.activeProcessTitle = strings.TrimSpace(item.title)
 	c.activeProcessLogs = item.logs
 	if selectionChanged && c.activeProcessLogs != nil {
 		// Reload from the selected process snapshot immediately; the new buffer may
@@ -1477,6 +1482,7 @@ func (c *chatScreen) resetProcessLogsState() {
 	}
 	c.activeProcessKind = ""
 	c.activeProcessID = ""
+	c.activeProcessTitle = ""
 	c.activeProcessLogs = nil
 	c.rawProcessLogLines = nil
 	c.filteredProcessLogText = ""

@@ -162,7 +162,6 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		}()
 	}
 	repoRoot := source.RepoRoot
-	repoID := resolveRepoID(repoRoot, args.RepoID, source.RepoID, s.logger)
 
 	requestedRef := resolveRequestedRef(args.Ref, args.Version)
 	if requestedRef == "" && source.State.Ref != "" {
@@ -209,9 +208,17 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			if checkedCommit != "" {
 				args.Commit = checkedCommit
 			}
-			if err := updateTempRepoState(source.TempDir, source.State, repoID, requestedRef, args.Commit); err != nil {
-				return err
-			}
+		}
+	}
+	effectiveRepoRoot, err := resolveEffectiveRepoRoot(repoRoot, requestedRef, s.logger)
+	if err != nil {
+		return err
+	}
+	repoRoot = effectiveRepoRoot
+	repoID := resolveRepoID(repoRoot, args.RepoID, source.RepoID, s.logger)
+	if requestedRef != "" {
+		if err := updateTempRepoState(source.TempDir, source.State, repoID, requestedRef, args.Commit); err != nil {
+			return err
 		}
 	}
 

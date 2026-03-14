@@ -111,7 +111,6 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		}()
 	}
 	repoRoot := source.RepoRoot
-	repoID := resolveRepoID(repoRoot, options.RepoID, source.RepoID, r.logger)
 
 	requestedRef := resolveRequestedRef(options.Ref, options.Version)
 	if requestedRef == "" && source.State.Ref != "" {
@@ -186,9 +185,17 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			if checkedCommit != "" {
 				options.Commit = checkedCommit
 			}
-			if err := updateTempRepoState(source.TempDir, source.State, repoID, requestedRef, options.Commit); err != nil {
-				return err
-			}
+		}
+	}
+	effectiveRepoRoot, err := resolveEffectiveRepoRoot(repoRoot, requestedRef, r.logger)
+	if err != nil {
+		return err
+	}
+	repoRoot = effectiveRepoRoot
+	repoID := resolveRepoID(repoRoot, options.RepoID, source.RepoID, r.logger)
+	if requestedRef != "" {
+		if err := updateTempRepoState(source.TempDir, source.State, repoID, requestedRef, options.Commit); err != nil {
+			return err
 		}
 	}
 
@@ -630,6 +637,159 @@ func modulePathFromGoMod(repoRoot string) (string, error) {
 		return "", fmt.Errorf("scan go.mod: %w", err)
 	}
 	return "", fmt.Errorf("module path not found in %s", goModPath)
+}
+
+// resolveEffectiveRepoRoot narrows repo processing to the selected module root for module-prefixed tags.
+func resolveEffectiveRepoRoot(repoRoot string, requestedRef string, logger ports.Logger) (string, error) {
+	repoRoot = strings.TrimSpace(repoRoot)
+	requestedRef = strings.TrimSpace(requestedRef)
+	if repoRoot == "" || requestedRef == "" {
+		return repoRoot, nil
+	}
+	parsed, ok := parseSemverTag(requestedRef)
+	if !ok || strings.TrimSpace(parsed.Prefix) == "" {
+		return repoRoot, nil
+	}
+	moduleRoot, modulePath, found, err := resolveModuleRootForTagPrefix(repoRoot, parsed.Prefix)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		if logger != nil {
+			logger.Debug("module tag prefix did not resolve to a nested module root; using repo root", "tag", requestedRef, "module_prefix", parsed.Prefix, "repo_root", repoRoot)
+		}
+		return repoRoot, nil
+	}
+	if logger != nil {
+		logger.Info("module tag resolved to nested module root", "tag", requestedRef, "module_prefix", parsed.Prefix, "module_root", moduleRoot, "module_path", modulePath)
+	}
+	return moduleRoot, nil
+}
+
+// resolveModuleRootForTagPrefix matches one module-prefixed tag to a checked-out nested module root.
+func resolveModuleRootForTagPrefix(repoRoot string, prefix string) (string, string, bool, error) {
+	repoRoot = strings.TrimSpace(repoRoot)
+	prefix = strings.TrimSpace(prefix)
+	if repoRoot == "" || prefix == "" {
+		return "", "", false, nil
+	}
+	directRoot := filepath.Join(repoRoot, filepath.FromSlash(prefix))
+	if fileExists(filepath.Join(directRoot, "go.mod")) {
+		modulePath, err := modulePathFromGoMod(directRoot)
+		if err != nil {
+			return "", "", false, err
+		}
+		return directRoot, modulePath, true, nil
+	}
+	moduleRoots, err := collectModuleRoots(repoRoot)
+	if err != nil {
+		return "", "", false, err
+	}
+	type candidate struct {
+		root       string
+		modulePath string
+		score      int
+		rel        string
+	}
+	var best candidate
+	for _, moduleRoot := range moduleRoots {
+		modulePath, err := modulePathFromGoMod(moduleRoot)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(repoRoot, moduleRoot)
+		if err != nil {
+			continue
+		}
+		rel = filepath.ToSlash(strings.TrimSpace(rel))
+		if rel == "." {
+			rel = ""
+		}
+		score := moduleRootMatchScore(rel, modulePath, prefix)
+		if score <= 0 {
+			continue
+		}
+		if score > best.score || (score == best.score && betterModuleRootMatch(rel, best.rel)) {
+			best = candidate{
+				root:       moduleRoot,
+				modulePath: modulePath,
+				score:      score,
+				rel:        rel,
+			}
+		}
+	}
+	if best.score == 0 {
+		return "", "", false, nil
+	}
+	return best.root, best.modulePath, true, nil
+}
+
+// collectModuleRoots returns all nested directories under repoRoot that define a go.mod.
+func collectModuleRoots(repoRoot string) ([]string, error) {
+	repoRoot = strings.TrimSpace(repoRoot)
+	if repoRoot == "" {
+		return nil, fmt.Errorf("repo root is empty")
+	}
+	roots := make([]string, 0, 8)
+	err := filepath.WalkDir(repoRoot, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path != repoRoot && shouldSkipDir(entry.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.Name() != "go.mod" {
+			return nil
+		}
+		roots = append(roots, filepath.Dir(path))
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("walk module roots: %w", err)
+	}
+	sort.Strings(roots)
+	return roots, nil
+}
+
+// moduleRootMatchScore ranks how well one nested module root matches a module tag prefix.
+func moduleRootMatchScore(relativeRoot string, modulePath string, prefix string) int {
+	relativeRoot = strings.TrimSpace(relativeRoot)
+	modulePath = strings.TrimSpace(modulePath)
+	prefix = strings.TrimSpace(prefix)
+	score := 0
+	switch {
+	case relativeRoot != "" && relativeRoot == prefix:
+		score += 100
+	case relativeRoot != "" && strings.HasSuffix(relativeRoot, "/"+prefix):
+		score += 80
+	case relativeRoot != "" && strings.HasSuffix(prefix, "/"+relativeRoot):
+		score += 60
+	}
+	switch {
+	case modulePath == prefix:
+		score += 120
+	case modulePath != "" && strings.HasSuffix(modulePath, "/"+prefix):
+		score += 100
+	case relativeRoot != "" && modulePath != "" && strings.HasSuffix(modulePath, "/"+relativeRoot):
+		score += 20
+	}
+	return score
+}
+
+// betterModuleRootMatch breaks equal-score ties in favor of shorter relative paths, then lexical order.
+func betterModuleRootMatch(left string, right string) bool {
+	if strings.TrimSpace(right) == "" {
+		return true
+	}
+	leftDepth := strings.Count(strings.TrimSpace(left), "/")
+	rightDepth := strings.Count(strings.TrimSpace(right), "/")
+	if leftDepth != rightDepth {
+		return leftDepth < rightDepth
+	}
+	return strings.TrimSpace(left) < strings.TrimSpace(right)
 }
 
 // gitMetadata returns the current branch name and HEAD commit hash.

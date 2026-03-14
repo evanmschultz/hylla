@@ -1281,11 +1281,11 @@ func TestTUIService_RecordBatchLifecycle(t *testing.T) {
 		t.Fatalf("titleValue = %q", got)
 	}
 	text := buffer.String()
-	if !strings.Contains(text, "batch child started") {
-		t.Fatalf("expected launch log, got %q", text)
+	if !strings.Contains(text, "batch ingest progress") {
+		t.Fatalf("expected progress log, got %q", text)
 	}
-	if !strings.Contains(text, "batch child completed") {
-		t.Fatalf("expected completion log, got %q", text)
+	if strings.Contains(text, "batch child started") || strings.Contains(text, "batch child completed") {
+		t.Fatalf("expected child lifecycle logs to stay out of info-level parent output, got %q", text)
 	}
 }
 

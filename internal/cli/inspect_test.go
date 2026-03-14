@@ -111,6 +111,56 @@ func TestModulePathFromGoMod(t *testing.T) {
 	}
 }
 
+// TestResolveModuleRootForTagPrefix_DirectMatch verifies module-tag prefixes resolve to nested module directories.
+func TestResolveModuleRootForTagPrefix_DirectMatch(t *testing.T) {
+	root := t.TempDir()
+	moduleRoot := filepath.Join(root, "exp", "open")
+	if err := os.MkdirAll(moduleRoot, 0o700); err != nil {
+		t.Fatalf("mkdir module root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(moduleRoot, "go.mod"), []byte("module github.com/charmbracelet/x/exp/open\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	resolved, modulePath, found, err := resolveModuleRootForTagPrefix(root, "exp/open")
+	if err != nil {
+		t.Fatalf("resolveModuleRootForTagPrefix: %v", err)
+	}
+	if !found {
+		t.Fatalf("expected module root match")
+	}
+	if resolved != moduleRoot {
+		t.Fatalf("resolved root = %q, want %q", resolved, moduleRoot)
+	}
+	if modulePath != "github.com/charmbracelet/x/exp/open" {
+		t.Fatalf("module path = %q", modulePath)
+	}
+}
+
+// TestResolveModuleRootForTagPrefix_ModulePathSuffix verifies tag prefixes can resolve nested modules via module-path suffix matching.
+func TestResolveModuleRootForTagPrefix_ModulePathSuffix(t *testing.T) {
+	root := t.TempDir()
+	moduleRoot := filepath.Join(root, "ansi")
+	if err := os.MkdirAll(moduleRoot, 0o700); err != nil {
+		t.Fatalf("mkdir module root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(moduleRoot, "go.mod"), []byte("module github.com/charmbracelet/x/ansi\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	resolved, modulePath, found, err := resolveModuleRootForTagPrefix(root, "x/ansi")
+	if err != nil {
+		t.Fatalf("resolveModuleRootForTagPrefix: %v", err)
+	}
+	if !found {
+		t.Fatalf("expected module root match")
+	}
+	if resolved != moduleRoot {
+		t.Fatalf("resolved root = %q, want %q", resolved, moduleRoot)
+	}
+	if modulePath != "github.com/charmbracelet/x/ansi" {
+		t.Fatalf("module path = %q", modulePath)
+	}
+}
+
 // TestCollectGoFiles_SkipsDirectories verifies file discovery skips ignored dirs.
 func TestCollectGoFiles_SkipsDirectories(t *testing.T) {
 	root := t.TempDir()

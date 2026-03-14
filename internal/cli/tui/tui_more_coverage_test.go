@@ -199,6 +199,32 @@ func TestChatScreen_ProcessSelectionLoadsSnapshotWithoutChangeSignal(t *testing.
 	}
 }
 
+// TestChatScreen_ProcessLogsHeaderUsesSelectedTitle verifies the log pane header uses the selected process title instead of a generic id.
+func TestChatScreen_ProcessLogsHeaderUsesSelectedTitle(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.inspectInstances = []InspectInstance{
+		{
+			ID:     "inspect-batch-1",
+			Title:  "Batch ingest charmbracelet/x (0/19 finished, 0 failed, 0 stopped, 19 running)",
+			Status: "running",
+			Logs:   &stubLogBuffer{content: "batch logs"},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("ingest", "inspect-batch-1")
+
+	view := screen.renderProcessLogs()
+	if !strings.Contains(view, "Batch ingest charmbracelet/x") {
+		t.Fatalf("expected batch title in process log header, got %q", view)
+	}
+	if strings.Contains(view, "inspect-batch-1 (ingest)") {
+		t.Fatalf("expected generic process id header to be replaced, got %q", view)
+	}
+}
+
 // TestChatScreen_ProcessLogsFilterInput verifies logs mode renders and applies in-memory filter input.
 func TestChatScreen_ProcessLogsFilterInput(t *testing.T) {
 	t.Parallel()

@@ -3514,7 +3514,7 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 	if len(plan.BatchVersions) > 0 {
 		return s.StartInspectBatch(ctx, plan)
 	}
-	instance, err := s.startInspectRun(ctx, plan, inspectProcessTitle(plan))
+	instance, err := s.startInspectRun(ctx, plan, inspectProcessTitle(plan), true)
 	if err != nil {
 		return nil, err
 	}
@@ -3522,7 +3522,7 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 }
 
 // startInspectRun launches one single-revision ingest job and registers it in the TUI process list.
-func (s *tuiService) startInspectRun(ctx context.Context, plan tui.InspectPlan, title string) (*inspectInstance, error) {
+func (s *tuiService) startInspectRun(ctx context.Context, plan tui.InspectPlan, title string, includeFileLog bool) (*inspectInstance, error) {
 	if s == nil || s.session == nil || s.runner == nil {
 		return nil, fmt.Errorf("tui service is not initialized")
 	}
@@ -3535,7 +3535,7 @@ func (s *tuiService) startInspectRun(ctx context.Context, plan tui.InspectPlan, 
 	s.refreshDgraphOverrides(ctx)
 	options := inspectOptionsFromPlan(plan)
 	instanceID := s.nextInspectInstanceID()
-	logs, log, logCloser, err := s.newInspectProcessLogger(instanceID)
+	logs, log, logCloser, err := s.newInspectProcessLogger(instanceID, includeFileLog)
 	if err != nil {
 		return nil, err
 	}
@@ -3618,7 +3618,7 @@ func (s *tuiService) StartInspectBatch(ctx context.Context, plan tui.InspectPlan
 	}
 	batchCtx, cancel := context.WithCancel(ctx)
 	parentID := s.nextInspectInstanceID()
-	logs, batchLog, logCloser, err := s.newInspectProcessLogger(parentID)
+	logs, batchLog, logCloser, err := s.newInspectProcessLogger(parentID, true)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -3661,7 +3661,7 @@ func (s *tuiService) StartInspectBatch(ctx context.Context, plan tui.InspectPlan
 				s.recordBatchChildLaunch(parent, "", childPlan.Version, err, batchLog)
 				continue
 			}
-			child, startErr := s.startInspectRun(batchCtx, childPlan, inspectProcessTitle(childPlan))
+			child, startErr := s.startInspectRun(batchCtx, childPlan, inspectProcessTitle(childPlan), false)
 			if startErr != nil {
 				if !errors.Is(startErr, context.Canceled) && !strings.EqualFold(parent.statusValue(), "stopping") && !strings.EqualFold(parent.statusValue(), "stopped") {
 					launchFailures++
@@ -3681,6 +3681,12 @@ func (s *tuiService) StartInspectBatch(ctx context.Context, plan tui.InspectPlan
 				}
 			}(child, childPlan.Version)
 		}
+		parent.mu.RLock()
+		stopped := parent.batch.stopped
+		running := parent.batch.running
+		total := parent.batch.total
+		parent.mu.RUnlock()
+		batchLog.Info("batch child launches complete", "started", started, "failed", launchFailures, "stopped", stopped, "running", running, "total", total)
 		if started == 0 {
 			if errors.Is(batchCtx.Err(), context.Canceled) || strings.EqualFold(parent.statusValue(), "stopping") || strings.EqualFold(parent.statusValue(), "stopped") {
 				parent.setStatus("stopped")
@@ -3743,8 +3749,7 @@ func (s *tuiService) recordBatchChildLaunch(parent *inspectInstance, childID str
 		log.Info("batch ingest progress", "finished", completed, "failed", failed, "stopped", stopped, "running", running, "total", total)
 		return
 	}
-	log.Info("batch child started", "child_id", childID, "version", version)
-	log.Info("batch ingest progress", "finished", completed, "failed", failed, "stopped", stopped, "running", running, "total", total)
+	log.Debug("batch child started", "child_id", childID, "version", version)
 }
 
 // recordBatchChildCompletion updates batch aggregate counters and writes one child completion event.
@@ -3783,7 +3788,7 @@ func (s *tuiService) recordBatchChildCompletion(parent *inspectInstance, childID
 	case "stopped", "stopping":
 		log.Warn("batch child stopped", "child_id", childID, "version", version)
 	case "completed":
-		log.Info("batch child completed", "child_id", childID, "version", version)
+		log.Debug("batch child completed", "child_id", childID, "version", version)
 	default:
 		log.Error("batch child failed", "child_id", childID, "version", version, "err", err)
 	}
@@ -3852,11 +3857,17 @@ func (s *tuiService) inspectRunSnapshot() []*inspectInstance {
 }
 
 // newInspectProcessLogger allocates one buffered process logger that also writes plain text to the configured log file.
-func (s *tuiService) newInspectProcessLogger(instanceID string) (*logBuffer, *logger.Logger, io.Closer, error) {
+func (s *tuiService) newInspectProcessLogger(instanceID string, includeFileLog bool) (*logBuffer, *logger.Logger, io.Closer, error) {
 	logs := newLogBuffer(2000)
-	writer, logCloser, err := CombineInteractiveLogOutputs(logs, s.runner.config.CLI.LogFile)
-	if err != nil {
-		return nil, nil, nil, err
+	writer := io.Writer(logs)
+	var logCloser io.Closer
+	if includeFileLog {
+		combinedWriter, combinedCloser, err := CombineInteractiveLogOutputs(logs, s.runner.config.CLI.LogFile)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		writer = combinedWriter
+		logCloser = combinedCloser
 	}
 	log := logger.New(writer)
 	log.SetColorProfile(termenv.ColorProfile())
