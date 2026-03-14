@@ -38,6 +38,8 @@ type lspOptions struct {
 	logger Logger
 	// debugLogging enables extra gopls diagnostics like logfiles and rpc traces.
 	debugLogging bool
+	// envOverrides applies additional environment overrides for gopls and go/packages helpers.
+	envOverrides map[string]string
 }
 
 // Option configures the gopls client.
@@ -73,6 +75,16 @@ func WithDebugLogging(enabled bool) Option {
 	}
 }
 
+// WithEnvOverrides applies additional environment overrides for gopls and helper package loading.
+func WithEnvOverrides(overrides map[string]string) Option {
+	return func(opts *lspOptions) {
+		if opts == nil || len(overrides) == 0 {
+			return
+		}
+		opts.envOverrides = cloneEnvOverrides(overrides)
+	}
+}
+
 // cacheEnv captures the cache directories and environment overrides for gopls.
 type cacheEnv struct {
 	// Root is the resolved cache root.
@@ -90,7 +102,7 @@ type cacheEnv struct {
 }
 
 // resolveCacheEnv builds cache directories and env overrides for gopls.
-func resolveCacheEnv(rootDir, override string) (cacheEnv, error) {
+func resolveCacheEnv(rootDir, override string, envOverrides map[string]string) (cacheEnv, error) {
 	root, err := resolveCacheRoot(rootDir, override)
 	if err != nil {
 		return cacheEnv{}, err
@@ -124,6 +136,13 @@ func resolveCacheEnv(rootDir, override string) (cacheEnv, error) {
 			}
 		}
 	}
+	for key, value := range envOverrides {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		overrides[key] = value
+	}
 
 	env := mergeEnv(os.Environ(), overrides)
 	return cacheEnv{
@@ -134,6 +153,25 @@ func resolveCacheEnv(rootDir, override string) (cacheEnv, error) {
 		HomeDir:  homeDir,
 		Env:      env,
 	}, nil
+}
+
+// cloneEnvOverrides copies environment overrides for stable option handling.
+func cloneEnvOverrides(overrides map[string]string) map[string]string {
+	if len(overrides) == 0 {
+		return nil
+	}
+	cloned := make(map[string]string, len(overrides))
+	for key, value := range overrides {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		cloned[key] = value
+	}
+	if len(cloned) == 0 {
+		return nil
+	}
+	return cloned
 }
 
 // resolveCacheRoot chooses a writable cache root for gopls and Go tooling.

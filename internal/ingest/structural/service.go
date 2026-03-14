@@ -25,15 +25,16 @@ type Service struct {
 
 // Request describes a structural ingest run for a set of files.
 type Request struct {
-	RepoRef         core.RepoRef
-	RunID           string
-	Version         core.VersionInterval
-	Commit          string   // Commit is the git hash associated with this structural ingest.
-	TargetGOOS      string   // TargetGOOS overrides GOOS for build-tag evaluation during structural ingest.
-	TargetGOARCH    string   // TargetGOARCH overrides GOARCH for build-tag evaluation during structural ingest.
-	BuildTags       []string // BuildTags applies additional Go build tags (equivalent to `-tags`) during structural ingest.
-	FilePaths       []string
-	DefinitionPaths []string // DefinitionPaths lists files whose content changed.
+	RepoRef          core.RepoRef
+	RunID            string
+	Version          core.VersionInterval
+	Commit           string   // Commit is the git hash associated with this structural ingest.
+	TargetGOOS       string   // TargetGOOS overrides GOOS for build-tag evaluation during structural ingest.
+	TargetGOARCH     string   // TargetGOARCH overrides GOARCH for build-tag evaluation during structural ingest.
+	BuildTags        []string // BuildTags applies additional Go build tags (equivalent to `-tags`) during structural ingest.
+	DisableWorkspace bool     // DisableWorkspace turns off ancestor go.work discovery for nested-module ingests.
+	FilePaths        []string
+	DefinitionPaths  []string // DefinitionPaths lists files whose content changed.
 }
 
 // NewService builds a structural ingest service with required ports.
@@ -161,9 +162,10 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	}
 
 	target := buildTarget{
-		GOOS:   req.TargetGOOS,
-		GOARCH: req.TargetGOARCH,
-		Tags:   req.BuildTags,
+		GOOS:             req.TargetGOOS,
+		GOARCH:           req.TargetGOARCH,
+		Tags:             req.BuildTags,
+		DisableWorkspace: req.DisableWorkspace,
 	}
 	files, refIndex, roots, pkgInfoByURI, typeIndex, err := s.expandFileSet(ctx, req.FilePaths, target)
 	if err != nil {

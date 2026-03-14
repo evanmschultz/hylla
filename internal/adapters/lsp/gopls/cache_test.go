@@ -42,7 +42,7 @@ func TestResolveCacheRoot_OverrideUnwritable(t *testing.T) {
 // TestResolveCacheEnv_OverrideSetsEnv verifies cache env variables are set for overrides.
 func TestResolveCacheEnv_OverrideSetsEnv(t *testing.T) {
 	root := t.TempDir()
-	cache, err := resolveCacheEnv(root, "cache-dir")
+	cache, err := resolveCacheEnv(root, "cache-dir", nil)
 	if err != nil {
 		t.Fatalf("resolve cache env: %v", err)
 	}
@@ -62,6 +62,19 @@ func TestResolveCacheEnv_OverrideSetsEnv(t *testing.T) {
 	}
 	if envMap["XDG_CACHE_HOME"] != filepath.Join(wantRoot, cacheXDGDir) {
 		t.Fatalf("XDG_CACHE_HOME mismatch: got %q want %q", envMap["XDG_CACHE_HOME"], filepath.Join(wantRoot, cacheXDGDir))
+	}
+}
+
+// TestResolveCacheEnv_EnvOverrides verifies explicit environment overrides are merged into the cache env.
+func TestResolveCacheEnv_EnvOverrides(t *testing.T) {
+	root := t.TempDir()
+	cache, err := resolveCacheEnv(root, "cache-dir", map[string]string{"GOWORK": "off"})
+	if err != nil {
+		t.Fatalf("resolve cache env: %v", err)
+	}
+	envMap := envSliceToMap(cache.Env)
+	if envMap["GOWORK"] != "off" {
+		t.Fatalf("GOWORK = %q, want off", envMap["GOWORK"])
 	}
 }
 

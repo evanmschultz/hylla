@@ -81,7 +81,7 @@ func New(ctx context.Context, rootDir string, optionFns ...Option) (*Client, err
 		}
 		apply(&opts)
 	}
-	cacheEnv, err := resolveCacheEnv(absRoot, opts.cacheDir)
+	cacheEnv, err := resolveCacheEnv(absRoot, opts.cacheDir, opts.envOverrides)
 	if err != nil {
 		return nil, err
 	}

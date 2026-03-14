@@ -161,6 +161,79 @@ func TestResolveModuleRootForTagPrefix_ModulePathSuffix(t *testing.T) {
 	}
 }
 
+// TestShouldDisableWorkspaceForModuleRoot_ExcludedModule verifies nested module ingests disable an excluding ancestor workspace.
+func TestShouldDisableWorkspaceForModuleRoot_ExcludedModule(t *testing.T) {
+	root := t.TempDir()
+	moduleRoot := filepath.Join(root, "ansi")
+	otherRoot := filepath.Join(root, "editor")
+	if err := os.MkdirAll(moduleRoot, 0o700); err != nil {
+		t.Fatalf("mkdir module root: %v", err)
+	}
+	if err := os.MkdirAll(otherRoot, 0o700); err != nil {
+		t.Fatalf("mkdir other root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.work"), []byte("go 1.24.0\n\nuse ./editor\n"), 0o600); err != nil {
+		t.Fatalf("write go.work: %v", err)
+	}
+	disableWorkspace, err := shouldDisableWorkspaceForModuleRoot(root, moduleRoot, nil)
+	if err != nil {
+		t.Fatalf("shouldDisableWorkspaceForModuleRoot: %v", err)
+	}
+	if !disableWorkspace {
+		t.Fatalf("expected workspace mode to be disabled")
+	}
+}
+
+// TestShouldDisableWorkspaceForModuleRoot_ListedModule verifies listed modules keep workspace mode enabled.
+func TestShouldDisableWorkspaceForModuleRoot_ListedModule(t *testing.T) {
+	root := t.TempDir()
+	moduleRoot := filepath.Join(root, "ansi")
+	if err := os.MkdirAll(moduleRoot, 0o700); err != nil {
+		t.Fatalf("mkdir module root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.work"), []byte("go 1.24.0\n\nuse ./ansi\n"), 0o600); err != nil {
+		t.Fatalf("write go.work: %v", err)
+	}
+	disableWorkspace, err := shouldDisableWorkspaceForModuleRoot(root, moduleRoot, nil)
+	if err != nil {
+		t.Fatalf("shouldDisableWorkspaceForModuleRoot: %v", err)
+	}
+	if disableWorkspace {
+		t.Fatalf("expected workspace mode to remain enabled")
+	}
+}
+
+// TestShouldDisableWorkspaceForModuleRoot_AncestorOutsideRepo verifies parent workspaces above the repo root are still detected.
+func TestShouldDisableWorkspaceForModuleRoot_AncestorOutsideRepo(t *testing.T) {
+	parent := t.TempDir()
+	repoRoot := filepath.Join(parent, "repo")
+	moduleRoot := filepath.Join(repoRoot, "ansi")
+	if err := os.MkdirAll(moduleRoot, 0o700); err != nil {
+		t.Fatalf("mkdir module root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, "go.work"), []byte("go 1.24.0\n\nuse ./other\n"), 0o600); err != nil {
+		t.Fatalf("write parent go.work: %v", err)
+	}
+	disableWorkspace, err := shouldDisableWorkspaceForModuleRoot(repoRoot, moduleRoot, nil)
+	if err != nil {
+		t.Fatalf("shouldDisableWorkspaceForModuleRoot: %v", err)
+	}
+	if !disableWorkspace {
+		t.Fatalf("expected ancestor workspace above repo root to disable workspace mode")
+	}
+}
+
+// TestGoToolEnvOverrides_DisableWorkspace verifies GOWORK is disabled for nested-module overrides.
+func TestGoToolEnvOverrides_DisableWorkspace(t *testing.T) {
+	overrides := goToolEnvOverrides(true)
+	if overrides["GOWORK"] != "off" {
+		t.Fatalf("GOWORK = %q, want off", overrides["GOWORK"])
+	}
+	if got := goToolEnvOverrides(false); got != nil {
+		t.Fatalf("expected nil overrides when workspace mode stays enabled")
+	}
+}
+
 // TestCollectGoFiles_SkipsDirectories verifies file discovery skips ignored dirs.
 func TestCollectGoFiles_SkipsDirectories(t *testing.T) {
 	root := t.TempDir()

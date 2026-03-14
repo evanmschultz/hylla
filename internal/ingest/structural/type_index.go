@@ -43,11 +43,16 @@ type buildTarget struct {
 	GOARCH string
 	// Tags applies additional build tags for package loading.
 	Tags []string
+	// DisableWorkspace disables ancestor go.work discovery for nested-module loads.
+	DisableWorkspace bool
 }
 
 // Enabled reports whether any build-context override was provided.
 func (t buildTarget) Enabled() bool {
-	return strings.TrimSpace(t.GOOS) != "" || strings.TrimSpace(t.GOARCH) != "" || len(normalizeBuildTags(t.Tags)) > 0
+	return strings.TrimSpace(t.GOOS) != "" ||
+		strings.TrimSpace(t.GOARCH) != "" ||
+		len(normalizeBuildTags(t.Tags)) > 0 ||
+		t.DisableWorkspace
 }
 
 // buildTypeIndex loads packages for the module roots and precomputes references/definitions.
@@ -278,9 +283,10 @@ func loadPackages(ctx context.Context, fset *token.FileSet, roots []string, targ
 // normalizeBuildTarget trims and canonicalizes build-target inputs.
 func normalizeBuildTarget(target buildTarget) buildTarget {
 	return buildTarget{
-		GOOS:   strings.TrimSpace(target.GOOS),
-		GOARCH: strings.TrimSpace(target.GOARCH),
-		Tags:   normalizeBuildTags(target.Tags),
+		GOOS:             strings.TrimSpace(target.GOOS),
+		GOARCH:           strings.TrimSpace(target.GOARCH),
+		Tags:             normalizeBuildTags(target.Tags),
+		DisableWorkspace: target.DisableWorkspace,
 	}
 }
 
@@ -309,13 +315,45 @@ func normalizeBuildTags(tags []string) []string {
 // packagesEnv builds the process environment for go/packages with target overrides.
 func packagesEnv(target buildTarget) []string {
 	env := append([]string(nil), os.Environ()...)
+	overrides := map[string]string{}
 	if target.GOOS != "" {
-		env = append(env, "GOOS="+target.GOOS)
+		overrides["GOOS"] = target.GOOS
 	}
 	if target.GOARCH != "" {
-		env = append(env, "GOARCH="+target.GOARCH)
+		overrides["GOARCH"] = target.GOARCH
 	}
-	return env
+	if target.DisableWorkspace {
+		overrides["GOWORK"] = "off"
+	}
+	return mergePackagesEnv(env, overrides)
+}
+
+// mergePackagesEnv replaces existing environment variables with overrides.
+func mergePackagesEnv(base []string, overrides map[string]string) []string {
+	if len(overrides) == 0 {
+		return base
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	used := make(map[string]struct{}, len(overrides))
+	for _, entry := range base {
+		key := entry
+		if idx := strings.Index(entry, "="); idx >= 0 {
+			key = entry[:idx]
+		}
+		if value, ok := overrides[key]; ok {
+			out = append(out, key+"="+value)
+			used[key] = struct{}{}
+			continue
+		}
+		out = append(out, entry)
+	}
+	for key, value := range overrides {
+		if _, ok := used[key]; ok {
+			continue
+		}
+		out = append(out, key+"="+value)
+	}
+	return out
 }
 
 // packagesBuildFlags builds go/packages build flags for optional build tags.

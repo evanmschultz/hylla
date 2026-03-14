@@ -14,9 +14,22 @@ import (
 
 // Storage implements the storage port backed by Dgraph.
 type Storage struct {
-	addr   string
+	addr string
+	// schema stores the canonical Dgraph schema text used by InstallSchema.
 	schema string
-	mu     sync.Mutex
+	// schemaSetter overrides schema mutation for adapter tests.
+	schemaSetter SchemaSetter
+	// schemaMu guards schema installation state.
+	schemaMu sync.Mutex
+	// schemaInstalled reports whether the schema has been applied successfully for this adapter.
+	schemaInstalled bool
+	// schemaInstalling reports whether a goroutine is currently applying the schema.
+	schemaInstalling bool
+	// schemaWait is closed when the current schema install attempt finishes.
+	schemaWait chan struct{}
+	// mu guards lazy client initialization and close.
+	mu sync.Mutex
+	// client caches the lazily opened Dgraph client.
 	client *Client
 }
 
@@ -43,14 +56,57 @@ func (s *Storage) InstallSchema(ctx context.Context) error {
 	if s.schema == "" {
 		return fmt.Errorf("schema is empty")
 	}
-	client, err := s.getClient(ctx)
+	setter, err := s.getSchemaSetter(ctx)
 	if err != nil {
 		return err
 	}
-	if err := client.SetSchema(ctx, s.schema); err != nil {
+	if err := s.installSchemaOnce(ctx, setter); err != nil {
 		return fmt.Errorf("install schema: %w", err)
 	}
 	return nil
+}
+
+// installSchemaOnce applies the schema once per adapter instance and serializes concurrent callers.
+func (s *Storage) installSchemaOnce(ctx context.Context, setter SchemaSetter) error {
+	if s == nil {
+		return fmt.Errorf("storage is nil")
+	}
+	if setter == nil {
+		return fmt.Errorf("schema setter is nil")
+	}
+	for {
+		s.schemaMu.Lock()
+		if s.schemaInstalled {
+			s.schemaMu.Unlock()
+			return nil
+		}
+		if !s.schemaInstalling {
+			s.schemaInstalling = true
+			s.schemaWait = make(chan struct{})
+			s.schemaMu.Unlock()
+			break
+		}
+		wait := s.schemaWait
+		s.schemaMu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	err := setter.SetSchema(ctx, s.schema)
+	s.schemaMu.Lock()
+	s.schemaInstalling = false
+	if err == nil {
+		s.schemaInstalled = true
+	}
+	wait := s.schemaWait
+	s.schemaWait = nil
+	s.schemaMu.Unlock()
+	if wait != nil {
+		close(wait)
+	}
+	return err
 }
 
 // Query executes a read-only DQL query with optional variables.
@@ -988,6 +1044,17 @@ func (s *Storage) getClient(ctx context.Context) (*Client, error) {
 	}
 	s.client = client
 	return client, nil
+}
+
+// getSchemaSetter returns the configured schema setter or the lazily opened client.
+func (s *Storage) getSchemaSetter(ctx context.Context) (SchemaSetter, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	if s.schemaSetter != nil {
+		return s.schemaSetter, nil
+	}
+	return s.getClient(ctx)
 }
 
 // Close releases the lazily initialized Dgraph client.

@@ -191,6 +191,10 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if err != nil {
 		return err
 	}
+	disableWorkspace, err := shouldDisableWorkspaceForModuleRoot(source.RepoRoot, effectiveRepoRoot, r.logger)
+	if err != nil {
+		return err
+	}
 	repoRoot = effectiveRepoRoot
 	repoID := resolveRepoID(repoRoot, options.RepoID, source.RepoID, r.logger)
 	if requestedRef != "" {
@@ -332,6 +336,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			gopls.WithCacheDir(config.LSP.CacheDir),
 			gopls.WithLogger(r.logger),
 			gopls.WithDebugLogging(debugLogging),
+			gopls.WithEnvOverrides(goToolEnvOverrides(disableWorkspace)),
 		)
 		if err != nil {
 			return err
@@ -354,12 +359,14 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			}
 			req.FilePaths = files
 			req.DefinitionPaths = files
+			req.DisableWorkspace = disableWorkspace
 			batch, err = service.IngestWithBatch(ctx, req)
 		} else {
 			runner, runnerErr := structural.NewRunner(diffClient, service)
 			if runnerErr != nil {
 				return runnerErr
 			}
+			req.DisableWorkspace = disableWorkspace
 			batch, err = runner.IngestRangeWithBatch(ctx, repoRoot, plan.FromRev, plan.ToRev, req)
 		}
 		if err != nil {
@@ -664,6 +671,148 @@ func resolveEffectiveRepoRoot(repoRoot string, requestedRef string, logger ports
 		logger.Info("module tag resolved to nested module root", "tag", requestedRef, "module_prefix", parsed.Prefix, "module_root", moduleRoot, "module_path", modulePath)
 	}
 	return moduleRoot, nil
+}
+
+// shouldDisableWorkspaceForModuleRoot reports whether a nested module ingest should ignore an ancestor go.work.
+func shouldDisableWorkspaceForModuleRoot(repoRoot string, moduleRoot string, logger ports.Logger) (bool, error) {
+	repoRoot = strings.TrimSpace(repoRoot)
+	moduleRoot = strings.TrimSpace(moduleRoot)
+	if repoRoot == "" || moduleRoot == "" || repoRoot == moduleRoot {
+		return false, nil
+	}
+	absModuleRoot, err := filepath.Abs(moduleRoot)
+	if err != nil {
+		return false, fmt.Errorf("abs module root: %w", err)
+	}
+	goWorkPath, ok, err := nearestAncestorGoWork(absModuleRoot)
+	if err != nil || !ok {
+		return false, err
+	}
+	listed, err := goWorkListsModule(goWorkPath, absModuleRoot)
+	if err != nil {
+		return false, err
+	}
+	if listed {
+		return false, nil
+	}
+	if logger != nil {
+		logger.Info(
+			"nested module ingest disabling workspace mode",
+			"module_root", absModuleRoot,
+			"go_work", goWorkPath,
+		)
+	}
+	return true, nil
+}
+
+// nearestAncestorGoWork finds the closest ancestor go.work above moduleRoot.
+func nearestAncestorGoWork(moduleRoot string) (string, bool, error) {
+	moduleRoot = strings.TrimSpace(moduleRoot)
+	if moduleRoot == "" {
+		return "", false, nil
+	}
+	dir := filepath.Clean(filepath.Dir(moduleRoot))
+	for {
+		goWorkPath := filepath.Join(dir, "go.work")
+		if fileExists(goWorkPath) {
+			return goWorkPath, true, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false, nil
+		}
+		dir = parent
+	}
+}
+
+// goWorkListsModule reports whether a go.work file includes the provided module root in a use directive.
+func goWorkListsModule(goWorkPath string, moduleRoot string) (bool, error) {
+	goWorkPath = strings.TrimSpace(goWorkPath)
+	moduleRoot = strings.TrimSpace(moduleRoot)
+	if goWorkPath == "" || moduleRoot == "" {
+		return false, nil
+	}
+	file, err := os.Open(goWorkPath)
+	if err != nil {
+		return false, fmt.Errorf("open go.work: %w", err)
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+	goWorkDir := filepath.Dir(goWorkPath)
+	scanner := bufio.NewScanner(file)
+	inUseBlock := false
+	for scanner.Scan() {
+		line := strings.TrimSpace(stripLineComment(scanner.Text()))
+		if line == "" {
+			continue
+		}
+		switch {
+		case inUseBlock && line == ")":
+			inUseBlock = false
+			continue
+		case inUseBlock:
+			listed, err := goWorkEntryMatches(goWorkDir, line, moduleRoot)
+			if err != nil {
+				return false, err
+			}
+			if listed {
+				return true, nil
+			}
+		case line == "use(" || line == "use (":
+			inUseBlock = true
+		case strings.HasPrefix(line, "use "):
+			entry := strings.TrimSpace(strings.TrimPrefix(line, "use"))
+			listed, err := goWorkEntryMatches(goWorkDir, entry, moduleRoot)
+			if err != nil {
+				return false, err
+			}
+			if listed {
+				return true, nil
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return false, fmt.Errorf("scan go.work: %w", err)
+	}
+	return false, nil
+}
+
+// goWorkEntryMatches reports whether one go.work use entry resolves to the module root.
+func goWorkEntryMatches(goWorkDir string, entry string, moduleRoot string) (bool, error) {
+	entry = strings.Trim(strings.TrimSpace(entry), "\"`")
+	if entry == "" {
+		return false, nil
+	}
+	resolved := entry
+	if !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(goWorkDir, filepath.FromSlash(entry))
+	}
+	absResolved, err := filepath.Abs(resolved)
+	if err != nil {
+		return false, fmt.Errorf("abs go.work entry: %w", err)
+	}
+	absModuleRoot, err := filepath.Abs(moduleRoot)
+	if err != nil {
+		return false, fmt.Errorf("abs module root: %w", err)
+	}
+	return filepath.Clean(absResolved) == filepath.Clean(absModuleRoot), nil
+}
+
+// stripLineComment removes go.work line comments before directive parsing.
+func stripLineComment(line string) string {
+	if idx := strings.Index(line, "//"); idx >= 0 {
+		return line[:idx]
+	}
+	return line
+}
+
+// goToolEnvOverrides builds environment overrides for Go tooling used by inspect.
+func goToolEnvOverrides(disableWorkspace bool) map[string]string {
+	if !disableWorkspace {
+		return nil
+	}
+	return map[string]string{"GOWORK": "off"}
 }
 
 // resolveModuleRootForTagPrefix matches one module-prefixed tag to a checked-out nested module root.

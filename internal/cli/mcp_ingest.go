@@ -214,6 +214,10 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if err != nil {
 		return err
 	}
+	disableWorkspace, err := shouldDisableWorkspaceForModuleRoot(source.RepoRoot, effectiveRepoRoot, s.logger)
+	if err != nil {
+		return err
+	}
 	repoRoot = effectiveRepoRoot
 	repoID := resolveRepoID(repoRoot, args.RepoID, source.RepoID, s.logger)
 	if requestedRef != "" {
@@ -319,10 +323,11 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			Start: plan.VersionStart,
 			End:   maxInt64(),
 		},
-		Commit:       commit,
-		TargetGOOS:   strings.TrimSpace(args.TargetGOOS),
-		TargetGOARCH: strings.TrimSpace(args.TargetGOARCH),
-		BuildTags:    append([]string(nil), args.BuildTags...),
+		Commit:           commit,
+		TargetGOOS:       strings.TrimSpace(args.TargetGOOS),
+		TargetGOARCH:     strings.TrimSpace(args.TargetGOARCH),
+		BuildTags:        append([]string(nil), args.BuildTags...),
+		DisableWorkspace: disableWorkspace,
 	}
 	batch := core.StructuralBatch{}
 	if !plan.RunStructural {
@@ -344,6 +349,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			gopls.WithCacheDir(s.config.LSP.CacheDir),
 			gopls.WithLogger(s.logger),
 			gopls.WithDebugLogging(debugLogging),
+			gopls.WithEnvOverrides(goToolEnvOverrides(disableWorkspace)),
 		)
 		if err != nil {
 			return err
