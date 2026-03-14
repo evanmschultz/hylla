@@ -33,6 +33,12 @@ const (
 	retryBaseDelay = 500 * time.Millisecond
 	// retryMaxDelay caps the exponential backoff delay for retries.
 	retryMaxDelay = 10 * time.Second
+	// writeRetryBaseDelay sets the initial delay for retried enrichment writes.
+	writeRetryBaseDelay = 250 * time.Millisecond
+	// writeRetryMaxDelay caps the exponential backoff delay for retried enrichment writes.
+	writeRetryMaxDelay = 2 * time.Second
+	// writeRetryAttempts bounds retries for transient enrichment write conflicts.
+	writeRetryAttempts = 4
 	// enrichmentSummarySource labels completion when a fresh summary was generated.
 	enrichmentSummarySource = "summary"
 	// enrichmentCopyForwardSource labels completion when prior summaries were reused.
@@ -588,7 +594,7 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 		}
 		updates = append(updates, update)
 	}
-	if err := s.storage.WriteEnrichment(ctx, updates); err != nil {
+	if err := s.writeEnrichmentWithRetry(ctx, req, updates, item.NodeType, strings.Join(item.BlockIDs, ",")); err != nil {
 		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
 		return nil, err
 	}
@@ -645,7 +651,7 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 		EnrichmentModel:       enrichmentModel(req),
 		EnrichmentRunID:       req.RunID,
 	}
-	if err := s.storage.WriteEnrichment(ctx, []core.EnrichmentUpdate{update}); err != nil {
+	if err := s.writeEnrichmentWithRetry(ctx, req, []core.EnrichmentUpdate{update}, item.NodeType, input.ID); err != nil {
 		return nil, err
 	}
 	if err := s.markTasksEnriched(ctx, []string{input.ID}, tasks, digest, update.EnrichedAt); err != nil {
@@ -1001,6 +1007,50 @@ func sleepWithContext(ctx context.Context, delay time.Duration) error {
 	}
 }
 
+// writeEnrichmentWithRetry retries transient Dgraph conflicts while persisting enrichment updates.
+func (s *Service) writeEnrichmentWithRetry(ctx context.Context, req Request, updates []core.EnrichmentUpdate, nodeType core.EnrichmentNodeType, nodeID string) error {
+	if s == nil {
+		return fmt.Errorf("service is nil")
+	}
+	var lastErr error
+	fields := []any{
+		"repo_ref", req.RepoRef.String(),
+		"run_id", req.RunID,
+		"node_type", nodeType,
+		"node_id", nodeID,
+	}
+	for attempt := 1; attempt <= writeRetryAttempts; attempt++ {
+		if attempt > 1 {
+			delay := retryDelay(attempt, writeRetryBaseDelay, writeRetryMaxDelay)
+			s.logger.Warn("enrichment write retrying", append(fields, "attempt", attempt, "backoff", delay, "error", lastErr)...)
+			if err := sleepWithContext(ctx, delay); err != nil {
+				return err
+			}
+		}
+		if err := s.storage.WriteEnrichment(ctx, updates); err != nil {
+			lastErr = err
+			if !isRetryableEnrichmentWriteError(err) || attempt == writeRetryAttempts {
+				return err
+			}
+			continue
+		}
+		return nil
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return fmt.Errorf("write enrichment failed with no response")
+}
+
+// isRetryableEnrichmentWriteError reports whether an enrichment write failed with a transient Dgraph conflict.
+func isRetryableEnrichmentWriteError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "transaction has been aborted")
+}
+
 // copyForwardBlocks reuses summaries and embeddings from a previous snapshot.
 func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, digest string, summaryContextIDs []string, previousSnapshot int64, now time.Time) (map[string]string, error) {
 	snapshots, err := s.storage.LookupEnrichmentSnapshots(ctx, req.RepoRef, item.BlockIDs, previousSnapshot, core.EnrichmentNodeBlock)
@@ -1036,7 +1086,7 @@ func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *work
 		}
 		updates = append(updates, update)
 	}
-	if err := s.storage.WriteEnrichment(ctx, updates); err != nil {
+	if err := s.writeEnrichmentWithRetry(ctx, req, updates, item.NodeType, strings.Join(item.BlockIDs, ",")); err != nil {
 		return nil, err
 	}
 	if err := s.markTasksEnriched(ctx, item.BlockIDs, tasks, digest, now); err != nil {
@@ -1078,7 +1128,7 @@ func (s *Service) copyForwardContainer(ctx context.Context, req Request, item *w
 		EnrichmentModel:       enrichmentModel(req),
 		EnrichmentRunID:       req.RunID,
 	}
-	if err := s.storage.WriteEnrichment(ctx, []core.EnrichmentUpdate{update}); err != nil {
+	if err := s.writeEnrichmentWithRetry(ctx, req, []core.EnrichmentUpdate{update}, item.NodeType, id); err != nil {
 		return nil, err
 	}
 	if err := s.markTasksEnriched(ctx, []string{id}, tasks, digest, now); err != nil {

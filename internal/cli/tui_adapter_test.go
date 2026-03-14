@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1239,6 +1241,22 @@ func TestInspectInstance_TitleValue_BatchProgress(t *testing.T) {
 	}
 }
 
+// TestInspectProcessTitle_ModuleRepoLabel verifies module ingests include the
+// derived repo/module label in the process title.
+func TestInspectProcessTitle_ModuleRepoLabel(t *testing.T) {
+	t.Parallel()
+
+	got := inspectProcessTitle(tui.InspectPlan{
+		RepoURL:  "https://github.com/charmbracelet/x.git",
+		Version:  "ansi/v0.11.6",
+		Advanced: tui.InspectAdvanced{},
+	})
+	want := "Ingest ansi/v0.11.6 (github.com/charmbracelet/x/ansi)"
+	if got != want {
+		t.Fatalf("inspectProcessTitle = %q, want %q", got, want)
+	}
+}
+
 // TestExpandInspectBatchPlans verifies the adapter batch expander produces unique child plans.
 func TestExpandInspectBatchPlans(t *testing.T) {
 	t.Parallel()
@@ -1275,8 +1293,8 @@ func TestTUIService_RecordBatchLifecycle(t *testing.T) {
 	}
 	buffer := &bytes.Buffer{}
 	log := logger.New(buffer)
-	service.recordBatchChildLaunch(parent, "inspect-01", "input/v0.3.7", nil, log)
-	service.recordBatchChildCompletion(parent, "inspect-01", "input/v0.3.7", "completed", nil, log)
+	service.recordBatchChildLaunch(parent, "inspect-01", "input/v0.3.7", "github.com/charmbracelet/x/input", nil, log)
+	service.recordBatchChildCompletion(parent, "inspect-01", "input/v0.3.7", "github.com/charmbracelet/x/input", "completed", nil, log)
 	if got := parent.titleValue(); got != "Batch ingest charmbracelet/x (1/2 finished, 0 failed, 0 stopped, 0 running)" {
 		t.Fatalf("titleValue = %q", got)
 	}
@@ -1304,7 +1322,7 @@ func TestTUIService_RecordBatchLifecycle_StoppedChild(t *testing.T) {
 	}
 	buffer := &bytes.Buffer{}
 	log := logger.New(buffer)
-	service.recordBatchChildCompletion(parent, "inspect-01", "input/v0.3.7", "stopped", nil, log)
+	service.recordBatchChildCompletion(parent, "inspect-01", "input/v0.3.7", "github.com/charmbracelet/x/input", "stopped", nil, log)
 	if got := parent.titleValue(); got != "Batch ingest charmbracelet/x (1/1 finished, 0 failed, 1 stopped, 0 running)" {
 		t.Fatalf("titleValue = %q", got)
 	}
@@ -1328,7 +1346,7 @@ func TestTUIService_RecordBatchLifecycle_CanceledLaunch(t *testing.T) {
 	}
 	buffer := &bytes.Buffer{}
 	log := logger.New(buffer)
-	service.recordBatchChildLaunch(parent, "", "input/v0.3.7", context.Canceled, log)
+	service.recordBatchChildLaunch(parent, "", "input/v0.3.7", "github.com/charmbracelet/x/input", context.Canceled, log)
 	if got := parent.titleValue(); got != "Batch ingest charmbracelet/x (0/2 finished, 0 failed, 1 stopped, 0 running)" {
 		t.Fatalf("titleValue = %q", got)
 	}
@@ -1506,6 +1524,166 @@ func TestTUIService_StartInspectBatch_Guards(t *testing.T) {
 	cancel()
 	if _, err := service.StartInspectBatch(canceledCtx, tui.InspectPlan{BatchVersions: []string{"input/v0.3.7"}}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("StartInspectBatch canceled context err = %v, want %v", err, context.Canceled)
+	}
+}
+
+// TestBatchInspectChildConcurrency verifies batch parents keep only a bounded number of child ingests active at once.
+func TestBatchInspectChildConcurrency(t *testing.T) {
+	originalStartInspectRunForBatch := startInspectRunForBatch
+	t.Cleanup(func() {
+		startInspectRunForBatch = originalStartInspectRunForBatch
+	})
+
+	service := newTUIService(&Runner{config: core.Config{}})
+	plan := tui.InspectPlan{
+		RepoURL:       "https://github.com/charmbracelet/x.git",
+		RunID:         "inspect-batch-test",
+		BatchVersions: []string{"v0.1.0", "ansi/v0.11.6", "cellbuf/v0.0.15", "conpty/v0.2.0", "editor/v0.2.0", "etag/v0.2.0"},
+	}
+
+	var (
+		mu       sync.Mutex
+		started  []*inspectInstance
+		startSeq int
+	)
+	startInspectRunForBatch = func(_ *tuiService, _ context.Context, _ tui.InspectPlan, _ string, _ bool, _ io.Writer) (*inspectInstance, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		startSeq++
+		instance := &inspectInstance{
+			ID:     fmt.Sprintf("inspect-%02d", startSeq),
+			Done:   make(chan error, 1),
+			status: "running",
+		}
+		started = append(started, instance)
+		return instance, nil
+	}
+
+	parent, err := service.StartInspectBatch(context.Background(), plan)
+	if err != nil {
+		t.Fatalf("StartInspectBatch: %v", err)
+	}
+
+	waitForStarted := func(want int) []*inspectInstance {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			if len(started) >= want {
+				snapshot := append([]*inspectInstance(nil), started...)
+				mu.Unlock()
+				return snapshot
+			}
+			mu.Unlock()
+			time.Sleep(10 * time.Millisecond)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("started len = %d, want at least %d", len(started), want)
+		return nil
+	}
+
+	firstWave := waitForStarted(tuiInspectBatchChildConcurrency)
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	gotInitial := len(started)
+	mu.Unlock()
+	if gotInitial != tuiInspectBatchChildConcurrency {
+		t.Fatalf("initial started = %d, want %d", gotInitial, tuiInspectBatchChildConcurrency)
+	}
+
+	firstWave[0].setStatus("completed")
+	firstWave[0].Done <- nil
+	waitForStarted(tuiInspectBatchChildConcurrency + 1)
+
+	mu.Lock()
+	current := append([]*inspectInstance(nil), started...)
+	mu.Unlock()
+	for _, instance := range current[1:] {
+		instance.setStatus("completed")
+		instance.Done <- nil
+	}
+	waitForStarted(len(plan.BatchVersions))
+	mu.Lock()
+	finalWave := append([]*inspectInstance(nil), started...)
+	mu.Unlock()
+	for _, instance := range finalWave[tuiInspectBatchChildConcurrency+1:] {
+		instance.setStatus("completed")
+		instance.Done <- nil
+	}
+	if err := <-parent.Done; err != nil {
+		t.Fatalf("batch parent err = %v", err)
+	}
+}
+
+// TestNewInspectProcessLogger_BatchAggregate verifies child process logs fan out
+// to both the child buffer and the batch aggregate buffer while preserving file capture.
+func TestNewInspectProcessLogger_BatchAggregate(t *testing.T) {
+	t.Parallel()
+
+	logPath := filepath.Join(t.TempDir(), "logs", "hylla.log")
+	service := newTUIService(&Runner{config: core.Config{
+		CLI: core.CLIConfig{
+			LogFile:  logPath,
+			LogLevel: "debug",
+		},
+	}})
+	parentBuffer := newLogBuffer(2000)
+	parentMirror, parentMirrorCloser, err := CombineInteractiveProcessMirrorOutput(parentBuffer, logPath, "inspect-01")
+	if err != nil {
+		t.Fatalf("CombineInteractiveProcessMirrorOutput: %v", err)
+	}
+	t.Cleanup(func() {
+		if parentMirrorCloser != nil {
+			_ = parentMirrorCloser.Close()
+		}
+	})
+	logs, log, closer, err := service.newInspectProcessLogger("inspect-02", parentMirror, true)
+	if err != nil {
+		t.Fatalf("newInspectProcessLogger: %v", err)
+	}
+	t.Cleanup(func() {
+		if closer != nil {
+			_ = closer.Close()
+		}
+	})
+
+	log.Info("node enriched", "completed", 3, "total", 19)
+	if !strings.Contains(logs.String(), "node enriched") {
+		t.Fatalf("expected child buffer content, got %q", logs.String())
+	}
+	if !strings.Contains(parentBuffer.String(), "node enriched") {
+		t.Fatalf("expected aggregate buffer content, got %q", parentBuffer.String())
+	}
+
+	aggregateContent, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read aggregate log: %v", err)
+	}
+	if !strings.Contains(string(aggregateContent), "node enriched") {
+		t.Fatalf("expected aggregate file content, got %q", string(aggregateContent))
+	}
+	processLogPath, err := resolveProcessLogFilePath(logPath, "inspect-02")
+	if err != nil {
+		t.Fatalf("resolveProcessLogFilePath: %v", err)
+	}
+	processContent, err := os.ReadFile(processLogPath)
+	if err != nil {
+		t.Fatalf("read process log: %v", err)
+	}
+	if !strings.Contains(string(processContent), "node enriched") {
+		t.Fatalf("expected process file content, got %q", string(processContent))
+	}
+	parentProcessLogPath, err := resolveProcessLogFilePath(logPath, "inspect-01")
+	if err != nil {
+		t.Fatalf("resolveProcessLogFilePath parent: %v", err)
+	}
+	parentProcessContent, err := os.ReadFile(parentProcessLogPath)
+	if err != nil {
+		t.Fatalf("read parent process log: %v", err)
+	}
+	if !strings.Contains(string(parentProcessContent), "node enriched") {
+		t.Fatalf("expected parent process file content, got %q", string(parentProcessContent))
 	}
 }
 

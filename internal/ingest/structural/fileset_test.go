@@ -1,7 +1,10 @@
 // Package structural orchestrates structural ingest for code.
 package structural
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // TestFilterActivePaths_TargetEnabled verifies build-target filtering keeps only active compiled files.
 func TestFilterActivePaths_TargetEnabled(t *testing.T) {
@@ -36,5 +39,15 @@ func TestFilterActivePaths_TargetDisabled(t *testing.T) {
 		if filtered[i] != paths[i] {
 			t.Fatalf("path %d mismatch: got %q want %q", i, filtered[i], paths[i])
 		}
+	}
+}
+
+// TestIsReferenceBuildConstraintError_NoPackageMetadata verifies inactive orphaned-file metadata failures are skipped.
+func TestIsReferenceBuildConstraintError_NoPackageMetadata(t *testing.T) {
+	t.Parallel()
+
+	err := fmt.Errorf("gopls textDocument/references: no package metadata for file file:///tmp/repo/termios/syscalls_bsd.go")
+	if !isReferenceBuildConstraintError(err) {
+		t.Fatalf("expected no-package-metadata error to be treated as ignorable")
 	}
 }

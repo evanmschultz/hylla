@@ -71,6 +71,8 @@ const (
 	tuiMCPChatRepoOverviewLimit = 4
 	// tuiMCPChatToolOutputLimit caps rendered tool payload size injected into the prompt.
 	tuiMCPChatToolOutputLimit = 4000
+	// tuiInspectBatchChildConcurrency caps concurrently active child ingests for one batch parent.
+	tuiInspectBatchChildConcurrency = 4
 )
 
 // tuiService adapts Runner behavior for the Bubble Tea TUI.
@@ -114,6 +116,11 @@ var resolveRepoSourceForInspectStart = func(options repoSourceOptions) (repoSour
 
 // gitMetadataForInspectStart resolves branch and commit metadata for inspect starts.
 var gitMetadataForInspectStart = gitMetadata
+
+// startInspectRunForBatch launches one child inspect run for batch orchestration and is overrideable in tests.
+var startInspectRunForBatch = func(s *tuiService, ctx context.Context, plan tui.InspectPlan, title string, includeFileLog bool, aggregate io.Writer) (*inspectInstance, error) {
+	return s.startInspectRun(ctx, plan, title, includeFileLog, aggregate)
+}
 
 // errPlannerRepoOverviewNeedsRepoList signals repo.overview expansion requires prior repo.list evidence.
 var errPlannerRepoOverviewNeedsRepoList = errors.New("hylla.repo.overview requires repo_ref from prior hylla.repo.list output")
@@ -3514,7 +3521,7 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 	if len(plan.BatchVersions) > 0 {
 		return s.StartInspectBatch(ctx, plan)
 	}
-	instance, err := s.startInspectRun(ctx, plan, inspectProcessTitle(plan), true)
+	instance, err := s.startInspectRun(ctx, plan, inspectProcessTitle(plan), true, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -3522,7 +3529,7 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 }
 
 // startInspectRun launches one single-revision ingest job and registers it in the TUI process list.
-func (s *tuiService) startInspectRun(ctx context.Context, plan tui.InspectPlan, title string, includeFileLog bool) (*inspectInstance, error) {
+func (s *tuiService) startInspectRun(ctx context.Context, plan tui.InspectPlan, title string, includeFileLog bool, aggregate io.Writer) (*inspectInstance, error) {
 	if s == nil || s.session == nil || s.runner == nil {
 		return nil, fmt.Errorf("tui service is not initialized")
 	}
@@ -3535,7 +3542,7 @@ func (s *tuiService) startInspectRun(ctx context.Context, plan tui.InspectPlan, 
 	s.refreshDgraphOverrides(ctx)
 	options := inspectOptionsFromPlan(plan)
 	instanceID := s.nextInspectInstanceID()
-	logs, log, logCloser, err := s.newInspectProcessLogger(instanceID, includeFileLog)
+	logs, log, logCloser, err := s.newInspectProcessLogger(instanceID, aggregate, includeFileLog)
 	if err != nil {
 		return nil, err
 	}
@@ -3618,9 +3625,17 @@ func (s *tuiService) StartInspectBatch(ctx context.Context, plan tui.InspectPlan
 	}
 	batchCtx, cancel := context.WithCancel(ctx)
 	parentID := s.nextInspectInstanceID()
-	logs, batchLog, logCloser, err := s.newInspectProcessLogger(parentID, true)
+	logs, batchLog, logCloser, err := s.newInspectProcessLogger(parentID, nil, true)
 	if err != nil {
 		cancel()
+		return nil, err
+	}
+	parentMirror, parentMirrorCloser, err := CombineInteractiveProcessMirrorOutput(logs, s.runner.config.CLI.LogFile, parentID)
+	if err != nil {
+		cancel()
+		if logCloser != nil {
+			_ = logCloser.Close()
+		}
 		return nil, err
 	}
 	done := make(chan error, 1)
@@ -3640,53 +3655,68 @@ func (s *tuiService) StartInspectBatch(ctx context.Context, plan tui.InspectPlan
 	s.appendInspectRun(parent)
 	go func() {
 		defer func() {
+			if parentMirrorCloser != nil {
+				_ = parentMirrorCloser.Close()
+			}
 			if logCloser != nil {
 				_ = logCloser.Close()
 			}
 		}()
 		parentRepoLabel := parent.batch.repoLabel
 		parentTotal := parent.batch.total
+		concurrency := batchInspectChildConcurrency(parentTotal)
 		batchLog.Info("batch ingest started", "repo", parentRepoLabel, "modules", parentTotal)
 		type batchChildResult struct {
 			childID string
 			version string
+			repoID  string
 			status  string
 			err     error
 		}
 		results := make(chan batchChildResult, len(childPlans))
 		started := 0
+		active := 0
 		launchFailures := 0
-		for _, childPlan := range childPlans {
-			if err := batchCtx.Err(); err != nil {
-				s.recordBatchChildLaunch(parent, "", childPlan.Version, err, batchLog)
-				continue
-			}
-			child, startErr := s.startInspectRun(batchCtx, childPlan, inspectProcessTitle(childPlan), false)
-			if startErr != nil {
-				if !errors.Is(startErr, context.Canceled) && !strings.EqualFold(parent.statusValue(), "stopping") && !strings.EqualFold(parent.statusValue(), "stopped") {
-					launchFailures++
+		nextPlan := 0
+		launchAvailable := func() {
+			for active < concurrency && nextPlan < len(childPlans) {
+				childPlan := childPlans[nextPlan]
+				nextPlan++
+				childRepoID := inspectProcessRepoLabel(childPlan)
+				if err := batchCtx.Err(); err != nil {
+					s.recordBatchChildLaunch(parent, "", childPlan.Version, childRepoID, err, batchLog)
+					continue
 				}
-				s.recordBatchChildLaunch(parent, "", childPlan.Version, startErr, batchLog)
-				continue
-			}
-			started++
-			s.recordBatchChildLaunch(parent, child.ID, childPlan.Version, nil, batchLog)
-			go func(instance *inspectInstance, version string) {
-				err := <-instance.Done
-				results <- batchChildResult{
-					childID: strings.TrimSpace(instance.ID),
-					version: strings.TrimSpace(version),
-					status:  instance.statusValue(),
-					err:     err,
+				child, startErr := startInspectRunForBatch(s, batchCtx, childPlan, inspectProcessTitle(childPlan), true, parentMirror)
+				if startErr != nil {
+					if !errors.Is(startErr, context.Canceled) && !strings.EqualFold(parent.statusValue(), "stopping") && !strings.EqualFold(parent.statusValue(), "stopped") {
+						launchFailures++
+					}
+					s.recordBatchChildLaunch(parent, "", childPlan.Version, childRepoID, startErr, batchLog)
+					continue
 				}
-			}(child, childPlan.Version)
+				started++
+				active++
+				s.recordBatchChildLaunch(parent, child.ID, childPlan.Version, childRepoID, nil, batchLog)
+				go func(instance *inspectInstance, version string, repoID string) {
+					err := <-instance.Done
+					results <- batchChildResult{
+						childID: strings.TrimSpace(instance.ID),
+						version: strings.TrimSpace(version),
+						repoID:  strings.TrimSpace(repoID),
+						status:  instance.statusValue(),
+						err:     err,
+					}
+				}(child, childPlan.Version, childRepoID)
+			}
 		}
+		launchAvailable()
 		parent.mu.RLock()
 		stopped := parent.batch.stopped
 		running := parent.batch.running
 		total := parent.batch.total
 		parent.mu.RUnlock()
-		batchLog.Info("batch child launches complete", "started", started, "failed", launchFailures, "stopped", stopped, "running", running, "total", total)
+		batchLog.Info("batch child launch window ready", "started", started, "failed", launchFailures, "stopped", stopped, "running", running, "pending", len(childPlans)-nextPlan, "concurrency", concurrency, "total", total)
 		if started == 0 {
 			if errors.Is(batchCtx.Err(), context.Canceled) || strings.EqualFold(parent.statusValue(), "stopping") || strings.EqualFold(parent.statusValue(), "stopped") {
 				parent.setStatus("stopped")
@@ -3703,9 +3733,16 @@ func (s *tuiService) StartInspectBatch(ctx context.Context, plan tui.InspectPlan
 			done <- err
 			return
 		}
-		for completed := 0; completed < started; completed++ {
+		for completed := 0; completed < started || nextPlan < len(childPlans); completed++ {
+			if active == 0 && nextPlan >= len(childPlans) {
+				break
+			}
 			result := <-results
-			s.recordBatchChildCompletion(parent, result.childID, result.version, result.status, result.err, batchLog)
+			if active > 0 {
+				active--
+			}
+			s.recordBatchChildCompletion(parent, result.childID, result.version, result.repoID, result.status, result.err, batchLog)
+			launchAvailable()
 		}
 		finalErr := s.finishBatchInspect(parent, batchLog, launchFailures)
 		done <- finalErr
@@ -3713,13 +3750,25 @@ func (s *tuiService) StartInspectBatch(ctx context.Context, plan tui.InspectPlan
 	return toTUIInspectInstance(parent), nil
 }
 
+// batchInspectChildConcurrency returns the active child-ingest limit for one batch parent.
+func batchInspectChildConcurrency(total int) int {
+	if total <= 0 {
+		return 1
+	}
+	if total < tuiInspectBatchChildConcurrency {
+		return total
+	}
+	return tuiInspectBatchChildConcurrency
+}
+
 // recordBatchChildLaunch updates batch aggregate counters and writes one launch event.
-func (s *tuiService) recordBatchChildLaunch(parent *inspectInstance, childID string, version string, err error, log *logger.Logger) {
+func (s *tuiService) recordBatchChildLaunch(parent *inspectInstance, childID string, version string, repoID string, err error, log *logger.Logger) {
 	if parent == nil || parent.batch == nil || log == nil {
 		return
 	}
 	version = strings.TrimSpace(version)
 	childID = strings.TrimSpace(childID)
+	repoID = strings.TrimSpace(repoID)
 	canceled := err != nil && (errors.Is(err, context.Canceled) || strings.EqualFold(parent.statusValue(), "stopping") || strings.EqualFold(parent.statusValue(), "stopped"))
 	parent.mu.Lock()
 	if err == nil {
@@ -3741,24 +3790,25 @@ func (s *tuiService) recordBatchChildLaunch(parent *inspectInstance, childID str
 	parent.mu.Unlock()
 	if err != nil {
 		if canceled {
-			log.Warn("batch child launch canceled", "version", version)
+			log.Warn("batch child launch canceled", "version", version, "repo_label", fallbackText(repoID, "unknown"))
 			log.Info("batch ingest progress", "finished", completed, "failed", failed, "stopped", stopped, "running", running, "total", total)
 			return
 		}
-		log.Error("batch child launch failed", "version", version, "err", err)
+		log.Error("batch child launch failed", "version", version, "repo_label", fallbackText(repoID, "unknown"), "err", err)
 		log.Info("batch ingest progress", "finished", completed, "failed", failed, "stopped", stopped, "running", running, "total", total)
 		return
 	}
-	log.Debug("batch child started", "child_id", childID, "version", version)
+	log.Debug("batch child started", "child_id", childID, "version", version, "repo_label", fallbackText(repoID, "unknown"))
 }
 
 // recordBatchChildCompletion updates batch aggregate counters and writes one child completion event.
-func (s *tuiService) recordBatchChildCompletion(parent *inspectInstance, childID string, version string, status string, err error, log *logger.Logger) {
+func (s *tuiService) recordBatchChildCompletion(parent *inspectInstance, childID string, version string, repoID string, status string, err error, log *logger.Logger) {
 	if parent == nil || parent.batch == nil || log == nil {
 		return
 	}
 	version = strings.TrimSpace(version)
 	childID = strings.TrimSpace(childID)
+	repoID = strings.TrimSpace(repoID)
 	status = strings.TrimSpace(strings.ToLower(status))
 	parent.mu.Lock()
 	if parent.batch.running > 0 {
@@ -3786,11 +3836,11 @@ func (s *tuiService) recordBatchChildCompletion(parent *inspectInstance, childID
 	parent.mu.Unlock()
 	switch status {
 	case "stopped", "stopping":
-		log.Warn("batch child stopped", "child_id", childID, "version", version)
+		log.Warn("batch child stopped", "child_id", childID, "version", version, "repo_label", fallbackText(repoID, "unknown"))
 	case "completed":
-		log.Debug("batch child completed", "child_id", childID, "version", version)
+		log.Debug("batch child completed", "child_id", childID, "version", version, "repo_label", fallbackText(repoID, "unknown"))
 	default:
-		log.Error("batch child failed", "child_id", childID, "version", version, "err", err)
+		log.Error("batch child failed", "child_id", childID, "version", version, "repo_label", fallbackText(repoID, "unknown"), "err", err)
 	}
 	log.Info("batch ingest progress", "finished", completed, "failed", failed, "stopped", stopped, "running", running, "total", total)
 }
@@ -3856,18 +3906,23 @@ func (s *tuiService) inspectRunSnapshot() []*inspectInstance {
 	return snapshot
 }
 
-// newInspectProcessLogger allocates one buffered process logger that also writes plain text to the configured log file.
-func (s *tuiService) newInspectProcessLogger(instanceID string, includeFileLog bool) (*logBuffer, *logger.Logger, io.Closer, error) {
+// newInspectProcessLogger allocates one buffered process logger that also writes
+// plain text to the configured aggregate log file and one per-process log file.
+// An optional aggregate writer receives the same live stream, which allows batch
+// parents to mirror child logs without sacrificing child-specific buffers.
+func (s *tuiService) newInspectProcessLogger(instanceID string, aggregate io.Writer, includeFileLog bool) (*logBuffer, *logger.Logger, io.Closer, error) {
 	logs := newLogBuffer(2000)
 	writer := io.Writer(logs)
 	var logCloser io.Closer
 	if includeFileLog {
-		combinedWriter, combinedCloser, err := CombineInteractiveLogOutputs(logs, s.runner.config.CLI.LogFile)
+		combinedWriter, combinedCloser, err := CombineInteractiveProcessLogOutputs(logs, aggregate, s.runner.config.CLI.LogFile, instanceID)
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		writer = combinedWriter
 		logCloser = combinedCloser
+	} else if aggregate != nil {
+		writer = io.MultiWriter(logs, aggregate)
 	}
 	log := logger.New(writer)
 	log.SetColorProfile(termenv.ColorProfile())
@@ -3898,19 +3953,63 @@ func toTUIInspectInstance(instance *inspectInstance) *tui.InspectInstance {
 
 // inspectProcessTitle derives one human-readable process title from an inspect plan.
 func inspectProcessTitle(plan tui.InspectPlan) string {
+	repoLabel := strings.TrimSpace(inspectProcessRepoLabel(plan))
 	if version := strings.TrimSpace(plan.Version); version != "" {
+		if repoLabel != "" {
+			return fmt.Sprintf("Ingest %s (%s)", version, repoLabel)
+		}
 		return "Ingest " + version
 	}
 	if ref := strings.TrimSpace(plan.Ref); ref != "" {
+		if repoLabel != "" {
+			return fmt.Sprintf("Ingest %s (%s)", ref, repoLabel)
+		}
 		return "Ingest " + ref
 	}
 	if branch := strings.TrimSpace(plan.Branch); branch != "" {
+		if repoLabel != "" {
+			return fmt.Sprintf("Ingest %s (%s)", branch, repoLabel)
+		}
 		return "Ingest " + branch
 	}
-	if repoLabel := strings.TrimSpace(inspectBatchRepoLabel(plan)); repoLabel != "" {
+	if repoLabel != "" {
 		return "Ingest " + repoLabel
 	}
 	return ""
+}
+
+// inspectProcessRepoLabel derives one repo/module label for process titles and
+// batch lifecycle logging.
+func inspectProcessRepoLabel(plan tui.InspectPlan) string {
+	if repoID := strings.TrimSpace(plan.Advanced.RepoID); repoID != "" {
+		return repoID
+	}
+	base := ""
+	if repoURL := strings.TrimSpace(plan.RepoURL); repoURL != "" {
+		if repo, err := parseGitHubRepoURL(repoURL); err == nil {
+			base = "github.com/" + repo.Owner + "/" + repo.Name
+		} else {
+			base = repoURL
+		}
+	}
+	if base == "" {
+		base = strings.TrimSpace(plan.RepoDir)
+	}
+	if base == "" {
+		return ""
+	}
+	ref := strings.TrimSpace(plan.Version)
+	if ref == "" {
+		ref = strings.TrimSpace(plan.Ref)
+	}
+	parsed, ok := parseSemverTag(ref)
+	if !ok || strings.TrimSpace(parsed.Prefix) == "" {
+		return base
+	}
+	if strings.HasPrefix(base, "github.com/") {
+		return base + "/" + strings.Trim(strings.TrimSpace(parsed.Prefix), "/")
+	}
+	return base
 }
 
 // inspectBatchRepoLabel derives one stable repo label for parent batch logs and process titles.

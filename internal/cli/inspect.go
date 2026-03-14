@@ -197,6 +197,19 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	}
 	repoRoot = effectiveRepoRoot
 	repoID := resolveRepoID(repoRoot, options.RepoID, source.RepoID, r.logger)
+	inspectLogger := r.logger
+	if inspectLogger != nil {
+		fields := make([]any, 0, 4)
+		if requestedRef != "" {
+			fields = append(fields, "selected_ref", requestedRef)
+		}
+		if repoID != "" {
+			fields = append(fields, "repo_id", repoID)
+		}
+		if len(fields) > 0 {
+			inspectLogger = inspectLogger.With(fields...)
+		}
+	}
 	if requestedRef != "" {
 		if err := updateTempRepoState(source.TempDir, source.State, repoID, requestedRef, options.Commit); err != nil {
 			return err
@@ -208,7 +221,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if strings.TrimSpace(options.Branch) == "" || commit == "" {
 		foundBranch, foundCommit, err := gitMetadata(ctx, repoRoot)
 		if err != nil {
-			r.logger.Warn("git metadata unavailable", "err", err)
+			inspectLogger.Warn("git metadata unavailable", "err", err)
 		}
 		if strings.TrimSpace(options.Branch) == "" {
 			detectedBranch = strings.TrimSpace(foundBranch)
@@ -221,12 +234,15 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if err != nil {
 		return err
 	}
-	branch, err := resolveRepoBranch(ctx, storage, repoID, options.Branch, detectedBranch, r.logger)
+	branch, err := resolveRepoBranch(ctx, storage, repoID, options.Branch, detectedBranch, inspectLogger)
 	if err != nil {
 		return err
 	}
 
 	repoRef := core.RepoRef{RepoID: repoID, Branch: branch}
+	if inspectLogger != nil {
+		inspectLogger = inspectLogger.With("repo_ref", repoRef.String())
+	}
 	metadata, metadataExists, err := storage.LoadRepoMetadata(ctx, repoRef)
 	if err != nil {
 		return err
@@ -238,7 +254,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if options.Enrich {
 		mode = core.EnrichmentModeFull
 	}
-	bootstrapResult, err := tryBootstrapBranchBaseline(ctx, repoRoot, storage, target.Addr, r.logger, repoRef, commit, metadataExists)
+	bootstrapResult, err := tryBootstrapBranchBaseline(ctx, repoRoot, storage, target.Addr, inspectLogger, repoRef, commit, metadataExists)
 	if err != nil {
 		return err
 	}
@@ -251,7 +267,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			return fmt.Errorf("branch bootstrap did not materialize metadata for %s", repoRef.String())
 		}
 		if shouldNoOpAfterBranchBootstrap(metadata, mode, commit) {
-			r.logger.Info(
+			inspectLogger.Info(
 				"inspect noop after branch bootstrap",
 				"repo_ref", repoRef.String(),
 				"commit", commit,
@@ -264,7 +280,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		}
 	}
 	if resumeSnapshot, ok := resumeSnapshotForIncompleteFullEnrichment(metadata, mode, commit); ok {
-		r.logger.Info(
+		inspectLogger.Info(
 			"resuming inspect enrichment for previously ingested commit",
 			"repo_ref", repoRef.String(),
 			"commit", commit,
@@ -280,7 +296,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			},
 			Commit: commit,
 		}
-		if err := r.runInspectEnrichment(ctx, req, core.StructuralBatch{}, options, target, storage, true, true); err != nil {
+		if err := r.runInspectEnrichment(ctx, req, core.StructuralBatch{}, options, target, storage, true, true, inspectLogger); err != nil {
 			return err
 		}
 		if _, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
@@ -334,7 +350,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			lspCtx,
 			repoRoot,
 			gopls.WithCacheDir(config.LSP.CacheDir),
-			gopls.WithLogger(r.logger),
+			gopls.WithLogger(inspectLogger),
 			gopls.WithDebugLogging(debugLogging),
 			gopls.WithEnvOverrides(goToolEnvOverrides(disableWorkspace)),
 		)
@@ -348,7 +364,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		if err != nil {
 			return err
 		}
-		r.logger.Info("running inspect ingest", "repo_root", repoRoot, "repo_id", repoID, "branch", branch, "commit", commit, "run_id", runID)
+		inspectLogger.Info("running inspect ingest", "repo_root", repoRoot, "branch", branch, "commit", commit, "run_id", runID)
 		if plan.FromRev == "" {
 			files, filesErr := collectGoFiles(repoRoot)
 			if filesErr != nil {
@@ -391,11 +407,11 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	}); err != nil {
 		return err
 	}
-	r.logger.Info("inspect ingest complete", "repo_ref", repoRef.String(), "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
+	inspectLogger.Info("inspect ingest complete", "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
 	if !options.Enrich {
 		now := time.Now().UTC()
 		if activateAfterIngest {
-			if err := activateSnapshot(ctx, storage, target.Addr, r.logger, activation.ActivateRequest{
+			if err := activateSnapshot(ctx, storage, target.Addr, inspectLogger, activation.ActivateRequest{
 				RepoRef:       repoRef,
 				RunID:         runID,
 				VersionStart:  plan.Snapshot,
@@ -424,7 +440,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		success = true
 		return nil
 	}
-	err = r.runInspectEnrichment(ctx, req, batch, options, target, storage, activateAfterIngest, false)
+	err = r.runInspectEnrichment(ctx, req, batch, options, target, storage, activateAfterIngest, false, inspectLogger)
 	if err != nil {
 		return err
 	}
@@ -1016,15 +1032,18 @@ func maxInt64() int64 {
 }
 
 // runInspectEnrichment runs the enrichment pipeline after a successful inspect ingest.
-func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Request, batch core.StructuralBatch, options inspectOptions, target inspectDgraphTarget, storage ports.StoragePort, activateAfterIngest bool, allowSnapshotFallback bool) error {
+func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Request, batch core.StructuralBatch, options inspectOptions, target inspectDgraphTarget, storage ports.StoragePort, activateAfterIngest bool, allowSnapshotFallback bool, logger ports.Logger) error {
 	if r == nil {
 		return fmt.Errorf("runner is nil")
 	}
 	if strings.TrimSpace(target.Addr) == "" {
 		return fmt.Errorf("dgraph address is empty")
 	}
+	if logger == nil {
+		logger = r.logger
+	}
 
-	factory := newProviderFactory(r.logger, r.config)
+	factory := newProviderFactory(logger, r.config)
 	summaryRef, err := resolveSummaryProviderRef(options, r.config)
 	if err != nil {
 		return err
@@ -1078,7 +1097,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	if err != nil {
 		return fmt.Errorf("template store: %w", err)
 	}
-	service, err := enrichment.NewService(storage, ledger, summarizer, embedder, templates, r.logger)
+	service, err := enrichment.NewService(storage, ledger, summarizer, embedder, templates, logger)
 	if err != nil {
 		return fmt.Errorf("enrichment service: %w", err)
 	}
@@ -1105,7 +1124,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		})
 		return fmt.Errorf("create enrichment tasks: %w", err)
 	}
-	r.logger.Info("running inspect enrichment", "repo_ref", req.RepoRef.String(), "run_id", req.RunID)
+	logger.Info("running inspect enrichment", "repo_ref", req.RepoRef.String(), "run_id", req.RunID)
 	if err := service.Run(ctx, enrichment.Request{
 		RepoRef:               req.RepoRef,
 		RunID:                 req.RunID,
@@ -1137,7 +1156,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	}
 	activationNow := time.Now().UTC()
 	if activateAfterIngest {
-		if err := activateSnapshot(ctx, storage, target.Addr, r.logger, activation.ActivateRequest{
+		if err := activateSnapshot(ctx, storage, target.Addr, logger, activation.ActivateRequest{
 			RepoRef:       req.RepoRef,
 			RunID:         req.RunID,
 			VersionStart:  req.Version.Start,

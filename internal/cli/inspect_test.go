@@ -755,7 +755,7 @@ func TestRunInspect_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
 // TestRunInspectEnrichment_MissingDgraph verifies early Dgraph error.
 func TestRunInspectEnrichment_MissingDgraph(t *testing.T) {
 	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.Config{}}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false)
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false, runner.logger)
 	if err == nil || !strings.Contains(err.Error(), "dgraph address") {
 		t.Fatalf("expected dgraph address error, got %v", err)
 	}
@@ -764,7 +764,7 @@ func TestRunInspectEnrichment_MissingDgraph(t *testing.T) {
 // TestRunInspectEnrichment_NilRunner verifies nil runner handling.
 func TestRunInspectEnrichment_NilRunner(t *testing.T) {
 	var runner *Runner
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false)
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false, &stubLogger{})
 	if err == nil || !strings.Contains(err.Error(), "runner is nil") {
 		t.Fatalf("expected runner nil error, got %v", err)
 	}
@@ -776,7 +776,7 @@ func TestRunInspectEnrichment_InvalidSummaryProvider(t *testing.T) {
 	config.Dgraph.Addr = "localhost:9080"
 	config.Enrichment.ProviderRef = "missing"
 	runner := &Runner{logger: &stubLogger{}, storage: nil, config: config}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, nil, true, false)
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, nil, true, false, runner.logger)
 	if err == nil || !strings.Contains(err.Error(), "summary provider_ref") {
 		t.Fatalf("expected summary provider_ref error, got %v", err)
 	}
@@ -796,7 +796,7 @@ func TestRunInspectEnrichment_MissingEmbeddingProvider(t *testing.T) {
 	config.Enrichment.ProviderRef = "summary"
 	config.Embedding.ProviderRef = "missing"
 	runner := &Runner{logger: &stubLogger{}, storage: nil, config: config}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, nil, true, false)
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, nil, true, false, runner.logger)
 	if err == nil || !strings.Contains(err.Error(), "provider_ref") {
 		t.Fatalf("expected provider_ref error, got %v", err)
 	}

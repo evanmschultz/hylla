@@ -3,6 +3,7 @@ package enrichment
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -22,6 +23,8 @@ type stubStorage struct {
 	previousSnapshot int64
 	updates          []core.EnrichmentUpdate
 	snapshots        map[string]core.EnrichmentSnapshot
+	writeErrors      []error
+	writeCalls       int
 }
 
 // LoadBlockEnrichmentInputs returns block inputs for unit tests.
@@ -46,6 +49,14 @@ func (s *stubStorage) PreviousSnapshot(_ context.Context, _ core.RepoRef, _ int6
 
 // WriteEnrichment records enrichment updates for assertions.
 func (s *stubStorage) WriteEnrichment(_ context.Context, updates []core.EnrichmentUpdate) error {
+	s.writeCalls++
+	if len(s.writeErrors) > 0 {
+		err := s.writeErrors[0]
+		s.writeErrors = s.writeErrors[1:]
+		if err != nil {
+			return err
+		}
+	}
 	s.updates = append(s.updates, updates...)
 	return nil
 }
@@ -229,6 +240,71 @@ func TestService_Run_UnitProgress(t *testing.T) {
 	}
 	if last.Phase != core.ProgressPhaseEnrichment {
 		t.Fatalf("expected enrichment phase, got %q", last.Phase)
+	}
+}
+
+// TestWriteEnrichmentWithRetry_RetriesAbortedTransactions verifies transient Dgraph aborts are retried.
+func TestWriteEnrichmentWithRetry_RetriesAbortedTransactions(t *testing.T) {
+	t.Parallel()
+
+	service := newUnitService(t, &stubStorage{
+		writeErrors: []error{
+			fmt.Errorf("write enrichment: mutate: Transaction has been aborted. Please retry"),
+			nil,
+		},
+	}, &stubLedger{})
+	req := Request{RepoRef: core.RepoRef{RepoID: "example.com/mod", Branch: "main"}, RunID: "run-1"}
+	updates := []core.EnrichmentUpdate{{
+		RepoRef:      req.RepoRef,
+		ID:           "block",
+		NodeType:     core.EnrichmentNodeBlock,
+		VersionStart: 1,
+		Summary:      "summary",
+	}}
+
+	storage := service.storage.(*stubStorage)
+	if err := service.writeEnrichmentWithRetry(context.Background(), req, updates, core.EnrichmentNodeBlock, "block"); err != nil {
+		t.Fatalf("writeEnrichmentWithRetry: %v", err)
+	}
+	if storage.writeCalls != 2 {
+		t.Fatalf("write calls = %d, want 2", storage.writeCalls)
+	}
+	if len(storage.updates) != 1 {
+		t.Fatalf("updates len = %d, want 1", len(storage.updates))
+	}
+}
+
+// TestWriteEnrichmentWithRetry_NonRetryable verifies permanent write failures do not loop.
+func TestWriteEnrichmentWithRetry_NonRetryable(t *testing.T) {
+	t.Parallel()
+
+	service := newUnitService(t, &stubStorage{
+		writeErrors: []error{fmt.Errorf("write enrichment: permission denied")},
+	}, &stubLedger{})
+	req := Request{RepoRef: core.RepoRef{RepoID: "example.com/mod", Branch: "main"}, RunID: "run-1"}
+	updates := []core.EnrichmentUpdate{{
+		RepoRef:      req.RepoRef,
+		ID:           "block",
+		NodeType:     core.EnrichmentNodeBlock,
+		VersionStart: 1,
+		Summary:      "summary",
+	}}
+
+	storage := service.storage.(*stubStorage)
+	if err := service.writeEnrichmentWithRetry(context.Background(), req, updates, core.EnrichmentNodeBlock, "block"); err == nil {
+		t.Fatalf("expected non-retryable error")
+	}
+	if storage.writeCalls != 1 {
+		t.Fatalf("write calls = %d, want 1", storage.writeCalls)
+	}
+}
+
+// TestIsRetryableEnrichmentWriteError_PleaseRetryOnly verifies generic please-retry text does not trigger write retries.
+func TestIsRetryableEnrichmentWriteError_PleaseRetryOnly(t *testing.T) {
+	t.Parallel()
+
+	if isRetryableEnrichmentWriteError(fmt.Errorf("upstream says please retry later")) {
+		t.Fatalf("expected generic please-retry text to stay non-retryable")
 	}
 }
 

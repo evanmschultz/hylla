@@ -134,6 +134,7 @@ func isReferenceBuildConstraintError(err error) bool {
 	return strings.Contains(msg, "build constraints exclude") ||
 		strings.Contains(msg, "no packages found") ||
 		strings.Contains(msg, "no package found") ||
+		strings.Contains(msg, "no package metadata for file") ||
 		strings.Contains(msg, "excluded by build tags") ||
 		strings.Contains(msg, "no go files") ||
 		strings.Contains(msg, "no go files in")

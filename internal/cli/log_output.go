@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -42,6 +43,79 @@ func CombineInteractiveLogOutputs(primary io.Writer, logFilePath string) (io.Wri
 	return io.MultiWriter(primary, fileWriter), file, nil
 }
 
+var processLogFileUnsafeChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// CombineInteractiveProcessLogOutputs tees process logs to the primary writer,
+// an optional aggregate writer, the configured aggregate log file, and one
+// per-process log file when a log path is configured.
+func CombineInteractiveProcessLogOutputs(primary io.Writer, aggregate io.Writer, logFilePath string, processID string) (io.Writer, io.Closer, error) {
+	writers := make([]io.Writer, 0, 4)
+	if primary != nil {
+		writers = append(writers, primary)
+	}
+	if aggregate != nil {
+		writers = append(writers, aggregate)
+	}
+	closers := make([]io.Closer, 0, 2)
+	logFilePath = strings.TrimSpace(logFilePath)
+	if logFilePath != "" {
+		aggregateFile, err := openLogFile(logFilePath)
+		if err != nil {
+			return nil, nil, err
+		}
+		if aggregateFile != nil {
+			writers = append(writers, ansiStrippingWriter{target: aggregateFile})
+			closers = append(closers, aggregateFile)
+		}
+		processLogPath, err := resolveProcessLogFilePath(logFilePath, processID)
+		if err != nil {
+			closeAll(closers)
+			return nil, nil, err
+		}
+		processFile, err := openLogFile(processLogPath)
+		if err != nil {
+			closeAll(closers)
+			return nil, nil, err
+		}
+		if processFile != nil {
+			writers = append(writers, ansiStrippingWriter{target: processFile})
+			closers = append(closers, processFile)
+		}
+	}
+	if len(writers) == 0 {
+		return io.Discard, multiCloser{}, nil
+	}
+	return io.MultiWriter(writers...), multiCloser{closers: closers}, nil
+}
+
+// CombineInteractiveProcessMirrorOutput mirrors log lines into the primary
+// writer and one per-process log file without writing to the aggregate log file.
+func CombineInteractiveProcessMirrorOutput(primary io.Writer, logFilePath string, processID string) (io.Writer, io.Closer, error) {
+	writers := make([]io.Writer, 0, 2)
+	if primary != nil {
+		writers = append(writers, primary)
+	}
+	logFilePath = strings.TrimSpace(logFilePath)
+	if logFilePath != "" {
+		processLogPath, err := resolveProcessLogFilePath(logFilePath, processID)
+		if err != nil {
+			return nil, nil, err
+		}
+		processFile, err := openLogFile(processLogPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		if processFile != nil {
+			writers = append(writers, ansiStrippingWriter{target: processFile})
+			return io.MultiWriter(writers...), processFile, nil
+		}
+	}
+	if len(writers) == 0 {
+		return io.Discard, nil, nil
+	}
+	return io.MultiWriter(writers...), nil, nil
+}
+
 // openLogFile resolves and opens the configured log file path.
 func openLogFile(logFilePath string) (*os.File, error) {
 	logFilePath = strings.TrimSpace(logFilePath)
@@ -67,6 +141,25 @@ type ansiStrippingWriter struct {
 	target io.Writer
 }
 
+// multiCloser closes a set of resources and returns the first close error.
+type multiCloser struct {
+	closers []io.Closer
+}
+
+// Close releases every registered closer and returns the first encountered error.
+func (m multiCloser) Close() error {
+	var firstErr error
+	for _, closer := range m.closers {
+		if closer == nil {
+			continue
+		}
+		if err := closer.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 // Write strips ANSI sequences and writes plain text to the target writer.
 func (w ansiStrippingWriter) Write(p []byte) (int, error) {
 	if w.target == nil {
@@ -77,6 +170,48 @@ func (w ansiStrippingWriter) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+// closeAll closes a closer slice while ignoring secondary errors.
+func closeAll(closers []io.Closer) {
+	for _, closer := range closers {
+		if closer == nil {
+			continue
+		}
+		_ = closer.Close()
+	}
+}
+
+// resolveProcessLogFilePath derives one per-process log file path beside the
+// configured aggregate log file.
+func resolveProcessLogFilePath(logFilePath string, processID string) (string, error) {
+	resolved, err := resolveLogFilePath(logFilePath)
+	if err != nil {
+		return "", err
+	}
+	processID = sanitizeProcessLogID(processID)
+	if processID == "" {
+		processID = "process"
+	}
+	base := filepath.Base(resolved)
+	ext := filepath.Ext(base)
+	name := strings.TrimSuffix(base, ext)
+	if name == "" {
+		name = "hylla"
+	}
+	processDir := filepath.Join(filepath.Dir(resolved), name+".processes")
+	return filepath.Join(processDir, processID+".log"), nil
+}
+
+// sanitizeProcessLogID normalizes one process identifier for safe log file names.
+func sanitizeProcessLogID(processID string) string {
+	processID = strings.TrimSpace(processID)
+	if processID == "" {
+		return ""
+	}
+	processID = processLogFileUnsafeChars.ReplaceAllString(processID, "-")
+	processID = strings.Trim(processID, "-.")
+	return processID
 }
 
 // resolveLogFilePath expands and normalizes the log file path.

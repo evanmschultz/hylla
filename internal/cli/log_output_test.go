@@ -197,3 +197,109 @@ func TestCombineInteractiveLogOutputs_FileOnly(t *testing.T) {
 		t.Fatalf("expected plain text content in file output, got %q", fileText)
 	}
 }
+
+// TestCombineInteractiveProcessLogOutputs verifies batch-child log fan-out keeps
+// child, aggregate, aggregate-file, and per-process-file outputs aligned.
+func TestCombineInteractiveProcessLogOutputs(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "logs", "hylla.log")
+	var primary strings.Builder
+	var aggregate strings.Builder
+
+	writer, closer, err := CombineInteractiveProcessLogOutputs(&primary, &aggregate, logPath, "inspect-02")
+	if err != nil {
+		t.Fatalf("combineInteractiveProcessLogOutputs: %v", err)
+	}
+	if closer == nil {
+		t.Fatalf("expected closer")
+	}
+	t.Cleanup(func() { _ = closer.Close() })
+
+	line := "prefix \x1b[32mgreen\x1b[0m value\n"
+	if _, err := writer.Write([]byte(line)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if !strings.Contains(primary.String(), "\x1b[32mgreen\x1b[0m") {
+		t.Fatalf("expected ANSI content in primary output, got %q", primary.String())
+	}
+	if !strings.Contains(aggregate.String(), "\x1b[32mgreen\x1b[0m") {
+		t.Fatalf("expected ANSI content in aggregate output, got %q", aggregate.String())
+	}
+
+	aggregateContent, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read aggregate file: %v", err)
+	}
+	if strings.Contains(string(aggregateContent), "\x1b[") {
+		t.Fatalf("expected stripped ANSI in aggregate file output, got %q", string(aggregateContent))
+	}
+	if !strings.Contains(string(aggregateContent), "prefix green value") {
+		t.Fatalf("expected plain aggregate file content, got %q", string(aggregateContent))
+	}
+
+	processLogPath, err := resolveProcessLogFilePath(logPath, "inspect-02")
+	if err != nil {
+		t.Fatalf("resolveProcessLogFilePath: %v", err)
+	}
+	processContent, err := os.ReadFile(processLogPath)
+	if err != nil {
+		t.Fatalf("read process file: %v", err)
+	}
+	if strings.Contains(string(processContent), "\x1b[") {
+		t.Fatalf("expected stripped ANSI in process file output, got %q", string(processContent))
+	}
+	if !strings.Contains(string(processContent), "prefix green value") {
+		t.Fatalf("expected plain process file content, got %q", string(processContent))
+	}
+}
+
+// TestResolveProcessLogFilePath verifies process log file placement stays next to
+// the configured aggregate log file.
+func TestResolveProcessLogFilePath(t *testing.T) {
+	got, err := resolveProcessLogFilePath(filepath.Join("~", ".hylla", "logs", "hylla.log"), "inspect/02")
+	if err != nil {
+		t.Fatalf("resolveProcessLogFilePath: %v", err)
+	}
+	if !strings.HasSuffix(got, filepath.Join(".hylla", "logs", "hylla.processes", "inspect-02.log")) {
+		t.Fatalf("process log path = %q", got)
+	}
+}
+
+// TestCombineInteractiveProcessMirrorOutput verifies parent-process mirror
+// outputs update the live buffer and the parent process log without touching the
+// aggregate CLI log file directly.
+func TestCombineInteractiveProcessMirrorOutput(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "logs", "hylla.log")
+	var primary strings.Builder
+
+	writer, closer, err := CombineInteractiveProcessMirrorOutput(&primary, logPath, "inspect-01")
+	if err != nil {
+		t.Fatalf("combineInteractiveProcessMirrorOutput: %v", err)
+	}
+	if closer == nil {
+		t.Fatalf("expected closer")
+	}
+	t.Cleanup(func() { _ = closer.Close() })
+
+	if _, err := writer.Write([]byte("child detail\n")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if got := primary.String(); !strings.Contains(got, "child detail") {
+		t.Fatalf("expected primary mirror content, got %q", got)
+	}
+	processLogPath, err := resolveProcessLogFilePath(logPath, "inspect-01")
+	if err != nil {
+		t.Fatalf("resolveProcessLogFilePath: %v", err)
+	}
+	processContent, err := os.ReadFile(processLogPath)
+	if err != nil {
+		t.Fatalf("read process file: %v", err)
+	}
+	if !strings.Contains(string(processContent), "child detail") {
+		t.Fatalf("expected process file content, got %q", string(processContent))
+	}
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("expected aggregate log file to remain untouched, stat err=%v", err)
+	}
+}
