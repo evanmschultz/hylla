@@ -108,11 +108,11 @@ func validateSemverVersionTag(value string) error {
 	return nil
 }
 
-// normalizeGitHubRepoInput canonicalizes repo input into a GitHub clone URL.
+// normalizeGitHubRepoInput canonicalizes GitHub source input into a clone URL.
 func normalizeGitHubRepoInput(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return "", fmt.Errorf("repo URL is required")
+		return "", fmt.Errorf("GitHub source URL is required")
 	}
 	switch {
 	case strings.HasPrefix(value, "git@github.com:"):
@@ -128,13 +128,13 @@ func normalizeGitHubRepoInput(value string) (string, error) {
 		path := strings.TrimPrefix(value, "github.com/")
 		return normalizeGitHubRepoPath(path)
 	case strings.Contains(value, "://"):
-		return "", fmt.Errorf("only GitHub repos are supported")
+		return "", fmt.Errorf("only GitHub source URLs are supported")
 	default:
 		return normalizeGitHubRepoPath(value)
 	}
 }
 
-// normalizeGitHubRepoPath canonicalizes owner/repo path segments into clone URL form.
+// normalizeGitHubRepoPath canonicalizes owner/repo source paths into clone URL form.
 func normalizeGitHubRepoPath(path string) (string, error) {
 	path = strings.TrimSpace(path)
 	path = strings.TrimPrefix(path, "/")
@@ -142,12 +142,12 @@ func normalizeGitHubRepoPath(path string) (string, error) {
 	path = strings.TrimSuffix(path, ".git")
 	parts := strings.Split(path, "/")
 	if len(parts) != 2 {
-		return "", fmt.Errorf("repo must look like owner/repo")
+		return "", fmt.Errorf("GitHub source must look like owner/repo")
 	}
 	owner := strings.TrimSpace(parts[0])
 	repo := strings.TrimSpace(parts[1])
 	if owner == "" || repo == "" {
-		return "", fmt.Errorf("repo must look like owner/repo")
+		return "", fmt.Errorf("GitHub source must look like owner/repo")
 	}
 	return fmt.Sprintf("https://github.com/%s/%s.git", owner, repo), nil
 }

@@ -11,24 +11,30 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
-// LoadRepoMetadata loads activation metadata for a repo_ref when present.
-func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (core.RepoMetadata, bool, error) {
+// LoadArtifactMetadata loads activation metadata for an artifact_ref when present.
+func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.ArtifactRef) (core.ArtifactMetadata, bool, error) {
 	if s == nil {
-		return core.RepoMetadata{}, false, fmt.Errorf("storage is nil")
+		return core.ArtifactMetadata{}, false, fmt.Errorf("storage is nil")
 	}
-	if repoRef.RepoID == "" {
-		return core.RepoMetadata{}, false, fmt.Errorf("repo_ref repo_id is empty")
+	if artifactRef.ArtifactID == "" {
+		return core.ArtifactMetadata{}, false, fmt.Errorf("artifact_ref artifact_id is empty")
 	}
 	client, err := s.getClient(ctx)
 	if err != nil {
-		return core.RepoMetadata{}, false, err
+		return core.ArtifactMetadata{}, false, err
 	}
-	filter := joinFilterClauses("type(repo.Metadata)", repoBranchFilter(repoRef))
+	filter := joinFilterClauses("type(artifact.Metadata)", artifactBranchFilter(artifactRef))
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(%s) {
-			repo_id
+		q(func: eq(artifact_ref, %q)) @filter(%s) {
+			source_id
+			source_kind
+			source_url
+			artifact_id
+			artifact_kind
 			branch
-			repo_ref
+			artifact_ref
+			artifact_subpath
+			language
 			current_snapshot
 			snapshot_ledger
 			last_processed_commit
@@ -56,16 +62,22 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 			enrichment_started_at
 			enrichment_ended_at
 		}
-	}`, repoRefValue(repoRef), filter)
+	}`, artifactRefValue(artifactRef), filter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
-		return core.RepoMetadata{}, false, fmt.Errorf("query repo metadata: %w", err)
+		return core.ArtifactMetadata{}, false, fmt.Errorf("query repo metadata: %w", err)
 	}
 	var result struct {
 		Q []struct {
-			RepoID               string `json:"repo_id"`
+			SourceID             string `json:"source_id"`
+			SourceKind           string `json:"source_kind"`
+			SourceURL            string `json:"source_url"`
+			ArtifactID           string `json:"artifact_id"`
+			ArtifactKind         string `json:"artifact_kind"`
 			Branch               string `json:"branch"`
-			RepoRef              string `json:"repo_ref"`
+			ArtifactRef          string `json:"artifact_ref"`
+			ArtifactSubpath      string `json:"artifact_subpath"`
+			Language             string `json:"language"`
 			CurrentSnapshot      int64  `json:"current_snapshot"`
 			SnapshotLedger       string `json:"snapshot_ledger"`
 			LastProcessedCommit  string `json:"last_processed_commit"`
@@ -95,22 +107,22 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 		} `json:"q"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return core.RepoMetadata{}, false, fmt.Errorf("decode repo metadata: %w", err)
+		return core.ArtifactMetadata{}, false, fmt.Errorf("decode repo metadata: %w", err)
 	}
 	if len(result.Q) == 0 {
-		return core.RepoMetadata{}, false, nil
+		return core.ArtifactMetadata{}, false, nil
 	}
 	node := result.Q[0]
 	ledger := make([]core.SnapshotEntry, 0)
 	if strings.TrimSpace(node.SnapshotLedger) != "" {
 		if err := json.Unmarshal([]byte(node.SnapshotLedger), &ledger); err != nil {
-			return core.RepoMetadata{}, false, fmt.Errorf("decode snapshot ledger: %w", err)
+			return core.ArtifactMetadata{}, false, fmt.Errorf("decode snapshot ledger: %w", err)
 		}
 	}
 	ingestLedger := make([]core.SnapshotEntry, 0)
 	if strings.TrimSpace(node.IngestSnapshotLedger) != "" {
 		if err := json.Unmarshal([]byte(node.IngestSnapshotLedger), &ingestLedger); err != nil {
-			return core.RepoMetadata{}, false, fmt.Errorf("decode ingest snapshot ledger: %w", err)
+			return core.ArtifactMetadata{}, false, fmt.Errorf("decode ingest snapshot ledger: %w", err)
 		}
 	}
 	processedAt := time.Time{}
@@ -131,8 +143,14 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 			enrichmentEndedAt = parsed
 		}
 	}
-	return core.RepoMetadata{
-		RepoRef:              core.RepoRef{RepoID: node.RepoID, Branch: node.Branch},
+	return core.ArtifactMetadata{
+		SourceID:             node.SourceID,
+		SourceKind:           core.SourceKind(node.SourceKind),
+		SourceURL:            node.SourceURL,
+		ArtifactRef:          core.ArtifactRef{ArtifactID: node.ArtifactID, Branch: node.Branch},
+		ArtifactKind:         core.ArtifactKind(node.ArtifactKind),
+		Language:             core.Language(node.Language),
+		ArtifactSubpath:      node.ArtifactSubpath,
 		CurrentSnapshot:      node.CurrentSnapshot,
 		SnapshotLedger:       ledger,
 		LastProcessedCommit:  node.LastProcessedCommit,
@@ -162,22 +180,22 @@ func (s *Storage) LoadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (c
 	}, true, nil
 }
 
-// UpsertRepoMetadata writes activation metadata for a repo_ref.
-func (s *Storage) UpsertRepoMetadata(ctx context.Context, metadata core.RepoMetadata) error {
+// UpsertArtifactMetadata writes activation metadata for an artifact_ref.
+func (s *Storage) UpsertArtifactMetadata(ctx context.Context, metadata core.ArtifactMetadata) error {
 	if s == nil {
 		return fmt.Errorf("storage is nil")
 	}
-	if metadata.RepoRef.RepoID == "" {
-		return fmt.Errorf("repo_ref repo_id is empty")
+	if metadata.ArtifactRef.ArtifactID == "" {
+		return fmt.Errorf("artifact_ref artifact_id is empty")
 	}
 	client, err := s.getClient(ctx)
 	if err != nil {
 		return err
 	}
-	filter := joinFilterClauses("type(repo.Metadata)", repoBranchFilter(metadata.RepoRef))
+	filter := joinFilterClauses("type(artifact.Metadata)", artifactBranchFilter(metadata.ArtifactRef))
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(%s) { uid }
-	}`, repoRefValue(metadata.RepoRef), filter)
+		q(func: eq(artifact_ref, %q)) @filter(%s) { uid }
+	}`, artifactRefValue(metadata.ArtifactRef), filter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query repo metadata: %w", err)
@@ -203,8 +221,15 @@ func (s *Storage) UpsertRepoMetadata(ctx context.Context, metadata core.RepoMeta
 		return fmt.Errorf("marshal ingest snapshot ledger: %w", err)
 	}
 	builder := &strings.Builder{}
-	writeType(builder, subject, "repo.Metadata")
-	writeRepoRef(builder, subject, metadata.RepoRef)
+	writeType(builder, subject, "artifact.Metadata")
+	writeArtifactIdentity(builder, subject, metadata.ArtifactRef)
+	writeString(builder, subject, "source_id", metadata.SourceID)
+	writeString(builder, subject, "source_kind", string(metadata.SourceKind))
+	writeString(builder, subject, "source_ref", sourceRefValue(metadata.SourceID, metadata.ArtifactRef.Branch))
+	writeString(builder, subject, "source_url", metadata.SourceURL)
+	writeString(builder, subject, "artifact_kind", string(metadata.ArtifactKind))
+	writeString(builder, subject, "artifact_subpath", metadata.ArtifactSubpath)
+	writeString(builder, subject, "language", string(metadata.Language))
 	writeInt(builder, subject, "current_snapshot", metadata.CurrentSnapshot)
 	writeString(builder, subject, "snapshot_ledger", string(ledgerRaw))
 	writeInt(builder, subject, "ingest_snapshot", metadata.IngestSnapshot)
@@ -241,53 +266,71 @@ func (s *Storage) UpsertRepoMetadata(ctx context.Context, metadata core.RepoMeta
 	return nil
 }
 
-// LoadRepoIndex loads the repo index for a repo_id when present.
-func (s *Storage) LoadRepoIndex(ctx context.Context, repoID string) (core.RepoIndex, bool, error) {
+// LoadArtifactIndex loads the activation index for an artifact_id when present.
+func (s *Storage) LoadArtifactIndex(ctx context.Context, artifactID string) (core.ArtifactIndex, bool, error) {
 	if s == nil {
-		return core.RepoIndex{}, false, fmt.Errorf("storage is nil")
+		return core.ArtifactIndex{}, false, fmt.Errorf("storage is nil")
 	}
-	repoID = strings.TrimSpace(repoID)
-	if repoID == "" {
-		return core.RepoIndex{}, false, fmt.Errorf("repo_id is empty")
+	artifactID = strings.TrimSpace(artifactID)
+	if artifactID == "" {
+		return core.ArtifactIndex{}, false, fmt.Errorf("artifact_id is empty")
 	}
 	client, err := s.getClient(ctx)
 	if err != nil {
-		return core.RepoIndex{}, false, err
+		return core.ArtifactIndex{}, false, err
 	}
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_id, %q)) @filter(type(repo.Index)) {
-			repo_id
+		q(func: eq(artifact_id, %q)) @filter(type(artifact.Index)) {
+			source_id
+			source_kind
+			source_url
+			artifact_id
+			artifact_kind
+			artifact_subpath
+			language
 			default_branch
 			index_json
 			updated_at
 		}
-	}`, repoID)
+	}`, artifactID)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
-		return core.RepoIndex{}, false, fmt.Errorf("query repo index: %w", err)
+		return core.ArtifactIndex{}, false, fmt.Errorf("query repo index: %w", err)
 	}
 	var result struct {
 		Q []struct {
-			RepoID        string `json:"repo_id"`
-			DefaultBranch string `json:"default_branch"`
-			IndexJSON     string `json:"index_json"`
-			UpdatedAt     string `json:"updated_at"`
+			SourceID        string `json:"source_id"`
+			SourceKind      string `json:"source_kind"`
+			SourceURL       string `json:"source_url"`
+			ArtifactID      string `json:"artifact_id"`
+			ArtifactKind    string `json:"artifact_kind"`
+			ArtifactSubpath string `json:"artifact_subpath"`
+			Language        string `json:"language"`
+			DefaultBranch   string `json:"default_branch"`
+			IndexJSON       string `json:"index_json"`
+			UpdatedAt       string `json:"updated_at"`
 		} `json:"q"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return core.RepoIndex{}, false, fmt.Errorf("decode repo index: %w", err)
+		return core.ArtifactIndex{}, false, fmt.Errorf("decode repo index: %w", err)
 	}
 	if len(result.Q) == 0 {
-		return core.RepoIndex{}, false, nil
+		return core.ArtifactIndex{}, false, nil
 	}
 	node := result.Q[0]
-	index := core.RepoIndex{
-		RepoID:        node.RepoID,
-		DefaultBranch: node.DefaultBranch,
+	index := core.ArtifactIndex{
+		SourceID:        node.SourceID,
+		SourceKind:      core.SourceKind(node.SourceKind),
+		SourceURL:       node.SourceURL,
+		ArtifactID:      node.ArtifactID,
+		ArtifactKind:    core.ArtifactKind(node.ArtifactKind),
+		ArtifactSubpath: node.ArtifactSubpath,
+		Language:        core.Language(node.Language),
+		DefaultBranch:   node.DefaultBranch,
 	}
 	if strings.TrimSpace(node.IndexJSON) != "" {
 		if err := json.Unmarshal([]byte(node.IndexJSON), &index); err != nil {
-			return core.RepoIndex{}, false, fmt.Errorf("decode index_json: %w", err)
+			return core.ArtifactIndex{}, false, fmt.Errorf("decode index_json: %w", err)
 		}
 	}
 	if strings.TrimSpace(node.UpdatedAt) != "" {
@@ -295,8 +338,8 @@ func (s *Storage) LoadRepoIndex(ctx context.Context, repoID string) (core.RepoIn
 			index.UpdatedAt = parsed
 		}
 	}
-	if index.RepoID == "" {
-		index.RepoID = node.RepoID
+	if index.ArtifactID == "" {
+		index.ArtifactID = node.ArtifactID
 	}
 	if index.DefaultBranch == "" {
 		index.DefaultBranch = node.DefaultBranch
@@ -304,22 +347,22 @@ func (s *Storage) LoadRepoIndex(ctx context.Context, repoID string) (core.RepoIn
 	return index, true, nil
 }
 
-// UpsertRepoIndex writes the repo index for a repo_id.
-func (s *Storage) UpsertRepoIndex(ctx context.Context, index core.RepoIndex) error {
+// UpsertArtifactIndex writes the activation index for an artifact_id.
+func (s *Storage) UpsertArtifactIndex(ctx context.Context, index core.ArtifactIndex) error {
 	if s == nil {
 		return fmt.Errorf("storage is nil")
 	}
-	repoID := strings.TrimSpace(index.RepoID)
-	if repoID == "" {
-		return fmt.Errorf("repo_id is empty")
+	artifactID := strings.TrimSpace(index.ArtifactID)
+	if artifactID == "" {
+		return fmt.Errorf("artifact_id is empty")
 	}
 	client, err := s.getClient(ctx)
 	if err != nil {
 		return err
 	}
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_id, %q)) @filter(type(repo.Index)) { uid }
-	}`, repoID)
+		q(func: eq(artifact_id, %q)) @filter(type(artifact.Index)) { uid }
+	}`, artifactID)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query repo index: %w", err)
@@ -341,8 +384,14 @@ func (s *Storage) UpsertRepoIndex(ctx context.Context, index core.RepoIndex) err
 		return fmt.Errorf("marshal index_json: %w", err)
 	}
 	builder := &strings.Builder{}
-	writeType(builder, subject, "repo.Index")
-	writeString(builder, subject, "repo_id", repoID)
+	writeType(builder, subject, "artifact.Index")
+	writeString(builder, subject, "source_id", index.SourceID)
+	writeString(builder, subject, "source_kind", string(index.SourceKind))
+	writeString(builder, subject, "source_url", index.SourceURL)
+	writeString(builder, subject, "artifact_id", artifactID)
+	writeString(builder, subject, "artifact_kind", string(index.ArtifactKind))
+	writeString(builder, subject, "artifact_subpath", index.ArtifactSubpath)
+	writeString(builder, subject, "language", string(index.Language))
 	writeString(builder, subject, "default_branch", index.DefaultBranch)
 	writeString(builder, subject, "index_json", string(indexRaw))
 	writeTime(builder, subject, "updated_at", index.UpdatedAt)
@@ -356,22 +405,22 @@ func (s *Storage) UpsertRepoIndex(ctx context.Context, index core.RepoIndex) err
 	return nil
 }
 
-// DeleteRepoIndex removes the repo index for a repo_id.
-func (s *Storage) DeleteRepoIndex(ctx context.Context, repoID string) error {
+// DeleteArtifactIndex removes the activation index for an artifact_id.
+func (s *Storage) DeleteArtifactIndex(ctx context.Context, artifactID string) error {
 	if s == nil {
 		return fmt.Errorf("storage is nil")
 	}
-	repoID = strings.TrimSpace(repoID)
-	if repoID == "" {
-		return fmt.Errorf("repo_id is empty")
+	artifactID = strings.TrimSpace(artifactID)
+	if artifactID == "" {
+		return fmt.Errorf("artifact_id is empty")
 	}
 	client, err := s.getClient(ctx)
 	if err != nil {
 		return err
 	}
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_id, %q)) @filter(type(repo.Index)) { uid }
-	}`, repoID)
+		q(func: eq(artifact_id, %q)) @filter(type(artifact.Index)) { uid }
+	}`, artifactID)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query repo index: %w", err)
@@ -404,13 +453,13 @@ func (s *Storage) DeleteRepoIndex(ctx context.Context, repoID string) error {
 	return nil
 }
 
-// ClearRunID clears run_id values for nodes in the repo_ref/run_id scope.
-func (s *Storage) ClearRunID(ctx context.Context, repoRef core.RepoRef, runID string) error {
+// ClearRunID clears run_id values for nodes in the artifact_ref/run_id scope.
+func (s *Storage) ClearRunID(ctx context.Context, repoRef core.ArtifactRef, runID string) error {
 	if s == nil {
 		return fmt.Errorf("storage is nil")
 	}
 	runID = strings.TrimSpace(runID)
-	if repoRef.RepoID == "" || runID == "" {
+	if repoRef.ArtifactID == "" || runID == "" {
 		return nil
 	}
 	client, err := s.getClient(ctx)
@@ -420,13 +469,13 @@ func (s *Storage) ClearRunID(ctx context.Context, repoRef core.RepoRef, runID st
 	filter := joinFilterClauses(
 		fmt.Sprintf("eq(run_id, %q)", runID),
 		"(type(code.Project) OR type(code.Package) OR type(code.Block))",
-		repoBranchFilter(repoRef),
+		artifactBranchFilter(repoRef),
 	)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(%s) {
+		q(func: eq(artifact_ref, %q)) @filter(%s) {
 			uid
 		}
-	}`, repoRefValue(repoRef), filter)
+	}`, artifactRefValue(repoRef), filter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query run nodes: %w", err)
@@ -460,15 +509,15 @@ func (s *Storage) ClearRunID(ctx context.Context, repoRef core.RepoRef, runID st
 }
 
 // CopyBranch duplicates all code nodes and edges from source to target with new UIDs.
-func (s *Storage) CopyBranch(ctx context.Context, source core.RepoRef, target core.RepoRef) error {
+func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, target core.ArtifactRef) error {
 	if s == nil {
 		return fmt.Errorf("storage is nil")
 	}
-	if source.RepoID == "" || target.RepoID == "" {
-		return fmt.Errorf("repo_id is empty")
+	if source.ArtifactID == "" || target.ArtifactID == "" {
+		return fmt.Errorf("artifact_id is empty")
 	}
 	if source.String() == target.String() {
-		return fmt.Errorf("source and target repo_ref are identical")
+		return fmt.Errorf("source and target artifact_ref are identical")
 	}
 	client, err := s.getClient(ctx)
 	if err != nil {
@@ -476,15 +525,23 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.RepoRef, target co
 	}
 	filter := joinFilterClauses(
 		"(type(code.Project) OR type(code.Package) OR type(code.Block))",
-		repoBranchFilter(source),
+		artifactBranchFilter(source),
 	)
 	query := fmt.Sprintf(`{
-		nodes(func: eq(repo_ref, %q)) @filter(%s) {
+		nodes(func: eq(artifact_ref, %q)) @filter(%s) {
 			uid
 			dgraph.type
-			repo_id
+			source_id
+			source_kind
+			source_ref
+			source_url
+			artifact_id
+			artifact_kind
 			branch
-			repo_ref
+			artifact_ref
+			artifact_subpath
+			language
+			code_unit_kind
 			id
 			node_domain
 			parent_id
@@ -540,7 +597,7 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.RepoRef, target co
 			code.depends_on_package @facets { uid id }
 			code.defines_value_of @facets { uid id }
 		}
-	}`, repoRefValue(source), filter)
+	}`, artifactRefValue(source), filter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query branch nodes: %w", err)
@@ -559,9 +616,17 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.RepoRef, target co
 	type copyNode struct {
 		UID                        string    `json:"uid"`
 		Types                      []string  `json:"dgraph.type"`
-		RepoID                     string    `json:"repo_id"`
+		SourceID                   string    `json:"source_id"`
+		SourceKind                 string    `json:"source_kind"`
+		SourceRef                  string    `json:"source_ref"`
+		SourceURL                  string    `json:"source_url"`
+		ArtifactID                 string    `json:"artifact_id"`
+		ArtifactKind               string    `json:"artifact_kind"`
 		Branch                     string    `json:"branch"`
-		RepoRef                    string    `json:"repo_ref"`
+		ArtifactRef                string    `json:"artifact_ref"`
+		ArtifactSubpath            string    `json:"artifact_subpath"`
+		Language                   string    `json:"language"`
+		CodeUnitKind               string    `json:"code_unit_kind"`
 		ID                         string    `json:"id"`
 		NodeDomain                 string    `json:"node_domain"`
 		ParentID                   string    `json:"parent_id"`
@@ -652,7 +717,15 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.RepoRef, target co
 				writeType(builder, subject, typ)
 			}
 		}
-		writeRepoRef(builder, subject, core.RepoRef{RepoID: target.RepoID, Branch: target.Branch})
+		writeArtifactIdentity(builder, subject, core.ArtifactRef{ArtifactID: target.ArtifactID, Branch: target.Branch})
+		writeString(builder, subject, "source_id", node.SourceID)
+		writeString(builder, subject, "source_kind", node.SourceKind)
+		writeString(builder, subject, "source_ref", sourceRefValue(node.SourceID, target.Branch))
+		writeString(builder, subject, "source_url", node.SourceURL)
+		writeString(builder, subject, "artifact_kind", node.ArtifactKind)
+		writeString(builder, subject, "artifact_subpath", node.ArtifactSubpath)
+		writeString(builder, subject, "language", node.Language)
+		writeString(builder, subject, "code_unit_kind", node.CodeUnitKind)
 		writeString(builder, subject, "id", node.ID)
 		writeString(builder, subject, "node_domain", node.NodeDomain)
 		writeString(builder, subject, "parent_id", node.ParentID)
@@ -757,27 +830,27 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.RepoRef, target co
 	return nil
 }
 
-// DeleteBranch removes all code nodes and activation metadata for the repo_ref.
-func (s *Storage) DeleteBranch(ctx context.Context, repoRef core.RepoRef) error {
+// DeleteBranch removes all code nodes and activation metadata for the artifact_ref.
+func (s *Storage) DeleteBranch(ctx context.Context, repoRef core.ArtifactRef) error {
 	if s == nil {
 		return fmt.Errorf("storage is nil")
 	}
-	if repoRef.RepoID == "" {
-		return fmt.Errorf("repo_ref repo_id is empty")
+	if repoRef.ArtifactID == "" {
+		return fmt.Errorf("artifact_ref artifact_id is empty")
 	}
 	client, err := s.getClient(ctx)
 	if err != nil {
 		return err
 	}
 	filter := joinFilterClauses(
-		"(type(code.Project) OR type(code.Package) OR type(code.Block) OR type(repo.Metadata) OR type(ingest.Task))",
-		repoBranchFilter(repoRef),
+		"(type(code.Project) OR type(code.Package) OR type(code.Block) OR type(artifact.Metadata) OR type(ingest.Task))",
+		artifactBranchFilter(repoRef),
 	)
 	query := fmt.Sprintf(`{
-		nodes(func: eq(repo_ref, %q)) @filter(%s) {
+		nodes(func: eq(artifact_ref, %q)) @filter(%s) {
 			uid
 		}
-	}`, repoRefValue(repoRef), filter)
+	}`, artifactRefValue(repoRef), filter)
 	raw, err := client.Query(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query branch delete: %w", err)

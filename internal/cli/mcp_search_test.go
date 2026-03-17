@@ -14,19 +14,19 @@ import (
 func TestMergeSearchHits_DedupMetadata(t *testing.T) {
 	hits := []searchHit{
 		{
-			Node:        searchNode{ID: "id1", RepoRef: "repo@main", NodeType: "block"},
+			Node:        searchNode{ID: "id1", ArtifactRef: "repo@main", NodeType: "block"},
 			Source:      searchSourceKeyword,
 			Rank:        1,
 			SourceLimit: 5,
 		},
 		{
-			Node:        searchNode{ID: "id1", RepoRef: "repo@main", NodeType: "block"},
+			Node:        searchNode{ID: "id1", ArtifactRef: "repo@main", NodeType: "block"},
 			Source:      searchSourceVector,
 			Rank:        2,
 			SourceLimit: 5,
 		},
 		{
-			Node:        searchNode{ID: "id2", RepoRef: "repo@main", NodeType: "block"},
+			Node:        searchNode{ID: "id2", ArtifactRef: "repo@main", NodeType: "block"},
 			Source:      searchSourceVector,
 			Rank:        1,
 			SourceLimit: 5,
@@ -63,17 +63,17 @@ func TestMergeSearchHits_DedupMetadata(t *testing.T) {
 func TestHandleSearch_Hybrid(t *testing.T) {
 	storage := &stubStorage{
 		queryResponses: [][]byte{
-			[]byte(`{"data":{"results":[{"id":"id1","repo_ref":"repo@main","docstring":"alpha"}]}}`),
-			[]byte(`{"data":{"results":[{"id":"id1","repo_ref":"repo@main","docstring":"alpha"},{"id":"id2","repo_ref":"repo@main","docstring":"beta"}]}}`),
+			[]byte(`{"data":{"results":[{"id":"id1","artifact_ref":"repo@main","docstring":"alpha"}]}}`),
+			[]byte(`{"data":{"results":[{"id":"id1","artifact_ref":"repo@main","docstring":"alpha"},{"id":"id2","artifact_ref":"repo@main","docstring":"beta"}]}}`),
 		},
-		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"}, EmbeddingMode: core.EmbeddingModeContentDocstring},
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, EmbeddingMode: core.EmbeddingModeContentDocstring},
 		loadRepoMetadataOK: true,
 	}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Arguments: map[string]any{
-				"repo_ref":     "repo@main",
+				"artifact_ref": "repo@main",
 				"search_types": []string{"keyword", "vector"},
 				"query":        "alpha",
 				"fields":       []string{"content"},
@@ -106,7 +106,7 @@ func TestHandleSearch_Hybrid(t *testing.T) {
 
 // TestDecodeSearchHitsAny verifies multi-root search decoding.
 func TestDecodeSearchHitsAny(t *testing.T) {
-	raw := []byte(`{"data":{"blocks":[{"id":"b1","repo_ref":"repo@main"}],"packages":[{"id":"p1","repo_ref":"repo@main"}],"projects":[{"id":"proj1","repo_ref":"repo@main"}]}}`)
+	raw := []byte(`{"data":{"blocks":[{"id":"b1","artifact_ref":"repo@main"}],"packages":[{"id":"p1","artifact_ref":"repo@main"}],"projects":[{"id":"proj1","artifact_ref":"repo@main"}]}}`)
 	hits, err := decodeSearchHitsAny(raw, searchSourceKeyword, 10)
 	if err != nil {
 		t.Fatalf("decodeSearchHitsAny: %v", err)

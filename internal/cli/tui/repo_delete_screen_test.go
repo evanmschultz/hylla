@@ -16,11 +16,11 @@ func TestRepoDeleteScreen_RepoSubmitLoadsScope(t *testing.T) {
 	t.Parallel()
 	service := newStubServiceForTUI(t)
 	service.repoDeleteOptionsFn = func() ([]RepoDeleteOption, error) {
-		return []RepoDeleteOption{{RepoID: "github.com/acme/project", Display: "acme/project", BranchCount: 2, DefaultBranch: "main"}}, nil
+		return []RepoDeleteOption{{ArtifactID: "github.com/acme/project", Display: "acme/project", BranchCount: 2, DefaultBranch: "main"}}, nil
 	}
 	service.repoDeletePreviewFn = func(repoID string) (RepoDeletePreview, error) {
 		return RepoDeletePreview{
-			RepoID:        repoID,
+			ArtifactID:    repoID,
 			DefaultBranch: "main",
 			HasRepoIndex:  true,
 			Branches: []RepoDeleteBranch{
@@ -42,8 +42,8 @@ func TestRepoDeleteScreen_RepoSubmitLoadsScope(t *testing.T) {
 	if screen.phase != repoDeletePhaseScopePicker {
 		t.Fatalf("phase = %v, want scope picker", screen.phase)
 	}
-	if screen.preview.RepoID != "github.com/acme/project" {
-		t.Fatalf("preview repo = %q, want github.com/acme/project", screen.preview.RepoID)
+	if screen.preview.ArtifactID != "github.com/acme/project" {
+		t.Fatalf("preview repo = %q, want github.com/acme/project", screen.preview.ArtifactID)
 	}
 }
 
@@ -70,8 +70,8 @@ func TestRepoDeleteScreen_HandleBackClearsFilter(t *testing.T) {
 	service := newStubServiceForTUI(t)
 	service.repoDeleteOptionsFn = func() ([]RepoDeleteOption, error) {
 		return []RepoDeleteOption{
-			{RepoID: "github.com/acme/project", Display: "acme/project"},
-			{RepoID: "github.com/charmbracelet/x", Display: "charmbracelet/x"},
+			{ArtifactID: "github.com/acme/project", Display: "acme/project"},
+			{ArtifactID: "github.com/charmbracelet/x", Display: "charmbracelet/x"},
 		}, nil
 	}
 	screen := newRepoDeleteScreen(service).(*repoDeleteScreen)
@@ -102,11 +102,11 @@ func TestRepoDeleteScreen_ScopeBranchAdvancesToBranchPicker(t *testing.T) {
 	t.Parallel()
 	screen := newRepoDeleteScreen(newStubServiceForTUI(t)).(*repoDeleteScreen)
 	screen.preview = RepoDeletePreview{
-		RepoID:   "github.com/acme/project",
-		Branches: []RepoDeleteBranch{{Name: "main", Display: "main"}},
+		ArtifactID: "github.com/acme/project",
+		Branches:   []RepoDeleteBranch{{Name: "main", Display: "main"}},
 	}
 	screen.phase = repoDeletePhaseScopePicker
-	screen.selectedRepo = RepoDeleteOption{RepoID: "github.com/acme/project", Display: "acme/project"}
+	screen.selectedRepo = RepoDeleteOption{ArtifactID: "github.com/acme/project", Display: "acme/project"}
 	screen.rebuildList()
 	screen.choice = repoDeleteScopeBranch
 
@@ -127,11 +127,11 @@ func TestRepoDeleteScreen_ScopeRepoAdvancesToConfirm(t *testing.T) {
 	t.Parallel()
 	screen := newRepoDeleteScreen(newStubServiceForTUI(t)).(*repoDeleteScreen)
 	screen.preview = RepoDeletePreview{
-		RepoID:   "github.com/acme/project",
-		Branches: []RepoDeleteBranch{{Name: "main", Display: "main"}},
+		ArtifactID: "github.com/acme/project",
+		Branches:   []RepoDeleteBranch{{Name: "main", Display: "main"}},
 	}
 	screen.phase = repoDeletePhaseScopePicker
-	screen.selectedRepo = RepoDeleteOption{RepoID: "github.com/acme/project", Display: "acme/project"}
+	screen.selectedRepo = RepoDeleteOption{ArtifactID: "github.com/acme/project", Display: "acme/project"}
 	screen.rebuildList()
 	screen.list.Select(1)
 
@@ -155,13 +155,13 @@ func TestRepoDeleteScreen_BranchSubmitAdvancesToConfirm(t *testing.T) {
 	t.Parallel()
 	screen := newRepoDeleteScreen(newStubServiceForTUI(t)).(*repoDeleteScreen)
 	screen.preview = RepoDeletePreview{
-		RepoID: "github.com/acme/project",
+		ArtifactID: "github.com/acme/project",
 		Branches: []RepoDeleteBranch{
 			{Name: "main", Display: "main"},
 		},
 	}
 	screen.phase = repoDeletePhaseBranchPicker
-	screen.selectedRepo = RepoDeleteOption{RepoID: "github.com/acme/project", Display: "acme/project"}
+	screen.selectedRepo = RepoDeleteOption{ArtifactID: "github.com/acme/project", Display: "acme/project"}
 	screen.rebuildList()
 
 	next, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -184,10 +184,10 @@ func TestRepoDeleteScreen_ScopeBranchUnavailableForLegacyOnly(t *testing.T) {
 	t.Parallel()
 	screen := newRepoDeleteScreen(newStubServiceForTUI(t)).(*repoDeleteScreen)
 	screen.preview = RepoDeletePreview{
-		RepoID:              "github.com/charmbracelet/x",
+		ArtifactID:          "github.com/charmbracelet/x",
 		LegacyUnscopedCount: 1,
 		Branches: []RepoDeleteBranch{
-			{Name: "", Display: "(legacy unscoped repo_ref)", LegacyUnscoped: true},
+			{Name: "", Display: "(legacy unscoped artifact_ref)", LegacyUnscoped: true},
 		},
 	}
 	rows := buildRepoDeleteScopeRows(screen.preview)
@@ -207,14 +207,14 @@ func TestRepoDeleteScreen_ScopeBranchUnavailableForLegacyOnly_EnterShowsError(t 
 	t.Parallel()
 	screen := newRepoDeleteScreen(newStubServiceForTUI(t)).(*repoDeleteScreen)
 	screen.preview = RepoDeletePreview{
-		RepoID:              "github.com/charmbracelet/x",
+		ArtifactID:          "github.com/charmbracelet/x",
 		LegacyUnscopedCount: 1,
 		Branches: []RepoDeleteBranch{
-			{Name: "", Display: "(legacy unscoped repo_ref)"},
+			{Name: "", Display: "(legacy unscoped artifact_ref)"},
 		},
 	}
 	screen.phase = repoDeletePhaseScopePicker
-	screen.selectedRepo = RepoDeleteOption{RepoID: "github.com/charmbracelet/x", Display: "charmbracelet/x"}
+	screen.selectedRepo = RepoDeleteOption{ArtifactID: "github.com/charmbracelet/x", Display: "charmbracelet/x"}
 	screen.rebuildList()
 	screen.list.Select(0)
 	screen.choice = repoDeleteScopeBranch
@@ -279,15 +279,15 @@ func TestRepoDeleteScreen_ConfirmCancelRestoresRepoScopeChoice(t *testing.T) {
 	service := newStubServiceForTUI(t)
 	service.repoDeleteOptionsFn = func() ([]RepoDeleteOption, error) {
 		return []RepoDeleteOption{
-			{RepoID: "github.com/acme/project", Display: "acme/project"},
-			{RepoID: "github.com/charmbracelet/x", Display: "charmbracelet/x"},
+			{ArtifactID: "github.com/acme/project", Display: "acme/project"},
+			{ArtifactID: "github.com/charmbracelet/x", Display: "charmbracelet/x"},
 		}, nil
 	}
 	screen := newRepoDeleteScreen(service).(*repoDeleteScreen)
-	screen.selectedRepo = RepoDeleteOption{RepoID: "github.com/charmbracelet/x", Display: "charmbracelet/x"}
+	screen.selectedRepo = RepoDeleteOption{ArtifactID: "github.com/charmbracelet/x", Display: "charmbracelet/x"}
 	screen.preview = RepoDeletePreview{
-		RepoID:   "github.com/charmbracelet/x",
-		Branches: []RepoDeleteBranch{{Name: "main", Display: "main"}},
+		ArtifactID: "github.com/charmbracelet/x",
+		Branches:   []RepoDeleteBranch{{Name: "main", Display: "main"}},
 	}
 	screen.phase = repoDeletePhaseConfirm
 	screen.selectedMode = repoDeleteScopeRepo
@@ -327,13 +327,13 @@ func TestRepoDeleteScreen_ConfirmCancelRestoresBranchChoice(t *testing.T) {
 	t.Parallel()
 	screen := newRepoDeleteScreen(newStubServiceForTUI(t)).(*repoDeleteScreen)
 	screen.preview = RepoDeletePreview{
-		RepoID: "github.com/acme/project",
+		ArtifactID: "github.com/acme/project",
 		Branches: []RepoDeleteBranch{
 			{Name: "main", Display: "main"},
 			{Name: "release/v1", Display: "release/v1"},
 		},
 	}
-	screen.selectedRepo = RepoDeleteOption{RepoID: "github.com/acme/project", Display: "acme/project"}
+	screen.selectedRepo = RepoDeleteOption{ArtifactID: "github.com/acme/project", Display: "acme/project"}
 	screen.selectedMode = repoDeleteScopeBranch
 	screen.selectedBranch = RepoDeleteBranch{Name: "release/v1", Display: "release/v1"}
 	screen.phase = repoDeletePhaseConfirm
@@ -380,7 +380,7 @@ func TestRepoDeleteScreen_StartDeleteBranchPushesWork(t *testing.T) {
 		return nil
 	}
 	repoScreen := newRepoDeleteScreen(service).(*repoDeleteScreen)
-	repoScreen.selectedRepo = RepoDeleteOption{RepoID: "github.com/acme/project", Display: "acme/project"}
+	repoScreen.selectedRepo = RepoDeleteOption{ArtifactID: "github.com/acme/project", Display: "acme/project"}
 	repoScreen.selectedMode = repoDeleteScopeBranch
 	repoScreen.selectedBranch = RepoDeleteBranch{Name: "main", Display: "main"}
 	repoScreen.phase = repoDeletePhaseConfirm
@@ -424,7 +424,7 @@ func TestRepoDeleteScreen_StartDeleteRepoPushesWork(t *testing.T) {
 		return nil
 	}
 	repoScreen := newRepoDeleteScreen(service).(*repoDeleteScreen)
-	repoScreen.selectedRepo = RepoDeleteOption{RepoID: "github.com/acme/project", Display: "acme/project"}
+	repoScreen.selectedRepo = RepoDeleteOption{ArtifactID: "github.com/acme/project", Display: "acme/project"}
 	repoScreen.selectedMode = repoDeleteScopeRepo
 	repoScreen.phase = repoDeletePhaseConfirm
 	repoScreen.action = repoDeleteConfirmDelete
@@ -461,7 +461,7 @@ func TestRepoDeleteScreen_StartDeleteRepo_AuditFailureShowsDetails(t *testing.T)
 	service.deleteRepoFn = func(repoID string) error {
 		return &RepoDeleteAuditError{
 			Report: RepoDeleteAuditReport{
-				RepoID:         repoID,
+				ArtifactID:     repoID,
 				ScopeLabel:     repoID,
 				RemainingCount: 2,
 				AffectedChecks: []RepoDeleteAuditCheck{
@@ -472,7 +472,7 @@ func TestRepoDeleteScreen_StartDeleteRepo_AuditFailureShowsDetails(t *testing.T)
 		}
 	}
 	repoScreen := newRepoDeleteScreen(service).(*repoDeleteScreen)
-	repoScreen.selectedRepo = RepoDeleteOption{RepoID: "github.com/acme/project", Display: "acme/project"}
+	repoScreen.selectedRepo = RepoDeleteOption{ArtifactID: "github.com/acme/project", Display: "acme/project"}
 	repoScreen.selectedMode = repoDeleteScopeRepo
 	repoScreen.phase = repoDeletePhaseConfirm
 	repoScreen.action = repoDeleteConfirmDelete
@@ -523,18 +523,18 @@ func TestRepoDeleteScreen_StartDeleteBranch_AuditFailureShowsDetails(t *testing.
 	service.deleteRepoBranchFn = func(repoID string, branch string) error {
 		return &RepoDeleteAuditError{
 			Report: RepoDeleteAuditReport{
-				RepoID:         repoID,
+				ArtifactID:     repoID,
 				Branch:         branch,
 				ScopeLabel:     repoID + "@" + branch,
 				RemainingCount: 1,
 				AffectedChecks: []RepoDeleteAuditCheck{
-					{Label: "repo.Metadata", Count: 1},
+					{Label: "artifact.Metadata", Count: 1},
 				},
 			},
 		}
 	}
 	repoScreen := newRepoDeleteScreen(service).(*repoDeleteScreen)
-	repoScreen.selectedRepo = RepoDeleteOption{RepoID: "github.com/acme/project", Display: "acme/project"}
+	repoScreen.selectedRepo = RepoDeleteOption{ArtifactID: "github.com/acme/project", Display: "acme/project"}
 	repoScreen.selectedMode = repoDeleteScopeBranch
 	repoScreen.selectedBranch = RepoDeleteBranch{Name: "main", Display: "main"}
 	repoScreen.phase = repoDeletePhaseConfirm
@@ -570,7 +570,7 @@ func TestRepoDeleteScreen_StartDeleteBranch_AuditFailureShowsDetails(t *testing.
 			t.Fatalf("modal id = %v, want repo-delete-branch-audit-error", open.modal)
 		}
 		body := strings.Join(open.modal.body, "\n")
-		if !containsAll(body, "Remaining nodes: 1", "repo.Metadata: 1") {
+		if !containsAll(body, "Remaining nodes: 1", "artifact.Metadata: 1") {
 			t.Fatalf("audit modal body = %q", body)
 		}
 	}
@@ -604,13 +604,13 @@ func TestRepoDeleteScreen_ConfirmViewShowsLegacyRepoContext(t *testing.T) {
 	screen := newRepoDeleteScreen(newStubServiceForTUI(t)).(*repoDeleteScreen)
 	screen.SetSize(100, 32)
 	screen.phase = repoDeletePhaseConfirm
-	screen.selectedRepo = RepoDeleteOption{RepoID: "github.com/charmbracelet/x", Display: "charmbracelet/x"}
+	screen.selectedRepo = RepoDeleteOption{ArtifactID: "github.com/charmbracelet/x", Display: "charmbracelet/x"}
 	screen.selectedMode = repoDeleteScopeRepo
 	screen.preview = RepoDeletePreview{
-		RepoID:              "github.com/charmbracelet/x",
+		ArtifactID:          "github.com/charmbracelet/x",
 		LegacyUnscopedCount: 1,
 		Branches: []RepoDeleteBranch{
-			{Name: "", Display: "(legacy unscoped repo_ref)", LegacyUnscoped: true},
+			{Name: "", Display: "(legacy unscoped artifact_ref)", LegacyUnscoped: true},
 		},
 	}
 
@@ -628,7 +628,7 @@ func TestRepoDeleteScreen_LoadOptionsErrorRendersMessage(t *testing.T) {
 	screen := newRepoDeleteScreen(service).(*repoDeleteScreen)
 
 	view := stripANSI(screen.View())
-	if !containsAll(view, "Unable to load repo list", context.DeadlineExceeded.Error()) {
+	if !containsAll(view, "Unable to load artifact list", context.DeadlineExceeded.Error()) {
 		t.Fatalf("expected load error in view, got %q", view)
 	}
 }

@@ -14,11 +14,11 @@ import (
 // Storage defines the storage operations required for embedding-only runs.
 type Storage interface {
 	// LoadBlockEnrichmentInputs returns block inputs for embedding generation.
-	LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error)
+	LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.ArtifactRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error)
 	// LoadPackageEnrichmentInputs returns package inputs for embedding generation.
-	LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error)
+	LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.ArtifactRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error)
 	// LoadProjectEnrichmentInputs returns project inputs for embedding generation.
-	LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error)
+	LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.ArtifactRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error)
 	// WriteEnrichment persists embedding updates.
 	WriteEnrichment(ctx context.Context, updates []core.EnrichmentUpdate) error
 }
@@ -34,6 +34,7 @@ type Service struct {
 	storage  Storage      // storage persists embedding updates.
 	embedder Embedder     // embedder produces embeddings.
 	logger   ports.Logger // logger reports embed lifecycle events.
+	tokens   tokenCounter // tokens sizes embedding inputs before provider calls.
 }
 
 const (
@@ -45,19 +46,22 @@ const (
 
 // Request describes an embedding-only run for a snapshot.
 type Request struct {
-	RepoRef               core.RepoRef          // RepoRef scopes the embedding run.
-	RunID                 string                // RunID tags the embedding run.
-	VersionStart          int64                 // VersionStart is the snapshot to embed.
-	BlockIDs              []string              // BlockIDs lists block IDs to embed.
-	PackageIDs            []string              // PackageIDs lists package IDs to embed.
-	ProjectIDs            []string              // ProjectIDs lists project IDs to embed.
-	EmbeddingModel        string                // EmbeddingModel selects the embedding model.
-	EmbeddingDimensions   int                   // EmbeddingDimensions selects embedding size when supported.
-	EmbeddingRetryMax     int                   // EmbeddingRetryMax overrides provider retries.
-	EmbeddingBudgetCalls  int                   // EmbeddingBudgetCalls caps embedding API calls.
-	EmbeddingBudgetInputs int                   // EmbeddingBudgetInputs caps total embedding inputs.
-	Timeout               time.Duration         // Timeout bounds provider calls.
-	Progress              core.ProgressReporter // Progress reports embedding-only progress updates when configured.
+	ArtifactRef             core.ArtifactRef             // ArtifactRef scopes the embedding run.
+	RunID                   string                       // RunID tags the embedding run.
+	VersionStart            int64                        // VersionStart is the snapshot to embed.
+	BlockIDs                []string                     // BlockIDs lists block IDs to embed.
+	PackageIDs              []string                     // PackageIDs lists package IDs to embed.
+	ProjectIDs              []string                     // ProjectIDs lists project IDs to embed.
+	EmbeddingModel          string                       // EmbeddingModel selects the embedding model.
+	EmbeddingDimensions     int                          // EmbeddingDimensions selects embedding size when supported.
+	EmbeddingRetryMax       int                          // EmbeddingRetryMax overrides provider retries.
+	EmbeddingBudgetCalls    int                          // EmbeddingBudgetCalls caps embedding API calls.
+	EmbeddingBudgetInputs   int                          // EmbeddingBudgetInputs caps total embedding inputs.
+	EmbeddingMaxInputTokens int                          // EmbeddingMaxInputTokens caps one provider input before oversize handling.
+	EmbeddingChunkTokens    int                          // EmbeddingChunkTokens targets chunk size for oversized inputs.
+	EmbeddingOversizePolicy core.EmbeddingOversizePolicy // EmbeddingOversizePolicy selects chunk_average|truncate|skip behavior.
+	Timeout                 time.Duration                // Timeout bounds provider calls.
+	Progress                core.ProgressReporter        // Progress reports embedding-only progress updates when configured.
 }
 
 // NewService constructs an embedding-only service.
@@ -71,7 +75,7 @@ func NewService(storage Storage, embedder Embedder, logger ports.Logger) (*Servi
 	if logger == nil {
 		return nil, fmt.Errorf("logger is nil")
 	}
-	return &Service{storage: storage, embedder: embedder, logger: logger}, nil
+	return &Service{storage: storage, embedder: embedder, logger: logger, tokens: newTiktokenCounter()}, nil
 }
 
 // Run executes the embedding-only workflow for the requested nodes.
@@ -79,8 +83,8 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
-	if req.RepoRef.RepoID == "" || req.VersionStart == 0 {
-		return fmt.Errorf("repo_ref or version_start is empty")
+	if req.ArtifactRef.ArtifactID == "" || req.VersionStart == 0 {
+		return fmt.Errorf("artifact_ref or version_start is empty")
 	}
 	if strings.TrimSpace(req.EmbeddingModel) == "" {
 		return fmt.Errorf("embedding model is empty")
@@ -88,27 +92,27 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 
 	budget := newEmbeddingBudget(req)
 	updates := make([]core.EnrichmentUpdate, 0, len(req.BlockIDs)+len(req.PackageIDs)+len(req.ProjectIDs))
-	s.logger.Info("embedding run starting", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart)
+	s.logger.Info("embedding run starting", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart)
 
 	var blockInputs map[string]core.EnrichmentInput
 	var packageInputs map[string]core.EnrichmentInput
 	var projectInputs map[string]core.EnrichmentInput
 	if len(req.BlockIDs) > 0 {
-		inputs, err := s.storage.LoadBlockEnrichmentInputs(ctx, req.RepoRef, req.BlockIDs, req.VersionStart)
+		inputs, err := s.storage.LoadBlockEnrichmentInputs(ctx, req.ArtifactRef, req.BlockIDs, req.VersionStart)
 		if err != nil {
 			return err
 		}
 		blockInputs = inputs
 	}
 	if len(req.PackageIDs) > 0 {
-		inputs, err := s.storage.LoadPackageEnrichmentInputs(ctx, req.RepoRef, req.PackageIDs, req.VersionStart)
+		inputs, err := s.storage.LoadPackageEnrichmentInputs(ctx, req.ArtifactRef, req.PackageIDs, req.VersionStart)
 		if err != nil {
 			return err
 		}
 		packageInputs = inputs
 	}
 	if len(req.ProjectIDs) > 0 {
-		inputs, err := s.storage.LoadProjectEnrichmentInputs(ctx, req.RepoRef, req.ProjectIDs, req.VersionStart)
+		inputs, err := s.storage.LoadProjectEnrichmentInputs(ctx, req.ArtifactRef, req.ProjectIDs, req.VersionStart)
 		if err != nil {
 			return err
 		}
@@ -117,7 +121,7 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 
 	total := countEmbeddableInputs(blockInputs) + countEmbeddableInputs(packageInputs) + countEmbeddableInputs(projectInputs)
 	if total == 0 {
-		s.logger.Info("embedding run skipped", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart)
+		s.logger.Info("embedding run skipped", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart)
 		return nil
 	}
 	tracker := newProgressTracker(total)
@@ -155,7 +159,7 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 	if err := s.storage.WriteEnrichment(ctx, updates); err != nil {
 		return err
 	}
-	s.logger.Info("embedding run completed", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "updates", len(updates))
+	s.logger.Info("embedding run completed", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "updates", len(updates))
 	return nil
 }
 
@@ -209,7 +213,7 @@ func (s *Service) embedInput(ctx context.Context, req Request, input core.Enrich
 		docstringCompleteness = core.DocstringCompletenessNotApplicable
 	}
 	update := core.EnrichmentUpdate{
-		RepoRef:               req.RepoRef,
+		ArtifactRef:           req.ArtifactRef,
 		ID:                    input.ID,
 		NodeType:              input.NodeType,
 		VersionStart:          req.VersionStart,
@@ -231,10 +235,17 @@ func (s *Service) embedWithRetry(ctx context.Context, req Request, inputs []stri
 	attempts := retryAttempts(req.EmbeddingRetryMax)
 	var lastErr error
 	fields := append([]any{
-		"repo_ref", req.RepoRef.String(),
+		"artifact_ref", req.ArtifactRef.String(),
 		"run_id", req.RunID,
 		"embedding_model", req.EmbeddingModel,
 	}, logFields...)
+	resolvedInputs, plans, err := s.prepareEmbeddingInputs(req, inputs, fields)
+	if err != nil {
+		return core.EmbeddingResult{}, err
+	}
+	if len(resolvedInputs) == 0 {
+		return core.EmbeddingResult{Model: req.EmbeddingModel, Vectors: make([][]float32, len(inputs))}, nil
+	}
 	for attempt := 1; attempt <= attempts; attempt++ {
 		if attempt > 1 {
 			delay := retryDelay(attempt, retryBaseDelay, retryMaxDelay)
@@ -243,12 +254,12 @@ func (s *Service) embedWithRetry(ctx context.Context, req Request, inputs []stri
 				return core.EmbeddingResult{}, err
 			}
 		}
-		if err := budget.consume(len(inputs)); err != nil {
+		if err := budget.consume(len(resolvedInputs)); err != nil {
 			return core.EmbeddingResult{}, err
 		}
 		result, err := s.embedder.Embed(ctx, core.EmbeddingRequest{
 			Model:      req.EmbeddingModel,
-			Inputs:     inputs,
+			Inputs:     resolvedInputs,
 			Dimensions: req.EmbeddingDimensions,
 			Timeout:    req.Timeout,
 			RetryMax:   req.EmbeddingRetryMax,
@@ -258,12 +269,102 @@ func (s *Service) embedWithRetry(ctx context.Context, req Request, inputs []stri
 			s.logger.Warn("embedding request failed", append(fields, "attempt", attempt, "error", err)...)
 			continue
 		}
-		return result, nil
+		combined, err := combineResolvedEmbeddings(result, plans)
+		if err != nil {
+			return core.EmbeddingResult{}, err
+		}
+		return combined, nil
 	}
 	if lastErr != nil {
 		return core.EmbeddingResult{}, lastErr
 	}
 	return core.EmbeddingResult{}, fmt.Errorf("embedding failed with no response")
+}
+
+// prepareEmbeddingInputs resolves logical embedding inputs into provider-sized inputs.
+func (s *Service) prepareEmbeddingInputs(req Request, inputs []string, logFields []any) ([]string, []embeddingInputPlan, error) {
+	if s == nil {
+		return nil, nil, fmt.Errorf("service is nil")
+	}
+	counter := s.tokens
+	if counter == nil {
+		counter = newTiktokenCounter()
+		s.tokens = counter
+	}
+	prepared := make([]string, 0, len(inputs))
+	plans := make([]embeddingInputPlan, len(inputs))
+	for idx, input := range inputs {
+		plan, originalTokens, err := prepareEmbeddingInput(counter, req.EmbeddingModel, input, req.EmbeddingMaxInputTokens, req.EmbeddingChunkTokens, req.EmbeddingOversizePolicy)
+		if err != nil {
+			return nil, nil, err
+		}
+		if originalTokens > normalizeMaxInputTokens(req.EmbeddingMaxInputTokens) {
+			s.logOversizedEmbeddingInput(req, idx, originalTokens, plan, logFields)
+		}
+		if len(plan.Resolved) == 0 {
+			continue
+		}
+		prepared = append(prepared, plan.Resolved...)
+		plans[idx] = plan
+	}
+	return prepared, plans, nil
+}
+
+// logOversizedEmbeddingInput records how one oversized embedding input was handled.
+func (s *Service) logOversizedEmbeddingInput(req Request, index int, originalTokens int, plan embeddingInputPlan, logFields []any) {
+	if s == nil || s.logger == nil {
+		return
+	}
+	policy := normalizeOversizePolicy(req.EmbeddingOversizePolicy)
+	message := "embedding input chunked"
+	switch {
+	case len(plan.Resolved) == 0:
+		message = "embedding input skipped"
+	case policy == core.EmbeddingOversizePolicyTruncate:
+		message = "embedding input truncated"
+	case len(plan.Resolved) == 1:
+		message = "embedding input truncated"
+	}
+	fields := append([]any{
+		"embedding_model", req.EmbeddingModel,
+		"input_index", index,
+		"original_tokens", originalTokens,
+		"resolved_inputs", len(plan.Resolved),
+		"oversize_policy", policy,
+	}, logFields...)
+	s.logger.Warn(message, fields...)
+}
+
+// combineResolvedEmbeddings collapses provider-sized embeddings back into logical input vectors.
+func combineResolvedEmbeddings(result core.EmbeddingResult, plans []embeddingInputPlan) (core.EmbeddingResult, error) {
+	offset := 0
+	vectors := make([][]float32, len(plans))
+	for idx, plan := range plans {
+		switch len(plan.Resolved) {
+		case 0:
+			vectors[idx] = nil
+		case 1:
+			if offset >= len(result.Vectors) {
+				return core.EmbeddingResult{}, fmt.Errorf("embedding provider returned too few vectors")
+			}
+			vectors[idx] = cloneVector(result.Vectors[offset])
+			offset++
+		default:
+			if offset+len(plan.Resolved) > len(result.Vectors) {
+				return core.EmbeddingResult{}, fmt.Errorf("embedding provider returned too few vectors")
+			}
+			combined, err := combineEmbeddingVectors(result.Vectors[offset:offset+len(plan.Resolved)], plan.Weights)
+			if err != nil {
+				return core.EmbeddingResult{}, err
+			}
+			vectors[idx] = combined
+			offset += len(plan.Resolved)
+		}
+	}
+	if offset != len(result.Vectors) {
+		return core.EmbeddingResult{}, fmt.Errorf("embedding provider returned unexpected vector count")
+	}
+	return core.EmbeddingResult{Model: result.Model, Vectors: vectors}, nil
 }
 
 // retryAttempts returns the number of attempts based on retry settings.

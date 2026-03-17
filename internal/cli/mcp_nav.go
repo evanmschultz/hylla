@@ -9,12 +9,12 @@ import (
 
 // graphNavItem captures a flattened graph navigation node.
 type graphNavItem struct {
-	ID        string `json:"id"`
-	RepoRef   string `json:"repo_ref"`
-	Branch    string `json:"branch,omitempty"`
-	ParentID  string `json:"parent_id,omitempty"`
-	FilePath  string `json:"file_path,omitempty"`
-	BlockKind string `json:"block_kind,omitempty"`
+	ID          string `json:"id"`
+	ArtifactRef string `json:"artifact_ref"`
+	Branch      string `json:"branch,omitempty"`
+	ParentID    string `json:"parent_id,omitempty"`
+	FilePath    string `json:"file_path,omitempty"`
+	BlockKind   string `json:"block_kind,omitempty"`
 }
 
 // graphNavDedupe summarizes dedupe counts for graph navigation.
@@ -40,12 +40,12 @@ func dedupeGraphNav(raw []byte, edge string) ([]graphNavItem, graphNavDedupe, er
 		}
 		total++
 		item := graphNavItem{
-			ID:        stringField(node, "id"),
-			RepoRef:   stringField(node, "repo_ref"),
-			Branch:    stringField(node, "branch"),
-			ParentID:  stringField(node, "parent_id"),
-			FilePath:  stringField(node, "file_path"),
-			BlockKind: stringField(node, "block_kind"),
+			ID:          stringField(node, "id"),
+			ArtifactRef: stringField(node, "artifact_ref"),
+			Branch:      stringField(node, "branch"),
+			ParentID:    stringField(node, "parent_id"),
+			FilePath:    stringField(node, "file_path"),
+			BlockKind:   stringField(node, "block_kind"),
 		}
 		if item.ID != "" {
 			key := graphNavKey(item)
@@ -89,7 +89,7 @@ func dedupeGraphNav(raw []byte, edge string) ([]graphNavItem, graphNavDedupe, er
 
 // graphNavKey returns a stable dedupe key for nav items.
 func graphNavKey(item graphNavItem) string {
-	return strings.TrimSpace(item.RepoRef) + "\x00" + strings.TrimSpace(item.Branch) + "\x00" + strings.TrimSpace(item.ID)
+	return strings.TrimSpace(item.ArtifactRef) + "\x00" + strings.TrimSpace(item.Branch) + "\x00" + strings.TrimSpace(item.ID)
 }
 
 // graphNavPayload wraps the Dgraph response for graph nav.

@@ -52,8 +52,8 @@ const (
 // inspectMenuOptions captures interactive selections for inspect.
 type inspectMenuOptions struct {
 	Source     inspectSourceKind    // Source describes the repo location.
-	RepoDir    string               // RepoDir is the local repo path.
-	RepoURL    string               // RepoURL is the GitHub repo URL.
+	SourceDir  string               // SourceDir is the local repo path.
+	SourceURL  string               // SourceURL is the GitHub repo URL.
 	GraphRef   string               // GraphRef selects the Dgraph graph to ingest into.
 	DgraphAddr string               // DgraphAddr overrides the Dgraph gRPC address.
 	Enrich     bool                 // Enrich enables enrichment after ingest.
@@ -64,7 +64,7 @@ type inspectMenuOptions struct {
 
 // inspectAdvancedInput captures optional inspect overrides.
 type inspectAdvancedInput struct {
-	RepoID          string // RepoID overrides module-based detection.
+	ArtifactID      string // ArtifactID overrides module-based detection.
 	Branch          string // Branch overrides git branch detection.
 	Commit          string // Commit overrides git commit detection.
 	Ref             string // Ref selects a git ref (tag/branch/commit).
@@ -86,7 +86,7 @@ type interactivePlan struct {
 
 // menuDefaults supplies default values for interactive prompts.
 type menuDefaults struct {
-	RepoDir      string              // RepoDir is the default local repo directory.
+	SourceDir    string              // SourceDir is the default local repo directory.
 	MCP          mcpOptions          // MCP holds default MCP server settings.
 	DgraphGraphs []dgraphGraphTarget // DgraphGraphs lists selectable Dgraph graph targets.
 	MCPGraphs    []menuGraphOption   // MCPGraphs lists graph options for MCP selection.
@@ -210,7 +210,7 @@ func (r *Runner) runInteractive(ctx context.Context) error {
 func promptInteractivePlan(defaults menuDefaults) (interactivePlan, error) {
 	action := menuActionInspect
 	source := inspectSourceLocal
-	repoDir := strings.TrimSpace(defaults.RepoDir)
+	repoDir := strings.TrimSpace(defaults.SourceDir)
 	repoURL := ""
 	inspectGraphChoice := defaultInspectGraphChoice(defaults)
 	dgraphAddr := ""
@@ -386,14 +386,14 @@ func promptInteractivePlan(defaults menuDefaults) (interactivePlan, error) {
 		huh.NewGroup(
 			huh.NewInput().
 				Title("Repo ID override (optional)").
-				Value(&advancedOptions.RepoID),
+				Value(&advancedOptions.ArtifactID),
 			huh.NewInput().
 				Title("Branch override (optional)").
 				Value(&advancedOptions.Branch),
 			huh.NewInput().
 				Title("Commit override (optional)").
 				Value(&advancedOptions.Commit),
-		).Title("Advanced overrides (repo metadata)").
+		).Title("Advanced overrides (artifact metadata)").
 			Description(menuDescription(
 				"",
 				[]string{
@@ -593,8 +593,8 @@ func planFromSelections(action menuAction, source inspectSourceKind, repoDir str
 		advancedOptions = normalizeInspectAdvanced(advancedOptions)
 		plan := inspectMenuOptions{
 			Source:      source,
-			RepoDir:     repoDir,
-			RepoURL:     repoURL,
+			SourceDir:   repoDir,
+			SourceURL:   repoURL,
 			GraphRef:    graphRef,
 			DgraphAddr:  dgraphAddr,
 			Enrich:      enrich,
@@ -852,7 +852,7 @@ func defaultMenuDefaults(config core.Config) (menuDefaults, error) {
 		return menuDefaults{}, err
 	}
 	return menuDefaults{
-		RepoDir:      cwd,
+		SourceDir:    cwd,
 		MCP:          mcpDefaults,
 		DgraphGraphs: dgraphTargets,
 		MCPGraphs:    buildMenuGraphOptions(config),
@@ -967,11 +967,11 @@ func defaultInspectAdvancedInput() inspectAdvancedInput {
 // buildInspectArgs converts menu selections into inspect CLI flags.
 func buildInspectArgs(options inspectMenuOptions) []string {
 	args := make([]string, 0, 24)
-	if options.Source == inspectSourceLocal && strings.TrimSpace(options.RepoDir) != "" {
-		args = append(args, "--repo-dir", options.RepoDir)
+	if options.Source == inspectSourceLocal && strings.TrimSpace(options.SourceDir) != "" {
+		args = append(args, "--source-dir", options.SourceDir)
 	}
-	if options.Source == inspectSourceGitHub && strings.TrimSpace(options.RepoURL) != "" {
-		args = append(args, "--repo-url", options.RepoURL)
+	if options.Source == inspectSourceGitHub && strings.TrimSpace(options.SourceURL) != "" {
+		args = append(args, "--source-url", options.SourceURL)
 	}
 	if strings.TrimSpace(options.GraphRef) != "" {
 		args = append(args, "--graph", options.GraphRef)
@@ -984,8 +984,8 @@ func buildInspectArgs(options inspectMenuOptions) []string {
 	}
 	adv := options.Advanced
 	advancedActive := options.AdvancedSet || hasAdvancedStringOverrides(adv)
-	if advancedActive && strings.TrimSpace(adv.RepoID) != "" {
-		args = append(args, "--repo-id", adv.RepoID)
+	if advancedActive && strings.TrimSpace(adv.ArtifactID) != "" {
+		args = append(args, "--artifact-id", adv.ArtifactID)
 	}
 	if advancedActive && strings.TrimSpace(adv.Branch) != "" {
 		args = append(args, "--branch", adv.Branch)
@@ -1019,7 +1019,7 @@ func buildInspectArgs(options inspectMenuOptions) []string {
 
 // hasAdvancedStringOverrides reports whether string overrides are set.
 func hasAdvancedStringOverrides(options inspectAdvancedInput) bool {
-	return strings.TrimSpace(options.RepoID) != "" ||
+	return strings.TrimSpace(options.ArtifactID) != "" ||
 		strings.TrimSpace(options.Branch) != "" ||
 		strings.TrimSpace(options.Commit) != "" ||
 		strings.TrimSpace(options.Ref) != "" ||
@@ -1032,7 +1032,7 @@ func hasAdvancedStringOverrides(options inspectAdvancedInput) bool {
 
 // normalizeInspectAdvanced trims string inputs for advanced overrides.
 func normalizeInspectAdvanced(options inspectAdvancedInput) inspectAdvancedInput {
-	options.RepoID = strings.TrimSpace(options.RepoID)
+	options.ArtifactID = strings.TrimSpace(options.ArtifactID)
 	options.Branch = strings.TrimSpace(options.Branch)
 	options.Commit = strings.TrimSpace(options.Commit)
 	options.Ref = strings.TrimSpace(options.Ref)

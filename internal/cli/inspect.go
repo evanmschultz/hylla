@@ -31,9 +31,9 @@ import (
 
 // inspectOptions captures configuration for the inspect command.
 type inspectOptions struct {
-	RepoDir         string             // RepoDir is the local repo path.
-	RepoURL         string             // RepoURL is the GitHub repo URL to clone.
-	RepoID          string             // RepoID overrides module-based detection.
+	SourceDir       string             // SourceDir is the local repo path.
+	SourceURL       string             // SourceURL is the GitHub repo URL to clone.
+	ArtifactID      string             // ArtifactID overrides module-based detection.
 	Branch          string             // Branch overrides git branch detection.
 	Commit          string             // Commit overrides git commit detection.
 	Ref             string             // Ref selects a git ref (tag/branch/commit).
@@ -95,11 +95,11 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		runID = fmt.Sprintf("inspect-%s", time.Now().UTC().Format("20060102T150405Z"))
 	}
 	source, err := resolveRepoSource(repoSourceOptions{
-		RepoDir: options.RepoDir,
-		RepoURL: options.RepoURL,
-		RunID:   runID,
-		TempDir: tempBase,
-		Ctx:     ctx,
+		SourceDir: options.SourceDir,
+		SourceURL: options.SourceURL,
+		RunID:     runID,
+		TempDir:   tempBase,
+		Ctx:       ctx,
 	})
 	if err != nil {
 		return err
@@ -116,15 +116,15 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if requestedRef == "" && source.State.Ref != "" {
 		requestedRef = source.State.Ref
 	}
-	if source.RepoURL == "" && requestedRef != "" {
-		return fmt.Errorf("ref/version requires repo_url or a locally checked-out repo at that ref")
+	if source.SourceURL == "" && requestedRef != "" {
+		return fmt.Errorf("ref/version requires source_url or a locally checked-out repo at that ref")
 	}
 
 	latestRelease := ""
-	if source.RepoURL != "" {
+	if source.SourceURL != "" {
 		release, err := latestGitHubRelease(ctx, source.Owner, source.Name)
 		if err != nil {
-			r.logger.Warn("github latest release lookup failed", "err", err, "repo_url", source.RepoURL)
+			r.logger.Warn("github latest release lookup failed", "err", err, "source_url", source.SourceURL)
 		} else {
 			latestRelease = release
 		}
@@ -138,16 +138,16 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		return err
 	}
 	versioned := supportsVersionSelection(latestRelease, latestSemver)
-	if source.RepoURL != "" && strings.TrimSpace(options.Version) != "" && !versioned {
+	if source.SourceURL != "" && strings.TrimSpace(options.Version) != "" && !versioned {
 		return fmt.Errorf("version tags are not available for this repo; use --ref with a commit hash")
 	}
-	if source.RepoURL != "" && requestedRef != "" && !versioned {
+	if source.SourceURL != "" && requestedRef != "" && !versioned {
 		if !isLikelyGitHash(requestedRef) {
 			return fmt.Errorf("repo has no semver tags; use --ref with a commit hash")
 		}
 	}
 
-	if source.RepoURL != "" {
+	if source.SourceURL != "" {
 		if requestedRef == "" {
 			if !versioned {
 				if options.Interactive {
@@ -160,13 +160,13 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 					return fmt.Errorf("repo has no semver tags; provide --ref with a commit hash")
 				}
 			} else if options.Interactive {
-				selected, err := promptRepoRefSelection(latestRelease, latestSemver)
+				selected, err := promptArtifactRefSelection(latestRelease, latestSemver)
 				if err != nil {
 					return err
 				}
 				requestedRef = selected
 			} else {
-				requestedRef = defaultRepoRef(latestRelease, latestSemver)
+				requestedRef = defaultArtifactRef(latestRelease, latestSemver)
 			}
 		} else if options.Interactive && versioned && latestRelease != "" && latestRelease != requestedRef {
 			useLatest, err := promptUseLatestRelease(latestRelease, requestedRef)
@@ -196,22 +196,27 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		return err
 	}
 	repoRoot = effectiveRepoRoot
-	repoID := resolveRepoID(repoRoot, options.RepoID, source.RepoID, r.logger)
+	sourceID := strings.TrimSpace(source.SourceID)
+	artifactID := resolveArtifactID(repoRoot, options.ArtifactID, sourceID, r.logger)
+	identity := deriveArtifactIdentity(source, artifactID, repoRoot)
 	inspectLogger := r.logger
 	if inspectLogger != nil {
-		fields := make([]any, 0, 4)
+		fields := make([]any, 0, 6)
 		if requestedRef != "" {
 			fields = append(fields, "selected_ref", requestedRef)
 		}
-		if repoID != "" {
-			fields = append(fields, "repo_id", repoID)
+		if sourceID != "" {
+			fields = append(fields, "source_id", sourceID)
+		}
+		if artifactID != "" {
+			fields = append(fields, "artifact_id", artifactID)
 		}
 		if len(fields) > 0 {
 			inspectLogger = inspectLogger.With(fields...)
 		}
 	}
 	if requestedRef != "" {
-		if err := updateTempRepoState(source.TempDir, source.State, repoID, requestedRef, options.Commit); err != nil {
+		if err := updateTempArtifactState(source.TempDir, source.State, artifactID, requestedRef, options.Commit); err != nil {
 			return err
 		}
 	}
@@ -234,16 +239,16 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if err != nil {
 		return err
 	}
-	branch, err := resolveRepoBranch(ctx, storage, repoID, options.Branch, detectedBranch, inspectLogger)
+	branch, err := resolveArtifactBranch(ctx, storage, artifactID, options.Branch, detectedBranch, inspectLogger)
 	if err != nil {
 		return err
 	}
 
-	repoRef := core.RepoRef{RepoID: repoID, Branch: branch}
+	artifactRef := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
 	if inspectLogger != nil {
-		inspectLogger = inspectLogger.With("repo_ref", repoRef.String())
+		inspectLogger = inspectLogger.With("artifact_ref", artifactRef.String())
 	}
-	metadata, metadataExists, err := storage.LoadRepoMetadata(ctx, repoRef)
+	metadata, metadataExists, err := storage.LoadArtifactMetadata(ctx, artifactRef)
 	if err != nil {
 		return err
 	}
@@ -254,22 +259,22 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if options.Enrich {
 		mode = core.EnrichmentModeFull
 	}
-	bootstrapResult, err := tryBootstrapBranchBaseline(ctx, repoRoot, storage, target.Addr, inspectLogger, repoRef, commit, metadataExists)
+	bootstrapResult, err := tryBootstrapBranchBaseline(ctx, repoRoot, storage, target.Addr, inspectLogger, artifactRef, commit, metadataExists)
 	if err != nil {
 		return err
 	}
 	if bootstrapResult.Applied {
-		metadata, metadataExists, err = storage.LoadRepoMetadata(ctx, repoRef)
+		metadata, metadataExists, err = storage.LoadArtifactMetadata(ctx, artifactRef)
 		if err != nil {
 			return err
 		}
 		if !metadataExists {
-			return fmt.Errorf("branch bootstrap did not materialize metadata for %s", repoRef.String())
+			return fmt.Errorf("branch bootstrap did not materialize metadata for %s", artifactRef.String())
 		}
 		if shouldNoOpAfterBranchBootstrap(metadata, mode, commit) {
 			inspectLogger.Info(
 				"inspect noop after branch bootstrap",
-				"repo_ref", repoRef.String(),
+				"artifact_ref", artifactRef.String(),
 				"commit", commit,
 				"source", bootstrapResult.SourceRef.String(),
 				"base_commit", bootstrapResult.BaseCommit,
@@ -282,14 +287,18 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if resumeSnapshot, ok := resumeSnapshotForIncompleteFullEnrichment(metadata, mode, commit); ok {
 		inspectLogger.Info(
 			"resuming inspect enrichment for previously ingested commit",
-			"repo_ref", repoRef.String(),
+			"artifact_ref", artifactRef.String(),
 			"commit", commit,
 			"ingest_snapshot", resumeSnapshot,
 			"enrichment_status", metadata.EnrichmentStatus,
 		)
 		req := structural.Request{
-			RepoRef: repoRef,
-			RunID:   runID,
+			ArtifactRef:  artifactRef,
+			SourceID:     identity.SourceID,
+			SourceKind:   identity.SourceKind,
+			ArtifactKind: identity.ArtifactKind,
+			Language:     identity.Language,
+			RunID:        runID,
 			Version: core.VersionInterval{
 				Start: resumeSnapshot,
 				End:   maxInt64(),
@@ -299,7 +308,13 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		if err := r.runInspectEnrichment(ctx, req, core.StructuralBatch{}, options, target, storage, true, true, inspectLogger); err != nil {
 			return err
 		}
-		if _, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
+		if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, repoIngestUpdate{
+			SourceID:             identity.SourceID,
+			SourceKind:           identity.SourceKind,
+			SourceURL:            identity.SourceURL,
+			ArtifactKind:         identity.ArtifactKind,
+			ArtifactSubpath:      identity.ArtifactSubpath,
+			Language:             identity.Language,
 			LastEnrichmentCommit: commit,
 		}); err != nil {
 			return err
@@ -318,7 +333,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	}
 
 	diffClient := gogit.New()
-	plan, err := planStructuralIngest(ctx, repoRoot, repoRef, commit, metadata, storage, diffClient)
+	plan, err := planStructuralIngest(ctx, repoRoot, artifactRef, commit, metadata, storage, diffClient)
 	if err != nil {
 		return err
 	}
@@ -328,8 +343,13 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	}
 	activateAfterIngest := !backfillIngest
 	req := structural.Request{
-		RepoRef: repoRef,
-		RunID:   runID,
+		ArtifactRef:  artifactRef,
+		SourceID:     identity.SourceID,
+		SourceKind:   identity.SourceKind,
+		ArtifactKind: identity.ArtifactKind,
+		Language:     identity.Language,
+		FullSnapshot: plan.FromRev == "",
+		RunID:        runID,
 		Version: core.VersionInterval{
 			Start: plan.VersionStart,
 			End:   maxInt64(),
@@ -390,13 +410,19 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		}
 	}
 	if plan.Snapshot == 0 && !plan.RunStructural {
-		return fmt.Errorf("no structural snapshot available for %s", repoRef.String())
+		return fmt.Errorf("no structural snapshot available for %s", artifactRef.String())
 	}
-	versionInfo, err := buildRepoVersionInfo(ctx, repoRoot, repoID, commit, latestTag, latestRelease)
+	versionInfo, err := buildRepoVersionInfo(ctx, repoRoot, artifactID, commit, latestTag, latestRelease)
 	if err != nil {
 		return err
 	}
-	if _, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
+	if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, repoIngestUpdate{
+		SourceID:             identity.SourceID,
+		SourceKind:           identity.SourceKind,
+		SourceURL:            identity.SourceURL,
+		ArtifactKind:         identity.ArtifactKind,
+		ArtifactSubpath:      identity.ArtifactSubpath,
+		Language:             identity.Language,
 		Snapshot:             plan.Snapshot,
 		LedgerEntry:          &core.SnapshotEntry{VersionInt: plan.Snapshot, Commit: commit},
 		LastStructuralCommit: commit,
@@ -412,7 +438,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		now := time.Now().UTC()
 		if activateAfterIngest {
 			if err := activateSnapshot(ctx, storage, target.Addr, inspectLogger, activation.ActivateRequest{
-				RepoRef:       repoRef,
+				ArtifactRef:   artifactRef,
 				RunID:         runID,
 				VersionStart:  plan.Snapshot,
 				TargetCommit:  commit,
@@ -422,12 +448,12 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 				return err
 			}
 		} else if strings.TrimSpace(runID) != "" {
-			if err := storage.ClearRunID(ctx, repoRef, runID); err != nil {
+			if err := storage.ClearRunID(ctx, artifactRef, runID); err != nil {
 				return err
 			}
 		}
 		if activateAfterIngest {
-			if _, err := updateRepoEnrichmentMetadata(ctx, storage, repoRef, repoEnrichmentUpdate{
+			if _, err := updateRepoEnrichmentMetadata(ctx, storage, artifactRef, repoEnrichmentUpdate{
 				Mode:           core.EnrichmentModeStructuralOnly,
 				Status:         core.EnrichmentStatusSkipped,
 				StartedAt:      now,
@@ -444,7 +470,13 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if err != nil {
 		return err
 	}
-	if _, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
+	if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, repoIngestUpdate{
+		SourceID:             identity.SourceID,
+		SourceKind:           identity.SourceKind,
+		SourceURL:            identity.SourceURL,
+		ArtifactKind:         identity.ArtifactKind,
+		ArtifactSubpath:      identity.ArtifactSubpath,
+		Language:             identity.Language,
 		LastEnrichmentCommit: commit,
 	}); err != nil {
 		return err
@@ -454,7 +486,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 }
 
 // shouldNoOpAfterBranchBootstrap reports whether a copied branch lineage already satisfies the requested inspect work.
-func shouldNoOpAfterBranchBootstrap(metadata core.RepoMetadata, mode string, commit string) bool {
+func shouldNoOpAfterBranchBootstrap(metadata core.ArtifactMetadata, mode string, commit string) bool {
 	if !metadataHasStructuralCommit(metadata, commit) {
 		return false
 	}
@@ -551,9 +583,9 @@ func parseInspectArgs(args []string) (inspectOptions, error) {
 	var options inspectOptions
 	fs := flag.NewFlagSet("inspect", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(&options.RepoDir, "repo-dir", "", "Path to the repository root (default: cwd)")
-	fs.StringVar(&options.RepoURL, "repo-url", "", "GitHub repo URL to ingest (https://github.com/org/repo.git)")
-	fs.StringVar(&options.RepoID, "repo-id", "", "Repo ID override (default: go.mod module path)")
+	fs.StringVar(&options.SourceDir, "source-dir", "", "Path to the source root (default: cwd)")
+	fs.StringVar(&options.SourceURL, "source-url", "", "GitHub source URL to ingest (https://github.com/org/repo.git)")
+	fs.StringVar(&options.ArtifactID, "artifact-id", "", "Artifact ID override (default: module path)")
 	fs.StringVar(&options.Branch, "branch", "", "Branch name override (default: git branch or main)")
 	fs.StringVar(&options.Commit, "commit", "", "Commit hash override (default: git HEAD)")
 	fs.StringVar(&options.Ref, "ref", "", "Git ref override (tag/branch/commit)")
@@ -1066,7 +1098,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	summaryModel := resolveSummaryModel(options, r.config)
 	embeddingModel := resolveEmbeddingModel(options, r.config)
 	enrichmentStart := time.Now().UTC()
-	if _, err := updateRepoEnrichmentMetadata(ctx, storage, req.RepoRef, repoEnrichmentUpdate{
+	if _, err := updateRepoEnrichmentMetadata(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
 		Mode:           core.EnrichmentModeFull,
 		Status:         core.EnrichmentStatusRunning,
 		StartedAt:      enrichmentStart,
@@ -1102,19 +1134,19 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		return fmt.Errorf("enrichment service: %w", err)
 	}
 
-	blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(ctx, storage, req.RepoRef, req.Version.Start, batch, allowSnapshotFallback)
+	blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(ctx, storage, req.ArtifactRef, req.Version.Start, batch, allowSnapshotFallback)
 	if err != nil {
 		return err
 	}
 	if err := service.CreateTasks(ctx, enrichment.CreateTasksRequest{
-		RepoRef:      req.RepoRef,
+		ArtifactRef:  req.ArtifactRef,
 		RunID:        req.RunID,
 		VersionStart: req.Version.Start,
 		BlockIDs:     blockIDs,
 		PackageIDs:   packageIDs,
 		ProjectIDs:   projectIDs,
 	}); err != nil {
-		r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.RepoRef, repoEnrichmentUpdate{
+		r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
 			Mode:           core.EnrichmentModeFull,
 			Status:         core.EnrichmentStatusFailed,
 			Error:          err,
@@ -1124,27 +1156,30 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		})
 		return fmt.Errorf("create enrichment tasks: %w", err)
 	}
-	logger.Info("running inspect enrichment", "repo_ref", req.RepoRef.String(), "run_id", req.RunID)
+	logger.Info("running inspect enrichment", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID)
 	if err := service.Run(ctx, enrichment.Request{
-		RepoRef:               req.RepoRef,
-		RunID:                 req.RunID,
-		VersionStart:          req.Version.Start,
-		SummaryProvider:       summaryProvider,
-		SummaryInterface:      summaryInterface,
-		SummaryVersion:        r.config.Enrichment.Version,
-		SummaryModel:          summaryModel,
-		SummaryMaxTokens:      r.config.Enrichment.MaxTokens,
-		SummaryTemperature:    r.config.Enrichment.Temperature,
-		SummaryRetryMax:       r.config.Enrichment.RetryMax,
-		SummaryBudgetCalls:    r.config.Enrichment.BudgetCalls,
-		EmbeddingModel:        embeddingModel,
-		EmbeddingDimensions:   r.config.Embedding.Dimensions,
-		EmbeddingRetryMax:     r.config.Embedding.RetryMax,
-		EmbeddingBudgetCalls:  r.config.Embedding.BudgetCalls,
-		EmbeddingBudgetInputs: r.config.Embedding.BudgetInputs,
-		Timeout:               resolveTimeout(r.config),
+		ArtifactRef:             req.ArtifactRef,
+		RunID:                   req.RunID,
+		VersionStart:            req.Version.Start,
+		SummaryProvider:         summaryProvider,
+		SummaryInterface:        summaryInterface,
+		SummaryVersion:          r.config.Enrichment.Version,
+		SummaryModel:            summaryModel,
+		SummaryMaxTokens:        r.config.Enrichment.MaxTokens,
+		SummaryTemperature:      r.config.Enrichment.Temperature,
+		SummaryRetryMax:         r.config.Enrichment.RetryMax,
+		SummaryBudgetCalls:      r.config.Enrichment.BudgetCalls,
+		EmbeddingModel:          embeddingModel,
+		EmbeddingDimensions:     r.config.Embedding.Dimensions,
+		EmbeddingRetryMax:       r.config.Embedding.RetryMax,
+		EmbeddingBudgetCalls:    r.config.Embedding.BudgetCalls,
+		EmbeddingBudgetInputs:   r.config.Embedding.BudgetInputs,
+		EmbeddingMaxInputTokens: r.config.Embedding.MaxInputTokens,
+		EmbeddingChunkTokens:    r.config.Embedding.ChunkTokens,
+		EmbeddingOversizePolicy: r.config.Embedding.OversizePolicy,
+		Timeout:                 resolveTimeout(r.config),
 	}); err != nil {
-		r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.RepoRef, repoEnrichmentUpdate{
+		r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
 			Mode:           core.EnrichmentModeFull,
 			Status:         core.EnrichmentStatusFailed,
 			Error:          err,
@@ -1157,14 +1192,14 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	activationNow := time.Now().UTC()
 	if activateAfterIngest {
 		if err := activateSnapshot(ctx, storage, target.Addr, logger, activation.ActivateRequest{
-			RepoRef:       req.RepoRef,
+			ArtifactRef:   req.ArtifactRef,
 			RunID:         req.RunID,
 			VersionStart:  req.Version.Start,
 			TargetCommit:  req.Commit,
-			DefaultBranch: req.RepoRef.Branch,
+			DefaultBranch: req.ArtifactRef.Branch,
 			Now:           activationNow,
 		}); err != nil {
-			r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.RepoRef, repoEnrichmentUpdate{
+			r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
 				Mode:           core.EnrichmentModeFull,
 				Status:         core.EnrichmentStatusFailed,
 				Error:          err,
@@ -1175,8 +1210,8 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 			return err
 		}
 	} else if strings.TrimSpace(req.RunID) != "" {
-		if err := storage.ClearRunID(ctx, req.RepoRef, req.RunID); err != nil {
-			r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.RepoRef, repoEnrichmentUpdate{
+		if err := storage.ClearRunID(ctx, req.ArtifactRef, req.RunID); err != nil {
+			r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
 				Mode:           core.EnrichmentModeFull,
 				Status:         core.EnrichmentStatusFailed,
 				Error:          err,
@@ -1187,7 +1222,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 			return err
 		}
 	}
-	if _, err := updateRepoEnrichmentMetadata(ctx, storage, req.RepoRef, repoEnrichmentUpdate{
+	if _, err := updateRepoEnrichmentMetadata(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
 		Mode:           core.EnrichmentModeFull,
 		Model:          &modelMeta,
 		EmbeddingModel: embeddingModel,
@@ -1201,7 +1236,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 }
 
 // updateRepoEnrichmentMetadataBestEffort updates enrichment metadata even when the primary run context has been canceled.
-func (r *Runner) updateRepoEnrichmentMetadataBestEffort(ctx context.Context, storage ports.StoragePort, repoRef core.RepoRef, update repoEnrichmentUpdate) {
+func (r *Runner) updateRepoEnrichmentMetadataBestEffort(ctx context.Context, storage ports.StoragePort, repoRef core.ArtifactRef, update repoEnrichmentUpdate) {
 	if r == nil || storage == nil {
 		return
 	}
@@ -1215,7 +1250,7 @@ func (r *Runner) updateRepoEnrichmentMetadataBestEffort(ctx context.Context, sto
 		if r.logger != nil {
 			r.logger.Warn(
 				"inspect enrichment metadata update failed",
-				"repo_ref", repoRef.String(),
+				"artifact_ref", repoRef.String(),
 				"status", update.Status,
 				"err", err,
 			)

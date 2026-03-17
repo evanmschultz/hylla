@@ -232,13 +232,13 @@ func TestBuildRepoVersionInfo_PseudoVersionBetweenSemverTags(t *testing.T) {
 // TestDefaultRepoRef verifies the default ref selection order.
 func TestDefaultRepoRef(t *testing.T) {
 	t.Parallel()
-	if got := defaultRepoRef("v1.2.3", "v1.2.0"); got != "v1.2.3" {
+	if got := defaultArtifactRef("v1.2.3", "v1.2.0"); got != "v1.2.3" {
 		t.Fatalf("expected v1.2.3, got %q", got)
 	}
-	if got := defaultRepoRef("", "v1.2.0"); got != "v1.2.0" {
+	if got := defaultArtifactRef("", "v1.2.0"); got != "v1.2.0" {
 		t.Fatalf("expected v1.2.0, got %q", got)
 	}
-	if got := defaultRepoRef("", ""); got != "HEAD" {
+	if got := defaultArtifactRef("", ""); got != "HEAD" {
 		t.Fatalf("expected HEAD, got %q", got)
 	}
 }

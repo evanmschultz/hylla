@@ -97,7 +97,7 @@ func (s *Storage) WriteEnrichment(ctx context.Context, updates []core.Enrichment
 }
 
 // LoadBlockEnrichmentInputs returns enrichment inputs for block IDs at the snapshot.
-func (s *Storage) LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error) {
+func (s *Storage) LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.ArtifactRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error) {
 	if s == nil {
 		return nil, fmt.Errorf("storage is nil")
 	}
@@ -131,7 +131,7 @@ func (s *Storage) LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.Re
 }
 
 // LoadPackageEnrichmentInputs returns enrichment inputs for package IDs at the snapshot.
-func (s *Storage) LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error) {
+func (s *Storage) LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.ArtifactRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error) {
 	if s == nil {
 		return nil, fmt.Errorf("storage is nil")
 	}
@@ -156,7 +156,7 @@ func (s *Storage) LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.
 }
 
 // LoadProjectEnrichmentInputs returns enrichment inputs for project IDs at the snapshot.
-func (s *Storage) LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error) {
+func (s *Storage) LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.ArtifactRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error) {
 	if s == nil {
 		return nil, fmt.Errorf("storage is nil")
 	}
@@ -180,7 +180,7 @@ func (s *Storage) LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.
 }
 
 // LookupEnrichmentSnapshots returns prior enrichment data for the IDs at the snapshot.
-func (s *Storage) LookupEnrichmentSnapshots(ctx context.Context, repoRef core.RepoRef, ids []string, snapshot int64, nodeType core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error) {
+func (s *Storage) LookupEnrichmentSnapshots(ctx context.Context, repoRef core.ArtifactRef, ids []string, snapshot int64, nodeType core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error) {
 	if s == nil {
 		return nil, fmt.Errorf("storage is nil")
 	}
@@ -233,10 +233,10 @@ func dgraphTypeForNode(nodeType core.EnrichmentNodeType) (string, error) {
 }
 
 // buildEnrichmentQuery builds a filtered DQL query for enrichment nodes.
-func buildEnrichmentQuery(repoRef core.RepoRef, ids []string, snapshot int64, typeName string, fields []string) string {
+func buildEnrichmentQuery(repoRef core.ArtifactRef, ids []string, snapshot int64, typeName string, fields []string) string {
 	filter := []string{
 		fmt.Sprintf("type(%s)", typeName),
-		repoBranchFilter(repoRef),
+		artifactBranchFilter(repoRef),
 	}
 	if snapshot != 0 {
 		filter = append(filter, fmt.Sprintf("le(version_start, %d) AND ge(version_end, %d)", snapshot, snapshot))
@@ -254,10 +254,10 @@ func buildEnrichmentQuery(repoRef core.RepoRef, ids []string, snapshot int64, ty
 		}
 	}
 	return fmt.Sprintf(`{
-  nodes(func: eq(repo_ref, %q)) @filter(%s) {
+  nodes(func: eq(artifact_ref, %q)) @filter(%s) {
     %s
   }
-}`, repoRefValue(repoRef), joinFilterClauses(filter...), strings.Join(fields, "\n    "))
+}`, artifactRefValue(repoRef), joinFilterClauses(filter...), strings.Join(fields, "\n    "))
 }
 
 // decodeBlockInputs converts Dgraph JSON into enrichment inputs for blocks.
@@ -438,12 +438,12 @@ func (s *Storage) lookupUIDs(ctx context.Context, updates []core.EnrichmentUpdat
 	}
 	ids := make([]string, 0, len(updates))
 	var (
-		repoRef  core.RepoRef
+		repoRef  core.ArtifactRef
 		snapshot int64
 	)
 	for _, update := range updates {
-		if repoRef.RepoID == "" {
-			repoRef = update.RepoRef
+		if repoRef.ArtifactID == "" {
+			repoRef = update.ArtifactRef
 		}
 		if snapshot == 0 {
 			snapshot = update.VersionStart
@@ -452,7 +452,7 @@ func (s *Storage) lookupUIDs(ctx context.Context, updates []core.EnrichmentUpdat
 			ids = append(ids, update.ID)
 		}
 	}
-	if repoRef.RepoID == "" || snapshot == 0 || len(ids) == 0 {
+	if repoRef.ArtifactID == "" || snapshot == 0 || len(ids) == 0 {
 		return map[string]string{}, nil
 	}
 	query := buildUIDQuery(repoRef, ids, snapshot, typeName)
@@ -484,7 +484,7 @@ func (s *Storage) lookupUIDs(ctx context.Context, updates []core.EnrichmentUpdat
 }
 
 // buildUIDQuery builds a DQL query to fetch UIDs for IDs at a snapshot.
-func buildUIDQuery(repoRef core.RepoRef, ids []string, snapshot int64, typeName string) string {
+func buildUIDQuery(repoRef core.ArtifactRef, ids []string, snapshot int64, typeName string) string {
 	parts := make([]string, 0, len(ids))
 	for _, id := range ids {
 		if strings.TrimSpace(id) == "" {
@@ -494,7 +494,7 @@ func buildUIDQuery(repoRef core.RepoRef, ids []string, snapshot int64, typeName 
 	}
 	filter := []string{
 		fmt.Sprintf("type(%s)", typeName),
-		repoBranchFilter(repoRef),
+		artifactBranchFilter(repoRef),
 	}
 	if snapshot != 0 {
 		filter = append(filter, fmt.Sprintf("le(version_start, %d) AND ge(version_end, %d)", snapshot, snapshot))
@@ -503,11 +503,11 @@ func buildUIDQuery(repoRef core.RepoRef, ids []string, snapshot int64, typeName 
 		filter = append(filter, fmt.Sprintf("(%s)", strings.Join(parts, " OR ")))
 	}
 	return fmt.Sprintf(`{
-  nodes(func: eq(repo_ref, %q)) @filter(%s) {
+  nodes(func: eq(artifact_ref, %q)) @filter(%s) {
     uid
     id
   }
-}`, repoRefValue(repoRef), joinFilterClauses(filter...))
+}`, artifactRefValue(repoRef), joinFilterClauses(filter...))
 }
 
 // writeVector marshals a float32 vector and writes it as a string predicate.

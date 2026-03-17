@@ -32,8 +32,8 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 	server.AddTool(mcp.NewTool("hylla.dql.query",
 		mcp.WithDescription("Run ad-hoc DQL queries (guardrailed; no mutations)."),
 		mcp.WithString("query", mcp.Required(), mcp.Description("DQL query")),
-		mcp.WithString("repo_ref", mcp.Description("Repo ref for enrichment checks (repo_id or repo_id@branch)")),
-		mcp.WithString("branch", mcp.Description("Optional branch override for repo_ref scope")),
+		mcp.WithString("artifact_ref", mcp.Description("Artifact ref for enrichment checks (artifact_id or artifact_id@branch)")),
+		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 		mcp.WithObject("vars",
 			// Keep schema broad here for cross-client compatibility; handler binding
@@ -42,17 +42,17 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		),
 	), s.handleDQLQuery)
 
-	server.AddTool(mcp.NewTool("hylla.repo.overview",
-		mcp.WithDescription("Summarize repo metadata with example nodes."),
-		mcp.WithString("repo_ref", mcp.Required(), mcp.Description("Repo ref (repo_id or repo_id@branch)")),
-		mcp.WithString("branch", mcp.Description("Optional branch override for repo_ref scope")),
+	server.AddTool(mcp.NewTool("hylla.artifact.overview",
+		mcp.WithDescription("Summarize artifact metadata with example nodes."),
+		mcp.WithString("artifact_ref", mcp.Required(), mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
+		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 		mcp.WithNumber("limit", mcp.Description("Max items per section")),
 		mcp.WithBoolean("include_summary", mcp.Description("Include summaries in results")),
 	), s.handleRepoOverview)
 
-	server.AddTool(mcp.NewTool("hylla.repo.list",
-		mcp.WithDescription("List repo refs available in the selected graph."),
+	server.AddTool(mcp.NewTool("hylla.artifact.list",
+		mcp.WithDescription("List artifact refs available in the selected graph."),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 		mcp.WithNumber("limit", mcp.Description("Max repos to return")),
 	), s.handleRepoList)
@@ -74,8 +74,8 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("embedding_model", mcp.Description("Optional embedding model override")),
 		mcp.WithString("node_type", mcp.Description("block|package|project|any"), mcp.Enum("block", "package", "project", "any")),
 		mcp.WithNumber("limit", mcp.Description("Max results per type")),
-		mcp.WithString("repo_ref", mcp.Description("Repo ref (repo_id or repo_id@branch)")),
-		mcp.WithString("branch", mcp.Description("Optional branch override for repo_ref scope")),
+		mcp.WithString("artifact_ref", mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
+		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleSearch)
 
@@ -88,8 +88,8 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		),
 		mcp.WithString("node_type", mcp.Description("block|package|project|any"), mcp.Enum("block", "package", "project", "any")),
 		mcp.WithNumber("limit", mcp.Description("Max results per type")),
-		mcp.WithString("repo_ref", mcp.Description("Repo ref (repo_id or repo_id@branch)")),
-		mcp.WithString("branch", mcp.Description("Optional branch override for repo_ref scope")),
+		mcp.WithString("artifact_ref", mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
+		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleKeywordSearch)
 
@@ -101,15 +101,15 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("embedding_model", mcp.Description("Optional embedding model override")),
 		mcp.WithString("node_type", mcp.Description("block|package|project|any"), mcp.Enum("block", "package", "project", "any")),
 		mcp.WithNumber("limit", mcp.Description("Max results per type")),
-		mcp.WithString("repo_ref", mcp.Description("Repo ref (repo_id or repo_id@branch)")),
-		mcp.WithString("branch", mcp.Description("Optional branch override for repo_ref scope")),
+		mcp.WithString("artifact_ref", mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
+		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleVectorSearch)
 
 	server.AddTool(mcp.NewTool("hylla.refs.find",
 		mcp.WithDescription("Find inbound/outbound references for a node."),
-		mcp.WithString("repo_ref", mcp.Required(), mcp.Description("Repo ref (repo_id or repo_id@branch)")),
-		mcp.WithString("branch", mcp.Description("Optional branch override for repo_ref scope")),
+		mcp.WithString("artifact_ref", mcp.Required(), mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
+		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
 		mcp.WithString("node_id", mcp.Required(), mcp.Description("Stable node ID")),
 		mcp.WithString("node_type", mcp.Description("block|package"), mcp.Enum("block", "package")),
 		mcp.WithString("direction", mcp.Description("inbound|outbound"), mcp.Enum("inbound", "outbound")),
@@ -119,8 +119,8 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 
 	server.AddTool(mcp.NewTool("hylla.graph.nav",
 		mcp.WithDescription("Traverse graph edges with recursion."),
-		mcp.WithString("repo_ref", mcp.Required(), mcp.Description("Repo ref (repo_id or repo_id@branch)")),
-		mcp.WithString("branch", mcp.Description("Optional branch override for repo_ref scope")),
+		mcp.WithString("artifact_ref", mcp.Required(), mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
+		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
 		mcp.WithString("node_id", mcp.Required(), mcp.Description("Stable node ID")),
 		mcp.WithString("edge", mcp.Required(), mcp.Description("Edge to traverse"), mcp.Enum("contains", "depends_on", "depends_on_package", "defines_value_of")),
 		mcp.WithString("direction", mcp.Description("inbound|outbound"), mcp.Enum("inbound", "outbound")),
@@ -131,18 +131,18 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 
 	server.AddTool(mcp.NewTool("hylla.node.full",
 		mcp.WithDescription("Expand a node with all predicates and reverse edges."),
-		mcp.WithString("repo_ref", mcp.Required(), mcp.Description("Repo ref (repo_id or repo_id@branch)")),
-		mcp.WithString("branch", mcp.Description("Optional branch override for repo_ref scope")),
+		mcp.WithString("artifact_ref", mcp.Required(), mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
+		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
 		mcp.WithString("node_id", mcp.Required(), mcp.Description("Stable node ID")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 		mcp.WithNumber("limit", mcp.Description("Max reverse edges")),
 	), s.handleNodeFull)
 
 	server.AddTool(mcp.NewTool("hylla.ingest",
-		mcp.WithDescription("Ingest a repo snapshot (structural or enrichment modes)."),
-		mcp.WithString("repo_dir", mcp.Description("Local repo path to ingest")),
-		mcp.WithString("repo_url", mcp.Description("GitHub repo URL to ingest (https://github.com/org/repo.git)")),
-		mcp.WithString("repo_id", mcp.Description("Override repo_id (default: module path)")),
+		mcp.WithDescription("Ingest a source snapshot into one artifact graph (structural or enrichment modes)."),
+		mcp.WithString("source_dir", mcp.Description("Local source path to ingest")),
+		mcp.WithString("source_url", mcp.Description("GitHub source URL to ingest (https://github.com/org/repo.git)")),
+		mcp.WithString("artifact_id", mcp.Description("Override artifact_id (default: module path)")),
 		mcp.WithString("branch", mcp.Description("Override git branch")),
 		mcp.WithString("commit", mcp.Description("Override git commit hash")),
 		mcp.WithString("ref", mcp.Description("Git ref to checkout (tag/branch/commit)")),
@@ -231,12 +231,12 @@ func (s *mcpServer) handleDQLQuery(ctx context.Context, req mcp.CallToolRequest)
 	}
 	needs := detectQueryNeeds(args.Query)
 	if needs.requiresMetadata() {
-		repoRef, err := parseScopedRepoRef(args.RepoRef, args.Branch)
+		repoRef, err := parseScopedRepoRef(args.ArtifactRef, args.Branch)
 		if err != nil {
 			return toolError(err)
 		}
-		if repoRef.RepoID == "" {
-			return toolError(fmt.Errorf("repo_ref is required for summary/embedding queries"))
+		if repoRef.ArtifactID == "" {
+			return toolError(fmt.Errorf("artifact_ref is required for summary/embedding queries"))
 		}
 		repoRef, err = s.resolveScopedRepoRef(ctx, graph, repoRef)
 		if err != nil {
@@ -256,7 +256,7 @@ func (s *mcpServer) handleDQLQuery(ctx context.Context, req mcp.CallToolRequest)
 	})
 }
 
-// handleRepoOverview returns a high-level repo summary.
+// handleRepoOverview returns a high-level artifact summary.
 func (s *mcpServer) handleRepoOverview(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if s == nil {
 		return toolError(fmt.Errorf("mcp server is nil"))
@@ -265,7 +265,7 @@ func (s *mcpServer) handleRepoOverview(ctx context.Context, req mcp.CallToolRequ
 	if err := req.BindArguments(&args); err != nil {
 		return toolError(fmt.Errorf("parse arguments: %w", err))
 	}
-	repoRef, err := parseScopedRepoRef(args.RepoRef, args.Branch)
+	repoRef, err := parseScopedRepoRef(args.ArtifactRef, args.Branch)
 	if err != nil {
 		return toolError(err)
 	}
@@ -305,9 +305,9 @@ func (s *mcpServer) handleRepoOverview(ctx context.Context, req mcp.CallToolRequ
 	})
 }
 
-// repoListItem captures one repo row returned by hylla.repo.list.
+// repoListItem captures one artifact row returned by hylla.artifact.list.
 type repoListItem struct {
-	RepoRef          string `json:"repo_ref"`                    // RepoRef is the repo-level identifier.
+	ArtifactRef      string `json:"artifact_ref"`                // ArtifactRef is the artifact-level identifier.
 	Branch           string `json:"branch,omitempty"`            // Branch is the git branch for this row.
 	CurrentSnapshot  int64  `json:"current_snapshot,omitempty"`  // CurrentSnapshot is the activated snapshot number.
 	IngestSnapshot   int64  `json:"ingest_snapshot,omitempty"`   // IngestSnapshot is the latest structural snapshot.
@@ -319,7 +319,7 @@ type repoListItem struct {
 	Source           string `json:"source"`                      // Source identifies the query source backing this row.
 }
 
-// handleRepoList returns a deterministic list of repo refs in the selected graph.
+// handleRepoList returns a deterministic list of artifact refs in the selected graph.
 func (s *mcpServer) handleRepoList(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if s == nil {
 		return toolError(fmt.Errorf("mcp server is nil"))
@@ -349,7 +349,7 @@ func (s *mcpServer) handleRepoList(ctx context.Context, req mcp.CallToolRequest)
 	if err != nil {
 		return toolError(err)
 	}
-	source := "repo.Metadata"
+	source := "artifact.Metadata"
 	var projectsRaw []byte
 	if len(repos) == 0 {
 		projectsRaw, err = storage.Query(ctx, buildRepoListProjectFallbackQuery(limit), nil)
@@ -363,8 +363,8 @@ func (s *mcpServer) handleRepoList(ctx context.Context, req mcp.CallToolRequest)
 		source = "code.Project"
 	}
 	sort.Slice(repos, func(i, j int) bool {
-		if repos[i].RepoRef != repos[j].RepoRef {
-			return repos[i].RepoRef < repos[j].RepoRef
+		if repos[i].ArtifactRef != repos[j].ArtifactRef {
+			return repos[i].ArtifactRef < repos[j].ArtifactRef
 		}
 		if repos[i].Branch != repos[j].Branch {
 			return repos[i].Branch < repos[j].Branch
@@ -378,12 +378,12 @@ func (s *mcpServer) handleRepoList(ctx context.Context, req mcp.CallToolRequest)
 		"graph_ref": graph.name,
 		"count":     len(repos),
 		"source":    source,
-		"repos":     repos,
+		"artifacts": repos,
 	}
 	return toolResult(response)
 }
 
-// decodeRepoListMetadata parses repo.Metadata query responses into list rows.
+// decodeRepoListMetadata parses artifact.Metadata query responses into list rows.
 func decodeRepoListMetadata(raw []byte) ([]repoListItem, error) {
 	type payload struct {
 		Repos []repoListItem `json:"repos"`
@@ -399,10 +399,10 @@ func decodeRepoListMetadata(raw []byte) ([]repoListItem, error) {
 		return nil, nil
 	}
 	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return nil, fmt.Errorf("decode repo metadata list response: %w", err)
+		return nil, fmt.Errorf("decode artifact metadata list response: %w", err)
 	}
 	if len(decoded.Errors) > 0 {
-		return nil, fmt.Errorf("repo metadata list query error: %s", strings.TrimSpace(decoded.Errors[0].Message))
+		return nil, fmt.Errorf("artifact metadata list query error: %s", strings.TrimSpace(decoded.Errors[0].Message))
 	}
 	rows := decoded.Repos
 	if len(rows) == 0 && len(decoded.Data.Repos) > 0 {
@@ -411,17 +411,17 @@ func decodeRepoListMetadata(raw []byte) ([]repoListItem, error) {
 	deduped := make([]repoListItem, 0, len(rows))
 	seen := map[string]struct{}{}
 	for _, repo := range rows {
-		repoRef := strings.TrimSpace(repo.RepoRef)
-		if repoRef == "" {
+		artifactRef := strings.TrimSpace(repo.ArtifactRef)
+		if artifactRef == "" {
 			continue
 		}
 		repo.Branch = strings.TrimSpace(repo.Branch)
-		key := repoBranchKey(repoRef, repo.Branch)
+		key := artifactBranchKey(artifactRef, repo.Branch)
 		if _, exists := seen[key]; exists {
 			continue
 		}
-		repo.RepoRef = repoRef
-		repo.Source = "repo.Metadata"
+		repo.ArtifactRef = artifactRef
+		repo.Source = "artifact.Metadata"
 		deduped = append(deduped, repo)
 		seen[key] = struct{}{}
 	}
@@ -431,8 +431,8 @@ func decodeRepoListMetadata(raw []byte) ([]repoListItem, error) {
 // decodeRepoListProjectFallback parses code.Project fallback query responses into list rows.
 func decodeRepoListProjectFallback(raw []byte) ([]repoListItem, error) {
 	type projectRow struct {
-		RepoRef string `json:"repo_ref"`
-		Branch  string `json:"branch"`
+		ArtifactRef string `json:"artifact_ref"`
+		Branch      string `json:"branch"`
 	}
 	type payload struct {
 		Projects []projectRow `json:"projects"`
@@ -460,19 +460,19 @@ func decodeRepoListProjectFallback(raw []byte) ([]repoListItem, error) {
 	repos := make([]repoListItem, 0, len(rows))
 	seen := map[string]struct{}{}
 	for _, row := range rows {
-		repoRef := strings.TrimSpace(row.RepoRef)
+		repoRef := strings.TrimSpace(row.ArtifactRef)
 		if repoRef == "" {
 			continue
 		}
 		branch := strings.TrimSpace(row.Branch)
-		key := repoBranchKey(repoRef, branch)
+		key := artifactBranchKey(repoRef, branch)
 		if _, exists := seen[key]; exists {
 			continue
 		}
 		repos = append(repos, repoListItem{
-			RepoRef: repoRef,
-			Branch:  branch,
-			Source:  "code.Project",
+			ArtifactRef: repoRef,
+			Branch:      branch,
+			Source:      "code.Project",
 		})
 		seen[key] = struct{}{}
 	}
@@ -500,7 +500,7 @@ func (s *mcpServer) handleSearch(ctx context.Context, req mcp.CallToolRequest) (
 	if err != nil {
 		return toolError(err)
 	}
-	repoRef, err := parseScopedRepoRef(args.RepoRef, args.Branch)
+	repoRef, err := parseScopedRepoRef(args.ArtifactRef, args.Branch)
 	if err != nil {
 		return toolError(err)
 	}
@@ -528,8 +528,8 @@ func (s *mcpServer) handleSearch(ctx context.Context, req mcp.CallToolRequest) (
 		Limit:    limit,
 		NodeType: nodeType,
 	}
-	if repoRef.RepoID != "" {
-		meta.RepoRef = repoRef.RepoID
+	if repoRef.ArtifactID != "" {
+		meta.ArtifactRef = repoRef.ArtifactID
 		meta.Branch = repoRef.Branch
 	}
 	snapshot, err := loadActiveSnapshot(ctx, storage, repoRef)
@@ -590,7 +590,7 @@ func (s *mcpServer) handleKeywordSearch(ctx context.Context, req mcp.CallToolReq
 	if err != nil {
 		return toolError(err)
 	}
-	repoRef, err := parseScopedRepoRef(args.RepoRef, args.Branch)
+	repoRef, err := parseScopedRepoRef(args.ArtifactRef, args.Branch)
 	if err != nil {
 		return toolError(err)
 	}
@@ -615,8 +615,8 @@ func (s *mcpServer) handleKeywordSearch(ctx context.Context, req mcp.CallToolReq
 		KeywordFields: exec.KeywordFields,
 		Deduped:       deduped,
 	}
-	if repoRef.RepoID != "" {
-		meta.RepoRef = repoRef.RepoID
+	if repoRef.ArtifactID != "" {
+		meta.ArtifactRef = repoRef.ArtifactID
 		meta.Branch = repoRef.Branch
 	}
 	return toolResult(searchEnvelope{
@@ -648,7 +648,7 @@ func (s *mcpServer) handleVectorSearch(ctx context.Context, req mcp.CallToolRequ
 	if err != nil {
 		return toolError(err)
 	}
-	repoRef, err := parseScopedRepoRef(args.RepoRef, args.Branch)
+	repoRef, err := parseScopedRepoRef(args.ArtifactRef, args.Branch)
 	if err != nil {
 		return toolError(err)
 	}
@@ -677,8 +677,8 @@ func (s *mcpServer) handleVectorSearch(ctx context.Context, req mcp.CallToolRequ
 		VectorField: exec.VectorField,
 		Deduped:     deduped,
 	}
-	if repoRef.RepoID != "" {
-		meta.RepoRef = repoRef.RepoID
+	if repoRef.ArtifactID != "" {
+		meta.ArtifactRef = repoRef.ArtifactID
 		meta.Branch = repoRef.Branch
 	}
 	return toolResult(searchEnvelope{
@@ -722,7 +722,7 @@ func (s *mcpServer) handleFindReferences(ctx context.Context, req mcp.CallToolRe
 	if err != nil {
 		return toolError(err)
 	}
-	repoRef, err := parseScopedRepoRef(args.RepoRef, args.Branch)
+	repoRef, err := parseScopedRepoRef(args.ArtifactRef, args.Branch)
 	if err != nil {
 		return toolError(err)
 	}
@@ -776,7 +776,7 @@ func (s *mcpServer) handleGraphNav(ctx context.Context, req mcp.CallToolRequest)
 	if err != nil {
 		return toolError(err)
 	}
-	repoRef, err := parseScopedRepoRef(args.RepoRef, args.Branch)
+	repoRef, err := parseScopedRepoRef(args.ArtifactRef, args.Branch)
 	if err != nil {
 		return toolError(err)
 	}
@@ -848,7 +848,7 @@ func (s *mcpServer) handleNodeFull(ctx context.Context, req mcp.CallToolRequest)
 	if err != nil {
 		return toolError(err)
 	}
-	repoRef, err := parseScopedRepoRef(args.RepoRef, args.Branch)
+	repoRef, err := parseScopedRepoRef(args.ArtifactRef, args.Branch)
 	if err != nil {
 		return toolError(err)
 	}
@@ -865,7 +865,7 @@ func (s *mcpServer) handleNodeFull(ctx context.Context, req mcp.CallToolRequest)
 		return toolError(err)
 	}
 	if !exists {
-		return toolError(fmt.Errorf("repo metadata not found for %s", repoRef.String()))
+		return toolError(fmt.Errorf("artifact metadata not found for %s", repoRef.String()))
 	}
 	query := buildNodeFullQuery(repoRef, metadata.CurrentSnapshot, nodeID, limit)
 	raw, err := storage.Query(ctx, query, nil)
@@ -883,7 +883,7 @@ func (s *mcpServer) handleNodeFull(ctx context.Context, req mcp.CallToolRequest)
 }
 
 // redactNodeFullResponse strips summary and embedding fields that are unavailable.
-func redactNodeFullResponse(raw []byte, metadata core.RepoMetadata) ([]byte, error) {
+func redactNodeFullResponse(raw []byte, metadata core.ArtifactMetadata) ([]byte, error) {
 	if len(raw) == 0 {
 		return raw, nil
 	}
@@ -927,15 +927,15 @@ func redactNodeFullResponse(raw []byte, metadata core.RepoMetadata) ([]byte, err
 	return filtered, nil
 }
 
-// loadActiveSnapshot returns one repo_ref snapshot for query-time interval filtering.
-func loadActiveSnapshot(ctx context.Context, storage ports.StoragePort, repoRef core.RepoRef) (int64, error) {
+// loadActiveSnapshot returns one artifact_ref snapshot for query-time interval filtering.
+func loadActiveSnapshot(ctx context.Context, storage ports.StoragePort, repoRef core.ArtifactRef) (int64, error) {
 	if storage == nil {
 		return 0, fmt.Errorf("storage is nil")
 	}
-	if strings.TrimSpace(repoRef.RepoID) == "" {
+	if strings.TrimSpace(repoRef.ArtifactID) == "" {
 		return 0, nil
 	}
-	metadata, _, err := storage.LoadRepoMetadata(ctx, repoRef)
+	metadata, _, err := storage.LoadArtifactMetadata(ctx, repoRef)
 	if err != nil {
 		return 0, err
 	}
@@ -969,7 +969,7 @@ func (s *mcpServer) handleTaskGet(_ context.Context, req mcp.CallToolRequest) (*
 }
 
 // ensureQueryMetadata validates required summary/embedding availability.
-func (s *mcpServer) ensureQueryMetadata(ctx context.Context, graph *graphTarget, repoRef core.RepoRef, needs queryNeeds) error {
+func (s *mcpServer) ensureQueryMetadata(ctx context.Context, graph *graphTarget, repoRef core.ArtifactRef, needs queryNeeds) error {
 	if graph == nil {
 		return fmt.Errorf("graph target is nil")
 	}
@@ -978,7 +978,7 @@ func (s *mcpServer) ensureQueryMetadata(ctx context.Context, graph *graphTarget,
 		return err
 	}
 	if !exists {
-		return fmt.Errorf("repo metadata not found for %s", repoRef.String())
+		return fmt.Errorf("artifact metadata not found for %s", repoRef.String())
 	}
 	switch metadata.EnrichmentStatus {
 	case core.EnrichmentStatusFailed:
@@ -1004,7 +1004,7 @@ func (s *mcpServer) ensureQueryMetadata(ctx context.Context, graph *graphTarget,
 }
 
 // ensureVectorMetadata validates embedding availability for vector search.
-func (s *mcpServer) ensureVectorMetadata(ctx context.Context, graph *graphTarget, repoRef core.RepoRef, field string) error {
+func (s *mcpServer) ensureVectorMetadata(ctx context.Context, graph *graphTarget, repoRef core.ArtifactRef, field string) error {
 	needs := queryNeeds{}
 	switch field {
 	case "summary":
@@ -1167,55 +1167,55 @@ func normalizeKeywordFields(fields []string) ([]string, error) {
 	return normalized, nil
 }
 
-// parseScopedRepoRef parses repo_ref and applies an explicit branch override when provided.
-func parseScopedRepoRef(repoRefValue string, branchValue string) (core.RepoRef, error) {
+// parseScopedRepoRef parses artifact_ref and applies an explicit branch override when provided.
+func parseScopedRepoRef(repoRefValue string, branchValue string) (core.ArtifactRef, error) {
 	repoRef, err := parseOptionalRepoRef(repoRefValue)
 	if err != nil {
-		return core.RepoRef{}, err
+		return core.ArtifactRef{}, err
 	}
 	branch := strings.TrimSpace(branchValue)
 	if branch == "" {
 		return repoRef, nil
 	}
-	if repoRef.RepoID == "" {
-		return core.RepoRef{}, fmt.Errorf("branch requires repo_ref")
+	if repoRef.ArtifactID == "" {
+		return core.ArtifactRef{}, fmt.Errorf("branch requires artifact_ref")
 	}
 	repoRef.Branch = branch
 	return repoRef, nil
 }
 
-// resolveScopedRepoRef resolves a default branch when repo scope omits branch.
-func (s *mcpServer) resolveScopedRepoRef(ctx context.Context, graph *graphTarget, repoRef core.RepoRef) (core.RepoRef, error) {
-	if repoRef.RepoID == "" || strings.TrimSpace(repoRef.Branch) != "" {
+// resolveScopedRepoRef resolves a default branch when artifact scope omits branch.
+func (s *mcpServer) resolveScopedRepoRef(ctx context.Context, graph *graphTarget, repoRef core.ArtifactRef) (core.ArtifactRef, error) {
+	if repoRef.ArtifactID == "" || strings.TrimSpace(repoRef.Branch) != "" {
 		return repoRef, nil
 	}
 	if graph == nil {
-		return core.RepoRef{}, fmt.Errorf("graph target is nil")
+		return core.ArtifactRef{}, fmt.Errorf("graph target is nil")
 	}
 	storage, err := graph.requireDgraphStorage()
 	if err != nil {
-		return core.RepoRef{}, err
+		return core.ArtifactRef{}, err
 	}
-	branch, err := resolveRepoBranch(ctx, storage, repoRef.RepoID, "", "", s.logger)
+	branch, err := resolveArtifactBranch(ctx, storage, repoRef.ArtifactID, "", "", s.logger)
 	if err != nil {
-		return core.RepoRef{}, err
+		return core.ArtifactRef{}, err
 	}
 	repoRef.Branch = strings.TrimSpace(branch)
 	return repoRef, nil
 }
 
-// repoBranchKey builds a stable map key for repo+branch rows.
-func repoBranchKey(repoRef string, branch string) string {
-	return strings.TrimSpace(repoRef) + "\x00" + strings.TrimSpace(branch)
+// artifactBranchKey builds a stable map key for artifact+branch rows.
+func artifactBranchKey(artifactRef string, branch string) string {
+	return strings.TrimSpace(artifactRef) + "\x00" + strings.TrimSpace(branch)
 }
 
-// parseOptionalRepoRef parses repo_ref when provided.
-func parseOptionalRepoRef(value string) (core.RepoRef, error) {
+// parseOptionalRepoRef parses artifact_ref when provided.
+func parseOptionalRepoRef(value string) (core.ArtifactRef, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return core.RepoRef{}, nil
+		return core.ArtifactRef{}, nil
 	}
-	return parseRepoRef(value)
+	return parseArtifactRef(value)
 }
 
 // containsString reports whether a value exists in a slice.

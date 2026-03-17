@@ -5,7 +5,7 @@ import "testing"
 
 // TestDedupeGraphNav verifies graph nav dedupe behavior.
 func TestDedupeGraphNav(t *testing.T) {
-	raw := []byte(`{"data":{"nav":[{"id":"root","repo_ref":"repo@main","code.depends_on":[{"id":"child","repo_ref":"repo@main"},{"id":"child","repo_ref":"repo@main"}]}]}}`)
+	raw := []byte(`{"data":{"nav":[{"id":"root","artifact_ref":"repo@main","code.depends_on":[{"id":"child","artifact_ref":"repo@main"},{"id":"child","artifact_ref":"repo@main"}]}]}}`)
 	results, dedupe, err := dedupeGraphNav(raw, "code.depends_on")
 	if err != nil {
 		t.Fatalf("dedupeGraphNav: %v", err)

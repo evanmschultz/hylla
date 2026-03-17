@@ -33,8 +33,8 @@ func (p *progressRecorder) Report(update core.ProgressUpdate) {
 	p.updates = append(p.updates, update)
 }
 
-// TestService_Run_CrashResume verifies enrichment resume after a failure.
-func TestService_Run_CrashResume(t *testing.T) {
+// TestService_Run_DegradesStructuredSummaryFailures verifies one bad structured summary does not abort the artifact run.
+func TestService_Run_DegradesStructuredSummaryFailures(t *testing.T) {
 	ctx, addr, client := startDgraphEnrichment(t)
 	schema := loadSchemaEnrichment(t)
 
@@ -63,13 +63,13 @@ func TestService_Run_CrashResume(t *testing.T) {
 	}
 	service.tokens = stubTokenCounter{}
 
-	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	versionStart := int64(1)
 	blockID := "example.com/mod/Hello"
 
 	block := core.Block{
 		ID:                     blockID,
-		RepoRef:                ref,
+		ArtifactRef:            ref,
 		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
 		IntroducedVersion:      versionStart,
 		DefinitionVersionStart: versionStart,
@@ -86,7 +86,7 @@ func TestService_Run_CrashResume(t *testing.T) {
 
 	now := time.Now().UTC()
 	task := core.IngestTask{
-		RepoRef:      ref,
+		ArtifactRef:  ref,
 		NodeDomain:   "code",
 		TargetID:     blockID,
 		VersionStart: versionStart,
@@ -100,7 +100,7 @@ func TestService_Run_CrashResume(t *testing.T) {
 	}
 
 	req := Request{
-		RepoRef:             ref,
+		ArtifactRef:         ref,
 		RunID:               "run-1",
 		VersionStart:        versionStart,
 		SummaryProvider:     "openai",
@@ -114,8 +114,8 @@ func TestService_Run_CrashResume(t *testing.T) {
 		Timeout:             5 * time.Second,
 	}
 
-	if err := service.Run(ctx, req); err == nil {
-		t.Fatalf("expected failure on first run")
+	if err := service.Run(ctx, req); err != nil {
+		t.Fatalf("expected degraded run to complete, got %v", err)
 	}
 
 	failed, ok, err := ledger.GetTask(ctx, ref, blockID, versionStart)
@@ -129,25 +129,13 @@ func TestService_Run_CrashResume(t *testing.T) {
 		t.Fatalf("expected 1 attempt, got %d", failed.Attempts)
 	}
 	if failed.Error == "" {
-		t.Fatalf("expected task error to be recorded")
+		t.Fatalf("expected degraded task error to be recorded")
 	}
-
-	if err := service.Run(ctx, req); err != nil {
-		t.Fatalf("resume run: %v", err)
+	if failed.Status != core.IngestTaskDegraded {
+		t.Fatalf("expected degraded task to remain retryable, got %s", failed.Status)
 	}
-
-	enriched, ok, err := ledger.GetTask(ctx, ref, blockID, versionStart)
-	if err != nil {
-		t.Fatalf("get task: %v", err)
-	}
-	if !ok {
-		t.Fatalf("expected task")
-	}
-	if enriched.Status != core.IngestTaskEnriched {
-		t.Fatalf("expected enriched status, got %s", enriched.Status)
-	}
-	if enriched.InputDigest == "" {
-		t.Fatalf("expected input digest to be set")
+	if failed.InputDigest != "" {
+		t.Fatalf("expected degraded task to avoid copy-forward digest, got %q", failed.InputDigest)
 	}
 
 	snapshots, err := storage.LookupEnrichmentSnapshots(ctx, ref, []string{blockID}, versionStart, core.EnrichmentNodeBlock)
@@ -158,11 +146,11 @@ func TestService_Run_CrashResume(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected snapshot")
 	}
-	if snapshot.Summary == "" {
-		t.Fatalf("expected summary to be written")
+	if snapshot.Summary != "" {
+		t.Fatalf("expected degraded summary to stay empty, got %q", snapshot.Summary)
 	}
-	if len(snapshot.DocstringEmbedding) == 0 {
-		t.Fatalf("expected docstring embedding to be written")
+	if snapshot.Enriched {
+		t.Fatalf("expected degraded snapshot to remain unenriched")
 	}
 }
 
@@ -196,14 +184,14 @@ func TestService_Run_ContainerSummaries(t *testing.T) {
 	}
 	service.tokens = stubTokenCounter{}
 
-	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	versionStart := int64(1)
 	projectID := "project:example.com/mod"
 	packageID := "example.com/mod/pkg"
 
 	project := core.Project{
 		ID:                     projectID,
-		RepoRef:                ref,
+		ArtifactRef:            ref,
 		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
 		IntroducedVersion:      versionStart,
 		DefinitionVersionStart: versionStart,
@@ -213,7 +201,7 @@ func TestService_Run_ContainerSummaries(t *testing.T) {
 	pkg := core.Package{
 		ID:                     packageID,
 		ParentID:               projectID,
-		RepoRef:                ref,
+		ArtifactRef:            ref,
 		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
 		IntroducedVersion:      versionStart,
 		DefinitionVersionStart: versionStart,
@@ -235,7 +223,7 @@ func TestService_Run_ContainerSummaries(t *testing.T) {
 	now := time.Now().UTC()
 	tasks := []core.IngestTask{
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     projectID,
 			VersionStart: versionStart,
@@ -245,7 +233,7 @@ func TestService_Run_ContainerSummaries(t *testing.T) {
 			UpdatedAt:    now,
 		},
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     packageID,
 			VersionStart: versionStart,
@@ -261,7 +249,7 @@ func TestService_Run_ContainerSummaries(t *testing.T) {
 
 	recorder := &progressRecorder{}
 	req := Request{
-		RepoRef:             ref,
+		ArtifactRef:         ref,
 		RunID:               "run-1",
 		VersionStart:        versionStart,
 		SummaryProvider:     "openai",
@@ -353,7 +341,7 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 	}
 	service.tokens = stubTokenCounter{}
 
-	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	versionStart := int64(1)
 	structID := "example.com/mod/Greeter"
 	methodID := "example.com/mod/Greeter.Say"
@@ -361,7 +349,7 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 	structBlock := core.Block{
 		ID:                     structID,
 		ParentID:               "example.com/mod/pkg",
-		RepoRef:                ref,
+		ArtifactRef:            ref,
 		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
 		IntroducedVersion:      versionStart,
 		DefinitionVersionStart: versionStart,
@@ -375,7 +363,7 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 	methodBlock := core.Block{
 		ID:                     methodID,
 		ParentID:               structID,
-		RepoRef:                ref,
+		ArtifactRef:            ref,
 		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
 		IntroducedVersion:      versionStart,
 		DefinitionVersionStart: versionStart,
@@ -401,7 +389,7 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 	now := time.Now().UTC()
 	tasks := []core.IngestTask{
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     structID,
 			VersionStart: versionStart,
@@ -411,7 +399,7 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 			UpdatedAt:    now,
 		},
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     methodID,
 			VersionStart: versionStart,
@@ -426,7 +414,7 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 	}
 
 	req := Request{
-		RepoRef:             ref,
+		ArtifactRef:         ref,
 		RunID:               "run-1",
 		VersionStart:        versionStart,
 		SummaryProvider:     "openai",
@@ -511,7 +499,7 @@ func TestService_Run_BlockContainmentTransitiveAncestorCycle(t *testing.T) {
 	}
 	service.tokens = stubTokenCounter{}
 
-	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	versionStart := int64(1)
 	typeID := "example.com/mod/AggregateStatus"
 	methodID := "example.com/mod/AggregateStatus.Validate"
@@ -520,7 +508,7 @@ func TestService_Run_BlockContainmentTransitiveAncestorCycle(t *testing.T) {
 	typeBlock := core.Block{
 		ID:                     typeID,
 		ParentID:               "example.com/mod/pkg",
-		RepoRef:                ref,
+		ArtifactRef:            ref,
 		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
 		IntroducedVersion:      versionStart,
 		DefinitionVersionStart: versionStart,
@@ -533,7 +521,7 @@ func TestService_Run_BlockContainmentTransitiveAncestorCycle(t *testing.T) {
 	methodBlock := core.Block{
 		ID:                     methodID,
 		ParentID:               typeID,
-		RepoRef:                ref,
+		ArtifactRef:            ref,
 		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
 		IntroducedVersion:      versionStart,
 		DefinitionVersionStart: versionStart,
@@ -548,7 +536,7 @@ func TestService_Run_BlockContainmentTransitiveAncestorCycle(t *testing.T) {
 	constBlock := core.Block{
 		ID:                     constID,
 		ParentID:               "example.com/mod/pkg",
-		RepoRef:                ref,
+		ArtifactRef:            ref,
 		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
 		IntroducedVersion:      versionStart,
 		DefinitionVersionStart: versionStart,
@@ -573,7 +561,7 @@ func TestService_Run_BlockContainmentTransitiveAncestorCycle(t *testing.T) {
 	now := time.Now().UTC()
 	tasks := []core.IngestTask{
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     typeID,
 			VersionStart: versionStart,
@@ -583,7 +571,7 @@ func TestService_Run_BlockContainmentTransitiveAncestorCycle(t *testing.T) {
 			UpdatedAt:    now,
 		},
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     methodID,
 			VersionStart: versionStart,
@@ -593,7 +581,7 @@ func TestService_Run_BlockContainmentTransitiveAncestorCycle(t *testing.T) {
 			UpdatedAt:    now,
 		},
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     constID,
 			VersionStart: versionStart,
@@ -608,7 +596,7 @@ func TestService_Run_BlockContainmentTransitiveAncestorCycle(t *testing.T) {
 	}
 
 	req := Request{
-		RepoRef:             ref,
+		ArtifactRef:         ref,
 		RunID:               "run-1",
 		VersionStart:        versionStart,
 		SummaryProvider:     "openai",

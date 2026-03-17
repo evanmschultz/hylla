@@ -10,13 +10,66 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
-// resolveRepoID resolves a stable repo identifier for ingest lineage keys.
-func resolveRepoID(repoRoot string, explicitRepoID string, sourceRepoID string, logger ports.Logger) string {
-	if repoID := strings.TrimSpace(explicitRepoID); repoID != "" {
-		return repoID
+// artifactIdentity captures source/artifact taxonomy derived for one ingest.
+type artifactIdentity struct {
+	SourceID        string            // SourceID identifies the source container.
+	SourceKind      core.SourceKind   // SourceKind identifies the source container type.
+	SourceURL       string            // SourceURL records the canonical source URL when known.
+	ArtifactID      string            // ArtifactID identifies the importable artifact.
+	ArtifactKind    core.ArtifactKind // ArtifactKind identifies the artifact taxonomy.
+	ArtifactSubpath string            // ArtifactSubpath records the artifact directory under the source root.
+	Language        core.Language     // Language identifies the primary source language.
+}
+
+// deriveArtifactIdentity resolves source/artifact taxonomy for one ingest run.
+func deriveArtifactIdentity(source repoSource, artifactID string, artifactRoot string) artifactIdentity {
+	sourceRoot := strings.TrimSpace(source.RepoRoot)
+	if sourceRoot == "" {
+		sourceRoot = strings.TrimSpace(artifactRoot)
+	}
+	if absRoot, err := filepath.Abs(sourceRoot); err == nil && absRoot != "" {
+		sourceRoot = absRoot
+	}
+	artifactRoot = strings.TrimSpace(artifactRoot)
+	if absRoot, err := filepath.Abs(artifactRoot); err == nil && absRoot != "" {
+		artifactRoot = absRoot
+	}
+	sourceID := strings.TrimSpace(source.SourceID)
+	sourceKind := core.SourceKindLocalDir
+	if strings.TrimSpace(source.SourceURL) != "" {
+		sourceKind = core.SourceKindGitRepo
+	}
+	if sourceID == "" {
+		sourceID = sourceRoot
+	}
+	subpath := "."
+	if sourceRoot != "" && artifactRoot != "" {
+		if rel, err := filepath.Rel(sourceRoot, artifactRoot); err == nil {
+			rel = filepath.Clean(strings.TrimSpace(rel))
+			if rel != "" && rel != "." {
+				subpath = filepath.ToSlash(rel)
+			}
+		}
+	}
+	return artifactIdentity{
+		SourceID:        sourceID,
+		SourceKind:      sourceKind,
+		SourceURL:       strings.TrimSpace(source.SourceURL),
+		ArtifactID:      strings.TrimSpace(artifactID),
+		ArtifactKind:    core.ArtifactKindGoModule,
+		ArtifactSubpath: subpath,
+		Language:        core.LanguageGo,
+	}
+}
+
+// resolveArtifactID resolves a stable artifact identifier for ingest lineage keys.
+func resolveArtifactID(repoRoot string, explicitArtifactID string, sourceID string, logger ports.Logger) string {
+	if artifactID := strings.TrimSpace(explicitArtifactID); artifactID != "" {
+		return artifactID
 	}
 	modulePath, err := modulePathFromGoMod(repoRoot)
 	rootlessGoWork := err != nil && errors.Is(err, os.ErrNotExist) && hasRootGoWork(repoRoot)
@@ -25,23 +78,23 @@ func resolveRepoID(repoRoot string, explicitRepoID string, sourceRepoID string, 
 	}
 	if err != nil && logger != nil {
 		if rootlessGoWork {
-			logger.Info("module path unavailable at repo root; root go.work detected; falling back to source/path repo id", "repo_root", repoRoot)
+			logger.Info("module path unavailable at repo root; root go.work detected; falling back to source/path artifact id", "repo_root", repoRoot)
 		} else {
-			logger.Warn("module path unavailable; falling back to source/path repo id", "err", err, "repo_root", repoRoot)
+			logger.Warn("module path unavailable; falling back to source/path artifact id", "err", err, "repo_root", repoRoot)
 		}
 	}
-	if repoID := strings.TrimSpace(sourceRepoID); repoID != "" {
-		return repoID
+	if sourceID := strings.TrimSpace(sourceID); sourceID != "" {
+		return sourceID
 	}
-	repoID := filepath.Base(repoRoot)
+	artifactID := filepath.Base(repoRoot)
 	if logger != nil {
 		if rootlessGoWork {
-			logger.Info("repo id derived from path", "repo_id", repoID, "repo_root", repoRoot)
+			logger.Info("artifact id derived from path", "artifact_id", artifactID, "repo_root", repoRoot)
 		} else {
-			logger.Warn("repo id derived from path", "repo_id", repoID, "repo_root", repoRoot)
+			logger.Warn("artifact id derived from path", "artifact_id", artifactID, "repo_root", repoRoot)
 		}
 	}
-	return repoID
+	return artifactID
 }
 
 // hasRootGoWork reports whether go.work exists directly at the repo root.
@@ -54,15 +107,15 @@ func hasRootGoWork(repoRoot string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// resolveRepoBranch resolves a stable branch for repo_ref lineage tracking.
-func resolveRepoBranch(ctx context.Context, storage ports.StoragePort, repoID string, explicitBranch string, detectedBranch string, logger ports.Logger) (string, error) {
+// resolveArtifactBranch resolves a stable branch for artifact_ref lineage tracking.
+func resolveArtifactBranch(ctx context.Context, storage ports.StoragePort, artifactID string, explicitBranch string, detectedBranch string, logger ports.Logger) (string, error) {
 	if branch := strings.TrimSpace(explicitBranch); branch != "" && !strings.EqualFold(branch, "HEAD") {
 		return branch, nil
 	}
 	if branch := strings.TrimSpace(detectedBranch); branch != "" && !strings.EqualFold(branch, "HEAD") {
 		return branch, nil
 	}
-	branch, err := loadRepoDefaultBranch(ctx, storage, repoID)
+	branch, err := loadArtifactDefaultBranch(ctx, storage, artifactID)
 	if err != nil {
 		return "", err
 	}
@@ -70,21 +123,21 @@ func resolveRepoBranch(ctx context.Context, storage ports.StoragePort, repoID st
 		return strings.TrimSpace(branch), nil
 	}
 	if logger != nil {
-		logger.Debug("git branch unavailable; defaulting to main", "repo_id", repoID, "detected_branch", strings.TrimSpace(detectedBranch))
+		logger.Debug("git branch unavailable; defaulting to main", "artifact_id", artifactID, "detected_branch", strings.TrimSpace(detectedBranch))
 	}
 	return "main", nil
 }
 
-// loadRepoDefaultBranch returns the persisted default branch for a repo id when available.
-func loadRepoDefaultBranch(ctx context.Context, storage ports.StoragePort, repoID string) (string, error) {
+// loadArtifactDefaultBranch returns the persisted default branch for an artifact id when available.
+func loadArtifactDefaultBranch(ctx context.Context, storage ports.StoragePort, artifactID string) (string, error) {
 	if storage == nil {
 		return "", nil
 	}
-	repoID = strings.TrimSpace(repoID)
-	if repoID == "" {
+	artifactID = strings.TrimSpace(artifactID)
+	if artifactID == "" {
 		return "", nil
 	}
-	index, ok, err := storage.LoadRepoIndex(ctx, repoID)
+	index, ok, err := storage.LoadArtifactIndex(ctx, artifactID)
 	if err != nil {
 		return "", err
 	}
@@ -97,7 +150,7 @@ func loadRepoDefaultBranch(ctx context.Context, storage ports.StoragePort, repoI
 	branches := make([]string, 0, len(index.Branches))
 	seen := map[string]struct{}{}
 	for _, entry := range index.Branches {
-		branch := strings.TrimSpace(entry.RepoRef.Branch)
+		branch := strings.TrimSpace(entry.ArtifactRef.Branch)
 		if branch == "" {
 			continue
 		}

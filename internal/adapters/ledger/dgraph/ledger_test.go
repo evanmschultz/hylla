@@ -28,11 +28,11 @@ func TestLedger_CRUD(t *testing.T) {
 		t.Fatalf("new ledger: %v", err)
 	}
 
-	ref := core.RepoRef{RepoID: "repo", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	now := time.Now().UTC()
 	tasks := []core.IngestTask{
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     "block-1",
 			VersionStart: 101,
@@ -55,7 +55,7 @@ func TestLedger_CRUD(t *testing.T) {
 	}
 
 	update := core.IngestTaskUpdate{
-		RepoRef:      ref,
+		ArtifactRef:  ref,
 		TargetID:     "block-1",
 		VersionStart: 101,
 		Status:       core.IngestTaskEnriched,
@@ -87,6 +87,82 @@ func TestLedger_CRUD(t *testing.T) {
 	}
 	if latest.VersionStart != 101 {
 		t.Fatalf("expected version 101, got %d", latest.VersionStart)
+	}
+}
+
+// TestDecodeTasks_PreservesArtifactIdentity verifies branch-scoped rows decode back into artifact_id plus branch fields.
+func TestDecodeTasks_PreservesArtifactIdentity(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`{
+	  "tasks": [{
+	    "uid": "0x1",
+	    "source_id": "github.com/example/project",
+	    "artifact_id": "github.com/example/project/mod",
+	    "artifact_ref": "github.com/example/project/mod@main",
+	    "branch": "main",
+	    "node_domain": "code",
+	    "target_id": "block-1",
+	    "version_start": 7,
+	    "run_id": "run-1",
+	    "task_status": "structural_done",
+	    "task_attempts": 1,
+	    "task_error": "",
+	    "input_digest": "digest-1",
+	    "task_created_at": "2026-03-15T00:00:00Z",
+	    "task_updated_at": "2026-03-15T00:00:00Z"
+	  }]
+	}`)
+
+	tasks, err := decodeTasks(raw)
+	if err != nil {
+		t.Fatalf("decodeTasks: %v", err)
+	}
+	if len(tasks) != 1 {
+		t.Fatalf("expected one task, got %d", len(tasks))
+	}
+	if tasks[0].ArtifactRef.ArtifactID != "github.com/example/project/mod" {
+		t.Fatalf("expected artifact id to round-trip, got %q", tasks[0].ArtifactRef.ArtifactID)
+	}
+	if tasks[0].ArtifactRef.Branch != "main" {
+		t.Fatalf("expected branch to round-trip, got %q", tasks[0].ArtifactRef.Branch)
+	}
+}
+
+// TestDecodeTasks_FallsBackToArtifactRef verifies artifact identity still decodes when artifact_id is omitted from the query payload.
+func TestDecodeTasks_FallsBackToArtifactRef(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`{
+	  "tasks": [{
+	    "uid": "0x1",
+	    "source_id": "github.com/example/project",
+	    "artifact_ref": "github.com/example/project/mod@main",
+	    "node_domain": "code",
+	    "target_id": "block-1",
+	    "version_start": 7,
+	    "run_id": "run-1",
+	    "task_status": "structural_done",
+	    "task_attempts": 1,
+	    "task_error": "",
+	    "input_digest": "digest-1",
+	    "task_created_at": "2026-03-15T00:00:00Z",
+	    "task_updated_at": "2026-03-15T00:00:00Z"
+	  }]
+	}`)
+
+	tasks, err := decodeTasks(raw)
+	if err != nil {
+		t.Fatalf("decodeTasks: %v", err)
+	}
+	if len(tasks) != 1 {
+		t.Fatalf("expected 1 task, got %d", len(tasks))
+	}
+	if tasks[0].ArtifactRef.ArtifactID != "github.com/example/project/mod" {
+		t.Fatalf("expected artifact id fallback, got %q", tasks[0].ArtifactRef.ArtifactID)
+	}
+	if tasks[0].ArtifactRef.Branch != "main" {
+		t.Fatalf("expected branch fallback, got %q", tasks[0].ArtifactRef.Branch)
 	}
 }
 

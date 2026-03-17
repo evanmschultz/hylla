@@ -100,13 +100,13 @@ func TestVersionIntervals_FilterByInterval(t *testing.T) {
 
 	mutation := `
 		_:b1 <dgraph.type> "code.Block" .
-		_:b1 <repo_ref> "repo@test" .
+		_:b1 <artifact_ref> "repo@test" .
 		_:b1 <id> "block1" .
 		_:b1 <version_start> "1" .
 		_:b1 <version_end> "5" .
 
 		_:b2 <dgraph.type> "code.Block" .
-		_:b2 <repo_ref> "repo@test" .
+		_:b2 <artifact_ref> "repo@test" .
 		_:b2 <id> "block2" .
 		_:b2 <version_start> "6" .
 		_:b2 <version_end> "9223372036854775807" .
@@ -116,7 +116,7 @@ func TestVersionIntervals_FilterByInterval(t *testing.T) {
 	}
 
 	query := `{
-		q(func: eq(repo_ref, "repo@test")) @filter(type(code.Block) AND le(version_start, 5) AND ge(version_end, 5)) {
+		q(func: eq(artifact_ref, "repo@test")) @filter(type(code.Block) AND le(version_start, 5) AND ge(version_end, 5)) {
 			id
 		}
 	}`

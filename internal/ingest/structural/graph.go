@@ -108,7 +108,7 @@ func assignDependencyMetadata(
 }
 
 // assignSCCAndLevels computes SCC metadata and dependency levels for blocks.
-func assignSCCAndLevels(blocks map[string]core.Block, deps map[string]core.DependencyEdge, repoRef core.RepoRef, snapshot int64) {
+func assignSCCAndLevels(blocks map[string]core.Block, deps map[string]core.DependencyEdge, repoRef core.ArtifactRef, snapshot int64) {
 	if len(blocks) == 0 {
 		return
 	}
@@ -137,7 +137,7 @@ func assignSCCAndLevels(blocks map[string]core.Block, deps map[string]core.Depen
 }
 
 // sccHash builds a deterministic SCC identifier scoped to a repo snapshot.
-func sccHash(repoRef core.RepoRef, snapshot int64, members []string) string {
+func sccHash(repoRef core.ArtifactRef, snapshot int64, members []string) string {
 	parts := []string{
 		repoRef.String(),
 		strconv.FormatInt(snapshot, 10),

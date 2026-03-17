@@ -20,7 +20,7 @@ func TestAssignSCCAndLevels(t *testing.T) {
 		"cb": {FromID: "c", ToID: "b"},
 	}
 
-	repoRef := core.RepoRef{RepoID: "example.com/repo", Branch: "main"}
+	repoRef := core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"}
 	snapshot := int64(42)
 	assignSCCAndLevels(blocks, deps, repoRef, snapshot)
 

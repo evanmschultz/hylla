@@ -33,7 +33,7 @@ func TestListIDsAtSnapshot_ParsesEnvelope(t *testing.T) {
 	storage := &stubStorage{
 		queryResponse: []byte(`{"data":{"blocks":[{"id":"b1"},{"id":"b2"}],"packages":[{"id":"p1"}],"projects":[{"id":"project:p1"}]}}`),
 	}
-	blocks, packages, projects, err := listIDsAtSnapshot(context.Background(), storage, core.RepoRef{RepoID: "example.com/test", Branch: "main"}, 2)
+	blocks, packages, projects, err := listIDsAtSnapshot(context.Background(), storage, core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"}, 2)
 	if err != nil {
 		t.Fatalf("listIDsAtSnapshot: %v", err)
 	}
@@ -53,12 +53,12 @@ func TestListIDsAtSnapshot_Errors(t *testing.T) {
 	cases := []struct {
 		name     string
 		storage  ports.StoragePort
-		repoRef  core.RepoRef
+		repoRef  core.ArtifactRef
 		snapshot int64
 	}{
-		{name: "nil storage", storage: nil, repoRef: core.RepoRef{RepoID: "example.com/test"}, snapshot: 1},
-		{name: "empty repo", storage: &stubStorage{}, repoRef: core.RepoRef{}, snapshot: 1},
-		{name: "empty snapshot", storage: &stubStorage{}, repoRef: core.RepoRef{RepoID: "example.com/test"}, snapshot: 0},
+		{name: "nil storage", storage: nil, repoRef: core.ArtifactRef{ArtifactID: "example.com/test"}, snapshot: 1},
+		{name: "empty repo", storage: &stubStorage{}, repoRef: core.ArtifactRef{}, snapshot: 1},
+		{name: "empty snapshot", storage: &stubStorage{}, repoRef: core.ArtifactRef{ArtifactID: "example.com/test"}, snapshot: 0},
 	}
 	for _, testCase := range cases {
 		testCase := testCase
@@ -79,7 +79,7 @@ func TestResolveEnrichmentIDs_UsesBatch(t *testing.T) {
 		},
 		Projects: []core.Project{{ID: "project:example.com/test"}},
 	}
-	blocks, packages, projects, err := resolveEnrichmentIDs(context.Background(), &stubStorage{}, core.RepoRef{RepoID: "example.com/test"}, 0, batch, false)
+	blocks, packages, projects, err := resolveEnrichmentIDs(context.Background(), &stubStorage{}, core.ArtifactRef{ArtifactID: "example.com/test"}, 0, batch, false)
 	if err != nil {
 		t.Fatalf("resolveEnrichmentIDs: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestResolveEnrichmentIDs_NoFallback(t *testing.T) {
 	storage := &stubStorage{
 		queryResponse: []byte(`{"data":{"blocks":[{"id":"b1"}]}}`),
 	}
-	blocks, packages, projects, err := resolveEnrichmentIDs(context.Background(), storage, core.RepoRef{RepoID: "example.com/test", Branch: "main"}, 2, core.StructuralBatch{}, false)
+	blocks, packages, projects, err := resolveEnrichmentIDs(context.Background(), storage, core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"}, 2, core.StructuralBatch{}, false)
 	if err != nil {
 		t.Fatalf("resolveEnrichmentIDs: %v", err)
 	}

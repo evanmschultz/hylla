@@ -353,7 +353,7 @@ func (s *stubService) RepoDeletePreview(_ context.Context, repoID string) (RepoD
 		return s.repoDeletePreviewFn(repoID)
 	}
 	return RepoDeletePreview{
-		RepoID:        repoID,
+		ArtifactID:    repoID,
 		DefaultBranch: "main",
 		HasRepoIndex:  true,
 		Branches: []RepoDeleteBranch{

@@ -18,7 +18,7 @@ func TestInspectVersionScreen_CustomAndConfirm(t *testing.T) {
 	t.Parallel()
 	service := newStubServiceForTUI(t)
 	info := RepoVersionOptions{Versioned: true, LatestRelease: "v0.1.0", LatestSemver: "v0.1.0"}
-	screen := newInspectVersionScreen(service, InspectPlan{RepoURL: "https://github.com/org/repo.git"}, info, "v0.1.0", true).(*inspectVersionScreen)
+	screen := newInspectVersionScreen(service, InspectPlan{SourceURL: "https://github.com/org/repo.git"}, info, "v0.1.0", true).(*inspectVersionScreen)
 
 	screen.step = inspectVersionCustomRef
 	screen.buildForm()
@@ -43,7 +43,7 @@ func TestHandleGitHubPlan_Workflow(t *testing.T) {
 		return RepoVersionOptions{RunID: runID, LatestRelease: "v0.1.0", LatestSemver: "v0.1.0", Versioned: true}, nil
 	}
 	screen := newInspectScreen(service).(*inspectScreen)
-	cmd := screen.handleGitHubPlan(InspectPlan{RepoURL: "https://github.com/org/repo.git", RunID: "run-1"})
+	cmd := screen.handleGitHubPlan(InspectPlan{SourceURL: "https://github.com/org/repo.git", RunID: "run-1"})
 	if cmd == nil {
 		t.Fatalf("expected command")
 	}
@@ -951,7 +951,7 @@ func TestFramedFormScreens_SetSize_ConstrainsViewWidth(t *testing.T) {
 		screen screen
 	}{
 		{name: "inspect", screen: newInspectScreen(service)},
-		{name: "inspect-version", screen: newInspectVersionScreen(service, InspectPlan{RepoURL: "https://github.com/org/repo.git"}, info, "", false)},
+		{name: "inspect-version", screen: newInspectVersionScreen(service, InspectPlan{SourceURL: "https://github.com/org/repo.git"}, info, "", false)},
 		{name: "dgraph", screen: newDgraphScreen(service)},
 		{name: "env-entry", screen: newEnvEntryScreen(service)},
 		{name: "chat-setup", screen: newChatSetup(service, store, chatKindGettingStarted, "guide")},
@@ -1019,7 +1019,7 @@ func TestInspectScreens_SetSize_ConstrainsViewHeight(t *testing.T) {
 		screen screen
 	}{
 		{name: "inspect", screen: newInspectScreen(service)},
-		{name: "inspect-version", screen: newInspectVersionScreen(service, InspectPlan{RepoURL: "https://github.com/org/repo.git"}, info, "", false)},
+		{name: "inspect-version", screen: newInspectVersionScreen(service, InspectPlan{SourceURL: "https://github.com/org/repo.git"}, info, "", false)},
 	}
 	const width = 84
 	const height = 22
@@ -1366,7 +1366,7 @@ func TestChatScreen_WorkerDelta_StreamMeta(t *testing.T) {
 		SessionID: "chat-01",
 		Event: chatWorkerEvent{
 			Kind:  chatWorkerEventDelta,
-			Delta: "[hylla-stream:reasoning]looking at repo metadata",
+			Delta: "[hylla-stream:reasoning]looking at artifact metadata",
 		},
 	})
 	session := screen.store.sessionByID("chat-01")
@@ -1438,7 +1438,7 @@ func TestChatScreen_HandleResponse_PersistsProgressTrace(t *testing.T) {
 		PendingStatus: "Step 3: finalizing answer",
 		PendingTrace: []string{
 			"Step 1: planning tool actions",
-			"Step 2: completed mcp-01.hylla.repo.list",
+			"Step 2: completed mcp-01.hylla.artifact.list",
 		},
 	})
 	cmd := screen.handleChatResponse(chatResponseMsg{SessionID: "chat-01", Response: "final answer"})
@@ -1478,7 +1478,7 @@ func TestChatScreen_HandleResponse_LiveProgressSkipsSummary(t *testing.T) {
 		PendingProgressLive: true,
 		PendingTrace: []string{
 			"Step 1: planning tool actions",
-			"Step 2: completed mcp-01.hylla.repo.list",
+			"Step 2: completed mcp-01.hylla.artifact.list",
 		},
 		Messages: []chatMessage{
 			{Role: "progress", Content: "Step 1: planning tool actions"},

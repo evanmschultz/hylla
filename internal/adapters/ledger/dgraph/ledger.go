@@ -42,7 +42,7 @@ func (l *Ledger) CreateTasks(ctx context.Context, tasks []core.IngestTask) error
 
 	builder := &strings.Builder{}
 	for i, task := range tasks {
-		key := taskKey(task.RepoRef, task.TargetID, task.VersionStart)
+		key := taskKey(task.ArtifactRef, task.TargetID, task.VersionStart)
 		if key == "" {
 			return fmt.Errorf("task key is empty")
 		}
@@ -51,7 +51,8 @@ func (l *Ledger) CreateTasks(ctx context.Context, tasks []core.IngestTask) error
 		}
 		subject := fmt.Sprintf("_:task%d", i+1)
 		writeType(builder, subject, "ingest.Task")
-		writeRepoRef(builder, subject, task.RepoRef)
+		writeArtifactIdentity(builder, subject, task.ArtifactRef)
+		writeString(builder, subject, "source_id", task.SourceID)
 		writeString(builder, subject, "node_domain", task.NodeDomain)
 		writeString(builder, subject, "target_id", task.TargetID)
 		writeInt(builder, subject, "version_start", task.VersionStart)
@@ -78,7 +79,7 @@ func (l *Ledger) UpdateTask(ctx context.Context, update core.IngestTaskUpdate) e
 	if l == nil {
 		return fmt.Errorf("ledger is nil")
 	}
-	uid, ok, err := l.taskUID(ctx, update.RepoRef, update.TargetID, update.VersionStart)
+	uid, ok, err := l.taskUID(ctx, update.ArtifactRef, update.TargetID, update.VersionStart)
 	if err != nil {
 		return err
 	}
@@ -102,8 +103,8 @@ func (l *Ledger) UpdateTask(ctx context.Context, update core.IngestTaskUpdate) e
 	return nil
 }
 
-// ListTasks returns tasks for the repo_ref/version_start filtered by status.
-func (l *Ledger) ListTasks(ctx context.Context, repoRef core.RepoRef, versionStart int64, statuses []core.IngestTaskStatus) ([]core.IngestTask, error) {
+// ListTasks returns tasks for the artifact_ref/version_start filtered by status.
+func (l *Ledger) ListTasks(ctx context.Context, repoRef core.ArtifactRef, versionStart int64, statuses []core.IngestTaskStatus) ([]core.IngestTask, error) {
 	if l == nil {
 		return nil, fmt.Errorf("ledger is nil")
 	}
@@ -115,8 +116,8 @@ func (l *Ledger) ListTasks(ctx context.Context, repoRef core.RepoRef, versionSta
 	return decodeTasks(raw)
 }
 
-// GetTask returns the task for the exact repo_ref/target/version.
-func (l *Ledger) GetTask(ctx context.Context, repoRef core.RepoRef, targetID string, versionStart int64) (core.IngestTask, bool, error) {
+// GetTask returns the task for the exact artifact_ref/target/version.
+func (l *Ledger) GetTask(ctx context.Context, repoRef core.ArtifactRef, targetID string, versionStart int64) (core.IngestTask, bool, error) {
 	if l == nil {
 		return core.IngestTask{}, false, fmt.Errorf("ledger is nil")
 	}
@@ -136,7 +137,7 @@ func (l *Ledger) GetTask(ctx context.Context, repoRef core.RepoRef, targetID str
 }
 
 // LatestTask returns the most recent task before the provided version_start.
-func (l *Ledger) LatestTask(ctx context.Context, repoRef core.RepoRef, targetID string, beforeVersionStart int64) (core.IngestTask, bool, error) {
+func (l *Ledger) LatestTask(ctx context.Context, repoRef core.ArtifactRef, targetID string, beforeVersionStart int64) (core.IngestTask, bool, error) {
 	if l == nil {
 		return core.IngestTask{}, false, fmt.Errorf("ledger is nil")
 	}
@@ -161,13 +162,13 @@ func (l *Ledger) existingTaskUIDs(ctx context.Context, tasks []core.IngestTask) 
 		return map[string]string{}, nil
 	}
 	var (
-		repoRef      core.RepoRef
+		repoRef      core.ArtifactRef
 		versionStart int64
 	)
 	targetIDs := make([]string, 0, len(tasks))
 	for _, task := range tasks {
-		if repoRef.RepoID == "" {
-			repoRef = task.RepoRef
+		if repoRef.ArtifactID == "" {
+			repoRef = task.ArtifactRef
 		}
 		if versionStart == 0 {
 			versionStart = task.VersionStart
@@ -176,7 +177,7 @@ func (l *Ledger) existingTaskUIDs(ctx context.Context, tasks []core.IngestTask) 
 			targetIDs = append(targetIDs, task.TargetID)
 		}
 	}
-	if repoRef.RepoID == "" || versionStart == 0 || len(targetIDs) == 0 {
+	if repoRef.ArtifactID == "" || versionStart == 0 || len(targetIDs) == 0 {
 		return map[string]string{}, nil
 	}
 	query := buildTaskUIDQuery(repoRef, versionStart, targetIDs)
@@ -204,8 +205,8 @@ func (l *Ledger) existingTaskUIDs(ctx context.Context, tasks []core.IngestTask) 
 	return existing, nil
 }
 
-// taskUID returns the UID for a task at the exact repo_ref/target/version.
-func (l *Ledger) taskUID(ctx context.Context, repoRef core.RepoRef, targetID string, versionStart int64) (string, bool, error) {
+// taskUID returns the UID for a task at the exact artifact_ref/target/version.
+func (l *Ledger) taskUID(ctx context.Context, repoRef core.ArtifactRef, targetID string, versionStart int64) (string, bool, error) {
 	query := buildTaskUIDQuery(repoRef, versionStart, []string{targetID})
 	raw, err := l.client.Query(ctx, query)
 	if err != nil {
@@ -226,10 +227,10 @@ func (l *Ledger) taskUID(ctx context.Context, repoRef core.RepoRef, targetID str
 }
 
 // buildTaskListQuery builds a DQL query for tasks by status.
-func buildTaskListQuery(repoRef core.RepoRef, versionStart int64, statuses []core.IngestTaskStatus) string {
+func buildTaskListQuery(repoRef core.ArtifactRef, versionStart int64, statuses []core.IngestTaskStatus) string {
 	filter := []string{
 		"type(ingest.Task)",
-		repoBranchFilter(repoRef),
+		artifactBranchFilter(repoRef),
 	}
 	if versionStart != 0 {
 		filter = append(filter, fmt.Sprintf("eq(version_start, %d)", versionStart))
@@ -242,9 +243,11 @@ func buildTaskListQuery(repoRef core.RepoRef, versionStart int64, statuses []cor
 		filter = append(filter, fmt.Sprintf("(%s)", strings.Join(statusParts, " OR ")))
 	}
 	return fmt.Sprintf(`{
-  tasks(func: eq(repo_ref, %q)) @filter(%s) {
+  tasks(func: eq(artifact_ref, %q)) @filter(%s) {
     uid
-    repo_ref
+    source_id
+    artifact_id
+    artifact_ref
     branch
     node_domain
     target_id
@@ -257,14 +260,14 @@ func buildTaskListQuery(repoRef core.RepoRef, versionStart int64, statuses []cor
     task_created_at
     task_updated_at
   }
-}`, repoRefValue(repoRef), joinFilterClauses(filter...))
+}`, artifactRefValue(repoRef), joinFilterClauses(filter...))
 }
 
 // buildTaskQuery builds a DQL query for a single task or latest task.
-func buildTaskQuery(repoRef core.RepoRef, targetID string, versionStart int64, latest bool) string {
+func buildTaskQuery(repoRef core.ArtifactRef, targetID string, versionStart int64, latest bool) string {
 	filter := []string{
 		"type(ingest.Task)",
-		repoBranchFilter(repoRef),
+		artifactBranchFilter(repoRef),
 	}
 	if targetID != "" {
 		filter = append(filter, fmt.Sprintf("eq(target_id, %q)", targetID))
@@ -276,7 +279,7 @@ func buildTaskQuery(repoRef core.RepoRef, targetID string, versionStart int64, l
 			filter = append(filter, fmt.Sprintf("eq(version_start, %d)", versionStart))
 		}
 	}
-	root := fmt.Sprintf("tasks(func: eq(repo_ref, %q)", repoRefValue(repoRef))
+	root := fmt.Sprintf("tasks(func: eq(artifact_ref, %q)", artifactRefValue(repoRef))
 	if latest {
 		root += ", orderdesc: version_start, first: 1"
 	}
@@ -284,7 +287,9 @@ func buildTaskQuery(repoRef core.RepoRef, targetID string, versionStart int64, l
 	return fmt.Sprintf(`{
   %s @filter(%s) {
     uid
-    repo_ref
+    source_id
+    artifact_id
+    artifact_ref
     branch
     node_domain
     target_id
@@ -301,7 +306,7 @@ func buildTaskQuery(repoRef core.RepoRef, targetID string, versionStart int64, l
 }
 
 // buildTaskUIDQuery builds a DQL query to fetch task UIDs by target IDs.
-func buildTaskUIDQuery(repoRef core.RepoRef, versionStart int64, targetIDs []string) string {
+func buildTaskUIDQuery(repoRef core.ArtifactRef, versionStart int64, targetIDs []string) string {
 	parts := make([]string, 0, len(targetIDs))
 	for _, id := range targetIDs {
 		if strings.TrimSpace(id) == "" {
@@ -311,7 +316,7 @@ func buildTaskUIDQuery(repoRef core.RepoRef, versionStart int64, targetIDs []str
 	}
 	filter := []string{
 		"type(ingest.Task)",
-		repoBranchFilter(repoRef),
+		artifactBranchFilter(repoRef),
 	}
 	if versionStart != 0 {
 		filter = append(filter, fmt.Sprintf("eq(version_start, %d)", versionStart))
@@ -320,11 +325,11 @@ func buildTaskUIDQuery(repoRef core.RepoRef, versionStart int64, targetIDs []str
 		filter = append(filter, fmt.Sprintf("(%s)", strings.Join(parts, " OR ")))
 	}
 	return fmt.Sprintf(`{
-  tasks(func: eq(repo_ref, %q)) @filter(%s) {
+  tasks(func: eq(artifact_ref, %q)) @filter(%s) {
     uid
     target_id
   }
-}`, repoRefValue(repoRef), joinFilterClauses(filter...))
+}`, artifactRefValue(repoRef), joinFilterClauses(filter...))
 }
 
 // decodeTasks parses Dgraph JSON into ingest tasks.
@@ -335,7 +340,9 @@ func decodeTasks(raw []byte) ([]core.IngestTask, error) {
 	var result struct {
 		Tasks []struct {
 			UID         string `json:"uid"`
-			RepoRef     string `json:"repo_ref"`
+			SourceID    string `json:"source_id"`
+			ArtifactID  string `json:"artifact_id"`
+			ArtifactRef string `json:"artifact_ref"`
 			Branch      string `json:"branch"`
 			NodeDomain  string `json:"node_domain"`
 			TargetID    string `json:"target_id"`
@@ -356,9 +363,18 @@ func decodeTasks(raw []byte) ([]core.IngestTask, error) {
 	for _, item := range result.Tasks {
 		createdAt, _ := time.Parse(time.RFC3339Nano, item.CreatedAt)
 		updatedAt, _ := time.Parse(time.RFC3339Nano, item.UpdatedAt)
+		artifactID := strings.TrimSpace(item.ArtifactID)
+		branch := strings.TrimSpace(item.Branch)
+		if parsedArtifactID, parsedBranch := splitArtifactRef(item.ArtifactRef); artifactID == "" {
+			artifactID = parsedArtifactID
+			if branch == "" {
+				branch = parsedBranch
+			}
+		}
 		tasks = append(tasks, core.IngestTask{
 			UID:          item.UID,
-			RepoRef:      core.RepoRef{RepoID: strings.TrimSpace(item.RepoRef), Branch: strings.TrimSpace(item.Branch)},
+			SourceID:     item.SourceID,
+			ArtifactRef:  core.ArtifactRef{ArtifactID: artifactID, Branch: branch},
 			NodeDomain:   item.NodeDomain,
 			TargetID:     item.TargetID,
 			VersionStart: item.Version,
@@ -372,6 +388,19 @@ func decodeTasks(raw []byte) ([]core.IngestTask, error) {
 		})
 	}
 	return tasks, nil
+}
+
+// splitArtifactRef extracts artifact_id and branch from the canonical artifact_ref string.
+func splitArtifactRef(value string) (string, string) {
+	text := strings.TrimSpace(value)
+	if text == "" {
+		return "", ""
+	}
+	artifactID, branch, ok := strings.Cut(text, "@")
+	if !ok {
+		return text, ""
+	}
+	return strings.TrimSpace(artifactID), strings.TrimSpace(branch)
 }
 
 // uidSubject wraps a uid string for NQuad subjects.
@@ -394,20 +423,20 @@ func writeType(b *strings.Builder, subject, dgraphType string) {
 	fmt.Fprintf(b, "%s <dgraph.type> %s .\n", subject, strconv.Quote(dgraphType))
 }
 
-// writeRepoRef writes repo_ref predicates for a subject.
-func writeRepoRef(b *strings.Builder, subject string, ref core.RepoRef) {
-	writeString(b, subject, "repo_id", ref.RepoID)
+// writeArtifactIdentity writes artifact lineage predicates for a subject.
+func writeArtifactIdentity(b *strings.Builder, subject string, ref core.ArtifactRef) {
+	writeString(b, subject, "artifact_id", ref.ArtifactID)
 	writeString(b, subject, "branch", ref.Branch)
-	writeString(b, subject, "repo_ref", repoRefValue(ref))
+	writeString(b, subject, "artifact_ref", artifactRefValue(ref))
 }
 
-// repoRefValue returns the repo-level repo_ref value stored in Dgraph.
-func repoRefValue(ref core.RepoRef) string {
-	return strings.TrimSpace(ref.RepoID)
+// artifactRefValue returns the canonical artifact_ref value stored in Dgraph.
+func artifactRefValue(ref core.ArtifactRef) string {
+	return strings.TrimSpace(ref.String())
 }
 
-// repoBranchFilter returns a branch filter clause when a branch is provided.
-func repoBranchFilter(ref core.RepoRef) string {
+// artifactBranchFilter returns a branch filter clause when a branch is provided.
+func artifactBranchFilter(ref core.ArtifactRef) string {
 	branch := strings.TrimSpace(ref.Branch)
 	if branch == "" {
 		return ""
@@ -453,8 +482,8 @@ func writeTime(b *strings.Builder, subject, predicate string, value time.Time) {
 }
 
 // taskKey builds a stable key for a ledger task.
-func taskKey(ref core.RepoRef, targetID string, versionStart int64) string {
-	if ref.RepoID == "" || targetID == "" || versionStart == 0 {
+func taskKey(ref core.ArtifactRef, targetID string, versionStart int64) string {
+	if ref.ArtifactID == "" || targetID == "" || versionStart == 0 {
 		return ""
 	}
 	return fmt.Sprintf("%s|%s|%d", ref.String(), targetID, versionStart)

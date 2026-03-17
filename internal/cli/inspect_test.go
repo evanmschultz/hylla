@@ -19,11 +19,11 @@ func TestParseInspectArgs_Defaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse args: %v", err)
 	}
-	if opts.RepoDir != "" {
-		t.Fatalf("expected empty repo dir, got %q", opts.RepoDir)
+	if opts.SourceDir != "" {
+		t.Fatalf("expected empty repo dir, got %q", opts.SourceDir)
 	}
-	if opts.RepoURL != "" {
-		t.Fatalf("expected empty repo url, got %q", opts.RepoURL)
+	if opts.SourceURL != "" {
+		t.Fatalf("expected empty repo url, got %q", opts.SourceURL)
 	}
 	if opts.Enrich {
 		t.Fatalf("expected enrich default false")
@@ -42,7 +42,7 @@ func TestParseInspectArgs_Defaults(t *testing.T) {
 // TestParseInspectArgs_Custom verifies custom inspect options.
 func TestParseInspectArgs_Custom(t *testing.T) {
 	opts, err := parseInspectArgs([]string{
-		"--repo-dir", "/tmp/repo",
+		"--source-dir", "/tmp/repo",
 		"--graph", "graph-a",
 		"--dgraph-addr", "localhost:9191",
 		"--dgraph-start",
@@ -471,11 +471,11 @@ func TestRunInspect_NoGoFiles(t *testing.T) {
 		t.Fatalf("git commit: %v", err)
 	}
 	storage := &stubStorage{
-		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "example.com/test", Branch: "main"}},
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"}},
 		loadRepoMetadataOK: true,
 	}
 	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
-	err := runner.runInspect(contextBackground(), []string{"--repo-dir", root})
+	err := runner.runInspect(contextBackground(), []string{"--source-dir", root})
 	if err == nil || !strings.Contains(err.Error(), "no Go files") {
 		t.Fatalf("expected no Go files error, got %v", err)
 	}
@@ -487,7 +487,7 @@ func TestRunInspect_InvalidRepo(t *testing.T) {
 	dgraphReachabilityCheck = func(_ context.Context, _ string) error { return nil }
 	t.Cleanup(func() { dgraphReachabilityCheck = prev })
 	runner := &Runner{logger: &stubLogger{}, storage: &stubStorage{}, config: core.DefaultConfig()}
-	err := runner.runInspect(contextBackground(), []string{"--repo-dir", filepath.Join(t.TempDir(), "missing")})
+	err := runner.runInspect(contextBackground(), []string{"--source-dir", filepath.Join(t.TempDir(), "missing")})
 	if err == nil || !strings.Contains(err.Error(), "stat repo dir") {
 		t.Fatalf("expected stat error, got %v", err)
 	}
@@ -567,11 +567,11 @@ func TestRunInspect_BranchBootstrapInheritedCommit_NoOp(t *testing.T) {
 	storage := &stubStorage{
 		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
 			repoID: {
-				index: core.RepoIndex{
-					RepoID:        repoID,
+				index: core.ArtifactIndex{
+					ArtifactID:    repoID,
 					DefaultBranch: sourceBranch,
-					Branches: []core.RepoIndexBranch{
-						{RepoRef: core.RepoRef{RepoID: repoID, Branch: sourceBranch}, CurrentSnapshot: 3, LastProcessedCommit: thirdCommit, TargetCommit: thirdCommit},
+					Branches: []core.ArtifactIndexBranch{
+						{ArtifactRef: core.ArtifactRef{ArtifactID: repoID, Branch: sourceBranch}, CurrentSnapshot: 3, LastProcessedCommit: thirdCommit, TargetCommit: thirdCommit},
 					},
 				},
 				ok: true,
@@ -579,8 +579,8 @@ func TestRunInspect_BranchBootstrapInheritedCommit_NoOp(t *testing.T) {
 		},
 		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
 			repoID + "@" + sourceBranch: {
-				metadata: core.RepoMetadata{
-					RepoRef:              core.RepoRef{RepoID: repoID, Branch: sourceBranch},
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          core.ArtifactRef{ArtifactID: repoID, Branch: sourceBranch},
 					CurrentSnapshot:      3,
 					IngestSnapshot:       3,
 					LastStructuralCommit: thirdCommit,
@@ -592,8 +592,8 @@ func TestRunInspect_BranchBootstrapInheritedCommit_NoOp(t *testing.T) {
 	}
 	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
 	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
-		RepoDir:     repoRoot,
-		RepoID:      repoID,
+		SourceDir:   repoRoot,
+		ArtifactID:  repoID,
 		Branch:      targetBranch,
 		Commit:      secondCommit,
 		Interactive: false,
@@ -618,7 +618,7 @@ func TestRunInspect_BranchBootstrapInheritedCommit_NoOp(t *testing.T) {
 // TestShouldNoOpAfterBranchBootstrap_ResumeEnrichmentSkipsNoOp verifies incomplete full enrichment does not get dropped as a bootstrap no-op.
 func TestShouldNoOpAfterBranchBootstrap_ResumeEnrichmentSkipsNoOp(t *testing.T) {
 	const commit = "abc1234"
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		LastStructuralCommit: commit,
 		LastEnrichmentCommit: "older5678",
 		EnrichmentStatus:     core.EnrichmentStatusRunning,
@@ -633,7 +633,7 @@ func TestShouldNoOpAfterBranchBootstrap_ResumeEnrichmentSkipsNoOp(t *testing.T) 
 // TestShouldNoOpAfterBranchBootstrap_StructuralOnlyNoOps verifies copied structural commits no-op when no enrichment resume is needed.
 func TestShouldNoOpAfterBranchBootstrap_StructuralOnlyNoOps(t *testing.T) {
 	const commit = "abc1234"
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		LastStructuralCommit: commit,
 		IngestSnapshot:       2,
 		IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 2, Commit: commit}},
@@ -709,12 +709,12 @@ func TestRunInspect_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
 	secondCommit = strings.TrimSpace(secondCommit)
 	thirdCommit = strings.TrimSpace(thirdCommit)
 
-	repoRef := core.RepoRef{RepoID: "example.com/repo", Branch: "main"}
+	repoRef := core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"}
 	storage := &stubStorage{
 		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
 			repoRef.String(): {
-				metadata: core.RepoMetadata{
-					RepoRef:              repoRef,
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          repoRef,
 					CurrentSnapshot:      2,
 					SnapshotLedger:       []core.SnapshotEntry{{VersionInt: 1, Commit: firstCommit}, {VersionInt: 2, Commit: thirdCommit}},
 					IngestSnapshot:       2,
@@ -729,8 +729,8 @@ func TestRunInspect_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
 	}
 	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
 	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
-		RepoDir:     repoRoot,
-		RepoID:      repoRef.RepoID,
+		SourceDir:   repoRoot,
+		ArtifactID:  repoRef.ArtifactID,
 		Branch:      repoRef.Branch,
 		Commit:      secondCommit,
 		Interactive: false,

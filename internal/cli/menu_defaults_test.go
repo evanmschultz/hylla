@@ -17,7 +17,7 @@ func TestDefaultMenuDefaults_BuildsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("defaultMenuDefaults: %v", err)
 	}
-	if defaults.RepoDir == "" {
+	if defaults.SourceDir == "" {
 		t.Fatalf("expected repo dir default")
 	}
 	if defaults.DefaultGraph != "local" {

@@ -65,7 +65,7 @@ func TestAppUpdate_OpenRepoDelete(t *testing.T) {
 	t.Parallel()
 	service := newStubServiceForTUI(t)
 	service.repoDeleteOptionsFn = func() ([]RepoDeleteOption, error) {
-		return []RepoDeleteOption{{RepoID: "github.com/acme/project", Display: "acme/project", BranchCount: 2, DefaultBranch: "main"}}, nil
+		return []RepoDeleteOption{{ArtifactID: "github.com/acme/project", Display: "acme/project", BranchCount: 2, DefaultBranch: "main"}}, nil
 	}
 	app, err := NewApp(context.Background(), service)
 	if err != nil {
@@ -84,7 +84,7 @@ func TestAppUpdate_BackFromRepoDeleteConfirm(t *testing.T) {
 	t.Parallel()
 	service := newStubServiceForTUI(t)
 	service.repoDeleteOptionsFn = func() ([]RepoDeleteOption, error) {
-		return []RepoDeleteOption{{RepoID: "github.com/acme/project", Display: "acme/project", BranchCount: 2, DefaultBranch: "main"}}, nil
+		return []RepoDeleteOption{{ArtifactID: "github.com/acme/project", Display: "acme/project", BranchCount: 2, DefaultBranch: "main"}}, nil
 	}
 	app, err := NewApp(context.Background(), service)
 	if err != nil {
@@ -93,7 +93,7 @@ func TestAppUpdate_BackFromRepoDeleteConfirm(t *testing.T) {
 	app.modal = nil
 	repoDelete := newRepoDeleteScreen(service).(*repoDeleteScreen)
 	repoDelete.phase = repoDeletePhaseConfirm
-	repoDelete.preview = RepoDeletePreview{RepoID: "github.com/acme/project"}
+	repoDelete.preview = RepoDeletePreview{ArtifactID: "github.com/acme/project"}
 
 	_, cmd := app.Update(pushScreenMsg{screen: repoDelete})
 	runAppCmd(t, app, cmd, 0)

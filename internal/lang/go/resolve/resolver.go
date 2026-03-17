@@ -4,6 +4,7 @@ package resolve
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	golang "github.com/evanmschultz/hylla/internal/lang/go"
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -33,6 +34,9 @@ func (r *Resolver) ResolveDefinition(ctx context.Context, fileURI string, pos go
 	}
 	def, err := r.lsp.Definition(ctx, fileURI, pos)
 	if err != nil {
+		if isInactiveFileDefinitionError(err) {
+			return golang.Definition{}, golang.PackageInfo{}, nil
+		}
 		return golang.Definition{}, golang.PackageInfo{}, fmt.Errorf("lsp definition: %w", err)
 	}
 	defURI := def.URI
@@ -42,6 +46,9 @@ func (r *Resolver) ResolveDefinition(ctx context.Context, fileURI string, pos go
 
 	pkg, err := r.lsp.PackageInfo(ctx, defURI)
 	if err != nil {
+		if isInactiveFileDefinitionError(err) {
+			return golang.Definition{}, golang.PackageInfo{}, nil
+		}
 		return golang.Definition{}, golang.PackageInfo{}, fmt.Errorf("lsp package info: %w", err)
 	}
 	def.PackageImportPath = pkg.ImportPath
@@ -61,4 +68,15 @@ func (r *Resolver) ResolveDefinition(ctx context.Context, fileURI string, pos go
 		def.Doc = decl.Doc
 	}
 	return def, pkg, nil
+}
+
+// isInactiveFileDefinitionError reports whether an LSP definition failure came from an inactive or orphaned file.
+func isInactiveFileDefinitionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no package metadata for file") ||
+		strings.Contains(msg, "build constraints exclude") ||
+		strings.Contains(msg, "excluded by build tags")
 }

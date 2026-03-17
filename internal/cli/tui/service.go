@@ -43,17 +43,17 @@ type Service interface {
 	StopInspect(ctx context.Context, id string) error
 	// DismissInspect removes a terminal ingest instance from the process list.
 	DismissInspect(ctx context.Context, id string) error
-	// ResolveRepoVersion loads branch-scoped version metadata for a GitHub repo URL.
+	// ResolveRepoVersion loads branch-scoped version metadata for a GitHub source URL.
 	ResolveRepoVersion(ctx context.Context, repoURL string, runID string, branch string) (RepoVersionOptions, error)
-	// ResolveRepoCommits loads branch-scoped commit picker options for a GitHub repo URL.
+	// ResolveRepoCommits loads branch-scoped commit picker options for a GitHub source URL.
 	ResolveRepoCommits(ctx context.Context, repoURL string, runID string, branch string, limit int) ([]RepoCommitOption, error)
-	// RepoDeleteOptions returns selectable repos for the TUI delete flow.
+	// RepoDeleteOptions returns selectable artifacts for the TUI delete flow.
 	RepoDeleteOptions(ctx context.Context) ([]RepoDeleteOption, error)
-	// RepoDeletePreview returns branch/index details for one repo delete confirmation step.
+	// RepoDeletePreview returns branch/index details for one artifact delete confirmation step.
 	RepoDeletePreview(ctx context.Context, repoID string) (RepoDeletePreview, error)
-	// DeleteRepoBranch removes one ingested branch lineage for a repo.
+	// DeleteRepoBranch removes one ingested branch lineage for an artifact.
 	DeleteRepoBranch(ctx context.Context, repoID string, branch string) error
-	// DeleteRepo removes all ingested data for one repo across every branch lineage.
+	// DeleteRepo removes all ingested data for one artifact across every branch lineage.
 	DeleteRepo(ctx context.Context, repoID string) error
 	// LLMConfigReport returns the resolved LLM config report.
 	LLMConfigReport(ctx context.Context) (string, error)
@@ -152,11 +152,11 @@ type MCPChatProgress struct {
 
 // InspectPlan captures an ingest request from the TUI.
 type InspectPlan struct {
-	RepoDir  string
-	RepoURL  string
-	Branch   string
-	GraphRef string
-	Enrich   bool
+	SourceDir string
+	SourceURL string
+	Branch    string
+	GraphRef  string
+	Enrich    bool
 	// BatchVersions carries selected version tags for multi-module batch ingest.
 	BatchVersions []string
 	// DgraphAddr overrides the Dgraph address.
@@ -175,7 +175,7 @@ type InspectPlan struct {
 
 // InspectAdvanced captures advanced inspect overrides.
 type InspectAdvanced struct {
-	RepoID          string
+	ArtifactID      string
 	Branch          string
 	Commit          string
 	Ref             string
@@ -196,7 +196,7 @@ type InspectInstance struct {
 	Done      <-chan error
 }
 
-// RepoVersionOptions capture version metadata for GitHub ingest prompts.
+// RepoVersionOptions capture version metadata for GitHub source ingest prompts.
 type RepoVersionOptions struct {
 	RunID          string
 	LatestRelease  string
@@ -227,7 +227,7 @@ type RepoVersionOption struct {
 
 // RepoModuleLatestOption captures the latest semver tag for one module prefix.
 type RepoModuleLatestOption struct {
-	// Module is the semver tag prefix. The empty string represents the repo root module.
+	// Module is the semver tag prefix. The empty string represents the source root artifact.
 	Module string
 	// Version is the selected latest semver tag for the module.
 	Version string
@@ -245,31 +245,31 @@ type RepoCommitOption struct {
 	Display string
 }
 
-// KnownGitHubRepoOption captures one known GitHub repo input suggestion.
+// KnownGitHubRepoOption captures one known GitHub source input suggestion.
 type KnownGitHubRepoOption struct {
 	Input   string // Input is the source value populated when the picker row is selected.
 	Display string // Display is the rendered suggestion label.
 }
 
-// RepoDeleteOption captures one repo row for the TUI delete picker.
+// RepoDeleteOption captures one artifact row for the TUI delete picker.
 type RepoDeleteOption struct {
-	RepoID        string
+	ArtifactID    string
 	Display       string
 	BranchCount   int
 	DefaultBranch string
 }
 
-// RepoDeletePreview captures repo details shown before destructive deletion.
+// RepoDeletePreview captures artifact details shown before destructive deletion.
 type RepoDeletePreview struct {
-	RepoID        string
+	ArtifactID    string
 	DefaultBranch string
 	Branches      []RepoDeleteBranch
 	HasRepoIndex  bool
-	// LegacyUnscopedCount reports how many empty-branch legacy lineages exist for repo-wide cleanup only.
+	// LegacyUnscopedCount reports how many empty-branch legacy lineages exist for whole-artifact cleanup only.
 	LegacyUnscopedCount int
 }
 
-// RepoDeleteBranch captures one branch lineage affected by repo deletion.
+// RepoDeleteBranch captures one branch lineage affected by artifact deletion.
 type RepoDeleteBranch struct {
 	// Name is the stored branch value. The empty string represents a legacy unscoped lineage.
 	Name string
@@ -287,16 +287,16 @@ type RepoDeleteAuditCheck struct {
 	Count int
 }
 
-// RepoDeleteAuditReport captures post-delete audit results for one repo or branch lineage.
+// RepoDeleteAuditReport captures post-delete audit results for one artifact or branch lineage.
 type RepoDeleteAuditReport struct {
-	RepoID         string
+	ArtifactID     string
 	Branch         string
 	ScopeLabel     string
 	RemainingCount int
 	AffectedChecks []RepoDeleteAuditCheck
 }
 
-// Clean reports whether the audit found any remaining repo-owned nodes.
+// Clean reports whether the audit found any remaining artifact-owned nodes.
 func (r RepoDeleteAuditReport) Clean() bool {
 	return r.RemainingCount == 0
 }
@@ -304,7 +304,7 @@ func (r RepoDeleteAuditReport) Clean() bool {
 // SummaryLines renders the audit report into user-facing modal lines.
 func (r RepoDeleteAuditReport) SummaryLines() []string {
 	lines := []string{
-		"Deletion completed, but the cleanup audit found remaining repo-owned nodes.",
+		"Deletion completed, but the cleanup audit found remaining artifact-owned nodes.",
 		fmt.Sprintf("Target: %s", r.ScopeLabel),
 		fmt.Sprintf("Remaining nodes: %d", r.RemainingCount),
 	}
@@ -328,9 +328,9 @@ func (e *RepoDeleteAuditError) Error() string {
 		return ""
 	}
 	if e.Report.ScopeLabel != "" {
-		return fmt.Sprintf("delete audit failed for %s: %d remaining repo-owned nodes", e.Report.ScopeLabel, e.Report.RemainingCount)
+		return fmt.Sprintf("delete audit failed for %s: %d remaining artifact-owned nodes", e.Report.ScopeLabel, e.Report.RemainingCount)
 	}
-	return fmt.Sprintf("delete audit failed: %d remaining repo-owned nodes", e.Report.RemainingCount)
+	return fmt.Sprintf("delete audit failed: %d remaining artifact-owned nodes", e.Report.RemainingCount)
 }
 
 // SearchRequest captures chat retrieval requests.
@@ -342,13 +342,13 @@ type SearchRequest struct {
 
 // SearchResult captures a single search result.
 type SearchResult struct {
-	GraphRef  string
-	NodeType  string
-	RepoRef   string
-	FilePath  string
-	BlockKind string
-	Summary   string
-	Docstring string
+	GraphRef    string
+	NodeType    string
+	ArtifactRef string
+	FilePath    string
+	BlockKind   string
+	Summary     string
+	Docstring   string
 }
 
 // ChatRequest captures a chat completion request.

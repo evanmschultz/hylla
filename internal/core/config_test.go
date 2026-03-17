@@ -57,6 +57,18 @@ func TestDefaultConfig_Values(t *testing.T) {
 	if config.Ingest.TempDir != "" {
 		t.Fatalf("expected default temp_dir to be empty")
 	}
+	if config.Enrichment.RetryMax != 4 {
+		t.Fatalf("expected enrichment retry_max default 4, got %d", config.Enrichment.RetryMax)
+	}
+	if config.Embedding.MaxInputTokens != 8000 {
+		t.Fatalf("expected embedding max_input_tokens default 8000, got %d", config.Embedding.MaxInputTokens)
+	}
+	if config.Embedding.ChunkTokens != 2000 {
+		t.Fatalf("expected embedding chunk_tokens default 2000, got %d", config.Embedding.ChunkTokens)
+	}
+	if config.Embedding.OversizePolicy != EmbeddingOversizePolicyChunkAverage {
+		t.Fatalf("expected embedding oversize_policy default %q, got %q", EmbeddingOversizePolicyChunkAverage, config.Embedding.OversizePolicy)
+	}
 }
 
 // TestStructuredOutputSchema_JSONSchemaObject verifies JSON schema conversion.
@@ -77,9 +89,9 @@ func TestStructuredOutputSchema_JSONSchemaObject(t *testing.T) {
 	}
 }
 
-// TestRepoRef_String verifies RepoRef formatting.
+// TestRepoRef_String verifies ArtifactRef formatting.
 func TestRepoRef_String(t *testing.T) {
-	ref := RepoRef{RepoID: "repo", Branch: "main"}
+	ref := ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	if ref.String() != "repo@main" {
 		t.Fatalf("expected repo@main, got %q", ref.String())
 	}

@@ -16,6 +16,18 @@ const (
 	DefaultChatPlannerNoProgressLimit = 3
 )
 
+// EmbeddingOversizePolicy controls how oversized embedding inputs are handled.
+type EmbeddingOversizePolicy string
+
+const (
+	// EmbeddingOversizePolicyChunkAverage chunks oversized inputs, embeds each chunk, and recombines them.
+	EmbeddingOversizePolicyChunkAverage EmbeddingOversizePolicy = "chunk_average"
+	// EmbeddingOversizePolicyTruncate trims oversized inputs to the configured token limit before embedding.
+	EmbeddingOversizePolicyTruncate EmbeddingOversizePolicy = "truncate"
+	// EmbeddingOversizePolicySkip drops oversized inputs instead of sending them upstream.
+	EmbeddingOversizePolicySkip EmbeddingOversizePolicy = "skip"
+)
+
 // Config captures runtime configuration resolved from files, env, and CLI flags.
 type Config struct {
 	// Meta holds non-serialized config metadata.
@@ -177,6 +189,12 @@ type EmbeddingConfig struct {
 	RetryMax     int           `toml:"retry_max"`
 	BudgetCalls  int           `toml:"budget_calls"`
 	BudgetInputs int           `toml:"budget_inputs"`
+	// MaxInputTokens caps a single embedding input before oversize handling kicks in.
+	MaxInputTokens int `toml:"max_input_tokens"`
+	// ChunkTokens targets the per-chunk size when chunking oversized embedding inputs.
+	ChunkTokens int `toml:"chunk_tokens"`
+	// OversizePolicy selects chunk_average|truncate|skip for oversized embedding inputs.
+	OversizePolicy EmbeddingOversizePolicy `toml:"oversize_policy"`
 }
 
 // LSPConfig configures language server settings.
@@ -241,16 +259,19 @@ func DefaultConfig() Config {
 			MaxTokens:   256,
 			Temperature: 0,
 			Timeout:     30 * time.Second,
-			RetryMax:    2,
+			RetryMax:    4,
 			BudgetCalls: 200,
 		},
 		Embedding: EmbeddingConfig{
-			Model:        "text-embedding-3-small",
-			Dimensions:   0,
-			Timeout:      30 * time.Second,
-			RetryMax:     2,
-			BudgetCalls:  1000,
-			BudgetInputs: 20000,
+			Model:          "text-embedding-3-small",
+			Dimensions:     0,
+			Timeout:        30 * time.Second,
+			RetryMax:       2,
+			BudgetCalls:    1000,
+			BudgetInputs:   20000,
+			MaxInputTokens: 8000,
+			ChunkTokens:    2000,
+			OversizePolicy: EmbeddingOversizePolicyChunkAverage,
 		},
 		LSP: LSPConfig{
 			CacheDir: "",

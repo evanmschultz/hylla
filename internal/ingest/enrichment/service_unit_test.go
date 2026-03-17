@@ -28,22 +28,22 @@ type stubStorage struct {
 }
 
 // LoadBlockEnrichmentInputs returns block inputs for unit tests.
-func (s *stubStorage) LoadBlockEnrichmentInputs(_ context.Context, _ core.RepoRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
+func (s *stubStorage) LoadBlockEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
 	return s.blockInputs, nil
 }
 
 // LoadPackageEnrichmentInputs returns package inputs for unit tests.
-func (s *stubStorage) LoadPackageEnrichmentInputs(_ context.Context, _ core.RepoRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
+func (s *stubStorage) LoadPackageEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
 	return s.packageInputs, nil
 }
 
 // LoadProjectEnrichmentInputs returns project inputs for unit tests.
-func (s *stubStorage) LoadProjectEnrichmentInputs(_ context.Context, _ core.RepoRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
+func (s *stubStorage) LoadProjectEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
 	return s.projectInputs, nil
 }
 
 // PreviousSnapshot returns the configured previous snapshot value.
-func (s *stubStorage) PreviousSnapshot(_ context.Context, _ core.RepoRef, _ int64) (int64, error) {
+func (s *stubStorage) PreviousSnapshot(_ context.Context, _ core.ArtifactRef, _ int64) (int64, error) {
 	return s.previousSnapshot, nil
 }
 
@@ -62,7 +62,7 @@ func (s *stubStorage) WriteEnrichment(_ context.Context, updates []core.Enrichme
 }
 
 // LookupEnrichmentSnapshots returns configured snapshots for unit tests.
-func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.RepoRef, ids []string, _ int64, _ core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error) {
+func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.ArtifactRef, ids []string, _ int64, _ core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error) {
 	results := make(map[string]core.EnrichmentSnapshot, len(ids))
 	for _, id := range ids {
 		if snap, ok := s.snapshots[id]; ok {
@@ -109,7 +109,7 @@ func (l *stubLedger) UpdateTask(_ context.Context, update core.IngestTaskUpdate)
 }
 
 // ListTasks returns tasks that match the requested statuses.
-func (l *stubLedger) ListTasks(_ context.Context, _ core.RepoRef, _ int64, statuses []core.IngestTaskStatus) ([]core.IngestTask, error) {
+func (l *stubLedger) ListTasks(_ context.Context, _ core.ArtifactRef, _ int64, statuses []core.IngestTaskStatus) ([]core.IngestTask, error) {
 	if len(statuses) == 0 {
 		return nil, nil
 	}
@@ -127,13 +127,13 @@ func (l *stubLedger) ListTasks(_ context.Context, _ core.RepoRef, _ int64, statu
 }
 
 // GetTask returns the requested task when present.
-func (l *stubLedger) GetTask(_ context.Context, _ core.RepoRef, targetID string, _ int64) (core.IngestTask, bool, error) {
+func (l *stubLedger) GetTask(_ context.Context, _ core.ArtifactRef, targetID string, _ int64) (core.IngestTask, bool, error) {
 	task, ok := l.tasks[targetID]
 	return task, ok, nil
 }
 
 // LatestTask reports no prior tasks for unit tests.
-func (l *stubLedger) LatestTask(_ context.Context, _ core.RepoRef, _ string, _ int64) (core.IngestTask, bool, error) {
+func (l *stubLedger) LatestTask(_ context.Context, _ core.ArtifactRef, _ string, _ int64) (core.IngestTask, bool, error) {
 	return l.latest, l.latestOk, l.latestErr
 }
 
@@ -156,7 +156,7 @@ func newUnitService(t *testing.T, storage *stubStorage, ledger *stubLedger) *Ser
 
 // TestService_Run_UnitProgress verifies progress updates without Docker dependencies.
 func TestService_Run_UnitProgress(t *testing.T) {
-	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	versionStart := int64(1)
 
 	storage := &stubStorage{
@@ -182,7 +182,7 @@ func TestService_Run_UnitProgress(t *testing.T) {
 	now := time.Now().UTC()
 	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     "block",
 			VersionStart: versionStart,
@@ -192,7 +192,7 @@ func TestService_Run_UnitProgress(t *testing.T) {
 			UpdatedAt:    now,
 		},
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     "pkg",
 			VersionStart: versionStart,
@@ -209,7 +209,7 @@ func TestService_Run_UnitProgress(t *testing.T) {
 	service := newUnitService(t, storage, ledger)
 
 	req := Request{
-		RepoRef:             ref,
+		ArtifactRef:         ref,
 		RunID:               "run-1",
 		VersionStart:        versionStart,
 		SummaryProvider:     "openai",
@@ -253,9 +253,9 @@ func TestWriteEnrichmentWithRetry_RetriesAbortedTransactions(t *testing.T) {
 			nil,
 		},
 	}, &stubLedger{})
-	req := Request{RepoRef: core.RepoRef{RepoID: "example.com/mod", Branch: "main"}, RunID: "run-1"}
+	req := Request{ArtifactRef: core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}, RunID: "run-1"}
 	updates := []core.EnrichmentUpdate{{
-		RepoRef:      req.RepoRef,
+		ArtifactRef:  req.ArtifactRef,
 		ID:           "block",
 		NodeType:     core.EnrichmentNodeBlock,
 		VersionStart: 1,
@@ -281,9 +281,9 @@ func TestWriteEnrichmentWithRetry_NonRetryable(t *testing.T) {
 	service := newUnitService(t, &stubStorage{
 		writeErrors: []error{fmt.Errorf("write enrichment: permission denied")},
 	}, &stubLedger{})
-	req := Request{RepoRef: core.RepoRef{RepoID: "example.com/mod", Branch: "main"}, RunID: "run-1"}
+	req := Request{ArtifactRef: core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}, RunID: "run-1"}
 	updates := []core.EnrichmentUpdate{{
-		RepoRef:      req.RepoRef,
+		ArtifactRef:  req.ArtifactRef,
 		ID:           "block",
 		NodeType:     core.EnrichmentNodeBlock,
 		VersionStart: 1,
@@ -310,12 +310,12 @@ func TestIsRetryableEnrichmentWriteError_PleaseRetryOnly(t *testing.T) {
 
 // TestService_CreateTasks verifies tasks are seeded from IDs.
 func TestService_CreateTasks(t *testing.T) {
-	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	ledger := &stubLedger{}
 	service := newUnitService(t, &stubStorage{}, ledger)
 
 	req := CreateTasksRequest{
-		RepoRef:      ref,
+		ArtifactRef:  ref,
 		RunID:        "run-1",
 		VersionStart: 1,
 		BlockIDs:     []string{"block"},
@@ -333,7 +333,7 @@ func TestService_CreateTasks(t *testing.T) {
 
 // TestService_CopyForwardBlocks verifies copy-forward logic for block groups.
 func TestService_CopyForwardBlocks(t *testing.T) {
-	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	storage := &stubStorage{
 		snapshots: map[string]core.EnrichmentSnapshot{
 			"block": {ID: "block", Summary: "previous"},
@@ -342,7 +342,7 @@ func TestService_CopyForwardBlocks(t *testing.T) {
 	ledger := &stubLedger{
 		tasks: map[string]core.IngestTask{
 			"block": {
-				RepoRef:      ref,
+				ArtifactRef:  ref,
 				TargetID:     "block",
 				VersionStart: 1,
 				Status:       core.IngestTaskStructuralDone,
@@ -357,7 +357,7 @@ func TestService_CopyForwardBlocks(t *testing.T) {
 			{ID: "block"},
 		},
 	}
-	req := Request{RepoRef: ref, RunID: "run-1", VersionStart: 1}
+	req := Request{ArtifactRef: ref, RunID: "run-1", VersionStart: 1}
 	summary, err := service.copyForwardBlocks(context.Background(), req, item, ledger.tasks, "digest", nil, 1, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("copy forward blocks: %v", err)
@@ -372,7 +372,7 @@ func TestService_CopyForwardBlocks(t *testing.T) {
 
 // TestService_CopyForwardContainer verifies copy-forward logic for containers.
 func TestService_CopyForwardContainer(t *testing.T) {
-	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	storage := &stubStorage{
 		snapshots: map[string]core.EnrichmentSnapshot{
 			"pkg": {ID: "pkg", Summary: "previous"},
@@ -381,7 +381,7 @@ func TestService_CopyForwardContainer(t *testing.T) {
 	ledger := &stubLedger{
 		tasks: map[string]core.IngestTask{
 			"pkg": {
-				RepoRef:      ref,
+				ArtifactRef:  ref,
 				TargetID:     "pkg",
 				VersionStart: 1,
 				Status:       core.IngestTaskStructuralDone,
@@ -396,7 +396,7 @@ func TestService_CopyForwardContainer(t *testing.T) {
 			{ID: "pkg"},
 		},
 	}
-	req := Request{RepoRef: ref, RunID: "run-1", VersionStart: 1}
+	req := Request{ArtifactRef: ref, RunID: "run-1", VersionStart: 1}
 	summary, err := service.copyForwardContainer(context.Background(), req, item, "pkg", ledger.tasks, "digest", nil, 1, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("copy forward container: %v", err)
@@ -411,11 +411,11 @@ func TestService_CopyForwardContainer(t *testing.T) {
 
 // TestService_MarkFailures verifies failure marking updates ledger tasks.
 func TestService_MarkFailures(t *testing.T) {
-	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	ledger := &stubLedger{
 		tasks: map[string]core.IngestTask{
 			"block": {
-				RepoRef:      ref,
+				ArtifactRef:  ref,
 				TargetID:     "block",
 				VersionStart: 1,
 				Status:       core.IngestTaskStructuralDone,
@@ -432,5 +432,214 @@ func TestService_MarkFailures(t *testing.T) {
 	}
 	if err := service.markGroupFailed(context.Background(), []string{"block"}, ledger.tasks, context.DeadlineExceeded); err != nil {
 		t.Fatalf("mark group failed: %v", err)
+	}
+}
+
+// summaryFailureEnricher returns an invalid structured summary payload for degradation tests.
+type summaryFailureEnricher struct{}
+
+// Summarize returns a syntactically valid but semantically empty structured payload.
+func (summaryFailureEnricher) Summarize(_ context.Context, req core.SummaryRequest) (core.SummaryResult, error) {
+	return core.SummaryResult{
+		Text:  `{"summary":"","docstring_accuracy":"","docstring_completeness":"","important_comments":[]}`,
+		Model: req.Model,
+	}, nil
+}
+
+// Embed returns an empty result for degradation tests.
+func (summaryFailureEnricher) Embed(_ context.Context, req core.EmbeddingRequest) (core.EmbeddingResult, error) {
+	return core.EmbeddingResult{Vectors: make([][]float32, len(req.Inputs)), Model: req.Model}, nil
+}
+
+// recordingEnricher captures embedding requests for oversize tests.
+type recordingEnricher struct {
+	requests []core.EmbeddingRequest
+}
+
+// Summarize returns a stable structured payload for embedding tests.
+func (r *recordingEnricher) Summarize(_ context.Context, req core.SummaryRequest) (core.SummaryResult, error) {
+	return core.SummaryResult{
+		Text:  `{"summary":"summary","docstring_accuracy":"not_applicable","docstring_completeness":"not_applicable","important_comments":[]}`,
+		Model: req.Model,
+	}, nil
+}
+
+// Embed records requests and returns deterministic vectors for assertions.
+func (r *recordingEnricher) Embed(_ context.Context, req core.EmbeddingRequest) (core.EmbeddingResult, error) {
+	r.requests = append(r.requests, req)
+	vectors := make([][]float32, 0, len(req.Inputs))
+	for _, input := range req.Inputs {
+		vectors = append(vectors, []float32{float32(len(input)), 1})
+	}
+	return core.EmbeddingResult{Vectors: vectors, Model: req.Model}, nil
+}
+
+// TestService_Run_DegradesStructuredSummaryFailures_Unit verifies one bad structured summary does not abort the artifact run.
+func TestService_Run_DegradesStructuredSummaryFailures_Unit(t *testing.T) {
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(1)
+	storage := &stubStorage{
+		blockInputs: map[string]core.EnrichmentInput{
+			"block": {
+				ID:        "block",
+				NodeType:  core.EnrichmentNodeBlock,
+				BlockKind: core.BlockKindFunc,
+				Content:   "func Hello() {}",
+				Docstring: "Hello doc.",
+			},
+		},
+	}
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  ref,
+		NodeDomain:   "code",
+		TargetID:     "block",
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskStructuralDone,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+	service := newUnitService(t, storage, ledger)
+	service.summarizer = summaryFailureEnricher{}
+	service.embedder = summaryFailureEnricher{}
+	req := Request{
+		ArtifactRef:      ref,
+		RunID:            "run-1",
+		VersionStart:     versionStart,
+		SummaryProvider:  "openai",
+		SummaryModel:     "gpt-4o-mini-2024-07-18",
+		SummaryMaxTokens: 64,
+		EmbeddingModel:   "test-embed",
+		Timeout:          5 * time.Second,
+	}
+	if err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+	if len(storage.updates) != 1 {
+		t.Fatalf("expected one degraded update, got %d", len(storage.updates))
+	}
+	update := storage.updates[0]
+	if update.Enriched {
+		t.Fatalf("expected degraded update to be marked unenriched")
+	}
+	if update.Summary != "" {
+		t.Fatalf("expected degraded summary to stay empty")
+	}
+	task := ledger.tasks["block"]
+	if task.Status != core.IngestTaskDegraded {
+		t.Fatalf("expected degraded task to remain retryable, got %s", task.Status)
+	}
+	if task.Error == "" {
+		t.Fatalf("expected degraded task error to be recorded")
+	}
+	if task.InputDigest != "" {
+		t.Fatalf("expected degraded task digest to remain empty")
+	}
+}
+
+// TestService_Run_RetriesDegradedTasks verifies degraded tasks stay eligible for later successful enrichment.
+func TestService_Run_RetriesDegradedTasks(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(1)
+	storage := &stubStorage{
+		blockInputs: map[string]core.EnrichmentInput{
+			"block": {
+				ID:        "block",
+				NodeType:  core.EnrichmentNodeBlock,
+				BlockKind: core.BlockKindFunc,
+				Content:   "func Hello() {}",
+				Docstring: "Hello doc.",
+			},
+		},
+	}
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  ref,
+		NodeDomain:   "code",
+		TargetID:     "block",
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskDegraded,
+		Error:        "structured summary degraded",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+	service := newUnitService(t, storage, ledger)
+	service.summarizer = &recordingEnricher{}
+	service.embedder = &recordingEnricher{}
+	req := Request{
+		ArtifactRef:      ref,
+		RunID:            "run-1",
+		VersionStart:     versionStart,
+		SummaryProvider:  "openai",
+		SummaryModel:     "gpt-4o-mini-2024-07-18",
+		SummaryMaxTokens: 64,
+		EmbeddingModel:   "test-embed",
+		Timeout:          5 * time.Second,
+	}
+	if err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+	task := ledger.tasks["block"]
+	if task.Status != core.IngestTaskEnriched {
+		t.Fatalf("expected degraded task to become enriched, got %s", task.Status)
+	}
+	if task.Error != "" {
+		t.Fatalf("expected retry to clear error, got %q", task.Error)
+	}
+	if task.InputDigest == "" {
+		t.Fatalf("expected retry to record input digest")
+	}
+}
+
+// TestService_EmbedWithRetry_ChunksOversizedInputs verifies oversized embedding inputs are chunked and recombined.
+func TestService_EmbedWithRetry_ChunksOversizedInputs(t *testing.T) {
+	service := newUnitService(t, &stubStorage{}, &stubLedger{})
+	recorder := &recordingEnricher{}
+	service.embedder = recorder
+	service.tokens = stubTokenCounter{countFn: func(_ string, text string) (int, error) {
+		switch text {
+		case "alpha beta gamma delta":
+			return 12, nil
+		case "alpha beta":
+			return 6, nil
+		case "gamma delta":
+			return 6, nil
+		default:
+			return len(text), nil
+		}
+	}}
+	req := Request{
+		ArtifactRef:             core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"},
+		RunID:                   "run-1",
+		EmbeddingModel:          "test-embed",
+		EmbeddingMaxInputTokens: 8,
+		EmbeddingChunkTokens:    6,
+		EmbeddingOversizePolicy: core.EmbeddingOversizePolicyChunkAverage,
+	}
+	result, err := service.embedWithRetry(context.Background(), req, []string{"alpha beta gamma delta"}, newBudgetState(req), []any{"node_id", "block"})
+	if err != nil {
+		t.Fatalf("embedWithRetry: %v", err)
+	}
+	if len(recorder.requests) != 1 {
+		t.Fatalf("expected one provider request, got %d", len(recorder.requests))
+	}
+	if got := recorder.requests[0].Inputs; len(got) < 2 {
+		t.Fatalf("unexpected provider inputs: %v", got)
+	}
+	if len(result.Vectors) != 1 || len(result.Vectors[0]) != 2 {
+		t.Fatalf("expected one recombined vector, got %v", result.Vectors)
+	}
+	if result.Vectors[0][0] == 0 || result.Vectors[0][1] == 0 {
+		t.Fatalf("expected recombined vector to retain both chunk contributions, got %v", result.Vectors[0])
 	}
 }

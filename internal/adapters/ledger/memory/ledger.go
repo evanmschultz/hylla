@@ -14,7 +14,7 @@ import (
 type Ledger struct {
 	// mu guards task mutation and reads.
 	mu sync.Mutex
-	// tasks stores tasks keyed by repo_ref|target_id|version_start.
+	// tasks stores tasks keyed by artifact_ref|target_id|version_start.
 	tasks map[string]core.IngestTask
 }
 
@@ -35,7 +35,7 @@ func (l *Ledger) CreateTasks(ctx context.Context, tasks []core.IngestTask) error
 	defer l.mu.Unlock()
 
 	for _, task := range tasks {
-		key := taskKey(task.RepoRef, task.TargetID, task.VersionStart)
+		key := taskKey(task.ArtifactRef, task.TargetID, task.VersionStart)
 		if key == "" {
 			return fmt.Errorf("task key is empty")
 		}
@@ -56,7 +56,7 @@ func (l *Ledger) UpdateTask(ctx context.Context, update core.IngestTaskUpdate) e
 	if l == nil {
 		return fmt.Errorf("ledger is nil")
 	}
-	key := taskKey(update.RepoRef, update.TargetID, update.VersionStart)
+	key := taskKey(update.ArtifactRef, update.TargetID, update.VersionStart)
 	if key == "" {
 		return fmt.Errorf("task key is empty")
 	}
@@ -81,8 +81,8 @@ func (l *Ledger) UpdateTask(ctx context.Context, update core.IngestTaskUpdate) e
 	return nil
 }
 
-// ListTasks returns tasks matching repo_ref, version_start, and status filters.
-func (l *Ledger) ListTasks(ctx context.Context, repoRef core.RepoRef, versionStart int64, statuses []core.IngestTaskStatus) ([]core.IngestTask, error) {
+// ListTasks returns tasks matching artifact_ref, version_start, and status filters.
+func (l *Ledger) ListTasks(ctx context.Context, repoRef core.ArtifactRef, versionStart int64, statuses []core.IngestTaskStatus) ([]core.IngestTask, error) {
 	_ = ctx
 	if l == nil {
 		return nil, fmt.Errorf("ledger is nil")
@@ -97,7 +97,7 @@ func (l *Ledger) ListTasks(ctx context.Context, repoRef core.RepoRef, versionSta
 
 	var results []core.IngestTask
 	for _, task := range l.tasks {
-		if task.RepoRef != repoRef {
+		if task.ArtifactRef != repoRef {
 			continue
 		}
 		if versionStart != 0 && task.VersionStart != versionStart {
@@ -113,8 +113,8 @@ func (l *Ledger) ListTasks(ctx context.Context, repoRef core.RepoRef, versionSta
 	return results, nil
 }
 
-// GetTask returns the task for the exact repo_ref/target/version.
-func (l *Ledger) GetTask(ctx context.Context, repoRef core.RepoRef, targetID string, versionStart int64) (core.IngestTask, bool, error) {
+// GetTask returns the task for the exact artifact_ref/target/version.
+func (l *Ledger) GetTask(ctx context.Context, repoRef core.ArtifactRef, targetID string, versionStart int64) (core.IngestTask, bool, error) {
 	_ = ctx
 	if l == nil {
 		return core.IngestTask{}, false, fmt.Errorf("ledger is nil")
@@ -131,7 +131,7 @@ func (l *Ledger) GetTask(ctx context.Context, repoRef core.RepoRef, targetID str
 }
 
 // LatestTask returns the most recent task before the provided version_start.
-func (l *Ledger) LatestTask(ctx context.Context, repoRef core.RepoRef, targetID string, beforeVersionStart int64) (core.IngestTask, bool, error) {
+func (l *Ledger) LatestTask(ctx context.Context, repoRef core.ArtifactRef, targetID string, beforeVersionStart int64) (core.IngestTask, bool, error) {
 	_ = ctx
 	if l == nil {
 		return core.IngestTask{}, false, fmt.Errorf("ledger is nil")
@@ -144,7 +144,7 @@ func (l *Ledger) LatestTask(ctx context.Context, repoRef core.RepoRef, targetID 
 		ok    bool
 	)
 	for _, task := range l.tasks {
-		if task.RepoRef != repoRef {
+		if task.ArtifactRef != repoRef {
 			continue
 		}
 		if task.TargetID != targetID {
@@ -162,8 +162,8 @@ func (l *Ledger) LatestTask(ctx context.Context, repoRef core.RepoRef, targetID 
 }
 
 // taskKey builds a stable key for a ledger task.
-func taskKey(ref core.RepoRef, targetID string, versionStart int64) string {
-	if ref.RepoID == "" || targetID == "" || versionStart == 0 {
+func taskKey(ref core.ArtifactRef, targetID string, versionStart int64) string {
+	if ref.ArtifactID == "" || targetID == "" || versionStart == 0 {
 		return ""
 	}
 	return fmt.Sprintf("%s|%s|%d", ref.String(), targetID, versionStart)

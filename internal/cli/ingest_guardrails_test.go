@@ -217,7 +217,7 @@ func TestEnsureCommitNotInIngestLedger_Miss(t *testing.T) {
 // TestResumeSnapshotForIncompleteFullEnrichment_AllowsLatestIncomplete verifies incomplete full enrichment runs resume on the latest structural commit.
 func TestResumeSnapshotForIncompleteFullEnrichment_AllowsLatestIncomplete(t *testing.T) {
 	t.Parallel()
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		IngestSnapshot:       3,
 		LastStructuralCommit: "def5678",
 		LastEnrichmentCommit: "abc1234",
@@ -239,7 +239,7 @@ func TestResumeSnapshotForIncompleteFullEnrichment_AllowsLatestIncomplete(t *tes
 // TestResumeSnapshotForIncompleteFullEnrichment_BlocksHistoricalCommit verifies historical duplicate commits are not treated as resumable.
 func TestResumeSnapshotForIncompleteFullEnrichment_BlocksHistoricalCommit(t *testing.T) {
 	t.Parallel()
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		IngestSnapshot:       3,
 		LastStructuralCommit: "def5678",
 		EnrichmentStatus:     core.EnrichmentStatusRunning,
@@ -256,7 +256,7 @@ func TestResumeSnapshotForIncompleteFullEnrichment_BlocksHistoricalCommit(t *tes
 // TestResumeSnapshotForIncompleteFullEnrichment_BlocksComplete verifies fully completed enrichment commits are not resumed.
 func TestResumeSnapshotForIncompleteFullEnrichment_BlocksComplete(t *testing.T) {
 	t.Parallel()
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		IngestSnapshot:       3,
 		LastStructuralCommit: "def5678",
 		LastEnrichmentCommit: "def5678",
@@ -273,7 +273,7 @@ func TestResumeSnapshotForIncompleteFullEnrichment_BlocksComplete(t *testing.T) 
 // TestResumeSnapshotForIncompleteFullEnrichment_NonFullMode verifies non-full modes never enter resume behavior.
 func TestResumeSnapshotForIncompleteFullEnrichment_NonFullMode(t *testing.T) {
 	t.Parallel()
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		IngestSnapshot:       3,
 		LastStructuralCommit: "def5678",
 		EnrichmentStatus:     core.EnrichmentStatusRunning,

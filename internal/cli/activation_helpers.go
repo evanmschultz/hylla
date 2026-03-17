@@ -35,7 +35,7 @@ func (r repoDeleteAuditReport) clean() bool {
 	return r.remainingCount == 0
 }
 
-// activateSnapshot updates repo metadata and index state for a snapshot.
+// activateSnapshot updates artifact metadata and index state for a snapshot.
 func activateSnapshot(ctx context.Context, storage ports.StoragePort, addr string, logger ports.Logger, req activation.ActivateRequest) error {
 	if storage == nil {
 		return fmt.Errorf("storage is nil")
@@ -118,7 +118,7 @@ func deleteRepo(ctx context.Context, storage ports.StoragePort, addr string, log
 	}
 	repoID = strings.TrimSpace(repoID)
 	if repoID == "" {
-		return fmt.Errorf("repo_id is empty")
+		return fmt.Errorf("artifact_id is empty")
 	}
 	var (
 		ledger ports.LedgerPort
@@ -147,7 +147,7 @@ func deleteRepo(ctx context.Context, storage ports.StoragePort, addr string, log
 	if err != nil {
 		return err
 	}
-	index, indexOK, err := storage.LoadRepoIndex(ctx, repoID)
+	index, indexOK, err := storage.LoadArtifactIndex(ctx, repoID)
 	if err != nil {
 		return err
 	}
@@ -157,7 +157,7 @@ func deleteRepo(ctx context.Context, storage ports.StoragePort, addr string, log
 	}
 	if len(refs) == 0 {
 		if indexOK && len(index.Branches) == 0 {
-			if err := storage.DeleteRepoIndex(ctx, repoID); err != nil {
+			if err := storage.DeleteArtifactIndex(ctx, repoID); err != nil {
 				return fmt.Errorf("delete repo index %q: %w", repoID, err)
 			}
 		}
@@ -178,7 +178,7 @@ func deleteRepoBranch(ctx context.Context, storage ports.StoragePort, addr strin
 	}
 	repoID = strings.TrimSpace(repoID)
 	if repoID == "" {
-		return fmt.Errorf("repo_id is empty")
+		return fmt.Errorf("artifact_id is empty")
 	}
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
@@ -228,30 +228,30 @@ func deleteRepoBranch(ctx context.Context, storage ports.StoragePort, addr strin
 }
 
 // repoDeleteRefs collects branch-scoped repo refs that should be removed for one repo.
-func repoDeleteRefs(ctx context.Context, storage ports.StoragePort, repoID string) ([]core.RepoRef, error) {
+func repoDeleteRefs(ctx context.Context, storage ports.StoragePort, repoID string) ([]core.ArtifactRef, error) {
 	repoID = strings.TrimSpace(repoID)
 	if repoID == "" {
-		return nil, fmt.Errorf("repo_id is empty")
+		return nil, fmt.Errorf("artifact_id is empty")
 	}
-	refSet := map[string]core.RepoRef{}
-	index, ok, err := storage.LoadRepoIndex(ctx, repoID)
+	refSet := map[string]core.ArtifactRef{}
+	index, ok, err := storage.LoadArtifactIndex(ctx, repoID)
 	if err != nil {
 		return nil, err
 	}
 	if ok {
 		for _, branch := range index.Branches {
-			if strings.TrimSpace(branch.RepoRef.RepoID) != repoID {
+			if strings.TrimSpace(branch.ArtifactRef.ArtifactID) != repoID {
 				continue
 			}
-			key := strings.TrimSpace(branch.RepoRef.String())
+			key := strings.TrimSpace(branch.ArtifactRef.String())
 			if key == "" {
 				continue
 			}
-			refSet[key] = branch.RepoRef
+			refSet[key] = branch.ArtifactRef
 		}
 	}
 	query := fmt.Sprintf(`{
-  metadata(func: eq(repo_id, %q)) @filter(type(repo.Metadata)) { repo_id branch }
+  metadata(func: eq(artifact_id, %q)) @filter(type(artifact.Metadata)) { artifact_id branch }
 }`, repoID)
 	raw, err := storage.Query(ctx, query, nil)
 	if err != nil {
@@ -260,18 +260,18 @@ func repoDeleteRefs(ctx context.Context, storage ports.StoragePort, repoID strin
 	raw = parseDgraphDataEnvelope(raw)
 	var result struct {
 		Metadata []struct {
-			RepoID string `json:"repo_id"`
-			Branch string `json:"branch"`
+			ArtifactID string `json:"artifact_id"`
+			Branch     string `json:"branch"`
 		} `json:"metadata"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return nil, fmt.Errorf("decode repo branches: %w", err)
 	}
 	for _, row := range result.Metadata {
-		if strings.TrimSpace(row.RepoID) != repoID {
+		if strings.TrimSpace(row.ArtifactID) != repoID {
 			continue
 		}
-		repoRef := core.RepoRef{RepoID: repoID, Branch: strings.TrimSpace(row.Branch)}
+		repoRef := core.ArtifactRef{ArtifactID: repoID, Branch: strings.TrimSpace(row.Branch)}
 		key := strings.TrimSpace(repoRef.String())
 		if key == "" {
 			continue
@@ -280,23 +280,23 @@ func repoDeleteRefs(ctx context.Context, storage ports.StoragePort, repoID strin
 	}
 	if len(refSet) == 0 {
 		fallbackQuery := fmt.Sprintf(`{
-  refs(func: eq(repo_id, %q)) { repo_id branch }
+  refs(func: eq(artifact_id, %q)) { artifact_id branch }
 }`, repoID)
 		fallbackRaw, fallbackErr := storage.Query(ctx, fallbackQuery, nil)
 		if fallbackErr == nil {
 			fallbackRaw = parseDgraphDataEnvelope(fallbackRaw)
 			var fallback struct {
 				Refs []struct {
-					RepoID string `json:"repo_id"`
-					Branch string `json:"branch"`
+					ArtifactID string `json:"artifact_id"`
+					Branch     string `json:"branch"`
 				} `json:"refs"`
 			}
 			if err := json.Unmarshal(fallbackRaw, &fallback); err == nil {
 				for _, row := range fallback.Refs {
-					if strings.TrimSpace(row.RepoID) != repoID {
+					if strings.TrimSpace(row.ArtifactID) != repoID {
 						continue
 					}
-					repoRef := core.RepoRef{RepoID: repoID, Branch: strings.TrimSpace(row.Branch)}
+					repoRef := core.ArtifactRef{ArtifactID: repoID, Branch: strings.TrimSpace(row.Branch)}
 					key := strings.TrimSpace(repoRef.String())
 					if key == "" {
 						continue
@@ -312,7 +312,7 @@ func repoDeleteRefs(ctx context.Context, storage ports.StoragePort, repoID strin
 		}
 		return nil, fmt.Errorf("repo %q was not found", repoID)
 	}
-	refs := make([]core.RepoRef, 0, len(refSet))
+	refs := make([]core.ArtifactRef, 0, len(refSet))
 	for _, repoRef := range refSet {
 		refs = append(refs, repoRef)
 	}
@@ -359,7 +359,7 @@ func auditDeleteScope(ctx context.Context, storage ports.StoragePort, repoID str
 	}
 	repoID = strings.TrimSpace(repoID)
 	if repoID == "" {
-		return repoDeleteAuditReport{}, fmt.Errorf("repo_id is empty")
+		return repoDeleteAuditReport{}, fmt.Errorf("artifact_id is empty")
 	}
 	branch = strings.TrimSpace(branch)
 	report := repoDeleteAuditReport{
@@ -367,47 +367,56 @@ func auditDeleteScope(ctx context.Context, storage ports.StoragePort, repoID str
 		branch:     branch,
 		scopeLabel: repoID,
 	}
-	index, indexOK, err := storage.LoadRepoIndex(ctx, repoID)
+	index, indexOK, err := storage.LoadArtifactIndex(ctx, repoID)
 	if err != nil {
 		return repoDeleteAuditReport{}, fmt.Errorf("load repo index for delete audit: %w", err)
 	}
 	if branch != "" {
-		report.scopeLabel = core.RepoRef{RepoID: repoID, Branch: branch}.String()
+		report.scopeLabel = core.ArtifactRef{ArtifactID: repoID, Branch: branch}.String()
 	}
 	repoRefFilter := strings.TrimSpace(auditDeleteScopeFilter(branch))
 	repoIDFilter := strings.TrimSpace(auditDeleteRepoIDScopeFilter(branch))
+	scopePredicate := "artifact_ref"
+	scopeValue := report.scopeLabel
+	unexpectedRepoRefValue := repoID
+	if branch == "" {
+		scopePredicate = "artifact_id"
+		scopeValue = repoID
+	} else {
+		unexpectedRepoRefValue = report.scopeLabel
+	}
 	query := fmt.Sprintf(`{
-  repo_index(func: eq(repo_id, %q)) @filter(type(repo.Index)) {
+  repo_index(func: eq(artifact_id, %q)) @filter(type(artifact.Index)) {
     count(uid)
   }
-  repo_metadata(func: eq(repo_ref, %q)) @filter(%s) {
+  repo_metadata(func: eq(%s, %q)) @filter(%s) {
     count(uid)
   }
-  code_projects(func: eq(repo_ref, %q)) @filter(%s) {
+  code_projects(func: eq(%s, %q)) @filter(%s) {
     count(uid)
   }
-  code_packages(func: eq(repo_ref, %q)) @filter(%s) {
+  code_packages(func: eq(%s, %q)) @filter(%s) {
     count(uid)
   }
-  code_blocks(func: eq(repo_ref, %q)) @filter(%s) {
+  code_blocks(func: eq(%s, %q)) @filter(%s) {
     count(uid)
   }
-  ingest_tasks(func: eq(repo_ref, %q)) @filter(%s) {
+  ingest_tasks(func: eq(%s, %q)) @filter(%s) {
     count(uid)
   }
-  unexpected_repo_ref(func: eq(repo_ref, %q)) @filter(%s) {
+  unexpected_repo_ref(func: eq(artifact_ref, %q)) @filter(%s) {
     count(uid)
   }
-  unexpected_repo_id(func: eq(repo_id, %q)) @filter(%s) {
+  unexpected_repo_id(func: eq(artifact_id, %q)) @filter(%s) {
     count(uid)
   }
 }`, repoID,
-		repoID, repoRefFilterWithType(repoRefFilter, "type(repo.Metadata)"),
-		repoID, repoRefFilterWithType(repoRefFilter, "type(code.Project)"),
-		repoID, repoRefFilterWithType(repoRefFilter, "type(code.Package)"),
-		repoID, repoRefFilterWithType(repoRefFilter, "type(code.Block)"),
-		repoID, repoRefFilterWithType(repoRefFilter, "type(ingest.Task)"),
-		repoID, repoRefFilterWithType(repoRefFilter, repoDeleteUnexpectedRepoRefFilter()),
+		scopePredicate, scopeValue, repoRefFilterWithType(repoRefFilter, "type(artifact.Metadata)"),
+		scopePredicate, scopeValue, repoRefFilterWithType(repoRefFilter, "type(code.Project)"),
+		scopePredicate, scopeValue, repoRefFilterWithType(repoRefFilter, "type(code.Package)"),
+		scopePredicate, scopeValue, repoRefFilterWithType(repoRefFilter, "type(code.Block)"),
+		scopePredicate, scopeValue, repoRefFilterWithType(repoRefFilter, "type(ingest.Task)"),
+		unexpectedRepoRefValue, repoRefFilterWithType(repoRefFilter, repoDeleteUnexpectedRepoRefFilter()),
 		repoID, repoIDFilterWithType(repoIDFilter, repoDeleteUnexpectedRepoIDFilter(branch == "")),
 	)
 	raw, err := storage.Query(ctx, query, nil)
@@ -416,10 +425,10 @@ func auditDeleteScope(ctx context.Context, storage ports.StoragePort, repoID str
 	}
 	raw = parseDgraphDataEnvelope(raw)
 	var result struct {
-		RepoIndex []struct {
+		ArtifactIndex []struct {
 			Count int `json:"count"`
 		} `json:"repo_index"`
-		RepoMetadata []struct {
+		ArtifactMetadata []struct {
 			Count int `json:"count"`
 		} `json:"repo_metadata"`
 		CodeProjects []struct {
@@ -445,18 +454,18 @@ func auditDeleteScope(ctx context.Context, storage ports.StoragePort, repoID str
 		return repoDeleteAuditReport{}, fmt.Errorf("decode delete audit: %w", err)
 	}
 	if branch == "" {
-		report.checks = append(report.checks, repoDeleteAuditCheck{label: "repo.Index", count: firstAuditCount(result.RepoIndex)})
+		report.checks = append(report.checks, repoDeleteAuditCheck{label: "artifact.Index", count: firstAuditCount(result.ArtifactIndex)})
 	} else if indexOK {
-		report.checks = append(report.checks, repoDeleteAuditCheck{label: "repo.Index branch entry", count: repoIndexBranchCount(index, branch)})
+		report.checks = append(report.checks, repoDeleteAuditCheck{label: "artifact.Index branch entry", count: repoIndexBranchCount(index, branch)})
 	}
 	report.checks = append(report.checks,
-		repoDeleteAuditCheck{label: "repo.Metadata", count: firstAuditCount(result.RepoMetadata)},
+		repoDeleteAuditCheck{label: "artifact.Metadata", count: firstAuditCount(result.ArtifactMetadata)},
 		repoDeleteAuditCheck{label: "code.Project", count: firstAuditCount(result.CodeProjects)},
 		repoDeleteAuditCheck{label: "code.Package", count: firstAuditCount(result.CodePackages)},
 		repoDeleteAuditCheck{label: "code.Block", count: firstAuditCount(result.CodeBlocks)},
 		repoDeleteAuditCheck{label: "ingest.Task", count: firstAuditCount(result.IngestTasks)},
-		repoDeleteAuditCheck{label: "unexpected repo_ref nodes", count: firstAuditCount(result.UnexpectedRepoRef)},
-		repoDeleteAuditCheck{label: "unexpected repo_id nodes", count: firstAuditCount(result.UnexpectedRepoID)},
+		repoDeleteAuditCheck{label: "unexpected artifact_ref nodes", count: firstAuditCount(result.UnexpectedRepoRef)},
+		repoDeleteAuditCheck{label: "unexpected artifact_id nodes", count: firstAuditCount(result.UnexpectedRepoID)},
 	)
 	for _, check := range report.checks {
 		report.remainingCount += check.count
@@ -465,21 +474,21 @@ func auditDeleteScope(ctx context.Context, storage ports.StoragePort, repoID str
 }
 
 // repoIndexBranchCount reports how many repo index branch entries still point at the target branch lineage.
-func repoIndexBranchCount(index core.RepoIndex, branch string) int {
+func repoIndexBranchCount(index core.ArtifactIndex, branch string) int {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		return 0
 	}
 	count := 0
 	for _, entry := range index.Branches {
-		if strings.TrimSpace(entry.RepoRef.Branch) == branch {
+		if strings.TrimSpace(entry.ArtifactRef.Branch) == branch {
 			count++
 		}
 	}
 	return count
 }
 
-// auditDeleteScopeFilter returns a Dgraph filter clause for repo_ref-scoped audit queries.
+// auditDeleteScopeFilter returns a Dgraph filter clause for artifact_ref-scoped audit queries.
 func auditDeleteScopeFilter(branch string) string {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
@@ -488,17 +497,17 @@ func auditDeleteScopeFilter(branch string) string {
 	return fmt.Sprintf("eq(branch, %q)", branch)
 }
 
-// auditDeleteRepoIDScopeFilter returns a Dgraph filter clause for repo_id-scoped audit queries.
+// auditDeleteRepoIDScopeFilter returns a Dgraph filter clause for artifact_id-scoped audit queries.
 func auditDeleteRepoIDScopeFilter(branch string) string {
 	return auditDeleteScopeFilter(branch)
 }
 
-// repoRefFilterWithType joins a repo_ref scope filter with a type predicate.
+// repoRefFilterWithType joins a artifact_ref scope filter with a type predicate.
 func repoRefFilterWithType(scopeFilter string, typeFilter string) string {
 	return joinAuditFilters(scopeFilter, typeFilter)
 }
 
-// repoIDFilterWithType joins a repo_id scope filter with a type predicate.
+// repoIDFilterWithType joins a artifact_id scope filter with a type predicate.
 func repoIDFilterWithType(scopeFilter string, typeFilter string) string {
 	return joinAuditFilters(scopeFilter, typeFilter)
 }
@@ -516,16 +525,16 @@ func joinAuditFilters(filters ...string) string {
 	return strings.Join(clean, " AND ")
 }
 
-// repoDeleteUnexpectedRepoRefFilter captures leftover repo_ref-scoped nodes outside the known delete-owned types.
+// repoDeleteUnexpectedRepoRefFilter captures leftover artifact_ref-scoped nodes outside the known delete-owned types.
 func repoDeleteUnexpectedRepoRefFilter() string {
-	return "NOT (type(repo.Metadata) OR type(code.Project) OR type(code.Package) OR type(code.Block) OR type(ingest.Task))"
+	return "NOT (type(artifact.Metadata) OR type(code.Project) OR type(code.Package) OR type(code.Block) OR type(ingest.Task))"
 }
 
-// repoDeleteUnexpectedRepoIDFilter captures leftover repo_id-scoped nodes outside the known delete-owned types.
+// repoDeleteUnexpectedRepoIDFilter captures leftover artifact_id-scoped nodes outside the known delete-owned types.
 func repoDeleteUnexpectedRepoIDFilter(includeRepoIndex bool) string {
-	filters := []string{"type(repo.Metadata)", "type(code.Project)", "type(code.Package)", "type(code.Block)", "type(ingest.Task)"}
+	filters := []string{"type(artifact.Metadata)", "type(code.Project)", "type(code.Package)", "type(code.Block)", "type(ingest.Task)"}
 	if includeRepoIndex {
-		filters = append(filters, "type(repo.Index)")
+		filters = append(filters, "type(artifact.Index)")
 	}
 	return fmt.Sprintf("NOT (%s)", strings.Join(filters, " OR "))
 }

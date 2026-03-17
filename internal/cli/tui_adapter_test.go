@@ -222,7 +222,7 @@ func TestTUIService_Config_Uninitialized(t *testing.T) {
 	}
 }
 
-// TestOwnerRepoFromRepoID verifies repo_id normalization into owner/repo shorthand.
+// TestOwnerRepoFromRepoID verifies artifact_id normalization into owner/repo shorthand.
 func TestOwnerRepoFromRepoID(t *testing.T) {
 	input, ok := ownerRepoFromRepoID("github.com/acme/project")
 	if !ok {
@@ -247,8 +247,8 @@ func TestOwnerRepoFromRepoID(t *testing.T) {
 func TestTUIService_KnownGitHubRepoInputs(t *testing.T) {
 	storage := &stubStorage{
 		queryResponse: []byte(`{"data":{
-			"indexes":[{"repo_id":"github.com/acme/project","default_branch":"main"},{"repo_id":"github.com/zed/tooling","default_branch":"main"}],
-			"metadata":[{"repo_id":"github.com/acme/project","branch":"release/v1"},{"repo_id":"gitlab.com/acme/project","branch":"main"}]
+			"indexes":[{"artifact_id":"github.com/acme/project","default_branch":"main"},{"artifact_id":"github.com/zed/tooling","default_branch":"main"}],
+			"metadata":[{"artifact_id":"github.com/acme/project","branch":"release/v1"},{"artifact_id":"gitlab.com/acme/project","branch":"main"}]
 		}}`),
 	}
 	service := newTUIService(&Runner{storage: storage})
@@ -268,17 +268,17 @@ func TestTUIService_KnownGitHubRepoInputs(t *testing.T) {
 	if options[2].Input != "zed/tooling" {
 		t.Fatalf("option[2] input = %q, want zed/tooling", options[2].Input)
 	}
-	if !strings.Contains(options[1].Display, "non-GitHub repo_id") {
+	if !strings.Contains(options[1].Display, "non-GitHub artifact_id") {
 		t.Fatalf("expected non-github display marker, got %q", options[1].Display)
 	}
 }
 
-// TestTUIService_KnownGitHubRepoInputs_FallbackHasRepoID verifies has(repo_id) fallback expands sparse type query results.
+// TestTUIService_KnownGitHubRepoInputs_FallbackHasRepoID verifies has(artifact_id) fallback expands sparse type query results.
 func TestTUIService_KnownGitHubRepoInputs_FallbackHasRepoID(t *testing.T) {
 	storage := &stubStorage{
 		queryResponses: [][]byte{
-			[]byte(`{"data":{"indexes":[{"repo_id":"github.com/acme/project","default_branch":"main"}],"metadata":[]}}`),
-			[]byte(`{"data":{"refs":[{"repo_id":"github.com/acme/project","branch":"main"},{"repo_id":"github.com/zed/tooling","branch":"release/v2"},{"repo_id":"gitlab.com/alt/repo","branch":"main"}]}}`),
+			[]byte(`{"data":{"indexes":[{"artifact_id":"github.com/acme/project","default_branch":"main"}],"metadata":[]}}`),
+			[]byte(`{"data":{"refs":[{"artifact_id":"github.com/acme/project","branch":"main"},{"artifact_id":"github.com/zed/tooling","branch":"release/v2"},{"artifact_id":"gitlab.com/alt/repo","branch":"main"}]}}`),
 		},
 	}
 	service := newTUIService(&Runner{storage: storage})
@@ -303,7 +303,7 @@ func TestTUIService_KnownGitHubRepoInputs_FallbackHasRepoID(t *testing.T) {
 		t.Fatalf("expected fallback to include zed/tooling, got %#v", options)
 	}
 	if !foundNonGitHub {
-		t.Fatalf("expected fallback to include non-github repo_id row, got %#v", options)
+		t.Fatalf("expected fallback to include non-github artifact_id row, got %#v", options)
 	}
 }
 
@@ -312,12 +312,12 @@ func TestTUIService_RepoDeleteOptions(t *testing.T) {
 	storage := &stubStorage{
 		queryResponse: []byte(`{"data":{
 			"indexes":[
-				{"repo_id":"github.com/acme/project","default_branch":"main","index_json":"{\"RepoID\":\"github.com/acme/project\",\"DefaultBranch\":\"main\",\"Branches\":[{\"RepoRef\":{\"RepoID\":\"github.com/acme/project\",\"Branch\":\"main\"}},{\"RepoRef\":{\"RepoID\":\"github.com/acme/project\",\"Branch\":\"release/v1\"}}]}"},
-				{"repo_id":"charm.land/fang/v2","default_branch":"main","index_json":"{\"RepoID\":\"charm.land/fang/v2\",\"DefaultBranch\":\"main\",\"Branches\":[{\"RepoRef\":{\"RepoID\":\"charm.land/fang/v2\",\"Branch\":\"main\"}}]}"}
+				{"artifact_id":"github.com/acme/project","default_branch":"main","index_json":"{\"ArtifactID\":\"github.com/acme/project\",\"DefaultBranch\":\"main\",\"Branches\":[{\"ArtifactRef\":{\"ArtifactID\":\"github.com/acme/project\",\"Branch\":\"main\"}},{\"ArtifactRef\":{\"ArtifactID\":\"github.com/acme/project\",\"Branch\":\"release/v1\"}}]}"},
+				{"artifact_id":"charm.land/fang/v2","default_branch":"main","index_json":"{\"ArtifactID\":\"charm.land/fang/v2\",\"DefaultBranch\":\"main\",\"Branches\":[{\"ArtifactRef\":{\"ArtifactID\":\"charm.land/fang/v2\",\"Branch\":\"main\"}}]}"}
 			],
 			"metadata":[
-				{"repo_id":"github.com/acme/project","branch":"release/v1"},
-				{"repo_id":"gitlab.com/acme/project","branch":"main"}
+				{"artifact_id":"github.com/acme/project","branch":"release/v1"},
+				{"artifact_id":"gitlab.com/acme/project","branch":"main"}
 			]
 		}}`),
 	}
@@ -331,7 +331,7 @@ func TestTUIService_RepoDeleteOptions(t *testing.T) {
 	}
 	optionsByRepoID := make(map[string]tui.RepoDeleteOption, len(options))
 	for _, option := range options {
-		optionsByRepoID[option.RepoID] = option
+		optionsByRepoID[option.ArtifactID] = option
 	}
 	githubOption, ok := optionsByRepoID["github.com/acme/project"]
 	if !ok || githubOption.BranchCount != 2 {
@@ -362,7 +362,7 @@ func TestTUIService_RepoDeleteOptions_CountsLegacyLineages(t *testing.T) {
 	storage := &stubStorage{
 		queryResponse: []byte(`{"data":{
 			"indexes":[
-				{"repo_id":"github.com/charmbracelet/x","default_branch":"main","index_json":"{\"RepoID\":\"github.com/charmbracelet/x\",\"DefaultBranch\":\"main\",\"Branches\":[{\"RepoRef\":{\"RepoID\":\"github.com/charmbracelet/x\",\"Branch\":\"main\"}},{\"RepoRef\":{\"RepoID\":\"github.com/charmbracelet/x\",\"Branch\":\"\"}}]}"}
+				{"artifact_id":"github.com/charmbracelet/x","default_branch":"main","index_json":"{\"ArtifactID\":\"github.com/charmbracelet/x\",\"DefaultBranch\":\"main\",\"Branches\":[{\"ArtifactRef\":{\"ArtifactID\":\"github.com/charmbracelet/x\",\"Branch\":\"main\"}},{\"ArtifactRef\":{\"ArtifactID\":\"github.com/charmbracelet/x\",\"Branch\":\"\"}}]}"}
 			],
 			"metadata":[]
 		}}`),
@@ -384,8 +384,8 @@ func TestTUIService_RepoDeleteOptions_CountsLegacyLineages(t *testing.T) {
 func TestTUIService_RepoDeleteOptions_FallbackHasRepoID(t *testing.T) {
 	storage := &stubStorage{
 		queryResponses: [][]byte{
-			[]byte(`{"data":{"indexes":[{"repo_id":"github.com/acme/project","default_branch":"main","index_json":"{\"RepoID\":\"github.com/acme/project\",\"DefaultBranch\":\"main\",\"Branches\":[{\"RepoRef\":{\"RepoID\":\"github.com/acme/project\",\"Branch\":\"main\"}}]}"}],"metadata":[]}}`),
-			[]byte(`{"data":{"refs":[{"repo_id":"github.com/acme/project","branch":"main","default_branch":"main"},{"repo_id":"gitlab.com/acme/project","branch":"main","default_branch":"main"}]}}`),
+			[]byte(`{"data":{"indexes":[{"artifact_id":"github.com/acme/project","default_branch":"main","index_json":"{\"ArtifactID\":\"github.com/acme/project\",\"DefaultBranch\":\"main\",\"Branches\":[{\"ArtifactRef\":{\"ArtifactID\":\"github.com/acme/project\",\"Branch\":\"main\"}}]}"}],"metadata":[]}}`),
+			[]byte(`{"data":{"refs":[{"artifact_id":"github.com/acme/project","branch":"main","default_branch":"main"},{"artifact_id":"gitlab.com/acme/project","branch":"main","default_branch":"main"}]}}`),
 		},
 	}
 	service := newTUIService(&Runner{storage: storage})
@@ -398,7 +398,7 @@ func TestTUIService_RepoDeleteOptions_FallbackHasRepoID(t *testing.T) {
 	}
 	foundGitLab := false
 	for _, option := range options {
-		if option.RepoID == "gitlab.com/acme/project" {
+		if option.ArtifactID == "gitlab.com/acme/project" {
 			foundGitLab = true
 			break
 		}
@@ -414,15 +414,15 @@ func TestTUIService_RepoDeleteOptions_FallbackStillRunsWithMultipleIndexedRepos(
 		queryResponses: [][]byte{
 			[]byte(`{"data":{
 				"indexes":[
-					{"repo_id":"github.com/acme/project","default_branch":"main","index_json":"{\"RepoID\":\"github.com/acme/project\",\"DefaultBranch\":\"main\",\"Branches\":[{\"RepoRef\":{\"RepoID\":\"github.com/acme/project\",\"Branch\":\"main\"}}]}"},
-					{"repo_id":"charm.land/fang/v2","default_branch":"main","index_json":"{\"RepoID\":\"charm.land/fang/v2\",\"DefaultBranch\":\"main\",\"Branches\":[{\"RepoRef\":{\"RepoID\":\"charm.land/fang/v2\",\"Branch\":\"main\"}}]}"}
+					{"artifact_id":"github.com/acme/project","default_branch":"main","index_json":"{\"ArtifactID\":\"github.com/acme/project\",\"DefaultBranch\":\"main\",\"Branches\":[{\"ArtifactRef\":{\"ArtifactID\":\"github.com/acme/project\",\"Branch\":\"main\"}}]}"},
+					{"artifact_id":"charm.land/fang/v2","default_branch":"main","index_json":"{\"ArtifactID\":\"charm.land/fang/v2\",\"DefaultBranch\":\"main\",\"Branches\":[{\"ArtifactRef\":{\"ArtifactID\":\"charm.land/fang/v2\",\"Branch\":\"main\"}}]}"}
 				],
 				"metadata":[]
 			}}`),
 			[]byte(`{"data":{"refs":[
-				{"repo_id":"github.com/acme/project","branch":"main","default_branch":"main"},
-				{"repo_id":"charm.land/fang/v2","branch":"main","default_branch":"main"},
-				{"repo_id":"gitlab.com/acme/project","branch":"main","default_branch":"main"}
+				{"artifact_id":"github.com/acme/project","branch":"main","default_branch":"main"},
+				{"artifact_id":"charm.land/fang/v2","branch":"main","default_branch":"main"},
+				{"artifact_id":"gitlab.com/acme/project","branch":"main","default_branch":"main"}
 			]}}`),
 		},
 	}
@@ -436,7 +436,7 @@ func TestTUIService_RepoDeleteOptions_FallbackStillRunsWithMultipleIndexedRepos(
 	}
 	foundGitLab := false
 	for _, option := range options {
-		if option.RepoID == "gitlab.com/acme/project" {
+		if option.ArtifactID == "gitlab.com/acme/project" {
 			foundGitLab = true
 			break
 		}
@@ -452,18 +452,18 @@ func TestTUIService_RepoDeletePreview(t *testing.T) {
 		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
 			"github.com/acme/project": {
 				ok: true,
-				index: core.RepoIndex{
-					RepoID:        "github.com/acme/project",
+				index: core.ArtifactIndex{
+					ArtifactID:    "github.com/acme/project",
 					DefaultBranch: "main",
-					Branches: []core.RepoIndexBranch{
-						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}, CurrentSnapshot: 7, LastProcessedCommit: "abc1234"},
+					Branches: []core.ArtifactIndexBranch{
+						{ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"}, CurrentSnapshot: 7, LastProcessedCommit: "abc1234"},
 					},
 				},
 			},
 		},
 		queryResponse: []byte(`{"data":{"metadata":[
-			{"repo_id":"github.com/acme/project","branch":"main"},
-			{"repo_id":"github.com/acme/project","branch":"release/v1"}
+			{"artifact_id":"github.com/acme/project","branch":"main"},
+			{"artifact_id":"github.com/acme/project","branch":"release/v1"}
 		]}}`),
 	}
 	service := newTUIService(&Runner{storage: storage})
@@ -495,8 +495,8 @@ func TestTUIService_RepoDeletePreview(t *testing.T) {
 func TestTUIService_RepoDeletePreview_MetadataOnly(t *testing.T) {
 	storage := &stubStorage{
 		queryResponse: []byte(`{"data":{"metadata":[
-			{"repo_id":"github.com/acme/project","branch":"feature/a"},
-			{"repo_id":"github.com/acme/project","branch":"main"}
+			{"artifact_id":"github.com/acme/project","branch":"feature/a"},
+			{"artifact_id":"github.com/acme/project","branch":"main"}
 		]}}`),
 	}
 	service := newTUIService(&Runner{storage: storage})
@@ -525,7 +525,7 @@ func TestTUIService_RepoDeletePreview_MetadataOnly(t *testing.T) {
 func TestTUIService_RepoDeletePreview_LegacyUnscoped(t *testing.T) {
 	storage := &stubStorage{
 		queryResponse: []byte(`{"data":{"metadata":[
-			{"repo_id":"github.com/charmbracelet/x","branch":""}
+			{"artifact_id":"github.com/charmbracelet/x","branch":""}
 		]}}`),
 	}
 	service := newTUIService(&Runner{storage: storage})
@@ -542,7 +542,7 @@ func TestTUIService_RepoDeletePreview_LegacyUnscoped(t *testing.T) {
 	if !preview.Branches[0].LegacyUnscoped {
 		t.Fatalf("expected legacy unscoped branch, got %#v", preview.Branches[0])
 	}
-	if preview.Branches[0].Display != "(legacy unscoped repo_ref)" {
+	if preview.Branches[0].Display != "(legacy unscoped artifact_ref)" {
 		t.Fatalf("Display = %q, want legacy label", preview.Branches[0].Display)
 	}
 }
@@ -553,7 +553,7 @@ func TestTUIService_RepoDeletePreview_FallbackRefs(t *testing.T) {
 	storage := &stubStorage{
 		queryResponses: [][]byte{
 			[]byte(`{"data":{"metadata":[]}}`),
-			[]byte(`{"data":{"refs":[{"repo_id":"github.com/charmbracelet/x","branch":"","default_branch":"main"}]}}`),
+			[]byte(`{"data":{"refs":[{"artifact_id":"github.com/charmbracelet/x","branch":"","default_branch":"main"}]}}`),
 		},
 	}
 	service := newTUIService(&Runner{storage: storage})
@@ -575,19 +575,19 @@ func TestTUIService_DeleteRepo(t *testing.T) {
 		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
 			"github.com/acme/project": {
 				ok: true,
-				index: core.RepoIndex{
-					RepoID:        "github.com/acme/project",
+				index: core.ArtifactIndex{
+					ArtifactID:    "github.com/acme/project",
 					DefaultBranch: "main",
-					Branches: []core.RepoIndexBranch{
-						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
-						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "release/v1"}},
+					Branches: []core.ArtifactIndexBranch{
+						{ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"}},
+						{ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "release/v1"}},
 					},
 				},
 			},
 		},
 		queryResponse: []byte(`{"data":{"metadata":[
-			{"repo_id":"github.com/acme/project","branch":"main"},
-			{"repo_id":"github.com/acme/project","branch":"release/v1"}
+			{"artifact_id":"github.com/acme/project","branch":"main"},
+			{"artifact_id":"github.com/acme/project","branch":"release/v1"}
 		]}}`),
 	}
 	service := newTUIService(&Runner{
@@ -620,17 +620,17 @@ func TestTUIService_DeleteRepo_LogsAuditClean(t *testing.T) {
 		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
 			"github.com/acme/project": {
 				ok: true,
-				index: core.RepoIndex{
-					RepoID:        "github.com/acme/project",
+				index: core.ArtifactIndex{
+					ArtifactID:    "github.com/acme/project",
 					DefaultBranch: "main",
-					Branches: []core.RepoIndexBranch{
-						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
+					Branches: []core.ArtifactIndexBranch{
+						{ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"}},
 					},
 				},
 			},
 		},
 		queryResponses: [][]byte{
-			[]byte(`{"data":{"metadata":[{"repo_id":"github.com/acme/project","branch":"main"}]}}`),
+			[]byte(`{"data":{"metadata":[{"artifact_id":"github.com/acme/project","branch":"main"}]}}`),
 			[]byte(`{"data":{
 				"repo_index":[{"count":0}],
 				"repo_metadata":[{"count":0}],
@@ -671,17 +671,17 @@ func TestTUIService_DeleteRepo_AuditFailure(t *testing.T) {
 		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
 			"github.com/acme/project": {
 				ok: true,
-				index: core.RepoIndex{
-					RepoID:        "github.com/acme/project",
+				index: core.ArtifactIndex{
+					ArtifactID:    "github.com/acme/project",
 					DefaultBranch: "main",
-					Branches: []core.RepoIndexBranch{
-						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
+					Branches: []core.ArtifactIndexBranch{
+						{ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"}},
 					},
 				},
 			},
 		},
 		queryResponses: [][]byte{
-			[]byte(`{"data":{"metadata":[{"repo_id":"github.com/acme/project","branch":"main"}]}}`),
+			[]byte(`{"data":{"metadata":[{"artifact_id":"github.com/acme/project","branch":"main"}]}}`),
 			[]byte(`{"data":{
 				"repo_index":[{"count":0}],
 				"repo_metadata":[{"count":0}],
@@ -721,7 +721,7 @@ func TestTUIService_DeleteRepo_FallbackRefs(t *testing.T) {
 	storage := &stubStorage{
 		queryResponses: [][]byte{
 			[]byte(`{"data":{"metadata":[]}}`),
-			[]byte(`{"data":{"refs":[{"repo_id":"github.com/charmbracelet/x","branch":""}]}}`),
+			[]byte(`{"data":{"refs":[{"artifact_id":"github.com/charmbracelet/x","branch":""}]}}`),
 		},
 	}
 	service := newTUIService(&Runner{
@@ -746,19 +746,19 @@ func TestTUIService_DeleteRepoBranch(t *testing.T) {
 		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
 			"github.com/acme/project": {
 				ok: true,
-				index: core.RepoIndex{
-					RepoID:        "github.com/acme/project",
+				index: core.ArtifactIndex{
+					ArtifactID:    "github.com/acme/project",
 					DefaultBranch: "main",
-					Branches: []core.RepoIndexBranch{
-						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
-						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "release/v1"}},
+					Branches: []core.ArtifactIndexBranch{
+						{ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"}},
+						{ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "release/v1"}},
 					},
 				},
 			},
 		},
 		queryResponse: []byte(`{"data":{"metadata":[
-			{"repo_id":"github.com/acme/project","branch":"main"},
-			{"repo_id":"github.com/acme/project","branch":"release/v1"}
+			{"artifact_id":"github.com/acme/project","branch":"main"},
+			{"artifact_id":"github.com/acme/project","branch":"release/v1"}
 		]}}`),
 	}
 	service := newTUIService(&Runner{
@@ -788,20 +788,20 @@ func TestTUIService_DeleteRepoBranch_AuditFailure(t *testing.T) {
 		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
 			"github.com/acme/project": {
 				ok: true,
-				index: core.RepoIndex{
-					RepoID:        "github.com/acme/project",
+				index: core.ArtifactIndex{
+					ArtifactID:    "github.com/acme/project",
 					DefaultBranch: "main",
-					Branches: []core.RepoIndexBranch{
-						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
-						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "release/v1"}},
+					Branches: []core.ArtifactIndexBranch{
+						{ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"}},
+						{ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "release/v1"}},
 					},
 				},
 			},
 		},
 		queryResponses: [][]byte{
 			[]byte(`{"data":{"metadata":[
-				{"repo_id":"github.com/acme/project","branch":"main"},
-				{"repo_id":"github.com/acme/project","branch":"release/v1"}
+				{"artifact_id":"github.com/acme/project","branch":"main"},
+				{"artifact_id":"github.com/acme/project","branch":"release/v1"}
 			]}}`),
 			[]byte(`{"data":{
 					"repo_index":[],
@@ -849,7 +849,7 @@ func TestTUIService_DeleteRepoBranch_AuditFailure(t *testing.T) {
 func TestTUIService_DeleteRepoBranch_LegacyUnscoped(t *testing.T) {
 	storage := &stubStorage{
 		queryResponse: []byte(`{"data":{"metadata":[
-			{"repo_id":"github.com/charmbracelet/x","branch":""}
+			{"artifact_id":"github.com/charmbracelet/x","branch":""}
 		]}}`),
 	}
 	service := newTUIService(&Runner{
@@ -871,16 +871,16 @@ func TestTUIService_DeleteRepo_AllowsNilRunnerLogger(t *testing.T) {
 		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
 			"github.com/acme/project": {
 				ok: true,
-				index: core.RepoIndex{
-					RepoID:        "github.com/acme/project",
+				index: core.ArtifactIndex{
+					ArtifactID:    "github.com/acme/project",
 					DefaultBranch: "main",
-					Branches: []core.RepoIndexBranch{
-						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
+					Branches: []core.ArtifactIndexBranch{
+						{ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"}},
 					},
 				},
 			},
 		},
-		queryResponse: []byte(`{"data":{"metadata":[{"repo_id":"github.com/acme/project","branch":"main"}]}}`),
+		queryResponse: []byte(`{"data":{"metadata":[{"artifact_id":"github.com/acme/project","branch":"main"}]}}`),
 	}
 	service := newTUIService(&Runner{storage: storage, config: core.Config{Dgraph: core.DgraphConfig{Addr: "localhost:9080"}}})
 	if err := service.DeleteRepo(context.Background(), "github.com/acme/project"); err != nil {
@@ -1045,8 +1045,8 @@ func TestTUIService_EnvWrappers(t *testing.T) {
 // TestInspectOptionsFromPlan verifies repo dir precedence and advanced overrides.
 func TestInspectOptionsFromPlan(t *testing.T) {
 	plan := tui.InspectPlan{
-		RepoDir:     "ignored",
-		RepoURL:     "https://github.com/org/repo.git",
+		SourceDir:   "ignored",
+		SourceURL:   "https://github.com/org/repo.git",
 		GraphRef:    "local",
 		DgraphAddr:  "localhost:9080",
 		Enrich:      true,
@@ -1055,7 +1055,7 @@ func TestInspectOptionsFromPlan(t *testing.T) {
 		RunID:       "run-01",
 		AdvancedSet: true,
 		Advanced: tui.InspectAdvanced{
-			RepoID:          "org/repo",
+			ArtifactID:      "org/repo",
 			Branch:          "main",
 			Commit:          "deadbeef",
 			SummaryProvider: "openai",
@@ -1064,13 +1064,13 @@ func TestInspectOptionsFromPlan(t *testing.T) {
 		},
 	}
 	options := inspectOptionsFromPlan(plan)
-	if options.RepoDir != "" {
-		t.Fatalf("repo dir = %q, want empty", options.RepoDir)
+	if options.SourceDir != "" {
+		t.Fatalf("repo dir = %q, want empty", options.SourceDir)
 	}
-	if options.RepoURL != "https://github.com/org/repo.git" {
-		t.Fatalf("repo url = %q, want %q", options.RepoURL, "https://github.com/org/repo.git")
+	if options.SourceURL != "https://github.com/org/repo.git" {
+		t.Fatalf("repo url = %q, want %q", options.SourceURL, "https://github.com/org/repo.git")
 	}
-	if options.RepoID != "org/repo" || options.Branch != "main" || options.Commit != "deadbeef" {
+	if options.ArtifactID != "org/repo" || options.Branch != "main" || options.Commit != "deadbeef" {
 		t.Fatalf("advanced overrides not applied: %#v", options)
 	}
 }
@@ -1078,8 +1078,8 @@ func TestInspectOptionsFromPlan(t *testing.T) {
 // TestInspectOptionsFromPlan_Branch verifies top-level branch selection is propagated.
 func TestInspectOptionsFromPlan_Branch(t *testing.T) {
 	plan := tui.InspectPlan{
-		RepoURL: "https://github.com/org/repo.git",
-		Branch:  "release/v1",
+		SourceURL: "https://github.com/org/repo.git",
+		Branch:    "release/v1",
 	}
 	options := inspectOptionsFromPlan(plan)
 	if options.Branch != "release/v1" {
@@ -1247,9 +1247,9 @@ func TestInspectProcessTitle_ModuleRepoLabel(t *testing.T) {
 	t.Parallel()
 
 	got := inspectProcessTitle(tui.InspectPlan{
-		RepoURL:  "https://github.com/charmbracelet/x.git",
-		Version:  "ansi/v0.11.6",
-		Advanced: tui.InspectAdvanced{},
+		SourceURL: "https://github.com/charmbracelet/x.git",
+		Version:   "ansi/v0.11.6",
+		Advanced:  tui.InspectAdvanced{},
 	})
 	want := "Ingest ansi/v0.11.6 (github.com/charmbracelet/x/ansi)"
 	if got != want {
@@ -1261,7 +1261,7 @@ func TestInspectProcessTitle_ModuleRepoLabel(t *testing.T) {
 func TestExpandInspectBatchPlans(t *testing.T) {
 	t.Parallel()
 	plans, err := expandInspectBatchPlans(tui.InspectPlan{
-		RepoURL:       "https://github.com/charmbracelet/x.git",
+		SourceURL:     "https://github.com/charmbracelet/x.git",
 		RunID:         "inspect-123",
 		BatchVersions: []string{"input/v0.3.7", "term/v0.2.2", "input/v0.3.7"},
 	})
@@ -1398,9 +1398,9 @@ func TestTUIService_ResolveInspectRepoSelection_PreservesExplicitRef(t *testing.
 
 	service := newTUIService(&Runner{config: core.Config{}})
 	options := inspectOptions{
-		RepoURL: "https://github.com/example/project.git",
-		RunID:   "inspect-abc",
-		Ref:     "deadbeef",
+		SourceURL: "https://github.com/example/project.git",
+		RunID:     "inspect-abc",
+		Ref:       "deadbeef",
 	}
 	resolved, err := service.resolveInspectRepoSelection(context.Background(), options)
 	if err != nil {
@@ -1452,7 +1452,7 @@ func TestTUIService_ResolveInspectRepoSelection_UnversionedAutoPinsCommit(t *tes
 
 	service := newTUIService(&Runner{config: core.Config{}})
 	resolved, err := service.resolveInspectRepoSelection(context.Background(), inspectOptions{
-		RepoURL: "https://github.com/example/project.git",
+		SourceURL: "https://github.com/example/project.git",
 	})
 	if err != nil {
 		t.Fatalf("resolveInspectRepoSelection: %v", err)
@@ -1494,7 +1494,7 @@ func TestTUIService_ResolveInspectRepoSelection_VersionedPreservesEmptyRef(t *te
 
 	service := newTUIService(&Runner{config: core.Config{}})
 	resolved, err := service.resolveInspectRepoSelection(context.Background(), inspectOptions{
-		RepoURL: "https://github.com/example/project.git",
+		SourceURL: "https://github.com/example/project.git",
 	})
 	if err != nil {
 		t.Fatalf("resolveInspectRepoSelection: %v", err)
@@ -1536,7 +1536,7 @@ func TestBatchInspectChildConcurrency(t *testing.T) {
 
 	service := newTUIService(&Runner{config: core.Config{}})
 	plan := tui.InspectPlan{
-		RepoURL:       "https://github.com/charmbracelet/x.git",
+		SourceURL:     "https://github.com/charmbracelet/x.git",
 		RunID:         "inspect-batch-test",
 		BatchVersions: []string{"v0.1.0", "ansi/v0.11.6", "cellbuf/v0.0.15", "conpty/v0.2.0", "editor/v0.2.0", "etag/v0.2.0"},
 	}
@@ -1783,7 +1783,7 @@ func TestTUIService_StopInspect_CancelsPreflightVersionResolution(t *testing.T) 
 
 	service := newTUIService(&Runner{config: core.DefaultConfig()})
 	instance, err := service.StartInspect(context.Background(), tui.InspectPlan{
-		RepoURL: "https://github.com/example/project.git",
+		SourceURL: "https://github.com/example/project.git",
 	})
 	if err != nil {
 		t.Fatalf("StartInspect: %v", err)
@@ -1839,7 +1839,7 @@ func TestTUIService_StopInspect_CancelsPreflightClone(t *testing.T) {
 
 	service := newTUIService(&Runner{config: core.DefaultConfig()})
 	instance, err := service.StartInspect(context.Background(), tui.InspectPlan{
-		RepoURL: "https://github.com/example/project.git",
+		SourceURL: "https://github.com/example/project.git",
 	})
 	if err != nil {
 		t.Fatalf("StartInspect: %v", err)
@@ -2215,9 +2215,9 @@ func TestTUIService_ResolveRepoVersion_ModuleLatestOptions(t *testing.T) {
 		t.Fatalf("git tag tools/v2.0.0: %v", err)
 	}
 	state := tempRepoState{
-		RepoURL:   "https://github.com/acme/project.git",
-		RepoID:    "github.com/acme/project",
-		UpdatedAt: time.Now().UTC(),
+		SourceURL:  "https://github.com/acme/project.git",
+		ArtifactID: "github.com/acme/project",
+		UpdatedAt:  time.Now().UTC(),
 	}
 	if err := writeTempRepoState(filepath.Join(tempBase, "ingest", runID, "state.json"), state); err != nil {
 		t.Fatalf("write temp repo state: %v", err)
@@ -2277,9 +2277,9 @@ func TestTUIService_ResolveRepoVersion_ExplicitMissingBranch(t *testing.T) {
 		t.Fatalf("git commit: %v", err)
 	}
 	state := tempRepoState{
-		RepoURL:   "https://github.com/acme/project.git",
-		RepoID:    "github.com/acme/project",
-		UpdatedAt: time.Now().UTC(),
+		SourceURL:  "https://github.com/acme/project.git",
+		ArtifactID: "github.com/acme/project",
+		UpdatedAt:  time.Now().UTC(),
 	}
 	if err := writeTempRepoState(filepath.Join(tempBase, "ingest", runID, "state.json"), state); err != nil {
 		t.Fatalf("write temp repo state: %v", err)
@@ -2775,7 +2775,7 @@ func TestCollectMCPToolContext_Success(t *testing.T) {
 		callResults: []*mcp.CallToolResult{
 			{
 				Content: []mcp.Content{
-					mcp.NewTextContent(`{"graph_ref":"local","results":[{"id":"github.com/example/repo/Foo","repo_ref":"github.com/example/repo@main","file_path":"main.go","node_type":"block"}]}`),
+					mcp.NewTextContent(`{"graph_ref":"local","results":[{"id":"github.com/example/repo/Foo","artifact_ref":"github.com/example/repo@main","file_path":"main.go","node_type":"block"}]}`),
 				},
 			},
 			{
@@ -2812,7 +2812,7 @@ func TestCollectMCPToolContext_Success(t *testing.T) {
 	if !strings.Contains(contextText, "tool=hylla.node.full") {
 		t.Fatalf("expected node.full section in context: %q", contextText)
 	}
-	if !strings.Contains(contextText, "tool=hylla.repo.overview") {
+	if !strings.Contains(contextText, "tool=hylla.artifact.overview") {
 		t.Fatalf("expected repo.overview section in context: %q", contextText)
 	}
 	if len(stub.calls) != 3 {
@@ -2824,8 +2824,8 @@ func TestCollectMCPToolContext_Success(t *testing.T) {
 	if got := stub.calls[1].Params.Name; got != "hylla.node.full" {
 		t.Fatalf("second tool call = %q, want %q", got, "hylla.node.full")
 	}
-	if got := stub.calls[2].Params.Name; got != "hylla.repo.overview" {
-		t.Fatalf("third tool call = %q, want %q", got, "hylla.repo.overview")
+	if got := stub.calls[2].Params.Name; got != "hylla.artifact.overview" {
+		t.Fatalf("third tool call = %q, want %q", got, "hylla.artifact.overview")
 	}
 }
 
@@ -3258,13 +3258,13 @@ func TestRunMCPToolLoop_RepoListIntentUsesPlannerLoop(t *testing.T) {
 		initResult: &mcp.InitializeResult{},
 		listToolsResult: &mcp.ListToolsResult{
 			Tools: []mcp.Tool{
-				{Name: "hylla.repo.list"},
+				{Name: "hylla.artifact.list"},
 			},
 		},
 		callResults: []*mcp.CallToolResult{
 			{
 				Content: []mcp.Content{
-					mcp.NewTextContent(`{"graph_ref":"local","repos":[{"repo_ref":"github.com/charmbracelet/fang@main","source":"repo.Metadata"}],"count":1}`),
+					mcp.NewTextContent(`{"graph_ref":"local","artifacts":[{"artifact_ref":"github.com/charmbracelet/fang@main","source":"artifact.Metadata"}],"count":1}`),
 				},
 			},
 		},
@@ -3281,7 +3281,7 @@ func TestRunMCPToolLoop_RepoListIntentUsesPlannerLoop(t *testing.T) {
 	tuiChatCompletion = func(_ *tuiService, _ context.Context, _ tui.ChatRequest) (string, error) {
 		plannerCalls++
 		if plannerCalls == 1 {
-			return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.repo.list","arguments":{"graph_ref":"local"}}],"step":{"index":1,"total":2,"title":"list repos","done":false}}`, nil
+			return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.artifact.list","arguments":{"graph_ref":"local"}}],"step":{"index":1,"total":2,"title":"list repos","done":false}}`, nil
 		}
 		return `{"action":"final","response":"Repos in the graph: github.com/charmbracelet/fang@main.","tool_calls":[],"step":{"index":2,"total":2,"title":"final","done":true}}`, nil
 	}
@@ -3309,12 +3309,12 @@ func TestRunMCPToolLoop_RepoListIntentUsesPlannerLoop(t *testing.T) {
 	if len(stub.calls) != 1 {
 		t.Fatalf("call count = %d, want 1", len(stub.calls))
 	}
-	if got := stub.calls[0].Params.Name; got != "hylla.repo.list" {
-		t.Fatalf("tool call = %q, want %q", got, "hylla.repo.list")
+	if got := stub.calls[0].Params.Name; got != "hylla.artifact.list" {
+		t.Fatalf("tool call = %q, want %q", got, "hylla.artifact.list")
 	}
 }
 
-// TestRunMCPToolLoop_RepoOverviewAutoRecoversMissingRepoRef verifies repo.overview planning can auto-hydrate repo_ref via repo.list.
+// TestRunMCPToolLoop_RepoOverviewAutoRecoversMissingRepoRef verifies repo.overview planning can auto-hydrate artifact_ref via repo.list.
 func TestRunMCPToolLoop_RepoOverviewAutoRecoversMissingRepoRef(t *testing.T) {
 	service := newTUIService(&Runner{config: core.DefaultConfig()})
 	service.session.mcpInstances = []*mcpInstance{
@@ -3331,19 +3331,19 @@ func TestRunMCPToolLoop_RepoOverviewAutoRecoversMissingRepoRef(t *testing.T) {
 		initResult: &mcp.InitializeResult{},
 		listToolsResult: &mcp.ListToolsResult{
 			Tools: []mcp.Tool{
-				{Name: "hylla.repo.list"},
-				{Name: "hylla.repo.overview"},
+				{Name: "hylla.artifact.list"},
+				{Name: "hylla.artifact.overview"},
 			},
 		},
 		callResults: []*mcp.CallToolResult{
 			{
 				Content: []mcp.Content{
-					mcp.NewTextContent(`{"graph_ref":"local","repos":[{"repo_ref":"github.com/charmbracelet/fang@v0.4.3"}],"count":1}`),
+					mcp.NewTextContent(`{"graph_ref":"local","artifacts":[{"artifact_ref":"github.com/charmbracelet/fang@v0.4.3"}],"count":1}`),
 				},
 			},
 			{
 				Content: []mcp.Content{
-					mcp.NewTextContent(`{"graph_ref":"local","response":{"metadata":[{"repo_ref":"github.com/charmbracelet/fang@v0.4.3"}]}}`),
+					mcp.NewTextContent(`{"graph_ref":"local","response":{"metadata":[{"artifact_ref":"github.com/charmbracelet/fang@v0.4.3"}]}}`),
 				},
 			},
 		},
@@ -3360,7 +3360,7 @@ func TestRunMCPToolLoop_RepoOverviewAutoRecoversMissingRepoRef(t *testing.T) {
 	tuiChatCompletion = func(_ *tuiService, _ context.Context, _ tui.ChatRequest) (string, error) {
 		callCount++
 		if callCount == 1 {
-			return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.repo.overview","arguments":{}}],"step":{"index":1,"total":1,"title":"run repo overview","done":false},"step_budget_hint":1}`, nil
+			return `{"action":"tool_calls","response":"","tool_calls":[{"instance_id":"mcp-01","tool_name":"hylla.artifact.overview","arguments":{}}],"step":{"index":1,"total":1,"title":"run repo overview","done":false},"step_budget_hint":1}`, nil
 		}
 		return `{"action":"final","response":"Fang is a CLI framework for Go apps.","tool_calls":[],"step":{"index":2,"total":2,"title":"final","done":true}}`, nil
 	}
@@ -3387,15 +3387,15 @@ func TestRunMCPToolLoop_RepoOverviewAutoRecoversMissingRepoRef(t *testing.T) {
 	if len(stub.calls) != 2 {
 		t.Fatalf("tool calls = %d, want 2", len(stub.calls))
 	}
-	if got := stub.calls[0].Params.Name; got != "hylla.repo.list" {
-		t.Fatalf("first tool call = %q, want %q", got, "hylla.repo.list")
+	if got := stub.calls[0].Params.Name; got != "hylla.artifact.list" {
+		t.Fatalf("first tool call = %q, want %q", got, "hylla.artifact.list")
 	}
-	if got := stub.calls[1].Params.Name; got != "hylla.repo.overview" {
-		t.Fatalf("second tool call = %q, want %q", got, "hylla.repo.overview")
+	if got := stub.calls[1].Params.Name; got != "hylla.artifact.overview" {
+		t.Fatalf("second tool call = %q, want %q", got, "hylla.artifact.overview")
 	}
 	secondArgs, _ := stub.calls[1].Params.Arguments.(map[string]any)
-	if got := strings.TrimSpace(mcpToolArgString(secondArgs, "repo_ref")); got != "github.com/charmbracelet/fang@v0.4.3" {
-		t.Fatalf("repo_ref = %q, want %q", got, "github.com/charmbracelet/fang@v0.4.3")
+	if got := strings.TrimSpace(mcpToolArgString(secondArgs, "artifact_ref")); got != "github.com/charmbracelet/fang@v0.4.3" {
+		t.Fatalf("artifact_ref = %q, want %q", got, "github.com/charmbracelet/fang@v0.4.3")
 	}
 }
 
@@ -3638,7 +3638,7 @@ func TestPlannerFinalResponseNeedsRetry(t *testing.T) {
 		},
 		{
 			name:     "incident tool_execution_history variant",
-			response: "Use existing tool_execution_history (hylla.graph.list and hylla.repo.list) to answer the user.",
+			response: "Use existing tool_execution_history (hylla.graph.list and hylla.artifact.list) to answer the user.",
 			want:     true,
 		},
 		{
@@ -3817,8 +3817,8 @@ func TestDecodeRepoListRowsFromToolResult_StructuredContent(t *testing.T) {
 	result := &mcp.CallToolResult{
 		StructuredContent: map[string]any{
 			"graph_ref": "local",
-			"repos": []any{
-				map[string]any{"repo_ref": "github.com/charmbracelet/fang@main", "source": "repo.Metadata"},
+			"artifacts": []any{
+				map[string]any{"artifact_ref": "github.com/charmbracelet/fang@main", "source": "artifact.Metadata"},
 			},
 		},
 	}
@@ -3826,8 +3826,8 @@ func TestDecodeRepoListRowsFromToolResult_StructuredContent(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("row count = %d, want 1", len(rows))
 	}
-	if rows[0].RepoRef != "github.com/charmbracelet/fang@main" {
-		t.Fatalf("repo_ref = %q", rows[0].RepoRef)
+	if rows[0].ArtifactRef != "github.com/charmbracelet/fang@main" {
+		t.Fatalf("artifact_ref = %q", rows[0].ArtifactRef)
 	}
 	if rows[0].GraphRef != "local" {
 		t.Fatalf("graph_ref = %q", rows[0].GraphRef)
@@ -3850,16 +3850,16 @@ func TestExpandPlannerToolCall_RepoOverviewFromHistory(t *testing.T) {
 	history := []mcpToolExecutionRecord{
 		{
 			Instance: "mcp-01",
-			ToolName: "hylla.repo.list",
-			Output:   `{"graph_ref":"local","repos":[{"repo_ref":"github.com/a/repo@main"},{"repo_ref":"github.com/b/repo@main"}]}`,
+			ToolName: "hylla.artifact.list",
+			Output:   `{"graph_ref":"local","artifacts":[{"artifact_ref":"github.com/a/repo@main"},{"artifact_ref":"github.com/b/repo@main"}]}`,
 		},
 	}
 	expanded, err := expandPlannerToolCall(mcpToolCallPlan{
 		InstanceID: "mcp-01",
-		ToolName:   "hylla.repo.overview",
+		ToolName:   "hylla.artifact.overview",
 		Arguments: map[string]any{
-			"graph_ref": "local",
-			"repo_ref":  "all",
+			"graph_ref":    "local",
+			"artifact_ref": "all",
 		},
 	}, history)
 	if err != nil {
@@ -3869,14 +3869,14 @@ func TestExpandPlannerToolCall_RepoOverviewFromHistory(t *testing.T) {
 		t.Fatalf("expanded calls = %d, want 2", len(expanded))
 	}
 	for _, call := range expanded {
-		repoRef := strings.TrimSpace(mcpToolArgString(call.Arguments, "repo_ref"))
+		repoRef := strings.TrimSpace(mcpToolArgString(call.Arguments, "artifact_ref"))
 		if repoRef == "" || strings.EqualFold(repoRef, "all") {
-			t.Fatalf("expanded repo_ref = %q", repoRef)
+			t.Fatalf("expanded artifact_ref = %q", repoRef)
 		}
 	}
 	if _, err := expandPlannerToolCall(mcpToolCallPlan{
 		InstanceID: "mcp-01",
-		ToolName:   "hylla.repo.overview",
+		ToolName:   "hylla.artifact.overview",
 		Arguments:  map[string]any{},
 	}, nil); err == nil {
 		t.Fatalf("expected repo.overview expansion error without repo.list evidence")
@@ -3890,12 +3890,12 @@ func TestExecuteMCPToolCall_AllGraphsRepoListAggregates(t *testing.T) {
 		callResults: []*mcp.CallToolResult{
 			{
 				Content: []mcp.Content{
-					mcp.NewTextContent(`{"graph_ref":"graph-a","repos":[{"repo_ref":"github.com/a/repo@main"},{"repo_ref":"github.com/shared/repo@main"}]}`),
+					mcp.NewTextContent(`{"graph_ref":"graph-a","artifacts":[{"artifact_ref":"github.com/a/repo@main"},{"artifact_ref":"github.com/shared/repo@main"}]}`),
 				},
 			},
 			{
 				Content: []mcp.Content{
-					mcp.NewTextContent(`{"graph_ref":"graph-b","repos":[{"repo_ref":"github.com/b/repo@main"},{"repo_ref":"github.com/shared/repo@main"}]}`),
+					mcp.NewTextContent(`{"graph_ref":"graph-b","artifacts":[{"artifact_ref":"github.com/b/repo@main"},{"artifact_ref":"github.com/shared/repo@main"}]}`),
 				},
 			},
 		},
@@ -3906,13 +3906,13 @@ func TestExecuteMCPToolCall_AllGraphsRepoListAggregates(t *testing.T) {
 			GraphRefs:  []string{"graph-a", "graph-b"},
 			Client:     stub,
 			Tools: map[string]mcp.Tool{
-				"hylla.repo.list": {Name: "hylla.repo.list"},
+				"hylla.artifact.list": {Name: "hylla.artifact.list"},
 			},
 		},
 	}
 	output, err := service.executeMCPToolCall(context.Background(), sessions, mcpToolCallPlan{
 		InstanceID: "mcp-01",
-		ToolName:   "hylla.repo.list",
+		ToolName:   "hylla.artifact.list",
 		Arguments: map[string]any{
 			"graph_ref": "all",
 			"limit":     200,

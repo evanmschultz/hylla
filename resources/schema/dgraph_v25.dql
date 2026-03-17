@@ -1,9 +1,17 @@
 # Hylla Dgraph v25 schema (from ARCHITECTURE.md)
 
 # Shared predicates
-repo_id: string @index(hash) .
+source_id: string @index(hash) .
+source_kind: string @index(hash) .
+source_ref: string @index(hash) .
+source_url: string .
+artifact_id: string @index(hash) .
+artifact_kind: string @index(hash) .
+artifact_ref: string @index(hash) .
+artifact_subpath: string .
 branch: string @index(hash) .
-repo_ref: string @index(hash) .
+language: string @index(hash) .
+code_unit_kind: string @index(hash) .
 node_domain: string @index(hash) .
 id: string @index(hash) .
 target_id: string @index(hash) .
@@ -78,7 +86,7 @@ code.depends_on: [uid] @reverse .
 code.depends_on_package: [uid] @reverse .
 code.defines_value_of: [uid] @reverse .
 
-# repo.Metadata predicates
+# artifact.Metadata predicates
 last_processed_commit: string .
 target_commit: string .
 last_processed_tag: string .
@@ -106,16 +114,24 @@ enrichment_error: string .
 enrichment_started_at: datetime .
 enrichment_ended_at: datetime .
 
-# repo.Index predicates
+# artifact.Index predicates
 index_json: string .
 default_branch: string @index(hash) .
 updated_at: datetime .
 
 # Type definitions
 type code.Project {
-  repo_id
+  source_id
+  source_kind
+  source_ref
+  source_url
+  artifact_id
+  artifact_kind
   branch
-  repo_ref
+  artifact_ref
+  artifact_subpath
+  language
+  code_unit_kind
   id
   node_domain
   version_start
@@ -146,9 +162,10 @@ type code.Project {
 }
 
 type ingest.Task {
-  repo_id
+  source_id
+  artifact_id
   branch
-  repo_ref
+  artifact_ref
   node_domain
   target_id
   version_start
@@ -162,9 +179,17 @@ type ingest.Task {
 }
 
 type code.Package {
-  repo_id
+  source_id
+  source_kind
+  source_ref
+  source_url
+  artifact_id
+  artifact_kind
   branch
-  repo_ref
+  artifact_ref
+  artifact_subpath
+  language
+  code_unit_kind
   id
   node_domain
   parent_id
@@ -198,9 +223,17 @@ type code.Package {
 }
 
 type code.Block {
-  repo_id
+  source_id
+  source_kind
+  source_ref
+  source_url
+  artifact_id
+  artifact_kind
   branch
-  repo_ref
+  artifact_ref
+  artifact_subpath
+  language
+  code_unit_kind
   id
   node_domain
   parent_id
@@ -252,10 +285,17 @@ type code.Block {
   code.defines_value_of
 }
 
-type repo.Metadata {
-  repo_id
+type artifact.Metadata {
+  source_id
+  source_kind
+  source_ref
+  source_url
+  artifact_id
+  artifact_kind
   branch
-  repo_ref
+  artifact_ref
+  artifact_subpath
+  language
   last_processed_commit
   target_commit
   last_processed_tag
@@ -284,8 +324,14 @@ type repo.Metadata {
   enrichment_ended_at
 }
 
-type repo.Index {
-  repo_id
+type artifact.Index {
+  source_id
+  source_kind
+  source_url
+  artifact_id
+  artifact_kind
+  artifact_subpath
+  language
   default_branch
   index_json
   updated_at

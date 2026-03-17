@@ -42,11 +42,11 @@ func (r *Runner) Run(ctx context.Context, req Request) error {
 	if r == nil {
 		return fmt.Errorf("runner is nil")
 	}
-	if req.Structural.RepoRef.RepoID == "" {
-		return fmt.Errorf("structural repo_ref is empty")
+	if req.Structural.ArtifactRef.ArtifactID == "" {
+		return fmt.Errorf("structural artifact_ref is empty")
 	}
-	if req.Structural.RepoRef != req.Enrichment.RepoRef {
-		return fmt.Errorf("repo_ref mismatch between structural and enrichment")
+	if req.Structural.ArtifactRef != req.Enrichment.ArtifactRef {
+		return fmt.Errorf("artifact_ref mismatch between structural and enrichment")
 	}
 	if req.Structural.RunID == "" || req.Structural.RunID != req.Enrichment.RunID {
 		return fmt.Errorf("run_id mismatch between structural and enrichment")
@@ -62,7 +62,7 @@ func (r *Runner) Run(ctx context.Context, req Request) error {
 
 	blockIDs, packageIDs, projectIDs := batchIDs(batch)
 	if err := r.enrichment.CreateTasks(ctx, enrichment.CreateTasksRequest{
-		RepoRef:      req.Enrichment.RepoRef,
+		ArtifactRef:  req.Enrichment.ArtifactRef,
 		RunID:        req.Enrichment.RunID,
 		VersionStart: req.Enrichment.VersionStart,
 		BlockIDs:     blockIDs,

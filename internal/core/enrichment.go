@@ -122,7 +122,8 @@ type EnrichmentSnapshot struct {
 
 // EnrichmentUpdate carries the fields to persist during enrichment.
 type EnrichmentUpdate struct {
-	RepoRef               RepoRef               // RepoRef scopes the update.
+	SourceID              string                // SourceID identifies the source container for the node.
+	ArtifactRef           ArtifactRef           // ArtifactRef scopes the update.
 	ID                    string                // ID is the stable node ID.
 	NodeType              EnrichmentNodeType    // NodeType distinguishes block/package/project.
 	VersionStart          int64                 // VersionStart is the snapshot this update applies to.

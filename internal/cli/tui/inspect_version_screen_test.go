@@ -11,7 +11,7 @@ import (
 // TestInspectVersionBranch_Defaults verifies branch selection defaults to main when empty.
 func TestInspectVersionBranch_Defaults(t *testing.T) {
 	service := &stubService{}
-	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git"}
+	plan := InspectPlan{SourceURL: "https://github.com/acme/repo.git"}
 	info := RepoVersionOptions{
 		Versioned:     true,
 		DefaultBranch: "main",
@@ -29,7 +29,7 @@ func TestInspectVersionBranch_Defaults(t *testing.T) {
 // TestInspectVersionBranch_DefaultsToHeadFallback verifies repos without a resolvable default branch fall back to HEAD semantics.
 func TestInspectVersionBranch_DefaultsToHeadFallback(t *testing.T) {
 	service := &stubService{}
-	screen := newInspectVersionScreen(service, InspectPlan{RepoURL: "https://github.com/acme/repo.git"}, RepoVersionOptions{
+	screen := newInspectVersionScreen(service, InspectPlan{SourceURL: "https://github.com/acme/repo.git"}, RepoVersionOptions{
 		Versioned: false,
 	}, "", false).(*inspectVersionScreen)
 	if screen.choice != "HEAD" {
@@ -54,7 +54,7 @@ func TestInspectVersionBranch_DefaultsToHeadFallback(t *testing.T) {
 // TestInspectVersionBranch_AdvanceToVersion verifies branch selection advances to version list when tags exist.
 func TestInspectVersionBranch_AdvanceToVersion(t *testing.T) {
 	service := &stubService{}
-	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git"}
+	plan := InspectPlan{SourceURL: "https://github.com/acme/repo.git"}
 	info := RepoVersionOptions{
 		Versioned:     true,
 		DefaultBranch: "main",
@@ -98,8 +98,8 @@ func TestInspectVersionBranch_RefreshesBranchScopedInfo(t *testing.T) {
 		},
 	}
 	screen := newInspectVersionScreen(service, InspectPlan{
-		RepoURL: "https://github.com/acme/repo.git",
-		RunID:   "run-1",
+		SourceURL: "https://github.com/acme/repo.git",
+		RunID:     "run-1",
 	}, RepoVersionOptions{
 		Versioned:     true,
 		DefaultBranch: "main",
@@ -130,7 +130,7 @@ func TestInspectVersionBranch_RefreshesBranchScopedInfo(t *testing.T) {
 // TestInspectVersionBranch_MultiModuleDefaultsToBatch verifies multi-module repos default to latest-for-all.
 func TestInspectVersionBranch_MultiModuleDefaultsToBatch(t *testing.T) {
 	service := &stubService{}
-	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git"}
+	plan := InspectPlan{SourceURL: "https://github.com/acme/repo.git"}
 	info := RepoVersionOptions{
 		Versioned:     true,
 		DefaultBranch: "main",
@@ -158,7 +158,7 @@ func TestInspectVersionBranch_MultiModuleDefaultsToBatch(t *testing.T) {
 // TestInspectVersionBranch_AdvanceToCommit verifies branch selection advances to commit list when tags are unavailable.
 func TestInspectVersionBranch_AdvanceToCommit(t *testing.T) {
 	service := &stubService{}
-	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git"}
+	plan := InspectPlan{SourceURL: "https://github.com/acme/repo.git"}
 	info := RepoVersionOptions{
 		Versioned:     false,
 		DefaultBranch: "main",
@@ -180,7 +180,7 @@ func TestInspectVersionPicker_SelectVersion(t *testing.T) {
 			return &InspectInstance{ID: "inspect-1"}, nil
 		},
 	}
-	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git"}
+	plan := InspectPlan{SourceURL: "https://github.com/acme/repo.git"}
 	info := RepoVersionOptions{
 		Versioned: true,
 		VersionOptions: []RepoVersionOption{
@@ -204,7 +204,7 @@ func TestInspectVersionPicker_SelectVersion(t *testing.T) {
 // TestInspectVersionPicker_UseCommitFromVersionStep verifies users can pivot from version flow to hash flow.
 func TestInspectVersionPicker_UseCommitFromVersionStep(t *testing.T) {
 	service := &stubService{}
-	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git"}
+	plan := InspectPlan{SourceURL: "https://github.com/acme/repo.git"}
 	info := RepoVersionOptions{
 		Versioned:     true,
 		DefaultBranch: "main",
@@ -233,7 +233,7 @@ func TestInspectVersionCommitPicker_Select(t *testing.T) {
 			return &InspectInstance{ID: "inspect-1"}, nil
 		},
 	}
-	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git"}
+	plan := InspectPlan{SourceURL: "https://github.com/acme/repo.git"}
 	info := RepoVersionOptions{
 		Versioned: true,
 		CommitOptions: []RepoCommitOption{
@@ -264,7 +264,7 @@ func TestInspectVersionCommitPicker_ShowMore(t *testing.T) {
 			return []RepoCommitOption{{Hash: "3b93b3b1", Display: "3b93b3b1 latest"}}, nil
 		},
 	}
-	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git", RunID: "run-1"}
+	plan := InspectPlan{SourceURL: "https://github.com/acme/repo.git", RunID: "run-1"}
 	info := RepoVersionOptions{
 		Versioned:     false,
 		BranchOptions: []RepoBranchOption{{Name: "main", Display: "main (default)"}},
@@ -289,7 +289,7 @@ func TestInspectVersionCommitPicker_ShowMore(t *testing.T) {
 
 // TestInspectVersionCustomRef_InvalidVersion verifies invalid manual version input does not update the plan.
 func TestInspectVersionCustomRef_InvalidVersion(t *testing.T) {
-	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git"}
+	plan := InspectPlan{SourceURL: "https://github.com/acme/repo.git"}
 	info := RepoVersionOptions{Versioned: true}
 	screen := newInspectVersionScreen(&stubService{}, plan, info, "", false).(*inspectVersionScreen)
 	screen.customRefIsVersion = true
@@ -326,8 +326,8 @@ func TestInspectVersionCustomRef_BranchAdvancesToVersion(t *testing.T) {
 		},
 	}
 	screen := newInspectVersionScreen(service, InspectPlan{
-		RepoURL: "https://github.com/acme/repo.git",
-		RunID:   "run-1",
+		SourceURL: "https://github.com/acme/repo.git",
+		RunID:     "run-1",
 	}, RepoVersionOptions{
 		Versioned:     true,
 		DefaultBranch: "main",
@@ -364,8 +364,8 @@ func TestInspectVersionCustomRef_BranchErrorShowsModal(t *testing.T) {
 		},
 	}
 	screen := newInspectVersionScreen(service, InspectPlan{
-		RepoURL: "https://github.com/acme/repo.git",
-		RunID:   "run-1",
+		SourceURL: "https://github.com/acme/repo.git",
+		RunID:     "run-1",
 	}, RepoVersionOptions{
 		Versioned:     true,
 		DefaultBranch: "main",
@@ -400,7 +400,7 @@ func TestInspectVersionPicker_AfterSelectCallback(t *testing.T) {
 		},
 	}
 	callbackCalled := false
-	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git"}
+	plan := InspectPlan{SourceURL: "https://github.com/acme/repo.git"}
 	info := RepoVersionOptions{
 		Versioned: true,
 		VersionOptions: []RepoVersionOption{
@@ -438,7 +438,7 @@ func TestInspectVersionPicker_AfterSelectCallback(t *testing.T) {
 func TestInspectVersionPicker_LatestForAllModules(t *testing.T) {
 	service := &stubService{}
 	callbackCalled := false
-	plan := InspectPlan{RepoURL: "https://github.com/acme/repo.git"}
+	plan := InspectPlan{SourceURL: "https://github.com/acme/repo.git"}
 	info := RepoVersionOptions{
 		Versioned:     true,
 		DefaultBranch: "main",
@@ -481,7 +481,7 @@ func TestInspectVersionPicker_LatestForAllModules(t *testing.T) {
 // TestInspectVersionPicker_LatestForAllModulesRequiresVersions verifies the batch option errors when no module versions are available.
 func TestInspectVersionPicker_LatestForAllModulesRequiresVersions(t *testing.T) {
 	screen := newInspectVersionScreen(&stubService{}, InspectPlan{
-		RepoURL: "https://github.com/acme/repo.git",
+		SourceURL: "https://github.com/acme/repo.git",
 	}, RepoVersionOptions{
 		Versioned:     true,
 		BranchOptions: []RepoBranchOption{{Name: "main", Display: "main (default)"}},
@@ -514,7 +514,7 @@ func TestInspectVersionPicker_SelectVersionClearsBatchVersions(t *testing.T) {
 		},
 	}
 	screen := newInspectVersionScreen(service, InspectPlan{
-		RepoURL:       "https://github.com/acme/repo.git",
+		SourceURL:     "https://github.com/acme/repo.git",
 		BatchVersions: []string{"input/v0.3.7"},
 	}, RepoVersionOptions{
 		Versioned: true,
@@ -576,7 +576,7 @@ func TestInspectVersionScreen_HandleBack_FromBranchToSource(t *testing.T) {
 	screen := &inspectVersionScreen{
 		service: &stubService{},
 		plan: InspectPlan{
-			RepoURL: "https://github.com/acme/repo.git",
+			SourceURL: "https://github.com/acme/repo.git",
 		},
 		step: inspectVersionBranch,
 	}

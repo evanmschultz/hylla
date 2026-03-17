@@ -15,10 +15,10 @@ import (
 
 // branchBootstrapResult captures one branch-bootstrap selection outcome.
 type branchBootstrapResult struct {
-	Applied         bool         // Applied reports whether branch bootstrap copied baseline data.
-	SourceRef       core.RepoRef // SourceRef identifies the source branch used for bootstrap.
-	BaseCommit      string       // BaseCommit is the selected prior ancestor for diff planning.
-	ExactCommitCopy bool         // ExactCommitCopy reports whether the source already contains the target commit.
+	Applied         bool             // Applied reports whether branch bootstrap copied baseline data.
+	SourceRef       core.ArtifactRef // SourceRef identifies the source branch used for bootstrap.
+	BaseCommit      string           // BaseCommit is the selected prior ancestor for diff planning.
+	ExactCommitCopy bool             // ExactCommitCopy reports whether the source already contains the target commit.
 }
 
 // tryBootstrapBranchBaseline copies a compatible existing branch lineage into a new branch before ingest planning.
@@ -28,7 +28,7 @@ func tryBootstrapBranchBaseline(
 	storage ports.StoragePort,
 	dgraphAddr string,
 	logger ports.Logger,
-	repoRef core.RepoRef,
+	repoRef core.ArtifactRef,
 	targetCommit string,
 	metadataExists bool,
 ) (branchBootstrapResult, error) {
@@ -38,13 +38,13 @@ func tryBootstrapBranchBaseline(
 	if metadataExists {
 		return branchBootstrapResult{}, nil
 	}
-	repoID := strings.TrimSpace(repoRef.RepoID)
+	repoID := strings.TrimSpace(repoRef.ArtifactID)
 	branch := strings.TrimSpace(repoRef.Branch)
 	targetCommit = strings.TrimSpace(targetCommit)
 	if repoID == "" || branch == "" || targetCommit == "" {
 		return branchBootstrapResult{}, nil
 	}
-	index, ok, err := storage.LoadRepoIndex(ctx, repoID)
+	index, ok, err := storage.LoadArtifactIndex(ctx, repoID)
 	if err != nil {
 		return branchBootstrapResult{}, err
 	}
@@ -87,18 +87,18 @@ func selectBootstrapSourceBranch(
 	ctx context.Context,
 	repoRoot string,
 	storage ports.StoragePort,
-	index core.RepoIndex,
-	targetRef core.RepoRef,
+	index core.ArtifactIndex,
+	targetRef core.ArtifactRef,
 	targetCommit string,
-) (core.RepoRef, string, bool, bool, error) {
+) (core.ArtifactRef, string, bool, bool, error) {
 	orderedBranches := orderedBootstrapBranches(index, targetRef.Branch)
 	best := candidateForCompare{}
 	found := false
 	for order, sourceBranch := range orderedBranches {
-		sourceRef := core.RepoRef{RepoID: targetRef.RepoID, Branch: sourceBranch}
-		metadata, ok, err := storage.LoadRepoMetadata(ctx, sourceRef)
+		sourceRef := core.ArtifactRef{ArtifactID: targetRef.ArtifactID, Branch: sourceBranch}
+		metadata, ok, err := storage.LoadArtifactMetadata(ctx, sourceRef)
 		if err != nil {
-			return core.RepoRef{}, "", false, false, err
+			return core.ArtifactRef{}, "", false, false, err
 		}
 		if !ok {
 			continue
@@ -119,7 +119,7 @@ func selectBootstrapSourceBranch(
 			if isLineageSelectionError(baseErr) {
 				continue
 			}
-			return core.RepoRef{}, "", false, false, baseErr
+			return core.ArtifactRef{}, "", false, false, baseErr
 		}
 		baseCommit = strings.TrimSpace(baseCommit)
 		if baseCommit == "" {
@@ -127,7 +127,7 @@ func selectBootstrapSourceBranch(
 		}
 		distance, distanceErr := gitCommitDistance(ctx, repoRoot, baseCommit, targetCommit)
 		if distanceErr != nil {
-			return core.RepoRef{}, "", false, false, distanceErr
+			return core.ArtifactRef{}, "", false, false, distanceErr
 		}
 		next := candidateForCompare{sourceRef: sourceRef, baseCommit: baseCommit, distance: distance, exactCommit: false, order: order}
 		if !found || isBetterBootstrapCandidate(next, best) {
@@ -136,19 +136,19 @@ func selectBootstrapSourceBranch(
 		}
 	}
 	if !found {
-		return core.RepoRef{}, "", false, false, nil
+		return core.ArtifactRef{}, "", false, false, nil
 	}
 	return best.sourceRef, best.baseCommit, best.exactCommit, true, nil
 }
 
 // orderedBootstrapBranches returns source branches in deterministic priority order.
-func orderedBootstrapBranches(index core.RepoIndex, targetBranch string) []string {
+func orderedBootstrapBranches(index core.ArtifactIndex, targetBranch string) []string {
 	targetBranch = strings.TrimSpace(targetBranch)
 	defaultBranch := strings.TrimSpace(index.DefaultBranch)
 	seen := make(map[string]struct{}, len(index.Branches))
 	branches := make([]string, 0, len(index.Branches))
 	for _, branchEntry := range index.Branches {
-		branch := strings.TrimSpace(branchEntry.RepoRef.Branch)
+		branch := strings.TrimSpace(branchEntry.ArtifactRef.Branch)
 		if branch == "" || branch == targetBranch {
 			continue
 		}
@@ -201,15 +201,15 @@ func isBetterBootstrapCandidate(next candidateForCompare, current candidateForCo
 
 // candidateForCompare captures comparable fields for bootstrap ranking.
 type candidateForCompare struct {
-	sourceRef   core.RepoRef // sourceRef identifies the source branch.
-	baseCommit  string       // baseCommit is the selected source lineage base commit.
-	distance    int          // distance is the commit count from base to target.
-	exactCommit bool         // exactCommit reports whether target already exists in source lineage.
-	order       int          // order is the source branch priority position.
+	sourceRef   core.ArtifactRef // sourceRef identifies the source branch.
+	baseCommit  string           // baseCommit is the selected source lineage base commit.
+	distance    int              // distance is the commit count from base to target.
+	exactCommit bool             // exactCommit reports whether target already exists in source lineage.
+	order       int              // order is the source branch priority position.
 }
 
 // metadataHasStructuralCommit reports whether commit is already represented in structural lineage metadata.
-func metadataHasStructuralCommit(metadata core.RepoMetadata, commit string) bool {
+func metadataHasStructuralCommit(metadata core.ArtifactMetadata, commit string) bool {
 	commit = strings.TrimSpace(commit)
 	if commit == "" {
 		return false

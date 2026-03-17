@@ -25,9 +25,9 @@ const (
 )
 
 const (
-	// inspectRepoInputManual keeps manual owner/repo entry enabled.
+	// inspectRepoInputManual keeps manual owner/repo source entry enabled.
 	inspectRepoInputManual = "manual"
-	// inspectRepoInputKnown enables prior-ingested repo selection.
+	// inspectRepoInputKnown enables prior-ingested source selection.
 	inspectRepoInputKnown = "known"
 )
 
@@ -36,14 +36,14 @@ const (
 	inspectKnownRepoEmptyChoice = "__inspect_known_repo_empty__"
 )
 
-// knownRepoPickerRow stores one rendered known-repo picker row and its selectability.
+// knownRepoPickerRow stores one rendered known-source picker row and its selectability.
 type knownRepoPickerRow struct {
 	value      string
 	label      string
 	selectable bool
 }
 
-// knownRepoPickerListItem is one list item backing the known-repo picker list model.
+// knownRepoPickerListItem is one list item backing the known-source picker list model.
 type knownRepoPickerListItem struct {
 	value      string
 	label      string
@@ -97,9 +97,9 @@ type inspectScreen struct {
 	lastSummaryProvider   string
 }
 
-// knownGitHubRepoInputProvider exposes optional known repo suggestions for GitHub source entry.
+// knownGitHubRepoInputProvider exposes optional known source suggestions for GitHub source entry.
 type knownGitHubRepoInputProvider interface {
-	// KnownGitHubRepoInputs returns known repo suggestions as source-input values.
+	// KnownGitHubRepoInputs returns known source suggestions as source-input values.
 	KnownGitHubRepoInputs(ctx context.Context) ([]KnownGitHubRepoOption, error)
 }
 
@@ -241,43 +241,43 @@ func (i *inspectScreen) buildSourceForm() {
 	i.form = huh.NewForm(
 		huh.NewGroup(
 			huh.NewSelect[string]().
-				Title("Repo source").
+				Title("Source input").
 				Options(
-					huh.NewOption("Local repo directory", "local"),
-					huh.NewOption("GitHub repo URL", "github"),
+					huh.NewOption("Local source directory", "local"),
+					huh.NewOption("GitHub source URL", "github"),
 				).
 				Value(&i.source),
 		).
-			Title("Repo source").
-			Description("Choose a local repo or GitHub URL."),
+			Title("Source input").
+			Description("Choose a local source tree or GitHub source URL."),
 		huh.NewGroup(
 			huh.NewInput().
-				Title("Repo directory").
-				Placeholder("/path/to/repo").
+				Title("Source directory").
+				Placeholder("/path/to/source").
 				Value(&i.repoDir),
 		).
-			Title("Local repo").
-			Description("Path to the repository root on disk.").
+			Title("Local source").
+			Description("Path to the source root on disk.").
 			WithHideFunc(func() bool { return i.source != "local" }),
 		huh.NewGroup(
 			huh.NewSelect[string]().
-				Title("GitHub repo input").
+				Title("GitHub source input").
 				Options(
 					huh.NewOption("Type owner/repo manually", inspectRepoInputManual),
-					huh.NewOption("Pick prior ingested repo", inspectRepoInputKnown),
+					huh.NewOption("Pick prior ingested source", inspectRepoInputKnown),
 				).
 				Value(&i.knownRepoInputMode),
 		).
-			Title("GitHub repo").
-			Description("Choose manual entry or select from prior ingested repos.").
+			Title("GitHub source").
+			Description("Choose manual entry or select from prior ingested sources.").
 			WithHideFunc(func() bool { return i.source != "github" }),
 		huh.NewGroup(
 			huh.NewInput().
-				Title("GitHub repo (owner/repo)").
+				Title("GitHub source (owner/repo)").
 				Placeholder("org/repo").
 				Value(&i.repoURL),
 		).
-			Title("GitHub repo").
+			Title("GitHub source").
 			Description("Enter owner/repo manually.").
 			WithHideFunc(func() bool {
 				return i.source != "github" || i.knownRepoInputMode != inspectRepoInputManual
@@ -422,8 +422,8 @@ func (i *inspectScreen) knownRepoPickerView() string {
 		return ""
 	}
 	content := strings.Join([]string{
-		titleStyle().Render("Prior ingested repos"),
-		bulletStyle().Render("Select one GitHub repo to continue. Press / for fuzzy filter, then Enter to apply."),
+		titleStyle().Render("Prior ingested sources"),
+		bulletStyle().Render("Select one GitHub source to continue. Press / for fuzzy filter, then Enter to apply."),
 		i.knownRepoPickerList.View(),
 	}, "\n\n")
 	return screenFrameStyle().Render(strings.TrimRight(content, "\n"))
@@ -453,7 +453,7 @@ func (i *inspectScreen) buildKnownRepoPickerForm() {
 	i.knownRepoPickerList.DisableQuitKeybindings()
 	i.knownRepoPickerList.Styles.NoItems = bulletStyle()
 	i.knownRepoPickerList.FilterInput.Prompt = "Filter (fzf-style): "
-	i.knownRepoPickerList.FilterInput.Placeholder = "Press / to fuzzy-find repos"
+	i.knownRepoPickerList.FilterInput.Placeholder = "Press / to fuzzy-find sources"
 	i.knownRepoPickerList.FilterInput.CharLimit = 512
 	i.knownRepoPickerList.Filter = knownRepoPickerFilterRanks
 	i.knownRepoPickerList.SetFilterState(list.Unfiltered)
@@ -478,8 +478,8 @@ func (i *inspectScreen) handleKnownRepoPickerSubmit() (screen, tea.Cmd) {
 		return i, tea.Batch(
 			resetCmd,
 			openModalCmd(newErrorModal(
-				"Pick a repo",
-				[]string{"Choose one GitHub repo from the list, or press esc to go back."},
+				"Pick a source",
+				[]string{"Choose one GitHub source from the list, or press esc to go back."},
 				"inspect-known-repo-empty",
 			)),
 		)
@@ -490,8 +490,8 @@ func (i *inspectScreen) handleKnownRepoPickerSubmit() (screen, tea.Cmd) {
 		return i, tea.Batch(
 			resetCmd,
 			openModalCmd(newErrorModal(
-				"Unsupported repo row",
-				[]string{"This row is not a GitHub owner/repo entry. Choose a GitHub row or press esc to go back."},
+				"Unsupported source row",
+				[]string{"This row is not a GitHub owner/repo source entry. Choose a GitHub row or press esc to go back."},
 				"inspect-known-repo-unsupported",
 			)),
 		)
@@ -545,7 +545,7 @@ func buildKnownRepoPickerRows(options []KnownGitHubRepoOption) []knownRepoPicker
 		}
 		selectable := isKnownRepoPickerChoiceSelectable(value)
 		if !selectable {
-			label = fmt.Sprintf("%s (not selectable in GitHub flow)", label)
+			label = fmt.Sprintf("%s (not selectable in GitHub source flow)", label)
 		}
 		rows = append(rows, knownRepoPickerRow{
 			value:      value,
@@ -735,9 +735,9 @@ func (i *inspectScreen) buildRuntimeForm() {
 				Value(&i.advanced),
 		).
 			Title("Advanced overrides").
-			Description("Override repo metadata, refs, and model selections."),
+			Description("Override artifact metadata, refs, and model selections."),
 		huh.NewGroup(
-			huh.NewInput().Title("Repo ID override").Value(&i.advancedIn.RepoID),
+			huh.NewInput().Title("Artifact ID override").Value(&i.advancedIn.ArtifactID),
 			huh.NewInput().Title("Branch override").Value(&i.advancedIn.Branch),
 			huh.NewInput().Title("Commit override").Value(&i.advancedIn.Commit),
 			huh.NewInput().Title("Ref override").Value(&i.advancedIn.Ref),
@@ -797,7 +797,7 @@ func (i *inspectScreen) handleSourceSubmit() (screen, tea.Cmd) {
 		)
 	}
 	resetCmd := i.resetForm()
-	if strings.TrimSpace(plan.RepoURL) != "" {
+	if strings.TrimSpace(plan.SourceURL) != "" {
 		return i, tea.Batch(resetCmd, i.handleGitHubSourcePlan(plan))
 	}
 	return i, tea.Batch(
@@ -851,38 +851,38 @@ func (i *inspectScreen) buildSourcePlan() (InspectPlan, error) {
 		}
 	}
 	plan := InspectPlan{
-		RepoDir:  strings.TrimSpace(i.repoDir),
-		RepoURL:  strings.TrimSpace(i.repoURL),
-		Branch:   strings.TrimSpace(i.branch),
-		Ref:      commitHash,
-		Version:  version,
-		Advanced: i.advancedIn,
+		SourceDir: strings.TrimSpace(i.repoDir),
+		SourceURL: strings.TrimSpace(i.repoURL),
+		Branch:    strings.TrimSpace(i.branch),
+		Ref:       commitHash,
+		Version:   version,
+		Advanced:  i.advancedIn,
 	}
-	if plan.RepoDir != "" && plan.RepoURL != "" {
+	if plan.SourceDir != "" && plan.SourceURL != "" {
 		if i.source == "github" {
-			plan.RepoDir = ""
+			plan.SourceDir = ""
 		} else {
-			plan.RepoURL = ""
+			plan.SourceURL = ""
 		}
 	}
 	if i.source == "local" {
-		plan.RepoURL = ""
+		plan.SourceURL = ""
 		plan.Branch = ""
-		if plan.RepoDir == "" {
-			return InspectPlan{}, fmt.Errorf("repo directory is required")
+		if plan.SourceDir == "" {
+			return InspectPlan{}, fmt.Errorf("source directory is required")
 		}
 	} else {
-		plan.RepoDir = ""
+		plan.SourceDir = ""
 		repoInput, err := i.selectedGitHubRepoInput()
 		if err != nil {
 			return InspectPlan{}, err
 		}
-		plan.RepoURL = repoInput
-		normalizedRepoURL, err := normalizeGitHubRepoInput(plan.RepoURL)
+		plan.SourceURL = repoInput
+		normalizedRepoURL, err := normalizeGitHubRepoInput(plan.SourceURL)
 		if err != nil {
 			return InspectPlan{}, err
 		}
-		plan.RepoURL = normalizedRepoURL
+		plan.SourceURL = normalizedRepoURL
 	}
 	return plan, nil
 }
@@ -954,8 +954,8 @@ func (i *inspectScreen) buildPlan() (InspectPlan, error) {
 		}
 	}
 	plan := InspectPlan{
-		RepoDir:     strings.TrimSpace(i.repoDir),
-		RepoURL:     strings.TrimSpace(i.repoURL),
+		SourceDir:   strings.TrimSpace(i.repoDir),
+		SourceURL:   strings.TrimSpace(i.repoURL),
 		Branch:      strings.TrimSpace(i.branch),
 		GraphRef:    strings.TrimSpace(i.graphRef),
 		DgraphAddr:  strings.TrimSpace(i.customAddr),
@@ -977,31 +977,31 @@ func (i *inspectScreen) buildPlan() (InspectPlan, error) {
 			plan.Ref = strings.TrimSpace(i.advancedIn.Commit)
 		}
 	}
-	if plan.RepoDir != "" && plan.RepoURL != "" {
+	if plan.SourceDir != "" && plan.SourceURL != "" {
 		if i.source == "github" {
-			plan.RepoDir = ""
+			plan.SourceDir = ""
 		} else {
-			plan.RepoURL = ""
+			plan.SourceURL = ""
 		}
 	}
 	if i.source == "local" {
-		plan.RepoURL = ""
+		plan.SourceURL = ""
 		plan.Branch = ""
-		if plan.RepoDir == "" {
-			return InspectPlan{}, fmt.Errorf("repo directory is required")
+		if plan.SourceDir == "" {
+			return InspectPlan{}, fmt.Errorf("source directory is required")
 		}
 	} else {
-		plan.RepoDir = ""
+		plan.SourceDir = ""
 		repoInput, err := i.selectedGitHubRepoInput()
 		if err != nil {
 			return InspectPlan{}, err
 		}
-		plan.RepoURL = repoInput
-		normalizedRepoURL, err := normalizeGitHubRepoInput(plan.RepoURL)
+		plan.SourceURL = repoInput
+		normalizedRepoURL, err := normalizeGitHubRepoInput(plan.SourceURL)
 		if err != nil {
 			return InspectPlan{}, err
 		}
-		plan.RepoURL = normalizedRepoURL
+		plan.SourceURL = normalizedRepoURL
 	}
 	if plan.GraphRef == "custom" {
 		plan.GraphRef = ""
@@ -1026,16 +1026,16 @@ func (i *inspectScreen) buildPlan() (InspectPlan, error) {
 // selectedGitHubRepoInput resolves source-phase GitHub repo input based on current entry mode.
 func (i *inspectScreen) selectedGitHubRepoInput() (string, error) {
 	if i == nil {
-		return "", fmt.Errorf("repo URL is required")
+		return "", fmt.Errorf("GitHub source URL is required")
 	}
 	switch strings.TrimSpace(i.knownRepoInputMode) {
 	case inspectRepoInputKnown:
 		if !i.knownRepoConfirmed {
-			return "", fmt.Errorf("select a prior ingested repo")
+			return "", fmt.Errorf("select a prior ingested source")
 		}
 		repo := strings.TrimSpace(i.knownRepoInput)
 		if repo == "" {
-			return "", fmt.Errorf("select a prior ingested repo")
+			return "", fmt.Errorf("select a prior ingested source")
 		}
 		return repo, nil
 	default:
@@ -1045,7 +1045,7 @@ func (i *inspectScreen) selectedGitHubRepoInput() (string, error) {
 			repo = strings.TrimSpace(i.knownRepoInput)
 		}
 		if repo == "" {
-			return "", fmt.Errorf("repo URL is required")
+			return "", fmt.Errorf("GitHub source URL is required")
 		}
 		return repo, nil
 	}
@@ -1238,10 +1238,10 @@ func (i *inspectScreen) handleGitHubSourcePlan(plan InspectPlan) tea.Cmd {
 		return nil
 	}
 	return pushScreenCmd(newWorkScreen(
-		"Checking repo version",
+		"Checking artifact version",
 		"Resolving tags and releases...",
 		func() (tea.Cmd, error) {
-			info, err := i.service.ResolveRepoVersion(context.Background(), plan.RepoURL, plan.RunID, plan.Branch)
+			info, err := i.service.ResolveRepoVersion(context.Background(), plan.SourceURL, plan.RunID, plan.Branch)
 			if err != nil {
 				return nil, err
 			}
@@ -1251,7 +1251,7 @@ func (i *inspectScreen) handleGitHubSourcePlan(plan InspectPlan) tea.Cmd {
 			}
 			requestedRef, requestedIsVersion := requestedRefFromPlan(plan)
 			if !info.Versioned && requestedRef != "" && !isLikelyGitHash(requestedRef) {
-				return nil, fmt.Errorf("repo has no semver tags; use a commit hash ref")
+				return nil, fmt.Errorf("source has no semver tags; use a commit hash ref")
 			}
 			if shouldPromptVersion(info, requestedRef, requestedIsVersion) {
 				return replaceScreenCmd(newInspectVersionScreenWithNext(

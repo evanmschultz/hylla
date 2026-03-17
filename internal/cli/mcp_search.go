@@ -24,15 +24,15 @@ const (
 
 // searchNode captures the common node fields returned from search queries.
 type searchNode struct {
-	ID        string `json:"id"`
-	RepoRef   string `json:"repo_ref"`
-	Branch    string `json:"branch,omitempty"`
-	ParentID  string `json:"parent_id,omitempty"`
-	FilePath  string `json:"file_path,omitempty"`
-	BlockKind string `json:"block_kind,omitempty"`
-	Docstring string `json:"docstring,omitempty"`
-	Summary   string `json:"summary,omitempty"`
-	NodeType  string `json:"node_type"`
+	ID          string `json:"id"`
+	ArtifactRef string `json:"artifact_ref"`
+	Branch      string `json:"branch,omitempty"`
+	ParentID    string `json:"parent_id,omitempty"`
+	FilePath    string `json:"file_path,omitempty"`
+	BlockKind   string `json:"block_kind,omitempty"`
+	Docstring   string `json:"docstring,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+	NodeType    string `json:"node_type"`
 }
 
 // searchHit captures a node hit and the search source metadata.
@@ -53,16 +53,16 @@ type searchResultMetadata struct {
 
 // searchResult captures a deduped search node with metadata.
 type searchResult struct {
-	ID        string               `json:"id"`
-	RepoRef   string               `json:"repo_ref"`
-	Branch    string               `json:"branch,omitempty"`
-	ParentID  string               `json:"parent_id,omitempty"`
-	FilePath  string               `json:"file_path,omitempty"`
-	BlockKind string               `json:"block_kind,omitempty"`
-	Docstring string               `json:"docstring,omitempty"`
-	Summary   string               `json:"summary,omitempty"`
-	NodeType  string               `json:"node_type"`
-	Metadata  searchResultMetadata `json:"metadata"`
+	ID          string               `json:"id"`
+	ArtifactRef string               `json:"artifact_ref"`
+	Branch      string               `json:"branch,omitempty"`
+	ParentID    string               `json:"parent_id,omitempty"`
+	FilePath    string               `json:"file_path,omitempty"`
+	BlockKind   string               `json:"block_kind,omitempty"`
+	Docstring   string               `json:"docstring,omitempty"`
+	Summary     string               `json:"summary,omitempty"`
+	NodeType    string               `json:"node_type"`
+	Metadata    searchResultMetadata `json:"metadata"`
 }
 
 // searchResponseMeta describes the executed search parameters.
@@ -70,7 +70,7 @@ type searchResponseMeta struct {
 	Sources       []string `json:"sources"`
 	Limit         int      `json:"limit"`
 	NodeType      string   `json:"node_type"`
-	RepoRef       string   `json:"repo_ref,omitempty"`
+	ArtifactRef   string   `json:"artifact_ref,omitempty"`
 	Branch        string   `json:"branch,omitempty"`
 	KeywordFields []string `json:"keyword_fields,omitempty"`
 	VectorField   string   `json:"vector_field,omitempty"`
@@ -101,7 +101,7 @@ func (s *mcpServer) executeKeywordSearch(
 	ctx context.Context,
 	graph *graphTarget,
 	storage ports.StoragePort,
-	repoRef core.RepoRef,
+	repoRef core.ArtifactRef,
 	snapshot int64,
 	query string,
 	fields []string,
@@ -114,8 +114,8 @@ func (s *mcpServer) executeKeywordSearch(
 	}
 	includeSummary := containsString(fields, "summary")
 	if includeSummary {
-		if repoRef.RepoID == "" {
-			return searchExecution{}, fmt.Errorf("repo_ref is required when searching summaries")
+		if repoRef.ArtifactID == "" {
+			return searchExecution{}, fmt.Errorf("artifact_ref is required when searching summaries")
 		}
 		if err := s.ensureQueryMetadata(ctx, graph, repoRef, queryNeeds{Summary: true}); err != nil {
 			return searchExecution{}, err
@@ -132,7 +132,7 @@ func (s *mcpServer) executeKeywordSearch(
 	var raw []byte
 	if nodeType == "any" {
 		filterClause := filter
-		if repoRef.RepoID != "" {
+		if repoRef.ArtifactID != "" {
 			filterClause = fmt.Sprintf("%s AND %s AND (%s)", repoScopeFilter(repoRef), snapshotVersionFilter(snapshot), filter)
 		}
 		summaryField := ""
@@ -141,13 +141,13 @@ func (s *mcpServer) executeKeywordSearch(
 		}
 		query := fmt.Sprintf(`{
   blocks(func: type(code.Block), first: %d) @filter(%s) {
-    id repo_ref branch parent_id file_path block_kind docstring%s
+    id artifact_ref branch parent_id file_path block_kind docstring%s
   }
   packages(func: type(code.Package), first: %d) @filter(%s) {
-    id repo_ref branch parent_id docstring%s
+    id artifact_ref branch parent_id docstring%s
   }
   projects(func: type(code.Project), first: %d) @filter(%s) {
-    id repo_ref branch docstring%s
+    id artifact_ref branch docstring%s
   }
 }`, limit, filterClause, summaryField, limit, filterClause, summaryField, limit, filterClause, summaryField)
 		raw, err = storage.Query(ctx, query, nil)
@@ -176,7 +176,7 @@ func (s *mcpServer) executeVectorSearch(
 	ctx context.Context,
 	graph *graphTarget,
 	storage ports.StoragePort,
-	repoRef core.RepoRef,
+	repoRef core.ArtifactRef,
 	snapshot int64,
 	field string,
 	vector []float32,
@@ -185,8 +185,8 @@ func (s *mcpServer) executeVectorSearch(
 	nodeType string,
 	limit int,
 ) (searchExecution, error) {
-	if repoRef.RepoID == "" {
-		return searchExecution{}, fmt.Errorf("repo_ref is required for vector search")
+	if repoRef.ArtifactID == "" {
+		return searchExecution{}, fmt.Errorf("artifact_ref is required for vector search")
 	}
 	if err := s.ensureVectorMetadata(ctx, graph, repoRef, field); err != nil {
 		return searchExecution{}, err
@@ -348,19 +348,19 @@ func mergeSearchHits(hits []searchHit, maxResults int) ([]searchResult, int) {
 		if id == "" {
 			continue
 		}
-		key := repoBranchIDKey(hit.Node.RepoRef, hit.Node.Branch, hit.Node.ID)
+		key := repoBranchIDKey(hit.Node.ArtifactRef, hit.Node.Branch, hit.Node.ID)
 		result, ok := byID[key]
 		if !ok {
 			result = &searchResult{
-				ID:        hit.Node.ID,
-				RepoRef:   hit.Node.RepoRef,
-				Branch:    hit.Node.Branch,
-				ParentID:  hit.Node.ParentID,
-				FilePath:  hit.Node.FilePath,
-				BlockKind: hit.Node.BlockKind,
-				Docstring: hit.Node.Docstring,
-				Summary:   hit.Node.Summary,
-				NodeType:  hit.Node.NodeType,
+				ID:          hit.Node.ID,
+				ArtifactRef: hit.Node.ArtifactRef,
+				Branch:      hit.Node.Branch,
+				ParentID:    hit.Node.ParentID,
+				FilePath:    hit.Node.FilePath,
+				BlockKind:   hit.Node.BlockKind,
+				Docstring:   hit.Node.Docstring,
+				Summary:     hit.Node.Summary,
+				NodeType:    hit.Node.NodeType,
 				Metadata: searchResultMetadata{
 					Sources: map[string]int{},
 					Ranks:   map[string]int{},

@@ -63,23 +63,23 @@ func TestBuildInspectArgs(t *testing.T) {
 		{
 			name: "local default",
 			options: inspectMenuOptions{
-				Source:  inspectSourceLocal,
-				RepoDir: "/tmp/repo",
+				Source:    inspectSourceLocal,
+				SourceDir: "/tmp/repo",
 				Advanced: inspectAdvancedInput{
 					Interactive: true,
 				},
 			},
-			want: []string{"--repo-dir", "/tmp/repo"},
+			want: []string{"--source-dir", "/tmp/repo"},
 		},
 		{
 			name: "graph selection",
 			options: inspectMenuOptions{
-				Source:   inspectSourceLocal,
-				RepoDir:  "/tmp/repo",
-				GraphRef: "graph-a",
+				Source:    inspectSourceLocal,
+				SourceDir: "/tmp/repo",
+				GraphRef:  "graph-a",
 			},
 			want: []string{
-				"--repo-dir", "/tmp/repo",
+				"--source-dir", "/tmp/repo",
 				"--graph", "graph-a",
 			},
 		},
@@ -87,23 +87,23 @@ func TestBuildInspectArgs(t *testing.T) {
 			name: "address override",
 			options: inspectMenuOptions{
 				Source:     inspectSourceLocal,
-				RepoDir:    "/tmp/repo",
+				SourceDir:  "/tmp/repo",
 				DgraphAddr: "localhost:9191",
 			},
 			want: []string{
-				"--repo-dir", "/tmp/repo",
+				"--source-dir", "/tmp/repo",
 				"--dgraph-addr", "localhost:9191",
 			},
 		},
 		{
 			name: "github enrich advanced",
 			options: inspectMenuOptions{
-				Source:  inspectSourceGitHub,
-				RepoURL: "https://github.com/charmbracelet/fang.git",
-				RepoDir: "/tmp/repo",
-				Enrich:  true,
+				Source:    inspectSourceGitHub,
+				SourceURL: "https://github.com/charmbracelet/fang.git",
+				SourceDir: "/tmp/repo",
+				Enrich:    true,
 				Advanced: inspectAdvancedInput{
-					RepoID:          "github.com/charmbracelet/fang",
+					ArtifactID:      "github.com/charmbracelet/fang",
 					Branch:          "main",
 					Commit:          "deadbeef",
 					Ref:             "v0.4.4",
@@ -117,9 +117,9 @@ func TestBuildInspectArgs(t *testing.T) {
 				AdvancedSet: true,
 			},
 			want: []string{
-				"--repo-url", "https://github.com/charmbracelet/fang.git",
+				"--source-url", "https://github.com/charmbracelet/fang.git",
 				"--enrich",
-				"--repo-id", "github.com/charmbracelet/fang",
+				"--artifact-id", "github.com/charmbracelet/fang",
 				"--branch", "main",
 				"--commit", "deadbeef",
 				"--ref", "v0.4.4",
@@ -211,8 +211,8 @@ func TestPlanFromSelections_InspectLocal(t *testing.T) {
 	if plan.Action != menuActionInspect {
 		t.Fatalf("action = %q, want %q", plan.Action, menuActionInspect)
 	}
-	if plan.Inspect.RepoDir != "/tmp/repo" {
-		t.Fatalf("repo dir = %q, want %q", plan.Inspect.RepoDir, "/tmp/repo")
+	if plan.Inspect.SourceDir != "/tmp/repo" {
+		t.Fatalf("repo dir = %q, want %q", plan.Inspect.SourceDir, "/tmp/repo")
 	}
 	if !plan.Inspect.Enrich {
 		t.Fatalf("expected enrich true")
@@ -224,7 +224,7 @@ func TestPlanFromSelections_InspectLocal(t *testing.T) {
 
 // TestPlanFromSelections_InspectAdvanced verifies advanced selections are applied.
 func TestPlanFromSelections_InspectAdvanced(t *testing.T) {
-	adv := inspectAdvancedInput{RepoID: " github.com/charmbracelet/fang ", Interactive: false}
+	adv := inspectAdvancedInput{ArtifactID: " github.com/charmbracelet/fang ", Interactive: false}
 	plan, err := planFromSelections(menuActionInspect, inspectSourceGitHub, "", " https://github.com/charmbracelet/fang.git ", "", "", false, true, dgraphStartOptions{}, adv, mcpOptions{})
 	if err != nil {
 		t.Fatalf("planFromSelections: %v", err)
@@ -232,11 +232,11 @@ func TestPlanFromSelections_InspectAdvanced(t *testing.T) {
 	if !plan.Inspect.AdvancedSet {
 		t.Fatalf("expected AdvancedSet true")
 	}
-	if plan.Inspect.Advanced.RepoID != "github.com/charmbracelet/fang" {
-		t.Fatalf("repo id = %q, want trimmed", plan.Inspect.Advanced.RepoID)
+	if plan.Inspect.Advanced.ArtifactID != "github.com/charmbracelet/fang" {
+		t.Fatalf("repo id = %q, want trimmed", plan.Inspect.Advanced.ArtifactID)
 	}
-	if plan.Inspect.RepoURL != "https://github.com/charmbracelet/fang.git" {
-		t.Fatalf("repo url = %q, want trimmed", plan.Inspect.RepoURL)
+	if plan.Inspect.SourceURL != "https://github.com/charmbracelet/fang.git" {
+		t.Fatalf("repo url = %q, want trimmed", plan.Inspect.SourceURL)
 	}
 }
 
@@ -329,14 +329,14 @@ func TestExecuteInteractivePlan_Inspect(t *testing.T) {
 	plan := interactivePlan{
 		Action: menuActionInspect,
 		Inspect: inspectMenuOptions{
-			Source:  inspectSourceLocal,
-			RepoDir: "/tmp/repo",
+			Source:    inspectSourceLocal,
+			SourceDir: "/tmp/repo",
 		},
 	}
 	if err := executeInteractivePlan(context.Background(), executor, plan); err != nil {
 		t.Fatalf("executeInteractivePlan: %v", err)
 	}
-	if len(executor.inspectArgs) == 0 || executor.inspectArgs[0] != "--repo-dir" {
+	if len(executor.inspectArgs) == 0 || executor.inspectArgs[0] != "--source-dir" {
 		t.Fatalf("expected inspect args to be set, got %v", executor.inspectArgs)
 	}
 }
@@ -383,15 +383,15 @@ func TestHasAdvancedStringOverrides(t *testing.T) {
 	if hasAdvancedStringOverrides(inspectAdvancedInput{}) {
 		t.Fatalf("expected empty overrides to be false")
 	}
-	if !hasAdvancedStringOverrides(inspectAdvancedInput{RepoID: "github.com/example/repo"}) {
+	if !hasAdvancedStringOverrides(inspectAdvancedInput{ArtifactID: "github.com/example/repo"}) {
 		t.Fatalf("expected repo ID override to be true")
 	}
 }
 
 // TestNormalizeInspectAdvanced verifies trimming behavior for advanced overrides.
 func TestNormalizeInspectAdvanced(t *testing.T) {
-	options := normalizeInspectAdvanced(inspectAdvancedInput{RepoID: " repo ", Branch: " main "})
-	if options.RepoID != "repo" || options.Branch != "main" {
+	options := normalizeInspectAdvanced(inspectAdvancedInput{ArtifactID: " repo ", Branch: " main "})
+	if options.ArtifactID != "repo" || options.Branch != "main" {
 		t.Fatalf("expected trimmed values, got %#v", options)
 	}
 }
@@ -523,7 +523,7 @@ func TestPromptInteractivePlan_Default(t *testing.T) {
 	t.Cleanup(func() { runMenuProgram = original })
 
 	defaults := menuDefaults{
-		RepoDir:      "/tmp/repo",
+		SourceDir:    "/tmp/repo",
 		MCP:          mcpOptions{Transport: "streamablehttp", ListenAddr: ":8090", EndpointPath: "/mcp"},
 		DgraphGraphs: []dgraphGraphTarget{{Name: "local", Addr: "localhost:9080"}},
 		MCPGraphs:    []menuGraphOption{{Name: "local", Label: "local (dgraph localhost:9080)"}},

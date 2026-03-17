@@ -11,6 +11,8 @@ const (
 	IngestTaskPending IngestTaskStatus = "pending"
 	// IngestTaskStructuralDone means structural ingest finished for the node.
 	IngestTaskStructuralDone IngestTaskStatus = "structural_done"
+	// IngestTaskDegraded means enrichment completed with degraded output that should remain retryable.
+	IngestTaskDegraded IngestTaskStatus = "degraded"
 	// IngestTaskEnriched means enrichment completed successfully for the node.
 	IngestTaskEnriched IngestTaskStatus = "enriched"
 )
@@ -18,7 +20,8 @@ const (
 // IngestTask tracks enrichment state for a node at a specific version snapshot.
 type IngestTask struct {
 	UID          string           // UID is the backing store identifier.
-	RepoRef      RepoRef          // RepoRef scopes the task to a repo branch.
+	SourceID     string           // SourceID identifies the source container for the target artifact.
+	ArtifactRef  ArtifactRef      // ArtifactRef scopes the task to an artifact branch.
 	NodeDomain   string           // NodeDomain identifies the domain (code|docs|paper).
 	TargetID     string           // TargetID is the stable node ID to enrich.
 	VersionStart int64            // VersionStart is the snapshot this task represents.
@@ -33,7 +36,8 @@ type IngestTask struct {
 
 // IngestTaskUpdate captures mutable fields for updating a task.
 type IngestTaskUpdate struct {
-	RepoRef      RepoRef          // RepoRef scopes the task to a repo branch.
+	SourceID     string           // SourceID identifies the source container for the target artifact.
+	ArtifactRef  ArtifactRef      // ArtifactRef scopes the task to an artifact branch.
 	TargetID     string           // TargetID is the stable node ID to enrich.
 	VersionStart int64            // VersionStart is the snapshot this task represents.
 	Status       IngestTaskStatus // Status is the updated lifecycle state.

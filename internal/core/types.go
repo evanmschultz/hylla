@@ -3,21 +3,112 @@ package core
 
 import "fmt"
 
-// RepoRef is the stable handle for a repo branch across ingest operations.
-type RepoRef struct {
-	RepoID string
-	Branch string
+// SourceKind identifies the type of source container for ingested code.
+type SourceKind string
+
+const (
+	// SourceKindGitRepo identifies a git-backed source repository.
+	SourceKindGitRepo SourceKind = "git_repo"
+	// SourceKindLocalDir identifies a local directory source.
+	SourceKindLocalDir SourceKind = "local_dir"
+)
+
+// ArtifactKind identifies the distributable/importable unit represented by an ingest.
+type ArtifactKind string
+
+const (
+	// ArtifactKindGoModule identifies a Go module artifact.
+	ArtifactKindGoModule ArtifactKind = "go_module"
+	// ArtifactKindPythonDistribution identifies a Python package distribution artifact.
+	ArtifactKindPythonDistribution ArtifactKind = "python_distribution"
+	// ArtifactKindNPMPackage identifies an npm package artifact.
+	ArtifactKindNPMPackage ArtifactKind = "npm_package"
+	// ArtifactKindRustCrate identifies a Rust crate artifact.
+	ArtifactKindRustCrate ArtifactKind = "rust_crate"
+)
+
+// Language identifies the primary source language for a node or artifact.
+type Language string
+
+const (
+	// LanguageGo identifies Go source.
+	LanguageGo Language = "go"
+	// LanguagePython identifies Python source.
+	LanguagePython Language = "python"
+	// LanguageJavaScript identifies JavaScript source.
+	LanguageJavaScript Language = "javascript"
+	// LanguageTypeScript identifies TypeScript source.
+	LanguageTypeScript Language = "typescript"
+	// LanguageRust identifies Rust source.
+	LanguageRust Language = "rust"
+)
+
+// CodeUnitKind identifies the normalized kind of indexed code unit.
+type CodeUnitKind string
+
+const (
+	// CodeUnitKindProject identifies a project/root code unit.
+	CodeUnitKindProject CodeUnitKind = "project"
+	// CodeUnitKindPackage identifies a package code unit.
+	CodeUnitKindPackage CodeUnitKind = "package"
+	// CodeUnitKindModule identifies a module code unit.
+	CodeUnitKindModule CodeUnitKind = "module"
+	// CodeUnitKindFile identifies a file/module-file code unit.
+	CodeUnitKindFile CodeUnitKind = "file"
+	// CodeUnitKindFunction identifies a function code unit.
+	CodeUnitKindFunction CodeUnitKind = "function"
+	// CodeUnitKindMethod identifies a method code unit.
+	CodeUnitKindMethod CodeUnitKind = "method"
+	// CodeUnitKindStruct identifies a struct code unit.
+	CodeUnitKindStruct CodeUnitKind = "struct"
+	// CodeUnitKindInterface identifies an interface code unit.
+	CodeUnitKindInterface CodeUnitKind = "interface"
+	// CodeUnitKindConstant identifies a constant code unit.
+	CodeUnitKindConstant CodeUnitKind = "constant"
+	// CodeUnitKindVariable identifies a variable code unit.
+	CodeUnitKindVariable CodeUnitKind = "variable"
+	// CodeUnitKindTypeAlias identifies a type alias code unit.
+	CodeUnitKindTypeAlias CodeUnitKind = "type_alias"
+	// CodeUnitKindGenericFunction identifies a generic function code unit.
+	CodeUnitKindGenericFunction CodeUnitKind = "generic_function"
+	// CodeUnitKindGenericType identifies a generic type code unit.
+	CodeUnitKindGenericType CodeUnitKind = "generic_type"
+	// CodeUnitKindInitializer identifies an init/initializer code unit.
+	CodeUnitKindInitializer CodeUnitKind = "initializer"
+)
+
+// SourceRef is the stable handle for a source container branch across ingest operations.
+type SourceRef struct {
+	SourceID string
+	Branch   string
 }
 
-// String returns the canonical repo_ref representation.
-func (r RepoRef) String() string {
-	if r.RepoID == "" {
+// String returns the canonical source_ref representation.
+func (r SourceRef) String() string {
+	if r.SourceID == "" {
 		return ""
 	}
 	if r.Branch == "" {
-		return r.RepoID
+		return r.SourceID
 	}
-	return fmt.Sprintf("%s@%s", r.RepoID, r.Branch)
+	return fmt.Sprintf("%s@%s", r.SourceID, r.Branch)
+}
+
+// ArtifactRef is the stable handle for an artifact branch across ingest operations.
+type ArtifactRef struct {
+	ArtifactID string
+	Branch     string
+}
+
+// String returns the canonical artifact_ref representation.
+func (r ArtifactRef) String() string {
+	if r.ArtifactID == "" {
+		return ""
+	}
+	if r.Branch == "" {
+		return r.ArtifactID
+	}
+	return fmt.Sprintf("%s@%s", r.ArtifactID, r.Branch)
 }
 
 // VersionInterval captures the closed interval for versioned nodes.
@@ -81,6 +172,34 @@ const (
 	BlockKindInit BlockKind = "init"
 )
 
+// CodeUnitKind returns the normalized code-unit taxonomy value for a block kind.
+func (k BlockKind) CodeUnitKind() CodeUnitKind {
+	switch k {
+	case BlockKindFunc:
+		return CodeUnitKindFunction
+	case BlockKindMethod:
+		return CodeUnitKindMethod
+	case BlockKindStruct:
+		return CodeUnitKindStruct
+	case BlockKindInterface:
+		return CodeUnitKindInterface
+	case BlockKindConst:
+		return CodeUnitKindConstant
+	case BlockKindVar:
+		return CodeUnitKindVariable
+	case BlockKindTypeAlias:
+		return CodeUnitKindTypeAlias
+	case BlockKindGenericFunc:
+		return CodeUnitKindGenericFunction
+	case BlockKindGenericType:
+		return CodeUnitKindGenericType
+	case BlockKindInit:
+		return CodeUnitKindInitializer
+	default:
+		return CodeUnitKindFile
+	}
+}
+
 // DependencyRelation labels dependency edges for traversal and filtering.
 type DependencyRelation string
 
@@ -108,7 +227,12 @@ const (
 // Project carries structural data needed to persist a project node.
 type Project struct {
 	ID                     string
-	RepoRef                RepoRef
+	SourceID               string
+	SourceKind             SourceKind
+	ArtifactRef            ArtifactRef
+	ArtifactKind           ArtifactKind
+	Language               Language
+	CodeUnitKind           CodeUnitKind
 	Version                VersionInterval // Version spans the lifetime of this node UID.
 	IntroducedVersion      int64           // IntroducedVersion is the first snapshot where this ID appeared.
 	IntroducedCommit       string          // IntroducedCommit is the commit hash where this ID first appeared.
@@ -126,7 +250,12 @@ type Project struct {
 type Package struct {
 	ID                     string
 	ParentID               string
-	RepoRef                RepoRef
+	SourceID               string
+	SourceKind             SourceKind
+	ArtifactRef            ArtifactRef
+	ArtifactKind           ArtifactKind
+	Language               Language
+	CodeUnitKind           CodeUnitKind
 	Version                VersionInterval // Version spans the lifetime of this node UID.
 	IntroducedVersion      int64           // IntroducedVersion is the first snapshot where this ID appeared.
 	IntroducedCommit       string          // IntroducedCommit is the commit hash where this ID first appeared.
@@ -147,7 +276,12 @@ type Package struct {
 type Block struct {
 	ID                            string
 	ParentID                      string
-	RepoRef                       RepoRef
+	SourceID                      string
+	SourceKind                    SourceKind
+	ArtifactRef                   ArtifactRef
+	ArtifactKind                  ArtifactKind
+	Language                      Language
+	CodeUnitKind                  CodeUnitKind
 	Version                       VersionInterval // Version spans the lifetime of this node UID.
 	IntroducedVersion             int64           // IntroducedVersion is the first snapshot where this ID appeared.
 	IntroducedCommit              string          // IntroducedCommit is the commit hash where this ID first appeared.

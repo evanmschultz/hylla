@@ -136,7 +136,7 @@ func TestInspectVersionScreen_SelectCommit(t *testing.T) {
 		BranchOptions: []RepoBranchOption{{Name: "main", Display: "main (default)"}},
 		CommitOptions: []RepoCommitOption{{Hash: "abc1234", Display: "abc1234 latest"}},
 	}
-	screen := newInspectVersionScreen(service, InspectPlan{RepoURL: "https://github.com/org/repo.git"}, info, "", false).(*inspectVersionScreen)
+	screen := newInspectVersionScreen(service, InspectPlan{SourceURL: "https://github.com/org/repo.git"}, info, "", false).(*inspectVersionScreen)
 	_ = screen.ID()
 	_ = screen.Init()
 	_ = screen.Help()

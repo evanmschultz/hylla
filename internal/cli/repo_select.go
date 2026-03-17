@@ -19,8 +19,8 @@ func resolveRequestedRef(ref string, version string) string {
 	return strings.TrimSpace(version)
 }
 
-// defaultRepoRef picks a ref when interactive selection is disabled.
-func defaultRepoRef(latestRelease string, latestTag string) string {
+// defaultArtifactRef picks a ref when interactive selection is disabled.
+func defaultArtifactRef(latestRelease string, latestTag string) string {
 	latestRelease = strings.TrimSpace(latestRelease)
 	if latestRelease != "" {
 		return latestRelease
@@ -37,8 +37,8 @@ func supportsVersionSelection(latestRelease string, latestTag string) bool {
 	return strings.TrimSpace(latestRelease) != "" || strings.TrimSpace(latestTag) != ""
 }
 
-// promptRepoRefSelection prompts for a repo ref choice.
-func promptRepoRefSelection(latestRelease string, latestTag string) (string, error) {
+// promptArtifactRefSelection prompts for a repo ref choice.
+func promptArtifactRefSelection(latestRelease string, latestTag string) (string, error) {
 	latestRelease = strings.TrimSpace(latestRelease)
 	latestTag = strings.TrimSpace(latestTag)
 	options := make([]huh.Option[string], 0, 4)
@@ -141,14 +141,14 @@ func promptUseLatestRelease(latestRelease string, requestedRef string) (bool, er
 	return useLatest, nil
 }
 
-// updateTempRepoState persists temp repo metadata for a run.
-func updateTempRepoState(tempDir string, state tempRepoState, repoID string, ref string, commit string) error {
+// updateTempArtifactState persists temp artifact metadata for a run.
+func updateTempArtifactState(tempDir string, state tempRepoState, repoID string, ref string, commit string) error {
 	tempDir = strings.TrimSpace(tempDir)
 	if tempDir == "" {
 		return nil
 	}
 	if strings.TrimSpace(repoID) != "" {
-		state.RepoID = strings.TrimSpace(repoID)
+		state.ArtifactID = strings.TrimSpace(repoID)
 	}
 	if strings.TrimSpace(ref) != "" {
 		state.Ref = strings.TrimSpace(ref)

@@ -57,7 +57,7 @@ func TestResolveDiffBaseCommit_SelectsLatestAncestor(t *testing.T) {
 		t.Skip("git not available")
 	}
 	repo, first, second, third := gitRepoWithThreeCommits(t)
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		LastStructuralCommit: strings.TrimSpace(second),
 		IngestSnapshotLedger: []core.SnapshotEntry{
 			{VersionInt: 1, Commit: strings.TrimSpace(first)},
@@ -94,7 +94,7 @@ func TestResolveDiffBaseCommit_SemverTaggedUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve target tag: %v", err)
 	}
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		LastStructuralCommit: baseCommit,
 		IngestSnapshotLedger: []core.SnapshotEntry{
 			{VersionInt: 1, Commit: baseCommit},
@@ -116,7 +116,7 @@ func TestResolveDiffBaseCommit_SelectsLatestPriorAncestorForBackfill(t *testing.
 		t.Skip("git not available")
 	}
 	repo, first, second, third := gitRepoWithThreeCommits(t)
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		LastStructuralCommit: strings.TrimSpace(third),
 		IngestSnapshotLedger: []core.SnapshotEntry{
 			{VersionInt: 1, Commit: strings.TrimSpace(first)},
@@ -153,7 +153,7 @@ func TestResolveDiffBaseCommit_SelectsNewestPriorAncestorAcrossMultipleCandidate
 		t.Fatalf("git rev-parse fourth: %v", err)
 	}
 
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		LastStructuralCommit: strings.TrimSpace(fourth),
 		IngestSnapshotLedger: []core.SnapshotEntry{
 			{VersionInt: 1, Commit: strings.TrimSpace(first)},
@@ -170,57 +170,63 @@ func TestResolveDiffBaseCommit_SelectsNewestPriorAncestorAcrossMultipleCandidate
 	}
 }
 
-// TestResolveDiffBaseCommit_BackfillWithoutPriorAncestorFails verifies backfill updates fail when no prior ingested ancestor exists.
-func TestResolveDiffBaseCommit_BackfillWithoutPriorAncestorFails(t *testing.T) {
+// TestResolveDiffBaseCommit_BackfillWithoutPriorAncestorUsesNewestDescendant verifies historical backfills diff from the newest ingested descendant when no prior ancestor exists.
+func TestResolveDiffBaseCommit_BackfillWithoutPriorAncestorUsesNewestDescendant(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
 	repo, _, second, third := gitRepoWithThreeCommits(t)
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		LastStructuralCommit: strings.TrimSpace(third),
 		IngestSnapshotLedger: []core.SnapshotEntry{
 			{VersionInt: 3, Commit: strings.TrimSpace(third)},
 		},
 	}
-	_, err := resolveDiffBaseCommit(context.Background(), repo, strings.TrimSpace(second), metadata)
-	if err == nil {
-		t.Fatalf("expected missing-prior-ancestor error")
+	base, err := resolveDiffBaseCommit(context.Background(), repo, strings.TrimSpace(second), metadata)
+	if err != nil {
+		t.Fatalf("resolveDiffBaseCommit: %v", err)
 	}
-	if !strings.Contains(err.Error(), "no prior ingested ancestor") {
-		t.Fatalf("expected missing-prior-ancestor error, got %v", err)
+	if base != strings.TrimSpace(third) {
+		t.Fatalf("expected newest descendant base commit %q, got %q", strings.TrimSpace(third), base)
 	}
 }
 
-// TestPlanStructuralIngest_BackfillWithoutPriorAncestorFails verifies planning fails when a backfill target has no prior ingested ancestor.
-func TestPlanStructuralIngest_BackfillWithoutPriorAncestorFails(t *testing.T) {
+// TestPlanStructuralIngest_BackfillWithoutPriorAncestorUsesReverseDiff verifies planning uses reverse diffing when backfilling an older snapshot from a newer ingested head.
+func TestPlanStructuralIngest_BackfillWithoutPriorAncestorUsesReverseDiff(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
 	repo, _, second, third := gitRepoWithThreeCommits(t)
-	metadata := core.RepoMetadata{
-		RepoRef:              core.RepoRef{RepoID: "example.com/repo", Branch: "main"},
+	metadata := core.ArtifactMetadata{
+		ArtifactRef:          core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"},
 		IngestSnapshot:       3,
 		LastStructuralCommit: strings.TrimSpace(third),
 		IngestSnapshotLedger: []core.SnapshotEntry{
 			{VersionInt: 3, Commit: strings.TrimSpace(third)},
 		},
 	}
-	_, err := planStructuralIngest(
+	plan, err := planStructuralIngest(
 		context.Background(),
 		repo,
-		core.RepoRef{RepoID: "example.com/repo", Branch: "main"},
+		core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"},
 		strings.TrimSpace(second),
 		metadata,
 		&stubStorage{},
-		&stubDiffClient{},
+		&stubDiffClient{diff: core.Diff{Changes: []core.DiffChange{{Path: "third.go", Kind: core.DiffChangeDelete}}}},
 	)
-	if err == nil {
-		t.Fatalf("expected missing-prior-ancestor error")
+	if err != nil {
+		t.Fatalf("planStructuralIngest: %v", err)
 	}
-	if !strings.Contains(err.Error(), "no prior ingested ancestor") {
-		t.Fatalf("expected missing-prior-ancestor error, got %v", err)
+	if !plan.RunStructural {
+		t.Fatalf("expected structural backfill to run")
+	}
+	if plan.FromRev != strings.TrimSpace(third) {
+		t.Fatalf("expected reverse diff base commit %q, got %q", strings.TrimSpace(third), plan.FromRev)
+	}
+	if plan.Snapshot != 4 || plan.VersionStart != 4 {
+		t.Fatalf("expected next snapshot/version_start 4, got snapshot=%d version_start=%d", plan.Snapshot, plan.VersionStart)
 	}
 }
 
@@ -254,7 +260,7 @@ func TestResolveDiffBaseCommit_Diverged(t *testing.T) {
 	if _, err := runGit(context.Background(), repo, "checkout", strings.TrimSpace(mainBranch)); err != nil {
 		t.Fatalf("git checkout main: %v", err)
 	}
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		LastStructuralCommit: strings.TrimSpace(second),
 		IngestSnapshotLedger: []core.SnapshotEntry{
 			{VersionInt: 1, Commit: strings.TrimSpace(first)},
@@ -273,8 +279,8 @@ func TestPlanStructuralIngest_NoGoChanges(t *testing.T) {
 		t.Skip("git not available")
 	}
 	repo, first, second, third := gitRepoWithThreeCommits(t)
-	metadata := core.RepoMetadata{
-		RepoRef:              core.RepoRef{RepoID: "example.com/repo", Branch: "main"},
+	metadata := core.ArtifactMetadata{
+		ArtifactRef:          core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"},
 		IngestSnapshot:       2,
 		LastStructuralCommit: strings.TrimSpace(second),
 		IngestSnapshotLedger: []core.SnapshotEntry{
@@ -292,7 +298,7 @@ func TestPlanStructuralIngest_NoGoChanges(t *testing.T) {
 	plan, err := planStructuralIngest(
 		context.Background(),
 		repo,
-		core.RepoRef{RepoID: "example.com/repo", Branch: "main"},
+		core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"},
 		strings.TrimSpace(third),
 		metadata,
 		&stubStorage{},

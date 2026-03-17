@@ -152,14 +152,14 @@ func TestResolveGroupBlockKind(t *testing.T) {
 // TestShouldCopyForward verifies digest checks when prior tasks are available.
 func TestShouldCopyForward(t *testing.T) {
 	t.Parallel()
-	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	ledger := &stubLedger{
 		latest:   core.IngestTask{InputDigest: "digest"},
 		latestOk: true,
 	}
 	service := newUnitService(t, &stubStorage{}, ledger)
 	tasks := map[string]core.IngestTask{
-		"block": {RepoRef: ref, TargetID: "block", VersionStart: 1},
+		"block": {ArtifactRef: ref, TargetID: "block", VersionStart: 1},
 	}
 	ok, err := service.shouldCopyForward(context.Background(), []string{"block"}, tasks, "digest", 1)
 	if err != nil {
@@ -173,7 +173,7 @@ func TestShouldCopyForward(t *testing.T) {
 // TestLoadExternalSummaries verifies external summaries are loaded for context IDs.
 func TestLoadExternalSummaries(t *testing.T) {
 	t.Parallel()
-	ref := core.RepoRef{RepoID: "example.com/mod", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	storage := &stubStorage{
 		snapshots: map[string]core.EnrichmentSnapshot{
 			"ext": {Summary: "external"},

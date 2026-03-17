@@ -20,38 +20,39 @@ const (
 	gitCloneMaxAttempts = 3
 )
 
-// repoSource captures the resolved repo location plus cleanup details.
+// repoSource captures the resolved source location plus derived artifact details.
 type repoSource struct {
-	RepoRoot string           // RepoRoot is the absolute path to the repo root.
-	RepoURL  string           // RepoURL is the GitHub repo URL when cloning.
-	RepoID   string           // RepoID is the inferred module path for the repo.
-	Owner    string           // Owner is the GitHub repo owner when provided.
-	Name     string           // Name is the GitHub repo name when provided.
-	TempDir  string           // TempDir is the base temp directory for cloned repos.
-	State    tempRepoState    // State tracks the repo clone metadata.
-	Cleanup  func(bool) error // Cleanup removes temp data on success when non-nil.
+	RepoRoot   string           // RepoRoot is the absolute path to the cloned/opened source root.
+	SourceURL  string           // SourceURL is the GitHub repo URL when cloning.
+	SourceID   string           // SourceID is the stable source container identifier when known.
+	ArtifactID string           // ArtifactID is the derived artifact identifier when known.
+	Owner      string           // Owner is the GitHub repo owner when provided.
+	Name       string           // Name is the GitHub repo name when provided.
+	TempDir    string           // TempDir is the base temp directory for cloned repos.
+	State      tempRepoState    // State tracks the repo clone metadata.
+	Cleanup    func(bool) error // Cleanup removes temp data on success when non-nil.
 }
 
 // repoSourceOptions defines inputs for resolving a repo source.
 type repoSourceOptions struct {
-	RepoDir string          // RepoDir is a local repo path.
-	RepoURL string          // RepoURL is a GitHub repo URL.
-	RunID   string          // RunID scopes temp clone paths.
-	TempDir string          // TempDir overrides the base temp directory.
-	Ctx     context.Context // Ctx carries cancellation for clone and temp repo setup.
+	SourceDir string          // SourceDir is a local repo path.
+	SourceURL string          // SourceURL is a GitHub repo URL.
+	RunID     string          // RunID scopes temp clone paths.
+	TempDir   string          // TempDir overrides the base temp directory.
+	Ctx       context.Context // Ctx carries cancellation for clone and temp repo setup.
 }
 
-// resolveRepoSource resolves a repo source from a local path or GitHub URL.
+// resolveRepoSource resolves a source checkout from a local path or GitHub URL.
 func resolveRepoSource(options repoSourceOptions) (repoSource, error) {
 	ctx := options.Ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if strings.TrimSpace(options.RepoDir) != "" && strings.TrimSpace(options.RepoURL) != "" {
-		return repoSource{}, fmt.Errorf("repo_dir and repo_url cannot both be set")
+	if strings.TrimSpace(options.SourceDir) != "" && strings.TrimSpace(options.SourceURL) != "" {
+		return repoSource{}, fmt.Errorf("source_dir and source_url cannot both be set")
 	}
-	if strings.TrimSpace(options.RepoURL) == "" {
-		repoRoot, err := resolveRepoRoot(options.RepoDir)
+	if strings.TrimSpace(options.SourceURL) == "" {
+		repoRoot, err := resolveRepoRoot(options.SourceDir)
 		if err != nil {
 			return repoSource{}, err
 		}
@@ -59,9 +60,9 @@ func resolveRepoSource(options repoSourceOptions) (repoSource, error) {
 	}
 
 	if strings.TrimSpace(options.RunID) == "" {
-		return repoSource{}, fmt.Errorf("run_id is required for repo_url ingest")
+		return repoSource{}, fmt.Errorf("run_id is required for source_url ingest")
 	}
-	repo, err := parseGitHubRepoURL(options.RepoURL)
+	repo, err := parseGitHubRepoURL(options.SourceURL)
 	if err != nil {
 		return repoSource{}, err
 	}
@@ -72,8 +73,8 @@ func resolveRepoSource(options repoSourceOptions) (repoSource, error) {
 	if err != nil {
 		return repoSource{}, err
 	}
-	if ok && state.RepoURL != repo.CloneURL {
-		return repoSource{}, fmt.Errorf("existing temp repo url %q does not match requested %q", state.RepoURL, repo.CloneURL)
+	if ok && state.SourceURL != repo.CloneURL {
+		return repoSource{}, fmt.Errorf("existing temp repo url %q does not match requested %q", state.SourceURL, repo.CloneURL)
 	}
 	if !ok || !dirExists(repoRoot) {
 		if err := os.MkdirAll(tempDir, 0o755); err != nil {
@@ -83,7 +84,7 @@ func resolveRepoSource(options repoSourceOptions) (repoSource, error) {
 		if err := cloneRepo(ctx, repo.CloneURL, repoRoot); err != nil {
 			return repoSource{}, fmt.Errorf("clone repo: %w", err)
 		}
-		state = tempRepoState{RepoURL: repo.CloneURL, RepoID: repo.RepoID, UpdatedAt: time.Now().UTC()}
+		state = tempRepoState{SourceURL: repo.CloneURL, SourceID: repo.SourceID, ArtifactID: repo.SourceID, UpdatedAt: time.Now().UTC()}
 		if err := writeTempRepoState(statePath, state); err != nil {
 			return repoSource{}, err
 		}
@@ -95,14 +96,15 @@ func resolveRepoSource(options repoSourceOptions) (repoSource, error) {
 		return os.RemoveAll(tempDir)
 	}
 	return repoSource{
-		RepoRoot: repoRoot,
-		RepoURL:  repo.CloneURL,
-		RepoID:   repo.RepoID,
-		Owner:    repo.Owner,
-		Name:     repo.Name,
-		TempDir:  tempDir,
-		State:    state,
-		Cleanup:  cleanup,
+		RepoRoot:   repoRoot,
+		SourceURL:  repo.CloneURL,
+		SourceID:   repo.SourceID,
+		ArtifactID: state.ArtifactID,
+		Owner:      repo.Owner,
+		Name:       repo.Name,
+		TempDir:    tempDir,
+		State:      state,
+		Cleanup:    cleanup,
 	}, nil
 }
 
@@ -117,11 +119,12 @@ func ingestTempDir(runID string, baseDir string) string {
 
 // tempRepoState records persisted temp clone metadata.
 type tempRepoState struct {
-	RepoURL   string    `json:"repo_url"`
-	RepoID    string    `json:"repo_id"`
-	Ref       string    `json:"ref"`
-	Commit    string    `json:"commit"`
-	UpdatedAt time.Time `json:"updated_at"`
+	SourceURL  string    `json:"source_url"`
+	SourceID   string    `json:"source_id"`
+	ArtifactID string    `json:"artifact_id"`
+	Ref        string    `json:"ref"`
+	Commit     string    `json:"commit"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 // loadTempRepoState reads the temp repo state if present.
@@ -156,7 +159,7 @@ func writeTempRepoState(path string, state tempRepoState) error {
 type gitHubRepo struct {
 	Owner    string // Owner is the GitHub org/user.
 	Name     string // Name is the repository name.
-	RepoID   string // RepoID is the module-style repo identifier.
+	SourceID string // SourceID is the source-repo identifier.
 	CloneURL string // CloneURL is the GitHub URL used for cloning.
 }
 
@@ -164,7 +167,7 @@ type gitHubRepo struct {
 func parseGitHubRepoURL(raw string) (gitHubRepo, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return gitHubRepo{}, fmt.Errorf("repo_url is empty")
+		return gitHubRepo{}, fmt.Errorf("source_url is empty")
 	}
 	if repo, ok := parseOwnerRepoInput(raw); ok {
 		return repo, nil
@@ -202,9 +205,9 @@ func parseOwnerRepoInput(raw string) (gitHubRepo, bool) {
 	if owner == "" || repo == "" {
 		return gitHubRepo{}, false
 	}
-	repoID := fmt.Sprintf("github.com/%s/%s", owner, repo)
+	sourceID := fmt.Sprintf("github.com/%s/%s", owner, repo)
 	cloneURL := fmt.Sprintf("https://github.com/%s/%s.git", owner, repo)
-	return gitHubRepo{Owner: owner, Name: repo, RepoID: repoID, CloneURL: cloneURL}, true
+	return gitHubRepo{Owner: owner, Name: repo, SourceID: sourceID, CloneURL: cloneURL}, true
 }
 
 // parseGitHubPath parses owner/repo from a GitHub URL path.
@@ -221,12 +224,12 @@ func parseGitHubPath(path string, useSSH bool) (gitHubRepo, error) {
 	if owner == "" || repo == "" {
 		return gitHubRepo{}, fmt.Errorf("invalid GitHub repo path %q", path)
 	}
-	repoID := fmt.Sprintf("github.com/%s/%s", owner, repo)
+	sourceID := fmt.Sprintf("github.com/%s/%s", owner, repo)
 	cloneURL := fmt.Sprintf("https://github.com/%s/%s.git", owner, repo)
 	if useSSH {
 		cloneURL = fmt.Sprintf("git@github.com:%s/%s.git", owner, repo)
 	}
-	return gitHubRepo{Owner: owner, Name: repo, RepoID: repoID, CloneURL: cloneURL}, nil
+	return gitHubRepo{Owner: owner, Name: repo, SourceID: sourceID, CloneURL: cloneURL}, nil
 }
 
 // cloneRepo clones a repository URL into a local path.

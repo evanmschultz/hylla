@@ -56,10 +56,10 @@ func TestRunner_IngestRange_FixtureRepo(t *testing.T) {
 	}
 
 	req := Request{
-		RepoRef: core.RepoRef{RepoID: "github.com/evanmschultz/hylla-fixture-go", Branch: "main"},
-		RunID:   "run-fixture",
-		Version: core.VersionInterval{Start: 1, End: maxInt64Runner()},
-		Commit:  head,
+		ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla-fixture-go", Branch: "main"},
+		RunID:       "run-fixture",
+		Version:     core.VersionInterval{Start: 1, End: maxInt64Runner()},
+		Commit:      head,
 	}
 	if err := runner.IngestRange(ctx, repoDir, base, head, req); err != nil {
 		t.Fatalf("ingest range: %v", err)

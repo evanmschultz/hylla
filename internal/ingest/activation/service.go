@@ -34,12 +34,12 @@ func NewService(storage ports.StoragePort, ledger ports.LedgerPort, logger ports
 
 // ActivateRequest captures activation inputs for a single repo snapshot.
 type ActivateRequest struct {
-	RepoRef       core.RepoRef // RepoRef identifies the repo branch to activate.
-	RunID         string       // RunID scopes the staged nodes to clear.
-	VersionStart  int64        // VersionStart is the snapshot to activate.
-	TargetCommit  string       // TargetCommit is the commit hash to record.
-	DefaultBranch string       // DefaultBranch updates the repo index default branch when set.
-	Now           time.Time    // Now overrides the activation timestamp.
+	ArtifactRef   core.ArtifactRef // ArtifactRef identifies the repo branch to activate.
+	RunID         string           // RunID scopes the staged nodes to clear.
+	VersionStart  int64            // VersionStart is the snapshot to activate.
+	TargetCommit  string           // TargetCommit is the commit hash to record.
+	DefaultBranch string           // DefaultBranch updates the repo index default branch when set.
+	Now           time.Time        // Now overrides the activation timestamp.
 }
 
 // Activate updates repo metadata, writes repo index data, and clears run_id fields.
@@ -47,8 +47,8 @@ func (s *Service) Activate(ctx context.Context, req ActivateRequest) error {
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
-	if req.RepoRef.RepoID == "" {
-		return fmt.Errorf("repo_ref repo_id is empty")
+	if req.ArtifactRef.ArtifactID == "" {
+		return fmt.Errorf("artifact_ref artifact_id is empty")
 	}
 	if req.VersionStart <= 0 {
 		return fmt.Errorf("version_start must be positive")
@@ -62,7 +62,7 @@ func (s *Service) Activate(ctx context.Context, req ActivateRequest) error {
 		now = time.Now().UTC()
 	}
 
-	pending, err := s.ledger.ListTasks(ctx, req.RepoRef, req.VersionStart, []core.IngestTaskStatus{
+	pending, err := s.ledger.ListTasks(ctx, req.ArtifactRef, req.VersionStart, []core.IngestTaskStatus{
 		core.IngestTaskPending,
 		core.IngestTaskStructuralDone,
 	})
@@ -73,12 +73,12 @@ func (s *Service) Activate(ctx context.Context, req ActivateRequest) error {
 		return fmt.Errorf("activation blocked: %d tasks not enriched", len(pending))
 	}
 
-	metadata, _, err := s.storage.LoadRepoMetadata(ctx, req.RepoRef)
+	metadata, _, err := s.storage.LoadArtifactMetadata(ctx, req.ArtifactRef)
 	if err != nil {
 		return err
 	}
-	if metadata.RepoRef.RepoID == "" {
-		metadata.RepoRef = req.RepoRef
+	if metadata.ArtifactRef.ArtifactID == "" {
+		metadata.ArtifactRef = req.ArtifactRef
 	}
 	if metadata.CurrentSnapshot > req.VersionStart {
 		return fmt.Errorf("activation snapshot %d is behind current %d", req.VersionStart, metadata.CurrentSnapshot)
@@ -92,39 +92,40 @@ func (s *Service) Activate(ctx context.Context, req ActivateRequest) error {
 		Commit:     targetCommit,
 		Timestamp:  now.Unix(),
 	})
-	if err := s.storage.UpsertRepoMetadata(ctx, metadata); err != nil {
+	if err := s.storage.UpsertArtifactMetadata(ctx, metadata); err != nil {
 		return err
 	}
 
-	index, _, err := s.storage.LoadRepoIndex(ctx, req.RepoRef.RepoID)
+	index, _, err := s.storage.LoadArtifactIndex(ctx, req.ArtifactRef.ArtifactID)
 	if err != nil {
 		return err
 	}
-	index = upsertBranchIndex(index, req.RepoRef, req.VersionStart, targetCommit, now)
+	index = copyIndexIdentity(index, metadata)
+	index = upsertBranchIndex(index, req.ArtifactRef, req.VersionStart, targetCommit, now)
 	if strings.TrimSpace(req.DefaultBranch) != "" {
 		index.DefaultBranch = strings.TrimSpace(req.DefaultBranch)
 	}
 	if index.DefaultBranch == "" {
-		index.DefaultBranch = req.RepoRef.Branch
+		index.DefaultBranch = req.ArtifactRef.Branch
 	}
-	if err := s.storage.UpsertRepoIndex(ctx, index); err != nil {
+	if err := s.storage.UpsertArtifactIndex(ctx, index); err != nil {
 		return err
 	}
 
 	if strings.TrimSpace(req.RunID) != "" {
-		if err := s.storage.ClearRunID(ctx, req.RepoRef, req.RunID); err != nil {
+		if err := s.storage.ClearRunID(ctx, req.ArtifactRef, req.RunID); err != nil {
 			return err
 		}
 	}
 
-	s.logger.Info("activation complete", "repo_ref", req.RepoRef.String(), "snapshot", req.VersionStart)
+	s.logger.Info("activation complete", "artifact_ref", req.ArtifactRef.String(), "snapshot", req.VersionStart)
 	return nil
 }
 
 // CopyBranchRequest captures branch copy inputs.
 type CopyBranchRequest struct {
-	SourceRef core.RepoRef // SourceRef identifies the source repo branch.
-	TargetRef core.RepoRef // TargetRef identifies the target repo branch.
+	SourceRef core.ArtifactRef // SourceRef identifies the source repo branch.
+	TargetRef core.ArtifactRef // TargetRef identifies the target repo branch.
 }
 
 // CopyBranch duplicates a branch, including code nodes and metadata.
@@ -132,88 +133,112 @@ func (s *Service) CopyBranch(ctx context.Context, req CopyBranchRequest) error {
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
-	if req.SourceRef.RepoID == "" || req.TargetRef.RepoID == "" {
-		return fmt.Errorf("repo_id is empty")
+	if req.SourceRef.ArtifactID == "" || req.TargetRef.ArtifactID == "" {
+		return fmt.Errorf("artifact_id is empty")
 	}
-	if req.SourceRef.RepoID != req.TargetRef.RepoID {
-		return fmt.Errorf("source and target repo_id must match")
+	if req.SourceRef.ArtifactID != req.TargetRef.ArtifactID {
+		return fmt.Errorf("source and target artifact_id must match")
 	}
 	if req.SourceRef.String() == req.TargetRef.String() {
-		return fmt.Errorf("source and target repo_ref are identical")
+		return fmt.Errorf("source and target artifact_ref are identical")
 	}
-	_, exists, err := s.storage.LoadRepoMetadata(ctx, req.TargetRef)
+	_, exists, err := s.storage.LoadArtifactMetadata(ctx, req.TargetRef)
 	if err != nil {
 		return err
 	}
 	if exists {
-		return fmt.Errorf("target repo_ref already exists")
+		return fmt.Errorf("target artifact_ref already exists")
 	}
 	if err := s.storage.CopyBranch(ctx, req.SourceRef, req.TargetRef); err != nil {
 		return err
 	}
-	sourceMeta, _, err := s.storage.LoadRepoMetadata(ctx, req.SourceRef)
+	sourceMeta, _, err := s.storage.LoadArtifactMetadata(ctx, req.SourceRef)
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC()
-	if sourceMeta.RepoRef.RepoID == "" {
-		sourceMeta.RepoRef = req.SourceRef
+	if sourceMeta.ArtifactRef.ArtifactID == "" {
+		sourceMeta.ArtifactRef = req.SourceRef
 	}
 	metadata := sourceMeta
-	metadata.RepoRef = req.TargetRef
+	metadata.ArtifactRef = req.TargetRef
 	metadata.ProcessedAt = now
-	if err := s.storage.UpsertRepoMetadata(ctx, metadata); err != nil {
+	if err := s.storage.UpsertArtifactMetadata(ctx, metadata); err != nil {
 		return err
 	}
-	index, _, err := s.storage.LoadRepoIndex(ctx, req.TargetRef.RepoID)
+	index, _, err := s.storage.LoadArtifactIndex(ctx, req.TargetRef.ArtifactID)
 	if err != nil {
 		return err
 	}
+	index = copyIndexIdentity(index, metadata)
 	index = upsertBranchIndex(index, req.TargetRef, metadata.CurrentSnapshot, metadata.LastProcessedCommit, now)
 	if index.DefaultBranch == "" {
 		index.DefaultBranch = req.TargetRef.Branch
 	}
-	if err := s.storage.UpsertRepoIndex(ctx, index); err != nil {
+	if err := s.storage.UpsertArtifactIndex(ctx, index); err != nil {
 		return err
 	}
 	s.logger.Info("branch copied", "source", req.SourceRef.String(), "target", req.TargetRef.String())
 	return nil
 }
 
+// copyIndexIdentity copies source/artifact taxonomy from metadata into an index record.
+func copyIndexIdentity(index core.ArtifactIndex, metadata core.ArtifactMetadata) core.ArtifactIndex {
+	if strings.TrimSpace(metadata.SourceID) != "" {
+		index.SourceID = strings.TrimSpace(metadata.SourceID)
+	}
+	if metadata.SourceKind != "" {
+		index.SourceKind = metadata.SourceKind
+	}
+	if strings.TrimSpace(metadata.SourceURL) != "" {
+		index.SourceURL = strings.TrimSpace(metadata.SourceURL)
+	}
+	if metadata.ArtifactKind != "" {
+		index.ArtifactKind = metadata.ArtifactKind
+	}
+	if strings.TrimSpace(metadata.ArtifactSubpath) != "" {
+		index.ArtifactSubpath = strings.TrimSpace(metadata.ArtifactSubpath)
+	}
+	if metadata.Language != "" {
+		index.Language = metadata.Language
+	}
+	return index
+}
+
 // DeleteBranch removes a branch and its activation metadata.
-func (s *Service) DeleteBranch(ctx context.Context, repoRef core.RepoRef) error {
+func (s *Service) DeleteBranch(ctx context.Context, repoRef core.ArtifactRef) error {
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
-	if repoRef.RepoID == "" {
-		return fmt.Errorf("repo_ref repo_id is empty")
+	if repoRef.ArtifactID == "" {
+		return fmt.Errorf("artifact_ref artifact_id is empty")
 	}
 	if err := s.storage.DeleteBranch(ctx, repoRef); err != nil {
 		return err
 	}
-	index, ok, err := s.storage.LoadRepoIndex(ctx, repoRef.RepoID)
+	index, ok, err := s.storage.LoadArtifactIndex(ctx, repoRef.ArtifactID)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return nil
 	}
-	remaining := make([]core.RepoIndexBranch, 0, len(index.Branches))
+	remaining := make([]core.ArtifactIndexBranch, 0, len(index.Branches))
 	for _, branch := range index.Branches {
-		if branch.RepoRef.String() == repoRef.String() {
+		if branch.ArtifactRef.String() == repoRef.String() {
 			continue
 		}
 		remaining = append(remaining, branch)
 	}
 	if len(remaining) == 0 {
-		return s.storage.DeleteRepoIndex(ctx, repoRef.RepoID)
+		return s.storage.DeleteArtifactIndex(ctx, repoRef.ArtifactID)
 	}
 	index.Branches = remaining
 	if index.DefaultBranch == repoRef.Branch {
-		index.DefaultBranch = remaining[0].RepoRef.Branch
+		index.DefaultBranch = remaining[0].ArtifactRef.Branch
 	}
 	index.UpdatedAt = time.Now().UTC()
-	return s.storage.UpsertRepoIndex(ctx, index)
+	return s.storage.UpsertArtifactIndex(ctx, index)
 }
 
 // upsertSnapshotEntry inserts or updates a snapshot entry in the ledger.
@@ -231,12 +256,12 @@ func upsertSnapshotEntry(entries []core.SnapshotEntry, entry core.SnapshotEntry)
 }
 
 // upsertBranchIndex updates or inserts a branch entry in the repo index.
-func upsertBranchIndex(index core.RepoIndex, ref core.RepoRef, snapshot int64, commit string, now time.Time) core.RepoIndex {
-	index.RepoID = ref.RepoID
+func upsertBranchIndex(index core.ArtifactIndex, ref core.ArtifactRef, snapshot int64, commit string, now time.Time) core.ArtifactIndex {
+	index.ArtifactID = ref.ArtifactID
 	index.UpdatedAt = now
 	updated := false
 	for i := range index.Branches {
-		if index.Branches[i].RepoRef.String() == ref.String() {
+		if index.Branches[i].ArtifactRef.String() == ref.String() {
 			index.Branches[i].CurrentSnapshot = snapshot
 			index.Branches[i].LastProcessedCommit = commit
 			index.Branches[i].TargetCommit = commit
@@ -246,8 +271,8 @@ func upsertBranchIndex(index core.RepoIndex, ref core.RepoRef, snapshot int64, c
 		}
 	}
 	if !updated {
-		index.Branches = append(index.Branches, core.RepoIndexBranch{
-			RepoRef:             ref,
+		index.Branches = append(index.Branches, core.ArtifactIndexBranch{
+			ArtifactRef:         ref,
 			CurrentSnapshot:     snapshot,
 			LastProcessedCommit: commit,
 			TargetCommit:        commit,

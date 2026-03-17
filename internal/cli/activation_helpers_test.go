@@ -26,7 +26,7 @@ func TestActivateSnapshot_UsesStorageLedger(t *testing.T) {
 		loadRepoMetadataOK: true,
 	}
 	req := activation.ActivateRequest{
-		RepoRef:      core.RepoRef{RepoID: "repo", Branch: "main"},
+		ArtifactRef:  core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		RunID:        "run-1",
 		VersionStart: 1,
 		TargetCommit: "c1",
@@ -38,8 +38,8 @@ func TestActivateSnapshot_UsesStorageLedger(t *testing.T) {
 	if storage.upsertRepoMetadata.CurrentSnapshot != req.VersionStart {
 		t.Fatalf("expected snapshot %d, got %d", req.VersionStart, storage.upsertRepoMetadata.CurrentSnapshot)
 	}
-	if storage.upsertRepoMetadata.RepoRef.RepoID != req.RepoRef.RepoID {
-		t.Fatalf("expected repo_ref to be set")
+	if storage.upsertRepoMetadata.ArtifactRef.ArtifactID != req.ArtifactRef.ArtifactID {
+		t.Fatalf("expected artifact_ref to be set")
 	}
 	if len(storage.upsertRepoMetadata.SnapshotLedger) != 1 {
 		t.Fatalf("expected snapshot ledger entry")
@@ -56,13 +56,13 @@ func TestCopyBranchSnapshot_NilStorage(t *testing.T) {
 
 // TestCopyBranchSnapshot_UsesStorageLedger verifies branch copy uses the storage-backed ledger in tests.
 func TestCopyBranchSnapshot_UsesStorageLedger(t *testing.T) {
-	sourceRef := core.RepoRef{RepoID: "repo", Branch: "main"}
-	targetRef := core.RepoRef{RepoID: "repo", Branch: "feature/x"}
+	sourceRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
+	targetRef := core.ArtifactRef{ArtifactID: "repo", Branch: "feature/x"}
 	storage := &stubStorage{
 		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
 			sourceRef.String(): {
-				metadata: core.RepoMetadata{
-					RepoRef:             sourceRef,
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:         sourceRef,
 					CurrentSnapshot:     3,
 					LastProcessedCommit: "abc1234",
 				},
@@ -70,11 +70,11 @@ func TestCopyBranchSnapshot_UsesStorageLedger(t *testing.T) {
 			},
 		},
 		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
-			sourceRef.RepoID: {
-				index: core.RepoIndex{
-					RepoID: sourceRef.RepoID,
-					Branches: []core.RepoIndexBranch{
-						{RepoRef: sourceRef, CurrentSnapshot: 3, LastProcessedCommit: "abc1234", TargetCommit: "abc1234"},
+			sourceRef.ArtifactID: {
+				index: core.ArtifactIndex{
+					ArtifactID: sourceRef.ArtifactID,
+					Branches: []core.ArtifactIndexBranch{
+						{ArtifactRef: sourceRef, CurrentSnapshot: 3, LastProcessedCommit: "abc1234", TargetCommit: "abc1234"},
 					},
 				},
 				ok: true,
@@ -97,8 +97,8 @@ func TestCopyBranchSnapshot_UsesStorageLedger(t *testing.T) {
 	if storage.copyBranchCalls[0].targetRef.String() != targetRef.String() {
 		t.Fatalf("unexpected target ref in CopyBranch call: %+v", storage.copyBranchCalls[0].targetRef)
 	}
-	if storage.upsertRepoMetadata.RepoRef.String() != targetRef.String() {
-		t.Fatalf("expected target metadata upsert, got %q", storage.upsertRepoMetadata.RepoRef.String())
+	if storage.upsertRepoMetadata.ArtifactRef.String() != targetRef.String() {
+		t.Fatalf("expected target metadata upsert, got %q", storage.upsertRepoMetadata.ArtifactRef.String())
 	}
 }
 
@@ -109,12 +109,12 @@ func TestAuditRepoDeleteBranch_StaleRepoIndexEntry(t *testing.T) {
 		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
 			"github.com/acme/project": {
 				ok: true,
-				index: core.RepoIndex{
-					RepoID:        "github.com/acme/project",
+				index: core.ArtifactIndex{
+					ArtifactID:    "github.com/acme/project",
 					DefaultBranch: "main",
-					Branches: []core.RepoIndexBranch{
-						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "main"}},
-						{RepoRef: core.RepoRef{RepoID: "github.com/acme/project", Branch: "release/v1"}},
+					Branches: []core.ArtifactIndexBranch{
+						{ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"}},
+						{ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "release/v1"}},
 					},
 				},
 			},
@@ -140,8 +140,8 @@ func TestAuditRepoDeleteBranch_StaleRepoIndexEntry(t *testing.T) {
 	if report.remainingCount != 1 {
 		t.Fatalf("remaining count = %d, want 1", report.remainingCount)
 	}
-	if len(report.checks) == 0 || report.checks[0].label != "repo.Index branch entry" || report.checks[0].count != 1 {
-		t.Fatalf("checks = %#v, want repo.Index branch entry count 1", report.checks)
+	if len(report.checks) == 0 || report.checks[0].label != "artifact.Index branch entry" || report.checks[0].count != 1 {
+		t.Fatalf("checks = %#v, want artifact.Index branch entry count 1", report.checks)
 	}
 	if !strings.Contains(storage.lastQuery, `eq(branch, "release/v1")`) {
 		t.Fatalf("audit query = %q, want branch-scoped filter", storage.lastQuery)

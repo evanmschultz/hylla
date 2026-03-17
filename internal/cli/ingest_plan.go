@@ -24,7 +24,7 @@ type structuralPlan struct {
 }
 
 // planStructuralIngest determines whether structural ingest should run and at which snapshot.
-func planStructuralIngest(ctx context.Context, repoRoot string, repoRef core.RepoRef, commit string, metadata core.RepoMetadata, storage ports.StoragePort, diffClient ports.GitDiffPort) (structuralPlan, error) {
+func planStructuralIngest(ctx context.Context, repoRoot string, repoRef core.ArtifactRef, commit string, metadata core.ArtifactMetadata, storage ports.StoragePort, diffClient ports.GitDiffPort) (structuralPlan, error) {
 	latestSnapshot, err := latestIngestSnapshot(ctx, storage, repoRef, metadata)
 	if err != nil {
 		return structuralPlan{}, err
@@ -64,8 +64,8 @@ func planStructuralIngest(ctx context.Context, repoRoot string, repoRef core.Rep
 	return plan, nil
 }
 
-// resolveDiffBaseCommit picks the newest prior ingested ancestor for one target commit.
-func resolveDiffBaseCommit(ctx context.Context, repoRoot string, targetCommit string, metadata core.RepoMetadata) (string, error) {
+// resolveDiffBaseCommit picks the nearest ingested revision that can scope structural diffing for one target commit.
+func resolveDiffBaseCommit(ctx context.Context, repoRoot string, targetCommit string, metadata core.ArtifactMetadata) (string, error) {
 	targetCommit = strings.TrimSpace(targetCommit)
 	if targetCommit == "" {
 		return "", fmt.Errorf("target commit is empty")
@@ -100,11 +100,23 @@ func resolveDiffBaseCommit(ctx context.Context, repoRoot string, targetCommit st
 			return candidate, nil
 		}
 	}
-	return "", fmt.Errorf("target commit %s has no prior ingested ancestor in structural lineage", targetCommit)
+	for _, candidate := range candidates {
+		if candidate == targetCommit {
+			continue
+		}
+		descendant, err := gitIsAncestor(ctx, repoRoot, targetCommit, candidate)
+		if err != nil {
+			return "", err
+		}
+		if descendant {
+			return candidate, nil
+		}
+	}
+	return "", nil
 }
 
 // ingestLedgerCandidates returns unique ingest commit candidates from newest to oldest.
-func ingestLedgerCandidates(metadata core.RepoMetadata) []string {
+func ingestLedgerCandidates(metadata core.ArtifactMetadata) []string {
 	candidates := make([]string, 0, len(metadata.IngestSnapshotLedger)+1)
 	seen := make(map[string]struct{}, len(metadata.IngestSnapshotLedger)+1)
 	add := func(commit string) {
@@ -126,7 +138,7 @@ func ingestLedgerCandidates(metadata core.RepoMetadata) []string {
 }
 
 // latestIngestSnapshot resolves the latest structural snapshot for a repo.
-func latestIngestSnapshot(ctx context.Context, storage ports.StoragePort, repoRef core.RepoRef, metadata core.RepoMetadata) (int64, error) {
+func latestIngestSnapshot(ctx context.Context, storage ports.StoragePort, repoRef core.ArtifactRef, metadata core.ArtifactMetadata) (int64, error) {
 	if storage == nil {
 		return 0, fmt.Errorf("storage is nil")
 	}

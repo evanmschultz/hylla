@@ -14,14 +14,14 @@ import (
 // TestOrderedBootstrapBranches_DefaultMainMasterPriority verifies branch source ordering uses default/main/master precedence.
 func TestOrderedBootstrapBranches_DefaultMainMasterPriority(t *testing.T) {
 	t.Parallel()
-	index := core.RepoIndex{
+	index := core.ArtifactIndex{
 		DefaultBranch: "develop",
-		Branches: []core.RepoIndexBranch{
-			{RepoRef: core.RepoRef{RepoID: "repo", Branch: "feature/x"}},
-			{RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"}},
-			{RepoRef: core.RepoRef{RepoID: "repo", Branch: "master"}},
-			{RepoRef: core.RepoRef{RepoID: "repo", Branch: "develop"}},
-			{RepoRef: core.RepoRef{RepoID: "repo", Branch: "feature/x"}},
+		Branches: []core.ArtifactIndexBranch{
+			{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "feature/x"}},
+			{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}},
+			{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "master"}},
+			{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "develop"}},
+			{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "feature/x"}},
 		},
 	}
 	got := orderedBootstrapBranches(index, "feature/y")
@@ -43,26 +43,26 @@ func TestSelectBootstrapSourceBranch_PicksNearestPrior(t *testing.T) {
 		t.Skip("git not available")
 	}
 	repoRoot, first, second, third, fourth := gitRepoWithFourCommits(t)
-	index := core.RepoIndex{
+	index := core.ArtifactIndex{
 		DefaultBranch: "main",
-		Branches: []core.RepoIndexBranch{
-			{RepoRef: core.RepoRef{RepoID: "example.com/repo", Branch: "main"}},
-			{RepoRef: core.RepoRef{RepoID: "example.com/repo", Branch: "release/old"}},
+		Branches: []core.ArtifactIndexBranch{
+			{ArtifactRef: core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"}},
+			{ArtifactRef: core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "release/old"}},
 		},
 	}
 	storage := &stubStorage{
 		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
 			"example.com/repo@main": {
-				metadata: core.RepoMetadata{
-					RepoRef:              core.RepoRef{RepoID: "example.com/repo", Branch: "main"},
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"},
 					LastStructuralCommit: third,
 					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 1, Commit: first}, {VersionInt: 2, Commit: second}, {VersionInt: 3, Commit: third}},
 				},
 				ok: true,
 			},
 			"example.com/repo@release/old": {
-				metadata: core.RepoMetadata{
-					RepoRef:              core.RepoRef{RepoID: "example.com/repo", Branch: "release/old"},
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "release/old"},
 					LastStructuralCommit: first,
 					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 1, Commit: first}},
 				},
@@ -75,7 +75,7 @@ func TestSelectBootstrapSourceBranch_PicksNearestPrior(t *testing.T) {
 		repoRoot,
 		storage,
 		index,
-		core.RepoRef{RepoID: "example.com/repo", Branch: "feature/new"},
+		core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "feature/new"},
 		fourth,
 	)
 	if err != nil {
@@ -102,26 +102,26 @@ func TestSelectBootstrapSourceBranch_AllowsSourceAheadWithPriorAncestor(t *testi
 		t.Skip("git not available")
 	}
 	repoRoot, first, second, third, fourth := gitRepoWithFourCommits(t)
-	index := core.RepoIndex{
+	index := core.ArtifactIndex{
 		DefaultBranch: "main",
-		Branches: []core.RepoIndexBranch{
-			{RepoRef: core.RepoRef{RepoID: "example.com/repo", Branch: "main"}},
-			{RepoRef: core.RepoRef{RepoID: "example.com/repo", Branch: "release/compatible"}},
+		Branches: []core.ArtifactIndexBranch{
+			{ArtifactRef: core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"}},
+			{ArtifactRef: core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "release/compatible"}},
 		},
 	}
 	storage := &stubStorage{
 		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
 			"example.com/repo@main": {
-				metadata: core.RepoMetadata{
-					RepoRef:              core.RepoRef{RepoID: "example.com/repo", Branch: "main"},
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"},
 					LastStructuralCommit: fourth,
 					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 1, Commit: first}, {VersionInt: 2, Commit: second}, {VersionInt: 3, Commit: third}, {VersionInt: 4, Commit: fourth}},
 				},
 				ok: true,
 			},
 			"example.com/repo@release/compatible": {
-				metadata: core.RepoMetadata{
-					RepoRef:              core.RepoRef{RepoID: "example.com/repo", Branch: "release/compatible"},
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "release/compatible"},
 					LastStructuralCommit: second,
 					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 1, Commit: first}, {VersionInt: 2, Commit: second}},
 				},
@@ -134,7 +134,7 @@ func TestSelectBootstrapSourceBranch_AllowsSourceAheadWithPriorAncestor(t *testi
 		repoRoot,
 		storage,
 		index,
-		core.RepoRef{RepoID: "example.com/repo", Branch: "feature/new"},
+		core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "feature/new"},
 		third,
 	)
 	if err != nil {
@@ -161,22 +161,22 @@ func TestTryBootstrapBranchBaseline_AppliesCopy(t *testing.T) {
 		t.Skip("git not available")
 	}
 	repoRoot, first, _, third, fourth := gitRepoWithFourCommits(t)
-	targetRef := core.RepoRef{RepoID: "example.com/repo", Branch: "feature/new"}
+	targetRef := core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "feature/new"}
 	storage := &stubStorage{
 		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
-			targetRef.RepoID: {
-				index: core.RepoIndex{
-					RepoID:        targetRef.RepoID,
+			targetRef.ArtifactID: {
+				index: core.ArtifactIndex{
+					ArtifactID:    targetRef.ArtifactID,
 					DefaultBranch: "main",
-					Branches:      []core.RepoIndexBranch{{RepoRef: core.RepoRef{RepoID: targetRef.RepoID, Branch: "main"}}},
+					Branches:      []core.ArtifactIndexBranch{{ArtifactRef: core.ArtifactRef{ArtifactID: targetRef.ArtifactID, Branch: "main"}}},
 				},
 				ok: true,
 			},
 		},
 		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
 			"example.com/repo@main": {
-				metadata: core.RepoMetadata{
-					RepoRef:              core.RepoRef{RepoID: targetRef.RepoID, Branch: "main"},
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          core.ArtifactRef{ArtifactID: targetRef.ArtifactID, Branch: "main"},
 					CurrentSnapshot:      3,
 					IngestSnapshot:       3,
 					LastStructuralCommit: third,
@@ -211,22 +211,22 @@ func TestTryBootstrapBranchBaseline_ExactCommitCopy(t *testing.T) {
 		t.Skip("git not available")
 	}
 	repoRoot, first, _, _, targetCommit := gitRepoWithFourCommits(t)
-	targetRef := core.RepoRef{RepoID: "example.com/repo", Branch: "feature/new"}
+	targetRef := core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "feature/new"}
 	storage := &stubStorage{
 		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
-			targetRef.RepoID: {
-				index: core.RepoIndex{
-					RepoID:        targetRef.RepoID,
+			targetRef.ArtifactID: {
+				index: core.ArtifactIndex{
+					ArtifactID:    targetRef.ArtifactID,
 					DefaultBranch: "main",
-					Branches:      []core.RepoIndexBranch{{RepoRef: core.RepoRef{RepoID: targetRef.RepoID, Branch: "main"}}},
+					Branches:      []core.ArtifactIndexBranch{{ArtifactRef: core.ArtifactRef{ArtifactID: targetRef.ArtifactID, Branch: "main"}}},
 				},
 				ok: true,
 			},
 		},
 		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
 			"example.com/repo@main": {
-				metadata: core.RepoMetadata{
-					RepoRef:              core.RepoRef{RepoID: targetRef.RepoID, Branch: "main"},
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          core.ArtifactRef{ArtifactID: targetRef.ArtifactID, Branch: "main"},
 					CurrentSnapshot:      4,
 					IngestSnapshot:       4,
 					LastStructuralCommit: targetCommit,
@@ -257,7 +257,7 @@ func TestTryBootstrapBranchBaseline_SkipsWhenMetadataExists(t *testing.T) {
 		&stubStorage{},
 		"",
 		&stubLogger{},
-		core.RepoRef{RepoID: "example.com/repo", Branch: "main"},
+		core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"},
 		"abc1234",
 		true,
 	)

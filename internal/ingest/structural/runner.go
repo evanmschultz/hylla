@@ -45,7 +45,7 @@ func (r *Runner) IngestRangeWithBatch(ctx context.Context, repoRoot, fromRev, to
 	}
 	deleted := deletedGoFiles(repoRoot, diff)
 	definitionClosed := definitionClosedGoFiles(repoRoot, diff)
-	if err := r.service.DeleteFiles(ctx, req.RepoRef, deleted, definitionClosed, req.Version.Start, req.Commit); err != nil {
+	if err := r.service.DeleteFiles(ctx, req.ArtifactRef, deleted, definitionClosed, req.Version.Start, req.Commit); err != nil {
 		return core.StructuralBatch{}, err
 	}
 	req.FilePaths = changedGoFiles(repoRoot, diff)

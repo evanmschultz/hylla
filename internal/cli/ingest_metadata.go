@@ -15,6 +15,12 @@ import (
 
 // repoIngestUpdate captures structural ingest metadata updates.
 type repoIngestUpdate struct {
+	SourceID             string              // SourceID identifies the source container for this artifact.
+	SourceKind           core.SourceKind     // SourceKind identifies the source container type.
+	SourceURL            string              // SourceURL records the canonical source URL when known.
+	ArtifactKind         core.ArtifactKind   // ArtifactKind identifies the importable artifact type.
+	ArtifactSubpath      string              // ArtifactSubpath records the artifact directory under the source root.
+	Language             core.Language       // Language identifies the primary source language.
 	Snapshot             int64               // Snapshot is the latest structural snapshot number.
 	LedgerEntry          *core.SnapshotEntry // LedgerEntry records the snapshot ledger update.
 	LastStructuralCommit string              // LastStructuralCommit is the latest structural commit hash.
@@ -26,7 +32,7 @@ type repoIngestUpdate struct {
 	GitDescribe          string              // GitDescribe is the git describe output for the ingested commit.
 }
 
-// repoEnrichmentUpdate captures repo metadata changes after enrichment attempts.
+// repoEnrichmentUpdate captures artifact metadata changes after enrichment attempts.
 type repoEnrichmentUpdate struct {
 	Mode           string                // Mode selects the ingest enrichment mode.
 	Model          *core.EnrichmentModel // Model records summary model provenance when available.
@@ -38,16 +44,34 @@ type repoEnrichmentUpdate struct {
 }
 
 // updateRepoIngestMetadata applies ingest metadata changes to storage.
-func updateRepoIngestMetadata(ctx context.Context, storage ports.StoragePort, repoRef core.RepoRef, update repoIngestUpdate) (core.RepoMetadata, error) {
+func updateRepoIngestMetadata(ctx context.Context, storage ports.StoragePort, repoRef core.ArtifactRef, update repoIngestUpdate) (core.ArtifactMetadata, error) {
 	if storage == nil {
-		return core.RepoMetadata{}, fmt.Errorf("storage is nil")
+		return core.ArtifactMetadata{}, fmt.Errorf("storage is nil")
 	}
-	metadata, _, err := storage.LoadRepoMetadata(ctx, repoRef)
+	metadata, _, err := storage.LoadArtifactMetadata(ctx, repoRef)
 	if err != nil {
-		return core.RepoMetadata{}, err
+		return core.ArtifactMetadata{}, err
 	}
-	if metadata.RepoRef.RepoID == "" {
-		metadata.RepoRef = repoRef
+	if metadata.ArtifactRef.ArtifactID == "" {
+		metadata.ArtifactRef = repoRef
+	}
+	if strings.TrimSpace(update.SourceID) != "" {
+		metadata.SourceID = strings.TrimSpace(update.SourceID)
+	}
+	if update.SourceKind != "" {
+		metadata.SourceKind = update.SourceKind
+	}
+	if strings.TrimSpace(update.SourceURL) != "" {
+		metadata.SourceURL = strings.TrimSpace(update.SourceURL)
+	}
+	if update.ArtifactKind != "" {
+		metadata.ArtifactKind = update.ArtifactKind
+	}
+	if strings.TrimSpace(update.ArtifactSubpath) != "" {
+		metadata.ArtifactSubpath = strings.TrimSpace(update.ArtifactSubpath)
+	}
+	if update.Language != "" {
+		metadata.Language = update.Language
 	}
 	if update.Snapshot > 0 {
 		metadata.IngestSnapshot = update.Snapshot
@@ -76,23 +100,23 @@ func updateRepoIngestMetadata(ctx context.Context, storage ports.StoragePort, re
 	if strings.TrimSpace(update.GitDescribe) != "" {
 		metadata.GitDescribe = strings.TrimSpace(update.GitDescribe)
 	}
-	if err := storage.UpsertRepoMetadata(ctx, metadata); err != nil {
-		return core.RepoMetadata{}, err
+	if err := storage.UpsertArtifactMetadata(ctx, metadata); err != nil {
+		return core.ArtifactMetadata{}, err
 	}
 	return metadata, nil
 }
 
 // updateRepoEnrichmentMetadata applies enrichment metadata changes to storage.
-func updateRepoEnrichmentMetadata(ctx context.Context, storage ports.StoragePort, repoRef core.RepoRef, update repoEnrichmentUpdate) (core.RepoMetadata, error) {
+func updateRepoEnrichmentMetadata(ctx context.Context, storage ports.StoragePort, repoRef core.ArtifactRef, update repoEnrichmentUpdate) (core.ArtifactMetadata, error) {
 	if storage == nil {
-		return core.RepoMetadata{}, fmt.Errorf("storage is nil")
+		return core.ArtifactMetadata{}, fmt.Errorf("storage is nil")
 	}
-	metadata, _, err := storage.LoadRepoMetadata(ctx, repoRef)
+	metadata, _, err := storage.LoadArtifactMetadata(ctx, repoRef)
 	if err != nil {
-		return core.RepoMetadata{}, err
+		return core.ArtifactMetadata{}, err
 	}
-	if metadata.RepoRef.RepoID == "" {
-		metadata.RepoRef = repoRef
+	if metadata.ArtifactRef.ArtifactID == "" {
+		metadata.ArtifactRef = repoRef
 	}
 	if strings.TrimSpace(update.Mode) != "" {
 		metadata.EnrichmentMode = update.Mode
@@ -137,20 +161,20 @@ func updateRepoEnrichmentMetadata(ctx context.Context, storage ports.StoragePort
 	if update.Model != nil {
 		raw, err := json.Marshal(update.Model)
 		if err != nil {
-			return core.RepoMetadata{}, fmt.Errorf("marshal enrichment model: %w", err)
+			return core.ArtifactMetadata{}, fmt.Errorf("marshal enrichment model: %w", err)
 		}
 		metadata.EnrichmentModels = string(raw)
 	} else if update.Status != core.EnrichmentStatusComplete {
 		metadata.EnrichmentModels = ""
 	}
-	if err := storage.UpsertRepoMetadata(ctx, metadata); err != nil {
-		return core.RepoMetadata{}, err
+	if err := storage.UpsertArtifactMetadata(ctx, metadata); err != nil {
+		return core.ArtifactMetadata{}, err
 	}
 	return metadata, nil
 }
 
 // lastCommitForMode returns the last successful commit for the ingest mode.
-func lastCommitForMode(metadata core.RepoMetadata, mode string) string {
+func lastCommitForMode(metadata core.ArtifactMetadata, mode string) string {
 	switch mode {
 	case core.EnrichmentModeEmbeddingsOnly:
 		return metadata.LastEmbeddingCommit

@@ -47,7 +47,7 @@
     max_tokens   = 256
     model        = "gpt-4o-mini-2024-07-18"
     provider_ref = "openai"
-    retry_max    = 2
+    retry_max    = 4
     temperature  = 0.0
     timeout      = "30s"
 
@@ -66,7 +66,10 @@
 [embedding]
     budget_calls  = 10_000
     budget_inputs = 2_000_000
+    chunk_tokens = 2_000
+    max_input_tokens = 8_000
     model         = "text-embedding-3-small"
+    oversize_policy = "chunk_average"
     provider_ref  = "openai"
     retry_max     = 2
     timeout       = "30s"

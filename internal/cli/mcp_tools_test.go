@@ -158,7 +158,7 @@ func TestHandleDQLQuery(t *testing.T) {
 	}
 }
 
-// TestHandleRepoOverview verifies repo overview queries run.
+// TestHandleRepoOverview verifies artifact overview queries run.
 func TestHandleRepoOverview(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{queryResponse: []byte(`{"data":{"projects":[]}}`)}
@@ -166,7 +166,7 @@ func TestHandleRepoOverview(t *testing.T) {
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Arguments: map[string]any{
-				"repo_ref":        "repo@main",
+				"artifact_ref":    "repo@main",
 				"include_summary": false,
 			},
 		},
@@ -185,10 +185,10 @@ func TestHandleRepoOverview(t *testing.T) {
 	}
 }
 
-// TestHandleRepoList_Metadata verifies repo list resolves from repo metadata.
+// TestHandleRepoList_Metadata verifies artifact list resolves from artifact metadata.
 func TestHandleRepoList_Metadata(t *testing.T) {
 	t.Parallel()
-	storage := &stubStorage{queryResponse: []byte(`{"repos":[{"repo_ref":"github.com/charmbracelet/fang@main","current_snapshot":7}]}`)}
+	storage := &stubStorage{queryResponse: []byte(`{"repos":[{"artifact_ref":"github.com/charmbracelet/fang@main","current_snapshot":7}]}`)}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
@@ -201,40 +201,40 @@ func TestHandleRepoList_Metadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleRepoList: %v", err)
 	}
-	if !strings.Contains(storage.lastQuery, "type(repo.Metadata)") {
-		t.Fatalf("expected repo.Metadata query, got %q", storage.lastQuery)
+	if !strings.Contains(storage.lastQuery, "type(artifact.Metadata)") {
+		t.Fatalf("expected artifact.Metadata query, got %q", storage.lastQuery)
 	}
 	var response map[string]any
 	decodeToolJSON(t, result, &response)
 	if response["graph_ref"] != "local" {
 		t.Fatalf("expected graph_ref local, got %v", response["graph_ref"])
 	}
-	if response["source"] != "repo.Metadata" {
-		t.Fatalf("expected source repo.Metadata, got %v", response["source"])
+	if response["source"] != "artifact.Metadata" {
+		t.Fatalf("expected source artifact.Metadata, got %v", response["source"])
 	}
 	if int(response["count"].(float64)) != 1 {
 		t.Fatalf("expected count 1, got %v", response["count"])
 	}
-	repos, ok := response["repos"].([]any)
-	if !ok || len(repos) != 1 {
-		t.Fatalf("expected one repo row, got %#v", response["repos"])
+	artifacts, ok := response["artifacts"].([]any)
+	if !ok || len(artifacts) != 1 {
+		t.Fatalf("expected one artifact row, got %#v", response["artifacts"])
 	}
-	row, ok := repos[0].(map[string]any)
+	row, ok := artifacts[0].(map[string]any)
 	if !ok {
-		t.Fatalf("expected repo row object, got %#v", repos[0])
+		t.Fatalf("expected artifact row object, got %#v", artifacts[0])
 	}
-	if row["repo_ref"] != "github.com/charmbracelet/fang@main" {
-		t.Fatalf("expected fang repo_ref, got %v", row["repo_ref"])
+	if row["artifact_ref"] != "github.com/charmbracelet/fang@main" {
+		t.Fatalf("expected fang artifact_ref, got %v", row["artifact_ref"])
 	}
 }
 
-// TestHandleRepoList_ProjectFallback verifies code.Project fallback when repo metadata is empty.
+// TestHandleRepoList_ProjectFallback verifies code.Project fallback when artifact metadata is empty.
 func TestHandleRepoList_ProjectFallback(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
 		queryResponses: [][]byte{
 			[]byte(`{"repos":[]}`),
-			[]byte(`{"projects":[{"repo_ref":"github.com/charmbracelet/fang@main"},{"repo_ref":"github.com/charmbracelet/fang@main"},{"repo_ref":"example.com/other@main"}]}`),
+			[]byte(`{"projects":[{"artifact_ref":"github.com/charmbracelet/fang@main"},{"artifact_ref":"github.com/charmbracelet/fang@main"},{"artifact_ref":"example.com/other@main"}]}`),
 		},
 	}
 	server := newTestMCPServer(storage)
@@ -288,17 +288,17 @@ func TestHandleVectorSearch(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
 		queryResponse:      []byte(`{"data":{"results":[]}}`),
-		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"}, EmbeddingMode: core.EmbeddingModeContentDocstring},
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, EmbeddingMode: core.EmbeddingModeContentDocstring},
 		loadRepoMetadataOK: true,
 	}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Arguments: map[string]any{
-				"repo_ref": "repo@main",
-				"field":    "content",
-				"vector":   []float32{0.1, 0.2},
-				"limit":    1,
+				"artifact_ref": "repo@main",
+				"field":        "content",
+				"vector":       []float32{0.1, 0.2},
+				"limit":        1,
 			},
 		},
 	}
@@ -324,11 +324,11 @@ func TestHandleFindReferences(t *testing.T) {
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Arguments: map[string]any{
-				"repo_ref":  "repo@main",
-				"node_id":   "id",
-				"node_type": "block",
-				"direction": "inbound",
-				"limit":     1,
+				"artifact_ref": "repo@main",
+				"node_id":      "id",
+				"node_type":    "block",
+				"direction":    "inbound",
+				"limit":        1,
 			},
 		},
 	}
@@ -354,12 +354,12 @@ func TestHandleGraphNav(t *testing.T) {
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Arguments: map[string]any{
-				"repo_ref":  "repo@main",
-				"node_id":   "id",
-				"edge":      "contains",
-				"direction": "outbound",
-				"depth":     2,
-				"limit":     1,
+				"artifact_ref": "repo@main",
+				"node_id":      "id",
+				"edge":         "contains",
+				"direction":    "outbound",
+				"depth":        2,
+				"limit":        1,
 			},
 		},
 	}
@@ -385,16 +385,16 @@ func TestHandleNodeFull(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
 		queryResponse:      []byte(`{"data":{"node":[]}}`),
-		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"}},
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}},
 		loadRepoMetadataOK: true,
 	}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Arguments: map[string]any{
-				"repo_ref": "repo@main",
-				"node_id":  "id",
-				"limit":    1,
+				"artifact_ref": "repo@main",
+				"node_id":      "id",
+				"limit":        1,
 			},
 		},
 	}

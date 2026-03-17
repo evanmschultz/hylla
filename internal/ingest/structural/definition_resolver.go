@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	golang "github.com/evanmschultz/hylla/internal/lang/go"
-	"github.com/evanmschultz/hylla/internal/lang/go/resolve"
 )
 
 // definitionResolver resolves symbol definitions for a file position.
@@ -20,11 +19,11 @@ type compositeResolver struct {
 	// types holds the type-based resolver.
 	types *typeIndex
 	// fallback resolves definitions via LSP when type info is missing.
-	fallback *resolve.Resolver
+	fallback definitionResolver
 }
 
 // newCompositeResolver builds a resolver that prefers type-index results with LSP fallback.
-func newCompositeResolver(types *typeIndex, fallback *resolve.Resolver) *compositeResolver {
+func newCompositeResolver(types *typeIndex, fallback definitionResolver) *compositeResolver {
 	return &compositeResolver{
 		types:    types,
 		fallback: fallback,
@@ -46,7 +45,14 @@ func (r *compositeResolver) ResolveDefinition(ctx context.Context, fileURI strin
 		}
 	}
 	if r.fallback != nil {
-		return r.fallback.ResolveDefinition(ctx, fileURI, pos)
+		def, pkg, err := r.fallback.ResolveDefinition(ctx, fileURI, pos)
+		if err != nil {
+			if isDefinitionInactiveFileError(err) {
+				return golang.Definition{}, golang.PackageInfo{}, nil
+			}
+			return golang.Definition{}, golang.PackageInfo{}, err
+		}
+		return def, pkg, nil
 	}
 	return golang.Definition{}, golang.PackageInfo{}, fmt.Errorf("definition not resolved")
 }
@@ -54,4 +60,15 @@ func (r *compositeResolver) ResolveDefinition(ctx context.Context, fileURI strin
 // definitionHasLocation reports whether a definition includes a source location.
 func definitionHasLocation(def golang.Definition) bool {
 	return strings.TrimSpace(def.URI) != ""
+}
+
+// isDefinitionInactiveFileError reports whether a definition fallback failed because the file is inactive for the build.
+func isDefinitionInactiveFileError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "build constraints exclude") ||
+		strings.Contains(msg, "no package metadata for file") ||
+		strings.Contains(msg, "excluded by build tags")
 }

@@ -73,7 +73,7 @@ func Run() {}
 	}
 
 	req := Request{
-		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
 		RunID:           "run-1",
 		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
 		Commit:          "deadbeef",
@@ -154,7 +154,7 @@ func TestThing(t *testing.T) {}
 	}
 
 	req := Request{
-		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
 		RunID:           "run-1",
 		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
 		Commit:          "deadbeef",
@@ -228,7 +228,7 @@ type Thing struct{}
 	}
 
 	req := Request{
-		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
 		RunID:           "run-1",
 		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
 		Commit:          "deadbeef",
@@ -297,7 +297,7 @@ var InlineConfig = Config{}
 	}
 
 	req := Request{
-		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
 		RunID:           "run-1",
 		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
 		Commit:          "deadbeef",
@@ -375,7 +375,7 @@ func Say() {
 	}
 
 	req := Request{
-		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
 		RunID:           "run-1",
 		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
 		Commit:          "deadbeef",
@@ -462,7 +462,7 @@ func TestRun(t *testing.T) { Run() }
 	}
 
 	req := Request{
-		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
 		RunID:           "run-2",
 		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
 		Commit:          "deadbeef",
@@ -545,7 +545,7 @@ func Run() {
 	}
 
 	req1 := Request{
-		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
 		RunID:           "run-1",
 		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
 		Commit:          "c1",
@@ -555,7 +555,7 @@ func Run() {
 	if err := service.Ingest(ctx, req1); err != nil {
 		t.Fatalf("ingest v1: %v", err)
 	}
-	setRepoMetadata(t, client, req1.RepoRef, 1, []snapshotEntry{
+	setRepoMetadata(t, client, req1.ArtifactRef, 1, []snapshotEntry{
 		{VersionInt: 1, Commit: req1.Commit, Timestamp: time.Now().Unix()},
 	})
 
@@ -571,7 +571,7 @@ func (t *Thing) Do() {}
 	}
 
 	req2 := Request{
-		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
 		RunID:           "run-2",
 		Version:         core.VersionInterval{Start: 2, End: maxInt64()},
 		Commit:          "c2",
@@ -581,7 +581,7 @@ func (t *Thing) Do() {}
 	if err := service.Ingest(ctx, req2); err != nil {
 		t.Fatalf("ingest v2: %v", err)
 	}
-	setRepoMetadata(t, client, req2.RepoRef, 2, []snapshotEntry{
+	setRepoMetadata(t, client, req2.ArtifactRef, 2, []snapshotEntry{
 		{VersionInt: 1, Commit: req1.Commit, Timestamp: time.Now().Unix()},
 		{VersionInt: 2, Commit: req2.Commit, Timestamp: time.Now().Unix()},
 	})
@@ -605,7 +605,7 @@ func (t *Thing) Do() {}
 	})
 	assertDefinitionEnd(t, thingNodes, 1, 1)
 
-	if err := service.DeleteFiles(ctx, req2.RepoRef, []string{fileB}, []string{fileB}, 3, "c3"); err != nil {
+	if err := service.DeleteFiles(ctx, req2.ArtifactRef, []string{fileB}, []string{fileB}, 3, "c3"); err != nil {
 		t.Fatalf("delete b.go: %v", err)
 	}
 
@@ -619,7 +619,7 @@ func (t *Thing) Do() {}
 	}
 
 	req3 := Request{
-		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
 		RunID:           "run-3",
 		Version:         core.VersionInterval{Start: 3, End: maxInt64()},
 		Commit:          "c3",
@@ -697,7 +697,7 @@ func Run() {}
 	}
 
 	req1 := Request{
-		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
 		RunID:           "run-1",
 		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
 		Commit:          "c1",
@@ -712,12 +712,12 @@ func Run() {}
 	if err := os.Rename(fileA, fileB); err != nil {
 		t.Fatalf("rename file: %v", err)
 	}
-	if err := service.DeleteFiles(ctx, req1.RepoRef, []string{fileA}, nil, 2, "c2"); err != nil {
+	if err := service.DeleteFiles(ctx, req1.ArtifactRef, []string{fileA}, nil, 2, "c2"); err != nil {
 		t.Fatalf("delete a.go: %v", err)
 	}
 
 	req2 := Request{
-		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
 		RunID:           "run-2",
 		Version:         core.VersionInterval{Start: 2, End: maxInt64()},
 		Commit:          "c2",
@@ -784,7 +784,7 @@ func Foo() {}
 	}
 
 	req := Request{
-		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
 		RunID:           "run-1",
 		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
 		Commit:          "c1",
@@ -794,11 +794,11 @@ func Foo() {}
 	if err := service.Ingest(ctx, req); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
-	setRepoMetadata(t, client, req.RepoRef, 1, []snapshotEntry{
+	setRepoMetadata(t, client, req.ArtifactRef, 1, []snapshotEntry{
 		{VersionInt: 1, Commit: req.Commit, Timestamp: time.Now().Unix()},
 	})
 
-	if err := service.DeleteFiles(ctx, req.RepoRef, []string{filePath}, []string{filePath}, 2, "c2"); err != nil {
+	if err := service.DeleteFiles(ctx, req.ArtifactRef, []string{filePath}, []string{filePath}, 2, "c2"); err != nil {
 		t.Fatalf("delete foo.go: %v", err)
 	}
 
@@ -1192,12 +1192,12 @@ func assertDefinitionClosedNode(t *testing.T, client *dgraph.Client, typeName, i
 	}
 }
 
-// setRepoMetadata upserts repo.Metadata with the snapshot ledger for a repo_ref.
-func setRepoMetadata(t *testing.T, client *dgraph.Client, ref core.RepoRef, currentSnapshot int64, ledger []snapshotEntry) {
+// setRepoMetadata upserts repo.Metadata with the snapshot ledger for a artifact_ref.
+func setRepoMetadata(t *testing.T, client *dgraph.Client, ref core.ArtifactRef, currentSnapshot int64, ledger []snapshotEntry) {
 	t.Helper()
 
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(type(repo.Metadata)) { uid }
+		q(func: eq(artifact_ref, %q)) @filter(type(repo.Metadata)) { uid }
 	}`, ref.String())
 	raw, err := client.Query(context.Background(), query)
 	if err != nil {
@@ -1222,9 +1222,9 @@ func setRepoMetadata(t *testing.T, client *dgraph.Client, ref core.RepoRef, curr
 	}
 	builder := &strings.Builder{}
 	fmt.Fprintf(builder, "%s <dgraph.type> %s .\n", subject, strconv.Quote("repo.Metadata"))
-	fmt.Fprintf(builder, "%s <repo_id> %s .\n", subject, strconv.Quote(ref.RepoID))
+	fmt.Fprintf(builder, "%s <artifact_id> %s .\n", subject, strconv.Quote(ref.ArtifactID))
 	fmt.Fprintf(builder, "%s <branch> %s .\n", subject, strconv.Quote(ref.Branch))
-	fmt.Fprintf(builder, "%s <repo_ref> %s .\n", subject, strconv.Quote(ref.String()))
+	fmt.Fprintf(builder, "%s <artifact_ref> %s .\n", subject, strconv.Quote(ref.String()))
 	fmt.Fprintf(builder, "%s <current_snapshot> %s .\n", subject, strconv.Quote(strconv.FormatInt(currentSnapshot, 10)))
 	fmt.Fprintf(builder, "%s <snapshot_ledger> %s .\n", subject, strconv.Quote(string(payload)))
 	if err := client.MutateNQuads(context.Background(), builder.String()); err != nil {

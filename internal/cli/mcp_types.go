@@ -3,33 +3,33 @@ package cli
 
 // dqlQueryArgs describes arguments for the ad-hoc DQL query tool.
 type dqlQueryArgs struct {
-	GraphRef string            `json:"graph_ref"` // GraphRef selects a graph registry entry.
-	RepoRef  string            `json:"repo_ref"`  // RepoRef scopes metadata checks.
-	Branch   string            `json:"branch"`    // Branch overrides the repo_ref branch when provided.
-	Query    string            `json:"query"`     // Query is the raw DQL query.
-	Vars     map[string]string `json:"vars"`      // Vars holds DQL variables.
+	GraphRef    string            `json:"graph_ref"`    // GraphRef selects a graph registry entry.
+	ArtifactRef string            `json:"artifact_ref"` // ArtifactRef scopes metadata checks.
+	Branch      string            `json:"branch"`       // Branch overrides the artifact_ref branch when provided.
+	Query       string            `json:"query"`        // Query is the raw DQL query.
+	Vars        map[string]string `json:"vars"`         // Vars holds DQL variables.
 }
 
-// repoOverviewArgs describes arguments for the repo overview helper.
+// repoOverviewArgs describes arguments for the artifact overview helper.
 type repoOverviewArgs struct {
 	GraphRef       string `json:"graph_ref"`       // GraphRef selects a graph registry entry.
-	RepoRef        string `json:"repo_ref"`        // RepoRef scopes the overview query.
-	Branch         string `json:"branch"`          // Branch overrides the repo_ref branch when provided.
+	ArtifactRef    string `json:"artifact_ref"`    // ArtifactRef scopes the overview query.
+	Branch         string `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
 	Limit          int    `json:"limit"`           // Limit caps returned nodes per section.
 	IncludeSummary bool   `json:"include_summary"` // IncludeSummary toggles summary fields.
 }
 
-// repoListArgs describes arguments for listing repos in a graph.
+// repoListArgs describes arguments for listing artifacts in a graph.
 type repoListArgs struct {
 	GraphRef string `json:"graph_ref"` // GraphRef selects a graph registry entry.
-	Limit    int    `json:"limit"`     // Limit caps returned repo refs.
+	Limit    int    `json:"limit"`     // Limit caps returned artifact refs.
 }
 
 // searchArgs describes arguments for hybrid search helper.
 type searchArgs struct {
 	GraphRef       string    `json:"graph_ref"`       // GraphRef selects a graph registry entry.
-	RepoRef        string    `json:"repo_ref"`        // RepoRef scopes the search.
-	Branch         string    `json:"branch"`          // Branch overrides the repo_ref branch when provided.
+	ArtifactRef    string    `json:"artifact_ref"`    // ArtifactRef scopes the search.
+	Branch         string    `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
 	Query          string    `json:"query"`           // Query holds keyword terms.
 	Fields         []string  `json:"fields"`          // Fields selects predicates to search.
 	Field          string    `json:"field"`           // Field selects the embedding predicate.
@@ -43,20 +43,20 @@ type searchArgs struct {
 
 // keywordSearchArgs describes arguments for keyword search helper.
 type keywordSearchArgs struct {
-	GraphRef string   `json:"graph_ref"` // GraphRef selects a graph registry entry.
-	RepoRef  string   `json:"repo_ref"`  // RepoRef scopes the search.
-	Branch   string   `json:"branch"`    // Branch overrides the repo_ref branch when provided.
-	Query    string   `json:"query"`     // Query holds keyword terms.
-	NodeType string   `json:"node_type"` // NodeType filters code blocks/packages/projects.
-	Fields   []string `json:"fields"`    // Fields selects predicates to search.
-	Limit    int      `json:"limit"`     // Limit caps returned nodes per type.
+	GraphRef    string   `json:"graph_ref"`    // GraphRef selects a graph registry entry.
+	ArtifactRef string   `json:"artifact_ref"` // ArtifactRef scopes the search.
+	Branch      string   `json:"branch"`       // Branch overrides the artifact_ref branch when provided.
+	Query       string   `json:"query"`        // Query holds keyword terms.
+	NodeType    string   `json:"node_type"`    // NodeType filters code blocks/packages/projects.
+	Fields      []string `json:"fields"`       // Fields selects predicates to search.
+	Limit       int      `json:"limit"`        // Limit caps returned nodes per type.
 }
 
 // vectorSearchArgs describes arguments for vector search helper.
 type vectorSearchArgs struct {
 	GraphRef       string    `json:"graph_ref"`       // GraphRef selects a graph registry entry.
-	RepoRef        string    `json:"repo_ref"`        // RepoRef scopes the search.
-	Branch         string    `json:"branch"`          // Branch overrides the repo_ref branch when provided.
+	ArtifactRef    string    `json:"artifact_ref"`    // ArtifactRef scopes the search.
+	Branch         string    `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
 	Field          string    `json:"field"`           // Field selects the embedding predicate.
 	NodeType       string    `json:"node_type"`       // NodeType filters code blocks/packages/projects.
 	QueryText      string    `json:"query_text"`      // QueryText is optional text to embed.
@@ -67,42 +67,42 @@ type vectorSearchArgs struct {
 
 // findReferencesArgs describes arguments for reference/impact queries.
 type findReferencesArgs struct {
-	GraphRef  string `json:"graph_ref"` // GraphRef selects a graph registry entry.
-	RepoRef   string `json:"repo_ref"`  // RepoRef scopes the query.
-	Branch    string `json:"branch"`    // Branch overrides the repo_ref branch when provided.
-	NodeID    string `json:"node_id"`   // NodeID is the stable node identifier.
-	NodeType  string `json:"node_type"` // NodeType selects block or package edges.
-	Direction string `json:"direction"` // Direction selects inbound/outbound edges.
-	Limit     int    `json:"limit"`     // Limit caps returned references.
+	GraphRef    string `json:"graph_ref"`    // GraphRef selects a graph registry entry.
+	ArtifactRef string `json:"artifact_ref"` // ArtifactRef scopes the query.
+	Branch      string `json:"branch"`       // Branch overrides the artifact_ref branch when provided.
+	NodeID      string `json:"node_id"`      // NodeID is the stable node identifier.
+	NodeType    string `json:"node_type"`    // NodeType selects block or package edges.
+	Direction   string `json:"direction"`    // Direction selects inbound/outbound edges.
+	Limit       int    `json:"limit"`        // Limit caps returned references.
 }
 
 // graphNavArgs describes arguments for graph navigation queries.
 type graphNavArgs struct {
-	GraphRef  string `json:"graph_ref"` // GraphRef selects a graph registry entry.
-	RepoRef   string `json:"repo_ref"`  // RepoRef scopes the query.
-	Branch    string `json:"branch"`    // Branch overrides the repo_ref branch when provided.
-	NodeID    string `json:"node_id"`   // NodeID is the stable node identifier.
-	Edge      string `json:"edge"`      // Edge selects the predicate to traverse.
-	Direction string `json:"direction"` // Direction selects inbound/outbound traversal.
-	Depth     int    `json:"depth"`     // Depth caps hop count from the root node.
-	Limit     int    `json:"limit"`     // Limit caps root nodes.
+	GraphRef    string `json:"graph_ref"`    // GraphRef selects a graph registry entry.
+	ArtifactRef string `json:"artifact_ref"` // ArtifactRef scopes the query.
+	Branch      string `json:"branch"`       // Branch overrides the artifact_ref branch when provided.
+	NodeID      string `json:"node_id"`      // NodeID is the stable node identifier.
+	Edge        string `json:"edge"`         // Edge selects the predicate to traverse.
+	Direction   string `json:"direction"`    // Direction selects inbound/outbound traversal.
+	Depth       int    `json:"depth"`        // Depth caps hop count from the root node.
+	Limit       int    `json:"limit"`        // Limit caps root nodes.
 }
 
 // nodeFullArgs describes arguments for node expansion.
 type nodeFullArgs struct {
-	GraphRef string `json:"graph_ref"` // GraphRef selects a graph registry entry.
-	RepoRef  string `json:"repo_ref"`  // RepoRef scopes the query.
-	Branch   string `json:"branch"`    // Branch overrides the repo_ref branch when provided.
-	NodeID   string `json:"node_id"`   // NodeID is the stable node identifier.
-	Limit    int    `json:"limit"`     // Limit caps reverse edge expansion.
+	GraphRef    string `json:"graph_ref"`    // GraphRef selects a graph registry entry.
+	ArtifactRef string `json:"artifact_ref"` // ArtifactRef scopes the query.
+	Branch      string `json:"branch"`       // Branch overrides the artifact_ref branch when provided.
+	NodeID      string `json:"node_id"`      // NodeID is the stable node identifier.
+	Limit       int    `json:"limit"`        // Limit caps reverse edge expansion.
 }
 
 // ingestArgs describes arguments for the ingest tool.
 type ingestArgs struct {
 	GraphRef       string   `json:"graph_ref"`       // GraphRef selects a graph registry entry.
-	RepoDir        string   `json:"repo_dir"`        // RepoDir points to the repo root.
-	RepoURL        string   `json:"repo_url"`        // RepoURL points to a GitHub repo URL to clone.
-	RepoID         string   `json:"repo_id"`         // RepoID overrides module-based detection.
+	SourceDir      string   `json:"source_dir"`      // SourceDir points to the local source root.
+	SourceURL      string   `json:"source_url"`      // SourceURL points to a GitHub source URL to clone.
+	ArtifactID     string   `json:"artifact_id"`     // ArtifactID overrides module-based detection.
 	Branch         string   `json:"branch"`          // Branch overrides git branch detection.
 	Commit         string   `json:"commit"`          // Commit overrides git commit detection.
 	Ref            string   `json:"ref"`             // Ref selects a git ref (tag/branch/commit).

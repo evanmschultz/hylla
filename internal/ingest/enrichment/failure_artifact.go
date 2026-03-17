@@ -21,7 +21,7 @@ const (
 // summaryFailureArtifact captures a structured summary failure payload.
 type summaryFailureArtifact struct {
 	TimestampUTC       string  `json:"timestamp_utc"`
-	RepoRef            string  `json:"repo_ref"`
+	ArtifactRef        string  `json:"artifact_ref"`
 	RunID              string  `json:"run_id"`
 	NodeType           string  `json:"node_type"`
 	NodeID             string  `json:"node_id"`
@@ -43,7 +43,7 @@ func buildSummaryFailureArtifact(req Request, nodeType core.EnrichmentNodeType, 
 	}
 	artifact := summaryFailureArtifact{
 		TimestampUTC:       time.Now().UTC().Format(time.RFC3339Nano),
-		RepoRef:            req.RepoRef.String(),
+		ArtifactRef:        req.ArtifactRef.String(),
 		RunID:              req.RunID,
 		NodeType:           string(nodeType),
 		NodeID:             nodeID,

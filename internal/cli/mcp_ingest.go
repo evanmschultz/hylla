@@ -40,24 +40,24 @@ func (s *mcpServer) handleIngest(ctx context.Context, req mcp.CallToolRequest) (
 	if args.Interactive != nil {
 		interactive = *args.Interactive
 	}
-	if interactive && strings.TrimSpace(args.RepoURL) != "" && strings.TrimSpace(args.Ref) == "" && strings.TrimSpace(args.Version) == "" {
-		repo, err := parseGitHubRepoURL(args.RepoURL)
+	if interactive && strings.TrimSpace(args.SourceURL) != "" && strings.TrimSpace(args.Ref) == "" && strings.TrimSpace(args.Version) == "" {
+		repo, err := parseGitHubRepoURL(args.SourceURL)
 		if err != nil {
 			return toolError(err)
 		}
 		latestRelease, err := latestGitHubRelease(ctx, repo.Owner, repo.Name)
 		if err != nil {
 			if s.logger != nil {
-				s.logger.Warn("github latest release lookup failed", "err", err, "repo_url", args.RepoURL)
+				s.logger.Warn("github latest release lookup failed", "err", err, "source_url", args.SourceURL)
 			}
 			latestRelease = ""
 		}
 		response := map[string]any{
 			"status":         "needs_input",
 			"reason":         "version_required",
-			"repo_url":       repo.CloneURL,
+			"source_url":     repo.CloneURL,
 			"latest_release": latestRelease,
-			"default_ref":    defaultRepoRef(latestRelease, ""),
+			"default_ref":    defaultArtifactRef(latestRelease, ""),
 			"message":        "Provide a ref (commit hash recommended) or version tag to continue ingest.",
 		}
 		return toolResult(response)
@@ -136,8 +136,8 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if graph == nil {
 		return fmt.Errorf("graph target is nil")
 	}
-	if strings.TrimSpace(args.RepoDir) == "" && strings.TrimSpace(args.RepoURL) == "" {
-		return fmt.Errorf("repo_dir or repo_url is required")
+	if strings.TrimSpace(args.SourceDir) == "" && strings.TrimSpace(args.SourceURL) == "" {
+		return fmt.Errorf("source_dir or source_url is required")
 	}
 	runID := strings.TrimSpace(args.RunID)
 	if runID == "" {
@@ -146,11 +146,11 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	state.Update(5, 100, "resolving repo source")
 	tempBase := resolveIngestTempBase(s.config)
 	source, err := resolveRepoSource(repoSourceOptions{
-		RepoDir: args.RepoDir,
-		RepoURL: args.RepoURL,
-		RunID:   runID,
-		TempDir: tempBase,
-		Ctx:     ctx,
+		SourceDir: args.SourceDir,
+		SourceURL: args.SourceURL,
+		RunID:     runID,
+		TempDir:   tempBase,
+		Ctx:       ctx,
 	})
 	if err != nil {
 		return err
@@ -167,15 +167,15 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if requestedRef == "" && source.State.Ref != "" {
 		requestedRef = source.State.Ref
 	}
-	if source.RepoURL == "" && requestedRef != "" {
-		return fmt.Errorf("ref/version requires repo_url or a locally checked-out repo at that ref")
+	if source.SourceURL == "" && requestedRef != "" {
+		return fmt.Errorf("ref/version requires source_url or a locally checked-out repo at that ref")
 	}
 	latestRelease := ""
 	var latestTag string
-	if source.RepoURL != "" {
+	if source.SourceURL != "" {
 		release, err := latestGitHubRelease(ctx, source.Owner, source.Name)
 		if err != nil {
-			s.logger.Warn("github latest release lookup failed", "err", err, "repo_url", source.RepoURL)
+			s.logger.Warn("github latest release lookup failed", "err", err, "source_url", source.SourceURL)
 		} else {
 			latestRelease = release
 		}
@@ -185,20 +185,20 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		return err
 	}
 	versioned := supportsVersionSelection(latestRelease, latestSemver)
-	if source.RepoURL != "" && strings.TrimSpace(args.Version) != "" && !versioned {
+	if source.SourceURL != "" && strings.TrimSpace(args.Version) != "" && !versioned {
 		return fmt.Errorf("version tags are not available for this repo; use ref with a commit hash")
 	}
-	if source.RepoURL != "" && requestedRef != "" && !versioned {
+	if source.SourceURL != "" && requestedRef != "" && !versioned {
 		if !isLikelyGitHash(requestedRef) {
 			return fmt.Errorf("repo has no semver tags; use ref with a commit hash")
 		}
 	}
-	if source.RepoURL != "" {
+	if source.SourceURL != "" {
 		if requestedRef == "" {
 			if !versioned {
 				return fmt.Errorf("repo has no semver tags; provide ref with a commit hash")
 			}
-			requestedRef = defaultRepoRef(latestRelease, latestSemver)
+			requestedRef = defaultArtifactRef(latestRelease, latestSemver)
 		}
 		if requestedRef != "" {
 			checkedCommit, err := checkoutRepoRef(repoRoot, requestedRef)
@@ -219,9 +219,11 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		return err
 	}
 	repoRoot = effectiveRepoRoot
-	repoID := resolveRepoID(repoRoot, args.RepoID, source.RepoID, s.logger)
+	sourceID := strings.TrimSpace(source.SourceID)
+	artifactID := resolveArtifactID(repoRoot, args.ArtifactID, sourceID, s.logger)
+	identity := deriveArtifactIdentity(source, artifactID, repoRoot)
 	if requestedRef != "" {
-		if err := updateTempRepoState(source.TempDir, source.State, repoID, requestedRef, args.Commit); err != nil {
+		if err := updateTempArtifactState(source.TempDir, source.State, artifactID, requestedRef, args.Commit); err != nil {
 			return err
 		}
 	}
@@ -248,14 +250,14 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if err != nil {
 		return err
 	}
-	branch, err := resolveRepoBranch(ctx, storage, repoID, args.Branch, detectedBranch, s.logger)
+	branch, err := resolveArtifactBranch(ctx, storage, artifactID, args.Branch, detectedBranch, s.logger)
 	if err != nil {
 		return err
 	}
 
-	state.Update(15, 100, "loading repo metadata")
-	repoRef := core.RepoRef{RepoID: repoID, Branch: branch}
-	metadata, metadataExists, err := storage.LoadRepoMetadata(ctx, repoRef)
+	state.Update(15, 100, "loading artifact metadata")
+	repoRef := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
+	metadata, metadataExists, err := storage.LoadArtifactMetadata(ctx, repoRef)
 	if err != nil {
 		return err
 	}
@@ -271,7 +273,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		return err
 	}
 	if bootstrapResult.Applied {
-		metadata, metadataExists, err = storage.LoadRepoMetadata(ctx, repoRef)
+		metadata, metadataExists, err = storage.LoadArtifactMetadata(ctx, repoRef)
 		if err != nil {
 			return err
 		}
@@ -282,7 +284,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		if bootstrapResult.ExactCommitCopy && metadataHasStructuralCommit(metadata, commit) {
 			s.logger.Info(
 				"ingest noop after branch bootstrap",
-				"repo_ref", repoRef.String(),
+				"artifact_ref", repoRef.String(),
 				"commit", commit,
 				"source", bootstrapResult.SourceRef.String(),
 			)
@@ -317,8 +319,13 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	}
 	activateAfterIngest := !backfillIngest
 	req := structural.Request{
-		RepoRef: repoRef,
-		RunID:   runID,
+		ArtifactRef:  repoRef,
+		SourceID:     identity.SourceID,
+		SourceKind:   identity.SourceKind,
+		ArtifactKind: identity.ArtifactKind,
+		Language:     identity.Language,
+		FullSnapshot: plan.FromRev == "",
+		RunID:        runID,
 		Version: core.VersionInterval{
 			Start: plan.VersionStart,
 			End:   maxInt64(),
@@ -390,12 +397,18 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if plan.Snapshot == 0 && !plan.RunStructural {
 		return fmt.Errorf("no structural snapshot available for %s", repoRef.String())
 	}
-	versionInfo, err := buildRepoVersionInfo(ctx, repoRoot, repoID, commit, latestTag, latestRelease)
+	versionInfo, err := buildRepoVersionInfo(ctx, repoRoot, artifactID, commit, latestTag, latestRelease)
 	if err != nil {
 		return err
 	}
 	ledgerEntry := &core.SnapshotEntry{VersionInt: plan.Snapshot, Commit: commit}
 	updatedMeta, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
+		SourceID:             identity.SourceID,
+		SourceKind:           identity.SourceKind,
+		SourceURL:            identity.SourceURL,
+		ArtifactKind:         identity.ArtifactKind,
+		ArtifactSubpath:      identity.ArtifactSubpath,
+		Language:             identity.Language,
 		Snapshot:             plan.Snapshot,
 		LedgerEntry:          ledgerEntry,
 		LastStructuralCommit: commit,
@@ -419,7 +432,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		if strings.TrimSpace(req.RunID) == "" {
 			return nil
 		}
-		return storage.ClearRunID(ctx, req.RepoRef, req.RunID)
+		return storage.ClearRunID(ctx, req.ArtifactRef, req.RunID)
 	}
 	switch mode {
 	case core.EnrichmentModeStructuralOnly:
@@ -427,14 +440,14 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		activationNow := time.Now().UTC()
 		if activateAfterIngest {
 			if err := activateSnapshot(ctx, storage, graph.addr, s.logger, activation.ActivateRequest{
-				RepoRef:       req.RepoRef,
+				ArtifactRef:   req.ArtifactRef,
 				RunID:         req.RunID,
 				VersionStart:  snapshot,
 				TargetCommit:  commit,
 				DefaultBranch: branch,
 				Now:           activationNow,
 			}); err != nil {
-				_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+				_ = s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 					Mode:           mode,
 					Status:         core.EnrichmentStatusFailed,
 					Error:          err,
@@ -446,7 +459,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			}
 		} else {
 			if err := clearRunID(); err != nil {
-				_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+				_ = s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 					Mode:           mode,
 					Status:         core.EnrichmentStatusFailed,
 					Error:          err,
@@ -457,9 +470,9 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 				return err
 			}
 		}
-		state.Update(90, 100, "updating repo metadata")
+		state.Update(90, 100, "updating artifact metadata")
 		if activateAfterIngest {
-			if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+			if err := s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 				Mode:           mode,
 				Status:         core.EnrichmentStatusSkipped,
 				StartedAt:      enrichmentStart,
@@ -469,12 +482,12 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 				return err
 			}
 		}
-		s.logger.Info("ingest complete", "repo_ref", repoRef.String(), "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
+		s.logger.Info("ingest complete", "artifact_ref", repoRef.String(), "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
 		state.Update(100, 100, "ingest complete")
 		success = true
 		return nil
 	case core.EnrichmentModeEmbeddingsOnly:
-		if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+		if err := s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 			Mode:           mode,
 			Status:         core.EnrichmentStatusRunning,
 			StartedAt:      enrichmentStart,
@@ -488,7 +501,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		}
 		progressReporter := newIngestProgressReporter(state, enrichmentProgressStart, enrichmentProgressSpan, core.ProgressPhaseEmbeddings)
 		if err := s.runEmbeddingsOnly(ctx, graph, req, blockIDs, packageIDs, projectIDs, progressReporter); err != nil {
-			_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+			_ = s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 				Mode:           mode,
 				Status:         core.EnrichmentStatusFailed,
 				Error:          err,
@@ -499,6 +512,12 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			return err
 		}
 		if updated, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
+			SourceID:            identity.SourceID,
+			SourceKind:          identity.SourceKind,
+			SourceURL:           identity.SourceURL,
+			ArtifactKind:        identity.ArtifactKind,
+			ArtifactSubpath:     identity.ArtifactSubpath,
+			Language:            identity.Language,
 			LastEmbeddingCommit: commit,
 		}); err != nil {
 			return err
@@ -508,14 +527,14 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		if activateAfterIngest {
 			activationNow := time.Now().UTC()
 			if err := activateSnapshot(ctx, storage, graph.addr, s.logger, activation.ActivateRequest{
-				RepoRef:       req.RepoRef,
+				ArtifactRef:   req.ArtifactRef,
 				RunID:         req.RunID,
 				VersionStart:  snapshot,
 				TargetCommit:  commit,
 				DefaultBranch: branch,
 				Now:           activationNow,
 			}); err != nil {
-				_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+				_ = s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 					Mode:           mode,
 					Status:         core.EnrichmentStatusFailed,
 					Error:          err,
@@ -527,7 +546,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			}
 		} else {
 			if err := clearRunID(); err != nil {
-				_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+				_ = s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 					Mode:           mode,
 					Status:         core.EnrichmentStatusFailed,
 					Error:          err,
@@ -539,7 +558,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			}
 		}
 	case core.EnrichmentModeFull:
-		if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+		if err := s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 			Mode:           mode,
 			Status:         core.EnrichmentStatusRunning,
 			StartedAt:      enrichmentStart,
@@ -554,7 +573,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		progressReporter := newIngestProgressReporter(state, enrichmentProgressStart, enrichmentProgressSpan, core.ProgressPhaseEnrichment)
 		model, err := s.runFullEnrichment(ctx, graph, req, blockIDs, packageIDs, projectIDs, progressReporter)
 		if err != nil {
-			_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+			_ = s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 				Mode:           mode,
 				Status:         core.EnrichmentStatusFailed,
 				Error:          err,
@@ -566,6 +585,12 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		}
 		enrichmentModel = &model
 		if updated, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
+			SourceID:             identity.SourceID,
+			SourceKind:           identity.SourceKind,
+			SourceURL:            identity.SourceURL,
+			ArtifactKind:         identity.ArtifactKind,
+			ArtifactSubpath:      identity.ArtifactSubpath,
+			Language:             identity.Language,
 			LastEnrichmentCommit: commit,
 		}); err != nil {
 			return err
@@ -575,14 +600,14 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		if activateAfterIngest {
 			activationNow := time.Now().UTC()
 			if err := activateSnapshot(ctx, storage, graph.addr, s.logger, activation.ActivateRequest{
-				RepoRef:       req.RepoRef,
+				ArtifactRef:   req.ArtifactRef,
 				RunID:         req.RunID,
 				VersionStart:  snapshot,
 				TargetCommit:  commit,
 				DefaultBranch: branch,
 				Now:           activationNow,
 			}); err != nil {
-				_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+				_ = s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 					Mode:           mode,
 					Status:         core.EnrichmentStatusFailed,
 					Error:          err,
@@ -594,7 +619,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			}
 		} else {
 			if err := clearRunID(); err != nil {
-				_ = s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+				_ = s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 					Mode:           mode,
 					Status:         core.EnrichmentStatusFailed,
 					Error:          err,
@@ -609,8 +634,8 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		return fmt.Errorf("unknown enrichment_mode %q", mode)
 	}
 
-	state.Update(90, 100, "updating repo metadata")
-	if err := s.updateRepoMetadata(ctx, graph, req.RepoRef, repoEnrichmentUpdate{
+	state.Update(90, 100, "updating artifact metadata")
+	if err := s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 		Mode:           mode,
 		Model:          enrichmentModel,
 		EmbeddingModel: embeddingModel,
@@ -620,7 +645,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	}); err != nil {
 		return err
 	}
-	s.logger.Info("ingest complete", "repo_ref", repoRef.String(), "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
+	s.logger.Info("ingest complete", "artifact_ref", repoRef.String(), "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
 	state.Update(100, 100, "ingest complete")
 	success = true
 	return nil
@@ -664,19 +689,22 @@ func (s *mcpServer) runEmbeddingsOnly(ctx context.Context, graph *graphTarget, r
 		return err
 	}
 	return service.Run(ctx, embeddings.Request{
-		RepoRef:               req.RepoRef,
-		RunID:                 req.RunID,
-		VersionStart:          req.Version.Start,
-		BlockIDs:              blockIDs,
-		PackageIDs:            packageIDs,
-		ProjectIDs:            projectIDs,
-		EmbeddingModel:        resolveEmbeddingModel(inspectOptions{}, s.config),
-		EmbeddingDimensions:   s.config.Embedding.Dimensions,
-		EmbeddingRetryMax:     s.config.Embedding.RetryMax,
-		EmbeddingBudgetCalls:  s.config.Embedding.BudgetCalls,
-		EmbeddingBudgetInputs: s.config.Embedding.BudgetInputs,
-		Timeout:               s.config.Embedding.Timeout,
-		Progress:              progress,
+		ArtifactRef:             req.ArtifactRef,
+		RunID:                   req.RunID,
+		VersionStart:            req.Version.Start,
+		BlockIDs:                blockIDs,
+		PackageIDs:              packageIDs,
+		ProjectIDs:              projectIDs,
+		EmbeddingModel:          resolveEmbeddingModel(inspectOptions{}, s.config),
+		EmbeddingDimensions:     s.config.Embedding.Dimensions,
+		EmbeddingRetryMax:       s.config.Embedding.RetryMax,
+		EmbeddingBudgetCalls:    s.config.Embedding.BudgetCalls,
+		EmbeddingBudgetInputs:   s.config.Embedding.BudgetInputs,
+		EmbeddingMaxInputTokens: s.config.Embedding.MaxInputTokens,
+		EmbeddingChunkTokens:    s.config.Embedding.ChunkTokens,
+		EmbeddingOversizePolicy: s.config.Embedding.OversizePolicy,
+		Timeout:                 s.config.Embedding.Timeout,
+		Progress:                progress,
 	})
 }
 
@@ -726,7 +754,7 @@ func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, r
 	}
 
 	if err := service.CreateTasks(ctx, enrichment.CreateTasksRequest{
-		RepoRef:      req.RepoRef,
+		ArtifactRef:  req.ArtifactRef,
 		RunID:        req.RunID,
 		VersionStart: req.Version.Start,
 		BlockIDs:     blockIDs,
@@ -736,24 +764,27 @@ func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, r
 		return core.EnrichmentModel{}, fmt.Errorf("create enrichment tasks: %w", err)
 	}
 	if err := service.Run(ctx, enrichment.Request{
-		RepoRef:               req.RepoRef,
-		RunID:                 req.RunID,
-		VersionStart:          req.Version.Start,
-		SummaryProvider:       summaryMeta.Provider,
-		SummaryInterface:      summaryMeta.Interface,
-		SummaryVersion:        s.config.Enrichment.Version,
-		SummaryModel:          summaryModel,
-		SummaryMaxTokens:      s.config.Enrichment.MaxTokens,
-		SummaryTemperature:    s.config.Enrichment.Temperature,
-		SummaryRetryMax:       s.config.Enrichment.RetryMax,
-		SummaryBudgetCalls:    s.config.Enrichment.BudgetCalls,
-		EmbeddingModel:        embeddingModel,
-		EmbeddingDimensions:   s.config.Embedding.Dimensions,
-		EmbeddingRetryMax:     s.config.Embedding.RetryMax,
-		EmbeddingBudgetCalls:  s.config.Embedding.BudgetCalls,
-		EmbeddingBudgetInputs: s.config.Embedding.BudgetInputs,
-		Timeout:               resolveTimeout(s.config),
-		Progress:              progress,
+		ArtifactRef:             req.ArtifactRef,
+		RunID:                   req.RunID,
+		VersionStart:            req.Version.Start,
+		SummaryProvider:         summaryMeta.Provider,
+		SummaryInterface:        summaryMeta.Interface,
+		SummaryVersion:          s.config.Enrichment.Version,
+		SummaryModel:            summaryModel,
+		SummaryMaxTokens:        s.config.Enrichment.MaxTokens,
+		SummaryTemperature:      s.config.Enrichment.Temperature,
+		SummaryRetryMax:         s.config.Enrichment.RetryMax,
+		SummaryBudgetCalls:      s.config.Enrichment.BudgetCalls,
+		EmbeddingModel:          embeddingModel,
+		EmbeddingDimensions:     s.config.Embedding.Dimensions,
+		EmbeddingRetryMax:       s.config.Embedding.RetryMax,
+		EmbeddingBudgetCalls:    s.config.Embedding.BudgetCalls,
+		EmbeddingBudgetInputs:   s.config.Embedding.BudgetInputs,
+		EmbeddingMaxInputTokens: s.config.Embedding.MaxInputTokens,
+		EmbeddingChunkTokens:    s.config.Embedding.ChunkTokens,
+		EmbeddingOversizePolicy: s.config.Embedding.OversizePolicy,
+		Timeout:                 resolveTimeout(s.config),
+		Progress:                progress,
 	}); err != nil {
 		return core.EnrichmentModel{}, err
 	}
@@ -767,7 +798,7 @@ func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, r
 }
 
 // updateRepoMetadata writes enrichment availability for the repo.
-func (s *mcpServer) updateRepoMetadata(ctx context.Context, graph *graphTarget, repoRef core.RepoRef, update repoEnrichmentUpdate) error {
+func (s *mcpServer) updateRepoMetadata(ctx context.Context, graph *graphTarget, repoRef core.ArtifactRef, update repoEnrichmentUpdate) error {
 	storage, err := graph.requireDgraphStorage()
 	if err != nil {
 		return err

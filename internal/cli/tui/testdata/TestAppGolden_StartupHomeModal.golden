@@ -16,8 +16,8 @@
                              │    Start Dgraph + MCP (defaults)       │                             
                              │    Start Dgraph (defaults)             │                             
                              │    Start MCP (defaults)                │                             
-                             │    Ingest a repo (inspect)             │                             
-                             │    Remove an ingested repo             │                             
+                             │    Ingest a source (inspect)           │                             
+                             │    Remove ingested artifact data       │                             
                              │    Manage processes (workspace)        │                             
                              │    Start Dgraph (custom)               │                             
                              │    View running instances (workspace)  │                             

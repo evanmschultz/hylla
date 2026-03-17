@@ -13,12 +13,12 @@ import (
 func TestLedger_CreateListUpdate(t *testing.T) {
 	ledger := NewLedger()
 	ctx := context.Background()
-	ref := core.RepoRef{RepoID: "repo", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	now := time.Now().UTC()
 
 	tasks := []core.IngestTask{
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     "id-1",
 			VersionStart: 100,
@@ -28,7 +28,7 @@ func TestLedger_CreateListUpdate(t *testing.T) {
 			UpdatedAt:    now,
 		},
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     "id-2",
 			VersionStart: 100,
@@ -52,7 +52,7 @@ func TestLedger_CreateListUpdate(t *testing.T) {
 	}
 
 	update := core.IngestTaskUpdate{
-		RepoRef:      ref,
+		ArtifactRef:  ref,
 		TargetID:     "id-1",
 		VersionStart: 100,
 		Status:       core.IngestTaskEnriched,
@@ -89,12 +89,12 @@ func TestLedger_CreateListUpdate(t *testing.T) {
 func TestLedger_LatestTask(t *testing.T) {
 	ledger := NewLedger()
 	ctx := context.Background()
-	ref := core.RepoRef{RepoID: "repo", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	now := time.Now().UTC()
 
 	if err := ledger.CreateTasks(ctx, []core.IngestTask{
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     "id-1",
 			VersionStart: 10,
@@ -105,7 +105,7 @@ func TestLedger_LatestTask(t *testing.T) {
 			UpdatedAt:    now,
 		},
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     "id-1",
 			VersionStart: 20,

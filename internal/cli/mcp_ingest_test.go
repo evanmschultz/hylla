@@ -57,7 +57,7 @@ func TestShouldAllowSnapshotFallback(t *testing.T) {
 func TestUpdateRepoMetadata_EmbeddingsOnly(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
-		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"}},
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}},
 		loadRepoMetadataOK: true,
 	}
 	graph := &graphTarget{
@@ -67,7 +67,7 @@ func TestUpdateRepoMetadata_EmbeddingsOnly(t *testing.T) {
 		metadataCache: newRepoMetadataCache(1),
 	}
 	server := newTestMCPServer(storage)
-	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	if err := server.updateRepoMetadata(context.Background(), graph, repoRef, repoEnrichmentUpdate{
 		Mode:           core.EnrichmentModeEmbeddingsOnly,
 		EmbeddingModel: "embed-model",
@@ -134,7 +134,7 @@ func TestHandleIngest_InvalidRepoURL(t *testing.T) {
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Arguments: map[string]any{
-				"repo_url": "not-a-url",
+				"source_url": "not-a-url",
 			},
 		},
 	}
@@ -297,7 +297,7 @@ func TestRunIngest_GoplsMissing(t *testing.T) {
 	}
 	server := newTestMCPServer(storage)
 	t.Setenv("PATH", "")
-	if err := server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{RepoDir: repoRoot}); err == nil {
+	if err := server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{SourceDir: repoRoot}); err == nil {
 		t.Fatalf("expected gopls failure")
 	}
 }
@@ -350,8 +350,8 @@ func TestRunIngest_SkipStructural(t *testing.T) {
 		t.Fatalf("git rev-parse second: %v", err)
 	}
 	storage := &stubStorage{
-		loadRepoMetadata: core.RepoMetadata{
-			RepoRef:              core.RepoRef{RepoID: "example.com/repo", Branch: "main"},
+		loadRepoMetadata: core.ArtifactMetadata{
+			ArtifactRef:          core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"},
 			IngestSnapshot:       1,
 			LastStructuralCommit: strings.TrimSpace(firstCommit),
 		},
@@ -365,7 +365,7 @@ func TestRunIngest_SkipStructural(t *testing.T) {
 	}
 	server := newTestMCPServer(storage)
 	if err := server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{
-		RepoDir:        repoRoot,
+		SourceDir:      repoRoot,
 		Commit:         strings.TrimSpace(secondCommit),
 		Branch:         "main",
 		EnrichmentMode: core.EnrichmentModeStructuralOnly,
@@ -425,8 +425,8 @@ func TestRunIngest_FullSkipStructural_NoSnapshotFallback(t *testing.T) {
 		t.Fatalf("git rev-parse second: %v", err)
 	}
 	storage := &stubStorage{
-		loadRepoMetadata: core.RepoMetadata{
-			RepoRef:              core.RepoRef{RepoID: "example.com/repo", Branch: "main"},
+		loadRepoMetadata: core.ArtifactMetadata{
+			ArtifactRef:          core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"},
 			IngestSnapshot:       1,
 			LastStructuralCommit: strings.TrimSpace(firstCommit),
 		},
@@ -440,7 +440,7 @@ func TestRunIngest_FullSkipStructural_NoSnapshotFallback(t *testing.T) {
 	}
 	server := newTestMCPServer(storage)
 	err = server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{
-		RepoDir:        repoRoot,
+		SourceDir:      repoRoot,
 		Commit:         strings.TrimSpace(secondCommit),
 		Branch:         "main",
 		EnrichmentMode: core.EnrichmentModeFull,
@@ -504,8 +504,8 @@ func TestRunIngest_RejectsPreviouslyIngestedCommit(t *testing.T) {
 		t.Fatalf("git rev-parse second: %v", err)
 	}
 	storage := &stubStorage{
-		loadRepoMetadata: core.RepoMetadata{
-			RepoRef:              core.RepoRef{RepoID: "example.com/repo", Branch: "main"},
+		loadRepoMetadata: core.ArtifactMetadata{
+			ArtifactRef:          core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"},
 			IngestSnapshot:       2,
 			LastStructuralCommit: strings.TrimSpace(secondCommit),
 			IngestSnapshotLedger: []core.SnapshotEntry{
@@ -523,7 +523,7 @@ func TestRunIngest_RejectsPreviouslyIngestedCommit(t *testing.T) {
 	}
 	server := newTestMCPServer(storage)
 	err = server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{
-		RepoDir:        repoRoot,
+		SourceDir:      repoRoot,
 		Commit:         strings.TrimSpace(firstCommit),
 		Branch:         "main",
 		EnrichmentMode: core.EnrichmentModeFull,
@@ -579,11 +579,11 @@ func TestRunIngest_BranchBootstrapExactCommit_NoOp(t *testing.T) {
 	storage := &stubStorage{
 		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
 			repoID: {
-				index: core.RepoIndex{
-					RepoID:        repoID,
+				index: core.ArtifactIndex{
+					ArtifactID:    repoID,
 					DefaultBranch: sourceBranch,
-					Branches: []core.RepoIndexBranch{
-						{RepoRef: core.RepoRef{RepoID: repoID, Branch: sourceBranch}, CurrentSnapshot: 1, LastProcessedCommit: commit, TargetCommit: commit},
+					Branches: []core.ArtifactIndexBranch{
+						{ArtifactRef: core.ArtifactRef{ArtifactID: repoID, Branch: sourceBranch}, CurrentSnapshot: 1, LastProcessedCommit: commit, TargetCommit: commit},
 					},
 				},
 				ok: true,
@@ -591,8 +591,8 @@ func TestRunIngest_BranchBootstrapExactCommit_NoOp(t *testing.T) {
 		},
 		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
 			repoID + "@" + sourceBranch: {
-				metadata: core.RepoMetadata{
-					RepoRef:              core.RepoRef{RepoID: repoID, Branch: sourceBranch},
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          core.ArtifactRef{ArtifactID: repoID, Branch: sourceBranch},
 					CurrentSnapshot:      1,
 					IngestSnapshot:       1,
 					LastStructuralCommit: commit,
@@ -610,8 +610,8 @@ func TestRunIngest_BranchBootstrapExactCommit_NoOp(t *testing.T) {
 	}
 	server := newTestMCPServer(storage)
 	if err := server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{
-		RepoDir:        repoRoot,
-		RepoID:         repoID,
+		SourceDir:      repoRoot,
+		ArtifactID:     repoID,
 		Branch:         targetBranch,
 		Commit:         commit,
 		EnrichmentMode: core.EnrichmentModeStructuralOnly,
@@ -628,8 +628,8 @@ func TestRunIngest_BranchBootstrapExactCommit_NoOp(t *testing.T) {
 	if call.targetRef.String() != repoID+"@"+targetBranch {
 		t.Fatalf("unexpected target ref: %s", call.targetRef.String())
 	}
-	if storage.upsertRepoMetadata.RepoRef.String() != repoID+"@"+targetBranch {
-		t.Fatalf("expected target branch metadata upsert, got %s", storage.upsertRepoMetadata.RepoRef.String())
+	if storage.upsertRepoMetadata.ArtifactRef.String() != repoID+"@"+targetBranch {
+		t.Fatalf("expected target branch metadata upsert, got %s", storage.upsertRepoMetadata.ArtifactRef.String())
 	}
 }
 
@@ -696,12 +696,12 @@ func TestRunIngest_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
 	secondCommit = strings.TrimSpace(secondCommit)
 	thirdCommit = strings.TrimSpace(thirdCommit)
 
-	repoRef := core.RepoRef{RepoID: "example.com/repo", Branch: "main"}
+	repoRef := core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"}
 	storage := &stubStorage{
 		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
 			repoRef.String(): {
-				metadata: core.RepoMetadata{
-					RepoRef:              repoRef,
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          repoRef,
 					CurrentSnapshot:      2,
 					SnapshotLedger:       []core.SnapshotEntry{{VersionInt: 1, Commit: firstCommit}, {VersionInt: 2, Commit: thirdCommit}},
 					IngestSnapshot:       2,
@@ -722,8 +722,8 @@ func TestRunIngest_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
 	}
 	server := newTestMCPServer(storage)
 	if err := server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{
-		RepoDir:        repoRoot,
-		RepoID:         repoRef.RepoID,
+		SourceDir:      repoRoot,
+		ArtifactID:     repoRef.ArtifactID,
 		Branch:         repoRef.Branch,
 		Commit:         secondCommit,
 		EnrichmentMode: core.EnrichmentModeStructuralOnly,

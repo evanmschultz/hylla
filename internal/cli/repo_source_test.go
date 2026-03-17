@@ -22,8 +22,8 @@ func TestParseGitHubRepoURL_HTTP(t *testing.T) {
 	if repo.Owner != "charmbracelet" || repo.Name != "fang" {
 		t.Fatalf("unexpected repo: %+v", repo)
 	}
-	if repo.RepoID != "github.com/charmbracelet/fang" {
-		t.Fatalf("unexpected repo id: %q", repo.RepoID)
+	if repo.SourceID != "github.com/charmbracelet/fang" {
+		t.Fatalf("unexpected source id: %q", repo.SourceID)
 	}
 }
 
@@ -61,8 +61,8 @@ func TestParseGitHubRepoURL_OwnerRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if repo.RepoID != "github.com/charmbracelet/fang" {
-		t.Fatalf("unexpected repo id: %q", repo.RepoID)
+	if repo.SourceID != "github.com/charmbracelet/fang" {
+		t.Fatalf("unexpected source id: %q", repo.SourceID)
 	}
 	if repo.CloneURL != "https://github.com/charmbracelet/fang.git" {
 		t.Fatalf("unexpected clone url: %q", repo.CloneURL)
@@ -76,8 +76,8 @@ func TestParseGitHubRepoURL_OwnerRepoDotGit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if repo.RepoID != "github.com/charmbracelet/fang" {
-		t.Fatalf("unexpected repo id: %q", repo.RepoID)
+	if repo.SourceID != "github.com/charmbracelet/fang" {
+		t.Fatalf("unexpected source id: %q", repo.SourceID)
 	}
 	if repo.CloneURL != "https://github.com/charmbracelet/fang.git" {
 		t.Fatalf("unexpected clone url: %q", repo.CloneURL)
@@ -117,7 +117,7 @@ func TestLoadTempRepoState_Missing(t *testing.T) {
 	if ok {
 		t.Fatalf("expected missing state to return ok=false")
 	}
-	if state.RepoURL != "" || state.RepoID != "" {
+	if state.SourceURL != "" || state.SourceID != "" || state.ArtifactID != "" {
 		t.Fatalf("expected empty state, got %+v", state)
 	}
 }
@@ -128,11 +128,12 @@ func TestTempRepoState_RoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	when := time.Date(2025, 2, 5, 12, 0, 0, 0, time.UTC)
 	input := tempRepoState{
-		RepoURL:   "https://github.com/charmbracelet/fang.git",
-		RepoID:    "github.com/charmbracelet/fang",
-		Ref:       "v0.4.4",
-		Commit:    "abc123",
-		UpdatedAt: when,
+		SourceURL:  "https://github.com/charmbracelet/fang.git",
+		SourceID:   "github.com/charmbracelet/fang",
+		ArtifactID: "github.com/charmbracelet/fang",
+		Ref:        "v0.4.4",
+		Commit:     "abc123",
+		UpdatedAt:  when,
 	}
 	if err := writeTempRepoState(path, input); err != nil {
 		t.Fatalf("write state: %v", err)
@@ -144,7 +145,7 @@ func TestTempRepoState_RoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected state to be present")
 	}
-	if output.RepoURL != input.RepoURL || output.RepoID != input.RepoID || output.Ref != input.Ref || output.Commit != input.Commit {
+	if output.SourceURL != input.SourceURL || output.SourceID != input.SourceID || output.ArtifactID != input.ArtifactID || output.Ref != input.Ref || output.Commit != input.Commit {
 		t.Fatalf("unexpected state: %+v", output)
 	}
 	if !output.UpdatedAt.Equal(when) {
@@ -156,8 +157,8 @@ func TestTempRepoState_RoundTrip(t *testing.T) {
 func TestUpdateTempRepoState(t *testing.T) {
 	t.Parallel()
 	tempDir := t.TempDir()
-	state := tempRepoState{RepoURL: "https://github.com/charmbracelet/huh.git"}
-	if err := updateTempRepoState(tempDir, state, "github.com/charmbracelet/huh", "main", "deadbeef"); err != nil {
+	state := tempRepoState{SourceURL: "https://github.com/charmbracelet/huh.git"}
+	if err := updateTempArtifactState(tempDir, state, "github.com/charmbracelet/huh", "main", "deadbeef"); err != nil {
 		t.Fatalf("update state: %v", err)
 	}
 	path := filepath.Join(tempDir, "state.json")
@@ -168,7 +169,7 @@ func TestUpdateTempRepoState(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected state to be present")
 	}
-	if output.RepoID != "github.com/charmbracelet/huh" || output.Ref != "main" || output.Commit != "deadbeef" {
+	if output.ArtifactID != "github.com/charmbracelet/huh" || output.SourceID != "" || output.Ref != "main" || output.Commit != "deadbeef" {
 		t.Fatalf("unexpected state: %+v", output)
 	}
 }
@@ -180,7 +181,7 @@ func TestResolveRepoSource_RepoDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/test\n"), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
-	source, err := resolveRepoSource(repoSourceOptions{RepoDir: root})
+	source, err := resolveRepoSource(repoSourceOptions{SourceDir: root})
 	if err != nil {
 		t.Fatalf("resolve repo source: %v", err)
 	}
@@ -193,15 +194,15 @@ func TestResolveRepoSource_RepoDir(t *testing.T) {
 func TestResolveRepoSource_Conflicts(t *testing.T) {
 	t.Parallel()
 	_, err := resolveRepoSource(repoSourceOptions{
-		RepoDir: "/tmp/repo",
-		RepoURL: "https://github.com/charmbracelet/fang.git",
-		RunID:   "run",
+		SourceDir: "/tmp/repo",
+		SourceURL: "https://github.com/charmbracelet/fang.git",
+		RunID:     "run",
 	})
 	if err == nil {
-		t.Fatalf("expected repo_dir/repo_url conflict error")
+		t.Fatalf("expected source_dir/source_url conflict error")
 	}
 	_, err = resolveRepoSource(repoSourceOptions{
-		RepoURL: "https://github.com/charmbracelet/fang.git",
+		SourceURL: "https://github.com/charmbracelet/fang.git",
 	})
 	if err == nil {
 		t.Fatalf("expected missing run_id error")
@@ -218,14 +219,14 @@ func TestResolveRepoSource_StateMismatch(t *testing.T) {
 		t.Fatalf("mkdir temp dir: %v", err)
 	}
 	statePath := filepath.Join(tempDir, "state.json")
-	state := tempRepoState{RepoURL: "https://github.com/example/other.git"}
+	state := tempRepoState{SourceURL: "https://github.com/example/other.git"}
 	if err := writeTempRepoState(statePath, state); err != nil {
 		t.Fatalf("write state: %v", err)
 	}
 	_, err := resolveRepoSource(repoSourceOptions{
-		RepoURL: "https://github.com/charmbracelet/fang.git",
-		RunID:   runID,
-		TempDir: tempBase,
+		SourceURL: "https://github.com/charmbracelet/fang.git",
+		RunID:     runID,
+		TempDir:   tempBase,
 	})
 	if err == nil {
 		t.Fatalf("expected repo url mismatch error")

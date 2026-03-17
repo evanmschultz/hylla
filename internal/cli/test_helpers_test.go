@@ -52,10 +52,10 @@ func contextBackground() context.Context {
 // structuralRequest returns a minimal structural request for tests.
 func structuralRequest() structural.Request {
 	return structural.Request{
-		RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"},
-		RunID:   "run",
-		Version: core.VersionInterval{Start: 1, End: 2},
-		Commit:  "commit",
+		ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
+		RunID:       "run",
+		Version:     core.VersionInterval{Start: 1, End: 2},
+		Commit:      "commit",
 	}
 }
 

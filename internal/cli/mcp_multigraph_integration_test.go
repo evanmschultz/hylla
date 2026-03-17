@@ -28,7 +28,7 @@ type blockDepsResponse struct {
 // blockDepsEntry captures a block with third-party dependency metadata.
 type blockDepsEntry struct {
 	ID             string   `json:"id"`
-	RepoRef        string   `json:"repo_ref"`
+	ArtifactRef    string   `json:"artifact_ref"`
 	DepsThirdParty []string `json:"deps_third_party"`
 }
 
@@ -45,7 +45,7 @@ type dqlToolResponse struct {
 	Response json.RawMessage `json:"response"`
 }
 
-// TestMCP_BranchScopedIngest_PreservesRepoRef verifies ingesting two branches keeps repo_ref stable and branch-scoped data isolated.
+// TestMCP_BranchScopedIngest_PreservesArtifactIdentity verifies ingesting two branches keeps artifact identity stable and branch-scoped data isolated.
 func TestMCP_BranchScopedIngest_PreservesRepoRef(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping branch-scope integration test in short mode")
@@ -117,33 +117,33 @@ func TestMCP_BranchScopedIngest_PreservesRepoRef(t *testing.T) {
 		t.Fatalf("branch repo ref: %v", err)
 	}
 	branchRef.Branch = fixtureBranch
-	branchRef.RepoID = mainRef.RepoID
+	branchRef.ArtifactID = mainRef.ArtifactID
 	if err := ingestFixtureRepo(ctx, server, "local", repoDir, branchRef); err != nil {
 		t.Fatalf("ingest branch: %v", err)
 	}
 
 	metadataQuery := fmt.Sprintf(`{
-  repos(func: eq(repo_ref, %q), first: 20) @filter(type(repo.Metadata)) {
-    repo_ref
+  repos(func: eq(artifact_id, %q), first: 20) @filter(type(artifact.Metadata)) {
+    artifact_id
     branch
   }
-}`, mainRef.RepoID)
+}`, mainRef.ArtifactID)
 	var metadata struct {
 		Repos []struct {
-			RepoRef string `json:"repo_ref"`
-			Branch  string `json:"branch"`
+			ArtifactID string `json:"artifact_id"`
+			Branch     string `json:"branch"`
 		} `json:"repos"`
 	}
 	if err := runDQLQuery(ctx, server, "local", metadataQuery, &metadata); err != nil {
-		t.Fatalf("query repo metadata: %v", err)
+		t.Fatalf("query artifact metadata: %v", err)
 	}
 	if len(metadata.Repos) < 2 {
 		t.Fatalf("expected metadata rows for two branches, got %+v", metadata.Repos)
 	}
 	branches := map[string]bool{}
 	for _, row := range metadata.Repos {
-		if row.RepoRef != mainRef.RepoID {
-			t.Fatalf("expected repo_ref %q, got %q", mainRef.RepoID, row.RepoRef)
+		if row.ArtifactID != mainRef.ArtifactID {
+			t.Fatalf("expected artifact_id %q, got %q", mainRef.ArtifactID, row.ArtifactID)
 		}
 		branches[row.Branch] = true
 	}
@@ -151,17 +151,17 @@ func TestMCP_BranchScopedIngest_PreservesRepoRef(t *testing.T) {
 		t.Fatalf("expected metadata branches [main %s], got %+v", fixtureBranch, branches)
 	}
 
-	branchOnlyBlockID := fmt.Sprintf("%s/pkg/beta/BranchScopeGreeting", mainRef.RepoID)
+	branchOnlyBlockID := fmt.Sprintf("%s/pkg/beta/BranchScopeGreeting", mainRef.ArtifactID)
 	mainBranchQuery := fmt.Sprintf(`{
-  blocks(func: eq(id, %q), first: 1) @filter(eq(repo_ref, %q) AND eq(branch, "main")) {
+  blocks(func: eq(id, %q), first: 1) @filter(eq(artifact_id, %q) AND eq(branch, "main")) {
     id
   }
-}`, branchOnlyBlockID, mainRef.RepoID)
+}`, branchOnlyBlockID, mainRef.ArtifactID)
 	featureBranchQuery := fmt.Sprintf(`{
-  blocks(func: eq(id, %q), first: 1) @filter(eq(repo_ref, %q) AND eq(branch, %q)) {
+  blocks(func: eq(id, %q), first: 1) @filter(eq(artifact_id, %q) AND eq(branch, %q)) {
     id
   }
-}`, branchOnlyBlockID, mainRef.RepoID, fixtureBranch)
+}`, branchOnlyBlockID, mainRef.ArtifactID, fixtureBranch)
 	var mainBlocks struct {
 		Blocks []struct {
 			ID string `json:"id"`
@@ -190,32 +190,29 @@ func TestMCP_BranchScopedIngest_PreservesRepoRef(t *testing.T) {
 		"limit":     50,
 	})
 	if err != nil {
-		t.Fatalf("repo.list call: %v", err)
+		t.Fatalf("artifact.list call: %v", err)
 	}
 	var listResponse struct {
-		Repos []struct {
-			RepoRef string `json:"repo_ref"`
-			Branch  string `json:"branch"`
-		} `json:"repos"`
+		Artifacts []struct {
+			ArtifactRef string `json:"artifact_ref"`
+			Branch      string `json:"branch"`
+		} `json:"artifacts"`
 	}
 	if err := json.Unmarshal(listPayload, &listResponse); err != nil {
-		t.Fatalf("decode repo.list payload: %v", err)
+		t.Fatalf("decode artifact.list payload: %v", err)
 	}
 	foundMain := false
 	foundBranch := false
-	for _, row := range listResponse.Repos {
-		if row.RepoRef != mainRef.RepoID {
-			continue
-		}
-		if row.Branch == "main" {
+	for _, row := range listResponse.Artifacts {
+		if row.Branch == "main" && row.ArtifactRef == mainRef.String() {
 			foundMain = true
 		}
-		if row.Branch == fixtureBranch {
+		if row.Branch == fixtureBranch && row.ArtifactRef == branchRef.String() {
 			foundBranch = true
 		}
 	}
 	if !foundMain || !foundBranch {
-		t.Fatalf("expected repo.list to include %q on main and %s, got %+v", mainRef.RepoID, fixtureBranch, listResponse.Repos)
+		t.Fatalf("expected artifact.list to include %q and %q, got %+v", mainRef.String(), branchRef.String(), listResponse.Artifacts)
 	}
 }
 
@@ -284,12 +281,12 @@ func TestMCP_MultiGraphCrossRepoLookup(t *testing.T) {
 	if err := ingestFixtureRepo(ctx, server, "graph-b", repoB, repoBRef); err != nil {
 		t.Fatalf("ingest graph-b: %v", err)
 	}
-	depID := fmt.Sprintf("%s/pkg/ping", repoBRef.RepoID)
+	depID := fmt.Sprintf("%s/pkg/ping", repoBRef.ArtifactID)
 
 	queryA := `{
   blocks(func: has(block_kind), first: 50) {
     id
-    repo_ref
+    artifact_ref
     deps_third_party
   }
 }`
@@ -308,15 +305,15 @@ func TestMCP_MultiGraphCrossRepoLookup(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected dependency %q in graph-a results", depID)
 	}
-	if block.RepoRef == "" {
-		t.Fatalf("expected repo_ref on block %q", block.ID)
+	if block.ArtifactRef == "" {
+		t.Fatalf("expected artifact_ref on block %q", block.ID)
 	}
 
 	queryB := fmt.Sprintf(`{
-  pkg(func: eq(id, %q), first: 1) @filter(eq(repo_ref, %q) AND eq(branch, %q)) {
+  pkg(func: eq(id, %q), first: 1) @filter(eq(artifact_id, %q) AND eq(branch, %q)) {
     id
   }
-}`, depID, repoBRef.RepoID, repoBRef.Branch)
+}`, depID, repoBRef.ArtifactID, repoBRef.Branch)
 	responseB := packageLookupResponse{}
 	if err := runDQLQuery(ctx, server, "graph-b", queryB, &responseB); err != nil {
 		t.Fatalf("graph-b query: %v", err)
@@ -393,7 +390,7 @@ func createSyntheticBranchScope(ctx context.Context, repoDir string, branch stri
 }
 
 // ingestFixtureRepo runs a structural-only ingest for the named graph using the repo ref.
-func ingestFixtureRepo(ctx context.Context, server *mcpServer, graphRef string, repoDir string, repoRef core.RepoRef) error {
+func ingestFixtureRepo(ctx context.Context, server *mcpServer, graphRef string, repoDir string, repoRef core.ArtifactRef) error {
 	if server == nil {
 		return fmt.Errorf("mcp server is nil")
 	}
@@ -403,8 +400,8 @@ func ingestFixtureRepo(ctx context.Context, server *mcpServer, graphRef string, 
 	}
 	state := &taskState{manager: newTaskManager(server.logger), id: graphRef}
 	return server.runIngest(ctx, state, graph, ingestArgs{
-		RepoDir:        repoDir,
-		RepoID:         repoRef.RepoID,
+		SourceDir:      repoDir,
+		ArtifactID:     repoRef.ArtifactID,
 		Branch:         repoRef.Branch,
 		EnrichmentMode: core.EnrichmentModeStructuralOnly,
 		GraphRef:       graphRef,
@@ -412,7 +409,7 @@ func ingestFixtureRepo(ctx context.Context, server *mcpServer, graphRef string, 
 }
 
 // repoRefForFixture builds a repo ref from module path + git branch, falling back to the repo dir name.
-func repoRefForFixture(ctx context.Context, repoDir string) (core.RepoRef, error) {
+func repoRefForFixture(ctx context.Context, repoDir string) (core.ArtifactRef, error) {
 	repoID, err := modulePathFromGoMod(repoDir)
 	if err != nil || repoID == "" {
 		repoID = filepath.Base(repoDir)
@@ -421,7 +418,7 @@ func repoRefForFixture(ctx context.Context, repoDir string) (core.RepoRef, error
 	if err != nil || branch == "" {
 		branch = "main"
 	}
-	return core.RepoRef{RepoID: repoID, Branch: branch}, nil
+	return core.ArtifactRef{ArtifactID: repoID, Branch: branch}, nil
 }
 
 // runDQLQuery executes an MCP DQL query against the selected graph.

@@ -81,9 +81,9 @@ func TestResolveRepoID_PrefersModulePath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/module/repo\n\ngo 1.26\n"), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
-	got := resolveRepoID(repo, "", "github.com/example/repo", &stubLogger{})
+	got := resolveArtifactID(repo, "", "github.com/example/repo", &stubLogger{})
 	if got != "example.com/module/repo" {
-		t.Fatalf("resolveRepoID() = %q, want %q", got, "example.com/module/repo")
+		t.Fatalf("resolveArtifactID() = %q, want %q", got, "example.com/module/repo")
 	}
 }
 
@@ -95,9 +95,9 @@ func TestResolveRepoID_RootlessGoWork_UsesSourceRepoID_LogsInfoNotWarn(t *testin
 		t.Fatalf("write go.work: %v", err)
 	}
 	logger := &recordingLogger{}
-	got := resolveRepoID(repo, "", "github.com/example/repo", logger)
+	got := resolveArtifactID(repo, "", "github.com/example/repo", logger)
 	if got != "github.com/example/repo" {
-		t.Fatalf("resolveRepoID() = %q, want %q", got, "github.com/example/repo")
+		t.Fatalf("resolveArtifactID() = %q, want %q", got, "github.com/example/repo")
 	}
 	if logger.countLevel("warn") != 0 {
 		t.Fatalf("expected no warn-level logs for rootless go.work fallback, got %#v", logger.entries)
@@ -115,10 +115,10 @@ func TestResolveRepoID_RootlessGoWork_DerivesPath_LogsInfoNotWarn(t *testing.T) 
 		t.Fatalf("write go.work: %v", err)
 	}
 	logger := &recordingLogger{}
-	got := resolveRepoID(repo, "", "", logger)
+	got := resolveArtifactID(repo, "", "", logger)
 	want := filepath.Base(repo)
 	if got != want {
-		t.Fatalf("resolveRepoID() = %q, want %q", got, want)
+		t.Fatalf("resolveArtifactID() = %q, want %q", got, want)
 	}
 	if logger.countLevel("warn") != 0 {
 		t.Fatalf("expected no warn-level logs for rootless go.work fallback, got %#v", logger.entries)
@@ -136,9 +136,9 @@ func TestResolveRepoID_MalformedGoMod_StillWarns(t *testing.T) {
 		t.Fatalf("write go.mod: %v", err)
 	}
 	logger := &recordingLogger{}
-	got := resolveRepoID(repo, "", "github.com/example/repo", logger)
+	got := resolveArtifactID(repo, "", "github.com/example/repo", logger)
 	if got != "github.com/example/repo" {
-		t.Fatalf("resolveRepoID() = %q, want %q", got, "github.com/example/repo")
+		t.Fatalf("resolveArtifactID() = %q, want %q", got, "github.com/example/repo")
 	}
 	if logger.countLevel("warn") == 0 {
 		t.Fatalf("expected warn-level logs for malformed go.mod fallback, got %#v", logger.entries)
@@ -149,27 +149,27 @@ func TestResolveRepoID_MalformedGoMod_StillWarns(t *testing.T) {
 func TestResolveRepoBranch_DefaultBranch(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
-		loadRepoIndex:   core.RepoIndex{RepoID: "example.com/repo", DefaultBranch: "main"},
+		loadRepoIndex:   core.ArtifactIndex{ArtifactID: "example.com/repo", DefaultBranch: "main"},
 		loadRepoIndexOK: true,
 	}
-	got, err := resolveRepoBranch(context.Background(), storage, "example.com/repo", "", "HEAD", &stubLogger{})
+	got, err := resolveArtifactBranch(context.Background(), storage, "example.com/repo", "", "HEAD", &stubLogger{})
 	if err != nil {
-		t.Fatalf("resolveRepoBranch: %v", err)
+		t.Fatalf("resolveArtifactBranch: %v", err)
 	}
 	if got != "main" {
-		t.Fatalf("resolveRepoBranch() = %q, want %q", got, "main")
+		t.Fatalf("resolveArtifactBranch() = %q, want %q", got, "main")
 	}
 }
 
 // TestResolveRepoBranch_PrefersExplicit verifies explicit branch overrides are preserved.
 func TestResolveRepoBranch_PrefersExplicit(t *testing.T) {
 	t.Parallel()
-	got, err := resolveRepoBranch(context.Background(), &stubStorage{}, "example.com/repo", "release", "HEAD", &stubLogger{})
+	got, err := resolveArtifactBranch(context.Background(), &stubStorage{}, "example.com/repo", "release", "HEAD", &stubLogger{})
 	if err != nil {
-		t.Fatalf("resolveRepoBranch: %v", err)
+		t.Fatalf("resolveArtifactBranch: %v", err)
 	}
 	if got != "release" {
-		t.Fatalf("resolveRepoBranch() = %q, want %q", got, "release")
+		t.Fatalf("resolveArtifactBranch() = %q, want %q", got, "release")
 	}
 }
 

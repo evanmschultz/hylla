@@ -25,7 +25,12 @@ type Service struct {
 
 // Request describes a structural ingest run for a set of files.
 type Request struct {
-	RepoRef          core.RepoRef
+	ArtifactRef      core.ArtifactRef
+	SourceID         string            // SourceID identifies the source container for this ingest.
+	SourceKind       core.SourceKind   // SourceKind identifies the source container type.
+	ArtifactKind     core.ArtifactKind // ArtifactKind identifies the importable artifact type.
+	Language         core.Language     // Language identifies the primary source language.
+	FullSnapshot     bool              // FullSnapshot reports whether this ingest scans a full snapshot rather than a diff range.
 	RunID            string
 	Version          core.VersionInterval
 	Commit           string   // Commit is the git hash associated with this structural ingest.
@@ -68,7 +73,7 @@ func (s *Service) IngestWithBatch(ctx context.Context, req Request) (core.Struct
 	}
 	if err := s.storage.WriteStructural(ctx, batch); err != nil {
 		if req.RunID != "" {
-			if cleanupErr := s.storage.DeleteRun(ctx, req.RepoRef, req.RunID); cleanupErr != nil {
+			if cleanupErr := s.storage.DeleteRun(ctx, req.ArtifactRef, req.RunID); cleanupErr != nil {
 				return core.StructuralBatch{}, fmt.Errorf("write structural: %w; cleanup run: %v", err, cleanupErr)
 			}
 		}
@@ -76,7 +81,7 @@ func (s *Service) IngestWithBatch(ctx context.Context, req Request) (core.Struct
 	}
 	if err := s.closePriorVersions(ctx, req, batch); err != nil {
 		if req.RunID != "" {
-			if cleanupErr := s.storage.DeleteRun(ctx, req.RepoRef, req.RunID); cleanupErr != nil {
+			if cleanupErr := s.storage.DeleteRun(ctx, req.ArtifactRef, req.RunID); cleanupErr != nil {
 				return core.StructuralBatch{}, fmt.Errorf("close prior versions: %w; cleanup run: %v", err, cleanupErr)
 			}
 		}
@@ -86,7 +91,7 @@ func (s *Service) IngestWithBatch(ctx context.Context, req Request) (core.Struct
 }
 
 // DeleteFiles closes structural data for removed files.
-func (s *Service) DeleteFiles(ctx context.Context, repoRef core.RepoRef, versionPaths []string, definitionPaths []string, currentStart int64, commit string) error {
+func (s *Service) DeleteFiles(ctx context.Context, repoRef core.ArtifactRef, versionPaths []string, definitionPaths []string, currentStart int64, commit string) error {
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
@@ -208,17 +213,22 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		}
 		pkgByURI[file.URI] = pkgInfo
 
-		projectKey := projectKeyForPackage(req.RepoRef, pkgInfo)
+		projectKey := projectKeyForPackage(req.ArtifactRef, pkgInfo)
 		projectID := projectIDForPackage(projectKey)
 		projectDocstring := projectDocstring(pkgInfo, projectKey, projectDoc)
 		if _, ok := projects[projectID]; !ok {
 			projects[projectID] = core.Project{
-				ID:        projectID,
-				RepoRef:   req.RepoRef,
-				Version:   req.Version,
-				RunID:     req.RunID,
-				GoVersion: pkgInfo.GoVersion,
-				Docstring: projectDocstring,
+				ID:           projectID,
+				SourceID:     req.SourceID,
+				SourceKind:   req.SourceKind,
+				ArtifactRef:  req.ArtifactRef,
+				ArtifactKind: req.ArtifactKind,
+				Language:     req.Language,
+				CodeUnitKind: core.CodeUnitKindProject,
+				Version:      req.Version,
+				RunID:        req.RunID,
+				GoVersion:    pkgInfo.GoVersion,
+				Docstring:    projectDocstring,
 			}
 		} else if projectDocstring != "" {
 			project := projects[projectID]
@@ -238,16 +248,21 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 			packages[pkgInfo.ImportPath] = existing
 		} else {
 			packages[pkgInfo.ImportPath] = core.Package{
-				ID:         pkgInfo.ImportPath,
-				ParentID:   projectID,
-				RepoRef:    req.RepoRef,
-				Version:    req.Version,
-				RunID:      req.RunID,
-				Build:      file.Build,
-				Internal:   golang.IsInternalImport(pkgInfo.ImportPath),
-				IsTest:     testPkg,
-				ModulePath: pkgInfo.ModulePath,
-				Docstring:  packageDoc,
+				ID:           pkgInfo.ImportPath,
+				ParentID:     projectID,
+				SourceID:     req.SourceID,
+				SourceKind:   req.SourceKind,
+				ArtifactRef:  req.ArtifactRef,
+				ArtifactKind: req.ArtifactKind,
+				Language:     req.Language,
+				CodeUnitKind: core.CodeUnitKindPackage,
+				Version:      req.Version,
+				RunID:        req.RunID,
+				Build:        file.Build,
+				Internal:     golang.IsInternalImport(pkgInfo.ImportPath),
+				IsTest:       testPkg,
+				ModulePath:   pkgInfo.ModulePath,
+				Docstring:    packageDoc,
 			}
 		}
 		if pkgInfo.GoVersion != "" && packageGoVersion[pkgInfo.ImportPath] == "" {
@@ -328,7 +343,12 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 			block := core.Block{
 				ID:             id,
 				ParentID:       parentID,
-				RepoRef:        req.RepoRef,
+				SourceID:       req.SourceID,
+				SourceKind:     req.SourceKind,
+				ArtifactRef:    req.ArtifactRef,
+				ArtifactKind:   req.ArtifactKind,
+				Language:       req.Language,
+				CodeUnitKind:   decl.Kind.CodeUnitKind(),
 				Version:        req.Version,
 				RunID:          req.RunID,
 				Kind:           decl.Kind,
@@ -421,7 +441,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 
 	assignDependencyMetadata(blocks, dependencyEdges, projectRelations, externalRelations, blockPackages, packageImports, packages, moduleVersions, packageGoVersion)
 	assignExternalDocs(blocks, externalDocs)
-	assignSCCAndLevels(blocks, dependencyEdges, req.RepoRef, req.Version.Start)
+	assignSCCAndLevels(blocks, dependencyEdges, req.ArtifactRef, req.Version.Start)
 
 	batch := core.StructuralBatch{
 		Projects:            mapValues(projects),
@@ -436,12 +456,12 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 }
 
 // projectKeyForPackage determines the stable project key for a package.
-func projectKeyForPackage(repoRef core.RepoRef, info golang.PackageInfo) string {
+func projectKeyForPackage(repoRef core.ArtifactRef, info golang.PackageInfo) string {
 	if strings.TrimSpace(info.ModulePath) != "" {
 		return info.ModulePath
 	}
-	if strings.TrimSpace(repoRef.RepoID) != "" {
-		return repoRef.RepoID
+	if strings.TrimSpace(repoRef.ArtifactID) != "" {
+		return repoRef.ArtifactID
 	}
 	return info.ImportPath
 }

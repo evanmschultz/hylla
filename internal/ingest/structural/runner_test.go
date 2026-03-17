@@ -125,7 +125,7 @@ func TestRunner_IngestRange_RenameAcrossPackage_ClosesDefinition(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 	req1 := Request{
-		RepoRef:         core.RepoRef{RepoID: "example.com/test", Branch: "main"},
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
 		RunID:           "run-1",
 		Version:         core.VersionInterval{Start: 1, End: maxInt64Runner()},
 		Commit:          hash1.String(),
@@ -152,10 +152,10 @@ func TestRunner_IngestRange_RenameAcrossPackage_ClosesDefinition(t *testing.T) {
 		t.Fatalf("new runner: %v", err)
 	}
 	req2 := Request{
-		RepoRef: core.RepoRef{RepoID: "example.com/test", Branch: "main"},
-		RunID:   "run-2",
-		Version: core.VersionInterval{Start: 2, End: maxInt64Runner()},
-		Commit:  hash2.String(),
+		ArtifactRef: core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
+		RunID:       "run-2",
+		Version:     core.VersionInterval{Start: 2, End: maxInt64Runner()},
+		Commit:      hash2.String(),
 	}
 	if err := runner.IngestRange(ctx, repoDir, hash1.String(), hash2.String(), req2); err != nil {
 		t.Fatalf("ingest range: %v", err)
@@ -229,10 +229,10 @@ func TestRunner_IngestRange_Smoke(t *testing.T) {
 	}
 
 	req := Request{
-		RepoRef: core.RepoRef{RepoID: "example.com/test", Branch: "main"},
-		RunID:   "run-2",
-		Version: core.VersionInterval{Start: 1, End: maxInt64Runner()},
-		Commit:  hash2.String(),
+		ArtifactRef: core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
+		RunID:       "run-2",
+		Version:     core.VersionInterval{Start: 1, End: maxInt64Runner()},
+		Commit:      hash2.String(),
 	}
 	if err := runner.IngestRange(ctx, repoDir, hash1.String(), hash2.String(), req); err != nil {
 		t.Fatalf("ingest range: %v", err)

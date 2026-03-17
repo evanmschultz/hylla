@@ -25,7 +25,7 @@ const (
 	inspectVersionAllModulesChoice = "__latest_all_modules__"
 )
 
-// inspectVersionScreen collects repo ref selection for GitHub ingests.
+// inspectVersionScreen collects artifact ref selection for GitHub ingests.
 type inspectVersionScreen struct {
 	service            Service
 	plan               InspectPlan
@@ -49,12 +49,12 @@ type inspectVersionScreen struct {
 	afterSelect        func(InspectPlan) tea.Cmd
 }
 
-// newInspectVersionScreen constructs a repo version selection screen.
+// newInspectVersionScreen constructs an artifact version selection screen.
 func newInspectVersionScreen(service Service, plan InspectPlan, info RepoVersionOptions, requestedRef string, requestedIsVersion bool) screen {
 	return newInspectVersionScreenWithNext(service, plan, info, requestedRef, requestedIsVersion, nil)
 }
 
-// newInspectVersionScreenWithNext constructs a repo version selection screen with a post-selection callback.
+// newInspectVersionScreenWithNext constructs an artifact version selection screen with a post-selection callback.
 func newInspectVersionScreenWithNext(service Service, plan InspectPlan, info RepoVersionOptions, requestedRef string, requestedIsVersion bool, afterSelect func(InspectPlan) tea.Cmd) screen {
 	screen := &inspectVersionScreen{
 		service:            service,
@@ -249,12 +249,12 @@ func (i *inspectVersionScreen) buildSelectForm() {
 	i.form = huh.NewForm(
 		huh.NewGroup(
 			huh.NewSelect[string]().
-				Title("Select the repo version to ingest").
+				Title("Select the artifact version to ingest").
 				Options(options...).
 				Value(&i.choice),
 		).
-			Title("Repo version").
-			Description("Pick a release, tag, or ref for this ingest."),
+			Title("Artifact version").
+			Description("Pick a release, tag, or ref for this artifact ingest."),
 	).WithShowHelp(false).WithShowErrors(false)
 }
 
@@ -310,7 +310,7 @@ func (i *inspectVersionScreen) versionSelectionDescription() string {
 		return "Defaults to the latest semver tag."
 	}
 	if len(i.info.ModuleLatestOptions) > 1 {
-		return "Defaults to the latest tag for every module prefix in this repo."
+		return "Defaults to the latest tag for every module prefix in this source."
 	}
 	return "Defaults to the latest semver tag."
 }
@@ -345,7 +345,7 @@ func (i *inspectVersionScreen) buildCustomRefForm() {
 
 func (i *inspectVersionScreen) buildCommitForm() {
 	if len(i.commitOptions) == 0 && i.service != nil {
-		options, err := i.service.ResolveRepoCommits(context.Background(), i.plan.RepoURL, i.plan.RunID, i.plan.Branch, i.commitLimit)
+		options, err := i.service.ResolveRepoCommits(context.Background(), i.plan.SourceURL, i.plan.RunID, i.plan.Branch, i.commitLimit)
 		if err == nil {
 			i.commitOptions = append([]RepoCommitOption(nil), options...)
 		}
@@ -418,7 +418,7 @@ func (i *inspectVersionScreen) reloadBranchInfo(branch string) error {
 		i.commitOptions = append([]RepoCommitOption(nil), i.info.CommitOptions...)
 		return nil
 	}
-	info, err := i.service.ResolveRepoVersion(context.Background(), i.plan.RepoURL, i.plan.RunID, branch)
+	info, err := i.service.ResolveRepoVersion(context.Background(), i.plan.SourceURL, i.plan.RunID, branch)
 	if err != nil {
 		return err
 	}
@@ -688,7 +688,7 @@ func (i *inspectVersionScreen) handleCommit() (screen, tea.Cmd) {
 	case "more":
 		i.commitLimit += 5
 		if i.service != nil {
-			options, err := i.service.ResolveRepoCommits(context.Background(), i.plan.RepoURL, i.plan.RunID, i.plan.Branch, i.commitLimit)
+			options, err := i.service.ResolveRepoCommits(context.Background(), i.plan.SourceURL, i.plan.RunID, i.plan.Branch, i.commitLimit)
 			if err != nil {
 				resetCmd := i.resetForm()
 				return i, tea.Batch(

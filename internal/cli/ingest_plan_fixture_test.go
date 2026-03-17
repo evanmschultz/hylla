@@ -17,7 +17,7 @@ func TestResolveDiffBaseCommit_FixtureSemverRange(t *testing.T) {
 	repoRoot := testutil.FixtureRepoPath(t, "hylla-fixture-go")
 	from := testutil.FixtureRevParse(t, repoRoot, "v0.4.0")
 	to := testutil.FixtureRevParse(t, repoRoot, "v0.5.0")
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		LastStructuralCommit: from,
 		IngestSnapshotLedger: []core.SnapshotEntry{
 			{VersionInt: 4, Commit: from},
@@ -40,7 +40,7 @@ func TestResolveDiffBaseCommit_FixtureHashAfterSemver(t *testing.T) {
 	repoRoot := testutil.FixtureRepoPath(t, "hylla-fixture-go")
 	tagCommit := testutil.FixtureRevParse(t, repoRoot, "v0.5.0")
 	target := testutil.FixtureRevParse(t, repoRoot, "HEAD")
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		LastStructuralCommit: tagCommit,
 		IngestSnapshotLedger: []core.SnapshotEntry{
 			{VersionInt: 5, Commit: tagCommit},
@@ -64,7 +64,7 @@ func TestResolveDiffBaseCommit_FixtureBackfill(t *testing.T) {
 	ancestor := testutil.FixtureRevParse(t, repoRoot, "v0.4.0")
 	head := testutil.FixtureRevParse(t, repoRoot, "HEAD")
 	target := testutil.FixtureRevParse(t, repoRoot, "v0.5.0")
-	metadata := core.RepoMetadata{
+	metadata := core.ArtifactMetadata{
 		LastStructuralCommit: head,
 		IngestSnapshotLedger: []core.SnapshotEntry{
 			{VersionInt: 4, Commit: ancestor},

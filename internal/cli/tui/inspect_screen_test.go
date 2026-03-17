@@ -116,8 +116,8 @@ func TestInspectBuildSourcePlan_GitHubDoesNotRequireGraph(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildSourcePlan: %v", err)
 	}
-	if plan.RepoURL != "https://github.com/charmbracelet/fang.git" {
-		t.Fatalf("repo URL = %q, want canonical clone URL", plan.RepoURL)
+	if plan.SourceURL != "https://github.com/charmbracelet/fang.git" {
+		t.Fatalf("repo URL = %q, want canonical clone URL", plan.SourceURL)
 	}
 	if plan.GraphRef != "" {
 		t.Fatalf("expected source plan to omit graph ref, got %q", plan.GraphRef)
@@ -135,8 +135,8 @@ func TestInspectBuildSourcePlan_GitHubKnownRepoSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildSourcePlan: %v", err)
 	}
-	if plan.RepoURL != "https://github.com/acme/project.git" {
-		t.Fatalf("repo URL = %q, want canonical clone URL", plan.RepoURL)
+	if plan.SourceURL != "https://github.com/acme/project.git" {
+		t.Fatalf("repo URL = %q, want canonical clone URL", plan.SourceURL)
 	}
 }
 
@@ -154,8 +154,8 @@ func TestInspectBuildSourcePlan_GitHubKnownModeSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildSourcePlan: %v", err)
 	}
-	if plan.RepoURL != "https://github.com/acme/project.git" {
-		t.Fatalf("repo URL = %q, want canonical clone URL", plan.RepoURL)
+	if plan.SourceURL != "https://github.com/acme/project.git" {
+		t.Fatalf("repo URL = %q, want canonical clone URL", plan.SourceURL)
 	}
 }
 
@@ -512,9 +512,9 @@ func TestInspectScreen_HandleBack_RuntimeUsesHistory(t *testing.T) {
 	screen := &inspectScreen{
 		phase: inspectPhaseRuntime,
 		sourcePlan: InspectPlan{
-			RepoURL: "https://github.com/acme/project.git",
-			Branch:  "main",
-			Version: "v0.5.0",
+			SourceURL: "https://github.com/acme/project.git",
+			Branch:    "main",
+			Version:   "v0.5.0",
 		},
 	}
 	cmd, handled := screen.HandleBack()
@@ -654,7 +654,7 @@ func TestInspectBuildRuntimePlan_RequiresGraph(t *testing.T) {
 	screen := &inspectScreen{
 		service:    &stubService{},
 		phase:      inspectPhaseRuntime,
-		sourcePlan: InspectPlan{RepoURL: "https://github.com/charmbracelet/fang.git"},
+		sourcePlan: InspectPlan{SourceURL: "https://github.com/charmbracelet/fang.git"},
 	}
 	if _, err := screen.buildRuntimePlan(); err == nil {
 		t.Fatalf("expected missing graph error")
@@ -668,7 +668,7 @@ func TestInspectBuildRuntimePlan_BatchRejectsSpecificRef(t *testing.T) {
 		phase:    inspectPhaseRuntime,
 		graphRef: "local",
 		sourcePlan: InspectPlan{
-			RepoURL:       "https://github.com/charmbracelet/x.git",
+			SourceURL:     "https://github.com/charmbracelet/x.git",
 			BatchVersions: []string{"input/v0.3.7", "term/v0.2.2"},
 			Version:       "v0.1.0",
 		},
@@ -681,7 +681,7 @@ func TestInspectBuildRuntimePlan_BatchRejectsSpecificRef(t *testing.T) {
 // TestExpandBatchInspectPlans verifies batch selections become unique single-version plans.
 func TestExpandBatchInspectPlans(t *testing.T) {
 	plans, err := expandBatchInspectPlans(InspectPlan{
-		RepoURL:       "https://github.com/charmbracelet/x.git",
+		SourceURL:     "https://github.com/charmbracelet/x.git",
 		RunID:         "inspect-123",
 		BatchVersions: []string{"input/v0.3.7", "term/v0.2.2", "input/v0.3.7"},
 	})
@@ -712,7 +712,7 @@ func TestStartInspectSelection_BatchFocusesParent(t *testing.T) {
 		},
 	}
 	cmd := startInspectSelection(service, InspectPlan{
-		RepoURL:       "https://github.com/charmbracelet/x.git",
+		SourceURL:     "https://github.com/charmbracelet/x.git",
 		RunID:         "inspect-123",
 		BatchVersions: []string{"input/v0.3.7", "term/v0.2.2"},
 	})
@@ -746,7 +746,7 @@ func TestStartInspectSelection_BatchFailureShowsModal(t *testing.T) {
 		},
 	}
 	cmd := startInspectSelection(service, InspectPlan{
-		RepoURL:       "https://github.com/charmbracelet/x.git",
+		SourceURL:     "https://github.com/charmbracelet/x.git",
 		RunID:         "inspect-123",
 		BatchVersions: []string{"input/v0.3.7", "term/v0.2.2"},
 	})
@@ -767,7 +767,7 @@ func TestStartInspectSelection_BatchNilInstanceShowsModal(t *testing.T) {
 		},
 	}
 	cmd := startInspectSelection(service, InspectPlan{
-		RepoURL:       "https://github.com/charmbracelet/x.git",
+		SourceURL:     "https://github.com/charmbracelet/x.git",
 		RunID:         "inspect-123",
 		BatchVersions: []string{"input/v0.3.7", "term/v0.2.2"},
 	})
@@ -791,7 +791,7 @@ func TestInspectHandleRuntimeSubmit_BatchLatestForAll(t *testing.T) {
 		phase:    inspectPhaseRuntime,
 		graphRef: "local",
 		sourcePlan: InspectPlan{
-			RepoURL:       "https://github.com/charmbracelet/x.git",
+			SourceURL:     "https://github.com/charmbracelet/x.git",
 			BatchVersions: []string{"input/v0.3.7", "term/v0.2.2"},
 		},
 	}
@@ -846,7 +846,7 @@ func TestBatchInspectRunID_CollisionSafe(t *testing.T) {
 // TestStartInspectSelection_EmptyBatchSelectionShowsError verifies empty batch selections fail before any ingest starts.
 func TestStartInspectSelection_EmptyBatchSelectionShowsError(t *testing.T) {
 	cmd := startInspectSelection(&stubService{}, InspectPlan{
-		RepoURL:       "https://github.com/charmbracelet/x.git",
+		SourceURL:     "https://github.com/charmbracelet/x.git",
 		BatchVersions: []string{"", "   "},
 	})
 	if cmd == nil {

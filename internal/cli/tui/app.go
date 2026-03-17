@@ -47,7 +47,7 @@ const (
 	homeChoiceStartMCPDefault = "home:start-mcp-default"
 	// homeChoiceOpenInspect opens the ingest setup screen.
 	homeChoiceOpenInspect = "home:open-inspect"
-	// homeChoiceOpenRepoDelete opens the repo deletion flow.
+	// homeChoiceOpenRepoDelete opens the artifact deletion flow.
 	homeChoiceOpenRepoDelete = "home:open-repo-delete"
 	// homeChoiceOpenMCP opens process management in the unified workspace.
 	homeChoiceOpenMCP = "home:open-mcp"
@@ -923,8 +923,8 @@ func newHomeMenuModal(showStartupToggle bool) *modal {
 		{Label: "Start Dgraph + MCP (defaults)", Value: homeChoiceStartBothDefault},
 		{Label: "Start Dgraph (defaults)", Value: homeChoiceStartDgraphDefault},
 		{Label: "Start MCP (defaults)", Value: homeChoiceStartMCPDefault},
-		{Label: "Ingest a repo (inspect)", Value: homeChoiceOpenInspect},
-		{Label: "Remove an ingested repo", Value: homeChoiceOpenRepoDelete},
+		{Label: "Ingest a source (inspect)", Value: homeChoiceOpenInspect},
+		{Label: "Remove ingested artifact data", Value: homeChoiceOpenRepoDelete},
 		{Label: "Manage processes (workspace)", Value: homeChoiceOpenMCP},
 		{Label: "Start Dgraph (custom)", Value: homeChoiceOpenDgraph},
 		{Label: "View running instances (workspace)", Value: homeChoiceOpenStatus},

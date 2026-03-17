@@ -47,10 +47,10 @@ func TestService_Activate_BlocksPending(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 
-	ref := core.RepoRef{RepoID: "example.com/activation", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "example.com/activation", Branch: "main"}
 	now := time.Now().UTC()
 	task := core.IngestTask{
-		RepoRef:      ref,
+		ArtifactRef:  ref,
 		NodeDomain:   "code",
 		TargetID:     "example.com/activation/pkg/Hello",
 		VersionStart: 1,
@@ -64,7 +64,7 @@ func TestService_Activate_BlocksPending(t *testing.T) {
 	}
 
 	err = service.Activate(ctx, ActivateRequest{
-		RepoRef:      ref,
+		ArtifactRef:  ref,
 		RunID:        "run-1",
 		VersionStart: 1,
 		TargetCommit: "abc123",
@@ -74,7 +74,7 @@ func TestService_Activate_BlocksPending(t *testing.T) {
 		t.Fatalf("expected activation to be blocked by pending tasks")
 	}
 
-	if _, ok, err := storage.LoadRepoMetadata(ctx, ref); err != nil {
+	if _, ok, err := storage.LoadArtifactMetadata(ctx, ref); err != nil {
 		t.Fatalf("load metadata: %v", err)
 	} else if ok {
 		t.Fatalf("expected no metadata to be written on blocked activation")
@@ -104,7 +104,7 @@ func TestService_Activate_UpdatesMetadataAndClearsRunID(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 
-	ref := core.RepoRef{RepoID: "example.com/activation", Branch: "main"}
+	ref := core.ArtifactRef{ArtifactID: "example.com/activation", Branch: "main"}
 	versionStart := int64(2)
 	runID := "run-1"
 	_, _, blockID := seedStructuralActivation(t, ctx, storage, ref, runID, versionStart)
@@ -112,7 +112,7 @@ func TestService_Activate_UpdatesMetadataAndClearsRunID(t *testing.T) {
 	now := time.Now().UTC()
 	tasks := []core.IngestTask{
 		{
-			RepoRef:      ref,
+			ArtifactRef:  ref,
 			NodeDomain:   "code",
 			TargetID:     blockID,
 			VersionStart: versionStart,
@@ -127,7 +127,7 @@ func TestService_Activate_UpdatesMetadataAndClearsRunID(t *testing.T) {
 	}
 
 	if err := service.Activate(ctx, ActivateRequest{
-		RepoRef:      ref,
+		ArtifactRef:  ref,
 		RunID:        runID,
 		VersionStart: versionStart,
 		TargetCommit: "abc123",
@@ -136,7 +136,7 @@ func TestService_Activate_UpdatesMetadataAndClearsRunID(t *testing.T) {
 		t.Fatalf("activate: %v", err)
 	}
 
-	metadata, ok, err := storage.LoadRepoMetadata(ctx, ref)
+	metadata, ok, err := storage.LoadArtifactMetadata(ctx, ref)
 	if err != nil {
 		t.Fatalf("load metadata: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestService_Activate_UpdatesMetadataAndClearsRunID(t *testing.T) {
 		t.Fatalf("expected ledger snapshot %d, got %d", versionStart, metadata.SnapshotLedger[0].VersionInt)
 	}
 
-	index, ok, err := storage.LoadRepoIndex(ctx, ref.RepoID)
+	index, ok, err := storage.LoadArtifactIndex(ctx, ref.ArtifactID)
 	if err != nil {
 		t.Fatalf("load repo index: %v", err)
 	}
@@ -202,14 +202,14 @@ func TestService_CopyBranch_ClonesNodesAndMetadata(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 
-	source := core.RepoRef{RepoID: "example.com/activation", Branch: "main"}
-	target := core.RepoRef{RepoID: "example.com/activation", Branch: "dev"}
+	source := core.ArtifactRef{ArtifactID: "example.com/activation", Branch: "main"}
+	target := core.ArtifactRef{ArtifactID: "example.com/activation", Branch: "dev"}
 	versionStart := int64(3)
 	projectID, packageID, blockID := seedStructuralActivation(t, ctx, storage, source, "", versionStart)
 
 	now := time.Now().UTC()
-	if err := storage.UpsertRepoMetadata(ctx, core.RepoMetadata{
-		RepoRef:             source,
+	if err := storage.UpsertArtifactMetadata(ctx, core.ArtifactMetadata{
+		ArtifactRef:         source,
 		CurrentSnapshot:     versionStart,
 		TargetCommit:        "abc123",
 		LastProcessedCommit: "abc123",
@@ -222,12 +222,12 @@ func TestService_CopyBranch_ClonesNodesAndMetadata(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("upsert metadata: %v", err)
 	}
-	if err := storage.UpsertRepoIndex(ctx, core.RepoIndex{
-		RepoID:        source.RepoID,
+	if err := storage.UpsertArtifactIndex(ctx, core.ArtifactIndex{
+		ArtifactID:    source.ArtifactID,
 		DefaultBranch: source.Branch,
 		UpdatedAt:     now,
-		Branches: []core.RepoIndexBranch{{
-			RepoRef:             source,
+		Branches: []core.ArtifactIndexBranch{{
+			ArtifactRef:         source,
 			CurrentSnapshot:     versionStart,
 			LastProcessedCommit: "abc123",
 			TargetCommit:        "abc123",
@@ -259,15 +259,15 @@ func TestService_CopyBranch_ClonesNodesAndMetadata(t *testing.T) {
 		t.Fatalf("expected target package to contain block")
 	}
 
-	metadata, ok, err := storage.LoadRepoMetadata(ctx, target)
+	metadata, ok, err := storage.LoadArtifactMetadata(ctx, target)
 	if err != nil {
 		t.Fatalf("load target metadata: %v", err)
 	}
-	if !ok || metadata.RepoRef.String() != target.String() {
+	if !ok || metadata.ArtifactRef.String() != target.String() {
 		t.Fatalf("expected target metadata to exist")
 	}
 
-	index, ok, err := storage.LoadRepoIndex(ctx, source.RepoID)
+	index, ok, err := storage.LoadArtifactIndex(ctx, source.ArtifactID)
 	if err != nil {
 		t.Fatalf("load index: %v", err)
 	}
@@ -302,27 +302,27 @@ func TestService_DeleteBranch_RemovesNodesAndIndex(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 
-	mainRef := core.RepoRef{RepoID: "example.com/activation", Branch: "main"}
-	devRef := core.RepoRef{RepoID: "example.com/activation", Branch: "dev"}
+	mainRef := core.ArtifactRef{ArtifactID: "example.com/activation", Branch: "main"}
+	devRef := core.ArtifactRef{ArtifactID: "example.com/activation", Branch: "dev"}
 	versionStart := int64(4)
 	seedStructuralActivation(t, ctx, storage, mainRef, "", versionStart)
 	seedStructuralActivation(t, ctx, storage, devRef, "", versionStart)
 
 	now := time.Now().UTC()
-	if err := storage.UpsertRepoIndex(ctx, core.RepoIndex{
-		RepoID:        mainRef.RepoID,
+	if err := storage.UpsertArtifactIndex(ctx, core.ArtifactIndex{
+		ArtifactID:    mainRef.ArtifactID,
 		DefaultBranch: devRef.Branch,
 		UpdatedAt:     now,
-		Branches: []core.RepoIndexBranch{
+		Branches: []core.ArtifactIndexBranch{
 			{
-				RepoRef:             mainRef,
+				ArtifactRef:         mainRef,
 				CurrentSnapshot:     versionStart,
 				LastProcessedCommit: "c1",
 				TargetCommit:        "c1",
 				UpdatedAt:           now,
 			},
 			{
-				RepoRef:             devRef,
+				ArtifactRef:         devRef,
 				CurrentSnapshot:     versionStart,
 				LastProcessedCommit: "c1",
 				TargetCommit:        "c1",
@@ -340,13 +340,13 @@ func TestService_DeleteBranch_RemovesNodesAndIndex(t *testing.T) {
 	if count := countNodesByRef(t, client, devRef); count != 0 {
 		t.Fatalf("expected dev branch nodes deleted, found %d", count)
 	}
-	if _, ok, err := storage.LoadRepoMetadata(ctx, devRef); err != nil {
+	if _, ok, err := storage.LoadArtifactMetadata(ctx, devRef); err != nil {
 		t.Fatalf("load dev metadata: %v", err)
 	} else if ok {
 		t.Fatalf("expected dev metadata to be removed")
 	}
 
-	index, ok, err := storage.LoadRepoIndex(ctx, mainRef.RepoID)
+	index, ok, err := storage.LoadArtifactIndex(ctx, mainRef.ArtifactID)
 	if err != nil {
 		t.Fatalf("load index: %v", err)
 	}
@@ -390,17 +390,17 @@ func loadSchemaActivation(t *testing.T) string {
 }
 
 // seedStructuralActivation writes a minimal structural batch for activation tests.
-func seedStructuralActivation(t *testing.T, ctx context.Context, storage *dgraphstore.Storage, ref core.RepoRef, runID string, versionStart int64) (string, string, string) {
+func seedStructuralActivation(t *testing.T, ctx context.Context, storage *dgraphstore.Storage, ref core.ArtifactRef, runID string, versionStart int64) (string, string, string) {
 	t.Helper()
 
-	projectID := "project:" + ref.RepoID
-	packageID := fmt.Sprintf("%s/pkg", ref.RepoID)
-	blockID := fmt.Sprintf("%s/pkg/Hello", ref.RepoID)
+	projectID := "project:" + ref.ArtifactID
+	packageID := fmt.Sprintf("%s/pkg", ref.ArtifactID)
+	blockID := fmt.Sprintf("%s/pkg/Hello", ref.ArtifactID)
 	versionEnd := maxInt64Activation()
 	batch := core.StructuralBatch{
 		Projects: []core.Project{{
 			ID:                     projectID,
-			RepoRef:                ref,
+			ArtifactRef:            ref,
 			Version:                core.VersionInterval{Start: versionStart, End: versionEnd},
 			IntroducedVersion:      versionStart,
 			IntroducedCommit:       "c1",
@@ -416,7 +416,7 @@ func seedStructuralActivation(t *testing.T, ctx context.Context, storage *dgraph
 		Packages: []core.Package{{
 			ID:                     packageID,
 			ParentID:               projectID,
-			RepoRef:                ref,
+			ArtifactRef:            ref,
 			Version:                core.VersionInterval{Start: versionStart, End: versionEnd},
 			IntroducedVersion:      versionStart,
 			IntroducedCommit:       "c1",
@@ -431,7 +431,7 @@ func seedStructuralActivation(t *testing.T, ctx context.Context, storage *dgraph
 		Blocks: []core.Block{{
 			ID:                     blockID,
 			ParentID:               packageID,
-			RepoRef:                ref,
+			ArtifactRef:            ref,
 			Version:                core.VersionInterval{Start: versionStart, End: versionEnd},
 			IntroducedVersion:      versionStart,
 			IntroducedCommit:       "c1",
@@ -459,14 +459,14 @@ func seedStructuralActivation(t *testing.T, ctx context.Context, storage *dgraph
 	return projectID, packageID, blockID
 }
 
-// fetchUID looks up a node uid by repo_ref and id.
-func fetchUID(t *testing.T, client *dgraphstore.Client, ref core.RepoRef, id string) string {
+// fetchUID looks up a node uid by artifact_ref and id.
+func fetchUID(t *testing.T, client *dgraphstore.Client, ref core.ArtifactRef, id string) string {
 	t.Helper()
 
 	scopeFilter := activationScopeFilter(ref)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(%s AND eq(id, %q)) { uid }
-	}`, ref.RepoID, scopeFilter, id)
+		q(func: eq(artifact_ref, %q)) @filter(%s AND eq(id, %q)) { uid }
+	}`, ref.String(), scopeFilter, id)
 	raw, err := client.Query(context.Background(), query)
 	if err != nil {
 		t.Fatalf("query uid: %v", err)
@@ -486,15 +486,15 @@ func fetchUID(t *testing.T, client *dgraphstore.Client, ref core.RepoRef, id str
 }
 
 // fetchContainsIDs returns a set of child IDs for code.contains edges.
-func fetchContainsIDs(t *testing.T, client *dgraphstore.Client, ref core.RepoRef, id string) map[string]bool {
+func fetchContainsIDs(t *testing.T, client *dgraphstore.Client, ref core.ArtifactRef, id string) map[string]bool {
 	t.Helper()
 
 	scopeFilter := activationScopeFilter(ref)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(%s AND eq(id, %q)) {
+		q(func: eq(artifact_ref, %q)) @filter(%s AND eq(id, %q)) {
 			code.contains { id }
 		}
-	}`, ref.RepoID, scopeFilter, id)
+	}`, ref.String(), scopeFilter, id)
 	raw, err := client.Query(context.Background(), query)
 	if err != nil {
 		t.Fatalf("query contains: %v", err)
@@ -521,26 +521,26 @@ func fetchContainsIDs(t *testing.T, client *dgraphstore.Client, ref core.RepoRef
 	return found
 }
 
-// findBranch returns the branch entry matching the repo_ref.
-func findBranch(index core.RepoIndex, ref core.RepoRef) (core.RepoIndexBranch, bool) {
+// findBranch returns the branch entry matching the artifact_ref.
+func findBranch(index core.ArtifactIndex, ref core.ArtifactRef) (core.ArtifactIndexBranch, bool) {
 	for _, branch := range index.Branches {
-		if branch.RepoRef.String() == ref.String() {
+		if branch.ArtifactRef.String() == ref.String() {
 			return branch, true
 		}
 	}
-	return core.RepoIndexBranch{}, false
+	return core.ArtifactIndexBranch{}, false
 }
 
 // countRunIDNodes counts code nodes still tagged with run_id.
-func countRunIDNodes(t *testing.T, client *dgraphstore.Client, ref core.RepoRef, runID string) int {
+func countRunIDNodes(t *testing.T, client *dgraphstore.Client, ref core.ArtifactRef, runID string) int {
 	t.Helper()
 
 	scopeFilter := activationScopeFilter(ref)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(%s AND eq(run_id, %q) AND (type(code.Project) OR type(code.Package) OR type(code.Block))) {
+		q(func: eq(artifact_ref, %q)) @filter(%s AND eq(run_id, %q) AND (type(code.Project) OR type(code.Package) OR type(code.Block))) {
 			count(uid)
 		}
-	}`, ref.RepoID, scopeFilter, runID)
+	}`, ref.String(), scopeFilter, runID)
 	raw, err := client.Query(context.Background(), query)
 	if err != nil {
 		t.Fatalf("query run_id: %v", err)
@@ -559,16 +559,16 @@ func countRunIDNodes(t *testing.T, client *dgraphstore.Client, ref core.RepoRef,
 	return result.Q[0].Count
 }
 
-// countNodesByRef counts code nodes for a repo_ref.
-func countNodesByRef(t *testing.T, client *dgraphstore.Client, ref core.RepoRef) int {
+// countNodesByRef counts code nodes for a artifact_ref.
+func countNodesByRef(t *testing.T, client *dgraphstore.Client, ref core.ArtifactRef) int {
 	t.Helper()
 
 	scopeFilter := activationScopeFilter(ref)
 	query := fmt.Sprintf(`{
-		q(func: eq(repo_ref, %q)) @filter(%s AND (type(code.Project) OR type(code.Package) OR type(code.Block))) {
+		q(func: eq(artifact_ref, %q)) @filter(%s AND (type(code.Project) OR type(code.Package) OR type(code.Block))) {
 			count(uid)
 		}
-	}`, ref.RepoID, scopeFilter)
+	}`, ref.String(), scopeFilter)
 	raw, err := client.Query(context.Background(), query)
 	if err != nil {
 		t.Fatalf("query nodes: %v", err)
@@ -588,12 +588,11 @@ func countNodesByRef(t *testing.T, client *dgraphstore.Client, ref core.RepoRef)
 }
 
 // activationScopeFilter returns the repo/branch filter for activation test queries.
-func activationScopeFilter(ref core.RepoRef) string {
-	clauses := []string{fmt.Sprintf("eq(repo_ref, %q)", strings.TrimSpace(ref.RepoID))}
+func activationScopeFilter(ref core.ArtifactRef) string {
 	if branch := strings.TrimSpace(ref.Branch); branch != "" {
-		clauses = append(clauses, fmt.Sprintf("eq(branch, %q)", branch))
+		return fmt.Sprintf("eq(branch, %q)", branch)
 	}
-	return strings.Join(clauses, " AND ")
+	return "has(id)"
 }
 
 // maxInt64Activation returns the max int64 sentinel for open intervals.

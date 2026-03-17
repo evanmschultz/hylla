@@ -123,7 +123,7 @@ var startInspectRunForBatch = func(s *tuiService, ctx context.Context, plan tui.
 }
 
 // errPlannerRepoOverviewNeedsRepoList signals repo.overview expansion requires prior repo.list evidence.
-var errPlannerRepoOverviewNeedsRepoList = errors.New("hylla.repo.overview requires repo_ref from prior hylla.repo.list output")
+var errPlannerRepoOverviewNeedsRepoList = errors.New("hylla.artifact.overview requires artifact_ref from prior hylla.artifact.list output")
 
 // summaryStreamingPort describes enrichment providers that can stream text deltas.
 type summaryStreamingPort interface {
@@ -1081,12 +1081,12 @@ type mcpToolExecutionRecord struct {
 	Error     string         `json:"error,omitempty"`
 }
 
-// mcpRepoListRow captures one repo row returned by hylla.repo.list for direct answers.
+// mcpRepoListRow captures one repo row returned by hylla.artifact.list for direct answers.
 type mcpRepoListRow struct {
-	InstanceID string
-	GraphRef   string
-	RepoRef    string
-	Source     string
+	InstanceID  string
+	GraphRef    string
+	ArtifactRef string
+	Source      string
 }
 
 // runMCPToolLoop executes iterative MCP tool planning and calls until the model returns a final answer.
@@ -1281,7 +1281,7 @@ func (s *tuiService) runMCPToolLoop(
 				}
 				recoveryCall := mcpToolCallPlan{
 					InstanceID: call.InstanceID,
-					ToolName:   "hylla.repo.list",
+					ToolName:   "hylla.artifact.list",
 					Arguments:  recoveryArgs,
 				}
 				recoveryInstanceID := strings.TrimSpace(recoveryCall.InstanceID)
@@ -1291,15 +1291,15 @@ func (s *tuiService) runMCPToolLoop(
 				emitProgress(
 					step,
 					"tool_call_start",
-					fmt.Sprintf("running %s.hylla.repo.list (auto-recovery)", recoveryInstanceID),
+					fmt.Sprintf("running %s.hylla.artifact.list (auto-recovery)", recoveryInstanceID),
 					recoveryInstanceID,
-					"hylla.repo.list",
+					"hylla.artifact.list",
 				)
 				recoveryOutput, recoveryErr := s.executeMCPToolCall(ctx, sessions, recoveryCall)
 				recoveryRecord := mcpToolExecutionRecord{
 					Step:      step,
 					Instance:  strings.TrimSpace(recoveryCall.InstanceID),
-					ToolName:  "hylla.repo.list",
+					ToolName:  "hylla.artifact.list",
 					Arguments: cloneMCPArguments(recoveryArgs),
 					Output:    truncateMCPToolOutput(recoveryOutput, tuiMCPChatToolOutputLimit),
 				}
@@ -1309,12 +1309,12 @@ func (s *tuiService) runMCPToolLoop(
 					emitProgress(
 						step,
 						"tool_call_error",
-						fmt.Sprintf("%s.hylla.repo.list failed (%s)", recoveryInstanceID, recoveryErr.Error()),
+						fmt.Sprintf("%s.hylla.artifact.list failed (%s)", recoveryInstanceID, recoveryErr.Error()),
 						recoveryInstanceID,
-						"hylla.repo.list",
+						"hylla.artifact.list",
 					)
 					plannerFeedback = fmt.Sprintf(
-						"Invalid tool call: %v. Automatic hylla.repo.list recovery failed: %v. Return corrected planner JSON.",
+						"Invalid tool call: %v. Automatic hylla.artifact.list recovery failed: %v. Return corrected planner JSON.",
 						expandErr,
 						recoveryErr,
 					)
@@ -1325,9 +1325,9 @@ func (s *tuiService) runMCPToolLoop(
 				emitProgress(
 					step,
 					"tool_call_done",
-					fmt.Sprintf("completed %s.hylla.repo.list (auto-recovery)", recoveryInstanceID),
+					fmt.Sprintf("completed %s.hylla.artifact.list (auto-recovery)", recoveryInstanceID),
 					recoveryInstanceID,
-					"hylla.repo.list",
+					"hylla.artifact.list",
 				)
 				recoverySignature := plannerToolCallSignature(recoveryCall)
 				if _, exists := seenCallSignatures[recoverySignature]; !exists {
@@ -1470,16 +1470,17 @@ func appendMCPHistoryRecord(history *[]mcpToolExecutionRecord, record mcpToolExe
 	*history = append(*history, record)
 }
 
-// decodeRepoListRowsFromToolResult extracts repo rows from hylla.repo.list tool output.
+// decodeRepoListRowsFromToolResult extracts artifact rows from hylla.artifact.list tool output.
 func decodeRepoListRowsFromToolResult(result *mcp.CallToolResult, fallbackGraphRef string, instanceID string) []mcpRepoListRow {
 	type repoRow struct {
-		GraphRef string `json:"graph_ref"`
-		RepoRef  string `json:"repo_ref"`
-		Source   string `json:"source"`
+		GraphRef    string `json:"graph_ref"`
+		ArtifactRef string `json:"artifact_ref"`
+		Source      string `json:"source"`
 	}
 	type payload struct {
-		GraphRef string    `json:"graph_ref"`
-		Repos    []repoRow `json:"repos"`
+		GraphRef  string    `json:"graph_ref"`
+		Artifacts []repoRow `json:"artifacts"`
+		Repos     []repoRow `json:"repos"`
 	}
 	decode := func(raw []byte) []mcpRepoListRow {
 		var parsed payload
@@ -1493,9 +1494,13 @@ func decodeRepoListRowsFromToolResult(result *mcp.CallToolResult, fallbackGraphR
 		if graphRef == "" {
 			graphRef = strings.TrimSpace(fallbackGraphRef)
 		}
-		rows := make([]mcpRepoListRow, 0, len(parsed.Repos))
-		for _, repo := range parsed.Repos {
-			repoRef := strings.TrimSpace(repo.RepoRef)
+		items := parsed.Artifacts
+		if len(items) == 0 {
+			items = parsed.Repos
+		}
+		rows := make([]mcpRepoListRow, 0, len(items))
+		for _, repo := range items {
+			repoRef := strings.TrimSpace(repo.ArtifactRef)
 			if repoRef == "" {
 				continue
 			}
@@ -1504,10 +1509,10 @@ func decodeRepoListRowsFromToolResult(result *mcp.CallToolResult, fallbackGraphR
 				rowGraphRef = graphRef
 			}
 			rows = append(rows, mcpRepoListRow{
-				InstanceID: instanceID,
-				GraphRef:   rowGraphRef,
-				RepoRef:    repoRef,
-				Source:     strings.TrimSpace(repo.Source),
+				InstanceID:  instanceID,
+				GraphRef:    rowGraphRef,
+				ArtifactRef: repoRef,
+				Source:      strings.TrimSpace(repo.Source),
 			})
 		}
 		return rows
@@ -1536,20 +1541,21 @@ func decodeRepoListRowsFromToolResult(result *mcp.CallToolResult, fallbackGraphR
 	return decode(raw)
 }
 
-// decodeRepoListRowsFromText extracts repo rows from serialized tool history output.
+// decodeRepoListRowsFromText extracts artifact rows from serialized tool history output.
 func decodeRepoListRowsFromText(raw string, fallbackGraphRef string, instanceID string) []mcpRepoListRow {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}
 	type repoRow struct {
-		GraphRef string `json:"graph_ref"`
-		RepoRef  string `json:"repo_ref"`
-		Source   string `json:"source"`
+		GraphRef    string `json:"graph_ref"`
+		ArtifactRef string `json:"artifact_ref"`
+		Source      string `json:"source"`
 	}
 	type payload struct {
-		GraphRef string    `json:"graph_ref"`
-		Repos    []repoRow `json:"repos"`
+		GraphRef  string    `json:"graph_ref"`
+		Artifacts []repoRow `json:"artifacts"`
+		Repos     []repoRow `json:"repos"`
 	}
 	rows := make([]mcpRepoListRow, 0)
 	for _, candidate := range plannerJSONCandidates(raw) {
@@ -1561,8 +1567,12 @@ func decodeRepoListRowsFromText(raw string, fallbackGraphRef string, instanceID 
 		if graphRef == "" || strings.EqualFold(graphRef, "all") {
 			graphRef = strings.TrimSpace(fallbackGraphRef)
 		}
-		for _, repo := range parsed.Repos {
-			repoRef := strings.TrimSpace(repo.RepoRef)
+		items := parsed.Artifacts
+		if len(items) == 0 {
+			items = parsed.Repos
+		}
+		for _, repo := range items {
+			repoRef := strings.TrimSpace(repo.ArtifactRef)
 			if repoRef == "" {
 				continue
 			}
@@ -1571,30 +1581,30 @@ func decodeRepoListRowsFromText(raw string, fallbackGraphRef string, instanceID 
 				rowGraphRef = graphRef
 			}
 			rows = append(rows, mcpRepoListRow{
-				InstanceID: instanceID,
-				GraphRef:   rowGraphRef,
-				RepoRef:    repoRef,
-				Source:     strings.TrimSpace(repo.Source),
+				InstanceID:  instanceID,
+				GraphRef:    rowGraphRef,
+				ArtifactRef: repoRef,
+				Source:      strings.TrimSpace(repo.Source),
 			})
 		}
 	}
 	return rows
 }
 
-// repoRefsFromToolHistory returns deduped repo refs from prior hylla.repo.list records.
+// repoRefsFromToolHistory returns deduped repo refs from prior hylla.artifact.list records.
 func repoRefsFromToolHistory(history []mcpToolExecutionRecord, instanceID string, graphRef string) []string {
 	graphRef = strings.TrimSpace(graphRef)
 	repoRefs := make([]string, 0)
 	seen := map[string]struct{}{}
 	for _, record := range history {
-		if strings.TrimSpace(record.ToolName) != "hylla.repo.list" {
+		if strings.TrimSpace(record.ToolName) != "hylla.artifact.list" {
 			continue
 		}
 		if strings.TrimSpace(instanceID) != "" && strings.TrimSpace(record.Instance) != strings.TrimSpace(instanceID) {
 			continue
 		}
 		for _, row := range decodeRepoListRowsFromText(record.Output, graphRef, record.Instance) {
-			if row.RepoRef == "" {
+			if row.ArtifactRef == "" {
 				continue
 			}
 			if graphRef != "" && !strings.EqualFold(graphRef, "all") {
@@ -1603,7 +1613,7 @@ func repoRefsFromToolHistory(history []mcpToolExecutionRecord, instanceID string
 					continue
 				}
 			}
-			key := strings.TrimSpace(row.RepoRef)
+			key := strings.TrimSpace(row.ArtifactRef)
 			if key == "" {
 				continue
 			}
@@ -1621,11 +1631,11 @@ func repoRefsFromToolHistory(history []mcpToolExecutionRecord, instanceID string
 // expandPlannerToolCall rewrites dependent planner calls into safe executable call sets.
 func expandPlannerToolCall(call mcpToolCallPlan, history []mcpToolExecutionRecord) ([]mcpToolCallPlan, error) {
 	toolName := strings.TrimSpace(call.ToolName)
-	if toolName != "hylla.repo.overview" {
+	if toolName != "hylla.artifact.overview" {
 		return []mcpToolCallPlan{call}, nil
 	}
 	args := cloneMCPArguments(call.Arguments)
-	repoRef := strings.TrimSpace(mcpToolArgString(args, "repo_ref"))
+	repoRef := strings.TrimSpace(mcpToolArgString(args, "artifact_ref"))
 	graphRef := strings.TrimSpace(mcpToolArgString(args, "graph_ref"))
 	if repoRef != "" && !strings.EqualFold(repoRef, "all") {
 		return []mcpToolCallPlan{call}, nil
@@ -1637,7 +1647,7 @@ func expandPlannerToolCall(call mcpToolCallPlan, history []mcpToolExecutionRecor
 	expanded := make([]mcpToolCallPlan, 0, len(repoRefs))
 	for _, discoveredRepo := range repoRefs {
 		nextArgs := cloneMCPArguments(args)
-		nextArgs["repo_ref"] = discoveredRepo
+		nextArgs["artifact_ref"] = discoveredRepo
 		expanded = append(expanded, mcpToolCallPlan{
 			InstanceID: call.InstanceID,
 			ToolName:   call.ToolName,
@@ -2272,11 +2282,11 @@ func buildMCPPlannerPrompt(
 		"If required evidence is missing, call tools directly; do not ask the user for permission.",
 		"If the user asks what tools are available, answer directly from available_tools.",
 		"If the user asks what graphs are configured, call hylla.graph.list unless tool_execution_history already has current graph.list output.",
-		"If the user asks to list repos in the graph/DB, call hylla.repo.list (not hylla.search with wildcard queries).",
-		"If the user asks what those repos do, call hylla.repo.overview for each repo_ref returned by hylla.repo.list.",
-		"Never call hylla.repo.overview without repo_ref.",
-		"If the user asks for all repos, use repo_ref=\"all\" only after hylla.repo.list has provided repo refs.",
-		"Do not ask the user for repo_ref when hylla.repo.list can discover repos.",
+		"If the user asks to list repos in the graph/DB, call hylla.artifact.list (not hylla.search with wildcard queries).",
+		"If the user asks what those repos do, call hylla.artifact.overview for each artifact_ref returned by hylla.artifact.list.",
+		"Never call hylla.artifact.overview without artifact_ref.",
+		"If the user asks for all repos, use artifact_ref=\"all\" only after hylla.artifact.list has provided repo refs.",
+		"Do not ask the user for artifact_ref when hylla.artifact.list can discover repos.",
 		"For every graph-scoped tool call, set arguments.graph_ref explicitly.",
 		"Use arguments.graph_ref=\"all\" when the request requires selected-graph fanout.",
 		"When the user asks what repos/codebases do, answer with short purpose statements, not raw metadata dumps.",
@@ -2407,7 +2417,7 @@ func plannerFinalResponseNeedsRetry(response string) bool {
 		"no additional tool calls are needed",
 		"no further mcp tool calls needed",
 		"use existing hylla.graph.list output",
-		"use existing hylla.repo.list output",
+		"use existing hylla.artifact.list output",
 		"no further tool calls needed",
 	}
 	for _, fragment := range placeholderFragments {
@@ -2704,7 +2714,7 @@ func executeMCPToolCallAcrossGraphs(
 	perGraph := make([]perGraphSummary, 0, len(graphRefs))
 	var callErrs []string
 
-	if toolName == "hylla.repo.list" {
+	if toolName == "hylla.artifact.list" {
 		allRows := make([]mcpRepoListRow, 0)
 		totalRaw := 0
 		for _, graphRef := range graphRefs {
@@ -2738,7 +2748,7 @@ func executeMCPToolCallAcrossGraphs(
 		deduped := make([]mcpRepoListRow, 0, len(allRows))
 		seen := map[string]struct{}{}
 		for _, row := range allRows {
-			key := strings.TrimSpace(row.RepoRef)
+			key := strings.TrimSpace(row.ArtifactRef)
 			if key == "" {
 				continue
 			}
@@ -2752,20 +2762,20 @@ func executeMCPToolCallAcrossGraphs(
 			if deduped[i].GraphRef != deduped[j].GraphRef {
 				return deduped[i].GraphRef < deduped[j].GraphRef
 			}
-			return deduped[i].RepoRef < deduped[j].RepoRef
+			return deduped[i].ArtifactRef < deduped[j].ArtifactRef
 		})
 
 		type repoRow struct {
-			GraphRef string `json:"graph_ref"`
-			RepoRef  string `json:"repo_ref"`
-			Source   string `json:"source,omitempty"`
+			GraphRef    string `json:"graph_ref"`
+			ArtifactRef string `json:"artifact_ref"`
+			Source      string `json:"source,omitempty"`
 		}
 		repos := make([]repoRow, 0, len(deduped))
 		for _, row := range deduped {
 			repos = append(repos, repoRow{
-				GraphRef: strings.TrimSpace(row.GraphRef),
-				RepoRef:  strings.TrimSpace(row.RepoRef),
-				Source:   strings.TrimSpace(row.Source),
+				GraphRef:    strings.TrimSpace(row.GraphRef),
+				ArtifactRef: strings.TrimSpace(row.ArtifactRef),
+				Source:      strings.TrimSpace(row.Source),
 			})
 		}
 		payload := map[string]any{
@@ -2940,9 +2950,9 @@ func cloneMCPArguments(args map[string]any) map[string]any {
 
 // mcpKeywordSearchHit captures the minimal fields needed for graph-chat follow-up calls.
 type mcpKeywordSearchHit struct {
-	GraphRef string
-	RepoRef  string
-	NodeID   string
+	GraphRef    string
+	ArtifactRef string
+	NodeID      string
 }
 
 // collectMCPToolContext gathers keyword hits and follow-up MCP evidence per selected server.
@@ -2997,9 +3007,9 @@ func (s *tuiService) collectMCPToolContext(ctx context.Context, instanceIDs []st
 				seenRepoRefs := map[string]struct{}{}
 				for _, target := range targets {
 					nodeArgs := map[string]any{
-						"repo_ref": target.RepoRef,
-						"node_id":  target.NodeID,
-						"limit":    tuiMCPChatNodeFullLimit,
+						"artifact_ref": target.ArtifactRef,
+						"node_id":      target.NodeID,
+						"limit":        tuiMCPChatNodeFullLimit,
 					}
 					if strings.TrimSpace(target.GraphRef) != "" {
 						nodeArgs["graph_ref"] = target.GraphRef
@@ -3016,13 +3026,13 @@ func (s *tuiService) collectMCPToolContext(ctx context.Context, instanceIDs []st
 						continue
 					}
 					perGraphSections = append(perGraphSections, formatMCPToolSection("hylla.node.full", map[string]string{
-						"graph_ref": fallbackText(target.GraphRef, graphLabel),
-						"repo_ref":  target.RepoRef,
-						"node_id":   target.NodeID,
+						"graph_ref":    fallbackText(target.GraphRef, graphLabel),
+						"artifact_ref": target.ArtifactRef,
+						"node_id":      target.NodeID,
 					}, nodeRendered))
-					if _, exists := seenRepoRefs[target.RepoRef]; !exists && len(collectedRepoRefs) < tuiMCPChatRepoOverviewTargets {
-						seenRepoRefs[target.RepoRef] = struct{}{}
-						collectedRepoRefs = append(collectedRepoRefs, target.RepoRef)
+					if _, exists := seenRepoRefs[target.ArtifactRef]; !exists && len(collectedRepoRefs) < tuiMCPChatRepoOverviewTargets {
+						seenRepoRefs[target.ArtifactRef] = struct{}{}
+						collectedRepoRefs = append(collectedRepoRefs, target.ArtifactRef)
 					}
 				}
 
@@ -3038,27 +3048,27 @@ func (s *tuiService) collectMCPToolContext(ctx context.Context, instanceIDs []st
 				}
 				for _, repoRef := range collectedRepoRefs {
 					overviewArgs := map[string]any{
-						"repo_ref":        repoRef,
+						"artifact_ref":    repoRef,
 						"limit":           tuiMCPChatRepoOverviewLimit,
 						"include_summary": true,
 					}
 					if graphArg != "" {
 						overviewArgs["graph_ref"] = graphArg
 					}
-					_, overviewRendered, err := s.callMCPTool(ctx, client, instanceID, "hylla.repo.overview", overviewArgs)
+					_, overviewRendered, err := s.callMCPTool(ctx, client, instanceID, "hylla.artifact.overview", overviewArgs)
 					if err != nil {
 						s.logWarn(
 							"tui mcp chat optional tool call failed",
 							"instance_id", instanceID,
-							"tool", "hylla.repo.overview",
-							"repo_ref", repoRef,
+							"tool", "hylla.artifact.overview",
+							"artifact_ref", repoRef,
 							"err", err,
 						)
 						continue
 					}
-					perGraphSections = append(perGraphSections, formatMCPToolSection("hylla.repo.overview", map[string]string{
-						"graph_ref": graphLabel,
-						"repo_ref":  repoRef,
+					perGraphSections = append(perGraphSections, formatMCPToolSection("hylla.artifact.overview", map[string]string{
+						"graph_ref":    graphLabel,
+						"artifact_ref": repoRef,
 					}, overviewRendered))
 				}
 
@@ -3161,7 +3171,7 @@ func selectNodeFullTargets(result *mcp.CallToolResult, fallbackGraphRef string, 
 	targets := make([]mcpKeywordSearchHit, 0, limit)
 	for _, hit := range hits {
 		nodeID := strings.TrimSpace(hit.NodeID)
-		repoRef := strings.TrimSpace(hit.RepoRef)
+		repoRef := strings.TrimSpace(hit.ArtifactRef)
 		if nodeID == "" || repoRef == "" {
 			continue
 		}
@@ -3175,9 +3185,9 @@ func selectNodeFullTargets(result *mcp.CallToolResult, fallbackGraphRef string, 
 		}
 		seen[key] = struct{}{}
 		targets = append(targets, mcpKeywordSearchHit{
-			GraphRef: graphRef,
-			RepoRef:  repoRef,
-			NodeID:   nodeID,
+			GraphRef:    graphRef,
+			ArtifactRef: repoRef,
+			NodeID:      nodeID,
 		})
 		if len(targets) >= limit {
 			break
@@ -3195,7 +3205,7 @@ func extractRepoRefsFromKeywordResults(result *mcp.CallToolResult, limit int) []
 	repoRefs := make([]string, 0, limit)
 	seen := map[string]struct{}{}
 	for _, hit := range hits {
-		repoRef := strings.TrimSpace(hit.RepoRef)
+		repoRef := strings.TrimSpace(hit.ArtifactRef)
 		if repoRef == "" {
 			continue
 		}
@@ -3217,8 +3227,8 @@ func decodeKeywordSearchHits(result *mcp.CallToolResult) []mcpKeywordSearchHit {
 		return nil
 	}
 	type keywordResult struct {
-		ID      string `json:"id"`
-		RepoRef string `json:"repo_ref"`
+		ID          string `json:"id"`
+		ArtifactRef string `json:"artifact_ref"`
 	}
 	type keywordEnvelope struct {
 		GraphRef string          `json:"graph_ref"`
@@ -3235,9 +3245,9 @@ func decodeKeywordSearchHits(result *mcp.CallToolResult) []mcpKeywordSearchHit {
 		}
 		for _, item := range payload.Results {
 			out = append(out, mcpKeywordSearchHit{
-				GraphRef: strings.TrimSpace(payload.GraphRef),
-				RepoRef:  strings.TrimSpace(item.RepoRef),
-				NodeID:   strings.TrimSpace(item.ID),
+				GraphRef:    strings.TrimSpace(payload.GraphRef),
+				ArtifactRef: strings.TrimSpace(item.ArtifactRef),
+				NodeID:      strings.TrimSpace(item.ID),
 			})
 		}
 	}
@@ -3586,7 +3596,7 @@ func (s *tuiService) startInspectRun(ctx context.Context, plan tui.InspectPlan, 
 			return
 		}
 		options = resolvedOptions
-		s.logInfo("tui inspect start requested", "repo_dir", options.RepoDir, "repo_url", options.RepoURL, "graph_ref", options.GraphRef, "enrich", options.Enrich, "run_id", options.RunID, "ref", options.Ref, "version", options.Version)
+		s.logInfo("tui inspect start requested", "source_dir", options.SourceDir, "source_url", options.SourceURL, "graph_ref", options.GraphRef, "enrich", options.Enrich, "run_id", options.RunID, "ref", options.Ref, "version", options.Version)
 		err = runner.runInspectWithOptions(inspectCtx, options)
 		if errors.Is(err, context.Canceled) {
 			log.Info("ingest run canceled", "run_id", options.RunID)
@@ -3981,11 +3991,11 @@ func inspectProcessTitle(plan tui.InspectPlan) string {
 // inspectProcessRepoLabel derives one repo/module label for process titles and
 // batch lifecycle logging.
 func inspectProcessRepoLabel(plan tui.InspectPlan) string {
-	if repoID := strings.TrimSpace(plan.Advanced.RepoID); repoID != "" {
+	if repoID := strings.TrimSpace(plan.Advanced.ArtifactID); repoID != "" {
 		return repoID
 	}
 	base := ""
-	if repoURL := strings.TrimSpace(plan.RepoURL); repoURL != "" {
+	if repoURL := strings.TrimSpace(plan.SourceURL); repoURL != "" {
 		if repo, err := parseGitHubRepoURL(repoURL); err == nil {
 			base = "github.com/" + repo.Owner + "/" + repo.Name
 		} else {
@@ -3993,7 +4003,7 @@ func inspectProcessRepoLabel(plan tui.InspectPlan) string {
 		}
 	}
 	if base == "" {
-		base = strings.TrimSpace(plan.RepoDir)
+		base = strings.TrimSpace(plan.SourceDir)
 	}
 	if base == "" {
 		return ""
@@ -4014,16 +4024,16 @@ func inspectProcessRepoLabel(plan tui.InspectPlan) string {
 
 // inspectBatchRepoLabel derives one stable repo label for parent batch logs and process titles.
 func inspectBatchRepoLabel(plan tui.InspectPlan) string {
-	if repoID := strings.TrimSpace(plan.Advanced.RepoID); repoID != "" {
+	if repoID := strings.TrimSpace(plan.Advanced.ArtifactID); repoID != "" {
 		return repoID
 	}
-	if repoURL := strings.TrimSpace(plan.RepoURL); repoURL != "" {
+	if repoURL := strings.TrimSpace(plan.SourceURL); repoURL != "" {
 		if repo, err := parseGitHubRepoURL(repoURL); err == nil {
 			return repo.Owner + "/" + repo.Name
 		}
 		return repoURL
 	}
-	if repoDir := strings.TrimSpace(plan.RepoDir); repoDir != "" {
+	if repoDir := strings.TrimSpace(plan.SourceDir); repoDir != "" {
 		return repoDir
 	}
 	return "repo"
@@ -4166,7 +4176,7 @@ func isDismissableInspectStatus(status string) bool {
 
 // resolveInspectRepoSelection fills inspect options that require a concrete repo selection before launch.
 func (s *tuiService) resolveInspectRepoSelection(ctx context.Context, options inspectOptions) (inspectOptions, error) {
-	repoURL := strings.TrimSpace(options.RepoURL)
+	repoURL := strings.TrimSpace(options.SourceURL)
 	if repoURL == "" {
 		return options, nil
 	}
@@ -4185,10 +4195,10 @@ func (s *tuiService) resolveInspectRepoSelection(ctx context.Context, options in
 		return options, nil
 	}
 	source, err := resolveRepoSourceForInspectStart(repoSourceOptions{
-		RepoURL: repoURL,
-		RunID:   options.RunID,
-		TempDir: resolveIngestTempBase(s.runner.config),
-		Ctx:     ctx,
+		SourceURL: repoURL,
+		RunID:     options.RunID,
+		TempDir:   resolveIngestTempBase(s.runner.config),
+		Ctx:       ctx,
 	})
 	if err != nil {
 		return options, err
@@ -4298,25 +4308,25 @@ func (s *tuiService) ResolveRepoVersion(ctx context.Context, repoURL string, run
 	if s == nil || s.runner == nil {
 		return tui.RepoVersionOptions{}, fmt.Errorf("tui service is not initialized")
 	}
-	s.logDebug("tui resolve repo version", "repo_url", repoURL, "run_id", runID, "branch", branch)
+	s.logDebug("tui resolve repo version", "source_url", repoURL, "run_id", runID, "branch", branch)
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
 		runID = fmt.Sprintf("inspect-%s", time.Now().UTC().Format("20060102T150405Z"))
 	}
 	source, err := resolveRepoSource(repoSourceOptions{
-		RepoURL: strings.TrimSpace(repoURL),
-		RunID:   runID,
-		TempDir: resolveIngestTempBase(s.runner.config),
-		Ctx:     ctx,
+		SourceURL: strings.TrimSpace(repoURL),
+		RunID:     runID,
+		TempDir:   resolveIngestTempBase(s.runner.config),
+		Ctx:       ctx,
 	})
 	if err != nil {
 		return tui.RepoVersionOptions{}, err
 	}
 	latestRelease := ""
-	if source.RepoURL != "" {
+	if source.SourceURL != "" {
 		release, err := latestGitHubRelease(ctx, source.Owner, source.Name)
 		if err != nil {
-			s.logWarn("github latest release lookup failed", "err", err, "repo_url", source.RepoURL)
+			s.logWarn("github latest release lookup failed", "err", err, "source_url", source.SourceURL)
 		} else {
 			latestRelease = release
 		}
@@ -4392,8 +4402,8 @@ func (s *tuiService) KnownGitHubRepoInputs(ctx context.Context) ([]tui.KnownGitH
 		return raw
 	}
 	query := `{
-  indexes(func: type(repo.Index)) { repo_id default_branch }
-  metadata(func: type(repo.Metadata)) { repo_id branch }
+  indexes(func: type(artifact.Index)) { artifact_id default_branch }
+  metadata(func: type(artifact.Metadata)) { artifact_id branch }
 }`
 	raw, err := s.runner.storage.Query(ctx, query, nil)
 	if err != nil {
@@ -4409,14 +4419,14 @@ func (s *tuiService) KnownGitHubRepoInputs(ctx context.Context) ([]tui.KnownGitH
 	}
 	type knownRepoCandidate struct {
 		option   tui.KnownGitHubRepoOption // option is the picker row persisted for one repo identity.
-		priority int                       // priority prefers repo.Index rows over metadata/fallback rows.
+		priority int                       // priority prefers artifact.Index rows over metadata/fallback rows.
 	}
 	candidates := map[string]knownRepoCandidate{}
 	sourcePriority := func(source string) int {
 		switch strings.TrimSpace(source) {
-		case "repo.Index":
+		case "artifact.Index":
 			return 3
-		case "repo.Metadata":
+		case "artifact.Metadata":
 			return 2
 		default:
 			return 1
@@ -4438,7 +4448,7 @@ func (s *tuiService) KnownGitHubRepoInputs(ctx context.Context) ([]tui.KnownGitH
 		if ok {
 			display = input
 		} else {
-			display = fmt.Sprintf("%s (non-GitHub repo_id)", repoID)
+			display = fmt.Sprintf("%s (non-GitHub artifact_id)", repoID)
 		}
 		if !ok {
 			// Preserve non-GitHub rows in picker visibility using canonical repo identity only.
@@ -4462,14 +4472,14 @@ func (s *tuiService) KnownGitHubRepoInputs(ctx context.Context) ([]tui.KnownGitH
 		candidates[key] = candidate
 	}
 	for _, row := range result.Indexes {
-		appendOption(row.RepoID, "repo.Index")
+		appendOption(row.ArtifactID, "artifact.Index")
 	}
 	for _, row := range result.Metadata {
-		appendOption(row.RepoID, "repo.Metadata")
+		appendOption(row.ArtifactID, "artifact.Metadata")
 	}
 	if len(candidates) <= 1 {
 		fallbackQuery := `{
-  refs(func: has(repo_id)) { repo_id branch default_branch }
+  refs(func: has(artifact_id)) { artifact_id branch default_branch }
 }`
 		fallbackRaw, fallbackErr := s.runner.storage.Query(ctx, fallbackQuery, nil)
 		if fallbackErr == nil {
@@ -4479,7 +4489,7 @@ func (s *tuiService) KnownGitHubRepoInputs(ctx context.Context) ([]tui.KnownGitH
 			}
 			if err := json.Unmarshal(fallbackRaw, &fallback); err == nil {
 				for _, row := range fallback.Refs {
-					appendOption(row.RepoID, "repo.Any")
+					appendOption(row.ArtifactID, "repo.Any")
 				}
 			}
 		}
@@ -4511,8 +4521,8 @@ func (s *tuiService) RepoDeleteOptions(ctx context.Context) ([]tui.RepoDeleteOpt
 		return nil, nil
 	}
 	query := `{
-  indexes(func: type(repo.Index)) { repo_id default_branch index_json }
-  metadata(func: type(repo.Metadata)) { repo_id branch }
+  indexes(func: type(artifact.Index)) { artifact_id default_branch index_json }
+  metadata(func: type(artifact.Metadata)) { artifact_id branch }
 }`
 	raw, err := s.runner.storage.Query(ctx, query, nil)
 	if err != nil {
@@ -4540,8 +4550,8 @@ func (s *tuiService) RepoDeleteOptions(ctx context.Context) ([]tui.RepoDeleteOpt
 				display = input
 			}
 			entry = &tui.RepoDeleteOption{
-				RepoID:  repoID,
-				Display: display,
+				ArtifactID: repoID,
+				Display:    display,
 			}
 			entries[repoID] = entry
 		}
@@ -4557,39 +4567,39 @@ func (s *tuiService) RepoDeleteOptions(ctx context.Context) ([]tui.RepoDeleteOpt
 		}
 		branch = strings.TrimSpace(branch)
 		if branch == "" {
-			branchSets[entry.RepoID]["__legacy_unscoped__"] = struct{}{}
+			branchSets[entry.ArtifactID]["__legacy_unscoped__"] = struct{}{}
 			return
 		}
-		branchSets[entry.RepoID][branch] = struct{}{}
+		branchSets[entry.ArtifactID][branch] = struct{}{}
 	}
 	for _, row := range result.Indexes {
-		entry := ensureEntry(row.RepoID)
+		entry := ensureEntry(row.ArtifactID)
 		if entry == nil {
 			continue
 		}
 		entry.DefaultBranch = strings.TrimSpace(row.DefaultBranch)
 		if entry.DefaultBranch != "" {
-			branchSets[entry.RepoID][entry.DefaultBranch] = struct{}{}
+			branchSets[entry.ArtifactID][entry.DefaultBranch] = struct{}{}
 		}
 		if strings.TrimSpace(row.IndexJSON) != "" {
-			var index core.RepoIndex
+			var index core.ArtifactIndex
 			if err := json.Unmarshal([]byte(row.IndexJSON), &index); err == nil {
 				for _, branch := range index.Branches {
-					name := strings.TrimSpace(branch.RepoRef.Branch)
+					name := strings.TrimSpace(branch.ArtifactRef.Branch)
 					if name == "" {
-						branchSets[entry.RepoID]["__legacy_unscoped__"] = struct{}{}
+						branchSets[entry.ArtifactID]["__legacy_unscoped__"] = struct{}{}
 						continue
 					}
-					branchSets[entry.RepoID][name] = struct{}{}
+					branchSets[entry.ArtifactID][name] = struct{}{}
 				}
 			}
 		}
 	}
 	for _, row := range result.Metadata {
-		appendMetadataBranch(row.RepoID, row.Branch)
+		appendMetadataBranch(row.ArtifactID, row.Branch)
 	}
 	fallbackQuery := `{
-  refs(func: has(repo_id)) { repo_id branch default_branch }
+  refs(func: has(artifact_id)) { artifact_id branch default_branch }
 }`
 	fallbackRaw, fallbackErr := s.runner.storage.Query(ctx, fallbackQuery, nil)
 	if fallbackErr == nil {
@@ -4599,7 +4609,7 @@ func (s *tuiService) RepoDeleteOptions(ctx context.Context) ([]tui.RepoDeleteOpt
 		}
 		if err := json.Unmarshal(fallbackRaw, &fallback); err == nil {
 			for _, row := range fallback.Refs {
-				entry := ensureEntry(row.RepoID)
+				entry := ensureEntry(row.ArtifactID)
 				if entry == nil {
 					continue
 				}
@@ -4607,9 +4617,9 @@ func (s *tuiService) RepoDeleteOptions(ctx context.Context) ([]tui.RepoDeleteOpt
 					entry.DefaultBranch = strings.TrimSpace(row.DefaultBranch)
 				}
 				if entry.DefaultBranch != "" {
-					branchSets[entry.RepoID][entry.DefaultBranch] = struct{}{}
+					branchSets[entry.ArtifactID][entry.DefaultBranch] = struct{}{}
 				}
-				appendMetadataBranch(row.RepoID, row.Branch)
+				appendMetadataBranch(row.ArtifactID, row.Branch)
 			}
 		}
 	}
@@ -4625,7 +4635,7 @@ func (s *tuiService) RepoDeleteOptions(ctx context.Context) ([]tui.RepoDeleteOpt
 		leftDisplay := strings.ToLower(strings.TrimSpace(options[left].Display))
 		rightDisplay := strings.ToLower(strings.TrimSpace(options[right].Display))
 		if leftDisplay == rightDisplay {
-			return strings.ToLower(strings.TrimSpace(options[left].RepoID)) < strings.ToLower(strings.TrimSpace(options[right].RepoID))
+			return strings.ToLower(strings.TrimSpace(options[left].ArtifactID)) < strings.ToLower(strings.TrimSpace(options[right].ArtifactID))
 		}
 		return leftDisplay < rightDisplay
 	})
@@ -4642,11 +4652,11 @@ func (s *tuiService) RepoDeletePreview(ctx context.Context, repoID string) (tui.
 	}
 	repoID = strings.TrimSpace(repoID)
 	if repoID == "" {
-		return tui.RepoDeletePreview{}, fmt.Errorf("repo_id is empty")
+		return tui.RepoDeletePreview{}, fmt.Errorf("artifact_id is empty")
 	}
-	preview := tui.RepoDeletePreview{RepoID: repoID}
+	preview := tui.RepoDeletePreview{ArtifactID: repoID}
 	branchMap := map[string]tui.RepoDeleteBranch{}
-	index, ok, err := s.runner.storage.LoadRepoIndex(ctx, repoID)
+	index, ok, err := s.runner.storage.LoadArtifactIndex(ctx, repoID)
 	if err != nil {
 		return tui.RepoDeletePreview{}, err
 	}
@@ -4654,11 +4664,11 @@ func (s *tuiService) RepoDeletePreview(ctx context.Context, repoID string) (tui.
 		preview.HasRepoIndex = true
 		preview.DefaultBranch = strings.TrimSpace(index.DefaultBranch)
 		for _, branch := range index.Branches {
-			appendRepoDeletePreviewBranch(&preview, branchMap, branch.RepoRef.Branch, branch.CurrentSnapshot, branch.LastProcessedCommit)
+			appendRepoDeletePreviewBranch(&preview, branchMap, branch.ArtifactRef.Branch, branch.CurrentSnapshot, branch.LastProcessedCommit)
 		}
 	}
 	query := fmt.Sprintf(`{
-  metadata(func: eq(repo_id, %q)) @filter(type(repo.Metadata)) { repo_id branch }
+  metadata(func: eq(artifact_id, %q)) @filter(type(artifact.Metadata)) { artifact_id branch }
 }`, repoID)
 	raw, err := s.runner.storage.Query(ctx, query, nil)
 	if err != nil {
@@ -4672,14 +4682,14 @@ func (s *tuiService) RepoDeletePreview(ctx context.Context, repoID string) (tui.
 		return tui.RepoDeletePreview{}, fmt.Errorf("decode repo delete preview: %w", err)
 	}
 	for _, row := range result.Metadata {
-		if strings.TrimSpace(row.RepoID) != repoID {
+		if strings.TrimSpace(row.ArtifactID) != repoID {
 			continue
 		}
 		appendRepoDeletePreviewBranch(&preview, branchMap, row.Branch, 0, "")
 	}
 	if len(branchMap) == 0 && !preview.HasRepoIndex {
 		fallbackQuery := fmt.Sprintf(`{
-  refs(func: eq(repo_id, %q)) { repo_id branch default_branch }
+  refs(func: eq(artifact_id, %q)) { artifact_id branch default_branch }
 }`, repoID)
 		fallbackRaw, fallbackErr := s.runner.storage.Query(ctx, fallbackQuery, nil)
 		if fallbackErr == nil {
@@ -4689,7 +4699,7 @@ func (s *tuiService) RepoDeletePreview(ctx context.Context, repoID string) (tui.
 			}
 			if err := json.Unmarshal(fallbackRaw, &fallback); err == nil {
 				for _, row := range fallback.Refs {
-					if strings.TrimSpace(row.RepoID) != repoID {
+					if strings.TrimSpace(row.ArtifactID) != repoID {
 						continue
 					}
 					if preview.DefaultBranch == "" {
@@ -4741,18 +4751,18 @@ func (s *tuiService) DeleteRepoBranch(ctx context.Context, repoID string, branch
 	}
 	repoID = strings.TrimSpace(repoID)
 	branch = strings.TrimSpace(branch)
-	s.logInfo("tui repo branch delete requested", "repo_id", repoID, "branch", branch)
+	s.logInfo("tui repo branch delete requested", "artifact_id", repoID, "branch", branch)
 	serviceLogger := s.runner.logger
 	if serviceLogger == nil {
 		serviceLogger = logger.New(io.Discard)
 	}
 	if err := deleteRepoBranch(ctx, s.runner.storage, s.runner.config.Dgraph.Addr, serviceLogger, repoID, branch); err != nil {
-		s.logWarn("tui repo branch delete failed", "repo_id", repoID, "branch", branch, "err", err)
+		s.logWarn("tui repo branch delete failed", "artifact_id", repoID, "branch", branch, "err", err)
 		return err
 	}
 	report, err := auditRepoDeleteBranch(ctx, s.runner.storage, repoID, branch)
 	if err != nil {
-		s.logWarn("tui repo branch delete audit failed", "repo_id", repoID, "branch", branch, "err", err)
+		s.logWarn("tui repo branch delete audit failed", "artifact_id", repoID, "branch", branch, "err", err)
 		return err
 	}
 	if !report.clean() {
@@ -4773,18 +4783,18 @@ func (s *tuiService) DeleteRepo(ctx context.Context, repoID string) error {
 		return fmt.Errorf("storage is not initialized")
 	}
 	repoID = strings.TrimSpace(repoID)
-	s.logInfo("tui repo delete requested", "repo_id", repoID)
+	s.logInfo("tui repo delete requested", "artifact_id", repoID)
 	serviceLogger := s.runner.logger
 	if serviceLogger == nil {
 		serviceLogger = logger.New(io.Discard)
 	}
 	if err := deleteRepo(ctx, s.runner.storage, s.runner.config.Dgraph.Addr, serviceLogger, repoID); err != nil {
-		s.logWarn("tui repo delete failed", "repo_id", repoID, "err", err)
+		s.logWarn("tui repo delete failed", "artifact_id", repoID, "err", err)
 		return err
 	}
 	report, err := auditRepoDelete(ctx, s.runner.storage, repoID)
 	if err != nil {
-		s.logWarn("tui repo delete audit failed", "repo_id", repoID, "err", err)
+		s.logWarn("tui repo delete audit failed", "artifact_id", repoID, "err", err)
 		return err
 	}
 	if !report.clean() {
@@ -4800,7 +4810,7 @@ func (s *tuiService) DeleteRepo(ctx context.Context, repoID string) error {
 func repoDeleteBranchDisplay(branch string) string {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
-		return "(legacy unscoped repo_ref)"
+		return "(legacy unscoped artifact_ref)"
 	}
 	return branch
 }
@@ -4808,7 +4818,7 @@ func repoDeleteBranchDisplay(branch string) string {
 // toTUIRepoDeleteAuditReport converts an internal audit report into the TUI-facing audit payload.
 func toTUIRepoDeleteAuditReport(report repoDeleteAuditReport) tui.RepoDeleteAuditReport {
 	tuiReport := tui.RepoDeleteAuditReport{
-		RepoID:         strings.TrimSpace(report.repoID),
+		ArtifactID:     strings.TrimSpace(report.repoID),
 		Branch:         strings.TrimSpace(report.branch),
 		ScopeLabel:     strings.TrimSpace(report.scopeLabel),
 		RemainingCount: report.remainingCount,
@@ -4829,7 +4839,7 @@ func toTUIRepoDeleteAuditReport(report repoDeleteAuditReport) tui.RepoDeleteAudi
 // repoDeleteAuditLogFields formats one audit report into structured logger fields.
 func repoDeleteAuditLogFields(report tui.RepoDeleteAuditReport) []any {
 	fields := []any{
-		"repo_id", strings.TrimSpace(report.RepoID),
+		"artifact_id", strings.TrimSpace(report.ArtifactID),
 		"scope", strings.TrimSpace(report.ScopeLabel),
 	}
 	if branch := strings.TrimSpace(report.Branch); branch != "" {
@@ -4856,10 +4866,10 @@ func (s *tuiService) ResolveRepoCommits(ctx context.Context, repoURL string, run
 		runID = fmt.Sprintf("inspect-%s", time.Now().UTC().Format("20060102T150405Z"))
 	}
 	source, err := resolveRepoSource(repoSourceOptions{
-		RepoURL: strings.TrimSpace(repoURL),
-		RunID:   runID,
-		TempDir: resolveIngestTempBase(s.runner.config),
-		Ctx:     ctx,
+		SourceURL: strings.TrimSpace(repoURL),
+		RunID:     runID,
+		TempDir:   resolveIngestTempBase(s.runner.config),
+		Ctx:       ctx,
 	})
 	if err != nil {
 		return nil, err
@@ -4914,22 +4924,22 @@ func listRepoCommitOptionsForRef(ctx context.Context, repoRoot string, ref strin
 
 // repoRefRow captures repo ref fields from DQL query responses.
 type repoRefRow struct {
-	RepoID        string `json:"repo_id"`
+	ArtifactID    string `json:"artifact_id"`
 	Branch        string `json:"branch"`
 	DefaultBranch string `json:"default_branch"`
 }
 
 // repoDeleteIndexRow captures repo index fields used by the repo delete flow.
 type repoDeleteIndexRow struct {
-	RepoID        string `json:"repo_id"`
+	ArtifactID    string `json:"artifact_id"`
 	DefaultBranch string `json:"default_branch"`
 	IndexJSON     string `json:"index_json"`
 }
 
-// repoDeleteMetadataRow captures repo metadata fields used by the repo delete flow.
+// repoDeleteMetadataRow captures artifact metadata fields used by the repo delete flow.
 type repoDeleteMetadataRow struct {
-	RepoID string `json:"repo_id"`
-	Branch string `json:"branch"`
+	ArtifactID string `json:"artifact_id"`
+	Branch     string `json:"branch"`
 }
 
 // appendRepoDeletePreviewBranch merges one discovered lineage into the delete preview.
@@ -5350,20 +5360,20 @@ func (s *tuiService) SearchContext(ctx context.Context, req tui.SearchRequest) (
 		if graph == nil {
 			return nil, fmt.Errorf("graph %q not found", graphRef)
 		}
-		exec, err := server.executeKeywordSearch(ctx, graph, graph.storage, core.RepoRef{}, 0, strings.TrimSpace(req.Query), nil, "any", req.Limit)
+		exec, err := server.executeKeywordSearch(ctx, graph, graph.storage, core.ArtifactRef{}, 0, strings.TrimSpace(req.Query), nil, "any", req.Limit)
 		if err != nil {
 			return nil, mapDgraphUnavailable(err)
 		}
 		s.logDebug("tui chat context search graph hits", "graph_ref", graphRef, "hits", len(exec.Hits))
 		for _, hit := range exec.Hits {
 			results = append(results, tui.SearchResult{
-				GraphRef:  graphRef,
-				NodeType:  hit.Node.NodeType,
-				RepoRef:   hit.Node.RepoRef,
-				FilePath:  hit.Node.FilePath,
-				BlockKind: hit.Node.BlockKind,
-				Summary:   hit.Node.Summary,
-				Docstring: hit.Node.Docstring,
+				GraphRef:    graphRef,
+				NodeType:    hit.Node.NodeType,
+				ArtifactRef: hit.Node.ArtifactRef,
+				FilePath:    hit.Node.FilePath,
+				BlockKind:   hit.Node.BlockKind,
+				Summary:     hit.Node.Summary,
+				Docstring:   hit.Node.Docstring,
 			})
 		}
 	}
@@ -5512,14 +5522,14 @@ func (s *tuiService) UpsertEnvEntry(key, value string) error {
 
 // inspectOptionsFromPlan converts a TUI plan into inspect options.
 func inspectOptionsFromPlan(plan tui.InspectPlan) inspectOptions {
-	repoDir := strings.TrimSpace(plan.RepoDir)
-	repoURL := strings.TrimSpace(plan.RepoURL)
+	repoDir := strings.TrimSpace(plan.SourceDir)
+	repoURL := strings.TrimSpace(plan.SourceURL)
 	if repoDir != "" && repoURL != "" {
 		repoDir = ""
 	}
 	options := inspectOptions{
-		RepoDir:    repoDir,
-		RepoURL:    repoURL,
+		SourceDir:  repoDir,
+		SourceURL:  repoURL,
 		Branch:     strings.TrimSpace(plan.Branch),
 		GraphRef:   strings.TrimSpace(plan.GraphRef),
 		DgraphAddr: strings.TrimSpace(plan.DgraphAddr),
@@ -5529,7 +5539,7 @@ func inspectOptionsFromPlan(plan tui.InspectPlan) inspectOptions {
 		RunID:      strings.TrimSpace(plan.RunID),
 	}
 	if plan.AdvancedSet {
-		options.RepoID = strings.TrimSpace(plan.Advanced.RepoID)
+		options.ArtifactID = strings.TrimSpace(plan.Advanced.ArtifactID)
 		if branch := strings.TrimSpace(plan.Advanced.Branch); branch != "" {
 			options.Branch = branch
 		}

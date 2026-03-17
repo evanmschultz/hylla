@@ -11,9 +11,9 @@ import (
 
 // TestUpdateRepoIngestMetadata verifies ingest metadata updates are persisted.
 func TestUpdateRepoIngestMetadata(t *testing.T) {
-	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	storage := &stubStorage{
-		loadRepoMetadata:   core.RepoMetadata{RepoRef: repoRef},
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: repoRef},
 		loadRepoMetadataOK: true,
 	}
 	entry := core.SnapshotEntry{VersionInt: 2, Commit: "abc123"}
@@ -57,7 +57,7 @@ func TestResolveEnrichmentIDs_Fallback(t *testing.T) {
 	storage := &stubStorage{
 		queryResponse: []byte(`{"data":{"blocks":[{"id":"b1"}],"packages":[{"id":"p1"}],"projects":[{"id":"proj1"}]}}`),
 	}
-	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(context.Background(), storage, repoRef, 7, core.StructuralBatch{}, true)
 	if err != nil {
 		t.Fatalf("resolveEnrichmentIDs: %v", err)
@@ -79,9 +79,9 @@ func TestResolveEnrichmentIDs_Fallback(t *testing.T) {
 // TestUpdateRepoEnrichmentMetadata_CompleteFull verifies full enrichment updates metadata.
 func TestUpdateRepoEnrichmentMetadata_CompleteFull(t *testing.T) {
 	now := time.Date(2026, 2, 5, 12, 0, 0, 0, time.UTC)
-	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	storage := &stubStorage{
-		loadRepoMetadata:   core.RepoMetadata{RepoRef: repoRef},
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: repoRef},
 		loadRepoMetadataOK: true,
 	}
 	model := core.EnrichmentModel{

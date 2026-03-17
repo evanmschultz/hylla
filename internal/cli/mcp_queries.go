@@ -57,16 +57,16 @@ func containsField(query string, field string) bool {
 	return re.MatchString(query)
 }
 
-// parseRepoRef converts a repo_ref string into a structured RepoRef.
-func parseRepoRef(value string) (core.RepoRef, error) {
+// parseArtifactRef converts a artifact_ref string into a structured ArtifactRef.
+func parseArtifactRef(value string) (core.ArtifactRef, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return core.RepoRef{}, fmt.Errorf("repo_ref is empty")
+		return core.ArtifactRef{}, fmt.Errorf("artifact_ref is empty")
 	}
 	parts := strings.SplitN(value, "@", 2)
-	ref := core.RepoRef{RepoID: strings.TrimSpace(parts[0])}
-	if ref.RepoID == "" {
-		return core.RepoRef{}, fmt.Errorf("repo_ref repo_id is empty")
+	ref := core.ArtifactRef{ArtifactID: strings.TrimSpace(parts[0])}
+	if ref.ArtifactID == "" {
+		return core.ArtifactRef{}, fmt.Errorf("artifact_ref artifact_id is empty")
 	}
 	if len(parts) == 2 {
 		ref.Branch = strings.TrimSpace(parts[1])
@@ -74,13 +74,13 @@ func parseRepoRef(value string) (core.RepoRef, error) {
 	return ref, nil
 }
 
-// repoRefValue returns the repo-level repo_ref value used for storage filters.
-func repoRefValue(ref core.RepoRef) string {
-	return strings.TrimSpace(ref.RepoID)
+// repoRefValue returns the canonical artifact_ref value used for storage filters.
+func repoRefValue(ref core.ArtifactRef) string {
+	return strings.TrimSpace(ref.String())
 }
 
 // repoBranchFilter returns a branch filter clause when branch is set.
-func repoBranchFilter(ref core.RepoRef) string {
+func repoBranchFilter(ref core.ArtifactRef) string {
 	branch := strings.TrimSpace(ref.Branch)
 	if branch == "" {
 		return ""
@@ -89,9 +89,9 @@ func repoBranchFilter(ref core.RepoRef) string {
 }
 
 // repoScopeFilter returns a repo+branch scope filter expression.
-func repoScopeFilter(ref core.RepoRef) string {
+func repoScopeFilter(ref core.ArtifactRef) string {
 	return joinFilterClauses(
-		fmt.Sprintf("eq(repo_ref, %q)", repoRefValue(ref)),
+		fmt.Sprintf("eq(artifact_ref, %q)", repoRefValue(ref)),
 		repoBranchFilter(ref),
 	)
 }
@@ -159,11 +159,11 @@ func snapshotVersionFilter(snapshot int64) string {
 	return fmt.Sprintf("le(version_start, %d) AND ge(version_end, %d)", snapshot, snapshot)
 }
 
-// buildRepoListMetadataQuery builds a DQL query listing repo metadata rows.
+// buildRepoListMetadataQuery builds a DQL query listing artifact metadata rows.
 func buildRepoListMetadataQuery(limit int) string {
 	return fmt.Sprintf(`{
-  repos(func: type(repo.Metadata), first: %d) {
-    repo_ref
+  repos(func: type(artifact.Metadata), first: %d) {
+    artifact_ref
     branch
     current_snapshot
     ingest_snapshot
@@ -180,15 +180,15 @@ func buildRepoListMetadataQuery(limit int) string {
 func buildRepoListProjectFallbackQuery(limit int) string {
 	return fmt.Sprintf(`{
   projects(func: type(code.Project), first: %d) @filter(%s) {
-    repo_ref
+    artifact_ref
     branch
   }
 }`, limit, latestVersionFilter())
 }
 
 // buildRepoOverviewQuery builds a summary DQL query for a repo.
-func buildRepoOverviewQuery(repoRef core.RepoRef, snapshot int64, limit int, includeSummary bool) string {
-	fields := []string{"id", "repo_ref", "branch", "docstring"}
+func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int, includeSummary bool) string {
+	fields := []string{"id", "artifact_ref", "branch", "docstring"}
 	if includeSummary {
 		fields = append(fields, "summary")
 	}
@@ -196,10 +196,10 @@ func buildRepoOverviewQuery(repoRef core.RepoRef, snapshot int64, limit int, inc
 	packageFields := strings.Join(append(fields, "parent_id"), "\n    ")
 	blockFields := strings.Join(append(fields, "file_path", "block_kind"), "\n    ")
 	filter := joinFilterClauses(repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
-	metadataFilter := joinFilterClauses("type(repo.Metadata)", repoBranchFilter(repoRef))
+	metadataFilter := joinFilterClauses("type(artifact.Metadata)", repoBranchFilter(repoRef))
 	return fmt.Sprintf(`{
-  metadata(func: eq(repo_ref, %q)) @filter(%s) {
-    repo_ref
+  metadata(func: eq(artifact_ref, %q)) @filter(%s) {
+    artifact_ref
     branch
     current_snapshot
     ingest_snapshot
@@ -235,9 +235,9 @@ func buildRepoOverviewQuery(repoRef core.RepoRef, snapshot int64, limit int, inc
 }
 
 // keywordSearchQuery builds a DQL query for keyword search.
-func keywordSearchQuery(nodeType string, filter string, repoRef core.RepoRef, snapshot int64, limit int, includeSummary bool) string {
+func keywordSearchQuery(nodeType string, filter string, repoRef core.ArtifactRef, snapshot int64, limit int, includeSummary bool) string {
 	typeFilter := ""
-	if repoRef.RepoID != "" {
+	if repoRef.ArtifactID != "" {
 		typeFilter = fmt.Sprintf(" @filter(%s AND %s AND (%s))", repoScopeFilter(repoRef), snapshotVersionFilter(snapshot), filter)
 	} else {
 		typeFilter = fmt.Sprintf(" @filter(%s AND (%s))", latestVersionFilter(), filter)
@@ -249,7 +249,7 @@ func keywordSearchQuery(nodeType string, filter string, repoRef core.RepoRef, sn
 	return fmt.Sprintf(`{
   results(func: type(%s), first: %d)%s {
     id
-    repo_ref
+    artifact_ref
     branch
     parent_id
     file_path
@@ -285,7 +285,7 @@ func buildKeywordFilter(fields []string, query string) (string, error) {
 }
 
 // buildVectorSearchQuery builds a full DQL query for vector similarity.
-func buildVectorSearchQuery(nodeType string, predicate string, repoRef core.RepoRef, snapshot int64, limit int, vector []float32) (string, error) {
+func buildVectorSearchQuery(nodeType string, predicate string, repoRef core.ArtifactRef, snapshot int64, limit int, vector []float32) (string, error) {
 	root, err := buildVectorSearchRoot("results", nodeType, predicate, repoRef, snapshot, limit, vector)
 	if err != nil {
 		return "", err
@@ -294,7 +294,7 @@ func buildVectorSearchQuery(nodeType string, predicate string, repoRef core.Repo
 }
 
 // buildVectorSearchRoot builds a single root block for vector similarity.
-func buildVectorSearchRoot(rootName string, nodeType string, predicate string, repoRef core.RepoRef, snapshot int64, limit int, vector []float32) (string, error) {
+func buildVectorSearchRoot(rootName string, nodeType string, predicate string, repoRef core.ArtifactRef, snapshot int64, limit int, vector []float32) (string, error) {
 	if len(vector) == 0 {
 		return "", fmt.Errorf("vector is empty")
 	}
@@ -309,14 +309,14 @@ func buildVectorSearchRoot(rootName string, nodeType string, predicate string, r
 	vectorLiteral := fmt.Sprintf("\"%s\"", string(raw))
 	typeFilter := fmt.Sprintf("type(%s)", nodeType)
 	filter := ""
-	if repoRef.RepoID != "" {
+	if repoRef.ArtifactID != "" {
 		filter = fmt.Sprintf(" @filter(%s AND %s AND %s)", typeFilter, repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
 	} else {
 		filter = fmt.Sprintf(" @filter(%s AND %s)", typeFilter, latestVersionFilter())
 	}
 	return fmt.Sprintf(`%s(func: similar_to(%s, %d, %s))%s {
     id
-    repo_ref
+    artifact_ref
     branch
     parent_id
     file_path
@@ -327,7 +327,7 @@ func buildVectorSearchRoot(rootName string, nodeType string, predicate string, r
 }
 
 // buildFindReferencesQuery builds a DQL query to find references.
-func buildFindReferencesQuery(edge string, inbound bool, repoRef core.RepoRef, snapshot int64, nodeID string, limit int) string {
+func buildFindReferencesQuery(edge string, inbound bool, repoRef core.ArtifactRef, snapshot int64, nodeID string, limit int) string {
 	target := edge
 	if inbound {
 		target = "~" + edge
@@ -336,11 +336,11 @@ func buildFindReferencesQuery(edge string, inbound bool, repoRef core.RepoRef, s
 	return fmt.Sprintf(`{
   root(func: eq(id, %q), first: 1) @filter(%s) {
     id
-    repo_ref
+    artifact_ref
     branch
     refs: %s (first: %d) @filter(%s) {
       id
-      repo_ref
+      artifact_ref
       branch
       parent_id
       file_path
@@ -351,7 +351,7 @@ func buildFindReferencesQuery(edge string, inbound bool, repoRef core.RepoRef, s
 }
 
 // buildGraphNavQuery builds a DQL recurse query for graph navigation.
-func buildGraphNavQuery(edge string, inbound bool, repoRef core.RepoRef, snapshot int64, nodeID string, limit int, depth int) string {
+func buildGraphNavQuery(edge string, inbound bool, repoRef core.ArtifactRef, snapshot int64, nodeID string, limit int, depth int) string {
 	target := edge
 	if inbound {
 		target = "~" + edge
@@ -365,7 +365,7 @@ func buildGraphNavQuery(edge string, inbound bool, repoRef core.RepoRef, snapsho
 	return fmt.Sprintf(`{
   nav(func: eq(id, %q), first: %d) @filter(%s) @recurse(depth: %d, loop: false) {
     id
-    repo_ref
+    artifact_ref
     branch
     parent_id
     file_path
@@ -376,15 +376,15 @@ func buildGraphNavQuery(edge string, inbound bool, repoRef core.RepoRef, snapsho
 }
 
 // buildNodeFullQuery builds a DQL query that expands a node and reverse edges.
-func buildNodeFullQuery(repoRef core.RepoRef, snapshot int64, nodeID string, limit int) string {
+func buildNodeFullQuery(repoRef core.ArtifactRef, snapshot int64, nodeID string, limit int) string {
 	filter := joinFilterClauses(repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
 	return fmt.Sprintf(`{
   node(func: eq(id, %q), first: 1) @filter(%s) {
     expand(_all_)
-    defines_value_of: code.defines_value_of (first: %d) @filter(%s) { id repo_ref branch parent_id file_path block_kind }
-    callers: ~code.depends_on (first: %d) @filter(%s) { id repo_ref branch parent_id file_path block_kind }
-    callers_pkg: ~code.depends_on_package (first: %d) @filter(%s) { id repo_ref branch parent_id }
-    contains: ~code.contains (first: %d) @filter(%s) { id repo_ref branch parent_id file_path block_kind }
+    defines_value_of: code.defines_value_of (first: %d) @filter(%s) { id artifact_ref branch parent_id file_path block_kind }
+    callers: ~code.depends_on (first: %d) @filter(%s) { id artifact_ref branch parent_id file_path block_kind }
+    callers_pkg: ~code.depends_on_package (first: %d) @filter(%s) { id artifact_ref branch parent_id }
+    contains: ~code.contains (first: %d) @filter(%s) { id artifact_ref branch parent_id file_path block_kind }
   }
 }`, nodeID, filter, limit, filter, limit, filter, limit, filter, limit, filter)
 }

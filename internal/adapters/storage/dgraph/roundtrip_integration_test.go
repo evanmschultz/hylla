@@ -1,0 +1,693 @@
+// Package dgraph exercises storage adapter round-trips against a live Dgraph instance.
+package dgraph
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/evanmschultz/hylla/internal/core"
+)
+
+// TestStorage_RoundTrip_MetadataStructuralAndEnrichment verifies the adapter round-trips core storage flows.
+func TestStorage_RoundTrip_MetadataStructuralAndEnrichment(t *testing.T) {
+	ctx, client := startDgraph(t)
+	storage := newRoundTripStorage(t, ctx, client)
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/acme/mod", Branch: "main"}
+	versionOne := int64(1)
+	versionThree := int64(3)
+	now := time.Date(2026, 3, 17, 0, 0, 0, 0, time.UTC)
+
+	batchOne := structuralFixtureBatch(ref, versionOne, "run-1")
+	if err := storage.WriteStructural(ctx, batchOne); err != nil {
+		t.Fatalf("WriteStructural(v1): %v", err)
+	}
+	batchThree := structuralFixtureBatch(ref, versionThree, "")
+	if err := storage.WriteStructural(ctx, batchThree); err != nil {
+		t.Fatalf("WriteStructural(v3): %v", err)
+	}
+
+	metadata := core.ArtifactMetadata{
+		SourceID:             "github.com/acme/source",
+		SourceKind:           core.SourceKindGitRepo,
+		SourceURL:            "https://github.com/acme/mod.git",
+		ArtifactRef:          ref,
+		ArtifactKind:         core.ArtifactKindGoModule,
+		Language:             core.LanguageGo,
+		ArtifactSubpath:      ".",
+		CurrentSnapshot:      versionThree,
+		SnapshotLedger:       []core.SnapshotEntry{{VersionInt: versionOne, Commit: "c1", Timestamp: now.Unix()}, {VersionInt: versionThree, Commit: "c3", Timestamp: now.Add(time.Minute).Unix()}},
+		IngestSnapshot:       versionThree,
+		IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: versionOne, Commit: "c1", Timestamp: now.Unix()}, {VersionInt: versionThree, Commit: "c3", Timestamp: now.Add(time.Minute).Unix()}},
+		LastProcessedCommit:  "c3",
+		TargetCommit:         "c3",
+		LastProcessedTag:     "v0.3.0",
+		LastStructuralCommit: "c3",
+		LastEmbeddingCommit:  "c3",
+		LastEnrichmentCommit: "c3",
+		LatestTag:            "v0.3.0",
+		LatestRelease:        "v0.3.0",
+		ModuleVersion:        "v0.3.0",
+		GitDescribe:          "v0.3.0-0-gc3",
+		ProcessedAt:          now,
+		IngestVersion:        "1",
+		SchemaRev:            "rev-1",
+		EnrichmentModels:     `{"summary":"gpt-5"}`,
+		EmbeddingModel:       "text-embedding-3-large",
+		EnrichmentMode:       "full_enrichment",
+		SummaryAvailable:     true,
+		EmbeddingMode:        "summary_and_content",
+		EnrichmentStatus:     core.EnrichmentStatusComplete,
+		EnrichmentError:      "",
+		EnrichmentStartedAt:  now,
+		EnrichmentEndedAt:    now.Add(2 * time.Minute),
+	}
+	if err := storage.UpsertArtifactMetadata(ctx, metadata); err != nil {
+		t.Fatalf("UpsertArtifactMetadata: %v", err)
+	}
+
+	index := core.ArtifactIndex{
+		SourceID:        metadata.SourceID,
+		SourceKind:      metadata.SourceKind,
+		SourceURL:       metadata.SourceURL,
+		ArtifactID:      ref.ArtifactID,
+		ArtifactKind:    metadata.ArtifactKind,
+		Language:        metadata.Language,
+		ArtifactSubpath: metadata.ArtifactSubpath,
+		DefaultBranch:   ref.Branch,
+		UpdatedAt:       now,
+		Branches: []core.ArtifactIndexBranch{
+			{
+				ArtifactRef:         ref,
+				CurrentSnapshot:     versionThree,
+				LastProcessedCommit: "c3",
+				TargetCommit:        "c3",
+				UpdatedAt:           now,
+			},
+		},
+	}
+	if err := storage.UpsertArtifactIndex(ctx, index); err != nil {
+		t.Fatalf("UpsertArtifactIndex: %v", err)
+	}
+
+	loadedMetadata, ok, err := storage.LoadArtifactMetadata(ctx, ref)
+	if err != nil {
+		t.Fatalf("LoadArtifactMetadata: %v", err)
+	}
+	if !ok {
+		t.Fatalf("expected metadata to be present")
+	}
+	if loadedMetadata.SourceID != metadata.SourceID || loadedMetadata.ArtifactKind != metadata.ArtifactKind || loadedMetadata.CurrentSnapshot != versionThree {
+		t.Fatalf("LoadArtifactMetadata() = %#v", loadedMetadata)
+	}
+
+	loadedIndex, ok, err := storage.LoadArtifactIndex(ctx, ref.ArtifactID)
+	if err != nil {
+		t.Fatalf("LoadArtifactIndex: %v", err)
+	}
+	if !ok {
+		t.Fatalf("expected index to be present")
+	}
+	if loadedIndex.SourceID != metadata.SourceID || loadedIndex.DefaultBranch != ref.Branch || len(loadedIndex.Branches) != 1 {
+		t.Fatalf("LoadArtifactIndex() = %#v", loadedIndex)
+	}
+
+	projects, err := storage.LookupProjects(ctx, ref, []string{"project:github.com/acme/mod"})
+	if err != nil {
+		t.Fatalf("LookupProjects: %v", err)
+	}
+	projectMeta := projects["project:github.com/acme/mod"]
+	if projectMeta.IntroducedVersion != versionOne || projectMeta.DefinitionVersionStart != versionThree {
+		t.Fatalf("LookupProjects() = %#v", projectMeta)
+	}
+	packages, err := storage.LookupPackages(ctx, ref, []string{"github.com/acme/mod/pkg", "github.com/acme/mod/internal/empty"})
+	if err != nil {
+		t.Fatalf("LookupPackages: %v", err)
+	}
+	if len(packages) != 2 {
+		t.Fatalf("LookupPackages() len = %d, want 2", len(packages))
+	}
+	blocks, err := storage.LookupBlocks(ctx, ref, []string{"github.com/acme/mod/pkg/Thing", "github.com/acme/mod/pkg/Thing.String"})
+	if err != nil {
+		t.Fatalf("LookupBlocks: %v", err)
+	}
+	if len(blocks) != 2 {
+		t.Fatalf("LookupBlocks() len = %d, want 2", len(blocks))
+	}
+
+	introduced, err := storage.LookupBlocksIntroduced(ctx, ref, []string{"github.com/acme/mod/pkg/Thing"})
+	if err != nil {
+		t.Fatalf("LookupBlocksIntroduced: %v", err)
+	}
+	if introduced["github.com/acme/mod/pkg/Thing"].IntroducedVersion != versionOne {
+		t.Fatalf("LookupBlocksIntroduced() = %#v", introduced)
+	}
+
+	previous, err := storage.PreviousSnapshot(ctx, ref, 4)
+	if err != nil {
+		t.Fatalf("PreviousSnapshot(metadata): %v", err)
+	}
+	if previous != versionThree {
+		t.Fatalf("PreviousSnapshot(metadata) = %d, want %d", previous, versionThree)
+	}
+
+	blockInputs, err := storage.LoadBlockEnrichmentInputs(ctx, ref, []string{"github.com/acme/mod/pkg/Thing"}, versionThree)
+	if err != nil {
+		t.Fatalf("LoadBlockEnrichmentInputs: %v", err)
+	}
+	if len(blockInputs["github.com/acme/mod/pkg/Thing"].DepsProject) != 1 {
+		t.Fatalf("LoadBlockEnrichmentInputs() = %#v", blockInputs)
+	}
+	packageInputs, err := storage.LoadPackageEnrichmentInputs(ctx, ref, []string{"github.com/acme/mod/pkg"}, versionThree)
+	if err != nil {
+		t.Fatalf("LoadPackageEnrichmentInputs: %v", err)
+	}
+	if len(packageInputs["github.com/acme/mod/pkg"].ChildIDs) != 2 {
+		t.Fatalf("LoadPackageEnrichmentInputs() = %#v", packageInputs)
+	}
+	projectInputs, err := storage.LoadProjectEnrichmentInputs(ctx, ref, []string{"project:github.com/acme/mod"}, versionThree)
+	if err != nil {
+		t.Fatalf("LoadProjectEnrichmentInputs: %v", err)
+	}
+	if len(projectInputs["project:github.com/acme/mod"].ChildIDs) != 2 {
+		t.Fatalf("LoadProjectEnrichmentInputs() = %#v", projectInputs)
+	}
+
+	updates := []core.EnrichmentUpdate{
+		{
+			ArtifactRef:           ref,
+			ID:                    "project:github.com/acme/mod",
+			NodeType:              core.EnrichmentNodeProject,
+			VersionStart:          versionThree,
+			Summary:               "Project summary.",
+			SummaryEmbedding:      []float32{1, 2},
+			ContentEmbedding:      []float32{3, 4},
+			DocstringEmbedding:    []float32{5, 6},
+			SummaryContextIDs:     []string{"pkg"},
+			DocstringAccuracy:     core.DocstringAccuracyAccurate,
+			DocstringCompleteness: core.DocstringCompletenessComplete,
+			ImportantComments:     []core.ImportantComment{{Type: core.ImportantCommentTodo, Text: "todo"}},
+			ImportantCommentTypes: []string{string(core.ImportantCommentTodo)},
+			Enriched:              true,
+			EnrichedAt:            now.Add(3 * time.Minute),
+			EnrichmentModel:       core.EnrichmentModel{Provider: "openai", Model: "gpt-5-mini"},
+			EnrichmentRunID:       "enrich-1",
+		},
+		{
+			ArtifactRef:           ref,
+			ID:                    "github.com/acme/mod/pkg",
+			NodeType:              core.EnrichmentNodePackage,
+			VersionStart:          versionThree,
+			Summary:               "Package summary.",
+			SummaryEmbedding:      []float32{1, 1},
+			ContentEmbedding:      []float32{2, 2},
+			DocstringEmbedding:    []float32{3, 3},
+			SummaryContextIDs:     []string{"thing"},
+			DocstringAccuracy:     core.DocstringAccuracyAccurate,
+			DocstringCompleteness: core.DocstringCompletenessComplete,
+			Enriched:              true,
+			EnrichedAt:            now.Add(4 * time.Minute),
+			EnrichmentModel:       core.EnrichmentModel{Provider: "openai", Model: "gpt-5-mini"},
+			EnrichmentRunID:       "enrich-1",
+		},
+		{
+			ArtifactRef:           ref,
+			ID:                    "github.com/acme/mod/pkg/Thing",
+			NodeType:              core.EnrichmentNodeBlock,
+			VersionStart:          versionThree,
+			Summary:               "Thing summary.",
+			SummaryEmbedding:      []float32{8, 9},
+			ContentEmbedding:      []float32{10, 11},
+			DocstringEmbedding:    []float32{12, 13},
+			SummaryContextIDs:     []string{"thing-string"},
+			DocstringAccuracy:     core.DocstringAccuracyAccurate,
+			DocstringCompleteness: core.DocstringCompletenessComplete,
+			ImportantComments:     []core.ImportantComment{{Type: core.ImportantCommentWarning, Text: "warn"}},
+			ImportantCommentTypes: []string{string(core.ImportantCommentWarning)},
+			Enriched:              true,
+			EnrichedAt:            now.Add(5 * time.Minute),
+			EnrichmentModel:       core.EnrichmentModel{Provider: "openai", Model: "gpt-5-mini"},
+			EnrichmentRunID:       "enrich-1",
+		},
+	}
+	if err := storage.WriteEnrichment(ctx, updates); err != nil {
+		t.Fatalf("WriteEnrichment: %v", err)
+	}
+
+	snapshots, err := storage.LookupEnrichmentSnapshots(ctx, ref, []string{"github.com/acme/mod/pkg/Thing"}, versionThree, core.EnrichmentNodeBlock)
+	if err != nil {
+		t.Fatalf("LookupEnrichmentSnapshots: %v", err)
+	}
+	snapshot := snapshots["github.com/acme/mod/pkg/Thing"]
+	if snapshot.Summary != "Thing summary." || !snapshot.Enriched || len(snapshot.SummaryEmbedding) != 2 {
+		t.Fatalf("LookupEnrichmentSnapshots() = %#v", snapshot)
+	}
+}
+
+// TestStorage_ClosureAndDeletionFlows verifies close helpers, run cleanup, and previous-snapshot fallback behavior.
+func TestStorage_ClosureAndDeletionFlows(t *testing.T) {
+	ctx, client := startDgraph(t)
+	storage := newRoundTripStorage(t, ctx, client)
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/acme/mod", Branch: "main"}
+	versionStart := int64(1)
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(ref, versionStart, "run-delete")); err != nil {
+		t.Fatalf("WriteStructural: %v", err)
+	}
+
+	if ids, err := storage.PackageIDsForFilePaths(ctx, ref, []string{"pkg/thing.go"}); err != nil {
+		t.Fatalf("PackageIDsForFilePaths: %v", err)
+	} else if len(ids) != 1 || ids[0] != "github.com/acme/mod/pkg" {
+		t.Fatalf("PackageIDsForFilePaths() = %#v", ids)
+	}
+	if ids, err := storage.EmptyPackageIDs(ctx, ref, []string{"github.com/acme/mod/internal/empty", "github.com/acme/mod/pkg"}); err != nil {
+		t.Fatalf("EmptyPackageIDs: %v", err)
+	} else if len(ids) != 1 || ids[0] != "github.com/acme/mod/internal/empty" {
+		t.Fatalf("EmptyPackageIDs() = %#v", ids)
+	}
+	if ids, err := storage.ProjectIDsForPackageIDs(ctx, ref, []string{"github.com/acme/mod/pkg"}); err != nil {
+		t.Fatalf("ProjectIDsForPackageIDs: %v", err)
+	} else if len(ids) != 1 || ids[0] != "project:github.com/acme/mod" {
+		t.Fatalf("ProjectIDsForPackageIDs() = %#v", ids)
+	}
+
+	if err := storage.ClearRunID(ctx, ref, "run-delete"); err != nil {
+		t.Fatalf("ClearRunID: %v", err)
+	}
+	if count := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(run_id, "run-delete") AND (type(code.Project) OR type(code.Package) OR type(code.Block))) {
+			count(uid)
+		}
+	}`, ref.String(), ref.Branch)); count != 0 {
+		t.Fatalf("expected run_id to be cleared, found %d nodes", count)
+	}
+
+	if err := storage.CloseFilePathsDefinition(ctx, ref, []string{"pkg/thing.go"}, 4, "c4"); err != nil {
+		t.Fatalf("CloseFilePathsDefinition: %v", err)
+	}
+	if err := storage.CloseFilePaths(ctx, ref, []string{"pkg/thing.go"}, 4); err != nil {
+		t.Fatalf("CloseFilePaths: %v", err)
+	}
+	if got := queryNodeField(t, client, ref, "github.com/acme/mod/pkg/Thing", "version_end"); got != "4" {
+		t.Fatalf("CloseFilePaths version_end = %q, want 4", got)
+	}
+	if got := queryNodeField(t, client, ref, "github.com/acme/mod/pkg/Thing", "definition_commit_end"); got != "c4" {
+		t.Fatalf("CloseFilePathsDefinition definition_commit_end = %q, want c4", got)
+	}
+
+	if err := storage.CloseBlocks(ctx, ref, []string{"github.com/acme/mod/pkg/Thing.String"}, 5, 10); err != nil {
+		t.Fatalf("CloseBlocks: %v", err)
+	}
+	if err := storage.CloseBlocksDefinition(ctx, ref, []string{"github.com/acme/mod/pkg/Thing.String"}, 5, "c5", 10); err != nil {
+		t.Fatalf("CloseBlocksDefinition: %v", err)
+	}
+	if err := storage.ClosePackages(ctx, ref, []string{"github.com/acme/mod/pkg", "github.com/acme/mod/internal/empty"}, 6, 10); err != nil {
+		t.Fatalf("ClosePackages: %v", err)
+	}
+	if err := storage.ClosePackagesDefinition(ctx, ref, []string{"github.com/acme/mod/pkg"}, 6, "c6", 10); err != nil {
+		t.Fatalf("ClosePackagesDefinition: %v", err)
+	}
+	if ids, err := storage.EmptyProjectIDs(ctx, ref, []string{"project:github.com/acme/mod"}); err != nil {
+		t.Fatalf("EmptyProjectIDs: %v", err)
+	} else if len(ids) != 1 || ids[0] != "project:github.com/acme/mod" {
+		t.Fatalf("EmptyProjectIDs() = %#v", ids)
+	}
+	if err := storage.CloseProjects(ctx, ref, []string{"project:github.com/acme/mod"}, 7, 10); err != nil {
+		t.Fatalf("CloseProjects: %v", err)
+	}
+	if err := storage.CloseProjectsDefinition(ctx, ref, []string{"project:github.com/acme/mod"}, 7, "c7", 10); err != nil {
+		t.Fatalf("CloseProjectsDefinition: %v", err)
+	}
+
+	stagedRef := core.ArtifactRef{ArtifactID: "github.com/acme/mod", Branch: "stage"}
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(stagedRef, 2, "run-gc")); err != nil {
+		t.Fatalf("WriteStructural(stage): %v", err)
+	}
+	if err := storage.DeleteRun(ctx, stagedRef, "run-gc"); err != nil {
+		t.Fatalf("DeleteRun: %v", err)
+	}
+	if count := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q)) { count(uid) }
+	}`, stagedRef.String(), stagedRef.Branch)); count != 0 {
+		t.Fatalf("expected staged run to be deleted, found %d nodes", count)
+	}
+
+	previous, err := storage.PreviousSnapshot(ctx, ref, 8)
+	if err != nil {
+		t.Fatalf("PreviousSnapshot(data): %v", err)
+	}
+	if previous != versionStart {
+		t.Fatalf("PreviousSnapshot(data) = %d, want %d", previous, versionStart)
+	}
+}
+
+// TestStorage_CopyBranchAndDeleteBranch verifies branch copy and delete preserve node identity semantics.
+func TestStorage_CopyBranchAndDeleteBranch(t *testing.T) {
+	ctx, client := startDgraph(t)
+	storage := newRoundTripStorage(t, ctx, client)
+
+	source := core.ArtifactRef{ArtifactID: "github.com/acme/mod", Branch: "main"}
+	target := core.ArtifactRef{ArtifactID: "github.com/acme/mod", Branch: "feature"}
+	now := time.Date(2026, 3, 17, 1, 0, 0, 0, time.UTC)
+
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(source, 3, "")); err != nil {
+		t.Fatalf("WriteStructural(source): %v", err)
+	}
+	if err := storage.WriteEnrichment(ctx, []core.EnrichmentUpdate{{
+		ArtifactRef:           source,
+		ID:                    "github.com/acme/mod/pkg/Thing",
+		NodeType:              core.EnrichmentNodeBlock,
+		VersionStart:          3,
+		Summary:               "summary",
+		SummaryEmbedding:      []float32{1, 2},
+		ContentEmbedding:      []float32{3, 4},
+		DocstringEmbedding:    []float32{5, 6},
+		SummaryContextIDs:     []string{"ctx"},
+		DocstringAccuracy:     core.DocstringAccuracyAccurate,
+		DocstringCompleteness: core.DocstringCompletenessComplete,
+		ImportantComments:     []core.ImportantComment{{Type: core.ImportantCommentTodo, Text: "todo"}},
+		ImportantCommentTypes: []string{string(core.ImportantCommentTodo)},
+		Enriched:              true,
+		EnrichedAt:            now,
+		EnrichmentModel:       core.EnrichmentModel{Provider: "openai", Model: "gpt-5-mini"},
+		EnrichmentRunID:       "enrich-copy",
+	}}); err != nil {
+		t.Fatalf("WriteEnrichment(source): %v", err)
+	}
+	if err := storage.UpsertArtifactMetadata(ctx, core.ArtifactMetadata{
+		SourceID:            "github.com/acme/source",
+		SourceKind:          core.SourceKindGitRepo,
+		SourceURL:           "https://github.com/acme/mod.git",
+		ArtifactRef:         source,
+		ArtifactKind:        core.ArtifactKindGoModule,
+		Language:            core.LanguageGo,
+		ArtifactSubpath:     ".",
+		CurrentSnapshot:     3,
+		SnapshotLedger:      []core.SnapshotEntry{{VersionInt: 3, Commit: "c3", Timestamp: now.Unix()}},
+		LastProcessedCommit: "c3",
+		TargetCommit:        "c3",
+		ProcessedAt:         now,
+		EnrichmentStatus:    core.EnrichmentStatusComplete,
+		EnrichmentStartedAt: now,
+		EnrichmentEndedAt:   now.Add(time.Minute),
+		EmbeddingModel:      "embed",
+		EnrichmentModels:    `{"summary":"gpt-5-mini"}`,
+		EnrichmentMode:      "full_enrichment",
+		SummaryAvailable:    true,
+		EmbeddingMode:       "summary_and_content",
+	}); err != nil {
+		t.Fatalf("UpsertArtifactMetadata(source): %v", err)
+	}
+	if err := storage.UpsertArtifactIndex(ctx, core.ArtifactIndex{
+		SourceID:      "github.com/acme/source",
+		SourceKind:    core.SourceKindGitRepo,
+		SourceURL:     "https://github.com/acme/mod.git",
+		ArtifactID:    source.ArtifactID,
+		ArtifactKind:  core.ArtifactKindGoModule,
+		Language:      core.LanguageGo,
+		DefaultBranch: source.Branch,
+		UpdatedAt:     now,
+		Branches: []core.ArtifactIndexBranch{{
+			ArtifactRef:         source,
+			CurrentSnapshot:     3,
+			LastProcessedCommit: "c3",
+			TargetCommit:        "c3",
+			UpdatedAt:           now,
+		}},
+	}); err != nil {
+		t.Fatalf("UpsertArtifactIndex(source): %v", err)
+	}
+
+	if err := storage.CopyBranch(ctx, source, target); err != nil {
+		t.Fatalf("CopyBranch: %v", err)
+	}
+	if count := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND (type(code.Project) OR type(code.Package) OR type(code.Block))) {
+			count(uid)
+		}
+	}`, target.String(), target.Branch)); count != 5 {
+		t.Fatalf("expected copied code nodes, found %d", count)
+	}
+	if got := queryNodeField(t, client, target, "github.com/acme/mod/pkg/Thing", "source_ref"); got != "github.com/acme/source@feature" {
+		t.Fatalf("copied source_ref = %q, want github.com/acme/source@feature", got)
+	}
+	targetSnapshots, err := storage.LookupEnrichmentSnapshots(ctx, target, []string{"github.com/acme/mod/pkg/Thing"}, 3, core.EnrichmentNodeBlock)
+	if err != nil {
+		t.Fatalf("LookupEnrichmentSnapshots(target): %v", err)
+	}
+	if targetSnapshots["github.com/acme/mod/pkg/Thing"].Summary != "summary" {
+		t.Fatalf("expected copied enrichment snapshot, got %#v", targetSnapshots)
+	}
+
+	if err := storage.DeleteBranch(ctx, target); err != nil {
+		t.Fatalf("DeleteBranch: %v", err)
+	}
+	if count := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q)) { count(uid) }
+	}`, target.String(), target.Branch)); count != 0 {
+		t.Fatalf("expected target branch to be deleted, found %d nodes", count)
+	}
+}
+
+// newRoundTripStorage constructs a schema-installed storage adapter for round-trip integration tests.
+func newRoundTripStorage(t *testing.T, ctx context.Context, client *Client) *Storage {
+	t.Helper()
+
+	storage, err := NewStorage("localhost:9080", loadSchema(t))
+	if err != nil {
+		t.Fatalf("NewStorage: %v", err)
+	}
+	storage.client = client
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("InstallSchema: %v", err)
+	}
+	return storage
+}
+
+// structuralFixtureBatch returns a broad structural batch that exercises most write paths.
+func structuralFixtureBatch(ref core.ArtifactRef, versionStart int64, runID string) core.StructuralBatch {
+	projectID := "project:" + ref.ArtifactID
+	packageID := ref.ArtifactID + "/pkg"
+	emptyPackageID := ref.ArtifactID + "/internal/empty"
+	typeID := packageID + "/Thing"
+	methodID := packageID + "/Thing.String"
+
+	return core.StructuralBatch{
+		Projects: []core.Project{{
+			ID:                     projectID,
+			SourceID:               "github.com/acme/source",
+			SourceKind:             core.SourceKindGitRepo,
+			ArtifactRef:            ref,
+			ArtifactKind:           core.ArtifactKindGoModule,
+			Language:               core.LanguageGo,
+			CodeUnitKind:           core.CodeUnitKindProject,
+			Version:                core.VersionInterval{Start: versionStart, End: maxInt64Value},
+			IntroducedVersion:      1,
+			IntroducedCommit:       "c1",
+			DefinitionVersionStart: versionStart,
+			DefinitionVersionEnd:   maxInt64Value,
+			DefinitionCommitStart:  fmt.Sprintf("c%d", versionStart),
+			DefinitionCommitEnd:    fmt.Sprintf("c%d", versionStart),
+			LatestCommit:           fmt.Sprintf("c%d", versionStart),
+			RunID:                  runID,
+			GoVersion:              "1.26.1",
+			Docstring:              "Project docs.",
+		}},
+		Packages: []core.Package{
+			{
+				ID:                     packageID,
+				ParentID:               projectID,
+				SourceID:               "github.com/acme/source",
+				SourceKind:             core.SourceKindGitRepo,
+				ArtifactRef:            ref,
+				ArtifactKind:           core.ArtifactKindGoModule,
+				Language:               core.LanguageGo,
+				CodeUnitKind:           core.CodeUnitKindPackage,
+				Version:                core.VersionInterval{Start: versionStart, End: maxInt64Value},
+				IntroducedVersion:      1,
+				IntroducedCommit:       "c1",
+				DefinitionVersionStart: versionStart,
+				DefinitionVersionEnd:   maxInt64Value,
+				DefinitionCommitStart:  fmt.Sprintf("c%d", versionStart),
+				DefinitionCommitEnd:    fmt.Sprintf("c%d", versionStart),
+				LatestCommit:           fmt.Sprintf("c%d", versionStart),
+				RunID:                  runID,
+				Build:                  core.BuildLabels{Goos: []string{"darwin"}, Goarch: []string{"arm64"}, Tags: []string{"integration"}},
+				ModulePath:             ref.ArtifactID,
+				Docstring:              "Package docs.",
+			},
+			{
+				ID:                     emptyPackageID,
+				ParentID:               projectID,
+				SourceID:               "github.com/acme/source",
+				SourceKind:             core.SourceKindGitRepo,
+				ArtifactRef:            ref,
+				ArtifactKind:           core.ArtifactKindGoModule,
+				Language:               core.LanguageGo,
+				CodeUnitKind:           core.CodeUnitKindPackage,
+				Version:                core.VersionInterval{Start: versionStart, End: maxInt64Value},
+				IntroducedVersion:      1,
+				IntroducedCommit:       "c1",
+				DefinitionVersionStart: versionStart,
+				DefinitionVersionEnd:   maxInt64Value,
+				DefinitionCommitStart:  fmt.Sprintf("c%d", versionStart),
+				DefinitionCommitEnd:    fmt.Sprintf("c%d", versionStart),
+				LatestCommit:           fmt.Sprintf("c%d", versionStart),
+				RunID:                  runID,
+				Internal:               true,
+				ModulePath:             ref.ArtifactID,
+				Docstring:              "Empty package docs.",
+			},
+		},
+		Blocks: []core.Block{
+			{
+				ID:                            typeID,
+				ParentID:                      packageID,
+				SourceID:                      "github.com/acme/source",
+				SourceKind:                    core.SourceKindGitRepo,
+				ArtifactRef:                   ref,
+				ArtifactKind:                  core.ArtifactKindGoModule,
+				Language:                      core.LanguageGo,
+				CodeUnitKind:                  core.CodeUnitKindStruct,
+				Version:                       core.VersionInterval{Start: versionStart, End: maxInt64Value},
+				IntroducedVersion:             1,
+				IntroducedCommit:              "c1",
+				DefinitionVersionStart:        versionStart,
+				DefinitionVersionEnd:          maxInt64Value,
+				DefinitionCommitStart:         fmt.Sprintf("c%d", versionStart),
+				DefinitionCommitEnd:           fmt.Sprintf("c%d", versionStart),
+				LatestCommit:                  fmt.Sprintf("c%d", versionStart),
+				RunID:                         runID,
+				Kind:                          core.BlockKindStruct,
+				Visibility:                    core.VisibilityPublic,
+				FilePath:                      "pkg/thing.go",
+				SCCID:                         "scc-1",
+				SCCSize:                       2,
+				Level:                         1,
+				DepsProject:                   []string{methodID},
+				DepsThirdParty:                []string{"github.com/acme/lib"},
+				DepsStdlib:                    []string{"fmt"},
+				DepsThirdPartyVersions:        map[string]string{"github.com/acme/lib": "v1.2.3"},
+				DepsStdlibVersions:            map[string]string{"fmt": "go1.26.1"},
+				DependencyRelationsProject:    map[string][]core.DependencyRelation{methodID: {core.RelationUsesType}},
+				DependencyRelationsThirdParty: map[string][]core.DependencyRelation{"github.com/acme/lib": {core.RelationCalls}},
+				DependencyRelationsStdlib:     map[string][]core.DependencyRelation{"fmt": {core.RelationCalls}},
+				Build:                         core.BuildLabels{Goos: []string{"darwin"}, Goarch: []string{"arm64"}, Tags: []string{"integration"}},
+				Content:                       "type Thing struct{}",
+				Docstring:                     "Thing docs.",
+				ExternalDocs:                  map[string]string{"github.com/acme/lib": "Lib docs."},
+			},
+			{
+				ID:                            methodID,
+				ParentID:                      packageID,
+				SourceID:                      "github.com/acme/source",
+				SourceKind:                    core.SourceKindGitRepo,
+				ArtifactRef:                   ref,
+				ArtifactKind:                  core.ArtifactKindGoModule,
+				Language:                      core.LanguageGo,
+				CodeUnitKind:                  core.CodeUnitKindMethod,
+				Version:                       core.VersionInterval{Start: versionStart, End: maxInt64Value},
+				IntroducedVersion:             1,
+				IntroducedCommit:              "c1",
+				DefinitionVersionStart:        versionStart,
+				DefinitionVersionEnd:          maxInt64Value,
+				DefinitionCommitStart:         fmt.Sprintf("c%d", versionStart),
+				DefinitionCommitEnd:           fmt.Sprintf("c%d", versionStart),
+				LatestCommit:                  fmt.Sprintf("c%d", versionStart),
+				RunID:                         runID,
+				Kind:                          core.BlockKindMethod,
+				Visibility:                    core.VisibilityPublic,
+				FilePath:                      "pkg/thing.go",
+				ReceiverTypeID:                typeID,
+				SCCID:                         "scc-1",
+				SCCSize:                       2,
+				Level:                         2,
+				DepsProject:                   []string{typeID},
+				DepsThirdParty:                []string{"github.com/acme/lib"},
+				DepsStdlib:                    []string{"fmt"},
+				DepsThirdPartyVersions:        map[string]string{"github.com/acme/lib": "v1.2.3"},
+				DepsStdlibVersions:            map[string]string{"fmt": "go1.26.1"},
+				DependencyRelationsProject:    map[string][]core.DependencyRelation{typeID: {core.RelationUsesType}},
+				DependencyRelationsThirdParty: map[string][]core.DependencyRelation{"github.com/acme/lib": {core.RelationCalls}},
+				DependencyRelationsStdlib:     map[string][]core.DependencyRelation{"fmt": {core.RelationCalls}},
+				Build:                         core.BuildLabels{Goos: []string{"darwin"}, Goarch: []string{"arm64"}, Tags: []string{"integration"}},
+				Content:                       "func (Thing) String() string { return fmt.Sprint(\"thing\") }",
+				Docstring:                     "String docs.",
+				ExternalDocs:                  map[string]string{"fmt": "Fmt docs."},
+			},
+		},
+		ContainsEdges: []core.ContainsEdge{
+			{ParentID: projectID, ChildID: packageID},
+			{ParentID: projectID, ChildID: emptyPackageID},
+			{ParentID: packageID, ChildID: typeID},
+			{ParentID: packageID, ChildID: methodID},
+		},
+		BlockDependencies: []core.DependencyEdge{
+			{FromID: methodID, ToID: typeID, Async: true, Deferred: true, Line: 9, Column: 3},
+		},
+		DefinesValueEdges: []core.DefinesValueEdge{
+			{FromID: methodID, ToID: typeID},
+		},
+		PackageDependencies: []core.PackageDependencyEdge{
+			{FromID: packageID, ToID: emptyPackageID, ModuleVersion: "v1.2.3"},
+		},
+	}
+}
+
+// queryCount executes a count query and returns the first count(uid) result.
+func queryCount(t *testing.T, client *Client, query string) int {
+	t.Helper()
+
+	raw, err := client.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("queryCount query: %v", err)
+	}
+	var result struct {
+		Q []struct {
+			Count int `json:"count"`
+		} `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("queryCount decode: %v", err)
+	}
+	if len(result.Q) == 0 {
+		return 0
+	}
+	return result.Q[0].Count
+}
+
+// queryNodeField returns one scalar field for a node identified by artifact_ref and id.
+func queryNodeField(t *testing.T, client *Client, ref core.ArtifactRef, id string, field string) string {
+	t.Helper()
+
+	query := fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q), orderdesc: version_start, first: 1) @filter(eq(branch, %q) AND eq(id, %q)) {
+			%s
+		}
+	}`, ref.String(), ref.Branch, id, field)
+	raw, err := client.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("queryNodeField query: %v", err)
+	}
+	var result struct {
+		Q []map[string]any `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("queryNodeField decode: %v", err)
+	}
+	if len(result.Q) == 0 {
+		return ""
+	}
+	value := result.Q[0][field]
+	switch typed := value.(type) {
+	case string:
+		return typed
+	case float64:
+		return fmt.Sprintf("%.0f", typed)
+	default:
+		return ""
+	}
+}

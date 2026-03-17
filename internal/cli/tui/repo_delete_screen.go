@@ -12,13 +12,13 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// repoDeletePhase tracks which full-screen step is active in the delete flow.
+// repoDeletePhase tracks which full-screen step is active in the artifact delete flow.
 type repoDeletePhase int
 
 const (
-	// repoDeletePhaseRepoPicker shows the repo picker list.
+	// repoDeletePhaseRepoPicker shows the artifact picker list.
 	repoDeletePhaseRepoPicker repoDeletePhase = iota
-	// repoDeletePhaseScopePicker shows the repo-vs-branch delete choice.
+	// repoDeletePhaseScopePicker shows the artifact-vs-branch delete choice.
 	repoDeletePhaseScopePicker
 	// repoDeletePhaseBranchPicker shows branch lineages for branch-only deletion.
 	repoDeletePhaseBranchPicker
@@ -36,7 +36,7 @@ const (
 const (
 	// repoDeleteScopeBranch selects branch-only deletion.
 	repoDeleteScopeBranch = "branch"
-	// repoDeleteScopeRepo selects whole-repo deletion.
+	// repoDeleteScopeRepo selects whole-artifact deletion.
 	repoDeleteScopeRepo = "repo"
 )
 
@@ -46,7 +46,7 @@ type repoDeleteConfirmAction int
 const (
 	// repoDeleteConfirmCancel returns to the previous picker without deleting data.
 	repoDeleteConfirmCancel repoDeleteConfirmAction = iota
-	// repoDeleteConfirmDelete permanently removes the selected branch or repo.
+	// repoDeleteConfirmDelete permanently removes the selected branch lineage or artifact.
 	repoDeleteConfirmDelete
 )
 
@@ -79,7 +79,7 @@ func (item repoDeleteListItem) Description() string {
 	return ""
 }
 
-// repoDeleteScreen renders the TUI-only repo/branch deletion flow.
+// repoDeleteScreen renders the TUI-only artifact/branch deletion flow.
 type repoDeleteScreen struct {
 	service        Service
 	width          int
@@ -97,7 +97,7 @@ type repoDeleteScreen struct {
 	action         repoDeleteConfirmAction
 }
 
-// newRepoDeleteScreen constructs the repo delete flow screen.
+// newRepoDeleteScreen constructs the artifact delete flow screen.
 func newRepoDeleteScreen(service Service) screen {
 	s := &repoDeleteScreen{service: service, phase: repoDeletePhaseRepoPicker}
 	s.loadRepoOptions()
@@ -201,7 +201,7 @@ func (r *repoDeleteScreen) HandleBack() (tea.Cmd, bool) {
 	}
 }
 
-// loadRepoOptions refreshes repo picker options from the service.
+// loadRepoOptions refreshes artifact picker options from the service.
 func (r *repoDeleteScreen) loadRepoOptions() {
 	if r == nil || r.service == nil {
 		r.repoOptions = nil
@@ -278,18 +278,18 @@ func (r *repoDeleteScreen) handleListSubmit() tea.Cmd {
 	}
 }
 
-// handleRepoSubmit stores the selected repo and advances to scope selection.
+// handleRepoSubmit stores the selected artifact and advances to scope selection.
 func (r *repoDeleteScreen) handleRepoSubmit() tea.Cmd {
 	choice := strings.TrimSpace(r.choice)
 	if choice == "" || choice == repoDeleteEmptyChoice {
 		return openModalCmd(newErrorModal(
-			"Pick a repo",
-			[]string{"Choose one repo to remove, or press esc to go back."},
+			"Pick an artifact",
+			[]string{"Choose one artifact to remove, or press esc to go back."},
 			"repo-delete-empty",
 		))
 	}
 	for _, option := range r.repoOptions {
-		if strings.TrimSpace(option.RepoID) != choice {
+		if strings.TrimSpace(option.ArtifactID) != choice {
 			continue
 		}
 		r.selectedRepo = option
@@ -297,7 +297,7 @@ func (r *repoDeleteScreen) handleRepoSubmit() tea.Cmd {
 		r.selectedBranch = RepoDeleteBranch{}
 		preview, err := r.service.RepoDeletePreview(context.Background(), choice)
 		if err != nil {
-			return openModalCmd(newErrorModal("Unable to load repo details", []string{err.Error()}, "repo-delete-preview-error"))
+			return openModalCmd(newErrorModal("Unable to load artifact details", []string{err.Error()}, "repo-delete-preview-error"))
 		}
 		r.preview = preview
 		r.phase = repoDeletePhaseScopePicker
@@ -305,7 +305,7 @@ func (r *repoDeleteScreen) handleRepoSubmit() tea.Cmd {
 		r.rebuildList()
 		return nil
 	}
-	return openModalCmd(newErrorModal("Pick a repo", []string{"Choose one repo to remove, or press esc to go back."}, "repo-delete-empty"))
+	return openModalCmd(newErrorModal("Pick an artifact", []string{"Choose one artifact to remove, or press esc to go back."}, "repo-delete-empty"))
 }
 
 // handleScopeSubmit advances from scope selection into branch selection or final confirmation.
@@ -328,7 +328,7 @@ func (r *repoDeleteScreen) handleScopeSubmit() tea.Cmd {
 		r.action = repoDeleteConfirmCancel
 		return nil
 	default:
-		return openModalCmd(newErrorModal("Choose an action", []string{"Pick whether to delete one branch or the entire repo."}, "repo-delete-scope-empty"))
+		return openModalCmd(newErrorModal("Choose an action", []string{"Pick whether to delete one branch lineage or the entire artifact."}, "repo-delete-scope-empty"))
 	}
 }
 
@@ -357,13 +357,13 @@ func (r *repoDeleteScreen) startDelete() tea.Cmd {
 	if r == nil {
 		return nil
 	}
-	repoID := strings.TrimSpace(r.selectedRepo.RepoID)
-	title := "Removing repo"
+	repoID := strings.TrimSpace(r.selectedRepo.ArtifactID)
+	title := "Removing artifact"
 	message := fmt.Sprintf("Deleting all ingested data for %s...", repoID)
-	successTitle := "Repo removed"
+	successTitle := "Artifact removed"
 	successBody := []string{
 		fmt.Sprintf("Removed all ingested data for %s.", repoID),
-		"Post-delete audit found no remaining repo-owned nodes.",
+		"Post-delete audit found no remaining artifact-owned nodes.",
 	}
 	work := func() (tea.Cmd, error) {
 		if err := r.service.DeleteRepo(context.Background(), repoID); err != nil {
@@ -389,7 +389,7 @@ func (r *repoDeleteScreen) startDelete() tea.Cmd {
 		successTitle = "Branch removed"
 		successBody = []string{
 			fmt.Sprintf("Removed branch lineage %s from %s.", repoDeleteBranchDisplay(r.selectedBranch.Name), repoID),
-			"Post-delete audit found no remaining repo-owned nodes for that branch lineage.",
+			"Post-delete audit found no remaining artifact-owned nodes for that branch lineage.",
 		}
 		branchName := strings.TrimSpace(r.selectedBranch.Name)
 		work = func() (tea.Cmd, error) {
@@ -484,31 +484,31 @@ func (r *repoDeleteScreen) applyListSize() {
 	r.list.SetSize(screenFrameContentWidth(r.width), knownRepoPickerListHeight(r.height))
 }
 
-// repoPickerView renders the full-screen repo picker.
+// repoPickerView renders the full-screen artifact picker.
 func (r *repoDeleteScreen) repoPickerView() string {
 	lines := []string{
 		titleStyle().Render("Remove ingested data"),
-		introStyle().Render("Choose one repo to manage deletion."),
-		bulletStyle().Render("This flow will make you choose between branch-only deletion and deleting the entire repo."),
+		introStyle().Render("Choose one artifact to manage deletion."),
+		bulletStyle().Render("This flow will make you choose between branch-only deletion and deleting the entire artifact."),
 		"",
 	}
 	if r.loadErr != nil {
-		lines = append(lines, bulletStyle().Render("Unable to load repo list: "+r.loadErr.Error()), "")
+		lines = append(lines, bulletStyle().Render("Unable to load artifact list: "+r.loadErr.Error()), "")
 	}
 	lines = append(lines, r.list.View())
 	return screenFrameStyle().Render(strings.TrimRight(strings.Join(lines, "\n"), "\n"))
 }
 
-// scopePickerView renders the repo-vs-branch deletion choice.
+// scopePickerView renders the artifact-vs-branch deletion choice.
 func (r *repoDeleteScreen) scopePickerView() string {
-	repoLabel := strings.TrimSpace(r.selectedRepo.Display)
-	if repoLabel == "" {
-		repoLabel = strings.TrimSpace(r.selectedRepo.RepoID)
+	artifactLabel := strings.TrimSpace(r.selectedRepo.Display)
+	if artifactLabel == "" {
+		artifactLabel = strings.TrimSpace(r.selectedRepo.ArtifactID)
 	}
 	lines := []string{
 		titleStyle().Render("Choose delete scope"),
-		introStyle().Render(repoLabel),
-		bulletStyle().Render("Delete one branch if you only need to remove one lineage. Delete the entire repo only when you are sure every lineage should be removed."),
+		introStyle().Render(artifactLabel),
+		bulletStyle().Render("Delete one branch lineage if you only need to remove one lineage. Delete the entire artifact only when you are sure every lineage should be removed."),
 		"",
 		r.list.View(),
 	}
@@ -519,12 +519,12 @@ func (r *repoDeleteScreen) scopePickerView() string {
 func (r *repoDeleteScreen) branchPickerView() string {
 	repoLabel := strings.TrimSpace(r.selectedRepo.Display)
 	if repoLabel == "" {
-		repoLabel = strings.TrimSpace(r.selectedRepo.RepoID)
+		repoLabel = strings.TrimSpace(r.selectedRepo.ArtifactID)
 	}
 	lines := []string{
 		titleStyle().Render("Choose branch lineage"),
 		introStyle().Render(repoLabel),
-		bulletStyle().Render("Pick exactly one branch lineage to remove. This will keep the rest of the repo intact."),
+		bulletStyle().Render("Pick exactly one branch lineage to remove. This will keep the rest of the artifact intact."),
 		"",
 		r.list.View(),
 	}
@@ -535,13 +535,13 @@ func (r *repoDeleteScreen) branchPickerView() string {
 func (r *repoDeleteScreen) confirmView() string {
 	lines := []string{
 		titleStyle().Render("Confirm deletion"),
-		introStyle().Render(strings.TrimSpace(r.selectedRepo.RepoID)),
+		introStyle().Render(strings.TrimSpace(r.selectedRepo.ArtifactID)),
 		"",
 	}
 	if r.selectedMode == repoDeleteScopeBranch {
 		lines = append(lines,
-			introStyle().Render("This will permanently remove one branch lineage for this repo."),
-			bulletStyle().Render("Other branches and repo index data will remain when possible."),
+			introStyle().Render("This will permanently remove one branch lineage for this artifact."),
+			bulletStyle().Render("Other branches and artifact index data will remain when possible."),
 			bulletStyle().Render("Selected branch lineage: "+repoDeleteBranchDisplay(r.selectedBranch.Name)),
 		)
 		if r.selectedBranch.CurrentSnapshot > 0 {
@@ -552,8 +552,8 @@ func (r *repoDeleteScreen) confirmView() string {
 		}
 	} else {
 		lines = append(lines,
-			introStyle().Render("This will permanently remove all ingested data for every branch lineage of this repo."),
-			bulletStyle().Render("Deleted data includes code.Project, code.Package, code.Block, repo.Metadata, ingest.Task, and the repo.Index entry."),
+			introStyle().Render("This will permanently remove all ingested data for every branch lineage of this artifact."),
+			bulletStyle().Render("Deleted data includes code.Project, code.Package, code.Block, artifact.Metadata, ingest.Task, and the artifact.Index entry."),
 		)
 		if r.preview.DefaultBranch != "" {
 			lines = append(lines, bulletStyle().Render("Default branch in index: "+r.preview.DefaultBranch))
@@ -632,11 +632,11 @@ func (r *repoDeleteScreen) selectedChoice() string {
 	return strings.TrimSpace(item.value)
 }
 
-// buildRepoDeleteRepoRows shapes repo rows for the first picker.
+// buildRepoDeleteRepoRows shapes artifact rows for the first picker.
 func buildRepoDeleteRepoRows(options []RepoDeleteOption) []repoDeleteListRow {
 	rows := make([]repoDeleteListRow, 0, len(options))
 	for _, option := range options {
-		repoID := strings.TrimSpace(option.RepoID)
+		repoID := strings.TrimSpace(option.ArtifactID)
 		if repoID == "" {
 			continue
 		}
@@ -669,12 +669,12 @@ func buildRepoDeleteRepoRows(options []RepoDeleteOption) []repoDeleteListRow {
 		return leftLabel < rightLabel
 	})
 	if len(rows) == 0 {
-		return []repoDeleteListRow{{value: repoDeleteEmptyChoice, label: "No ingested repos found", selectable: false}}
+		return []repoDeleteListRow{{value: repoDeleteEmptyChoice, label: "No ingested artifacts found", selectable: false}}
 	}
 	return rows
 }
 
-// buildRepoDeleteScopeRows shapes the explicit repo-vs-branch delete options.
+// buildRepoDeleteScopeRows shapes the explicit artifact-vs-branch delete options.
 func buildRepoDeleteScopeRows(preview RepoDeletePreview) []repoDeleteListRow {
 	namedBranches := 0
 	for _, branch := range preview.Branches {
@@ -698,7 +698,7 @@ func buildRepoDeleteScopeRows(preview RepoDeletePreview) []repoDeleteListRow {
 	}
 	return []repoDeleteListRow{
 		{value: repoDeleteScopeBranch, label: branchLabel, selectable: namedBranches > 0},
-		{value: repoDeleteScopeRepo, label: "Delete the entire repo and every branch lineage", selectable: true},
+		{value: repoDeleteScopeRepo, label: "Delete the entire artifact and every branch lineage", selectable: true},
 	}
 }
 
@@ -784,7 +784,7 @@ func repoDeleteBranchNameFromChoice(choice string) string {
 func repoDeleteBranchDisplay(branch string) string {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
-		return "(legacy unscoped repo_ref)"
+		return "(legacy unscoped artifact_ref)"
 	}
 	return branch
 }
@@ -800,7 +800,7 @@ func (r *repoDeleteScreen) preferredChoiceForPhase() string {
 	case repoDeletePhaseBranchPicker:
 		return repoDeleteBranchChoiceValue(r.selectedBranch.Name)
 	case repoDeletePhaseRepoPicker:
-		return strings.TrimSpace(r.selectedRepo.RepoID)
+		return strings.TrimSpace(r.selectedRepo.ArtifactID)
 	default:
 		return ""
 	}

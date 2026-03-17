@@ -3,6 +3,7 @@ package enrichment
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"sort"
@@ -43,38 +44,43 @@ const (
 	enrichmentSummarySource = "summary"
 	// enrichmentCopyForwardSource labels completion when prior summaries were reused.
 	enrichmentCopyForwardSource = "copy_forward"
+	// enrichmentSummaryDegradedSource labels completion when one node had to continue without a generated summary.
+	enrichmentSummaryDegradedSource = "summary_degraded"
 )
 
 // Request configures an enrichment run for a snapshot.
 type Request struct {
-	RepoRef               core.RepoRef          // RepoRef scopes the enrichment run.
-	RunID                 string                // RunID tags this enrichment run.
-	VersionStart          int64                 // VersionStart is the snapshot to enrich.
-	SummaryProvider       string                // SummaryProvider identifies the summary vendor.
-	SummaryInterface      string                // SummaryInterface identifies the provider interface.
-	SummaryVersion        string                // SummaryVersion captures the model version.
-	SummaryModel          string                // SummaryModel selects the summarization model.
-	SummaryMaxTokens      int                   // SummaryMaxTokens caps summary output tokens.
-	SummaryTemperature    float64               // SummaryTemperature controls sampling.
-	SummaryRetryMax       int                   // SummaryRetryMax overrides provider retries (0 uses default, negative disables).
-	SummaryBudgetCalls    int                   // SummaryBudgetCalls caps summary calls per run when set.
-	EmbeddingModel        string                // EmbeddingModel selects the embedding model.
-	EmbeddingDimensions   int                   // EmbeddingDimensions sets vector size when supported.
-	EmbeddingRetryMax     int                   // EmbeddingRetryMax overrides provider retries (0 uses default, negative disables).
-	EmbeddingBudgetCalls  int                   // EmbeddingBudgetCalls caps embedding calls per run when set.
-	EmbeddingBudgetInputs int                   // EmbeddingBudgetInputs caps total embedding inputs per run when set.
-	Timeout               time.Duration         // Timeout bounds provider calls.
-	Progress              core.ProgressReporter // Progress reports enrichment progress updates when configured.
+	ArtifactRef             core.ArtifactRef             // ArtifactRef scopes the enrichment run.
+	RunID                   string                       // RunID tags this enrichment run.
+	VersionStart            int64                        // VersionStart is the snapshot to enrich.
+	SummaryProvider         string                       // SummaryProvider identifies the summary vendor.
+	SummaryInterface        string                       // SummaryInterface identifies the provider interface.
+	SummaryVersion          string                       // SummaryVersion captures the model version.
+	SummaryModel            string                       // SummaryModel selects the summarization model.
+	SummaryMaxTokens        int                          // SummaryMaxTokens caps summary output tokens.
+	SummaryTemperature      float64                      // SummaryTemperature controls sampling.
+	SummaryRetryMax         int                          // SummaryRetryMax overrides provider retries (0 uses default, negative disables).
+	SummaryBudgetCalls      int                          // SummaryBudgetCalls caps summary calls per run when set.
+	EmbeddingModel          string                       // EmbeddingModel selects the embedding model.
+	EmbeddingDimensions     int                          // EmbeddingDimensions sets vector size when supported.
+	EmbeddingRetryMax       int                          // EmbeddingRetryMax overrides provider retries (0 uses default, negative disables).
+	EmbeddingBudgetCalls    int                          // EmbeddingBudgetCalls caps embedding calls per run when set.
+	EmbeddingBudgetInputs   int                          // EmbeddingBudgetInputs caps total embedding inputs per run when set.
+	EmbeddingMaxInputTokens int                          // EmbeddingMaxInputTokens caps one provider input before oversize handling.
+	EmbeddingChunkTokens    int                          // EmbeddingChunkTokens targets chunk size for oversized inputs.
+	EmbeddingOversizePolicy core.EmbeddingOversizePolicy // EmbeddingOversizePolicy selects chunk_average|truncate|skip behavior.
+	Timeout                 time.Duration                // Timeout bounds provider calls.
+	Progress                core.ProgressReporter        // Progress reports enrichment progress updates when configured.
 }
 
 // CreateTasksRequest describes the tasks to seed after structural ingest.
 type CreateTasksRequest struct {
-	RepoRef      core.RepoRef // RepoRef scopes the ingest tasks.
-	RunID        string       // RunID ties tasks to a run.
-	VersionStart int64        // VersionStart is the snapshot to enrich.
-	BlockIDs     []string     // BlockIDs lists block IDs to enrich.
-	PackageIDs   []string     // PackageIDs lists package IDs to enrich.
-	ProjectIDs   []string     // ProjectIDs lists project IDs to enrich.
+	ArtifactRef  core.ArtifactRef // ArtifactRef scopes the ingest tasks.
+	RunID        string           // RunID ties tasks to a run.
+	VersionStart int64            // VersionStart is the snapshot to enrich.
+	BlockIDs     []string         // BlockIDs lists block IDs to enrich.
+	PackageIDs   []string         // PackageIDs lists package IDs to enrich.
+	ProjectIDs   []string         // ProjectIDs lists project IDs to enrich.
 }
 
 // NewService builds an enrichment service with required dependencies.
@@ -117,8 +123,8 @@ func (s *Service) CreateTasks(ctx context.Context, req CreateTasksRequest) error
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
-	if req.RepoRef.RepoID == "" || req.VersionStart == 0 {
-		return fmt.Errorf("repo_ref or version_start is empty")
+	if req.ArtifactRef.ArtifactID == "" || req.VersionStart == 0 {
+		return fmt.Errorf("artifact_ref or version_start is empty")
 	}
 	now := time.Now().UTC()
 	tasks := make([]core.IngestTask, 0, len(req.BlockIDs)+len(req.PackageIDs)+len(req.ProjectIDs))
@@ -129,7 +135,7 @@ func (s *Service) CreateTasks(ctx context.Context, req CreateTasksRequest) error
 				continue
 			}
 			tasks = append(tasks, core.IngestTask{
-				RepoRef:      req.RepoRef,
+				ArtifactRef:  req.ArtifactRef,
 				NodeDomain:   "code",
 				TargetID:     id,
 				VersionStart: req.VersionStart,
@@ -146,37 +152,38 @@ func (s *Service) CreateTasks(ctx context.Context, req CreateTasksRequest) error
 	return s.ledger.CreateTasks(ctx, tasks)
 }
 
-// Run executes enrichment for pending or structural_done tasks.
+// Run executes enrichment for pending, structural_done, or degraded tasks.
 func (s *Service) Run(ctx context.Context, req Request) error {
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
-	if req.RepoRef.RepoID == "" || req.VersionStart == 0 {
-		return fmt.Errorf("repo_ref or version_start is empty")
+	if req.ArtifactRef.ArtifactID == "" || req.VersionStart == 0 {
+		return fmt.Errorf("artifact_ref or version_start is empty")
 	}
-	tasks, err := s.ledger.ListTasks(ctx, req.RepoRef, req.VersionStart, []core.IngestTaskStatus{
+	tasks, err := s.ledger.ListTasks(ctx, req.ArtifactRef, req.VersionStart, []core.IngestTaskStatus{
 		core.IngestTaskPending,
 		core.IngestTaskStructuralDone,
+		core.IngestTaskDegraded,
 	})
 	if err != nil {
 		return err
 	}
 	if len(tasks) == 0 {
-		s.logger.Info("enrichment run skipped", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart)
+		s.logger.Info("enrichment run skipped", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart)
 		return nil
 	}
-	s.logger.Info("enrichment run starting", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "tasks", len(tasks))
+	s.logger.Info("enrichment run starting", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "tasks", len(tasks))
 	taskIDs := uniqueTaskIDs(tasks)
 
-	blockInputs, err := s.storage.LoadBlockEnrichmentInputs(ctx, req.RepoRef, taskIDs, req.VersionStart)
+	blockInputs, err := s.storage.LoadBlockEnrichmentInputs(ctx, req.ArtifactRef, taskIDs, req.VersionStart)
 	if err != nil {
 		return err
 	}
-	packageInputs, err := s.storage.LoadPackageEnrichmentInputs(ctx, req.RepoRef, taskIDs, req.VersionStart)
+	packageInputs, err := s.storage.LoadPackageEnrichmentInputs(ctx, req.ArtifactRef, taskIDs, req.VersionStart)
 	if err != nil {
 		return err
 	}
-	projectInputs, err := s.storage.LoadProjectEnrichmentInputs(ctx, req.RepoRef, taskIDs, req.VersionStart)
+	projectInputs, err := s.storage.LoadProjectEnrichmentInputs(ctx, req.ArtifactRef, taskIDs, req.VersionStart)
 	if err != nil {
 		return err
 	}
@@ -216,12 +223,12 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 		}
 	}
 
-	externalSummaries, err := s.loadExternalSummaries(ctx, req.RepoRef, req.VersionStart, workItems, blockTaskIDs, packageTaskIDs)
+	externalSummaries, err := s.loadExternalSummaries(ctx, req.ArtifactRef, req.VersionStart, workItems, blockTaskIDs, packageTaskIDs)
 	if err != nil {
 		return err
 	}
 
-	previousSnapshot, err := s.storage.PreviousSnapshot(ctx, req.RepoRef, req.VersionStart)
+	previousSnapshot, err := s.storage.PreviousSnapshot(ctx, req.ArtifactRef, req.VersionStart)
 	if err != nil {
 		return err
 	}
@@ -230,7 +237,7 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 	if err := s.runScheduler(ctx, req, workItems, taskByID, externalSummaries, previousSnapshot, budget); err != nil {
 		return err
 	}
-	s.logger.Info("enrichment run completed", "repo_ref", req.RepoRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "work_items", len(workItems))
+	s.logger.Info("enrichment run completed", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "work_items", len(workItems))
 	return nil
 }
 
@@ -378,7 +385,7 @@ func assignContainerDependencies(item *workItem, workByID map[string]string, tas
 }
 
 // loadExternalSummaries preloads summaries for context IDs outside the task set.
-func (s *Service) loadExternalSummaries(ctx context.Context, repoRef core.RepoRef, snapshot int64, workItems map[string]*workItem, blockTaskIDs, packageTaskIDs map[string]struct{}) (map[string]string, error) {
+func (s *Service) loadExternalSummaries(ctx context.Context, repoRef core.ArtifactRef, snapshot int64, workItems map[string]*workItem, blockTaskIDs, packageTaskIDs map[string]struct{}) (map[string]string, error) {
 	blockIDs := make(map[string]struct{})
 	packageIDs := make(map[string]struct{})
 	for _, item := range workItems {
@@ -562,6 +569,9 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 
 	summary, payloadAccuracy, payloadCompleteness, importantComments, summaryEmbedding, contentEmbeddings, docstringEmbeddings, err := s.summarizeBlocks(ctx, req, promptResult.Prompt, item, budget)
 	if err != nil {
+		if isStructuredSummaryFailure(err) {
+			return s.degradeBlockGroup(ctx, req, item, tasks, digest, summaryContextIDs, err, now, budget)
+		}
 		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
 		return nil, err
 	}
@@ -574,7 +584,7 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 		summaryByID[input.ID] = summary
 		docAccuracy, docCompleteness := enforceDocstringEvaluation(input.Docstring, payloadAccuracy, payloadCompleteness)
 		update := core.EnrichmentUpdate{
-			RepoRef:               req.RepoRef,
+			ArtifactRef:           req.ArtifactRef,
 			ID:                    input.ID,
 			NodeType:              core.EnrichmentNodeBlock,
 			VersionStart:          req.VersionStart,
@@ -617,7 +627,7 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 		return nil, err
 	}
 	task := tasks[input.ID]
-	prevTask, ok, err := s.ledger.LatestTask(ctx, req.RepoRef, input.ID, req.VersionStart)
+	prevTask, ok, err := s.ledger.LatestTask(ctx, req.ArtifactRef, input.ID, req.VersionStart)
 	if err != nil {
 		return nil, err
 	}
@@ -628,13 +638,16 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 	prompt := buildContainerPrompt(item.NodeType, input.ID, input.Docstring, s.schemaText, context)
 	payload, summaryEmbedding, docstringEmbedding, err := s.summarizeContainer(ctx, req, prompt, input.Docstring, item.NodeType, input.ID, budget)
 	if err != nil {
+		if isStructuredSummaryFailure(err) {
+			return s.degradeContainer(ctx, req, item, tasks, digest, summaryContextIDs, err, time.Now().UTC(), budget)
+		}
 		_ = s.markTaskFailed(ctx, input.ID, tasks, task.Attempts+1, err)
 		return nil, err
 	}
 	docAccuracy, docCompleteness := enforceDocstringEvaluation(input.Docstring, payload.DocstringAccuracy, payload.DocstringCompleteness)
 	importantComments := filterImportantCommentsBySource(payload.ImportantComments, input.Docstring)
 	update := core.EnrichmentUpdate{
-		RepoRef:               req.RepoRef,
+		ArtifactRef:           req.ArtifactRef,
 		ID:                    input.ID,
 		NodeType:              item.NodeType,
 		VersionStart:          req.VersionStart,
@@ -659,6 +672,121 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 	}
 	s.logEnrichmentCompleted(req, item, enrichmentSummarySource, []string{input.ID}, payload.Summary)
 	return map[string]string{input.ID: payload.Summary}, nil
+}
+
+// degradeBlockGroup records a degraded block-group completion after a structured summary failure.
+func (s *Service) degradeBlockGroup(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, digest string, summaryContextIDs []string, cause error, now time.Time, budget *budgetState) (map[string]string, error) {
+	logFields := []any{
+		"node_type", item.NodeType,
+		"block_kind", item.BlockKind,
+		"block_ids", strings.Join(item.BlockIDs, ","),
+	}
+	inputs := make([]string, 0, len(item.Inputs)*2)
+	contentIndex := make([]int, len(item.Inputs))
+	docIndex := make([]int, len(item.Inputs))
+	for i, input := range item.Inputs {
+		contentIndex[i] = len(inputs)
+		inputs = append(inputs, input.Content)
+	}
+	for i, input := range item.Inputs {
+		if strings.TrimSpace(input.Docstring) == "" {
+			docIndex[i] = -1
+			continue
+		}
+		docIndex[i] = len(inputs)
+		inputs = append(inputs, input.Docstring)
+	}
+	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields)
+	if err != nil {
+		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
+		return nil, err
+	}
+	updates := make([]core.EnrichmentUpdate, 0, len(item.Inputs))
+	summaryByID := make(map[string]string, len(item.Inputs))
+	for i, input := range item.Inputs {
+		summaryByID[input.ID] = ""
+		docAccuracy, docCompleteness := enforceDocstringEvaluation(input.Docstring, core.DocstringAccuracyUnknown, core.DocstringCompletenessUnknown)
+		updates = append(updates, core.EnrichmentUpdate{
+			ArtifactRef:           req.ArtifactRef,
+			ID:                    input.ID,
+			NodeType:              core.EnrichmentNodeBlock,
+			VersionStart:          req.VersionStart,
+			Summary:               "",
+			SummaryEmbedding:      nil,
+			ContentEmbedding:      pickVector(embedResult.Vectors, contentIndex[i]),
+			DocstringEmbedding:    pickVector(embedResult.Vectors, docIndex[i]),
+			SummaryContextIDs:     summaryContextIDs,
+			DocstringAccuracy:     docAccuracy,
+			DocstringCompleteness: docCompleteness,
+			ImportantComments:     nil,
+			ImportantCommentTypes: nil,
+			Enriched:              false,
+			EnrichedAt:            now,
+			EnrichmentModel:       enrichmentModel(req),
+			EnrichmentRunID:       req.RunID,
+		})
+	}
+	if err := s.writeEnrichmentWithRetry(ctx, req, updates, item.NodeType, strings.Join(item.BlockIDs, ",")); err != nil {
+		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
+		return nil, err
+	}
+	if err := s.markTasksDegraded(ctx, item.BlockIDs, tasks, digest, cause, now); err != nil {
+		return nil, err
+	}
+	s.logger.Warn("structured summary degraded block group", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "block_ids", strings.Join(item.BlockIDs, ","), "error", cause)
+	s.logEnrichmentCompleted(req, item, enrichmentSummaryDegradedSource, item.BlockIDs, "")
+	return summaryByID, nil
+}
+
+// degradeContainer records a degraded package/project completion after a structured summary failure.
+func (s *Service) degradeContainer(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, digest string, summaryContextIDs []string, cause error, now time.Time, budget *budgetState) (map[string]string, error) {
+	if len(item.Inputs) != 1 {
+		return nil, fmt.Errorf("container work item missing input")
+	}
+	input := item.Inputs[0]
+	logFields := []any{
+		"node_type", item.NodeType,
+		"node_id", input.ID,
+	}
+	inputs := make([]string, 0, 1)
+	docIndex := -1
+	if strings.TrimSpace(input.Docstring) != "" {
+		docIndex = len(inputs)
+		inputs = append(inputs, input.Docstring)
+	}
+	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields)
+	if err != nil {
+		_ = s.markTaskFailed(ctx, input.ID, tasks, tasks[input.ID].Attempts+1, err)
+		return nil, err
+	}
+	docAccuracy, docCompleteness := enforceDocstringEvaluation(input.Docstring, core.DocstringAccuracyUnknown, core.DocstringCompletenessUnknown)
+	update := core.EnrichmentUpdate{
+		ArtifactRef:           req.ArtifactRef,
+		ID:                    input.ID,
+		NodeType:              item.NodeType,
+		VersionStart:          req.VersionStart,
+		Summary:               "",
+		SummaryEmbedding:      nil,
+		DocstringEmbedding:    pickVector(embedResult.Vectors, docIndex),
+		SummaryContextIDs:     summaryContextIDs,
+		DocstringAccuracy:     docAccuracy,
+		DocstringCompleteness: docCompleteness,
+		ImportantComments:     nil,
+		ImportantCommentTypes: nil,
+		Enriched:              false,
+		EnrichedAt:            now,
+		EnrichmentModel:       enrichmentModel(req),
+		EnrichmentRunID:       req.RunID,
+	}
+	if err := s.writeEnrichmentWithRetry(ctx, req, []core.EnrichmentUpdate{update}, item.NodeType, input.ID); err != nil {
+		return nil, err
+	}
+	if err := s.markTasksDegraded(ctx, []string{input.ID}, tasks, digest, cause, now); err != nil {
+		return nil, err
+	}
+	s.logger.Warn("structured summary degraded container", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "node_type", item.NodeType, "node_id", input.ID, "error", cause)
+	s.logEnrichmentCompleted(req, item, enrichmentSummaryDegradedSource, []string{input.ID}, "")
+	return map[string]string{input.ID: ""}, nil
 }
 
 // buildBlockPrompt renders the block template using current context.
@@ -873,7 +1001,7 @@ func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt s
 	var lastErr error
 	var artifact *summaryFailureArtifact
 	baseFields := []any{
-		"repo_ref", req.RepoRef.String(),
+		"artifact_ref", req.ArtifactRef.String(),
 		"run_id", req.RunID,
 		"summary_provider", req.SummaryProvider,
 		"summary_model", req.SummaryModel,
@@ -921,9 +1049,9 @@ func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt s
 				s.logger.Warn("wrote summary failure artifact", append(fields, "path", path)...)
 			}
 		}
-		return summaryPayload{}, fmt.Errorf("structured summary failed: %w", lastErr)
+		return summaryPayload{}, summaryFailureError{cause: fmt.Errorf("structured summary failed: %w", lastErr)}
 	}
-	return summaryPayload{}, fmt.Errorf("structured summary failed with no response")
+	return summaryPayload{}, summaryFailureError{cause: fmt.Errorf("structured summary failed with no response")}
 }
 
 // embedWithRetry runs embeddings with exponential backoff between attempts.
@@ -931,10 +1059,17 @@ func (s *Service) embedWithRetry(ctx context.Context, req Request, inputs []stri
 	attempts := retryAttempts(req.EmbeddingRetryMax)
 	var lastErr error
 	fields := append([]any{
-		"repo_ref", req.RepoRef.String(),
+		"artifact_ref", req.ArtifactRef.String(),
 		"run_id", req.RunID,
 		"embedding_model", req.EmbeddingModel,
 	}, logFields...)
+	resolvedInputs, plans, err := s.prepareEmbeddingInputs(req, inputs, fields)
+	if err != nil {
+		return core.EmbeddingResult{}, err
+	}
+	if len(resolvedInputs) == 0 {
+		return core.EmbeddingResult{Model: req.EmbeddingModel, Vectors: make([][]float32, len(inputs))}, nil
+	}
 	for attempt := 1; attempt <= attempts; attempt++ {
 		if attempt > 1 {
 			delay := retryDelay(attempt, retryBaseDelay, retryMaxDelay)
@@ -943,12 +1078,12 @@ func (s *Service) embedWithRetry(ctx context.Context, req Request, inputs []stri
 				return core.EmbeddingResult{}, err
 			}
 		}
-		if err := budget.chargeEmbedding(len(inputs)); err != nil {
+		if err := budget.chargeEmbedding(len(resolvedInputs)); err != nil {
 			return core.EmbeddingResult{}, err
 		}
 		result, err := s.embedder.Embed(ctx, core.EmbeddingRequest{
 			Model:      req.EmbeddingModel,
-			Inputs:     inputs,
+			Inputs:     resolvedInputs,
 			Dimensions: req.EmbeddingDimensions,
 			Timeout:    req.Timeout,
 			RetryMax:   req.EmbeddingRetryMax,
@@ -958,12 +1093,126 @@ func (s *Service) embedWithRetry(ctx context.Context, req Request, inputs []stri
 			s.logger.Warn("embedding request failed", append(fields, "attempt", attempt, "error", err)...)
 			continue
 		}
-		return result, nil
+		combined, err := combineResolvedEmbeddings(result, plans)
+		if err != nil {
+			return core.EmbeddingResult{}, err
+		}
+		return combined, nil
 	}
 	if lastErr != nil {
 		return core.EmbeddingResult{}, lastErr
 	}
 	return core.EmbeddingResult{}, fmt.Errorf("embedding failed with no response")
+}
+
+// summaryFailureError marks a structured summary failure that can degrade one node and continue the run.
+type summaryFailureError struct {
+	cause error
+}
+
+// Error returns the wrapped error string.
+func (e summaryFailureError) Error() string {
+	if e.cause == nil {
+		return "structured summary failed"
+	}
+	return e.cause.Error()
+}
+
+// Unwrap exposes the wrapped failure cause.
+func (e summaryFailureError) Unwrap() error {
+	return e.cause
+}
+
+// isStructuredSummaryFailure reports whether the error can degrade one node and continue the artifact run.
+func isStructuredSummaryFailure(err error) bool {
+	var target summaryFailureError
+	return errors.As(err, &target)
+}
+
+// prepareEmbeddingInputs resolves logical embedding inputs into provider-sized inputs.
+func (s *Service) prepareEmbeddingInputs(req Request, inputs []string, logFields []any) ([]string, []embeddingInputPlan, error) {
+	if s == nil {
+		return nil, nil, fmt.Errorf("service is nil")
+	}
+	counter := s.tokens
+	if counter == nil {
+		counter = newTiktokenCounter()
+		s.tokens = counter
+	}
+	prepared := make([]string, 0, len(inputs))
+	plans := make([]embeddingInputPlan, len(inputs))
+	for idx, input := range inputs {
+		plan, originalTokens, err := prepareEmbeddingInput(counter, req.EmbeddingModel, input, req.EmbeddingMaxInputTokens, req.EmbeddingChunkTokens, req.EmbeddingOversizePolicy)
+		if err != nil {
+			return nil, nil, err
+		}
+		if originalTokens > normalizeMaxInputTokens(req.EmbeddingMaxInputTokens) {
+			s.logOversizedEmbeddingInput(req, idx, originalTokens, plan, logFields)
+		}
+		if len(plan.Resolved) == 0 {
+			continue
+		}
+		prepared = append(prepared, plan.Resolved...)
+		plans[idx] = plan
+	}
+	return prepared, plans, nil
+}
+
+// logOversizedEmbeddingInput records how one oversized embedding input was handled.
+func (s *Service) logOversizedEmbeddingInput(req Request, index int, originalTokens int, plan embeddingInputPlan, logFields []any) {
+	if s == nil || s.logger == nil {
+		return
+	}
+	policy := normalizeOversizePolicy(req.EmbeddingOversizePolicy)
+	message := "embedding input chunked"
+	switch {
+	case len(plan.Resolved) == 0:
+		message = "embedding input skipped"
+	case policy == core.EmbeddingOversizePolicyTruncate:
+		message = "embedding input truncated"
+	case len(plan.Resolved) == 1:
+		message = "embedding input truncated"
+	}
+	fields := append([]any{
+		"embedding_model", req.EmbeddingModel,
+		"input_index", index,
+		"original_tokens", originalTokens,
+		"resolved_inputs", len(plan.Resolved),
+		"oversize_policy", policy,
+	}, logFields...)
+	s.logger.Warn(message, fields...)
+}
+
+// combineResolvedEmbeddings collapses provider-sized embeddings back into logical input vectors.
+func combineResolvedEmbeddings(result core.EmbeddingResult, plans []embeddingInputPlan) (core.EmbeddingResult, error) {
+	offset := 0
+	vectors := make([][]float32, len(plans))
+	for idx, plan := range plans {
+		switch len(plan.Resolved) {
+		case 0:
+			vectors[idx] = nil
+		case 1:
+			if offset >= len(result.Vectors) {
+				return core.EmbeddingResult{}, fmt.Errorf("embedding provider returned too few vectors")
+			}
+			vectors[idx] = cloneVector(result.Vectors[offset])
+			offset++
+		default:
+			if offset+len(plan.Resolved) > len(result.Vectors) {
+				return core.EmbeddingResult{}, fmt.Errorf("embedding provider returned too few vectors")
+			}
+			combined, err := combineEmbeddingVectors(result.Vectors[offset:offset+len(plan.Resolved)], plan.Weights)
+			if err != nil {
+				return core.EmbeddingResult{}, err
+			}
+			vectors[idx] = combined
+			offset += len(plan.Resolved)
+		}
+	}
+	if offset != len(result.Vectors) {
+		return core.EmbeddingResult{}, fmt.Errorf("embedding provider returned unexpected vector count")
+	}
+	return core.EmbeddingResult{Model: result.Model, Vectors: vectors}, nil
 }
 
 // retryAttempts returns the number of attempts based on retry settings.
@@ -1014,7 +1263,7 @@ func (s *Service) writeEnrichmentWithRetry(ctx context.Context, req Request, upd
 	}
 	var lastErr error
 	fields := []any{
-		"repo_ref", req.RepoRef.String(),
+		"artifact_ref", req.ArtifactRef.String(),
 		"run_id", req.RunID,
 		"node_type", nodeType,
 		"node_id", nodeID,
@@ -1053,7 +1302,7 @@ func isRetryableEnrichmentWriteError(err error) bool {
 
 // copyForwardBlocks reuses summaries and embeddings from a previous snapshot.
 func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, digest string, summaryContextIDs []string, previousSnapshot int64, now time.Time) (map[string]string, error) {
-	snapshots, err := s.storage.LookupEnrichmentSnapshots(ctx, req.RepoRef, item.BlockIDs, previousSnapshot, core.EnrichmentNodeBlock)
+	snapshots, err := s.storage.LookupEnrichmentSnapshots(ctx, req.ArtifactRef, item.BlockIDs, previousSnapshot, core.EnrichmentNodeBlock)
 	if err != nil {
 		return nil, err
 	}
@@ -1066,7 +1315,7 @@ func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *work
 		}
 		summaryByID[input.ID] = snap.Summary
 		update := core.EnrichmentUpdate{
-			RepoRef:               req.RepoRef,
+			ArtifactRef:           req.ArtifactRef,
 			ID:                    input.ID,
 			NodeType:              core.EnrichmentNodeBlock,
 			VersionStart:          req.VersionStart,
@@ -1102,7 +1351,7 @@ func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *work
 
 // copyForwardContainer reuses summary data from a previous snapshot.
 func (s *Service) copyForwardContainer(ctx context.Context, req Request, item *workItem, id string, tasks map[string]core.IngestTask, digest string, summaryContextIDs []string, previousSnapshot int64, now time.Time) (map[string]string, error) {
-	snapshots, err := s.storage.LookupEnrichmentSnapshots(ctx, req.RepoRef, []string{id}, previousSnapshot, item.NodeType)
+	snapshots, err := s.storage.LookupEnrichmentSnapshots(ctx, req.ArtifactRef, []string{id}, previousSnapshot, item.NodeType)
 	if err != nil {
 		return nil, err
 	}
@@ -1111,7 +1360,7 @@ func (s *Service) copyForwardContainer(ctx context.Context, req Request, item *w
 		return nil, fmt.Errorf("missing snapshot for %s", id)
 	}
 	update := core.EnrichmentUpdate{
-		RepoRef:               req.RepoRef,
+		ArtifactRef:           req.ArtifactRef,
 		ID:                    id,
 		NodeType:              item.NodeType,
 		VersionStart:          req.VersionStart,
@@ -1145,7 +1394,7 @@ func (s *Service) logEnrichmentCompleted(req Request, item *workItem, source str
 	}
 	summaryChars := len(strings.TrimSpace(summary))
 	fields := []any{
-		"repo_ref", req.RepoRef.String(),
+		"artifact_ref", req.ArtifactRef.String(),
 		"run_id", req.RunID,
 		"node_type", item.NodeType,
 		"work_id", item.ID,
@@ -1166,7 +1415,7 @@ func (s *Service) shouldCopyForward(ctx context.Context, blockIDs []string, task
 		return false, nil
 	}
 	for _, id := range blockIDs {
-		prev, ok, err := s.ledger.LatestTask(ctx, tasks[id].RepoRef, id, tasks[id].VersionStart)
+		prev, ok, err := s.ledger.LatestTask(ctx, tasks[id].ArtifactRef, id, tasks[id].VersionStart)
 		if err != nil {
 			return false, err
 		}
@@ -1182,7 +1431,7 @@ func (s *Service) markTasksEnriched(ctx context.Context, ids []string, tasks map
 	for _, id := range ids {
 		task := tasks[id]
 		update := core.IngestTaskUpdate{
-			RepoRef:      task.RepoRef,
+			ArtifactRef:  task.ArtifactRef,
 			TargetID:     task.TargetID,
 			VersionStart: task.VersionStart,
 			Status:       core.IngestTaskEnriched,
@@ -1198,11 +1447,36 @@ func (s *Service) markTasksEnriched(ctx context.Context, ids []string, tasks map
 	return nil
 }
 
+// markTasksDegraded records a degraded enrichment result without making it copy-forward eligible.
+func (s *Service) markTasksDegraded(ctx context.Context, ids []string, tasks map[string]core.IngestTask, _ string, cause error, now time.Time) error {
+	message := "structured summary degraded"
+	if cause != nil {
+		message = cause.Error()
+	}
+	for _, id := range ids {
+		task := tasks[id]
+		update := core.IngestTaskUpdate{
+			ArtifactRef:  task.ArtifactRef,
+			TargetID:     task.TargetID,
+			VersionStart: task.VersionStart,
+			Status:       core.IngestTaskDegraded,
+			Attempts:     task.Attempts + 1,
+			Error:        message,
+			InputDigest:  "",
+			UpdatedAt:    now,
+		}
+		if err := s.ledger.UpdateTask(ctx, update); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // markTaskFailed updates ledger task error state.
 func (s *Service) markTaskFailed(ctx context.Context, id string, tasks map[string]core.IngestTask, attempts int, err error) error {
 	task := tasks[id]
 	update := core.IngestTaskUpdate{
-		RepoRef:      task.RepoRef,
+		ArtifactRef:  task.ArtifactRef,
 		TargetID:     task.TargetID,
 		VersionStart: task.VersionStart,
 		Status:       task.Status,

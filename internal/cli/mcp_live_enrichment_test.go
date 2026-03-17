@@ -41,12 +41,12 @@ func TestMCP_LiveEmbeddings_VectorSearch(t *testing.T) {
 
 	repoDir := testutil.FixtureRepoPath(t, "hylla-fixture-go-2")
 	repoRef := mustRepoRefForFixture(t, repoDir)
-	sentinelID := fmt.Sprintf("%s/pkg/ping/Sentinel", repoRef.RepoID)
+	sentinelID := fmt.Sprintf("%s/pkg/ping/Sentinel", repoRef.ArtifactID)
 
 	runMCPIngest(t, ctx, server, ingestArgs{
 		GraphRef:       "local",
-		RepoDir:        repoDir,
-		RepoID:         repoRef.RepoID,
+		SourceDir:      repoDir,
+		ArtifactID:     repoRef.ArtifactID,
 		Branch:         repoRef.Branch,
 		EnrichmentMode: core.EnrichmentModeEmbeddingsOnly,
 	})
@@ -72,7 +72,7 @@ func TestMCP_LiveEmbeddings_VectorSearch(t *testing.T) {
 
 	meta, err := loadRepoMetadata(ctx, server, "local", repoRef.String())
 	if err != nil {
-		t.Fatalf("load repo metadata: %v", err)
+		t.Fatalf("load artifact metadata: %v", err)
 	}
 	if meta.SummaryAvailable {
 		t.Fatalf("expected summaries disabled for embeddings-only ingest")
@@ -102,12 +102,12 @@ func TestMCP_LiveSummary_Deterministic(t *testing.T) {
 
 	repoDir := testutil.FixtureRepoPath(t, "hylla-fixture-go-2")
 	repoRef := mustRepoRefForFixture(t, repoDir)
-	sentinelID := fmt.Sprintf("%s/pkg/ping/Sentinel", repoRef.RepoID)
+	sentinelID := fmt.Sprintf("%s/pkg/ping/Sentinel", repoRef.ArtifactID)
 
 	runMCPIngest(t, ctx, server, ingestArgs{
 		GraphRef:       "local",
-		RepoDir:        repoDir,
-		RepoID:         repoRef.RepoID,
+		SourceDir:      repoDir,
+		ArtifactID:     repoRef.ArtifactID,
 		Branch:         repoRef.Branch,
 		EnrichmentMode: core.EnrichmentModeFull,
 	})
@@ -128,7 +128,7 @@ func TestMCP_LiveSummary_Deterministic(t *testing.T) {
 
 	meta, err := loadRepoMetadata(ctx, server, "local", repoRef.String())
 	if err != nil {
-		t.Fatalf("load repo metadata: %v", err)
+		t.Fatalf("load artifact metadata: %v", err)
 	}
 	if !meta.SummaryAvailable {
 		t.Fatalf("expected summaries enabled for full ingest")
@@ -206,8 +206,8 @@ func runMCPIngest(t *testing.T, ctx context.Context, server *mcpServer, args ing
 	}
 	payload, err := callMCPTool(ctx, server.handleIngest, map[string]any{
 		"graph_ref":       args.GraphRef,
-		"repo_dir":        args.RepoDir,
-		"repo_id":         args.RepoID,
+		"source_dir":      args.SourceDir,
+		"artifact_id":     args.ArtifactID,
 		"branch":          args.Branch,
 		"enrichment_mode": args.EnrichmentMode,
 	})
@@ -285,7 +285,7 @@ func loadBlockEmbeddings(ctx context.Context, server *mcpServer, graphRef string
 	ContentEmbedding []float32 `json:"content_embedding"`
 }, error,
 ) {
-	parsedRepoRef, err := parseRepoRef(repoRef)
+	parsedRepoRef, err := parseArtifactRef(repoRef)
 	if err != nil {
 		return struct {
 			ContentEmbedding []float32 `json:"content_embedding"`
@@ -321,7 +321,7 @@ func loadBlockSummary(ctx context.Context, server *mcpServer, graphRef string, r
 	SummaryEmbedding []float32 `json:"summary_embedding"`
 }, error,
 ) {
-	parsedRepoRef, err := parseRepoRef(repoRef)
+	parsedRepoRef, err := parseArtifactRef(repoRef)
 	if err != nil {
 		return struct {
 			Summary          string    `json:"summary"`
@@ -356,14 +356,14 @@ func loadBlockSummary(ctx context.Context, server *mcpServer, graphRef string, r
 	return response.Block[0], nil
 }
 
-// loadRepoMetadata fetches repo metadata for the given repo_ref.
+// loadRepoMetadata fetches artifact metadata for the given artifact_ref.
 func loadRepoMetadata(ctx context.Context, server *mcpServer, graphRef string, repoRef string) (struct {
 	SummaryAvailable bool   `json:"summary_available"`
 	EmbeddingMode    string `json:"embedding_mode"`
 	EmbeddingModel   string `json:"embedding_model"`
 }, error,
 ) {
-	parsedRepoRef, err := parseRepoRef(repoRef)
+	parsedRepoRef, err := parseArtifactRef(repoRef)
 	if err != nil {
 		return struct {
 			SummaryAvailable bool   `json:"summary_available"`
@@ -371,9 +371,9 @@ func loadRepoMetadata(ctx context.Context, server *mcpServer, graphRef string, r
 			EmbeddingModel   string `json:"embedding_model"`
 		}{}, fmt.Errorf("parse repo ref: %w", err)
 	}
-	filter := joinFilterClauses("type(repo.Metadata)", repoBranchFilter(parsedRepoRef))
+	filter := joinFilterClauses("type(artifact.Metadata)", repoBranchFilter(parsedRepoRef))
 	query := fmt.Sprintf(`{
-  metadata(func: eq(repo_ref, %q), first: 1) @filter(%s) {
+  metadata(func: eq(artifact_ref, %q), first: 1) @filter(%s) {
     summary_available
     embedding_mode
     embedding_model
@@ -398,7 +398,7 @@ func loadRepoMetadata(ctx context.Context, server *mcpServer, graphRef string, r
 			SummaryAvailable bool   `json:"summary_available"`
 			EmbeddingMode    string `json:"embedding_mode"`
 			EmbeddingModel   string `json:"embedding_model"`
-		}{}, fmt.Errorf("repo metadata not found for %q", repoRef)
+		}{}, fmt.Errorf("artifact metadata not found for %q", repoRef)
 	}
 	return response.Metadata[0], nil
 }
@@ -411,12 +411,12 @@ type vectorResult struct {
 // runVectorSearch executes MCP vector search and returns block IDs.
 func runVectorSearch(ctx context.Context, server *mcpServer, graphRef string, repoRef string, queryText string) ([]vectorResult, error) {
 	payload, err := callMCPTool(ctx, server.handleVectorSearch, map[string]any{
-		"graph_ref":  graphRef,
-		"repo_ref":   repoRef,
-		"node_type":  "block",
-		"field":      "content",
-		"query_text": queryText,
-		"limit":      5,
+		"graph_ref":    graphRef,
+		"artifact_ref": repoRef,
+		"node_type":    "block",
+		"field":        "content",
+		"query_text":   queryText,
+		"limit":        5,
 	})
 	if err != nil {
 		return nil, err
@@ -453,14 +453,14 @@ func containsAnyToken(summary string, tokens []string) bool {
 	return false
 }
 
-// callDQL executes the MCP DQL tool with an optional repo_ref and decodes the response.
+// callDQL executes the MCP DQL tool with an optional artifact_ref and decodes the response.
 func callDQL(ctx context.Context, server *mcpServer, graphRef string, repoRef string, branch string, query string, target any) error {
 	args := map[string]any{
 		"graph_ref": graphRef,
 		"query":     query,
 	}
 	if strings.TrimSpace(repoRef) != "" {
-		args["repo_ref"] = repoRef
+		args["artifact_ref"] = repoRef
 	}
 	if strings.TrimSpace(branch) != "" {
 		args["branch"] = branch
@@ -485,7 +485,7 @@ func callDQL(ctx context.Context, server *mcpServer, graphRef string, repoRef st
 }
 
 // mustRepoRefForFixture wraps repoRefForFixture and fails the test on error.
-func mustRepoRefForFixture(t *testing.T, repoDir string) core.RepoRef {
+func mustRepoRefForFixture(t *testing.T, repoDir string) core.ArtifactRef {
 	t.Helper()
 	ref, err := repoRefForFixture(context.Background(), repoDir)
 	if err != nil {

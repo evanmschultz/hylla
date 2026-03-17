@@ -3,6 +3,7 @@ package structural
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -45,27 +46,27 @@ func (s *Service) applyVersionMetadata(ctx context.Context, req Request, batch *
 		}
 	}
 
-	projectMeta, err := s.storage.LookupProjects(ctx, req.RepoRef, idsForProjects(batch.Projects))
+	projectMeta, err := s.storage.LookupProjects(ctx, req.ArtifactRef, idsForProjects(batch.Projects))
 	if err != nil {
 		return err
 	}
-	projectIntroduced, err := s.storage.LookupProjectsIntroduced(ctx, req.RepoRef, idsForProjects(batch.Projects))
+	projectIntroduced, err := s.storage.LookupProjectsIntroduced(ctx, req.ArtifactRef, idsForProjects(batch.Projects))
 	if err != nil {
 		return err
 	}
-	packageMeta, err := s.storage.LookupPackages(ctx, req.RepoRef, idsForPackages(batch.Packages))
+	packageMeta, err := s.storage.LookupPackages(ctx, req.ArtifactRef, idsForPackages(batch.Packages))
 	if err != nil {
 		return err
 	}
-	packageIntroduced, err := s.storage.LookupPackagesIntroduced(ctx, req.RepoRef, idsForPackages(batch.Packages))
+	packageIntroduced, err := s.storage.LookupPackagesIntroduced(ctx, req.ArtifactRef, idsForPackages(batch.Packages))
 	if err != nil {
 		return err
 	}
-	blockMeta, err := s.storage.LookupBlocks(ctx, req.RepoRef, idsForBlocks(batch.Blocks))
+	blockMeta, err := s.storage.LookupBlocks(ctx, req.ArtifactRef, idsForBlocks(batch.Blocks))
 	if err != nil {
 		return err
 	}
-	blockIntroduced, err := s.storage.LookupBlocksIntroduced(ctx, req.RepoRef, idsForBlocks(batch.Blocks))
+	blockIntroduced, err := s.storage.LookupBlocksIntroduced(ctx, req.ArtifactRef, idsForBlocks(batch.Blocks))
 	if err != nil {
 		return err
 	}
@@ -120,7 +121,7 @@ func (s *Service) closePriorVersions(ctx context.Context, req Request, batch cor
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
-	versionEnd, err := s.storage.PreviousSnapshot(ctx, req.RepoRef, req.Version.Start)
+	versionEnd, err := s.storage.PreviousSnapshot(ctx, req.ArtifactRef, req.Version.Start)
 	if err != nil {
 		return err
 	}
@@ -156,22 +157,80 @@ func (s *Service) closePriorVersions(ctx context.Context, req Request, batch cor
 
 	currentStart := req.Version.Start
 	commitEnd := strings.TrimSpace(req.Commit)
-	if err := s.storage.CloseBlocksDefinition(ctx, req.RepoRef, blockDefIDs, versionEnd, commitEnd, currentStart); err != nil {
+	if req.FullSnapshot {
+		if err := s.closeMissingSnapshotNodes(ctx, req, batch, versionEnd, currentStart, commitEnd); err != nil {
+			return err
+		}
+	}
+	if err := s.storage.CloseBlocksDefinition(ctx, req.ArtifactRef, blockDefIDs, versionEnd, commitEnd, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.ClosePackagesDefinition(ctx, req.RepoRef, uniqueStrings(packageDefIDs), versionEnd, commitEnd, currentStart); err != nil {
+	if err := s.storage.ClosePackagesDefinition(ctx, req.ArtifactRef, uniqueStrings(packageDefIDs), versionEnd, commitEnd, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.CloseProjectsDefinition(ctx, req.RepoRef, uniqueStrings(projectDefIDs), versionEnd, commitEnd, currentStart); err != nil {
+	if err := s.storage.CloseProjectsDefinition(ctx, req.ArtifactRef, uniqueStrings(projectDefIDs), versionEnd, commitEnd, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.CloseBlocks(ctx, req.RepoRef, idsForBlocks(batch.Blocks), versionEnd, currentStart); err != nil {
+	if err := s.storage.CloseBlocks(ctx, req.ArtifactRef, idsForBlocks(batch.Blocks), versionEnd, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.ClosePackages(ctx, req.RepoRef, idsForPackages(batch.Packages), versionEnd, currentStart); err != nil {
+	if err := s.storage.ClosePackages(ctx, req.ArtifactRef, idsForPackages(batch.Packages), versionEnd, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.CloseProjects(ctx, req.RepoRef, idsForProjects(batch.Projects), versionEnd, currentStart); err != nil {
+	if err := s.storage.CloseProjects(ctx, req.ArtifactRef, idsForProjects(batch.Projects), versionEnd, currentStart); err != nil {
+		return err
+	}
+	return nil
+}
+
+// closeMissingSnapshotNodes closes prior-snapshot nodes that disappeared from a full backfill/bootstrap snapshot.
+func (s *Service) closeMissingSnapshotNodes(ctx context.Context, req Request, batch core.StructuralBatch, versionEnd int64, currentStart int64, commitEnd string) error {
+	scope := fmt.Sprintf("eq(artifact_ref, %q) AND le(version_start, %d) AND ge(version_end, %d)", strings.TrimSpace(req.ArtifactRef.String()), versionEnd, versionEnd)
+	if branch := strings.TrimSpace(req.ArtifactRef.Branch); branch != "" {
+		scope = fmt.Sprintf("%s AND eq(branch, %q)", scope, branch)
+	}
+	query := fmt.Sprintf(`{
+  blocks(func: type(code.Block)) @filter(%s) { id }
+  packages(func: type(code.Package)) @filter(%s) { id }
+  projects(func: type(code.Project)) @filter(%s) { id }
+}`, scope, scope, scope)
+	raw, err := s.storage.Query(ctx, query, nil)
+	if err != nil {
+		return fmt.Errorf("load previous snapshot ids: %w", err)
+	}
+	var envelope struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err == nil && len(envelope.Data) > 0 {
+		raw = envelope.Data
+	}
+	var prior struct {
+		Blocks   []idRecord `json:"blocks"`
+		Packages []idRecord `json:"packages"`
+		Projects []idRecord `json:"projects"`
+	}
+	if err := json.Unmarshal(raw, &prior); err != nil {
+		return fmt.Errorf("decode previous snapshot ids: %w", err)
+	}
+	missingBlocks := missingIDs(extractIDList(prior.Blocks), idsForBlocks(batch.Blocks))
+	missingPackages := missingIDs(extractIDList(prior.Packages), idsForPackages(batch.Packages))
+	missingProjects := missingIDs(extractIDList(prior.Projects), idsForProjects(batch.Projects))
+	if err := s.storage.CloseBlocksDefinition(ctx, req.ArtifactRef, missingBlocks, versionEnd, commitEnd, currentStart); err != nil {
+		return err
+	}
+	if err := s.storage.ClosePackagesDefinition(ctx, req.ArtifactRef, missingPackages, versionEnd, commitEnd, currentStart); err != nil {
+		return err
+	}
+	if err := s.storage.CloseProjectsDefinition(ctx, req.ArtifactRef, missingProjects, versionEnd, commitEnd, currentStart); err != nil {
+		return err
+	}
+	if err := s.storage.CloseBlocks(ctx, req.ArtifactRef, missingBlocks, versionEnd, currentStart); err != nil {
+		return err
+	}
+	if err := s.storage.ClosePackages(ctx, req.ArtifactRef, missingPackages, versionEnd, currentStart); err != nil {
+		return err
+	}
+	if err := s.storage.CloseProjects(ctx, req.ArtifactRef, missingProjects, versionEnd, currentStart); err != nil {
 		return err
 	}
 	return nil
@@ -226,6 +285,52 @@ func absPathSet(paths []string) (map[string]struct{}, error) {
 		values[abs] = struct{}{}
 	}
 	return values, nil
+}
+
+// idRecord captures an ID payload when decoding DQL snapshot lists.
+type idRecord struct {
+	ID string `json:"id"`
+}
+
+// extractIDList returns unique IDs in encounter order.
+func extractIDList(entries []idRecord) []string {
+	ids := make([]string, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		id := strings.TrimSpace(entry.ID)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// missingIDs returns IDs present in prior but absent in current.
+func missingIDs(prior []string, current []string) []string {
+	if len(prior) == 0 {
+		return nil
+	}
+	currentSet := make(map[string]struct{}, len(current))
+	for _, id := range current {
+		currentSet[strings.TrimSpace(id)] = struct{}{}
+	}
+	missing := make([]string, 0, len(prior))
+	for _, id := range prior {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := currentSet[id]; ok {
+			continue
+		}
+		missing = append(missing, id)
+	}
+	return missing
 }
 
 // idsForProjects returns project IDs for a batch.

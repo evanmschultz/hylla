@@ -35,7 +35,7 @@ type graphTarget struct {
 	graphDir      string             // graphDir points to local graph data.
 	origin        string             // origin describes how the graph was registered.
 	storage       ports.StoragePort  // storage is the Dgraph-backed storage port.
-	metadataCache *repoMetadataCache // metadataCache caches repo metadata.
+	metadataCache *repoMetadataCache // metadataCache caches artifact metadata.
 }
 
 // graphInfo summarizes a graph registry entry for MCP responses.
@@ -368,13 +368,13 @@ func (g *graphTarget) requireDgraphStorage() (ports.StoragePort, error) {
 	return g.storage, nil
 }
 
-// loadRepoMetadata returns cached repo metadata or loads it from storage.
-func (g *graphTarget) loadRepoMetadata(ctx context.Context, repoRef core.RepoRef) (core.RepoMetadata, bool, error) {
+// loadRepoMetadata returns cached artifact metadata or loads it from storage.
+func (g *graphTarget) loadRepoMetadata(ctx context.Context, repoRef core.ArtifactRef) (core.ArtifactMetadata, bool, error) {
 	if g == nil {
-		return core.RepoMetadata{}, false, fmt.Errorf("graph target is nil")
+		return core.ArtifactMetadata{}, false, fmt.Errorf("graph target is nil")
 	}
-	if repoRef.RepoID == "" {
-		return core.RepoMetadata{}, false, fmt.Errorf("repo_ref repo_id is empty")
+	if repoRef.ArtifactID == "" {
+		return core.ArtifactMetadata{}, false, fmt.Errorf("artifact_ref artifact_id is empty")
 	}
 	if g.metadataCache != nil {
 		if meta, exists, ok := g.metadataCache.Get(repoRef); ok {
@@ -383,11 +383,11 @@ func (g *graphTarget) loadRepoMetadata(ctx context.Context, repoRef core.RepoRef
 	}
 	storage, err := g.requireDgraphStorage()
 	if err != nil {
-		return core.RepoMetadata{}, false, err
+		return core.ArtifactMetadata{}, false, err
 	}
-	metadata, exists, err := storage.LoadRepoMetadata(ctx, repoRef)
+	metadata, exists, err := storage.LoadArtifactMetadata(ctx, repoRef)
 	if err != nil {
-		return core.RepoMetadata{}, false, err
+		return core.ArtifactMetadata{}, false, err
 	}
 	if g.metadataCache != nil {
 		g.metadataCache.Set(repoRef, metadata, exists)
@@ -395,26 +395,26 @@ func (g *graphTarget) loadRepoMetadata(ctx context.Context, repoRef core.RepoRef
 	return metadata, exists, nil
 }
 
-// setRepoMetadata updates the cache with fresh repo metadata.
-func (g *graphTarget) setRepoMetadata(repoRef core.RepoRef, metadata core.RepoMetadata, exists bool) {
+// setRepoMetadata updates the cache with fresh artifact metadata.
+func (g *graphTarget) setRepoMetadata(repoRef core.ArtifactRef, metadata core.ArtifactMetadata, exists bool) {
 	if g == nil || g.metadataCache == nil {
 		return
 	}
 	g.metadataCache.Set(repoRef, metadata, exists)
 }
 
-// repoMetadataCache caches repo metadata lookups with a TTL.
+// repoMetadataCache caches artifact metadata lookups with a TTL.
 type repoMetadataCache struct {
 	ttl   time.Duration                     // ttl bounds cache validity.
 	mu    sync.Mutex                        // mu guards the cache map.
-	items map[string]repoMetadataCacheEntry // items maps repo_ref to cache entries.
+	items map[string]repoMetadataCacheEntry // items maps artifact_ref to cache entries.
 }
 
 // repoMetadataCacheEntry stores a cached metadata entry.
 type repoMetadataCacheEntry struct {
-	metadata core.RepoMetadata // metadata caches the repo metadata.
-	exists   bool              // exists reports whether metadata exists.
-	expires  time.Time         // expires records the expiry time.
+	metadata core.ArtifactMetadata // metadata caches the artifact metadata.
+	exists   bool                  // exists reports whether metadata exists.
+	expires  time.Time             // expires records the expiry time.
 }
 
 // newRepoMetadataCache initializes a metadata cache with a TTL.
@@ -426,26 +426,26 @@ func newRepoMetadataCache(ttl time.Duration) *repoMetadataCache {
 }
 
 // Get returns cached metadata when present and valid.
-func (c *repoMetadataCache) Get(ref core.RepoRef) (core.RepoMetadata, bool, bool) {
+func (c *repoMetadataCache) Get(ref core.ArtifactRef) (core.ArtifactMetadata, bool, bool) {
 	if c == nil {
-		return core.RepoMetadata{}, false, false
+		return core.ArtifactMetadata{}, false, false
 	}
 	key := ref.String()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.items[key]
 	if !ok {
-		return core.RepoMetadata{}, false, false
+		return core.ArtifactMetadata{}, false, false
 	}
 	if time.Now().After(entry.expires) {
 		delete(c.items, key)
-		return core.RepoMetadata{}, false, false
+		return core.ArtifactMetadata{}, false, false
 	}
 	return entry.metadata, entry.exists, true
 }
 
 // Set caches metadata for the provided repo reference.
-func (c *repoMetadataCache) Set(ref core.RepoRef, metadata core.RepoMetadata, exists bool) {
+func (c *repoMetadataCache) Set(ref core.ArtifactRef, metadata core.ArtifactMetadata, exists bool) {
 	if c == nil {
 		return
 	}

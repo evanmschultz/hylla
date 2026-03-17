@@ -3,6 +3,7 @@ package embeddings
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -30,17 +31,17 @@ type stubStorage struct {
 }
 
 // LoadBlockEnrichmentInputs returns stubbed block inputs.
-func (s *stubStorage) LoadBlockEnrichmentInputs(_ context.Context, _ core.RepoRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
+func (s *stubStorage) LoadBlockEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
 	return s.blockInputs, nil
 }
 
 // LoadPackageEnrichmentInputs returns stubbed package inputs.
-func (s *stubStorage) LoadPackageEnrichmentInputs(_ context.Context, _ core.RepoRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
+func (s *stubStorage) LoadPackageEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
 	return s.packageInputs, nil
 }
 
 // LoadProjectEnrichmentInputs returns stubbed project inputs.
-func (s *stubStorage) LoadProjectEnrichmentInputs(_ context.Context, _ core.RepoRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
+func (s *stubStorage) LoadProjectEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
 	return s.projectInputs, nil
 }
 
@@ -101,6 +102,42 @@ func (errorEmbedder) Embed(_ context.Context, _ core.EmbeddingRequest) (core.Emb
 	return core.EmbeddingResult{}, context.Canceled
 }
 
+// recordingEmbedder captures embedding requests for oversize tests.
+type recordingEmbedder struct {
+	requests []core.EmbeddingRequest
+	vectorFn func(input string) []float32
+}
+
+// Embed records the request and returns deterministic vectors for assertions.
+func (r *recordingEmbedder) Embed(_ context.Context, req core.EmbeddingRequest) (core.EmbeddingResult, error) {
+	r.requests = append(r.requests, req)
+	vectors := make([][]float32, 0, len(req.Inputs))
+	for _, input := range req.Inputs {
+		vector := []float32{float32(len(input)), 1}
+		if r.vectorFn != nil {
+			vector = r.vectorFn(input)
+		}
+		vectors = append(vectors, vector)
+	}
+	return core.EmbeddingResult{Vectors: vectors, Model: req.Model}, nil
+}
+
+// stubEmbeddingTokenCounter supplies deterministic token counts for oversize tests.
+type stubEmbeddingTokenCounter struct {
+	counts map[string]int
+}
+
+// CountTokens returns the configured token count or falls back to the input length.
+func (s stubEmbeddingTokenCounter) CountTokens(_ string, text string) (int, error) {
+	if count, ok := s.counts[text]; ok {
+		return count, nil
+	}
+	if text == "" {
+		return 0, nil
+	}
+	return len(text), nil
+}
+
 // TestService_Run_EmbedsContentAndDocstring verifies embeddings are written.
 func TestService_Run_EmbedsContentAndDocstring(t *testing.T) {
 	storage := &stubStorage{
@@ -118,7 +155,7 @@ func TestService_Run_EmbedsContentAndDocstring(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 	req := Request{
-		RepoRef:        core.RepoRef{RepoID: "repo", Branch: "main"},
+		ArtifactRef:    core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart:   1,
 		BlockIDs:       []string{"b1"},
 		EmbeddingModel: "embed",
@@ -161,7 +198,7 @@ func TestService_Run_EmbedsPackageAndProject(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 	req := Request{
-		RepoRef:        core.RepoRef{RepoID: "repo", Branch: "main"},
+		ArtifactRef:    core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart:   1,
 		PackageIDs:     []string{"pkg"},
 		ProjectIDs:     []string{"proj"},
@@ -197,7 +234,7 @@ func TestService_Run_ProgressReporter(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 	req := Request{
-		RepoRef:        core.RepoRef{RepoID: "repo", Branch: "main"},
+		ArtifactRef:    core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart:   1,
 		BlockIDs:       []string{"b1", "b2"},
 		EmbeddingModel: "embed",
@@ -234,7 +271,7 @@ func TestService_Run_BudgetExceeded(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 	req := Request{
-		RepoRef:              core.RepoRef{RepoID: "repo", Branch: "main"},
+		ArtifactRef:          core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart:         1,
 		BlockIDs:             []string{"b1", "b2"},
 		EmbeddingModel:       "embed",
@@ -252,11 +289,129 @@ func TestService_Run_MissingEmbeddingModel(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 	req := Request{
-		RepoRef:      core.RepoRef{RepoID: "repo", Branch: "main"},
+		ArtifactRef:  core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart: 1,
 	}
 	if err := service.Run(context.Background(), req); err == nil {
 		t.Fatalf("expected missing embedding model error")
+	}
+}
+
+// TestService_Run_ChunksOversizedEmbeddingInputs verifies oversized inputs are chunked and recombined into one stored vector.
+func TestService_Run_ChunksOversizedEmbeddingInputs(t *testing.T) {
+	storage := &stubStorage{
+		blockInputs: map[string]core.EnrichmentInput{
+			"b1": {
+				ID:       "b1",
+				NodeType: core.EnrichmentNodeBlock,
+				Content:  "alpha beta gamma delta",
+			},
+		},
+	}
+	embedder := &recordingEmbedder{
+		vectorFn: func(input string) []float32 { return []float32{float32(len(input)), 1} },
+	}
+	service, err := NewService(storage, embedder, stubLogger{})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	service.tokens = stubEmbeddingTokenCounter{counts: map[string]int{
+		"alpha beta gamma delta": 12,
+		"alpha beta":             6,
+		"gamma delta":            6,
+	}}
+	req := Request{
+		ArtifactRef:             core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
+		VersionStart:            1,
+		BlockIDs:                []string{"b1"},
+		EmbeddingModel:          "embed",
+		EmbeddingMaxInputTokens: 8,
+		EmbeddingChunkTokens:    6,
+		EmbeddingOversizePolicy: core.EmbeddingOversizePolicyChunkAverage,
+	}
+	if err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(embedder.requests) != 1 {
+		t.Fatalf("expected one provider request, got %d", len(embedder.requests))
+	}
+	if got := embedder.requests[0].Inputs; len(got) < 2 {
+		t.Fatalf("unexpected provider inputs: %v", got)
+	}
+	if len(storage.updates) != 1 {
+		t.Fatalf("expected one update, got %d", len(storage.updates))
+	}
+	vector := storage.updates[0].ContentEmbedding
+	if len(vector) != 2 {
+		t.Fatalf("expected 2-d combined vector, got %v", vector)
+	}
+	if vector[0] == 0 || vector[1] == 0 {
+		t.Fatalf("expected weighted average to keep both chunk contributions, got %v", vector)
+	}
+}
+
+// TestService_Run_SkipsOversizedEmbeddingInputs verifies skip policy avoids oversized upstream calls.
+func TestService_Run_SkipsOversizedEmbeddingInputs(t *testing.T) {
+	storage := &stubStorage{
+		blockInputs: map[string]core.EnrichmentInput{
+			"b1": {
+				ID:       "b1",
+				NodeType: core.EnrichmentNodeBlock,
+				Content:  "oversized content",
+			},
+		},
+	}
+	embedder := &recordingEmbedder{}
+	service, err := NewService(storage, embedder, stubLogger{})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	service.tokens = stubEmbeddingTokenCounter{counts: map[string]int{"oversized content": 20}}
+	req := Request{
+		ArtifactRef:             core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
+		VersionStart:            1,
+		BlockIDs:                []string{"b1"},
+		EmbeddingModel:          "embed",
+		EmbeddingMaxInputTokens: 8,
+		EmbeddingOversizePolicy: core.EmbeddingOversizePolicySkip,
+	}
+	if err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(embedder.requests) != 0 {
+		t.Fatalf("expected no provider calls for skipped oversized input, got %d", len(embedder.requests))
+	}
+	if len(storage.updates) != 1 {
+		t.Fatalf("expected one update, got %d", len(storage.updates))
+	}
+	if storage.updates[0].ContentEmbedding != nil {
+		t.Fatalf("expected skipped content embedding to remain nil")
+	}
+}
+
+// TestCombineResolvedEmbeddings_MismatchedVectors verifies recombination rejects invalid provider responses.
+func TestCombineResolvedEmbeddings_MismatchedVectors(t *testing.T) {
+	_, err := combineResolvedEmbeddings(core.EmbeddingResult{Vectors: [][]float32{{1, 0}}}, []embeddingInputPlan{{Resolved: []string{"a", "b"}, Weights: []int{1, 1}}})
+	if err == nil {
+		t.Fatalf("expected mismatch error")
+	}
+	if got := err.Error(); got == "" {
+		t.Fatalf("expected mismatch error text")
+	}
+}
+
+// TestCombineResolvedEmbeddings_MismatchedVectorWidths verifies chunk recombination rejects width mismatches.
+func TestCombineResolvedEmbeddings_MismatchedVectorWidths(t *testing.T) {
+	t.Parallel()
+
+	_, err := combineResolvedEmbeddings(core.EmbeddingResult{
+		Vectors: [][]float32{{1, 0}, {1, 0, 2}},
+	}, []embeddingInputPlan{{Resolved: []string{"a", "b"}, Weights: []int{1, 1}}})
+	if err == nil {
+		t.Fatalf("expected width mismatch error")
+	}
+	if !strings.Contains(err.Error(), "mismatched vector dimensions") {
+		t.Fatalf("error = %q", err.Error())
 	}
 }
 
@@ -272,7 +427,7 @@ func TestService_Run_EmbedderError(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 	req := Request{
-		RepoRef:        core.RepoRef{RepoID: "repo", Branch: "main"},
+		ArtifactRef:    core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart:   1,
 		BlockIDs:       []string{"b1"},
 		EmbeddingModel: "embed",
@@ -294,7 +449,7 @@ func TestService_Run_SkipsEmptyInputs(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 	req := Request{
-		RepoRef:        core.RepoRef{RepoID: "repo", Branch: "main"},
+		ArtifactRef:    core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart:   1,
 		BlockIDs:       []string{"b1"},
 		EmbeddingModel: "embed",

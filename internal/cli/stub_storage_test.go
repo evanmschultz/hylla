@@ -9,24 +9,24 @@ import (
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
-// stubRepoMetadataRecord captures one repo metadata lookup result for tests.
+// stubRepoMetadataRecord captures one artifact metadata lookup result for tests.
 type stubRepoMetadataRecord struct {
-	metadata core.RepoMetadata // metadata is the returned metadata payload.
-	ok       bool              // ok reports whether metadata exists for this repo_ref.
-	err      error             // err returns a lookup failure when set.
+	metadata core.ArtifactMetadata // metadata is the returned metadata payload.
+	ok       bool                  // ok reports whether metadata exists for this artifact_ref.
+	err      error                 // err returns a lookup failure when set.
 }
 
 // stubRepoIndexRecord captures one repo index lookup result for tests.
 type stubRepoIndexRecord struct {
-	index core.RepoIndex // index is the returned repo index payload.
-	ok    bool           // ok reports whether index exists for this repo id.
-	err   error          // err returns a lookup failure when set.
+	index core.ArtifactIndex // index is the returned repo index payload.
+	ok    bool               // ok reports whether index exists for this repo id.
+	err   error              // err returns a lookup failure when set.
 }
 
 // copyBranchCall captures one CopyBranch invocation for tests.
 type copyBranchCall struct {
-	sourceRef core.RepoRef // sourceRef identifies the source branch.
-	targetRef core.RepoRef // targetRef identifies the target branch.
+	sourceRef core.ArtifactRef // sourceRef identifies the source branch.
+	targetRef core.ArtifactRef // targetRef identifies the target branch.
 }
 
 // stubStorage implements ports.StoragePort for MCP handler tests.
@@ -41,16 +41,16 @@ type stubStorage struct {
 	lastQuery             string
 	lastVars              map[string]string
 	installErr            error
-	loadRepoMetadata      core.RepoMetadata
+	loadRepoMetadata      core.ArtifactMetadata
 	loadRepoMetadataOK    bool
 	loadRepoMetadataErr   error
 	loadRepoMetadataCalls int
 	loadRepoMetadataByRef map[string]stubRepoMetadataRecord
-	loadRepoIndex         core.RepoIndex
+	loadRepoIndex         core.ArtifactIndex
 	loadRepoIndexOK       bool
 	loadRepoIndexErr      error
 	loadRepoIndexByRepoID map[string]stubRepoIndexRecord
-	upsertRepoMetadata    core.RepoMetadata
+	upsertRepoMetadata    core.ArtifactMetadata
 	upsertRepoMetadataErr error
 	previousSnapshot      int64
 	previousSnapshotErr   error
@@ -75,14 +75,14 @@ type stubStorage struct {
 	// copyBranchErr overrides CopyBranch failures.
 	copyBranchErr error
 	// deleteBranchCalls records DeleteBranch invocations.
-	deleteBranchCalls []core.RepoRef
+	deleteBranchCalls []core.ArtifactRef
 	// deleteBranchErr overrides DeleteBranch failures.
 	deleteBranchErr error
 	// deleteBranchPreserveIndex keeps repo index entries intact after DeleteBranch for targeted regressions.
 	deleteBranchPreserveIndex bool
-	// deleteRepoIndexCalls records DeleteRepoIndex invocations.
+	// deleteRepoIndexCalls records DeleteArtifactIndex invocations.
 	deleteRepoIndexCalls []string
-	// deleteRepoIndexErr overrides DeleteRepoIndex failures.
+	// deleteRepoIndexErr overrides DeleteArtifactIndex failures.
 	deleteRepoIndexErr error
 	// clearRunIDCalls records ClearRunID invocations.
 	clearRunIDCalls int
@@ -130,17 +130,17 @@ func (s *stubStorage) WriteStructural(_ context.Context, _ core.StructuralBatch)
 }
 
 // LookupProjects returns an empty result for tests.
-func (s *stubStorage) LookupProjects(_ context.Context, _ core.RepoRef, _ []string) (map[string]core.NodeMetadata, error) {
+func (s *stubStorage) LookupProjects(_ context.Context, _ core.ArtifactRef, _ []string) (map[string]core.NodeMetadata, error) {
 	return map[string]core.NodeMetadata{}, nil
 }
 
 // LookupProjectsIntroduced returns an empty result for tests.
-func (s *stubStorage) LookupProjectsIntroduced(_ context.Context, _ core.RepoRef, _ []string) (map[string]core.NodeMetadata, error) {
+func (s *stubStorage) LookupProjectsIntroduced(_ context.Context, _ core.ArtifactRef, _ []string) (map[string]core.NodeMetadata, error) {
 	return map[string]core.NodeMetadata{}, nil
 }
 
 // PreviousSnapshot returns zero for tests.
-func (s *stubStorage) PreviousSnapshot(_ context.Context, _ core.RepoRef, _ int64) (int64, error) {
+func (s *stubStorage) PreviousSnapshot(_ context.Context, _ core.ArtifactRef, _ int64) (int64, error) {
 	if s.previousSnapshotErr != nil {
 		return 0, s.previousSnapshotErr
 	}
@@ -148,87 +148,87 @@ func (s *stubStorage) PreviousSnapshot(_ context.Context, _ core.RepoRef, _ int6
 }
 
 // LookupPackages returns an empty result for tests.
-func (s *stubStorage) LookupPackages(_ context.Context, _ core.RepoRef, _ []string) (map[string]core.NodeMetadata, error) {
+func (s *stubStorage) LookupPackages(_ context.Context, _ core.ArtifactRef, _ []string) (map[string]core.NodeMetadata, error) {
 	return map[string]core.NodeMetadata{}, nil
 }
 
 // LookupPackagesIntroduced returns an empty result for tests.
-func (s *stubStorage) LookupPackagesIntroduced(_ context.Context, _ core.RepoRef, _ []string) (map[string]core.NodeMetadata, error) {
+func (s *stubStorage) LookupPackagesIntroduced(_ context.Context, _ core.ArtifactRef, _ []string) (map[string]core.NodeMetadata, error) {
 	return map[string]core.NodeMetadata{}, nil
 }
 
 // PackageIDsForFilePaths returns an empty result for tests.
-func (s *stubStorage) PackageIDsForFilePaths(_ context.Context, _ core.RepoRef, _ []string) ([]string, error) {
+func (s *stubStorage) PackageIDsForFilePaths(_ context.Context, _ core.ArtifactRef, _ []string) ([]string, error) {
 	return nil, nil
 }
 
 // EmptyPackageIDs returns an empty result for tests.
-func (s *stubStorage) EmptyPackageIDs(_ context.Context, _ core.RepoRef, _ []string) ([]string, error) {
+func (s *stubStorage) EmptyPackageIDs(_ context.Context, _ core.ArtifactRef, _ []string) ([]string, error) {
 	return nil, nil
 }
 
 // ProjectIDsForPackageIDs returns an empty result for tests.
-func (s *stubStorage) ProjectIDsForPackageIDs(_ context.Context, _ core.RepoRef, _ []string) ([]string, error) {
+func (s *stubStorage) ProjectIDsForPackageIDs(_ context.Context, _ core.ArtifactRef, _ []string) ([]string, error) {
 	return nil, nil
 }
 
 // EmptyProjectIDs returns an empty result for tests.
-func (s *stubStorage) EmptyProjectIDs(_ context.Context, _ core.RepoRef, _ []string) ([]string, error) {
+func (s *stubStorage) EmptyProjectIDs(_ context.Context, _ core.ArtifactRef, _ []string) ([]string, error) {
 	return nil, nil
 }
 
 // LookupBlocks returns an empty result for tests.
-func (s *stubStorage) LookupBlocks(_ context.Context, _ core.RepoRef, _ []string) (map[string]core.NodeMetadata, error) {
+func (s *stubStorage) LookupBlocks(_ context.Context, _ core.ArtifactRef, _ []string) (map[string]core.NodeMetadata, error) {
 	return map[string]core.NodeMetadata{}, nil
 }
 
 // LookupBlocksIntroduced returns an empty result for tests.
-func (s *stubStorage) LookupBlocksIntroduced(_ context.Context, _ core.RepoRef, _ []string) (map[string]core.NodeMetadata, error) {
+func (s *stubStorage) LookupBlocksIntroduced(_ context.Context, _ core.ArtifactRef, _ []string) (map[string]core.NodeMetadata, error) {
 	return map[string]core.NodeMetadata{}, nil
 }
 
 // CloseProjects is a no-op for tests.
-func (s *stubStorage) CloseProjects(_ context.Context, _ core.RepoRef, _ []string, _ int64, _ int64) error {
+func (s *stubStorage) CloseProjects(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64) error {
 	return nil
 }
 
 // CloseProjectsDefinition is a no-op for tests.
-func (s *stubStorage) CloseProjectsDefinition(_ context.Context, _ core.RepoRef, _ []string, _ int64, _ string, _ int64) error {
+func (s *stubStorage) CloseProjectsDefinition(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ string, _ int64) error {
 	return nil
 }
 
 // ClosePackages is a no-op for tests.
-func (s *stubStorage) ClosePackages(_ context.Context, _ core.RepoRef, _ []string, _ int64, _ int64) error {
+func (s *stubStorage) ClosePackages(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64) error {
 	return nil
 }
 
 // ClosePackagesDefinition is a no-op for tests.
-func (s *stubStorage) ClosePackagesDefinition(_ context.Context, _ core.RepoRef, _ []string, _ int64, _ string, _ int64) error {
+func (s *stubStorage) ClosePackagesDefinition(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ string, _ int64) error {
 	return nil
 }
 
 // CloseBlocks is a no-op for tests.
-func (s *stubStorage) CloseBlocks(_ context.Context, _ core.RepoRef, _ []string, _ int64, _ int64) error {
+func (s *stubStorage) CloseBlocks(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64) error {
 	return nil
 }
 
 // CloseBlocksDefinition is a no-op for tests.
-func (s *stubStorage) CloseBlocksDefinition(_ context.Context, _ core.RepoRef, _ []string, _ int64, _ string, _ int64) error {
+func (s *stubStorage) CloseBlocksDefinition(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ string, _ int64) error {
 	return nil
 }
 
 // DeleteRun is a no-op for tests.
-func (s *stubStorage) DeleteRun(_ context.Context, _ core.RepoRef, _ string) error {
+func (s *stubStorage) DeleteRun(_ context.Context, _ core.ArtifactRef, _ string) error {
 	return nil
 }
 
 // CloseFilePaths is a no-op for tests.
-func (s *stubStorage) CloseFilePaths(_ context.Context, _ core.RepoRef, _ []string, _ int64) error {
+func (s *stubStorage) CloseFilePaths(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) error {
 	return nil
 }
 
 // CloseFilePathsDefinition is a no-op for tests.
-func (s *stubStorage) CloseFilePathsDefinition(_ context.Context, _ core.RepoRef, _ []string, _ int64, _ string) error {
+func (s *stubStorage) CloseFilePathsDefinition(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ string) error {
 	return nil
 }
 
@@ -238,49 +238,49 @@ func (s *stubStorage) WriteEnrichment(_ context.Context, _ []core.EnrichmentUpda
 }
 
 // LoadBlockEnrichmentInputs returns an empty result for tests.
-func (s *stubStorage) LoadBlockEnrichmentInputs(_ context.Context, _ core.RepoRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
+func (s *stubStorage) LoadBlockEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
 	return map[string]core.EnrichmentInput{}, nil
 }
 
 // LoadPackageEnrichmentInputs returns an empty result for tests.
-func (s *stubStorage) LoadPackageEnrichmentInputs(_ context.Context, _ core.RepoRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
+func (s *stubStorage) LoadPackageEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
 	return map[string]core.EnrichmentInput{}, nil
 }
 
 // LoadProjectEnrichmentInputs returns an empty result for tests.
-func (s *stubStorage) LoadProjectEnrichmentInputs(_ context.Context, _ core.RepoRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
+func (s *stubStorage) LoadProjectEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
 	return map[string]core.EnrichmentInput{}, nil
 }
 
 // LookupEnrichmentSnapshots returns an empty result for tests.
-func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.RepoRef, _ []string, _ int64, _ core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error) {
+func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error) {
 	return map[string]core.EnrichmentSnapshot{}, nil
 }
 
-// LoadRepoMetadata returns configured metadata for tests.
-func (s *stubStorage) LoadRepoMetadata(_ context.Context, ref core.RepoRef) (core.RepoMetadata, bool, error) {
+// LoadArtifactMetadata returns configured metadata for tests.
+func (s *stubStorage) LoadArtifactMetadata(_ context.Context, ref core.ArtifactRef) (core.ArtifactMetadata, bool, error) {
 	s.loadRepoMetadataCalls++
 	if len(s.loadRepoMetadataByRef) > 0 {
 		record, ok := s.loadRepoMetadataByRef[ref.String()]
 		if !ok {
-			return core.RepoMetadata{}, false, nil
+			return core.ArtifactMetadata{}, false, nil
 		}
 		if record.err != nil {
-			return core.RepoMetadata{}, false, record.err
+			return core.ArtifactMetadata{}, false, record.err
 		}
 		return record.metadata, record.ok, nil
 	}
 	if s.loadRepoMetadataErr != nil {
-		return core.RepoMetadata{}, false, s.loadRepoMetadataErr
+		return core.ArtifactMetadata{}, false, s.loadRepoMetadataErr
 	}
 	return s.loadRepoMetadata, s.loadRepoMetadataOK, nil
 }
 
-// UpsertRepoMetadata records the metadata for tests.
-func (s *stubStorage) UpsertRepoMetadata(_ context.Context, metadata core.RepoMetadata) error {
+// UpsertArtifactMetadata records the metadata for tests.
+func (s *stubStorage) UpsertArtifactMetadata(_ context.Context, metadata core.ArtifactMetadata) error {
 	s.upsertRepoMetadata = metadata
-	if len(s.loadRepoMetadataByRef) > 0 && metadata.RepoRef.RepoID != "" {
-		s.loadRepoMetadataByRef[metadata.RepoRef.String()] = stubRepoMetadataRecord{
+	if len(s.loadRepoMetadataByRef) > 0 && metadata.ArtifactRef.ArtifactID != "" {
+		s.loadRepoMetadataByRef[metadata.ArtifactRef.String()] = stubRepoMetadataRecord{
 			metadata: metadata,
 			ok:       true,
 		}
@@ -288,28 +288,28 @@ func (s *stubStorage) UpsertRepoMetadata(_ context.Context, metadata core.RepoMe
 	return s.upsertRepoMetadataErr
 }
 
-// LoadRepoIndex returns an empty result for tests.
-func (s *stubStorage) LoadRepoIndex(_ context.Context, repoID string) (core.RepoIndex, bool, error) {
+// LoadArtifactIndex returns an empty result for tests.
+func (s *stubStorage) LoadArtifactIndex(_ context.Context, repoID string) (core.ArtifactIndex, bool, error) {
 	if len(s.loadRepoIndexByRepoID) > 0 {
 		record, ok := s.loadRepoIndexByRepoID[repoID]
 		if !ok {
-			return core.RepoIndex{}, false, nil
+			return core.ArtifactIndex{}, false, nil
 		}
 		if record.err != nil {
-			return core.RepoIndex{}, false, record.err
+			return core.ArtifactIndex{}, false, record.err
 		}
 		return record.index, record.ok, nil
 	}
 	if s.loadRepoIndexErr != nil {
-		return core.RepoIndex{}, false, s.loadRepoIndexErr
+		return core.ArtifactIndex{}, false, s.loadRepoIndexErr
 	}
 	return s.loadRepoIndex, s.loadRepoIndexOK, nil
 }
 
-// UpsertRepoIndex is a no-op for tests.
-func (s *stubStorage) UpsertRepoIndex(_ context.Context, index core.RepoIndex) error {
-	if len(s.loadRepoIndexByRepoID) > 0 && strings.TrimSpace(index.RepoID) != "" {
-		s.loadRepoIndexByRepoID[strings.TrimSpace(index.RepoID)] = stubRepoIndexRecord{
+// UpsertArtifactIndex is a no-op for tests.
+func (s *stubStorage) UpsertArtifactIndex(_ context.Context, index core.ArtifactIndex) error {
+	if len(s.loadRepoIndexByRepoID) > 0 && strings.TrimSpace(index.ArtifactID) != "" {
+		s.loadRepoIndexByRepoID[strings.TrimSpace(index.ArtifactID)] = stubRepoIndexRecord{
 			index: index,
 			ok:    true,
 		}
@@ -317,20 +317,20 @@ func (s *stubStorage) UpsertRepoIndex(_ context.Context, index core.RepoIndex) e
 	return nil
 }
 
-// DeleteRepoIndex records repo index deletion for tests.
-func (s *stubStorage) DeleteRepoIndex(_ context.Context, repoID string) error {
+// DeleteArtifactIndex records repo index deletion for tests.
+func (s *stubStorage) DeleteArtifactIndex(_ context.Context, repoID string) error {
 	s.deleteRepoIndexCalls = append(s.deleteRepoIndexCalls, repoID)
 	return s.deleteRepoIndexErr
 }
 
 // ClearRunID is a no-op for tests.
-func (s *stubStorage) ClearRunID(_ context.Context, _ core.RepoRef, _ string) error {
+func (s *stubStorage) ClearRunID(_ context.Context, _ core.ArtifactRef, _ string) error {
 	s.clearRunIDCalls++
 	return nil
 }
 
 // CopyBranch is a no-op for tests.
-func (s *stubStorage) CopyBranch(_ context.Context, sourceRef core.RepoRef, targetRef core.RepoRef) error {
+func (s *stubStorage) CopyBranch(_ context.Context, sourceRef core.ArtifactRef, targetRef core.ArtifactRef) error {
 	s.copyBranchCalls = append(s.copyBranchCalls, copyBranchCall{
 		sourceRef: sourceRef,
 		targetRef: targetRef,
@@ -339,16 +339,16 @@ func (s *stubStorage) CopyBranch(_ context.Context, sourceRef core.RepoRef, targ
 }
 
 // DeleteBranch records branch deletion for tests.
-func (s *stubStorage) DeleteBranch(_ context.Context, repoRef core.RepoRef) error {
+func (s *stubStorage) DeleteBranch(_ context.Context, repoRef core.ArtifactRef) error {
 	s.deleteBranchCalls = append(s.deleteBranchCalls, repoRef)
 	if !s.deleteBranchPreserveIndex && len(s.loadRepoIndexByRepoID) > 0 {
-		repoID := strings.TrimSpace(repoRef.RepoID)
+		repoID := strings.TrimSpace(repoRef.ArtifactID)
 		record, ok := s.loadRepoIndexByRepoID[repoID]
 		if ok {
-			branches := make([]core.RepoIndexBranch, 0, len(record.index.Branches))
+			branches := make([]core.ArtifactIndexBranch, 0, len(record.index.Branches))
 			targetBranch := strings.TrimSpace(repoRef.Branch)
 			for _, branch := range record.index.Branches {
-				if strings.TrimSpace(branch.RepoRef.Branch) == targetBranch {
+				if strings.TrimSpace(branch.ArtifactRef.Branch) == targetBranch {
 					continue
 				}
 				branches = append(branches, branch)
@@ -375,7 +375,7 @@ func (s *stubStorage) UpdateTask(_ context.Context, _ core.IngestTaskUpdate) err
 }
 
 // ListTasks returns configured ledger tasks for tests.
-func (s *stubStorage) ListTasks(_ context.Context, _ core.RepoRef, _ int64, _ []core.IngestTaskStatus) ([]core.IngestTask, error) {
+func (s *stubStorage) ListTasks(_ context.Context, _ core.ArtifactRef, _ int64, _ []core.IngestTaskStatus) ([]core.IngestTask, error) {
 	if s.ledgerListErr != nil {
 		return nil, s.ledgerListErr
 	}
@@ -386,7 +386,7 @@ func (s *stubStorage) ListTasks(_ context.Context, _ core.RepoRef, _ int64, _ []
 }
 
 // GetTask returns the configured ledger task for tests.
-func (s *stubStorage) GetTask(_ context.Context, _ core.RepoRef, _ string, _ int64) (core.IngestTask, bool, error) {
+func (s *stubStorage) GetTask(_ context.Context, _ core.ArtifactRef, _ string, _ int64) (core.IngestTask, bool, error) {
 	if s.ledgerGetTaskErr != nil {
 		return core.IngestTask{}, false, s.ledgerGetTaskErr
 	}
@@ -394,7 +394,7 @@ func (s *stubStorage) GetTask(_ context.Context, _ core.RepoRef, _ string, _ int
 }
 
 // LatestTask returns the configured latest ledger task for tests.
-func (s *stubStorage) LatestTask(_ context.Context, _ core.RepoRef, _ string, _ int64) (core.IngestTask, bool, error) {
+func (s *stubStorage) LatestTask(_ context.Context, _ core.ArtifactRef, _ string, _ int64) (core.IngestTask, bool, error) {
 	if s.ledgerLatestTaskErr != nil {
 		return core.IngestTask{}, false, s.ledgerLatestTaskErr
 	}

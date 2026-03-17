@@ -33,39 +33,39 @@ func TestSnapshotVersionFilter(t *testing.T) {
 // TestBuildGraphNavQuery_Depth verifies recurse depth translation and filters.
 func TestBuildGraphNavQuery_Depth(t *testing.T) {
 	t.Parallel()
-	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	query := buildGraphNavQuery("code.depends_on", false, repoRef, 7, "node", 5, 1)
 	if !strings.Contains(query, "depth: 2") {
 		t.Fatalf("expected recurse depth 2, got %s", query)
 	}
-	if !strings.Contains(query, `eq(repo_ref, "repo")`) {
-		t.Fatalf("expected repo_ref filter, got %s", query)
+	if !strings.Contains(query, `eq(artifact_ref, "repo@main")`) {
+		t.Fatalf("expected artifact_ref filter, got %s", query)
 	}
 	if !strings.Contains(query, `eq(branch, "main")`) {
-		t.Fatalf("expected repo_ref filter, got %s", query)
+		t.Fatalf("expected artifact_ref filter, got %s", query)
 	}
 }
 
 // TestBuildNodeFullQuery_IncludesDefinesValueOf verifies node_full exposes defines_value_of.
 func TestBuildNodeFullQuery_IncludesDefinesValueOf(t *testing.T) {
 	t.Parallel()
-	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	query := buildNodeFullQuery(repoRef, 7, "node", 3)
 	if !strings.Contains(query, "defines_value_of") {
 		t.Fatalf("expected defines_value_of in query, got %s", query)
 	}
-	if !strings.Contains(query, `eq(repo_ref, "repo")`) {
-		t.Fatalf("expected repo_ref filter, got %s", query)
+	if !strings.Contains(query, `eq(artifact_ref, "repo@main")`) {
+		t.Fatalf("expected artifact_ref filter, got %s", query)
 	}
 	if !strings.Contains(query, `eq(branch, "main")`) {
-		t.Fatalf("expected repo_ref filter, got %s", query)
+		t.Fatalf("expected artifact_ref filter, got %s", query)
 	}
 }
 
 // TestBuildRepoOverviewQuery_Metadata verifies repo overview includes ingest metadata.
 func TestBuildRepoOverviewQuery_Metadata(t *testing.T) {
 	t.Parallel()
-	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	query := buildRepoOverviewQuery(repoRef, 7, 1, false)
 	if !strings.Contains(query, "ingest_snapshot") {
 		t.Fatalf("expected ingest_snapshot field, got %s", query)
@@ -84,7 +84,7 @@ func TestBuildRepoOverviewQuery_Metadata(t *testing.T) {
 // TestBuildVectorSearchQuery_TypeFilter verifies vector search roots enforce the requested node type.
 func TestBuildVectorSearchQuery_TypeFilter(t *testing.T) {
 	t.Parallel()
-	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	query, err := buildVectorSearchQuery("code.Block", "summary_embedding", repoRef, 7, 5, []float32{0.1, 0.2})
 	if err != nil {
 		t.Fatalf("buildVectorSearchQuery: %v", err)
@@ -131,20 +131,20 @@ func TestNormalizeDQLVars_Empty(t *testing.T) {
 	}
 }
 
-// TestParseRepoRef verifies repo_ref parsing.
+// TestParseRepoRef verifies artifact_ref parsing.
 func TestParseRepoRef(t *testing.T) {
 	t.Parallel()
-	ref, err := parseRepoRef("github.com/acme/foo@main")
+	ref, err := parseArtifactRef("github.com/acme/foo@main")
 	if err != nil {
 		t.Fatalf("parse repo ref: %v", err)
 	}
-	if ref.RepoID != "github.com/acme/foo" || ref.Branch != "main" {
+	if ref.ArtifactID != "github.com/acme/foo" || ref.Branch != "main" {
 		t.Fatalf("unexpected ref: %+v", ref)
 	}
-	if _, err := parseRepoRef(""); err == nil {
-		t.Fatalf("expected empty repo_ref error")
+	if _, err := parseArtifactRef(""); err == nil {
+		t.Fatalf("expected empty artifact_ref error")
 	}
-	if _, err := parseRepoRef("@main"); err == nil {
+	if _, err := parseArtifactRef("@main"); err == nil {
 		t.Fatalf("expected empty repo id error")
 	}
 }

@@ -12,7 +12,7 @@ import (
 )
 
 // resolveEnrichmentIDs returns block, package, and project IDs for enrichment.
-func resolveEnrichmentIDs(ctx context.Context, storage ports.StoragePort, repoRef core.RepoRef, snapshot int64, batch core.StructuralBatch, allowSnapshotFallback bool) ([]string, []string, []string, error) {
+func resolveEnrichmentIDs(ctx context.Context, storage ports.StoragePort, repoRef core.ArtifactRef, snapshot int64, batch core.StructuralBatch, allowSnapshotFallback bool) ([]string, []string, []string, error) {
 	blockIDs, packageIDs, projectIDs := batchIDs(batch)
 	if len(blockIDs)+len(packageIDs)+len(projectIDs) > 0 {
 		return blockIDs, packageIDs, projectIDs, nil
@@ -27,17 +27,17 @@ func resolveEnrichmentIDs(ctx context.Context, storage ports.StoragePort, repoRe
 }
 
 // listIDsAtSnapshot fetches all IDs for the snapshot.
-func listIDsAtSnapshot(ctx context.Context, storage ports.StoragePort, repoRef core.RepoRef, snapshot int64) ([]string, []string, []string, error) {
+func listIDsAtSnapshot(ctx context.Context, storage ports.StoragePort, repoRef core.ArtifactRef, snapshot int64) ([]string, []string, []string, error) {
 	if storage == nil {
 		return nil, nil, nil, fmt.Errorf("storage is nil")
 	}
-	if repoRef.RepoID == "" {
-		return nil, nil, nil, fmt.Errorf("repo_ref is empty")
+	if repoRef.ArtifactID == "" {
+		return nil, nil, nil, fmt.Errorf("artifact_ref is empty")
 	}
 	if snapshot == 0 {
 		return nil, nil, nil, fmt.Errorf("snapshot is empty")
 	}
-	filter := fmt.Sprintf("eq(repo_ref, %q) AND le(version_start, %d) AND ge(version_end, %d)", strings.TrimSpace(repoRef.RepoID), snapshot, snapshot)
+	filter := fmt.Sprintf("eq(artifact_ref, %q) AND le(version_start, %d) AND ge(version_end, %d)", strings.TrimSpace(repoRef.String()), snapshot, snapshot)
 	if branch := strings.TrimSpace(repoRef.Branch); branch != "" {
 		filter = fmt.Sprintf("%s AND eq(branch, %q)", filter, branch)
 	}

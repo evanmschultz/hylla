@@ -185,7 +185,7 @@ func canonicalPath(t *testing.T, path string) string {
 func TestGraphTarget_LoadRepoMetadata(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
-		loadRepoMetadata:   core.RepoMetadata{RepoRef: core.RepoRef{RepoID: "repo", Branch: "main"}},
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}},
 		loadRepoMetadataOK: true,
 	}
 	graph := &graphTarget{
@@ -194,12 +194,12 @@ func TestGraphTarget_LoadRepoMetadata(t *testing.T) {
 		storage:       storage,
 		metadataCache: newRepoMetadataCache(time.Minute),
 	}
-	repoRef := core.RepoRef{RepoID: "repo", Branch: "main"}
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	meta, exists, err := graph.loadRepoMetadata(contextBackground(), repoRef)
 	if err != nil {
 		t.Fatalf("loadRepoMetadata: %v", err)
 	}
-	if !exists || meta.RepoRef.RepoID != "repo" {
+	if !exists || meta.ArtifactRef.ArtifactID != "repo" {
 		t.Fatalf("expected metadata to exist")
 	}
 	_, _, err = graph.loadRepoMetadata(contextBackground(), repoRef)

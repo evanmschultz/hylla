@@ -97,7 +97,7 @@ func ensureCommitNotInIngestLedger(mode string, ledger []core.SnapshotEntry, cur
 }
 
 // resumeSnapshotForIncompleteFullEnrichment reports whether one commit should resume enrichment instead of failing duplicate-ingest guardrails.
-func resumeSnapshotForIncompleteFullEnrichment(metadata core.RepoMetadata, mode string, currentCommit string) (int64, bool) {
+func resumeSnapshotForIncompleteFullEnrichment(metadata core.ArtifactMetadata, mode string, currentCommit string) (int64, bool) {
 	if strings.TrimSpace(mode) != core.EnrichmentModeFull {
 		return 0, false
 	}
