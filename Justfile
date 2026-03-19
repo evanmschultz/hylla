@@ -663,9 +663,9 @@ fixture-verify-layout:
         test -f "$module_dir/go.mod"
     done
     test -f "$repo2/go.work"
-    rg -q 'github.com/evanmschultz/hylla-fixture-go-2/pkg/ping' "$repo1/pkg/remote/remote.go"
-    rg -q 'github.com/evanmschultz/hylla-fixture-go-2/codec/pkg/label' "$repo1/pkg/remote/remote.go"
-    rg -q 'github.com/evanmschultz/hylla-fixture-go-2/x/clock/pkg/frozen' "$repo1/pkg/remote/remote.go"
+    grep -q 'github.com/evanmschultz/hylla-fixture-go-2/pkg/ping' "$repo1/pkg/remote/remote.go"
+    grep -q 'github.com/evanmschultz/hylla-fixture-go-2/codec/pkg/label' "$repo1/pkg/remote/remote.go"
+    grep -q 'github.com/evanmschultz/hylla-fixture-go-2/x/clock/pkg/frozen' "$repo1/pkg/remote/remote.go"
 
 # Run the deterministic Hylla suites that cover multi-module fixture behavior.
 test-multimodule:
