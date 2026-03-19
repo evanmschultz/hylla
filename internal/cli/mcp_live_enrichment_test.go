@@ -70,9 +70,10 @@ func TestMCP_LiveEmbeddings_VectorSearch(t *testing.T) {
 	if len(results) == 0 {
 		t.Fatalf("expected vector results, got none")
 	}
-	if !containsResultID(results, sentinelID) {
-		t.Fatalf("expected results to include %q, got %+v", sentinelID, results)
+	if !containsResultIDWithPrefix(results, repoRef.ArtifactID+"/pkg/ping/") {
+		t.Fatalf("expected results to include a root ping block for %q, got %+v", repoRef.String(), results)
 	}
+	assertAllResultArtifactRefs(t, results, repoRef.String())
 
 	meta, err := loadRepoMetadata(ctx, server, "local", repoRef.String())
 	if err != nil {
@@ -134,6 +135,7 @@ func TestMCP_LiveEmbeddings_VectorSearch_NestedModule(t *testing.T) {
 	if !containsResultID(results, sentinelID) {
 		t.Fatalf("expected results to include %q, got %+v", sentinelID, results)
 	}
+	assertAllResultArtifactRefs(t, results, repoRef.String())
 }
 
 // TestMCP_LiveEmbeddings_VectorSearch_MultiSegmentNestedModule validates embedding ingest + vector search for the x/clock module.
@@ -176,6 +178,65 @@ func TestMCP_LiveEmbeddings_VectorSearch_MultiSegmentNestedModule(t *testing.T) 
 	}
 	if !containsResultID(results, sentinelID) {
 		t.Fatalf("expected results to include %q, got %+v", sentinelID, results)
+	}
+	assertAllResultArtifactRefs(t, results, repoRef.String())
+}
+
+// TestMCP_LiveEmbeddings_VectorSearch_SharedGraphScopesArtifacts validates vector search stays artifact-scoped when sibling modules share one graph.
+func TestMCP_LiveEmbeddings_VectorSearch_SharedGraphScopesArtifacts(t *testing.T) {
+	requireLiveLLM(t)
+	requireGopls(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), liveEmbeddingTimeout)
+	defer cancel()
+
+	_, addr := testutil.StartDgraphContainer(t, dgraphImageMulti)
+	server := newLiveMCPServer(t, addr)
+
+	modules := []struct {
+		subdir    string
+		queryText string
+		idPrefix  string
+	}{
+		{subdir: ".", queryText: rootSentinelToken, idPrefix: "/pkg/ping/"},
+		{subdir: "codec", queryText: codecSentinelToken, idPrefix: "/pkg/label/"},
+		{subdir: "x/clock", queryText: xClockSentinelToken, idPrefix: "/pkg/frozen/"},
+	}
+	type ingestedModule struct {
+		repoRef    core.ArtifactRef
+		queryText  string
+		idPrefix   string
+	}
+	ingested := make([]ingestedModule, 0, len(modules))
+	for _, module := range modules {
+		repoDir := cloneFixtureModuleDir(t, ctx, "hylla-fixture-go-2", module.subdir)
+		repoRef := mustRepoRefForFixture(t, repoDir)
+		runMCPIngest(t, ctx, server, ingestArgs{
+			GraphRef:       "local",
+			SourceDir:      repoDir,
+			ArtifactID:     repoRef.ArtifactID,
+			Branch:         repoRef.Branch,
+			EnrichmentMode: core.EnrichmentModeEmbeddingsOnly,
+		})
+		ingested = append(ingested, ingestedModule{
+			repoRef:   repoRef,
+			queryText: module.queryText,
+			idPrefix:  repoRef.ArtifactID + module.idPrefix,
+		})
+	}
+
+	for _, module := range ingested {
+		results, err := runVectorSearch(ctx, server, "local", module.repoRef.String(), module.queryText)
+		if err != nil {
+			t.Fatalf("vector search for %s: %v", module.repoRef.String(), err)
+		}
+		if len(results) == 0 {
+			t.Fatalf("expected vector results for %s, got none", module.repoRef.String())
+		}
+		if !containsResultIDWithPrefix(results, module.idPrefix) {
+			t.Fatalf("expected results to include an in-scope block with prefix %q for %s, got %+v", module.idPrefix, module.repoRef.String(), results)
+		}
+		assertAllResultArtifactRefs(t, results, module.repoRef.String())
 	}
 }
 
@@ -602,7 +663,8 @@ func loadRepoMetadata(ctx context.Context, server *mcpServer, graphRef string, r
 
 // vectorResult captures vector search result IDs.
 type vectorResult struct {
-	ID string `json:"id"`
+	ID          string `json:"id"`
+	ArtifactRef string `json:"artifact_ref"`
 }
 
 // runVectorSearch executes MCP vector search and returns block IDs.
@@ -635,6 +697,26 @@ func containsResultID(results []vectorResult, target string) bool {
 		}
 	}
 	return false
+}
+
+// containsResultIDWithPrefix reports whether the results include an ID with the target prefix.
+func containsResultIDWithPrefix(results []vectorResult, prefix string) bool {
+	for _, result := range results {
+		if strings.HasPrefix(result.ID, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// assertAllResultArtifactRefs verifies every vector hit stays within the requested artifact scope.
+func assertAllResultArtifactRefs(t *testing.T, results []vectorResult, want string) {
+	t.Helper()
+	for _, result := range results {
+		if strings.TrimSpace(result.ArtifactRef) != strings.TrimSpace(want) {
+			t.Fatalf("unexpected artifact_ref %q in vector results; want %q; results=%+v", result.ArtifactRef, want, results)
+		}
+	}
 }
 
 // containsAnyToken reports whether summary contains any of the target tokens.

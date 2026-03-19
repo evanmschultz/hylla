@@ -259,6 +259,7 @@ func TestCollectGoFiles_SkipsDirectories(t *testing.T) {
 		filepath.Join(root, "pkg", "pkg.go"),
 		filepath.Join(root, "vendor", "vend.go"),
 		filepath.Join(root, "testdata", "fixture.go"),
+		filepath.Join(root, "nested", "nested.go"),
 	}
 	for _, file := range files {
 		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
@@ -268,6 +269,9 @@ func TestCollectGoFiles_SkipsDirectories(t *testing.T) {
 			t.Fatalf("write file: %v", err)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(root, "nested", "go.mod"), []byte("module example.com/nested\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatalf("write nested go.mod: %v", err)
+	}
 	found, err := collectGoFiles(root)
 	if err != nil {
 		t.Fatalf("collect go files: %v", err)
@@ -276,8 +280,8 @@ func TestCollectGoFiles_SkipsDirectories(t *testing.T) {
 	if !strings.Contains(joined, "main.go") || !strings.Contains(joined, "pkg.go") {
 		t.Fatalf("expected main.go and pkg.go, got %v", found)
 	}
-	if strings.Contains(joined, "vendor") || strings.Contains(joined, "testdata") {
-		t.Fatalf("expected vendor/testdata to be skipped, got %v", found)
+	if strings.Contains(joined, "vendor") || strings.Contains(joined, "testdata") || strings.Contains(joined, "nested.go") {
+		t.Fatalf("expected vendor/testdata/nested modules to be skipped, got %v", found)
 	}
 }
 
@@ -465,9 +469,7 @@ func TestRunInspect_NoGoFiles(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	prev := dgraphReachabilityCheck
-	dgraphReachabilityCheck = func(_ context.Context, _ string) error { return nil }
-	t.Cleanup(func() { dgraphReachabilityCheck = prev })
+	t.Cleanup(swapDgraphReachabilityCheckForTest(func(_ context.Context, _ string) error { return nil }))
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/test\n"), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
@@ -500,9 +502,7 @@ func TestRunInspect_NoGoFiles(t *testing.T) {
 
 // TestRunInspect_InvalidRepo verifies invalid repo paths surface errors.
 func TestRunInspect_InvalidRepo(t *testing.T) {
-	prev := dgraphReachabilityCheck
-	dgraphReachabilityCheck = func(_ context.Context, _ string) error { return nil }
-	t.Cleanup(func() { dgraphReachabilityCheck = prev })
+	t.Cleanup(swapDgraphReachabilityCheckForTest(func(_ context.Context, _ string) error { return nil }))
 	runner := &Runner{logger: &stubLogger{}, storage: &stubStorage{}, config: core.DefaultConfig()}
 	err := runner.runInspect(contextBackground(), []string{"--source-dir", filepath.Join(t.TempDir(), "missing")})
 	if err == nil || !strings.Contains(err.Error(), "stat repo dir") {
@@ -515,9 +515,7 @@ func TestRunInspect_BranchBootstrapInheritedCommit_NoOp(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	prev := dgraphReachabilityCheck
-	dgraphReachabilityCheck = func(_ context.Context, _ string) error { return nil }
-	t.Cleanup(func() { dgraphReachabilityCheck = prev })
+	t.Cleanup(swapDgraphReachabilityCheckForTest(func(_ context.Context, _ string) error { return nil }))
 
 	repoRoot := t.TempDir()
 	goMod := []byte("module example.com/repo\n\ngo 1.25\n")
@@ -665,9 +663,7 @@ func TestRunInspect_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	prev := dgraphReachabilityCheck
-	dgraphReachabilityCheck = func(_ context.Context, _ string) error { return nil }
-	t.Cleanup(func() { dgraphReachabilityCheck = prev })
+	t.Cleanup(swapDgraphReachabilityCheckForTest(func(_ context.Context, _ string) error { return nil }))
 
 	repoRoot := t.TempDir()
 	goMod := []byte("module example.com/repo\n\ngo 1.25\n")
@@ -766,6 +762,147 @@ func TestRunInspect_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
 	}
 	if storage.clearRunIDCalls != 1 {
 		t.Fatalf("expected one ClearRunID call, got %d", storage.clearRunIDCalls)
+	}
+}
+
+// TestRunInspect_DuplicateCommitRefreshesMetadata verifies duplicate same-commit full ingests refresh version metadata instead of failing.
+func TestRunInspect_DuplicateCommitRefreshesMetadata(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	t.Cleanup(swapDgraphReachabilityCheckForTest(func(_ context.Context, _ string) error { return nil }))
+
+	repoRoot := t.TempDir()
+	goMod := []byte("module example.com/repo\n\ngo 1.26.0\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), goMod, 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "go.mod", "main.go"); err != nil {
+		t.Fatalf("git add initial: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit initial: %v", err)
+	}
+	commit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	commit = strings.TrimSpace(commit)
+	if _, err := runGit(context.Background(), repoRoot, "tag", "v0.1.0", commit); err != nil {
+		t.Fatalf("git tag: %v", err)
+	}
+
+	repoRef := core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"}
+	storage := &stubStorage{
+		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
+			repoRef.String(): {
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          repoRef,
+					CurrentSnapshot:      2,
+					IngestSnapshot:       2,
+					LastStructuralCommit: commit,
+					LastEnrichmentCommit: commit,
+					EnrichmentStatus:     core.EnrichmentStatusComplete,
+					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 2, Commit: commit}},
+				},
+				ok: true,
+			},
+		},
+	}
+	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
+	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
+		SourceDir:   repoRoot,
+		ArtifactID:  repoRef.ArtifactID,
+		Branch:      repoRef.Branch,
+		Commit:      commit,
+		Interactive: false,
+		Enrich:      true,
+	}); err != nil {
+		t.Fatalf("runInspectWithOptions: %v", err)
+	}
+	if storage.upsertRepoMetadata.ModuleVersion != "v0.1.0" {
+		t.Fatalf("module version = %q, want v0.1.0", storage.upsertRepoMetadata.ModuleVersion)
+	}
+	if storage.upsertRepoMetadata.LatestTag != "v0.1.0" {
+		t.Fatalf("latest tag = %q, want v0.1.0", storage.upsertRepoMetadata.LatestTag)
+	}
+	if storage.upsertRepoMetadata.GitDescribe != "v0.1.0" {
+		t.Fatalf("git describe = %q, want v0.1.0", storage.upsertRepoMetadata.GitDescribe)
+	}
+}
+
+// TestRunInspect_DuplicateCommitRefreshesMetadata_NestedModule verifies duplicate same-commit refresh keeps nested module version metadata scoped to the nested artifact.
+func TestRunInspect_DuplicateCommitRefreshesMetadata_NestedModule(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	t.Cleanup(swapDgraphReachabilityCheckForTest(func(_ context.Context, _ string) error { return nil }))
+
+	repoRoot := initNestedModuleGitRepo(t)
+	commit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	commit = strings.TrimSpace(commit)
+	if _, err := runGit(context.Background(), repoRoot, "tag", "v0.1.0", commit); err != nil {
+		t.Fatalf("git tag v0.1.0: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "tag", "codec/v0.2.0", commit); err != nil {
+		t.Fatalf("git tag codec/v0.2.0: %v", err)
+	}
+
+	const artifactID = "github.com/acme/project/codec"
+	repoRef := core.ArtifactRef{ArtifactID: artifactID, Branch: "main"}
+	storage := &stubStorage{
+		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
+			repoRef.String(): {
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          repoRef,
+					CurrentSnapshot:      3,
+					IngestSnapshot:       3,
+					LastStructuralCommit: commit,
+					LastEnrichmentCommit: commit,
+					EnrichmentStatus:     core.EnrichmentStatusComplete,
+					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 3, Commit: commit}},
+				},
+				ok: true,
+			},
+		},
+	}
+	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
+	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
+		SourceDir:   filepath.Join(repoRoot, "codec"),
+		ArtifactID:  repoRef.ArtifactID,
+		Branch:      repoRef.Branch,
+		Commit:      commit,
+		Interactive: false,
+		Enrich:      true,
+	}); err != nil {
+		t.Fatalf("runInspectWithOptions: %v", err)
+	}
+	if storage.upsertRepoMetadata.ModuleVersion != "v0.2.0" {
+		t.Fatalf("module version = %q, want v0.2.0", storage.upsertRepoMetadata.ModuleVersion)
+	}
+	if storage.upsertRepoMetadata.LatestTag != "codec/v0.2.0" {
+		t.Fatalf("latest tag = %q, want codec/v0.2.0", storage.upsertRepoMetadata.LatestTag)
+	}
+	if storage.upsertRepoMetadata.LatestRelease != "" {
+		t.Fatalf("latest release = %q, want empty", storage.upsertRepoMetadata.LatestRelease)
+	}
+	if storage.upsertRepoMetadata.GitDescribe != "codec/v0.2.0" {
+		t.Fatalf("git describe = %q, want codec/v0.2.0", storage.upsertRepoMetadata.GitDescribe)
 	}
 }
 

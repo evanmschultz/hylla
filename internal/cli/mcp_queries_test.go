@@ -92,8 +92,29 @@ func TestBuildVectorSearchQuery_TypeFilter(t *testing.T) {
 	if !strings.Contains(query, "@filter(type(code.Block)") {
 		t.Fatalf("expected type filter in vector query, got %s", query)
 	}
-	if !strings.Contains(query, `similar_to(summary_embedding, 5`) {
+	if !strings.Contains(query, `eq(artifact_ref, "repo@main")`) {
+		t.Fatalf("expected artifact_ref scope in vector query, got %s", query)
+	}
+	if !strings.Contains(query, `eq(branch, "main")`) {
+		t.Fatalf("expected branch scope in vector query, got %s", query)
+	}
+	if !strings.Contains(query, `le(version_start, 7) AND ge(version_end, 7)`) {
+		t.Fatalf("expected snapshot scope in vector query, got %s", query)
+	}
+	if !strings.Contains(query, `similar_to(summary_embedding, 50`) {
 		t.Fatalf("expected vector predicate in query, got %s", query)
+	}
+}
+
+// TestBuildVectorSearchQuery_UnscopedLimit verifies unscoped vector roots preserve the requested limit.
+func TestBuildVectorSearchQuery_UnscopedLimit(t *testing.T) {
+	t.Parallel()
+	query, err := buildVectorSearchQuery("code.Block", "summary_embedding", core.ArtifactRef{}, 7, 5, []float32{0.1, 0.2})
+	if err != nil {
+		t.Fatalf("buildVectorSearchQuery: %v", err)
+	}
+	if !strings.Contains(query, `similar_to(summary_embedding, 5`) {
+		t.Fatalf("expected unscoped query to keep the requested limit, got %s", query)
 	}
 }
 

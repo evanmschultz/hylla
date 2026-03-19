@@ -79,7 +79,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		}
 		target.Addr = instance.Addr
 	}
-	if err := dgraphReachabilityCheck(ctx, target.Addr); err != nil {
+	if err := runDgraphReachabilityCheck(ctx, target.Addr); err != nil {
 		return err
 	}
 	storage := r.storage
@@ -129,11 +129,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			latestRelease = release
 		}
 	}
-	latestTag, err := gitLatestTag(ctx, repoRoot)
-	if err != nil {
-		return err
-	}
-	latestSemver, err := gitLatestSemverTag(ctx, repoRoot)
+	latestRelease, latestSemver, err := resolveSelectableLatestVersion(ctx, repoRoot, resolveSelectableArtifactID(repoRoot, options.ArtifactID), latestRelease)
 	if err != nil {
 		return err
 	}
@@ -243,6 +239,10 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if err != nil {
 		return err
 	}
+	latestTag, _, err := resolveModuleAwareLatestTags(ctx, source.RepoRoot, repoRoot, strings.TrimSpace(detectedBranch))
+	if err != nil {
+		return err
+	}
 
 	artifactRef := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
 	if inspectLogger != nil {
@@ -319,6 +319,46 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		}); err != nil {
 			return err
 		}
+		success = true
+		return nil
+	}
+	if refreshSnapshot, ok := duplicateCommitRefreshSnapshot(metadata, mode, commit); ok {
+		versionInfo, err := buildRepoVersionInfo(ctx, repoRoot, artifactID, commit, latestTag, latestRelease)
+		if err != nil {
+			return err
+		}
+		refreshUpdate := repoIngestUpdate{
+			SourceID:        identity.SourceID,
+			SourceKind:      identity.SourceKind,
+			SourceURL:       identity.SourceURL,
+			ArtifactKind:    identity.ArtifactKind,
+			ArtifactSubpath: identity.ArtifactSubpath,
+			Language:        identity.Language,
+			Snapshot:        refreshSnapshot,
+			LatestTag:       versionInfo.LatestTag,
+			LatestRelease:   versionInfo.LatestRelease,
+			ModuleVersion:   versionInfo.ModuleVersion,
+			GitDescribe:     versionInfo.GitDescribe,
+		}
+		switch strings.TrimSpace(mode) {
+		case core.EnrichmentModeEmbeddingsOnly:
+			refreshUpdate.LastEmbeddingCommit = commit
+		case core.EnrichmentModeFull:
+			refreshUpdate.LastEnrichmentCommit = commit
+		default:
+			refreshUpdate.LastStructuralCommit = commit
+		}
+		if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, refreshUpdate); err != nil {
+			return err
+		}
+		inspectLogger.Info(
+			"inspect duplicate commit already satisfied; refreshed metadata",
+			"artifact_ref", artifactRef.String(),
+			"commit", commit,
+			"ingest_snapshot", refreshSnapshot,
+			"latest_release", versionInfo.LatestRelease,
+			"latest_tag", versionInfo.LatestTag,
+		)
 		success = true
 		return nil
 	}
@@ -426,8 +466,8 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		Snapshot:             plan.Snapshot,
 		LedgerEntry:          &core.SnapshotEntry{VersionInt: plan.Snapshot, Commit: commit},
 		LastStructuralCommit: commit,
-		LatestTag:            latestTag,
-		LatestRelease:        latestRelease,
+		LatestTag:            versionInfo.LatestTag,
+		LatestRelease:        versionInfo.LatestRelease,
 		ModuleVersion:        versionInfo.ModuleVersion,
 		GitDescribe:          versionInfo.GitDescribe,
 	}); err != nil {
@@ -936,9 +976,16 @@ func collectModuleRoots(repoRoot string) ([]string, error) {
 			if path != repoRoot && shouldSkipDir(entry.Name()) {
 				return filepath.SkipDir
 			}
+			if path != repoRoot && fileExists(filepath.Join(path, "go.mod")) {
+				roots = append(roots, path)
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if entry.Name() != "go.mod" {
+			return nil
+		}
+		if filepath.Dir(path) == repoRoot {
 			return nil
 		}
 		roots = append(roots, filepath.Dir(path))
@@ -1031,6 +1078,9 @@ func collectGoFiles(repoRoot string) ([]string, error) {
 		}
 		if entry.IsDir() {
 			if path != repoRoot && shouldSkipDir(entry.Name()) {
+				return filepath.SkipDir
+			}
+			if path != repoRoot && fileExists(filepath.Join(path, "go.mod")) {
 				return filepath.SkipDir
 			}
 			return nil

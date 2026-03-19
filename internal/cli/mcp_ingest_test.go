@@ -553,6 +553,150 @@ func TestRunIngest_RejectsPreviouslyIngestedCommit(t *testing.T) {
 	}
 }
 
+// TestRunIngest_DuplicateCommitRefreshesMetadata verifies duplicate same-commit full ingests refresh metadata instead of failing.
+func TestRunIngest_DuplicateCommitRefreshesMetadata(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repoRoot := t.TempDir()
+	goMod := []byte("module example.com/repo\n\ngo 1.26.0\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), goMod, 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "go.mod", "main.go"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	commit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	commit = strings.TrimSpace(commit)
+	if _, err := runGit(context.Background(), repoRoot, "tag", "v0.1.0", commit); err != nil {
+		t.Fatalf("git tag: %v", err)
+	}
+
+	repoRef := core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"}
+	storage := &stubStorage{
+		loadRepoMetadata: core.ArtifactMetadata{
+			ArtifactRef:          repoRef,
+			CurrentSnapshot:      2,
+			IngestSnapshot:       2,
+			LastStructuralCommit: commit,
+			LastEnrichmentCommit: commit,
+			EnrichmentStatus:     core.EnrichmentStatusComplete,
+			IngestSnapshotLedger: []core.SnapshotEntry{
+				{VersionInt: 2, Commit: commit},
+			},
+		},
+		loadRepoMetadataOK: true,
+	}
+	graph := &graphTarget{
+		name:          "local",
+		backend:       "dgraph",
+		storage:       storage,
+		metadataCache: newRepoMetadataCache(0),
+	}
+	server := newTestMCPServer(storage)
+	if err := server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{
+		SourceDir:      repoRoot,
+		Commit:         commit,
+		Branch:         "main",
+		EnrichmentMode: core.EnrichmentModeFull,
+	}); err != nil {
+		t.Fatalf("runIngest: %v", err)
+	}
+	if storage.upsertRepoMetadata.ModuleVersion != "v0.1.0" {
+		t.Fatalf("module version = %q, want v0.1.0", storage.upsertRepoMetadata.ModuleVersion)
+	}
+	if storage.upsertRepoMetadata.LatestTag != "v0.1.0" {
+		t.Fatalf("latest tag = %q, want v0.1.0", storage.upsertRepoMetadata.LatestTag)
+	}
+	if storage.upsertRepoMetadata.GitDescribe != "v0.1.0" {
+		t.Fatalf("git describe = %q, want v0.1.0", storage.upsertRepoMetadata.GitDescribe)
+	}
+}
+
+// TestRunIngest_DuplicateCommitRefreshesMetadata_NestedModule verifies duplicate same-commit refresh keeps nested module version metadata scoped to the nested artifact.
+func TestRunIngest_DuplicateCommitRefreshesMetadata_NestedModule(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repoRoot := initNestedModuleGitRepo(t)
+	commit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	commit = strings.TrimSpace(commit)
+	if _, err := runGit(context.Background(), repoRoot, "tag", "v0.1.0", commit); err != nil {
+		t.Fatalf("git tag v0.1.0: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "tag", "codec/v0.2.0", commit); err != nil {
+		t.Fatalf("git tag codec/v0.2.0: %v", err)
+	}
+
+	const artifactID = "github.com/acme/project/codec"
+	repoRef := core.ArtifactRef{ArtifactID: artifactID, Branch: "main"}
+	storage := &stubStorage{
+		loadRepoMetadata: core.ArtifactMetadata{
+			ArtifactRef:          repoRef,
+			CurrentSnapshot:      3,
+			IngestSnapshot:       3,
+			LastStructuralCommit: commit,
+			LastEnrichmentCommit: commit,
+			EnrichmentStatus:     core.EnrichmentStatusComplete,
+			IngestSnapshotLedger: []core.SnapshotEntry{
+				{VersionInt: 3, Commit: commit},
+			},
+		},
+		loadRepoMetadataOK: true,
+	}
+	graph := &graphTarget{
+		name:          "local",
+		backend:       "dgraph",
+		storage:       storage,
+		metadataCache: newRepoMetadataCache(0),
+	}
+	server := newTestMCPServer(storage)
+	if err := server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{
+		SourceDir:      filepath.Join(repoRoot, "codec"),
+		ArtifactID:     repoRef.ArtifactID,
+		Commit:         commit,
+		Branch:         "main",
+		EnrichmentMode: core.EnrichmentModeFull,
+	}); err != nil {
+		t.Fatalf("runIngest: %v", err)
+	}
+	if storage.upsertRepoMetadata.ModuleVersion != "v0.2.0" {
+		t.Fatalf("module version = %q, want v0.2.0", storage.upsertRepoMetadata.ModuleVersion)
+	}
+	if storage.upsertRepoMetadata.LatestTag != "codec/v0.2.0" {
+		t.Fatalf("latest tag = %q, want codec/v0.2.0", storage.upsertRepoMetadata.LatestTag)
+	}
+	if storage.upsertRepoMetadata.LatestRelease != "" {
+		t.Fatalf("latest release = %q, want empty", storage.upsertRepoMetadata.LatestRelease)
+	}
+	if storage.upsertRepoMetadata.GitDescribe != "codec/v0.2.0" {
+		t.Fatalf("git describe = %q, want codec/v0.2.0", storage.upsertRepoMetadata.GitDescribe)
+	}
+}
+
 // TestRunIngest_BranchBootstrapExactCommit_NoOp verifies first ingest on a new branch reuses baseline lineage and exits as a no-op when the target commit already exists.
 func TestRunIngest_BranchBootstrapExactCommit_NoOp(t *testing.T) {
 	t.Parallel()

@@ -68,7 +68,7 @@ func (r *Runner) buildMCPRuntime(ctx context.Context, options mcpOptions, logger
 		}
 	}
 	for _, target := range dgraphTargets {
-		if err := dgraphReachabilityCheck(ctx, target.Addr); err != nil {
+		if err := runDgraphReachabilityCheck(ctx, target.Addr); err != nil {
 			return nil, err
 		}
 	}

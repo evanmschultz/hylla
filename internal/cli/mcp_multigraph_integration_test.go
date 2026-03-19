@@ -32,13 +32,6 @@ type blockDepsEntry struct {
 	DepsThirdParty []string `json:"deps_third_party"`
 }
 
-// packageLookupResponse captures a package lookup response.
-type packageLookupResponse struct {
-	Pkg []struct {
-		ID string `json:"id"`
-	} `json:"pkg"`
-}
-
 // dqlToolResponse wraps the MCP DQL tool payload.
 type dqlToolResponse struct {
 	GraphRef string          `json:"graph_ref"`
@@ -288,11 +281,12 @@ func TestMCP_MultiGraphCrossRepoLookup(t *testing.T) {
 		Name        string
 		Dir         string
 		PackageID   string
+		BlockID     string
 		ArtifactRef core.ArtifactRef
 	}{
-		{Name: "root", Dir: repoBRoot, PackageID: "github.com/evanmschultz/hylla-fixture-go-2/pkg/ping"},
-		{Name: "codec", Dir: repoBCodec, PackageID: "github.com/evanmschultz/hylla-fixture-go-2/codec/pkg/label"},
-		{Name: "x/clock", Dir: repoBClock, PackageID: "github.com/evanmschultz/hylla-fixture-go-2/x/clock/pkg/frozen"},
+		{Name: "root", Dir: repoBRoot, PackageID: "github.com/evanmschultz/hylla-fixture-go-2/pkg/ping", BlockID: "github.com/evanmschultz/hylla-fixture-go-2/pkg/ping/Sentinel"},
+		{Name: "codec", Dir: repoBCodec, PackageID: "github.com/evanmschultz/hylla-fixture-go-2/codec/pkg/label", BlockID: "github.com/evanmschultz/hylla-fixture-go-2/codec/pkg/label/Sentinel"},
+		{Name: "x/clock", Dir: repoBClock, PackageID: "github.com/evanmschultz/hylla-fixture-go-2/x/clock/pkg/frozen", BlockID: "github.com/evanmschultz/hylla-fixture-go-2/x/clock/pkg/frozen/Sentinel"},
 	}
 	for index := range repoBModules {
 		repoRef, refErr := repoRefForFixture(ctx, repoBModules[index].Dir)
@@ -343,14 +337,41 @@ func TestMCP_MultiGraphCrossRepoLookup(t *testing.T) {
 		queryB := fmt.Sprintf(`{
   pkg(func: eq(id, %q), first: 1) @filter(eq(artifact_id, %q) AND eq(branch, %q)) {
     id
+    artifact_ref
+    branch
   }
-}`, module.PackageID, module.ArtifactRef.ArtifactID, module.ArtifactRef.Branch)
-		responseB := packageLookupResponse{}
+  block(func: eq(id, %q), first: 1) @filter(eq(artifact_id, %q) AND eq(branch, %q)) {
+    id
+    artifact_ref
+    branch
+  }
+}`, module.PackageID, module.ArtifactRef.ArtifactID, module.ArtifactRef.Branch, module.BlockID, module.ArtifactRef.ArtifactID, module.ArtifactRef.Branch)
+		responseB := struct {
+			Pkg []struct {
+				ID          string `json:"id"`
+				ArtifactRef string `json:"artifact_ref"`
+				Branch      string `json:"branch"`
+			} `json:"pkg"`
+			Block []struct {
+				ID          string `json:"id"`
+				ArtifactRef string `json:"artifact_ref"`
+				Branch      string `json:"branch"`
+			} `json:"block"`
+		}{}
 		if err := runDQLQuery(ctx, server, "graph-b", queryB, &responseB); err != nil {
 			t.Fatalf("graph-b query for %s: %v", module.Name, err)
 		}
 		if len(responseB.Pkg) != 1 || responseB.Pkg[0].ID != module.PackageID {
 			t.Fatalf("expected graph-b to return %q, got %+v", module.PackageID, responseB.Pkg)
+		}
+		if responseB.Pkg[0].ArtifactRef != module.ArtifactRef.String() || responseB.Pkg[0].Branch != module.ArtifactRef.Branch {
+			t.Fatalf("expected package %q to use artifact_ref %q/%q, got %+v", module.PackageID, module.ArtifactRef.String(), module.ArtifactRef.Branch, responseB.Pkg[0])
+		}
+		if len(responseB.Block) != 1 || responseB.Block[0].ID != module.BlockID {
+			t.Fatalf("expected graph-b to return block %q, got %+v", module.BlockID, responseB.Block)
+		}
+		if responseB.Block[0].ArtifactRef != module.ArtifactRef.String() || responseB.Block[0].Branch != module.ArtifactRef.Branch {
+			t.Fatalf("expected block %q to use artifact_ref %q/%q, got %+v", module.BlockID, module.ArtifactRef.String(), module.ArtifactRef.Branch, responseB.Block[0])
 		}
 	}
 }

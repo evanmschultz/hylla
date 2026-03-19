@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
@@ -17,8 +18,12 @@ const (
 	dgraphPingTimeout = 3 * time.Second
 )
 
-// dgraphReachabilityCheck allows tests to stub Dgraph reachability.
-var dgraphReachabilityCheck = ensureDgraphReachable
+var (
+	// dgraphReachabilityCheckMu protects the mutable reachability hook used by tests.
+	dgraphReachabilityCheckMu sync.RWMutex
+	// dgraphReachabilityCheck allows tests to stub Dgraph reachability.
+	dgraphReachabilityCheck = ensureDgraphReachable
+)
 
 // dgraphUnavailableError reports missing Dgraph connectivity.
 type dgraphUnavailableError struct {
@@ -55,6 +60,30 @@ func ensureDgraphReachable(ctx context.Context, addr string) error {
 		return dgraphReachabilityError(addr)
 	}
 	return nil
+}
+
+// runDgraphReachabilityCheck invokes the current reachability hook safely.
+func runDgraphReachabilityCheck(ctx context.Context, addr string) error {
+	dgraphReachabilityCheckMu.RLock()
+	check := dgraphReachabilityCheck
+	dgraphReachabilityCheckMu.RUnlock()
+	return check(ctx, addr)
+}
+
+// swapDgraphReachabilityCheckForTest installs a test hook and returns a restore function.
+func swapDgraphReachabilityCheckForTest(check func(context.Context, string) error) func() {
+	if check == nil {
+		check = ensureDgraphReachable
+	}
+	dgraphReachabilityCheckMu.Lock()
+	prev := dgraphReachabilityCheck
+	dgraphReachabilityCheck = check
+	dgraphReachabilityCheckMu.Unlock()
+	return func() {
+		dgraphReachabilityCheckMu.Lock()
+		dgraphReachabilityCheck = prev
+		dgraphReachabilityCheckMu.Unlock()
+	}
 }
 
 // dgraphReachabilityError returns a user-facing error for missing Dgraph connectivity.

@@ -180,7 +180,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			latestRelease = release
 		}
 	}
-	latestSemver, err := gitLatestSemverTag(ctx, repoRoot)
+	latestRelease, latestSemver, err := resolveSelectableLatestVersion(ctx, repoRoot, resolveSelectableArtifactID(repoRoot, args.ArtifactID), latestRelease)
 	if err != nil {
 		return err
 	}
@@ -254,6 +254,10 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if err != nil {
 		return err
 	}
+	latestTag, _, err = resolveModuleAwareLatestTags(ctx, source.RepoRoot, repoRoot, strings.TrimSpace(detectedBranch))
+	if err != nil {
+		return err
+	}
 
 	state.Update(15, 100, "loading artifact metadata")
 	repoRef := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
@@ -262,10 +266,6 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		return err
 	}
 	if err := ensureCleanWorktree(ctx, repoRoot); err != nil {
-		return err
-	}
-	latestTag, err = gitLatestTag(ctx, repoRoot)
-	if err != nil {
 		return err
 	}
 	bootstrapResult, err := tryBootstrapBranchBaseline(ctx, repoRoot, storage, graph.addr, s.logger, repoRef, commit, metadataExists)
@@ -297,6 +297,49 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	mode, err := resolveEnrichmentMode(args.EnrichmentMode, s.config)
 	if err != nil {
 		return err
+	}
+	if refreshSnapshot, ok := duplicateCommitRefreshSnapshot(metadata, mode, commit); ok {
+		versionInfo, err := buildRepoVersionInfo(ctx, repoRoot, artifactID, commit, latestTag, latestRelease)
+		if err != nil {
+			return err
+		}
+		refreshUpdate := repoIngestUpdate{
+			SourceID:        identity.SourceID,
+			SourceKind:      identity.SourceKind,
+			SourceURL:       identity.SourceURL,
+			ArtifactKind:    identity.ArtifactKind,
+			ArtifactSubpath: identity.ArtifactSubpath,
+			Language:        identity.Language,
+			Snapshot:        refreshSnapshot,
+			LatestTag:       versionInfo.LatestTag,
+			LatestRelease:   versionInfo.LatestRelease,
+			ModuleVersion:   versionInfo.ModuleVersion,
+			GitDescribe:     versionInfo.GitDescribe,
+		}
+		switch strings.TrimSpace(mode) {
+		case core.EnrichmentModeEmbeddingsOnly:
+			refreshUpdate.LastEmbeddingCommit = commit
+		case core.EnrichmentModeFull:
+			refreshUpdate.LastEnrichmentCommit = commit
+		default:
+			refreshUpdate.LastStructuralCommit = commit
+		}
+		updatedMeta, err := updateRepoIngestMetadata(ctx, storage, repoRef, refreshUpdate)
+		if err != nil {
+			return err
+		}
+		graph.setRepoMetadata(repoRef, updatedMeta, true)
+		s.logger.Info(
+			"ingest duplicate commit already satisfied; refreshed metadata",
+			"artifact_ref", repoRef.String(),
+			"commit", commit,
+			"ingest_snapshot", refreshSnapshot,
+			"latest_release", versionInfo.LatestRelease,
+			"latest_tag", versionInfo.LatestTag,
+		)
+		state.Update(100, 100, "ingest complete (metadata refresh)")
+		success = true
+		return nil
 	}
 	if err := ensureCommitNotInIngestLedger(mode, metadata.IngestSnapshotLedger, commit); err != nil {
 		return err
@@ -412,8 +455,8 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		Snapshot:             plan.Snapshot,
 		LedgerEntry:          ledgerEntry,
 		LastStructuralCommit: commit,
-		LatestTag:            latestTag,
-		LatestRelease:        latestRelease,
+		LatestTag:            versionInfo.LatestTag,
+		LatestRelease:        versionInfo.LatestRelease,
 		ModuleVersion:        versionInfo.ModuleVersion,
 		GitDescribe:          versionInfo.GitDescribe,
 	})

@@ -14,6 +14,8 @@ import (
 // openVersionEnd is the sentinel used for open version ranges.
 const openVersionEnd = int64(^uint64(0) >> 1)
 
+const vectorSearchScopedOversampleFactor = 10
+
 // queryNeeds captures enrichment requirements inferred from a DQL query.
 type queryNeeds struct {
 	Summary            bool // Summary reports whether summary text is required.
@@ -309,7 +311,9 @@ func buildVectorSearchRoot(rootName string, nodeType string, predicate string, r
 	vectorLiteral := fmt.Sprintf("\"%s\"", string(raw))
 	typeFilter := fmt.Sprintf("type(%s)", nodeType)
 	filter := ""
+	candidateLimit := limit
 	if repoRef.ArtifactID != "" {
+		candidateLimit = vectorSearchCandidateLimit(limit, true)
 		filter = fmt.Sprintf(" @filter(%s AND %s AND %s)", typeFilter, repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
 	} else {
 		filter = fmt.Sprintf(" @filter(%s AND %s)", typeFilter, latestVersionFilter())
@@ -323,7 +327,18 @@ func buildVectorSearchRoot(rootName string, nodeType string, predicate string, r
     block_kind
     docstring
     summary
-  }`, rootName, predicate, limit, vectorLiteral, filter), nil
+  }`, rootName, predicate, candidateLimit, vectorLiteral, filter), nil
+}
+
+// vectorSearchCandidateLimit expands ANN candidate counts when artifact scoping is applied.
+func vectorSearchCandidateLimit(limit int, scoped bool) int {
+	if limit <= 0 {
+		return limit
+	}
+	if !scoped {
+		return limit
+	}
+	return limit * vectorSearchScopedOversampleFactor
 }
 
 // buildFindReferencesQuery builds a DQL query to find references.

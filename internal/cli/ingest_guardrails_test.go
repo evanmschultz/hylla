@@ -214,6 +214,69 @@ func TestEnsureCommitNotInIngestLedger_Miss(t *testing.T) {
 	}
 }
 
+// TestDuplicateCommitRefreshSnapshot_FullComplete verifies completed full-enrichment commits refresh metadata instead of failing duplicate guardrails.
+func TestDuplicateCommitRefreshSnapshot_FullComplete(t *testing.T) {
+	t.Parallel()
+	metadata := core.ArtifactMetadata{
+		IngestSnapshot:       2,
+		LastStructuralCommit: "def5678",
+		LastEnrichmentCommit: "def5678",
+		EnrichmentStatus:     core.EnrichmentStatusComplete,
+		IngestSnapshotLedger: []core.SnapshotEntry{
+			{VersionInt: 1, Commit: "abc1234"},
+			{VersionInt: 2, Commit: "def5678"},
+		},
+	}
+	snapshot, ok := duplicateCommitRefreshSnapshot(metadata, core.EnrichmentModeFull, "def5678")
+	if !ok {
+		t.Fatalf("expected duplicate full-enrichment commit to refresh metadata")
+	}
+	if snapshot != 2 {
+		t.Fatalf("snapshot = %d, want 2", snapshot)
+	}
+}
+
+// TestDuplicateCommitRefreshSnapshot_HistoricalFullCommitRejected verifies historical full-enrichment commits are not treated as refresh-only no-ops.
+func TestDuplicateCommitRefreshSnapshot_HistoricalFullCommitRejected(t *testing.T) {
+	t.Parallel()
+	metadata := core.ArtifactMetadata{
+		IngestSnapshot:       2,
+		LastStructuralCommit: "def5678",
+		LastEnrichmentCommit: "def5678",
+		EnrichmentStatus:     core.EnrichmentStatusComplete,
+		IngestSnapshotLedger: []core.SnapshotEntry{
+			{VersionInt: 1, Commit: "abc1234"},
+			{VersionInt: 2, Commit: "def5678"},
+		},
+	}
+	if _, ok := duplicateCommitRefreshSnapshot(metadata, core.EnrichmentModeFull, "abc1234"); ok {
+		t.Fatalf("expected historical duplicate full-enrichment commit to remain blocked")
+	}
+}
+
+// TestDuplicateCommitRefreshSnapshot_StructuralOnlyLatest verifies structural duplicate refresh is limited to the latest structural commit.
+func TestDuplicateCommitRefreshSnapshot_StructuralOnlyLatest(t *testing.T) {
+	t.Parallel()
+	metadata := core.ArtifactMetadata{
+		IngestSnapshot:       3,
+		LastStructuralCommit: "def5678",
+		IngestSnapshotLedger: []core.SnapshotEntry{
+			{VersionInt: 1, Commit: "abc1234"},
+			{VersionInt: 3, Commit: "def5678"},
+		},
+	}
+	snapshot, ok := duplicateCommitRefreshSnapshot(metadata, core.EnrichmentModeStructuralOnly, "def5678")
+	if !ok {
+		t.Fatalf("expected latest structural duplicate commit to refresh metadata")
+	}
+	if snapshot != 3 {
+		t.Fatalf("snapshot = %d, want 3", snapshot)
+	}
+	if _, ok := duplicateCommitRefreshSnapshot(metadata, core.EnrichmentModeStructuralOnly, "abc1234"); ok {
+		t.Fatalf("expected historical structural duplicate commit to remain blocked")
+	}
+}
+
 // TestResumeSnapshotForIncompleteFullEnrichment_AllowsLatestIncomplete verifies incomplete full enrichment runs resume on the latest structural commit.
 func TestResumeSnapshotForIncompleteFullEnrichment_AllowsLatestIncomplete(t *testing.T) {
 	t.Parallel()
@@ -321,6 +384,50 @@ func TestGitLatestTag_WithTag(t *testing.T) {
 	}
 }
 
+// TestResolveModuleAwareLatestTags_RootAndNested verifies latest-tag resolution respects nested module prefixes on one branch.
+func TestResolveModuleAwareLatestTags_RootAndNested(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := initNestedModuleGitRepo(t)
+	if _, err := runGit(context.Background(), repo, "tag", "v0.1.0"); err != nil {
+		t.Fatalf("git tag v0.1.0: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "codec/v0.1.0"); err != nil {
+		t.Fatalf("git tag codec/v0.1.0: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "x/clock/v0.1.0"); err != nil {
+		t.Fatalf("git tag x/clock/v0.1.0: %v", err)
+	}
+
+	rootTag, rootSemver, err := resolveModuleAwareLatestTags(context.Background(), repo, repo, "main")
+	if err != nil {
+		t.Fatalf("resolveModuleAwareLatestTags root: %v", err)
+	}
+	if rootTag != "v0.1.0" || rootSemver != "v0.1.0" {
+		t.Fatalf("root tags = (%q, %q), want (v0.1.0, v0.1.0)", rootTag, rootSemver)
+	}
+
+	codecRoot := filepath.Join(repo, "codec")
+	codecTag, codecSemver, err := resolveModuleAwareLatestTags(context.Background(), repo, codecRoot, "main")
+	if err != nil {
+		t.Fatalf("resolveModuleAwareLatestTags codec: %v", err)
+	}
+	if codecTag != "codec/v0.1.0" || codecSemver != "codec/v0.1.0" {
+		t.Fatalf("codec tags = (%q, %q), want (codec/v0.1.0, codec/v0.1.0)", codecTag, codecSemver)
+	}
+
+	clockRoot := filepath.Join(repo, "x", "clock")
+	clockTag, clockSemver, err := resolveModuleAwareLatestTags(context.Background(), repo, clockRoot, "main")
+	if err != nil {
+		t.Fatalf("resolveModuleAwareLatestTags x/clock: %v", err)
+	}
+	if clockTag != "x/clock/v0.1.0" || clockSemver != "x/clock/v0.1.0" {
+		t.Fatalf("x/clock tags = (%q, %q), want (x/clock/v0.1.0, x/clock/v0.1.0)", clockTag, clockSemver)
+	}
+}
+
 // initGitRepo initializes a git repo with a single commit for guardrail tests.
 func initGitRepo(t *testing.T) string {
 	t.Helper()
@@ -370,4 +477,34 @@ func gitRepoWithTwoCommits(t *testing.T) (string, string, string) {
 		t.Fatalf("git rev-parse second: %v", err)
 	}
 	return repo, strings.TrimSpace(first), strings.TrimSpace(second)
+}
+
+// initNestedModuleGitRepo initializes a git repo containing root and nested Go modules for module-aware tag tests.
+func initNestedModuleGitRepo(t *testing.T) string {
+	t.Helper()
+
+	repo := initGitRepo(t)
+	files := map[string]string{
+		"go.mod":           "module github.com/acme/project\n\ngo 1.26.0\n",
+		"codec/go.mod":     "module github.com/acme/project/codec\n\ngo 1.26.0\n",
+		"x/clock/go.mod":   "module github.com/acme/project/x/clock\n\ngo 1.26.0\n",
+		"codec/codec.go":   "package codec\n",
+		"x/clock/clock.go": "package clock\n",
+	}
+	for path, contents := range files {
+		fullPath := filepath.Join(repo, path)
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", path, err)
+		}
+		if err := os.WriteFile(fullPath, []byte(contents), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	if _, err := runGit(context.Background(), repo, "add", "go.mod", "codec/go.mod", "codec/codec.go", "x/clock/go.mod", "x/clock/clock.go"); err != nil {
+		t.Fatalf("git add nested modules: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "commit", "-m", "add nested modules"); err != nil {
+		t.Fatalf("git commit nested modules: %v", err)
+	}
+	return repo
 }

@@ -81,9 +81,7 @@ func TestMCPServer_ServeStdioRejected(t *testing.T) {
 
 // TestRunner_RunMCPInvalidTransport verifies runMCP returns errors for bad transport.
 func TestRunner_RunMCPInvalidTransport(t *testing.T) {
-	prev := dgraphReachabilityCheck
-	dgraphReachabilityCheck = func(_ context.Context, _ string) error { return nil }
-	t.Cleanup(func() { dgraphReachabilityCheck = prev })
+	t.Cleanup(swapDgraphReachabilityCheckForTest(func(_ context.Context, _ string) error { return nil }))
 	config := defaultTestConfig()
 	disable := false
 	config.MCP.DiscoverRepoGraph = &disable

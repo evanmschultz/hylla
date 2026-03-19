@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -96,6 +97,39 @@ func ensureCommitNotInIngestLedger(mode string, ledger []core.SnapshotEntry, cur
 	return nil
 }
 
+// duplicateCommitRefreshSnapshot reports whether the requested mode is already satisfied for the commit and can refresh metadata without re-ingesting.
+func duplicateCommitRefreshSnapshot(metadata core.ArtifactMetadata, mode string, currentCommit string) (int64, bool) {
+	currentCommit = strings.TrimSpace(currentCommit)
+	if currentCommit == "" {
+		return 0, false
+	}
+	snapshot := snapshotForCommit(metadata.IngestSnapshotLedger, currentCommit)
+	if snapshot == 0 && strings.EqualFold(strings.TrimSpace(metadata.LastStructuralCommit), currentCommit) {
+		snapshot = metadata.IngestSnapshot
+	}
+	if snapshot <= 0 {
+		return 0, false
+	}
+	switch strings.TrimSpace(mode) {
+	case core.EnrichmentModeFull:
+		if strings.EqualFold(strings.TrimSpace(metadata.LastEnrichmentCommit), currentCommit) && metadata.EnrichmentStatus == core.EnrichmentStatusComplete {
+			return snapshot, true
+		}
+	case core.EnrichmentModeEmbeddingsOnly:
+		if strings.EqualFold(strings.TrimSpace(metadata.LastEmbeddingCommit), currentCommit) {
+			return snapshot, true
+		}
+		if strings.EqualFold(strings.TrimSpace(metadata.LastEnrichmentCommit), currentCommit) && metadata.EnrichmentStatus == core.EnrichmentStatusComplete {
+			return snapshot, true
+		}
+	default:
+		if strings.EqualFold(strings.TrimSpace(metadata.LastStructuralCommit), currentCommit) {
+			return snapshot, true
+		}
+	}
+	return 0, false
+}
+
 // resumeSnapshotForIncompleteFullEnrichment reports whether one commit should resume enrichment instead of failing duplicate-ingest guardrails.
 func resumeSnapshotForIncompleteFullEnrichment(metadata core.ArtifactMetadata, mode string, currentCommit string) (int64, bool) {
 	if strings.TrimSpace(mode) != core.EnrichmentModeFull {
@@ -163,6 +197,155 @@ func gitLatestTag(ctx context.Context, repoRoot string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// resolveModuleAwareLatestTags returns the latest tag and latest semver tag for the selected branch and effective module root.
+func resolveModuleAwareLatestTags(ctx context.Context, sourceRepoRoot, effectiveRepoRoot, branch string) (string, string, error) {
+	sourceRepoRoot = strings.TrimSpace(sourceRepoRoot)
+	effectiveRepoRoot = strings.TrimSpace(effectiveRepoRoot)
+	if sourceRepoRoot == "" {
+		return "", "", fmt.Errorf("source repo root is empty")
+	}
+	if effectiveRepoRoot == "" {
+		effectiveRepoRoot = sourceRepoRoot
+	}
+	if sameFilePath(sourceRepoRoot, effectiveRepoRoot) {
+		rootTag, err := latestRootTagForRef(ctx, sourceRepoRoot, branch)
+		if err != nil {
+			return "", "", err
+		}
+		return rootTag, rootTag, nil
+	}
+	moduleTag, err := latestModuleTagForRef(ctx, sourceRepoRoot, effectiveRepoRoot, branch)
+	if err != nil {
+		return "", "", err
+	}
+	moduleSemver, err := latestModuleSemverTagForRef(ctx, sourceRepoRoot, effectiveRepoRoot, branch)
+	if err != nil {
+		return "", "", err
+	}
+	return moduleTag, moduleSemver, nil
+}
+
+// latestRootTagForRef returns the latest unprefixed semver tag reachable from one branch lineage.
+func latestRootTagForRef(ctx context.Context, sourceRepoRoot, branch string) (string, error) {
+	return latestRootSemverTagBySelector(ctx, sourceRepoRoot, branch)
+}
+
+// latestModuleTagForRef returns the latest matching module-prefixed tag for the module root on one branch lineage.
+func latestModuleTagForRef(ctx context.Context, sourceRepoRoot, moduleRoot, branch string) (string, error) {
+	return latestModuleTagBySelector(ctx, sourceRepoRoot, moduleRoot, branch, false)
+}
+
+// latestModuleSemverTagForRef returns the latest semver tag matching the module root on one branch lineage.
+func latestModuleSemverTagForRef(ctx context.Context, sourceRepoRoot, moduleRoot, branch string) (string, error) {
+	return latestModuleTagBySelector(ctx, sourceRepoRoot, moduleRoot, branch, true)
+}
+
+// latestModuleTagBySelector filters reachable tags down to the ones that belong to the selected nested module.
+func latestModuleTagBySelector(ctx context.Context, sourceRepoRoot, moduleRoot, branch string, semverOnly bool) (string, error) {
+	modulePath, err := modulePathFromGoMod(moduleRoot)
+	if err != nil {
+		return "", err
+	}
+	relativePath, err := filepath.Rel(sourceRepoRoot, moduleRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve module relative path: %w", err)
+	}
+	relativePath = filepath.ToSlash(strings.TrimSpace(relativePath))
+	if relativePath == "." {
+		relativePath = ""
+	}
+	resolvedRef, err := repoRefForBranch(ctx, sourceRepoRoot, branch)
+	if err != nil {
+		return "", err
+	}
+	args := []string{"tag", "--sort=-v:refname", "--list"}
+	if resolvedRef = strings.TrimSpace(resolvedRef); resolvedRef != "" {
+		args = []string{"tag", "--merged", resolvedRef, "--sort=-v:refname", "--list"}
+	}
+	listing, err := runGit(ctx, sourceRepoRoot, args...)
+	if err != nil {
+		return "", err
+	}
+	for _, raw := range strings.Split(listing, "\n") {
+		tag := strings.TrimSpace(raw)
+		if tag == "" {
+			continue
+		}
+		parsed, ok := parseSemverTag(tag)
+		if !ok {
+			if semverOnly {
+				continue
+			}
+			continue
+		}
+		prefix := strings.TrimSpace(parsed.Prefix)
+		if prefix == "" {
+			continue
+		}
+		if moduleTagMatches(prefix, relativePath, modulePath) {
+			return tag, nil
+		}
+	}
+	return "", nil
+}
+
+// latestRootSemverTagBySelector filters reachable tags down to unprefixed semver tags for the root module.
+func latestRootSemverTagBySelector(ctx context.Context, sourceRepoRoot, branch string) (string, error) {
+	resolvedRef, err := repoRefForBranch(ctx, sourceRepoRoot, branch)
+	if err != nil {
+		return "", err
+	}
+	args := []string{"tag", "--sort=-v:refname", "--list"}
+	if resolvedRef = strings.TrimSpace(resolvedRef); resolvedRef != "" {
+		args = []string{"tag", "--merged", resolvedRef, "--sort=-v:refname", "--list"}
+	}
+	listing, err := runGit(ctx, sourceRepoRoot, args...)
+	if err != nil {
+		return "", err
+	}
+	for _, raw := range strings.Split(listing, "\n") {
+		tag := strings.TrimSpace(raw)
+		if tag == "" {
+			continue
+		}
+		parsed, ok := parseSemverTag(tag)
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(parsed.Prefix) == "" {
+			return tag, nil
+		}
+	}
+	return "", nil
+}
+
+// moduleTagMatches reports whether one module-prefixed tag belongs to the selected module root.
+func moduleTagMatches(prefix, relativePath, modulePath string) bool {
+	prefix = filepath.ToSlash(strings.Trim(strings.TrimSpace(prefix), "/"))
+	relativePath = filepath.ToSlash(strings.Trim(strings.TrimSpace(relativePath), "/"))
+	modulePath = filepath.ToSlash(strings.Trim(strings.TrimSpace(modulePath), "/"))
+	if prefix == "" {
+		return false
+	}
+	if relativePath != "" && strings.EqualFold(prefix, relativePath) {
+		return true
+	}
+	if modulePath != "" && strings.HasSuffix(modulePath, "/"+prefix) {
+		return true
+	}
+	return false
+}
+
+// sameFilePath reports whether the cleaned paths identify the same directory.
+func sameFilePath(left, right string) bool {
+	left = filepath.Clean(strings.TrimSpace(left))
+	right = filepath.Clean(strings.TrimSpace(right))
+	if left == "." || right == "." {
+		return left == right
+	}
+	return strings.EqualFold(left, right)
 }
 
 // gitIsAncestor reports whether baseCommit is an ancestor of headCommit.

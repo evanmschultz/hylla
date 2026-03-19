@@ -18,21 +18,34 @@ type RepoVersionInfo struct {
 	ModuleVersion string // ModuleVersion is the Go module version for the commit (0 when no semver tags exist).
 }
 
+// resolveSelectableArtifactID derives the artifact identity used for local version selection.
+func resolveSelectableArtifactID(repoRoot string, repoID string) string {
+	repoID = strings.TrimSpace(repoID)
+	if repoID != "" {
+		return repoID
+	}
+	modulePath, err := modulePathFromGoMod(strings.TrimSpace(repoRoot))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(modulePath)
+}
+
 // buildRepoVersionInfo resolves version metadata for an ingested commit.
 func buildRepoVersionInfo(ctx context.Context, repoRoot string, repoID string, commit string, latestTag string, latestRelease string) (RepoVersionInfo, error) {
 	commit = strings.TrimSpace(commit)
 	if commit == "" {
 		return RepoVersionInfo{}, fmt.Errorf("commit is empty")
 	}
-	describe, err := gitDescribe(ctx, repoRoot)
+	exactTag, err := gitExactSemverTagForRepoID(ctx, repoRoot, repoID, commit)
 	if err != nil {
 		return RepoVersionInfo{}, err
 	}
-	exactTag, err := gitExactSemverTag(ctx, repoRoot, commit)
+	latestSemver, err := gitLatestSemverTagForRepoID(ctx, repoRoot, repoID)
 	if err != nil {
 		return RepoVersionInfo{}, err
 	}
-	latestSemver, err := gitLatestSemverTag(ctx, repoRoot)
+	describe, err := gitDescribeForRepoID(ctx, repoRoot, repoID)
 	if err != nil {
 		return RepoVersionInfo{}, err
 	}
@@ -52,18 +65,44 @@ func buildRepoVersionInfo(ctx context.Context, repoRoot string, repoID string, c
 			moduleVersion = pseudoVersion(latestSemver, major, commitTime, commit)
 		}
 	}
+	normalizedLatestTag := normalizeLatestTagForRepoID(repoID, latestTag, latestSemver)
+	normalizedLatestRelease := normalizeLatestReleaseForRepoID(repoID, latestRelease)
 	return RepoVersionInfo{
 		Commit:        commit,
-		LatestTag:     strings.TrimSpace(latestTag),
-		LatestRelease: strings.TrimSpace(latestRelease),
+		LatestTag:     normalizedLatestTag,
+		LatestRelease: normalizedLatestRelease,
 		GitDescribe:   strings.TrimSpace(describe),
 		ModuleVersion: strings.TrimSpace(moduleVersion),
 	}, nil
 }
 
-// gitDescribe returns the git describe string for the repo.
-func gitDescribe(ctx context.Context, repoRoot string) (string, error) {
-	return runGit(ctx, repoRoot, "describe", "--tags", "--dirty", "--always")
+// resolveSelectableLatestVersion returns the latest release/tag candidates for one optional artifact identity.
+func resolveSelectableLatestVersion(ctx context.Context, repoRoot string, repoID string, latestRelease string) (string, string, error) {
+	repoID = strings.TrimSpace(repoID)
+	if repoID == "" {
+		latestSemver, err := gitLatestSemverTag(ctx, repoRoot)
+		if err != nil {
+			return "", "", err
+		}
+		return strings.TrimSpace(latestRelease), latestSemver, nil
+	}
+	latestSemver, err := gitLatestSemverTagForRepoID(ctx, repoRoot, repoID)
+	if err != nil {
+		return "", "", err
+	}
+	return normalizeLatestReleaseForRepoID(repoID, latestRelease), latestSemver, nil
+}
+
+// gitDescribeForRepoID returns a git describe string scoped to one artifact identity.
+func gitDescribeForRepoID(ctx context.Context, repoRoot string, repoID string) (string, error) {
+	prefix := moduleTagPrefix(repoID)
+	args := []string{"describe", "--tags", "--dirty", "--always"}
+	if prefix == "" {
+		args = append(args, "--match", "v[0-9]*", "--exclude", "*/*")
+	} else {
+		args = append(args, "--match", prefix+"/v[0-9]*")
+	}
+	return runGit(ctx, repoRoot, args...)
 }
 
 // gitExactSemverTag returns a semver tag pointing at a commit, if present.
@@ -82,6 +121,15 @@ func gitExactSemverTag(ctx context.Context, repoRoot string, commit string) (str
 	return tag, nil
 }
 
+// gitExactSemverTagForRepoID returns an exact semver tag for one artifact identity.
+func gitExactSemverTagForRepoID(ctx context.Context, repoRoot string, repoID string, commit string) (string, error) {
+	listing, err := runGit(ctx, repoRoot, "tag", "--points-at", commit)
+	if err != nil {
+		return "", err
+	}
+	return latestSemverTagForRepoIDFromList(strings.Split(listing, "\n"), repoID), nil
+}
+
 // gitLatestSemverTag returns the latest semver tag reachable from the repo.
 func gitLatestSemverTag(ctx context.Context, repoRoot string) (string, error) {
 	listing, err := runGit(ctx, repoRoot, "tag", "--list")
@@ -89,6 +137,15 @@ func gitLatestSemverTag(ctx context.Context, repoRoot string) (string, error) {
 		return "", err
 	}
 	return latestSemverTagFromList(strings.Split(listing, "\n")), nil
+}
+
+// gitLatestSemverTagForRepoID returns the latest semver tag matching one artifact identity.
+func gitLatestSemverTagForRepoID(ctx context.Context, repoRoot string, repoID string) (string, error) {
+	listing, err := runGit(ctx, repoRoot, "tag", "--list")
+	if err != nil {
+		return "", err
+	}
+	return latestSemverTagForRepoIDFromList(strings.Split(listing, "\n"), repoID), nil
 }
 
 // gitCommitTime returns the commit timestamp in UTC.
@@ -146,6 +203,97 @@ func latestSemverTagFromList(tags []string) string {
 		return ""
 	}
 	return best.Raw
+}
+
+// latestSemverTagForRepoIDFromList selects the highest semver tag matching one artifact identity.
+func latestSemverTagForRepoIDFromList(tags []string, repoID string) string {
+	prefix := moduleTagPrefix(repoID)
+	var best semverParts
+	var found bool
+	for _, raw := range tags {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		parsed, ok := parseSemverTag(raw)
+		if !ok || !tagMatchesRepoID(parsed, prefix) {
+			continue
+		}
+		if !found || semverCompare(parsed, best) > 0 || (semverCompare(parsed, best) == 0 && parsed.Raw > best.Raw) {
+			best = parsed
+			found = true
+		}
+	}
+	if !found {
+		return ""
+	}
+	return best.Raw
+}
+
+// moduleTagPrefix derives the nested module tag prefix from one artifact identity.
+func moduleTagPrefix(repoID string) string {
+	repoID = strings.TrimSpace(repoID)
+	if repoID == "" {
+		return ""
+	}
+	parts := strings.Split(repoID, "/")
+	if len(parts) < 3 {
+		return ""
+	}
+	rootSegments := 2
+	if hostedVCSDomain(parts[0]) && len(parts) >= 3 {
+		rootSegments = 3
+	}
+	if len(parts) <= rootSegments {
+		return ""
+	}
+	return strings.Join(parts[rootSegments:], "/")
+}
+
+// hostedVCSDomain reports whether host commonly uses owner/repo roots.
+func hostedVCSDomain(host string) bool {
+	switch strings.TrimSpace(host) {
+	case "github.com", "gitlab.com", "bitbucket.org":
+		return true
+	default:
+		return false
+	}
+}
+
+// tagMatchesRepoID reports whether one parsed semver tag applies to the target artifact identity.
+func tagMatchesRepoID(tag semverParts, prefix string) bool {
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" {
+		return strings.TrimSpace(tag.Prefix) == ""
+	}
+	return strings.TrimSpace(tag.Prefix) == prefix
+}
+
+// normalizeLatestTagForRepoID returns the latest tag only when it matches the artifact identity.
+func normalizeLatestTagForRepoID(repoID string, latestTag string, latestSemver string) string {
+	latestTag = strings.TrimSpace(latestTag)
+	if latestTag != "" {
+		if parsed, ok := parseSemverTag(latestTag); ok && tagMatchesRepoID(parsed, moduleTagPrefix(repoID)) {
+			return latestTag
+		}
+	}
+	return strings.TrimSpace(latestSemver)
+}
+
+// normalizeLatestReleaseForRepoID returns release metadata only for root artifacts.
+func normalizeLatestReleaseForRepoID(repoID string, latestRelease string) string {
+	if strings.TrimSpace(moduleTagPrefix(repoID)) != "" {
+		return ""
+	}
+	latestRelease = strings.TrimSpace(latestRelease)
+	if latestRelease == "" {
+		return ""
+	}
+	parsed, ok := parseSemverTag(latestRelease)
+	if !ok || !tagMatchesRepoID(parsed, moduleTagPrefix(repoID)) {
+		return ""
+	}
+	return latestRelease
 }
 
 // modulePathMajor infers the module major version for pseudo versions.
