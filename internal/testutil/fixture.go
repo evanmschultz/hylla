@@ -4,12 +4,22 @@ package testutil
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
+
+// FixtureModule describes one discovered Go module root inside a fixture repo.
+type FixtureModule struct {
+	RepoPath     string
+	Root         string
+	ModulePath   string
+	RelativePath string
+}
 
 // FixtureRepoPath returns the absolute path to a cloned fixture repo or skips the test.
 func FixtureRepoPath(t *testing.T, name string) string {
@@ -24,6 +34,74 @@ func FixtureRepoPath(t *testing.T, name string) string {
 	return path
 }
 
+// FixtureModuleBySubdir returns one discovered fixture module by repo-relative subdir.
+func FixtureModuleBySubdir(t *testing.T, name string, relativePath string) FixtureModule {
+	t.Helper()
+
+	target := normalizeFixtureModuleSubdir(relativePath)
+	for _, module := range FixtureModules(t, name) {
+		if module.RelativePath == target {
+			return module
+		}
+	}
+	t.Fatalf("fixture module %q not found in %q", target, name)
+	return FixtureModule{}
+}
+
+// FixtureModuleByPath returns one discovered fixture module by declared module path.
+func FixtureModuleByPath(t *testing.T, name string, modulePath string) FixtureModule {
+	t.Helper()
+
+	modulePath = strings.TrimSpace(modulePath)
+	for _, module := range FixtureModules(t, name) {
+		if module.ModulePath == modulePath {
+			return module
+		}
+	}
+	t.Fatalf("fixture module path %q not found in %q", modulePath, name)
+	return FixtureModule{}
+}
+
+// FixtureModules returns all discovered fixture modules with stable metadata.
+func FixtureModules(t *testing.T, name string) []FixtureModule {
+	t.Helper()
+
+	return FixtureModulesForRepo(t, FixtureRepoPath(t, name))
+}
+
+// FixtureModulesForRepo returns all discovered fixture modules for one explicit repo path.
+func FixtureModulesForRepo(t *testing.T, repoPath string) []FixtureModule {
+	t.Helper()
+
+	modules, err := discoverFixtureModules(repoPath)
+	if err != nil {
+		t.Fatalf("discover fixture modules for %q: %v", repoPath, err)
+	}
+	if len(modules) == 0 {
+		t.Fatalf("fixture repo %q has no discovered modules", repoPath)
+	}
+	return modules
+}
+
+// FixtureModulePath returns the absolute path to one module root inside a cloned fixture repo.
+func FixtureModulePath(t *testing.T, name string, relativePath string) string {
+	t.Helper()
+
+	return FixtureModuleBySubdir(t, name, relativePath).Root
+}
+
+// FixtureModulePaths returns all discovered module roots inside a cloned fixture repo.
+func FixtureModulePaths(t *testing.T, name string) []string {
+	t.Helper()
+
+	modules := FixtureModules(t, name)
+	modulePaths := make([]string, 0, len(modules))
+	for _, module := range modules {
+		modulePaths = append(modulePaths, module.Root)
+	}
+	return modulePaths
+}
+
 // FixtureRevParse resolves a git ref to a commit hash for the fixture repo.
 func FixtureRevParse(t *testing.T, repoPath, ref string) string {
 	t.Helper()
@@ -35,7 +113,100 @@ func FixtureRevParse(t *testing.T, repoPath, ref string) string {
 	return strings.TrimSpace(output)
 }
 
-// repoRoot walks up from the current working directory to find the repo root.
+// discoverFixtureModulePaths walks one fixture repo and returns every module root in sorted order.
+func discoverFixtureModulePaths(repoPath string) ([]string, error) {
+	modules, err := discoverFixtureModules(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	modulePaths := make([]string, 0, len(modules))
+	for _, module := range modules {
+		modulePaths = append(modulePaths, module.Root)
+	}
+	return modulePaths, nil
+}
+
+// discoverFixtureModules walks one fixture repo and returns every module in stable order.
+func discoverFixtureModules(repoPath string) ([]FixtureModule, error) {
+	repoPath = filepath.Clean(strings.TrimSpace(repoPath))
+	if repoPath == "" {
+		return nil, fmt.Errorf("repo path is required")
+	}
+	modules := make([]FixtureModule, 0, 4)
+	if err := filepath.WalkDir(repoPath, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			switch entry.Name() {
+			case ".git", "vendor", "node_modules":
+				if path != repoPath {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		if entry.Name() != "go.mod" {
+			return nil
+		}
+		moduleRoot := filepath.Dir(path)
+		modulePath, err := fixtureModulePathFromGoMod(path)
+		if err != nil {
+			return err
+		}
+		relativePath, err := filepath.Rel(repoPath, moduleRoot)
+		if err != nil {
+			return fmt.Errorf("fixture module relative path for %s: %w", moduleRoot, err)
+		}
+		modules = append(modules, FixtureModule{
+			RepoPath:     repoPath,
+			Root:         moduleRoot,
+			ModulePath:   modulePath,
+			RelativePath: normalizeFixtureModuleSubdir(relativePath),
+		})
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	sort.Slice(modules, func(i int, j int) bool {
+		if modules[i].RelativePath == modules[j].RelativePath {
+			return modules[i].ModulePath < modules[j].ModulePath
+		}
+		return modules[i].RelativePath < modules[j].RelativePath
+	})
+	return modules, nil
+}
+
+// fixtureModulePathFromGoMod extracts the declared module path from one fixture go.mod file.
+func fixtureModulePathFromGoMod(goModPath string) (string, error) {
+	content, err := os.ReadFile(goModPath)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", goModPath, err)
+	}
+	for _, rawLine := range strings.Split(string(content), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "module ") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				return strings.TrimSpace(fields[1]), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("module path not found in %s", goModPath)
+}
+
+// normalizeFixtureModuleSubdir canonicalizes one fixture module subdir for stable matching.
+func normalizeFixtureModuleSubdir(relativePath string) string {
+	relativePath = filepath.ToSlash(strings.TrimSpace(relativePath))
+	relativePath = strings.TrimPrefix(relativePath, "./")
+	relativePath = strings.Trim(relativePath, "/")
+	if relativePath == "" || relativePath == "." {
+		return "."
+	}
+	return relativePath
+}
+
+// repoRoot walks up from the current working directory to find the Hylla repo root.
 func repoRoot(t *testing.T) string {
 	t.Helper()
 
@@ -45,7 +216,7 @@ func repoRoot(t *testing.T) string {
 	}
 	path := cwd
 	for {
-		if fileExists(filepath.Join(path, "go.mod")) {
+		if fileExists(filepath.Join(path, "go.mod")) && fileExists(filepath.Join(path, "Justfile")) {
 			return path
 		}
 		parent := filepath.Dir(path)

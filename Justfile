@@ -212,6 +212,9 @@ check:
     }
     trap cleanup EXIT
     just clone-test-repos
+    just fixture-verify-layout
+    just fixture-test-all
+    just test-multimodule
     just check-core
 
 # Run the complete check suite with live LLM tests enabled.
@@ -243,6 +246,9 @@ check-llm:
     }
     trap cleanup EXIT
     just clone-test-repos
+    just fixture-verify-layout
+    just fixture-test-all
+    just test-multimodule
     status=0
     just check-core & check_core_pid="$!"
     just test-llm-live & test_llm_live_pid="$!"
@@ -569,8 +575,7 @@ clone-test-repos:
     else \
         echo "{{ FIXTURE_GO2_NAME }} already present"; \
     fi
-    @just fixture-deps {{ FIXTURE_GO_NAME }}
-    @just fixture-deps {{ FIXTURE_GO2_NAME }}
+    @just fixture-deps-all
 
 # Remove all cloned fixture repos (fixture worktrees only, no main repo data).
 remove-test-repos:
@@ -579,17 +584,95 @@ remove-test-repos:
 # Refresh fixture repos by removing and recloning (use after fixture history changes).
 refresh-test-repos: remove-test-repos clone-test-repos
 
+# List the configured fixture repos one per line.
+fixture-list:
+    @printf '%s\n' {{ FIXTURE_GO_NAME }} {{ FIXTURE_GO2_NAME }}
+
+# List discovered Go module roots for one fixture repo (usage: just fixture-modules repo).
+fixture-modules repo:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    repo_dir="{{ FIXTURE_DIR }}/{{ repo }}"
+    cd "$repo_dir"
+    find . -name go.mod -not -path './.git/*' -not -path '*/vendor/*' -not -path '*/node_modules/*' -print \
+        | sed -e 's#^\./##' -e 's#/go.mod$##' -e 's#^go.mod$#.#' \
+        | LC_ALL=C sort
+
 # Prefetch fixture dependencies (usage: just fixture-deps repo).
 # Uses tolerant dependency discovery so missing/optional fixture imports don't fail repo checks.
 
 # '-e' keeps listing even when some imports cannot be resolved in the current environment.
 fixture-deps repo:
-    @echo "Prefetching {{ repo }} dependencies..."
-    @GOWORK=off go -C "{{ FIXTURE_DIR }}/{{ repo }}" list -e -test -deps ./... >/dev/null
+    #!/usr/bin/env bash
+    set -euo pipefail
+    repo_dir="{{ FIXTURE_DIR }}/{{ repo }}"
+    while IFS= read -r module; do
+        [ -n "$module" ] || continue
+        module_dir="$repo_dir"
+        if [ "$module" != "." ]; then
+            module_dir="$repo_dir/$module"
+        fi
+        echo "Prefetching {{ repo }} dependencies in ${module}..."
+        GOWORK=off go -C "$module_dir" list -e -test -deps ./... >/dev/null
+    done < <(just fixture-modules "{{ repo }}")
 
 # Run fixture repo tests (usage: just fixture-test repo).
 fixture-test repo:
-    @GOWORK=off go -C "{{ FIXTURE_DIR }}/{{ repo }}" test ./...
+    #!/usr/bin/env bash
+    set -euo pipefail
+    repo_dir="{{ FIXTURE_DIR }}/{{ repo }}"
+    while IFS= read -r module; do
+        [ -n "$module" ] || continue
+        module_dir="$repo_dir"
+        if [ "$module" != "." ]; then
+            module_dir="$repo_dir/$module"
+        fi
+        echo "Testing {{ repo }} module ${module}..."
+        GOWORK=off go -C "$module_dir" test ./...
+    done < <(just fixture-modules "{{ repo }}")
+
+# Prefetch dependencies for every configured fixture repo.
+fixture-deps-all:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    while IFS= read -r repo; do
+        [ -n "$repo" ] || continue
+        just fixture-deps "$repo"
+    done < <(just fixture-list)
+
+# Run tests for every configured fixture repo.
+fixture-test-all:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    while IFS= read -r repo; do
+        [ -n "$repo" ] || continue
+        just fixture-test "$repo"
+    done < <(just fixture-list)
+
+# Verify canonical fixture layout assumptions before running fixture-backed suites.
+fixture-verify-layout:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    repo1="{{ FIXTURE_DIR }}/{{ FIXTURE_GO_NAME }}"
+    repo2="{{ FIXTURE_DIR }}/{{ FIXTURE_GO2_NAME }}"
+    for module in "." "codec" "x/clock"; do
+        module_dir="$repo2"
+        if [ "$module" != "." ]; then
+            module_dir="$repo2/$module"
+        fi
+        test -f "$module_dir/go.mod"
+    done
+    test -f "$repo2/go.work"
+    rg -q 'github.com/evanmschultz/hylla-fixture-go-2/pkg/ping' "$repo1/pkg/remote/remote.go"
+    rg -q 'github.com/evanmschultz/hylla-fixture-go-2/codec/pkg/label' "$repo1/pkg/remote/remote.go"
+    rg -q 'github.com/evanmschultz/hylla-fixture-go-2/x/clock/pkg/frozen' "$repo1/pkg/remote/remote.go"
+
+# Run the deterministic Hylla suites that cover multi-module fixture behavior.
+test-multimodule:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just test-pkg ./internal/testutil
+    just test-pkg ./internal/cli
 
 # Commit changes inside a fixture repo (usage: just fixture-commit repo \"message\").
 

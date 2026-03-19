@@ -4,9 +4,12 @@ package tui
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/spinner"
@@ -39,9 +42,31 @@ const (
 	processLogsFooterInnerHeight = 2
 	// modalIDLogsFilterSettings identifies the process log filter settings modal.
 	modalIDLogsFilterSettings = "logs-filter-settings"
+	// modalIDProcessLogLinePicker identifies the filtered process log line picker modal.
+	modalIDProcessLogLinePicker = "process-log-line-picker"
+	// modalIDProcessLogLineDetail identifies the wrapped full-line detail modal.
+	modalIDProcessLogLineDetail = "process-log-line-detail"
 	// processActionTimeout bounds one stop/dismiss service operation in async commands.
 	processActionTimeout = 10 * time.Second
 )
+
+var processLogStructuredLinePattern = regexp.MustCompile(`^\S+\s+([A-Z]{4,5})\s+([^:]+):\s+(.*)$`)
+
+// compactProcessLogEntry captures the semantic pieces rendered in compact log mode.
+type compactProcessLogEntry struct {
+	Level  string
+	Prefix string
+	Stem   string
+	Counts []compactProcessLogToken
+	Extra  []string
+	Fields map[string]string
+}
+
+// compactProcessLogToken stores one compact count or progress token.
+type compactProcessLogToken struct {
+	Key   string
+	Value string
+}
 
 // processLogMatchMode identifies the active text match strategy for process logs.
 type processLogMatchMode int
@@ -60,6 +85,26 @@ func (m processLogMatchMode) String() string {
 		return "fuzzy"
 	default:
 		return "substring"
+	}
+}
+
+// processLogDisplayMode identifies whether the viewport shows compact or raw log lines.
+type processLogDisplayMode int
+
+const (
+	// processLogDisplayCompact renders compact, reordered process log lines.
+	processLogDisplayCompact processLogDisplayMode = iota
+	// processLogDisplayRaw renders the original raw log lines.
+	processLogDisplayRaw
+)
+
+// String renders the user-facing display mode label.
+func (m processLogDisplayMode) String() string {
+	switch m {
+	case processLogDisplayRaw:
+		return "raw"
+	default:
+		return "compact"
 	}
 }
 
@@ -401,6 +446,10 @@ type chatScreen struct {
 	filteredProcessLogLines int
 	// totalProcessLogLines is the total line count before filtering.
 	totalProcessLogLines int
+	// filteredRawProcessLogLines contains the currently visible filtered raw lines.
+	filteredRawProcessLogLines []string
+	// logsDisplayMode controls whether the viewport shows compact or raw lines.
+	logsDisplayMode processLogDisplayMode
 	// logsFilterActive reports whether the process log filter input currently owns key events.
 	logsFilterActive bool
 	// logsCopyStatus contains short feedback after copy attempts.
@@ -413,6 +462,8 @@ type chatScreen struct {
 	logsFilterModalMode processLogMatchMode
 	// logsFilterModalLevels stores in-progress level toggles edited in the modal.
 	logsFilterModalLevels processLogLevelFilters
+	// logsFilterModalDisplayMode stores the in-progress display mode edited in the modal.
+	logsFilterModalDisplayMode processLogDisplayMode
 	// copyLogsFn allows tests to stub clipboard behavior.
 	copyLogsFn func(text string) error
 }
@@ -527,21 +578,23 @@ func newChatScreen(service Service, store *chatStore) screen {
 	spin.Spinner = spinner.Dot
 
 	screen := &chatScreen{
-		service:               service,
-		store:                 store,
-		textarea:              ta,
-		logsFilterInput:       filter,
-		logsMatchMode:         processLogMatchSubstring,
-		logsLevelFilters:      defaultProcessLogLevelFilters(),
-		logsFilterModalMode:   processLogMatchSubstring,
-		logsFilterModalLevels: defaultProcessLogLevelFilters(),
-		chatList:              chatList,
-		procList:              procList,
-		focus:                 chatFocusInput,
-		spinner:               spin,
-		view:                  workspaceViewConversation,
-		logView:               viewport.New(0, 0),
-		copyLogsFn:            copyTextToClipboard,
+		service:                    service,
+		store:                      store,
+		textarea:                   ta,
+		logsFilterInput:            filter,
+		logsDisplayMode:            processLogDisplayCompact,
+		logsMatchMode:              processLogMatchSubstring,
+		logsLevelFilters:           defaultProcessLogLevelFilters(),
+		logsFilterModalDisplayMode: processLogDisplayCompact,
+		logsFilterModalMode:        processLogMatchSubstring,
+		logsFilterModalLevels:      defaultProcessLogLevelFilters(),
+		chatList:                   chatList,
+		procList:                   procList,
+		focus:                      chatFocusInput,
+		spinner:                    spin,
+		view:                       workspaceViewConversation,
+		logView:                    viewport.New(0, 0),
+		copyLogsFn:                 copyTextToClipboard,
 	}
 	screen.logView.MouseWheelEnabled = true
 	screen.logView.MouseWheelDelta = 3
@@ -914,11 +967,10 @@ func (c *chatScreen) processLogsStatusText() string {
 	}
 	parts := []string{
 		countText,
+		"view " + c.logsDisplayMode.String(),
 		"/ filter",
-		"mode " + c.logsMatchMode.String(),
-		fmt.Sprintf("levels %d/6", c.logsLevelFilters.enabledCount()),
-		"ctrl+o levels",
-		"ctrl+y copy",
+		"match " + c.logsMatchMode.String(),
+		fmt.Sprintf("lvls %d/6", c.logsLevelFilters.enabledCount()),
 	}
 	if strings.TrimSpace(c.logsCopyStatus) != "" {
 		parts = append(parts, strings.TrimSpace(c.logsCopyStatus))
@@ -1298,6 +1350,7 @@ func (c *chatScreen) resizeLogViewport() {
 	if c == nil {
 		return
 	}
+	atBottom := c.logView.AtBottom()
 	_, frameHeight := chatPaneFrameSize()
 	width := c.chatInnerWidth()
 	height := c.chatBodyInnerHeight() - frameHeight
@@ -1308,6 +1361,9 @@ func (c *chatScreen) resizeLogViewport() {
 	c.logView.Height = height
 	c.logView.MouseWheelEnabled = true
 	c.logView.MouseWheelDelta = 3
+	if len(c.rawProcessLogLines) > 0 {
+		c.applyProcessLogFilter(atBottom)
+	}
 }
 
 // resizeLogsFilterInput applies logs footer input width constraints.
@@ -1357,6 +1413,588 @@ func splitProcessLogLines(content string) []string {
 	return lines
 }
 
+// compactProcessLogLines rewrites raw log lines into compact viewport-friendly summaries.
+func compactProcessLogLines(lines []string) []string {
+	if len(lines) == 0 {
+		return nil
+	}
+	compacted := make([]string, 0, len(lines))
+	for _, line := range lines {
+		compacted = append(compacted, compactProcessLogLine(line))
+	}
+	return compacted
+}
+
+// compactProcessLogLine moves counts and identity fields earlier so they survive viewport truncation.
+func compactProcessLogLine(line string) string {
+	entry, ok := parseCompactProcessLogLine(line)
+	if !ok {
+		return strings.TrimSpace(line)
+	}
+	return renderCompactProcessLogEntry(entry)
+}
+
+// parseCompactProcessLogLine parses one raw log line into compact semantic pieces.
+func parseCompactProcessLogLine(line string) (compactProcessLogEntry, bool) {
+	clean := strings.TrimSpace(ansi.Strip(line))
+	if clean == "" {
+		return compactProcessLogEntry{}, false
+	}
+	matches := processLogStructuredLinePattern.FindStringSubmatch(clean)
+	if len(matches) != 4 {
+		return compactProcessLogEntry{}, false
+	}
+	entry := compactProcessLogEntry{
+		Level:  strings.TrimSpace(matches[1]),
+		Prefix: strings.TrimSpace(matches[2]),
+	}
+	message := strings.TrimSpace(matches[3])
+	parts := splitCompactProcessLogFields(message)
+	if len(parts) == 0 {
+		return entry, true
+	}
+	stem := make([]string, 0, len(parts))
+	counts := make([]compactProcessLogToken, 0, 4)
+	extra := make([]string, 0, len(parts))
+	fields := make(map[string]string, len(parts))
+	for _, part := range parts {
+		key, value, ok := strings.Cut(part, "=")
+		if !ok {
+			stem = append(stem, part)
+			continue
+		}
+		key = strings.TrimSpace(key)
+		value = compactProcessLogFieldValue(value)
+		fields[key] = value
+		switch key {
+		case "finished", "completed":
+			counts = append(counts, compactProcessLogToken{Key: "done", Value: value})
+		case "running":
+			counts = append(counts, compactProcessLogToken{Key: "run", Value: value})
+		case "failed":
+			counts = append(counts, compactProcessLogToken{Key: "fail", Value: value})
+		case "stopped":
+			counts = append(counts, compactProcessLogToken{Key: "stop", Value: value})
+		case "pending":
+			counts = append(counts, compactProcessLogToken{Key: "pend", Value: value})
+		case "total":
+			counts = append(counts, compactProcessLogToken{Key: "total", Value: value})
+		case "source_id", "artifact_id", "artifact_ref", "repo_id", "repo_label", "root", "repo_root", "logfile":
+			// Keep these in the field map for raw/full-line inspection, but drop them from compact mode.
+			continue
+		default:
+			extra = append(extra, part)
+		}
+	}
+	entry.Stem = strings.Join(stem, " ")
+	entry.Counts = counts
+	entry.Extra = extra
+	entry.Fields = fields
+	return entry, true
+}
+
+// renderCompactProcessLogEntry restyles one compact log entry using existing TUI colors.
+func renderCompactProcessLogEntry(entry compactProcessLogEntry) string {
+	segments := make([]string, 0, 5)
+	promoted := compactPromotedIdentityKeys(entry)
+	if entry.Level != "" {
+		segments = append(segments, processLogLevelStyle(entry.Level).Render(entry.Level))
+	}
+	if countSummary := renderCompactProcessLogCounts(entry.Counts); countSummary != "" {
+		segments = append(segments, countSummary)
+	}
+	if entry.Prefix != "" {
+		segments = append(segments, processLogPrefixStyle().Render(entry.Prefix))
+	}
+	if identitySummary := renderCompactProcessLogIdentity(entry); identitySummary != "" {
+		segments = append(segments, identitySummary)
+	}
+	messageParts := make([]string, 0, 2)
+	if strings.TrimSpace(entry.Stem) != "" {
+		messageParts = append(messageParts, plainOptionStyle().Render(entry.Stem))
+	}
+	if metaSummary := renderCompactProcessLogMeta(entry, promoted); metaSummary != "" {
+		messageParts = append(messageParts, metaSummary)
+	}
+	if len(messageParts) > 0 {
+		segments = append(segments, strings.Join(messageParts, " "))
+	}
+	return strings.Join(segments, "  ")
+}
+
+// renderCompactProcessLogCounts front-loads the most important progress signal in one short summary.
+func renderCompactProcessLogCounts(tokens []compactProcessLogToken) string {
+	if len(tokens) == 0 {
+		return ""
+	}
+	values := make(map[string]string, len(tokens))
+	for _, token := range tokens {
+		values[token.Key] = token.Value
+	}
+	parts := make([]string, 0, 4)
+	if done, ok := values["done"]; ok {
+		if total, ok := values["total"]; ok {
+			parts = append(parts, processLogCountStyle("done").Render(done+"/"+total))
+			delete(values, "total")
+		} else {
+			parts = append(parts, processLogCountStyle("done").Render("done="+done))
+		}
+		delete(values, "done")
+	}
+	for _, key := range []string{"run", "fail", "stop", "pend", "total"} {
+		value, ok := values[key]
+		if !ok {
+			continue
+		}
+		if value == "0" && key != "run" && key != "total" {
+			continue
+		}
+		parts = append(parts, processLogCountStyle(key).Render(key+"="+value))
+	}
+	return strings.Join(parts, " ")
+}
+
+// renderCompactProcessLogIdentity keeps only the most useful non-redundant identity fields for compact mode.
+func renderCompactProcessLogIdentity(entry compactProcessLogEntry) string {
+	if len(entry.Fields) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, 4)
+	if artifact := compactArtifactLabel(entry.Fields); artifact != "" {
+		parts = append(parts, processLogArtifactStyle().Render(artifact))
+	}
+	if value := compactIdentityValue(entry.Fields, "version"); value != "" {
+		parts = append(parts, processLogRefStyle().Render(shortCompactRef(value)))
+	} else if value := compactIdentityValue(entry.Fields, "selected_ref"); value != "" {
+		parts = append(parts, processLogRefStyle().Render(shortCompactRef(value)))
+	} else if value := compactIdentityValue(entry.Fields, "commit"); value != "" {
+		parts = append(parts, processLogRunStyle().Render(shortCompactValue(value, 8)))
+	}
+	if strings.Contains(strings.ToLower(entry.Stem), "child") || entry.Level == "ERRO" || entry.Level == "FATA" {
+		if childID := compactIdentityValue(entry.Fields, "child_id"); childID != "" {
+			parts = append(parts, processLogRunStyle().Render("child="+childID))
+		}
+	}
+	if runID := compactIdentityValue(entry.Fields, "run_id"); runID != "" && shouldShowCompactRunID(entry) {
+		parts = append(parts, processLogRunStyle().Render("run="+shortCompactRunID(runID)))
+	}
+	if nodeType := compactIdentityValue(entry.Fields, "node_type"); nodeType != "" && shouldShowCompactNodeIdentity(entry) {
+		parts = append(parts, processLogRunStyle().Render("node="+nodeType))
+	}
+	if workID := compactIdentityValue(entry.Fields, "work_id"); workID != "" && shouldShowCompactNodeIdentity(entry) {
+		parts = append(parts, processLogRunStyle().Render("work="+shortCompactValue(workID, 12)))
+	}
+	return strings.Join(parts, " ")
+}
+
+// compactPromotedIdentityKeys reports which structured keys were already surfaced in the leading identity strip.
+func compactPromotedIdentityKeys(entry compactProcessLogEntry) map[string]struct{} {
+	promoted := make(map[string]struct{}, 4)
+	if compactArtifactLabel(entry.Fields) != "" {
+		for _, key := range []string{"artifact_id", "repo_id", "repo_label", "artifact_ref", "source_id"} {
+			if compactIdentityValue(entry.Fields, key) != "" {
+				promoted[key] = struct{}{}
+				break
+			}
+		}
+	}
+	if compactIdentityValue(entry.Fields, "version") != "" {
+		promoted["version"] = struct{}{}
+	} else if compactIdentityValue(entry.Fields, "selected_ref") != "" {
+		promoted["selected_ref"] = struct{}{}
+	} else if compactIdentityValue(entry.Fields, "commit") != "" {
+		promoted["commit"] = struct{}{}
+	}
+	if strings.Contains(strings.ToLower(entry.Stem), "child") || entry.Level == "ERRO" || entry.Level == "FATA" {
+		if compactIdentityValue(entry.Fields, "child_id") != "" {
+			promoted["child_id"] = struct{}{}
+		}
+	}
+	if compactIdentityValue(entry.Fields, "run_id") != "" && shouldShowCompactRunID(entry) {
+		promoted["run_id"] = struct{}{}
+	}
+	if compactIdentityValue(entry.Fields, "node_type") != "" && shouldShowCompactNodeIdentity(entry) {
+		promoted["node_type"] = struct{}{}
+	}
+	if compactIdentityValue(entry.Fields, "work_id") != "" && shouldShowCompactNodeIdentity(entry) {
+		promoted["work_id"] = struct{}{}
+	}
+	return promoted
+}
+
+// renderCompactProcessLogMeta renders compact trailing metadata for visible structured fields.
+func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[string]struct{}) string {
+	if len(entry.Fields) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, 8)
+	seen := make(map[string]struct{}, 12)
+	for key := range promoted {
+		seen[key] = struct{}{}
+	}
+	if compactIdentityValue(entry.Fields, "run_id") != "" && !shouldShowCompactRunID(entry) {
+		seen["run_id"] = struct{}{}
+	}
+	for _, key := range []string{"source", "target", "phase", "method", "rpc_method", "path", "status"} {
+		if value := compactIdentityValue(entry.Fields, key); value != "" {
+			parts = append(parts, renderCompactProcessLogMetaToken(key, value))
+			seen[key] = struct{}{}
+		}
+	}
+	for _, key := range []string{"snapshot", "ingest_snapshot", "tasks", "work_items", "pid", "id"} {
+		if value := compactIdentityValue(entry.Fields, key); value != "" {
+			parts = append(parts, renderCompactProcessLogMetaToken(key, shortCompactValue(value, 12)))
+			seen[key] = struct{}{}
+		}
+	}
+	if errValue := compactIdentityValue(entry.Fields, "err"); errValue != "" {
+		parts = append(parts, renderCompactProcessLogMetaToken("err", shortCompactValue(errValue, 48)))
+		seen["err"] = struct{}{}
+	}
+	extraCount := 0
+	for _, part := range entry.Extra {
+		key, _, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		value := compactIdentityValue(entry.Fields, key)
+		if value == "" {
+			continue
+		}
+		parts = append(parts, renderCompactProcessLogMetaToken(key, value))
+		seen[key] = struct{}{}
+		extraCount++
+		if extraCount >= 3 {
+			break
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// renderCompactProcessLogMetaToken styles one compact metadata key/value pair.
+func renderCompactProcessLogMetaToken(key string, value string) string {
+	key = strings.TrimSpace(key)
+	value = strings.TrimSpace(compactMetaValue(key, value))
+	if key == "" {
+		return value
+	}
+	return processLogMetaKeyStyle(key).Render(key) + subtleStyle().Render("=") + processLogMetaValueStyle(key).Render(value)
+}
+
+// splitCompactProcessLogFields tokenizes one structured log payload while preserving quoted values.
+func splitCompactProcessLogFields(message string) []string {
+	message = strings.TrimSpace(message)
+	if message == "" {
+		return nil
+	}
+	tokens := make([]string, 0, 8)
+	var current strings.Builder
+	inQuote := false
+	escaped := false
+	for _, r := range message {
+		switch {
+		case escaped:
+			current.WriteRune(r)
+			escaped = false
+		case r == '\\':
+			current.WriteRune(r)
+			escaped = inQuote
+		case r == '"':
+			current.WriteRune(r)
+			inQuote = !inQuote
+		case unicode.IsSpace(r) && !inQuote:
+			if current.Len() > 0 {
+				tokens = append(tokens, current.String())
+				current.Reset()
+			}
+		default:
+			current.WriteRune(r)
+		}
+	}
+	if current.Len() > 0 {
+		tokens = append(tokens, current.String())
+	}
+	return tokens
+}
+
+// compactProcessLogFieldValue normalizes one structured value for compact rendering.
+func compactProcessLogFieldValue(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if unquoted, err := strconv.Unquote(raw); err == nil {
+		return unquoted
+	}
+	return strings.Trim(raw, `"`)
+}
+
+// compactIdentityValue returns one compact identity value by key.
+func compactIdentityValue(identityMap map[string]string, key string) string {
+	if identityMap == nil {
+		return ""
+	}
+	return strings.TrimSpace(identityMap[key])
+}
+
+// compactArtifactLabel returns the primary artifact/module label for compact mode.
+func compactArtifactLabel(fields map[string]string) string {
+	for _, key := range []string{"artifact_id", "repo_id", "repo_label", "artifact_ref", "source_id"} {
+		if value := compactIdentityValue(fields, key); value != "" {
+			return shortCompactScope(value)
+		}
+	}
+	return ""
+}
+
+// compactMetaValue trims one metadata value using field-aware rules.
+func compactMetaValue(key string, value string) string {
+	key = strings.TrimSpace(key)
+	switch key {
+	case "source", "target":
+		return shortCompactScopedRefWithLimit(value, 44)
+	case "source_id", "artifact_id", "artifact_ref", "repo_id", "repo_label":
+		return shortCompactScopedRefWithLimit(value, 24)
+	case "version", "selected_ref":
+		return shortCompactRef(value)
+	case "run_id":
+		return shortCompactRunID(value)
+	case "commit":
+		return shortCompactValue(value, 8)
+	case "path", "endpoint":
+		return shortCompactPathValue(value, 24)
+	case "remote", "listen_addr":
+		return shortCompactTailValue(value, 20)
+	default:
+		if compactMetaLooksScoped(key, value) {
+			return shortCompactScopedRefWithLimit(value, 24)
+		}
+		if compactMetaLooksPathlike(key, value) {
+			return shortCompactPathValue(value, 32)
+		}
+		return value
+	}
+}
+
+// compactMetaLooksScoped reports whether one metadata key/value pair likely represents a repo/module-style scoped identifier.
+func compactMetaLooksScoped(key string, value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	if strings.Contains(value, "github.com/") || strings.Contains(value, "charm.land/") {
+		return true
+	}
+	if strings.Contains(key, "artifact") || strings.Contains(key, "repo") || strings.Contains(key, "source") || strings.Contains(key, "target") {
+		return strings.Contains(value, "/")
+	}
+	return false
+}
+
+// compactMetaLooksPathlike reports whether one metadata key/value pair likely benefits from suffix-preserving truncation.
+func compactMetaLooksPathlike(key string, value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	if strings.HasPrefix(value, "/") || strings.Contains(value, "://") {
+		return true
+	}
+	if strings.Contains(key, "path") || strings.Contains(key, "root") || strings.Contains(key, "dir") || strings.Contains(key, "file") || strings.Contains(key, "log") {
+		return true
+	}
+	return false
+}
+
+// shortCompactValue trims one long compact metadata value to preserve viewport width.
+func shortCompactValue(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if limit < 4 || len(value) <= limit {
+		return value
+	}
+	if limit <= 3 {
+		return value[:limit]
+	}
+	return value[:limit-3] + "..."
+}
+
+// shortCompactTailValue trims one long value while preserving the distinctive suffix.
+func shortCompactTailValue(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if limit < 4 || len(value) <= limit {
+		return value
+	}
+	return "..." + value[len(value)-limit+3:]
+}
+
+// shortCompactPathValue trims one path-like value while preserving complete trailing segments when possible.
+func shortCompactPathValue(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if limit < 4 || len(value) <= limit {
+		return value
+	}
+	trimmed := strings.TrimRight(value, "/")
+	parts := strings.Split(trimmed, "/")
+	for keep := len(parts); keep >= 2; keep-- {
+		candidate := ".../" + strings.Join(parts[len(parts)-keep:], "/")
+		if len(candidate) <= limit {
+			return candidate
+		}
+	}
+	return shortCompactTailValue(value, limit)
+}
+
+// shortCompactRef trims one version or selected ref while preserving the most distinctive suffix.
+func shortCompactRef(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return ""
+	}
+	return shortCompactTailValue(ref, 18)
+}
+
+// shortCompactScopedRef keeps the distinctive artifact/repo suffix and any branch/ref tail.
+func shortCompactScopedRefWithLimit(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	scope := value
+	refSuffix := ""
+	if before, after, ok := strings.Cut(value, "@"); ok {
+		scope = before
+		refSuffix = "@" + after
+	}
+	short := shortCompactScope(scope)
+	if refSuffix == "" {
+		return short
+	}
+	combined := short + refSuffix
+	if len(combined) <= limit {
+		return combined
+	}
+	branch := strings.TrimPrefix(refSuffix, "@")
+	minBranchBudget := 8
+	if minBranchBudget > limit-1 {
+		minBranchBudget = limit - 1
+	}
+	if minBranchBudget < 4 {
+		minBranchBudget = 4
+	}
+	scopeBudget := limit - 1 - minBranchBudget
+	if scopeBudget >= 4 && len(short) > scopeBudget {
+		short = shortCompactTailValue(short, scopeBudget)
+	}
+	budget := limit - len(short) - 1
+	if budget < 4 {
+		if scopeBudget < 4 {
+			return shortCompactTailValue(short+"@"+shortCompactBranchRef(branch, 4), limit)
+		}
+		short = shortCompactTailValue(short, scopeBudget)
+		budget = limit - len(short) - 1
+	}
+	return short + "@" + shortCompactBranchRef(branch, budget)
+}
+
+// shortCompactBranchRef keeps the most meaningful branch suffix for compact scoped refs.
+func shortCompactBranchRef(branch string, limit int) string {
+	branch = strings.TrimSpace(branch)
+	if limit < 4 || len(branch) <= limit {
+		return branch
+	}
+	if idx := strings.LastIndex(branch, "/"); idx > 0 {
+		tail := branch[idx+1:]
+		candidate := ".../" + tail
+		if len(candidate) <= limit {
+			return candidate
+		}
+		if parts := strings.Split(tail, "-"); len(parts) > 1 {
+			for keep := len(parts) - 1; keep >= 2; keep-- {
+				candidate = ".../" + strings.Join(parts[len(parts)-keep:], "-")
+				if len(candidate) <= limit {
+					return candidate
+				}
+			}
+		}
+		if limit > 4 {
+			return ".../" + tail[len(tail)-(limit-4):]
+		}
+	}
+	return shortCompactTailValue(branch, limit)
+}
+
+// shortCompactRunID keeps the distinctive suffix of one inspect run identifier.
+func shortCompactRunID(runID string) string {
+	if strings.TrimSpace(runID) == "" {
+		return ""
+	}
+	if strings.HasPrefix(runID, "inspect-") {
+		return shortCompactValue(runID, 18)
+	}
+	return shortCompactValue(runID, 18)
+}
+
+// shouldShowCompactRunID reports whether compact mode benefits from showing the run identifier.
+func shouldShowCompactRunID(entry compactProcessLogEntry) bool {
+	if compactIdentityValue(entry.Fields, "run_id") == "" {
+		return false
+	}
+	if entry.Level == "ERRO" || entry.Level == "FATA" {
+		return true
+	}
+	lowerStem := strings.ToLower(entry.Stem)
+	for _, phrase := range []string{
+		"ingest run",
+		"enrichment run",
+		"run completed",
+		"run starting",
+		"run started",
+		"run failed",
+	} {
+		if strings.Contains(lowerStem, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// shouldShowCompactNodeIdentity reports whether compact mode benefits from showing node details.
+func shouldShowCompactNodeIdentity(entry compactProcessLogEntry) bool {
+	return strings.Contains(strings.ToLower(entry.Stem), "node")
+}
+
+// shortCompactScope keeps the most distinctive trailing path segments of one scope identifier.
+func shortCompactScope(scope string) string {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return ""
+	}
+	if before, _, ok := strings.Cut(scope, "@"); ok {
+		scope = before
+	}
+	parts := strings.Split(scope, "/")
+	if len(parts) <= 1 {
+		return scope
+	}
+	if strings.Contains(parts[0], ".") {
+		if len(parts) == 3 {
+			return parts[2]
+		}
+		return strings.Join(parts[2:], "/")
+	}
+	if len(parts) <= 3 {
+		return scope
+	}
+	return strings.Join(parts[len(parts)-2:], "/")
+}
+
 // applyProcessLogFilter updates viewport content from in-memory raw logs and current filter text.
 func (c *chatScreen) applyProcessLogFilter(atBottom bool) {
 	if c == nil {
@@ -1376,9 +2014,14 @@ func (c *chatScreen) applyProcessLogFilter(atBottom bool) {
 		}
 		filtered = append(filtered, line)
 	}
+	c.filteredRawProcessLogLines = append(c.filteredRawProcessLogLines[:0], filtered...)
 	c.filteredProcessLogLines = len(filtered)
 	c.filteredProcessLogText = strings.Join(filtered, "\n")
-	displayText := c.filteredProcessLogText
+	displayLines := filtered
+	if c.logsDisplayMode == processLogDisplayCompact {
+		displayLines = compactProcessLogLines(filtered)
+	}
+	displayText := strings.Join(displayLines, "\n")
 	if c.filteredProcessLogLines == 0 && c.totalProcessLogLines > 0 {
 		displayText = "No log lines match the current filters."
 	}
@@ -1488,6 +2131,7 @@ func (c *chatScreen) resetProcessLogsState() {
 	c.filteredProcessLogText = ""
 	c.filteredProcessLogLines = 0
 	c.totalProcessLogLines = 0
+	c.filteredRawProcessLogLines = nil
 	c.logsCopyStatus = ""
 	c.logView.SetContent("")
 }
@@ -1638,6 +2282,7 @@ func (c *chatScreen) newProcessLogFilterSettingsModal() *modal {
 		c.beginProcessLogFilterModal()
 	}
 	options := []modalOption{
+		{Label: fmt.Sprintf("Display: %s", c.logsFilterModalDisplayMode.String()), Value: "logs-filter:toggle:display"},
 		{Label: fmt.Sprintf("Match mode: %s", c.logsFilterModalMode.String()), Value: "logs-filter:toggle:mode"},
 		{Label: fmt.Sprintf("INFO level: %s", onOffLabel(c.logsFilterModalLevels.ShowInfo)), Value: "logs-filter:toggle:info"},
 		{Label: fmt.Sprintf("WARN level: %s", onOffLabel(c.logsFilterModalLevels.ShowWarn)), Value: "logs-filter:toggle:warn"},
@@ -1645,11 +2290,12 @@ func (c *chatScreen) newProcessLogFilterSettingsModal() *modal {
 		{Label: fmt.Sprintf("DEBUG level: %s", onOffLabel(c.logsFilterModalLevels.ShowDebug)), Value: "logs-filter:toggle:debug"},
 		{Label: fmt.Sprintf("FATAL level: %s", onOffLabel(c.logsFilterModalLevels.ShowFatal)), Value: "logs-filter:toggle:fatal"},
 		{Label: fmt.Sprintf("OTHER level: %s", onOffLabel(c.logsFilterModalLevels.ShowOther)), Value: "logs-filter:toggle:other"},
+		{Label: "Inspect full line…", Value: "logs-filter:inspect-line"},
 		{Label: "Reset filters", Value: "logs-filter:reset"},
 	}
 	return newMenuModalWithSelection(
-		"Log levels",
-		[]string{"Toggle match mode and visible log levels.", "Use Reset filters to restore defaults."},
+		"Log settings",
+		[]string{"Toggle display mode, match mode, and visible log levels.", "Use Inspect full line… to open one wrapped raw log line.", "Use Reset filters to restore defaults."},
 		options,
 		modalIDLogsFilterSettings,
 		c.logsFilterModalSelection,
@@ -1665,6 +2311,7 @@ func (c *chatScreen) beginProcessLogFilterModal() {
 	c.logsFilterInput.Blur()
 	c.logsFilterModalActive = true
 	c.logsFilterModalSelection = 0
+	c.logsFilterModalDisplayMode = c.logsDisplayMode
 	c.logsFilterModalMode = c.logsMatchMode
 	c.logsFilterModalLevels = c.logsLevelFilters
 }
@@ -1676,6 +2323,7 @@ func (c *chatScreen) finishProcessLogFilterModal() {
 	}
 	c.logsFilterModalActive = false
 	c.logsFilterModalSelection = 0
+	c.logsFilterModalDisplayMode = c.logsDisplayMode
 	c.logsFilterModalMode = c.logsMatchMode
 	c.logsFilterModalLevels = c.logsLevelFilters
 }
@@ -1695,12 +2343,19 @@ func (c *chatScreen) handleProcessLogFilterChoice(msg modalResultMsg) tea.Cmd {
 	choice := strings.TrimSpace(msg.Choice)
 	switch choice {
 	case "logs-filter:apply":
+		c.logsDisplayMode = c.logsFilterModalDisplayMode
 		c.logsMatchMode = c.logsFilterModalMode
 		c.logsLevelFilters = c.logsFilterModalLevels
 		c.logsCopyStatus = ""
 		c.applyProcessLogFilter(c.logView.AtBottom())
 		c.finishProcessLogFilterModal()
 		return nil
+	case "logs-filter:toggle:display":
+		if c.logsFilterModalDisplayMode == processLogDisplayCompact {
+			c.logsFilterModalDisplayMode = processLogDisplayRaw
+		} else {
+			c.logsFilterModalDisplayMode = processLogDisplayCompact
+		}
 	case "logs-filter:toggle:mode":
 		if c.logsFilterModalMode == processLogMatchFuzzy {
 			c.logsFilterModalMode = processLogMatchSubstring
@@ -1719,7 +2374,11 @@ func (c *chatScreen) handleProcessLogFilterChoice(msg modalResultMsg) tea.Cmd {
 		c.logsFilterModalLevels.ShowFatal = !c.logsFilterModalLevels.ShowFatal
 	case "logs-filter:toggle:other":
 		c.logsFilterModalLevels.ShowOther = !c.logsFilterModalLevels.ShowOther
+	case "logs-filter:inspect-line":
+		c.logsFilterModalSelection = msg.Selection
+		return c.openProcessLogLinePicker()
 	case "logs-filter:reset":
+		c.logsFilterModalDisplayMode = processLogDisplayCompact
 		c.logsFilterModalMode = processLogMatchSubstring
 		c.logsFilterModalLevels = defaultProcessLogLevelFilters()
 	default:
@@ -1730,10 +2389,70 @@ func (c *chatScreen) handleProcessLogFilterChoice(msg modalResultMsg) tea.Cmd {
 	if c.logsFilterModalSelection < 0 {
 		c.logsFilterModalSelection = 0
 	}
-	if c.logsFilterModalSelection >= 8 {
-		c.logsFilterModalSelection = 7
+	if c.logsFilterModalSelection >= 10 {
+		c.logsFilterModalSelection = 9
 	}
 	return openModalCmd(c.newProcessLogFilterSettingsModal())
+}
+
+// openProcessLogLinePicker opens a filterable modal for selecting one raw log line to inspect.
+func (c *chatScreen) openProcessLogLinePicker() tea.Cmd {
+	if c == nil {
+		return nil
+	}
+	if len(c.filteredRawProcessLogLines) == 0 {
+		return openModalCmd(newErrorModal("No log lines", []string{"There are no currently filtered log lines to inspect.", "", "Press esc to return to log settings."}, modalIDProcessLogLineDetail))
+	}
+	return openModalCmd(c.newProcessLogLinePickerModal())
+}
+
+// newProcessLogLinePickerModal builds a filterable menu of currently visible raw process log lines.
+func (c *chatScreen) newProcessLogLinePickerModal() *modal {
+	if c == nil {
+		return nil
+	}
+	options := make([]modalOption, 0, len(c.filteredRawProcessLogLines))
+	for idx, line := range c.filteredRawProcessLogLines {
+		label := ansi.Strip(compactProcessLogLine(line))
+		options = append(options, modalOption{
+			Label: fmt.Sprintf("%d. %s", idx+1, label),
+			Value: fmt.Sprintf("process-log-line:%d", idx),
+		})
+	}
+	return newFilterMenuModal(
+		"Inspect full log line",
+		[]string{"Select one currently visible log line to open it as wrapped raw text."},
+		options,
+		modalIDProcessLogLinePicker,
+	)
+}
+
+// newProcessLogLineDetailModal builds a wrapped raw-line modal for one selected process log line.
+func (c *chatScreen) newProcessLogLineDetailModal(line string) *modal {
+	wrapWidth := c.chatInnerWidth() - 8
+	if wrapWidth < 48 {
+		wrapWidth = 48
+	}
+	body := wrapProcessLogLine(line, wrapWidth)
+	body = append(body, "", "Press esc to return to the line picker.")
+	return newErrorModal("Full log line", body, modalIDProcessLogLineDetail)
+}
+
+// wrapProcessLogLine wraps one raw log line to a stable width for modal display.
+func wrapProcessLogLine(line string, width int) []string {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return []string{""}
+	}
+	if width < 16 {
+		width = 16
+	}
+	wrapped := ansi.Wordwrap(line, width, "")
+	lines := strings.Split(wrapped, "\n")
+	for idx := range lines {
+		lines[idx] = strings.TrimRight(lines[idx], " ")
+	}
+	return lines
 }
 
 // onOffLabel formats one boolean toggle as a stable modal label value.
@@ -1883,6 +2602,25 @@ func (c *chatScreen) handleModalResult(msg modalResultMsg) tea.Cmd {
 	switch {
 	case id == modalIDLogsFilterSettings:
 		return c.handleProcessLogFilterChoice(msg)
+	case id == modalIDProcessLogLinePicker:
+		if !msg.Confirmed {
+			return openModalCmd(c.newProcessLogFilterSettingsModal())
+		}
+		choice := strings.TrimSpace(msg.Choice)
+		if !strings.HasPrefix(choice, "process-log-line:") {
+			return openModalCmd(c.newProcessLogFilterSettingsModal())
+		}
+		indexValue := strings.TrimSpace(strings.TrimPrefix(choice, "process-log-line:"))
+		index, err := strconv.Atoi(indexValue)
+		if err != nil || index < 0 || index >= len(c.filteredRawProcessLogLines) {
+			return openModalCmd(newErrorModal("Unable to open log line", []string{"The selected log line is no longer available."}, modalIDProcessLogLineDetail))
+		}
+		return openModalCmd(c.newProcessLogLineDetailModal(c.filteredRawProcessLogLines[index]))
+	case id == modalIDProcessLogLineDetail:
+		if len(c.filteredRawProcessLogLines) == 0 {
+			return openModalCmd(c.newProcessLogFilterSettingsModal())
+		}
+		return openModalCmd(c.newProcessLogLinePickerModal())
 	case id == "manage-root":
 		if !msg.Confirmed {
 			return nil

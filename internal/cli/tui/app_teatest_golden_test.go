@@ -39,7 +39,23 @@ func TestAppGolden_WorkspaceProcessLogs(t *testing.T) {
 	t.Parallel()
 	app := newGoldenTestApp(t)
 	app = applyAppMsg(t, app, modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenStatus})
-	assertAppGoldenSnapshot(t, app, "↑/↓ scroll • / filter logs")
+	assertAppGoldenSnapshot(t, app, "mcp http request")
+}
+
+// TestAppGolden_WorkspaceProcessLogsIngest snapshots compact ingest process logs in the workspace viewport.
+func TestAppGolden_WorkspaceProcessLogsIngest(t *testing.T) {
+	t.Parallel()
+	app := newGoldenTestAppIngestLogs(t)
+	app = applyAppMsg(t, app, modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenStatus})
+	assertAppGoldenSnapshot(t, app, "x/ansi ansi/v0.11.6")
+}
+
+// TestAppGolden_WorkspaceInspectProcessLogs snapshots the compact ingest-process viewport.
+func TestAppGolden_WorkspaceInspectProcessLogs(t *testing.T) {
+	t.Parallel()
+	app := newGoldenTestAppInspectLogs(t)
+	app = applyAppMsg(t, app, modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenStatus})
+	assertAppGoldenSnapshot(t, app, "hylla-fixture-go v0.5.0")
 }
 
 // TestAppGolden_ManageProcessesModal snapshots the workspace manage-processes modal overlay.
@@ -62,11 +78,47 @@ func TestAppGolden_ManageProcessesModal_NoProcesses(t *testing.T) {
 func newGoldenTestApp(t *testing.T) *App {
 	t.Helper()
 	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{
+			ID:     "mcp-1",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: `2026-03-13T18:43:07-07:00 INFO mcp-1: mcp http request source_id=github.com/evanmschultz/hylla method=POST path=/mcp status=200 rpc_method=tools/list id=2`,
+				changed: true,
+			},
+		},
+	}
 	service.inspectInstances = []InspectInstance{
 		{
 			ID:     "inspect-1",
 			Status: "completed",
 			Logs:   &stubLogBuffer{content: "inspect logs"},
+		},
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	_, _ = app.Update(teaWindowSizeForGolden())
+	return app
+}
+
+// newGoldenTestAppInspectLogs constructs one deterministic app instance focused on inspect logs.
+func newGoldenTestAppInspectLogs(t *testing.T) *App {
+	t.Helper()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = nil
+	service.inspectInstances = []InspectInstance{
+		{
+			ID:     "inspect-1",
+			Status: "completed",
+			Logs: &stubLogBuffer{
+				content: strings.Join([]string{
+					`2026-03-13T18:43:07-07:00 INFO inspect-1: branch copied selected_ref=v0.5.0 source=github.com/evanmschultz/hylla-fixture-go@main target=github.com/evanmschultz/hylla-fixture-go@fixture/branch-scope artifact_id=github.com/evanmschultz/hylla-fixture-go run_id=inspect-20260317T203017Z`,
+					`2026-03-13T18:43:08-07:00 INFO inspect-1: enrichment progress completed=4 total=5 artifact_id=github.com/evanmschultz/hylla-fixture-go run_id=inspect-20260317T203017Z node_type=block work_id=scc:efa5`,
+				}, "\n"),
+				changed: true,
+			},
 		},
 	}
 	app, err := NewApp(context.Background(), service)
@@ -83,6 +135,29 @@ func newGoldenTestAppNoProcesses(t *testing.T) *App {
 	service := newStubServiceForTUI(t)
 	service.mcpInstances = nil
 	service.inspectInstances = nil
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	_, _ = app.Update(teaWindowSizeForGolden())
+	return app
+}
+
+// newGoldenTestAppIngestLogs constructs one deterministic app instance with only an ingest process row.
+func newGoldenTestAppIngestLogs(t *testing.T) *App {
+	t.Helper()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = nil
+	service.inspectInstances = []InspectInstance{
+		{
+			ID:     "inspect-1",
+			Status: "completed",
+			Logs: &stubLogBuffer{
+				content: `2026-03-13T18:43:07-07:00 INFO inspect-1: branch copied selected_ref=ansi/v0.11.6 source=github.com/charmbracelet/x/ansi@main target=github.com/charmbracelet/x/ansi@feature/very-long-branch-name source_id=github.com/charmbracelet/x artifact_id=github.com/charmbracelet/x/ansi run_id=inspect-20260317T203017Z`,
+				changed: true,
+			},
+		},
+	}
 	app, err := NewApp(context.Background(), service)
 	if err != nil {
 		t.Fatalf("NewApp: %v", err)

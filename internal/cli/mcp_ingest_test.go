@@ -35,6 +35,23 @@ func TestResolveEnrichmentMode_Invalid(t *testing.T) {
 	}
 }
 
+// TestEnableDeepGoplsDebugLogging_MCPPathUsesExplicitFlag verifies MCP ingest wiring honors the explicit deep-debug gate.
+func TestEnableDeepGoplsDebugLogging_MCPPathUsesExplicitFlag(t *testing.T) {
+	t.Parallel()
+
+	config := defaultTestConfig()
+	config.CLI.LogLevel = "debug"
+	config.LSP.DebugLogging = false
+	if enableDeepGoplsDebugLogging(config) {
+		t.Fatalf("expected MCP ingest not to enable deep gopls tracing from CLI debug alone")
+	}
+
+	config.LSP.DebugLogging = true
+	if !enableDeepGoplsDebugLogging(config) {
+		t.Fatalf("expected MCP ingest to honor the explicit LSP deep-debug flag")
+	}
+}
+
 // TestShouldAllowSnapshotFallback verifies bootstrap runs do not trigger snapshot-wide enrichment fallback.
 func TestShouldAllowSnapshotFallback(t *testing.T) {
 	t.Parallel()

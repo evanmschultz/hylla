@@ -8,7 +8,7 @@
   ╭──────────────────────────────╮ ╭─────────────────────────────────────────────────────────────╮  
   │    Chats                     │ │ MCP mcp-1 (running)                                         │  
   │                              │ │ ───────────────────                                         │  
-  │ No items.                    │ │                                                             │  
+  │ No items.                    │ │ INFO  mcp-1  hylla  mcp http request method=POST rpc_method │  
   │                              │ │                                                             │  
   │                              │ │                                                             │  
   │                              │ │                                                             │  
@@ -24,7 +24,7 @@
   │                              │ ╰─────────────────────────────────────────────────────────────╯  
   │ │ MCP mcp-1 (running)        │ ╭─────────────────────────────────────────────────────────────╮  
   │ │                            │ │ Filter logs: substring                                      │  
-  │                              │ │ lines 1 • / filter • mode substring • levels 6/6 • ctr...   │  
+  │                              │ │ lines 1 • view compact • / filter • match substring • ...   │  
   ╰──────────────────────────────╯ ╰─────────────────────────────────────────────────────────────╯  
                                                                                                     
-  ↑/↓ scroll • / filter logs • ctrl+o log levels • ctrl+y copy logs • m manage …                    
+  ↑/↓ scroll • / filter logs • ctrl+o log settings • ctrl+y copy logs • m manage …                  

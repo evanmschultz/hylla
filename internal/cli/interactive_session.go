@@ -112,6 +112,7 @@ func (s *interactiveSession) startMCPServer(ctx context.Context, options mcpOpti
 		return nil, err
 	}
 	log := logger.New(writer)
+	log.SetProcessLogStyles()
 	log.SetColorProfile(termenv.ColorProfile())
 	if err := ApplyLogLevel(log, s.runner.config.CLI.LogLevel); err != nil {
 		if logCloser != nil {

@@ -349,7 +349,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			lspCtx, cancel = context.WithTimeout(ctx, s.config.LSP.Timeout)
 			defer cancel()
 		}
-		debugLogging := s.config.LSP.DebugLogging || strings.EqualFold(s.config.CLI.LogLevel, "debug")
+		debugLogging := enableDeepGoplsDebugLogging(s.config)
 		lspClient, err := gopls.New(
 			lspCtx,
 			repoRoot,

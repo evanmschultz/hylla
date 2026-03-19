@@ -5,10 +5,21 @@ import (
 	"io"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/log"
 	"github.com/muesli/termenv"
 
 	"github.com/evanmschultz/hylla/internal/ports"
+)
+
+var (
+	logColorDebug = lipgloss.Color("63")
+	logColorInfo  = lipgloss.Color("86")
+	logColorWarn  = lipgloss.Color("192")
+	logColorErr   = lipgloss.Color("204")
+	logColorScope = lipgloss.Color("75")
+	logColorRef   = lipgloss.Color("79")
+	logColorRun   = lipgloss.Color("141")
 )
 
 // Logger adapts a concrete logger to the ports.Logger interface for DI wiring.
@@ -18,14 +29,13 @@ type Logger struct {
 
 // New constructs the default logger for the CLI and development workflows.
 func New(w io.Writer) *Logger {
-	return &Logger{
-		inner: log.NewWithOptions(w, log.Options{
-			ReportTimestamp: true,
-			TimeFormat:      time.RFC3339,
-			Level:           log.InfoLevel,
-			Prefix:          "hylla",
-		}),
-	}
+	inner := log.NewWithOptions(w, log.Options{
+		ReportTimestamp: true,
+		TimeFormat:      time.RFC3339,
+		Level:           log.InfoLevel,
+		Prefix:          "hylla",
+	})
+	return &Logger{inner: inner}
 }
 
 // Debug logs a debug-level message.
@@ -105,6 +115,14 @@ func (l *Logger) SetColorProfile(profile termenv.Profile) {
 	l.inner.SetColorProfile(profile)
 }
 
+// SetProcessLogStyles applies the process-log-specific palette used by TUI process views.
+func (l *Logger) SetProcessLogStyles() {
+	if l == nil || l.inner == nil {
+		return
+	}
+	l.inner.SetStyles(ProcessLogStyles())
+}
+
 // toCharmLevel maps port log levels to Charmbracelet log levels.
 func toCharmLevel(level ports.LogLevel) log.Level {
 	switch level {
@@ -121,4 +139,65 @@ func toCharmLevel(level ports.LogLevel) log.Level {
 	default:
 		return log.InfoLevel
 	}
+}
+
+// ProcessLogStyles returns the shared raw log palette used by CLI and TUI process logs.
+func ProcessLogStyles() *log.Styles {
+	styles := log.DefaultStyles()
+	styles.Keys["err"] = lipgloss.NewStyle().Foreground(logColorErr).Bold(true)
+	styles.Values["err"] = lipgloss.NewStyle().Foreground(logColorErr).Bold(true)
+
+	for _, key := range []string{
+		"source",
+		"target",
+		"source_id",
+		"artifact_id",
+		"artifact_ref",
+		"repo_id",
+		"repo_label",
+	} {
+		styles.Keys[key] = lipgloss.NewStyle().Foreground(logColorScope).Bold(true)
+		styles.Values[key] = lipgloss.NewStyle().Foreground(logColorScope).Bold(true)
+	}
+
+	for _, key := range []string{
+		"version",
+		"selected_ref",
+	} {
+		styles.Keys[key] = lipgloss.NewStyle().Foreground(logColorRef).Bold(true)
+		styles.Values[key] = lipgloss.NewStyle().Foreground(logColorRef).Bold(true)
+	}
+
+	for _, key := range []string{
+		"child_id",
+		"run_id",
+		"commit",
+		"work_id",
+	} {
+		styles.Keys[key] = lipgloss.NewStyle().Foreground(logColorRun).Bold(true)
+		styles.Values[key] = lipgloss.NewStyle().Foreground(logColorRun).Bold(true)
+	}
+
+	for _, key := range []string{"snapshot", "ingest_snapshot", "node_type", "phase", "method", "rpc_method", "path", "status", "id", "pid"} {
+		styles.Keys[key] = lipgloss.NewStyle().Foreground(logColorDebug).Bold(true)
+		styles.Values[key] = lipgloss.NewStyle().Foreground(logColorDebug).Bold(true)
+	}
+
+	for _, key := range []string{"finished", "completed"} {
+		styles.Keys[key] = lipgloss.NewStyle().Foreground(logColorInfo).Bold(true)
+		styles.Values[key] = lipgloss.NewStyle().Foreground(logColorInfo).Bold(true)
+	}
+	for _, key := range []string{"running", "total"} {
+		styles.Keys[key] = lipgloss.NewStyle().Foreground(logColorRef).Bold(true)
+		styles.Values[key] = lipgloss.NewStyle().Foreground(logColorRef).Bold(true)
+	}
+	for _, key := range []string{"failed"} {
+		styles.Keys[key] = lipgloss.NewStyle().Foreground(logColorErr).Bold(true)
+		styles.Values[key] = lipgloss.NewStyle().Foreground(logColorErr).Bold(true)
+	}
+	for _, key := range []string{"stopped", "pending", "warn"} {
+		styles.Keys[key] = lipgloss.NewStyle().Foreground(logColorWarn).Bold(true)
+		styles.Values[key] = lipgloss.NewStyle().Foreground(logColorWarn).Bold(true)
+	}
+	return styles
 }

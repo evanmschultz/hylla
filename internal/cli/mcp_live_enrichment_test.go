@@ -24,8 +24,12 @@ import (
 const (
 	// liveEmbeddingTimeout caps each live ingest run to avoid hanging the suite.
 	liveEmbeddingTimeout = 6 * time.Minute
-	// sentinelToken is the deterministic token stored in fixture-go-2 for live tests.
-	sentinelToken = "HYLLA_SENTINEL_TOKEN_V1"
+	// rootSentinelToken is the deterministic token stored in the root fixture module for live tests.
+	rootSentinelToken = "HYLLA_SENTINEL_TOKEN_V1"
+	// codecSentinelToken is the deterministic token stored in the nested codec fixture module for live tests.
+	codecSentinelToken = "HYLLA_CODEC_SENTINEL_TOKEN_V1"
+	// xClockSentinelToken is the deterministic token stored in the nested x/clock fixture module for live tests.
+	xClockSentinelToken = "HYLLA_X_CLOCK_SENTINEL_TOKEN_V1"
 )
 
 // TestMCP_LiveEmbeddings_VectorSearch validates embedding ingest + vector search via MCP.
@@ -39,7 +43,7 @@ func TestMCP_LiveEmbeddings_VectorSearch(t *testing.T) {
 	_, addr := testutil.StartDgraphContainer(t, dgraphImageMulti)
 	server := newLiveMCPServer(t, addr)
 
-	repoDir := testutil.FixtureRepoPath(t, "hylla-fixture-go-2")
+	repoDir := cloneFixtureModuleDir(t, ctx, "hylla-fixture-go-2", ".")
 	repoRef := mustRepoRefForFixture(t, repoDir)
 	sentinelID := fmt.Sprintf("%s/pkg/ping/Sentinel", repoRef.ArtifactID)
 
@@ -59,7 +63,7 @@ func TestMCP_LiveEmbeddings_VectorSearch(t *testing.T) {
 		t.Fatalf("expected content embeddings for %q", sentinelID)
 	}
 
-	results, err := runVectorSearch(ctx, server, "local", repoRef.String(), sentinelToken)
+	results, err := runVectorSearch(ctx, server, "local", repoRef.String(), rootSentinelToken)
 	if err != nil {
 		t.Fatalf("vector search: %v", err)
 	}
@@ -89,6 +93,92 @@ func TestMCP_LiveEmbeddings_VectorSearch(t *testing.T) {
 	}
 }
 
+// TestMCP_LiveEmbeddings_VectorSearch_NestedModule validates embedding ingest + vector search for one nested module artifact.
+func TestMCP_LiveEmbeddings_VectorSearch_NestedModule(t *testing.T) {
+	requireLiveLLM(t)
+	requireGopls(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), liveEmbeddingTimeout)
+	defer cancel()
+
+	_, addr := testutil.StartDgraphContainer(t, dgraphImageMulti)
+	server := newLiveMCPServer(t, addr)
+
+	repoDir := cloneFixtureModuleDir(t, ctx, "hylla-fixture-go-2", "codec")
+	repoRef := mustRepoRefForFixture(t, repoDir)
+	sentinelID := fmt.Sprintf("%s/pkg/label/Sentinel", repoRef.ArtifactID)
+
+	runMCPIngest(t, ctx, server, ingestArgs{
+		GraphRef:       "local",
+		SourceDir:      repoDir,
+		ArtifactID:     repoRef.ArtifactID,
+		Branch:         repoRef.Branch,
+		EnrichmentMode: core.EnrichmentModeEmbeddingsOnly,
+	})
+
+	block, err := loadBlockEmbeddings(ctx, server, "local", repoRef.String(), sentinelID)
+	if err != nil {
+		t.Fatalf("load embeddings: %v", err)
+	}
+	if len(block.ContentEmbedding) == 0 {
+		t.Fatalf("expected content embeddings for %q", sentinelID)
+	}
+
+	results, err := runVectorSearch(ctx, server, "local", repoRef.String(), codecSentinelToken)
+	if err != nil {
+		t.Fatalf("vector search: %v", err)
+	}
+	if len(results) == 0 {
+		t.Fatalf("expected vector results, got none")
+	}
+	if !containsResultID(results, sentinelID) {
+		t.Fatalf("expected results to include %q, got %+v", sentinelID, results)
+	}
+}
+
+// TestMCP_LiveEmbeddings_VectorSearch_MultiSegmentNestedModule validates embedding ingest + vector search for the x/clock module.
+func TestMCP_LiveEmbeddings_VectorSearch_MultiSegmentNestedModule(t *testing.T) {
+	requireLiveLLM(t)
+	requireGopls(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), liveEmbeddingTimeout)
+	defer cancel()
+
+	_, addr := testutil.StartDgraphContainer(t, dgraphImageMulti)
+	server := newLiveMCPServer(t, addr)
+
+	repoDir := cloneFixtureModuleDir(t, ctx, "hylla-fixture-go-2", "x/clock")
+	repoRef := mustRepoRefForFixture(t, repoDir)
+	sentinelID := fmt.Sprintf("%s/pkg/frozen/Sentinel", repoRef.ArtifactID)
+
+	runMCPIngest(t, ctx, server, ingestArgs{
+		GraphRef:       "local",
+		SourceDir:      repoDir,
+		ArtifactID:     repoRef.ArtifactID,
+		Branch:         repoRef.Branch,
+		EnrichmentMode: core.EnrichmentModeEmbeddingsOnly,
+	})
+
+	block, err := loadBlockEmbeddings(ctx, server, "local", repoRef.String(), sentinelID)
+	if err != nil {
+		t.Fatalf("load embeddings: %v", err)
+	}
+	if len(block.ContentEmbedding) == 0 {
+		t.Fatalf("expected content embeddings for %q", sentinelID)
+	}
+
+	results, err := runVectorSearch(ctx, server, "local", repoRef.String(), xClockSentinelToken)
+	if err != nil {
+		t.Fatalf("vector search: %v", err)
+	}
+	if len(results) == 0 {
+		t.Fatalf("expected vector results, got none")
+	}
+	if !containsResultID(results, sentinelID) {
+		t.Fatalf("expected results to include %q, got %+v", sentinelID, results)
+	}
+}
+
 // TestMCP_LiveSummary_Deterministic validates summary generation + embeddings via MCP.
 func TestMCP_LiveSummary_Deterministic(t *testing.T) {
 	requireLiveLLM(t)
@@ -100,7 +190,7 @@ func TestMCP_LiveSummary_Deterministic(t *testing.T) {
 	_, addr := testutil.StartDgraphContainer(t, dgraphImageMulti)
 	server := newLiveMCPServer(t, addr)
 
-	repoDir := testutil.FixtureRepoPath(t, "hylla-fixture-go-2")
+	repoDir := cloneFixtureModuleDir(t, ctx, "hylla-fixture-go-2", ".")
 	repoRef := mustRepoRefForFixture(t, repoDir)
 	sentinelID := fmt.Sprintf("%s/pkg/ping/Sentinel", repoRef.ArtifactID)
 
@@ -119,7 +209,7 @@ func TestMCP_LiveSummary_Deterministic(t *testing.T) {
 	if strings.TrimSpace(summary.Summary) == "" {
 		t.Fatalf("expected summary text for %q", sentinelID)
 	}
-	if !containsAnyToken(summary.Summary, []string{sentinelToken, "SentinelToken", "Sentinel"}) {
+	if !containsAnyToken(summary.Summary, []string{rootSentinelToken, "SentinelToken", "Sentinel"}) {
 		t.Fatalf("expected summary to include sentinel tokens, got %q", summary.Summary)
 	}
 	if len(summary.SummaryEmbedding) == 0 {
@@ -145,6 +235,100 @@ func TestMCP_LiveSummary_Deterministic(t *testing.T) {
 	}
 }
 
+// TestMCP_LiveSummary_Deterministic_NestedModule validates summary generation + embeddings for one nested fixture module.
+func TestMCP_LiveSummary_Deterministic_NestedModule(t *testing.T) {
+	requireLiveLLM(t)
+	requireGopls(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), liveEmbeddingTimeout)
+	defer cancel()
+
+	_, addr := testutil.StartDgraphContainer(t, dgraphImageMulti)
+	server := newLiveMCPServer(t, addr)
+
+	repoDir := cloneFixtureModuleDir(t, ctx, "hylla-fixture-go-2", "codec")
+	repoRef := mustRepoRefForFixture(t, repoDir)
+	sentinelID := fmt.Sprintf("%s/pkg/label/Sentinel", repoRef.ArtifactID)
+
+	runMCPIngest(t, ctx, server, ingestArgs{
+		GraphRef:       "local",
+		SourceDir:      repoDir,
+		ArtifactID:     repoRef.ArtifactID,
+		Branch:         repoRef.Branch,
+		EnrichmentMode: core.EnrichmentModeFull,
+	})
+
+	summary, err := loadBlockSummary(ctx, server, "local", repoRef.String(), sentinelID)
+	if err != nil {
+		t.Fatalf("load summary: %v", err)
+	}
+	if strings.TrimSpace(summary.Summary) == "" {
+		t.Fatalf("expected summary text for %q", sentinelID)
+	}
+	if !containsAnyToken(summary.Summary, []string{codecSentinelToken, "Codec", "Sentinel"}) {
+		t.Fatalf("expected summary to include codec sentinel tokens, got %q", summary.Summary)
+	}
+	if len(summary.SummaryEmbedding) == 0 {
+		t.Fatalf("expected summary embeddings for %q", sentinelID)
+	}
+
+	meta, err := loadRepoMetadata(ctx, server, "local", repoRef.String())
+	if err != nil {
+		t.Fatalf("load artifact metadata: %v", err)
+	}
+	if !meta.SummaryAvailable {
+		t.Fatalf("expected summaries enabled for full ingest")
+	}
+	if meta.EmbeddingMode != core.EmbeddingModeSummaryContentDocstring {
+		t.Fatalf("expected embedding_mode %q, got %q", core.EmbeddingModeSummaryContentDocstring, meta.EmbeddingMode)
+	}
+	expectedEmbeddingModel := resolveEmbeddingModel(inspectOptions{}, server.config)
+	if strings.TrimSpace(expectedEmbeddingModel) == "" {
+		t.Fatalf("embedding model is empty")
+	}
+	if meta.EmbeddingModel != expectedEmbeddingModel {
+		t.Fatalf("expected embedding_model %q, got %q", expectedEmbeddingModel, meta.EmbeddingModel)
+	}
+}
+
+// TestMCP_LiveSummary_Deterministic_MultiSegmentNestedModule validates summary generation + embeddings for the x/clock fixture module.
+func TestMCP_LiveSummary_Deterministic_MultiSegmentNestedModule(t *testing.T) {
+	requireLiveLLM(t)
+	requireGopls(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), liveEmbeddingTimeout)
+	defer cancel()
+
+	_, addr := testutil.StartDgraphContainer(t, dgraphImageMulti)
+	server := newLiveMCPServer(t, addr)
+
+	repoDir := cloneFixtureModuleDir(t, ctx, "hylla-fixture-go-2", "x/clock")
+	repoRef := mustRepoRefForFixture(t, repoDir)
+	sentinelID := fmt.Sprintf("%s/pkg/frozen/Sentinel", repoRef.ArtifactID)
+
+	runMCPIngest(t, ctx, server, ingestArgs{
+		GraphRef:       "local",
+		SourceDir:      repoDir,
+		ArtifactID:     repoRef.ArtifactID,
+		Branch:         repoRef.Branch,
+		EnrichmentMode: core.EnrichmentModeFull,
+	})
+
+	summary, err := loadBlockSummary(ctx, server, "local", repoRef.String(), sentinelID)
+	if err != nil {
+		t.Fatalf("load summary: %v", err)
+	}
+	if strings.TrimSpace(summary.Summary) == "" {
+		t.Fatalf("expected summary text for %q", sentinelID)
+	}
+	if !containsAnyToken(summary.Summary, []string{xClockSentinelToken, "SentinelToken", "Sentinel"}) {
+		t.Fatalf("expected summary to include sentinel tokens, got %q", summary.Summary)
+	}
+	if len(summary.SummaryEmbedding) == 0 {
+		t.Fatalf("expected summary embeddings for %q", sentinelID)
+	}
+}
+
 // requireLiveLLM skips the test unless live LLM execution is enabled.
 func requireLiveLLM(t *testing.T) {
 	t.Helper()
@@ -159,6 +343,19 @@ func requireGopls(t *testing.T) {
 	if _, err := exec.LookPath("gopls"); err != nil {
 		t.Skipf("gopls not installed: %v", err)
 	}
+}
+
+// cloneFixtureModuleDir clones one fixture repo and returns the requested module root inside the cloned copy.
+func cloneFixtureModuleDir(t *testing.T, ctx context.Context, fixtureName string, relativePath string) string {
+	t.Helper()
+
+	sourceRepo := testutil.FixtureRepoPath(t, fixtureName)
+	clonedRepo := cloneFixtureRepoInto(t, ctx, sourceRepo, filepath.Join(t.TempDir(), filepath.Base(sourceRepo)))
+	trimmedRelativePath := strings.Trim(filepath.ToSlash(relativePath), "/")
+	if trimmedRelativePath == "" || trimmedRelativePath == "." {
+		return clonedRepo
+	}
+	return filepath.Join(clonedRepo, filepath.FromSlash(trimmedRelativePath))
 }
 
 // newLiveMCPServer builds an MCP server wired to the provided Dgraph address.

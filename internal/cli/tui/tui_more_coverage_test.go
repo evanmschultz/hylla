@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/log"
 )
 
 // TestInspectVersionScreen_CustomAndConfirm covers custom ref and confirm flows.
@@ -272,8 +273,8 @@ func TestChatScreen_ProcessLogsFilterInput(t *testing.T) {
 	if !strings.Contains(screen.processLogsStatusText(), "/ filter") {
 		t.Fatalf("expected status line to include slash filter hint")
 	}
-	if !strings.Contains(screen.processLogsStatusText(), "ctrl+o levels") {
-		t.Fatalf("expected status line to include filter-settings hint")
+	if !strings.Contains(screen.processLogsStatusText(), "view compact") {
+		t.Fatalf("expected status line to include display mode hint")
 	}
 }
 
@@ -538,16 +539,442 @@ func TestChatScreen_ProcessLogsFilterModalSelectionAdvance(t *testing.T) {
 	}
 }
 
+// TestCompactProcessLogLine_ReordersCounts verifies compact mode front-loads progress counts and identity.
+func TestCompactProcessLogLine_ReordersCounts(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:07-07:00 INFO inspect-01: batch ingest progress finished=13 failed=2 stopped=0 running=4 total=19 version=ansi/v0.11.6 repo_id=github.com/charmbracelet/x/ansi artifact_id=github.com/charmbracelet/x/ansi`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"INFO",
+		"13/19",
+		"fail=2",
+		"run=4",
+		"inspect-01",
+		"x/ansi",
+		"ansi/v0.11.6",
+		"batch ingest progress",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "repo_id=") || strings.Contains(got, "artifact_id=") {
+		t.Fatalf("compactProcessLogLine() unexpectedly kept verbose identity keys in compact output: %q", got)
+	}
+}
+
+// TestCompactProcessLogLine_QuotedErrorPreserved verifies compact mode preserves quoted multi-word values.
+func TestCompactProcessLogLine_QuotedErrorPreserved(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:20-07:00 ERRO inspect-01: batch child failed artifact_id=github.com/charmbracelet/x/ansi child_id=inspect-19 err="package load errors: pattern ./... directory prefix . does not contain modules"`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"ERRO",
+		"child=inspect-19",
+		"inspect-19",
+		"package load errors: pattern ./...",
+		"x/ansi",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "child_id=") {
+		t.Fatalf("expected promoted child identity to avoid trailing metadata duplication, got %q", got)
+	}
+}
+
+// TestCompactProcessLogLine_MCPMetadata verifies compact mode surfaces MCP-specific metadata.
+func TestCompactProcessLogLine_MCPMetadata(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:07-07:00 INFO mcp-01: mcp http request source_id=github.com/evanmschultz/hylla method=POST path=/mcp status=200 rpc_method=tools/list id=2`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"INFO",
+		"mcp-01",
+		"hylla",
+		"mcp http request",
+		"method=POST",
+		"path=/mcp",
+		"status=200",
+		"rpc_method=tools/list",
+		"id=2",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+}
+
+// TestCompactProcessLogLine_IngestIdentityAndSourceTarget verifies ingest compact mode prefers artifact/ref identity and tail-preserved source metadata.
+func TestCompactProcessLogLine_IngestIdentityAndSourceTarget(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:07-07:00 INFO inspect-01: branch copied selected_ref=v0.5.0 source=github.com/evanmschultz/hylla-fixture-go@main target=github.com/evanmschultz/hylla-fixture-go@fixture/branch-scope source_id=github.com/evanmschultz/hylla-fixture-go artifact_id=github.com/evanmschultz/hylla-fixture-go run_id=inspect-20260317T203017Z`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"INFO",
+		"inspect-01",
+		"hylla-fixture-go",
+		"v0.5.0",
+		"source=hylla-fixture-go@main",
+		"target=hylla-fixture-go@fixture/branch-scope",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "github.com/evan") {
+		t.Fatalf("expected compact ingest line to trim path heads, got %q", got)
+	}
+	if strings.Contains(got, "selected_ref=") {
+		t.Fatalf("expected promoted selected ref to avoid trailing metadata duplication, got %q", got)
+	}
+	if strings.Contains(got, "run=") || strings.Contains(got, "run_id=") {
+		t.Fatalf("expected routine branch-copy lines to avoid noisy run identity in compact mode, got %q", got)
+	}
+}
+
+// TestCompactProcessLogLine_DeepArtifactRetainsRepoRoot verifies deeper multi-module labels keep the repo-root segment.
+func TestCompactProcessLogLine_DeepArtifactRetainsRepoRoot(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:07-07:00 INFO inspect-08: batch child started artifact_id=github.com/charmbracelet/x/exp/open version=exp/open/v0.1.1`
+	got := compactProcessLogLine(raw)
+	if !strings.Contains(got, "x/exp/open") {
+		t.Fatalf("expected deep artifact label to retain repo root segment, got %q", got)
+	}
+	if strings.Contains(got, "github.com/charmbracelet") {
+		t.Fatalf("expected deep artifact label to remain compact, got %q", got)
+	}
+}
+
+// TestCompactProcessLogLine_DeepScopedRefRetainsArtifact verifies long scoped refs keep the artifact prefix.
+func TestCompactProcessLogLine_DeepScopedRefRetainsArtifact(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:07-07:00 INFO inspect-08: branch copied source=github.com/charmbracelet/x/exp/open@feature/very-long-branch target=github.com/charmbracelet/x/exp/open@feature/another-very-long-branch artifact_id=github.com/charmbracelet/x/exp/open version=exp/open/v0.1.1`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"x/exp/open",
+		"source=x/exp/open@feature/very-long-branch",
+		"target=x/exp/open@feature/another-very-long-branch",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+}
+
+// TestCompactProcessLogLine_RunIdentityNotDuplicated verifies promoted run identity is not repeated in compact metadata.
+func TestCompactProcessLogLine_RunIdentityNotDuplicated(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:07-07:00 INFO inspect-01: ingest run completed run_id=inspect-20260317T203017Z artifact_id=github.com/evanmschultz/hylla-fixture-go selected_ref=v0.5.0`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"hylla-fixture-go",
+		"v0.5.0",
+		"run=inspect-2026031...",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "run_id=") {
+		t.Fatalf("expected promoted run identity to avoid trailing metadata duplication, got %q", got)
+	}
+}
+
+// TestCompactProcessLogLine_ExtraMetadataRetained verifies compact mode keeps bounded unknown structured fields.
+func TestCompactProcessLogLine_ExtraMetadataRetained(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:07-07:00 INFO mcp-01: mcp http request source_id=github.com/evanmschultz/hylla remote=127.0.0.1:55231 user_agent=Go-http-client/1.1 listen_addr=127.0.0.1:7389`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"remote=127.0.0.1:55231",
+		"user_agent=Go-http-client/1.1",
+		"listen_addr=127.0.0.1:7389",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing extra metadata %q in %q", want, got)
+		}
+	}
+}
+
+// TestProcessLogCompactStyles_ReuseRawPalette verifies compact mode reuses the same semantic palette as raw process logs.
+func TestProcessLogCompactStyles_ReuseRawPalette(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		got  string
+		want string
+	}{
+		{
+			name: "artifact",
+			got:  processLogArtifactStyle().Render("artifact"),
+			want: logStyles.Values["artifact_id"].Render("artifact"),
+		},
+		{
+			name: "ref",
+			got:  processLogRefStyle().Render("ref"),
+			want: logStyles.Values["selected_ref"].Render("ref"),
+		},
+		{
+			name: "run",
+			got:  processLogRunStyle().Render("run"),
+			want: logStyles.Values["run_id"].Render("run"),
+		},
+		{
+			name: "source-key",
+			got:  processLogMetaKeyStyle("source").Render("source"),
+			want: logStyles.Keys["source"].Render("source"),
+		},
+		{
+			name: "level-info",
+			got:  processLogLevelStyle("INFO").Render("INFO"),
+			want: logStyles.Levels[log.InfoLevel].SetString("INFO").Render("INFO"),
+		},
+		{
+			name: "prefix",
+			got:  processLogPrefixStyle().Render("inspect-01"),
+			want: logStyles.Prefix.Render("inspect-01"),
+		},
+		{
+			name: "status-value",
+			got:  processLogMetaValueStyle("status").Render("200"),
+			want: logStyles.Values["status"].Render("200"),
+		},
+	} {
+		if tc.got != tc.want {
+			t.Fatalf("%s compact style mismatch: got %q want %q", tc.name, tc.got, tc.want)
+		}
+	}
+}
+
+// TestCompactProcessLogLine_ExtraPathMetadataPreservesTail verifies unknown path-like metadata still keeps the useful suffix.
+func TestCompactProcessLogLine_ExtraPathMetadataPreservesTail(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:07-07:00 INFO inspect-01: cache prepared artifact_id=github.com/charmbracelet/x/ansi cache_file=/Users/evanschultz/Library/Caches/hylla/process-logs/inspect-01.log`
+	got := compactProcessLogLine(raw)
+	if !strings.Contains(got, "cache_file=.../process-logs/inspect-01.log") {
+		t.Fatalf("expected unknown path-like metadata to preserve the suffix, got %q", got)
+	}
+	if strings.Contains(got, "cache_file=/Users/evanschultz") {
+		t.Fatalf("expected unknown path-like metadata to avoid the full path head, got %q", got)
+	}
+}
+
+// TestCompactProcessLogLine_UnstructuredPreservesStyling verifies compact fallback keeps existing ANSI styling for unmatched lines.
+func TestCompactProcessLogLine_UnstructuredPreservesStyling(t *testing.T) {
+	t.Parallel()
+
+	raw := "\x1b[31mplain unmatched line\x1b[0m"
+	got := compactProcessLogLine(raw)
+	if got != strings.TrimSpace(raw) {
+		t.Fatalf("expected unmatched compact line to preserve raw styling, got %q want %q", got, raw)
+	}
+}
+
+// TestShortCompactScopedRefWithLimit_PreservesBranchSignal verifies tight scoped refs still keep some branch discriminator.
+func TestShortCompactScopedRefWithLimit_PreservesBranchSignal(t *testing.T) {
+	t.Parallel()
+
+	got := shortCompactScopedRefWithLimit("github.com/charmbracelet/x/extremely/deep/module/name@feature/another-very-long-branch-name", 22)
+	if !strings.Contains(got, "@") {
+		t.Fatalf("expected compact scoped ref to retain a branch separator, got %q", got)
+	}
+	if strings.HasSuffix(got, "@...") {
+		t.Fatalf("expected compact scoped ref to preserve some branch signal, got %q", got)
+	}
+}
+
+// TestChatScreen_ResizeLogViewport_ReflowsExistingContent verifies process logs render after sizing the viewport.
+func TestChatScreen_ResizeLogViewport_ReflowsExistingContent(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{
+			ID:     "mcp-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: `2026-03-13T18:43:07-07:00 INFO mcp-01: mcp http request source_id=github.com/evanmschultz/hylla method=POST path=/mcp status=200 rpc_method=tools/list id=2`,
+			},
+		},
+	}
+
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.syncProcessList()
+	screen.selectProcess("mcp", "mcp-01")
+	if got := strings.TrimSpace(stripANSI(screen.logView.View())); got != "" {
+		t.Fatalf("expected zero-width viewport to remain empty before sizing, got %q", got)
+	}
+
+	screen.SetSize(120, 32)
+
+	view := stripANSI(screen.logView.View())
+	if !strings.Contains(view, "mcp http request") {
+		t.Fatalf("expected viewport to reflow existing process logs after sizing, got %q", view)
+	}
+}
+
+// TestChatScreen_ProcessLogsDisplayModeToggle verifies applying raw display mode updates the viewport.
+func TestChatScreen_ProcessLogsDisplayModeToggle(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.inspectInstances = []InspectInstance{
+		{
+			ID:     "inspect-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: "2026-03-13T18:43:07-07:00 INFO inspect-01: batch ingest progress finished=13 failed=2 stopped=0 running=4 total=19 version=ansi/v0.11.6 repo_id=github.com/charmbracelet/x/ansi",
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("ingest", "inspect-01")
+
+	if !strings.Contains(screen.logView.View(), "13/19") {
+		t.Fatalf("expected compact viewport content, got %q", screen.logView.View())
+	}
+	if strings.Contains(screen.logView.View(), "2026-03-13T18:43:07-07:00") {
+		t.Fatalf("did not expect raw timestamp in compact view, got %q", screen.logView.View())
+	}
+
+	_, _ = screen.Update(modalResultMsg{ID: modalIDLogsFilterSettings, Confirmed: true, Choice: "logs-filter:toggle:display", Selection: 0})
+	_, _ = screen.Update(modalResultMsg{ID: modalIDLogsFilterSettings, Confirmed: true, Choice: "logs-filter:apply"})
+
+	if screen.logsDisplayMode != processLogDisplayRaw {
+		t.Fatalf("display mode = %s, want raw", screen.logsDisplayMode.String())
+	}
+	if !strings.Contains(screen.logView.View(), "2026-03-13T18:43:07-07:00 INFO inspect-01") {
+		t.Fatalf("expected raw viewport content after apply, got %q", screen.logView.View())
+	}
+}
+
+// TestChatScreen_ProcessLogLinePicker verifies one filtered raw line can be opened in a modal.
+func TestChatScreen_ProcessLogLinePicker(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.inspectInstances = []InspectInstance{
+		{
+			ID:     "inspect-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: strings.Join([]string{
+					`2026-03-13T18:43:07-07:00 INFO inspect-01: batch ingest progress finished=13 failed=2 stopped=0 running=4 total=19 version=ansi/v0.11.6 repo_id=github.com/charmbracelet/x/ansi`,
+					`2026-03-13T18:43:20-07:00 ERRO inspect-01: batch child failed child_id=inspect-19 version=x/ansi/v0.1.0 err="package load errors"`,
+				}, "\n"),
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("ingest", "inspect-01")
+
+	cmd := screen.handleModalResult(modalResultMsg{ID: modalIDLogsFilterSettings, Confirmed: true, Choice: "logs-filter:inspect-line", Selection: 0})
+	if cmd == nil {
+		t.Fatalf("expected line picker command")
+	}
+	msg := cmd()
+	open, ok := msg.(openModalMsg)
+	if !ok || open.modal == nil {
+		t.Fatalf("expected openModalMsg with modal, got %T", msg)
+	}
+	if open.modal.id != modalIDProcessLogLinePicker {
+		t.Fatalf("modal id = %q, want %q", open.modal.id, modalIDProcessLogLinePicker)
+	}
+	if strings.Contains(open.modal.options[0].Label, "\x1b[") {
+		t.Fatalf("expected picker labels to remain searchable plain text, got %q", open.modal.options[0].Label)
+	}
+
+	cmd = screen.handleModalResult(modalResultMsg{ID: modalIDProcessLogLinePicker, Confirmed: true, Choice: "process-log-line:1"})
+	if cmd == nil {
+		t.Fatalf("expected detail modal command")
+	}
+	msg = cmd()
+	open, ok = msg.(openModalMsg)
+	if !ok || open.modal == nil {
+		t.Fatalf("expected detail openModalMsg, got %T", msg)
+	}
+	if open.modal.id != modalIDProcessLogLineDetail {
+		t.Fatalf("detail modal id = %q, want %q", open.modal.id, modalIDProcessLogLineDetail)
+	}
+	if !strings.Contains(strings.Join(open.modal.body, "\n"), "batch child failed") {
+		t.Fatalf("expected raw line detail body, got %+v", open.modal.body)
+	}
+}
+
+// TestChatScreen_ProcessLogLineDetailDismissReturnsPicker verifies closing detail returns to the picker.
+func TestChatScreen_ProcessLogLineDetailDismissReturnsPicker(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.inspectInstances = []InspectInstance{
+		{
+			ID:     "inspect-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: `2026-03-13T18:43:20-07:00 ERRO inspect-01: batch child failed artifact_id=github.com/charmbracelet/x/ansi child_id=inspect-19 err="package load errors"`,
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("ingest", "inspect-01")
+
+	cmd := screen.handleModalResult(modalResultMsg{ID: modalIDProcessLogLineDetail, Confirmed: false})
+	if cmd == nil {
+		t.Fatalf("expected picker reopen command")
+	}
+	msg := cmd()
+	open, ok := msg.(openModalMsg)
+	if !ok || open.modal == nil {
+		t.Fatalf("expected openModalMsg with modal, got %T", msg)
+	}
+	if open.modal.id != modalIDProcessLogLinePicker {
+		t.Fatalf("modal id = %q, want %q", open.modal.id, modalIDProcessLogLinePicker)
+	}
+}
+
+// TestWrapProcessLogLine_PreservesANSI verifies full-line inspection keeps ANSI styling intact.
+func TestWrapProcessLogLine_PreservesANSI(t *testing.T) {
+	t.Parallel()
+
+	line := "2026-03-13T18:43:20-07:00 \x1b[1;38;5;204mERRO\x1b[0m inspect-01: failed err=\x1b[1;38;5;204mbroken\x1b[0m"
+	lines := wrapProcessLogLine(line, 32)
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "\x1b[") {
+		t.Fatalf("expected ANSI sequences to be preserved, got %q", joined)
+	}
+	if !strings.Contains(joined, "ERRO") || !strings.Contains(joined, "broken") {
+		t.Fatalf("expected wrapped line content, got %q", joined)
+	}
+}
+
 // TestModal_ProcessLogsFilterKeys verifies logs filter modal space/enter/esc semantics.
 func TestModal_ProcessLogsFilterKeys(t *testing.T) {
 	t.Parallel()
 	modal := newMenuModalWithSelection(
 		"Process log filters",
-		[]string{"Toggle match mode and visible log levels."},
+		[]string{"Toggle display mode, match mode, and visible log levels."},
 		[]modalOption{
+			{Label: "Display: compact", Value: "logs-filter:toggle:display"},
 			{Label: "Match mode: substring", Value: "logs-filter:toggle:mode"},
 			{Label: "INFO level: on", Value: "logs-filter:toggle:info"},
-			{Label: "WARN level: on", Value: "logs-filter:toggle:warn"},
 		},
 		modalIDLogsFilterSettings,
 		1,
@@ -565,7 +992,7 @@ func TestModal_ProcessLogsFilterKeys(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected modalResultMsg, got %T", msg)
 	}
-	if !result.Confirmed || !result.KeepOpen || result.Choice != "logs-filter:toggle:info" || result.Selection != 1 {
+	if !result.Confirmed || !result.KeepOpen || result.Choice != "logs-filter:toggle:mode" || result.Selection != 1 {
 		t.Fatalf("unexpected space result: %#v", result)
 	}
 
@@ -624,7 +1051,7 @@ func TestChatScreen_ProcessLogsFilterModalReset(t *testing.T) {
 		t.Fatalf("expected INFO to be disabled after staged apply")
 	}
 
-	_, _ = screen.Update(modalResultMsg{ID: modalIDLogsFilterSettings, Confirmed: true, Choice: "logs-filter:reset", Selection: 7})
+	_, _ = screen.Update(modalResultMsg{ID: modalIDLogsFilterSettings, Confirmed: true, Choice: "logs-filter:reset", Selection: 9})
 	_, _ = screen.Update(modalResultMsg{ID: modalIDLogsFilterSettings, Confirmed: true, Choice: "logs-filter:apply"})
 	if screen.logsMatchMode != processLogMatchSubstring {
 		t.Fatalf("expected reset to restore substring mode, got %s", screen.logsMatchMode.String())

@@ -12,6 +12,37 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
+// TestDefaultInspectEnrich verifies the runtime toggle default follows ingest config.
+func TestDefaultInspectEnrich(t *testing.T) {
+	t.Parallel()
+
+	service := &stubService{config: core.DefaultConfig()}
+	if !defaultInspectEnrich(service) {
+		t.Fatalf("defaultInspectEnrich() = false, want true for full_enrichment")
+	}
+
+	service.config.Ingest.EnrichmentMode = core.EnrichmentModeStructuralOnly
+	if defaultInspectEnrich(service) {
+		t.Fatalf("defaultInspectEnrich() = true, want false for structural_only")
+	}
+}
+
+// TestNewInspectScreen_DefaultEnrich verifies the inspect screen highlights enrichment by default.
+func TestNewInspectScreen_DefaultEnrich(t *testing.T) {
+	t.Parallel()
+
+	service := &stubService{config: core.DefaultConfig()}
+	screen := newInspectScreen(service).(*inspectScreen)
+	if !screen.enrich {
+		t.Fatalf("newInspectScreen().enrich = false, want true")
+	}
+
+	runtimeScreen := newInspectRuntimeScreen(service, InspectPlan{}).(*inspectScreen)
+	if !runtimeScreen.enrich {
+		t.Fatalf("newInspectRuntimeScreen().enrich = false, want true")
+	}
+}
+
 // TestInspectBuildPlan_Validation covers basic validation errors.
 func TestInspectBuildPlan_Validation(t *testing.T) {
 	screen := &inspectScreen{

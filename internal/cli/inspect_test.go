@@ -66,6 +66,23 @@ func TestParseInspectArgs_Custom(t *testing.T) {
 	}
 }
 
+// TestEnableDeepGoplsDebugLogging_ExplicitFlagOnly verifies deep gopls tracing requires the explicit LSP debug flag.
+func TestEnableDeepGoplsDebugLogging_ExplicitFlagOnly(t *testing.T) {
+	t.Parallel()
+
+	config := core.DefaultConfig()
+	config.CLI.LogLevel = "debug"
+	config.LSP.DebugLogging = false
+	if enableDeepGoplsDebugLogging(config) {
+		t.Fatalf("expected CLI debug mode alone not to enable deep gopls tracing")
+	}
+
+	config.LSP.DebugLogging = true
+	if !enableDeepGoplsDebugLogging(config) {
+		t.Fatalf("expected explicit LSP debug flag to enable deep gopls tracing")
+	}
+}
+
 // TestResolveRepoRoot_GoMod verifies repo root detection with go.mod.
 func TestResolveRepoRoot_GoMod(t *testing.T) {
 	root := t.TempDir()

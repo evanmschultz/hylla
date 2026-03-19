@@ -1,13 +1,21 @@
 // Package tui provides the Bubble Tea-driven interactive UI.
 package tui
 
-import "github.com/charmbracelet/lipgloss"
+import (
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/log"
+
+	hyllalogger "github.com/evanmschultz/hylla/internal/adapters/observability/logger"
+)
 
 var (
 	colorPrimary = lipgloss.AdaptiveColor{Light: "#1F3FB3", Dark: "#8EA6FF"}
 	colorMuted   = lipgloss.AdaptiveColor{Light: "#5C6173", Dark: "#8A8EA3"}
 	colorBorder  = lipgloss.AdaptiveColor{Light: "#A7ABC0", Dark: "#4A4E64"}
 	colorAccent  = lipgloss.AdaptiveColor{Light: "#0F6B57", Dark: "#57D7BD"}
+	logStyles    = hyllalogger.ProcessLogStyles()
 )
 
 // titleStyle renders prominent screen titles.
@@ -28,6 +36,126 @@ func bulletStyle() lipgloss.Style {
 // hintStyle renders secondary help text blocks.
 func hintStyle() lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(colorMuted).Italic(true)
+}
+
+// subtleStyle renders de-emphasized inline metadata.
+func subtleStyle() lipgloss.Style {
+	return logStyles.Key
+}
+
+// errorStyle renders error-oriented inline labels.
+func errorStyle() lipgloss.Style {
+	return processLogValueStyle("err")
+}
+
+// processLogLevelStyle renders one compact process-log level token.
+func processLogLevelStyle(level string) lipgloss.Style {
+	switch level {
+	case "DEBU":
+		style := logStyles.Levels[log.DebugLevel]
+		return style.SetString(strings.ToUpper(log.DebugLevel.String()))
+	case "WARN":
+		style := logStyles.Levels[log.WarnLevel]
+		return style.SetString(strings.ToUpper(log.WarnLevel.String()))
+	case "ERRO", "FATA":
+		if level == "FATA" {
+			style := logStyles.Levels[log.FatalLevel]
+			return style.SetString(strings.ToUpper(log.FatalLevel.String()))
+		}
+		style := logStyles.Levels[log.ErrorLevel]
+		return style.SetString(strings.ToUpper(log.ErrorLevel.String()))
+	case "INFO":
+		fallthrough
+	default:
+		style := logStyles.Levels[log.InfoLevel]
+		return style.SetString(strings.ToUpper(log.InfoLevel.String()))
+	}
+}
+
+// processLogCountStyle renders one compact count token.
+func processLogCountStyle(key string) lipgloss.Style {
+	switch key {
+	case "fail":
+		return processLogValueStyle("failed")
+	case "run":
+		return processLogValueStyle("running")
+	case "stop":
+		return processLogValueStyle("stopped")
+	case "pend":
+		return processLogValueStyle("pending")
+	case "done", "total":
+		fallthrough
+	default:
+		return processLogValueStyle("completed")
+	}
+}
+
+// processLogArtifactStyle renders compact artifact/module identity tokens.
+func processLogArtifactStyle() lipgloss.Style {
+	return processLogValueStyle("artifact_id")
+}
+
+// processLogRefStyle renders compact ref/version identity tokens.
+func processLogRefStyle() lipgloss.Style {
+	return processLogValueStyle("selected_ref")
+}
+
+// processLogRunStyle renders compact run/child identity tokens.
+func processLogRunStyle() lipgloss.Style {
+	return processLogValueStyle("run_id")
+}
+
+// processLogMetaKeyStyle renders one compact metadata key token.
+func processLogMetaKeyStyle(key string) lipgloss.Style {
+	switch key {
+	case "err":
+		return errorStyle()
+	case "run_id", "child_id", "commit":
+		return processLogKeyStyle(key)
+	case "source", "target":
+		return processLogKeyStyle(key)
+	case "method", "rpc_method", "path", "status", "phase", "snapshot", "ingest_snapshot", "tasks", "work_items", "pid", "id":
+		return processLogKeyStyle(key)
+	default:
+		return subtleStyle().Bold(true)
+	}
+}
+
+// processLogMetaValueStyle renders one compact metadata value token.
+func processLogMetaValueStyle(key string) lipgloss.Style {
+	switch key {
+	case "err":
+		return errorStyle()
+	case "run_id", "child_id", "commit":
+		return processLogValueStyle(key)
+	case "source", "target":
+		return processLogValueStyle(key)
+	case "method", "rpc_method", "path", "status", "phase", "snapshot", "ingest_snapshot", "tasks", "work_items", "pid", "id":
+		return processLogValueStyle(key)
+	default:
+		return subtleStyle()
+	}
+}
+
+// processLogPrefixStyle renders compact process-prefix tokens.
+func processLogPrefixStyle() lipgloss.Style {
+	return logStyles.Prefix
+}
+
+// processLogKeyStyle reuses the shared raw process-log key palette for compact rendering.
+func processLogKeyStyle(key string) lipgloss.Style {
+	if style, ok := logStyles.Keys[key]; ok {
+		return style
+	}
+	return logStyles.Key
+}
+
+// processLogValueStyle reuses the shared raw process-log value palette for compact rendering.
+func processLogValueStyle(key string) lipgloss.Style {
+	if style, ok := logStyles.Values[key]; ok {
+		return style
+	}
+	return logStyles.Value
 }
 
 // selectedOptionStyle renders active menu/list options.

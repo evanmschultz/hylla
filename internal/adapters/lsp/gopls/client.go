@@ -221,9 +221,8 @@ func (c *Client) Close() error {
 // Definition resolves the canonical definition of the symbol at the given position.
 func (c *Client) Definition(ctx context.Context, fileURI string, pos golang.Position) (def golang.Definition, err error) {
 	start := time.Now()
-	c.debug("gopls definition start", "uri", fileURI, "pos", pos)
 	defer func() {
-		c.debug("gopls definition done", "uri", fileURI, "pos", pos, "duration", time.Since(start), "err", err)
+		c.requestDebug("gopls definition failed", err, "uri", fileURI, "pos", pos, "duration", time.Since(start))
 	}()
 	if err := c.didOpen(ctx, fileURI); err != nil {
 		return golang.Definition{}, err
@@ -262,9 +261,8 @@ func (c *Client) Definition(ctx context.Context, fileURI string, pos golang.Posi
 // PackageInfo returns package metadata for the file; TODO: enrich with gopls.
 func (c *Client) PackageInfo(ctx context.Context, fileURI string) (info golang.PackageInfo, err error) {
 	start := time.Now()
-	c.debug("gopls package info start", "uri", fileURI)
 	defer func() {
-		c.debug("gopls package info done", "uri", fileURI, "duration", time.Since(start), "err", err)
+		c.requestDebug("gopls package info failed", err, "uri", fileURI, "duration", time.Since(start))
 	}()
 	path, err := uriToPath(fileURI)
 	if err != nil {
@@ -280,16 +278,8 @@ func (c *Client) PackageInfo(ctx context.Context, fileURI string) (info golang.P
 // References returns reference locations for the symbol at the given position.
 func (c *Client) References(ctx context.Context, fileURI string, pos golang.Position) (refs []golang.Reference, err error) {
 	start := time.Now()
-	c.debug("gopls references start", "uri", fileURI, "pos", pos)
 	defer func() {
-		c.debug(
-			"gopls references done",
-			"uri", fileURI,
-			"pos", pos,
-			"duration", time.Since(start),
-			"count", len(refs),
-			"err", err,
-		)
+		c.requestDebug("gopls references failed", err, "uri", fileURI, "pos", pos, "duration", time.Since(start))
 	}()
 	if err := c.didOpen(ctx, fileURI); err != nil {
 		return nil, err
@@ -333,16 +323,8 @@ func (c *Client) References(ctx context.Context, fileURI string, pos golang.Posi
 // Doc returns hover documentation for the symbol at the given position.
 func (c *Client) Doc(ctx context.Context, fileURI string, pos golang.Position) (doc string, err error) {
 	start := time.Now()
-	c.debug("gopls doc start", "uri", fileURI, "pos", pos)
 	defer func() {
-		c.debug(
-			"gopls doc done",
-			"uri", fileURI,
-			"pos", pos,
-			"duration", time.Since(start),
-			"doc_len", len(doc),
-			"err", err,
-		)
+		c.requestDebug("gopls doc failed", err, "uri", fileURI, "pos", pos, "duration", time.Since(start))
 	}()
 	if err := c.didOpen(ctx, fileURI); err != nil {
 		return "", err
@@ -595,10 +577,18 @@ func (c *Client) respond(id int64, result any, errResp *rpcError) error {
 
 // debug emits a debug-level diagnostic when a logger is configured.
 func (c *Client) debug(msg string, keyvals ...any) {
-	if c == nil || c.logger == nil {
+	if c == nil || c.logger == nil || !c.debugLogging {
 		return
 	}
 	c.logger.Debug(msg, keyvals...)
+}
+
+// requestDebug emits per-request diagnostics only for error paths.
+func (c *Client) requestDebug(msg string, err error, keyvals ...any) {
+	if c == nil || c.logger == nil || err == nil {
+		return
+	}
+	c.debug(msg, append(keyvals, "err", err)...)
 }
 
 // openLogFile returns a logfile path within the directory.

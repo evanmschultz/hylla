@@ -25,7 +25,7 @@ var (
 	keyLogsFilter   = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter logs"))
 	keyLogsOptions  = key.NewBinding(
 		key.WithKeys("ctrl+o"),
-		key.WithHelp("ctrl+o", "log levels"),
+		key.WithHelp("ctrl+o", "log settings"),
 	)
 	keyLogsCopy = key.NewBinding(
 		key.WithKeys("ctrl+y"),

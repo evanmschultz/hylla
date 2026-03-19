@@ -365,7 +365,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			lspCtx, cancel = context.WithTimeout(ctx, config.LSP.Timeout)
 			defer cancel()
 		}
-		debugLogging := config.LSP.DebugLogging || strings.EqualFold(config.CLI.LogLevel, "debug")
+		debugLogging := enableDeepGoplsDebugLogging(config)
 		lspClient, err := gopls.New(
 			lspCtx,
 			repoRoot,

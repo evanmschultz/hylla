@@ -115,6 +115,18 @@ In workspace process logs mode:
 - `ctrl+y` copies only the currently visible filtered lines, and strips ANSI
   color/style escape sequences from clipboard text.
 
+Known compact-view follow-up:
+
+- Enrichment progress lines and enrichment completion lines do not yet share a
+  fully uniform compact layout.
+- The runtime event order is correct; the inconsistency is only in compact TUI
+  presentation.
+- Progress lines currently front-load counts like `4/250`, while completion
+  lines front-load identity/message text.
+- This is tracked as a low-priority readability refinement for future TUI work,
+  especially for single-process log views where the mixed layouts are easier to
+  notice.
+
 The footer intentionally keeps hints concise. A fuller context-aware `?` shortcut
 reference is planned so users can discover focused commands without crowding the
 bottom status line.
@@ -128,6 +140,30 @@ Docker cleanup (manual for now):
 
 Removing a Dgraph container + volume is how you delete a graph’s stored data.
 Hylla does not delete graphs automatically.
+
+## Fixture strategy: source repo vs artifact roots
+
+The Go fixture set now includes one canonical multi-module source repo:
+
+- `hylla-fixture-go-2` contains three Go modules:
+  - root,
+  - `codec`,
+  - `x/clock`
+- `hylla-fixture-go` imports packages from all three to exercise cross-repo,
+  multi-artifact behavior.
+
+The important testing rule is:
+
+- validate every artifact root directly,
+- do not assume one repo root invocation is enough when the language supports
+  multiple package/module roots inside one source repo.
+
+Future fixture repos for other languages should mirror that language's package
+model instead of copying Go's literally:
+
+- Python: repo vs distribution/package roots
+- JS/TS: monorepo/workspace packages
+- Rust: workspace crates
 
 ## Local runtime files (.hylla + temp clones)
 

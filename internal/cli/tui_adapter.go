@@ -796,6 +796,7 @@ func (s *tuiService) StartMCP(ctx context.Context, opts tui.MCPOptions) (*tui.MC
 		return nil, err
 	}
 	log := logger.New(writer)
+	log.SetProcessLogStyles()
 	log.SetColorProfile(termenv.ColorProfile())
 	if err := ApplyLogLevel(log, s.runner.config.CLI.LogLevel); err != nil {
 		if logCloser != nil {
@@ -3935,6 +3936,7 @@ func (s *tuiService) newInspectProcessLogger(instanceID string, aggregate io.Wri
 		writer = io.MultiWriter(logs, aggregate)
 	}
 	log := logger.New(writer)
+	log.SetProcessLogStyles()
 	log.SetColorProfile(termenv.ColorProfile())
 	if err := ApplyLogLevel(log, s.runner.config.CLI.LogLevel); err != nil {
 		if logCloser != nil {

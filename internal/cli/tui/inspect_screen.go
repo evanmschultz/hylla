@@ -109,6 +109,7 @@ func newInspectScreen(service Service) screen {
 		source:             "local",
 		phase:              inspectPhaseSource,
 		knownRepoInputMode: inspectRepoInputManual,
+		enrich:             defaultInspectEnrich(service),
 	}
 	screen.buildForm()
 	return screen
@@ -121,9 +122,19 @@ func newInspectRuntimeScreen(service Service, sourcePlan InspectPlan) screen {
 		phase:              inspectPhaseRuntime,
 		sourcePlan:         sourcePlan,
 		knownRepoInputMode: inspectRepoInputManual,
+		enrich:             defaultInspectEnrich(service),
 	}
 	screen.buildForm()
 	return screen
+}
+
+// defaultInspectEnrich resolves the initial inspect enrichment toggle from config defaults.
+func defaultInspectEnrich(service Service) bool {
+	config := core.DefaultConfig()
+	if service != nil {
+		config = service.Config()
+	}
+	return strings.TrimSpace(config.Ingest.EnrichmentMode) == core.EnrichmentModeFull
 }
 
 func (i *inspectScreen) ID() screenID { return screenInspect }
