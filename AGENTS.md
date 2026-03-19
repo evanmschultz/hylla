@@ -107,6 +107,20 @@ When building only run `just test-pkg` only run `just check` when the user reque
 - Commit/push fixtures via Justfile helpers: `just fixture-commit <repo> "<msg>"` then `just fixture-push <repo>`.
 - After fixture changes, run `just check` to ensure the main repo still passes and fixtures are cleaned up.
 
+## Editing and Git Safety
+
+- Prefer `gh` for GitHub-hosted operations whenever `gh` supports the task directly and clearly.
+- Use `gh` by default for pull requests, workflow/check inspection, run logs, review actions, repository metadata, and GitHub authentication.
+- Use `git` for core local repository operations such as status, diff, add, commit, branch, merge-base inspection, and worktree management, unless the current conversation explicitly requires a `gh`-specific workflow.
+- Do not use the GitHub web UI for repository operations when `gh` can perform the same task.
+- Use Conventional Commits for all commit messages.
+- Format commit messages as `type(scope): short imperative summary` when a scope is useful, otherwise `type: short imperative summary`.
+- Write commit messages in lowercase by default; preserve uppercase only for required literals such as `GitHub`, `MCP`, `TUI`, `Codex`, `OpenAI`, code identifiers, or file/path names.
+- Keep commit summaries concise, imperative, and without a trailing period.
+- Prefer one primary intent per commit.
+- Allowed commit types: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `perf`, `build`, `ci`.
+- Contributors and agents should follow this commit style consistently.
+
 ## Commits & PRs
 
 - Commits: Conventional Commits (e.g., `feat: add graph loader`).
