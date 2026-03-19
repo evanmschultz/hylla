@@ -80,6 +80,87 @@ func TestDefinitionChangedGoFiles(t *testing.T) {
 	}
 }
 
+// TestDiffGoFiles_SkipsNestedModulePaths verifies parent-artifact diff planning excludes files under nested module roots.
+func TestDiffGoFiles_SkipsNestedModulePaths(t *testing.T) {
+	repoRoot := t.TempDir()
+	nestedRoot := filepath.Join(repoRoot, "nested")
+	if err := os.MkdirAll(nestedRoot, 0o700); err != nil {
+		t.Fatalf("mkdir nested root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedRoot, "go.mod"), []byte("module example.com/nested\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatalf("write nested go.mod: %v", err)
+	}
+	diff := core.Diff{
+		Changes: []core.DiffChange{
+			{Path: "main.go", Kind: core.DiffChangeModify, ContentChanged: true},
+			{Path: "nested/nested.go", Kind: core.DiffChangeModify, ContentChanged: true},
+			{Path: "nested/deleted.go", Kind: core.DiffChangeDelete},
+		},
+	}
+	wantRoot := filepath.Join(repoRoot, "main.go")
+
+	changed := changedGoFiles(repoRoot, diff)
+	if len(changed) != 1 || changed[0] != wantRoot {
+		t.Fatalf("changedGoFiles() = %v, want [%s]", changed, wantRoot)
+	}
+
+	definitionChanged := definitionChangedGoFiles(repoRoot, diff)
+	if len(definitionChanged) != 1 || definitionChanged[0] != wantRoot {
+		t.Fatalf("definitionChangedGoFiles() = %v, want [%s]", definitionChanged, wantRoot)
+	}
+
+	deleted := deletedGoFiles(repoRoot, diff)
+	if len(deleted) != 0 {
+		t.Fatalf("deletedGoFiles() = %v, want []", deleted)
+	}
+}
+
+// TestDeletedGoFiles_SkipsRemovedNestedModule verifies old nested-module files stay excluded even after the nested go.mod was deleted.
+func TestDeletedGoFiles_SkipsRemovedNestedModule(t *testing.T) {
+	repoRoot := t.TempDir()
+	diff := core.Diff{
+		Changes: []core.DiffChange{
+			{Path: "main.go", Kind: core.DiffChangeDelete},
+			{Path: "nested/go.mod", Kind: core.DiffChangeDelete},
+			{Path: "nested/obsolete.go", Kind: core.DiffChangeDelete},
+		},
+	}
+	wantRoot := filepath.Join(repoRoot, "main.go")
+
+	deleted := deletedGoFiles(repoRoot, diff)
+	if len(deleted) != 1 || deleted[0] != wantRoot {
+		t.Fatalf("deletedGoFiles() = %v, want [%s]", deleted, wantRoot)
+	}
+
+	definitionClosed := definitionClosedGoFiles(repoRoot, diff)
+	if len(definitionClosed) != 1 || definitionClosed[0] != wantRoot {
+		t.Fatalf("definitionClosedGoFiles() = %v, want [%s]", definitionClosed, wantRoot)
+	}
+}
+
+// TestDeletedGoFiles_SkipsRenamedNestedModule verifies old nested-module files stay excluded when the nested module root is renamed away.
+func TestDeletedGoFiles_SkipsRenamedNestedModule(t *testing.T) {
+	repoRoot := t.TempDir()
+	diff := core.Diff{
+		Changes: []core.DiffChange{
+			{Path: "main.go", Kind: core.DiffChangeDelete},
+			{Path: "archived/go.mod", OldPath: "nested/go.mod", Kind: core.DiffChangeRename, ContentChanged: true},
+			{Path: "archived/obsolete.go", OldPath: "nested/obsolete.go", Kind: core.DiffChangeRename, ContentChanged: true},
+		},
+	}
+	wantRoot := filepath.Join(repoRoot, "main.go")
+
+	deleted := deletedGoFiles(repoRoot, diff)
+	if len(deleted) != 1 || deleted[0] != wantRoot {
+		t.Fatalf("deletedGoFiles() = %v, want [%s]", deleted, wantRoot)
+	}
+
+	definitionClosed := definitionClosedGoFiles(repoRoot, diff)
+	if len(definitionClosed) != 1 || definitionClosed[0] != wantRoot {
+		t.Fatalf("definitionClosedGoFiles() = %v, want [%s]", definitionClosed, wantRoot)
+	}
+}
+
 // TestRunner_IngestRange_RenameAcrossPackage_ClosesDefinition verifies cross-package renames close definitions.
 func TestRunner_IngestRange_RenameAcrossPackage_ClosesDefinition(t *testing.T) {
 	if testing.Short() {

@@ -71,7 +71,11 @@ func changedGoFiles(repoRoot string, diff core.Diff) []string {
 		if filepath.Ext(path) != ".go" {
 			continue
 		}
-		paths[filepath.Join(repoRoot, path)] = struct{}{}
+		abs := filepath.Join(repoRoot, path)
+		if isNestedModuleFile(repoRoot, abs) {
+			continue
+		}
+		paths[abs] = struct{}{}
 	}
 
 	files := make([]string, 0, len(paths))
@@ -83,6 +87,7 @@ func changedGoFiles(repoRoot string, diff core.Diff) []string {
 
 // deletedGoFiles filters diff changes to a unique list of deleted Go files.
 func deletedGoFiles(repoRoot string, diff core.Diff) []string {
+	removedNestedRoots := removedNestedModuleRoots(repoRoot, diff)
 	paths := make(map[string]struct{})
 	for _, change := range diff.Changes {
 		if change.Kind != core.DiffChangeDelete && change.Kind != core.DiffChangeRename {
@@ -99,7 +104,11 @@ func deletedGoFiles(repoRoot string, diff core.Diff) []string {
 		if filepath.Ext(path) != ".go" {
 			continue
 		}
-		paths[filepath.Join(repoRoot, path)] = struct{}{}
+		abs := filepath.Join(repoRoot, path)
+		if isNestedModuleFile(repoRoot, abs) || isUnderRemovedNestedModuleRoot(abs, removedNestedRoots) {
+			continue
+		}
+		paths[abs] = struct{}{}
 	}
 
 	files := make([]string, 0, len(paths))
@@ -111,6 +120,7 @@ func deletedGoFiles(repoRoot string, diff core.Diff) []string {
 
 // definitionClosedGoFiles returns Go files whose definitions should be closed due to deletion.
 func definitionClosedGoFiles(repoRoot string, diff core.Diff) []string {
+	removedNestedRoots := removedNestedModuleRoots(repoRoot, diff)
 	paths := make(map[string]struct{})
 	for _, change := range diff.Changes {
 		switch change.Kind {
@@ -137,7 +147,11 @@ func definitionClosedGoFiles(repoRoot string, diff core.Diff) []string {
 		if filepath.Ext(path) != ".go" {
 			continue
 		}
-		paths[filepath.Join(repoRoot, path)] = struct{}{}
+		abs := filepath.Join(repoRoot, path)
+		if isNestedModuleFile(repoRoot, abs) || isUnderRemovedNestedModuleRoot(abs, removedNestedRoots) {
+			continue
+		}
+		paths[abs] = struct{}{}
 	}
 
 	files := make([]string, 0, len(paths))
@@ -212,7 +226,11 @@ func definitionChangedGoFiles(repoRoot string, diff core.Diff) []string {
 		if filepath.Ext(path) != ".go" {
 			continue
 		}
-		paths[filepath.Join(repoRoot, path)] = struct{}{}
+		abs := filepath.Join(repoRoot, path)
+		if isNestedModuleFile(repoRoot, abs) {
+			continue
+		}
+		paths[abs] = struct{}{}
 	}
 
 	files := make([]string, 0, len(paths))
@@ -220,4 +238,76 @@ func definitionChangedGoFiles(repoRoot string, diff core.Diff) []string {
 		files = append(files, path)
 	}
 	return files
+}
+
+// isNestedModuleFile reports whether a file lives under a nested module rooted below repoRoot.
+func isNestedModuleFile(repoRoot string, path string) bool {
+	repoRoot = filepath.Clean(strings.TrimSpace(repoRoot))
+	if repoRoot == "" {
+		return false
+	}
+	path = filepath.Clean(strings.TrimSpace(path))
+	if path == "" {
+		return false
+	}
+	dir := filepath.Dir(path)
+	for dir != "" && dir != repoRoot {
+		if fileExists(filepath.Join(dir, "go.mod")) {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return false
+}
+
+// removedNestedModuleRoots returns nested module roots that existed in fromRev but were removed in toRev.
+func removedNestedModuleRoots(repoRoot string, diff core.Diff) map[string]struct{} {
+	repoRoot = filepath.Clean(strings.TrimSpace(repoRoot))
+	roots := make(map[string]struct{})
+	if repoRoot == "" {
+		return roots
+	}
+	for _, change := range diff.Changes {
+		candidate := ""
+		switch change.Kind {
+		case core.DiffChangeDelete:
+			candidate = strings.TrimSpace(change.Path)
+		case core.DiffChangeRename:
+			candidate = strings.TrimSpace(change.OldPath)
+		}
+		if filepath.Base(candidate) != "go.mod" {
+			continue
+		}
+		root := filepath.Clean(filepath.Join(repoRoot, filepath.Dir(candidate)))
+		if root == repoRoot {
+			continue
+		}
+		roots[root] = struct{}{}
+	}
+	return roots
+}
+
+// isUnderRemovedNestedModuleRoot reports whether a file path belonged to a nested module root removed in toRev.
+func isUnderRemovedNestedModuleRoot(path string, roots map[string]struct{}) bool {
+	if len(roots) == 0 {
+		return false
+	}
+	path = filepath.Clean(strings.TrimSpace(path))
+	if path == "" {
+		return false
+	}
+	for root := range roots {
+		root = filepath.Clean(strings.TrimSpace(root))
+		if root == "" {
+			continue
+		}
+		if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }

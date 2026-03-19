@@ -252,12 +252,14 @@ func isUnderRoots(path string, roots []string) bool {
 		return false
 	}
 	clean := filepath.Clean(path)
+	moduleRoot, err := findModuleRoot(clean)
+	if err != nil {
+		return false
+	}
+	moduleRoot = filepath.Clean(moduleRoot)
 	for _, root := range roots {
 		root = filepath.Clean(root)
-		if clean == root {
-			return true
-		}
-		if strings.HasPrefix(clean, root+string(os.PathSeparator)) {
+		if moduleRoot == root {
 			return true
 		}
 	}
