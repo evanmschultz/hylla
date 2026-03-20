@@ -247,6 +247,124 @@ func TestStorage_RoundTrip_MetadataStructuralAndEnrichment(t *testing.T) {
 	}
 }
 
+// TestStorage_UpsertArtifactMetadata_ClearsOptionalFields verifies empty metadata values delete stale predicates.
+func TestStorage_UpsertArtifactMetadata_ClearsOptionalFields(t *testing.T) {
+	ctx, client := startDgraph(t)
+	storage := newRoundTripStorage(t, ctx, client)
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/acme/mod", Branch: "main"}
+	now := time.Date(2026, 3, 20, 0, 0, 0, 0, time.UTC)
+	metadata := core.ArtifactMetadata{
+		SourceID:             "github.com/acme/source",
+		SourceKind:           core.SourceKindGitRepo,
+		SourceURL:            "https://github.com/acme/mod.git",
+		ArtifactRef:          ref,
+		ArtifactKind:         core.ArtifactKindGoModule,
+		Language:             core.LanguageGo,
+		CurrentSnapshot:      1,
+		IngestSnapshot:       1,
+		LastStructuralCommit: "c1",
+		LatestTag:            "v0.1.0",
+		ModuleVersion:        "v0.1.0",
+		GitDescribe:          "v0.1.0-0-gc1",
+		EmbeddingModel:       "text-embedding-3-large",
+		EnrichmentMode:       core.EnrichmentModeFull,
+		EnrichmentStatus:     core.EnrichmentStatusFailed,
+		EnrichmentError:      "context canceled",
+		EnrichmentStartedAt:  now.Add(-time.Minute),
+		EnrichmentEndedAt:    now,
+	}
+	if err := storage.UpsertArtifactMetadata(ctx, metadata); err != nil {
+		t.Fatalf("UpsertArtifactMetadata(initial): %v", err)
+	}
+
+	metadata.EnrichmentStatus = core.EnrichmentStatusComplete
+	metadata.EnrichmentError = ""
+	metadata.EmbeddingModel = ""
+	metadata.EnrichmentMode = ""
+	metadata.EnrichmentEndedAt = time.Time{}
+	if err := storage.UpsertArtifactMetadata(ctx, metadata); err != nil {
+		t.Fatalf("UpsertArtifactMetadata(clear): %v", err)
+	}
+
+	loaded, ok, err := storage.LoadArtifactMetadata(ctx, ref)
+	if err != nil {
+		t.Fatalf("LoadArtifactMetadata: %v", err)
+	}
+	if !ok {
+		t.Fatalf("expected metadata to exist")
+	}
+	if loaded.EnrichmentError != "" {
+		t.Fatalf("expected enrichment_error to clear, got %q", loaded.EnrichmentError)
+	}
+	if loaded.EmbeddingModel != "" {
+		t.Fatalf("expected embedding_model to clear, got %q", loaded.EmbeddingModel)
+	}
+	if loaded.EnrichmentMode != "" {
+		t.Fatalf("expected enrichment_mode to clear, got %q", loaded.EnrichmentMode)
+	}
+	if !loaded.EnrichmentEndedAt.IsZero() {
+		t.Fatalf("expected enrichment_ended_at to clear, got %v", loaded.EnrichmentEndedAt)
+	}
+}
+
+// TestStorage_WriteStructural_MaterializesExistingExternalPackageDependencies verifies cross-artifact package edges link to open provider packages.
+func TestStorage_WriteStructural_MaterializesExistingExternalPackageDependencies(t *testing.T) {
+	ctx, client := startDgraph(t)
+	storage := newRoundTripStorage(t, ctx, client)
+
+	providerRef := core.ArtifactRef{ArtifactID: "github.com/acme/provider", Branch: "main"}
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 1, "provider-run")); err != nil {
+		t.Fatalf("WriteStructural(provider): %v", err)
+	}
+
+	consumerRef := core.ArtifactRef{ArtifactID: "github.com/acme/consumer", Branch: "main"}
+	consumerProjectID := "project:" + consumerRef.ArtifactID
+	consumerPackageID := consumerRef.ArtifactID + "/pkg"
+	consumerBatch := core.StructuralBatch{
+		Projects: []core.Project{{
+			ID:           consumerProjectID,
+			SourceID:     "github.com/acme/consumer",
+			SourceKind:   core.SourceKindGitRepo,
+			ArtifactRef:  consumerRef,
+			ArtifactKind: core.ArtifactKindGoModule,
+			Language:     core.LanguageGo,
+			CodeUnitKind: core.CodeUnitKindProject,
+			Version:      core.VersionInterval{Start: 1, End: maxInt64Value},
+		}},
+		Packages: []core.Package{{
+			ID:           consumerPackageID,
+			ParentID:     consumerProjectID,
+			SourceID:     "github.com/acme/consumer",
+			SourceKind:   core.SourceKindGitRepo,
+			ArtifactRef:  consumerRef,
+			ArtifactKind: core.ArtifactKindGoModule,
+			Language:     core.LanguageGo,
+			CodeUnitKind: core.CodeUnitKindPackage,
+			Version:      core.VersionInterval{Start: 1, End: maxInt64Value},
+			ModulePath:   consumerRef.ArtifactID,
+		}},
+		ContainsEdges: []core.ContainsEdge{{ParentID: consumerProjectID, ChildID: consumerPackageID}},
+		PackageDependencies: []core.PackageDependencyEdge{{
+			FromID:        consumerPackageID,
+			ToID:          providerRef.ArtifactID + "/pkg",
+			ModuleVersion: "v0.1.0",
+		}},
+	}
+	if err := storage.WriteStructural(ctx, consumerBatch); err != nil {
+		t.Fatalf("WriteStructural(consumer): %v", err)
+	}
+
+	count := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q)) {
+			count: count(~code.depends_on_package @filter(eq(artifact_ref, %q) AND eq(branch, %q)))
+		}
+	}`, providerRef.String(), providerRef.Branch, providerRef.ArtifactID+"/pkg", consumerRef.String(), consumerRef.Branch))
+	if count != 1 {
+		t.Fatalf("expected one reverse package dependency, got %d", count)
+	}
+}
+
 // TestStorage_ClosureAndDeletionFlows verifies close helpers, run cleanup, and previous-snapshot fallback behavior.
 func TestStorage_ClosureAndDeletionFlows(t *testing.T) {
 	ctx, client := startDgraph(t)

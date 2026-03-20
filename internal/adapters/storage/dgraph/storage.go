@@ -302,6 +302,11 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		fmt.Fprintf(builder, "%s <code.defines_value_of> %s .\n", from, to)
 	}
 
+	existingPackageUIDs, err := s.lookupOpenPackageUIDs(ctx, unresolvedPackageDependencyIDs(batch.PackageDependencies, idToBlank))
+	if err != nil {
+		return err
+	}
+
 	for _, dep := range batch.PackageDependencies {
 		from, ok := idToBlank[dep.FromID]
 		if !ok {
@@ -309,7 +314,11 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		}
 		to, ok := idToBlank[dep.ToID]
 		if !ok {
-			return fmt.Errorf("missing target package for dependency edge: %s", dep.ToID)
+			uid := existingPackageUIDs[dep.ToID]
+			if uid == "" {
+				continue
+			}
+			to = uidSubject(uid)
 		}
 		facets := formatPackageFacets(dep.ModuleVersion)
 		fmt.Fprintf(builder, "%s <code.depends_on_package> %s%s .\n", from, to, facets)
@@ -323,6 +332,86 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		return fmt.Errorf("write structural batch: %w", err)
 	}
 	return nil
+}
+
+// unresolvedPackageDependencyIDs returns package dependency targets not present in the current batch.
+func unresolvedPackageDependencyIDs(edges []core.PackageDependencyEdge, idToBlank map[string]string) []string {
+	if len(edges) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(edges))
+	seen := make(map[string]struct{}, len(edges))
+	for _, edge := range edges {
+		id := strings.TrimSpace(edge.ToID)
+		if id == "" {
+			continue
+		}
+		if _, ok := idToBlank[id]; ok {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// lookupOpenPackageUIDs resolves currently open package node UIDs by import-path ID.
+func (s *Storage) lookupOpenPackageUIDs(ctx context.Context, ids []string) (map[string]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	ids = sanitizeIDs(ids)
+	if len(ids) == 0 {
+		return map[string]string{}, nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	results := make(map[string]string, len(ids))
+	versionStarts := make(map[string]int64, len(ids))
+	for _, chunk := range chunkStrings(ids, 50) {
+		filter := joinFilterClauses(
+			"type(code.Package)",
+			fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+			fmt.Sprintf("(%s)", buildIDFilter(chunk)),
+		)
+		query := fmt.Sprintf(`{
+			q(func: type(code.Package)) @filter(%s) {
+				uid
+				id
+				version_start
+			}
+		}`, filter)
+		raw, err := client.Query(ctx, query)
+		if err != nil {
+			return nil, fmt.Errorf("query open package uids: %w", err)
+		}
+		var result struct {
+			Q []struct {
+				UID          string `json:"uid"`
+				ID           string `json:"id"`
+				VersionStart int64  `json:"version_start"`
+			} `json:"q"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return nil, fmt.Errorf("decode open package uids: %w", err)
+		}
+		for _, node := range result.Q {
+			if strings.TrimSpace(node.ID) == "" || strings.TrimSpace(node.UID) == "" {
+				continue
+			}
+			if current, ok := versionStarts[node.ID]; ok && current >= node.VersionStart {
+				continue
+			}
+			versionStarts[node.ID] = node.VersionStart
+			results[node.ID] = node.UID
+		}
+	}
+	return results, nil
 }
 
 // LookupProjects returns latest project metadata keyed by ID.

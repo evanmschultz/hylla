@@ -221,41 +221,48 @@ func (s *Storage) UpsertArtifactMetadata(ctx context.Context, metadata core.Arti
 		return fmt.Errorf("marshal ingest snapshot ledger: %w", err)
 	}
 	builder := &strings.Builder{}
+	deleteBuilder := &strings.Builder{}
 	writeType(builder, subject, "artifact.Metadata")
 	writeArtifactIdentity(builder, subject, metadata.ArtifactRef)
 	writeString(builder, subject, "source_id", metadata.SourceID)
 	writeString(builder, subject, "source_kind", string(metadata.SourceKind))
 	writeString(builder, subject, "source_ref", sourceRefValue(metadata.SourceID, metadata.ArtifactRef.Branch))
-	writeString(builder, subject, "source_url", metadata.SourceURL)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "source_url", metadata.SourceURL)
 	writeString(builder, subject, "artifact_kind", string(metadata.ArtifactKind))
-	writeString(builder, subject, "artifact_subpath", metadata.ArtifactSubpath)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "artifact_subpath", metadata.ArtifactSubpath)
 	writeString(builder, subject, "language", string(metadata.Language))
 	writeInt(builder, subject, "current_snapshot", metadata.CurrentSnapshot)
 	writeString(builder, subject, "snapshot_ledger", string(ledgerRaw))
 	writeInt(builder, subject, "ingest_snapshot", metadata.IngestSnapshot)
 	writeString(builder, subject, "ingest_snapshot_ledger", string(ingestLedgerRaw))
-	writeString(builder, subject, "last_processed_commit", metadata.LastProcessedCommit)
-	writeString(builder, subject, "target_commit", metadata.TargetCommit)
-	writeString(builder, subject, "last_processed_tag", metadata.LastProcessedTag)
-	writeString(builder, subject, "last_structural_commit", metadata.LastStructuralCommit)
-	writeString(builder, subject, "last_embedding_commit", metadata.LastEmbeddingCommit)
-	writeString(builder, subject, "last_enrichment_commit", metadata.LastEnrichmentCommit)
-	writeString(builder, subject, "latest_tag", metadata.LatestTag)
-	writeString(builder, subject, "latest_release", metadata.LatestRelease)
-	writeString(builder, subject, "module_version", metadata.ModuleVersion)
-	writeString(builder, subject, "git_describe", metadata.GitDescribe)
-	writeTime(builder, subject, "processed_at", metadata.ProcessedAt)
-	writeString(builder, subject, "ingest_version", metadata.IngestVersion)
-	writeString(builder, subject, "schema_rev", metadata.SchemaRev)
-	writeString(builder, subject, "enrichment_models", metadata.EnrichmentModels)
-	writeString(builder, subject, "embedding_model", metadata.EmbeddingModel)
-	writeString(builder, subject, "enrichment_mode", metadata.EnrichmentMode)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "last_processed_commit", metadata.LastProcessedCommit)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "target_commit", metadata.TargetCommit)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "last_processed_tag", metadata.LastProcessedTag)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "last_structural_commit", metadata.LastStructuralCommit)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "last_embedding_commit", metadata.LastEmbeddingCommit)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "last_enrichment_commit", metadata.LastEnrichmentCommit)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "latest_tag", metadata.LatestTag)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "latest_release", metadata.LatestRelease)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "module_version", metadata.ModuleVersion)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "git_describe", metadata.GitDescribe)
+	writeOptionalMetadataTime(builder, deleteBuilder, subject, "processed_at", metadata.ProcessedAt)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "ingest_version", metadata.IngestVersion)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "schema_rev", metadata.SchemaRev)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "enrichment_models", metadata.EnrichmentModels)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "embedding_model", metadata.EmbeddingModel)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "enrichment_mode", metadata.EnrichmentMode)
 	writeBool(builder, subject, "summary_available", metadata.SummaryAvailable)
-	writeString(builder, subject, "embedding_mode", metadata.EmbeddingMode)
-	writeString(builder, subject, "enrichment_status", string(metadata.EnrichmentStatus))
-	writeString(builder, subject, "enrichment_error", metadata.EnrichmentError)
-	writeTime(builder, subject, "enrichment_started_at", metadata.EnrichmentStartedAt)
-	writeTime(builder, subject, "enrichment_ended_at", metadata.EnrichmentEndedAt)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "embedding_mode", metadata.EmbeddingMode)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "enrichment_status", string(metadata.EnrichmentStatus))
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "enrichment_error", metadata.EnrichmentError)
+	writeOptionalMetadataTime(builder, deleteBuilder, subject, "enrichment_started_at", metadata.EnrichmentStartedAt)
+	writeOptionalMetadataTime(builder, deleteBuilder, subject, "enrichment_ended_at", metadata.EnrichmentEndedAt)
+	deleteNQuads := strings.TrimSpace(deleteBuilder.String())
+	if deleteNQuads != "" && strings.HasPrefix(subject, "<") {
+		if err := client.DeleteNQuads(ctx, deleteNQuads); err != nil {
+			return fmt.Errorf("clear repo metadata: %w", err)
+		}
+	}
 	nquads := strings.TrimSpace(builder.String())
 	if nquads == "" {
 		return nil
@@ -264,6 +271,32 @@ func (s *Storage) UpsertArtifactMetadata(ctx context.Context, metadata core.Arti
 		return fmt.Errorf("upsert repo metadata: %w", err)
 	}
 	return nil
+}
+
+// writeOptionalMetadataString writes a metadata string or deletes the predicate when the value is empty.
+func writeOptionalMetadataString(builder *strings.Builder, deleteBuilder *strings.Builder, subject string, predicate string, value string) {
+	if strings.TrimSpace(value) != "" {
+		writeString(builder, subject, predicate, value)
+		return
+	}
+	writeDeletePredicateIfUID(deleteBuilder, subject, predicate)
+}
+
+// writeOptionalMetadataTime writes a metadata timestamp or deletes the predicate when the value is zero.
+func writeOptionalMetadataTime(builder *strings.Builder, deleteBuilder *strings.Builder, subject string, predicate string, value time.Time) {
+	if !value.IsZero() {
+		writeTime(builder, subject, predicate, value)
+		return
+	}
+	writeDeletePredicateIfUID(deleteBuilder, subject, predicate)
+}
+
+// writeDeletePredicateIfUID deletes a predicate only when the subject is an existing UID subject.
+func writeDeletePredicateIfUID(builder *strings.Builder, subject string, predicate string) {
+	if builder == nil || !strings.HasPrefix(strings.TrimSpace(subject), "<") {
+		return
+	}
+	writeDeletePredicate(builder, subject, predicate)
 }
 
 // LoadArtifactIndex loads the activation index for an artifact_id when present.

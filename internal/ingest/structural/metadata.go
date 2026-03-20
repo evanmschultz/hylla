@@ -161,6 +161,10 @@ func (s *Service) closePriorVersions(ctx context.Context, req Request, batch cor
 		if err := s.closeMissingSnapshotNodes(ctx, req, batch, versionEnd, currentStart, commitEnd); err != nil {
 			return err
 		}
+	} else {
+		if err := s.closeMissingDefinitionBlocks(ctx, req, batch, versionEnd, currentStart, commitEnd); err != nil {
+			return err
+		}
 	}
 	if err := s.storage.CloseBlocksDefinition(ctx, req.ArtifactRef, blockDefIDs, versionEnd, commitEnd, currentStart); err != nil {
 		return err
@@ -178,6 +182,65 @@ func (s *Service) closePriorVersions(ctx context.Context, req Request, batch cor
 		return err
 	}
 	if err := s.storage.CloseProjects(ctx, req.ArtifactRef, idsForProjects(batch.Projects), versionEnd, currentStart); err != nil {
+		return err
+	}
+	return nil
+}
+
+// closeMissingDefinitionBlocks closes prior-snapshot blocks removed from changed files during diff ingest.
+func (s *Service) closeMissingDefinitionBlocks(ctx context.Context, req Request, batch core.StructuralBatch, versionEnd int64, currentStart int64, commitEnd string) error {
+	definitionPaths, err := absPathSet(req.DefinitionPaths)
+	if err != nil {
+		return err
+	}
+	if len(definitionPaths) == 0 {
+		return nil
+	}
+	pathClauses := make([]string, 0, len(definitionPaths))
+	for path := range definitionPaths {
+		pathClauses = append(pathClauses, fmt.Sprintf("eq(file_path, %q)", path))
+	}
+	if len(pathClauses) == 0 {
+		return nil
+	}
+	scope := fmt.Sprintf("eq(artifact_ref, %q) AND le(version_start, %d) AND ge(version_end, %d) AND (%s)", strings.TrimSpace(req.ArtifactRef.String()), versionEnd, versionEnd, strings.Join(pathClauses, " OR "))
+	if branch := strings.TrimSpace(req.ArtifactRef.Branch); branch != "" {
+		scope = fmt.Sprintf("%s AND eq(branch, %q)", scope, branch)
+	}
+	query := fmt.Sprintf(`{
+  blocks(func: type(code.Block)) @filter(%s) { id }
+}`, scope)
+	raw, err := s.storage.Query(ctx, query, nil)
+	if err != nil {
+		return fmt.Errorf("load previous definition block ids: %w", err)
+	}
+	var envelope struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err == nil && len(envelope.Data) > 0 {
+		raw = envelope.Data
+	}
+	var prior struct {
+		Blocks []idRecord `json:"blocks"`
+	}
+	if err := json.Unmarshal(raw, &prior); err != nil {
+		return fmt.Errorf("decode previous definition block ids: %w", err)
+	}
+	currentBlockIDs := make([]string, 0, len(batch.Blocks))
+	for _, block := range batch.Blocks {
+		if _, ok := definitionPaths[block.FilePath]; !ok {
+			continue
+		}
+		currentBlockIDs = append(currentBlockIDs, block.ID)
+	}
+	missingBlocks := missingIDs(extractIDList(prior.Blocks), currentBlockIDs)
+	if len(missingBlocks) == 0 {
+		return nil
+	}
+	if err := s.storage.CloseBlocksDefinition(ctx, req.ArtifactRef, missingBlocks, versionEnd, commitEnd, currentStart); err != nil {
+		return err
+	}
+	if err := s.storage.CloseBlocks(ctx, req.ArtifactRef, missingBlocks, versionEnd, currentStart); err != nil {
 		return err
 	}
 	return nil

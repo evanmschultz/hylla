@@ -808,6 +808,99 @@ func Foo() {}
 	assertDefinitionClosedNode(t, client, "code.Project", "project:example.com/test", 1)
 }
 
+// TestService_Ingest_ClosesBlocksRemovedFromChangedFiles verifies diff ingests close declarations removed from still-existing files.
+func TestService_Ingest_ClosesBlocksRemovedFromChangedFiles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping docker integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, addr, client := startDgraph(t)
+	schema := loadSchema(t)
+
+	storage, err := dgraph.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	filePath := filepath.Join(repoDir, "ping.go")
+	newerSource := `package test
+
+type Sentinel struct{}
+type SentinelToken struct{}
+
+func Ping() {}
+`
+	if err := os.WriteFile(filePath, []byte(newerSource), 0o600); err != nil {
+		t.Fatalf("write newer source: %v", err)
+	}
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service, err := NewService(parser, lspClient, storage)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	req1 := Request{
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
+		RunID:           "run-1",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "c1",
+		FullSnapshot:    true,
+		FilePaths:       []string{filePath},
+		DefinitionPaths: []string{filePath},
+	}
+	if err := service.Ingest(ctx, req1); err != nil {
+		t.Fatalf("ingest v1: %v", err)
+	}
+	setRepoMetadata(t, client, req1.ArtifactRef, 1, []snapshotEntry{
+		{VersionInt: 1, Commit: req1.Commit, Timestamp: time.Now().Unix()},
+	})
+
+	olderSource := `package test
+
+func Ping() {}
+`
+	if err := os.WriteFile(filePath, []byte(olderSource), 0o600); err != nil {
+		t.Fatalf("write older source: %v", err)
+	}
+
+	req2 := Request{
+		ArtifactRef:     req1.ArtifactRef,
+		RunID:           "run-2",
+		Version:         core.VersionInterval{Start: 2, End: maxInt64()},
+		Commit:          "c2",
+		FullSnapshot:    false,
+		FilePaths:       []string{filePath},
+		DefinitionPaths: []string{filePath},
+	}
+	if err := service.Ingest(ctx, req2); err != nil {
+		t.Fatalf("ingest v2: %v", err)
+	}
+
+	assertClosedNode(t, client, "code.Block", "example.com/test/Sentinel", 1)
+	assertClosedNode(t, client, "code.Block", "example.com/test/SentinelToken", 1)
+	assertDefinitionClosedNode(t, client, "code.Block", "example.com/test/Sentinel", 1)
+	assertDefinitionClosedNode(t, client, "code.Block", "example.com/test/SentinelToken", 1)
+}
+
 // startDgraph provisions a Dgraph container for integration tests, reusing when configured.
 func startDgraph(t *testing.T) (context.Context, string, *dgraph.Client) {
 	t.Helper()
