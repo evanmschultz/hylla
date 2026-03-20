@@ -113,6 +113,7 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("node_id", mcp.Required(), mcp.Description("Stable node ID")),
 		mcp.WithString("node_type", mcp.Description("block|package"), mcp.Enum("block", "package")),
 		mcp.WithString("direction", mcp.Description("inbound|outbound"), mcp.Enum("inbound", "outbound")),
+		mcp.WithString("traversal_scope", mcp.Description("artifact|source|global edge expansion scope"), mcp.Enum(traversalScopeArtifact, traversalScopeSource, traversalScopeGlobal)),
 		mcp.WithNumber("limit", mcp.Description("Max references")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleFindReferences)
@@ -122,8 +123,9 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("artifact_ref", mcp.Required(), mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
 		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
 		mcp.WithString("node_id", mcp.Required(), mcp.Description("Stable node ID")),
-		mcp.WithString("edge", mcp.Required(), mcp.Description("Edge to traverse"), mcp.Enum("contains", "depends_on", "depends_on_package", "defines_value_of")),
+		mcp.WithString("edge", mcp.Required(), mcp.Description("Edge to traverse"), mcp.Enum("contains", "code.contains", "depends_on", "code.depends_on", "depends_on_package", "code.depends_on_package", "defines_value_of", "code.defines_value_of")),
 		mcp.WithString("direction", mcp.Description("inbound|outbound"), mcp.Enum("inbound", "outbound")),
+		mcp.WithString("traversal_scope", mcp.Description("artifact|source|global edge expansion scope"), mcp.Enum(traversalScopeArtifact, traversalScopeSource, traversalScopeGlobal)),
 		mcp.WithNumber("depth", mcp.Description("Recurse depth (max guardrail)")),
 		mcp.WithNumber("limit", mcp.Description("Max roots")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
@@ -134,6 +136,7 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("artifact_ref", mcp.Required(), mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
 		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
 		mcp.WithString("node_id", mcp.Required(), mcp.Description("Stable node ID")),
+		mcp.WithString("traversal_scope", mcp.Description("artifact|source|global reverse-edge expansion scope"), mcp.Enum(traversalScopeArtifact, traversalScopeSource, traversalScopeGlobal)),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 		mcp.WithNumber("limit", mcp.Description("Max reverse edges")),
 	), s.handleNodeFull)
@@ -734,13 +737,18 @@ func (s *mcpServer) handleFindReferences(ctx context.Context, req mcp.CallToolRe
 	if err != nil {
 		return toolError(err)
 	}
-	snapshot, err := loadActiveSnapshot(ctx, storage, repoRef)
+	metadata, exists, err := graph.loadRepoMetadata(ctx, repoRef)
 	if err != nil {
 		return toolError(err)
 	}
+	if !exists {
+		return toolError(fmt.Errorf("artifact metadata not found for %s", repoRef.String()))
+	}
+	snapshot := activeSnapshotForMetadata(metadata)
 	edge := referenceEdge(nodeType)
 	inbound := direction == "inbound"
-	query := buildFindReferencesQuery(edge, inbound, repoRef, snapshot, nodeID, limit)
+	traversalScope := normalizeTraversalScope(args.TraversalScope, traversalScopeArtifact)
+	query := buildFindReferencesQuery(edge, inbound, repoRef, metadata.SourceID, snapshot, traversalScope, nodeID, limit)
 	raw, err := storage.Query(ctx, query, nil)
 	if err != nil {
 		return toolError(err)
@@ -788,25 +796,27 @@ func (s *mcpServer) handleGraphNav(ctx context.Context, req mcp.CallToolRequest)
 	if err != nil {
 		return toolError(err)
 	}
-	snapshot, err := loadActiveSnapshot(ctx, storage, repoRef)
+	metadata, exists, err := graph.loadRepoMetadata(ctx, repoRef)
 	if err != nil {
 		return toolError(err)
 	}
-	edgeValue := strings.ToLower(strings.TrimSpace(args.Edge))
-	switch edgeValue {
-	case "contains", "depends_on", "depends_on_package", "defines_value_of":
-	default:
-		return toolError(fmt.Errorf("unknown edge %q", edgeValue))
+	if !exists {
+		return toolError(fmt.Errorf("artifact metadata not found for %s", repoRef.String()))
 	}
+	edge, err := normalizeNavEdge(args.Edge)
+	if err != nil {
+		return toolError(err)
+	}
+	snapshot := activeSnapshotForMetadata(metadata)
 	direction := normalizeDirection(args.Direction, "outbound")
 	switch direction {
 	case "inbound", "outbound":
 	default:
 		return toolError(fmt.Errorf("unknown direction %q", direction))
 	}
-	edge := navEdge(edgeValue)
 	inbound := direction == "inbound"
-	query := buildGraphNavQuery(edge, inbound, repoRef, snapshot, nodeID, limit, depth)
+	traversalScope := normalizeTraversalScope(args.TraversalScope, traversalScopeArtifact)
+	query := buildGraphNavQuery(edge, inbound, repoRef, metadata.SourceID, snapshot, traversalScope, nodeID, limit, depth)
 	raw, err := storage.Query(ctx, query, nil)
 	if err != nil {
 		return toolError(err)
@@ -867,7 +877,9 @@ func (s *mcpServer) handleNodeFull(ctx context.Context, req mcp.CallToolRequest)
 	if !exists {
 		return toolError(fmt.Errorf("artifact metadata not found for %s", repoRef.String()))
 	}
-	query := buildNodeFullQuery(repoRef, metadata.CurrentSnapshot, nodeID, limit)
+	snapshot := activeSnapshotForMetadata(metadata)
+	traversalScope := normalizeTraversalScope(args.TraversalScope, traversalScopeArtifact)
+	query := buildNodeFullQuery(repoRef, metadata.SourceID, snapshot, traversalScope, nodeID, limit)
 	raw, err := storage.Query(ctx, query, nil)
 	if err != nil {
 		return toolError(err)
@@ -1036,6 +1048,26 @@ func normalizeDirection(value string, fallback string) string {
 	return value
 }
 
+const (
+	traversalScopeArtifact = "artifact"
+	traversalScopeSource   = "source"
+	traversalScopeGlobal   = "global"
+)
+
+// normalizeTraversalScope maps traversal scopes to a default.
+func normalizeTraversalScope(value string, fallback string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return fallback
+	}
+	switch value {
+	case traversalScopeArtifact, traversalScopeSource, traversalScopeGlobal:
+		return value
+	default:
+		return fallback
+	}
+}
+
 // validateSearchNodeType ensures node_type is one of the supported values.
 func validateSearchNodeType(nodeType string) error {
 	switch strings.ToLower(strings.TrimSpace(nodeType)) {
@@ -1117,17 +1149,19 @@ func dgraphTypeForSearch(nodeType string) string {
 	}
 }
 
-// navEdge maps edge names to predicate names.
-func navEdge(edge string) string {
+// normalizeNavEdge validates edge aliases and returns the canonical predicate name.
+func normalizeNavEdge(edge string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(edge)) {
-	case "contains":
-		return "code.contains"
-	case "depends_on_package":
-		return "code.depends_on_package"
-	case "defines_value_of":
-		return "code.defines_value_of"
+	case "contains", "code.contains":
+		return "code.contains", nil
+	case "depends_on", "code.depends_on":
+		return "code.depends_on", nil
+	case "depends_on_package", "code.depends_on_package":
+		return "code.depends_on_package", nil
+	case "defines_value_of", "code.defines_value_of":
+		return "code.defines_value_of", nil
 	default:
-		return "code.depends_on"
+		return "", fmt.Errorf("unknown edge %q", edge)
 	}
 }
 
@@ -1139,6 +1173,17 @@ func referenceEdge(nodeType string) string {
 	default:
 		return "code.depends_on"
 	}
+}
+
+// activeSnapshotForMetadata returns the best snapshot value for interval-filtered queries.
+func activeSnapshotForMetadata(metadata core.ArtifactMetadata) int64 {
+	if metadata.CurrentSnapshot > 0 {
+		return metadata.CurrentSnapshot
+	}
+	if metadata.IngestSnapshot > 0 {
+		return metadata.IngestSnapshot
+	}
+	return 0
 }
 
 // normalizeKeywordFields validates keyword search field selections.

@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -141,6 +142,14 @@ func TestHandleSearch_HybridFiltersArtifactLeaks(t *testing.T) {
 	if response.Results[0].ArtifactRef != "repo@main" {
 		t.Fatalf("expected repo@main result, got %q", response.Results[0].ArtifactRef)
 	}
+	rawKeyword := string(response.Responses[string(searchSourceKeyword)])
+	rawVector := string(response.Responses[string(searchSourceVector)])
+	if strings.Contains(rawKeyword, "leak-keyword") || strings.Contains(rawKeyword, "other@main") {
+		t.Fatalf("expected keyword raw payload to be filtered, got %s", rawKeyword)
+	}
+	if strings.Contains(rawVector, "leak-vector") || strings.Contains(rawVector, "other@main") {
+		t.Fatalf("expected vector raw payload to be filtered, got %s", rawVector)
+	}
 }
 
 // TestDecodeSearchHitsAny verifies multi-root search decoding.
@@ -173,5 +182,28 @@ func TestSummarizeRaw(t *testing.T) {
 	long := summarizeRaw([]byte("abcdefghijklmnopqrstuvwxyz"), 5)
 	if !strings.HasSuffix(long, "…") {
 		t.Fatalf("expected ellipsis suffix, got %q", long)
+	}
+}
+
+// TestFilterSearchRawByRepoRef verifies raw payload filtering keeps only scoped artifacts.
+func TestFilterSearchRawByRepoRef(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{"data":{"results":[{"id":"in","artifact_ref":"repo@main","branch":"main"},{"id":"out","artifact_ref":"other@main","branch":"main"}]}}`)
+	filtered, err := filterSearchRawByRepoRef(raw, core.ArtifactRef{ArtifactID: "repo", Branch: "main"})
+	if err != nil {
+		t.Fatalf("filterSearchRawByRepoRef: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(filtered, &payload); err != nil {
+		t.Fatalf("unmarshal filtered payload: %v", err)
+	}
+	data := payload["data"].(map[string]any)
+	results := data["results"].([]any)
+	if len(results) != 1 {
+		t.Fatalf("expected one scoped result, got %#v", results)
+	}
+	row := results[0].(map[string]any)
+	if row["id"] != "in" {
+		t.Fatalf("expected in-scope row, got %#v", row)
 	}
 }

@@ -98,6 +98,15 @@ func repoScopeFilter(ref core.ArtifactRef) string {
 	)
 }
 
+// sourceScopeFilter returns a source_id filter clause when source_id is set.
+func sourceScopeFilter(sourceID string) string {
+	sourceID = strings.TrimSpace(sourceID)
+	if sourceID == "" {
+		return ""
+	}
+	return fmt.Sprintf("eq(source_id, %q)", sourceID)
+}
+
 // joinFilterClauses joins non-empty clauses with AND.
 func joinFilterClauses(clauses ...string) string {
 	clean := make([]string, 0, len(clauses))
@@ -161,6 +170,27 @@ func snapshotVersionFilter(snapshot int64) string {
 	return fmt.Sprintf("le(version_start, %d) AND ge(version_end, %d)", snapshot, snapshot)
 }
 
+// rootNodeFilter returns the root-node lookup filter for scoped traversal tools.
+func rootNodeFilter(repoRef core.ArtifactRef, snapshot int64) string {
+	return joinFilterClauses(repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
+}
+
+// traversalFilter returns the edge-expansion filter for refs/nav helpers.
+func traversalFilter(scope string, repoRef core.ArtifactRef, sourceID string, snapshot int64) string {
+	switch normalizeTraversalScope(scope, traversalScopeArtifact) {
+	case traversalScopeSource:
+		filter := joinFilterClauses(sourceScopeFilter(sourceID), repoBranchFilter(repoRef), latestVersionFilter())
+		if strings.TrimSpace(filter) == "" {
+			return rootNodeFilter(repoRef, snapshot)
+		}
+		return filter
+	case traversalScopeGlobal:
+		return latestVersionFilter()
+	default:
+		return rootNodeFilter(repoRef, snapshot)
+	}
+}
+
 // buildRepoListMetadataQuery builds a DQL query listing artifact metadata rows.
 func buildRepoListMetadataQuery(limit int) string {
 	return fmt.Sprintf(`{
@@ -206,6 +236,7 @@ func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int,
     current_snapshot
     ingest_snapshot
     ingest_snapshot_ledger
+    snapshot_descriptors
     last_structural_commit
     last_embedding_commit
     last_enrichment_commit
@@ -342,12 +373,13 @@ func vectorSearchCandidateLimit(limit int, scoped bool) int {
 }
 
 // buildFindReferencesQuery builds a DQL query to find references.
-func buildFindReferencesQuery(edge string, inbound bool, repoRef core.ArtifactRef, snapshot int64, nodeID string, limit int) string {
+func buildFindReferencesQuery(edge string, inbound bool, repoRef core.ArtifactRef, sourceID string, snapshot int64, scope string, nodeID string, limit int) string {
 	target := edge
 	if inbound {
 		target = "~" + edge
 	}
-	filter := joinFilterClauses(repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
+	rootFilter := rootNodeFilter(repoRef, snapshot)
+	edgeFilter := traversalFilter(scope, repoRef, sourceID, snapshot)
 	return fmt.Sprintf(`{
   root(func: eq(id, %q), first: 1) @filter(%s) {
     id
@@ -357,22 +389,24 @@ func buildFindReferencesQuery(edge string, inbound bool, repoRef core.ArtifactRe
       id
       artifact_ref
       branch
+      source_id
       parent_id
       file_path
       block_kind
     }
   }
-}`, nodeID, filter, target, limit, filter)
+}`, nodeID, rootFilter, target, limit, edgeFilter)
 }
 
 // buildGraphNavQuery builds a DQL recurse query for graph navigation.
-func buildGraphNavQuery(edge string, inbound bool, repoRef core.ArtifactRef, snapshot int64, nodeID string, limit int, depth int) string {
+func buildGraphNavQuery(edge string, inbound bool, repoRef core.ArtifactRef, sourceID string, snapshot int64, scope string, nodeID string, limit int, depth int) string {
 	target := edge
 	if inbound {
 		target = "~" + edge
 	}
-	filter := joinFilterClauses(repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
-	target = fmt.Sprintf("%s @filter(%s)", target, filter)
+	rootFilter := rootNodeFilter(repoRef, snapshot)
+	edgeFilter := traversalFilter(scope, repoRef, sourceID, snapshot)
+	target = fmt.Sprintf("%s @filter(%s)", target, edgeFilter)
 	recurseDepth := depth + 1
 	if depth < 1 {
 		recurseDepth = 1
@@ -382,24 +416,26 @@ func buildGraphNavQuery(edge string, inbound bool, repoRef core.ArtifactRef, sna
     id
     artifact_ref
     branch
+    source_id
     parent_id
     file_path
     block_kind
     %s
   }
-}`, nodeID, limit, filter, recurseDepth, target)
+}`, nodeID, limit, rootFilter, recurseDepth, target)
 }
 
 // buildNodeFullQuery builds a DQL query that expands a node and reverse edges.
-func buildNodeFullQuery(repoRef core.ArtifactRef, snapshot int64, nodeID string, limit int) string {
-	filter := joinFilterClauses(repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
+func buildNodeFullQuery(repoRef core.ArtifactRef, sourceID string, snapshot int64, scope string, nodeID string, limit int) string {
+	rootFilter := rootNodeFilter(repoRef, snapshot)
+	edgeFilter := traversalFilter(scope, repoRef, sourceID, snapshot)
 	return fmt.Sprintf(`{
   node(func: eq(id, %q), first: 1) @filter(%s) {
     expand(_all_)
-    defines_value_of: code.defines_value_of (first: %d) @filter(%s) { id artifact_ref branch parent_id file_path block_kind }
-    callers: ~code.depends_on (first: %d) @filter(%s) { id artifact_ref branch parent_id file_path block_kind }
-    callers_pkg: ~code.depends_on_package (first: %d) @filter(%s) { id artifact_ref branch parent_id }
-    contains: ~code.contains (first: %d) @filter(%s) { id artifact_ref branch parent_id file_path block_kind }
+    defines_value_of: code.defines_value_of (first: %d) @filter(%s) { id artifact_ref branch source_id parent_id file_path block_kind }
+    callers: ~code.depends_on (first: %d) @filter(%s) { id artifact_ref branch source_id parent_id file_path block_kind }
+    callers_pkg: ~code.depends_on_package (first: %d) @filter(%s) { id artifact_ref branch source_id parent_id }
+    contains: ~code.contains (first: %d) @filter(%s) { id artifact_ref branch source_id parent_id file_path block_kind }
   }
-}`, nodeID, filter, limit, filter, limit, filter, limit, filter, limit, filter)
+}`, nodeID, rootFilter, limit, edgeFilter, limit, edgeFilter, limit, edgeFilter, limit, edgeFilter)
 }

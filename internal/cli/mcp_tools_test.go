@@ -319,7 +319,11 @@ func TestHandleVectorSearch(t *testing.T) {
 // TestHandleFindReferences verifies reference queries run.
 func TestHandleFindReferences(t *testing.T) {
 	t.Parallel()
-	storage := &stubStorage{queryResponse: []byte(`{"data":{"root":[]}}`)}
+	storage := &stubStorage{
+		queryResponse:      []byte(`{"data":{"root":[]}}`),
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, SourceID: "github.com/acme/repo", CurrentSnapshot: 7},
+		loadRepoMetadataOK: true,
+	}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
@@ -339,6 +343,9 @@ func TestHandleFindReferences(t *testing.T) {
 	if storage.lastQuery == "" {
 		t.Fatalf("expected references query to run")
 	}
+	if !strings.Contains(storage.lastQuery, `@filter(eq(artifact_ref, "repo@main") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
+		t.Fatalf("expected root query to stay artifact-scoped, got %s", storage.lastQuery)
+	}
 	var response map[string]any
 	decodeToolJSON(t, result, &response)
 	if response["graph_ref"] != "local" {
@@ -346,10 +353,43 @@ func TestHandleFindReferences(t *testing.T) {
 	}
 }
 
+// TestHandleFindReferences_SourceTraversalScope verifies refs.find widens edge traversal when requested.
+func TestHandleFindReferences_SourceTraversalScope(t *testing.T) {
+	t.Parallel()
+	storage := &stubStorage{
+		queryResponse:      []byte(`{"data":{"root":[]}}`),
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, SourceID: "github.com/acme/repo", CurrentSnapshot: 7},
+		loadRepoMetadataOK: true,
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"artifact_ref":    "repo@main",
+				"node_id":         "id",
+				"node_type":       "block",
+				"direction":       "inbound",
+				"traversal_scope": "source",
+				"limit":           1,
+			},
+		},
+	}
+	if _, err := server.handleFindReferences(context.Background(), req); err != nil {
+		t.Fatalf("handleFindReferences: %v", err)
+	}
+	if !strings.Contains(storage.lastQuery, `refs: ~code.depends_on (first: 1) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND eq(version_end,`) {
+		t.Fatalf("expected source-scoped traversal, got %s", storage.lastQuery)
+	}
+}
+
 // TestHandleGraphNav verifies graph navigation queries run.
 func TestHandleGraphNav(t *testing.T) {
 	t.Parallel()
-	storage := &stubStorage{queryResponse: []byte(`{"data":{"nav":[]}}`)}
+	storage := &stubStorage{
+		queryResponse:      []byte(`{"data":{"nav":[]}}`),
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, SourceID: "github.com/acme/repo", CurrentSnapshot: 7},
+		loadRepoMetadataOK: true,
+	}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
@@ -380,6 +420,35 @@ func TestHandleGraphNav(t *testing.T) {
 	}
 }
 
+// TestHandleGraphNav_CanonicalEdge verifies canonical predicate names are accepted.
+func TestHandleGraphNav_CanonicalEdge(t *testing.T) {
+	t.Parallel()
+	storage := &stubStorage{
+		queryResponse:      []byte(`{"data":{"nav":[]}}`),
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, SourceID: "github.com/acme/repo", CurrentSnapshot: 7},
+		loadRepoMetadataOK: true,
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"artifact_ref": "repo@main",
+				"node_id":      "id",
+				"edge":         "code.contains",
+				"direction":    "outbound",
+				"depth":        1,
+				"limit":        1,
+			},
+		},
+	}
+	if _, err := server.handleGraphNav(context.Background(), req); err != nil {
+		t.Fatalf("handleGraphNav: %v", err)
+	}
+	if !strings.Contains(storage.lastQuery, "code.contains") {
+		t.Fatalf("expected canonical edge in query, got %s", storage.lastQuery)
+	}
+}
+
 // TestHandleNodeFull verifies node expansion queries run.
 func TestHandleNodeFull(t *testing.T) {
 	t.Parallel()
@@ -392,9 +461,10 @@ func TestHandleNodeFull(t *testing.T) {
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Arguments: map[string]any{
-				"artifact_ref": "repo@main",
-				"node_id":      "id",
-				"limit":        1,
+				"artifact_ref":    "repo@main",
+				"node_id":         "id",
+				"traversal_scope": "global",
+				"limit":           1,
 			},
 		},
 	}
@@ -404,6 +474,9 @@ func TestHandleNodeFull(t *testing.T) {
 	}
 	if storage.lastQuery == "" {
 		t.Fatalf("expected node query to run")
+	}
+	if !strings.Contains(storage.lastQuery, `callers: ~code.depends_on (first: 1) @filter(eq(version_end,`) {
+		t.Fatalf("expected global traversal filter in node_full, got %s", storage.lastQuery)
 	}
 	var response map[string]any
 	decodeToolJSON(t, result, &response)
@@ -492,14 +565,14 @@ func TestToolHelpers(t *testing.T) {
 	if dgraphTypeForSearch("project") != "code.Project" {
 		t.Fatalf("expected project Dgraph type")
 	}
-	if navEdge("contains") != "code.contains" {
-		t.Fatalf("expected contains edge")
+	if edge, err := normalizeNavEdge("contains"); err != nil || edge != "code.contains" {
+		t.Fatalf("normalizeNavEdge contains = %q, %v", edge, err)
 	}
-	if navEdge("depends_on_package") != "code.depends_on_package" {
-		t.Fatalf("expected depends_on_package edge")
+	if edge, err := normalizeNavEdge("code.depends_on_package"); err != nil || edge != "code.depends_on_package" {
+		t.Fatalf("normalizeNavEdge code.depends_on_package = %q, %v", edge, err)
 	}
-	if navEdge("unknown") != "code.depends_on" {
-		t.Fatalf("expected default depends_on edge")
+	if _, err := normalizeNavEdge("unknown"); err == nil {
+		t.Fatalf("expected unknown edge error")
 	}
 }
 
@@ -511,6 +584,34 @@ func TestReferenceEdge(t *testing.T) {
 	}
 	if referenceEdge("block") != "code.depends_on" {
 		t.Fatalf("expected default reference edge")
+	}
+}
+
+// TestActiveSnapshotForMetadata verifies query helpers prefer activated snapshots and fall back to ingest snapshots.
+func TestActiveSnapshotForMetadata(t *testing.T) {
+	t.Parallel()
+	if got := activeSnapshotForMetadata(core.ArtifactMetadata{CurrentSnapshot: 4, IngestSnapshot: 7}); got != 4 {
+		t.Fatalf("activeSnapshotForMetadata current = %d, want 4", got)
+	}
+	if got := activeSnapshotForMetadata(core.ArtifactMetadata{IngestSnapshot: 7}); got != 7 {
+		t.Fatalf("activeSnapshotForMetadata ingest = %d, want 7", got)
+	}
+	if got := activeSnapshotForMetadata(core.ArtifactMetadata{}); got != 0 {
+		t.Fatalf("activeSnapshotForMetadata empty = %d, want 0", got)
+	}
+}
+
+// TestNormalizeTraversalScope verifies unsupported scope values fall back deterministically.
+func TestNormalizeTraversalScope(t *testing.T) {
+	t.Parallel()
+	if got := normalizeTraversalScope("", traversalScopeArtifact); got != traversalScopeArtifact {
+		t.Fatalf("normalizeTraversalScope empty = %q, want artifact", got)
+	}
+	if got := normalizeTraversalScope("source", traversalScopeArtifact); got != traversalScopeSource {
+		t.Fatalf("normalizeTraversalScope source = %q, want source", got)
+	}
+	if got := normalizeTraversalScope("weird", traversalScopeArtifact); got != traversalScopeArtifact {
+		t.Fatalf("normalizeTraversalScope weird = %q, want artifact fallback", got)
 	}
 }
 

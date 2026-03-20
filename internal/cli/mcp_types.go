@@ -67,34 +67,37 @@ type vectorSearchArgs struct {
 
 // findReferencesArgs describes arguments for reference/impact queries.
 type findReferencesArgs struct {
-	GraphRef    string `json:"graph_ref"`    // GraphRef selects a graph registry entry.
-	ArtifactRef string `json:"artifact_ref"` // ArtifactRef scopes the query.
-	Branch      string `json:"branch"`       // Branch overrides the artifact_ref branch when provided.
-	NodeID      string `json:"node_id"`      // NodeID is the stable node identifier.
-	NodeType    string `json:"node_type"`    // NodeType selects block or package edges.
-	Direction   string `json:"direction"`    // Direction selects inbound/outbound edges.
-	Limit       int    `json:"limit"`        // Limit caps returned references.
+	GraphRef       string `json:"graph_ref"`       // GraphRef selects a graph registry entry.
+	ArtifactRef    string `json:"artifact_ref"`    // ArtifactRef scopes the root node lookup.
+	Branch         string `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
+	NodeID         string `json:"node_id"`         // NodeID is the stable node identifier.
+	NodeType       string `json:"node_type"`       // NodeType selects block or package edges.
+	Direction      string `json:"direction"`       // Direction selects inbound/outbound edges.
+	TraversalScope string `json:"traversal_scope"` // TraversalScope selects artifact|source|global edge expansion.
+	Limit          int    `json:"limit"`           // Limit caps returned references.
 }
 
 // graphNavArgs describes arguments for graph navigation queries.
 type graphNavArgs struct {
-	GraphRef    string `json:"graph_ref"`    // GraphRef selects a graph registry entry.
-	ArtifactRef string `json:"artifact_ref"` // ArtifactRef scopes the query.
-	Branch      string `json:"branch"`       // Branch overrides the artifact_ref branch when provided.
-	NodeID      string `json:"node_id"`      // NodeID is the stable node identifier.
-	Edge        string `json:"edge"`         // Edge selects the predicate to traverse.
-	Direction   string `json:"direction"`    // Direction selects inbound/outbound traversal.
-	Depth       int    `json:"depth"`        // Depth caps hop count from the root node.
-	Limit       int    `json:"limit"`        // Limit caps root nodes.
+	GraphRef       string `json:"graph_ref"`       // GraphRef selects a graph registry entry.
+	ArtifactRef    string `json:"artifact_ref"`    // ArtifactRef scopes the root node lookup.
+	Branch         string `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
+	NodeID         string `json:"node_id"`         // NodeID is the stable node identifier.
+	Edge           string `json:"edge"`            // Edge selects the predicate to traverse.
+	Direction      string `json:"direction"`       // Direction selects inbound/outbound traversal.
+	TraversalScope string `json:"traversal_scope"` // TraversalScope selects artifact|source|global edge expansion.
+	Depth          int    `json:"depth"`           // Depth caps hop count from the root node.
+	Limit          int    `json:"limit"`           // Limit caps root nodes.
 }
 
 // nodeFullArgs describes arguments for node expansion.
 type nodeFullArgs struct {
-	GraphRef    string `json:"graph_ref"`    // GraphRef selects a graph registry entry.
-	ArtifactRef string `json:"artifact_ref"` // ArtifactRef scopes the query.
-	Branch      string `json:"branch"`       // Branch overrides the artifact_ref branch when provided.
-	NodeID      string `json:"node_id"`      // NodeID is the stable node identifier.
-	Limit       int    `json:"limit"`        // Limit caps reverse edge expansion.
+	GraphRef       string `json:"graph_ref"`       // GraphRef selects a graph registry entry.
+	ArtifactRef    string `json:"artifact_ref"`    // ArtifactRef scopes the root node lookup.
+	Branch         string `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
+	NodeID         string `json:"node_id"`         // NodeID is the stable node identifier.
+	TraversalScope string `json:"traversal_scope"` // TraversalScope selects artifact|source|global reverse-edge expansion.
+	Limit          int    `json:"limit"`           // Limit caps reverse edge expansion.
 }
 
 // ingestArgs describes arguments for the ingest tool.

@@ -158,14 +158,18 @@ func (s *mcpServer) executeKeywordSearch(
 	if err != nil {
 		return searchExecution{}, err
 	}
-	hits, err := decodeSearchHits(raw, nodeType, searchSourceKeyword, limit)
+	filteredRaw, err := filterSearchRawByRepoRef(raw, repoRef)
+	if err != nil {
+		return searchExecution{}, err
+	}
+	hits, err := decodeSearchHits(filteredRaw, nodeType, searchSourceKeyword, limit)
 	if err != nil {
 		return searchExecution{}, err
 	}
 	hits = filterSearchHitsByRepoRef(hits, repoRef)
 	return searchExecution{
 		Source:        searchSourceKeyword,
-		Raw:           json.RawMessage(raw),
+		Raw:           json.RawMessage(filteredRaw),
 		Hits:          hits,
 		NodeType:      nodeType,
 		KeywordFields: fields,
@@ -236,14 +240,18 @@ func (s *mcpServer) executeVectorSearch(
 			return searchExecution{}, err
 		}
 	}
-	hits, err := decodeSearchHits(raw, nodeType, searchSourceVector, limit)
+	filteredRaw, err := filterSearchRawByRepoRef(raw, repoRef)
+	if err != nil {
+		return searchExecution{}, err
+	}
+	hits, err := decodeSearchHits(filteredRaw, nodeType, searchSourceVector, limit)
 	if err != nil {
 		return searchExecution{}, err
 	}
 	hits = filterSearchHitsByRepoRef(hits, repoRef)
 	return searchExecution{
 		Source:      searchSourceVector,
-		Raw:         json.RawMessage(raw),
+		Raw:         json.RawMessage(filteredRaw),
 		Hits:        hits,
 		NodeType:    nodeType,
 		VectorField: field,
@@ -277,6 +285,72 @@ func matchesSearchRepoRef(node searchNode, repoRef core.ArtifactRef) bool {
 		return true
 	}
 	return strings.TrimSpace(node.Branch) == "" || strings.TrimSpace(node.Branch) == strings.TrimSpace(repoRef.Branch)
+}
+
+// filterSearchRawByRepoRef strips leaked artifact rows from returned raw payloads.
+func filterSearchRawByRepoRef(raw []byte, repoRef core.ArtifactRef) ([]byte, error) {
+	if len(raw) == 0 || strings.TrimSpace(repoRef.ArtifactID) == "" {
+		return raw, nil
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("decode search raw payload: %w", err)
+	}
+	for _, container := range []map[string]any{payload, nestedMap(payload, "data")} {
+		if container == nil {
+			continue
+		}
+		for _, key := range []string{"results", "blocks", "packages", "projects"} {
+			container[key] = filterSearchNodeList(container[key], repoRef)
+		}
+	}
+	filtered, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("encode search raw payload: %w", err)
+	}
+	return filtered, nil
+}
+
+// nestedMap returns a nested object when it exists and is a JSON object.
+func nestedMap(payload map[string]any, key string) map[string]any {
+	if payload == nil {
+		return nil
+	}
+	nested, _ := payload[key].(map[string]any)
+	return nested
+}
+
+// filterSearchNodeList removes leaked rows from a decoded search-node array.
+func filterSearchNodeList(value any, repoRef core.ArtifactRef) any {
+	nodes, ok := value.([]any)
+	if !ok {
+		return value
+	}
+	filtered := make([]any, 0, len(nodes))
+	for _, item := range nodes {
+		nodeMap, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		node := searchNode{
+			ArtifactRef: stringAnyField(nodeMap, "artifact_ref"),
+			Branch:      stringAnyField(nodeMap, "branch"),
+		}
+		if !matchesSearchRepoRef(node, repoRef) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered
+}
+
+// stringAnyField returns one string field from a decoded generic JSON object.
+func stringAnyField(fields map[string]any, key string) string {
+	if fields == nil {
+		return ""
+	}
+	value, _ := fields[key].(string)
+	return strings.TrimSpace(value)
 }
 
 // decodeSearchHits decodes Dgraph search responses into ranked hits.

@@ -34,7 +34,7 @@ func TestSnapshotVersionFilter(t *testing.T) {
 func TestBuildGraphNavQuery_Depth(t *testing.T) {
 	t.Parallel()
 	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
-	query := buildGraphNavQuery("code.depends_on", false, repoRef, 7, "node", 5, 1)
+	query := buildGraphNavQuery("code.depends_on", false, repoRef, "github.com/acme/repo", 7, traversalScopeArtifact, "node", 5, 1)
 	if !strings.Contains(query, "depth: 2") {
 		t.Fatalf("expected recurse depth 2, got %s", query)
 	}
@@ -50,7 +50,7 @@ func TestBuildGraphNavQuery_Depth(t *testing.T) {
 func TestBuildNodeFullQuery_IncludesDefinesValueOf(t *testing.T) {
 	t.Parallel()
 	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
-	query := buildNodeFullQuery(repoRef, 7, "node", 3)
+	query := buildNodeFullQuery(repoRef, "github.com/acme/repo", 7, traversalScopeArtifact, "node", 3)
 	if !strings.Contains(query, "defines_value_of") {
 		t.Fatalf("expected defines_value_of in query, got %s", query)
 	}
@@ -59,6 +59,42 @@ func TestBuildNodeFullQuery_IncludesDefinesValueOf(t *testing.T) {
 	}
 	if !strings.Contains(query, `eq(branch, "main")`) {
 		t.Fatalf("expected artifact_ref filter, got %s", query)
+	}
+}
+
+// TestBuildFindReferencesQuery_SourceTraversalScope verifies source-scoped refs widen traversal but keep root scoping.
+func TestBuildFindReferencesQuery_SourceTraversalScope(t *testing.T) {
+	t.Parallel()
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
+	query := buildFindReferencesQuery("code.depends_on", true, repoRef, "github.com/acme/repo", 7, traversalScopeSource, "node", 3)
+	if !strings.Contains(query, `root(func: eq(id, "node"), first: 1) @filter(eq(artifact_ref, "repo@main") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
+		t.Fatalf("expected root artifact filter, got %s", query)
+	}
+	if !strings.Contains(query, `refs: ~code.depends_on (first: 3) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND eq(version_end,`) {
+		t.Fatalf("expected source traversal filter, got %s", query)
+	}
+}
+
+// TestBuildGraphNavQuery_GlobalTraversalScope verifies global traversal drops artifact filters from edge expansion.
+func TestBuildGraphNavQuery_GlobalTraversalScope(t *testing.T) {
+	t.Parallel()
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
+	query := buildGraphNavQuery("code.contains", false, repoRef, "github.com/acme/repo", 7, traversalScopeGlobal, "node", 5, 1)
+	if strings.Contains(query, `code.contains @filter(eq(artifact_ref, "repo@main")`) {
+		t.Fatalf("expected global traversal to avoid artifact-scoped edge filtering, got %s", query)
+	}
+	if !strings.Contains(query, `code.contains @filter(eq(version_end,`) {
+		t.Fatalf("expected global traversal to use latest-version filter, got %s", query)
+	}
+}
+
+// TestBuildNodeFullQuery_SourceTraversalScope verifies reverse edges honor source-scoped traversal.
+func TestBuildNodeFullQuery_SourceTraversalScope(t *testing.T) {
+	t.Parallel()
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
+	query := buildNodeFullQuery(repoRef, "github.com/acme/repo", 7, traversalScopeSource, "node", 3)
+	if !strings.Contains(query, `callers_pkg: ~code.depends_on_package (first: 3) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND eq(version_end,`) {
+		t.Fatalf("expected source-scoped callers_pkg filter, got %s", query)
 	}
 }
 
@@ -78,6 +114,9 @@ func TestBuildRepoOverviewQuery_Metadata(t *testing.T) {
 	}
 	if !strings.Contains(query, "module_version") {
 		t.Fatalf("expected module_version field, got %s", query)
+	}
+	if !strings.Contains(query, "snapshot_descriptors") {
+		t.Fatalf("expected snapshot_descriptors field, got %s", query)
 	}
 }
 
