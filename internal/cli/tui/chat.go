@@ -1648,7 +1648,9 @@ func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[stri
 		}
 	}
 	if errValue := compactIdentityValue(entry.Fields, "err"); errValue != "" {
-		parts = append(parts, renderCompactProcessLogMetaToken("err", shortCompactValue(errValue, 48)))
+		if !strings.EqualFold(strings.TrimSpace(entry.Stem), "gopls exited") || strings.TrimSpace(errValue) != "<nil>" {
+			parts = append(parts, renderCompactProcessLogMetaToken("err", shortCompactValue(errValue, 48)))
+		}
 		seen["err"] = struct{}{}
 	}
 	extraCount := 0

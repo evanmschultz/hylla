@@ -609,6 +609,27 @@ func TestCompactProcessLogLine_MCPMetadata(t *testing.T) {
 	}
 }
 
+// TestCompactProcessLogLine_GoplsExitedNilErrorHidden verifies compact mode hides the noisy nil error on clean gopls shutdown.
+func TestCompactProcessLogLine_GoplsExitedNilErrorHidden(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:07-07:00 DEBU inspect-01: gopls exited artifact_id=github.com/evanmschultz/hylla-fixture-go err=<nil>`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"DEBU",
+		"inspect-01",
+		"hylla-fixture-go",
+		"gopls exited",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "err=<nil>") {
+		t.Fatalf("expected compact gopls exit line to hide err=<nil>, got %q", got)
+	}
+}
+
 // TestCompactProcessLogLine_IngestIdentityAndSourceTarget verifies ingest compact mode prefers artifact/ref identity and tail-preserved source metadata.
 func TestCompactProcessLogLine_IngestIdentityAndSourceTarget(t *testing.T) {
 	t.Parallel()

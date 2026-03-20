@@ -203,9 +203,9 @@ func TestMCP_LiveEmbeddings_VectorSearch_SharedGraphScopesArtifacts(t *testing.T
 		{subdir: "x/clock", queryText: xClockSentinelToken, idPrefix: "/pkg/frozen/"},
 	}
 	type ingestedModule struct {
-		repoRef    core.ArtifactRef
-		queryText  string
-		idPrefix   string
+		repoRef   core.ArtifactRef
+		queryText string
+		idPrefix  string
 	}
 	ingested := make([]ingestedModule, 0, len(modules))
 	for _, module := range modules {
