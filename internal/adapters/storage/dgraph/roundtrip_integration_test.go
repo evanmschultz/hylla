@@ -42,6 +42,10 @@ func TestStorage_RoundTrip_MetadataStructuralAndEnrichment(t *testing.T) {
 		SnapshotLedger:       []core.SnapshotEntry{{VersionInt: versionOne, Commit: "c1", Timestamp: now.Unix()}, {VersionInt: versionThree, Commit: "c3", Timestamp: now.Add(time.Minute).Unix()}},
 		IngestSnapshot:       versionThree,
 		IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: versionOne, Commit: "c1", Timestamp: now.Unix()}, {VersionInt: versionThree, Commit: "c3", Timestamp: now.Add(time.Minute).Unix()}},
+		SnapshotDescriptors: []core.SnapshotDescriptorEntry{
+			{VersionInt: versionOne, Commit: "c1", LatestTag: "v0.1.0", LatestRelease: "v0.1.0", ModuleVersion: "v0.1.0", GitDescribe: "v0.1.0-0-gc1", Timestamp: now.Unix()},
+			{VersionInt: versionThree, Commit: "c3", LatestTag: "v0.3.0", LatestRelease: "v0.3.0", ModuleVersion: "v0.3.0", GitDescribe: "v0.3.0-0-gc3", Timestamp: now.Add(time.Minute).Unix()},
+		},
 		LastProcessedCommit:  "c3",
 		TargetCommit:         "c3",
 		LastProcessedTag:     "v0.3.0",
@@ -102,6 +106,9 @@ func TestStorage_RoundTrip_MetadataStructuralAndEnrichment(t *testing.T) {
 	}
 	if loadedMetadata.SourceID != metadata.SourceID || loadedMetadata.ArtifactKind != metadata.ArtifactKind || loadedMetadata.CurrentSnapshot != versionThree {
 		t.Fatalf("LoadArtifactMetadata() = %#v", loadedMetadata)
+	}
+	if len(loadedMetadata.SnapshotDescriptors) != 2 {
+		t.Fatalf("expected snapshot descriptors to round-trip, got %#v", loadedMetadata.SnapshotDescriptors)
 	}
 
 	loadedIndex, ok, err := storage.LoadArtifactIndex(ctx, ref.ArtifactID)

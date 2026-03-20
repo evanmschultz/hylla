@@ -79,6 +79,12 @@ func updateRepoIngestMetadata(ctx context.Context, storage ports.StoragePort, re
 	if update.LedgerEntry != nil {
 		metadata.IngestSnapshotLedger = upsertSnapshotLedger(metadata.IngestSnapshotLedger, *update.LedgerEntry)
 	}
+	if descriptor, ok := snapshotDescriptorFromUpdate(update); ok {
+		metadata.SnapshotDescriptors = upsertSnapshotDescriptors(metadata.SnapshotDescriptors, descriptor)
+		if shouldPromoteIngestDescriptor(metadata, update.Snapshot) {
+			metadata = applySnapshotDescriptor(metadata, descriptor)
+		}
+	}
 	if strings.TrimSpace(update.LastStructuralCommit) != "" {
 		metadata.LastStructuralCommit = strings.TrimSpace(update.LastStructuralCommit)
 	}
@@ -87,18 +93,6 @@ func updateRepoIngestMetadata(ctx context.Context, storage ports.StoragePort, re
 	}
 	if strings.TrimSpace(update.LastEnrichmentCommit) != "" {
 		metadata.LastEnrichmentCommit = strings.TrimSpace(update.LastEnrichmentCommit)
-	}
-	if strings.TrimSpace(update.LatestTag) != "" {
-		metadata.LatestTag = strings.TrimSpace(update.LatestTag)
-	}
-	if strings.TrimSpace(update.LatestRelease) != "" {
-		metadata.LatestRelease = strings.TrimSpace(update.LatestRelease)
-	}
-	if strings.TrimSpace(update.ModuleVersion) != "" {
-		metadata.ModuleVersion = strings.TrimSpace(update.ModuleVersion)
-	}
-	if strings.TrimSpace(update.GitDescribe) != "" {
-		metadata.GitDescribe = strings.TrimSpace(update.GitDescribe)
 	}
 	if err := storage.UpsertArtifactMetadata(ctx, metadata); err != nil {
 		return core.ArtifactMetadata{}, err
@@ -207,4 +201,90 @@ func upsertSnapshotLedger(ledger []core.SnapshotEntry, entry core.SnapshotEntry)
 		return ledger[i].Timestamp < ledger[j].Timestamp
 	})
 	return ledger
+}
+
+// snapshotDescriptorFromUpdate builds a descriptor tuple when ingest metadata includes descriptive fields.
+func snapshotDescriptorFromUpdate(update repoIngestUpdate) (core.SnapshotDescriptorEntry, bool) {
+	descriptor := core.SnapshotDescriptorEntry{
+		VersionInt:    update.Snapshot,
+		Commit:        snapshotDescriptorCommit(update),
+		LatestTag:     strings.TrimSpace(update.LatestTag),
+		LatestRelease: strings.TrimSpace(update.LatestRelease),
+		ModuleVersion: strings.TrimSpace(update.ModuleVersion),
+		GitDescribe:   strings.TrimSpace(update.GitDescribe),
+	}
+	if descriptor.VersionInt <= 0 || descriptor.Commit == "" {
+		return core.SnapshotDescriptorEntry{}, false
+	}
+	if descriptor.LatestTag == "" && descriptor.LatestRelease == "" && descriptor.ModuleVersion == "" && descriptor.GitDescribe == "" {
+		return core.SnapshotDescriptorEntry{}, false
+	}
+	descriptor.Timestamp = time.Now().UTC().Unix()
+	return descriptor, true
+}
+
+// snapshotDescriptorCommit resolves the descriptive tuple commit for any ingest mode.
+func snapshotDescriptorCommit(update repoIngestUpdate) string {
+	if update.LedgerEntry != nil {
+		if trimmed := strings.TrimSpace(update.LedgerEntry.Commit); trimmed != "" {
+			return trimmed
+		}
+	}
+	for _, candidate := range []string{update.LastStructuralCommit, update.LastEmbeddingCommit, update.LastEnrichmentCommit} {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// upsertSnapshotDescriptors inserts or updates a per-snapshot descriptive tuple.
+func upsertSnapshotDescriptors(entries []core.SnapshotDescriptorEntry, entry core.SnapshotDescriptorEntry) []core.SnapshotDescriptorEntry {
+	entry.Commit = strings.TrimSpace(entry.Commit)
+	if entry.VersionInt <= 0 || entry.Commit == "" {
+		return entries
+	}
+	if entry.Timestamp == 0 {
+		entry.Timestamp = time.Now().UTC().Unix()
+	}
+	for i := range entries {
+		if entries[i].VersionInt == entry.VersionInt {
+			entries[i] = entry
+			sort.SliceStable(entries, func(left, right int) bool {
+				if entries[left].VersionInt != entries[right].VersionInt {
+					return entries[left].VersionInt < entries[right].VersionInt
+				}
+				return entries[left].Timestamp < entries[right].Timestamp
+			})
+			return entries
+		}
+	}
+	entries = append(entries, entry)
+	sort.SliceStable(entries, func(left, right int) bool {
+		if entries[left].VersionInt != entries[right].VersionInt {
+			return entries[left].VersionInt < entries[right].VersionInt
+		}
+		return entries[left].Timestamp < entries[right].Timestamp
+	})
+	return entries
+}
+
+// shouldPromoteIngestDescriptor reports whether ingest-time metadata should become branch-facing metadata.
+func shouldPromoteIngestDescriptor(metadata core.ArtifactMetadata, snapshot int64) bool {
+	if snapshot <= 0 {
+		return false
+	}
+	if metadata.CurrentSnapshot == 0 {
+		return true
+	}
+	return metadata.CurrentSnapshot == snapshot
+}
+
+// applySnapshotDescriptor copies a stored descriptor into branch-facing metadata fields.
+func applySnapshotDescriptor(metadata core.ArtifactMetadata, descriptor core.SnapshotDescriptorEntry) core.ArtifactMetadata {
+	metadata.LatestTag = descriptor.LatestTag
+	metadata.LatestRelease = descriptor.LatestRelease
+	metadata.ModuleVersion = descriptor.ModuleVersion
+	metadata.GitDescribe = descriptor.GitDescribe
+	return metadata
 }

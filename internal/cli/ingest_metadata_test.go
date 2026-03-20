@@ -35,6 +35,12 @@ func TestUpdateRepoIngestMetadata(t *testing.T) {
 	if len(meta.IngestSnapshotLedger) != 1 {
 		t.Fatalf("expected ingest ledger entry")
 	}
+	if len(meta.SnapshotDescriptors) != 1 {
+		t.Fatalf("expected snapshot descriptor entry")
+	}
+	if meta.SnapshotDescriptors[0].VersionInt != 2 || meta.SnapshotDescriptors[0].Commit != "abc123" {
+		t.Fatalf("unexpected snapshot descriptor: %+v", meta.SnapshotDescriptors[0])
+	}
 	if storage.upsertRepoMetadata.LastStructuralCommit != "abc123" {
 		t.Fatalf("expected last structural commit to be stored")
 	}
@@ -49,6 +55,54 @@ func TestUpdateRepoIngestMetadata(t *testing.T) {
 	}
 	if storage.upsertRepoMetadata.GitDescribe != "v1.2.3-1-gabc1234" {
 		t.Fatalf("expected git describe to be stored")
+	}
+}
+
+// TestUpdateRepoIngestMetadata_BackfillPreservesCurrentDescriptor verifies historical ingests do not clobber active branch metadata.
+func TestUpdateRepoIngestMetadata_BackfillPreservesCurrentDescriptor(t *testing.T) {
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
+	storage := &stubStorage{
+		loadRepoMetadata: core.ArtifactMetadata{
+			ArtifactRef:     repoRef,
+			CurrentSnapshot: 3,
+			LatestTag:       "v0.3.0",
+			LatestRelease:   "v0.3.0",
+			ModuleVersion:   "v0.3.0",
+			GitDescribe:     "v0.3.0-0-gcurrent",
+			SnapshotDescriptors: []core.SnapshotDescriptorEntry{
+				{VersionInt: 3, Commit: "current", LatestTag: "v0.3.0", LatestRelease: "v0.3.0", ModuleVersion: "v0.3.0", GitDescribe: "v0.3.0-0-gcurrent", Timestamp: 3},
+			},
+		},
+		loadRepoMetadataOK: true,
+	}
+
+	_, err := updateRepoIngestMetadata(context.Background(), storage, repoRef, repoIngestUpdate{
+		Snapshot:             2,
+		LedgerEntry:          &core.SnapshotEntry{VersionInt: 2, Commit: "old"},
+		LastStructuralCommit: "old",
+		LatestTag:            "v0.1.0",
+		LatestRelease:        "v0.1.0",
+		ModuleVersion:        "v0.1.0",
+		GitDescribe:          "v0.1.0-0-gold",
+	})
+	if err != nil {
+		t.Fatalf("updateRepoIngestMetadata: %v", err)
+	}
+
+	if storage.upsertRepoMetadata.LatestTag != "v0.3.0" {
+		t.Fatalf("latest tag = %q, want active tag v0.3.0", storage.upsertRepoMetadata.LatestTag)
+	}
+	if storage.upsertRepoMetadata.ModuleVersion != "v0.3.0" {
+		t.Fatalf("module version = %q, want active version v0.3.0", storage.upsertRepoMetadata.ModuleVersion)
+	}
+	if storage.upsertRepoMetadata.GitDescribe != "v0.3.0-0-gcurrent" {
+		t.Fatalf("git describe = %q, want active describe v0.3.0-0-gcurrent", storage.upsertRepoMetadata.GitDescribe)
+	}
+	if len(storage.upsertRepoMetadata.SnapshotDescriptors) != 2 {
+		t.Fatalf("expected two snapshot descriptors, got %d", len(storage.upsertRepoMetadata.SnapshotDescriptors))
+	}
+	if storage.upsertRepoMetadata.SnapshotDescriptors[0].VersionInt != 2 {
+		t.Fatalf("expected backfill descriptor to be recorded, got %+v", storage.upsertRepoMetadata.SnapshotDescriptors)
 	}
 }
 

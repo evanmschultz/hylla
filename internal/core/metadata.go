@@ -10,41 +10,53 @@ type SnapshotEntry struct {
 	Timestamp  int64  `json:"timestamp"`   // Timestamp is the UNIX timestamp when the snapshot was activated.
 }
 
+// SnapshotDescriptorEntry captures descriptive metadata observed for one ingested snapshot.
+type SnapshotDescriptorEntry struct {
+	VersionInt    int64  `json:"version_int"`    // VersionInt is the snapshot/version number recorded.
+	Commit        string `json:"commit"`         // Commit is the git commit hash associated with the snapshot.
+	LatestTag     string `json:"latest_tag"`     // LatestTag is the latest reachable tag observed for the snapshot.
+	LatestRelease string `json:"latest_release"` // LatestRelease is the latest release tag observed for the snapshot.
+	ModuleVersion string `json:"module_version"` // ModuleVersion is the module version observed for the snapshot.
+	GitDescribe   string `json:"git_describe"`   // GitDescribe is the git describe output observed for the snapshot.
+	Timestamp     int64  `json:"timestamp"`      // Timestamp is the UNIX timestamp when the tuple was recorded.
+}
+
 // ArtifactMetadata captures activation state for a repo branch.
 type ArtifactMetadata struct {
-	SourceID             string           // SourceID identifies the source container for this artifact.
-	SourceKind           SourceKind       // SourceKind identifies the source container type.
-	SourceURL            string           // SourceURL records the canonical clone/browse URL when known.
-	ArtifactRef          ArtifactRef      // ArtifactRef scopes metadata to an artifact branch.
-	ArtifactKind         ArtifactKind     // ArtifactKind identifies the versioned/importable unit type.
-	Language             Language         // Language identifies the primary source language for the artifact.
-	ArtifactSubpath      string           // ArtifactSubpath records the artifact directory relative to the source root.
-	CurrentSnapshot      int64            // CurrentSnapshot is the latest activated snapshot number.
-	SnapshotLedger       []SnapshotEntry  // SnapshotLedger records activated snapshots in order.
-	IngestSnapshot       int64            // IngestSnapshot is the latest structural ingest snapshot number.
-	IngestSnapshotLedger []SnapshotEntry  // IngestSnapshotLedger records structural ingest snapshots in order.
-	LastProcessedCommit  string           // LastProcessedCommit is the last commit activated for this branch.
-	TargetCommit         string           // TargetCommit is the commit currently targeted for activation.
-	LastProcessedTag     string           // LastProcessedTag is the last tag activated for this branch, when applicable.
-	LastStructuralCommit string           // LastStructuralCommit is the latest commit ingested structurally.
-	LastEmbeddingCommit  string           // LastEmbeddingCommit is the latest commit ingested for embeddings-only.
-	LastEnrichmentCommit string           // LastEnrichmentCommit is the latest commit ingested for full enrichment.
-	LatestTag            string           // LatestTag is the latest reachable release tag at ingest time.
-	LatestRelease        string           // LatestRelease is the latest GitHub release tag at ingest time.
-	ModuleVersion        string           // ModuleVersion is the Go module version for the ingested commit.
-	GitDescribe          string           // GitDescribe is the git describe output for the ingested commit.
-	ProcessedAt          time.Time        // ProcessedAt is the timestamp of the last activation.
-	IngestVersion        string           // IngestVersion records the ingest pipeline version.
-	SchemaRev            string           // SchemaRev records the schema revision used during ingest.
-	EnrichmentModels     string           // EnrichmentModels records summary model selections as JSON.
-	EmbeddingModel       string           // EmbeddingModel records the embedding model selection.
-	EnrichmentMode       string           // EnrichmentMode selects structural_only|embeddings_only|full_enrichment.
-	SummaryAvailable     bool             // SummaryAvailable reports whether summaries exist for this artifact_ref.
-	EmbeddingMode        string           // EmbeddingMode reports the embedding mode used for this artifact_ref.
-	EnrichmentStatus     EnrichmentStatus // EnrichmentStatus reports the latest enrichment lifecycle state.
-	EnrichmentError      string           // EnrichmentError records the last enrichment failure message.
-	EnrichmentStartedAt  time.Time        // EnrichmentStartedAt marks when the latest enrichment run began.
-	EnrichmentEndedAt    time.Time        // EnrichmentEndedAt marks when the latest enrichment run ended.
+	SourceID             string                    // SourceID identifies the source container for this artifact.
+	SourceKind           SourceKind                // SourceKind identifies the source container type.
+	SourceURL            string                    // SourceURL records the canonical clone/browse URL when known.
+	ArtifactRef          ArtifactRef               // ArtifactRef scopes metadata to an artifact branch.
+	ArtifactKind         ArtifactKind              // ArtifactKind identifies the versioned/importable unit type.
+	Language             Language                  // Language identifies the primary source language for the artifact.
+	ArtifactSubpath      string                    // ArtifactSubpath records the artifact directory relative to the source root.
+	CurrentSnapshot      int64                     // CurrentSnapshot is the latest activated snapshot number.
+	SnapshotLedger       []SnapshotEntry           // SnapshotLedger records activated snapshots in order.
+	IngestSnapshot       int64                     // IngestSnapshot is the latest structural ingest snapshot number.
+	IngestSnapshotLedger []SnapshotEntry           // IngestSnapshotLedger records structural ingest snapshots in order.
+	SnapshotDescriptors  []SnapshotDescriptorEntry // SnapshotDescriptors records per-snapshot descriptive tuples captured during ingest.
+	LastProcessedCommit  string                    // LastProcessedCommit is the last commit activated for this branch.
+	TargetCommit         string                    // TargetCommit is the commit currently targeted for activation.
+	LastProcessedTag     string                    // LastProcessedTag is the last tag activated for this branch, when applicable.
+	LastStructuralCommit string                    // LastStructuralCommit is the latest commit ingested structurally.
+	LastEmbeddingCommit  string                    // LastEmbeddingCommit is the latest commit ingested for embeddings-only.
+	LastEnrichmentCommit string                    // LastEnrichmentCommit is the latest commit ingested for full enrichment.
+	LatestTag            string                    // LatestTag is the latest reachable release tag at ingest time.
+	LatestRelease        string                    // LatestRelease is the latest GitHub release tag at ingest time.
+	ModuleVersion        string                    // ModuleVersion is the Go module version for the ingested commit.
+	GitDescribe          string                    // GitDescribe is the git describe output for the ingested commit.
+	ProcessedAt          time.Time                 // ProcessedAt is the timestamp of the last activation.
+	IngestVersion        string                    // IngestVersion records the ingest pipeline version.
+	SchemaRev            string                    // SchemaRev records the schema revision used during ingest.
+	EnrichmentModels     string                    // EnrichmentModels records summary model selections as JSON.
+	EmbeddingModel       string                    // EmbeddingModel records the embedding model selection.
+	EnrichmentMode       string                    // EnrichmentMode selects structural_only|embeddings_only|full_enrichment.
+	SummaryAvailable     bool                      // SummaryAvailable reports whether summaries exist for this artifact_ref.
+	EmbeddingMode        string                    // EmbeddingMode reports the embedding mode used for this artifact_ref.
+	EnrichmentStatus     EnrichmentStatus          // EnrichmentStatus reports the latest enrichment lifecycle state.
+	EnrichmentError      string                    // EnrichmentError records the last enrichment failure message.
+	EnrichmentStartedAt  time.Time                 // EnrichmentStartedAt marks when the latest enrichment run began.
+	EnrichmentEndedAt    time.Time                 // EnrichmentEndedAt marks when the latest enrichment run ended.
 }
 
 // ArtifactIndexBranch captures the activation index for a single branch.

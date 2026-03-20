@@ -48,6 +48,7 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 			enrichment_mode
 			ingest_snapshot
 			ingest_snapshot_ledger
+			snapshot_descriptors
 			last_structural_commit
 			last_embedding_commit
 			last_enrichment_commit
@@ -88,6 +89,7 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 			SchemaRev            string `json:"schema_rev"`
 			IngestSnapshot       int64  `json:"ingest_snapshot"`
 			IngestSnapshotLedger string `json:"ingest_snapshot_ledger"`
+			SnapshotDescriptors  string `json:"snapshot_descriptors"`
 			LastStructuralCommit string `json:"last_structural_commit"`
 			LastEmbeddingCommit  string `json:"last_embedding_commit"`
 			LastEnrichmentCommit string `json:"last_enrichment_commit"`
@@ -123,6 +125,12 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 	if strings.TrimSpace(node.IngestSnapshotLedger) != "" {
 		if err := json.Unmarshal([]byte(node.IngestSnapshotLedger), &ingestLedger); err != nil {
 			return core.ArtifactMetadata{}, false, fmt.Errorf("decode ingest snapshot ledger: %w", err)
+		}
+	}
+	snapshotDescriptors := make([]core.SnapshotDescriptorEntry, 0)
+	if strings.TrimSpace(node.SnapshotDescriptors) != "" {
+		if err := json.Unmarshal([]byte(node.SnapshotDescriptors), &snapshotDescriptors); err != nil {
+			return core.ArtifactMetadata{}, false, fmt.Errorf("decode snapshot descriptors: %w", err)
 		}
 	}
 	processedAt := time.Time{}
@@ -161,6 +169,7 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 		SchemaRev:            node.SchemaRev,
 		IngestSnapshot:       node.IngestSnapshot,
 		IngestSnapshotLedger: ingestLedger,
+		SnapshotDescriptors:  snapshotDescriptors,
 		LastStructuralCommit: node.LastStructuralCommit,
 		LastEmbeddingCommit:  node.LastEmbeddingCommit,
 		LastEnrichmentCommit: node.LastEnrichmentCommit,
@@ -220,6 +229,10 @@ func (s *Storage) UpsertArtifactMetadata(ctx context.Context, metadata core.Arti
 	if err != nil {
 		return fmt.Errorf("marshal ingest snapshot ledger: %w", err)
 	}
+	descriptorRaw, err := json.Marshal(metadata.SnapshotDescriptors)
+	if err != nil {
+		return fmt.Errorf("marshal snapshot descriptors: %w", err)
+	}
 	builder := &strings.Builder{}
 	deleteBuilder := &strings.Builder{}
 	writeType(builder, subject, "artifact.Metadata")
@@ -235,6 +248,7 @@ func (s *Storage) UpsertArtifactMetadata(ctx context.Context, metadata core.Arti
 	writeString(builder, subject, "snapshot_ledger", string(ledgerRaw))
 	writeInt(builder, subject, "ingest_snapshot", metadata.IngestSnapshot)
 	writeString(builder, subject, "ingest_snapshot_ledger", string(ingestLedgerRaw))
+	writeString(builder, subject, "snapshot_descriptors", string(descriptorRaw))
 	writeOptionalMetadataString(builder, deleteBuilder, subject, "last_processed_commit", metadata.LastProcessedCommit)
 	writeOptionalMetadataString(builder, deleteBuilder, subject, "target_commit", metadata.TargetCommit)
 	writeOptionalMetadataString(builder, deleteBuilder, subject, "last_processed_tag", metadata.LastProcessedTag)

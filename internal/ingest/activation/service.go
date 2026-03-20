@@ -92,6 +92,7 @@ func (s *Service) Activate(ctx context.Context, req ActivateRequest) error {
 		Commit:     targetCommit,
 		Timestamp:  now.Unix(),
 	})
+	metadata = promoteSnapshotDescriptor(metadata, req.VersionStart, targetCommit)
 	if err := s.storage.UpsertArtifactMetadata(ctx, metadata); err != nil {
 		return err
 	}
@@ -253,6 +254,24 @@ func upsertSnapshotEntry(entries []core.SnapshotEntry, entry core.SnapshotEntry)
 		}
 	}
 	return append(entries, entry)
+}
+
+// promoteSnapshotDescriptor restores branch-facing descriptive metadata for the activated snapshot.
+func promoteSnapshotDescriptor(metadata core.ArtifactMetadata, versionStart int64, targetCommit string) core.ArtifactMetadata {
+	for _, descriptor := range metadata.SnapshotDescriptors {
+		if descriptor.VersionInt != versionStart {
+			continue
+		}
+		if strings.TrimSpace(targetCommit) != "" && strings.TrimSpace(descriptor.Commit) != "" && strings.TrimSpace(descriptor.Commit) != strings.TrimSpace(targetCommit) {
+			continue
+		}
+		metadata.LatestTag = descriptor.LatestTag
+		metadata.LatestRelease = descriptor.LatestRelease
+		metadata.ModuleVersion = descriptor.ModuleVersion
+		metadata.GitDescribe = descriptor.GitDescribe
+		return metadata
+	}
+	return metadata
 }
 
 // upsertBranchIndex updates or inserts a branch entry in the repo index.

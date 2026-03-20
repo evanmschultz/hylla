@@ -52,6 +52,10 @@ func testMetadata(ref core.ArtifactRef, snapshot int64, commit string, when time
 		SnapshotLedger:       []core.SnapshotEntry{{VersionInt: 8, Commit: "c8", Timestamp: when.Add(-time.Hour).Unix()}, {VersionInt: snapshot, Commit: commit, Timestamp: when.Unix()}},
 		IngestSnapshot:       snapshot,
 		IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 8, Commit: "c8", Timestamp: when.Add(-time.Hour).Unix()}, {VersionInt: snapshot, Commit: commit, Timestamp: when.Unix()}},
+		SnapshotDescriptors: []core.SnapshotDescriptorEntry{
+			{VersionInt: 8, Commit: "c8", LatestTag: "mod/v1.2.2", LatestRelease: "mod/v1.2.2", ModuleVersion: "mod/v1.2.2", GitDescribe: "mod/v1.2.2-0-gc8", Timestamp: when.Add(-time.Hour).Unix()},
+			{VersionInt: snapshot, Commit: commit, LatestTag: "mod/v1.2.3", LatestRelease: "mod/v1.2.3", ModuleVersion: "mod/v1.2.3", GitDescribe: "mod/v1.2.3-0-g" + commit, Timestamp: when.Unix()},
+		},
 		LastProcessedCommit:  commit,
 		TargetCommit:         commit,
 		LastProcessedTag:     "mod/v1.2.3",
@@ -404,6 +408,9 @@ func TestStorage_RoundTripLifecycle(t *testing.T) {
 	}
 	if loadedMetadata.ArtifactRef != metadata.ArtifactRef || loadedMetadata.SourceID != metadata.SourceID || loadedMetadata.ArtifactKind != metadata.ArtifactKind {
 		t.Fatalf("loaded metadata mismatch: %+v", loadedMetadata)
+	}
+	if len(loadedMetadata.SnapshotDescriptors) != len(metadata.SnapshotDescriptors) {
+		t.Fatalf("snapshot descriptors len = %d, want %d", len(loadedMetadata.SnapshotDescriptors), len(metadata.SnapshotDescriptors))
 	}
 	previous, err := storage.PreviousSnapshot(ctx, mainRef, 10)
 	if err != nil {

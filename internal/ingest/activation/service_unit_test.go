@@ -197,7 +197,20 @@ func TestService_Activate_UnitSuccess(t *testing.T) {
 	var clearedRunID string
 	storage := &stubStorage{
 		loadRepoMetadataFn: func(context.Context, core.ArtifactRef) (core.ArtifactMetadata, bool, error) {
-			return core.ArtifactMetadata{ArtifactRef: ref}, true, nil
+			return core.ArtifactMetadata{
+				ArtifactRef: ref,
+				SnapshotDescriptors: []core.SnapshotDescriptorEntry{
+					{
+						VersionInt:    2,
+						Commit:        "c3",
+						LatestTag:     "v0.2.0",
+						LatestRelease: "v0.2.0",
+						ModuleVersion: "v0.2.0",
+						GitDescribe:   "v0.2.0-0-gc3",
+						Timestamp:     now.Unix(),
+					},
+				},
+			}, true, nil
 		},
 		upsertRepoMetadataFn: func(_ context.Context, metadata core.ArtifactMetadata) error {
 			gotMetadata = metadata
@@ -238,6 +251,9 @@ func TestService_Activate_UnitSuccess(t *testing.T) {
 	}
 	if gotMetadata.TargetCommit != "c3" || gotMetadata.LastProcessedCommit != "c3" {
 		t.Fatalf("expected target commit to be recorded")
+	}
+	if gotMetadata.LatestTag != "v0.2.0" || gotMetadata.ModuleVersion != "v0.2.0" || gotMetadata.GitDescribe != "v0.2.0-0-gc3" {
+		t.Fatalf("expected activation to promote snapshot descriptor, got %+v", gotMetadata)
 	}
 	if len(gotMetadata.SnapshotLedger) != 1 {
 		t.Fatalf("expected snapshot ledger entry")
