@@ -104,6 +104,45 @@ func TestHandleSearch_Hybrid(t *testing.T) {
 	}
 }
 
+// TestHandleSearch_HybridFiltersArtifactLeaks verifies scoped searches drop leaked artifact hits.
+func TestHandleSearch_HybridFiltersArtifactLeaks(t *testing.T) {
+	storage := &stubStorage{
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"results":[{"id":"id1","artifact_ref":"repo@main","branch":"main","docstring":"alpha"},{"id":"leak-keyword","artifact_ref":"other@main","branch":"main","docstring":"alpha"}]}}`),
+			[]byte(`{"data":{"results":[{"id":"id1","artifact_ref":"repo@main","branch":"main","docstring":"alpha"},{"id":"leak-vector","artifact_ref":"other@main","branch":"main","docstring":"beta"}]}}`),
+		},
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, EmbeddingMode: core.EmbeddingModeContentDocstring},
+		loadRepoMetadataOK: true,
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"artifact_ref": "repo@main",
+				"search_types": []string{"keyword", "vector"},
+				"query":        "alpha",
+				"fields":       []string{"content"},
+				"field":        "content",
+				"vector":       []float32{0.1, 0.2},
+				"node_type":    "block",
+				"limit":        5,
+			},
+		},
+	}
+	result, err := server.handleSearch(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleSearch: %v", err)
+	}
+	var response searchEnvelope
+	decodeToolJSON(t, result, &response)
+	if len(response.Results) != 1 {
+		t.Fatalf("expected 1 scoped result, got %d: %#v", len(response.Results), response.Results)
+	}
+	if response.Results[0].ArtifactRef != "repo@main" {
+		t.Fatalf("expected repo@main result, got %q", response.Results[0].ArtifactRef)
+	}
+}
+
 // TestDecodeSearchHitsAny verifies multi-root search decoding.
 func TestDecodeSearchHitsAny(t *testing.T) {
 	raw := []byte(`{"data":{"blocks":[{"id":"b1","artifact_ref":"repo@main"}],"packages":[{"id":"p1","artifact_ref":"repo@main"}],"projects":[{"id":"proj1","artifact_ref":"repo@main"}]}}`)

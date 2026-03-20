@@ -162,6 +162,7 @@ func (s *mcpServer) executeKeywordSearch(
 	if err != nil {
 		return searchExecution{}, err
 	}
+	hits = filterSearchHitsByRepoRef(hits, repoRef)
 	return searchExecution{
 		Source:        searchSourceKeyword,
 		Raw:           json.RawMessage(raw),
@@ -239,6 +240,7 @@ func (s *mcpServer) executeVectorSearch(
 	if err != nil {
 		return searchExecution{}, err
 	}
+	hits = filterSearchHitsByRepoRef(hits, repoRef)
 	return searchExecution{
 		Source:      searchSourceVector,
 		Raw:         json.RawMessage(raw),
@@ -246,6 +248,35 @@ func (s *mcpServer) executeVectorSearch(
 		NodeType:    nodeType,
 		VectorField: field,
 	}, nil
+}
+
+// filterSearchHitsByRepoRef hard-limits search results to the requested artifact scope.
+func filterSearchHitsByRepoRef(hits []searchHit, repoRef core.ArtifactRef) []searchHit {
+	if strings.TrimSpace(repoRef.ArtifactID) == "" {
+		return hits
+	}
+	scoped := make([]searchHit, 0, len(hits))
+	for _, hit := range hits {
+		if !matchesSearchRepoRef(hit.Node, repoRef) {
+			continue
+		}
+		scoped = append(scoped, hit)
+	}
+	return scoped
+}
+
+// matchesSearchRepoRef reports whether a decoded search node belongs to the requested artifact scope.
+func matchesSearchRepoRef(node searchNode, repoRef core.ArtifactRef) bool {
+	if strings.TrimSpace(repoRef.ArtifactID) == "" {
+		return true
+	}
+	if strings.TrimSpace(node.ArtifactRef) != repoRef.String() {
+		return false
+	}
+	if strings.TrimSpace(repoRef.Branch) == "" {
+		return true
+	}
+	return strings.TrimSpace(node.Branch) == "" || strings.TrimSpace(node.Branch) == strings.TrimSpace(repoRef.Branch)
 }
 
 // decodeSearchHits decodes Dgraph search responses into ranked hits.
