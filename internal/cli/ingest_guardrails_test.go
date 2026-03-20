@@ -433,8 +433,13 @@ func initGitRepo(t *testing.T) string {
 	t.Helper()
 
 	repo := t.TempDir()
-	if _, err := runGit(context.Background(), repo, "init"); err != nil {
-		t.Fatalf("git init: %v", err)
+	if _, err := runGit(context.Background(), repo, "init", "-b", "main"); err != nil {
+		if _, fallbackErr := runGit(context.Background(), repo, "init"); fallbackErr != nil {
+			t.Fatalf("git init: %v", err)
+		}
+		if _, fallbackErr := runGit(context.Background(), repo, "branch", "-m", "main"); fallbackErr != nil {
+			t.Fatalf("git branch -m main fallback: %v", fallbackErr)
+		}
 	}
 	if _, err := runGit(context.Background(), repo, "config", "user.email", "test@example.com"); err != nil {
 		t.Fatalf("git config email: %v", err)
