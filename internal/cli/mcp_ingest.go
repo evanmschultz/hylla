@@ -386,11 +386,26 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if plan.RunStructural {
 		state.Update(25, 100, "starting parser and LSP")
 		parser := treesitter.New()
+		prefetchCtx := ctx
+		if s.config.LSP.Timeout > 0 {
+			var prefetchCancel context.CancelFunc
+			prefetchCtx, prefetchCancel = context.WithTimeout(ctx, s.config.LSP.Timeout)
+			defer prefetchCancel()
+		}
+		prefetchDeps, err := shouldPrefetchModuleDependencies(repoRoot, s.logger)
+		if err != nil {
+			return err
+		}
+		if prefetchDeps {
+			if err := prefetchGoModuleDependencies(prefetchCtx, repoRoot, s.config.LSP.CacheDir, disableWorkspace, s.logger); err != nil {
+				return fmt.Errorf("prefetch module dependencies: %w", err)
+			}
+		}
 		lspCtx := ctx
 		if s.config.LSP.Timeout > 0 {
-			var cancel context.CancelFunc
-			lspCtx, cancel = context.WithTimeout(ctx, s.config.LSP.Timeout)
-			defer cancel()
+			var lspCancel context.CancelFunc
+			lspCtx, lspCancel = context.WithTimeout(ctx, s.config.LSP.Timeout)
+			defer lspCancel()
 		}
 		debugLogging := enableDeepGoplsDebugLogging(s.config)
 		lspClient, err := gopls.New(

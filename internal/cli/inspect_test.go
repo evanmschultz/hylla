@@ -251,6 +251,60 @@ func TestGoToolEnvOverrides_DisableWorkspace(t *testing.T) {
 	}
 }
 
+// TestShouldPrefetchModuleDependencies_SingleLineLocalReplace verifies local filesystem replaces skip prefetch.
+func TestShouldPrefetchModuleDependencies_SingleLineLocalReplace(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := t.TempDir()
+	goMod := "module example.com/test\n\ngo 1.26.0\n\nreplace example.com/dep => ../dep\n"
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), []byte(goMod), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	shouldPrefetch, err := shouldPrefetchModuleDependencies(repoRoot, nil)
+	if err != nil {
+		t.Fatalf("shouldPrefetchModuleDependencies: %v", err)
+	}
+	if shouldPrefetch {
+		t.Fatalf("expected local single-line replace to skip prefetch")
+	}
+}
+
+// TestShouldPrefetchModuleDependencies_BlockLocalReplace verifies replace blocks with local targets skip prefetch.
+func TestShouldPrefetchModuleDependencies_BlockLocalReplace(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := t.TempDir()
+	goMod := "module example.com/test\n\ngo 1.26.0\n\nreplace (\n\texample.com/dep => ../dep\n)\n"
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), []byte(goMod), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	shouldPrefetch, err := shouldPrefetchModuleDependencies(repoRoot, nil)
+	if err != nil {
+		t.Fatalf("shouldPrefetchModuleDependencies: %v", err)
+	}
+	if shouldPrefetch {
+		t.Fatalf("expected block local replace to skip prefetch")
+	}
+}
+
+// TestShouldPrefetchModuleDependencies_RemoteReplace verifies module-version replaces still allow prefetch.
+func TestShouldPrefetchModuleDependencies_RemoteReplace(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := t.TempDir()
+	goMod := "module example.com/test\n\ngo 1.26.0\n\nreplace example.com/dep => example.com/dep v1.2.3\n"
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), []byte(goMod), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	shouldPrefetch, err := shouldPrefetchModuleDependencies(repoRoot, nil)
+	if err != nil {
+		t.Fatalf("shouldPrefetchModuleDependencies: %v", err)
+	}
+	if !shouldPrefetch {
+		t.Fatalf("expected remote replace target to allow prefetch")
+	}
+}
+
 // TestCollectGoFiles_SkipsDirectories verifies file discovery skips ignored dirs.
 func TestCollectGoFiles_SkipsDirectories(t *testing.T) {
 	root := t.TempDir()

@@ -399,11 +399,26 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	batch := core.StructuralBatch{}
 	if plan.RunStructural {
 		parser := treesitter.New()
+		prefetchCtx := ctx
+		if config.LSP.Timeout > 0 {
+			var prefetchCancel context.CancelFunc
+			prefetchCtx, prefetchCancel = context.WithTimeout(ctx, config.LSP.Timeout)
+			defer prefetchCancel()
+		}
+		prefetchDeps, err := shouldPrefetchModuleDependencies(repoRoot, inspectLogger)
+		if err != nil {
+			return err
+		}
+		if prefetchDeps {
+			if err := prefetchGoModuleDependencies(prefetchCtx, repoRoot, config.LSP.CacheDir, disableWorkspace, inspectLogger); err != nil {
+				return fmt.Errorf("prefetch module dependencies: %w", err)
+			}
+		}
 		lspCtx := ctx
 		if config.LSP.Timeout > 0 {
-			var cancel context.CancelFunc
-			lspCtx, cancel = context.WithTimeout(ctx, config.LSP.Timeout)
-			defer cancel()
+			var lspCancel context.CancelFunc
+			lspCtx, lspCancel = context.WithTimeout(ctx, config.LSP.Timeout)
+			defer lspCancel()
 		}
 		debugLogging := enableDeepGoplsDebugLogging(config)
 		lspClient, err := gopls.New(
@@ -901,6 +916,74 @@ func goToolEnvOverrides(disableWorkspace bool) map[string]string {
 		return nil
 	}
 	return map[string]string{"GOWORK": "off"}
+}
+
+// shouldPrefetchModuleDependencies reports whether Hylla can safely hydrate module deps before package loading.
+func shouldPrefetchModuleDependencies(repoRoot string, logger ports.Logger) (bool, error) {
+	goModPath := filepath.Join(strings.TrimSpace(repoRoot), "go.mod")
+	file, err := os.Open(goModPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("open go.mod for dependency prefetch: %w", err)
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	scanner := bufio.NewScanner(file)
+	inReplaceBlock := false
+	for scanner.Scan() {
+		line := strings.TrimSpace(stripLineComment(scanner.Text()))
+		switch {
+		case line == "":
+			continue
+		case line == "replace (" || line == "replace(":
+			inReplaceBlock = true
+			continue
+		case inReplaceBlock && line == ")":
+			inReplaceBlock = false
+			continue
+		}
+		if strings.HasPrefix(line, "replace ") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "replace"))
+		} else if !inReplaceBlock {
+			continue
+		}
+		parts := strings.SplitN(line, "=>", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		targetFields := strings.Fields(strings.TrimSpace(parts[1]))
+		if len(targetFields) == 0 {
+			continue
+		}
+		target := targetFields[0]
+		if !isLocalReplaceTarget(target) {
+			continue
+		}
+		if logger != nil {
+			logger.Debug("skipping module dependency prefetch for local replace target", "repo_root", repoRoot, "replace_target", target)
+		}
+		return false, nil
+	}
+	if err := scanner.Err(); err != nil {
+		return false, fmt.Errorf("scan go.mod for dependency prefetch: %w", err)
+	}
+	return true, nil
+}
+
+// isLocalReplaceTarget reports whether a go.mod replace target points at the local filesystem.
+func isLocalReplaceTarget(target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return false
+	}
+	if filepath.IsAbs(target) {
+		return true
+	}
+	return target == "." || target == ".." || strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../")
 }
 
 // resolveModuleRootForTagPrefix matches one module-prefixed tag to a checked-out nested module root.

@@ -81,17 +81,12 @@ func TestMCP_BranchScopedIngest_PreservesRepoRef(t *testing.T) {
 	})
 
 	sourceRepo := testutil.FixtureRepoPath(t, "hylla-fixture-go")
-	dependencyRepo := testutil.FixtureRepoPath(t, "hylla-fixture-go-2")
 	const fixtureBranch = "fixture/branch-scope"
 	if err := ensureLocalBranch(ctx, sourceRepo, fixtureBranch); err != nil {
 		t.Fatalf("ensure local fixture branch %s: %v", fixtureBranch, err)
 	}
 	workspace := t.TempDir()
 	repoDir := cloneFixtureRepoInto(t, ctx, sourceRepo, filepath.Join(workspace, "hylla-fixture-go"))
-	dependencyRoot := cloneFixtureRepoInto(t, ctx, dependencyRepo, filepath.Join(workspace, "hylla-fixture-go-2"))
-	if err := rewriteFixtureReplacePaths(ctx, repoDir, dependencyRoot); err != nil {
-		t.Fatalf("rewrite fixture replace paths: %v", err)
-	}
 
 	if err := gitCheckout(ctx, repoDir, "main"); err != nil {
 		t.Fatalf("checkout main: %v", err)
@@ -103,6 +98,29 @@ func TestMCP_BranchScopedIngest_PreservesRepoRef(t *testing.T) {
 	mainRef.Branch = "main"
 	if err := ingestFixtureRepo(ctx, server, "local", repoDir, mainRef); err != nil {
 		t.Fatalf("ingest main branch: %v", err)
+	}
+	remoteDepsQuery := `{
+  blocks(func: eq(id, "github.com/evanmschultz/hylla-fixture-go/pkg/remote/RemoteAllSignals"), first: 1) {
+    id
+    artifact_ref
+    deps_third_party
+  }
+}`
+	remoteDeps := blockDepsResponse{}
+	if err := runDQLQuery(ctx, server, "local", remoteDepsQuery, &remoteDeps); err != nil {
+		t.Fatalf("query remote deps on main branch: %v", err)
+	}
+	if len(remoteDeps.Blocks) != 1 {
+		t.Fatalf("expected one RemoteAllSignals block, got %+v", remoteDeps.Blocks)
+	}
+	for _, dep := range []string{
+		"github.com/evanmschultz/hylla-fixture-go-2/pkg/ping",
+		"github.com/evanmschultz/hylla-fixture-go-2/codec/pkg/label",
+		"github.com/evanmschultz/hylla-fixture-go-2/x/clock/pkg/frozen",
+	} {
+		if !containsString(remoteDeps.Blocks[0].DepsThirdParty, dep) {
+			t.Fatalf("expected RemoteAllSignals deps_third_party to include %q, got %+v", dep, remoteDeps.Blocks[0].DepsThirdParty)
+		}
 	}
 
 	if err := gitCheckout(ctx, repoDir, fixtureBranch); err != nil {
@@ -262,10 +280,6 @@ func TestMCP_MultiGraphCrossRepoLookup(t *testing.T) {
 	workspace := t.TempDir()
 	repoA := cloneFixtureRepoInto(t, ctx, testutil.FixtureRepoPath(t, "hylla-fixture-go"), filepath.Join(workspace, "hylla-fixture-go"))
 	repoBRoot := cloneFixtureRepoInto(t, ctx, testutil.FixtureRepoPath(t, "hylla-fixture-go-2"), filepath.Join(workspace, "hylla-fixture-go-2"))
-	if err := rewriteFixtureReplacePaths(ctx, repoA, repoBRoot); err != nil {
-		t.Fatalf("rewrite fixture replace paths: %v", err)
-	}
-
 	repoARef, err := repoRefForFixture(ctx, repoA)
 	if err != nil {
 		t.Fatalf("repoA ref: %v", err)
@@ -376,69 +390,6 @@ func TestMCP_MultiGraphCrossRepoLookup(t *testing.T) {
 	}
 }
 
-// TestRewriteFixtureReplacePaths_UsesAbsoluteSiblingPaths verifies temp-clone replace rewriting uses explicit absolute targets for the canonical fixture modules.
-func TestRewriteFixtureReplacePaths_UsesAbsoluteSiblingPaths(t *testing.T) {
-	ctx := context.Background()
-	workspace := t.TempDir()
-	repoDir := filepath.Join(workspace, "hylla-fixture-go")
-	repoBRoot := filepath.Join(workspace, "hylla-fixture-go-2")
-	for _, dir := range []string{repoDir, repoBRoot, filepath.Join(repoBRoot, "codec"), filepath.Join(repoBRoot, "x", "clock")} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatalf("mkdir %s: %v", dir, err)
-		}
-	}
-	goMod := `module github.com/evanmschultz/hylla-fixture-go
-
-go 1.24.0
-
-require (
-	github.com/evanmschultz/hylla-fixture-go-2 v0.0.0
-	github.com/evanmschultz/hylla-fixture-go-2/codec v0.0.0
-	github.com/evanmschultz/hylla-fixture-go-2/x/clock v0.0.0
-)
-
-replace github.com/evanmschultz/hylla-fixture-go-2 => ../hylla-fixture-go-2
-replace github.com/evanmschultz/hylla-fixture-go-2/codec => ../hylla-fixture-go-2/codec
-replace github.com/evanmschultz/hylla-fixture-go-2/x/clock => ../hylla-fixture-go-2/x/clock
-`
-	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte(goMod), 0o644); err != nil {
-		t.Fatalf("write go.mod: %v", err)
-	}
-	if output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "init").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v (%s)", err, string(output))
-	}
-	if output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "config", "user.email", "test@example.com").CombinedOutput(); err != nil {
-		t.Fatalf("git config user.email: %v (%s)", err, string(output))
-	}
-	if output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "config", "user.name", "Hylla Test").CombinedOutput(); err != nil {
-		t.Fatalf("git config user.name: %v (%s)", err, string(output))
-	}
-	if output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "add", "go.mod").CombinedOutput(); err != nil {
-		t.Fatalf("git add: %v (%s)", err, string(output))
-	}
-	if output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "commit", "-m", "test: initial fixture go.mod").CombinedOutput(); err != nil {
-		t.Fatalf("git commit: %v (%s)", err, string(output))
-	}
-
-	if err := rewriteFixtureReplacePaths(ctx, repoDir, repoBRoot); err != nil {
-		t.Fatalf("rewriteFixtureReplacePaths: %v", err)
-	}
-
-	content, err := os.ReadFile(filepath.Join(repoDir, "go.mod"))
-	if err != nil {
-		t.Fatalf("read go.mod: %v", err)
-	}
-	for _, want := range []string{
-		"replace github.com/evanmschultz/hylla-fixture-go-2 => " + filepath.ToSlash(repoBRoot),
-		"replace github.com/evanmschultz/hylla-fixture-go-2/codec => " + filepath.ToSlash(filepath.Join(repoBRoot, "codec")),
-		"replace github.com/evanmschultz/hylla-fixture-go-2/x/clock => " + filepath.ToSlash(filepath.Join(repoBRoot, "x", "clock")),
-	} {
-		if !strings.Contains(string(content), want) {
-			t.Fatalf("rewritten go.mod missing %q\n%s", want, string(content))
-		}
-	}
-}
-
 // cloneFixtureRepoInto clones one local fixture repo into the requested destination.
 func cloneFixtureRepoInto(t *testing.T, ctx context.Context, sourceRepo string, destination string) string {
 	t.Helper()
@@ -448,54 +399,6 @@ func cloneFixtureRepoInto(t *testing.T, ctx context.Context, sourceRepo string, 
 		t.Fatalf("clone fixture repo %s: %v\n%s", sourceRepo, err, string(output))
 	}
 	return destination
-}
-
-// commitFixtureSnapshot records one deterministic synthetic commit in the temp clone after test-only rewrites.
-func commitFixtureSnapshot(ctx context.Context, repoDir string) error {
-	output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "status", "--porcelain").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("git status --porcelain: %w (%s)", err, string(output))
-	}
-	if strings.TrimSpace(string(output)) == "" {
-		return nil
-	}
-	if configOutput, configErr := exec.CommandContext(ctx, "git", "-C", repoDir, "config", "user.email", "test@example.com").CombinedOutput(); configErr != nil {
-		return fmt.Errorf("git config user.email: %w (%s)", configErr, string(configOutput))
-	}
-	if configOutput, configErr := exec.CommandContext(ctx, "git", "-C", repoDir, "config", "user.name", "Hylla Test").CombinedOutput(); configErr != nil {
-		return fmt.Errorf("git config user.name: %w (%s)", configErr, string(configOutput))
-	}
-	if addOutput, addErr := exec.CommandContext(ctx, "git", "-C", repoDir, "add", "-A").CombinedOutput(); addErr != nil {
-		return fmt.Errorf("git add -A: %w (%s)", addErr, string(addOutput))
-	}
-	if commitOutput, commitErr := exec.CommandContext(ctx, "git", "-C", repoDir, "commit", "-m", "test: rewrite fixture replace paths").CombinedOutput(); commitErr != nil {
-		return fmt.Errorf("git commit fixture snapshot: %w (%s)", commitErr, string(commitOutput))
-	}
-	return nil
-}
-
-// rewriteFixtureReplacePaths points the temp fixture clone at absolute sibling module paths so Hylla's copied ingest workspace can still resolve local replaces.
-func rewriteFixtureReplacePaths(ctx context.Context, repoDir string, repoBRoot string) error {
-	replacements := []struct {
-		ModulePath string
-		TargetPath string
-	}{
-		{ModulePath: "github.com/evanmschultz/hylla-fixture-go-2", TargetPath: repoBRoot},
-		{ModulePath: "github.com/evanmschultz/hylla-fixture-go-2/codec", TargetPath: filepath.Join(repoBRoot, "codec")},
-		{ModulePath: "github.com/evanmschultz/hylla-fixture-go-2/x/clock", TargetPath: filepath.Join(repoBRoot, "x", "clock")},
-	}
-	for _, replacement := range replacements {
-		command := exec.CommandContext(ctx, "go", "mod", "edit", fmt.Sprintf("-replace=%s=%s", replacement.ModulePath, filepath.ToSlash(replacement.TargetPath)))
-		command.Dir = repoDir
-		output, err := command.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("go mod edit replace %s: %w (%s)", replacement.ModulePath, err, string(output))
-		}
-	}
-	if err := commitFixtureSnapshot(ctx, repoDir); err != nil {
-		return fmt.Errorf("commit rewritten go.mod: %w", err)
-	}
-	return nil
 }
 
 // gitCheckout checks out one branch or ref in a local fixture clone.
