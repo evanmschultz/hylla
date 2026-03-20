@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -21,7 +20,7 @@ func (s *Service) applyVersionMetadata(ctx context.Context, req Request, batch *
 		return fmt.Errorf("batch is nil")
 	}
 	commit := strings.TrimSpace(req.Commit)
-	definitionPaths, err := absPathSet(req.DefinitionPaths)
+	definitionPaths, err := normalizeStoredFilePathSet(req.RootDir, req.DefinitionPaths)
 	if err != nil {
 		return err
 	}
@@ -130,7 +129,7 @@ func (s *Service) closePriorVersions(ctx context.Context, req Request, batch cor
 		return nil
 	}
 
-	definitionPaths, err := absPathSet(req.DefinitionPaths)
+	definitionPaths, err := normalizeStoredFilePathSet(req.RootDir, req.DefinitionPaths)
 	if err != nil {
 		return err
 	}
@@ -189,7 +188,7 @@ func (s *Service) closePriorVersions(ctx context.Context, req Request, batch cor
 
 // closeMissingDefinitionBlocks closes prior-snapshot blocks removed from changed files during diff ingest.
 func (s *Service) closeMissingDefinitionBlocks(ctx context.Context, req Request, batch core.StructuralBatch, versionEnd int64, currentStart int64, commitEnd string) error {
-	definitionPaths, err := absPathSet(req.DefinitionPaths)
+	definitionPaths, err := normalizeStoredFilePathSet(req.RootDir, req.DefinitionPaths)
 	if err != nil {
 		return err
 	}
@@ -331,23 +330,6 @@ func resolveMetadata(existing core.NodeMetadata, hasExisting bool, introduced co
 		definitionCommitEnd = existing.DefinitionCommitEnd
 	}
 	return introducedVersion, introducedCommit, definitionStart, definitionEnd, definitionCommitStart, definitionCommitEnd, commit
-}
-
-// absPathSet resolves absolute paths and returns them as a set.
-func absPathSet(paths []string) (map[string]struct{}, error) {
-	values := make(map[string]struct{})
-	for _, path := range paths {
-		path = strings.TrimSpace(path)
-		if path == "" {
-			continue
-		}
-		abs, err := filepath.Abs(path)
-		if err != nil {
-			return nil, fmt.Errorf("abs path: %w", err)
-		}
-		values[abs] = struct{}{}
-	}
-	return values, nil
 }
 
 // idRecord captures an ID payload when decoding DQL snapshot lists.

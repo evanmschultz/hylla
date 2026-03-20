@@ -331,6 +331,9 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 	if err := client.MutateNQuads(ctx, nquads); err != nil {
 		return fmt.Errorf("write structural batch: %w", err)
 	}
+	if err := s.materializeOpenConsumerPackageDependencies(ctx, packageIDs(batch.Packages)); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -356,6 +359,111 @@ func unresolvedPackageDependencyIDs(edges []core.PackageDependencyEdge, idToBlan
 		ids = append(ids, id)
 	}
 	return ids
+}
+
+// packageIDs returns package IDs from a structural batch slice.
+func packageIDs(packages []core.Package) []string {
+	ids := make([]string, 0, len(packages))
+	for _, pkg := range packages {
+		if strings.TrimSpace(pkg.ID) == "" {
+			continue
+		}
+		ids = append(ids, pkg.ID)
+	}
+	return ids
+}
+
+// materializeOpenConsumerPackageDependencies links already-open consumer packages to newly-open provider packages.
+func (s *Storage) materializeOpenConsumerPackageDependencies(ctx context.Context, providerIDs []string) error {
+	if s == nil {
+		return fmt.Errorf("storage is nil")
+	}
+	providerIDs = sanitizeIDs(providerIDs)
+	if len(providerIDs) == 0 {
+		return nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return err
+	}
+	providerUIDs, err := s.lookupOpenPackageUIDs(ctx, providerIDs)
+	if err != nil {
+		return err
+	}
+	if len(providerUIDs) == 0 {
+		return nil
+	}
+
+	seenEdges := make(map[string]struct{})
+	builder := &strings.Builder{}
+	for _, chunk := range chunkStrings(providerIDs, 25) {
+		depClauses := make([]string, 0, len(chunk))
+		for _, id := range chunk {
+			depClauses = append(depClauses, fmt.Sprintf("eq(deps_third_party, %q)", id))
+		}
+		if len(depClauses) == 0 {
+			continue
+		}
+		filter := joinFilterClauses(
+			"type(code.Block)",
+			fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+			fmt.Sprintf("(%s)", strings.Join(depClauses, " OR ")),
+		)
+		query := fmt.Sprintf(`{
+			q(func: type(code.Block)) @filter(%s) {
+				deps_third_party
+				consumers: ~code.contains @filter(type(code.Package) AND eq(version_end, %d)) {
+					uid
+					id
+				}
+			}
+		}`, filter, maxInt64Value)
+		raw, err := client.Query(ctx, query)
+		if err != nil {
+			return fmt.Errorf("query consumer package dependencies: %w", err)
+		}
+		var result struct {
+			Q []struct {
+				DepsThirdParty []string `json:"deps_third_party"`
+				Consumers      []struct {
+					UID string `json:"uid"`
+					ID  string `json:"id"`
+				} `json:"consumers"`
+			} `json:"q"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return fmt.Errorf("decode consumer package dependencies: %w", err)
+		}
+		for _, block := range result.Q {
+			for _, depID := range block.DepsThirdParty {
+				providerUID := strings.TrimSpace(providerUIDs[strings.TrimSpace(depID)])
+				if providerUID == "" {
+					continue
+				}
+				for _, consumer := range block.Consumers {
+					consumerUID := strings.TrimSpace(consumer.UID)
+					consumerID := strings.TrimSpace(consumer.ID)
+					if consumerUID == "" || consumerID == "" || consumerID == strings.TrimSpace(depID) {
+						continue
+					}
+					key := consumerUID + "->" + providerUID
+					if _, ok := seenEdges[key]; ok {
+						continue
+					}
+					seenEdges[key] = struct{}{}
+					fmt.Fprintf(builder, "<%s> <code.depends_on_package> <%s> .\n", consumerUID, providerUID)
+				}
+			}
+		}
+	}
+	nquads := strings.TrimSpace(builder.String())
+	if nquads == "" {
+		return nil
+	}
+	if err := client.MutateNQuads(ctx, nquads); err != nil {
+		return fmt.Errorf("write deferred package dependencies: %w", err)
+	}
+	return nil
 }
 
 // lookupOpenPackageUIDs resolves currently open package node UIDs by import-path ID.

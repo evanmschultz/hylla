@@ -43,6 +43,16 @@ func deriveArtifactIdentity(source repoSource, artifactID string, artifactRoot s
 	if strings.TrimSpace(source.SourceURL) != "" {
 		sourceKind = core.SourceKindGitRepo
 	}
+	sourceURL := strings.TrimSpace(source.SourceURL)
+	if sourceID == "" {
+		if repo, ok := gitHubRepoFromArtifactID(artifactID); ok {
+			sourceID = repo.SourceID
+			if sourceURL == "" {
+				sourceURL = repo.CloneURL
+			}
+			sourceKind = core.SourceKindGitRepo
+		}
+	}
 	if sourceID == "" {
 		sourceID = sourceRoot
 	}
@@ -58,12 +68,29 @@ func deriveArtifactIdentity(source repoSource, artifactID string, artifactRoot s
 	return artifactIdentity{
 		SourceID:        sourceID,
 		SourceKind:      sourceKind,
-		SourceURL:       strings.TrimSpace(source.SourceURL),
+		SourceURL:       sourceURL,
 		ArtifactID:      strings.TrimSpace(artifactID),
 		ArtifactKind:    core.ArtifactKindGoModule,
 		ArtifactSubpath: subpath,
 		Language:        core.LanguageGo,
 	}
+}
+
+// gitHubRepoFromArtifactID derives a GitHub source repo identity from an artifact ID when it follows github.com/owner/repo[/module...].
+func gitHubRepoFromArtifactID(artifactID string) (gitHubRepo, bool) {
+	artifactID = strings.TrimSpace(artifactID)
+	if !strings.HasPrefix(artifactID, "github.com/") {
+		return gitHubRepo{}, false
+	}
+	parts := strings.Split(strings.TrimPrefix(artifactID, "github.com/"), "/")
+	if len(parts) < 2 {
+		return gitHubRepo{}, false
+	}
+	repo, err := parseGitHubRepoURL(strings.Join([]string{"github.com", parts[0], parts[1]}, "/"))
+	if err != nil {
+		return gitHubRepo{}, false
+	}
+	return repo, true
 }
 
 // resolveArtifactID resolves a stable artifact identifier for ingest lineage keys.

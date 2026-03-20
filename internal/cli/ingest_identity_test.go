@@ -145,6 +145,22 @@ func TestResolveRepoID_MalformedGoMod_StillWarns(t *testing.T) {
 	}
 }
 
+// TestDeriveArtifactIdentity_GitHubArtifactFallback verifies GitHub source identity falls back from explicit artifact IDs when local checkout metadata is unavailable.
+func TestDeriveArtifactIdentity_GitHubArtifactFallback(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	identity := deriveArtifactIdentity(repoSource{RepoRoot: root}, "github.com/example/repo/module", root)
+	if identity.SourceID != "github.com/example/repo" {
+		t.Fatalf("source id = %q", identity.SourceID)
+	}
+	if identity.SourceURL != "https://github.com/example/repo.git" {
+		t.Fatalf("source url = %q", identity.SourceURL)
+	}
+	if identity.SourceKind != core.SourceKindGitRepo {
+		t.Fatalf("source kind = %q", identity.SourceKind)
+	}
+}
+
 // TestResolveRepoBranch_DefaultBranch verifies detached heads reuse repo index default branch.
 func TestResolveRepoBranch_DefaultBranch(t *testing.T) {
 	t.Parallel()

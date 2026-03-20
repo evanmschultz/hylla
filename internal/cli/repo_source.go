@@ -56,7 +56,15 @@ func resolveRepoSource(options repoSourceOptions) (repoSource, error) {
 		if err != nil {
 			return repoSource{}, err
 		}
-		return repoSource{RepoRoot: repoRoot}, nil
+		source := repoSource{RepoRoot: repoRoot}
+		if repo, ok := detectGitHubRepoSource(ctx, repoRoot); ok {
+			source.SourceURL = repo.CloneURL
+			source.SourceID = repo.SourceID
+			source.ArtifactID = repo.SourceID
+			source.Owner = repo.Owner
+			source.Name = repo.Name
+		}
+		return source, nil
 	}
 
 	if strings.TrimSpace(options.RunID) == "" {
@@ -106,6 +114,23 @@ func resolveRepoSource(options repoSourceOptions) (repoSource, error) {
 		State:      state,
 		Cleanup:    cleanup,
 	}, nil
+}
+
+// detectGitHubRepoSource derives GitHub source metadata from a local checkout when possible.
+func detectGitHubRepoSource(ctx context.Context, repoRoot string) (gitHubRepo, bool) {
+	repoRoot = strings.TrimSpace(repoRoot)
+	if repoRoot == "" {
+		return gitHubRepo{}, false
+	}
+	remoteURL, err := runGit(ctx, repoRoot, "remote", "get-url", "origin")
+	if err != nil {
+		return gitHubRepo{}, false
+	}
+	repo, err := parseGitHubRepoURL(strings.TrimSpace(remoteURL))
+	if err != nil {
+		return gitHubRepo{}, false
+	}
+	return repo, true
 }
 
 // ingestTempDir builds the temp directory for a run ID.

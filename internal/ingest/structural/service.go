@@ -30,6 +30,7 @@ type Request struct {
 	SourceKind       core.SourceKind   // SourceKind identifies the source container type.
 	ArtifactKind     core.ArtifactKind // ArtifactKind identifies the importable artifact type.
 	Language         core.Language     // Language identifies the primary source language.
+	RootDir          string            // RootDir is the artifact checkout root used to normalize stored file paths.
 	FullSnapshot     bool              // FullSnapshot reports whether this ingest scans a full snapshot rather than a diff range.
 	RunID            string
 	Version          core.VersionInterval
@@ -91,12 +92,23 @@ func (s *Service) IngestWithBatch(ctx context.Context, req Request) (core.Struct
 }
 
 // DeleteFiles closes structural data for removed files.
-func (s *Service) DeleteFiles(ctx context.Context, repoRef core.ArtifactRef, versionPaths []string, definitionPaths []string, currentStart int64, commit string) error {
+func (s *Service) DeleteFiles(ctx context.Context, repoRef core.ArtifactRef, rootDir string, versionPaths []string, definitionPaths []string, currentStart int64, commit string) error {
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
 	if len(versionPaths) == 0 {
 		return nil
+	}
+	normalizedVersionPaths, err := normalizeStoredFilePaths(rootDir, versionPaths)
+	if err != nil {
+		return err
+	}
+	if len(normalizedVersionPaths) == 0 {
+		return nil
+	}
+	normalizedDefinitionPaths, err := normalizeStoredFilePaths(rootDir, definitionPaths)
+	if err != nil {
+		return err
 	}
 	previous, err := s.storage.PreviousSnapshot(ctx, repoRef, currentStart)
 	if err != nil {
@@ -106,16 +118,16 @@ func (s *Service) DeleteFiles(ctx context.Context, repoRef core.ArtifactRef, ver
 		return nil
 	}
 	commit = strings.TrimSpace(commit)
-	packageIDs, err := s.storage.PackageIDsForFilePaths(ctx, repoRef, versionPaths)
+	packageIDs, err := s.storage.PackageIDsForFilePaths(ctx, repoRef, normalizedVersionPaths)
 	if err != nil {
 		return err
 	}
-	if len(definitionPaths) > 0 {
-		if err := s.storage.CloseFilePathsDefinition(ctx, repoRef, definitionPaths, previous, commit); err != nil {
+	if len(normalizedDefinitionPaths) > 0 {
+		if err := s.storage.CloseFilePathsDefinition(ctx, repoRef, normalizedDefinitionPaths, previous, commit); err != nil {
 			return fmt.Errorf("close file definitions: %w", err)
 		}
 	}
-	if err := s.storage.CloseFilePaths(ctx, repoRef, versionPaths, previous); err != nil {
+	if err := s.storage.CloseFilePaths(ctx, repoRef, normalizedVersionPaths, previous); err != nil {
 		return fmt.Errorf("close file paths: %w", err)
 	}
 	if len(packageIDs) == 0 {
@@ -305,16 +317,28 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	for _, file := range files {
 		pkgInfo := pkgByURI[file.URI]
 		pkg := packages[pkgInfo.ImportPath]
+		moduleDeps := moduleVersions[pkg.ModulePath]
+		storedFilePath, err := normalizeStoredFilePath(req.RootDir, file.Path)
+		if err != nil {
+			return core.StructuralBatch{}, err
+		}
 		for _, imp := range file.Imports {
 			if packageImports[pkg.ID] == nil {
 				packageImports[pkg.ID] = make(map[string]struct{})
 			}
-			if imp.Path != "" {
-				packageImports[pkg.ID][imp.Path] = struct{}{}
+			importPath := strings.TrimSpace(imp.Path)
+			if importPath == "" {
+				continue
 			}
-			if _, ok := packages[imp.Path]; ok {
-				addPackageDependency(packageDependencies, pkg.ID, imp.Path, "")
+			packageImports[pkg.ID][importPath] = struct{}{}
+			if classifyImportPath(importPath, pkg.ModulePath) == importStdlib {
+				continue
 			}
+			moduleVersion := ""
+			if version, ok := moduleVersionForImport(importPath, moduleDeps); ok {
+				moduleVersion = version
+			}
+			addPackageDependency(packageDependencies, pkg.ID, importPath, moduleVersion)
 		}
 		for _, decl := range file.Decls {
 			def := golang.Definition{Name: decl.Name, Receiver: decl.Receiver}
@@ -353,7 +377,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				RunID:          req.RunID,
 				Kind:           decl.Kind,
 				Visibility:     golang.VisibilityForName(decl.Name),
-				FilePath:       file.Path,
+				FilePath:       storedFilePath,
 				ReceiverTypeID: receiverID,
 				Internal:       pkg.Internal,
 				Build:          file.Build,

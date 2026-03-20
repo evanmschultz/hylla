@@ -111,17 +111,18 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		}()
 	}
 	repoRoot := source.RepoRoot
+	remoteSource := strings.TrimSpace(options.SourceURL) != ""
 
 	requestedRef := resolveRequestedRef(options.Ref, options.Version)
 	if requestedRef == "" && source.State.Ref != "" {
 		requestedRef = source.State.Ref
 	}
-	if source.SourceURL == "" && requestedRef != "" {
+	if !remoteSource && requestedRef != "" {
 		return fmt.Errorf("ref/version requires source_url or a locally checked-out repo at that ref")
 	}
 
 	latestRelease := ""
-	if source.SourceURL != "" {
+	if remoteSource {
 		release, err := latestGitHubRelease(ctx, source.Owner, source.Name)
 		if err != nil {
 			r.logger.Warn("github latest release lookup failed", "err", err, "source_url", source.SourceURL)
@@ -134,16 +135,16 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		return err
 	}
 	versioned := supportsVersionSelection(latestRelease, latestSemver)
-	if source.SourceURL != "" && strings.TrimSpace(options.Version) != "" && !versioned {
+	if remoteSource && strings.TrimSpace(options.Version) != "" && !versioned {
 		return fmt.Errorf("version tags are not available for this repo; use --ref with a commit hash")
 	}
-	if source.SourceURL != "" && requestedRef != "" && !versioned {
+	if remoteSource && requestedRef != "" && !versioned {
 		if !isLikelyGitHash(requestedRef) {
 			return fmt.Errorf("repo has no semver tags; use --ref with a commit hash")
 		}
 	}
 
-	if source.SourceURL != "" {
+	if remoteSource {
 		if requestedRef == "" {
 			if !versioned {
 				if options.Interactive {
@@ -298,6 +299,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			SourceKind:   identity.SourceKind,
 			ArtifactKind: identity.ArtifactKind,
 			Language:     identity.Language,
+			RootDir:      repoRoot,
 			RunID:        runID,
 			Version: core.VersionInterval{
 				Start: resumeSnapshot,
@@ -388,6 +390,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		SourceKind:   identity.SourceKind,
 		ArtifactKind: identity.ArtifactKind,
 		Language:     identity.Language,
+		RootDir:      repoRoot,
 		FullSnapshot: plan.FromRev == "",
 		RunID:        runID,
 		Version: core.VersionInterval{

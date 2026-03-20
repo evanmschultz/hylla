@@ -162,17 +162,18 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		}()
 	}
 	repoRoot := source.RepoRoot
+	remoteSource := strings.TrimSpace(args.SourceURL) != ""
 
 	requestedRef := resolveRequestedRef(args.Ref, args.Version)
 	if requestedRef == "" && source.State.Ref != "" {
 		requestedRef = source.State.Ref
 	}
-	if source.SourceURL == "" && requestedRef != "" {
+	if !remoteSource && requestedRef != "" {
 		return fmt.Errorf("ref/version requires source_url or a locally checked-out repo at that ref")
 	}
 	latestRelease := ""
 	var latestTag string
-	if source.SourceURL != "" {
+	if remoteSource {
 		release, err := latestGitHubRelease(ctx, source.Owner, source.Name)
 		if err != nil {
 			s.logger.Warn("github latest release lookup failed", "err", err, "source_url", source.SourceURL)
@@ -185,15 +186,15 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		return err
 	}
 	versioned := supportsVersionSelection(latestRelease, latestSemver)
-	if source.SourceURL != "" && strings.TrimSpace(args.Version) != "" && !versioned {
+	if remoteSource && strings.TrimSpace(args.Version) != "" && !versioned {
 		return fmt.Errorf("version tags are not available for this repo; use ref with a commit hash")
 	}
-	if source.SourceURL != "" && requestedRef != "" && !versioned {
+	if remoteSource && requestedRef != "" && !versioned {
 		if !isLikelyGitHash(requestedRef) {
 			return fmt.Errorf("repo has no semver tags; use ref with a commit hash")
 		}
 	}
-	if source.SourceURL != "" {
+	if remoteSource {
 		if requestedRef == "" {
 			if !versioned {
 				return fmt.Errorf("repo has no semver tags; provide ref with a commit hash")
@@ -367,6 +368,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		SourceKind:   identity.SourceKind,
 		ArtifactKind: identity.ArtifactKind,
 		Language:     identity.Language,
+		RootDir:      repoRoot,
 		FullSnapshot: plan.FromRev == "",
 		RunID:        runID,
 		Version: core.VersionInterval{

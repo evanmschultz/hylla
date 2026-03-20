@@ -95,6 +95,21 @@ test-pkg path:
     fi
     go test "$path" "${args[@]}"
 
+# Run filtered tests for a single package with coverage (usage: just test-pkg-run ./internal/cli '^TestFoo$').
+test-pkg-run path run:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    path="{{ path }}"
+    run="{{ run }}"
+    args=(-cover -count=1 -run "$run")
+    if [ -n "${HYLLA_TEST_P:-}" ]; then
+        args+=(-p "${HYLLA_TEST_P}")
+    fi
+    if [ -n "${HYLLA_TEST_PARALLEL:-}" ]; then
+        args+=(-parallel "${HYLLA_TEST_PARALLEL}")
+    fi
+    go test "$path" "${args[@]}"
+
 # Run the repo-delete related package suites for local iteration.
 test-delete-flow:
     #!/usr/bin/env bash

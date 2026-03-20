@@ -897,6 +897,62 @@ func TestRunInspect_DuplicateCommitRefreshesMetadata(t *testing.T) {
 	}
 }
 
+// TestRunInspect_LocalRepoWithGitHubOrigin_KeepsLocalFlow verifies local source-dir ingests do not enter remote version-selection logic when a GitHub origin is present.
+func TestRunInspect_LocalRepoWithGitHubOrigin_KeepsLocalFlow(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	t.Cleanup(swapDgraphReachabilityCheckForTest(func(_ context.Context, _ string) error { return nil }))
+
+	repoRoot := t.TempDir()
+	goMod := []byte("module example.com/repo\n\ngo 1.26.0\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), goMod, 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "remote", "add", "origin", "https://github.com/charmbracelet/fang.git"); err != nil {
+		t.Fatalf("git remote add origin: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "go.mod", "main.go"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	commit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	commit = strings.TrimSpace(commit)
+
+	storage := &stubStorage{}
+	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
+	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
+		SourceDir:   repoRoot,
+		ArtifactID:  "example.com/repo",
+		Branch:      "main",
+		Commit:      commit,
+		Interactive: false,
+		Enrich:      false,
+	}); err != nil {
+		t.Fatalf("runInspectWithOptions: %v", err)
+	}
+	if storage.upsertRepoMetadata.ArtifactRef.String() != "example.com/repo@main" {
+		t.Fatalf("artifact ref = %q", storage.upsertRepoMetadata.ArtifactRef.String())
+	}
+}
+
 // TestRunInspect_DuplicateCommitRefreshesMetadata_NestedModule verifies duplicate same-commit refresh keeps nested module version metadata scoped to the nested artifact.
 func TestRunInspect_DuplicateCommitRefreshesMetadata_NestedModule(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {

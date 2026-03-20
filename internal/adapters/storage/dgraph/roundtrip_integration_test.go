@@ -372,6 +372,81 @@ func TestStorage_WriteStructural_MaterializesExistingExternalPackageDependencies
 	}
 }
 
+// TestStorage_WriteStructural_MaterializesDeferredExternalPackageDependencies verifies provider ingests backfill package edges for already-open consumers.
+func TestStorage_WriteStructural_MaterializesDeferredExternalPackageDependencies(t *testing.T) {
+	ctx, client := startDgraph(t)
+	storage := newRoundTripStorage(t, ctx, client)
+
+	providerRef := core.ArtifactRef{ArtifactID: "github.com/acme/provider", Branch: "main"}
+	consumerRef := core.ArtifactRef{ArtifactID: "github.com/acme/consumer", Branch: "main"}
+	consumerProjectID := "project:" + consumerRef.ArtifactID
+	consumerPackageID := consumerRef.ArtifactID + "/pkg"
+	consumerBlockID := consumerPackageID + "/UseProvider"
+	consumerBatch := core.StructuralBatch{
+		Projects: []core.Project{{
+			ID:           consumerProjectID,
+			SourceID:     "github.com/acme/consumer",
+			SourceKind:   core.SourceKindGitRepo,
+			ArtifactRef:  consumerRef,
+			ArtifactKind: core.ArtifactKindGoModule,
+			Language:     core.LanguageGo,
+			CodeUnitKind: core.CodeUnitKindProject,
+			Version:      core.VersionInterval{Start: 1, End: maxInt64Value},
+		}},
+		Packages: []core.Package{{
+			ID:           consumerPackageID,
+			ParentID:     consumerProjectID,
+			SourceID:     "github.com/acme/consumer",
+			SourceKind:   core.SourceKindGitRepo,
+			ArtifactRef:  consumerRef,
+			ArtifactKind: core.ArtifactKindGoModule,
+			Language:     core.LanguageGo,
+			CodeUnitKind: core.CodeUnitKindPackage,
+			Version:      core.VersionInterval{Start: 1, End: maxInt64Value},
+			ModulePath:   consumerRef.ArtifactID,
+		}},
+		Blocks: []core.Block{{
+			ID:             consumerBlockID,
+			ParentID:       consumerPackageID,
+			SourceID:       "github.com/acme/consumer",
+			SourceKind:     core.SourceKindGitRepo,
+			ArtifactRef:    consumerRef,
+			ArtifactKind:   core.ArtifactKindGoModule,
+			Language:       core.LanguageGo,
+			CodeUnitKind:   core.BlockKindFunc.CodeUnitKind(),
+			Version:        core.VersionInterval{Start: 1, End: maxInt64Value},
+			Kind:           core.BlockKindFunc,
+			FilePath:       "pkg/use_provider.go",
+			DepsThirdParty: []string{providerRef.ArtifactID + "/pkg"},
+		}},
+		ContainsEdges: []core.ContainsEdge{
+			{ParentID: consumerProjectID, ChildID: consumerPackageID},
+			{ParentID: consumerPackageID, ChildID: consumerBlockID},
+		},
+		PackageDependencies: []core.PackageDependencyEdge{{
+			FromID:        consumerPackageID,
+			ToID:          providerRef.ArtifactID + "/pkg",
+			ModuleVersion: "v0.1.0",
+		}},
+	}
+	if err := storage.WriteStructural(ctx, consumerBatch); err != nil {
+		t.Fatalf("WriteStructural(consumer): %v", err)
+	}
+
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 1, "provider-run")); err != nil {
+		t.Fatalf("WriteStructural(provider): %v", err)
+	}
+
+	count := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q)) {
+			count: count(~code.depends_on_package @filter(eq(artifact_ref, %q) AND eq(branch, %q)))
+		}
+	}`, providerRef.String(), providerRef.Branch, providerRef.ArtifactID+"/pkg", consumerRef.String(), consumerRef.Branch))
+	if count != 1 {
+		t.Fatalf("expected one reverse package dependency after provider ingest, got %d", count)
+	}
+}
+
 // TestStorage_ClosureAndDeletionFlows verifies close helpers, run cleanup, and previous-snapshot fallback behavior.
 func TestStorage_ClosureAndDeletionFlows(t *testing.T) {
 	ctx, client := startDgraph(t)

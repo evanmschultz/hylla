@@ -485,6 +485,105 @@ func TestRun(t *testing.T) { Run() }
 	}
 }
 
+// TestService_BuildBatch_RecordsExternalPackageDependencies verifies batch construction preserves non-stdlib package imports outside the current artifact.
+func TestService_BuildBatch_RecordsExternalPackageDependencies(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping gopls integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	workspace := t.TempDir()
+	providerDir := filepath.Join(workspace, "provider")
+	if err := os.MkdirAll(filepath.Join(providerDir, "pkg", "dep"), 0o700); err != nil {
+		t.Fatalf("mkdir provider: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(providerDir, "go.mod"), []byte("module example.com/provider\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write provider go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(providerDir, "pkg", "dep", "dep.go"), []byte(`package dep
+
+// Ping returns a stable provider response.
+func Ping() string {
+	return "pong"
+}
+`), 0o600); err != nil {
+		t.Fatalf("write provider source: %v", err)
+	}
+
+	consumerDir := filepath.Join(workspace, "consumer")
+	if err := os.MkdirAll(consumerDir, 0o700); err != nil {
+		t.Fatalf("mkdir consumer: %v", err)
+	}
+	consumerGoMod := `module example.com/consumer
+
+go 1.24.0
+
+require example.com/provider v0.1.0
+
+replace example.com/provider => ../provider
+`
+	if err := os.WriteFile(filepath.Join(consumerDir, "go.mod"), []byte(consumerGoMod), 0o600); err != nil {
+		t.Fatalf("write consumer go.mod: %v", err)
+	}
+	consumerPath := filepath.Join(consumerDir, "main.go")
+	if err := os.WriteFile(consumerPath, []byte(`package consumer
+
+import dep "example.com/provider/pkg/dep"
+
+// Run delegates to the external provider package.
+func Run() string {
+	return dep.Ping()
+}
+`), 0o600); err != nil {
+		t.Fatalf("write consumer source: %v", err)
+	}
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, consumerDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service := &Service{parser: parser, lsp: lspClient}
+	batch, err := service.BuildBatch(ctx, Request{
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/consumer", Branch: "main"},
+		SourceID:        "example.com/consumer",
+		SourceKind:      core.SourceKindGitRepo,
+		ArtifactKind:    core.ArtifactKindGoModule,
+		Language:        core.LanguageGo,
+		RunID:           "run-external-deps",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "deadbeef",
+		FilePaths:       []string{consumerPath},
+		DefinitionPaths: []string{consumerPath},
+	})
+	if err != nil {
+		t.Fatalf("build batch: %v", err)
+	}
+
+	found := false
+	for _, edge := range batch.PackageDependencies {
+		if edge.FromID != "example.com/consumer" || edge.ToID != "example.com/provider/pkg/dep" {
+			continue
+		}
+		found = true
+		if edge.ModuleVersion != localModuleVersion {
+			t.Fatalf("external package module version = %q, want %q", edge.ModuleVersion, localModuleVersion)
+		}
+	}
+	if !found {
+		t.Fatalf("expected external package dependency edge, got %+v", batch.PackageDependencies)
+	}
+}
+
 // TestService_Ingest_CloseAndCreate verifies close-and-create versioning for changed dependencies.
 func TestService_Ingest_CloseAndCreate(t *testing.T) {
 	if testing.Short() {
@@ -605,7 +704,7 @@ func (t *Thing) Do() {}
 	})
 	assertDefinitionEnd(t, thingNodes, 1, 1)
 
-	if err := service.DeleteFiles(ctx, req2.ArtifactRef, []string{fileB}, []string{fileB}, 3, "c3"); err != nil {
+	if err := service.DeleteFiles(ctx, req2.ArtifactRef, repoDir, []string{fileB}, []string{fileB}, 3, "c3"); err != nil {
 		t.Fatalf("delete b.go: %v", err)
 	}
 
@@ -712,7 +811,7 @@ func Run() {}
 	if err := os.Rename(fileA, fileB); err != nil {
 		t.Fatalf("rename file: %v", err)
 	}
-	if err := service.DeleteFiles(ctx, req1.ArtifactRef, []string{fileA}, nil, 2, "c2"); err != nil {
+	if err := service.DeleteFiles(ctx, req1.ArtifactRef, repoDir, []string{fileA}, nil, 2, "c2"); err != nil {
 		t.Fatalf("delete a.go: %v", err)
 	}
 
@@ -798,7 +897,7 @@ func Foo() {}
 		{VersionInt: 1, Commit: req.Commit, Timestamp: time.Now().Unix()},
 	})
 
-	if err := service.DeleteFiles(ctx, req.ArtifactRef, []string{filePath}, []string{filePath}, 2, "c2"); err != nil {
+	if err := service.DeleteFiles(ctx, req.ArtifactRef, repoDir, []string{filePath}, []string{filePath}, 2, "c2"); err != nil {
 		t.Fatalf("delete foo.go: %v", err)
 	}
 
@@ -899,6 +998,149 @@ func Ping() {}
 	assertClosedNode(t, client, "code.Block", "example.com/test/SentinelToken", 1)
 	assertDefinitionClosedNode(t, client, "code.Block", "example.com/test/Sentinel", 1)
 	assertDefinitionClosedNode(t, client, "code.Block", "example.com/test/SentinelToken", 1)
+}
+
+// TestService_Ingest_ClosesHistoricalRowsAcrossCloneRoots verifies historical closures use stable file identities instead of absolute checkout paths.
+func TestService_Ingest_ClosesHistoricalRowsAcrossCloneRoots(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping docker integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, addr, client := startDgraph(t)
+	schema := loadSchema(t)
+
+	storage, err := dgraph.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	repoV1 := t.TempDir()
+	repoV2 := t.TempDir()
+	writeHistoricalPingFixture(t, repoV1, `package ping
+
+func Ping() string {
+	return "ping"
+}
+
+func DecoratedPing() string {
+	return Ping() + SentinelToken
+}
+
+func ModuleChain() string {
+	return SentinelToken
+}
+`, `package ping
+
+type Sentinel struct{}
+
+const SentinelToken = "sentinel"
+`)
+	writeHistoricalPingFixture(t, repoV2, `package ping
+
+func Ping() string {
+	return "ping"
+}
+`, "")
+
+	parser := treesitter.New()
+	lspV1, err := gopls.New(ctx, repoV1)
+	if err != nil {
+		t.Fatalf("start gopls v1: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspV1.Close()
+	})
+
+	serviceV1, err := NewService(parser, lspV1, storage)
+	if err != nil {
+		t.Fatalf("new service v1: %v", err)
+	}
+
+	pingV1 := filepath.Join(repoV1, "pkg", "ping", "ping.go")
+	sentinelV1 := filepath.Join(repoV1, "pkg", "ping", "sentinel.go")
+	req1 := Request{
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
+		RootDir:         repoV1,
+		RunID:           "run-1",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "c1",
+		FilePaths:       []string{pingV1, sentinelV1},
+		DefinitionPaths: []string{pingV1, sentinelV1},
+	}
+	if err := serviceV1.Ingest(ctx, req1); err != nil {
+		t.Fatalf("ingest v1: %v", err)
+	}
+	setRepoMetadata(t, client, req1.ArtifactRef, 1, []snapshotEntry{
+		{VersionInt: 1, Commit: req1.Commit, Timestamp: time.Now().Unix()},
+	})
+
+	lspV2, err := gopls.New(ctx, repoV2)
+	if err != nil {
+		t.Fatalf("start gopls v2: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspV2.Close()
+	})
+
+	serviceV2, err := NewService(parser, lspV2, storage)
+	if err != nil {
+		t.Fatalf("new service v2: %v", err)
+	}
+
+	pingV2 := filepath.Join(repoV2, "pkg", "ping", "ping.go")
+	sentinelV2 := filepath.Join(repoV2, "pkg", "ping", "sentinel.go")
+	if err := serviceV2.DeleteFiles(ctx, req1.ArtifactRef, repoV2, []string{sentinelV2}, []string{sentinelV2}, 2, "c2"); err != nil {
+		t.Fatalf("delete sentinel.go: %v", err)
+	}
+	req2 := Request{
+		ArtifactRef:     req1.ArtifactRef,
+		RootDir:         repoV2,
+		RunID:           "run-2",
+		Version:         core.VersionInterval{Start: 2, End: maxInt64()},
+		Commit:          "c2",
+		FilePaths:       []string{pingV2},
+		DefinitionPaths: []string{pingV2},
+	}
+	if err := serviceV2.Ingest(ctx, req2); err != nil {
+		t.Fatalf("ingest v2: %v", err)
+	}
+
+	assertClosedNode(t, client, "code.Block", "example.com/test/pkg/ping/Sentinel", 1)
+	assertClosedNode(t, client, "code.Block", "example.com/test/pkg/ping/SentinelToken", 1)
+	assertClosedNode(t, client, "code.Block", "example.com/test/pkg/ping/DecoratedPing", 1)
+	assertClosedNode(t, client, "code.Block", "example.com/test/pkg/ping/ModuleChain", 1)
+	assertDefinitionClosedNode(t, client, "code.Block", "example.com/test/pkg/ping/Sentinel", 1)
+	assertDefinitionClosedNode(t, client, "code.Block", "example.com/test/pkg/ping/SentinelToken", 1)
+	assertDefinitionClosedNode(t, client, "code.Block", "example.com/test/pkg/ping/DecoratedPing", 1)
+	assertDefinitionClosedNode(t, client, "code.Block", "example.com/test/pkg/ping/ModuleChain", 1)
+}
+
+// writeHistoricalPingFixture writes one root-module fixture state used for cross-checkout closure tests.
+func writeHistoricalPingFixture(t *testing.T, repoDir string, pingSource string, sentinelSource string) {
+	t.Helper()
+
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	pkgDir := filepath.Join(repoDir, "pkg", "ping")
+	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
+		t.Fatalf("mkdir pkg/ping: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "ping.go"), []byte(pingSource), 0o600); err != nil {
+		t.Fatalf("write ping.go: %v", err)
+	}
+	if strings.TrimSpace(sentinelSource) == "" {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "sentinel.go"), []byte(sentinelSource), 0o600); err != nil {
+		t.Fatalf("write sentinel.go: %v", err)
+	}
 }
 
 // startDgraph provisions a Dgraph container for integration tests, reusing when configured.

@@ -190,6 +190,37 @@ func TestResolveRepoSource_RepoDir(t *testing.T) {
 	}
 }
 
+// TestResolveRepoSource_RepoDirGitHubOrigin verifies local repo resolution hydrates GitHub source identity from origin.
+func TestResolveRepoSource_RepoDirGitHubOrigin(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/test\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if _, err := runGit(context.Background(), root, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), root, "remote", "add", "origin", "https://github.com/charmbracelet/fang.git"); err != nil {
+		t.Fatalf("git remote add origin: %v", err)
+	}
+	source, err := resolveRepoSource(repoSourceOptions{SourceDir: root, Ctx: context.Background()})
+	if err != nil {
+		t.Fatalf("resolve repo source: %v", err)
+	}
+	if source.RepoRoot != root {
+		t.Fatalf("expected repo root %q, got %q", root, source.RepoRoot)
+	}
+	if source.SourceID != "github.com/charmbracelet/fang" {
+		t.Fatalf("source id = %q", source.SourceID)
+	}
+	if source.SourceURL != "https://github.com/charmbracelet/fang.git" {
+		t.Fatalf("source url = %q", source.SourceURL)
+	}
+	if source.ArtifactID != "github.com/charmbracelet/fang" {
+		t.Fatalf("artifact id = %q", source.ArtifactID)
+	}
+}
+
 // TestResolveRepoSource_Conflicts verifies invalid option combinations error.
 func TestResolveRepoSource_Conflicts(t *testing.T) {
 	t.Parallel()
