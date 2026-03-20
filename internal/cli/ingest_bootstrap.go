@@ -60,8 +60,9 @@ func tryBootstrapBranchBaseline(
 		return branchBootstrapResult{}, nil
 	}
 	if err := copyBranchSnapshot(ctx, storage, dgraphAddr, logger, activation.CopyBranchRequest{
-		SourceRef: sourceRef,
-		TargetRef: repoRef,
+		SourceRef:          sourceRef,
+		TargetRef:          repoRef,
+		PreserveActivation: exactCommit,
 	}); err != nil {
 		return branchBootstrapResult{}, err
 	}

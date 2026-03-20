@@ -564,7 +564,7 @@ func TestRunInspect_InvalidRepo(t *testing.T) {
 	}
 }
 
-// TestRunInspect_BackfillStructuralOnly_SkipsActivation verifies backfill inspect runs preserve active metadata when activation is skipped.
+// TestRunInspect_BranchBootstrapInheritedCommit_NoOp verifies inherited historical commits still run through the target branch ingest path.
 func TestRunInspect_BranchBootstrapInheritedCommit_NoOp(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
@@ -679,8 +679,8 @@ func TestRunInspect_BranchBootstrapInheritedCommit_NoOp(t *testing.T) {
 	if storage.copyBranchCalls[0].targetRef.String() != repoID+"@"+targetBranch {
 		t.Fatalf("unexpected target ref: %s", storage.copyBranchCalls[0].targetRef.String())
 	}
-	if storage.clearRunIDCalls != 0 {
-		t.Fatalf("expected no ClearRunID calls for bootstrap no-op, got %d", storage.clearRunIDCalls)
+	if storage.clearRunIDCalls != 1 {
+		t.Fatalf("expected inherited historical commit to clear one staged run, got %d", storage.clearRunIDCalls)
 	}
 }
 
@@ -694,7 +694,7 @@ func TestShouldNoOpAfterBranchBootstrap_ResumeEnrichmentSkipsNoOp(t *testing.T) 
 		IngestSnapshot:       3,
 		IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 3, Commit: commit}},
 	}
-	if shouldNoOpAfterBranchBootstrap(metadata, core.EnrichmentModeFull, commit) {
+	if shouldNoOpAfterBranchBootstrap(metadata, core.EnrichmentModeFull, commit, true) {
 		t.Fatalf("expected incomplete full enrichment to skip bootstrap no-op")
 	}
 }
@@ -707,7 +707,7 @@ func TestShouldNoOpAfterBranchBootstrap_StructuralOnlyNoOps(t *testing.T) {
 		IngestSnapshot:       2,
 		IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 2, Commit: commit}},
 	}
-	if !shouldNoOpAfterBranchBootstrap(metadata, core.EnrichmentModeStructuralOnly, commit) {
+	if !shouldNoOpAfterBranchBootstrap(metadata, core.EnrichmentModeStructuralOnly, commit, true) {
 		t.Fatalf("expected structural-only bootstrap copy to no-op")
 	}
 }

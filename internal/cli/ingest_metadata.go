@@ -77,6 +77,7 @@ func updateRepoIngestMetadata(ctx context.Context, storage ports.StoragePort, re
 		metadata.IngestSnapshot = update.Snapshot
 	}
 	if update.LedgerEntry != nil {
+		metadata.SnapshotLedger = upsertSnapshotLedger(metadata.SnapshotLedger, *update.LedgerEntry)
 		metadata.IngestSnapshotLedger = upsertSnapshotLedger(metadata.IngestSnapshotLedger, *update.LedgerEntry)
 	}
 	if descriptor, ok := snapshotDescriptorFromUpdate(update); ok {

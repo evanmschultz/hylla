@@ -302,7 +302,8 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		fmt.Fprintf(builder, "%s <code.defines_value_of> %s .\n", from, to)
 	}
 
-	existingPackageUIDs, err := s.lookupOpenPackageUIDs(ctx, unresolvedPackageDependencyIDs(batch.PackageDependencies, idToBlank))
+	packageSnapshots := packageVersionStarts(batch.Packages)
+	existingPackageUIDs, err := s.lookupPackageUIDsForRequests(ctx, unresolvedPackageDependencyRequests(batch.PackageDependencies, packageSnapshots, idToBlank))
 	if err != nil {
 		return err
 	}
@@ -314,7 +315,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		}
 		to, ok := idToBlank[dep.ToID]
 		if !ok {
-			uid := existingPackageUIDs[dep.ToID]
+			uid := existingPackageUIDs[packageDependencyRequestKey(dep.ToID, packageSnapshots[dep.FromID], "")]
 			if uid == "" {
 				continue
 			}
@@ -331,18 +332,47 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 	if err := client.MutateNQuads(ctx, nquads); err != nil {
 		return fmt.Errorf("write structural batch: %w", err)
 	}
-	if err := s.materializeOpenConsumerPackageDependencies(ctx, packageIDs(batch.Packages)); err != nil {
+	if err := s.materializeConsumerPackageDependencies(ctx, batch.Packages); err != nil {
 		return err
 	}
 	return nil
 }
 
-// unresolvedPackageDependencyIDs returns package dependency targets not present in the current batch.
-func unresolvedPackageDependencyIDs(edges []core.PackageDependencyEdge, idToBlank map[string]string) []string {
+// packageVersionStarts returns package snapshot starts keyed by package ID.
+func packageVersionStarts(packages []core.Package) map[string]int64 {
+	starts := make(map[string]int64, len(packages))
+	for _, pkg := range packages {
+		id := strings.TrimSpace(pkg.ID)
+		if id == "" {
+			continue
+		}
+		starts[id] = pkg.Version.Start
+	}
+	return starts
+}
+
+// packageDependencyRequest captures one provider package lookup scoped to a snapshot.
+type packageDependencyRequest struct {
+	ID          string
+	Snapshot    int64
+	ArtifactRef string
+}
+
+// packageDependencyCandidate captures one package row candidate for dependency resolution.
+type packageDependencyCandidate struct {
+	UID          string
+	ID           string
+	ArtifactRef  string
+	VersionStart int64
+	VersionEnd   int64
+}
+
+// unresolvedPackageDependencyRequests returns snapshot-aware dependency requests for targets not present in the current batch.
+func unresolvedPackageDependencyRequests(edges []core.PackageDependencyEdge, packageSnapshots map[string]int64, idToBlank map[string]string) []packageDependencyRequest {
 	if len(edges) == 0 {
 		return nil
 	}
-	ids := make([]string, 0, len(edges))
+	requests := make([]packageDependencyRequest, 0, len(edges))
 	seen := make(map[string]struct{}, len(edges))
 	for _, edge := range edges {
 		id := strings.TrimSpace(edge.ToID)
@@ -352,41 +382,39 @@ func unresolvedPackageDependencyIDs(edges []core.PackageDependencyEdge, idToBlan
 		if _, ok := idToBlank[id]; ok {
 			continue
 		}
-		if _, ok := seen[id]; ok {
+		snapshot := packageSnapshots[strings.TrimSpace(edge.FromID)]
+		if snapshot <= 0 {
 			continue
 		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	return ids
-}
-
-// packageIDs returns package IDs from a structural batch slice.
-func packageIDs(packages []core.Package) []string {
-	ids := make([]string, 0, len(packages))
-	for _, pkg := range packages {
-		if strings.TrimSpace(pkg.ID) == "" {
+		key := packageDependencyRequestKey(id, snapshot, "")
+		if _, ok := seen[key]; ok {
 			continue
 		}
-		ids = append(ids, pkg.ID)
+		seen[key] = struct{}{}
+		requests = append(requests, packageDependencyRequest{ID: id, Snapshot: snapshot})
 	}
-	return ids
+	return requests
 }
 
-// materializeOpenConsumerPackageDependencies links already-open consumer packages to newly-open provider packages.
-func (s *Storage) materializeOpenConsumerPackageDependencies(ctx context.Context, providerIDs []string) error {
+// packageDependencyRequestKey returns a stable key for one dependency-resolution request.
+func packageDependencyRequestKey(id string, snapshot int64, artifactRef string) string {
+	return strings.TrimSpace(id) + "|" + strconv.FormatInt(snapshot, 10) + "|" + strings.TrimSpace(artifactRef)
+}
+
+// materializeConsumerPackageDependencies links consumer packages to provider packages across matching snapshot intervals.
+func (s *Storage) materializeConsumerPackageDependencies(ctx context.Context, providers []core.Package) error {
 	if s == nil {
 		return fmt.Errorf("storage is nil")
 	}
-	providerIDs = sanitizeIDs(providerIDs)
-	if len(providerIDs) == 0 {
+	requests := providerPackageRequests(providers)
+	if len(requests) == 0 {
 		return nil
 	}
 	client, err := s.getClient(ctx)
 	if err != nil {
 		return err
 	}
-	providerUIDs, err := s.lookupOpenPackageUIDs(ctx, providerIDs)
+	providerUIDs, err := s.lookupPackageUIDsForRequests(ctx, requests)
 	if err != nil {
 		return err
 	}
@@ -396,36 +424,33 @@ func (s *Storage) materializeOpenConsumerPackageDependencies(ctx context.Context
 
 	seenEdges := make(map[string]struct{})
 	builder := &strings.Builder{}
-	for _, chunk := range chunkStrings(providerIDs, 25) {
-		depClauses := make([]string, 0, len(chunk))
-		for _, id := range chunk {
-			depClauses = append(depClauses, fmt.Sprintf("eq(deps_third_party, %q)", id))
-		}
-		if len(depClauses) == 0 {
+	for _, provider := range requests {
+		providerUID := strings.TrimSpace(providerUIDs[packageDependencyRequestKey(provider.ID, provider.Snapshot, provider.ArtifactRef)])
+		if providerUID == "" {
 			continue
 		}
-		filter := joinFilterClauses(
-			"type(code.Block)",
-			fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
-			fmt.Sprintf("(%s)", strings.Join(depClauses, " OR ")),
-		)
 		query := fmt.Sprintf(`{
-			q(func: type(code.Block)) @filter(%s) {
-				deps_third_party
-				consumers: ~code.contains @filter(type(code.Package) AND eq(version_end, %d)) {
+			q(func: type(code.Block)) @filter(eq(deps_third_party, %q)) {
+				consumers: ~code.contains @filter(%s) {
 					uid
 					id
 				}
 			}
-		}`, filter, maxInt64Value)
+		}`,
+			provider.ID,
+			joinFilterClauses(
+				"type(code.Package)",
+				fmt.Sprintf("le(version_start, %d)", provider.Snapshot),
+				fmt.Sprintf("ge(version_end, %d)", provider.Snapshot),
+			),
+		)
 		raw, err := client.Query(ctx, query)
 		if err != nil {
 			return fmt.Errorf("query consumer package dependencies: %w", err)
 		}
 		var result struct {
 			Q []struct {
-				DepsThirdParty []string `json:"deps_third_party"`
-				Consumers      []struct {
+				Consumers []struct {
 					UID string `json:"uid"`
 					ID  string `json:"id"`
 				} `json:"consumers"`
@@ -435,24 +460,18 @@ func (s *Storage) materializeOpenConsumerPackageDependencies(ctx context.Context
 			return fmt.Errorf("decode consumer package dependencies: %w", err)
 		}
 		for _, block := range result.Q {
-			for _, depID := range block.DepsThirdParty {
-				providerUID := strings.TrimSpace(providerUIDs[strings.TrimSpace(depID)])
-				if providerUID == "" {
+			for _, consumer := range block.Consumers {
+				consumerUID := strings.TrimSpace(consumer.UID)
+				consumerID := strings.TrimSpace(consumer.ID)
+				if consumerUID == "" || consumerID == "" || consumerID == strings.TrimSpace(provider.ID) {
 					continue
 				}
-				for _, consumer := range block.Consumers {
-					consumerUID := strings.TrimSpace(consumer.UID)
-					consumerID := strings.TrimSpace(consumer.ID)
-					if consumerUID == "" || consumerID == "" || consumerID == strings.TrimSpace(depID) {
-						continue
-					}
-					key := consumerUID + "->" + providerUID
-					if _, ok := seenEdges[key]; ok {
-						continue
-					}
-					seenEdges[key] = struct{}{}
-					fmt.Fprintf(builder, "<%s> <code.depends_on_package> <%s> .\n", consumerUID, providerUID)
+				key := consumerUID + "->" + providerUID
+				if _, ok := seenEdges[key]; ok {
+					continue
 				}
+				seenEdges[key] = struct{}{}
+				fmt.Fprintf(builder, "<%s> <code.depends_on_package> <%s> .\n", consumerUID, providerUID)
 			}
 		}
 	}
@@ -466,60 +485,174 @@ func (s *Storage) materializeOpenConsumerPackageDependencies(ctx context.Context
 	return nil
 }
 
-// lookupOpenPackageUIDs resolves currently open package node UIDs by import-path ID.
-func (s *Storage) lookupOpenPackageUIDs(ctx context.Context, ids []string) (map[string]string, error) {
+// providerPackageRequests converts provider package rows into snapshot-aware lookup requests.
+func providerPackageRequests(packages []core.Package) []packageDependencyRequest {
+	requests := make([]packageDependencyRequest, 0, len(packages))
+	seen := make(map[string]struct{}, len(packages))
+	for _, pkg := range packages {
+		id := strings.TrimSpace(pkg.ID)
+		if id == "" || pkg.Version.Start <= 0 {
+			continue
+		}
+		key := packageDependencyRequestKey(id, pkg.Version.Start, pkg.ArtifactRef.String())
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		requests = append(requests, packageDependencyRequest{
+			ID:          id,
+			Snapshot:    pkg.Version.Start,
+			ArtifactRef: pkg.ArtifactRef.String(),
+		})
+	}
+	return requests
+}
+
+// lookupPackageUIDsForRequests resolves package node UIDs for snapshot-aware dependency requests.
+func (s *Storage) lookupPackageUIDsForRequests(ctx context.Context, requests []packageDependencyRequest) (map[string]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	requests = sanitizePackageDependencyRequests(requests)
+	if len(requests) == 0 {
+		return map[string]string{}, nil
+	}
+	candidateIDs := make([]string, 0, len(requests))
+	for _, request := range requests {
+		candidateIDs = append(candidateIDs, request.ID)
+	}
+	candidatesByID, err := s.lookupPackageCandidates(ctx, candidateIDs)
+	if err != nil {
+		return nil, err
+	}
+	results := make(map[string]string, len(requests))
+	for _, request := range requests {
+		candidates := candidatesByID[request.ID]
+		best, ok := selectPackageDependencyCandidate(candidates, request)
+		if !ok {
+			continue
+		}
+		results[packageDependencyRequestKey(request.ID, request.Snapshot, request.ArtifactRef)] = best.UID
+	}
+	return results, nil
+}
+
+// lookupPackageCandidates returns package rows keyed by import-path ID.
+func (s *Storage) lookupPackageCandidates(ctx context.Context, ids []string) (map[string][]packageDependencyCandidate, error) {
 	if s == nil {
 		return nil, fmt.Errorf("storage is nil")
 	}
 	ids = sanitizeIDs(ids)
 	if len(ids) == 0 {
-		return map[string]string{}, nil
+		return map[string][]packageDependencyCandidate{}, nil
 	}
 	client, err := s.getClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	results := make(map[string]string, len(ids))
-	versionStarts := make(map[string]int64, len(ids))
-	for _, chunk := range chunkStrings(ids, 50) {
-		filter := joinFilterClauses(
-			"type(code.Package)",
-			fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
-			fmt.Sprintf("(%s)", buildIDFilter(chunk)),
-		)
+	results := make(map[string][]packageDependencyCandidate, len(ids))
+	for _, chunk := range chunkStrings(uniqueStrings(ids), 50) {
+		filter := joinFilterClauses("type(code.Package)", fmt.Sprintf("(%s)", buildIDFilter(chunk)))
 		query := fmt.Sprintf(`{
 			q(func: type(code.Package)) @filter(%s) {
 				uid
 				id
+				artifact_ref
 				version_start
+				version_end
 			}
 		}`, filter)
 		raw, err := client.Query(ctx, query)
 		if err != nil {
-			return nil, fmt.Errorf("query open package uids: %w", err)
+			return nil, fmt.Errorf("query package candidates: %w", err)
 		}
 		var result struct {
 			Q []struct {
 				UID          string `json:"uid"`
 				ID           string `json:"id"`
+				ArtifactRef  string `json:"artifact_ref"`
 				VersionStart int64  `json:"version_start"`
+				VersionEnd   int64  `json:"version_end"`
 			} `json:"q"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
-			return nil, fmt.Errorf("decode open package uids: %w", err)
+			return nil, fmt.Errorf("decode package candidates: %w", err)
 		}
 		for _, node := range result.Q {
 			if strings.TrimSpace(node.ID) == "" || strings.TrimSpace(node.UID) == "" {
 				continue
 			}
-			if current, ok := versionStarts[node.ID]; ok && current >= node.VersionStart {
-				continue
-			}
-			versionStarts[node.ID] = node.VersionStart
-			results[node.ID] = node.UID
+			results[node.ID] = append(results[node.ID], packageDependencyCandidate{
+				UID:          node.UID,
+				ID:           node.ID,
+				ArtifactRef:  node.ArtifactRef,
+				VersionStart: node.VersionStart,
+				VersionEnd:   node.VersionEnd,
+			})
 		}
 	}
 	return results, nil
+}
+
+// sanitizePackageDependencyRequests trims and deduplicates dependency requests.
+func sanitizePackageDependencyRequests(requests []packageDependencyRequest) []packageDependencyRequest {
+	clean := make([]packageDependencyRequest, 0, len(requests))
+	seen := make(map[string]struct{}, len(requests))
+	for _, request := range requests {
+		request.ID = strings.TrimSpace(request.ID)
+		request.ArtifactRef = strings.TrimSpace(request.ArtifactRef)
+		if request.ID == "" || request.Snapshot <= 0 {
+			continue
+		}
+		key := packageDependencyRequestKey(request.ID, request.Snapshot, request.ArtifactRef)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		clean = append(clean, request)
+	}
+	return clean
+}
+
+// selectPackageDependencyCandidate chooses the provider package row active for one snapshot request.
+func selectPackageDependencyCandidate(candidates []packageDependencyCandidate, request packageDependencyRequest) (packageDependencyCandidate, bool) {
+	var (
+		best  packageDependencyCandidate
+		found bool
+	)
+	for _, candidate := range candidates {
+		if strings.TrimSpace(candidate.UID) == "" {
+			continue
+		}
+		if request.ArtifactRef != "" && strings.TrimSpace(candidate.ArtifactRef) != request.ArtifactRef {
+			continue
+		}
+		if candidate.VersionStart > request.Snapshot {
+			continue
+		}
+		if candidate.VersionEnd < request.Snapshot {
+			continue
+		}
+		if !found || betterPackageDependencyCandidate(candidate, best) {
+			best = candidate
+			found = true
+		}
+	}
+	return best, found
+}
+
+// betterPackageDependencyCandidate reports whether next should replace current.
+func betterPackageDependencyCandidate(next, current packageDependencyCandidate) bool {
+	if next.VersionStart != current.VersionStart {
+		return next.VersionStart > current.VersionStart
+	}
+	if next.VersionEnd != current.VersionEnd {
+		return next.VersionEnd < current.VersionEnd
+	}
+	if next.ArtifactRef != current.ArtifactRef {
+		return next.ArtifactRef < current.ArtifactRef
+	}
+	return next.UID < current.UID
 }
 
 // LookupProjects returns latest project metadata keyed by ID.

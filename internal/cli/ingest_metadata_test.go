@@ -35,6 +35,9 @@ func TestUpdateRepoIngestMetadata(t *testing.T) {
 	if len(meta.IngestSnapshotLedger) != 1 {
 		t.Fatalf("expected ingest ledger entry")
 	}
+	if len(meta.SnapshotLedger) != 1 {
+		t.Fatalf("expected snapshot ledger entry")
+	}
 	if len(meta.SnapshotDescriptors) != 1 {
 		t.Fatalf("expected snapshot descriptor entry")
 	}
@@ -69,6 +72,9 @@ func TestUpdateRepoIngestMetadata_BackfillPreservesCurrentDescriptor(t *testing.
 			LatestRelease:   "v0.3.0",
 			ModuleVersion:   "v0.3.0",
 			GitDescribe:     "v0.3.0-0-gcurrent",
+			SnapshotLedger: []core.SnapshotEntry{
+				{VersionInt: 3, Commit: "current", Timestamp: 3},
+			},
 			SnapshotDescriptors: []core.SnapshotDescriptorEntry{
 				{VersionInt: 3, Commit: "current", LatestTag: "v0.3.0", LatestRelease: "v0.3.0", ModuleVersion: "v0.3.0", GitDescribe: "v0.3.0-0-gcurrent", Timestamp: 3},
 			},
@@ -103,6 +109,12 @@ func TestUpdateRepoIngestMetadata_BackfillPreservesCurrentDescriptor(t *testing.
 	}
 	if storage.upsertRepoMetadata.SnapshotDescriptors[0].VersionInt != 2 {
 		t.Fatalf("expected backfill descriptor to be recorded, got %+v", storage.upsertRepoMetadata.SnapshotDescriptors)
+	}
+	if len(storage.upsertRepoMetadata.SnapshotLedger) != 2 {
+		t.Fatalf("expected backfill snapshot ledger entry, got %+v", storage.upsertRepoMetadata.SnapshotLedger)
+	}
+	if storage.upsertRepoMetadata.SnapshotLedger[0].VersionInt != 2 {
+		t.Fatalf("expected backfill snapshot ledger to include snapshot 2, got %+v", storage.upsertRepoMetadata.SnapshotLedger)
 	}
 }
 

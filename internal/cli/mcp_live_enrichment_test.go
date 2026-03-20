@@ -132,8 +132,8 @@ func TestMCP_LiveEmbeddings_VectorSearch_NestedModule(t *testing.T) {
 	if len(results) == 0 {
 		t.Fatalf("expected vector results, got none")
 	}
-	if !containsResultID(results, sentinelID) {
-		t.Fatalf("expected results to include %q, got %+v", sentinelID, results)
+	if !containsResultIDWithPrefix(results, repoRef.ArtifactID+"/pkg/label/") {
+		t.Fatalf("expected results to include a codec label block for %q, got %+v", repoRef.String(), results)
 	}
 	assertAllResultArtifactRefs(t, results, repoRef.String())
 }
@@ -176,8 +176,8 @@ func TestMCP_LiveEmbeddings_VectorSearch_MultiSegmentNestedModule(t *testing.T) 
 	if len(results) == 0 {
 		t.Fatalf("expected vector results, got none")
 	}
-	if !containsResultID(results, sentinelID) {
-		t.Fatalf("expected results to include %q, got %+v", sentinelID, results)
+	if !containsResultIDWithPrefix(results, repoRef.ArtifactID+"/pkg/frozen/") {
+		t.Fatalf("expected results to include an x/clock frozen block for %q, got %+v", repoRef.String(), results)
 	}
 	assertAllResultArtifactRefs(t, results, repoRef.String())
 }

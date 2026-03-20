@@ -125,8 +125,9 @@ func (s *Service) Activate(ctx context.Context, req ActivateRequest) error {
 
 // CopyBranchRequest captures branch copy inputs.
 type CopyBranchRequest struct {
-	SourceRef core.ArtifactRef // SourceRef identifies the source repo branch.
-	TargetRef core.ArtifactRef // TargetRef identifies the target repo branch.
+	SourceRef          core.ArtifactRef // SourceRef identifies the source repo branch.
+	TargetRef          core.ArtifactRef // TargetRef identifies the target repo branch.
+	PreserveActivation bool             // PreserveActivation copies source activation metadata when the target commit exactly matches the source snapshot.
 }
 
 // CopyBranch duplicates a branch, including code nodes and metadata.
@@ -161,9 +162,7 @@ func (s *Service) CopyBranch(ctx context.Context, req CopyBranchRequest) error {
 	if sourceMeta.ArtifactRef.ArtifactID == "" {
 		sourceMeta.ArtifactRef = req.SourceRef
 	}
-	metadata := sourceMeta
-	metadata.ArtifactRef = req.TargetRef
-	metadata.ProcessedAt = now
+	metadata := copiedBranchMetadata(sourceMeta, req.TargetRef, req.PreserveActivation, now)
 	if err := s.storage.UpsertArtifactMetadata(ctx, metadata); err != nil {
 		return err
 	}
@@ -181,6 +180,32 @@ func (s *Service) CopyBranch(ctx context.Context, req CopyBranchRequest) error {
 	}
 	s.logger.Info("branch copied", "source", req.SourceRef.String(), "target", req.TargetRef.String())
 	return nil
+}
+
+// copiedBranchMetadata builds target branch metadata for one branch copy operation.
+func copiedBranchMetadata(sourceMeta core.ArtifactMetadata, targetRef core.ArtifactRef, preserveActivation bool, now time.Time) core.ArtifactMetadata {
+	metadata := sourceMeta
+	metadata.ArtifactRef = targetRef
+	metadata.ProcessedAt = now
+	if preserveActivation {
+		return metadata
+	}
+	metadata.CurrentSnapshot = 0
+	metadata.SnapshotLedger = nil
+	metadata.IngestSnapshot = 0
+	metadata.IngestSnapshotLedger = nil
+	metadata.SnapshotDescriptors = nil
+	metadata.LastProcessedCommit = ""
+	metadata.TargetCommit = ""
+	metadata.LastProcessedTag = ""
+	metadata.LastStructuralCommit = ""
+	metadata.LastEmbeddingCommit = ""
+	metadata.LastEnrichmentCommit = ""
+	metadata.LatestTag = ""
+	metadata.LatestRelease = ""
+	metadata.ModuleVersion = ""
+	metadata.GitDescribe = ""
+	return metadata
 }
 
 // copyIndexIdentity copies source/artifact taxonomy from metadata into an index record.

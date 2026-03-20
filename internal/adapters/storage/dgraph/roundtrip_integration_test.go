@@ -447,6 +447,185 @@ func TestStorage_WriteStructural_MaterializesDeferredExternalPackageDependencies
 	}
 }
 
+// TestStorage_WriteStructural_ResolvesHistoricalExternalPackageDependencies verifies historical consumers bind to the provider row active at the same snapshot.
+func TestStorage_WriteStructural_ResolvesHistoricalExternalPackageDependencies(t *testing.T) {
+	ctx, client := startDgraph(t)
+	storage := newRoundTripStorage(t, ctx, client)
+
+	providerRef := core.ArtifactRef{ArtifactID: "github.com/acme/provider", Branch: "main"}
+	providerProjectID := "project:" + providerRef.ArtifactID
+	providerPackageID := providerRef.ArtifactID + "/pkg"
+	providerEmptyPackageID := providerRef.ArtifactID + "/internal/empty"
+	providerTypeID := providerPackageID + "/Thing"
+	providerMethodID := providerPackageID + "/Thing.String"
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 2, "provider-v2")); err != nil {
+		t.Fatalf("WriteStructural(provider v2): %v", err)
+	}
+	if err := storage.CloseBlocks(ctx, providerRef, []string{providerTypeID, providerMethodID}, 2, 3); err != nil {
+		t.Fatalf("CloseBlocks(provider v2): %v", err)
+	}
+	if err := storage.ClosePackages(ctx, providerRef, []string{providerPackageID, providerEmptyPackageID}, 2, 3); err != nil {
+		t.Fatalf("ClosePackages(provider v2): %v", err)
+	}
+	if err := storage.CloseProjects(ctx, providerRef, []string{providerProjectID}, 2, 3); err != nil {
+		t.Fatalf("CloseProjects(provider v2): %v", err)
+	}
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 3, "provider-v3")); err != nil {
+		t.Fatalf("WriteStructural(provider v3): %v", err)
+	}
+
+	consumerRef := core.ArtifactRef{ArtifactID: "github.com/acme/consumer", Branch: "main"}
+	consumerProjectID := "project:" + consumerRef.ArtifactID
+	consumerPackageID := consumerRef.ArtifactID + "/pkg"
+	consumerBatch := core.StructuralBatch{
+		Projects: []core.Project{{
+			ID:           consumerProjectID,
+			SourceID:     "github.com/acme/consumer",
+			SourceKind:   core.SourceKindGitRepo,
+			ArtifactRef:  consumerRef,
+			ArtifactKind: core.ArtifactKindGoModule,
+			Language:     core.LanguageGo,
+			CodeUnitKind: core.CodeUnitKindProject,
+			Version:      core.VersionInterval{Start: 2, End: maxInt64Value},
+		}},
+		Packages: []core.Package{{
+			ID:           consumerPackageID,
+			ParentID:     consumerProjectID,
+			SourceID:     "github.com/acme/consumer",
+			SourceKind:   core.SourceKindGitRepo,
+			ArtifactRef:  consumerRef,
+			ArtifactKind: core.ArtifactKindGoModule,
+			Language:     core.LanguageGo,
+			CodeUnitKind: core.CodeUnitKindPackage,
+			Version:      core.VersionInterval{Start: 2, End: maxInt64Value},
+			ModulePath:   consumerRef.ArtifactID,
+		}},
+		ContainsEdges: []core.ContainsEdge{{ParentID: consumerProjectID, ChildID: consumerPackageID}},
+		PackageDependencies: []core.PackageDependencyEdge{{
+			FromID:        consumerPackageID,
+			ToID:          providerPackageID,
+			ModuleVersion: "v0.2.0",
+		}},
+	}
+	if err := storage.WriteStructural(ctx, consumerBatch); err != nil {
+		t.Fatalf("WriteStructural(consumer v2): %v", err)
+	}
+
+	v2Count := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)) {
+			count: count(~code.depends_on_package @filter(eq(artifact_ref, %q) AND eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)))
+		}
+	}`, providerRef.String(), providerRef.Branch, providerPackageID, consumerRef.String(), consumerRef.Branch, consumerPackageID))
+	if v2Count != 1 {
+		t.Fatalf("expected consumer v2 to point to provider v2, got %d", v2Count)
+	}
+	v3Count := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 3)) {
+			count: count(~code.depends_on_package @filter(eq(artifact_ref, %q) AND eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)))
+		}
+	}`, providerRef.String(), providerRef.Branch, providerPackageID, consumerRef.String(), consumerRef.Branch, consumerPackageID))
+	if v3Count != 0 {
+		t.Fatalf("expected consumer v2 not to point to provider v3, got %d", v3Count)
+	}
+}
+
+// TestStorage_WriteStructural_MaterializesHistoricalDeferredExternalPackageDependencies verifies reverse-order provider backfills repair historical consumers at the matching snapshot.
+func TestStorage_WriteStructural_MaterializesHistoricalDeferredExternalPackageDependencies(t *testing.T) {
+	ctx, client := startDgraph(t)
+	storage := newRoundTripStorage(t, ctx, client)
+
+	providerRef := core.ArtifactRef{ArtifactID: "github.com/acme/provider", Branch: "main"}
+	providerPackageID := providerRef.ArtifactID + "/pkg"
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 3, "provider-v3")); err != nil {
+		t.Fatalf("WriteStructural(provider v3): %v", err)
+	}
+
+	consumerRef := core.ArtifactRef{ArtifactID: "github.com/acme/consumer", Branch: "main"}
+	consumerProjectID := "project:" + consumerRef.ArtifactID
+	consumerPackageID := consumerRef.ArtifactID + "/pkg"
+	consumerBlockID := consumerPackageID + "/UseProvider"
+	consumerBatch := core.StructuralBatch{
+		Projects: []core.Project{{
+			ID:           consumerProjectID,
+			SourceID:     "github.com/acme/consumer",
+			SourceKind:   core.SourceKindGitRepo,
+			ArtifactRef:  consumerRef,
+			ArtifactKind: core.ArtifactKindGoModule,
+			Language:     core.LanguageGo,
+			CodeUnitKind: core.CodeUnitKindProject,
+			Version:      core.VersionInterval{Start: 2, End: maxInt64Value},
+		}},
+		Packages: []core.Package{{
+			ID:           consumerPackageID,
+			ParentID:     consumerProjectID,
+			SourceID:     "github.com/acme/consumer",
+			SourceKind:   core.SourceKindGitRepo,
+			ArtifactRef:  consumerRef,
+			ArtifactKind: core.ArtifactKindGoModule,
+			Language:     core.LanguageGo,
+			CodeUnitKind: core.CodeUnitKindPackage,
+			Version:      core.VersionInterval{Start: 2, End: maxInt64Value},
+			ModulePath:   consumerRef.ArtifactID,
+		}},
+		Blocks: []core.Block{{
+			ID:             consumerBlockID,
+			ParentID:       consumerPackageID,
+			SourceID:       "github.com/acme/consumer",
+			SourceKind:     core.SourceKindGitRepo,
+			ArtifactRef:    consumerRef,
+			ArtifactKind:   core.ArtifactKindGoModule,
+			Language:       core.LanguageGo,
+			CodeUnitKind:   core.BlockKindFunc.CodeUnitKind(),
+			Version:        core.VersionInterval{Start: 2, End: maxInt64Value},
+			Kind:           core.BlockKindFunc,
+			FilePath:       "pkg/use_provider.go",
+			DepsThirdParty: []string{providerPackageID},
+		}},
+		ContainsEdges: []core.ContainsEdge{
+			{ParentID: consumerProjectID, ChildID: consumerPackageID},
+			{ParentID: consumerPackageID, ChildID: consumerBlockID},
+		},
+		PackageDependencies: []core.PackageDependencyEdge{{
+			FromID:        consumerPackageID,
+			ToID:          providerPackageID,
+			ModuleVersion: "v0.2.0",
+		}},
+	}
+	if err := storage.WriteStructural(ctx, consumerBatch); err != nil {
+		t.Fatalf("WriteStructural(consumer v2): %v", err)
+	}
+
+	v3CountBefore := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 3)) {
+			count: count(~code.depends_on_package @filter(eq(artifact_ref, %q) AND eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)))
+		}
+	}`, providerRef.String(), providerRef.Branch, providerPackageID, consumerRef.String(), consumerRef.Branch, consumerPackageID))
+	if v3CountBefore != 0 {
+		t.Fatalf("expected consumer v2 not to bind to provider v3 before historical backfill, got %d", v3CountBefore)
+	}
+
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 2, "provider-v2")); err != nil {
+		t.Fatalf("WriteStructural(provider v2): %v", err)
+	}
+
+	v2Count := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)) {
+			count: count(~code.depends_on_package @filter(eq(artifact_ref, %q) AND eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)))
+		}
+	}`, providerRef.String(), providerRef.Branch, providerPackageID, consumerRef.String(), consumerRef.Branch, consumerPackageID))
+	if v2Count != 1 {
+		t.Fatalf("expected historical provider backfill to repair consumer v2 edge, got %d", v2Count)
+	}
+	v3CountAfter := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 3)) {
+			count: count(~code.depends_on_package @filter(eq(artifact_ref, %q) AND eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)))
+		}
+	}`, providerRef.String(), providerRef.Branch, providerPackageID, consumerRef.String(), consumerRef.Branch, consumerPackageID))
+	if v3CountAfter != 0 {
+		t.Fatalf("expected historical provider backfill not to leave consumer v2 on provider v3, got %d", v3CountAfter)
+	}
+}
+
 // TestStorage_ClosureAndDeletionFlows verifies close helpers, run cleanup, and previous-snapshot fallback behavior.
 func TestStorage_ClosureAndDeletionFlows(t *testing.T) {
 	ctx, client := startDgraph(t)

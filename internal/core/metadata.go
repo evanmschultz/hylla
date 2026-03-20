@@ -3,7 +3,7 @@ package core
 
 import "time"
 
-// SnapshotEntry captures a single snapshot ledger entry for activation metadata.
+// SnapshotEntry captures a single snapshot ledger entry for one recorded branch snapshot.
 type SnapshotEntry struct {
 	VersionInt int64  `json:"version_int"` // VersionInt is the snapshot/version number recorded.
 	Commit     string `json:"commit"`      // Commit is the git commit hash associated with the snapshot.
@@ -31,7 +31,7 @@ type ArtifactMetadata struct {
 	Language             Language                  // Language identifies the primary source language for the artifact.
 	ArtifactSubpath      string                    // ArtifactSubpath records the artifact directory relative to the source root.
 	CurrentSnapshot      int64                     // CurrentSnapshot is the latest activated snapshot number.
-	SnapshotLedger       []SnapshotEntry           // SnapshotLedger records activated snapshots in order.
+	SnapshotLedger       []SnapshotEntry           // SnapshotLedger records known branch snapshots in order.
 	IngestSnapshot       int64                     // IngestSnapshot is the latest structural ingest snapshot number.
 	IngestSnapshotLedger []SnapshotEntry           // IngestSnapshotLedger records structural ingest snapshots in order.
 	SnapshotDescriptors  []SnapshotDescriptorEntry // SnapshotDescriptors records per-snapshot descriptive tuples captured during ingest.

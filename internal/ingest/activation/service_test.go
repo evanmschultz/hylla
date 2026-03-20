@@ -179,7 +179,7 @@ func TestService_Activate_UpdatesMetadataAndClearsRunID(t *testing.T) {
 	}
 }
 
-// TestService_CopyBranch_ClonesNodesAndMetadata ensures branch copy duplicates nodes and metadata.
+// TestService_CopyBranch_ClonesNodesAndMetadata ensures branch copy duplicates nodes and preserves branch identity without copying source activation state.
 func TestService_CopyBranch_ClonesNodesAndMetadata(t *testing.T) {
 	ctx, addr, client := startDgraphActivation(t)
 	schema := loadSchemaActivation(t)
@@ -265,6 +265,9 @@ func TestService_CopyBranch_ClonesNodesAndMetadata(t *testing.T) {
 	}
 	if !ok || metadata.ArtifactRef.String() != target.String() {
 		t.Fatalf("expected target metadata to exist")
+	}
+	if metadata.CurrentSnapshot != 0 || metadata.LastProcessedCommit != "" || metadata.TargetCommit != "" {
+		t.Fatalf("expected non-exact branch copy to clear activation metadata, got %+v", metadata)
 	}
 
 	index, ok, err := storage.LoadArtifactIndex(ctx, source.ArtifactID)

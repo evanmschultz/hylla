@@ -272,7 +272,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		if !metadataExists {
 			return fmt.Errorf("branch bootstrap did not materialize metadata for %s", artifactRef.String())
 		}
-		if shouldNoOpAfterBranchBootstrap(metadata, mode, commit) {
+		if shouldNoOpAfterBranchBootstrap(metadata, mode, commit, bootstrapResult.ExactCommitCopy) {
 			inspectLogger.Info(
 				"inspect noop after branch bootstrap",
 				"artifact_ref", artifactRef.String(),
@@ -544,7 +544,10 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 }
 
 // shouldNoOpAfterBranchBootstrap reports whether a copied branch lineage already satisfies the requested inspect work.
-func shouldNoOpAfterBranchBootstrap(metadata core.ArtifactMetadata, mode string, commit string) bool {
+func shouldNoOpAfterBranchBootstrap(metadata core.ArtifactMetadata, mode string, commit string, exactCommitCopy bool) bool {
+	if !exactCommitCopy {
+		return false
+	}
 	if !metadataHasStructuralCommit(metadata, commit) {
 		return false
 	}

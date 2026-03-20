@@ -894,6 +894,19 @@ func TestRunIngest_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
 	if storage.upsertRepoMetadata.CurrentSnapshot != 2 {
 		t.Fatalf("expected current snapshot to remain 2 for backfill ingest, got %d", storage.upsertRepoMetadata.CurrentSnapshot)
 	}
+	if len(storage.upsertRepoMetadata.SnapshotLedger) != 3 {
+		t.Fatalf("expected backfill snapshot to be recorded in snapshot ledger, got %+v", storage.upsertRepoMetadata.SnapshotLedger)
+	}
+	foundBackfill := false
+	for _, entry := range storage.upsertRepoMetadata.SnapshotLedger {
+		if entry.Commit == secondCommit {
+			foundBackfill = true
+			break
+		}
+	}
+	if !foundBackfill {
+		t.Fatalf("expected snapshot ledger to include backfill commit %q, got %+v", secondCommit, storage.upsertRepoMetadata.SnapshotLedger)
+	}
 	if !storage.upsertRepoMetadata.SummaryAvailable {
 		t.Fatalf("expected summary availability to be preserved for non-activated backfill")
 	}

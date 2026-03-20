@@ -312,7 +312,7 @@ func TestService_CopyBranch_TargetExists(t *testing.T) {
 	}
 }
 
-// TestService_CopyBranch_UnitSuccess verifies branch copy writes metadata and index updates.
+// TestService_CopyBranch_UnitSuccess verifies non-exact branch copies preserve identity but clear activation metadata.
 func TestService_CopyBranch_UnitSuccess(t *testing.T) {
 	t.Parallel()
 	source := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
@@ -360,11 +360,71 @@ func TestService_CopyBranch_UnitSuccess(t *testing.T) {
 	if gotMetadata.ArtifactRef.String() != target.String() {
 		t.Fatalf("expected metadata to target ref")
 	}
+	if gotMetadata.CurrentSnapshot != 0 {
+		t.Fatalf("expected copied branch metadata to clear current snapshot, got %d", gotMetadata.CurrentSnapshot)
+	}
+	if gotMetadata.LastProcessedCommit != "" || gotMetadata.LastStructuralCommit != "" {
+		t.Fatalf("expected copied branch metadata to clear commit state, got %+v", gotMetadata)
+	}
 	if gotIndex.DefaultBranch != target.Branch {
 		t.Fatalf("expected default branch to be target branch")
 	}
 	if _, ok := findBranch(gotIndex, target); !ok {
 		t.Fatalf("expected target branch in index")
+	}
+}
+
+// TestService_CopyBranch_PreserveActivation verifies exact branch copies can retain activation metadata.
+func TestService_CopyBranch_PreserveActivation(t *testing.T) {
+	t.Parallel()
+	source := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
+	target := core.ArtifactRef{ArtifactID: "repo", Branch: "release"}
+	var gotMetadata core.ArtifactMetadata
+	storage := &stubStorage{
+		loadRepoMetadataFn: func(_ context.Context, ref core.ArtifactRef) (core.ArtifactMetadata, bool, error) {
+			switch ref.String() {
+			case target.String():
+				return core.ArtifactMetadata{}, false, nil
+			case source.String():
+				return core.ArtifactMetadata{
+					ArtifactRef:          source,
+					CurrentSnapshot:      4,
+					LastProcessedCommit:  "c4",
+					TargetCommit:         "c4",
+					LastStructuralCommit: "c4",
+					IngestSnapshot:       4,
+					SnapshotLedger:       []core.SnapshotEntry{{VersionInt: 4, Commit: "c4"}},
+					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 4, Commit: "c4"}},
+				}, true, nil
+			default:
+				return core.ArtifactMetadata{}, false, nil
+			}
+		},
+		copyBranchFn: func(context.Context, core.ArtifactRef, core.ArtifactRef) error {
+			return nil
+		},
+		upsertRepoMetadataFn: func(_ context.Context, metadata core.ArtifactMetadata) error {
+			gotMetadata = metadata
+			return nil
+		},
+		loadRepoIndexFn: func(context.Context, string) (core.ArtifactIndex, bool, error) {
+			return core.ArtifactIndex{ArtifactID: source.ArtifactID}, true, nil
+		},
+		upsertRepoIndexFn: func(context.Context, core.ArtifactIndex) error {
+			return nil
+		},
+	}
+	service := newUnitService(storage, &stubLedger{})
+
+	if err := service.CopyBranch(context.Background(), CopyBranchRequest{
+		SourceRef:          source,
+		TargetRef:          target,
+		PreserveActivation: true,
+	}); err != nil {
+		t.Fatalf("copy branch: %v", err)
+	}
+	if gotMetadata.CurrentSnapshot != 4 || gotMetadata.LastStructuralCommit != "c4" {
+		t.Fatalf("expected exact-copy bootstrap to preserve activation metadata, got %+v", gotMetadata)
 	}
 }
 
