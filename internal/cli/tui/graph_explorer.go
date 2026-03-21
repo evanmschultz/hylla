@@ -23,6 +23,8 @@ const (
 const (
 	// graphExplorerDefaultLimit is the default result cap for explorer queries.
 	graphExplorerDefaultLimit = 10
+	// explorerHeaderLineCount reserves the explorer status rows above the split panes.
+	explorerHeaderLineCount = 2
 )
 
 // graphExplorerListMode identifies which dataset is currently rendered in the explorer list pane.
@@ -507,6 +509,7 @@ func (e *graphExplorerState) subHeaderLine() string {
 	}
 	parts := []string{
 		"enter detail",
+		"tab panes",
 		"/ filter rows",
 		"ctrl+o settings",
 		"a actions",
@@ -578,6 +581,10 @@ func (e *graphExplorerState) SetSize(width int, height int) {
 	}
 	e.width = width
 	e.height = height
+	bodyHeight := height - explorerHeaderLineCount
+	if bodyHeight < 1 {
+		bodyHeight = 1
+	}
 	listWidth := explorerListWidth(width)
 	detailWidth := width - listWidth - 1
 	if detailWidth < 24 {
@@ -588,17 +595,17 @@ func (e *graphExplorerState) SetSize(width int, height int) {
 	if listInnerWidth < 12 {
 		listInnerWidth = 12
 	}
-	listInnerHeight := height - frameHeight
-	if listInnerHeight < 4 {
-		listInnerHeight = 4
+	listInnerHeight := bodyHeight - frameHeight
+	if listInnerHeight < 1 {
+		listInnerHeight = 1
 	}
 	detailInnerWidth := detailWidth - frameWidth
 	if detailInnerWidth < 16 {
 		detailInnerWidth = 16
 	}
-	detailInnerHeight := height - frameHeight
-	if detailInnerHeight < 4 {
-		detailInnerHeight = 4
+	detailInnerHeight := bodyHeight - frameHeight
+	if detailInnerHeight < 1 {
+		detailInnerHeight = 1
 	}
 	e.list.SetSize(listInnerWidth, listInnerHeight)
 	e.detail.Width = detailInnerWidth

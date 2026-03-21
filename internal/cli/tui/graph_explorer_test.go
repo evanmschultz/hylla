@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -523,6 +524,131 @@ func TestExplorerCodeLanguage(t *testing.T) {
 				t.Fatalf("explorerCodeLanguage(%q, %q) = %q, want %q", tt.filePath, tt.blockKind, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestChatScreen_ExplorerInputAcceptsActionCharacters verifies explorer shortcuts do not hijack phrase entry in the footer composer.
+func TestChatScreen_ExplorerInputAcceptsActionCharacters(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: newGraphExplorerState([]string{"local"}, "local"),
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusInput)
+
+	screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+
+	if got := screen.textarea.Value(); got != "a" {
+		t.Fatalf("textarea value = %q, want %q", got, "a")
+	}
+}
+
+// TestChatScreen_ExplorerSearchResponsePreservesInputFocus verifies search responses keep the footer composer active for the next query.
+func TestChatScreen_ExplorerSearchResponsePreservesInputFocus(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.searchGraphFn = func(req SearchRequest) (SearchResponse, error) {
+		return SearchResponse{
+			GraphRefs: req.GraphRefs,
+			Results: []SearchResult{{
+				GraphRef:    "local",
+				ID:          "node-1",
+				NodeType:    "block",
+				ArtifactRef: "github.com/acme/project",
+				Branch:      "main",
+				FilePath:    "main.go",
+				Summary:     "handles explorer search",
+			}},
+		}, nil
+	}
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: newGraphExplorerState([]string{"local"}, "local"),
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusInput)
+	screen.textarea.SetValue("needle")
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatalf("expected explorer submit command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if screen.focus != chatFocusInput {
+		t.Fatalf("focus = %v, want chatFocusInput", screen.focus)
+	}
+
+	screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	if got := screen.textarea.Value(); got != "a" {
+		t.Fatalf("textarea value after search = %q, want %q", got, "a")
+	}
+}
+
+// TestGraphExplorerState_ViewHeightFitsConfiguredPane verifies explorer chrome reserves room for header rows instead of overflowing its assigned height.
+func TestGraphExplorerState_ViewHeightFitsConfiguredPane(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 12)
+	explorer.setNodeFull(NodeFullResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         "node-1",
+		TraversalScope: "artifact",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"node": []map[string]any{{
+					"id":         "node-1",
+					"file_path":  "main.go",
+					"block_kind": "function",
+					"summary":    strings.Repeat("summary line ", 20),
+					"content":    strings.Repeat("fmt.Println(\"hi\")\n", 20),
+				}},
+			},
+		}),
+	})
+
+	if got := lipgloss.Height(explorer.View(true, false)); got > 12 {
+		t.Fatalf("explorer view height = %d, want <= 12", got)
+	}
+}
+
+// TestGraphExplorerState_DetailViewportScrolls verifies long inspector content can be navigated with viewport key handling.
+func TestGraphExplorerState_DetailViewportScrolls(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 16)
+	explorer.detailText = "## Detail\n\n```text\n" + strings.Repeat("line\n", 80) + "```"
+	explorer.refreshDetailViewport()
+
+	initialOffset := explorer.detail.YOffset
+	updated, _ := explorer.detail.Update(tea.KeyMsg{Type: tea.KeyDown})
+	explorer.detail = updated
+
+	if explorer.detail.YOffset <= initialOffset {
+		t.Fatalf("detail viewport did not scroll: before=%d after=%d", initialOffset, explorer.detail.YOffset)
 	}
 }
 

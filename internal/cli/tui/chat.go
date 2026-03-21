@@ -668,7 +668,7 @@ func (c *chatScreen) Help() string {
 		case chatFocusExplorerDetail:
 			return renderHelpLine(c.width, keyUpDownScroll, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		default:
-			return renderHelpLine(c.width, keyEnterSend, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+			return renderHelpLine(c.width, keyEnterSend, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		}
 	}
 	switch c.focus {
@@ -933,7 +933,7 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 	case "ctrl+o":
 		return openModalCmd(c.newExplorerSettingsModal(session)), true
 	case "a":
-		if c.focus == chatFocusChats || c.focus == chatFocusProcesses {
+		if c.focus != chatFocusExplorerList && c.focus != chatFocusExplorerDetail {
 			return nil, false
 		}
 		return openModalCmd(c.newExplorerActionsModal(session)), true
@@ -3409,9 +3409,6 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 		session.Explorer.setArtifacts(msg.Artifacts)
 	case explorerResponseSearch:
 		session.Explorer.setSearchResults(msg.Search)
-		if len(msg.Search.Results) > 0 {
-			c.setFocus(chatFocusExplorerList)
-		}
 	case explorerResponseOverview:
 		session.Explorer.setOverview(msg.Overview)
 		c.setFocus(chatFocusExplorerDetail)
