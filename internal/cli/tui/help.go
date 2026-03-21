@@ -98,6 +98,26 @@ func helpSectionsForScreen(active screen) []helpSection {
 				},
 			}
 		}
+		if session := current.store.activeSession(); session != nil && session.Kind == chatKindGraphExplorer {
+			return []helpSection{
+				{
+					title:    "Sidebar",
+					bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+				},
+				{
+					title:    "Explorer list",
+					bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+				},
+				{
+					title:    "Explorer detail",
+					bindings: []key.Binding{keyUpDownScroll, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+				},
+				{
+					title:    "Search footer",
+					bindings: []key.Binding{keyEnterSend, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+				},
+			}
+		}
 		return []helpSection{
 			{
 				title:    "Sidebar",

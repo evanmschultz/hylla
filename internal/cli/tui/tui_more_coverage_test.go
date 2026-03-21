@@ -1352,11 +1352,14 @@ func TestChatScreen_ManageChatsIncludesCreateActions(t *testing.T) {
 	if modal == nil {
 		t.Fatalf("expected manage chats modal")
 	}
+	var foundExplorer bool
 	var foundGraphDefault bool
 	var foundGraphCustom bool
 	var foundGuide bool
 	for _, option := range modal.options {
 		switch option.Value {
+		case "manage:chat:new:graph-explorer":
+			foundExplorer = true
 		case "manage:chat:new:graph-default":
 			foundGraphDefault = true
 		case "manage:chat:new:graph-custom":
@@ -1365,8 +1368,26 @@ func TestChatScreen_ManageChatsIncludesCreateActions(t *testing.T) {
 			foundGuide = true
 		}
 	}
-	if !foundGraphDefault || !foundGraphCustom || !foundGuide {
+	if !foundExplorer || !foundGraphDefault || !foundGraphCustom || !foundGuide {
 		t.Fatalf("expected create chat actions in manage chats modal")
+	}
+}
+
+// TestChatScreen_ManageChatsCreateExplorerCmd verifies explorer creation routes to the app shell.
+func TestChatScreen_ManageChatsCreateExplorerCmd(t *testing.T) {
+	t.Parallel()
+	screen := newChatScreen(newStubServiceForTUI(t), newChatStore()).(*chatScreen)
+	cmd := screen.handleManageChoice("manage:chat:new:graph-explorer")
+	if cmd == nil {
+		t.Fatalf("expected create explorer command")
+	}
+	msg := cmd()
+	createMsg, ok := msg.(createWorkspaceChatMsg)
+	if !ok {
+		t.Fatalf("expected createWorkspaceChatMsg, got %T", msg)
+	}
+	if createMsg.Kind != chatKindGraphExplorer || createMsg.Custom {
+		t.Fatalf("unexpected explorer create payload: %#v", createMsg)
 	}
 }
 

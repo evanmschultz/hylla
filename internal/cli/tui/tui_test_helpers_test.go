@@ -83,7 +83,14 @@ type stubService struct {
 	deleteRepoBranchFn  func(string, string) error
 	deleteRepoFn        func(string) error
 	llmConfigReport     string
+	graphListFn         func() ([]GraphOption, error)
+	searchGraphFn       func(SearchRequest) (SearchResponse, error)
 	searchFn            func(SearchRequest) ([]SearchResult, error)
+	artifactListFn      func(ArtifactListRequest) (ArtifactListResponse, error)
+	artifactOverviewFn  func(ArtifactOverviewRequest) (ArtifactOverviewResponse, error)
+	nodeFullFn          func(NodeFullRequest) (NodeFullResponse, error)
+	refsFindFn          func(RefsFindRequest) (RefsFindResponse, error)
+	graphNavFn          func(GraphNavRequest) (GraphNavResponse, error)
 	chatFn              func(ChatRequest) (string, error)
 	mcpChatFn           func(MCPChatRequest) (string, error)
 	envPath             string
@@ -155,6 +162,17 @@ func (s *stubService) MCPGraphOptions(ctx context.Context) ([]GraphOption, error
 		return s.mcpOptions, nil
 	}
 	return s.DgraphGraphOptions(ctx)
+}
+
+// GraphList returns stubbed graph targets.
+func (s *stubService) GraphList(ctx context.Context) ([]GraphOption, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if s.graphListFn != nil {
+		return s.graphListFn()
+	}
+	return s.MCPGraphOptions(ctx)
 }
 
 // StartMCP launches a stub MCP server.
@@ -395,15 +413,89 @@ func (s *stubService) LLMConfigReport(_ context.Context) (string, error) {
 	return s.llmConfigReport, nil
 }
 
+// SearchGraph returns stubbed explorer search results.
+func (s *stubService) SearchGraph(_ context.Context, req SearchRequest) (SearchResponse, error) {
+	if s == nil {
+		return SearchResponse{}, errors.New("service unavailable")
+	}
+	if s.searchGraphFn != nil {
+		return s.searchGraphFn(req)
+	}
+	if s.searchFn != nil {
+		results, err := s.searchFn(req)
+		if err != nil {
+			return SearchResponse{}, err
+		}
+		return SearchResponse{Results: results}, nil
+	}
+	return SearchResponse{}, nil
+}
+
 // SearchContext returns stubbed chat search results.
-func (s *stubService) SearchContext(_ context.Context, req SearchRequest) ([]SearchResult, error) {
+func (s *stubService) SearchContext(ctx context.Context, req SearchRequest) ([]SearchResult, error) {
 	if s == nil {
 		return nil, errors.New("service unavailable")
 	}
-	if s.searchFn != nil {
-		return s.searchFn(req)
+	response, err := s.SearchGraph(ctx, req)
+	if err != nil {
+		return nil, err
 	}
-	return nil, nil
+	return response.Results, nil
+}
+
+// ArtifactList returns stubbed artifact explorer rows.
+func (s *stubService) ArtifactList(_ context.Context, req ArtifactListRequest) (ArtifactListResponse, error) {
+	if s == nil {
+		return ArtifactListResponse{}, errors.New("service unavailable")
+	}
+	if s.artifactListFn != nil {
+		return s.artifactListFn(req)
+	}
+	return ArtifactListResponse{}, nil
+}
+
+// ArtifactOverview returns a stubbed artifact overview payload.
+func (s *stubService) ArtifactOverview(_ context.Context, req ArtifactOverviewRequest) (ArtifactOverviewResponse, error) {
+	if s == nil {
+		return ArtifactOverviewResponse{}, errors.New("service unavailable")
+	}
+	if s.artifactOverviewFn != nil {
+		return s.artifactOverviewFn(req)
+	}
+	return ArtifactOverviewResponse{}, nil
+}
+
+// NodeFull returns a stubbed node expansion payload.
+func (s *stubService) NodeFull(_ context.Context, req NodeFullRequest) (NodeFullResponse, error) {
+	if s == nil {
+		return NodeFullResponse{}, errors.New("service unavailable")
+	}
+	if s.nodeFullFn != nil {
+		return s.nodeFullFn(req)
+	}
+	return NodeFullResponse{}, nil
+}
+
+// RefsFind returns a stubbed references payload.
+func (s *stubService) RefsFind(_ context.Context, req RefsFindRequest) (RefsFindResponse, error) {
+	if s == nil {
+		return RefsFindResponse{}, errors.New("service unavailable")
+	}
+	if s.refsFindFn != nil {
+		return s.refsFindFn(req)
+	}
+	return RefsFindResponse{}, nil
+}
+
+// GraphNav returns a stubbed graph traversal payload.
+func (s *stubService) GraphNav(_ context.Context, req GraphNavRequest) (GraphNavResponse, error) {
+	if s == nil {
+		return GraphNavResponse{}, errors.New("service unavailable")
+	}
+	if s.graphNavFn != nil {
+		return s.graphNavFn(req)
+	}
+	return GraphNavResponse{}, nil
 }
 
 // ChatCompletion returns a stubbed chat response.
@@ -477,4 +569,82 @@ func (s *stubService) SaveTUISettings(_ context.Context, patch TUISettingsPatch)
 		s.config.TUI.ConfirmAutoPorts = &value
 	}
 	return nil
+}
+
+// TestStubServiceExplorerSurface verifies the stub service wires the new explorer helpers.
+func TestStubServiceExplorerSurface(t *testing.T) {
+	t.Run("search_graph_and_context", func(t *testing.T) {
+		service := &stubService{
+			searchGraphFn: func(req SearchRequest) (SearchResponse, error) {
+				return SearchResponse{
+					GraphRefs: []string{"local"},
+					Search: SearchResponseMeta{
+						GraphRefs: []string{"local"},
+						Sources:   []string{"keyword"},
+						Limit:     3,
+					},
+					Results: []SearchResult{{ID: "node-1"}},
+				}, nil
+			},
+		}
+		response, err := service.SearchGraph(context.Background(), SearchRequest{GraphRefs: []string{"local"}, Query: "hello"})
+		if err != nil {
+			t.Fatalf("SearchGraph: %v", err)
+		}
+		if len(response.Results) != 1 || response.Results[0].ID != "node-1" {
+			t.Fatalf("unexpected SearchGraph results: %#v", response.Results)
+		}
+		results, err := service.SearchContext(context.Background(), SearchRequest{GraphRefs: []string{"local"}, Query: "hello"})
+		if err != nil {
+			t.Fatalf("SearchContext: %v", err)
+		}
+		if len(results) != 1 || results[0].ID != "node-1" {
+			t.Fatalf("unexpected SearchContext results: %#v", results)
+		}
+	})
+
+	t.Run("explorer_helpers", func(t *testing.T) {
+		service := &stubService{
+			graphListFn: func() ([]GraphOption, error) {
+				return []GraphOption{{Name: "local", Label: "local"}}, nil
+			},
+			artifactListFn: func(req ArtifactListRequest) (ArtifactListResponse, error) {
+				return ArtifactListResponse{
+					GraphRefs: []string{"local"},
+					Count:     1,
+					Artifacts: []ArtifactListItem{{GraphRef: "local", ArtifactRef: "github.com/acme/project"}},
+				}, nil
+			},
+			artifactOverviewFn: func(req ArtifactOverviewRequest) (ArtifactOverviewResponse, error) {
+				return ArtifactOverviewResponse{GraphRef: "local", ArtifactRef: req.Scope.ArtifactRef}, nil
+			},
+			nodeFullFn: func(req NodeFullRequest) (NodeFullResponse, error) {
+				return NodeFullResponse{GraphRef: "local", NodeID: req.NodeID}, nil
+			},
+			refsFindFn: func(req RefsFindRequest) (RefsFindResponse, error) {
+				return RefsFindResponse{GraphRef: "local", NodeID: req.NodeID}, nil
+			},
+			graphNavFn: func(req GraphNavRequest) (GraphNavResponse, error) {
+				return GraphNavResponse{GraphRef: "local", NodeID: req.NodeID}, nil
+			},
+		}
+		if _, err := service.GraphList(context.Background()); err != nil {
+			t.Fatalf("GraphList: %v", err)
+		}
+		if _, err := service.ArtifactList(context.Background(), ArtifactListRequest{GraphRefs: []string{"local"}}); err != nil {
+			t.Fatalf("ArtifactList: %v", err)
+		}
+		if _, err := service.ArtifactOverview(context.Background(), ArtifactOverviewRequest{Scope: GraphScope{GraphRefs: []string{"local"}, ArtifactRef: "github.com/acme/project"}}); err != nil {
+			t.Fatalf("ArtifactOverview: %v", err)
+		}
+		if _, err := service.NodeFull(context.Background(), NodeFullRequest{Scope: GraphScope{GraphRefs: []string{"local"}, ArtifactRef: "github.com/acme/project"}, NodeID: "node-1"}); err != nil {
+			t.Fatalf("NodeFull: %v", err)
+		}
+		if _, err := service.RefsFind(context.Background(), RefsFindRequest{Scope: GraphScope{GraphRefs: []string{"local"}, ArtifactRef: "github.com/acme/project"}, NodeID: "node-1"}); err != nil {
+			t.Fatalf("RefsFind: %v", err)
+		}
+		if _, err := service.GraphNav(context.Background(), GraphNavRequest{Scope: GraphScope{GraphRefs: []string{"local"}, ArtifactRef: "github.com/acme/project"}, NodeID: "node-1"}); err != nil {
+			t.Fatalf("GraphNav: %v", err)
+		}
+	})
 }

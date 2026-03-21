@@ -3,6 +3,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 type Service interface {
 	// Config returns the resolved configuration.
 	Config() core.Config
+	// GraphList returns selectable graph targets for explorer and setup flows.
+	GraphList(ctx context.Context) ([]GraphOption, error)
 	// ListDgraphContainers returns status for running Dgraph containers.
 	ListDgraphContainers(ctx context.Context) ([]DgraphContainer, error)
 	// StartDgraph launches a Dgraph Docker container.
@@ -47,6 +50,18 @@ type Service interface {
 	ResolveRepoVersion(ctx context.Context, repoURL string, runID string, branch string) (RepoVersionOptions, error)
 	// ResolveRepoCommits loads branch-scoped commit picker options for a GitHub source URL.
 	ResolveRepoCommits(ctx context.Context, repoURL string, runID string, branch string, limit int) ([]RepoCommitOption, error)
+	// ArtifactList returns typed artifact rows for the explorer surface.
+	ArtifactList(ctx context.Context, req ArtifactListRequest) (ArtifactListResponse, error)
+	// ArtifactOverview returns one typed artifact overview payload for inspector rendering.
+	ArtifactOverview(ctx context.Context, req ArtifactOverviewRequest) (ArtifactOverviewResponse, error)
+	// NodeFull returns one typed node expansion payload for inspector rendering.
+	NodeFull(ctx context.Context, req NodeFullRequest) (NodeFullResponse, error)
+	// RefsFind returns one typed references payload for explorer drill-down.
+	RefsFind(ctx context.Context, req RefsFindRequest) (RefsFindResponse, error)
+	// GraphNav returns one typed graph traversal payload for explorer drill-down.
+	GraphNav(ctx context.Context, req GraphNavRequest) (GraphNavResponse, error)
+	// SearchGraph runs a phrase-first graph search across the selected scope.
+	SearchGraph(ctx context.Context, req SearchRequest) (SearchResponse, error)
 	// RepoDeleteOptions returns selectable artifacts for the TUI delete flow.
 	RepoDeleteOptions(ctx context.Context) ([]RepoDeleteOption, error)
 	// RepoDeletePreview returns branch/index details for one artifact delete confirmation step.
@@ -69,6 +84,16 @@ type Service interface {
 	UpsertEnvEntry(key, value string) error
 	// SaveTUISettings persists TUI settings into config.toml.
 	SaveTUISettings(ctx context.Context, patch TUISettingsPatch) error
+}
+
+// GraphScope identifies the graph and artifact selection for explorer queries.
+type GraphScope struct {
+	// GraphRefs scopes the request to one or more graph registry keys.
+	GraphRefs []string
+	// ArtifactRef pins the request to one artifact when needed.
+	ArtifactRef string
+	// Branch overrides the selected artifact branch when provided.
+	Branch string
 }
 
 // LogBuffer exposes log content for viewports.
@@ -245,6 +270,264 @@ type RepoCommitOption struct {
 	Display string
 }
 
+// ArtifactListRequest captures a graph artifact listing request.
+type ArtifactListRequest struct {
+	// GraphRefs scopes the request to one or more graph registry keys.
+	GraphRefs []string
+	// Limit caps the number of returned artifacts.
+	Limit int
+}
+
+// ArtifactListItem captures one artifact row returned by the explorer surface.
+type ArtifactListItem struct {
+	// GraphRef identifies the graph that produced this row.
+	GraphRef string
+	// ArtifactRef is the artifact-level identifier.
+	ArtifactRef string
+	// Branch is the git branch for this row.
+	Branch string
+	// CurrentSnapshot is the activated snapshot number.
+	CurrentSnapshot int64
+	// IngestSnapshot is the latest structural snapshot.
+	IngestSnapshot int64
+	// LatestTag is the latest reachable git tag.
+	LatestTag string
+	// LatestRelease is the latest GitHub release tag.
+	LatestRelease string
+	// EnrichmentStatus reports the latest enrichment lifecycle state.
+	EnrichmentStatus string
+	// SummaryAvailable reports whether summaries are available.
+	SummaryAvailable bool
+	// ProcessedAt is the latest ingest timestamp.
+	ProcessedAt string
+	// Source identifies the query source backing this row.
+	Source string
+}
+
+// ArtifactListResponse captures the merged artifact list and raw payloads.
+type ArtifactListResponse struct {
+	// GraphRefs records the graph scope used to gather artifact rows.
+	GraphRefs []string
+	// Source records the backing query source when it is uniform.
+	Source string
+	// Count records the number of returned artifact rows.
+	Count int
+	// Artifacts contains the merged artifact rows.
+	Artifacts []ArtifactListItem
+	// Responses carries raw payloads keyed by graph for debug inspection.
+	Responses map[string]json.RawMessage
+}
+
+// ArtifactOverviewRequest captures one artifact overview query.
+type ArtifactOverviewRequest struct {
+	// Scope identifies the graph and artifact selection for the overview query.
+	Scope GraphScope
+	// Limit caps the example rows returned by the overview query.
+	Limit int
+	// IncludeSummary requests summary fields when available.
+	IncludeSummary bool
+}
+
+// ArtifactOverviewResponse captures one raw overview payload.
+type ArtifactOverviewResponse struct {
+	// GraphRef identifies the graph that produced this payload.
+	GraphRef string
+	// ArtifactRef records the artifact queried for this payload.
+	ArtifactRef string
+	// Branch records the selected artifact branch when present.
+	Branch string
+	// Limit records the requested example cap.
+	Limit int
+	// IncludeSummary records whether summaries were requested.
+	IncludeSummary bool
+	// Response carries the raw overview payload.
+	Response json.RawMessage
+}
+
+// NodeFullRequest captures one node expansion query.
+type NodeFullRequest struct {
+	// Scope identifies the graph and artifact selection for the expansion query.
+	Scope GraphScope
+	// NodeID is the stable node identifier.
+	NodeID string
+	// TraversalScope controls reverse-edge expansion scope.
+	TraversalScope string
+	// Limit caps reverse-edge expansion.
+	Limit int
+}
+
+// NodeFullResponse captures one raw node expansion payload.
+type NodeFullResponse struct {
+	// GraphRef identifies the graph that produced this payload.
+	GraphRef string
+	// ArtifactRef records the artifact queried for this payload.
+	ArtifactRef string
+	// Branch records the selected artifact branch when present.
+	Branch string
+	// NodeID is the stable node identifier.
+	NodeID string
+	// TraversalScope records the traversal scope used for expansion.
+	TraversalScope string
+	// Limit records the reverse-edge cap.
+	Limit int
+	// Response carries the raw expansion payload.
+	Response json.RawMessage
+}
+
+// ReferenceItem captures one flattened refs.find result row.
+type ReferenceItem struct {
+	// ID is the stable node identifier.
+	ID string
+	// ArtifactRef is the artifact-level identifier.
+	ArtifactRef string
+	// Branch is the git branch for this row.
+	Branch string
+	// SourceID is the upstream source node identifier.
+	SourceID string
+	// ParentID is the parent node identifier when available.
+	ParentID string
+	// FilePath is the source file path when available.
+	FilePath string
+	// BlockKind identifies the code block kind when available.
+	BlockKind string
+}
+
+// ReferencesDedupe summarizes flattened refs.find counts.
+type ReferencesDedupe struct {
+	// Total counts all traversed source refs.
+	Total int
+	// Unique counts unique flattened refs.
+	Unique int
+	// Duplicates counts source refs removed by dedupe.
+	Duplicates int
+}
+
+// ReferencesRoot captures the root node returned by refs.find.
+type ReferencesRoot struct {
+	// ID is the stable node identifier.
+	ID string
+	// ArtifactRef is the artifact-level identifier.
+	ArtifactRef string
+	// Branch is the git branch for this row.
+	Branch string
+	// SourceID is the upstream source node identifier.
+	SourceID string
+	// ParentID is the parent node identifier when available.
+	ParentID string
+	// FilePath is the source file path when available.
+	FilePath string
+	// BlockKind identifies the code block kind when available.
+	BlockKind string
+}
+
+// RefsFindRequest captures one reference traversal query.
+type RefsFindRequest struct {
+	// Scope identifies the graph and artifact selection for the traversal.
+	Scope GraphScope
+	// NodeID is the stable node identifier.
+	NodeID string
+	// NodeType selects block or package edges.
+	NodeType string
+	// Direction selects inbound or outbound edges.
+	Direction string
+	// TraversalScope selects artifact, source, or global edge expansion.
+	TraversalScope string
+	// Limit caps returned references.
+	Limit int
+}
+
+// RefsFindResponse captures one flattened references payload.
+type RefsFindResponse struct {
+	// GraphRef identifies the graph that produced this payload.
+	GraphRef string
+	// ArtifactRef records the artifact queried for this payload.
+	ArtifactRef string
+	// Branch records the selected artifact branch when present.
+	Branch string
+	// NodeID is the stable node identifier.
+	NodeID string
+	// Root captures the root node returned by the traversal.
+	Root *ReferencesRoot
+	// Results contains flattened reference rows.
+	Results []ReferenceItem
+	// Dedupe summarizes the dedupe counts.
+	Dedupe ReferencesDedupe
+	// Response carries the raw traversal payload.
+	Response json.RawMessage
+}
+
+// GraphNavRequest captures one graph navigation query.
+type GraphNavRequest struct {
+	// Scope identifies the graph and artifact selection for the traversal.
+	Scope GraphScope
+	// NodeID is the stable node identifier.
+	NodeID string
+	// Edge selects the predicate to traverse.
+	Edge string
+	// Direction selects inbound or outbound traversal.
+	Direction string
+	// TraversalScope selects artifact, source, or global edge expansion.
+	TraversalScope string
+	// Depth caps recursion depth.
+	Depth int
+	// Limit caps returned root nodes.
+	Limit int
+}
+
+// GraphNavItem captures one flattened graph navigation row.
+type GraphNavItem struct {
+	// ID is the stable node identifier.
+	ID string
+	// ArtifactRef is the artifact-level identifier.
+	ArtifactRef string
+	// Branch is the git branch for this row.
+	Branch string
+	// ParentID is the parent node identifier when available.
+	ParentID string
+	// FilePath is the source file path when available.
+	FilePath string
+	// BlockKind identifies the code block kind when available.
+	BlockKind string
+}
+
+// GraphNavDedupe summarizes flattened graph navigation counts.
+type GraphNavDedupe struct {
+	// Total counts all traversed nodes.
+	Total int
+	// Unique counts unique flattened nodes.
+	Unique int
+	// Duplicates counts traversed nodes removed by dedupe.
+	Duplicates int
+}
+
+// GraphNavResponse captures one flattened graph navigation payload.
+type GraphNavResponse struct {
+	// GraphRef identifies the graph that produced this payload.
+	GraphRef string
+	// ArtifactRef records the artifact queried for this payload.
+	ArtifactRef string
+	// Branch records the selected artifact branch when present.
+	Branch string
+	// NodeID is the stable node identifier.
+	NodeID string
+	// Edge records the traversed edge.
+	Edge string
+	// Direction records the traversal direction.
+	Direction string
+	// TraversalScope records the traversal scope used for expansion.
+	TraversalScope string
+	// Depth records the recursion depth.
+	Depth int
+	// Limit records the root-node cap.
+	Limit int
+	// Results contains flattened navigation rows.
+	Results []GraphNavItem
+	// Dedupe summarizes the dedupe counts.
+	Dedupe GraphNavDedupe
+	// Response carries the raw traversal payload.
+	Response json.RawMessage
+}
+
 // KnownGitHubRepoOption captures one known GitHub source input suggestion.
 type KnownGitHubRepoOption struct {
 	Input   string // Input is the source value populated when the picker row is selected.
@@ -333,22 +616,106 @@ func (e *RepoDeleteAuditError) Error() string {
 	return fmt.Sprintf("delete audit failed: %d remaining artifact-owned nodes", e.Report.RemainingCount)
 }
 
-// SearchRequest captures chat retrieval requests.
+// SearchRequest captures graph exploration search requests.
 type SearchRequest struct {
+	// GraphRefs scopes the request to one or more graph registry keys.
 	GraphRefs []string
-	Query     string
-	Limit     int
+	// ArtifactRef pins keyword/vector search to one artifact when needed.
+	ArtifactRef string
+	// Branch overrides the selected artifact branch when provided.
+	Branch string
+	// Query is the user-entered search phrase.
+	Query string
+	// Fields selects keyword predicates to search.
+	Fields []string
+	// Field selects the embedding predicate for vector search.
+	Field string
+	// Vector is the raw embedding vector when vector search is driven directly.
+	Vector []float32
+	// QueryText is optional text to embed when vector search is selected.
+	QueryText string
+	// EmbeddingModel overrides the default embedding model when provided.
+	EmbeddingModel string
+	// NodeType scopes the search to blocks, packages, projects, or any.
+	NodeType string
+	// Limit caps the number of returned nodes per source.
+	Limit int
+	// SearchTypes selects keyword, vector, or hybrid search.
+	SearchTypes []string
+}
+
+// SearchResultMetadata summarizes ranking and source merge details for a search hit.
+type SearchResultMetadata struct {
+	// Sources counts hits contributed by each source type.
+	Sources map[string]int
+	// Ranks stores the best rank seen for each source type.
+	Ranks map[string]int
+	// Score aggregates the merged ranking score for the hit.
+	Score int
+	// TotalHits stores the total number of merged source hits.
+	TotalHits int
 }
 
 // SearchResult captures a single search result.
 type SearchResult struct {
-	GraphRef    string
-	NodeType    string
+	// GraphRef identifies the graph that produced this result.
+	GraphRef string
+	// ID is the stable node identifier.
+	ID string
+	// NodeType identifies the node kind returned by search.
+	NodeType string
+	// ArtifactRef is the artifact-level identifier.
 	ArtifactRef string
-	FilePath    string
-	BlockKind   string
-	Summary     string
-	Docstring   string
+	// Branch is the git branch for this row.
+	Branch string
+	// ParentID is the parent node identifier when available.
+	ParentID string
+	// FilePath is the source file path when available.
+	FilePath string
+	// BlockKind identifies the code block kind when available.
+	BlockKind string
+	// Summary is the rendered summary text when available.
+	Summary string
+	// Docstring is the rendered docstring text when available.
+	Docstring string
+	// Metadata summarizes search merge and ranking details.
+	Metadata SearchResultMetadata
+}
+
+// SearchResponseMeta summarizes the request and merge details for one search response.
+type SearchResponseMeta struct {
+	// GraphRefs scopes the response to one or more graph registry keys.
+	GraphRefs []string
+	// Sources records the active search source types.
+	Sources []string
+	// Limit records the per-source result cap.
+	Limit int
+	// NodeType records the selected node type filter.
+	NodeType string
+	// ArtifactRef records the pinned artifact scope when present.
+	ArtifactRef string
+	// Branch records the selected branch scope when present.
+	Branch string
+	// KeywordFields records the selected keyword predicates.
+	KeywordFields []string
+	// VectorField records the selected embedding field.
+	VectorField string
+	// Deduped records how many duplicate source hits were removed.
+	Deduped int
+}
+
+// SearchResponse captures the merged results and debug payloads for a graph search.
+type SearchResponse struct {
+	// GraphRefs records the graph scope used to run the search.
+	GraphRefs []string
+	// Results contains the merged node hits.
+	Results []SearchResult
+	// Search records the request and merge metadata.
+	Search SearchResponseMeta
+	// Response carries the primary raw payload when one source or graph was queried.
+	Response json.RawMessage
+	// Responses carries raw payloads keyed by graph/source for debug inspection.
+	Responses map[string]json.RawMessage
 }
 
 // ChatRequest captures a chat completion request.

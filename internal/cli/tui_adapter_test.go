@@ -2373,6 +2373,67 @@ func TestTUIService_ResolveRepoVersion_ExplicitMissingBranch(t *testing.T) {
 // TestTUIService_SearchContext_Uninitialized verifies guardrail errors for missing services.
 func TestTUIService_SearchContext_Uninitialized(t *testing.T) {
 	var service *tuiService
+	cases := []struct {
+		name string
+		run  func() error
+	}{
+		{
+			name: "graph_list",
+			run: func() error {
+				_, err := service.GraphList(context.Background())
+				return err
+			},
+		},
+		{
+			name: "search_graph",
+			run: func() error {
+				_, err := service.SearchGraph(context.Background(), tui.SearchRequest{})
+				return err
+			},
+		},
+		{
+			name: "artifact_list",
+			run: func() error {
+				_, err := service.ArtifactList(context.Background(), tui.ArtifactListRequest{})
+				return err
+			},
+		},
+		{
+			name: "artifact_overview",
+			run: func() error {
+				_, err := service.ArtifactOverview(context.Background(), tui.ArtifactOverviewRequest{})
+				return err
+			},
+		},
+		{
+			name: "node_full",
+			run: func() error {
+				_, err := service.NodeFull(context.Background(), tui.NodeFullRequest{})
+				return err
+			},
+		},
+		{
+			name: "refs_find",
+			run: func() error {
+				_, err := service.RefsFind(context.Background(), tui.RefsFindRequest{})
+				return err
+			},
+		},
+		{
+			name: "graph_nav",
+			run: func() error {
+				_, err := service.GraphNav(context.Background(), tui.GraphNavRequest{})
+				return err
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.run(); err == nil {
+				t.Fatalf("expected %s error", tc.name)
+			}
+		})
+	}
 	if _, err := service.SearchContext(context.Background(), tui.SearchRequest{}); err == nil {
 		t.Fatalf("expected search context error")
 	}

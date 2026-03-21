@@ -29,6 +29,7 @@ type chatKind string
 
 const (
 	chatKindGraph          chatKind = "graph"
+	chatKindGraphExplorer  chatKind = "graph-explorer"
 	chatKindGettingStarted chatKind = "getting-started"
 	// chatPendingStepLimit caps visible in-flight progress rows.
 	chatPendingStepLimit = 4
@@ -199,6 +200,7 @@ type chatSession struct {
 	ID         string
 	Title      string
 	Kind       chatKind
+	Explorer   *graphExplorerState
 	MCPServers []string
 	GraphRefs  []string
 	Provider   string
@@ -475,6 +477,8 @@ const (
 	chatFocusProcesses
 	chatFocusViewport
 	chatFocusInput
+	chatFocusExplorerList
+	chatFocusExplorerDetail
 	// chatDefaultMaxTokens is used when chat.max_tokens is unset or invalid.
 	chatDefaultMaxTokens = 8192
 )
@@ -534,6 +538,31 @@ type processActionResultMsg struct {
 	Kind   string
 	ID     string
 	Err    error
+}
+
+// explorerResponseKind identifies one typed explorer service operation.
+type explorerResponseKind string
+
+const (
+	explorerResponseArtifacts explorerResponseKind = "artifacts"
+	explorerResponseSearch    explorerResponseKind = "search"
+	explorerResponseOverview  explorerResponseKind = "overview"
+	explorerResponseNodeFull  explorerResponseKind = "node-full"
+	explorerResponseRefs      explorerResponseKind = "refs"
+	explorerResponseNav       explorerResponseKind = "nav"
+)
+
+// explorerResponseMsg returns one async explorer service result to the workspace.
+type explorerResponseMsg struct {
+	SessionID string
+	Kind      explorerResponseKind
+	Artifacts ArtifactListResponse
+	Search    SearchResponse
+	Overview  ArtifactOverviewResponse
+	NodeFull  NodeFullResponse
+	Refs      RefsFindResponse
+	Nav       GraphNavResponse
+	Err       error
 }
 
 // newChatScreen constructs the chat view.
@@ -600,6 +629,7 @@ func newChatScreen(service Service, store *chatStore) screen {
 	screen.logView.MouseWheelDelta = 3
 	screen.logsFilterInput.Blur()
 	screen.syncLists()
+	screen.syncComposerForActiveSession()
 	return screen
 }
 
@@ -631,6 +661,18 @@ func (c *chatScreen) Help() string {
 			return renderHelpLine(c.width, keyUpDownScroll, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		}
 	}
+	if session := c.store.activeSession(); session != nil && session.Kind == chatKindGraphExplorer {
+		switch c.focus {
+		case chatFocusChats, chatFocusProcesses:
+			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+		case chatFocusExplorerList:
+			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+		case chatFocusExplorerDetail:
+			return renderHelpLine(c.width, keyUpDownScroll, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+		default:
+			return renderHelpLine(c.width, keyEnterSend, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+		}
+	}
 	switch c.focus {
 	case chatFocusChats, chatFocusProcesses:
 		return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
@@ -652,6 +694,9 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 				return c, cmd
 			}
 		}
+		if cmd, handled := c.handleExplorerKey(msg); handled {
+			return c, cmd
+		}
 		switch msg.String() {
 		case "tab":
 			c.advanceFocus(1)
@@ -664,9 +709,25 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 				c.setFocus(chatFocusChats)
 				return c, nil
 			}
+			if c.focus == chatFocusExplorerList {
+				c.setFocus(chatFocusProcesses)
+				return c, nil
+			}
+			if c.focus == chatFocusExplorerDetail {
+				c.setFocus(chatFocusExplorerList)
+				return c, nil
+			}
 		case "right", "l":
 			if c.focus == chatFocusChats {
 				c.setFocus(chatFocusProcesses)
+				return c, nil
+			}
+			if c.focus == chatFocusProcesses && c.activeExplorerSession() != nil {
+				c.setFocus(chatFocusExplorerList)
+				return c, nil
+			}
+			if c.focus == chatFocusExplorerList {
+				c.setFocus(chatFocusExplorerDetail)
 				return c, nil
 			}
 		case "m":
@@ -687,6 +748,9 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 				}
 				return c, c.submitMessage()
 			}
+			if c.focus == chatFocusExplorerList {
+				return c, c.handleExplorerDefaultAction()
+			}
 			if c.focus == chatFocusChats || c.focus == chatFocusProcesses {
 				c.handleSidebarEnter()
 				return c, nil
@@ -703,6 +767,8 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		return c, logTick()
 	case chatResponseMsg:
 		return c, c.handleChatResponse(msg)
+	case explorerResponseMsg:
+		return c, c.handleExplorerResponse(msg)
 	case chatWorkerEventMsg:
 		return c, c.handleChatWorkerEvent(msg)
 	case chatWorkerClosedMsg:
@@ -725,6 +791,7 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		var cmd tea.Cmd
 		c.textarea, cmd = c.textarea.Update(msg)
 		cmds = append(cmds, cmd)
+		c.syncComposerForActiveSession()
 	case chatFocusChats:
 		var cmd tea.Cmd
 		c.chatList, cmd = c.chatList.Update(msg)
@@ -742,14 +809,123 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		} else {
 			session := c.store.activeSession()
-			if session != nil {
+			if session != nil && session.Kind != chatKindGraphExplorer {
 				var cmd tea.Cmd
 				session.Viewport, cmd = session.Viewport.Update(msg)
 				cmds = append(cmds, cmd)
 			}
 		}
+	case chatFocusExplorerList:
+		session := c.activeExplorerSession()
+		if session != nil && session.Explorer != nil {
+			var cmd tea.Cmd
+			session.Explorer.list, cmd = session.Explorer.list.Update(msg)
+			session.Explorer.refreshDetailFromSelection()
+			cmds = append(cmds, cmd)
+		}
+	case chatFocusExplorerDetail:
+		session := c.activeExplorerSession()
+		if session != nil && session.Explorer != nil {
+			var cmd tea.Cmd
+			session.Explorer.detail, cmd = session.Explorer.detail.Update(msg)
+			cmds = append(cmds, cmd)
+		}
 	}
 	return c, tea.Batch(cmds...)
+}
+
+// activeExplorerSession returns the active explorer session when the workspace is in explorer mode.
+func (c *chatScreen) activeExplorerSession() *chatSession {
+	if c == nil || c.view != workspaceViewConversation || c.store == nil {
+		return nil
+	}
+	session := c.store.activeSession()
+	if session == nil || session.Kind != chatKindGraphExplorer || session.Explorer == nil {
+		return nil
+	}
+	return session
+}
+
+// syncComposerForActiveSession refreshes prompt styling from the active session kind.
+func (c *chatScreen) syncComposerForActiveSession() {
+	if c == nil || c.store == nil {
+		return
+	}
+	c.normalizeFocusForActiveSession()
+	c.syncComposerForSession(c.store.activeSession())
+}
+
+// syncComposerForSession updates the composer placeholder for the active workspace session.
+func (c *chatScreen) syncComposerForSession(session *chatSession) {
+	if c == nil {
+		return
+	}
+	c.textarea.Placeholder = "Send a message..."
+	if session == nil {
+		return
+	}
+	if session.Kind == chatKindGraphExplorer && session.Explorer != nil {
+		c.textarea.Placeholder = session.Explorer.inputPlaceholder()
+	}
+}
+
+// normalizeFocusForActiveSession remaps explorer-only focus states when sessions change.
+func (c *chatScreen) normalizeFocusForActiveSession() {
+	if c == nil || c.store == nil || c.view != workspaceViewConversation {
+		return
+	}
+	session := c.store.activeSession()
+	if session != nil && session.Kind == chatKindGraphExplorer && session.Explorer != nil {
+		if c.focus == chatFocusViewport {
+			c.focus = chatFocusExplorerList
+		}
+		return
+	}
+	if c.focus == chatFocusExplorerList || c.focus == chatFocusExplorerDetail {
+		c.focus = chatFocusViewport
+	}
+}
+
+// handleExplorerKey processes explorer-only shortcuts before generic workspace routing.
+func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
+	session := c.activeExplorerSession()
+	if session == nil || session.Explorer == nil {
+		return nil, false
+	}
+	switch msg.String() {
+	case "ctrl+o":
+		return openModalCmd(c.newExplorerSettingsModal(session)), true
+	case "a":
+		if c.focus == chatFocusChats || c.focus == chatFocusProcesses {
+			return nil, false
+		}
+		return openModalCmd(c.newExplorerActionsModal(session)), true
+	default:
+		return nil, false
+	}
+}
+
+// handleExplorerDefaultAction opens the most likely drill-down for the selected explorer row.
+func (c *chatScreen) handleExplorerDefaultAction() tea.Cmd {
+	session := c.activeExplorerSession()
+	if session == nil || session.Explorer == nil {
+		return nil
+	}
+	explorer := session.Explorer
+	switch explorer.listMode {
+	case graphExplorerListArtifacts:
+		item, ok := explorer.selectedArtifact()
+		if !ok {
+			return nil
+		}
+		return c.requestExplorerOverview(session, item)
+	default:
+		item, ok := explorer.selectedNode()
+		if !ok {
+			return nil
+		}
+		return c.requestExplorerNodeFull(session, item)
+	}
 }
 
 // handleProcessLogsKey processes logs-mode filtering and copy shortcuts.
@@ -875,7 +1051,15 @@ func (c *chatScreen) renderMain() string {
 	if c.view == workspaceViewProcessLogs {
 		return c.renderProcessLogs()
 	}
-	return c.renderChat(c.store.activeSession())
+	return c.renderConversation(c.store.activeSession())
+}
+
+// renderConversation renders the active workspace session and composer.
+func (c *chatScreen) renderConversation(session *chatSession) string {
+	if session != nil && session.Kind == chatKindGraphExplorer && session.Explorer != nil {
+		return c.renderExplorer(session)
+	}
+	return c.renderChat(session)
 }
 
 // renderChat renders the active conversation viewport and composer.
@@ -909,6 +1093,37 @@ func (c *chatScreen) renderChat(session *chatSession) string {
 		Height(bodyHeight).
 		Render(strings.Join(parts, "\n"))
 	bodyPanel := paneFrameStyle(c.focus == chatFocusViewport).Render(bodyContent)
+	inputPanel := paneFrameStyle(c.focus == chatFocusInput).Render(inputContent)
+	return lipgloss.JoinVertical(lipgloss.Left, bodyPanel, inputPanel)
+}
+
+// renderExplorer renders the graph explorer split view and phrase-only footer composer.
+func (c *chatScreen) renderExplorer(session *chatSession) string {
+	bodyHeight := c.chatBodyInnerHeight()
+	inputHeight := c.mainFooterInnerHeight()
+	explorer := session.Explorer
+	if explorer == nil {
+		return c.renderChat(session)
+	}
+	explorer.SetSize(c.chatInnerWidth(), bodyHeight)
+	body := explorer.View(c.focus == chatFocusExplorerList, c.focus == chatFocusExplorerDetail)
+	bodyContent := lipgloss.NewStyle().
+		Width(c.chatInnerWidth()).
+		Height(bodyHeight).
+		Render(body)
+	bodyPanel := paneFrameStyle(c.focus == chatFocusExplorerList || c.focus == chatFocusExplorerDetail).Render(bodyContent)
+	footerLines := []string{strings.TrimRight(c.textarea.View(), "\n")}
+	status := explorer.footerStatus()
+	if pending := c.pendingStatusLabel(session); pending != "" {
+		status = strings.TrimSpace(strings.Join([]string{status, pending}, "  •  "))
+	}
+	if strings.TrimSpace(status) != "" {
+		footerLines = append(footerLines, hintStyle().Render(c.normalizeLogsFooterLine(status)))
+	}
+	inputContent := lipgloss.NewStyle().
+		Width(c.chatInnerWidth()).
+		Height(inputHeight).
+		Render(strings.Join(footerLines, "\n"))
 	inputPanel := paneFrameStyle(c.focus == chatFocusInput).Render(inputContent)
 	return lipgloss.JoinVertical(lipgloss.Left, bodyPanel, inputPanel)
 }
@@ -1127,7 +1342,11 @@ func (c *chatScreen) resizeLists() {
 func (c *chatScreen) advanceFocus(delta int) {
 	order := []chatFocus{chatFocusChats, chatFocusProcesses, chatFocusViewport}
 	if c.view == workspaceViewConversation {
-		order = append(order, chatFocusInput)
+		if c.activeExplorerSession() != nil {
+			order = []chatFocus{chatFocusChats, chatFocusProcesses, chatFocusExplorerList, chatFocusExplorerDetail, chatFocusInput}
+		} else {
+			order = append(order, chatFocusInput)
+		}
 	}
 	index := 0
 	for i, focus := range order {
@@ -1145,9 +1364,17 @@ func (c *chatScreen) setFocus(next chatFocus) {
 	if next == chatFocusInput && c.view != workspaceViewConversation {
 		next = chatFocusViewport
 	}
+	if c.activeExplorerSession() == nil {
+		if next == chatFocusExplorerList || next == chatFocusExplorerDetail {
+			next = chatFocusViewport
+		}
+	} else if next == chatFocusViewport {
+		next = chatFocusExplorerList
+	}
 	c.focus = next
 	if next == chatFocusInput {
 		c.textarea.Focus()
+		c.syncComposerForActiveSession()
 		return
 	}
 	c.textarea.Blur()
@@ -1237,6 +1464,7 @@ func (c *chatScreen) syncActiveFromList() {
 		return
 	}
 	c.store.setActiveByID(item.id)
+	c.syncComposerForActiveSession()
 	c.ensureViewport()
 }
 
@@ -1314,6 +1542,10 @@ func (c *chatScreen) ensureViewport() {
 // ensureViewportForSession recalculates viewport dimensions for one chat session.
 func (c *chatScreen) ensureViewportForSession(session *chatSession) {
 	if c == nil || session == nil {
+		return
+	}
+	if session.Kind == chatKindGraphExplorer && session.Explorer != nil {
+		session.Explorer.SetSize(c.chatInnerWidth(), c.chatBodyInnerHeight())
 		return
 	}
 	if session.Viewport.Width == 0 {
@@ -2143,6 +2375,7 @@ func (c *chatScreen) activateConversation() {
 	c.view = workspaceViewConversation
 	c.logsFilterActive = false
 	c.logsFilterInput.Blur()
+	c.syncComposerForActiveSession()
 	if c.focus == chatFocusInput {
 		c.textarea.Focus()
 	}
@@ -2184,6 +2417,11 @@ func (c *chatScreen) mainFooterInnerHeight() int {
 	height := c.textarea.Height()
 	if height < 3 {
 		height = 3
+	}
+	if c.store != nil {
+		if session := c.store.activeSession(); session != nil && session.Kind == chatKindGraphExplorer {
+			return height + 1
+		}
 	}
 	return height
 }
@@ -2328,6 +2566,212 @@ func (c *chatScreen) finishProcessLogFilterModal() {
 	c.logsFilterModalDisplayMode = c.logsDisplayMode
 	c.logsFilterModalMode = c.logsMatchMode
 	c.logsFilterModalLevels = c.logsLevelFilters
+}
+
+// newExplorerSettingsModal builds explorer search/settings controls as a menu modal.
+func (c *chatScreen) newExplorerSettingsModal(session *chatSession) *modal {
+	if c == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	explorer := session.Explorer
+	options := []modalOption{
+		{Label: fmt.Sprintf("Search mode: %s", explorer.searchMode.String()), Value: "explorer-settings:toggle:search-mode"},
+		{Label: fmt.Sprintf("Graph scope: %s", explorer.graphScopeLabel()), Value: "explorer-settings:toggle:graph-scope"},
+		{Label: fmt.Sprintf("Node type: %s", defaultExplorerValue(explorer.nodeType, "block")), Value: "explorer-settings:toggle:node-type"},
+		{Label: fmt.Sprintf("Keyword summary: %s", onOffLabel(explorer.keywordFields.Summary)), Value: "explorer-settings:toggle:kw:summary"},
+		{Label: fmt.Sprintf("Keyword docstring: %s", onOffLabel(explorer.keywordFields.Docstring)), Value: "explorer-settings:toggle:kw:docstring"},
+		{Label: fmt.Sprintf("Keyword content: %s", onOffLabel(explorer.keywordFields.Content)), Value: "explorer-settings:toggle:kw:content"},
+		{Label: fmt.Sprintf("Vector field: %s", defaultExplorerValue(explorer.vectorField, "summary")), Value: "explorer-settings:toggle:vector-field"},
+		{Label: fmt.Sprintf("Result limit: %d", explorer.limit), Value: "explorer-settings:toggle:limit"},
+		{Label: fmt.Sprintf("Raw inspector: %s", onOffLabel(explorer.showRaw)), Value: "explorer-settings:toggle:raw"},
+		{Label: "Done", Value: "explorer-settings:done"},
+	}
+	return newMenuModalWithSelection(
+		"Explorer settings",
+		[]string{"Switch graph scope and search mode without leaving the workspace.", "Only the footer phrase input accepts free text; everything here stays toggle-driven."},
+		options,
+		modalIDExplorerSettings,
+		explorer.settingsChoice,
+	)
+}
+
+// handleExplorerSettingsChoice applies one explorer settings modal action.
+func (c *chatScreen) handleExplorerSettingsChoice(msg modalResultMsg) tea.Cmd {
+	session := c.activeExplorerSession()
+	if c == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	if !msg.Confirmed {
+		session.Explorer.settingsChoice = 0
+		return nil
+	}
+	explorer := session.Explorer
+	explorer.settingsChoice = msg.Selection
+	switch strings.TrimSpace(msg.Choice) {
+	case "explorer-settings:done":
+		return nil
+	case "explorer-settings:toggle:search-mode":
+		explorer.cycleSearchMode()
+	case "explorer-settings:toggle:graph-scope":
+		explorer.cycleGraphScope()
+	case "explorer-settings:toggle:node-type":
+		explorer.cycleNodeType()
+	case "explorer-settings:toggle:kw:summary":
+		explorer.toggleKeywordField("summary")
+	case "explorer-settings:toggle:kw:docstring":
+		explorer.toggleKeywordField("docstring")
+	case "explorer-settings:toggle:kw:content":
+		explorer.toggleKeywordField("content")
+	case "explorer-settings:toggle:vector-field":
+		explorer.cycleVectorField()
+	case "explorer-settings:toggle:limit":
+		explorer.cycleLimit()
+	case "explorer-settings:toggle:raw":
+		explorer.toggleRaw()
+	default:
+		return nil
+	}
+	c.syncComposerForSession(session)
+	c.ensureViewportForSession(session)
+	return openModalCmd(c.newExplorerSettingsModal(session))
+}
+
+// newExplorerActionsModal builds context-aware drill-down and scope actions.
+func (c *chatScreen) newExplorerActionsModal(session *chatSession) *modal {
+	if c == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	explorer := session.Explorer
+	options := []modalOption{
+		{Label: "Refresh artifacts", Value: "explorer-action:artifacts"},
+		{Label: fmt.Sprintf("Raw inspector: %s", onOffLabel(explorer.showRaw)), Value: "explorer-action:toggle:raw"},
+	}
+	if explorer.pinActive {
+		options = append(options, modalOption{
+			Label: fmt.Sprintf("Clear pinned artifact: %s", explorer.artifactPinLabel()),
+			Value: "explorer-action:pin:clear",
+		})
+	}
+	if explorer.listMode != graphExplorerListArtifacts {
+		options = append(options, modalOption{Label: "Back to artifact browser", Value: "explorer-action:browse:artifacts"})
+	}
+	if item, ok := explorer.selectedArtifact(); ok {
+		label := defaultExplorerValue(item.ArtifactRef, "<artifact>")
+		options = append(options,
+			modalOption{Label: fmt.Sprintf("Open artifact overview: %s", label), Value: "explorer-action:artifact:overview"},
+			modalOption{Label: fmt.Sprintf("Pin artifact scope: %s", label), Value: "explorer-action:artifact:pin"},
+		)
+	}
+	if item, ok := explorer.selectedNode(); ok {
+		label := defaultExplorerValue(item.Title(), defaultExplorerValue(item.id, "<node>"))
+		options = append(options,
+			modalOption{Label: fmt.Sprintf("Open node detail: %s", label), Value: "explorer-action:node:full"},
+			modalOption{Label: fmt.Sprintf("Find references: %s", label), Value: "explorer-action:node:refs"},
+			modalOption{Label: fmt.Sprintf("Refs direction: %s", defaultExplorerValue(explorer.refsDirection, "inbound")), Value: "explorer-action:toggle:refs-direction"},
+			modalOption{Label: fmt.Sprintf("Refs scope: %s", defaultExplorerValue(explorer.refsScope, "artifact")), Value: "explorer-action:toggle:refs-scope"},
+			modalOption{Label: fmt.Sprintf("Traverse graph: %s", label), Value: "explorer-action:node:nav"},
+			modalOption{Label: fmt.Sprintf("Traversal edge: %s", defaultExplorerValue(explorer.navEdge, "code.depends_on")), Value: "explorer-action:toggle:nav-edge"},
+			modalOption{Label: fmt.Sprintf("Traversal direction: %s", defaultExplorerValue(explorer.navDirection, "outbound")), Value: "explorer-action:toggle:nav-direction"},
+			modalOption{Label: fmt.Sprintf("Traversal scope: %s", defaultExplorerValue(explorer.navScope, "artifact")), Value: "explorer-action:toggle:nav-scope"},
+			modalOption{Label: fmt.Sprintf("Traversal depth: %d", explorer.navDepth), Value: "explorer-action:toggle:nav-depth"},
+			modalOption{Label: fmt.Sprintf("Open owning artifact: %s", defaultExplorerValue(item.artifactRef, "<artifact>")), Value: "explorer-action:node:artifact-overview"},
+			modalOption{Label: fmt.Sprintf("Pin owning artifact: %s", defaultExplorerValue(item.artifactRef, "<artifact>")), Value: "explorer-action:node:pin"},
+		)
+	}
+	return newMenuModalWithSelection(
+		"Explorer actions",
+		[]string{"Run drill-down actions from the selected row or tweak traversal defaults before executing."},
+		options,
+		modalIDExplorerActions,
+		explorer.actionChoice,
+	)
+}
+
+// handleExplorerActionChoice routes one explorer drill-down or toggle action.
+func (c *chatScreen) handleExplorerActionChoice(msg modalResultMsg) tea.Cmd {
+	session := c.activeExplorerSession()
+	if c == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	explorer := session.Explorer
+	if !msg.Confirmed {
+		explorer.actionChoice = 0
+		return nil
+	}
+	explorer.actionChoice = msg.Selection
+	choice := strings.TrimSpace(msg.Choice)
+	switch choice {
+	case "explorer-action:artifacts":
+		return tea.Batch(c.spinner.Tick, c.requestExplorerArtifacts(session))
+	case "explorer-action:toggle:raw":
+		explorer.toggleRaw()
+	case "explorer-action:pin:clear":
+		explorer.clearArtifactPin()
+	case "explorer-action:browse:artifacts":
+		explorer.listMode = graphExplorerListArtifacts
+		explorer.rebuildList()
+		explorer.refreshDetailFromSelection()
+		c.setFocus(chatFocusExplorerList)
+	case "explorer-action:artifact:overview":
+		item, ok := explorer.selectedArtifact()
+		if !ok {
+			return nil
+		}
+		return tea.Batch(c.spinner.Tick, c.requestExplorerOverview(session, item))
+	case "explorer-action:artifact:pin":
+		item, ok := explorer.selectedArtifact()
+		if !ok {
+			return nil
+		}
+		explorer.pinArtifact(item)
+	case "explorer-action:node:full":
+		item, ok := explorer.selectedNode()
+		if !ok {
+			return nil
+		}
+		return tea.Batch(c.spinner.Tick, c.requestExplorerNodeFull(session, item))
+	case "explorer-action:node:refs":
+		item, ok := explorer.selectedNode()
+		if !ok {
+			return nil
+		}
+		return tea.Batch(c.spinner.Tick, c.requestExplorerRefs(session, item))
+	case "explorer-action:toggle:refs-direction":
+		explorer.cycleRefsDirection()
+	case "explorer-action:toggle:refs-scope":
+		explorer.cycleRefsScope()
+	case "explorer-action:node:nav":
+		item, ok := explorer.selectedNode()
+		if !ok {
+			return nil
+		}
+		return tea.Batch(c.spinner.Tick, c.requestExplorerNav(session, item))
+	case "explorer-action:toggle:nav-edge":
+		explorer.cycleNavEdge()
+	case "explorer-action:toggle:nav-direction":
+		explorer.cycleNavDirection()
+	case "explorer-action:toggle:nav-scope":
+		explorer.cycleNavScope()
+	case "explorer-action:toggle:nav-depth":
+		explorer.cycleNavDepth()
+	case "explorer-action:node:artifact-overview":
+		item, ok := explorer.selectedNode()
+		if !ok {
+			return nil
+		}
+		return tea.Batch(c.spinner.Tick, c.requestExplorerOverview(session, explorerArtifactFromNode(item)))
+	case "explorer-action:node:pin":
+		item, ok := explorer.selectedNode()
+		if !ok {
+			return nil
+		}
+		explorer.pinArtifact(explorerArtifactFromNode(item))
+	default:
+		return nil
+	}
+	c.syncComposerForSession(session)
+	c.ensureViewportForSession(session)
+	return openModalCmd(c.newExplorerActionsModal(session))
 }
 
 // handleProcessLogFilterChoice applies one process log filter modal action.
@@ -2481,6 +2925,7 @@ func (c *chatScreen) newManageRootModal() *modal {
 // newManageChatsModal builds chat-specific management actions.
 func (c *chatScreen) newManageChatsModal() *modal {
 	options := []modalOption{
+		{Label: "Create session: Graph explorer", Value: "manage:chat:new:graph-explorer"},
 		{Label: "Create chat: Graph (defaults)", Value: "manage:chat:new:graph-default"},
 		{Label: "Create chat: Graph (custom)", Value: "manage:chat:new:graph-custom"},
 		{Label: "Create chat: Getting started", Value: "manage:chat:new:getting-started"},
@@ -2604,6 +3049,10 @@ func (c *chatScreen) handleModalResult(msg modalResultMsg) tea.Cmd {
 	switch {
 	case id == modalIDLogsFilterSettings:
 		return c.handleProcessLogFilterChoice(msg)
+	case id == modalIDExplorerSettings:
+		return c.handleExplorerSettingsChoice(msg)
+	case id == modalIDExplorerActions:
+		return c.handleExplorerActionChoice(msg)
 	case id == modalIDProcessLogLinePicker:
 		if !msg.Confirmed {
 			return openModalCmd(c.newProcessLogFilterSettingsModal())
@@ -2696,6 +3145,8 @@ func (c *chatScreen) handleManageChoice(choice string) tea.Cmd {
 		switch action {
 		case "new":
 			switch id {
+			case "graph-explorer":
+				return createWorkspaceChatCmd(chatKindGraphExplorer, false)
 			case "graph-default":
 				return createWorkspaceChatCmd(chatKindGraph, false)
 			case "graph-custom":
@@ -2796,6 +3247,7 @@ func (c *chatScreen) closeChatByID(chatID string) {
 		break
 	}
 	c.syncLists()
+	c.syncComposerForActiveSession()
 	c.ensureViewport()
 }
 
@@ -2875,6 +3327,211 @@ func (c *chatScreen) handleProcessActionResult(msg processActionResultMsg) tea.C
 	}
 }
 
+// beginExplorerRequest marks one explorer service operation as pending.
+func (c *chatScreen) beginExplorerRequest(session *chatSession, label string) {
+	if c == nil || session == nil {
+		return
+	}
+	session.Pending = true
+	session.PendingStatus = strings.TrimSpace(label)
+	session.PendingSteps = nil
+	session.PendingTrace = nil
+	session.PendingStreamed = false
+	session.PendingProgressLive = false
+	c.syncLists()
+}
+
+// handleExplorerResponse applies one typed explorer response to the active session.
+func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
+	if c == nil || c.store == nil {
+		return nil
+	}
+	session := c.store.sessionByID(msg.SessionID)
+	if session == nil || session.Explorer == nil {
+		return nil
+	}
+	session.Pending = false
+	session.PendingStatus = ""
+	session.PendingSteps = nil
+	session.PendingTrace = nil
+	session.PendingStreamed = false
+	session.PendingProgressLive = false
+	c.syncLists()
+	if msg.Err != nil {
+		return openModalCmd(newErrorModal("Explorer request failed", []string{msg.Err.Error()}, "explorer-request"))
+	}
+	switch msg.Kind {
+	case explorerResponseArtifacts:
+		session.Explorer.setArtifacts(msg.Artifacts)
+	case explorerResponseSearch:
+		session.Explorer.setSearchResults(msg.Search)
+		if len(msg.Search.Results) > 0 {
+			c.setFocus(chatFocusExplorerList)
+		}
+	case explorerResponseOverview:
+		session.Explorer.setOverview(msg.Overview)
+		c.setFocus(chatFocusExplorerDetail)
+	case explorerResponseNodeFull:
+		session.Explorer.setNodeFull(msg.NodeFull)
+		c.setFocus(chatFocusExplorerDetail)
+	case explorerResponseRefs:
+		session.Explorer.setReferences(msg.Refs)
+		c.setFocus(chatFocusExplorerList)
+	case explorerResponseNav:
+		session.Explorer.setNavigation(msg.Nav)
+		c.setFocus(chatFocusExplorerList)
+	}
+	c.syncComposerForSession(session)
+	c.ensureViewportForSession(session)
+	return nil
+}
+
+// requestExplorerArtifacts reloads artifact rows for the active graph scope.
+func (c *chatScreen) requestExplorerArtifacts(session *chatSession) tea.Cmd {
+	if c == nil || c.service == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	req := ArtifactListRequest{
+		GraphRefs: session.Explorer.graphScopeRefs(),
+		Limit:     max(session.Explorer.limit*4, 50),
+	}
+	c.beginExplorerRequest(session, "Loading artifacts...")
+	return func() tea.Msg {
+		response, err := c.service.ArtifactList(context.Background(), req)
+		return explorerResponseMsg{SessionID: session.ID, Kind: explorerResponseArtifacts, Artifacts: response, Err: err}
+	}
+}
+
+// requestExplorerSearch runs a phrase-first search using the current explorer settings.
+func (c *chatScreen) requestExplorerSearch(sessionID string, req SearchRequest) tea.Cmd {
+	if c == nil || c.service == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		response, err := c.service.SearchGraph(context.Background(), req)
+		return explorerResponseMsg{SessionID: sessionID, Kind: explorerResponseSearch, Search: response, Err: err}
+	}
+}
+
+// requestExplorerOverview loads one artifact overview payload into the inspector.
+func (c *chatScreen) requestExplorerOverview(session *chatSession, item ArtifactListItem) tea.Cmd {
+	if c == nil || c.service == nil || session == nil {
+		return nil
+	}
+	req := ArtifactOverviewRequest{
+		Scope: GraphScope{
+			GraphRefs:   []string{strings.TrimSpace(item.GraphRef)},
+			ArtifactRef: strings.TrimSpace(item.ArtifactRef),
+			Branch:      strings.TrimSpace(item.Branch),
+		},
+		Limit:          max(session.Explorer.limit, 10),
+		IncludeSummary: true,
+	}
+	c.beginExplorerRequest(session, "Loading artifact overview...")
+	return func() tea.Msg {
+		response, err := c.service.ArtifactOverview(context.Background(), req)
+		return explorerResponseMsg{SessionID: session.ID, Kind: explorerResponseOverview, Overview: response, Err: err}
+	}
+}
+
+// requestExplorerNodeFull expands one selected node into the inspector.
+func (c *chatScreen) requestExplorerNodeFull(session *chatSession, item graphExplorerNodeItem) tea.Cmd {
+	if c == nil || c.service == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	req := NodeFullRequest{
+		Scope: GraphScope{
+			GraphRefs:   explorerNodeGraphRefs(session.Explorer, item),
+			ArtifactRef: strings.TrimSpace(item.artifactRef),
+			Branch:      strings.TrimSpace(item.branch),
+		},
+		NodeID:         strings.TrimSpace(item.id),
+		TraversalScope: strings.TrimSpace(session.Explorer.refsScope),
+		Limit:          max(session.Explorer.limit, 25),
+	}
+	c.beginExplorerRequest(session, "Loading node detail...")
+	return func() tea.Msg {
+		response, err := c.service.NodeFull(context.Background(), req)
+		return explorerResponseMsg{SessionID: session.ID, Kind: explorerResponseNodeFull, NodeFull: response, Err: err}
+	}
+}
+
+// requestExplorerRefs traverses references from the selected node.
+func (c *chatScreen) requestExplorerRefs(session *chatSession, item graphExplorerNodeItem) tea.Cmd {
+	if c == nil || c.service == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	req := RefsFindRequest{
+		Scope: GraphScope{
+			GraphRefs:   explorerNodeGraphRefs(session.Explorer, item),
+			ArtifactRef: strings.TrimSpace(item.artifactRef),
+			Branch:      strings.TrimSpace(item.branch),
+		},
+		NodeID:         strings.TrimSpace(item.id),
+		NodeType:       strings.TrimSpace(session.Explorer.nodeType),
+		Direction:      strings.TrimSpace(session.Explorer.refsDirection),
+		TraversalScope: strings.TrimSpace(session.Explorer.refsScope),
+		Limit:          max(session.Explorer.limit, 20),
+	}
+	c.beginExplorerRequest(session, "Loading references...")
+	return func() tea.Msg {
+		response, err := c.service.RefsFind(context.Background(), req)
+		return explorerResponseMsg{SessionID: session.ID, Kind: explorerResponseRefs, Refs: response, Err: err}
+	}
+}
+
+// requestExplorerNav traverses graph edges from the selected node.
+func (c *chatScreen) requestExplorerNav(session *chatSession, item graphExplorerNodeItem) tea.Cmd {
+	if c == nil || c.service == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	req := GraphNavRequest{
+		Scope: GraphScope{
+			GraphRefs:   explorerNodeGraphRefs(session.Explorer, item),
+			ArtifactRef: strings.TrimSpace(item.artifactRef),
+			Branch:      strings.TrimSpace(item.branch),
+		},
+		NodeID:         strings.TrimSpace(item.id),
+		Edge:           strings.TrimSpace(session.Explorer.navEdge),
+		Direction:      strings.TrimSpace(session.Explorer.navDirection),
+		TraversalScope: strings.TrimSpace(session.Explorer.navScope),
+		Depth:          session.Explorer.navDepth,
+		Limit:          max(session.Explorer.limit/2, 1),
+	}
+	c.beginExplorerRequest(session, "Traversing graph...")
+	return func() tea.Msg {
+		response, err := c.service.GraphNav(context.Background(), req)
+		return explorerResponseMsg{SessionID: session.ID, Kind: explorerResponseNav, Nav: response, Err: err}
+	}
+}
+
+// explorerArtifactFromNode projects one node selection into an artifact-scoped row.
+func explorerArtifactFromNode(item graphExplorerNodeItem) ArtifactListItem {
+	return ArtifactListItem{
+		GraphRef:    strings.TrimSpace(item.graphRef),
+		ArtifactRef: strings.TrimSpace(item.artifactRef),
+		Branch:      strings.TrimSpace(item.branch),
+	}
+}
+
+// explorerNodeGraphRefs resolves a single-graph scope for node drill-down requests.
+func explorerNodeGraphRefs(explorer *graphExplorerState, item graphExplorerNodeItem) []string {
+	if graphRef := strings.TrimSpace(item.graphRef); graphRef != "" {
+		return []string{graphRef}
+	}
+	if explorer == nil {
+		return nil
+	}
+	if explorer.pinActive && strings.TrimSpace(explorer.artifactPin.GraphRef) != "" {
+		return []string{strings.TrimSpace(explorer.artifactPin.GraphRef)}
+	}
+	refs := explorer.graphScopeRefs()
+	if len(refs) > 1 {
+		return refs[:1]
+	}
+	return refs
+}
+
 func (c *chatScreen) submitMessage() tea.Cmd {
 	session := c.store.activeSession()
 	if session == nil {
@@ -2887,6 +3544,26 @@ func (c *chatScreen) submitMessage() tea.Cmd {
 	content := strings.TrimSpace(c.textarea.Value())
 	if content == "" {
 		return nil
+	}
+	if session.Kind == chatKindGraphExplorer && session.Explorer != nil {
+		explorer := session.Explorer
+		explorer.lastQuery = content
+		c.textarea.Reset()
+		c.syncComposerForSession(session)
+		req := SearchRequest{
+			GraphRefs:   explorer.graphScopeRefs(),
+			Query:       content,
+			Fields:      explorer.keywordFields.list(),
+			Field:       strings.TrimSpace(explorer.vectorField),
+			QueryText:   content,
+			NodeType:    strings.TrimSpace(explorer.nodeType),
+			Limit:       explorer.limit,
+			SearchTypes: explorer.searchMode.searchTypes(),
+			ArtifactRef: strings.TrimSpace(explorer.artifactPin.ArtifactRef),
+			Branch:      strings.TrimSpace(explorer.artifactPin.Branch),
+		}
+		c.beginExplorerRequest(session, "Searching graph...")
+		return tea.Batch(c.spinner.Tick, c.requestExplorerSearch(session.ID, req))
 	}
 	c.textarea.Reset()
 	session.Messages = append(session.Messages, chatMessage{Role: "user", Content: content})
@@ -3374,6 +4051,7 @@ func (c *chatScreen) closeActive() {
 	}
 	c.store.removeActive()
 	c.syncLists()
+	c.syncComposerForActiveSession()
 	c.ensureViewport()
 }
 

@@ -180,6 +180,35 @@ func TestAppUpdate_CreateWorkspaceChat(t *testing.T) {
 	}
 }
 
+// TestAppUpdate_CreateWorkspaceExplorer verifies app-level explorer creation messages work for workspace actions.
+func TestAppUpdate_CreateWorkspaceExplorer(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.graphListFn = func() ([]GraphOption, error) {
+		return []GraphOption{{Name: "local", Label: "local"}}, nil
+	}
+	service.artifactListFn = func(req ArtifactListRequest) (ArtifactListResponse, error) {
+		return ArtifactListResponse{
+			GraphRefs: req.GraphRefs,
+			Artifacts: []ArtifactListItem{{GraphRef: "local", ArtifactRef: "github.com/acme/project", Branch: "main"}},
+		}, nil
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	_, cmd := app.Update(createWorkspaceChatMsg{Kind: chatKindGraphExplorer, Custom: false})
+	runAppCmd(t, app, cmd, 0)
+	session := app.store.activeSession()
+	if session == nil || session.Kind != chatKindGraphExplorer || session.Explorer == nil {
+		t.Fatalf("expected an explorer session to be created")
+	}
+	if len(session.Explorer.artifacts) != 1 {
+		t.Fatalf("expected explorer artifacts to be preloaded")
+	}
+}
+
 // TestAppQuitStopsMCP verifies quit stops running MCP servers.
 func TestAppQuitStopsMCP(t *testing.T) {
 	t.Parallel()

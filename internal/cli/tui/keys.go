@@ -8,22 +8,24 @@ import (
 
 // Shared key bindings for consistent help output across screens.
 var (
-	keyUpDownMove   = key.NewBinding(key.WithKeys("up", "down", "k", "j"), key.WithHelp("↑/↓", "move"))
-	keyUpDownScroll = key.NewBinding(key.WithKeys("up", "down", "k", "j"), key.WithHelp("↑/↓", "scroll"))
-	keyEnterSelect  = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "select"))
-	keyEnterNext    = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "next"))
-	keyEnterSend    = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "send"))
-	keySpaceToggle  = key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "toggle"))
-	keyTabNext      = key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "next pane"))
-	keyShiftTabPrev = key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "prev pane"))
-	keyEscBack      = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back"))
-	keyCtrlCQuit    = key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c", "quit"))
-	keyQuestionHelp = key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help"))
-	keyCtrlKHome    = key.NewBinding(key.WithKeys("ctrl+k"), key.WithHelp("ctrl+k", "home"))
-	keyManage       = key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "manage"))
-	keyKill         = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "close/stop/dismiss"))
-	keyLogsFilter   = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter logs"))
-	keyLogsOptions  = key.NewBinding(
+	keyUpDownMove       = key.NewBinding(key.WithKeys("up", "down", "k", "j"), key.WithHelp("↑/↓", "move"))
+	keyUpDownScroll     = key.NewBinding(key.WithKeys("up", "down", "k", "j"), key.WithHelp("↑/↓", "scroll"))
+	keyEnterSelect      = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "select"))
+	keyEnterNext        = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "next"))
+	keyEnterSend        = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "send"))
+	keySpaceToggle      = key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "toggle"))
+	keyTabNext          = key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "next pane"))
+	keyShiftTabPrev     = key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "prev pane"))
+	keyEscBack          = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back"))
+	keyCtrlCQuit        = key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c", "quit"))
+	keyQuestionHelp     = key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help"))
+	keyCtrlKHome        = key.NewBinding(key.WithKeys("ctrl+k"), key.WithHelp("ctrl+k", "home"))
+	keyManage           = key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "manage"))
+	keyKill             = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "close/stop/dismiss"))
+	keyExplorerActions  = key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "actions"))
+	keyExplorerSettings = key.NewBinding(key.WithKeys("ctrl+o"), key.WithHelp("ctrl+o", "settings"))
+	keyLogsFilter       = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter logs"))
+	keyLogsOptions      = key.NewBinding(
 		key.WithKeys("ctrl+o"),
 		key.WithHelp("ctrl+o", "log settings"),
 	)

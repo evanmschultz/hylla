@@ -80,6 +80,60 @@ func TestChatScreen_SubmitMessageFlow(t *testing.T) {
 	screen.closeActive()
 }
 
+// TestChatScreen_SubmitExplorerMessageFlow exercises graph explorer search submission and result rendering.
+func TestChatScreen_SubmitExplorerMessageFlow(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.searchGraphFn = func(req SearchRequest) (SearchResponse, error) {
+		return SearchResponse{
+			GraphRefs: req.GraphRefs,
+			Results: []SearchResult{{
+				GraphRef:    "local",
+				ID:          "node-1",
+				NodeType:    "block",
+				ArtifactRef: "github.com/acme/project",
+				Branch:      "main",
+				FilePath:    "main.go",
+				Summary:     "handles explorer search",
+			}},
+		}, nil
+	}
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: newGraphExplorerState([]string{"local"}, "local"),
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusInput)
+	screen.textarea.SetValue("explorer phrase")
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatalf("expected explorer submit cmd")
+	}
+	msg := cmd()
+	processCmdMsg(t, screen, msg, 0)
+
+	session := store.activeSession()
+	if session == nil || session.Explorer == nil {
+		t.Fatalf("expected active explorer session")
+	}
+	if session.Explorer.lastQuery != "explorer phrase" {
+		t.Fatalf("last query = %q", session.Explorer.lastQuery)
+	}
+	if len(session.Explorer.searchResults) != 1 {
+		t.Fatalf("expected one explorer search result")
+	}
+	if view := screen.View(); view == "" {
+		t.Fatalf("expected explorer view content")
+	}
+}
+
 // TestChatSetupScreen_GraphFlow exercises the chat setup step transitions.
 func TestChatSetupScreen_GraphFlow(t *testing.T) {
 	t.Parallel()
