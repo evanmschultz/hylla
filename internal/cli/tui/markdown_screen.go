@@ -7,20 +7,17 @@ import (
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/glamour"
-	"github.com/charmbracelet/glamour/styles"
 )
 
 // markdownScreen renders markdown content in a viewport.
 type markdownScreen struct {
-	id                screenID
-	title             string
-	content           string
-	renderer          *glamour.TermRenderer
-	rendererWrapWidth int
-	viewport          viewport.Model
-	ready             bool
-	width             int
+	id       screenID
+	title    string
+	content  string
+	renderer markdownRenderer
+	viewport viewport.Model
+	ready    bool
+	width    int
 }
 
 func newMarkdownScreen(id screenID, title string, content string) screen {
@@ -52,20 +49,6 @@ func (m *markdownScreen) SetSize(width, height int) {
 	m.viewport.MouseWheelEnabled = true
 	m.viewport.MouseWheelDelta = 3
 	m.ready = true
-	wrapWidth := contentWidth - 4
-	if wrapWidth < 1 {
-		wrapWidth = 1
-	}
-	if m.renderer == nil || m.rendererWrapWidth != wrapWidth {
-		renderer, err := glamour.NewTermRenderer(
-			glamour.WithStandardStyle(styles.DarkStyle),
-			glamour.WithWordWrap(wrapWidth),
-		)
-		if err == nil {
-			m.renderer = renderer
-			m.rendererWrapWidth = wrapWidth
-		}
-	}
 	m.render()
 }
 
@@ -97,12 +80,8 @@ func (m *markdownScreen) View() string {
 }
 
 func (m *markdownScreen) render() {
-	if m.renderer == nil {
-		m.viewport.SetContent(m.content)
-		return
-	}
-	rendered, err := m.renderer.Render(m.content)
-	if err != nil {
+	rendered := m.renderer.render(m.content, max(16, m.viewport.Width-4))
+	if strings.TrimSpace(rendered) == "" {
 		m.viewport.SetContent(m.content)
 		return
 	}

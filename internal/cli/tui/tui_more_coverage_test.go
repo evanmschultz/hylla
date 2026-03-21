@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/log"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // TestInspectVersionScreen_CustomAndConfirm covers custom ref and confirm flows.
@@ -1475,6 +1476,105 @@ func TestMarkdownScreen_SetSize_ConstrainsViewWidth(t *testing.T) {
 	}
 	if max > 70 {
 		t.Fatalf("markdown view width = %d, want <= %d", max, 70)
+	}
+}
+
+// TestMarkdownRenderer_Render_EmptyMarkdown verifies blank markdown short-circuits without allocating one renderer.
+func TestMarkdownRenderer_Render_EmptyMarkdown(t *testing.T) {
+	t.Parallel()
+
+	var renderer markdownRenderer
+	if got := renderer.render("   \n\t", 80); got != "" {
+		t.Fatalf("render() = %q, want empty string", got)
+	}
+	if renderer.renderer != nil {
+		t.Fatalf("expected no cached renderer for blank markdown")
+	}
+}
+
+// TestMarkdownRenderer_Render_CachesByWidth verifies renderer reuse for stable widths and rebuilds on wrap-width changes.
+func TestMarkdownRenderer_Render_CachesByWidth(t *testing.T) {
+	t.Parallel()
+
+	var renderer markdownRenderer
+	first := ansi.Strip(renderer.render("# Hello\n\n```go\nfmt.Println(\"hi\")\n```", 10))
+	if !strings.Contains(first, "Hello") || !strings.Contains(first, "fmt.Println") {
+		t.Fatalf("expected rendered markdown content, got %q", first)
+	}
+	if renderer.width != 24 {
+		t.Fatalf("renderer width = %d, want min wrap width 24", renderer.width)
+	}
+	initial := renderer.renderer
+	if initial == nil {
+		t.Fatalf("expected cached renderer after first render")
+	}
+
+	_ = renderer.render("**again**", 10)
+	if renderer.renderer != initial {
+		t.Fatalf("expected renderer reuse for unchanged wrap width")
+	}
+
+	_ = renderer.render("**again**", 48)
+	if renderer.renderer == initial {
+		t.Fatalf("expected renderer rebuild for changed wrap width")
+	}
+}
+
+// TestMarkdownScreen_Render_RendersCodeBlocks verifies markdown screens render fenced code blocks through the shared renderer.
+func TestMarkdownScreen_Render_RendersCodeBlocks(t *testing.T) {
+	t.Parallel()
+
+	screen := newMarkdownScreen(screenReadme, "Title", "# Hello\n\n```go\nfmt.Println(\"hi\")\n```").(*markdownScreen)
+	screen.SetSize(90, 24)
+
+	view := ansi.Strip(screen.View())
+	if !strings.Contains(view, "Hello") {
+		t.Fatalf("expected rendered markdown heading, got %q", view)
+	}
+	if !strings.Contains(view, "fmt.Println") {
+		t.Fatalf("expected rendered markdown code block, got %q", view)
+	}
+}
+
+// TestChatScreen_RenderSession_UsesSharedMarkdownRenderer verifies chat transcript rendering still formats markdown content after the renderer refactor.
+func TestChatScreen_RenderSession_UsesSharedMarkdownRenderer(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Kind:     chatKindGraph,
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+		Viewport: defaultViewport(),
+		Messages: []chatMessage{
+			{Role: "user", Content: "show me code"},
+			{Role: "assistant", Content: "```go\nfmt.Println(\"hi\")\n```"},
+			{Role: "progress", Content: "planning tool actions"},
+		},
+	})
+	screen.store.setActiveByID("chat-01")
+	screen.SetSize(120, 32)
+
+	session := screen.store.sessionByID("chat-01")
+	if session == nil {
+		t.Fatalf("expected chat session")
+	}
+
+	screen.ensureViewportForSession(session)
+	screen.renderSession(session)
+
+	view := ansi.Strip(session.Viewport.View())
+	if !strings.Contains(view, "You:") {
+		t.Fatalf("expected user label in rendered session, got %q", view)
+	}
+	if !strings.Contains(view, "Assistant:") || !strings.Contains(view, "fmt.Println") {
+		t.Fatalf("expected assistant markdown content in rendered session, got %q", view)
+	}
+	if !strings.Contains(view, "Planner:") {
+		t.Fatalf("expected planner label in rendered session, got %q", view)
 	}
 }
 

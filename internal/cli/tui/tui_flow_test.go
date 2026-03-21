@@ -134,6 +134,70 @@ func TestChatScreen_SubmitExplorerMessageFlow(t *testing.T) {
 	}
 }
 
+// TestChatScreen_SubmitExplorerMessageFlow_UsesSelectedArtifactScope verifies artifact-required explorer searches adopt the selected row scope.
+func TestChatScreen_SubmitExplorerMessageFlow_UsesSelectedArtifactScope(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	var gotReq SearchRequest
+	service.searchGraphFn = func(req SearchRequest) (SearchResponse, error) {
+		gotReq = req
+		return SearchResponse{
+			GraphRefs: req.GraphRefs,
+			Results: []SearchResult{{
+				GraphRef:    firstGraphRef(req.GraphRefs),
+				ID:          "node-1",
+				NodeType:    "block",
+				ArtifactRef: req.ArtifactRef,
+				Branch:      req.Branch,
+				FilePath:    "main.go",
+				Summary:     "artifact scoped explorer search",
+			}},
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setArtifacts(ArtifactListResponse{
+		Artifacts: []ArtifactListItem{{
+			GraphRef:    "local",
+			ArtifactRef: "github.com/acme/project",
+			Branch:      "main",
+		}},
+	})
+	explorer.cycleSearchMode()
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusInput)
+	screen.textarea.SetValue("vector phrase")
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatalf("expected explorer submit cmd")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if gotReq.ArtifactRef != "github.com/acme/project" {
+		t.Fatalf("ArtifactRef = %q, want selected artifact scope", gotReq.ArtifactRef)
+	}
+	if gotReq.Branch != "main" {
+		t.Fatalf("Branch = %q, want main", gotReq.Branch)
+	}
+	if len(gotReq.SearchTypes) != 1 || gotReq.SearchTypes[0] != "vector" {
+		t.Fatalf("SearchTypes = %#v, want vector only", gotReq.SearchTypes)
+	}
+}
+
 // TestChatSetupScreen_GraphFlow exercises the chat setup step transitions.
 func TestChatSetupScreen_GraphFlow(t *testing.T) {
 	t.Parallel()

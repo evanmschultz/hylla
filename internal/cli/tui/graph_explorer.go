@@ -4,6 +4,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -96,7 +97,7 @@ type graphExplorerKeywordFields struct {
 // defaultGraphExplorerKeywordFields returns the default keyword field selection.
 func defaultGraphExplorerKeywordFields() graphExplorerKeywordFields {
 	return graphExplorerKeywordFields{
-		Summary:   true,
+		Summary:   false,
 		Docstring: true,
 		Content:   true,
 	}
@@ -145,6 +146,8 @@ func (f graphExplorerKeywordFields) label() string {
 
 // graphExplorerState stores one in-memory graph exploration session.
 type graphExplorerState struct {
+	width           int
+	height          int
 	availableGraphs []string
 	activeGraphRef  string
 	searchMode      graphExplorerSearchMode
@@ -163,6 +166,7 @@ type graphExplorerState struct {
 	listMode        graphExplorerListMode
 	list            list.Model
 	detail          viewport.Model
+	renderer        markdownRenderer
 	artifacts       []ArtifactListItem
 	search          *SearchResponse
 	searchResults   []SearchResult
@@ -286,17 +290,21 @@ func newGraphExplorerState(graphRefs []string, defaultGraph string) *graphExplor
 	explorerList.Title = "Results"
 	explorerList.SetShowStatusBar(false)
 	explorerList.SetShowHelp(false)
-	explorerList.SetShowFilter(false)
+	explorerList.SetShowFilter(true)
 	explorerList.SetShowPagination(false)
-	explorerList.SetFilteringEnabled(false)
+	explorerList.SetFilteringEnabled(true)
 	explorerList.DisableQuitKeybindings()
+	explorerList.FilterInput.Prompt = "Filter rows: "
+	explorerList.FilterInput.Placeholder = "Press / to filter visible rows"
+	explorerList.FilterInput.CharLimit = 512
+	explorerList.SetFilterState(list.Unfiltered)
 	explorerList.Styles.Title = selectedOptionStyle().Padding(0, 1)
 	explorerList.Styles.NoItems = bulletStyle()
 
 	state := &graphExplorerState{
 		availableGraphs: graphRefs,
 		activeGraphRef:  activeGraph,
-		searchMode:      graphExplorerSearchHybrid,
+		searchMode:      graphExplorerSearchKeyword,
 		keywordFields:   defaultGraphExplorerKeywordFields(),
 		vectorField:     "summary",
 		nodeType:        "block",
@@ -326,6 +334,9 @@ func (e *graphExplorerState) inputPlaceholder() string {
 	if e.pinActive {
 		return "Search inside pinned artifact..."
 	}
+	if _, ok := e.effectiveSearchArtifact(); ok {
+		return "Search inside selected artifact..."
+	}
 	return "Search phrase..."
 }
 
@@ -335,17 +346,23 @@ func (e *graphExplorerState) footerStatus() string {
 		return ""
 	}
 	parts := []string{
-		"mode " + e.searchMode.String(),
+		"search " + e.searchModeLabel(),
+		"scope " + e.searchScopeLabel(),
 		"graph " + e.graphScopeLabel(),
-		"node " + strings.TrimSpace(defaultExplorerValue(e.nodeType, "block")),
-		"kw " + e.keywordFields.label(),
-		"vec " + strings.TrimSpace(defaultExplorerValue(e.vectorField, "summary")),
 		"refs " + strings.TrimSpace(defaultExplorerValue(e.refsDirection, "inbound")) + "/" + strings.TrimSpace(defaultExplorerValue(e.refsScope, "artifact")),
 		"nav " + strings.TrimSpace(defaultExplorerValue(e.navEdge, "code.depends_on")) + "/" + strings.TrimSpace(defaultExplorerValue(e.navDirection, "outbound")) + fmt.Sprintf("/d%d", e.navDepth),
 		fmt.Sprintf("limit %d", e.limit),
 	}
+	if e.listMode != "" {
+		parts = append(parts, "list "+string(e.listMode))
+	}
+	if filter := e.filterLabel(); filter != "" {
+		parts = append(parts, "filter "+filter)
+	}
 	if e.pinActive {
 		parts = append(parts, "artifact "+e.artifactPinLabel())
+	} else if _, ok := e.selectedSearchArtifact(); ok {
+		parts = append(parts, "artifact "+e.currentArtifactLabel())
 	}
 	if e.showRaw {
 		parts = append(parts, "raw on")
@@ -356,11 +373,211 @@ func (e *graphExplorerState) footerStatus() string {
 	return strings.Join(parts, "  •  ")
 }
 
+// searchModeLabel renders the current search mode with its effective scope.
+func (e *graphExplorerState) searchModeLabel() string {
+	if e == nil {
+		return "keyword"
+	}
+	label := e.searchMode.String()
+	if _, ok := e.effectiveSearchArtifact(); ok {
+		return label + " (artifact)"
+	}
+	return label + " (graph)"
+}
+
+// searchScopeLabel renders the effective search scope for the current explorer state.
+func (e *graphExplorerState) searchScopeLabel() string {
+	if e == nil {
+		return "<none>"
+	}
+	if e.pinActive {
+		return "pinned artifact"
+	}
+	if _, ok := e.effectiveSearchArtifact(); ok {
+		return "selected artifact"
+	}
+	return "selected graph"
+}
+
+// requiresArtifactSearchScope reports whether the current search settings need one artifact scope.
+func (e *graphExplorerState) requiresArtifactSearchScope() bool {
+	if e == nil {
+		return false
+	}
+	return e.searchMode != graphExplorerSearchKeyword || e.keywordFields.Summary
+}
+
+// filterLabel renders the current visible-row filter when one is active.
+func (e *graphExplorerState) filterLabel() string {
+	if e == nil {
+		return ""
+	}
+	value := strings.TrimSpace(e.list.FilterValue())
+	if value == "" {
+		return ""
+	}
+	return truncateExplorerSnippet(value, 32)
+}
+
+// keywordSummaryLabel renders the summary-field setting with scope guidance.
+func (e *graphExplorerState) keywordSummaryLabel() string {
+	if e == nil {
+		return "off"
+	}
+	if e.keywordFields.Summary {
+		return "on"
+	}
+	if _, ok := e.selectedSearchArtifact(); ok {
+		return "off"
+	}
+	return "off (select or pin artifact)"
+}
+
+// vectorFieldLabel renders the vector-field setting with scope guidance.
+func (e *graphExplorerState) vectorFieldLabel() string {
+	if e == nil {
+		return "summary"
+	}
+	label := defaultExplorerValue(e.vectorField, "summary")
+	if _, ok := e.selectedSearchArtifact(); ok {
+		return label
+	}
+	return label + " (select or pin artifact)"
+}
+
+// selectedSearchArtifact resolves the artifact scope implied by the current explorer state.
+func (e *graphExplorerState) selectedSearchArtifact() (ArtifactListItem, bool) {
+	if e == nil {
+		return ArtifactListItem{}, false
+	}
+	if e.pinActive {
+		return e.artifactPin, true
+	}
+	if item, ok := e.selectedArtifact(); ok {
+		return item, true
+	}
+	if item, ok := e.selectedNode(); ok && strings.TrimSpace(item.artifactRef) != "" {
+		return explorerArtifactFromNode(item), true
+	}
+	return ArtifactListItem{}, false
+}
+
+// effectiveSearchArtifact resolves the artifact scope actually used for the next search request.
+func (e *graphExplorerState) effectiveSearchArtifact() (ArtifactListItem, bool) {
+	if e == nil {
+		return ArtifactListItem{}, false
+	}
+	if e.pinActive {
+		return e.artifactPin, true
+	}
+	if !e.requiresArtifactSearchScope() {
+		return ArtifactListItem{}, false
+	}
+	return e.selectedSearchArtifact()
+}
+
+// headerLine renders the primary explorer context strip above the split panes.
+func (e *graphExplorerState) headerLine() string {
+	if e == nil {
+		return ""
+	}
+	parts := []string{
+		"Search " + e.searchModeLabel(),
+		"Graph " + e.graphScopeLabel(),
+		"Node " + strings.TrimSpace(defaultExplorerValue(e.nodeType, "block")),
+		"Fields " + e.keywordFields.label(),
+	}
+	if e.pinActive {
+		parts = append(parts, "Pin "+e.artifactPinLabel())
+	} else if _, ok := e.selectedSearchArtifact(); ok {
+		parts = append(parts, "Selected "+e.currentArtifactLabel())
+	} else {
+		parts = append(parts, "Pin none")
+	}
+	if filter := e.filterLabel(); filter != "" {
+		parts = append(parts, "Filter "+filter)
+	}
+	return strings.Join(parts, "  •  ")
+}
+
+// subHeaderLine renders the secondary explorer instruction strip.
+func (e *graphExplorerState) subHeaderLine() string {
+	if e == nil {
+		return ""
+	}
+	parts := []string{
+		"enter detail",
+		"/ filter rows",
+		"ctrl+o settings",
+		"a actions",
+	}
+	if _, ok := e.selectedNode(); ok {
+		parts = append(parts, "] traverse")
+	}
+	return strings.Join(parts, "  •  ")
+}
+
+// applySearchScopeRules keeps explorer search state legal for graph-wide usage.
+func (e *graphExplorerState) applySearchScopeRules() {
+	if e == nil {
+		return
+	}
+	if _, ok := e.effectiveSearchArtifact(); ok {
+		return
+	}
+	e.searchMode = graphExplorerSearchKeyword
+	e.keywordFields.Summary = false
+}
+
+// settingFilter reports whether the explorer list filter currently owns key events.
+func (e *graphExplorerState) settingFilter() bool {
+	if e == nil {
+		return false
+	}
+	return e.list.SettingFilter()
+}
+
+// searchRequest builds one legal explorer search request from the phrase input.
+func (e *graphExplorerState) searchRequest(query string) (SearchRequest, error) {
+	if e == nil {
+		return SearchRequest{}, fmt.Errorf("explorer is not initialized")
+	}
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return SearchRequest{}, fmt.Errorf("search phrase is empty")
+	}
+	graphRefs := e.effectiveSearchGraphRefs()
+	if len(graphRefs) == 0 {
+		return SearchRequest{}, fmt.Errorf("no graph is selected")
+	}
+	item, hasArtifact := e.effectiveSearchArtifact()
+	if e.requiresArtifactSearchScope() && (!hasArtifact || strings.TrimSpace(item.ArtifactRef) == "") {
+		return SearchRequest{}, fmt.Errorf("select or pin an artifact before using summary/vector search")
+	}
+	req := SearchRequest{
+		GraphRefs:   graphRefs,
+		Query:       query,
+		Fields:      e.keywordFields.list(),
+		Field:       strings.TrimSpace(e.vectorField),
+		QueryText:   query,
+		NodeType:    strings.TrimSpace(e.nodeType),
+		Limit:       e.limit,
+		SearchTypes: e.searchMode.searchTypes(),
+	}
+	if hasArtifact {
+		req.ArtifactRef = strings.TrimSpace(item.ArtifactRef)
+		req.Branch = strings.TrimSpace(item.Branch)
+	}
+	return req, nil
+}
+
 // SetSize applies layout constraints to the explorer list and detail panes.
 func (e *graphExplorerState) SetSize(width int, height int) {
 	if e == nil || width <= 0 || height <= 0 {
 		return
 	}
+	e.width = width
+	e.height = height
 	listWidth := explorerListWidth(width)
 	detailWidth := width - listWidth - 1
 	if detailWidth < 24 {
@@ -400,12 +617,25 @@ func (e *graphExplorerState) View(listFocused bool, detailFocused bool) string {
 		detailContent = "No explorer detail yet."
 	}
 	detailPanel := paneFrameStyle(detailFocused).Render(strings.TrimRight(detailContent, "\n"))
-	return lipgloss.JoinHorizontal(lipgloss.Top, listPanel, " ", detailPanel)
+	body := lipgloss.JoinHorizontal(lipgloss.Top, listPanel, " ", detailPanel)
+	headerLines := []string{
+		explorerHeaderLineStyle().Render(e.headerLine()),
+		hintStyle().Render(e.subHeaderLine()),
+	}
+	header := lipgloss.NewStyle().
+		Width(max(1, e.width)).
+		Render(strings.Join(headerLines, "\n"))
+	return lipgloss.JoinVertical(lipgloss.Left, header, body)
 }
 
 // cycleSearchMode advances to the next search mode.
 func (e *graphExplorerState) cycleSearchMode() {
 	if e == nil {
+		return
+	}
+	if _, ok := e.selectedSearchArtifact(); !ok {
+		e.searchMode = graphExplorerSearchKeyword
+		e.refreshDetailFromSelection()
 		return
 	}
 	e.searchMode = e.searchMode.next()
@@ -416,6 +646,13 @@ func (e *graphExplorerState) cycleSearchMode() {
 func (e *graphExplorerState) toggleKeywordField(name string) {
 	if e == nil {
 		return
+	}
+	if strings.TrimSpace(name) == "summary" {
+		if _, ok := e.selectedSearchArtifact(); !ok {
+			e.keywordFields.Summary = false
+			e.refreshDetailFromSelection()
+			return
+		}
 	}
 	e.keywordFields.toggle(name)
 	e.refreshDetailFromSelection()
@@ -596,6 +833,19 @@ func (e *graphExplorerState) graphScopeRefs() []string {
 	return append([]string{}, e.availableGraphs...)
 }
 
+// effectiveSearchGraphRefs returns the graph refs implied by the current explorer selection.
+func (e *graphExplorerState) effectiveSearchGraphRefs() []string {
+	if e == nil {
+		return nil
+	}
+	if item, ok := e.effectiveSearchArtifact(); ok {
+		if graphRef := strings.TrimSpace(item.GraphRef); graphRef != "" {
+			return []string{graphRef}
+		}
+	}
+	return e.graphScopeRefs()
+}
+
 // graphScopeLabel renders the compact graph scope label.
 func (e *graphExplorerState) graphScopeLabel() string {
 	if e == nil {
@@ -622,6 +872,56 @@ func (e *graphExplorerState) artifactPinLabel() string {
 	return strings.TrimSpace(label)
 }
 
+// currentArtifactLabel renders the current artifact search scope, pinned or selected.
+func (e *graphExplorerState) currentArtifactLabel() string {
+	if e == nil {
+		return "<none>"
+	}
+	if e.pinActive {
+		return e.artifactPinLabel()
+	}
+	item, ok := e.selectedSearchArtifact()
+	if !ok {
+		return "<none>"
+	}
+	label := strings.TrimSpace(item.ArtifactRef)
+	if branch := strings.TrimSpace(item.Branch); branch != "" {
+		label += "@" + branch
+	}
+	return strings.TrimSpace(defaultExplorerValue(label, "<none>"))
+}
+
+// stepBackListMode restores the closest prior explorer dataset when possible.
+func (e *graphExplorerState) stepBackListMode() bool {
+	if e == nil {
+		return false
+	}
+	switch e.listMode {
+	case graphExplorerListNavigation:
+		switch {
+		case e.references != nil:
+			e.listMode = graphExplorerListReferences
+		case e.search != nil:
+			e.listMode = graphExplorerListSearch
+		default:
+			e.listMode = graphExplorerListArtifacts
+		}
+	case graphExplorerListReferences:
+		if e.search != nil {
+			e.listMode = graphExplorerListSearch
+		} else {
+			e.listMode = graphExplorerListArtifacts
+		}
+	case graphExplorerListSearch:
+		e.listMode = graphExplorerListArtifacts
+	default:
+		return false
+	}
+	e.rebuildList()
+	e.refreshDetailFromSelection()
+	return true
+}
+
 // clearArtifactPin removes the active explorer artifact scope.
 func (e *graphExplorerState) clearArtifactPin() {
 	if e == nil {
@@ -629,6 +929,7 @@ func (e *graphExplorerState) clearArtifactPin() {
 	}
 	e.pinActive = false
 	e.artifactPin = ArtifactListItem{}
+	e.applySearchScopeRules()
 	e.refreshDetailFromSelection()
 }
 
@@ -639,6 +940,7 @@ func (e *graphExplorerState) pinArtifact(item ArtifactListItem) {
 	}
 	e.pinActive = true
 	e.artifactPin = item
+	e.applySearchScopeRules()
 	e.refreshDetailFromSelection()
 }
 
@@ -676,7 +978,7 @@ func (e *graphExplorerState) setReferences(response RefsFindResponse) {
 	e.listMode = graphExplorerListReferences
 	e.rebuildList()
 	e.detailTitle = "References"
-	e.detailText = strings.Join(renderExplorerReferencesSummary(response), "\n")
+	e.detailText = renderExplorerReferencesSummary(response)
 	e.detailRaw = prettyExplorerJSON(response.Response)
 	e.refreshDetailViewport()
 }
@@ -690,7 +992,7 @@ func (e *graphExplorerState) setNavigation(response GraphNavResponse) {
 	e.listMode = graphExplorerListNavigation
 	e.rebuildList()
 	e.detailTitle = "Traversal"
-	e.detailText = strings.Join(renderExplorerNavigationSummary(response), "\n")
+	e.detailText = renderExplorerNavigationSummary(response)
 	e.detailRaw = prettyExplorerJSON(response.Response)
 	e.refreshDetailViewport()
 }
@@ -702,7 +1004,7 @@ func (e *graphExplorerState) setOverview(response ArtifactOverviewResponse) {
 	}
 	e.overview = &response
 	e.detailTitle = "Artifact overview"
-	e.detailText = strings.Join(renderExplorerOverviewSummary(response), "\n")
+	e.detailText = renderExplorerOverviewSummary(response)
 	e.detailRaw = prettyExplorerJSON(response.Response)
 	e.refreshDetailViewport()
 }
@@ -714,7 +1016,7 @@ func (e *graphExplorerState) setNodeFull(response NodeFullResponse) {
 	}
 	e.nodeFull = &response
 	e.detailTitle = "Node detail"
-	e.detailText = strings.Join(renderExplorerNodeFullSummary(response), "\n")
+	e.detailText = renderExplorerNodeFullSummary(response)
 	e.detailRaw = prettyExplorerJSON(response.Response)
 	e.refreshDetailViewport()
 }
@@ -792,18 +1094,19 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 	if e == nil {
 		return
 	}
+	e.applySearchScopeRules()
 	switch e.listMode {
 	case graphExplorerListSearch:
 		item, ok := e.list.SelectedItem().(graphExplorerNodeItem)
 		if !ok {
 			e.detailTitle = "Search detail"
-			e.detailText = "Run a search to inspect graph results."
+			e.detailText = "## Search detail\n\nRun a phrase search to inspect graph results here."
 			e.detailRaw = ""
 			e.refreshDetailViewport()
 			return
 		}
 		e.detailTitle = "Search detail"
-		e.detailText = strings.Join(renderExplorerNodeSummary(item, e.pinActive, e.artifactPinLabel()), "\n")
+		e.detailText = renderExplorerNodeSummary(item, e.pinActive, e.artifactPinLabel())
 		if e.search != nil {
 			e.detailRaw = prettyExplorerJSON(e.search.Response)
 		} else {
@@ -813,13 +1116,13 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 		item, ok := e.list.SelectedItem().(graphExplorerNodeItem)
 		if !ok {
 			e.detailTitle = "References"
-			e.detailText = "Run a reference query to inspect callers and reverse edges."
+			e.detailText = "## References\n\nRun a references query to inspect callers and reverse edges."
 			e.detailRaw = ""
 			e.refreshDetailViewport()
 			return
 		}
 		e.detailTitle = "Reference detail"
-		e.detailText = strings.Join(renderExplorerNodeSummary(item, e.pinActive, e.artifactPinLabel()), "\n")
+		e.detailText = renderExplorerNodeSummary(item, e.pinActive, e.artifactPinLabel())
 		if e.references != nil {
 			e.detailRaw = prettyExplorerJSON(e.references.Response)
 		}
@@ -827,13 +1130,13 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 		item, ok := e.list.SelectedItem().(graphExplorerNodeItem)
 		if !ok {
 			e.detailTitle = "Traversal"
-			e.detailText = "Run a traversal to inspect connected graph nodes."
+			e.detailText = "## Traversal\n\nRun a traversal to inspect connected graph nodes."
 			e.detailRaw = ""
 			e.refreshDetailViewport()
 			return
 		}
 		e.detailTitle = "Traversal detail"
-		e.detailText = strings.Join(renderExplorerNodeSummary(item, e.pinActive, e.artifactPinLabel()), "\n")
+		e.detailText = renderExplorerNodeSummary(item, e.pinActive, e.artifactPinLabel())
 		if e.navigation != nil {
 			e.detailRaw = prettyExplorerJSON(e.navigation.Response)
 		}
@@ -841,13 +1144,13 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 		item, ok := e.list.SelectedItem().(graphExplorerArtifactItem)
 		if !ok {
 			e.detailTitle = "Artifacts"
-			e.detailText = "Browse artifacts, pin one, or search across the selected graph scope."
+			e.detailText = "## Artifacts\n\nBrowse artifacts, pin one, or search across the selected graph scope."
 			e.detailRaw = ""
 			e.refreshDetailViewport()
 			return
 		}
 		e.detailTitle = "Artifact detail"
-		e.detailText = strings.Join(renderExplorerArtifactSummary(item.artifact, e.pinActive, e.artifactPinLabel()), "\n")
+		e.detailText = renderExplorerArtifactSummary(item.artifact, e.pinActive, e.artifactPinLabel())
 		e.detailRaw = ""
 	}
 	e.refreshDetailViewport()
@@ -860,12 +1163,16 @@ func (e *graphExplorerState) refreshDetailViewport() {
 	}
 	body := strings.TrimSpace(e.detailText)
 	if e.showRaw && strings.TrimSpace(e.detailRaw) != "" {
-		body = strings.TrimSpace(e.detailRaw)
+		body = "```json\n" + strings.TrimSpace(e.detailRaw) + "\n```"
 	}
 	if body == "" {
-		body = "No explorer detail yet."
+		body = "## Explorer\n\nNo explorer detail yet."
 	}
-	content := titleStyle().Render(strings.TrimSpace(defaultExplorerValue(e.detailTitle, "Explorer"))) + "\n\n" + body
+	renderWidth := max(20, e.detail.Width-2)
+	content := e.renderer.render(body, renderWidth)
+	if strings.TrimSpace(content) == "" {
+		content = body
+	}
 	e.detail.SetContent(content)
 	e.detail.GotoTop()
 }
@@ -932,101 +1239,452 @@ func renderExplorerSearchMetadataLabel(metadata SearchResultMetadata) string {
 	return strings.Join(parts, "  •  ")
 }
 
-// renderExplorerArtifactSummary builds the default inspector lines for one artifact row.
-func renderExplorerArtifactSummary(item ArtifactListItem, pinActive bool, pinLabel string) []string {
+// renderExplorerArtifactSummary builds markdown inspector content for one artifact row.
+func renderExplorerArtifactSummary(item ArtifactListItem, pinActive bool, pinLabel string) string {
 	lines := []string{
-		fmt.Sprintf("Graph: %s", defaultExplorerValue(item.GraphRef, "<none>")),
-		fmt.Sprintf("Artifact: %s", defaultExplorerValue(item.ArtifactRef, "<none>")),
-		fmt.Sprintf("Branch: %s", defaultExplorerValue(item.Branch, "<none>")),
-		fmt.Sprintf("Snapshots: current=%d ingest=%d", item.CurrentSnapshot, item.IngestSnapshot),
-		fmt.Sprintf("Tag: %s", defaultExplorerValue(item.LatestTag, "<none>")),
-		fmt.Sprintf("Release: %s", defaultExplorerValue(item.LatestRelease, "<none>")),
-		fmt.Sprintf("Enrichment: %s", defaultExplorerValue(item.EnrichmentStatus, "<none>")),
-		fmt.Sprintf("Summary available: %t", item.SummaryAvailable),
-		fmt.Sprintf("Processed: %s", defaultExplorerValue(item.ProcessedAt, "<none>")),
+		"## Artifact",
+		"",
+		explorerMarkdownBullet("Graph", defaultExplorerValue(item.GraphRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(item.ArtifactRef, "<none>")),
+		explorerMarkdownBullet("Branch", defaultExplorerValue(item.Branch, "<none>")),
+		explorerMarkdownBullet("Snapshots", fmt.Sprintf("current=%d, ingest=%d", item.CurrentSnapshot, item.IngestSnapshot)),
+		explorerMarkdownBullet("Latest tag", defaultExplorerValue(item.LatestTag, "<none>")),
+		explorerMarkdownBullet("Latest release", defaultExplorerValue(item.LatestRelease, "<none>")),
+		explorerMarkdownBullet("Enrichment", defaultExplorerValue(item.EnrichmentStatus, "<none>")),
+		explorerMarkdownBullet("Summary available", fmt.Sprintf("%t", item.SummaryAvailable)),
+		explorerMarkdownBullet("Processed", defaultExplorerValue(item.ProcessedAt, "<none>")),
 	}
 	if pinActive {
-		lines = append(lines, fmt.Sprintf("Pinned: %s", defaultExplorerValue(pinLabel, "<none>")))
+		lines = append(lines, explorerMarkdownBullet("Pinned scope", defaultExplorerValue(pinLabel, "<none>")))
 	}
-	return lines
+	return strings.Join(lines, "\n")
 }
 
-// renderExplorerNodeSummary builds the default inspector lines for one node row.
-func renderExplorerNodeSummary(item graphExplorerNodeItem, pinActive bool, pinLabel string) []string {
+// renderExplorerNodeSummary builds markdown inspector content for one list-selected node row.
+func renderExplorerNodeSummary(item graphExplorerNodeItem, pinActive bool, pinLabel string) string {
 	lines := []string{
-		fmt.Sprintf("Graph: %s", defaultExplorerValue(item.graphRef, "<none>")),
-		fmt.Sprintf("Artifact: %s", defaultExplorerValue(item.artifactRef, "<none>")),
-		fmt.Sprintf("Branch: %s", defaultExplorerValue(item.branch, "<none>")),
-		fmt.Sprintf("Node ID: %s", defaultExplorerValue(item.id, "<none>")),
-		fmt.Sprintf("Node type: %s", defaultExplorerValue(item.nodeType, defaultExplorerValue(item.blockKind, "<none>"))),
-		fmt.Sprintf("File: %s", defaultExplorerValue(item.filePath, "<none>")),
+		"## Selected node",
+		"",
+		explorerMarkdownBullet("Graph", defaultExplorerValue(item.graphRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(item.artifactRef, "<none>")),
+		explorerMarkdownBullet("Branch", defaultExplorerValue(item.branch, "<none>")),
+		explorerMarkdownBullet("Node ID", defaultExplorerValue(item.id, "<none>")),
+		explorerMarkdownBullet("Node type", defaultExplorerValue(item.nodeType, defaultExplorerValue(item.blockKind, "<none>"))),
+		explorerMarkdownBullet("File", defaultExplorerValue(item.filePath, "<none>")),
 	}
 	if summary := strings.TrimSpace(item.summary); summary != "" {
-		lines = append(lines, "", "Summary:", truncateExplorerSnippet(summary, 240))
-	} else if docstring := strings.TrimSpace(item.docstring); docstring != "" {
-		lines = append(lines, "", "Docstring:", truncateExplorerSnippet(docstring, 240))
+		lines = append(lines, "", "### Summary", "", summary)
+	}
+	if docstring := strings.TrimSpace(item.docstring); docstring != "" {
+		lines = append(lines, "", "### Docstring", "", docstring)
 	}
 	if pinActive {
-		lines = append(lines, "", fmt.Sprintf("Pinned: %s", defaultExplorerValue(pinLabel, "<none>")))
+		lines = append(lines, "", explorerMarkdownBullet("Pinned scope", defaultExplorerValue(pinLabel, "<none>")))
 	}
-	return lines
+	return strings.Join(lines, "\n")
 }
 
-// renderExplorerReferencesSummary builds inspector lines for refs.find responses.
-func renderExplorerReferencesSummary(response RefsFindResponse) []string {
+// renderExplorerReferencesSummary builds markdown inspector content for refs.find responses.
+func renderExplorerReferencesSummary(response RefsFindResponse) string {
 	lines := []string{
-		fmt.Sprintf("Graph: %s", defaultExplorerValue(response.GraphRef, "<none>")),
-		fmt.Sprintf("Artifact: %s", defaultExplorerValue(response.ArtifactRef, "<none>")),
-		fmt.Sprintf("Branch: %s", defaultExplorerValue(response.Branch, "<none>")),
-		fmt.Sprintf("Node: %s", defaultExplorerValue(response.NodeID, "<none>")),
-		fmt.Sprintf("References: %d unique (%d duplicates)", response.Dedupe.Unique, response.Dedupe.Duplicates),
+		"## References",
+		"",
+		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(response.ArtifactRef, "<none>")),
+		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
+		explorerMarkdownBullet("Root node", defaultExplorerValue(response.NodeID, "<none>")),
+		explorerMarkdownBullet("Unique rows", fmt.Sprintf("%d", response.Dedupe.Unique)),
+		explorerMarkdownBullet("Duplicates removed", fmt.Sprintf("%d", response.Dedupe.Duplicates)),
 	}
 	if response.Root != nil {
-		lines = append(lines, fmt.Sprintf("Root file: %s", defaultExplorerValue(response.Root.FilePath, "<none>")))
+		lines = append(lines, explorerMarkdownBullet("Root file", defaultExplorerValue(response.Root.FilePath, "<none>")))
 	}
-	return lines
+	if table := explorerNodeTableMarkdown("Connected nodes", response.Results); table != "" {
+		lines = append(lines, "", table)
+	}
+	return strings.Join(lines, "\n")
 }
 
-// renderExplorerNavigationSummary builds inspector lines for graph.nav responses.
-func renderExplorerNavigationSummary(response GraphNavResponse) []string {
-	return []string{
-		fmt.Sprintf("Graph: %s", defaultExplorerValue(response.GraphRef, "<none>")),
-		fmt.Sprintf("Artifact: %s", defaultExplorerValue(response.ArtifactRef, "<none>")),
-		fmt.Sprintf("Branch: %s", defaultExplorerValue(response.Branch, "<none>")),
-		fmt.Sprintf("Node: %s", defaultExplorerValue(response.NodeID, "<none>")),
-		fmt.Sprintf("Edge: %s", defaultExplorerValue(response.Edge, "<none>")),
-		fmt.Sprintf("Direction: %s", defaultExplorerValue(response.Direction, "outbound")),
-		fmt.Sprintf("Traversal scope: %s", defaultExplorerValue(response.TraversalScope, "artifact")),
-		fmt.Sprintf("Depth: %d  Limit: %d", response.Depth, response.Limit),
-		fmt.Sprintf("Traversal rows: %d unique (%d duplicates)", response.Dedupe.Unique, response.Dedupe.Duplicates),
-	}
-}
-
-// renderExplorerOverviewSummary builds inspector lines for artifact overview responses.
-func renderExplorerOverviewSummary(response ArtifactOverviewResponse) []string {
-	return []string{
-		fmt.Sprintf("Graph: %s", defaultExplorerValue(response.GraphRef, "<none>")),
-		fmt.Sprintf("Artifact: %s", defaultExplorerValue(response.ArtifactRef, "<none>")),
-		fmt.Sprintf("Branch: %s", defaultExplorerValue(response.Branch, "<none>")),
-		fmt.Sprintf("Limit: %d", response.Limit),
-		fmt.Sprintf("Include summary: %t", response.IncludeSummary),
+// renderExplorerNavigationSummary builds markdown inspector content for graph.nav responses.
+func renderExplorerNavigationSummary(response GraphNavResponse) string {
+	lines := []string{
+		"## Traversal",
 		"",
-		"Raw overview is available in raw mode.",
+		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(response.ArtifactRef, "<none>")),
+		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
+		explorerMarkdownBullet("Root node", defaultExplorerValue(response.NodeID, "<none>")),
+		explorerMarkdownBullet("Edge", defaultExplorerValue(response.Edge, "<none>")),
+		explorerMarkdownBullet("Direction", defaultExplorerValue(response.Direction, "outbound")),
+		explorerMarkdownBullet("Traversal scope", defaultExplorerValue(response.TraversalScope, "artifact")),
+		explorerMarkdownBullet("Depth", fmt.Sprintf("%d", response.Depth)),
+		explorerMarkdownBullet("Limit", fmt.Sprintf("%d", response.Limit)),
+		explorerMarkdownBullet("Unique rows", fmt.Sprintf("%d", response.Dedupe.Unique)),
+		explorerMarkdownBullet("Duplicates removed", fmt.Sprintf("%d", response.Dedupe.Duplicates)),
+	}
+	if table := explorerGraphNavTableMarkdown("Frontier", response.Results); table != "" {
+		lines = append(lines, "", table)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// renderExplorerOverviewSummary builds markdown inspector content for artifact overview responses.
+func renderExplorerOverviewSummary(response ArtifactOverviewResponse) string {
+	lines := []string{
+		"## Artifact overview",
+		"",
+		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(response.ArtifactRef, "<none>")),
+		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
+		explorerMarkdownBullet("Limit", fmt.Sprintf("%d", response.Limit)),
+		explorerMarkdownBullet("Include summary", fmt.Sprintf("%t", response.IncludeSummary)),
+	}
+	if metadata := explorerDataFirstMap(response.Response, "metadata"); len(metadata) > 0 {
+		rows := [][]string{
+			{"snapshot", explorerAnyString(metadata["current_snapshot"])},
+			{"ingest snapshot", explorerAnyString(metadata["ingest_snapshot"])},
+			{"tag", explorerAnyString(metadata["latest_tag"])},
+			{"release", explorerAnyString(metadata["latest_release"])},
+			{"summary", explorerAnyString(metadata["summary_available"])},
+			{"embedding mode", explorerAnyString(metadata["embedding_mode"])},
+			{"enrichment", explorerAnyString(metadata["enrichment_status"])},
+			{"processed", explorerAnyString(metadata["processed_at"])},
+		}
+		lines = append(lines, "", "### Metadata", "", explorerMarkdownTable([]string{"Field", "Value"}, rows))
+	}
+	if table := explorerOverviewTableMarkdown("Projects", explorerDataMaps(response.Response, "projects")); table != "" {
+		lines = append(lines, "", table)
+	}
+	if table := explorerOverviewTableMarkdown("Packages", explorerDataMaps(response.Response, "packages")); table != "" {
+		lines = append(lines, "", table)
+	}
+	if table := explorerOverviewTableMarkdown("Blocks", explorerDataMaps(response.Response, "blocks")); table != "" {
+		lines = append(lines, "", table)
+	}
+	lines = append(lines, "", "_Raw payload remains available in raw mode._")
+	return strings.Join(lines, "\n")
+}
+
+// renderExplorerNodeFullSummary builds markdown inspector content for node.full responses.
+func renderExplorerNodeFullSummary(response NodeFullResponse) string {
+	node := explorerDataFirstMap(response.Response, "node")
+	if len(node) == 0 {
+		return strings.Join([]string{
+			"## Node detail",
+			"",
+			explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
+			explorerMarkdownBullet("Artifact", defaultExplorerValue(response.ArtifactRef, "<none>")),
+			explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
+			explorerMarkdownBullet("Node", defaultExplorerValue(response.NodeID, "<none>")),
+			"",
+			"_Raw node payload remains available in raw mode._",
+		}, "\n")
+	}
+
+	filePath := explorerAnyString(node["file_path"])
+	blockKind := explorerAnyString(node["block_kind"])
+	lines := []string{
+		"## Node detail",
+		"",
+		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(response.ArtifactRef, "<none>")),
+		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
+		explorerMarkdownBullet("Node", defaultExplorerValue(response.NodeID, "<none>")),
+		explorerMarkdownBullet("Traversal scope", defaultExplorerValue(response.TraversalScope, "artifact")),
+		explorerMarkdownBullet("File", defaultExplorerValue(filePath, "<none>")),
+		explorerMarkdownBullet("Kind", defaultExplorerValue(blockKind, "<none>")),
+	}
+	if summary := strings.TrimSpace(explorerAnyString(node["summary"])); summary != "" {
+		lines = append(lines, "", "### Summary", "", summary)
+	}
+	if docstring := strings.TrimSpace(explorerAnyString(node["docstring"])); docstring != "" {
+		lines = append(lines, "", "### Docstring", "", docstring)
+	}
+	if content := strings.TrimSpace(explorerAnyString(node["content"])); content != "" {
+		lines = append(lines, "", "### Code", "", explorerMarkdownCodeFence(explorerCodeLanguage(filePath, blockKind), content))
+	}
+	if table := explorerMapTableMarkdown("Defines value of", explorerAnyMaps(node["defines_value_of"])); table != "" {
+		lines = append(lines, "", table)
+	}
+	if table := explorerMapTableMarkdown("Callers", explorerAnyMaps(node["callers"])); table != "" {
+		lines = append(lines, "", table)
+	}
+	if table := explorerMapTableMarkdown("Package callers", explorerAnyMaps(node["callers_pkg"])); table != "" {
+		lines = append(lines, "", table)
+	}
+	if table := explorerMapTableMarkdown("Contains", explorerAnyMaps(node["contains"])); table != "" {
+		lines = append(lines, "", table)
+	}
+	lines = append(lines, "", "_Raw node payload remains available in raw mode._")
+	return strings.Join(lines, "\n")
+}
+
+// explorerMarkdownBullet renders one label/value bullet for markdown detail panes.
+func explorerMarkdownBullet(label string, value string) string {
+	return fmt.Sprintf("- **%s:** %s", strings.TrimSpace(label), strings.TrimSpace(value))
+}
+
+// explorerMarkdownTable renders a compact markdown table.
+func explorerMarkdownTable(headers []string, rows [][]string) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	lines := []string{
+		"| " + strings.Join(headers, " | ") + " |",
+		"| " + strings.Join(explorerMarkdownRuleRow(len(headers)), " | ") + " |",
+	}
+	for _, row := range rows {
+		cells := make([]string, 0, len(headers))
+		for idx := range headers {
+			value := ""
+			if idx < len(row) {
+				value = explorerMarkdownCell(row[idx])
+			}
+			cells = append(cells, value)
+		}
+		lines = append(lines, "| "+strings.Join(cells, " | ")+" |")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// explorerMarkdownRuleRow builds the separator row for a markdown table.
+func explorerMarkdownRuleRow(columns int) []string {
+	row := make([]string, 0, columns)
+	for i := 0; i < columns; i++ {
+		row = append(row, "---")
+	}
+	return row
+}
+
+// explorerMarkdownCell normalizes markdown table cell content.
+func explorerMarkdownCell(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "-"
+	}
+	value = strings.ReplaceAll(value, "|", "/")
+	value = strings.ReplaceAll(value, "\n", " ")
+	return truncateExplorerSnippet(value, 72)
+}
+
+// explorerOverviewTableMarkdown renders one sample overview table section.
+func explorerOverviewTableMarkdown(title string, rows []map[string]any) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	tableRows := make([][]string, 0, min(len(rows), 5))
+	for idx, row := range rows {
+		if idx >= 5 {
+			break
+		}
+		tableRows = append(tableRows, []string{
+			explorerAnyString(row["file_path"]),
+			explorerAnyString(row["block_kind"]),
+			firstNonEmptyExplorerString(explorerAnyString(row["summary"]), explorerAnyString(row["docstring"]), explorerAnyString(row["id"])),
+		})
+	}
+	return strings.Join([]string{
+		"### " + strings.TrimSpace(title),
+		"",
+		explorerMarkdownTable([]string{"Path", "Kind", "Preview"}, tableRows),
+	}, "\n")
+}
+
+// explorerNodeTableMarkdown renders one refs.find table section.
+func explorerNodeTableMarkdown(title string, rows []ReferenceItem) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	tableRows := make([][]string, 0, min(len(rows), 8))
+	for idx, row := range rows {
+		if idx >= 8 {
+			break
+		}
+		tableRows = append(tableRows, []string{
+			defaultExplorerValue(row.FilePath, row.ID),
+			defaultExplorerValue(row.BlockKind, "<node>"),
+			defaultExplorerValue(row.ArtifactRef, "<artifact>"),
+		})
+	}
+	return strings.Join([]string{
+		"### " + strings.TrimSpace(title),
+		"",
+		explorerMarkdownTable([]string{"Node", "Kind", "Artifact"}, tableRows),
+	}, "\n")
+}
+
+// explorerGraphNavTableMarkdown renders one graph.nav frontier table section.
+func explorerGraphNavTableMarkdown(title string, rows []GraphNavItem) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	tableRows := make([][]string, 0, min(len(rows), 8))
+	for idx, row := range rows {
+		if idx >= 8 {
+			break
+		}
+		tableRows = append(tableRows, []string{
+			defaultExplorerValue(row.FilePath, row.ID),
+			defaultExplorerValue(row.BlockKind, "<node>"),
+			defaultExplorerValue(row.ArtifactRef, "<artifact>"),
+		})
+	}
+	return strings.Join([]string{
+		"### " + strings.TrimSpace(title),
+		"",
+		explorerMarkdownTable([]string{"Node", "Kind", "Artifact"}, tableRows),
+	}, "\n")
+}
+
+// explorerMapTableMarkdown renders one node relation table section from raw node.full edges.
+func explorerMapTableMarkdown(title string, rows []map[string]any) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	tableRows := make([][]string, 0, min(len(rows), 8))
+	for idx, row := range rows {
+		if idx >= 8 {
+			break
+		}
+		tableRows = append(tableRows, []string{
+			firstNonEmptyExplorerString(explorerAnyString(row["file_path"]), explorerAnyString(row["id"])),
+			firstNonEmptyExplorerString(explorerAnyString(row["block_kind"]), explorerAnyString(row["parent_id"]), "<node>"),
+			explorerAnyString(row["artifact_ref"]),
+		})
+	}
+	return strings.Join([]string{
+		"### " + strings.TrimSpace(title),
+		"",
+		explorerMarkdownTable([]string{"Node", "Kind", "Artifact"}, tableRows),
+	}, "\n")
+}
+
+// explorerDataMaps returns one slice of object rows from a raw DQL payload.
+func explorerDataMaps(raw json.RawMessage, key string) []map[string]any {
+	data := explorerPayloadData(raw)
+	if len(data) == 0 {
+		return nil
+	}
+	return explorerAnyMaps(data[key])
+}
+
+// explorerDataFirstMap returns the first object row for one key from a raw DQL payload.
+func explorerDataFirstMap(raw json.RawMessage, key string) map[string]any {
+	rows := explorerDataMaps(raw, key)
+	if len(rows) == 0 {
+		return nil
+	}
+	return rows[0]
+}
+
+// explorerPayloadData unwraps the common top-level or nested data object from raw DQL JSON.
+func explorerPayloadData(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil
+	}
+	if nested, ok := payload["data"].(map[string]any); ok {
+		return nested
+	}
+	return payload
+}
+
+// explorerAnyMaps converts one arbitrary JSON array into a slice of objects.
+func explorerAnyMaps(value any) []map[string]any {
+	items, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	rows := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		row, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// explorerAnyString converts one arbitrary decoded JSON value into display text.
+func explorerAnyString(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case []any:
+		parts := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if text := strings.TrimSpace(explorerAnyString(item)); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, ", ")
+	case bool:
+		return fmt.Sprintf("%t", typed)
+	case float64:
+		if typed == float64(int64(typed)) {
+			return fmt.Sprintf("%d", int64(typed))
+		}
+		return fmt.Sprintf("%.2f", typed)
+	default:
+		if typed == nil {
+			return ""
+		}
+		return strings.TrimSpace(fmt.Sprintf("%v", typed))
 	}
 }
 
-// renderExplorerNodeFullSummary builds inspector lines for node.full responses.
-func renderExplorerNodeFullSummary(response NodeFullResponse) []string {
-	return []string{
-		fmt.Sprintf("Graph: %s", defaultExplorerValue(response.GraphRef, "<none>")),
-		fmt.Sprintf("Artifact: %s", defaultExplorerValue(response.ArtifactRef, "<none>")),
-		fmt.Sprintf("Branch: %s", defaultExplorerValue(response.Branch, "<none>")),
-		fmt.Sprintf("Node: %s", defaultExplorerValue(response.NodeID, "<none>")),
-		fmt.Sprintf("Traversal scope: %s", defaultExplorerValue(response.TraversalScope, "artifact")),
-		fmt.Sprintf("Limit: %d", response.Limit),
-		"",
-		"Raw node payload is available in raw mode.",
+// firstNonEmptyExplorerString returns the first non-empty string from the provided values.
+func firstNonEmptyExplorerString(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
 	}
+	return ""
+}
+
+// explorerMarkdownCodeFence renders a fenced markdown code block for Glamour.
+func explorerMarkdownCodeFence(language string, code string) string {
+	language = strings.TrimSpace(language)
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return ""
+	}
+	if language == "" {
+		return "```\n" + code + "\n```"
+	}
+	return "```" + language + "\n" + code + "\n```"
+}
+
+// explorerCodeLanguage infers a fence language from file path or block kind.
+func explorerCodeLanguage(filePath string, blockKind string) string {
+	switch strings.TrimPrefix(strings.ToLower(filepath.Ext(strings.TrimSpace(filePath))), ".") {
+	case "go", "md", "markdown", "js", "ts", "tsx", "jsx", "json", "yaml", "yml", "toml", "sh", "bash", "py", "rb", "java", "kt", "rs", "c", "h", "cpp", "hpp", "sql":
+		return strings.TrimPrefix(strings.ToLower(filepath.Ext(strings.TrimSpace(filePath))), ".")
+	}
+	switch strings.TrimSpace(strings.ToLower(blockKind)) {
+	case "markdown":
+		return "md"
+	case "json":
+		return "json"
+	case "yaml":
+		return "yaml"
+	case "toml":
+		return "toml"
+	case "sql":
+		return "sql"
+	default:
+		return ""
+	}
+}
+
+// explorerHeaderLineStyle returns the shared header-chip style for explorer status rows.
+func explorerHeaderLineStyle() lipgloss.Style {
+	return selectedOptionStyle().Padding(0, 1)
 }
 
 // explorerListWidth returns the outer width allocated to the explorer list pane.

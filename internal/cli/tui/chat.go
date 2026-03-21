@@ -17,8 +17,6 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/glamour"
-	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -426,7 +424,7 @@ type chatScreen struct {
 	width            int
 	height           int
 	focus            chatFocus
-	renderer         *glamour.TermRenderer
+	renderer         markdownRenderer
 	sidebarW         int
 	spinner          spinner.Model
 	stream           *chatStreamState
@@ -666,7 +664,7 @@ func (c *chatScreen) Help() string {
 		case chatFocusChats, chatFocusProcesses:
 			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		case chatFocusExplorerList:
-			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyExplorerTraverse, keyExplorerBack, keyExplorerFilter, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		case chatFocusExplorerDetail:
 			return renderHelpLine(c.width, keyUpDownScroll, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		default:
@@ -705,6 +703,9 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			c.advanceFocus(-1)
 			return c, nil
 		case "left", "h":
+			if c.activeExplorerListFiltering() {
+				break
+			}
 			if c.focus == chatFocusProcesses {
 				c.setFocus(chatFocusChats)
 				return c, nil
@@ -718,6 +719,9 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 				return c, nil
 			}
 		case "right", "l":
+			if c.activeExplorerListFiltering() {
+				break
+			}
 			if c.focus == chatFocusChats {
 				c.setFocus(chatFocusProcesses)
 				return c, nil
@@ -748,7 +752,7 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 				}
 				return c, c.submitMessage()
 			}
-			if c.focus == chatFocusExplorerList {
+			if c.focus == chatFocusExplorerList && !c.activeExplorerListFiltering() {
 				return c, c.handleExplorerDefaultAction()
 			}
 			if c.focus == chatFocusChats || c.focus == chatFocusProcesses {
@@ -846,6 +850,36 @@ func (c *chatScreen) activeExplorerSession() *chatSession {
 	return session
 }
 
+// activeExplorerListFiltering reports whether the explorer row filter currently owns key events.
+func (c *chatScreen) activeExplorerListFiltering() bool {
+	if c == nil || c.focus != chatFocusExplorerList {
+		return false
+	}
+	session := c.activeExplorerSession()
+	if session == nil || session.Explorer == nil {
+		return false
+	}
+	return session.Explorer.settingFilter()
+}
+
+// HandleBack clears transient explorer filter state before the app pops the workspace.
+func (c *chatScreen) HandleBack() (tea.Cmd, bool) {
+	if c == nil {
+		return nil, false
+	}
+	session := c.activeExplorerSession()
+	if session == nil || session.Explorer == nil {
+		return nil, false
+	}
+	if !session.Explorer.settingFilter() && strings.TrimSpace(session.Explorer.list.FilterValue()) == "" {
+		return nil, false
+	}
+	updatedList, cmd := session.Explorer.list.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	session.Explorer.list = updatedList
+	session.Explorer.refreshDetailFromSelection()
+	return cmd, true
+}
+
 // syncComposerForActiveSession refreshes prompt styling from the active session kind.
 func (c *chatScreen) syncComposerForActiveSession() {
 	if c == nil || c.store == nil {
@@ -892,6 +926,9 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 	if session == nil || session.Explorer == nil {
 		return nil, false
 	}
+	if c.focus == chatFocusExplorerList && session.Explorer.settingFilter() {
+		return nil, false
+	}
 	switch msg.String() {
 	case "ctrl+o":
 		return openModalCmd(c.newExplorerSettingsModal(session)), true
@@ -900,6 +937,24 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 			return nil, false
 		}
 		return openModalCmd(c.newExplorerActionsModal(session)), true
+	case "]":
+		if c.focus != chatFocusExplorerList {
+			return nil, false
+		}
+		item, ok := session.Explorer.selectedNode()
+		if !ok {
+			return nil, false
+		}
+		return tea.Batch(c.spinner.Tick, c.requestExplorerNav(session, item)), true
+	case "[":
+		if c.focus != chatFocusExplorerList {
+			return nil, false
+		}
+		if !session.Explorer.stepBackListMode() {
+			return nil, false
+		}
+		c.setFocus(chatFocusExplorerList)
+		return nil, true
 	default:
 		return nil, false
 	}
@@ -1551,7 +1606,6 @@ func (c *chatScreen) ensureViewportForSession(session *chatSession) {
 	if session.Viewport.Width == 0 {
 		session.Viewport = viewport.New(0, 0)
 	}
-	frameWidth, _ := chatPaneFrameSize()
 	availableWidth := c.chatInnerWidth()
 	availableHeight := c.chatBodyInnerHeight() - c.pendingMetaLines(session)
 	if availableHeight < 3 {
@@ -1561,18 +1615,7 @@ func (c *chatScreen) ensureViewportForSession(session *chatSession) {
 	session.Viewport.Height = availableHeight
 	session.Viewport.MouseWheelEnabled = true
 	session.Viewport.MouseWheelDelta = 3
-	if c.renderer == nil || session.LastRender != availableWidth {
-		wrapWidth := availableWidth - frameWidth/2
-		if wrapWidth < 16 {
-			wrapWidth = 16
-		}
-		renderer, err := glamour.NewTermRenderer(
-			glamour.WithStandardStyle(styles.DarkStyle),
-			glamour.WithWordWrap(wrapWidth),
-		)
-		if err == nil {
-			c.renderer = renderer
-		}
+	if session.LastRender != availableWidth {
 		session.LastRender = availableWidth
 	}
 }
@@ -2575,20 +2618,20 @@ func (c *chatScreen) newExplorerSettingsModal(session *chatSession) *modal {
 	}
 	explorer := session.Explorer
 	options := []modalOption{
-		{Label: fmt.Sprintf("Search mode: %s", explorer.searchMode.String()), Value: "explorer-settings:toggle:search-mode"},
+		{Label: fmt.Sprintf("Search mode: %s", explorer.searchModeLabel()), Value: "explorer-settings:toggle:search-mode"},
 		{Label: fmt.Sprintf("Graph scope: %s", explorer.graphScopeLabel()), Value: "explorer-settings:toggle:graph-scope"},
 		{Label: fmt.Sprintf("Node type: %s", defaultExplorerValue(explorer.nodeType, "block")), Value: "explorer-settings:toggle:node-type"},
-		{Label: fmt.Sprintf("Keyword summary: %s", onOffLabel(explorer.keywordFields.Summary)), Value: "explorer-settings:toggle:kw:summary"},
+		{Label: fmt.Sprintf("Keyword summary: %s", explorer.keywordSummaryLabel()), Value: "explorer-settings:toggle:kw:summary"},
 		{Label: fmt.Sprintf("Keyword docstring: %s", onOffLabel(explorer.keywordFields.Docstring)), Value: "explorer-settings:toggle:kw:docstring"},
 		{Label: fmt.Sprintf("Keyword content: %s", onOffLabel(explorer.keywordFields.Content)), Value: "explorer-settings:toggle:kw:content"},
-		{Label: fmt.Sprintf("Vector field: %s", defaultExplorerValue(explorer.vectorField, "summary")), Value: "explorer-settings:toggle:vector-field"},
+		{Label: fmt.Sprintf("Vector field: %s", explorer.vectorFieldLabel()), Value: "explorer-settings:toggle:vector-field"},
 		{Label: fmt.Sprintf("Result limit: %d", explorer.limit), Value: "explorer-settings:toggle:limit"},
 		{Label: fmt.Sprintf("Raw inspector: %s", onOffLabel(explorer.showRaw)), Value: "explorer-settings:toggle:raw"},
 		{Label: "Done", Value: "explorer-settings:done"},
 	}
 	return newMenuModalWithSelection(
 		"Explorer settings",
-		[]string{"Switch graph scope and search mode without leaving the workspace.", "Only the footer phrase input accepts free text; everything here stays toggle-driven."},
+		[]string{"Switch graph scope and search mode without leaving the workspace.", "Summary and vector search use the pinned or selected artifact when one is required.", "Only the footer phrase input accepts free text; slash in the list filters the current rows."},
 		options,
 		modalIDExplorerSettings,
 		explorer.settingsChoice,
@@ -2614,6 +2657,7 @@ func (c *chatScreen) handleExplorerSettingsChoice(msg modalResultMsg) tea.Cmd {
 		explorer.cycleSearchMode()
 	case "explorer-settings:toggle:graph-scope":
 		explorer.cycleGraphScope()
+		return tea.Batch(c.spinner.Tick, c.requestExplorerArtifacts(session))
 	case "explorer-settings:toggle:node-type":
 		explorer.cycleNodeType()
 	case "explorer-settings:toggle:kw:summary":
@@ -3547,21 +3591,13 @@ func (c *chatScreen) submitMessage() tea.Cmd {
 	}
 	if session.Kind == chatKindGraphExplorer && session.Explorer != nil {
 		explorer := session.Explorer
+		req, err := explorer.searchRequest(content)
+		if err != nil {
+			return openModalCmd(newErrorModal("Explorer search unavailable", []string{err.Error()}, "explorer-search"))
+		}
 		explorer.lastQuery = content
 		c.textarea.Reset()
 		c.syncComposerForSession(session)
-		req := SearchRequest{
-			GraphRefs:   explorer.graphScopeRefs(),
-			Query:       content,
-			Fields:      explorer.keywordFields.list(),
-			Field:       strings.TrimSpace(explorer.vectorField),
-			QueryText:   content,
-			NodeType:    strings.TrimSpace(explorer.nodeType),
-			Limit:       explorer.limit,
-			SearchTypes: explorer.searchMode.searchTypes(),
-			ArtifactRef: strings.TrimSpace(explorer.artifactPin.ArtifactRef),
-			Branch:      strings.TrimSpace(explorer.artifactPin.Branch),
-		}
 		c.beginExplorerRequest(session, "Searching graph...")
 		return tea.Batch(c.spinner.Tick, c.requestExplorerSearch(session.ID, req))
 	}
@@ -4014,10 +4050,16 @@ func (c *chatScreen) renderSession(session *chatSession) {
 	if session == nil {
 		return
 	}
-	if c.renderer == nil {
-		return
-	}
 	var chunks []string
+	frameWidth, _ := chatPaneFrameSize()
+	wrapWidth := session.Viewport.Width
+	if wrapWidth <= 0 {
+		wrapWidth = c.chatInnerWidth()
+	}
+	wrapWidth -= frameWidth / 2
+	if wrapWidth < 16 {
+		wrapWidth = 16
+	}
 	for _, message := range session.Messages {
 		label := "Assistant"
 		switch message.Role {
@@ -4027,9 +4069,8 @@ func (c *chatScreen) renderSession(session *chatSession) {
 			label = "Planner"
 		}
 		content := fmt.Sprintf("**%s:**\n\n%s", label, message.Content)
-		rendered, err := c.renderer.Render(content)
-		if err != nil {
-			c.logWarn("tui chat markdown render fallback", "session_id", session.ID, "err", err)
+		rendered := c.renderer.render(content, wrapWidth)
+		if strings.TrimSpace(rendered) == "" {
 			rendered = content
 		}
 		chunks = append(chunks, strings.TrimSuffix(rendered, "\n"))

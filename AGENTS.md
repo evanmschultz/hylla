@@ -95,6 +95,10 @@ You are a senior Go dev. YOU ALWAYS:
 - Run TUI VHS scenarios with `just tui-vhs .tmp/vhs-artifacts` or a specific test with `just tui-vhs .tmp/vhs-artifacts TestTUIVHS_RuntimeCoverage`.
 - VHS artifacts are outputs only; they must go to a `.tmp/...` artifact directory and never be used as source-of-truth test logic.
 - VHS artifacts (PNGs/GIFs) are produced specifically for human visual review and analysis; after `just tui-vhs ...`, inspect the generated images/GIF timeline and validate that the captured UX matches expected behavior before claiming completion.
+- For TUI changes that affect visible layout, copy, focus, help text, pane composition, or modal structure, add or update golden coverage and inspect the resulting golden snapshots as part of validation.
+- Treat TUI goldens as structural/layout validation only; they are not a substitute for true visual review because ANSI styling is normalized out of the tracked snapshots.
+- For TUI changes that affect styling, markdown/code rendering, scrolling, filtering, or multi-step interaction flows, also run the relevant VHS coverage and inspect the generated artifacts before claiming completion.
+- Do not claim TUI work complete from automated assertions alone; review the relevant golden snapshots and VHS output whenever the user-facing terminal experience changed.
 - Run `just check` locally before pushing code; `just coverage` generates `coverage.html`.
 - Coverage below 70% is a failure; stop and fix coverage before continuing work.
 - Agent rule: all test execution must go through `just` (`just test-pkg ...`, `just test`, `just test-race`, `just check`, `just check-llm`, `just tui-vhs ...`, etc.). Avoid direct `go test` invocations.

@@ -1,0 +1,535 @@
+// Package tui provides the Bubble Tea-driven interactive UI.
+package tui
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// explorerTestRawMessage marshals arbitrary fixture data into one raw JSON payload for explorer tests.
+func explorerTestRawMessage(tb testing.TB, value any) json.RawMessage {
+	tb.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		tb.Fatalf("json.Marshal: %v", err)
+	}
+	return json.RawMessage(raw)
+}
+
+// TestNewGraphExplorerState_DefaultSearchGraphWide verifies fresh explorer sessions start in a legal graph-wide search mode.
+func TestNewGraphExplorerState_DefaultSearchGraphWide(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setArtifacts(ArtifactListResponse{
+		Artifacts: []ArtifactListItem{{
+			GraphRef:    "local",
+			ArtifactRef: "github.com/acme/project",
+			Branch:      "main",
+		}},
+	})
+
+	req, err := explorer.searchRequest("needle")
+	if err != nil {
+		t.Fatalf("searchRequest: %v", err)
+	}
+	if explorer.searchMode != graphExplorerSearchKeyword {
+		t.Fatalf("searchMode = %q, want %q", explorer.searchMode, graphExplorerSearchKeyword)
+	}
+	if req.ArtifactRef != "" {
+		t.Fatalf("ArtifactRef = %q, want empty graph-wide search", req.ArtifactRef)
+	}
+	if len(req.SearchTypes) != 1 || req.SearchTypes[0] != "keyword" {
+		t.Fatalf("SearchTypes = %#v, want keyword only", req.SearchTypes)
+	}
+	for _, field := range req.Fields {
+		if field == "summary" {
+			t.Fatalf("Fields = %#v, did not expect summary in graph-wide default search", req.Fields)
+		}
+	}
+}
+
+// TestGraphExplorerSearchRequest_ArtifactScopedVectorUsesSelection verifies vector search adopts the selected artifact scope when one row is selected.
+func TestGraphExplorerSearchRequest_ArtifactScopedVectorUsesSelection(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setArtifacts(ArtifactListResponse{
+		Artifacts: []ArtifactListItem{{
+			GraphRef:    "local",
+			ArtifactRef: "github.com/acme/project",
+			Branch:      "main",
+		}},
+	})
+	explorer.cycleSearchMode()
+
+	req, err := explorer.searchRequest("vector phrase")
+	if err != nil {
+		t.Fatalf("searchRequest: %v", err)
+	}
+	if explorer.searchMode != graphExplorerSearchVector {
+		t.Fatalf("searchMode = %q, want %q", explorer.searchMode, graphExplorerSearchVector)
+	}
+	if req.ArtifactRef != "github.com/acme/project" {
+		t.Fatalf("ArtifactRef = %q, want selected artifact scope", req.ArtifactRef)
+	}
+	if req.Branch != "main" {
+		t.Fatalf("Branch = %q, want main", req.Branch)
+	}
+	if len(req.SearchTypes) != 1 || req.SearchTypes[0] != "vector" {
+		t.Fatalf("SearchTypes = %#v, want vector only", req.SearchTypes)
+	}
+}
+
+// TestGraphExplorerSearchRequest_VectorWithoutArtifactFails verifies artifact-scoped search rejects missing artifact context.
+func TestGraphExplorerSearchRequest_VectorWithoutArtifactFails(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.searchMode = graphExplorerSearchVector
+
+	_, err := explorer.searchRequest("vector phrase")
+	if err == nil {
+		t.Fatalf("expected missing artifact scope error")
+	}
+	if !strings.Contains(err.Error(), "select or pin an artifact") {
+		t.Fatalf("error = %q, want artifact-scope guidance", err.Error())
+	}
+}
+
+// TestGraphExplorerSetNodeFull_RendersMarkdownCode verifies node detail renders fenced code and relation tables into the viewport.
+func TestGraphExplorerSetNodeFull_RendersMarkdownCode(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 24)
+	explorer.setNodeFull(NodeFullResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         "node-1",
+		TraversalScope: "artifact",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"node": []map[string]any{{
+					"id":           "node-1",
+					"artifact_ref": "github.com/acme/project",
+					"branch":       "main",
+					"file_path":    "main.go",
+					"block_kind":   "function",
+					"summary":      "Handles explorer rendering.",
+					"docstring":    "Render the selected node.",
+					"content":      "func render() {\n\tfmt.Println(\"hi\")\n}",
+					"callers": []map[string]any{{
+						"id":           "node-2",
+						"artifact_ref": "github.com/acme/project",
+						"file_path":    "caller.go",
+						"block_kind":   "function",
+					}},
+				}},
+			},
+		}),
+	})
+
+	if !strings.Contains(explorer.detailText, "Handles explorer rendering.") {
+		t.Fatalf("expected summary in detail markdown, got %q", explorer.detailText)
+	}
+	if !strings.Contains(explorer.detailText, "```go") || !strings.Contains(explorer.detailText, "fmt.Println(\"hi\")") {
+		t.Fatalf("expected fenced code block in detail markdown, got %q", explorer.detailText)
+	}
+	if !strings.Contains(explorer.detailText, "caller.go") {
+		t.Fatalf("expected relation table rows in detail markdown, got %q", explorer.detailText)
+	}
+
+	view := ansi.Strip(explorer.detail.View())
+	if !strings.Contains(view, "Node detail") {
+		t.Fatalf("expected rendered inspector heading in detail view, got %q", view)
+	}
+}
+
+// TestChatScreenHandleBack_ExplorerFilterClearsFilter verifies Esc clears the explorer filter before leaving the workspace.
+func TestChatScreenHandleBack_ExplorerFilterClearsFilter(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	store := newChatStore()
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setArtifacts(ArtifactListResponse{
+		Artifacts: []ArtifactListItem{{
+			GraphRef:    "local",
+			ArtifactRef: "github.com/acme/project",
+			Branch:      "main",
+		}},
+	})
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+
+	session := store.activeSession()
+	if session == nil || session.Explorer == nil || !session.Explorer.settingFilter() {
+		t.Fatalf("expected explorer filter to be active")
+	}
+
+	cmd, handled := screen.HandleBack()
+	if !handled {
+		t.Fatalf("expected HandleBack to consume active explorer filter")
+	}
+	if cmd != nil {
+		_ = cmd()
+	}
+	if session.Explorer.settingFilter() {
+		t.Fatalf("expected explorer filter editor to be closed")
+	}
+	if strings.TrimSpace(session.Explorer.list.FilterValue()) != "" {
+		t.Fatalf("expected explorer filter value to be cleared, got %q", session.Explorer.list.FilterValue())
+	}
+}
+
+// TestChatScreen_HandleExplorerSettingsChoice_GraphScopeReloadsArtifacts verifies graph-scope toggles immediately refresh artifact rows.
+func TestChatScreen_HandleExplorerSettingsChoice_GraphScopeReloadsArtifacts(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	var requests []ArtifactListRequest
+	service.artifactListFn = func(req ArtifactListRequest) (ArtifactListResponse, error) {
+		requests = append(requests, req)
+		return ArtifactListResponse{
+			GraphRefs: req.GraphRefs,
+			Artifacts: []ArtifactListItem{{
+				GraphRef:    firstGraphRef(req.GraphRefs),
+				ArtifactRef: "github.com/acme/project",
+				Branch:      "main",
+			}},
+		}, nil
+	}
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: newGraphExplorerState([]string{"local", "remote"}, "local"),
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+
+	cmd := screen.handleExplorerSettingsChoice(modalResultMsg{
+		ID:        modalIDExplorerSettings,
+		Confirmed: true,
+		Choice:    "explorer-settings:toggle:graph-scope",
+	})
+	if cmd == nil {
+		t.Fatalf("expected graph-scope toggle command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	session := store.activeSession()
+	if session == nil || session.Explorer == nil {
+		t.Fatalf("expected active explorer session")
+	}
+	if session.Explorer.graphScopeLabel() != "remote" {
+		t.Fatalf("graphScopeLabel = %q, want remote", session.Explorer.graphScopeLabel())
+	}
+	if len(requests) != 1 {
+		t.Fatalf("artifact requests = %d, want 1", len(requests))
+	}
+	if !slices.Equal(requests[0].GraphRefs, []string{"remote"}) {
+		t.Fatalf("GraphRefs = %#v, want remote-only reload", requests[0].GraphRefs)
+	}
+	if len(session.Explorer.artifacts) != 1 || session.Explorer.artifacts[0].GraphRef != "remote" {
+		t.Fatalf("unexpected reloaded artifacts: %#v", session.Explorer.artifacts)
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_TraverseAndBack verifies direct graph traversal shortcuts change the frontier dataset.
+func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
+		return GraphNavResponse{
+			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
+			ArtifactRef:    req.Scope.ArtifactRef,
+			Branch:         req.Scope.Branch,
+			NodeID:         req.NodeID,
+			Edge:           req.Edge,
+			Direction:      req.Direction,
+			TraversalScope: req.TraversalScope,
+			Depth:          req.Depth,
+			Limit:          req.Limit,
+			Results: []GraphNavItem{{
+				ID:          "node-2",
+				ArtifactRef: req.Scope.ArtifactRef,
+				Branch:      req.Scope.Branch,
+				FilePath:    "child.go",
+				BlockKind:   "function",
+			}},
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 30)
+	explorer.setSearchResults(SearchResponse{
+		GraphRefs: []string{"local"},
+		Results: []SearchResult{{
+			GraphRef:    "local",
+			ID:          "node-1",
+			NodeType:    "block",
+			ArtifactRef: "github.com/acme/project",
+			Branch:      "main",
+			FilePath:    "main.go",
+			Summary:     "handles explorer search",
+		}},
+	})
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]")})
+	if cmd == nil {
+		t.Fatalf("expected traverse command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	session := store.activeSession()
+	if session == nil || session.Explorer == nil {
+		t.Fatalf("expected active explorer session")
+	}
+	if session.Explorer.listMode != graphExplorerListNavigation {
+		t.Fatalf("listMode = %q, want %q", session.Explorer.listMode, graphExplorerListNavigation)
+	}
+	if _, ok := session.Explorer.selectedNode(); !ok {
+		t.Fatalf("expected navigation frontier node selection")
+	}
+
+	screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
+	if session.Explorer.listMode != graphExplorerListSearch {
+		t.Fatalf("listMode after back = %q, want %q", session.Explorer.listMode, graphExplorerListSearch)
+	}
+}
+
+// TestGraphExplorerState_CycleSearchMode_WithoutArtifactStaysKeyword verifies graph-wide explorer state cannot cycle into artifact-only search modes.
+func TestGraphExplorerState_CycleSearchMode_WithoutArtifactStaysKeyword(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.searchMode = graphExplorerSearchVector
+
+	explorer.cycleSearchMode()
+
+	if explorer.searchMode != graphExplorerSearchKeyword {
+		t.Fatalf("searchMode = %q, want %q", explorer.searchMode, graphExplorerSearchKeyword)
+	}
+}
+
+// TestGraphExplorerState_ToggleKeywordSummary_WithoutArtifactKeepsOff verifies summary keyword search stays disabled without one artifact scope.
+func TestGraphExplorerState_ToggleKeywordSummary_WithoutArtifactKeepsOff(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+
+	explorer.toggleKeywordField("summary")
+
+	if explorer.keywordFields.Summary {
+		t.Fatalf("expected summary keyword field to stay disabled")
+	}
+	req, err := explorer.searchRequest("needle")
+	if err != nil {
+		t.Fatalf("searchRequest: %v", err)
+	}
+	if slices.Contains(req.Fields, "summary") {
+		t.Fatalf("Fields = %#v, did not expect summary field", req.Fields)
+	}
+}
+
+// TestGraphExplorerState_ClearArtifactPin_ResetsIllegalSearchState verifies clearing the last artifact scope falls back to graph-safe search semantics.
+func TestGraphExplorerState_ClearArtifactPin_ResetsIllegalSearchState(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setArtifacts(ArtifactListResponse{
+		Artifacts: []ArtifactListItem{{
+			GraphRef:    "local",
+			ArtifactRef: "github.com/acme/project",
+			Branch:      "main",
+		}},
+	})
+
+	item, ok := explorer.selectedArtifact()
+	if !ok {
+		t.Fatalf("expected selected artifact row")
+	}
+	explorer.pinArtifact(item)
+	explorer.searchMode = graphExplorerSearchVector
+	explorer.keywordFields.Summary = true
+
+	explorer.setArtifacts(ArtifactListResponse{})
+	explorer.clearArtifactPin()
+
+	if explorer.searchMode != graphExplorerSearchKeyword {
+		t.Fatalf("searchMode = %q, want %q", explorer.searchMode, graphExplorerSearchKeyword)
+	}
+	if explorer.keywordFields.Summary {
+		t.Fatalf("expected summary keyword field to reset")
+	}
+	req, err := explorer.searchRequest("needle")
+	if err != nil {
+		t.Fatalf("searchRequest: %v", err)
+	}
+	if req.ArtifactRef != "" {
+		t.Fatalf("ArtifactRef = %q, want graph-wide request after clearing pin", req.ArtifactRef)
+	}
+}
+
+// TestGraphExplorerSetOverview_RendersMarkdownSections verifies artifact overview detail renders structured markdown sections.
+func TestGraphExplorerSetOverview_RendersMarkdownSections(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 30)
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		Limit:          10,
+		IncludeSummary: true,
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"metadata": []map[string]any{{
+					"current_snapshot":  7,
+					"ingest_snapshot":   6,
+					"latest_tag":        "v1.2.3",
+					"latest_release":    "v1.2.3",
+					"summary_available": true,
+					"embedding_mode":    "hybrid",
+					"enrichment_status": "ready",
+					"processed_at":      "2026-03-21T09:00:00Z",
+				}},
+				"projects": []map[string]any{{
+					"file_path":  "cmd/hylla/main.go",
+					"block_kind": "project",
+					"summary":    "CLI entrypoint",
+				}},
+				"packages": []map[string]any{{
+					"file_path":  "internal/cli/tui/chat.go",
+					"block_kind": "package",
+					"summary":    "TUI chat workspace",
+				}},
+				"blocks": []map[string]any{{
+					"file_path":  "internal/cli/tui/graph_explorer.go",
+					"block_kind": "function",
+					"summary":    "Explorer node detail renderer",
+				}},
+			},
+		}),
+	})
+
+	if !strings.Contains(explorer.detailText, "## Artifact overview") {
+		t.Fatalf("expected artifact overview heading, got %q", explorer.detailText)
+	}
+	if !strings.Contains(explorer.detailText, "### Metadata") {
+		t.Fatalf("expected metadata section, got %q", explorer.detailText)
+	}
+	if !strings.Contains(explorer.detailText, "### Projects") || !strings.Contains(explorer.detailText, "### Packages") || !strings.Contains(explorer.detailText, "### Blocks") {
+		t.Fatalf("expected overview tables, got %q", explorer.detailText)
+	}
+	if !strings.Contains(explorer.detailText, "_Raw payload remains available in raw mode._") {
+		t.Fatalf("expected raw-mode hint, got %q", explorer.detailText)
+	}
+}
+
+// TestGraphExplorer_ToggleRaw_RendersJSON verifies raw inspector mode swaps markdown sections for JSON payload rendering.
+func TestGraphExplorer_ToggleRaw_RendersJSON(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 40)
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		Limit:          10,
+		IncludeSummary: true,
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"metadata": []map[string]any{{
+					"latest_tag": "v1.2.3",
+				}},
+			},
+		}),
+	})
+
+	explorer.toggleRaw()
+
+	view := ansi.Strip(explorer.detail.View())
+	if !strings.Contains(view, "\"metadata\"") {
+		t.Fatalf("expected raw JSON detail view, got %q", view)
+	}
+}
+
+// TestExplorerCodeLanguage verifies file-extension language inference for fenced code blocks.
+func TestExplorerCodeLanguage(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		filePath  string
+		blockKind string
+		want      string
+	}{
+		{name: "go", filePath: "main.go", want: "go"},
+		{name: "ts", filePath: "index.ts", want: "ts"},
+		{name: "yaml", filePath: "config.yaml", want: "yaml"},
+		{name: "unknown falls back", filePath: "README.txt", blockKind: "function", want: ""},
+		{name: "kind fallback", filePath: "", blockKind: "markdown", want: "md"},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := explorerCodeLanguage(tt.filePath, tt.blockKind); got != tt.want {
+				t.Fatalf("explorerCodeLanguage(%q, %q) = %q, want %q", tt.filePath, tt.blockKind, got, tt.want)
+			}
+		})
+	}
+}
+
+// firstGraphRef returns the first graph ref from one request for compact explorer tests.
+func firstGraphRef(graphRefs []string) string {
+	if len(graphRefs) == 0 {
+		return ""
+	}
+	return graphRefs[0]
+}

@@ -106,7 +106,7 @@ func helpSectionsForScreen(active screen) []helpSection {
 				},
 				{
 					title:    "Explorer list",
-					bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+					bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyExplorerTraverse, keyExplorerBack, keyExplorerFilter, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
 				},
 				{
 					title:    "Explorer detail",
