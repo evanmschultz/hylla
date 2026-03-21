@@ -70,8 +70,18 @@ func TestBuildFindReferencesQuery_SourceTraversalScope(t *testing.T) {
 	if !strings.Contains(query, `root(func: eq(id, "node"), first: 1) @filter(eq(artifact_ref, "repo@main") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
 		t.Fatalf("expected root artifact filter, got %s", query)
 	}
-	if !strings.Contains(query, `refs: ~code.depends_on (first: 3) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND eq(version_end,`) {
+	if !strings.Contains(query, `refs: ~code.depends_on (first: 3) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
 		t.Fatalf("expected source traversal filter, got %s", query)
+	}
+}
+
+// TestBuildFindReferencesQuery_GlobalTraversalScope verifies global refs traversal stays snapshot-aware.
+func TestBuildFindReferencesQuery_GlobalTraversalScope(t *testing.T) {
+	t.Parallel()
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
+	query := buildFindReferencesQuery("code.depends_on_package", true, repoRef, "github.com/acme/repo", 7, traversalScopeGlobal, "node", 3)
+	if !strings.Contains(query, `refs: ~code.depends_on_package (first: 3) @filter(le(version_start, 7) AND ge(version_end, 7))`) {
+		t.Fatalf("expected global traversal to stay snapshot-aware, got %s", query)
 	}
 }
 
@@ -93,7 +103,7 @@ func TestBuildNodeFullQuery_SourceTraversalScope(t *testing.T) {
 	t.Parallel()
 	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	query := buildNodeFullQuery(repoRef, "github.com/acme/repo", 7, traversalScopeSource, "node", 3)
-	if !strings.Contains(query, `callers_pkg: ~code.depends_on_package (first: 3) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND eq(version_end,`) {
+	if !strings.Contains(query, `callers_pkg: ~code.depends_on_package (first: 3) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
 		t.Fatalf("expected source-scoped callers_pkg filter, got %s", query)
 	}
 }

@@ -190,21 +190,15 @@ func copiedBranchMetadata(sourceMeta core.ArtifactMetadata, targetRef core.Artif
 	if preserveActivation {
 		return metadata
 	}
+	// Preserve copied structural and enrichment lineage so the target branch can diff
+	// from the copied baseline and reuse unchanged enrichment data. Only activation-
+	// specific branch-head state is cleared here because the target branch head has
+	// not been activated yet.
 	metadata.CurrentSnapshot = 0
 	metadata.SnapshotLedger = nil
-	metadata.IngestSnapshot = 0
-	metadata.IngestSnapshotLedger = nil
-	metadata.SnapshotDescriptors = nil
 	metadata.LastProcessedCommit = ""
 	metadata.TargetCommit = ""
 	metadata.LastProcessedTag = ""
-	metadata.LastStructuralCommit = ""
-	metadata.LastEmbeddingCommit = ""
-	metadata.LastEnrichmentCommit = ""
-	metadata.LatestTag = ""
-	metadata.LatestRelease = ""
-	metadata.ModuleVersion = ""
-	metadata.GitDescribe = ""
 	return metadata
 }
 

@@ -747,14 +747,21 @@ func (s *mcpServer) handleFindReferences(ctx context.Context, req mcp.CallToolRe
 	snapshot := activeSnapshotForMetadata(metadata)
 	edge := referenceEdge(nodeType)
 	inbound := direction == "inbound"
-	traversalScope := normalizeTraversalScope(args.TraversalScope, traversalScopeArtifact)
+	traversalScope := normalizeTraversalScope(args.TraversalScope, defaultReferenceTraversalScope(nodeType, direction))
 	query := buildFindReferencesQuery(edge, inbound, repoRef, metadata.SourceID, snapshot, traversalScope, nodeID, limit)
 	raw, err := storage.Query(ctx, query, nil)
 	if err != nil {
 		return toolError(err)
 	}
+	root, results, dedupe, err := flattenFindReferences(raw)
+	if err != nil {
+		return toolError(err)
+	}
 	return toolResult(map[string]any{
 		"graph_ref": graph.name,
+		"root":      root,
+		"results":   results,
+		"dedupe":    dedupe,
 		"response":  json.RawMessage(raw),
 	})
 }

@@ -626,6 +626,257 @@ func TestStorage_WriteStructural_MaterializesHistoricalDeferredExternalPackageDe
 	}
 }
 
+// TestStorage_WriteStructural_ReconcilesStaleOlderProviderEdges verifies later provider history repairs consumer rows that initially bound to an older still-open provider row.
+func TestStorage_WriteStructural_ReconcilesStaleOlderProviderEdges(t *testing.T) {
+	ctx, client := startDgraph(t)
+	storage := newRoundTripStorage(t, ctx, client)
+
+	providerRef := core.ArtifactRef{ArtifactID: "github.com/acme/provider", Branch: "main"}
+	providerProjectID := "project:" + providerRef.ArtifactID
+	providerPackageID := providerRef.ArtifactID + "/pkg"
+	providerEmptyPackageID := providerRef.ArtifactID + "/internal/empty"
+	providerTypeID := providerPackageID + "/Thing"
+	providerMethodID := providerPackageID + "/Thing.String"
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 1, "provider-v1")); err != nil {
+		t.Fatalf("WriteStructural(provider v1): %v", err)
+	}
+
+	consumerRef := core.ArtifactRef{ArtifactID: "github.com/acme/consumer", Branch: "main"}
+	consumerProjectID := "project:" + consumerRef.ArtifactID
+	consumerPackageID := consumerRef.ArtifactID + "/pkg"
+	consumerBatch := core.StructuralBatch{
+		Projects: []core.Project{{
+			ID:           consumerProjectID,
+			SourceID:     "github.com/acme/consumer",
+			SourceKind:   core.SourceKindGitRepo,
+			ArtifactRef:  consumerRef,
+			ArtifactKind: core.ArtifactKindGoModule,
+			Language:     core.LanguageGo,
+			CodeUnitKind: core.CodeUnitKindProject,
+			Version:      core.VersionInterval{Start: 2, End: 2},
+		}},
+		Packages: []core.Package{{
+			ID:           consumerPackageID,
+			ParentID:     consumerProjectID,
+			SourceID:     "github.com/acme/consumer",
+			SourceKind:   core.SourceKindGitRepo,
+			ArtifactRef:  consumerRef,
+			ArtifactKind: core.ArtifactKindGoModule,
+			Language:     core.LanguageGo,
+			CodeUnitKind: core.CodeUnitKindPackage,
+			Version:      core.VersionInterval{Start: 2, End: 2},
+			ModulePath:   consumerRef.ArtifactID,
+		}},
+		ContainsEdges: []core.ContainsEdge{{ParentID: consumerProjectID, ChildID: consumerPackageID}},
+		PackageDependencies: []core.PackageDependencyEdge{{
+			FromID:        consumerPackageID,
+			ToID:          providerPackageID,
+			ModuleVersion: "v0.2.0",
+		}},
+	}
+	if err := storage.WriteStructural(ctx, consumerBatch); err != nil {
+		t.Fatalf("WriteStructural(consumer v2): %v", err)
+	}
+
+	consumerV2ToProviderV1Before := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)) {
+			count: count(code.depends_on_package @filter(eq(id, %q) AND eq(version_start, 1)))
+		}
+	}`, consumerRef.String(), consumerRef.Branch, consumerPackageID, providerPackageID))
+	if consumerV2ToProviderV1Before != 1 {
+		t.Fatalf("expected consumer v2 to bind to the only open provider row initially, got %d", consumerV2ToProviderV1Before)
+	}
+
+	if err := storage.CloseBlocks(ctx, providerRef, []string{providerTypeID, providerMethodID}, 1, 2); err != nil {
+		t.Fatalf("CloseBlocks(provider v1): %v", err)
+	}
+	if err := storage.ClosePackages(ctx, providerRef, []string{providerPackageID, providerEmptyPackageID}, 1, 2); err != nil {
+		t.Fatalf("ClosePackages(provider v1): %v", err)
+	}
+	if err := storage.CloseProjects(ctx, providerRef, []string{providerProjectID}, 1, 2); err != nil {
+		t.Fatalf("CloseProjects(provider v1): %v", err)
+	}
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 2, "provider-v2")); err != nil {
+		t.Fatalf("WriteStructural(provider v2): %v", err)
+	}
+	if err := storage.CloseBlocks(ctx, providerRef, []string{providerTypeID, providerMethodID}, 2, 3); err != nil {
+		t.Fatalf("CloseBlocks(provider v2): %v", err)
+	}
+	if err := storage.ClosePackages(ctx, providerRef, []string{providerPackageID, providerEmptyPackageID}, 2, 3); err != nil {
+		t.Fatalf("ClosePackages(provider v2): %v", err)
+	}
+	if err := storage.CloseProjects(ctx, providerRef, []string{providerProjectID}, 2, 3); err != nil {
+		t.Fatalf("CloseProjects(provider v2): %v", err)
+	}
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 3, "provider-v3")); err != nil {
+		t.Fatalf("WriteStructural(provider v3): %v", err)
+	}
+
+	consumerV2Total := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)) {
+			count: count(code.depends_on_package @filter(eq(id, %q)))
+		}
+	}`, consumerRef.String(), consumerRef.Branch, consumerPackageID, providerPackageID))
+	if consumerV2Total != 1 {
+		t.Fatalf("expected consumer v2 to keep exactly one provider edge after reconciliation, got %d", consumerV2Total)
+	}
+	consumerV2ToProviderV1After := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)) {
+			count: count(code.depends_on_package @filter(eq(id, %q) AND eq(version_start, 1)))
+		}
+	}`, consumerRef.String(), consumerRef.Branch, consumerPackageID, providerPackageID))
+	if consumerV2ToProviderV1After != 0 {
+		t.Fatalf("expected stale provider v1 edge to be removed, got %d", consumerV2ToProviderV1After)
+	}
+	consumerV2ToProviderV2 := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)) {
+			count: count(code.depends_on_package @filter(eq(id, %q) AND eq(version_start, 2)))
+		}
+	}`, consumerRef.String(), consumerRef.Branch, consumerPackageID, providerPackageID))
+	if consumerV2ToProviderV2 != 1 {
+		t.Fatalf("expected consumer v2 to point to provider v2 after reconciliation, got %d", consumerV2ToProviderV2)
+	}
+	consumerV2ToProviderV3 := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)) {
+			count: count(code.depends_on_package @filter(eq(id, %q) AND eq(version_start, 3)))
+		}
+	}`, consumerRef.String(), consumerRef.Branch, consumerPackageID, providerPackageID))
+	if consumerV2ToProviderV3 != 0 {
+		t.Fatalf("expected consumer v2 not to point to provider v3, got %d", consumerV2ToProviderV3)
+	}
+}
+
+// TestStorage_WriteStructural_ReconcilesClosedHistoricalPackageDependencyEdges verifies later consumer snapshots repair stale provider edges on closed historical rows.
+func TestStorage_WriteStructural_ReconcilesClosedHistoricalPackageDependencyEdges(t *testing.T) {
+	ctx, client := startDgraph(t)
+	storage := newRoundTripStorage(t, ctx, client)
+
+	providerRef := core.ArtifactRef{ArtifactID: "github.com/acme/provider", Branch: "main"}
+	providerPackageID := providerRef.ArtifactID + "/pkg"
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 2, "provider-v2")); err != nil {
+		t.Fatalf("WriteStructural(provider v2): %v", err)
+	}
+
+	consumerRef := core.ArtifactRef{ArtifactID: "github.com/acme/consumer", Branch: "main"}
+	consumerPackageID := consumerRef.ArtifactID + "/pkg"
+	consumerBlockID := consumerPackageID + "/UseProvider"
+	consumerV2 := core.StructuralBatch{
+		Packages: []core.Package{{
+			ID:           consumerPackageID,
+			SourceID:     "github.com/acme/consumer",
+			SourceKind:   core.SourceKindGitRepo,
+			ArtifactRef:  consumerRef,
+			ArtifactKind: core.ArtifactKindGoModule,
+			Language:     core.LanguageGo,
+			CodeUnitKind: core.CodeUnitKindPackage,
+			Version:      core.VersionInterval{Start: 2, End: maxInt64Value},
+			ModulePath:   consumerRef.ArtifactID,
+		}},
+		Blocks: []core.Block{{
+			ID:             consumerBlockID,
+			ParentID:       consumerPackageID,
+			SourceID:       "github.com/acme/consumer",
+			SourceKind:     core.SourceKindGitRepo,
+			ArtifactRef:    consumerRef,
+			ArtifactKind:   core.ArtifactKindGoModule,
+			Language:       core.LanguageGo,
+			CodeUnitKind:   core.BlockKindFunc.CodeUnitKind(),
+			Version:        core.VersionInterval{Start: 2, End: maxInt64Value},
+			Kind:           core.BlockKindFunc,
+			FilePath:       "pkg/use_provider.go",
+			DepsThirdParty: []string{providerPackageID},
+		}},
+		ContainsEdges: []core.ContainsEdge{{ParentID: consumerPackageID, ChildID: consumerBlockID}},
+		PackageDependencies: []core.PackageDependencyEdge{{
+			FromID:        consumerPackageID,
+			ToID:          providerPackageID,
+			ModuleVersion: "v0.2.0",
+		}},
+	}
+	if err := storage.WriteStructural(ctx, consumerV2); err != nil {
+		t.Fatalf("WriteStructural(consumer v2): %v", err)
+	}
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 3, "provider-v3")); err != nil {
+		t.Fatalf("WriteStructural(provider v3): %v", err)
+	}
+	if err := storage.CloseBlocks(ctx, consumerRef, []string{consumerBlockID}, 2, 3); err != nil {
+		t.Fatalf("CloseBlocks(consumer v2): %v", err)
+	}
+	if err := storage.ClosePackages(ctx, consumerRef, []string{consumerPackageID}, 2, 3); err != nil {
+		t.Fatalf("ClosePackages(consumer v2): %v", err)
+	}
+
+	consumerV3 := core.StructuralBatch{
+		Packages: []core.Package{{
+			ID:           consumerPackageID,
+			SourceID:     "github.com/acme/consumer",
+			SourceKind:   core.SourceKindGitRepo,
+			ArtifactRef:  consumerRef,
+			ArtifactKind: core.ArtifactKindGoModule,
+			Language:     core.LanguageGo,
+			CodeUnitKind: core.CodeUnitKindPackage,
+			Version:      core.VersionInterval{Start: 3, End: maxInt64Value},
+			ModulePath:   consumerRef.ArtifactID,
+		}},
+		Blocks: []core.Block{{
+			ID:             consumerBlockID,
+			ParentID:       consumerPackageID,
+			SourceID:       "github.com/acme/consumer",
+			SourceKind:     core.SourceKindGitRepo,
+			ArtifactRef:    consumerRef,
+			ArtifactKind:   core.ArtifactKindGoModule,
+			Language:       core.LanguageGo,
+			CodeUnitKind:   core.BlockKindFunc.CodeUnitKind(),
+			Version:        core.VersionInterval{Start: 3, End: maxInt64Value},
+			Kind:           core.BlockKindFunc,
+			FilePath:       "pkg/use_provider.go",
+			DepsThirdParty: []string{providerPackageID},
+		}},
+		ContainsEdges: []core.ContainsEdge{{ParentID: consumerPackageID, ChildID: consumerBlockID}},
+		PackageDependencies: []core.PackageDependencyEdge{{
+			FromID:        consumerPackageID,
+			ToID:          providerPackageID,
+			ModuleVersion: "v0.3.0",
+		}},
+	}
+	if err := storage.WriteStructural(ctx, consumerV3); err != nil {
+		t.Fatalf("WriteStructural(consumer v3): %v", err)
+	}
+
+	consumerV2Total := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)) {
+			count: count(code.depends_on_package @filter(eq(id, %q)))
+		}
+	}`, consumerRef.String(), consumerRef.Branch, consumerPackageID, providerPackageID))
+	if consumerV2Total != 1 {
+		t.Fatalf("expected consumer v2 to keep exactly one provider edge after reconciliation, got %d", consumerV2Total)
+	}
+	consumerV2ToProviderV2 := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)) {
+			count: count(code.depends_on_package @filter(eq(id, %q) AND eq(version_start, 2)))
+		}
+	}`, consumerRef.String(), consumerRef.Branch, consumerPackageID, providerPackageID))
+	if consumerV2ToProviderV2 != 1 {
+		t.Fatalf("expected consumer v2 to point to provider v2 only, got %d", consumerV2ToProviderV2)
+	}
+	consumerV2ToProviderV3 := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)) {
+			count: count(code.depends_on_package @filter(eq(id, %q) AND eq(version_start, 3)))
+		}
+	}`, consumerRef.String(), consumerRef.Branch, consumerPackageID, providerPackageID))
+	if consumerV2ToProviderV3 != 0 {
+		t.Fatalf("expected consumer v2 not to retain provider v3 after reconciliation, got %d", consumerV2ToProviderV3)
+	}
+	consumerV3ToProviderV3 := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 3)) {
+			count: count(code.depends_on_package @filter(eq(id, %q) AND eq(version_start, 3)))
+		}
+	}`, consumerRef.String(), consumerRef.Branch, consumerPackageID, providerPackageID))
+	if consumerV3ToProviderV3 != 1 {
+		t.Fatalf("expected consumer v3 to point to provider v3, got %d", consumerV3ToProviderV3)
+	}
+}
+
 // TestStorage_ClosureAndDeletionFlows verifies close helpers, run cleanup, and previous-snapshot fallback behavior.
 func TestStorage_ClosureAndDeletionFlows(t *testing.T) {
 	ctx, client := startDgraph(t)

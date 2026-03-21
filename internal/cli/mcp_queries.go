@@ -179,6 +179,22 @@ func rootNodeFilter(repoRef core.ArtifactRef, snapshot int64) string {
 func traversalFilter(scope string, repoRef core.ArtifactRef, sourceID string, snapshot int64) string {
 	switch normalizeTraversalScope(scope, traversalScopeArtifact) {
 	case traversalScopeSource:
+		filter := joinFilterClauses(sourceScopeFilter(sourceID), repoBranchFilter(repoRef), snapshotVersionFilter(snapshot))
+		if strings.TrimSpace(filter) == "" {
+			return rootNodeFilter(repoRef, snapshot)
+		}
+		return filter
+	case traversalScopeGlobal:
+		return snapshotVersionFilter(snapshot)
+	default:
+		return rootNodeFilter(repoRef, snapshot)
+	}
+}
+
+// navTraversalFilter returns the edge-expansion filter for graph navigation helpers.
+func navTraversalFilter(scope string, repoRef core.ArtifactRef, sourceID string, snapshot int64) string {
+	switch normalizeTraversalScope(scope, traversalScopeArtifact) {
+	case traversalScopeSource:
 		filter := joinFilterClauses(sourceScopeFilter(sourceID), repoBranchFilter(repoRef), latestVersionFilter())
 		if strings.TrimSpace(filter) == "" {
 			return rootNodeFilter(repoRef, snapshot)
@@ -405,7 +421,7 @@ func buildGraphNavQuery(edge string, inbound bool, repoRef core.ArtifactRef, sou
 		target = "~" + edge
 	}
 	rootFilter := rootNodeFilter(repoRef, snapshot)
-	edgeFilter := traversalFilter(scope, repoRef, sourceID, snapshot)
+	edgeFilter := navTraversalFilter(scope, repoRef, sourceID, snapshot)
 	target = fmt.Sprintf("%s @filter(%s)", target, edgeFilter)
 	recurseDepth := depth + 1
 	if depth < 1 {

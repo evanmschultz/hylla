@@ -269,6 +269,10 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if err := ensureCleanWorktree(ctx, repoRoot); err != nil {
 		return err
 	}
+	mode, err := resolveEnrichmentMode(args.EnrichmentMode, s.config)
+	if err != nil {
+		return err
+	}
 	bootstrapResult, err := tryBootstrapBranchBaseline(ctx, repoRoot, storage, graph.addr, s.logger, repoRef, commit, metadataExists)
 	if err != nil {
 		return err
@@ -282,7 +286,12 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			return fmt.Errorf("branch bootstrap did not materialize metadata for %s", repoRef.String())
 		}
 		graph.setRepoMetadata(repoRef, metadata, true)
-		if bootstrapResult.ExactCommitCopy && metadataHasStructuralCommit(metadata, commit) {
+		if shouldNoOpAfterBranchBootstrap(metadata, mode, commit) {
+			if strings.TrimSpace(runID) != "" {
+				if err := storage.ClearRunID(ctx, repoRef, runID); err != nil {
+					return err
+				}
+			}
 			s.logger.Info(
 				"ingest noop after branch bootstrap",
 				"artifact_ref", repoRef.String(),
@@ -295,10 +304,6 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		}
 	}
 
-	mode, err := resolveEnrichmentMode(args.EnrichmentMode, s.config)
-	if err != nil {
-		return err
-	}
 	if refreshSnapshot, ok := duplicateCommitRefreshSnapshot(metadata, mode, commit); ok {
 		versionInfo, err := buildRepoVersionInfo(ctx, repoRoot, artifactID, commit, latestTag, latestRelease)
 		if err != nil {

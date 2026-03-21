@@ -320,7 +320,7 @@ func TestHandleVectorSearch(t *testing.T) {
 func TestHandleFindReferences(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
-		queryResponse:      []byte(`{"data":{"root":[]}}`),
+		queryResponse:      []byte(`{"data":{"root":[{"id":"repo/pkg","artifact_ref":"repo@main","branch":"main","refs":[{"id":"caller/A","artifact_ref":"consumer@main","branch":"main","source_id":"github.com/acme/consumer","parent_id":"consumer/pkg","file_path":"pkg/use.go","block_kind":"func"},{"id":"caller/A","artifact_ref":"consumer@main","branch":"main","source_id":"github.com/acme/consumer","parent_id":"consumer/pkg","file_path":"pkg/use.go","block_kind":"func"},{"id":"caller/B","artifact_ref":"consumer@main","branch":"main","source_id":"github.com/acme/consumer","parent_id":"consumer/pkg","file_path":"pkg/use_test.go","block_kind":"func"}]}]}}`),
 		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, SourceID: "github.com/acme/repo", CurrentSnapshot: 7},
 		loadRepoMetadataOK: true,
 	}
@@ -351,6 +351,21 @@ func TestHandleFindReferences(t *testing.T) {
 	if response["graph_ref"] != "local" {
 		t.Fatalf("expected graph_ref to be local")
 	}
+	root, ok := response["root"].(map[string]any)
+	if !ok || root["id"] != "repo/pkg" {
+		t.Fatalf("expected root payload, got %#v", response["root"])
+	}
+	results, ok := response["results"].([]any)
+	if !ok || len(results) != 2 {
+		t.Fatalf("expected two deduped refs, got %#v", response["results"])
+	}
+	dedupe, ok := response["dedupe"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected dedupe payload, got %#v", response["dedupe"])
+	}
+	if dedupe["total"] != float64(3) || dedupe["unique"] != float64(2) || dedupe["duplicates"] != float64(1) {
+		t.Fatalf("unexpected dedupe payload: %#v", dedupe)
+	}
 }
 
 // TestHandleFindReferences_SourceTraversalScope verifies refs.find widens edge traversal when requested.
@@ -377,8 +392,36 @@ func TestHandleFindReferences_SourceTraversalScope(t *testing.T) {
 	if _, err := server.handleFindReferences(context.Background(), req); err != nil {
 		t.Fatalf("handleFindReferences: %v", err)
 	}
-	if !strings.Contains(storage.lastQuery, `refs: ~code.depends_on (first: 1) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND eq(version_end,`) {
+	if !strings.Contains(storage.lastQuery, `refs: ~code.depends_on (first: 1) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
 		t.Fatalf("expected source-scoped traversal, got %s", storage.lastQuery)
+	}
+}
+
+// TestHandleFindReferences_DefaultInboundPackageScope verifies inbound package refs default to global traversal.
+func TestHandleFindReferences_DefaultInboundPackageScope(t *testing.T) {
+	t.Parallel()
+	storage := &stubStorage{
+		queryResponse:      []byte(`{"data":{"root":[]}}`),
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, SourceID: "github.com/acme/repo", CurrentSnapshot: 7},
+		loadRepoMetadataOK: true,
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"artifact_ref": "repo@main",
+				"node_id":      "repo/pkg",
+				"node_type":    "package",
+				"direction":    "inbound",
+				"limit":        1,
+			},
+		},
+	}
+	if _, err := server.handleFindReferences(context.Background(), req); err != nil {
+		t.Fatalf("handleFindReferences: %v", err)
+	}
+	if !strings.Contains(storage.lastQuery, `refs: ~code.depends_on_package (first: 1) @filter(le(version_start, 7) AND ge(version_end, 7))`) {
+		t.Fatalf("expected inbound package refs to default to global traversal, got %s", storage.lastQuery)
 	}
 }
 

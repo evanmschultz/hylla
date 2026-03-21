@@ -694,7 +694,7 @@ func TestShouldNoOpAfterBranchBootstrap_ResumeEnrichmentSkipsNoOp(t *testing.T) 
 		IngestSnapshot:       3,
 		IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 3, Commit: commit}},
 	}
-	if shouldNoOpAfterBranchBootstrap(metadata, core.EnrichmentModeFull, commit, true) {
+	if shouldNoOpAfterBranchBootstrap(metadata, core.EnrichmentModeFull, commit) {
 		t.Fatalf("expected incomplete full enrichment to skip bootstrap no-op")
 	}
 }
@@ -707,8 +707,26 @@ func TestShouldNoOpAfterBranchBootstrap_StructuralOnlyNoOps(t *testing.T) {
 		IngestSnapshot:       2,
 		IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 2, Commit: commit}},
 	}
-	if !shouldNoOpAfterBranchBootstrap(metadata, core.EnrichmentModeStructuralOnly, commit, true) {
+	if !shouldNoOpAfterBranchBootstrap(metadata, core.EnrichmentModeStructuralOnly, commit) {
 		t.Fatalf("expected structural-only bootstrap copy to no-op")
+	}
+}
+
+// TestShouldNoOpAfterBranchBootstrap_InheritedHistoricalCommitNoOps verifies copied historical commits remain reusable on the target branch.
+func TestShouldNoOpAfterBranchBootstrap_InheritedHistoricalCommitNoOps(t *testing.T) {
+	const currentCommit = "c3"
+	const inheritedCommit = "c2"
+	metadata := core.ArtifactMetadata{
+		LastStructuralCommit: currentCommit,
+		IngestSnapshot:       3,
+		IngestSnapshotLedger: []core.SnapshotEntry{
+			{VersionInt: 1, Commit: "c1"},
+			{VersionInt: 2, Commit: inheritedCommit},
+			{VersionInt: 3, Commit: currentCommit},
+		},
+	}
+	if !shouldNoOpAfterBranchBootstrap(metadata, core.EnrichmentModeStructuralOnly, inheritedCommit) {
+		t.Fatalf("expected inherited historical structural commit to no-op")
 	}
 }
 

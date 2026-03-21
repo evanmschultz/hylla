@@ -335,6 +335,9 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 	if err := s.materializeConsumerPackageDependencies(ctx, batch.Packages); err != nil {
 		return err
 	}
+	if err := s.reconcilePackageDependencyHistory(ctx, batch.PackageDependencies); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -401,6 +404,38 @@ func packageDependencyRequestKey(id string, snapshot int64, artifactRef string) 
 	return strings.TrimSpace(id) + "|" + strconv.FormatInt(snapshot, 10) + "|" + strings.TrimSpace(artifactRef)
 }
 
+// logicalPackageDependency captures one logical consumer/provider import-path pair.
+type logicalPackageDependency struct {
+	ConsumerID string
+	ProviderID string
+}
+
+// packageDependencyPairs trims and deduplicates consumer/provider dependency pairs.
+func packageDependencyPairs(edges []core.PackageDependencyEdge) []logicalPackageDependency {
+	if len(edges) == 0 {
+		return nil
+	}
+	pairs := make([]logicalPackageDependency, 0, len(edges))
+	seen := make(map[string]struct{}, len(edges))
+	for _, edge := range edges {
+		consumerID := strings.TrimSpace(edge.FromID)
+		providerID := strings.TrimSpace(edge.ToID)
+		if consumerID == "" || providerID == "" {
+			continue
+		}
+		key := consumerID + "->" + providerID
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		pairs = append(pairs, logicalPackageDependency{
+			ConsumerID: consumerID,
+			ProviderID: providerID,
+		})
+	}
+	return pairs
+}
+
 // materializeConsumerPackageDependencies links consumer packages to provider packages across matching snapshot intervals.
 func (s *Storage) materializeConsumerPackageDependencies(ctx context.Context, providers []core.Package) error {
 	if s == nil {
@@ -422,65 +457,265 @@ func (s *Storage) materializeConsumerPackageDependencies(ctx context.Context, pr
 		return nil
 	}
 
-	seenEdges := make(map[string]struct{})
-	builder := &strings.Builder{}
+	seenDeletes := make(map[string]struct{})
+	seenSets := make(map[string]struct{})
+	deleteBuilder := &strings.Builder{}
+	setBuilder := &strings.Builder{}
 	for _, provider := range requests {
 		providerUID := strings.TrimSpace(providerUIDs[packageDependencyRequestKey(provider.ID, provider.Snapshot, provider.ArtifactRef)])
 		if providerUID == "" {
 			continue
 		}
-		query := fmt.Sprintf(`{
-			q(func: type(code.Block)) @filter(eq(deps_third_party, %q)) {
-				consumers: ~code.contains @filter(%s) {
-					uid
-					id
-				}
-			}
-		}`,
-			provider.ID,
-			joinFilterClauses(
-				"type(code.Package)",
-				fmt.Sprintf("le(version_start, %d)", provider.Snapshot),
-				fmt.Sprintf("ge(version_end, %d)", provider.Snapshot),
-			),
-		)
-		raw, err := client.Query(ctx, query)
+		consumers, err := s.lookupConsumerPackagesForProviderSnapshot(ctx, provider.ID, provider.Snapshot)
 		if err != nil {
-			return fmt.Errorf("query consumer package dependencies: %w", err)
+			return err
 		}
-		var result struct {
-			Q []struct {
-				Consumers []struct {
-					UID string `json:"uid"`
-					ID  string `json:"id"`
-				} `json:"consumers"`
-			} `json:"q"`
-		}
-		if err := json.Unmarshal(raw, &result); err != nil {
-			return fmt.Errorf("decode consumer package dependencies: %w", err)
-		}
-		for _, block := range result.Q {
-			for _, consumer := range block.Consumers {
-				consumerUID := strings.TrimSpace(consumer.UID)
-				consumerID := strings.TrimSpace(consumer.ID)
-				if consumerUID == "" || consumerID == "" || consumerID == strings.TrimSpace(provider.ID) {
-					continue
-				}
-				key := consumerUID + "->" + providerUID
-				if _, ok := seenEdges[key]; ok {
-					continue
-				}
-				seenEdges[key] = struct{}{}
-				fmt.Fprintf(builder, "<%s> <code.depends_on_package> <%s> .\n", consumerUID, providerUID)
+		for _, consumer := range consumers {
+			consumerUID := strings.TrimSpace(consumer.UID)
+			consumerID := strings.TrimSpace(consumer.ID)
+			if consumerUID == "" || consumerID == "" || consumerID == strings.TrimSpace(provider.ID) {
+				continue
 			}
+			targets, err := s.lookupPackageDependencyTargets(ctx, consumerUID, provider.ID)
+			if err != nil {
+				return err
+			}
+			hasResolvedTarget := false
+			for _, target := range targets {
+				if target.UID == providerUID {
+					hasResolvedTarget = true
+					continue
+				}
+				key := consumerUID + "->" + target.UID
+				if _, ok := seenDeletes[key]; ok {
+					continue
+				}
+				seenDeletes[key] = struct{}{}
+				fmt.Fprintf(deleteBuilder, "<%s> <code.depends_on_package> <%s> .\n", consumerUID, target.UID)
+			}
+			if hasResolvedTarget {
+				continue
+			}
+			key := consumerUID + "->" + providerUID
+			if _, ok := seenSets[key]; ok {
+				continue
+			}
+			seenSets[key] = struct{}{}
+			fmt.Fprintf(setBuilder, "<%s> <code.depends_on_package> <%s> .\n", consumerUID, providerUID)
 		}
 	}
-	nquads := strings.TrimSpace(builder.String())
-	if nquads == "" {
+	deleteNQuads := strings.TrimSpace(deleteBuilder.String())
+	if deleteNQuads != "" {
+		if err := client.DeleteNQuads(ctx, deleteNQuads); err != nil {
+			return fmt.Errorf("delete deferred stale package dependencies: %w", err)
+		}
+	}
+	setNQuads := strings.TrimSpace(setBuilder.String())
+	if setNQuads == "" {
 		return nil
 	}
-	if err := client.MutateNQuads(ctx, nquads); err != nil {
+	if err := client.MutateNQuads(ctx, setNQuads); err != nil {
 		return fmt.Errorf("write deferred package dependencies: %w", err)
+	}
+	return nil
+}
+
+// lookupConsumerPackagesForProviderSnapshot returns consumer package rows that should target the provider import path at one snapshot.
+func (s *Storage) lookupConsumerPackagesForProviderSnapshot(ctx context.Context, providerID string, snapshot int64) ([]packageDependencyCandidate, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	providerID = strings.TrimSpace(providerID)
+	if providerID == "" || snapshot <= 0 {
+		return nil, nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query := fmt.Sprintf(`{
+		blocks(func: type(code.Block)) @filter(eq(deps_third_party, %q)) {
+			consumers: ~code.contains @filter(%s) {
+				uid
+				id
+				artifact_ref
+				version_start
+				version_end
+			}
+		}
+		packages(func: type(code.Package)) @filter(%s) {
+			uid
+			id
+			artifact_ref
+			version_start
+			version_end
+			existing: code.depends_on_package @filter(type(code.Package) AND eq(id, %q)) {
+				uid
+			}
+		}
+	}`,
+		providerID,
+		joinFilterClauses(
+			"type(code.Package)",
+			fmt.Sprintf("le(version_start, %d)", snapshot),
+			fmt.Sprintf("ge(version_end, %d)", snapshot),
+		),
+		joinFilterClauses(
+			"type(code.Package)",
+			fmt.Sprintf("le(version_start, %d)", snapshot),
+			fmt.Sprintf("ge(version_end, %d)", snapshot),
+		),
+		providerID,
+	)
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("query consumer package dependencies: %w", err)
+	}
+	var result struct {
+		Blocks []struct {
+			Consumers []struct {
+				UID          string `json:"uid"`
+				ID           string `json:"id"`
+				ArtifactRef  string `json:"artifact_ref"`
+				VersionStart int64  `json:"version_start"`
+				VersionEnd   int64  `json:"version_end"`
+			} `json:"consumers"`
+		} `json:"blocks"`
+		Packages []struct {
+			UID          string `json:"uid"`
+			ID           string `json:"id"`
+			ArtifactRef  string `json:"artifact_ref"`
+			VersionStart int64  `json:"version_start"`
+			VersionEnd   int64  `json:"version_end"`
+			Existing     []struct {
+				UID string `json:"uid"`
+			} `json:"existing"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("decode consumer package dependencies: %w", err)
+	}
+	seen := make(map[string]packageDependencyCandidate)
+	for _, block := range result.Blocks {
+		for _, consumer := range block.Consumers {
+			consumerUID := strings.TrimSpace(consumer.UID)
+			if consumerUID == "" {
+				continue
+			}
+			seen[consumerUID] = packageDependencyCandidate{
+				UID:          consumerUID,
+				ID:           consumer.ID,
+				ArtifactRef:  consumer.ArtifactRef,
+				VersionStart: consumer.VersionStart,
+				VersionEnd:   consumer.VersionEnd,
+			}
+		}
+	}
+	for _, pkg := range result.Packages {
+		if len(pkg.Existing) == 0 {
+			continue
+		}
+		consumerUID := strings.TrimSpace(pkg.UID)
+		if consumerUID == "" {
+			continue
+		}
+		seen[consumerUID] = packageDependencyCandidate{
+			UID:          consumerUID,
+			ID:           pkg.ID,
+			ArtifactRef:  pkg.ArtifactRef,
+			VersionStart: pkg.VersionStart,
+			VersionEnd:   pkg.VersionEnd,
+		}
+	}
+	consumers := make([]packageDependencyCandidate, 0, len(seen))
+	for _, consumer := range seen {
+		consumers = append(consumers, consumer)
+	}
+	return consumers, nil
+}
+
+// reconcilePackageDependencyHistory rewrites consumer rows to the provider row active at each consumer snapshot.
+func (s *Storage) reconcilePackageDependencyHistory(ctx context.Context, edges []core.PackageDependencyEdge) error {
+	if s == nil {
+		return fmt.Errorf("storage is nil")
+	}
+	pairs := packageDependencyPairs(edges)
+	if len(pairs) == 0 {
+		return nil
+	}
+	consumerIDs := make([]string, 0, len(pairs))
+	providerIDs := make([]string, 0, len(pairs))
+	for _, pair := range pairs {
+		consumerIDs = append(consumerIDs, pair.ConsumerID)
+		providerIDs = append(providerIDs, pair.ProviderID)
+	}
+	consumerCandidatesByID, err := s.lookupPackageCandidates(ctx, consumerIDs)
+	if err != nil {
+		return err
+	}
+	providerCandidatesByID, err := s.lookupPackageCandidates(ctx, providerIDs)
+	if err != nil {
+		return err
+	}
+	deleteBuilder := &strings.Builder{}
+	setBuilder := &strings.Builder{}
+	seenDeletes := make(map[string]struct{})
+	seenSets := make(map[string]struct{})
+	for _, pair := range pairs {
+		consumers := consumerCandidatesByID[pair.ConsumerID]
+		providers := providerCandidatesByID[pair.ProviderID]
+		for _, consumer := range consumers {
+			if strings.TrimSpace(consumer.UID) == "" || consumer.VersionStart <= 0 {
+				continue
+			}
+			resolved, ok := selectPackageDependencyCandidate(providers, packageDependencyRequest{
+				ID:       pair.ProviderID,
+				Snapshot: consumer.VersionStart,
+			})
+			targets, err := s.lookupPackageDependencyTargets(ctx, consumer.UID, pair.ProviderID)
+			if err != nil {
+				return err
+			}
+			hasResolvedTarget := false
+			for _, target := range targets {
+				if ok && target.UID == resolved.UID {
+					hasResolvedTarget = true
+					continue
+				}
+				key := consumer.UID + "->" + target.UID
+				if _, seen := seenDeletes[key]; seen {
+					continue
+				}
+				seenDeletes[key] = struct{}{}
+				fmt.Fprintf(deleteBuilder, "<%s> <code.depends_on_package> <%s> .\n", consumer.UID, target.UID)
+			}
+			if !ok || strings.TrimSpace(resolved.UID) == "" || hasResolvedTarget {
+				continue
+			}
+			key := consumer.UID + "->" + resolved.UID
+			if _, seen := seenSets[key]; seen {
+				continue
+			}
+			seenSets[key] = struct{}{}
+			fmt.Fprintf(setBuilder, "<%s> <code.depends_on_package> <%s> .\n", consumer.UID, resolved.UID)
+		}
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return err
+	}
+	deleteNQuads := strings.TrimSpace(deleteBuilder.String())
+	if deleteNQuads != "" {
+		if err := client.DeleteNQuads(ctx, deleteNQuads); err != nil {
+			return fmt.Errorf("delete stale package dependency edges: %w", err)
+		}
+	}
+	setNQuads := strings.TrimSpace(setBuilder.String())
+	if setNQuads == "" {
+		return nil
+	}
+	if err := client.MutateNQuads(ctx, setNQuads); err != nil {
+		return fmt.Errorf("write reconciled package dependency edges: %w", err)
 	}
 	return nil
 }
@@ -592,6 +827,68 @@ func (s *Storage) lookupPackageCandidates(ctx context.Context, ids []string) (ma
 		}
 	}
 	return results, nil
+}
+
+// lookupPackageDependencyTargets returns one consumer row's existing provider targets for a logical import-path ID.
+func (s *Storage) lookupPackageDependencyTargets(ctx context.Context, consumerUID string, providerID string) ([]packageDependencyCandidate, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	consumerUID = strings.TrimSpace(consumerUID)
+	providerID = strings.TrimSpace(providerID)
+	if consumerUID == "" || providerID == "" {
+		return nil, nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query := fmt.Sprintf(`{
+		q(func: uid(%s)) {
+			code.depends_on_package @filter(type(code.Package) AND eq(id, %q)) {
+				uid
+				id
+				artifact_ref
+				version_start
+				version_end
+			}
+		}
+	}`, uidSubject(consumerUID), providerID)
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("query existing package dependency targets: %w", err)
+	}
+	var result struct {
+		Q []struct {
+			Targets []struct {
+				UID          string `json:"uid"`
+				ID           string `json:"id"`
+				ArtifactRef  string `json:"artifact_ref"`
+				VersionStart int64  `json:"version_start"`
+				VersionEnd   int64  `json:"version_end"`
+			} `json:"code.depends_on_package"`
+		} `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("decode existing package dependency targets: %w", err)
+	}
+	if len(result.Q) == 0 {
+		return nil, nil
+	}
+	targets := make([]packageDependencyCandidate, 0, len(result.Q[0].Targets))
+	for _, target := range result.Q[0].Targets {
+		if strings.TrimSpace(target.UID) == "" {
+			continue
+		}
+		targets = append(targets, packageDependencyCandidate{
+			UID:          target.UID,
+			ID:           target.ID,
+			ArtifactRef:  target.ArtifactRef,
+			VersionStart: target.VersionStart,
+			VersionEnd:   target.VersionEnd,
+		})
+	}
+	return targets, nil
 }
 
 // sanitizePackageDependencyRequests trims and deduplicates dependency requests.

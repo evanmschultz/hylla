@@ -179,7 +179,7 @@ func TestService_Activate_UpdatesMetadataAndClearsRunID(t *testing.T) {
 	}
 }
 
-// TestService_CopyBranch_ClonesNodesAndMetadata ensures branch copy duplicates nodes and preserves branch identity without copying source activation state.
+// TestService_CopyBranch_ClonesNodesAndMetadata ensures branch copy duplicates nodes, preserves copied ingest lineage, and clears target activation state for non-exact copies.
 func TestService_CopyBranch_ClonesNodesAndMetadata(t *testing.T) {
 	ctx, addr, client := startDgraphActivation(t)
 	schema := loadSchemaActivation(t)
@@ -209,11 +209,19 @@ func TestService_CopyBranch_ClonesNodesAndMetadata(t *testing.T) {
 
 	now := time.Now().UTC()
 	if err := storage.UpsertArtifactMetadata(ctx, core.ArtifactMetadata{
-		ArtifactRef:         source,
-		CurrentSnapshot:     versionStart,
-		TargetCommit:        "abc123",
-		LastProcessedCommit: "abc123",
+		ArtifactRef:          source,
+		CurrentSnapshot:      versionStart,
+		TargetCommit:         "abc123",
+		LastProcessedCommit:  "abc123",
+		IngestSnapshot:       versionStart,
+		LastStructuralCommit: "abc123",
+		LastEnrichmentCommit: "abc123",
 		SnapshotLedger: []core.SnapshotEntry{{
+			VersionInt: versionStart,
+			Commit:     "abc123",
+			Timestamp:  now.Unix(),
+		}},
+		IngestSnapshotLedger: []core.SnapshotEntry{{
 			VersionInt: versionStart,
 			Commit:     "abc123",
 			Timestamp:  now.Unix(),
@@ -268,6 +276,12 @@ func TestService_CopyBranch_ClonesNodesAndMetadata(t *testing.T) {
 	}
 	if metadata.CurrentSnapshot != 0 || metadata.LastProcessedCommit != "" || metadata.TargetCommit != "" {
 		t.Fatalf("expected non-exact branch copy to clear activation metadata, got %+v", metadata)
+	}
+	if metadata.IngestSnapshot != versionStart || metadata.LastStructuralCommit != "abc123" {
+		t.Fatalf("expected non-exact branch copy to preserve ingest lineage, got %+v", metadata)
+	}
+	if len(metadata.IngestSnapshotLedger) != 1 || metadata.IngestSnapshotLedger[0].Commit != "abc123" {
+		t.Fatalf("expected non-exact branch copy to preserve ingest ledger, got %+v", metadata.IngestSnapshotLedger)
 	}
 
 	index, ok, err := storage.LoadArtifactIndex(ctx, source.ArtifactID)

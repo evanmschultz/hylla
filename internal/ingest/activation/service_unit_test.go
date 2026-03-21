@@ -312,7 +312,7 @@ func TestService_CopyBranch_TargetExists(t *testing.T) {
 	}
 }
 
-// TestService_CopyBranch_UnitSuccess verifies non-exact branch copies preserve identity but clear activation metadata.
+// TestService_CopyBranch_UnitSuccess verifies non-exact branch copies preserve copied ingest lineage while clearing activation metadata.
 func TestService_CopyBranch_UnitSuccess(t *testing.T) {
 	t.Parallel()
 	source := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
@@ -327,7 +327,17 @@ func TestService_CopyBranch_UnitSuccess(t *testing.T) {
 			case target.String():
 				return core.ArtifactMetadata{}, false, nil
 			case source.String():
-				return core.ArtifactMetadata{ArtifactRef: source, CurrentSnapshot: 4, LastProcessedCommit: "c9"}, true, nil
+				return core.ArtifactMetadata{
+					ArtifactRef:          source,
+					CurrentSnapshot:      4,
+					LastProcessedCommit:  "c9",
+					TargetCommit:         "c9",
+					IngestSnapshot:       4,
+					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 4, Commit: "c9"}},
+					LastStructuralCommit: "c9",
+					LastEnrichmentCommit: "c9",
+					LatestTag:            "v0.4.0",
+				}, true, nil
 			default:
 				return core.ArtifactMetadata{}, false, nil
 			}
@@ -363,8 +373,14 @@ func TestService_CopyBranch_UnitSuccess(t *testing.T) {
 	if gotMetadata.CurrentSnapshot != 0 {
 		t.Fatalf("expected copied branch metadata to clear current snapshot, got %d", gotMetadata.CurrentSnapshot)
 	}
-	if gotMetadata.LastProcessedCommit != "" || gotMetadata.LastStructuralCommit != "" {
+	if gotMetadata.LastProcessedCommit != "" || gotMetadata.TargetCommit != "" {
 		t.Fatalf("expected copied branch metadata to clear commit state, got %+v", gotMetadata)
+	}
+	if gotMetadata.IngestSnapshot != 4 || gotMetadata.LastStructuralCommit != "c9" {
+		t.Fatalf("expected copied branch metadata to preserve ingest lineage, got %+v", gotMetadata)
+	}
+	if len(gotMetadata.IngestSnapshotLedger) != 1 || gotMetadata.IngestSnapshotLedger[0].Commit != "c9" {
+		t.Fatalf("expected copied branch ingest ledger to be preserved, got %+v", gotMetadata.IngestSnapshotLedger)
 	}
 	if gotIndex.DefaultBranch != target.Branch {
 		t.Fatalf("expected default branch to be target branch")
