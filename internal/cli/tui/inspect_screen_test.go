@@ -709,6 +709,64 @@ func TestInspectBuildRuntimePlan_BatchRejectsSpecificRef(t *testing.T) {
 	}
 }
 
+// TestInspectBuildRuntimePlan_AdvancedBranchRequiresReselection verifies branch-only advanced overrides reject stale exact selectors from the earlier picker flow.
+func TestInspectBuildRuntimePlan_AdvancedBranchRequiresReselection(t *testing.T) {
+	screen := &inspectScreen{
+		service:  &stubService{},
+		phase:    inspectPhaseRuntime,
+		graphRef: "local",
+		sourcePlan: InspectPlan{
+			SourceURL: "https://github.com/charmbracelet/x.git",
+			Branch:    "main",
+			Version:   "v0.1.0",
+		},
+		advanced: true,
+		advancedIn: InspectAdvanced{
+			Branch: "release/v1",
+		},
+	}
+	if _, err := screen.buildRuntimePlan(); err == nil {
+		t.Fatalf("expected stale branch/version reselection error")
+	}
+}
+
+// TestInspectBuildRuntimePlan_AdvancedSelectorsNormalizeExactSelection verifies explicit advanced selectors clear stale batch and exact-selection state.
+func TestInspectBuildRuntimePlan_AdvancedSelectorsNormalizeExactSelection(t *testing.T) {
+	screen := &inspectScreen{
+		service:  &stubService{},
+		phase:    inspectPhaseRuntime,
+		graphRef: "local",
+		sourcePlan: InspectPlan{
+			SourceURL:     "https://github.com/charmbracelet/x.git",
+			Branch:        "main",
+			Version:       "v0.1.0",
+			BatchVersions: []string{"input/v0.3.7", "term/v0.2.2"},
+		},
+		advanced: true,
+		advancedIn: InspectAdvanced{
+			Branch:  "release/v1",
+			Version: "v1.2.3",
+			Commit:  "feedface",
+		},
+	}
+	plan, err := screen.buildRuntimePlan()
+	if err != nil {
+		t.Fatalf("buildRuntimePlan: %v", err)
+	}
+	if plan.Branch != "release/v1" {
+		t.Fatalf("branch = %q, want %q", plan.Branch, "release/v1")
+	}
+	if plan.Ref != "feedface" {
+		t.Fatalf("ref = %q, want %q", plan.Ref, "feedface")
+	}
+	if plan.Version != "" {
+		t.Fatalf("version = %q, want empty", plan.Version)
+	}
+	if len(plan.BatchVersions) != 0 {
+		t.Fatalf("batch versions = %#v, want cleared", plan.BatchVersions)
+	}
+}
+
 // TestExpandBatchInspectPlans verifies batch selections become unique single-version plans.
 func TestExpandBatchInspectPlans(t *testing.T) {
 	plans, err := expandBatchInspectPlans(InspectPlan{

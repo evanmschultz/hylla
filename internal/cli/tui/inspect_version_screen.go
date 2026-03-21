@@ -23,6 +23,7 @@ const (
 
 const (
 	inspectVersionAllModulesChoice = "__latest_all_modules__"
+	inspectVersionBranchHeadChoice = "__branch_head__"
 )
 
 // inspectVersionScreen collects artifact ref selection for GitHub ingests.
@@ -259,7 +260,8 @@ func (i *inspectVersionScreen) buildSelectForm() {
 }
 
 func (i *inspectVersionScreen) buildVersionForm() {
-	options := make([]huh.Option[string], 0, len(i.info.VersionOptions)+3)
+	options := make([]huh.Option[string], 0, len(i.info.VersionOptions)+4)
+	options = append(options, huh.NewOption(i.branchHeadOptionLabel(), inspectVersionBranchHeadChoice))
 	if count := len(i.info.ModuleLatestOptions); count > 1 {
 		options = append(options, huh.NewOption(
 			fmt.Sprintf("Latest for all modules (%d modules)", count),
@@ -280,7 +282,9 @@ func (i *inspectVersionScreen) buildVersionForm() {
 	options = append(options, huh.NewOption("Use commit hash instead", "__use_commit__"))
 	options = append(options, huh.NewOption("Enter version tag manually", "__manual_version__"))
 	if strings.TrimSpace(i.commitChoice) == "" {
-		if len(i.info.ModuleLatestOptions) > 1 {
+		if i.shouldDefaultVersionChoiceToBranchHead() {
+			i.commitChoice = inspectVersionBranchHeadChoice
+		} else if len(i.info.ModuleLatestOptions) > 1 {
 			i.commitChoice = inspectVersionAllModulesChoice
 		} else {
 			for _, version := range i.info.VersionOptions {
@@ -307,12 +311,15 @@ func (i *inspectVersionScreen) buildVersionForm() {
 // versionSelectionDescription describes the default action for the current version picker state.
 func (i *inspectVersionScreen) versionSelectionDescription() string {
 	if i == nil {
-		return "Defaults to the latest semver tag."
+		return "Choose branch HEAD, a version tag, or switch to commit history."
+	}
+	if i.shouldDefaultVersionChoiceToBranchHead() {
+		return "Defaults to HEAD of the selected non-default branch."
 	}
 	if len(i.info.ModuleLatestOptions) > 1 {
-		return "Defaults to the latest tag for every module prefix in this source."
+		return "Choose HEAD of the selected branch, the latest tag for every module prefix, or a specific version tag."
 	}
-	return "Defaults to the latest semver tag."
+	return "Choose HEAD of the selected branch, a version tag, or switch to commit history."
 }
 
 func (i *inspectVersionScreen) buildCustomRefForm() {
@@ -430,6 +437,49 @@ func (i *inspectVersionScreen) reloadBranchInfo(branch string) error {
 	return nil
 }
 
+// selectedBranchName returns the currently selected branch name for branch-scoped picker labels.
+func (i *inspectVersionScreen) selectedBranchName() string {
+	if i == nil {
+		return "HEAD"
+	}
+	branch := strings.TrimSpace(i.plan.Branch)
+	if branch == "" {
+		branch = strings.TrimSpace(i.choice)
+	}
+	if branch == "" {
+		branch = strings.TrimSpace(i.info.DefaultBranch)
+	}
+	if branch == "" {
+		return "HEAD"
+	}
+	return branch
+}
+
+// branchHeadOptionLabel returns the version-picker label for ingesting the selected branch head directly.
+func (i *inspectVersionScreen) branchHeadOptionLabel() string {
+	branch := strings.TrimSpace(i.selectedBranchName())
+	if branch == "" || strings.EqualFold(branch, "HEAD") {
+		return "Use HEAD of current checkout"
+	}
+	return fmt.Sprintf("Use HEAD of %s", branch)
+}
+
+// shouldDefaultVersionChoiceToBranchHead reports whether branch-head ingest should be the default version-picker choice.
+func (i *inspectVersionScreen) shouldDefaultVersionChoiceToBranchHead() bool {
+	if i == nil {
+		return false
+	}
+	branch := strings.TrimSpace(i.selectedBranchName())
+	if branch == "" || strings.EqualFold(branch, "HEAD") {
+		return false
+	}
+	defaultBranch := strings.TrimSpace(i.info.DefaultBranch)
+	if defaultBranch == "" {
+		return true
+	}
+	return !strings.EqualFold(branch, defaultBranch)
+}
+
 // fallbackBranchDisplay formats one synthetic branch picker fallback row.
 func fallbackBranchDisplay(branch string) string {
 	branch = strings.TrimSpace(branch)
@@ -538,6 +588,11 @@ func (i *inspectVersionScreen) handleBranch() (screen, tea.Cmd) {
 func (i *inspectVersionScreen) handleVersion() (screen, tea.Cmd) {
 	choice := strings.TrimSpace(i.commitChoice)
 	switch choice {
+	case inspectVersionBranchHeadChoice:
+		i.plan.BatchVersions = nil
+		i.plan.Ref = ""
+		i.plan.Version = ""
+		return i, i.startInspect()
 	case inspectVersionAllModulesChoice:
 		versions := i.selectedLatestModuleVersions()
 		if len(versions) == 0 {

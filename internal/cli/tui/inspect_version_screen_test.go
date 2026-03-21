@@ -127,6 +127,31 @@ func TestInspectVersionBranch_RefreshesBranchScopedInfo(t *testing.T) {
 	}
 }
 
+// TestInspectVersionBranch_NonDefaultBranchDefaultsToBranchHead verifies non-default branches default the version picker to branch HEAD instead of the first reachable tag.
+func TestInspectVersionBranch_NonDefaultBranchDefaultsToBranchHead(t *testing.T) {
+	screen := newInspectVersionScreen(nil, InspectPlan{
+		SourceURL: "https://github.com/acme/repo.git",
+	}, RepoVersionOptions{
+		Versioned:     true,
+		DefaultBranch: "main",
+		BranchOptions: []RepoBranchOption{
+			{Name: "main", Display: "main (default)"},
+			{Name: "release/v1", Display: "release/v1"},
+		},
+		VersionOptions: []RepoVersionOption{
+			{Version: "v1.0.0", Display: "v1.0.0"},
+		},
+	}, "", false).(*inspectVersionScreen)
+	screen.choice = "release/v1"
+	_, _ = screen.handleBranch()
+	if screen.step != inspectVersionVersion {
+		t.Fatalf("step = %v, want version step", screen.step)
+	}
+	if screen.commitChoice != inspectVersionBranchHeadChoice {
+		t.Fatalf("commitChoice = %q, want %q", screen.commitChoice, inspectVersionBranchHeadChoice)
+	}
+}
+
 // TestInspectVersionBranch_MultiModuleDefaultsToBatch verifies multi-module repos default to latest-for-all.
 func TestInspectVersionBranch_MultiModuleDefaultsToBatch(t *testing.T) {
 	service := &stubService{}
@@ -170,6 +195,53 @@ func TestInspectVersionBranch_AdvanceToCommit(t *testing.T) {
 	_, _ = screen.handleBranch()
 	if screen.step != inspectVersionCommit {
 		t.Fatalf("step = %v, want commit step", screen.step)
+	}
+}
+
+// TestInspectVersionPicker_SelectBranchHead verifies branch-head selection preserves branch lineage while clearing exact selector overrides.
+func TestInspectVersionPicker_SelectBranchHead(t *testing.T) {
+	selected := InspectPlan{}
+	callbackCalled := false
+	screen := newInspectVersionScreenWithNext(
+		nil,
+		InspectPlan{SourceURL: "https://github.com/acme/repo.git"},
+		RepoVersionOptions{
+			Versioned:     true,
+			DefaultBranch: "main",
+			BranchOptions: []RepoBranchOption{
+				{Name: "main", Display: "main (default)"},
+				{Name: "release/v1", Display: "release/v1"},
+			},
+			VersionOptions: []RepoVersionOption{
+				{Version: "v1.0.0", Display: "v1.0.0"},
+			},
+		},
+		"",
+		false,
+		func(plan InspectPlan) tea.Cmd {
+			callbackCalled = true
+			selected = plan
+			return nil
+		},
+	).(*inspectVersionScreen)
+	screen.choice = "release/v1"
+	_, _ = screen.handleBranch()
+	screen.commitChoice = inspectVersionBranchHeadChoice
+	_, _ = screen.handleVersion()
+	if !callbackCalled {
+		t.Fatalf("expected branch-head selection callback")
+	}
+	if selected.Branch != "release/v1" {
+		t.Fatalf("branch = %q, want %q", selected.Branch, "release/v1")
+	}
+	if selected.Ref != "" {
+		t.Fatalf("ref = %q, want empty", selected.Ref)
+	}
+	if selected.Version != "" {
+		t.Fatalf("version = %q, want empty", selected.Version)
+	}
+	if len(selected.BatchVersions) != 0 {
+		t.Fatalf("batch versions = %#v, want empty", selected.BatchVersions)
 	}
 }
 

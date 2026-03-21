@@ -1418,10 +1418,12 @@ func TestTUIService_ResolveInspectRepoSelection_PreservesExplicitRef(t *testing.
 func TestTUIService_ResolveInspectRepoSelection_UnversionedAutoPinsCommit(t *testing.T) {
 	originalResolveRepoVersion := resolveRepoVersionForInspectStart
 	originalResolveRepoSource := resolveRepoSourceForInspectStart
+	originalResolveCommitHash := resolveCommitHashForInspectStart
 	originalGitMetadata := gitMetadataForInspectStart
 	t.Cleanup(func() {
 		resolveRepoVersionForInspectStart = originalResolveRepoVersion
 		resolveRepoSourceForInspectStart = originalResolveRepoSource
+		resolveCommitHashForInspectStart = originalResolveCommitHash
 		gitMetadataForInspectStart = originalGitMetadata
 	})
 
@@ -1443,11 +1445,18 @@ func TestTUIService_ResolveInspectRepoSelection_UnversionedAutoPinsCommit(t *tes
 		}
 		return repoSource{RepoRoot: "/tmp/repo"}, nil
 	}
-	gitMetadataForInspectStart = func(_ context.Context, repoRoot string) (string, string, error) {
+	resolveCommitHashForInspectStart = func(_ context.Context, repoRoot string, commitish string) (string, error) {
 		if repoRoot != "/tmp/repo" {
 			t.Fatalf("repoRoot = %q, want %q", repoRoot, "/tmp/repo")
 		}
-		return "main", "abcdef1234567890", nil
+		if commitish != "main" {
+			t.Fatalf("commitish = %q, want %q", commitish, "main")
+		}
+		return "abcdef1234567890", nil
+	}
+	gitMetadataForInspectStart = func(context.Context, string) (string, string, error) {
+		t.Fatalf("gitMetadataForInspectStart should not run when a default branch was resolved")
+		return "", "", nil
 	}
 
 	service := newTUIService(&Runner{config: core.Config{}})
@@ -1465,6 +1474,73 @@ func TestTUIService_ResolveInspectRepoSelection_UnversionedAutoPinsCommit(t *tes
 	}
 	if resolved.Ref != "abcdef1234567890" {
 		t.Fatalf("resolved ref = %q, want %q", resolved.Ref, "abcdef1234567890")
+	}
+	if resolved.Version != "" {
+		t.Fatalf("resolved version = %q, want empty", resolved.Version)
+	}
+}
+
+// TestTUIService_ResolveInspectRepoSelection_UnversionedPinsSelectedBranchCommit verifies explicit branch preflight pins the selected branch commit instead of clone HEAD.
+func TestTUIService_ResolveInspectRepoSelection_UnversionedPinsSelectedBranchCommit(t *testing.T) {
+	originalResolveRepoVersion := resolveRepoVersionForInspectStart
+	originalResolveRepoSource := resolveRepoSourceForInspectStart
+	originalResolveCommitHash := resolveCommitHashForInspectStart
+	originalGitMetadata := gitMetadataForInspectStart
+	t.Cleanup(func() {
+		resolveRepoVersionForInspectStart = originalResolveRepoVersion
+		resolveRepoSourceForInspectStart = originalResolveRepoSource
+		resolveCommitHashForInspectStart = originalResolveCommitHash
+		gitMetadataForInspectStart = originalGitMetadata
+	})
+
+	resolveRepoVersionForInspectStart = func(_ *tuiService, _ context.Context, repoURL, runID, branch string) (tui.RepoVersionOptions, error) {
+		if repoURL != "https://github.com/example/project.git" {
+			t.Fatalf("repoURL = %q, want %q", repoURL, "https://github.com/example/project.git")
+		}
+		if runID != "" {
+			t.Fatalf("runID = %q, want empty", runID)
+		}
+		if branch != "release/v1" {
+			t.Fatalf("branch = %q, want %q", branch, "release/v1")
+		}
+		return tui.RepoVersionOptions{RunID: "inspect-123", Versioned: false, DefaultBranch: "main"}, nil
+	}
+	resolveRepoSourceForInspectStart = func(options repoSourceOptions) (repoSource, error) {
+		if options.RunID != "inspect-123" {
+			t.Fatalf("repoSource runID = %q, want %q", options.RunID, "inspect-123")
+		}
+		return repoSource{RepoRoot: "/tmp/repo"}, nil
+	}
+	resolveCommitHashForInspectStart = func(_ context.Context, repoRoot string, commitish string) (string, error) {
+		if repoRoot != "/tmp/repo" {
+			t.Fatalf("repoRoot = %q, want %q", repoRoot, "/tmp/repo")
+		}
+		if commitish != "release/v1" {
+			t.Fatalf("commitish = %q, want %q", commitish, "release/v1")
+		}
+		return "feedface12345678", nil
+	}
+	gitMetadataForInspectStart = func(context.Context, string) (string, string, error) {
+		t.Fatalf("gitMetadataForInspectStart should not run when an explicit branch is selected")
+		return "", "", nil
+	}
+
+	service := newTUIService(&Runner{config: core.Config{}})
+	resolved, err := service.resolveInspectRepoSelection(context.Background(), inspectOptions{
+		SourceURL: "https://github.com/example/project.git",
+		Branch:    "release/v1",
+	})
+	if err != nil {
+		t.Fatalf("resolveInspectRepoSelection: %v", err)
+	}
+	if resolved.RunID != "inspect-123" {
+		t.Fatalf("resolved run id = %q, want %q", resolved.RunID, "inspect-123")
+	}
+	if resolved.Branch != "release/v1" {
+		t.Fatalf("resolved branch = %q, want %q", resolved.Branch, "release/v1")
+	}
+	if resolved.Ref != "feedface12345678" {
+		t.Fatalf("resolved ref = %q, want %q", resolved.Ref, "feedface12345678")
 	}
 	if resolved.Version != "" {
 		t.Fatalf("resolved version = %q, want empty", resolved.Version)

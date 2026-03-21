@@ -114,6 +114,9 @@ var resolveRepoSourceForInspectStart = func(options repoSourceOptions) (repoSour
 	return resolveRepoSource(options)
 }
 
+// resolveCommitHashForInspectStart resolves one concrete commit for inspect starts.
+var resolveCommitHashForInspectStart = resolveCommitHash
+
 // gitMetadataForInspectStart resolves branch and commit metadata for inspect starts.
 var gitMetadataForInspectStart = gitMetadata
 
@@ -3597,7 +3600,7 @@ func (s *tuiService) startInspectRun(ctx context.Context, plan tui.InspectPlan, 
 			return
 		}
 		options = resolvedOptions
-		s.logInfo("tui inspect start requested", "source_dir", options.SourceDir, "source_url", options.SourceURL, "graph_ref", options.GraphRef, "enrich", options.Enrich, "run_id", options.RunID, "ref", options.Ref, "version", options.Version)
+		s.logInfo("tui inspect start requested", "source_dir", options.SourceDir, "source_url", options.SourceURL, "graph_ref", options.GraphRef, "enrich", options.Enrich, "run_id", options.RunID, "branch", options.Branch, "commit", options.Commit, "ref", options.Ref, "version", options.Version)
 		err = runner.runInspectWithOptions(inspectCtx, options)
 		if errors.Is(err, context.Canceled) {
 			log.Info("ingest run canceled", "run_id", options.RunID)
@@ -4205,9 +4208,18 @@ func (s *tuiService) resolveInspectRepoSelection(ctx context.Context, options in
 	if err != nil {
 		return options, err
 	}
-	_, commit, err := gitMetadataForInspectStart(ctx, source.RepoRoot)
-	if err != nil {
-		return options, fmt.Errorf("resolve commit ref: %w", err)
+	branch := strings.TrimSpace(options.Branch)
+	commit := ""
+	if branch != "" && !strings.EqualFold(branch, "HEAD") {
+		commit, err = resolveCommitHashForInspectStart(ctx, source.RepoRoot, branch)
+		if err != nil {
+			return options, fmt.Errorf("resolve commit ref for branch %q: %w", branch, err)
+		}
+	} else {
+		_, commit, err = gitMetadataForInspectStart(ctx, source.RepoRoot)
+		if err != nil {
+			return options, fmt.Errorf("resolve commit ref: %w", err)
+		}
 	}
 	commit = strings.TrimSpace(commit)
 	if commit == "" {

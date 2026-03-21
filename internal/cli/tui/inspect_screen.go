@@ -908,18 +908,37 @@ func (i *inspectScreen) buildRuntimePlan() (InspectPlan, error) {
 	if i.advanced {
 		i.applyAdvancedModelOverrides()
 		plan.Advanced = i.advancedIn
-		if ref := strings.TrimSpace(i.advancedIn.Ref); ref != "" {
-			plan.Ref = ref
+		advancedRef := strings.TrimSpace(i.advancedIn.Ref)
+		advancedVersion := strings.TrimSpace(i.advancedIn.Version)
+		advancedCommit := strings.TrimSpace(i.advancedIn.Commit)
+		advancedBranch := strings.TrimSpace(i.advancedIn.Branch)
+		sourceBranch := strings.TrimSpace(i.sourcePlan.Branch)
+		if advancedBranch != "" &&
+			!strings.EqualFold(advancedBranch, sourceBranch) &&
+			advancedRef == "" &&
+			advancedVersion == "" &&
+			advancedCommit == "" &&
+			(strings.TrimSpace(plan.Ref) != "" || strings.TrimSpace(plan.Version) != "" || len(plan.BatchVersions) > 0) {
+			return InspectPlan{}, fmt.Errorf("changing branch in advanced options requires reselecting that branch's head, version tag, or commit")
 		}
-		if version := strings.TrimSpace(i.advancedIn.Version); version != "" {
-			plan.Version = version
+		if advancedVersion != "" {
+			plan.Version = advancedVersion
+			plan.Ref = ""
+			plan.BatchVersions = nil
+		}
+		if advancedRef != "" {
+			plan.Ref = advancedRef
+			plan.Version = ""
+			plan.BatchVersions = nil
 		}
 		plan.RunID = strings.TrimSpace(i.advancedIn.RunID)
-		if strings.TrimSpace(plan.Ref) == "" && strings.TrimSpace(i.advancedIn.Commit) != "" {
-			plan.Ref = strings.TrimSpace(i.advancedIn.Commit)
+		if advancedCommit != "" {
+			plan.Ref = advancedCommit
+			plan.Version = ""
+			plan.BatchVersions = nil
 		}
-		if branch := strings.TrimSpace(i.advancedIn.Branch); branch != "" {
-			plan.Branch = branch
+		if advancedBranch != "" {
+			plan.Branch = advancedBranch
 		}
 	}
 	if plan.GraphRef == "custom" {
