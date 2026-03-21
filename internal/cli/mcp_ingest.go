@@ -156,20 +156,17 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		return err
 	}
 	success := false
-	if source.Cleanup != nil {
-		defer func() {
+	defer func() {
+		if source.Cleanup != nil {
 			_ = source.Cleanup(success)
-		}()
-	}
+		}
+	}()
 	repoRoot := source.RepoRoot
 	remoteSource := strings.TrimSpace(args.SourceURL) != ""
 
 	requestedRef := resolveRequestedRef(args.Ref, args.Version)
 	if requestedRef == "" && source.State.Ref != "" {
 		requestedRef = source.State.Ref
-	}
-	if !remoteSource && requestedRef != "" {
-		return fmt.Errorf("ref/version requires source_url or a locally checked-out repo at that ref")
 	}
 	latestRelease := ""
 	var latestTag string
@@ -211,6 +208,15 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			}
 		}
 	}
+	localTargetCommit := ""
+	source, localTargetCommit, err = materializeLocalSourceTarget(ctx, source, remoteSource, runID, tempBase, requestedRef, args.Branch, args.Commit)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(args.Commit) == "" && strings.TrimSpace(localTargetCommit) != "" {
+		args.Commit = strings.TrimSpace(localTargetCommit)
+	}
+	repoRoot = source.RepoRoot
 	effectiveRepoRoot, err := resolveEffectiveRepoRoot(repoRoot, requestedRef, s.logger)
 	if err != nil {
 		return err
@@ -234,7 +240,9 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		return err
 	}
 	detectedBranch := ""
+	detectedCommit := ""
 	commit := strings.TrimSpace(args.Commit)
+	commitExplicit := commit != ""
 	if strings.TrimSpace(args.Branch) == "" || commit == "" {
 		foundBranch, foundCommit, err := gitMetadata(ctx, repoRoot)
 		if err != nil {
@@ -244,10 +252,10 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			detectedBranch = strings.TrimSpace(foundBranch)
 		}
 		if commit == "" {
-			commit = strings.TrimSpace(foundCommit)
+			detectedCommit = strings.TrimSpace(foundCommit)
 		}
 	}
-	commit, err = resolveCommitHash(ctx, repoRoot, commit)
+	commit, err = resolveTargetCommitHash(ctx, repoRoot, commit, args.Branch, detectedCommit)
 	if err != nil {
 		return err
 	}
@@ -255,7 +263,8 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if err != nil {
 		return err
 	}
-	latestTag, _, err = resolveModuleAwareLatestTags(ctx, source.RepoRoot, repoRoot, strings.TrimSpace(detectedBranch))
+	tagBranch := resolveLatestTagBranch(args.Branch, detectedBranch, commitExplicit)
+	latestTag, _, err = resolveModuleAwareLatestTags(ctx, source.RepoRoot, repoRoot, tagBranch)
 	if err != nil {
 		return err
 	}

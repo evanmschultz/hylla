@@ -191,6 +191,26 @@ func traversalFilter(scope string, repoRef core.ArtifactRef, sourceID string, sn
 	}
 }
 
+// inboundPackageTraversalFilter returns the refs.find edge filter for reverse package lookups.
+func inboundPackageTraversalFilter(scope string, repoRef core.ArtifactRef, sourceID string) string {
+	switch normalizeTraversalScope(scope, traversalScopeArtifact) {
+	case traversalScopeSource:
+		return joinFilterClauses(sourceScopeFilter(sourceID), repoBranchFilter(repoRef))
+	case traversalScopeGlobal:
+		return ""
+	default:
+		return repoScopeFilter(repoRef)
+	}
+}
+
+// findReferencesTraversalFilter returns the edge-expansion filter for refs.find queries.
+func findReferencesTraversalFilter(edge string, inbound bool, scope string, repoRef core.ArtifactRef, sourceID string, snapshot int64) string {
+	if inbound && edge == "code.depends_on_package" {
+		return inboundPackageTraversalFilter(scope, repoRef, sourceID)
+	}
+	return traversalFilter(scope, repoRef, sourceID, snapshot)
+}
+
 // navTraversalFilter returns the edge-expansion filter for graph navigation helpers.
 func navTraversalFilter(scope string, repoRef core.ArtifactRef, sourceID string, snapshot int64) string {
 	switch normalizeTraversalScope(scope, traversalScopeArtifact) {
@@ -395,13 +415,17 @@ func buildFindReferencesQuery(edge string, inbound bool, repoRef core.ArtifactRe
 		target = "~" + edge
 	}
 	rootFilter := rootNodeFilter(repoRef, snapshot)
-	edgeFilter := traversalFilter(scope, repoRef, sourceID, snapshot)
+	edgeFilter := findReferencesTraversalFilter(edge, inbound, scope, repoRef, sourceID, snapshot)
+	filterDirective := ""
+	if strings.TrimSpace(edgeFilter) != "" {
+		filterDirective = fmt.Sprintf(" @filter(%s)", edgeFilter)
+	}
 	return fmt.Sprintf(`{
   root(func: eq(id, %q), first: 1) @filter(%s) {
     id
     artifact_ref
     branch
-    refs: %s (first: %d) @filter(%s) {
+    refs: %s (first: %d)%s {
       id
       artifact_ref
       branch
@@ -411,7 +435,7 @@ func buildFindReferencesQuery(edge string, inbound bool, repoRef core.ArtifactRe
       block_kind
     }
   }
-}`, nodeID, rootFilter, target, limit, edgeFilter)
+}`, nodeID, rootFilter, target, limit, filterDirective)
 }
 
 // buildGraphNavQuery builds a DQL recurse query for graph navigation.

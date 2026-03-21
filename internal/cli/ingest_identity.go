@@ -226,3 +226,28 @@ func resolveCommitHash(ctx context.Context, repoRoot string, commitish string) (
 	}
 	return commit, nil
 }
+
+// resolveTargetCommitHash resolves one ingest target commit using explicit branch context when no commit was provided.
+func resolveTargetCommitHash(ctx context.Context, repoRoot string, commitish string, explicitBranch string, detectedCommit string) (string, error) {
+	commitish = strings.TrimSpace(commitish)
+	if commitish != "" {
+		return resolveCommitHash(ctx, repoRoot, commitish)
+	}
+	if branch := strings.TrimSpace(explicitBranch); branch != "" && !strings.EqualFold(branch, "HEAD") {
+		return resolveCommitHash(ctx, repoRoot, branch)
+	}
+	if commit := strings.TrimSpace(detectedCommit); commit != "" {
+		return resolveCommitHash(ctx, repoRoot, commit)
+	}
+	return resolveCommitHash(ctx, repoRoot, "")
+}
+
+// resolveLatestTagBranch selects the branch ref used for latest-tag discovery.
+func resolveLatestTagBranch(explicitBranch string, detectedBranch string, commitExplicit bool) string {
+	if !commitExplicit {
+		if branch := strings.TrimSpace(explicitBranch); branch != "" && !strings.EqualFold(branch, "HEAD") {
+			return branch
+		}
+	}
+	return strings.TrimSpace(detectedBranch)
+}

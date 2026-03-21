@@ -4,6 +4,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -178,6 +179,133 @@ func writeTempRepoState(path string, state tempRepoState) error {
 		return fmt.Errorf("write temp repo state: %w", err)
 	}
 	return nil
+}
+
+// materializeLocalSourceTarget prepares a detached checkout for explicit local targets.
+func materializeLocalSourceTarget(
+	ctx context.Context,
+	source repoSource,
+	remoteSource bool,
+	runID string,
+	tempBase string,
+	requestedRef string,
+	explicitBranch string,
+	explicitCommit string,
+) (repoSource, string, error) {
+	if remoteSource {
+		return source, "", nil
+	}
+	repoRoot := strings.TrimSpace(source.RepoRoot)
+	if repoRoot == "" {
+		return source, "", fmt.Errorf("repo root is empty")
+	}
+	targetSelector, ok := selectLocalTargetSelector(requestedRef, explicitBranch, explicitCommit)
+	if !ok {
+		return source, "", nil
+	}
+	_, currentCommit, err := gitMetadata(ctx, repoRoot)
+	if err != nil {
+		return source, "", fmt.Errorf("resolve local source git metadata: %w", err)
+	}
+	targetCommit, err := resolveLocalTargetCommit(ctx, repoRoot, requestedRef, explicitBranch, explicitCommit)
+	if err != nil {
+		return source, "", err
+	}
+	if strings.EqualFold(strings.TrimSpace(currentCommit), strings.TrimSpace(targetCommit)) {
+		return source, targetCommit, nil
+	}
+	checkoutRoot, cleanup, err := createDetachedLocalCheckout(ctx, repoRoot, runID, tempBase, targetSelector, targetCommit)
+	if err != nil {
+		return source, "", err
+	}
+	source.RepoRoot = checkoutRoot
+	source.Cleanup = joinSourceCleanup(source.Cleanup, cleanup)
+	return source, targetCommit, nil
+}
+
+// selectLocalTargetSelector picks one explicit local target selector in priority order.
+func selectLocalTargetSelector(requestedRef string, explicitBranch string, explicitCommit string) (string, bool) {
+	if commit := strings.TrimSpace(explicitCommit); commit != "" {
+		return commit, true
+	}
+	if ref := strings.TrimSpace(requestedRef); ref != "" {
+		return ref, true
+	}
+	if branch := strings.TrimSpace(explicitBranch); branch != "" && !strings.EqualFold(branch, "HEAD") {
+		return branch, true
+	}
+	return "", false
+}
+
+// resolveLocalTargetCommit resolves the commit hash for one explicit local target.
+func resolveLocalTargetCommit(ctx context.Context, repoRoot string, requestedRef string, explicitBranch string, explicitCommit string) (string, error) {
+	if commit := strings.TrimSpace(explicitCommit); commit != "" {
+		return resolveCommitHash(ctx, repoRoot, commit)
+	}
+	if ref := strings.TrimSpace(requestedRef); ref != "" {
+		return resolveCommitHash(ctx, repoRoot, ref)
+	}
+	if branch := strings.TrimSpace(explicitBranch); branch != "" && !strings.EqualFold(branch, "HEAD") {
+		return resolveCommitHash(ctx, repoRoot, branch)
+	}
+	return "", nil
+}
+
+// createDetachedLocalCheckout clones one local repository checkout at the target commit.
+func createDetachedLocalCheckout(ctx context.Context, repoRoot string, runID string, tempBase string, targetSelector string, targetCommit string) (string, func(bool) error, error) {
+	repoRoot = strings.TrimSpace(repoRoot)
+	targetCommit = strings.TrimSpace(targetCommit)
+	if repoRoot == "" {
+		return "", nil, fmt.Errorf("repo root is empty")
+	}
+	if targetCommit == "" {
+		return "", nil, fmt.Errorf("target commit is empty")
+	}
+	baseDir := filepath.Join(ingestTempDir(runID, tempBase), "local-checkouts")
+	if err := os.MkdirAll(baseDir, 0o755); err != nil {
+		return "", nil, fmt.Errorf("create local checkout base dir: %w", err)
+	}
+	tempDir, err := os.MkdirTemp(baseDir, "checkout-")
+	if err != nil {
+		return "", nil, fmt.Errorf("create local checkout temp dir: %w", err)
+	}
+	if _, err := git.PlainCloneContext(ctx, tempDir, false, &git.CloneOptions{
+		URL:        repoRoot,
+		NoCheckout: true,
+	}); err != nil {
+		_ = os.RemoveAll(tempDir)
+		return "", nil, fmt.Errorf("clone local source for %q: %w", strings.TrimSpace(targetSelector), err)
+	}
+	if _, err := checkoutRepoRef(tempDir, targetCommit); err != nil {
+		_ = os.RemoveAll(tempDir)
+		return "", nil, fmt.Errorf("checkout local target %q at %s: %w", strings.TrimSpace(targetSelector), targetCommit, err)
+	}
+	cleanup := func(success bool) error {
+		if !success {
+			return nil
+		}
+		return removeDetachedLocalCheckout(tempDir)
+	}
+	return tempDir, cleanup, nil
+}
+
+// removeDetachedLocalCheckout removes one previously materialized detached checkout.
+func removeDetachedLocalCheckout(checkoutPath string) error {
+	return os.RemoveAll(strings.TrimSpace(checkoutPath))
+}
+
+// joinSourceCleanup composes multiple source cleanup callbacks into one function.
+func joinSourceCleanup(primary func(bool) error, secondary func(bool) error) func(bool) error {
+	switch {
+	case primary == nil:
+		return secondary
+	case secondary == nil:
+		return primary
+	default:
+		return func(success bool) error {
+			return errors.Join(secondary(success), primary(success))
+		}
+	}
 }
 
 // gitHubRepo describes a parsed GitHub repo URL.

@@ -75,13 +75,13 @@ func TestBuildFindReferencesQuery_SourceTraversalScope(t *testing.T) {
 	}
 }
 
-// TestBuildFindReferencesQuery_GlobalTraversalScope verifies global refs traversal stays snapshot-aware.
+// TestBuildFindReferencesQuery_GlobalTraversalScope verifies inbound package refs use root-node identity instead of the target artifact snapshot.
 func TestBuildFindReferencesQuery_GlobalTraversalScope(t *testing.T) {
 	t.Parallel()
 	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	query := buildFindReferencesQuery("code.depends_on_package", true, repoRef, "github.com/acme/repo", 7, traversalScopeGlobal, "node", 3)
-	if !strings.Contains(query, `refs: ~code.depends_on_package (first: 3) @filter(le(version_start, 7) AND ge(version_end, 7))`) {
-		t.Fatalf("expected global traversal to stay snapshot-aware, got %s", query)
+	if !strings.Contains(query, `refs: ~code.depends_on_package (first: 3) {`) {
+		t.Fatalf("expected global inbound package refs to avoid snapshot filters, got %s", query)
 	}
 }
 

@@ -105,20 +105,17 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		return err
 	}
 	success := false
-	if source.Cleanup != nil {
-		defer func() {
+	defer func() {
+		if source.Cleanup != nil {
 			_ = source.Cleanup(success)
-		}()
-	}
+		}
+	}()
 	repoRoot := source.RepoRoot
 	remoteSource := strings.TrimSpace(options.SourceURL) != ""
 
 	requestedRef := resolveRequestedRef(options.Ref, options.Version)
 	if requestedRef == "" && source.State.Ref != "" {
 		requestedRef = source.State.Ref
-	}
-	if !remoteSource && requestedRef != "" {
-		return fmt.Errorf("ref/version requires source_url or a locally checked-out repo at that ref")
 	}
 
 	latestRelease := ""
@@ -184,6 +181,15 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			}
 		}
 	}
+	localTargetCommit := ""
+	source, localTargetCommit, err = materializeLocalSourceTarget(ctx, source, remoteSource, runID, tempBase, requestedRef, options.Branch, options.Commit)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(options.Commit) == "" && strings.TrimSpace(localTargetCommit) != "" {
+		options.Commit = strings.TrimSpace(localTargetCommit)
+	}
+	repoRoot = source.RepoRoot
 	effectiveRepoRoot, err := resolveEffectiveRepoRoot(repoRoot, requestedRef, r.logger)
 	if err != nil {
 		return err
@@ -219,7 +225,9 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	}
 
 	detectedBranch := ""
+	detectedCommit := ""
 	commit := strings.TrimSpace(options.Commit)
+	commitExplicit := commit != ""
 	if strings.TrimSpace(options.Branch) == "" || commit == "" {
 		foundBranch, foundCommit, err := gitMetadata(ctx, repoRoot)
 		if err != nil {
@@ -229,10 +237,10 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			detectedBranch = strings.TrimSpace(foundBranch)
 		}
 		if commit == "" {
-			commit = strings.TrimSpace(foundCommit)
+			detectedCommit = strings.TrimSpace(foundCommit)
 		}
 	}
-	commit, err = resolveCommitHash(ctx, repoRoot, commit)
+	commit, err = resolveTargetCommitHash(ctx, repoRoot, commit, options.Branch, detectedCommit)
 	if err != nil {
 		return err
 	}
@@ -240,7 +248,8 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if err != nil {
 		return err
 	}
-	latestTag, _, err := resolveModuleAwareLatestTags(ctx, source.RepoRoot, repoRoot, strings.TrimSpace(detectedBranch))
+	tagBranch := resolveLatestTagBranch(options.Branch, detectedBranch, commitExplicit)
+	latestTag, _, err := resolveModuleAwareLatestTags(ctx, source.RepoRoot, repoRoot, tagBranch)
 	if err != nil {
 		return err
 	}

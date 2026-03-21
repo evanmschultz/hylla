@@ -397,7 +397,7 @@ func TestHandleFindReferences_SourceTraversalScope(t *testing.T) {
 	}
 }
 
-// TestHandleFindReferences_DefaultInboundPackageScope verifies inbound package refs default to global traversal.
+// TestHandleFindReferences_DefaultInboundPackageScope verifies inbound package refs default to global traversal without snapshot trimming later callers.
 func TestHandleFindReferences_DefaultInboundPackageScope(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
@@ -420,8 +420,8 @@ func TestHandleFindReferences_DefaultInboundPackageScope(t *testing.T) {
 	if _, err := server.handleFindReferences(context.Background(), req); err != nil {
 		t.Fatalf("handleFindReferences: %v", err)
 	}
-	if !strings.Contains(storage.lastQuery, `refs: ~code.depends_on_package (first: 1) @filter(le(version_start, 7) AND ge(version_end, 7))`) {
-		t.Fatalf("expected inbound package refs to default to global traversal, got %s", storage.lastQuery)
+	if !strings.Contains(storage.lastQuery, `refs: ~code.depends_on_package (first: 1) {`) {
+		t.Fatalf("expected inbound package refs to avoid snapshot filters, got %s", storage.lastQuery)
 	}
 }
 

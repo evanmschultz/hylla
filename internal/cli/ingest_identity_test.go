@@ -221,3 +221,35 @@ func TestResolveCommitHash_ResolvesSemverTag(t *testing.T) {
 		t.Fatalf("resolveCommitHash() = %q, want %q", got, strings.TrimSpace(first))
 	}
 }
+
+// TestResolveTargetCommitHash_PrefersExplicitBranch verifies explicit branch refs win over checked-out HEAD when commit is omitted.
+func TestResolveTargetCommitHash_PrefersExplicitBranch(t *testing.T) {
+	t.Parallel()
+	repo, mainCommit, _ := gitRepoWithTwoCommits(t)
+	if _, err := runGit(context.Background(), repo, "checkout", "-b", "feature/branch-scope"); err != nil {
+		t.Fatalf("git checkout feature branch: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "feature.go"), []byte("package main\n\nconst featureBranch = true\n"), 0o644); err != nil {
+		t.Fatalf("write feature.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "add", "feature.go"); err != nil {
+		t.Fatalf("git add feature.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "commit", "-m", "feature"); err != nil {
+		t.Fatalf("git commit feature: %v", err)
+	}
+	featureCommit, err := runGit(context.Background(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse feature: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "checkout", "main"); err != nil {
+		t.Fatalf("git checkout main: %v", err)
+	}
+	got, err := resolveTargetCommitHash(context.Background(), repo, "", "feature/branch-scope", strings.TrimSpace(mainCommit))
+	if err != nil {
+		t.Fatalf("resolveTargetCommitHash: %v", err)
+	}
+	if got != strings.TrimSpace(featureCommit) {
+		t.Fatalf("resolveTargetCommitHash() = %q, want %q", got, strings.TrimSpace(featureCommit))
+	}
+}

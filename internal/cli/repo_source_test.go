@@ -302,6 +302,188 @@ func TestCheckoutRepoRef_Empty(t *testing.T) {
 	}
 }
 
+// TestMaterializeLocalSourceTarget_BranchUsesDetachedWorktree verifies local branch targets materialize a detached checkout when the current worktree is on another branch.
+func TestMaterializeLocalSourceTarget_BranchUsesDetachedWorktree(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	ctx := context.Background()
+	repo := initGitRepo(t)
+	mainCommit, err := runGit(ctx, repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse main: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "checkout", "-b", "fixture/branch-scope"); err != nil {
+		t.Fatalf("git checkout branch: %v", err)
+	}
+	branchFile := filepath.Join(repo, "pkg", "beta", "branch_scope.go")
+	if err := os.MkdirAll(filepath.Dir(branchFile), 0o700); err != nil {
+		t.Fatalf("mkdir branch file dir: %v", err)
+	}
+	if err := os.WriteFile(branchFile, []byte("package beta\n\nfunc BranchScopeGreeting() string { return \"branch\" }\n"), 0o600); err != nil {
+		t.Fatalf("write branch file: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "add", "pkg/beta/branch_scope.go"); err != nil {
+		t.Fatalf("git add branch file: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "commit", "-m", "branch scope"); err != nil {
+		t.Fatalf("git commit branch scope: %v", err)
+	}
+	branchCommit, err := runGit(ctx, repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse branch: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "checkout", "main"); err != nil {
+		t.Fatalf("git checkout main: %v", err)
+	}
+
+	source := repoSource{RepoRoot: repo}
+	materialized, targetCommit, err := materializeLocalSourceTarget(ctx, source, false, "run-123", t.TempDir(), "", "fixture/branch-scope", "")
+	if err != nil {
+		t.Fatalf("materializeLocalSourceTarget: %v", err)
+	}
+	if strings.TrimSpace(targetCommit) != strings.TrimSpace(branchCommit) {
+		t.Fatalf("target commit = %q, want %q", targetCommit, branchCommit)
+	}
+	if materialized.RepoRoot == repo {
+		t.Fatalf("expected materialized repo root to differ from source repo")
+	}
+	head, err := runGit(ctx, materialized.RepoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse materialized head: %v", err)
+	}
+	if strings.TrimSpace(head) != strings.TrimSpace(branchCommit) {
+		t.Fatalf("materialized head = %q, want %q", head, branchCommit)
+	}
+	if _, err := os.Stat(filepath.Join(materialized.RepoRoot, "pkg", "beta", "branch_scope.go")); err != nil {
+		t.Fatalf("stat materialized branch file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "pkg", "beta", "branch_scope.go")); !os.IsNotExist(err) {
+		t.Fatalf("expected source repo on main to omit branch file, got %v", err)
+	}
+	if materialized.Cleanup == nil {
+		t.Fatalf("expected materialized cleanup callback")
+	}
+	if err := materialized.Cleanup(true); err != nil {
+		t.Fatalf("cleanup materialized worktree: %v", err)
+	}
+	if dirExists(materialized.RepoRoot) {
+		t.Fatalf("expected materialized worktree to be removed")
+	}
+	currentHead, err := runGit(ctx, repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse source head: %v", err)
+	}
+	if strings.TrimSpace(currentHead) != strings.TrimSpace(mainCommit) {
+		t.Fatalf("source repo head = %q, want %q", currentHead, mainCommit)
+	}
+}
+
+// TestMaterializeLocalSourceTarget_RequestedRefUsesDetachedWorktree verifies local refs materialize a detached checkout at the requested revision.
+func TestMaterializeLocalSourceTarget_RequestedRefUsesDetachedWorktree(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	ctx := context.Background()
+	repo, first, second := gitRepoWithTwoCommits(t)
+	if _, err := runGit(ctx, repo, "tag", "v0.1.0", first); err != nil {
+		t.Fatalf("git tag: %v", err)
+	}
+
+	source := repoSource{RepoRoot: repo}
+	materialized, targetCommit, err := materializeLocalSourceTarget(ctx, source, false, "run-456", t.TempDir(), "v0.1.0", "", "")
+	if err != nil {
+		t.Fatalf("materializeLocalSourceTarget: %v", err)
+	}
+	if strings.TrimSpace(targetCommit) != strings.TrimSpace(first) {
+		t.Fatalf("target commit = %q, want %q", targetCommit, first)
+	}
+	if materialized.RepoRoot == repo {
+		t.Fatalf("expected requested ref to materialize a detached worktree")
+	}
+	head, err := runGit(ctx, materialized.RepoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse materialized head: %v", err)
+	}
+	if strings.TrimSpace(head) != strings.TrimSpace(first) {
+		t.Fatalf("materialized head = %q, want %q", head, first)
+	}
+	currentHead, err := runGit(ctx, repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse source head: %v", err)
+	}
+	if strings.TrimSpace(currentHead) != strings.TrimSpace(second) {
+		t.Fatalf("source repo head = %q, want %q", currentHead, second)
+	}
+	if materialized.Cleanup == nil {
+		t.Fatalf("expected materialized cleanup callback")
+	}
+	if err := materialized.Cleanup(true); err != nil {
+		t.Fatalf("cleanup materialized worktree: %v", err)
+	}
+}
+
+// TestMaterializeLocalSourceTarget_LocalGitHubOriginStillMaterializes verifies local source_dir repos with GitHub origins still use local target materialization.
+func TestMaterializeLocalSourceTarget_LocalGitHubOriginStillMaterializes(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	ctx := context.Background()
+	repo := initGitRepo(t)
+	if _, err := runGit(ctx, repo, "remote", "add", "origin", "https://github.com/example/project.git"); err != nil {
+		t.Fatalf("git remote add origin: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "checkout", "-b", "feature/bootstrap"); err != nil {
+		t.Fatalf("git checkout feature/bootstrap: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "branch.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write branch.go: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "add", "branch.go"); err != nil {
+		t.Fatalf("git add branch.go: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "commit", "-m", "branch"); err != nil {
+		t.Fatalf("git commit branch: %v", err)
+	}
+	branchCommit, err := runGit(ctx, repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse branch: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "checkout", "main"); err != nil {
+		t.Fatalf("git checkout main: %v", err)
+	}
+	source, err := resolveRepoSource(repoSourceOptions{SourceDir: repo, Ctx: ctx})
+	if err != nil {
+		t.Fatalf("resolveRepoSource: %v", err)
+	}
+	if source.SourceURL == "" {
+		t.Fatalf("expected local repo source to retain hydrated source url")
+	}
+
+	materialized, targetCommit, err := materializeLocalSourceTarget(ctx, source, false, "run-789", t.TempDir(), "", "feature/bootstrap", "")
+	if err != nil {
+		t.Fatalf("materializeLocalSourceTarget: %v", err)
+	}
+	if materialized.RepoRoot == repo {
+		t.Fatalf("expected local GitHub-origin source to materialize a detached checkout")
+	}
+	if strings.TrimSpace(targetCommit) != strings.TrimSpace(branchCommit) {
+		t.Fatalf("target commit = %q, want %q", targetCommit, branchCommit)
+	}
+	if materialized.Cleanup == nil {
+		t.Fatalf("expected materialized cleanup callback")
+	}
+	if err := materialized.Cleanup(true); err != nil {
+		t.Fatalf("cleanup materialized worktree: %v", err)
+	}
+}
+
 // TestIngestTempDir verifies the temp ingest path format.
 func TestIngestTempDir(t *testing.T) {
 	t.Parallel()
