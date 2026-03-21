@@ -50,6 +50,10 @@ type stubStorage struct {
 	loadRepoIndexOK       bool
 	loadRepoIndexErr      error
 	loadRepoIndexByRepoID map[string]stubRepoIndexRecord
+	// writeStructuralBatch records the last structural batch written during a test.
+	writeStructuralBatch core.StructuralBatch
+	// writeStructuralErr overrides WriteStructural failures.
+	writeStructuralErr    error
 	upsertRepoMetadata    core.ArtifactMetadata
 	upsertRepoMetadataErr error
 	previousSnapshot      int64
@@ -124,9 +128,10 @@ func (s *stubStorage) Query(_ context.Context, query string, vars map[string]str
 	return s.queryResponse, nil
 }
 
-// WriteStructural is a no-op for tests.
-func (s *stubStorage) WriteStructural(_ context.Context, _ core.StructuralBatch) error {
-	return nil
+// WriteStructural records the last structural batch for tests.
+func (s *stubStorage) WriteStructural(_ context.Context, batch core.StructuralBatch) error {
+	s.writeStructuralBatch = batch
+	return s.writeStructuralErr
 }
 
 // LookupProjects returns an empty result for tests.
@@ -284,6 +289,9 @@ func (s *stubStorage) UpsertArtifactMetadata(_ context.Context, metadata core.Ar
 			metadata: metadata,
 			ok:       true,
 		}
+	} else {
+		s.loadRepoMetadata = metadata
+		s.loadRepoMetadataOK = true
 	}
 	return s.upsertRepoMetadataErr
 }

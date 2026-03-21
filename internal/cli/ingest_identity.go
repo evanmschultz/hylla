@@ -216,15 +216,24 @@ func resolveCommitHash(ctx context.Context, repoRoot string, commitish string) (
 	if commitish == "" {
 		commitish = "HEAD"
 	}
-	commit, err := runGit(ctx, repoRoot, "rev-parse", commitish)
-	if err != nil {
-		return "", fmt.Errorf("resolve commit %q: %w", commitish, err)
+	var lastErr error
+	for _, candidate := range revisionResolutionCandidates(commitish) {
+		commit, err := runGit(ctx, repoRoot, "rev-parse", candidate)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		commit = strings.TrimSpace(commit)
+		if !isLikelyGitHash(commit) {
+			lastErr = fmt.Errorf("resolved commit hash is invalid for %q", candidate)
+			continue
+		}
+		return commit, nil
 	}
-	commit = strings.TrimSpace(commit)
-	if !isLikelyGitHash(commit) {
-		return "", fmt.Errorf("resolved commit hash is invalid for %q", commitish)
+	if lastErr != nil {
+		return "", fmt.Errorf("resolve commit %q: %w", commitish, lastErr)
 	}
-	return commit, nil
+	return "", fmt.Errorf("resolve commit %q: no candidate matched", commitish)
 }
 
 // resolveTargetCommitHash resolves one ingest target commit using explicit branch context when no commit was provided.
@@ -240,6 +249,35 @@ func resolveTargetCommitHash(ctx context.Context, repoRoot string, commitish str
 		return resolveCommitHash(ctx, repoRoot, commit)
 	}
 	return resolveCommitHash(ctx, repoRoot, "")
+}
+
+// revisionResolutionCandidates returns revision strings in fallback order for local git resolution.
+func revisionResolutionCandidates(revision string) []string {
+	revision = strings.TrimSpace(revision)
+	if revision == "" {
+		return []string{revision}
+	}
+	candidates := make([]string, 0, 4)
+	addCandidate := func(candidate string) {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			return
+		}
+		for _, existing := range candidates {
+			if existing == candidate {
+				return
+			}
+		}
+		candidates = append(candidates, candidate)
+	}
+	addCandidate(revision)
+	if isLikelyGitHash(revision) || strings.HasPrefix(revision, "refs/") || strings.HasPrefix(revision, "origin/") || strings.EqualFold(revision, "HEAD") {
+		return candidates
+	}
+	addCandidate("origin/" + revision)
+	addCandidate("refs/heads/" + revision)
+	addCandidate("refs/remotes/origin/" + revision)
+	return candidates
 }
 
 // resolveLatestTagBranch selects the branch ref used for latest-tag discovery.

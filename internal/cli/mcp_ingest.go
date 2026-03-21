@@ -168,6 +168,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if requestedRef == "" && source.State.Ref != "" {
 		requestedRef = source.State.Ref
 	}
+	checkoutTargetRef := resolveCheckoutTargetRef(requestedRef, args.Branch, args.Commit, source.State.Ref)
 	latestRelease := ""
 	var latestTag string
 	if remoteSource {
@@ -192,14 +193,15 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		}
 	}
 	if remoteSource {
-		if requestedRef == "" {
+		if checkoutTargetRef == "" {
 			if !versioned {
 				return fmt.Errorf("repo has no semver tags; provide ref with a commit hash")
 			}
 			requestedRef = defaultArtifactRef(latestRelease, latestSemver)
+			checkoutTargetRef = resolveCheckoutTargetRef(requestedRef, args.Branch, args.Commit, source.State.Ref)
 		}
-		if requestedRef != "" {
-			checkedCommit, err := checkoutRepoRef(repoRoot, requestedRef)
+		if checkoutTargetRef != "" {
+			checkedCommit, err := checkoutRepoRef(repoRoot, checkoutTargetRef)
 			if err != nil {
 				return err
 			}
@@ -229,8 +231,8 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	sourceID := strings.TrimSpace(source.SourceID)
 	artifactID := resolveArtifactID(repoRoot, args.ArtifactID, sourceID, s.logger)
 	identity := deriveArtifactIdentity(source, artifactID, repoRoot)
-	if requestedRef != "" {
-		if err := updateTempArtifactState(source.TempDir, source.State, artifactID, requestedRef, args.Commit); err != nil {
+	if checkoutTargetRef != "" {
+		if err := updateTempArtifactState(source.TempDir, source.State, artifactID, checkoutTargetRef, args.Commit); err != nil {
 			return err
 		}
 	}
@@ -271,6 +273,15 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 
 	state.Update(15, 100, "loading artifact metadata")
 	repoRef := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
+	rollbackBootstrappedBranchOnFailure := false
+	defer func() {
+		if success || !rollbackBootstrappedBranchOnFailure {
+			return
+		}
+		if err := rollbackBootstrappedBranch(ctx, storage, graph.addr, s.logger, repoRef); err != nil && s.logger != nil {
+			s.logger.Warn("rollback bootstrapped branch after ingest failure", "artifact_ref", repoRef.String(), "err", err)
+		}
+	}()
 	metadata, metadataExists, err := storage.LoadArtifactMetadata(ctx, repoRef)
 	if err != nil {
 		return err
@@ -287,6 +298,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		return err
 	}
 	if bootstrapResult.Applied {
+		rollbackBootstrappedBranchOnFailure = true
 		metadata, metadataExists, err = storage.LoadArtifactMetadata(ctx, repoRef)
 		if err != nil {
 			return err
@@ -307,6 +319,9 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 				"commit", commit,
 				"source", bootstrapResult.SourceRef.String(),
 			)
+			if err := verifyExplicitBranchStructuralCommit(ctx, storage, repoRef, args.Branch, commit); err != nil {
+				return err
+			}
 			state.Update(100, 100, "ingest complete (no-op after branch bootstrap)")
 			success = true
 			return nil
@@ -352,6 +367,9 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			"latest_release", versionInfo.LatestRelease,
 			"latest_tag", versionInfo.LatestTag,
 		)
+		if err := verifyExplicitBranchStructuralCommit(ctx, storage, repoRef, args.Branch, commit); err != nil {
+			return err
+		}
 		state.Update(100, 100, "ingest complete (metadata refresh)")
 		success = true
 		return nil
@@ -492,6 +510,9 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		GitDescribe:          versionInfo.GitDescribe,
 	})
 	if err != nil {
+		return err
+	}
+	if err := verifyExplicitBranchStructuralCommit(ctx, storage, repoRef, args.Branch, commit); err != nil {
 		return err
 	}
 	graph.setRepoMetadata(repoRef, updatedMeta, true)

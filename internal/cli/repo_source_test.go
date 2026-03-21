@@ -290,6 +290,32 @@ func TestCheckoutRepoRef(t *testing.T) {
 	}
 }
 
+// TestCheckoutRepoRef_CommitHash verifies checking out a full commit hash.
+func TestCheckoutRepoRef_CommitHash(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo, first, second := gitRepoWithTwoCommits(t)
+	commit, err := checkoutRepoRef(repo, second)
+	if err != nil {
+		t.Fatalf("checkout commit hash: %v", err)
+	}
+	if commit != second {
+		t.Fatalf("expected commit %q, got %q", second, commit)
+	}
+	head, err := runGit(context.Background(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	if head != second {
+		t.Fatalf("expected HEAD %q, got %q", second, head)
+	}
+	if first == second {
+		t.Fatalf("expected distinct commit hashes, got %q", first)
+	}
+}
+
 // TestCheckoutRepoRef_Empty verifies empty refs are no-ops.
 func TestCheckoutRepoRef_Empty(t *testing.T) {
 	t.Parallel()
@@ -481,6 +507,113 @@ func TestMaterializeLocalSourceTarget_LocalGitHubOriginStillMaterializes(t *test
 	}
 	if err := materialized.Cleanup(true); err != nil {
 		t.Fatalf("cleanup materialized worktree: %v", err)
+	}
+}
+
+// TestMaterializeLocalSourceTarget_NestedModulePreservesModulePath verifies detached local clones use the git root while restoring the nested module path.
+func TestMaterializeLocalSourceTarget_NestedModulePreservesModulePath(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	ctx := context.Background()
+	repo := initNestedModuleGitRepo(t)
+	if _, err := runGit(ctx, repo, "checkout", "-b", "feature/codec-branch"); err != nil {
+		t.Fatalf("git checkout feature/codec-branch: %v", err)
+	}
+	branchFile := filepath.Join(repo, "codec", "branch.go")
+	if err := os.WriteFile(branchFile, []byte("package codec\n"), 0o600); err != nil {
+		t.Fatalf("write codec/branch.go: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "add", "codec/branch.go"); err != nil {
+		t.Fatalf("git add codec/branch.go: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "commit", "-m", "codec branch"); err != nil {
+		t.Fatalf("git commit codec branch: %v", err)
+	}
+	branchCommit, err := runGit(ctx, repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse branch: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "checkout", "main"); err != nil {
+		t.Fatalf("git checkout main: %v", err)
+	}
+
+	nestedModuleRoot := filepath.Join(repo, "codec")
+	source, err := resolveRepoSource(repoSourceOptions{SourceDir: nestedModuleRoot, Ctx: ctx})
+	if err != nil {
+		t.Fatalf("resolveRepoSource: %v", err)
+	}
+	materialized, targetCommit, err := materializeLocalSourceTarget(ctx, source, false, "run-nested", t.TempDir(), "", "feature/codec-branch", "")
+	if err != nil {
+		t.Fatalf("materializeLocalSourceTarget: %v", err)
+	}
+	if strings.TrimSpace(targetCommit) != strings.TrimSpace(branchCommit) {
+		t.Fatalf("target commit = %q, want %q", targetCommit, branchCommit)
+	}
+	if materialized.RepoRoot == nestedModuleRoot {
+		t.Fatalf("expected detached nested module path, got original path %q", materialized.RepoRoot)
+	}
+	if filepath.Base(materialized.RepoRoot) != "codec" {
+		t.Fatalf("materialized repo root = %q, want nested codec path", materialized.RepoRoot)
+	}
+	if _, err := os.Stat(filepath.Join(materialized.RepoRoot, "branch.go")); err != nil {
+		t.Fatalf("stat detached nested branch.go: %v", err)
+	}
+	head, err := runGit(ctx, materialized.RepoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse detached head: %v", err)
+	}
+	if strings.TrimSpace(head) != strings.TrimSpace(branchCommit) {
+		t.Fatalf("detached nested head = %q, want %q", head, branchCommit)
+	}
+	if materialized.Cleanup == nil {
+		t.Fatalf("expected nested materialized cleanup callback")
+	}
+	if err := materialized.Cleanup(true); err != nil {
+		t.Fatalf("cleanup nested materialized worktree: %v", err)
+	}
+}
+
+// TestMaterializeLocalSourceTarget_CleanupFailureStillRemoves verifies detached local clones do not leak temp dirs on failure.
+func TestMaterializeLocalSourceTarget_CleanupFailureStillRemoves(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	ctx := context.Background()
+	repo := initGitRepo(t)
+	if _, err := runGit(ctx, repo, "checkout", "-b", "feature/bootstrap"); err != nil {
+		t.Fatalf("git checkout feature/bootstrap: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "branch.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write branch.go: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "add", "branch.go"); err != nil {
+		t.Fatalf("git add branch.go: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "commit", "-m", "branch"); err != nil {
+		t.Fatalf("git commit branch: %v", err)
+	}
+	if _, err := runGit(ctx, repo, "checkout", "main"); err != nil {
+		t.Fatalf("git checkout main: %v", err)
+	}
+
+	source := repoSource{RepoRoot: repo}
+	materialized, _, err := materializeLocalSourceTarget(ctx, source, false, "run-cleanup", t.TempDir(), "", "feature/bootstrap", "")
+	if err != nil {
+		t.Fatalf("materializeLocalSourceTarget: %v", err)
+	}
+	if materialized.Cleanup == nil {
+		t.Fatalf("expected cleanup callback")
+	}
+	if err := materialized.Cleanup(false); err != nil {
+		t.Fatalf("cleanup on failure: %v", err)
+	}
+	if dirExists(materialized.RepoRoot) {
+		t.Fatalf("expected detached checkout to be removed on failure cleanup, got %q", materialized.RepoRoot)
 	}
 }
 

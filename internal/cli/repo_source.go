@@ -199,28 +199,87 @@ func materializeLocalSourceTarget(
 	if repoRoot == "" {
 		return source, "", fmt.Errorf("repo root is empty")
 	}
+	cloneRoot, repoSubpath, err := resolveLocalCloneRoot(ctx, repoRoot)
+	if err != nil {
+		return source, "", err
+	}
 	targetSelector, ok := selectLocalTargetSelector(requestedRef, explicitBranch, explicitCommit)
 	if !ok {
 		return source, "", nil
 	}
-	_, currentCommit, err := gitMetadata(ctx, repoRoot)
+	_, currentCommit, err := gitMetadata(ctx, cloneRoot)
 	if err != nil {
 		return source, "", fmt.Errorf("resolve local source git metadata: %w", err)
 	}
-	targetCommit, err := resolveLocalTargetCommit(ctx, repoRoot, requestedRef, explicitBranch, explicitCommit)
+	targetCommit, err := resolveLocalTargetCommit(ctx, cloneRoot, requestedRef, explicitBranch, explicitCommit)
 	if err != nil {
 		return source, "", err
 	}
 	if strings.EqualFold(strings.TrimSpace(currentCommit), strings.TrimSpace(targetCommit)) {
 		return source, targetCommit, nil
 	}
-	checkoutRoot, cleanup, err := createDetachedLocalCheckout(ctx, repoRoot, runID, tempBase, targetSelector, targetCommit)
+	checkoutRoot, cleanup, err := createDetachedLocalCheckout(ctx, cloneRoot, runID, tempBase, targetSelector, targetCommit)
 	if err != nil {
 		return source, "", err
 	}
 	source.RepoRoot = checkoutRoot
+	if repoSubpath != "." {
+		source.RepoRoot = filepath.Join(checkoutRoot, filepath.FromSlash(repoSubpath))
+	}
 	source.Cleanup = joinSourceCleanup(source.Cleanup, cleanup)
 	return source, targetCommit, nil
+}
+
+// resolveLocalCloneRoot returns the git root used for detached local clones plus the original repo-relative subpath.
+func resolveLocalCloneRoot(ctx context.Context, repoRoot string) (string, string, error) {
+	repoRoot = strings.TrimSpace(repoRoot)
+	if repoRoot == "" {
+		return "", "", fmt.Errorf("repo root is empty")
+	}
+	repoRoot, err := canonicalLocalPath(repoRoot)
+	if err != nil {
+		return "", "", err
+	}
+	gitRoot, err := runGit(ctx, repoRoot, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return repoRoot, ".", nil
+	}
+	gitRoot, err = canonicalLocalPath(strings.TrimSpace(gitRoot))
+	if err != nil {
+		return "", "", err
+	}
+	if gitRoot == "" {
+		return repoRoot, ".", nil
+	}
+	rel, err := filepath.Rel(gitRoot, repoRoot)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve repo path relative to git root: %w", err)
+	}
+	rel = filepath.ToSlash(filepath.Clean(strings.TrimSpace(rel)))
+	if rel == "" {
+		rel = "."
+	}
+	return gitRoot, rel, nil
+}
+
+// canonicalLocalPath returns one absolute local path with symlinks resolved when possible.
+func canonicalLocalPath(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", fmt.Errorf("path is empty")
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("abs path %q: %w", path, err)
+	}
+	evaluated, err := filepath.EvalSymlinks(absPath)
+	if err == nil && strings.TrimSpace(evaluated) != "" {
+		return evaluated, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", fmt.Errorf("eval symlinks for %q: %w", absPath, err)
+	}
+	return absPath, nil
 }
 
 // selectLocalTargetSelector picks one explicit local target selector in priority order.
@@ -269,10 +328,7 @@ func createDetachedLocalCheckout(ctx context.Context, repoRoot string, runID str
 	if err != nil {
 		return "", nil, fmt.Errorf("create local checkout temp dir: %w", err)
 	}
-	if _, err := git.PlainCloneContext(ctx, tempDir, false, &git.CloneOptions{
-		URL:        repoRoot,
-		NoCheckout: true,
-	}); err != nil {
+	if err := cloneLocalRepoNoCheckout(ctx, repoRoot, tempDir); err != nil {
 		_ = os.RemoveAll(tempDir)
 		return "", nil, fmt.Errorf("clone local source for %q: %w", strings.TrimSpace(targetSelector), err)
 	}
@@ -280,13 +336,25 @@ func createDetachedLocalCheckout(ctx context.Context, repoRoot string, runID str
 		_ = os.RemoveAll(tempDir)
 		return "", nil, fmt.Errorf("checkout local target %q at %s: %w", strings.TrimSpace(targetSelector), targetCommit, err)
 	}
-	cleanup := func(success bool) error {
-		if !success {
-			return nil
-		}
-		return removeDetachedLocalCheckout(tempDir)
-	}
+	cleanup := func(bool) error { return removeDetachedLocalCheckout(tempDir) }
 	return tempDir, cleanup, nil
+}
+
+// cloneLocalRepoNoCheckout clones one local repo without an initial checkout.
+func cloneLocalRepoNoCheckout(ctx context.Context, repoRoot string, tempDir string) error {
+	if _, err := exec.LookPath("git"); err == nil {
+		if _, err := runGitCloneCommandWithArgs(ctx, "--no-checkout", repoRoot, tempDir); err != nil {
+			return err
+		}
+		return nil
+	}
+	if _, err := git.PlainCloneContext(ctx, tempDir, false, &git.CloneOptions{
+		URL:        repoRoot,
+		NoCheckout: true,
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // removeDetachedLocalCheckout removes one previously materialized detached checkout.
@@ -468,7 +536,12 @@ func cloneRepoWithGitCLIWith(
 
 // runGitCloneCommand executes one `git clone` command and returns trimmed output.
 func runGitCloneCommand(ctx context.Context, repoURL string, repoRoot string) (string, error) {
-	command := exec.CommandContext(ctx, "git", "clone", repoURL, repoRoot)
+	return runGitCloneCommandWithArgs(ctx, repoURL, repoRoot)
+}
+
+// runGitCloneCommandWithArgs executes one `git clone` command with raw args and returns trimmed output.
+func runGitCloneCommandWithArgs(ctx context.Context, args ...string) (string, error) {
+	command := exec.CommandContext(ctx, "git", append([]string{"clone"}, args...)...)
 	output, err := command.CombinedOutput()
 	return strings.TrimSpace(string(output)), err
 }
@@ -569,16 +642,50 @@ func checkoutRepoRef(repoRoot string, ref string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open repo: %w", err)
 	}
-	hash, err := repo.ResolveRevision(plumbing.Revision(ref))
+	hash, resolvedBy, err := resolveCheckoutHash(repo, ref)
 	if err != nil {
-		return "", fmt.Errorf("resolve ref %q: %w", ref, err)
+		return "", err
 	}
 	worktree, err := repo.Worktree()
 	if err != nil {
 		return "", fmt.Errorf("open worktree: %w", err)
 	}
-	if err := worktree.Checkout(&git.CheckoutOptions{Hash: *hash, Force: true}); err != nil {
-		return "", fmt.Errorf("checkout ref %q: %w", ref, err)
+	if err := worktree.Checkout(&git.CheckoutOptions{Hash: hash, Force: true}); err != nil {
+		return "", fmt.Errorf("checkout ref %q via %q: %w", ref, resolvedBy, err)
 	}
 	return hash.String(), nil
+}
+
+// resolveCheckoutHash resolves one checkout selector into a concrete commit hash.
+func resolveCheckoutHash(repo *git.Repository, ref string) (plumbing.Hash, string, error) {
+	if repo == nil {
+		return plumbing.ZeroHash, "", fmt.Errorf("repo is nil")
+	}
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return plumbing.ZeroHash, "", fmt.Errorf("ref is empty")
+	}
+	if len(ref) == 40 && isLikelyGitHash(ref) {
+		hash := plumbing.NewHash(ref)
+		if _, err := repo.CommitObject(hash); err == nil {
+			return hash, ref, nil
+		}
+	}
+	var (
+		hash    *plumbing.Hash
+		lastErr error
+	)
+	for _, candidate := range revisionResolutionCandidates(ref) {
+		resolved, err := repo.ResolveRevision(plumbing.Revision(candidate))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		hash = resolved
+		return *hash, candidate, nil
+	}
+	if lastErr != nil {
+		return plumbing.ZeroHash, "", fmt.Errorf("resolve ref %q: %w", ref, lastErr)
+	}
+	return plumbing.ZeroHash, "", fmt.Errorf("resolve ref %q: no candidate matched", ref)
 }

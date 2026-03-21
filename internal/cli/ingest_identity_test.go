@@ -253,3 +253,64 @@ func TestResolveTargetCommitHash_PrefersExplicitBranch(t *testing.T) {
 		t.Fatalf("resolveTargetCommitHash() = %q, want %q", got, strings.TrimSpace(featureCommit))
 	}
 }
+
+// TestResolveCommitHash_RemoteTrackingBranch verifies local resolution falls back to origin/<branch> when no local branch exists.
+func TestResolveCommitHash_RemoteTrackingBranch(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	sourceRepo, _, _ := gitRepoWithTwoCommits(t)
+	if _, err := runGit(ctx, sourceRepo, "checkout", "-b", "feature/branch-scope"); err != nil {
+		t.Fatalf("git checkout feature branch: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceRepo, "feature.go"), []byte("package main\n\nconst featureBranch = true\n"), 0o644); err != nil {
+		t.Fatalf("write feature.go: %v", err)
+	}
+	if _, err := runGit(ctx, sourceRepo, "add", "feature.go"); err != nil {
+		t.Fatalf("git add feature.go: %v", err)
+	}
+	if _, err := runGit(ctx, sourceRepo, "commit", "-m", "feature"); err != nil {
+		t.Fatalf("git commit feature: %v", err)
+	}
+	featureCommit, err := runGit(ctx, sourceRepo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse feature: %v", err)
+	}
+
+	cloneBase := t.TempDir()
+	cloneDir := filepath.Join(cloneBase, "clone")
+	if _, err := runGit(ctx, cloneBase, "clone", sourceRepo, "clone"); err != nil {
+		t.Fatalf("git clone: %v", err)
+	}
+	if _, err := runGit(ctx, cloneDir, "checkout", "main"); err != nil {
+		t.Fatalf("git checkout main: %v", err)
+	}
+	got, err := resolveCommitHash(ctx, cloneDir, "feature/branch-scope")
+	if err != nil {
+		t.Fatalf("resolveCommitHash: %v", err)
+	}
+	if got != strings.TrimSpace(featureCommit) {
+		t.Fatalf("resolveCommitHash() = %q, want %q", got, strings.TrimSpace(featureCommit))
+	}
+}
+
+// TestRevisionResolutionCandidates_RemoteTrackingFallback verifies local branch resolution includes origin fallback candidates.
+func TestRevisionResolutionCandidates_RemoteTrackingFallback(t *testing.T) {
+	t.Parallel()
+
+	got := revisionResolutionCandidates("feature/branch-scope")
+	want := []string{
+		"feature/branch-scope",
+		"origin/feature/branch-scope",
+		"refs/heads/feature/branch-scope",
+		"refs/remotes/origin/feature/branch-scope",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("revisionResolutionCandidates len = %d, want %d (%v)", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("revisionResolutionCandidates[%d] = %q, want %q (%v)", i, got[i], want[i], got)
+		}
+	}
+}

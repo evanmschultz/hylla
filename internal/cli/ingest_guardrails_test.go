@@ -428,6 +428,58 @@ func TestResolveModuleAwareLatestTags_RootAndNested(t *testing.T) {
 	}
 }
 
+// TestVerifyExplicitBranchStructuralCommit_SkipsEmptyBranch verifies non-explicit branch runs bypass the explicit branch guardrail.
+func TestVerifyExplicitBranchStructuralCommit_SkipsEmptyBranch(t *testing.T) {
+	t.Parallel()
+
+	if err := verifyExplicitBranchStructuralCommit(context.Background(), &stubStorage{}, core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"}, "", "abc1234"); err != nil {
+		t.Fatalf("verifyExplicitBranchStructuralCommit: %v", err)
+	}
+}
+
+// TestVerifyExplicitBranchStructuralCommit_MismatchFails verifies explicit branch ingests fail when persisted metadata does not match the resolved target commit.
+func TestVerifyExplicitBranchStructuralCommit_MismatchFails(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "feature/bootstrap"}
+	storage := &stubStorage{
+		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
+			ref.String(): {
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          ref,
+					LastStructuralCommit: "main1234",
+				},
+				ok: true,
+			},
+		},
+	}
+	err := verifyExplicitBranchStructuralCommit(context.Background(), storage, ref, ref.Branch, "branch5678")
+	if err == nil || !strings.Contains(err.Error(), "metadata commit mismatch") {
+		t.Fatalf("expected metadata mismatch error, got %v", err)
+	}
+}
+
+// TestVerifyExplicitBranchStructuralCommit_MatchPasses verifies explicit branch ingests accept matching persisted structural metadata.
+func TestVerifyExplicitBranchStructuralCommit_MatchPasses(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "feature/bootstrap"}
+	storage := &stubStorage{
+		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
+			ref.String(): {
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          ref,
+					LastStructuralCommit: "branch5678",
+				},
+				ok: true,
+			},
+		},
+	}
+	if err := verifyExplicitBranchStructuralCommit(context.Background(), storage, ref, ref.Branch, "branch5678"); err != nil {
+		t.Fatalf("verifyExplicitBranchStructuralCommit: %v", err)
+	}
+}
+
 // initGitRepo initializes a git repo with a single commit for guardrail tests.
 func initGitRepo(t *testing.T) string {
 	t.Helper()

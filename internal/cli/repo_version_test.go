@@ -202,6 +202,23 @@ func TestResolveRequestedRef(t *testing.T) {
 	}
 }
 
+// TestResolveCheckoutTargetRef verifies checkout precedence stays aligned with ingest target selection.
+func TestResolveCheckoutTargetRef(t *testing.T) {
+	t.Parallel()
+	if got := resolveCheckoutTargetRef("v1.0.0", "feature/bootstrap", "deadbeef", "persisted/main"); got != "deadbeef" {
+		t.Fatalf("expected explicit commit to win, got %q", got)
+	}
+	if got := resolveCheckoutTargetRef("v1.0.0", "feature/bootstrap", "", "persisted/main"); got != "v1.0.0" {
+		t.Fatalf("expected requested ref to win, got %q", got)
+	}
+	if got := resolveCheckoutTargetRef("", "feature/bootstrap", "", "persisted/main"); got != "feature/bootstrap" {
+		t.Fatalf("expected explicit branch to win, got %q", got)
+	}
+	if got := resolveCheckoutTargetRef("", "", "", "persisted/main"); got != "persisted/main" {
+		t.Fatalf("expected persisted ref fallback, got %q", got)
+	}
+}
+
 // TestBuildRepoVersionInfo_ExactSemverTag verifies exact semver tags are preserved as module versions.
 func TestBuildRepoVersionInfo_ExactSemverTag(t *testing.T) {
 	t.Parallel()

@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -808,8 +809,13 @@ func TestRunIngest_ExplicitBranchWithoutCommit_UsesBranchHead(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
 		t.Fatalf("write main.go: %v", err)
 	}
-	if _, err := runGit(context.Background(), repoRoot, "init"); err != nil {
-		t.Fatalf("git init: %v", err)
+	if _, err := runGit(context.Background(), repoRoot, "init", "-b", "main"); err != nil {
+		if _, fallbackErr := runGit(context.Background(), repoRoot, "init"); fallbackErr != nil {
+			t.Fatalf("git init: %v", err)
+		}
+		if _, fallbackErr := runGit(context.Background(), repoRoot, "branch", "-m", "main"); fallbackErr != nil {
+			t.Fatalf("git branch -m main fallback: %v", fallbackErr)
+		}
 	}
 	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
 		t.Fatalf("git config email: %v", err)
@@ -895,6 +901,105 @@ func TestRunIngest_ExplicitBranchWithoutCommit_UsesBranchHead(t *testing.T) {
 	if storage.upsertRepoMetadata.IngestSnapshot != 2 {
 		t.Fatalf("ingest snapshot = %d, want 2", storage.upsertRepoMetadata.IngestSnapshot)
 	}
+	foundBranchFile := false
+	for _, block := range storage.writeStructuralBatch.Blocks {
+		if block.FilePath == "branch.go" {
+			foundBranchFile = true
+			break
+		}
+	}
+	if !foundBranchFile {
+		t.Fatalf("expected structural batch to include branch.go, got %+v", storage.writeStructuralBatch.Blocks)
+	}
+}
+
+// TestRunIngest_BranchBootstrapFailure_RollsBackTargetBranch verifies failed ingest runs do not leave copied branch baselines behind.
+func TestRunIngest_BranchBootstrapFailure_RollsBackTargetBranch(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	ctx := context.Background()
+	repoRoot := initGitRepo(t)
+	mainCommit, err := runGit(ctx, repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse main: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "checkout", "-b", "feature/bootstrap"); err != nil {
+		t.Fatalf("git checkout feature/bootstrap: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "branch.go"), []byte("package main\n\nconst branchOnly = true\n"), 0o644); err != nil {
+		t.Fatalf("write branch.go: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "add", "branch.go"); err != nil {
+		t.Fatalf("git add branch.go: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "commit", "-m", "branch"); err != nil {
+		t.Fatalf("git commit branch: %v", err)
+	}
+	branchCommit, err := runGit(ctx, repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse branch: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "checkout", "main"); err != nil {
+		t.Fatalf("git checkout main: %v", err)
+	}
+
+	const repoID = "example.com/repo"
+	storage := &stubStorage{
+		installErr: fmt.Errorf("install schema: boom"),
+		loadRepoIndexByRepoID: map[string]stubRepoIndexRecord{
+			repoID: {
+				index: core.ArtifactIndex{
+					ArtifactID:    repoID,
+					DefaultBranch: "main",
+					Branches: []core.ArtifactIndexBranch{
+						{ArtifactRef: core.ArtifactRef{ArtifactID: repoID, Branch: "main"}, CurrentSnapshot: 1, LastProcessedCommit: strings.TrimSpace(mainCommit), TargetCommit: strings.TrimSpace(mainCommit)},
+					},
+				},
+				ok: true,
+			},
+		},
+		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
+			repoID + "@main": {
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          core.ArtifactRef{ArtifactID: repoID, Branch: "main"},
+					CurrentSnapshot:      1,
+					IngestSnapshot:       1,
+					LastStructuralCommit: strings.TrimSpace(mainCommit),
+					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 1, Commit: strings.TrimSpace(mainCommit)}},
+				},
+				ok: true,
+			},
+		},
+	}
+	graph := &graphTarget{
+		name:          "local",
+		backend:       "dgraph",
+		storage:       storage,
+		metadataCache: newRepoMetadataCache(0),
+	}
+	server := newTestMCPServer(storage)
+	err = server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{
+		SourceDir:      repoRoot,
+		ArtifactID:     repoID,
+		Branch:         "feature/bootstrap",
+		Commit:         strings.TrimSpace(branchCommit),
+		EnrichmentMode: core.EnrichmentModeStructuralOnly,
+	})
+	if err == nil || !strings.Contains(err.Error(), "install schema: boom") {
+		t.Fatalf("expected install schema failure, got %v", err)
+	}
+	if len(storage.copyBranchCalls) != 1 {
+		t.Fatalf("expected one copy branch call, got %d", len(storage.copyBranchCalls))
+	}
+	if len(storage.deleteBranchCalls) != 1 {
+		t.Fatalf("expected one rollback delete branch call, got %d", len(storage.deleteBranchCalls))
+	}
+	if storage.deleteBranchCalls[0].String() != repoID+"@feature/bootstrap" {
+		t.Fatalf("delete branch call = %s, want %s", storage.deleteBranchCalls[0].String(), repoID+"@feature/bootstrap")
+	}
 }
 
 // TestRunIngest_BackfillStructuralOnly_SkipsActivation verifies backfill ingests do not move current_snapshot to an older commit by default.
@@ -911,8 +1016,13 @@ func TestRunIngest_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
 		t.Fatalf("write main.go: %v", err)
 	}
-	if _, err := runGit(context.Background(), repoRoot, "init"); err != nil {
-		t.Fatalf("git init: %v", err)
+	if _, err := runGit(context.Background(), repoRoot, "init", "-b", "main"); err != nil {
+		if _, fallbackErr := runGit(context.Background(), repoRoot, "init"); fallbackErr != nil {
+			t.Fatalf("git init: %v", err)
+		}
+		if _, fallbackErr := runGit(context.Background(), repoRoot, "branch", "-m", "main"); fallbackErr != nil {
+			t.Fatalf("git branch -m main fallback: %v", fallbackErr)
+		}
 	}
 	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
 		t.Fatalf("git config email: %v", err)

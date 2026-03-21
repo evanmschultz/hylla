@@ -87,6 +87,9 @@ func TestMCP_BranchScopedIngest_PreservesRepoRef(t *testing.T) {
 	}
 	workspace := t.TempDir()
 	repoDir := cloneFixtureRepoInto(t, ctx, sourceRepo, filepath.Join(workspace, "hylla-fixture-go"))
+	if err := ensureLocalBranch(ctx, repoDir, fixtureBranch); err != nil {
+		t.Fatalf("ensure cloned fixture branch %s: %v", fixtureBranch, err)
+	}
 
 	if err := gitCheckout(ctx, repoDir, "main"); err != nil {
 		t.Fatalf("checkout main: %v", err)
@@ -132,8 +135,11 @@ func TestMCP_BranchScopedIngest_PreservesRepoRef(t *testing.T) {
 	}
 	branchRef.Branch = fixtureBranch
 	branchRef.ArtifactID = mainRef.ArtifactID
+	if err := gitCheckout(ctx, repoDir, "main"); err != nil {
+		t.Fatalf("checkout main before branch ingest: %v", err)
+	}
 	if err := ingestFixtureRepo(ctx, server, "local", repoDir, branchRef); err != nil {
-		t.Fatalf("ingest branch: %v", err)
+		t.Fatalf("ingest branch from main checkout: %v", err)
 	}
 
 	metadataQuery := fmt.Sprintf(`{
@@ -227,6 +233,136 @@ func TestMCP_BranchScopedIngest_PreservesRepoRef(t *testing.T) {
 	}
 	if !foundMain || !foundBranch {
 		t.Fatalf("expected artifact.list to include %q and %q, got %+v", mainRef.String(), branchRef.String(), listResponse.Artifacts)
+	}
+}
+
+// TestMCP_BranchScopedIngest_ExplicitBranchFromMainCheckout verifies explicit branch ingest materializes branch content even when the local checkout remains on main.
+func TestMCP_BranchScopedIngest_ExplicitBranchFromMainCheckout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping branch-scope integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+	t.Setenv(testutil.DgraphReuseEnv, "false")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+
+	_, addr := testutil.StartDgraphContainer(t, dgraphImageMulti)
+	schemaPath := filepath.Join("..", "..", "resources", "schema", "dgraph_v25.dql")
+	schema, err := dgraphstore.LoadSchemaFile(schemaPath)
+	if err != nil {
+		t.Fatalf("load schema: %v", err)
+	}
+
+	config := core.DefaultConfig()
+	config.Ingest.EnrichmentMode = core.EnrichmentModeStructuralOnly
+	config.MCP.DefaultGraph = "local"
+	strict := true
+	config.MCP.StrictGraphRef = &strict
+	disable := false
+	config.MCP.DiscoverRepoGraph = &disable
+	config.MCP.DiscoverLocalGraphs = &disable
+	config.Graphs = core.GraphRegistry{
+		"local": {Backend: "dgraph", Addr: addr},
+	}
+
+	server, err := newMCPServer(&stubLogger{}, nil, config, schema, GlobalOptions{})
+	if err != nil {
+		t.Fatalf("new MCP server: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := server.close(); err != nil {
+			t.Logf("close mcp server resources: %v", err)
+		}
+	})
+
+	sourceRepo := testutil.FixtureRepoPath(t, "hylla-fixture-go")
+	const fixtureBranch = "fixture/branch-scope"
+	if err := ensureLocalBranch(ctx, sourceRepo, fixtureBranch); err != nil {
+		t.Fatalf("ensure local fixture branch %s: %v", fixtureBranch, err)
+	}
+	workspace := t.TempDir()
+	repoDir := cloneFixtureRepoInto(t, ctx, sourceRepo, filepath.Join(workspace, "hylla-fixture-go"))
+
+	if err := gitCheckout(ctx, repoDir, "main"); err != nil {
+		t.Fatalf("checkout main: %v", err)
+	}
+	mainRef, err := repoRefForFixture(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("main repo ref: %v", err)
+	}
+	mainRef.Branch = "main"
+	if err := ingestFixtureRepo(ctx, server, "local", repoDir, mainRef); err != nil {
+		t.Fatalf("ingest main branch: %v", err)
+	}
+
+	branchHead, err := gitRevParse(ctx, repoDir, "origin/"+fixtureBranch)
+	if err != nil {
+		t.Fatalf("rev-parse origin/%s: %v", fixtureBranch, err)
+	}
+	branchHead = strings.TrimSpace(branchHead)
+	if branchHead == "" {
+		t.Fatalf("expected branch head for %s", fixtureBranch)
+	}
+
+	branchRef := core.ArtifactRef{ArtifactID: mainRef.ArtifactID, Branch: fixtureBranch}
+	if err := ingestFixtureRepoWithBranchOverride(ctx, server, "local", repoDir, branchRef); err != nil {
+		t.Fatalf("ingest branch from main checkout: %v", err)
+	}
+
+	branchOnlyBlockID := fmt.Sprintf("%s/pkg/beta/BranchScopeGreeting", mainRef.ArtifactID)
+	featureBranchQuery := fmt.Sprintf(`{
+  blocks(func: eq(id, %q), first: 1) @filter(eq(artifact_id, %q) AND eq(branch, %q)) {
+    id
+    branch
+    artifact_ref
+  }
+}`, branchOnlyBlockID, mainRef.ArtifactID, fixtureBranch)
+	var featureBlocks struct {
+		Blocks []struct {
+			ID          string `json:"id"`
+			Branch      string `json:"branch"`
+			ArtifactRef string `json:"artifact_ref"`
+		} `json:"blocks"`
+	}
+	if err := runDQLQuery(ctx, server, "local", featureBranchQuery, &featureBlocks); err != nil {
+		t.Fatalf("query explicit branch block: %v", err)
+	}
+	if len(featureBlocks.Blocks) != 1 || featureBlocks.Blocks[0].ID != branchOnlyBlockID {
+		t.Fatalf("expected branch-only block on %s from explicit branch ingest, got %+v", fixtureBranch, featureBlocks.Blocks)
+	}
+
+	metadataQuery := fmt.Sprintf(`{
+  repos(func: eq(artifact_ref, %q), first: 1) @filter(type(artifact.Metadata)) {
+    artifact_ref
+    branch
+    current_snapshot
+    ingest_snapshot
+    last_structural_commit
+  }
+}`, branchRef.String())
+	var metadata struct {
+		Repos []struct {
+			ArtifactRef          string `json:"artifact_ref"`
+			Branch               string `json:"branch"`
+			CurrentSnapshot      int64  `json:"current_snapshot"`
+			IngestSnapshot       int64  `json:"ingest_snapshot"`
+			LastStructuralCommit string `json:"last_structural_commit"`
+		} `json:"repos"`
+	}
+	if err := runDQLQuery(ctx, server, "local", metadataQuery, &metadata); err != nil {
+		t.Fatalf("query explicit branch metadata: %v", err)
+	}
+	if len(metadata.Repos) != 1 {
+		t.Fatalf("expected one explicit branch metadata row, got %+v", metadata.Repos)
+	}
+	if strings.TrimSpace(metadata.Repos[0].LastStructuralCommit) != branchHead {
+		t.Fatalf("last_structural_commit = %q, want %q", metadata.Repos[0].LastStructuralCommit, branchHead)
+	}
+	if metadata.Repos[0].IngestSnapshot <= 0 {
+		t.Fatalf("expected positive ingest snapshot for explicit branch ingest, got %+v", metadata.Repos[0])
 	}
 }
 
@@ -484,6 +620,34 @@ func ingestFixtureRepo(ctx context.Context, server *mcpServer, graphRef string, 
 		EnrichmentMode: core.EnrichmentModeStructuralOnly,
 		GraphRef:       graphRef,
 	})
+}
+
+// ingestFixtureRepoWithBranchOverride runs a structural-only ingest for one explicit branch while leaving the working checkout unchanged.
+func ingestFixtureRepoWithBranchOverride(ctx context.Context, server *mcpServer, graphRef string, repoDir string, repoRef core.ArtifactRef) error {
+	if server == nil {
+		return fmt.Errorf("mcp server is nil")
+	}
+	graph, err := server.registry.selectGraph(graphRef)
+	if err != nil {
+		return err
+	}
+	state := &taskState{manager: newTaskManager(server.logger), id: graphRef + "-branch"}
+	return server.runIngest(ctx, state, graph, ingestArgs{
+		SourceDir:      repoDir,
+		ArtifactID:     repoRef.ArtifactID,
+		Branch:         repoRef.Branch,
+		EnrichmentMode: core.EnrichmentModeStructuralOnly,
+		GraphRef:       graphRef,
+	})
+}
+
+// gitRevParse resolves one revision in a fixture checkout.
+func gitRevParse(ctx context.Context, repoDir string, rev string) (string, error) {
+	output, err := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", rev).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse %s: %w (%s)", rev, err, string(output))
+	}
+	return string(output), nil
 }
 
 // repoRefForFixture builds a repo ref from module path + git branch, falling back to the repo dir name.

@@ -19,6 +19,20 @@ func resolveRequestedRef(ref string, version string) string {
 	return strings.TrimSpace(version)
 }
 
+// resolveCheckoutTargetRef selects the revision that must control the checked-out tree.
+func resolveCheckoutTargetRef(requestedRef string, explicitBranch string, explicitCommit string, persistedRef string) string {
+	if commit := strings.TrimSpace(explicitCommit); commit != "" {
+		return commit
+	}
+	if ref := strings.TrimSpace(requestedRef); ref != "" {
+		return ref
+	}
+	if branch := strings.TrimSpace(explicitBranch); branch != "" && !strings.EqualFold(branch, "HEAD") {
+		return branch
+	}
+	return strings.TrimSpace(persistedRef)
+}
+
 // defaultArtifactRef picks a ref when interactive selection is disabled.
 func defaultArtifactRef(latestRelease string, latestTag string) string {
 	latestRelease = strings.TrimSpace(latestRelease)

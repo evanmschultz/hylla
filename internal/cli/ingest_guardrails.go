@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ports"
 )
 
 // ensureCleanWorktree fails when git reports uncommitted changes.
@@ -128,6 +129,32 @@ func duplicateCommitRefreshSnapshot(metadata core.ArtifactMetadata, mode string,
 		}
 	}
 	return 0, false
+}
+
+// verifyExplicitBranchStructuralCommit ensures explicit branch ingests persist the resolved structural target commit.
+func verifyExplicitBranchStructuralCommit(ctx context.Context, storage ports.StoragePort, artifactRef core.ArtifactRef, explicitBranch string, currentCommit string) error {
+	if storage == nil {
+		return fmt.Errorf("storage is nil")
+	}
+	if branch := strings.TrimSpace(explicitBranch); branch == "" || strings.EqualFold(branch, "HEAD") {
+		return nil
+	}
+	currentCommit = strings.TrimSpace(currentCommit)
+	if currentCommit == "" {
+		return fmt.Errorf("current commit is empty")
+	}
+	metadata, ok, err := storage.LoadArtifactMetadata(ctx, artifactRef)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("artifact metadata missing for explicit branch %s", artifactRef.String())
+	}
+	if !metadataHasStructuralCommit(metadata, currentCommit) {
+		got := strings.TrimSpace(metadata.LastStructuralCommit)
+		return fmt.Errorf("explicit branch ingest metadata commit mismatch for %s: got %s want %s", artifactRef.String(), got, currentCommit)
+	}
+	return nil
 }
 
 // resumeSnapshotForIncompleteFullEnrichment reports whether one commit should resume enrichment instead of failing duplicate-ingest guardrails.

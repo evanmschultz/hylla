@@ -15,6 +15,39 @@ import (
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
+// cliDiscardLogger implements ports.Logger without emitting logs.
+type cliDiscardLogger struct{}
+
+// Debug drops one debug log message.
+func (cliDiscardLogger) Debug(string, ...any) {}
+
+// Info drops one info log message.
+func (cliDiscardLogger) Info(string, ...any) {}
+
+// Warn drops one warning log message.
+func (cliDiscardLogger) Warn(string, ...any) {}
+
+// Error drops one error log message.
+func (cliDiscardLogger) Error(string, ...any) {}
+
+// With returns the same discard logger for chained logging.
+func (cliDiscardLogger) With(...any) ports.Logger { return cliDiscardLogger{} }
+
+// SetLevel is a no-op for the discard logger.
+func (cliDiscardLogger) SetLevel(ports.LogLevel) {}
+
+// SetReportTimestamp is a no-op for the discard logger.
+func (cliDiscardLogger) SetReportTimestamp(bool) {}
+
+// SetReportCaller is a no-op for the discard logger.
+func (cliDiscardLogger) SetReportCaller(bool) {}
+
+// SetTimeFormat is a no-op for the discard logger.
+func (cliDiscardLogger) SetTimeFormat(string) {}
+
+// SetPrefix is a no-op for the discard logger.
+func (cliDiscardLogger) SetPrefix(string) {}
+
 // repoDeleteAuditCheck captures one backend audit bucket and its remaining node count.
 type repoDeleteAuditCheck struct {
 	label string
@@ -109,6 +142,19 @@ func copyBranchSnapshot(ctx context.Context, storage ports.StoragePort, addr str
 		return err
 	}
 	return nil
+}
+
+// rollbackBootstrappedBranch removes a newly copied branch when later ingest steps fail.
+func rollbackBootstrappedBranch(ctx context.Context, storage ports.StoragePort, addr string, logger ports.Logger, repoRef core.ArtifactRef) error {
+	if logger == nil {
+		logger = cliDiscardLogger{}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	} else {
+		ctx = context.WithoutCancel(ctx)
+	}
+	return deleteRepoBranch(ctx, storage, addr, logger, repoRef.ArtifactID, repoRef.Branch)
 }
 
 // deleteRepo removes all ingested branches and the repo index for one repo.

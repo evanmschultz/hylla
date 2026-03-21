@@ -117,6 +117,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if requestedRef == "" && source.State.Ref != "" {
 		requestedRef = source.State.Ref
 	}
+	checkoutTargetRef := resolveCheckoutTargetRef(requestedRef, options.Branch, options.Commit, source.State.Ref)
 
 	latestRelease := ""
 	if remoteSource {
@@ -142,7 +143,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	}
 
 	if remoteSource {
-		if requestedRef == "" {
+		if checkoutTargetRef == "" {
 			if !versioned {
 				if options.Interactive {
 					selected, err := promptCommitSelection()
@@ -162,17 +163,19 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			} else {
 				requestedRef = defaultArtifactRef(latestRelease, latestSemver)
 			}
-		} else if options.Interactive && versioned && latestRelease != "" && latestRelease != requestedRef {
+			checkoutTargetRef = resolveCheckoutTargetRef(requestedRef, options.Branch, options.Commit, source.State.Ref)
+		} else if options.Interactive && versioned && latestRelease != "" && requestedRef != "" && latestRelease != requestedRef {
 			useLatest, err := promptUseLatestRelease(latestRelease, requestedRef)
 			if err != nil {
 				return err
 			}
 			if useLatest {
 				requestedRef = latestRelease
+				checkoutTargetRef = resolveCheckoutTargetRef(requestedRef, options.Branch, options.Commit, source.State.Ref)
 			}
 		}
-		if requestedRef != "" {
-			checkedCommit, err := checkoutRepoRef(repoRoot, requestedRef)
+		if checkoutTargetRef != "" {
+			checkedCommit, err := checkoutRepoRef(repoRoot, checkoutTargetRef)
 			if err != nil {
 				return err
 			}
@@ -218,8 +221,8 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			inspectLogger = inspectLogger.With(fields...)
 		}
 	}
-	if requestedRef != "" {
-		if err := updateTempArtifactState(source.TempDir, source.State, artifactID, requestedRef, options.Commit); err != nil {
+	if checkoutTargetRef != "" {
+		if err := updateTempArtifactState(source.TempDir, source.State, artifactID, checkoutTargetRef, options.Commit); err != nil {
 			return err
 		}
 	}
@@ -258,6 +261,15 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if inspectLogger != nil {
 		inspectLogger = inspectLogger.With("artifact_ref", artifactRef.String())
 	}
+	rollbackBootstrappedBranchOnFailure := false
+	defer func() {
+		if success || !rollbackBootstrappedBranchOnFailure {
+			return
+		}
+		if err := rollbackBootstrappedBranch(ctx, storage, target.Addr, inspectLogger, artifactRef); err != nil && inspectLogger != nil {
+			inspectLogger.Warn("rollback bootstrapped branch after inspect failure", "artifact_ref", artifactRef.String(), "err", err)
+		}
+	}()
 	metadata, metadataExists, err := storage.LoadArtifactMetadata(ctx, artifactRef)
 	if err != nil {
 		return err
@@ -274,6 +286,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		return err
 	}
 	if bootstrapResult.Applied {
+		rollbackBootstrappedBranchOnFailure = true
 		metadata, metadataExists, err = storage.LoadArtifactMetadata(ctx, artifactRef)
 		if err != nil {
 			return err
@@ -295,6 +308,9 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 				"base_commit", bootstrapResult.BaseCommit,
 				"exact_commit_copy", bootstrapResult.ExactCommitCopy,
 			)
+			if err := verifyExplicitBranchStructuralCommit(ctx, storage, artifactRef, options.Branch, commit); err != nil {
+				return err
+			}
 			success = true
 			return nil
 		}
@@ -375,6 +391,9 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			"latest_release", versionInfo.LatestRelease,
 			"latest_tag", versionInfo.LatestTag,
 		)
+		if err := verifyExplicitBranchStructuralCommit(ctx, storage, artifactRef, options.Branch, commit); err != nil {
+			return err
+		}
 		success = true
 		return nil
 	}
@@ -503,6 +522,9 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		ModuleVersion:        versionInfo.ModuleVersion,
 		GitDescribe:          versionInfo.GitDescribe,
 	}); err != nil {
+		return err
+	}
+	if err := verifyExplicitBranchStructuralCommit(ctx, storage, artifactRef, options.Branch, commit); err != nil {
 		return err
 	}
 	inspectLogger.Info("inspect ingest complete", "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
