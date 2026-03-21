@@ -14,6 +14,8 @@ import (
 type Service interface {
 	// Config returns the resolved configuration.
 	Config() core.Config
+	// WorkspaceLogs returns workspace/application log streams rendered in the process pane.
+	WorkspaceLogs() []WorkspaceLog
 	// GraphList returns selectable graph targets for explorer and setup flows.
 	GraphList(ctx context.Context) ([]GraphOption, error)
 	// ListDgraphContainers returns status for running Dgraph containers.
@@ -102,6 +104,20 @@ type LogBuffer interface {
 	ConsumeChanged() bool
 }
 
+// WorkspaceLog describes one workspace/application log stream.
+type WorkspaceLog struct {
+	// ID identifies the workspace log row in the process pane.
+	ID string
+	// Title is the user-facing label for the log row.
+	Title string
+	// Status reports the current lifecycle state for the log source.
+	Status string
+	// LogFilePath points at the persisted log file when one is configured.
+	LogFilePath string
+	// Logs exposes the live in-memory log snapshot for viewport rendering.
+	Logs LogBuffer
+}
+
 // GraphOption describes a selectable graph target.
 type GraphOption struct {
 	Name    string
@@ -144,7 +160,9 @@ type MCPInstance struct {
 	GraphRefs  []string
 	StartedAt  time.Time
 	Status     string
-	Logs       LogBuffer
+	// LogFilePath points at the persisted log file for this MCP process when available.
+	LogFilePath string
+	Logs        LogBuffer
 }
 
 // MCPChatRequest captures a graph chat request routed through MCP tool calls.
@@ -217,8 +235,10 @@ type InspectInstance struct {
 	Title     string
 	StartedAt time.Time
 	Status    string
-	Logs      LogBuffer
-	Done      <-chan error
+	// LogFilePath points at the persisted log file for this ingest process when available.
+	LogFilePath string
+	Logs        LogBuffer
+	Done        <-chan error
 }
 
 // RepoVersionOptions capture version metadata for GitHub source ingest prompts.

@@ -22,6 +22,7 @@ var (
 	keyCtrlKHome        = key.NewBinding(key.WithKeys("ctrl+k"), key.WithHelp("ctrl+k", "home"))
 	keyManage           = key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "manage"))
 	keyKill             = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "close/stop/dismiss"))
+	keyWorkspaceLogs    = key.NewBinding(key.WithKeys("L"), key.WithHelp("L", "workspace logs"))
 	keyExplorerActions  = key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "actions"))
 	keyExplorerSettings = key.NewBinding(key.WithKeys("ctrl+o"), key.WithHelp("ctrl+o", "settings"))
 	keyExplorerBack     = key.NewBinding(key.WithKeys("["), key.WithHelp("[", "back results"))
@@ -56,4 +57,12 @@ func matchesHelpKey(msg tea.KeyMsg) bool {
 // matchesHomeKey reports whether a key should open the home/command modal.
 func matchesHomeKey(msg tea.KeyMsg) bool {
 	return msg.String() == "ctrl+k"
+}
+
+// matchesWorkspaceLogsKey reports whether a key should jump directly to workspace logs.
+func matchesWorkspaceLogsKey(msg tea.KeyMsg) bool {
+	if key.Matches(msg, keyWorkspaceLogs) {
+		return true
+	}
+	return len(msg.Runes) == 1 && msg.Runes[0] == 'L'
 }

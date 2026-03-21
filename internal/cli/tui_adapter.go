@@ -143,6 +143,8 @@ type tuiSession struct {
 	inspectRuns        []*inspectInstance
 	nextInspectID      int
 	graphAddrOverrides map[string]string
+	workspaceLogs      logSource
+	workspaceLogPath   string
 }
 
 // inspectInstance tracks a running inspect job.
@@ -228,8 +230,108 @@ func newTUIService(runner *Runner) *tuiService {
 			graphAddrOverrides: map[string]string{},
 		},
 	}
+	service.attachWorkspaceLogger()
 	service.attachRuntimeMCPInstances()
 	return service
+}
+
+// attachWorkspaceLogger mirrors runner logs into a workspace-visible in-memory buffer.
+func (s *tuiService) attachWorkspaceLogger() {
+	if s == nil || s.session == nil || s.runner == nil || s.runner.logger == nil {
+		return
+	}
+	mirrorLogs := newLogBuffer(4000)
+	mirror := logger.New(mirrorLogs)
+	mirror.SetProcessLogStyles()
+	mirror.SetColorProfile(termenv.ColorProfile())
+	if err := ApplyLogLevel(mirror, s.runner.config.CLI.LogLevel); err != nil {
+		s.runner.logger.Warn("tui workspace log mirror level apply failed", "err", err)
+	}
+	s.runner.logger = newTeeLogger(s.runner.logger, mirror)
+	s.session.workspaceLogPath = strings.TrimSpace(s.runner.config.CLI.LogFile)
+	if s.session.workspaceLogPath != "" {
+		s.session.workspaceLogs = newCompositeLogBuffer(
+			newFileLogBuffer(tuiMCPAttachLogTailBytes, s.session.workspaceLogPath),
+			mirrorLogs,
+		)
+	} else {
+		s.session.workspaceLogs = mirrorLogs
+	}
+	s.runner.logger.Info("tui workspace logging attached", "log_file", s.session.workspaceLogPath)
+}
+
+// WorkspaceLogs returns workspace/application logs rendered in the process sidebar.
+func (s *tuiService) WorkspaceLogs() []tui.WorkspaceLog {
+	if s == nil || s.session == nil || s.session.workspaceLogs == nil {
+		return nil
+	}
+	return []tui.WorkspaceLog{{
+		ID:          "workspace",
+		Title:       "Workspace logs",
+		Status:      "running",
+		LogFilePath: strings.TrimSpace(s.session.workspaceLogPath),
+		Logs:        s.session.workspaceLogs,
+	}}
+}
+
+// managedProcessLogPath resolves one per-process log file path when file logging is enabled.
+func (s *tuiService) managedProcessLogPath(processID string) string {
+	if s == nil || s.runner == nil {
+		return ""
+	}
+	logFilePath := strings.TrimSpace(s.runner.config.CLI.LogFile)
+	if logFilePath == "" {
+		return ""
+	}
+	resolved, err := resolveProcessLogFilePath(logFilePath, processID)
+	if err != nil {
+		s.logWarn("tui process log path resolution failed", "process_id", processID, "log_file", logFilePath, "err", err)
+		return logFilePath
+	}
+	return resolved
+}
+
+// externalProcessLogPaths returns the preferred log file candidates for externally managed rows.
+func (s *tuiService) externalProcessLogPaths(processID string) []string {
+	if s == nil || s.runner == nil {
+		return nil
+	}
+	logFilePath := strings.TrimSpace(s.runner.config.CLI.LogFile)
+	if logFilePath == "" {
+		return nil
+	}
+	paths := make([]string, 0, 2)
+	processLogPath, err := resolveProcessLogFilePath(logFilePath, processID)
+	if err != nil {
+		s.logWarn("tui external process log path resolution failed", "process_id", processID, "log_file", logFilePath, "err", err)
+	} else {
+		paths = append(paths, processLogPath)
+	}
+	resolved, err := resolveLogFilePath(logFilePath)
+	if err != nil {
+		s.logWarn("tui aggregate log path resolution failed", "process_id", processID, "log_file", logFilePath, "err", err)
+		if len(paths) == 0 {
+			return []string{logFilePath}
+		}
+		return paths
+	}
+	return append(paths, resolved)
+}
+
+// externalProcessLogPath resolves the best available log file path for externally managed rows.
+func (s *tuiService) externalProcessLogPath(processID string) string {
+	paths := s.externalProcessLogPaths(processID)
+	if len(paths) == 0 {
+		return ""
+	}
+	for _, path := range paths {
+		if _, err := os.Stat(path); err == nil {
+			return path
+		} else if !errors.Is(err, os.ErrNotExist) {
+			s.logWarn("tui external process log path stat failed", "process_id", processID, "path", path, "err", err)
+		}
+	}
+	return paths[len(paths)-1]
 }
 
 // attachRuntimeMCPInstances attaches reachable runtime-managed MCP entries started by other processes.
@@ -284,10 +386,7 @@ func (s *tuiService) attachRuntimeMCPInstances() {
 		} else {
 			startedAt = startedAt.UTC()
 		}
-		logs := newLogBuffer(2000)
-		if err := seedLogBufferFromFileTail(logs, s.runner.config.CLI.LogFile, tuiMCPAttachLogTailBytes); err != nil {
-			s.logWarn("tui mcp runtime attach log bootstrap failed", "err", err, "log_file", s.runner.config.CLI.LogFile)
-		}
+		logPaths := s.externalProcessLogPaths(instanceID)
 		s.session.mcpInstances = append(s.session.mcpInstances, &mcpInstance{
 			ID:         instanceID,
 			Managed:    false,
@@ -295,10 +394,11 @@ func (s *tuiService) attachRuntimeMCPInstances() {
 			ListenAddr: listenAddr,
 			Endpoint:   endpoint,
 			StartedAt:  startedAt,
-			Logs:       logs,
+			Logs:       newFileLogBuffer(tuiMCPAttachLogTailBytes, logPaths...),
 			PID:        entry.PID,
 			StatusHint: "running",
 		})
+		s.logInfo("tui mcp runtime attach succeeded", "instance_id", instanceID, "listen_addr", listenAddr, "endpoint", endpoint, "log_file", s.externalProcessLogPath(instanceID))
 	}
 	s.session.nextMCPID = maxMCPInstanceNumericID(s.session.mcpInstances)
 }
@@ -416,14 +516,32 @@ func (s *tuiService) logWarn(message string, kv ...any) {
 	s.runner.logger.Warn(message, kv...)
 }
 
+// logError emits an error log when the runner logger is configured.
+func (s *tuiService) logError(message string, kv ...any) {
+	if s == nil || s.runner == nil || s.runner.logger == nil {
+		return
+	}
+	s.runner.logger.Error(message, kv...)
+}
+
 // Debug emits a debug log line for TUI screen-level instrumentation.
 func (s *tuiService) Debug(message string, kv ...any) {
 	s.logDebug(message, kv...)
 }
 
+// Info emits an info log line for TUI screen-level instrumentation.
+func (s *tuiService) Info(message string, kv ...any) {
+	s.logInfo(message, kv...)
+}
+
 // Warn emits a warning log line for TUI screen-level instrumentation.
 func (s *tuiService) Warn(message string, kv ...any) {
 	s.logWarn(message, kv...)
+}
+
+// Error emits an error log line for TUI screen-level instrumentation.
+func (s *tuiService) Error(message string, kv ...any) {
+	s.logError(message, kv...)
 }
 
 // Config returns the resolved configuration.
@@ -895,13 +1013,14 @@ func (s *tuiService) StartMCP(ctx context.Context, opts tui.MCPOptions) (*tui.MC
 	s.syncMCPRuntimeAndClientConfig()
 	s.logInfo("tui mcp started", "instance_id", instanceID, "listen_addr", runtime.listenAddr, "endpoint", runtime.endpoint, "graph_refs", instance.Options.GraphRefs)
 	return &tui.MCPInstance{
-		ID:         instance.ID,
-		ListenAddr: instance.ListenAddr,
-		Endpoint:   instance.Endpoint,
-		GraphRefs:  append([]string{}, instance.Options.GraphRefs...),
-		StartedAt:  instance.StartedAt,
-		Status:     instance.status(),
-		Logs:       instance.Logs,
+		ID:          instance.ID,
+		ListenAddr:  instance.ListenAddr,
+		Endpoint:    instance.Endpoint,
+		GraphRefs:   append([]string{}, instance.Options.GraphRefs...),
+		StartedAt:   instance.StartedAt,
+		Status:      instance.status(),
+		LogFilePath: s.managedProcessLogPath(instance.ID),
+		Logs:        instance.Logs,
 	}, nil
 }
 
@@ -998,14 +1117,19 @@ func (s *tuiService) MCPInstances() []tui.MCPInstance {
 		if instance == nil {
 			continue
 		}
+		logFilePath := s.managedProcessLogPath(instance.ID)
+		if !instance.Managed {
+			logFilePath = s.externalProcessLogPath(instance.ID)
+		}
 		instances = append(instances, tui.MCPInstance{
-			ID:         instance.ID,
-			ListenAddr: instance.ListenAddr,
-			Endpoint:   instance.Endpoint,
-			GraphRefs:  append([]string{}, instance.Options.GraphRefs...),
-			StartedAt:  instance.StartedAt,
-			Status:     instance.status(),
-			Logs:       instance.Logs,
+			ID:          instance.ID,
+			ListenAddr:  instance.ListenAddr,
+			Endpoint:    instance.Endpoint,
+			GraphRefs:   append([]string{}, instance.Options.GraphRefs...),
+			StartedAt:   instance.StartedAt,
+			Status:      instance.status(),
+			LogFilePath: logFilePath,
+			Logs:        instance.Logs,
 		})
 	}
 	return instances
@@ -3518,12 +3642,13 @@ func (s *tuiService) InspectInstances() []tui.InspectInstance {
 			continue
 		}
 		instances = append(instances, tui.InspectInstance{
-			ID:        instance.ID,
-			Title:     instance.titleValue(),
-			StartedAt: instance.StartedAt,
-			Status:    instance.statusValue(),
-			Logs:      instance.Logs,
-			Done:      instance.Done,
+			ID:          instance.ID,
+			Title:       instance.titleValue(),
+			StartedAt:   instance.StartedAt,
+			Status:      instance.statusValue(),
+			LogFilePath: s.managedProcessLogPath(instance.ID),
+			Logs:        instance.Logs,
+			Done:        instance.Done,
 		})
 	}
 	return instances
@@ -3544,7 +3669,7 @@ func (s *tuiService) StartInspect(ctx context.Context, plan tui.InspectPlan) (*t
 	if err != nil {
 		return nil, err
 	}
-	return toTUIInspectInstance(instance), nil
+	return s.toTUIInspectInstance(instance), nil
 }
 
 // startInspectRun launches one single-revision ingest job and registers it in the TUI process list.
@@ -3766,7 +3891,7 @@ func (s *tuiService) StartInspectBatch(ctx context.Context, plan tui.InspectPlan
 		finalErr := s.finishBatchInspect(parent, batchLog, launchFailures)
 		done <- finalErr
 	}()
-	return toTUIInspectInstance(parent), nil
+	return s.toTUIInspectInstance(parent), nil
 }
 
 // batchInspectChildConcurrency returns the active child-ingest limit for one batch parent.
@@ -3957,17 +4082,18 @@ func (s *tuiService) newInspectProcessLogger(instanceID string, aggregate io.Wri
 }
 
 // toTUIInspectInstance converts one internal ingest process into the TUI-facing process row.
-func toTUIInspectInstance(instance *inspectInstance) *tui.InspectInstance {
-	if instance == nil {
+func (s *tuiService) toTUIInspectInstance(instance *inspectInstance) *tui.InspectInstance {
+	if s == nil || instance == nil {
 		return nil
 	}
 	return &tui.InspectInstance{
-		ID:        instance.ID,
-		Title:     instance.titleValue(),
-		StartedAt: instance.StartedAt,
-		Status:    instance.statusValue(),
-		Logs:      instance.Logs,
-		Done:      instance.Done,
+		ID:          instance.ID,
+		Title:       instance.titleValue(),
+		StartedAt:   instance.StartedAt,
+		Status:      instance.statusValue(),
+		LogFilePath: s.managedProcessLogPath(instance.ID),
+		Logs:        instance.Logs,
+		Done:        instance.Done,
 	}
 }
 
@@ -5518,6 +5644,17 @@ func invokeExplorerTool(
 	})
 }
 
+// wrapExplorerError logs one explorer failure with structured context and returns a wrapped error.
+func (s *tuiService) wrapExplorerError(operation string, err error, keyvals ...any) error {
+	if err == nil {
+		return nil
+	}
+	fields := append([]any{}, keyvals...)
+	fields = append(fields, "err", err)
+	s.logWarn("tui explorer "+strings.TrimSpace(operation)+" failed", fields...)
+	return fmt.Errorf("explorer %s: %w", strings.TrimSpace(operation), err)
+}
+
 // appendUniqueStrings appends unique, trimmed strings in first-seen order.
 func appendUniqueStrings(values []string, next []string) []string {
 	seen := map[string]struct{}{}
@@ -5559,8 +5696,8 @@ func (s *tuiService) SearchGraph(ctx context.Context, req tui.SearchRequest) (tu
 	if s == nil || s.runner == nil {
 		return tui.SearchResponse{}, fmt.Errorf("tui service is not initialized")
 	}
-	s.logDebug(
-		"tui graph search requested",
+	s.logInfo(
+		"tui explorer search requested",
 		"graph_refs", req.GraphRefs,
 		"artifact_ref", req.ArtifactRef,
 		"branch", req.Branch,
@@ -5570,31 +5707,31 @@ func (s *tuiService) SearchGraph(ctx context.Context, req tui.SearchRequest) (tu
 	)
 	server, err := s.explorerMCPServer()
 	if err != nil {
-		return tui.SearchResponse{}, err
+		return tui.SearchResponse{}, s.wrapExplorerError("search", err, "graph_refs", req.GraphRefs)
 	}
 	graphRefs := normalizedGraphRefs(req.GraphRefs, s.runner.config.MCP.DefaultGraph)
 	if len(graphRefs) == 0 {
-		return tui.SearchResponse{}, fmt.Errorf("no graph refs available")
+		return tui.SearchResponse{}, s.wrapExplorerError("search", fmt.Errorf("no graph refs available"), "graph_refs", req.GraphRefs)
 	}
 	limit, err := normalizeLimit(req.Limit, 10, 50)
 	if err != nil {
-		return tui.SearchResponse{}, err
+		return tui.SearchResponse{}, s.wrapExplorerError("search", err, "graph_refs", graphRefs, "limit", req.Limit)
 	}
 	searchTypes, err := normalizeSearchTypes(req.SearchTypes, req.Query, req.QueryText, req.Vector)
 	if err != nil {
-		return tui.SearchResponse{}, err
+		return tui.SearchResponse{}, s.wrapExplorerError("search", err, "graph_refs", graphRefs, "search_types", req.SearchTypes)
 	}
 	nodeType := normalizeNodeType(req.NodeType, "block")
 	vectorField := ""
 	if containsString(searchTypes, string(searchSourceVector)) {
 		vectorField = normalizeEmbeddingField(req.Field)
 		if vectorField == "" {
-			return tui.SearchResponse{}, fmt.Errorf("field must be summary, content, or docstring")
+			return tui.SearchResponse{}, s.wrapExplorerError("search", fmt.Errorf("field must be summary, content, or docstring"), "graph_refs", graphRefs, "field", req.Field)
 		}
 	}
 	repoRef, err := parseScopedRepoRef(req.ArtifactRef, req.Branch)
 	if err != nil {
-		return tui.SearchResponse{}, err
+		return tui.SearchResponse{}, s.wrapExplorerError("search", err, "graph_refs", graphRefs, "artifact_ref", req.ArtifactRef, "branch", req.Branch)
 	}
 	response := tui.SearchResponse{
 		GraphRefs: append([]string{}, graphRefs...),
@@ -5638,11 +5775,11 @@ func (s *tuiService) SearchGraph(ctx context.Context, req tui.SearchRequest) (tu
 		}
 		callResult, callErr := invokeExplorerTool(ctx, "hylla.search", args, server.handleSearch)
 		if callErr != nil {
-			return tui.SearchResponse{}, callErr
+			return tui.SearchResponse{}, s.wrapExplorerError("search", callErr, "graph_ref", graphRef, "artifact_ref", repoRef.ArtifactID, "branch", repoRef.Branch)
 		}
 		var envelope searchEnvelope
 		if err := decodeExplorerToolResult(callResult, &envelope); err != nil {
-			return tui.SearchResponse{}, err
+			return tui.SearchResponse{}, s.wrapExplorerError("search", err, "graph_ref", graphRef, "artifact_ref", repoRef.ArtifactID, "branch", repoRef.Branch)
 		}
 		if len(envelope.Results) > 0 {
 			response.Results = append(response.Results, searchResultsToTUI(graphRef, envelope.Results)...)
@@ -5671,7 +5808,15 @@ func (s *tuiService) SearchGraph(ctx context.Context, req tui.SearchRequest) (tu
 		}
 	}
 	response.Search.KeywordFields = append([]string{}, keywordFields...)
-	s.logDebug("tui graph search completed", "graph_refs", graphRefs, "result_count", len(response.Results))
+	s.logInfo(
+		"tui explorer search completed",
+		"graph_refs", graphRefs,
+		"artifact_ref", response.Search.ArtifactRef,
+		"branch", response.Search.Branch,
+		"result_count", len(response.Results),
+		"deduped", response.Search.Deduped,
+		"sources", response.Search.Sources,
+	)
 	return response, nil
 }
 
@@ -5680,17 +5825,18 @@ func (s *tuiService) ArtifactList(ctx context.Context, req tui.ArtifactListReque
 	if s == nil || s.runner == nil {
 		return tui.ArtifactListResponse{}, fmt.Errorf("tui service is not initialized")
 	}
+	s.logInfo("tui explorer artifact list requested", "graph_refs", req.GraphRefs, "limit", req.Limit)
 	server, err := s.explorerMCPServer()
 	if err != nil {
-		return tui.ArtifactListResponse{}, err
+		return tui.ArtifactListResponse{}, s.wrapExplorerError("artifact list", err, "graph_refs", req.GraphRefs)
 	}
 	graphRefs := normalizedGraphRefs(req.GraphRefs, s.runner.config.MCP.DefaultGraph)
 	if len(graphRefs) == 0 {
-		return tui.ArtifactListResponse{}, fmt.Errorf("no graph refs available")
+		return tui.ArtifactListResponse{}, s.wrapExplorerError("artifact list", fmt.Errorf("no graph refs available"), "graph_refs", req.GraphRefs)
 	}
 	limit, err := normalizeLimit(req.Limit, 50, 200)
 	if err != nil {
-		return tui.ArtifactListResponse{}, err
+		return tui.ArtifactListResponse{}, s.wrapExplorerError("artifact list", err, "graph_refs", graphRefs, "limit", req.Limit)
 	}
 	response := tui.ArtifactListResponse{
 		GraphRefs: append([]string{}, graphRefs...),
@@ -5703,7 +5849,7 @@ func (s *tuiService) ArtifactList(ctx context.Context, req tui.ArtifactListReque
 			"limit":     limit,
 		}, server.handleRepoList)
 		if callErr != nil {
-			return tui.ArtifactListResponse{}, callErr
+			return tui.ArtifactListResponse{}, s.wrapExplorerError("artifact list", callErr, "graph_ref", graphRef, "limit", limit)
 		}
 		var payload struct {
 			GraphRef  string         `json:"graph_ref"`
@@ -5712,7 +5858,7 @@ func (s *tuiService) ArtifactList(ctx context.Context, req tui.ArtifactListReque
 			Artifacts []repoListItem `json:"artifacts"`
 		}
 		if err := decodeExplorerToolResult(callResult, &payload); err != nil {
-			return tui.ArtifactListResponse{}, err
+			return tui.ArtifactListResponse{}, s.wrapExplorerError("artifact list", err, "graph_ref", graphRef, "limit", limit)
 		}
 		if len(payload.Artifacts) > 0 {
 			merged = append(merged, artifactListItemsToTUI(graphRef, payload.Artifacts)...)
@@ -5739,6 +5885,7 @@ func (s *tuiService) ArtifactList(ctx context.Context, req tui.ArtifactListReque
 		return merged[i].Branch < merged[j].Branch
 	})
 	response.Artifacts = merged
+	s.logInfo("tui explorer artifact list completed", "graph_refs", graphRefs, "artifact_count", len(response.Artifacts), "response_count", response.Count)
 	return response, nil
 }
 
@@ -5747,17 +5894,18 @@ func (s *tuiService) ArtifactOverview(ctx context.Context, req tui.ArtifactOverv
 	if s == nil || s.runner == nil {
 		return tui.ArtifactOverviewResponse{}, fmt.Errorf("tui service is not initialized")
 	}
+	s.logInfo("tui explorer artifact overview requested", "graph_refs", req.Scope.GraphRefs, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "limit", req.Limit, "include_summary", req.IncludeSummary)
 	server, err := s.explorerMCPServer()
 	if err != nil {
-		return tui.ArtifactOverviewResponse{}, err
+		return tui.ArtifactOverviewResponse{}, s.wrapExplorerError("artifact overview", err, "graph_refs", req.Scope.GraphRefs, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch)
 	}
 	graphRef, err := singleExplorerGraphRef(req.Scope.GraphRefs, s.runner.config.MCP.DefaultGraph)
 	if err != nil {
-		return tui.ArtifactOverviewResponse{}, err
+		return tui.ArtifactOverviewResponse{}, s.wrapExplorerError("artifact overview", err, "graph_refs", req.Scope.GraphRefs, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch)
 	}
 	limit, err := normalizeLimit(req.Limit, 10, 50)
 	if err != nil {
-		return tui.ArtifactOverviewResponse{}, err
+		return tui.ArtifactOverviewResponse{}, s.wrapExplorerError("artifact overview", err, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "limit", req.Limit)
 	}
 	callResult, callErr := invokeExplorerTool(ctx, "hylla.artifact.overview", map[string]any{
 		"graph_ref":       graphRef,
@@ -5767,23 +5915,25 @@ func (s *tuiService) ArtifactOverview(ctx context.Context, req tui.ArtifactOverv
 		"include_summary": req.IncludeSummary,
 	}, server.handleRepoOverview)
 	if callErr != nil {
-		return tui.ArtifactOverviewResponse{}, callErr
+		return tui.ArtifactOverviewResponse{}, s.wrapExplorerError("artifact overview", callErr, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch)
 	}
 	var payload struct {
 		GraphRef string          `json:"graph_ref"`
 		Response json.RawMessage `json:"response"`
 	}
 	if err := decodeExplorerToolResult(callResult, &payload); err != nil {
-		return tui.ArtifactOverviewResponse{}, err
+		return tui.ArtifactOverviewResponse{}, s.wrapExplorerError("artifact overview", err, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch)
 	}
-	return tui.ArtifactOverviewResponse{
+	response := tui.ArtifactOverviewResponse{
 		GraphRef:       strings.TrimSpace(payload.GraphRef),
 		ArtifactRef:    strings.TrimSpace(req.Scope.ArtifactRef),
 		Branch:         strings.TrimSpace(req.Scope.Branch),
 		Limit:          limit,
 		IncludeSummary: req.IncludeSummary,
 		Response:       append(json.RawMessage{}, payload.Response...),
-	}, nil
+	}
+	s.logInfo("tui explorer artifact overview completed", "graph_ref", response.GraphRef, "artifact_ref", response.ArtifactRef, "branch", response.Branch, "response_bytes", len(response.Response))
+	return response, nil
 }
 
 // NodeFull returns one raw node expansion payload for a single selected graph.
@@ -5791,17 +5941,18 @@ func (s *tuiService) NodeFull(ctx context.Context, req tui.NodeFullRequest) (tui
 	if s == nil || s.runner == nil {
 		return tui.NodeFullResponse{}, fmt.Errorf("tui service is not initialized")
 	}
+	s.logInfo("tui explorer node full requested", "graph_refs", req.Scope.GraphRefs, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "traversal_scope", req.TraversalScope, "limit", req.Limit)
 	server, err := s.explorerMCPServer()
 	if err != nil {
-		return tui.NodeFullResponse{}, err
+		return tui.NodeFullResponse{}, s.wrapExplorerError("node full", err, "graph_refs", req.Scope.GraphRefs, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID)
 	}
 	graphRef, err := singleExplorerGraphRef(req.Scope.GraphRefs, s.runner.config.MCP.DefaultGraph)
 	if err != nil {
-		return tui.NodeFullResponse{}, err
+		return tui.NodeFullResponse{}, s.wrapExplorerError("node full", err, "graph_refs", req.Scope.GraphRefs, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID)
 	}
 	limit, err := normalizeLimit(req.Limit, 25, 50)
 	if err != nil {
-		return tui.NodeFullResponse{}, err
+		return tui.NodeFullResponse{}, s.wrapExplorerError("node full", err, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "limit", req.Limit)
 	}
 	callResult, callErr := invokeExplorerTool(ctx, "hylla.node.full", map[string]any{
 		"graph_ref":       graphRef,
@@ -5812,16 +5963,16 @@ func (s *tuiService) NodeFull(ctx context.Context, req tui.NodeFullRequest) (tui
 		"limit":           limit,
 	}, server.handleNodeFull)
 	if callErr != nil {
-		return tui.NodeFullResponse{}, callErr
+		return tui.NodeFullResponse{}, s.wrapExplorerError("node full", callErr, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID)
 	}
 	var payload struct {
 		GraphRef string          `json:"graph_ref"`
 		Response json.RawMessage `json:"response"`
 	}
 	if err := decodeExplorerToolResult(callResult, &payload); err != nil {
-		return tui.NodeFullResponse{}, err
+		return tui.NodeFullResponse{}, s.wrapExplorerError("node full", err, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID)
 	}
-	return tui.NodeFullResponse{
+	response := tui.NodeFullResponse{
 		GraphRef:       strings.TrimSpace(payload.GraphRef),
 		ArtifactRef:    strings.TrimSpace(req.Scope.ArtifactRef),
 		Branch:         strings.TrimSpace(req.Scope.Branch),
@@ -5829,7 +5980,9 @@ func (s *tuiService) NodeFull(ctx context.Context, req tui.NodeFullRequest) (tui
 		TraversalScope: strings.TrimSpace(req.TraversalScope),
 		Limit:          limit,
 		Response:       append(json.RawMessage{}, payload.Response...),
-	}, nil
+	}
+	s.logInfo("tui explorer node full completed", "graph_ref", response.GraphRef, "artifact_ref", response.ArtifactRef, "branch", response.Branch, "node_id", response.NodeID, "response_bytes", len(response.Response))
+	return response, nil
 }
 
 // RefsFind returns one flattened reference traversal for a single selected graph.
@@ -5837,17 +5990,18 @@ func (s *tuiService) RefsFind(ctx context.Context, req tui.RefsFindRequest) (tui
 	if s == nil || s.runner == nil {
 		return tui.RefsFindResponse{}, fmt.Errorf("tui service is not initialized")
 	}
+	s.logInfo("tui explorer refs requested", "graph_refs", req.Scope.GraphRefs, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "node_type", req.NodeType, "direction", req.Direction, "traversal_scope", req.TraversalScope, "limit", req.Limit)
 	server, err := s.explorerMCPServer()
 	if err != nil {
-		return tui.RefsFindResponse{}, err
+		return tui.RefsFindResponse{}, s.wrapExplorerError("refs", err, "graph_refs", req.Scope.GraphRefs, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID)
 	}
 	graphRef, err := singleExplorerGraphRef(req.Scope.GraphRefs, s.runner.config.MCP.DefaultGraph)
 	if err != nil {
-		return tui.RefsFindResponse{}, err
+		return tui.RefsFindResponse{}, s.wrapExplorerError("refs", err, "graph_refs", req.Scope.GraphRefs, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID)
 	}
 	limit, err := normalizeLimit(req.Limit, 20, 50)
 	if err != nil {
-		return tui.RefsFindResponse{}, err
+		return tui.RefsFindResponse{}, s.wrapExplorerError("refs", err, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "limit", req.Limit)
 	}
 	callResult, callErr := invokeExplorerTool(ctx, "hylla.refs.find", map[string]any{
 		"graph_ref":       graphRef,
@@ -5860,7 +6014,7 @@ func (s *tuiService) RefsFind(ctx context.Context, req tui.RefsFindRequest) (tui
 		"limit":           limit,
 	}, server.handleFindReferences)
 	if callErr != nil {
-		return tui.RefsFindResponse{}, callErr
+		return tui.RefsFindResponse{}, s.wrapExplorerError("refs", callErr, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "direction", req.Direction)
 	}
 	var payload struct {
 		GraphRef string           `json:"graph_ref"`
@@ -5870,13 +6024,13 @@ func (s *tuiService) RefsFind(ctx context.Context, req tui.RefsFindRequest) (tui
 		Response json.RawMessage  `json:"response"`
 	}
 	if err := decodeExplorerToolResult(callResult, &payload); err != nil {
-		return tui.RefsFindResponse{}, err
+		return tui.RefsFindResponse{}, s.wrapExplorerError("refs", err, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "direction", req.Direction)
 	}
 	results := make([]tui.ReferenceItem, 0, len(payload.Results))
 	for _, item := range payload.Results {
 		results = append(results, referenceItemToTUI(item))
 	}
-	return tui.RefsFindResponse{
+	response := tui.RefsFindResponse{
 		GraphRef:    strings.TrimSpace(payload.GraphRef),
 		ArtifactRef: strings.TrimSpace(req.Scope.ArtifactRef),
 		Branch:      strings.TrimSpace(req.Scope.Branch),
@@ -5889,7 +6043,9 @@ func (s *tuiService) RefsFind(ctx context.Context, req tui.RefsFindRequest) (tui
 			Duplicates: payload.Dedupe.Duplicates,
 		},
 		Response: append(json.RawMessage{}, payload.Response...),
-	}, nil
+	}
+	s.logInfo("tui explorer refs completed", "graph_ref", response.GraphRef, "artifact_ref", response.ArtifactRef, "branch", response.Branch, "node_id", response.NodeID, "result_count", len(response.Results), "deduped_unique", response.Dedupe.Unique)
+	return response, nil
 }
 
 // GraphNav returns one flattened graph traversal for a single selected graph.
@@ -5897,21 +6053,22 @@ func (s *tuiService) GraphNav(ctx context.Context, req tui.GraphNavRequest) (tui
 	if s == nil || s.runner == nil {
 		return tui.GraphNavResponse{}, fmt.Errorf("tui service is not initialized")
 	}
+	s.logInfo("tui explorer graph nav requested", "graph_refs", req.Scope.GraphRefs, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "edge", req.Edge, "direction", req.Direction, "traversal_scope", req.TraversalScope, "depth", req.Depth, "limit", req.Limit)
 	server, err := s.explorerMCPServer()
 	if err != nil {
-		return tui.GraphNavResponse{}, err
+		return tui.GraphNavResponse{}, s.wrapExplorerError("graph nav", err, "graph_refs", req.Scope.GraphRefs, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "edge", req.Edge)
 	}
 	graphRef, err := singleExplorerGraphRef(req.Scope.GraphRefs, s.runner.config.MCP.DefaultGraph)
 	if err != nil {
-		return tui.GraphNavResponse{}, err
+		return tui.GraphNavResponse{}, s.wrapExplorerError("graph nav", err, "graph_refs", req.Scope.GraphRefs, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "edge", req.Edge)
 	}
 	limit, err := normalizeLimit(req.Limit, 1, 50)
 	if err != nil {
-		return tui.GraphNavResponse{}, err
+		return tui.GraphNavResponse{}, s.wrapExplorerError("graph nav", err, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "edge", req.Edge, "limit", req.Limit)
 	}
 	depth, err := normalizeLimit(req.Depth, 1, server.guard.maxRecurseDepth)
 	if err != nil {
-		return tui.GraphNavResponse{}, err
+		return tui.GraphNavResponse{}, s.wrapExplorerError("graph nav", err, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "edge", req.Edge, "depth", req.Depth)
 	}
 	callResult, callErr := invokeExplorerTool(ctx, "hylla.graph.nav", map[string]any{
 		"graph_ref":       graphRef,
@@ -5925,7 +6082,7 @@ func (s *tuiService) GraphNav(ctx context.Context, req tui.GraphNavRequest) (tui
 		"limit":           limit,
 	}, server.handleGraphNav)
 	if callErr != nil {
-		return tui.GraphNavResponse{}, callErr
+		return tui.GraphNavResponse{}, s.wrapExplorerError("graph nav", callErr, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "edge", req.Edge, "direction", req.Direction)
 	}
 	var payload struct {
 		GraphRef string          `json:"graph_ref"`
@@ -5934,13 +6091,13 @@ func (s *tuiService) GraphNav(ctx context.Context, req tui.GraphNavRequest) (tui
 		Response json.RawMessage `json:"response"`
 	}
 	if err := decodeExplorerToolResult(callResult, &payload); err != nil {
-		return tui.GraphNavResponse{}, err
+		return tui.GraphNavResponse{}, s.wrapExplorerError("graph nav", err, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "edge", req.Edge, "direction", req.Direction)
 	}
 	results := make([]tui.GraphNavItem, 0, len(payload.Results))
 	for _, item := range payload.Results {
 		results = append(results, graphNavItemToTUI(item))
 	}
-	return tui.GraphNavResponse{
+	response := tui.GraphNavResponse{
 		GraphRef:       strings.TrimSpace(payload.GraphRef),
 		ArtifactRef:    strings.TrimSpace(req.Scope.ArtifactRef),
 		Branch:         strings.TrimSpace(req.Scope.Branch),
@@ -5957,7 +6114,9 @@ func (s *tuiService) GraphNav(ctx context.Context, req tui.GraphNavRequest) (tui
 			Duplicates: payload.Dedupe.Duplicates,
 		},
 		Response: append(json.RawMessage{}, payload.Response...),
-	}, nil
+	}
+	s.logInfo("tui explorer graph nav completed", "graph_ref", response.GraphRef, "artifact_ref", response.ArtifactRef, "branch", response.Branch, "node_id", response.NodeID, "edge", response.Edge, "direction", response.Direction, "result_count", len(response.Results), "deduped_unique", response.Dedupe.Unique)
+	return response, nil
 }
 
 // SearchContext runs a keyword-only search for chat context.

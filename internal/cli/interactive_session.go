@@ -185,7 +185,7 @@ type mcpInstance struct {
 	ListenAddr string                          // ListenAddr is the listening address.
 	Endpoint   string                          // Endpoint is the MCP endpoint path.
 	StartedAt  time.Time                       // StartedAt is when the server started.
-	Logs       *logBuffer                      // Logs captures server output.
+	Logs       logSource                       // Logs captures server output.
 	PID        int                             // PID records the owning process for runtime metadata.
 	StatusHint string                          // StatusHint stores externally reported lifecycle status.
 	logger     ports.Logger                    // logger emits log output.

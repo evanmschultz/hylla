@@ -66,6 +66,7 @@ func (s *stubLogBuffer) ConsumeChanged() bool {
 // stubService implements Service for unit tests.
 type stubService struct {
 	config              core.Config
+	workspaceLogs       []WorkspaceLog
 	dgraphContainers    []DgraphContainer
 	dgraphOptions       []GraphOption
 	mcpOptions          []GraphOption
@@ -110,6 +111,14 @@ func (s *stubService) Config() core.Config {
 		return core.Config{}
 	}
 	return s.config
+}
+
+// WorkspaceLogs returns stubbed workspace/application log streams.
+func (s *stubService) WorkspaceLogs() []WorkspaceLog {
+	if s == nil {
+		return nil
+	}
+	return s.workspaceLogs
 }
 
 // ListDgraphContainers returns stubbed container data.

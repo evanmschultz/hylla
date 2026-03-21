@@ -1158,6 +1158,102 @@ func TestTUIService_MCPInstances(t *testing.T) {
 	}
 }
 
+// TestNewTUIService_WorkspaceLogsMirror verifies runner logs are mirrored into a workspace-visible buffer.
+func TestNewTUIService_WorkspaceLogsMirror(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "hylla.log")
+	if err := os.WriteFile(logPath, []byte("interactive tui starting\n"), 0o600); err != nil {
+		t.Fatalf("write startup log: %v", err)
+	}
+	runner := &Runner{
+		config: core.Config{
+			CLI: core.CLIConfig{
+				LogFile:  logPath,
+				LogLevel: "debug",
+			},
+		},
+		logger: logger.New(io.Discard),
+	}
+	service := newTUIService(runner)
+	if runner.logger == nil {
+		t.Fatalf("expected runner logger to remain configured")
+	}
+
+	runner.logger.Info("workspace probe", "scope", "explorer")
+
+	workspaceLogs := service.WorkspaceLogs()
+	if len(workspaceLogs) != 1 {
+		t.Fatalf("workspace logs length = %d, want 1", len(workspaceLogs))
+	}
+	if workspaceLogs[0].LogFilePath != logPath {
+		t.Fatalf("workspace log file path = %q, want %q", workspaceLogs[0].LogFilePath, logPath)
+	}
+	if !strings.Contains(workspaceLogs[0].Logs.String(), "interactive tui starting") {
+		t.Fatalf("expected backfilled workspace startup content, got %q", workspaceLogs[0].Logs.String())
+	}
+	if !strings.Contains(workspaceLogs[0].Logs.String(), "workspace probe") {
+		t.Fatalf("expected mirrored workspace log content, got %q", workspaceLogs[0].Logs.String())
+	}
+	if !workspaceLogs[0].Logs.ConsumeChanged() {
+		t.Fatalf("expected initial workspace log load to report a change")
+	}
+	if err := os.WriteFile(logPath, []byte("interactive tui starting\nworkspace probe scope=explorer\ninspect child started\n"), 0o600); err != nil {
+		t.Fatalf("append workspace log file: %v", err)
+	}
+	if !workspaceLogs[0].Logs.ConsumeChanged() {
+		t.Fatalf("expected workspace logs to refresh after aggregate file growth")
+	}
+	if !strings.Contains(workspaceLogs[0].Logs.String(), "inspect child started") {
+		t.Fatalf("expected workspace logs to include file-backed growth, got %q", workspaceLogs[0].Logs.String())
+	}
+}
+
+// TestTUIService_ProcessInstancesIncludeLogFilePaths verifies process snapshots expose the persisted log file path.
+func TestTUIService_ProcessInstancesIncludeLogFilePaths(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "hylla.log")
+	service := newTUIService(&Runner{
+		config: core.Config{
+			CLI: core.CLIConfig{LogFile: logPath},
+		},
+	})
+	service.session.mcpInstances = []*mcpInstance{{
+		ID:         "mcp-01",
+		ListenAddr: ":8090",
+		Endpoint:   "/mcp",
+		Managed:    true,
+		Logs:       newLogBuffer(10),
+	}}
+	service.session.inspectRuns = []*inspectInstance{{
+		ID:    "inspect-01",
+		Title: "Inspect",
+		Logs:  newLogBuffer(10),
+		Done:  make(chan error, 1),
+	}}
+
+	mcpInstances := service.MCPInstances()
+	if len(mcpInstances) != 1 {
+		t.Fatalf("mcp instances length = %d, want 1", len(mcpInstances))
+	}
+	wantMCPPath, err := resolveProcessLogFilePath(logPath, "mcp-01")
+	if err != nil {
+		t.Fatalf("resolveProcessLogFilePath(mcp): %v", err)
+	}
+	if mcpInstances[0].LogFilePath != wantMCPPath {
+		t.Fatalf("mcp log file path = %q, want %q", mcpInstances[0].LogFilePath, wantMCPPath)
+	}
+
+	inspectInstances := service.InspectInstances()
+	if len(inspectInstances) != 1 {
+		t.Fatalf("inspect instances length = %d, want 1", len(inspectInstances))
+	}
+	wantInspectPath, err := resolveProcessLogFilePath(logPath, "inspect-01")
+	if err != nil {
+		t.Fatalf("resolveProcessLogFilePath(inspect): %v", err)
+	}
+	if inspectInstances[0].LogFilePath != wantInspectPath {
+		t.Fatalf("inspect log file path = %q, want %q", inspectInstances[0].LogFilePath, wantInspectPath)
+	}
+}
+
 // TestTUIService_StopMCP verifies MCP shutdown is dispatched by ID.
 func TestTUIService_StopMCP(t *testing.T) {
 	service := newTUIService(&Runner{config: core.Config{}})
@@ -2533,8 +2629,15 @@ func TestNewTUIService_AttachesReachableRuntimeMCPInstances(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		t.Fatalf("mkdir log path: %v", err)
 	}
-	if err := os.WriteFile(logPath, []byte("attach test log line\n"), 0o600); err != nil {
-		t.Fatalf("write log file: %v", err)
+	if err := os.WriteFile(logPath, []byte("aggregate log line\n"), 0o600); err != nil {
+		t.Fatalf("write aggregate log file: %v", err)
+	}
+	processLogPath, err := resolveProcessLogFilePath(logPath, "mcp-09")
+	if err != nil {
+		t.Fatalf("resolveProcessLogFilePath: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(processLogPath), 0o755); err != nil {
+		t.Fatalf("mkdir process log path: %v", err)
 	}
 	registryPath, err := mcpRuntimeRegistryPathForConfig(config)
 	if err != nil {
@@ -2608,8 +2711,33 @@ func TestNewTUIService_AttachesReachableRuntimeMCPInstances(t *testing.T) {
 	if instance.Logs == nil {
 		t.Fatalf("expected attached instance logs buffer")
 	}
+	if !strings.Contains(instance.Logs.String(), "aggregate log line") {
+		t.Fatalf("expected attached logs to bootstrap from aggregate log content, got %q", instance.Logs.String())
+	}
+	if !instance.Logs.ConsumeChanged() {
+		t.Fatalf("expected initial aggregate-backed log load to report a change")
+	}
+	if err := os.MkdirAll(filepath.Dir(processLogPath), 0o755); err != nil {
+		t.Fatalf("mkdir process log path: %v", err)
+	}
+	if err := os.WriteFile(processLogPath, []byte("attach test log line\nsecond runtime line\n"), 0o600); err != nil {
+		t.Fatalf("write process log file: %v", err)
+	}
+	if !instance.Logs.ConsumeChanged() {
+		t.Fatalf("expected file-backed attached logs to refresh after process log file appears")
+	}
 	if !strings.Contains(instance.Logs.String(), "attach test log line") {
 		t.Fatalf("expected attached logs to include file-backed content, got %q", instance.Logs.String())
+	}
+	if !strings.Contains(instance.Logs.String(), "second runtime line") {
+		t.Fatalf("expected attached logs to include refreshed content, got %q", instance.Logs.String())
+	}
+	mcpInstances := service.MCPInstances()
+	if len(mcpInstances) != 1 {
+		t.Fatalf("MCPInstances length = %d, want 1", len(mcpInstances))
+	}
+	if mcpInstances[0].LogFilePath != processLogPath {
+		t.Fatalf("attached mcp log file path = %q, want %q", mcpInstances[0].LogFilePath, processLogPath)
 	}
 	if service.session.nextMCPID != 9 {
 		t.Fatalf("nextMCPID = %d, want %d", service.session.nextMCPID, 9)

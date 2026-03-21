@@ -323,11 +323,12 @@ func (i chatListItem) FilterValue() string { return i.title }
 
 // processListItem models a process entry in the sidebar.
 type processListItem struct {
-	kind   string
-	id     string
-	title  string
-	status string
-	logs   LogBuffer
+	kind        string
+	id          string
+	title       string
+	status      string
+	logFilePath string
+	logs        LogBuffer
 }
 
 // Title returns the list item title.
@@ -430,7 +431,7 @@ type chatScreen struct {
 	stream           *chatStreamState
 	view             workspaceView
 	logView          viewport.Model
-	// activeProcessKind identifies the selected process type ("mcp" or "ingest").
+	// activeProcessKind identifies the selected process type ("workspace", "mcp", or "ingest").
 	activeProcessKind string
 	// activeProcessID identifies the selected process instance.
 	activeProcessID string
@@ -438,6 +439,8 @@ type chatScreen struct {
 	activeProcessTitle string
 	// activeProcessLogs points at the selected process log buffer.
 	activeProcessLogs LogBuffer
+	// activeProcessLogFile stores the selected process log file path when available.
+	activeProcessLogFile string
 	// rawProcessLogLines holds the selected process log snapshot split into lines.
 	rawProcessLogLines []string
 	// filteredProcessLogText contains the currently filtered logs shown in the viewport.
@@ -654,28 +657,28 @@ func (c *chatScreen) Help() string {
 	if c.view == workspaceViewProcessLogs {
 		switch c.focus {
 		case chatFocusChats, chatFocusProcesses:
-			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+			return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownMove, keyEnterSelect, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
 		default:
-			return renderHelpLine(c.width, keyUpDownScroll, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+			return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownScroll, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
 		}
 	}
 	if session := c.store.activeSession(); session != nil && session.Kind == chatKindGraphExplorer {
 		switch c.focus {
 		case chatFocusChats, chatFocusProcesses:
-			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+			return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
 		case chatFocusExplorerList:
-			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyExplorerTraverse, keyExplorerBack, keyExplorerFilter, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+			return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownMove, keyEnterSelect, keyExplorerTraverse, keyExplorerBack, keyExplorerFilter, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
 		case chatFocusExplorerDetail:
-			return renderHelpLine(c.width, keyUpDownScroll, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+			return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownScroll, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
 		default:
 			return renderHelpLine(c.width, keyEnterSend, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		}
 	}
 	switch c.focus {
 	case chatFocusChats, chatFocusProcesses:
-		return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+		return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
 	case chatFocusViewport:
-		return renderHelpLine(c.width, keyUpDownScroll, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+		return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownScroll, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
 	default:
 		return renderHelpLine(c.width, keyEnterSend, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 	}
@@ -694,6 +697,11 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		}
 		if cmd, handled := c.handleExplorerKey(msg); handled {
 			return c, cmd
+		}
+		if matchesWorkspaceLogsKey(msg) && c.focus != chatFocusInput && !c.logsFilterActive && !c.activeExplorerListFiltering() {
+			if c.showWorkspaceLogs() {
+				return c, nil
+			}
 		}
 		switch msg.String() {
 		case "tab":
@@ -1242,6 +1250,9 @@ func (c *chatScreen) processLogsStatusText() string {
 		"match " + c.logsMatchMode.String(),
 		fmt.Sprintf("lvls %d/6", c.logsLevelFilters.enabledCount()),
 	}
+	if logFilePath := strings.TrimSpace(c.activeProcessLogFile); logFilePath != "" {
+		parts = append(parts, "file "+shortCompactPathValue(logFilePath, 40))
+	}
 	if strings.TrimSpace(c.logsCopyStatus) != "" {
 		parts = append(parts, strings.TrimSpace(c.logsCopyStatus))
 	}
@@ -1469,17 +1480,38 @@ func (c *chatScreen) syncProcessList() {
 	if c.service == nil {
 		items = append(items, processListItem{title: "Unavailable", kind: "none", id: ""})
 	} else {
+		for _, workspaceLog := range c.service.WorkspaceLogs() {
+			if strings.TrimSpace(workspaceLog.ID) == "" {
+				continue
+			}
+			label := strings.TrimSpace(workspaceLog.Title)
+			if label == "" {
+				label = "Workspace logs"
+			}
+			if workspaceLog.Status != "" {
+				label = fmt.Sprintf("%s (%s)", label, workspaceLog.Status)
+			}
+			items = append(items, processListItem{
+				kind:        "workspace",
+				id:          strings.TrimSpace(workspaceLog.ID),
+				title:       label,
+				status:      strings.TrimSpace(workspaceLog.Status),
+				logFilePath: strings.TrimSpace(workspaceLog.LogFilePath),
+				logs:        workspaceLog.Logs,
+			})
+		}
 		for _, instance := range c.service.MCPInstances() {
 			label := fmt.Sprintf("MCP %s", instance.ID)
 			if instance.Status != "" {
 				label = fmt.Sprintf("%s (%s)", label, instance.Status)
 			}
 			items = append(items, processListItem{
-				kind:   "mcp",
-				id:     strings.TrimSpace(instance.ID),
-				title:  label,
-				status: strings.TrimSpace(instance.Status),
-				logs:   instance.Logs,
+				kind:        "mcp",
+				id:          strings.TrimSpace(instance.ID),
+				title:       label,
+				status:      strings.TrimSpace(instance.Status),
+				logFilePath: strings.TrimSpace(instance.LogFilePath),
+				logs:        instance.Logs,
 			})
 		}
 		for _, instance := range c.service.InspectInstances() {
@@ -1491,11 +1523,12 @@ func (c *chatScreen) syncProcessList() {
 				label = fmt.Sprintf("%s (%s)", label, instance.Status)
 			}
 			items = append(items, processListItem{
-				kind:   "ingest",
-				id:     strings.TrimSpace(instance.ID),
-				title:  label,
-				status: strings.TrimSpace(instance.Status),
-				logs:   instance.Logs,
+				kind:        "ingest",
+				id:          strings.TrimSpace(instance.ID),
+				title:       label,
+				status:      strings.TrimSpace(instance.Status),
+				logFilePath: strings.TrimSpace(instance.LogFilePath),
+				logs:        instance.Logs,
 			})
 		}
 	}
@@ -1540,6 +1573,7 @@ func (c *chatScreen) syncActiveProcessFromList() {
 	c.activeProcessKind = kind
 	c.activeProcessID = id
 	c.activeProcessTitle = strings.TrimSpace(item.title)
+	c.activeProcessLogFile = strings.TrimSpace(item.logFilePath)
 	c.activeProcessLogs = item.logs
 	if selectionChanged && c.activeProcessLogs != nil {
 		// Reload from the selected process snapshot immediately; the new buffer may
@@ -2403,6 +2437,7 @@ func (c *chatScreen) resetProcessLogsState() {
 	c.activeProcessKind = ""
 	c.activeProcessID = ""
 	c.activeProcessTitle = ""
+	c.activeProcessLogFile = ""
 	c.activeProcessLogs = nil
 	c.rawProcessLogLines = nil
 	c.filteredProcessLogText = ""
@@ -2447,6 +2482,45 @@ func (c *chatScreen) selectProcess(kind string, id string) {
 			return
 		}
 	}
+}
+
+// showWorkspaceLogs selects the workspace/application log row when available.
+func (c *chatScreen) showWorkspaceLogs() bool {
+	if c == nil {
+		return false
+	}
+	if !c.hasWorkspaceLogRow() {
+		return false
+	}
+	for _, item := range c.procList.Items() {
+		process, ok := item.(processListItem)
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(process.kind) != "workspace" || strings.TrimSpace(process.id) == "" {
+			continue
+		}
+		c.selectProcess(process.kind, process.id)
+		return true
+	}
+	return false
+}
+
+// hasWorkspaceLogRow reports whether the process list currently exposes workspace logs.
+func (c *chatScreen) hasWorkspaceLogRow() bool {
+	if c == nil {
+		return false
+	}
+	for _, item := range c.procList.Items() {
+		process, ok := item.(processListItem)
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(process.kind) == "workspace" && strings.TrimSpace(process.id) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // mainFooterInnerHeight returns the fixed content height for the lower pane.
@@ -3382,6 +3456,20 @@ func (c *chatScreen) beginExplorerRequest(session *chatSession, label string) {
 	session.PendingTrace = nil
 	session.PendingStreamed = false
 	session.PendingProgressLive = false
+	if session.Explorer != nil {
+		c.logInfo(
+			"tui explorer request started",
+			"session_id", session.ID,
+			"label", strings.TrimSpace(label),
+			"graph_ref", strings.TrimSpace(session.Explorer.activeGraphRef),
+			"search_mode", session.Explorer.searchMode.String(),
+			"list_mode", string(session.Explorer.listMode),
+			"artifact_ref", strings.TrimSpace(session.Explorer.artifactPin.ArtifactRef),
+			"branch", strings.TrimSpace(session.Explorer.artifactPin.Branch),
+		)
+	} else {
+		c.logInfo("tui explorer request started", "session_id", session.ID, "label", strings.TrimSpace(label))
+	}
 	c.syncLists()
 }
 
@@ -3402,25 +3490,32 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 	session.PendingProgressLive = false
 	c.syncLists()
 	if msg.Err != nil {
+		c.logError("tui explorer request failed", "session_id", msg.SessionID, "kind", string(msg.Kind), "err", msg.Err)
 		return openModalCmd(newErrorModal("Explorer request failed", []string{msg.Err.Error()}, "explorer-request"))
 	}
 	switch msg.Kind {
 	case explorerResponseArtifacts:
 		session.Explorer.setArtifacts(msg.Artifacts)
+		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "artifact_count", len(msg.Artifacts.Artifacts), "graph_refs", msg.Artifacts.GraphRefs)
 	case explorerResponseSearch:
 		session.Explorer.setSearchResults(msg.Search)
+		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "result_count", len(msg.Search.Results), "graph_refs", msg.Search.GraphRefs, "query_len", len(strings.TrimSpace(session.Explorer.lastQuery)))
 	case explorerResponseOverview:
 		session.Explorer.setOverview(msg.Overview)
 		c.setFocus(chatFocusExplorerDetail)
+		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "artifact_ref", strings.TrimSpace(msg.Overview.ArtifactRef), "branch", strings.TrimSpace(msg.Overview.Branch), "payload_bytes", len(msg.Overview.Response))
 	case explorerResponseNodeFull:
 		session.Explorer.setNodeFull(msg.NodeFull)
 		c.setFocus(chatFocusExplorerDetail)
+		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "node_id", strings.TrimSpace(msg.NodeFull.NodeID), "artifact_ref", strings.TrimSpace(msg.NodeFull.ArtifactRef), "payload_bytes", len(msg.NodeFull.Response))
 	case explorerResponseRefs:
 		session.Explorer.setReferences(msg.Refs)
 		c.setFocus(chatFocusExplorerList)
+		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "node_id", strings.TrimSpace(msg.Refs.NodeID), "result_count", len(msg.Refs.Results), "duplicates", msg.Refs.Dedupe.Duplicates)
 	case explorerResponseNav:
 		session.Explorer.setNavigation(msg.Nav)
 		c.setFocus(chatFocusExplorerList)
+		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "node_id", strings.TrimSpace(msg.Nav.NodeID), "result_count", len(msg.Nav.Results), "depth", msg.Nav.Depth)
 	}
 	c.syncComposerForSession(session)
 	c.ensureViewportForSession(session)
@@ -3590,8 +3685,21 @@ func (c *chatScreen) submitMessage() tea.Cmd {
 		explorer := session.Explorer
 		req, err := explorer.searchRequest(content)
 		if err != nil {
+			c.logWarn("tui explorer search rejected", "session_id", session.ID, "err", err)
 			return openModalCmd(newErrorModal("Explorer search unavailable", []string{err.Error()}, "explorer-search"))
 		}
+		c.logInfo(
+			"tui explorer search submitted",
+			"session_id", session.ID,
+			"query_len", len(content),
+			"graph_refs", req.GraphRefs,
+			"artifact_ref", strings.TrimSpace(req.ArtifactRef),
+			"branch", strings.TrimSpace(req.Branch),
+			"search_types", req.SearchTypes,
+			"fields", req.Fields,
+			"vector_field", strings.TrimSpace(req.Field),
+			"limit", req.Limit,
+		)
 		explorer.lastQuery = content
 		c.textarea.Reset()
 		c.syncComposerForSession(session)
@@ -4111,9 +4219,19 @@ type debugLogWriter interface {
 	Debug(message string, kv ...any)
 }
 
+// infoLogWriter captures optional info logging capabilities from the service adapter.
+type infoLogWriter interface {
+	Info(message string, kv ...any)
+}
+
 // warnLogWriter captures optional warning logging capabilities from the service adapter.
 type warnLogWriter interface {
 	Warn(message string, kv ...any)
+}
+
+// errorLogWriter captures optional error logging capabilities from the service adapter.
+type errorLogWriter interface {
+	Error(message string, kv ...any)
 }
 
 // logDebug writes a debug event when the TUI service supports it.
@@ -4128,6 +4246,18 @@ func (c *chatScreen) logDebug(message string, kv ...any) {
 	log.Debug(message, kv...)
 }
 
+// logInfo writes an info event when the TUI service supports it.
+func (c *chatScreen) logInfo(message string, kv ...any) {
+	if c == nil || c.service == nil {
+		return
+	}
+	log, ok := c.service.(infoLogWriter)
+	if !ok {
+		return
+	}
+	log.Info(message, kv...)
+}
+
 // logWarn writes a warning event when the TUI service supports it.
 func (c *chatScreen) logWarn(message string, kv ...any) {
 	if c == nil || c.service == nil {
@@ -4138,6 +4268,18 @@ func (c *chatScreen) logWarn(message string, kv ...any) {
 		return
 	}
 	log.Warn(message, kv...)
+}
+
+// logError writes an error event when the TUI service supports it.
+func (c *chatScreen) logError(message string, kv ...any) {
+	if c == nil || c.service == nil {
+		return
+	}
+	log, ok := c.service.(errorLogWriter)
+	if !ok {
+		return
+	}
+	log.Error(message, kv...)
 }
 
 func (c *chatScreen) ensureChatAuth(session *chatSession) error {

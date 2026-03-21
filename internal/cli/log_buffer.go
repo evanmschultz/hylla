@@ -6,6 +6,12 @@ import (
 	"sync"
 )
 
+// logSource exposes log content for interactive and TUI log viewers.
+type logSource interface {
+	String() string
+	ConsumeChanged() bool
+}
+
 // logBuffer captures log output for interactive views.
 type logBuffer struct {
 	mu       sync.Mutex

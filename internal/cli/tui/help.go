@@ -82,19 +82,22 @@ type helpSection struct {
 func helpSectionsForScreen(active screen) []helpSection {
 	switch current := active.(type) {
 	case *chatScreen:
+		withWorkspaceLogs := func(bindings ...key.Binding) []key.Binding {
+			return helpBindingsWithWorkspaceLogs(current, bindings...)
+		}
 		if current.view == workspaceViewProcessLogs {
 			return []helpSection{
 				{
 					title:    "Chats pane",
-					bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+					bindings: withWorkspaceLogs(keyUpDownMove, keyEnterSelect, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit),
 				},
 				{
 					title:    "Processes pane",
-					bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+					bindings: withWorkspaceLogs(keyUpDownMove, keyEnterSelect, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit),
 				},
 				{
 					title:    "Process logs",
-					bindings: []key.Binding{keyUpDownScroll, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+					bindings: withWorkspaceLogs(keyUpDownScroll, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit),
 				},
 			}
 		}
@@ -102,30 +105,30 @@ func helpSectionsForScreen(active screen) []helpSection {
 			return []helpSection{
 				{
 					title:    "Sidebar",
-					bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+					bindings: withWorkspaceLogs(keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit),
 				},
 				{
 					title:    "Explorer list",
-					bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyExplorerTraverse, keyExplorerBack, keyExplorerFilter, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+					bindings: withWorkspaceLogs(keyUpDownMove, keyEnterSelect, keyExplorerTraverse, keyExplorerBack, keyExplorerFilter, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit),
 				},
 				{
 					title:    "Explorer detail",
-					bindings: []key.Binding{keyUpDownScroll, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+					bindings: withWorkspaceLogs(keyUpDownScroll, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit),
 				},
 				{
 					title:    "Search footer",
-					bindings: []key.Binding{keyEnterSend, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+					bindings: []key.Binding{keyEnterSend, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
 				},
 			}
 		}
 		return []helpSection{
 			{
 				title:    "Sidebar",
-				bindings: []key.Binding{keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+				bindings: withWorkspaceLogs(keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit),
 			},
 			{
 				title:    "Conversation",
-				bindings: []key.Binding{keyUpDownScroll, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit},
+				bindings: withWorkspaceLogs(keyUpDownScroll, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit),
 			},
 			{
 				title:    "Composer",
@@ -169,6 +172,21 @@ func helpSectionsForScreen(active screen) []helpSection {
 			},
 		}
 	}
+}
+
+// helpBindingsWithWorkspaceLogs prepends the workspace-log shortcut when it is actionable.
+func helpBindingsWithWorkspaceLogs(current *chatScreen, bindings ...key.Binding) []key.Binding {
+	result := append([]key.Binding{}, bindings...)
+	if current == nil || !current.hasWorkspaceLogRow() {
+		return result
+	}
+	for _, binding := range result {
+		info := binding.Help()
+		if strings.TrimSpace(info.Key) == strings.TrimSpace(keyWorkspaceLogs.Help().Key) {
+			return result
+		}
+	}
+	return append([]key.Binding{keyWorkspaceLogs}, result...)
 }
 
 // withHelpBinding ensures the global help key appears in every shortcut list.

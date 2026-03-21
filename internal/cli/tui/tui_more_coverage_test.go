@@ -227,6 +227,95 @@ func TestChatScreen_ProcessLogsHeaderUsesSelectedTitle(t *testing.T) {
 	}
 }
 
+// TestChatScreen_ProcessLogsStatusShowsLogFile verifies the footer surfaces the persisted log file path.
+func TestChatScreen_ProcessLogsStatusShowsLogFile(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.workspaceLogs = []WorkspaceLog{{
+		ID:          "workspace",
+		Title:       "Workspace logs",
+		Status:      "running",
+		LogFilePath: "/tmp/hylla/logs/hylla.log",
+		Logs:        &stubLogBuffer{content: "INFO workspace boot"},
+	}}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.selectProcess("workspace", "workspace")
+
+	status := screen.processLogsStatusText()
+	if !strings.Contains(status, "file ") {
+		t.Fatalf("expected log file path in status, got %q", status)
+	}
+}
+
+// TestChatScreen_WorkspaceLogsShortcut verifies uppercase L jumps directly to workspace logs outside the composer.
+func TestChatScreen_WorkspaceLogsShortcut(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.workspaceLogs = []WorkspaceLog{{
+		ID:          "workspace",
+		Title:       "Workspace logs",
+		Status:      "running",
+		LogFilePath: "/tmp/hylla/logs/hylla.log",
+		Logs:        &stubLogBuffer{content: "INFO workspace boot"},
+	}}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+	screen.setFocus(chatFocusChats)
+
+	_, _ = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'L'}})
+
+	if screen.view != workspaceViewProcessLogs {
+		t.Fatalf("expected workspace process logs view")
+	}
+	if screen.activeProcessKind != "workspace" || screen.activeProcessID != "workspace" {
+		t.Fatalf("expected workspace logs selection, got kind=%q id=%q", screen.activeProcessKind, screen.activeProcessID)
+	}
+}
+
+// TestChatScreen_HelpIncludesWorkspaceLogsShortcut verifies the live footer help advertises the workspace-log shortcut when available.
+func TestChatScreen_HelpIncludesWorkspaceLogsShortcut(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.workspaceLogs = []WorkspaceLog{{
+		ID:          "workspace",
+		Title:       "Workspace logs",
+		Status:      "running",
+		LogFilePath: "/tmp/hylla/logs/hylla.log",
+		Logs:        &stubLogBuffer{content: "INFO workspace boot"},
+	}}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(220, 32)
+	screen.syncProcessList()
+	screen.setFocus(chatFocusChats)
+
+	if help := screen.Help(); !strings.Contains(help, "workspace logs") {
+		t.Fatalf("expected live help to include workspace logs shortcut, got %q", help)
+	}
+}
+
+// TestChatScreen_HelpOmitsWorkspaceLogsShortcutWhenUnavailable verifies footer and modal help do not advertise a no-op shortcut.
+func TestChatScreen_HelpOmitsWorkspaceLogsShortcutWhenUnavailable(t *testing.T) {
+	t.Parallel()
+	screen := newChatScreen(newStubServiceForTUI(t), newChatStore()).(*chatScreen)
+	screen.SetSize(220, 32)
+	screen.syncProcessList()
+	screen.setFocus(chatFocusChats)
+
+	if help := screen.Help(); strings.Contains(help, "workspace logs") {
+		t.Fatalf("did not expect live help to include workspace logs shortcut, got %q", help)
+	}
+	modal := newShortcutModal(screen)
+	if modal == nil {
+		t.Fatalf("expected shortcuts modal")
+	}
+	if body := strings.Join(modal.body, "\n"); strings.Contains(body, "workspace logs") {
+		t.Fatalf("did not expect shortcuts modal to include workspace logs, got %q", body)
+	}
+}
+
 // TestChatScreen_ProcessLogsFilterInput verifies logs mode renders and applies in-memory filter input.
 func TestChatScreen_ProcessLogsFilterInput(t *testing.T) {
 	t.Parallel()
