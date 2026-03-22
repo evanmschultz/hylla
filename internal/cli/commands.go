@@ -37,6 +37,8 @@ Run without arguments to launch the interactive menu.`,
 	)
 	registerGlobalFlags(root)
 	root.AddCommand(r.inspectCommand(ctx))
+	root.AddCommand(r.updateCommand(ctx))
+	root.AddCommand(r.updatePolicyCommand(ctx))
 	root.AddCommand(r.mcpCommand(ctx))
 	root.AddCommand(r.llmConfigCommand(ctx))
 	root.AddCommand(r.interactiveCommand(ctx))
@@ -61,6 +63,56 @@ Advanced flags override config values and inferred defaults. See docs/README_NOT
 		},
 	}
 	registerInspectFlags(cmd)
+	return cmd
+}
+
+// updateCommand builds the update subcommand.
+func (r *Runner) updateCommand(ctx context.Context) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "update",
+		Short: "Update already-ingested lineages",
+		Long: `Resolves current targets for one or more ingested lineages according to stored
+or inferred update policy, then reuses the inspect pipeline to apply any needed work.`,
+		Example: `  hylla update --all --dry-run
+  hylla update --artifact-ref github.com/charmbracelet/fang@main --dry-run
+  hylla update --artifact-ref github.com/charmbracelet/fang --branch main`,
+		GroupID:            "ingest",
+		DisableFlagParsing: true,
+		RunE: func(_ *cobra.Command, args []string) error {
+			return r.runUpdate(ctx, args)
+		},
+	}
+	registerUpdateFlags(cmd)
+	return cmd
+}
+
+// updatePolicyCommand builds the update-policy parent command.
+func (r *Runner) updatePolicyCommand(ctx context.Context) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "update-policy",
+		Short:   "Inspect or set lineage update policy",
+		Long:    "Shows or overrides the persisted lineage update policy used by `hylla update`.",
+		GroupID: "ingest",
+	}
+	showCmd := &cobra.Command{
+		Use:                "show",
+		Short:              "Show stored or inferred policy for one lineage",
+		DisableFlagParsing: true,
+		RunE: func(_ *cobra.Command, args []string) error {
+			return r.runUpdatePolicyShow(ctx, args)
+		},
+	}
+	registerUpdatePolicyShowFlags(showCmd)
+	setCmd := &cobra.Command{
+		Use:                "set",
+		Short:              "Persist explicit policy for one lineage",
+		DisableFlagParsing: true,
+		RunE: func(_ *cobra.Command, args []string) error {
+			return r.runUpdatePolicySet(ctx, args)
+		},
+	}
+	registerUpdatePolicySetFlags(setCmd)
+	cmd.AddCommand(showCmd, setCmd)
 	return cmd
 }
 
@@ -144,6 +196,39 @@ func registerInspectFlags(cmd *cobra.Command) {
 	cmd.Flags().String("summary-provider", "", "Advanced: override summary provider (registry key)")
 	cmd.Flags().String("summary-model", "", "Advanced: override summary model (default: config)")
 	cmd.Flags().String("embedding-model", "", "Advanced: override embedding model (default: config)")
+}
+
+// registerUpdateFlags registers update-specific flags for Cobra help output.
+func registerUpdateFlags(cmd *cobra.Command) {
+	cmd.Flags().Bool("all", false, "Update every ingested lineage in the selected graph")
+	cmd.Flags().String("artifact-ref", "", "Update one artifact lineage (artifact_id[@branch])")
+	cmd.Flags().String("branch", "", "Override the artifact branch when --artifact-ref omits it")
+	cmd.Flags().Bool("dry-run", false, "Preview update actions without executing them")
+	cmd.Flags().String("mode", "", "Filter by stable_release|floating_branch|pinned")
+	cmd.Flags().String("graph", "", "Select a graph registry key to update (dgraph only)")
+	cmd.Flags().String("dgraph-addr", "", "Dgraph gRPC address override")
+	cmd.Flags().Bool("only-outdated", false, "Hide rows that do not require new work")
+}
+
+// registerUpdatePolicyShowFlags registers update-policy show flags for Cobra help output.
+func registerUpdatePolicyShowFlags(cmd *cobra.Command) {
+	cmd.Flags().String("artifact-ref", "", "Show policy for artifact_id[@branch]")
+	cmd.Flags().String("branch", "", "Override the artifact branch when --artifact-ref omits it")
+	cmd.Flags().String("graph", "", "Select a graph registry key (dgraph only)")
+	cmd.Flags().String("dgraph-addr", "", "Dgraph gRPC address override")
+}
+
+// registerUpdatePolicySetFlags registers update-policy set flags for Cobra help output.
+func registerUpdatePolicySetFlags(cmd *cobra.Command) {
+	cmd.Flags().String("artifact-ref", "", "Set policy for artifact_id[@branch]")
+	cmd.Flags().String("branch", "", "Override the artifact branch when --artifact-ref omits it")
+	cmd.Flags().String("mode", "", "Set stable_release|floating_branch|pinned")
+	cmd.Flags().String("selector-kind", "", "Set release|version_tag|prerelease_tag|branch_head|commit")
+	cmd.Flags().String("selector-value", "", "Record the explicit selector payload")
+	cmd.Flags().String("tracked-branch", "", "Set the tracked branch for floating updates")
+	cmd.Flags().String("allow-prerelease", "", "Set true|false when prerelease tracking is allowed")
+	cmd.Flags().String("graph", "", "Select a graph registry key (dgraph only)")
+	cmd.Flags().String("dgraph-addr", "", "Dgraph gRPC address override")
 }
 
 // registerMCPFlags registers MCP server flags for Cobra help output.

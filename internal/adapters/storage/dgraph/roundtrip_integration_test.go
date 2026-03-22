@@ -31,13 +31,20 @@ func TestStorage_RoundTrip_MetadataStructuralAndEnrichment(t *testing.T) {
 	}
 
 	metadata := core.ArtifactMetadata{
-		SourceID:             "github.com/acme/source",
-		SourceKind:           core.SourceKindGitRepo,
-		SourceURL:            "https://github.com/acme/mod.git",
-		ArtifactRef:          ref,
-		ArtifactKind:         core.ArtifactKindGoModule,
-		Language:             core.LanguageGo,
-		ArtifactSubpath:      ".",
+		SourceID:        "github.com/acme/source",
+		SourceKind:      core.SourceKindGitRepo,
+		SourceURL:       "https://github.com/acme/mod.git",
+		ArtifactRef:     ref,
+		ArtifactKind:    core.ArtifactKindGoModule,
+		Language:        core.LanguageGo,
+		ArtifactSubpath: ".",
+		UpdatePolicy: &core.ArtifactUpdatePolicy{
+			Mode:            core.ArtifactUpdateModeStableRelease,
+			SelectorKind:    core.ArtifactUpdateSelectorKindVersionTag,
+			SelectorValue:   "v0.3.0",
+			TrackedBranch:   ref.Branch,
+			AllowPrerelease: false,
+		},
 		CurrentSnapshot:      versionThree,
 		SnapshotLedger:       []core.SnapshotEntry{{VersionInt: versionOne, Commit: "c1", Timestamp: now.Unix()}, {VersionInt: versionThree, Commit: "c3", Timestamp: now.Add(time.Minute).Unix()}},
 		IngestSnapshot:       versionThree,
@@ -109,6 +116,9 @@ func TestStorage_RoundTrip_MetadataStructuralAndEnrichment(t *testing.T) {
 	}
 	if len(loadedMetadata.SnapshotDescriptors) != 2 {
 		t.Fatalf("expected snapshot descriptors to round-trip, got %#v", loadedMetadata.SnapshotDescriptors)
+	}
+	if loadedMetadata.UpdatePolicy == nil || loadedMetadata.UpdatePolicy.Mode != core.ArtifactUpdateModeStableRelease {
+		t.Fatalf("expected update policy to round-trip, got %#v", loadedMetadata.UpdatePolicy)
 	}
 
 	loadedIndex, ok, err := storage.LoadArtifactIndex(ctx, ref.ArtifactID)
@@ -262,12 +272,18 @@ func TestStorage_UpsertArtifactMetadata_ClearsOptionalFields(t *testing.T) {
 	ref := core.ArtifactRef{ArtifactID: "github.com/acme/mod", Branch: "main"}
 	now := time.Date(2026, 3, 20, 0, 0, 0, 0, time.UTC)
 	metadata := core.ArtifactMetadata{
-		SourceID:             "github.com/acme/source",
-		SourceKind:           core.SourceKindGitRepo,
-		SourceURL:            "https://github.com/acme/mod.git",
-		ArtifactRef:          ref,
-		ArtifactKind:         core.ArtifactKindGoModule,
-		Language:             core.LanguageGo,
+		SourceID:     "github.com/acme/source",
+		SourceKind:   core.SourceKindGitRepo,
+		SourceURL:    "https://github.com/acme/mod.git",
+		ArtifactRef:  ref,
+		ArtifactKind: core.ArtifactKindGoModule,
+		Language:     core.LanguageGo,
+		UpdatePolicy: &core.ArtifactUpdatePolicy{
+			Mode:          core.ArtifactUpdateModeFloatingBranch,
+			SelectorKind:  core.ArtifactUpdateSelectorKindBranchHead,
+			SelectorValue: "main",
+			TrackedBranch: "main",
+		},
 		CurrentSnapshot:      1,
 		IngestSnapshot:       1,
 		LastStructuralCommit: "c1",
@@ -290,6 +306,7 @@ func TestStorage_UpsertArtifactMetadata_ClearsOptionalFields(t *testing.T) {
 	metadata.EmbeddingModel = ""
 	metadata.EnrichmentMode = ""
 	metadata.EnrichmentEndedAt = time.Time{}
+	metadata.UpdatePolicy = nil
 	if err := storage.UpsertArtifactMetadata(ctx, metadata); err != nil {
 		t.Fatalf("UpsertArtifactMetadata(clear): %v", err)
 	}
@@ -312,6 +329,9 @@ func TestStorage_UpsertArtifactMetadata_ClearsOptionalFields(t *testing.T) {
 	}
 	if !loaded.EnrichmentEndedAt.IsZero() {
 		t.Fatalf("expected enrichment_ended_at to clear, got %v", loaded.EnrichmentEndedAt)
+	}
+	if loaded.UpdatePolicy != nil {
+		t.Fatalf("expected update_policy to clear, got %#v", loaded.UpdatePolicy)
 	}
 }
 

@@ -148,6 +148,15 @@ func gitLatestSemverTagForRepoID(ctx context.Context, repoRoot string, repoID st
 	return latestSemverTagForRepoIDFromList(strings.Split(listing, "\n"), repoID), nil
 }
 
+// gitLatestStableSemverTagForRepoID returns the latest stable semver tag matching one artifact identity.
+func gitLatestStableSemverTagForRepoID(ctx context.Context, repoRoot string, repoID string) (string, error) {
+	listing, err := runGit(ctx, repoRoot, "tag", "--list")
+	if err != nil {
+		return "", err
+	}
+	return latestStableSemverTagForRepoIDFromList(strings.Split(listing, "\n"), repoID), nil
+}
+
 // gitCommitTime returns the commit timestamp in UTC.
 func gitCommitTime(ctx context.Context, repoRoot string, commit string) (time.Time, error) {
 	stamp, err := runGit(ctx, repoRoot, "show", "-s", "--format=%ct", commit)
@@ -217,6 +226,31 @@ func latestSemverTagForRepoIDFromList(tags []string, repoID string) string {
 		}
 		parsed, ok := parseSemverTag(raw)
 		if !ok || !tagMatchesRepoID(parsed, prefix) {
+			continue
+		}
+		if !found || semverCompare(parsed, best) > 0 || (semverCompare(parsed, best) == 0 && parsed.Raw > best.Raw) {
+			best = parsed
+			found = true
+		}
+	}
+	if !found {
+		return ""
+	}
+	return best.Raw
+}
+
+// latestStableSemverTagForRepoIDFromList selects the highest stable semver tag matching one artifact identity.
+func latestStableSemverTagForRepoIDFromList(tags []string, repoID string) string {
+	prefix := moduleTagPrefix(repoID)
+	var best semverParts
+	var found bool
+	for _, raw := range tags {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		parsed, ok := parseSemverTag(raw)
+		if !ok || !tagMatchesRepoID(parsed, prefix) || !isStableSemverParts(parsed) {
 			continue
 		}
 		if !found || semverCompare(parsed, best) > 0 || (semverCompare(parsed, best) == 0 && parsed.Raw > best.Raw) {
@@ -433,6 +467,20 @@ func semverCompare(a semverParts, b semverParts) int {
 		return -1
 	}
 	return 0
+}
+
+// isStableSemverTag reports whether a tag is one exact stable semver tag.
+func isStableSemverTag(tag string) bool {
+	parsed, ok := parseSemverTag(tag)
+	if !ok {
+		return false
+	}
+	return isStableSemverParts(parsed)
+}
+
+// isStableSemverParts reports whether parsed semver parts describe a stable tag.
+func isStableSemverParts(tag semverParts) bool {
+	return strings.TrimSpace(tag.Pre) == ""
 }
 
 // compareInts compares integers, returning 1 if a>b, -1 if a<b.

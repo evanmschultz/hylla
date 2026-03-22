@@ -59,7 +59,7 @@ func (w *workScreen) SetSize(width, height int) {
 }
 
 func (w *workScreen) Help() string {
-	return renderHelpLine(0, keyEscBack, keyCtrlCQuit)
+	return renderHelpLine(0, keyCtrlCQuit)
 }
 
 func (w *workScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
@@ -90,6 +90,21 @@ func (w *workScreen) View() string {
 		return screenFrameStyle().Render(line)
 	}
 	return screenFrameStyle().Render(titleStyle().Render(w.title) + "\n\n" + line)
+}
+
+// HandleBack consumes Esc so in-flight work cannot be popped out from under its completion path.
+func (w *workScreen) HandleBack() (tea.Cmd, bool) {
+	if w == nil {
+		return nil, false
+	}
+	if !w.finished {
+		return openModalCmd(newErrorModal(
+			"Task running",
+			[]string{"Wait for the current task to finish."},
+			"work-running",
+		)), true
+	}
+	return nil, true
 }
 
 // pollDone consumes the async work result once available.

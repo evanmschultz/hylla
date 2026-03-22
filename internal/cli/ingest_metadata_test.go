@@ -18,6 +18,7 @@ func TestUpdateRepoIngestMetadata(t *testing.T) {
 	}
 	entry := core.SnapshotEntry{VersionInt: 2, Commit: "abc123"}
 	meta, err := updateRepoIngestMetadata(context.Background(), storage, repoRef, repoIngestUpdate{
+		UpdatePolicy:         &core.ArtifactUpdatePolicy{Mode: core.ArtifactUpdateModeStableRelease, SelectorKind: core.ArtifactUpdateSelectorKindVersionTag, SelectorValue: "v1.2.3"},
 		Snapshot:             2,
 		LedgerEntry:          &entry,
 		LastStructuralCommit: "abc123",
@@ -58,6 +59,9 @@ func TestUpdateRepoIngestMetadata(t *testing.T) {
 	}
 	if storage.upsertRepoMetadata.GitDescribe != "v1.2.3-1-gabc1234" {
 		t.Fatalf("expected git describe to be stored")
+	}
+	if storage.upsertRepoMetadata.UpdatePolicy == nil || storage.upsertRepoMetadata.UpdatePolicy.Mode != core.ArtifactUpdateModeStableRelease {
+		t.Fatalf("expected update policy to be stored, got %+v", storage.upsertRepoMetadata.UpdatePolicy)
 	}
 }
 

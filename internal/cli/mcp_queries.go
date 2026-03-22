@@ -237,6 +237,41 @@ func buildRepoListMetadataQuery(limit int) string {
     ingest_snapshot
     latest_tag
     latest_release
+    source_url
+    artifact_subpath
+    target_commit
+    last_processed_commit
+    last_processed_tag
+    last_structural_commit
+    module_version
+    git_describe
+    update_policy
+    enrichment_status
+    summary_available
+    processed_at
+  }
+}`, limit)
+}
+
+// buildRepoUpdateMetadataQuery builds a metadata-only DQL query for update selection.
+func buildRepoUpdateMetadataQuery(limit int) string {
+	return fmt.Sprintf(`{
+  repos(func: type(artifact.Metadata), first: %d) {
+    artifact_ref
+    branch
+    current_snapshot
+    ingest_snapshot
+    latest_tag
+    latest_release
+    source_url
+    artifact_subpath
+    target_commit
+    last_processed_commit
+    last_processed_tag
+    last_structural_commit
+    module_version
+    git_describe
+    update_policy
     enrichment_status
     summary_available
     processed_at
@@ -273,6 +308,11 @@ func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int,
     ingest_snapshot
     ingest_snapshot_ledger
     snapshot_descriptors
+    source_url
+    artifact_subpath
+    target_commit
+    last_processed_commit
+    last_processed_tag
     last_structural_commit
     last_embedding_commit
     last_enrichment_commit
@@ -280,6 +320,7 @@ func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int,
     latest_release
     module_version
     git_describe
+    update_policy
     enrichment_mode
     summary_available
     embedding_mode

@@ -72,6 +72,12 @@ type Service interface {
 	DeleteRepoBranch(ctx context.Context, repoID string, branch string) error
 	// DeleteRepo removes all ingested data for one artifact across every branch lineage.
 	DeleteRepo(ctx context.Context, repoID string) error
+	// UpdateArtifactOptions returns selectable ingested lineages for the TUI update flow.
+	UpdateArtifactOptions(ctx context.Context) ([]UpdateArtifactOption, error)
+	// UpdateArtifacts executes one batch update for the selected ingested lineages.
+	UpdateArtifacts(ctx context.Context, req UpdateArtifactsRequest) error
+	// SetUpdatePolicy persists one explicit update policy selection for an ingested lineage.
+	SetUpdatePolicy(ctx context.Context, req UpdatePolicyRequest) error
 	// LLMConfigReport returns the resolved LLM config report.
 	LLMConfigReport(ctx context.Context) (string, error)
 	// SearchContext runs a keyword search for chat context.
@@ -552,6 +558,42 @@ type GraphNavResponse struct {
 type KnownGitHubRepoOption struct {
 	Input   string // Input is the source value populated when the picker row is selected.
 	Display string // Display is the rendered suggestion label.
+}
+
+// UpdatePolicyRequest captures one TUI policy adoption or edit request.
+type UpdatePolicyRequest struct {
+	// ArtifactRef identifies the stored lineage whose policy should change.
+	ArtifactRef string
+	// Mode selects stable_release|floating_branch|pinned.
+	Mode string
+}
+
+// UpdateArtifactOption captures one selectable ingested lineage for the TUI update picker.
+type UpdateArtifactOption struct {
+	// ArtifactRef identifies the stored lineage to update.
+	ArtifactRef string
+	// Display is the rendered picker label.
+	Display string
+	// Branch records the branch stored on the lineage when one is available.
+	Branch string
+	// Mode reports the effective update mode rendered in the picker.
+	Mode string
+	// ActionClass reports the resolved work class for the lineage.
+	ActionClass string
+	// Reason explains why the lineage is or is not actionable.
+	Reason string
+	// RequestedRef records the next ref the update flow would request.
+	RequestedRef string
+	// TargetCommit records the commit hash that the update flow would target.
+	TargetCommit string
+	// Selectable reports whether the row can be entered or selected.
+	Selectable bool
+}
+
+// UpdateArtifactsRequest captures one batch update request from the TUI.
+type UpdateArtifactsRequest struct {
+	// ArtifactRefs identifies the selected lineages to update.
+	ArtifactRefs []string
 }
 
 // RepoDeleteOption captures one artifact row for the TUI delete picker.

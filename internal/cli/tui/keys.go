@@ -14,6 +14,7 @@ var (
 	keyEnterNext        = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "next"))
 	keyEnterSend        = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "send"))
 	keySpaceToggle      = key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "toggle"))
+	keyUpdatePolicy     = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "policy"))
 	keyTabNext          = key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "next pane"))
 	keyShiftTabPrev     = key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "prev pane"))
 	keyEscBack          = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back"))

@@ -36,6 +36,8 @@ type vhsCase struct {
 	SkipFirstRunSentinel bool
 	// MCPListenAddr overrides the default TUI MCP listen address injected into tapes.
 	MCPListenAddr string
+	// SeedInspectSourceDir runs one local inspect before the TUI starts so update flows have a lineage to render.
+	SeedInspectSourceDir bool
 }
 
 // tempDgraph tracks a temporary Docker Dgraph instance for VHS coverage.
@@ -130,6 +132,29 @@ func TestTUIVHS_RuntimeCoverage(t *testing.T) {
 	})
 }
 
+// TestTUIVHS_UpdateCoverage captures the update manager and in-screen policy adoption flow.
+func TestTUIVHS_UpdateCoverage(t *testing.T) {
+	container, err := startTempDgraphContainer()
+	if err != nil {
+		t.Skipf("skip update VHS coverage: %v", err)
+	}
+	t.Cleanup(container.cleanup)
+	runVHSCase(t, vhsCase{
+		Name:                 "update_coverage",
+		TapeTemplate:         "update_coverage.tape",
+		ConfigTOML:           vhsConfigTOML(container.GRPCAddr),
+		SeedInspectSourceDir: true,
+		ExpectedShots: []string{
+			"01-home-modal.png",
+			"02-update-screen.png",
+			"03-update-policy-modal.png",
+			"04-update-policy-work-screen.png",
+			"05-update-policy-saved-modal.png",
+			"06-update-screen-refreshed.png",
+		},
+	})
+}
+
 // runVHSCase builds hylla, materializes a tape, and asserts expected screenshots.
 func runVHSCase(t *testing.T, tc vhsCase) {
 	t.Helper()
@@ -178,6 +203,11 @@ func runVHSCase(t *testing.T, tc vhsCase) {
 	} else {
 		if err := os.WriteFile(firstRunSentinel, []byte("seen\n"), 0o600); err != nil {
 			t.Fatalf("write first-run sentinel: %v", err)
+		}
+	}
+	if tc.SeedInspectSourceDir {
+		if err := seedVHSInspect(repoRoot, hyllaBin, configPath, ingestRepoPath, hyllaHome); err != nil {
+			t.Fatalf("seed inspect: %v", err)
 		}
 	}
 
@@ -349,8 +379,16 @@ func runCommand(workdir string, name string, args ...string) error {
 
 // runCommandOutput executes a command and returns combined output.
 func runCommandOutput(workdir string, name string, args ...string) (string, error) {
+	return runCommandOutputWithEnv(workdir, nil, name, args...)
+}
+
+// runCommandOutputWithEnv executes a command with extra environment variables and returns combined output.
+func runCommandOutputWithEnv(workdir string, env []string, name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = workdir
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(output), &commandError{
@@ -360,6 +398,23 @@ func runCommandOutput(workdir string, name string, args ...string) (string, erro
 		}
 	}
 	return string(output), nil
+}
+
+// seedVHSInspect runs one deterministic local inspect so update VHS coverage has lineage metadata to render.
+func seedVHSInspect(repoRoot string, hyllaBin string, configPath string, ingestRepoPath string, hyllaHome string) error {
+	_, err := runCommandOutputWithEnv(
+		repoRoot,
+		[]string{"HYLLA_HOME=" + hyllaHome},
+		hyllaBin,
+		"--config",
+		configPath,
+		"inspect",
+		"--source-dir",
+		ingestRepoPath,
+		"--graph",
+		"local",
+	)
+	return err
 }
 
 // commandError carries command output for failures.

@@ -310,16 +310,37 @@ func (s *mcpServer) handleRepoOverview(ctx context.Context, req mcp.CallToolRequ
 
 // repoListItem captures one artifact row returned by hylla.artifact.list.
 type repoListItem struct {
-	ArtifactRef      string `json:"artifact_ref"`                // ArtifactRef is the artifact-level identifier.
-	Branch           string `json:"branch,omitempty"`            // Branch is the git branch for this row.
-	CurrentSnapshot  int64  `json:"current_snapshot,omitempty"`  // CurrentSnapshot is the activated snapshot number.
-	IngestSnapshot   int64  `json:"ingest_snapshot,omitempty"`   // IngestSnapshot is the latest structural snapshot.
-	LatestTag        string `json:"latest_tag,omitempty"`        // LatestTag is the latest reachable git tag.
-	LatestRelease    string `json:"latest_release,omitempty"`    // LatestRelease is the latest GitHub release tag.
-	EnrichmentStatus string `json:"enrichment_status,omitempty"` // EnrichmentStatus reports latest enrichment lifecycle state.
-	SummaryAvailable bool   `json:"summary_available,omitempty"` // SummaryAvailable reports whether summaries are available.
-	ProcessedAt      string `json:"processed_at,omitempty"`      // ProcessedAt is the latest ingest timestamp.
-	Source           string `json:"source"`                      // Source identifies the query source backing this row.
+	ArtifactRef          string `json:"artifact_ref"`                     // ArtifactRef is the artifact-level identifier.
+	Branch               string `json:"branch,omitempty"`                 // Branch is the git branch for this row.
+	CurrentSnapshot      int64  `json:"current_snapshot,omitempty"`       // CurrentSnapshot is the activated snapshot number.
+	IngestSnapshot       int64  `json:"ingest_snapshot,omitempty"`        // IngestSnapshot is the latest structural snapshot.
+	LatestTag            string `json:"latest_tag,omitempty"`             // LatestTag is the latest reachable git tag.
+	LatestRelease        string `json:"latest_release,omitempty"`         // LatestRelease is the latest GitHub release tag.
+	SourceURL            string `json:"source_url,omitempty"`             // SourceURL is the canonical source URL when known.
+	ArtifactSubpath      string `json:"artifact_subpath,omitempty"`       // ArtifactSubpath is the artifact path relative to the source root.
+	TargetCommit         string `json:"target_commit,omitempty"`          // TargetCommit is the currently targeted commit hash.
+	LastProcessedCommit  string `json:"last_processed_commit,omitempty"`  // LastProcessedCommit is the last activated commit hash.
+	LastProcessedTag     string `json:"last_processed_tag,omitempty"`     // LastProcessedTag is the last activated tag, when applicable.
+	LastStructuralCommit string `json:"last_structural_commit,omitempty"` // LastStructuralCommit is the latest structurally ingested commit.
+	ModuleVersion        string `json:"module_version,omitempty"`         // ModuleVersion is the module version observed at ingest time.
+	GitDescribe          string `json:"git_describe,omitempty"`           // GitDescribe is the git describe output observed at ingest time.
+	UpdatePolicy         string `json:"update_policy,omitempty"`          // UpdatePolicy is the stored policy JSON blob, when present.
+	EnrichmentStatus     string `json:"enrichment_status,omitempty"`      // EnrichmentStatus reports latest enrichment lifecycle state.
+	SummaryAvailable     bool   `json:"summary_available,omitempty"`      // SummaryAvailable reports whether summaries are available.
+	ProcessedAt          string `json:"processed_at,omitempty"`           // ProcessedAt is the latest ingest timestamp.
+	Source               string `json:"source"`                           // Source identifies the query source backing this row.
+}
+
+// queryRepoMetadataRows loads artifact metadata rows for a caller-provided query and decodes them into list items.
+func queryRepoMetadataRows(ctx context.Context, storage ports.StoragePort, query string) ([]repoListItem, error) {
+	if storage == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	raw, err := storage.Query(ctx, query, nil)
+	if err != nil {
+		return nil, err
+	}
+	return decodeRepoListMetadata(raw)
 }
 
 // handleRepoList returns a deterministic list of artifact refs in the selected graph.
@@ -344,20 +365,15 @@ func (s *mcpServer) handleRepoList(ctx context.Context, req mcp.CallToolRequest)
 		return toolError(err)
 	}
 
-	metadataRaw, err := storage.Query(ctx, buildRepoListMetadataQuery(limit), nil)
-	if err != nil {
-		return toolError(err)
-	}
-	repos, err := decodeRepoListMetadata(metadataRaw)
+	repos, err := queryRepoMetadataRows(ctx, storage, buildRepoListMetadataQuery(limit))
 	if err != nil {
 		return toolError(err)
 	}
 	source := "artifact.Metadata"
-	var projectsRaw []byte
 	if len(repos) == 0 {
-		projectsRaw, err = storage.Query(ctx, buildRepoListProjectFallbackQuery(limit), nil)
-		if err != nil {
-			return toolError(err)
+		projectsRaw, fallbackErr := storage.Query(ctx, buildRepoListProjectFallbackQuery(limit), nil)
+		if fallbackErr != nil {
+			return toolError(fallbackErr)
 		}
 		repos, err = decodeRepoListProjectFallback(projectsRaw)
 		if err != nil {

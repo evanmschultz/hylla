@@ -79,6 +79,27 @@ func TestAppUpdate_OpenRepoDelete(t *testing.T) {
 	}
 }
 
+// TestAppUpdate_OpenUpdateScreen verifies Home update action opens the update-management screen.
+func TestAppUpdate_OpenUpdateScreen(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
+		return []UpdateArtifactOption{
+			{ArtifactRef: "github.com/acme/project@main", Display: "acme/project@main", Selectable: true},
+		}, nil
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	_, cmd := app.handleHomeMenuChoice(modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenUpdate})
+	runAppCmd(t, app, cmd, 0)
+	if _, ok := app.screen.(*updateScreen); !ok {
+		t.Fatalf("expected update screen, got %T", app.screen)
+	}
+}
+
 // TestAppUpdate_BackFromRepoDeleteConfirm verifies app-level Esc routes through the repo delete back handler before popping history.
 func TestAppUpdate_BackFromRepoDeleteConfirm(t *testing.T) {
 	t.Parallel()
@@ -464,6 +485,56 @@ func TestAppUpdate_ReplaceScreenInitializesNewScreen(t *testing.T) {
 	}
 	if _, ok := cmd().(initProbeMsg); !ok {
 		t.Fatalf("expected initProbeMsg")
+	}
+}
+
+// TestAppUpdate_NonKeyMessagesReachScreenWhileModalOpen verifies modal overlays do not swallow background screen messages.
+func TestAppUpdate_NonKeyMessagesReachScreenWhileModalOpen(t *testing.T) {
+	t.Parallel()
+	app, err := NewApp(context.Background(), &stubService{envPath: filepath.Join(t.TempDir(), ".env")})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	screen := newUpdateScreen(newStubServiceForTUI(t)).(*updateScreen)
+	app.screen = screen
+	app.modal = newErrorModal("Done", []string{"Saved."}, "saved")
+
+	_, cmd := app.Update(updateOptionsLoadedMsg{
+		options: []UpdateArtifactOption{
+			{ArtifactRef: "github.com/acme/project@main", Display: "acme/project@main", Mode: "pinned", ActionClass: "no-op", Reason: "pinned policy"},
+		},
+	})
+	if cmd != nil {
+		t.Fatalf("did not expect modal command for background load message")
+	}
+	if screen.loading {
+		t.Fatalf("expected update screen load message to be processed under modal overlay")
+	}
+	if len(screen.options) != 1 {
+		t.Fatalf("len(screen.options) = %d, want 1", len(screen.options))
+	}
+}
+
+// TestAppUpdate_BackOnWorkScreenStaysPut verifies Esc does not pop an in-flight work screen out of the navigation stack.
+func TestAppUpdate_BackOnWorkScreenStaysPut(t *testing.T) {
+	t.Parallel()
+	app, err := NewApp(context.Background(), &stubService{envPath: filepath.Join(t.TempDir(), ".env")})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	work := newWorkScreen("Work", "Doing work...", func() (tea.Cmd, error) { return nil, nil }).(*workScreen)
+	app.screen = work
+	app.history = []screen{&initProbeScreen{}}
+	app.modal = nil
+
+	_, cmd := app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	runAppCmd(t, app, cmd, 0)
+
+	if app.screen != work {
+		t.Fatalf("expected work screen to remain active, got %T", app.screen)
+	}
+	if app.modal == nil || app.modal.id != "work-running" {
+		t.Fatalf("expected task-running modal, got %#v", app.modal)
 	}
 }
 

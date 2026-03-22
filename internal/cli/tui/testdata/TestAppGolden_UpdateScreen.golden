@@ -1,0 +1,29 @@
+                                                                                                    
+                                                                                                    
+  ┌───────┐                                                                                         
+  │ HYLLA │                                                                                         
+  └───────┘                                                                                         
+  ────────────────────────────────────────────────────────────────────────────────────────────────  
+                                                                                                    
+  ╭─────────────────────────────────────────────────────────────────────────────────────────────────
+  │ Update ingested data                                                                            
+  │ Select one or more ingested lineages to update.                                                 
+  │                                                                                                 
+  │ Space toggles rows. Enter advances to a final confirmation step.                                
+  │ Press p to adopt or edit the highlighted lineage policy without leaving the update manager.     
+  │ Unavailable rows either need an explicit update policy or do not currently have actionable updat
+  │                                                                                                 
+  │                                                                                                 
+  │  [ ] acme/project@main                                                                          
+  │ │ mode=floating_branch  action=structural_update  ref=main  commit=abc123456789  structural…    
+  │   [ ] acme/project@release                                                                      
+  │   mode=stable_release  action=no-op  ref=v1.2.3  commit=def123456789  pinned policy  unavai…    
+  │                                                                                                 
+  │                                                                                                 
+  │                                                                                                 
+  │                                                                                                 
+  │                                                                                                 
+  │                                                                                                 
+  ╰─────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                    
+  ↑/↓ move • space toggle • p policy • enter next • esc back • ctrl+c quit • ? help                 

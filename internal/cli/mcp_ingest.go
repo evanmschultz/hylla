@@ -273,6 +273,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 
 	state.Update(15, 100, "loading artifact metadata")
 	repoRef := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
+	updatePolicy := inferUpdatePolicyForIngest(repoRef, requestedRef, branch, commit, commitExplicit, latestRelease)
 	rollbackBootstrappedBranchOnFailure := false
 	defer func() {
 		if success || !rollbackBootstrappedBranchOnFailure {
@@ -308,6 +309,13 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		}
 		graph.setRepoMetadata(repoRef, metadata, true)
 		if shouldNoOpAfterBranchBootstrap(metadata, mode, commit) {
+			if updatePolicy != nil {
+				updatedMeta, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{UpdatePolicy: updatePolicy})
+				if err != nil {
+					return err
+				}
+				graph.setRepoMetadata(repoRef, updatedMeta, true)
+			}
 			if strings.TrimSpace(runID) != "" {
 				if err := storage.ClearRunID(ctx, repoRef, runID); err != nil {
 					return err
@@ -340,6 +348,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			ArtifactKind:    identity.ArtifactKind,
 			ArtifactSubpath: identity.ArtifactSubpath,
 			Language:        identity.Language,
+			UpdatePolicy:    updatePolicy,
 			Snapshot:        refreshSnapshot,
 			LatestTag:       versionInfo.LatestTag,
 			LatestRelease:   versionInfo.LatestRelease,
@@ -501,6 +510,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		ArtifactKind:         identity.ArtifactKind,
 		ArtifactSubpath:      identity.ArtifactSubpath,
 		Language:             identity.Language,
+		UpdatePolicy:         updatePolicy,
 		Snapshot:             plan.Snapshot,
 		LedgerEntry:          ledgerEntry,
 		LastStructuralCommit: commit,
@@ -613,6 +623,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			ArtifactKind:        identity.ArtifactKind,
 			ArtifactSubpath:     identity.ArtifactSubpath,
 			Language:            identity.Language,
+			UpdatePolicy:        updatePolicy,
 			LastEmbeddingCommit: commit,
 		}); err != nil {
 			return err
@@ -686,6 +697,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			ArtifactKind:         identity.ArtifactKind,
 			ArtifactSubpath:      identity.ArtifactSubpath,
 			Language:             identity.Language,
+			UpdatePolicy:         updatePolicy,
 			LastEnrichmentCommit: commit,
 		}); err != nil {
 			return err

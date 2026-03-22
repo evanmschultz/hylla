@@ -49,6 +49,8 @@ const (
 	homeChoiceStartMCPDefault = "home:start-mcp-default"
 	// homeChoiceOpenInspect opens the ingest setup screen.
 	homeChoiceOpenInspect = "home:open-inspect"
+	// homeChoiceOpenUpdate opens the ingested-source update manager.
+	homeChoiceOpenUpdate = "home:open-update"
 	// homeChoiceOpenRepoDelete opens the artifact deletion flow.
 	homeChoiceOpenRepoDelete = "home:open-repo-delete"
 	// homeChoiceOpenMCP opens process management in the unified workspace.
@@ -357,9 +359,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	if a.modal != nil {
-		var cmd tea.Cmd
-		a.modal, cmd = a.modal.Update(msg)
-		return a, cmd
+		if _, ok := msg.(tea.KeyMsg); ok {
+			var cmd tea.Cmd
+			a.modal, cmd = a.modal.Update(msg)
+			return a, cmd
+		}
 	}
 
 	if key, ok := msg.(tea.KeyMsg); ok {
@@ -645,6 +649,8 @@ func (a *App) handleHomeMenuChoice(msg modalResultMsg) (tea.Model, tea.Cmd) {
 		return a, a.startDefaultMCPWithAutoPort(false)
 	case homeChoiceOpenInspect:
 		return a, pushScreenCmd(newInspectScreen(a.service))
+	case homeChoiceOpenUpdate:
+		return a, pushScreenCmd(newUpdateScreen(a.service))
 	case homeChoiceOpenRepoDelete:
 		return a, pushScreenCmd(newRepoDeleteScreen(a.service))
 	case homeChoiceOpenMCP:
@@ -1000,6 +1006,7 @@ func newHomeMenuModal(showStartupToggle bool) *modal {
 		{Label: "Start Dgraph (defaults)", Value: homeChoiceStartDgraphDefault},
 		{Label: "Start MCP (defaults)", Value: homeChoiceStartMCPDefault},
 		{Label: "Ingest a source (inspect)", Value: homeChoiceOpenInspect},
+		{Label: "Update ingested artifact data", Value: homeChoiceOpenUpdate},
 		{Label: "Remove ingested artifact data", Value: homeChoiceOpenRepoDelete},
 		{Label: "Manage processes (workspace)", Value: homeChoiceOpenMCP},
 		{Label: "Start Dgraph (custom)", Value: homeChoiceOpenDgraph},
@@ -1014,7 +1021,7 @@ func newHomeMenuModal(showStartupToggle bool) *modal {
 	options = append(options, modalOption{Label: "Exit", Value: homeChoiceQuit})
 	body := []string{}
 	body = append(body, strings.Split(strings.TrimRight(hyllaASCIIBanner(), "\n"), "\n")...)
-	body = append(body, "", "Global navigation and quick actions.", "Press enter to choose an action.")
+	body = append(body, "Global navigation and quick actions.", "Press enter to choose an action.")
 	return newMenuModal(
 		"Home",
 		body,

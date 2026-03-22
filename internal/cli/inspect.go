@@ -258,6 +258,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	}
 
 	artifactRef := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
+	updatePolicy := inferUpdatePolicyForIngest(artifactRef, requestedRef, branch, commit, commitExplicit, latestRelease)
 	if inspectLogger != nil {
 		inspectLogger = inspectLogger.With("artifact_ref", artifactRef.String())
 	}
@@ -295,6 +296,11 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			return fmt.Errorf("branch bootstrap did not materialize metadata for %s", artifactRef.String())
 		}
 		if shouldNoOpAfterBranchBootstrap(metadata, mode, commit) {
+			if updatePolicy != nil {
+				if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, repoIngestUpdate{UpdatePolicy: updatePolicy}); err != nil {
+					return err
+				}
+			}
 			if strings.TrimSpace(runID) != "" {
 				if err := storage.ClearRunID(ctx, artifactRef, runID); err != nil {
 					return err
@@ -347,6 +353,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			ArtifactKind:         identity.ArtifactKind,
 			ArtifactSubpath:      identity.ArtifactSubpath,
 			Language:             identity.Language,
+			UpdatePolicy:         updatePolicy,
 			LastEnrichmentCommit: commit,
 		}); err != nil {
 			return err
@@ -366,6 +373,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			ArtifactKind:    identity.ArtifactKind,
 			ArtifactSubpath: identity.ArtifactSubpath,
 			Language:        identity.Language,
+			UpdatePolicy:    updatePolicy,
 			Snapshot:        refreshSnapshot,
 			LatestTag:       versionInfo.LatestTag,
 			LatestRelease:   versionInfo.LatestRelease,
@@ -514,6 +522,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		ArtifactKind:         identity.ArtifactKind,
 		ArtifactSubpath:      identity.ArtifactSubpath,
 		Language:             identity.Language,
+		UpdatePolicy:         updatePolicy,
 		Snapshot:             plan.Snapshot,
 		LedgerEntry:          &core.SnapshotEntry{VersionInt: plan.Snapshot, Commit: commit},
 		LastStructuralCommit: commit,
@@ -571,6 +580,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		ArtifactKind:         identity.ArtifactKind,
 		ArtifactSubpath:      identity.ArtifactSubpath,
 		Language:             identity.Language,
+		UpdatePolicy:         updatePolicy,
 		LastEnrichmentCommit: commit,
 	}); err != nil {
 		return err

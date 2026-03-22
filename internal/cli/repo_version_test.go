@@ -730,6 +730,43 @@ func TestGitLatestSemverTagForRepoID_NestedUsesMatchingPrefix(t *testing.T) {
 	}
 }
 
+// TestLatestStableSemverTagForRepoIDFromList_IgnoresPrerelease verifies stable selection skips prerelease tags.
+func TestLatestStableSemverTagForRepoIDFromList_IgnoresPrerelease(t *testing.T) {
+	t.Parallel()
+	got := latestStableSemverTagForRepoIDFromList([]string{
+		"codec/v1.3.0-rc.1",
+		"codec/v1.2.3",
+	}, "github.com/acme/project/codec")
+	if got != "codec/v1.2.3" {
+		t.Fatalf("latestStableSemverTagForRepoIDFromList() = %q, want codec/v1.2.3", got)
+	}
+}
+
+// TestLatestStableSemverTagForRepoIDFromList_IgnoresSiblingAndRootTags verifies stable nested-module selection ignores unrelated tag namespaces.
+func TestLatestStableSemverTagForRepoIDFromList_IgnoresSiblingAndRootTags(t *testing.T) {
+	t.Parallel()
+	got := latestStableSemverTagForRepoIDFromList([]string{
+		"v2.0.0",
+		"clock/v9.9.9",
+		"x/clock/v1.2.0",
+	}, "github.com/acme/project/x/clock")
+	if got != "x/clock/v1.2.0" {
+		t.Fatalf("latestStableSemverTagForRepoIDFromList() = %q, want x/clock/v1.2.0", got)
+	}
+}
+
+// TestLatestStableSemverTagForRepoIDFromList_NoStableMatch verifies stable nested-module selection does not fall back to unrelated tags.
+func TestLatestStableSemverTagForRepoIDFromList_NoStableMatch(t *testing.T) {
+	t.Parallel()
+	got := latestStableSemverTagForRepoIDFromList([]string{
+		"v2.0.0",
+		"codec/v1.3.0-rc.1",
+	}, "github.com/acme/project/codec")
+	if got != "" {
+		t.Fatalf("latestStableSemverTagForRepoIDFromList() = %q, want empty", got)
+	}
+}
+
 // TestGitDescribeForRepoID_RootIgnoresNestedTags verifies root describe output ignores nested-module tags.
 func TestGitDescribeForRepoID_RootIgnoresNestedTags(t *testing.T) {
 	t.Parallel()

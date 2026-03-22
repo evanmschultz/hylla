@@ -34,6 +34,7 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 			branch
 			artifact_ref
 			artifact_subpath
+			update_policy
 			language
 			current_snapshot
 			snapshot_ledger
@@ -78,6 +79,7 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 			Branch               string `json:"branch"`
 			ArtifactRef          string `json:"artifact_ref"`
 			ArtifactSubpath      string `json:"artifact_subpath"`
+			UpdatePolicy         string `json:"update_policy"`
 			Language             string `json:"language"`
 			CurrentSnapshot      int64  `json:"current_snapshot"`
 			SnapshotLedger       string `json:"snapshot_ledger"`
@@ -139,6 +141,13 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 			processedAt = parsed
 		}
 	}
+	var updatePolicy *core.ArtifactUpdatePolicy
+	if strings.TrimSpace(node.UpdatePolicy) != "" {
+		updatePolicy = &core.ArtifactUpdatePolicy{}
+		if err := json.Unmarshal([]byte(node.UpdatePolicy), updatePolicy); err != nil {
+			return core.ArtifactMetadata{}, false, fmt.Errorf("decode update policy: %w", err)
+		}
+	}
 	enrichmentStartedAt := time.Time{}
 	if strings.TrimSpace(node.EnrichmentStartedAt) != "" {
 		if parsed, err := time.Parse(time.RFC3339Nano, node.EnrichmentStartedAt); err == nil {
@@ -159,6 +168,7 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 		ArtifactKind:         core.ArtifactKind(node.ArtifactKind),
 		Language:             core.Language(node.Language),
 		ArtifactSubpath:      node.ArtifactSubpath,
+		UpdatePolicy:         updatePolicy,
 		CurrentSnapshot:      node.CurrentSnapshot,
 		SnapshotLedger:       ledger,
 		LastProcessedCommit:  node.LastProcessedCommit,
@@ -233,6 +243,17 @@ func (s *Storage) UpsertArtifactMetadata(ctx context.Context, metadata core.Arti
 	if err != nil {
 		return fmt.Errorf("marshal snapshot descriptors: %w", err)
 	}
+	updatePolicyRaw := ""
+	if metadata.UpdatePolicy != nil {
+		if err := metadata.UpdatePolicy.Validate(); err != nil {
+			return fmt.Errorf("validate update policy: %w", err)
+		}
+		policyRaw, err := json.Marshal(metadata.UpdatePolicy)
+		if err != nil {
+			return fmt.Errorf("marshal update policy: %w", err)
+		}
+		updatePolicyRaw = string(policyRaw)
+	}
 	builder := &strings.Builder{}
 	deleteBuilder := &strings.Builder{}
 	writeType(builder, subject, "artifact.Metadata")
@@ -243,6 +264,7 @@ func (s *Storage) UpsertArtifactMetadata(ctx context.Context, metadata core.Arti
 	writeOptionalMetadataString(builder, deleteBuilder, subject, "source_url", metadata.SourceURL)
 	writeString(builder, subject, "artifact_kind", string(metadata.ArtifactKind))
 	writeOptionalMetadataString(builder, deleteBuilder, subject, "artifact_subpath", metadata.ArtifactSubpath)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "update_policy", updatePolicyRaw)
 	writeString(builder, subject, "language", string(metadata.Language))
 	writeInt(builder, subject, "current_snapshot", metadata.CurrentSnapshot)
 	writeString(builder, subject, "snapshot_ledger", string(ledgerRaw))

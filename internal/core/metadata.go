@@ -30,6 +30,7 @@ type ArtifactMetadata struct {
 	ArtifactKind         ArtifactKind              // ArtifactKind identifies the versioned/importable unit type.
 	Language             Language                  // Language identifies the primary source language for the artifact.
 	ArtifactSubpath      string                    // ArtifactSubpath records the artifact directory relative to the source root.
+	UpdatePolicy         *ArtifactUpdatePolicy     // UpdatePolicy records how this lineage should advance during future update operations.
 	CurrentSnapshot      int64                     // CurrentSnapshot is the latest activated snapshot number.
 	SnapshotLedger       []SnapshotEntry           // SnapshotLedger records known branch snapshots in order.
 	IngestSnapshot       int64                     // IngestSnapshot is the latest structural ingest snapshot number.

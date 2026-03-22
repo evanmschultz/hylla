@@ -65,44 +65,47 @@ func (s *stubLogBuffer) ConsumeChanged() bool {
 
 // stubService implements Service for unit tests.
 type stubService struct {
-	config              core.Config
-	workspaceLogs       []WorkspaceLog
-	dgraphContainers    []DgraphContainer
-	dgraphOptions       []GraphOption
-	mcpOptions          []GraphOption
-	mcpInstances        []MCPInstance
-	inspectInstances    []InspectInstance
-	startDgraphErr      error
-	startMCPFn          func(MCPOptions) (*MCPInstance, error)
-	startInspectFn      func(InspectPlan) (*InspectInstance, error)
-	startInspectBatchFn func(InspectPlan) (*InspectInstance, error)
-	resolveVersionFn    func(string, string, string) (RepoVersionOptions, error)
-	resolveCommitsFn    func(string, string, string, int) ([]RepoCommitOption, error)
-	knownReposFn        func() ([]KnownGitHubRepoOption, error)
-	repoDeleteOptionsFn func() ([]RepoDeleteOption, error)
-	repoDeletePreviewFn func(string) (RepoDeletePreview, error)
-	deleteRepoBranchFn  func(string, string) error
-	deleteRepoFn        func(string) error
-	llmConfigReport     string
-	graphListFn         func() ([]GraphOption, error)
-	searchGraphFn       func(SearchRequest) (SearchResponse, error)
-	searchFn            func(SearchRequest) ([]SearchResult, error)
-	artifactListFn      func(ArtifactListRequest) (ArtifactListResponse, error)
-	artifactOverviewFn  func(ArtifactOverviewRequest) (ArtifactOverviewResponse, error)
-	nodeFullFn          func(NodeFullRequest) (NodeFullResponse, error)
-	refsFindFn          func(RefsFindRequest) (RefsFindResponse, error)
-	graphNavFn          func(GraphNavRequest) (GraphNavResponse, error)
-	chatFn              func(ChatRequest) (string, error)
-	mcpChatFn           func(MCPChatRequest) (string, error)
-	envPath             string
-	envEntries          map[string]string
-	upsertEnvErr        error
-	stopMCPFn           func(string) error
-	dismissMCPFn        func(string) error
-	stopInspectFn       func(string) error
-	dismissInspectFn    func(string) error
-	saveSettingsFn      func(TUISettingsPatch) error
-	savedSettings       []TUISettingsPatch
+	config                  core.Config
+	workspaceLogs           []WorkspaceLog
+	dgraphContainers        []DgraphContainer
+	dgraphOptions           []GraphOption
+	mcpOptions              []GraphOption
+	mcpInstances            []MCPInstance
+	inspectInstances        []InspectInstance
+	startDgraphErr          error
+	startMCPFn              func(MCPOptions) (*MCPInstance, error)
+	startInspectFn          func(InspectPlan) (*InspectInstance, error)
+	startInspectBatchFn     func(InspectPlan) (*InspectInstance, error)
+	resolveVersionFn        func(string, string, string) (RepoVersionOptions, error)
+	resolveCommitsFn        func(string, string, string, int) ([]RepoCommitOption, error)
+	knownReposFn            func() ([]KnownGitHubRepoOption, error)
+	repoDeleteOptionsFn     func() ([]RepoDeleteOption, error)
+	repoDeletePreviewFn     func(string) (RepoDeletePreview, error)
+	deleteRepoBranchFn      func(string, string) error
+	deleteRepoFn            func(string) error
+	updateArtifactOptionsFn func() ([]UpdateArtifactOption, error)
+	updateArtifactsFn       func(UpdateArtifactsRequest) error
+	setUpdatePolicyFn       func(UpdatePolicyRequest) error
+	llmConfigReport         string
+	graphListFn             func() ([]GraphOption, error)
+	searchGraphFn           func(SearchRequest) (SearchResponse, error)
+	searchFn                func(SearchRequest) ([]SearchResult, error)
+	artifactListFn          func(ArtifactListRequest) (ArtifactListResponse, error)
+	artifactOverviewFn      func(ArtifactOverviewRequest) (ArtifactOverviewResponse, error)
+	nodeFullFn              func(NodeFullRequest) (NodeFullResponse, error)
+	refsFindFn              func(RefsFindRequest) (RefsFindResponse, error)
+	graphNavFn              func(GraphNavRequest) (GraphNavResponse, error)
+	chatFn                  func(ChatRequest) (string, error)
+	mcpChatFn               func(MCPChatRequest) (string, error)
+	envPath                 string
+	envEntries              map[string]string
+	upsertEnvErr            error
+	stopMCPFn               func(string) error
+	dismissMCPFn            func(string) error
+	stopInspectFn           func(string) error
+	dismissInspectFn        func(string) error
+	saveSettingsFn          func(TUISettingsPatch) error
+	savedSettings           []TUISettingsPatch
 }
 
 // Config returns the stub configuration.
@@ -407,6 +410,60 @@ func (s *stubService) DeleteRepo(_ context.Context, repoID string) error {
 	}
 	if s.deleteRepoFn != nil {
 		return s.deleteRepoFn(repoID)
+	}
+	return nil
+}
+
+// UpdateArtifactOptions returns stubbed update picker rows.
+func (s *stubService) UpdateArtifactOptions(_ context.Context) ([]UpdateArtifactOption, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if s.updateArtifactOptionsFn != nil {
+		return s.updateArtifactOptionsFn()
+	}
+	return []UpdateArtifactOption{
+		{
+			ArtifactRef:  "github.com/acme/project@main",
+			Display:      "acme/project@main",
+			Branch:       "main",
+			Mode:         "floating_branch",
+			ActionClass:  "structural_update",
+			Reason:       "structural update",
+			RequestedRef: "main",
+			TargetCommit: "abc1234",
+			Selectable:   true,
+		},
+	}, nil
+}
+
+// UpdateArtifacts records a stub update batch request.
+func (s *stubService) UpdateArtifacts(_ context.Context, req UpdateArtifactsRequest) error {
+	if s == nil {
+		return errors.New("service unavailable")
+	}
+	if s.updateArtifactsFn != nil {
+		return s.updateArtifactsFn(req)
+	}
+	if len(req.ArtifactRefs) == 0 {
+		return errors.New("no artifact refs were selected")
+	}
+	return nil
+}
+
+// SetUpdatePolicy records a stub update-policy request.
+func (s *stubService) SetUpdatePolicy(_ context.Context, req UpdatePolicyRequest) error {
+	if s == nil {
+		return errors.New("service unavailable")
+	}
+	if s.setUpdatePolicyFn != nil {
+		return s.setUpdatePolicyFn(req)
+	}
+	if strings.TrimSpace(req.ArtifactRef) == "" {
+		return errors.New("artifact ref is empty")
+	}
+	if strings.TrimSpace(req.Mode) == "" {
+		return errors.New("mode is empty")
 	}
 	return nil
 }

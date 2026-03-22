@@ -10,6 +10,7 @@ const (
 	screenChat       screenID = "chat"
 	screenChatSetup  screenID = "chat-setup"
 	screenInspect    screenID = "inspect"
+	screenUpdate     screenID = "update"
 	screenRepoDelete screenID = "repo-delete"
 	screenDgraph     screenID = "dgraph"
 	screenLLMConfig  screenID = "llm-config"

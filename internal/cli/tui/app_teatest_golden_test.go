@@ -74,6 +74,14 @@ func TestAppGolden_ManageProcessesModal_NoProcesses(t *testing.T) {
 	assertAppGoldenSnapshot(t, app, "enter select  •  esc cancel")
 }
 
+// TestAppGolden_UpdateScreen snapshots the full-screen ingested-source update picker.
+func TestAppGolden_UpdateScreen(t *testing.T) {
+	t.Parallel()
+	app := newGoldenTestAppUpdateScreen(t)
+	app = applyAppMsg(t, app, modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenUpdate})
+	assertAppGoldenSnapshot(t, app, "Update ingested data")
+}
+
 // newGoldenTestApp constructs one deterministic app instance for golden snapshots.
 func newGoldenTestApp(t *testing.T) *App {
 	t.Helper()
@@ -157,6 +165,44 @@ func newGoldenTestAppIngestLogs(t *testing.T) *App {
 				changed: true,
 			},
 		},
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	_, _ = app.Update(teaWindowSizeForGolden())
+	return app
+}
+
+// newGoldenTestAppUpdateScreen constructs one deterministic app instance for the update picker snapshot.
+func newGoldenTestAppUpdateScreen(t *testing.T) *App {
+	t.Helper()
+	service := newStubServiceForTUI(t)
+	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
+		return []UpdateArtifactOption{
+			{
+				ArtifactRef:  "github.com/acme/project@main",
+				Display:      "acme/project@main",
+				Branch:       "main",
+				Mode:         "floating_branch",
+				ActionClass:  "structural_update",
+				Reason:       "structural update",
+				RequestedRef: "main",
+				TargetCommit: "abc1234567890def",
+				Selectable:   true,
+			},
+			{
+				ArtifactRef:  "github.com/acme/project@release",
+				Display:      "acme/project@release",
+				Branch:       "release",
+				Mode:         "stable_release",
+				ActionClass:  "no-op",
+				Reason:       "pinned policy",
+				RequestedRef: "v1.2.3",
+				TargetCommit: "def1234567890abc",
+				Selectable:   false,
+			},
+		}, nil
 	}
 	app, err := NewApp(context.Background(), service)
 	if err != nil {
