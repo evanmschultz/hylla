@@ -424,15 +424,18 @@ func (s *stubService) UpdateArtifactOptions(_ context.Context) ([]UpdateArtifact
 	}
 	return []UpdateArtifactOption{
 		{
-			ArtifactRef:  "github.com/acme/project@main",
-			Display:      "acme/project@main",
-			Branch:       "main",
-			Mode:         "floating_branch",
-			ActionClass:  "structural_update",
-			Reason:       "structural update",
-			RequestedRef: "main",
-			TargetCommit: "abc1234",
-			Selectable:   true,
+			TargetID:        "github.com/acme/project@main",
+			Display:         "acme/project@main",
+			Branch:          "main",
+			Mode:            "floating_branch",
+			ActionClass:     "structural_update",
+			Reason:          "structural update",
+			RequestedRef:    "main",
+			TargetCommit:    "abc1234",
+			Selectable:      true,
+			ArtifactRefs:    []string{"github.com/acme/project@main"},
+			ActionableCount: 1,
+			LineageCount:    1,
 		},
 	}, nil
 }
@@ -445,8 +448,8 @@ func (s *stubService) UpdateArtifacts(_ context.Context, req UpdateArtifactsRequ
 	if s.updateArtifactsFn != nil {
 		return s.updateArtifactsFn(req)
 	}
-	if len(req.ArtifactRefs) == 0 {
-		return errors.New("no artifact refs were selected")
+	if len(req.TargetIDs) == 0 {
+		return errors.New("no target ids were selected")
 	}
 	return nil
 }

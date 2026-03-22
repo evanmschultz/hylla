@@ -181,18 +181,21 @@ func newGoldenTestAppUpdateScreen(t *testing.T) *App {
 	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
 		return []UpdateArtifactOption{
 			{
-				ArtifactRef:  "github.com/acme/project@main",
-				Display:      "acme/project@main",
-				Branch:       "main",
-				Mode:         "floating_branch",
-				ActionClass:  "structural_update",
-				Reason:       "structural update",
-				RequestedRef: "main",
-				TargetCommit: "abc1234567890def",
-				Selectable:   true,
+				TargetID:        "github.com/acme/project@main",
+				Display:         "acme/project@main",
+				Branch:          "main",
+				Mode:            "floating_branch",
+				ActionClass:     "structural_update",
+				Reason:          "structural update",
+				RequestedRef:    "main",
+				TargetCommit:    "abc1234567890def",
+				Selectable:      true,
+				ArtifactRefs:    []string{"github.com/acme/project@main"},
+				ActionableCount: 1,
+				LineageCount:    1,
 			},
 			{
-				ArtifactRef:  "github.com/acme/project@release",
+				TargetID:     "github.com/acme/project@release",
 				Display:      "acme/project@release",
 				Branch:       "release",
 				Mode:         "stable_release",
@@ -201,6 +204,7 @@ func newGoldenTestAppUpdateScreen(t *testing.T) *App {
 				RequestedRef: "v1.2.3",
 				TargetCommit: "def1234567890abc",
 				Selectable:   false,
+				LineageCount: 1,
 			},
 		}, nil
 	}

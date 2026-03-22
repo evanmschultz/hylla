@@ -253,32 +253,6 @@ func buildRepoListMetadataQuery(limit int) string {
 }`, limit)
 }
 
-// buildRepoUpdateMetadataQuery builds a metadata-only DQL query for update selection.
-func buildRepoUpdateMetadataQuery(limit int) string {
-	return fmt.Sprintf(`{
-  repos(func: type(artifact.Metadata), first: %d) {
-    artifact_ref
-    branch
-    current_snapshot
-    ingest_snapshot
-    latest_tag
-    latest_release
-    source_url
-    artifact_subpath
-    target_commit
-    last_processed_commit
-    last_processed_tag
-    last_structural_commit
-    module_version
-    git_describe
-    update_policy
-    enrichment_status
-    summary_available
-    processed_at
-  }
-}`, limit)
-}
-
 // buildRepoListProjectFallbackQuery builds a DQL query listing latest project repo refs.
 func buildRepoListProjectFallbackQuery(limit int) string {
 	return fmt.Sprintf(`{

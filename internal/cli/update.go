@@ -10,29 +10,20 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"time"
 
 	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
+	updatepkg "github.com/evanmschultz/hylla/internal/update"
 )
-
-// updateActionClass labels the effective work an update plan would perform.
-type updateActionClass string
 
 const (
 	// updateActionNoOp reports a lineage that does not need any new work.
-	updateActionNoOp updateActionClass = "no-op"
-	// updateActionMetadataRefresh reports a duplicate-commit lineage that only needs metadata refresh.
-	updateActionMetadataRefresh updateActionClass = "metadata_refresh"
-	// updateActionStructuralUpdate reports a lineage that needs structural ingest work.
-	updateActionStructuralUpdate updateActionClass = "structural_update"
-	// updateActionStructuralEnrichmentUpdate reports a lineage that needs structural plus full enrichment work.
-	updateActionStructuralEnrichmentUpdate updateActionClass = "structural_enrichment_update"
+	updateActionNoOp = updatepkg.ActionNoOp
 	// updateActionConfirmRequired reports a legacy lineage that needs explicit policy confirmation.
-	updateActionConfirmRequired updateActionClass = "confirm_required"
+	updateActionConfirmRequired = updatepkg.ActionConfirmRequired
 	// updateActionBlocked reports a lineage whose next target is unsafe or divergent.
-	updateActionBlocked updateActionClass = "blocked"
+	updateActionBlocked = updatepkg.ActionBlocked
 )
 
 var (
@@ -49,16 +40,6 @@ var (
 		return r.runInspectWithOptions(ctx, options)
 	}
 )
-
-// actionable reports whether the plan should execute work when not in dry-run mode.
-func (c updateActionClass) actionable() bool {
-	switch c {
-	case updateActionMetadataRefresh, updateActionStructuralUpdate, updateActionStructuralEnrichmentUpdate:
-		return true
-	default:
-		return false
-	}
-}
 
 // updateOptions captures CLI flags for the top-level update command.
 type updateOptions struct {
@@ -94,30 +75,7 @@ type updatePolicySetOptions struct {
 }
 
 // artifactUpdatePlan captures one candidate lineage plus its dry-run result.
-type artifactUpdatePlan struct {
-	Metadata     core.ArtifactMetadata      // Metadata holds the stored lineage metadata row.
-	Resolution   updatePolicyResolution     // Resolution captures the stored or inferred policy decision.
-	Policy       *core.ArtifactUpdatePolicy // Policy is the effective policy used for planning when available.
-	RequestedRef string                     // RequestedRef is the ref/tag/branch that the next update would request.
-	TargetCommit string                     // TargetCommit is the resolved commit for the requested ref.
-	ActionClass  updateActionClass          // ActionClass labels the expected work class.
-	Reason       string                     // Reason explains why the plan selected this action.
-	Enrich       bool                       // Enrich reports whether full enrichment would run during execution.
-	Err          error                      // Err records an unsafe or failed planning result.
-}
-
-// artifactRefString returns the canonical artifact_ref for plan sorting and printing.
-func (p artifactUpdatePlan) artifactRefString() string {
-	return p.Metadata.ArtifactRef.String()
-}
-
-// modeString returns the effective policy mode when available.
-func (p artifactUpdatePlan) modeString() string {
-	if p.Policy == nil {
-		return ""
-	}
-	return string(p.Policy.Mode)
-}
+type artifactUpdatePlan = updatepkg.LineagePlan
 
 // runUpdate executes the top-level update command.
 func (r *Runner) runUpdate(ctx context.Context, args []string) error {
@@ -129,7 +87,46 @@ func (r *Runner) runUpdate(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	plans, err := r.planArtifactUpdates(ctx, storage, options)
+	service, err := r.newUpdateService(storage)
+	if err != nil {
+		return err
+	}
+	if options.All {
+		groupPlans, err := service.PlanAllGroups(ctx, updatepkg.PlanFilter{
+			Mode:         strings.TrimSpace(options.Mode),
+			OnlyOutdated: options.OnlyOutdated,
+		})
+		if err != nil {
+			return err
+		}
+		printRepoBranchUpdatePlans(groupPlans, options.DryRun)
+		if options.DryRun {
+			return nil
+		}
+		executed := 0
+		manualIntervention := false
+		for _, groupPlan := range groupPlans {
+			for _, lineage := range groupPlan.Lineages {
+				if !lineage.ActionClass.Actionable() || lineage.Err != nil || lineage.Policy == nil {
+					switch lineage.ActionClass {
+					case updateActionConfirmRequired, updateActionBlocked:
+						manualIntervention = true
+					}
+					continue
+				}
+				if err := r.executeArtifactUpdatePlan(ctx, options, lineage); err != nil {
+					return err
+				}
+				executed++
+			}
+		}
+		if executed == 0 && manualIntervention {
+			return fmt.Errorf("no selected repo groups were actionable; review the update plan output")
+		}
+		_, _ = fmt.Fprintf(os.Stdout, "\nExecuted %d update(s).\n", executed)
+		return nil
+	}
+	plans, err := r.planArtifactUpdates(ctx, service, storage, options)
 	if err != nil {
 		return err
 	}
@@ -139,7 +136,7 @@ func (r *Runner) runUpdate(ctx context.Context, args []string) error {
 	}
 	executed := 0
 	for _, plan := range plans {
-		if !plan.ActionClass.actionable() || plan.Err != nil || plan.Policy == nil {
+		if !plan.ActionClass.Actionable() || plan.Err != nil || plan.Policy == nil {
 			continue
 		}
 		if err := r.executeArtifactUpdatePlan(ctx, options, plan); err != nil {
@@ -324,6 +321,38 @@ func (r *Runner) resolveUpdateStorage(graphRef string, dgraphAddr string) (ports
 	return dgraphstore.NewStorage(addr, r.schema)
 }
 
+// newUpdateService constructs one backend update service from runner dependencies.
+func (r *Runner) newUpdateService(storage ports.StoragePort) (*updatepkg.Service, error) {
+	return updatepkg.NewService(updatepkg.ServiceDependencies{
+		Storage:  storage,
+		TempBase: resolveIngestTempBase(r.config),
+		ResolveSource: func(req updatepkg.SourceRequest) (updatepkg.Source, error) {
+			source, err := resolveRepoSourceForUpdate(repoSourceOptions{
+				SourceDir: req.SourceDir,
+				SourceURL: req.SourceURL,
+				RunID:     req.RunID,
+				TempDir:   req.TempDir,
+				Ctx:       req.Ctx,
+			})
+			if err != nil {
+				return updatepkg.Source{}, err
+			}
+			return updatepkg.Source{
+				RepoRoot:   source.RepoRoot,
+				SourceURL:  source.SourceURL,
+				SourceID:   source.SourceID,
+				ArtifactID: source.ArtifactID,
+				Owner:      source.Owner,
+				Name:       source.Name,
+				Cleanup:    source.Cleanup,
+			}, nil
+		},
+		LatestRelease:       latestGitHubReleaseForUpdate,
+		LatestStableTag:     gitLatestStableSemverTagForUpdate,
+		ResolveTargetCommit: resolveUpdateTargetCommitForUpdate,
+	})
+}
+
 // resolveUpdateTargetAddr resolves the selected Dgraph address for update commands.
 func resolveUpdateTargetAddr(config core.Config, graphRef string, dgraphAddr string) (string, error) {
 	graphRef = strings.TrimSpace(graphRef)
@@ -375,84 +404,15 @@ func resolveUpdateArtifactRef(ctx context.Context, storage ports.StoragePort, ar
 	return ref, nil
 }
 
-// listAllArtifactMetadataRefs loads every stored artifact lineage key from metadata rows.
-func listAllArtifactMetadataRefs(ctx context.Context, storage ports.StoragePort) ([]core.ArtifactRef, error) {
-	if storage == nil {
-		return nil, fmt.Errorf("storage is nil")
-	}
-	raw, err := storage.Query(ctx, `{
-  repos(func: type(artifact.Metadata)) {
-    artifact_ref
-    branch
-  }
-}`, nil)
+// planArtifactUpdates builds dry-run plans for every explicitly selected lineage.
+func (r *Runner) planArtifactUpdates(ctx context.Context, service *updatepkg.Service, storage ports.StoragePort, options updateOptions) ([]artifactUpdatePlan, error) {
+	refs := make([]core.ArtifactRef, 0, 1)
+	ref, err := resolveUpdateArtifactRef(ctx, storage, options.ArtifactRef, options.Branch, r.logger)
 	if err != nil {
 		return nil, err
 	}
-	type row struct {
-		ArtifactRef string `json:"artifact_ref"`
-		Branch      string `json:"branch"`
-	}
-	var payload struct {
-		Repos []row `json:"repos"`
-		Data  struct {
-			Repos []row `json:"repos"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("decode artifact metadata refs: %w", err)
-	}
-	rows := payload.Repos
-	if len(rows) == 0 {
-		rows = payload.Data.Repos
-	}
-	refs := make([]core.ArtifactRef, 0, len(rows))
-	seen := map[string]struct{}{}
-	for _, row := range rows {
-		ref, err := parseArtifactRef(row.ArtifactRef)
-		if err != nil {
-			continue
-		}
-		if strings.TrimSpace(ref.Branch) == "" {
-			ref.Branch = strings.TrimSpace(row.Branch)
-		}
-		key := ref.String()
-		if key == "" {
-			continue
-		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		refs = append(refs, ref)
-	}
-	sort.Slice(refs, func(left int, right int) bool {
-		if refs[left].ArtifactID != refs[right].ArtifactID {
-			return refs[left].ArtifactID < refs[right].ArtifactID
-		}
-		return refs[left].Branch < refs[right].Branch
-	})
-	return refs, nil
-}
-
-// planArtifactUpdates builds dry-run plans for every selected lineage.
-func (r *Runner) planArtifactUpdates(ctx context.Context, storage ports.StoragePort, options updateOptions) ([]artifactUpdatePlan, error) {
-	refs := make([]core.ArtifactRef, 0, 1)
-	if options.All {
-		allRefs, err := listAllArtifactMetadataRefs(ctx, storage)
-		if err != nil {
-			return nil, err
-		}
-		refs = append(refs, allRefs...)
-	} else {
-		ref, err := resolveUpdateArtifactRef(ctx, storage, options.ArtifactRef, options.Branch, r.logger)
-		if err != nil {
-			return nil, err
-		}
-		refs = append(refs, ref)
-	}
+	refs = append(refs, ref)
 	plans := make([]artifactUpdatePlan, 0, len(refs))
-	tempBase := resolveIngestTempBase(r.config)
 	for _, ref := range refs {
 		metadata, ok, err := storage.LoadArtifactMetadata(ctx, ref)
 		if err != nil {
@@ -461,18 +421,18 @@ func (r *Runner) planArtifactUpdates(ctx context.Context, storage ports.StorageP
 		if !ok {
 			continue
 		}
-		plan := buildArtifactUpdatePlan(ctx, tempBase, metadata)
+		plan := service.PlanMetadata(ctx, metadata)
 		if !matchesUpdateModeFilter(plan, options.Mode) {
 			continue
 		}
-		if options.OnlyOutdated && !plan.ActionClass.actionable() {
+		if options.OnlyOutdated && !plan.ActionClass.Actionable() {
 			continue
 		}
 		plans = append(plans, plan)
 	}
 	sort.Slice(plans, func(left int, right int) bool {
-		if plans[left].artifactRefString() != plans[right].artifactRefString() {
-			return plans[left].artifactRefString() < plans[right].artifactRefString()
+		if plans[left].ArtifactRefString() != plans[right].ArtifactRefString() {
+			return plans[left].ArtifactRefString() < plans[right].ArtifactRefString()
 		}
 		return plans[left].TargetCommit < plans[right].TargetCommit
 	})
@@ -485,167 +445,7 @@ func matchesUpdateModeFilter(plan artifactUpdatePlan, mode string) bool {
 	if mode == "" {
 		return true
 	}
-	return strings.EqualFold(plan.modeString(), mode)
-}
-
-// buildArtifactUpdatePlan resolves one lineage into a dry-run update plan.
-func buildArtifactUpdatePlan(ctx context.Context, tempBase string, metadata core.ArtifactMetadata) artifactUpdatePlan {
-	resolution := resolveStoredOrInferredUpdatePolicy(metadata)
-	plan := artifactUpdatePlan{
-		Metadata:   metadata,
-		Resolution: resolution,
-		Policy:     resolution.Policy,
-	}
-	if resolution.ConfirmRequired {
-		plan.ActionClass = updateActionConfirmRequired
-		plan.Reason = strings.TrimSpace(resolution.ConfirmationReason)
-		return plan
-	}
-	if plan.Policy == nil {
-		plan.ActionClass = updateActionConfirmRequired
-		plan.Reason = "update policy is missing"
-		return plan
-	}
-	if plan.Policy.Mode == core.ArtifactUpdateModePinned {
-		plan.ActionClass = updateActionNoOp
-		plan.Reason = "pinned policy"
-		return plan
-	}
-	source, err := resolveRepoSourceForUpdate(repoSourceOptions{
-		SourceURL: metadata.SourceURL,
-		RunID:     updatePlanningRunID(metadata.ArtifactRef),
-		TempDir:   tempBase,
-		Ctx:       ctx,
-	})
-	if err != nil {
-		plan.ActionClass = updateActionBlocked
-		plan.Err = err
-		plan.Reason = err.Error()
-		return plan
-	}
-	defer func() {
-		if source.Cleanup != nil {
-			_ = source.Cleanup(true)
-		}
-	}()
-	requestedRef, reason, err := resolveRequestedRefForUpdate(ctx, source, metadata, *plan.Policy)
-	if err != nil {
-		plan.ActionClass = updateActionBlocked
-		plan.Err = err
-		plan.Reason = err.Error()
-		return plan
-	}
-	plan.RequestedRef = requestedRef
-	plan.Reason = reason
-	if strings.TrimSpace(requestedRef) == "" {
-		plan.ActionClass = updateActionNoOp
-		if plan.Reason == "" {
-			plan.Reason = "no newer target available"
-		}
-		return plan
-	}
-	targetCommit, err := resolveUpdateTargetCommitForUpdate(ctx, source.RepoRoot, requestedRef)
-	if err != nil {
-		plan.ActionClass = updateActionBlocked
-		plan.Err = err
-		plan.Reason = err.Error()
-		return plan
-	}
-	plan.TargetCommit = targetCommit
-	plan.Enrich = shouldUpdateWithFullEnrichment(metadata)
-	mode := core.EnrichmentModeStructuralOnly
-	if plan.Enrich {
-		mode = core.EnrichmentModeFull
-	}
-	if _, ok := resumeSnapshotForIncompleteFullEnrichment(metadata, mode, targetCommit); ok {
-		plan.ActionClass = updateActionStructuralEnrichmentUpdate
-		plan.Reason = "resume incomplete full enrichment"
-		return plan
-	}
-	if _, ok := duplicateCommitRefreshSnapshot(metadata, mode, targetCommit); ok {
-		plan.ActionClass = updateActionMetadataRefresh
-		plan.Reason = "refresh metadata for already satisfied commit"
-		return plan
-	}
-	if err := ensureCommitNotInIngestLedger(mode, metadata.IngestSnapshotLedger, targetCommit); err != nil {
-		plan.ActionClass = updateActionNoOp
-		plan.Reason = err.Error()
-		return plan
-	}
-	if err := ensureCommitMonotonic(ctx, source.RepoRoot, mode, lastCommitForMode(metadata, mode), targetCommit); err != nil {
-		plan.ActionClass = updateActionBlocked
-		plan.Err = err
-		plan.Reason = err.Error()
-		return plan
-	}
-	backfill, err := isBackfillCommit(ctx, source.RepoRoot, metadata.LastStructuralCommit, targetCommit)
-	if err != nil {
-		plan.ActionClass = updateActionBlocked
-		plan.Err = err
-		plan.Reason = err.Error()
-		return plan
-	}
-	if plan.Enrich {
-		plan.ActionClass = updateActionStructuralEnrichmentUpdate
-		if backfill {
-			plan.Reason = "structural backfill plus full enrichment"
-		} else {
-			plan.Reason = "structural update plus full enrichment"
-		}
-		return plan
-	}
-	plan.ActionClass = updateActionStructuralUpdate
-	if backfill {
-		plan.Reason = "structural backfill"
-	} else {
-		plan.Reason = "structural update"
-	}
-	return plan
-}
-
-// updatePlanningRunID builds one isolated temp clone run id for dry-run planning.
-func updatePlanningRunID(ref core.ArtifactRef) string {
-	artifactID := strings.NewReplacer("/", "-", "@", "-", ":", "-").Replace(strings.TrimSpace(ref.ArtifactID))
-	branch := strings.NewReplacer("/", "-", "@", "-", ":", "-").Replace(strings.TrimSpace(ref.Branch))
-	return fmt.Sprintf("update-plan-%s-%s-%d", artifactID, branch, time.Now().UTC().UnixNano())
-}
-
-// resolveRequestedRefForUpdate resolves the ref/tag/branch that update execution should request next.
-func resolveRequestedRefForUpdate(ctx context.Context, source repoSource, metadata core.ArtifactMetadata, policy core.ArtifactUpdatePolicy) (string, string, error) {
-	switch policy.Mode {
-	case core.ArtifactUpdateModeStableRelease:
-		if source.Owner != "" && source.Name != "" && strings.TrimSpace(moduleTagPrefix(metadata.ArtifactRef.ArtifactID)) == "" {
-			release, err := latestGitHubReleaseForUpdate(ctx, source.Owner, source.Name)
-			if err != nil {
-				return "", "", err
-			}
-			if isStableSemverTag(release) {
-				return strings.TrimSpace(release), "latest stable published release", nil
-			}
-		}
-		tag, err := gitLatestStableSemverTagForUpdate(ctx, source.RepoRoot, metadata.ArtifactRef.ArtifactID)
-		if err != nil {
-			return "", "", err
-		}
-		if strings.TrimSpace(tag) == "" {
-			return "", "no matching stable tag is available", nil
-		}
-		if strings.TrimSpace(moduleTagPrefix(metadata.ArtifactRef.ArtifactID)) != "" {
-			return strings.TrimSpace(tag), "latest stable module tag", nil
-		}
-		return strings.TrimSpace(tag), "latest stable semver tag", nil
-	case core.ArtifactUpdateModeFloatingBranch:
-		tracked := strings.TrimSpace(policy.TrackedBranch)
-		if tracked == "" {
-			tracked = strings.TrimSpace(metadata.ArtifactRef.Branch)
-		}
-		if tracked == "" {
-			return "", "", fmt.Errorf("tracked branch is empty")
-		}
-		return tracked, "tracked branch head", nil
-	default:
-		return "", "pinned policy", nil
-	}
+	return strings.EqualFold(plan.ModeString(), mode)
 }
 
 // resolveUpdateTargetCommit resolves the concrete commit hash for one update ref.
@@ -654,21 +454,16 @@ func resolveUpdateTargetCommit(ctx context.Context, repoRoot string, requestedRe
 	if requestedRef == "" {
 		return "", fmt.Errorf("requested ref is empty")
 	}
-	commit, err := runGit(ctx, repoRoot, "rev-parse", requestedRef)
+	commit, err := runGit(ctx, repoRoot, "rev-parse", requestedRef+"^{commit}")
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(commit), nil
 }
 
-// shouldUpdateWithFullEnrichment reports whether update execution should request full enrichment.
-func shouldUpdateWithFullEnrichment(metadata core.ArtifactMetadata) bool {
-	return strings.TrimSpace(metadata.EnrichmentMode) == core.EnrichmentModeFull || metadata.SummaryAvailable
-}
-
 // executeArtifactUpdatePlan executes one actionable lineage update through the existing inspect pipeline.
 func (r *Runner) executeArtifactUpdatePlan(ctx context.Context, options updateOptions, plan artifactUpdatePlan) error {
-	if !plan.ActionClass.actionable() {
+	if !plan.ActionClass.Actionable() {
 		return nil
 	}
 	inspectOptions := inspectOptions{
@@ -700,11 +495,11 @@ func printArtifactUpdatePlans(plans []artifactUpdatePlan, dryRun bool) {
 	}
 	_, _ = fmt.Fprintf(os.Stdout, "%s (%d lineages)\n", header, len(plans))
 	for _, plan := range plans {
-		mode := plan.modeString()
+		mode := plan.ModeString()
 		if mode == "" {
 			mode = "unknown"
 		}
-		line := fmt.Sprintf("- %s  mode=%s  action=%s", plan.artifactRefString(), mode, plan.ActionClass)
+		line := fmt.Sprintf("- %s  mode=%s  action=%s", plan.ArtifactRefString(), mode, plan.ActionClass)
 		if strings.TrimSpace(plan.RequestedRef) != "" {
 			line += fmt.Sprintf("  ref=%s", plan.RequestedRef)
 		}
@@ -718,6 +513,60 @@ func printArtifactUpdatePlans(plans []artifactUpdatePlan, dryRun bool) {
 		}
 		if plan.Err != nil {
 			_, _ = fmt.Fprintf(os.Stdout, "  error: %s\n", plan.Err)
+		}
+	}
+}
+
+// printRepoBranchUpdatePlans renders grouped dry-run summaries for repo/branch-first discovery.
+func printRepoBranchUpdatePlans(plans []updatepkg.RepoBranchPlan, dryRun bool) {
+	if len(plans) == 0 {
+		if dryRun {
+			_, _ = fmt.Fprintln(os.Stdout, "No matching repo/branch groups for update dry-run.")
+		} else {
+			_, _ = fmt.Fprintln(os.Stdout, "No matching repo/branch groups to update.")
+		}
+		return
+	}
+	header := "Update plan"
+	if dryRun {
+		header = "Update dry-run"
+	}
+	_, _ = fmt.Fprintf(os.Stdout, "%s (%d repo/branch groups)\n", header, len(plans))
+	for _, group := range plans {
+		mode := strings.TrimSpace(group.Mode)
+		if mode == "" {
+			mode = "mixed"
+		}
+		line := fmt.Sprintf("- %s  mode=%s  action=%s", group.Display, mode, group.ActionClass)
+		if strings.TrimSpace(group.RequestedRef) != "" {
+			line += fmt.Sprintf("  ref=%s", group.RequestedRef)
+		}
+		if strings.TrimSpace(group.TargetCommit) != "" {
+			line += fmt.Sprintf("  commit=%s", shortHash(group.TargetCommit))
+		}
+		_, _ = fmt.Fprintln(os.Stdout, line)
+		if reason := strings.TrimSpace(group.Reason); reason != "" {
+			_, _ = fmt.Fprintf(os.Stdout, "  %s\n", reason)
+		}
+		for _, lineage := range group.Lineages {
+			mode := lineage.ModeString()
+			if mode == "" {
+				mode = "unknown"
+			}
+			line := fmt.Sprintf("  - %s  mode=%s  action=%s", lineage.ArtifactRefString(), mode, lineage.ActionClass)
+			if strings.TrimSpace(lineage.RequestedRef) != "" {
+				line += fmt.Sprintf("  ref=%s", lineage.RequestedRef)
+			}
+			if strings.TrimSpace(lineage.TargetCommit) != "" {
+				line += fmt.Sprintf("  commit=%s", shortHash(lineage.TargetCommit))
+			}
+			_, _ = fmt.Fprintln(os.Stdout, line)
+			if reason := strings.TrimSpace(lineage.Reason); reason != "" {
+				_, _ = fmt.Fprintf(os.Stdout, "    %s\n", reason)
+			}
+			if lineage.Err != nil {
+				_, _ = fmt.Fprintf(os.Stdout, "    error: %s\n", lineage.Err)
+			}
 		}
 	}
 }
@@ -743,7 +592,7 @@ func applyUpdatePolicySetOptions(policy *core.ArtifactUpdatePolicy, metadata cor
 	}
 	modeExplicit := strings.TrimSpace(options.Mode)
 	if modeExplicit != "" {
-		baseline, err := buildUpdatePolicyForModeSelection(metadata, core.ArtifactUpdateMode(modeExplicit))
+		baseline, err := updatepkg.BuildUpdatePolicyForModeSelection(metadata, core.ArtifactUpdateMode(modeExplicit))
 		if err != nil {
 			return err
 		}
@@ -786,7 +635,7 @@ func applyUpdatePolicySetOptions(policy *core.ArtifactUpdatePolicy, metadata cor
 		case core.ArtifactUpdateSelectorKindRelease:
 			policy.SelectorValue = strings.TrimSpace(metadata.LatestRelease)
 		case core.ArtifactUpdateSelectorKindVersionTag, core.ArtifactUpdateSelectorKindPrereleaseTag:
-			if exactTag, ok := exactSemverTagFromDescribe(metadata.GitDescribe); ok {
+			if exactTag, ok := updatepkg.ExactSemverTagFromDescribe(metadata.GitDescribe); ok {
 				policy.SelectorValue = exactTag
 			}
 		case core.ArtifactUpdateSelectorKindBranchHead:
@@ -799,80 +648,6 @@ func applyUpdatePolicySetOptions(policy *core.ArtifactUpdatePolicy, metadata cor
 		}
 	}
 	return policy.Validate()
-}
-
-// resolveModeSelectionPolicy chooses the persisted policy shape for one mode-selection request.
-func resolveModeSelectionPolicy(metadata core.ArtifactMetadata, resolution updatePolicyResolution, mode core.ArtifactUpdateMode, preserveCurrent bool) (*core.ArtifactUpdatePolicy, error) {
-	if preserveCurrent && resolution.Policy != nil && resolution.Policy.Mode == mode {
-		cloned := resolution.Policy.Clone()
-		if cloned != nil {
-			return cloned, nil
-		}
-	}
-	return buildUpdatePolicyForModeSelection(metadata, mode)
-}
-
-// buildUpdatePolicyForModeSelection derives one explicit persisted policy for a TUI mode-selection request.
-func buildUpdatePolicyForModeSelection(metadata core.ArtifactMetadata, mode core.ArtifactUpdateMode) (*core.ArtifactUpdatePolicy, error) {
-	policy := &core.ArtifactUpdatePolicy{Mode: mode}
-	switch mode {
-	case core.ArtifactUpdateModeStableRelease:
-		policy.SelectorKind, policy.SelectorValue = stableReleaseSelectorForMetadata(metadata)
-	case core.ArtifactUpdateModeFloatingBranch:
-		trackedBranch := strings.TrimSpace(metadata.ArtifactRef.Branch)
-		if trackedBranch == "" {
-			return nil, fmt.Errorf("tracked branch is missing")
-		}
-		policy.SelectorKind = core.ArtifactUpdateSelectorKindBranchHead
-		policy.SelectorValue = trackedBranch
-		policy.TrackedBranch = trackedBranch
-	case core.ArtifactUpdateModePinned:
-		policy.SelectorKind, policy.SelectorValue, policy.AllowPrerelease = pinnedSelectorForMetadata(metadata)
-	default:
-		return nil, fmt.Errorf("update policy mode %q is invalid", mode)
-	}
-	if err := policy.Validate(); err != nil {
-		return nil, err
-	}
-	return policy, nil
-}
-
-// stableReleaseSelectorForMetadata picks the best stable selector metadata for persisted stable-release tracking.
-func stableReleaseSelectorForMetadata(metadata core.ArtifactMetadata) (core.ArtifactUpdateSelectorKind, string) {
-	exactTag, exactTagOK := exactSemverTagFromDescribe(metadata.GitDescribe)
-	if exactTagOK && isStableSemverTag(exactTag) {
-		if isRootReleaseSelection(metadata.ArtifactRef.ArtifactID, metadata.LatestRelease, exactTag) {
-			return core.ArtifactUpdateSelectorKindRelease, exactTag
-		}
-		return core.ArtifactUpdateSelectorKindVersionTag, exactTag
-	}
-	if strings.TrimSpace(moduleTagPrefix(metadata.ArtifactRef.ArtifactID)) == "" && isStableSemverTag(metadata.LatestRelease) {
-		return core.ArtifactUpdateSelectorKindRelease, strings.TrimSpace(metadata.LatestRelease)
-	}
-	if isStableSemverTag(metadata.LatestTag) {
-		return core.ArtifactUpdateSelectorKindVersionTag, strings.TrimSpace(metadata.LatestTag)
-	}
-	return core.ArtifactUpdateSelectorKindVersionTag, ""
-}
-
-// pinnedSelectorForMetadata picks the best explicit selector to preserve a lineage as pinned.
-func pinnedSelectorForMetadata(metadata core.ArtifactMetadata) (core.ArtifactUpdateSelectorKind, string, bool) {
-	if commit := strings.TrimSpace(metadata.TargetCommit); commit != "" {
-		return core.ArtifactUpdateSelectorKindCommit, commit, false
-	}
-	if commit := strings.TrimSpace(metadata.LastStructuralCommit); commit != "" {
-		return core.ArtifactUpdateSelectorKindCommit, commit, false
-	}
-	if exactTag, ok := exactSemverTagFromDescribe(metadata.GitDescribe); ok {
-		if parsed, semverOK := parseSemverTag(exactTag); semverOK && parsed.Pre != "" {
-			return core.ArtifactUpdateSelectorKindPrereleaseTag, exactTag, true
-		}
-		return core.ArtifactUpdateSelectorKindVersionTag, exactTag, false
-	}
-	if branch := strings.TrimSpace(metadata.ArtifactRef.Branch); branch != "" {
-		return core.ArtifactUpdateSelectorKindBranchHead, branch, false
-	}
-	return core.ArtifactUpdateSelectorKindCommit, "", false
 }
 
 // writeJSONOutput writes one indented JSON payload to stdout.

@@ -140,7 +140,7 @@ func (u *updateScreen) Help() string {
 	if u.loading {
 		return renderHelpLine(u.width, keyEscBack, keyCtrlCQuit)
 	}
-	return renderHelpLine(u.width, keyUpDownMove, keySpaceToggle, keyUpdatePolicy, keyEnterNext, keyEscBack, keyCtrlCQuit)
+	return renderHelpLine(u.width, keyUpDownMove, keySpaceToggle, keyCtrlASelectAll, keyUpdatePolicy, keyEnterNext, keyEscBack, keyCtrlCQuit)
 }
 
 // Update processes picker navigation, selection toggles, and confirmation input.
@@ -227,6 +227,9 @@ func (u *updateScreen) updatePicker(msg tea.KeyMsg) (screen, tea.Cmd) {
 	if strings.EqualFold(msg.String(), "p") && !u.list.SettingFilter() {
 		return u, u.openPolicyChoiceModal()
 	}
+	if msg.Type == tea.KeyCtrlA && !u.list.SettingFilter() {
+		return u, u.toggleAllSelectableChoices()
+	}
 	if msg.Type == tea.KeySpace && !u.list.SettingFilter() {
 		return u, u.toggleSelectedChoice()
 	}
@@ -283,7 +286,7 @@ func (u *updateScreen) updateConfirm(msg tea.KeyMsg) (screen, tea.Cmd) {
 	}
 }
 
-// startUpdate launches one work screen that submits the selected lineage updates.
+// startUpdate launches one work screen that submits the selected target updates.
 func (u *updateScreen) startUpdate() tea.Cmd {
 	if u == nil {
 		return nil
@@ -295,23 +298,23 @@ func (u *updateScreen) startUpdate() tea.Cmd {
 			"update-service-missing",
 		))
 	}
-	refs := u.selectedRefs()
-	if len(refs) == 0 {
+	targetIDs := u.selectedTargetIDs()
+	if len(targetIDs) == 0 {
 		return openModalCmd(newErrorModal(
-			"Pick a lineage",
-			[]string{"Choose one or more ingested lineages before continuing."},
+			"Pick an update target",
+			[]string{"Choose one or more repo/branch update targets before continuing."},
 			"update-empty",
 		))
 	}
 	title := "Updating ingested data"
-	message := fmt.Sprintf("Updating %d selected lineage(s)...", len(refs))
+	message := fmt.Sprintf("Applying actionable lineage updates for %d selected target(s)...", len(targetIDs))
 	successTitle := "Updates applied"
 	successBody := []string{
-		fmt.Sprintf("Updated %d selected lineage(s).", len(refs)),
-		"The update screen was refreshed with the latest lineage data.",
+		fmt.Sprintf("Applied all actionable lineage updates for %d selected target(s).", len(targetIDs)),
+		"The update screen was refreshed with the latest grouped update data.",
 	}
 	work := func() (tea.Cmd, error) {
-		if err := u.service.UpdateArtifacts(context.Background(), UpdateArtifactsRequest{ArtifactRefs: refs}); err != nil {
+		if err := u.service.UpdateArtifacts(context.Background(), UpdateArtifactsRequest{TargetIDs: targetIDs}); err != nil {
 			return nil, err
 		}
 		return tea.Sequence(
@@ -389,12 +392,12 @@ func (u *updateScreen) applyListSize() {
 func (u *updateScreen) pickerView() string {
 	lines := []string{
 		titleStyle().Render("Update ingested data"),
-		introStyle().Render("Select one or more ingested lineages to update."),
+		introStyle().Render("Select one or more repo/branch update targets."),
 		"",
 	}
 	if u.loading {
 		lines = append(lines,
-			bulletStyle().Render("Loading ingested lineage update plans..."),
+			bulletStyle().Render("Loading grouped update plans..."),
 			hintStyle().Render("The screen will populate as soon as planning finishes."),
 			"",
 		)
@@ -402,14 +405,15 @@ func (u *updateScreen) pickerView() string {
 	}
 	lines = append(lines,
 		bulletStyle().Render("Space toggles rows. Enter advances to a final confirmation step."),
-		bulletStyle().Render("Press p to adopt or edit the highlighted lineage policy without leaving the update manager."),
-		bulletStyle().Render("Unavailable rows either need an explicit update policy or do not currently have actionable update work."),
+		bulletStyle().Render("Press ctrl+a to toggle all actionable targets before confirming the batch update."),
+		bulletStyle().Render("Press p to adopt or edit policy when the highlighted target has one clear lineage to change."),
+		bulletStyle().Render("Unavailable rows either need policy adoption, contain blocked work, or do not currently have actionable updates."),
 		"",
 	)
 	if u.loadErr != nil {
 		lines = append(lines, bulletStyle().Render("Unable to load update rows: "+u.loadErr.Error()), "")
 	} else if len(u.options) == 0 {
-		lines = append(lines, bulletStyle().Render("No ingested lineages were found."), "")
+		lines = append(lines, bulletStyle().Render("No ingested update targets were found."), "")
 	}
 	lines = append(lines, u.list.View())
 	return screenFrameStyle().Render(strings.TrimRight(strings.Join(lines, "\n"), "\n"))
@@ -419,15 +423,15 @@ func (u *updateScreen) pickerView() string {
 func (u *updateScreen) confirmView() string {
 	lines := []string{
 		titleStyle().Render("Confirm update"),
-		introStyle().Render(fmt.Sprintf("%d selected lineage(s)", u.selectedCount())),
-		bulletStyle().Render("This will update the selected ingested lineages using their stored or safely inferred update policy."),
+		introStyle().Render(fmt.Sprintf("%d selected target(s)", u.selectedCount())),
+		bulletStyle().Render("This will update every actionable lineage within the selected repo/branch targets using their stored or safely inferred policy."),
 		"",
 	}
 	selected := u.selectedOptions()
 	if len(selected) == 0 {
-		lines = append(lines, bulletStyle().Render("No selected lineages were found."), "")
+		lines = append(lines, bulletStyle().Render("No selected targets were found."), "")
 	} else {
-		lines = append(lines, introStyle().Render("Selected lineages:"))
+		lines = append(lines, introStyle().Render("Selected targets:"))
 		for _, option := range selected {
 			lines = append(lines, bulletStyle().Render(renderUpdateOptionSummary(option)))
 		}
@@ -436,7 +440,7 @@ func (u *updateScreen) confirmView() string {
 	lines = append(lines,
 		introStyle().Render("Action:"),
 		u.confirmActionLine(updateConfirmBack, "Go back"),
-		u.confirmActionLine(updateConfirmRun, "Update selected lineages"),
+		u.confirmActionLine(updateConfirmRun, "Apply actionable lineage updates"),
 		"",
 		hintStyle().Render("Use up/down to choose an action. Press enter to continue or esc to go back."),
 	)
@@ -477,6 +481,78 @@ func (u *updateScreen) toggleSelectedChoice() tea.Cmd {
 	}
 	u.choice = choice
 	return u.refreshListItems()
+}
+
+// toggleAllSelectableChoices selects every actionable row, or clears them when they are already all selected.
+func (u *updateScreen) toggleAllSelectableChoices() tea.Cmd {
+	if u == nil {
+		return nil
+	}
+	if u.filteredChoiceSelectionActive() && u.list.SelectedItem() == nil {
+		if len(u.selected) == 0 {
+			return u.disabledChoiceModal()
+		}
+		u.selected = map[string]struct{}{}
+		return u.refreshListItems()
+	}
+	selectable := u.selectableChoices()
+	if u.filteredChoiceSelectionActive() && len(selectable) == 0 {
+		if len(u.selected) == 0 {
+			return u.disabledChoiceModal()
+		}
+		u.selected = map[string]struct{}{}
+		return u.refreshListItems()
+	}
+	if len(selectable) == 0 {
+		return u.disabledChoiceModal()
+	}
+	if u.selected == nil {
+		u.selected = map[string]struct{}{}
+	}
+	if u.filteredChoiceSelectionActive() {
+		if selectedChoicesMatch(u.selected, selectable) {
+			for _, choice := range selectable {
+				delete(u.selected, choice)
+			}
+		} else {
+			u.selected = map[string]struct{}{}
+			for _, choice := range selectable {
+				u.selected[choice] = struct{}{}
+			}
+		}
+		if highlighted := strings.TrimSpace(u.selectedChoice()); highlighted != "" {
+			u.choice = highlighted
+		}
+		return u.refreshListItems()
+	}
+	allSelected := true
+	for _, choice := range selectable {
+		if _, ok := u.selected[choice]; !ok {
+			allSelected = false
+			break
+		}
+	}
+	if allSelected {
+		for _, choice := range selectable {
+			delete(u.selected, choice)
+		}
+	} else {
+		for _, choice := range selectable {
+			u.selected[choice] = struct{}{}
+		}
+	}
+	if highlighted := strings.TrimSpace(u.selectedChoice()); highlighted != "" {
+		u.choice = highlighted
+	}
+	return u.refreshListItems()
+}
+
+// filteredChoiceSelectionActive reports whether toggle-all should operate on the filtered visible set only.
+func (u *updateScreen) filteredChoiceSelectionActive() bool {
+	if u == nil {
+		return false
+	}
+	return u.list.FilterState() == list.FilterApplied && strings.TrimSpace(u.list.FilterValue()) != ""
 }
 
 // refreshListItems updates the picker rows after selection changes.
@@ -524,7 +600,7 @@ func (u *updateScreen) optionForChoice(choice string) (UpdateArtifactOption, boo
 	}
 	choice = strings.TrimSpace(choice)
 	for _, option := range u.options {
-		if strings.TrimSpace(option.ArtifactRef) == choice {
+		if strings.TrimSpace(option.TargetID) == choice {
 			return option, true
 		}
 	}
@@ -568,7 +644,7 @@ func (u *updateScreen) selectChoice(choice string) bool {
 	return false
 }
 
-// selectedCount reports how many lineages are currently marked for update.
+// selectedCount reports how many grouped targets are currently marked for update.
 func (u *updateScreen) selectedCount() int {
 	if u == nil || len(u.selected) == 0 {
 		return 0
@@ -576,22 +652,60 @@ func (u *updateScreen) selectedCount() int {
 	return len(u.selected)
 }
 
-// selectedRefs returns selected artifact refs in list order.
-func (u *updateScreen) selectedRefs() []string {
+// selectableChoices returns actionable target IDs in picker order.
+func (u *updateScreen) selectableChoices() []string {
+	if u == nil || len(u.options) == 0 {
+		return nil
+	}
+	choices := make([]string, 0, len(u.options))
+	seen := map[string]struct{}{}
+	for _, item := range u.list.VisibleItems() {
+		row, ok := item.(updateListItem)
+		if !ok || !row.selectable {
+			continue
+		}
+		targetID := strings.TrimSpace(row.value)
+		if targetID == "" {
+			continue
+		}
+		if _, ok := seen[targetID]; ok {
+			continue
+		}
+		seen[targetID] = struct{}{}
+		choices = append(choices, targetID)
+	}
+	return choices
+}
+
+// selectedChoicesMatch reports whether the current selection exactly matches one set of selectable choices.
+func selectedChoicesMatch(selected map[string]struct{}, choices []string) bool {
+	if len(selected) != len(choices) {
+		return false
+	}
+	for _, choice := range choices {
+		if _, ok := selected[choice]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// selectedTargetIDs returns selected target IDs in list order.
+func (u *updateScreen) selectedTargetIDs() []string {
 	if u == nil || len(u.selected) == 0 {
 		return nil
 	}
-	refs := make([]string, 0, len(u.selected))
+	targetIDs := make([]string, 0, len(u.selected))
 	for _, option := range u.options {
-		ref := strings.TrimSpace(option.ArtifactRef)
-		if ref == "" {
+		targetID := strings.TrimSpace(option.TargetID)
+		if targetID == "" {
 			continue
 		}
-		if _, ok := u.selected[ref]; ok {
-			refs = append(refs, ref)
+		if _, ok := u.selected[targetID]; ok {
+			targetIDs = append(targetIDs, targetID)
 		}
 	}
-	return refs
+	return targetIDs
 }
 
 // selectedOptions returns the selected options in picker order.
@@ -601,7 +715,7 @@ func (u *updateScreen) selectedOptions() []UpdateArtifactOption {
 	}
 	selected := make([]UpdateArtifactOption, 0, len(u.selected))
 	for _, option := range u.options {
-		if _, ok := u.selected[strings.TrimSpace(option.ArtifactRef)]; ok {
+		if _, ok := u.selected[strings.TrimSpace(option.TargetID)]; ok {
 			selected = append(selected, option)
 		}
 	}
@@ -612,9 +726,15 @@ func (u *updateScreen) selectedOptions() []UpdateArtifactOption {
 func renderUpdateOptionSummary(option UpdateArtifactOption) string {
 	label := strings.TrimSpace(option.Display)
 	if label == "" {
-		label = strings.TrimSpace(option.ArtifactRef)
+		label = strings.TrimSpace(option.TargetID)
 	}
 	parts := []string{label}
+	if option.LineageCount > 0 {
+		parts = append(parts, fmt.Sprintf("lineages=%d", option.LineageCount))
+	}
+	if option.ActionableCount > 0 {
+		parts = append(parts, fmt.Sprintf("actionable=%d", option.ActionableCount))
+	}
 	if mode := strings.TrimSpace(option.Mode); mode != "" {
 		parts = append(parts, "mode="+mode)
 	}
@@ -641,7 +761,7 @@ func updateListItems(options []UpdateArtifactOption, selected map[string]struct{
 	items := make([]list.Item, 0, len(options))
 	for _, option := range options {
 		items = append(items, updateListItem{
-			value:      strings.TrimSpace(option.ArtifactRef),
+			value:      strings.TrimSpace(option.TargetID),
 			label:      updateOptionLabel(option),
 			subtitle:   updateOptionSubtitle(option),
 			selectable: option.Selectable,
@@ -655,7 +775,7 @@ func updateListItems(options []UpdateArtifactOption, selected map[string]struct{
 func updateOptionLabel(option UpdateArtifactOption) string {
 	label := strings.TrimSpace(option.Display)
 	if label == "" {
-		label = strings.TrimSpace(option.ArtifactRef)
+		label = strings.TrimSpace(option.TargetID)
 	}
 	return label
 }
@@ -663,6 +783,12 @@ func updateOptionLabel(option UpdateArtifactOption) string {
 // updateOptionSubtitle formats the descriptive subline for one update row.
 func updateOptionSubtitle(option UpdateArtifactOption) string {
 	parts := []string{}
+	if option.LineageCount > 0 {
+		parts = append(parts, fmt.Sprintf("lineages=%d", option.LineageCount))
+	}
+	if option.ActionableCount > 0 {
+		parts = append(parts, fmt.Sprintf("actionable=%d", option.ActionableCount))
+	}
 	if mode := strings.TrimSpace(option.Mode); mode != "" {
 		parts = append(parts, "mode="+mode)
 	}
@@ -689,7 +815,7 @@ func isUpdateOptionSelected(option UpdateArtifactOption, selected map[string]str
 	if len(selected) == 0 {
 		return false
 	}
-	_, ok := selected[strings.TrimSpace(option.ArtifactRef)]
+	_, ok := selected[strings.TrimSpace(option.TargetID)]
 	return ok
 }
 
@@ -700,7 +826,7 @@ func firstSelectableUpdateChoice(options []UpdateArtifactOption, selected map[st
 		if !option.Selectable {
 			continue
 		}
-		return strings.TrimSpace(option.ArtifactRef)
+		return strings.TrimSpace(option.TargetID)
 	}
 	return ""
 }
@@ -713,7 +839,7 @@ func updateOptionsStableSort(options []UpdateArtifactOption) {
 		if leftLabel != rightLabel {
 			return leftLabel < rightLabel
 		}
-		return strings.ToLower(strings.TrimSpace(options[left].ArtifactRef)) < strings.ToLower(strings.TrimSpace(options[right].ArtifactRef))
+		return strings.ToLower(strings.TrimSpace(options[left].TargetID)) < strings.ToLower(strings.TrimSpace(options[right].TargetID))
 	})
 }
 
@@ -737,7 +863,7 @@ func (u *updateScreen) disabledChoiceModal() tea.Cmd {
 		return nil
 	}
 	title := "Update unavailable"
-	body := []string{"Choose one lineage with an actionable update plan, or press esc to go back."}
+	body := []string{"Choose one target with an actionable update plan, or press esc to go back."}
 	if u.loadErr != nil {
 		title = "Unable to load updates"
 		body = []string{u.loadErr.Error()}
@@ -746,7 +872,7 @@ func (u *updateScreen) disabledChoiceModal() tea.Cmd {
 			body = []string{
 				reason,
 				"",
-				"Choose one lineage with an actionable update plan, or press esc to go back.",
+				"Choose one target with an actionable update plan, or press esc to go back.",
 			}
 		}
 	}
@@ -762,7 +888,7 @@ func updateUnavailableSummary(option UpdateArtifactOption) string {
 		return reason
 	}
 	if !option.Selectable {
-		return "This lineage is not currently actionable."
+		return "This target is not currently actionable."
 	}
 	return ""
 }
@@ -783,7 +909,7 @@ func (u *updateScreen) handleModalResult(msg modalResultMsg) (screen, tea.Cmd) {
 	if policyRef == "" {
 		return u, openModalCmd(newErrorModal(
 			"Choose a lineage",
-			[]string{"Pick one lineage before editing its update policy."},
+			[]string{"Pick one target with exactly one editable lineage before changing update policy."},
 			"update-policy-missing-lineage",
 		))
 	}
@@ -806,20 +932,36 @@ func (u *updateScreen) openPolicyChoiceModal() tea.Cmd {
 	choice := strings.TrimSpace(u.selectedChoice())
 	if choice == "" || choice == updateEmptyChoice {
 		return openModalCmd(newErrorModal(
-			"Choose a lineage",
-			[]string{"Highlight one lineage before editing its update policy."},
+			"Choose a target",
+			[]string{"Highlight one repo/branch target before editing its update policy."},
 			"update-policy-empty",
 		))
 	}
 	option, ok := u.optionForChoice(choice)
 	if !ok {
 		return openModalCmd(newErrorModal(
-			"Choose a lineage",
-			[]string{"The highlighted lineage is no longer available."},
+			"Choose a target",
+			[]string{"The highlighted update target is no longer available."},
 			"update-policy-missing",
 		))
 	}
-	u.policyRef = choice
+	if strings.TrimSpace(option.PolicyArtifactRef) == "" {
+		body := []string{
+			"This grouped target does not have one clear lineage to edit in-screen.",
+			"Use the CLI `update-policy set --artifact-ref ...` path for ambiguous groups.",
+		}
+		lineageRefs := updatePolicyCandidateRefs(option)
+		if len(lineageRefs) > 0 {
+			body = append(body, "", "Candidate lineage refs:")
+			body = append(body, lineageRefs...)
+		}
+		return openModalCmd(newErrorModal(
+			"Policy edit unavailable",
+			body,
+			"update-policy-ambiguous",
+		))
+	}
+	u.policyRef = strings.TrimSpace(option.PolicyArtifactRef)
 	return openModalCmd(newMenuModalWithSelection(
 		"Set update policy",
 		updatePolicyModalBody(option),
@@ -838,15 +980,21 @@ func updatePolicyModalBody(option UpdateArtifactOption) []string {
 	body := []string{}
 	label := strings.TrimSpace(option.Display)
 	if label == "" {
-		label = strings.TrimSpace(option.ArtifactRef)
+		label = strings.TrimSpace(option.TargetID)
 	}
 	if label != "" {
 		body = append(body, label)
 	}
+	if option.LineageCount > 0 {
+		body = append(body, fmt.Sprintf("This target groups %d lineage(s).", option.LineageCount))
+	}
+	if policyArtifactRef := strings.TrimSpace(option.PolicyArtifactRef); policyArtifactRef != "" && option.LineageCount > 1 {
+		body = append(body, "Editable lineage: "+policyArtifactRef)
+	}
 	if summary := updatePolicyModalSummary(option); summary != "" {
 		body = append(body, summary)
 	}
-	body = append(body, "", "Choose how this lineage should advance during future update operations.")
+	body = append(body, "", "Choose how the editable lineage under this target should advance during future update operations.")
 	return body
 }
 
@@ -857,11 +1005,11 @@ func updatePolicyModalSummary(option UpdateArtifactOption) string {
 		if reason := strings.TrimSpace(option.Reason); reason != "" {
 			return reason
 		}
-		return "This lineage needs an explicit update policy before it can participate in update runs."
+		return "One lineage in this target needs an explicit update policy before it can participate in update runs."
 	case "blocked":
-		return "This lineage currently has a blocked update plan. Choosing a different policy can change how future updates are resolved."
+		return "This target currently has a blocked update plan. Choosing a different policy can change how future updates are resolved."
 	case "no-op":
-		return "This lineage does not currently require update work."
+		return "This target does not currently require update work."
 	default:
 		if mode := strings.TrimSpace(option.Mode); mode != "" {
 			return "Current mode: " + mode
@@ -872,14 +1020,37 @@ func updatePolicyModalSummary(option UpdateArtifactOption) string {
 
 // updatePolicySelectionIndex picks the default modal selection for the highlighted lineage.
 func updatePolicySelectionIndex(option UpdateArtifactOption) int {
-	switch strings.TrimSpace(option.Mode) {
+	mode := strings.TrimSpace(option.PolicyMode)
+	if mode == "" {
+		mode = strings.TrimSpace(option.Mode)
+	}
+	switch mode {
 	case updatePolicyChoiceFloatingBranch:
 		return 1
 	case updatePolicyChoicePinned:
 		return 2
+	case "":
+		if strings.TrimSpace(option.ActionClass) == "confirm_required" && strings.TrimSpace(option.Branch) != "" {
+			return 1
+		}
+		return 0
 	default:
 		return 0
 	}
+}
+
+// updatePolicyCandidateRefs limits grouped lineage refs for ambiguous-policy modal copy.
+func updatePolicyCandidateRefs(option UpdateArtifactOption) []string {
+	refs := make([]string, 0, len(option.LineageRefs))
+	for _, ref := range option.LineageRefs {
+		if ref = strings.TrimSpace(ref); ref != "" {
+			refs = append(refs, ref)
+		}
+		if len(refs) == 5 {
+			break
+		}
+	}
+	return refs
 }
 
 // startPolicyUpdate launches one work screen that persists the selected update-policy mode.
@@ -899,7 +1070,7 @@ func (u *updateScreen) startPolicyUpdate(artifactRef string, mode string) tea.Cm
 	if artifactRef == "" || mode == "" {
 		return openModalCmd(newErrorModal(
 			"Unable to save update policy",
-			[]string{"The selected lineage or policy mode was empty."},
+			[]string{"The selected editable lineage or policy mode was empty."},
 			"update-policy-invalid-request",
 		))
 	}
@@ -908,7 +1079,7 @@ func (u *updateScreen) startPolicyUpdate(artifactRef string, mode string) tea.Cm
 	successTitle := "Update policy saved"
 	successBody := []string{
 		fmt.Sprintf("Saved %s for %s.", mode, artifactRef),
-		"The update manager was refreshed with the latest lineage data.",
+		"The update manager was refreshed with the latest grouped update data.",
 	}
 	work := func() (tea.Cmd, error) {
 		if err := u.service.SetUpdatePolicy(context.Background(), UpdatePolicyRequest{

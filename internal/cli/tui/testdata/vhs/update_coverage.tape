@@ -16,22 +16,22 @@ Wait+Screen /Global navigation and quick actions\./
 Sleep 350ms
 Screenshot "__SHOT_DIR__/01-home-modal.png"
 
-Type "j"
-Sleep 80ms
-Type "j"
-Sleep 80ms
-Type "j"
-Sleep 80ms
-Type "j"
-Sleep 80ms
-Type "j"
-Sleep 80ms
-Type "j"
-Sleep 80ms
-Type "j"
-Sleep 80ms
-Type "j"
-Sleep 80ms
+Down
+Sleep 150ms
+Down
+Sleep 150ms
+Down
+Sleep 150ms
+Down
+Sleep 150ms
+Down
+Sleep 150ms
+Down
+Sleep 150ms
+Down
+Sleep 150ms
+Down
+Sleep 150ms
 Enter
 Wait+Screen /Update ingested data/
 Wait+Screen /Press p to adopt or edit/
@@ -40,7 +40,7 @@ Screenshot "__SHOT_DIR__/02-update-screen.png"
 
 Type "p"
 Wait+Screen /Set update policy/
-Wait+Screen /Choose how this lineage should advance during future update operations\./
+Wait+Screen /Choose how the editable lineage under this target should advance during future update operations\./
 Sleep 250ms
 Screenshot "__SHOT_DIR__/03-update-policy-modal.png"
 

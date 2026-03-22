@@ -3,6 +3,10 @@ package cli
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/cli/tui"
@@ -18,18 +22,34 @@ func TestTUIService_UpdateArtifactOptions(t *testing.T) {
   "repos": [
     {
       "artifact_ref": "github.com/acme/confirm@main",
-      "branch": "main",
-      "git_describe": "",
-      "source_url": ""
+      "branch": "main"
     },
     {
       "artifact_ref": "github.com/acme/pinned@main",
-      "branch": "main",
-      "source_url": "https://github.com/acme/pinned.git",
-      "update_policy": "{\"mode\":\"pinned\",\"selector_kind\":\"commit\",\"selector_value\":\"abc1234\"}"
+      "branch": "main"
     }
   ]
 }`),
+		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
+			"github.com/acme/confirm@main": {
+				ok: true,
+				metadata: core.ArtifactMetadata{
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/confirm", Branch: "main"},
+				},
+			},
+			"github.com/acme/pinned@main": {
+				ok: true,
+				metadata: core.ArtifactMetadata{
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/pinned", Branch: "main"},
+					SourceURL:   "https://github.com/acme/pinned.git",
+					UpdatePolicy: &core.ArtifactUpdatePolicy{
+						Mode:          core.ArtifactUpdateModePinned,
+						SelectorKind:  core.ArtifactUpdateSelectorKindCommit,
+						SelectorValue: "abc1234",
+					},
+				},
+			},
+		},
 	}
 	service := newTUIService(&Runner{
 		storage: storage,
@@ -44,14 +64,14 @@ func TestTUIService_UpdateArtifactOptions(t *testing.T) {
 		t.Fatalf("len(options) = %d, want 2", len(options))
 	}
 
-	if got := options[0]; got.ArtifactRef != "github.com/acme/confirm@main" || got.ActionClass != string(updateActionConfirmRequired) || got.Selectable {
+	if got := options[0]; got.Display != "acme/confirm@main" || got.ActionClass != string(updateActionConfirmRequired) || got.Selectable {
 		t.Fatalf("first option = %#v, want confirm-required unavailable row", got)
 	}
 	if got := options[0].Reason; got != "source_url is missing" {
 		t.Fatalf("first option reason = %q, want source_url is missing", got)
 	}
 
-	if got := options[1]; got.ArtifactRef != "github.com/acme/pinned@main" || got.Mode != string(core.ArtifactUpdateModePinned) || got.ActionClass != string(updateActionNoOp) || got.Selectable {
+	if got := options[1]; got.Display != "acme/pinned@main" || got.Mode != string(core.ArtifactUpdateModePinned) || got.ActionClass != string(updateActionNoOp) || got.Selectable {
 		t.Fatalf("second option = %#v, want pinned no-op unavailable row", got)
 	}
 	if got := options[1].Reason; got != "pinned policy" {
@@ -59,10 +79,77 @@ func TestTUIService_UpdateArtifactOptions(t *testing.T) {
 	}
 }
 
+// TestRepoUpdateDisplay_PreservesNestedModulePath verifies nested module artifact labels remain distinguishable in update pickers.
+func TestRepoUpdateDisplay_PreservesNestedModulePath(t *testing.T) {
+	t.Parallel()
+	display := repoUpdateDisplay(core.ArtifactRef{
+		ArtifactID: "github.com/acme/project/x/clock",
+		Branch:     "main",
+	})
+	if display != "acme/project/x/clock@main" {
+		t.Fatalf("display = %q, want nested module label", display)
+	}
+}
+
 // TestTUIService_UpdateArtifacts verifies selected lineage updates execute through the inspect pipeline.
 func TestTUIService_UpdateArtifacts(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
 	ref := core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"}
+	repoRoot := t.TempDir()
+	ctx := context.Background()
+	if _, err := runGit(ctx, repoRoot, "init", "-b", "main"); err != nil {
+		if _, fallbackErr := runGit(ctx, repoRoot, "init"); fallbackErr != nil {
+			t.Fatalf("git init: %v", err)
+		}
+		if _, fallbackErr := runGit(ctx, repoRoot, "branch", "-m", "main"); fallbackErr != nil {
+			t.Fatalf("git branch -m main fallback: %v", fallbackErr)
+		}
+	}
+	if _, err := runGit(ctx, repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "add", "main.go"); err != nil {
+		t.Fatalf("git add initial: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "commit", "-m", "first"); err != nil {
+		t.Fatalf("git commit first: %v", err)
+	}
+	firstCommit, err := runGit(ctx, repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse first: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "second.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write second.go: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "add", "second.go"); err != nil {
+		t.Fatalf("git add second: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "commit", "-m", "second"); err != nil {
+		t.Fatalf("git commit second: %v", err)
+	}
+	secondCommit, err := runGit(ctx, repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse second: %v", err)
+	}
+	firstCommit = strings.TrimSpace(firstCommit)
+	secondCommit = strings.TrimSpace(secondCommit)
 	storage := &stubStorage{
+		queryResponse: []byte(`{
+  "repos": [
+    {
+      "artifact_ref": "github.com/acme/project@main",
+      "branch": "main"
+    }
+  ]
+}`),
 		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
 			ref.String(): {
 				ok: true,
@@ -70,7 +157,7 @@ func TestTUIService_UpdateArtifacts(t *testing.T) {
 					ArtifactRef:          ref,
 					SourceURL:            "https://github.com/acme/project.git",
 					IngestSnapshot:       7,
-					LastStructuralCommit: "abc1234",
+					LastStructuralCommit: firstCommit,
 					UpdatePolicy: &core.ArtifactUpdatePolicy{
 						Mode:            core.ArtifactUpdateModeFloatingBranch,
 						SelectorKind:    core.ArtifactUpdateSelectorKindBranchHead,
@@ -98,7 +185,7 @@ func TestTUIService_UpdateArtifacts(t *testing.T) {
 
 	resolveRepoSourceForUpdate = func(options repoSourceOptions) (repoSource, error) {
 		return repoSource{
-			RepoRoot:  t.TempDir(),
+			RepoRoot:  repoRoot,
 			SourceURL: options.SourceURL,
 			Cleanup: func(bool) error {
 				return nil
@@ -112,7 +199,7 @@ func TestTUIService_UpdateArtifacts(t *testing.T) {
 		if requestedRef != "main" {
 			t.Fatalf("requestedRef = %q, want main", requestedRef)
 		}
-		return "abc1234", nil
+		return secondCommit, nil
 	}
 
 	var captured inspectOptions
@@ -121,8 +208,16 @@ func TestTUIService_UpdateArtifacts(t *testing.T) {
 		return nil
 	}
 
-	err := service.UpdateArtifacts(context.Background(), tui.UpdateArtifactsRequest{
-		ArtifactRefs: []string{ref.String(), ref.String()},
+	options, err := service.UpdateArtifactOptions(context.Background())
+	if err != nil {
+		t.Fatalf("UpdateArtifactOptions: %v", err)
+	}
+	if len(options) != 1 {
+		t.Fatalf("len(options) = %d, want 1", len(options))
+	}
+
+	err = service.UpdateArtifacts(context.Background(), tui.UpdateArtifactsRequest{
+		TargetIDs: []string{options[0].TargetID, options[0].TargetID},
 	})
 	if err != nil {
 		t.Fatalf("UpdateArtifacts: %v", err)

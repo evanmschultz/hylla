@@ -85,7 +85,7 @@ func TestAppUpdate_OpenUpdateScreen(t *testing.T) {
 	service := newStubServiceForTUI(t)
 	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
 		return []UpdateArtifactOption{
-			{ArtifactRef: "github.com/acme/project@main", Display: "acme/project@main", Selectable: true},
+			{TargetID: "github.com/acme/project@main", Display: "acme/project@main", Selectable: true},
 		}, nil
 	}
 	app, err := NewApp(context.Background(), service)
@@ -501,7 +501,7 @@ func TestAppUpdate_NonKeyMessagesReachScreenWhileModalOpen(t *testing.T) {
 
 	_, cmd := app.Update(updateOptionsLoadedMsg{
 		options: []UpdateArtifactOption{
-			{ArtifactRef: "github.com/acme/project@main", Display: "acme/project@main", Mode: "pinned", ActionClass: "no-op", Reason: "pinned policy"},
+			{TargetID: "github.com/acme/project@main", Display: "acme/project@main", Mode: "pinned", ActionClass: "no-op", Reason: "pinned policy"},
 		},
 	})
 	if cmd != nil {

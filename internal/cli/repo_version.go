@@ -469,15 +469,6 @@ func semverCompare(a semverParts, b semverParts) int {
 	return 0
 }
 
-// isStableSemverTag reports whether a tag is one exact stable semver tag.
-func isStableSemverTag(tag string) bool {
-	parsed, ok := parseSemverTag(tag)
-	if !ok {
-		return false
-	}
-	return isStableSemverParts(parsed)
-}
-
 // isStableSemverParts reports whether parsed semver parts describe a stable tag.
 func isStableSemverParts(tag semverParts) bool {
 	return strings.TrimSpace(tag.Pre) == ""

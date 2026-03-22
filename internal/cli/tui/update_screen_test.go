@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -14,8 +15,8 @@ func TestUpdateScreen_PickerSpaceAndEnterAdvance(t *testing.T) {
 	service := newStubServiceForTUI(t)
 	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
 		return []UpdateArtifactOption{
-			{ArtifactRef: "github.com/acme/project@main", Display: "acme/project@main", Mode: "floating_branch", ActionClass: "structural_update", Reason: "structural update", Selectable: true},
-			{ArtifactRef: "github.com/acme/project@release", Display: "acme/project@release", Mode: "stable_release", ActionClass: "metadata_refresh", Reason: "metadata refresh", Selectable: true},
+			{TargetID: "github.com/acme/project@main", Display: "acme/project@main", Mode: "floating_branch", ActionClass: "structural_update", Reason: "structural update", Selectable: true},
+			{TargetID: "github.com/acme/project@release", Display: "acme/project@release", Mode: "stable_release", ActionClass: "metadata_refresh", Reason: "metadata refresh", Selectable: true},
 		}, nil
 	}
 	screen := newUpdateScreen(service).(*updateScreen)
@@ -58,6 +59,120 @@ func TestUpdateScreen_PickerSpaceAndEnterAdvance(t *testing.T) {
 	}
 }
 
+// TestUpdateScreen_CtrlATogglesAllActionable verifies ctrl+a selects and clears every actionable row.
+func TestUpdateScreen_CtrlATogglesAllActionable(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
+		return []UpdateArtifactOption{
+			{TargetID: "github.com/acme/project@main", Display: "acme/project@main", ActionClass: "structural_update", Selectable: true},
+			{TargetID: "github.com/acme/project/release@main", Display: "acme/project/release@main", ActionClass: "metadata_refresh", Selectable: true},
+			{TargetID: "github.com/acme/project@legacy", Display: "acme/project@legacy", ActionClass: "confirm_required", Selectable: false},
+		}, nil
+	}
+	screen := newUpdateScreen(service).(*updateScreen)
+	loadUpdateScreenForTest(t, screen)
+
+	next, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyCtrlA})
+	if next != screen {
+		t.Fatalf("expected same screen instance")
+	}
+	if cmd != nil {
+		t.Fatalf("did not expect follow-up command from ctrl+a")
+	}
+	if got := screen.selectedCount(); got != 2 {
+		t.Fatalf("selected count after ctrl+a = %d, want 2", got)
+	}
+	if _, ok := screen.selected["github.com/acme/project@legacy"]; ok {
+		t.Fatalf("expected unavailable row to remain unselected")
+	}
+
+	next, cmd = screen.Update(tea.KeyMsg{Type: tea.KeyCtrlA})
+	if next != screen {
+		t.Fatalf("expected same screen instance on second ctrl+a")
+	}
+	if cmd != nil {
+		t.Fatalf("did not expect follow-up command from second ctrl+a")
+	}
+	if got := screen.selectedCount(); got != 0 {
+		t.Fatalf("selected count after second ctrl+a = %d, want 0", got)
+	}
+}
+
+// TestUpdateScreen_CtrlARespectsFilter verifies ctrl+a only selects actionable rows visible in the filtered list.
+func TestUpdateScreen_CtrlARespectsFilter(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
+		return []UpdateArtifactOption{
+			{TargetID: "github.com/acme/project@main", Display: "acme/project@main", ActionClass: "structural_update", Selectable: true},
+			{TargetID: "github.com/acme/project/release@main", Display: "acme/project/release@main", ActionClass: "metadata_refresh", Selectable: true},
+		}, nil
+	}
+	screen := newUpdateScreen(service).(*updateScreen)
+	loadUpdateScreenForTest(t, screen)
+	screen.selected = map[string]struct{}{"github.com/acme/project@main": {}}
+	screen.list.SetFilterText("release")
+	screen.list.SetFilterState(list.FilterApplied)
+
+	next, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyCtrlA})
+	if next != screen {
+		t.Fatalf("expected same screen instance")
+	}
+	if cmd != nil {
+		next, follow := screen.Update(cmd())
+		if next != screen {
+			t.Fatalf("expected same screen instance after follow-up command")
+		}
+		if follow != nil {
+			t.Fatalf("did not expect nested follow-up command from filtered ctrl+a")
+		}
+	}
+	if got := screen.selectedCount(); got != 1 {
+		t.Fatalf("selected count after filtered ctrl+a = %d, want 1", got)
+	}
+	if _, ok := screen.selected["github.com/acme/project/release@main"]; !ok {
+		t.Fatalf("expected visible filtered row to be selected")
+	}
+	if _, ok := screen.selected["github.com/acme/project@main"]; ok {
+		t.Fatalf("expected hidden row to remain unselected")
+	}
+}
+
+// TestUpdateScreen_CtrlAFilteredEmptyClearsHiddenSelection verifies ctrl+a clears stale hidden rows when the filtered view is empty.
+func TestUpdateScreen_CtrlAFilteredEmptyClearsHiddenSelection(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
+		return []UpdateArtifactOption{
+			{TargetID: "github.com/acme/project@main", Display: "acme/project@main", ActionClass: "structural_update", Selectable: true},
+			{TargetID: "github.com/acme/project/release@main", Display: "acme/project/release@main", ActionClass: "metadata_refresh", Selectable: true},
+		}, nil
+	}
+	screen := newUpdateScreen(service).(*updateScreen)
+	loadUpdateScreenForTest(t, screen)
+	screen.selected = map[string]struct{}{"github.com/acme/project@main": {}}
+	screen.list.SetFilterText("qqqqqq")
+	screen.list.SetFilterState(list.FilterApplied)
+
+	next, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyCtrlA})
+	if next != screen {
+		t.Fatalf("expected same screen instance")
+	}
+	if cmd != nil {
+		next, follow := screen.Update(cmd())
+		if next != screen {
+			t.Fatalf("expected same screen instance after follow-up command")
+		}
+		if follow != nil {
+			t.Fatalf("did not expect nested follow-up command from empty filtered ctrl+a")
+		}
+	}
+	if got := screen.selectedCount(); got != 0 {
+		t.Fatalf("selected count after empty filtered ctrl+a = %d, want 0", got)
+	}
+}
+
 // TestUpdateScreen_HandleBackFromConfirmReturnsPicker verifies Esc returns from confirmation to the picker.
 func TestUpdateScreen_HandleBackFromConfirmReturnsPicker(t *testing.T) {
 	t.Parallel()
@@ -85,7 +200,7 @@ func TestUpdateScreen_ConfirmSubmitStartsWork(t *testing.T) {
 	service := newStubServiceForTUI(t)
 	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
 		return []UpdateArtifactOption{
-			{ArtifactRef: "github.com/acme/project@main", Display: "acme/project@main", Mode: "floating_branch", ActionClass: "structural_update", Reason: "structural update", Selectable: true},
+			{TargetID: "github.com/acme/project@main", Display: "acme/project@main", Mode: "floating_branch", ActionClass: "structural_update", Reason: "structural update", Selectable: true},
 		}, nil
 	}
 	service.updateArtifactsFn = func(req UpdateArtifactsRequest) error {
@@ -118,8 +233,8 @@ func TestUpdateScreen_ConfirmSubmitStartsWork(t *testing.T) {
 	if err != nil {
 		t.Fatalf("work: %v", err)
 	}
-	if len(captured.ArtifactRefs) != 1 || captured.ArtifactRefs[0] != "github.com/acme/project@main" {
-		t.Fatalf("captured request = %#v, want selected artifact ref", captured)
+	if len(captured.TargetIDs) != 1 || captured.TargetIDs[0] != "github.com/acme/project@main" {
+		t.Fatalf("captured request = %#v, want selected target id", captured)
 	}
 	if nextCmd == nil {
 		t.Fatalf("expected success follow-up command")
@@ -132,7 +247,7 @@ func TestUpdateScreen_PolicyKeyOpensModal(t *testing.T) {
 	service := newStubServiceForTUI(t)
 	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
 		return []UpdateArtifactOption{
-			{ArtifactRef: "github.com/acme/project@main", Display: "acme/project@main", ActionClass: "confirm_required", Reason: "legacy lineage needs an explicit update policy", Selectable: false},
+			{TargetID: "github.com/acme/project@main", Display: "acme/project@main", ActionClass: "confirm_required", Reason: "legacy lineage needs an explicit update policy", Selectable: false, PolicyArtifactRef: "github.com/acme/project@main"},
 		}, nil
 	}
 	screen := newUpdateScreen(service).(*updateScreen)
@@ -172,7 +287,7 @@ func TestUpdateScreen_PolicyModalSubmitStartsWork(t *testing.T) {
 	service := newStubServiceForTUI(t)
 	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
 		return []UpdateArtifactOption{
-			{ArtifactRef: "github.com/acme/project@main", Display: "acme/project@main", ActionClass: "confirm_required", Reason: "legacy lineage needs an explicit update policy", Selectable: false},
+			{TargetID: "github.com/acme/project@main", Display: "acme/project@main", ActionClass: "confirm_required", Reason: "legacy lineage needs an explicit update policy", Selectable: false, PolicyArtifactRef: "github.com/acme/project@main"},
 		}, nil
 	}
 	service.setUpdatePolicyFn = func(req UpdatePolicyRequest) error {
@@ -223,7 +338,7 @@ func TestUpdateScreen_PolicyModalSubmitStartsWork(t *testing.T) {
 func TestUpdatePolicyModalBody_BlockedSummary(t *testing.T) {
 	t.Parallel()
 	body := updatePolicyModalBody(UpdateArtifactOption{
-		ArtifactRef: "github.com/acme/project@main",
+		TargetID:    "github.com/acme/project@main",
 		Display:     "acme/project@main",
 		ActionClass: "blocked",
 		Reason:      "git merge-base --is-ancestor abc123 def456 exited with status 1",
@@ -240,6 +355,23 @@ func TestUpdatePolicyModalBody_BlockedSummary(t *testing.T) {
 	}
 }
 
+// TestUpdatePolicyModalBody_GroupedTargetIncludesEditableLineage verifies grouped targets identify the lineage that will be edited.
+func TestUpdatePolicyModalBody_GroupedTargetIncludesEditableLineage(t *testing.T) {
+	t.Parallel()
+	body := updatePolicyModalBody(UpdateArtifactOption{
+		TargetID:          "github.com/acme/project@main",
+		Display:           "acme/project@main",
+		ActionClass:       "confirm_required",
+		Reason:            "1 lineage needs explicit update policy",
+		LineageCount:      2,
+		PolicyArtifactRef: "github.com/acme/project/module@main",
+	})
+	joined := strings.Join(body, "\n")
+	if !strings.Contains(joined, "Editable lineage: github.com/acme/project/module@main") {
+		t.Fatalf("expected editable lineage callout, got %#v", body)
+	}
+}
+
 // TestUpdateUnavailableSummary_BlockedSummary verifies the generic unavailable modal also hides raw planner output.
 func TestUpdateUnavailableSummary_BlockedSummary(t *testing.T) {
 	t.Parallel()
@@ -253,6 +385,70 @@ func TestUpdateUnavailableSummary_BlockedSummary(t *testing.T) {
 	}
 	if !strings.Contains(summary, "blocked update plan") {
 		t.Fatalf("expected blocked summary copy, got %q", summary)
+	}
+}
+
+// TestUpdatePolicySelectionIndex_PrefersEditableLineageMode verifies grouped policy editing defaults to the editable lineage mode.
+func TestUpdatePolicySelectionIndex_PrefersEditableLineageMode(t *testing.T) {
+	t.Parallel()
+	index := updatePolicySelectionIndex(UpdateArtifactOption{
+		Mode:       "mixed",
+		PolicyMode: updatePolicyChoicePinned,
+	})
+	if index != 2 {
+		t.Fatalf("selection index = %d, want pinned index", index)
+	}
+}
+
+// TestUpdatePolicySelectionIndex_ConfirmRequiredDefaultsToBranchHead verifies legacy branch rows do not default back to stable-release tracking.
+func TestUpdatePolicySelectionIndex_ConfirmRequiredDefaultsToBranchHead(t *testing.T) {
+	t.Parallel()
+	index := updatePolicySelectionIndex(UpdateArtifactOption{
+		ActionClass: "confirm_required",
+		Branch:      "main",
+	})
+	if index != 1 {
+		t.Fatalf("selection index = %d, want floating-branch index", index)
+	}
+}
+
+// TestUpdateScreen_PolicyKeyAmbiguousShowsLineageRefs verifies ambiguous grouped rows expose concrete lineage refs for CLI follow-up.
+func TestUpdateScreen_PolicyKeyAmbiguousShowsLineageRefs(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
+		return []UpdateArtifactOption{
+			{
+				TargetID:    "github.com/acme/project@main",
+				Display:     "acme/project@main",
+				ActionClass: "confirm_required",
+				Reason:      "2 lineages need explicit update policy",
+				Selectable:  false,
+				LineageRefs: []string{
+					"github.com/acme/project@main",
+					"github.com/acme/project/module@main",
+				},
+			},
+		}, nil
+	}
+	screen := newUpdateScreen(service).(*updateScreen)
+	loadUpdateScreenForTest(t, screen)
+
+	next, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	if next != screen {
+		t.Fatalf("expected same screen instance")
+	}
+	if cmd == nil {
+		t.Fatalf("expected modal command from policy key")
+	}
+	msg := cmd()
+	open, ok := msg.(openModalMsg)
+	if !ok {
+		t.Fatalf("msg = %T, want openModalMsg", msg)
+	}
+	body := strings.Join(open.modal.body, "\n")
+	if !strings.Contains(body, "github.com/acme/project/module@main") {
+		t.Fatalf("expected ambiguous modal to include lineage refs, got %#v", open.modal.body)
 	}
 }
 

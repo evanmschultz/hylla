@@ -3,9 +3,14 @@ package cli
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	updatepkg "github.com/evanmschultz/hylla/internal/update"
 )
 
 // TestParseUpdateArgs_AllDryRun verifies the update command accepts all+dry-run planning flags.
@@ -85,7 +90,7 @@ func TestApplyUpdatePolicySetOptions_AllowPrerelease(t *testing.T) {
 // TestBuildUpdatePolicyForModeSelection_StableReleaseUsesReleaseSelector verifies stable mode keeps root release tracking when metadata matches a published release.
 func TestBuildUpdatePolicyForModeSelection_StableReleaseUsesReleaseSelector(t *testing.T) {
 	t.Parallel()
-	policy, err := buildUpdatePolicyForModeSelection(core.ArtifactMetadata{
+	policy, err := updatepkg.BuildUpdatePolicyForModeSelection(core.ArtifactMetadata{
 		ArtifactRef:   core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"},
 		GitDescribe:   "v1.2.3",
 		LatestRelease: "v1.2.3",
@@ -111,7 +116,7 @@ func TestBuildUpdatePolicyForModeSelection_StableReleaseUsesReleaseSelector(t *t
 // TestBuildUpdatePolicyForModeSelection_PinnedUsesCommitSelector verifies pinned mode prefers explicit commit metadata when it is available.
 func TestBuildUpdatePolicyForModeSelection_PinnedUsesCommitSelector(t *testing.T) {
 	t.Parallel()
-	policy, err := buildUpdatePolicyForModeSelection(core.ArtifactMetadata{
+	policy, err := updatepkg.BuildUpdatePolicyForModeSelection(core.ArtifactMetadata{
 		ArtifactRef:          core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"},
 		TargetCommit:         "abc1234",
 		LastStructuralCommit: "def5678",
@@ -180,5 +185,55 @@ func TestResolveUpdateArtifactRef_PreservesLegacyBranchlessLineage(t *testing.T)
 	}
 	if ref.ArtifactID != "github.com/acme/project" || ref.Branch != "" {
 		t.Fatalf("resolved ref = %+v, want branchless legacy row", ref)
+	}
+}
+
+// TestResolveUpdateTargetCommit_AnnotatedTagPeelsCommit verifies annotated tags resolve to their commit target.
+func TestResolveUpdateTargetCommit_AnnotatedTagPeelsCommit(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repoRoot := t.TempDir()
+	ctx := context.Background()
+
+	if _, err := runGit(ctx, repoRoot, "init", "-b", "main"); err != nil {
+		if _, fallbackErr := runGit(ctx, repoRoot, "init"); fallbackErr != nil {
+			t.Fatalf("git init: %v", err)
+		}
+		if _, fallbackErr := runGit(ctx, repoRoot, "branch", "-m", "main"); fallbackErr != nil {
+			t.Fatalf("git branch -m main fallback: %v", fallbackErr)
+		}
+	}
+	if _, err := runGit(ctx, repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "add", "main.go"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	commit, err := runGit(ctx, repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse HEAD: %v", err)
+	}
+	commit = strings.TrimSpace(commit)
+	if _, err := runGit(ctx, repoRoot, "tag", "-a", "codec/v0.1.0", "-m", "codec/v0.1.0", commit); err != nil {
+		t.Fatalf("git tag annotated: %v", err)
+	}
+
+	targetCommit, err := resolveUpdateTargetCommit(ctx, repoRoot, "codec/v0.1.0")
+	if err != nil {
+		t.Fatalf("resolveUpdateTargetCommit: %v", err)
+	}
+	if strings.TrimSpace(targetCommit) != commit {
+		t.Fatalf("targetCommit = %q, want %q", targetCommit, commit)
 	}
 }

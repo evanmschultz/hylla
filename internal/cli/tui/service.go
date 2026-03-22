@@ -72,9 +72,9 @@ type Service interface {
 	DeleteRepoBranch(ctx context.Context, repoID string, branch string) error
 	// DeleteRepo removes all ingested data for one artifact across every branch lineage.
 	DeleteRepo(ctx context.Context, repoID string) error
-	// UpdateArtifactOptions returns selectable ingested lineages for the TUI update flow.
+	// UpdateArtifactOptions returns selectable ingested repo/branch update targets for the TUI update flow.
 	UpdateArtifactOptions(ctx context.Context) ([]UpdateArtifactOption, error)
-	// UpdateArtifacts executes one batch update for the selected ingested lineages.
+	// UpdateArtifacts executes one batch update for the selected repo/branch targets.
 	UpdateArtifacts(ctx context.Context, req UpdateArtifactsRequest) error
 	// SetUpdatePolicy persists one explicit update policy selection for an ingested lineage.
 	SetUpdatePolicy(ctx context.Context, req UpdatePolicyRequest) error
@@ -568,32 +568,44 @@ type UpdatePolicyRequest struct {
 	Mode string
 }
 
-// UpdateArtifactOption captures one selectable ingested lineage for the TUI update picker.
+// UpdateArtifactOption captures one selectable repo/branch update target for the TUI update picker.
 type UpdateArtifactOption struct {
-	// ArtifactRef identifies the stored lineage to update.
-	ArtifactRef string
+	// TargetID identifies the grouped repo/branch target row.
+	TargetID string
 	// Display is the rendered picker label.
 	Display string
 	// Branch records the branch stored on the lineage when one is available.
 	Branch string
 	// Mode reports the effective update mode rendered in the picker.
 	Mode string
-	// ActionClass reports the resolved work class for the lineage.
+	// ActionClass reports the resolved work class for the grouped target.
 	ActionClass string
-	// Reason explains why the lineage is or is not actionable.
+	// Reason explains why the target is or is not actionable.
 	Reason string
-	// RequestedRef records the next ref the update flow would request.
+	// RequestedRef records the next ref the update flow would request when the target has one shared ref.
 	RequestedRef string
-	// TargetCommit records the commit hash that the update flow would target.
+	// TargetCommit records the commit hash that the update flow would target when the target has one shared commit.
 	TargetCommit string
 	// Selectable reports whether the row can be entered or selected.
 	Selectable bool
+	// LineageCount records how many stored lineages belong to the grouped target.
+	LineageCount int
+	// ActionableCount records how many lineages would execute if this target is selected.
+	ActionableCount int
+	// ArtifactRefs records the concrete lineage refs that would execute if this target is selected.
+	ArtifactRefs []string
+	// LineageRefs records every stored lineage ref grouped under this target.
+	LineageRefs []string
+	// PolicyArtifactRef identifies the single lineage whose policy should be edited in-screen when available.
+	PolicyArtifactRef string
+	// PolicyMode records the effective mode for the editable lineage when PolicyArtifactRef is set.
+	PolicyMode string
 }
 
 // UpdateArtifactsRequest captures one batch update request from the TUI.
 type UpdateArtifactsRequest struct {
-	// ArtifactRefs identifies the selected lineages to update.
-	ArtifactRefs []string
+	// TargetIDs identifies the selected repo/branch targets to update.
+	TargetIDs []string
 }
 
 // RepoDeleteOption captures one artifact row for the TUI delete picker.
