@@ -198,6 +198,18 @@ check-core:
     wait "$build_pid"
     echo "✓ All checks passed"
 
+# Run the CI core check suite when linting is handled by GitHub Actions.
+check-core-ci:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just fmt
+    just vet
+    just test-race & race_pid="$!"
+    just build & build_pid="$!"
+    wait "$race_pid"
+    wait "$build_pid"
+    echo "✓ All checks passed"
+
 # Run the complete check suite, then remove fixture repos and any reusable test Dgraph container.
 
 # Also prints UTC start/end timestamps and elapsed seconds.
@@ -231,6 +243,38 @@ check:
     just fixture-test-all
     just test-multimodule
     just check-core
+
+# Run the complete CI check suite when linting is provided separately by the workflow.
+check-ci:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    keep_test_repos="${HYLLA_KEEP_TEST_REPOS:-}"
+    keep_test_dgraph="${HYLLA_KEEP_TEST_DGRAPH:-}"
+    start_epoch="$(date +%s)"
+    start_ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    echo "[check-ci] start=${start_ts}"
+    cleanup() {
+        status="$?"
+        if [ "$keep_test_repos" != "1" ]; then
+            just remove-test-repos
+        fi
+        if [ "$keep_test_dgraph" != "1" ]; then
+            just dgraph-test-clean
+        fi
+        end_epoch="$(date +%s)"
+        end_ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        elapsed="$((end_epoch - start_epoch))"
+        echo "[check-ci] end=${end_ts}"
+        echo "[check-ci] elapsed_seconds=${elapsed}"
+        echo "[check-ci] status=${status}"
+        exit "${status}"
+    }
+    trap cleanup EXIT
+    just clone-test-repos
+    just fixture-verify-layout
+    just fixture-test-all
+    just test-multimodule
+    just check-core-ci
 
 # Run the complete check suite with live LLM tests enabled.
 

@@ -24,8 +24,11 @@ jobs:
               run: |
                   echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
                   go install mvdan.cc/gofumpt@latest
-                  curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b "$(go env GOPATH)/bin" v2.9.0
-                  go install golang.org/x/tools/gopls@latest
+
+            - name: Run golangci-lint
+              uses: golangci/golangci-lint-action@v8
+              with:
+                  version: v2.10
 
             - name: Run checks
-              run: just check
+              run: just check-ci
