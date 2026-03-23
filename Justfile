@@ -8,6 +8,9 @@ FIXTURE_GO_REPO := "https://github.com/evanmschultz/hylla-fixture-go.git"
 FIXTURE_GO2_NAME := "hylla-fixture-go-2"
 FIXTURE_GO2_REPO := "https://github.com/evanmschultz/hylla-fixture-go-2.git"
 WORKTREE_ROOT := "../hylla.worktrees"
+CI_GOFUMPT_VERSION := "v0.9.2"
+CI_GOPLS_VERSION := "v0.21.1"
+CI_GOLANGCI_LINT_VERSION := "v2.11.4"
 
 # Default recipe to display help
 default:
@@ -66,6 +69,17 @@ vet path="./...":
 # Run comprehensive linting
 lint path="./...":
     golangci-lint run {{ path }}
+
+# Install pinned Go tooling used by CI and local CI-equivalent checks.
+ci-install-go-tools:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "Installing gofumpt {{ CI_GOFUMPT_VERSION }}"
+    go install mvdan.cc/gofumpt@{{ CI_GOFUMPT_VERSION }}
+    echo "Installing gopls {{ CI_GOPLS_VERSION }}"
+    go install golang.org/x/tools/gopls@{{ CI_GOPLS_VERSION }}
+    echo "Installing golangci-lint {{ CI_GOLANGCI_LINT_VERSION }}"
+    go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{ CI_GOLANGCI_LINT_VERSION }}
 
 # Run tests with coverage (testcontainers handles DGraph)
 test path="./...":
@@ -198,12 +212,13 @@ check-core:
     wait "$build_pid"
     echo "✓ All checks passed"
 
-# Run the CI core check suite when linting is handled by GitHub Actions.
+# Run the CI core check suite with linting included for local/GH parity.
 check-core-ci:
     #!/usr/bin/env bash
     set -euo pipefail
     just fmt
     just vet
+    just lint
     just test-race & race_pid="$!"
     just build & build_pid="$!"
     wait "$race_pid"
