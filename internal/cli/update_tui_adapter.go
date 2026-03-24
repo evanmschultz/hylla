@@ -3,9 +3,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/evanmschultz/hylla/internal/cli/tui"
 	"github.com/evanmschultz/hylla/internal/core"
@@ -46,10 +48,77 @@ func (s *tuiService) UpdateArtifactOptions(ctx context.Context) ([]tui.UpdateArt
 	return options, nil
 }
 
+// StartUpdateArtifacts launches one background update process and registers it in the TUI process list.
+func (s *tuiService) StartUpdateArtifacts(ctx context.Context, req tui.UpdateArtifactsRequest) (*tui.InspectInstance, error) {
+	if s == nil || s.session == nil || s.runner == nil {
+		return nil, fmt.Errorf("tui service is not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	targetIDs := normalizeUpdateRequestTargetIDs(req.TargetIDs)
+	if len(targetIDs) == 0 {
+		return nil, fmt.Errorf("no update targets were selected")
+	}
+	instanceID := s.nextInspectInstanceID()
+	logs, log, logCloser, err := s.newInspectProcessLogger(instanceID, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	updateCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	instance := &inspectInstance{
+		ID:        instanceID,
+		Title:     updateProcessTitle(targetIDs),
+		StartedAt: time.Now(),
+		Logs:      logs,
+		Done:      done,
+		Cancel:    cancel,
+		status:    "running",
+	}
+	s.appendInspectRun(instance)
+	go func() {
+		defer func() {
+			if logCloser != nil {
+				_ = logCloser.Close()
+			}
+		}()
+		runner := NewRunner(log, s.runner.storage, s.runner.config, s.runner.schema, s.runner.options)
+		log.Info("update run starting", "targets", len(targetIDs))
+		if err := s.runUpdateArtifacts(updateCtx, runner, tui.UpdateArtifactsRequest{TargetIDs: targetIDs}, log); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(updateCtx.Err(), context.Canceled) {
+				log.Info("update run canceled", "targets", len(targetIDs))
+				instance.setStatus("stopped")
+				done <- nil
+				return
+			}
+			log.Error("update run failed", "targets", len(targetIDs), "err", err)
+			instance.setStatus("error")
+			done <- err
+			return
+		}
+		log.Info("update run completed", "targets", len(targetIDs))
+		instance.setStatus("completed")
+		done <- nil
+	}()
+	return s.toTUIInspectInstance(instance), nil
+}
+
 // UpdateArtifacts executes one batch update for the selected grouped repo/branch targets.
 func (s *tuiService) UpdateArtifacts(ctx context.Context, req tui.UpdateArtifactsRequest) error {
+	return s.runUpdateArtifacts(ctx, s.runner, req, s.runner.logger)
+}
+
+// runUpdateArtifacts resolves selected grouped targets and executes actionable lineages.
+func (s *tuiService) runUpdateArtifacts(ctx context.Context, runner *Runner, req tui.UpdateArtifactsRequest, log ports.Logger) error {
 	if s == nil || s.runner == nil {
 		return fmt.Errorf("tui service is not initialized")
+	}
+	if runner == nil {
+		return fmt.Errorf("update runner is not initialized")
 	}
 	updateService, err := s.resolveUpdateService()
 	if err != nil {
@@ -58,6 +127,9 @@ func (s *tuiService) UpdateArtifacts(ctx context.Context, req tui.UpdateArtifact
 	targetIDs := normalizeUpdateRequestTargetIDs(req.TargetIDs)
 	if len(targetIDs) == 0 {
 		return fmt.Errorf("no update targets were selected")
+	}
+	if log != nil {
+		log.Debug("update target selection resolved", "targets", len(targetIDs))
 	}
 	groupPlans, err := updateService.PlanAllGroups(ctx, updatepkg.PlanFilter{})
 	if err != nil {
@@ -80,6 +152,14 @@ func (s *tuiService) UpdateArtifacts(ctx context.Context, req tui.UpdateArtifact
 				reason = "update target is not actionable"
 			}
 			return fmt.Errorf("update target %s is not actionable: %s", strings.TrimSpace(groupPlan.Display), reason)
+		}
+		if log != nil {
+			log.Info(
+				"update target queued",
+				"target", strings.TrimSpace(groupPlan.Display),
+				"lineages", len(groupPlan.ActionableArtifactRefs),
+				"mode", strings.TrimSpace(groupPlan.Mode),
+			)
 		}
 		for _, artifactRefValue := range groupPlan.ActionableArtifactRefs {
 			artifactRefValue = strings.TrimSpace(artifactRefValue)
@@ -120,7 +200,15 @@ func (s *tuiService) UpdateArtifacts(ctx context.Context, req tui.UpdateArtifact
 			}
 			return fmt.Errorf("artifact %s is not actionable: %s", ref.String(), reason)
 		}
-		if err := s.runner.executeArtifactUpdatePlan(ctx, updateOptions{}, plan); err != nil {
+		if log != nil {
+			log.Info(
+				"executing artifact update",
+				"artifact_ref", ref.String(),
+				"action", string(plan.ActionClass),
+				"ref", strings.TrimSpace(plan.RequestedRef),
+			)
+		}
+		if err := runner.executeArtifactUpdatePlan(ctx, updateOptions{}, plan); err != nil {
 			return err
 		}
 	}
@@ -260,4 +348,33 @@ func repoUpdateDisplay(ref core.ArtifactRef) string {
 		return repoLabel
 	}
 	return repoLabel + "@" + branch
+}
+
+// updateProcessTitle renders one concise process title for a managed update run.
+func updateProcessTitle(targetIDs []string) string {
+	targetIDs = normalizeUpdateRequestTargetIDs(targetIDs)
+	if len(targetIDs) == 1 {
+		return "Update " + updateProcessTargetLabel(targetIDs[0])
+	}
+	return fmt.Sprintf("Update %d targets", len(targetIDs))
+}
+
+// updateProcessTargetLabel renders one grouped target id as the same compact repo/branch label shown in the picker when possible.
+func updateProcessTargetLabel(targetID string) string {
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return "selected target"
+	}
+	parts := strings.SplitN(targetID, "|", 3)
+	if len(parts) == 3 {
+		key := updatepkg.RepoBranchKey{
+			SourceIdentity: strings.TrimSpace(parts[0]),
+			SourceURL:      strings.TrimSpace(parts[1]),
+			TrackedBranch:  strings.TrimSpace(parts[2]),
+		}
+		if display := strings.TrimSpace(key.DisplayLabel()); display != "" {
+			return display
+		}
+	}
+	return targetID
 }

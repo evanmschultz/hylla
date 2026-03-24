@@ -74,6 +74,8 @@ type Service interface {
 	DeleteRepo(ctx context.Context, repoID string) error
 	// UpdateArtifactOptions returns selectable ingested repo/branch update targets for the TUI update flow.
 	UpdateArtifactOptions(ctx context.Context) ([]UpdateArtifactOption, error)
+	// StartUpdateArtifacts launches one background update run and returns the running instance.
+	StartUpdateArtifacts(ctx context.Context, req UpdateArtifactsRequest) (*InspectInstance, error)
 	// UpdateArtifacts executes one batch update for the selected repo/branch targets.
 	UpdateArtifacts(ctx context.Context, req UpdateArtifactsRequest) error
 	// SetUpdatePolicy persists one explicit update policy selection for an ingested lineage.

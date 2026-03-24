@@ -720,6 +720,103 @@ func TestCompactProcessLogLine_GoplsExitedNilErrorHidden(t *testing.T) {
 	}
 }
 
+// TestCompactProcessLogLine_GoplsShutdownWriteBrokenPipeDeEmphasized verifies expected shutdown broken-pipe noise stays visible without error styling.
+func TestCompactProcessLogLine_GoplsShutdownWriteBrokenPipeDeEmphasized(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:07-07:00 DEBU inspect-01: gopls request write failed artifact_id=github.com/evanmschultz/hylla-fixture-go method=shutdown stderr_log=/tmp/gopls-stderr.log err="write |1: broken pipe"`
+	got := compactProcessLogLine(raw)
+	if !isExpectedCompactGoplsShutdownNoise(mustParseCompactProcessLogEntry(t, raw)) {
+		t.Fatalf("expected shutdown-write broken-pipe gopls line to classify as expected noise")
+	}
+	for _, want := range []string{"DEBU", "inspect-01", "hylla-fixture-go", "gopls request write failed", "method=shutdown", "write |1: broken pipe"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected compact gopls shutdown-write line to preserve %q, got %q", want, got)
+		}
+	}
+	if strings.Contains(got, "stderr_log=") {
+		t.Fatalf("expected compact gopls shutdown-write line to drop stderr_log path noise, got %q", got)
+	}
+}
+
+// TestCompactProcessLogLine_GoplsShutdownRequestedDeEmphasized verifies the initial shutdown request line is treated as benign teardown noise even without err metadata.
+func TestCompactProcessLogLine_GoplsShutdownRequestedDeEmphasized(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:06-07:00 DEBU inspect-01: gopls shutdown requested artifact_id=github.com/evanmschultz/hylla-fixture-go stderr_log=/tmp/gopls-stderr.log`
+	got := compactProcessLogLine(raw)
+	if !isExpectedCompactGoplsShutdownNoise(mustParseCompactProcessLogEntry(t, raw)) {
+		t.Fatalf("expected shutdown-requested gopls line to classify as expected noise")
+	}
+	for _, want := range []string{"DEBU", "inspect-01", "hylla-fixture-go", "gopls shutdown requested"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected compact gopls shutdown-requested line to preserve %q, got %q", want, got)
+		}
+	}
+	if strings.Contains(got, "stderr_log=") {
+		t.Fatalf("expected compact gopls shutdown-requested line to drop stderr_log path noise, got %q", got)
+	}
+}
+
+// TestCompactProcessLogLine_GoplsExitNotificationBrokenPipeDeEmphasized verifies expected exit-notification broken-pipe noise stays visible without error styling.
+func TestCompactProcessLogLine_GoplsExitNotificationBrokenPipeDeEmphasized(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:08-07:00 DEBU inspect-01: gopls notification write failed artifact_id=github.com/evanmschultz/hylla-fixture-go method=exit err="write |1: broken pipe"`
+	got := compactProcessLogLine(raw)
+	if !isExpectedCompactGoplsShutdownNoise(mustParseCompactProcessLogEntry(t, raw)) {
+		t.Fatalf("expected exit-notification broken-pipe gopls line to classify as expected noise")
+	}
+	for _, want := range []string{"DEBU", "inspect-01", "hylla-fixture-go", "gopls notification write failed", "method=exit", "write |1: broken pipe"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected compact gopls exit-write line to preserve %q, got %q", want, got)
+		}
+	}
+}
+
+// TestCompactProcessLogLine_GoplsExitedKilledDeEmphasized verifies expected killed-after-shutdown noise stays visible without error styling.
+func TestCompactProcessLogLine_GoplsExitedKilledDeEmphasized(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:09-07:00 DEBU inspect-01: gopls exited artifact_id=github.com/evanmschultz/hylla-fixture-go err="signal: killed"`
+	got := compactProcessLogLine(raw)
+	if !isExpectedCompactGoplsShutdownNoise(mustParseCompactProcessLogEntry(t, raw)) {
+		t.Fatalf("expected killed gopls shutdown line to classify as expected noise")
+	}
+	for _, want := range []string{"DEBU", "inspect-01", "hylla-fixture-go", "gopls exited", "signal: killed"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected compact gopls killed-exit line to preserve %q, got %q", want, got)
+		}
+	}
+}
+
+// TestCompactProcessLogLine_GoplsUnexpectedExitKeepsErrorStyling verifies non-routine gopls exit errors still render as errors.
+func TestCompactProcessLogLine_GoplsUnexpectedExitKeepsErrorStyling(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-13T18:43:10-07:00 DEBU inspect-01: gopls exited artifact_id=github.com/evanmschultz/hylla-fixture-go err="unexpected EOF"`
+	got := compactProcessLogLine(raw)
+	if isExpectedCompactGoplsShutdownNoise(mustParseCompactProcessLogEntry(t, raw)) {
+		t.Fatalf("expected unexpected gopls exit error to avoid expected-noise classification")
+	}
+	for _, want := range []string{"DEBU", "inspect-01", "hylla-fixture-go", "gopls exited", "unexpected EOF"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected unexpected gopls exit line to preserve %q, got %q", want, got)
+		}
+	}
+}
+
+// mustParseCompactProcessLogEntry parses a compact process-log entry or fails the test.
+func mustParseCompactProcessLogEntry(t *testing.T, raw string) compactProcessLogEntry {
+	t.Helper()
+
+	entry, ok := parseCompactProcessLogLine(raw)
+	if !ok {
+		t.Fatalf("expected compact process log line to parse: %q", raw)
+	}
+	return entry
+}
+
 // TestCompactProcessLogLine_IngestIdentityAndSourceTarget verifies ingest compact mode prefers artifact/ref identity and tail-preserved source metadata.
 func TestCompactProcessLogLine_IngestIdentityAndSourceTarget(t *testing.T) {
 	t.Parallel()

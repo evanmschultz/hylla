@@ -76,6 +76,7 @@ type stubService struct {
 	startMCPFn              func(MCPOptions) (*MCPInstance, error)
 	startInspectFn          func(InspectPlan) (*InspectInstance, error)
 	startInspectBatchFn     func(InspectPlan) (*InspectInstance, error)
+	startUpdateArtifactsFn  func(UpdateArtifactsRequest) (*InspectInstance, error)
 	resolveVersionFn        func(string, string, string) (RepoVersionOptions, error)
 	resolveCommitsFn        func(string, string, string, int) ([]RepoCommitOption, error)
 	knownReposFn            func() ([]KnownGitHubRepoOption, error)
@@ -437,6 +438,25 @@ func (s *stubService) UpdateArtifactOptions(_ context.Context) ([]UpdateArtifact
 			ActionableCount: 1,
 			LineageCount:    1,
 		},
+	}, nil
+}
+
+// StartUpdateArtifacts launches a stub update job.
+func (s *stubService) StartUpdateArtifacts(_ context.Context, req UpdateArtifactsRequest) (*InspectInstance, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if s.startUpdateArtifactsFn != nil {
+		return s.startUpdateArtifactsFn(req)
+	}
+	if len(req.TargetIDs) == 0 {
+		return nil, errors.New("no target ids were selected")
+	}
+	return &InspectInstance{
+		ID:     "inspect-update-1",
+		Title:  "Update ingested data",
+		Status: "running",
+		Logs:   &stubLogBuffer{content: "update logs", changed: true},
 	}, nil
 }
 

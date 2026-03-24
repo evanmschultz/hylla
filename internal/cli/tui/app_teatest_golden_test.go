@@ -82,6 +82,16 @@ func TestAppGolden_UpdateScreen(t *testing.T) {
 	assertAppGoldenSnapshot(t, app, "Update ingested data")
 }
 
+// TestAppGolden_UpdateProcessLogs snapshots the workspace process-log view reached from update confirmation.
+func TestAppGolden_UpdateProcessLogs(t *testing.T) {
+	t.Parallel()
+	app := newGoldenTestAppUpdateProcessLogs(t)
+	app = applyAppMsg(t, app, modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenUpdate})
+	app = applyAppMsg(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	app = applyAppMsg(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	assertAppGoldenSnapshot(t, app, "update run completed")
+}
+
 // newGoldenTestApp constructs one deterministic app instance for golden snapshots.
 func newGoldenTestApp(t *testing.T) *App {
 	t.Helper()
@@ -207,6 +217,56 @@ func newGoldenTestAppUpdateScreen(t *testing.T) *App {
 				LineageCount: 1,
 			},
 		}, nil
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	_, _ = app.Update(teaWindowSizeForGolden())
+	return app
+}
+
+// newGoldenTestAppUpdateProcessLogs constructs one deterministic app instance for the update confirm -> process-log handoff snapshot.
+func newGoldenTestAppUpdateProcessLogs(t *testing.T) *App {
+	t.Helper()
+	service := newStubServiceForTUI(t)
+	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
+		return []UpdateArtifactOption{
+			{
+				TargetID:        "github.com/acme/project@main",
+				Display:         "acme/project@main",
+				Branch:          "main",
+				Mode:            "floating_branch",
+				ActionClass:     "structural_update",
+				Reason:          "structural update",
+				RequestedRef:    "main",
+				TargetCommit:    "abc1234567890def",
+				Selectable:      true,
+				ArtifactRefs:    []string{"github.com/acme/project@main"},
+				ActionableCount: 1,
+				LineageCount:    1,
+			},
+		}, nil
+	}
+	service.startUpdateArtifactsFn = func(req UpdateArtifactsRequest) (*InspectInstance, error) {
+		if len(req.TargetIDs) != 1 || req.TargetIDs[0] != "github.com/acme/project@main" {
+			t.Fatalf("unexpected update request: %#v", req)
+		}
+		instance := InspectInstance{
+			ID:     "inspect-update-1",
+			Title:  "Update github.com/acme/project@main",
+			Status: "completed",
+			Logs: &stubLogBuffer{
+				content: strings.Join([]string{
+					`2026-03-13T18:43:07-07:00 INFO inspect-update-1: update run starting targets=1`,
+					`2026-03-13T18:43:08-07:00 INFO inspect-update-1: executing artifact update artifact_ref=github.com/acme/project@main action=structural_update ref=main`,
+					`2026-03-13T18:43:09-07:00 INFO inspect-update-1: update run completed targets=1`,
+				}, "\n"),
+				changed: true,
+			},
+		}
+		service.inspectInstances = []InspectInstance{instance}
+		return &instance, nil
 	}
 	app, err := NewApp(context.Background(), service)
 	if err != nil {

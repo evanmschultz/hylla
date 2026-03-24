@@ -43,7 +43,6 @@ Wait+Screen /Set update policy/
 Wait+Screen /Choose how the editable lineage under this target should advance during future update operations\./
 Sleep 250ms
 Screenshot "__SHOT_DIR__/03-update-policy-modal.png"
-
 Type "j"
 Sleep 80ms
 Type "j"

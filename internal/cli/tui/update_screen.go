@@ -306,24 +306,34 @@ func (u *updateScreen) startUpdate() tea.Cmd {
 			"update-empty",
 		))
 	}
-	title := "Updating ingested data"
-	message := fmt.Sprintf("Applying actionable lineage updates for %d selected target(s)...", len(targetIDs))
-	successTitle := "Updates applied"
-	successBody := []string{
-		fmt.Sprintf("Applied all actionable lineage updates for %d selected target(s).", len(targetIDs)),
-		"The update screen was refreshed with the latest grouped update data.",
+	return startUpdateSelection(u.service, UpdateArtifactsRequest{TargetIDs: targetIDs})
+}
+
+// startUpdateSelection starts one background update run and routes focus into its process logs.
+func startUpdateSelection(service Service, req UpdateArtifactsRequest) tea.Cmd {
+	if service == nil {
+		return openModalCmd(newErrorModal(
+			"Update failed",
+			[]string{"tui service is unavailable"},
+			"update-error",
+		))
 	}
-	work := func() (tea.Cmd, error) {
-		if err := u.service.UpdateArtifacts(context.Background(), UpdateArtifactsRequest{TargetIDs: targetIDs}); err != nil {
-			return nil, err
-		}
-		return tea.Sequence(
-			popScreenCmd(),
-			replaceScreenCmd(newUpdateScreen(u.service)),
-			openModalCmd(newErrorModal(successTitle, successBody, "update-done")),
-		), nil
+	instance, err := service.StartUpdateArtifacts(context.Background(), req)
+	if err != nil {
+		return openModalCmd(newErrorModal(
+			"Update failed",
+			[]string{err.Error()},
+			"update-error",
+		))
 	}
-	return pushScreenCmd(newWorkScreen(title, message, work))
+	if instance == nil {
+		return openModalCmd(newErrorModal(
+			"Update failed",
+			[]string{"update did not start"},
+			"update-error",
+		))
+	}
+	return selectWorkspaceProcessCmd("ingest", instance.ID)
 }
 
 // rebuildList constructs the picker list for the active phase.

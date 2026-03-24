@@ -1788,7 +1788,7 @@ func parseCompactProcessLogLine(line string) (compactProcessLogEntry, bool) {
 			counts = append(counts, compactProcessLogToken{Key: "pend", Value: value})
 		case "total":
 			counts = append(counts, compactProcessLogToken{Key: "total", Value: value})
-		case "source_id", "artifact_id", "artifact_ref", "repo_id", "repo_label", "root", "repo_root", "logfile":
+		case "source_id", "artifact_id", "artifact_ref", "repo_id", "repo_label", "root", "repo_root", "logfile", "stderr_log":
 			// Keep these in the field map for raw/full-line inspection, but drop them from compact mode.
 			continue
 		default:
@@ -1806,6 +1806,7 @@ func parseCompactProcessLogLine(line string) (compactProcessLogEntry, bool) {
 func renderCompactProcessLogEntry(entry compactProcessLogEntry) string {
 	segments := make([]string, 0, 5)
 	promoted := compactPromotedIdentityKeys(entry)
+	expectedGoplsShutdownNoise := isExpectedCompactGoplsShutdownNoise(entry)
 	if entry.Level != "" {
 		segments = append(segments, processLogLevelStyle(entry.Level).Render(entry.Level))
 	}
@@ -1820,9 +1821,13 @@ func renderCompactProcessLogEntry(entry compactProcessLogEntry) string {
 	}
 	messageParts := make([]string, 0, 2)
 	if strings.TrimSpace(entry.Stem) != "" {
-		messageParts = append(messageParts, plainOptionStyle().Render(entry.Stem))
+		messageStyle := plainOptionStyle()
+		if expectedGoplsShutdownNoise {
+			messageStyle = subtleStyle()
+		}
+		messageParts = append(messageParts, messageStyle.Render(entry.Stem))
 	}
-	if metaSummary := renderCompactProcessLogMeta(entry, promoted); metaSummary != "" {
+	if metaSummary := renderCompactProcessLogMeta(entry, promoted, expectedGoplsShutdownNoise); metaSummary != "" {
 		messageParts = append(messageParts, metaSummary)
 	}
 	if len(messageParts) > 0 {
@@ -1932,7 +1937,7 @@ func compactPromotedIdentityKeys(entry compactProcessLogEntry) map[string]struct
 }
 
 // renderCompactProcessLogMeta renders compact trailing metadata for visible structured fields.
-func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[string]struct{}) string {
+func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[string]struct{}, expectedGoplsShutdownNoise bool) string {
 	if len(entry.Fields) == 0 {
 		return ""
 	}
@@ -1946,19 +1951,19 @@ func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[stri
 	}
 	for _, key := range []string{"source", "target", "phase", "method", "rpc_method", "path", "status"} {
 		if value := compactIdentityValue(entry.Fields, key); value != "" {
-			parts = append(parts, renderCompactProcessLogMetaToken(key, value))
+			parts = append(parts, renderCompactProcessLogMetaToken(key, value, false))
 			seen[key] = struct{}{}
 		}
 	}
 	for _, key := range []string{"snapshot", "ingest_snapshot", "tasks", "work_items", "pid", "id"} {
 		if value := compactIdentityValue(entry.Fields, key); value != "" {
-			parts = append(parts, renderCompactProcessLogMetaToken(key, shortCompactValue(value, 12)))
+			parts = append(parts, renderCompactProcessLogMetaToken(key, shortCompactValue(value, 12), false))
 			seen[key] = struct{}{}
 		}
 	}
 	if errValue := compactIdentityValue(entry.Fields, "err"); errValue != "" {
 		if !strings.EqualFold(strings.TrimSpace(entry.Stem), "gopls exited") || strings.TrimSpace(errValue) != "<nil>" {
-			parts = append(parts, renderCompactProcessLogMetaToken("err", shortCompactValue(errValue, 48)))
+			parts = append(parts, renderCompactProcessLogMetaToken("err", shortCompactValue(errValue, 48), expectedGoplsShutdownNoise))
 		}
 		seen["err"] = struct{}{}
 	}
@@ -1979,7 +1984,7 @@ func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[stri
 		if value == "" {
 			continue
 		}
-		parts = append(parts, renderCompactProcessLogMetaToken(key, value))
+		parts = append(parts, renderCompactProcessLogMetaToken(key, value, false))
 		seen[key] = struct{}{}
 		extraCount++
 		if extraCount >= 3 {
@@ -1990,13 +1995,50 @@ func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[stri
 }
 
 // renderCompactProcessLogMetaToken styles one compact metadata key/value pair.
-func renderCompactProcessLogMetaToken(key string, value string) string {
+func renderCompactProcessLogMetaToken(key string, value string, deEmphasize bool) string {
 	key = strings.TrimSpace(key)
 	value = strings.TrimSpace(compactMetaValue(key, value))
 	if key == "" {
 		return value
 	}
+	if deEmphasize {
+		return subtleStyle().Bold(true).Render(key) + subtleStyle().Render("=") + subtleStyle().Render(value)
+	}
 	return processLogMetaKeyStyle(key).Render(key) + subtleStyle().Render("=") + processLogMetaValueStyle(key).Render(value)
+}
+
+// isExpectedCompactGoplsShutdownNoise reports whether compact mode should de-emphasize a debug-only gopls shutdown line.
+func isExpectedCompactGoplsShutdownNoise(entry compactProcessLogEntry) bool {
+	if strings.TrimSpace(entry.Level) != "DEBU" {
+		return false
+	}
+	errValue := strings.ToLower(strings.TrimSpace(compactIdentityValue(entry.Fields, "err")))
+	switch strings.ToLower(strings.TrimSpace(entry.Stem)) {
+	case "gopls shutdown requested":
+		return true
+	case "gopls request write failed":
+		if errValue == "" {
+			return false
+		}
+		return strings.EqualFold(compactIdentityValue(entry.Fields, "method"), "shutdown") && strings.Contains(errValue, "broken pipe")
+	case "gopls notification write failed":
+		if errValue == "" {
+			return false
+		}
+		return strings.EqualFold(compactIdentityValue(entry.Fields, "method"), "exit") && strings.Contains(errValue, "broken pipe")
+	case "gopls exited":
+		if errValue == "" {
+			return false
+		}
+		return errValue == "<nil>" || strings.Contains(errValue, "broken pipe") || strings.Contains(errValue, "signal: killed")
+	case "gopls exited after kill":
+		if errValue == "" {
+			return false
+		}
+		return strings.Contains(errValue, "killed")
+	default:
+		return false
+	}
 }
 
 // splitCompactProcessLogFields tokenizes one structured log payload while preserving quoted values.

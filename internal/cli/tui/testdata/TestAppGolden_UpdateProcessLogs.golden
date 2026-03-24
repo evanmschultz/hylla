@@ -1,0 +1,30 @@
+                                                                                                    
+                                                                                                    
+  ┌───────┐                                                                                         
+  │ HYLLA │                                                                                         
+  └───────┘                                                                                         
+  ────────────────────────────────────────────────────────────────────────────────────────────────  
+                                                                                                    
+  ╭──────────────────────────────╮ ╭─────────────────────────────────────────────────────────────╮  
+  │    Chats                     │ │ Update github.com/acme/project@main (completed)             │  
+  │                              │ │ ───────────────────────────────────────────────             │  
+  │ No items.                    │ │ INFO  inspect-update-1  update run starting targets=1       │  
+  │                              │ │ INFO  inspect-update-1  project  executing artifact update  │  
+  │                              │ │ INFO  inspect-update-1  update run completed targets=1      │  
+  │                              │ │                                                             │  
+  │                              │ │                                                             │  
+  │                              │ │                                                             │  
+  │                              │ │                                                             │  
+  │                              │ │                                                             │  
+  │                              │ │                                                             │  
+  │                              │ │                                                             │  
+  ╰──────────────────────────────╯ │                                                             │  
+  ╭──────────────────────────────╮ │                                                             │  
+  │    Processes                 │ │                                                             │  
+  │                              │ ╰─────────────────────────────────────────────────────────────╯  
+  │ │ Update github.com/acme/pr… │ ╭─────────────────────────────────────────────────────────────╮  
+  │ │                            │ │ Filter logs: substring                                      │  
+  │                              │ │ lines 3 • view compact • / filter • match substring • ...   │  
+  ╰──────────────────────────────╯ ╰─────────────────────────────────────────────────────────────╯  
+                                                                                                    
+  ↑/↓ scroll • / filter logs • ctrl+o log settings • ctrl+y copy logs • m manage …                  

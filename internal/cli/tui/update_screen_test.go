@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -193,8 +194,8 @@ func TestUpdateScreen_HandleBackFromConfirmReturnsPicker(t *testing.T) {
 	}
 }
 
-// TestUpdateScreen_ConfirmSubmitStartsWork verifies final confirmation launches the update work screen.
-func TestUpdateScreen_ConfirmSubmitStartsWork(t *testing.T) {
+// TestUpdateScreen_ConfirmSubmitSelectsProcess verifies final confirmation routes into the spawned update process logs.
+func TestUpdateScreen_ConfirmSubmitSelectsProcess(t *testing.T) {
 	t.Parallel()
 	var captured UpdateArtifactsRequest
 	service := newStubServiceForTUI(t)
@@ -203,9 +204,9 @@ func TestUpdateScreen_ConfirmSubmitStartsWork(t *testing.T) {
 			{TargetID: "github.com/acme/project@main", Display: "acme/project@main", Mode: "floating_branch", ActionClass: "structural_update", Reason: "structural update", Selectable: true},
 		}, nil
 	}
-	service.updateArtifactsFn = func(req UpdateArtifactsRequest) error {
+	service.startUpdateArtifactsFn = func(req UpdateArtifactsRequest) (*InspectInstance, error) {
 		captured = req
-		return nil
+		return &InspectInstance{ID: "inspect-update-1", Title: "Update github.com/acme/project@main", Status: "running"}, nil
 	}
 	screen := newUpdateScreen(service).(*updateScreen)
 	loadUpdateScreenForTest(t, screen)
@@ -218,26 +219,63 @@ func TestUpdateScreen_ConfirmSubmitStartsWork(t *testing.T) {
 		t.Fatalf("expected same screen instance")
 	}
 	if cmd == nil {
-		t.Fatalf("expected work-screen command from submit")
+		t.Fatalf("expected process-selection command from submit")
 	}
 	msg := cmd()
-	push, ok := msg.(pushScreenMsg)
+	selectMsg, ok := msg.(selectWorkspaceProcessMsg)
 	if !ok {
-		t.Fatalf("msg = %T, want pushScreenMsg", msg)
-	}
-	work, ok := push.screen.(*workScreen)
-	if !ok {
-		t.Fatalf("expected work screen, got %T", push.screen)
-	}
-	nextCmd, err := work.work()
-	if err != nil {
-		t.Fatalf("work: %v", err)
+		t.Fatalf("msg = %T, want selectWorkspaceProcessMsg", msg)
 	}
 	if len(captured.TargetIDs) != 1 || captured.TargetIDs[0] != "github.com/acme/project@main" {
 		t.Fatalf("captured request = %#v, want selected target id", captured)
 	}
-	if nextCmd == nil {
-		t.Fatalf("expected success follow-up command")
+	if selectMsg.Kind != "ingest" {
+		t.Fatalf("select kind = %q, want ingest", selectMsg.Kind)
+	}
+	if selectMsg.ID != "inspect-update-1" {
+		t.Fatalf("select id = %q, want inspect-update-1", selectMsg.ID)
+	}
+}
+
+// TestStartUpdateSelection_ErrorShowsModal verifies update startup failures surface a user-facing modal.
+func TestStartUpdateSelection_ErrorShowsModal(t *testing.T) {
+	t.Parallel()
+	service := &stubService{
+		startUpdateArtifactsFn: func(req UpdateArtifactsRequest) (*InspectInstance, error) {
+			if len(req.TargetIDs) != 1 || req.TargetIDs[0] != "github.com/acme/project@main" {
+				t.Fatalf("unexpected request: %#v", req)
+			}
+			return nil, errors.New("update launch failed")
+		},
+	}
+	cmd := startUpdateSelection(service, UpdateArtifactsRequest{TargetIDs: []string{"github.com/acme/project@main"}})
+	if cmd == nil {
+		t.Fatalf("expected startup command")
+	}
+	msg := cmd()
+	if _, ok := msg.(openModalMsg); !ok {
+		t.Fatalf("expected openModalMsg, got %T", msg)
+	}
+}
+
+// TestStartUpdateSelection_NilInstanceShowsModal verifies nil startup results are rejected.
+func TestStartUpdateSelection_NilInstanceShowsModal(t *testing.T) {
+	t.Parallel()
+	service := &stubService{
+		startUpdateArtifactsFn: func(req UpdateArtifactsRequest) (*InspectInstance, error) {
+			if len(req.TargetIDs) != 1 || req.TargetIDs[0] != "github.com/acme/project@main" {
+				t.Fatalf("unexpected request: %#v", req)
+			}
+			return nil, nil
+		},
+	}
+	cmd := startUpdateSelection(service, UpdateArtifactsRequest{TargetIDs: []string{"github.com/acme/project@main"}})
+	if cmd == nil {
+		t.Fatalf("expected startup command")
+	}
+	msg := cmd()
+	if _, ok := msg.(openModalMsg); !ok {
+		t.Fatalf("expected openModalMsg, got %T", msg)
 	}
 }
 
