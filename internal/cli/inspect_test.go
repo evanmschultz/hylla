@@ -4,6 +4,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -562,6 +563,80 @@ func TestRunInspect_InvalidRepo(t *testing.T) {
 	err := runner.runInspect(contextBackground(), []string{"--source-dir", filepath.Join(t.TempDir(), "missing")})
 	if err == nil || !strings.Contains(err.Error(), "stat repo dir") {
 		t.Fatalf("expected stat error, got %v", err)
+	}
+}
+
+// TestRunInspect_RemoteVersionSelection_RootMajorVersionUsesRootTags verifies root v2 modules accept root release tags during remote version selection.
+func TestRunInspect_RemoteVersionSelection_RootMajorVersionUsesRootTags(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	restore := stubHTTPTransport(t, http.StatusNotFound, "")
+	defer restore()
+
+	t.Cleanup(swapDgraphReachabilityCheckForTest(func(_ context.Context, _ string) error { return nil }))
+
+	runID := "inspect-root-v2-version"
+	tempBase := t.TempDir()
+	repoRoot := filepath.Join(tempBase, "ingest", runID, "repo")
+	if err := os.MkdirAll(repoRoot, 0o755); err != nil {
+		t.Fatalf("mkdir repo root: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "init", "-b", "main"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), []byte("module charm.land/project/v2\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "go.mod", "main.go"); err != nil {
+		t.Fatalf("git add initial: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "tag", "v2.0.0"); err != nil {
+		t.Fatalf("git tag v2.0.0: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "README.md"), []byte("dev"), 0o600); err != nil {
+		t.Fatalf("write readme: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "README.md"); err != nil {
+		t.Fatalf("git add readme: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "dev"); err != nil {
+		t.Fatalf("git commit dev: %v", err)
+	}
+	state := tempRepoState{
+		SourceURL:  "https://github.com/acme/project.git",
+		SourceID:   "github.com/acme/project",
+		ArtifactID: "github.com/acme/project",
+		UpdatedAt:  time.Now().UTC(),
+	}
+	if err := writeTempRepoState(filepath.Join(tempBase, "ingest", runID, "state.json"), state); err != nil {
+		t.Fatalf("write temp repo state: %v", err)
+	}
+
+	config := core.DefaultConfig()
+	config.Ingest.TempDir = tempBase
+	runner := &Runner{logger: &stubLogger{}, storage: &stubStorage{}, config: config}
+	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
+		SourceURL:   "https://github.com/acme/project.git",
+		Version:     "v2.0.0",
+		RunID:       runID,
+		Interactive: false,
+		Enrich:      false,
+	}); err != nil {
+		t.Fatalf("runInspectWithOptions: %v", err)
 	}
 }
 

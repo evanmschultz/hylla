@@ -22,8 +22,9 @@ const (
 )
 
 const (
-	inspectVersionAllModulesChoice = "__latest_all_modules__"
-	inspectVersionBranchHeadChoice = "__branch_head__"
+	inspectVersionAllModulesChoice     = "__latest_all_modules__"
+	inspectVersionBranchHeadChoice     = "__branch_head__"
+	inspectVersionCurrentPackageChoice = "__current_package_version__"
 )
 
 // inspectVersionScreen collects artifact ref selection for GitHub ingests.
@@ -235,10 +236,12 @@ func (i *inspectVersionScreen) buildBranchForm() {
 
 func (i *inspectVersionScreen) buildSelectForm() {
 	options := make([]huh.Option[string], 0, 4)
-	if release := strings.TrimSpace(i.info.LatestRelease); release != "" {
+	if currentPackageVersion := strings.TrimSpace(i.info.CurrentPackageVersion); currentPackageVersion != "" {
+		options = append(options, huh.NewOption(fmt.Sprintf("Current package version (%s)", currentPackageVersion), "current-package-version"))
+	} else if release := strings.TrimSpace(i.info.LatestRelease); release != "" {
 		options = append(options, huh.NewOption(fmt.Sprintf("Latest release (%s)", release), "latest-release"))
 	}
-	if tag := strings.TrimSpace(i.info.LatestSemver); tag != "" && tag != strings.TrimSpace(i.info.LatestRelease) {
+	if tag := strings.TrimSpace(i.info.LatestSemver); shouldOfferLatestTagOption(tag, i.info.LatestRelease, i.info.CurrentPackageVersion) {
 		options = append(options, huh.NewOption(fmt.Sprintf("Latest tag (%s)", tag), "latest-tag"))
 	}
 	headLabel := "HEAD (default branch)"
@@ -255,16 +258,22 @@ func (i *inspectVersionScreen) buildSelectForm() {
 				Value(&i.choice),
 		).
 			Title("Artifact version").
-			Description("Pick a release, tag, or ref for this artifact ingest."),
+			Description("Pick the current package version, branch head, or another ref for this artifact ingest."),
 	).WithShowHelp(false).WithShowErrors(false)
 }
 
 func (i *inspectVersionScreen) buildVersionForm() {
-	options := make([]huh.Option[string], 0, len(i.info.VersionOptions)+4)
+	options := make([]huh.Option[string], 0, len(i.info.VersionOptions)+5)
 	options = append(options, huh.NewOption(i.branchHeadOptionLabel(), inspectVersionBranchHeadChoice))
+	if currentPackageVersion := strings.TrimSpace(i.info.CurrentPackageVersion); currentPackageVersion != "" {
+		options = append(options, huh.NewOption(
+			fmt.Sprintf("Current package version (%s)", currentPackageVersion),
+			inspectVersionCurrentPackageChoice,
+		))
+	}
 	if count := len(i.info.ModuleLatestOptions); count > 1 {
 		options = append(options, huh.NewOption(
-			fmt.Sprintf("Latest for all modules (%d modules)", count),
+			fmt.Sprintf("Use latest package version for each module (%d modules)", count),
 			inspectVersionAllModulesChoice,
 		))
 	}
@@ -277,6 +286,9 @@ func (i *inspectVersionScreen) buildVersionForm() {
 		if display == "" {
 			display = tag
 		}
+		if tag == strings.TrimSpace(i.info.CurrentPackageVersion) {
+			display = strings.TrimSpace(display + "  current package version")
+		}
 		options = append(options, huh.NewOption(display, "version:"+tag))
 	}
 	options = append(options, huh.NewOption("Use commit hash instead", "__use_commit__"))
@@ -286,6 +298,8 @@ func (i *inspectVersionScreen) buildVersionForm() {
 			i.commitChoice = inspectVersionBranchHeadChoice
 		} else if len(i.info.ModuleLatestOptions) > 1 {
 			i.commitChoice = inspectVersionAllModulesChoice
+		} else if strings.TrimSpace(i.info.CurrentPackageVersion) != "" {
+			i.commitChoice = inspectVersionCurrentPackageChoice
 		} else {
 			for _, version := range i.info.VersionOptions {
 				tag := strings.TrimSpace(version.Version)
@@ -311,15 +325,21 @@ func (i *inspectVersionScreen) buildVersionForm() {
 // versionSelectionDescription describes the default action for the current version picker state.
 func (i *inspectVersionScreen) versionSelectionDescription() string {
 	if i == nil {
-		return "Choose branch HEAD, a version tag, or switch to commit history."
+		return "Choose branch head, the current package version, or switch to commit history."
 	}
 	if i.shouldDefaultVersionChoiceToBranchHead() {
-		return "Defaults to HEAD of the selected non-default branch."
+		return "Defaults to branch head for the selected non-default branch."
+	}
+	if strings.TrimSpace(i.info.CurrentPackageVersion) != "" && len(i.info.ModuleLatestOptions) > 1 {
+		return "Choose branch head, the current package version, the latest package version for each module, or a specific version tag."
+	}
+	if strings.TrimSpace(i.info.CurrentPackageVersion) != "" {
+		return "Choose branch head, the current package version, a specific version tag, or switch to commit history."
 	}
 	if len(i.info.ModuleLatestOptions) > 1 {
-		return "Choose HEAD of the selected branch, the latest tag for every module prefix, or a specific version tag."
+		return "Choose branch head, the latest package version for each module, or a specific version tag."
 	}
-	return "Choose HEAD of the selected branch, a version tag, or switch to commit history."
+	return "Choose branch head, a version tag, or switch to commit history."
 }
 
 func (i *inspectVersionScreen) buildCustomRefForm() {
@@ -458,10 +478,26 @@ func (i *inspectVersionScreen) selectedBranchName() string {
 // branchHeadOptionLabel returns the version-picker label for ingesting the selected branch head directly.
 func (i *inspectVersionScreen) branchHeadOptionLabel() string {
 	branch := strings.TrimSpace(i.selectedBranchName())
-	if branch == "" || strings.EqualFold(branch, "HEAD") {
-		return "Use HEAD of current checkout"
+	label := "Use branch head of current checkout"
+	if branch != "" && !strings.EqualFold(branch, "HEAD") {
+		label = fmt.Sprintf("Use branch head of %s", branch)
 	}
-	return fmt.Sprintf("Use HEAD of %s", branch)
+	currentPackageVersion := strings.TrimSpace(i.info.CurrentPackageVersion)
+	if currentPackageVersion == "" {
+		return label
+	}
+	switch i.info.BranchHeadRelation {
+	case RepoVersionHeadRelationSame:
+		return fmt.Sprintf("%s (same as current package version %s)", label, currentPackageVersion)
+	case RepoVersionHeadRelationAhead:
+		return fmt.Sprintf("%s (development, %d commit%s ahead of current package version %s)", label, i.info.BranchHeadAhead, pluralizeCommits(i.info.BranchHeadAhead), currentPackageVersion)
+	case RepoVersionHeadRelationBehind:
+		return fmt.Sprintf("%s (%d commit%s behind current package version %s)", label, i.info.BranchHeadBehind, pluralizeCommits(i.info.BranchHeadBehind), currentPackageVersion)
+	case RepoVersionHeadRelationDiverged:
+		return fmt.Sprintf("%s (diverged from current package version %s)", label, currentPackageVersion)
+	default:
+		return label
+	}
 }
 
 // shouldDefaultVersionChoiceToBranchHead reports whether branch-head ingest should be the default version-picker choice.
@@ -520,6 +556,10 @@ func (i *inspectVersionScreen) buildConfirmForm() {
 
 func (i *inspectVersionScreen) handleSelect() (screen, tea.Cmd) {
 	switch strings.TrimSpace(i.choice) {
+	case "current-package-version":
+		i.plan.BatchVersions = nil
+		i.plan.Version = strings.TrimSpace(i.info.CurrentPackageVersion)
+		i.plan.Ref = ""
 	case "latest-release":
 		i.plan.BatchVersions = nil
 		i.plan.Version = strings.TrimSpace(i.info.LatestRelease)
@@ -592,6 +632,11 @@ func (i *inspectVersionScreen) handleVersion() (screen, tea.Cmd) {
 		i.plan.BatchVersions = nil
 		i.plan.Ref = ""
 		i.plan.Version = ""
+		return i, i.startInspect()
+	case inspectVersionCurrentPackageChoice:
+		i.plan.BatchVersions = nil
+		i.plan.Ref = ""
+		i.plan.Version = strings.TrimSpace(i.info.CurrentPackageVersion)
 		return i, i.startInspect()
 	case inspectVersionAllModulesChoice:
 		versions := i.selectedLatestModuleVersions()
@@ -825,6 +870,23 @@ func (i *inspectVersionScreen) selectedLatestModuleVersions() []string {
 		versions = append(versions, version)
 	}
 	return versions
+}
+
+// pluralizeCommits returns the optional plural suffix for one commit count.
+func pluralizeCommits(count int) string {
+	if count == 1 {
+		return ""
+	}
+	return "s"
+}
+
+// shouldOfferLatestTagOption reports whether the legacy latest-tag row adds value beyond current package/release rows.
+func shouldOfferLatestTagOption(latestSemver string, latestRelease string, currentPackageVersion string) bool {
+	latestSemver = strings.TrimSpace(latestSemver)
+	if latestSemver == "" {
+		return false
+	}
+	return latestSemver != strings.TrimSpace(latestRelease) && latestSemver != strings.TrimSpace(currentPackageVersion)
 }
 
 // resetForm rebuilds the current version form to clear completion state.

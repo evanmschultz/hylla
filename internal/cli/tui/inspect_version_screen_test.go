@@ -3,6 +3,7 @@ package tui
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -152,6 +153,28 @@ func TestInspectVersionBranch_NonDefaultBranchDefaultsToBranchHead(t *testing.T)
 	}
 }
 
+// TestInspectVersionBranch_DefaultBranchDefaultsToCurrentPackageVersion verifies default-branch selection prefers the current package version when available.
+func TestInspectVersionBranch_DefaultBranchDefaultsToCurrentPackageVersion(t *testing.T) {
+	screen := newInspectVersionScreen(nil, InspectPlan{
+		SourceURL: "https://github.com/acme/repo.git",
+	}, RepoVersionOptions{
+		Versioned:             true,
+		DefaultBranch:         "main",
+		CurrentPackageVersion: "v2.0.1",
+		BranchOptions: []RepoBranchOption{
+			{Name: "main", Display: "main (default)"},
+		},
+		VersionOptions: []RepoVersionOption{
+			{Version: "v2.0.1", Display: "v2.0.1"},
+		},
+	}, "", false).(*inspectVersionScreen)
+	screen.choice = "main"
+	_, _ = screen.handleBranch()
+	if screen.commitChoice != inspectVersionCurrentPackageChoice {
+		t.Fatalf("commitChoice = %q, want %q", screen.commitChoice, inspectVersionCurrentPackageChoice)
+	}
+}
+
 // TestInspectVersionBranch_MultiModuleDefaultsToBatch verifies multi-module repos default to latest-for-all.
 func TestInspectVersionBranch_MultiModuleDefaultsToBatch(t *testing.T) {
 	service := &stubService{}
@@ -175,6 +198,34 @@ func TestInspectVersionBranch_MultiModuleDefaultsToBatch(t *testing.T) {
 	if screen.step != inspectVersionVersion {
 		t.Fatalf("step = %v, want version step", screen.step)
 	}
+	if screen.commitChoice != inspectVersionAllModulesChoice {
+		t.Fatalf("commitChoice = %q, want %q", screen.commitChoice, inspectVersionAllModulesChoice)
+	}
+}
+
+// TestInspectVersionBranch_MixedRepoStillDefaultsToBatch verifies multi-module repos keep batch defaults even when a root package version exists.
+func TestInspectVersionBranch_MixedRepoStillDefaultsToBatch(t *testing.T) {
+	screen := newInspectVersionScreen(nil, InspectPlan{
+		SourceURL: "https://github.com/acme/repo.git",
+	}, RepoVersionOptions{
+		Versioned:             true,
+		DefaultBranch:         "main",
+		CurrentPackageVersion: "v1.0.0",
+		BranchOptions: []RepoBranchOption{
+			{Name: "main", Display: "main (default)"},
+		},
+		VersionOptions: []RepoVersionOption{
+			{Version: "v1.0.0", Display: "v1.0.0"},
+			{Version: "input/v0.3.7", Display: "input/v0.3.7"},
+			{Version: "term/v0.2.2", Display: "term/v0.2.2"},
+		},
+		ModuleLatestOptions: []RepoModuleLatestOption{
+			{Module: "input", Version: "input/v0.3.7"},
+			{Module: "term", Version: "term/v0.2.2"},
+		},
+	}, "", false).(*inspectVersionScreen)
+	screen.choice = "main"
+	_, _ = screen.handleBranch()
 	if screen.commitChoice != inspectVersionAllModulesChoice {
 		t.Fatalf("commitChoice = %q, want %q", screen.commitChoice, inspectVersionAllModulesChoice)
 	}
@@ -245,6 +296,47 @@ func TestInspectVersionPicker_SelectBranchHead(t *testing.T) {
 	}
 }
 
+// TestInspectVersionPicker_SelectCurrentPackageVersion verifies selecting the current package version sets plan.Version.
+func TestInspectVersionPicker_SelectCurrentPackageVersion(t *testing.T) {
+	selected := InspectPlan{}
+	callbackCalled := false
+	screen := newInspectVersionScreenWithNext(
+		nil,
+		InspectPlan{SourceURL: "https://github.com/acme/repo.git"},
+		RepoVersionOptions{
+			Versioned:             true,
+			DefaultBranch:         "main",
+			CurrentPackageVersion: "v2.0.1",
+			BranchOptions: []RepoBranchOption{
+				{Name: "main", Display: "main (default)"},
+			},
+			VersionOptions: []RepoVersionOption{
+				{Version: "v2.0.1", Display: "v2.0.1"},
+			},
+		},
+		"",
+		false,
+		func(plan InspectPlan) tea.Cmd {
+			callbackCalled = true
+			selected = plan
+			return nil
+		},
+	).(*inspectVersionScreen)
+	screen.choice = "main"
+	_, _ = screen.handleBranch()
+	screen.commitChoice = inspectVersionCurrentPackageChoice
+	_, _ = screen.handleVersion()
+	if !callbackCalled {
+		t.Fatalf("expected current package version selection callback")
+	}
+	if selected.Version != "v2.0.1" {
+		t.Fatalf("version = %q, want v2.0.1", selected.Version)
+	}
+	if selected.Ref != "" {
+		t.Fatalf("ref = %q, want empty", selected.Ref)
+	}
+}
+
 // TestInspectVersionPicker_SelectVersion verifies selecting a version row sets plan.Version.
 func TestInspectVersionPicker_SelectVersion(t *testing.T) {
 	service := &stubService{
@@ -270,6 +362,46 @@ func TestInspectVersionPicker_SelectVersion(t *testing.T) {
 	}
 	if screen.plan.Ref != "" {
 		t.Fatalf("expected ref to be cleared for version selection, got %q", screen.plan.Ref)
+	}
+}
+
+// TestInspectVersionPicker_BranchHeadLabelShowsPackageRelation verifies branch-head copy exposes current-package-version state.
+func TestInspectVersionPicker_BranchHeadLabelShowsPackageRelation(t *testing.T) {
+	screen := newInspectVersionScreen(nil, InspectPlan{
+		SourceURL: "https://github.com/acme/repo.git",
+	}, RepoVersionOptions{
+		Versioned:             true,
+		DefaultBranch:         "main",
+		CurrentPackageVersion: "v2.0.1",
+		BranchHeadRelation:    RepoVersionHeadRelationAhead,
+		BranchHeadAhead:       5,
+		BranchOptions: []RepoBranchOption{
+			{Name: "main", Display: "main (default)"},
+		},
+		VersionOptions: []RepoVersionOption{
+			{Version: "v2.0.1", Display: "v2.0.1"},
+		},
+	}, "", false).(*inspectVersionScreen)
+	screen.choice = "main"
+	label := screen.branchHeadOptionLabel()
+	if !strings.Contains(label, "development, 5 commits ahead") {
+		t.Fatalf("label = %q, want development/ahead copy", label)
+	}
+	if !strings.Contains(label, "current package version v2.0.1") {
+		t.Fatalf("label = %q, want current package version copy", label)
+	}
+}
+
+// TestShouldOfferLatestTagOption_DedupesCurrentPackageVersion verifies the latest-tag row is hidden when it duplicates the current package version.
+func TestShouldOfferLatestTagOption_DedupesCurrentPackageVersion(t *testing.T) {
+	if shouldOfferLatestTagOption("v2.0.1", "", "v2.0.1") {
+		t.Fatalf("expected duplicate current package version to suppress latest tag row")
+	}
+	if shouldOfferLatestTagOption("v2.0.1", "v2.0.1", "") {
+		t.Fatalf("expected duplicate latest release to suppress latest tag row")
+	}
+	if !shouldOfferLatestTagOption("v2.0.1-rc.1", "", "") {
+		t.Fatalf("expected distinct latest tag to remain available")
 	}
 }
 

@@ -4498,6 +4498,10 @@ func (s *tuiService) ResolveRepoVersion(ctx context.Context, repoURL string, run
 	if err != nil {
 		return tui.RepoVersionOptions{}, err
 	}
+	currentPackageVersion, err := gitLatestStableSemverTagForRef(ctx, source.RepoRoot, selectedBranch)
+	if err != nil {
+		return tui.RepoVersionOptions{}, err
+	}
 	commitOptions, err := listRepoCommitOptionsForRef(ctx, source.RepoRoot, selectedBranch, 5)
 	if err != nil {
 		return tui.RepoVersionOptions{}, err
@@ -4511,21 +4515,29 @@ func (s *tuiService) ResolveRepoVersion(ctx context.Context, repoURL string, run
 	if err != nil {
 		return tui.RepoVersionOptions{}, err
 	}
+	branchHeadRelation, branchHeadAhead, branchHeadBehind, err := resolveRepoVersionHeadRelation(ctx, source.RepoRoot, selectedBranch, currentPackageVersion)
+	if err != nil {
+		return tui.RepoVersionOptions{}, err
+	}
 	resolvedDefaultBranch := strings.TrimSpace(defaultBranch)
 	if requestedBranch == "" && selectedBranch == "" {
 		resolvedDefaultBranch = ""
 	}
 	return tui.RepoVersionOptions{
-		RunID:               runID,
-		LatestRelease:       strings.TrimSpace(latestRelease),
-		LatestTag:           strings.TrimSpace(latestTag),
-		LatestSemver:        strings.TrimSpace(latestSemver),
-		DefaultBranch:       resolvedDefaultBranch,
-		Versioned:           len(versionOptions) > 0,
-		BranchOptions:       branchOptions,
-		VersionOptions:      versionOptions,
-		ModuleLatestOptions: moduleLatestOptions,
-		CommitOptions:       commitOptions,
+		RunID:                 runID,
+		LatestRelease:         strings.TrimSpace(latestRelease),
+		LatestTag:             strings.TrimSpace(latestTag),
+		LatestSemver:          strings.TrimSpace(latestSemver),
+		CurrentPackageVersion: strings.TrimSpace(currentPackageVersion),
+		BranchHeadRelation:    branchHeadRelation,
+		BranchHeadAhead:       branchHeadAhead,
+		BranchHeadBehind:      branchHeadBehind,
+		DefaultBranch:         resolvedDefaultBranch,
+		Versioned:             len(versionOptions) > 0,
+		BranchOptions:         branchOptions,
+		VersionOptions:        versionOptions,
+		ModuleLatestOptions:   moduleLatestOptions,
+		CommitOptions:         commitOptions,
 	}, nil
 }
 
@@ -5232,6 +5244,70 @@ func gitLatestSemverTagForRef(ctx context.Context, repoRoot string, ref string) 
 		return "", err
 	}
 	return latestSemverTagFromList(strings.Split(listing, "\n")), nil
+}
+
+// gitLatestStableSemverTagForRef returns the latest stable semver tag reachable from one branch lineage.
+func gitLatestStableSemverTagForRef(ctx context.Context, repoRoot string, ref string) (string, error) {
+	resolvedRef, err := repoRefForBranch(ctx, repoRoot, ref)
+	if err != nil {
+		return "", err
+	}
+	resolvedRef = strings.TrimSpace(resolvedRef)
+	if resolvedRef == "" {
+		return gitLatestStableSemverTagForRepoID(ctx, repoRoot, "")
+	}
+	listing, err := runGit(ctx, repoRoot, "tag", "--merged", resolvedRef, "--list")
+	if err != nil {
+		return "", err
+	}
+	return latestStableSemverTagForRepoIDFromList(strings.Split(listing, "\n"), ""), nil
+}
+
+// resolveRepoVersionHeadRelation compares the selected branch head against the current package version.
+func resolveRepoVersionHeadRelation(ctx context.Context, repoRoot string, branch string, currentPackageVersion string) (tui.RepoVersionHeadRelation, int, int, error) {
+	currentPackageVersion = strings.TrimSpace(currentPackageVersion)
+	if currentPackageVersion == "" {
+		return tui.RepoVersionHeadRelationUnknown, 0, 0, nil
+	}
+	resolvedRef, err := repoRefForBranch(ctx, repoRoot, branch)
+	if err != nil {
+		return tui.RepoVersionHeadRelationUnknown, 0, 0, err
+	}
+	counts, err := runGit(ctx, repoRoot, "rev-list", "--left-right", "--count", currentPackageVersion+"..."+resolvedRef)
+	if err != nil {
+		return tui.RepoVersionHeadRelationUnknown, 0, 0, err
+	}
+	versionOnly, headOnly, err := parseLeftRightCommitCounts(counts)
+	if err != nil {
+		return tui.RepoVersionHeadRelationUnknown, 0, 0, err
+	}
+	switch {
+	case versionOnly == 0 && headOnly == 0:
+		return tui.RepoVersionHeadRelationSame, 0, 0, nil
+	case versionOnly == 0:
+		return tui.RepoVersionHeadRelationAhead, headOnly, 0, nil
+	case headOnly == 0:
+		return tui.RepoVersionHeadRelationBehind, 0, versionOnly, nil
+	default:
+		return tui.RepoVersionHeadRelationDiverged, headOnly, versionOnly, nil
+	}
+}
+
+// parseLeftRightCommitCounts parses `git rev-list --left-right --count` output.
+func parseLeftRightCommitCounts(value string) (int, int, error) {
+	fields := strings.Fields(strings.TrimSpace(value))
+	if len(fields) != 2 {
+		return 0, 0, fmt.Errorf("parse left-right commit counts: expected 2 fields, got %q", value)
+	}
+	left, err := strconv.Atoi(fields[0])
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse left-right commit counts: %w", err)
+	}
+	right, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse left-right commit counts: %w", err)
+	}
+	return left, right, nil
 }
 
 // buildRepoModuleLatestOptions groups version picker rows by module prefix and keeps the latest semver tag per module.

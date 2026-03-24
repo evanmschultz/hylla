@@ -110,6 +110,16 @@ func TestLatestSemverTagForRepoIDFromList_MultiSegmentPrefix(t *testing.T) {
 	}
 }
 
+// TestLatestSemverTagForRepoIDFromList_RootMajorVersionUsesRootTags verifies semantic import major suffixes still use root tags.
+func TestLatestSemverTagForRepoIDFromList_RootMajorVersionUsesRootTags(t *testing.T) {
+	t.Parallel()
+	tags := []string{"v2.0.0", "v2.1.0", "codec/v9.9.9"}
+	latest := latestSemverTagForRepoIDFromList(tags, "github.com/acme/project/v2")
+	if latest != "v2.1.0" {
+		t.Fatalf("expected v2.1.0, got %q", latest)
+	}
+}
+
 // TestResolveSelectableArtifactID_FallsBackToLocalModule verifies nested local module roots infer the artifact identity from go.mod.
 func TestResolveSelectableArtifactID_FallsBackToLocalModule(t *testing.T) {
 	t.Parallel()
@@ -135,9 +145,12 @@ func TestModuleTagPrefix(t *testing.T) {
 		want   string
 	}{
 		{name: "root github", repoID: "github.com/acme/project", want: ""},
+		{name: "root github v2", repoID: "github.com/acme/project/v2", want: ""},
 		{name: "nested github", repoID: "github.com/acme/project/codec", want: "codec"},
+		{name: "nested github v2", repoID: "github.com/acme/project/codec/v2", want: "codec"},
 		{name: "multi github", repoID: "github.com/acme/project/x/clock", want: "x/clock"},
 		{name: "root generic", repoID: "example.com/project", want: ""},
+		{name: "root generic v3", repoID: "example.com/project/v3", want: ""},
 		{name: "nested generic", repoID: "example.com/project/codec", want: "codec"},
 	}
 	for _, tc := range cases {
@@ -421,6 +434,31 @@ func TestResolveSelectableLatestVersion_RootPreservesRootRelease(t *testing.T) {
 	}
 	if latestSemver != "v0.1.0" {
 		t.Fatalf("expected latest semver v0.1.0, got %q", latestSemver)
+	}
+}
+
+// TestResolveSelectableLatestVersion_RootMajorVersionUsesRootReleaseTags verifies root semantic import major modules use root release tags.
+func TestResolveSelectableLatestVersion_RootMajorVersionUsesRootReleaseTags(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := initGitRepo(t)
+	if _, err := runGit(context.Background(), repo, "tag", "v2.0.0"); err != nil {
+		t.Fatalf("git tag v2.0.0: %v", err)
+	}
+	if _, err := runGit(context.Background(), repo, "tag", "codec/v9.9.9"); err != nil {
+		t.Fatalf("git tag codec/v9.9.9: %v", err)
+	}
+	latestRelease, latestSemver, err := resolveSelectableLatestVersion(context.Background(), repo, "github.com/example/repo/v2", "v2.0.0")
+	if err != nil {
+		t.Fatalf("resolveSelectableLatestVersion: %v", err)
+	}
+	if latestRelease != "v2.0.0" {
+		t.Fatalf("expected latest release v2.0.0, got %q", latestRelease)
+	}
+	if latestSemver != "v2.0.0" {
+		t.Fatalf("expected latest semver v2.0.0, got %q", latestSemver)
 	}
 }
 

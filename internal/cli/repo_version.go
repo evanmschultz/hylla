@@ -281,7 +281,14 @@ func moduleTagPrefix(repoID string) string {
 	if len(parts) <= rootSegments {
 		return ""
 	}
-	return strings.Join(parts[rootSegments:], "/")
+	suffix := append([]string(nil), parts[rootSegments:]...)
+	if len(suffix) > 0 && isSemanticImportVersionSegment(suffix[len(suffix)-1]) {
+		suffix = suffix[:len(suffix)-1]
+	}
+	if len(suffix) == 0 {
+		return ""
+	}
+	return strings.Join(suffix, "/")
 }
 
 // hostedVCSDomain reports whether host commonly uses owner/repo roots.
@@ -292,6 +299,16 @@ func hostedVCSDomain(host string) bool {
 	default:
 		return false
 	}
+}
+
+// isSemanticImportVersionSegment reports whether one path segment is a Go semantic import major suffix.
+func isSemanticImportVersionSegment(segment string) bool {
+	segment = strings.TrimSpace(segment)
+	if len(segment) < 2 || !strings.HasPrefix(segment, "v") {
+		return false
+	}
+	major, err := strconv.Atoi(strings.TrimPrefix(segment, "v"))
+	return err == nil && major >= 2
 }
 
 // tagMatchesRepoID reports whether one parsed semver tag applies to the target artifact identity.

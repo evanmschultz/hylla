@@ -249,18 +249,38 @@ type InspectInstance struct {
 
 // RepoVersionOptions capture version metadata for GitHub source ingest prompts.
 type RepoVersionOptions struct {
-	RunID          string
-	LatestRelease  string
-	LatestTag      string
-	LatestSemver   string
-	DefaultBranch  string
-	Versioned      bool
-	BranchOptions  []RepoBranchOption
-	VersionOptions []RepoVersionOption
+	RunID                 string
+	LatestRelease         string
+	LatestTag             string
+	LatestSemver          string
+	CurrentPackageVersion string
+	BranchHeadRelation    RepoVersionHeadRelation
+	BranchHeadAhead       int
+	BranchHeadBehind      int
+	DefaultBranch         string
+	Versioned             bool
+	BranchOptions         []RepoBranchOption
+	VersionOptions        []RepoVersionOption
 	// ModuleLatestOptions groups the latest semver tag per module prefix for batch selection.
 	ModuleLatestOptions []RepoModuleLatestOption
 	CommitOptions       []RepoCommitOption
 }
+
+// RepoVersionHeadRelation captures how the selected branch head compares to the current package version.
+type RepoVersionHeadRelation string
+
+const (
+	// RepoVersionHeadRelationUnknown reports that the comparison could not be determined.
+	RepoVersionHeadRelationUnknown RepoVersionHeadRelation = "unknown"
+	// RepoVersionHeadRelationSame reports that branch head equals the current package version commit.
+	RepoVersionHeadRelationSame RepoVersionHeadRelation = "same"
+	// RepoVersionHeadRelationAhead reports that branch head is ahead of the current package version.
+	RepoVersionHeadRelationAhead RepoVersionHeadRelation = "ahead"
+	// RepoVersionHeadRelationBehind reports that branch head is behind the current package version.
+	RepoVersionHeadRelationBehind RepoVersionHeadRelation = "behind"
+	// RepoVersionHeadRelationDiverged reports that branch head and current package version diverged.
+	RepoVersionHeadRelationDiverged RepoVersionHeadRelation = "diverged"
+)
 
 // RepoBranchOption captures one branch picker row.
 type RepoBranchOption struct {

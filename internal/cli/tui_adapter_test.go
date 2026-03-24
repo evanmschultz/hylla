@@ -2410,6 +2410,9 @@ func TestTUIService_ResolveRepoVersion_ModuleLatestOptions(t *testing.T) {
 	if options.DefaultBranch != "" {
 		t.Fatalf("DefaultBranch = %q, want empty when no branch ref resolves", options.DefaultBranch)
 	}
+	if options.CurrentPackageVersion != "" {
+		t.Fatalf("CurrentPackageVersion = %q, want empty for module-only repo", options.CurrentPackageVersion)
+	}
 	if options.LatestSemver != "tools/v2.0.0" {
 		t.Fatalf("LatestSemver = %q, want %q", options.LatestSemver, "tools/v2.0.0")
 	}
@@ -2421,6 +2424,89 @@ func TestTUIService_ResolveRepoVersion_ModuleLatestOptions(t *testing.T) {
 	}
 	if options.ModuleLatestOptions[1].Module != "tools" || options.ModuleLatestOptions[1].Version != "tools/v2.0.0" {
 		t.Fatalf("ModuleLatestOptions[1] = %#v, want tools/v2.0.0", options.ModuleLatestOptions[1])
+	}
+}
+
+// TestTUIService_ResolveRepoVersion_CurrentPackageVersionAheadOfBranchHead verifies the picker exposes current-package-version semantics for root v2 modules.
+func TestTUIService_ResolveRepoVersion_CurrentPackageVersionAheadOfBranchHead(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	restore := stubHTTPTransport(t, http.StatusNotFound, "")
+	defer restore()
+
+	runID := "inspect-current-package-version"
+	tempBase := t.TempDir()
+	repoRoot := filepath.Join(tempBase, "ingest", runID, "repo")
+	if err := os.MkdirAll(repoRoot, 0o755); err != nil {
+		t.Fatalf("mkdir repo root: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "init", "-b", "main"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), []byte("module charm.land/project/v2\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "go.mod", "main.go"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "tag", "v2.0.0"); err != nil {
+		t.Fatalf("git tag v2.0.0: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n\nconst dev = true\n"), 0o600); err != nil {
+		t.Fatalf("rewrite main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "main.go"); err != nil {
+		t.Fatalf("git add updated main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "dev"); err != nil {
+		t.Fatalf("git commit dev: %v", err)
+	}
+	state := tempRepoState{
+		SourceURL:  "https://github.com/acme/project.git",
+		ArtifactID: "github.com/acme/project",
+		UpdatedAt:  time.Now().UTC(),
+	}
+	if err := writeTempRepoState(filepath.Join(tempBase, "ingest", runID, "state.json"), state); err != nil {
+		t.Fatalf("write temp repo state: %v", err)
+	}
+
+	service := newTUIService(&Runner{
+		config: core.Config{
+			Ingest: core.IngestConfig{TempDir: tempBase},
+		},
+	})
+	options, err := service.ResolveRepoVersion(context.Background(), "acme/project", runID, "main")
+	if err != nil {
+		t.Fatalf("ResolveRepoVersion: %v", err)
+	}
+	if options.CurrentPackageVersion != "v2.0.0" {
+		t.Fatalf("CurrentPackageVersion = %q, want v2.0.0", options.CurrentPackageVersion)
+	}
+	if options.BranchHeadRelation != tui.RepoVersionHeadRelationAhead {
+		t.Fatalf("BranchHeadRelation = %q, want %q", options.BranchHeadRelation, tui.RepoVersionHeadRelationAhead)
+	}
+	if options.BranchHeadAhead != 1 {
+		t.Fatalf("BranchHeadAhead = %d, want 1", options.BranchHeadAhead)
+	}
+	if options.BranchHeadBehind != 0 {
+		t.Fatalf("BranchHeadBehind = %d, want 0", options.BranchHeadBehind)
+	}
+	if len(options.VersionOptions) == 0 || options.VersionOptions[0].Version != "v2.0.0" {
+		t.Fatalf("expected v2.0.0 in version options, got %#v", options.VersionOptions)
 	}
 }
 
