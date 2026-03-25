@@ -278,7 +278,7 @@ func DefaultConfig() Config {
 			Timeout:  30 * time.Second,
 		},
 		Ingest: IngestConfig{
-			EnrichmentMode: EnrichmentModeFull,
+			EnrichmentMode: EnrichmentModeEmbeddingsOnly,
 		},
 		TUI: TUIConfig{
 			ShowHomeOnStartup:        boolPtr(true),

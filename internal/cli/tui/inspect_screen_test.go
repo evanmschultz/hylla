@@ -12,34 +12,34 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
-// TestDefaultInspectEnrich verifies the runtime toggle default follows ingest config.
-func TestDefaultInspectEnrich(t *testing.T) {
+// TestDefaultInspectEnrichmentMode verifies the runtime default follows ingest config.
+func TestDefaultInspectEnrichmentMode(t *testing.T) {
 	t.Parallel()
 
 	service := &stubService{config: core.DefaultConfig()}
-	if !defaultInspectEnrich(service) {
-		t.Fatalf("defaultInspectEnrich() = false, want true for full_enrichment")
+	if got := defaultInspectEnrichmentMode(service); got != core.EnrichmentModeEmbeddingsOnly {
+		t.Fatalf("defaultInspectEnrichmentMode() = %q, want embeddings_only", got)
 	}
 
 	service.config.Ingest.EnrichmentMode = core.EnrichmentModeStructuralOnly
-	if defaultInspectEnrich(service) {
-		t.Fatalf("defaultInspectEnrich() = true, want false for structural_only")
+	if got := defaultInspectEnrichmentMode(service); got != core.EnrichmentModeStructuralOnly {
+		t.Fatalf("defaultInspectEnrichmentMode() = %q, want structural_only", got)
 	}
 }
 
-// TestNewInspectScreen_DefaultEnrich verifies the inspect screen highlights enrichment by default.
-func TestNewInspectScreen_DefaultEnrich(t *testing.T) {
+// TestNewInspectScreen_DefaultEnrichmentMode verifies the inspect screen default mode.
+func TestNewInspectScreen_DefaultEnrichmentMode(t *testing.T) {
 	t.Parallel()
 
 	service := &stubService{config: core.DefaultConfig()}
 	screen := newInspectScreen(service).(*inspectScreen)
-	if !screen.enrich {
-		t.Fatalf("newInspectScreen().enrich = false, want true")
+	if screen.enrichmentMode != core.EnrichmentModeEmbeddingsOnly {
+		t.Fatalf("newInspectScreen().enrichmentMode = %q, want embeddings_only", screen.enrichmentMode)
 	}
 
 	runtimeScreen := newInspectRuntimeScreen(service, InspectPlan{}).(*inspectScreen)
-	if !runtimeScreen.enrich {
-		t.Fatalf("newInspectRuntimeScreen().enrich = false, want true")
+	if runtimeScreen.enrichmentMode != core.EnrichmentModeEmbeddingsOnly {
+		t.Fatalf("newInspectRuntimeScreen().enrichmentMode = %q, want embeddings_only", runtimeScreen.enrichmentMode)
 	}
 }
 
@@ -961,8 +961,8 @@ func TestInspectModelOverrides(t *testing.T) {
 	}
 }
 
-// TestValidateEnrichAuth verifies missing API keys are detected.
-func TestValidateEnrichAuth(t *testing.T) {
+// TestValidateEnrichmentAuth verifies missing API keys are detected.
+func TestValidateEnrichmentAuth(t *testing.T) {
 	envName := "HYLLA_TEST_SUMMARY_KEY"
 	_ = os.Unsetenv(envName)
 	config := core.Config{
@@ -973,8 +973,8 @@ func TestValidateEnrichAuth(t *testing.T) {
 		Embedding:  core.EmbeddingConfig{ProviderRef: "openai"},
 	}
 	screen := &inspectScreen{service: &stubService{config: config}}
-	plan := InspectPlan{Enrich: true, Advanced: InspectAdvanced{}}
-	if err := screen.validateEnrichAuth(plan); err == nil {
+	plan := InspectPlan{EnrichmentMode: core.EnrichmentModeFull, Advanced: InspectAdvanced{}}
+	if err := screen.validateEnrichmentAuth(plan); err == nil {
 		t.Fatalf("expected missing key error")
 	}
 }

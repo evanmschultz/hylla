@@ -1045,15 +1045,15 @@ func TestTUIService_EnvWrappers(t *testing.T) {
 // TestInspectOptionsFromPlan verifies repo dir precedence and advanced overrides.
 func TestInspectOptionsFromPlan(t *testing.T) {
 	plan := tui.InspectPlan{
-		SourceDir:   "ignored",
-		SourceURL:   "https://github.com/org/repo.git",
-		GraphRef:    "local",
-		DgraphAddr:  "localhost:9080",
-		Enrich:      true,
-		Ref:         "v0.1.0",
-		Version:     "v0.1.0",
-		RunID:       "run-01",
-		AdvancedSet: true,
+		SourceDir:      "ignored",
+		SourceURL:      "https://github.com/org/repo.git",
+		GraphRef:       "local",
+		DgraphAddr:     "localhost:9080",
+		EnrichmentMode: core.EnrichmentModeFull,
+		Ref:            "v0.1.0",
+		Version:        "v0.1.0",
+		RunID:          "run-01",
+		AdvancedSet:    true,
 		Advanced: tui.InspectAdvanced{
 			ArtifactID:      "org/repo",
 			Branch:          "main",

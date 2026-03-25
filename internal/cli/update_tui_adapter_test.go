@@ -237,8 +237,8 @@ func TestTUIService_UpdateArtifacts(t *testing.T) {
 	if captured.Ref != "main" {
 		t.Fatalf("captured ref = %q, want main", captured.Ref)
 	}
-	if captured.Enrich {
-		t.Fatalf("captured enrich = true, want false")
+	if captured.EnrichmentMode != core.EnrichmentModeStructuralOnly {
+		t.Fatalf("captured enrichment mode = %q, want structural_only", captured.EnrichmentMode)
 	}
 }
 

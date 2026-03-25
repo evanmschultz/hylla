@@ -74,11 +74,11 @@ func TestRunInspectWithOptions_ExplicitBranchFromMainCheckout(t *testing.T) {
 	}
 	mainRef.Branch = "main"
 	if err := runner.runInspectWithOptions(ctx, inspectOptions{
-		SourceDir:   repoDir,
-		ArtifactID:  mainRef.ArtifactID,
-		Branch:      "main",
-		Interactive: false,
-		Enrich:      false,
+		SourceDir:      repoDir,
+		ArtifactID:     mainRef.ArtifactID,
+		Branch:         "main",
+		Interactive:    false,
+		EnrichmentMode: core.EnrichmentModeStructuralOnly,
 	}); err != nil {
 		t.Fatalf("inspect main branch: %v", err)
 	}
@@ -93,11 +93,11 @@ func TestRunInspectWithOptions_ExplicitBranchFromMainCheckout(t *testing.T) {
 	}
 
 	if err := runner.runInspectWithOptions(ctx, inspectOptions{
-		SourceDir:   repoDir,
-		ArtifactID:  mainRef.ArtifactID,
-		Branch:      fixtureBranch,
-		Interactive: false,
-		Enrich:      false,
+		SourceDir:      repoDir,
+		ArtifactID:     mainRef.ArtifactID,
+		Branch:         fixtureBranch,
+		Interactive:    false,
+		EnrichmentMode: core.EnrichmentModeStructuralOnly,
 	}); err != nil {
 		t.Fatalf("inspect explicit branch from main checkout: %v", err)
 	}

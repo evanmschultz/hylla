@@ -51,13 +51,13 @@ const (
 
 // inspectMenuOptions captures interactive selections for inspect.
 type inspectMenuOptions struct {
-	Source     inspectSourceKind    // Source describes the repo location.
-	SourceDir  string               // SourceDir is the local repo path.
-	SourceURL  string               // SourceURL is the GitHub repo URL.
-	GraphRef   string               // GraphRef selects the Dgraph graph to ingest into.
-	DgraphAddr string               // DgraphAddr overrides the Dgraph gRPC address.
-	Enrich     bool                 // Enrich enables enrichment after ingest.
-	Advanced   inspectAdvancedInput // Advanced holds optional overrides.
+	Source         inspectSourceKind    // Source describes the repo location.
+	SourceDir      string               // SourceDir is the local repo path.
+	SourceURL      string               // SourceURL is the GitHub repo URL.
+	GraphRef       string               // GraphRef selects the Dgraph graph to ingest into.
+	DgraphAddr     string               // DgraphAddr overrides the Dgraph gRPC address.
+	EnrichmentMode string               // EnrichmentMode selects structural_only|embeddings_only|full_enrichment.
+	Advanced       inspectAdvancedInput // Advanced holds optional overrides.
 	// AdvancedSet reports whether advanced overrides were explicitly configured.
 	AdvancedSet bool
 }
@@ -214,7 +214,7 @@ func promptInteractivePlan(defaults menuDefaults) (interactivePlan, error) {
 	repoURL := ""
 	inspectGraphChoice := defaultInspectGraphChoice(defaults)
 	dgraphAddr := ""
-	enrich := false
+	enrichmentMode := core.EnrichmentModeEmbeddingsOnly
 	advanced := false
 	advancedOptions := defaultInspectAdvancedInput()
 	mcpOptions := defaults.MCP
@@ -357,16 +357,23 @@ func promptInteractivePlan(defaults menuDefaults) (interactivePlan, error) {
 				Value(&dgraphAddr),
 		).WithHideFunc(func() bool { return action != menuActionInspect || inspectGraphChoice != "custom" }),
 		huh.NewGroup(
-			huh.NewConfirm().
-				Title("Run enrichment after ingest?").
+			huh.NewSelect[string]().
+				Title("Enrichment mode").
 				Description(menuDescription(
 					"",
-					[]string{"- Enrichment adds summaries + embeddings and requires provider API keys."},
+					[]string{
+						"- Structural only stores graph structure without LLM output.",
+						"- Embeddings only stores embeddings without summaries.",
+						"- Full enrichment stores summaries plus embeddings.",
+					},
 					"",
 				)).
-				Affirmative("Yes, include enrichment").
-				Negative("No, structural only").
-				Value(&enrich),
+				Options(
+					huh.NewOption("Embeddings only", core.EnrichmentModeEmbeddingsOnly),
+					huh.NewOption("Full enrichment", core.EnrichmentModeFull),
+					huh.NewOption("Structural only", core.EnrichmentModeStructuralOnly),
+				).
+				Value(&enrichmentMode),
 		).WithHideFunc(func() bool { return action != menuActionInspect }),
 		huh.NewGroup(
 			huh.NewConfirm().
@@ -454,7 +461,9 @@ func promptInteractivePlan(defaults menuDefaults) (interactivePlan, error) {
 				},
 				"",
 			)).
-			WithHideFunc(func() bool { return action != menuActionInspect || !advanced || !enrich }),
+			WithHideFunc(func() bool {
+				return action != menuActionInspect || !advanced || strings.TrimSpace(enrichmentMode) == core.EnrichmentModeStructuralOnly
+			}),
 		huh.NewGroup(
 			huh.NewMultiSelect[string]().
 				Title("Select graphs to serve").
@@ -544,11 +553,11 @@ func promptInteractivePlan(defaults menuDefaults) (interactivePlan, error) {
 			return interactivePlan{}, parseErr
 		}
 	}
-	return planFromSelections(action, source, repoDir, repoURL, graphRef, addrOverride, enrich, advanced, startOptions, advancedOptions, mcpOptions)
+	return planFromSelections(action, source, repoDir, repoURL, graphRef, addrOverride, enrichmentMode, advanced, startOptions, advancedOptions, mcpOptions)
 }
 
 // planFromSelections normalizes form selections into an executable plan.
-func planFromSelections(action menuAction, source inspectSourceKind, repoDir string, repoURL string, graphRef string, dgraphAddr string, enrich bool, advanced bool, dgraphStart dgraphStartOptions, advancedOptions inspectAdvancedInput, mcpOptions mcpOptions) (interactivePlan, error) {
+func planFromSelections(action menuAction, source inspectSourceKind, repoDir string, repoURL string, graphRef string, dgraphAddr string, enrichmentMode string, advanced bool, dgraphStart dgraphStartOptions, advancedOptions inspectAdvancedInput, mcpOptions mcpOptions) (interactivePlan, error) {
 	switch action {
 	case menuActionInspect:
 		repoDir = strings.TrimSpace(repoDir)
@@ -590,16 +599,21 @@ func planFromSelections(action menuAction, source inspectSourceKind, repoDir str
 				detail: "Choose either graph selection or dgraph address override, not both",
 			}
 		}
+		switch strings.TrimSpace(enrichmentMode) {
+		case core.EnrichmentModeStructuralOnly, core.EnrichmentModeEmbeddingsOnly, core.EnrichmentModeFull:
+		default:
+			return interactivePlan{}, fmt.Errorf("unknown enrichment mode %q", enrichmentMode)
+		}
 		advancedOptions = normalizeInspectAdvanced(advancedOptions)
 		plan := inspectMenuOptions{
-			Source:      source,
-			SourceDir:   repoDir,
-			SourceURL:   repoURL,
-			GraphRef:    graphRef,
-			DgraphAddr:  dgraphAddr,
-			Enrich:      enrich,
-			Advanced:    advancedOptions,
-			AdvancedSet: advanced,
+			Source:         source,
+			SourceDir:      repoDir,
+			SourceURL:      repoURL,
+			GraphRef:       graphRef,
+			DgraphAddr:     dgraphAddr,
+			EnrichmentMode: strings.TrimSpace(enrichmentMode),
+			Advanced:       advancedOptions,
+			AdvancedSet:    advanced,
 		}
 		return interactivePlan{Action: action, Inspect: plan}, nil
 	case menuActionMCP:
@@ -979,8 +993,8 @@ func buildInspectArgs(options inspectMenuOptions) []string {
 	if strings.TrimSpace(options.DgraphAddr) != "" {
 		args = append(args, "--dgraph-addr", options.DgraphAddr)
 	}
-	if options.Enrich {
-		args = append(args, "--enrich")
+	if strings.TrimSpace(options.EnrichmentMode) != "" {
+		args = append(args, "--enrichment-mode", strings.TrimSpace(options.EnrichmentMode))
 	}
 	adv := options.Advanced
 	advancedActive := options.AdvancedSet || hasAdvancedStringOverrides(adv)

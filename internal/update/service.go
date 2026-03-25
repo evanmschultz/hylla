@@ -157,11 +157,8 @@ func (s *Service) planMetadata(ctx context.Context, metadata core.ArtifactMetada
 		return plan
 	}
 	plan.TargetCommit = targetCommit
-	plan.Enrich = shouldUpdateWithFullEnrichment(metadata)
-	mode := core.EnrichmentModeStructuralOnly
-	if plan.Enrich {
-		mode = core.EnrichmentModeFull
-	}
+	mode := inferUpdateEnrichmentMode(metadata)
+	plan.EnrichmentMode = mode
 	if _, ok := resumeSnapshotForIncompleteFullEnrichment(metadata, mode, targetCommit); ok {
 		plan.ActionClass = ActionStructuralEnrichmentUpdate
 		plan.Reason = "resume incomplete full enrichment"
@@ -195,12 +192,21 @@ func (s *Service) planMetadata(ctx context.Context, metadata core.ArtifactMetada
 		plan.Reason = err.Error()
 		return plan
 	}
-	if plan.Enrich {
+	switch strings.TrimSpace(mode) {
+	case core.EnrichmentModeFull:
 		plan.ActionClass = ActionStructuralEnrichmentUpdate
 		if backfill {
 			plan.Reason = "structural backfill plus full enrichment"
 		} else {
 			plan.Reason = "structural update plus full enrichment"
+		}
+		return plan
+	case core.EnrichmentModeEmbeddingsOnly:
+		plan.ActionClass = ActionStructuralEmbeddingsUpdate
+		if backfill {
+			plan.Reason = "structural backfill plus embeddings"
+		} else {
+			plan.Reason = "structural update plus embeddings"
 		}
 		return plan
 	}
@@ -412,7 +418,7 @@ func summarizeRepoBranchPlan(key RepoBranchKey, lineages []LineagePlan) RepoBran
 			modeSet[mode] = struct{}{}
 		}
 		switch lineage.ActionClass {
-		case ActionMetadataRefresh, ActionStructuralUpdate, ActionStructuralEnrichmentUpdate:
+		case ActionMetadataRefresh, ActionStructuralUpdate, ActionStructuralEmbeddingsUpdate, ActionStructuralEnrichmentUpdate:
 			actionableCount++
 			plan.ActionableArtifactRefs = append(plan.ActionableArtifactRefs, lineage.ArtifactRefString())
 		case ActionConfirmRequired:
@@ -469,8 +475,14 @@ func dominantActionClass(lineages []LineagePlan) ActionClass {
 		switch lineage.ActionClass {
 		case ActionStructuralEnrichmentUpdate:
 			return ActionStructuralEnrichmentUpdate
+		case ActionStructuralEmbeddingsUpdate:
+			if class != ActionStructuralEnrichmentUpdate {
+				class = ActionStructuralEmbeddingsUpdate
+			}
 		case ActionStructuralUpdate:
-			class = ActionStructuralUpdate
+			if class == ActionMetadataRefresh || class == "" {
+				class = ActionStructuralUpdate
+			}
 		case ActionMetadataRefresh:
 			if class == "" {
 				class = ActionMetadataRefresh
@@ -510,9 +522,22 @@ func planningRunID(key RepoBranchKey) string {
 	return fmt.Sprintf("update-plan-%s-%d", replacer.Replace(key.String()), time.Now().UTC().UnixNano())
 }
 
-// shouldUpdateWithFullEnrichment reports whether update execution should request full enrichment.
-func shouldUpdateWithFullEnrichment(metadata core.ArtifactMetadata) bool {
-	return strings.TrimSpace(metadata.EnrichmentMode) == core.EnrichmentModeFull || metadata.SummaryAvailable
+// inferUpdateEnrichmentMode reports which ingest mode update execution should preserve.
+func inferUpdateEnrichmentMode(metadata core.ArtifactMetadata) string {
+	switch strings.TrimSpace(metadata.EnrichmentMode) {
+	case core.EnrichmentModeStructuralOnly, core.EnrichmentModeEmbeddingsOnly, core.EnrichmentModeFull:
+		return strings.TrimSpace(metadata.EnrichmentMode)
+	}
+	switch strings.TrimSpace(metadata.EmbeddingMode) {
+	case core.EmbeddingModeSummaryContentDocstring:
+		return core.EnrichmentModeFull
+	case core.EmbeddingModeContentDocstring:
+		return core.EnrichmentModeEmbeddingsOnly
+	}
+	if metadata.SummaryAvailable {
+		return core.EnrichmentModeFull
+	}
+	return core.EnrichmentModeStructuralOnly
 }
 
 // lastCommitForMode returns the last successful commit for the ingest mode.

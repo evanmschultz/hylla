@@ -87,7 +87,7 @@ type inspectScreen struct {
 	commitHash            string
 	graphRef              string
 	customAddr            string
-	enrich                bool
+	enrichmentMode        string
 	advanced              bool
 	advancedIn            InspectAdvanced
 	summaryModelChoice    string
@@ -109,7 +109,7 @@ func newInspectScreen(service Service) screen {
 		source:             "local",
 		phase:              inspectPhaseSource,
 		knownRepoInputMode: inspectRepoInputManual,
-		enrich:             defaultInspectEnrich(service),
+		enrichmentMode:     defaultInspectEnrichmentMode(service),
 	}
 	screen.buildForm()
 	return screen
@@ -122,19 +122,23 @@ func newInspectRuntimeScreen(service Service, sourcePlan InspectPlan) screen {
 		phase:              inspectPhaseRuntime,
 		sourcePlan:         sourcePlan,
 		knownRepoInputMode: inspectRepoInputManual,
-		enrich:             defaultInspectEnrich(service),
+		enrichmentMode:     defaultInspectEnrichmentMode(service),
 	}
 	screen.buildForm()
 	return screen
 }
 
-// defaultInspectEnrich resolves the initial inspect enrichment toggle from config defaults.
-func defaultInspectEnrich(service Service) bool {
+// defaultInspectEnrichmentMode resolves the initial inspect enrichment mode from config defaults.
+func defaultInspectEnrichmentMode(service Service) string {
 	config := core.DefaultConfig()
 	if service != nil {
 		config = service.Config()
 	}
-	return strings.TrimSpace(config.Ingest.EnrichmentMode) == core.EnrichmentModeFull
+	mode := strings.TrimSpace(config.Ingest.EnrichmentMode)
+	if mode == "" {
+		return core.EnrichmentModeEmbeddingsOnly
+	}
+	return mode
 }
 
 func (i *inspectScreen) ID() screenID { return screenInspect }
@@ -730,14 +734,17 @@ func (i *inspectScreen) buildRuntimeForm() {
 			Description("Overrides the selected graph with a direct Dgraph address.").
 			WithHideFunc(func() bool { return i.graphRef != "custom" }),
 		huh.NewGroup(
-			huh.NewConfirm().
-				Title("Run enrichment after ingest?").
-				Affirmative("Yes, enrich").
-				Negative("No, structural only").
-				Value(&i.enrich),
+			huh.NewSelect[string]().
+				Title("Enrichment mode").
+				Options(
+					huh.NewOption("Embeddings only", core.EnrichmentModeEmbeddingsOnly),
+					huh.NewOption("Full enrichment", core.EnrichmentModeFull),
+					huh.NewOption("Structural only", core.EnrichmentModeStructuralOnly),
+				).
+				Value(&i.enrichmentMode),
 		).
 			Title("Enrichment").
-			Description("Enrichment runs LLM summaries + embeddings after the structural ingest."),
+			Description("Choose whether inspect stores structure only, structure plus embeddings, or structure plus full enrichment."),
 		huh.NewGroup(
 			huh.NewConfirm().
 				Title("Configure advanced overrides?").
@@ -830,7 +837,7 @@ func (i *inspectScreen) handleRuntimeSubmit() (screen, tea.Cmd) {
 			)),
 		)
 	}
-	if err := i.validateEnrichAuth(plan); err != nil {
+	if err := i.validateEnrichmentAuth(plan); err != nil {
 		resetCmd := i.resetForm()
 		return i, tea.Batch(
 			resetCmd,
@@ -902,7 +909,7 @@ func (i *inspectScreen) buildRuntimePlan() (InspectPlan, error) {
 	plan := i.sourcePlan
 	plan.GraphRef = strings.TrimSpace(i.graphRef)
 	plan.DgraphAddr = strings.TrimSpace(i.customAddr)
-	plan.Enrich = i.enrich
+	plan.EnrichmentMode = strings.TrimSpace(i.enrichmentMode)
 	plan.Advanced = i.advancedIn
 	plan.AdvancedSet = i.advanced
 	if i.advanced {
@@ -984,16 +991,16 @@ func (i *inspectScreen) buildPlan() (InspectPlan, error) {
 		}
 	}
 	plan := InspectPlan{
-		SourceDir:   strings.TrimSpace(i.repoDir),
-		SourceURL:   strings.TrimSpace(i.repoURL),
-		Branch:      strings.TrimSpace(i.branch),
-		GraphRef:    strings.TrimSpace(i.graphRef),
-		DgraphAddr:  strings.TrimSpace(i.customAddr),
-		Enrich:      i.enrich,
-		Ref:         commitHash,
-		Version:     version,
-		Advanced:    i.advancedIn,
-		AdvancedSet: i.advanced,
+		SourceDir:      strings.TrimSpace(i.repoDir),
+		SourceURL:      strings.TrimSpace(i.repoURL),
+		Branch:         strings.TrimSpace(i.branch),
+		GraphRef:       strings.TrimSpace(i.graphRef),
+		DgraphAddr:     strings.TrimSpace(i.customAddr),
+		EnrichmentMode: strings.TrimSpace(i.enrichmentMode),
+		Ref:            commitHash,
+		Version:        version,
+		Advanced:       i.advancedIn,
+		AdvancedSet:    i.advanced,
 	}
 	if i.advanced {
 		if ref := strings.TrimSpace(i.advancedIn.Ref); ref != "" {
@@ -1231,9 +1238,10 @@ func buildModelOptions(defaultModel string, models []string) []huh.Option[string
 	return options
 }
 
-// validateEnrichAuth ensures required API keys are present for enrichment.
-func (i *inspectScreen) validateEnrichAuth(plan InspectPlan) error {
-	if !plan.Enrich {
+// validateEnrichmentAuth ensures required API keys are present for the selected inspect mode.
+func (i *inspectScreen) validateEnrichmentAuth(plan InspectPlan) error {
+	switch strings.TrimSpace(plan.EnrichmentMode) {
+	case "", core.EnrichmentModeStructuralOnly:
 		return nil
 	}
 	config := core.DefaultConfig()
@@ -1245,11 +1253,14 @@ func (i *inspectScreen) validateEnrichAuth(plan InspectPlan) error {
 		summaryRef = strings.TrimSpace(config.Enrichment.ProviderRef)
 	}
 	embeddingRef := strings.TrimSpace(config.Embedding.ProviderRef)
-	if summaryRef == "" {
-		return fmt.Errorf("summary provider is not configured")
-	}
 	if embeddingRef == "" {
 		return fmt.Errorf("embedding provider is not configured")
+	}
+	if strings.TrimSpace(plan.EnrichmentMode) == core.EnrichmentModeEmbeddingsOnly {
+		return ensureProviderAuth(config, embeddingRef)
+	}
+	if summaryRef == "" {
+		return fmt.Errorf("summary provider is not configured")
 	}
 	if summaryRef == embeddingRef {
 		return ensureProviderAuth(config, summaryRef)

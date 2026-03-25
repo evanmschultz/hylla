@@ -27,8 +27,8 @@ func TestParseInspectArgs_Defaults(t *testing.T) {
 	if opts.SourceURL != "" {
 		t.Fatalf("expected empty repo url, got %q", opts.SourceURL)
 	}
-	if opts.Enrich {
-		t.Fatalf("expected enrich default false")
+	if opts.EnrichmentMode != "" {
+		t.Fatalf("expected empty enrichment mode, got %q", opts.EnrichmentMode)
 	}
 	if !opts.Interactive {
 		t.Fatalf("expected interactive default true")
@@ -630,11 +630,11 @@ func TestRunInspect_RemoteVersionSelection_RootMajorVersionUsesRootTags(t *testi
 	config.Ingest.TempDir = tempBase
 	runner := &Runner{logger: &stubLogger{}, storage: &stubStorage{}, config: config}
 	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
-		SourceURL:   "https://github.com/acme/project.git",
-		Version:     "v2.0.0",
-		RunID:       runID,
-		Interactive: false,
-		Enrich:      false,
+		SourceURL:      "https://github.com/acme/project.git",
+		Version:        "v2.0.0",
+		RunID:          runID,
+		Interactive:    false,
+		EnrichmentMode: core.EnrichmentModeStructuralOnly,
 	}); err != nil {
 		t.Fatalf("runInspectWithOptions: %v", err)
 	}
@@ -737,12 +737,12 @@ func TestRunInspect_BranchBootstrapInheritedCommit_NoOp(t *testing.T) {
 	}
 	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
 	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
-		SourceDir:   repoRoot,
-		ArtifactID:  repoID,
-		Branch:      targetBranch,
-		Commit:      secondCommit,
-		Interactive: false,
-		Enrich:      false,
+		SourceDir:      repoRoot,
+		ArtifactID:     repoID,
+		Branch:         targetBranch,
+		Commit:         secondCommit,
+		Interactive:    false,
+		EnrichmentMode: core.EnrichmentModeStructuralOnly,
 	}); err != nil {
 		t.Fatalf("runInspectWithOptions: %v", err)
 	}
@@ -849,11 +849,11 @@ func TestRunInspect_ExplicitBranchWithoutCommit_UsesBranchHead(t *testing.T) {
 	}
 	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
 	if err := runner.runInspectWithOptions(ctx, inspectOptions{
-		SourceDir:   repoRoot,
-		ArtifactID:  repoID,
-		Branch:      "feature/bootstrap",
-		Interactive: false,
-		Enrich:      false,
+		SourceDir:      repoRoot,
+		ArtifactID:     repoID,
+		Branch:         "feature/bootstrap",
+		Interactive:    false,
+		EnrichmentMode: core.EnrichmentModeStructuralOnly,
 	}); err != nil {
 		t.Fatalf("runInspectWithOptions: %v", err)
 	}
@@ -941,12 +941,12 @@ func TestRunInspect_BranchBootstrapFailure_RollsBackTargetBranch(t *testing.T) {
 	}
 	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
 	err = runner.runInspectWithOptions(context.Background(), inspectOptions{
-		SourceDir:   repoRoot,
-		ArtifactID:  repoID,
-		Branch:      targetBranch,
-		Commit:      strings.TrimSpace(branchCommit),
-		Interactive: false,
-		Enrich:      false,
+		SourceDir:      repoRoot,
+		ArtifactID:     repoID,
+		Branch:         targetBranch,
+		Commit:         strings.TrimSpace(branchCommit),
+		Interactive:    false,
+		EnrichmentMode: core.EnrichmentModeStructuralOnly,
 	})
 	if err == nil || !strings.Contains(err.Error(), "install schema: boom") {
 		t.Fatalf("expected install schema failure, got %v", err)
@@ -1092,12 +1092,12 @@ func TestRunInspect_BackfillStructuralOnly_SkipsActivation(t *testing.T) {
 	}
 	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
 	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
-		SourceDir:   repoRoot,
-		ArtifactID:  repoRef.ArtifactID,
-		Branch:      repoRef.Branch,
-		Commit:      secondCommit,
-		Interactive: false,
-		Enrich:      false,
+		SourceDir:      repoRoot,
+		ArtifactID:     repoRef.ArtifactID,
+		Branch:         repoRef.Branch,
+		Commit:         secondCommit,
+		Interactive:    false,
+		EnrichmentMode: core.EnrichmentModeStructuralOnly,
 	}); err != nil {
 		t.Fatalf("runInspectWithOptions: %v", err)
 	}
@@ -1173,12 +1173,12 @@ func TestRunInspect_DuplicateCommitRefreshesMetadata(t *testing.T) {
 	}
 	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
 	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
-		SourceDir:   repoRoot,
-		ArtifactID:  repoRef.ArtifactID,
-		Branch:      repoRef.Branch,
-		Commit:      commit,
-		Interactive: false,
-		Enrich:      true,
+		SourceDir:      repoRoot,
+		ArtifactID:     repoRef.ArtifactID,
+		Branch:         repoRef.Branch,
+		Commit:         commit,
+		Interactive:    false,
+		EnrichmentMode: core.EnrichmentModeFull,
 	}); err != nil {
 		t.Fatalf("runInspectWithOptions: %v", err)
 	}
@@ -1235,12 +1235,12 @@ func TestRunInspect_LocalRepoWithGitHubOrigin_KeepsLocalFlow(t *testing.T) {
 	storage := &stubStorage{}
 	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
 	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
-		SourceDir:   repoRoot,
-		ArtifactID:  "example.com/repo",
-		Branch:      "main",
-		Commit:      commit,
-		Interactive: false,
-		Enrich:      false,
+		SourceDir:      repoRoot,
+		ArtifactID:     "example.com/repo",
+		Branch:         "main",
+		Commit:         commit,
+		Interactive:    false,
+		EnrichmentMode: core.EnrichmentModeStructuralOnly,
 	}); err != nil {
 		t.Fatalf("runInspectWithOptions: %v", err)
 	}
@@ -1289,12 +1289,12 @@ func TestRunInspect_DuplicateCommitRefreshesMetadata_NestedModule(t *testing.T) 
 	}
 	runner := &Runner{logger: &stubLogger{}, storage: storage, config: core.DefaultConfig()}
 	if err := runner.runInspectWithOptions(context.Background(), inspectOptions{
-		SourceDir:   filepath.Join(repoRoot, "codec"),
-		ArtifactID:  repoRef.ArtifactID,
-		Branch:      repoRef.Branch,
-		Commit:      commit,
-		Interactive: false,
-		Enrich:      true,
+		SourceDir:      filepath.Join(repoRoot, "codec"),
+		ArtifactID:     repoRef.ArtifactID,
+		Branch:         repoRef.Branch,
+		Commit:         commit,
+		Interactive:    false,
+		EnrichmentMode: core.EnrichmentModeFull,
 	}); err != nil {
 		t.Fatalf("runInspectWithOptions: %v", err)
 	}
@@ -1315,7 +1315,7 @@ func TestRunInspect_DuplicateCommitRefreshesMetadata_NestedModule(t *testing.T) 
 // TestRunInspectEnrichment_MissingDgraph verifies early Dgraph error.
 func TestRunInspectEnrichment_MissingDgraph(t *testing.T) {
 	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.Config{}}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false, runner.logger)
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false, runner.logger, core.EnrichmentModeFull)
 	if err == nil || !strings.Contains(err.Error(), "dgraph address") {
 		t.Fatalf("expected dgraph address error, got %v", err)
 	}
@@ -1324,7 +1324,7 @@ func TestRunInspectEnrichment_MissingDgraph(t *testing.T) {
 // TestRunInspectEnrichment_NilRunner verifies nil runner handling.
 func TestRunInspectEnrichment_NilRunner(t *testing.T) {
 	var runner *Runner
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false, &stubLogger{})
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false, &stubLogger{}, core.EnrichmentModeFull)
 	if err == nil || !strings.Contains(err.Error(), "runner is nil") {
 		t.Fatalf("expected runner nil error, got %v", err)
 	}
@@ -1334,9 +1334,18 @@ func TestRunInspectEnrichment_NilRunner(t *testing.T) {
 func TestRunInspectEnrichment_InvalidSummaryProvider(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Dgraph.Addr = "localhost:9080"
+	config.Providers = core.ProviderRegistry{
+		"embedding": {
+			Driver:  providerDriverFantasy,
+			Type:    providerTypeOpenAICompat,
+			BaseURL: "https://example.com/v1",
+		},
+	}
 	config.Enrichment.ProviderRef = "missing"
-	runner := &Runner{logger: &stubLogger{}, storage: nil, config: config}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, nil, true, false, runner.logger)
+	config.Embedding.ProviderRef = "embedding"
+	storage := &stubStorage{}
+	runner := &Runner{logger: &stubLogger{}, storage: storage, config: config}
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, storage, true, false, runner.logger, core.EnrichmentModeFull)
 	if err == nil || !strings.Contains(err.Error(), "summary provider_ref") {
 		t.Fatalf("expected summary provider_ref error, got %v", err)
 	}
@@ -1355,8 +1364,9 @@ func TestRunInspectEnrichment_MissingEmbeddingProvider(t *testing.T) {
 	}
 	config.Enrichment.ProviderRef = "summary"
 	config.Embedding.ProviderRef = "missing"
-	runner := &Runner{logger: &stubLogger{}, storage: nil, config: config}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, nil, true, false, runner.logger)
+	storage := &stubStorage{}
+	runner := &Runner{logger: &stubLogger{}, storage: storage, config: config}
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, storage, true, false, runner.logger, core.EnrichmentModeFull)
 	if err == nil || !strings.Contains(err.Error(), "provider_ref") {
 		t.Fatalf("expected provider_ref error, got %v", err)
 	}

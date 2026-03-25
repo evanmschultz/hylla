@@ -20,6 +20,8 @@ const (
 	ActionMetadataRefresh ActionClass = "metadata_refresh"
 	// ActionStructuralUpdate reports a lineage that needs structural ingest work.
 	ActionStructuralUpdate ActionClass = "structural_update"
+	// ActionStructuralEmbeddingsUpdate reports a lineage that needs structural ingest plus embeddings work.
+	ActionStructuralEmbeddingsUpdate ActionClass = "structural_embeddings_update"
 	// ActionStructuralEnrichmentUpdate reports a lineage that needs structural plus full enrichment work.
 	ActionStructuralEnrichmentUpdate ActionClass = "structural_enrichment_update"
 	// ActionConfirmRequired reports a legacy lineage that needs explicit policy confirmation.
@@ -31,7 +33,7 @@ const (
 // Actionable reports whether the action should execute work when not in dry-run mode.
 func (c ActionClass) Actionable() bool {
 	switch c {
-	case ActionMetadataRefresh, ActionStructuralUpdate, ActionStructuralEnrichmentUpdate:
+	case ActionMetadataRefresh, ActionStructuralUpdate, ActionStructuralEmbeddingsUpdate, ActionStructuralEnrichmentUpdate:
 		return true
 	default:
 		return false
@@ -48,15 +50,15 @@ type PolicyResolution struct {
 
 // LineagePlan captures one candidate lineage plus its dry-run result.
 type LineagePlan struct {
-	Metadata     core.ArtifactMetadata      // Metadata holds the stored lineage metadata row.
-	Resolution   PolicyResolution           // Resolution captures the stored or inferred policy decision.
-	Policy       *core.ArtifactUpdatePolicy // Policy is the effective policy used for planning when available.
-	RequestedRef string                     // RequestedRef is the ref/tag/branch that the next update would request.
-	TargetCommit string                     // TargetCommit is the resolved commit for the requested ref.
-	ActionClass  ActionClass                // ActionClass labels the expected work class.
-	Reason       string                     // Reason explains why the plan selected this action.
-	Enrich       bool                       // Enrich reports whether full enrichment would run during execution.
-	Err          error                      // Err records an unsafe or failed planning result.
+	Metadata       core.ArtifactMetadata      // Metadata holds the stored lineage metadata row.
+	Resolution     PolicyResolution           // Resolution captures the stored or inferred policy decision.
+	Policy         *core.ArtifactUpdatePolicy // Policy is the effective policy used for planning when available.
+	RequestedRef   string                     // RequestedRef is the ref/tag/branch that the next update would request.
+	TargetCommit   string                     // TargetCommit is the resolved commit for the requested ref.
+	EnrichmentMode string                     // EnrichmentMode selects the inspect mode used during execution.
+	ActionClass    ActionClass                // ActionClass labels the expected work class.
+	Reason         string                     // Reason explains why the plan selected this action.
+	Err            error                      // Err records an unsafe or failed planning result.
 }
 
 // ArtifactRefString returns the canonical artifact_ref for sorting and printing.

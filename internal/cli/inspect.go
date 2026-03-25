@@ -23,6 +23,7 @@ import (
 	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ingest/activation"
+	"github.com/evanmschultz/hylla/internal/ingest/embeddings"
 	"github.com/evanmschultz/hylla/internal/ingest/enrichment"
 	"github.com/evanmschultz/hylla/internal/ingest/structural"
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -39,7 +40,7 @@ type inspectOptions struct {
 	Ref             string             // Ref selects a git ref (tag/branch/commit).
 	Version         string             // Version selects a semver tag.
 	RunID           string             // RunID overrides the inspect run ID.
-	Enrich          bool               // Enrich enables enrichment after structural ingest.
+	EnrichmentMode  string             // EnrichmentMode selects structural_only|embeddings_only|full_enrichment.
 	Interactive     bool               // Interactive enables prompts when version is missing.
 	GraphRef        string             // GraphRef selects a named Dgraph graph for ingest.
 	DgraphAddr      string             // DgraphAddr overrides the Dgraph gRPC address.
@@ -278,9 +279,9 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if err := ensureCleanWorktree(ctx, repoRoot); err != nil {
 		return err
 	}
-	mode := core.EnrichmentModeStructuralOnly
-	if options.Enrich {
-		mode = core.EnrichmentModeFull
+	mode, err := resolveEnrichmentMode(options.EnrichmentMode, r.config)
+	if err != nil {
+		return err
 	}
 	bootstrapResult, err := tryBootstrapBranchBaseline(ctx, repoRoot, storage, target.Addr, inspectLogger, artifactRef, commit, metadataExists)
 	if err != nil {
@@ -343,7 +344,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			},
 			Commit: commit,
 		}
-		if err := r.runInspectEnrichment(ctx, req, core.StructuralBatch{}, options, target, storage, true, true, inspectLogger); err != nil {
+		if err := r.runInspectEnrichment(ctx, req, core.StructuralBatch{}, options, target, storage, true, true, inspectLogger, mode); err != nil {
 			return err
 		}
 		if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, repoIngestUpdate{
@@ -537,7 +538,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		return err
 	}
 	inspectLogger.Info("inspect ingest complete", "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
-	if !options.Enrich {
+	if strings.TrimSpace(mode) == core.EnrichmentModeStructuralOnly {
 		now := time.Now().UTC()
 		if activateAfterIngest {
 			if err := activateSnapshot(ctx, storage, target.Addr, inspectLogger, activation.ActivateRequest{
@@ -569,11 +570,11 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		success = true
 		return nil
 	}
-	err = r.runInspectEnrichment(ctx, req, batch, options, target, storage, activateAfterIngest, false, inspectLogger)
+	err = r.runInspectEnrichment(ctx, req, batch, options, target, storage, activateAfterIngest, false, inspectLogger, mode)
 	if err != nil {
 		return err
 	}
-	if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, repoIngestUpdate{
+	commitUpdate := repoIngestUpdate{
 		SourceID:             identity.SourceID,
 		SourceKind:           identity.SourceKind,
 		SourceURL:            identity.SourceURL,
@@ -581,9 +582,18 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		ArtifactSubpath:      identity.ArtifactSubpath,
 		Language:             identity.Language,
 		UpdatePolicy:         updatePolicy,
-		LastEnrichmentCommit: commit,
-	}); err != nil {
-		return err
+		LastStructuralCommit: "",
+	}
+	switch strings.TrimSpace(mode) {
+	case core.EnrichmentModeEmbeddingsOnly:
+		commitUpdate.LastEmbeddingCommit = commit
+	case core.EnrichmentModeFull:
+		commitUpdate.LastEnrichmentCommit = commit
+	}
+	if commitUpdate.LastEmbeddingCommit != "" || commitUpdate.LastEnrichmentCommit != "" {
+		if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, commitUpdate); err != nil {
+			return err
+		}
 	}
 	success = true
 	return nil
@@ -695,7 +705,7 @@ func parseInspectArgs(args []string) (inspectOptions, error) {
 	fs.StringVar(&options.Ref, "ref", "", "Git ref override (tag/branch/commit)")
 	fs.StringVar(&options.Version, "version", "", "Semver tag override")
 	fs.StringVar(&options.RunID, "run-id", "", "Run ID override (default: inspect-<timestamp>)")
-	fs.BoolVar(&options.Enrich, "enrich", false, "Run enrichment after structural ingest (requires API keys)")
+	fs.StringVar(&options.EnrichmentMode, "enrichment-mode", "", "Select structural_only|embeddings_only|full_enrichment")
 	fs.BoolVar(&options.Interactive, "interactive", true, "Prompt for version selection when missing")
 	fs.StringVar(&options.GraphRef, "graph", "", "Graph registry key to ingest into (dgraph only)")
 	fs.StringVar(&options.DgraphAddr, "dgraph-addr", "", "Dgraph gRPC address override (default: config)")
@@ -1246,7 +1256,7 @@ func maxInt64() int64 {
 }
 
 // runInspectEnrichment runs the enrichment pipeline after a successful inspect ingest.
-func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Request, batch core.StructuralBatch, options inspectOptions, target inspectDgraphTarget, storage ports.StoragePort, activateAfterIngest bool, allowSnapshotFallback bool, logger ports.Logger) error {
+func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Request, batch core.StructuralBatch, options inspectOptions, target inspectDgraphTarget, storage ports.StoragePort, activateAfterIngest bool, allowSnapshotFallback bool, logger ports.Logger, mode string) error {
 	if r == nil {
 		return fmt.Errorf("runner is nil")
 	}
@@ -1258,15 +1268,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	}
 
 	factory := newProviderFactory(logger, r.config)
-	summaryRef, err := resolveSummaryProviderRef(options, r.config)
-	if err != nil {
-		return err
-	}
 	embeddingRef, err := resolveEmbeddingProviderRef(r.config)
-	if err != nil {
-		return err
-	}
-	summarizer, summaryMeta, err := factory.buildSummaryProvider(summaryRef)
 	if err != nil {
 		return err
 	}
@@ -1275,101 +1277,148 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		return err
 	}
 
-	summaryProvider := summaryMeta.Provider
-	summaryInterface := summaryMeta.Interface
-	summaryModel := resolveSummaryModel(options, r.config)
 	embeddingModel := resolveEmbeddingModel(options, r.config)
 	enrichmentStart := time.Now().UTC()
 	if _, err := updateRepoEnrichmentMetadata(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
-		Mode:           core.EnrichmentModeFull,
+		Mode:           mode,
 		Status:         core.EnrichmentStatusRunning,
 		StartedAt:      enrichmentStart,
 		EmbeddingModel: embeddingModel,
 	}); err != nil {
 		return err
 	}
-	modelMeta := core.EnrichmentModel{
-		Provider:    summaryProvider,
-		Interface:   summaryInterface,
-		Model:       summaryModel,
-		Version:     r.config.Enrichment.Version,
-		Temperature: r.config.Enrichment.Temperature,
-	}
-
-	ledgerClient, err := dgraphstore.Open(target.Addr)
-	if err != nil {
-		return fmt.Errorf("ledger client: %w", err)
-	}
-	defer func() {
-		_ = ledgerClient.Close()
-	}()
-	ledger, err := dgraphledger.NewLedger(ledgerClient)
-	if err != nil {
-		return fmt.Errorf("ledger: %w", err)
-	}
-	templates, err := prompts.NewTemplateStore()
-	if err != nil {
-		return fmt.Errorf("template store: %w", err)
-	}
-	service, err := enrichment.NewService(storage, ledger, summarizer, embedder, templates, logger)
-	if err != nil {
-		return fmt.Errorf("enrichment service: %w", err)
-	}
-
 	blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(ctx, storage, req.ArtifactRef, req.Version.Start, batch, allowSnapshotFallback)
 	if err != nil {
 		return err
 	}
-	if err := service.CreateTasks(ctx, enrichment.CreateTasksRequest{
-		ArtifactRef:  req.ArtifactRef,
-		RunID:        req.RunID,
-		VersionStart: req.Version.Start,
-		BlockIDs:     blockIDs,
-		PackageIDs:   packageIDs,
-		ProjectIDs:   projectIDs,
-	}); err != nil {
-		r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
-			Mode:           core.EnrichmentModeFull,
-			Status:         core.EnrichmentStatusFailed,
-			Error:          err,
-			StartedAt:      enrichmentStart,
-			EndedAt:        time.Now().UTC(),
-			EmbeddingModel: embeddingModel,
-		})
-		return fmt.Errorf("create enrichment tasks: %w", err)
-	}
-	logger.Info("running inspect enrichment", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID)
-	if err := service.Run(ctx, enrichment.Request{
-		ArtifactRef:             req.ArtifactRef,
-		RunID:                   req.RunID,
-		VersionStart:            req.Version.Start,
-		SummaryProvider:         summaryProvider,
-		SummaryInterface:        summaryInterface,
-		SummaryVersion:          r.config.Enrichment.Version,
-		SummaryModel:            summaryModel,
-		SummaryMaxTokens:        r.config.Enrichment.MaxTokens,
-		SummaryTemperature:      r.config.Enrichment.Temperature,
-		SummaryRetryMax:         r.config.Enrichment.RetryMax,
-		SummaryBudgetCalls:      r.config.Enrichment.BudgetCalls,
-		EmbeddingModel:          embeddingModel,
-		EmbeddingDimensions:     r.config.Embedding.Dimensions,
-		EmbeddingRetryMax:       r.config.Embedding.RetryMax,
-		EmbeddingBudgetCalls:    r.config.Embedding.BudgetCalls,
-		EmbeddingBudgetInputs:   r.config.Embedding.BudgetInputs,
-		EmbeddingMaxInputTokens: r.config.Embedding.MaxInputTokens,
-		EmbeddingChunkTokens:    r.config.Embedding.ChunkTokens,
-		EmbeddingOversizePolicy: r.config.Embedding.OversizePolicy,
-		Timeout:                 resolveTimeout(r.config),
-	}); err != nil {
-		r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
-			Mode:           core.EnrichmentModeFull,
-			Status:         core.EnrichmentStatusFailed,
-			Error:          err,
-			StartedAt:      enrichmentStart,
-			EndedAt:        time.Now().UTC(),
-			EmbeddingModel: embeddingModel,
-		})
-		return err
+	var modelMeta *core.EnrichmentModel
+	switch strings.TrimSpace(mode) {
+	case core.EnrichmentModeEmbeddingsOnly:
+		service, err := embeddings.NewService(storage, embedder, logger)
+		if err != nil {
+			return fmt.Errorf("embeddings service: %w", err)
+		}
+		logger.Info("running inspect embeddings", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID)
+		if err := service.Run(ctx, embeddings.Request{
+			ArtifactRef:             req.ArtifactRef,
+			RunID:                   req.RunID,
+			VersionStart:            req.Version.Start,
+			BlockIDs:                blockIDs,
+			PackageIDs:              packageIDs,
+			ProjectIDs:              projectIDs,
+			EmbeddingModel:          embeddingModel,
+			EmbeddingDimensions:     r.config.Embedding.Dimensions,
+			EmbeddingRetryMax:       r.config.Embedding.RetryMax,
+			EmbeddingBudgetCalls:    r.config.Embedding.BudgetCalls,
+			EmbeddingBudgetInputs:   r.config.Embedding.BudgetInputs,
+			EmbeddingMaxInputTokens: r.config.Embedding.MaxInputTokens,
+			EmbeddingChunkTokens:    r.config.Embedding.ChunkTokens,
+			EmbeddingOversizePolicy: r.config.Embedding.OversizePolicy,
+			Timeout:                 resolveTimeout(r.config),
+		}); err != nil {
+			r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
+				Mode:           mode,
+				Status:         core.EnrichmentStatusFailed,
+				Error:          err,
+				StartedAt:      enrichmentStart,
+				EndedAt:        time.Now().UTC(),
+				EmbeddingModel: embeddingModel,
+			})
+			return err
+		}
+	case core.EnrichmentModeFull:
+		summaryRef, err := resolveSummaryProviderRef(options, r.config)
+		if err != nil {
+			return err
+		}
+		summarizer, summaryMeta, err := factory.buildSummaryProvider(summaryRef)
+		if err != nil {
+			return err
+		}
+		summaryProvider := summaryMeta.Provider
+		summaryInterface := summaryMeta.Interface
+		summaryModel := resolveSummaryModel(options, r.config)
+		model := core.EnrichmentModel{
+			Provider:    summaryProvider,
+			Interface:   summaryInterface,
+			Model:       summaryModel,
+			Version:     r.config.Enrichment.Version,
+			Temperature: r.config.Enrichment.Temperature,
+		}
+		modelMeta = &model
+
+		ledgerClient, err := dgraphstore.Open(target.Addr)
+		if err != nil {
+			return fmt.Errorf("ledger client: %w", err)
+		}
+		defer func() {
+			_ = ledgerClient.Close()
+		}()
+		ledger, err := dgraphledger.NewLedger(ledgerClient)
+		if err != nil {
+			return fmt.Errorf("ledger: %w", err)
+		}
+		templates, err := prompts.NewTemplateStore()
+		if err != nil {
+			return fmt.Errorf("template store: %w", err)
+		}
+		service, err := enrichment.NewService(storage, ledger, summarizer, embedder, templates, logger)
+		if err != nil {
+			return fmt.Errorf("enrichment service: %w", err)
+		}
+		if err := service.CreateTasks(ctx, enrichment.CreateTasksRequest{
+			ArtifactRef:  req.ArtifactRef,
+			RunID:        req.RunID,
+			VersionStart: req.Version.Start,
+			BlockIDs:     blockIDs,
+			PackageIDs:   packageIDs,
+			ProjectIDs:   projectIDs,
+		}); err != nil {
+			r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
+				Mode:           mode,
+				Status:         core.EnrichmentStatusFailed,
+				Error:          err,
+				StartedAt:      enrichmentStart,
+				EndedAt:        time.Now().UTC(),
+				EmbeddingModel: embeddingModel,
+			})
+			return fmt.Errorf("create enrichment tasks: %w", err)
+		}
+		logger.Info("running inspect enrichment", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID)
+		if err := service.Run(ctx, enrichment.Request{
+			ArtifactRef:             req.ArtifactRef,
+			RunID:                   req.RunID,
+			VersionStart:            req.Version.Start,
+			SummaryProvider:         summaryProvider,
+			SummaryInterface:        summaryInterface,
+			SummaryVersion:          r.config.Enrichment.Version,
+			SummaryModel:            summaryModel,
+			SummaryMaxTokens:        r.config.Enrichment.MaxTokens,
+			SummaryTemperature:      r.config.Enrichment.Temperature,
+			SummaryRetryMax:         r.config.Enrichment.RetryMax,
+			SummaryBudgetCalls:      r.config.Enrichment.BudgetCalls,
+			EmbeddingModel:          embeddingModel,
+			EmbeddingDimensions:     r.config.Embedding.Dimensions,
+			EmbeddingRetryMax:       r.config.Embedding.RetryMax,
+			EmbeddingBudgetCalls:    r.config.Embedding.BudgetCalls,
+			EmbeddingBudgetInputs:   r.config.Embedding.BudgetInputs,
+			EmbeddingMaxInputTokens: r.config.Embedding.MaxInputTokens,
+			EmbeddingChunkTokens:    r.config.Embedding.ChunkTokens,
+			EmbeddingOversizePolicy: r.config.Embedding.OversizePolicy,
+			Timeout:                 resolveTimeout(r.config),
+		}); err != nil {
+			r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
+				Mode:           mode,
+				Status:         core.EnrichmentStatusFailed,
+				Error:          err,
+				StartedAt:      enrichmentStart,
+				EndedAt:        time.Now().UTC(),
+				EmbeddingModel: embeddingModel,
+			})
+			return err
+		}
+	default:
+		return fmt.Errorf("unknown enrichment_mode %q", mode)
 	}
 	activationNow := time.Now().UTC()
 	if activateAfterIngest {
@@ -1382,7 +1431,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 			Now:           activationNow,
 		}); err != nil {
 			r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
-				Mode:           core.EnrichmentModeFull,
+				Mode:           mode,
 				Status:         core.EnrichmentStatusFailed,
 				Error:          err,
 				StartedAt:      enrichmentStart,
@@ -1394,7 +1443,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	} else if strings.TrimSpace(req.RunID) != "" {
 		if err := storage.ClearRunID(ctx, req.ArtifactRef, req.RunID); err != nil {
 			r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
-				Mode:           core.EnrichmentModeFull,
+				Mode:           mode,
 				Status:         core.EnrichmentStatusFailed,
 				Error:          err,
 				StartedAt:      enrichmentStart,
@@ -1405,8 +1454,8 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		}
 	}
 	if _, err := updateRepoEnrichmentMetadata(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
-		Mode:           core.EnrichmentModeFull,
-		Model:          &modelMeta,
+		Mode:           mode,
+		Model:          modelMeta,
 		EmbeddingModel: embeddingModel,
 		Status:         core.EnrichmentStatusComplete,
 		StartedAt:      enrichmentStart,

@@ -51,8 +51,8 @@ func TestDefaultConfig_Values(t *testing.T) {
 	if config.CLI.LogFile != "" {
 		t.Fatalf("expected cli log file default empty")
 	}
-	if config.Ingest.EnrichmentMode != EnrichmentModeFull {
-		t.Fatalf("expected default enrichment mode to be %q", EnrichmentModeFull)
+	if config.Ingest.EnrichmentMode != EnrichmentModeEmbeddingsOnly {
+		t.Fatalf("expected default enrichment mode to be %q", EnrichmentModeEmbeddingsOnly)
 	}
 	if config.Ingest.TempDir != "" {
 		t.Fatalf("expected default temp_dir to be empty")

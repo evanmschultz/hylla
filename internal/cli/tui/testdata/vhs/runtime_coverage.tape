@@ -16,11 +16,18 @@ Wait+Screen /Global navigation and quick actions\./
 Sleep 350ms
 Screenshot "__SHOT_DIR__/01-home-modal.png"
 
-Type "j"
-Type "j"
-Type "j"
-Type "j"
-Type "j"
+Down
+Sleep 150ms
+Down
+Sleep 150ms
+Down
+Sleep 150ms
+Down
+Sleep 150ms
+Down
+Sleep 150ms
+Down
+Sleep 150ms
 Enter
 Wait+Screen /Starting MCP/
 Sleep 400ms
@@ -31,6 +38,8 @@ Sleep 600ms
 
 Ctrl+K
 Wait+Screen /Global navigation and quick actions\./
+Down
+Sleep 150ms
 Enter
 Wait+Screen /enter send|Graph chat|Send a message/
 Sleep 400ms
@@ -72,34 +81,39 @@ Sleep 200ms
 Enter
 
 Wait+Screen /No chats yet\. Open Home \(ctrl\+k\) to start a chat\./
-Wait+Screen /m manage/
 Sleep 350ms
 Screenshot "__SHOT_DIR__/09-no-chats-view.png"
 
 Ctrl+K
 Wait+Screen /Global navigation and quick actions\./
-Wait+Screen /> New graph chat \(defaults\)/
+Wait+Screen /> New graph explorer/
 Sleep 250ms
-Type "j"
+Down
 Sleep 80ms
-Type "j"
+Down
 Sleep 80ms
-Type "j"
+Down
 Sleep 80ms
-Type "j"
+Down
 Sleep 80ms
-Type "j"
+Down
 Sleep 80ms
-Type "j"
+Down
 Sleep 80ms
-Type "j"
-Wait+Screen /> Manage processes \(workspace\)/
-Type "j"
-Wait+Screen /> Start Dgraph \(custom\)/
-Type "j"
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
 Wait+Screen /> View running instances \(workspace\)/
 Enter
-Wait+Screen /Logs mode active|mcp-01 \(mcp\)|No running jobs/
+Wait+Screen /MCP mcp-01 \(running\)|Filter logs:/
 Sleep 350ms
 Screenshot "__SHOT_DIR__/10-status-screen.png"
 

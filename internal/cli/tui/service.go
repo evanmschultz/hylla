@@ -203,11 +203,11 @@ type MCPChatProgress struct {
 
 // InspectPlan captures an ingest request from the TUI.
 type InspectPlan struct {
-	SourceDir string
-	SourceURL string
-	Branch    string
-	GraphRef  string
-	Enrich    bool
+	SourceDir      string
+	SourceURL      string
+	Branch         string
+	GraphRef       string
+	EnrichmentMode string
 	// BatchVersions carries selected version tags for multi-module batch ingest.
 	BatchVersions []string
 	// DgraphAddr overrides the Dgraph address.

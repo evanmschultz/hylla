@@ -3730,7 +3730,7 @@ func (s *tuiService) startInspectRun(ctx context.Context, plan tui.InspectPlan, 
 			return
 		}
 		options = resolvedOptions
-		s.logInfo("tui inspect start requested", "source_dir", options.SourceDir, "source_url", options.SourceURL, "graph_ref", options.GraphRef, "enrich", options.Enrich, "run_id", options.RunID, "branch", options.Branch, "commit", options.Commit, "ref", options.Ref, "version", options.Version)
+		s.logInfo("tui inspect start requested", "source_dir", options.SourceDir, "source_url", options.SourceURL, "graph_ref", options.GraphRef, "enrichment_mode", options.EnrichmentMode, "run_id", options.RunID, "branch", options.Branch, "commit", options.Commit, "ref", options.Ref, "version", options.Version)
 		err = runner.runInspectWithOptions(inspectCtx, options)
 		if errors.Is(err, context.Canceled) {
 			log.Info("ingest run canceled", "run_id", options.RunID)
@@ -6351,15 +6351,15 @@ func inspectOptionsFromPlan(plan tui.InspectPlan) inspectOptions {
 		repoDir = ""
 	}
 	options := inspectOptions{
-		SourceDir:  repoDir,
-		SourceURL:  repoURL,
-		Branch:     strings.TrimSpace(plan.Branch),
-		GraphRef:   strings.TrimSpace(plan.GraphRef),
-		DgraphAddr: strings.TrimSpace(plan.DgraphAddr),
-		Enrich:     plan.Enrich,
-		Ref:        strings.TrimSpace(plan.Ref),
-		Version:    strings.TrimSpace(plan.Version),
-		RunID:      strings.TrimSpace(plan.RunID),
+		SourceDir:      repoDir,
+		SourceURL:      repoURL,
+		Branch:         strings.TrimSpace(plan.Branch),
+		GraphRef:       strings.TrimSpace(plan.GraphRef),
+		DgraphAddr:     strings.TrimSpace(plan.DgraphAddr),
+		EnrichmentMode: strings.TrimSpace(plan.EnrichmentMode),
+		Ref:            strings.TrimSpace(plan.Ref),
+		Version:        strings.TrimSpace(plan.Version),
+		RunID:          strings.TrimSpace(plan.RunID),
 	}
 	if plan.AdvancedSet {
 		options.ArtifactID = strings.TrimSpace(plan.Advanced.ArtifactID)

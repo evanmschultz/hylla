@@ -238,7 +238,7 @@ func TestInspectScreen_StartInspect(t *testing.T) {
 	screen.source = "local"
 	screen.repoDir = "/tmp"
 	screen.graphRef = "local"
-	screen.enrich = false
+	screen.enrichmentMode = core.EnrichmentModeStructuralOnly
 	screen.form.State = huh.StateCompleted
 	screen.Update(nil)
 	_ = screen.View()

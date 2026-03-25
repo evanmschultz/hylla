@@ -467,14 +467,14 @@ func (r *Runner) executeArtifactUpdatePlan(ctx context.Context, options updateOp
 		return nil
 	}
 	inspectOptions := inspectOptions{
-		SourceURL:   plan.Metadata.SourceURL,
-		ArtifactID:  plan.Metadata.ArtifactRef.ArtifactID,
-		Branch:      plan.Metadata.ArtifactRef.Branch,
-		Ref:         plan.RequestedRef,
-		Interactive: false,
-		Enrich:      plan.Enrich,
-		GraphRef:    strings.TrimSpace(options.GraphRef),
-		DgraphAddr:  strings.TrimSpace(options.DgraphAddr),
+		SourceURL:      plan.Metadata.SourceURL,
+		ArtifactID:     plan.Metadata.ArtifactRef.ArtifactID,
+		Branch:         plan.Metadata.ArtifactRef.Branch,
+		Ref:            plan.RequestedRef,
+		Interactive:    false,
+		EnrichmentMode: strings.TrimSpace(plan.EnrichmentMode),
+		GraphRef:       strings.TrimSpace(options.GraphRef),
+		DgraphAddr:     strings.TrimSpace(options.DgraphAddr),
 	}
 	return runInspectWithOptionsForUpdate(r, ctx, inspectOptions)
 }

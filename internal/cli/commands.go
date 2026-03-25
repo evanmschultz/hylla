@@ -50,12 +50,12 @@ func (r *Runner) inspectCommand(ctx context.Context) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "inspect",
 		Short: "Ingest a source snapshot",
-		Long: `Runs a structural ingest (and optional enrichment) for a source snapshot.
+		Long: `Runs a structural ingest plus the selected enrichment mode for a source snapshot.
 
 Advanced flags override config values and inferred defaults. See docs/README_NOTES.md for the full list and precedence order.`,
 		Example: `  hylla inspect --source-dir /path/to/source
   hylla inspect --source-url https://github.com/charmbracelet/fang.git --version v0.4.4
-  hylla inspect --source-url github.com/charmbracelet/fang --ref main --enrich`,
+  hylla inspect --source-url github.com/charmbracelet/fang --ref main --enrichment-mode full_enrichment`,
 		GroupID:            "ingest",
 		DisableFlagParsing: true,
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -183,7 +183,7 @@ func registerInspectFlags(cmd *cobra.Command) {
 	cmd.Flags().String("ref", "", "Advanced: checkout this git ref (tag/branch/commit)")
 	cmd.Flags().String("version", "", "Advanced: override recorded semver tag")
 	cmd.Flags().String("run-id", "", "Advanced: override run ID (default: inspect-<timestamp>)")
-	cmd.Flags().Bool("enrich", false, "Run enrichment after structural ingest (requires API keys)")
+	cmd.Flags().String("enrichment-mode", "", "Select structural_only|embeddings_only|full_enrichment (default: config)")
 	cmd.Flags().Bool("interactive", true, "Prompt for version selection when missing (GitHub URL only)")
 	cmd.Flags().String("graph", "", "Select a graph registry key to ingest into (dgraph only)")
 	cmd.Flags().String("dgraph-addr", "", "Dgraph gRPC address override")

@@ -215,7 +215,7 @@ Examples:
 ```
 ./hylla --log-level debug
 ./hylla mcp --listen :7389 --log-level debug
-./hylla inspect --repo-dir . --enrich --log-level debug
+./hylla inspect --repo-dir . --enrichment-mode full_enrichment --log-level debug
 ```
 
 Chat debug logs now include:
@@ -378,7 +378,7 @@ just inspect-graph-llm summary_provider=openrouter
 ```
 
 Under the hood this runs:
-`hylla inspect --enrich --repo-dir .test-fixtures/hylla-fixture-go` (defaults to cwd when omitted).
+`hylla inspect --enrichment-mode full_enrichment --repo-dir .test-fixtures/hylla-fixture-go` (defaults to cwd when omitted).
 The inspect flow uses provider refs from your config; set `summary_provider=<provider_ref>` to override summaries.
 If you run the binary outside the repo root, set `HYLLA_SCHEMA_PATH` to the
 absolute path of `resources/schema/dgraph_v25.dql`.
@@ -1106,7 +1106,7 @@ Hylla must support ingest without summaries when desired:
 
 - `structural_only`: no LLM calls.
 - `embeddings_only`: content/docstring embeddings only (no summaries).
-- `full_enrichment`: summaries + embeddings (current default).
+- `full_enrichment`: summaries + embeddings.
 
 Repo metadata tracks enrichment availability so queries can fail fast:
 

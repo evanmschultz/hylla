@@ -98,10 +98,10 @@ func TestBuildInspectArgs(t *testing.T) {
 		{
 			name: "github enrich advanced",
 			options: inspectMenuOptions{
-				Source:    inspectSourceGitHub,
-				SourceURL: "https://github.com/charmbracelet/fang.git",
-				SourceDir: "/tmp/repo",
-				Enrich:    true,
+				Source:         inspectSourceGitHub,
+				SourceURL:      "https://github.com/charmbracelet/fang.git",
+				SourceDir:      "/tmp/repo",
+				EnrichmentMode: core.EnrichmentModeFull,
 				Advanced: inspectAdvancedInput{
 					ArtifactID:      "github.com/charmbracelet/fang",
 					Branch:          "main",
@@ -118,7 +118,7 @@ func TestBuildInspectArgs(t *testing.T) {
 			},
 			want: []string{
 				"--source-url", "https://github.com/charmbracelet/fang.git",
-				"--enrich",
+				"--enrichment-mode", core.EnrichmentModeFull,
 				"--artifact-id", "github.com/charmbracelet/fang",
 				"--branch", "main",
 				"--commit", "deadbeef",
@@ -204,7 +204,7 @@ func TestBuildMCPArgs(t *testing.T) {
 
 // TestPlanFromSelections_InspectLocal verifies inspect plan normalization.
 func TestPlanFromSelections_InspectLocal(t *testing.T) {
-	plan, err := planFromSelections(menuActionInspect, inspectSourceLocal, " /tmp/repo ", "", "", "", true, false, dgraphStartOptions{}, defaultInspectAdvancedInput(), mcpOptions{})
+	plan, err := planFromSelections(menuActionInspect, inspectSourceLocal, " /tmp/repo ", "", "", "", core.EnrichmentModeFull, false, dgraphStartOptions{}, defaultInspectAdvancedInput(), mcpOptions{})
 	if err != nil {
 		t.Fatalf("planFromSelections: %v", err)
 	}
@@ -214,8 +214,8 @@ func TestPlanFromSelections_InspectLocal(t *testing.T) {
 	if plan.Inspect.SourceDir != "/tmp/repo" {
 		t.Fatalf("repo dir = %q, want %q", plan.Inspect.SourceDir, "/tmp/repo")
 	}
-	if !plan.Inspect.Enrich {
-		t.Fatalf("expected enrich true")
+	if plan.Inspect.EnrichmentMode != core.EnrichmentModeFull {
+		t.Fatalf("expected full enrichment mode, got %q", plan.Inspect.EnrichmentMode)
 	}
 	if plan.Inspect.AdvancedSet {
 		t.Fatalf("expected AdvancedSet false")
@@ -225,7 +225,7 @@ func TestPlanFromSelections_InspectLocal(t *testing.T) {
 // TestPlanFromSelections_InspectAdvanced verifies advanced selections are applied.
 func TestPlanFromSelections_InspectAdvanced(t *testing.T) {
 	adv := inspectAdvancedInput{ArtifactID: " github.com/charmbracelet/fang ", Interactive: false}
-	plan, err := planFromSelections(menuActionInspect, inspectSourceGitHub, "", " https://github.com/charmbracelet/fang.git ", "", "", false, true, dgraphStartOptions{}, adv, mcpOptions{})
+	plan, err := planFromSelections(menuActionInspect, inspectSourceGitHub, "", " https://github.com/charmbracelet/fang.git ", "", "", core.EnrichmentModeEmbeddingsOnly, true, dgraphStartOptions{}, adv, mcpOptions{})
 	if err != nil {
 		t.Fatalf("planFromSelections: %v", err)
 	}
@@ -242,7 +242,7 @@ func TestPlanFromSelections_InspectAdvanced(t *testing.T) {
 
 // TestPlanFromSelections_InspectLocalEmpty verifies local repo validation.
 func TestPlanFromSelections_InspectLocalEmpty(t *testing.T) {
-	_, err := planFromSelections(menuActionInspect, inspectSourceLocal, " ", "", "", "", false, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{})
+	_, err := planFromSelections(menuActionInspect, inspectSourceLocal, " ", "", "", "", core.EnrichmentModeStructuralOnly, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{})
 	if err == nil {
 		t.Fatalf("expected error for empty repo directory")
 	}
@@ -250,7 +250,7 @@ func TestPlanFromSelections_InspectLocalEmpty(t *testing.T) {
 
 // TestPlanFromSelections_InspectGitHubEmpty verifies GitHub repo validation.
 func TestPlanFromSelections_InspectGitHubEmpty(t *testing.T) {
-	_, err := planFromSelections(menuActionInspect, inspectSourceGitHub, "", " ", "", "", false, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{})
+	_, err := planFromSelections(menuActionInspect, inspectSourceGitHub, "", " ", "", "", core.EnrichmentModeStructuralOnly, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{})
 	if err == nil {
 		t.Fatalf("expected error for empty repo url")
 	}
@@ -258,7 +258,7 @@ func TestPlanFromSelections_InspectGitHubEmpty(t *testing.T) {
 
 // TestPlanFromSelections_InspectGraphConflict verifies graph/addr conflicts.
 func TestPlanFromSelections_InspectGraphConflict(t *testing.T) {
-	_, err := planFromSelections(menuActionInspect, inspectSourceLocal, "/tmp/repo", "", "graph-a", "localhost:9080", false, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{})
+	_, err := planFromSelections(menuActionInspect, inspectSourceLocal, "/tmp/repo", "", "graph-a", "localhost:9080", core.EnrichmentModeStructuralOnly, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{})
 	if err == nil {
 		t.Fatalf("expected error for graph/addr conflict")
 	}
@@ -266,7 +266,7 @@ func TestPlanFromSelections_InspectGraphConflict(t *testing.T) {
 
 // TestPlanFromSelections_MCP verifies MCP selection handling.
 func TestPlanFromSelections_MCP(t *testing.T) {
-	plan, err := planFromSelections(menuActionMCP, inspectSourceLocal, "", "", "", "", false, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{Transport: "streamablehttp"})
+	plan, err := planFromSelections(menuActionMCP, inspectSourceLocal, "", "", "", "", core.EnrichmentModeStructuralOnly, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{Transport: "streamablehttp"})
 	if err != nil {
 		t.Fatalf("planFromSelections: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestPlanFromSelections_MCP(t *testing.T) {
 
 // TestPlanFromSelections_DgraphStart verifies dgraph start handling.
 func TestPlanFromSelections_DgraphStart(t *testing.T) {
-	plan, err := planFromSelections(menuActionDgraphStart, inspectSourceLocal, "", "", "", "", false, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{})
+	plan, err := planFromSelections(menuActionDgraphStart, inspectSourceLocal, "", "", "", "", core.EnrichmentModeStructuralOnly, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{})
 	if err != nil {
 		t.Fatalf("planFromSelections: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestPlanFromSelections_DgraphStart(t *testing.T) {
 
 // TestPlanFromSelections_Status verifies status handling.
 func TestPlanFromSelections_Status(t *testing.T) {
-	plan, err := planFromSelections(menuActionStatus, inspectSourceLocal, "", "", "", "", false, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{})
+	plan, err := planFromSelections(menuActionStatus, inspectSourceLocal, "", "", "", "", core.EnrichmentModeStructuralOnly, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{})
 	if err != nil {
 		t.Fatalf("planFromSelections: %v", err)
 	}
@@ -305,7 +305,7 @@ func TestPlanFromSelections_Status(t *testing.T) {
 
 // TestPlanFromSelections_Unknown verifies unknown actions error.
 func TestPlanFromSelections_Unknown(t *testing.T) {
-	_, err := planFromSelections(menuAction("wat"), inspectSourceLocal, "", "", "", "", false, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{})
+	_, err := planFromSelections(menuAction("wat"), inspectSourceLocal, "", "", "", "", core.EnrichmentModeStructuralOnly, false, dgraphStartOptions{}, inspectAdvancedInput{}, mcpOptions{})
 	if err == nil {
 		t.Fatalf("expected error for unknown action")
 	}
