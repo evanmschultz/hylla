@@ -24,8 +24,27 @@ func (s *Service) reportProgress(req Request, update core.ProgressUpdate) {
 	}
 	if req.Progress != nil {
 		req.Progress(update)
-		s.logger.Debug("enrichment progress", "phase", update.Phase, "completed", update.Completed, "total", update.Total, "message", update.Message)
+	}
+	if !shouldLogProgress(update.Completed, update.Total) {
 		return
 	}
 	s.logger.Debug("enrichment progress", "phase", update.Phase, "completed", update.Completed, "total", update.Total, "message", update.Message)
+}
+
+// shouldLogProgress reports whether one progress update crosses a useful debug milestone.
+func shouldLogProgress(completed int, total int) bool {
+	if total <= 0 {
+		return false
+	}
+	if completed <= 0 || completed >= total {
+		return true
+	}
+	if total <= 10 {
+		return true
+	}
+	step := total / 10
+	if step < 10 {
+		step = 10
+	}
+	return completed%step == 0
 }

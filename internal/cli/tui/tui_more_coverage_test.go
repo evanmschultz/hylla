@@ -654,6 +654,71 @@ func TestCompactProcessLogLine_ReordersCounts(t *testing.T) {
 	}
 }
 
+// TestCompactProcessLogLine_NodeCompletionPromotesCounts verifies fresh node-completion logs surface progress counts in compact mode.
+func TestCompactProcessLogLine_NodeCompletionPromotesCounts(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-25T20:07:06-07:00 INFO inspect-04: embedding node completed artifact_id=github.com/charmbracelet/fang artifact_ref=github.com/charmbracelet/fang@main run_id=inspect-20260326T030638Z node_type=project node_id=project:github.com/charmbracelet/fang source=embedded completed=60 total=60`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"INFO",
+		"60/60",
+		"inspect-04",
+		"fang",
+		"embedding node completed",
+		"source=embedded",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+}
+
+// TestCompactProcessLogLine_EmbeddingRunSummaryKeepsOutcomeCounts verifies compact mode preserves the full embeddings-only outcome summary.
+func TestCompactProcessLogLine_EmbeddingRunSummaryKeepsOutcomeCounts(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-25T20:07:06-07:00 INFO inspect-04: embedding run completed artifact_id=github.com/charmbracelet/fang artifact_ref=github.com/charmbracelet/fang@main run_id=inspect-20260326T030638Z ingest_snapshot=1 tasks=60 embedded=59 copy_forwarded=0 reembedded=0 skipped=1`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"INFO",
+		"inspect-04",
+		"fang",
+		"embedding run completed",
+		"tasks=60",
+		"embedded=59",
+		"copy_forwarded=0",
+		"reembedded=0",
+		"skipped=1",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+}
+
+// TestCompactProcessLogLine_EnrichmentRunSummaryKeepsOutcomeCounts verifies compact mode preserves the full enrichment outcome summary.
+func TestCompactProcessLogLine_EnrichmentRunSummaryKeepsOutcomeCounts(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-25T20:17:06-07:00 INFO inspect-05: enrichment run completed artifact_id=github.com/google/uuid artifact_ref=github.com/google/uuid@master run_id=inspect-20260326T031706Z ingest_snapshot=1 work_items=175 summarized=140 copy_forwarded=20 degraded=15`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"INFO",
+		"inspect-05",
+		"uuid",
+		"enrichment run completed",
+		"work_items=175",
+		"summarized=140",
+		"copy_forwarded=20",
+		"degraded=15",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+}
+
 // TestCompactProcessLogLine_QuotedErrorPreserved verifies compact mode preserves quoted multi-word values.
 func TestCompactProcessLogLine_QuotedErrorPreserved(t *testing.T) {
 	t.Parallel()

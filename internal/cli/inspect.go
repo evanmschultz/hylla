@@ -26,6 +26,7 @@ import (
 	"github.com/evanmschultz/hylla/internal/ingest/enrichment"
 	"github.com/evanmschultz/hylla/internal/ingest/structural"
 	"github.com/evanmschultz/hylla/internal/ports"
+	"github.com/evanmschultz/hylla/internal/projectpath"
 	"github.com/evanmschultz/hylla/resources/prompts"
 )
 
@@ -772,20 +773,7 @@ func resolveRepoRoot(path string) (string, error) {
 
 // findRepoRoot walks up the filesystem to find go.mod, go.work, or .git.
 func findRepoRoot(path string) (string, error) {
-	if strings.TrimSpace(path) == "" {
-		return "", fmt.Errorf("repo root is empty")
-	}
-	dir := path
-	for {
-		if fileExists(filepath.Join(dir, "go.mod")) || fileExists(filepath.Join(dir, "go.work")) || fileExists(filepath.Join(dir, ".git")) {
-			return dir, nil
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "", fmt.Errorf("repo root not found for %s", path)
-		}
-		dir = parent
-	}
+	return projectpath.FindRepoRoot(path)
 }
 
 // fileExists reports whether a filesystem path exists.

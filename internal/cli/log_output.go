@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/evanmschultz/hylla/internal/projectpath"
 )
 
 // CombineLogOutputs tees log output to primary and an optional file path.
@@ -232,11 +233,16 @@ func resolveLogFilePath(path string) (string, error) {
 		}
 	}
 	if !filepath.IsAbs(path) {
-		abs, err := filepath.Abs(path)
-		if err != nil {
-			return "", fmt.Errorf("resolve absolute path: %w", err)
+		projectRoot, err := projectpath.ResolveProjectRoot("")
+		if err == nil {
+			path = filepath.Join(projectRoot, path)
+		} else {
+			abs, absErr := filepath.Abs(path)
+			if absErr != nil {
+				return "", fmt.Errorf("resolve absolute path: %w", absErr)
+			}
+			path = abs
 		}
-		path = abs
 	}
 	return filepath.Clean(path), nil
 }

@@ -9,6 +9,7 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 - TUI/chat work will live in `internal/cli/tui` as a separate package to avoid further growth of `internal/cli`.
 - Future hex-aligned refactor: move `internal/cli/tui` → `internal/adapters/tui` and shift the TUI interface into `internal/ports` (or an app layer), leaving `internal/cli` as a thin Cobra/Fang adapter.
 - Keep the TUI `Service` interface stable and narrow so the eventual move to `internal/ports` is mechanical.
+- Future post-structural cleanup: unify `embeddings_only` and `full_enrichment` process logging/progress under one shared, mode-agnostic execution contract so completed/total semantics, `INFO` vs `DEBUG` behavior, and process-log summaries stay consistent across update/inspect flows.
 
 **Guiding principles**:
 

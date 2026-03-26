@@ -93,6 +93,24 @@ func TestResolveLogFilePath(t *testing.T) {
 	}
 }
 
+// TestResolveLogFilePath_RelativeHyllaPathUsesRepoRoot verifies repo-local .hylla log paths do not anchor to the package cwd.
+func TestResolveLogFilePath_RelativeHyllaPathUsesRepoRoot(t *testing.T) {
+	t.Parallel()
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	want := filepath.Join(filepath.Clean(filepath.Join(cwd, "..", "..")), ".hylla", "logs", "hylla.log")
+	got, err := resolveLogFilePath(filepath.Join(".hylla", "logs", "hylla.log"))
+	if err != nil {
+		t.Fatalf("resolveLogFilePath: %v", err)
+	}
+	if got != want {
+		t.Fatalf("resolveLogFilePath() = %q, want %q", got, want)
+	}
+}
+
 // TestResolveLogFilePath_Home verifies home path expansion.
 func TestResolveLogFilePath_Home(t *testing.T) {
 	got, err := resolveLogFilePath("~")
@@ -262,6 +280,24 @@ func TestResolveProcessLogFilePath(t *testing.T) {
 	}
 	if !strings.HasSuffix(got, filepath.Join(".hylla", "logs", "hylla.processes", "inspect-02.log")) {
 		t.Fatalf("process log path = %q", got)
+	}
+}
+
+// TestResolveProcessLogFilePath_RelativeHyllaPathUsesRepoRoot verifies per-process logs inherit the repo-root log base.
+func TestResolveProcessLogFilePath_RelativeHyllaPathUsesRepoRoot(t *testing.T) {
+	t.Parallel()
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	want := filepath.Join(filepath.Clean(filepath.Join(cwd, "..", "..")), ".hylla", "logs", "hylla.processes", "inspect-02.log")
+	got, err := resolveProcessLogFilePath(filepath.Join(".hylla", "logs", "hylla.log"), "inspect/02")
+	if err != nil {
+		t.Fatalf("resolveProcessLogFilePath: %v", err)
+	}
+	if got != want {
+		t.Fatalf("resolveProcessLogFilePath() = %q, want %q", got, want)
 	}
 }
 

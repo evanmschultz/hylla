@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ingest/projectpath"
 )
 
 const (
@@ -95,39 +96,11 @@ func resolveFailureArtifactDir(dir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("get working dir: %w", err)
 	}
-	root := findRepoRoot(cwd)
-	if root == "" {
+	root, err := projectpath.FindRepoRoot(cwd)
+	if err != nil {
 		root = cwd
 	}
 	return filepath.Join(root, dir), nil
-}
-
-// findRepoRoot walks upward to locate a repo root marker.
-func findRepoRoot(start string) string {
-	dir := start
-	for {
-		if isRepoMarker(dir) {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return ""
-		}
-		dir = parent
-	}
-}
-
-// isRepoMarker reports whether the directory contains repo root sentinels.
-func isRepoMarker(dir string) bool {
-	return pathExists(filepath.Join(dir, ".git")) ||
-		pathExists(filepath.Join(dir, "go.mod")) ||
-		pathExists(filepath.Join(dir, ".hylla"))
-}
-
-// pathExists reports whether the path exists on disk.
-func pathExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 // failureArtifactFilename builds a deterministic artifact filename.

@@ -14,6 +14,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ingest/projectpath"
 )
 
 const (
@@ -527,26 +528,7 @@ func mcpRuntimeRegistryPathForConfig(config core.Config) (string, error) {
 
 // projectRootForConfigPath resolves the project root based on a config path fallback.
 func projectRootForConfigPath(configPath string) (string, error) {
-	configPath = strings.TrimSpace(configPath)
-	if configPath != "" {
-		if !filepath.IsAbs(configPath) {
-			absPath, err := filepath.Abs(configPath)
-			if err != nil {
-				return "", fmt.Errorf("resolve config path %q: %w", configPath, err)
-			}
-			configPath = absPath
-		}
-		configDir := filepath.Dir(configPath)
-		if filepath.Base(configDir) == configDirName {
-			return filepath.Dir(configDir), nil
-		}
-		return configDir, nil
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", fmt.Errorf("resolve project root: %w", err)
-	}
-	return cwd, nil
+	return projectpath.ResolveProjectRoot(configPath)
 }
 
 // writeFileAtomic writes a file atomically by using a temporary sibling file and rename.

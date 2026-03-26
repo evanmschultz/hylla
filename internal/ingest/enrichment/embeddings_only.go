@@ -18,6 +18,7 @@ const embeddingsOnlySnapshotLookupBatchSize = 64
 type embeddingsOnlyOutcome string
 
 const (
+	embeddingsOnlyOutcomeEmbedded    embeddingsOnlyOutcome = "embedded"
 	embeddingsOnlyOutcomeCopyForward embeddingsOnlyOutcome = "copy_forward"
 	embeddingsOnlyOutcomeReembedded  embeddingsOnlyOutcome = "reembedded"
 	embeddingsOnlyOutcomeSkipped     embeddingsOnlyOutcome = "skipped"
@@ -86,6 +87,7 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) error {
 
 	budget := newBudgetState(req)
 	completed := 0
+	embedded := 0
 	copyForwarded := 0
 	reembedded := 0
 	skipped := 0
@@ -114,8 +116,11 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) error {
 		default:
 			return fmt.Errorf("missing enrichment input for task %s", id)
 		}
-		s.logEmbeddingsOnlyCompleted(req, currentInput, outcome)
+		progress := completionProgress{Completed: completed + 1, Total: total}
+		s.logEmbeddingsOnlyCompleted(req, currentInput, outcome, progress)
 		switch outcome {
+		case embeddingsOnlyOutcomeEmbedded:
+			embedded++
 		case embeddingsOnlyOutcomeCopyForward:
 			copyForwarded++
 		case embeddingsOnlyOutcomeReembedded:
@@ -132,7 +137,7 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) error {
 		})
 	}
 
-	s.logger.Info("embedding run completed", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "tasks", total, "copy_forwarded", copyForwarded, "reembedded", reembedded, "skipped", skipped)
+	s.logger.Info("embedding run completed", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "tasks", total, "embedded", embedded, "copy_forwarded", copyForwarded, "reembedded", reembedded, "skipped", skipped)
 	return nil
 }
 
@@ -238,6 +243,9 @@ func (s *Service) processEmbeddingsOnlyInput(ctx context.Context, req Request, t
 	}
 	if err := s.markTasksEnriched(ctx, []string{currentInput.ID}, tasks, digest, now); err != nil {
 		return "", err
+	}
+	if previousSnapshot.ID == "" {
+		return embeddingsOnlyOutcomeEmbedded, nil
 	}
 	return embeddingsOnlyOutcomeReembedded, nil
 }

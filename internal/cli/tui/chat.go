@@ -1955,7 +1955,7 @@ func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[stri
 			seen[key] = struct{}{}
 		}
 	}
-	for _, key := range []string{"snapshot", "ingest_snapshot", "tasks", "work_items", "pid", "id"} {
+	for _, key := range []string{"snapshot", "ingest_snapshot", "tasks", "work_items", "embedded", "reembedded", "copy_forwarded", "summarized", "degraded", "skipped", "pid", "id"} {
 		if value := compactIdentityValue(entry.Fields, key); value != "" {
 			parts = append(parts, renderCompactProcessLogMetaToken(key, shortCompactValue(value, 12), false))
 			seen[key] = struct{}{}

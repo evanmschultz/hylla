@@ -220,6 +220,46 @@ func TestTUIProjectRoot_UsesConfigDirectoryWhenNotHylla(t *testing.T) {
 	}
 }
 
+// TestMCPRuntimeRegistryPathForConfig_EmptyConfigUsesRepoRoot verifies runtime registry paths stay anchored at the repo root from nested module directories.
+func TestMCPRuntimeRegistryPathForConfig_EmptyConfigUsesRepoRoot(t *testing.T) {
+	repoRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repoRoot, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	nestedModuleRoot := filepath.Join(repoRoot, "internal", "cli")
+	workingDir := filepath.Join(nestedModuleRoot, "pkg")
+	if err := os.MkdirAll(workingDir, 0o755); err != nil {
+		t.Fatalf("mkdir working dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedModuleRoot, "go.mod"), []byte("module example.com/nested\n"), 0o600); err != nil {
+		t.Fatalf("write nested go.mod: %v", err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(workingDir); err != nil {
+		t.Fatalf("chdir working dir: %v", err)
+	}
+	t.Cleanup(func() {
+		if chdirErr := os.Chdir(originalDir); chdirErr != nil {
+			t.Fatalf("restore wd: %v", chdirErr)
+		}
+	})
+
+	got, err := mcpRuntimeRegistryPathForConfig(core.Config{})
+	if err != nil {
+		t.Fatalf("mcpRuntimeRegistryPathForConfig: %v", err)
+	}
+	if resolvedRepoRoot, err := filepath.EvalSymlinks(repoRoot); err == nil {
+		repoRoot = resolvedRepoRoot
+	}
+	want := filepath.Join(repoRoot, configDirName, mcpRuntimeRegistryDirName, mcpRuntimeRegistryFileName)
+	if got != want {
+		t.Fatalf("mcpRuntimeRegistryPathForConfig(core.Config{}) = %q, want %q", got, want)
+	}
+}
+
 // TestRuntimeRegistryEntryHelpers_UpsertAndMarkStopped verifies standalone MCP entries can be written and pruned on stop.
 func TestRuntimeRegistryEntryHelpers_UpsertAndMarkStopped(t *testing.T) {
 	projectRoot := t.TempDir()

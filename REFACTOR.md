@@ -182,6 +182,12 @@ Adapters should exist for:
 
 Language-specific logic should not live in core adapter/port surfaces. It belongs inside installable language components.
 
+Post-structural execution follow-up:
+
+- `embeddings_only` and `full_enrichment` must share one processor-owned logging/progress contract.
+- completed/total semantics, `INFO` vs `DEBUG` policy, and process-log formatting must be mode-agnostic.
+- mode-specific branches should only define work outputs/outcomes, not independent logging/counting behavior.
+
 ### 2) Replace Go-shaped ports with capability-driven component contracts
 
 Current core ports are Go-coupled. Refactor to generic component contracts that expose capabilities.

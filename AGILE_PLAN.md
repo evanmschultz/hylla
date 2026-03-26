@@ -11,6 +11,7 @@ Status: 2026-01-30 — Phase 3 complete (enrichment pipeline + structured summar
 -   [ ] Fall back to module package docstrings when root package is absent.
 -   [ ] Default MCP queries to `version_end == MaxInt64` to avoid duplicates.
 -   [ ] Make `embeddings_only` ingest crash-resumable (ledger or incremental writes) and add a resume test.
+-   [ ] Unify post-structural logging/progress across `embeddings_only` and `full_enrichment` so update/inspect flows share one mode-agnostic processor contract for completed/total semantics, `INFO` vs `DEBUG` policy, and process-log summaries.
 
 ## Phase 0 — Doc Hygiene (Immediate)
 

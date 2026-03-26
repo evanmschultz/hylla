@@ -382,6 +382,27 @@ func TestService_ReportProgress_LogsDebugWithoutReporter(t *testing.T) {
 	}
 }
 
+// TestService_ReportProgress_ThrottlesLargeRuns verifies debug progress logs stay coarse for large runs.
+func TestService_ReportProgress_ThrottlesLargeRuns(t *testing.T) {
+	t.Parallel()
+
+	logger := &recordingLogger{}
+	service := newUnitServiceWithLogger(t, &stubStorage{}, &stubLedger{}, logger)
+
+	for completed := 0; completed <= 60; completed++ {
+		service.reportProgress(Request{}, core.ProgressUpdate{
+			Phase:     core.ProgressPhaseEmbeddings,
+			Completed: completed,
+			Total:     60,
+			Message:   fmt.Sprintf("embeddings %d/60", completed),
+		})
+	}
+
+	if logger.count("debug", "enrichment progress") != 7 {
+		t.Fatalf("debug progress count = %d, want 7", logger.count("debug", "enrichment progress"))
+	}
+}
+
 // TestService_Run_LogsOutcomeSummary verifies full enrichment logs concise run counts and keeps progress out of info.
 func TestService_Run_LogsOutcomeSummary(t *testing.T) {
 	t.Parallel()
@@ -436,6 +457,19 @@ func TestService_Run_LogsOutcomeSummary(t *testing.T) {
 	}
 	if logger.count("info", "enrichment progress") != 0 {
 		t.Fatalf("expected no info-level progress logs, got %#v", logger.entries)
+	}
+	nodeEntry, ok := logger.find("info", "enrichment node completed")
+	if !ok {
+		t.Fatalf("expected summary node completion log, got %#v", logger.entries)
+	}
+	if got := nodeEntry.fields["source"]; got != enrichmentSummarySource {
+		t.Fatalf("source = %#v, want %q", got, enrichmentSummarySource)
+	}
+	if got := nodeEntry.fields["completed"]; got != 1 {
+		t.Fatalf("completed = %#v, want 1", got)
+	}
+	if got := nodeEntry.fields["total"]; got != 1 {
+		t.Fatalf("total = %#v, want 1", got)
 	}
 	entry, ok := logger.find("info", "enrichment run completed")
 	if !ok {
@@ -568,7 +602,7 @@ func TestService_CopyForwardBlocks(t *testing.T) {
 		},
 	}
 	req := Request{ArtifactRef: ref, RunID: "run-1", VersionStart: 1}
-	summary, source, err := service.copyForwardBlocks(context.Background(), req, item, ledger.tasks, "digest", nil, 1, time.Now().UTC())
+	summary, source, err := service.copyForwardBlocks(context.Background(), req, item, ledger.tasks, "digest", nil, completionProgress{Completed: 1, Total: 1}, 1, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("copy forward blocks: %v", err)
 	}
@@ -617,7 +651,7 @@ func TestService_CopyForwardContainer(t *testing.T) {
 		},
 	}
 	req := Request{ArtifactRef: ref, RunID: "run-1", VersionStart: 1}
-	summary, source, err := service.copyForwardContainer(context.Background(), req, item, "pkg", ledger.tasks, "digest", nil, 1, time.Now().UTC())
+	summary, source, err := service.copyForwardContainer(context.Background(), req, item, "pkg", ledger.tasks, "digest", nil, completionProgress{Completed: 1, Total: 1}, 1, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("copy forward container: %v", err)
 	}
@@ -931,6 +965,114 @@ func TestService_RunEmbeddingsOnly_CopyForwardsUnchangedNodes(t *testing.T) {
 	if got := entry.fields["copy_forwarded"]; got != 1 {
 		t.Fatalf("copy_forwarded = %#v, want 1", got)
 	}
+	if got := entry.fields["embedded"]; got != 0 {
+		t.Fatalf("embedded = %#v, want 0", got)
+	}
+	if got := entry.fields["reembedded"]; got != 0 {
+		t.Fatalf("reembedded = %#v, want 0", got)
+	}
+}
+
+// TestService_RunEmbeddingsOnly_EmbedsInitialSnapshot verifies first-snapshot embeddings-only runs log fresh embedding writes without claiming reuse.
+func TestService_RunEmbeddingsOnly_EmbedsInitialSnapshot(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(1)
+	storage := &stubStorage{
+		blockInputsBySnapshot: map[int64]map[string]core.EnrichmentInput{
+			1: {
+				"block": {
+					ID:        "block",
+					NodeType:  core.EnrichmentNodeBlock,
+					BlockKind: core.BlockKindFunc,
+					Content:   "func Hello() {}",
+					Docstring: "Hello doc.",
+				},
+			},
+		},
+	}
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  ref,
+		NodeDomain:   "code",
+		TargetID:     "block",
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskStructuralDone,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+	recorder := &recordingEnricher{}
+	logger := &recordingLogger{}
+	service := newUnitServiceWithLogger(t, storage, ledger, logger)
+	service.embedder = recorder
+	req := Request{
+		ArtifactRef:      ref,
+		RunID:            "run-1",
+		VersionStart:     versionStart,
+		SummaryProvider:  "openai",
+		SummaryInterface: "unit",
+		SummaryModel:     "text-embedding-3-small",
+		SummaryVersion:   "v1",
+		EmbeddingModel:   "text-embedding-3-small",
+		Timeout:          5 * time.Second,
+	}
+
+	if err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
+		t.Fatalf("run embeddings only: %v", err)
+	}
+	if len(recorder.requests) != 1 {
+		t.Fatalf("expected one embed request, got %d", len(recorder.requests))
+	}
+	if len(storage.updates) != 1 {
+		t.Fatalf("expected one fresh update, got %d", len(storage.updates))
+	}
+	update := storage.updates[0]
+	if update.Summary != "" {
+		t.Fatalf("expected stale summary to be cleared, got %q", update.Summary)
+	}
+	if update.SummaryEmbedding != nil {
+		t.Fatalf("expected summary embedding to be cleared, got %v", update.SummaryEmbedding)
+	}
+	if len(update.ContentEmbedding) == 0 {
+		t.Fatalf("expected regenerated content embedding")
+	}
+	if ledger.tasks["block"].Status != core.IngestTaskEnriched {
+		t.Fatalf("expected task to be marked enriched, got %s", ledger.tasks["block"].Status)
+	}
+	if ledger.tasks["block"].InputDigest == "" {
+		t.Fatalf("expected embeddings-only digest to be recorded")
+	}
+	if logger.count("info", "embedding node completed") != 1 {
+		t.Fatalf("expected one info-level fresh embedding log, got %#v", logger.entries)
+	}
+	if logger.count("debug", "embedding node completed") != 0 {
+		t.Fatalf("expected no debug-level copy-forward embedding log, got %#v", logger.entries)
+	}
+	nodeEntry, ok := logger.find("info", "embedding node completed")
+	if !ok {
+		t.Fatalf("expected embeddings node completion log, got %#v", logger.entries)
+	}
+	if got := nodeEntry.fields["source"]; got != "embedded" {
+		t.Fatalf("source = %#v, want %q", got, "embedded")
+	}
+	if got := nodeEntry.fields["completed"]; got != 1 {
+		t.Fatalf("completed = %#v, want 1", got)
+	}
+	if got := nodeEntry.fields["total"]; got != 1 {
+		t.Fatalf("total = %#v, want 1", got)
+	}
+	entry, ok := logger.find("info", "embedding run completed")
+	if !ok {
+		t.Fatalf("expected embeddings run completion log, got %#v", logger.entries)
+	}
+	if got := entry.fields["embedded"]; got != 1 {
+		t.Fatalf("embedded = %#v, want 1", got)
+	}
 	if got := entry.fields["reembedded"]; got != 0 {
 		t.Fatalf("reembedded = %#v, want 0", got)
 	}
@@ -1036,6 +1178,9 @@ func TestService_RunEmbeddingsOnly_ReembedsChangedNodes(t *testing.T) {
 	entry, ok := logger.find("info", "embedding run completed")
 	if !ok {
 		t.Fatalf("expected embeddings run completion log, got %#v", logger.entries)
+	}
+	if got := entry.fields["embedded"]; got != 0 {
+		t.Fatalf("embedded = %#v, want 0", got)
 	}
 	if got := entry.fields["copy_forwarded"]; got != 0 {
 		t.Fatalf("copy_forwarded = %#v, want 0", got)
