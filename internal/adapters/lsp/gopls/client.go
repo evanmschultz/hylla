@@ -494,7 +494,9 @@ func (c *Client) call(ctx context.Context, method string, params any, result any
 		}
 		if msg.Error != nil {
 			err := fmt.Errorf("gopls %s: %s", method, msg.Error.Message)
-			c.debug("gopls request returned error", "method", method, "err", err)
+			if !shouldSuppressRequestDebug("gopls request returned error", method, err) {
+				c.debug("gopls request returned error", "method", method, "err", err)
+			}
 			return err
 		}
 		if result != nil {
@@ -588,7 +590,37 @@ func (c *Client) requestDebug(msg string, err error, keyvals ...any) {
 	if c == nil || c.logger == nil || err == nil {
 		return
 	}
+	if shouldSuppressRequestDebug(msg, "", err) {
+		return
+	}
 	c.debug(msg, append(keyvals, "err", err)...)
+}
+
+// shouldSuppressRequestDebug reports whether a known inactive-file error should stay out of per-request debug logs.
+func shouldSuppressRequestDebug(msg string, method string, err error) bool {
+	if err == nil || !isInactiveFileError(err) {
+		return false
+	}
+	switch method {
+	case "textDocument/definition", "textDocument/references", "textDocument/hover":
+		return true
+	}
+	switch msg {
+	case "gopls definition failed", "gopls package info failed", "gopls references failed", "gopls doc failed":
+		return true
+	}
+	return false
+}
+
+// isInactiveFileError reports whether the error came from a file excluded from the active build/package graph.
+func isInactiveFileError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no package metadata for file") ||
+		strings.Contains(msg, "build constraints exclude") ||
+		strings.Contains(msg, "excluded by build tags")
 }
 
 // openLogFile returns a logfile path within the directory.

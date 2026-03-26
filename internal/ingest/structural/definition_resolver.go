@@ -20,13 +20,16 @@ type compositeResolver struct {
 	types *typeIndex
 	// fallback resolves definitions via LSP when type info is missing.
 	fallback definitionResolver
+	// inactiveCustomTaggedFileURIs tracks files whose fallback lookups should be skipped because they require missing custom tags.
+	inactiveCustomTaggedFileURIs map[string]struct{}
 }
 
 // newCompositeResolver builds a resolver that prefers type-index results with LSP fallback.
-func newCompositeResolver(types *typeIndex, fallback definitionResolver) *compositeResolver {
+func newCompositeResolver(types *typeIndex, fallback definitionResolver, inactiveCustomTaggedFileURIs map[string]struct{}) *compositeResolver {
 	return &compositeResolver{
-		types:    types,
-		fallback: fallback,
+		types:                        types,
+		fallback:                     fallback,
+		inactiveCustomTaggedFileURIs: inactiveCustomTaggedFileURIs,
 	}
 }
 
@@ -43,6 +46,9 @@ func (r *compositeResolver) ResolveDefinition(ctx context.Context, fileURI strin
 		if ok && definitionHasLocation(def) {
 			return def, pkg, nil
 		}
+	}
+	if r.shouldSkipInactiveCustomTaggedFallback(fileURI) {
+		return golang.Definition{}, golang.PackageInfo{}, nil
 	}
 	if r.fallback != nil {
 		def, pkg, err := r.fallback.ResolveDefinition(ctx, fileURI, pos)
@@ -71,4 +77,13 @@ func isDefinitionInactiveFileError(err error) bool {
 	return strings.Contains(msg, "build constraints exclude") ||
 		strings.Contains(msg, "no package metadata for file") ||
 		strings.Contains(msg, "excluded by build tags")
+}
+
+// shouldSkipInactiveCustomTaggedFallback reports whether fallback resolution should short-circuit for a file gated by missing custom tags.
+func (r *compositeResolver) shouldSkipInactiveCustomTaggedFallback(fileURI string) bool {
+	if r == nil || len(r.inactiveCustomTaggedFileURIs) == 0 {
+		return false
+	}
+	_, ok := r.inactiveCustomTaggedFileURIs[fileURI]
+	return ok
 }

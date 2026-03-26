@@ -197,7 +197,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	if err != nil {
 		return core.StructuralBatch{}, fmt.Errorf("resolver: %w", err)
 	}
-	resolver := newCompositeResolver(typeIndex, lspResolver)
+	resolver := newCompositeResolver(typeIndex, lspResolver, inactiveCustomTaggedFileURIs(files, typeIndex, target))
 
 	pkgByURI := make(map[string]golang.PackageInfo, len(files))
 	projects := make(map[string]core.Project)

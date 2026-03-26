@@ -82,6 +82,90 @@ func TestBuildLabelsFromSource_Filename(t *testing.T) {
 	assertStringSliceContains(t, labels.Goarch, "amd64")
 }
 
+// TestIsInactiveForCustomBuildTags_MissingCustomTag verifies missing custom tags mark a file inactive.
+func TestIsInactiveForCustomBuildTags_MissingCustomTag(t *testing.T) {
+	t.Parallel()
+
+	source := []byte(`//go:build llm_live
+
+package main
+`)
+
+	if !IsInactiveForCustomBuildTags("main.go", source, nil) {
+		t.Fatal("expected llm_live-gated file to be inactive without enabled tags")
+	}
+}
+
+// TestIsInactiveForCustomBuildTags_EnabledCustomTag verifies enabled custom tags keep the file active.
+func TestIsInactiveForCustomBuildTags_EnabledCustomTag(t *testing.T) {
+	t.Parallel()
+
+	source := []byte(`//go:build llm_live
+
+package main
+`)
+
+	if IsInactiveForCustomBuildTags("main.go", source, []string{"llm_live"}) {
+		t.Fatal("expected enabled llm_live tag to keep the file active")
+	}
+}
+
+// TestIsInactiveForCustomBuildTags_IgnoresGoosGoarchOnly verifies OS and architecture tags do not trigger custom-tag inactivity.
+func TestIsInactiveForCustomBuildTags_IgnoresGoosGoarchOnly(t *testing.T) {
+	t.Parallel()
+
+	source := []byte(`//go:build linux && amd64
+
+package main
+`)
+
+	if IsInactiveForCustomBuildTags("main.go", source, nil) {
+		t.Fatal("expected GOOS/GOARCH-only file to stay eligible for ingest")
+	}
+}
+
+// TestIsInactiveForCustomBuildTags_DoesNotOverSkipMixedExpressions verifies mixed standard/custom expressions stay conservative.
+func TestIsInactiveForCustomBuildTags_DoesNotOverSkipMixedExpressions(t *testing.T) {
+	t.Parallel()
+
+	source := []byte(`//go:build windows || llm_live
+
+package main
+`)
+
+	if IsInactiveForCustomBuildTags("main.go", source, nil) {
+		t.Fatal("expected mixed standard/custom expression to avoid over-skipping")
+	}
+}
+
+// TestIsInactiveForCustomBuildTags_FilenameConstraintStaysConservative verifies filename GOOS/GOARCH constraints avoid custom-tag short-circuiting.
+func TestIsInactiveForCustomBuildTags_FilenameConstraintStaysConservative(t *testing.T) {
+	t.Parallel()
+
+	source := []byte(`//go:build llm_live
+
+package main
+`)
+
+	if IsInactiveForCustomBuildTags("main_windows.go", source, nil) {
+		t.Fatal("expected filename GOOS constraint to keep the helper conservative")
+	}
+}
+
+// TestIsInactiveForCustomBuildTags_ReleaseTagsStayConservative verifies release-tag expressions do not get misclassified as custom-only.
+func TestIsInactiveForCustomBuildTags_ReleaseTagsStayConservative(t *testing.T) {
+	t.Parallel()
+
+	source := []byte(`//go:build go1.27 && llm_live
+
+package main
+`)
+
+	if IsInactiveForCustomBuildTags("main.go", source, nil) {
+		t.Fatal("expected release-tag mixed expression to avoid over-skipping")
+	}
+}
+
 // assertStringSliceContains ensures a value is present in a slice.
 func assertStringSliceContains(t *testing.T, values []string, want string) {
 	t.Helper()

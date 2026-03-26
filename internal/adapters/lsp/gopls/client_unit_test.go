@@ -79,3 +79,37 @@ func TestClient_RequestDebug_FailureLogged(t *testing.T) {
 		t.Fatalf("expected final key to be err, got %#v", logger.keyvals[0])
 	}
 }
+
+// TestClient_RequestDebug_InactiveFileDefinitionSuppressed verifies inactive-file definition misses stay out of debug logs.
+func TestClient_RequestDebug_InactiveFileDefinitionSuppressed(t *testing.T) {
+	t.Parallel()
+
+	logger := &recordingLogger{}
+	client := &Client{
+		logger:       logger,
+		debugLogging: true,
+	}
+
+	client.requestDebug(
+		"gopls definition failed",
+		errors.New("gopls textDocument/definition: no package metadata for file file:///tmp/repo/live_test.go"),
+		"uri", "file:///tmp/repo/live_test.go",
+	)
+
+	if len(logger.messages) != 0 {
+		t.Fatalf("expected inactive-file definition noise to stay suppressed, got %#v", logger.messages)
+	}
+}
+
+// TestShouldSuppressRequestDebug_MethodSpecificSuppression verifies generic call-site request errors are also suppressed for inactive files.
+func TestShouldSuppressRequestDebug_MethodSpecificSuppression(t *testing.T) {
+	t.Parallel()
+
+	err := errors.New("gopls textDocument/definition: no package metadata for file file:///tmp/repo/live_test.go")
+	if !shouldSuppressRequestDebug("gopls request returned error", "textDocument/definition", err) {
+		t.Fatal("expected inactive definition request to be suppressed")
+	}
+	if shouldSuppressRequestDebug("gopls request returned error", "workspace/symbol", err) {
+		t.Fatal("did not expect unrelated methods to be suppressed")
+	}
+}

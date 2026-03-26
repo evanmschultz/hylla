@@ -72,6 +72,10 @@ func (s *Service) expandFileSet(ctx context.Context, seed []string, target build
 				key := declKeyFor(file.URI, decl)
 				locations, ok := typeIndex.References(key)
 				if !ok {
+					if shouldSkipInactiveCustomTaggedLookup(file, typeIndex, target) {
+						refs[key] = nil
+						continue
+					}
 					locations, err = s.lsp.References(ctx, file.URI, decl.NameRange.Start)
 					if err != nil {
 						if isReferenceBuildConstraintError(err) {
@@ -123,6 +127,38 @@ func filterActivePaths(paths []string, index *typeIndex, target buildTarget) []s
 		}
 	}
 	return filtered
+}
+
+// shouldSkipInactiveCustomTaggedLookup reports whether an LSP lookup would be a dead end because the file only needs missing custom tags.
+func shouldSkipInactiveCustomTaggedLookup(file golang.File, index *typeIndex, target buildTarget) bool {
+	if index == nil || strings.TrimSpace(file.Path) == "" || index.IsActivePath(file.Path) {
+		return false
+	}
+	if len(file.Source) == 0 {
+		return false
+	}
+	return golang.IsInactiveForCustomBuildTags(file.Path, file.Source, target.Tags)
+}
+
+// inactiveCustomTaggedFileURIs returns URIs whose build constraints are inactive specifically because required custom tags are missing.
+func inactiveCustomTaggedFileURIs(files []golang.File, index *typeIndex, target buildTarget) map[string]struct{} {
+	if len(files) == 0 || index == nil {
+		return nil
+	}
+	uris := make(map[string]struct{})
+	for _, file := range files {
+		if strings.TrimSpace(file.URI) == "" {
+			continue
+		}
+		if !shouldSkipInactiveCustomTaggedLookup(file, index, target) {
+			continue
+		}
+		uris[file.URI] = struct{}{}
+	}
+	if len(uris) == 0 {
+		return nil
+	}
+	return uris
 }
 
 // isReferenceBuildConstraintError reports whether a reference error is build-constraint related.

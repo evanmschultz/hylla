@@ -134,6 +134,97 @@ func TestExpandFileSet_SkipsNestedModuleReference(t *testing.T) {
 	}
 }
 
+// TestExpandFileSet_TracksInactiveDefaultBuildTagFiles verifies the type index still records inactive custom-tag files without excluding them from ingest parsing.
+func TestExpandFileSet_TracksInactiveDefaultBuildTagFiles(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := t.TempDir()
+	goMod := []byte("module example.com/root\n\ngo 1.26.0\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), goMod, 0o600); err != nil {
+		t.Fatalf("write root go.mod: %v", err)
+	}
+	rootFile := filepath.Join(repoRoot, "main.go")
+	rootSource := []byte("package root\n\nfunc Root() {}\n")
+	if err := os.WriteFile(rootFile, rootSource, 0o600); err != nil {
+		t.Fatalf("write root file: %v", err)
+	}
+	inactiveFile := filepath.Join(repoRoot, "live_only_test.go")
+	inactiveSource := []byte("//go:build llm_live\n// +build llm_live\n\npackage root\n\nfunc LiveOnly() {}\n")
+	if err := os.WriteFile(inactiveFile, inactiveSource, 0o600); err != nil {
+		t.Fatalf("write inactive file: %v", err)
+	}
+
+	fileURI := "file://" + filepath.ToSlash(rootFile)
+	parser := &filesetTestParser{
+		files: []golang.File{
+			{
+				URI:         fileURI,
+				Path:        rootFile,
+				PackageName: "root",
+				Source:      rootSource,
+			},
+		},
+	}
+	service := &Service{parser: parser, lsp: &filesetTestLSP{}}
+
+	files, _, _, _, index, err := service.expandFileSet(context.Background(), []string{rootFile}, buildTarget{})
+	if err != nil {
+		t.Fatalf("expandFileSet() error = %v", err)
+	}
+	if len(files) != 1 || files[0].Path != rootFile {
+		t.Fatalf("files = %+v, want parser output rooted at %s", files, rootFile)
+	}
+	if len(parser.paths) != 1 || len(parser.paths[0]) != 2 {
+		t.Fatalf("parsed paths = %v, want root and inactive file to remain parse candidates", parser.paths)
+	}
+	if index == nil {
+		t.Fatal("expected type index")
+	}
+	if index.IsActivePath(inactiveFile) {
+		t.Fatalf("expected inactive build-tagged file %q to stay out of the active path set", inactiveFile)
+	}
+}
+
+// TestShouldSkipInactiveCustomTaggedLookup_DefaultTags verifies fallback lookups short-circuit for files gated by missing custom tags.
+func TestShouldSkipInactiveCustomTaggedLookup_DefaultTags(t *testing.T) {
+	t.Parallel()
+
+	file := golang.File{
+		Path:   "/tmp/repo/internal/cli/mcp_live_enrichment_test.go",
+		URI:    "file:///tmp/repo/internal/cli/mcp_live_enrichment_test.go",
+		Source: []byte("//go:build llm_live\n\npackage cli\n"),
+	}
+	index := &typeIndex{
+		activePaths: map[string]struct{}{
+			normalizeFilePath("/tmp/repo/internal/cli/main.go"): {},
+		},
+	}
+
+	if !shouldSkipInactiveCustomTaggedLookup(file, index, buildTarget{}) {
+		t.Fatal("expected missing llm_live tag to skip dead-end lookup")
+	}
+}
+
+// TestShouldSkipInactiveCustomTaggedLookup_GoosGoarchOnly verifies platform-only constraints do not short-circuit fallback lookups.
+func TestShouldSkipInactiveCustomTaggedLookup_GoosGoarchOnly(t *testing.T) {
+	t.Parallel()
+
+	file := golang.File{
+		Path:   "/tmp/repo/main_linux_amd64.go",
+		URI:    "file:///tmp/repo/main_linux_amd64.go",
+		Source: []byte("//go:build linux && amd64\n\npackage main\n"),
+	}
+	index := &typeIndex{
+		activePaths: map[string]struct{}{
+			normalizeFilePath("/tmp/repo/main.go"): {},
+		},
+	}
+
+	if shouldSkipInactiveCustomTaggedLookup(file, index, buildTarget{}) {
+		t.Fatal("did not expect GOOS/GOARCH-only file to be skipped")
+	}
+}
+
 // filesetTestParser captures parse requests for expandFileSet regression coverage.
 type filesetTestParser struct {
 	files    []golang.File

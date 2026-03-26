@@ -12,6 +12,13 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
+const (
+	// enrichmentBlockInputBatchSize caps one Dgraph block-input query to avoid oversized gRPC responses on large repos.
+	enrichmentBlockInputBatchSize = 32
+	// enrichmentContainerInputBatchSize caps package/project input queries while keeping query overhead reasonable.
+	enrichmentContainerInputBatchSize = 128
+)
+
 // WriteEnrichment persists enrichment updates for code nodes.
 func (s *Storage) WriteEnrichment(ctx context.Context, updates []core.EnrichmentUpdate) error {
 	if s == nil {
@@ -104,30 +111,32 @@ func (s *Storage) LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.Ar
 	if len(ids) == 0 {
 		return map[string]core.EnrichmentInput{}, nil
 	}
-	query := buildEnrichmentQuery(repoRef, ids, snapshot, "code.Block", []string{
-		"id",
-		"block_kind",
-		"parent_id",
-		"receiver_type_id",
-		"scc_id",
-		"level",
-		"content",
-		"docstring",
-		"external_docs",
-		"deps_project",
-		"dependency_relations_stdlib",
-		"dependency_relations_third_party",
-		`code.contains { id }`,
-	})
 	client, err := s.getClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := client.Query(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("load block inputs: %w", err)
-	}
-	return decodeBlockInputs(raw, snapshot)
+	return loadEnrichmentInputsChunked(ids, enrichmentBlockInputBatchSize, func(chunkIDs []string) (map[string]core.EnrichmentInput, error) {
+		query := buildEnrichmentQuery(repoRef, chunkIDs, snapshot, "code.Block", []string{
+			"id",
+			"block_kind",
+			"parent_id",
+			"receiver_type_id",
+			"scc_id",
+			"level",
+			"content",
+			"docstring",
+			"external_docs",
+			"deps_project",
+			"dependency_relations_stdlib",
+			"dependency_relations_third_party",
+			`code.contains { id }`,
+		})
+		raw, err := client.Query(ctx, query)
+		if err != nil {
+			return nil, fmt.Errorf("load block inputs: %w", err)
+		}
+		return decodeBlockInputs(raw, snapshot)
+	})
 }
 
 // LoadPackageEnrichmentInputs returns enrichment inputs for package IDs at the snapshot.
@@ -138,21 +147,23 @@ func (s *Storage) LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.
 	if len(ids) == 0 {
 		return map[string]core.EnrichmentInput{}, nil
 	}
-	query := buildEnrichmentQuery(repoRef, ids, snapshot, "code.Package", []string{
-		"id",
-		"parent_id",
-		"docstring",
-		`code.contains { id }`,
-	})
 	client, err := s.getClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := client.Query(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("load package inputs: %w", err)
-	}
-	return decodeContainerInputs(raw, snapshot, core.EnrichmentNodePackage)
+	return loadEnrichmentInputsChunked(ids, enrichmentContainerInputBatchSize, func(chunkIDs []string) (map[string]core.EnrichmentInput, error) {
+		query := buildEnrichmentQuery(repoRef, chunkIDs, snapshot, "code.Package", []string{
+			"id",
+			"parent_id",
+			"docstring",
+			`code.contains { id }`,
+		})
+		raw, err := client.Query(ctx, query)
+		if err != nil {
+			return nil, fmt.Errorf("load package inputs: %w", err)
+		}
+		return decodeContainerInputs(raw, snapshot, core.EnrichmentNodePackage)
+	})
 }
 
 // LoadProjectEnrichmentInputs returns enrichment inputs for project IDs at the snapshot.
@@ -163,20 +174,22 @@ func (s *Storage) LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.
 	if len(ids) == 0 {
 		return map[string]core.EnrichmentInput{}, nil
 	}
-	query := buildEnrichmentQuery(repoRef, ids, snapshot, "code.Project", []string{
-		"id",
-		"docstring",
-		`code.contains { id }`,
-	})
 	client, err := s.getClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := client.Query(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("load project inputs: %w", err)
-	}
-	return decodeContainerInputs(raw, snapshot, core.EnrichmentNodeProject)
+	return loadEnrichmentInputsChunked(ids, enrichmentContainerInputBatchSize, func(chunkIDs []string) (map[string]core.EnrichmentInput, error) {
+		query := buildEnrichmentQuery(repoRef, chunkIDs, snapshot, "code.Project", []string{
+			"id",
+			"docstring",
+			`code.contains { id }`,
+		})
+		raw, err := client.Query(ctx, query)
+		if err != nil {
+			return nil, fmt.Errorf("load project inputs: %w", err)
+		}
+		return decodeContainerInputs(raw, snapshot, core.EnrichmentNodeProject)
+	})
 }
 
 // LookupEnrichmentSnapshots returns prior enrichment data for the IDs at the snapshot.
@@ -191,31 +204,33 @@ func (s *Storage) LookupEnrichmentSnapshots(ctx context.Context, repoRef core.Ar
 	if err != nil {
 		return nil, err
 	}
-	query := buildEnrichmentQuery(repoRef, ids, snapshot, typeName, []string{
-		"id",
-		"summary",
-		"summary_embedding",
-		"content_embedding",
-		"docstring_embedding",
-		"summary_context_ids",
-		"docstring_accuracy",
-		"docstring_completeness",
-		"important_comments",
-		"important_comment_types",
-		"enriched",
-		"enriched_at",
-		"enrichment_model",
-		"enrichment_run_id",
-	})
 	client, err := s.getClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := client.Query(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("lookup enrichment snapshots: %w", err)
-	}
-	return decodeSnapshots(raw)
+	return loadEnrichmentInputsChunked(ids, enrichmentBlockInputBatchSize, func(chunkIDs []string) (map[string]core.EnrichmentSnapshot, error) {
+		query := buildEnrichmentQuery(repoRef, chunkIDs, snapshot, typeName, []string{
+			"id",
+			"summary",
+			"summary_embedding",
+			"content_embedding",
+			"docstring_embedding",
+			"summary_context_ids",
+			"docstring_accuracy",
+			"docstring_completeness",
+			"important_comments",
+			"important_comment_types",
+			"enriched",
+			"enriched_at",
+			"enrichment_model",
+			"enrichment_run_id",
+		})
+		raw, err := client.Query(ctx, query)
+		if err != nil {
+			return nil, fmt.Errorf("lookup enrichment snapshots: %w", err)
+		}
+		return decodeSnapshots(raw)
+	})
 }
 
 // dgraphTypeForNode maps node types to Dgraph types.
@@ -258,6 +273,28 @@ func buildEnrichmentQuery(repoRef core.ArtifactRef, ids []string, snapshot int64
     %s
   }
 }`, artifactRefValue(repoRef), joinFilterClauses(filter...), strings.Join(fields, "\n    "))
+}
+
+// loadEnrichmentInputsChunked merges per-chunk loader results into one map.
+func loadEnrichmentInputsChunked[T any](ids []string, batchSize int, loader func([]string) (map[string]T, error)) (map[string]T, error) {
+	cleanIDs := uniqueStrings(sanitizeIDs(ids))
+	if len(cleanIDs) == 0 {
+		return map[string]T{}, nil
+	}
+	if batchSize <= 0 || batchSize > len(cleanIDs) {
+		batchSize = len(cleanIDs)
+	}
+	merged := make(map[string]T, len(cleanIDs))
+	for _, chunkIDs := range chunkStrings(cleanIDs, batchSize) {
+		chunk, err := loader(chunkIDs)
+		if err != nil {
+			return nil, err
+		}
+		for id, value := range chunk {
+			merged[id] = value
+		}
+	}
+	return merged, nil
 }
 
 // decodeBlockInputs converts Dgraph JSON into enrichment inputs for blocks.
