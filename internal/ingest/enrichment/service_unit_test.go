@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,11 +89,12 @@ func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.Artifa
 
 // stubLedger implements ledger dependencies for enrichment unit tests.
 type stubLedger struct {
-	tasks     map[string]core.IngestTask
-	updates   []core.IngestTaskUpdate
-	latest    core.IngestTask
-	latestOk  bool
-	latestErr error
+	tasks      map[string]core.IngestTask
+	updates    []core.IngestTaskUpdate
+	latest     core.IngestTask
+	latestOk   bool
+	latestErr  error
+	latestByID map[string]core.IngestTask
 }
 
 // CreateTasks stores tasks for unit tests.
@@ -146,13 +148,114 @@ func (l *stubLedger) GetTask(_ context.Context, _ core.ArtifactRef, targetID str
 	return task, ok, nil
 }
 
-// LatestTask reports no prior tasks for unit tests.
-func (l *stubLedger) LatestTask(_ context.Context, _ core.ArtifactRef, _ string, _ int64) (core.IngestTask, bool, error) {
+// LatestTask reports the configured prior task for one target ID during copy-forward checks.
+func (l *stubLedger) LatestTask(_ context.Context, _ core.ArtifactRef, targetID string, _ int64) (core.IngestTask, bool, error) {
+	if l.latestByID != nil {
+		if task, ok := l.latestByID[targetID]; ok {
+			return task, true, l.latestErr
+		}
+	}
 	return l.latest, l.latestOk, l.latestErr
+}
+
+// recordedLogEntry captures one structured log call for assertions.
+type recordedLogEntry struct {
+	level   string
+	message string
+	fields  map[string]any
+}
+
+// recordingLogger records structured log entries for unit tests.
+type recordingLogger struct {
+	level   ports.LogLevel
+	entries []recordedLogEntry
+}
+
+// Debug records one debug-level log call.
+func (l *recordingLogger) Debug(message string, keyvals ...any) {
+	l.entries = append(l.entries, newRecordedLogEntry("debug", message, keyvals...))
+}
+
+// Info records one info-level log call.
+func (l *recordingLogger) Info(message string, keyvals ...any) {
+	l.entries = append(l.entries, newRecordedLogEntry("info", message, keyvals...))
+}
+
+// Warn records one warn-level log call.
+func (l *recordingLogger) Warn(message string, keyvals ...any) {
+	l.entries = append(l.entries, newRecordedLogEntry("warn", message, keyvals...))
+}
+
+// Error records one error-level log call.
+func (l *recordingLogger) Error(message string, keyvals ...any) {
+	l.entries = append(l.entries, newRecordedLogEntry("error", message, keyvals...))
+}
+
+// With returns the same logger for chained contexts in unit tests.
+func (l *recordingLogger) With(_ ...any) ports.Logger { return l }
+
+// SetLevel updates the current log level.
+func (l *recordingLogger) SetLevel(level ports.LogLevel) { l.level = level }
+
+// SetReportTimestamp is a no-op for compatibility with the logger interface.
+func (l *recordingLogger) SetReportTimestamp(_ bool) {}
+
+// SetReportCaller is a no-op for compatibility with the logger interface.
+func (l *recordingLogger) SetReportCaller(_ bool) {}
+
+// SetTimeFormat is a no-op for compatibility with the logger interface.
+func (l *recordingLogger) SetTimeFormat(_ string) {}
+
+// SetPrefix is a no-op for compatibility with the logger interface.
+func (l *recordingLogger) SetPrefix(_ string) {}
+
+// count returns how many log entries match one level/message pair.
+func (l *recordingLogger) count(level string, message string) int {
+	count := 0
+	for _, entry := range l.entries {
+		if strings.EqualFold(strings.TrimSpace(entry.level), strings.TrimSpace(level)) && strings.TrimSpace(entry.message) == strings.TrimSpace(message) {
+			count++
+		}
+	}
+	return count
+}
+
+// find returns the first log entry that matches one level/message pair.
+func (l *recordingLogger) find(level string, message string) (recordedLogEntry, bool) {
+	for _, entry := range l.entries {
+		if strings.EqualFold(strings.TrimSpace(entry.level), strings.TrimSpace(level)) && strings.TrimSpace(entry.message) == strings.TrimSpace(message) {
+			return entry, true
+		}
+	}
+	return recordedLogEntry{}, false
+}
+
+// newRecordedLogEntry builds one structured log entry from alternating key/value pairs.
+func newRecordedLogEntry(level string, message string, keyvals ...any) recordedLogEntry {
+	fields := make(map[string]any, len(keyvals)/2)
+	for i := 0; i+1 < len(keyvals); i += 2 {
+		key, ok := keyvals[i].(string)
+		if !ok {
+			continue
+		}
+		fields[key] = keyvals[i+1]
+	}
+	return recordedLogEntry{
+		level:   strings.TrimSpace(level),
+		message: strings.TrimSpace(message),
+		fields:  fields,
+	}
 }
 
 // newUnitService constructs a service with in-memory stubs for unit tests.
 func newUnitService(t *testing.T, storage *stubStorage, ledger *stubLedger) *Service {
+	t.Helper()
+
+	return newUnitServiceWithLogger(t, storage, ledger, applogger.New(io.Discard))
+}
+
+// newUnitServiceWithLogger constructs a service with an explicit test logger.
+func newUnitServiceWithLogger(t *testing.T, storage *stubStorage, ledger *stubLedger, logger ports.Logger) *Service {
 	t.Helper()
 
 	templates, err := prompts.NewTemplateStore()
@@ -160,7 +263,7 @@ func newUnitService(t *testing.T, storage *stubStorage, ledger *stubLedger) *Ser
 		t.Fatalf("templates: %v", err)
 	}
 
-	service, err := NewService(storage, ledger, &flakyEnricher{failCount: 0}, &flakyEnricher{failCount: 0}, templates, applogger.New(io.Discard))
+	service, err := NewService(storage, ledger, &flakyEnricher{failCount: 0}, &flakyEnricher{failCount: 0}, templates, logger)
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
@@ -254,6 +357,98 @@ func TestService_Run_UnitProgress(t *testing.T) {
 	}
 	if last.Phase != core.ProgressPhaseEnrichment {
 		t.Fatalf("expected enrichment phase, got %q", last.Phase)
+	}
+}
+
+// TestService_ReportProgress_LogsDebugWithoutReporter verifies progress logs stay debug-level when no explicit reporter is attached.
+func TestService_ReportProgress_LogsDebugWithoutReporter(t *testing.T) {
+	t.Parallel()
+
+	logger := &recordingLogger{}
+	service := newUnitServiceWithLogger(t, &stubStorage{}, &stubLedger{}, logger)
+
+	service.reportProgress(Request{}, core.ProgressUpdate{
+		Phase:     core.ProgressPhaseEmbeddings,
+		Completed: 2,
+		Total:     5,
+		Message:   "embeddings 2/5",
+	})
+
+	if logger.count("info", "enrichment progress") != 0 {
+		t.Fatalf("expected no info-level progress logs, got %#v", logger.entries)
+	}
+	if logger.count("debug", "enrichment progress") != 1 {
+		t.Fatalf("expected one debug-level progress log, got %#v", logger.entries)
+	}
+}
+
+// TestService_Run_LogsOutcomeSummary verifies full enrichment logs concise run counts and keeps progress out of info.
+func TestService_Run_LogsOutcomeSummary(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(1)
+	storage := &stubStorage{
+		blockInputs: map[string]core.EnrichmentInput{
+			"block": {
+				ID:        "block",
+				NodeType:  core.EnrichmentNodeBlock,
+				BlockKind: core.BlockKindFunc,
+				Content:   "func Hello() {}",
+				Docstring: "Hello doc.",
+			},
+		},
+	}
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  ref,
+		NodeDomain:   "code",
+		TargetID:     "block",
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskStructuralDone,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+	logger := &recordingLogger{}
+	service := newUnitServiceWithLogger(t, storage, ledger, logger)
+
+	req := Request{
+		ArtifactRef:         ref,
+		RunID:               "run-1",
+		VersionStart:        versionStart,
+		SummaryProvider:     "openai",
+		SummaryInterface:    "unit",
+		SummaryVersion:      "v1",
+		SummaryModel:        "gpt-4o-mini-2024-07-18",
+		SummaryMaxTokens:    64,
+		SummaryTemperature:  0.2,
+		EmbeddingModel:      "text-embedding-3-small",
+		EmbeddingDimensions: 3,
+		Timeout:             5 * time.Second,
+	}
+
+	if err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+	if logger.count("info", "enrichment progress") != 0 {
+		t.Fatalf("expected no info-level progress logs, got %#v", logger.entries)
+	}
+	entry, ok := logger.find("info", "enrichment run completed")
+	if !ok {
+		t.Fatalf("expected run-completed info log, got %#v", logger.entries)
+	}
+	if got := entry.fields["summarized"]; got != 1 {
+		t.Fatalf("summarized = %#v, want 1", got)
+	}
+	if got := entry.fields["copy_forwarded"]; got != 0 {
+		t.Fatalf("copy_forwarded = %#v, want 0", got)
+	}
+	if got := entry.fields["degraded"]; got != 0 {
+		t.Fatalf("degraded = %#v, want 0", got)
 	}
 }
 
@@ -363,7 +558,8 @@ func TestService_CopyForwardBlocks(t *testing.T) {
 			},
 		},
 	}
-	service := newUnitService(t, storage, ledger)
+	logger := &recordingLogger{}
+	service := newUnitServiceWithLogger(t, storage, ledger, logger)
 
 	item := &workItem{
 		BlockIDs: []string{"block"},
@@ -372,15 +568,24 @@ func TestService_CopyForwardBlocks(t *testing.T) {
 		},
 	}
 	req := Request{ArtifactRef: ref, RunID: "run-1", VersionStart: 1}
-	summary, err := service.copyForwardBlocks(context.Background(), req, item, ledger.tasks, "digest", nil, 1, time.Now().UTC())
+	summary, source, err := service.copyForwardBlocks(context.Background(), req, item, ledger.tasks, "digest", nil, 1, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("copy forward blocks: %v", err)
+	}
+	if source != enrichmentCopyForwardSource {
+		t.Fatalf("copy-forward source = %q, want %q", source, enrichmentCopyForwardSource)
 	}
 	if summary["block"] != "previous" {
 		t.Fatalf("expected previous summary")
 	}
 	if ledger.tasks["block"].Status != core.IngestTaskEnriched {
 		t.Fatalf("expected enriched task status")
+	}
+	if logger.count("info", "enrichment node completed") != 0 {
+		t.Fatalf("expected copy-forward node logs to stay out of info, got %#v", logger.entries)
+	}
+	if logger.count("debug", "enrichment node completed") != 1 {
+		t.Fatalf("expected one debug copy-forward node log, got %#v", logger.entries)
 	}
 }
 
@@ -402,7 +607,8 @@ func TestService_CopyForwardContainer(t *testing.T) {
 			},
 		},
 	}
-	service := newUnitService(t, storage, ledger)
+	logger := &recordingLogger{}
+	service := newUnitServiceWithLogger(t, storage, ledger, logger)
 
 	item := &workItem{
 		NodeType: core.EnrichmentNodePackage,
@@ -411,15 +617,24 @@ func TestService_CopyForwardContainer(t *testing.T) {
 		},
 	}
 	req := Request{ArtifactRef: ref, RunID: "run-1", VersionStart: 1}
-	summary, err := service.copyForwardContainer(context.Background(), req, item, "pkg", ledger.tasks, "digest", nil, 1, time.Now().UTC())
+	summary, source, err := service.copyForwardContainer(context.Background(), req, item, "pkg", ledger.tasks, "digest", nil, 1, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("copy forward container: %v", err)
+	}
+	if source != enrichmentCopyForwardSource {
+		t.Fatalf("copy-forward source = %q, want %q", source, enrichmentCopyForwardSource)
 	}
 	if summary["pkg"] != "previous" {
 		t.Fatalf("expected previous summary")
 	}
 	if ledger.tasks["pkg"].Status != core.IngestTaskEnriched {
 		t.Fatalf("expected enriched task status")
+	}
+	if logger.count("info", "enrichment node completed") != 0 {
+		t.Fatalf("expected copy-forward node logs to stay out of info, got %#v", logger.entries)
+	}
+	if logger.count("debug", "enrichment node completed") != 1 {
+		t.Fatalf("expected one debug copy-forward node log, got %#v", logger.entries)
 	}
 }
 
@@ -669,7 +884,8 @@ func TestService_RunEmbeddingsOnly_CopyForwardsUnchangedNodes(t *testing.T) {
 		t.Fatalf("create tasks: %v", err)
 	}
 	recorder := &recordingEnricher{}
-	service := newUnitService(t, storage, ledger)
+	logger := &recordingLogger{}
+	service := newUnitServiceWithLogger(t, storage, ledger, logger)
 	service.embedder = recorder
 	req := Request{
 		ArtifactRef:      ref,
@@ -701,6 +917,22 @@ func TestService_RunEmbeddingsOnly_CopyForwardsUnchangedNodes(t *testing.T) {
 	}
 	if ledger.tasks["block"].Status != core.IngestTaskEnriched {
 		t.Fatalf("expected task to be marked enriched, got %s", ledger.tasks["block"].Status)
+	}
+	if logger.count("info", "embedding node completed") != 0 {
+		t.Fatalf("expected copy-forward embeddings logs to stay out of info, got %#v", logger.entries)
+	}
+	if logger.count("debug", "embedding node completed") != 1 {
+		t.Fatalf("expected one debug-level copy-forward embedding log, got %#v", logger.entries)
+	}
+	entry, ok := logger.find("info", "embedding run completed")
+	if !ok {
+		t.Fatalf("expected embeddings run completion log, got %#v", logger.entries)
+	}
+	if got := entry.fields["copy_forwarded"]; got != 1 {
+		t.Fatalf("copy_forwarded = %#v, want 1", got)
+	}
+	if got := entry.fields["reembedded"]; got != 0 {
+		t.Fatalf("reembedded = %#v, want 0", got)
 	}
 }
 
@@ -755,7 +987,8 @@ func TestService_RunEmbeddingsOnly_ReembedsChangedNodes(t *testing.T) {
 		t.Fatalf("create tasks: %v", err)
 	}
 	recorder := &recordingEnricher{}
-	service := newUnitService(t, storage, ledger)
+	logger := &recordingLogger{}
+	service := newUnitServiceWithLogger(t, storage, ledger, logger)
 	service.embedder = recorder
 	req := Request{
 		ArtifactRef:      ref,
@@ -793,6 +1026,22 @@ func TestService_RunEmbeddingsOnly_ReembedsChangedNodes(t *testing.T) {
 	}
 	if ledger.tasks["block"].InputDigest == "" {
 		t.Fatalf("expected embeddings-only digest to be recorded")
+	}
+	if logger.count("info", "embedding node completed") != 1 {
+		t.Fatalf("expected one info-level fresh embedding log, got %#v", logger.entries)
+	}
+	if logger.count("debug", "embedding node completed") != 0 {
+		t.Fatalf("expected no debug-level copy-forward embedding log, got %#v", logger.entries)
+	}
+	entry, ok := logger.find("info", "embedding run completed")
+	if !ok {
+		t.Fatalf("expected embeddings run completion log, got %#v", logger.entries)
+	}
+	if got := entry.fields["copy_forwarded"]; got != 0 {
+		t.Fatalf("copy_forwarded = %#v, want 0", got)
+	}
+	if got := entry.fields["reembedded"]; got != 1 {
+		t.Fatalf("reembedded = %#v, want 1", got)
 	}
 }
 

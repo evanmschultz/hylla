@@ -27,5 +27,5 @@ func (s *Service) reportProgress(req Request, update core.ProgressUpdate) {
 		s.logger.Debug("enrichment progress", "phase", update.Phase, "completed", update.Completed, "total", update.Total, "message", update.Message)
 		return
 	}
-	s.logger.Info("enrichment progress", "phase", update.Phase, "completed", update.Completed, "total", update.Total, "message", update.Message)
+	s.logger.Debug("enrichment progress", "phase", update.Phase, "completed", update.Completed, "total", update.Total, "message", update.Message)
 }

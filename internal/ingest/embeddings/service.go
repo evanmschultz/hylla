@@ -626,7 +626,7 @@ func (s *Service) reportProgress(req Request, update core.ProgressUpdate) {
 		s.logger.Debug("embedding progress", "phase", update.Phase, "completed", update.Completed, "total", update.Total, "message", update.Message)
 		return
 	}
-	s.logger.Info("embedding progress", "phase", update.Phase, "completed", update.Completed, "total", update.Total, "message", update.Message)
+	s.logger.Debug("embedding progress", "phase", update.Phase, "completed", update.Completed, "total", update.Total, "message", update.Message)
 }
 
 // countEmbeddableInputs returns the number of inputs with content or docstrings.

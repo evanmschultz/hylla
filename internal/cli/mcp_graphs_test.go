@@ -85,7 +85,6 @@ func TestGraphRegistry_DefaultWhenNotStrict(t *testing.T) {
 
 // TestGraphRegistry_RepoDiscovery verifies repo-local graph discovery.
 func TestGraphRegistry_RepoDiscovery(t *testing.T) {
-	t.Parallel()
 	repoRoot := t.TempDir()
 	graphDir := filepath.Join(repoRoot, ".hylla", "graph")
 	if err := os.MkdirAll(graphDir, 0o755); err != nil {
@@ -95,16 +94,7 @@ func TestGraphRegistry_RepoDiscovery(t *testing.T) {
 	if err := os.WriteFile(manifestPath, []byte("addr = \"localhost:9080\"\n"), 0o644); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	defer func() {
-		_ = os.Chdir(cwd)
-	}()
-	if err := os.Chdir(repoRoot); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(repoRoot)
 
 	config := defaultTestConfig()
 	enable := true

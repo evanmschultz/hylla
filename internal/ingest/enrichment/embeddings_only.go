@@ -91,25 +91,30 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) error {
 	skipped := 0
 	for _, id := range taskIDs {
 		var outcome embeddingsOnlyOutcome
+		var currentInput core.EnrichmentInput
 		switch {
 		case currentBlocks[id].ID != "":
-			outcome, err = s.processEmbeddingsOnlyInput(ctx, req, taskByID, currentBlocks[id], previousBlocks[id], blockSnapshots[id], previousSnapshot, budget)
+			currentInput = currentBlocks[id]
+			outcome, err = s.processEmbeddingsOnlyInput(ctx, req, taskByID, currentInput, previousBlocks[id], blockSnapshots[id], previousSnapshot, budget)
 			if err != nil {
 				return err
 			}
 		case currentPackages[id].ID != "":
-			outcome, err = s.processEmbeddingsOnlyInput(ctx, req, taskByID, currentPackages[id], previousPackages[id], packageSnapshots[id], previousSnapshot, budget)
+			currentInput = currentPackages[id]
+			outcome, err = s.processEmbeddingsOnlyInput(ctx, req, taskByID, currentInput, previousPackages[id], packageSnapshots[id], previousSnapshot, budget)
 			if err != nil {
 				return err
 			}
 		case currentProjects[id].ID != "":
-			outcome, err = s.processEmbeddingsOnlyInput(ctx, req, taskByID, currentProjects[id], previousProjects[id], projectSnapshots[id], previousSnapshot, budget)
+			currentInput = currentProjects[id]
+			outcome, err = s.processEmbeddingsOnlyInput(ctx, req, taskByID, currentInput, previousProjects[id], projectSnapshots[id], previousSnapshot, budget)
 			if err != nil {
 				return err
 			}
 		default:
 			return fmt.Errorf("missing enrichment input for task %s", id)
 		}
+		s.logEmbeddingsOnlyCompleted(req, currentInput, outcome)
 		switch outcome {
 		case embeddingsOnlyOutcomeCopyForward:
 			copyForwarded++
