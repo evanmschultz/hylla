@@ -187,6 +187,7 @@ Post-structural execution follow-up:
 - `embeddings_only` and `full_enrichment` must share one processor-owned logging/progress contract.
 - completed/total semantics, `INFO` vs `DEBUG` policy, and process-log formatting must be mode-agnostic.
 - mode-specific branches should only define work outputs/outcomes, not independent logging/counting behavior.
+- investigate and fix the TUI process-log pane scrolling regression in ingest/update views; recent dogfooding shows the log view no longer scrolls correctly, so the pane/input wiring needs a focused follow-up.
 
 ### 2) Replace Go-shaped ports with capability-driven component contracts
 

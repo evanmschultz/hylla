@@ -10,6 +10,7 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 - Future hex-aligned refactor: move `internal/cli/tui` → `internal/adapters/tui` and shift the TUI interface into `internal/ports` (or an app layer), leaving `internal/cli` as a thin Cobra/Fang adapter.
 - Keep the TUI `Service` interface stable and narrow so the eventual move to `internal/ports` is mechanical.
 - Future post-structural cleanup: unify `embeddings_only` and `full_enrichment` process logging/progress under one shared, mode-agnostic execution contract so completed/total semantics, `INFO` vs `DEBUG` behavior, and process-log summaries stay consistent across update/inspect flows.
+- Future TUI follow-up: restore reliable scrolling in the ingest/update process-log pane; recent dogfooding shows scrolling regressed even though the backend process flow is correct.
 
 **Guiding principles**:
 
