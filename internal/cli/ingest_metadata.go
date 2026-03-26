@@ -163,7 +163,7 @@ func updateRepoEnrichmentMetadata(ctx context.Context, storage ports.StoragePort
 			return core.ArtifactMetadata{}, fmt.Errorf("marshal enrichment model: %w", err)
 		}
 		metadata.EnrichmentModels = string(raw)
-	} else if update.Status != core.EnrichmentStatusComplete {
+	} else if update.Status != core.EnrichmentStatusComplete || update.Mode != core.EnrichmentModeFull {
 		metadata.EnrichmentModels = ""
 	}
 	if err := storage.UpsertArtifactMetadata(ctx, metadata); err != nil {

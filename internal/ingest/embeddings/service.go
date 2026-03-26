@@ -8,17 +8,22 @@ import (
 	"time"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ingest/poststructural"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
 // Storage defines the storage operations required for embedding-only runs.
 type Storage interface {
+	// PreviousSnapshot resolves the prior snapshot for copy-forward checks.
+	PreviousSnapshot(ctx context.Context, artifactRef core.ArtifactRef, currentStart int64) (int64, error)
 	// LoadBlockEnrichmentInputs returns block inputs for embedding generation.
 	LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.ArtifactRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error)
 	// LoadPackageEnrichmentInputs returns package inputs for embedding generation.
 	LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.ArtifactRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error)
 	// LoadProjectEnrichmentInputs returns project inputs for embedding generation.
 	LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.ArtifactRef, ids []string, snapshot int64) (map[string]core.EnrichmentInput, error)
+	// LookupEnrichmentSnapshots returns prior enrichment snapshots for copy-forward.
+	LookupEnrichmentSnapshots(ctx context.Context, artifactRef core.ArtifactRef, ids []string, snapshot int64, nodeType core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error)
 	// WriteEnrichment persists embedding updates.
 	WriteEnrichment(ctx context.Context, updates []core.EnrichmentUpdate) error
 }
@@ -31,10 +36,17 @@ type Embedder interface {
 
 // Service orchestrates embedding-only runs.
 type Service struct {
-	storage  Storage      // storage persists embedding updates.
+	storage  Storage // storage persists embedding updates.
+	ledger   ports.LedgerPort
 	embedder Embedder     // embedder produces embeddings.
 	logger   ports.Logger // logger reports embed lifecycle events.
 	tokens   tokenCounter // tokens sizes embedding inputs before provider calls.
+}
+
+// taskCompletion records a task digest that should be marked complete after writes succeed.
+type taskCompletion struct {
+	id     string
+	digest string
 }
 
 const (
@@ -65,9 +77,12 @@ type Request struct {
 }
 
 // NewService constructs an embedding-only service.
-func NewService(storage Storage, embedder Embedder, logger ports.Logger) (*Service, error) {
+func NewService(storage Storage, ledger ports.LedgerPort, embedder Embedder, logger ports.Logger) (*Service, error) {
 	if storage == nil {
 		return nil, fmt.Errorf("storage is nil")
+	}
+	if ledger == nil {
+		return nil, fmt.Errorf("ledger is nil")
 	}
 	if embedder == nil {
 		return nil, fmt.Errorf("embedder is nil")
@@ -75,7 +90,7 @@ func NewService(storage Storage, embedder Embedder, logger ports.Logger) (*Servi
 	if logger == nil {
 		return nil, fmt.Errorf("logger is nil")
 	}
-	return &Service{storage: storage, embedder: embedder, logger: logger, tokens: newTiktokenCounter()}, nil
+	return &Service{storage: storage, ledger: ledger, embedder: embedder, logger: logger, tokens: newTiktokenCounter()}, nil
 }
 
 // Run executes the embedding-only workflow for the requested nodes.
@@ -89,30 +104,55 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 	if strings.TrimSpace(req.EmbeddingModel) == "" {
 		return fmt.Errorf("embedding model is empty")
 	}
+	if err := poststructural.SeedTasks(ctx, s.ledger, poststructural.TaskSeedRequest{
+		ArtifactRef:  req.ArtifactRef,
+		RunID:        req.RunID,
+		VersionStart: req.VersionStart,
+		BlockIDs:     req.BlockIDs,
+		PackageIDs:   req.PackageIDs,
+		ProjectIDs:   req.ProjectIDs,
+	}); err != nil {
+		return err
+	}
+	tasks, err := poststructural.ListRunnableTasks(ctx, s.ledger, req.ArtifactRef, req.VersionStart)
+	if err != nil {
+		return err
+	}
+	if len(tasks) == 0 {
+		s.logger.Info("embedding run skipped", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart)
+		return nil
+	}
+	taskIDs := poststructural.UniqueTaskIDs(tasks)
+	taskByID := poststructural.MapTasksByID(tasks)
+	previousSnapshot, err := poststructural.ResolvePreviousSnapshot(ctx, s.storage, req.ArtifactRef, req.VersionStart)
+	if err != nil {
+		return err
+	}
 
 	budget := newEmbeddingBudget(req)
-	updates := make([]core.EnrichmentUpdate, 0, len(req.BlockIDs)+len(req.PackageIDs)+len(req.ProjectIDs))
-	s.logger.Info("embedding run starting", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart)
+	updates := make([]core.EnrichmentUpdate, 0, len(taskIDs))
+	completions := make([]taskCompletion, 0, len(taskIDs))
+	s.logger.Info("embedding run starting", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "tasks", len(taskIDs))
 
 	var blockInputs map[string]core.EnrichmentInput
 	var packageInputs map[string]core.EnrichmentInput
 	var projectInputs map[string]core.EnrichmentInput
-	if len(req.BlockIDs) > 0 {
-		inputs, err := s.storage.LoadBlockEnrichmentInputs(ctx, req.ArtifactRef, req.BlockIDs, req.VersionStart)
+	if len(taskIDs) > 0 {
+		inputs, err := s.storage.LoadBlockEnrichmentInputs(ctx, req.ArtifactRef, taskIDs, req.VersionStart)
 		if err != nil {
 			return err
 		}
 		blockInputs = inputs
 	}
-	if len(req.PackageIDs) > 0 {
-		inputs, err := s.storage.LoadPackageEnrichmentInputs(ctx, req.ArtifactRef, req.PackageIDs, req.VersionStart)
+	if len(taskIDs) > 0 {
+		inputs, err := s.storage.LoadPackageEnrichmentInputs(ctx, req.ArtifactRef, taskIDs, req.VersionStart)
 		if err != nil {
 			return err
 		}
 		packageInputs = inputs
 	}
-	if len(req.ProjectIDs) > 0 {
-		inputs, err := s.storage.LoadProjectEnrichmentInputs(ctx, req.ArtifactRef, req.ProjectIDs, req.VersionStart)
+	if len(taskIDs) > 0 {
+		inputs, err := s.storage.LoadProjectEnrichmentInputs(ctx, req.ArtifactRef, taskIDs, req.VersionStart)
 		if err != nil {
 			return err
 		}
@@ -121,6 +161,9 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 
 	total := countEmbeddableInputs(blockInputs) + countEmbeddableInputs(packageInputs) + countEmbeddableInputs(projectInputs)
 	if total == 0 {
+		if err := s.markNonEmbeddableTasks(ctx, taskByID, blockInputs, packageInputs, projectInputs); err != nil {
+			return err
+		}
 		s.logger.Info("embedding run skipped", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart)
 		return nil
 	}
@@ -133,25 +176,28 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 	})
 
 	if len(blockInputs) > 0 {
-		blockUpdates, err := s.embedInputs(ctx, req, blockInputs, budget, tracker)
+		blockUpdates, blockCompletions, err := s.embedInputs(ctx, req, blockInputs, taskByID, previousSnapshot, budget, tracker)
 		if err != nil {
 			return err
 		}
 		updates = append(updates, blockUpdates...)
+		completions = append(completions, blockCompletions...)
 	}
 	if len(packageInputs) > 0 {
-		packageUpdates, err := s.embedInputs(ctx, req, packageInputs, budget, tracker)
+		packageUpdates, packageCompletions, err := s.embedInputs(ctx, req, packageInputs, taskByID, previousSnapshot, budget, tracker)
 		if err != nil {
 			return err
 		}
 		updates = append(updates, packageUpdates...)
+		completions = append(completions, packageCompletions...)
 	}
 	if len(projectInputs) > 0 {
-		projectUpdates, err := s.embedInputs(ctx, req, projectInputs, budget, tracker)
+		projectUpdates, projectCompletions, err := s.embedInputs(ctx, req, projectInputs, taskByID, previousSnapshot, budget, tracker)
 		if err != nil {
 			return err
 		}
 		updates = append(updates, projectUpdates...)
+		completions = append(completions, projectCompletions...)
 	}
 	if len(updates) == 0 {
 		return nil
@@ -159,32 +205,58 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 	if err := s.storage.WriteEnrichment(ctx, updates); err != nil {
 		return err
 	}
+	now := time.Now().UTC()
+	for _, completion := range completions {
+		if err := s.markTaskEnriched(ctx, completion.id, taskByID, completion.digest, now); err != nil {
+			return err
+		}
+	}
 	s.logger.Info("embedding run completed", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "updates", len(updates))
 	return nil
 }
 
-// embedInputs generates embeddings for a map of enrichment inputs.
-func (s *Service) embedInputs(ctx context.Context, req Request, inputs map[string]core.EnrichmentInput, budget *embeddingBudget, tracker *progressTracker) ([]core.EnrichmentUpdate, error) {
+// embedInputs processes one set of inputs, reusing prior snapshots when digests match.
+func (s *Service) embedInputs(ctx context.Context, req Request, inputs map[string]core.EnrichmentInput, tasks map[string]core.IngestTask, previousSnapshot int64, budget *embeddingBudget, tracker *progressTracker) ([]core.EnrichmentUpdate, []taskCompletion, error) {
 	updates := make([]core.EnrichmentUpdate, 0, len(inputs))
+	completions := make([]taskCompletion, 0, len(inputs))
 	for _, input := range inputs {
-		update, ok, err := s.embedInput(ctx, req, input, budget)
+		update, completion, ok, err := s.embedInput(ctx, req, input, tasks, previousSnapshot, budget)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if ok {
 			updates = append(updates, update)
+			completions = append(completions, completion)
 			s.advanceProgress(req, tracker)
 		}
 	}
-	return updates, nil
+	return updates, completions, nil
 }
 
-// embedInput performs embedding generation for a single node.
-func (s *Service) embedInput(ctx context.Context, req Request, input core.EnrichmentInput, budget *embeddingBudget) (core.EnrichmentUpdate, bool, error) {
+// embedInput performs embedding generation or copy-forward for a single node.
+func (s *Service) embedInput(ctx context.Context, req Request, input core.EnrichmentInput, tasks map[string]core.IngestTask, previousSnapshot int64, budget *embeddingBudget) (core.EnrichmentUpdate, taskCompletion, bool, error) {
 	content := strings.TrimSpace(input.Content)
 	docstring := strings.TrimSpace(input.Docstring)
 	if content == "" && docstring == "" {
-		return core.EnrichmentUpdate{}, false, nil
+		if err := s.markTaskEnriched(ctx, input.ID, tasks, "", time.Now().UTC()); err != nil {
+			return core.EnrichmentUpdate{}, taskCompletion{}, false, err
+		}
+		return core.EnrichmentUpdate{}, taskCompletion{}, false, nil
+	}
+	digest, err := s.inputDigest(input, content, docstring)
+	if err != nil {
+		return core.EnrichmentUpdate{}, taskCompletion{}, false, err
+	}
+	shouldCopy, err := poststructural.ShouldCopyForward(ctx, s.ledger, req.ArtifactRef, []string{input.ID}, req.VersionStart, digest, previousSnapshot)
+	if err != nil {
+		return core.EnrichmentUpdate{}, taskCompletion{}, false, err
+	}
+	if shouldCopy {
+		update, err := s.copyForwardInput(ctx, req, input, digest, tasks, previousSnapshot)
+		if err != nil {
+			return core.EnrichmentUpdate{}, taskCompletion{}, false, err
+		}
+		return update, taskCompletion{id: input.ID, digest: digest}, true, nil
 	}
 	parts := make([]string, 0, 2)
 	contentIndex := -1
@@ -202,7 +274,7 @@ func (s *Service) embedInput(ctx context.Context, req Request, input core.Enrich
 		"node_id", input.ID,
 	})
 	if err != nil {
-		return core.EnrichmentUpdate{}, false, err
+		return core.EnrichmentUpdate{}, taskCompletion{}, false, err
 	}
 	contentEmbedding := pickVector(result.Vectors, contentIndex)
 	docstringEmbedding := pickVector(result.Vectors, docIndex)
@@ -227,7 +299,63 @@ func (s *Service) embedInput(ctx context.Context, req Request, input core.Enrich
 		EnrichmentModel:       core.EnrichmentModel{Model: req.EmbeddingModel},
 		EnrichmentRunID:       req.RunID,
 	}
-	return update, true, nil
+	return update, taskCompletion{id: input.ID, digest: digest}, true, nil
+}
+
+// inputDigest computes the digest used to decide whether one node can be copied forward.
+func (s *Service) inputDigest(input core.EnrichmentInput, content string, docstring string) (string, error) {
+	templateName := string(input.NodeType)
+	if input.NodeType == core.EnrichmentNodeBlock {
+		templateName = string(input.BlockKind)
+	}
+	return poststructural.InputDigest(input.NodeType, input.BlockKind, templateName, content, docstring, nil, nil)
+}
+
+// copyForwardInput reuses a prior snapshot when the node digest is unchanged.
+func (s *Service) copyForwardInput(ctx context.Context, req Request, input core.EnrichmentInput, _ string, _ map[string]core.IngestTask, previousSnapshot int64) (core.EnrichmentUpdate, error) {
+	snapshots, err := poststructural.LoadSnapshots(ctx, s.storage, req.ArtifactRef, []string{input.ID}, previousSnapshot, input.NodeType)
+	if err != nil {
+		return core.EnrichmentUpdate{}, err
+	}
+	snapshot, ok := snapshots[input.ID]
+	if !ok {
+		return core.EnrichmentUpdate{}, fmt.Errorf("missing snapshot for %s", input.ID)
+	}
+	now := time.Now().UTC()
+	update := poststructural.BuildCopyForwardUpdate(snapshot, poststructural.CopyForwardUpdateRequest{
+		ArtifactRef:            req.ArtifactRef,
+		ID:                     input.ID,
+		NodeType:               input.NodeType,
+		VersionStart:           req.VersionStart,
+		RunID:                  req.RunID,
+		Model:                  core.EnrichmentModel{Model: req.EmbeddingModel},
+		PreserveSummaryContext: true,
+		Enriched:               snapshot.Enriched,
+		EnrichedAt:             now,
+	})
+	s.logger.Info("embedding node completed", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "node_type", input.NodeType, "node_id", input.ID, "source", "copy_forward")
+	return update, nil
+}
+
+// markTaskEnriched records a completed embedding task with its current digest.
+func (s *Service) markTaskEnriched(ctx context.Context, id string, tasks map[string]core.IngestTask, digest string, now time.Time) error {
+	return poststructural.MarkTasks(ctx, s.ledger, tasks, []string{id}, core.IngestTaskEnriched, digest, "", now)
+}
+
+// markNonEmbeddableTasks completes tasks that have no content or docstring to embed.
+func (s *Service) markNonEmbeddableTasks(ctx context.Context, tasks map[string]core.IngestTask, inputSets ...map[string]core.EnrichmentInput) error {
+	now := time.Now().UTC()
+	for _, inputs := range inputSets {
+		for _, input := range inputs {
+			if strings.TrimSpace(input.Content) != "" || strings.TrimSpace(input.Docstring) != "" {
+				continue
+			}
+			if err := s.markTaskEnriched(ctx, input.ID, tasks, "", now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // embedWithRetry runs embedding calls with exponential backoff between attempts.

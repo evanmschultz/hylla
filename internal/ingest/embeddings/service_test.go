@@ -5,7 +5,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	memoryledger "github.com/evanmschultz/hylla/internal/adapters/ledger/memory"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
@@ -24,10 +26,17 @@ func (s stubEmbedder) Embed(_ context.Context, req core.EmbeddingRequest) (core.
 
 // stubStorage implements the Storage interface for tests.
 type stubStorage struct {
-	blockInputs   map[string]core.EnrichmentInput
-	packageInputs map[string]core.EnrichmentInput
-	projectInputs map[string]core.EnrichmentInput
-	updates       []core.EnrichmentUpdate
+	blockInputs      map[string]core.EnrichmentInput
+	packageInputs    map[string]core.EnrichmentInput
+	projectInputs    map[string]core.EnrichmentInput
+	previousSnapshot int64
+	snapshots        map[string]core.EnrichmentSnapshot
+	updates          []core.EnrichmentUpdate
+}
+
+// PreviousSnapshot returns the configured previous snapshot for tests.
+func (s *stubStorage) PreviousSnapshot(_ context.Context, _ core.ArtifactRef, _ int64) (int64, error) {
+	return s.previousSnapshot, nil
 }
 
 // LoadBlockEnrichmentInputs returns stubbed block inputs.
@@ -43,6 +52,18 @@ func (s *stubStorage) LoadPackageEnrichmentInputs(_ context.Context, _ core.Arti
 // LoadProjectEnrichmentInputs returns stubbed project inputs.
 func (s *stubStorage) LoadProjectEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
 	return s.projectInputs, nil
+}
+
+// LookupEnrichmentSnapshots returns configured snapshots for copy-forward tests.
+func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.ArtifactRef, ids []string, _ int64, _ core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error) {
+	results := make(map[string]core.EnrichmentSnapshot, len(ids))
+	for _, id := range ids {
+		snapshot, ok := s.snapshots[id]
+		if ok {
+			results[id] = snapshot
+		}
+	}
+	return results, nil
 }
 
 // WriteEnrichment captures updates for assertions.
@@ -138,6 +159,18 @@ func (s stubEmbeddingTokenCounter) CountTokens(_ string, text string) (int, erro
 	return len(text), nil
 }
 
+// newTestService constructs an embeddings service with an in-memory ledger.
+func newTestService(t *testing.T, storage *stubStorage, embedder Embedder) (*Service, *memoryledger.Ledger) {
+	t.Helper()
+
+	ledger := memoryledger.NewLedger()
+	service, err := NewService(storage, ledger, embedder, stubLogger{})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	return service, ledger
+}
+
 // TestService_Run_EmbedsContentAndDocstring verifies embeddings are written.
 func TestService_Run_EmbedsContentAndDocstring(t *testing.T) {
 	storage := &stubStorage{
@@ -150,10 +183,7 @@ func TestService_Run_EmbedsContentAndDocstring(t *testing.T) {
 			},
 		},
 	}
-	service, err := NewService(storage, stubEmbedder{}, stubLogger{})
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
+	service, _ := newTestService(t, storage, stubEmbedder{})
 	req := Request{
 		ArtifactRef:    core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart:   1,
@@ -193,10 +223,7 @@ func TestService_Run_EmbedsPackageAndProject(t *testing.T) {
 			},
 		},
 	}
-	service, err := NewService(storage, stubEmbedder{}, stubLogger{})
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
+	service, _ := newTestService(t, storage, stubEmbedder{})
 	req := Request{
 		ArtifactRef:    core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart:   1,
@@ -229,10 +256,7 @@ func TestService_Run_ProgressReporter(t *testing.T) {
 		},
 	}
 	recorder := &progressRecorder{}
-	service, err := NewService(storage, stubEmbedder{}, stubLogger{})
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
+	service, _ := newTestService(t, storage, stubEmbedder{})
 	req := Request{
 		ArtifactRef:    core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart:   1,
@@ -266,10 +290,7 @@ func TestService_Run_BudgetExceeded(t *testing.T) {
 			"b2": {ID: "b2", NodeType: core.EnrichmentNodeBlock, Content: "b"},
 		},
 	}
-	service, err := NewService(storage, stubEmbedder{}, stubLogger{})
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
+	service, _ := newTestService(t, storage, stubEmbedder{})
 	req := Request{
 		ArtifactRef:          core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart:         1,
@@ -284,10 +305,7 @@ func TestService_Run_BudgetExceeded(t *testing.T) {
 
 // TestService_Run_MissingEmbeddingModel verifies required embedding model validation.
 func TestService_Run_MissingEmbeddingModel(t *testing.T) {
-	service, err := NewService(&stubStorage{}, stubEmbedder{}, stubLogger{})
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
+	service, _ := newTestService(t, &stubStorage{}, stubEmbedder{})
 	req := Request{
 		ArtifactRef:  core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart: 1,
@@ -311,10 +329,7 @@ func TestService_Run_ChunksOversizedEmbeddingInputs(t *testing.T) {
 	embedder := &recordingEmbedder{
 		vectorFn: func(input string) []float32 { return []float32{float32(len(input)), 1} },
 	}
-	service, err := NewService(storage, embedder, stubLogger{})
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
+	service, _ := newTestService(t, storage, embedder)
 	service.tokens = stubEmbeddingTokenCounter{counts: map[string]int{
 		"alpha beta gamma delta": 12,
 		"alpha beta":             6,
@@ -362,10 +377,7 @@ func TestService_Run_SkipsOversizedEmbeddingInputs(t *testing.T) {
 		},
 	}
 	embedder := &recordingEmbedder{}
-	service, err := NewService(storage, embedder, stubLogger{})
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
+	service, _ := newTestService(t, storage, embedder)
 	service.tokens = stubEmbeddingTokenCounter{counts: map[string]int{"oversized content": 20}}
 	req := Request{
 		ArtifactRef:             core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
@@ -422,10 +434,7 @@ func TestService_Run_EmbedderError(t *testing.T) {
 			"b1": {ID: "b1", NodeType: core.EnrichmentNodeBlock, Content: "content"},
 		},
 	}
-	service, err := NewService(storage, errorEmbedder{}, stubLogger{})
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
+	service, _ := newTestService(t, storage, errorEmbedder{})
 	req := Request{
 		ArtifactRef:    core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart:   1,
@@ -444,10 +453,7 @@ func TestService_Run_SkipsEmptyInputs(t *testing.T) {
 			"b1": {ID: "b1", NodeType: core.EnrichmentNodeBlock},
 		},
 	}
-	service, err := NewService(storage, stubEmbedder{}, stubLogger{})
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
+	service, ledger := newTestService(t, storage, stubEmbedder{})
 	req := Request{
 		ArtifactRef:    core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
 		VersionStart:   1,
@@ -459,5 +465,100 @@ func TestService_Run_SkipsEmptyInputs(t *testing.T) {
 	}
 	if len(storage.updates) != 0 {
 		t.Fatalf("expected no updates, got %d", len(storage.updates))
+	}
+	task, ok, err := ledger.GetTask(context.Background(), req.ArtifactRef, "b1", req.VersionStart)
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if !ok {
+		t.Fatalf("expected task to be created")
+	}
+	if task.Status != core.IngestTaskEnriched {
+		t.Fatalf("expected empty input task to be marked enriched, got %s", task.Status)
+	}
+}
+
+// TestService_Run_CopyForwardsUnchangedInputs verifies unchanged nodes reuse prior snapshots without new embedding calls.
+func TestService_Run_CopyForwardsUnchangedInputs(t *testing.T) {
+	storage := &stubStorage{
+		blockInputs: map[string]core.EnrichmentInput{
+			"b1": {
+				ID:        "b1",
+				NodeType:  core.EnrichmentNodeBlock,
+				BlockKind: core.BlockKindFunc,
+				Content:   "func Copy() {}",
+				Docstring: "copy doc",
+			},
+		},
+		previousSnapshot: 1,
+		snapshots: map[string]core.EnrichmentSnapshot{
+			"b1": {
+				ID:                 "b1",
+				Summary:            "prior summary",
+				ContentEmbedding:   []float32{1, 2},
+				DocstringEmbedding: []float32{3, 4},
+				SummaryContextIDs:  []string{"ctx-1"},
+				Enriched:           true,
+			},
+		},
+	}
+	embedder := &recordingEmbedder{}
+	service, ledger := newTestService(t, storage, embedder)
+	req := Request{
+		ArtifactRef:    core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
+		RunID:          "run-copy",
+		VersionStart:   2,
+		BlockIDs:       []string{"b1"},
+		EmbeddingModel: "embed",
+	}
+	digest, err := service.inputDigest(storage.blockInputs["b1"], "func Copy() {}", "copy doc")
+	if err != nil {
+		t.Fatalf("inputDigest: %v", err)
+	}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  req.ArtifactRef,
+		NodeDomain:   "code",
+		TargetID:     "b1",
+		VersionStart: 1,
+		RunID:        "run-prev",
+		Status:       core.IngestTaskEnriched,
+		InputDigest:  digest,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
+		t.Fatalf("CreateTasks: %v", err)
+	}
+	if err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(embedder.requests) != 0 {
+		t.Fatalf("expected no embedding requests, got %d", len(embedder.requests))
+	}
+	if len(storage.updates) != 1 {
+		t.Fatalf("expected one copied-forward update, got %d", len(storage.updates))
+	}
+	update := storage.updates[0]
+	if update.Summary != "prior summary" {
+		t.Fatalf("expected summary copy-forward, got %q", update.Summary)
+	}
+	if len(update.ContentEmbedding) != 2 || update.ContentEmbedding[0] != 1 {
+		t.Fatalf("expected prior content embedding, got %v", update.ContentEmbedding)
+	}
+	if len(update.SummaryContextIDs) != 1 || update.SummaryContextIDs[0] != "ctx-1" {
+		t.Fatalf("expected prior summary context ids, got %v", update.SummaryContextIDs)
+	}
+	task, ok, err := ledger.GetTask(context.Background(), req.ArtifactRef, "b1", req.VersionStart)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if !ok {
+		t.Fatalf("expected current task")
+	}
+	if task.Status != core.IngestTaskEnriched {
+		t.Fatalf("expected current task enriched, got %s", task.Status)
+	}
+	if task.InputDigest != digest {
+		t.Fatalf("expected copied digest %q, got %q", digest, task.InputDigest)
 	}
 }

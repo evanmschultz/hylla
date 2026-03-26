@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ingest/poststructural"
 	"github.com/evanmschultz/hylla/internal/ports"
 	"github.com/evanmschultz/hylla/resources/llm"
 	"github.com/evanmschultz/hylla/resources/prompts"
@@ -53,6 +54,9 @@ type Request struct {
 	ArtifactRef             core.ArtifactRef             // ArtifactRef scopes the enrichment run.
 	RunID                   string                       // RunID tags this enrichment run.
 	VersionStart            int64                        // VersionStart is the snapshot to enrich.
+	BlockIDs                []string                     // BlockIDs narrows embeddings-only runs to explicit block targets when provided.
+	PackageIDs              []string                     // PackageIDs narrows embeddings-only runs to explicit package targets when provided.
+	ProjectIDs              []string                     // ProjectIDs narrows embeddings-only runs to explicit project targets when provided.
 	SummaryProvider         string                       // SummaryProvider identifies the summary vendor.
 	SummaryInterface        string                       // SummaryInterface identifies the provider interface.
 	SummaryVersion          string                       // SummaryVersion captures the model version.
@@ -91,14 +95,8 @@ func NewService(storage ports.StoragePort, ledger ports.LedgerPort, summarizer p
 	if ledger == nil {
 		return nil, fmt.Errorf("ledger port is nil")
 	}
-	if summarizer == nil {
-		return nil, fmt.Errorf("summary enrichment port is nil")
-	}
 	if embedder == nil {
 		return nil, fmt.Errorf("embedding enrichment port is nil")
-	}
-	if templates == nil {
-		return nil, fmt.Errorf("template store is nil")
 	}
 	schema := summarySchema()
 	schemaText, err := summarySchemaText(schema)
@@ -123,39 +121,23 @@ func (s *Service) CreateTasks(ctx context.Context, req CreateTasksRequest) error
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
-	if req.ArtifactRef.ArtifactID == "" || req.VersionStart == 0 {
-		return fmt.Errorf("artifact_ref or version_start is empty")
-	}
-	now := time.Now().UTC()
-	tasks := make([]core.IngestTask, 0, len(req.BlockIDs)+len(req.PackageIDs)+len(req.ProjectIDs))
-	appendTasks := func(ids []string) {
-		for _, id := range ids {
-			id = strings.TrimSpace(id)
-			if id == "" {
-				continue
-			}
-			tasks = append(tasks, core.IngestTask{
-				ArtifactRef:  req.ArtifactRef,
-				NodeDomain:   "code",
-				TargetID:     id,
-				VersionStart: req.VersionStart,
-				RunID:        req.RunID,
-				Status:       core.IngestTaskStructuralDone,
-				CreatedAt:    now,
-				UpdatedAt:    now,
-			})
-		}
-	}
-	appendTasks(req.BlockIDs)
-	appendTasks(req.PackageIDs)
-	appendTasks(req.ProjectIDs)
-	return s.ledger.CreateTasks(ctx, tasks)
+	return poststructural.SeedTasks(ctx, s.ledger, poststructural.TaskSeedRequest{
+		ArtifactRef:  req.ArtifactRef,
+		RunID:        req.RunID,
+		VersionStart: req.VersionStart,
+		BlockIDs:     req.BlockIDs,
+		PackageIDs:   req.PackageIDs,
+		ProjectIDs:   req.ProjectIDs,
+	})
 }
 
 // Run executes enrichment for pending, structural_done, or degraded tasks.
 func (s *Service) Run(ctx context.Context, req Request) error {
 	if s == nil {
 		return fmt.Errorf("service is nil")
+	}
+	if err := s.validateSummaryDependencies(); err != nil {
+		return err
 	}
 	if req.ArtifactRef.ArtifactID == "" || req.VersionStart == 0 {
 		return fmt.Errorf("artifact_ref or version_start is empty")
@@ -238,6 +220,20 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 		return err
 	}
 	s.logger.Info("enrichment run completed", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "work_items", len(workItems))
+	return nil
+}
+
+// validateSummaryDependencies verifies the dependencies required for summary-capable runs.
+func (s *Service) validateSummaryDependencies() error {
+	if s == nil {
+		return fmt.Errorf("service is nil")
+	}
+	if s.summarizer == nil {
+		return fmt.Errorf("summary enrichment port is nil")
+	}
+	if s.templates == nil {
+		return fmt.Errorf("template store is nil")
+	}
 	return nil
 }
 
@@ -627,11 +623,11 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 		return nil, err
 	}
 	task := tasks[input.ID]
-	prevTask, ok, err := s.ledger.LatestTask(ctx, req.ArtifactRef, input.ID, req.VersionStart)
+	shouldCopy, err := poststructural.ShouldCopyForward(ctx, s.ledger, req.ArtifactRef, []string{input.ID}, req.VersionStart, digest, previousSnapshot)
 	if err != nil {
 		return nil, err
 	}
-	if ok && previousSnapshot != 0 && prevTask.InputDigest == digest {
+	if shouldCopy {
 		return s.copyForwardContainer(ctx, req, item, input.ID, tasks, digest, summaryContextIDs, previousSnapshot, time.Now().UTC())
 	}
 
@@ -1314,25 +1310,17 @@ func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *work
 			return nil, fmt.Errorf("missing snapshot for %s", input.ID)
 		}
 		summaryByID[input.ID] = snap.Summary
-		update := core.EnrichmentUpdate{
-			ArtifactRef:           req.ArtifactRef,
-			ID:                    input.ID,
-			NodeType:              core.EnrichmentNodeBlock,
-			VersionStart:          req.VersionStart,
-			Summary:               snap.Summary,
-			SummaryEmbedding:      snap.SummaryEmbedding,
-			ContentEmbedding:      snap.ContentEmbedding,
-			DocstringEmbedding:    snap.DocstringEmbedding,
-			SummaryContextIDs:     summaryContextIDs,
-			DocstringAccuracy:     snap.DocstringAccuracy,
-			DocstringCompleteness: snap.DocstringCompleteness,
-			ImportantComments:     snap.ImportantComments,
-			ImportantCommentTypes: snap.ImportantCommentTypes,
-			Enriched:              true,
-			EnrichedAt:            now,
-			EnrichmentModel:       enrichmentModel(req),
-			EnrichmentRunID:       req.RunID,
-		}
+		update := poststructural.BuildCopyForwardUpdate(snap, poststructural.CopyForwardUpdateRequest{
+			ArtifactRef:       req.ArtifactRef,
+			ID:                input.ID,
+			NodeType:          core.EnrichmentNodeBlock,
+			VersionStart:      req.VersionStart,
+			RunID:             req.RunID,
+			Model:             enrichmentModel(req),
+			SummaryContextIDs: summaryContextIDs,
+			Enriched:          true,
+			EnrichedAt:        now,
+		})
 		updates = append(updates, update)
 	}
 	if err := s.writeEnrichmentWithRetry(ctx, req, updates, item.NodeType, strings.Join(item.BlockIDs, ",")); err != nil {
@@ -1359,24 +1347,17 @@ func (s *Service) copyForwardContainer(ctx context.Context, req Request, item *w
 	if !ok {
 		return nil, fmt.Errorf("missing snapshot for %s", id)
 	}
-	update := core.EnrichmentUpdate{
-		ArtifactRef:           req.ArtifactRef,
-		ID:                    id,
-		NodeType:              item.NodeType,
-		VersionStart:          req.VersionStart,
-		Summary:               snap.Summary,
-		SummaryEmbedding:      snap.SummaryEmbedding,
-		DocstringEmbedding:    snap.DocstringEmbedding,
-		SummaryContextIDs:     summaryContextIDs,
-		DocstringAccuracy:     snap.DocstringAccuracy,
-		DocstringCompleteness: snap.DocstringCompleteness,
-		ImportantComments:     snap.ImportantComments,
-		ImportantCommentTypes: snap.ImportantCommentTypes,
-		Enriched:              true,
-		EnrichedAt:            now,
-		EnrichmentModel:       enrichmentModel(req),
-		EnrichmentRunID:       req.RunID,
-	}
+	update := poststructural.BuildCopyForwardUpdate(snap, poststructural.CopyForwardUpdateRequest{
+		ArtifactRef:       req.ArtifactRef,
+		ID:                id,
+		NodeType:          item.NodeType,
+		VersionStart:      req.VersionStart,
+		RunID:             req.RunID,
+		Model:             enrichmentModel(req),
+		SummaryContextIDs: summaryContextIDs,
+		Enriched:          true,
+		EnrichedAt:        now,
+	})
 	if err := s.writeEnrichmentWithRetry(ctx, req, []core.EnrichmentUpdate{update}, item.NodeType, id); err != nil {
 		return nil, err
 	}
@@ -1411,40 +1392,19 @@ func (s *Service) logEnrichmentCompleted(req Request, item *workItem, source str
 
 // shouldCopyForward checks whether all tasks in a block group match the digest.
 func (s *Service) shouldCopyForward(ctx context.Context, blockIDs []string, tasks map[string]core.IngestTask, digest string, previousSnapshot int64) (bool, error) {
-	if previousSnapshot == 0 {
+	if len(blockIDs) == 0 {
 		return false, nil
 	}
-	for _, id := range blockIDs {
-		prev, ok, err := s.ledger.LatestTask(ctx, tasks[id].ArtifactRef, id, tasks[id].VersionStart)
-		if err != nil {
-			return false, err
-		}
-		if !ok || prev.InputDigest != digest {
-			return false, nil
-		}
+	task, ok := tasks[blockIDs[0]]
+	if !ok {
+		return false, fmt.Errorf("task not found for %s", blockIDs[0])
 	}
-	return true, nil
+	return poststructural.ShouldCopyForward(ctx, s.ledger, task.ArtifactRef, blockIDs, task.VersionStart, digest, previousSnapshot)
 }
 
 // markTasksEnriched updates ledger tasks as enriched.
 func (s *Service) markTasksEnriched(ctx context.Context, ids []string, tasks map[string]core.IngestTask, digest string, now time.Time) error {
-	for _, id := range ids {
-		task := tasks[id]
-		update := core.IngestTaskUpdate{
-			ArtifactRef:  task.ArtifactRef,
-			TargetID:     task.TargetID,
-			VersionStart: task.VersionStart,
-			Status:       core.IngestTaskEnriched,
-			Attempts:     task.Attempts + 1,
-			Error:        "",
-			InputDigest:  digest,
-			UpdatedAt:    now,
-		}
-		if err := s.ledger.UpdateTask(ctx, update); err != nil {
-			return err
-		}
-	}
-	return nil
+	return poststructural.MarkTasks(ctx, s.ledger, tasks, ids, core.IngestTaskEnriched, digest, "", now)
 }
 
 // markTasksDegraded records a degraded enrichment result without making it copy-forward eligible.
@@ -1453,23 +1413,7 @@ func (s *Service) markTasksDegraded(ctx context.Context, ids []string, tasks map
 	if cause != nil {
 		message = cause.Error()
 	}
-	for _, id := range ids {
-		task := tasks[id]
-		update := core.IngestTaskUpdate{
-			ArtifactRef:  task.ArtifactRef,
-			TargetID:     task.TargetID,
-			VersionStart: task.VersionStart,
-			Status:       core.IngestTaskDegraded,
-			Attempts:     task.Attempts + 1,
-			Error:        message,
-			InputDigest:  "",
-			UpdatedAt:    now,
-		}
-		if err := s.ledger.UpdateTask(ctx, update); err != nil {
-			return err
-		}
-	}
-	return nil
+	return poststructural.MarkTasks(ctx, s.ledger, tasks, ids, core.IngestTaskDegraded, "", message, now)
 }
 
 // markTaskFailed updates ledger task error state.

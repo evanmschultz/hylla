@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ingest/structural"
+	"github.com/evanmschultz/hylla/internal/ports"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 )
@@ -23,8 +25,8 @@ func TestResolveEnrichmentMode_Default(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveEnrichmentMode: %v", err)
 	}
-	if mode != config.Ingest.EnrichmentMode {
-		t.Fatalf("expected default mode %q, got %q", config.Ingest.EnrichmentMode, mode)
+	if mode != core.EnrichmentModeFull {
+		t.Fatalf("expected default mode %q, got %q", core.EnrichmentModeFull, mode)
 	}
 }
 
@@ -75,7 +77,7 @@ func TestShouldAllowSnapshotFallback(t *testing.T) {
 func TestUpdateRepoMetadata_EmbeddingsOnly(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
-		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}},
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, EnrichmentModels: `{"provider":"openai"}`},
 		loadRepoMetadataOK: true,
 	}
 	graph := &graphTarget{
@@ -101,6 +103,9 @@ func TestUpdateRepoMetadata_EmbeddingsOnly(t *testing.T) {
 	}
 	if storage.upsertRepoMetadata.EmbeddingModel != "embed-model" {
 		t.Fatalf("expected embedding model set")
+	}
+	if storage.upsertRepoMetadata.EnrichmentModels != "" {
+		t.Fatalf("expected stale summary provenance to be cleared, got %q", storage.upsertRepoMetadata.EnrichmentModels)
 	}
 }
 
@@ -274,6 +279,44 @@ func TestRunEmbeddingsOnly_MissingProvider(t *testing.T) {
 	err := server.runEmbeddingsOnly(context.Background(), &graphTarget{storage: &stubStorage{}}, structuralRequest(), nil, nil, nil, nil)
 	if err == nil {
 		t.Fatalf("expected missing provider error")
+	}
+}
+
+// TestRunEmbeddingsOnly_UsesSharedPostStructural verifies MCP embeddings-only mode routes through the shared post-structural helper.
+func TestRunEmbeddingsOnly_UsesSharedPostStructural(t *testing.T) {
+	original := runEmbeddingsOnlyWithSharedPostStructuralForCLI
+	defer func() {
+		runEmbeddingsOnlyWithSharedPostStructuralForCLI = original
+	}()
+	called := false
+	runEmbeddingsOnlyWithSharedPostStructuralForCLI = func(_ context.Context, _ ports.StoragePort, dgraphAddr string, _ ports.Logger, _ core.Config, req structural.Request, embeddingModel string, blockIDs, packageIDs, projectIDs []string, progress core.ProgressReporter) error {
+		called = true
+		if dgraphAddr != "localhost:9080" {
+			t.Fatalf("dgraphAddr = %q, want localhost:9080", dgraphAddr)
+		}
+		if req.ArtifactRef.ArtifactID == "" {
+			t.Fatalf("expected artifact ref to be preserved")
+		}
+		if embeddingModel == "" {
+			t.Fatalf("expected embedding model to be resolved")
+		}
+		if progress == nil {
+			t.Fatalf("expected embeddings progress reporter to be preserved")
+		}
+		if len(blockIDs) != 1 || blockIDs[0] != "block-1" {
+			t.Fatalf("blockIDs = %v, want [block-1]", blockIDs)
+		}
+		return nil
+	}
+
+	server := newTestMCPServer(&stubStorage{})
+	graph := &graphTarget{name: "local", backend: "dgraph", addr: "localhost:9080", storage: &stubStorage{}}
+	err := server.runEmbeddingsOnly(context.Background(), graph, structuralRequest(), []string{"block-1"}, nil, nil, func(_ core.ProgressUpdate) {})
+	if err != nil {
+		t.Fatalf("runEmbeddingsOnly: %v", err)
+	}
+	if !called {
+		t.Fatalf("expected MCP embeddings-only path to use shared post-structural helper")
 	}
 }
 

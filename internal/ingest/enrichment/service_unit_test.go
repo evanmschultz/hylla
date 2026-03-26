@@ -17,28 +17,41 @@ import (
 // stubStorage implements storage dependencies for enrichment unit tests.
 type stubStorage struct {
 	ports.StoragePort
-	blockInputs      map[string]core.EnrichmentInput
-	packageInputs    map[string]core.EnrichmentInput
-	projectInputs    map[string]core.EnrichmentInput
-	previousSnapshot int64
-	updates          []core.EnrichmentUpdate
-	snapshots        map[string]core.EnrichmentSnapshot
-	writeErrors      []error
-	writeCalls       int
+	blockInputs             map[string]core.EnrichmentInput
+	blockInputsBySnapshot   map[int64]map[string]core.EnrichmentInput
+	packageInputs           map[string]core.EnrichmentInput
+	packageInputsBySnapshot map[int64]map[string]core.EnrichmentInput
+	projectInputs           map[string]core.EnrichmentInput
+	projectInputsBySnapshot map[int64]map[string]core.EnrichmentInput
+	previousSnapshot        int64
+	updates                 []core.EnrichmentUpdate
+	snapshots               map[string]core.EnrichmentSnapshot
+	snapshotLookupSizes     []int
+	writeErrors             []error
+	writeCalls              int
 }
 
 // LoadBlockEnrichmentInputs returns block inputs for unit tests.
-func (s *stubStorage) LoadBlockEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
+func (s *stubStorage) LoadBlockEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, snapshot int64) (map[string]core.EnrichmentInput, error) {
+	if inputs, ok := s.blockInputsBySnapshot[snapshot]; ok {
+		return inputs, nil
+	}
 	return s.blockInputs, nil
 }
 
 // LoadPackageEnrichmentInputs returns package inputs for unit tests.
-func (s *stubStorage) LoadPackageEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
+func (s *stubStorage) LoadPackageEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, snapshot int64) (map[string]core.EnrichmentInput, error) {
+	if inputs, ok := s.packageInputsBySnapshot[snapshot]; ok {
+		return inputs, nil
+	}
 	return s.packageInputs, nil
 }
 
 // LoadProjectEnrichmentInputs returns project inputs for unit tests.
-func (s *stubStorage) LoadProjectEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
+func (s *stubStorage) LoadProjectEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, snapshot int64) (map[string]core.EnrichmentInput, error) {
+	if inputs, ok := s.projectInputsBySnapshot[snapshot]; ok {
+		return inputs, nil
+	}
 	return s.projectInputs, nil
 }
 
@@ -63,6 +76,7 @@ func (s *stubStorage) WriteEnrichment(_ context.Context, updates []core.Enrichme
 
 // LookupEnrichmentSnapshots returns configured snapshots for unit tests.
 func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.ArtifactRef, ids []string, _ int64, _ core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error) {
+	s.snapshotLookupSizes = append(s.snapshotLookupSizes, len(ids))
 	results := make(map[string]core.EnrichmentSnapshot, len(ids))
 	for _, id := range ids {
 		if snap, ok := s.snapshots[id]; ok {
@@ -598,6 +612,294 @@ func TestService_Run_RetriesDegradedTasks(t *testing.T) {
 	}
 	if task.InputDigest == "" {
 		t.Fatalf("expected retry to record input digest")
+	}
+}
+
+// TestService_RunEmbeddingsOnly_CopyForwardsUnchangedNodes verifies embeddings-only runs reuse prior snapshots when the embeddable text is unchanged.
+func TestService_RunEmbeddingsOnly_CopyForwardsUnchangedNodes(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(2)
+	storage := &stubStorage{
+		blockInputsBySnapshot: map[int64]map[string]core.EnrichmentInput{
+			1: {
+				"block": {
+					ID:        "block",
+					NodeType:  core.EnrichmentNodeBlock,
+					BlockKind: core.BlockKindFunc,
+					Content:   "func Hello() {}",
+					Docstring: "Hello doc.",
+				},
+			},
+			2: {
+				"block": {
+					ID:        "block",
+					NodeType:  core.EnrichmentNodeBlock,
+					BlockKind: core.BlockKindFunc,
+					Content:   "func Hello() {}",
+					Docstring: "Hello doc.",
+				},
+			},
+		},
+		previousSnapshot: 1,
+		snapshots: map[string]core.EnrichmentSnapshot{
+			"block": {
+				ID:                 "block",
+				Summary:            "previous summary",
+				ContentEmbedding:   []float32{1, 2},
+				DocstringEmbedding: []float32{3, 4},
+				SummaryContextIDs:  []string{"ctx"},
+				Enriched:           true,
+			},
+		},
+	}
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  ref,
+		NodeDomain:   "code",
+		TargetID:     "block",
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskStructuralDone,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+	recorder := &recordingEnricher{}
+	service := newUnitService(t, storage, ledger)
+	service.embedder = recorder
+	req := Request{
+		ArtifactRef:      ref,
+		RunID:            "run-1",
+		VersionStart:     versionStart,
+		SummaryProvider:  "openai",
+		SummaryInterface: "unit",
+		SummaryModel:     "text-embedding-3-small",
+		SummaryVersion:   "v1",
+		EmbeddingModel:   "text-embedding-3-small",
+		Timeout:          5 * time.Second,
+	}
+
+	if err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
+		t.Fatalf("run embeddings only: %v", err)
+	}
+	if len(recorder.requests) != 0 {
+		t.Fatalf("expected copy-forward without embed calls, got %d requests", len(recorder.requests))
+	}
+	if len(storage.updates) != 1 {
+		t.Fatalf("expected one copied-forward update, got %d", len(storage.updates))
+	}
+	update := storage.updates[0]
+	if update.Summary != "previous summary" {
+		t.Fatalf("expected prior summary to copy forward, got %q", update.Summary)
+	}
+	if len(update.SummaryContextIDs) != 1 || update.SummaryContextIDs[0] != "ctx" {
+		t.Fatalf("expected prior summary context IDs to be preserved, got %v", update.SummaryContextIDs)
+	}
+	if ledger.tasks["block"].Status != core.IngestTaskEnriched {
+		t.Fatalf("expected task to be marked enriched, got %s", ledger.tasks["block"].Status)
+	}
+}
+
+// TestService_RunEmbeddingsOnly_ReembedsChangedNodes verifies embeddings-only runs only regenerate embeddings for changed inputs.
+func TestService_RunEmbeddingsOnly_ReembedsChangedNodes(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(2)
+	storage := &stubStorage{
+		blockInputsBySnapshot: map[int64]map[string]core.EnrichmentInput{
+			1: {
+				"block": {
+					ID:        "block",
+					NodeType:  core.EnrichmentNodeBlock,
+					BlockKind: core.BlockKindFunc,
+					Content:   "func Hello() {}",
+					Docstring: "Hello doc.",
+				},
+			},
+			2: {
+				"block": {
+					ID:        "block",
+					NodeType:  core.EnrichmentNodeBlock,
+					BlockKind: core.BlockKindFunc,
+					Content:   "func Hello(name string) {}",
+					Docstring: "Hello doc.",
+				},
+			},
+		},
+		previousSnapshot: 1,
+		snapshots: map[string]core.EnrichmentSnapshot{
+			"block": {
+				ID:               "block",
+				Summary:          "stale summary",
+				SummaryEmbedding: []float32{9, 9},
+			},
+		},
+	}
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  ref,
+		NodeDomain:   "code",
+		TargetID:     "block",
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskStructuralDone,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+	recorder := &recordingEnricher{}
+	service := newUnitService(t, storage, ledger)
+	service.embedder = recorder
+	req := Request{
+		ArtifactRef:      ref,
+		RunID:            "run-1",
+		VersionStart:     versionStart,
+		SummaryProvider:  "openai",
+		SummaryInterface: "unit",
+		SummaryModel:     "text-embedding-3-small",
+		SummaryVersion:   "v1",
+		EmbeddingModel:   "text-embedding-3-small",
+		Timeout:          5 * time.Second,
+	}
+
+	if err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
+		t.Fatalf("run embeddings only: %v", err)
+	}
+	if len(recorder.requests) != 1 {
+		t.Fatalf("expected one embed request, got %d", len(recorder.requests))
+	}
+	if len(storage.updates) != 1 {
+		t.Fatalf("expected one fresh update, got %d", len(storage.updates))
+	}
+	update := storage.updates[0]
+	if update.Summary != "" {
+		t.Fatalf("expected stale summary to be cleared, got %q", update.Summary)
+	}
+	if update.SummaryEmbedding != nil {
+		t.Fatalf("expected summary embedding to be cleared, got %v", update.SummaryEmbedding)
+	}
+	if len(update.ContentEmbedding) == 0 {
+		t.Fatalf("expected regenerated content embedding")
+	}
+	if ledger.tasks["block"].Status != core.IngestTaskEnriched {
+		t.Fatalf("expected task to be marked enriched, got %s", ledger.tasks["block"].Status)
+	}
+	if ledger.tasks["block"].InputDigest == "" {
+		t.Fatalf("expected embeddings-only digest to be recorded")
+	}
+}
+
+// TestService_RunEmbeddingsOnly_SelectedIDsIgnoreStaleTasks verifies explicit target IDs prevent stale runnable tasks from being completed accidentally.
+func TestService_RunEmbeddingsOnly_SelectedIDsIgnoreStaleTasks(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(2)
+	storage := &stubStorage{
+		blockInputsBySnapshot: map[int64]map[string]core.EnrichmentInput{
+			2: {
+				"selected": {
+					ID:        "selected",
+					NodeType:  core.EnrichmentNodeBlock,
+					BlockKind: core.BlockKindFunc,
+					Content:   "func Selected() {}",
+				},
+				"stale": {
+					ID:        "stale",
+					NodeType:  core.EnrichmentNodeBlock,
+					BlockKind: core.BlockKindFunc,
+					Content:   "func Stale() {}",
+				},
+			},
+		},
+	}
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{
+		{
+			ArtifactRef:  ref,
+			NodeDomain:   "code",
+			TargetID:     "selected",
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+		{
+			ArtifactRef:  ref,
+			NodeDomain:   "code",
+			TargetID:     "stale",
+			VersionStart: versionStart,
+			RunID:        "old-run",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+	}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+	recorder := &recordingEnricher{}
+	service := newUnitService(t, storage, ledger)
+	service.embedder = recorder
+	req := Request{
+		ArtifactRef:    ref,
+		RunID:          "run-1",
+		VersionStart:   versionStart,
+		BlockIDs:       []string{"selected"},
+		SummaryModel:   "text-embedding-3-small",
+		EmbeddingModel: "text-embedding-3-small",
+		Timeout:        5 * time.Second,
+	}
+
+	if err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
+		t.Fatalf("run embeddings only: %v", err)
+	}
+	if len(storage.updates) != 1 || storage.updates[0].ID != "selected" {
+		t.Fatalf("expected only selected target to update, got %#v", storage.updates)
+	}
+	if ledger.tasks["selected"].Status != core.IngestTaskEnriched {
+		t.Fatalf("expected selected task to complete, got %s", ledger.tasks["selected"].Status)
+	}
+	if ledger.tasks["stale"].Status != core.IngestTaskStructuralDone {
+		t.Fatalf("expected stale task to remain untouched, got %s", ledger.tasks["stale"].Status)
+	}
+}
+
+// TestService_LoadSnapshotsChunked verifies embeddings-only snapshot reuse batches lookups below the configured limit.
+func TestService_LoadSnapshotsChunked(t *testing.T) {
+	t.Parallel()
+
+	storage := &stubStorage{snapshots: map[string]core.EnrichmentSnapshot{}}
+	service := newUnitService(t, storage, &stubLedger{})
+	ids := make([]string, 0, embeddingsOnlySnapshotLookupBatchSize+7)
+	for i := 0; i < embeddingsOnlySnapshotLookupBatchSize+7; i++ {
+		id := fmt.Sprintf("block-%03d", i)
+		ids = append(ids, id)
+		storage.snapshots[id] = core.EnrichmentSnapshot{ID: id}
+	}
+
+	snapshots, err := service.loadSnapshotsChunked(context.Background(), core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}, ids, 1, core.EnrichmentNodeBlock)
+	if err != nil {
+		t.Fatalf("loadSnapshotsChunked: %v", err)
+	}
+	if len(snapshots) != len(ids) {
+		t.Fatalf("expected %d snapshots, got %d", len(ids), len(snapshots))
+	}
+	if len(storage.snapshotLookupSizes) < 2 {
+		t.Fatalf("expected multiple snapshot lookup calls, got %v", storage.snapshotLookupSizes)
+	}
+	for _, size := range storage.snapshotLookupSizes {
+		if size > embeddingsOnlySnapshotLookupBatchSize {
+			t.Fatalf("lookup batch size %d exceeded limit %d", size, embeddingsOnlySnapshotLookupBatchSize)
+		}
 	}
 }
 

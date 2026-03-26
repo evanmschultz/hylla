@@ -14,7 +14,6 @@ import (
 	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ingest/activation"
-	"github.com/evanmschultz/hylla/internal/ingest/embeddings"
 	"github.com/evanmschultz/hylla/internal/ingest/enrichment"
 	"github.com/evanmschultz/hylla/internal/ingest/structural"
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -759,11 +758,8 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 }
 
 // resolveEnrichmentMode validates enrichment_mode overrides.
-func resolveEnrichmentMode(value string, config core.Config) (string, error) {
+func resolveEnrichmentMode(value string, _ core.Config) (string, error) {
 	mode := strings.TrimSpace(value)
-	if mode == "" {
-		mode = strings.TrimSpace(config.Ingest.EnrichmentMode)
-	}
 	if mode == "" {
 		mode = core.EnrichmentModeFull
 	}
@@ -782,37 +778,7 @@ func shouldAllowSnapshotFallback(plan structuralPlan, bootstrapApplied bool) boo
 
 // runEmbeddingsOnly executes the embedding-only pipeline.
 func (s *mcpServer) runEmbeddingsOnly(ctx context.Context, graph *graphTarget, req structural.Request, blockIDs, packageIDs, projectIDs []string, progress core.ProgressReporter) error {
-	factory := newProviderFactory(s.logger, s.config)
-	embeddingRef, err := resolveEmbeddingProviderRef(s.config)
-	if err != nil {
-		return err
-	}
-	embedder, err := factory.buildEmbeddingProvider(embeddingRef)
-	if err != nil {
-		return err
-	}
-	service, err := embeddings.NewService(graph.storage, embedder, s.logger)
-	if err != nil {
-		return err
-	}
-	return service.Run(ctx, embeddings.Request{
-		ArtifactRef:             req.ArtifactRef,
-		RunID:                   req.RunID,
-		VersionStart:            req.Version.Start,
-		BlockIDs:                blockIDs,
-		PackageIDs:              packageIDs,
-		ProjectIDs:              projectIDs,
-		EmbeddingModel:          resolveEmbeddingModel(inspectOptions{}, s.config),
-		EmbeddingDimensions:     s.config.Embedding.Dimensions,
-		EmbeddingRetryMax:       s.config.Embedding.RetryMax,
-		EmbeddingBudgetCalls:    s.config.Embedding.BudgetCalls,
-		EmbeddingBudgetInputs:   s.config.Embedding.BudgetInputs,
-		EmbeddingMaxInputTokens: s.config.Embedding.MaxInputTokens,
-		EmbeddingChunkTokens:    s.config.Embedding.ChunkTokens,
-		EmbeddingOversizePolicy: s.config.Embedding.OversizePolicy,
-		Timeout:                 s.config.Embedding.Timeout,
-		Progress:                progress,
-	})
+	return runEmbeddingsOnlyWithSharedPostStructuralForCLI(ctx, graph.storage, graph.addr, s.logger, s.config, req, resolveEmbeddingModel(inspectOptions{}, s.config), blockIDs, packageIDs, projectIDs, progress)
 }
 
 // runFullEnrichment executes the full enrichment pipeline.

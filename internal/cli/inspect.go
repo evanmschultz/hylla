@@ -23,7 +23,6 @@ import (
 	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ingest/activation"
-	"github.com/evanmschultz/hylla/internal/ingest/embeddings"
 	"github.com/evanmschultz/hylla/internal/ingest/enrichment"
 	"github.com/evanmschultz/hylla/internal/ingest/structural"
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -279,7 +278,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if err := ensureCleanWorktree(ctx, repoRoot); err != nil {
 		return err
 	}
-	mode, err := resolveEnrichmentMode(options.EnrichmentMode, r.config)
+	mode, err := resolveInspectEnrichmentMode(options.EnrichmentMode, r.config)
 	if err != nil {
 		return err
 	}
@@ -722,6 +721,23 @@ func parseInspectArgs(args []string) (inspectOptions, error) {
 		return inspectOptions{}, err
 	}
 	return options, nil
+}
+
+// resolveInspectEnrichmentMode resolves inspect-mode defaults while preserving explicit overrides.
+func resolveInspectEnrichmentMode(value string, config core.Config) (string, error) {
+	mode := strings.TrimSpace(value)
+	if mode == "" {
+		mode = strings.TrimSpace(config.Ingest.EnrichmentMode)
+	}
+	if mode == "" {
+		mode = core.EnrichmentModeEmbeddingsOnly
+	}
+	switch mode {
+	case core.EnrichmentModeStructuralOnly, core.EnrichmentModeEmbeddingsOnly, core.EnrichmentModeFull:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("invalid enrichment_mode %q", mode)
+	}
 }
 
 // resolveRepoRoot locates the module or repo root for the provided path.
@@ -1268,15 +1284,6 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	}
 
 	factory := newProviderFactory(logger, r.config)
-	embeddingRef, err := resolveEmbeddingProviderRef(r.config)
-	if err != nil {
-		return err
-	}
-	embedder, err := factory.buildEmbeddingProvider(embeddingRef)
-	if err != nil {
-		return err
-	}
-
 	embeddingModel := resolveEmbeddingModel(options, r.config)
 	enrichmentStart := time.Now().UTC()
 	if _, err := updateRepoEnrichmentMetadata(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
@@ -1294,28 +1301,8 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	var modelMeta *core.EnrichmentModel
 	switch strings.TrimSpace(mode) {
 	case core.EnrichmentModeEmbeddingsOnly:
-		service, err := embeddings.NewService(storage, embedder, logger)
-		if err != nil {
-			return fmt.Errorf("embeddings service: %w", err)
-		}
 		logger.Info("running inspect embeddings", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID)
-		if err := service.Run(ctx, embeddings.Request{
-			ArtifactRef:             req.ArtifactRef,
-			RunID:                   req.RunID,
-			VersionStart:            req.Version.Start,
-			BlockIDs:                blockIDs,
-			PackageIDs:              packageIDs,
-			ProjectIDs:              projectIDs,
-			EmbeddingModel:          embeddingModel,
-			EmbeddingDimensions:     r.config.Embedding.Dimensions,
-			EmbeddingRetryMax:       r.config.Embedding.RetryMax,
-			EmbeddingBudgetCalls:    r.config.Embedding.BudgetCalls,
-			EmbeddingBudgetInputs:   r.config.Embedding.BudgetInputs,
-			EmbeddingMaxInputTokens: r.config.Embedding.MaxInputTokens,
-			EmbeddingChunkTokens:    r.config.Embedding.ChunkTokens,
-			EmbeddingOversizePolicy: r.config.Embedding.OversizePolicy,
-			Timeout:                 resolveTimeout(r.config),
-		}); err != nil {
+		if err := runEmbeddingsOnlyWithSharedPostStructuralForCLI(ctx, storage, target.Addr, logger, r.config, req, embeddingModel, blockIDs, packageIDs, projectIDs, nil); err != nil {
 			r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
 				Mode:           mode,
 				Status:         core.EnrichmentStatusFailed,
@@ -1327,6 +1314,14 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 			return err
 		}
 	case core.EnrichmentModeFull:
+		embeddingRef, err := resolveEmbeddingProviderRef(r.config)
+		if err != nil {
+			return err
+		}
+		embedder, err := factory.buildEmbeddingProvider(embeddingRef)
+		if err != nil {
+			return err
+		}
 		summaryRef, err := resolveSummaryProviderRef(options, r.config)
 		if err != nil {
 			return err

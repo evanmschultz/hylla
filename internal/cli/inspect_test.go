@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ingest/enrichment"
+	"github.com/evanmschultz/hylla/internal/ingest/structural"
+	"github.com/evanmschultz/hylla/internal/ports"
 )
 
 // TestParseInspectArgs_Defaults verifies default inspect options.
@@ -38,6 +41,19 @@ func TestParseInspectArgs_Defaults(t *testing.T) {
 	}
 	if opts.DgraphAddr != "" {
 		t.Fatalf("expected empty dgraph addr, got %q", opts.DgraphAddr)
+	}
+}
+
+// TestResolveInspectEnrichmentMode_Default verifies inspect defaults to embeddings-only.
+func TestResolveInspectEnrichmentMode_Default(t *testing.T) {
+	t.Parallel()
+
+	mode, err := resolveInspectEnrichmentMode("", core.DefaultConfig())
+	if err != nil {
+		t.Fatalf("resolveInspectEnrichmentMode: %v", err)
+	}
+	if mode != core.EnrichmentModeEmbeddingsOnly {
+		t.Fatalf("expected inspect default mode %q, got %q", core.EnrichmentModeEmbeddingsOnly, mode)
 	}
 }
 
@@ -1330,6 +1346,139 @@ func TestRunInspectEnrichment_NilRunner(t *testing.T) {
 	}
 }
 
+// TestEmbeddingsOnlySummaryDegradePort_CopyForwardSkipsEmbedder verifies the shared scheduler can reuse unchanged embeddings without new embedding calls when embeddings-only mode supplies the degrade adapter.
+func TestEmbeddingsOnlySummaryDegradePort_CopyForwardSkipsEmbedder(t *testing.T) {
+	t.Parallel()
+
+	const blockID = "example.com/repo/Run"
+	repoRef := core.ArtifactRef{ArtifactID: "example.com/repo", Branch: "main"}
+	input := core.EnrichmentInput{
+		ID:        blockID,
+		NodeType:  core.EnrichmentNodeBlock,
+		BlockKind: core.BlockKindFunc,
+		SCCID:     "scc-1",
+		Content:   "func Run() {}",
+		Docstring: "Run executes the repo.",
+	}
+	digest, err := enrichment.InputDigest(core.EnrichmentNodeBlock, input.BlockKind, string(input.BlockKind), input.Content, input.Docstring, nil, nil)
+	if err != nil {
+		t.Fatalf("InputDigest: %v", err)
+	}
+	storage := &stubStorage{
+		previousSnapshot: 1,
+		loadBlockEnrichmentInputs: map[string]core.EnrichmentInput{
+			blockID: input,
+		},
+		lookupEnrichmentSnapshots: map[string]core.EnrichmentSnapshot{
+			blockID: {
+				ID:                    blockID,
+				Summary:               "existing summary",
+				SummaryEmbedding:      []float32{1},
+				ContentEmbedding:      []float32{2},
+				DocstringEmbedding:    []float32{3},
+				DocstringAccuracy:     core.DocstringAccuracyAccurate,
+				DocstringCompleteness: core.DocstringCompletenessComplete,
+				Enriched:              true,
+			},
+		},
+		ledgerLatestTask: core.IngestTask{
+			ArtifactRef:  repoRef,
+			TargetID:     blockID,
+			VersionStart: 1,
+			InputDigest:  digest,
+		},
+		ledgerLatestTaskOK: true,
+	}
+	embedder := &recordingEnrichmentPort{
+		embedResult: core.EmbeddingResult{Vectors: [][]float32{{9}, {8}}},
+	}
+	service, err := enrichment.NewService(storage, storage, nil, embedder, nil, &stubLogger{})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	req := enrichment.Request{
+		ArtifactRef:             repoRef,
+		RunID:                   "run-1",
+		VersionStart:            2,
+		SummaryProvider:         "openai",
+		SummaryInterface:        "fantasy",
+		SummaryVersion:          "test",
+		SummaryModel:            "gpt-4o-mini-2024-07-18",
+		EmbeddingModel:          "text-embedding-3-small",
+		EmbeddingDimensions:     3,
+		EmbeddingRetryMax:       0,
+		EmbeddingBudgetCalls:    10,
+		EmbeddingBudgetInputs:   10,
+		EmbeddingMaxInputTokens: 8192,
+		EmbeddingChunkTokens:    2048,
+		EmbeddingOversizePolicy: core.EmbeddingOversizePolicyChunkAverage,
+	}
+	if err := service.CreateTasks(context.Background(), enrichment.CreateTasksRequest{
+		ArtifactRef:  repoRef,
+		RunID:        req.RunID,
+		VersionStart: req.VersionStart,
+		BlockIDs:     []string{blockID},
+	}); err != nil {
+		t.Fatalf("CreateTasks: %v", err)
+	}
+	if err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
+		t.Fatalf("RunEmbeddingsOnly: %v", err)
+	}
+	if embedder.embedCalls != 0 {
+		t.Fatalf("expected unchanged embeddings-only run to avoid fresh embedding calls, got %d", embedder.embedCalls)
+	}
+	if len(storage.writeEnrichmentUpdates) != 1 {
+		t.Fatalf("expected one copy-forward update, got %d", len(storage.writeEnrichmentUpdates))
+	}
+	update := storage.writeEnrichmentUpdates[0]
+	if update.Summary != "existing summary" {
+		t.Fatalf("summary = %q, want existing summary", update.Summary)
+	}
+	if len(update.ContentEmbedding) != 1 || update.ContentEmbedding[0] != 2 {
+		t.Fatalf("content embedding = %#v, want prior snapshot embedding", update.ContentEmbedding)
+	}
+	if len(update.DocstringEmbedding) != 1 || update.DocstringEmbedding[0] != 3 {
+		t.Fatalf("docstring embedding = %#v, want prior snapshot embedding", update.DocstringEmbedding)
+	}
+}
+
+// TestRunInspectEnrichment_EmbeddingsOnlyUsesSharedPostStructural verifies inspect embeddings-only mode routes through the shared post-structural helper.
+func TestRunInspectEnrichment_EmbeddingsOnlyUsesSharedPostStructural(t *testing.T) {
+	original := runEmbeddingsOnlyWithSharedPostStructuralForCLI
+	defer func() {
+		runEmbeddingsOnlyWithSharedPostStructuralForCLI = original
+	}()
+	called := false
+	runEmbeddingsOnlyWithSharedPostStructuralForCLI = func(_ context.Context, _ ports.StoragePort, dgraphAddr string, _ ports.Logger, _ core.Config, req structural.Request, embeddingModel string, blockIDs, packageIDs, projectIDs []string, _ core.ProgressReporter) error {
+		called = true
+		if dgraphAddr != "localhost:9080" {
+			t.Fatalf("dgraphAddr = %q, want localhost:9080", dgraphAddr)
+		}
+		if embeddingModel == "" {
+			t.Fatalf("expected embedding model to be resolved")
+		}
+		if req.ArtifactRef.ArtifactID == "" {
+			t.Fatalf("expected artifact ref to be preserved")
+		}
+		if len(blockIDs) != 0 || len(packageIDs) != 0 || len(projectIDs) != 0 {
+			t.Fatalf("expected empty IDs for empty batch, got %v %v %v", blockIDs, packageIDs, projectIDs)
+		}
+		return nil
+	}
+
+	config := core.DefaultConfig()
+	config.Dgraph.Addr = "localhost:9080"
+	storage := &stubStorage{}
+	runner := &Runner{logger: &stubLogger{}, storage: storage, config: config}
+	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, storage, false, false, runner.logger, core.EnrichmentModeEmbeddingsOnly)
+	if err != nil {
+		t.Fatalf("runInspectEnrichment: %v", err)
+	}
+	if !called {
+		t.Fatalf("expected embeddings-only inspect path to use shared post-structural helper")
+	}
+}
+
 // TestRunInspectEnrichment_InvalidSummaryProvider verifies summary provider errors surface.
 func TestRunInspectEnrichment_InvalidSummaryProvider(t *testing.T) {
 	config := core.DefaultConfig()
@@ -1382,6 +1531,23 @@ func TestResolveSummaryModel_Overrides(t *testing.T) {
 	if model := resolveSummaryModel(inspectOptions{}, config); model != "custom-model" {
 		t.Fatalf("expected config model, got %q", model)
 	}
+}
+
+// recordingEnrichmentPort captures embed invocations for post-structural tests.
+type recordingEnrichmentPort struct {
+	embedCalls  int
+	embedResult core.EmbeddingResult
+}
+
+// Summarize rejects unexpected summary calls for the recording port.
+func (p *recordingEnrichmentPort) Summarize(_ context.Context, _ core.SummaryRequest) (core.SummaryResult, error) {
+	return core.SummaryResult{}, fmt.Errorf("recording enrichment port does not summarize")
+}
+
+// Embed records one embedding call and returns the configured result.
+func (p *recordingEnrichmentPort) Embed(_ context.Context, _ core.EmbeddingRequest) (core.EmbeddingResult, error) {
+	p.embedCalls++
+	return p.embedResult, nil
 }
 
 // TestResolveEmbeddingModel_Overrides verifies embedding model resolution precedence.

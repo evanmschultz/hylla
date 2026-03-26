@@ -237,3 +237,36 @@ func TestResolveUpdateTargetCommit_AnnotatedTagPeelsCommit(t *testing.T) {
 		t.Fatalf("targetCommit = %q, want %q", targetCommit, commit)
 	}
 }
+
+// TestExecuteArtifactUpdatePlan_PreservesEmbeddingsOnlyMode verifies update execution keeps embeddings-only mode when routing through inspect.
+func TestExecuteArtifactUpdatePlan_PreservesEmbeddingsOnlyMode(t *testing.T) {
+	original := runInspectWithOptionsForUpdate
+	defer func() {
+		runInspectWithOptionsForUpdate = original
+	}()
+	var captured inspectOptions
+	runInspectWithOptionsForUpdate = func(_ *Runner, _ context.Context, options inspectOptions) error {
+		captured = options
+		return nil
+	}
+
+	runner := &Runner{}
+	err := runner.executeArtifactUpdatePlan(context.Background(), updateOptions{GraphRef: "graph-a", DgraphAddr: "localhost:9191"}, artifactUpdatePlan{
+		Metadata: core.ArtifactMetadata{
+			ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"},
+			SourceURL:   "https://github.com/acme/project.git",
+		},
+		ActionClass:    updatepkg.ActionStructuralEmbeddingsUpdate,
+		RequestedRef:   "v1.2.3",
+		EnrichmentMode: core.EnrichmentModeEmbeddingsOnly,
+	})
+	if err != nil {
+		t.Fatalf("executeArtifactUpdatePlan: %v", err)
+	}
+	if captured.EnrichmentMode != core.EnrichmentModeEmbeddingsOnly {
+		t.Fatalf("EnrichmentMode = %q, want embeddings_only", captured.EnrichmentMode)
+	}
+	if captured.GraphRef != "graph-a" || captured.DgraphAddr != "localhost:9191" {
+		t.Fatalf("unexpected graph routing options: %+v", captured)
+	}
+}

@@ -53,11 +53,23 @@ type stubStorage struct {
 	// writeStructuralBatch records the last structural batch written during a test.
 	writeStructuralBatch core.StructuralBatch
 	// writeStructuralErr overrides WriteStructural failures.
-	writeStructuralErr    error
+	writeStructuralErr error
+	// writeEnrichmentUpdates records the last enrichment updates written during a test.
+	writeEnrichmentUpdates []core.EnrichmentUpdate
+	// writeEnrichmentErr overrides WriteEnrichment failures.
+	writeEnrichmentErr    error
 	upsertRepoMetadata    core.ArtifactMetadata
 	upsertRepoMetadataErr error
 	previousSnapshot      int64
 	previousSnapshotErr   error
+	// loadBlockEnrichmentInputs returns block enrichment inputs keyed by node ID.
+	loadBlockEnrichmentInputs map[string]core.EnrichmentInput
+	// loadPackageEnrichmentInputs returns package enrichment inputs keyed by node ID.
+	loadPackageEnrichmentInputs map[string]core.EnrichmentInput
+	// loadProjectEnrichmentInputs returns project enrichment inputs keyed by node ID.
+	loadProjectEnrichmentInputs map[string]core.EnrichmentInput
+	// lookupEnrichmentSnapshots returns prior enrichment snapshots keyed by node ID.
+	lookupEnrichmentSnapshots map[string]core.EnrichmentSnapshot
 	// ledgerTasks holds tasks returned by ListTasks.
 	ledgerTasks []core.IngestTask
 	// ledgerListErr overrides ListTasks errors.
@@ -74,6 +86,8 @@ type stubStorage struct {
 	ledgerLatestTaskOK bool
 	// ledgerLatestTaskErr overrides LatestTask errors.
 	ledgerLatestTaskErr error
+	// ledgerTaskUpdates records task update mutations for tests.
+	ledgerTaskUpdates []core.IngestTaskUpdate
 	// copyBranchCalls records CopyBranch invocations.
 	copyBranchCalls []copyBranchCall
 	// copyBranchErr overrides CopyBranch failures.
@@ -237,29 +251,42 @@ func (s *stubStorage) CloseFilePathsDefinition(_ context.Context, _ core.Artifac
 	return nil
 }
 
-// WriteEnrichment is a no-op for tests.
-func (s *stubStorage) WriteEnrichment(_ context.Context, _ []core.EnrichmentUpdate) error {
-	return nil
+// WriteEnrichment records enrichment writes for tests.
+func (s *stubStorage) WriteEnrichment(_ context.Context, updates []core.EnrichmentUpdate) error {
+	s.writeEnrichmentUpdates = append([]core.EnrichmentUpdate(nil), updates...)
+	return s.writeEnrichmentErr
 }
 
-// LoadBlockEnrichmentInputs returns an empty result for tests.
-func (s *stubStorage) LoadBlockEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
-	return map[string]core.EnrichmentInput{}, nil
+// LoadBlockEnrichmentInputs returns configured block inputs for tests.
+func (s *stubStorage) LoadBlockEnrichmentInputs(_ context.Context, _ core.ArtifactRef, ids []string, _ int64) (map[string]core.EnrichmentInput, error) {
+	if len(s.loadBlockEnrichmentInputs) == 0 {
+		return map[string]core.EnrichmentInput{}, nil
+	}
+	return filterEnrichmentInputs(s.loadBlockEnrichmentInputs, ids), nil
 }
 
-// LoadPackageEnrichmentInputs returns an empty result for tests.
-func (s *stubStorage) LoadPackageEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
-	return map[string]core.EnrichmentInput{}, nil
+// LoadPackageEnrichmentInputs returns configured package inputs for tests.
+func (s *stubStorage) LoadPackageEnrichmentInputs(_ context.Context, _ core.ArtifactRef, ids []string, _ int64) (map[string]core.EnrichmentInput, error) {
+	if len(s.loadPackageEnrichmentInputs) == 0 {
+		return map[string]core.EnrichmentInput{}, nil
+	}
+	return filterEnrichmentInputs(s.loadPackageEnrichmentInputs, ids), nil
 }
 
-// LoadProjectEnrichmentInputs returns an empty result for tests.
-func (s *stubStorage) LoadProjectEnrichmentInputs(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) (map[string]core.EnrichmentInput, error) {
-	return map[string]core.EnrichmentInput{}, nil
+// LoadProjectEnrichmentInputs returns configured project inputs for tests.
+func (s *stubStorage) LoadProjectEnrichmentInputs(_ context.Context, _ core.ArtifactRef, ids []string, _ int64) (map[string]core.EnrichmentInput, error) {
+	if len(s.loadProjectEnrichmentInputs) == 0 {
+		return map[string]core.EnrichmentInput{}, nil
+	}
+	return filterEnrichmentInputs(s.loadProjectEnrichmentInputs, ids), nil
 }
 
-// LookupEnrichmentSnapshots returns an empty result for tests.
-func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error) {
-	return map[string]core.EnrichmentSnapshot{}, nil
+// LookupEnrichmentSnapshots returns configured prior enrichment snapshots for tests.
+func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.ArtifactRef, ids []string, _ int64, _ core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error) {
+	if len(s.lookupEnrichmentSnapshots) == 0 {
+		return map[string]core.EnrichmentSnapshot{}, nil
+	}
+	return filterEnrichmentSnapshots(s.lookupEnrichmentSnapshots, ids), nil
 }
 
 // LoadArtifactMetadata returns configured metadata for tests.
@@ -378,7 +405,8 @@ func (s *stubStorage) CreateTasks(_ context.Context, tasks []core.IngestTask) er
 }
 
 // UpdateTask is a no-op for ledger tests.
-func (s *stubStorage) UpdateTask(_ context.Context, _ core.IngestTaskUpdate) error {
+func (s *stubStorage) UpdateTask(_ context.Context, update core.IngestTaskUpdate) error {
+	s.ledgerTaskUpdates = append(s.ledgerTaskUpdates, update)
 	return nil
 }
 
@@ -407,4 +435,26 @@ func (s *stubStorage) LatestTask(_ context.Context, _ core.ArtifactRef, _ string
 		return core.IngestTask{}, false, s.ledgerLatestTaskErr
 	}
 	return s.ledgerLatestTask, s.ledgerLatestTaskOK, nil
+}
+
+// filterEnrichmentInputs selects configured enrichment inputs by ID while preserving map shape.
+func filterEnrichmentInputs(all map[string]core.EnrichmentInput, ids []string) map[string]core.EnrichmentInput {
+	filtered := make(map[string]core.EnrichmentInput, len(ids))
+	for _, id := range ids {
+		if input, ok := all[id]; ok {
+			filtered[id] = input
+		}
+	}
+	return filtered
+}
+
+// filterEnrichmentSnapshots selects configured enrichment snapshots by ID while preserving map shape.
+func filterEnrichmentSnapshots(all map[string]core.EnrichmentSnapshot, ids []string) map[string]core.EnrichmentSnapshot {
+	filtered := make(map[string]core.EnrichmentSnapshot, len(ids))
+	for _, id := range ids {
+		if snapshot, ok := all[id]; ok {
+			filtered[id] = snapshot
+		}
+	}
+	return filtered
 }
