@@ -1296,6 +1296,65 @@ func TestModal_ProcessLogsFilterKeys(t *testing.T) {
 	}
 }
 
+// TestModal_ExplorerSettingsKeys verifies explorer settings use space to keep toggling and enter to apply/close.
+func TestModal_ExplorerSettingsKeys(t *testing.T) {
+	t.Parallel()
+
+	modal := newMenuModalWithSelection(
+		"Explorer settings",
+		[]string{"Switch graph scope and search mode without leaving the workspace."},
+		[]modalOption{
+			{Label: "Search mode: keyword", Value: "explorer-settings:toggle:search-mode"},
+			{Label: "Graph scope: local", Value: "explorer-settings:toggle:graph-scope"},
+			{Label: "Done", Value: "explorer-settings:done"},
+		},
+		modalIDExplorerSettings,
+		1,
+	)
+	if modal == nil {
+		t.Fatalf("expected modal")
+	}
+
+	_, cmd := modal.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	if cmd == nil {
+		t.Fatalf("expected space command")
+	}
+	msg := cmd()
+	result, ok := msg.(modalResultMsg)
+	if !ok {
+		t.Fatalf("expected modalResultMsg, got %T", msg)
+	}
+	if !result.Confirmed || !result.KeepOpen || result.Choice != "explorer-settings:toggle:graph-scope" || result.Selection != 1 {
+		t.Fatalf("unexpected space result: %#v", result)
+	}
+
+	_, cmd = modal.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatalf("expected enter command")
+	}
+	msg = cmd()
+	result, ok = msg.(modalResultMsg)
+	if !ok {
+		t.Fatalf("expected modalResultMsg, got %T", msg)
+	}
+	if !result.Confirmed || result.KeepOpen || result.Choice != "explorer-settings:toggle:graph-scope" {
+		t.Fatalf("unexpected enter result: %#v", result)
+	}
+
+	_, cmd = modal.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if cmd == nil {
+		t.Fatalf("expected esc command")
+	}
+	msg = cmd()
+	result, ok = msg.(modalResultMsg)
+	if !ok {
+		t.Fatalf("expected modalResultMsg, got %T", msg)
+	}
+	if result.Confirmed {
+		t.Fatalf("expected esc to cancel, got %#v", result)
+	}
+}
+
 // TestChatScreen_ProcessLogsFilterModalReset verifies reset restores default mode and level toggles.
 func TestChatScreen_ProcessLogsFilterModalReset(t *testing.T) {
 	t.Parallel()

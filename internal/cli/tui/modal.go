@@ -192,18 +192,22 @@ func (m *modal) updateMenu(msg tea.KeyMsg) (*modal, tea.Cmd) {
 		if m.selection < len(options)-1 {
 			m.selection++
 		}
-	case " ":
-		if m.id == modalIDLogsFilterSettings {
+	case " ", "space":
+		if m.id == modalIDLogsFilterSettings || m.id == modalIDExplorerSettings {
 			if len(options) == 0 || m.selection < 0 || m.selection >= len(options) {
 				return m, nil
 			}
 			choice := strings.TrimSpace(options[m.selection].Value)
+			keepOpen := true
+			if m.id == modalIDExplorerSettings && choice == "explorer-settings:done" {
+				keepOpen = false
+			}
 			return m, func() tea.Msg {
 				return modalResultMsg{
 					ID:        m.id,
 					Confirmed: true,
 					Choice:    choice,
-					KeepOpen:  true,
+					KeepOpen:  keepOpen,
 					Selection: m.selection,
 				}
 			}
@@ -388,7 +392,7 @@ func (m *modal) View() string {
 			lines = append(lines, plainOptionStyle().Render("  No matching options"))
 		}
 		hint := "enter select  •  esc cancel"
-		if m.id == modalIDLogsFilterSettings {
+		if m.id == modalIDLogsFilterSettings || m.id == modalIDExplorerSettings {
 			hint = "space toggle  •  enter apply  •  esc cancel"
 		} else if m.filterEnabled {
 			hint = "type to filter  •  ↑/↓ move  •  enter select  •  esc cancel"

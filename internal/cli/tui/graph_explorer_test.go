@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -258,6 +259,123 @@ func TestChatScreen_HandleExplorerSettingsChoice_GraphScopeReloadsArtifacts(t *t
 	}
 	if len(session.Explorer.artifacts) != 1 || session.Explorer.artifacts[0].GraphRef != "remote" {
 		t.Fatalf("unexpected reloaded artifacts: %#v", session.Explorer.artifacts)
+	}
+}
+
+// TestAppHandleModalResult_ExplorerSettingsEnterClosesModal verifies enter-applied explorer settings return to the explorer view.
+func TestAppHandleModalResult_ExplorerSettingsEnterClosesModal(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.graphListFn = func() ([]GraphOption, error) {
+		return []GraphOption{{Name: "local", Label: "local"}}, nil
+	}
+	service.artifactListFn = func(req ArtifactListRequest) (ArtifactListResponse, error) {
+		return ArtifactListResponse{
+			GraphRefs: req.GraphRefs,
+			Artifacts: []ArtifactListItem{{
+				GraphRef:    "local",
+				ArtifactRef: "github.com/acme/project",
+				Branch:      "main",
+			}},
+		}, nil
+	}
+
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	_, cmd := app.Update(createWorkspaceChatMsg{Kind: chatKindGraphExplorer, Custom: false})
+	runAppCmd(t, app, cmd, 0)
+
+	session := app.store.activeSession()
+	if session == nil || session.Explorer == nil {
+		t.Fatalf("expected explorer session")
+	}
+	screen, ok := app.screen.(*chatScreen)
+	if !ok || screen == nil {
+		t.Fatalf("expected chat screen")
+	}
+	app.modal = screen.newExplorerSettingsModal(session)
+	if app.modal == nil {
+		t.Fatalf("expected explorer settings modal")
+	}
+
+	_, cmd = app.handleModalResult(modalResultMsg{
+		ID:        modalIDExplorerSettings,
+		Confirmed: true,
+		Choice:    "explorer-settings:toggle:search-mode",
+		Selection: 0,
+	})
+	runAppCmd(t, app, cmd, 0)
+
+	if app.modal != nil {
+		t.Fatalf("expected explorer settings modal to close after enter apply")
+	}
+	if session.Explorer.searchMode != graphExplorerSearchVector {
+		t.Fatalf("searchMode = %q, want %q", session.Explorer.searchMode, graphExplorerSearchVector)
+	}
+}
+
+// TestAppHandleModalResult_ExplorerSettingsSpaceKeepsModalOpen verifies space toggles settings while keeping the modal visible.
+func TestAppHandleModalResult_ExplorerSettingsSpaceKeepsModalOpen(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.graphListFn = func() ([]GraphOption, error) {
+		return []GraphOption{{Name: "local", Label: "local"}}, nil
+	}
+	service.artifactListFn = func(req ArtifactListRequest) (ArtifactListResponse, error) {
+		return ArtifactListResponse{
+			GraphRefs: req.GraphRefs,
+			Artifacts: []ArtifactListItem{{
+				GraphRef:    "local",
+				ArtifactRef: "github.com/acme/project",
+				Branch:      "main",
+			}},
+		}, nil
+	}
+
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	_, cmd := app.Update(createWorkspaceChatMsg{Kind: chatKindGraphExplorer, Custom: false})
+	runAppCmd(t, app, cmd, 0)
+
+	session := app.store.activeSession()
+	if session == nil || session.Explorer == nil {
+		t.Fatalf("expected explorer session")
+	}
+	screen, ok := app.screen.(*chatScreen)
+	if !ok || screen == nil {
+		t.Fatalf("expected chat screen")
+	}
+	app.modal = screen.newExplorerSettingsModal(session)
+	if app.modal == nil {
+		t.Fatalf("expected explorer settings modal")
+	}
+
+	_, cmd = app.handleModalResult(modalResultMsg{
+		ID:        modalIDExplorerSettings,
+		Confirmed: true,
+		Choice:    "explorer-settings:toggle:search-mode",
+		KeepOpen:  true,
+		Selection: 0,
+	})
+	runAppCmd(t, app, cmd, 0)
+
+	if app.modal == nil {
+		t.Fatalf("expected explorer settings modal to stay open after space toggle")
+	}
+	if session.Explorer.searchMode != graphExplorerSearchVector {
+		t.Fatalf("searchMode = %q, want %q", session.Explorer.searchMode, graphExplorerSearchVector)
+	}
+	view := stripANSI(app.modal.View())
+	if !strings.Contains(view, "Search mode: vector") {
+		t.Fatalf("expected refreshed modal contents, got %q", view)
 	}
 }
 

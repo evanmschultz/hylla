@@ -66,6 +66,13 @@ func TestAppGolden_ManageProcessesModal(t *testing.T) {
 	assertAppGoldenSnapshot(t, app, "Stop process: MCP mcp-1 (running)")
 }
 
+// TestAppGolden_ExplorerSettingsModal snapshots the graph explorer settings modal overlay.
+func TestAppGolden_ExplorerSettingsModal(t *testing.T) {
+	t.Parallel()
+	app := newGoldenTestAppExplorerSettings(t)
+	assertAppGoldenSnapshot(t, app, "space toggle  •  enter apply  •  esc cancel")
+}
+
 // TestAppGolden_ManageProcessesModal_NoProcesses snapshots process management when no rows exist.
 func TestAppGolden_ManageProcessesModal_NoProcesses(t *testing.T) {
 	t.Parallel()
@@ -158,6 +165,46 @@ func newGoldenTestAppNoProcesses(t *testing.T) *App {
 		t.Fatalf("NewApp: %v", err)
 	}
 	_, _ = app.Update(teaWindowSizeForGolden())
+	return app
+}
+
+// newGoldenTestAppExplorerSettings constructs one deterministic app instance with the explorer settings modal open.
+func newGoldenTestAppExplorerSettings(t *testing.T) *App {
+	t.Helper()
+	service := newStubServiceForTUI(t)
+	service.graphListFn = func() ([]GraphOption, error) {
+		return []GraphOption{{Name: "local", Label: "local"}}, nil
+	}
+	service.artifactListFn = func(req ArtifactListRequest) (ArtifactListResponse, error) {
+		return ArtifactListResponse{
+			GraphRefs: req.GraphRefs,
+			Artifacts: []ArtifactListItem{{
+				GraphRef:    "local",
+				ArtifactRef: "github.com/acme/project",
+				Branch:      "main",
+			}},
+		}, nil
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	_, _ = app.Update(teaWindowSizeForGolden())
+	app.modal = nil
+	_, cmd := app.Update(createWorkspaceChatMsg{Kind: chatKindGraphExplorer, Custom: false})
+	runAppCmd(t, app, cmd, 0)
+	screen, ok := app.screen.(*chatScreen)
+	if !ok || screen == nil {
+		t.Fatalf("expected chat screen")
+	}
+	session := app.store.activeSession()
+	if session == nil || session.Explorer == nil {
+		t.Fatalf("expected explorer session")
+	}
+	app.modal = screen.newExplorerSettingsModal(session)
+	if app.modal == nil {
+		t.Fatalf("expected explorer settings modal")
+	}
 	return app
 }
 

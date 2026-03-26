@@ -1,0 +1,26 @@
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────╮  
+ │                                                                                               │  
+ │  Explorer settings                                                                            │  
+ │  Switch graph scope and search mode without leaving the workspace.                            │  
+ │  Summary and vector search use the pinned or selected artifact when one is required.          │  
+ │  Only the footer phrase input accepts free text; slash in the list filters the current rows.  │  
+ │                                                                                               │  
+ │  > Search mode: keyword (graph)                                                               │  
+ │    Graph scope: local                                                                         │  
+ │    Node type: block                                                                           │  
+ │    Keyword summary: off                                                                       │  
+ │    Keyword docstring: on                                                                      │  
+ │    Keyword content: on                                                                        │  
+ │    Vector field: summary                                                                      │  
+ │    Result limit: 10                                                                           │  
+ │    Raw inspector: off                                                                         │  
+ │    Done                                                                                       │  
+ │                                                                                               │  
+ │  space toggle  •  enter apply  •  esc cancel                                                  │  
+ │                                                                                               │  
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────╯  

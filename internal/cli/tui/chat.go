@@ -2766,6 +2766,7 @@ func (c *chatScreen) handleExplorerSettingsChoice(msg modalResultMsg) tea.Cmd {
 	}
 	explorer := session.Explorer
 	explorer.settingsChoice = msg.Selection
+	var cmd tea.Cmd
 	switch strings.TrimSpace(msg.Choice) {
 	case "explorer-settings:done":
 		return nil
@@ -2773,7 +2774,7 @@ func (c *chatScreen) handleExplorerSettingsChoice(msg modalResultMsg) tea.Cmd {
 		explorer.cycleSearchMode()
 	case "explorer-settings:toggle:graph-scope":
 		explorer.cycleGraphScope()
-		return tea.Batch(c.spinner.Tick, c.requestExplorerArtifacts(session))
+		cmd = tea.Batch(c.spinner.Tick, c.requestExplorerArtifacts(session))
 	case "explorer-settings:toggle:node-type":
 		explorer.cycleNodeType()
 	case "explorer-settings:toggle:kw:summary":
@@ -2793,7 +2794,13 @@ func (c *chatScreen) handleExplorerSettingsChoice(msg modalResultMsg) tea.Cmd {
 	}
 	c.syncComposerForSession(session)
 	c.ensureViewportForSession(session)
-	return openModalCmd(c.newExplorerSettingsModal(session))
+	if msg.KeepOpen {
+		if cmd == nil {
+			return openModalCmd(c.newExplorerSettingsModal(session))
+		}
+		return tea.Batch(cmd, openModalCmd(c.newExplorerSettingsModal(session)))
+	}
+	return cmd
 }
 
 // newExplorerActionsModal builds context-aware drill-down and scope actions.
