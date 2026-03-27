@@ -470,11 +470,17 @@ func (r *Runner) executeArtifactUpdatePlan(ctx context.Context, options updateOp
 		SourceURL:      plan.Metadata.SourceURL,
 		ArtifactID:     plan.Metadata.ArtifactRef.ArtifactID,
 		Branch:         plan.Metadata.ArtifactRef.Branch,
-		Ref:            plan.RequestedRef,
 		Interactive:    false,
 		EnrichmentMode: strings.TrimSpace(plan.EnrichmentMode),
 		GraphRef:       strings.TrimSpace(options.GraphRef),
 		DgraphAddr:     strings.TrimSpace(options.DgraphAddr),
+	}
+	if plan.Policy != nil && plan.Policy.Mode == core.ArtifactUpdateModeFloatingBranch {
+		if requestedBranch := strings.TrimSpace(plan.RequestedRef); requestedBranch != "" {
+			inspectOptions.Branch = requestedBranch
+		}
+	} else {
+		inspectOptions.Ref = plan.RequestedRef
 	}
 	return runInspectWithOptionsForUpdate(r, ctx, inspectOptions)
 }

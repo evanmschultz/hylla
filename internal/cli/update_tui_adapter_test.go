@@ -234,8 +234,8 @@ func TestTUIService_UpdateArtifacts(t *testing.T) {
 	if captured.Branch != ref.Branch {
 		t.Fatalf("captured branch = %q, want %q", captured.Branch, ref.Branch)
 	}
-	if captured.Ref != "main" {
-		t.Fatalf("captured ref = %q, want main", captured.Ref)
+	if captured.Ref != "" {
+		t.Fatalf("captured ref = %q, want empty for floating-branch execution", captured.Ref)
 	}
 	if captured.EnrichmentMode != core.EnrichmentModeStructuralOnly {
 		t.Fatalf("captured enrichment mode = %q, want structural_only", captured.EnrichmentMode)
@@ -402,8 +402,8 @@ func TestTUIService_StartUpdateArtifacts(t *testing.T) {
 	if captured.Branch != ref.Branch {
 		t.Fatalf("captured branch = %q, want %q", captured.Branch, ref.Branch)
 	}
-	if captured.Ref != "main" {
-		t.Fatalf("captured ref = %q, want main", captured.Ref)
+	if captured.Ref != "" {
+		t.Fatalf("captured ref = %q, want empty for floating-branch execution", captured.Ref)
 	}
 	if len(service.InspectInstances()) != 1 {
 		t.Fatalf("inspect instances len = %d, want 1", len(service.InspectInstances()))
@@ -524,8 +524,11 @@ func TestTUIService_StartUpdateArtifacts_WrappedCancelStops(t *testing.T) {
 		return secondCommit, nil
 	}
 	runInspectWithOptionsForUpdate = func(_ *Runner, _ context.Context, options inspectOptions) error {
-		if options.Ref != "main" {
-			t.Fatalf("inspect ref = %q, want main", options.Ref)
+		if options.Branch != "main" {
+			t.Fatalf("inspect branch = %q, want main", options.Branch)
+		}
+		if options.Ref != "" {
+			t.Fatalf("inspect ref = %q, want empty for floating-branch execution", options.Ref)
 		}
 		return fmt.Errorf("wrapped cancel: %w", context.Canceled)
 	}

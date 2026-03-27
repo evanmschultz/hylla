@@ -270,3 +270,74 @@ func TestExecuteArtifactUpdatePlan_PreservesEmbeddingsOnlyMode(t *testing.T) {
 		t.Fatalf("unexpected graph routing options: %+v", captured)
 	}
 }
+
+// TestExecuteArtifactUpdatePlan_FloatingBranchUsesBranchSelector verifies branch-tracking updates execute via inspect branch selection instead of ref/tag selection.
+func TestExecuteArtifactUpdatePlan_FloatingBranchUsesBranchSelector(t *testing.T) {
+	original := runInspectWithOptionsForUpdate
+	defer func() {
+		runInspectWithOptionsForUpdate = original
+	}()
+	var captured inspectOptions
+	runInspectWithOptionsForUpdate = func(_ *Runner, _ context.Context, options inspectOptions) error {
+		captured = options
+		return nil
+	}
+
+	runner := &Runner{}
+	err := runner.executeArtifactUpdatePlan(context.Background(), updateOptions{}, artifactUpdatePlan{
+		Metadata: core.ArtifactMetadata{
+			ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"},
+			SourceURL:   "https://github.com/acme/project.git",
+		},
+		Policy: &core.ArtifactUpdatePolicy{
+			Mode:          core.ArtifactUpdateModeFloatingBranch,
+			TrackedBranch: "main",
+		},
+		ActionClass:  updatepkg.ActionStructuralEmbeddingsUpdate,
+		RequestedRef: "develop",
+	})
+	if err != nil {
+		t.Fatalf("executeArtifactUpdatePlan: %v", err)
+	}
+	if captured.Branch != "develop" {
+		t.Fatalf("Branch = %q, want develop", captured.Branch)
+	}
+	if captured.Ref != "" {
+		t.Fatalf("Ref = %q, want empty for floating-branch execution", captured.Ref)
+	}
+}
+
+// TestExecuteArtifactUpdatePlan_StableReleaseUsesRequestedRef verifies tag-tracking updates continue to execute via inspect ref selection.
+func TestExecuteArtifactUpdatePlan_StableReleaseUsesRequestedRef(t *testing.T) {
+	original := runInspectWithOptionsForUpdate
+	defer func() {
+		runInspectWithOptionsForUpdate = original
+	}()
+	var captured inspectOptions
+	runInspectWithOptionsForUpdate = func(_ *Runner, _ context.Context, options inspectOptions) error {
+		captured = options
+		return nil
+	}
+
+	runner := &Runner{}
+	err := runner.executeArtifactUpdatePlan(context.Background(), updateOptions{}, artifactUpdatePlan{
+		Metadata: core.ArtifactMetadata{
+			ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"},
+			SourceURL:   "https://github.com/acme/project.git",
+		},
+		Policy: &core.ArtifactUpdatePolicy{
+			Mode: core.ArtifactUpdateModeStableRelease,
+		},
+		ActionClass:  updatepkg.ActionStructuralEnrichmentUpdate,
+		RequestedRef: "v1.2.3",
+	})
+	if err != nil {
+		t.Fatalf("executeArtifactUpdatePlan: %v", err)
+	}
+	if captured.Ref != "v1.2.3" {
+		t.Fatalf("Ref = %q, want v1.2.3", captured.Ref)
+	}
+	if captured.Branch != "main" {
+		t.Fatalf("Branch = %q, want stored branch main", captured.Branch)
+	}
+}
