@@ -325,6 +325,7 @@ type repoListItem struct {
 	ModuleVersion        string `json:"module_version,omitempty"`         // ModuleVersion is the module version observed at ingest time.
 	GitDescribe          string `json:"git_describe,omitempty"`           // GitDescribe is the git describe output observed at ingest time.
 	UpdatePolicy         string `json:"update_policy,omitempty"`          // UpdatePolicy is the stored policy JSON blob, when present.
+	EnrichmentMode       string `json:"enrichment_mode,omitempty"`        // EnrichmentMode reports structural_only|embeddings_only|full_enrichment.
 	EnrichmentStatus     string `json:"enrichment_status,omitempty"`      // EnrichmentStatus reports latest enrichment lifecycle state.
 	SummaryAvailable     bool   `json:"summary_available,omitempty"`      // SummaryAvailable reports whether summaries are available.
 	ProcessedAt          string `json:"processed_at,omitempty"`           // ProcessedAt is the latest ingest timestamp.

@@ -2621,6 +2621,32 @@ func TestTUIService_SearchContext_Uninitialized(t *testing.T) {
 	}
 }
 
+// TestArtifactListItemsToTUI_PreservesEnrichmentMode verifies artifact list rows keep enrichment mode for explorer rendering.
+func TestArtifactListItemsToTUI_PreservesEnrichmentMode(t *testing.T) {
+	t.Parallel()
+
+	rows := artifactListItemsToTUI("local", []repoListItem{{
+		ArtifactRef:      "github.com/acme/project@main",
+		Branch:           "main",
+		LatestTag:        "v1.2.3",
+		LatestRelease:    "v1.2.4",
+		EnrichmentMode:   core.EnrichmentModeEmbeddingsOnly,
+		EnrichmentStatus: string(core.EnrichmentStatusComplete),
+		SummaryAvailable: false,
+		ProcessedAt:      "2026-03-27T20:00:00Z",
+		Source:           "artifact.Metadata",
+	}})
+	if len(rows) != 1 {
+		t.Fatalf("len(rows) = %d, want 1", len(rows))
+	}
+	if rows[0].EnrichmentMode != core.EnrichmentModeEmbeddingsOnly {
+		t.Fatalf("EnrichmentMode = %q, want embeddings_only", rows[0].EnrichmentMode)
+	}
+	if rows[0].EnrichmentStatus != string(core.EnrichmentStatusComplete) {
+		t.Fatalf("EnrichmentStatus = %q, want complete", rows[0].EnrichmentStatus)
+	}
+}
+
 // TestTUIService_ChatCompletion_Uninitialized verifies guardrail errors for missing services.
 func TestTUIService_ChatCompletion_Uninitialized(t *testing.T) {
 	var service *tuiService

@@ -283,6 +283,12 @@ func TestExecuteArtifactUpdatePlan_PreservesEmbeddingsOnlyMode(t *testing.T) {
 	if captured.GraphRef != "graph-a" || captured.DgraphAddr != "localhost:9191" {
 		t.Fatalf("unexpected graph routing options: %+v", captured)
 	}
+	if !strings.HasPrefix(captured.RunID, "inspect-update-") {
+		t.Fatalf("RunID = %q, want inspect-update-*", captured.RunID)
+	}
+	if !strings.Contains(captured.RunID, "github-com-acme-project-main") {
+		t.Fatalf("RunID = %q, want sanitized artifact ref suffix", captured.RunID)
+	}
 }
 
 // TestExecuteArtifactUpdatePlan_FloatingBranchUsesBranchSelector verifies branch-tracking updates execute via inspect branch selection instead of ref/tag selection.

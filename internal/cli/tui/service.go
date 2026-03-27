@@ -342,6 +342,8 @@ type ArtifactListItem struct {
 	LatestTag string
 	// LatestRelease is the latest GitHub release tag.
 	LatestRelease string
+	// EnrichmentMode reports structural_only|embeddings_only|full_enrichment.
+	EnrichmentMode string
 	// EnrichmentStatus reports the latest enrichment lifecycle state.
 	EnrichmentStatus string
 	// SummaryAvailable reports whether summaries are available.

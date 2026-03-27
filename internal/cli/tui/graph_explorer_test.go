@@ -104,6 +104,49 @@ func TestGraphExplorerSearchRequest_VectorWithoutArtifactFails(t *testing.T) {
 	}
 }
 
+// TestGraphExplorerArtifactItem_TitlePreservesCanonicalRef verifies artifact list rows do not duplicate branch suffixes already present in canonical refs.
+func TestGraphExplorerArtifactItem_TitlePreservesCanonicalRef(t *testing.T) {
+	t.Parallel()
+
+	item := graphExplorerArtifactItem{artifact: ArtifactListItem{
+		ArtifactRef:      "charm.land/fang/v2@main",
+		Branch:           "main",
+		EnrichmentMode:   "full_enrichment",
+		EnrichmentStatus: "failed",
+	}}
+	if got := item.Title(); got != "charm.land/fang/v2@main" {
+		t.Fatalf("Title() = %q, want canonical artifact ref", got)
+	}
+	if got := item.Description(); !strings.Contains(got, "full") || !strings.Contains(got, "failed") {
+		t.Fatalf("Description() = %q, want mode and status labels", got)
+	}
+}
+
+// TestGraphExplorerState_ArtifactLabelsPreserveCanonicalRef verifies selected and pinned scope labels do not append a second branch suffix.
+func TestGraphExplorerState_ArtifactLabelsPreserveCanonicalRef(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setArtifacts(ArtifactListResponse{
+		Artifacts: []ArtifactListItem{{
+			GraphRef:    "local",
+			ArtifactRef: "charm.land/fang/v2@main",
+			Branch:      "main",
+		}},
+	})
+	item, ok := explorer.selectedArtifact()
+	if !ok {
+		t.Fatalf("expected selected artifact row")
+	}
+	if got := explorer.currentArtifactLabel(); got != "charm.land/fang/v2@main" {
+		t.Fatalf("currentArtifactLabel() = %q, want canonical artifact ref", got)
+	}
+	explorer.pinArtifact(item)
+	if got := explorer.artifactPinLabel(); got != "charm.land/fang/v2@main" {
+		t.Fatalf("artifactPinLabel() = %q, want canonical artifact ref", got)
+	}
+}
+
 // TestGraphExplorerSetNodeFull_RendersMarkdownCode verifies node detail renders fenced code and relation tables into the viewport.
 func TestGraphExplorerSetNodeFull_RendersMarkdownCode(t *testing.T) {
 	t.Parallel()
@@ -549,6 +592,7 @@ func TestGraphExplorerSetOverview_RendersMarkdownSections(t *testing.T) {
 					"ingest_snapshot":   6,
 					"latest_tag":        "v1.2.3",
 					"latest_release":    "v1.2.3",
+					"enrichment_mode":   "embeddings_only",
 					"summary_available": true,
 					"embedding_mode":    "hybrid",
 					"enrichment_status": "ready",
@@ -578,6 +622,12 @@ func TestGraphExplorerSetOverview_RendersMarkdownSections(t *testing.T) {
 	}
 	if !strings.Contains(explorer.detailText, "### Metadata") {
 		t.Fatalf("expected metadata section, got %q", explorer.detailText)
+	}
+	if !strings.Contains(explorer.detailText, "enrichment mode") || !strings.Contains(explorer.detailText, "embeddings only") {
+		t.Fatalf("expected enrichment mode row, got %q", explorer.detailText)
+	}
+	if !strings.Contains(explorer.detailText, "enrichment status") {
+		t.Fatalf("expected enrichment status row, got %q", explorer.detailText)
 	}
 	if !strings.Contains(explorer.detailText, "### Projects") || !strings.Contains(explorer.detailText, "### Packages") || !strings.Contains(explorer.detailText, "### Blocks") {
 		t.Fatalf("expected overview tables, got %q", explorer.detailText)

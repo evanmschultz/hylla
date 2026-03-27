@@ -10,6 +10,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
@@ -480,6 +481,7 @@ func (r *Runner) executeArtifactUpdatePlan(ctx context.Context, options updateOp
 		EnrichmentMode: strings.TrimSpace(plan.EnrichmentMode),
 		GraphRef:       strings.TrimSpace(options.GraphRef),
 		DgraphAddr:     strings.TrimSpace(options.DgraphAddr),
+		RunID:          updateInspectRunID(plan),
 	}
 	if plan.Policy != nil && plan.Policy.Mode == core.ArtifactUpdateModeFloatingBranch {
 		if requestedBranch := strings.TrimSpace(plan.RequestedRef); requestedBranch != "" {
@@ -489,6 +491,16 @@ func (r *Runner) executeArtifactUpdatePlan(ctx context.Context, options updateOp
 		inspectOptions.Ref = plan.RequestedRef
 	}
 	return runInspectWithOptionsForUpdate(r, ctx, inspectOptions)
+}
+
+// updateInspectRunID derives one unique inspect run id for one artifact update execution.
+func updateInspectRunID(plan artifactUpdatePlan) string {
+	baseRunID := fmt.Sprintf("inspect-update-%d", time.Now().UTC().UnixNano())
+	suffix := sanitizeInspectRunIDSegment(plan.ArtifactRefString())
+	if suffix == "" {
+		return baseRunID
+	}
+	return baseRunID + "-" + suffix
 }
 
 // printArtifactUpdatePlans renders one concise dry-run summary to stdout.

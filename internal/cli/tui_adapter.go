@@ -5643,6 +5643,7 @@ func artifactListItemsToTUI(graphRef string, items []repoListItem) []tui.Artifac
 			IngestSnapshot:   item.IngestSnapshot,
 			LatestTag:        strings.TrimSpace(item.LatestTag),
 			LatestRelease:    strings.TrimSpace(item.LatestRelease),
+			EnrichmentMode:   strings.TrimSpace(item.EnrichmentMode),
 			EnrichmentStatus: strings.TrimSpace(item.EnrichmentStatus),
 			SummaryAvailable: item.SummaryAvailable,
 			ProcessedAt:      strings.TrimSpace(item.ProcessedAt),

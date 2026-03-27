@@ -192,10 +192,7 @@ type graphExplorerArtifactItem struct {
 
 // Title renders the primary artifact browser label.
 func (i graphExplorerArtifactItem) Title() string {
-	label := strings.TrimSpace(i.artifact.ArtifactRef)
-	if branch := strings.TrimSpace(i.artifact.Branch); branch != "" {
-		label += "@" + branch
-	}
+	label := explorerArtifactRefLabel(i.artifact.ArtifactRef, i.artifact.Branch)
 	if label == "" {
 		label = "<artifact>"
 	}
@@ -207,6 +204,9 @@ func (i graphExplorerArtifactItem) Description() string {
 	parts := make([]string, 0, 3)
 	if graphRef := strings.TrimSpace(i.artifact.GraphRef); graphRef != "" {
 		parts = append(parts, graphRef)
+	}
+	if mode := explorerEnrichmentModeLabel(i.artifact.EnrichmentMode); mode != "" {
+		parts = append(parts, mode)
 	}
 	if status := strings.TrimSpace(i.artifact.EnrichmentStatus); status != "" {
 		parts = append(parts, status)
@@ -872,11 +872,7 @@ func (e *graphExplorerState) artifactPinLabel() string {
 	if e == nil || !e.pinActive {
 		return "<none>"
 	}
-	label := strings.TrimSpace(e.artifactPin.ArtifactRef)
-	if branch := strings.TrimSpace(e.artifactPin.Branch); branch != "" {
-		label += "@" + branch
-	}
-	return strings.TrimSpace(label)
+	return strings.TrimSpace(explorerArtifactRefLabel(e.artifactPin.ArtifactRef, e.artifactPin.Branch))
 }
 
 // currentArtifactLabel renders the current artifact search scope, pinned or selected.
@@ -891,10 +887,7 @@ func (e *graphExplorerState) currentArtifactLabel() string {
 	if !ok {
 		return "<none>"
 	}
-	label := strings.TrimSpace(item.ArtifactRef)
-	if branch := strings.TrimSpace(item.Branch); branch != "" {
-		label += "@" + branch
-	}
+	label := explorerArtifactRefLabel(item.ArtifactRef, item.Branch)
 	return strings.TrimSpace(defaultExplorerValue(label, "<none>"))
 }
 
@@ -1257,7 +1250,8 @@ func renderExplorerArtifactSummary(item ArtifactListItem, pinActive bool, pinLab
 		explorerMarkdownBullet("Snapshots", fmt.Sprintf("current=%d, ingest=%d", item.CurrentSnapshot, item.IngestSnapshot)),
 		explorerMarkdownBullet("Latest tag", defaultExplorerValue(item.LatestTag, "<none>")),
 		explorerMarkdownBullet("Latest release", defaultExplorerValue(item.LatestRelease, "<none>")),
-		explorerMarkdownBullet("Enrichment", defaultExplorerValue(item.EnrichmentStatus, "<none>")),
+		explorerMarkdownBullet("Enrichment mode", defaultExplorerValue(explorerEnrichmentModeLabel(item.EnrichmentMode), "<none>")),
+		explorerMarkdownBullet("Enrichment status", defaultExplorerValue(item.EnrichmentStatus, "<none>")),
 		explorerMarkdownBullet("Summary available", fmt.Sprintf("%t", item.SummaryAvailable)),
 		explorerMarkdownBullet("Processed", defaultExplorerValue(item.ProcessedAt, "<none>")),
 	}
@@ -1352,9 +1346,10 @@ func renderExplorerOverviewSummary(response ArtifactOverviewResponse) string {
 			{"ingest snapshot", explorerAnyString(metadata["ingest_snapshot"])},
 			{"tag", explorerAnyString(metadata["latest_tag"])},
 			{"release", explorerAnyString(metadata["latest_release"])},
+			{"enrichment mode", defaultExplorerValue(explorerEnrichmentModeLabel(explorerAnyString(metadata["enrichment_mode"])), "<none>")},
 			{"summary", explorerAnyString(metadata["summary_available"])},
 			{"embedding mode", explorerAnyString(metadata["embedding_mode"])},
-			{"enrichment", explorerAnyString(metadata["enrichment_status"])},
+			{"enrichment status", explorerAnyString(metadata["enrichment_status"])},
 			{"processed", explorerAnyString(metadata["processed_at"])},
 		}
 		lines = append(lines, "", "### Metadata", "", explorerMarkdownTable([]string{"Field", "Value"}, rows))
@@ -1370,6 +1365,33 @@ func renderExplorerOverviewSummary(response ArtifactOverviewResponse) string {
 	}
 	lines = append(lines, "", "_Raw payload remains available in raw mode._")
 	return strings.Join(lines, "\n")
+}
+
+// explorerArtifactRefLabel renders one canonical artifact label without duplicating the branch suffix.
+func explorerArtifactRefLabel(artifactRef string, branch string) string {
+	artifactRef = strings.TrimSpace(artifactRef)
+	if artifactRef != "" {
+		return artifactRef
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return ""
+	}
+	return "@" + branch
+}
+
+// explorerEnrichmentModeLabel renders one compact user-facing enrichment mode label.
+func explorerEnrichmentModeLabel(mode string) string {
+	switch strings.TrimSpace(mode) {
+	case "structural_only":
+		return "none"
+	case "embeddings_only":
+		return "embeddings only"
+	case "full_enrichment":
+		return "full"
+	default:
+		return strings.TrimSpace(mode)
+	}
 }
 
 // renderExplorerNodeFullSummary builds markdown inspector content for node.full responses.

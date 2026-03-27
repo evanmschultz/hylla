@@ -246,6 +246,7 @@ func buildRepoListMetadataQuery(limit int) string {
     module_version
     git_describe
     update_policy
+    enrichment_mode
     enrichment_status
     summary_available
     processed_at
