@@ -95,6 +95,7 @@ func TestRepoUpdateDisplay_PreservesNestedModulePath(t *testing.T) {
 
 // TestTUIService_UpdateArtifacts verifies selected lineage updates execute through the inspect pipeline.
 func TestTUIService_UpdateArtifacts(t *testing.T) {
+	lockUpdateHooksForTest(t)
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -242,8 +243,181 @@ func TestTUIService_UpdateArtifacts(t *testing.T) {
 	}
 }
 
+// TestTUIService_UpdateArtifacts_BoundedParallelism verifies actionable update plans fan out through bounded parallel execution.
+func TestTUIService_UpdateArtifacts_BoundedParallelism(t *testing.T) {
+	lockUpdateHooksForTest(t)
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	ctx := context.Background()
+	projectARef := core.ArtifactRef{ArtifactID: "github.com/acme/project-a", Branch: "main"}
+	projectBRef := core.ArtifactRef{ArtifactID: "github.com/acme/project-b", Branch: "main"}
+	repoRoot := t.TempDir()
+	if _, err := runGit(ctx, repoRoot, "init", "-b", "main"); err != nil {
+		if _, fallbackErr := runGit(ctx, repoRoot, "init"); fallbackErr != nil {
+			t.Fatalf("git init: %v", err)
+		}
+		if _, fallbackErr := runGit(ctx, repoRoot, "branch", "-m", "main"); fallbackErr != nil {
+			t.Fatalf("git branch -m main fallback: %v", fallbackErr)
+		}
+	}
+	if _, err := runGit(ctx, repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "add", "main.go"); err != nil {
+		t.Fatalf("git add initial: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "commit", "-m", "first"); err != nil {
+		t.Fatalf("git commit first: %v", err)
+	}
+	firstCommit, err := runGit(ctx, repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse first: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "second.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("write second.go: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "add", "second.go"); err != nil {
+		t.Fatalf("git add second: %v", err)
+	}
+	if _, err := runGit(ctx, repoRoot, "commit", "-m", "second"); err != nil {
+		t.Fatalf("git commit second: %v", err)
+	}
+	secondCommit, err := runGit(ctx, repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse second: %v", err)
+	}
+	firstCommit = strings.TrimSpace(firstCommit)
+	secondCommit = strings.TrimSpace(secondCommit)
+	storage := &stubStorage{
+		queryResponse: []byte(`{
+  "repos": [
+    {
+      "artifact_ref": "github.com/acme/project-a@main",
+      "branch": "main"
+    },
+    {
+      "artifact_ref": "github.com/acme/project-b@main",
+      "branch": "main"
+    }
+  ]
+}`),
+		loadRepoMetadataByRef: map[string]stubRepoMetadataRecord{
+			projectARef.String(): {
+				ok: true,
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          projectARef,
+					SourceURL:            "https://github.com/acme/project-a.git",
+					IngestSnapshot:       7,
+					LastStructuralCommit: firstCommit,
+					UpdatePolicy: &core.ArtifactUpdatePolicy{
+						Mode:          core.ArtifactUpdateModeFloatingBranch,
+						SelectorKind:  core.ArtifactUpdateSelectorKindBranchHead,
+						SelectorValue: "main",
+						TrackedBranch: "main",
+					},
+				},
+			},
+			projectBRef.String(): {
+				ok: true,
+				metadata: core.ArtifactMetadata{
+					ArtifactRef:          projectBRef,
+					SourceURL:            "https://github.com/acme/project-b.git",
+					IngestSnapshot:       7,
+					LastStructuralCommit: firstCommit,
+					UpdatePolicy: &core.ArtifactUpdatePolicy{
+						Mode:          core.ArtifactUpdateModeFloatingBranch,
+						SelectorKind:  core.ArtifactUpdateSelectorKindBranchHead,
+						SelectorValue: "main",
+						TrackedBranch: "main",
+					},
+				},
+			},
+		},
+	}
+	service := newTUIService(&Runner{
+		storage: storage,
+		config:  core.Config{Dgraph: core.DgraphConfig{Addr: "localhost:9080"}},
+	})
+
+	originalResolveRepoSource := resolveRepoSourceForUpdate
+	originalResolveTargetCommit := resolveUpdateTargetCommitForUpdate
+	originalRunInspect := runInspectWithOptionsForUpdate
+	t.Cleanup(func() {
+		resolveRepoSourceForUpdate = originalResolveRepoSource
+		resolveUpdateTargetCommitForUpdate = originalResolveTargetCommit
+		runInspectWithOptionsForUpdate = originalRunInspect
+	})
+
+	resolveRepoSourceForUpdate = func(options repoSourceOptions) (repoSource, error) {
+		return repoSource{
+			RepoRoot:  repoRoot,
+			SourceURL: options.SourceURL,
+			Cleanup: func(bool) error {
+				return nil
+			},
+		}, nil
+	}
+	resolveUpdateTargetCommitForUpdate = func(_ context.Context, repoRoot string, requestedRef string) (string, error) {
+		if repoRoot == "" {
+			t.Fatalf("repoRoot is empty")
+		}
+		if requestedRef != "main" {
+			t.Fatalf("requestedRef = %q, want main", requestedRef)
+		}
+		return secondCommit, nil
+	}
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	runInspectWithOptionsForUpdate = func(_ *Runner, _ context.Context, options inspectOptions) error {
+		started <- options.ArtifactID
+		<-release
+		return nil
+	}
+
+	options, err := service.UpdateArtifactOptions(context.Background())
+	if err != nil {
+		t.Fatalf("UpdateArtifactOptions: %v", err)
+	}
+	if len(options) != 2 {
+		t.Fatalf("len(options) = %d, want 2 actionable repo targets", len(options))
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- service.UpdateArtifacts(context.Background(), tui.UpdateArtifactsRequest{
+			TargetIDs: []string{options[0].TargetID, options[1].TargetID},
+		})
+	}()
+	for index := 0; index < 2; index++ {
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("UpdateArtifacts returned before update start %d: %v", index+1, err)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for update start %d", index+1)
+		}
+	}
+	close(release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("UpdateArtifacts: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for update completion")
+	}
+}
+
 // TestTUIService_StartUpdateArtifacts verifies updates start as managed background processes with visible logs.
 func TestTUIService_StartUpdateArtifacts(t *testing.T) {
+	lockUpdateHooksForTest(t)
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -408,10 +582,19 @@ func TestTUIService_StartUpdateArtifacts(t *testing.T) {
 	if len(service.InspectInstances()) != 1 {
 		t.Fatalf("inspect instances len = %d, want 1", len(service.InspectInstances()))
 	}
+	select {
+	case err := <-instance.Done:
+		if err != nil {
+			t.Fatalf("managed update completed with err = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for managed update completion")
+	}
 }
 
 // TestTUIService_StartUpdateArtifacts_WrappedCancelStops verifies wrapped cancellation errors surface as stopped managed updates.
 func TestTUIService_StartUpdateArtifacts_WrappedCancelStops(t *testing.T) {
+	lockUpdateHooksForTest(t)
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}

@@ -103,7 +103,7 @@ func (r *Runner) runUpdate(ctx context.Context, args []string) error {
 		if options.DryRun {
 			return nil
 		}
-		executed := 0
+		executablePlans := make([]artifactUpdatePlan, 0)
 		manualIntervention := false
 		for _, groupPlan := range groupPlans {
 			for _, lineage := range groupPlan.Lineages {
@@ -114,11 +114,14 @@ func (r *Runner) runUpdate(ctx context.Context, args []string) error {
 					}
 					continue
 				}
-				if err := r.executeArtifactUpdatePlan(ctx, options, lineage); err != nil {
-					return err
-				}
-				executed++
+				executablePlans = append(executablePlans, lineage)
 			}
+		}
+		executed, err := executeArtifactUpdatePlans(ctx, executablePlans, func(execCtx context.Context, plan artifactUpdatePlan) error {
+			return r.executeArtifactUpdatePlan(execCtx, options, plan)
+		})
+		if err != nil {
+			return err
 		}
 		if executed == 0 && manualIntervention {
 			return fmt.Errorf("no selected repo groups were actionable; review the update plan output")
@@ -134,15 +137,18 @@ func (r *Runner) runUpdate(ctx context.Context, args []string) error {
 	if options.DryRun {
 		return nil
 	}
-	executed := 0
+	executablePlans := make([]artifactUpdatePlan, 0, len(plans))
 	for _, plan := range plans {
 		if !plan.ActionClass.Actionable() || plan.Err != nil || plan.Policy == nil {
 			continue
 		}
-		if err := r.executeArtifactUpdatePlan(ctx, options, plan); err != nil {
-			return err
-		}
-		executed++
+		executablePlans = append(executablePlans, plan)
+	}
+	executed, err := executeArtifactUpdatePlans(ctx, executablePlans, func(execCtx context.Context, plan artifactUpdatePlan) error {
+		return r.executeArtifactUpdatePlan(execCtx, options, plan)
+	})
+	if err != nil {
+		return err
 	}
 	if executed == 0 && updatePlansNeedManualIntervention(plans) {
 		return fmt.Errorf("no selected lineages were actionable; review the update plan output")

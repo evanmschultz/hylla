@@ -1755,18 +1755,18 @@ func TestBatchInspectChildConcurrency(t *testing.T) {
 		return nil
 	}
 
-	firstWave := waitForStarted(tuiInspectBatchChildConcurrency)
+	firstWave := waitForStarted(defaultBatchChildConcurrency)
 	time.Sleep(50 * time.Millisecond)
 	mu.Lock()
 	gotInitial := len(started)
 	mu.Unlock()
-	if gotInitial != tuiInspectBatchChildConcurrency {
-		t.Fatalf("initial started = %d, want %d", gotInitial, tuiInspectBatchChildConcurrency)
+	if gotInitial != defaultBatchChildConcurrency {
+		t.Fatalf("initial started = %d, want %d", gotInitial, defaultBatchChildConcurrency)
 	}
 
 	firstWave[0].setStatus("completed")
 	firstWave[0].Done <- nil
-	waitForStarted(tuiInspectBatchChildConcurrency + 1)
+	waitForStarted(defaultBatchChildConcurrency + 1)
 
 	mu.Lock()
 	current := append([]*inspectInstance(nil), started...)
@@ -1779,7 +1779,7 @@ func TestBatchInspectChildConcurrency(t *testing.T) {
 	mu.Lock()
 	finalWave := append([]*inspectInstance(nil), started...)
 	mu.Unlock()
-	for _, instance := range finalWave[tuiInspectBatchChildConcurrency+1:] {
+	for _, instance := range finalWave[defaultBatchChildConcurrency+1:] {
 		instance.setStatus("completed")
 		instance.Done <- nil
 	}

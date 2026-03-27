@@ -3,15 +3,28 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/evanmschultz/hylla/internal/core"
 	updatepkg "github.com/evanmschultz/hylla/internal/update"
 )
+
+// updateHookTestMu serializes tests that swap package-level update execution hooks.
+var updateHookTestMu sync.Mutex
+
+// lockUpdateHooksForTest prevents concurrent tests from mutating shared update hook globals.
+func lockUpdateHooksForTest(t *testing.T) {
+	t.Helper()
+	updateHookTestMu.Lock()
+	t.Cleanup(updateHookTestMu.Unlock)
+}
 
 // TestParseUpdateArgs_AllDryRun verifies the update command accepts all+dry-run planning flags.
 func TestParseUpdateArgs_AllDryRun(t *testing.T) {
@@ -240,6 +253,7 @@ func TestResolveUpdateTargetCommit_AnnotatedTagPeelsCommit(t *testing.T) {
 
 // TestExecuteArtifactUpdatePlan_PreservesEmbeddingsOnlyMode verifies update execution keeps embeddings-only mode when routing through inspect.
 func TestExecuteArtifactUpdatePlan_PreservesEmbeddingsOnlyMode(t *testing.T) {
+	lockUpdateHooksForTest(t)
 	original := runInspectWithOptionsForUpdate
 	defer func() {
 		runInspectWithOptionsForUpdate = original
@@ -273,6 +287,7 @@ func TestExecuteArtifactUpdatePlan_PreservesEmbeddingsOnlyMode(t *testing.T) {
 
 // TestExecuteArtifactUpdatePlan_FloatingBranchUsesBranchSelector verifies branch-tracking updates execute via inspect branch selection instead of ref/tag selection.
 func TestExecuteArtifactUpdatePlan_FloatingBranchUsesBranchSelector(t *testing.T) {
+	lockUpdateHooksForTest(t)
 	original := runInspectWithOptionsForUpdate
 	defer func() {
 		runInspectWithOptionsForUpdate = original
@@ -309,6 +324,7 @@ func TestExecuteArtifactUpdatePlan_FloatingBranchUsesBranchSelector(t *testing.T
 
 // TestExecuteArtifactUpdatePlan_StableReleaseUsesRequestedRef verifies tag-tracking updates continue to execute via inspect ref selection.
 func TestExecuteArtifactUpdatePlan_StableReleaseUsesRequestedRef(t *testing.T) {
+	lockUpdateHooksForTest(t)
 	original := runInspectWithOptionsForUpdate
 	defer func() {
 		runInspectWithOptionsForUpdate = original
@@ -339,5 +355,96 @@ func TestExecuteArtifactUpdatePlan_StableReleaseUsesRequestedRef(t *testing.T) {
 	}
 	if captured.Branch != "main" {
 		t.Fatalf("Branch = %q, want stored branch main", captured.Branch)
+	}
+}
+
+// TestExecuteArtifactUpdatePlans_BoundedParallelism verifies bounded batch execution caps concurrent update work.
+func TestExecuteArtifactUpdatePlans_BoundedParallelism(t *testing.T) {
+	plans := make([]artifactUpdatePlan, defaultBatchChildConcurrency+2)
+	release := make(chan struct{})
+	started := make(chan struct{}, len(plans))
+	var (
+		mu         sync.Mutex
+		maxRunning int
+		running    int
+	)
+	done := make(chan struct {
+		executed int
+		err      error
+	}, 1)
+	go func() {
+		executed, err := executeArtifactUpdatePlans(context.Background(), plans, func(context.Context, artifactUpdatePlan) error {
+			mu.Lock()
+			running++
+			if running > maxRunning {
+				maxRunning = running
+			}
+			mu.Unlock()
+			started <- struct{}{}
+			<-release
+			mu.Lock()
+			running--
+			mu.Unlock()
+			return nil
+		})
+		done <- struct {
+			executed int
+			err      error
+		}{executed: executed, err: err}
+	}()
+	for range defaultBatchChildConcurrency {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for first wave starts")
+		}
+	}
+	mu.Lock()
+	gotMaxRunning := maxRunning
+	mu.Unlock()
+	if gotMaxRunning != defaultBatchChildConcurrency {
+		t.Fatalf("max running = %d, want %d", gotMaxRunning, defaultBatchChildConcurrency)
+	}
+	close(release)
+	select {
+	case result := <-done:
+		if result.err != nil {
+			t.Fatalf("executeArtifactUpdatePlans err = %v", result.err)
+		}
+		if result.executed != len(plans) {
+			t.Fatalf("executed = %d, want %d", result.executed, len(plans))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for batch completion")
+	}
+}
+
+// TestExecuteArtifactUpdatePlans_AggregatesFailures verifies bounded batch execution reports aggregate failures after finishing launched work.
+func TestExecuteArtifactUpdatePlans_AggregatesFailures(t *testing.T) {
+	plans := []artifactUpdatePlan{
+		{RequestedRef: "one"},
+		{RequestedRef: "two"},
+		{RequestedRef: "three"},
+	}
+	firstErr := errors.New("first failure")
+	secondErr := errors.New("second failure")
+	executed, err := executeArtifactUpdatePlans(context.Background(), plans, func(_ context.Context, plan artifactUpdatePlan) error {
+		switch plan.RequestedRef {
+		case "one":
+			return firstErr
+		case "two":
+			return secondErr
+		default:
+			return nil
+		}
+	})
+	if executed != 1 {
+		t.Fatalf("executed = %d, want 1 successful plan", executed)
+	}
+	if err == nil {
+		t.Fatalf("expected aggregate failure")
+	}
+	if !strings.Contains(err.Error(), "2 update(s) failed") {
+		t.Fatalf("err = %q, want aggregate failure count", err)
 	}
 }

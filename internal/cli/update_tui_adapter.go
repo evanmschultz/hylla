@@ -177,6 +177,7 @@ func (s *tuiService) runUpdateArtifacts(ctx context.Context, runner *Runner, req
 	if err != nil {
 		return err
 	}
+	executablePlans := make([]artifactUpdatePlan, 0, len(artifactRefs))
 	for _, artifactRefValue := range artifactRefs {
 		ref, err := resolveUpdateArtifactRef(ctx, storage, artifactRefValue, "", s.runner.logger)
 		if err != nil {
@@ -200,19 +201,29 @@ func (s *tuiService) runUpdateArtifacts(ctx context.Context, runner *Runner, req
 			}
 			return fmt.Errorf("artifact %s is not actionable: %s", ref.String(), reason)
 		}
+		executablePlans = append(executablePlans, plan)
+	}
+	_, err = executeArtifactUpdatePlans(ctx, executablePlans, func(execCtx context.Context, plan artifactUpdatePlan) error {
 		if log != nil {
 			log.Info(
 				"executing artifact update",
-				"artifact_ref", ref.String(),
+				"artifact_ref", plan.ArtifactRefString(),
 				"action", string(plan.ActionClass),
 				"ref", strings.TrimSpace(plan.RequestedRef),
 			)
 		}
-		if err := runner.executeArtifactUpdatePlan(ctx, updateOptions{}, plan); err != nil {
+		if err := runner.executeArtifactUpdatePlan(execCtx, updateOptions{}, plan); err != nil {
+			if log != nil {
+				log.Error("artifact update failed", "artifact_ref", plan.ArtifactRefString(), "err", err)
+			}
 			return err
 		}
-	}
-	return nil
+		if log != nil {
+			log.Debug("artifact update completed", "artifact_ref", plan.ArtifactRefString())
+		}
+		return nil
+	})
+	return err
 }
 
 // SetUpdatePolicy persists one explicit update policy selection from the TUI.

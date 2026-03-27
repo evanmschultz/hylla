@@ -71,8 +71,6 @@ const (
 	tuiMCPChatRepoOverviewLimit = 4
 	// tuiMCPChatToolOutputLimit caps rendered tool payload size injected into the prompt.
 	tuiMCPChatToolOutputLimit = 4000
-	// tuiInspectBatchChildConcurrency caps concurrently active child ingests for one batch parent.
-	tuiInspectBatchChildConcurrency = 4
 )
 
 // tuiService adapts Runner behavior for the Bubble Tea TUI.
@@ -3896,13 +3894,7 @@ func (s *tuiService) StartInspectBatch(ctx context.Context, plan tui.InspectPlan
 
 // batchInspectChildConcurrency returns the active child-ingest limit for one batch parent.
 func batchInspectChildConcurrency(total int) int {
-	if total <= 0 {
-		return 1
-	}
-	if total < tuiInspectBatchChildConcurrency {
-		return total
-	}
-	return tuiInspectBatchChildConcurrency
+	return boundedBatchConcurrency(total)
 }
 
 // recordBatchChildLaunch updates batch aggregate counters and writes one launch event.
