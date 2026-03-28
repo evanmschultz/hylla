@@ -135,7 +135,7 @@ func TestService_Run_DegradesStructuredSummaryFailures(t *testing.T) {
 		t.Fatalf("expected degraded task to remain retryable, got %s", failed.Status)
 	}
 	if failed.InputDigest != "" {
-		t.Fatalf("expected degraded task to avoid copy-forward digest, got %q", failed.InputDigest)
+		t.Fatalf("expected degraded task to avoid reused digest, got %q", failed.InputDigest)
 	}
 
 	snapshots, err := storage.LookupEnrichmentSnapshots(ctx, ref, []string{blockID}, versionStart, core.EnrichmentNodeBlock)

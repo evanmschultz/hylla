@@ -16,6 +16,9 @@ func TestMaterializeComparedBatch_LeavesUnchangedSiblingOutOfPersistedSet(t *tes
 	assertBatchIDs(t, idsForBlocks(result.Persisted.Blocks), "example.com/test/Run", "example.com/test/Thing")
 	assertBatchIDs(t, idsForPackages(result.Persisted.Packages), "example.com/test")
 	assertBatchIDs(t, idsForProjects(result.Persisted.Projects), "project:example.com/test")
+	assertBatchIDs(t, idsForBlocks(result.MetadataOnly.Blocks), "example.com/test/Helper")
+	assertBatchIDs(t, idsForPackages(result.MetadataOnly.Packages))
+	assertBatchIDs(t, idsForProjects(result.MetadataOnly.Projects))
 	assertContainsEdgeSources(t, result.Persisted.ContainsEdges, "project:example.com/test", "example.com/test")
 	if _, ok := result.DefinitionChanged.BlockIDs["example.com/test/Run"]; ok {
 		t.Fatalf("Run unexpectedly marked as directly changed")
@@ -38,6 +41,9 @@ func TestMaterializeComparedBatch_EmitsNoPersistedRowsWhenNothingChanged(t *test
 	if len(result.Persisted.Blocks)+len(result.Persisted.Packages)+len(result.Persisted.Projects) != 0 {
 		t.Fatalf("expected no persisted rows, got %+v", result.Persisted)
 	}
+	assertBatchIDs(t, idsForBlocks(result.MetadataOnly.Blocks), "example.com/test/Run", "example.com/test/Helper", "example.com/test/Thing")
+	assertBatchIDs(t, idsForPackages(result.MetadataOnly.Packages), "example.com/test")
+	assertBatchIDs(t, idsForProjects(result.MetadataOnly.Projects), "project:example.com/test")
 	if len(result.DefinitionChanged.BlockIDs)+len(result.DefinitionChanged.PackageIDs)+len(result.DefinitionChanged.ProjectIDs) != 0 {
 		t.Fatalf("expected no direct definition changes, got %+v", result.DefinitionChanged)
 	}

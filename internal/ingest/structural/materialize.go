@@ -10,10 +10,11 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
-// materializationResult splits the analyzed current world from the rows that must be rewritten.
+// materializationResult splits the analyzed current world from the rows that must be rewritten or left open for metadata-only updates.
 type materializationResult struct {
 	Observed          core.StructuralBatch
 	Persisted         core.StructuralBatch
+	MetadataOnly      core.StructuralBatch
 	DefinitionChanged structuralChangeSet
 }
 
@@ -43,6 +44,7 @@ func (s *Service) materializeBatch(ctx context.Context, req Request, observed co
 	result := materializationResult{
 		Observed:          observed,
 		Persisted:         core.StructuralBatch{},
+		MetadataOnly:      core.StructuralBatch{},
 		DefinitionChanged: newStructuralChangeSet(),
 	}
 	if len(observed.Blocks)+len(observed.Packages)+len(observed.Projects) == 0 {
@@ -65,6 +67,7 @@ func materializeComparedBatch(observed core.StructuralBatch, prior core.Structur
 	}
 	if len(prior.Blocks)+len(prior.Packages)+len(prior.Projects) == 0 {
 		result.Persisted = observed
+		result.MetadataOnly = core.StructuralBatch{}
 		result.DefinitionChanged = allDefinitionChanged(observed)
 		return result
 	}
@@ -99,6 +102,7 @@ func materializeComparedBatch(observed core.StructuralBatch, prior core.Structur
 
 	propagateStructuralImpact(currentIndex, impactedBlocks, impactedPackages, impactedProjects)
 	result.Persisted = filterStructuralBatch(observed, impactedBlocks, impactedPackages, impactedProjects)
+	result.MetadataOnly = metadataOnlyStructuralBatch(observed, result.Persisted)
 	return result
 }
 
@@ -350,6 +354,45 @@ func filterStructuralBatch(observed core.StructuralBatch, impactedBlocks map[str
 		}
 	}
 	return filtered
+}
+
+// metadataOnlyStructuralBatch returns the observed rows that stay open and only need metadata touch.
+func metadataOnlyStructuralBatch(observed core.StructuralBatch, persisted core.StructuralBatch) core.StructuralBatch {
+	if len(observed.Blocks)+len(observed.Packages)+len(observed.Projects) == 0 {
+		return core.StructuralBatch{}
+	}
+	persistedBlocks := make(map[string]struct{}, len(persisted.Blocks))
+	persistedPackages := make(map[string]struct{}, len(persisted.Packages))
+	persistedProjects := make(map[string]struct{}, len(persisted.Projects))
+	for _, block := range persisted.Blocks {
+		persistedBlocks[block.ID] = struct{}{}
+	}
+	for _, pkg := range persisted.Packages {
+		persistedPackages[pkg.ID] = struct{}{}
+	}
+	for _, project := range persisted.Projects {
+		persistedProjects[project.ID] = struct{}{}
+	}
+	metadataOnly := core.StructuralBatch{}
+	for _, project := range observed.Projects {
+		if _, ok := persistedProjects[project.ID]; ok {
+			continue
+		}
+		metadataOnly.Projects = append(metadataOnly.Projects, project)
+	}
+	for _, pkg := range observed.Packages {
+		if _, ok := persistedPackages[pkg.ID]; ok {
+			continue
+		}
+		metadataOnly.Packages = append(metadataOnly.Packages, pkg)
+	}
+	for _, block := range observed.Blocks {
+		if _, ok := persistedBlocks[block.ID]; ok {
+			continue
+		}
+		metadataOnly.Blocks = append(metadataOnly.Blocks, block)
+	}
+	return metadataOnly
 }
 
 // sourceImpacted reports whether the edge owner is being rewritten this snapshot.

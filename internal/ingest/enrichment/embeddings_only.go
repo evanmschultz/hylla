@@ -18,10 +18,10 @@ const embeddingsOnlySnapshotLookupBatchSize = 64
 type embeddingsOnlyOutcome string
 
 const (
-	embeddingsOnlyOutcomeEmbedded    embeddingsOnlyOutcome = "embedded"
-	embeddingsOnlyOutcomeCopyForward embeddingsOnlyOutcome = "copy_forward"
-	embeddingsOnlyOutcomeReembedded  embeddingsOnlyOutcome = "reembedded"
-	embeddingsOnlyOutcomeSkipped     embeddingsOnlyOutcome = "skipped"
+	embeddingsOnlyOutcomeEmbedded   embeddingsOnlyOutcome = "embedded"
+	embeddingsOnlyOutcomeReused     embeddingsOnlyOutcome = "enrichment_reused"
+	embeddingsOnlyOutcomeReembedded embeddingsOnlyOutcome = "reembedded"
+	embeddingsOnlyOutcomeSkipped    embeddingsOnlyOutcome = "skipped"
 )
 
 // RunEmbeddingsOnly executes the task-aware embeddings-only pipeline for one snapshot.
@@ -88,7 +88,7 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) error {
 	budget := newBudgetState(req)
 	completed := 0
 	embedded := 0
-	copyForwarded := 0
+	reused := 0
 	reembedded := 0
 	skipped := 0
 	for _, id := range taskIDs {
@@ -121,8 +121,8 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) error {
 		switch outcome {
 		case embeddingsOnlyOutcomeEmbedded:
 			embedded++
-		case embeddingsOnlyOutcomeCopyForward:
-			copyForwarded++
+		case embeddingsOnlyOutcomeReused:
+			reused++
 		case embeddingsOnlyOutcomeReembedded:
 			reembedded++
 		case embeddingsOnlyOutcomeSkipped:
@@ -137,7 +137,7 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) error {
 		})
 	}
 
-	s.logger.Info("embedding run completed", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "tasks", total, "embedded", embedded, "copy_forwarded", copyForwarded, "reembedded", reembedded, "skipped", skipped)
+	s.logger.Info("embedding run completed", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "enrichment_targets", total, "embedded", embedded, "enrichment_reused", reused, "reembedded", reembedded, "skipped", skipped)
 	return nil
 }
 
@@ -224,7 +224,7 @@ func (s *Service) processEmbeddingsOnlyInput(ctx context.Context, req Request, t
 		if err := s.copyForwardEmbeddingsOnly(ctx, req, tasks, currentInput, previousSnapshot, digest, now); err != nil {
 			return "", err
 		}
-		return embeddingsOnlyOutcomeCopyForward, nil
+		return embeddingsOnlyOutcomeReused, nil
 	}
 	if !embeddingsOnlyInputRequiresWrite(currentInput) {
 		if err := s.markTasksEnriched(ctx, []string{currentInput.ID}, tasks, digest, now); err != nil {

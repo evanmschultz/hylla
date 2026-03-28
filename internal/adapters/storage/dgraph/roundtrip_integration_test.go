@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"testing"
 	"time"
 
@@ -1006,6 +1007,21 @@ func TestStorage_CopyBranchAndDeleteBranch(t *testing.T) {
 	if err := storage.WriteStructural(ctx, structuralFixtureBatch(source, 3, "")); err != nil {
 		t.Fatalf("WriteStructural(source): %v", err)
 	}
+	sourceProjects, err := storage.LookupProjects(ctx, source, []string{"project:" + source.ArtifactID})
+	if err != nil {
+		t.Fatalf("LookupProjects(source): %v", err)
+	}
+	assertCommitMembership(t, sourceProjects["project:"+source.ArtifactID].CommitMembership, "c3")
+	sourcePackages, err := storage.LookupPackages(ctx, source, []string{source.ArtifactID + "/pkg"})
+	if err != nil {
+		t.Fatalf("LookupPackages(source): %v", err)
+	}
+	assertCommitMembership(t, sourcePackages[source.ArtifactID+"/pkg"].CommitMembership, "c3")
+	sourceBlocks, err := storage.LookupBlocks(ctx, source, []string{source.ArtifactID + "/pkg/Thing"})
+	if err != nil {
+		t.Fatalf("LookupBlocks(source): %v", err)
+	}
+	assertCommitMembership(t, sourceBlocks[source.ArtifactID+"/pkg/Thing"].CommitMembership, "c3")
 	if err := storage.WriteEnrichment(ctx, []core.EnrichmentUpdate{{
 		ArtifactRef:           source,
 		ID:                    "github.com/acme/mod/pkg/Thing",
@@ -1084,6 +1100,21 @@ func TestStorage_CopyBranchAndDeleteBranch(t *testing.T) {
 	if got := queryNodeField(t, client, target, "github.com/acme/mod/pkg/Thing", "source_ref"); got != "github.com/acme/source@feature" {
 		t.Fatalf("copied source_ref = %q, want github.com/acme/source@feature", got)
 	}
+	targetProjects, err := storage.LookupProjects(ctx, target, []string{"project:" + source.ArtifactID})
+	if err != nil {
+		t.Fatalf("LookupProjects(target): %v", err)
+	}
+	assertCommitMembership(t, targetProjects["project:"+source.ArtifactID].CommitMembership, "c3")
+	targetPackages, err := storage.LookupPackages(ctx, target, []string{source.ArtifactID + "/pkg"})
+	if err != nil {
+		t.Fatalf("LookupPackages(target): %v", err)
+	}
+	assertCommitMembership(t, targetPackages[source.ArtifactID+"/pkg"].CommitMembership, "c3")
+	targetBlocks, err := storage.LookupBlocks(ctx, target, []string{source.ArtifactID + "/pkg/Thing"})
+	if err != nil {
+		t.Fatalf("LookupBlocks(target): %v", err)
+	}
+	assertCommitMembership(t, targetBlocks[source.ArtifactID+"/pkg/Thing"].CommitMembership, "c3")
 	targetSnapshots, err := storage.LookupEnrichmentSnapshots(ctx, target, []string{"github.com/acme/mod/pkg/Thing"}, 3, core.EnrichmentNodeBlock)
 	if err != nil {
 		t.Fatalf("LookupEnrichmentSnapshots(target): %v", err)
@@ -1099,6 +1130,57 @@ func TestStorage_CopyBranchAndDeleteBranch(t *testing.T) {
 		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q)) { count(uid) }
 	}`, target.String(), target.Branch)); count != 0 {
 		t.Fatalf("expected target branch to be deleted, found %d nodes", count)
+	}
+}
+
+// TestStorage_TouchOpenStructuralMetadata_UpdatesWholeArtifactWhenIDsOmitted verifies whole-artifact metadata touches update every open row without creating new structural rows.
+func TestStorage_TouchOpenStructuralMetadata_UpdatesWholeArtifactWhenIDsOmitted(t *testing.T) {
+	ctx, client := startDgraph(t)
+	storage := newRoundTripStorage(t, ctx, client)
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/acme/mod", Branch: "main"}
+	if err := storage.WriteStructural(ctx, structuralFixtureBatch(ref, 3, "run-touch")); err != nil {
+		t.Fatalf("WriteStructural: %v", err)
+	}
+	if err := storage.TouchOpenStructuralMetadata(ctx, ref, "c4", nil, nil, nil); err != nil {
+		t.Fatalf("TouchOpenStructuralMetadata: %v", err)
+	}
+
+	projects, err := storage.LookupProjects(ctx, ref, []string{"project:" + ref.ArtifactID})
+	if err != nil {
+		t.Fatalf("LookupProjects: %v", err)
+	}
+	assertCommitMembership(t, projects["project:"+ref.ArtifactID].CommitMembership, "c3", "c4")
+	if projects["project:"+ref.ArtifactID].LatestCommit != "c4" {
+		t.Fatalf("project latest commit = %q, want c4", projects["project:"+ref.ArtifactID].LatestCommit)
+	}
+	packages, err := storage.LookupPackages(ctx, ref, []string{ref.ArtifactID + "/pkg", ref.ArtifactID + "/internal/empty"})
+	if err != nil {
+		t.Fatalf("LookupPackages: %v", err)
+	}
+	assertCommitMembership(t, packages[ref.ArtifactID+"/pkg"].CommitMembership, "c3", "c4")
+	if packages[ref.ArtifactID+"/pkg"].LatestCommit != "c4" {
+		t.Fatalf("package latest commit = %q, want c4", packages[ref.ArtifactID+"/pkg"].LatestCommit)
+	}
+	assertCommitMembership(t, packages[ref.ArtifactID+"/internal/empty"].CommitMembership, "c3", "c4")
+	if packages[ref.ArtifactID+"/internal/empty"].LatestCommit != "c4" {
+		t.Fatalf("empty package latest commit = %q, want c4", packages[ref.ArtifactID+"/internal/empty"].LatestCommit)
+	}
+	blocks, err := storage.LookupBlocks(ctx, ref, []string{ref.ArtifactID + "/pkg/Thing"})
+	if err != nil {
+		t.Fatalf("LookupBlocks: %v", err)
+	}
+	assertCommitMembership(t, blocks[ref.ArtifactID+"/pkg/Thing"].CommitMembership, "c3", "c4")
+	if blocks[ref.ArtifactID+"/pkg/Thing"].LatestCommit != "c4" {
+		t.Fatalf("block latest commit = %q, want c4", blocks[ref.ArtifactID+"/pkg/Thing"].LatestCommit)
+	}
+	blocks, err = storage.LookupBlocks(ctx, ref, []string{ref.ArtifactID + "/pkg/Thing.String"})
+	if err != nil {
+		t.Fatalf("LookupBlocks(method): %v", err)
+	}
+	assertCommitMembership(t, blocks[ref.ArtifactID+"/pkg/Thing.String"].CommitMembership, "c3", "c4")
+	if blocks[ref.ArtifactID+"/pkg/Thing.String"].LatestCommit != "c4" {
+		t.Fatalf("method latest commit = %q, want c4", blocks[ref.ArtifactID+"/pkg/Thing.String"].LatestCommit)
 	}
 }
 
@@ -1339,5 +1421,23 @@ func queryNodeField(t *testing.T, client *Client, ref core.ArtifactRef, id strin
 		return fmt.Sprintf("%.0f", typed)
 	default:
 		return ""
+	}
+}
+
+// assertCommitMembership verifies a commit membership slice matches the expected commits regardless of order.
+func assertCommitMembership(t *testing.T, got []string, want ...string) {
+	t.Helper()
+
+	got = append([]string(nil), got...)
+	want = append([]string(nil), want...)
+	sort.Strings(got)
+	sort.Strings(want)
+	if len(got) != len(want) {
+		t.Fatalf("commit membership = %#v, want %#v", got, want)
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			t.Fatalf("commit membership = %#v, want %#v", got, want)
+		}
 	}
 }

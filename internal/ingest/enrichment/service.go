@@ -43,8 +43,8 @@ const (
 	writeRetryAttempts = 4
 	// enrichmentSummarySource labels completion when a fresh summary was generated.
 	enrichmentSummarySource = "summary"
-	// enrichmentCopyForwardSource labels completion when prior summaries were reused.
-	enrichmentCopyForwardSource = "copy_forward"
+	// enrichmentReusedSource labels completion when prior enrichment payloads were reused.
+	enrichmentReusedSource = "enrichment_reused"
 	// enrichmentSummaryDegradedSource labels completion when one node had to continue without a generated summary.
 	enrichmentSummaryDegradedSource = "summary_degraded"
 )
@@ -225,9 +225,9 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 		"artifact_ref", req.ArtifactRef.String(),
 		"run_id", req.RunID,
 		"ingest_snapshot", req.VersionStart,
-		"work_items", len(workItems),
+		"enrichment_targets", len(workItems),
 		"summarized", counts.summarized,
-		"copy_forwarded", counts.copyForwarded,
+		"enrichment_reused", counts.reused,
 		"degraded", counts.degradedWrites,
 	)
 	return nil
@@ -271,7 +271,7 @@ type budgetState struct {
 // runOutcomeCounts tracks how one enrichment run finished across work items.
 type runOutcomeCounts struct {
 	summarized     int // summarized counts fresh summary-producing work items.
-	copyForwarded  int // copyForwarded counts reused prior-snapshot work items.
+	reused         int // reused counts prior-snapshot work items that did not need fresh LLM output.
 	degradedWrites int // degradedWrites counts fresh writes that completed without a structured summary.
 }
 
@@ -286,8 +286,8 @@ func (c *runOutcomeCounts) add(source string) {
 	switch strings.TrimSpace(source) {
 	case enrichmentSummarySource:
 		c.summarized++
-	case enrichmentCopyForwardSource:
-		c.copyForwarded++
+	case enrichmentReusedSource:
+		c.reused++
 	case enrichmentSummaryDegradedSource:
 		c.degradedWrites++
 	}
@@ -1371,8 +1371,8 @@ func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *work
 	if len(item.BlockIDs) > 0 {
 		logSummary = summaryByID[item.BlockIDs[0]]
 	}
-	s.logEnrichmentCompleted(req, item, enrichmentCopyForwardSource, item.BlockIDs, logSummary, progress)
-	return summaryByID, enrichmentCopyForwardSource, nil
+	s.logEnrichmentCompleted(req, item, enrichmentReusedSource, item.BlockIDs, logSummary, progress)
+	return summaryByID, enrichmentReusedSource, nil
 }
 
 // copyForwardContainer reuses summary data from a previous snapshot.
@@ -1402,8 +1402,8 @@ func (s *Service) copyForwardContainer(ctx context.Context, req Request, item *w
 	if err := s.markTasksEnriched(ctx, []string{id}, tasks, digest, now); err != nil {
 		return nil, "", err
 	}
-	s.logEnrichmentCompleted(req, item, enrichmentCopyForwardSource, []string{id}, snap.Summary, progress)
-	return map[string]string{id: snap.Summary}, enrichmentCopyForwardSource, nil
+	s.logEnrichmentCompleted(req, item, enrichmentReusedSource, []string{id}, snap.Summary, progress)
+	return map[string]string{id: snap.Summary}, enrichmentReusedSource, nil
 }
 
 // logEnrichmentCompleted reports per-node completion to correlate with progress updates.

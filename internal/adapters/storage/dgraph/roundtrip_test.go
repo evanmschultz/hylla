@@ -461,6 +461,7 @@ func TestStorage_RoundTripLifecycle(t *testing.T) {
 	if projectMeta["proj"].LatestCommit != "c10" {
 		t.Fatalf("project latest commit = %q, want c10", projectMeta["proj"].LatestCommit)
 	}
+	assertCommitMembership(t, projectMeta["proj"].CommitMembership, "c10")
 	projectIntroduced, err := storage.LookupProjectsIntroduced(ctx, mainRef, []string{"proj"})
 	if err != nil {
 		t.Fatalf("LookupProjectsIntroduced: %v", err)
@@ -475,6 +476,7 @@ func TestStorage_RoundTripLifecycle(t *testing.T) {
 	if packageMeta["pkg/main"].LatestCommit != "c10" {
 		t.Fatalf("package latest commit = %q, want c10", packageMeta["pkg/main"].LatestCommit)
 	}
+	assertCommitMembership(t, packageMeta["pkg/main"].CommitMembership, "c10")
 	packageIntroduced, err := storage.LookupPackagesIntroduced(ctx, mainRef, []string{"pkg/main"})
 	if err != nil {
 		t.Fatalf("LookupPackagesIntroduced: %v", err)
@@ -486,6 +488,7 @@ func TestStorage_RoundTripLifecycle(t *testing.T) {
 	if blockMeta["block/funcF"].DefinitionVersionStart != 10 {
 		t.Fatalf("block definition start = %d, want 10", blockMeta["block/funcF"].DefinitionVersionStart)
 	}
+	assertCommitMembership(t, blockMeta["block/funcF"].CommitMembership, "c10")
 	blockIntroduced, err := storage.LookupBlocksIntroduced(ctx, mainRef, []string{"block/funcF"})
 	if err != nil {
 		t.Fatalf("LookupBlocksIntroduced: %v", err)
@@ -639,6 +642,7 @@ func TestStorage_RoundTripLifecycle(t *testing.T) {
 	if featureBlocks["block/funcF"].LatestCommit != "c10" {
 		t.Fatalf("feature block latest commit = %q, want c10", featureBlocks["block/funcF"].LatestCommit)
 	}
+	assertCommitMembership(t, featureBlocks["block/funcF"].CommitMembership, "c10")
 	if err := storage.DeleteBranch(ctx, featureRef); err != nil {
 		t.Fatalf("DeleteBranch(feature): %v", err)
 	}

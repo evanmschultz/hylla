@@ -29,6 +29,7 @@ definition_version_end: int .
 definition_commit_start: string .
 definition_commit_end: string .
 latest_commit: string .
+commit_membership: [string] @index(exact) .
 go_version: string .
 
 # Common build-context labels
@@ -144,6 +145,7 @@ type code.Project {
   definition_commit_start
   definition_commit_end
   latest_commit
+  commit_membership
   go_version
   content
   content_embedding
@@ -205,6 +207,7 @@ type code.Package {
   definition_commit_start
   definition_commit_end
   latest_commit
+  commit_membership
   content
   content_embedding
   summary
@@ -250,6 +253,7 @@ type code.Block {
   definition_commit_start
   definition_commit_end
   latest_commit
+  commit_membership
   content
   content_embedding
   summary

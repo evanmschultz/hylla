@@ -625,6 +625,7 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 			definition_commit_start
 			definition_commit_end
 			latest_commit
+			commit_membership
 			go_version
 			build_goos
 			build_goarch
@@ -710,6 +711,7 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 		DefinitionCommitStart      string    `json:"definition_commit_start"`
 		DefinitionCommitEnd        string    `json:"definition_commit_end"`
 		LatestCommit               string    `json:"latest_commit"`
+		CommitMembership           []string  `json:"commit_membership"`
 		GoVersion                  string    `json:"go_version"`
 		BuildGoos                  []string  `json:"build_goos"`
 		BuildGoarch                []string  `json:"build_goarch"`
@@ -809,6 +811,7 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 		writeString(builder, subject, "definition_commit_start", node.DefinitionCommitStart)
 		writeString(builder, subject, "definition_commit_end", node.DefinitionCommitEnd)
 		writeString(builder, subject, "latest_commit", node.LatestCommit)
+		writeCommitMembership(builder, subject, node.LatestCommit, node.CommitMembership)
 		writeString(builder, subject, "go_version", node.GoVersion)
 		writeStrings(builder, subject, "build_goos", node.BuildGoos)
 		writeStrings(builder, subject, "build_goarch", node.BuildGoarch)

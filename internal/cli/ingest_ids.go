@@ -13,7 +13,7 @@ import (
 
 // resolveEnrichmentIDs returns block, package, and project IDs for enrichment.
 func resolveEnrichmentIDs(ctx context.Context, storage ports.StoragePort, repoRef core.ArtifactRef, snapshot int64, batch core.StructuralBatch, allowSnapshotFallback bool) ([]string, []string, []string, error) {
-	blockIDs, packageIDs, projectIDs := batchIDs(batch)
+	blockIDs, packageIDs, projectIDs := affectedBatchIDs(batch)
 	if len(blockIDs)+len(packageIDs)+len(projectIDs) > 0 {
 		return blockIDs, packageIDs, projectIDs, nil
 	}
@@ -24,6 +24,16 @@ func resolveEnrichmentIDs(ctx context.Context, storage ports.StoragePort, repoRe
 		return nil, nil, nil, fmt.Errorf("snapshot is empty")
 	}
 	return listIDsAtSnapshot(ctx, storage, repoRef, snapshot)
+}
+
+// affectedBatchIDs returns the rewrite/affected node IDs from one structural batch.
+func affectedBatchIDs(batch core.StructuralBatch) ([]string, []string, []string) {
+	return uniqueBlockIDs(batch.Blocks), uniquePackageIDs(batch.Packages), uniqueProjectIDs(batch.Projects)
+}
+
+// batchIDs preserves the legacy helper name for tests while routing through the shared affected-set helper.
+func batchIDs(batch core.StructuralBatch) ([]string, []string, []string) {
+	return affectedBatchIDs(batch)
 }
 
 // listIDsAtSnapshot fetches all IDs for the snapshot.

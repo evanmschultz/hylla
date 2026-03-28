@@ -678,16 +678,16 @@ func TestCompactProcessLogLine_NodeCompletionPromotesCounts(t *testing.T) {
 func TestCompactProcessLogLine_EmbeddingRunSummaryKeepsOutcomeCounts(t *testing.T) {
 	t.Parallel()
 
-	raw := `2026-03-25T20:07:06-07:00 INFO inspect-04: embedding run completed artifact_id=github.com/charmbracelet/fang artifact_ref=github.com/charmbracelet/fang@main run_id=inspect-20260326T030638Z ingest_snapshot=1 tasks=60 embedded=59 copy_forwarded=0 reembedded=0 skipped=1`
+	raw := `2026-03-25T20:07:06-07:00 INFO inspect-04: embedding run completed artifact_id=github.com/charmbracelet/fang artifact_ref=github.com/charmbracelet/fang@main run_id=inspect-20260326T030638Z ingest_snapshot=1 enrichment_targets=60 embedded=59 enrichment_reused=0 reembedded=0 skipped=1`
 	got := compactProcessLogLine(raw)
 	for _, want := range []string{
 		"INFO",
 		"inspect-04",
 		"fang",
 		"embedding run completed",
-		"tasks=60",
+		"enrichment_targets=60",
 		"embedded=59",
-		"copy_forwarded=0",
+		"enrichment_reused=0",
 		"reembedded=0",
 		"skipped=1",
 	} {
@@ -701,16 +701,16 @@ func TestCompactProcessLogLine_EmbeddingRunSummaryKeepsOutcomeCounts(t *testing.
 func TestCompactProcessLogLine_EnrichmentRunSummaryKeepsOutcomeCounts(t *testing.T) {
 	t.Parallel()
 
-	raw := `2026-03-25T20:17:06-07:00 INFO inspect-05: enrichment run completed artifact_id=github.com/google/uuid artifact_ref=github.com/google/uuid@master run_id=inspect-20260326T031706Z ingest_snapshot=1 work_items=175 summarized=140 copy_forwarded=20 degraded=15`
+	raw := `2026-03-25T20:17:06-07:00 INFO inspect-05: enrichment run completed artifact_id=github.com/google/uuid artifact_ref=github.com/google/uuid@master run_id=inspect-20260326T031706Z ingest_snapshot=1 enrichment_targets=175 summarized=140 enrichment_reused=20 degraded=15`
 	got := compactProcessLogLine(raw)
 	for _, want := range []string{
 		"INFO",
 		"inspect-05",
 		"uuid",
 		"enrichment run completed",
-		"work_items=175",
+		"enrichment_targets=175",
 		"summarized=140",
-		"copy_forwarded=20",
+		"enrichment_reused=20",
 		"degraded=15",
 	} {
 		if !strings.Contains(got, want) {

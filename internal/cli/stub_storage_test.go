@@ -213,6 +213,11 @@ func (s *stubStorage) LoadOpenStructuralBatch(_ context.Context, _ core.Artifact
 	return s.loadOpenStructuralBatch, nil
 }
 
+// TouchOpenStructuralMetadata is a no-op for tests.
+func (s *stubStorage) TouchOpenStructuralMetadata(_ context.Context, _ core.ArtifactRef, _ string, _ []string, _ []string, _ []string) error {
+	return nil
+}
+
 // CloseProjects is a no-op for tests.
 func (s *stubStorage) CloseProjects(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64) error {
 	return nil

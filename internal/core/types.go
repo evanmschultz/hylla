@@ -119,14 +119,15 @@ type VersionInterval struct {
 
 // NodeMetadata carries versioning metadata for an existing node ID.
 type NodeMetadata struct {
-	ID                     string // ID is the stable identifier for the node.
-	IntroducedVersion      int64  // IntroducedVersion is the first snapshot where this ID appears.
-	IntroducedCommit       string // IntroducedCommit is the first commit where this ID appears.
-	DefinitionVersionStart int64  // DefinitionVersionStart is when the node's own code/content last changed.
-	DefinitionVersionEnd   int64  // DefinitionVersionEnd is when the node's own code/content stopped being current.
-	DefinitionCommitStart  string // DefinitionCommitStart is the commit where the node's own code/content last changed.
-	DefinitionCommitEnd    string // DefinitionCommitEnd is the commit where the node's own code/content stopped being current.
-	LatestCommit           string // LatestCommit is the most recent commit observed for this node UID.
+	ID                     string   // ID is the stable identifier for the node.
+	IntroducedVersion      int64    // IntroducedVersion is the first snapshot where this ID appears.
+	IntroducedCommit       string   // IntroducedCommit is the first commit where this ID appears.
+	DefinitionVersionStart int64    // DefinitionVersionStart is when the node's own code/content last changed.
+	DefinitionVersionEnd   int64    // DefinitionVersionEnd is when the node's own code/content stopped being current.
+	DefinitionCommitStart  string   // DefinitionCommitStart is the commit where the node's own code/content last changed.
+	DefinitionCommitEnd    string   // DefinitionCommitEnd is the commit where the node's own code/content stopped being current.
+	LatestCommit           string   // LatestCommit is the most recent commit observed for this node UID.
+	CommitMembership       []string // CommitMembership records the commits that still match this live row.
 }
 
 // BuildLabels capture build-constraint labels for filtering.
@@ -241,6 +242,7 @@ type Project struct {
 	DefinitionCommitStart  string          // DefinitionCommitStart is the commit where this node's own code/content last changed.
 	DefinitionCommitEnd    string          // DefinitionCommitEnd is the commit where this node's own code/content stopped being current.
 	LatestCommit           string          // LatestCommit records the most recent commit observed for this node UID.
+	CommitMembership       []string        // CommitMembership records the commits that still match this live row.
 	RunID                  string
 	GoVersion              string
 	Docstring              string // Docstring is the package-style comment for the project when available.
@@ -264,6 +266,7 @@ type Package struct {
 	DefinitionCommitStart  string          // DefinitionCommitStart is the commit where this node's own code/content last changed.
 	DefinitionCommitEnd    string          // DefinitionCommitEnd is the commit where this node's own code/content stopped being current.
 	LatestCommit           string          // LatestCommit records the most recent commit observed for this node UID.
+	CommitMembership       []string        // CommitMembership records the commits that still match this live row.
 	RunID                  string
 	Build                  BuildLabels
 	Internal               bool
@@ -290,6 +293,7 @@ type Block struct {
 	DefinitionCommitStart         string          // DefinitionCommitStart is the commit where this node's own code/content last changed.
 	DefinitionCommitEnd           string          // DefinitionCommitEnd is the commit where this node's own code/content stopped being current.
 	LatestCommit                  string          // LatestCommit records the most recent commit observed for this node UID.
+	CommitMembership              []string        // CommitMembership records the commits that still match this live row.
 	RunID                         string
 	Kind                          BlockKind
 	Visibility                    Visibility

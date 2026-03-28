@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,20 @@ type Storage struct {
 
 // maxInt64Value is the sentinel for open-ended version intervals.
 const maxInt64Value = int64(^uint64(0) >> 1)
+
+// resolvedCommitMembership normalizes commit membership and always includes the latest commit when present.
+func resolvedCommitMembership(latestCommit string, memberships []string) []string {
+	values := uniqueStrings(memberships)
+	if latestCommit = strings.TrimSpace(latestCommit); latestCommit != "" {
+		values = append(values, latestCommit)
+	}
+	return uniqueStrings(values)
+}
+
+// writeCommitMembership writes the normalized commit_membership predicate for a live row.
+func writeCommitMembership(builder *strings.Builder, subject string, latestCommit string, memberships []string) {
+	writeStrings(builder, subject, "commit_membership", resolvedCommitMembership(latestCommit, memberships))
+}
 
 // NewStorage prepares a Dgraph-backed storage adapter.
 func NewStorage(addr, schema string) (*Storage, error) {
@@ -216,6 +231,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "definition_commit_start", project.DefinitionCommitStart)
 		writeString(builder, subject, "definition_commit_end", project.DefinitionCommitEnd)
 		writeString(builder, subject, "latest_commit", project.LatestCommit)
+		writeCommitMembership(builder, subject, project.LatestCommit, project.CommitMembership)
 		writeString(builder, subject, "run_id", project.RunID)
 		writeString(builder, subject, "go_version", project.GoVersion)
 		writeString(builder, subject, "docstring", project.Docstring)
@@ -243,6 +259,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "definition_commit_start", pkg.DefinitionCommitStart)
 		writeString(builder, subject, "definition_commit_end", pkg.DefinitionCommitEnd)
 		writeString(builder, subject, "latest_commit", pkg.LatestCommit)
+		writeCommitMembership(builder, subject, pkg.LatestCommit, pkg.CommitMembership)
 		writeString(builder, subject, "run_id", pkg.RunID)
 		writeBool(builder, subject, "internal", pkg.Internal)
 		writeBool(builder, subject, "is_test", pkg.IsTest)
@@ -274,6 +291,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "definition_commit_start", block.DefinitionCommitStart)
 		writeString(builder, subject, "definition_commit_end", block.DefinitionCommitEnd)
 		writeString(builder, subject, "latest_commit", block.LatestCommit)
+		writeCommitMembership(builder, subject, block.LatestCommit, block.CommitMembership)
 		writeString(builder, subject, "run_id", block.RunID)
 		writeString(builder, subject, "block_kind", string(block.Kind))
 		writeString(builder, subject, "visibility", string(block.Visibility))
@@ -388,6 +406,119 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 	return nil
 }
 
+// TouchOpenStructuralMetadata updates commit metadata for live structural rows.
+//
+// When all ID slices are empty, the current open rows for the entire artifact branch are touched.
+func (s *Storage) TouchOpenStructuralMetadata(ctx context.Context, repoRef core.ArtifactRef, latestCommit string, projectIDs []string, packageIDs []string, blockIDs []string) error {
+	if s == nil {
+		return fmt.Errorf("storage is nil")
+	}
+	latestCommit = strings.TrimSpace(latestCommit)
+	if latestCommit == "" {
+		return fmt.Errorf("latest commit is empty")
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return err
+	}
+	builder := &strings.Builder{}
+	touchAll := len(sanitizeIDs(projectIDs))+len(sanitizeIDs(packageIDs))+len(sanitizeIDs(blockIDs)) == 0
+	touch := func(ids []string, typeName string) error {
+		uids, err := s.lookupTouchNodeUIDs(ctx, repoRef, ids, typeName, touchAll)
+		if err != nil {
+			return err
+		}
+		if len(uids) == 0 {
+			return nil
+		}
+		ordered := make([]string, 0, len(uids))
+		for id := range uids {
+			ordered = append(ordered, id)
+		}
+		sort.Strings(ordered)
+		for _, id := range ordered {
+			subject := uidSubject(uids[id])
+			writeString(builder, subject, "latest_commit", latestCommit)
+			writeCommitMembership(builder, subject, latestCommit, nil)
+		}
+		return nil
+	}
+	if err := touch(projectIDs, "code.Project"); err != nil {
+		return err
+	}
+	if err := touch(packageIDs, "code.Package"); err != nil {
+		return err
+	}
+	if err := touch(blockIDs, "code.Block"); err != nil {
+		return err
+	}
+	nquads := strings.TrimSpace(builder.String())
+	if nquads == "" {
+		return nil
+	}
+	if err := client.MutateNQuads(ctx, nquads); err != nil {
+		return fmt.Errorf("touch open structural metadata: %w", err)
+	}
+	return nil
+}
+
+// lookupTouchNodeUIDs resolves open row UIDs for one type and optionally widens to the entire open branch scope.
+func (s *Storage) lookupTouchNodeUIDs(ctx context.Context, repoRef core.ArtifactRef, ids []string, typeName string, touchAll bool) (map[string]string, error) {
+	ids = sanitizeIDs(ids)
+	if len(ids) > 0 {
+		return s.lookupOpenNodeUIDs(ctx, repoRef, ids, typeName)
+	}
+	if !touchAll {
+		return map[string]string{}, nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	queryFilter := joinFilterClauses(
+		"type("+typeName+")",
+		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		artifactBranchFilter(repoRef),
+	)
+	query := fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(%s) {
+			uid
+			id
+			version_start
+		}
+	}`, artifactRefValue(repoRef), queryFilter)
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("query open %s uids: %w", typeName, err)
+	}
+	var result struct {
+		Q []struct {
+			UID          string `json:"uid"`
+			ID           string `json:"id"`
+			VersionStart int64  `json:"version_start"`
+		} `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("decode open %s uids: %w", typeName, err)
+	}
+	results := make(map[string]string, len(result.Q))
+	versionStarts := make(map[string]int64, len(result.Q))
+	for _, node := range result.Q {
+		id := strings.TrimSpace(node.ID)
+		uid := strings.TrimSpace(node.UID)
+		if id == "" || uid == "" {
+			continue
+		}
+		current, ok := versionStarts[id]
+		if ok && node.VersionStart <= current {
+			continue
+		}
+		versionStarts[id] = node.VersionStart
+		results[id] = uid
+	}
+	return results, nil
+}
+
 // LoadOpenStructuralBatch returns the currently open structural rows and outgoing edges for the requested IDs.
 func (s *Storage) LoadOpenStructuralBatch(ctx context.Context, repoRef core.ArtifactRef, blockIDs []string, packageIDs []string, projectIDs []string) (core.StructuralBatch, error) {
 	if s == nil {
@@ -437,6 +568,7 @@ func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef 
 				id
 				go_version
 				docstring
+				commit_membership
 				code.contains { id }
 			}
 		}`, artifactRefValue(repoRef), queryFilter)
@@ -446,10 +578,11 @@ func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef 
 		}
 		var result struct {
 			Q []struct {
-				ID        string `json:"id"`
-				GoVersion string `json:"go_version"`
-				Docstring string `json:"docstring"`
-				Contains  []struct {
+				ID               string   `json:"id"`
+				GoVersion        string   `json:"go_version"`
+				Docstring        string   `json:"docstring"`
+				CommitMembership []string `json:"commit_membership"`
+				Contains         []struct {
 					ID string `json:"id"`
 				} `json:"code.contains"`
 			} `json:"q"`
@@ -459,9 +592,10 @@ func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef 
 		}
 		for _, project := range result.Q {
 			projects = append(projects, core.Project{
-				ID:        project.ID,
-				GoVersion: project.GoVersion,
-				Docstring: project.Docstring,
+				ID:               project.ID,
+				GoVersion:        project.GoVersion,
+				Docstring:        project.Docstring,
+				CommitMembership: project.CommitMembership,
 			})
 			for _, child := range project.Contains {
 				contains = append(contains, core.ContainsEdge{
@@ -495,6 +629,7 @@ func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef 
 				build_goarch
 				build_tags
 				docstring
+				commit_membership
 				code.contains { id }
 				code.depends_on_package @facets(module_version) { id }
 			}
@@ -505,15 +640,16 @@ func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef 
 		}
 		var result struct {
 			Q []struct {
-				ID          string   `json:"id"`
-				ParentID    string   `json:"parent_id"`
-				Internal    bool     `json:"internal"`
-				IsTest      bool     `json:"is_test"`
-				BuildGoos   []string `json:"build_goos"`
-				BuildGoarch []string `json:"build_goarch"`
-				BuildTags   []string `json:"build_tags"`
-				Docstring   string   `json:"docstring"`
-				Contains    []struct {
+				ID               string   `json:"id"`
+				ParentID         string   `json:"parent_id"`
+				Internal         bool     `json:"internal"`
+				IsTest           bool     `json:"is_test"`
+				BuildGoos        []string `json:"build_goos"`
+				BuildGoarch      []string `json:"build_goarch"`
+				BuildTags        []string `json:"build_tags"`
+				Docstring        string   `json:"docstring"`
+				CommitMembership []string `json:"commit_membership"`
+				Contains         []struct {
 					ID string `json:"id"`
 				} `json:"code.contains"`
 				DependsOnPackage []struct {
@@ -534,9 +670,10 @@ func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef 
 					Goarch: pkg.BuildGoarch,
 					Tags:   pkg.BuildTags,
 				},
-				Internal:  pkg.Internal,
-				IsTest:    pkg.IsTest,
-				Docstring: pkg.Docstring,
+				Internal:         pkg.Internal,
+				IsTest:           pkg.IsTest,
+				Docstring:        pkg.Docstring,
+				CommitMembership: pkg.CommitMembership,
 			})
 			for _, child := range pkg.Contains {
 				contains = append(contains, core.ContainsEdge{
@@ -591,6 +728,7 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				build_goarch
 				build_tags
 				is_test
+				commit_membership
 				content
 				docstring
 				external_docs
@@ -626,6 +764,7 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				BuildGoarch                   []string `json:"build_goarch"`
 				BuildTags                     []string `json:"build_tags"`
 				IsTest                        bool     `json:"is_test"`
+				CommitMembership              []string `json:"commit_membership"`
 				Content                       string   `json:"content"`
 				Docstring                     string   `json:"docstring"`
 				ExternalDocs                  string   `json:"external_docs"`
@@ -688,6 +827,7 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				DependencyRelationsProject:    projectRelations,
 				DependencyRelationsThirdParty: thirdPartyRelations,
 				DependencyRelationsStdlib:     stdlibRelations,
+				CommitMembership:              block.CommitMembership,
 				Build: core.BuildLabels{
 					Goos:   block.BuildGoos,
 					Goarch: block.BuildGoarch,
@@ -1938,6 +2078,7 @@ func (s *Storage) lookupNodes(ctx context.Context, repoRef core.ArtifactRef, ids
 				definition_commit_start
 				definition_commit_end
 				latest_commit
+				commit_membership
 			}
 		}`, artifactRefValue(repoRef), queryFilter)
 		raw, err := client.Query(ctx, query)
@@ -1946,15 +2087,16 @@ func (s *Storage) lookupNodes(ctx context.Context, repoRef core.ArtifactRef, ids
 		}
 		var result struct {
 			Q []struct {
-				ID                     string `json:"id"`
-				VersionStart           int64  `json:"version_start"`
-				IntroducedVersion      int64  `json:"introduced_version"`
-				IntroducedCommit       string `json:"introduced_commit"`
-				DefinitionVersionStart int64  `json:"definition_version_start"`
-				DefinitionVersionEnd   int64  `json:"definition_version_end"`
-				DefinitionCommitStart  string `json:"definition_commit_start"`
-				DefinitionCommitEnd    string `json:"definition_commit_end"`
-				LatestCommit           string `json:"latest_commit"`
+				ID                     string   `json:"id"`
+				VersionStart           int64    `json:"version_start"`
+				IntroducedVersion      int64    `json:"introduced_version"`
+				IntroducedCommit       string   `json:"introduced_commit"`
+				DefinitionVersionStart int64    `json:"definition_version_start"`
+				DefinitionVersionEnd   int64    `json:"definition_version_end"`
+				DefinitionCommitStart  string   `json:"definition_commit_start"`
+				DefinitionCommitEnd    string   `json:"definition_commit_end"`
+				LatestCommit           string   `json:"latest_commit"`
+				CommitMembership       []string `json:"commit_membership"`
 			} `json:"q"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
@@ -1978,6 +2120,7 @@ func (s *Storage) lookupNodes(ctx context.Context, repoRef core.ArtifactRef, ids
 				DefinitionCommitStart:  node.DefinitionCommitStart,
 				DefinitionCommitEnd:    node.DefinitionCommitEnd,
 				LatestCommit:           node.LatestCommit,
+				CommitMembership:       node.CommitMembership,
 			}
 		}
 	}
@@ -2006,6 +2149,7 @@ func (s *Storage) lookupIntroduced(ctx context.Context, repoRef core.ArtifactRef
 				id
 				introduced_version
 				introduced_commit
+				commit_membership
 			}
 		}`, artifactRefValue(repoRef), queryFilter)
 		raw, err := client.Query(ctx, query)
@@ -2014,9 +2158,10 @@ func (s *Storage) lookupIntroduced(ctx context.Context, repoRef core.ArtifactRef
 		}
 		var result struct {
 			Q []struct {
-				ID                string `json:"id"`
-				IntroducedVersion int64  `json:"introduced_version"`
-				IntroducedCommit  string `json:"introduced_commit"`
+				ID                string   `json:"id"`
+				IntroducedVersion int64    `json:"introduced_version"`
+				IntroducedCommit  string   `json:"introduced_commit"`
+				CommitMembership  []string `json:"commit_membership"`
 			} `json:"q"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
@@ -2032,6 +2177,7 @@ func (s *Storage) lookupIntroduced(ctx context.Context, repoRef core.ArtifactRef
 					ID:                node.ID,
 					IntroducedVersion: node.IntroducedVersion,
 					IntroducedCommit:  node.IntroducedCommit,
+					CommitMembership:  node.CommitMembership,
 				}
 				continue
 			}

@@ -501,23 +501,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if err != nil {
 		return err
 	}
-	ledgerEntry := &core.SnapshotEntry{VersionInt: plan.Snapshot, Commit: commit}
-	updatedMeta, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
-		SourceID:             identity.SourceID,
-		SourceKind:           identity.SourceKind,
-		SourceURL:            identity.SourceURL,
-		ArtifactKind:         identity.ArtifactKind,
-		ArtifactSubpath:      identity.ArtifactSubpath,
-		Language:             identity.Language,
-		UpdatePolicy:         updatePolicy,
-		Snapshot:             plan.Snapshot,
-		LedgerEntry:          ledgerEntry,
-		LastStructuralCommit: commit,
-		LatestTag:            versionInfo.LatestTag,
-		LatestRelease:        versionInfo.LatestRelease,
-		ModuleVersion:        versionInfo.ModuleVersion,
-		GitDescribe:          versionInfo.GitDescribe,
-	})
+	updatedMeta, err := updateRepoIngestMetadata(ctx, storage, repoRef, buildStructuralIngestMetadataUpdate(identity, updatePolicy, plan.Snapshot, commit, versionInfo))
 	if err != nil {
 		return err
 	}

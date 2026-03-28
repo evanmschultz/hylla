@@ -122,6 +122,50 @@ func TestUpdateRepoIngestMetadata_BackfillPreservesCurrentDescriptor(t *testing.
 	}
 }
 
+// TestBuildStructuralIngestMetadataUpdate verifies inspect and MCP share the same structural metadata-touch payload.
+func TestBuildStructuralIngestMetadataUpdate(t *testing.T) {
+	identity := artifactIdentity{
+		SourceID:        "source-id",
+		SourceKind:      core.SourceKindGitRepo,
+		SourceURL:       "https://github.com/acme/repo",
+		ArtifactKind:    core.ArtifactKindGoModule,
+		ArtifactSubpath: "subdir",
+		Language:        core.LanguageGo,
+	}
+	policy := &core.ArtifactUpdatePolicy{Mode: core.ArtifactUpdateModeFloatingBranch, SelectorKind: core.ArtifactUpdateSelectorKindBranchHead, SelectorValue: "main"}
+	versionInfo := RepoVersionInfo{
+		LatestTag:     "v1.2.3",
+		LatestRelease: "v1.2.2",
+		ModuleVersion: "v1.2.3",
+		GitDescribe:   "v1.2.3-1-gabc1234",
+	}
+	update := buildStructuralIngestMetadataUpdate(identity, policy, 7, "abc123", versionInfo)
+	if update.SourceID != identity.SourceID || update.SourceKind != identity.SourceKind || update.SourceURL != identity.SourceURL {
+		t.Fatalf("unexpected source fields: %+v", update)
+	}
+	if update.ArtifactKind != identity.ArtifactKind || update.ArtifactSubpath != identity.ArtifactSubpath || update.Language != identity.Language {
+		t.Fatalf("unexpected artifact fields: %+v", update)
+	}
+	if update.UpdatePolicy == nil || update.UpdatePolicy.Mode != policy.Mode || update.UpdatePolicy.SelectorValue != policy.SelectorValue {
+		t.Fatalf("unexpected update policy: %+v", update.UpdatePolicy)
+	}
+	if update.Snapshot != 7 {
+		t.Fatalf("expected snapshot 7, got %d", update.Snapshot)
+	}
+	if update.LedgerEntry == nil || update.LedgerEntry.VersionInt != 7 || update.LedgerEntry.Commit != "abc123" {
+		t.Fatalf("unexpected ledger entry: %+v", update.LedgerEntry)
+	}
+	if update.LastStructuralCommit != "abc123" {
+		t.Fatalf("expected last structural commit, got %q", update.LastStructuralCommit)
+	}
+	if update.LatestTag != versionInfo.LatestTag || update.LatestRelease != versionInfo.LatestRelease {
+		t.Fatalf("unexpected version info: %+v", update)
+	}
+	if update.ModuleVersion != versionInfo.ModuleVersion || update.GitDescribe != versionInfo.GitDescribe {
+		t.Fatalf("unexpected version strings: %+v", update)
+	}
+}
+
 // TestResolveEnrichmentIDs_Fallback verifies snapshot ID lookup when batch is empty.
 func TestResolveEnrichmentIDs_Fallback(t *testing.T) {
 	storage := &stubStorage{

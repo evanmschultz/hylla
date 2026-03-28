@@ -516,22 +516,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if err != nil {
 		return err
 	}
-	if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, repoIngestUpdate{
-		SourceID:             identity.SourceID,
-		SourceKind:           identity.SourceKind,
-		SourceURL:            identity.SourceURL,
-		ArtifactKind:         identity.ArtifactKind,
-		ArtifactSubpath:      identity.ArtifactSubpath,
-		Language:             identity.Language,
-		UpdatePolicy:         updatePolicy,
-		Snapshot:             plan.Snapshot,
-		LedgerEntry:          &core.SnapshotEntry{VersionInt: plan.Snapshot, Commit: commit},
-		LastStructuralCommit: commit,
-		LatestTag:            versionInfo.LatestTag,
-		LatestRelease:        versionInfo.LatestRelease,
-		ModuleVersion:        versionInfo.ModuleVersion,
-		GitDescribe:          versionInfo.GitDescribe,
-	}); err != nil {
+	if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, buildStructuralIngestMetadataUpdate(identity, updatePolicy, plan.Snapshot, commit, versionInfo)); err != nil {
 		return err
 	}
 	if err := verifyExplicitBranchStructuralCommit(ctx, storage, artifactRef, options.Branch, commit); err != nil {
@@ -1470,14 +1455,6 @@ func (r *Runner) updateRepoEnrichmentMetadataBestEffort(ctx context.Context, sto
 			)
 		}
 	}
-}
-
-// batchIDs extracts unique node IDs from a structural batch.
-func batchIDs(batch core.StructuralBatch) ([]string, []string, []string) {
-	blockIDs := uniqueBlockIDs(batch.Blocks)
-	packageIDs := uniquePackageIDs(batch.Packages)
-	projectIDs := uniqueProjectIDs(batch.Projects)
-	return blockIDs, packageIDs, projectIDs
 }
 
 // uniqueBlockIDs returns stable, de-duplicated block IDs.

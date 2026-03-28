@@ -478,8 +478,8 @@ func TestService_Run_LogsOutcomeSummary(t *testing.T) {
 	if got := entry.fields["summarized"]; got != 1 {
 		t.Fatalf("summarized = %#v, want 1", got)
 	}
-	if got := entry.fields["copy_forwarded"]; got != 0 {
-		t.Fatalf("copy_forwarded = %#v, want 0", got)
+	if got := entry.fields["enrichment_reused"]; got != 0 {
+		t.Fatalf("enrichment_reused = %#v, want 0", got)
 	}
 	if got := entry.fields["degraded"]; got != 0 {
 		t.Fatalf("degraded = %#v, want 0", got)
@@ -606,8 +606,8 @@ func TestService_CopyForwardBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("copy forward blocks: %v", err)
 	}
-	if source != enrichmentCopyForwardSource {
-		t.Fatalf("copy-forward source = %q, want %q", source, enrichmentCopyForwardSource)
+	if source != enrichmentReusedSource {
+		t.Fatalf("reused source = %q, want %q", source, enrichmentReusedSource)
 	}
 	if summary["block"] != "previous" {
 		t.Fatalf("expected previous summary")
@@ -616,10 +616,10 @@ func TestService_CopyForwardBlocks(t *testing.T) {
 		t.Fatalf("expected enriched task status")
 	}
 	if logger.count("info", "enrichment node completed") != 0 {
-		t.Fatalf("expected copy-forward node logs to stay out of info, got %#v", logger.entries)
+		t.Fatalf("expected reused node logs to stay out of info, got %#v", logger.entries)
 	}
 	if logger.count("debug", "enrichment node completed") != 1 {
-		t.Fatalf("expected one debug copy-forward node log, got %#v", logger.entries)
+		t.Fatalf("expected one debug reused node log, got %#v", logger.entries)
 	}
 }
 
@@ -655,8 +655,8 @@ func TestService_CopyForwardContainer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("copy forward container: %v", err)
 	}
-	if source != enrichmentCopyForwardSource {
-		t.Fatalf("copy-forward source = %q, want %q", source, enrichmentCopyForwardSource)
+	if source != enrichmentReusedSource {
+		t.Fatalf("reused source = %q, want %q", source, enrichmentReusedSource)
 	}
 	if summary["pkg"] != "previous" {
 		t.Fatalf("expected previous summary")
@@ -953,17 +953,17 @@ func TestService_RunEmbeddingsOnly_CopyForwardsUnchangedNodes(t *testing.T) {
 		t.Fatalf("expected task to be marked enriched, got %s", ledger.tasks["block"].Status)
 	}
 	if logger.count("info", "embedding node completed") != 0 {
-		t.Fatalf("expected copy-forward embeddings logs to stay out of info, got %#v", logger.entries)
+		t.Fatalf("expected reused embeddings logs to stay out of info, got %#v", logger.entries)
 	}
 	if logger.count("debug", "embedding node completed") != 1 {
-		t.Fatalf("expected one debug-level copy-forward embedding log, got %#v", logger.entries)
+		t.Fatalf("expected one debug-level reused embedding log, got %#v", logger.entries)
 	}
 	entry, ok := logger.find("info", "embedding run completed")
 	if !ok {
 		t.Fatalf("expected embeddings run completion log, got %#v", logger.entries)
 	}
-	if got := entry.fields["copy_forwarded"]; got != 1 {
-		t.Fatalf("copy_forwarded = %#v, want 1", got)
+	if got := entry.fields["enrichment_reused"]; got != 1 {
+		t.Fatalf("enrichment_reused = %#v, want 1", got)
 	}
 	if got := entry.fields["embedded"]; got != 0 {
 		t.Fatalf("embedded = %#v, want 0", got)
@@ -1182,8 +1182,8 @@ func TestService_RunEmbeddingsOnly_ReembedsChangedNodes(t *testing.T) {
 	if got := entry.fields["embedded"]; got != 0 {
 		t.Fatalf("embedded = %#v, want 0", got)
 	}
-	if got := entry.fields["copy_forwarded"]; got != 0 {
-		t.Fatalf("copy_forwarded = %#v, want 0", got)
+	if got := entry.fields["enrichment_reused"]; got != 0 {
+		t.Fatalf("enrichment_reused = %#v, want 0", got)
 	}
 	if got := entry.fields["reembedded"]; got != 1 {
 		t.Fatalf("reembedded = %#v, want 1", got)

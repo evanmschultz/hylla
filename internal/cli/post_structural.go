@@ -17,6 +17,32 @@ import (
 // runEmbeddingsOnlyWithSharedPostStructuralForCLI is overrideable in tests so inspect/MCP wiring can be verified without opening a real ledger client.
 var runEmbeddingsOnlyWithSharedPostStructuralForCLI = runEmbeddingsOnlyWithSharedPostStructural
 
+// buildStructuralIngestMetadataUpdate assembles the shared metadata-touch payload after structural write and close.
+func buildStructuralIngestMetadataUpdate(identity artifactIdentity, updatePolicy *core.ArtifactUpdatePolicy, snapshot int64, commit string, versionInfo RepoVersionInfo) repoIngestUpdate {
+	update := repoIngestUpdate{
+		SourceID:             identity.SourceID,
+		SourceKind:           identity.SourceKind,
+		SourceURL:            identity.SourceURL,
+		ArtifactKind:         identity.ArtifactKind,
+		ArtifactSubpath:      identity.ArtifactSubpath,
+		Language:             identity.Language,
+		UpdatePolicy:         updatePolicy,
+		Snapshot:             snapshot,
+		LastStructuralCommit: strings.TrimSpace(commit),
+		LatestTag:            versionInfo.LatestTag,
+		LatestRelease:        versionInfo.LatestRelease,
+		ModuleVersion:        versionInfo.ModuleVersion,
+		GitDescribe:          versionInfo.GitDescribe,
+	}
+	if snapshot > 0 || strings.TrimSpace(commit) != "" {
+		update.LedgerEntry = &core.SnapshotEntry{
+			VersionInt: snapshot,
+			Commit:     strings.TrimSpace(commit),
+		}
+	}
+	return update
+}
+
 // runEmbeddingsOnlyWithSharedPostStructural routes embeddings-only through the shared task-aware enrichment service so unchanged nodes copy forward and changed nodes only refresh embeddings.
 func runEmbeddingsOnlyWithSharedPostStructural(ctx context.Context, storage ports.StoragePort, dgraphAddr string, logger ports.Logger, config core.Config, req structural.Request, embeddingModel string, blockIDs, packageIDs, projectIDs []string, progress core.ProgressReporter) error {
 	if storage == nil {

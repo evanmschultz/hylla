@@ -1955,7 +1955,18 @@ func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[stri
 			seen[key] = struct{}{}
 		}
 	}
-	for _, key := range []string{"snapshot", "ingest_snapshot", "tasks", "work_items", "embedded", "reembedded", "copy_forwarded", "summarized", "degraded", "skipped", "pid", "id"} {
+	if value := compactProcessLogValue(entry.Fields, "enrichment_targets", "tasks", "work_items"); value != "" {
+		parts = append(parts, renderCompactProcessLogMetaToken("enrichment_targets", shortCompactValue(value, 12), false))
+		seen["enrichment_targets"] = struct{}{}
+		seen["tasks"] = struct{}{}
+		seen["work_items"] = struct{}{}
+	}
+	if value := compactProcessLogValue(entry.Fields, "enrichment_reused", "copy_forwarded"); value != "" {
+		parts = append(parts, renderCompactProcessLogMetaToken("enrichment_reused", shortCompactValue(value, 12), false))
+		seen["enrichment_reused"] = struct{}{}
+		seen["copy_forwarded"] = struct{}{}
+	}
+	for _, key := range []string{"snapshot", "ingest_snapshot", "embedded", "reembedded", "summarized", "degraded", "skipped", "pid", "id"} {
 		if value := compactIdentityValue(entry.Fields, key); value != "" {
 			parts = append(parts, renderCompactProcessLogMetaToken(key, shortCompactValue(value, 12), false))
 			seen[key] = struct{}{}
@@ -2095,6 +2106,19 @@ func compactIdentityValue(identityMap map[string]string, key string) string {
 		return ""
 	}
 	return strings.TrimSpace(identityMap[key])
+}
+
+// compactProcessLogValue returns the first non-empty value from the preferred key or fallback aliases.
+func compactProcessLogValue(identityMap map[string]string, preferred string, aliases ...string) string {
+	if value := compactIdentityValue(identityMap, preferred); value != "" {
+		return value
+	}
+	for _, alias := range aliases {
+		if value := compactIdentityValue(identityMap, alias); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // compactArtifactLabel returns the primary artifact/module label for compact mode.

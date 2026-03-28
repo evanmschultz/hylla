@@ -749,6 +749,135 @@ func (t *Thing) Do() {}
 	assertDefinitionEnd(t, thingNodes, 2, 2)
 }
 
+// TestService_Ingest_TouchesUnchangedRowsOutsideObservedBatch verifies diff ingests update commit metadata for live rows outside the observed structural batch.
+func TestService_Ingest_TouchesUnchangedRowsOutsideObservedBatch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping docker integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, addr, client := startDgraph(t)
+	schema := loadSchema(t)
+
+	storage, err := dgraph.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+
+	mainPath := filepath.Join(repoDir, "main.go")
+	thingPath := filepath.Join(repoDir, "thing.go")
+	otherDir := filepath.Join(repoDir, "other")
+	if err := os.MkdirAll(otherDir, 0o700); err != nil {
+		t.Fatalf("mkdir other: %v", err)
+	}
+	helperPath := filepath.Join(otherDir, "helper.go")
+
+	if err := os.WriteFile(mainPath, []byte(`package main
+
+func Run() {
+	var t Thing
+	t.Do()
+}
+`), 0o600); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if err := os.WriteFile(thingPath, []byte(`package main
+
+type Thing struct{}
+
+func (t *Thing) Do() {}
+`), 0o600); err != nil {
+		t.Fatalf("write thing.go: %v", err)
+	}
+	if err := os.WriteFile(helperPath, []byte(`package other
+
+func Helper() {}
+`), 0o600); err != nil {
+		t.Fatalf("write helper.go: %v", err)
+	}
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service, err := NewService(parser, lspClient, storage)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"}
+	req1 := Request{
+		ArtifactRef:     ref,
+		RunID:           "run-1",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "c1",
+		FilePaths:       []string{mainPath, thingPath, helperPath},
+		DefinitionPaths: []string{mainPath, thingPath, helperPath},
+	}
+	if err := service.Ingest(ctx, req1); err != nil {
+		t.Fatalf("ingest v1: %v", err)
+	}
+
+	if err := os.WriteFile(thingPath, []byte(`package main
+
+type Thing struct {
+	Name string
+}
+
+func (t *Thing) Do() {}
+`), 0o600); err != nil {
+		t.Fatalf("write thing.go v2: %v", err)
+	}
+
+	req2 := Request{
+		ArtifactRef:     ref,
+		RunID:           "run-2",
+		Version:         core.VersionInterval{Start: 2, End: maxInt64()},
+		Commit:          "c2",
+		FilePaths:       []string{thingPath},
+		DefinitionPaths: []string{thingPath},
+	}
+	if err := service.Ingest(ctx, req2); err != nil {
+		t.Fatalf("ingest v2: %v", err)
+	}
+
+	helperMeta, err := storage.LookupBlocks(ctx, ref, []string{"example.com/test/other/Helper"})
+	if err != nil {
+		t.Fatalf("LookupBlocks(helper): %v", err)
+	}
+	helper := helperMeta["example.com/test/other/Helper"]
+	if helper.LatestCommit != "c2" {
+		t.Fatalf("helper latest commit = %q, want c2", helper.LatestCommit)
+	}
+	assertStringSet(t, helper.CommitMembership, "c1", "c2")
+
+	helperVersions := fetchBlocksByID(t, client, "example.com/test/other/Helper")
+	if len(helperVersions) != 1 {
+		t.Fatalf("expected helper to keep one versioned row, got %+v", helperVersions)
+	}
+	if helperVersions[0].VersionStart != 1 {
+		t.Fatalf("helper version_start = %d, want 1", helperVersions[0].VersionStart)
+	}
+	if helperVersions[0].VersionEnd != maxInt64() {
+		t.Fatalf("helper version_end = %d, want %d", helperVersions[0].VersionEnd, maxInt64())
+	}
+}
+
 // TestService_Ingest_RenameOnly_DefinitionStaysOpen verifies rename-only changes keep definition bounds open.
 func TestService_Ingest_RenameOnly_DefinitionStaysOpen(t *testing.T) {
 	if testing.Short() {
@@ -1289,6 +1418,24 @@ type versionedNode struct {
 	VersionStart         int64  `json:"version_start"`
 	VersionEnd           int64  `json:"version_end"`
 	DefinitionVersionEnd int64  `json:"definition_version_end"` // DefinitionVersionEnd captures definition_end for the node.
+}
+
+// assertStringSet verifies two string slices match regardless of order.
+func assertStringSet(t *testing.T, got []string, want ...string) {
+	t.Helper()
+
+	gotSet := make(map[string]struct{}, len(got))
+	for _, value := range got {
+		gotSet[value] = struct{}{}
+	}
+	if len(gotSet) != len(want) {
+		t.Fatalf("string set size = %d, want %d (%v)", len(gotSet), len(want), got)
+	}
+	for _, value := range want {
+		if _, ok := gotSet[value]; !ok {
+			t.Fatalf("missing %q in string set %v", value, got)
+		}
+	}
 }
 
 // fetchPackage loads package metadata from Dgraph.

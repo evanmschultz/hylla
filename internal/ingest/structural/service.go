@@ -93,6 +93,11 @@ func (s *Service) IngestWithBatch(ctx context.Context, req Request) (core.Struct
 		}
 		return core.StructuralBatch{}, fmt.Errorf("close prior versions: %w", err)
 	}
+	if commit := strings.TrimSpace(req.Commit); commit != "" {
+		if err := s.storage.TouchOpenStructuralMetadata(ctx, req.ArtifactRef, commit, nil, nil, nil); err != nil {
+			return core.StructuralBatch{}, fmt.Errorf("touch open structural metadata: %w", err)
+		}
+	}
 	return batch, nil
 }
 
