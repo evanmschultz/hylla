@@ -2,6 +2,8 @@
 package testutil
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,6 +148,77 @@ func TestRequireFixtureRepoPath_UsesExplicitFixtureDir(t *testing.T) {
 
 	if got := RequireFixtureRepoPath(t, "sample-strict"); got != repoDir {
 		t.Fatalf("RequireFixtureRepoPath() = %q, want %q", got, repoDir)
+	}
+}
+
+// TestResolveFixtureRepoPath_RetriesTransientStatError verifies transient filesystem lookup failures are retried.
+func TestResolveFixtureRepoPath_RetriesTransientStatError(t *testing.T) {
+	root := t.TempDir()
+	repoDir := filepath.Join(root, "custom-fixtures", "sample-retry")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("mkdir fixture repo: %v", err)
+	}
+	t.Setenv(fixtureDirEnv, filepath.Join(root, "custom-fixtures"))
+
+	originalStat := fixtureStat
+	originalDelay := fixtureLookupRetryDelay
+	t.Cleanup(func() {
+		fixtureStat = originalStat
+		fixtureLookupRetryDelay = originalDelay
+	})
+
+	calls := 0
+	fixtureLookupRetryDelay = 0
+	fixtureStat = func(path string) (os.FileInfo, error) {
+		t.Helper()
+		calls++
+		if calls == 1 {
+			return nil, fs.ErrPermission
+		}
+		return originalStat(path)
+	}
+
+	got, err := resolveFixtureRepoPath("sample-retry")
+	if err != nil {
+		t.Fatalf("resolveFixtureRepoPath(): %v", err)
+	}
+	if got != repoDir {
+		t.Fatalf("resolveFixtureRepoPath() = %q, want %q", got, repoDir)
+	}
+	if calls != 2 {
+		t.Fatalf("fixture stat calls = %d, want 2", calls)
+	}
+}
+
+// TestResolveFixtureRepoPath_PreservesUnderlyingStatError verifies non-not-found lookup failures keep their original cause.
+func TestResolveFixtureRepoPath_PreservesUnderlyingStatError(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "custom-fixtures"), 0o755); err != nil {
+		t.Fatalf("mkdir fixture root: %v", err)
+	}
+	t.Setenv(fixtureDirEnv, filepath.Join(root, "custom-fixtures"))
+
+	originalStat := fixtureStat
+	originalDelay := fixtureLookupRetryDelay
+	t.Cleanup(func() {
+		fixtureStat = originalStat
+		fixtureLookupRetryDelay = originalDelay
+	})
+
+	fixtureLookupRetryDelay = 0
+	fixtureStat = func(string) (os.FileInfo, error) {
+		return nil, fs.ErrPermission
+	}
+
+	_, err := resolveFixtureRepoPath("sample-permission")
+	if err == nil {
+		t.Fatal("resolveFixtureRepoPath() error = nil, want non-nil")
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("resolveFixtureRepoPath() error = %v, want permission error", err)
+	}
+	if !strings.Contains(err.Error(), "unavailable") {
+		t.Fatalf("resolveFixtureRepoPath() error = %q, want unavailable context", err.Error())
 	}
 }
 

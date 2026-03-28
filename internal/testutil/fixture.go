@@ -3,6 +3,7 @@ package testutil
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,11 +13,21 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
 	// fixtureDirEnv names the optional fixture-root override used by gated test recipes.
 	fixtureDirEnv = "HYLLA_FIXTURE_DIR"
+	// fixtureLookupAttempts retries transient fixture stat failures before surfacing an error.
+	fixtureLookupAttempts = 3
+)
+
+var (
+	// fixtureLookupRetryDelay spaces retries for transient fixture lookup failures.
+	fixtureLookupRetryDelay = 25 * time.Millisecond
+	// fixtureStat reads one fixture path from the filesystem and is overrideable in tests.
+	fixtureStat = os.Stat
 )
 
 // FixtureModule describes one discovered Go module root inside a fixture repo.
@@ -57,11 +68,25 @@ func resolveFixtureRepoPath(name string) (string, error) {
 	}
 	baseDir := fixtureBaseDir()
 	path := filepath.Join(baseDir, name)
-	info, err := os.Stat(path)
-	if err != nil || !info.IsDir() {
+	var lastErr error
+	for attempt := 1; attempt <= fixtureLookupAttempts; attempt++ {
+		info, err := fixtureStat(path)
+		if err == nil {
+			if info.IsDir() {
+				return path, nil
+			}
+			return "", fmt.Errorf("fixture repo %q at %q is not a directory", name, path)
+		}
+		lastErr = err
+		if errors.Is(err, os.ErrNotExist) || attempt == fixtureLookupAttempts {
+			break
+		}
+		time.Sleep(fixtureLookupRetryDelay)
+	}
+	if errors.Is(lastErr, os.ErrNotExist) {
 		return "", fmt.Errorf("fixture repo %q not found at %q; run just clone-test-repos", name, path)
 	}
-	return path, nil
+	return "", fmt.Errorf("fixture repo %q unavailable at %q: %w", name, path, lastErr)
 }
 
 // fixtureBaseDir resolves the fixture root from an explicit override or the Hylla repo root.

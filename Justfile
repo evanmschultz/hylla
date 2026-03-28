@@ -351,7 +351,7 @@ check-llm:
 # Usage: just test-llm-live
 
 # Usage: just test-llm-live .hylla/config.toml
-test-llm-live config="": clone-test-repos
+test-llm-live config="": refresh-test-repos
     #!/usr/bin/env bash
     set -euo pipefail
     config="{{ config }}"
@@ -373,7 +373,7 @@ test-llm-live config="": clone-test-repos
 
 # Run one filtered set of live LLM tests behind the `llm_live` build tag.
 # Usage: just test-llm-live-run '^TestMCP_LiveSummary_Deterministic_(NestedModule|MultiSegmentNestedModule)$'
-test-llm-live-run run config="": clone-test-repos
+test-llm-live-run run config="": refresh-test-repos
     #!/usr/bin/env bash
     set -euo pipefail
     config="{{ config }}"
