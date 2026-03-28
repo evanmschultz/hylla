@@ -196,6 +196,25 @@ test-pkg-race path:
     fi
     go test "$path" "${args[@]}"
 
+# Run filtered race tests for a single package (usage: just test-pkg-race-run ./internal/cli '^TestFoo$').
+test-pkg-race-run path run:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    path="{{ path }}"
+    run="{{ run }}"
+    args=(-race -cover -count=1 -run "$run")
+    if [ -n "${HYLLA_TEST_RACE_P:-}" ]; then
+        args+=(-p "${HYLLA_TEST_RACE_P}")
+    elif [ -n "${HYLLA_TEST_P:-}" ]; then
+        args+=(-p "${HYLLA_TEST_P}")
+    fi
+    if [ -n "${HYLLA_TEST_RACE_PARALLEL:-}" ]; then
+        args+=(-parallel "${HYLLA_TEST_RACE_PARALLEL}")
+    elif [ -n "${HYLLA_TEST_PARALLEL:-}" ]; then
+        args+=(-parallel "${HYLLA_TEST_PARALLEL}")
+    fi
+    go test "$path" "${args[@]}"
+
 # Quick check during development (format, vet, lint, test)
 quick path="./...": fmt vet lint test
 

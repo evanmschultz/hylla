@@ -163,6 +163,9 @@ func TestRunInspectWithOptions_LogsTouchedStructuralCounts(t *testing.T) {
 	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
 		t.Fatalf("git commit: %v", err)
 	}
+	if _, err := runGit(context.Background(), repoRoot, "branch", "-M", "main"); err != nil {
+		t.Fatalf("git branch -M main: %v", err)
+	}
 
 	logger := &structuredRecordingLogger{}
 	storage := &stubStorage{

@@ -1202,6 +1202,8 @@ func runGit(ctx context.Context, repoRoot string, args ...string) (string, error
 	if _, err := exec.LookPath("git"); err != nil {
 		return "", fmt.Errorf("git not found on PATH")
 	}
+	unlock := lockGitCommand()
+	defer unlock()
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = repoRoot
 	output, err := cmd.CombinedOutput()
