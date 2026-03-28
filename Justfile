@@ -254,6 +254,8 @@ check:
     }
     trap cleanup EXIT
     just clone-test-repos
+    export HYLLA_FIXTURE_DIR="$(pwd)/{{ FIXTURE_DIR }}"
+    export HYLLA_REQUIRE_FIXTURES=1
     just fixture-verify-layout
     just fixture-test-all
     just test-multimodule
@@ -286,6 +288,8 @@ check-ci:
     }
     trap cleanup EXIT
     just clone-test-repos
+    export HYLLA_FIXTURE_DIR="$(pwd)/{{ FIXTURE_DIR }}"
+    export HYLLA_REQUIRE_FIXTURES=1
     just fixture-verify-layout
     just fixture-test-all
     just test-multimodule
@@ -320,6 +324,8 @@ check-llm:
     }
     trap cleanup EXIT
     just clone-test-repos
+    export HYLLA_FIXTURE_DIR="$(pwd)/{{ FIXTURE_DIR }}"
+    export HYLLA_REQUIRE_FIXTURES=1
     just fixture-verify-layout
     just fixture-test-all
     just test-multimodule
@@ -334,7 +340,7 @@ check-llm:
 # Usage: just test-llm-live
 
 # Usage: just test-llm-live .hylla/config.toml
-test-llm-live config="":
+test-llm-live config="": clone-test-repos
     #!/usr/bin/env bash
     set -euo pipefail
     config="{{ config }}"
@@ -348,9 +354,34 @@ test-llm-live config="":
         echo "HYLLA_CONFIG or .hylla/config.toml is required for live LLM tests"
         exit 1
     fi
+    export HYLLA_FIXTURE_DIR="$(pwd)/{{ FIXTURE_DIR }}"
+    export HYLLA_REQUIRE_FIXTURES=1
     echo "HYLLA_CONFIG=$config"
     go run ./cmd/hylla --config "$config" llm-config
     HYLLA_CONFIG="$config" HYLLA_LLM_LIVE=1 go test -tags llm_live ./internal/cli -run 'TestFantasyLiveProviders|TestMCP_Live' -count=1 -v
+
+# Run one filtered set of live LLM tests behind the `llm_live` build tag.
+# Usage: just test-llm-live-run '^TestMCP_LiveSummary_Deterministic_(NestedModule|MultiSegmentNestedModule)$'
+test-llm-live-run run config="": clone-test-repos
+    #!/usr/bin/env bash
+    set -euo pipefail
+    config="{{ config }}"
+    run="{{ run }}"
+    if [ -z "$config" ]; then
+        config="${HYLLA_CONFIG:-}"
+    fi
+    if [ -z "$config" ] && [ -f ".hylla/config.toml" ]; then
+        config=".hylla/config.toml"
+    fi
+    if [ -z "$config" ]; then
+        echo "HYLLA_CONFIG or .hylla/config.toml is required for live LLM tests"
+        exit 1
+    fi
+    export HYLLA_FIXTURE_DIR="$(pwd)/{{ FIXTURE_DIR }}"
+    export HYLLA_REQUIRE_FIXTURES=1
+    echo "HYLLA_CONFIG=$config"
+    go run ./cmd/hylla --config "$config" llm-config
+    HYLLA_CONFIG="$config" HYLLA_LLM_LIVE=1 go test -tags llm_live ./internal/cli -run "$run" -count=1 -v
 
 # Run checks without live LLM tests (default behavior).
 check-no-llm: check

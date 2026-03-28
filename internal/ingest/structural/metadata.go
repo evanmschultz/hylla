@@ -8,11 +8,10 @@ import (
 	"strings"
 
 	"github.com/evanmschultz/hylla/internal/core"
-	golang "github.com/evanmschultz/hylla/internal/lang/go"
 )
 
-// applyVersionMetadata hydrates versioning metadata for the current batch.
-func (s *Service) applyVersionMetadata(ctx context.Context, req Request, batch *core.StructuralBatch) error {
+// applyVersionMetadata hydrates versioning metadata for the current impacted batch.
+func (s *Service) applyVersionMetadata(ctx context.Context, req Request, batch *core.StructuralBatch, changes structuralChangeSet) error {
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
@@ -20,30 +19,6 @@ func (s *Service) applyVersionMetadata(ctx context.Context, req Request, batch *
 		return fmt.Errorf("batch is nil")
 	}
 	commit := strings.TrimSpace(req.Commit)
-	definitionPaths, err := normalizeStoredFilePathSet(req.RootDir, req.DefinitionPaths)
-	if err != nil {
-		return err
-	}
-
-	blockDefChanged := make(map[string]bool)
-	packageDefChanged := make(map[string]bool)
-	projectDefChanged := make(map[string]bool)
-
-	for _, block := range batch.Blocks {
-		if _, ok := definitionPaths[block.FilePath]; !ok {
-			continue
-		}
-		blockDefChanged[block.ID] = true
-		pkgID := golang.PackageIDFromBlockID(block.ID)
-		if pkgID != "" {
-			packageDefChanged[pkgID] = true
-		}
-	}
-	for _, pkg := range batch.Packages {
-		if packageDefChanged[pkg.ID] {
-			projectDefChanged[pkg.ParentID] = true
-		}
-	}
 
 	projectMeta, err := s.storage.LookupProjects(ctx, req.ArtifactRef, idsForProjects(batch.Projects))
 	if err != nil {
@@ -73,7 +48,8 @@ func (s *Service) applyVersionMetadata(ctx context.Context, req Request, batch *
 	for i, project := range batch.Projects {
 		meta, ok := projectMeta[project.ID]
 		introMeta, hasIntro := projectIntroduced[project.ID]
-		introVersion, introCommit, defStart, defEnd, defCommitStart, defCommitEnd, latest := resolveMetadata(meta, ok, introMeta, hasIntro, projectDefChanged[project.ID], commit, project.Version)
+		_, definitionChanged := changes.ProjectIDs[project.ID]
+		introVersion, introCommit, defStart, defEnd, defCommitStart, defCommitEnd, latest := resolveMetadata(meta, ok, introMeta, hasIntro, definitionChanged, commit, project.Version)
 		project.IntroducedVersion = introVersion
 		project.IntroducedCommit = introCommit
 		project.DefinitionVersionStart = defStart
@@ -87,7 +63,8 @@ func (s *Service) applyVersionMetadata(ctx context.Context, req Request, batch *
 	for i, pkg := range batch.Packages {
 		meta, ok := packageMeta[pkg.ID]
 		introMeta, hasIntro := packageIntroduced[pkg.ID]
-		introVersion, introCommit, defStart, defEnd, defCommitStart, defCommitEnd, latest := resolveMetadata(meta, ok, introMeta, hasIntro, packageDefChanged[pkg.ID], commit, pkg.Version)
+		_, definitionChanged := changes.PackageIDs[pkg.ID]
+		introVersion, introCommit, defStart, defEnd, defCommitStart, defCommitEnd, latest := resolveMetadata(meta, ok, introMeta, hasIntro, definitionChanged, commit, pkg.Version)
 		pkg.IntroducedVersion = introVersion
 		pkg.IntroducedCommit = introCommit
 		pkg.DefinitionVersionStart = defStart
@@ -101,7 +78,8 @@ func (s *Service) applyVersionMetadata(ctx context.Context, req Request, batch *
 	for i, block := range batch.Blocks {
 		meta, ok := blockMeta[block.ID]
 		introMeta, hasIntro := blockIntroduced[block.ID]
-		introVersion, introCommit, defStart, defEnd, defCommitStart, defCommitEnd, latest := resolveMetadata(meta, ok, introMeta, hasIntro, blockDefChanged[block.ID], commit, block.Version)
+		_, definitionChanged := changes.BlockIDs[block.ID]
+		introVersion, introCommit, defStart, defEnd, defCommitStart, defCommitEnd, latest := resolveMetadata(meta, ok, introMeta, hasIntro, definitionChanged, commit, block.Version)
 		block.IntroducedVersion = introVersion
 		block.IntroducedCommit = introCommit
 		block.DefinitionVersionStart = defStart
@@ -115,8 +93,8 @@ func (s *Service) applyVersionMetadata(ctx context.Context, req Request, batch *
 	return nil
 }
 
-// closePriorVersions closes previous versions for the nodes in the current batch.
-func (s *Service) closePriorVersions(ctx context.Context, req Request, batch core.StructuralBatch) error {
+// closePriorVersions closes prior current rows using the observed current world and the impacted persisted set.
+func (s *Service) closePriorVersions(ctx context.Context, req Request, observed core.StructuralBatch, persisted core.StructuralBatch, changes structuralChangeSet) error {
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
@@ -129,39 +107,18 @@ func (s *Service) closePriorVersions(ctx context.Context, req Request, batch cor
 		return nil
 	}
 
-	definitionPaths, err := normalizeStoredFilePathSet(req.RootDir, req.DefinitionPaths)
-	if err != nil {
-		return err
-	}
-	blockDefIDs := make([]string, 0)
-	packageDefIDs := make([]string, 0)
-	projectDefIDs := make([]string, 0)
-	for _, block := range batch.Blocks {
-		if _, ok := definitionPaths[block.FilePath]; ok {
-			blockDefIDs = append(blockDefIDs, block.ID)
-		}
-	}
-	if len(blockDefIDs) > 0 {
-		packageDefIDs = append(packageDefIDs, packageIDsForBlocks(blockDefIDs)...)
-	}
-	packageDefSet := make(map[string]struct{}, len(packageDefIDs))
-	for _, id := range packageDefIDs {
-		packageDefSet[id] = struct{}{}
-	}
-	for _, pkg := range batch.Packages {
-		if _, ok := packageDefSet[pkg.ID]; ok {
-			projectDefIDs = append(projectDefIDs, pkg.ParentID)
-		}
-	}
+	blockDefIDs := mapKeys(changes.BlockIDs)
+	packageDefIDs := mapKeys(changes.PackageIDs)
+	projectDefIDs := mapKeys(changes.ProjectIDs)
 
 	currentStart := req.Version.Start
 	commitEnd := strings.TrimSpace(req.Commit)
 	if req.FullSnapshot {
-		if err := s.closeMissingSnapshotNodes(ctx, req, batch, versionEnd, currentStart, commitEnd); err != nil {
+		if err := s.closeMissingSnapshotNodes(ctx, req, observed, versionEnd, currentStart, commitEnd); err != nil {
 			return err
 		}
 	} else {
-		if err := s.closeMissingDefinitionBlocks(ctx, req, batch, versionEnd, currentStart, commitEnd); err != nil {
+		if err := s.closeMissingDefinitionBlocks(ctx, req, observed, versionEnd, currentStart, commitEnd); err != nil {
 			return err
 		}
 	}
@@ -174,13 +131,13 @@ func (s *Service) closePriorVersions(ctx context.Context, req Request, batch cor
 	if err := s.storage.CloseProjectsDefinition(ctx, req.ArtifactRef, uniqueStrings(projectDefIDs), versionEnd, commitEnd, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.CloseBlocks(ctx, req.ArtifactRef, idsForBlocks(batch.Blocks), versionEnd, currentStart); err != nil {
+	if err := s.storage.CloseBlocks(ctx, req.ArtifactRef, idsForBlocks(persisted.Blocks), versionEnd, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.ClosePackages(ctx, req.ArtifactRef, idsForPackages(batch.Packages), versionEnd, currentStart); err != nil {
+	if err := s.storage.ClosePackages(ctx, req.ArtifactRef, idsForPackages(persisted.Packages), versionEnd, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.CloseProjects(ctx, req.ArtifactRef, idsForProjects(batch.Projects), versionEnd, currentStart); err != nil {
+	if err := s.storage.CloseProjects(ctx, req.ArtifactRef, idsForProjects(persisted.Projects), versionEnd, currentStart); err != nil {
 		return err
 	}
 	return nil
@@ -405,17 +362,6 @@ func idsForBlocks(blocks []core.Block) []string {
 	return ids
 }
 
-// packageIDsForBlocks derives package IDs from block IDs.
-func packageIDsForBlocks(blockIDs []string) []string {
-	ids := make([]string, 0, len(blockIDs))
-	for _, blockID := range blockIDs {
-		if pkgID := golang.PackageIDFromBlockID(blockID); pkgID != "" {
-			ids = append(ids, pkgID)
-		}
-	}
-	return ids
-}
-
 // uniqueStrings returns a de-duplicated slice of strings.
 func uniqueStrings(values []string) []string {
 	seen := make(map[string]struct{}, len(values))
@@ -428,4 +374,20 @@ func uniqueStrings(values []string) []string {
 		unique = append(unique, value)
 	}
 	return unique
+}
+
+// mapKeys returns sorted keys from a string-set map.
+func mapKeys(values map[string]struct{}) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(values))
+	for value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		keys = append(keys, value)
+	}
+	return uniqueStrings(keys)
 }

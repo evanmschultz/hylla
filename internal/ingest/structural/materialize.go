@@ -1,0 +1,487 @@
+// Package structural orchestrates structural ingest for code.
+package structural
+
+import (
+	"context"
+	"reflect"
+	"sort"
+	"strings"
+
+	"github.com/evanmschultz/hylla/internal/core"
+)
+
+// materializationResult splits the analyzed current world from the rows that must be rewritten.
+type materializationResult struct {
+	Observed          core.StructuralBatch
+	Persisted         core.StructuralBatch
+	DefinitionChanged structuralChangeSet
+}
+
+// structuralChangeSet records nodes whose own definition/content changed in this snapshot.
+type structuralChangeSet struct {
+	BlockIDs   map[string]struct{}
+	PackageIDs map[string]struct{}
+	ProjectIDs map[string]struct{}
+}
+
+// structuralBatchIndex accelerates structural comparisons and reverse-impact walks.
+type structuralBatchIndex struct {
+	Blocks                     map[string]core.Block
+	Packages                   map[string]core.Package
+	Projects                   map[string]core.Project
+	ParentsByChild             map[string][]string
+	ReverseDependsByTarget     map[string][]string
+	ReverseDefinesByTarget     map[string][]string
+	ReversePackageDepsByTarget map[string][]string
+	DependsBySource            map[string][]core.DependencyEdge
+	DefinesBySource            map[string][]string
+	PackageDepsBySource        map[string][]core.PackageDependencyEdge
+}
+
+// materializeBatch narrows the widened analysis batch down to rows that need new UIDs.
+func (s *Service) materializeBatch(ctx context.Context, req Request, observed core.StructuralBatch) (materializationResult, error) {
+	result := materializationResult{
+		Observed:          observed,
+		Persisted:         core.StructuralBatch{},
+		DefinitionChanged: newStructuralChangeSet(),
+	}
+	if len(observed.Blocks)+len(observed.Packages)+len(observed.Projects) == 0 {
+		return result, nil
+	}
+
+	prior, err := s.storage.LoadOpenStructuralBatch(ctx, req.ArtifactRef, idsForBlocks(observed.Blocks), idsForPackages(observed.Packages), idsForProjects(observed.Projects))
+	if err != nil {
+		return materializationResult{}, err
+	}
+	return materializeComparedBatch(observed, prior), nil
+}
+
+// materializeComparedBatch computes impacted rows from the observed current world and the prior open rows.
+func materializeComparedBatch(observed core.StructuralBatch, prior core.StructuralBatch) materializationResult {
+	result := materializationResult{
+		Observed:          observed,
+		Persisted:         core.StructuralBatch{},
+		DefinitionChanged: newStructuralChangeSet(),
+	}
+	if len(prior.Blocks)+len(prior.Packages)+len(prior.Projects) == 0 {
+		result.Persisted = observed
+		result.DefinitionChanged = allDefinitionChanged(observed)
+		return result
+	}
+
+	currentIndex := newStructuralBatchIndex(observed)
+	priorIndex := newStructuralBatchIndex(prior)
+	impactedBlocks := make(map[string]struct{})
+	impactedPackages := make(map[string]struct{})
+	impactedProjects := make(map[string]struct{})
+
+	for _, block := range observed.Blocks {
+		priorBlock, ok := priorIndex.Blocks[block.ID]
+		if !ok || !blockDefinitionEqual(block, priorBlock, currentIndex, priorIndex) {
+			result.DefinitionChanged.addBlock(block.ID)
+			impactedBlocks[block.ID] = struct{}{}
+		}
+	}
+	for _, pkg := range observed.Packages {
+		priorPackage, ok := priorIndex.Packages[pkg.ID]
+		if !ok || !packageDefinitionEqual(pkg, priorPackage, currentIndex, priorIndex) {
+			result.DefinitionChanged.addPackage(pkg.ID)
+			impactedPackages[pkg.ID] = struct{}{}
+		}
+	}
+	for _, project := range observed.Projects {
+		priorProject, ok := priorIndex.Projects[project.ID]
+		if !ok || !projectDefinitionEqual(project, priorProject) {
+			result.DefinitionChanged.addProject(project.ID)
+			impactedProjects[project.ID] = struct{}{}
+		}
+	}
+
+	propagateStructuralImpact(currentIndex, impactedBlocks, impactedPackages, impactedProjects)
+	result.Persisted = filterStructuralBatch(observed, impactedBlocks, impactedPackages, impactedProjects)
+	return result
+}
+
+// newStructuralChangeSet allocates a change-set container for one materialization pass.
+func newStructuralChangeSet() structuralChangeSet {
+	return structuralChangeSet{
+		BlockIDs:   make(map[string]struct{}),
+		PackageIDs: make(map[string]struct{}),
+		ProjectIDs: make(map[string]struct{}),
+	}
+}
+
+// allDefinitionChanged marks every observed node as directly changed for first-ingest bootstraps.
+func allDefinitionChanged(batch core.StructuralBatch) structuralChangeSet {
+	changes := newStructuralChangeSet()
+	for _, block := range batch.Blocks {
+		changes.addBlock(block.ID)
+	}
+	for _, pkg := range batch.Packages {
+		changes.addPackage(pkg.ID)
+	}
+	for _, project := range batch.Projects {
+		changes.addProject(project.ID)
+	}
+	return changes
+}
+
+// addBlock records a directly changed block ID.
+func (s structuralChangeSet) addBlock(id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	s.BlockIDs[id] = struct{}{}
+}
+
+// addPackage records a directly changed package ID.
+func (s structuralChangeSet) addPackage(id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	s.PackageIDs[id] = struct{}{}
+}
+
+// addProject records a directly changed project ID.
+func (s structuralChangeSet) addProject(id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	s.ProjectIDs[id] = struct{}{}
+}
+
+// newStructuralBatchIndex builds lookup maps used during materialization.
+func newStructuralBatchIndex(batch core.StructuralBatch) structuralBatchIndex {
+	index := structuralBatchIndex{
+		Blocks:                     make(map[string]core.Block, len(batch.Blocks)),
+		Packages:                   make(map[string]core.Package, len(batch.Packages)),
+		Projects:                   make(map[string]core.Project, len(batch.Projects)),
+		ParentsByChild:             make(map[string][]string),
+		ReverseDependsByTarget:     make(map[string][]string),
+		ReverseDefinesByTarget:     make(map[string][]string),
+		ReversePackageDepsByTarget: make(map[string][]string),
+		DependsBySource:            make(map[string][]core.DependencyEdge),
+		DefinesBySource:            make(map[string][]string),
+		PackageDepsBySource:        make(map[string][]core.PackageDependencyEdge),
+	}
+	for _, block := range batch.Blocks {
+		index.Blocks[block.ID] = block
+	}
+	for _, pkg := range batch.Packages {
+		index.Packages[pkg.ID] = pkg
+	}
+	for _, project := range batch.Projects {
+		index.Projects[project.ID] = project
+	}
+	for _, edge := range batch.ContainsEdges {
+		parentID := strings.TrimSpace(edge.ParentID)
+		childID := strings.TrimSpace(edge.ChildID)
+		if parentID == "" || childID == "" {
+			continue
+		}
+		index.ParentsByChild[childID] = append(index.ParentsByChild[childID], parentID)
+	}
+	for _, dep := range batch.BlockDependencies {
+		fromID := strings.TrimSpace(dep.FromID)
+		toID := strings.TrimSpace(dep.ToID)
+		if fromID == "" || toID == "" {
+			continue
+		}
+		index.DependsBySource[fromID] = append(index.DependsBySource[fromID], dep)
+		index.ReverseDependsByTarget[toID] = append(index.ReverseDependsByTarget[toID], fromID)
+	}
+	for _, edge := range batch.DefinesValueEdges {
+		fromID := strings.TrimSpace(edge.FromID)
+		toID := strings.TrimSpace(edge.ToID)
+		if fromID == "" || toID == "" {
+			continue
+		}
+		index.DefinesBySource[fromID] = append(index.DefinesBySource[fromID], toID)
+		index.ReverseDefinesByTarget[toID] = append(index.ReverseDefinesByTarget[toID], fromID)
+	}
+	for _, dep := range batch.PackageDependencies {
+		fromID := strings.TrimSpace(dep.FromID)
+		toID := strings.TrimSpace(dep.ToID)
+		if fromID == "" || toID == "" {
+			continue
+		}
+		index.PackageDepsBySource[fromID] = append(index.PackageDepsBySource[fromID], dep)
+		index.ReversePackageDepsByTarget[toID] = append(index.ReversePackageDepsByTarget[toID], fromID)
+	}
+	for childID, parents := range index.ParentsByChild {
+		index.ParentsByChild[childID] = uniqueSortedStrings(parents)
+	}
+	for targetID, sources := range index.ReverseDependsByTarget {
+		index.ReverseDependsByTarget[targetID] = uniqueSortedStrings(sources)
+	}
+	for targetID, sources := range index.ReverseDefinesByTarget {
+		index.ReverseDefinesByTarget[targetID] = uniqueSortedStrings(sources)
+	}
+	for targetID, sources := range index.ReversePackageDepsByTarget {
+		index.ReversePackageDepsByTarget[targetID] = uniqueSortedStrings(sources)
+	}
+	return index
+}
+
+// blockDefinitionEqual reports whether a block's own structural state matches the current open row.
+func blockDefinitionEqual(current core.Block, prior core.Block, currentIndex structuralBatchIndex, priorIndex structuralBatchIndex) bool {
+	return reflect.DeepEqual(normalizeComparableBlock(current, currentIndex), normalizeComparableBlock(prior, priorIndex))
+}
+
+// packageDefinitionEqual reports whether a package's own structural state matches the current open row.
+func packageDefinitionEqual(current core.Package, prior core.Package, currentIndex structuralBatchIndex, priorIndex structuralBatchIndex) bool {
+	return reflect.DeepEqual(normalizeComparablePackage(current, currentIndex), normalizeComparablePackage(prior, priorIndex))
+}
+
+// projectDefinitionEqual reports whether a project's own structural state matches the current open row.
+func projectDefinitionEqual(current core.Project, prior core.Project) bool {
+	return reflect.DeepEqual(normalizeComparableProject(current), normalizeComparableProject(prior))
+}
+
+// propagateStructuralImpact marks parents and reverse dependents that need new rows because their edge targets changed UID.
+func propagateStructuralImpact(index structuralBatchIndex, impactedBlocks map[string]struct{}, impactedPackages map[string]struct{}, impactedProjects map[string]struct{}) {
+	for changed := true; changed; {
+		changed = false
+		for targetID := range impactedBlocks {
+			for _, sourceID := range index.ReverseDependsByTarget[targetID] {
+				if addImpactID(sourceID, index, impactedBlocks, impactedPackages, impactedProjects) {
+					changed = true
+				}
+			}
+			for _, sourceID := range index.ReverseDefinesByTarget[targetID] {
+				if addImpactID(sourceID, index, impactedBlocks, impactedPackages, impactedProjects) {
+					changed = true
+				}
+			}
+		}
+		for targetID := range impactedPackages {
+			for _, sourceID := range index.ReversePackageDepsByTarget[targetID] {
+				if addImpactID(sourceID, index, impactedBlocks, impactedPackages, impactedProjects) {
+					changed = true
+				}
+			}
+		}
+		for childID := range impactedBlocks {
+			for _, parentID := range index.ParentsByChild[childID] {
+				if addImpactID(parentID, index, impactedBlocks, impactedPackages, impactedProjects) {
+					changed = true
+				}
+			}
+		}
+		for childID := range impactedPackages {
+			for _, parentID := range index.ParentsByChild[childID] {
+				if addImpactID(parentID, index, impactedBlocks, impactedPackages, impactedProjects) {
+					changed = true
+				}
+			}
+		}
+	}
+}
+
+// addImpactID adds one node to the correct impacted set when present in the current batch.
+func addImpactID(id string, index structuralBatchIndex, impactedBlocks map[string]struct{}, impactedPackages map[string]struct{}, impactedProjects map[string]struct{}) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	if _, ok := index.Blocks[id]; ok {
+		if _, seen := impactedBlocks[id]; seen {
+			return false
+		}
+		impactedBlocks[id] = struct{}{}
+		return true
+	}
+	if _, ok := index.Packages[id]; ok {
+		if _, seen := impactedPackages[id]; seen {
+			return false
+		}
+		impactedPackages[id] = struct{}{}
+		return true
+	}
+	if _, ok := index.Projects[id]; ok {
+		if _, seen := impactedProjects[id]; seen {
+			return false
+		}
+		impactedProjects[id] = struct{}{}
+		return true
+	}
+	return false
+}
+
+// filterStructuralBatch returns only the impacted rows and the outgoing edges owned by those rows.
+func filterStructuralBatch(observed core.StructuralBatch, impactedBlocks map[string]struct{}, impactedPackages map[string]struct{}, impactedProjects map[string]struct{}) core.StructuralBatch {
+	filtered := core.StructuralBatch{}
+	for _, project := range observed.Projects {
+		if _, ok := impactedProjects[project.ID]; ok {
+			filtered.Projects = append(filtered.Projects, project)
+		}
+	}
+	for _, pkg := range observed.Packages {
+		if _, ok := impactedPackages[pkg.ID]; ok {
+			filtered.Packages = append(filtered.Packages, pkg)
+		}
+	}
+	for _, block := range observed.Blocks {
+		if _, ok := impactedBlocks[block.ID]; ok {
+			filtered.Blocks = append(filtered.Blocks, block)
+		}
+	}
+	for _, edge := range observed.ContainsEdges {
+		if sourceImpacted(edge.ParentID, impactedBlocks, impactedPackages, impactedProjects) {
+			filtered.ContainsEdges = append(filtered.ContainsEdges, edge)
+		}
+	}
+	for _, dep := range observed.BlockDependencies {
+		if _, ok := impactedBlocks[dep.FromID]; ok {
+			filtered.BlockDependencies = append(filtered.BlockDependencies, dep)
+		}
+	}
+	for _, edge := range observed.DefinesValueEdges {
+		if _, ok := impactedBlocks[edge.FromID]; ok {
+			filtered.DefinesValueEdges = append(filtered.DefinesValueEdges, edge)
+		}
+	}
+	for _, dep := range observed.PackageDependencies {
+		if _, ok := impactedPackages[dep.FromID]; ok {
+			filtered.PackageDependencies = append(filtered.PackageDependencies, dep)
+		}
+	}
+	return filtered
+}
+
+// sourceImpacted reports whether the edge owner is being rewritten this snapshot.
+func sourceImpacted(id string, impactedBlocks map[string]struct{}, impactedPackages map[string]struct{}, impactedProjects map[string]struct{}) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	if _, ok := impactedBlocks[id]; ok {
+		return true
+	}
+	if _, ok := impactedPackages[id]; ok {
+		return true
+	}
+	if _, ok := impactedProjects[id]; ok {
+		return true
+	}
+	return false
+}
+
+// comparableProject captures project fields that reflect the project's own definition.
+type comparableProject struct {
+	GoVersion string
+	Docstring string
+}
+
+// comparablePackage captures package fields that reflect the package's own definition.
+type comparablePackage struct {
+	ParentID    string
+	Build       core.BuildLabels
+	Internal    bool
+	IsTest      bool
+	Docstring   string
+	PackageDeps []string
+}
+
+// comparableBlock captures block fields that reflect the block's own definition.
+type comparableBlock struct {
+	ParentID       string
+	Kind           core.BlockKind
+	Visibility     core.Visibility
+	FilePath       string
+	ReceiverTypeID string
+	Internal       bool
+	Build          core.BuildLabels
+	IsTest         bool
+	Content        string
+	Docstring      string
+}
+
+// normalizeComparableProject produces a project compare payload with trimmed values.
+func normalizeComparableProject(project core.Project) comparableProject {
+	return comparableProject{
+		GoVersion: strings.TrimSpace(project.GoVersion),
+		Docstring: strings.TrimSpace(project.Docstring),
+	}
+}
+
+// normalizeComparablePackage produces a package compare payload with canonical ordering.
+func normalizeComparablePackage(pkg core.Package, index structuralBatchIndex) comparablePackage {
+	return comparablePackage{
+		ParentID:    strings.TrimSpace(pkg.ParentID),
+		Build:       normalizeBuildLabels(pkg.Build),
+		Internal:    pkg.Internal,
+		IsTest:      pkg.IsTest,
+		Docstring:   strings.TrimSpace(pkg.Docstring),
+		PackageDeps: packageDependencyKeys(index.PackageDepsBySource[pkg.ID]),
+	}
+}
+
+// normalizeComparableBlock produces a block compare payload with canonical ordering.
+func normalizeComparableBlock(block core.Block, index structuralBatchIndex) comparableBlock {
+	_ = index
+	return comparableBlock{
+		ParentID:       strings.TrimSpace(block.ParentID),
+		Kind:           block.Kind,
+		Visibility:     block.Visibility,
+		FilePath:       strings.TrimSpace(block.FilePath),
+		ReceiverTypeID: strings.TrimSpace(block.ReceiverTypeID),
+		Internal:       block.Internal,
+		Build:          normalizeBuildLabels(block.Build),
+		IsTest:         block.IsTest,
+		Content:        block.Content,
+		Docstring:      strings.TrimSpace(block.Docstring),
+	}
+}
+
+// normalizeBuildLabels sorts and deduplicates build-constraint labels.
+func normalizeBuildLabels(build core.BuildLabels) core.BuildLabels {
+	return core.BuildLabels{
+		Goos:   uniqueSortedStrings(build.Goos),
+		Goarch: uniqueSortedStrings(build.Goarch),
+		Tags:   uniqueSortedStrings(build.Tags),
+	}
+}
+
+// packageDependencyKeys renders package dependency edges into a stable comparable key list.
+func packageDependencyKeys(edges []core.PackageDependencyEdge) []string {
+	if len(edges) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(edges))
+	for _, edge := range edges {
+		if strings.TrimSpace(edge.ToID) == "" {
+			continue
+		}
+		keys = append(keys, strings.TrimSpace(edge.ToID)+"|"+strings.TrimSpace(edge.ModuleVersion))
+	}
+	return uniqueSortedStrings(keys)
+}
+
+// uniqueSortedStrings trims, deduplicates, and sorts a string slice.
+func uniqueSortedStrings(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(values))
+	unique := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		unique = append(unique, value)
+	}
+	if len(unique) == 0 {
+		return nil
+	}
+	sort.Strings(unique)
+	return unique
+}

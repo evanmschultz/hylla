@@ -148,6 +148,53 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		return blank
 	}
 
+	artifactRef, ok := batchArtifactRef(batch)
+	if !ok {
+		return nil
+	}
+
+	projectEdgeIDs := make(map[string]struct{})
+	packageEdgeIDs := make(map[string]struct{})
+	blockEdgeIDs := make(map[string]struct{})
+	for _, edge := range batch.ContainsEdges {
+		if _, ok := idToBlank[edge.ParentID]; !ok {
+			projectEdgeIDs[edge.ParentID] = struct{}{}
+			packageEdgeIDs[edge.ParentID] = struct{}{}
+		}
+		if _, ok := idToBlank[edge.ChildID]; !ok {
+			packageEdgeIDs[edge.ChildID] = struct{}{}
+			blockEdgeIDs[edge.ChildID] = struct{}{}
+		}
+	}
+	for _, dep := range batch.BlockDependencies {
+		if _, ok := idToBlank[dep.FromID]; !ok {
+			blockEdgeIDs[dep.FromID] = struct{}{}
+		}
+		if _, ok := idToBlank[dep.ToID]; !ok {
+			blockEdgeIDs[dep.ToID] = struct{}{}
+		}
+	}
+	for _, edge := range batch.DefinesValueEdges {
+		if _, ok := idToBlank[edge.FromID]; !ok {
+			blockEdgeIDs[edge.FromID] = struct{}{}
+		}
+		if _, ok := idToBlank[edge.ToID]; !ok {
+			blockEdgeIDs[edge.ToID] = struct{}{}
+		}
+	}
+	projectUIDs, err := s.lookupOpenNodeUIDs(ctx, artifactRef, setKeys(projectEdgeIDs), "code.Project")
+	if err != nil {
+		return err
+	}
+	packageUIDs, err := s.lookupOpenNodeUIDs(ctx, artifactRef, setKeys(packageEdgeIDs), "code.Package")
+	if err != nil {
+		return err
+	}
+	blockUIDs, err := s.lookupOpenNodeUIDs(ctx, artifactRef, setKeys(blockEdgeIDs), "code.Block")
+	if err != nil {
+		return err
+	}
+
 	for _, project := range batch.Projects {
 		subject := blankFor(project.ID)
 		writeType(builder, subject, "code.Project")
@@ -266,11 +313,11 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 	}
 
 	for _, edge := range batch.ContainsEdges {
-		from, ok := idToBlank[edge.ParentID]
+		from, ok := resolveNodeSubject(edge.ParentID, idToBlank, projectUIDs, packageUIDs)
 		if !ok {
 			return fmt.Errorf("missing parent node for contains edge: %s", edge.ParentID)
 		}
-		to, ok := idToBlank[edge.ChildID]
+		to, ok := resolveNodeSubject(edge.ChildID, idToBlank, packageUIDs, blockUIDs)
 		if !ok {
 			return fmt.Errorf("missing child node for contains edge: %s", edge.ChildID)
 		}
@@ -278,11 +325,11 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 	}
 
 	for _, dep := range batch.BlockDependencies {
-		from, ok := idToBlank[dep.FromID]
+		from, ok := resolveNodeSubject(dep.FromID, idToBlank, blockUIDs)
 		if !ok {
 			return fmt.Errorf("missing source node for dependency edge: %s", dep.FromID)
 		}
-		to, ok := idToBlank[dep.ToID]
+		to, ok := resolveNodeSubject(dep.ToID, idToBlank, blockUIDs)
 		if !ok {
 			return fmt.Errorf("missing target node for dependency edge: %s", dep.ToID)
 		}
@@ -291,11 +338,11 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 	}
 
 	for _, edge := range batch.DefinesValueEdges {
-		from, ok := idToBlank[edge.FromID]
+		from, ok := resolveNodeSubject(edge.FromID, idToBlank, blockUIDs)
 		if !ok {
 			return fmt.Errorf("missing source node for defines_value_of edge: %s", edge.FromID)
 		}
-		to, ok := idToBlank[edge.ToID]
+		to, ok := resolveNodeSubject(edge.ToID, idToBlank, blockUIDs)
 		if !ok {
 			return fmt.Errorf("missing target node for defines_value_of edge: %s", edge.ToID)
 		}
@@ -339,6 +386,462 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		return err
 	}
 	return nil
+}
+
+// LoadOpenStructuralBatch returns the currently open structural rows and outgoing edges for the requested IDs.
+func (s *Storage) LoadOpenStructuralBatch(ctx context.Context, repoRef core.ArtifactRef, blockIDs []string, packageIDs []string, projectIDs []string) (core.StructuralBatch, error) {
+	if s == nil {
+		return core.StructuralBatch{}, fmt.Errorf("storage is nil")
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return core.StructuralBatch{}, err
+	}
+	batch := core.StructuralBatch{}
+	var contains []core.ContainsEdge
+	var projectContains []core.ContainsEdge
+	if batch.Projects, projectContains, err = s.loadOpenProjects(ctx, client, repoRef, projectIDs); err != nil {
+		return core.StructuralBatch{}, err
+	}
+	contains = append(contains, projectContains...)
+	var packageDeps []core.PackageDependencyEdge
+	var packageContains []core.ContainsEdge
+	if batch.Packages, packageContains, packageDeps, err = s.loadOpenPackages(ctx, client, repoRef, packageIDs); err != nil {
+		return core.StructuralBatch{}, err
+	}
+	contains = append(contains, packageContains...)
+	batch.ContainsEdges = contains
+	batch.PackageDependencies = packageDeps
+	var blockDeps []core.DependencyEdge
+	var defines []core.DefinesValueEdge
+	if batch.Blocks, blockDeps, defines, err = s.loadOpenBlocks(ctx, client, repoRef, blockIDs); err != nil {
+		return core.StructuralBatch{}, err
+	}
+	batch.BlockDependencies = blockDeps
+	batch.DefinesValueEdges = defines
+	return batch, nil
+}
+
+// loadOpenProjects loads the current open project rows for the requested IDs.
+func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef core.ArtifactRef, ids []string) ([]core.Project, []core.ContainsEdge, error) {
+	ids = sanitizeIDs(ids)
+	if len(ids) == 0 {
+		return nil, nil, nil
+	}
+	projects := make([]core.Project, 0, len(ids))
+	contains := make([]core.ContainsEdge, 0)
+	for _, chunk := range chunkStrings(ids, 50) {
+		queryFilter := joinFilterClauses("type(code.Project)", fmt.Sprintf("eq(version_end, %d)", maxInt64Value), artifactBranchFilter(repoRef), fmt.Sprintf("(%s)", buildIDFilter(chunk)))
+		query := fmt.Sprintf(`{
+			q(func: eq(artifact_ref, %q)) @filter(%s) {
+				id
+				go_version
+				docstring
+				code.contains { id }
+			}
+		}`, artifactRefValue(repoRef), queryFilter)
+		raw, err := client.Query(ctx, query)
+		if err != nil {
+			return nil, nil, fmt.Errorf("query open projects: %w", err)
+		}
+		var result struct {
+			Q []struct {
+				ID        string `json:"id"`
+				GoVersion string `json:"go_version"`
+				Docstring string `json:"docstring"`
+				Contains  []struct {
+					ID string `json:"id"`
+				} `json:"code.contains"`
+			} `json:"q"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return nil, nil, fmt.Errorf("decode open projects: %w", err)
+		}
+		for _, project := range result.Q {
+			projects = append(projects, core.Project{
+				ID:        project.ID,
+				GoVersion: project.GoVersion,
+				Docstring: project.Docstring,
+			})
+			for _, child := range project.Contains {
+				contains = append(contains, core.ContainsEdge{
+					ParentID: project.ID,
+					ChildID:  child.ID,
+				})
+			}
+		}
+	}
+	return projects, contains, nil
+}
+
+// loadOpenPackages loads the current open package rows and package dependency edges for the requested IDs.
+func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef core.ArtifactRef, ids []string) ([]core.Package, []core.ContainsEdge, []core.PackageDependencyEdge, error) {
+	ids = sanitizeIDs(ids)
+	if len(ids) == 0 {
+		return nil, nil, nil, nil
+	}
+	packages := make([]core.Package, 0, len(ids))
+	contains := make([]core.ContainsEdge, 0)
+	deps := make([]core.PackageDependencyEdge, 0)
+	for _, chunk := range chunkStrings(ids, 50) {
+		queryFilter := joinFilterClauses("type(code.Package)", fmt.Sprintf("eq(version_end, %d)", maxInt64Value), artifactBranchFilter(repoRef), fmt.Sprintf("(%s)", buildIDFilter(chunk)))
+		query := fmt.Sprintf(`{
+			q(func: eq(artifact_ref, %q)) @filter(%s) {
+				id
+				parent_id
+				internal
+				is_test
+				build_goos
+				build_goarch
+				build_tags
+				docstring
+				code.contains { id }
+				code.depends_on_package @facets(module_version) { id }
+			}
+		}`, artifactRefValue(repoRef), queryFilter)
+		raw, err := client.Query(ctx, query)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("query open packages: %w", err)
+		}
+		var result struct {
+			Q []struct {
+				ID          string   `json:"id"`
+				ParentID    string   `json:"parent_id"`
+				Internal    bool     `json:"internal"`
+				IsTest      bool     `json:"is_test"`
+				BuildGoos   []string `json:"build_goos"`
+				BuildGoarch []string `json:"build_goarch"`
+				BuildTags   []string `json:"build_tags"`
+				Docstring   string   `json:"docstring"`
+				Contains    []struct {
+					ID string `json:"id"`
+				} `json:"code.contains"`
+				DependsOnPackage []struct {
+					ID            string `json:"id"`
+					ModuleVersion string `json:"code.depends_on_package|module_version"`
+				} `json:"code.depends_on_package"`
+			} `json:"q"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return nil, nil, nil, fmt.Errorf("decode open packages: %w", err)
+		}
+		for _, pkg := range result.Q {
+			packages = append(packages, core.Package{
+				ID:       pkg.ID,
+				ParentID: pkg.ParentID,
+				Build: core.BuildLabels{
+					Goos:   pkg.BuildGoos,
+					Goarch: pkg.BuildGoarch,
+					Tags:   pkg.BuildTags,
+				},
+				Internal:  pkg.Internal,
+				IsTest:    pkg.IsTest,
+				Docstring: pkg.Docstring,
+			})
+			for _, child := range pkg.Contains {
+				contains = append(contains, core.ContainsEdge{
+					ParentID: pkg.ID,
+					ChildID:  child.ID,
+				})
+			}
+			for _, dep := range pkg.DependsOnPackage {
+				deps = append(deps, core.PackageDependencyEdge{
+					FromID:        pkg.ID,
+					ToID:          dep.ID,
+					ModuleVersion: dep.ModuleVersion,
+				})
+			}
+		}
+	}
+	return packages, contains, deps, nil
+}
+
+// loadOpenBlocks loads the current open block rows and block-level outgoing edges for the requested IDs.
+func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef core.ArtifactRef, ids []string) ([]core.Block, []core.DependencyEdge, []core.DefinesValueEdge, error) {
+	ids = sanitizeIDs(ids)
+	if len(ids) == 0 {
+		return nil, nil, nil, nil
+	}
+	blocks := make([]core.Block, 0, len(ids))
+	deps := make([]core.DependencyEdge, 0)
+	defines := make([]core.DefinesValueEdge, 0)
+	for _, chunk := range chunkStrings(ids, 50) {
+		queryFilter := joinFilterClauses("type(code.Block)", fmt.Sprintf("eq(version_end, %d)", maxInt64Value), artifactBranchFilter(repoRef), fmt.Sprintf("(%s)", buildIDFilter(chunk)))
+		query := fmt.Sprintf(`{
+			q(func: eq(artifact_ref, %q)) @filter(%s) {
+				id
+				parent_id
+				block_kind
+				visibility
+				file_path
+				receiver_type_id
+				internal
+				scc_id
+				scc_size
+				level
+				deps_project
+				deps_third_party
+				deps_stdlib
+				deps_third_party_versions
+				deps_stdlib_versions
+				dependency_relations_project
+				dependency_relations_third_party
+				dependency_relations_stdlib
+				build_goos
+				build_goarch
+				build_tags
+				is_test
+				content
+				docstring
+				external_docs
+				code.depends_on @facets(async, deferred, line, column) { id }
+				code.defines_value_of { id }
+			}
+		}`, artifactRefValue(repoRef), queryFilter)
+		raw, err := client.Query(ctx, query)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("query open blocks: %w", err)
+		}
+		var result struct {
+			Q []struct {
+				ID                            string   `json:"id"`
+				ParentID                      string   `json:"parent_id"`
+				BlockKind                     string   `json:"block_kind"`
+				Visibility                    string   `json:"visibility"`
+				FilePath                      string   `json:"file_path"`
+				ReceiverTypeID                string   `json:"receiver_type_id"`
+				Internal                      bool     `json:"internal"`
+				SCCID                         string   `json:"scc_id"`
+				SCCSize                       int      `json:"scc_size"`
+				Level                         int      `json:"level"`
+				DepsProject                   []string `json:"deps_project"`
+				DepsThirdParty                []string `json:"deps_third_party"`
+				DepsStdlib                    []string `json:"deps_stdlib"`
+				DepsThirdPartyVersions        string   `json:"deps_third_party_versions"`
+				DepsStdlibVersions            string   `json:"deps_stdlib_versions"`
+				DependencyRelationsProject    string   `json:"dependency_relations_project"`
+				DependencyRelationsThirdParty string   `json:"dependency_relations_third_party"`
+				DependencyRelationsStdlib     string   `json:"dependency_relations_stdlib"`
+				BuildGoos                     []string `json:"build_goos"`
+				BuildGoarch                   []string `json:"build_goarch"`
+				BuildTags                     []string `json:"build_tags"`
+				IsTest                        bool     `json:"is_test"`
+				Content                       string   `json:"content"`
+				Docstring                     string   `json:"docstring"`
+				ExternalDocs                  string   `json:"external_docs"`
+				DependsOn                     []struct {
+					ID       string `json:"id"`
+					Async    bool   `json:"code.depends_on|async"`
+					Deferred bool   `json:"code.depends_on|deferred"`
+					Line     int    `json:"code.depends_on|line"`
+					Column   int    `json:"code.depends_on|column"`
+				} `json:"code.depends_on"`
+				DefinesValueOf []struct {
+					ID string `json:"id"`
+				} `json:"code.defines_value_of"`
+			} `json:"q"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return nil, nil, nil, fmt.Errorf("decode open blocks: %w", err)
+		}
+		for _, block := range result.Q {
+			thirdPartyVersions, err := parseStringMapJSON(block.DepsThirdPartyVersions)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("parse open block third-party versions: %w", err)
+			}
+			stdlibVersions, err := parseStringMapJSON(block.DepsStdlibVersions)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("parse open block stdlib versions: %w", err)
+			}
+			projectRelations, err := parseDependencyRelationMapJSON(block.DependencyRelationsProject)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("parse open block project relations: %w", err)
+			}
+			thirdPartyRelations, err := parseDependencyRelationMapJSON(block.DependencyRelationsThirdParty)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("parse open block third-party relations: %w", err)
+			}
+			stdlibRelations, err := parseDependencyRelationMapJSON(block.DependencyRelationsStdlib)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("parse open block stdlib relations: %w", err)
+			}
+			externalDocs, err := parseStringMapJSON(block.ExternalDocs)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("parse open block external docs: %w", err)
+			}
+			blocks = append(blocks, core.Block{
+				ID:                            block.ID,
+				ParentID:                      block.ParentID,
+				Kind:                          core.BlockKind(block.BlockKind),
+				Visibility:                    core.Visibility(block.Visibility),
+				FilePath:                      block.FilePath,
+				ReceiverTypeID:                block.ReceiverTypeID,
+				Internal:                      block.Internal,
+				SCCID:                         block.SCCID,
+				SCCSize:                       block.SCCSize,
+				Level:                         block.Level,
+				DepsProject:                   block.DepsProject,
+				DepsThirdParty:                block.DepsThirdParty,
+				DepsStdlib:                    block.DepsStdlib,
+				DepsThirdPartyVersions:        thirdPartyVersions,
+				DepsStdlibVersions:            stdlibVersions,
+				DependencyRelationsProject:    projectRelations,
+				DependencyRelationsThirdParty: thirdPartyRelations,
+				DependencyRelationsStdlib:     stdlibRelations,
+				Build: core.BuildLabels{
+					Goos:   block.BuildGoos,
+					Goarch: block.BuildGoarch,
+					Tags:   block.BuildTags,
+				},
+				IsTest:       block.IsTest,
+				Content:      block.Content,
+				Docstring:    block.Docstring,
+				ExternalDocs: externalDocs,
+			})
+			for _, dep := range block.DependsOn {
+				deps = append(deps, core.DependencyEdge{
+					FromID:   block.ID,
+					ToID:     dep.ID,
+					Async:    dep.Async,
+					Deferred: dep.Deferred,
+					Line:     dep.Line,
+					Column:   dep.Column,
+				})
+			}
+			for _, edge := range block.DefinesValueOf {
+				defines = append(defines, core.DefinesValueEdge{
+					FromID: block.ID,
+					ToID:   edge.ID,
+				})
+			}
+		}
+	}
+	return blocks, deps, defines, nil
+}
+
+// parseStringMapJSON decodes a string-valued JSON object into a Go string map.
+func parseStringMapJSON(raw string) (map[string]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	values := make(map[string]string)
+	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+// parseDependencyRelationMapJSON decodes a string-valued JSON dependency relation map.
+func parseDependencyRelationMapJSON(raw string) (map[string][]core.DependencyRelation, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	values := make(map[string][]core.DependencyRelation)
+	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+// lookupOpenNodeUIDs fetches open node UIDs keyed by ID for a snapshot-aware type lookup.
+func (s *Storage) lookupOpenNodeUIDs(ctx context.Context, repoRef core.ArtifactRef, ids []string, typeName string) (map[string]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	ids = sanitizeIDs(ids)
+	if len(ids) == 0 {
+		return map[string]string{}, nil
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	results := make(map[string]string)
+	versionStarts := make(map[string]int64)
+	for _, chunk := range chunkStrings(ids, 50) {
+		filter := buildIDFilter(chunk)
+		queryFilter := joinFilterClauses(
+			"type("+typeName+")",
+			fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+			artifactBranchFilter(repoRef),
+			fmt.Sprintf("(%s)", filter),
+		)
+		query := fmt.Sprintf(`{
+			q(func: eq(artifact_ref, %q)) @filter(%s) {
+				uid
+				id
+				version_start
+			}
+		}`, artifactRefValue(repoRef), queryFilter)
+		raw, err := client.Query(ctx, query)
+		if err != nil {
+			return nil, fmt.Errorf("query open %s uids: %w", typeName, err)
+		}
+		var result struct {
+			Q []struct {
+				UID          string `json:"uid"`
+				ID           string `json:"id"`
+				VersionStart int64  `json:"version_start"`
+			} `json:"q"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return nil, fmt.Errorf("decode open %s uids: %w", typeName, err)
+		}
+		for _, node := range result.Q {
+			id := strings.TrimSpace(node.ID)
+			uid := strings.TrimSpace(node.UID)
+			if id == "" || uid == "" {
+				continue
+			}
+			current, ok := versionStarts[id]
+			if ok && node.VersionStart <= current {
+				continue
+			}
+			versionStarts[id] = node.VersionStart
+			results[id] = uid
+		}
+	}
+	return results, nil
+}
+
+// resolveNodeSubject returns the Dgraph subject for an ID from the current batch or open snapshot rows.
+func resolveNodeSubject(id string, idToBlank map[string]string, fallbackUIDMaps ...map[string]string) (string, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "", false
+	}
+	if subject, ok := idToBlank[id]; ok {
+		return subject, true
+	}
+	for _, fallbackUIDs := range fallbackUIDMaps {
+		if fallbackUIDs == nil {
+			continue
+		}
+		if uid := strings.TrimSpace(fallbackUIDs[id]); uid != "" {
+			return uidSubject(uid), true
+		}
+	}
+	return "", false
+}
+
+// batchArtifactRef returns the shared artifact ref for a structural batch.
+func batchArtifactRef(batch core.StructuralBatch) (core.ArtifactRef, bool) {
+	for _, project := range batch.Projects {
+		if project.ArtifactRef.ArtifactID != "" {
+			return project.ArtifactRef, true
+		}
+	}
+	for _, pkg := range batch.Packages {
+		if pkg.ArtifactRef.ArtifactID != "" {
+			return pkg.ArtifactRef, true
+		}
+	}
+	for _, block := range batch.Blocks {
+		if block.ArtifactRef.ArtifactID != "" {
+			return block.ArtifactRef, true
+		}
+	}
+	return core.ArtifactRef{}, false
 }
 
 // packageVersionStarts returns package snapshot starts keyed by package ID.
@@ -1884,6 +2387,22 @@ func uniqueStrings(values []string) []string {
 		unique = append(unique, value)
 	}
 	return unique
+}
+
+// setKeys returns the unique keys from a string set in a stable order.
+func setKeys(values map[string]struct{}) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(values))
+	for value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		keys = append(keys, value)
+	}
+	return uniqueStrings(keys)
 }
 
 // buildFilePathFilter builds an OR filter for file_path predicates.

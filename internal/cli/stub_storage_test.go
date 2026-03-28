@@ -54,6 +54,8 @@ type stubStorage struct {
 	writeStructuralBatch core.StructuralBatch
 	// writeStructuralErr overrides WriteStructural failures.
 	writeStructuralErr error
+	// loadOpenStructuralBatch returns the current open structural rows for structural materialization tests.
+	loadOpenStructuralBatch core.StructuralBatch
 	// writeEnrichmentUpdates records the last enrichment updates written during a test.
 	writeEnrichmentUpdates []core.EnrichmentUpdate
 	// writeEnrichmentErr overrides WriteEnrichment failures.
@@ -204,6 +206,11 @@ func (s *stubStorage) LookupBlocks(_ context.Context, _ core.ArtifactRef, _ []st
 // LookupBlocksIntroduced returns an empty result for tests.
 func (s *stubStorage) LookupBlocksIntroduced(_ context.Context, _ core.ArtifactRef, _ []string) (map[string]core.NodeMetadata, error) {
 	return map[string]core.NodeMetadata{}, nil
+}
+
+// LoadOpenStructuralBatch returns the configured open structural rows for tests.
+func (s *stubStorage) LoadOpenStructuralBatch(_ context.Context, _ core.ArtifactRef, _ []string, _ []string, _ []string) (core.StructuralBatch, error) {
+	return s.loadOpenStructuralBatch, nil
 }
 
 // CloseProjects is a no-op for tests.

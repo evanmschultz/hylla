@@ -410,7 +410,7 @@ func requireGopls(t *testing.T) {
 func cloneFixtureModuleDir(t *testing.T, ctx context.Context, fixtureName string, relativePath string) string {
 	t.Helper()
 
-	sourceRepo := testutil.FixtureRepoPath(t, fixtureName)
+	sourceRepo := testutil.RequireFixtureRepoPath(t, fixtureName)
 	clonedRepo := cloneFixtureRepoInto(t, ctx, sourceRepo, filepath.Join(t.TempDir(), filepath.Base(sourceRepo)))
 	trimmedRelativePath := strings.Trim(filepath.ToSlash(relativePath), "/")
 	if trimmedRelativePath == "" || trimmedRelativePath == "." {

@@ -117,6 +117,38 @@ func TestFixtureModulePath_ReturnsRootForDot(t *testing.T) {
 	}
 }
 
+// TestResolveFixtureRepoPath_UsesExplicitFixtureDir verifies fixture lookup honors an explicit fixture-root override.
+func TestResolveFixtureRepoPath_UsesExplicitFixtureDir(t *testing.T) {
+	root := t.TempDir()
+	repoDir := filepath.Join(root, "custom-fixtures", "sample")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("mkdir fixture repo: %v", err)
+	}
+	t.Setenv(fixtureDirEnv, filepath.Join(root, "custom-fixtures"))
+
+	got, err := resolveFixtureRepoPath("sample")
+	if err != nil {
+		t.Fatalf("resolveFixtureRepoPath(): %v", err)
+	}
+	if got != repoDir {
+		t.Fatalf("resolveFixtureRepoPath() = %q, want %q", got, repoDir)
+	}
+}
+
+// TestRequireFixtureRepoPath_UsesExplicitFixtureDir verifies strict fixture lookup shares the same env-stable resolution path.
+func TestRequireFixtureRepoPath_UsesExplicitFixtureDir(t *testing.T) {
+	root := t.TempDir()
+	repoDir := filepath.Join(root, "custom-fixtures", "sample-strict")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("mkdir fixture repo: %v", err)
+	}
+	t.Setenv(fixtureDirEnv, filepath.Join(root, "custom-fixtures"))
+
+	if got := RequireFixtureRepoPath(t, "sample-strict"); got != repoDir {
+		t.Fatalf("RequireFixtureRepoPath() = %q, want %q", got, repoDir)
+	}
+}
+
 // TestDiscoverFixtureModulePaths_Success verifies the path-only discovery helper mirrors the canonical module roots.
 func TestDiscoverFixtureModulePaths_Success(t *testing.T) {
 	repoPath := FixtureRepoPath(t, "hylla-fixture-go-2")
@@ -203,6 +235,28 @@ func TestFixtureRepoPath_FromNestedFixtureModuleCWD_FindsMainRepo(t *testing.T) 
 	repoPath := FixtureRepoPath(t, "hylla-fixture-go")
 	if !strings.HasSuffix(filepath.ToSlash(repoPath), "/.test-fixtures/hylla-fixture-go") {
 		t.Fatalf("FixtureRepoPath() = %q, want path ending in /.test-fixtures/hylla-fixture-go", repoPath)
+	}
+}
+
+// TestFixtureRepoPath_FromExternalCWD_UsesCallerRepoRoot verifies fixture lookups remain stable even when cwd drifts outside the repo tree.
+func TestFixtureRepoPath_FromExternalCWD_UsesCallerRepoRoot(t *testing.T) {
+	originalWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	external := t.TempDir()
+	if err := os.Chdir(external); err != nil {
+		t.Fatalf("chdir external: %v", err)
+	}
+	t.Cleanup(func() {
+		if chdirErr := os.Chdir(originalWD); chdirErr != nil {
+			t.Fatalf("restore wd: %v", chdirErr)
+		}
+	})
+
+	repoPath := FixtureRepoPath(t, "hylla-fixture-go-2")
+	if !strings.HasSuffix(filepath.ToSlash(repoPath), "/.test-fixtures/hylla-fixture-go-2") {
+		t.Fatalf("FixtureRepoPath() = %q, want path ending in /.test-fixtures/hylla-fixture-go-2", repoPath)
 	}
 }
 

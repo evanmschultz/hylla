@@ -65,11 +65,16 @@ func (s *Service) Ingest(ctx context.Context, req Request) error {
 
 // IngestWithBatch parses files, builds structural nodes, and writes them to storage.
 func (s *Service) IngestWithBatch(ctx context.Context, req Request) (core.StructuralBatch, error) {
-	batch, err := s.BuildBatch(ctx, req)
+	observed, err := s.BuildBatch(ctx, req)
 	if err != nil {
 		return core.StructuralBatch{}, err
 	}
-	if err := s.applyVersionMetadata(ctx, req, &batch); err != nil {
+	materialized, err := s.materializeBatch(ctx, req, observed)
+	if err != nil {
+		return core.StructuralBatch{}, err
+	}
+	batch := materialized.Persisted
+	if err := s.applyVersionMetadata(ctx, req, &batch, materialized.DefinitionChanged); err != nil {
 		return core.StructuralBatch{}, err
 	}
 	if err := s.storage.WriteStructural(ctx, batch); err != nil {
@@ -80,7 +85,7 @@ func (s *Service) IngestWithBatch(ctx context.Context, req Request) (core.Struct
 		}
 		return core.StructuralBatch{}, fmt.Errorf("write structural: %w", err)
 	}
-	if err := s.closePriorVersions(ctx, req, batch); err != nil {
+	if err := s.closePriorVersions(ctx, req, materialized.Observed, batch, materialized.DefinitionChanged); err != nil {
 		if req.RunID != "" {
 			if cleanupErr := s.storage.DeleteRun(ctx, req.ArtifactRef, req.RunID); cleanupErr != nil {
 				return core.StructuralBatch{}, fmt.Errorf("close prior versions: %w; cleanup run: %v", err, cleanupErr)

@@ -8,9 +8,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
+)
+
+const (
+	// fixtureDirEnv names the optional fixture-root override used by gated test recipes.
+	fixtureDirEnv = "HYLLA_FIXTURE_DIR"
 )
 
 // FixtureModule describes one discovered Go module root inside a fixture repo.
@@ -25,13 +31,48 @@ type FixtureModule struct {
 func FixtureRepoPath(t *testing.T, name string) string {
 	t.Helper()
 
-	root := repoRoot(t)
-	path := filepath.Join(root, ".test-fixtures", name)
-	info, err := os.Stat(path)
-	if err != nil || !info.IsDir() {
-		t.Skipf("fixture repo %q not found; run just clone-test-repos", name)
+	path, err := resolveFixtureRepoPath(name)
+	if err != nil {
+		t.Skipf("%v", err)
 	}
 	return path
+}
+
+// RequireFixtureRepoPath returns the absolute path to a cloned fixture repo or fails the test.
+func RequireFixtureRepoPath(t *testing.T, name string) string {
+	t.Helper()
+
+	path, err := resolveFixtureRepoPath(name)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return path
+}
+
+// resolveFixtureRepoPath resolves one fixture repo path independent of process working-directory drift.
+func resolveFixtureRepoPath(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("fixture repo name is required")
+	}
+	baseDir := fixtureBaseDir()
+	path := filepath.Join(baseDir, name)
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("fixture repo %q not found at %q; run just clone-test-repos", name, path)
+	}
+	return path, nil
+}
+
+// fixtureBaseDir resolves the fixture root from an explicit override or the Hylla repo root.
+func fixtureBaseDir() string {
+	if override := strings.TrimSpace(os.Getenv(fixtureDirEnv)); override != "" {
+		if absOverride, err := filepath.Abs(override); err == nil {
+			return filepath.Clean(absOverride)
+		}
+		return filepath.Clean(override)
+	}
+	return filepath.Join(repoRootFromCaller(), ".test-fixtures")
 }
 
 // FixtureModuleBySubdir returns one discovered fixture module by repo-relative subdir.
@@ -211,17 +252,47 @@ func repoRoot(t *testing.T) string {
 	t.Helper()
 
 	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
+	if err == nil {
+		if root := findNearestHyllaRepoRoot(cwd); root != "" {
+			return root
+		}
 	}
-	path := cwd
+
+	if root := repoRootFromCaller(); root != "" {
+		return root
+	}
+
+	if err != nil {
+		t.Fatalf("repo root not found: getwd: %v", err)
+	}
+	t.Fatalf("repo root not found from %s", cwd)
+	return ""
+}
+
+// repoRootFromCaller resolves the Hylla repo root from this source file location.
+func repoRootFromCaller() string {
+	if _, file, _, ok := runtime.Caller(0); ok {
+		if root := findNearestHyllaRepoRoot(filepath.Dir(file)); root != "" {
+			return root
+		}
+	}
+	return ""
+}
+
+// findNearestHyllaRepoRoot walks upward to locate the nearest Hylla repo root markers.
+func findNearestHyllaRepoRoot(start string) string {
+	start = strings.TrimSpace(start)
+	if start == "" {
+		return ""
+	}
+	path := start
 	for {
 		if fileExists(filepath.Join(path, "go.mod")) && fileExists(filepath.Join(path, "Justfile")) {
 			return path
 		}
 		parent := filepath.Dir(path)
 		if parent == path {
-			t.Fatalf("repo root not found from %s", cwd)
+			return ""
 		}
 		path = parent
 	}
