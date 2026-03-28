@@ -697,6 +697,28 @@ func TestCompactProcessLogLine_EmbeddingRunSummaryKeepsOutcomeCounts(t *testing.
 	}
 }
 
+// TestCompactProcessLogLine_StructuralScopeSummaryKeepsSplitCounts verifies compact mode preserves structural scope counts.
+func TestCompactProcessLogLine_StructuralScopeSummaryKeepsSplitCounts(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-28T12:00:00-07:00 INFO inspect-07: structural scope ready artifact_ref=github.com/evanmschultz/hylla@main run_id=inspect-20260328T120000Z metadata_touched=5215 rows_reopened=1481 metadata_only=3734 definition_changed=59`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"INFO",
+		"inspect-07",
+		"hylla",
+		"structural scope ready",
+		"metadata_touched=5215",
+		"rows_reopened=1481",
+		"metadata_only=3734",
+		"definition_changed=59",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+}
+
 // TestCompactProcessLogLine_EnrichmentRunSummaryKeepsOutcomeCounts verifies compact mode preserves the full enrichment outcome summary.
 func TestCompactProcessLogLine_EnrichmentRunSummaryKeepsOutcomeCounts(t *testing.T) {
 	t.Parallel()

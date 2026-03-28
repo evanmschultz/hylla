@@ -106,6 +106,12 @@ type stubStorage struct {
 	deleteRepoIndexErr error
 	// clearRunIDCalls records ClearRunID invocations.
 	clearRunIDCalls int
+	// touchOpenStructuralMetadataProjects reports the touched project-row count returned to callers.
+	touchOpenStructuralMetadataProjects int
+	// touchOpenStructuralMetadataPackages reports the touched package-row count returned to callers.
+	touchOpenStructuralMetadataPackages int
+	// touchOpenStructuralMetadataBlocks reports the touched block-row count returned to callers.
+	touchOpenStructuralMetadataBlocks int
 }
 
 // Ensure stubStorage satisfies StoragePort.
@@ -213,9 +219,9 @@ func (s *stubStorage) LoadOpenStructuralBatch(_ context.Context, _ core.Artifact
 	return s.loadOpenStructuralBatch, nil
 }
 
-// TouchOpenStructuralMetadata is a no-op for tests.
-func (s *stubStorage) TouchOpenStructuralMetadata(_ context.Context, _ core.ArtifactRef, _ string, _ []string, _ []string, _ []string) error {
-	return nil
+// TouchOpenStructuralMetadata returns configured touched-row counts for tests.
+func (s *stubStorage) TouchOpenStructuralMetadata(_ context.Context, _ core.ArtifactRef, _ string, _ []string, _ []string, _ []string) (int, int, int, error) {
+	return s.touchOpenStructuralMetadataProjects, s.touchOpenStructuralMetadataPackages, s.touchOpenStructuralMetadataBlocks, nil
 }
 
 // CloseProjects is a no-op for tests.

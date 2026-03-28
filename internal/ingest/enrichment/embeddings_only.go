@@ -15,6 +15,9 @@ const embeddingsOnlyDigestTemplate = "embeddings_only"
 
 const embeddingsOnlySnapshotLookupBatchSize = 64
 
+// embeddingsOnlyReuseWriteBatchSize bounds one Dgraph mutation worth of reused embeddings-only updates.
+const embeddingsOnlyReuseWriteBatchSize = 128
+
 type embeddingsOnlyOutcome string
 
 const (
@@ -91,33 +94,15 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) error {
 	reused := 0
 	reembedded := 0
 	skipped := 0
-	for _, id := range taskIDs {
-		var outcome embeddingsOnlyOutcome
-		var currentInput core.EnrichmentInput
-		switch {
-		case currentBlocks[id].ID != "":
-			currentInput = currentBlocks[id]
-			outcome, err = s.processEmbeddingsOnlyInput(ctx, req, taskByID, currentInput, previousBlocks[id], blockSnapshots[id], previousSnapshot, budget)
-			if err != nil {
-				return err
-			}
-		case currentPackages[id].ID != "":
-			currentInput = currentPackages[id]
-			outcome, err = s.processEmbeddingsOnlyInput(ctx, req, taskByID, currentInput, previousPackages[id], packageSnapshots[id], previousSnapshot, budget)
-			if err != nil {
-				return err
-			}
-		case currentProjects[id].ID != "":
-			currentInput = currentProjects[id]
-			outcome, err = s.processEmbeddingsOnlyInput(ctx, req, taskByID, currentInput, previousProjects[id], projectSnapshots[id], previousSnapshot, budget)
-			if err != nil {
-				return err
-			}
-		default:
-			return fmt.Errorf("missing enrichment input for task %s", id)
-		}
+	type pendingEmbeddingsOnlyReuse struct {
+		input  core.EnrichmentInput
+		update core.EnrichmentUpdate
+		digest string
+	}
+	pendingReused := make([]pendingEmbeddingsOnlyReuse, 0, embeddingsOnlyReuseWriteBatchSize)
+	recordCompletion := func(input core.EnrichmentInput, outcome embeddingsOnlyOutcome) {
 		progress := completionProgress{Completed: completed + 1, Total: total}
-		s.logEmbeddingsOnlyCompleted(req, currentInput, outcome, progress)
+		s.logEmbeddingsOnlyCompleted(req, input, outcome, progress)
 		switch outcome {
 		case embeddingsOnlyOutcomeEmbedded:
 			embedded++
@@ -135,6 +120,115 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) error {
 			Total:     total,
 			Message:   fmt.Sprintf("%s %d/%d", core.ProgressPhaseEmbeddings, completed, total),
 		})
+	}
+	flushPendingReused := func() error {
+		if len(pendingReused) == 0 {
+			return nil
+		}
+		updates := make([]core.EnrichmentUpdate, 0, len(pendingReused))
+		ids := make([]string, 0, len(pendingReused))
+		for _, pending := range pendingReused {
+			updates = append(updates, pending.update)
+			ids = append(ids, pending.input.ID)
+		}
+		if err := s.writeEnrichmentWithRetry(ctx, req, updates, "", strings.Join(ids, ",")); err != nil {
+			for _, pending := range pendingReused {
+				_ = s.markTaskFailed(ctx, pending.input.ID, taskByID, taskByID[pending.input.ID].Attempts+1, err)
+			}
+			return err
+		}
+		for _, pending := range pendingReused {
+			if err := s.markTasksEnriched(ctx, []string{pending.input.ID}, taskByID, pending.digest, pending.update.EnrichedAt); err != nil {
+				return err
+			}
+			recordCompletion(pending.input, embeddingsOnlyOutcomeReused)
+		}
+		pendingReused = pendingReused[:0]
+		return nil
+	}
+	for _, id := range taskIDs {
+		var currentInput core.EnrichmentInput
+		var previousInput core.EnrichmentInput
+		var previousEnrichmentSnapshot core.EnrichmentSnapshot
+		switch {
+		case currentBlocks[id].ID != "":
+			currentInput = currentBlocks[id]
+			previousInput = previousBlocks[id]
+			previousEnrichmentSnapshot = blockSnapshots[id]
+		case currentPackages[id].ID != "":
+			currentInput = currentPackages[id]
+			previousInput = previousPackages[id]
+			previousEnrichmentSnapshot = packageSnapshots[id]
+		case currentProjects[id].ID != "":
+			currentInput = currentProjects[id]
+			previousInput = previousProjects[id]
+			previousEnrichmentSnapshot = projectSnapshots[id]
+		default:
+			return fmt.Errorf("missing enrichment input for task %s", id)
+		}
+		digest, err := embeddingsOnlyInputDigest(currentInput)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		shouldCopyForward, err := poststructural.ShouldCopyForward(ctx, s.ledger, req.ArtifactRef, []string{currentInput.ID}, req.VersionStart, digest, previousSnapshot)
+		if err != nil {
+			return err
+		}
+		if (shouldCopyForward || unchangedForEmbeddingsOnly(currentInput, previousInput)) && previousEnrichmentSnapshot.ID != "" {
+			update := poststructural.BuildCopyForwardUpdate(previousEnrichmentSnapshot, poststructural.CopyForwardUpdateRequest{
+				ArtifactRef:            req.ArtifactRef,
+				ID:                     currentInput.ID,
+				NodeType:               currentInput.NodeType,
+				VersionStart:           req.VersionStart,
+				RunID:                  req.RunID,
+				Model:                  enrichmentModel(req),
+				PreserveSummaryContext: true,
+				Enriched:               previousEnrichmentSnapshot.Enriched,
+				EnrichedAt:             now,
+			})
+			pendingReused = append(pendingReused, pendingEmbeddingsOnlyReuse{
+				input:  currentInput,
+				update: update,
+				digest: digest,
+			})
+			if len(pendingReused) >= embeddingsOnlyReuseWriteBatchSize {
+				if err := flushPendingReused(); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if err := flushPendingReused(); err != nil {
+			return err
+		}
+		if !embeddingsOnlyInputRequiresWrite(currentInput) {
+			if err := s.markTasksEnriched(ctx, []string{currentInput.ID}, taskByID, digest, now); err != nil {
+				return err
+			}
+			recordCompletion(currentInput, embeddingsOnlyOutcomeSkipped)
+			continue
+		}
+		update, err := s.buildEmbeddingsOnlyUpdate(ctx, req, currentInput, budget, now)
+		if err != nil {
+			_ = s.markTaskFailed(ctx, currentInput.ID, taskByID, taskByID[currentInput.ID].Attempts+1, err)
+			return err
+		}
+		if err := s.writeEnrichmentWithRetry(ctx, req, []core.EnrichmentUpdate{update}, currentInput.NodeType, currentInput.ID); err != nil {
+			_ = s.markTaskFailed(ctx, currentInput.ID, taskByID, taskByID[currentInput.ID].Attempts+1, err)
+			return err
+		}
+		if err := s.markTasksEnriched(ctx, []string{currentInput.ID}, taskByID, digest, now); err != nil {
+			return err
+		}
+		outcome := embeddingsOnlyOutcomeReembedded
+		if previousEnrichmentSnapshot.ID == "" {
+			outcome = embeddingsOnlyOutcomeEmbedded
+		}
+		recordCompletion(currentInput, outcome)
+	}
+	if err := flushPendingReused(); err != nil {
+		return err
 	}
 
 	s.logger.Info("embedding run completed", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "enrichment_targets", total, "embedded", embedded, "enrichment_reused", reused, "reembedded", reembedded, "skipped", skipped)
@@ -207,67 +301,6 @@ func (s *Service) loadSnapshotsChunked(ctx context.Context, artifactRef core.Art
 		}
 	}
 	return out, nil
-}
-
-// processEmbeddingsOnlyInput applies copy-forward or fresh embedding work for one task input.
-func (s *Service) processEmbeddingsOnlyInput(ctx context.Context, req Request, tasks map[string]core.IngestTask, currentInput, previousInput core.EnrichmentInput, previousSnapshot core.EnrichmentSnapshot, previousSnapshotStart int64, budget *budgetState) (embeddingsOnlyOutcome, error) {
-	digest, err := embeddingsOnlyInputDigest(currentInput)
-	if err != nil {
-		return "", err
-	}
-	now := time.Now().UTC()
-	shouldCopyForward, err := poststructural.ShouldCopyForward(ctx, s.ledger, req.ArtifactRef, []string{currentInput.ID}, req.VersionStart, digest, previousSnapshotStart)
-	if err != nil {
-		return "", err
-	}
-	if (shouldCopyForward || unchangedForEmbeddingsOnly(currentInput, previousInput)) && previousSnapshot.ID != "" {
-		if err := s.copyForwardEmbeddingsOnly(ctx, req, tasks, currentInput, previousSnapshot, digest, now); err != nil {
-			return "", err
-		}
-		return embeddingsOnlyOutcomeReused, nil
-	}
-	if !embeddingsOnlyInputRequiresWrite(currentInput) {
-		if err := s.markTasksEnriched(ctx, []string{currentInput.ID}, tasks, digest, now); err != nil {
-			return "", err
-		}
-		return embeddingsOnlyOutcomeSkipped, nil
-	}
-	update, err := s.buildEmbeddingsOnlyUpdate(ctx, req, currentInput, budget, now)
-	if err != nil {
-		_ = s.markTaskFailed(ctx, currentInput.ID, tasks, tasks[currentInput.ID].Attempts+1, err)
-		return "", err
-	}
-	if err := s.writeEnrichmentWithRetry(ctx, req, []core.EnrichmentUpdate{update}, currentInput.NodeType, currentInput.ID); err != nil {
-		_ = s.markTaskFailed(ctx, currentInput.ID, tasks, tasks[currentInput.ID].Attempts+1, err)
-		return "", err
-	}
-	if err := s.markTasksEnriched(ctx, []string{currentInput.ID}, tasks, digest, now); err != nil {
-		return "", err
-	}
-	if previousSnapshot.ID == "" {
-		return embeddingsOnlyOutcomeEmbedded, nil
-	}
-	return embeddingsOnlyOutcomeReembedded, nil
-}
-
-// copyForwardEmbeddingsOnly reuses a prior snapshot for an unchanged embeddings-only task.
-func (s *Service) copyForwardEmbeddingsOnly(ctx context.Context, req Request, tasks map[string]core.IngestTask, input core.EnrichmentInput, snapshot core.EnrichmentSnapshot, digest string, now time.Time) error {
-	update := poststructural.BuildCopyForwardUpdate(snapshot, poststructural.CopyForwardUpdateRequest{
-		ArtifactRef:            req.ArtifactRef,
-		ID:                     input.ID,
-		NodeType:               input.NodeType,
-		VersionStart:           req.VersionStart,
-		RunID:                  req.RunID,
-		Model:                  enrichmentModel(req),
-		PreserveSummaryContext: true,
-		Enriched:               snapshot.Enriched,
-		EnrichedAt:             now,
-	})
-	if err := s.writeEnrichmentWithRetry(ctx, req, []core.EnrichmentUpdate{update}, input.NodeType, input.ID); err != nil {
-		_ = s.markTaskFailed(ctx, input.ID, tasks, tasks[input.ID].Attempts+1, err)
-		return err
-	}
-	return s.markTasksEnriched(ctx, []string{input.ID}, tasks, digest, now)
 }
 
 // buildEmbeddingsOnlyUpdate generates the fresh embedding update for one changed input.

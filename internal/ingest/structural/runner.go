@@ -36,25 +36,30 @@ func (r *Runner) IngestRange(ctx context.Context, repoRoot, fromRev, toRev strin
 
 // IngestRangeWithBatch computes the diff and ingests the changed Go files.
 func (r *Runner) IngestRangeWithBatch(ctx context.Context, repoRoot, fromRev, toRev string, req Request) (core.StructuralBatch, error) {
+	result, err := r.IngestRangeWithResult(ctx, repoRoot, fromRev, toRev, req)
+	if err != nil {
+		return core.StructuralBatch{}, err
+	}
+	return result.Batch, nil
+}
+
+// IngestRangeWithResult computes the diff and returns the persisted batch plus materialization counts.
+func (r *Runner) IngestRangeWithResult(ctx context.Context, repoRoot, fromRev, toRev string, req Request) (IngestBatchResult, error) {
 	if r == nil {
-		return core.StructuralBatch{}, fmt.Errorf("runner is nil")
+		return IngestBatchResult{}, fmt.Errorf("runner is nil")
 	}
 	diff, err := r.diff.Diff(ctx, repoRoot, fromRev, toRev)
 	if err != nil {
-		return core.StructuralBatch{}, fmt.Errorf("diff revisions: %w", err)
+		return IngestBatchResult{}, fmt.Errorf("diff revisions: %w", err)
 	}
 	deleted := deletedGoFiles(repoRoot, diff)
 	definitionClosed := definitionClosedGoFiles(repoRoot, diff)
 	if err := r.service.DeleteFiles(ctx, req.ArtifactRef, repoRoot, deleted, definitionClosed, req.Version.Start, req.Commit); err != nil {
-		return core.StructuralBatch{}, err
+		return IngestBatchResult{}, err
 	}
 	req.FilePaths = changedGoFiles(repoRoot, diff)
 	req.DefinitionPaths = definitionChangedGoFiles(repoRoot, diff)
-	batch, err := r.service.IngestWithBatch(ctx, req)
-	if err != nil {
-		return core.StructuralBatch{}, err
-	}
-	return batch, nil
+	return r.service.IngestWithResult(ctx, req)
 }
 
 // changedGoFiles filters diff changes to a unique list of Go source files.

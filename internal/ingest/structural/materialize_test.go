@@ -12,6 +12,7 @@ func TestMaterializeComparedBatch_LeavesUnchangedSiblingOutOfPersistedSet(t *tes
 	observed, prior := testMaterializationBatches()
 
 	result := materializeComparedBatch(observed, prior)
+	summary := summarizeMaterialization(result)
 
 	assertBatchIDs(t, idsForBlocks(result.Persisted.Blocks), "example.com/test/Run", "example.com/test/Thing")
 	assertBatchIDs(t, idsForPackages(result.Persisted.Packages), "example.com/test")
@@ -28,6 +29,18 @@ func TestMaterializeComparedBatch_LeavesUnchangedSiblingOutOfPersistedSet(t *tes
 	}
 	if _, ok := result.DefinitionChanged.BlockIDs["example.com/test/Thing"]; !ok {
 		t.Fatalf("Thing should be marked as directly changed")
+	}
+	if summary.Observed.Total() != 5 {
+		t.Fatalf("observed total = %d, want 5", summary.Observed.Total())
+	}
+	if summary.Persisted.Total() != 4 {
+		t.Fatalf("persisted total = %d, want 4", summary.Persisted.Total())
+	}
+	if summary.MetadataOnly.Total() != 1 {
+		t.Fatalf("metadata-only total = %d, want 1", summary.MetadataOnly.Total())
+	}
+	if summary.DefinitionChanged.Total() != 1 {
+		t.Fatalf("definition-changed total = %d, want 1", summary.DefinitionChanged.Total())
 	}
 }
 
@@ -46,6 +59,20 @@ func TestMaterializeComparedBatch_EmitsNoPersistedRowsWhenNothingChanged(t *test
 	assertBatchIDs(t, idsForProjects(result.MetadataOnly.Projects), "project:example.com/test")
 	if len(result.DefinitionChanged.BlockIDs)+len(result.DefinitionChanged.PackageIDs)+len(result.DefinitionChanged.ProjectIDs) != 0 {
 		t.Fatalf("expected no direct definition changes, got %+v", result.DefinitionChanged)
+	}
+}
+
+// TestSubtractBatchCounts_ClampsAtZero verifies touched-minus-reopened accounting never goes negative.
+func TestSubtractBatchCounts_ClampsAtZero(t *testing.T) {
+	t.Parallel()
+
+	got := subtractBatchCounts(
+		BatchCounts{Blocks: 10, Packages: 3, Projects: 1},
+		BatchCounts{Blocks: 12, Packages: 1, Projects: 2},
+	)
+
+	if got.Blocks != 0 || got.Packages != 2 || got.Projects != 0 {
+		t.Fatalf("subtractBatchCounts() = %+v, want {Blocks:0 Packages:2 Projects:0}", got)
 	}
 }
 

@@ -1142,8 +1142,12 @@ func TestStorage_TouchOpenStructuralMetadata_UpdatesWholeArtifactWhenIDsOmitted(
 	if err := storage.WriteStructural(ctx, structuralFixtureBatch(ref, 3, "run-touch")); err != nil {
 		t.Fatalf("WriteStructural: %v", err)
 	}
-	if err := storage.TouchOpenStructuralMetadata(ctx, ref, "c4", nil, nil, nil); err != nil {
+	projectCount, packageCount, blockCount, err := storage.TouchOpenStructuralMetadata(ctx, ref, "c4", nil, nil, nil)
+	if err != nil {
 		t.Fatalf("TouchOpenStructuralMetadata: %v", err)
+	}
+	if projectCount != 1 || packageCount != 2 || blockCount != 2 {
+		t.Fatalf("touch counts = (%d,%d,%d), want (1,2,2)", projectCount, packageCount, blockCount)
 	}
 
 	projects, err := storage.LookupProjects(ctx, ref, []string{"project:" + ref.ArtifactID})

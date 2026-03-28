@@ -973,6 +973,114 @@ func TestService_RunEmbeddingsOnly_CopyForwardsUnchangedNodes(t *testing.T) {
 	}
 }
 
+// TestService_RunEmbeddingsOnly_BatchesReusedWrites verifies unchanged embeddings-only rows share one enrichment write call.
+func TestService_RunEmbeddingsOnly_BatchesReusedWrites(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(2)
+	storage := &stubStorage{
+		blockInputsBySnapshot: map[int64]map[string]core.EnrichmentInput{
+			1: {
+				"block-a": {
+					ID:        "block-a",
+					NodeType:  core.EnrichmentNodeBlock,
+					BlockKind: core.BlockKindFunc,
+					Content:   "func A() {}",
+					Docstring: "A doc.",
+				},
+				"block-b": {
+					ID:        "block-b",
+					NodeType:  core.EnrichmentNodeBlock,
+					BlockKind: core.BlockKindFunc,
+					Content:   "func B() {}",
+					Docstring: "B doc.",
+				},
+			},
+			2: {
+				"block-a": {
+					ID:        "block-a",
+					NodeType:  core.EnrichmentNodeBlock,
+					BlockKind: core.BlockKindFunc,
+					Content:   "func A() {}",
+					Docstring: "A doc.",
+				},
+				"block-b": {
+					ID:        "block-b",
+					NodeType:  core.EnrichmentNodeBlock,
+					BlockKind: core.BlockKindFunc,
+					Content:   "func B() {}",
+					Docstring: "B doc.",
+				},
+			},
+		},
+		previousSnapshot: 1,
+		snapshots: map[string]core.EnrichmentSnapshot{
+			"block-a": {
+				ID:               "block-a",
+				Summary:          "summary a",
+				SummaryEmbedding: []float32{1, 2},
+			},
+			"block-b": {
+				ID:               "block-b",
+				Summary:          "summary b",
+				SummaryEmbedding: []float32{3, 4},
+			},
+		},
+	}
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{
+		{
+			ArtifactRef:  ref,
+			NodeDomain:   "code",
+			TargetID:     "block-a",
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+		{
+			ArtifactRef:  ref,
+			NodeDomain:   "code",
+			TargetID:     "block-b",
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+	}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+	logger := &recordingLogger{}
+	service := newUnitServiceWithLogger(t, storage, ledger, logger)
+	service.embedder = &recordingEnricher{}
+	req := Request{
+		ArtifactRef:    ref,
+		RunID:          "run-1",
+		VersionStart:   versionStart,
+		SummaryModel:   "text-embedding-3-small",
+		SummaryVersion: "v1",
+		EmbeddingModel: "text-embedding-3-small",
+		Timeout:        5 * time.Second,
+	}
+
+	if err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
+		t.Fatalf("run embeddings only: %v", err)
+	}
+	if storage.writeCalls != 1 {
+		t.Fatalf("write calls = %d, want 1 batched reused write", storage.writeCalls)
+	}
+	if len(storage.updates) != 2 {
+		t.Fatalf("updates = %d, want 2", len(storage.updates))
+	}
+	if logger.count("debug", "embedding node completed") != 2 {
+		t.Fatalf("expected two debug-level reused completion logs, got %#v", logger.entries)
+	}
+}
+
 // TestService_RunEmbeddingsOnly_EmbedsInitialSnapshot verifies first-snapshot embeddings-only runs log fresh embedding writes without claiming reuse.
 func TestService_RunEmbeddingsOnly_EmbedsInitialSnapshot(t *testing.T) {
 	t.Parallel()

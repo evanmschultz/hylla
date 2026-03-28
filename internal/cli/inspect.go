@@ -442,6 +442,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		Commit: commit,
 	}
 	batch := core.StructuralBatch{}
+	batchSummary := structural.MaterializationSummary{}
 	if plan.RunStructural {
 		parser := treesitter.New()
 		prefetchCtx := ctx
@@ -496,14 +497,24 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			req.FilePaths = files
 			req.DefinitionPaths = files
 			req.DisableWorkspace = disableWorkspace
-			batch, err = service.IngestWithBatch(ctx, req)
+			ingestResult, ingestErr := service.IngestWithResult(ctx, req)
+			err = ingestErr
+			if err == nil {
+				batch = ingestResult.Batch
+				batchSummary = ingestResult.Summary
+			}
 		} else {
 			runner, runnerErr := structural.NewRunner(diffClient, service)
 			if runnerErr != nil {
 				return runnerErr
 			}
 			req.DisableWorkspace = disableWorkspace
-			batch, err = runner.IngestRangeWithBatch(ctx, repoRoot, plan.FromRev, plan.ToRev, req)
+			ingestResult, ingestErr := runner.IngestRangeWithResult(ctx, repoRoot, plan.FromRev, plan.ToRev, req)
+			err = ingestErr
+			if err == nil {
+				batch = ingestResult.Batch
+				batchSummary = ingestResult.Summary
+			}
 		}
 		if err != nil {
 			return err
@@ -523,6 +534,9 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		return err
 	}
 	inspectLogger.Info("inspect ingest complete", "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
+	if plan.RunStructural {
+		logStructuralMaterializationSummary(inspectLogger, artifactRef, runID, batchSummary)
+	}
 	if strings.TrimSpace(mode) == core.EnrichmentModeStructuralOnly {
 		now := time.Now().UTC()
 		if activateAfterIngest {

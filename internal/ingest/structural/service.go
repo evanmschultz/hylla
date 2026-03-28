@@ -43,6 +43,12 @@ type Request struct {
 	DefinitionPaths  []string // DefinitionPaths lists files whose content changed.
 }
 
+// IngestBatchResult captures one structural ingest write plus the materialization summary behind it.
+type IngestBatchResult struct {
+	Batch   core.StructuralBatch   // Batch is the persisted/reopened structural batch written for the run.
+	Summary MaterializationSummary // Summary reports observed, reopened, metadata-only, and direct-definition counts.
+}
+
 // NewService builds a structural ingest service with required ports.
 func NewService(parser ports.ParserPort, lsp ports.LSPPort, storage ports.StoragePort) (*Service, error) {
 	if parser == nil {
@@ -65,40 +71,60 @@ func (s *Service) Ingest(ctx context.Context, req Request) error {
 
 // IngestWithBatch parses files, builds structural nodes, and writes them to storage.
 func (s *Service) IngestWithBatch(ctx context.Context, req Request) (core.StructuralBatch, error) {
-	observed, err := s.BuildBatch(ctx, req)
+	result, err := s.IngestWithResult(ctx, req)
 	if err != nil {
 		return core.StructuralBatch{}, err
+	}
+	return result.Batch, nil
+}
+
+// IngestWithResult parses files, writes structural rows, and returns the persisted batch plus materialization counts.
+func (s *Service) IngestWithResult(ctx context.Context, req Request) (IngestBatchResult, error) {
+	observed, err := s.BuildBatch(ctx, req)
+	if err != nil {
+		return IngestBatchResult{}, err
 	}
 	materialized, err := s.materializeBatch(ctx, req, observed)
 	if err != nil {
-		return core.StructuralBatch{}, err
+		return IngestBatchResult{}, err
 	}
 	batch := materialized.Persisted
 	if err := s.applyVersionMetadata(ctx, req, &batch, materialized.DefinitionChanged); err != nil {
-		return core.StructuralBatch{}, err
+		return IngestBatchResult{}, err
 	}
 	if err := s.storage.WriteStructural(ctx, batch); err != nil {
 		if req.RunID != "" {
 			if cleanupErr := s.storage.DeleteRun(ctx, req.ArtifactRef, req.RunID); cleanupErr != nil {
-				return core.StructuralBatch{}, fmt.Errorf("write structural: %w; cleanup run: %v", err, cleanupErr)
+				return IngestBatchResult{}, fmt.Errorf("write structural: %w; cleanup run: %v", err, cleanupErr)
 			}
 		}
-		return core.StructuralBatch{}, fmt.Errorf("write structural: %w", err)
+		return IngestBatchResult{}, fmt.Errorf("write structural: %w", err)
 	}
 	if err := s.closePriorVersions(ctx, req, materialized.Observed, batch, materialized.DefinitionChanged); err != nil {
 		if req.RunID != "" {
 			if cleanupErr := s.storage.DeleteRun(ctx, req.ArtifactRef, req.RunID); cleanupErr != nil {
-				return core.StructuralBatch{}, fmt.Errorf("close prior versions: %w; cleanup run: %v", err, cleanupErr)
+				return IngestBatchResult{}, fmt.Errorf("close prior versions: %w; cleanup run: %v", err, cleanupErr)
 			}
 		}
-		return core.StructuralBatch{}, fmt.Errorf("close prior versions: %w", err)
+		return IngestBatchResult{}, fmt.Errorf("close prior versions: %w", err)
 	}
+	summary := summarizeMaterialization(materialized)
 	if commit := strings.TrimSpace(req.Commit); commit != "" {
-		if err := s.storage.TouchOpenStructuralMetadata(ctx, req.ArtifactRef, commit, nil, nil, nil); err != nil {
-			return core.StructuralBatch{}, fmt.Errorf("touch open structural metadata: %w", err)
+		projectTouched, packageTouched, blockTouched, err := s.storage.TouchOpenStructuralMetadata(ctx, req.ArtifactRef, commit, nil, nil, nil)
+		if err != nil {
+			return IngestBatchResult{}, fmt.Errorf("touch open structural metadata: %w", err)
 		}
+		summary.MetadataTouched = BatchCounts{
+			Blocks:   blockTouched,
+			Packages: packageTouched,
+			Projects: projectTouched,
+		}
+		summary.MetadataOnly = subtractBatchCounts(summary.MetadataTouched, summary.Persisted)
 	}
-	return batch, nil
+	return IngestBatchResult{
+		Batch:   batch,
+		Summary: summary,
+	}, nil
 }
 
 // DeleteFiles closes structural data for removed files.

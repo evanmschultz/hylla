@@ -409,27 +409,27 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 // TouchOpenStructuralMetadata updates commit metadata for live structural rows.
 //
 // When all ID slices are empty, the current open rows for the entire artifact branch are touched.
-func (s *Storage) TouchOpenStructuralMetadata(ctx context.Context, repoRef core.ArtifactRef, latestCommit string, projectIDs []string, packageIDs []string, blockIDs []string) error {
+func (s *Storage) TouchOpenStructuralMetadata(ctx context.Context, repoRef core.ArtifactRef, latestCommit string, projectIDs []string, packageIDs []string, blockIDs []string) (int, int, int, error) {
 	if s == nil {
-		return fmt.Errorf("storage is nil")
+		return 0, 0, 0, fmt.Errorf("storage is nil")
 	}
 	latestCommit = strings.TrimSpace(latestCommit)
 	if latestCommit == "" {
-		return fmt.Errorf("latest commit is empty")
+		return 0, 0, 0, fmt.Errorf("latest commit is empty")
 	}
 	client, err := s.getClient(ctx)
 	if err != nil {
-		return err
+		return 0, 0, 0, err
 	}
 	builder := &strings.Builder{}
 	touchAll := len(sanitizeIDs(projectIDs))+len(sanitizeIDs(packageIDs))+len(sanitizeIDs(blockIDs)) == 0
-	touch := func(ids []string, typeName string) error {
+	touch := func(ids []string, typeName string) (int, error) {
 		uids, err := s.lookupTouchNodeUIDs(ctx, repoRef, ids, typeName, touchAll)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if len(uids) == 0 {
-			return nil
+			return 0, nil
 		}
 		ordered := make([]string, 0, len(uids))
 		for id := range uids {
@@ -441,25 +441,28 @@ func (s *Storage) TouchOpenStructuralMetadata(ctx context.Context, repoRef core.
 			writeString(builder, subject, "latest_commit", latestCommit)
 			writeCommitMembership(builder, subject, latestCommit, nil)
 		}
-		return nil
+		return len(ordered), nil
 	}
-	if err := touch(projectIDs, "code.Project"); err != nil {
-		return err
+	projectCount, err := touch(projectIDs, "code.Project")
+	if err != nil {
+		return 0, 0, 0, err
 	}
-	if err := touch(packageIDs, "code.Package"); err != nil {
-		return err
+	packageCount, err := touch(packageIDs, "code.Package")
+	if err != nil {
+		return 0, 0, 0, err
 	}
-	if err := touch(blockIDs, "code.Block"); err != nil {
-		return err
+	blockCount, err := touch(blockIDs, "code.Block")
+	if err != nil {
+		return 0, 0, 0, err
 	}
 	nquads := strings.TrimSpace(builder.String())
 	if nquads == "" {
-		return nil
+		return projectCount, packageCount, blockCount, nil
 	}
 	if err := client.MutateNQuads(ctx, nquads); err != nil {
-		return fmt.Errorf("touch open structural metadata: %w", err)
+		return 0, 0, 0, fmt.Errorf("touch open structural metadata: %w", err)
 	}
-	return nil
+	return projectCount, packageCount, blockCount, nil
 }
 
 // lookupTouchNodeUIDs resolves open row UIDs for one type and optionally widens to the entire open branch scope.

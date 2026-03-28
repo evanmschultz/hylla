@@ -1961,6 +1961,12 @@ func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[stri
 		seen["tasks"] = struct{}{}
 		seen["work_items"] = struct{}{}
 	}
+	for _, key := range []string{"metadata_touched", "rows_reopened", "metadata_only", "definition_changed"} {
+		if value := compactIdentityValue(entry.Fields, key); value != "" {
+			parts = append(parts, renderCompactProcessLogMetaToken(key, shortCompactValue(value, 12), false))
+			seen[key] = struct{}{}
+		}
+	}
 	if value := compactProcessLogValue(entry.Fields, "enrichment_reused", "copy_forwarded"); value != "" {
 		parts = append(parts, renderCompactProcessLogMetaToken("enrichment_reused", shortCompactValue(value, 12), false))
 		seen["enrichment_reused"] = struct{}{}

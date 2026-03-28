@@ -422,6 +422,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		DisableWorkspace: disableWorkspace,
 	}
 	batch := core.StructuralBatch{}
+	batchSummary := structural.MaterializationSummary{}
 	if !plan.RunStructural {
 		state.Update(45, 100, "no Go changes; skipping structural ingest")
 	}
@@ -479,13 +480,23 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			}
 			req.FilePaths = files
 			req.DefinitionPaths = files
-			batch, err = service.IngestWithBatch(ctx, req)
+			ingestResult, ingestErr := service.IngestWithResult(ctx, req)
+			err = ingestErr
+			if err == nil {
+				batch = ingestResult.Batch
+				batchSummary = ingestResult.Summary
+			}
 		} else {
 			runner, runnerErr := structural.NewRunner(diffClient, service)
 			if runnerErr != nil {
 				return runnerErr
 			}
-			batch, err = runner.IngestRangeWithBatch(ctx, repoRoot, plan.FromRev, plan.ToRev, req)
+			ingestResult, ingestErr := runner.IngestRangeWithResult(ctx, repoRoot, plan.FromRev, plan.ToRev, req)
+			err = ingestErr
+			if err == nil {
+				batch = ingestResult.Batch
+				batchSummary = ingestResult.Summary
+			}
 		}
 		if err != nil {
 			return err
@@ -509,6 +520,9 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		return err
 	}
 	graph.setRepoMetadata(repoRef, updatedMeta, true)
+	if plan.RunStructural {
+		logStructuralMaterializationSummary(s.logger, repoRef, req.RunID, batchSummary)
+	}
 
 	state.Update(65, 100, "running enrichment")
 	var enrichmentModel *core.EnrichmentModel

@@ -41,7 +41,8 @@ type StoragePort interface {
 	LoadOpenStructuralBatch(ctx context.Context, artifactRef core.ArtifactRef, blockIDs []string, packageIDs []string, projectIDs []string) (core.StructuralBatch, error)
 	// TouchOpenStructuralMetadata updates latest-commit and commit-membership metadata for live structural rows.
 	// When all ID slices are empty, the implementation should touch every current open row for the artifact_ref.
-	TouchOpenStructuralMetadata(ctx context.Context, artifactRef core.ArtifactRef, latestCommit string, projectIDs []string, packageIDs []string, blockIDs []string) error
+	// The returned counts report how many project, package, and block rows were touched.
+	TouchOpenStructuralMetadata(ctx context.Context, artifactRef core.ArtifactRef, latestCommit string, projectIDs []string, packageIDs []string, blockIDs []string) (int, int, int, error)
 	// CloseProjects closes open project nodes by ID at the specified version end before currentStart.
 	CloseProjects(ctx context.Context, artifactRef core.ArtifactRef, ids []string, versionEnd int64, currentStart int64) error
 	// CloseProjectsDefinition closes project definitions by ID at the specified definition end before currentStart.

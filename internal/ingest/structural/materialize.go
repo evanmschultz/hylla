@@ -18,6 +18,27 @@ type materializationResult struct {
 	DefinitionChanged structuralChangeSet
 }
 
+// BatchCounts summarizes node counts for one structural batch scope.
+type BatchCounts struct {
+	Blocks   int // Blocks is the number of block rows in the scope.
+	Packages int // Packages is the number of package rows in the scope.
+	Projects int // Projects is the number of project rows in the scope.
+}
+
+// Total returns the total number of rows represented by the counts.
+func (c BatchCounts) Total() int {
+	return c.Blocks + c.Packages + c.Projects
+}
+
+// MaterializationSummary describes how one structural pass split observed rows.
+type MaterializationSummary struct {
+	Observed          BatchCounts // Observed counts every row seen in the widened structural world.
+	MetadataTouched   BatchCounts // MetadataTouched counts live rows whose commit metadata was touched for the current commit.
+	Persisted         BatchCounts // Persisted counts rows that received new current-snapshot UIDs.
+	MetadataOnly      BatchCounts // MetadataOnly counts rows that stayed on their existing live UID after metadata touch.
+	DefinitionChanged BatchCounts // DefinitionChanged counts rows whose own normalized definition changed.
+}
+
 // structuralChangeSet records nodes whose own definition/content changed in this snapshot.
 type structuralChangeSet struct {
 	BlockIDs   map[string]struct{}
@@ -106,6 +127,17 @@ func materializeComparedBatch(observed core.StructuralBatch, prior core.Structur
 	return result
 }
 
+// summarizeMaterialization converts one materialization result into operator-facing counts.
+func summarizeMaterialization(result materializationResult) MaterializationSummary {
+	return MaterializationSummary{
+		Observed:          batchCounts(result.Observed),
+		MetadataTouched:   BatchCounts{},
+		Persisted:         batchCounts(result.Persisted),
+		MetadataOnly:      batchCounts(result.MetadataOnly),
+		DefinitionChanged: changeSetCounts(result.DefinitionChanged),
+	}
+}
+
 // newStructuralChangeSet allocates a change-set container for one materialization pass.
 func newStructuralChangeSet() structuralChangeSet {
 	return structuralChangeSet{
@@ -128,6 +160,33 @@ func allDefinitionChanged(batch core.StructuralBatch) structuralChangeSet {
 		changes.addProject(project.ID)
 	}
 	return changes
+}
+
+// batchCounts converts a structural batch into row counts by node kind.
+func batchCounts(batch core.StructuralBatch) BatchCounts {
+	return BatchCounts{
+		Blocks:   len(batch.Blocks),
+		Packages: len(batch.Packages),
+		Projects: len(batch.Projects),
+	}
+}
+
+// changeSetCounts converts direct definition-change sets into row counts by node kind.
+func changeSetCounts(changes structuralChangeSet) BatchCounts {
+	return BatchCounts{
+		Blocks:   len(changes.BlockIDs),
+		Packages: len(changes.PackageIDs),
+		Projects: len(changes.ProjectIDs),
+	}
+}
+
+// subtractBatchCounts subtracts right from left and clamps negative values to zero.
+func subtractBatchCounts(left, right BatchCounts) BatchCounts {
+	return BatchCounts{
+		Blocks:   max(left.Blocks-right.Blocks, 0),
+		Packages: max(left.Packages-right.Packages, 0),
+		Projects: max(left.Projects-right.Projects, 0),
+	}
 }
 
 // addBlock records a directly changed block ID.
