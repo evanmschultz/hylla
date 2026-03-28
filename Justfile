@@ -225,10 +225,8 @@ check-core:
     just fmt
     just vet
     just lint
-    just test-race & race_pid="$!"
-    just build & build_pid="$!"
-    wait "$race_pid"
-    wait "$build_pid"
+    just test-race
+    just build
     echo "✓ All checks passed"
 
 # Run the CI core check suite with linting included for local/GH parity.
@@ -238,10 +236,8 @@ check-core-ci:
     just fmt
     just vet
     just lint
-    just test-race & race_pid="$!"
-    just build & build_pid="$!"
-    wait "$race_pid"
-    wait "$build_pid"
+    just test-race
+    just build
     echo "✓ All checks passed"
 
 # Run the complete check suite, then remove fixture repos and any reusable test Dgraph container.
@@ -348,12 +344,8 @@ check-llm:
     just fixture-verify-layout
     just fixture-test-all
     just test-multimodule
-    status=0
-    just check-core & check_core_pid="$!"
-    just test-llm-live & test_llm_live_pid="$!"
-    wait "$check_core_pid" || status="$?"
-    wait "$test_llm_live_pid" || status="$?"
-    exit "$status"
+    just check-core
+    just test-llm-live
 
 # Run only live LLM tests behind the `llm_live` build tag.
 # Usage: just test-llm-live
