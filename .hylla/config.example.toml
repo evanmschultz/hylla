@@ -36,41 +36,102 @@
     object_mode = "tool"
     type        = "openai"
 
-[providers.openai_compat]
-    api_key_env = "DEEPSEEK_API_KEY"
-    base_url    = "https://api.deepseek.com/v1"
-    headers     = { "X-App" = "hylla" }
+[providers.together]
+    api_key_env = "TOGETHERAI_API_KEY"
+    base_url    = "https://api.together.xyz/v1"
+    object_mode = "tool"
+    type        = "openai-compat"
+
+[providers.openrouter]
+    api_key_env = "OPENROUTER_API_KEY"
+    headers     = { "X-Title" = "hylla" }
+    object_mode = "tool"
+    type        = "openrouter"
+
+[providers.ollama]
+    base_url    = "http://localhost:11434/v1"
+    object_mode = "tool"
     type        = "openai-compat"
 
 [enrichment]
     budget_calls = 5_000
-    max_tokens   = 256
-    model        = "gpt-4o-mini-2024-07-18"
-    provider_ref = "openai"
+    max_tokens   = 32_768
+    model        = "moonshotai/Kimi-K2.5"
+    provider_ref = "together"
+    # OpenAI summary alternative:
+    # provider_ref = "openai"
+    # model        = "gpt-5-mini"
+    #
+    # Local Ollama summary note:
+    # full_enrichment summaries need a local instruct model plus allowlist support;
+    # embeddings-only is the safer local Ollama path today.
     retry_max    = 4
     temperature  = 0.0
-    timeout      = "30s"
+    timeout      = "60s"
 
 [chat]
     # Chat output token cap. Raise for long graph-context responses.
-    max_tokens              = 8192
+    max_tokens              = 64_000
     # Planner baseline step budget for MCP graph chat.
-    planner_max_steps       = 16
+    planner_max_steps       = 24
     # Planner per-step MCP tool call cap.
     planner_max_tool_calls  = 4
     # Consecutive no-progress planner steps before forced final synthesis.
     planner_no_progress_limit = 3
     provider_ref            = "openai"
-    model                   = "gpt-4o-mini-2024-07-18"
+    model                   = "gpt-5-mini"
+    # Together comparison:
+    # provider_ref          = "together"
+    # model                 = "moonshotai/Kimi-K2.5"
+    #
+    # Local Ollama chat example:
+    # provider_ref          = "ollama"
+    # model                 = "qwen3:8b"
+
+[metadata]
+    # Runtime metadata refresh controls the structured-model allowlist and model pricing catalog.
+    # Embedded copies remain the offline fallback when refresh is disabled or the network is unavailable.
+    enabled            = true
+    # Leave source_base_url empty to use Hylla's canonical published metadata location.
+    source_base_url    = ""
+    # structured_url and pricing_url can override individual JSON endpoints when testing or self-hosting metadata.
+    structured_url     = ""
+    pricing_url        = ""
+    # cache_dir defaults to the OS/user-scoped Hylla cache directory when empty.
+    cache_dir          = ""
+    # Long-running TUI and MCP processes refresh metadata in the background on this cadence.
+    refresh_ttl        = "12h"
+    fetch_timeout      = "30s"
+    background_refresh = true
 
 [embedding]
     budget_calls  = 10_000
     budget_inputs = 2_000_000
     chunk_tokens = 2_000
-    max_input_tokens = 8_000
-    model         = "text-embedding-3-small"
+    max_input_tokens = 32_768
+    model         = "qwen3-embedding:8b"
     oversize_policy = "chunk_average"
-    provider_ref  = "openai"
+    provider_ref  = "ollama"
+    # OpenAI embedding alternative:
+    # provider_ref  = "openai"
+    # model         = "text-embedding-3-small"
+    # max_input_tokens = 8_192
+    # OpenRouter cheapest managed long-context comparison:
+    # provider_ref  = "openrouter"
+    # model         = "qwen/qwen3-embedding-8b"
+    # max_input_tokens = 32_000
+    # price         = "$0.01 / 1M input tokens"
+    #
+    # Together current serverless comparison:
+    # provider_ref  = "together"
+    # model         = "intfloat/multilingual-e5-large-instruct"
+    # max_input_tokens = 514
+    # price         = "$0.02 / 1M tokens"
+    #
+    # Ollama local comparison:
+    # provider_ref  = "ollama"
+    # model         = "qwen3-embedding:8b"
+    # max_input_tokens = 32_768
     retry_max     = 2
     timeout       = "30s"
 
