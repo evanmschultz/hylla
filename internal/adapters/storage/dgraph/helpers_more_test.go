@@ -299,7 +299,7 @@ func TestEnrichmentDecoders(t *testing.T) {
 				"code.contains":[{"id":"child/id"}]
 			}
 		]
-	}`), 7)
+	}`), 7, map[string][]string{"block/id": {"child/id"}})
 	if err != nil {
 		t.Fatalf("decodeBlockInputs: %v", err)
 	}
@@ -310,7 +310,7 @@ func TestEnrichmentDecoders(t *testing.T) {
 
 	containerInputs, err := decodeContainerInputs([]byte(`{
 		"nodes":[{"id":"pkg/id","parent_id":"project/id","docstring":"Pkg docs.","code.contains":[{"id":"block/id"}]}]
-	}`), 9, core.EnrichmentNodePackage)
+	}`), 9, core.EnrichmentNodePackage, map[string][]string{"pkg/id": {"block/id"}})
 	if err != nil {
 		t.Fatalf("decodeContainerInputs: %v", err)
 	}

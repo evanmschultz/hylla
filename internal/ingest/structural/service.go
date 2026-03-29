@@ -443,6 +443,18 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	if err := collectDefinesValueEdges(ctx, resolver, cache, files, pkgByURI, blocks, definesValueEdges); err != nil {
 		return core.StructuralBatch{}, err
 	}
+	for _, edge := range definesValueEdges {
+		fromID := strings.TrimSpace(edge.FromID)
+		if fromID == "" {
+			continue
+		}
+		block, ok := blocks[fromID]
+		if !ok {
+			continue
+		}
+		block.DefinesValueOfID = strings.TrimSpace(edge.ToID)
+		blocks[fromID] = block
+	}
 
 	externalRelations, externalDocs, err := buildExternalRelations(ctx, resolver, cache, files)
 	if err != nil {
@@ -500,6 +512,8 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	}
 
 	assignDependencyMetadata(blocks, dependencyEdges, projectRelations, externalRelations, blockPackages, packageImports, packages, moduleVersions, packageGoVersion)
+	assignContainsMetadata(projects, packages, blocks, containsEdges)
+	assignPackageDependencyMetadata(packages, packageDependencies)
 	assignExternalDocs(blocks, externalDocs)
 	assignSCCAndLevels(blocks, dependencyEdges, req.ArtifactRef, req.Version.Start)
 

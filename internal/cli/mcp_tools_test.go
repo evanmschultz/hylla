@@ -320,7 +320,11 @@ func TestHandleVectorSearch(t *testing.T) {
 func TestHandleFindReferences(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
-		queryResponse:      []byte(`{"data":{"root":[{"id":"repo/pkg","artifact_ref":"repo@main","branch":"main","refs":[{"id":"caller/A","artifact_ref":"consumer@main","branch":"main","source_id":"github.com/acme/consumer","parent_id":"consumer/pkg","file_path":"pkg/use.go","block_kind":"func"},{"id":"caller/A","artifact_ref":"consumer@main","branch":"main","source_id":"github.com/acme/consumer","parent_id":"consumer/pkg","file_path":"pkg/use.go","block_kind":"func"},{"id":"caller/B","artifact_ref":"consumer@main","branch":"main","source_id":"github.com/acme/consumer","parent_id":"consumer/pkg","file_path":"pkg/use_test.go","block_kind":"func"}]}]}}`),
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"q":[{"id":"repo/pkg","artifact_ref":"repo@main","branch":"main"}]}}`),
+			[]byte(`{"data":{"q":[{"id":"caller/A","artifact_ref":"consumer@main","branch":"main","source_id":"github.com/acme/consumer","parent_id":"consumer/pkg","file_path":"pkg/use.go","block_kind":"func"},{"id":"caller/A","artifact_ref":"consumer@main","branch":"main","source_id":"github.com/acme/consumer","parent_id":"consumer/pkg","file_path":"pkg/use.go","block_kind":"func"},{"id":"caller/B","artifact_ref":"consumer@main","branch":"main","source_id":"github.com/acme/consumer","parent_id":"consumer/pkg","file_path":"pkg/use_test.go","block_kind":"func"}]}}`),
+			[]byte(`{"data":{"root":[{"refs":[]}]}}`),
+		},
 		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, SourceID: "github.com/acme/repo", CurrentSnapshot: 7},
 		loadRepoMetadataOK: true,
 	}
@@ -332,7 +336,7 @@ func TestHandleFindReferences(t *testing.T) {
 				"node_id":      "id",
 				"node_type":    "block",
 				"direction":    "inbound",
-				"limit":        1,
+				"limit":        3,
 			},
 		},
 	}
@@ -340,11 +344,14 @@ func TestHandleFindReferences(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleFindReferences: %v", err)
 	}
-	if storage.lastQuery == "" {
-		t.Fatalf("expected references query to run")
+	if len(storage.queries) != 3 {
+		t.Fatalf("expected root + scalar refs + legacy fallback queries, got %d", len(storage.queries))
 	}
-	if !strings.Contains(storage.lastQuery, `@filter(eq(artifact_ref, "repo@main") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
-		t.Fatalf("expected root query to stay artifact-scoped, got %s", storage.lastQuery)
+	if !strings.Contains(storage.queries[0], `@filter(eq(artifact_ref, "repo@main") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
+		t.Fatalf("expected root query to stay artifact-scoped, got %s", storage.queries[0])
+	}
+	if !strings.Contains(storage.queries[1], `func: eq(depends_on_ids, "repo/pkg")`) {
+		t.Fatalf("expected logical inbound dependency query, got %s", storage.queries[1])
 	}
 	var response map[string]any
 	decodeToolJSON(t, result, &response)
@@ -355,6 +362,13 @@ func TestHandleFindReferences(t *testing.T) {
 	if !ok || root["id"] != "repo/pkg" {
 		t.Fatalf("expected root payload, got %#v", response["root"])
 	}
+	body, ok := response["response"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected response payload, got %#v", response["response"])
+	}
+	if _, ok := body["data"].(map[string]any); !ok {
+		t.Fatalf("expected data envelope in response, got %#v", body)
+	}
 	results, ok := response["results"].([]any)
 	if !ok || len(results) != 2 {
 		t.Fatalf("expected two deduped refs, got %#v", response["results"])
@@ -363,7 +377,7 @@ func TestHandleFindReferences(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected dedupe payload, got %#v", response["dedupe"])
 	}
-	if dedupe["total"] != float64(3) || dedupe["unique"] != float64(2) || dedupe["duplicates"] != float64(1) {
+	if dedupe["total"] != float64(2) || dedupe["unique"] != float64(2) || dedupe["duplicates"] != float64(0) {
 		t.Fatalf("unexpected dedupe payload: %#v", dedupe)
 	}
 }
@@ -372,7 +386,10 @@ func TestHandleFindReferences(t *testing.T) {
 func TestHandleFindReferences_SourceTraversalScope(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
-		queryResponse:      []byte(`{"data":{"root":[]}}`),
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"q":[{"id":"id","artifact_ref":"repo@main","branch":"main"}]}}`),
+			[]byte(`{"data":{"q":[]}}`),
+		},
 		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, SourceID: "github.com/acme/repo", CurrentSnapshot: 7},
 		loadRepoMetadataOK: true,
 	}
@@ -392,8 +409,17 @@ func TestHandleFindReferences_SourceTraversalScope(t *testing.T) {
 	if _, err := server.handleFindReferences(context.Background(), req); err != nil {
 		t.Fatalf("handleFindReferences: %v", err)
 	}
-	if !strings.Contains(storage.lastQuery, `refs: ~code.depends_on (first: 1) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
-		t.Fatalf("expected source-scoped traversal, got %s", storage.lastQuery)
+	if len(storage.queries) != 3 {
+		t.Fatalf("expected root + scalar refs + legacy fallback queries, got %d", len(storage.queries))
+	}
+	if !strings.Contains(storage.queries[1], `func: eq(depends_on_ids, "id"), first: 1`) {
+		t.Fatalf("expected logical inbound dependency query, got %s", storage.queries[1])
+	}
+	if !strings.Contains(storage.queries[2], `refs: ~code.depends_on (first: 1) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
+		t.Fatalf("expected legacy fallback dependency query, got %s", storage.queries[2])
+	}
+	if !strings.Contains(storage.queries[1], `eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7)`) {
+		t.Fatalf("expected source-scoped traversal, got %s", storage.queries[1])
 	}
 }
 
@@ -401,7 +427,10 @@ func TestHandleFindReferences_SourceTraversalScope(t *testing.T) {
 func TestHandleFindReferences_DefaultInboundPackageScope(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
-		queryResponse:      []byte(`{"data":{"root":[]}}`),
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"q":[{"id":"repo/pkg","artifact_ref":"repo@main","branch":"main"}]}}`),
+			[]byte(`{"data":{"q":[]}}`),
+		},
 		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, SourceID: "github.com/acme/repo", CurrentSnapshot: 7},
 		loadRepoMetadataOK: true,
 	}
@@ -420,8 +449,20 @@ func TestHandleFindReferences_DefaultInboundPackageScope(t *testing.T) {
 	if _, err := server.handleFindReferences(context.Background(), req); err != nil {
 		t.Fatalf("handleFindReferences: %v", err)
 	}
-	if !strings.Contains(storage.lastQuery, `refs: ~code.depends_on_package (first: 1) {`) {
-		t.Fatalf("expected inbound package refs to avoid snapshot filters, got %s", storage.lastQuery)
+	if len(storage.queries) != 3 {
+		t.Fatalf("expected root + scalar refs + legacy fallback queries, got %d", len(storage.queries))
+	}
+	if !strings.Contains(storage.queries[1], `func: eq(deps_package, "repo/pkg"), first: 1`) {
+		t.Fatalf("expected logical inbound package query, got %s", storage.queries[1])
+	}
+	if strings.Contains(storage.queries[1], `le(version_start, 7) AND ge(version_end, 7)`) {
+		t.Fatalf("expected inbound package refs to avoid snapshot filters, got %s", storage.queries[1])
+	}
+	if !strings.Contains(storage.queries[2], `refs: ~code.depends_on_package (first: 1)`) {
+		t.Fatalf("expected legacy fallback package query, got %s", storage.queries[2])
+	}
+	if strings.Contains(storage.queries[2], `@filter()`) {
+		t.Fatalf("expected legacy fallback package query to omit empty filters, got %s", storage.queries[2])
 	}
 }
 
@@ -429,7 +470,12 @@ func TestHandleFindReferences_DefaultInboundPackageScope(t *testing.T) {
 func TestHandleGraphNav(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
-		queryResponse:      []byte(`{"data":{"nav":[]}}`),
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"q":[{"id":"id","artifact_ref":"repo@main","branch":"main","contains_ids":["child-a","child-b"]}]}}`),
+			[]byte(`{"data":{"q":[{"id":"child-a","artifact_ref":"repo@main","branch":"main"},{"id":"child-b","artifact_ref":"repo@main","branch":"main"}]}}`),
+			[]byte(`{"data":{"q":[]}}`),
+			[]byte(`{"data":{"q":[]}}`),
+		},
 		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, SourceID: "github.com/acme/repo", CurrentSnapshot: 7},
 		loadRepoMetadataOK: true,
 	}
@@ -450,16 +496,28 @@ func TestHandleGraphNav(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleGraphNav: %v", err)
 	}
-	if storage.lastQuery == "" {
-		t.Fatalf("expected nav query to run")
-	}
-	if !strings.Contains(storage.lastQuery, "depth: 3") {
-		t.Fatalf("expected graph nav to include root and two hops")
+	if len(storage.queries) != 2 {
+		t.Fatalf("expected root + one logical expansion query, got %d", len(storage.queries))
 	}
 	var response map[string]any
 	decodeToolJSON(t, result, &response)
 	if response["graph_ref"] != "local" {
 		t.Fatalf("expected graph_ref to be local")
+	}
+	body, ok := response["response"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected response payload, got %#v", response["response"])
+	}
+	data, ok := body["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected data envelope, got %#v", body)
+	}
+	if _, ok := data["nav"].([]any); !ok {
+		t.Fatalf("expected nav list in response data, got %#v", data)
+	}
+	results, ok := response["results"].([]any)
+	if !ok || len(results) != 3 {
+		t.Fatalf("expected root and both children despite limit=1, got %#v", response["results"])
 	}
 }
 
@@ -467,7 +525,10 @@ func TestHandleGraphNav(t *testing.T) {
 func TestHandleGraphNav_CanonicalEdge(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
-		queryResponse:      []byte(`{"data":{"nav":[]}}`),
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"q":[{"id":"id","artifact_ref":"repo@main","branch":"main","contains_ids":["child"]}]}}`),
+			[]byte(`{"data":{"q":[{"id":"child","artifact_ref":"repo@main","branch":"main"}]}}`),
+		},
 		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, SourceID: "github.com/acme/repo", CurrentSnapshot: 7},
 		loadRepoMetadataOK: true,
 	}
@@ -487,8 +548,53 @@ func TestHandleGraphNav_CanonicalEdge(t *testing.T) {
 	if _, err := server.handleGraphNav(context.Background(), req); err != nil {
 		t.Fatalf("handleGraphNav: %v", err)
 	}
-	if !strings.Contains(storage.lastQuery, "code.contains") {
-		t.Fatalf("expected canonical edge in query, got %s", storage.lastQuery)
+	if len(storage.queries) < 2 {
+		t.Fatalf("expected root + expansion query, got %#v", storage.queries)
+	}
+	if !strings.Contains(storage.queries[1], `eq(id, "child")`) {
+		t.Fatalf("expected canonical edge traversal to resolve logical child ids, got %#v", storage.queries)
+	}
+}
+
+// TestHandleGraphNav_MixedOutboundFallback verifies outbound nav unions scalar and legacy edge IDs during mixed rollout.
+func TestHandleGraphNav_MixedOutboundFallback(t *testing.T) {
+	t.Parallel()
+	storage := &stubStorage{
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"q":[{"id":"id","artifact_ref":"repo@main","branch":"main","contains_ids":["child-a"],"code.contains":[{"id":"child-b"}]}]}}`),
+			[]byte(`{"data":{"q":[{"id":"child-a","artifact_ref":"repo@main","branch":"main"},{"id":"child-b","artifact_ref":"repo@main","branch":"main"}]}}`),
+		},
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, SourceID: "github.com/acme/repo", CurrentSnapshot: 7},
+		loadRepoMetadataOK: true,
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"artifact_ref": "repo@main",
+				"node_id":      "id",
+				"edge":         "contains",
+				"direction":    "outbound",
+				"depth":        1,
+				"limit":        1,
+			},
+		},
+	}
+	result, err := server.handleGraphNav(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleGraphNav: %v", err)
+	}
+	if len(storage.queries) != 2 {
+		t.Fatalf("expected root + one expansion query, got %d", len(storage.queries))
+	}
+	if !strings.Contains(storage.queries[1], `eq(id, "child-a")`) || !strings.Contains(storage.queries[1], `eq(id, "child-b")`) {
+		t.Fatalf("expected logical expansion query to union scalar and legacy child ids, got %s", storage.queries[1])
+	}
+	var response map[string]any
+	decodeToolJSON(t, result, &response)
+	results, ok := response["results"].([]any)
+	if !ok || len(results) != 3 {
+		t.Fatalf("expected root plus both mixed-fallback children, got %#v", response["results"])
 	}
 }
 
@@ -496,7 +602,20 @@ func TestHandleGraphNav_CanonicalEdge(t *testing.T) {
 func TestHandleNodeFull(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
-		queryResponse:      []byte(`{"data":{"node":[]}}`),
+		queryResponses: [][]byte{
+			[]byte(`{"data":{"q":[{"id":"id","artifact_ref":"repo@main","branch":"main","contains_ids":["child"],"deps_project":["dep/block"],"deps_package":["dep/pkg"],"defines_value_of_id":"type/id"}]}}`),
+			[]byte(`{"data":{"node":[{"id":"id","artifact_ref":"repo@main","branch":"main","summary":"summary"}]}}`),
+			[]byte(`{"data":{"q":[{"id":"type/id","artifact_ref":"repo@main","branch":"main"}]}}`),
+			[]byte(`{"data":{"q":[{"id":"caller","artifact_ref":"repo@main","branch":"main"}]}}`),
+			[]byte(`{"data":{"root":[{"refs":[]}]}}`),
+			[]byte(`{"data":{"q":[{"id":"pkgcaller","artifact_ref":"repo@main","branch":"main"}]}}`),
+			[]byte(`{"data":{"root":[{"refs":[]}]}}`),
+			[]byte(`{"data":{"q":[{"id":"container","artifact_ref":"repo@main","branch":"main"}]}}`),
+			[]byte(`{"data":{"root":[{"refs":[]}]}}`),
+			[]byte(`{"data":{"q":[{"id":"child","artifact_ref":"repo@main","branch":"main"}]}}`),
+			[]byte(`{"data":{"q":[{"id":"dep/block","artifact_ref":"repo@main","branch":"main"}]}}`),
+			[]byte(`{"data":{"q":[{"id":"dep/pkg","artifact_ref":"repo@main","branch":"main"}]}}`),
+		},
 		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}},
 		loadRepoMetadataOK: true,
 	}
@@ -515,16 +634,32 @@ func TestHandleNodeFull(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleNodeFull: %v", err)
 	}
-	if storage.lastQuery == "" {
-		t.Fatalf("expected node query to run")
-	}
-	if !strings.Contains(storage.lastQuery, `callers: ~code.depends_on (first: 1) @filter(eq(version_end,`) {
-		t.Fatalf("expected global traversal filter in node_full, got %s", storage.lastQuery)
+	if len(storage.queries) != 11 {
+		t.Fatalf("expected root + logical node_full queries including legacy fallback checks, got %d", len(storage.queries))
 	}
 	var response map[string]any
 	decodeToolJSON(t, result, &response)
 	if response["graph_ref"] != "local" {
 		t.Fatalf("expected graph_ref to be local")
+	}
+	body, ok := response["response"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected response payload, got %#v", response["response"])
+	}
+	data, ok := body["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected data payload, got %#v", body)
+	}
+	nodes, ok := data["node"].([]any)
+	if !ok || len(nodes) != 1 {
+		t.Fatalf("expected one node payload, got %#v", data["node"])
+	}
+	root, ok := nodes[0].(map[string]any)
+	if !ok {
+		t.Fatalf("expected node object, got %#v", nodes[0])
+	}
+	if _, ok := root["callers"]; !ok {
+		t.Fatalf("expected logical callers in node payload, got %#v", root)
 	}
 }
 

@@ -394,7 +394,7 @@ func TestEnrichmentPureHelpers(t *testing.T) {
 			"code.contains": [{"id":"child"}]
 		}]
 	}`)
-	blockInputs, err := decodeBlockInputs(rawBlock, 8)
+	blockInputs, err := decodeBlockInputs(rawBlock, 8, map[string][]string{"block-a": {"child"}})
 	if err != nil {
 		t.Fatalf("decodeBlockInputs: %v", err)
 	}
@@ -407,7 +407,7 @@ func TestEnrichmentPureHelpers(t *testing.T) {
 	assertIDs(t, blockInput.DepsThirdParty, "github.com/charmbracelet/log")
 
 	rawContainer := []byte(`{"nodes":[{"id":"pkg","parent_id":"proj","docstring":"docs","code.contains":[{"id":"child"}]}]}`)
-	containerInputs, err := decodeContainerInputs(rawContainer, 5, core.EnrichmentNodePackage)
+	containerInputs, err := decodeContainerInputs(rawContainer, 5, core.EnrichmentNodePackage, map[string][]string{"pkg": {"child"}})
 	if err != nil {
 		t.Fatalf("decodeContainerInputs: %v", err)
 	}

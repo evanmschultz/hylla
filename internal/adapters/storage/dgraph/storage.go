@@ -37,6 +37,26 @@ type Storage struct {
 // maxInt64Value is the sentinel for open-ended version intervals.
 const maxInt64Value = int64(^uint64(0) >> 1)
 
+// edgeIDRef decodes a raw UID edge target with its stable logical ID.
+type edgeIDRef struct {
+	ID string `json:"id"`
+}
+
+// dependencyFacetRef decodes a raw block dependency edge plus its structural facets.
+type dependencyFacetRef struct {
+	ID       string `json:"id"`
+	Async    bool   `json:"code.depends_on|async"`
+	Deferred bool   `json:"code.depends_on|deferred"`
+	Line     int    `json:"code.depends_on|line"`
+	Column   int    `json:"code.depends_on|col"`
+}
+
+// packageDepFacetRef decodes a raw package dependency edge plus its module_version facet.
+type packageDepFacetRef struct {
+	ID            string `json:"id"`
+	ModuleVersion string `json:"code.depends_on_package|module_version"`
+}
+
 // resolvedCommitMembership normalizes commit membership and always includes the latest commit when present.
 func resolvedCommitMembership(latestCommit string, memberships []string) []string {
 	values := uniqueStrings(memberships)
@@ -151,6 +171,11 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 
 	builder := &strings.Builder{}
 	idToBlank := make(map[string]string)
+	containsIDsByParent := make(map[string][]string)
+	blockDepsBySource := make(map[string][]string)
+	packageDepsBySource := make(map[string][]string)
+	packageDepVersionsBySource := make(map[string]map[string]string)
+	definesValueBySource := make(map[string]string)
 	blankFor := func(id string) string {
 		if id == "" {
 			return ""
@@ -172,9 +197,15 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 	packageEdgeIDs := make(map[string]struct{})
 	blockEdgeIDs := make(map[string]struct{})
 	for _, edge := range batch.ContainsEdges {
+		parentID := strings.TrimSpace(edge.ParentID)
+		childID := strings.TrimSpace(edge.ChildID)
+		if parentID != "" && childID != "" {
+			containsIDsByParent[parentID] = append(containsIDsByParent[parentID], childID)
+		}
 		if _, ok := idToBlank[edge.ParentID]; !ok {
 			projectEdgeIDs[edge.ParentID] = struct{}{}
 			packageEdgeIDs[edge.ParentID] = struct{}{}
+			blockEdgeIDs[edge.ParentID] = struct{}{}
 		}
 		if _, ok := idToBlank[edge.ChildID]; !ok {
 			packageEdgeIDs[edge.ChildID] = struct{}{}
@@ -182,6 +213,11 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		}
 	}
 	for _, dep := range batch.BlockDependencies {
+		sourceID := strings.TrimSpace(dep.FromID)
+		targetID := strings.TrimSpace(dep.ToID)
+		if sourceID != "" && targetID != "" {
+			blockDepsBySource[sourceID] = append(blockDepsBySource[sourceID], targetID)
+		}
 		if _, ok := idToBlank[dep.FromID]; !ok {
 			blockEdgeIDs[dep.FromID] = struct{}{}
 		}
@@ -190,11 +226,27 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		}
 	}
 	for _, edge := range batch.DefinesValueEdges {
+		sourceID := strings.TrimSpace(edge.FromID)
+		targetID := strings.TrimSpace(edge.ToID)
+		if sourceID != "" && targetID != "" {
+			definesValueBySource[sourceID] = targetID
+		}
 		if _, ok := idToBlank[edge.FromID]; !ok {
 			blockEdgeIDs[edge.FromID] = struct{}{}
 		}
 		if _, ok := idToBlank[edge.ToID]; !ok {
 			blockEdgeIDs[edge.ToID] = struct{}{}
+		}
+	}
+	for _, dep := range batch.PackageDependencies {
+		sourceID := strings.TrimSpace(dep.FromID)
+		targetID := strings.TrimSpace(dep.ToID)
+		if sourceID != "" && targetID != "" {
+			packageDepsBySource[sourceID] = append(packageDepsBySource[sourceID], targetID)
+			if packageDepVersionsBySource[sourceID] == nil {
+				packageDepVersionsBySource[sourceID] = make(map[string]string)
+			}
+			packageDepVersionsBySource[sourceID][targetID] = strings.TrimSpace(dep.ModuleVersion)
 		}
 	}
 	projectUIDs, err := s.lookupOpenNodeUIDs(ctx, artifactRef, setKeys(projectEdgeIDs), "code.Project")
@@ -233,6 +285,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "latest_commit", project.LatestCommit)
 		writeCommitMembership(builder, subject, project.LatestCommit, project.CommitMembership)
 		writeString(builder, subject, "run_id", project.RunID)
+		writeStrings(builder, subject, "contains_ids", mergedStringSlices(project.ContainsIDs, containsIDsByParent[project.ID]))
 		writeString(builder, subject, "go_version", project.GoVersion)
 		writeString(builder, subject, "docstring", project.Docstring)
 	}
@@ -266,6 +319,11 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeStrings(builder, subject, "build_goos", pkg.Build.Goos)
 		writeStrings(builder, subject, "build_goarch", pkg.Build.Goarch)
 		writeStrings(builder, subject, "build_tags", pkg.Build.Tags)
+		writeStrings(builder, subject, "contains_ids", mergedStringSlices(pkg.ContainsIDs, containsIDsByParent[pkg.ID]))
+		writeStrings(builder, subject, "deps_package", mergedStringSlices(pkg.DepsPackage, packageDepsBySource[pkg.ID]))
+		if err := writeJSON(builder, subject, "deps_package_versions", mergedStringMaps(pkg.DepsPackageVersions, packageDepVersionsBySource[pkg.ID])); err != nil {
+			return err
+		}
 		writeString(builder, subject, "docstring", pkg.Docstring)
 	}
 
@@ -297,13 +355,16 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "visibility", string(block.Visibility))
 		writeString(builder, subject, "file_path", block.FilePath)
 		writeString(builder, subject, "receiver_type_id", block.ReceiverTypeID)
+		writeStrings(builder, subject, "contains_ids", mergedStringSlices(block.ContainsIDs, containsIDsByParent[block.ID]))
+		writeStrings(builder, subject, "depends_on_ids", mergedStringSlices(block.DependsOnIDs, blockDepsBySource[block.ID]))
+		writeString(builder, subject, "defines_value_of_id", firstNonEmpty(block.DefinesValueOfID, definesValueBySource[block.ID]))
 		writeString(builder, subject, "content", block.Content)
 		writeString(builder, subject, "docstring", block.Docstring)
 		writeBool(builder, subject, "internal", block.Internal)
 		writeString(builder, subject, "scc_id", block.SCCID)
 		writeInt(builder, subject, "scc_size", int64(block.SCCSize))
 		writeInt(builder, subject, "level", int64(block.Level))
-		writeStrings(builder, subject, "deps_project", block.DepsProject)
+		writeStrings(builder, subject, "deps_project", mergedStringSlices(block.DepsProject, blockDepsBySource[block.ID]))
 		writeStrings(builder, subject, "deps_third_party", block.DepsThirdParty)
 		writeStrings(builder, subject, "deps_stdlib", block.DepsStdlib)
 		if err := writeJSON(builder, subject, "deps_third_party_versions", block.DepsThirdPartyVersions); err != nil {
@@ -331,7 +392,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 	}
 
 	for _, edge := range batch.ContainsEdges {
-		from, ok := resolveNodeSubject(edge.ParentID, idToBlank, projectUIDs, packageUIDs)
+		from, ok := resolveNodeSubject(edge.ParentID, idToBlank, projectUIDs, packageUIDs, blockUIDs)
 		if !ok {
 			return fmt.Errorf("missing parent node for contains edge: %s", edge.ParentID)
 		}
@@ -532,38 +593,31 @@ func (s *Storage) LoadOpenStructuralBatch(ctx context.Context, repoRef core.Arti
 		return core.StructuralBatch{}, err
 	}
 	batch := core.StructuralBatch{}
-	var contains []core.ContainsEdge
-	var projectContains []core.ContainsEdge
-	if batch.Projects, projectContains, err = s.loadOpenProjects(ctx, client, repoRef, projectIDs); err != nil {
+	if batch.Projects, err = s.loadOpenProjects(ctx, client, repoRef, projectIDs); err != nil {
 		return core.StructuralBatch{}, err
 	}
-	contains = append(contains, projectContains...)
-	var packageDeps []core.PackageDependencyEdge
-	var packageContains []core.ContainsEdge
-	if batch.Packages, packageContains, packageDeps, err = s.loadOpenPackages(ctx, client, repoRef, packageIDs); err != nil {
+	if batch.Packages, err = s.loadOpenPackages(ctx, client, repoRef, packageIDs); err != nil {
 		return core.StructuralBatch{}, err
 	}
-	contains = append(contains, packageContains...)
-	batch.ContainsEdges = contains
-	batch.PackageDependencies = packageDeps
 	var blockDeps []core.DependencyEdge
 	var defines []core.DefinesValueEdge
 	if batch.Blocks, blockDeps, defines, err = s.loadOpenBlocks(ctx, client, repoRef, blockIDs); err != nil {
 		return core.StructuralBatch{}, err
 	}
+	batch.ContainsEdges = buildLogicalContainsEdges(batch.Projects, batch.Packages, batch.Blocks)
+	batch.PackageDependencies = buildLogicalPackageDependencies(batch.Packages)
 	batch.BlockDependencies = blockDeps
 	batch.DefinesValueEdges = defines
 	return batch, nil
 }
 
 // loadOpenProjects loads the current open project rows for the requested IDs.
-func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef core.ArtifactRef, ids []string) ([]core.Project, []core.ContainsEdge, error) {
+func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef core.ArtifactRef, ids []string) ([]core.Project, error) {
 	ids = sanitizeIDs(ids)
 	if len(ids) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 	projects := make([]core.Project, 0, len(ids))
-	contains := make([]core.ContainsEdge, 0)
 	for _, chunk := range chunkStrings(ids, 50) {
 		queryFilter := joinFilterClauses("type(code.Project)", fmt.Sprintf("eq(version_end, %d)", maxInt64Value), artifactBranchFilter(repoRef), fmt.Sprintf("(%s)", buildIDFilter(chunk)))
 		query := fmt.Sprintf(`{
@@ -572,26 +626,26 @@ func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef 
 				go_version
 				docstring
 				commit_membership
+				contains_ids
 				code.contains { id }
 			}
 		}`, artifactRefValue(repoRef), queryFilter)
 		raw, err := client.Query(ctx, query)
 		if err != nil {
-			return nil, nil, fmt.Errorf("query open projects: %w", err)
+			return nil, fmt.Errorf("query open projects: %w", err)
 		}
 		var result struct {
 			Q []struct {
-				ID               string   `json:"id"`
-				GoVersion        string   `json:"go_version"`
-				Docstring        string   `json:"docstring"`
-				CommitMembership []string `json:"commit_membership"`
-				Contains         []struct {
-					ID string `json:"id"`
-				} `json:"code.contains"`
+				ID               string      `json:"id"`
+				GoVersion        string      `json:"go_version"`
+				Docstring        string      `json:"docstring"`
+				CommitMembership []string    `json:"commit_membership"`
+				ContainsIDs      []string    `json:"contains_ids"`
+				Contains         []edgeIDRef `json:"code.contains"`
 			} `json:"q"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
-			return nil, nil, fmt.Errorf("decode open projects: %w", err)
+			return nil, fmt.Errorf("decode open projects: %w", err)
 		}
 		for _, project := range result.Q {
 			projects = append(projects, core.Project{
@@ -599,27 +653,20 @@ func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef 
 				GoVersion:        project.GoVersion,
 				Docstring:        project.Docstring,
 				CommitMembership: project.CommitMembership,
+				ContainsIDs:      preferredLogicalIDs(project.ContainsIDs, edgeRefIDs(project.Contains)),
 			})
-			for _, child := range project.Contains {
-				contains = append(contains, core.ContainsEdge{
-					ParentID: project.ID,
-					ChildID:  child.ID,
-				})
-			}
 		}
 	}
-	return projects, contains, nil
+	return projects, nil
 }
 
-// loadOpenPackages loads the current open package rows and package dependency edges for the requested IDs.
-func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef core.ArtifactRef, ids []string) ([]core.Package, []core.ContainsEdge, []core.PackageDependencyEdge, error) {
+// loadOpenPackages loads the current open package rows and logical package dependencies for the requested IDs.
+func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef core.ArtifactRef, ids []string) ([]core.Package, error) {
 	ids = sanitizeIDs(ids)
 	if len(ids) == 0 {
-		return nil, nil, nil, nil
+		return nil, nil
 	}
 	packages := make([]core.Package, 0, len(ids))
-	contains := make([]core.ContainsEdge, 0)
-	deps := make([]core.PackageDependencyEdge, 0)
 	for _, chunk := range chunkStrings(ids, 50) {
 		queryFilter := joinFilterClauses("type(code.Package)", fmt.Sprintf("eq(version_end, %d)", maxInt64Value), artifactBranchFilter(repoRef), fmt.Sprintf("(%s)", buildIDFilter(chunk)))
 		query := fmt.Sprintf(`{
@@ -633,38 +680,44 @@ func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef 
 				build_tags
 				docstring
 				commit_membership
+				contains_ids
+				deps_package
+				deps_package_versions
 				code.contains { id }
 				code.depends_on_package @facets(module_version) { id }
 			}
 		}`, artifactRefValue(repoRef), queryFilter)
 		raw, err := client.Query(ctx, query)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("query open packages: %w", err)
+			return nil, fmt.Errorf("query open packages: %w", err)
 		}
 		var result struct {
 			Q []struct {
-				ID               string   `json:"id"`
-				ParentID         string   `json:"parent_id"`
-				Internal         bool     `json:"internal"`
-				IsTest           bool     `json:"is_test"`
-				BuildGoos        []string `json:"build_goos"`
-				BuildGoarch      []string `json:"build_goarch"`
-				BuildTags        []string `json:"build_tags"`
-				Docstring        string   `json:"docstring"`
-				CommitMembership []string `json:"commit_membership"`
-				Contains         []struct {
-					ID string `json:"id"`
-				} `json:"code.contains"`
-				DependsOnPackage []struct {
-					ID            string `json:"id"`
-					ModuleVersion string `json:"code.depends_on_package|module_version"`
-				} `json:"code.depends_on_package"`
+				ID                  string               `json:"id"`
+				ParentID            string               `json:"parent_id"`
+				Internal            bool                 `json:"internal"`
+				IsTest              bool                 `json:"is_test"`
+				BuildGoos           []string             `json:"build_goos"`
+				BuildGoarch         []string             `json:"build_goarch"`
+				BuildTags           []string             `json:"build_tags"`
+				Docstring           string               `json:"docstring"`
+				CommitMembership    []string             `json:"commit_membership"`
+				ContainsIDs         []string             `json:"contains_ids"`
+				DepsPackage         []string             `json:"deps_package"`
+				DepsPackageVersions string               `json:"deps_package_versions"`
+				Contains            []edgeIDRef          `json:"code.contains"`
+				DependsOnPackage    []packageDepFacetRef `json:"code.depends_on_package"`
 			} `json:"q"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
-			return nil, nil, nil, fmt.Errorf("decode open packages: %w", err)
+			return nil, fmt.Errorf("decode open packages: %w", err)
 		}
 		for _, pkg := range result.Q {
+			packageVersions, err := parseStringMapJSON(pkg.DepsPackageVersions)
+			if err != nil {
+				return nil, fmt.Errorf("parse open package dependency versions: %w", err)
+			}
+			rawPackageVersions := packageDependencyVersionMap(pkg.DependsOnPackage)
 			packages = append(packages, core.Package{
 				ID:       pkg.ID,
 				ParentID: pkg.ParentID,
@@ -673,37 +726,27 @@ func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef 
 					Goarch: pkg.BuildGoarch,
 					Tags:   pkg.BuildTags,
 				},
-				Internal:         pkg.Internal,
-				IsTest:           pkg.IsTest,
-				Docstring:        pkg.Docstring,
-				CommitMembership: pkg.CommitMembership,
+				Internal:            pkg.Internal,
+				IsTest:              pkg.IsTest,
+				ContainsIDs:         preferredLogicalIDs(pkg.ContainsIDs, edgeRefIDs(pkg.Contains)),
+				DepsPackage:         preferredLogicalIDs(pkg.DepsPackage, sortedStringMapKeys(rawPackageVersions)),
+				DepsPackageVersions: preferredStringMap(packageVersions, rawPackageVersions),
+				Docstring:           pkg.Docstring,
+				CommitMembership:    pkg.CommitMembership,
 			})
-			for _, child := range pkg.Contains {
-				contains = append(contains, core.ContainsEdge{
-					ParentID: pkg.ID,
-					ChildID:  child.ID,
-				})
-			}
-			for _, dep := range pkg.DependsOnPackage {
-				deps = append(deps, core.PackageDependencyEdge{
-					FromID:        pkg.ID,
-					ToID:          dep.ID,
-					ModuleVersion: dep.ModuleVersion,
-				})
-			}
 		}
 	}
-	return packages, contains, deps, nil
+	return packages, nil
 }
 
-// loadOpenBlocks loads the current open block rows and block-level outgoing edges for the requested IDs.
+// loadOpenBlocks loads the current open block rows for the requested IDs plus their structural edges.
 func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef core.ArtifactRef, ids []string) ([]core.Block, []core.DependencyEdge, []core.DefinesValueEdge, error) {
 	ids = sanitizeIDs(ids)
 	if len(ids) == 0 {
 		return nil, nil, nil, nil
 	}
 	blocks := make([]core.Block, 0, len(ids))
-	deps := make([]core.DependencyEdge, 0)
+	blockDeps := make([]core.DependencyEdge, 0)
 	defines := make([]core.DefinesValueEdge, 0)
 	for _, chunk := range chunkStrings(ids, 50) {
 		queryFilter := joinFilterClauses("type(code.Block)", fmt.Sprintf("eq(version_end, %d)", maxInt64Value), artifactBranchFilter(repoRef), fmt.Sprintf("(%s)", buildIDFilter(chunk)))
@@ -715,6 +758,9 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				visibility
 				file_path
 				receiver_type_id
+				contains_ids
+				depends_on_ids
+				defines_value_of_id
 				internal
 				scc_id
 				scc_size
@@ -735,7 +781,8 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				content
 				docstring
 				external_docs
-				code.depends_on @facets(async, deferred, line, column) { id }
+				code.contains { id }
+				code.depends_on @facets(async, deferred, line, col) { id }
 				code.defines_value_of { id }
 			}
 		}`, artifactRefValue(repoRef), queryFilter)
@@ -745,42 +792,38 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 		}
 		var result struct {
 			Q []struct {
-				ID                            string   `json:"id"`
-				ParentID                      string   `json:"parent_id"`
-				BlockKind                     string   `json:"block_kind"`
-				Visibility                    string   `json:"visibility"`
-				FilePath                      string   `json:"file_path"`
-				ReceiverTypeID                string   `json:"receiver_type_id"`
-				Internal                      bool     `json:"internal"`
-				SCCID                         string   `json:"scc_id"`
-				SCCSize                       int      `json:"scc_size"`
-				Level                         int      `json:"level"`
-				DepsProject                   []string `json:"deps_project"`
-				DepsThirdParty                []string `json:"deps_third_party"`
-				DepsStdlib                    []string `json:"deps_stdlib"`
-				DepsThirdPartyVersions        string   `json:"deps_third_party_versions"`
-				DepsStdlibVersions            string   `json:"deps_stdlib_versions"`
-				DependencyRelationsProject    string   `json:"dependency_relations_project"`
-				DependencyRelationsThirdParty string   `json:"dependency_relations_third_party"`
-				DependencyRelationsStdlib     string   `json:"dependency_relations_stdlib"`
-				BuildGoos                     []string `json:"build_goos"`
-				BuildGoarch                   []string `json:"build_goarch"`
-				BuildTags                     []string `json:"build_tags"`
-				IsTest                        bool     `json:"is_test"`
-				CommitMembership              []string `json:"commit_membership"`
-				Content                       string   `json:"content"`
-				Docstring                     string   `json:"docstring"`
-				ExternalDocs                  string   `json:"external_docs"`
-				DependsOn                     []struct {
-					ID       string `json:"id"`
-					Async    bool   `json:"code.depends_on|async"`
-					Deferred bool   `json:"code.depends_on|deferred"`
-					Line     int    `json:"code.depends_on|line"`
-					Column   int    `json:"code.depends_on|column"`
-				} `json:"code.depends_on"`
-				DefinesValueOf []struct {
-					ID string `json:"id"`
-				} `json:"code.defines_value_of"`
+				ID                            string               `json:"id"`
+				ParentID                      string               `json:"parent_id"`
+				BlockKind                     string               `json:"block_kind"`
+				Visibility                    string               `json:"visibility"`
+				FilePath                      string               `json:"file_path"`
+				ReceiverTypeID                string               `json:"receiver_type_id"`
+				ContainsIDs                   []string             `json:"contains_ids"`
+				DependsOnIDs                  []string             `json:"depends_on_ids"`
+				DefinesValueOfID              string               `json:"defines_value_of_id"`
+				Internal                      bool                 `json:"internal"`
+				SCCID                         string               `json:"scc_id"`
+				SCCSize                       int                  `json:"scc_size"`
+				Level                         int                  `json:"level"`
+				DepsProject                   []string             `json:"deps_project"`
+				DepsThirdParty                []string             `json:"deps_third_party"`
+				DepsStdlib                    []string             `json:"deps_stdlib"`
+				DepsThirdPartyVersions        string               `json:"deps_third_party_versions"`
+				DepsStdlibVersions            string               `json:"deps_stdlib_versions"`
+				DependencyRelationsProject    string               `json:"dependency_relations_project"`
+				DependencyRelationsThirdParty string               `json:"dependency_relations_third_party"`
+				DependencyRelationsStdlib     string               `json:"dependency_relations_stdlib"`
+				BuildGoos                     []string             `json:"build_goos"`
+				BuildGoarch                   []string             `json:"build_goarch"`
+				BuildTags                     []string             `json:"build_tags"`
+				IsTest                        bool                 `json:"is_test"`
+				CommitMembership              []string             `json:"commit_membership"`
+				Content                       string               `json:"content"`
+				Docstring                     string               `json:"docstring"`
+				ExternalDocs                  string               `json:"external_docs"`
+				Contains                      []edgeIDRef          `json:"code.contains"`
+				DependsOn                     []dependencyFacetRef `json:"code.depends_on"`
+				DefinesValueOf                []edgeIDRef          `json:"code.defines_value_of"`
 			} `json:"q"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
@@ -811,6 +854,10 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("parse open block external docs: %w", err)
 			}
+			dependsOnIDs := preferredLogicalIDs(block.DependsOnIDs, dependencyEdgeRefIDs(block.DependsOn))
+			definesValueOfID := firstNonEmpty(block.DefinesValueOfID, firstEdgeRefID(block.DefinesValueOf))
+			blockDeps = append(blockDeps, mergeDependencyEdges(block.ID, dependsOnIDs, block.DependsOn)...)
+			defines = append(defines, mergeDefinesValueEdges(block.ID, definesValueOfID, block.DefinesValueOf)...)
 			blocks = append(blocks, core.Block{
 				ID:                            block.ID,
 				ParentID:                      block.ParentID,
@@ -818,6 +865,9 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				Visibility:                    core.Visibility(block.Visibility),
 				FilePath:                      block.FilePath,
 				ReceiverTypeID:                block.ReceiverTypeID,
+				ContainsIDs:                   preferredLogicalIDs(block.ContainsIDs, edgeRefIDs(block.Contains)),
+				DependsOnIDs:                  dependsOnIDs,
+				DefinesValueOfID:              definesValueOfID,
 				Internal:                      block.Internal,
 				SCCID:                         block.SCCID,
 				SCCSize:                       block.SCCSize,
@@ -841,25 +891,169 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				Docstring:    block.Docstring,
 				ExternalDocs: externalDocs,
 			})
-			for _, dep := range block.DependsOn {
-				deps = append(deps, core.DependencyEdge{
-					FromID:   block.ID,
-					ToID:     dep.ID,
-					Async:    dep.Async,
-					Deferred: dep.Deferred,
-					Line:     dep.Line,
-					Column:   dep.Column,
-				})
-			}
-			for _, edge := range block.DefinesValueOf {
-				defines = append(defines, core.DefinesValueEdge{
-					FromID: block.ID,
-					ToID:   edge.ID,
-				})
-			}
 		}
 	}
-	return blocks, deps, defines, nil
+	return blocks, blockDeps, defines, nil
+}
+
+// preferredLogicalIDs prefers the migrated scalar relationship slice and falls back to legacy raw edge IDs when needed.
+func preferredLogicalIDs(primary []string, fallback []string) []string {
+	if len(primary) > 0 {
+		return uniqueSortedStrings(primary)
+	}
+	return uniqueSortedStrings(fallback)
+}
+
+// preferredStringMap prefers the migrated scalar JSON map and falls back to the legacy facet-derived map when needed.
+func preferredStringMap(primary map[string]string, fallback map[string]string) map[string]string {
+	if len(primary) > 0 {
+		return primary
+	}
+	if len(fallback) == 0 {
+		return nil
+	}
+	return cloneStringMap(fallback)
+}
+
+// edgeRefIDs extracts stable logical IDs from raw edge refs.
+func edgeRefIDs(edges []edgeIDRef) []string {
+	ids := make([]string, 0, len(edges))
+	for _, edge := range edges {
+		if id := strings.TrimSpace(edge.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return uniqueSortedStrings(ids)
+}
+
+// dependencyEdgeRefIDs extracts stable logical IDs from raw dependency edge refs.
+func dependencyEdgeRefIDs(edges []dependencyFacetRef) []string {
+	ids := make([]string, 0, len(edges))
+	for _, edge := range edges {
+		if id := strings.TrimSpace(edge.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return uniqueSortedStrings(ids)
+}
+
+// firstEdgeRefID returns the first non-empty logical ID from a raw edge slice.
+func firstEdgeRefID(edges []edgeIDRef) string {
+	for _, edge := range edges {
+		if id := strings.TrimSpace(edge.ID); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// packageDependencyVersionMap rebuilds package dependency versions from legacy edge facets.
+func packageDependencyVersionMap(edges []packageDepFacetRef) map[string]string {
+	if len(edges) == 0 {
+		return nil
+	}
+	versions := make(map[string]string, len(edges))
+	for _, edge := range edges {
+		id := strings.TrimSpace(edge.ID)
+		if id == "" {
+			continue
+		}
+		versions[id] = strings.TrimSpace(edge.ModuleVersion)
+	}
+	if len(versions) == 0 {
+		return nil
+	}
+	return versions
+}
+
+// buildLogicalContainsEdges reconstructs containment from stored source-owned contains IDs.
+func buildLogicalContainsEdges(projects []core.Project, packages []core.Package, blocks []core.Block) []core.ContainsEdge {
+	edges := make([]core.ContainsEdge, 0)
+	appendEdges := func(parentID string, childIDs []string) {
+		parentID = strings.TrimSpace(parentID)
+		if parentID == "" {
+			return
+		}
+		for _, childID := range uniqueSortedStrings(childIDs) {
+			childID = strings.TrimSpace(childID)
+			if childID == "" {
+				continue
+			}
+			edges = append(edges, core.ContainsEdge{ParentID: parentID, ChildID: childID})
+		}
+	}
+	for _, project := range projects {
+		appendEdges(project.ID, project.ContainsIDs)
+	}
+	for _, pkg := range packages {
+		appendEdges(pkg.ID, pkg.ContainsIDs)
+	}
+	for _, block := range blocks {
+		appendEdges(block.ID, block.ContainsIDs)
+	}
+	return edges
+}
+
+// buildLogicalPackageDependencies rebuilds package dependency edges from stored scalar dependency fields.
+func buildLogicalPackageDependencies(packages []core.Package) []core.PackageDependencyEdge {
+	edges := make([]core.PackageDependencyEdge, 0)
+	for _, pkg := range packages {
+		for _, depID := range uniqueSortedStrings(pkg.DepsPackage) {
+			edges = append(edges, core.PackageDependencyEdge{
+				FromID:        pkg.ID,
+				ToID:          depID,
+				ModuleVersion: strings.TrimSpace(pkg.DepsPackageVersions[depID]),
+			})
+		}
+	}
+	return edges
+}
+
+// mergeDependencyEdges prefers raw dependency edges with facet data and falls back to scalar IDs when necessary.
+func mergeDependencyEdges(sourceID string, scalarIDs []string, rawEdges []dependencyFacetRef) []core.DependencyEdge {
+	if len(rawEdges) > 0 {
+		edges := make([]core.DependencyEdge, 0, len(rawEdges))
+		for _, edge := range rawEdges {
+			targetID := strings.TrimSpace(edge.ID)
+			if targetID == "" {
+				continue
+			}
+			edges = append(edges, core.DependencyEdge{
+				FromID:   sourceID,
+				ToID:     targetID,
+				Async:    edge.Async,
+				Deferred: edge.Deferred,
+				Line:     edge.Line,
+				Column:   edge.Column,
+			})
+		}
+		return edges
+	}
+	edges := make([]core.DependencyEdge, 0, len(scalarIDs))
+	for _, depID := range uniqueSortedStrings(scalarIDs) {
+		edges = append(edges, core.DependencyEdge{FromID: sourceID, ToID: depID})
+	}
+	return edges
+}
+
+// mergeDefinesValueEdges prefers raw define-value edges and falls back to the scalar target when needed.
+func mergeDefinesValueEdges(sourceID string, scalarID string, rawEdges []edgeIDRef) []core.DefinesValueEdge {
+	if len(rawEdges) > 0 {
+		edges := make([]core.DefinesValueEdge, 0, len(rawEdges))
+		for _, edge := range rawEdges {
+			targetID := strings.TrimSpace(edge.ID)
+			if targetID == "" {
+				continue
+			}
+			edges = append(edges, core.DefinesValueEdge{FromID: sourceID, ToID: targetID})
+		}
+		return edges
+	}
+	scalarID = strings.TrimSpace(scalarID)
+	if scalarID == "" {
+		return nil
+	}
+	return []core.DefinesValueEdge{{FromID: sourceID, ToID: scalarID}}
 }
 
 // parseStringMapJSON decodes a string-valued JSON object into a Go string map.
@@ -2536,6 +2730,100 @@ func uniqueStrings(values []string) []string {
 		unique = append(unique, value)
 	}
 	return unique
+}
+
+// uniqueSortedStrings returns trimmed unique values in stable sorted order.
+func uniqueSortedStrings(values []string) []string {
+	unique := uniqueStrings(values)
+	sort.Strings(unique)
+	if len(unique) == 0 {
+		return nil
+	}
+	return unique
+}
+
+// mergedStringSlices returns a stable unique union of both string slices.
+func mergedStringSlices(left []string, right []string) []string {
+	merged := make([]string, 0, len(left)+len(right))
+	merged = append(merged, left...)
+	merged = append(merged, right...)
+	return uniqueSortedStrings(merged)
+}
+
+// mergedStringMaps returns a merged string map with explicit left-hand values taking precedence.
+func mergedStringMaps(left map[string]string, right map[string]string) map[string]string {
+	if len(left) == 0 && len(right) == 0 {
+		return nil
+	}
+	merged := make(map[string]string, len(left)+len(right))
+	for key, value := range right {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		merged[key] = strings.TrimSpace(value)
+	}
+	for key, value := range left {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		merged[key] = strings.TrimSpace(value)
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
+}
+
+// cloneStringMap returns a trimmed shallow copy of one string map.
+func cloneStringMap(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	cloned := make(map[string]string, len(values))
+	for key, value := range values {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		cloned[key] = strings.TrimSpace(value)
+	}
+	if len(cloned) == 0 {
+		return nil
+	}
+	return cloned
+}
+
+// sortedStringMapKeys returns sorted trimmed keys from a string map.
+func sortedStringMapKeys(values map[string]string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// firstNonEmpty returns the first non-empty trimmed string.
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // setKeys returns the unique keys from a string set in a stable order.

@@ -120,6 +120,8 @@ func (s *Storage) LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.Ar
 			"id",
 			"block_kind",
 			"parent_id",
+			"contains_ids",
+			`code.contains { id }`,
 			"receiver_type_id",
 			"scc_id",
 			"level",
@@ -129,13 +131,12 @@ func (s *Storage) LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.Ar
 			"deps_project",
 			"dependency_relations_stdlib",
 			"dependency_relations_third_party",
-			`code.contains { id }`,
 		})
 		raw, err := client.Query(ctx, query)
 		if err != nil {
 			return nil, fmt.Errorf("load block inputs: %w", err)
 		}
-		return decodeBlockInputs(raw, snapshot)
+		return decodeBlockInputs(raw, snapshot, nil)
 	})
 }
 
@@ -155,14 +156,15 @@ func (s *Storage) LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.
 		query := buildEnrichmentQuery(repoRef, chunkIDs, snapshot, "code.Package", []string{
 			"id",
 			"parent_id",
-			"docstring",
+			"contains_ids",
 			`code.contains { id }`,
+			"docstring",
 		})
 		raw, err := client.Query(ctx, query)
 		if err != nil {
 			return nil, fmt.Errorf("load package inputs: %w", err)
 		}
-		return decodeContainerInputs(raw, snapshot, core.EnrichmentNodePackage)
+		return decodeContainerInputs(raw, snapshot, core.EnrichmentNodePackage, nil)
 	})
 }
 
@@ -181,14 +183,15 @@ func (s *Storage) LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.
 	return loadEnrichmentInputsChunked(ids, enrichmentContainerInputBatchSize, func(chunkIDs []string) (map[string]core.EnrichmentInput, error) {
 		query := buildEnrichmentQuery(repoRef, chunkIDs, snapshot, "code.Project", []string{
 			"id",
-			"docstring",
+			"contains_ids",
 			`code.contains { id }`,
+			"docstring",
 		})
 		raw, err := client.Query(ctx, query)
 		if err != nil {
 			return nil, fmt.Errorf("load project inputs: %w", err)
 		}
-		return decodeContainerInputs(raw, snapshot, core.EnrichmentNodeProject)
+		return decodeContainerInputs(raw, snapshot, core.EnrichmentNodeProject, nil)
 	})
 }
 
@@ -298,12 +301,16 @@ func loadEnrichmentInputsChunked[T any](ids []string, batchSize int, loader func
 }
 
 // decodeBlockInputs converts Dgraph JSON into enrichment inputs for blocks.
-func decodeBlockInputs(raw []byte, snapshot int64) (map[string]core.EnrichmentInput, error) {
+func decodeBlockInputs(raw []byte, snapshot int64, childIDs map[string][]string) (map[string]core.EnrichmentInput, error) {
 	var result struct {
 		Nodes []struct {
-			ID                        string   `json:"id"`
-			BlockKind                 string   `json:"block_kind"`
-			ParentID                  string   `json:"parent_id"`
+			ID          string   `json:"id"`
+			BlockKind   string   `json:"block_kind"`
+			ParentID    string   `json:"parent_id"`
+			ContainsIDs []string `json:"contains_ids"`
+			Children    []struct {
+				ID string `json:"id"`
+			} `json:"code.contains"`
 			ReceiverTypeID            string   `json:"receiver_type_id"`
 			SCCID                     string   `json:"scc_id"`
 			Level                     int      `json:"level"`
@@ -313,9 +320,6 @@ func decodeBlockInputs(raw []byte, snapshot int64) (map[string]core.EnrichmentIn
 			DepsProject               []string `json:"deps_project"`
 			DependencyRelationsStdlib string   `json:"dependency_relations_stdlib"`
 			DependencyRelationsThird  string   `json:"dependency_relations_third_party"`
-			Children                  []struct {
-				ID string `json:"id"`
-			} `json:"code.contains"`
 		} `json:"nodes"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -327,12 +331,6 @@ func decodeBlockInputs(raw []byte, snapshot int64) (map[string]core.EnrichmentIn
 		if strings.TrimSpace(node.ExternalDocs) != "" {
 			if err := json.Unmarshal([]byte(node.ExternalDocs), &docs); err != nil {
 				return nil, fmt.Errorf("parse external docs: %w", err)
-			}
-		}
-		children := make([]string, 0, len(node.Children))
-		for _, child := range node.Children {
-			if child.ID != "" {
-				children = append(children, child.ID)
 			}
 		}
 		stdlibDeps, err := parseDependencyRelationKeys(node.DependencyRelationsStdlib)
@@ -358,7 +356,7 @@ func decodeBlockInputs(raw []byte, snapshot int64) (map[string]core.EnrichmentIn
 			DepsProject:    node.DepsProject,
 			DepsStdlib:     stdlibDeps,
 			DepsThirdParty: thirdPartyDeps,
-			ChildIDs:       children,
+			ChildIDs:       logicalChildIDs(node.ContainsIDs, mergeLogicalFallbackIDs(childIDs[node.ID], enrichmentEdgeIDs(node.Children))),
 		}
 	}
 	return output, nil
@@ -382,15 +380,16 @@ func parseDependencyRelationKeys(raw string) ([]string, error) {
 }
 
 // decodeContainerInputs converts Dgraph JSON into enrichment inputs for packages/projects.
-func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentNodeType) (map[string]core.EnrichmentInput, error) {
+func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentNodeType, childIDs map[string][]string) (map[string]core.EnrichmentInput, error) {
 	var result struct {
 		Nodes []struct {
-			ID        string `json:"id"`
-			ParentID  string `json:"parent_id"`
-			Docstring string `json:"docstring"`
-			Children  []struct {
+			ID          string   `json:"id"`
+			ParentID    string   `json:"parent_id"`
+			ContainsIDs []string `json:"contains_ids"`
+			Children    []struct {
 				ID string `json:"id"`
 			} `json:"code.contains"`
+			Docstring string `json:"docstring"`
 		} `json:"nodes"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -398,22 +397,50 @@ func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentN
 	}
 	output := make(map[string]core.EnrichmentInput)
 	for _, node := range result.Nodes {
-		children := make([]string, 0, len(node.Children))
-		for _, child := range node.Children {
-			if child.ID != "" {
-				children = append(children, child.ID)
-			}
-		}
 		output[node.ID] = core.EnrichmentInput{
 			ID:           node.ID,
 			NodeType:     nodeType,
 			ParentID:     node.ParentID,
 			Docstring:    node.Docstring,
 			VersionStart: snapshot,
-			ChildIDs:     children,
+			ChildIDs:     logicalChildIDs(node.ContainsIDs, mergeLogicalFallbackIDs(childIDs[node.ID], enrichmentEdgeIDs(node.Children))),
 		}
 	}
 	return output, nil
+}
+
+// logicalChildIDs prefers source-owned contains IDs and falls back to legacy decoded child maps when necessary.
+func logicalChildIDs(containsIDs []string, fallback []string) []string {
+	if len(containsIDs) > 0 {
+		return uniqueStrings(containsIDs)
+	}
+	return uniqueStrings(fallback)
+}
+
+// enrichmentEdgeIDs extracts stable logical IDs from legacy code.contains edge payloads.
+func enrichmentEdgeIDs(edges []struct {
+	ID string `json:"id"`
+},
+) []string {
+	if len(edges) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(edges))
+	for _, edge := range edges {
+		if id := strings.TrimSpace(edge.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return uniqueStrings(ids)
+}
+
+// mergeLogicalFallbackIDs merges any decoded fallback child ID sources before logicalChildIDs chooses between scalars and fallback.
+func mergeLogicalFallbackIDs(groups ...[]string) []string {
+	merged := make([]string, 0)
+	for _, group := range groups {
+		merged = append(merged, group...)
+	}
+	return uniqueStrings(merged)
 }
 
 // decodeSnapshots converts Dgraph JSON into enrichment snapshots.

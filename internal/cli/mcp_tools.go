@@ -765,8 +765,15 @@ func (s *mcpServer) handleFindReferences(ctx context.Context, req mcp.CallToolRe
 	edge := referenceEdge(nodeType)
 	inbound := direction == "inbound"
 	traversalScope := normalizeTraversalScope(args.TraversalScope, defaultReferenceTraversalScope(nodeType, direction))
-	query := buildFindReferencesQuery(edge, inbound, repoRef, metadata.SourceID, snapshot, traversalScope, nodeID, limit)
-	raw, err := storage.Query(ctx, query, nil)
+	traversal := logicalTraversalScope{
+		storage:   storage,
+		repoRef:   repoRef,
+		sourceID:  metadata.SourceID,
+		snapshot:  snapshot,
+		scope:     traversalScope,
+		rootScope: rootNodeFilter(repoRef, snapshot),
+	}
+	raw, err := traversal.findReferencesPayload(ctx, nodeID, edge, inbound, limit)
 	if err != nil {
 		return toolError(err)
 	}
@@ -840,8 +847,15 @@ func (s *mcpServer) handleGraphNav(ctx context.Context, req mcp.CallToolRequest)
 	}
 	inbound := direction == "inbound"
 	traversalScope := normalizeTraversalScope(args.TraversalScope, traversalScopeArtifact)
-	query := buildGraphNavQuery(edge, inbound, repoRef, metadata.SourceID, snapshot, traversalScope, nodeID, limit, depth)
-	raw, err := storage.Query(ctx, query, nil)
+	traversal := logicalTraversalScope{
+		storage:   storage,
+		repoRef:   repoRef,
+		sourceID:  metadata.SourceID,
+		snapshot:  snapshot,
+		scope:     traversalScope,
+		rootScope: rootNodeFilter(repoRef, snapshot),
+	}
+	raw, err := traversal.graphNavPayload(ctx, nodeID, edge, inbound, limit, depth)
 	if err != nil {
 		return toolError(err)
 	}
@@ -903,8 +917,15 @@ func (s *mcpServer) handleNodeFull(ctx context.Context, req mcp.CallToolRequest)
 	}
 	snapshot := activeSnapshotForMetadata(metadata)
 	traversalScope := normalizeTraversalScope(args.TraversalScope, traversalScopeArtifact)
-	query := buildNodeFullQuery(repoRef, metadata.SourceID, snapshot, traversalScope, nodeID, limit)
-	raw, err := storage.Query(ctx, query, nil)
+	traversal := logicalTraversalScope{
+		storage:   storage,
+		repoRef:   repoRef,
+		sourceID:  metadata.SourceID,
+		snapshot:  snapshot,
+		scope:     traversalScope,
+		rootScope: rootNodeFilter(repoRef, snapshot),
+	}
+	raw, err := traversal.nodeFullPayload(ctx, nodeID, limit)
 	if err != nil {
 		return toolError(err)
 	}

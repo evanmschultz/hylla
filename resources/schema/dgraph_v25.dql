@@ -16,6 +16,7 @@ node_domain: string @index(hash) .
 id: string @index(hash) .
 target_id: string @index(hash) .
 parent_id: string @index(hash) .
+contains_ids: [string] @index(exact) .
 internal: bool @index(bool) .
 is_test: bool @index(bool) .
 version_start: int .
@@ -55,13 +56,17 @@ scc_id: string .
 scc_size: int .
 level: int .
 receiver_type_id: string @index(hash) .
+depends_on_ids: [string] @index(exact) .
+defines_value_of_id: string @index(hash) .
 import_aliases: string . # JSON object alias->importPath for this block
 external_docs: string . # JSON map depID->docstring text
 
 # Denormalized dependency slices
 deps_project: [string] @index(exact) .
+deps_package: [string] @index(exact) .
 deps_third_party: [string] @index(exact) .
 deps_stdlib: [string] @index(exact) .
+deps_package_versions: string . # JSON map packageID->module version
 deps_third_party_versions: string . # JSON map importPath->module version
 deps_stdlib_versions: string . # JSON map importPath->go version
 dependency_relations_project: string . # JSON map blockID->[]relation
@@ -146,6 +151,7 @@ type code.Project {
   definition_commit_end
   latest_commit
   commit_membership
+  contains_ids
   go_version
   content
   content_embedding
@@ -196,6 +202,7 @@ type code.Package {
   id
   node_domain
   parent_id
+  contains_ids
   internal
   is_test
   version_start
@@ -222,6 +229,8 @@ type code.Package {
   build_goos
   build_goarch
   build_tags
+  deps_package
+  deps_package_versions
   code.contains
   code.depends_on_package
 }
@@ -241,6 +250,7 @@ type code.Block {
   id
   node_domain
   parent_id
+  contains_ids
   internal
   external_docs
   is_test
@@ -271,10 +281,14 @@ type code.Block {
   scc_size
   level
   receiver_type_id
+  depends_on_ids
+  defines_value_of_id
   import_aliases
   deps_project
+  deps_package
   deps_third_party
   deps_stdlib
+  deps_package_versions
   deps_third_party_versions
   deps_stdlib_versions
   dependency_relations_project

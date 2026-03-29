@@ -62,6 +62,52 @@ func TestMaterializeComparedBatch_EmitsNoPersistedRowsWhenNothingChanged(t *test
 	}
 }
 
+// TestMaterializeComparedBatch_BoundsReverseDependencyPropagationToOneHop verifies caller-of-caller blocks stay metadata-only.
+func TestMaterializeComparedBatch_BoundsReverseDependencyPropagationToOneHop(t *testing.T) {
+	observed, prior := testTransitiveBlockDependencyMaterializationBatches()
+
+	result := materializeComparedBatch(observed, prior)
+
+	assertBatchIDs(t, idsForBlocks(result.Persisted.Blocks), "example.com/test/B", "example.com/test/C")
+	assertBatchIDs(t, idsForPackages(result.Persisted.Packages), "example.com/test")
+	assertBatchIDs(t, idsForProjects(result.Persisted.Projects), "project:example.com/test")
+	assertBatchIDs(t, idsForBlocks(result.MetadataOnly.Blocks), "example.com/test/A")
+	assertBatchIDs(t, idsForPackages(result.MetadataOnly.Packages))
+	assertBatchIDs(t, idsForProjects(result.MetadataOnly.Projects))
+	if _, ok := result.DefinitionChanged.BlockIDs["example.com/test/C"]; !ok {
+		t.Fatalf("C should be marked as directly changed")
+	}
+	if _, ok := result.DefinitionChanged.BlockIDs["example.com/test/B"]; ok {
+		t.Fatalf("B should not be marked as directly changed")
+	}
+	if _, ok := result.DefinitionChanged.BlockIDs["example.com/test/A"]; ok {
+		t.Fatalf("A should not be marked as directly changed")
+	}
+}
+
+// TestMaterializeComparedBatch_BoundsPackageDependencyPropagationToOneHop verifies package callers stop at the direct dependent package.
+func TestMaterializeComparedBatch_BoundsPackageDependencyPropagationToOneHop(t *testing.T) {
+	observed, prior := testTransitivePackageDependencyMaterializationBatches()
+
+	result := materializeComparedBatch(observed, prior)
+
+	assertBatchIDs(t, idsForBlocks(result.Persisted.Blocks))
+	assertBatchIDs(t, idsForPackages(result.Persisted.Packages), "example.com/test/pkg-b", "example.com/test/pkg-c")
+	assertBatchIDs(t, idsForProjects(result.Persisted.Projects), "project:example.com/test")
+	assertBatchIDs(t, idsForBlocks(result.MetadataOnly.Blocks))
+	assertBatchIDs(t, idsForPackages(result.MetadataOnly.Packages), "example.com/test/pkg-a")
+	assertBatchIDs(t, idsForProjects(result.MetadataOnly.Projects))
+	if _, ok := result.DefinitionChanged.PackageIDs["example.com/test/pkg-c"]; !ok {
+		t.Fatalf("pkg-c should be marked as directly changed")
+	}
+	if _, ok := result.DefinitionChanged.PackageIDs["example.com/test/pkg-b"]; ok {
+		t.Fatalf("pkg-b should not be marked as directly changed")
+	}
+	if _, ok := result.DefinitionChanged.PackageIDs["example.com/test/pkg-a"]; ok {
+		t.Fatalf("pkg-a should not be marked as directly changed")
+	}
+}
+
 // TestSubtractBatchCounts_ClampsAtZero verifies touched-minus-reopened accounting never goes negative.
 func TestSubtractBatchCounts_ClampsAtZero(t *testing.T) {
 	t.Parallel()
@@ -131,6 +177,127 @@ func testMaterializationBatches() (core.StructuralBatch, core.StructuralBatch) {
 		Blocks:   []core.Block{run, helper, thingPrior},
 		BlockDependencies: []core.DependencyEdge{
 			{FromID: run.ID, ToID: thingPrior.ID},
+		},
+	}
+	return observed, prior
+}
+
+// testTransitiveBlockDependencyMaterializationBatches returns one batch pair with a caller-of-caller chain.
+func testTransitiveBlockDependencyMaterializationBatches() (core.StructuralBatch, core.StructuralBatch) {
+	project := core.Project{
+		ID:        "project:example.com/test",
+		GoVersion: "1.26.0",
+		Docstring: "test project",
+	}
+	pkg := core.Package{
+		ID:        "example.com/test",
+		ParentID:  project.ID,
+		Docstring: "test package",
+	}
+	blockA := core.Block{
+		ID:       "example.com/test/A",
+		ParentID: pkg.ID,
+		Kind:     core.BlockKindFunc,
+		FilePath: "a.go",
+		Content:  "func A(){ B() }",
+	}
+	blockB := core.Block{
+		ID:       "example.com/test/B",
+		ParentID: pkg.ID,
+		Kind:     core.BlockKindFunc,
+		FilePath: "b.go",
+		Content:  "func B(){ C() }",
+	}
+	blockCCurrent := core.Block{
+		ID:       "example.com/test/C",
+		ParentID: pkg.ID,
+		Kind:     core.BlockKindFunc,
+		FilePath: "c.go",
+		Content:  "func C(){ println(\"new\") }",
+	}
+	blockCPrior := blockCCurrent
+	blockCPrior.Content = "func C(){ println(\"old\") }"
+	observed := core.StructuralBatch{
+		Projects: []core.Project{project},
+		Packages: []core.Package{pkg},
+		Blocks:   []core.Block{blockA, blockB, blockCCurrent},
+		ContainsEdges: []core.ContainsEdge{
+			{ParentID: project.ID, ChildID: pkg.ID},
+			{ParentID: pkg.ID, ChildID: blockA.ID},
+			{ParentID: pkg.ID, ChildID: blockB.ID},
+			{ParentID: pkg.ID, ChildID: blockCCurrent.ID},
+		},
+		BlockDependencies: []core.DependencyEdge{
+			{FromID: blockA.ID, ToID: blockB.ID},
+			{FromID: blockB.ID, ToID: blockCCurrent.ID},
+		},
+	}
+	prior := core.StructuralBatch{
+		Projects: []core.Project{project},
+		Packages: []core.Package{pkg},
+		Blocks:   []core.Block{blockA, blockB, blockCPrior},
+		ContainsEdges: []core.ContainsEdge{
+			{ParentID: project.ID, ChildID: pkg.ID},
+			{ParentID: pkg.ID, ChildID: blockA.ID},
+			{ParentID: pkg.ID, ChildID: blockB.ID},
+			{ParentID: pkg.ID, ChildID: blockCPrior.ID},
+		},
+		BlockDependencies: []core.DependencyEdge{
+			{FromID: blockA.ID, ToID: blockB.ID},
+			{FromID: blockB.ID, ToID: blockCPrior.ID},
+		},
+	}
+	return observed, prior
+}
+
+// testTransitivePackageDependencyMaterializationBatches returns one batch pair with a one-hop package dependency chain.
+func testTransitivePackageDependencyMaterializationBatches() (core.StructuralBatch, core.StructuralBatch) {
+	project := core.Project{
+		ID:        "project:example.com/test",
+		GoVersion: "1.26.0",
+		Docstring: "test project",
+	}
+	pkgA := core.Package{
+		ID:        "example.com/test/pkg-a",
+		ParentID:  project.ID,
+		Docstring: "pkg a",
+	}
+	pkgB := core.Package{
+		ID:        "example.com/test/pkg-b",
+		ParentID:  project.ID,
+		Docstring: "pkg b",
+	}
+	pkgCCurrent := core.Package{
+		ID:        "example.com/test/pkg-c",
+		ParentID:  project.ID,
+		Docstring: "pkg c current",
+	}
+	pkgCPrior := pkgCCurrent
+	pkgCPrior.Docstring = "pkg c prior"
+	observed := core.StructuralBatch{
+		Projects: []core.Project{project},
+		Packages: []core.Package{pkgA, pkgB, pkgCCurrent},
+		ContainsEdges: []core.ContainsEdge{
+			{ParentID: project.ID, ChildID: pkgA.ID},
+			{ParentID: project.ID, ChildID: pkgB.ID},
+			{ParentID: project.ID, ChildID: pkgCCurrent.ID},
+		},
+		PackageDependencies: []core.PackageDependencyEdge{
+			{FromID: pkgA.ID, ToID: pkgB.ID, ModuleVersion: "v1.0.0"},
+			{FromID: pkgB.ID, ToID: pkgCCurrent.ID, ModuleVersion: "v1.0.0"},
+		},
+	}
+	prior := core.StructuralBatch{
+		Projects: []core.Project{project},
+		Packages: []core.Package{pkgA, pkgB, pkgCPrior},
+		ContainsEdges: []core.ContainsEdge{
+			{ParentID: project.ID, ChildID: pkgA.ID},
+			{ParentID: project.ID, ChildID: pkgB.ID},
+			{ParentID: project.ID, ChildID: pkgCPrior.ID},
+		},
+		PackageDependencies: []core.PackageDependencyEdge{
+			{FromID: pkgA.ID, ToID: pkgB.ID, ModuleVersion: "v1.0.0"},
+			{FromID: pkgB.ID, ToID: pkgCPrior.ID, ModuleVersion: "v1.0.0"},
 		},
 	}
 	return observed, prior

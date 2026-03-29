@@ -39,6 +39,7 @@ type stubStorage struct {
 	queryResponseIndex    int
 	queryErr              error
 	lastQuery             string
+	queries               []string
 	lastVars              map[string]string
 	installErr            error
 	loadRepoMetadata      core.ArtifactMetadata
@@ -129,6 +130,7 @@ func (s *stubStorage) InstallSchema(_ context.Context) error {
 // Query records the query and returns the configured response.
 func (s *stubStorage) Query(_ context.Context, query string, vars map[string]string) ([]byte, error) {
 	s.lastQuery = query
+	s.queries = append(s.queries, query)
 	s.lastVars = vars
 	if s.queryErr != nil {
 		return nil, s.queryErr

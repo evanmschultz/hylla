@@ -11,6 +11,66 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
+// assignContainsMetadata fills source-owned logical containment slices on projects, packages, and blocks.
+func assignContainsMetadata(projects map[string]core.Project, packages map[string]core.Package, blocks map[string]core.Block, contains map[string]core.ContainsEdge) {
+	if len(contains) == 0 {
+		return
+	}
+	childrenByParent := make(map[string][]string)
+	for _, edge := range contains {
+		parentID := strings.TrimSpace(edge.ParentID)
+		childID := strings.TrimSpace(edge.ChildID)
+		if parentID == "" || childID == "" {
+			continue
+		}
+		childrenByParent[parentID] = append(childrenByParent[parentID], childID)
+	}
+	for id, project := range projects {
+		project.ContainsIDs = uniqueSortedStrings(childrenByParent[id])
+		projects[id] = project
+	}
+	for id, pkg := range packages {
+		pkg.ContainsIDs = uniqueSortedStrings(childrenByParent[id])
+		packages[id] = pkg
+	}
+	for id, block := range blocks {
+		block.ContainsIDs = uniqueSortedStrings(childrenByParent[id])
+		blocks[id] = block
+	}
+}
+
+// assignPackageDependencyMetadata fills package-level logical dependency slices and version maps.
+func assignPackageDependencyMetadata(packages map[string]core.Package, deps map[string]core.PackageDependencyEdge) {
+	if len(packages) == 0 {
+		return
+	}
+	depsBySource := make(map[string]map[string]string, len(packages))
+	for _, dep := range deps {
+		fromID := strings.TrimSpace(dep.FromID)
+		toID := strings.TrimSpace(dep.ToID)
+		if fromID == "" || toID == "" {
+			continue
+		}
+		if _, ok := packages[fromID]; !ok {
+			continue
+		}
+		if depsBySource[fromID] == nil {
+			depsBySource[fromID] = make(map[string]string)
+		}
+		depsBySource[fromID][toID] = strings.TrimSpace(dep.ModuleVersion)
+	}
+	for id, pkg := range packages {
+		versionMap := depsBySource[id]
+		pkg.DepsPackage = sortedStringMapKeys(versionMap)
+		if len(versionMap) == 0 {
+			pkg.DepsPackageVersions = nil
+		} else {
+			pkg.DepsPackageVersions = cloneStringMap(versionMap)
+		}
+		packages[id] = pkg
+	}
+}
+
 // assignDependencyMetadata fills dependency slices, relation maps, and version maps on blocks.
 func assignDependencyMetadata(
 	blocks map[string]core.Block,
@@ -39,6 +99,7 @@ func assignDependencyMetadata(
 
 	for id, block := range blocks {
 		block.DepsProject = sortedKeys(projectDeps[id])
+		block.DependsOnIDs = sortedKeys(projectDeps[id])
 		block.DependencyRelationsProject = normalizeRelationMap(projectRelations[id], projectDeps[id])
 		pkgID := blockPackages[id]
 		modulePath := packages[pkgID].ModulePath
@@ -105,6 +166,25 @@ func assignDependencyMetadata(
 		}
 		blocks[id] = block
 	}
+}
+
+// cloneStringMap returns a shallow copy of a string map.
+func cloneStringMap(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	cloned := make(map[string]string, len(values))
+	for key, value := range values {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		cloned[key] = strings.TrimSpace(value)
+	}
+	if len(cloned) == 0 {
+		return nil
+	}
+	return cloned
 }
 
 // assignSCCAndLevels computes SCC metadata and dependency levels for blocks.
@@ -372,6 +452,19 @@ func isStdlibImport(path string) bool {
 
 // sortedKeys returns a sorted slice of map keys.
 func sortedKeys(values map[string]struct{}) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// sortedStringMapKeys returns a sorted slice of string-map keys.
+func sortedStringMapKeys(values map[string]string) []string {
 	if len(values) == 0 {
 		return nil
 	}

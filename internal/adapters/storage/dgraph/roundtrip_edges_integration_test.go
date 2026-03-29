@@ -25,6 +25,7 @@ func TestStorage_WriteStructural_ResolvesOmittedStructuralEndpoints(t *testing.T
 	packageNewID := packageOldID + "/next"
 	blockFromOmittedParentID := packageOldID + "/newThing"
 	blockFromNewParentID := packageNewID + "/newThing"
+	blockFromOmittedBlockParentID := typeID + "/childValue"
 
 	batch := core.StructuralBatch{
 		Projects: []core.Project{{
@@ -97,12 +98,31 @@ func TestStorage_WriteStructural_ResolvesOmittedStructuralEndpoints(t *testing.T
 				Content:      "func NewChild() {}",
 				Docstring:    "NewChild docs.",
 			},
+			{
+				ID:           blockFromOmittedBlockParentID,
+				ParentID:     typeID,
+				SourceID:     "github.com/acme/source",
+				SourceKind:   core.SourceKindGitRepo,
+				ArtifactRef:  ref,
+				ArtifactKind: core.ArtifactKindGoModule,
+				Language:     core.LanguageGo,
+				CodeUnitKind: core.CodeUnitKindVariable,
+				Version:      core.VersionInterval{Start: 2, End: maxInt64Value},
+				Kind:         core.BlockKindVar,
+				Visibility:   core.VisibilityPrivate,
+				FilePath:     "pkg/new_child_value.go",
+				LatestCommit: "c2",
+				RunID:        "run-2",
+				Content:      "var childValue = 1",
+				Docstring:    "childValue docs.",
+			},
 		},
 		ContainsEdges: []core.ContainsEdge{
 			{ParentID: projectNewID, ChildID: packageOldID},
 			{ParentID: projectNewID, ChildID: packageNewID},
 			{ParentID: packageOldID, ChildID: blockFromOmittedParentID},
 			{ParentID: packageNewID, ChildID: blockFromNewParentID},
+			{ParentID: typeID, ChildID: blockFromOmittedBlockParentID},
 		},
 		BlockDependencies: []core.DependencyEdge{{
 			FromID: blockFromOmittedParentID,
@@ -144,6 +164,15 @@ func TestStorage_WriteStructural_ResolvesOmittedStructuralEndpoints(t *testing.T
 	}`, ref.String(), ref.Branch, blockFromNewParentID, ref.String(), ref.Branch, packageNewID))
 	if inBatchCount != 1 {
 		t.Fatalf("expected in-batch contains edge to remain intact, got %d", inBatchCount)
+	}
+
+	blockParentCount := queryCount(t, client, fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(eq(branch, %q) AND eq(id, %q) AND eq(version_start, 2)) {
+			count: count(~code.contains @filter(eq(artifact_ref, %q) AND eq(branch, %q) AND eq(id, %q) AND eq(version_start, 1)))
+		}
+	}`, ref.String(), ref.Branch, blockFromOmittedBlockParentID, ref.String(), ref.Branch, typeID))
+	if blockParentCount != 1 {
+		t.Fatalf("expected existing block parent to link to new child, got %d", blockParentCount)
 	}
 
 	depCount := queryCount(t, client, fmt.Sprintf(`{
@@ -205,11 +234,17 @@ func TestStorage_LoadOpenStructuralBatch_LoadsOpenRowsAndEdges(t *testing.T) {
 	if loaded.PackageDependencies[0].FromID != packageID || loaded.PackageDependencies[0].ToID != emptyPackageID {
 		t.Fatalf("package dependency = %+v, want %q -> %q", loaded.PackageDependencies[0], packageID, emptyPackageID)
 	}
+	if loaded.PackageDependencies[0].ModuleVersion != "v1.2.3" {
+		t.Fatalf("package dependency module version = %+v, want v1.2.3", loaded.PackageDependencies[0])
+	}
 	if len(loaded.BlockDependencies) != 1 {
 		t.Fatalf("block dependencies = %+v, want 1 outgoing edge", loaded.BlockDependencies)
 	}
 	if loaded.BlockDependencies[0].FromID != methodID || loaded.BlockDependencies[0].ToID != typeID {
 		t.Fatalf("block dependency = %+v, want %q -> %q", loaded.BlockDependencies[0], methodID, typeID)
+	}
+	if !loaded.BlockDependencies[0].Async || !loaded.BlockDependencies[0].Deferred || loaded.BlockDependencies[0].Line != 9 || loaded.BlockDependencies[0].Column != 3 {
+		t.Fatalf("block dependency facets = %+v, want async=true deferred=true line=9 column=3", loaded.BlockDependencies[0])
 	}
 	if len(loaded.DefinesValueEdges) != 1 {
 		t.Fatalf("defines_value_of edges = %+v, want 1 outgoing edge", loaded.DefinesValueEdges)

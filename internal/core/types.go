@@ -244,6 +244,7 @@ type Project struct {
 	LatestCommit           string          // LatestCommit records the most recent commit observed for this node UID.
 	CommitMembership       []string        // CommitMembership records the commits that still match this live row.
 	RunID                  string
+	ContainsIDs            []string // ContainsIDs lists stable child IDs owned by this project's contains edges.
 	GoVersion              string
 	Docstring              string // Docstring is the package-style comment for the project when available.
 }
@@ -272,7 +273,10 @@ type Package struct {
 	Internal               bool
 	IsTest                 bool
 	ModulePath             string
-	Docstring              string // Docstring is the package comment for this package.
+	ContainsIDs            []string          // ContainsIDs lists stable child IDs owned by this package's contains edges.
+	DepsPackage            []string          // DepsPackage lists direct package dependency IDs for logical traversal.
+	DepsPackageVersions    map[string]string // DepsPackageVersions maps package dependency ID to module version.
+	Docstring              string            // Docstring is the package comment for this package.
 }
 
 // Block carries structural data needed to persist a code block node.
@@ -299,6 +303,9 @@ type Block struct {
 	Visibility                    Visibility
 	FilePath                      string
 	ReceiverTypeID                string
+	ContainsIDs                   []string                        // ContainsIDs lists stable child IDs owned by this block's contains edges.
+	DependsOnIDs                  []string                        // DependsOnIDs lists stable block IDs owned by this block's structural depends_on edges.
+	DefinesValueOfID              string                          // DefinesValueOfID stores the logical type target for const/var declarations.
 	Internal                      bool                            // Internal reports whether the block lives under an internal package path.
 	SCCID                         string                          // SCCID groups blocks in the same strongly connected component.
 	SCCSize                       int                             // SCCSize reports the size of the strongly connected component.

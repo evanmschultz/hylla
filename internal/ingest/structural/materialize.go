@@ -55,9 +55,6 @@ type structuralBatchIndex struct {
 	ReverseDependsByTarget     map[string][]string
 	ReverseDefinesByTarget     map[string][]string
 	ReversePackageDepsByTarget map[string][]string
-	DependsBySource            map[string][]core.DependencyEdge
-	DefinesBySource            map[string][]string
-	PackageDepsBySource        map[string][]core.PackageDependencyEdge
 }
 
 // materializeBatch narrows the widened analysis batch down to rows that need new UIDs.
@@ -121,7 +118,7 @@ func materializeComparedBatch(observed core.StructuralBatch, prior core.Structur
 		}
 	}
 
-	propagateStructuralImpact(currentIndex, impactedBlocks, impactedPackages, impactedProjects)
+	propagateBoundedStructuralImpact(currentIndex, result.DefinitionChanged, impactedBlocks, impactedPackages, impactedProjects)
 	result.Persisted = filterStructuralBatch(observed, impactedBlocks, impactedPackages, impactedProjects)
 	result.MetadataOnly = metadataOnlyStructuralBatch(observed, result.Persisted)
 	return result
@@ -226,9 +223,6 @@ func newStructuralBatchIndex(batch core.StructuralBatch) structuralBatchIndex {
 		ReverseDependsByTarget:     make(map[string][]string),
 		ReverseDefinesByTarget:     make(map[string][]string),
 		ReversePackageDepsByTarget: make(map[string][]string),
-		DependsBySource:            make(map[string][]core.DependencyEdge),
-		DefinesBySource:            make(map[string][]string),
-		PackageDepsBySource:        make(map[string][]core.PackageDependencyEdge),
 	}
 	for _, block := range batch.Blocks {
 		index.Blocks[block.ID] = block
@@ -240,39 +234,36 @@ func newStructuralBatchIndex(batch core.StructuralBatch) structuralBatchIndex {
 		index.Projects[project.ID] = project
 	}
 	for _, edge := range batch.ContainsEdges {
-		parentID := strings.TrimSpace(edge.ParentID)
 		childID := strings.TrimSpace(edge.ChildID)
-		if parentID == "" || childID == "" {
+		parentID := strings.TrimSpace(edge.ParentID)
+		if childID == "" || parentID == "" {
 			continue
 		}
 		index.ParentsByChild[childID] = append(index.ParentsByChild[childID], parentID)
 	}
 	for _, dep := range batch.BlockDependencies {
-		fromID := strings.TrimSpace(dep.FromID)
-		toID := strings.TrimSpace(dep.ToID)
-		if fromID == "" || toID == "" {
+		sourceID := strings.TrimSpace(dep.FromID)
+		targetID := strings.TrimSpace(dep.ToID)
+		if sourceID == "" || targetID == "" {
 			continue
 		}
-		index.DependsBySource[fromID] = append(index.DependsBySource[fromID], dep)
-		index.ReverseDependsByTarget[toID] = append(index.ReverseDependsByTarget[toID], fromID)
+		index.ReverseDependsByTarget[targetID] = append(index.ReverseDependsByTarget[targetID], sourceID)
 	}
 	for _, edge := range batch.DefinesValueEdges {
-		fromID := strings.TrimSpace(edge.FromID)
-		toID := strings.TrimSpace(edge.ToID)
-		if fromID == "" || toID == "" {
+		sourceID := strings.TrimSpace(edge.FromID)
+		targetID := strings.TrimSpace(edge.ToID)
+		if sourceID == "" || targetID == "" {
 			continue
 		}
-		index.DefinesBySource[fromID] = append(index.DefinesBySource[fromID], toID)
-		index.ReverseDefinesByTarget[toID] = append(index.ReverseDefinesByTarget[toID], fromID)
+		index.ReverseDefinesByTarget[targetID] = append(index.ReverseDefinesByTarget[targetID], sourceID)
 	}
 	for _, dep := range batch.PackageDependencies {
-		fromID := strings.TrimSpace(dep.FromID)
-		toID := strings.TrimSpace(dep.ToID)
-		if fromID == "" || toID == "" {
+		sourceID := strings.TrimSpace(dep.FromID)
+		targetID := strings.TrimSpace(dep.ToID)
+		if sourceID == "" || targetID == "" {
 			continue
 		}
-		index.PackageDepsBySource[fromID] = append(index.PackageDepsBySource[fromID], dep)
-		index.ReversePackageDepsByTarget[toID] = append(index.ReversePackageDepsByTarget[toID], fromID)
+		index.ReversePackageDepsByTarget[targetID] = append(index.ReversePackageDepsByTarget[targetID], sourceID)
 	}
 	for childID, parents := range index.ParentsByChild {
 		index.ParentsByChild[childID] = uniqueSortedStrings(parents)
@@ -304,29 +295,28 @@ func projectDefinitionEqual(current core.Project, prior core.Project) bool {
 	return reflect.DeepEqual(normalizeComparableProject(current), normalizeComparableProject(prior))
 }
 
-// propagateStructuralImpact marks parents and reverse dependents that need new rows because their edge targets changed UID.
-func propagateStructuralImpact(index structuralBatchIndex, impactedBlocks map[string]struct{}, impactedPackages map[string]struct{}, impactedProjects map[string]struct{}) {
+// propagateBoundedStructuralImpact widens direct definition changes to one-hop owners plus container chains.
+func propagateBoundedStructuralImpact(index structuralBatchIndex, changes structuralChangeSet, impactedBlocks map[string]struct{}, impactedPackages map[string]struct{}, impactedProjects map[string]struct{}) {
+	for targetID := range changes.BlockIDs {
+		for _, sourceID := range index.ReverseDependsByTarget[targetID] {
+			addImpactID(sourceID, index, impactedBlocks, impactedPackages, impactedProjects)
+		}
+		for _, sourceID := range index.ReverseDefinesByTarget[targetID] {
+			addImpactID(sourceID, index, impactedBlocks, impactedPackages, impactedProjects)
+		}
+	}
+	for targetID := range changes.PackageIDs {
+		for _, sourceID := range index.ReversePackageDepsByTarget[targetID] {
+			addImpactID(sourceID, index, impactedBlocks, impactedPackages, impactedProjects)
+		}
+	}
+	propagateContainerImpact(index, impactedBlocks, impactedPackages, impactedProjects)
+}
+
+// propagateContainerImpact reopens the direct container chain for impacted blocks and packages.
+func propagateContainerImpact(index structuralBatchIndex, impactedBlocks map[string]struct{}, impactedPackages map[string]struct{}, impactedProjects map[string]struct{}) {
 	for changed := true; changed; {
 		changed = false
-		for targetID := range impactedBlocks {
-			for _, sourceID := range index.ReverseDependsByTarget[targetID] {
-				if addImpactID(sourceID, index, impactedBlocks, impactedPackages, impactedProjects) {
-					changed = true
-				}
-			}
-			for _, sourceID := range index.ReverseDefinesByTarget[targetID] {
-				if addImpactID(sourceID, index, impactedBlocks, impactedPackages, impactedProjects) {
-					changed = true
-				}
-			}
-		}
-		for targetID := range impactedPackages {
-			for _, sourceID := range index.ReversePackageDepsByTarget[targetID] {
-				if addImpactID(sourceID, index, impactedBlocks, impactedPackages, impactedProjects) {
-					changed = true
-				}
-			}
-		}
 		for childID := range impactedBlocks {
 			for _, parentID := range index.ParentsByChild[childID] {
 				if addImpactID(parentID, index, impactedBlocks, impactedPackages, impactedProjects) {
@@ -512,13 +502,14 @@ func normalizeComparableProject(project core.Project) comparableProject {
 
 // normalizeComparablePackage produces a package compare payload with canonical ordering.
 func normalizeComparablePackage(pkg core.Package, index structuralBatchIndex) comparablePackage {
+	_ = index
 	return comparablePackage{
 		ParentID:    strings.TrimSpace(pkg.ParentID),
 		Build:       normalizeBuildLabels(pkg.Build),
 		Internal:    pkg.Internal,
 		IsTest:      pkg.IsTest,
 		Docstring:   strings.TrimSpace(pkg.Docstring),
-		PackageDeps: packageDependencyKeys(index.PackageDepsBySource[pkg.ID]),
+		PackageDeps: packageDependencyKeys(pkg.DepsPackage, pkg.DepsPackageVersions),
 	}
 }
 
@@ -548,17 +539,18 @@ func normalizeBuildLabels(build core.BuildLabels) core.BuildLabels {
 	}
 }
 
-// packageDependencyKeys renders package dependency edges into a stable comparable key list.
-func packageDependencyKeys(edges []core.PackageDependencyEdge) []string {
-	if len(edges) == 0 {
+// packageDependencyKeys renders package dependency metadata into a stable comparable key list.
+func packageDependencyKeys(ids []string, versions map[string]string) []string {
+	if len(ids) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(edges))
-	for _, edge := range edges {
-		if strings.TrimSpace(edge.ToID) == "" {
+	keys := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
 			continue
 		}
-		keys = append(keys, strings.TrimSpace(edge.ToID)+"|"+strings.TrimSpace(edge.ModuleVersion))
+		keys = append(keys, id+"|"+strings.TrimSpace(versions[id]))
 	}
 	return uniqueSortedStrings(keys)
 }

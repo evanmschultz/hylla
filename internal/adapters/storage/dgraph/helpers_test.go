@@ -183,7 +183,7 @@ func TestEnrichmentHelperFunctions(t *testing.T) {
 	}
 
 	blockRaw := []byte(`{"nodes":[{"id":"block","block_kind":"func","parent_id":"pkg","receiver_type_id":"recv","scc_id":"scc","level":2,"content":"func Block() {}","docstring":"block docs","external_docs":"{\"dep\":\"docs\"}","deps_project":["project/block"],"dependency_relations_stdlib":"{\"fmt\":[\"calls\"]}","dependency_relations_third_party":"{\"github.com/acme/lib\":[\"calls\"]}","code.contains":[{"id":"child-a"},{"id":"child-b"}]}]}`)
-	blockInputs, err := decodeBlockInputs(blockRaw, 11)
+	blockInputs, err := decodeBlockInputs(blockRaw, 11, map[string][]string{"block": {"child-a", "child-b"}})
 	if err != nil {
 		t.Fatalf("decodeBlockInputs: %v", err)
 	}
@@ -191,12 +191,12 @@ func TestEnrichmentHelperFunctions(t *testing.T) {
 	if block.ID != "block" || block.VersionStart != 11 || len(block.ChildIDs) != 2 || len(block.ExternalDocs) != 1 || len(block.DepsStdlib) != 1 || len(block.DepsThirdParty) != 1 {
 		t.Fatalf("decodeBlockInputs() = %#v", block)
 	}
-	if _, err := decodeBlockInputs([]byte(`{"nodes":[{"id":"block","external_docs":"{"}]}`), 1); err == nil {
+	if _, err := decodeBlockInputs([]byte(`{"nodes":[{"id":"block","external_docs":"{"}]}`), 1, nil); err == nil {
 		t.Fatalf("expected decodeBlockInputs external_docs error")
 	}
 
 	containerRaw := []byte(`{"nodes":[{"id":"pkg","parent_id":"project","docstring":"pkg docs","code.contains":[{"id":"child"}]}]}`)
-	containerInputs, err := decodeContainerInputs(containerRaw, 5, core.EnrichmentNodePackage)
+	containerInputs, err := decodeContainerInputs(containerRaw, 5, core.EnrichmentNodePackage, map[string][]string{"pkg": {"child"}})
 	if err != nil {
 		t.Fatalf("decodeContainerInputs: %v", err)
 	}

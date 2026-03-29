@@ -614,6 +614,7 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 			id
 			node_domain
 			parent_id
+			contains_ids
 			internal
 			is_test
 			version_start
@@ -648,10 +649,14 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 			scc_size
 			level
 			receiver_type_id
+			depends_on_ids
+			defines_value_of_id
 			import_aliases
 			deps_project
+			deps_package
 			deps_third_party
 			deps_stdlib
+			deps_package_versions
 			deps_third_party_versions
 			deps_stdlib_versions
 			dependency_relations_project
@@ -700,6 +705,7 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 		ID                         string    `json:"id"`
 		NodeDomain                 string    `json:"node_domain"`
 		ParentID                   string    `json:"parent_id"`
+		ContainsIDs                []string  `json:"contains_ids"`
 		Internal                   bool      `json:"internal"`
 		IsTest                     bool      `json:"is_test"`
 		VersionStart               int64     `json:"version_start"`
@@ -734,10 +740,14 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 		SCCSize                    int       `json:"scc_size"`
 		Level                      int       `json:"level"`
 		ReceiverTypeID             string    `json:"receiver_type_id"`
+		DependsOnIDs               []string  `json:"depends_on_ids"`
+		DefinesValueOfID           string    `json:"defines_value_of_id"`
 		ImportAliases              string    `json:"import_aliases"`
 		DepsProject                []string  `json:"deps_project"`
+		DepsPackage                []string  `json:"deps_package"`
 		DepsThirdParty             []string  `json:"deps_third_party"`
 		DepsStdlib                 []string  `json:"deps_stdlib"`
+		DepsPackageVersions        string    `json:"deps_package_versions"`
 		DepsThirdPartyVersions     string    `json:"deps_third_party_versions"`
 		DepsStdlibVersions         string    `json:"deps_stdlib_versions"`
 		DependencyRelationsProject string    `json:"dependency_relations_project"`
@@ -800,6 +810,7 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 		writeString(builder, subject, "id", node.ID)
 		writeString(builder, subject, "node_domain", node.NodeDomain)
 		writeString(builder, subject, "parent_id", node.ParentID)
+		writeStrings(builder, subject, "contains_ids", node.ContainsIDs)
 		writeBool(builder, subject, "internal", node.Internal)
 		writeBool(builder, subject, "is_test", node.IsTest)
 		writeInt(builder, subject, "version_start", node.VersionStart)
@@ -840,10 +851,14 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 		writeInt(builder, subject, "scc_size", int64(node.SCCSize))
 		writeInt(builder, subject, "level", int64(node.Level))
 		writeString(builder, subject, "receiver_type_id", node.ReceiverTypeID)
+		writeStrings(builder, subject, "depends_on_ids", node.DependsOnIDs)
+		writeString(builder, subject, "defines_value_of_id", node.DefinesValueOfID)
 		writeString(builder, subject, "import_aliases", node.ImportAliases)
 		writeStrings(builder, subject, "deps_project", node.DepsProject)
+		writeStrings(builder, subject, "deps_package", node.DepsPackage)
 		writeStrings(builder, subject, "deps_third_party", node.DepsThirdParty)
 		writeStrings(builder, subject, "deps_stdlib", node.DepsStdlib)
+		writeString(builder, subject, "deps_package_versions", node.DepsPackageVersions)
 		writeString(builder, subject, "deps_third_party_versions", node.DepsThirdPartyVersions)
 		writeString(builder, subject, "deps_stdlib_versions", node.DepsStdlibVersions)
 		writeString(builder, subject, "dependency_relations_project", node.DependencyRelationsProject)
