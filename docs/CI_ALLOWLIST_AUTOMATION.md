@@ -106,6 +106,20 @@ Codex in GitHub Actions:
 5) **Notify**
    - Post a summary to the release notes with added/removed models and links.
 
+## Hosted CI Boundary
+
+The default GitHub-hosted `ci` workflow must stay deterministic:
+
+- no live LLM/provider calls
+- no Ollama daemon dependency
+- no `ollama signin` dependency
+- no requirement for a developer-local `.hylla/config.toml`
+
+`just check-ci` is the hosted-runner gate. Live provider coverage belongs in:
+
+- local `just check-llm` runs
+- future nightly/manual self-hosted workflows for Ollama-backed checks
+
 ## Why evidence-first is required
 
 Provider model lists do **not** indicate structured-output capability. A model

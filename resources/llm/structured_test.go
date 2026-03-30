@@ -2,6 +2,8 @@
 package llm
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -86,7 +88,7 @@ func TestLoadStructuredModelAllowlist_IncludesOllamaLocalAndCloudTags(t *testing
 	}
 }
 
-// TestLoadStructuredModelAllowlist_IncludesDocumentedSummaryDefaults verifies the committed config defaults remain allowlisted.
+// TestLoadStructuredModelAllowlist_IncludesDocumentedSummaryDefaults verifies the example config defaults remain allowlisted and also checks the local config when present.
 func TestLoadStructuredModelAllowlist_IncludesDocumentedSummaryDefaults(t *testing.T) {
 	t.Parallel()
 	allowlist, err := LoadStructuredModelAllowlist()
@@ -94,10 +96,15 @@ func TestLoadStructuredModelAllowlist_IncludesDocumentedSummaryDefaults(t *testi
 		t.Fatalf("load allowlist: %v", err)
 	}
 
-	for _, path := range []string{
-		filepath.Join("..", "..", ".hylla", "config.toml"),
-		filepath.Join("..", "..", ".hylla", "config.example.toml"),
-	} {
+	paths := []string{filepath.Join("..", "..", ".hylla", "config.example.toml")}
+	localConfigPath := filepath.Join("..", "..", ".hylla", "config.toml")
+	if _, err := os.Stat(localConfigPath); err == nil {
+		paths = append(paths, localConfigPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat %s: %v", localConfigPath, err)
+	}
+
+	for _, path := range paths {
 		config := loadStructuredModelTestConfig(t, path)
 		providerType := providerTypeForStructuredModelTest(t, config.Enrichment.ProviderRef, config.Providers)
 		if _, ok := MatchStructuredModel(providerType, config.Enrichment.Model, allowlist); !ok {
@@ -180,6 +187,7 @@ type structuredModelTestConfig struct {
 	Providers structuredModelProviders `toml:"providers"`
 }
 
+// loadStructuredModelTestConfig decodes a Hylla TOML config for allowlist parity assertions.
 func loadStructuredModelTestConfig(t *testing.T, path string) structuredModelTestConfig {
 	t.Helper()
 	var config structuredModelTestConfig
@@ -189,6 +197,7 @@ func loadStructuredModelTestConfig(t *testing.T, path string) structuredModelTes
 	return config
 }
 
+// providerTypeForStructuredModelTest resolves the configured provider reference to its structured-output provider type.
 func providerTypeForStructuredModelTest(t *testing.T, providerRef string, providers structuredModelProviders) string {
 	t.Helper()
 	switch providerRef {

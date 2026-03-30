@@ -276,7 +276,9 @@ check:
     just test-multimodule
     just check-core
 
-# Run the complete CI check suite when linting is provided separately by the workflow.
+# Run the complete hosted-CI check suite without live LLM/provider auth requirements.
+# GitHub-hosted runners should stay deterministic and must not rely on Ollama,
+# `ollama signin`, or HYLLA_LLM_LIVE.
 check-ci:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -311,8 +313,9 @@ check-ci:
     just check-core-ci
 
 # Run the complete check suite with live LLM tests enabled.
-
 # Runs deterministic checks first, then live tests tagged with `llm_live`.
+# Use this locally or on a self-hosted runner that has the required provider
+# auth and runtime services available.
 check-llm:
     #!/usr/bin/env bash
     set -euo pipefail
