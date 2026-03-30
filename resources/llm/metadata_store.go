@@ -316,7 +316,13 @@ func (s *MetadataStore) reload(ctx context.Context, opts MetadataStoreOptions) (
 		state = metadataCacheState{}
 	}
 	embeddedSnapshot, embeddedState, embeddedErr := s.embeddedSnapshot()
-	if snapshot.SourceKind == "" {
+	if state.SourceKind == "embedded" || snapshot.SourceKind == "embedded" {
+		// Cached embedded snapshots are only a persistence copy of a previous build's
+		// embedded catalog. Always prefer the current process's embedded metadata so
+		// restarts pick up newly built catalogs without manual cache deletion.
+		snapshot = embeddedSnapshot
+		state = embeddedState
+	} else if snapshot.SourceKind == "" {
 		snapshot = embeddedSnapshot
 		state = embeddedState
 	}

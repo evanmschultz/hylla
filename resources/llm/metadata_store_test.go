@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -144,6 +145,96 @@ func TestMetadataStore_NeedsRefresh_HonorsTTLForEmbeddedAndCacheSnapshots(t *tes
 	}
 	if !store.needsRefresh(MetadataStoreOptions{Enabled: true, RefreshTTL: 12 * time.Hour}, staleState) {
 		t.Fatalf("expected stale cached snapshot to refresh after TTL")
+	}
+}
+
+// TestMetadataStore_Reload_PrefersCurrentEmbeddedOverCachedEmbedded verifies restarts replace stale cached embedded metadata with the current embedded catalog.
+func TestMetadataStore_Reload_PrefersCurrentEmbeddedOverCachedEmbedded(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := t.TempDir()
+	store := NewMetadataStore(MetadataStoreOptions{})
+	if err := store.ApplyOptions(MetadataStoreOptions{
+		Enabled:  false,
+		CacheDir: cacheDir,
+	}); err != nil {
+		t.Fatalf("ApplyOptions: %v", err)
+	}
+
+	staleStructured := StructuredModelAllowlist{
+		Models: []StructuredModel{
+			{
+				ProviderType:  "openai",
+				ModelID:       "stale-embedded-model",
+				Mode:          "json_schema",
+				ContextWindow: 1024,
+			},
+		},
+	}
+	stalePricing := ModelPricingCatalog{
+		SchemaVersion: 1,
+		Currency:      "USD",
+		Entries: []ModelPricingEntry{
+			{
+				ProviderType: "openai",
+				Operation:    string(PricingOperationCompletion),
+				ModelID:      "stale-embedded-model",
+				PricingMode:  PricingModeStatic,
+				RatesPerMillion: &ModelPricingRatesPerMillion{
+					Input:  1,
+					Output: 1,
+				},
+			},
+		},
+	}
+	staleLoadedAt := time.Now().Add(-24 * time.Hour).UTC()
+	if err := writeJSONFile(filepath.Join(cacheDir, metadataStateFileName), metadataCacheState{
+		SchemaVersion: 1,
+		LoadedAt:      staleLoadedAt,
+		SourceKind:    "embedded",
+	}); err != nil {
+		t.Fatalf("write metadata cache state: %v", err)
+	}
+	if err := writeJSONFile(filepath.Join(cacheDir, metadataStructuredFileName), staleStructured); err != nil {
+		t.Fatalf("write stale structured cache: %v", err)
+	}
+	if err := writeJSONFile(filepath.Join(cacheDir, metadataPricingFileName), stalePricing); err != nil {
+		t.Fatalf("write stale pricing cache: %v", err)
+	}
+
+	snapshot, state, err := store.reload(context.Background(), store.options())
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if state.SourceKind != "embedded" {
+		t.Fatalf("state source_kind = %q, want embedded", state.SourceKind)
+	}
+	if _, ok := MatchStructuredModel("openai", "stale-embedded-model", snapshot.Structured); ok {
+		t.Fatalf("expected reload to replace stale cached embedded structured metadata")
+	}
+	if _, ok := MatchModelPricing("openai", string(PricingOperationCompletion), "stale-embedded-model", snapshot.Pricing); ok {
+		t.Fatalf("expected reload to replace stale cached embedded pricing metadata")
+	}
+
+	cachedStructured, err := readCachedStructuredModelAllowlist(cacheDir)
+	if err != nil {
+		t.Fatalf("readCachedStructuredModelAllowlist: %v", err)
+	}
+	if len(cachedStructured.Models) == 0 {
+		t.Fatalf("expected rewritten structured cache to contain embedded models")
+	}
+	if _, ok := MatchStructuredModel("openai", "stale-embedded-model", cachedStructured); ok {
+		t.Fatalf("expected rewritten structured cache to discard stale embedded model")
+	}
+	cachedPricing, err := readCachedModelPricingCatalog(cacheDir)
+	if err != nil {
+		t.Fatalf("readCachedModelPricingCatalog: %v", err)
+	}
+	if len(cachedPricing.Entries) == 0 {
+		t.Fatalf("expected rewritten pricing cache to contain embedded pricing entries")
+	}
+	if _, ok := MatchModelPricing("openai", string(PricingOperationCompletion), "stale-embedded-model", cachedPricing); ok {
+		t.Fatalf("expected rewritten pricing cache to discard stale embedded model pricing")
 	}
 }
 
