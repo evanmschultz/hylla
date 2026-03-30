@@ -57,7 +57,7 @@ Status: Complete (2025-12-29)
 -   [x] Phase 3D — Provider adapters: Fantasy-based providers with structured outputs + embeddings; composite adapter supports split summary/embedding providers. (Superseded by Phase 5B cleanup removing SDK-only paths.)
 -   [x] Phase 3E — Prompt templates: **write templates now** as human-readable, dev-editable files under `resources/prompts/blocks/<block_kind>.tmpl` (one per `block_kind`); embed via `go:embed` and use string interpolation with strict validation (missing/extra fields, parse errors) and clear, actionable errors when the template format is invalid.
 -   [x] Phase 3F — Integration tests (no mocks): real Dgraph + real provider when env-gated keys are present; otherwise skip. Include crash/resume tests for ledger state.
--   [x] Phase 3G — Minimal fixture repo: external GitHub fixture repos (cloned into `.test-fixtures/` via Justfile) with a few commits to exercise structural failure gating and ledger resume.
+-   [x] Phase 3G — Minimal fixture repo: external GitHub fixture repos (cloned into `.test-fixtures/` by tracked verification targets) with a few commits to exercise structural failure gating and ledger resume.
 -   [x] Activation metadata updates (repo snapshots/commit index) remain in Phase 4; Phase 3 must not advance repo.Metadata snapshots.
 
 ### Phase 3 Checklist (implementation order)
@@ -83,7 +83,7 @@ Status: Complete (2025-12-29)
 
 -   [x] Expand external fixture repos under `.test-fixtures/` (GitHub) to cover renames/build tags/std+3p deps, version tags, and multi-commit diffs.
 -   [x] Integration suites (no mocks): storage, diff parity, LSP resolution, ingest E2E, enrichment sequencing; optional real LLM gated by env.
--   [x] `just check`/`just coverage`; docs for running real-LLM tests.
+-   [x] `mage check` plus coverage enforcement; docs for running real-LLM tests.
 
 ## Phase 5B — Provider Compatibility (Parallel Track)
 
@@ -270,7 +270,7 @@ Status: Complete (2026-01-31)
 
 -   [ ] Add GitHub Actions workflows that validate real LLM calls across a
       provider matrix (providers selected by us).
--   [ ] Run `just check-llm` against:
+-   [ ] Run `mage checkLive` against:
       - Together.ai for embeddings + summaries (baseline path).
       - Additional providers as we choose (OpenAI, OpenRouter, Anthropic, etc.).
 -   [ ] Add a committed CI config (e.g., `hylla.ci.toml`) that uses **cheap**
@@ -285,10 +285,10 @@ Status: Complete (2026-01-31)
 -   [ ] LLM CI results should be **required checks** before merge for trusted
       branches; for fork PRs, run a reduced non-secret check and require
       maintainers to re-run LLM checks before merge.
--   [ ] CI optimization: avoid full `just check` on doc-only changes.
-      - Use workflow `paths` filters to skip CI for docs-only changes.
+-   [ ] CI optimization: avoid full `mage check` on doc-only changes.
+      - Keep the workflow itself always on; use an in-workflow change detector and job-level `if:` conditions for heavier lanes.
       - Add an in-job change detector to run:
-        - full `just check` if Go/code/config/schema changed
+        - full `mage check` if Go/code/config/schema changed
         - docs-only lint/link checks if only markdown/docs changed
         - CI/YAML lint if only workflow/config files changed
       - Allow manual override (label or workflow_dispatch) to force full checks.

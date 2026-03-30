@@ -205,7 +205,7 @@ Graph nav requirements:
 
 Refs requirements:
 - Verify inbound and outbound refs for representative packages and blocks.
-- Verify that refs point to the correct provider artifact, not just the correct source repo.
+- Verify that refs point to the correct provider artifact, not merely the correct source repo.
 - Verify that refs remain correct across version and branch transitions.
 
 Code block parsing requirements:

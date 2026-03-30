@@ -54,8 +54,8 @@ Notes:
 - [ ] Add release workflow (tag → artifacts → checksums).
 - [ ] Add Brew tap + other package manager updates (Phase 7B plan).
 - [ ] Add changelog or release notes template.
-- [ ] Validate `just check` is the required status check.
-- [ ] Verify `check-llm` is opt-in and not a required check.
+- [ ] Validate `mage check` is the required deterministic status check.
+- [ ] Verify live LLM checks stay conditional on relevant changed files and are not blanket-required for every PR.
 
 ## Fixture Repo Workflow (Planned)
 

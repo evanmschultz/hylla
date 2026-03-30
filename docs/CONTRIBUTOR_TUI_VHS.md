@@ -17,21 +17,25 @@ Do not put test logic in `.tmp/`. `.tmp/` is only for generated artifacts.
 
 - `vhs` installed and available on `PATH`.
 - Docker running (required for `TestTUIVHS_RuntimeCoverage`).
-- Go toolchain matching the repo (`go 1.25+`).
+- Go toolchain matching the repo (`go 1.26+`).
 
 ## Recipes
 
 Run all VHS scenarios:
 
 ```bash
-just tui-vhs .tmp/vhs-artifacts
+mage ui:vhs
 ```
 
 Run a specific VHS scenario:
 
 ```bash
-just tui-vhs .tmp/vhs-artifacts TestTUIVHS_MenuCoverage
-just tui-vhs .tmp/vhs-artifacts TestTUIVHS_RuntimeCoverage
+HYLLA_TUI_VHS_ARTIFACT_DIR=.tmp/vhs-artifacts \
+HYLLA_TUI_VHS_RUN=TestTUIVHS_MenuCoverage \
+mage ui:vhs
+HYLLA_TUI_VHS_ARTIFACT_DIR=.tmp/vhs-artifacts \
+HYLLA_TUI_VHS_RUN=TestTUIVHS_RuntimeCoverage \
+mage ui:vhs
 ```
 
 Equivalent direct `go test` command:
@@ -81,4 +85,4 @@ Each subdirectory contains:
   - Verify Docker daemon is running and accessible from your shell.
 - Missing screenshots:
   - Inspect `<artifact_dir>/<scenario>/work/` and `<artifact_dir>/<scenario>/shots/`.
-  - Re-run just one scenario with `just tui-vhs ... TestTUIVHS_<Name>`.
+  - Re-run one scenario with `HYLLA_TUI_VHS_RUN=TestTUIVHS_<Name> mage ui:vhs`.

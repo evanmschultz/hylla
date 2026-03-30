@@ -255,8 +255,11 @@ func TestDiscoverFixtureModulePaths_MissingRepo_ReturnsError(t *testing.T) {
 func TestRepoRoot_FromNestedDirectory_ReturnsNearestHyllaRoot(t *testing.T) {
 	root := t.TempDir()
 	writeFixtureGoMod(t, filepath.Join(root, "go.mod"), "example.com/test")
-	if err := os.WriteFile(filepath.Join(root, "Justfile"), []byte("test:\n\t@true\n"), 0o644); err != nil {
-		t.Fatalf("write Justfile: %v", err)
+	if err := os.MkdirAll(filepath.Join(root, "magefiles"), 0o755); err != nil {
+		t.Fatalf("mkdir magefiles: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "magefiles", "magefile.go"), []byte("//go:build mage\n\npackage main\n"), 0o644); err != nil {
+		t.Fatalf("write magefile: %v", err)
 	}
 	nested := filepath.Join(root, "nested", "deeper")
 	if err := os.MkdirAll(nested, 0o755); err != nil {

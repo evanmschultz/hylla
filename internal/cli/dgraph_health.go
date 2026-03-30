@@ -33,7 +33,7 @@ type dgraphUnavailableError struct {
 // Error formats the dgraphUnavailableError for users.
 func (e *dgraphUnavailableError) Error() string {
 	return fmt.Sprintf(
-		"dgraph is not reachable at %s. Start one in the interactive menu (hylla → Start Dgraph), with `hylla inspect --dgraph-start`, `hylla mcp --dgraph-start`, or `just dgraph-start`",
+		"dgraph is not reachable at %s. Start one in the interactive menu (hylla → Start Dgraph), with `hylla inspect --dgraph-start`, `hylla mcp --dgraph-start`, or by running `mage run`/`mage dev` from the tracked checkout",
 		e.addr,
 	)
 }

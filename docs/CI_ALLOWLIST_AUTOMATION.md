@@ -108,16 +108,24 @@ Codex in GitHub Actions:
 
 ## Hosted CI Boundary
 
-The default GitHub-hosted `ci` workflow must stay deterministic:
+The default GitHub-hosted `ci` workflow must keep one always-on deterministic
+gate and may add conditional hosted live coverage only when relevant files
+changed:
 
-- no live LLM/provider calls
+- deterministic `mage check` is always on
+- hosted live provider/MCP checks run only when the changed-file detector says
+  the LLM-sensitive surface changed
 - no Ollama daemon dependency
 - no `ollama signin` dependency
 - no requirement for a developer-local `.hylla/config.toml`
+- no workflow-level path gating for required checks; use a detector job plus
+  job-level `if:` conditions instead
 
-`just check-ci` is the hosted-runner gate. Live provider coverage belongs in:
+`mage check` is the hosted-runner gate. Live provider coverage belongs in:
 
-- local `just check-llm` runs
+- conditional GitHub-hosted jobs that use a CI-owned config + GitHub Secrets for
+  provider-backed PR coverage
+- local `mage checkLive` runs
 - future nightly/manual self-hosted workflows for Ollama-backed checks
 
 ## Why evidence-first is required

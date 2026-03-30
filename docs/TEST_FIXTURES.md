@@ -35,97 +35,100 @@ artifacts/modules:
 ## Initial setup (one-time)
 
 1) Create the GitHub repos (public): `hylla-fixture-go` and `hylla-fixture-go-2`.
-2) Initialize it locally and push the fixture history.
-3) Update `FIXTURE_GO_REPO` / `FIXTURE_GO2_REPO` in `Justfile` if the URLs change.
+2) Initialize them locally and push the fixture history.
+3) Update the fixture repo constants in `magefiles/magefile.go` if the URLs change.
 
-## Clone fixtures locally
+## Hydrate fixtures locally
 
 ```
-just clone-test-repos
+mage check
+mage checkPkg ./internal/core
 ```
 
-Fixtures are cloned into `.test-fixtures/` and will not affect the main repo's Git status.
-The clone step also prefetches fixture dependencies for every discovered module
-root so real third-party imports resolve without extra manual setup.
+Mage-backed inspection and verification hydrate `.test-fixtures/`
+automatically and keep those clones out of the main repo's Git status. The same
+setup also prefetches fixture dependencies for every discovered module root so
+real third-party imports resolve without extra manual setup.
 
 ## Prefetch fixture dependencies
 
-```
-just fixture-deps hylla-fixture-go
-just fixture-deps hylla-fixture-go-2
-just fixture-deps-all
-```
-
-Use this after updating fixture dependencies.
+There is no separate public fixture-prefetch target anymore. `mage check`,
+`mage checkPkg`, and `mage inspect` prefetch fixture dependencies as part of
+their normal setup.
 
 ## Update fixture content
 
 ```
-just fixture-commit hylla-fixture-go "feat: add rename case"
-just fixture-push hylla-fixture-go
-just fixture-commit hylla-fixture-go-2 "feat: add ping fixture"
-just fixture-push hylla-fixture-go-2
+git -C .test-fixtures/hylla-fixture-go commit -am "feat: add rename case"
+git -C .test-fixtures/hylla-fixture-go push
+git -C .test-fixtures/hylla-fixture-go-2 commit -am "feat: add ping fixture"
+git -C .test-fixtures/hylla-fixture-go-2 push
 ```
 
 ## Run fixture tests
 
 ```
-just fixture-test hylla-fixture-go
-just fixture-test hylla-fixture-go-2
-just fixture-test-all
-just test-multimodule
+mage check
+mage checkPkg ./internal/ingest/structural
 ```
 
-`fixture-test` and `fixture-deps` are module-aware. They enumerate every
-`go.mod` root in the fixture repo and run `go list` / `go test` from each
-module root with `GOWORK=off`, so sibling-module correctness does not rely on a
-single repo-root workspace invocation.
+Mage fixture setup is module-aware. It enumerates every `go.mod` root in the
+fixture repo and runs dependency/test work from each module root with
+`GOWORK=off`, so sibling-module correctness does not rely on a single repo-root
+workspace invocation.
 
-Use `just fixture-verify-layout` to fail fast when the canonical fixture module
-layout changes but the Hylla harness/docs have not been updated.
+`mage check` also verifies the canonical fixture layout so module-shape drift
+fails fast when the Hylla harness/docs have not been updated.
 
 ## Refresh fixtures
 
-```
-just refresh-test-repos
-```
+Run `mage check` again to force a fresh fixture-backed verification lane, or
+remove `.test-fixtures/` locally before the next Mage run if you want a clean
+reclone.
 
 ## Inspect a clean graph
 
 Build a single, clean graph for UI inspection:
 
 ```
-just inspect-graph
+mage inspect
 ```
 
 This runs an enriched ingest (summaries + embeddings) against the primary
-fixture repo and leaves the test Dgraph container running for Ratel inspection.
-It requires the provider API keys referenced by your config to be exported.
+fixture repo. It requires the provider API keys referenced by your config to be
+exported.
 
 To override the summary provider (uses provider_ref from config by default):
 
 ```
-just inspect-graph-llm summary_provider=openrouter
+HYLLA_SUMMARY_PROVIDER=openrouter \
+HYLLA_INSPECT_ENRICHMENT_MODE=full_enrichment \
+mage inspect
 ```
 
 ## Cleanup
 
+`mage inspect` and `mage check*` clean up temporary fixture clones and the test
+Dgraph container automatically unless retention env vars are set.
+
+If you intentionally retain that state, clean it manually:
+
 ```
-just dgraph-test-clean
-just remove-test-repos
+docker rm -f hylla-dgraph-test
+rm -rf .test-fixtures
 ```
 
 ## Notes
 
-- Use `just check` in CI and normal development. It clones fixtures and cleans up.
-- `just check` now explicitly runs `fixture-verify-layout`, `fixture-test-all`,
-  and `test-multimodule` before the broader suite so GitHub Actions exercises
-  the canonical multi-module Go fixture path.
-- `just check-llm` runs the same deterministic fixture verification lane before
-  the live MCP/LLM suite, so a fresh clone must satisfy the canonical fixture
-  layout before any live provider work begins.
-- Use `just inspect-graph` for UI inspection (it is separate from tests).
-- Live LLM tests are opt-in: export the API key env vars referenced by your config, then run `just check-llm`.
+- Use `mage check` in CI and normal development. It clones fixtures, verifies
+  their layout, runs fixture repo tests, and cleans up unless retention env vars
+  are set.
+- `mage checkLive` keeps live MCP/LLM coverage opt-in and separate from the
+  deterministic gate. Run it when provider/config/enrichment/MCP live behavior
+  changed.
+- Use `mage inspect` for local graph inspection (it is separate from tests).
+- Live LLM tests are opt-in: export the API key env vars referenced by your
+  config, then run `mage checkLive`.
 
 ## Future language parity
 
