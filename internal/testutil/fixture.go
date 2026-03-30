@@ -84,7 +84,7 @@ func resolveFixtureRepoPath(name string) (string, error) {
 		time.Sleep(fixtureLookupRetryDelay)
 	}
 	if errors.Is(lastErr, os.ErrNotExist) {
-		return "", fmt.Errorf("fixture repo %q not found at %q; run just clone-test-repos", name, path)
+		return "", fmt.Errorf("fixture repo %q not found at %q; run mage check or mage checkPkg to populate .test-fixtures", name, path)
 	}
 	return "", fmt.Errorf("fixture repo %q unavailable at %q: %w", name, path, lastErr)
 }
@@ -312,7 +312,7 @@ func findNearestHyllaRepoRoot(start string) string {
 	}
 	path := start
 	for {
-		if fileExists(filepath.Join(path, "go.mod")) && fileExists(filepath.Join(path, "Justfile")) {
+		if isHyllaRepoRoot(path) {
 			return path
 		}
 		parent := filepath.Dir(path)
@@ -321,6 +321,17 @@ func findNearestHyllaRepoRoot(start string) string {
 		}
 		path = parent
 	}
+}
+
+// isHyllaRepoRoot reports whether the directory has the tracked Hylla root markers.
+func isHyllaRepoRoot(path string) bool {
+	if !fileExists(filepath.Join(path, "go.mod")) {
+		return false
+	}
+	if fileExists(filepath.Join(path, "magefiles", "magefile.go")) {
+		return true
+	}
+	return fileExists(filepath.Join(path, "Justfile"))
 }
 
 // fileExists reports whether the file exists.
