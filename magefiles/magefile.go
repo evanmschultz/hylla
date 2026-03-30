@@ -1,0 +1,1089 @@
+//go:build mage
+
+// Package main defines Mage targets for tracked Hylla automation.
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/evanmschultz/laslig"
+	"github.com/evanmschultz/laslig/gotestout"
+	"github.com/magefile/mage/mg"
+)
+
+// Default is the default Mage target.
+var Default = Check
+
+// UI groups specialist TUI verification targets.
+type UI mg.Namespace
+
+const (
+	// coverageThreshold is the minimum allowed total statement coverage.
+	coverageThreshold = 70.0
+	// fixtureDir is the local checkout path used for cloned test fixture repos.
+	fixtureDir = ".test-fixtures"
+	// fixtureGoName is the primary single-module fixture repository name.
+	fixtureGoName = "hylla-fixture-go"
+	// fixtureGoRepo is the Git remote used for the primary fixture repository.
+	fixtureGoRepo = "https://github.com/evanmschultz/hylla-fixture-go.git"
+	// fixtureGo2Name is the multi-module fixture repository name.
+	fixtureGo2Name = "hylla-fixture-go-2"
+	// fixtureGo2Repo is the Git remote used for the multi-module fixture repository.
+	fixtureGo2Repo = "https://github.com/evanmschultz/hylla-fixture-go-2.git"
+	// gofumptVersion pins the formatter used by local and CI verification.
+	gofumptVersion = "v0.9.2"
+	// goplsVersion pins the gopls binary expected by live MCP coverage.
+	goplsVersion = "v0.21.1"
+	// golangciLintVersion pins the linter used by local and CI verification.
+	golangciLintVersion = "v2.11.4"
+	// mageVersion pins the Mage bootstrap version used by CI.
+	mageVersion = "v1.17.0"
+	// devDgraphName is the long-lived local Dgraph container used by run/dev flows.
+	devDgraphName = "hylla-dgraph"
+	// devDgraphVolume is the Docker volume used by the long-lived local Dgraph container.
+	devDgraphVolume = "hylla-dgraph-data"
+	// devDgraphImage is the Docker image used for the long-lived local Dgraph container.
+	devDgraphImage = "dgraph/standalone:latest"
+	// defaultInspectFixture is the default fixture repo used by the inspect helper target.
+	defaultInspectFixture = fixtureGoName
+	// defaultVHSArtifactDir is the default output directory for VHS artifact captures.
+	defaultVHSArtifactDir = ".tmp/vhs-artifacts"
+	// defaultVHSRunPattern is the default go test pattern for VHS scenarios.
+	defaultVHSRunPattern = "TestTUIVHS_"
+	// liveLLMEnv is the env var that enables llm_live tests.
+	liveLLMEnv = "HYLLA_LLM_LIVE"
+	// liveLLMScopeEnv is the env var that narrows llm_live execution in CI/local runs.
+	liveLLMScopeEnv = "HYLLA_LLM_SCOPE"
+	// summaryProviderEnv is the env var used by the inspect target to override summary providers.
+	summaryProviderEnv = "HYLLA_SUMMARY_PROVIDER"
+	// inspectModeEnv is the env var used by the inspect target to override enrichment mode.
+	inspectModeEnv = "HYLLA_INSPECT_ENRICHMENT_MODE"
+	// uiGoldenUpdateEnv is the env var that flips UI golden snapshots into update mode.
+	uiGoldenUpdateEnv = "HYLLA_UI_GOLDEN_UPDATE"
+	// uiVHSRunEnv is the env var that overrides the UI VHS go test run filter.
+	uiVHSRunEnv = "HYLLA_TUI_VHS_RUN"
+	// uiVHSDirEnv is the env var that overrides the UI VHS artifact directory.
+	uiVHSDirEnv = "HYLLA_TUI_VHS_ARTIFACT_DIR"
+)
+
+var (
+	// coverageTotalPattern extracts the total coverage percentage from go tool cover output.
+	coverageTotalPattern = regexp.MustCompile(`^total:\s+\(statements\)\s+([0-9.]+)%$`)
+	// ignoredWalkDirs are local or generated directories skipped by gofumpt file discovery.
+	ignoredWalkDirs = map[string]struct{}{
+		".git":           {},
+		".codex":         {},
+		".hylla":         {},
+		".test-fixtures": {},
+		".tmp":           {},
+		"worklogs":       {},
+	}
+)
+
+// Bootstrap installs the pinned Go tooling required by local and CI verification.
+func Bootstrap() error {
+	printer := newPrinter()
+	tools := []struct {
+		label   string
+		pkg     string
+		version string
+	}{
+		{label: "gofumpt", pkg: "mvdan.cc/gofumpt", version: gofumptVersion},
+		{label: "gopls", pkg: "golang.org/x/tools/gopls", version: goplsVersion},
+		{label: "golangci-lint", pkg: "github.com/golangci/golangci-lint/v2/cmd/golangci-lint", version: golangciLintVersion},
+	}
+	for _, tool := range tools {
+		if err := printer.StatusLine(laslig.StatusLine{
+			Level:  laslig.NoticeInfoLevel,
+			Text:   "Installing tool",
+			Detail: fmt.Sprintf("%s %s", tool.label, tool.version),
+		}); err != nil {
+			return fmt.Errorf("write bootstrap status: %w", err)
+		}
+		if err := run("go", "install", tool.pkg+"@"+tool.version); err != nil {
+			return err
+		}
+	}
+	if err := printer.Notice(laslig.Notice{
+		Level: laslig.NoticeSuccessLevel,
+		Title: "Bootstrap complete",
+		Body:  "Pinned Go tooling is installed and ready for Mage verification.",
+	}); err != nil {
+		return fmt.Errorf("write bootstrap success: %w", err)
+	}
+	return nil
+}
+
+// Fix formats tracked Go sources with gofumpt.
+func Fix() error {
+	if err := requireCommands("gofumpt"); err != nil {
+		return err
+	}
+	files, err := goFiles(".")
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	args := append([]string{"-w"}, files...)
+	return run("gofumpt", args...)
+}
+
+// Build compiles the Hylla CLI binary.
+func Build() error {
+	return run("go", "build", "-o", "hylla", "./cmd/hylla")
+}
+
+// Run starts local Dgraph when needed and launches Hylla with normal logging.
+func Run() error {
+	if err := ensureDevDgraph(); err != nil {
+		return err
+	}
+	args := []string{"run", "./cmd/hylla"}
+	if config := resolvedConfigPath(false); config != "" {
+		args = append(args, "--config", config)
+	}
+	return run("go", args...)
+}
+
+// Dev starts local Dgraph when needed and launches Hylla with debug logging.
+func Dev() error {
+	if err := ensureDevDgraph(); err != nil {
+		return err
+	}
+	args := []string{"run", "./cmd/hylla"}
+	if config := resolvedConfigPath(false); config != "" {
+		args = append(args, "--config", config)
+	}
+	args = append(args, "--log-level", "debug")
+	return run("go", args...)
+}
+
+// Check runs the deterministic tracked verification lane.
+func Check() error {
+	printer := newPrinter()
+	session, err := startTestSession(printer)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = session.Cleanup()
+	}()
+	if err := runDeterministicChecks(printer, session, "./..."); err != nil {
+		return err
+	}
+	return nil
+}
+
+// CheckPkg runs the strict package-scoped verification lane.
+func CheckPkg(pkg string) error {
+	pkg = strings.TrimSpace(pkg)
+	if pkg == "" {
+		return errors.New("package argument is required, for example: mage checkPkg ./internal/cli")
+	}
+
+	printer := newPrinter()
+	session, err := startTestSession(printer)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = session.Cleanup()
+	}()
+	return runPackageChecks(printer, session, pkg, strings.TrimSpace(os.Getenv("HYLLA_TEST_RUN")))
+}
+
+// CheckLive runs only the live LLM/provider coverage lane.
+func CheckLive() error {
+	config := resolvedConfigPath(true)
+	if config == "" {
+		return errors.New("HYLLA_CONFIG or .hylla/config.toml is required for live LLM checks")
+	}
+
+	printer := newPrinter()
+	session, err := startTestSession(printer)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = session.Cleanup()
+	}()
+	scope, err := resolveLiveScope()
+	if err != nil {
+		return err
+	}
+
+	if err := printer.Section("Live LLM"); err != nil {
+		return fmt.Errorf("render live section: %w", err)
+	}
+	if err := runHylla(session.Env(), config, "llm-config"); err != nil {
+		return err
+	}
+	pattern := liveTestPattern(scope)
+	if err := runGoTestJSON(goTestOptions{
+		Packages:     []string{"./internal/cli"},
+		Env:          session.EnvWith(liveLLMEnv + "=1"),
+		Run:          pattern,
+		Tags:         "llm_live",
+		Count:        1,
+		CompactView:  false,
+		CoverProfile: "",
+	}); err != nil {
+		return err
+	}
+	if err := printer.Notice(laslig.Notice{
+		Level: laslig.NoticeSuccessLevel,
+		Title: "Live LLM checks passed",
+		Body:  fmt.Sprintf("Scope %q completed successfully.", scope),
+	}); err != nil {
+		return fmt.Errorf("write live success notice: %w", err)
+	}
+	return nil
+}
+
+// Inspect runs one local inspect pass against the primary fixture repository.
+func Inspect() error {
+	config := resolvedConfigPath(false)
+	printer := newPrinter()
+	session, err := startTestSession(printer)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = session.Cleanup()
+	}()
+
+	mode := strings.TrimSpace(os.Getenv(inspectModeEnv))
+	if mode == "" {
+		mode = "full_enrichment"
+	}
+	sourceDir := filepath.Join(fixtureDir, defaultInspectFixture)
+	args := []string{"inspect", "--source-dir", sourceDir, "--dgraph-start", "--enrichment-mode", mode}
+	if provider := strings.TrimSpace(os.Getenv(summaryProviderEnv)); provider != "" {
+		args = append(args, "--summary-provider", provider)
+	}
+	return runHylla(session.Env(), config, args...)
+}
+
+// Golden runs deterministic TUI golden coverage and updates snapshots when requested via env.
+func (UI) Golden() error {
+	args := []string{"test", "./internal/cli/tui", "-count=1", "-run", "^TestAppGolden_"}
+	if isTruthy(os.Getenv(uiGoldenUpdateEnv)) {
+		args = append(args, "-update")
+	}
+	return run("go", args...)
+}
+
+// VHS runs TUI VHS scenarios into the configured artifact directory.
+func (UI) VHS() error {
+	dir := strings.TrimSpace(os.Getenv(uiVHSDirEnv))
+	if dir == "" {
+		dir = defaultVHSArtifactDir
+	}
+	runPattern := strings.TrimSpace(os.Getenv(uiVHSRunEnv))
+	if runPattern == "" {
+		runPattern = defaultVHSRunPattern
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create VHS artifact dir: %w", err)
+	}
+	return runEnv([]string{
+		"HYLLA_TUI_VHS=1",
+		uiVHSDirEnv + "=" + dir,
+	}, "go", "test", "./internal/cli/tui", "-run", runPattern, "-count=1", "-v")
+}
+
+// testSession captures temporary fixture lifecycle state for one Mage verification lane.
+type testSession struct {
+	fixtureRoot      string
+	keepFixtureRepos bool
+	keepTestDgraph   bool
+}
+
+// Cleanup tears down temporary fixture state according to the configured retention flags.
+func (s *testSession) Cleanup() error {
+	if s == nil {
+		return nil
+	}
+
+	var errs []error
+	if !s.keepTestDgraph {
+		if err := removeTestDgraph(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if !s.keepFixtureRepos {
+		if err := os.RemoveAll(fixtureDir); err != nil {
+			errs = append(errs, fmt.Errorf("remove %s: %w", fixtureDir, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Env returns the test-session environment overrides required by fixture-backed tests.
+func (s *testSession) Env() []string {
+	if s == nil {
+		return nil
+	}
+	return []string{
+		"HYLLA_FIXTURE_DIR=" + s.fixtureRoot,
+		"HYLLA_REQUIRE_FIXTURES=1",
+	}
+}
+
+// EnvWith returns the test-session environment plus additional overrides.
+func (s *testSession) EnvWith(extra ...string) []string {
+	return append(s.Env(), extra...)
+}
+
+// goTestOptions describes one go test invocation rendered through gotestout.
+type goTestOptions struct {
+	Dir          string
+	Packages     []string
+	Env          []string
+	Run          string
+	Tags         string
+	Count        int
+	Race         bool
+	CoverProfile string
+	CompactView  bool
+}
+
+// startTestSession clones fixture repos, verifies their shape, and records cleanup policy.
+func startTestSession(printer *laslig.Printer) (*testSession, error) {
+	if err := requireCommands("git", "go", "docker", "gofumpt", "golangci-lint"); err != nil {
+		return nil, err
+	}
+	if err := printer.Section("Setup"); err != nil {
+		return nil, fmt.Errorf("render setup section: %w", err)
+	}
+	root, err := filepath.Abs(fixtureDir)
+	if err != nil {
+		return nil, fmt.Errorf("abs fixture dir: %w", err)
+	}
+	if err := cloneFixtureRepo(printer, fixtureGoName, fixtureGoRepo); err != nil {
+		return nil, err
+	}
+	if err := cloneFixtureRepo(printer, fixtureGo2Name, fixtureGo2Repo); err != nil {
+		return nil, err
+	}
+	if err := fixtureDepsAll(printer); err != nil {
+		return nil, err
+	}
+	if err := verifyFixtureLayout(root); err != nil {
+		return nil, err
+	}
+	if err := printer.StatusLine(laslig.StatusLine{
+		Level:  laslig.NoticeSuccessLevel,
+		Text:   "Fixture layout verified",
+		Detail: "hylla-fixture-go + hylla-fixture-go-2",
+	}); err != nil {
+		return nil, fmt.Errorf("write setup success: %w", err)
+	}
+	return &testSession{
+		fixtureRoot:      root,
+		keepFixtureRepos: isTruthy(os.Getenv("HYLLA_KEEP_TEST_REPOS")),
+		keepTestDgraph:   isTruthy(os.Getenv("HYLLA_KEEP_TEST_DGRAPH")),
+	}, nil
+}
+
+// runDeterministicChecks runs the full deterministic repository verification lane.
+func runDeterministicChecks(printer *laslig.Printer, session *testSession, packages string) error {
+	if err := runStage(printer, "Format", fmtCheck); err != nil {
+		return err
+	}
+	if err := stageSuccess(printer, "Format check passed", "gofumpt"); err != nil {
+		return err
+	}
+	if err := runStage(printer, "Vet", func() error { return vetPackages(packages) }); err != nil {
+		return err
+	}
+	if err := stageSuccess(printer, "Vet passed", packages); err != nil {
+		return err
+	}
+	if err := runStage(printer, "Lint", func() error { return lintPackages(packages) }); err != nil {
+		return err
+	}
+	if err := stageSuccess(printer, "Lint passed", packages); err != nil {
+		return err
+	}
+	if err := runStage(printer, "Fixtures", func() error {
+		if err := fixtureTestAll(printer); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := stageSuccess(printer, "Fixture checks passed", "hylla-fixture-go + hylla-fixture-go-2"); err != nil {
+		return err
+	}
+
+	profile, err := tempCoverageProfile()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = os.Remove(profile)
+	}()
+
+	if err := runStage(printer, "Tests", func() error {
+		return runGoTestJSON(goTestOptions{
+			Packages:     []string{packages},
+			Env:          session.Env(),
+			Race:         true,
+			Count:        1,
+			CoverProfile: profile,
+			CompactView:  true,
+		})
+	}); err != nil {
+		return err
+	}
+	if err := runStage(printer, "Coverage", func() error { return renderCoverage(printer, profile) }); err != nil {
+		return err
+	}
+	if err := runStage(printer, "Build", Build); err != nil {
+		return err
+	}
+	if err := stageSuccess(printer, "Build passed", "./cmd/hylla"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// runPackageChecks runs the strict package-scoped verification lane.
+func runPackageChecks(printer *laslig.Printer, session *testSession, pkg string, runFilter string) error {
+	if err := runStage(printer, "Format", fmtCheck); err != nil {
+		return err
+	}
+	if err := stageSuccess(printer, "Format check passed", "gofumpt"); err != nil {
+		return err
+	}
+	if err := runStage(printer, "Vet", func() error { return vetPackages(pkg) }); err != nil {
+		return err
+	}
+	if err := stageSuccess(printer, "Vet passed", pkg); err != nil {
+		return err
+	}
+	if err := runStage(printer, "Lint", func() error { return lintPackages(pkg) }); err != nil {
+		return err
+	}
+	if err := stageSuccess(printer, "Lint passed", pkg); err != nil {
+		return err
+	}
+
+	profile, err := tempCoverageProfile()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = os.Remove(profile)
+	}()
+
+	if err := runStage(printer, "Tests", func() error {
+		return runGoTestJSON(goTestOptions{
+			Packages:     []string{pkg},
+			Env:          session.Env(),
+			Run:          runFilter,
+			Race:         true,
+			Count:        1,
+			CoverProfile: profile,
+			CompactView:  true,
+		})
+	}); err != nil {
+		return err
+	}
+	return runStage(printer, "Coverage", func() error { return renderCoverage(printer, profile) })
+}
+
+// fmtCheck reports unformatted Go files without mutating them.
+func fmtCheck() error {
+	files, err := goFiles(".")
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	args := append([]string{"-l"}, files...)
+	out, err := output("gofumpt", args...)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(out) != "" {
+		return fmt.Errorf("gofumpt required for:\n%s", strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// vetPackages runs go vet for the selected package pattern.
+func vetPackages(packages string) error {
+	packages = strings.TrimSpace(packages)
+	if packages == "" {
+		packages = "./..."
+	}
+	return run("go", "vet", packages)
+}
+
+// lintPackages runs golangci-lint for the selected package pattern.
+func lintPackages(packages string) error {
+	packages = strings.TrimSpace(packages)
+	if packages == "" {
+		packages = "./..."
+	}
+	return run("golangci-lint", "run", packages)
+}
+
+// runStage renders one section heading before executing a verification stage.
+func runStage(printer *laslig.Printer, title string, fn func() error) error {
+	if err := printer.Section(title); err != nil {
+		return fmt.Errorf("render %s stage: %w", title, err)
+	}
+	return fn()
+}
+
+// stageSuccess writes one semantic success line for a stage that would otherwise be silent on success.
+func stageSuccess(printer *laslig.Printer, text string, detail string) error {
+	if err := printer.StatusLine(laslig.StatusLine{
+		Level:  laslig.NoticeSuccessLevel,
+		Text:   text,
+		Detail: detail,
+	}); err != nil {
+		return fmt.Errorf("write stage success: %w", err)
+	}
+	return nil
+}
+
+// renderCoverage enforces the repository-wide total coverage threshold.
+func renderCoverage(printer *laslig.Printer, profile string) error {
+	total, err := coverageTotal(profile)
+	if err != nil {
+		return err
+	}
+	row := []string{"total", fmt.Sprintf("%.1f%%", total)}
+	if err := printer.Table(laslig.Table{
+		Header:  []string{"scope", "cover"},
+		Rows:    [][]string{row},
+		Caption: fmt.Sprintf("Minimum total coverage: %.1f%%.", coverageThreshold),
+	}); err != nil {
+		return fmt.Errorf("write coverage table: %w", err)
+	}
+	if total < coverageThreshold {
+		if err := printer.Notice(laslig.Notice{
+			Level: laslig.NoticeErrorLevel,
+			Title: "Coverage threshold not met",
+			Body:  fmt.Sprintf("Total coverage must stay at or above %.1f%%.", coverageThreshold),
+			Detail: []string{
+				fmt.Sprintf("total=%.1f%%", total),
+			},
+		}); err != nil {
+			return fmt.Errorf("write coverage failure notice: %w", err)
+		}
+		return fmt.Errorf("coverage below %.1f%%: %.1f%%", coverageThreshold, total)
+	}
+	if err := printer.Notice(laslig.Notice{
+		Level: laslig.NoticeSuccessLevel,
+		Title: "Coverage threshold met",
+		Body:  fmt.Sprintf("Total coverage is %.1f%%.", total),
+	}); err != nil {
+		return fmt.Errorf("write coverage success notice: %w", err)
+	}
+	return nil
+}
+
+// coverageTotal reads the go tool cover summary and extracts the total coverage percentage.
+func coverageTotal(profile string) (float64, error) {
+	out, err := output("go", "tool", "cover", "-func="+profile)
+	if err != nil {
+		return 0, err
+	}
+	scanner := bufio.NewScanner(strings.NewReader(out))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		match := coverageTotalPattern.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		value, err := strconv.ParseFloat(match[1], 64)
+		if err != nil {
+			return 0, fmt.Errorf("parse total coverage %q: %w", match[1], err)
+		}
+		return value, nil
+	}
+	if err := scanner.Err(); err != nil {
+		return 0, fmt.Errorf("scan coverage summary: %w", err)
+	}
+	return 0, errors.New("total coverage line not found")
+}
+
+// tempCoverageProfile allocates a temporary coverage profile path for one go test run.
+func tempCoverageProfile() (string, error) {
+	file, err := os.CreateTemp("", "hylla-coverage-*.out")
+	if err != nil {
+		return "", fmt.Errorf("create temp coverage profile: %w", err)
+	}
+	path := file.Name()
+	if err := file.Close(); err != nil {
+		return "", fmt.Errorf("close temp coverage profile: %w", err)
+	}
+	return path, nil
+}
+
+// runGoTestJSON executes go test -json and renders the stream through laslig/gotestout.
+func runGoTestJSON(options goTestOptions) error {
+	args := []string{"test", "-json"}
+	if options.Tags != "" {
+		args = append(args, "-tags", options.Tags)
+	}
+	if options.Race {
+		args = append(args, "-race")
+	}
+	if options.Count > 0 {
+		args = append(args, "-count", strconv.Itoa(options.Count))
+	}
+	if options.Run != "" {
+		args = append(args, "-run", options.Run)
+	}
+	if options.CoverProfile != "" {
+		args = append(args, "-covermode=atomic", "-coverprofile", options.CoverProfile)
+	} else {
+		args = append(args, "-cover")
+	}
+	args = append(args, options.Packages...)
+
+	cmd := exec.Command("go", args...)
+	if options.Dir != "" {
+		cmd.Dir = options.Dir
+	}
+	cmd.Env = append(os.Environ(), options.Env...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("create go test stdout pipe: %w", err)
+	}
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start go test: %w", err)
+	}
+
+	view := gotestout.ViewCompact
+	if !options.CompactView {
+		view = gotestout.ViewDetailed
+	}
+	summary, renderErr := gotestout.Render(os.Stdout, stdout, gotestout.Options{
+		Policy: laslig.Policy{
+			Format: laslig.FormatAuto,
+			Style:  laslig.StyleAuto,
+		},
+		View: view,
+	})
+	waitErr := cmd.Wait()
+
+	if renderErr != nil {
+		return fmt.Errorf("render go test output: %w", renderErr)
+	}
+	if waitErr != nil {
+		return fmt.Errorf("go test %s: %w", strings.Join(options.Packages, " "), waitErr)
+	}
+	if summary.HasFailures() {
+		return fmt.Errorf("go test %s: test summary reported failures", strings.Join(options.Packages, " "))
+	}
+	return nil
+}
+
+// newPrinter builds the default laslig printer used by Mage targets.
+func newPrinter() *laslig.Printer {
+	return laslig.New(os.Stdout, laslig.Policy{
+		Format: laslig.FormatAuto,
+		Style:  laslig.StyleAuto,
+	})
+}
+
+// requireCommands fails early when required external commands are unavailable.
+func requireCommands(commands ...string) error {
+	for _, name := range commands {
+		if _, err := exec.LookPath(name); err != nil {
+			return fmt.Errorf("%s is required; install it or run `mage bootstrap` for pinned Go tools", name)
+		}
+	}
+	return nil
+}
+
+// resolvedConfigPath returns a config path from HYLLA_CONFIG or .hylla/config.toml.
+func resolvedConfigPath(required bool) string {
+	if config := strings.TrimSpace(os.Getenv("HYLLA_CONFIG")); config != "" {
+		return config
+	}
+	if _, err := os.Stat(".hylla/config.toml"); err == nil {
+		return ".hylla/config.toml"
+	}
+	if required {
+		return ""
+	}
+	return ""
+}
+
+// resolveLiveScope normalizes the optional live-scope selector.
+func resolveLiveScope() (string, error) {
+	scope := strings.TrimSpace(strings.ToLower(os.Getenv(liveLLMScopeEnv)))
+	if scope == "" {
+		return "all", nil
+	}
+	switch scope {
+	case "all", "provider", "mcp":
+		return scope, nil
+	default:
+		return "", fmt.Errorf("%s must be one of all, provider, or mcp", liveLLMScopeEnv)
+	}
+}
+
+// liveTestPattern converts one live scope into the go test run pattern used by CheckLive.
+func liveTestPattern(scope string) string {
+	switch scope {
+	case "provider":
+		return "TestFantasyLiveProviders"
+	case "mcp":
+		return "TestMCP_Live"
+	default:
+		return "TestFantasyLiveProviders|TestMCP_Live"
+	}
+}
+
+// ensureDevDgraph starts the long-lived local Dgraph container when it is missing or stopped.
+func ensureDevDgraph() error {
+	running, err := hasRunningContainer(devDgraphName)
+	if err != nil {
+		return err
+	}
+	if running {
+		return nil
+	}
+
+	exists, err := hasContainer(devDgraphName)
+	if err != nil {
+		return err
+	}
+	if exists {
+		if err := run("docker", "start", devDgraphName); err != nil {
+			return err
+		}
+		return nil
+	}
+	return run(
+		"docker",
+		"run",
+		"-d",
+		"--name", devDgraphName,
+		"-p", "8080:8080",
+		"-p", "9080:9080",
+		"-v", devDgraphVolume+":/dgraph",
+		"--restart", "unless-stopped",
+		devDgraphImage,
+	)
+}
+
+// hasRunningContainer reports whether one Docker container is currently running.
+func hasRunningContainer(name string) (bool, error) {
+	out, err := output("docker", "ps", "--format", "{{.Names}}")
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// hasContainer reports whether one Docker container exists regardless of running state.
+func hasContainer(name string) (bool, error) {
+	out, err := output("docker", "ps", "-a", "--format", "{{.Names}}")
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// cloneFixtureRepo clones one fixture repository when the local checkout is missing.
+func cloneFixtureRepo(printer *laslig.Printer, name string, repo string) error {
+	target := filepath.Join(fixtureDir, name)
+	if _, err := os.Stat(filepath.Join(target, ".git")); err == nil {
+		if err := printer.StatusLine(laslig.StatusLine{
+			Level:  laslig.NoticeInfoLevel,
+			Text:   "Using cached fixture repo",
+			Detail: name,
+		}); err != nil {
+			return fmt.Errorf("write fixture cache status: %w", err)
+		}
+		return nil
+	}
+	if err := os.MkdirAll(fixtureDir, 0o755); err != nil {
+		return fmt.Errorf("create fixture dir: %w", err)
+	}
+	if err := printer.StatusLine(laslig.StatusLine{
+		Level:  laslig.NoticeInfoLevel,
+		Text:   "Cloning fixture repo",
+		Detail: name,
+	}); err != nil {
+		return fmt.Errorf("write fixture clone status: %w", err)
+	}
+	if err := runQuietEnv(nil, "git", "clone", repo, target); err != nil {
+		return err
+	}
+	if err := printer.StatusLine(laslig.StatusLine{
+		Level:  laslig.NoticeSuccessLevel,
+		Text:   "Cloned fixture repo",
+		Detail: name,
+	}); err != nil {
+		return fmt.Errorf("write fixture clone success: %w", err)
+	}
+	return nil
+}
+
+// fixtureDepsAll prefetches dependencies for every configured fixture repository.
+func fixtureDepsAll(printer *laslig.Printer) error {
+	for _, repo := range []string{fixtureGoName, fixtureGo2Name} {
+		if err := fixtureDeps(printer, repo); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fixtureDeps prefetches test dependencies for every module in one fixture repository.
+func fixtureDeps(printer *laslig.Printer, repo string) error {
+	if err := printer.StatusLine(laslig.StatusLine{
+		Level:  laslig.NoticeInfoLevel,
+		Text:   "Prefetching fixture dependencies",
+		Detail: repo,
+	}); err != nil {
+		return fmt.Errorf("write fixture deps status: %w", err)
+	}
+	for _, module := range fixtureModules(filepath.Join(fixtureDir, repo)) {
+		moduleDir := module.dir
+		if err := runQuietEnv(nil, "go", "-C", moduleDir, "list", "-e", "-test", "-deps", "./..."); err != nil {
+			return err
+		}
+	}
+	if err := printer.StatusLine(laslig.StatusLine{
+		Level:  laslig.NoticeSuccessLevel,
+		Text:   "Fixture dependencies ready",
+		Detail: repo,
+	}); err != nil {
+		return fmt.Errorf("write fixture deps success: %w", err)
+	}
+	return nil
+}
+
+// fixtureTestAll runs go test for every configured fixture repository module.
+func fixtureTestAll(printer *laslig.Printer) error {
+	for _, repo := range []string{fixtureGoName, fixtureGo2Name} {
+		if err := fixtureTest(printer, repo); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fixtureTest runs go test for every discovered module in one fixture repository.
+func fixtureTest(printer *laslig.Printer, repo string) error {
+	if err := printer.StatusLine(laslig.StatusLine{
+		Level:  laslig.NoticeInfoLevel,
+		Text:   "Running fixture tests",
+		Detail: repo,
+	}); err != nil {
+		return fmt.Errorf("write fixture test status: %w", err)
+	}
+	for _, module := range fixtureModules(filepath.Join(fixtureDir, repo)) {
+		if err := runGoTestJSON(goTestOptions{
+			Dir:         module.dir,
+			Packages:    []string{"./..."},
+			Count:       1,
+			CompactView: true,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fixtureModule describes one Go module discovered inside a fixture repository.
+type fixtureModule struct {
+	dir string
+}
+
+// fixtureModules discovers Go module roots below one fixture repository checkout.
+func fixtureModules(root string) []fixtureModule {
+	modules := make([]fixtureModule, 0)
+	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			switch entry.Name() {
+			case ".git", "vendor", "node_modules":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.Name() == "go.mod" {
+			modules = append(modules, fixtureModule{dir: filepath.Dir(path)})
+		}
+		return nil
+	})
+	return modules
+}
+
+// verifyFixtureLayout preserves the current canonical multi-module fixture assumptions.
+func verifyFixtureLayout(root string) error {
+	repo1 := filepath.Join(root, fixtureGoName)
+	repo2 := filepath.Join(root, fixtureGo2Name)
+	for _, module := range []string{".", "codec", "x/clock"} {
+		moduleDir := repo2
+		if module != "." {
+			moduleDir = filepath.Join(repo2, module)
+		}
+		if _, err := os.Stat(filepath.Join(moduleDir, "go.mod")); err != nil {
+			return fmt.Errorf("verify fixture module %s: %w", moduleDir, err)
+		}
+	}
+	checks := []struct {
+		path string
+		want string
+	}{
+		{path: filepath.Join(repo2, "go.work"), want: "use"},
+		{path: filepath.Join(repo1, "pkg/remote/remote.go"), want: "github.com/evanmschultz/hylla-fixture-go-2/pkg/ping"},
+		{path: filepath.Join(repo1, "pkg/remote/remote.go"), want: "github.com/evanmschultz/hylla-fixture-go-2/codec/pkg/label"},
+		{path: filepath.Join(repo1, "pkg/remote/remote.go"), want: "github.com/evanmschultz/hylla-fixture-go-2/x/clock/pkg/frozen"},
+	}
+	for _, check := range checks {
+		data, err := os.ReadFile(check.path)
+		if err != nil {
+			return fmt.Errorf("read fixture file %s: %w", check.path, err)
+		}
+		if !strings.Contains(string(data), check.want) {
+			return fmt.Errorf("fixture file %s missing %q", check.path, check.want)
+		}
+	}
+	return nil
+}
+
+// removeTestDgraph removes the reusable test Dgraph container if it exists.
+func removeTestDgraph() error {
+	cmd := exec.Command("docker", "rm", "-f", "hylla-dgraph-test")
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return nil
+		}
+		return fmt.Errorf("docker rm -f hylla-dgraph-test: %w", err)
+	}
+	return nil
+}
+
+// goFiles discovers Go source files under one root while skipping generated/local directories.
+func goFiles(root string) ([]string, error) {
+	files := make([]string, 0)
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if _, ok := ignoredWalkDirs[entry.Name()]; ok && path != root {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if filepath.Ext(path) == ".go" {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("walk Go files: %w", err)
+	}
+	return files, nil
+}
+
+// runHylla executes one go run ./cmd/hylla command with optional config injection.
+func runHylla(env []string, config string, args ...string) error {
+	goArgs := []string{"run", "./cmd/hylla"}
+	if strings.TrimSpace(config) != "" {
+		goArgs = append(goArgs, "--config", config)
+	}
+	goArgs = append(goArgs, args...)
+	return runEnv(env, "go", goArgs...)
+}
+
+// output runs one command and returns its stdout as a string.
+func output(name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Stderr = os.Stderr
+	data, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return string(data), nil
+}
+
+// run executes one command while wiring stdio directly to the current process.
+func run(name string, args ...string) error {
+	return runEnv(nil, name, args...)
+}
+
+// runEnv executes one command with additional env overrides while wiring stdio directly to the current process.
+func runEnv(extraEnv []string, name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Stdin = os.Stdin
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+// runQuietEnv executes one command quietly and only prints captured output when it fails.
+func runQuietEnv(extraEnv []string, name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	data, err := cmd.CombinedOutput()
+	if err != nil {
+		message := strings.TrimSpace(string(data))
+		if message != "" {
+			return fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, message)
+		}
+		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+// isTruthy reports whether one env value should be treated as enabled.
+func isTruthy(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}

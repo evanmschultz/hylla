@@ -7,20 +7,21 @@ This file captures short explanations we can later fold into the README and docs
 Worktrees are recommended for parallel branch work. Team-supported patterns and
 full commands are documented in `docs/WORKTREES.md`.
 
-Quick options:
+Current local model:
 
-- Pattern A (in-place, non-bare): keep repo root checked out and create branch
-  worktrees under `/.worktrees/<branch>` (or sibling `../hylla.worktrees/<branch>`).
-- Pattern B (bare control): keep a bare control repo (for example `/.bare/`)
-  and put all branch checkouts under `/.worktrees/<branch>` including `main`.
-- Pattern B has a one-time manual bootstrap from the control root (raw `git`
-  commands), then day-to-day `just worktree-*` runs from `.worktrees/main`.
+- the bare root is orchestration-only
+- the integration checkout is the visible direct child `main/`
+- new branch or lane checkouts should also be visible direct children such as
+  `<bare>/<lane>`
+- hidden `.tmp/` or `.worktrees/` checkout layouts are legacy-only and should
+  not be the default going forward
 
-Examples:
+Examples from the bare root:
 
 ```
-just worktree-add feature-x worktree_root=.worktrees
-just worktree-list
+git worktree add feature-x -b feature-x main
+cd feature-x
+mage checkPkg ./internal/cli
 ```
 
 ## Why there are no Dgraph Dockerfiles (yet)
@@ -44,11 +45,13 @@ This means the Dgraph container only exists during the test run.
 
 ## Verifying Dgraph is running
 
-The repo includes Justfile helpers:
+Hylla can start Dgraph automatically for several common local flows:
 
 ```
-just dgraph-start
-just dgraph-health
+mage run
+mage dev
+hylla inspect --dgraph-start --source-dir .test-fixtures/hylla-fixture-go --enrichment-mode structural_only
+hylla mcp --transport streamablehttp --listen :7389 --endpoint /mcp --dgraph-start
 ```
 
 Manual checks are also fine:
@@ -134,8 +137,8 @@ bottom status line.
 
 Docker cleanup (manual for now):
 
-- Stop a container: `just dgraph-stop` or `docker stop <container>`
-- Remove a container + data: `just dgraph-clean` or `docker rm <container>` and
+- Stop a container: `docker stop <container>`
+- Remove a container + data: `docker rm <container>` and
   `docker volume rm <volume>`
 - List running containers: `docker ps -a | grep hylla-dgraph`
 
@@ -239,13 +242,15 @@ Use VHS to record repeatable TUI screenshots for menu/chat path debugging.
 Run:
 
 ```
-HYLLA_TUI_VHS=1 go test ./internal/cli/tui -run TestTUIVHS_ -count=1 -v
+mage ui:vhs
 ```
 
-Or use the Justfile helper (recommended) to keep artifacts in a stable path:
+To override the artifact directory or scenario pattern:
 
 ```
-just tui-vhs .tmp/vhs-artifacts
+HYLLA_TUI_VHS_ARTIFACT_DIR=.tmp/vhs-artifacts \
+HYLLA_TUI_VHS_RUN=TestTUIVHS_MenuCoverage \
+mage ui:vhs
 ```
 
 Notes:
@@ -328,17 +333,15 @@ winget install --id Git.Git -e --source winget
 ## Test fixture repos
 
 Hylla fixture repos live in separate GitHub repositories and are cloned into
-`.test-fixtures/` (gitignored) for local and CI tests.
+`.test-fixtures/` (gitignored) by the Mage verification targets for local and
+CI tests.
 
-Use the Justfile recipes to manage fixtures:
+Use the Mage targets to drive fixture-backed verification:
 
 ```
-just clone-test-repos
-just ci-check
-just refresh-test-repos
-just remove-test-repos
-just fixture-deps hylla-fixture-go
-just fixture-test hylla-fixture-go
+mage check
+mage checkPkg ./internal/cli
+mage checkLive
 ```
 
 To run live LLM tests (optional, env-gated):
@@ -346,48 +349,51 @@ To run live LLM tests (optional, env-gated):
 ```
 mkdir -p .hylla
 cp .hylla/config.example.toml .hylla/config.toml
-export TOGETHERAI_API_KEY=... # or whatever api_key_env you set in .hylla/config.toml
-just check-llm
+export OPENAI_API_KEY=... # or whatever api_key_env values your config references
+mage checkLive
 ```
 
-To commit/push fixture changes without touching this repo:
+To commit/push fixture changes without touching this repo, use ordinary `git`
+commands inside the cloned fixture checkout, for example:
 
 ```
-just fixture-commit hylla-fixture-go "feat: add rename case"
-just fixture-push hylla-fixture-go
+git -C .test-fixtures/hylla-fixture-go add -A
+git -C .test-fixtures/hylla-fixture-go commit -m "feat: add rename case"
+git -C .test-fixtures/hylla-fixture-go push -u origin HEAD
 ```
 
-`just clone-test-repos` also prefetches fixture dependencies using
-`go list -test ./...` so LSP/enrichment runs against real third-party imports
-without requiring extra manual steps.
+`mage check` also prefetches fixture dependencies using `go list -test ./...`
+so LSP/enrichment runs against real third-party imports without requiring extra
+manual steps.
 
 ## Inspecting a graph in Ratel
 
 Tests write many overlapping snapshots, so use the dedicated inspect flow instead
 of preserving test runs.
 
-1) Build a clean inspect graph (includes summaries + embeddings; requires provider API keys from your config):
+1) Build a clean inspect graph (includes summaries + embeddings; requires
+provider API keys from your config):
 
 ```
-just inspect-graph
+mage inspect
 ```
 
 To override the summary provider (uses provider_ref from config by default):
 
 ```
-just inspect-graph-llm summary_provider=openrouter
+HYLLA_SUMMARY_PROVIDER=openrouter mage inspect
 ```
 
-Under the hood this runs:
-`hylla inspect --enrichment-mode full_enrichment --repo-dir .test-fixtures/hylla-fixture-go` (defaults to cwd when omitted).
-The inspect flow uses provider refs from your config; set `summary_provider=<provider_ref>` to override summaries.
+Under the hood this runs `hylla inspect --source-dir .test-fixtures/hylla-fixture-go --dgraph-start --enrichment-mode full_enrichment`.
+The inspect flow uses provider refs from your config; set
+`HYLLA_SUMMARY_PROVIDER=<provider_ref>` to override summaries.
 If you run the binary outside the repo root, set `HYLLA_SCHEMA_PATH` to the
 absolute path of `resources/schema/dgraph_v25.dql`.
 
 If you want structural-only inspection (no summaries/embeddings), run:
 
 ```
-HYLLA_DGRAPH_ADDR=localhost:<grpc_port> go run ./cmd/hylla inspect --repo-dir .test-fixtures/hylla-fixture-go
+HYLLA_INSPECT_ENRICHMENT_MODE=structural_only mage inspect
 ```
 
 #### Inspect advanced flags (CLI + interactive menu)
@@ -681,8 +687,15 @@ Notes:
 Cleanup when you are done:
 
 ```
-just dgraph-test-clean
-just remove-test-repos
+mage inspect and mage check* clean up temporary test state automatically unless
+HYLLA_KEEP_TEST_DGRAPH=1 or HYLLA_KEEP_TEST_REPOS=1 is set.
+```
+
+If you intentionally retain that state, clean it manually:
+
+```
+docker rm -f hylla-dgraph-test
+rm -rf .test-fixtures
 ```
 
 ## Enrichment provider note
@@ -710,6 +723,15 @@ with enough context to diagnose prompt or model issues.
 
 Docstring embeddings are required (not optional). These are stored alongside
 summary and content embeddings so retrieval can be docstring-only when needed.
+
+Known follow-up from live local validation on 2026-03-29:
+
+- local Ollama `qwen3-embedding:8b` reproduced provider-side NaN embedding
+  failures for some short docstring inputs,
+- the failure reproduced outside Hylla on both `/v1/embeddings` and
+  `/api/embed`, so it is not merely a Hylla wrapper issue,
+- Hylla should add field-level embedding diagnostics and finite-value vector
+  validation before we consider that local embedding path fully hardened.
 
 Docstring capture uses tree-sitter for Go (package and decl comments). For other
 languages, the parser should capture the language’s doc-comment equivalents
@@ -926,15 +948,14 @@ Fixed footer (always appended):
 ## Live LLM tests
 
 By default, live LLM tests are opt-in and will not run even if API keys are set.
-Use `just check-llm` to run the full check suite with live tests enabled.
-Do not run `just check` and `just check-llm` at the same time; both spin up
+Use `mage checkLive` to run the live provider + MCP suite.
+Do not run `mage check` and `mage checkLive` at the same time; both spin up
 Docker containers and gopls processes and can interfere with each other.
 
 For faster iteration on a single package, use:
 
 ```
-just test-pkg ./internal/cli
-just test-pkg-race ./internal/cli
+mage checkPkg ./internal/cli
 ```
 
 Live tests require API keys referenced by the providers in your config (for
@@ -952,28 +973,20 @@ Default test models come from your config unless overridden by:
 
 ### Planned CI LLM config
 
-When we add LLM checks to GitHub Actions, use a **committed** CI config file
-(e.g., `hylla.ci.toml`) with cheap models + shorter timeouts. Workflows should
-set `HYLLA_CONFIG` to this file and source API keys from GitHub Secrets only.
+GitHub Actions now uses a generated CI config with hosted-runner-safe provider
+settings and triggers live jobs only when relevant provider/enrichment/MCP files
+changed. Workflows should set `HYLLA_CONFIG` to that CI-specific file and
+source API keys from GitHub Secrets only.
 
-Example (default local config uses OpenAI summaries + Together embeddings):
+Example local invocation:
 
 ```
 export OPENAI_API_KEY=...
-export TOGETHERAI_API_KEY=...
-just check-llm
+mage checkLive
 ```
 
-Why `just check-llm` can be much faster than `just check`:
-- `check-llm` runs the same `check-core` pipeline (fmt/vet/lint/test-race/build).
-- The speed difference is usually Go test caching: if tests are cached, most
-  packages show `(cached)` and the long-running integration suites do not re-run.
-- `check` also runs cleanup steps (`remove-test-repos`, `dgraph-test-clean`) after
-  the tests, which adds a bit of time.
-- To force a full re-run, clear the cache first with `go clean -testcache`.
-
-`just check-llm` also prints the resolved summary/embedding provider + model
-before running tests, so contributors can confirm which configuration is live.
+`mage checkLive` prints the resolved summary/embedding provider + model before
+running tests, so contributors can confirm which configuration is live.
 
 ## Distribution (planned)
 
@@ -1002,14 +1015,16 @@ The default local MCP listen port is `:7389` (mnemonic: approximately `e^2 * 100
 
 HTTP is the only supported transport for local + remote parity.
 
-For local dev convenience, the Justfile includes a combined recipe that starts
-Dgraph, Ratel, and the MCP server:
+For local development, build the binary from the tracked checkout and then run
+the MCP server directly:
 
 ```
-just mcp-dev
+mage build
+./hylla mcp --transport streamablehttp --listen :7389 --endpoint /mcp
 ```
 
-Ratel UI will be available at http://localhost:8000 (Dgraph HTTP at :8080).
+If you want Ratel alongside that flow, start it separately and point it at the
+same Dgraph HTTP endpoint on `:8080`.
 
 ### Codex local MCP config (optional)
 
@@ -1017,7 +1032,7 @@ If you want Codex to run Hylla MCP locally for this repo, create a project-
 scoped config file (ignored by git) and point it at the local binary.
 
 ```
-just build
+mage build
 mkdir -p .codex
 cat <<'EOF' > .codex/config.toml
 [mcp_servers.hylla]

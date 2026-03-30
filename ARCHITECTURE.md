@@ -228,9 +228,9 @@ References:
 ## Testing Strategy
 
 - Integration-first: real Dgraph, gopls, tree-sitter, and git via testcontainers.
-- Fixture repos live in external GitHub repos and are cloned into .test-fixtures/ via Justfile.
-- Use just inspect-graph to build a clean Dgraph graph for UI inspection; clean with just dgraph-test-clean.
-- Live LLM tests are opt-in (check-llm) and require exported API keys.
+- Fixture repos live in external GitHub repos and are cloned into `.test-fixtures/` by Mage verification.
+- Use `mage inspect` to build one clean Dgraph graph for UI inspection.
+- Live LLM tests are opt-in (`mage checkLive`) and require exported API keys.
 
 ## Developer UX and Queries
 

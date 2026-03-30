@@ -1,15 +1,85 @@
 name: ci
 
 on:
-    push:
     pull_request:
+    push:
+        branches:
+            - main
     workflow_dispatch:
+        inputs:
+            run_live_llm:
+                description: Run live LLM/provider checks even without changed-file triggers
+                required: false
+                default: false
+                type: boolean
 
 jobs:
+    changes:
+        runs-on: ubuntu-latest
+        outputs:
+            llm_provider: ${{ steps.detect.outputs.llm_provider }}
+            llm_mcp: ${{ steps.detect.outputs.llm_mcp }}
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v5
+              with:
+                  fetch-depth: 0
+
+            - name: Detect LLM-sensitive changes
+              id: detect
+              shell: bash
+              run: |
+                  set -euo pipefail
+
+                  provider=false
+                  mcp=false
+
+                  if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+                    if [ "${{ inputs.run_live_llm }}" = "true" ]; then
+                      provider=true
+                      mcp=true
+                    fi
+                    echo "llm_provider=${provider}" >> "$GITHUB_OUTPUT"
+                    echo "llm_mcp=${mcp}" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  fi
+
+                  if [ "${{ github.event_name }}" = "pull_request" ]; then
+                    base="${{ github.event.pull_request.base.sha }}"
+                    head="${{ github.event.pull_request.head.sha }}"
+                  else
+                    base="${{ github.event.before }}"
+                    head="${{ github.sha }}"
+                  fi
+
+                  if [ -z "${base}" ] || [ "${base}" = "0000000000000000000000000000000000000000" ]; then
+                    changed="$(git diff-tree --no-commit-id --name-only -r "${head}" || true)"
+                  else
+                    changed="$(git diff --name-only "${base}" "${head}" || true)"
+                  fi
+
+                  printf 'Changed files:\n%s\n' "${changed}"
+
+                  while IFS= read -r file; do
+                    [ -n "${file}" ] || continue
+                    case "${file}" in
+                      .github/workflows/ci.yml|Justfile|magefiles/*|go.mod|go.sum|.hylla/config.example.toml|cmd/hylla/*|resources/llm/*|internal/core/config.go|internal/core/enrichment*|internal/ports/enrichment.go|internal/cli/config*|internal/cli/provider_factory*|internal/cli/llm*|internal/cli/fantasy_live_test.go|internal/adapters/enrich/*)
+                        provider=true
+                        ;;
+                    esac
+
+                    case "${file}" in
+                      .github/workflows/ci.yml|Justfile|magefiles/*|go.mod|go.sum|.hylla/config.example.toml|cmd/hylla/*|resources/llm/*|resources/prompts/*|internal/core/enrichment*|internal/ports/enrichment.go|internal/cli/config*|internal/cli/provider_factory*|internal/cli/fantasy_live_test.go|internal/cli/mcp_live_enrichment_test.go|internal/cli/mcp*|internal/cli/inspect*|internal/cli/post_structural.go|internal/cli/structured_models*|internal/ingest/enrichment/*|internal/ingest/embeddings/*|internal/adapters/storage/dgraph/*)
+                        mcp=true
+                        ;;
+                    esac
+                  done <<< "${changed}"
+
+                  echo "llm_provider=${provider}" >> "$GITHUB_OUTPUT"
+                  echo "llm_mcp=${mcp}" >> "$GITHUB_OUTPUT"
+
     check:
         runs-on: ubuntu-latest
-        env:
-            HYLLA_LLM_LIVE: ""
         steps:
             - name: Checkout
               uses: actions/checkout@v5
@@ -17,24 +87,219 @@ jobs:
             - name: Set up Go
               uses: actions/setup-go@v6
               with:
-                  go-version: '1.26.x'
-
-            - name: Install system deps
-              run: sudo apt-get update && sudo apt-get install -y just
+                  go-version-file: go.mod
 
             - name: Add Go bin to PATH
               run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-            - name: Install Go tools
-              run: just ci-install-go-tools
+            - name: Install Mage
+              run: go install github.com/magefile/mage@v1.17.0
+
+            - name: Install pinned Go tools
+              run: mage bootstrap
 
             - name: Show pinned tool versions
               run: |
+                  mage --version
                   gofumpt -version || true
                   gopls version
                   golangci-lint version
 
-            # Hosted CI intentionally excludes live LLM/Ollama-auth coverage.
-            # Those paths run through `just check-llm` in local or dedicated environments.
             - name: Run deterministic checks
-              run: just check-ci
+              run: mage check
+
+    llm-provider-live:
+        needs:
+            - changes
+            - check
+        if: needs.changes.outputs.llm_provider == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false)
+        runs-on: ubuntu-latest
+        env:
+            HYLLA_CONFIG: .hylla/config.ci.toml
+            HYLLA_LLM_SCOPE: provider
+            OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v5
+
+            - name: Check provider live secret
+              id: secret
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  if [ -z "${OPENAI_API_KEY}" ]; then
+                    echo "available=false" >> "$GITHUB_OUTPUT"
+                    echo "OPENAI_API_KEY is not configured; skipping provider live checks."
+                    exit 0
+                  fi
+                  echo "available=true" >> "$GITHUB_OUTPUT"
+
+            - name: Set up Go
+              if: steps.secret.outputs.available == 'true'
+              uses: actions/setup-go@v6
+              with:
+                  go-version-file: go.mod
+
+            - name: Add Go bin to PATH
+              if: steps.secret.outputs.available == 'true'
+              run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+            - name: Install Mage
+              if: steps.secret.outputs.available == 'true'
+              run: go install github.com/magefile/mage@v1.17.0
+
+            - name: Install pinned Go tools
+              if: steps.secret.outputs.available == 'true'
+              run: mage bootstrap
+
+            - name: Write CI config
+              if: steps.secret.outputs.available == 'true'
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  mkdir -p .hylla
+                  cat > .hylla/config.ci.toml <<'EOF'
+                  [dgraph]
+                      addr = "localhost:9080"
+
+                  [mcp]
+                      default_graph         = "local"
+                      discover_local_graphs = false
+                      discover_repo_graph   = false
+                      local_graph_paths     = []
+                      strict_graph_ref      = true
+
+                  [graphs.local]
+                      addr    = "localhost:9080"
+                      backend = "dgraph"
+
+                  [providers.openai]
+                      api_key_env = "OPENAI_API_KEY"
+                      object_mode = "tool"
+                      type        = "openai"
+
+                  [enrichment]
+                      budget_calls = 200
+                      max_tokens   = 16384
+                      model        = "gpt-4o-mini-2024-07-18"
+                      provider_ref = "openai"
+                      retry_max    = 2
+                      temperature  = 0.0
+                      timeout      = "60s"
+
+                  [embedding]
+                      budget_calls     = 500
+                      budget_inputs    = 100000
+                      chunk_tokens     = 2000
+                      max_input_tokens = 8192
+                      model            = "text-embedding-3-small"
+                      oversize_policy  = "chunk_average"
+                      provider_ref     = "openai"
+                      retry_max        = 2
+                      timeout          = "30s"
+
+                  [ingest]
+                      enrichment_mode = "full_enrichment"
+                  EOF
+
+            - name: Run provider live checks
+              if: steps.secret.outputs.available == 'true'
+              run: mage checkLive
+
+    llm-mcp-live:
+        needs:
+            - changes
+            - check
+        if: needs.changes.outputs.llm_mcp == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false)
+        runs-on: ubuntu-latest
+        env:
+            HYLLA_CONFIG: .hylla/config.ci.toml
+            HYLLA_LLM_SCOPE: mcp
+            OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v5
+
+            - name: Check MCP live secret
+              id: secret
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  if [ -z "${OPENAI_API_KEY}" ]; then
+                    echo "available=false" >> "$GITHUB_OUTPUT"
+                    echo "OPENAI_API_KEY is not configured; skipping MCP live checks."
+                    exit 0
+                  fi
+                  echo "available=true" >> "$GITHUB_OUTPUT"
+
+            - name: Set up Go
+              if: steps.secret.outputs.available == 'true'
+              uses: actions/setup-go@v6
+              with:
+                  go-version-file: go.mod
+
+            - name: Add Go bin to PATH
+              if: steps.secret.outputs.available == 'true'
+              run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+            - name: Install Mage
+              if: steps.secret.outputs.available == 'true'
+              run: go install github.com/magefile/mage@v1.17.0
+
+            - name: Install pinned Go tools
+              if: steps.secret.outputs.available == 'true'
+              run: mage bootstrap
+
+            - name: Write CI config
+              if: steps.secret.outputs.available == 'true'
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  mkdir -p .hylla
+                  cat > .hylla/config.ci.toml <<'EOF'
+                  [dgraph]
+                      addr = "localhost:9080"
+
+                  [mcp]
+                      default_graph         = "local"
+                      discover_local_graphs = false
+                      discover_repo_graph   = false
+                      local_graph_paths     = []
+                      strict_graph_ref      = true
+
+                  [graphs.local]
+                      addr    = "localhost:9080"
+                      backend = "dgraph"
+
+                  [providers.openai]
+                      api_key_env = "OPENAI_API_KEY"
+                      object_mode = "tool"
+                      type        = "openai"
+
+                  [enrichment]
+                      budget_calls = 200
+                      max_tokens   = 16384
+                      model        = "gpt-4o-mini-2024-07-18"
+                      provider_ref = "openai"
+                      retry_max    = 2
+                      temperature  = 0.0
+                      timeout      = "60s"
+
+                  [embedding]
+                      budget_calls     = 500
+                      budget_inputs    = 100000
+                      chunk_tokens     = 2000
+                      max_input_tokens = 8192
+                      model            = "text-embedding-3-small"
+                      oversize_policy  = "chunk_average"
+                      provider_ref     = "openai"
+                      retry_max        = 2
+                      timeout          = "30s"
+
+                  [ingest]
+                      enrichment_mode = "full_enrichment"
+                  EOF
+
+            - name: Run MCP live checks
+              if: steps.secret.outputs.available == 'true'
+              run: mage checkLive

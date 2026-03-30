@@ -31,10 +31,10 @@ Address the audit blockers that were preventing the next validation cycle from r
   - covers artifact leak filtering in hybrid search
 
 ## Tests run
-- `just test-pkg ./internal/cli`
-- `just test-pkg ./internal/adapters/storage/dgraph`
-- `just test-pkg ./internal/ingest/structural`
-- `just check-llm`
+- package-scoped verification for `./internal/cli`
+- package-scoped verification for `./internal/adapters/storage/dgraph`
+- package-scoped verification for `./internal/ingest/structural`
+- live LLM verification
 
 ## Expected next audit focus after DB reset
 If these fixes hold, the next audit should spend less time on stale metadata and interval correctness and more time on:

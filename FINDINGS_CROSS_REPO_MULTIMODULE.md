@@ -35,7 +35,7 @@ Already covered by tests and recipes:
 - module-aware fixture discovery and path lookup in [fixture_test.go](/Users/evanschultz/Documents/Code/hylla/hylla/internal/testutil/fixture_test.go)
 - deterministic cross-repo / multi-graph artifact verification in [mcp_multigraph_integration_test.go](/Users/evanschultz/Documents/Code/hylla/hylla/internal/cli/mcp_multigraph_integration_test.go)
 - live MCP enrichment for root, nested, and multi-segment nested modules in [mcp_live_enrichment_test.go](/Users/evanschultz/Documents/Code/hylla/hylla/internal/cli/mcp_live_enrichment_test.go)
-- fixture layout/test lanes in [Justfile](/Users/evanschultz/Documents/Code/hylla/hylla/Justfile) and [TEST_FIXTURES.md](/Users/evanschultz/Documents/Code/hylla/hylla/docs/TEST_FIXTURES.md)
+- fixture layout/test lanes in [magefile.go](/Users/evanschultz/Documents/Code/hylla/hylla/main/magefiles/magefile.go) and [TEST_FIXTURES.md](/Users/evanschultz/Documents/Code/hylla/hylla/docs/TEST_FIXTURES.md)
 
 This findings document exists because green deterministic coverage is not enough by itself. Live DB and live MCP behavior still need direct audit.
 
@@ -172,7 +172,7 @@ This confirms the nested-module issue is a storage identity defect in the curren
 
 ### 2. High: live root-artifact vector retrieval is bleeding across sibling modules
 - Evidence:
-  - user reran `just check-llm` on `2026-03-18`
+  - user reran live LLM verification on `2026-03-18`
   - `TestMCP_LiveEmbeddings_VectorSearch` failed in [mcp_live_enrichment_test.go](/Users/evanschultz/Documents/Code/hylla/hylla/internal/cli/mcp_live_enrichment_test.go)
   - expected root result: `github.com/evanmschultz/hylla-fixture-go-2/pkg/ping/Sentinel`
   - actual returned IDs were dominated by sibling-module sentinels:
@@ -232,7 +232,7 @@ This confirms the nested-module issue is a storage identity defect in the curren
   - consumer-repo expectations
   - provider multi-module expectations
   - DB/query-surface expectations
-- Refreshed local fixture clones with `just clone-test-repos`
+- Refreshed local fixture clones through the tracked verification flow
 - Inspected cloned fixture source files directly:
   - consumer imports in [remote.go](/Users/evanschultz/Documents/Code/hylla/hylla/.test-fixtures/hylla-fixture-go/pkg/remote/remote.go:7)
   - provider sentinel declarations in:
@@ -244,7 +244,7 @@ This confirms the nested-module issue is a storage identity defect in the curren
   - nested provider sentinel
   - multi-segment nested provider sentinel
   - nested provider project nodes
-- Saved the exact DQL queries/results and the live `check-llm` failure excerpt in:
+- Saved the exact DQL queries/results and the live LLM failure excerpt in:
   - [2026-03-18-cross-repo-audit-evidence.md](/Users/evanschultz/Documents/Code/hylla/hylla/worklogs/2026-03-18-cross-repo-audit-evidence.md)
 
 ## Next Audit Actions

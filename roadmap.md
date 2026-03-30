@@ -27,7 +27,7 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 - Repo wiring: `cmd/hylla` entry; `internal/ports` interfaces; `internal/adapters` skeletons
 - Storage (v24): `SetSchema(Alter)`, `Query`, `Mutate`; batched mutations with retry
 - Test harness: testcontainers-go for `dgraph/standalone:v24.1.4`
-- CI targets: `just check`, `just test(-race)`, coverage report
+- CI targets: `mage check`, package-scoped `mage checkPkg`, coverage report
 
 ### Tests
 
@@ -36,7 +36,7 @@ This roadmap sequences work from a production-viable Code MVP to Docs and Papers
 
 ### Acceptance
 
-- Local `just test` spins Dgraph container, installs schema, runs CRUD tests green
+- Local `mage check` spins up the required deterministic verification state and runs CRUD tests green
 
 ---
 
@@ -249,7 +249,7 @@ This section details concrete pipelines and tests to ship Hylla on Dgraph v24 us
 ### Pipeline Stages
 
 1. **Code Quality**
-    - go vet, golangci-lint, gofumpt (wired to `just check`)
+    - go vet, golangci-lint, gofumpt (wired to `mage check`)
     - forbid accidental use of preview-only APIs outside the storage adapter (static check)
 
 2. **Unit & Fast Integration**
