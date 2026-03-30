@@ -17,11 +17,11 @@ import (
 
 // Runner owns CLI execution with injected dependencies.
 type Runner struct {
-	logger  ports.Logger      // logger reports CLI lifecycle events.
-	storage ports.StoragePort // storage writes structural/enrichment data.
-	config  core.Config       // config holds resolved CLI defaults.
-	schema  string            // schema holds the Dgraph schema text.
-	options GlobalOptions     // options capture CLI overrides for refresh.
+	logger  ports.Logger
+	storage ports.StoragePort
+	config  core.Config
+	schema  string
+	options GlobalOptions
 }
 
 // NewRunner builds a CLI runner for the current process.
@@ -49,6 +49,12 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 	}
 	if len(args) == 0 {
 		args = []string{interactiveCommandName}
+	}
+	if _, err := configureLLMMetadataStore(ctx, r.config, shouldBackgroundRefreshMetadata(args)); err != nil {
+		if r.logger != nil {
+			r.logger.Error("llm metadata store init failed", "err", err, "args", args)
+		}
+		return err
 	}
 	command := r.rootCommand(ctx)
 	command.SetArgs(args)

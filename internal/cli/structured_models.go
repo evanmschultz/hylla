@@ -25,19 +25,27 @@ type structuredModelGuard struct {
 }
 
 // newStructuredModelGuard wraps an enrichment port with structured model enforcement.
-func newStructuredModelGuard(providerType string, next ports.EnrichmentPort) (*structuredModelGuard, error) {
+func newStructuredModelGuard(providerType string, allowlist llm.StructuredModelAllowlist, next ports.EnrichmentPort) (*structuredModelGuard, error) {
 	if next == nil {
 		return nil, fmt.Errorf("structured model guard requires an enrichment port")
-	}
-	allowlist, err := llm.LoadStructuredModelAllowlist()
-	if err != nil {
-		return nil, err
 	}
 	return &structuredModelGuard{
 		providerType: strings.TrimSpace(providerType),
 		allowlist:    allowlist,
 		next:         next,
 	}, nil
+}
+
+// currentAllowlist returns the latest runtime allowlist, falling back to the process snapshot on loader failure.
+func (g *structuredModelGuard) currentAllowlist() llm.StructuredModelAllowlist {
+	if g == nil {
+		return llm.StructuredModelAllowlist{}
+	}
+	allowlist, err := llm.LoadStructuredModelAllowlist()
+	if err == nil && len(allowlist.Models) > 0 {
+		return allowlist
+	}
+	return g.allowlist
 }
 
 // Summarize validates structured output models before delegating to the provider.
@@ -56,7 +64,7 @@ func (g *structuredModelGuard) Summarize(ctx context.Context, req core.SummaryRe
 	if providerType == "" {
 		return core.SummaryResult{}, fmt.Errorf("structured output requires a provider type")
 	}
-	if _, ok := llm.MatchStructuredModel(providerType, model, g.allowlist); !ok {
+	if _, ok := llm.MatchStructuredModel(providerType, model, g.currentAllowlist()); !ok {
 		return core.SummaryResult{}, fmt.Errorf("structured output model %q (provider_type %q) is not allowlisted; add it to resources/llm/structured_models.json", model, providerType)
 	}
 	return g.next.Summarize(ctx, req)
@@ -77,7 +85,7 @@ func (g *structuredModelGuard) SummarizeStream(ctx context.Context, req core.Sum
 		if providerType == "" {
 			return core.SummaryResult{}, fmt.Errorf("structured output requires a provider type")
 		}
-		if _, ok := llm.MatchStructuredModel(providerType, model, g.allowlist); !ok {
+		if _, ok := llm.MatchStructuredModel(providerType, model, g.currentAllowlist()); !ok {
 			return core.SummaryResult{}, fmt.Errorf("structured output model %q (provider_type %q) is not allowlisted; add it to resources/llm/structured_models.json", model, providerType)
 		}
 	}

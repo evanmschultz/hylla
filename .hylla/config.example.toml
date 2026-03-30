@@ -52,21 +52,35 @@
     base_url    = "http://localhost:11434/v1"
     object_mode = "tool"
     type        = "openai-compat"
+    # Hylla talks to the local Ollama daemon for both local models and `:cloud` models.
+    # Structured-output enforcement checks the exact model tag you configure.
+    # Cloud-backed models such as `kimi-k2.5:cloud` are selected by model tag.
+    # If you switch to a different local or cloud tag, that tag must exist in
+    # Hylla's runtime structured-model metadata before schema-bound summary calls will pass.
+    # The local Ollama daemon handles cloud auth/session state after `ollama signin`.
 
 [enrichment]
+    # Maximum number of summary/model calls Hylla will spend in one run before stopping.
     budget_calls = 5_000
+    # Output-token budget per summary request.
     max_tokens   = 32_768
-    model        = "moonshotai/Kimi-K2.5"
-    provider_ref = "together"
-    # OpenAI summary alternative:
+    model        = "kimi-k2.5:cloud"
+    provider_ref = "ollama"
+    # OpenAI cheaper summary alternative:
     # provider_ref = "openai"
     # model        = "gpt-5-mini"
     #
-    # Local Ollama summary note:
-    # full_enrichment summaries need a local instruct model plus allowlist support;
-    # embeddings-only is the safer local Ollama path today.
+    # Together direct-vendor Kimi alternative:
+    # provider_ref = "together"
+    # model        = "moonshotai/Kimi-K2.5"
+    #
+    # If you swap this to a different Ollama local/cloud tag, make sure Hylla's
+    # structured-model metadata recognizes that exact tag too.
+    # Retries per failed summary request.
     retry_max    = 4
+    # Keep deterministic summaries unless you are explicitly experimenting.
     temperature  = 0.0
+    # Per-request timeout for summary/model calls.
     timeout      = "60s"
 
 [chat]
@@ -84,9 +98,9 @@
     # provider_ref          = "together"
     # model                 = "moonshotai/Kimi-K2.5"
     #
-    # Local Ollama chat example:
+    # Ollama chat comparison:
     # provider_ref          = "ollama"
-    # model                 = "qwen3:8b"
+    # model                 = "kimi-k2.5:cloud"
 
 [metadata]
     # Runtime metadata refresh controls the structured-model allowlist and model pricing catalog.
@@ -105,9 +119,13 @@
     background_refresh = true
 
 [embedding]
+    # Maximum number of embedding requests Hylla will spend in one run before stopping.
     budget_calls  = 10_000
+    # Maximum number of individual embedding inputs Hylla will process in one run.
     budget_inputs = 2_000_000
+    # Target chunk size used before oversize chunk-and-average behavior kicks in.
     chunk_tokens = 2_000
+    # Hard per-input token cap before oversize handling applies.
     max_input_tokens = 32_768
     model         = "qwen3-embedding:8b"
     oversize_policy = "chunk_average"
@@ -132,7 +150,10 @@
     # provider_ref  = "ollama"
     # model         = "qwen3-embedding:8b"
     # max_input_tokens = 32_768
+    # chunk_average = split oversized input, embed each chunk, combine into one final vector.
+    # Retries per failed embedding request.
     retry_max     = 2
+    # Per-request timeout for embedding calls.
     timeout       = "30s"
 
 [lsp]
@@ -141,6 +162,7 @@
     timeout       = "30s"
 
 [ingest]
+    # structural_only skips all LLM work; embeddings_only skips summaries; full_enrichment does both.
     enrichment_mode = "full_enrichment"
     # temp_dir overrides the base directory for temporary ingest clones.
     # Defaults to the OS user cache directory when empty.

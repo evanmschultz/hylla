@@ -14,13 +14,20 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
+// newRunnerTestConfig returns a runner config that keeps runtime metadata disabled for isolated unit tests.
+func newRunnerTestConfig() core.Config {
+	config := core.DefaultConfig()
+	config.Metadata.Enabled = boolPtr(false)
+	return config
+}
+
 // TestRunner_Run_PreflightError verifies preflight failures are surfaced.
 func TestRunner_Run_PreflightError(t *testing.T) {
 	originalPath := os.Getenv("PATH")
 	t.Setenv("PATH", "")
 	t.Cleanup(func() { _ = os.Setenv("PATH", originalPath) })
 
-	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.DefaultConfig()}
+	runner := &Runner{logger: &stubLogger{}, storage: nil, config: newRunnerTestConfig()}
 	if err := runner.Run(contextBackground(), []string{"inspect"}); err == nil {
 		t.Fatalf("expected preflight error")
 	}
@@ -41,7 +48,7 @@ func TestRunner_Run_UnknownCommand(t *testing.T) {
 	t.Setenv("PATH", pathDir)
 	t.Cleanup(func() { _ = os.Setenv("PATH", originalPath) })
 
-	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.DefaultConfig()}
+	runner := &Runner{logger: &stubLogger{}, storage: nil, config: newRunnerTestConfig()}
 	if err := runner.Run(contextBackground(), []string{"unknown"}); err == nil {
 		t.Fatalf("expected unknown command error")
 	}
@@ -69,7 +76,7 @@ func TestRunner_Run_NoArgs(t *testing.T) {
 	}
 	t.Cleanup(func() { runInteractiveApp = originalRunInteractive })
 
-	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.DefaultConfig()}
+	runner := &Runner{logger: &stubLogger{}, storage: nil, config: newRunnerTestConfig()}
 	err := runner.Run(contextBackground(), []string{})
 	if err == nil {
 		t.Fatalf("expected interactive error from stubbed run")
@@ -97,7 +104,7 @@ func TestRunner_Run_Help(t *testing.T) {
 	t.Setenv("PATH", pathDir)
 	t.Cleanup(func() { _ = os.Setenv("PATH", originalPath) })
 
-	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.DefaultConfig()}
+	runner := &Runner{logger: &stubLogger{}, storage: nil, config: newRunnerTestConfig()}
 	if err := runner.Run(contextBackground(), []string{"--help"}); err != nil && !errors.Is(err, flag.ErrHelp) {
 		t.Fatalf("expected nil help error, got %v", err)
 	}

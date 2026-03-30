@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/evanmschultz/hylla/internal/core"
@@ -34,6 +35,22 @@ const (
 	chatProviderRefEnv = "HYLLA_CHAT_PROVIDER_REF"
 	// chatModelEnv overrides the chat model selection.
 	chatModelEnv = "HYLLA_CHAT_MODEL"
+	// metadataEnabledEnv overrides the runtime metadata refresh enablement.
+	metadataEnabledEnv = "HYLLA_METADATA_ENABLED"
+	// metadataSourceBaseURLEnv overrides the remote metadata base URL.
+	metadataSourceBaseURLEnv = "HYLLA_METADATA_SOURCE_BASE_URL"
+	// metadataStructuredURLEnv overrides the structured model metadata URL.
+	metadataStructuredURLEnv = "HYLLA_METADATA_STRUCTURED_URL"
+	// metadataPricingURLEnv overrides the pricing metadata URL.
+	metadataPricingURLEnv = "HYLLA_METADATA_PRICING_URL"
+	// metadataCacheDirEnv overrides the runtime metadata cache directory.
+	metadataCacheDirEnv = "HYLLA_METADATA_CACHE_DIR"
+	// metadataRefreshTTLEnv overrides the runtime metadata refresh TTL.
+	metadataRefreshTTLEnv = "HYLLA_METADATA_REFRESH_TTL"
+	// metadataFetchTimeoutEnv overrides the runtime metadata fetch timeout.
+	metadataFetchTimeoutEnv = "HYLLA_METADATA_FETCH_TIMEOUT"
+	// metadataBackgroundRefreshEnv overrides whether runtime metadata refresh runs in the background.
+	metadataBackgroundRefreshEnv = "HYLLA_METADATA_BACKGROUND_REFRESH"
 )
 
 // ResolveConfig loads configuration using CLI flags, environment, and TOML files.
@@ -217,6 +234,11 @@ func findConfigInParents(name string) string {
 	}
 }
 
+// boolPtr returns a pointer to one bool for config overrides.
+func boolPtr(value bool) *bool {
+	return &value
+}
+
 // mergeConfig overlays non-zero values from overrides onto base.
 func mergeConfig(base core.Config, overrides core.Config) core.Config {
 	if overrides.Dgraph.Addr != "" {
@@ -234,6 +256,7 @@ func mergeConfig(base core.Config, overrides core.Config) core.Config {
 	base.Chat = mergeChat(base.Chat, overrides.Chat)
 	base.Enrichment = mergeEnrichment(base.Enrichment, overrides.Enrichment)
 	base.Embedding = mergeEmbedding(base.Embedding, overrides.Embedding)
+	base.Metadata = mergeMetadata(base.Metadata, overrides.Metadata)
 	if strings.TrimSpace(overrides.LSP.CacheDir) != "" {
 		base.LSP.CacheDir = strings.TrimSpace(overrides.LSP.CacheDir)
 	}
@@ -410,6 +433,37 @@ func mergeEmbedding(base core.EmbeddingConfig, overrides core.EmbeddingConfig) c
 	return base
 }
 
+// mergeMetadata merges runtime metadata config overrides.
+func mergeMetadata(base core.MetadataConfig, overrides core.MetadataConfig) core.MetadataConfig {
+	if overrides.Enabled != nil {
+		value := *overrides.Enabled
+		base.Enabled = &value
+	}
+	if strings.TrimSpace(overrides.SourceBaseURL) != "" {
+		base.SourceBaseURL = strings.TrimSpace(overrides.SourceBaseURL)
+	}
+	if strings.TrimSpace(overrides.StructuredURL) != "" {
+		base.StructuredURL = strings.TrimSpace(overrides.StructuredURL)
+	}
+	if strings.TrimSpace(overrides.PricingURL) != "" {
+		base.PricingURL = strings.TrimSpace(overrides.PricingURL)
+	}
+	if strings.TrimSpace(overrides.CacheDir) != "" {
+		base.CacheDir = strings.TrimSpace(overrides.CacheDir)
+	}
+	if overrides.RefreshTTL != 0 {
+		base.RefreshTTL = overrides.RefreshTTL
+	}
+	if overrides.FetchTimeout != 0 {
+		base.FetchTimeout = overrides.FetchTimeout
+	}
+	if overrides.BackgroundRefresh != nil {
+		value := *overrides.BackgroundRefresh
+		base.BackgroundRefresh = &value
+	}
+	return base
+}
+
 // mergeProviders merges provider registry overrides into the base registry.
 func mergeProviders(base core.ProviderRegistry, overrides core.ProviderRegistry) core.ProviderRegistry {
 	if len(overrides) == 0 {
@@ -508,6 +562,40 @@ func applyEnvOverrides(config core.Config) core.Config {
 	}
 	if value := strings.TrimSpace(os.Getenv(chatModelEnv)); value != "" {
 		config.Chat.Model = value
+	}
+	if value := strings.TrimSpace(os.Getenv(metadataEnabledEnv)); value != "" {
+		parsed, err := parseBoolValue(value)
+		if err == nil {
+			config.Metadata.Enabled = boolPtr(parsed)
+		}
+	}
+	if value := strings.TrimSpace(os.Getenv(metadataSourceBaseURLEnv)); value != "" {
+		config.Metadata.SourceBaseURL = value
+	}
+	if value := strings.TrimSpace(os.Getenv(metadataStructuredURLEnv)); value != "" {
+		config.Metadata.StructuredURL = value
+	}
+	if value := strings.TrimSpace(os.Getenv(metadataPricingURLEnv)); value != "" {
+		config.Metadata.PricingURL = value
+	}
+	if value := strings.TrimSpace(os.Getenv(metadataCacheDirEnv)); value != "" {
+		config.Metadata.CacheDir = value
+	}
+	if value := strings.TrimSpace(os.Getenv(metadataRefreshTTLEnv)); value != "" {
+		if duration, err := time.ParseDuration(value); err == nil {
+			config.Metadata.RefreshTTL = duration
+		}
+	}
+	if value := strings.TrimSpace(os.Getenv(metadataFetchTimeoutEnv)); value != "" {
+		if duration, err := time.ParseDuration(value); err == nil {
+			config.Metadata.FetchTimeout = duration
+		}
+	}
+	if value := strings.TrimSpace(os.Getenv(metadataBackgroundRefreshEnv)); value != "" {
+		parsed, err := parseBoolValue(value)
+		if err == nil {
+			config.Metadata.BackgroundRefresh = boolPtr(parsed)
+		}
 	}
 	return config
 }

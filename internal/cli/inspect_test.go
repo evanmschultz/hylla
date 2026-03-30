@@ -1392,7 +1392,7 @@ func TestEmbeddingsOnlySummaryDegradePort_CopyForwardSkipsEmbedder(t *testing.T)
 	embedder := &recordingEnrichmentPort{
 		embedResult: core.EmbeddingResult{Vectors: [][]float32{{9}, {8}}},
 	}
-	service, err := enrichment.NewService(storage, storage, nil, embedder, nil, &stubLogger{})
+	service, err := enrichment.NewService(storage, storage, nil, embedder, nil, testStructuredModelAllowlist(), &stubLogger{})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

@@ -14,6 +14,8 @@ import (
 const (
 	// hyllaHomeEnv overrides the Hylla home directory.
 	hyllaHomeEnv = "HYLLA_HOME"
+	// hyllaMetadataCacheDirName is the default metadata cache directory under the Hylla home.
+	hyllaMetadataCacheDirName = "metadata-cache"
 	// hyllaEnvFileName is the default filename for local env overrides.
 	hyllaEnvFileName = ".env"
 )
@@ -39,6 +41,15 @@ func resolveHyllaEnvPath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(base, hyllaEnvFileName), nil
+}
+
+// resolveHyllaMetadataCacheDir returns the base directory for cached LLM metadata.
+func resolveHyllaMetadataCacheDir() (string, error) {
+	base, err := resolveHyllaHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "cache", hyllaMetadataCacheDirName), nil
 }
 
 // loadHyllaEnvFile loads .hylla/.env into process env when not already set.

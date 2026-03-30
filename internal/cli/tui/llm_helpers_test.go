@@ -6,12 +6,13 @@ import (
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/resources/llm"
 )
 
 // TestModelsForProvider_Unknown verifies unknown providers return no models.
 func TestModelsForProvider_Unknown(t *testing.T) {
 	config := core.Config{Providers: map[string]core.ProviderConfig{}}
-	if models := modelsForProvider(config, "missing"); len(models) != 0 {
+	if models := modelsForProvider(config, "missing", llm.StructuredModelAllowlist{}); len(models) != 0 {
 		t.Fatalf("expected no models, got %d", len(models))
 	}
 }

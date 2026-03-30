@@ -77,7 +77,8 @@ func runEmbeddingsOnlyWithSharedPostStructural(ctx context.Context, storage port
 	if err != nil {
 		return fmt.Errorf("ledger: %w", err)
 	}
-	service, err := enrichment.NewService(storage, ledger, nil, embedder, nil, logger)
+	allowlist := loadStructuredModelAllowlistFallback(logger)
+	service, err := enrichment.NewService(storage, ledger, nil, embedder, nil, allowlist, logger)
 	if err != nil {
 		return fmt.Errorf("enrichment service: %w", err)
 	}

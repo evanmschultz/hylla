@@ -1346,7 +1346,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		if err != nil {
 			return fmt.Errorf("template store: %w", err)
 		}
-		service, err := enrichment.NewService(storage, ledger, summarizer, embedder, templates, logger)
+		service, err := enrichment.NewService(storage, ledger, summarizer, embedder, templates, loadStructuredModelAllowlistFallback(logger), logger)
 		if err != nil {
 			return fmt.Errorf("enrichment service: %w", err)
 		}

@@ -1,8 +1,9 @@
 # Codex Allowlist Automation (Planned)
 
 This document defines the planned CI automation that keeps
-`resources/llm/structured_models.json` up to date and ships micro releases so
-package-manager installs stay current.
+`resources/llm/structured_models.json` up to date, publishes the refreshed
+runtime metadata JSON, and still ships micro releases so package-manager
+installs stay current.
 
 This is a **post-Phase 7 / Phase 7B** plan. We will walk through setup when we
 get to implementation, including Codex setup in GitHub Actions.
@@ -39,10 +40,11 @@ get to implementation, including Codex setup in GitHub Actions.
 
 ## Why Micro Releases
 
-The allowlist is embedded in the Hylla binary. That keeps Hylla deterministic
-and offline-friendly, but it also means users only get new models after a
-release. Daily micro releases ensure users can update quickly via Brew or other
-package managers.
+The allowlist remains embedded in the Hylla binary as the offline fallback, but
+Hylla now prefers refreshed runtime metadata from the published JSON cache when
+available. Micro releases still matter because they refresh the embedded
+fallback copy, keep offline users current, and version the canonical shipped
+catalog alongside the runtime publication flow.
 
 ## References (provider APIs + docs)
 
@@ -78,6 +80,10 @@ Codex in GitHub Actions:
 1) **Fetch provider model lists**
    - Call each provider "list models" API and capture model IDs.
    - Compare against allowlist entries.
+   - For Ollama, track both canonical library model IDs and the exact model tags
+     Hylla documents for local or `:cloud` use. User-renamed local aliases
+     created with Ollama are not exhaustively discoverable and should trigger a
+     PR/issue or an explicit local override path instead of silent auto-allowlisting.
 
 2) **Codex verification**
    - For each new model ID, Codex searches provider docs to verify
@@ -88,6 +94,8 @@ Codex in GitHub Actions:
 
 3) **Update allowlist**
    - Update `resources/llm/structured_models.json` with new entries + sources.
+   - Preserve explicit Ollama alias/tag entries when Hylla docs/config examples
+     use a runtime tag that differs from the upstream canonical provider model ID.
    - If evidence is weak or unclear, open a PR or issue instead of merging.
 
 4) **Commit + release**

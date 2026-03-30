@@ -819,7 +819,7 @@ func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, r
 	if err != nil {
 		return core.EnrichmentModel{}, fmt.Errorf("template store: %w", err)
 	}
-	service, err := enrichment.NewService(graph.storage, ledger, summarizer, embedder, templates, s.logger)
+	service, err := enrichment.NewService(graph.storage, ledger, summarizer, embedder, templates, loadStructuredModelAllowlistFallback(s.logger), s.logger)
 	if err != nil {
 		return core.EnrichmentModel{}, fmt.Errorf("enrichment service: %w", err)
 	}

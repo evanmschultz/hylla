@@ -35,6 +35,30 @@
 			"https://docs.together.ai/docs/json-mode",
 			"https://togetherai-migration.mintlify.app/docs/json-mode"
 		],
+		"ollama_structured_outputs": [
+			"https://docs.ollama.com/capabilities/structured-outputs",
+			"https://docs.ollama.com/capabilities/tool-calling"
+		],
+		"ollama_model_pages": [
+			"https://ollama.com/library",
+			"https://ollama.com/library/kimi-k2.5",
+			"https://ollama.com/library/kimi-k2.5:cloud",
+			"https://ollama.com/library/qwen3",
+			"https://ollama.com/library/qwen3-coder",
+			"https://ollama.com/library/qwen3-coder-next",
+			"https://ollama.com/library/qwen3-vl",
+			"https://ollama.com/library/qwen3-next",
+			"https://ollama.com/library/gpt-oss",
+			"https://ollama.com/library/gemma3",
+			"https://ollama.com/library/devstral-small-2",
+			"https://ollama.com/library/devstral-2",
+			"https://ollama.com/library/glm-4.6",
+			"https://ollama.com/library/glm-4.7",
+			"https://ollama.com/library/glm-4.7-flash",
+			"https://ollama.com/library/glm-5",
+			"https://ollama.com/library/minimax-m2.1",
+			"https://ollama.com/library/mistral-small3.1"
+		],
 		"prompt_caching": {
 			"openai": "https://platform.openai.com/docs/guides/prompt-caching",
 			"anthropic": "https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching",
@@ -384,6 +408,349 @@
 			"mode": "json_schema",
 			"notes": "Together structured outputs (response_format json_schema).",
 			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "kimi-k2.5:cloud",
+			"mode": "json_schema",
+			"notes": "Manual Hylla runtime exception for the documented Ollama cloud tag. Capability is inferred from Ollama structured-output/tool-calling support plus the published cloud tag pending provider-ref-aware metadata.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "kimi-k2.5",
+			"mode": "tools",
+			"notes": "Ollama documented Kimi K2.5 local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3:0.6b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 local tools-capable tag.",
+			"context_window": 40960
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3:1.7b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 local tools-capable tag.",
+			"context_window": 40960
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3:4b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3:8b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 local tools-capable tag.",
+			"context_window": 40960
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3:14b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 local tools-capable tag.",
+			"context_window": 40960
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3:30b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3:32b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 local tools-capable tag.",
+			"context_window": 40960
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3:235b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-coder:30b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 Coder local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-coder:480b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 Coder local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-coder:480b-cloud",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 Coder cloud tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-coder-next",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 Coder Next local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-coder-next:cloud",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 Coder Next cloud tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-vl:2b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3-VL local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-vl:4b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3-VL local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-vl:8b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3-VL local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-vl:30b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3-VL local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-vl:32b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3-VL local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-vl:235b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3-VL local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-vl:235b-cloud",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3-VL cloud tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-vl:235b-instruct-cloud",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3-VL cloud tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-next:80b",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 Next local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "qwen3-next:80b-cloud",
+			"mode": "tools",
+			"notes": "Ollama documented Qwen 3 Next cloud tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "gpt-oss:20b",
+			"mode": "json_schema",
+			"notes": "Ollama structured outputs example for GPT-OSS local tag.",
+			"context_window": 131072
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "gpt-oss:120b",
+			"mode": "json_schema",
+			"notes": "Ollama structured outputs example for GPT-OSS local tag.",
+			"context_window": 131072
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "gpt-oss:20b-cloud",
+			"mode": "json_schema",
+			"notes": "Ollama structured outputs cloud tag for GPT-OSS.",
+			"context_window": 131072
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "gpt-oss:120b-cloud",
+			"mode": "json_schema",
+			"notes": "Ollama structured outputs cloud tag for GPT-OSS.",
+			"context_window": 131072
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "gemma3:4b",
+			"mode": "json_schema",
+			"notes": "Ollama structured outputs example for Gemma 3 local tag.",
+			"context_window": 131072
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "gemma3:12b",
+			"mode": "json_schema",
+			"notes": "Ollama structured outputs example for Gemma 3 local tag.",
+			"context_window": 131072
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "gemma3:27b",
+			"mode": "json_schema",
+			"notes": "Ollama structured outputs example for Gemma 3 local tag.",
+			"context_window": 131072
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "gemma3:4b-cloud",
+			"mode": "json_schema",
+			"notes": "Ollama structured outputs cloud tag for Gemma 3.",
+			"context_window": 131072
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "gemma3:12b-cloud",
+			"mode": "json_schema",
+			"notes": "Ollama structured outputs cloud tag for Gemma 3.",
+			"context_window": 131072
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "gemma3:27b-cloud",
+			"mode": "json_schema",
+			"notes": "Ollama structured outputs cloud tag for Gemma 3.",
+			"context_window": 131072
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "devstral-small-2:24b",
+			"mode": "tools",
+			"notes": "Ollama documented Devstral Small 2 local tools-capable tag.",
+			"context_window": 393216
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "devstral-small-2:24b-cloud",
+			"mode": "tools",
+			"notes": "Ollama documented Devstral Small 2 cloud tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "devstral-2:123b",
+			"mode": "tools",
+			"notes": "Ollama documented Devstral 2 local tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "devstral-2:123b-cloud",
+			"mode": "tools",
+			"notes": "Ollama documented Devstral 2 cloud tools-capable tag.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "glm-4.6",
+			"mode": "tools",
+			"notes": "Ollama documented GLM-4.6 local tools-capable tag.",
+			"context_window": 202752
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "glm-4.6:cloud",
+			"mode": "tools",
+			"notes": "Ollama documented GLM-4.6 cloud tools-capable tag.",
+			"context_window": 202752
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "glm-4.7",
+			"mode": "tools",
+			"notes": "Ollama documented GLM-4.7 local tools-capable tag.",
+			"context_window": 202752
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "glm-4.7-flash",
+			"mode": "tools",
+			"notes": "Ollama documented GLM-4.7 Flash local tools-capable tag.",
+			"context_window": 202752
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "glm-4.7:cloud",
+			"mode": "tools",
+			"notes": "Ollama documented GLM-4.7 cloud tools-capable tag.",
+			"context_window": 202752
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "glm-5",
+			"mode": "tools",
+			"notes": "Ollama documented GLM-5 local tools-capable tag.",
+			"context_window": 202752
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "glm-5:cloud",
+			"mode": "tools",
+			"notes": "Ollama documented GLM-5 cloud tools-capable tag.",
+			"context_window": 202752
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "mistral-small3.1",
+			"mode": "tools",
+			"notes": "Ollama documented Mistral Small 3.1 local tools-capable tag.",
+			"context_window": 131072
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "mistral-small3.1:24b",
+			"mode": "tools",
+			"notes": "Ollama documented Mistral Small 3.1 local size-specific tools-capable tag.",
+			"context_window": 131072
+		},
+		{
+			"provider_type": "openai-compat",
+			"model_id": "minimax-m2.1:cloud",
+			"mode": "tools",
+			"notes": "Ollama documented MiniMax M2.1 cloud tools-capable tag.",
+			"context_window": 204800
 		},
 		{
 			"provider_type": "openai-compat",

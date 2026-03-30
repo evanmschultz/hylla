@@ -27,6 +27,14 @@ func TestResolveConfig_Precedence(t *testing.T) {
 	t.Setenv(embeddingModelEnv, "env-embed")
 	t.Setenv(chatProviderRefEnv, "openrouter")
 	t.Setenv(chatModelEnv, "env-chat")
+	t.Setenv(metadataEnabledEnv, "false")
+	t.Setenv(metadataSourceBaseURLEnv, "https://env.example.com/metadata")
+	t.Setenv(metadataStructuredURLEnv, "https://env.example.com/metadata/structured_models.json")
+	t.Setenv(metadataPricingURLEnv, "https://env.example.com/metadata/model_pricing.json")
+	t.Setenv(metadataCacheDirEnv, "/tmp/hylla-metadata-cache")
+	t.Setenv(metadataRefreshTTLEnv, "6h")
+	t.Setenv(metadataFetchTimeoutEnv, "45s")
+	t.Setenv(metadataBackgroundRefreshEnv, "false")
 
 	dir := t.TempDir()
 	configDir := filepath.Join(dir, ".hylla")
@@ -68,6 +76,16 @@ max_tokens = 16384
 planner_max_steps = 24
 planner_max_tool_calls = 3
 planner_no_progress_limit = 2
+
+[metadata]
+enabled = true
+source_base_url = "https://toml.example.com/metadata"
+structured_url = "https://toml.example.com/metadata/structured_models.json"
+pricing_url = "https://toml.example.com/metadata/model_pricing.json"
+cache_dir = "/tmp/hylla-metadata-toml"
+refresh_ttl = "12h"
+fetch_timeout = "15s"
+background_refresh = true
 
 [lsp]
 cache_dir = "/tmp/hylla-cache"
@@ -140,6 +158,30 @@ timeout = "2m"
 	}
 	if config.LSP.Timeout != 2*time.Minute {
 		t.Fatalf("expected LSP timeout 2m, got %s", config.LSP.Timeout)
+	}
+	if config.Metadata.Enabled == nil || *config.Metadata.Enabled {
+		t.Fatalf("expected metadata enabled env override to be false")
+	}
+	if config.Metadata.SourceBaseURL != "https://env.example.com/metadata" {
+		t.Fatalf("expected metadata source_base_url env override, got %q", config.Metadata.SourceBaseURL)
+	}
+	if config.Metadata.StructuredURL != "https://env.example.com/metadata/structured_models.json" {
+		t.Fatalf("expected metadata structured_url env override, got %q", config.Metadata.StructuredURL)
+	}
+	if config.Metadata.PricingURL != "https://env.example.com/metadata/model_pricing.json" {
+		t.Fatalf("expected metadata pricing_url env override, got %q", config.Metadata.PricingURL)
+	}
+	if config.Metadata.CacheDir != "/tmp/hylla-metadata-cache" {
+		t.Fatalf("expected metadata cache_dir env override, got %q", config.Metadata.CacheDir)
+	}
+	if config.Metadata.RefreshTTL != 6*time.Hour {
+		t.Fatalf("expected metadata refresh_ttl env override, got %s", config.Metadata.RefreshTTL)
+	}
+	if config.Metadata.FetchTimeout != 45*time.Second {
+		t.Fatalf("expected metadata fetch_timeout env override, got %s", config.Metadata.FetchTimeout)
+	}
+	if config.Metadata.BackgroundRefresh == nil || *config.Metadata.BackgroundRefresh {
+		t.Fatalf("expected metadata background_refresh env override to be false")
 	}
 }
 

@@ -56,16 +56,27 @@ type providerFactory struct {
 
 // newProviderFactory constructs a provider factory.
 func newProviderFactory(logger ports.Logger, config core.Config) providerFactory {
-	return providerFactory{config: config, logger: logger}
+	return providerFactory{
+		config: config,
+		logger: logger,
+	}
 }
 
 // buildSummaryProvider builds the summary provider from the registry.
 func (f providerFactory) buildSummaryProvider(ref string) (ports.EnrichmentPort, providerMeta, error) {
-	port, meta, err := f.buildRegistryProvider(ref, false)
+	cfg, driver, providerType, err := f.lookupProviderConfig(ref)
+	if err != nil {
+		return nil, providerMeta{}, err
+	}
+	if driver != providerDriverFantasy {
+		return nil, providerMeta{}, fmt.Errorf("unsupported provider driver %q", cfg.Driver)
+	}
+	cfg = normalizeSummaryProviderConfig(ref, providerType, cfg, f.logger)
+	port, meta, err := f.buildFantasyProvider(ref, providerType, false, cfg)
 	if err != nil {
 		return nil, meta, err
 	}
-	guard, err := newStructuredModelGuard(meta.Provider, port)
+	guard, err := newStructuredModelGuard(meta.Provider, loadStructuredModelAllowlistFallback(f.logger), port)
 	if err != nil {
 		return nil, meta, err
 	}
@@ -80,13 +91,25 @@ func (f providerFactory) buildEmbeddingProvider(ref string) (ports.EnrichmentPor
 
 // buildRegistryProvider builds a provider from the registry.
 func (f providerFactory) buildRegistryProvider(ref string, requireEmbedding bool) (ports.EnrichmentPort, providerMeta, error) {
+	cfg, driver, providerType, err := f.lookupProviderConfig(ref)
+	if err != nil {
+		return nil, providerMeta{}, err
+	}
+	if driver != providerDriverFantasy {
+		return nil, providerMeta{}, fmt.Errorf("unsupported provider driver %q", cfg.Driver)
+	}
+	return f.buildFantasyProvider(ref, providerType, requireEmbedding, cfg)
+}
+
+// lookupProviderConfig resolves one provider registry entry and normalizes its driver/type metadata.
+func (f providerFactory) lookupProviderConfig(ref string) (core.ProviderConfig, string, string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
-		return nil, providerMeta{}, fmt.Errorf("provider_ref is empty")
+		return core.ProviderConfig{}, "", "", fmt.Errorf("provider_ref is empty")
 	}
 	cfg, ok := f.config.Providers[ref]
 	if !ok {
-		return nil, providerMeta{}, fmt.Errorf("provider_ref %q not found in registry", ref)
+		return core.ProviderConfig{}, "", "", fmt.Errorf("provider_ref %q not found in registry", ref)
 	}
 	driver := normalizeProviderDriver(cfg.Driver)
 	if driver == "" {
@@ -94,12 +117,9 @@ func (f providerFactory) buildRegistryProvider(ref string, requireEmbedding bool
 	}
 	providerType := normalizeProviderType(cfg.Type)
 	if providerType == "" {
-		return nil, providerMeta{}, fmt.Errorf("provider %q type is empty", ref)
+		return core.ProviderConfig{}, "", "", fmt.Errorf("provider %q type is empty", ref)
 	}
-	if driver != providerDriverFantasy {
-		return nil, providerMeta{}, fmt.Errorf("unsupported provider driver %q", cfg.Driver)
-	}
-	return f.buildFantasyProvider(ref, providerType, requireEmbedding, cfg)
+	return cfg, driver, providerType, nil
 }
 
 // buildFantasyProvider builds Fantasy-based providers from the registry.
@@ -399,6 +419,32 @@ func resolveObjectMode(value string) (fantasyai.ObjectMode, error) {
 	default:
 		return "", fmt.Errorf("unsupported object_mode %q", value)
 	}
+}
+
+// normalizeSummaryProviderConfig adjusts summary-provider settings for known provider-specific reliability issues.
+func normalizeSummaryProviderConfig(ref, providerType string, cfg core.ProviderConfig, logger ports.Logger) core.ProviderConfig {
+	if !shouldForceTextSummaryObjectMode(ref, providerType, cfg) {
+		return cfg
+	}
+	// Fantasy's openai-compat provider rewrites json back to tool mode, so text is the
+	// only reliable non-tool structured-output path we can force from Hylla.
+	cfg.ObjectMode = "text"
+	if logger != nil {
+		logger.Warn("overriding summary provider object_mode to text for ollama structured output reliability", "provider_ref", ref, "provider_type", providerType, "base_url", cfg.BaseURL)
+	}
+	return cfg
+}
+
+// shouldForceTextSummaryObjectMode reports whether summary providers should avoid tool mode for structured output reliability.
+func shouldForceTextSummaryObjectMode(ref, providerType string, cfg core.ProviderConfig) bool {
+	if providerType != providerTypeOpenAICompat {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(cfg.ObjectMode), "tool") {
+		return false
+	}
+	baseURL := strings.ToLower(strings.TrimSpace(cfg.BaseURL))
+	return strings.EqualFold(strings.TrimSpace(ref), "ollama") || strings.Contains(baseURL, "localhost:11434") || strings.Contains(baseURL, "127.0.0.1:11434")
 }
 
 // parseFantasyProviderOptions parses provider-specific options for Fantasy calls.

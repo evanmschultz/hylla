@@ -11,14 +11,23 @@ import (
 	"github.com/evanmschultz/hylla/resources/llm"
 )
 
+type structuredModelAllowlistProvider interface {
+	// StructuredModelAllowlist returns the current structured-model snapshot for a service.
+	StructuredModelAllowlist() llm.StructuredModelAllowlist
+}
+
+// allowlistForService returns the structured-model snapshot exposed by a TUI service when available.
+func allowlistForService(service Service) llm.StructuredModelAllowlist {
+	if provider, ok := service.(structuredModelAllowlistProvider); ok {
+		return provider.StructuredModelAllowlist()
+	}
+	return llm.StructuredModelAllowlist{}
+}
+
 // modelsForProvider returns the allowlisted models for a provider reference.
-func modelsForProvider(config core.Config, providerRef string) []string {
+func modelsForProvider(config core.Config, providerRef string, allowlist llm.StructuredModelAllowlist) []string {
 	provider, ok := config.Providers[providerRef]
 	if !ok {
-		return nil
-	}
-	allowlist, err := llm.LoadStructuredModelAllowlist()
-	if err != nil {
 		return nil
 	}
 	providerType := strings.TrimSpace(provider.Type)

@@ -700,9 +700,10 @@ func (i *inspectScreen) buildRuntimeForm() {
 	if i.lastSummaryProvider == "" {
 		i.lastSummaryProvider = summaryProviderRef
 	}
-	summaryModels := modelsForProvider(config, summaryProviderRef)
+	allowlist := allowlistForService(i.service)
+	summaryModels := modelsForProvider(config, summaryProviderRef, allowlist)
 	embeddingProviderRef := strings.TrimSpace(config.Embedding.ProviderRef)
-	embeddingModels := modelsForProvider(config, embeddingProviderRef)
+	embeddingModels := modelsForProvider(config, embeddingProviderRef, allowlist)
 	seedModelChoice(&i.summaryModelChoice, &i.summaryModelCustom, i.advancedIn.SummaryModel, summaryModels)
 	seedModelChoice(&i.embeddingModelChoice, &i.embeddingModelCustom, i.advancedIn.EmbeddingModel, embeddingModels)
 	normalizeModelChoice(&i.summaryModelChoice, &i.summaryModelCustom, summaryModels)

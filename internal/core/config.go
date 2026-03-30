@@ -48,6 +48,8 @@ type Config struct {
 	Enrichment EnrichmentConfig `toml:"enrichment"`
 	// Embedding configures embedding generation.
 	Embedding EmbeddingConfig `toml:"embedding"`
+	// Metadata configures runtime metadata refresh and cache behavior for structured models and pricing.
+	Metadata MetadataConfig `toml:"metadata"`
 	// LSP configures language server settings.
 	LSP LSPConfig `toml:"lsp"`
 	// Ingest configures ingest orchestration.
@@ -197,6 +199,26 @@ type EmbeddingConfig struct {
 	OversizePolicy EmbeddingOversizePolicy `toml:"oversize_policy"`
 }
 
+// MetadataConfig configures runtime metadata refresh for structured models and pricing.
+type MetadataConfig struct {
+	// Enabled toggles runtime metadata refresh and cache usage.
+	Enabled *bool `toml:"enabled"`
+	// SourceBaseURL is the remote base URL that hosts the canonical JSON metadata files.
+	SourceBaseURL string `toml:"source_base_url"`
+	// StructuredURL optionally overrides the structured-model JSON URL.
+	StructuredURL string `toml:"structured_url"`
+	// PricingURL optionally overrides the pricing JSON URL.
+	PricingURL string `toml:"pricing_url"`
+	// CacheDir overrides the local metadata cache directory.
+	CacheDir string `toml:"cache_dir"`
+	// RefreshTTL controls how often a long-running process refreshes cached metadata.
+	RefreshTTL time.Duration `toml:"refresh_ttl"`
+	// FetchTimeout bounds one metadata fetch attempt.
+	FetchTimeout time.Duration `toml:"fetch_timeout"`
+	// BackgroundRefresh enables a ticker loop in long-running processes.
+	BackgroundRefresh *bool `toml:"background_refresh"`
+}
+
 // LSPConfig configures language server settings.
 type LSPConfig struct {
 	// CacheDir overrides the default cache root for LSP and Go tool caches.
@@ -272,6 +294,12 @@ func DefaultConfig() Config {
 			MaxInputTokens: 8000,
 			ChunkTokens:    2000,
 			OversizePolicy: EmbeddingOversizePolicyChunkAverage,
+		},
+		Metadata: MetadataConfig{
+			Enabled:           boolPtr(true),
+			RefreshTTL:        12 * time.Hour,
+			FetchTimeout:      30 * time.Second,
+			BackgroundRefresh: boolPtr(true),
 		},
 		LSP: LSPConfig{
 			CacheDir: "",

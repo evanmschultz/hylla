@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/resources/llm"
 )
 
 // stubEnrichmentPort implements ports.EnrichmentPort for tests.
@@ -62,10 +63,19 @@ func (s stubEnrichmentPort) Embed(ctx context.Context, req core.EmbeddingRequest
 	return s.embed(ctx, req)
 }
 
+// testStructuredModelAllowlist returns a compact allowlist fixture for guard tests.
+func testStructuredModelAllowlist() llm.StructuredModelAllowlist {
+	return llm.StructuredModelAllowlist{
+		Models: []llm.StructuredModel{
+			{ProviderType: "openai", ModelID: "gpt-4o-mini-2024-07-18", ContextWindow: 128000},
+		},
+	}
+}
+
 // TestStructuredModelGuard_NewNilProvider verifies nil enrichment port errors.
 func TestStructuredModelGuard_NewNilProvider(t *testing.T) {
 	t.Parallel()
-	if _, err := newStructuredModelGuard("openai", nil); err == nil {
+	if _, err := newStructuredModelGuard("openai", testStructuredModelAllowlist(), nil); err == nil {
 		t.Fatalf("expected error for nil enrichment port")
 	}
 }
@@ -88,7 +98,7 @@ func TestStructuredModelGuard_NilReceiver(t *testing.T) {
 // TestStructuredModelGuard_RejectsUnknownModel verifies allowlist enforcement.
 func TestStructuredModelGuard_RejectsUnknownModel(t *testing.T) {
 	t.Parallel()
-	guard, err := newStructuredModelGuard("openai", stubEnrichmentPort{
+	guard, err := newStructuredModelGuard("openai", testStructuredModelAllowlist(), stubEnrichmentPort{
 		summarize: func(context.Context, core.SummaryRequest) (core.SummaryResult, error) {
 			return core.SummaryResult{Text: "ok"}, nil
 		},
@@ -111,7 +121,7 @@ func TestStructuredModelGuard_RejectsUnknownModel(t *testing.T) {
 // TestStructuredModelGuard_AllowsKnownModel verifies allowlisted models pass through.
 func TestStructuredModelGuard_AllowsKnownModel(t *testing.T) {
 	t.Parallel()
-	guard, err := newStructuredModelGuard("openai", stubEnrichmentPort{
+	guard, err := newStructuredModelGuard("openai", testStructuredModelAllowlist(), stubEnrichmentPort{
 		summarize: func(context.Context, core.SummaryRequest) (core.SummaryResult, error) {
 			return core.SummaryResult{Text: "ok"}, nil
 		},
@@ -138,7 +148,7 @@ func TestStructuredModelGuard_AllowsKnownModel(t *testing.T) {
 func TestStructuredModelGuard_SkipsWhenSchemaNil(t *testing.T) {
 	t.Parallel()
 	called := false
-	guard, err := newStructuredModelGuard("openai", stubEnrichmentPort{
+	guard, err := newStructuredModelGuard("openai", testStructuredModelAllowlist(), stubEnrichmentPort{
 		summarize: func(context.Context, core.SummaryRequest) (core.SummaryResult, error) {
 			called = true
 			return core.SummaryResult{Text: "ok"}, nil
@@ -162,7 +172,7 @@ func TestStructuredModelGuard_SkipsWhenSchemaNil(t *testing.T) {
 // TestStructuredModelGuard_EmbedDelegates verifies embed calls are delegated.
 func TestStructuredModelGuard_EmbedDelegates(t *testing.T) {
 	t.Parallel()
-	guard, err := newStructuredModelGuard("openai", stubEnrichmentPort{
+	guard, err := newStructuredModelGuard("openai", testStructuredModelAllowlist(), stubEnrichmentPort{
 		summarize: func(context.Context, core.SummaryRequest) (core.SummaryResult, error) {
 			return core.SummaryResult{Text: "ok"}, nil
 		},
@@ -186,7 +196,7 @@ func TestStructuredModelGuard_EmbedDelegates(t *testing.T) {
 func TestStructuredModelGuard_SummarizeStreamDelegates(t *testing.T) {
 	t.Parallel()
 	deltas := make([]string, 0, 2)
-	guard, err := newStructuredModelGuard("openai", stubEnrichmentPort{
+	guard, err := newStructuredModelGuard("openai", testStructuredModelAllowlist(), stubEnrichmentPort{
 		summarize: func(context.Context, core.SummaryRequest) (core.SummaryResult, error) {
 			return core.SummaryResult{Text: "fallback"}, nil
 		},
@@ -221,7 +231,7 @@ func TestStructuredModelGuard_SummarizeStreamDelegates(t *testing.T) {
 func TestStructuredModelGuard_SummarizeStreamFallback(t *testing.T) {
 	t.Parallel()
 	called := false
-	guard, err := newStructuredModelGuard("openai", stubNonStreamingEnrichmentPort{
+	guard, err := newStructuredModelGuard("openai", testStructuredModelAllowlist(), stubNonStreamingEnrichmentPort{
 		summarize: func(_ context.Context, _ core.SummaryRequest) (core.SummaryResult, error) {
 			called = true
 			return core.SummaryResult{Text: "fallback"}, nil
@@ -248,7 +258,7 @@ func TestStructuredModelGuard_SummarizeStreamFallback(t *testing.T) {
 // TestStructuredModelGuard_SummarizeStream_RejectsUnknownStructuredModel verifies schema validation on streaming paths.
 func TestStructuredModelGuard_SummarizeStream_RejectsUnknownStructuredModel(t *testing.T) {
 	t.Parallel()
-	guard, err := newStructuredModelGuard("openai", stubEnrichmentPort{
+	guard, err := newStructuredModelGuard("openai", testStructuredModelAllowlist(), stubEnrichmentPort{
 		summarize: func(context.Context, core.SummaryRequest) (core.SummaryResult, error) {
 			return core.SummaryResult{Text: "ok"}, nil
 		},
@@ -274,7 +284,7 @@ func TestStructuredModelGuard_SummarizeStream_RejectsUnknownStructuredModel(t *t
 // TestStructuredModelGuard_Summarize_RequiresModel verifies schema mode requires an explicit model.
 func TestStructuredModelGuard_Summarize_RequiresModel(t *testing.T) {
 	t.Parallel()
-	guard, err := newStructuredModelGuard("openai", stubEnrichmentPort{
+	guard, err := newStructuredModelGuard("openai", testStructuredModelAllowlist(), stubEnrichmentPort{
 		summarize: func(context.Context, core.SummaryRequest) (core.SummaryResult, error) {
 			return core.SummaryResult{Text: "ok"}, nil
 		},
@@ -296,7 +306,7 @@ func TestStructuredModelGuard_Summarize_RequiresModel(t *testing.T) {
 // TestStructuredModelGuard_Summarize_RequiresProviderType verifies schema mode requires a provider type.
 func TestStructuredModelGuard_Summarize_RequiresProviderType(t *testing.T) {
 	t.Parallel()
-	guard, err := newStructuredModelGuard("", stubEnrichmentPort{
+	guard, err := newStructuredModelGuard("", testStructuredModelAllowlist(), stubEnrichmentPort{
 		summarize: func(context.Context, core.SummaryRequest) (core.SummaryResult, error) {
 			return core.SummaryResult{Text: "ok"}, nil
 		},
@@ -319,7 +329,7 @@ func TestStructuredModelGuard_Summarize_RequiresProviderType(t *testing.T) {
 // TestStructuredModelGuard_SummarizeStream_RequiresModel verifies streaming schema mode requires an explicit model.
 func TestStructuredModelGuard_SummarizeStream_RequiresModel(t *testing.T) {
 	t.Parallel()
-	guard, err := newStructuredModelGuard("openai", stubEnrichmentPort{
+	guard, err := newStructuredModelGuard("openai", testStructuredModelAllowlist(), stubEnrichmentPort{
 		summarize: func(context.Context, core.SummaryRequest) (core.SummaryResult, error) {
 			return core.SummaryResult{Text: "ok"}, nil
 		},
@@ -344,7 +354,7 @@ func TestStructuredModelGuard_SummarizeStream_RequiresModel(t *testing.T) {
 // TestStructuredModelGuard_SummarizeStream_RequiresProviderType verifies streaming schema mode requires a provider type.
 func TestStructuredModelGuard_SummarizeStream_RequiresProviderType(t *testing.T) {
 	t.Parallel()
-	guard, err := newStructuredModelGuard("", stubEnrichmentPort{
+	guard, err := newStructuredModelGuard("", testStructuredModelAllowlist(), stubEnrichmentPort{
 		summarize: func(context.Context, core.SummaryRequest) (core.SummaryResult, error) {
 			return core.SummaryResult{Text: "ok"}, nil
 		},

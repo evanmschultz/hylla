@@ -1,7 +1,10 @@
 // Package core provides tests for core configuration helpers.
 package core
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // TestDefaultConfig_Values verifies defaults remain stable.
 func TestDefaultConfig_Values(t *testing.T) {
@@ -68,6 +71,18 @@ func TestDefaultConfig_Values(t *testing.T) {
 	}
 	if config.Embedding.OversizePolicy != EmbeddingOversizePolicyChunkAverage {
 		t.Fatalf("expected embedding oversize_policy default %q, got %q", EmbeddingOversizePolicyChunkAverage, config.Embedding.OversizePolicy)
+	}
+	if config.Metadata.Enabled == nil || !*config.Metadata.Enabled {
+		t.Fatalf("expected metadata enabled to default true")
+	}
+	if config.Metadata.RefreshTTL != 12*time.Hour {
+		t.Fatalf("expected metadata refresh_ttl default 12h, got %s", config.Metadata.RefreshTTL)
+	}
+	if config.Metadata.FetchTimeout != 30*time.Second {
+		t.Fatalf("expected metadata fetch_timeout default 30s, got %s", config.Metadata.FetchTimeout)
+	}
+	if config.Metadata.BackgroundRefresh == nil || !*config.Metadata.BackgroundRefresh {
+		t.Fatalf("expected metadata background_refresh to default true")
 	}
 }
 

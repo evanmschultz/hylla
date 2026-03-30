@@ -194,6 +194,9 @@ func (s *mcpServer) handleConfigRefresh(_ context.Context, req mcp.CallToolReque
 	if err != nil {
 		return toolError(err)
 	}
+	if _, err := configureLLMMetadataStore(context.Background(), refreshed, true); err != nil {
+		return toolError(err)
+	}
 	registry, err := newGraphRegistry(s.logger, refreshed, s.schema, s.storage)
 	if err != nil {
 		return toolError(err)

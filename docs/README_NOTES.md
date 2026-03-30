@@ -95,8 +95,9 @@ Notes:
 - Attached external MCP instances are read-only from the TUI (stop from the
   owning process), and their log pane is bootstrapped from the configured
   Hylla log file.
-- LLM overrides in the TUI use the allowlisted models from
-  `resources/llm/structured_models.json`, plus a Custom option.
+- LLM overrides in the TUI use the current runtime structured-model allowlist
+  snapshot, which prefers the refreshed metadata cache and falls back to the
+  embedded `resources/llm/structured_models.json` copy, plus a Custom option.
 
 ### Workspace process logs filter UX
 
@@ -272,7 +273,7 @@ version-interval queries.
 
 Hylla enforces prompt-size guardrails during enrichment:
 
-- Structured summary models are allowlisted in `resources/llm/structured_models.json` with per-model context windows.
+- Structured summary models are allowlisted by the current runtime metadata snapshot, with `resources/llm/structured_models.json` as the embedded fallback, and each entry carries a per-model context window.
 - Prompt tokens are counted with tiktoken and capped at 70% of the context window.
 - If over budget, stdlib docstrings are dropped first, then third-party docstrings (dependency names remain).
 - If still too large, enrichment stops and writes a failure artifact to `.hylla/logs/llm-failures/summary_failure_run_*.json`.
@@ -817,14 +818,15 @@ Resolution order:
 ### Structured output allowlist
 
 Hylla requires structured JSON outputs for summaries. To avoid schema failures
-at runtime, summary models must be allowlisted in
+at runtime, summary models must be allowlisted in the current runtime metadata
+snapshot, which prefers the refreshed cache and falls back to
 `resources/llm/structured_models.json`. The allowlist is intentionally strict;
 if a summary model is not listed, Hylla fails fast with a clear error. Use it
 only for providers that explicitly guarantee schema-validated structured output
 (for example OpenAI response_format json_schema, Gemini structured output, or
 Anthropic tool use). OpenAI-compatible JSON mode alone is not sufficient. To
-add a model, update the JSON allowlist and include a source link showing
-structured JSON support. `model_id` supports a trailing `*` for prefix matches
+add a model, update the canonical JSON allowlist in the repo and include a
+source link showing structured JSON support. `model_id` supports a trailing `*` for prefix matches
 (e.g. `openai/gpt-4o*`).
 
 Each allowlisted model also records a `context_window`. Hylla enforces a 70%

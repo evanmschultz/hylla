@@ -21,6 +21,7 @@ import (
 	"github.com/evanmschultz/hylla/internal/adapters/observability/logger"
 	"github.com/evanmschultz/hylla/internal/cli/tui"
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/resources/llm"
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/muesli/termenv"
@@ -231,6 +232,14 @@ func newTUIService(runner *Runner) *tuiService {
 	service.attachWorkspaceLogger()
 	service.attachRuntimeMCPInstances()
 	return service
+}
+
+// StructuredModelAllowlist returns the current structured-output model allowlist.
+func (s *tuiService) StructuredModelAllowlist() llm.StructuredModelAllowlist {
+	if s == nil || s.runner == nil {
+		return llm.StructuredModelAllowlist{}
+	}
+	return loadStructuredModelAllowlistFallback(s.runner.logger)
 }
 
 // attachWorkspaceLogger mirrors runner logs into a workspace-visible in-memory buffer.

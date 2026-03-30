@@ -4,6 +4,8 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/resources/llm"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 )
@@ -129,6 +132,92 @@ addr = "localhost:9080"
 	}
 	if len(response.Graphs) != 1 || response.Graphs[0].Name != "remote" {
 		t.Fatalf("expected remote graph in response")
+	}
+}
+
+// TestHandleConfigRefresh_ReconfiguresLLMMetadataStore verifies config refresh reapplies metadata refresh settings to the shared store.
+func TestHandleConfigRefresh_ReconfiguresLLMMetadataStore(t *testing.T) {
+	metadataServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/structured_models.json":
+			_, _ = w.Write([]byte(`{"models":[{"provider_type":"openai","model_id":"gpt-qa-runtime","mode":"json_schema","context_window":64000},{"provider_type":"openai","model_id":"gpt-4o-mini-2024-07-18","mode":"json_schema","context_window":128000}]}`))
+		case "/model_pricing.json":
+			_, _ = w.Write([]byte(`{"schema_version":1,"currency":"USD","entries":[{"provider_type":"openai","operation":"completion","model_id":"gpt-qa-runtime","pricing_mode":"static","rates_per_million":{"input":1,"output":2},"source_keys":["qa"]}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer metadataServer.Close()
+
+	dir := t.TempDir()
+	configDir := filepath.Join(dir, ".hylla")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	metadataCacheDir := filepath.Join(dir, "metadata-cache")
+	if err := os.MkdirAll(metadataCacheDir, 0o700); err != nil {
+		t.Fatalf("mkdir metadata cache dir: %v", err)
+	}
+	configPath := filepath.Join(configDir, "config.toml")
+	configBody := `
+[metadata]
+enabled = true
+source_base_url = "` + metadataServer.URL + `"
+cache_dir = "` + metadataCacheDir + `"
+refresh_ttl = "12h"
+fetch_timeout = "45s"
+background_refresh = false
+
+[mcp]
+default_graph = "remote"
+strict_graph_ref = false
+discover_repo_graph = false
+discover_local_graphs = false
+
+[graphs.remote]
+backend = "dgraph"
+addr = "localhost:9080"
+`
+	if err := os.WriteFile(configPath, []byte(configBody), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	originalStore := llm.DefaultMetadataStore()
+	testStore := llm.NewMetadataStore(llm.MetadataStoreOptions{})
+	llm.SetDefaultMetadataStore(testStore)
+	t.Cleanup(func() {
+		testStore.Close()
+		llm.SetDefaultMetadataStore(originalStore)
+	})
+
+	server, err := newMCPServer(&stubLogger{}, &stubStorage{}, defaultTestConfig(), "schema", GlobalOptions{})
+	if err != nil {
+		t.Fatalf("newMCPServer: %v", err)
+	}
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"config_path": configPath,
+			},
+		},
+	}
+	if _, err := server.handleConfigRefresh(context.Background(), req); err != nil {
+		t.Fatalf("handleConfigRefresh: %v", err)
+	}
+
+	snapshot := testStore.Snapshot()
+	if snapshot.SourceKind != "remote" {
+		t.Fatalf("expected metadata store snapshot source_kind remote, got %q", snapshot.SourceKind)
+	}
+	if _, ok := llm.MatchStructuredModel("openai", "gpt-qa-runtime", snapshot.Structured); !ok {
+		t.Fatalf("expected refreshed structured metadata to include gpt-qa-runtime")
+	}
+	entry, ok := llm.MatchModelPricing("openai", string(llm.PricingOperationCompletion), "gpt-qa-runtime", snapshot.Pricing)
+	if !ok {
+		t.Fatalf("expected refreshed pricing metadata to include gpt-qa-runtime")
+	}
+	if entry.RatesPerMillion == nil || entry.RatesPerMillion.Input != 1 {
+		t.Fatalf("expected refreshed pricing metadata to preserve input rate, got %+v", entry.RatesPerMillion)
 	}
 }
 

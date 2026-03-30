@@ -263,7 +263,7 @@ func newUnitServiceWithLogger(t *testing.T, storage *stubStorage, ledger *stubLe
 		t.Fatalf("templates: %v", err)
 	}
 
-	service, err := NewService(storage, ledger, &flakyEnricher{failCount: 0}, &flakyEnricher{failCount: 0}, templates, logger)
+	service, err := NewService(storage, ledger, &flakyEnricher{failCount: 0}, &flakyEnricher{failCount: 0}, templates, testStructuredModelAllowlist(), logger)
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}

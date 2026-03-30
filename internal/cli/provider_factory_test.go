@@ -113,3 +113,40 @@ func TestNormalizeProviderDriver(t *testing.T) {
 		t.Fatalf("expected fantasy normalization")
 	}
 }
+
+// TestShouldForceTextSummaryObjectMode_Ollama verifies Ollama summary providers are forced to text mode.
+func TestShouldForceTextSummaryObjectMode_Ollama(t *testing.T) {
+	t.Parallel()
+	cfg := core.ProviderConfig{
+		BaseURL:    "http://localhost:11434/v1",
+		ObjectMode: "tool",
+	}
+	if !shouldForceTextSummaryObjectMode("ollama", providerTypeOpenAICompat, cfg) {
+		t.Fatalf("expected ollama summary provider to force text mode")
+	}
+}
+
+// TestShouldForceTextSummaryObjectMode_NonOllama verifies non-Ollama providers keep their configured mode.
+func TestShouldForceTextSummaryObjectMode_NonOllama(t *testing.T) {
+	t.Parallel()
+	cfg := core.ProviderConfig{
+		BaseURL:    "https://api.together.xyz/v1",
+		ObjectMode: "tool",
+	}
+	if shouldForceTextSummaryObjectMode("together", providerTypeOpenAICompat, cfg) {
+		t.Fatalf("did not expect together summary provider to force text mode")
+	}
+}
+
+// TestNormalizeSummaryProviderConfig_OllamaForcesText verifies Ollama summary config normalization swaps tool mode for text.
+func TestNormalizeSummaryProviderConfig_OllamaForcesText(t *testing.T) {
+	t.Parallel()
+	cfg := core.ProviderConfig{
+		BaseURL:    "http://localhost:11434/v1",
+		ObjectMode: "tool",
+	}
+	normalized := normalizeSummaryProviderConfig("ollama", providerTypeOpenAICompat, cfg, nil)
+	if normalized.ObjectMode != "text" {
+		t.Fatalf("object_mode = %q, want text", normalized.ObjectMode)
+	}
+}

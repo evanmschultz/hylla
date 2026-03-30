@@ -62,7 +62,7 @@ func TestBuildLLMConfigReport_MissingProvider(t *testing.T) {
 
 // TestRunLLMConfig_Command verifies the llm-config command runs successfully.
 func TestRunLLMConfig_Command(t *testing.T) {
-	config := core.DefaultConfig()
+	config := newRunnerTestConfig()
 	config.Providers = core.ProviderRegistry{
 		"summary": {Type: providerTypeOpenAI, APIKeyEnv: "OPENAI_API_KEY"},
 		"embed":   {Type: providerTypeOpenAICompat, APIKeyEnv: "TOGETHERAI_API_KEY"},

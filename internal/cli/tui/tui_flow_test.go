@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/huh"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/resources/llm"
 )
 
 // TestApp_UpdateAndView exercises the app update loop and view rendering.
@@ -335,6 +336,10 @@ func TestMarkdownScreens(t *testing.T) {
 // newStubServiceForTUI builds a stub service with provider config for tests.
 func newStubServiceForTUI(t *testing.T) *stubService {
 	t.Helper()
+	allowlist, err := llm.LoadStructuredModelAllowlist()
+	if err != nil {
+		t.Fatalf("load structured model allowlist: %v", err)
+	}
 	config := core.Config{
 		Providers: core.ProviderRegistry{
 			"openai": {
@@ -358,7 +363,8 @@ func newStubServiceForTUI(t *testing.T) *stubService {
 		},
 	}
 	return &stubService{
-		config: config,
+		config:           config,
+		structuredModels: allowlist,
 		mcpInstances: []MCPInstance{
 			{
 				ID:         "mcp-1",

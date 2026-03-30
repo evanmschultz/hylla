@@ -106,14 +106,14 @@ func parseMCPArgs(args []string) (mcpOptions, error) {
 
 // mcpServer wires MCP tools to Hylla services.
 type mcpServer struct {
-	logger   ports.Logger      // logger reports MCP lifecycle events.
-	storage  ports.StoragePort // storage is the default Dgraph storage port.
-	config   core.Config       // config holds the resolved configuration.
-	schema   string            // schema caches the Dgraph schema text.
-	registry *graphRegistry    // registry resolves graph refs to backends.
-	tasks    *taskManager      // tasks tracks in-flight ingest jobs.
-	guard    guardrails        // guard enforces query guardrails.
-	options  GlobalOptions     // options preserve CLI overrides for refresh.
+	logger   ports.Logger
+	storage  ports.StoragePort
+	config   core.Config
+	schema   string
+	registry *graphRegistry
+	tasks    *taskManager
+	guard    guardrails
+	options  GlobalOptions
 }
 
 // newMCPServer constructs an MCP server for Hylla.

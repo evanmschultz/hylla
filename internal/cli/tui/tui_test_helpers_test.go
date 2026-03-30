@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/exp/teatest"
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/resources/llm"
 )
 
 const (
@@ -66,6 +67,7 @@ func (s *stubLogBuffer) ConsumeChanged() bool {
 // stubService implements Service for unit tests.
 type stubService struct {
 	config                  core.Config
+	structuredModels        llm.StructuredModelAllowlist
 	workspaceLogs           []WorkspaceLog
 	dgraphContainers        []DgraphContainer
 	dgraphOptions           []GraphOption
@@ -107,6 +109,14 @@ type stubService struct {
 	dismissInspectFn        func(string) error
 	saveSettingsFn          func(TUISettingsPatch) error
 	savedSettings           []TUISettingsPatch
+}
+
+// StructuredModelAllowlist returns the stub structured-output model snapshot.
+func (s *stubService) StructuredModelAllowlist() llm.StructuredModelAllowlist {
+	if s == nil {
+		return llm.StructuredModelAllowlist{}
+	}
+	return s.structuredModels
 }
 
 // Config returns the stub configuration.

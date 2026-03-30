@@ -4790,7 +4790,7 @@ func (c *chatSetupScreen) buildForm() {
 }
 
 func (c *chatSetupScreen) buildModelForm() {
-	models := modelsForProvider(c.service.Config(), c.providerRef)
+	models := modelsForProvider(c.service.Config(), c.providerRef, allowlistForService(c.service))
 	defaultModel := c.defaultModel()
 	c.model = defaultModel
 	if len(models) == 0 {

@@ -1,0 +1,748 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-03-29",
+  "currency": "USD",
+  "notes": [
+    "This catalog is intended as a pricing fixture and runtime lookup seed for Hylla.",
+    "Coverage intentionally includes Hylla's structured-output allowlist plus repo-visible summary, chat, and embedding model references from config and tests.",
+    "Static entries are included only where Hylla has a concrete model or pattern backed by an official provider source current as of 2026-03-29.",
+    "Dynamic entries mark providers or model patterns whose effective price depends on an exact routed model, deployment, region, or provider-reported usage.cost.",
+    "Local/self-hosted providers should use config overrides instead of assuming public cloud prices."
+  ],
+  "rate_key_semantics": {
+    "input": "Standard billed input tokens. For embedding operations, this is the embedding input token rate.",
+    "cached_input": "Cached-input token rate for providers that expose cached prompt billing as a single input class without separate read/write pricing.",
+    "output": "Standard billed output/completion tokens.",
+    "cache_read": "Prompt-cache read token rate for providers that publish cache-read billing explicitly.",
+    "cache_write": "Prompt-cache write token rate for providers that publish a single cache-write billing class without TTL-specific tiers.",
+    "cache_write_5m": "Prompt-cache write token rate for providers that publish a 5-minute TTL cache-write tier.",
+    "cache_write_1h": "Prompt-cache write token rate for providers that publish a 1-hour TTL cache-write tier."
+  },
+  "sources": {
+    "openai_pricing": "https://platform.openai.com/docs/pricing/",
+    "openai_gpt_4o": "https://platform.openai.com/docs/models/gpt-4o",
+    "openai_gpt_4o_mini": "https://platform.openai.com/docs/models/gpt-4o-mini",
+    "openai_gpt_4_1": "https://platform.openai.com/docs/models/gpt-4.1",
+    "openai_gpt_4_1_mini": "https://platform.openai.com/docs/models/gpt-4.1-mini",
+    "openai_gpt_4_1_nano": "https://platform.openai.com/docs/models/gpt-4.1-nano",
+    "openai_gpt_5": "https://platform.openai.com/docs/models/gpt-5/",
+    "openai_gpt_5_mini": "https://platform.openai.com/docs/models/gpt-5-mini/",
+    "openai_gpt_5_nano": "https://platform.openai.com/docs/models/gpt-5-nano/",
+    "openai_gpt_5_2": "https://platform.openai.com/docs/models/gpt-5.2/",
+    "openai_gpt_5_2_codex": "https://platform.openai.com/docs/models/gpt-5.2-codex/",
+    "openai_embeddings_guide": "https://developers.openai.com/api/docs/guides/embeddings",
+    "openai_text_embedding_3_small": "https://developers.openai.com/api/docs/models/text-embedding-3-small",
+    "openai_text_embedding_3_large": "https://developers.openai.com/api/docs/models/text-embedding-3-large",
+    "anthropic_pricing": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+    "together_serverless_models": "https://docs.together.ai/docs/serverless-models",
+    "google_vertex_pricing": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
+    "google_vertex_embeddings": "https://docs.cloud.google.com/vertex-ai/generative-ai/docs/embeddings/get-text-embeddings",
+    "openrouter_models_api": "https://openrouter.ai/api/v1/models"
+  },
+  "entries": [
+    {
+      "provider_type": "openai",
+      "operation": "completion",
+      "model_id": "gpt-4o",
+      "aliases": [
+        "gpt-4o-2024-08-06",
+        "gpt-4o-2024-11-20"
+      ],
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 2.5,
+        "cached_input": 1.25,
+        "output": 10.0
+      },
+      "source_keys": [
+        "openai_pricing",
+        "openai_gpt_4o"
+      ]
+    },
+    {
+      "provider_type": "openai",
+      "operation": "completion",
+      "model_id": "gpt-4o-mini",
+      "aliases": [
+        "gpt-4o-mini-2024-07-18"
+      ],
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.15,
+        "cached_input": 0.075,
+        "output": 0.6
+      },
+      "source_keys": [
+        "openai_pricing",
+        "openai_gpt_4o_mini"
+      ]
+    },
+    {
+      "provider_type": "openai",
+      "operation": "completion",
+      "model_id": "gpt-4.1",
+      "aliases": [
+        "gpt-4.1-2025-04-14"
+      ],
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 2.0,
+        "cached_input": 0.5,
+        "output": 8.0
+      },
+      "source_keys": [
+        "openai_pricing",
+        "openai_gpt_4_1"
+      ]
+    },
+    {
+      "provider_type": "openai",
+      "operation": "completion",
+      "model_id": "gpt-4.1-mini",
+      "aliases": [
+        "gpt-4.1-mini-2025-04-14"
+      ],
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.4,
+        "cached_input": 0.1,
+        "output": 1.6
+      },
+      "source_keys": [
+        "openai_pricing",
+        "openai_gpt_4_1_mini"
+      ]
+    },
+    {
+      "provider_type": "openai",
+      "operation": "completion",
+      "model_id": "gpt-4.1-nano",
+      "aliases": [
+        "gpt-4.1-nano-2025-04-14"
+      ],
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.1,
+        "cached_input": 0.025,
+        "output": 0.4
+      },
+      "source_keys": [
+        "openai_pricing",
+        "openai_gpt_4_1_nano"
+      ]
+    },
+    {
+      "provider_type": "openai",
+      "operation": "completion",
+      "model_id": "gpt-5",
+      "aliases": [
+        "gpt-5-2025-08-07"
+      ],
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 1.25,
+        "cached_input": 0.125,
+        "output": 10.0
+      },
+      "source_keys": [
+        "openai_pricing",
+        "openai_gpt_5"
+      ]
+    },
+    {
+      "provider_type": "openai",
+      "operation": "completion",
+      "model_id": "gpt-5-mini",
+      "aliases": [
+        "gpt-5-mini-2025-08-07",
+        "gpt-5.1-codex-mini"
+      ],
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.25,
+        "cached_input": 0.025,
+        "output": 2.0
+      },
+      "source_keys": [
+        "openai_pricing",
+        "openai_gpt_5_mini"
+      ],
+      "notes": "OpenAI pricing page also lists gpt-5.1-codex-mini at the same rate."
+    },
+    {
+      "provider_type": "openai",
+      "operation": "completion",
+      "model_id": "gpt-5-nano",
+      "aliases": [
+        "gpt-5-nano-2025-08-07"
+      ],
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.05,
+        "cached_input": 0.005,
+        "output": 0.4
+      },
+      "source_keys": [
+        "openai_pricing",
+        "openai_gpt_5_nano"
+      ]
+    },
+    {
+      "provider_type": "openai",
+      "operation": "completion",
+      "model_id": "gpt-5.2",
+      "aliases": [
+        "gpt-5.2-2025-12-11"
+      ],
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 1.75,
+        "cached_input": 0.175,
+        "output": 14.0
+      },
+      "source_keys": [
+        "openai_pricing",
+        "openai_gpt_5_2"
+      ]
+    },
+    {
+      "provider_type": "openai",
+      "operation": "completion",
+      "model_id": "gpt-5.2-codex",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 1.75,
+        "cached_input": 0.175,
+        "output": 14.0
+      },
+      "source_keys": [
+        "openai_pricing",
+        "openai_gpt_5_2_codex"
+      ],
+      "notes": "OpenAI pricing lists GPT-5.2-Codex at the same per-token rate as GPT-5.2."
+    },
+    {
+      "provider_type": "openai",
+      "operation": "embedding",
+      "model_id": "text-embedding-3-small",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.02
+      },
+      "source_keys": [
+        "openai_pricing",
+        "openai_embeddings_guide",
+        "openai_text_embedding_3_small"
+      ]
+    },
+    {
+      "provider_type": "openai",
+      "operation": "embedding",
+      "model_id": "text-embedding-3-large",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.13
+      },
+      "source_keys": [
+        "openai_pricing",
+        "openai_text_embedding_3_large"
+      ]
+    },
+    {
+      "provider_type": "anthropic",
+      "operation": "completion",
+      "model_pattern": "claude-opus-4-1*",
+      "pricing_mode": "static_pattern",
+      "rates_per_million": {
+        "input": 15.0,
+        "cache_write_5m": 18.75,
+        "cache_write_1h": 30.0,
+        "cache_read": 1.5,
+        "output": 75.0
+      },
+      "source_keys": [
+        "anthropic_pricing"
+      ],
+      "notes": "Base Claude API global endpoint pricing."
+    },
+    {
+      "provider_type": "anthropic",
+      "operation": "completion",
+      "model_pattern": "claude-sonnet-4-5*",
+      "pricing_mode": "static_pattern",
+      "rates_per_million": {
+        "input": 3.0,
+        "cache_write_5m": 3.75,
+        "cache_write_1h": 6.0,
+        "cache_read": 0.3,
+        "output": 15.0
+      },
+      "source_keys": [
+        "anthropic_pricing"
+      ],
+      "notes": "Base Claude API global endpoint pricing. Claude 4.5 regional endpoints carry a 10% premium."
+    },
+    {
+      "provider_type": "google",
+      "operation": "completion",
+      "model_pattern": "gemini-*",
+      "pricing_mode": "dynamic_by_model",
+      "source_keys": [
+        "google_vertex_pricing"
+      ],
+      "notes": "Gemini text pricing varies by exact model family and, for some models, long-context tiers. Resolve concrete model pricing at runtime or via config override."
+    },
+    {
+      "provider_type": "google",
+      "operation": "embedding",
+      "model_id": "gemini-embedding-001",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.2
+      },
+      "source_keys": [
+        "google_vertex_pricing",
+        "google_vertex_embeddings"
+      ]
+    },
+    {
+      "provider_type": "google",
+      "operation": "embedding",
+      "model_id": "text-embedding-005",
+      "pricing_mode": "unresolved_current_pricing",
+      "source_keys": [
+        "google_vertex_embeddings",
+        "google_vertex_pricing"
+      ],
+      "notes": "Model remains listed as supported, but the current pricing page does not publish a clearly attributable standalone rate in the same way it does for gemini-embedding-001 and the open-source E5 models."
+    },
+    {
+      "provider_type": "google",
+      "operation": "embedding",
+      "model_id": "text-multilingual-embedding-002",
+      "pricing_mode": "unresolved_current_pricing",
+      "source_keys": [
+        "google_vertex_embeddings",
+        "google_vertex_pricing"
+      ],
+      "notes": "Model remains listed as supported, but the current pricing page does not publish a clearly attributable standalone rate in the same way it does for gemini-embedding-001 and the open-source E5 models."
+    },
+    {
+      "provider_type": "google",
+      "operation": "embedding",
+      "model_id": "multilingual-e5-small",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.015
+      },
+      "batch_rates_per_million": {
+        "input": 0.0075
+      },
+      "source_keys": [
+        "google_vertex_pricing",
+        "google_vertex_embeddings"
+      ]
+    },
+    {
+      "provider_type": "google",
+      "operation": "embedding",
+      "model_id": "multilingual-e5-large",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.025
+      },
+      "batch_rates_per_million": {
+        "input": 0.0125
+      },
+      "source_keys": [
+        "google_vertex_pricing",
+        "google_vertex_embeddings"
+      ]
+    },
+    {
+      "provider_type": "openrouter",
+      "operation": "completion",
+      "model_id": "openai/gpt-4o",
+      "aliases": [
+        "openai/gpt-4o-2024-08-06",
+        "openai/gpt-4o-2024-11-20"
+      ],
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 2.5,
+        "cached_input": 1.25,
+        "output": 10.0
+      },
+      "source_keys": [
+        "openrouter_models_api"
+      ]
+    },
+    {
+      "provider_type": "openrouter",
+      "operation": "completion",
+      "model_id": "openai/gpt-4o-mini",
+      "aliases": [
+        "openai/gpt-4o-mini-2024-07-18"
+      ],
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.15,
+        "cached_input": 0.075,
+        "output": 0.6
+      },
+      "source_keys": [
+        "openrouter_models_api"
+      ]
+    },
+    {
+      "provider_type": "openrouter",
+      "operation": "completion",
+      "model_pattern": "google/gemini-*",
+      "pricing_mode": "dynamic_by_model",
+      "source_keys": [
+        "openrouter_models_api"
+      ],
+      "notes": "OpenRouter publishes concrete Gemini-family prices per exact model id. Resolve the exact routed model instead of assuming one wildcard rate."
+    },
+    {
+      "provider_type": "openrouter",
+      "operation": "completion",
+      "model_pattern": "anthropic/claude-opus-4-1*",
+      "aliases": [
+        "anthropic/claude-opus-4.1"
+      ],
+      "pricing_mode": "static_pattern",
+      "rates_per_million": {
+        "input": 15.0,
+        "cache_read": 1.5,
+        "cache_write": 18.75,
+        "output": 75.0
+      },
+      "source_keys": [
+        "openrouter_models_api"
+      ],
+      "notes": "Based on the current OpenRouter model id anthropic/claude-opus-4.1. OpenRouter currently exposes input_cache_read and input_cache_write pricing on the models API."
+    },
+    {
+      "provider_type": "openrouter",
+      "operation": "completion",
+      "model_pattern": "anthropic/claude-sonnet-4-5*",
+      "aliases": [
+        "anthropic/claude-sonnet-4.5"
+      ],
+      "pricing_mode": "static_pattern",
+      "rates_per_million": {
+        "input": 3.0,
+        "cache_read": 0.3,
+        "cache_write": 3.75,
+        "output": 15.0
+      },
+      "source_keys": [
+        "openrouter_models_api"
+      ],
+      "notes": "Based on the current OpenRouter model id anthropic/claude-sonnet-4.5. OpenRouter currently exposes input_cache_read and input_cache_write pricing on the models API."
+    },
+    {
+      "provider_type": "openrouter",
+      "operation": "completion",
+      "model_pattern": "fireworks/*",
+      "pricing_mode": "provider_reported_dynamic",
+      "source_keys": [
+        "openrouter_models_api"
+      ],
+      "notes": "Fireworks-backed OpenRouter model pricing depends on the exact routed model."
+    },
+    {
+      "provider_type": "openrouter",
+      "operation": "completion",
+      "model_pattern": "*",
+      "pricing_mode": "provider_reported_dynamic",
+      "source_keys": [
+        "openrouter_models_api"
+      ],
+      "notes": "Catch-all fallback. Keep this after more specific OpenRouter entries so exact or provider-family matches win first. Prefer provider-reported cost when present."
+    },
+    {
+      "provider_type": "openrouter",
+      "operation": "embedding",
+      "model_pattern": "*",
+      "pricing_mode": "provider_reported_dynamic",
+      "source_keys": [
+        "openrouter_models_api"
+      ],
+      "notes": "Catch-all fallback for OpenRouter embeddings. No stable curated exact embedding-model entries are recorded here yet; resolve exact pricing from the models API or provider-reported response data when available."
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "openai/gpt-oss-120b",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.15,
+        "output": 0.6
+      },
+      "source_keys": [
+        "together_serverless_models"
+      ]
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "openai/gpt-oss-20b",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.05,
+        "output": 0.2
+      },
+      "source_keys": [
+        "together_serverless_models"
+      ]
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "moonshotai/Kimi-K2-Instruct",
+      "pricing_mode": "unlisted_currently",
+      "source_keys": [
+        "together_serverless_models"
+      ],
+      "notes": "This model remains in Hylla's structured allowlist, but it was not found on Together's current serverless pricing page on 2026-03-29."
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "moonshotai/Kimi-K2.5",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.5,
+        "output": 2.8
+      },
+      "source_keys": [
+        "together_serverless_models"
+      ]
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "zai-org/GLM-4.5-Air-FP8",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.2,
+        "output": 1.1
+      },
+      "source_keys": [
+        "together_serverless_models"
+      ]
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "Qwen/Qwen3-Next-80B-A3B-Instruct",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.15,
+        "output": 1.5
+      },
+      "source_keys": [
+        "together_serverless_models"
+      ]
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "Qwen/Qwen3-Next-80B-A3B-Thinking",
+      "pricing_mode": "unlisted_currently",
+      "source_keys": [
+        "together_serverless_models"
+      ],
+      "notes": "This model remains in Hylla's structured allowlist, but it was not found on Together's current serverless pricing page on 2026-03-29."
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "Qwen/Qwen3-235B-A22B-Thinking-2507",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.65,
+        "output": 3.0
+      },
+      "source_keys": [
+        "together_serverless_models"
+      ]
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 2.0,
+        "output": 2.0
+      },
+      "source_keys": [
+        "together_serverless_models"
+      ]
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "Qwen/Qwen2.5-Coder-32B-Instruct",
+      "pricing_mode": "unlisted_currently",
+      "source_keys": [
+        "together_serverless_models"
+      ],
+      "notes": "This model remains in Hylla's structured allowlist, but it was not found on Together's current serverless pricing page on 2026-03-29."
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+      "pricing_mode": "unlisted_currently",
+      "source_keys": [
+        "together_serverless_models"
+      ],
+      "notes": "This model remains in Hylla's structured allowlist, but it was not found on Together's current serverless pricing page on 2026-03-29."
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
+      "pricing_mode": "unlisted_currently",
+      "source_keys": [
+        "together_serverless_models"
+      ],
+      "notes": "This model remains in Hylla's structured allowlist, but it was not found on Together's current serverless pricing page on 2026-03-29."
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "meta-llama/Llama-3.2-3B-Instruct-Turbo",
+      "pricing_mode": "unlisted_currently",
+      "source_keys": [
+        "together_serverless_models"
+      ],
+      "notes": "This model remains in Hylla's structured allowlist, but it was not found on Together's current serverless pricing page on 2026-03-29."
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.88,
+        "output": 0.88
+      },
+      "source_keys": [
+        "together_serverless_models"
+      ]
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "completion",
+      "model_id": "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.27,
+        "output": 0.85
+      },
+      "source_keys": [
+        "together_serverless_models"
+      ]
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "embedding",
+      "model_id": "togethercomputer/m2-bert-80M-32k-retrieval",
+      "pricing_mode": "unlisted_currently",
+      "source_keys": [
+        "together_serverless_models"
+      ],
+      "notes": "This older Together embedding model is still referenced in repo config/tests, but it is not listed on Together's current serverless pricing page on 2026-03-29. Do not guess a rate; require a config override if it is re-enabled."
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "ollama"
+      ],
+      "operation": "completion",
+      "model_id": "qwen3:8b",
+      "pricing_mode": "config_override_required",
+      "source_keys": [],
+      "notes": "Local/self-hosted Ollama chat example from .hylla/config.toml; use explicit config overrides instead of assuming public pricing."
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "together"
+      ],
+      "operation": "embedding",
+      "model_id": "intfloat/multilingual-e5-large-instruct",
+      "pricing_mode": "static",
+      "rates_per_million": {
+        "input": 0.02
+      },
+      "source_keys": [
+        "together_serverless_models"
+      ]
+    },
+    {
+      "provider_type": "openai-compat",
+      "provider_ref_hints": [
+        "ollama"
+      ],
+      "operation": "embedding",
+      "model_id": "qwen3-embedding:8b",
+      "pricing_mode": "config_override_required",
+      "source_keys": [],
+      "notes": "Local/self-hosted Ollama has no canonical public token price. Use config.toml pricing overrides."
+    }
+  ]
+}

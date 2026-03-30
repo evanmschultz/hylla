@@ -15,6 +15,7 @@ import (
 	dgraphstore "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/testutil"
+	"github.com/evanmschultz/hylla/resources/llm"
 	"github.com/evanmschultz/hylla/resources/prompts"
 )
 
@@ -22,6 +23,15 @@ const (
 	// dgraphImageEnrichment pins the integration test container to a known release.
 	dgraphImageEnrichment = "dgraph/standalone:v25.1.0"
 )
+
+// testStructuredModelAllowlist returns a compact structured-model fixture for tests.
+func testStructuredModelAllowlist() llm.StructuredModelAllowlist {
+	return llm.StructuredModelAllowlist{
+		Models: []llm.StructuredModel{
+			{ProviderType: "openai", ModelID: "gpt-4o-mini-2024-07-18", ContextWindow: 128000},
+		},
+	}
+}
 
 // progressRecorder captures enrichment progress updates.
 type progressRecorder struct {
@@ -57,7 +67,7 @@ func TestService_Run_DegradesStructuredSummaryFailures(t *testing.T) {
 	}
 
 	enricher := &flakyEnricher{failCount: 1}
-	service, err := NewService(storage, ledger, enricher, enricher, templates, applogger.New(io.Discard))
+	service, err := NewService(storage, ledger, enricher, enricher, templates, testStructuredModelAllowlist(), applogger.New(io.Discard))
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
@@ -178,7 +188,7 @@ func TestService_Run_ContainerSummaries(t *testing.T) {
 	}
 
 	enricher := &flakyEnricher{failCount: 0}
-	service, err := NewService(storage, ledger, enricher, enricher, templates, applogger.New(io.Discard))
+	service, err := NewService(storage, ledger, enricher, enricher, templates, testStructuredModelAllowlist(), applogger.New(io.Discard))
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
@@ -335,7 +345,7 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 	}
 
 	enricher := &flakyEnricher{failCount: 0}
-	service, err := NewService(storage, ledger, enricher, enricher, templates, applogger.New(io.Discard))
+	service, err := NewService(storage, ledger, enricher, enricher, templates, testStructuredModelAllowlist(), applogger.New(io.Discard))
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
@@ -493,7 +503,7 @@ func TestService_Run_BlockContainmentTransitiveAncestorCycle(t *testing.T) {
 	}
 
 	enricher := &flakyEnricher{failCount: 0}
-	service, err := NewService(storage, ledger, enricher, enricher, templates, applogger.New(io.Discard))
+	service, err := NewService(storage, ledger, enricher, enricher, templates, testStructuredModelAllowlist(), applogger.New(io.Discard))
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}

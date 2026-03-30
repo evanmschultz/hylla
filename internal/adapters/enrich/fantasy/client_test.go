@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -345,6 +346,44 @@ func TestSummarize_WithSchema_NoObjectGeneratedFallback(t *testing.T) {
 	}
 	if !strings.Contains(result.Text, "\"summary\":\"from-fallback\"") {
 		t.Fatalf("expected fallback summary, got %q", result.Text)
+	}
+}
+
+// TestSummarize_WithSchema_InternalProviderErrorFallback verifies provider 5xx failures fall back to JSON generation.
+func TestSummarize_WithSchema_InternalProviderErrorFallback(t *testing.T) {
+	t.Parallel()
+	response := &fantasyai.Response{
+		Content: fantasyai.ResponseContent{
+			fantasyai.TextContent{Text: `{"summary":"from-provider-fallback"}`},
+		},
+	}
+	model := stubLanguageModel{
+		provider: "stub",
+		model:    "model-provider-fallback",
+		objectErr: &fantasyai.ProviderError{
+			StatusCode: http.StatusInternalServerError,
+			Title:      "internal server error",
+			Message:    "internal service error",
+		},
+		generateResp: response,
+	}
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	schema := core.StructuredOutputSchema{
+		Name:     "summary",
+		Required: []string{"summary"},
+		Properties: map[string]any{
+			"summary": map[string]any{"type": "string"},
+		},
+	}
+	result, err := client.Summarize(context.Background(), core.SummaryRequest{Prompt: "hi", Model: "model-provider-fallback", Schema: &schema})
+	if err != nil {
+		t.Fatalf("summarize: %v", err)
+	}
+	if !strings.Contains(result.Text, "\"summary\":\"from-provider-fallback\"") {
+		t.Fatalf("expected provider fallback summary, got %q", result.Text)
 	}
 }
 
@@ -708,6 +747,20 @@ func TestExtractRepairText_NoObject(t *testing.T) {
 	}
 	if detail == nil {
 		t.Fatalf("expected detail error")
+	}
+}
+
+// TestShouldFallbackStructuredProviderError verifies fallback status-code handling.
+func TestShouldFallbackStructuredProviderError(t *testing.T) {
+	t.Parallel()
+	if !shouldFallbackStructuredProviderError(&fantasyai.ProviderError{StatusCode: http.StatusBadRequest}) {
+		t.Fatalf("expected 400 provider error to fall back")
+	}
+	if !shouldFallbackStructuredProviderError(&fantasyai.ProviderError{StatusCode: http.StatusInternalServerError}) {
+		t.Fatalf("expected 500 provider error to fall back")
+	}
+	if shouldFallbackStructuredProviderError(&fantasyai.ProviderError{StatusCode: http.StatusUnauthorized}) {
+		t.Fatalf("did not expect 401 provider error to fall back")
 	}
 }
 

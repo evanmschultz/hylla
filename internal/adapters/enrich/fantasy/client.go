@@ -207,7 +207,7 @@ func (c *Client) fallbackStructuredSummary(ctx context.Context, model fantasyai.
 		return result, nil
 	}
 	var providerErr *fantasyai.ProviderError
-	if !errors.As(cause, &providerErr) || providerErr.StatusCode != http.StatusBadRequest {
+	if !errors.As(cause, &providerErr) || !shouldFallbackStructuredProviderError(providerErr) {
 		return core.SummaryResult{}, cause
 	}
 	result, err := c.generateJSONFallback(ctx, model, prompt, req)
@@ -317,6 +317,17 @@ func (c *Client) generateJSONFallback(ctx context.Context, model fantasyai.Langu
 		return core.SummaryResult{}, err
 	}
 	return core.SummaryResult{Text: normalized, Model: model.Model()}, nil
+}
+
+// shouldFallbackStructuredProviderError reports whether object-generation provider failures should fall back to plain JSON generation.
+func shouldFallbackStructuredProviderError(err *fantasyai.ProviderError) bool {
+	if err == nil {
+		return false
+	}
+	if err.StatusCode == http.StatusBadRequest {
+		return true
+	}
+	return err.StatusCode >= http.StatusInternalServerError
 }
 
 // normalizeJSONPayload ensures a summary response is valid JSON and meets schema requirements.

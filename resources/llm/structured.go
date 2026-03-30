@@ -2,11 +2,11 @@
 package llm
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 )
 
 // StructuredModel describes a model that supports structured JSON outputs.
@@ -34,35 +34,43 @@ type StructuredModelAllowlist struct {
 //go:embed structured_models.json
 var structuredModelsFS embed.FS
 
-var (
-	allowlistOnce sync.Once
-	allowlist     StructuredModelAllowlist
-	allowlistErr  error
-)
-
-// LoadStructuredModelAllowlist loads the embedded structured model allowlist.
+// LoadStructuredModelAllowlist returns the current structured-model allowlist from the shared metadata store.
 func LoadStructuredModelAllowlist() (StructuredModelAllowlist, error) {
-	allowlistOnce.Do(func() {
-		raw, err := structuredModelsFS.ReadFile("structured_models.json")
-		if err != nil {
-			allowlistErr = fmt.Errorf("read structured models: %w", err)
-			return
-		}
-		if err := json.Unmarshal(raw, &allowlist); err != nil {
-			allowlistErr = fmt.Errorf("decode structured models: %w", err)
-			return
-		}
-		for _, entry := range allowlist.Models {
-			if entry.ContextWindow <= 0 {
-				allowlistErr = fmt.Errorf("structured model %q (provider_type %q) missing context_window", entry.ModelID, entry.ProviderType)
-				return
-			}
-		}
-	})
-	if allowlistErr != nil {
-		return StructuredModelAllowlist{}, allowlistErr
+	return DefaultMetadataStore().LoadStructuredModelAllowlist(context.Background())
+}
+
+// LoadStructuredModelAllowlistFromJSON decodes and validates one structured model allowlist payload.
+func LoadStructuredModelAllowlistFromJSON(raw []byte) (StructuredModelAllowlist, error) {
+	var allowlist StructuredModelAllowlist
+	if err := json.Unmarshal(raw, &allowlist); err != nil {
+		return StructuredModelAllowlist{}, fmt.Errorf("decode structured models: %w", err)
+	}
+	if err := allowlist.Validate(); err != nil {
+		return StructuredModelAllowlist{}, err
 	}
 	return allowlist, nil
+}
+
+// Validate verifies the structured model allowlist has the required fields.
+func (a StructuredModelAllowlist) Validate() error {
+	if len(a.Models) == 0 {
+		return fmt.Errorf("structured model allowlist is empty")
+	}
+	for i, entry := range a.Models {
+		if strings.TrimSpace(entry.ProviderType) == "" {
+			return fmt.Errorf("structured model[%d] missing provider_type", i)
+		}
+		if strings.TrimSpace(entry.ModelID) == "" {
+			return fmt.Errorf("structured model[%d] missing model_id", i)
+		}
+		if strings.TrimSpace(entry.Mode) == "" {
+			return fmt.Errorf("structured model %q (provider_type %q) missing mode", entry.ModelID, entry.ProviderType)
+		}
+		if entry.ContextWindow <= 0 {
+			return fmt.Errorf("structured model %q (provider_type %q) missing context_window", entry.ModelID, entry.ProviderType)
+		}
+	}
+	return nil
 }
 
 // MatchStructuredModel finds the first allowlist entry that matches provider type and model ID.
@@ -90,6 +98,15 @@ func ContextWindowForStructuredModel(providerType, modelID string, allowlist Str
 		return 0, false
 	}
 	return entry.ContextWindow, true
+}
+
+// loadEmbeddedStructuredModelAllowlist loads and validates the embedded allowlist payload.
+func loadEmbeddedStructuredModelAllowlist() (StructuredModelAllowlist, error) {
+	raw, err := structuredModelsFS.ReadFile("structured_models.json")
+	if err != nil {
+		return StructuredModelAllowlist{}, fmt.Errorf("read structured models: %w", err)
+	}
+	return LoadStructuredModelAllowlistFromJSON(raw)
 }
 
 // modelMatches reports whether a model ID matches an allowlist pattern.

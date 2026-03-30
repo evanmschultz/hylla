@@ -28,6 +28,7 @@ type Service struct {
 	tokens     tokenCounter // tokens counts prompt tokens for budget enforcement.
 	schema     core.StructuredOutputSchema
 	schemaText string
+	allowlist  llm.StructuredModelAllowlist // allowlist is the process-start fallback snapshot.
 }
 
 const (
@@ -88,7 +89,7 @@ type CreateTasksRequest struct {
 }
 
 // NewService builds an enrichment service with required dependencies.
-func NewService(storage ports.StoragePort, ledger ports.LedgerPort, summarizer ports.EnrichmentPort, embedder ports.EnrichmentPort, templates *prompts.TemplateStore, logger ports.Logger) (*Service, error) {
+func NewService(storage ports.StoragePort, ledger ports.LedgerPort, summarizer ports.EnrichmentPort, embedder ports.EnrichmentPort, templates *prompts.TemplateStore, allowlist llm.StructuredModelAllowlist, logger ports.Logger) (*Service, error) {
 	if storage == nil {
 		return nil, fmt.Errorf("storage port is nil")
 	}
@@ -113,7 +114,20 @@ func NewService(storage ports.StoragePort, ledger ports.LedgerPort, summarizer p
 		tokens:     newTiktokenCounter(),
 		schema:     schema,
 		schemaText: schemaText,
+		allowlist:  allowlist,
 	}, nil
+}
+
+// currentAllowlist returns the latest runtime allowlist, falling back to the process snapshot on loader failure.
+func (s *Service) currentAllowlist() llm.StructuredModelAllowlist {
+	if s == nil {
+		return llm.StructuredModelAllowlist{}
+	}
+	allowlist, err := llm.LoadStructuredModelAllowlist()
+	if err == nil && len(allowlist.Models) > 0 {
+		return allowlist
+	}
+	return s.allowlist
 }
 
 // CreateTasks seeds ingest tasks after a successful structural run.
@@ -917,11 +931,7 @@ func (s *Service) contextWindowForRequest(req Request) (int, error) {
 	if providerType == "" {
 		return 0, fmt.Errorf("summary provider is empty")
 	}
-	allowlist, err := llm.LoadStructuredModelAllowlist()
-	if err != nil {
-		return 0, err
-	}
-	entry, ok := llm.MatchStructuredModel(providerType, model, allowlist)
+	entry, ok := llm.MatchStructuredModel(providerType, model, s.currentAllowlist())
 	if !ok {
 		return 0, fmt.Errorf("summary model %q (provider_type %q) is not allowlisted", model, providerType)
 	}
