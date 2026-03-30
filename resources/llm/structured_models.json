@@ -334,6 +334,13 @@
 		},
 		{
 			"provider_type": "openrouter",
+			"model_id": "moonshotai/Kimi-K2.5",
+			"mode": "json_schema",
+			"notes": "OpenRouter structured outputs for MoonshotAI Kimi K2.5.",
+			"context_window": 262144
+		},
+		{
+			"provider_type": "openrouter",
 			"model_id": "google/gemini-*",
 			"mode": "json_schema",
 			"notes": "OpenRouter Gemini models with structured outputs.",
