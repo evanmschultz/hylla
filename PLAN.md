@@ -140,10 +140,13 @@ the work already completed on this branch.
 
 ## 9. Rebuild The DB And Revalidate End-To-End
 
-- After the remaining cost-tracking slices land, clear the DB and reingest from
-  scratch so the new lineage totals reflect the full tracked history of the
-  rebuilt environment.
-- Re-run the validation after the reset and fresh ingest:
+- After all remaining cost-tracking and TUI/MCP slices land, enter one final
+  confirmation phase:
+  - clear the DB,
+  - reingest from scratch,
+  - and prove the rebuilt environment reflects the full tracked history under
+    the new identity and cost-tracking rules.
+- Re-run the validation during that final confirmation phase:
   - confirm durable per-call ledger rows exist,
   - confirm latest-run totals match the final ingest/update execution,
   - confirm lineage totals match the full tracked history from the reset
@@ -155,3 +158,31 @@ the work already completed on this branch.
   - confirm MCP overview surfaces expose the same totals without raw DQL,
   - confirm the TUI shows the intended process/cost information,
   - confirm logs contain the expected latest-run cost summary.
+
+## 10. Canonicalize Local And Remote Artifact Identity
+
+- Keep local and remote ingests on the same lineage whenever a canonical GitHub
+  remote identity is available.
+- For GitHub-backed local repos, canonical artifact ids should use:
+  - `source_id` for the source-root artifact,
+  - `source_id + artifact_subpath` for nested module artifacts,
+  - not the raw local directory basename,
+  - and not stale `go.mod` owner/repo prefixes when they differ from the live
+    Git remote.
+- The concrete nested-module shape should match the existing test-driven
+  examples:
+  - `github.com/charmbracelet/fang/codec`
+  - `github.com/acme/project/codec`
+  - `github.com/acme/project/x/clock`
+- Verify both ingest directions hit the same lineage key:
+  - start from remote and update from local,
+  - start from local and update from remote.
+- After the code-side canonicalization lands, decide whether Hylla needs a
+  one-time artifact-id migration or operator cleanup flow for already-split
+  lineages currently stored in the DB, such as:
+  - `hylla-main` vs `github.com/evanmschultz/hylla`
+  - `tillsyn` / `github.com/hylla/tillsyn` vs `github.com/evanmschultz/tillsyn`
+- Keep the non-GitHub / no-remote fallback policy explicit:
+  - when no canonical remote can be derived, fall back to module path when
+    possible,
+  - otherwise fall back to the local path basename as the last resort.

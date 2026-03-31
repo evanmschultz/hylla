@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -50,6 +51,13 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithNumber("limit", mcp.Description("Max items per section")),
 		mcp.WithBoolean("include_summary", mcp.Description("Include summaries in results")),
 	), s.handleRepoOverview)
+
+	server.AddTool(mcp.NewTool("hylla.artifact.metadata",
+		mcp.WithDescription("Return normalized artifact metadata and decoded cost rollups for one artifact branch."),
+		mcp.WithString("artifact_ref", mcp.Required(), mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
+		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
+		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
+	), s.handleRepoMetadata)
 
 	server.AddTool(mcp.NewTool("hylla.artifact.list",
 		mcp.WithDescription("List artifact refs available in the selected graph."),
@@ -315,6 +323,80 @@ func (s *mcpServer) handleRepoOverview(ctx context.Context, req mcp.CallToolRequ
 	})
 }
 
+// repoMetadataItem captures one normalized artifact metadata row for direct MCP lookup.
+type repoMetadataItem struct {
+	ArtifactRef          string               `json:"artifact_ref"`                     // ArtifactRef is the artifact-level identifier.
+	Branch               string               `json:"branch,omitempty"`                 // Branch is the git branch for this row.
+	CurrentSnapshot      int64                `json:"current_snapshot,omitempty"`       // CurrentSnapshot is the activated snapshot number.
+	IngestSnapshot       int64                `json:"ingest_snapshot,omitempty"`        // IngestSnapshot is the latest structural snapshot.
+	SourceURL            string               `json:"source_url,omitempty"`             // SourceURL is the canonical source URL when known.
+	ArtifactSubpath      string               `json:"artifact_subpath,omitempty"`       // ArtifactSubpath is the artifact path relative to the source root.
+	TargetCommit         string               `json:"target_commit,omitempty"`          // TargetCommit is the currently targeted commit hash.
+	LastProcessedCommit  string               `json:"last_processed_commit,omitempty"`  // LastProcessedCommit is the last activated commit hash.
+	LastProcessedTag     string               `json:"last_processed_tag,omitempty"`     // LastProcessedTag is the last activated tag, when applicable.
+	LastStructuralCommit string               `json:"last_structural_commit,omitempty"` // LastStructuralCommit is the latest structurally ingested commit.
+	LastEmbeddingCommit  string               `json:"last_embedding_commit,omitempty"`  // LastEmbeddingCommit is the latest embeddings-only commit.
+	LastEnrichmentCommit string               `json:"last_enrichment_commit,omitempty"` // LastEnrichmentCommit is the latest full-enrichment commit.
+	LatestTag            string               `json:"latest_tag,omitempty"`             // LatestTag is the latest reachable git tag.
+	LatestRelease        string               `json:"latest_release,omitempty"`         // LatestRelease is the latest GitHub release tag.
+	ModuleVersion        string               `json:"module_version,omitempty"`         // ModuleVersion is the module version observed at ingest time.
+	GitDescribe          string               `json:"git_describe,omitempty"`           // GitDescribe is the git describe output observed at ingest time.
+	EnrichmentMode       string               `json:"enrichment_mode,omitempty"`        // EnrichmentMode reports structural_only|embeddings_only|full_enrichment.
+	SummaryAvailable     bool                 `json:"summary_available,omitempty"`      // SummaryAvailable reports whether summaries are available.
+	EmbeddingMode        string               `json:"embedding_mode,omitempty"`         // EmbeddingMode reports the embedding mode used for this artifact.
+	EnrichmentStatus     string               `json:"enrichment_status,omitempty"`      // EnrichmentStatus reports the latest enrichment lifecycle state.
+	EnrichmentError      string               `json:"enrichment_error,omitempty"`       // EnrichmentError records the last enrichment failure message.
+	EnrichmentStartedAt  string               `json:"enrichment_started_at,omitempty"`  // EnrichmentStartedAt marks when the latest enrichment run began.
+	EnrichmentEndedAt    string               `json:"enrichment_ended_at,omitempty"`    // EnrichmentEndedAt marks when the latest enrichment run ended.
+	EnrichmentModels     string               `json:"enrichment_models,omitempty"`      // EnrichmentModels records summary model selections as JSON.
+	EmbeddingModel       string               `json:"embedding_model,omitempty"`        // EmbeddingModel records the embedding model selection.
+	ProcessedAt          string               `json:"processed_at,omitempty"`           // ProcessedAt is the latest ingest timestamp.
+	LLMCostSummary       *core.LLMCostSummary `json:"llm_cost_summary,omitempty"`       // LLMCostSummary is the decoded latest-run and lineage cost rollup.
+}
+
+// handleRepoMetadata returns one normalized artifact metadata row without node overview payloads.
+func (s *mcpServer) handleRepoMetadata(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if s == nil {
+		return toolError(fmt.Errorf("mcp server is nil"))
+	}
+	var args repoMetadataArgs
+	if err := req.BindArguments(&args); err != nil {
+		return toolError(fmt.Errorf("parse arguments: %w", err))
+	}
+	repoRef, err := parseScopedRepoRef(args.ArtifactRef, args.Branch)
+	if err != nil {
+		return toolError(err)
+	}
+	graph, err := s.registry.selectGraph(args.GraphRef)
+	if err != nil {
+		return toolError(err)
+	}
+	repoRef, err = s.resolveScopedRepoRef(ctx, graph, repoRef)
+	if err != nil {
+		return toolError(err)
+	}
+	storage, err := graph.requireDgraphStorage()
+	if err != nil {
+		return toolError(err)
+	}
+	metadata, ok, err := storage.LoadArtifactMetadata(ctx, repoRef)
+	if err != nil {
+		return toolError(err)
+	}
+	if !ok {
+		return toolError(fmt.Errorf("artifact metadata not found for %s", repoRef.String()))
+	}
+	item, err := normalizeRepoMetadataItem(metadata)
+	if err != nil {
+		return toolError(err)
+	}
+	return toolResult(map[string]any{
+		"graph_ref": graph.name,
+		"source":    "artifact.Metadata",
+		"metadata":  item,
+	})
+}
+
 // repoListItem captures one artifact row returned by hylla.artifact.list.
 type repoListItem struct {
 	ArtifactRef          string               `json:"artifact_ref"`                     // ArtifactRef is the artifact-level identifier.
@@ -521,6 +603,52 @@ func decodeStoredLLMCostSummary(raw string) (*core.LLMCostSummary, error) {
 		return nil, nil
 	}
 	return summary, nil
+}
+
+// normalizeRepoMetadataItem converts stored artifact metadata into one stable MCP response object.
+func normalizeRepoMetadataItem(metadata core.ArtifactMetadata) (repoMetadataItem, error) {
+	item := repoMetadataItem{
+		ArtifactRef:          metadata.ArtifactRef.String(),
+		Branch:               strings.TrimSpace(metadata.ArtifactRef.Branch),
+		CurrentSnapshot:      metadata.CurrentSnapshot,
+		IngestSnapshot:       metadata.IngestSnapshot,
+		SourceURL:            strings.TrimSpace(metadata.SourceURL),
+		ArtifactSubpath:      strings.TrimSpace(metadata.ArtifactSubpath),
+		TargetCommit:         strings.TrimSpace(metadata.TargetCommit),
+		LastProcessedCommit:  strings.TrimSpace(metadata.LastProcessedCommit),
+		LastProcessedTag:     strings.TrimSpace(metadata.LastProcessedTag),
+		LastStructuralCommit: strings.TrimSpace(metadata.LastStructuralCommit),
+		LastEmbeddingCommit:  strings.TrimSpace(metadata.LastEmbeddingCommit),
+		LastEnrichmentCommit: strings.TrimSpace(metadata.LastEnrichmentCommit),
+		LatestTag:            strings.TrimSpace(metadata.LatestTag),
+		LatestRelease:        strings.TrimSpace(metadata.LatestRelease),
+		ModuleVersion:        strings.TrimSpace(metadata.ModuleVersion),
+		GitDescribe:          strings.TrimSpace(metadata.GitDescribe),
+		EnrichmentMode:       strings.TrimSpace(metadata.EnrichmentMode),
+		SummaryAvailable:     metadata.SummaryAvailable,
+		EmbeddingMode:        strings.TrimSpace(metadata.EmbeddingMode),
+		EnrichmentStatus:     strings.TrimSpace(string(metadata.EnrichmentStatus)),
+		EnrichmentError:      strings.TrimSpace(metadata.EnrichmentError),
+		EnrichmentModels:     strings.TrimSpace(metadata.EnrichmentModels),
+		EmbeddingModel:       strings.TrimSpace(metadata.EmbeddingModel),
+	}
+	if !metadata.EnrichmentStartedAt.IsZero() {
+		item.EnrichmentStartedAt = metadata.EnrichmentStartedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !metadata.EnrichmentEndedAt.IsZero() {
+		item.EnrichmentEndedAt = metadata.EnrichmentEndedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !metadata.ProcessedAt.IsZero() {
+		item.ProcessedAt = metadata.ProcessedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if strings.TrimSpace(metadata.LLMCostSummary) != "" {
+		summary, err := decodeStoredLLMCostSummary(metadata.LLMCostSummary)
+		if err != nil {
+			return repoMetadataItem{}, fmt.Errorf("decode llm cost summary for %s: %w", metadata.ArtifactRef.String(), err)
+		}
+		item.LLMCostSummary = summary
+	}
+	return item, nil
 }
 
 // normalizeRepoOverviewPayload rewrites overview metadata so encoded cost rollups

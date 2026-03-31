@@ -19,6 +19,13 @@ type repoOverviewArgs struct {
 	IncludeSummary bool   `json:"include_summary"` // IncludeSummary toggles summary fields.
 }
 
+// repoMetadataArgs describes arguments for direct artifact metadata lookup.
+type repoMetadataArgs struct {
+	GraphRef    string `json:"graph_ref"`    // GraphRef selects a graph registry entry.
+	ArtifactRef string `json:"artifact_ref"` // ArtifactRef scopes the metadata lookup.
+	Branch      string `json:"branch"`       // Branch overrides the artifact_ref branch when provided.
+}
+
 // repoListArgs describes arguments for listing artifacts in a graph.
 type repoListArgs struct {
 	GraphRef string `json:"graph_ref"` // GraphRef selects a graph registry entry.

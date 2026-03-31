@@ -297,6 +297,62 @@ func TestHandleRepoOverview(t *testing.T) {
 	}
 }
 
+// TestHandleRepoMetadata verifies direct artifact metadata lookup returns decoded cost rollups.
+func TestHandleRepoMetadata(t *testing.T) {
+	t.Parallel()
+	storage := &stubStorage{
+		loadRepoMetadata: core.ArtifactMetadata{
+			ArtifactRef:          core.ArtifactRef{ArtifactID: "github.com/charmbracelet/fang", Branch: "main"},
+			CurrentSnapshot:      7,
+			IngestSnapshot:       9,
+			SourceURL:            "https://github.com/charmbracelet/fang.git",
+			ArtifactSubpath:      ".",
+			LastStructuralCommit: "abc123",
+			LastEmbeddingCommit:  "def456",
+			EnrichmentMode:       core.EnrichmentModeEmbeddingsOnly,
+			EmbeddingMode:        core.EmbeddingModeContentDocstring,
+			EnrichmentStatus:     core.EnrichmentStatusComplete,
+			ProcessedAt:          time.Date(2026, 3, 31, 20, 0, 0, 0, time.UTC),
+			LLMCostSummary:       `{"latest_run":{"run_id":"inspect-01","embedding_calls":2,"costs":{"estimated_usd":0.0123}},"lineage":{"embedding_calls":4,"costs":{"estimated_usd":0.0345}}}`,
+		},
+		loadRepoMetadataOK: true,
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"artifact_ref": "github.com/charmbracelet/fang@main",
+			},
+		},
+	}
+	result, err := server.handleRepoMetadata(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleRepoMetadata: %v", err)
+	}
+	var response map[string]any
+	decodeToolJSON(t, result, &response)
+	if response["graph_ref"] != "local" {
+		t.Fatalf("expected graph_ref local, got %v", response["graph_ref"])
+	}
+	if response["source"] != "artifact.Metadata" {
+		t.Fatalf("expected source artifact.Metadata, got %v", response["source"])
+	}
+	metadata, ok := response["metadata"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected metadata object, got %#v", response["metadata"])
+	}
+	if metadata["artifact_ref"] != "github.com/charmbracelet/fang@main" {
+		t.Fatalf("expected artifact_ref fang@main, got %v", metadata["artifact_ref"])
+	}
+	summary, ok := metadata["llm_cost_summary"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected decoded llm_cost_summary object, got %#v", metadata["llm_cost_summary"])
+	}
+	if _, ok := summary["latest_run"].(map[string]any); !ok {
+		t.Fatalf("expected latest_run section, got %#v", summary)
+	}
+}
+
 // TestHandleRepoList_Metadata verifies artifact list resolves from artifact metadata.
 func TestHandleRepoList_Metadata(t *testing.T) {
 	t.Parallel()
