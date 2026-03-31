@@ -112,14 +112,23 @@ or inferred update policy, then reuses the inspect pipeline to apply any needed 
 // updatePolicyCommand builds the update-policy parent command.
 func (r *Runner) updatePolicyCommand(ctx context.Context) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "update-policy",
-		Short:   "Inspect or set lineage update policy",
-		Long:    "Shows or overrides the persisted lineage update policy used by `hylla update`.",
+		Use:   "update-policy",
+		Short: "Inspect or set lineage update policy",
+		Long: `Shows or overrides the persisted lineage update policy used by hylla update.
+
+Use this command to inspect the current effective policy for one lineage or to pin an explicit selector for future updates.`,
+		Example: `  hylla update-policy show --artifact-ref github.com/charmbracelet/fang@main
+  hylla update-policy set --artifact-ref github.com/charmbracelet/fang@main --mode stable_release --selector-kind release --selector-value v0.4.4`,
 		GroupID: "ingest",
 	}
 	showCmd := &cobra.Command{
-		Use:                "show",
-		Short:              "Show stored or inferred policy for one lineage",
+		Use:   "show",
+		Short: "Show stored or inferred policy for one lineage",
+		Long: `Prints the current effective update policy for one lineage.
+
+The reported policy can come from an explicit stored override or from the inferred default policy that hylla update would use.`,
+		Example: `  hylla update-policy show --artifact-ref github.com/charmbracelet/fang@main
+  hylla update-policy show --artifact-ref github.com/charmbracelet/fang --branch main --graph default`,
 		DisableFlagParsing: true,
 		RunE: func(_ *cobra.Command, args []string) error {
 			return r.runUpdatePolicyShow(ctx, args)
@@ -127,8 +136,13 @@ func (r *Runner) updatePolicyCommand(ctx context.Context) *cobra.Command {
 	}
 	registerUpdatePolicyShowFlags(showCmd)
 	setCmd := &cobra.Command{
-		Use:                "set",
-		Short:              "Persist explicit policy for one lineage",
+		Use:   "set",
+		Short: "Persist explicit policy for one lineage",
+		Long: `Stores an explicit update policy for one lineage so future hylla update runs use the requested mode and selector.
+
+Use this when automatic inference is not specific enough for your release or branch-tracking workflow.`,
+		Example: `  hylla update-policy set --artifact-ref github.com/charmbracelet/fang@main --mode floating_branch --tracked-branch main
+  hylla update-policy set --artifact-ref github.com/charmbracelet/fang@main --mode stable_release --selector-kind release --selector-value v0.4.4`,
 		DisableFlagParsing: true,
 		RunE: func(_ *cobra.Command, args []string) error {
 			return r.runUpdatePolicySet(ctx, args)
@@ -144,7 +158,9 @@ func (r *Runner) mcpCommand(ctx context.Context) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Short: "Run the MCP server",
-		Long:  "Starts the MCP server for graph query and ingest tools.",
+		Long: `Starts the MCP server for graph query and ingest tools.
+
+Use this command to serve one or more configured graphs over the selected MCP transport for downstream agents and tools.`,
 		Example: `  hylla mcp
   hylla mcp --listen :7389 --endpoint /mcp`,
 		GroupID:            "server",
@@ -160,9 +176,13 @@ func (r *Runner) mcpCommand(ctx context.Context) *cobra.Command {
 // llmConfigCommand builds the llm-config subcommand.
 func (r *Runner) llmConfigCommand(ctx context.Context) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "llm-config",
-		Short:   "Print LLM configuration",
-		Long:    "Prints the resolved LLM provider/model configuration.",
+		Use:   "llm-config",
+		Short: "Print LLM configuration",
+		Long: `Prints the resolved LLM provider, model, and policy configuration.
+
+Use this command to confirm which providers and models Hylla will use after config files and environment overrides are applied.`,
+		Example: `  hylla llm-config
+  HYLLA_CONFIG=.hylla/config.toml hylla llm-config`,
 		GroupID: "config",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			return r.runLLMConfig(ctx)

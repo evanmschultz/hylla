@@ -29,32 +29,17 @@ func NormalizeHelpArgs(args []string) []string {
 	if len(normalized) == 0 {
 		return nil
 	}
-	if strings.EqualFold(strings.TrimSpace(normalized[0]), "h") {
+	if isHelpToken(normalized[0]) {
 		normalized[0] = "help"
 		return normalized
 	}
-	helpIndex := -1
-	for index, arg := range normalized {
-		switch strings.TrimSpace(arg) {
-		case "--help", "-h":
-			helpIndex = index
-		}
-		if helpIndex != -1 {
-			break
-		}
+	if helpIndex := firstHelpFlagIndex(normalized); helpIndex != -1 {
+		return append([]string{"help"}, helpCommandPath(normalized[:helpIndex])...)
 	}
-	if helpIndex == -1 {
-		return normalized
+	if helpIndex := trailingHelpTokenIndex(normalized); helpIndex != -1 {
+		return append([]string{"help"}, helpCommandPath(normalized[:helpIndex])...)
 	}
-	commandPath := make([]string, 0, helpIndex)
-	for _, arg := range normalized[:helpIndex] {
-		value := strings.TrimSpace(arg)
-		if value == "" || strings.HasPrefix(value, "-") {
-			break
-		}
-		commandPath = append(commandPath, value)
-	}
-	return append([]string{"help"}, commandPath...)
+	return normalized
 }
 
 // IsHelpOnlyInvocation reports whether one arg list only requests Cobra help output.
@@ -64,6 +49,48 @@ func IsHelpOnlyInvocation(args []string) bool {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSpace(normalized[0]), "help")
+}
+
+// isHelpToken reports whether one CLI arg is a supported help command token.
+func isHelpToken(arg string) bool {
+	value := strings.TrimSpace(arg)
+	return strings.EqualFold(value, "help") || strings.EqualFold(value, "h")
+}
+
+// firstHelpFlagIndex reports the first explicit help-flag position, or -1 when absent.
+func firstHelpFlagIndex(args []string) int {
+	for index, arg := range args {
+		switch strings.TrimSpace(arg) {
+		case "--help", "-h":
+			return index
+		}
+	}
+	return -1
+}
+
+// trailingHelpTokenIndex reports the final help-command token when it appears as a trailing subcommand helper.
+func trailingHelpTokenIndex(args []string) int {
+	if len(args) == 0 {
+		return -1
+	}
+	lastIndex := len(args) - 1
+	if !isHelpToken(args[lastIndex]) {
+		return -1
+	}
+	return lastIndex
+}
+
+// helpCommandPath extracts the command path that should receive Cobra help output.
+func helpCommandPath(args []string) []string {
+	commandPath := make([]string, 0, len(args))
+	for _, arg := range args {
+		value := strings.TrimSpace(arg)
+		if value == "" || strings.HasPrefix(value, "-") {
+			break
+		}
+		commandPath = append(commandPath, value)
+	}
+	return commandPath
 }
 
 // ParseGlobalArgs parses global CLI flags and returns remaining args.

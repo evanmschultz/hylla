@@ -100,6 +100,9 @@ func TestRunner_Run_Help(t *testing.T) {
 		{"help"},
 		{"h"},
 		{"inspect", "--help"},
+		{"mcp", "h"},
+		{"mcp", "help"},
+		{"update-policy", "set", "h"},
 	}
 	for _, args := range cases {
 		runner := &Runner{logger: &stubLogger{}, storage: nil, config: newRunnerTestConfig()}

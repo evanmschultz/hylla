@@ -102,6 +102,9 @@ func TestNormalizeHelpArgs(t *testing.T) {
 		{name: "root help flag", args: []string{"--help"}, want: []string{"help"}},
 		{name: "subcommand help flag", args: []string{"inspect", "--help"}, want: []string{"help", "inspect"}},
 		{name: "nested help flag", args: []string{"update-policy", "set", "--help"}, want: []string{"help", "update-policy", "set"}},
+		{name: "subcommand help alias", args: []string{"mcp", "h"}, want: []string{"help", "mcp"}},
+		{name: "subcommand help command", args: []string{"mcp", "help"}, want: []string{"help", "mcp"}},
+		{name: "nested help alias", args: []string{"update-policy", "set", "h"}, want: []string{"help", "update-policy", "set"}},
 	}
 	for _, testCase := range cases {
 		got := NormalizeHelpArgs(testCase.args)
@@ -122,6 +125,9 @@ func TestIsHelpOnlyInvocation(t *testing.T) {
 		{name: "root help command", args: []string{"help"}, want: true},
 		{name: "root help alias", args: []string{"h"}, want: true},
 		{name: "subcommand help", args: []string{"inspect", "--help"}, want: true},
+		{name: "subcommand help alias", args: []string{"mcp", "h"}, want: true},
+		{name: "subcommand help command", args: []string{"mcp", "help"}, want: true},
+		{name: "nested help alias", args: []string{"update-policy", "set", "h"}, want: true},
 		{name: "normal command", args: []string{"inspect"}, want: false},
 	}
 	for _, testCase := range cases {

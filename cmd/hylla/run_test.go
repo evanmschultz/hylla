@@ -160,6 +160,29 @@ func TestRun_HelpSkipsRuntimeInitialization(t *testing.T) {
 	if log.infoCalls != 0 || log.debugCalls != 0 || log.errorCalls != 0 {
 		t.Fatalf("help should not log lifecycle messages, got debug=%d info=%d error=%d", log.debugCalls, log.infoCalls, log.errorCalls)
 	}
+
+	resolveCalls = 0
+	loadSchemaCalls = 0
+	newStorageCalls = 0
+	applyLogLevelCalls = 0
+	log = &stubLogger{}
+	runner = &stubRunner{}
+	deps.newLogger = func(io.Writer) ports.Logger { return log }
+	deps.newRunner = func(ports.Logger, ports.StoragePort, core.Config, string, cli.GlobalOptions) cliRunner {
+		return runner
+	}
+	if err := run(context.Background(), []string{"mcp", "h"}, deps); err != nil {
+		t.Fatalf("run nested help alias: %v", err)
+	}
+	if got, want := runner.args, []string{"help", "mcp"}; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("runner args = %v, want %v", got, want)
+	}
+	if resolveCalls != 0 || applyLogLevelCalls != 0 || loadSchemaCalls != 0 || newStorageCalls != 0 {
+		t.Fatalf("nested help should skip runtime init, got resolve=%d applyLogLevel=%d schema=%d storage=%d", resolveCalls, applyLogLevelCalls, loadSchemaCalls, newStorageCalls)
+	}
+	if log.infoCalls != 0 || log.debugCalls != 0 || log.errorCalls != 0 {
+		t.Fatalf("nested help should not log lifecycle messages, got debug=%d info=%d error=%d", log.debugCalls, log.infoCalls, log.errorCalls)
+	}
 }
 
 // TestRun_ErrorPaths verifies errors are returned when dependencies fail.
@@ -271,6 +294,7 @@ func TestSuppressTerminalLogsForArgs(t *testing.T) {
 		{name: "help flag", args: []string{"--help"}, want: true},
 		{name: "help command", args: []string{"help"}, want: true},
 		{name: "help alias", args: []string{"h"}, want: true},
+		{name: "nested help alias", args: []string{"mcp", "h"}, want: true},
 	}
 	for _, tc := range cases {
 		if got := suppressTerminalLogsForArgs(tc.args); got != tc.want {
