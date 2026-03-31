@@ -88,3 +88,9 @@ type StoragePort interface {
 	// DeleteBranch removes all code nodes and activation metadata for the artifact_ref.
 	DeleteBranch(ctx context.Context, artifactRef core.ArtifactRef) error
 }
+
+// LLMCallLedgerWriter persists durable provider-call records when the backing store supports them.
+type LLMCallLedgerWriter interface {
+	// UpsertLLMCallRecords writes or updates the provided LLM call records.
+	UpsertLLMCallRecords(ctx context.Context, records []core.LLMCallRecord) error
+}

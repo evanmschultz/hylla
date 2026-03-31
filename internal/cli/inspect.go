@@ -1275,6 +1275,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	factory := newProviderFactory(logger, r.config)
 	embeddingModel := resolveEmbeddingModel(options, r.config)
 	var runTotals *core.RunCostTotals
+	var runCalls []core.LLMCallRecord
 	enrichmentStart := time.Now().UTC()
 	if _, err := updateRepoEnrichmentMetadata(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
 		Mode:           mode,
@@ -1305,6 +1306,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 			return err
 		}
 		runTotals = &report.LatestRun
+		runCalls = append([]core.LLMCallRecord(nil), report.Calls...)
 	case core.EnrichmentModeFull:
 		embeddingRef, err := resolveEmbeddingProviderRef(r.config)
 		if err != nil {
@@ -1406,6 +1408,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 			return err
 		}
 		runTotals = &report.LatestRun
+		runCalls = append([]core.LLMCallRecord(nil), report.Calls...)
 	default:
 		return fmt.Errorf("unknown enrichment_mode %q", mode)
 	}
@@ -1447,6 +1450,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		Model:          modelMeta,
 		EmbeddingModel: embeddingModel,
 		RunCostTotals:  runTotals,
+		CallRecords:    runCalls,
 		Status:         core.EnrichmentStatusComplete,
 		StartedAt:      enrichmentStart,
 		EndedAt:        activationNow,

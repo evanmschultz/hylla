@@ -75,6 +75,11 @@ func (s *stubStorage) WriteEnrichment(_ context.Context, updates []core.Enrichme
 	return nil
 }
 
+// UpsertLLMCallRecords is a no-op for enrichment service unit tests.
+func (s *stubStorage) UpsertLLMCallRecords(context.Context, []core.LLMCallRecord) error {
+	return nil
+}
+
 // LookupEnrichmentSnapshots returns configured snapshots for unit tests.
 func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.ArtifactRef, ids []string, _ int64, _ core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error) {
 	s.snapshotLookupSizes = append(s.snapshotLookupSizes, len(ids))
@@ -484,6 +489,24 @@ func TestService_Run_LogsOutcomeSummary(t *testing.T) {
 	if got := entry.fields["degraded"]; got != 0 {
 		t.Fatalf("degraded = %#v, want 0", got)
 	}
+	if got := entry.fields["summary_calls"]; got != 1 {
+		t.Fatalf("summary_calls = %#v, want 1", got)
+	}
+	if got := entry.fields["embedding_calls"]; got != 1 {
+		t.Fatalf("embedding_calls = %#v, want 1", got)
+	}
+	if got := entry.fields["summary_provider_type"]; got != "openai" {
+		t.Fatalf("summary_provider_type = %#v, want %q", got, "openai")
+	}
+	if got := entry.fields["embedding_provider_type"]; got != "openai" {
+		t.Fatalf("embedding_provider_type = %#v, want %q", got, "openai")
+	}
+	if got := entry.fields["summary_model_reported"]; got != "gpt-4o-mini-2024-07-18" {
+		t.Fatalf("summary_model_reported = %#v", got)
+	}
+	if got := entry.fields["embedding_model_reported"]; got != "text-embedding-3-small" {
+		t.Fatalf("embedding_model_reported = %#v", got)
+	}
 }
 
 // TestWriteEnrichmentWithRetry_RetriesAbortedTransactions verifies transient Dgraph aborts are retried.
@@ -724,6 +747,18 @@ func (r *recordingEnricher) Summarize(_ context.Context, req core.SummaryRequest
 	return core.SummaryResult{
 		Text:  `{"summary":"summary","docstring_accuracy":"not_applicable","docstring_completeness":"not_applicable","important_comments":[]}`,
 		Model: req.Model,
+		Telemetry: core.LLMResponseTelemetry{
+			ProviderType:   "openai",
+			ProviderRef:    "openai/default",
+			ModelRequested: req.Model,
+			ModelReported:  req.Model,
+			Operation:      "completion",
+			Usage: core.UsageTotals{
+				InputTokens:  48,
+				OutputTokens: 12,
+				TotalTokens:  60,
+			},
+		},
 	}, nil
 }
 
@@ -734,7 +769,22 @@ func (r *recordingEnricher) Embed(_ context.Context, req core.EmbeddingRequest) 
 	for _, input := range req.Inputs {
 		vectors = append(vectors, []float32{float32(len(input)), 1})
 	}
-	return core.EmbeddingResult{Vectors: vectors, Model: req.Model}, nil
+	return core.EmbeddingResult{
+		Vectors: vectors,
+		Model:   req.Model,
+		Telemetry: core.LLMResponseTelemetry{
+			ProviderType:   "openai",
+			ProviderRef:    "openai/default",
+			ModelRequested: req.Model,
+			ModelReported:  req.Model,
+			Operation:      "embedding",
+			Usage: core.UsageTotals{
+				InputTokens:         int64(len(req.Inputs) * 24),
+				TotalTokens:         int64(len(req.Inputs) * 24),
+				EstimatedInputCount: int64(len(req.Inputs)),
+			},
+		},
+	}, nil
 }
 
 // TestService_Run_DegradesStructuredSummaryFailures_Unit verifies one bad structured summary does not abort the artifact run.
@@ -971,6 +1021,9 @@ func TestService_RunEmbeddingsOnly_CopyForwardsUnchangedNodes(t *testing.T) {
 	if got := entry.fields["reembedded"]; got != 0 {
 		t.Fatalf("reembedded = %#v, want 0", got)
 	}
+	if got := entry.fields["embedding_calls"]; got != 0 {
+		t.Fatalf("embedding_calls = %#v, want 0", got)
+	}
 }
 
 // TestService_RunEmbeddingsOnly_BatchesReusedWrites verifies unchanged embeddings-only rows share one enrichment write call.
@@ -1184,6 +1237,15 @@ func TestService_RunEmbeddingsOnly_EmbedsInitialSnapshot(t *testing.T) {
 	if got := entry.fields["reembedded"]; got != 0 {
 		t.Fatalf("reembedded = %#v, want 0", got)
 	}
+	if got := entry.fields["embedding_calls"]; got != 1 {
+		t.Fatalf("embedding_calls = %#v, want 1", got)
+	}
+	if got := entry.fields["embedding_provider_type"]; got != "openai" {
+		t.Fatalf("embedding_provider_type = %#v, want %q", got, "openai")
+	}
+	if got := entry.fields["embedding_model_reported"]; got != "text-embedding-3-small" {
+		t.Fatalf("embedding_model_reported = %#v", got)
+	}
 }
 
 // TestService_RunEmbeddingsOnly_ReembedsChangedNodes verifies embeddings-only runs only regenerate embeddings for changed inputs.
@@ -1295,6 +1357,12 @@ func TestService_RunEmbeddingsOnly_ReembedsChangedNodes(t *testing.T) {
 	}
 	if got := entry.fields["reembedded"]; got != 1 {
 		t.Fatalf("reembedded = %#v, want 1", got)
+	}
+	if got := entry.fields["embedding_calls"]; got != 1 {
+		t.Fatalf("embedding_calls = %#v, want 1", got)
+	}
+	if got := entry.fields["embedding_provider_type"]; got != "openai" {
+		t.Fatalf("embedding_provider_type = %#v, want %q", got, "openai")
 	}
 }
 

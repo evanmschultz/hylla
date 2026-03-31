@@ -72,6 +72,11 @@ func (s *stubStorage) WriteEnrichment(_ context.Context, updates []core.Enrichme
 	return nil
 }
 
+// UpsertLLMCallRecords is a no-op for embedding service tests.
+func (s *stubStorage) UpsertLLMCallRecords(context.Context, []core.LLMCallRecord) error {
+	return nil
+}
+
 // stubLogger is a minimal logger for tests.
 type stubLogger struct{}
 

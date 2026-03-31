@@ -98,6 +98,100 @@ func testIndex(ref core.ArtifactRef, when time.Time) core.ArtifactIndex {
 	}
 }
 
+// TestStorage_UpsertLLMCallRecords_PersistsAcrossDeleteBranch verifies dedicated call history survives branch deletion.
+func TestStorage_UpsertLLMCallRecords_PersistsAcrossDeleteBranch(t *testing.T) {
+	ctx, storage := testStorage(t)
+	_, featureRef, _ := testArtifactRefs()
+	recordedAt := time.Date(2026, 3, 31, 21, 0, 0, 0, time.UTC)
+	record := core.LLMCallRecord{
+		CallKey:        "run-1:embedding:1",
+		ArtifactRef:    featureRef,
+		RunID:          "run-1",
+		Operation:      core.LLMOperationEmbedding,
+		ProviderType:   "openai",
+		ProviderRef:    "openai/default",
+		ModelRequested: "text-embedding-3-small",
+		ModelReported:  "text-embedding-3-small",
+		RequestID:      "req-1",
+		OperationTelemetry: core.LLMResponseTelemetry{
+			Operation:      "embedding",
+			PricingMode:    "per_million_tokens",
+			PricingVersion: "schema:1@test",
+			CostSource:     core.CostSourceComputed,
+			Usage: core.UsageTotals{
+				InputTokens:         120,
+				TotalTokens:         120,
+				EstimatedInputCount: 5,
+			},
+			Costs: core.CostTotals{
+				EstimatedUSD: 0.0012,
+			},
+		},
+		TargetNodeType: core.EnrichmentNodeBlock,
+		TargetIDs:      []string{"block/a", "block/b"},
+		RecordedAt:     recordedAt,
+	}
+	if err := storage.UpsertLLMCallRecords(ctx, []core.LLMCallRecord{record}); err != nil {
+		t.Fatalf("UpsertLLMCallRecords: %v", err)
+	}
+	record.TargetIDs = []string{"block/z"}
+	record.OperationTelemetry.Costs.EstimatedUSD = 0.0099
+	if err := storage.UpsertLLMCallRecords(ctx, []core.LLMCallRecord{record}); err != nil {
+		t.Fatalf("UpsertLLMCallRecords(update): %v", err)
+	}
+	raw, err := storage.Query(ctx, `{
+		calls(func: eq(artifact_ref, "github.com/example/project/mod@feature/demo")) @filter(type(llm.Call) AND eq(call_key, "run-1:embedding:1")) {
+			call_key
+			target_ids
+			estimated_cost_usd
+		}
+	}`, nil)
+	if err != nil {
+		t.Fatalf("Query llm calls: %v", err)
+	}
+	var before struct {
+		Calls []struct {
+			CallKey          string   `json:"call_key"`
+			TargetIDs        []string `json:"target_ids"`
+			EstimatedCostUSD float64  `json:"estimated_cost_usd"`
+		} `json:"calls"`
+	}
+	if err := json.Unmarshal(raw, &before); err != nil {
+		t.Fatalf("decode llm calls before delete: %v", err)
+	}
+	if len(before.Calls) != 1 {
+		t.Fatalf("expected one llm call row, got %d", len(before.Calls))
+	}
+	if !reflect.DeepEqual(before.Calls[0].TargetIDs, []string{"block/z"}) {
+		t.Fatalf("target_ids = %v, want [block/z]", before.Calls[0].TargetIDs)
+	}
+	if before.Calls[0].EstimatedCostUSD != 0.0099 {
+		t.Fatalf("estimated_cost_usd = %v, want 0.0099", before.Calls[0].EstimatedCostUSD)
+	}
+	if err := storage.DeleteBranch(ctx, featureRef); err != nil {
+		t.Fatalf("DeleteBranch: %v", err)
+	}
+	raw, err = storage.Query(ctx, `{
+		calls(func: eq(artifact_ref, "github.com/example/project/mod@feature/demo")) @filter(type(llm.Call) AND eq(call_key, "run-1:embedding:1")) {
+			call_key
+		}
+	}`, nil)
+	if err != nil {
+		t.Fatalf("Query llm calls after delete: %v", err)
+	}
+	var after struct {
+		Calls []struct {
+			CallKey string `json:"call_key"`
+		} `json:"calls"`
+	}
+	if err := json.Unmarshal(raw, &after); err != nil {
+		t.Fatalf("decode llm calls after delete: %v", err)
+	}
+	if len(after.Calls) != 1 || after.Calls[0].CallKey != "run-1:embedding:1" {
+		t.Fatalf("expected llm call history to survive DeleteBranch, got %+v", after.Calls)
+	}
+}
+
 // oldStructuralBatch builds the first structural snapshot for the artifact lifecycle test.
 func oldStructuralBatch(ref core.ArtifactRef) core.StructuralBatch {
 	return core.StructuralBatch{

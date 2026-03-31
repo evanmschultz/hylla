@@ -107,6 +107,10 @@ type stubStorage struct {
 	deleteRepoIndexErr error
 	// clearRunIDCalls records ClearRunID invocations.
 	clearRunIDCalls int
+	// upsertLLMCallRecords records durable LLM call writes for tests.
+	upsertLLMCallRecords []core.LLMCallRecord
+	// upsertLLMCallRecordsErr overrides durable LLM call write failures.
+	upsertLLMCallRecordsErr error
 	// touchOpenStructuralMetadataProjects reports the touched project-row count returned to callers.
 	touchOpenStructuralMetadataProjects int
 	// touchOpenStructuralMetadataPackages reports the touched package-row count returned to callers.
@@ -120,6 +124,8 @@ var (
 	_ ports.StoragePort = (*stubStorage)(nil)
 	// Ensure stubStorage satisfies LedgerPort.
 	_ ports.LedgerPort = (*stubStorage)(nil)
+	// Ensure stubStorage satisfies optional LLM call persistence.
+	_ ports.LLMCallLedgerWriter = (*stubStorage)(nil)
 )
 
 // InstallSchema records the request and returns the configured error.
@@ -150,6 +156,12 @@ func (s *stubStorage) Query(_ context.Context, query string, vars map[string]str
 		return []byte(`{}`), nil
 	}
 	return s.queryResponse, nil
+}
+
+// UpsertLLMCallRecords records durable LLM call writes for tests.
+func (s *stubStorage) UpsertLLMCallRecords(_ context.Context, records []core.LLMCallRecord) error {
+	s.upsertLLMCallRecords = append([]core.LLMCallRecord(nil), records...)
+	return s.upsertLLMCallRecordsErr
 }
 
 // WriteStructural records the last structural batch for tests.

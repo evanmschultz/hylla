@@ -239,6 +239,66 @@ func TestUpdateRepoEnrichmentMetadata_CompleteFull(t *testing.T) {
 	}
 }
 
+// TestUpdateRepoEnrichmentMetadata_PersistsLLMCallRecords verifies durable call records are written alongside rollups.
+func TestUpdateRepoEnrichmentMetadata_PersistsLLMCallRecords(t *testing.T) {
+	now := time.Date(2026, 3, 31, 20, 0, 0, 0, time.UTC)
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
+	storage := &stubStorage{
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: repoRef},
+		loadRepoMetadataOK: true,
+	}
+	call := core.LLMCallRecord{
+		CallKey:        "run-1:embedding:1",
+		ArtifactRef:    repoRef,
+		RunID:          "run-1",
+		Operation:      core.LLMOperationEmbedding,
+		ProviderType:   "openai",
+		ModelRequested: "text-embedding-3-small",
+		OperationTelemetry: core.LLMResponseTelemetry{
+			Operation:  "embedding",
+			CostSource: core.CostSourceComputed,
+			Usage: core.UsageTotals{
+				InputTokens:         42,
+				TotalTokens:         42,
+				EstimatedInputCount: 3,
+			},
+			Costs: core.CostTotals{
+				EstimatedUSD: 0.00084,
+			},
+		},
+		TargetNodeType: core.EnrichmentNodeBlock,
+		TargetIDs:      []string{"block/a", "block/b"},
+		RecordedAt:     now,
+	}
+	_, err := updateRepoEnrichmentMetadata(context.Background(), storage, repoRef, repoEnrichmentUpdate{
+		Mode:           core.EnrichmentModeEmbeddingsOnly,
+		EmbeddingModel: "text-embedding-3-small",
+		RunCostTotals: &core.RunCostTotals{
+			RunID:          "run-1",
+			EmbeddingCalls: 1,
+			Usage:          call.OperationTelemetry.Usage,
+			Costs:          call.OperationTelemetry.Costs,
+			UpdatedAt:      now,
+		},
+		CallRecords: []core.LLMCallRecord{call},
+		Status:      core.EnrichmentStatusComplete,
+		StartedAt:   now.Add(-time.Minute),
+		EndedAt:     now,
+	})
+	if err != nil {
+		t.Fatalf("updateRepoEnrichmentMetadata: %v", err)
+	}
+	if len(storage.upsertLLMCallRecords) != 1 {
+		t.Fatalf("expected one llm call record write, got %d", len(storage.upsertLLMCallRecords))
+	}
+	if storage.upsertLLMCallRecords[0].CallKey != call.CallKey {
+		t.Fatalf("call key = %q, want %q", storage.upsertLLMCallRecords[0].CallKey, call.CallKey)
+	}
+	if storage.upsertRepoMetadata.LLMCostSummary == "" {
+		t.Fatalf("expected llm cost summary to be stored")
+	}
+}
+
 // TestUpsertSnapshotLedger_AssignsTimestamp verifies timestamps are applied when missing.
 func TestUpsertSnapshotLedger_AssignsTimestamp(t *testing.T) {
 	entry := core.SnapshotEntry{VersionInt: 1, Commit: "abc123"}

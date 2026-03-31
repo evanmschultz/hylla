@@ -41,6 +41,11 @@ func (s *stubStorage) UpsertArtifactMetadata(ctx context.Context, metadata core.
 	return nil
 }
 
+// UpsertLLMCallRecords is a no-op for activation service tests.
+func (s *stubStorage) UpsertLLMCallRecords(context.Context, []core.LLMCallRecord) error {
+	return nil
+}
+
 // LoadArtifactIndex returns configured repo index data for unit tests.
 func (s *stubStorage) LoadArtifactIndex(ctx context.Context, repoID string) (core.ArtifactIndex, bool, error) {
 	if s.loadRepoIndexFn != nil {

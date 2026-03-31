@@ -58,6 +58,13 @@ the work already completed on this branch.
   query/tool instead of requiring ad-hoc DQL.
 - Verify future cost-tracking work through MCP first and treat gaps there as a
   product bug, not just an operator inconvenience.
+- After the dedicated cost metadata surface lands, verify it exposes both:
+  - latest-run totals for the active artifact branch,
+  - lineage totals for the artifact branch across every tracked run currently
+    persisted in Hylla.
+- Re-check Codex-session MCP exposure after each cost slice so the server's
+  higher-level metadata/query surfaces stay visible without falling back to raw
+  DQL.
 
 ## 6. Extend Cost Tracking Beyond Rollups
 
@@ -67,6 +74,37 @@ the work already completed on this branch.
   instead of overloading `artifact.Metadata`.
 - Surface latest-run and lineage cost summaries in inspect and MCP responses in
   a stable, human-readable shape.
+- Persist enough call-level metadata to answer operator questions without
+  reconstructing from logs:
+  - `artifact_ref`
+  - `run_id`
+  - operation kind
+  - provider and provider registry ref
+  - requested and reported model
+  - request id when available
+  - token usage totals
+  - estimated / provider-reported / reconciled cost fields
+  - target node ids and dominant target node type
+  - recorded timestamp
+- Keep latest-run and lineage rollups as the fast overview, but make the
+  durable call ledger the long-lived source of truth for detailed audits.
+- Model the call ledger so it can remain as audit history even when ordinary
+  branch-lineage data is removed from active artifact storage.
+- Add cost-aware completion logging for successful embedding and enrichment
+  runs, including enough metadata to confirm:
+  - run id
+  - provider/model
+  - call counts
+  - token totals
+  - latest-run cost totals
+- Include cost source and pricing provenance in those completion logs when
+  available so operators can distinguish provider-reported values from local
+  estimates.
+- Surface a compact cost summary in the compact TUI process log display so
+  operators can see run-level token/cost outcomes without leaving the log pane.
+- Preserve room for a later repo-wide audit view that can summarize costs across
+  all runs even after individual branch lineages are removed from active
+  artifact metadata.
 
 ## 7. Surface MCP-Triggered Ingest In TUI
 
@@ -75,3 +113,41 @@ the work already completed on this branch.
   workspace or MCP server logs.
 - Until that lands, treat MCP-driven updates as an operator-run workflow outside
   the TUI process list and do not assume the TUI will expose their progress.
+- Unify process visibility so ingest/update work appears in the TUI whether it
+  was started:
+  - from the TUI itself,
+  - from the CLI outside the TUI,
+  - or through the MCP server.
+- Preserve stable run identity in the TUI process list and compact log view so
+  externally started runs can be correlated with later cost summaries.
+- Fix process-log history hygiene for external and restarted runs:
+  - today per-process log files are opened in append mode,
+  - while ids such as `inspect-03` are reused across TUI sessions,
+  - which can mix older full-enrichment lines into a later embeddings-only view,
+  - so process rows need either stable globally unique ids, log truncation on
+    fresh run start, or a run-scoped log path strategy.
+
+## 8. Design Inspect / CLI Cost UX Before Finalizing It
+
+- Do not finalize richer inspect / CLI cost presentation without explicit
+  operator consensus on the desired shape.
+- When the ledger and MCP/TUI plumbing are ready, pause and review concrete UX
+  options for:
+  - where latest-run totals should appear,
+  - when lineage totals should appear,
+  - whether per-call detail belongs inline or behind a separate detailed view,
+  - and how much provider/model detail should be shown by default.
+
+## 9. Rebuild The DB And Revalidate End-To-End
+
+- After the remaining cost-tracking slices land, clear the DB and reingest from
+  scratch so the new lineage totals reflect the full tracked history of the
+  rebuilt environment.
+- Re-run the validation after the reset and fresh ingest:
+  - confirm durable per-call ledger rows exist,
+  - confirm latest-run totals match the final ingest/update execution,
+  - confirm lineage totals match the full tracked history from the reset
+    forward,
+  - confirm MCP overview surfaces expose the same totals without raw DQL,
+  - confirm the TUI shows the intended process/cost information,
+  - confirm logs contain the expected latest-run cost summary.

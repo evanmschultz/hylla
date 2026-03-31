@@ -122,6 +122,31 @@ enrichment_started_at: datetime .
 enrichment_ended_at: datetime .
 llm_cost_summary: string .
 
+# llm.Call predicates
+call_key: string @index(hash) .
+llm_operation: string @index(hash) .
+provider_type: string @index(hash) .
+provider_ref: string @index(hash) .
+model_requested: string @index(hash) .
+model_reported: string @index(hash) .
+request_id: string @index(hash) .
+pricing_mode: string @index(hash) .
+pricing_version: string @index(hash) .
+cost_source: string @index(hash) .
+input_tokens: int .
+output_tokens: int .
+total_tokens: int .
+reasoning_tokens: int .
+cache_read_tokens: int .
+cache_write_tokens: int .
+estimated_input_count: int .
+estimated_cost_usd: float .
+provider_reported_cost_usd: float .
+reconciled_cost_usd: float .
+target_node_type: string @index(hash) .
+target_ids: [string] @index(exact) .
+recorded_at: datetime .
+
 # artifact.Index predicates
 index_json: string .
 default_branch: string @index(hash) .
@@ -186,6 +211,37 @@ type ingest.Task {
   input_digest
   task_created_at
   task_updated_at
+}
+
+type llm.Call {
+  node_domain
+  artifact_id
+  branch
+  artifact_ref
+  run_id
+  call_key
+  llm_operation
+  provider_type
+  provider_ref
+  model_requested
+  model_reported
+  request_id
+  pricing_mode
+  pricing_version
+  cost_source
+  input_tokens
+  output_tokens
+  total_tokens
+  reasoning_tokens
+  cache_read_tokens
+  cache_write_tokens
+  estimated_input_count
+  estimated_cost_usd
+  provider_reported_cost_usd
+  reconciled_cost_usd
+  target_node_type
+  target_ids
+  recorded_at
 }
 
 type code.Package {

@@ -527,6 +527,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	state.Update(65, 100, "running enrichment")
 	var enrichmentModel *core.EnrichmentModel
 	var runTotals *core.RunCostTotals
+	var runCalls []core.LLMCallRecord
 	embeddingModel := resolveEmbeddingModel(inspectOptions{}, s.config)
 	enrichmentStart := time.Now().UTC()
 	snapshot := plan.Snapshot
@@ -616,6 +617,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			return err
 		}
 		runTotals = &report.LatestRun
+		runCalls = append([]core.LLMCallRecord(nil), report.Calls...)
 		if updated, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
 			SourceID:            identity.SourceID,
 			SourceKind:          identity.SourceKind,
@@ -691,6 +693,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		}
 		enrichmentModel = &model
 		runTotals = &report.LatestRun
+		runCalls = append([]core.LLMCallRecord(nil), report.Calls...)
 		if updated, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
 			SourceID:             identity.SourceID,
 			SourceKind:           identity.SourceKind,
@@ -748,6 +751,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		Model:          enrichmentModel,
 		EmbeddingModel: embeddingModel,
 		RunCostTotals:  runTotals,
+		CallRecords:    runCalls,
 		Status:         core.EnrichmentStatusComplete,
 		StartedAt:      enrichmentStart,
 		EndedAt:        time.Now().UTC(),

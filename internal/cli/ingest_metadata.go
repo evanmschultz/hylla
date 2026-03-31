@@ -39,6 +39,7 @@ type repoEnrichmentUpdate struct {
 	Model          *core.EnrichmentModel // Model records summary model provenance when available.
 	EmbeddingModel string                // EmbeddingModel records the embedding model name.
 	RunCostTotals  *core.RunCostTotals   // RunCostTotals records latest-run usage and cost rollups when available.
+	CallRecords    []core.LLMCallRecord  // CallRecords records successful provider calls for durable cost/accounting persistence.
 	LLMCostSummary string                // LLMCostSummary records the JSON-encoded latest-run and lineage cost rollups when available.
 	Status         core.EnrichmentStatus // Status records the enrichment lifecycle state.
 	Error          error                 // Error records the failure causing a failed status.
@@ -159,6 +160,13 @@ func updateRepoEnrichmentMetadata(ctx context.Context, storage ports.StoragePort
 	if strings.TrimSpace(update.EmbeddingModel) != "" || update.Mode == core.EnrichmentModeStructuralOnly {
 		metadata.EmbeddingModel = update.EmbeddingModel
 	}
+	if len(update.CallRecords) > 0 {
+		if writer, ok := storage.(ports.LLMCallLedgerWriter); ok {
+			if err := writer.UpsertLLMCallRecords(ctx, update.CallRecords); err != nil {
+				return core.ArtifactMetadata{}, err
+			}
+		}
+	}
 	if update.RunCostTotals != nil {
 		llmCostSummary, err := mergeLLMCostSummary(metadata.LLMCostSummary, *update.RunCostTotals, update.EndedAt)
 		if err != nil {
@@ -184,7 +192,6 @@ func updateRepoEnrichmentMetadata(ctx context.Context, storage ports.StoragePort
 	return metadata, nil
 }
 
-// mergeLLMCostSummary updates one stored latest-run and lineage summary with a new completed run.
 func mergeLLMCostSummary(existing string, latest core.RunCostTotals, endedAt time.Time) (string, error) {
 	summary := core.LLMCostSummary{}
 	if strings.TrimSpace(existing) != "" {
