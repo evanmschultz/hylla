@@ -106,7 +106,9 @@ func New(ctx context.Context, rootDir string, optionFns ...Option) (*Client, err
 		goplsArgs = append(goplsArgs, "-logfile="+logFile, "-rpc.trace")
 	}
 
-	cmd := exec.CommandContext(ctx, "gopls", goplsArgs...)
+	// The startup context should bound initialization work, not the full gopls
+	// process lifetime during longer structural ingest runs.
+	cmd := exec.Command("gopls", goplsArgs...)
 	cmd.Env = cacheEnv.Env
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

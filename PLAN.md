@@ -67,3 +67,11 @@ the work already completed on this branch.
   instead of overloading `artifact.Metadata`.
 - Surface latest-run and lineage cost summaries in inspect and MCP responses in
   a stable, human-readable shape.
+
+## 7. Surface MCP-Triggered Ingest In TUI
+
+- Teach the TUI to consume `hylla.task.progress` and represent MCP-triggered
+  ingest/update work as first-class process rows instead of leaving it buried in
+  workspace or MCP server logs.
+- Until that lands, treat MCP-driven updates as an operator-run workflow outside
+  the TUI process list and do not assume the TUI will expose their progress.
