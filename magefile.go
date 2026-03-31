@@ -80,6 +80,8 @@ const (
 	uiVHSDirEnv = "HYLLA_TUI_VHS_ARTIFACT_DIR"
 	// firstVisibleOutputUpdateDelay bounds how long output-handoff spinners wait before refreshing their text.
 	firstVisibleOutputUpdateDelay = 1200 * time.Millisecond
+	// minTestSpinnerVisibleDuration keeps the transient test spinner visible long enough to notice in styled terminals.
+	minTestSpinnerVisibleDuration = 200 * time.Millisecond
 )
 
 var (
@@ -775,10 +777,19 @@ func runGoTestJSON(printer *laslig.Printer, options goTestOptions) error {
 		return fmt.Errorf("start go test: %w", err)
 	}
 
+	if err := printer.StatusLine(laslig.StatusLine{
+		Level:  laslig.NoticeInfoLevel,
+		Text:   "Started go test -json",
+		Detail: strings.Join(options.Packages, " "),
+	}); err != nil {
+		return fmt.Errorf("write go test start status: %w", err)
+	}
+
 	spin := printer.NewSpinner()
 	if err := spin.Start("Waiting for first test event"); err != nil {
 		return fmt.Errorf("start test spinner: %w", err)
 	}
+	spinStartedAt := time.Now()
 	stopUpdate := make(chan struct{})
 	go func() {
 		timer := time.NewTimer(firstVisibleOutputUpdateDelay)
@@ -805,6 +816,7 @@ func runGoTestJSON(printer *laslig.Printer, options goTestOptions) error {
 			if shouldStopTestSpinner(printer, line) {
 				streamDetected = true
 				close(stopUpdate)
+				waitForVisibleTestSpinner(printer, spinStartedAt)
 				if err := spin.Stop("Test stream detected", laslig.NoticeSuccessLevel); err != nil {
 					return fmt.Errorf("stop test spinner: %w", err)
 				}
@@ -852,6 +864,17 @@ func runGoTestJSON(printer *laslig.Printer, options goTestOptions) error {
 		return fmt.Errorf("go test %s: test summary reported failures", strings.Join(options.Packages, " "))
 	}
 	return nil
+}
+
+// waitForVisibleTestSpinner gives styled human terminals a brief chance to render the transient spinner before handoff.
+func waitForVisibleTestSpinner(printer *laslig.Printer, startedAt time.Time) {
+	if printer.Mode().Format != laslig.FormatHuman || !printer.Mode().Styled {
+		return
+	}
+	remaining := minTestSpinnerVisibleDuration - time.Since(startedAt)
+	if remaining > 0 {
+		time.Sleep(remaining)
+	}
 }
 
 // shouldStopTestSpinner reports whether one buffered go test event starts visible renderer output.
