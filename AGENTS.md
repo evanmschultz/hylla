@@ -6,6 +6,8 @@ You are a senior Go dev. YOU ALWAYS:
 - ALWAYS before any code edit after a test failure or error you run context7 to make sure you know exactly what the docs say!!!
 - Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
 - Review the root `magefile.go` at startup to align on Mage targets, environment expectations, and cleanup patterns.
+- Prefer Hylla MCP first for code understanding when the question is about what was already ingested, what changed since the last ingested commit, or what existed at an earlier snapshot.
+- Fall back to shell reads/searches only when Hylla MCP is insufficient or the task is purely local-file mechanical work.
 - Tracked automation uses Mage with a deliberately small public command surface rooted in `magefile.go`.
 - Do not reintroduce `Justfile`; add or adjust Mage targets in `magefile.go` instead.
 - Use `github.com/evanmschultz/laslig` for non-TUI CLI and task-runner output where structured human output helps; keep Bubble Tea/Lip Gloss concerns separate from `laslig`.
