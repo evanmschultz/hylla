@@ -84,6 +84,22 @@ func (r *Runner) runUpdate(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	entry := inspectRuntimeRegistryInstance{
+		ID:        externalUpdateProcessID(),
+		PID:       os.Getpid(),
+		Kind:      "update",
+		Title:     externalUpdateTitle(options),
+		Status:    "running",
+		StartedAt: time.Now().UTC(),
+	}
+	return runWithExternalInspectRuntime(ctx, r.logger, r.config, entry, func(processLogger ports.Logger) error {
+		runner := NewRunner(processLogger, r.storage, r.config, r.schema, r.options)
+		return runner.runUpdateWithOptions(ctx, options)
+	})
+}
+
+// runUpdateWithOptions executes the top-level update command with already parsed options.
+func (r *Runner) runUpdateWithOptions(ctx context.Context, options updateOptions) error {
 	storage, err := r.resolveUpdateStorage(options.GraphRef, options.DgraphAddr)
 	if err != nil {
 		return err

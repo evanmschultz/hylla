@@ -46,9 +46,6 @@ the work already completed on this branch.
 
 ## 5. Fix MCP Runtime Gaps
 
-- Add a first-class MCP surface for artifact metadata rollups so operators do
-  not need raw DQL just to inspect enrichment status, latest-run cost, or
-  lineage cost.
 - Investigate why some Hylla MCP graph/runtime surfaces are inconsistent in
   Codex sessions:
   - graph list and DQL querying work,
@@ -58,7 +55,8 @@ the work already completed on this branch.
   query/tool instead of requiring ad-hoc DQL.
 - Verify future cost-tracking work through MCP first and treat gaps there as a
   product bug, not just an operator inconvenience.
-- After the dedicated cost metadata surface lands, verify it exposes both:
+- The dedicated artifact metadata MCP surface has landed; keep validating that
+  it exposes both:
   - latest-run totals for the active artifact branch,
   - lineage totals for the artifact branch across every tracked run currently
     persisted in Hylla.
@@ -108,13 +106,16 @@ the work already completed on this branch.
 
 ## 7. Surface MCP-Triggered Ingest In TUI
 
-- Teach the TUI to consume `hylla.task.progress` and represent MCP-triggered
-  ingest/update work as first-class process rows instead of leaving it buried in
-  workspace or MCP server logs.
-- Until that lands, treat MCP-driven updates as an operator-run workflow outside
-  the TUI process list and do not assume the TUI will expose their progress.
-- Unify process visibility so ingest/update work appears in the TUI whether it
-  was started:
+- CLI-started inspect runs, CLI-started update runs, and MCP-started ingest
+  runs now attach into the TUI through the shared external inspect/update
+  runtime registry. Keep verifying that all three entrypoints remain visible as
+  first-class process rows.
+- The remaining MCP/TUI gap is richer live progress fidelity:
+  - the TUI still does not consume `hylla.task.progress` directly,
+  - so externally started rows rely on file-backed logs plus registry lifecycle
+    state rather than task notifications as the primary source of row updates.
+- Preserve and validate unified process visibility so ingest/update work appears
+  in the TUI whether it was started:
   - from the TUI itself,
   - from the CLI outside the TUI,
   - or through the MCP server.

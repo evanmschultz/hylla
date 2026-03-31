@@ -63,7 +63,20 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return r.runInspectWithOptions(ctx, options)
+	options.RunID = externalInspectRunID(options)
+	entry := inspectRuntimeRegistryInstance{
+		ID:        options.RunID,
+		PID:       os.Getpid(),
+		Kind:      "inspect",
+		Title:     externalInspectTitleFromOptions(options),
+		Status:    "running",
+		RunID:     options.RunID,
+		StartedAt: time.Now().UTC(),
+	}
+	return runWithExternalInspectRuntime(ctx, r.logger, r.config, entry, func(processLogger ports.Logger) error {
+		runner := NewRunner(processLogger, r.storage, r.config, r.schema, r.options)
+		return runner.runInspectWithOptions(ctx, options)
+	})
 }
 
 // runInspectWithOptions performs a structural ingest using parsed options.

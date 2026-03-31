@@ -4,6 +4,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -142,6 +143,33 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	if runID == "" {
 		runID = fmt.Sprintf("ingest-%s", time.Now().UTC().Format("20060102T150405Z"))
 	}
+	args.RunID = runID
+	processID := runID
+	if state != nil && strings.TrimSpace(state.id) != "" {
+		processID = "inspect-task-" + strings.TrimSpace(state.id)
+	}
+	entry := inspectRuntimeRegistryInstance{
+		ID:        processID,
+		PID:       os.Getpid(),
+		Kind:      "inspect",
+		Title:     externalInspectTitleFromMCPArgs(args),
+		Status:    "running",
+		RunID:     runID,
+		StartedAt: time.Now().UTC(),
+	}
+	if state != nil {
+		entry.TaskID = strings.TrimSpace(state.id)
+	}
+	return runWithExternalInspectRuntime(ctx, s.logger, s.config, entry, func(processLogger ports.Logger) error {
+		server := *s
+		server.logger = processLogger
+		return server.runIngestCore(ctx, state, graph, args)
+	})
+}
+
+// runIngestCore executes a full ingest pipeline for MCP without external TUI runtime registration.
+func (s *mcpServer) runIngestCore(ctx context.Context, state *taskState, graph *graphTarget, args ingestArgs) error {
+	runID := strings.TrimSpace(args.RunID)
 	state.Update(5, 100, "resolving repo source")
 	tempBase := resolveIngestTempBase(s.config)
 	source, err := resolveRepoSource(repoSourceOptions{

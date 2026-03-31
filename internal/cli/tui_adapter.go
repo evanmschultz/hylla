@@ -148,15 +148,19 @@ type tuiSession struct {
 
 // inspectInstance tracks a running inspect job.
 type inspectInstance struct {
-	ID        string
-	Title     string
-	StartedAt time.Time
-	Logs      *logBuffer
-	Done      chan error
-	Cancel    context.CancelFunc
-	mu        sync.RWMutex
-	status    string
-	batch     *inspectBatchState
+	ID          string
+	Title       string
+	StartedAt   time.Time
+	Logs        logSource
+	Done        chan error
+	Cancel      context.CancelFunc
+	External    bool
+	PID         int
+	LogFilePath string
+	RegistryKey string
+	mu          sync.RWMutex
+	status      string
+	batch       *inspectBatchState
 }
 
 // inspectBatchState tracks aggregate progress for a synthetic batch parent ingest.
@@ -231,6 +235,7 @@ func newTUIService(runner *Runner) *tuiService {
 	}
 	service.attachWorkspaceLogger()
 	service.attachRuntimeMCPInstances()
+	service.syncRuntimeInspectInstances()
 	return service
 }
 
@@ -3642,21 +3647,16 @@ func (s *tuiService) InspectInstances() []tui.InspectInstance {
 	if s == nil || s.session == nil {
 		return nil
 	}
+	s.syncRuntimeInspectInstances()
 	sessionRuns := s.inspectRunSnapshot()
 	instances := make([]tui.InspectInstance, 0, len(sessionRuns))
 	for _, instance := range sessionRuns {
 		if instance == nil {
 			continue
 		}
-		instances = append(instances, tui.InspectInstance{
-			ID:          instance.ID,
-			Title:       instance.titleValue(),
-			StartedAt:   instance.StartedAt,
-			Status:      instance.statusValue(),
-			LogFilePath: s.managedProcessLogPath(instance.ID),
-			Logs:        instance.Logs,
-			Done:        instance.Done,
-		})
+		if row := s.toTUIInspectInstance(instance); row != nil {
+			instances = append(instances, *row)
+		}
 	}
 	return instances
 }
@@ -4087,12 +4087,19 @@ func (s *tuiService) toTUIInspectInstance(instance *inspectInstance) *tui.Inspec
 	if s == nil || instance == nil {
 		return nil
 	}
+	logFilePath := s.managedProcessLogPath(instance.ID)
+	if instance.External {
+		logFilePath = strings.TrimSpace(instance.LogFilePath)
+		if logFilePath == "" {
+			logFilePath = s.externalProcessLogPath(instance.ID)
+		}
+	}
 	return &tui.InspectInstance{
 		ID:          instance.ID,
 		Title:       instance.titleValue(),
 		StartedAt:   instance.StartedAt,
 		Status:      instance.statusValue(),
-		LogFilePath: s.managedProcessLogPath(instance.ID),
+		LogFilePath: logFilePath,
 		Logs:        instance.Logs,
 		Done:        instance.Done,
 	}
@@ -4284,6 +4291,15 @@ func (s *tuiService) DismissInspect(_ context.Context, id string) error {
 		status := strings.TrimSpace(strings.ToLower(instance.statusValue()))
 		if !isDismissableInspectStatus(status) {
 			return fmt.Errorf("inspect instance %q is not terminal (status: %s)", id, fallbackText(status, "unknown"))
+		}
+		if instance.External {
+			registryPath, err := inspectRuntimeRegistryPathForConfig(s.runner.config)
+			if err != nil {
+				return err
+			}
+			if err := removeInspectRuntimeRegistryEntry(registryPath, strings.TrimSpace(instance.RegistryKey), instance.PID); err != nil {
+				return err
+			}
 		}
 		s.session.inspectRuns = append(s.session.inspectRuns[:index], s.session.inspectRuns[index+1:]...)
 		return nil
