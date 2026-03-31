@@ -120,6 +120,7 @@ enrichment_status: string @index(hash) .
 enrichment_error: string .
 enrichment_started_at: datetime .
 enrichment_ended_at: datetime .
+llm_cost_summary: string .
 
 # artifact.Index predicates
 index_json: string .
@@ -342,6 +343,7 @@ type artifact.Metadata {
   enrichment_error
   enrichment_started_at
   enrichment_ended_at
+  llm_cost_summary
 }
 
 type artifact.Index {

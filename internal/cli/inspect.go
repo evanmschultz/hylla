@@ -1274,6 +1274,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 
 	factory := newProviderFactory(logger, r.config)
 	embeddingModel := resolveEmbeddingModel(options, r.config)
+	var runTotals *core.RunCostTotals
 	enrichmentStart := time.Now().UTC()
 	if _, err := updateRepoEnrichmentMetadata(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
 		Mode:           mode,
@@ -1291,7 +1292,8 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	switch strings.TrimSpace(mode) {
 	case core.EnrichmentModeEmbeddingsOnly:
 		logger.Info("running inspect embeddings", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID)
-		if err := runEmbeddingsOnlyWithSharedPostStructuralForCLI(ctx, storage, target.Addr, logger, r.config, req, embeddingModel, blockIDs, packageIDs, projectIDs, nil); err != nil {
+		report, err := runEmbeddingsOnlyWithSharedPostStructuralForCLI(ctx, storage, target.Addr, logger, r.config, req, embeddingModel, blockIDs, packageIDs, projectIDs, nil)
+		if err != nil {
 			r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
 				Mode:           mode,
 				Status:         core.EnrichmentStatusFailed,
@@ -1302,6 +1304,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 			})
 			return err
 		}
+		runTotals = &report.LatestRun
 	case core.EnrichmentModeFull:
 		embeddingRef, err := resolveEmbeddingProviderRef(r.config)
 		if err != nil {
@@ -1369,7 +1372,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 			return fmt.Errorf("create enrichment tasks: %w", err)
 		}
 		logger.Info("running inspect enrichment", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID)
-		if err := service.Run(ctx, enrichment.Request{
+		report, err := service.Run(ctx, enrichment.Request{
 			ArtifactRef:             req.ArtifactRef,
 			RunID:                   req.RunID,
 			VersionStart:            req.Version.Start,
@@ -1390,7 +1393,8 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 			EmbeddingChunkTokens:    r.config.Embedding.ChunkTokens,
 			EmbeddingOversizePolicy: r.config.Embedding.OversizePolicy,
 			Timeout:                 resolveTimeout(r.config),
-		}); err != nil {
+		})
+		if err != nil {
 			r.updateRepoEnrichmentMetadataBestEffort(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
 				Mode:           mode,
 				Status:         core.EnrichmentStatusFailed,
@@ -1401,6 +1405,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 			})
 			return err
 		}
+		runTotals = &report.LatestRun
 	default:
 		return fmt.Errorf("unknown enrichment_mode %q", mode)
 	}
@@ -1441,6 +1446,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		Mode:           mode,
 		Model:          modelMeta,
 		EmbeddingModel: embeddingModel,
+		RunCostTotals:  runTotals,
 		Status:         core.EnrichmentStatusComplete,
 		StartedAt:      enrichmentStart,
 		EndedAt:        activationNow,

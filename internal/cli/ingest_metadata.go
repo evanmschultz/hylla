@@ -38,6 +38,8 @@ type repoEnrichmentUpdate struct {
 	Mode           string                // Mode selects the ingest enrichment mode.
 	Model          *core.EnrichmentModel // Model records summary model provenance when available.
 	EmbeddingModel string                // EmbeddingModel records the embedding model name.
+	RunCostTotals  *core.RunCostTotals   // RunCostTotals records latest-run usage and cost rollups when available.
+	LLMCostSummary string                // LLMCostSummary records the JSON-encoded latest-run and lineage cost rollups when available.
 	Status         core.EnrichmentStatus // Status records the enrichment lifecycle state.
 	Error          error                 // Error records the failure causing a failed status.
 	StartedAt      time.Time             // StartedAt records when the run began.
@@ -157,6 +159,16 @@ func updateRepoEnrichmentMetadata(ctx context.Context, storage ports.StoragePort
 	if strings.TrimSpace(update.EmbeddingModel) != "" || update.Mode == core.EnrichmentModeStructuralOnly {
 		metadata.EmbeddingModel = update.EmbeddingModel
 	}
+	if update.RunCostTotals != nil {
+		llmCostSummary, err := mergeLLMCostSummary(metadata.LLMCostSummary, *update.RunCostTotals, update.EndedAt)
+		if err != nil {
+			return core.ArtifactMetadata{}, err
+		}
+		metadata.LLMCostSummary = llmCostSummary
+	}
+	if strings.TrimSpace(update.LLMCostSummary) != "" {
+		metadata.LLMCostSummary = strings.TrimSpace(update.LLMCostSummary)
+	}
 	if update.Model != nil {
 		raw, err := json.Marshal(update.Model)
 		if err != nil {
@@ -170,6 +182,36 @@ func updateRepoEnrichmentMetadata(ctx context.Context, storage ports.StoragePort
 		return core.ArtifactMetadata{}, err
 	}
 	return metadata, nil
+}
+
+// mergeLLMCostSummary updates one stored latest-run and lineage summary with a new completed run.
+func mergeLLMCostSummary(existing string, latest core.RunCostTotals, endedAt time.Time) (string, error) {
+	summary := core.LLMCostSummary{}
+	if strings.TrimSpace(existing) != "" {
+		if err := json.Unmarshal([]byte(existing), &summary); err != nil {
+			return "", fmt.Errorf("decode llm cost summary: %w", err)
+		}
+	}
+	if latest.UpdatedAt.IsZero() && !endedAt.IsZero() {
+		latest.UpdatedAt = endedAt
+	}
+	if summary.LatestRun.RunID != "" && summary.LatestRun.RunID == latest.RunID {
+		summary.LatestRun = latest
+		if summary.Lineage.IsZero() {
+			summary.Lineage = latest
+		}
+	} else {
+		summary.LatestRun = latest
+		summary.Lineage = summary.Lineage.AddTotals(latest)
+		if !latest.UpdatedAt.IsZero() {
+			summary.Lineage.UpdatedAt = latest.UpdatedAt
+		}
+	}
+	raw, err := json.Marshal(summary)
+	if err != nil {
+		return "", fmt.Errorf("marshal llm cost summary: %w", err)
+	}
+	return string(raw), nil
 }
 
 // lastCommitForMode returns the last successful commit for the ingest mode.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ingest/costing"
 	"github.com/evanmschultz/hylla/internal/ingest/poststructural"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
@@ -211,7 +212,18 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 			return err
 		}
 	}
-	s.logger.Info("embedding run completed", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "updates", len(updates))
+	s.logger.Info(
+		"embedding run completed",
+		"artifact_ref", req.ArtifactRef.String(),
+		"run_id", req.RunID,
+		"ingest_snapshot", req.VersionStart,
+		"updates", len(updates),
+		"estimated_cost_usd", budget.totals.Costs.EstimatedUSD,
+		"provider_reported_cost_usd", budget.totals.Costs.ProviderReportedUSD,
+		"usage_input_tokens", budget.totals.Usage.InputTokens,
+		"usage_output_tokens", budget.totals.Usage.OutputTokens,
+		"usage_total_tokens", budget.totals.Usage.TotalTokens,
+	)
 	return nil
 }
 
@@ -397,6 +409,13 @@ func (s *Service) embedWithRetry(ctx context.Context, req Request, inputs []stri
 			s.logger.Warn("embedding request failed", append(fields, "attempt", attempt, "error", err)...)
 			continue
 		}
+		result.Telemetry, err = costing.ApplyPricingEstimate(result.Telemetry)
+		if err != nil {
+			lastErr = err
+			s.logger.Warn("embedding cost calculation failed", append(fields, "attempt", attempt, "error", err)...)
+			continue
+		}
+		budget.recordTelemetry(req.RunID, result.Telemetry, time.Now().UTC())
 		combined, err := combineResolvedEmbeddings(result, plans)
 		if err != nil {
 			return core.EmbeddingResult{}, err
@@ -492,7 +511,7 @@ func combineResolvedEmbeddings(result core.EmbeddingResult, plans []embeddingInp
 	if offset != len(result.Vectors) {
 		return core.EmbeddingResult{}, fmt.Errorf("embedding provider returned unexpected vector count")
 	}
-	return core.EmbeddingResult{Model: result.Model, Vectors: vectors}, nil
+	return core.EmbeddingResult{Model: result.Model, Vectors: vectors, Telemetry: result.Telemetry}, nil
 }
 
 // retryAttempts returns the number of attempts based on retry settings.
@@ -546,10 +565,11 @@ func pickVector(vectors [][]float32, idx int) []float32 {
 
 // embeddingBudget tracks embedding call limits.
 type embeddingBudget struct {
-	limitCalls      bool // limitCalls enforces call budgets.
-	limitInputs     bool // limitInputs enforces input budgets.
-	remainingCalls  int  // remainingCalls tracks available calls.
-	remainingInputs int  // remainingInputs tracks available inputs.
+	limitCalls      bool               // limitCalls enforces call budgets.
+	limitInputs     bool               // limitInputs enforces input budgets.
+	remainingCalls  int                // remainingCalls tracks available calls.
+	remainingInputs int                // remainingInputs tracks available inputs.
+	totals          core.RunCostTotals // totals aggregates provider usage and cost for the run.
 }
 
 // newEmbeddingBudget initializes embedding call limits from the request.
@@ -580,6 +600,14 @@ func (b *embeddingBudget) consume(inputs int) error {
 		b.remainingInputs -= inputs
 	}
 	return nil
+}
+
+// recordTelemetry records one successful embedding call in the aggregate.
+func (b *embeddingBudget) recordTelemetry(runID string, telemetry core.LLMResponseTelemetry, now time.Time) {
+	if b == nil || !telemetry.HasData() {
+		return
+	}
+	b.totals.AddEmbeddingCall(runID, telemetry, now)
 }
 
 // progressTracker keeps embedding progress totals and counters.

@@ -128,7 +128,7 @@ func (m stubEmbeddingModel) Model() string {
 // TestNewClient_NilProvider verifies nil provider handling.
 func TestNewClient_NilProvider(t *testing.T) {
 	t.Parallel()
-	if _, err := NewClient(nil, nil); err == nil {
+	if _, err := NewClient(nil, nil, ""); err == nil {
 		t.Fatalf("expected error for nil provider")
 	}
 }
@@ -156,7 +156,7 @@ func TestSummarize_NoSchema(t *testing.T) {
 	t.Parallel()
 	response := &fantasyai.Response{Content: fantasyai.ResponseContent{fantasyai.TextContent{Text: "hello"}}}
 	model := stubLanguageModel{provider: "stub", model: "model-1", generateResp: response}
-	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestSummarize_NoSchema_MultiText(t *testing.T) {
 		},
 	}
 	model := stubLanguageModel{provider: "stub", model: "model-1", generateResp: response}
-	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestSummarize_NoSchema_EmptyText(t *testing.T) {
 		},
 	}
 	model := stubLanguageModel{provider: "stub", model: "model-1", generateResp: response}
-	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestSummarize_NoSchema_EmptyText(t *testing.T) {
 // TestSummarize_LanguageModelError verifies language model errors bubble up.
 func TestSummarize_LanguageModelError(t *testing.T) {
 	t.Parallel()
-	client, err := NewClient(stubProvider{name: "stub"}, nil)
+	client, err := NewClient(stubProvider{name: "stub"}, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestSummarize_WithSchema(t *testing.T) {
 	t.Parallel()
 	object := map[string]any{"summary": "ok"}
 	model := stubLanguageModel{provider: "stub", model: "model-2", objectResp: &fantasyai.ObjectResponse{Object: object}}
-	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -270,7 +270,7 @@ func TestSummarize_WithSchema_RepairOnValidationError(t *testing.T) {
 		objectErr:    parseErr,
 		generateResp: response,
 	}
-	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -329,7 +329,7 @@ func TestSummarize_WithSchema_NoObjectGeneratedFallback(t *testing.T) {
 		objectErr:    noObject,
 		generateResp: response,
 	}
-	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -367,7 +367,7 @@ func TestSummarize_WithSchema_InternalProviderErrorFallback(t *testing.T) {
 		},
 		generateResp: response,
 	}
-	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -399,7 +399,7 @@ func TestEmbed_NilClient(t *testing.T) {
 // TestEmbed_NoEmbedder verifies providers without embeddings are rejected.
 func TestEmbed_NoEmbedder(t *testing.T) {
 	t.Parallel()
-	client, err := NewClient(stubProvider{name: "stub", model: stubLanguageModel{}}, nil)
+	client, err := NewClient(stubProvider{name: "stub", model: stubLanguageModel{}}, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -412,7 +412,7 @@ func TestEmbed_NoEmbedder(t *testing.T) {
 func TestEmbed_EmptyInputs(t *testing.T) {
 	t.Parallel()
 	provider := stubEmbeddingProvider{stubProvider: stubProvider{name: "stub", model: stubLanguageModel{}}, embedModel: stubEmbeddingModel{}}
-	client, err := NewClient(provider, nil)
+	client, err := NewClient(provider, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -428,7 +428,7 @@ func TestEmbed_ResponseNil(t *testing.T) {
 		stubProvider: stubProvider{name: "stub", model: stubLanguageModel{}},
 		embedModel:   stubEmbeddingModel{response: nil},
 	}
-	client, err := NewClient(provider, nil)
+	client, err := NewClient(provider, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -451,7 +451,7 @@ func TestEmbed_SingleInput(t *testing.T) {
 		stubProvider: stubProvider{name: "stub", model: stubLanguageModel{}},
 		embedModel:   stubEmbeddingModel{provider: "stub", model: "embed-1", response: response},
 	}
-	client, err := NewClient(provider, nil)
+	client, err := NewClient(provider, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -602,7 +602,7 @@ func TestRepairStructuredSummary_Succeeds(t *testing.T) {
 		objectErr:    parseErr,
 		generateResp: response,
 	}
-	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -665,7 +665,7 @@ func TestRepairStructuredSummary_FallsBackToOriginalPrompt(t *testing.T) {
 			return response, nil
 		},
 	}
-	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -714,7 +714,7 @@ func TestRepairStructuredSummary_FallsBackToOriginalPrompt(t *testing.T) {
 func TestGenerateJSONFallback_NilResponse(t *testing.T) {
 	t.Parallel()
 	model := stubLanguageModel{provider: "stub", model: "model-6", generateResp: nil}
-	client, err := NewClient(stubProvider{name: "stub", model: model}, nil)
+	client, err := NewClient(stubProvider{name: "stub", model: model}, nil, "stub")
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}

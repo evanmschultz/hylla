@@ -72,7 +72,8 @@ func (r *Runner) Run(ctx context.Context, req Request) error {
 		return err
 	}
 
-	return r.enrichment.Run(ctx, req.Enrichment)
+	_, err = r.enrichment.Run(ctx, req.Enrichment)
+	return err
 }
 
 // batchIDs returns stable, de-duplicated IDs for tasks seeded from a batch.

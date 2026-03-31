@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ingest/costing"
 	"github.com/evanmschultz/hylla/internal/ingest/poststructural"
 	"github.com/evanmschultz/hylla/internal/ports"
 	"github.com/evanmschultz/hylla/resources/llm"
@@ -146,15 +147,15 @@ func (s *Service) CreateTasks(ctx context.Context, req CreateTasksRequest) error
 }
 
 // Run executes enrichment for pending, structural_done, or degraded tasks.
-func (s *Service) Run(ctx context.Context, req Request) error {
+func (s *Service) Run(ctx context.Context, req Request) (core.LLMRunReport, error) {
 	if s == nil {
-		return fmt.Errorf("service is nil")
+		return core.LLMRunReport{}, fmt.Errorf("service is nil")
 	}
 	if err := s.validateSummaryDependencies(); err != nil {
-		return err
+		return core.LLMRunReport{}, err
 	}
 	if req.ArtifactRef.ArtifactID == "" || req.VersionStart == 0 {
-		return fmt.Errorf("artifact_ref or version_start is empty")
+		return core.LLMRunReport{}, fmt.Errorf("artifact_ref or version_start is empty")
 	}
 	tasks, err := s.ledger.ListTasks(ctx, req.ArtifactRef, req.VersionStart, []core.IngestTaskStatus{
 		core.IngestTaskPending,
@@ -162,26 +163,26 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 		core.IngestTaskDegraded,
 	})
 	if err != nil {
-		return err
+		return core.LLMRunReport{}, err
 	}
 	if len(tasks) == 0 {
 		s.logger.Info("enrichment run skipped", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart)
-		return nil
+		return core.LLMRunReport{}, nil
 	}
 	s.logger.Info("enrichment run starting", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "ingest_snapshot", req.VersionStart, "tasks", len(tasks))
 	taskIDs := uniqueTaskIDs(tasks)
 
 	blockInputs, err := s.storage.LoadBlockEnrichmentInputs(ctx, req.ArtifactRef, taskIDs, req.VersionStart)
 	if err != nil {
-		return err
+		return core.LLMRunReport{}, err
 	}
 	packageInputs, err := s.storage.LoadPackageEnrichmentInputs(ctx, req.ArtifactRef, taskIDs, req.VersionStart)
 	if err != nil {
-		return err
+		return core.LLMRunReport{}, err
 	}
 	projectInputs, err := s.storage.LoadProjectEnrichmentInputs(ctx, req.ArtifactRef, taskIDs, req.VersionStart)
 	if err != nil {
-		return err
+		return core.LLMRunReport{}, err
 	}
 
 	taskByID := mapTasksByID(tasks)
@@ -189,7 +190,7 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 	packageTaskIDs := mapKeySet(packageInputs)
 	projectTaskIDs := mapKeySet(projectInputs)
 	if err := verifyTaskCoverage(taskByID, blockTaskIDs, packageTaskIDs, projectTaskIDs); err != nil {
-		return err
+		return core.LLMRunReport{}, err
 	}
 
 	blockGroups, blockWorkByID := buildBlockGroups(blockInputs, blockTaskIDs)
@@ -221,18 +222,18 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 
 	externalSummaries, err := s.loadExternalSummaries(ctx, req.ArtifactRef, req.VersionStart, workItems, blockTaskIDs, packageTaskIDs)
 	if err != nil {
-		return err
+		return core.LLMRunReport{}, err
 	}
 
 	previousSnapshot, err := s.storage.PreviousSnapshot(ctx, req.ArtifactRef, req.VersionStart)
 	if err != nil {
-		return err
+		return core.LLMRunReport{}, err
 	}
 
 	budget := newBudgetState(req)
 	counts, err := s.runScheduler(ctx, req, workItems, taskByID, externalSummaries, previousSnapshot, budget)
 	if err != nil {
-		return err
+		return budget.report(), err
 	}
 	s.logger.Info(
 		"enrichment run completed",
@@ -243,8 +244,13 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 		"summarized", counts.summarized,
 		"enrichment_reused", counts.reused,
 		"degraded", counts.degradedWrites,
+		"estimated_cost_usd", budget.totals.Costs.EstimatedUSD,
+		"provider_reported_cost_usd", budget.totals.Costs.ProviderReportedUSD,
+		"usage_input_tokens", budget.totals.Usage.InputTokens,
+		"usage_output_tokens", budget.totals.Usage.OutputTokens,
+		"usage_total_tokens", budget.totals.Usage.TotalTokens,
 	)
-	return nil
+	return budget.report(), nil
 }
 
 // validateSummaryDependencies verifies the dependencies required for summary-capable runs.
@@ -274,12 +280,15 @@ type workItem struct {
 
 // budgetState tracks summary and embedding budgets for a single run.
 type budgetState struct {
-	summaryCalls  int // summaryCalls tracks completed summary calls.
-	embedCalls    int // embedCalls tracks completed embedding calls.
-	embedInputs   int // embedInputs tracks total embedding inputs.
-	summaryLimit  int // summaryLimit caps summary calls when set.
-	embedLimit    int // embedLimit caps embedding calls when set.
-	embedInputMax int // embedInputMax caps total embedding inputs when set.
+	summaryCalls  int                  // summaryCalls tracks completed summary calls.
+	embedCalls    int                  // embedCalls tracks completed embedding calls.
+	embedInputs   int                  // embedInputs tracks total embedding inputs.
+	summaryLimit  int                  // summaryLimit caps summary calls when set.
+	embedLimit    int                  // embedLimit caps embedding calls when set.
+	embedInputMax int                  // embedInputMax caps total embedding inputs when set.
+	totals        core.RunCostTotals   // totals aggregates provider usage and cost for the run.
+	calls         []core.LLMCallRecord // calls captures successful provider calls observed during the run.
+	callSeq       int                  // callSeq produces stable per-run call keys.
 }
 
 // runOutcomeCounts tracks how one enrichment run finished across work items.
@@ -342,6 +351,101 @@ func (b *budgetState) chargeEmbedding(inputs int) error {
 	b.embedCalls++
 	b.embedInputs += inputs
 	return nil
+}
+
+// report returns the latest-run totals plus the successful provider call records observed during the run.
+func (b *budgetState) report() core.LLMRunReport {
+	if b == nil {
+		return core.LLMRunReport{}
+	}
+	report := core.LLMRunReport{
+		LatestRun: b.totals,
+	}
+	if len(b.calls) > 0 {
+		report.Calls = append([]core.LLMCallRecord(nil), b.calls...)
+	}
+	return report
+}
+
+// recordSummaryCall records one successful summary call with aggregate totals and a stable call record.
+func (b *budgetState) recordSummaryCall(req Request, telemetry core.LLMResponseTelemetry, nodeType core.EnrichmentNodeType, targetIDs []string, now time.Time) {
+	if b == nil || !telemetry.HasData() {
+		return
+	}
+	b.totals.AddSummaryCall(req.RunID, telemetry, now)
+	b.recordCall(req, core.LLMOperationSummary, telemetry, nodeType, targetIDs, now)
+}
+
+// recordEmbeddingCall records one successful embedding call with aggregate totals and a stable call record.
+func (b *budgetState) recordEmbeddingCall(req Request, telemetry core.LLMResponseTelemetry, nodeType core.EnrichmentNodeType, targetIDs []string, now time.Time) {
+	if b == nil || !telemetry.HasData() {
+		return
+	}
+	b.totals.AddEmbeddingCall(req.RunID, telemetry, now)
+	b.recordCall(req, core.LLMOperationEmbedding, telemetry, nodeType, targetIDs, now)
+}
+
+// recordCall appends one successful provider call record to the run report.
+func (b *budgetState) recordCall(req Request, operation core.LLMOperation, telemetry core.LLMResponseTelemetry, nodeType core.EnrichmentNodeType, targetIDs []string, now time.Time) {
+	if b == nil || !telemetry.HasData() {
+		return
+	}
+	b.callSeq++
+	b.calls = append(b.calls, core.LLMCallRecord{
+		CallKey:            buildLLMCallKey(req.RunID, operation, b.callSeq),
+		ArtifactRef:        req.ArtifactRef,
+		RunID:              req.RunID,
+		Operation:          operation,
+		ProviderType:       strings.TrimSpace(telemetry.ProviderType),
+		ProviderRef:        strings.TrimSpace(telemetry.ProviderRef),
+		ModelRequested:     strings.TrimSpace(telemetry.ModelRequested),
+		ModelReported:      strings.TrimSpace(telemetry.ModelReported),
+		RequestID:          strings.TrimSpace(telemetry.RequestID),
+		OperationTelemetry: telemetry,
+		TargetNodeType:     nodeType,
+		TargetIDs:          append([]string(nil), targetIDs...),
+		RecordedAt:         now,
+	})
+}
+
+// buildLLMCallKey returns one stable per-run call identifier.
+func buildLLMCallKey(runID string, operation core.LLMOperation, seq int) string {
+	prefix := strings.TrimSpace(runID)
+	if prefix == "" {
+		prefix = "run"
+	}
+	return fmt.Sprintf("%s:%s:%04d", prefix, operation, seq)
+}
+
+// logLLMCall records one successful provider call with normalized cost and usage fields.
+func (s *Service) logLLMCall(req Request, operation core.LLMOperation, telemetry core.LLMResponseTelemetry, nodeType core.EnrichmentNodeType, targetIDs []string, now time.Time) {
+	if s == nil || s.logger == nil || !telemetry.HasData() {
+		return
+	}
+	s.logger.Info(
+		"llm call completed",
+		"artifact_ref", req.ArtifactRef.String(),
+		"run_id", req.RunID,
+		"operation", operation,
+		"provider_type", strings.TrimSpace(telemetry.ProviderType),
+		"provider_ref", strings.TrimSpace(telemetry.ProviderRef),
+		"model_requested", strings.TrimSpace(telemetry.ModelRequested),
+		"model_reported", strings.TrimSpace(telemetry.ModelReported),
+		"request_id", strings.TrimSpace(telemetry.RequestID),
+		"target_node_type", nodeType,
+		"target_ids", strings.Join(targetIDs, ","),
+		"cost_source", telemetry.CostSource,
+		"estimated_cost_usd", telemetry.Costs.EstimatedUSD,
+		"provider_reported_cost_usd", telemetry.Costs.ProviderReportedUSD,
+		"reconciled_cost_usd", telemetry.Costs.ReconciledUSD,
+		"usage_input_tokens", telemetry.Usage.InputTokens,
+		"usage_output_tokens", telemetry.Usage.OutputTokens,
+		"usage_total_tokens", telemetry.Usage.TotalTokens,
+		"usage_cache_read_tokens", telemetry.Usage.CacheReadTokens,
+		"usage_cache_write_tokens", telemetry.Usage.CacheWriteTokens,
+		"usage_reasoning_tokens", telemetry.Usage.ReasoningTokens,
+		"recorded_at", now,
+	)
 }
 
 // newContainerWorkItem builds a work item for a package or project.
@@ -744,7 +848,7 @@ func (s *Service) degradeBlockGroup(ctx context.Context, req Request, item *work
 		docIndex[i] = len(inputs)
 		inputs = append(inputs, input.Docstring)
 	}
-	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields)
+	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields, item.NodeType, item.BlockIDs)
 	if err != nil {
 		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
 		return nil, "", err
@@ -802,7 +906,7 @@ func (s *Service) degradeContainer(ctx context.Context, req Request, item *workI
 		docIndex = len(inputs)
 		inputs = append(inputs, input.Docstring)
 	}
-	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields)
+	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields, item.NodeType, []string{input.ID})
 	if err != nil {
 		_ = s.markTaskFailed(ctx, input.ID, tasks, tasks[input.ID].Attempts+1, err)
 		return nil, "", err
@@ -995,7 +1099,7 @@ func (s *Service) summarizeBlocks(ctx context.Context, req Request, prompt strin
 		docIndex[i] = len(inputs)
 		inputs = append(inputs, input.Docstring)
 	}
-	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields)
+	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields, item.NodeType, item.BlockIDs)
 	if err != nil {
 		return "", core.DocstringAccuracyUnknown, core.DocstringCompletenessUnknown, nil, nil, nil, nil, err
 	}
@@ -1027,7 +1131,7 @@ func (s *Service) summarizeContainer(ctx context.Context, req Request, prompt st
 		docIndex = len(inputs)
 		inputs = append(inputs, docstring)
 	}
-	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields)
+	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields, nodeType, []string{nodeID})
 	if err != nil {
 		return summaryPayload{}, nil, nil, err
 	}
@@ -1077,6 +1181,15 @@ func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt s
 			s.logger.Warn("structured summary request failed", append(fields, "attempt", attempt, "error", err)...)
 			continue
 		}
+		result.Telemetry, err = costing.ApplyPricingEstimate(result.Telemetry)
+		if err != nil {
+			lastErr = err
+			s.logger.Warn("structured summary cost calculation failed", append(fields, "attempt", attempt, "error", err)...)
+			continue
+		}
+		recordedAt := time.Now().UTC()
+		budget.recordSummaryCall(req, result.Telemetry, nodeType, []string{nodeID}, recordedAt)
+		s.logLLMCall(req, core.LLMOperationSummary, result.Telemetry, nodeType, []string{nodeID}, recordedAt)
 		payload, err := parseSummaryPayload(result.Text)
 		if err == nil {
 			return payload, nil
@@ -1099,7 +1212,7 @@ func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt s
 }
 
 // embedWithRetry runs embeddings with exponential backoff between attempts.
-func (s *Service) embedWithRetry(ctx context.Context, req Request, inputs []string, budget *budgetState, logFields []any) (core.EmbeddingResult, error) {
+func (s *Service) embedWithRetry(ctx context.Context, req Request, inputs []string, budget *budgetState, logFields []any, nodeType core.EnrichmentNodeType, targetIDs []string) (core.EmbeddingResult, error) {
 	attempts := retryAttempts(req.EmbeddingRetryMax)
 	var lastErr error
 	fields := append([]any{
@@ -1137,6 +1250,15 @@ func (s *Service) embedWithRetry(ctx context.Context, req Request, inputs []stri
 			s.logger.Warn("embedding request failed", append(fields, "attempt", attempt, "error", err)...)
 			continue
 		}
+		result.Telemetry, err = costing.ApplyPricingEstimate(result.Telemetry)
+		if err != nil {
+			lastErr = err
+			s.logger.Warn("embedding cost calculation failed", append(fields, "attempt", attempt, "error", err)...)
+			continue
+		}
+		recordedAt := time.Now().UTC()
+		budget.recordEmbeddingCall(req, result.Telemetry, nodeType, targetIDs, recordedAt)
+		s.logLLMCall(req, core.LLMOperationEmbedding, result.Telemetry, nodeType, targetIDs, recordedAt)
 		combined, err := combineResolvedEmbeddings(result, plans)
 		if err != nil {
 			return core.EmbeddingResult{}, err
@@ -1256,7 +1378,7 @@ func combineResolvedEmbeddings(result core.EmbeddingResult, plans []embeddingInp
 	if offset != len(result.Vectors) {
 		return core.EmbeddingResult{}, fmt.Errorf("embedding provider returned unexpected vector count")
 	}
-	return core.EmbeddingResult{Model: result.Model, Vectors: vectors}, nil
+	return core.EmbeddingResult{Model: result.Model, Vectors: vectors, Telemetry: result.Telemetry}, nil
 }
 
 // retryAttempts returns the number of attempts based on retry settings.

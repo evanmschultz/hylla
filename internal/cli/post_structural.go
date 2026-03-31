@@ -44,30 +44,30 @@ func buildStructuralIngestMetadataUpdate(identity artifactIdentity, updatePolicy
 }
 
 // runEmbeddingsOnlyWithSharedPostStructural routes embeddings-only through the shared task-aware enrichment service so unchanged nodes copy forward and changed nodes only refresh embeddings.
-func runEmbeddingsOnlyWithSharedPostStructural(ctx context.Context, storage ports.StoragePort, dgraphAddr string, logger ports.Logger, config core.Config, req structural.Request, embeddingModel string, blockIDs, packageIDs, projectIDs []string, progress core.ProgressReporter) error {
+func runEmbeddingsOnlyWithSharedPostStructural(ctx context.Context, storage ports.StoragePort, dgraphAddr string, logger ports.Logger, config core.Config, req structural.Request, embeddingModel string, blockIDs, packageIDs, projectIDs []string, progress core.ProgressReporter) (core.LLMRunReport, error) {
 	if storage == nil {
-		return fmt.Errorf("storage is nil")
+		return core.LLMRunReport{}, fmt.Errorf("storage is nil")
 	}
 	if logger == nil {
-		return fmt.Errorf("logger is nil")
+		return core.LLMRunReport{}, fmt.Errorf("logger is nil")
 	}
 
 	factory := newProviderFactory(logger, config)
 	embeddingRef, err := resolveEmbeddingProviderRef(config)
 	if err != nil {
-		return err
+		return core.LLMRunReport{}, err
 	}
 	embedder, _, err := factory.buildRegistryProvider(embeddingRef, true)
 	if err != nil {
-		return err
+		return core.LLMRunReport{}, err
 	}
 	if strings.TrimSpace(dgraphAddr) == "" {
-		return fmt.Errorf("dgraph address is empty")
+		return core.LLMRunReport{}, fmt.Errorf("dgraph address is empty")
 	}
 
 	ledgerClient, err := dgraphstore.Open(dgraphAddr)
 	if err != nil {
-		return fmt.Errorf("ledger client: %w", err)
+		return core.LLMRunReport{}, fmt.Errorf("ledger client: %w", err)
 	}
 	defer func() {
 		_ = ledgerClient.Close()
@@ -75,12 +75,12 @@ func runEmbeddingsOnlyWithSharedPostStructural(ctx context.Context, storage port
 
 	ledger, err := dgraphledger.NewLedger(ledgerClient)
 	if err != nil {
-		return fmt.Errorf("ledger: %w", err)
+		return core.LLMRunReport{}, fmt.Errorf("ledger: %w", err)
 	}
 	allowlist := loadStructuredModelAllowlistFallback(logger)
 	service, err := enrichment.NewService(storage, ledger, nil, embedder, nil, allowlist, logger)
 	if err != nil {
-		return fmt.Errorf("enrichment service: %w", err)
+		return core.LLMRunReport{}, fmt.Errorf("enrichment service: %w", err)
 	}
 	if err := service.CreateTasks(ctx, enrichment.CreateTasksRequest{
 		ArtifactRef:  req.ArtifactRef,
@@ -90,7 +90,7 @@ func runEmbeddingsOnlyWithSharedPostStructural(ctx context.Context, storage port
 		PackageIDs:   packageIDs,
 		ProjectIDs:   projectIDs,
 	}); err != nil {
-		return fmt.Errorf("create enrichment tasks: %w", err)
+		return core.LLMRunReport{}, fmt.Errorf("create enrichment tasks: %w", err)
 	}
 	return service.RunEmbeddingsOnly(ctx, enrichment.Request{
 		ArtifactRef:             req.ArtifactRef,

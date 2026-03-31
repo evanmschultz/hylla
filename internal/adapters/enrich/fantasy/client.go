@@ -11,6 +11,7 @@ import (
 	"time"
 
 	fantasyai "charm.land/fantasy"
+	fantasyopenrouter "charm.land/fantasy/providers/openrouter"
 	fantasyschema "charm.land/fantasy/schema"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/resources/prompts"
@@ -28,10 +29,11 @@ type Client struct {
 	provider        fantasyai.Provider
 	embedder        fantasyai.EmbeddingProvider
 	providerOptions fantasyai.ProviderOptions
+	providerType    string
 }
 
 // NewClient constructs a Fantasy adapter with the provided provider.
-func NewClient(provider fantasyai.Provider, providerOptions fantasyai.ProviderOptions) (*Client, error) {
+func NewClient(provider fantasyai.Provider, providerOptions fantasyai.ProviderOptions, providerType string) (*Client, error) {
 	if provider == nil {
 		return nil, fmt.Errorf("fantasy provider is nil")
 	}
@@ -40,6 +42,7 @@ func NewClient(provider fantasyai.Provider, providerOptions fantasyai.ProviderOp
 		provider:        provider,
 		embedder:        embedder,
 		providerOptions: providerOptions,
+		providerType:    strings.ToLower(strings.TrimSpace(providerType)),
 	}, nil
 }
 
@@ -74,7 +77,11 @@ func (c *Client) Summarize(ctx context.Context, req core.SummaryRequest) (core.S
 		if strings.TrimSpace(text) == "" {
 			return core.SummaryResult{}, fmt.Errorf("provider returned no response text")
 		}
-		return core.SummaryResult{Text: text, Model: model.Model()}, nil
+		return core.SummaryResult{
+			Text:      text,
+			Model:     model.Model(),
+			Telemetry: c.telemetryFromResponse(model.Provider(), req.Model, model.Model(), string(core.CostSourceUnknown), response.Usage, response.ProviderMetadata),
+		}, nil
 	}
 
 	call := fantasyai.ObjectCall{
@@ -94,7 +101,11 @@ func (c *Client) Summarize(ctx context.Context, req core.SummaryRequest) (core.S
 	if err != nil {
 		return core.SummaryResult{}, err
 	}
-	return core.SummaryResult{Text: payload, Model: model.Model()}, nil
+	return core.SummaryResult{
+		Text:      payload,
+		Model:     model.Model(),
+		Telemetry: c.telemetryFromObjectResponse(model.Provider(), req.Model, model.Model(), response),
+	}, nil
 }
 
 // SummarizeStream generates a summary while forwarding text deltas to the caller.
@@ -128,6 +139,13 @@ func (c *Client) SummarizeStream(ctx context.Context, req core.SummaryRequest, o
 	}
 
 	var textBuilder strings.Builder
+	var telemetry core.LLMResponseTelemetry
+	telemetry.ProviderType = strings.TrimSpace(c.providerType)
+	telemetry.ProviderRef = strings.TrimSpace(model.Provider())
+	telemetry.ModelRequested = strings.TrimSpace(req.Model)
+	telemetry.ModelReported = strings.TrimSpace(model.Model())
+	telemetry.Operation = "completion"
+	telemetry.CostSource = core.CostSourceUnknown
 	for part := range stream {
 		switch part.Type {
 		case fantasyai.StreamPartTypeTextDelta:
@@ -168,6 +186,9 @@ func (c *Client) SummarizeStream(ctx context.Context, req core.SummaryRequest, o
 			if err := onDelta(formatSummaryStreamMeta("tool_result", detail)); err != nil {
 				return core.SummaryResult{}, err
 			}
+		case fantasyai.StreamPartTypeFinish:
+			telemetry.Usage = usageTotalsFromFantasy(part.Usage, 1)
+			applyOpenRouterProviderCost(&telemetry, part.ProviderMetadata)
 		case fantasyai.StreamPartTypeError:
 			if part.Error != nil {
 				return core.SummaryResult{}, part.Error
@@ -180,7 +201,11 @@ func (c *Client) SummarizeStream(ctx context.Context, req core.SummaryRequest, o
 	if text == "" {
 		return core.SummaryResult{}, fmt.Errorf("provider returned no response text")
 	}
-	return core.SummaryResult{Text: text, Model: model.Model()}, nil
+	return core.SummaryResult{
+		Text:      text,
+		Model:     model.Model(),
+		Telemetry: telemetry,
+	}, nil
 }
 
 // formatSummaryStreamMeta encodes non-text stream events in a parseable prefix format.
@@ -316,7 +341,11 @@ func (c *Client) generateJSONFallback(ctx context.Context, model fantasyai.Langu
 	if err != nil {
 		return core.SummaryResult{}, err
 	}
-	return core.SummaryResult{Text: normalized, Model: model.Model()}, nil
+	return core.SummaryResult{
+		Text:      normalized,
+		Model:     model.Model(),
+		Telemetry: c.telemetryFromResponse(model.Provider(), req.Model, model.Model(), string(core.CostSourceUnknown), response.Usage, response.ProviderMetadata),
+	}, nil
 }
 
 // shouldFallbackStructuredProviderError reports whether object-generation provider failures should fall back to plain JSON generation.
@@ -415,7 +444,102 @@ func (c *Client) Embed(ctx context.Context, req core.EmbeddingRequest) (core.Emb
 		copy(vector, embedding.Vector)
 		vectors = append(vectors, vector)
 	}
-	return core.EmbeddingResult{Vectors: vectors, Model: response.Model}, nil
+	return core.EmbeddingResult{
+		Vectors: vectors,
+		Model:   response.Model,
+		Telemetry: c.telemetryFromEmbeddingResponse(
+			model.Provider(),
+			req.Model,
+			response,
+			len(req.Inputs),
+		),
+	}, nil
+}
+
+// telemetryFromResponse builds normalized telemetry from one standard model response.
+func (c *Client) telemetryFromResponse(providerRef string, modelRequested string, modelReported string, fallbackCostSource string, usage fantasyai.Usage, metadata fantasyai.ProviderMetadata) core.LLMResponseTelemetry {
+	telemetry := core.LLMResponseTelemetry{
+		ProviderType:   strings.TrimSpace(c.providerType),
+		ProviderRef:    strings.TrimSpace(providerRef),
+		ModelRequested: strings.TrimSpace(modelRequested),
+		ModelReported:  strings.TrimSpace(modelReported),
+		Operation:      "completion",
+		CostSource:     core.CostSource(fallbackCostSource),
+		Usage:          usageTotalsFromFantasy(usage, 1),
+	}
+	applyOpenRouterProviderCost(&telemetry, metadata)
+	return telemetry
+}
+
+// telemetryFromObjectResponse builds normalized telemetry from one structured object response.
+func (c *Client) telemetryFromObjectResponse(providerRef string, modelRequested string, modelReported string, response *fantasyai.ObjectResponse) core.LLMResponseTelemetry {
+	if response == nil {
+		return core.LLMResponseTelemetry{}
+	}
+	telemetry := core.LLMResponseTelemetry{
+		ProviderType:   strings.TrimSpace(c.providerType),
+		ProviderRef:    strings.TrimSpace(providerRef),
+		ModelRequested: strings.TrimSpace(modelRequested),
+		ModelReported:  strings.TrimSpace(modelReported),
+		Operation:      "completion",
+		CostSource:     core.CostSourceUnknown,
+		Usage:          usageTotalsFromFantasy(response.Usage, 1),
+	}
+	applyOpenRouterProviderCost(&telemetry, response.ProviderMetadata)
+	return telemetry
+}
+
+// telemetryFromEmbeddingResponse builds normalized telemetry from one embedding response.
+func (c *Client) telemetryFromEmbeddingResponse(providerRef string, modelRequested string, response *fantasyai.EmbeddingResponse, inputCount int) core.LLMResponseTelemetry {
+	if response == nil {
+		return core.LLMResponseTelemetry{}
+	}
+	telemetry := core.LLMResponseTelemetry{
+		ProviderType:   strings.TrimSpace(c.providerType),
+		ProviderRef:    strings.TrimSpace(providerRef),
+		ModelRequested: strings.TrimSpace(modelRequested),
+		ModelReported:  strings.TrimSpace(response.Model),
+		Operation:      "embedding",
+		CostSource:     core.CostSourceUnknown,
+		Usage:          usageTotalsFromFantasy(response.Usage, inputCount),
+	}
+	return telemetry
+}
+
+// usageTotalsFromFantasy normalizes Fantasy usage into Hylla usage totals.
+func usageTotalsFromFantasy(usage fantasyai.Usage, inputCount int) core.UsageTotals {
+	totals := core.UsageTotals{
+		InputTokens:      usage.InputTokens,
+		OutputTokens:     usage.OutputTokens,
+		TotalTokens:      usage.TotalTokens,
+		ReasoningTokens:  usage.ReasoningTokens,
+		CacheReadTokens:  usage.CacheReadTokens,
+		CacheWriteTokens: usage.CacheCreationTokens,
+	}
+	if inputCount > 0 {
+		totals.EstimatedInputCount = int64(inputCount)
+	}
+	return totals
+}
+
+// applyOpenRouterProviderCost records direct OpenRouter response cost when available.
+func applyOpenRouterProviderCost(telemetry *core.LLMResponseTelemetry, metadata fantasyai.ProviderMetadata) {
+	if telemetry == nil || metadata == nil {
+		return
+	}
+	raw, ok := metadata[fantasyopenrouter.Name]
+	if !ok || raw == nil {
+		return
+	}
+	openRouterMetadata, ok := raw.(*fantasyopenrouter.ProviderMetadata)
+	if !ok || openRouterMetadata == nil {
+		return
+	}
+	if openRouterMetadata.Usage.Cost <= 0 {
+		return
+	}
+	telemetry.Costs.ProviderReportedUSD = openRouterMetadata.Usage.Cost
+	telemetry.CostSource = core.CostSourceProviderResponse
 }
 
 // objectPayload returns the JSON payload for a structured response.

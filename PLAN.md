@@ -43,3 +43,27 @@ the work already completed on this branch.
   persisted or combined.
 - Re-evaluate whether local defaults or examples should avoid
   `qwen3-embedding:8b` until Ollama/model behavior is proven stable.
+
+## 5. Fix MCP Runtime Gaps
+
+- Add a first-class MCP surface for artifact metadata rollups so operators do
+  not need raw DQL just to inspect enrichment status, latest-run cost, or
+  lineage cost.
+- Investigate why some Hylla MCP graph/runtime surfaces are inconsistent in
+  Codex sessions:
+  - graph list and DQL querying work,
+  - but higher-level node/resource-style discovery was not sufficient for this
+    cost-tracking pass.
+- Decide whether artifact metadata inspection should live behind a dedicated MCP
+  query/tool instead of requiring ad-hoc DQL.
+- Verify future cost-tracking work through MCP first and treat gaps there as a
+  product bug, not just an operator inconvenience.
+
+## 6. Extend Cost Tracking Beyond Rollups
+
+- Persist durable per-call LLM accounting only after the latest-run and lineage
+  rollups are proven stable in live ingest/update flows.
+- If per-call persistence is added later, model it as a dedicated graph type
+  instead of overloading `artifact.Metadata`.
+- Surface latest-run and lineage cost summaries in inspect and MCP responses in
+  a stable, human-readable shape.

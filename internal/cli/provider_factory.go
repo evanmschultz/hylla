@@ -330,7 +330,7 @@ func (f providerFactory) buildFantasyProvider(ref, providerType string, requireE
 		}
 	}
 
-	client, err := fantasyadapter.NewClient(provider, providerOptions)
+	client, err := fantasyadapter.NewClient(provider, providerOptions, providerType)
 	if err != nil {
 		return nil, providerMeta{}, err
 	}

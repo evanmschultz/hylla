@@ -124,7 +124,7 @@ func TestService_Run_DegradesStructuredSummaryFailures(t *testing.T) {
 		Timeout:             5 * time.Second,
 	}
 
-	if err := service.Run(ctx, req); err != nil {
+	if _, err := service.Run(ctx, req); err != nil {
 		t.Fatalf("expected degraded run to complete, got %v", err)
 	}
 
@@ -274,7 +274,7 @@ func TestService_Run_ContainerSummaries(t *testing.T) {
 		Progress:            recorder.Report,
 	}
 
-	if err := service.Run(ctx, req); err != nil {
+	if _, err := service.Run(ctx, req); err != nil {
 		t.Fatalf("run enrichment: %v", err)
 	}
 
@@ -438,7 +438,7 @@ func TestService_Run_BlockContainmentCycle(t *testing.T) {
 		Timeout:             5 * time.Second,
 	}
 
-	if err := service.Run(ctx, req); err != nil {
+	if _, err := service.Run(ctx, req); err != nil {
 		t.Fatalf("run enrichment: %v", err)
 	}
 
@@ -620,7 +620,7 @@ func TestService_Run_BlockContainmentTransitiveAncestorCycle(t *testing.T) {
 		Timeout:             5 * time.Second,
 	}
 
-	if err := service.Run(ctx, req); err != nil {
+	if _, err := service.Run(ctx, req); err != nil {
 		t.Fatalf("run enrichment: %v", err)
 	}
 

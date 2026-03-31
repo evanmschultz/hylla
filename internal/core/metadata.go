@@ -58,6 +58,7 @@ type ArtifactMetadata struct {
 	EnrichmentError      string                    // EnrichmentError records the last enrichment failure message.
 	EnrichmentStartedAt  time.Time                 // EnrichmentStartedAt marks when the latest enrichment run began.
 	EnrichmentEndedAt    time.Time                 // EnrichmentEndedAt marks when the latest enrichment run ended.
+	LLMCostSummary       string                    // LLMCostSummary stores a JSON-encoded latest-run and lineage LLM cost rollup.
 }
 
 // ArtifactIndexBranch captures the activation index for a single branch.

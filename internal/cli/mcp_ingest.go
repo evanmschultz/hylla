@@ -526,6 +526,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 
 	state.Update(65, 100, "running enrichment")
 	var enrichmentModel *core.EnrichmentModel
+	var runTotals *core.RunCostTotals
 	embeddingModel := resolveEmbeddingModel(inspectOptions{}, s.config)
 	enrichmentStart := time.Now().UTC()
 	snapshot := plan.Snapshot
@@ -602,7 +603,8 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			return err
 		}
 		progressReporter := newIngestProgressReporter(state, enrichmentProgressStart, enrichmentProgressSpan, core.ProgressPhaseEmbeddings)
-		if err := s.runEmbeddingsOnly(ctx, graph, req, blockIDs, packageIDs, projectIDs, progressReporter); err != nil {
+		report, err := s.runEmbeddingsOnly(ctx, graph, req, blockIDs, packageIDs, projectIDs, progressReporter)
+		if err != nil {
 			_ = s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 				Mode:           mode,
 				Status:         core.EnrichmentStatusFailed,
@@ -613,6 +615,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			})
 			return err
 		}
+		runTotals = &report.LatestRun
 		if updated, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
 			SourceID:            identity.SourceID,
 			SourceKind:          identity.SourceKind,
@@ -674,7 +677,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			return err
 		}
 		progressReporter := newIngestProgressReporter(state, enrichmentProgressStart, enrichmentProgressSpan, core.ProgressPhaseEnrichment)
-		model, err := s.runFullEnrichment(ctx, graph, req, blockIDs, packageIDs, projectIDs, progressReporter)
+		model, report, err := s.runFullEnrichment(ctx, graph, req, blockIDs, packageIDs, projectIDs, progressReporter)
 		if err != nil {
 			_ = s.updateRepoMetadata(ctx, graph, req.ArtifactRef, repoEnrichmentUpdate{
 				Mode:           mode,
@@ -687,6 +690,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			return err
 		}
 		enrichmentModel = &model
+		runTotals = &report.LatestRun
 		if updated, err := updateRepoIngestMetadata(ctx, storage, repoRef, repoIngestUpdate{
 			SourceID:             identity.SourceID,
 			SourceKind:           identity.SourceKind,
@@ -743,6 +747,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 		Mode:           mode,
 		Model:          enrichmentModel,
 		EmbeddingModel: embeddingModel,
+		RunCostTotals:  runTotals,
 		Status:         core.EnrichmentStatusComplete,
 		StartedAt:      enrichmentStart,
 		EndedAt:        time.Now().UTC(),
@@ -775,53 +780,53 @@ func shouldAllowSnapshotFallback(plan structuralPlan, bootstrapApplied bool) boo
 }
 
 // runEmbeddingsOnly executes the embedding-only pipeline.
-func (s *mcpServer) runEmbeddingsOnly(ctx context.Context, graph *graphTarget, req structural.Request, blockIDs, packageIDs, projectIDs []string, progress core.ProgressReporter) error {
+func (s *mcpServer) runEmbeddingsOnly(ctx context.Context, graph *graphTarget, req structural.Request, blockIDs, packageIDs, projectIDs []string, progress core.ProgressReporter) (core.LLMRunReport, error) {
 	return runEmbeddingsOnlyWithSharedPostStructuralForCLI(ctx, graph.storage, graph.addr, s.logger, s.config, req, resolveEmbeddingModel(inspectOptions{}, s.config), blockIDs, packageIDs, projectIDs, progress)
 }
 
 // runFullEnrichment executes the full enrichment pipeline.
-func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, req structural.Request, blockIDs, packageIDs, projectIDs []string, progress core.ProgressReporter) (core.EnrichmentModel, error) {
+func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, req structural.Request, blockIDs, packageIDs, projectIDs []string, progress core.ProgressReporter) (core.EnrichmentModel, core.LLMRunReport, error) {
 	if strings.TrimSpace(graph.addr) == "" {
-		return core.EnrichmentModel{}, fmt.Errorf("graph dgraph addr is empty")
+		return core.EnrichmentModel{}, core.LLMRunReport{}, fmt.Errorf("graph dgraph addr is empty")
 	}
 	factory := newProviderFactory(s.logger, s.config)
 	summaryRef, err := resolveSummaryProviderRef(inspectOptions{}, s.config)
 	if err != nil {
-		return core.EnrichmentModel{}, err
+		return core.EnrichmentModel{}, core.LLMRunReport{}, err
 	}
 	embeddingRef, err := resolveEmbeddingProviderRef(s.config)
 	if err != nil {
-		return core.EnrichmentModel{}, err
+		return core.EnrichmentModel{}, core.LLMRunReport{}, err
 	}
 	summarizer, summaryMeta, err := factory.buildSummaryProvider(summaryRef)
 	if err != nil {
-		return core.EnrichmentModel{}, err
+		return core.EnrichmentModel{}, core.LLMRunReport{}, err
 	}
 	embedder, err := factory.buildEmbeddingProvider(embeddingRef)
 	if err != nil {
-		return core.EnrichmentModel{}, err
+		return core.EnrichmentModel{}, core.LLMRunReport{}, err
 	}
 	summaryModel := resolveSummaryModel(inspectOptions{}, s.config)
 	embeddingModel := resolveEmbeddingModel(inspectOptions{}, s.config)
 
 	ledgerClient, err := dgraphstore.Open(graph.addr)
 	if err != nil {
-		return core.EnrichmentModel{}, fmt.Errorf("ledger client: %w", err)
+		return core.EnrichmentModel{}, core.LLMRunReport{}, fmt.Errorf("ledger client: %w", err)
 	}
 	defer func() {
 		_ = ledgerClient.Close()
 	}()
 	ledger, err := dgraphledger.NewLedger(ledgerClient)
 	if err != nil {
-		return core.EnrichmentModel{}, fmt.Errorf("ledger: %w", err)
+		return core.EnrichmentModel{}, core.LLMRunReport{}, fmt.Errorf("ledger: %w", err)
 	}
 	templates, err := prompts.NewTemplateStore()
 	if err != nil {
-		return core.EnrichmentModel{}, fmt.Errorf("template store: %w", err)
+		return core.EnrichmentModel{}, core.LLMRunReport{}, fmt.Errorf("template store: %w", err)
 	}
 	service, err := enrichment.NewService(graph.storage, ledger, summarizer, embedder, templates, loadStructuredModelAllowlistFallback(s.logger), s.logger)
 	if err != nil {
-		return core.EnrichmentModel{}, fmt.Errorf("enrichment service: %w", err)
+		return core.EnrichmentModel{}, core.LLMRunReport{}, fmt.Errorf("enrichment service: %w", err)
 	}
 
 	if err := service.CreateTasks(ctx, enrichment.CreateTasksRequest{
@@ -832,9 +837,9 @@ func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, r
 		PackageIDs:   packageIDs,
 		ProjectIDs:   projectIDs,
 	}); err != nil {
-		return core.EnrichmentModel{}, fmt.Errorf("create enrichment tasks: %w", err)
+		return core.EnrichmentModel{}, core.LLMRunReport{}, fmt.Errorf("create enrichment tasks: %w", err)
 	}
-	if err := service.Run(ctx, enrichment.Request{
+	report, err := service.Run(ctx, enrichment.Request{
 		ArtifactRef:             req.ArtifactRef,
 		RunID:                   req.RunID,
 		VersionStart:            req.Version.Start,
@@ -856,8 +861,9 @@ func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, r
 		EmbeddingOversizePolicy: s.config.Embedding.OversizePolicy,
 		Timeout:                 resolveTimeout(s.config),
 		Progress:                progress,
-	}); err != nil {
-		return core.EnrichmentModel{}, err
+	})
+	if err != nil {
+		return core.EnrichmentModel{}, report, err
 	}
 	return core.EnrichmentModel{
 		Provider:    summaryMeta.Provider,
@@ -865,7 +871,7 @@ func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, r
 		Model:       summaryModel,
 		Version:     s.config.Enrichment.Version,
 		Temperature: s.config.Enrichment.Temperature,
-	}, nil
+	}, report, nil
 }
 
 // updateRepoMetadata writes enrichment availability for the repo.

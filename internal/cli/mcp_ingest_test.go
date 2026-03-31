@@ -264,7 +264,7 @@ func (s *testMCPClientSession) Initialized() bool { return s.initialized }
 func TestRunFullEnrichment_EmptyAddr(t *testing.T) {
 	t.Parallel()
 	server := newTestMCPServer(&stubStorage{})
-	_, err := server.runFullEnrichment(context.Background(), &graphTarget{}, structuralRequest(), nil, nil, nil, nil)
+	_, _, err := server.runFullEnrichment(context.Background(), &graphTarget{}, structuralRequest(), nil, nil, nil, nil)
 	if err == nil {
 		t.Fatalf("expected empty addr error")
 	}
@@ -276,7 +276,7 @@ func TestRunEmbeddingsOnly_MissingProvider(t *testing.T) {
 	server := newTestMCPServer(&stubStorage{})
 	server.config.Providers = core.ProviderRegistry{}
 	server.config.Embedding.ProviderRef = ""
-	err := server.runEmbeddingsOnly(context.Background(), &graphTarget{storage: &stubStorage{}}, structuralRequest(), nil, nil, nil, nil)
+	_, err := server.runEmbeddingsOnly(context.Background(), &graphTarget{storage: &stubStorage{}}, structuralRequest(), nil, nil, nil, nil)
 	if err == nil {
 		t.Fatalf("expected missing provider error")
 	}
@@ -289,7 +289,7 @@ func TestRunEmbeddingsOnly_UsesSharedPostStructural(t *testing.T) {
 		runEmbeddingsOnlyWithSharedPostStructuralForCLI = original
 	}()
 	called := false
-	runEmbeddingsOnlyWithSharedPostStructuralForCLI = func(_ context.Context, _ ports.StoragePort, dgraphAddr string, _ ports.Logger, _ core.Config, req structural.Request, embeddingModel string, blockIDs, packageIDs, projectIDs []string, progress core.ProgressReporter) error {
+	runEmbeddingsOnlyWithSharedPostStructuralForCLI = func(_ context.Context, _ ports.StoragePort, dgraphAddr string, _ ports.Logger, _ core.Config, req structural.Request, embeddingModel string, blockIDs, packageIDs, projectIDs []string, progress core.ProgressReporter) (core.LLMRunReport, error) {
 		called = true
 		if dgraphAddr != "localhost:9080" {
 			t.Fatalf("dgraphAddr = %q, want localhost:9080", dgraphAddr)
@@ -306,12 +306,12 @@ func TestRunEmbeddingsOnly_UsesSharedPostStructural(t *testing.T) {
 		if len(blockIDs) != 1 || blockIDs[0] != "block-1" {
 			t.Fatalf("blockIDs = %v, want [block-1]", blockIDs)
 		}
-		return nil
+		return core.LLMRunReport{}, nil
 	}
 
 	server := newTestMCPServer(&stubStorage{})
 	graph := &graphTarget{name: "local", backend: "dgraph", addr: "localhost:9080", storage: &stubStorage{}}
-	err := server.runEmbeddingsOnly(context.Background(), graph, structuralRequest(), []string{"block-1"}, nil, nil, func(_ core.ProgressUpdate) {})
+	_, err := server.runEmbeddingsOnly(context.Background(), graph, structuralRequest(), []string{"block-1"}, nil, nil, func(_ core.ProgressUpdate) {})
 	if err != nil {
 		t.Fatalf("runEmbeddingsOnly: %v", err)
 	}

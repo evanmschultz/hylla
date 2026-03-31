@@ -1421,7 +1421,7 @@ func TestEmbeddingsOnlySummaryDegradePort_CopyForwardSkipsEmbedder(t *testing.T)
 	}); err != nil {
 		t.Fatalf("CreateTasks: %v", err)
 	}
-	if err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
+	if _, err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
 		t.Fatalf("RunEmbeddingsOnly: %v", err)
 	}
 	if embedder.embedCalls != 0 {
@@ -1449,7 +1449,7 @@ func TestRunInspectEnrichment_EmbeddingsOnlyUsesSharedPostStructural(t *testing.
 		runEmbeddingsOnlyWithSharedPostStructuralForCLI = original
 	}()
 	called := false
-	runEmbeddingsOnlyWithSharedPostStructuralForCLI = func(_ context.Context, _ ports.StoragePort, dgraphAddr string, _ ports.Logger, _ core.Config, req structural.Request, embeddingModel string, blockIDs, packageIDs, projectIDs []string, _ core.ProgressReporter) error {
+	runEmbeddingsOnlyWithSharedPostStructuralForCLI = func(_ context.Context, _ ports.StoragePort, dgraphAddr string, _ ports.Logger, _ core.Config, req structural.Request, embeddingModel string, blockIDs, packageIDs, projectIDs []string, _ core.ProgressReporter) (core.LLMRunReport, error) {
 		called = true
 		if dgraphAddr != "localhost:9080" {
 			t.Fatalf("dgraphAddr = %q, want localhost:9080", dgraphAddr)
@@ -1463,7 +1463,7 @@ func TestRunInspectEnrichment_EmbeddingsOnlyUsesSharedPostStructural(t *testing.
 		if len(blockIDs) != 0 || len(packageIDs) != 0 || len(projectIDs) != 0 {
 			t.Fatalf("expected empty IDs for empty batch, got %v %v %v", blockIDs, packageIDs, projectIDs)
 		}
-		return nil
+		return core.LLMRunReport{}, nil
 	}
 
 	config := core.DefaultConfig()

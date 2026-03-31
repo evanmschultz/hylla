@@ -63,6 +63,7 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 			enrichment_error
 			enrichment_started_at
 			enrichment_ended_at
+			llm_cost_summary
 		}
 	}`, artifactRefValue(artifactRef), filter)
 	raw, err := client.Query(ctx, query)
@@ -108,6 +109,7 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 			EnrichmentError      string `json:"enrichment_error"`
 			EnrichmentStartedAt  string `json:"enrichment_started_at"`
 			EnrichmentEndedAt    string `json:"enrichment_ended_at"`
+			LLMCostSummary       string `json:"llm_cost_summary"`
 		} `json:"q"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -196,6 +198,7 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 		EnrichmentError:      node.EnrichmentError,
 		EnrichmentStartedAt:  enrichmentStartedAt,
 		EnrichmentEndedAt:    enrichmentEndedAt,
+		LLMCostSummary:       node.LLMCostSummary,
 	}, true, nil
 }
 
@@ -293,6 +296,7 @@ func (s *Storage) UpsertArtifactMetadata(ctx context.Context, metadata core.Arti
 	writeOptionalMetadataString(builder, deleteBuilder, subject, "enrichment_error", metadata.EnrichmentError)
 	writeOptionalMetadataTime(builder, deleteBuilder, subject, "enrichment_started_at", metadata.EnrichmentStartedAt)
 	writeOptionalMetadataTime(builder, deleteBuilder, subject, "enrichment_ended_at", metadata.EnrichmentEndedAt)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "llm_cost_summary", metadata.LLMCostSummary)
 	deleteNQuads := strings.TrimSpace(deleteBuilder.String())
 	if deleteNQuads != "" && strings.HasPrefix(subject, "<") {
 		if err := client.DeleteNQuads(ctx, deleteNQuads); err != nil {

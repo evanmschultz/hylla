@@ -341,7 +341,7 @@ func TestService_Run_UnitProgress(t *testing.T) {
 		Progress:            recorder.Report,
 	}
 
-	if err := service.Run(context.Background(), req); err != nil {
+	if _, err := service.Run(context.Background(), req); err != nil {
 		t.Fatalf("run enrichment: %v", err)
 	}
 
@@ -452,7 +452,7 @@ func TestService_Run_LogsOutcomeSummary(t *testing.T) {
 		Timeout:             5 * time.Second,
 	}
 
-	if err := service.Run(context.Background(), req); err != nil {
+	if _, err := service.Run(context.Background(), req); err != nil {
 		t.Fatalf("run enrichment: %v", err)
 	}
 	if logger.count("info", "enrichment progress") != 0 {
@@ -779,7 +779,7 @@ func TestService_Run_DegradesStructuredSummaryFailures_Unit(t *testing.T) {
 		EmbeddingModel:   "test-embed",
 		Timeout:          5 * time.Second,
 	}
-	if err := service.Run(context.Background(), req); err != nil {
+	if _, err := service.Run(context.Background(), req); err != nil {
 		t.Fatalf("run enrichment: %v", err)
 	}
 	if len(storage.updates) != 1 {
@@ -849,7 +849,7 @@ func TestService_Run_RetriesDegradedTasks(t *testing.T) {
 		EmbeddingModel:   "test-embed",
 		Timeout:          5 * time.Second,
 	}
-	if err := service.Run(context.Background(), req); err != nil {
+	if _, err := service.Run(context.Background(), req); err != nil {
 		t.Fatalf("run enrichment: %v", err)
 	}
 	task := ledger.tasks["block"]
@@ -933,7 +933,7 @@ func TestService_RunEmbeddingsOnly_CopyForwardsUnchangedNodes(t *testing.T) {
 		Timeout:          5 * time.Second,
 	}
 
-	if err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
+	if _, err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
 		t.Fatalf("run embeddings only: %v", err)
 	}
 	if len(recorder.requests) != 0 {
@@ -1067,7 +1067,7 @@ func TestService_RunEmbeddingsOnly_BatchesReusedWrites(t *testing.T) {
 		Timeout:        5 * time.Second,
 	}
 
-	if err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
+	if _, err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
 		t.Fatalf("run embeddings only: %v", err)
 	}
 	if storage.writeCalls != 1 {
@@ -1130,7 +1130,7 @@ func TestService_RunEmbeddingsOnly_EmbedsInitialSnapshot(t *testing.T) {
 		Timeout:          5 * time.Second,
 	}
 
-	if err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
+	if _, err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
 		t.Fatalf("run embeddings only: %v", err)
 	}
 	if len(recorder.requests) != 1 {
@@ -1252,7 +1252,7 @@ func TestService_RunEmbeddingsOnly_ReembedsChangedNodes(t *testing.T) {
 		Timeout:          5 * time.Second,
 	}
 
-	if err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
+	if _, err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
 		t.Fatalf("run embeddings only: %v", err)
 	}
 	if len(recorder.requests) != 1 {
@@ -1361,7 +1361,7 @@ func TestService_RunEmbeddingsOnly_SelectedIDsIgnoreStaleTasks(t *testing.T) {
 		Timeout:        5 * time.Second,
 	}
 
-	if err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
+	if _, err := service.RunEmbeddingsOnly(context.Background(), req); err != nil {
 		t.Fatalf("run embeddings only: %v", err)
 	}
 	if len(storage.updates) != 1 || storage.updates[0].ID != "selected" {
@@ -1430,7 +1430,7 @@ func TestService_EmbedWithRetry_ChunksOversizedInputs(t *testing.T) {
 		EmbeddingChunkTokens:    6,
 		EmbeddingOversizePolicy: core.EmbeddingOversizePolicyChunkAverage,
 	}
-	result, err := service.embedWithRetry(context.Background(), req, []string{"alpha beta gamma delta"}, newBudgetState(req), []any{"node_id", "block"})
+	result, err := service.embedWithRetry(context.Background(), req, []string{"alpha beta gamma delta"}, newBudgetState(req), []any{"node_id", "block"}, core.EnrichmentNodeBlock, []string{"block"})
 	if err != nil {
 		t.Fatalf("embedWithRetry: %v", err)
 	}

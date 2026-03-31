@@ -37,8 +37,9 @@ type SummaryRequest struct {
 
 // SummaryResult captures a provider summary response.
 type SummaryResult struct {
-	Text  string // Text is the generated summary.
-	Model string // Model is the model name reported by the provider.
+	Text      string               // Text is the generated summary.
+	Model     string               // Model is the model name reported by the provider.
+	Telemetry LLMResponseTelemetry // Telemetry captures provider usage and cost metadata for the call.
 }
 
 // StructuredOutputSchema describes a JSON schema payload for structured summary outputs.
@@ -76,8 +77,9 @@ type EmbeddingRequest struct {
 
 // EmbeddingResult captures a provider embedding response.
 type EmbeddingResult struct {
-	Vectors [][]float32 // Vectors contains one embedding per input.
-	Model   string      // Model is the model name reported by the provider.
+	Vectors   [][]float32          // Vectors contains one embedding per input.
+	Model     string               // Model is the model name reported by the provider.
+	Telemetry LLMResponseTelemetry // Telemetry captures provider usage and cost metadata for the call.
 }
 
 // EnrichmentInput holds the structural data needed to summarize a node.
