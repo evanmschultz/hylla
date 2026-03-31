@@ -305,6 +305,10 @@ func (s *mcpServer) handleRepoOverview(ctx context.Context, req mcp.CallToolRequ
 	if err != nil {
 		return toolError(err)
 	}
+	raw, err = normalizeRepoOverviewPayload(raw)
+	if err != nil {
+		return toolError(err)
+	}
 	return toolResult(map[string]any{
 		"graph_ref": graph.name,
 		"response":  json.RawMessage(raw),
@@ -313,26 +317,51 @@ func (s *mcpServer) handleRepoOverview(ctx context.Context, req mcp.CallToolRequ
 
 // repoListItem captures one artifact row returned by hylla.artifact.list.
 type repoListItem struct {
-	ArtifactRef          string `json:"artifact_ref"`                     // ArtifactRef is the artifact-level identifier.
-	Branch               string `json:"branch,omitempty"`                 // Branch is the git branch for this row.
-	CurrentSnapshot      int64  `json:"current_snapshot,omitempty"`       // CurrentSnapshot is the activated snapshot number.
-	IngestSnapshot       int64  `json:"ingest_snapshot,omitempty"`        // IngestSnapshot is the latest structural snapshot.
-	LatestTag            string `json:"latest_tag,omitempty"`             // LatestTag is the latest reachable git tag.
-	LatestRelease        string `json:"latest_release,omitempty"`         // LatestRelease is the latest GitHub release tag.
-	SourceURL            string `json:"source_url,omitempty"`             // SourceURL is the canonical source URL when known.
-	ArtifactSubpath      string `json:"artifact_subpath,omitempty"`       // ArtifactSubpath is the artifact path relative to the source root.
-	TargetCommit         string `json:"target_commit,omitempty"`          // TargetCommit is the currently targeted commit hash.
-	LastProcessedCommit  string `json:"last_processed_commit,omitempty"`  // LastProcessedCommit is the last activated commit hash.
-	LastProcessedTag     string `json:"last_processed_tag,omitempty"`     // LastProcessedTag is the last activated tag, when applicable.
-	LastStructuralCommit string `json:"last_structural_commit,omitempty"` // LastStructuralCommit is the latest structurally ingested commit.
-	ModuleVersion        string `json:"module_version,omitempty"`         // ModuleVersion is the module version observed at ingest time.
-	GitDescribe          string `json:"git_describe,omitempty"`           // GitDescribe is the git describe output observed at ingest time.
-	UpdatePolicy         string `json:"update_policy,omitempty"`          // UpdatePolicy is the stored policy JSON blob, when present.
-	EnrichmentMode       string `json:"enrichment_mode,omitempty"`        // EnrichmentMode reports structural_only|embeddings_only|full_enrichment.
-	EnrichmentStatus     string `json:"enrichment_status,omitempty"`      // EnrichmentStatus reports latest enrichment lifecycle state.
-	SummaryAvailable     bool   `json:"summary_available,omitempty"`      // SummaryAvailable reports whether summaries are available.
-	ProcessedAt          string `json:"processed_at,omitempty"`           // ProcessedAt is the latest ingest timestamp.
-	Source               string `json:"source"`                           // Source identifies the query source backing this row.
+	ArtifactRef          string               `json:"artifact_ref"`                     // ArtifactRef is the artifact-level identifier.
+	Branch               string               `json:"branch,omitempty"`                 // Branch is the git branch for this row.
+	CurrentSnapshot      int64                `json:"current_snapshot,omitempty"`       // CurrentSnapshot is the activated snapshot number.
+	IngestSnapshot       int64                `json:"ingest_snapshot,omitempty"`        // IngestSnapshot is the latest structural snapshot.
+	LLMCostSummary       *core.LLMCostSummary `json:"llm_cost_summary,omitempty"`       // LLMCostSummary is the decoded latest-run and lineage cost rollup.
+	LatestTag            string               `json:"latest_tag,omitempty"`             // LatestTag is the latest reachable git tag.
+	LatestRelease        string               `json:"latest_release,omitempty"`         // LatestRelease is the latest GitHub release tag.
+	SourceURL            string               `json:"source_url,omitempty"`             // SourceURL is the canonical source URL when known.
+	ArtifactSubpath      string               `json:"artifact_subpath,omitempty"`       // ArtifactSubpath is the artifact path relative to the source root.
+	TargetCommit         string               `json:"target_commit,omitempty"`          // TargetCommit is the currently targeted commit hash.
+	LastProcessedCommit  string               `json:"last_processed_commit,omitempty"`  // LastProcessedCommit is the last activated commit hash.
+	LastProcessedTag     string               `json:"last_processed_tag,omitempty"`     // LastProcessedTag is the last activated tag, when applicable.
+	LastStructuralCommit string               `json:"last_structural_commit,omitempty"` // LastStructuralCommit is the latest structurally ingested commit.
+	ModuleVersion        string               `json:"module_version,omitempty"`         // ModuleVersion is the module version observed at ingest time.
+	GitDescribe          string               `json:"git_describe,omitempty"`           // GitDescribe is the git describe output observed at ingest time.
+	UpdatePolicy         string               `json:"update_policy,omitempty"`          // UpdatePolicy is the stored policy JSON blob, when present.
+	EnrichmentMode       string               `json:"enrichment_mode,omitempty"`        // EnrichmentMode reports structural_only|embeddings_only|full_enrichment.
+	EnrichmentStatus     string               `json:"enrichment_status,omitempty"`      // EnrichmentStatus reports latest enrichment lifecycle state.
+	SummaryAvailable     bool                 `json:"summary_available,omitempty"`      // SummaryAvailable reports whether summaries are available.
+	ProcessedAt          string               `json:"processed_at,omitempty"`           // ProcessedAt is the latest ingest timestamp.
+	Source               string               `json:"source"`                           // Source identifies the query source backing this row.
+}
+
+// repoListMetadataRow captures one raw artifact.Metadata row before CLI-side normalization.
+type repoListMetadataRow struct {
+	ArtifactRef          string `json:"artifact_ref"`
+	Branch               string `json:"branch,omitempty"`
+	CurrentSnapshot      int64  `json:"current_snapshot,omitempty"`
+	IngestSnapshot       int64  `json:"ingest_snapshot,omitempty"`
+	LLMCostSummary       string `json:"llm_cost_summary,omitempty"`
+	LatestTag            string `json:"latest_tag,omitempty"`
+	LatestRelease        string `json:"latest_release,omitempty"`
+	SourceURL            string `json:"source_url,omitempty"`
+	ArtifactSubpath      string `json:"artifact_subpath,omitempty"`
+	TargetCommit         string `json:"target_commit,omitempty"`
+	LastProcessedCommit  string `json:"last_processed_commit,omitempty"`
+	LastProcessedTag     string `json:"last_processed_tag,omitempty"`
+	LastStructuralCommit string `json:"last_structural_commit,omitempty"`
+	ModuleVersion        string `json:"module_version,omitempty"`
+	GitDescribe          string `json:"git_describe,omitempty"`
+	UpdatePolicy         string `json:"update_policy,omitempty"`
+	EnrichmentMode       string `json:"enrichment_mode,omitempty"`
+	EnrichmentStatus     string `json:"enrichment_status,omitempty"`
+	SummaryAvailable     bool   `json:"summary_available,omitempty"`
+	ProcessedAt          string `json:"processed_at,omitempty"`
 }
 
 // queryRepoMetadataRows loads artifact metadata rows for a caller-provided query and decodes them into list items.
@@ -409,9 +438,9 @@ func (s *mcpServer) handleRepoList(ctx context.Context, req mcp.CallToolRequest)
 // decodeRepoListMetadata parses artifact.Metadata query responses into list rows.
 func decodeRepoListMetadata(raw []byte) ([]repoListItem, error) {
 	type payload struct {
-		Repos []repoListItem `json:"repos"`
+		Repos []repoListMetadataRow `json:"repos"`
 		Data  struct {
-			Repos []repoListItem `json:"repos"`
+			Repos []repoListMetadataRow `json:"repos"`
 		} `json:"data"`
 		Errors []struct {
 			Message string `json:"message"`
@@ -443,12 +472,119 @@ func decodeRepoListMetadata(raw []byte) ([]repoListItem, error) {
 		if _, exists := seen[key]; exists {
 			continue
 		}
-		repo.ArtifactRef = artifactRef
-		repo.Source = "artifact.Metadata"
-		deduped = append(deduped, repo)
+		item := repoListItem{
+			ArtifactRef:          artifactRef,
+			Branch:               repo.Branch,
+			CurrentSnapshot:      repo.CurrentSnapshot,
+			IngestSnapshot:       repo.IngestSnapshot,
+			LatestTag:            repo.LatestTag,
+			LatestRelease:        repo.LatestRelease,
+			SourceURL:            repo.SourceURL,
+			ArtifactSubpath:      repo.ArtifactSubpath,
+			TargetCommit:         repo.TargetCommit,
+			LastProcessedCommit:  repo.LastProcessedCommit,
+			LastProcessedTag:     repo.LastProcessedTag,
+			LastStructuralCommit: repo.LastStructuralCommit,
+			ModuleVersion:        repo.ModuleVersion,
+			GitDescribe:          repo.GitDescribe,
+			UpdatePolicy:         repo.UpdatePolicy,
+			EnrichmentMode:       repo.EnrichmentMode,
+			EnrichmentStatus:     repo.EnrichmentStatus,
+			SummaryAvailable:     repo.SummaryAvailable,
+			ProcessedAt:          repo.ProcessedAt,
+			Source:               "artifact.Metadata",
+		}
+		if strings.TrimSpace(repo.LLMCostSummary) != "" {
+			summary, err := decodeStoredLLMCostSummary(repo.LLMCostSummary)
+			if err != nil {
+				return nil, fmt.Errorf("decode llm cost summary for %s: %w", artifactRef, err)
+			}
+			item.LLMCostSummary = summary
+		}
+		deduped = append(deduped, item)
 		seen[key] = struct{}{}
 	}
 	return deduped, nil
+}
+
+// decodeStoredLLMCostSummary parses one stored metadata rollup into a structured value.
+func decodeStoredLLMCostSummary(raw string) (*core.LLMCostSummary, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	summary := &core.LLMCostSummary{}
+	if err := json.Unmarshal([]byte(raw), summary); err != nil {
+		return nil, err
+	}
+	if summary.IsZero() {
+		return nil, nil
+	}
+	return summary, nil
+}
+
+// normalizeRepoOverviewPayload rewrites overview metadata so encoded cost rollups
+// are returned as structured JSON instead of a nested JSON string.
+func normalizeRepoOverviewPayload(raw []byte) ([]byte, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("decode artifact overview response: %w", err)
+	}
+	if err := normalizeRepoOverviewPayloadMap(payload); err != nil {
+		return nil, err
+	}
+	normalized, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal artifact overview response: %w", err)
+	}
+	return normalized, nil
+}
+
+// normalizeRepoOverviewPayloadMap updates top-level and nested data payloads in place.
+func normalizeRepoOverviewPayloadMap(payload map[string]any) error {
+	if len(payload) == 0 {
+		return nil
+	}
+	if err := normalizeRepoOverviewMetadataRows(payload); err != nil {
+		return err
+	}
+	if nested, ok := payload["data"].(map[string]any); ok {
+		if err := normalizeRepoOverviewMetadataRows(nested); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// normalizeRepoOverviewMetadataRows upgrades overview metadata rows with decoded cost summaries.
+func normalizeRepoOverviewMetadataRows(container map[string]any) error {
+	rows, ok := container["metadata"].([]any)
+	if !ok {
+		return nil
+	}
+	for _, rowValue := range rows {
+		row, ok := rowValue.(map[string]any)
+		if !ok {
+			continue
+		}
+		rawSummary, ok := row["llm_cost_summary"].(string)
+		if !ok || strings.TrimSpace(rawSummary) == "" {
+			continue
+		}
+		summary, err := decodeStoredLLMCostSummary(rawSummary)
+		if err != nil {
+			return fmt.Errorf("decode artifact overview llm cost summary: %w", err)
+		}
+		if summary == nil {
+			delete(row, "llm_cost_summary")
+			continue
+		}
+		row["llm_cost_summary"] = summary
+	}
+	return nil
 }
 
 // decodeRepoListProjectFallback parses code.Project fallback query responses into list rows.

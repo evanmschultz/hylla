@@ -597,6 +597,24 @@ func TestGraphExplorerSetOverview_RendersMarkdownSections(t *testing.T) {
 					"embedding_mode":    "hybrid",
 					"enrichment_status": "ready",
 					"processed_at":      "2026-03-21T09:00:00Z",
+					"llm_cost_summary": map[string]any{
+						"latest_run": map[string]any{
+							"embedding_calls": 2,
+							"costs": map[string]any{
+								"estimated_usd":         0.0123,
+								"provider_reported_usd": 0.0119,
+							},
+							"updated_at": "2026-03-31T20:00:00Z",
+						},
+						"lineage": map[string]any{
+							"embedding_calls": 4,
+							"costs": map[string]any{
+								"estimated_usd":         0.0345,
+								"provider_reported_usd": 0.0339,
+							},
+							"updated_at": "2026-03-31T20:00:00Z",
+						},
+					},
 				}},
 				"projects": []map[string]any{{
 					"file_path":  "cmd/hylla/main.go",
@@ -628,6 +646,9 @@ func TestGraphExplorerSetOverview_RendersMarkdownSections(t *testing.T) {
 	}
 	if !strings.Contains(explorer.detailText, "enrichment status") {
 		t.Fatalf("expected enrichment status row, got %q", explorer.detailText)
+	}
+	if !strings.Contains(explorer.detailText, "### LLM cost") || !strings.Contains(explorer.detailText, "$0.0123") {
+		t.Fatalf("expected llm cost table, got %q", explorer.detailText)
 	}
 	if !strings.Contains(explorer.detailText, "### Projects") || !strings.Contains(explorer.detailText, "### Packages") || !strings.Contains(explorer.detailText, "### Blocks") {
 		t.Fatalf("expected overview tables, got %q", explorer.detailText)

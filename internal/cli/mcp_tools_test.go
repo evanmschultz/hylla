@@ -250,7 +250,7 @@ func TestHandleDQLQuery(t *testing.T) {
 // TestHandleRepoOverview verifies artifact overview queries run.
 func TestHandleRepoOverview(t *testing.T) {
 	t.Parallel()
-	storage := &stubStorage{queryResponse: []byte(`{"data":{"projects":[]}}`)}
+	storage := &stubStorage{queryResponse: []byte(`{"data":{"metadata":[{"llm_cost_summary":"{\"latest_run\":{\"run_id\":\"inspect-01\",\"embedding_calls\":2,\"costs\":{\"estimated_usd\":0.0123},\"updated_at\":\"2026-03-31T20:00:00Z\"},\"lineage\":{\"embedding_calls\":4,\"costs\":{\"estimated_usd\":0.0345},\"updated_at\":\"2026-03-31T20:00:00Z\"}}"}],"projects":[]}}`)}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
@@ -272,12 +272,35 @@ func TestHandleRepoOverview(t *testing.T) {
 	if response["graph_ref"] != "local" {
 		t.Fatalf("expected graph_ref to be local")
 	}
+	rawResponse, ok := response["response"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected response payload object, got %#v", response["response"])
+	}
+	data, ok := rawResponse["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected nested data payload, got %#v", rawResponse)
+	}
+	metadata, ok := data["metadata"].([]any)
+	if !ok || len(metadata) != 1 {
+		t.Fatalf("expected one metadata row, got %#v", data["metadata"])
+	}
+	row, ok := metadata[0].(map[string]any)
+	if !ok {
+		t.Fatalf("expected metadata row object, got %#v", metadata[0])
+	}
+	summary, ok := row["llm_cost_summary"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected decoded llm_cost_summary object, got %#v", row["llm_cost_summary"])
+	}
+	if _, ok := summary["latest_run"].(map[string]any); !ok {
+		t.Fatalf("expected latest_run section, got %#v", summary)
+	}
 }
 
 // TestHandleRepoList_Metadata verifies artifact list resolves from artifact metadata.
 func TestHandleRepoList_Metadata(t *testing.T) {
 	t.Parallel()
-	storage := &stubStorage{queryResponse: []byte(`{"repos":[{"artifact_ref":"github.com/charmbracelet/fang@main","current_snapshot":7}]}`)}
+	storage := &stubStorage{queryResponse: []byte(`{"repos":[{"artifact_ref":"github.com/charmbracelet/fang@main","current_snapshot":7,"llm_cost_summary":"{\"latest_run\":{\"run_id\":\"inspect-01\",\"embedding_calls\":2,\"costs\":{\"estimated_usd\":0.0123}},\"lineage\":{\"embedding_calls\":4,\"costs\":{\"estimated_usd\":0.0345}}}"}]}`)}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
@@ -314,6 +337,13 @@ func TestHandleRepoList_Metadata(t *testing.T) {
 	}
 	if row["artifact_ref"] != "github.com/charmbracelet/fang@main" {
 		t.Fatalf("expected fang artifact_ref, got %v", row["artifact_ref"])
+	}
+	summary, ok := row["llm_cost_summary"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected decoded llm_cost_summary object, got %#v", row["llm_cost_summary"])
+	}
+	if _, ok := summary["lineage"].(map[string]any); !ok {
+		t.Fatalf("expected lineage section, got %#v", summary)
 	}
 }
 

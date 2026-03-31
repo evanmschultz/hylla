@@ -1353,6 +1353,9 @@ func renderExplorerOverviewSummary(response ArtifactOverviewResponse) string {
 			{"processed", explorerAnyString(metadata["processed_at"])},
 		}
 		lines = append(lines, "", "### Metadata", "", explorerMarkdownTable([]string{"Field", "Value"}, rows))
+		if costTable := explorerCostSummaryMarkdown(metadata["llm_cost_summary"]); costTable != "" {
+			lines = append(lines, "", costTable)
+		}
 	}
 	if table := explorerOverviewTableMarkdown("Projects", explorerDataMaps(response.Response, "projects")); table != "" {
 		lines = append(lines, "", table)
@@ -1365,6 +1368,78 @@ func renderExplorerOverviewSummary(response ArtifactOverviewResponse) string {
 	}
 	lines = append(lines, "", "_Raw payload remains available in raw mode._")
 	return strings.Join(lines, "\n")
+}
+
+// explorerCostSummaryMarkdown renders one compact cost summary table when cost metadata is available.
+func explorerCostSummaryMarkdown(value any) string {
+	summary, ok := value.(map[string]any)
+	if !ok || len(summary) == 0 {
+		return ""
+	}
+	latest, okLatest := summary["latest_run"].(map[string]any)
+	lineage, okLineage := summary["lineage"].(map[string]any)
+	if !okLatest && !okLineage {
+		return ""
+	}
+	rows := make([][]string, 0, 2)
+	if okLatest {
+		rows = append(rows, explorerCostSummaryRow("latest run", latest))
+	}
+	if okLineage {
+		rows = append(rows, explorerCostSummaryRow("lineage", lineage))
+	}
+	return strings.Join([]string{
+		"### LLM cost",
+		"",
+		explorerMarkdownTable([]string{"Scope", "Calls", "Estimated", "Provider", "Updated"}, rows),
+	}, "\n")
+}
+
+// explorerCostSummaryRow converts one decoded cost aggregate into one overview table row.
+func explorerCostSummaryRow(scope string, totals map[string]any) []string {
+	if len(totals) == 0 {
+		return []string{scope, "", "", "", ""}
+	}
+	calls := []string{}
+	if text := explorerCountLabel("summary", totals["summary_calls"]); text != "" {
+		calls = append(calls, text)
+	}
+	if text := explorerCountLabel("embedding", totals["embedding_calls"]); text != "" {
+		calls = append(calls, text)
+	}
+	costs, _ := totals["costs"].(map[string]any)
+	return []string{
+		scope,
+		strings.Join(calls, ", "),
+		explorerCurrencyString(costs["estimated_usd"]),
+		explorerCurrencyString(costs["provider_reported_usd"]),
+		explorerAnyString(totals["updated_at"]),
+	}
+}
+
+// explorerCountLabel formats one named integer count for compact overview tables.
+func explorerCountLabel(label string, value any) string {
+	count := strings.TrimSpace(explorerAnyString(value))
+	if count == "" || count == "0" {
+		return ""
+	}
+	return fmt.Sprintf("%s %s", label, count)
+}
+
+// explorerCurrencyString formats one decoded numeric dollar field for display.
+func explorerCurrencyString(value any) string {
+	switch typed := value.(type) {
+	case float64:
+		return fmt.Sprintf("$%.4f", typed)
+	case nil:
+		return ""
+	default:
+		text := strings.TrimSpace(explorerAnyString(value))
+		if text == "" {
+			return ""
+		}
+		return "$" + text
+	}
 }
 
 // explorerArtifactRefLabel renders one canonical artifact label without duplicating the branch suffix.

@@ -235,6 +235,7 @@ func buildRepoListMetadataQuery(limit int) string {
     branch
     current_snapshot
     ingest_snapshot
+    llm_cost_summary
     latest_tag
     latest_release
     source_url
@@ -304,6 +305,7 @@ func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int,
     enrichment_started_at
     enrichment_ended_at
     enrichment_models
+    llm_cost_summary
     embedding_model
     processed_at
   }

@@ -128,6 +128,9 @@ func TestBuildRepoOverviewQuery_Metadata(t *testing.T) {
 	if !strings.Contains(query, "snapshot_descriptors") {
 		t.Fatalf("expected snapshot_descriptors field, got %s", query)
 	}
+	if !strings.Contains(query, "llm_cost_summary") {
+		t.Fatalf("expected llm_cost_summary field, got %s", query)
+	}
 }
 
 // TestBuildVectorSearchQuery_TypeFilter verifies vector search roots enforce the requested node type.
