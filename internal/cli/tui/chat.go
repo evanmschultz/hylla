@@ -1972,6 +1972,46 @@ func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[stri
 		seen["enrichment_reused"] = struct{}{}
 		seen["copy_forwarded"] = struct{}{}
 	}
+	for _, candidate := range []struct {
+		label   string
+		prefer  string
+		aliases []string
+	}{
+		{label: "summary_calls", prefer: "summary_calls"},
+		{label: "embedding_calls", prefer: "embedding_calls"},
+		{label: "summary_provider", prefer: "summary_provider_type"},
+		{label: "summary_provider_ref", prefer: "summary_provider_ref"},
+		{label: "summary_model", prefer: "summary_model_reported", aliases: []string{"summary_model_requested"}},
+		{label: "summary_cost_source", prefer: "summary_cost_source"},
+		{label: "summary_pricing_mode", prefer: "summary_pricing_mode"},
+		{label: "summary_pricing_version", prefer: "summary_pricing_version"},
+		{label: "embedding_provider", prefer: "embedding_provider_type"},
+		{label: "embedding_provider_ref", prefer: "embedding_provider_ref"},
+		{label: "embedding_model", prefer: "embedding_model_reported", aliases: []string{"embedding_model_requested"}},
+		{label: "embedding_cost_source", prefer: "embedding_cost_source"},
+		{label: "embedding_pricing_mode", prefer: "embedding_pricing_mode"},
+		{label: "embedding_pricing_version", prefer: "embedding_pricing_version"},
+		{label: "provider", prefer: "provider_type"},
+		{label: "provider_ref", prefer: "provider_ref"},
+		{label: "model", prefer: "model_reported", aliases: []string{"model_requested"}},
+		{label: "cost_source", prefer: "cost_source"},
+		{label: "pricing_mode", prefer: "pricing_mode"},
+		{label: "pricing_version", prefer: "pricing_version"},
+		{label: "estimated_cost_usd", prefer: "estimated_cost_usd"},
+		{label: "provider_reported_cost_usd", prefer: "provider_reported_cost_usd"},
+		{label: "reconciled_cost_usd", prefer: "reconciled_cost_usd"},
+		{label: "usage_total_tokens", prefer: "usage_total_tokens"},
+		{label: "usage_input_tokens", prefer: "usage_input_tokens"},
+		{label: "usage_output_tokens", prefer: "usage_output_tokens"},
+	} {
+		if value := compactProcessLogValue(entry.Fields, candidate.prefer, candidate.aliases...); value != "" {
+			parts = append(parts, renderCompactProcessLogMetaToken(candidate.label, shortCompactValue(value, 24), false))
+			seen[candidate.prefer] = struct{}{}
+			for _, alias := range candidate.aliases {
+				seen[alias] = struct{}{}
+			}
+		}
+	}
 	for _, key := range []string{"snapshot", "ingest_snapshot", "embedded", "reembedded", "summarized", "degraded", "skipped", "pid", "id"} {
 		if value := compactIdentityValue(entry.Fields, key); value != "" {
 			parts = append(parts, renderCompactProcessLogMetaToken(key, shortCompactValue(value, 12), false))
@@ -2015,13 +2055,34 @@ func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[stri
 func renderCompactProcessLogMetaToken(key string, value string, deEmphasize bool) string {
 	key = strings.TrimSpace(key)
 	value = strings.TrimSpace(compactMetaValue(key, value))
-	if key == "" {
+	displayKey := compactMetaDisplayKey(key)
+	if displayKey == "" {
 		return value
 	}
 	if deEmphasize {
-		return subtleStyle().Bold(true).Render(key) + subtleStyle().Render("=") + subtleStyle().Render(value)
+		return subtleStyle().Bold(true).Render(displayKey) + subtleStyle().Render("=") + subtleStyle().Render(value)
 	}
-	return processLogMetaKeyStyle(key).Render(key) + subtleStyle().Render("=") + processLogMetaValueStyle(key).Render(value)
+	return processLogMetaKeyStyle(key).Render(displayKey) + subtleStyle().Render("=") + processLogMetaValueStyle(key).Render(value)
+}
+
+// compactMetaDisplayKey shortens verbose structured keys for compact process-log mode.
+func compactMetaDisplayKey(key string) string {
+	switch strings.TrimSpace(key) {
+	case "summary_provider_type":
+		return "summary_provider"
+	case "summary_model_requested", "summary_model_reported":
+		return "summary_model"
+	case "embedding_provider_type":
+		return "embedding_provider"
+	case "embedding_model_requested", "embedding_model_reported":
+		return "embedding_model"
+	case "provider_type":
+		return "provider"
+	case "model_requested", "model_reported":
+		return "model"
+	default:
+		return key
+	}
 }
 
 // isExpectedCompactGoplsShutdownNoise reports whether compact mode should de-emphasize a debug-only gopls shutdown line.
@@ -2141,6 +2202,15 @@ func compactArtifactLabel(fields map[string]string) string {
 func compactMetaValue(key string, value string) string {
 	key = strings.TrimSpace(key)
 	switch key {
+	case "estimated_cost_usd", "provider_reported_cost_usd", "reconciled_cost_usd":
+		if parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+			formatted := strconv.FormatFloat(parsed, 'f', 6, 64)
+			formatted = strings.TrimRight(strings.TrimRight(formatted, "0"), ".")
+			if formatted != "" {
+				return formatted
+			}
+		}
+		return value
 	case "source", "target":
 		return shortCompactScopedRefWithLimit(value, 44)
 	case "source_id", "artifact_id", "artifact_ref", "repo_id", "repo_label":
@@ -2151,6 +2221,12 @@ func compactMetaValue(key string, value string) string {
 		return shortCompactRunID(value)
 	case "commit":
 		return shortCompactValue(value, 8)
+	case "summary_provider_ref", "embedding_provider_ref", "provider_ref":
+		return shortCompactScope(value)
+	case "summary_model_requested", "summary_model_reported", "embedding_model_requested", "embedding_model_reported", "model_requested", "model_reported":
+		return shortCompactValue(value, 24)
+	case "summary_pricing_version", "embedding_pricing_version", "pricing_version":
+		return shortCompactValue(value, 20)
 	case "path", "endpoint":
 		return shortCompactPathValue(value, 24)
 	case "remote", "listen_addr":

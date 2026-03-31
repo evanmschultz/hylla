@@ -650,13 +650,26 @@ func (f *flakyEnricher) Summarize(ctx context.Context, req core.SummaryRequest) 
 		f.failCount--
 		return core.SummaryResult{}, fmt.Errorf("synthetic failure")
 	}
+	telemetry := core.LLMResponseTelemetry{
+		ProviderType:   "openai",
+		ProviderRef:    "openai/default",
+		ModelRequested: req.Model,
+		ModelReported:  req.Model,
+		Operation:      "completion",
+		Usage: core.UsageTotals{
+			InputTokens:  64,
+			OutputTokens: 16,
+			TotalTokens:  80,
+		},
+	}
 	if req.Schema != nil {
 		return core.SummaryResult{
-			Text:  `{"summary":"summary","docstring_accuracy":"not_applicable","docstring_completeness":"not_applicable","important_comments":[]}`,
-			Model: req.Model,
+			Text:      `{"summary":"summary","docstring_accuracy":"not_applicable","docstring_completeness":"not_applicable","important_comments":[]}`,
+			Model:     req.Model,
+			Telemetry: telemetry,
 		}, nil
 	}
-	return core.SummaryResult{Text: "summary", Model: req.Model}, nil
+	return core.SummaryResult{Text: "summary", Model: req.Model, Telemetry: telemetry}, nil
 }
 
 // Embed returns deterministic embeddings for each input.
@@ -666,7 +679,22 @@ func (f *flakyEnricher) Embed(ctx context.Context, req core.EmbeddingRequest) (c
 	for range req.Inputs {
 		vectors = append(vectors, []float32{0.1, 0.2, 0.3})
 	}
-	return core.EmbeddingResult{Vectors: vectors, Model: req.Model}, nil
+	return core.EmbeddingResult{
+		Vectors: vectors,
+		Model:   req.Model,
+		Telemetry: core.LLMResponseTelemetry{
+			ProviderType:   "openai",
+			ProviderRef:    "openai/default",
+			ModelRequested: req.Model,
+			ModelReported:  req.Model,
+			Operation:      "embedding",
+			Usage: core.UsageTotals{
+				InputTokens:         int64(len(req.Inputs) * 32),
+				TotalTokens:         int64(len(req.Inputs) * 32),
+				EstimatedInputCount: int64(len(req.Inputs)),
+			},
+		},
+	}, nil
 }
 
 // startDgraphEnrichment provisions a Dgraph container for integration tests, reusing when configured.

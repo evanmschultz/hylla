@@ -74,36 +74,36 @@ func (l *recordingLogger) countLevel(level string) int {
 	return count
 }
 
-// TestResolveRepoID_PrefersModulePath verifies module paths win over source-derived repo IDs.
-func TestResolveRepoID_PrefersModulePath(t *testing.T) {
+// TestResolveRepoID_PrefersCanonicalSourceID verifies GitHub-backed local ingests reuse the canonical source identity.
+func TestResolveRepoID_PrefersCanonicalSourceID(t *testing.T) {
 	t.Parallel()
 	repo := t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/module/repo\n\ngo 1.26\n"), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
-	got := resolveArtifactID(repo, "", "github.com/example/repo", &stubLogger{})
-	if got != "example.com/module/repo" {
-		t.Fatalf("resolveArtifactID() = %q, want %q", got, "example.com/module/repo")
+	got := resolveArtifactID(repo, repo, "", "github.com/example/repo", &stubLogger{})
+	if got != "github.com/example/repo" {
+		t.Fatalf("resolveArtifactID() = %q, want %q", got, "github.com/example/repo")
 	}
 }
 
-// TestResolveRepoID_RootlessGoWork_UsesSourceRepoID_LogsInfoNotWarn verifies expected rootless fallbacks are informational.
-func TestResolveRepoID_RootlessGoWork_UsesSourceRepoID_LogsInfoNotWarn(t *testing.T) {
+// TestResolveRepoID_RootlessGoWork_UsesSourceRepoIDWithoutFallbackLogs verifies canonical source ids bypass local fallback logging.
+func TestResolveRepoID_RootlessGoWork_UsesSourceRepoIDWithoutFallbackLogs(t *testing.T) {
 	t.Parallel()
 	repo := t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, "go.work"), []byte("go 1.26\n"), 0o600); err != nil {
 		t.Fatalf("write go.work: %v", err)
 	}
 	logger := &recordingLogger{}
-	got := resolveArtifactID(repo, "", "github.com/example/repo", logger)
+	got := resolveArtifactID(repo, repo, "", "github.com/example/repo", logger)
 	if got != "github.com/example/repo" {
 		t.Fatalf("resolveArtifactID() = %q, want %q", got, "github.com/example/repo")
 	}
 	if logger.countLevel("warn") != 0 {
 		t.Fatalf("expected no warn-level logs for rootless go.work fallback, got %#v", logger.entries)
 	}
-	if logger.countLevel("info") == 0 {
-		t.Fatalf("expected info-level fallback logs, got %#v", logger.entries)
+	if logger.countLevel("info") != 0 {
+		t.Fatalf("expected no info-level fallback logs when canonical source id is known, got %#v", logger.entries)
 	}
 }
 
@@ -115,7 +115,7 @@ func TestResolveRepoID_RootlessGoWork_DerivesPath_LogsInfoNotWarn(t *testing.T) 
 		t.Fatalf("write go.work: %v", err)
 	}
 	logger := &recordingLogger{}
-	got := resolveArtifactID(repo, "", "", logger)
+	got := resolveArtifactID(repo, repo, "", "", logger)
 	want := filepath.Base(repo)
 	if got != want {
 		t.Fatalf("resolveArtifactID() = %q, want %q", got, want)
@@ -128,20 +128,37 @@ func TestResolveRepoID_RootlessGoWork_DerivesPath_LogsInfoNotWarn(t *testing.T) 
 	}
 }
 
-// TestResolveRepoID_MalformedGoMod_StillWarns verifies malformed root go.mod files keep warning behavior.
-func TestResolveRepoID_MalformedGoMod_StillWarns(t *testing.T) {
+// TestResolveRepoID_MalformedGoMod_UsesCanonicalSourceWithoutWarn verifies malformed local go.mod files do not matter when source identity is already known.
+func TestResolveRepoID_MalformedGoMod_UsesCanonicalSourceWithoutWarn(t *testing.T) {
 	t.Parallel()
 	repo := t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("go 1.26\n"), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
 	logger := &recordingLogger{}
-	got := resolveArtifactID(repo, "", "github.com/example/repo", logger)
+	got := resolveArtifactID(repo, repo, "", "github.com/example/repo", logger)
 	if got != "github.com/example/repo" {
 		t.Fatalf("resolveArtifactID() = %q, want %q", got, "github.com/example/repo")
 	}
-	if logger.countLevel("warn") == 0 {
-		t.Fatalf("expected warn-level logs for malformed go.mod fallback, got %#v", logger.entries)
+	if logger.countLevel("warn") != 0 {
+		t.Fatalf("expected no warn-level fallback logs when canonical source id is known, got %#v", logger.entries)
+	}
+}
+
+// TestResolveRepoID_NestedModuleUsesCanonicalSourceSubpath verifies nested local modules remain distinguishable under the canonical source identity.
+func TestResolveRepoID_NestedModuleUsesCanonicalSourceSubpath(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	moduleRoot := filepath.Join(repo, "codec")
+	if err := os.MkdirAll(moduleRoot, 0o700); err != nil {
+		t.Fatalf("mkdir codec: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(moduleRoot, "go.mod"), []byte("module example.com/module/repo/codec\n\ngo 1.26\n"), 0o600); err != nil {
+		t.Fatalf("write nested go.mod: %v", err)
+	}
+	got := resolveArtifactID(moduleRoot, repo, "", "github.com/example/repo", &stubLogger{})
+	if got != "github.com/example/repo/codec" {
+		t.Fatalf("resolveArtifactID() = %q, want %q", got, "github.com/example/repo/codec")
 	}
 }
 

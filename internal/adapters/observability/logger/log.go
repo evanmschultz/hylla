@@ -155,6 +155,12 @@ func ProcessLogStyles() *log.Styles {
 		"artifact_ref",
 		"repo_id",
 		"repo_label",
+		"summary_provider_type",
+		"summary_provider_ref",
+		"embedding_provider_type",
+		"embedding_provider_ref",
+		"provider_type",
+		"provider_ref",
 	} {
 		styles.Keys[key] = lipgloss.NewStyle().Foreground(logColorScope).Bold(true)
 		styles.Values[key] = lipgloss.NewStyle().Foreground(logColorScope).Bold(true)
@@ -163,6 +169,18 @@ func ProcessLogStyles() *log.Styles {
 	for _, key := range []string{
 		"version",
 		"selected_ref",
+		"summary_model_requested",
+		"summary_model_reported",
+		"embedding_model_requested",
+		"embedding_model_reported",
+		"model_requested",
+		"model_reported",
+		"summary_pricing_mode",
+		"summary_pricing_version",
+		"embedding_pricing_mode",
+		"embedding_pricing_version",
+		"pricing_mode",
+		"pricing_version",
 	} {
 		styles.Keys[key] = lipgloss.NewStyle().Foreground(logColorRef).Bold(true)
 		styles.Values[key] = lipgloss.NewStyle().Foreground(logColorRef).Bold(true)
@@ -181,6 +199,30 @@ func ProcessLogStyles() *log.Styles {
 	for _, key := range []string{"snapshot", "ingest_snapshot", "node_type", "phase", "method", "rpc_method", "path", "status", "id", "pid"} {
 		styles.Keys[key] = lipgloss.NewStyle().Foreground(logColorDebug).Bold(true)
 		styles.Values[key] = lipgloss.NewStyle().Foreground(logColorDebug).Bold(true)
+	}
+	for _, key := range []string{
+		"summary_calls",
+		"embedding_calls",
+		"usage_input_tokens",
+		"usage_output_tokens",
+		"usage_total_tokens",
+		"usage_cache_read_tokens",
+		"usage_cache_write_tokens",
+		"usage_reasoning_tokens",
+	} {
+		styles.Keys[key] = lipgloss.NewStyle().Foreground(logColorDebug).Bold(true)
+		styles.Values[key] = lipgloss.NewStyle().Foreground(logColorDebug).Bold(true)
+	}
+	for _, key := range []string{
+		"estimated_cost_usd",
+		"provider_reported_cost_usd",
+		"reconciled_cost_usd",
+		"summary_cost_source",
+		"embedding_cost_source",
+		"cost_source",
+	} {
+		styles.Keys[key] = lipgloss.NewStyle().Foreground(logColorInfo).Bold(true)
+		styles.Values[key] = lipgloss.NewStyle().Foreground(logColorInfo).Bold(true)
 	}
 
 	for _, key := range []string{"finished", "completed"} {

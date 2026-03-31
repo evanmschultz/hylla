@@ -178,7 +178,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 			latestRelease = release
 		}
 	}
-	latestRelease, latestSemver, err := resolveSelectableLatestVersion(ctx, repoRoot, resolveSelectableArtifactID(repoRoot, args.ArtifactID), latestRelease)
+	latestRelease, latestSemver, err := resolveSelectableLatestVersion(ctx, repoRoot, resolveSelectableArtifactID(repoRoot, args.ArtifactID, source.ArtifactID), latestRelease)
 	if err != nil {
 		return err
 	}
@@ -228,7 +228,7 @@ func (s *mcpServer) runIngest(ctx context.Context, state *taskState, graph *grap
 	}
 	repoRoot = effectiveRepoRoot
 	sourceID := strings.TrimSpace(source.SourceID)
-	artifactID := resolveArtifactID(repoRoot, args.ArtifactID, sourceID, s.logger)
+	artifactID := resolveArtifactID(repoRoot, source.SourceRoot, args.ArtifactID, sourceID, s.logger)
 	identity := deriveArtifactIdentity(source, artifactID, repoRoot)
 	if checkoutTargetRef != "" {
 		if err := updateTempArtifactState(source.TempDir, source.State, artifactID, checkoutTargetRef, args.Commit); err != nil {

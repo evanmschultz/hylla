@@ -697,6 +697,99 @@ func TestCompactProcessLogLine_EmbeddingRunSummaryKeepsOutcomeCounts(t *testing.
 	}
 }
 
+// TestCompactProcessLogLine_EmbeddingRunSummaryIncludesCostMetadata verifies compact mode keeps the run-level cost and model summary visible.
+func TestCompactProcessLogLine_EmbeddingRunSummaryIncludesCostMetadata(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-31T20:17:06-07:00 INFO inspect-05: embedding run completed artifact_id=github.com/google/uuid artifact_ref=github.com/google/uuid@master run_id=inspect-20260331T201706Z ingest_snapshot=1 enrichment_targets=175 embedded=174 enrichment_reused=0 reembedded=0 skipped=1 embedding_provider_type=openai embedding_model_reported=text-embedding-3-small embedding_cost_source=computed estimated_cost_usd=0.0123 usage_total_tokens=4321`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"INFO",
+		"inspect-05",
+		"uuid",
+		"embedding run completed",
+		"embedding_provider=openai",
+		"embedding_model=text-embedding-3-small",
+		"embedding_cost_source=computed",
+		"estimated_cost_usd=0.0123",
+		"usage_total_tokens=4321",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+}
+
+// TestCompactProcessLogLine_EmbeddingRunSummaryPromotesCostMetadata verifies compact mode surfaces run-level cost and provider context.
+func TestCompactProcessLogLine_EmbeddingRunSummaryPromotesCostMetadata(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-31T20:17:06-07:00 INFO inspect-05: embedding run completed artifact_id=github.com/evanmschultz/hylla artifact_ref=github.com/evanmschultz/hylla@main run_id=inspect-20260331T031706Z ingest_snapshot=8 enrichment_targets=175 embedding_calls=19 estimated_cost_usd=0.00012764 provider_reported_cost_usd=0.00012001 usage_total_tokens=6382 embedding_provider_type=openai embedding_model_reported=text-embedding-3-small embedding_cost_source=computed pricing_version=2026-03-31`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"INFO",
+		"inspect-05",
+		"hylla",
+		"embedding run completed",
+		"embedding_calls=19",
+		"estimated_cost_usd=0.000128",
+		"provider_reported_cost_usd=0.00012",
+		"usage_total_tokens=6382",
+		"embedding_provider=openai",
+		"embedding_model=text-embedding-3-small",
+		"embedding_cost_source=computed",
+		"pricing_version=2026-03-31",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+}
+
+// TestCompactProcessLogLine_EnrichmentRunSummaryPromotesSummaryAndEmbeddingCostMetadata verifies compact mode surfaces both provider/model lanes for full enrichment runs.
+func TestCompactProcessLogLine_EnrichmentRunSummaryPromotesSummaryAndEmbeddingCostMetadata(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-31T20:17:06-07:00 INFO inspect-05: enrichment run completed artifact_id=github.com/google/uuid artifact_ref=github.com/google/uuid@master run_id=inspect-20260326T031706Z ingest_snapshot=1 enrichment_targets=175 summarized=140 enrichment_reused=20 degraded=15 summary_calls=140 embedding_calls=175 estimated_cost_usd=0.012345 provider_reported_cost_usd=0.011111 usage_total_tokens=24000 summary_provider_type=openrouter summary_model_reported=gpt-5.4-mini embedding_provider_type=openai embedding_model_reported=text-embedding-3-small summary_cost_source=provider_response embedding_cost_source=computed`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"enrichment run completed",
+		"summary_calls=140",
+		"embedding_calls=175",
+		"estimated_cost_usd=0.012345",
+		"provider_reported_cost_usd=0.011111",
+		"usage_total_tokens=24000",
+		"summary_provider=openrouter",
+		"summary_model=gpt-5.4-mini",
+		"embedding_provider=openai",
+		"embedding_model=text-embedding-3-small",
+		"summary_cost_source=provider_response",
+		"embedding_cost_source=computed",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+}
+
+// TestCompactProcessLogLine_EmbeddingRunSummaryKeepsProviderRefAndPricingMode verifies compact mode preserves provider provenance for embedding-only runs.
+func TestCompactProcessLogLine_EmbeddingRunSummaryKeepsProviderRefAndPricingMode(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-31T20:17:06-07:00 INFO inspect-05: embedding run completed artifact_id=github.com/evanmschultz/hylla artifact_ref=github.com/evanmschultz/hylla@main run_id=inspect-20260331T031706Z ingest_snapshot=8 enrichment_targets=175 embedding_calls=19 embedding_provider_type=openai embedding_provider_ref=openai/default embedding_model_reported=text-embedding-3-small embedding_cost_source=computed embedding_pricing_mode=catalog pricing_version=2026-03-31 estimated_cost_usd=0.00012764`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"embedding_provider=openai",
+		"embedding_provider_ref=openai/default",
+		"embedding_pricing_mode=catalog",
+		"pricing_version=2026-03-31",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+}
+
 // TestCompactProcessLogLine_StructuralScopeSummaryKeepsSplitCounts verifies compact mode preserves structural scope counts.
 func TestCompactProcessLogLine_StructuralScopeSummaryKeepsSplitCounts(t *testing.T) {
 	t.Parallel()
@@ -734,6 +827,50 @@ func TestCompactProcessLogLine_EnrichmentRunSummaryKeepsOutcomeCounts(t *testing
 		"summarized=140",
 		"enrichment_reused=20",
 		"degraded=15",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+}
+
+// TestCompactProcessLogLine_EnrichmentRunSummaryIncludesProviderMetadata verifies compact mode keeps summary and embedding provenance visible on run completion.
+func TestCompactProcessLogLine_EnrichmentRunSummaryIncludesProviderMetadata(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-31T20:17:06-07:00 INFO inspect-05: enrichment run completed artifact_id=github.com/google/uuid artifact_ref=github.com/google/uuid@master run_id=inspect-20260331T201706Z ingest_snapshot=1 enrichment_targets=175 summarized=140 enrichment_reused=20 degraded=15 summary_provider_type=openai summary_model_reported=gpt-4.1-mini summary_cost_source=provider_response embedding_provider_type=openai embedding_model_reported=text-embedding-3-small embedding_cost_source=computed estimated_cost_usd=0.0456 provider_reported_cost_usd=0.044 usage_total_tokens=9876`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"INFO",
+		"inspect-05",
+		"uuid",
+		"enrichment run completed",
+		"summary_provider=openai",
+		"summary_model=gpt-4.1-mini",
+		"summary_cost_source=provider_response",
+		"embedding_provider=openai",
+		"embedding_model=text-embedding-3-small",
+		"estimated_cost_usd=0.0456",
+		"provider_reported_cost_usd=0.044",
+		"usage_total_tokens=9876",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+}
+
+// TestCompactProcessLogLine_EnrichmentRunSummaryKeepsProviderRefsAndPricingModes verifies compact mode keeps summary and embedding provenance details beyond provider/model names.
+func TestCompactProcessLogLine_EnrichmentRunSummaryKeepsProviderRefsAndPricingModes(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-31T20:17:06-07:00 INFO inspect-05: enrichment run completed artifact_id=github.com/google/uuid artifact_ref=github.com/google/uuid@master run_id=inspect-20260331T201706Z ingest_snapshot=1 enrichment_targets=175 summarized=140 enrichment_reused=20 degraded=15 summary_provider_type=openai summary_provider_ref=openai/chat summary_model_reported=gpt-4.1-mini summary_cost_source=provider_response summary_pricing_mode=provider_response embedding_provider_type=openai embedding_provider_ref=openai/default embedding_model_reported=text-embedding-3-small embedding_cost_source=computed embedding_pricing_mode=catalog estimated_cost_usd=0.0456 provider_reported_cost_usd=0.044 usage_total_tokens=9876`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{
+		"summary_provider_ref=openai/chat",
+		"summary_pricing_mode=provider_response",
+		"embedding_provider_ref=openai/default",
+		"embedding_pricing_mode=catalog",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)

@@ -112,9 +112,23 @@ func processLogMetaKeyStyle(key string) lipgloss.Style {
 		return errorStyle()
 	case "run_id", "child_id", "commit":
 		return processLogKeyStyle(key)
-	case "source", "target":
+	case "source", "target",
+		"summary_provider_type", "summary_provider_ref",
+		"embedding_provider_type", "embedding_provider_ref",
+		"provider_type", "provider_ref":
 		return processLogKeyStyle(key)
-	case "method", "rpc_method", "path", "status", "phase", "snapshot", "ingest_snapshot", "tasks", "work_items", "pid", "id":
+	case "method", "rpc_method", "path", "status", "phase", "snapshot", "ingest_snapshot", "tasks", "work_items", "pid", "id",
+		"summary_calls", "embedding_calls",
+		"usage_input_tokens", "usage_output_tokens", "usage_total_tokens", "usage_cache_read_tokens", "usage_cache_write_tokens", "usage_reasoning_tokens":
+		return processLogKeyStyle(key)
+	case "summary_model_requested", "summary_model_reported",
+		"embedding_model_requested", "embedding_model_reported",
+		"model_requested", "model_reported",
+		"summary_pricing_mode", "summary_pricing_version",
+		"embedding_pricing_mode", "embedding_pricing_version",
+		"pricing_mode", "pricing_version",
+		"estimated_cost_usd", "provider_reported_cost_usd", "reconciled_cost_usd",
+		"summary_cost_source", "embedding_cost_source", "cost_source":
 		return processLogKeyStyle(key)
 	default:
 		return subtleStyle().Bold(true)
@@ -128,9 +142,22 @@ func processLogMetaValueStyle(key string) lipgloss.Style {
 		return errorStyle()
 	case "run_id", "child_id", "commit":
 		return processLogValueStyle(key)
-	case "source", "target":
+	case "source", "target",
+		"summary_provider_type", "summary_provider_ref",
+		"embedding_provider_type", "embedding_provider_ref",
+		"provider_type", "provider_ref":
 		return processLogValueStyle(key)
-	case "method", "rpc_method", "path", "status", "phase", "snapshot", "ingest_snapshot", "tasks", "work_items", "pid", "id":
+	case "method", "rpc_method", "path", "status", "phase", "snapshot", "ingest_snapshot", "tasks", "work_items", "pid", "id",
+		"summary_calls", "embedding_calls",
+		"usage_input_tokens", "usage_output_tokens", "usage_total_tokens", "usage_cache_read_tokens", "usage_cache_write_tokens", "usage_reasoning_tokens",
+		"summary_model_requested", "summary_model_reported",
+		"embedding_model_requested", "embedding_model_reported",
+		"model_requested", "model_reported",
+		"summary_pricing_mode", "summary_pricing_version",
+		"embedding_pricing_mode", "embedding_pricing_version",
+		"pricing_mode", "pricing_version",
+		"estimated_cost_usd", "provider_reported_cost_usd", "reconciled_cost_usd",
+		"summary_cost_source", "embedding_cost_source", "cost_source":
 		return processLogValueStyle(key)
 	default:
 		return subtleStyle()

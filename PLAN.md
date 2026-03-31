@@ -148,6 +148,10 @@ the work already completed on this branch.
   - confirm latest-run totals match the final ingest/update execution,
   - confirm lineage totals match the full tracked history from the reset
     forward,
+  - confirm local-path and remote-URL ingests converge on the same canonical
+    GitHub artifact identity when they refer to the same repo and branch,
+  - confirm nested local module ingests remain distinguishable by canonical
+    source-relative subpath instead of forking root repo lineages,
   - confirm MCP overview surfaces expose the same totals without raw DQL,
   - confirm the TUI shows the intended process/cost information,
   - confirm logs contain the expected latest-run cost summary.

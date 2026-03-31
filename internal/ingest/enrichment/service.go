@@ -235,8 +235,7 @@ func (s *Service) Run(ctx context.Context, req Request) (core.LLMRunReport, erro
 	if err != nil {
 		return budget.report(), err
 	}
-	s.logger.Info(
-		"enrichment run completed",
+	fields := []any{
 		"artifact_ref", req.ArtifactRef.String(),
 		"run_id", req.RunID,
 		"ingest_snapshot", req.VersionStart,
@@ -244,12 +243,21 @@ func (s *Service) Run(ctx context.Context, req Request) (core.LLMRunReport, erro
 		"summarized", counts.summarized,
 		"enrichment_reused", counts.reused,
 		"degraded", counts.degradedWrites,
+		"summary_calls", budget.totals.SummaryCalls,
+		"embedding_calls", budget.totals.EmbeddingCalls,
 		"estimated_cost_usd", budget.totals.Costs.EstimatedUSD,
 		"provider_reported_cost_usd", budget.totals.Costs.ProviderReportedUSD,
+		"reconciled_cost_usd", budget.totals.Costs.ReconciledUSD,
 		"usage_input_tokens", budget.totals.Usage.InputTokens,
 		"usage_output_tokens", budget.totals.Usage.OutputTokens,
 		"usage_total_tokens", budget.totals.Usage.TotalTokens,
-	)
+		"usage_cache_read_tokens", budget.totals.Usage.CacheReadTokens,
+		"usage_cache_write_tokens", budget.totals.Usage.CacheWriteTokens,
+		"usage_reasoning_tokens", budget.totals.Usage.ReasoningTokens,
+	}
+	fields = appendRunCompletionTelemetryFields(fields, "summary", budget.latestSummaryTelemetry)
+	fields = appendRunCompletionTelemetryFields(fields, "embedding", budget.latestEmbeddingTelemetry)
+	s.logger.Info("enrichment run completed", fields...)
 	return budget.report(), nil
 }
 
@@ -280,15 +288,17 @@ type workItem struct {
 
 // budgetState tracks summary and embedding budgets for a single run.
 type budgetState struct {
-	summaryCalls  int                  // summaryCalls tracks completed summary calls.
-	embedCalls    int                  // embedCalls tracks completed embedding calls.
-	embedInputs   int                  // embedInputs tracks total embedding inputs.
-	summaryLimit  int                  // summaryLimit caps summary calls when set.
-	embedLimit    int                  // embedLimit caps embedding calls when set.
-	embedInputMax int                  // embedInputMax caps total embedding inputs when set.
-	totals        core.RunCostTotals   // totals aggregates provider usage and cost for the run.
-	calls         []core.LLMCallRecord // calls captures successful provider calls observed during the run.
-	callSeq       int                  // callSeq produces stable per-run call keys.
+	summaryCalls             int                       // summaryCalls tracks completed summary calls.
+	embedCalls               int                       // embedCalls tracks completed embedding calls.
+	embedInputs              int                       // embedInputs tracks total embedding inputs.
+	summaryLimit             int                       // summaryLimit caps summary calls when set.
+	embedLimit               int                       // embedLimit caps embedding calls when set.
+	embedInputMax            int                       // embedInputMax caps total embedding inputs when set.
+	totals                   core.RunCostTotals        // totals aggregates provider usage and cost for the run.
+	calls                    []core.LLMCallRecord      // calls captures successful provider calls observed during the run.
+	callSeq                  int                       // callSeq produces stable per-run call keys.
+	latestSummaryTelemetry   core.LLMResponseTelemetry // latestSummaryTelemetry keeps the latest successful summary-call metadata for run-complete logs.
+	latestEmbeddingTelemetry core.LLMResponseTelemetry // latestEmbeddingTelemetry keeps the latest successful embedding-call metadata for run-complete logs.
 }
 
 // runOutcomeCounts tracks how one enrichment run finished across work items.
@@ -373,6 +383,7 @@ func (b *budgetState) recordSummaryCall(req Request, telemetry core.LLMResponseT
 		return
 	}
 	b.totals.AddSummaryCall(req.RunID, telemetry, now)
+	b.latestSummaryTelemetry = telemetry
 	b.recordCall(req, core.LLMOperationSummary, telemetry, nodeType, targetIDs, now)
 }
 
@@ -382,7 +393,38 @@ func (b *budgetState) recordEmbeddingCall(req Request, telemetry core.LLMRespons
 		return
 	}
 	b.totals.AddEmbeddingCall(req.RunID, telemetry, now)
+	b.latestEmbeddingTelemetry = telemetry
 	b.recordCall(req, core.LLMOperationEmbedding, telemetry, nodeType, targetIDs, now)
+}
+
+// appendRunCompletionTelemetryFields appends stable provider/model/pricing metadata for one run-complete log.
+func appendRunCompletionTelemetryFields(fields []any, prefix string, telemetry core.LLMResponseTelemetry) []any {
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" || !telemetry.HasData() {
+		return fields
+	}
+	if value := strings.TrimSpace(telemetry.ProviderType); value != "" {
+		fields = append(fields, prefix+"_provider_type", value)
+	}
+	if value := strings.TrimSpace(telemetry.ProviderRef); value != "" {
+		fields = append(fields, prefix+"_provider_ref", value)
+	}
+	if value := strings.TrimSpace(telemetry.ModelRequested); value != "" {
+		fields = append(fields, prefix+"_model_requested", value)
+	}
+	if value := strings.TrimSpace(telemetry.ModelReported); value != "" {
+		fields = append(fields, prefix+"_model_reported", value)
+	}
+	if telemetry.CostSource != "" {
+		fields = append(fields, prefix+"_cost_source", telemetry.CostSource)
+	}
+	if value := strings.TrimSpace(telemetry.PricingMode); value != "" {
+		fields = append(fields, prefix+"_pricing_mode", value)
+	}
+	if value := strings.TrimSpace(telemetry.PricingVersion); value != "" {
+		fields = append(fields, prefix+"_pricing_version", value)
+	}
+	return fields
 }
 
 // recordCall appends one successful provider call record to the run report.

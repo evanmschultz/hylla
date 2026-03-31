@@ -145,7 +145,7 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithDescription("Ingest a source snapshot into one artifact graph (structural or enrichment modes)."),
 		mcp.WithString("source_dir", mcp.Description("Local source path to ingest")),
 		mcp.WithString("source_url", mcp.Description("GitHub source URL to ingest (https://github.com/org/repo.git)")),
-		mcp.WithString("artifact_id", mcp.Description("Override artifact_id (default: module path)")),
+		mcp.WithString("artifact_id", mcp.Description("Override artifact_id (default: canonical source repo id when available)")),
 		mcp.WithString("branch", mcp.Description("Override git branch")),
 		mcp.WithString("commit", mcp.Description("Override git commit hash")),
 		mcp.WithString("ref", mcp.Description("Git ref to checkout (tag/branch/commit)")),

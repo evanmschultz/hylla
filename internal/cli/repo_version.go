@@ -19,10 +19,13 @@ type RepoVersionInfo struct {
 }
 
 // resolveSelectableArtifactID derives the artifact identity used for local version selection.
-func resolveSelectableArtifactID(repoRoot string, repoID string) string {
+func resolveSelectableArtifactID(repoRoot string, repoID string, detectedArtifactID string) string {
 	repoID = strings.TrimSpace(repoID)
 	if repoID != "" {
 		return repoID
+	}
+	if detectedArtifactID = strings.TrimSpace(detectedArtifactID); detectedArtifactID != "" {
+		return detectedArtifactID
 	}
 	modulePath, err := modulePathFromGoMod(strings.TrimSpace(repoRoot))
 	if err != nil {

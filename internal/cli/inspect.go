@@ -129,7 +129,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			latestRelease = release
 		}
 	}
-	latestRelease, latestSemver, err := resolveSelectableLatestVersion(ctx, repoRoot, resolveSelectableArtifactID(repoRoot, options.ArtifactID), latestRelease)
+	latestRelease, latestSemver, err := resolveSelectableLatestVersion(ctx, repoRoot, resolveSelectableArtifactID(repoRoot, options.ArtifactID, source.ArtifactID), latestRelease)
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	}
 	repoRoot = effectiveRepoRoot
 	sourceID := strings.TrimSpace(source.SourceID)
-	artifactID := resolveArtifactID(repoRoot, options.ArtifactID, sourceID, r.logger)
+	artifactID := resolveArtifactID(repoRoot, source.SourceRoot, options.ArtifactID, sourceID, r.logger)
 	identity := deriveArtifactIdentity(source, artifactID, repoRoot)
 	inspectLogger := r.logger
 	if inspectLogger != nil {
@@ -698,7 +698,7 @@ func parseInspectArgs(args []string) (inspectOptions, error) {
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&options.SourceDir, "source-dir", "", "Path to the source root (default: cwd)")
 	fs.StringVar(&options.SourceURL, "source-url", "", "GitHub source URL to ingest (https://github.com/org/repo.git)")
-	fs.StringVar(&options.ArtifactID, "artifact-id", "", "Artifact ID override (default: module path)")
+	fs.StringVar(&options.ArtifactID, "artifact-id", "", "Artifact ID override (default: canonical source repo id when available)")
 	fs.StringVar(&options.Branch, "branch", "", "Branch name override (default: git branch or main)")
 	fs.StringVar(&options.Commit, "commit", "", "Commit hash override (default: git HEAD)")
 	fs.StringVar(&options.Ref, "ref", "", "Git ref override (tag/branch/commit)")

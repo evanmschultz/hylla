@@ -231,8 +231,7 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) (core.LLMR
 		return budget.report(), err
 	}
 
-	s.logger.Info(
-		"embedding run completed",
+	fields := []any{
 		"artifact_ref", req.ArtifactRef.String(),
 		"run_id", req.RunID,
 		"ingest_snapshot", req.VersionStart,
@@ -241,12 +240,19 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) (core.LLMR
 		"enrichment_reused", reused,
 		"reembedded", reembedded,
 		"skipped", skipped,
+		"embedding_calls", budget.totals.EmbeddingCalls,
 		"estimated_cost_usd", budget.totals.Costs.EstimatedUSD,
 		"provider_reported_cost_usd", budget.totals.Costs.ProviderReportedUSD,
+		"reconciled_cost_usd", budget.totals.Costs.ReconciledUSD,
 		"usage_input_tokens", budget.totals.Usage.InputTokens,
 		"usage_output_tokens", budget.totals.Usage.OutputTokens,
 		"usage_total_tokens", budget.totals.Usage.TotalTokens,
-	)
+		"usage_cache_read_tokens", budget.totals.Usage.CacheReadTokens,
+		"usage_cache_write_tokens", budget.totals.Usage.CacheWriteTokens,
+		"usage_reasoning_tokens", budget.totals.Usage.ReasoningTokens,
+	}
+	fields = appendRunCompletionTelemetryFields(fields, "embedding", budget.latestEmbeddingTelemetry)
+	s.logger.Info("embedding run completed", fields...)
 	return budget.report(), nil
 }
 
@@ -333,12 +339,18 @@ func (s *Service) buildEmbeddingsOnlyUpdate(ctx context.Context, req Request, in
 		docIndex = len(parts)
 		parts = append(parts, docstring)
 	}
+	recordedCalls := budget.totals.EmbeddingCalls
 	result, err := s.embedWithRetry(ctx, req, parts, budget, []any{
 		"node_type", input.NodeType,
 		"node_id", input.ID,
 	}, input.NodeType, []string{input.ID})
 	if err != nil {
 		return core.EnrichmentUpdate{}, err
+	}
+	if result.Telemetry.HasData() && budget.totals.EmbeddingCalls == recordedCalls {
+		recordedAt := time.Now().UTC()
+		budget.recordEmbeddingCall(req, result.Telemetry, input.NodeType, []string{input.ID}, recordedAt)
+		s.logLLMCall(req, core.LLMOperationEmbedding, result.Telemetry, input.NodeType, []string{input.ID}, recordedAt)
 	}
 	docstringAccuracy := core.DocstringAccuracyUnknown
 	docstringCompleteness := core.DocstringCompletenessUnknown

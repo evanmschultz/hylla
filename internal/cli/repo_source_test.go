@@ -210,6 +210,13 @@ func TestResolveRepoSource_RepoDirGitHubOrigin(t *testing.T) {
 	if source.RepoRoot != root {
 		t.Fatalf("expected repo root %q, got %q", root, source.RepoRoot)
 	}
+	wantRoot, err := canonicalLocalPath(root)
+	if err != nil {
+		t.Fatalf("canonicalLocalPath(root): %v", err)
+	}
+	if source.SourceRoot != wantRoot {
+		t.Fatalf("expected source root %q, got %q", wantRoot, source.SourceRoot)
+	}
 	if source.SourceID != "github.com/charmbracelet/fang" {
 		t.Fatalf("source id = %q", source.SourceID)
 	}
@@ -217,6 +224,37 @@ func TestResolveRepoSource_RepoDirGitHubOrigin(t *testing.T) {
 		t.Fatalf("source url = %q", source.SourceURL)
 	}
 	if source.ArtifactID != "github.com/charmbracelet/fang" {
+		t.Fatalf("artifact id = %q", source.ArtifactID)
+	}
+}
+
+// TestResolveRepoSource_NestedModuleGitHubOriginCanonicalizesArtifactID verifies local nested modules derive source-root-relative artifact ids from the detected GitHub remote.
+func TestResolveRepoSource_NestedModuleGitHubOriginCanonicalizesArtifactID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initNestedModuleGitRepo(t)
+	if _, err := runGit(ctx, repo, "remote", "add", "origin", "https://github.com/charmbracelet/fang.git"); err != nil {
+		t.Fatalf("git remote add origin: %v", err)
+	}
+	moduleRoot := filepath.Join(repo, "codec")
+	source, err := resolveRepoSource(repoSourceOptions{SourceDir: moduleRoot, Ctx: ctx})
+	if err != nil {
+		t.Fatalf("resolveRepoSource: %v", err)
+	}
+	if source.RepoRoot != moduleRoot {
+		t.Fatalf("repo root = %q, want %q", source.RepoRoot, moduleRoot)
+	}
+	wantRoot, err := canonicalLocalPath(repo)
+	if err != nil {
+		t.Fatalf("canonicalLocalPath(repo): %v", err)
+	}
+	if source.SourceRoot != wantRoot {
+		t.Fatalf("source root = %q, want %q", source.SourceRoot, wantRoot)
+	}
+	if source.SourceID != "github.com/charmbracelet/fang" {
+		t.Fatalf("source id = %q", source.SourceID)
+	}
+	if source.ArtifactID != "github.com/charmbracelet/fang/codec" {
 		t.Fatalf("artifact id = %q", source.ArtifactID)
 	}
 }

@@ -131,8 +131,20 @@ func TestResolveSelectableArtifactID_FallsBackToLocalModule(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(moduleRoot, "go.mod"), []byte("module github.com/acme/project/codec\n\ngo 1.26.0\n"), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
-	if got := resolveSelectableArtifactID(moduleRoot, ""); got != "github.com/acme/project/codec" {
+	if got := resolveSelectableArtifactID(moduleRoot, "", ""); got != "github.com/acme/project/codec" {
 		t.Fatalf("resolveSelectableArtifactID() = %q, want %q", got, "github.com/acme/project/codec")
+	}
+}
+
+// TestResolveSelectableArtifactID_PrefersDetectedCanonicalID verifies GitHub-backed local ingests use the detected canonical source identity.
+func TestResolveSelectableArtifactID_PrefersDetectedCanonicalID(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module github.com/old-owner/project\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if got := resolveSelectableArtifactID(repo, "", "github.com/acme/project"); got != "github.com/acme/project" {
+		t.Fatalf("resolveSelectableArtifactID() = %q, want %q", got, "github.com/acme/project")
 	}
 }
 
@@ -504,7 +516,7 @@ func TestResolveSelectableLatestVersion_LocalNestedModuleFallback(t *testing.T) 
 		t.Fatalf("git tag codec/v0.2.0: %v", err)
 	}
 	codecRoot := filepath.Join(repo, "codec")
-	latestRelease, latestSemver, err := resolveSelectableLatestVersion(context.Background(), codecRoot, resolveSelectableArtifactID(codecRoot, ""), "v0.1.0")
+	latestRelease, latestSemver, err := resolveSelectableLatestVersion(context.Background(), codecRoot, resolveSelectableArtifactID(codecRoot, "", ""), "v0.1.0")
 	if err != nil {
 		t.Fatalf("resolveSelectableLatestVersion: %v", err)
 	}

@@ -25,18 +25,56 @@ type artifactIdentity struct {
 	Language        core.Language     // Language identifies the primary source language.
 }
 
-// deriveArtifactIdentity resolves source/artifact taxonomy for one ingest run.
-func deriveArtifactIdentity(source repoSource, artifactID string, artifactRoot string) artifactIdentity {
-	sourceRoot := strings.TrimSpace(source.RepoRoot)
+// deriveArtifactSubpath resolves the artifact root relative to the detected source root.
+func deriveArtifactSubpath(sourceRoot string, artifactRoot string) string {
+	sourceRoot = strings.TrimSpace(sourceRoot)
 	if sourceRoot == "" {
 		sourceRoot = strings.TrimSpace(artifactRoot)
 	}
-	if absRoot, err := filepath.Abs(sourceRoot); err == nil && absRoot != "" {
+	if canonicalRoot, err := canonicalLocalPath(sourceRoot); err == nil && canonicalRoot != "" {
+		sourceRoot = canonicalRoot
+	} else if absRoot, err := filepath.Abs(sourceRoot); err == nil && absRoot != "" {
 		sourceRoot = absRoot
 	}
 	artifactRoot = strings.TrimSpace(artifactRoot)
-	if absRoot, err := filepath.Abs(artifactRoot); err == nil && absRoot != "" {
+	if canonicalRoot, err := canonicalLocalPath(artifactRoot); err == nil && canonicalRoot != "" {
+		artifactRoot = canonicalRoot
+	} else if absRoot, err := filepath.Abs(artifactRoot); err == nil && absRoot != "" {
 		artifactRoot = absRoot
+	}
+	subpath := "."
+	if sourceRoot != "" && artifactRoot != "" {
+		if rel, err := filepath.Rel(sourceRoot, artifactRoot); err == nil {
+			rel = filepath.Clean(strings.TrimSpace(rel))
+			if rel != "" && rel != "." {
+				return filepath.ToSlash(rel)
+			}
+		}
+	}
+	return subpath
+}
+
+// canonicalArtifactIDFromSource resolves one source-root-relative artifact id from a stable source identity.
+func canonicalArtifactIDFromSource(artifactRoot string, sourceRoot string, sourceID string) string {
+	sourceID = strings.TrimSpace(sourceID)
+	if sourceID == "" {
+		return ""
+	}
+	subpath := deriveArtifactSubpath(sourceRoot, artifactRoot)
+	if subpath != "." {
+		return strings.Trim(sourceID+"/"+strings.TrimPrefix(strings.TrimSpace(subpath), "/"), "/")
+	}
+	return sourceID
+}
+
+// deriveArtifactIdentity resolves source/artifact taxonomy for one ingest run.
+func deriveArtifactIdentity(source repoSource, artifactID string, artifactRoot string) artifactIdentity {
+	sourceRoot := strings.TrimSpace(source.SourceRoot)
+	if sourceRoot == "" {
+		sourceRoot = strings.TrimSpace(source.RepoRoot)
+	}
+	if sourceRoot == "" {
+		sourceRoot = strings.TrimSpace(artifactRoot)
 	}
 	sourceID := strings.TrimSpace(source.SourceID)
 	sourceKind := core.SourceKindLocalDir
@@ -56,22 +94,13 @@ func deriveArtifactIdentity(source repoSource, artifactID string, artifactRoot s
 	if sourceID == "" {
 		sourceID = sourceRoot
 	}
-	subpath := "."
-	if sourceRoot != "" && artifactRoot != "" {
-		if rel, err := filepath.Rel(sourceRoot, artifactRoot); err == nil {
-			rel = filepath.Clean(strings.TrimSpace(rel))
-			if rel != "" && rel != "." {
-				subpath = filepath.ToSlash(rel)
-			}
-		}
-	}
 	return artifactIdentity{
 		SourceID:        sourceID,
 		SourceKind:      sourceKind,
 		SourceURL:       sourceURL,
 		ArtifactID:      strings.TrimSpace(artifactID),
 		ArtifactKind:    core.ArtifactKindGoModule,
-		ArtifactSubpath: subpath,
+		ArtifactSubpath: deriveArtifactSubpath(sourceRoot, artifactRoot),
 		Language:        core.LanguageGo,
 	}
 }
@@ -94,9 +123,12 @@ func gitHubRepoFromArtifactID(artifactID string) (gitHubRepo, bool) {
 }
 
 // resolveArtifactID resolves a stable artifact identifier for ingest lineage keys.
-func resolveArtifactID(repoRoot string, explicitArtifactID string, sourceID string, logger ports.Logger) string {
+func resolveArtifactID(repoRoot string, sourceRoot string, explicitArtifactID string, sourceID string, logger ports.Logger) string {
 	if artifactID := strings.TrimSpace(explicitArtifactID); artifactID != "" {
 		return artifactID
+	}
+	if sourceID := strings.TrimSpace(sourceID); sourceID != "" {
+		return canonicalArtifactIDFromSource(repoRoot, sourceRoot, sourceID)
 	}
 	modulePath, err := modulePathFromGoMod(repoRoot)
 	rootlessGoWork := err != nil && errors.Is(err, os.ErrNotExist) && hasRootGoWork(repoRoot)
@@ -109,9 +141,6 @@ func resolveArtifactID(repoRoot string, explicitArtifactID string, sourceID stri
 		} else {
 			logger.Warn("module path unavailable; falling back to source/path artifact id", "err", err, "repo_root", repoRoot)
 		}
-	}
-	if sourceID := strings.TrimSpace(sourceID); sourceID != "" {
-		return sourceID
 	}
 	artifactID := filepath.Base(repoRoot)
 	if logger != nil {

@@ -23,7 +23,8 @@ const (
 
 // repoSource captures the resolved source location plus derived artifact details.
 type repoSource struct {
-	RepoRoot   string           // RepoRoot is the absolute path to the cloned/opened source root.
+	RepoRoot   string           // RepoRoot is the absolute path to the selected artifact root.
+	SourceRoot string           // SourceRoot is the absolute path to the canonical source repo root.
 	SourceURL  string           // SourceURL is the GitHub repo URL when cloning.
 	SourceID   string           // SourceID is the stable source container identifier when known.
 	ArtifactID string           // ArtifactID is the derived artifact identifier when known.
@@ -57,11 +58,14 @@ func resolveRepoSource(options repoSourceOptions) (repoSource, error) {
 		if err != nil {
 			return repoSource{}, err
 		}
-		source := repoSource{RepoRoot: repoRoot}
+		source := repoSource{RepoRoot: repoRoot, SourceRoot: repoRoot}
+		if gitRoot, _, err := resolveLocalCloneRoot(ctx, repoRoot); err == nil && strings.TrimSpace(gitRoot) != "" {
+			source.SourceRoot = gitRoot
+		}
 		if repo, ok := detectGitHubRepoSource(ctx, repoRoot); ok {
 			source.SourceURL = repo.CloneURL
 			source.SourceID = repo.SourceID
-			source.ArtifactID = repo.SourceID
+			source.ArtifactID = canonicalArtifactIDFromSource(repoRoot, source.SourceRoot, repo.SourceID)
 			source.Owner = repo.Owner
 			source.Name = repo.Name
 		}
@@ -106,6 +110,7 @@ func resolveRepoSource(options repoSourceOptions) (repoSource, error) {
 	}
 	return repoSource{
 		RepoRoot:   repoRoot,
+		SourceRoot: repoRoot,
 		SourceURL:  repo.CloneURL,
 		SourceID:   repo.SourceID,
 		ArtifactID: state.ArtifactID,
@@ -222,9 +227,13 @@ func materializeLocalSourceTarget(
 	if err != nil {
 		return source, "", err
 	}
+	source.SourceRoot = checkoutRoot
 	source.RepoRoot = checkoutRoot
 	if repoSubpath != "." {
 		source.RepoRoot = filepath.Join(checkoutRoot, filepath.FromSlash(repoSubpath))
+	}
+	if strings.TrimSpace(source.SourceID) != "" {
+		source.ArtifactID = canonicalArtifactIDFromSource(source.RepoRoot, source.SourceRoot, source.SourceID)
 	}
 	source.Cleanup = joinSourceCleanup(source.Cleanup, cleanup)
 	return source, targetCommit, nil
