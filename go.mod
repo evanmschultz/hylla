@@ -19,7 +19,7 @@ require (
 	github.com/charmbracelet/x/exp/golden v0.0.0-20260323091123-df7b1bcffcca
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/dgraph-io/dgo/v250 v250.0.0
-	github.com/evanmschultz/laslig v0.2.1
+	github.com/evanmschultz/laslig v0.2.2
 	github.com/go-git/go-git/v5 v5.16.5
 	github.com/magefile/mage v1.17.0
 	github.com/mark3labs/mcp-go v0.44.0
