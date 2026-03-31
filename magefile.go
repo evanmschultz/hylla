@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/evanmschultz/laslig"
@@ -77,8 +78,8 @@ const (
 	uiVHSRunEnv = "HYLLA_TUI_VHS_RUN"
 	// uiVHSDirEnv is the env var that overrides the UI VHS artifact directory.
 	uiVHSDirEnv = "HYLLA_TUI_VHS_ARTIFACT_DIR"
-	// firstTestEventUpdateDelay bounds how long the test spinner waits before refreshing its text.
-	firstTestEventUpdateDelay = 1200 * time.Millisecond
+	// firstVisibleOutputUpdateDelay bounds how long output-handoff spinners wait before refreshing their text.
+	firstVisibleOutputUpdateDelay = 1200 * time.Millisecond
 )
 
 var (
@@ -162,28 +163,66 @@ func Build() error {
 // Run starts local Dgraph when needed and launches Hylla with normal logging.
 func Run() error {
 	printer := newPrinter()
+	if err := printer.Section("Run"); err != nil {
+		return fmt.Errorf("render run section: %w", err)
+	}
 	if err := ensureDevDgraph(printer); err != nil {
 		return err
+	}
+	if err := printer.StatusLine(laslig.StatusLine{
+		Level:  laslig.NoticeInfoLevel,
+		Text:   "Launching Hylla CLI",
+		Detail: "normal logging",
+	}); err != nil {
+		return fmt.Errorf("write run launch status: %w", err)
 	}
 	args := []string{"run", "./cmd/hylla"}
 	if config := resolvedConfigPath(false); config != "" {
 		args = append(args, "--config", config)
 	}
-	return run("go", args...)
+	return runStreamingEnv(
+		printer,
+		nil,
+		"Waiting for Hylla CLI output",
+		"Still waiting for Hylla CLI output",
+		"Hylla CLI output detected",
+		"Hylla CLI exited without streamed output",
+		"go",
+		args...,
+	)
 }
 
 // Dev starts local Dgraph when needed and launches Hylla with debug logging.
 func Dev() error {
 	printer := newPrinter()
+	if err := printer.Section("Dev"); err != nil {
+		return fmt.Errorf("render dev section: %w", err)
+	}
 	if err := ensureDevDgraph(printer); err != nil {
 		return err
+	}
+	if err := printer.StatusLine(laslig.StatusLine{
+		Level:  laslig.NoticeInfoLevel,
+		Text:   "Launching Hylla CLI",
+		Detail: "debug logging",
+	}); err != nil {
+		return fmt.Errorf("write dev launch status: %w", err)
 	}
 	args := []string{"run", "./cmd/hylla"}
 	if config := resolvedConfigPath(false); config != "" {
 		args = append(args, "--config", config)
 	}
 	args = append(args, "--log-level", "debug")
-	return run("go", args...)
+	return runStreamingEnv(
+		printer,
+		nil,
+		"Waiting for Hylla CLI output",
+		"Still waiting for Hylla CLI output",
+		"Hylla CLI output detected",
+		"Hylla CLI exited without streamed output",
+		"go",
+		args...,
+	)
 }
 
 // Check runs the deterministic tracked verification lane.
@@ -243,7 +282,16 @@ func CheckLive() error {
 	if err := printer.Section("Live LLM"); err != nil {
 		return fmt.Errorf("render live section: %w", err)
 	}
-	if err := runHylla(session.Env(), config, "llm-config"); err != nil {
+	if err := runHyllaStreamed(
+		printer,
+		session.Env(),
+		config,
+		"Waiting for llm-config output",
+		"Still waiting for llm-config output",
+		"llm-config output detected",
+		"llm-config completed without streamed output",
+		"llm-config",
+	); err != nil {
 		return err
 	}
 	pattern := liveTestPattern(scope)
@@ -279,17 +327,29 @@ func Inspect() error {
 	defer func() {
 		_ = session.Cleanup()
 	}()
+	if err := printer.Section("Inspect"); err != nil {
+		return fmt.Errorf("render inspect section: %w", err)
+	}
 
 	mode := strings.TrimSpace(os.Getenv(inspectModeEnv))
 	if mode == "" {
 		mode = "full_enrichment"
 	}
-	sourceDir := filepath.Join(fixtureDir, defaultInspectFixture)
+	sourceDir := filepath.Join(session.fixtureRoot, defaultInspectFixture)
 	args := []string{"inspect", "--source-dir", sourceDir, "--dgraph-start", "--enrichment-mode", mode}
 	if provider := strings.TrimSpace(os.Getenv(summaryProviderEnv)); provider != "" {
 		args = append(args, "--summary-provider", provider)
 	}
-	return runHylla(session.Env(), config, args...)
+	return runHyllaStreamed(
+		printer,
+		session.Env(),
+		config,
+		"Waiting for inspect output",
+		"Still waiting for inspect output",
+		"Inspect output detected",
+		"Inspect completed without streamed output",
+		args...,
+	)
 }
 
 // Golden runs deterministic TUI golden coverage and updates snapshots when requested via env.
@@ -307,6 +367,10 @@ func (UI) Golden() error {
 
 // VHS runs TUI VHS scenarios into the configured artifact directory.
 func (UI) VHS() error {
+	printer := newPrinter()
+	if err := printer.Section("UI VHS"); err != nil {
+		return fmt.Errorf("render UI VHS section: %w", err)
+	}
 	dir := strings.TrimSpace(os.Getenv(uiVHSDirEnv))
 	if dir == "" {
 		dir = defaultVHSArtifactDir
@@ -318,10 +382,24 @@ func (UI) VHS() error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create VHS artifact dir: %w", err)
 	}
-	return runEnv([]string{
-		"HYLLA_TUI_VHS=1",
-		uiVHSDirEnv + "=" + dir,
-	}, "go", "test", "./internal/cli/tui", "-run", runPattern, "-count=1", "-v")
+	return runStreamingEnv(
+		printer,
+		[]string{
+			"HYLLA_TUI_VHS=1",
+			uiVHSDirEnv + "=" + dir,
+		},
+		"Waiting for VHS test output",
+		"Still waiting for VHS test output",
+		"VHS output detected",
+		"VHS run completed without streamed output",
+		"go",
+		"test",
+		"./internal/cli/tui",
+		"-run",
+		runPattern,
+		"-count=1",
+		"-v",
+	)
 }
 
 // testSession captures temporary fixture lifecycle state for one Mage verification lane.
@@ -703,7 +781,7 @@ func runGoTestJSON(printer *laslig.Printer, options goTestOptions) error {
 	}
 	stopUpdate := make(chan struct{})
 	go func() {
-		timer := time.NewTimer(firstTestEventUpdateDelay)
+		timer := time.NewTimer(firstVisibleOutputUpdateDelay)
 		defer timer.Stop()
 		select {
 		case <-timer.C:
@@ -1119,14 +1197,14 @@ func goFiles(root string) ([]string, error) {
 	return files, nil
 }
 
-// runHylla executes one go run ./cmd/hylla command with optional config injection.
-func runHylla(env []string, config string, args ...string) error {
+// runHyllaStreamed executes one go run ./cmd/hylla command with spinner-backed handoff until the CLI starts writing output.
+func runHyllaStreamed(printer *laslig.Printer, env []string, config string, startText string, updateText string, handoffText string, quietSuccessText string, args ...string) error {
 	goArgs := []string{"run", "./cmd/hylla"}
 	if strings.TrimSpace(config) != "" {
 		goArgs = append(goArgs, "--config", config)
 	}
 	goArgs = append(goArgs, args...)
-	return runEnv(env, "go", goArgs...)
+	return runStreamingEnv(printer, env, startText, updateText, handoffText, quietSuccessText, "go", goArgs...)
 }
 
 // output runs one command and returns its stdout as a string.
@@ -1164,24 +1242,6 @@ func outputQuietSpinnerEnv(printer *laslig.Printer, extraEnv []string, startText
 	return string(data), nil
 }
 
-// run executes one command while wiring stdio directly to the current process.
-func run(name string, args ...string) error {
-	return runEnv(nil, name, args...)
-}
-
-// runEnv executes one command with additional env overrides while wiring stdio directly to the current process.
-func runEnv(extraEnv []string, name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	cmd.Env = append(os.Environ(), extraEnv...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Stdin = os.Stdin
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
-	}
-	return nil
-}
-
 // runQuietEnv executes one command quietly and only prints captured output when it fails.
 func runQuietEnv(extraEnv []string, name string, args ...string) error {
 	cmd := exec.Command(name, args...)
@@ -1192,6 +1252,110 @@ func runQuietEnv(extraEnv []string, name string, args ...string) error {
 		if message != "" {
 			return fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, message)
 		}
+		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+// streamedChunk carries one best-effort chunk of command output to the terminal handoff loop.
+type streamedChunk struct {
+	data   []byte
+	stderr bool
+	err    error
+	eof    bool
+}
+
+// runStreamingEnv starts one command with spinner-backed quiet-wait reporting, then hands the terminal to live output on the first observed bytes.
+func runStreamingEnv(printer *laslig.Printer, extraEnv []string, startText string, updateText string, handoffText string, quietSuccessText string, name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Stdin = os.Stdin
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("create stdout pipe for %s %s: %w", name, strings.Join(args, " "), err)
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return fmt.Errorf("create stderr pipe for %s %s: %w", name, strings.Join(args, " "), err)
+	}
+
+	spin := printer.NewSpinner()
+	if err := spin.Start(startText); err != nil {
+		return fmt.Errorf("start spinner for %s %s: %w", name, strings.Join(args, " "), err)
+	}
+
+	stopUpdate := make(chan struct{})
+	var stopUpdateOnce sync.Once
+	stopSpinnerUpdate := func() {
+		stopUpdateOnce.Do(func() {
+			close(stopUpdate)
+		})
+	}
+	go func() {
+		timer := time.NewTimer(firstVisibleOutputUpdateDelay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			if strings.TrimSpace(updateText) != "" {
+				_ = spin.Update(updateText)
+			}
+		case <-stopUpdate:
+		}
+	}()
+
+	if err := cmd.Start(); err != nil {
+		stopSpinnerUpdate()
+		_ = spin.Stop(fmt.Sprintf("%s failed to start", startText), laslig.NoticeErrorLevel)
+		return fmt.Errorf("start %s %s: %w", name, strings.Join(args, " "), err)
+	}
+
+	chunks := make(chan streamedChunk, 16)
+	go relayStream(stdout, false, chunks)
+	go relayStream(stderr, true, chunks)
+
+	openStreams := 2
+	streamDetected := false
+	for openStreams > 0 {
+		chunk := <-chunks
+		if chunk.err != nil {
+			stopSpinnerUpdate()
+			_ = spin.Stop(fmt.Sprintf("%s failed", startText), laslig.NoticeErrorLevel)
+			_ = cmd.Wait()
+			return fmt.Errorf("stream %s %s: %w", name, strings.Join(args, " "), chunk.err)
+		}
+		if chunk.eof {
+			openStreams--
+			continue
+		}
+		if len(chunk.data) == 0 {
+			continue
+		}
+		if !streamDetected {
+			streamDetected = true
+			stopSpinnerUpdate()
+			if err := spin.Stop(handoffText, laslig.NoticeSuccessLevel); err != nil {
+				return fmt.Errorf("stop spinner for %s %s: %w", name, strings.Join(args, " "), err)
+			}
+		}
+		target := io.Writer(os.Stdout)
+		if chunk.stderr {
+			target = os.Stderr
+		}
+		if _, err := target.Write(chunk.data); err != nil {
+			_ = cmd.Wait()
+			return fmt.Errorf("write streamed output for %s %s: %w", name, strings.Join(args, " "), err)
+		}
+	}
+
+	stopSpinnerUpdate()
+	if !streamDetected {
+		if err := spin.Stop(quietSuccessText, laslig.NoticeSuccessLevel); err != nil {
+			return fmt.Errorf("stop quiet spinner for %s %s: %w", name, strings.Join(args, " "), err)
+		}
+	}
+
+	if err := cmd.Wait(); err != nil {
 		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
 	}
 	return nil
@@ -1219,6 +1383,27 @@ func runQuietSpinnerEnv(printer *laslig.Printer, extraEnv []string, startText st
 		return fmt.Errorf("stop spinner for %s %s: %w", name, strings.Join(args, " "), err)
 	}
 	return nil
+}
+
+// relayStream forwards one command stream to the handoff loop without assuming line-oriented output.
+func relayStream(source io.ReadCloser, stderr bool, chunks chan<- streamedChunk) {
+	defer source.Close()
+	buffer := make([]byte, 4096)
+	for {
+		n, err := source.Read(buffer)
+		if n > 0 {
+			chunk := append([]byte(nil), buffer[:n]...)
+			chunks <- streamedChunk{data: chunk, stderr: stderr}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				chunks <- streamedChunk{stderr: stderr, eof: true}
+				return
+			}
+			chunks <- streamedChunk{stderr: stderr, err: err}
+			return
+		}
+	}
 }
 
 // isTruthy reports whether one env value should be treated as enabled.
