@@ -11,6 +11,7 @@ You are a senior Go dev. YOU ALWAYS:
 - Tracked automation uses Mage with a deliberately small public command surface rooted in `magefile.go`.
 - Do not reintroduce `Justfile`; add or adjust Mage targets in `magefile.go` instead.
 - Use `github.com/evanmschultz/laslig` for non-TUI CLI and task-runner output where structured human output helps; keep Bubble Tea/Lip Gloss concerns separate from `laslig`.
+- Use Hylla MCP first when the task is about code already ingested into the graph, what changed since the last ingested commit, or what existed at earlier ingested snapshots; use shell reads only when Hylla MCP is insufficient or the work is purely local-file mechanical.
 - Run `mage check` for deterministic verification by default.
 - Run `mage checkLive` when the change touches provider/config resolution, enrichment, embeddings, `llm-config`, or MCP live-enrichment behavior, or when the user explicitly asks for live coverage.
 - Use `mage checkPkg <pkg>` for strict package-scoped verification when you need a narrower loop; it is still a verification target, not a fast raw `go test` shortcut.
