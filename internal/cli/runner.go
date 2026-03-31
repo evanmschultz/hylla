@@ -40,6 +40,10 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 	if r == nil {
 		return fmt.Errorf("runner is nil")
 	}
+	args = NormalizeHelpArgs(args)
+	if IsHelpOnlyInvocation(args) {
+		return r.executeCommand(ctx, args)
+	}
 	if r.logger != nil {
 		r.logger.Debug("runner invocation", "args", args)
 	}
@@ -56,14 +60,7 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		}
 		return err
 	}
-	command := r.rootCommand(ctx)
-	command.SetArgs(args)
-	if err := fang.Execute(
-		ctx,
-		command,
-		fang.WithNotifySignal(os.Interrupt),
-		fang.WithErrorHandler(hyllaErrorHandler),
-	); err != nil {
+	if err := r.executeCommand(ctx, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
@@ -76,4 +73,16 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		r.logger.Debug("runner command completed", "args", args)
 	}
 	return nil
+}
+
+// executeCommand runs one Cobra/Fang command tree without adding lifecycle logging around it.
+func (r *Runner) executeCommand(ctx context.Context, args []string) error {
+	command := r.rootCommand(ctx)
+	command.SetArgs(args)
+	return fang.Execute(
+		ctx,
+		command,
+		fang.WithNotifySignal(os.Interrupt),
+		fang.WithErrorHandler(hyllaErrorHandler),
+	)
 }

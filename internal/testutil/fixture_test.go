@@ -255,10 +255,7 @@ func TestDiscoverFixtureModulePaths_MissingRepo_ReturnsError(t *testing.T) {
 func TestRepoRoot_FromNestedDirectory_ReturnsNearestHyllaRoot(t *testing.T) {
 	root := t.TempDir()
 	writeFixtureGoMod(t, filepath.Join(root, "go.mod"), "example.com/test")
-	if err := os.MkdirAll(filepath.Join(root, "magefiles"), 0o755); err != nil {
-		t.Fatalf("mkdir magefiles: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "magefiles", "magefile.go"), []byte("//go:build mage\n\npackage main\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "magefile.go"), []byte("//go:build mage\n\npackage main\n"), 0o644); err != nil {
 		t.Fatalf("write magefile: %v", err)
 	}
 	nested := filepath.Join(root, "nested", "deeper")
@@ -348,6 +345,42 @@ func TestFileExists_ReportsPresence(t *testing.T) {
 	if fileExists(filepath.Join(filepath.Dir(path), "missing.txt")) {
 		t.Fatal("fileExists(missing) = true, want false")
 	}
+}
+
+// TestIsHyllaRepoRoot_RecognizesTrackedMageMarkers verifies repo-root detection accepts the tracked Mage entrypoint markers.
+func TestIsHyllaRepoRoot_RecognizesTrackedMageMarkers(t *testing.T) {
+	t.Run("root magefile", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixtureGoMod(t, filepath.Join(root, "go.mod"), "example.com/test")
+		if err := os.WriteFile(filepath.Join(root, "magefile.go"), []byte("//go:build mage\n\npackage main\n"), 0o644); err != nil {
+			t.Fatalf("write magefile: %v", err)
+		}
+		if !isHyllaRepoRoot(root) {
+			t.Fatalf("isHyllaRepoRoot(%q) = false, want true", root)
+		}
+	})
+
+	t.Run("legacy magefiles directory", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixtureGoMod(t, filepath.Join(root, "go.mod"), "example.com/test")
+		if err := os.MkdirAll(filepath.Join(root, "magefiles"), 0o755); err != nil {
+			t.Fatalf("mkdir magefiles: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "magefiles", "magefile.go"), []byte("//go:build mage\n\npackage main\n"), 0o644); err != nil {
+			t.Fatalf("write legacy magefile: %v", err)
+		}
+		if !isHyllaRepoRoot(root) {
+			t.Fatalf("isHyllaRepoRoot(%q) = false, want true", root)
+		}
+	})
+
+	t.Run("missing mage marker", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixtureGoMod(t, filepath.Join(root, "go.mod"), "example.com/test")
+		if isHyllaRepoRoot(root) {
+			t.Fatalf("isHyllaRepoRoot(%q) = true, want false", root)
+		}
+	})
 }
 
 // TestRunGit_InvalidRef_ReturnsError verifies git helper failures preserve stderr context.

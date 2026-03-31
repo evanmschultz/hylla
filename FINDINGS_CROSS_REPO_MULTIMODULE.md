@@ -35,7 +35,7 @@ Already covered by tests and recipes:
 - module-aware fixture discovery and path lookup in [fixture_test.go](/Users/evanschultz/Documents/Code/hylla/hylla/internal/testutil/fixture_test.go)
 - deterministic cross-repo / multi-graph artifact verification in [mcp_multigraph_integration_test.go](/Users/evanschultz/Documents/Code/hylla/hylla/internal/cli/mcp_multigraph_integration_test.go)
 - live MCP enrichment for root, nested, and multi-segment nested modules in [mcp_live_enrichment_test.go](/Users/evanschultz/Documents/Code/hylla/hylla/internal/cli/mcp_live_enrichment_test.go)
-- fixture layout/test lanes in [magefile.go](/Users/evanschultz/Documents/Code/hylla/hylla/main/magefiles/magefile.go) and [TEST_FIXTURES.md](/Users/evanschultz/Documents/Code/hylla/hylla/docs/TEST_FIXTURES.md)
+- fixture layout/test lanes in [magefile.go](/Users/evanschultz/Documents/Code/hylla/hylla/main/magefile.go) and [TEST_FIXTURES.md](/Users/evanschultz/Documents/Code/hylla/hylla/docs/TEST_FIXTURES.md)
 
 This findings document exists because green deterministic coverage is not enough by itself. Live DB and live MCP behavior still need direct audit.
 

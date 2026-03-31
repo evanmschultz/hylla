@@ -89,24 +89,23 @@ func TestRunner_Run_NoArgs(t *testing.T) {
 	}
 }
 
-// TestRunner_Run_Help verifies help requests do not error.
+// TestRunner_Run_Help verifies help requests and aliases skip runtime preflight and do not error.
 func TestRunner_Run_Help(t *testing.T) {
-	pathDir := t.TempDir()
-	goplsPath := filepath.Join(pathDir, "gopls")
-	if err := os.WriteFile(goplsPath, []byte(""), 0o700); err != nil {
-		t.Fatalf("write gopls: %v", err)
-	}
-	gitPath := filepath.Join(pathDir, "git")
-	if err := os.WriteFile(gitPath, []byte(""), 0o700); err != nil {
-		t.Fatalf("write git: %v", err)
-	}
 	originalPath := os.Getenv("PATH")
-	t.Setenv("PATH", pathDir)
+	t.Setenv("PATH", "")
 	t.Cleanup(func() { _ = os.Setenv("PATH", originalPath) })
 
-	runner := &Runner{logger: &stubLogger{}, storage: nil, config: newRunnerTestConfig()}
-	if err := runner.Run(contextBackground(), []string{"--help"}); err != nil && !errors.Is(err, flag.ErrHelp) {
-		t.Fatalf("expected nil help error, got %v", err)
+	cases := [][]string{
+		{"--help"},
+		{"help"},
+		{"h"},
+		{"inspect", "--help"},
+	}
+	for _, args := range cases {
+		runner := &Runner{logger: &stubLogger{}, storage: nil, config: newRunnerTestConfig()}
+		if err := runner.Run(contextBackground(), args); err != nil && !errors.Is(err, flag.ErrHelp) {
+			t.Fatalf("runner.Run(%v) error = %v, want nil or flag.ErrHelp", args, err)
+		}
 	}
 }
 

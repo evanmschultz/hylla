@@ -14,14 +14,20 @@ import (
 
 // stubLogger captures error calls for tests.
 type stubLogger struct {
+	debugCalls int
+	infoCalls  int
 	errorCalls int
 }
 
 // Debug is a no-op for tests.
-func (s *stubLogger) Debug(string, ...any) {}
+func (s *stubLogger) Debug(string, ...any) {
+	s.debugCalls++
+}
 
 // Info is a no-op for tests.
-func (s *stubLogger) Info(string, ...any) {}
+func (s *stubLogger) Info(string, ...any) {
+	s.infoCalls++
+}
 
 // Warn is a no-op for tests.
 func (s *stubLogger) Warn(string, ...any) {}
@@ -105,6 +111,54 @@ func TestRun_Success(t *testing.T) {
 	}
 	if log.errorCalls != 0 {
 		t.Fatalf("expected no error logs, got %d", log.errorCalls)
+	}
+}
+
+// TestRun_HelpSkipsRuntimeInitialization verifies help requests avoid config, schema, and storage boot.
+func TestRun_HelpSkipsRuntimeInitialization(t *testing.T) {
+	log := &stubLogger{}
+	runner := &stubRunner{}
+	resolveCalls := 0
+	loadSchemaCalls := 0
+	newStorageCalls := 0
+	applyLogLevelCalls := 0
+	deps := runDependencies{
+		newLogger: func(io.Writer) ports.Logger { return log },
+		parseGlobalArgs: func(args []string) (cli.GlobalOptions, []string, error) {
+			return cli.GlobalOptions{}, args, nil
+		},
+		resolveConfig: func(cli.GlobalOptions) (core.Config, error) {
+			resolveCalls++
+			return core.Config{}, nil
+		},
+		applyLogLevel: func(ports.Logger, string) error {
+			applyLogLevelCalls++
+			return nil
+		},
+		loadSchemaFile: func(string) (string, error) {
+			loadSchemaCalls++
+			return "schema", nil
+		},
+		newStorage: func(string, string) (ports.StoragePort, error) {
+			newStorageCalls++
+			return nil, nil
+		},
+		newRunner: func(ports.Logger, ports.StoragePort, core.Config, string, cli.GlobalOptions) cliRunner {
+			return runner
+		},
+		schemaPath: func() string { return "schema" },
+	}
+	if err := run(context.Background(), []string{"h"}, deps); err != nil {
+		t.Fatalf("run help alias: %v", err)
+	}
+	if got, want := runner.args, []string{"help"}; len(got) != len(want) || got[0] != want[0] {
+		t.Fatalf("runner args = %v, want %v", got, want)
+	}
+	if resolveCalls != 0 || applyLogLevelCalls != 0 || loadSchemaCalls != 0 || newStorageCalls != 0 {
+		t.Fatalf("help should skip runtime init, got resolve=%d applyLogLevel=%d schema=%d storage=%d", resolveCalls, applyLogLevelCalls, loadSchemaCalls, newStorageCalls)
+	}
+	if log.infoCalls != 0 || log.debugCalls != 0 || log.errorCalls != 0 {
+		t.Fatalf("help should not log lifecycle messages, got debug=%d info=%d error=%d", log.debugCalls, log.infoCalls, log.errorCalls)
 	}
 }
 
@@ -214,7 +268,9 @@ func TestSuppressTerminalLogsForArgs(t *testing.T) {
 		{name: "empty args", args: nil, want: true},
 		{name: "interactive command", args: []string{"interactive"}, want: true},
 		{name: "inspect command", args: []string{"inspect"}, want: false},
-		{name: "help command", args: []string{"--help"}, want: false},
+		{name: "help flag", args: []string{"--help"}, want: true},
+		{name: "help command", args: []string{"help"}, want: true},
+		{name: "help alias", args: []string{"h"}, want: true},
 	}
 	for _, tc := range cases {
 		if got := suppressTerminalLogsForArgs(tc.args); got != tc.want {

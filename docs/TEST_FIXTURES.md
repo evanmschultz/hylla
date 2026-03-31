@@ -36,7 +36,7 @@ artifacts/modules:
 
 1) Create the GitHub repos (public): `hylla-fixture-go` and `hylla-fixture-go-2`.
 2) Initialize them locally and push the fixture history.
-3) Update the fixture repo constants in `magefiles/magefile.go` if the URLs change.
+3) Update the fixture repo constants in `magefile.go` if the URLs change.
 
 ## Hydrate fixtures locally
 

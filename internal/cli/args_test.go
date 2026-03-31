@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -87,6 +88,46 @@ func TestParseGlobalArgs_Help(t *testing.T) {
 	}
 	if len(remaining) != 1 || remaining[0] != "--help" {
 		t.Fatalf("expected remaining --help, got %v", remaining)
+	}
+}
+
+// TestNormalizeHelpArgs verifies help aliases and flags normalize to Cobra's canonical help command.
+func TestNormalizeHelpArgs(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "root alias", args: []string{"h", "inspect"}, want: []string{"help", "inspect"}},
+		{name: "root help flag", args: []string{"--help"}, want: []string{"help"}},
+		{name: "subcommand help flag", args: []string{"inspect", "--help"}, want: []string{"help", "inspect"}},
+		{name: "nested help flag", args: []string{"update-policy", "set", "--help"}, want: []string{"help", "update-policy", "set"}},
+	}
+	for _, testCase := range cases {
+		got := NormalizeHelpArgs(testCase.args)
+		if strings.Join(got, "\x00") != strings.Join(testCase.want, "\x00") {
+			t.Fatalf("%s: NormalizeHelpArgs(%v) = %v, want %v", testCase.name, testCase.args, got, testCase.want)
+		}
+	}
+}
+
+// TestIsHelpOnlyInvocation verifies help aliases and flags bypass runtime boot.
+func TestIsHelpOnlyInvocation(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{name: "root help flag", args: []string{"--help"}, want: true},
+		{name: "root help command", args: []string{"help"}, want: true},
+		{name: "root help alias", args: []string{"h"}, want: true},
+		{name: "subcommand help", args: []string{"inspect", "--help"}, want: true},
+		{name: "normal command", args: []string{"inspect"}, want: false},
+	}
+	for _, testCase := range cases {
+		if got := IsHelpOnlyInvocation(testCase.args); got != testCase.want {
+			t.Fatalf("%s: IsHelpOnlyInvocation(%v) = %v, want %v", testCase.name, testCase.args, got, testCase.want)
+		}
 	}
 }
 

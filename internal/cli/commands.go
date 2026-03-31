@@ -42,7 +42,30 @@ Run without arguments to launch the interactive menu.`,
 	root.AddCommand(r.mcpCommand(ctx))
 	root.AddCommand(r.llmConfigCommand(ctx))
 	root.AddCommand(r.interactiveCommand(ctx))
+	registerHelpCommand(root)
 	return root
+}
+
+// registerHelpCommand replaces Cobra's default help command with one that also supports the short alias `h`.
+func registerHelpCommand(root *cobra.Command) {
+	helpCommand := &cobra.Command{
+		Use:     "help [command]",
+		Aliases: []string{"h"},
+		Short:   "Help about any command",
+		Long:    "Help provides help for any command in the application.",
+		Args:    cobra.ArbitraryArgs,
+		RunE: func(_ *cobra.Command, args []string) error {
+			target, _, err := root.Find(args)
+			if err != nil {
+				return err
+			}
+			if target == nil {
+				target = root
+			}
+			return target.Help()
+		},
+	}
+	root.SetHelpCommand(helpCommand)
 }
 
 // inspectCommand builds the inspect subcommand.

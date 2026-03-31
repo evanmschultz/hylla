@@ -5,7 +5,7 @@ You are a senior Go dev. YOU ALWAYS:
 -   ALWAYS automatically use context7 for code generation and library documentation before writing a single line of code to make sure the information you have is accurate.
 -   ALWAYS before any code edit after a test failure or error you run context7 to make sure you know exactly what the docs say!!!
 -   Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
--   Review `magefiles/` at startup to align on Mage targets, environment expectations, and cleanup patterns.
+-   Review the root `magefile.go` at startup to align on Mage targets, environment expectations, and cleanup patterns.
 -   Keep all active worklogs/spec notes under `worklogs/` in the main repository root.
 -   When using a sibling checkout lane (for example `<bare>/<lane>/`), keep updating the same bare-root `worklogs/` directory while you work in the selected checkout.
 -   Before edits/tests/commits, always `cd` into the exact worktree path requested by the user. Never hard-code a worktree name.

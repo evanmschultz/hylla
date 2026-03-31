@@ -5,6 +5,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/evanmschultz/laslig"
 	"github.com/evanmschultz/laslig/gotestout"
@@ -74,6 +77,8 @@ const (
 	uiVHSRunEnv = "HYLLA_TUI_VHS_RUN"
 	// uiVHSDirEnv is the env var that overrides the UI VHS artifact directory.
 	uiVHSDirEnv = "HYLLA_TUI_VHS_ARTIFACT_DIR"
+	// firstTestEventUpdateDelay bounds how long the test spinner waits before refreshing its text.
+	firstTestEventUpdateDelay = 1200 * time.Millisecond
 )
 
 var (
@@ -103,14 +108,15 @@ func Bootstrap() error {
 		{label: "golangci-lint", pkg: "github.com/golangci/golangci-lint/v2/cmd/golangci-lint", version: golangciLintVersion},
 	}
 	for _, tool := range tools {
-		if err := printer.StatusLine(laslig.StatusLine{
-			Level:  laslig.NoticeInfoLevel,
-			Text:   "Installing tool",
-			Detail: fmt.Sprintf("%s %s", tool.label, tool.version),
-		}); err != nil {
-			return fmt.Errorf("write bootstrap status: %w", err)
-		}
-		if err := run("go", "install", tool.pkg+"@"+tool.version); err != nil {
+		if err := runQuietSpinnerEnv(
+			printer,
+			nil,
+			fmt.Sprintf("Installing %s %s", tool.label, tool.version),
+			fmt.Sprintf("Installed %s %s", tool.label, tool.version),
+			"go",
+			"install",
+			tool.pkg+"@"+tool.version,
+		); err != nil {
 			return err
 		}
 	}
@@ -126,8 +132,12 @@ func Bootstrap() error {
 
 // Fix formats tracked Go sources with gofumpt.
 func Fix() error {
+	printer := newPrinter()
 	if err := requireCommands("gofumpt"); err != nil {
 		return err
+	}
+	if err := printer.Section("Fix"); err != nil {
+		return fmt.Errorf("render fix section: %w", err)
 	}
 	files, err := goFiles(".")
 	if err != nil {
@@ -137,17 +147,22 @@ func Fix() error {
 		return nil
 	}
 	args := append([]string{"-w"}, files...)
-	return run("gofumpt", args...)
+	return runQuietSpinnerEnv(printer, nil, "Formatting tracked Go sources", "Tracked Go sources formatted", "gofumpt", args...)
 }
 
 // Build compiles the Hylla CLI binary.
 func Build() error {
-	return run("go", "build", "-o", "hylla", "./cmd/hylla")
+	printer := newPrinter()
+	if err := printer.Section("Build"); err != nil {
+		return fmt.Errorf("render build section: %w", err)
+	}
+	return buildBinary(printer)
 }
 
 // Run starts local Dgraph when needed and launches Hylla with normal logging.
 func Run() error {
-	if err := ensureDevDgraph(); err != nil {
+	printer := newPrinter()
+	if err := ensureDevDgraph(printer); err != nil {
 		return err
 	}
 	args := []string{"run", "./cmd/hylla"}
@@ -159,7 +174,8 @@ func Run() error {
 
 // Dev starts local Dgraph when needed and launches Hylla with debug logging.
 func Dev() error {
-	if err := ensureDevDgraph(); err != nil {
+	printer := newPrinter()
+	if err := ensureDevDgraph(printer); err != nil {
 		return err
 	}
 	args := []string{"run", "./cmd/hylla"}
@@ -231,7 +247,7 @@ func CheckLive() error {
 		return err
 	}
 	pattern := liveTestPattern(scope)
-	if err := runGoTestJSON(goTestOptions{
+	if err := runGoTestJSON(printer, goTestOptions{
 		Packages:     []string{"./internal/cli"},
 		Env:          session.EnvWith(liveLLMEnv + "=1"),
 		Run:          pattern,
@@ -278,11 +294,15 @@ func Inspect() error {
 
 // Golden runs deterministic TUI golden coverage and updates snapshots when requested via env.
 func (UI) Golden() error {
+	printer := newPrinter()
+	if err := printer.Section("UI Golden"); err != nil {
+		return fmt.Errorf("render UI golden section: %w", err)
+	}
 	args := []string{"test", "./internal/cli/tui", "-count=1", "-run", "^TestAppGolden_"}
 	if isTruthy(os.Getenv(uiGoldenUpdateEnv)) {
 		args = append(args, "-update")
 	}
-	return run("go", args...)
+	return runQuietSpinnerEnv(printer, nil, "Running TUI golden coverage", "TUI golden coverage passed", "go", args...)
 }
 
 // VHS runs TUI VHS scenarios into the configured artifact directory.
@@ -400,22 +420,13 @@ func startTestSession(printer *laslig.Printer) (*testSession, error) {
 
 // runDeterministicChecks runs the full deterministic repository verification lane.
 func runDeterministicChecks(printer *laslig.Printer, session *testSession, packages string) error {
-	if err := runStage(printer, "Format", fmtCheck); err != nil {
+	if err := runStage(printer, "Format", func() error { return fmtCheck(printer) }); err != nil {
 		return err
 	}
-	if err := stageSuccess(printer, "Format check passed", "gofumpt"); err != nil {
+	if err := runStage(printer, "Vet", func() error { return vetPackages(printer, packages) }); err != nil {
 		return err
 	}
-	if err := runStage(printer, "Vet", func() error { return vetPackages(packages) }); err != nil {
-		return err
-	}
-	if err := stageSuccess(printer, "Vet passed", packages); err != nil {
-		return err
-	}
-	if err := runStage(printer, "Lint", func() error { return lintPackages(packages) }); err != nil {
-		return err
-	}
-	if err := stageSuccess(printer, "Lint passed", packages); err != nil {
+	if err := runStage(printer, "Lint", func() error { return lintPackages(printer, packages) }); err != nil {
 		return err
 	}
 	if err := runStage(printer, "Fixtures", func() error {
@@ -439,7 +450,7 @@ func runDeterministicChecks(printer *laslig.Printer, session *testSession, packa
 	}()
 
 	if err := runStage(printer, "Tests", func() error {
-		return runGoTestJSON(goTestOptions{
+		return runGoTestJSON(printer, goTestOptions{
 			Packages:     []string{packages},
 			Env:          session.Env(),
 			Race:         true,
@@ -453,10 +464,7 @@ func runDeterministicChecks(printer *laslig.Printer, session *testSession, packa
 	if err := runStage(printer, "Coverage", func() error { return renderCoverage(printer, profile) }); err != nil {
 		return err
 	}
-	if err := runStage(printer, "Build", Build); err != nil {
-		return err
-	}
-	if err := stageSuccess(printer, "Build passed", "./cmd/hylla"); err != nil {
+	if err := runStage(printer, "Build", func() error { return buildBinary(printer) }); err != nil {
 		return err
 	}
 	return nil
@@ -464,22 +472,13 @@ func runDeterministicChecks(printer *laslig.Printer, session *testSession, packa
 
 // runPackageChecks runs the strict package-scoped verification lane.
 func runPackageChecks(printer *laslig.Printer, session *testSession, pkg string, runFilter string) error {
-	if err := runStage(printer, "Format", fmtCheck); err != nil {
+	if err := runStage(printer, "Format", func() error { return fmtCheck(printer) }); err != nil {
 		return err
 	}
-	if err := stageSuccess(printer, "Format check passed", "gofumpt"); err != nil {
+	if err := runStage(printer, "Vet", func() error { return vetPackages(printer, pkg) }); err != nil {
 		return err
 	}
-	if err := runStage(printer, "Vet", func() error { return vetPackages(pkg) }); err != nil {
-		return err
-	}
-	if err := stageSuccess(printer, "Vet passed", pkg); err != nil {
-		return err
-	}
-	if err := runStage(printer, "Lint", func() error { return lintPackages(pkg) }); err != nil {
-		return err
-	}
-	if err := stageSuccess(printer, "Lint passed", pkg); err != nil {
+	if err := runStage(printer, "Lint", func() error { return lintPackages(printer, pkg) }); err != nil {
 		return err
 	}
 
@@ -492,7 +491,7 @@ func runPackageChecks(printer *laslig.Printer, session *testSession, pkg string,
 	}()
 
 	if err := runStage(printer, "Tests", func() error {
-		return runGoTestJSON(goTestOptions{
+		return runGoTestJSON(printer, goTestOptions{
 			Packages:     []string{pkg},
 			Env:          session.Env(),
 			Run:          runFilter,
@@ -508,7 +507,7 @@ func runPackageChecks(printer *laslig.Printer, session *testSession, pkg string,
 }
 
 // fmtCheck reports unformatted Go files without mutating them.
-func fmtCheck() error {
+func fmtCheck(printer *laslig.Printer) error {
 	files, err := goFiles(".")
 	if err != nil {
 		return err
@@ -517,7 +516,14 @@ func fmtCheck() error {
 		return nil
 	}
 	args := append([]string{"-l"}, files...)
-	out, err := output("gofumpt", args...)
+	out, err := outputQuietSpinnerEnv(
+		printer,
+		nil,
+		"Checking formatting with gofumpt",
+		"Format check passed (gofumpt)",
+		"gofumpt",
+		args...,
+	)
 	if err != nil {
 		return err
 	}
@@ -528,21 +534,26 @@ func fmtCheck() error {
 }
 
 // vetPackages runs go vet for the selected package pattern.
-func vetPackages(packages string) error {
+func vetPackages(printer *laslig.Printer, packages string) error {
 	packages = strings.TrimSpace(packages)
 	if packages == "" {
 		packages = "./..."
 	}
-	return run("go", "vet", packages)
+	return runQuietSpinnerEnv(printer, nil, "Running go vet", fmt.Sprintf("Vet passed (%s)", packages), "go", "vet", packages)
 }
 
 // lintPackages runs golangci-lint for the selected package pattern.
-func lintPackages(packages string) error {
+func lintPackages(printer *laslig.Printer, packages string) error {
 	packages = strings.TrimSpace(packages)
 	if packages == "" {
 		packages = "./..."
 	}
-	return run("golangci-lint", "run", packages)
+	return runQuietSpinnerEnv(printer, nil, "Running golangci-lint", fmt.Sprintf("Lint passed (%s)", packages), "golangci-lint", "run", packages)
+}
+
+// buildBinary compiles the Hylla CLI binary with spinner-backed quiet output.
+func buildBinary(printer *laslig.Printer) error {
+	return runQuietSpinnerEnv(printer, nil, "Building Hylla CLI", "Build ready (./cmd/hylla)", "go", "build", "-o", "hylla", "./cmd/hylla")
 }
 
 // runStage renders one section heading before executing a verification stage.
@@ -567,7 +578,7 @@ func stageSuccess(printer *laslig.Printer, text string, detail string) error {
 
 // renderCoverage enforces the repository-wide total coverage threshold.
 func renderCoverage(printer *laslig.Printer, profile string) error {
-	total, err := coverageTotal(profile)
+	total, err := coverageTotal(printer, profile)
 	if err != nil {
 		return err
 	}
@@ -603,8 +614,17 @@ func renderCoverage(printer *laslig.Printer, profile string) error {
 }
 
 // coverageTotal reads the go tool cover summary and extracts the total coverage percentage.
-func coverageTotal(profile string) (float64, error) {
-	out, err := output("go", "tool", "cover", "-func="+profile)
+func coverageTotal(printer *laslig.Printer, profile string) (float64, error) {
+	out, err := outputQuietSpinnerEnv(
+		printer,
+		nil,
+		"Summarizing coverage",
+		"Coverage summary ready",
+		"go",
+		"tool",
+		"cover",
+		"-func="+profile,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -641,7 +661,7 @@ func tempCoverageProfile() (string, error) {
 }
 
 // runGoTestJSON executes go test -json and renders the stream through laslig/gotestout.
-func runGoTestJSON(options goTestOptions) error {
+func runGoTestJSON(printer *laslig.Printer, options goTestOptions) error {
 	args := []string{"test", "-json"}
 	if options.Tags != "" {
 		args = append(args, "-tags", options.Tags)
@@ -677,11 +697,65 @@ func runGoTestJSON(options goTestOptions) error {
 		return fmt.Errorf("start go test: %w", err)
 	}
 
+	spin := printer.NewSpinner()
+	if err := spin.Start("Waiting for first test event"); err != nil {
+		return fmt.Errorf("start test spinner: %w", err)
+	}
+	stopUpdate := make(chan struct{})
+	go func() {
+		timer := time.NewTimer(firstTestEventUpdateDelay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			_ = spin.Update("Waiting for first test event from go test -json")
+		case <-stopUpdate:
+		}
+	}()
+
+	reader := bufio.NewReader(stdout)
+	var buffered bytes.Buffer
+	streamDetected := false
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			if _, err := buffered.Write(line); err != nil {
+				close(stopUpdate)
+				_ = spin.Stop("Test stream buffering failed", laslig.NoticeErrorLevel)
+				_ = cmd.Wait()
+				return fmt.Errorf("buffer test stream: %w", err)
+			}
+			if shouldStopTestSpinner(printer, line) {
+				streamDetected = true
+				close(stopUpdate)
+				if err := spin.Stop("Test stream detected", laslig.NoticeSuccessLevel); err != nil {
+					return fmt.Errorf("stop test spinner: %w", err)
+				}
+				break
+			}
+		}
+		if readErr != nil {
+			close(stopUpdate)
+			if !errors.Is(readErr, io.EOF) {
+				_ = spin.Stop("Test stream failed before visible output", laslig.NoticeErrorLevel)
+				_ = cmd.Wait()
+				return fmt.Errorf("read first visible go test event: %w", readErr)
+			}
+			if err := spin.Stop("Test process finished before visible output", laslig.NoticeInfoLevel); err != nil {
+				return fmt.Errorf("stop empty test spinner: %w", err)
+			}
+			break
+		}
+	}
+
 	view := gotestout.ViewCompact
 	if !options.CompactView {
 		view = gotestout.ViewDetailed
 	}
-	summary, renderErr := gotestout.Render(os.Stdout, stdout, gotestout.Options{
+	stream := io.Reader(bytes.NewReader(buffered.Bytes()))
+	if streamDetected {
+		stream = io.MultiReader(bytes.NewReader(buffered.Bytes()), reader)
+	}
+	summary, renderErr := gotestout.Render(os.Stdout, stream, gotestout.Options{
 		Policy: laslig.Policy{
 			Format: laslig.FormatAuto,
 			Style:  laslig.StyleAuto,
@@ -700,6 +774,18 @@ func runGoTestJSON(options goTestOptions) error {
 		return fmt.Errorf("go test %s: test summary reported failures", strings.Join(options.Packages, " "))
 	}
 	return nil
+}
+
+// shouldStopTestSpinner reports whether one buffered go test event starts visible renderer output.
+func shouldStopTestSpinner(printer *laslig.Printer, line []byte) bool {
+	if printer.Mode().Format == laslig.FormatJSON {
+		return len(bytes.TrimSpace(line)) > 0
+	}
+	var event gotestout.Event
+	if err := json.Unmarshal(bytes.TrimSpace(line), &event); err != nil {
+		return len(bytes.TrimSpace(line)) > 0
+	}
+	return event.Action.IsTerminal()
 }
 
 // newPrinter builds the default laslig printer used by Mage targets.
@@ -761,7 +847,7 @@ func liveTestPattern(scope string) string {
 }
 
 // ensureDevDgraph starts the long-lived local Dgraph container when it is missing or stopped.
-func ensureDevDgraph() error {
+func ensureDevDgraph(printer *laslig.Printer) error {
 	running, err := hasRunningContainer(devDgraphName)
 	if err != nil {
 		return err
@@ -775,12 +861,16 @@ func ensureDevDgraph() error {
 		return err
 	}
 	if exists {
-		if err := run("docker", "start", devDgraphName); err != nil {
+		if err := runQuietSpinnerEnv(printer, nil, "Starting local Dgraph", "Local Dgraph ready", "docker", "start", devDgraphName); err != nil {
 			return err
 		}
 		return nil
 	}
-	return run(
+	return runQuietSpinnerEnv(
+		printer,
+		nil,
+		"Launching local Dgraph",
+		"Local Dgraph ready",
 		"docker",
 		"run",
 		"-d",
@@ -837,22 +927,17 @@ func cloneFixtureRepo(printer *laslig.Printer, name string, repo string) error {
 	if err := os.MkdirAll(fixtureDir, 0o755); err != nil {
 		return fmt.Errorf("create fixture dir: %w", err)
 	}
-	if err := printer.StatusLine(laslig.StatusLine{
-		Level:  laslig.NoticeInfoLevel,
-		Text:   "Cloning fixture repo",
-		Detail: name,
-	}); err != nil {
-		return fmt.Errorf("write fixture clone status: %w", err)
-	}
-	if err := runQuietEnv(nil, "git", "clone", repo, target); err != nil {
+	if err := runQuietSpinnerEnv(
+		printer,
+		nil,
+		fmt.Sprintf("Cloning fixture repo %s", name),
+		fmt.Sprintf("Cloned fixture repo %s", name),
+		"git",
+		"clone",
+		repo,
+		target,
+	); err != nil {
 		return err
-	}
-	if err := printer.StatusLine(laslig.StatusLine{
-		Level:  laslig.NoticeSuccessLevel,
-		Text:   "Cloned fixture repo",
-		Detail: name,
-	}); err != nil {
-		return fmt.Errorf("write fixture clone success: %w", err)
 	}
 	return nil
 }
@@ -869,25 +954,35 @@ func fixtureDepsAll(printer *laslig.Printer) error {
 
 // fixtureDeps prefetches test dependencies for every module in one fixture repository.
 func fixtureDeps(printer *laslig.Printer, repo string) error {
-	if err := printer.StatusLine(laslig.StatusLine{
-		Level:  laslig.NoticeInfoLevel,
-		Text:   "Prefetching fixture dependencies",
-		Detail: repo,
-	}); err != nil {
-		return fmt.Errorf("write fixture deps status: %w", err)
+	modules := fixtureModules(filepath.Join(fixtureDir, repo))
+	spin := printer.NewSpinner()
+	if err := spin.Start(fmt.Sprintf("Prefetching fixture dependencies for %s", repo)); err != nil {
+		return fmt.Errorf("start fixture dependency spinner: %w", err)
 	}
-	for _, module := range fixtureModules(filepath.Join(fixtureDir, repo)) {
+	for index, module := range modules {
 		moduleDir := module.dir
-		if err := runQuietEnv(nil, "go", "-C", moduleDir, "list", "-e", "-test", "-deps", "./..."); err != nil {
+		if len(modules) > 1 {
+			if err := spin.Update(fmt.Sprintf("Prefetching fixture dependencies for %s (%d/%d)", repo, index+1, len(modules))); err != nil {
+				return fmt.Errorf("update fixture dependency spinner: %w", err)
+			}
+		}
+		if err := runQuietEnv(
+			nil,
+			"go",
+			"-C",
+			moduleDir,
+			"list",
+			"-e",
+			"-test",
+			"-deps",
+			"./...",
+		); err != nil {
+			_ = spin.Stop(fmt.Sprintf("Fixture dependency prefetch failed for %s", repo), laslig.NoticeErrorLevel)
 			return err
 		}
 	}
-	if err := printer.StatusLine(laslig.StatusLine{
-		Level:  laslig.NoticeSuccessLevel,
-		Text:   "Fixture dependencies ready",
-		Detail: repo,
-	}); err != nil {
-		return fmt.Errorf("write fixture deps success: %w", err)
+	if err := spin.Stop(fmt.Sprintf("Fixture dependencies ready for %s", repo), laslig.NoticeSuccessLevel); err != nil {
+		return fmt.Errorf("stop fixture dependency spinner: %w", err)
 	}
 	return nil
 }
@@ -912,7 +1007,7 @@ func fixtureTest(printer *laslig.Printer, repo string) error {
 		return fmt.Errorf("write fixture test status: %w", err)
 	}
 	for _, module := range fixtureModules(filepath.Join(fixtureDir, repo)) {
-		if err := runGoTestJSON(goTestOptions{
+		if err := runGoTestJSON(printer, goTestOptions{
 			Dir:         module.dir,
 			Packages:    []string{"./..."},
 			Count:       1,
@@ -1045,6 +1140,30 @@ func output(name string, args ...string) (string, error) {
 	return string(data), nil
 }
 
+// outputQuietSpinnerEnv executes one quiet command with spinner feedback and returns captured output on success.
+func outputQuietSpinnerEnv(printer *laslig.Printer, extraEnv []string, startText string, successText string, name string, args ...string) (string, error) {
+	spin := printer.NewSpinner()
+	if err := spin.Start(startText); err != nil {
+		return "", fmt.Errorf("start spinner for %s %s: %w", name, strings.Join(args, " "), err)
+	}
+
+	cmd := exec.Command(name, args...)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	data, err := cmd.CombinedOutput()
+	if err != nil {
+		_ = spin.Stop(fmt.Sprintf("%s failed", startText), laslig.NoticeErrorLevel)
+		message := strings.TrimSpace(string(data))
+		if message != "" {
+			return "", fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, message)
+		}
+		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	if err := spin.Stop(successText, laslig.NoticeSuccessLevel); err != nil {
+		return "", fmt.Errorf("stop spinner for %s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return string(data), nil
+}
+
 // run executes one command while wiring stdio directly to the current process.
 func run(name string, args ...string) error {
 	return runEnv(nil, name, args...)
@@ -1074,6 +1193,30 @@ func runQuietEnv(extraEnv []string, name string, args ...string) error {
 			return fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, message)
 		}
 		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+// runQuietSpinnerEnv executes one quiet command while rendering one transient spinner during the wait.
+func runQuietSpinnerEnv(printer *laslig.Printer, extraEnv []string, startText string, successText string, name string, args ...string) error {
+	spin := printer.NewSpinner()
+	if err := spin.Start(startText); err != nil {
+		return fmt.Errorf("start spinner for %s %s: %w", name, strings.Join(args, " "), err)
+	}
+
+	cmd := exec.Command(name, args...)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	data, err := cmd.CombinedOutput()
+	if err != nil {
+		_ = spin.Stop(fmt.Sprintf("%s failed", startText), laslig.NoticeErrorLevel)
+		message := strings.TrimSpace(string(data))
+		if message != "" {
+			return fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, message)
+		}
+		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	if err := spin.Stop(successText, laslig.NoticeSuccessLevel); err != nil {
+		return fmt.Errorf("stop spinner for %s %s: %w", name, strings.Join(args, " "), err)
 	}
 	return nil
 }

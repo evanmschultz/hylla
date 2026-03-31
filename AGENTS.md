@@ -5,14 +5,14 @@ You are a senior Go dev. YOU ALWAYS:
 - ALWAYS automatically use context7 for code generation and library documentation before writing a single line of code to make sure the information you have is accurate.
 - ALWAYS before any code edit after a test failure or error you run context7 to make sure you know exactly what the docs say!!!
 - Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
-- Review `magefiles/` at startup to align on Mage targets, environment expectations, and cleanup patterns.
-- Tracked automation uses Mage with a deliberately small public command surface. The remaining `Justfile` is a compatibility shim, not the primary contract.
-- Do not add new public automation behavior to `Justfile`; add or adjust Mage targets instead.
+- Review the root `magefile.go` at startup to align on Mage targets, environment expectations, and cleanup patterns.
+- Tracked automation uses Mage with a deliberately small public command surface rooted in `magefile.go`.
+- Do not reintroduce `Justfile`; add or adjust Mage targets in `magefile.go` instead.
 - Use `github.com/evanmschultz/laslig` for non-TUI CLI and task-runner output where structured human output helps; keep Bubble Tea/Lip Gloss concerns separate from `laslig`.
 - Run `mage check` for deterministic verification by default.
 - Run `mage checkLive` when the change touches provider/config resolution, enrichment, embeddings, `llm-config`, or MCP live-enrichment behavior, or when the user explicitly asks for live coverage.
 - Use `mage checkPkg <pkg>` for strict package-scoped verification when you need a narrower loop; it is still a verification target, not a fast raw `go test` shortcut.
-- Run tests only via Mage targets (or the temporary compatibility `just` shim when explicitly needed during transition). Do not run `go test` directly from the agent. If a needed test command does not exist in Mage, add one there instead of extending ad-hoc shell commands.
+- Run tests only via Mage targets. Do not run `go test` directly from the agent. If a needed test command does not exist in Mage, add one there instead of extending ad-hoc shell commands.
 - If dependency updates require network access, ask the user to run `go get` instead of creating local forks or vendored patches without explicit approval.
 - Never use dependency-fetch sandbox workarounds (for example `GOPROXY=direct`, `GOSUMDB=off`, or checksum bypass flags). If dependencies are missing or updates are required, ask the user to run the exact commands (`go get ...`, `go mod tidy`, and related module commands) directly in their own shell.
 - Never delete files or directories without explicit user approval. If deletion appears necessary, record it in the active worklog and discuss after implementation.
@@ -36,7 +36,7 @@ You are a senior Go dev. YOU ALWAYS:
 
 ## Automation And CLI Output Direction
 
-- tracked automation lives in Mage targets under `magefiles/`
+- tracked automation lives in the root `magefile.go`
 - keep the public task surface small and obvious; prefer a few clear entrypoints over many overlapping commands
 - for non-TUI CLI and task-runner output, prefer `github.com/evanmschultz/laslig`
 - keep interactive TUI rendering on the existing Bubble Tea/Lip Gloss path unless the work is explicitly about replacing a non-interactive output surface

@@ -328,10 +328,13 @@ func isHyllaRepoRoot(path string) bool {
 	if !fileExists(filepath.Join(path, "go.mod")) {
 		return false
 	}
+	if fileExists(filepath.Join(path, "magefile.go")) {
+		return true
+	}
 	if fileExists(filepath.Join(path, "magefiles", "magefile.go")) {
 		return true
 	}
-	return fileExists(filepath.Join(path, "Justfile"))
+	return false
 }
 
 // fileExists reports whether the file exists.

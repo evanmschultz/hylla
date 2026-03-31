@@ -92,6 +92,15 @@ func run(ctx context.Context, args []string, deps runDependencies) error {
 		log.Error("hylla cli failed", "err", err)
 		return err
 	}
+	remaining = cli.NormalizeHelpArgs(remaining)
+	if cli.IsHelpOnlyInvocation(remaining) {
+		runner := deps.newRunner(log, nil, core.DefaultConfig(), "", options)
+		if err := runner.Run(ctx, remaining); err != nil {
+			log.Error("hylla cli failed", "err", err)
+			return err
+		}
+		return nil
+	}
 	config, err := deps.resolveConfig(options)
 	if err != nil {
 		log.Error("hylla config load failed", "err", err)
@@ -147,6 +156,9 @@ func run(ctx context.Context, args []string, deps runDependencies) error {
 // suppressTerminalLogsForArgs reports whether command output should avoid writing logger lines to stderr.
 func suppressTerminalLogsForArgs(args []string) bool {
 	if len(args) == 0 {
+		return true
+	}
+	if cli.IsHelpOnlyInvocation(args) {
 		return true
 	}
 	return strings.TrimSpace(args[0]) == "interactive"

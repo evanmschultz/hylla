@@ -23,6 +23,49 @@ type GlobalOptions struct {
 	MCPLocalGraphPaths []string
 }
 
+// NormalizeHelpArgs rewrites supported help aliases and help flags into the canonical Cobra help command form.
+func NormalizeHelpArgs(args []string) []string {
+	normalized := append([]string{}, args...)
+	if len(normalized) == 0 {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(normalized[0]), "h") {
+		normalized[0] = "help"
+		return normalized
+	}
+	helpIndex := -1
+	for index, arg := range normalized {
+		switch strings.TrimSpace(arg) {
+		case "--help", "-h":
+			helpIndex = index
+		}
+		if helpIndex != -1 {
+			break
+		}
+	}
+	if helpIndex == -1 {
+		return normalized
+	}
+	commandPath := make([]string, 0, helpIndex)
+	for _, arg := range normalized[:helpIndex] {
+		value := strings.TrimSpace(arg)
+		if value == "" || strings.HasPrefix(value, "-") {
+			break
+		}
+		commandPath = append(commandPath, value)
+	}
+	return append([]string{"help"}, commandPath...)
+}
+
+// IsHelpOnlyInvocation reports whether one arg list only requests Cobra help output.
+func IsHelpOnlyInvocation(args []string) bool {
+	normalized := NormalizeHelpArgs(args)
+	if len(normalized) == 0 {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(normalized[0]), "help")
+}
+
 // ParseGlobalArgs parses global CLI flags and returns remaining args.
 func ParseGlobalArgs(args []string) (GlobalOptions, []string, error) {
 	var options GlobalOptions
