@@ -62,8 +62,8 @@ const (
 	devDgraphVolume = "hylla-dgraph-data"
 	// devDgraphImage is the Docker image used for the long-lived local Dgraph container.
 	devDgraphImage = "dgraph/standalone:latest"
-	// defaultDgraphInstanceName is the canonical dev instance name used by run/dev flows.
-	defaultDgraphInstanceName = "dev"
+	// defaultDgraphInstanceName is the canonical local instance name used by run/dev flows.
+	defaultDgraphInstanceName = "local"
 	// defaultDgraphGRPCPort is the default local Dgraph gRPC port.
 	defaultDgraphGRPCPort = 9080
 	// defaultDgraphHTTPPort is the default local Dgraph HTTP port.
@@ -185,13 +185,46 @@ func (Dgraph) List() error {
 	return renderDgraphListTable(printer)
 }
 
-// Help explains the managed local Dgraph model and target usage.
+// Help explains the checkout-local Dgraph model and points operators at the CLI-first lifecycle surface.
 func (Dgraph) Help() error {
 	printer := newPrinter()
 	if err := printer.Section("Dgraph"); err != nil {
 		return fmt.Errorf("render dgraph help section: %w", err)
 	}
 	return renderDgraphHelp(printer)
+}
+
+// Clean removes the default local Dgraph container and volume without recreating them.
+func (Dgraph) Clean() error {
+	printer := newPrinter()
+	if err := printer.Section("Dgraph"); err != nil {
+		return fmt.Errorf("render dgraph clean section: %w", err)
+	}
+	spec, err := resolveNamedDgraphInstance(defaultDgraphInstanceName)
+	if err != nil {
+		return err
+	}
+	if exists, err := hasContainer(spec.ContainerName); err != nil {
+		return err
+	} else if exists {
+		if err := runQuietSpinnerEnv(printer, nil, "Removing local Dgraph container", "Removed local Dgraph container", "docker", "rm", "-f", spec.ContainerName); err != nil {
+			return err
+		}
+	}
+	if err := runQuietSpinnerEnv(printer, nil, "Removing local Dgraph volume", "Removed local Dgraph volume", "docker", "volume", "rm", spec.VolumeName); err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			return err
+		}
+	}
+	return printer.KV(laslig.KV{
+		Title: "Cleaned local Dgraph",
+		Pairs: []laslig.Field{
+			{Label: "instance", Value: spec.InstanceName, Identifier: true},
+			{Label: "container", Value: spec.ContainerName, Identifier: true},
+			{Label: "volume", Value: spec.VolumeName, Identifier: true},
+		},
+	})
 }
 
 // Start launches or restarts one named local Dgraph instance.
@@ -1154,10 +1187,10 @@ func ensureDevDgraph(printer *laslig.Printer) error {
 	return ensureDgraphInstance(printer, spec)
 }
 
-// renderDgraphHelp explains the managed-instance model and lists known instances.
+// renderDgraphHelp explains the checkout-local Dgraph model and lists known instances.
 func renderDgraphHelp(printer *laslig.Printer) error {
 	if err := printer.KV(laslig.KV{
-		Title: "Managed local Dgraph model",
+		Title: "Checkout-local Dgraph model",
 		Pairs: []laslig.Field{
 			{Label: "docker daemon", Value: "One shared local Docker daemon hosts every Hylla-managed Dgraph container."},
 			{Label: "instance selector", Value: "The instance name selects which container + volume pair to act on."},
@@ -1170,13 +1203,13 @@ func renderDgraphHelp(printer *laslig.Printer) error {
 	}
 	if err := printer.Notice(laslig.Notice{
 		Level: laslig.NoticeInfoLevel,
-		Title: "Command pattern",
+		Title: "Primary operator surface",
 		Body: strings.Join([]string{
-			"`mage dgraph:start <name> <grpcPort> <httpPort>` creates or restarts one named instance.",
-			"`mage dgraph:reset <name>` wipes only that named instance and recreates it with the same discovered ports.",
-			"`mage dgraph:destroy <name>` removes that named instance without recreating it.",
-			"`mage dgraph:stop <name>` removes only that container and preserves its volume.",
-			"`mage dgraph:list` shows the named instances you can act on right now.",
+			"Use `./hylla dgraph ...` for named-instance lifecycle management.",
+			"`./hylla dgraph start --name <instance> --grpc-port <port> --http-port <port>` creates a named instance.",
+			"`./hylla dgraph stop --name <instance>` stops one instance without deleting its data.",
+			"`./hylla dgraph destroy --name <instance>` removes one instance and its volume.",
+			"`./hylla dgraph logs --name <instance>` streams Docker logs for one instance.",
 		}, "\n"),
 	}); err != nil {
 		return fmt.Errorf("render dgraph help notice: %w", err)
@@ -1186,14 +1219,13 @@ func renderDgraphHelp(printer *laslig.Printer) error {
 	}
 	return printer.Notice(laslig.Notice{
 		Level: laslig.NoticeInfoLevel,
-		Title: "Examples",
+		Title: "Mage convenience",
 		Body: strings.Join([]string{
 			"`mage dgraph:list`",
-			"`mage dgraph:start dev 9080 8080`",
-			"`mage dgraph:start scratch 9180 8180`",
-			"`mage dgraph:reset dev`",
-			"`mage dgraph:destroy scratch`",
-			"`mage dgraph:logs scratch`",
+			"`mage dgraph:clean`",
+			"",
+			"`mage dgraph:clean` only wipes the checkout-local `local` instance",
+			"(container `hylla-dgraph`, volume `hylla-dgraph-data`) without recreating it.",
 		}, "\n"),
 	})
 }

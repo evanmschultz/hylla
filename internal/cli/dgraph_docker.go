@@ -10,6 +10,17 @@ import (
 	"time"
 )
 
+var (
+	// startDgraphDockerFn allows CLI command tests to stub Docker startup behavior.
+	startDgraphDockerFn = startDgraphDocker
+	// dockerContainerExistsFn allows CLI command tests to stub Docker existence checks.
+	dockerContainerExistsFn = dockerContainerExists
+	// runDockerFn allows CLI command tests to stub Docker mutation commands.
+	runDockerFn = runDocker
+	// runDockerOutputFn allows CLI command tests to stub Docker output commands.
+	runDockerOutputFn = runDockerOutput
+)
+
 const (
 	// defaultDgraphImage is the default Docker image for Dgraph standalone.
 	defaultDgraphImage = "dgraph/standalone:latest"
@@ -222,7 +233,7 @@ func dockerContainerRunning(ctx context.Context, name string) (bool, error) {
 
 // dockerContainerNames executes a docker command and returns parsed container names.
 func dockerContainerNames(ctx context.Context, args ...string) ([]string, error) {
-	output, err := runDockerOutput(ctx, args...)
+	output, err := runDockerOutputFn(ctx, args...)
 	if err != nil {
 		return nil, err
 	}

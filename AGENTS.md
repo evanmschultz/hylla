@@ -29,13 +29,13 @@ You are a senior Go dev. YOU ALWAYS:
 ## Build & Run
 
 - `mage run|dev`: Run with `.hylla/config.toml` (starts local Dgraph when needed).
-- `mage dgraph:list`: List managed local Dgraph instances.
-- `mage dgraph:help`: Explain the managed local Dgraph model and current named instances.
-- `mage dgraph:destroy <name>`: Remove one named local Dgraph instance without recreating it.
-- `mage dgraph:start <name> <grpcPort> <httpPort>`: Start one named local Dgraph instance.
-- `mage dgraph:stop <name>`: Stop and remove one named local Dgraph container while preserving its volume.
-- `mage dgraph:reset <name>`: Wipe one named local Dgraph instance and recreate it.
-- `mage dgraph:logs <name>`: Stream Docker logs for one named local Dgraph instance.
+- `./hylla dgraph list`: List local Docker-backed Dgraph instances.
+- `./hylla dgraph start --name <instance> --grpc-port <port> --http-port <port>`: Start or create one named local Dgraph instance.
+- `./hylla dgraph stop --name <instance>`: Stop one named local Dgraph instance while preserving its volume.
+- `./hylla dgraph destroy --name <instance>`: Remove one named local Dgraph instance and its volume.
+- `./hylla dgraph logs --name <instance>`: Stream Docker logs for one named local Dgraph instance.
+- `mage dgraph:clean`: Remove the checkout-local default Dgraph container and volume without recreating them.
+- `mage dgraph:list|help`: Contributor-local discovery/help for the checkout-local Dgraph model.
 - `mage build`: Build `hylla` from `./cmd/hylla`.
 - `mage fix`: Apply `gofumpt` formatting.
 - `mage check`: Deterministic repo verification.
@@ -50,6 +50,7 @@ You are a senior Go dev. YOU ALWAYS:
 - keep the public task surface small and obvious; prefer a few clear entrypoints over many overlapping commands
 - for non-TUI CLI and task-runner output, prefer `github.com/evanmschultz/laslig`
 - for non-TUI product CLI output, default to `github.com/evanmschultz/laslig` for final summaries, metadata tables, run-history views, and other durable human-facing rendering
+- local Dgraph lifecycle is a product CLI concern first; prefer `./hylla dgraph ...` for start/stop/destroy/logs/list and keep Mage Dgraph helpers limited to checkout-local contributor convenience
 - keep interactive TUI rendering on the existing Bubble Tea/Lip Gloss path unless the work is explicitly about replacing a non-interactive output surface
 - deterministic verification belongs in `mage check`; live provider/enrichment coverage belongs in `mage integration`
 - package-scoped verification belongs in `mage checkPkg <pkg>`; do not treat it like a raw unit-test shortcut

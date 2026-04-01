@@ -50,8 +50,10 @@ Hylla can start Dgraph automatically for several common local flows:
 ```
 mage run
 mage dev
+mage dgraph:clean
 mage dgraph:list
-mage dgraph:start dev 9080 8080
+./hylla dgraph list
+./hylla dgraph start --name fantasy --grpc-port 9180 --http-port 8180
 hylla inspect --dgraph-start --source-dir .test-fixtures/hylla-fixture-go --enrichment-mode structural_only
 hylla mcp --transport streamablehttp --listen :7389 --endpoint /mcp --dgraph-start
 ```
@@ -65,35 +67,43 @@ curl -sf http://localhost:8080/health
 
 ## Managed local Dgraph instances
 
-Mage now exposes a small operator-facing surface for named local Dgraph instances:
+The product CLI is now the primary operator surface for named local Dgraph instances:
 
 ```bash
-mage dgraph:help
-mage dgraph:list
-mage dgraph:start dev 9080 8080
-mage dgraph:start scratch 9180 8180
-mage dgraph:logs scratch
-mage dgraph:stop scratch
-mage dgraph:reset dev
-mage dgraph:destroy scratch
+./hylla dgraph list
+./hylla dgraph start --name local
+./hylla dgraph start --name fantasy --grpc-port 9180 --http-port 8180
+./hylla dgraph logs --name fantasy
+./hylla dgraph stop --name fantasy
+./hylla dgraph destroy --name fantasy
 ```
 
 Behavior notes:
 
 - all managed instances run under the same local Docker daemon; the instance name selects which container + volume pair Hylla should manage
-- `dev` is the canonical instance used by `mage run` and `mage dev`
-- `dev` keeps the legacy Docker names:
+- the legacy default local instance is `local`, which is what `mage run` and `mage dev` use
+- `local` keeps the legacy Docker names:
   - container: `hylla-dgraph`
   - volume: `hylla-dgraph-data`
-- `local` is accepted as a backwards-compatible alias for the `dev` instance name
 - named instances use suffixed Docker resources:
   - container: `hylla-dgraph-<name>`
   - volume: `hylla-dgraph-data-<name>`
-- `mage dgraph:stop <name>` stops and removes the container but preserves the volume
-- `mage dgraph:reset <name>` removes the container, wipes the volume, and recreates the instance with the same discovered ports
-- `mage dgraph:destroy <name>` removes the container and volume without recreating the instance
-- `mage dgraph:list` shows all managed local instances, including stopped ones
-- `mage dgraph:help` explains the instance model and shows the current managed-instance table
+- `./hylla dgraph stop --name <name>` stops and removes the container but preserves the volume
+- `./hylla dgraph destroy --name <name>` removes the container and volume without recreating the instance
+- `./hylla dgraph list` shows all managed local instances, including stopped ones
+- `./hylla dgraph start --name <name>` starts an existing instance or creates a new one
+- when creating a new non-`local` instance, pass both `--grpc-port` and `--http-port` explicitly so the published ports are unambiguous
+
+Mage keeps only checkout-local contributor convenience around that model:
+
+```bash
+mage dgraph:help
+mage dgraph:list
+mage dgraph:clean
+```
+
+- `mage dgraph:clean` removes the checkout-local `local` container and volume without recreating them
+- use the product CLI, not Mage, for named-instance lifecycle operations such as `start`, `stop`, `destroy`, and `logs`
 
 ## Interactive TUI: Dgraph + MCP + Chat
 

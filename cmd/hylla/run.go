@@ -162,7 +162,7 @@ func suppressTerminalLogsForArgs(args []string) bool {
 		return true
 	}
 	switch strings.TrimSpace(args[0]) {
-	case "interactive", "llm-config", "history":
+	case "interactive", "llm-config", "history", "dgraph":
 		return true
 	default:
 		return false

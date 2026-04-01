@@ -183,6 +183,29 @@ func TestRun_HelpSkipsRuntimeInitialization(t *testing.T) {
 	if log.infoCalls != 0 || log.debugCalls != 0 || log.errorCalls != 0 {
 		t.Fatalf("nested help should not log lifecycle messages, got debug=%d info=%d error=%d", log.debugCalls, log.infoCalls, log.errorCalls)
 	}
+
+	resolveCalls = 0
+	loadSchemaCalls = 0
+	newStorageCalls = 0
+	applyLogLevelCalls = 0
+	log = &stubLogger{}
+	runner = &stubRunner{}
+	deps.newLogger = func(io.Writer) ports.Logger { return log }
+	deps.newRunner = func(ports.Logger, ports.StoragePort, core.Config, string, cli.GlobalOptions) cliRunner {
+		return runner
+	}
+	if err := run(context.Background(), []string{"dgraph", "start", "h"}, deps); err != nil {
+		t.Fatalf("run dgraph nested help alias: %v", err)
+	}
+	if got, want := runner.args, []string{"help", "dgraph", "start"}; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Fatalf("runner args = %v, want %v", got, want)
+	}
+	if resolveCalls != 0 || applyLogLevelCalls != 0 || loadSchemaCalls != 0 || newStorageCalls != 0 {
+		t.Fatalf("dgraph help should skip runtime init, got resolve=%d applyLogLevel=%d schema=%d storage=%d", resolveCalls, applyLogLevelCalls, loadSchemaCalls, newStorageCalls)
+	}
+	if log.infoCalls != 0 || log.debugCalls != 0 || log.errorCalls != 0 {
+		t.Fatalf("dgraph help should not log lifecycle messages, got debug=%d info=%d error=%d", log.debugCalls, log.infoCalls, log.errorCalls)
+	}
 }
 
 // TestRun_ErrorPaths verifies errors are returned when dependencies fail.

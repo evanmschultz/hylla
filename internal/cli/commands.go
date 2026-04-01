@@ -26,7 +26,10 @@ Run without arguments to launch the interactive menu.`,
   hylla mcp --listen :7389
 
   # Print resolved LLM config
-  hylla llm-config`,
+  hylla llm-config
+
+  # Manage local Dgraph instances
+  hylla dgraph list`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -35,6 +38,7 @@ Run without arguments to launch the interactive menu.`,
 		&cobra.Group{ID: "server", Title: "Server"},
 		&cobra.Group{ID: "config", Title: "Config"},
 		&cobra.Group{ID: "history", Title: "History"},
+		&cobra.Group{ID: "runtime", Title: "Runtime"},
 	)
 	registerGlobalFlags(root)
 	root.AddCommand(r.inspectCommand(ctx))
@@ -43,6 +47,7 @@ Run without arguments to launch the interactive menu.`,
 	root.AddCommand(r.mcpCommand(ctx))
 	root.AddCommand(r.llmConfigCommand(ctx))
 	root.AddCommand(r.historyCommand(ctx))
+	root.AddCommand(r.dgraphCommand(ctx))
 	root.AddCommand(r.interactiveCommand(ctx))
 	registerHelpCommand(root)
 	return root

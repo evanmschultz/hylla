@@ -223,3 +223,26 @@ the work already completed on this branch.
   - when no canonical remote can be derived, fall back to module path when
     possible,
   - otherwise fall back to the local path basename as the last resort.
+
+## 11. Add Source-Aware Update Choice For Local Vs Remote
+
+- Extend `update`, MCP-driven update planning, and the TUI update flow so they
+  compare the stored lineage source, the tracked remote branch head, and any
+  supplied local checkout HEAD before selecting the next target.
+- When a lineage was previously driven from a remote source but a supplied
+  local checkout is ahead, require an explicit operator choice instead of
+  silently preferring one side:
+  - use local HEAD,
+  - stay on the remote head,
+  - choose an explicit ref/commit,
+  - or cancel.
+- Keep that same choice model visible across every operator surface:
+  - non-TUI CLI,
+  - MCP update planning,
+  - and the TUI update flow.
+- Treat the maintained fantasy fork as the concrete proving case:
+  - remote source `github.com/evanmschultz/fantasy` on
+    `feature-embeddings`,
+  - local source `/Users/evanschultz/Documents/Code/third_party/fantasy`,
+  - and explicit confirmation when local is ahead of the previously tracked
+    remote branch.
