@@ -318,11 +318,6 @@ func Integration() error {
 	return nil
 }
 
-// CheckLive is a deprecated alias for Integration kept for compatibility.
-func CheckLive() error {
-	return Integration()
-}
-
 // Inspect runs one local inspect pass against the primary fixture repository.
 func Inspect() error {
 	config := resolvedConfigPath(false)
