@@ -311,20 +311,20 @@ func (s *mcpServer) handleRepoOverview(ctx context.Context, req mcp.CallToolRequ
 	if err != nil {
 		return toolError(err)
 	}
+	metadata, exists, err := graph.loadRepoMetadata(ctx, repoRef)
+	if err != nil {
+		return toolError(err)
+	}
+	if !exists {
+		return toolError(fmt.Errorf("artifact metadata not found for %s", repoRef.String()))
+	}
 	storage, err := graph.requireDgraphStorage()
 	if err != nil {
 		return toolError(err)
 	}
-	if args.IncludeSummary {
-		if err := s.ensureQueryMetadata(ctx, graph, repoRef, queryNeeds{Summary: true}); err != nil {
-			return toolError(err)
-		}
-	}
-	snapshot, err := loadActiveSnapshot(ctx, storage, repoRef)
-	if err != nil {
-		return toolError(err)
-	}
-	query := buildRepoOverviewQuery(repoRef, snapshot, limit, args.IncludeSummary)
+	includeSummary := args.IncludeSummary && metadata.SummaryAvailable
+	snapshot := activeSnapshotForMetadata(metadata)
+	query := buildRepoOverviewQuery(repoRef, snapshot, limit, includeSummary)
 	raw, err := storage.Query(ctx, query, nil)
 	if err != nil {
 		return toolError(err)
@@ -334,8 +334,9 @@ func (s *mcpServer) handleRepoOverview(ctx context.Context, req mcp.CallToolRequ
 		return toolError(err)
 	}
 	return toolResult(map[string]any{
-		"graph_ref": graph.name,
-		"response":  json.RawMessage(raw),
+		"graph_ref":       graph.name,
+		"include_summary": includeSummary,
+		"response":        json.RawMessage(raw),
 	})
 }
 

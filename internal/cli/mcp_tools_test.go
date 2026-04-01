@@ -297,6 +297,65 @@ func TestHandleRepoOverview(t *testing.T) {
 	}
 }
 
+// TestHandleRepoOverview_FallsBackWithoutSummary verifies artifact overview still returns metadata and structural rows when summaries are unavailable.
+func TestHandleRepoOverview_FallsBackWithoutSummary(t *testing.T) {
+	t.Parallel()
+
+	storage := &stubStorage{
+		queryResponse: []byte(`{"data":{"metadata":[{"enrichment_mode":"embeddings_only","summary_available":false}],"projects":[{"file_path":"cmd/hylla/main.go","block_kind":"project","summary":"CLI entrypoint"}],"packages":[],"blocks":[]}}`),
+		loadRepoMetadata: core.ArtifactMetadata{
+			ArtifactRef:      core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla-fixture-go", Branch: "main"},
+			CurrentSnapshot:  1,
+			IngestSnapshot:   1,
+			EnrichmentMode:   core.EnrichmentModeEmbeddingsOnly,
+			SummaryAvailable: false,
+			EnrichmentStatus: core.EnrichmentStatusComplete,
+			EmbeddingMode:    core.EmbeddingModeContentDocstring,
+		},
+		loadRepoMetadataOK: true,
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"artifact_ref":    "github.com/evanmschultz/hylla-fixture-go@main",
+				"include_summary": true,
+			},
+		},
+	}
+	result, err := server.handleRepoOverview(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleRepoOverview: %v", err)
+	}
+	if !strings.Contains(storage.lastQuery, "file_path") {
+		t.Fatalf("expected overview query to include structural rows, got %q", storage.lastQuery)
+	}
+	if strings.Contains(storage.lastQuery, "summary_context_ids") {
+		t.Fatalf("expected overview query to omit summary fields when unavailable, got %q", storage.lastQuery)
+	}
+	var response map[string]any
+	decodeToolJSON(t, result, &response)
+	includeSummary, ok := response["include_summary"].(bool)
+	if !ok {
+		t.Fatalf("expected include_summary bool in response, got %#v", response["include_summary"])
+	}
+	if includeSummary {
+		t.Fatalf("include_summary = true, want false when summaries are unavailable")
+	}
+	rawResponse, ok := response["response"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected response payload object, got %#v", response["response"])
+	}
+	data, ok := rawResponse["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected nested data payload, got %#v", rawResponse)
+	}
+	projects, ok := data["projects"].([]any)
+	if !ok || len(projects) != 1 {
+		t.Fatalf("expected one project row, got %#v", data["projects"])
+	}
+}
+
 // TestHandleRepoMetadata verifies direct artifact metadata lookup returns decoded cost rollups.
 func TestHandleRepoMetadata(t *testing.T) {
 	t.Parallel()

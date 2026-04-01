@@ -6056,18 +6056,23 @@ func (s *tuiService) ArtifactOverview(ctx context.Context, req tui.ArtifactOverv
 		return tui.ArtifactOverviewResponse{}, s.wrapExplorerError("artifact overview", callErr, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch)
 	}
 	var payload struct {
-		GraphRef string          `json:"graph_ref"`
-		Response json.RawMessage `json:"response"`
+		GraphRef       string          `json:"graph_ref"`
+		IncludeSummary *bool           `json:"include_summary,omitempty"`
+		Response       json.RawMessage `json:"response"`
 	}
 	if err := decodeExplorerToolResult(callResult, &payload); err != nil {
 		return tui.ArtifactOverviewResponse{}, s.wrapExplorerError("artifact overview", err, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch)
+	}
+	includeSummary := req.IncludeSummary
+	if payload.IncludeSummary != nil {
+		includeSummary = *payload.IncludeSummary
 	}
 	response := tui.ArtifactOverviewResponse{
 		GraphRef:       strings.TrimSpace(payload.GraphRef),
 		ArtifactRef:    strings.TrimSpace(req.Scope.ArtifactRef),
 		Branch:         strings.TrimSpace(req.Scope.Branch),
 		Limit:          limit,
-		IncludeSummary: req.IncludeSummary,
+		IncludeSummary: includeSummary,
 		Response:       append(json.RawMessage{}, payload.Response...),
 	}
 	s.logInfo("tui explorer artifact overview completed", "graph_ref", response.GraphRef, "artifact_ref", response.ArtifactRef, "branch", response.Branch, "response_bytes", len(response.Response))
