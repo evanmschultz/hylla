@@ -93,6 +93,7 @@ func TestChatScreen_Update_KeyX_ContextSensitiveAction(t *testing.T) {
 	screen.syncProcessList()
 
 	screen.procList.Select(0)
+	screen.syncActiveProcessFromList()
 	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
 	open := mustOpenModalFromCmd(t, cmd)
 	if got := strings.TrimSpace(open.modal.id); got != "confirm:proc:stop:mcp:mcp-01" {
@@ -100,6 +101,7 @@ func TestChatScreen_Update_KeyX_ContextSensitiveAction(t *testing.T) {
 	}
 
 	screen.procList.Select(1)
+	screen.syncActiveProcessFromList()
 	_, cmd = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
 	open = mustOpenModalFromCmd(t, cmd)
 	if got := strings.TrimSpace(open.modal.id); got != "confirm:proc:dismiss:ingest:inspect-01" {

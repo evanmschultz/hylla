@@ -1477,6 +1477,14 @@ func (c *chatScreen) syncChatList() {
 // syncProcessList rebuilds the process list from active service state.
 func (c *chatScreen) syncProcessList() {
 	var items []list.Item
+	preserveKind := strings.TrimSpace(c.activeProcessKind)
+	preserveID := strings.TrimSpace(c.activeProcessID)
+	if preserveKind == "" || preserveID == "" {
+		if selected, ok := c.procList.SelectedItem().(processListItem); ok {
+			preserveKind = strings.TrimSpace(selected.kind)
+			preserveID = strings.TrimSpace(selected.id)
+		}
+	}
 	if c.service == nil {
 		items = append(items, processListItem{title: "Unavailable", kind: "none", id: ""})
 	} else {
@@ -1536,6 +1544,24 @@ func (c *chatScreen) syncProcessList() {
 		items = append(items, processListItem{title: "No running jobs", kind: "none", id: ""})
 	}
 	c.procList.SetItems(items)
+	selected := false
+	if preserveKind != "" && preserveID != "" {
+		for index, item := range c.procList.Items() {
+			process, ok := item.(processListItem)
+			if !ok {
+				continue
+			}
+			if strings.TrimSpace(process.kind) != preserveKind || strings.TrimSpace(process.id) != preserveID {
+				continue
+			}
+			c.procList.Select(index)
+			selected = true
+			break
+		}
+	}
+	if !selected && len(items) > 0 {
+		c.procList.Select(0)
+	}
 	c.syncActiveProcessFromList()
 }
 

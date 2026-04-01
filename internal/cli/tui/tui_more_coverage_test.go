@@ -201,6 +201,50 @@ func TestChatScreen_ProcessSelectionLoadsSnapshotWithoutChangeSignal(t *testing.
 	}
 }
 
+// TestChatScreen_ProcessSelectionPersistsAcrossListRefresh verifies process-list rebuilds keep the selected process and log snapshot.
+func TestChatScreen_ProcessSelectionPersistsAcrossListRefresh(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = []MCPInstance{
+		{
+			ID:     "mcp-01",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: "2026-02-27T15:12:58-07:00 INFO mcp-01: first",
+			},
+		},
+		{
+			ID:     "mcp-02",
+			Status: "running",
+			Logs: &stubLogBuffer{
+				content: "2026-02-27T15:12:59-07:00 WARN mcp-02: second",
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(120, 32)
+	screen.syncProcessList()
+
+	screen.selectProcess("mcp", "mcp-02")
+	if screen.activeProcessKind != "mcp" || screen.activeProcessID != "mcp-02" {
+		t.Fatalf("expected selected process mcp-02, got kind=%q id=%q", screen.activeProcessKind, screen.activeProcessID)
+	}
+	if !strings.Contains(screen.filteredProcessLogText, "mcp-02: second") {
+		t.Fatalf("expected second process logs before refresh, got %q", screen.filteredProcessLogText)
+	}
+
+	screen.syncProcessList()
+	if screen.activeProcessKind != "mcp" || screen.activeProcessID != "mcp-02" {
+		t.Fatalf("expected selection to persist after refresh, got kind=%q id=%q", screen.activeProcessKind, screen.activeProcessID)
+	}
+	if !strings.Contains(screen.filteredProcessLogText, "mcp-02: second") {
+		t.Fatalf("expected second process logs after refresh, got %q", screen.filteredProcessLogText)
+	}
+	if strings.Contains(screen.filteredProcessLogText, "mcp-01: first") {
+		t.Fatalf("expected refresh to preserve selected process logs, got %q", screen.filteredProcessLogText)
+	}
+}
+
 // TestChatScreen_ProcessLogsHeaderUsesSelectedTitle verifies the log pane header uses the selected process title instead of a generic id.
 func TestChatScreen_ProcessLogsHeaderUsesSelectedTitle(t *testing.T) {
 	t.Parallel()
