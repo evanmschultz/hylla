@@ -171,6 +171,18 @@ the work already completed on this branch.
   - confirm repo/lineage history listing works without raw DQL,
   - confirm local-path and remote-URL ingests converge on the same canonical
     GitHub artifact identity when they refer to the same repo and branch,
+  - confirm the concrete fork-validation scenario works in both directions for
+    the maintained `fantasy` fork:
+    - remote ingest from `github.com/evanmschultz/fantasy` on
+      `feature-embeddings`,
+    - local update from
+      `/Users/evanschultz/Documents/Code/third_party/fantasy`,
+    - repeated across multiple commits in both remote-first and local-first
+      orders,
+    - while always converging on the fork lineage for
+      `github.com/evanmschultz/fantasy@feature-embeddings`,
+    - and never drifting to `github.com/charmbracelet/fantasy` unless the
+      source remote itself actually points there,
   - confirm bare-root local sources resolve canonical Git metadata from the
     bare repo root itself (for example `git -C /.../tillsyn`), derive origin
     identity from that bare root, materialize the requested branch snapshot for
