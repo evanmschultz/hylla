@@ -168,8 +168,6 @@ type tuiSession struct {
 	inspectRuns        []*inspectInstance
 	nextInspectID      int
 	graphAddrOverrides map[string]string
-	workspaceLogs      logSource
-	workspaceLogPath   string
 }
 
 // inspectInstance tracks a running inspect job.
@@ -279,7 +277,6 @@ func newTUIService(runner *Runner) *tuiService {
 			graphAddrOverrides: map[string]string{},
 		},
 	}
-	service.attachWorkspaceLogger()
 	service.attachRuntimeMCPInstances()
 	service.attachRuntimeMCPTaskProgress()
 	service.syncRuntimeInspectInstances()
@@ -292,45 +289,6 @@ func (s *tuiService) StructuredModelAllowlist() llm.StructuredModelAllowlist {
 		return llm.StructuredModelAllowlist{}
 	}
 	return loadStructuredModelAllowlistFallback(s.runner.logger)
-}
-
-// attachWorkspaceLogger mirrors runner logs into a workspace-visible in-memory buffer.
-func (s *tuiService) attachWorkspaceLogger() {
-	if s == nil || s.session == nil || s.runner == nil || s.runner.logger == nil {
-		return
-	}
-	mirrorLogs := newLogBuffer(4000)
-	mirror := logger.New(mirrorLogs)
-	mirror.SetProcessLogStyles()
-	mirror.SetColorProfile(termenv.ColorProfile())
-	if err := ApplyLogLevel(mirror, s.runner.config.CLI.LogLevel); err != nil {
-		s.runner.logger.Warn("tui workspace log mirror level apply failed", "err", err)
-	}
-	s.runner.logger = newTeeLogger(s.runner.logger, mirror)
-	s.session.workspaceLogPath = strings.TrimSpace(s.runner.config.CLI.LogFile)
-	if s.session.workspaceLogPath != "" {
-		s.session.workspaceLogs = newCompositeLogBuffer(
-			newFileLogBuffer(tuiMCPAttachLogTailBytes, s.session.workspaceLogPath),
-			mirrorLogs,
-		)
-	} else {
-		s.session.workspaceLogs = mirrorLogs
-	}
-	s.runner.logger.Info("tui workspace logging attached", "log_file", s.session.workspaceLogPath)
-}
-
-// WorkspaceLogs returns workspace/application logs rendered in the process sidebar.
-func (s *tuiService) WorkspaceLogs() []tui.WorkspaceLog {
-	if s == nil || s.session == nil || s.session.workspaceLogs == nil {
-		return nil
-	}
-	return []tui.WorkspaceLog{{
-		ID:          "workspace",
-		Title:       "Workspace logs",
-		Status:      "running",
-		LogFilePath: strings.TrimSpace(s.session.workspaceLogPath),
-		Logs:        s.session.workspaceLogs,
-	}}
 }
 
 // managedProcessLogPath resolves one per-process log file path when file logging is enabled.
@@ -4602,95 +4560,36 @@ func (s *tuiService) LLMConfigReport(_ context.Context) (string, error) {
 
 // ResolveRepoVersion loads version metadata for a GitHub repo URL scoped to one branch lineage.
 func (s *tuiService) ResolveRepoVersion(ctx context.Context, repoURL string, runID string, branch string) (tui.RepoVersionOptions, error) {
+	return s.ResolveSourceVersion(ctx, tui.InspectPlan{
+		SourceURL: strings.TrimSpace(repoURL),
+		RunID:     strings.TrimSpace(runID),
+		Branch:    strings.TrimSpace(branch),
+	})
+}
+
+// ResolveSourceVersion loads version metadata for either a local Git source or a GitHub source URL.
+func (s *tuiService) ResolveSourceVersion(ctx context.Context, plan tui.InspectPlan) (tui.RepoVersionOptions, error) {
 	if s == nil || s.runner == nil {
 		return tui.RepoVersionOptions{}, fmt.Errorf("tui service is not initialized")
 	}
-	s.logDebug("tui resolve repo version", "source_url", repoURL, "run_id", runID, "branch", branch)
-	runID = strings.TrimSpace(runID)
-	if runID == "" {
-		runID = fmt.Sprintf("inspect-%s", time.Now().UTC().Format("20060102T150405Z"))
-	}
-	source, err := resolveRepoSource(repoSourceOptions{
-		SourceURL: strings.TrimSpace(repoURL),
-		RunID:     runID,
-		TempDir:   resolveIngestTempBase(s.runner.config),
-		Ctx:       ctx,
-	})
+	s.logDebug("tui resolve source version", "source_dir", plan.SourceDir, "source_url", plan.SourceURL, "run_id", plan.RunID, "branch", plan.Branch)
+	target, err := resolveSourceVersionTarget(ctx, s.runner.config, plan.SourceDir, plan.SourceURL, plan.RunID)
 	if err != nil {
 		return tui.RepoVersionOptions{}, err
 	}
-	latestRelease := ""
-	if source.SourceURL != "" {
-		release, err := latestGitHubRelease(ctx, source.Owner, source.Name)
+	options, err := buildRepoVersionOptions(ctx, target, plan.Branch)
+	if err != nil {
+		return tui.RepoVersionOptions{}, err
+	}
+	if strings.TrimSpace(target.source.SourceURL) != "" && strings.TrimSpace(target.source.Owner) != "" && strings.TrimSpace(target.source.Name) != "" {
+		release, err := latestGitHubRelease(ctx, target.source.Owner, target.source.Name)
 		if err != nil {
-			s.logWarn("github latest release lookup failed", "err", err, "source_url", source.SourceURL)
+			s.logWarn("github latest release lookup failed", "err", err, "source_url", target.source.SourceURL)
 		} else {
-			latestRelease = release
+			options.LatestRelease = strings.TrimSpace(release)
 		}
 	}
-	defaultBranch, err := repoDefaultBranch(ctx, source.RepoRoot)
-	if err != nil {
-		return tui.RepoVersionOptions{}, err
-	}
-	requestedBranch := strings.TrimSpace(branch)
-	selectedBranch := requestedBranch
-	if selectedBranch == "" {
-		candidateBranch := strings.TrimSpace(defaultBranch)
-		if candidateBranch != "" {
-			if _, refErr := repoRefForBranch(ctx, source.RepoRoot, candidateBranch); refErr == nil {
-				selectedBranch = candidateBranch
-			}
-		}
-	}
-	latestTag, err := gitLatestTagForRef(ctx, source.RepoRoot, selectedBranch)
-	if err != nil {
-		return tui.RepoVersionOptions{}, err
-	}
-	latestSemver, err := gitLatestSemverTagForRef(ctx, source.RepoRoot, selectedBranch)
-	if err != nil {
-		return tui.RepoVersionOptions{}, err
-	}
-	currentPackageVersion, err := gitLatestStableSemverTagForRef(ctx, source.RepoRoot, selectedBranch)
-	if err != nil {
-		return tui.RepoVersionOptions{}, err
-	}
-	commitOptions, err := listRepoCommitOptionsForRef(ctx, source.RepoRoot, selectedBranch, 5)
-	if err != nil {
-		return tui.RepoVersionOptions{}, err
-	}
-	versionOptions, err := listRepoVersionOptionsForRef(ctx, source.RepoRoot, selectedBranch, 250)
-	if err != nil {
-		return tui.RepoVersionOptions{}, err
-	}
-	moduleLatestOptions := buildRepoModuleLatestOptions(versionOptions)
-	branchOptions, err := listRepoBranchOptions(ctx, source.RepoRoot, 250, defaultBranch)
-	if err != nil {
-		return tui.RepoVersionOptions{}, err
-	}
-	branchHeadRelation, branchHeadAhead, branchHeadBehind, err := resolveRepoVersionHeadRelation(ctx, source.RepoRoot, selectedBranch, currentPackageVersion)
-	if err != nil {
-		return tui.RepoVersionOptions{}, err
-	}
-	resolvedDefaultBranch := strings.TrimSpace(defaultBranch)
-	if requestedBranch == "" && selectedBranch == "" {
-		resolvedDefaultBranch = ""
-	}
-	return tui.RepoVersionOptions{
-		RunID:                 runID,
-		LatestRelease:         strings.TrimSpace(latestRelease),
-		LatestTag:             strings.TrimSpace(latestTag),
-		LatestSemver:          strings.TrimSpace(latestSemver),
-		CurrentPackageVersion: strings.TrimSpace(currentPackageVersion),
-		BranchHeadRelation:    branchHeadRelation,
-		BranchHeadAhead:       branchHeadAhead,
-		BranchHeadBehind:      branchHeadBehind,
-		DefaultBranch:         resolvedDefaultBranch,
-		Versioned:             len(versionOptions) > 0,
-		BranchOptions:         branchOptions,
-		VersionOptions:        versionOptions,
-		ModuleLatestOptions:   moduleLatestOptions,
-		CommitOptions:         commitOptions,
-	}, nil
+	return options, nil
 }
 
 // KnownGitHubRepoInputs returns known ingested repo suggestions for inspect source input.
@@ -5167,23 +5066,33 @@ func repoDeleteAuditLogFields(report tui.RepoDeleteAuditReport) []any {
 
 // ResolveRepoCommits loads commit picker metadata for a GitHub repo URL scoped to one branch lineage.
 func (s *tuiService) ResolveRepoCommits(ctx context.Context, repoURL string, runID string, branch string, limit int) ([]tui.RepoCommitOption, error) {
+	return s.ResolveSourceCommits(ctx, tui.InspectPlan{
+		SourceURL: strings.TrimSpace(repoURL),
+		RunID:     strings.TrimSpace(runID),
+		Branch:    strings.TrimSpace(branch),
+	}, limit)
+}
+
+// ResolveSourceCommits loads commit picker metadata for either a local Git source or a GitHub source URL.
+func (s *tuiService) ResolveSourceCommits(ctx context.Context, plan tui.InspectPlan, limit int) ([]tui.RepoCommitOption, error) {
 	if s == nil || s.runner == nil {
 		return nil, fmt.Errorf("tui service is not initialized")
 	}
-	runID = strings.TrimSpace(runID)
-	if runID == "" {
-		runID = fmt.Sprintf("inspect-%s", time.Now().UTC().Format("20060102T150405Z"))
-	}
-	source, err := resolveRepoSource(repoSourceOptions{
-		SourceURL: strings.TrimSpace(repoURL),
-		RunID:     runID,
-		TempDir:   resolveIngestTempBase(s.runner.config),
-		Ctx:       ctx,
-	})
+	target, err := resolveSourceVersionTarget(ctx, s.runner.config, plan.SourceDir, plan.SourceURL, plan.RunID)
 	if err != nil {
 		return nil, err
 	}
-	return listRepoCommitOptionsForRef(ctx, source.RepoRoot, branch, limit)
+	if !target.gitRepo {
+		return nil, fmt.Errorf("source does not expose git commit history")
+	}
+	branch := strings.TrimSpace(plan.Branch)
+	if branch == "" {
+		defaultBranch, err := repoDefaultBranch(ctx, target.repoRoot)
+		if err == nil {
+			branch = strings.TrimSpace(defaultBranch)
+		}
+	}
+	return listRepoCommitOptionsForRef(ctx, target.repoRoot, branch, limit)
 }
 
 // listRepoCommitOptionsForRef parses branch-scoped `git log --oneline --decorate` output into picker rows.

@@ -657,28 +657,28 @@ func (c *chatScreen) Help() string {
 	if c.view == workspaceViewProcessLogs {
 		switch c.focus {
 		case chatFocusChats, chatFocusProcesses:
-			return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownMove, keyEnterSelect, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
+			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		default:
-			return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownScroll, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
+			return renderHelpLine(c.width, keyUpDownScroll, keyLogsFilter, keyLogsOptions, keyLogsCopy, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		}
 	}
 	if session := c.store.activeSession(); session != nil && session.Kind == chatKindGraphExplorer {
 		switch c.focus {
 		case chatFocusChats, chatFocusProcesses:
-			return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
+			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		case chatFocusExplorerList:
-			return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownMove, keyEnterSelect, keyExplorerTraverse, keyExplorerBack, keyExplorerFilter, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
+			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyExplorerTraverse, keyExplorerBack, keyExplorerFilter, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		case chatFocusExplorerDetail:
-			return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownScroll, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
+			return renderHelpLine(c.width, keyUpDownScroll, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		default:
 			return renderHelpLine(c.width, keyEnterSend, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		}
 	}
 	switch c.focus {
 	case chatFocusChats, chatFocusProcesses:
-		return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
+		return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 	case chatFocusViewport:
-		return renderHelpLine(c.width, helpBindingsWithWorkspaceLogs(c, keyUpDownScroll, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)...)
+		return renderHelpLine(c.width, keyUpDownScroll, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 	default:
 		return renderHelpLine(c.width, keyEnterSend, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 	}
@@ -697,11 +697,6 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		}
 		if cmd, handled := c.handleExplorerKey(msg); handled {
 			return c, cmd
-		}
-		if matchesWorkspaceLogsKey(msg) && c.focus != chatFocusInput && !c.logsFilterActive && !c.activeExplorerListFiltering() {
-			if c.showWorkspaceLogs() {
-				return c, nil
-			}
 		}
 		switch msg.String() {
 		case "tab":
@@ -1488,26 +1483,6 @@ func (c *chatScreen) syncProcessList() {
 	if c.service == nil {
 		items = append(items, processListItem{title: "Unavailable", kind: "none", id: ""})
 	} else {
-		for _, workspaceLog := range c.service.WorkspaceLogs() {
-			if strings.TrimSpace(workspaceLog.ID) == "" {
-				continue
-			}
-			label := strings.TrimSpace(workspaceLog.Title)
-			if label == "" {
-				label = "Workspace logs"
-			}
-			if workspaceLog.Status != "" {
-				label = fmt.Sprintf("%s (%s)", label, workspaceLog.Status)
-			}
-			items = append(items, processListItem{
-				kind:        "workspace",
-				id:          strings.TrimSpace(workspaceLog.ID),
-				title:       label,
-				status:      strings.TrimSpace(workspaceLog.Status),
-				logFilePath: strings.TrimSpace(workspaceLog.LogFilePath),
-				logs:        workspaceLog.Logs,
-			})
-		}
 		for _, instance := range c.service.MCPInstances() {
 			label := fmt.Sprintf("MCP %s", instance.ID)
 			if instance.Status != "" {
@@ -2656,45 +2631,6 @@ func (c *chatScreen) selectProcess(kind string, id string) {
 			return
 		}
 	}
-}
-
-// showWorkspaceLogs selects the workspace/application log row when available.
-func (c *chatScreen) showWorkspaceLogs() bool {
-	if c == nil {
-		return false
-	}
-	if !c.hasWorkspaceLogRow() {
-		return false
-	}
-	for _, item := range c.procList.Items() {
-		process, ok := item.(processListItem)
-		if !ok {
-			continue
-		}
-		if strings.TrimSpace(process.kind) != "workspace" || strings.TrimSpace(process.id) == "" {
-			continue
-		}
-		c.selectProcess(process.kind, process.id)
-		return true
-	}
-	return false
-}
-
-// hasWorkspaceLogRow reports whether the process list currently exposes workspace logs.
-func (c *chatScreen) hasWorkspaceLogRow() bool {
-	if c == nil {
-		return false
-	}
-	for _, item := range c.procList.Items() {
-		process, ok := item.(processListItem)
-		if !ok {
-			continue
-		}
-		if strings.TrimSpace(process.kind) == "workspace" && strings.TrimSpace(process.id) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // mainFooterInnerHeight returns the fixed content height for the lower pane.

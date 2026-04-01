@@ -19,7 +19,8 @@ You are a senior Go dev. YOU ALWAYS:
 
 ## Build & Run
 
--   `mage run|dev`: Run with `.hylla/config.toml` (starts local Dgraph when needed).
+-   `mage dev`: Run with `.hylla/config.toml` and debug logging (starts local Dgraph when needed).
+-   `mage build` then `./hylla`: Run the built Hylla binary without the deprecated Mage run wrapper.
 -   `mage build`: Build `hylla` from `./cmd/hylla`.
 -   `mage fix`: Apply `gofumpt` formatting.
 -   `mage check`: Deterministic repo verification.
@@ -91,4 +92,4 @@ You are a senior Go dev. YOU ALWAYS:
 ## Security & Config
 
 -   Keep secrets out of `.hylla/config.toml`; prefer env overrides.
--   Ensure Docker is running before `mage run`/`mage dev`; live and inspect flows also rely on Docker/testcontainers.
+-   Ensure Docker is running before `mage dev`; live and inspect flows also rely on Docker/testcontainers.

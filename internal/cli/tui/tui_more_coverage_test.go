@@ -41,8 +41,11 @@ func TestInspectVersionScreen_CustomAndConfirm(t *testing.T) {
 func TestHandleGitHubPlan_Workflow(t *testing.T) {
 	t.Parallel()
 	service := newStubServiceForTUI(t)
-	service.resolveVersionFn = func(_, runID, _ string) (RepoVersionOptions, error) {
-		return RepoVersionOptions{RunID: runID, LatestRelease: "v0.1.0", LatestSemver: "v0.1.0", Versioned: true}, nil
+	service.resolveSourceVersionFn = func(plan InspectPlan) (RepoVersionOptions, error) {
+		if plan.SourceURL != "https://github.com/org/repo.git" {
+			t.Fatalf("source URL = %q, want %q", plan.SourceURL, "https://github.com/org/repo.git")
+		}
+		return RepoVersionOptions{RunID: plan.RunID, GitRepo: true, LatestRelease: "v0.1.0", LatestSemver: "v0.1.0", Versioned: true}, nil
 	}
 	screen := newInspectScreen(service).(*inspectScreen)
 	cmd := screen.handleGitHubPlan(InspectPlan{SourceURL: "https://github.com/org/repo.git", RunID: "run-1"})
@@ -64,6 +67,112 @@ func TestHandleGitHubPlan_Workflow(t *testing.T) {
 	}
 	workMsg := workCmd()
 	work.Update(workMsg)
+}
+
+// TestHandleSourcePlan_LocalGitWorkflow verifies local Git sources enter the same version-selection workflow as remote sources.
+func TestHandleSourcePlan_LocalGitWorkflow(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.resolveSourceVersionFn = func(plan InspectPlan) (RepoVersionOptions, error) {
+		if plan.SourceDir != "/tmp/repo" {
+			t.Fatalf("source dir = %q, want %q", plan.SourceDir, "/tmp/repo")
+		}
+		return RepoVersionOptions{
+			GitRepo:       true,
+			RunID:         "run-local",
+			DefaultBranch: "main",
+			Versioned:     true,
+			BranchOptions: []RepoBranchOption{{Name: "main", Display: "main (default)"}},
+		}, nil
+	}
+
+	screen := newInspectScreen(service).(*inspectScreen)
+	cmd := screen.handleSourcePlan(InspectPlan{SourceDir: "/tmp/repo"})
+	if cmd == nil {
+		t.Fatalf("expected command")
+	}
+	msg := cmd()
+	push, ok := msg.(pushScreenMsg)
+	if !ok {
+		t.Fatalf("expected push screen msg, got %T", msg)
+	}
+	work, ok := push.screen.(*workScreen)
+	if !ok {
+		t.Fatalf("expected work screen, got %T", push.screen)
+	}
+	nextCmd, err := work.work()
+	if err != nil {
+		t.Fatalf("work failed: %v", err)
+	}
+	if nextCmd == nil {
+		t.Fatalf("expected next command")
+	}
+	nextMsg := nextCmd()
+	replace, ok := nextMsg.(replaceScreenMsg)
+	if !ok {
+		t.Fatalf("expected replace screen msg, got %T", nextMsg)
+	}
+	versionScreen, ok := replace.screen.(*inspectVersionScreen)
+	if !ok {
+		t.Fatalf("expected inspect version screen, got %T", replace.screen)
+	}
+	if versionScreen.plan.SourceDir != "/tmp/repo" {
+		t.Fatalf("version screen source dir = %q, want %q", versionScreen.plan.SourceDir, "/tmp/repo")
+	}
+	if versionScreen.plan.Branch != "main" {
+		t.Fatalf("version screen branch = %q, want %q", versionScreen.plan.Branch, "main")
+	}
+}
+
+// TestHandleSourcePlan_LocalNonGitWorkflow verifies plain local directories skip Git selection and continue directly to runtime settings.
+func TestHandleSourcePlan_LocalNonGitWorkflow(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.resolveSourceVersionFn = func(plan InspectPlan) (RepoVersionOptions, error) {
+		if plan.SourceDir != "/tmp/non-git" {
+			t.Fatalf("source dir = %q, want %q", plan.SourceDir, "/tmp/non-git")
+		}
+		return RepoVersionOptions{RunID: "run-local"}, nil
+	}
+
+	screen := newInspectScreen(service).(*inspectScreen)
+	cmd := screen.handleSourcePlan(InspectPlan{SourceDir: "/tmp/non-git"})
+	if cmd == nil {
+		t.Fatalf("expected command")
+	}
+	msg := cmd()
+	push, ok := msg.(pushScreenMsg)
+	if !ok {
+		t.Fatalf("expected push screen msg, got %T", msg)
+	}
+	work, ok := push.screen.(*workScreen)
+	if !ok {
+		t.Fatalf("expected work screen, got %T", push.screen)
+	}
+	nextCmd, err := work.work()
+	if err != nil {
+		t.Fatalf("work failed: %v", err)
+	}
+	if nextCmd == nil {
+		t.Fatalf("expected next command")
+	}
+	nextMsg := nextCmd()
+	replace, ok := nextMsg.(replaceScreenMsg)
+	if !ok {
+		t.Fatalf("expected replace screen msg, got %T", nextMsg)
+	}
+	runtimeScreen, ok := replace.screen.(*inspectScreen)
+	if !ok {
+		t.Fatalf("expected inspect runtime screen, got %T", replace.screen)
+	}
+	if runtimeScreen.phase != inspectPhaseRuntime {
+		t.Fatalf("phase = %v, want runtime", runtimeScreen.phase)
+	}
+	if runtimeScreen.sourcePlan.SourceDir != "/tmp/non-git" {
+		t.Fatalf("runtime source dir = %q, want %q", runtimeScreen.sourcePlan.SourceDir, "/tmp/non-git")
+	}
 }
 
 // TestKeyMatchers verifies back and quit key helpers.
@@ -275,17 +384,16 @@ func TestChatScreen_ProcessLogsHeaderUsesSelectedTitle(t *testing.T) {
 func TestChatScreen_ProcessLogsStatusShowsLogFile(t *testing.T) {
 	t.Parallel()
 	service := newStubServiceForTUI(t)
-	service.workspaceLogs = []WorkspaceLog{{
-		ID:          "workspace",
-		Title:       "Workspace logs",
+	service.mcpInstances = []MCPInstance{{
+		ID:          "mcp-01",
 		Status:      "running",
-		LogFilePath: "/tmp/hylla/logs/hylla.log",
-		Logs:        &stubLogBuffer{content: "INFO workspace boot"},
+		LogFilePath: "/tmp/hylla/logs/mcp-01.log",
+		Logs:        &stubLogBuffer{content: "INFO mcp boot"},
 	}}
 	screen := newChatScreen(service, newChatStore()).(*chatScreen)
 	screen.SetSize(120, 32)
 	screen.syncProcessList()
-	screen.selectProcess("workspace", "workspace")
+	screen.selectProcess("mcp", "mcp-01")
 
 	status := screen.processLogsStatusText()
 	if !strings.Contains(status, "file ") {
@@ -293,55 +401,8 @@ func TestChatScreen_ProcessLogsStatusShowsLogFile(t *testing.T) {
 	}
 }
 
-// TestChatScreen_WorkspaceLogsShortcut verifies uppercase L jumps directly to workspace logs outside the composer.
-func TestChatScreen_WorkspaceLogsShortcut(t *testing.T) {
-	t.Parallel()
-	service := newStubServiceForTUI(t)
-	service.workspaceLogs = []WorkspaceLog{{
-		ID:          "workspace",
-		Title:       "Workspace logs",
-		Status:      "running",
-		LogFilePath: "/tmp/hylla/logs/hylla.log",
-		Logs:        &stubLogBuffer{content: "INFO workspace boot"},
-	}}
-	screen := newChatScreen(service, newChatStore()).(*chatScreen)
-	screen.SetSize(120, 32)
-	screen.syncProcessList()
-	screen.setFocus(chatFocusChats)
-
-	_, _ = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'L'}})
-
-	if screen.view != workspaceViewProcessLogs {
-		t.Fatalf("expected workspace process logs view")
-	}
-	if screen.activeProcessKind != "workspace" || screen.activeProcessID != "workspace" {
-		t.Fatalf("expected workspace logs selection, got kind=%q id=%q", screen.activeProcessKind, screen.activeProcessID)
-	}
-}
-
-// TestChatScreen_HelpIncludesWorkspaceLogsShortcut verifies the live footer help advertises the workspace-log shortcut when available.
-func TestChatScreen_HelpIncludesWorkspaceLogsShortcut(t *testing.T) {
-	t.Parallel()
-	service := newStubServiceForTUI(t)
-	service.workspaceLogs = []WorkspaceLog{{
-		ID:          "workspace",
-		Title:       "Workspace logs",
-		Status:      "running",
-		LogFilePath: "/tmp/hylla/logs/hylla.log",
-		Logs:        &stubLogBuffer{content: "INFO workspace boot"},
-	}}
-	screen := newChatScreen(service, newChatStore()).(*chatScreen)
-	screen.SetSize(220, 32)
-	screen.syncProcessList()
-	screen.setFocus(chatFocusChats)
-
-	if help := screen.Help(); !strings.Contains(help, "workspace logs") {
-		t.Fatalf("expected live help to include workspace logs shortcut, got %q", help)
-	}
-}
-
-// TestChatScreen_HelpOmitsWorkspaceLogsShortcutWhenUnavailable verifies footer and modal help do not advertise a no-op shortcut.
-func TestChatScreen_HelpOmitsWorkspaceLogsShortcutWhenUnavailable(t *testing.T) {
+// TestChatScreen_HelpOmitsWorkspaceLogsShortcut verifies footer and modal help do not advertise the removed workspace-log shortcut.
+func TestChatScreen_HelpOmitsWorkspaceLogsShortcut(t *testing.T) {
 	t.Parallel()
 	screen := newChatScreen(newStubServiceForTUI(t), newChatStore()).(*chatScreen)
 	screen.SetSize(220, 32)

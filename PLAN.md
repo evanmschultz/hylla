@@ -25,8 +25,10 @@ the work already completed on this branch.
 
 - Decide whether stage headers should stay with the current lightweight
   `Section()` rendering or move to a louder `Notice()` / `Panel()` treatment.
-- Review `mage run`, `mage dev`, and `mage inspect` output for any remaining raw
-  shell-style command leakage.
+- Review `mage dev` and `mage inspect` output for any remaining raw shell-style
+  command leakage.
+- Remove the old `mage run` wrapper and keep the contributor workflow explicit:
+  `mage build` followed by `./hylla`.
 - Decide whether the public surface should grow a compatibility alias such as
   `mage test`, or whether the current small `check`-centric surface is the
   intended long-term contract.
@@ -130,6 +132,19 @@ the work already completed on this branch.
   - from the TUI itself,
   - from the CLI outside the TUI,
   - or through the MCP server.
+- Keep validating fresh-session process visibility rules too:
+  - a newly started TUI must not immediately populate the process pane with
+    completed external runs that finished before that TUI session began,
+  - even when those terminal runs still exist in the runtime registry on disk,
+  - and a newly started TUI should only auto-attach external inspect/update
+    rows that were created during that session instead of replaying pre-session
+    process history,
+  - and the manage-processes modal must remain bounded and usable instead of
+    expanding with pre-session history.
+- Keep TUI process-pane scope explicit too:
+  - raw workspace/application logs should not render as a process row,
+  - and synthetic example/test runtime rows such as `example.com/repo` must
+    never surface in the pane even if they somehow land on disk.
 - Preserve stable run identity in the TUI process list and compact log view so
   externally started runs can be correlated with later cost summaries.
 - The remaining TUI/process gap is process-log history hygiene for external and
@@ -274,3 +289,10 @@ the work already completed on this branch.
   - remote-first then local-second against `github.com/evanmschultz/fantasy@feature-embeddings`
   - local-first then remote-second against that same lineage
   - explicit confirmation that a local checkout ahead of the tracked remote requires an operator decision instead of silently drifting
+- Architectural follow-up:
+  - branch/tag/commit source resolution should not keep living separately in
+    CLI handlers and TUI screens,
+  - move the shared source-selection and repo-introspection logic into
+    runtime/server-level operations that both CLI and TUI call,
+  - and treat new duplicated CLI/TUI source-planning logic as a bug until that
+    refactor lands.

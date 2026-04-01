@@ -393,38 +393,6 @@ func (Dgraph) Logs(name string) error {
 	return runStreamingEnv(printer, nil, fmt.Sprintf("Waiting for Dgraph logs from %s", spec.InstanceName), fmt.Sprintf("Still waiting for Dgraph logs from %s", spec.InstanceName), "Dgraph log output detected", "Dgraph logs command exited without streamed output", "docker", "logs", "-f", spec.ContainerName)
 }
 
-// Run starts local Dgraph when needed and launches Hylla with normal logging.
-func Run() error {
-	printer := newPrinter()
-	if err := printer.Section("Run"); err != nil {
-		return fmt.Errorf("render run section: %w", err)
-	}
-	if err := ensureDevDgraph(printer); err != nil {
-		return err
-	}
-	if err := printer.StatusLine(laslig.StatusLine{
-		Level:  laslig.NoticeInfoLevel,
-		Text:   "Launching Hylla CLI",
-		Detail: "normal logging",
-	}); err != nil {
-		return fmt.Errorf("write run launch status: %w", err)
-	}
-	args := []string{"run", "./cmd/hylla"}
-	if config := resolvedConfigPath(false); config != "" {
-		args = append(args, "--config", config)
-	}
-	return runStreamingEnv(
-		printer,
-		nil,
-		"Waiting for Hylla CLI output",
-		"Still waiting for Hylla CLI output",
-		"Hylla CLI output detected",
-		"Hylla CLI exited without streamed output",
-		"go",
-		args...,
-	)
-}
-
 // Dev starts local Dgraph when needed and launches Hylla with debug logging.
 func Dev() error {
 	printer := newPrinter()

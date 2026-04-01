@@ -87,6 +87,10 @@ func (s *tuiService) syncRuntimeInspectInstances() {
 	if err != nil {
 		s.logWarn("tui inspect runtime prune failed", "err", err, "path", registryPath)
 	}
+	registry, err = pruneSyntheticInspectRuntimeRegistry(registryPath, registry)
+	if err != nil {
+		s.logWarn("tui inspect runtime synthetic prune failed", "err", err, "path", registryPath)
+	}
 	registry, err = pruneHistoricalInspectRuntimeRegistry(registryPath, registry, s.session.startedAt)
 	if err != nil {
 		s.logWarn("tui inspect runtime history prune failed", "err", err, "path", registryPath)
@@ -207,16 +211,24 @@ func (s *tuiService) attachRuntimeInspectRegistry(registry inspectRuntimeRegistr
 
 // isAttachableInspectRuntimeEntry reports whether one persisted external row should appear in the current TUI session.
 func isAttachableInspectRuntimeEntry(entry inspectRuntimeRegistryInstance, sessionStartedAt time.Time) bool {
-	status := normalizeInspectRuntimeStatus(entry.Status)
-	switch status {
-	case "running", "stopping":
+	if isSyntheticInspectRuntimeEntry(entry) {
+		return false
+	}
+	if sessionStartedAt.IsZero() {
+		cutoff := externalInspectTerminalCutoff(sessionStartedAt, time.Now().UTC())
+		if !entry.UpdatedAt.IsZero() && !entry.UpdatedAt.UTC().Before(cutoff) {
+			return true
+		}
+		if !entry.StartedAt.IsZero() && !entry.StartedAt.UTC().Before(cutoff) {
+			return true
+		}
+		return false
+	}
+	sessionStartedAt = sessionStartedAt.UTC()
+	if !entry.UpdatedAt.IsZero() && !entry.UpdatedAt.UTC().Before(sessionStartedAt) {
 		return true
 	}
-	cutoff := externalInspectTerminalCutoff(sessionStartedAt, time.Now().UTC())
-	if !entry.UpdatedAt.IsZero() && !entry.UpdatedAt.UTC().Before(cutoff) {
-		return true
-	}
-	if !entry.StartedAt.IsZero() && !entry.StartedAt.UTC().Before(cutoff) {
+	if !entry.StartedAt.IsZero() && !entry.StartedAt.UTC().Before(sessionStartedAt) {
 		return true
 	}
 	return false
@@ -234,6 +246,26 @@ func externalInspectTerminalCutoff(sessionStartedAt time.Time, now time.Time) ti
 		return sessionStartedAt
 	}
 	return cutoff
+}
+
+// isSyntheticInspectRuntimeEntry reports whether one persisted row came from example/test-only runtime state.
+func isSyntheticInspectRuntimeEntry(entry inspectRuntimeRegistryInstance) bool {
+	fields := []string{
+		strings.TrimSpace(entry.Title),
+		strings.TrimSpace(entry.ArtifactRef),
+		strings.TrimSpace(entry.Message),
+		strings.TrimSpace(entry.Error),
+	}
+	for _, field := range fields {
+		lower := strings.ToLower(field)
+		if strings.Contains(lower, "example.com/") {
+			return true
+		}
+		if strings.Contains(lower, "testruningest") {
+			return true
+		}
+	}
+	return false
 }
 
 // inspectRuntimeRegistryPathForConfig resolves the inspect/update runtime registry path from a resolved config.

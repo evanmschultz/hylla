@@ -1159,8 +1159,8 @@ func TestTUIService_MCPInstances(t *testing.T) {
 	}
 }
 
-// TestNewTUIService_WorkspaceLogsMirror verifies runner logs are mirrored into a workspace-visible buffer.
-func TestNewTUIService_WorkspaceLogsMirror(t *testing.T) {
+// TestNewTUIService_DoesNotAttachWorkspaceLogMirrors verifies the TUI no longer exposes raw workspace logs as a process row.
+func TestNewTUIService_DoesNotAttachWorkspaceLogMirrors(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "hylla.log")
 	if err := os.WriteFile(logPath, []byte("interactive tui starting\n"), 0o600); err != nil {
 		t.Fatalf("write startup log: %v", err)
@@ -1178,33 +1178,11 @@ func TestNewTUIService_WorkspaceLogsMirror(t *testing.T) {
 	if runner.logger == nil {
 		t.Fatalf("expected runner logger to remain configured")
 	}
-
-	runner.logger.Info("workspace probe", "scope", "explorer")
-
-	workspaceLogs := service.WorkspaceLogs()
-	if len(workspaceLogs) != 1 {
-		t.Fatalf("workspace logs length = %d, want 1", len(workspaceLogs))
+	if got := len(service.InspectInstances()); got != 0 {
+		t.Fatalf("InspectInstances length = %d, want 0", got)
 	}
-	if workspaceLogs[0].LogFilePath != logPath {
-		t.Fatalf("workspace log file path = %q, want %q", workspaceLogs[0].LogFilePath, logPath)
-	}
-	if !strings.Contains(workspaceLogs[0].Logs.String(), "interactive tui starting") {
-		t.Fatalf("expected backfilled workspace startup content, got %q", workspaceLogs[0].Logs.String())
-	}
-	if !strings.Contains(workspaceLogs[0].Logs.String(), "workspace probe") {
-		t.Fatalf("expected mirrored workspace log content, got %q", workspaceLogs[0].Logs.String())
-	}
-	if !workspaceLogs[0].Logs.ConsumeChanged() {
-		t.Fatalf("expected initial workspace log load to report a change")
-	}
-	if err := os.WriteFile(logPath, []byte("interactive tui starting\nworkspace probe scope=explorer\ninspect child started\n"), 0o600); err != nil {
-		t.Fatalf("append workspace log file: %v", err)
-	}
-	if !workspaceLogs[0].Logs.ConsumeChanged() {
-		t.Fatalf("expected workspace logs to refresh after aggregate file growth")
-	}
-	if !strings.Contains(workspaceLogs[0].Logs.String(), "inspect child started") {
-		t.Fatalf("expected workspace logs to include file-backed growth, got %q", workspaceLogs[0].Logs.String())
+	if got := len(service.MCPInstances()); got != 0 {
+		t.Fatalf("MCPInstances length = %d, want 0", got)
 	}
 }
 
@@ -2082,6 +2060,87 @@ func TestTUIService_ResolveRepoVersion_Uninitialized(t *testing.T) {
 	var service *tuiService
 	if _, err := service.ResolveRepoVersion(context.Background(), "https://github.com/charmbracelet/fang.git", "", ""); err == nil {
 		t.Fatalf("expected resolve repo version error")
+	}
+}
+
+// TestTUIService_ResolveSourceVersion_LocalNonGit verifies plain local directories skip Git selection metadata.
+func TestTUIService_ResolveSourceVersion_LocalNonGit(t *testing.T) {
+	repoRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), []byte("module example.com/non-git\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	service := newTUIService(&Runner{config: core.Config{}})
+
+	options, err := service.ResolveSourceVersion(context.Background(), tui.InspectPlan{
+		SourceDir: repoRoot,
+	})
+	if err != nil {
+		t.Fatalf("ResolveSourceVersion: %v", err)
+	}
+	if options.GitRepo {
+		t.Fatalf("GitRepo = true, want false")
+	}
+	if options.RunID == "" {
+		t.Fatalf("RunID is empty")
+	}
+}
+
+// TestTUIService_ResolveSourceVersion_LocalGit verifies local Git sources expose branch/tag selection metadata without switching transport to remote.
+func TestTUIService_ResolveSourceVersion_LocalGit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	repoRoot := t.TempDir()
+	if _, err := runGit(context.Background(), repoRoot, "init", "-b", "main"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "remote", "add", "origin", "https://github.com/charmbracelet/fang.git"); err != nil {
+		t.Fatalf("git remote add origin: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), []byte("module github.com/charmbracelet/fang\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "go.mod", "main.go"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "tag", "v0.1.0"); err != nil {
+		t.Fatalf("git tag: %v", err)
+	}
+
+	service := newTUIService(&Runner{config: core.Config{}})
+	options, err := service.ResolveSourceVersion(context.Background(), tui.InspectPlan{
+		SourceDir: repoRoot,
+	})
+	if err != nil {
+		t.Fatalf("ResolveSourceVersion: %v", err)
+	}
+	if !options.GitRepo {
+		t.Fatalf("GitRepo = false, want true")
+	}
+	if options.DefaultBranch != "main" {
+		t.Fatalf("DefaultBranch = %q, want %q", options.DefaultBranch, "main")
+	}
+	if !options.Versioned {
+		t.Fatalf("Versioned = false, want true")
+	}
+	if len(options.BranchOptions) == 0 {
+		t.Fatalf("expected branch options")
 	}
 }
 

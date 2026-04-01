@@ -68,7 +68,6 @@ func (s *stubLogBuffer) ConsumeChanged() bool {
 type stubService struct {
 	config                  core.Config
 	structuredModels        llm.StructuredModelAllowlist
-	workspaceLogs           []WorkspaceLog
 	dgraphContainers        []DgraphContainer
 	dgraphOptions           []GraphOption
 	mcpOptions              []GraphOption
@@ -79,6 +78,8 @@ type stubService struct {
 	startInspectFn          func(InspectPlan) (*InspectInstance, error)
 	startInspectBatchFn     func(InspectPlan) (*InspectInstance, error)
 	startUpdateArtifactsFn  func(UpdateArtifactsRequest) (*InspectInstance, error)
+	resolveSourceVersionFn  func(InspectPlan) (RepoVersionOptions, error)
+	resolveSourceCommitsFn  func(InspectPlan, int) ([]RepoCommitOption, error)
 	resolveVersionFn        func(string, string, string) (RepoVersionOptions, error)
 	resolveCommitsFn        func(string, string, string, int) ([]RepoCommitOption, error)
 	knownReposFn            func() ([]KnownGitHubRepoOption, error)
@@ -125,14 +126,6 @@ func (s *stubService) Config() core.Config {
 		return core.Config{}
 	}
 	return s.config
-}
-
-// WorkspaceLogs returns stubbed workspace/application log streams.
-func (s *stubService) WorkspaceLogs() []WorkspaceLog {
-	if s == nil {
-		return nil
-	}
-	return s.workspaceLogs
 }
 
 // ListDgraphContainers returns stubbed container data.
@@ -349,6 +342,17 @@ func (s *stubService) ResolveRepoVersion(_ context.Context, repoURL string, runI
 	}, nil
 }
 
+// ResolveSourceVersion returns stubbed version metadata for local or remote sources.
+func (s *stubService) ResolveSourceVersion(_ context.Context, plan InspectPlan) (RepoVersionOptions, error) {
+	if s == nil {
+		return RepoVersionOptions{}, errors.New("service unavailable")
+	}
+	if s.resolveSourceVersionFn != nil {
+		return s.resolveSourceVersionFn(plan)
+	}
+	return s.ResolveRepoVersion(context.Background(), plan.SourceURL, plan.RunID, plan.Branch)
+}
+
 // ResolveRepoCommits returns stubbed commit picker options.
 func (s *stubService) ResolveRepoCommits(_ context.Context, repoURL string, runID string, branch string, limit int) ([]RepoCommitOption, error) {
 	if s == nil {
@@ -361,6 +365,17 @@ func (s *stubService) ResolveRepoCommits(_ context.Context, repoURL string, runI
 		{Hash: "abc1234", Display: "abc1234 (HEAD -> main) latest"},
 		{Hash: "def5678", Display: "def5678 previous"},
 	}, nil
+}
+
+// ResolveSourceCommits returns stubbed commit picker options for local or remote sources.
+func (s *stubService) ResolveSourceCommits(_ context.Context, plan InspectPlan, limit int) ([]RepoCommitOption, error) {
+	if s == nil {
+		return nil, errors.New("service unavailable")
+	}
+	if s.resolveSourceCommitsFn != nil {
+		return s.resolveSourceCommitsFn(plan, limit)
+	}
+	return s.ResolveRepoCommits(context.Background(), plan.SourceURL, plan.RunID, plan.Branch, limit)
 }
 
 // KnownGitHubRepoInputs returns stubbed known GitHub repo suggestions.

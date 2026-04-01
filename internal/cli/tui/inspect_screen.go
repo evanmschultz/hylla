@@ -816,13 +816,7 @@ func (i *inspectScreen) handleSourceSubmit() (screen, tea.Cmd) {
 		)
 	}
 	resetCmd := i.resetForm()
-	if strings.TrimSpace(plan.SourceURL) != "" {
-		return i, tea.Batch(resetCmd, i.handleGitHubSourcePlan(plan))
-	}
-	return i, tea.Batch(
-		resetCmd,
-		replaceScreenCmd(newInspectRuntimeScreen(i.service, plan)),
-	)
+	return i, tea.Batch(resetCmd, i.handleSourcePlan(plan))
 }
 
 func (i *inspectScreen) handleRuntimeSubmit() (screen, tea.Cmd) {
@@ -1275,19 +1269,23 @@ func (i *inspectScreen) validateEnrichmentAuth(plan InspectPlan) error {
 	return nil
 }
 
-func (i *inspectScreen) handleGitHubSourcePlan(plan InspectPlan) tea.Cmd {
+// handleSourcePlan resolves source-aware Git metadata before runtime selection.
+func (i *inspectScreen) handleSourcePlan(plan InspectPlan) tea.Cmd {
 	if i.service == nil {
 		return nil
 	}
 	return pushScreenCmd(newWorkScreen(
-		"Checking artifact version",
-		"Resolving tags and releases...",
+		"Checking source refs",
+		"Resolving branches, tags, and releases...",
 		func() (tea.Cmd, error) {
-			info, err := i.service.ResolveRepoVersion(context.Background(), plan.SourceURL, plan.RunID, plan.Branch)
+			info, err := i.service.ResolveSourceVersion(context.Background(), plan)
 			if err != nil {
 				return nil, err
 			}
 			plan.RunID = strings.TrimSpace(info.RunID)
+			if !info.GitRepo {
+				return replaceScreenCmd(newInspectRuntimeScreen(i.service, plan)), nil
+			}
 			if strings.TrimSpace(plan.Branch) == "" {
 				plan.Branch = strings.TrimSpace(info.DefaultBranch)
 			}
@@ -1312,9 +1310,14 @@ func (i *inspectScreen) handleGitHubSourcePlan(plan InspectPlan) tea.Cmd {
 	))
 }
 
+// handleGitHubSourcePlan preserves legacy call sites while delegating to the generic source flow.
+func (i *inspectScreen) handleGitHubSourcePlan(plan InspectPlan) tea.Cmd {
+	return i.handleSourcePlan(plan)
+}
+
 // handleGitHubPlan preserves legacy test callsites while delegating to source-phase flow.
 func (i *inspectScreen) handleGitHubPlan(plan InspectPlan) tea.Cmd {
-	return i.handleGitHubSourcePlan(plan)
+	return i.handleSourcePlan(plan)
 }
 
 func (i *inspectScreen) startInspect(plan InspectPlan) tea.Cmd {

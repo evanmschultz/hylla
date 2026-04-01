@@ -117,6 +117,27 @@ func pruneHistoricalInspectRuntimeRegistry(path string, registry inspectRuntimeR
 	return registry, writeInspectRuntimeRegistry(path, registry)
 }
 
+// pruneSyntheticInspectRuntimeRegistry removes obviously synthetic example/test rows from persisted inspect runtime state.
+func pruneSyntheticInspectRuntimeRegistry(path string, registry inspectRuntimeRegistry) (inspectRuntimeRegistry, error) {
+	if len(registry.Instances) == 0 {
+		return registry, nil
+	}
+	mutated := false
+	for key, entry := range registry.Instances {
+		if !isSyntheticInspectRuntimeEntry(entry) {
+			continue
+		}
+		delete(registry.Instances, key)
+		mutated = true
+	}
+	if !mutated {
+		return registry, nil
+	}
+	registry.Version = inspectRuntimeRegistryVersion
+	registry.UpdatedAt = time.Now().UTC()
+	return registry, writeInspectRuntimeRegistry(path, registry)
+}
+
 // shouldPersistExternalInspectRuntime reports whether one external inspect/update run should write runtime state to disk.
 func shouldPersistExternalInspectRuntime(config core.Config) bool {
 	if strings.TrimSpace(config.Meta.ConfigPath) != "" {

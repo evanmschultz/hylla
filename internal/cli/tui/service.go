@@ -14,8 +14,6 @@ import (
 type Service interface {
 	// Config returns the resolved configuration.
 	Config() core.Config
-	// WorkspaceLogs returns workspace/application log streams rendered in the process pane.
-	WorkspaceLogs() []WorkspaceLog
 	// GraphList returns selectable graph targets for explorer and setup flows.
 	GraphList(ctx context.Context) ([]GraphOption, error)
 	// ListDgraphContainers returns status for running Dgraph containers.
@@ -48,6 +46,10 @@ type Service interface {
 	StopInspect(ctx context.Context, id string) error
 	// DismissInspect removes a terminal ingest instance from the process list.
 	DismissInspect(ctx context.Context, id string) error
+	// ResolveSourceVersion loads branch-scoped version metadata for either a local Git source or a GitHub source URL.
+	ResolveSourceVersion(ctx context.Context, plan InspectPlan) (RepoVersionOptions, error)
+	// ResolveSourceCommits loads branch-scoped commit picker options for either a local Git source or a GitHub source URL.
+	ResolveSourceCommits(ctx context.Context, plan InspectPlan, limit int) ([]RepoCommitOption, error)
 	// ResolveRepoVersion loads branch-scoped version metadata for a GitHub source URL.
 	ResolveRepoVersion(ctx context.Context, repoURL string, runID string, branch string) (RepoVersionOptions, error)
 	// ResolveRepoCommits loads branch-scoped commit picker options for a GitHub source URL.
@@ -110,20 +112,6 @@ type GraphScope struct {
 type LogBuffer interface {
 	String() string
 	ConsumeChanged() bool
-}
-
-// WorkspaceLog describes one workspace/application log stream.
-type WorkspaceLog struct {
-	// ID identifies the workspace log row in the process pane.
-	ID string
-	// Title is the user-facing label for the log row.
-	Title string
-	// Status reports the current lifecycle state for the log source.
-	Status string
-	// LogFilePath points at the persisted log file when one is configured.
-	LogFilePath string
-	// Logs exposes the live in-memory log snapshot for viewport rendering.
-	Logs LogBuffer
 }
 
 // GraphOption describes a selectable graph target.
@@ -251,6 +239,8 @@ type InspectInstance struct {
 
 // RepoVersionOptions capture version metadata for GitHub source ingest prompts.
 type RepoVersionOptions struct {
+	// GitRepo reports whether the selected source can surface Git branch/tag/commit selection.
+	GitRepo               bool
 	RunID                 string
 	LatestRelease         string
 	LatestTag             string

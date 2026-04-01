@@ -48,10 +48,11 @@ This means the Dgraph container only exists during the test run.
 Hylla can start Dgraph automatically for several common local flows:
 
 ```
-mage run
 mage dev
 mage dgraph:clean
 mage dgraph:list
+mage build
+./hylla
 ./hylla dgraph list
 ./hylla dgraph start --name fantasy --grpc-port 9180 --http-port 8180
 hylla inspect --dgraph-start --source-dir .test-fixtures/hylla-fixture-go --enrichment-mode structural_only
@@ -81,7 +82,7 @@ The product CLI is now the primary operator surface for named local Dgraph insta
 Behavior notes:
 
 - all managed instances run under the same local Docker daemon; the instance name selects which container + volume pair Hylla should manage
-- the legacy default local instance is `local`, which is what `mage run` and `mage dev` use
+- the legacy default local instance is `local`, which is what `mage dev` uses
 - `local` keeps the legacy Docker names:
   - container: `hylla-dgraph`
   - volume: `hylla-dgraph-data`
@@ -142,6 +143,8 @@ Notes:
 - Attached external MCP instances are read-only from the TUI (stop from the
   owning process), and their log pane is bootstrapped from the configured
   Hylla log file.
+- The TUI process pane is intentionally scoped to actionable runtime rows only;
+  raw workspace/application logs belong in log files, not in the pane.
 - LLM overrides in the TUI use the current runtime structured-model allowlist
   snapshot, which prefers the refreshed metadata cache and falls back to the
   embedded `resources/llm/structured_models.json` copy, plus a Custom option.

@@ -101,15 +101,16 @@ func TestInspectInstances_AttachesRuntimeInspectInstancesAfterStartup(t *testing
 	}
 	entry := inspectRuntimeRegistryInstance{
 		ID:        "update-20260331T220000Z",
-		PID:       4242,
+		PID:       os.Getpid(),
 		Kind:      "update",
 		Title:     "Update github.com/evanmschultz/hylla@main",
 		Status:    "running",
-		StartedAt: nowForTest(t).Add(-2 * time.Minute),
+		StartedAt: service.session.startedAt.Add(1 * time.Second),
+		UpdatedAt: service.session.startedAt.Add(1 * time.Second),
 	}
 	registry := inspectRuntimeRegistry{
 		Version:   inspectRuntimeRegistryVersion,
-		UpdatedAt: entry.StartedAt,
+		UpdatedAt: entry.UpdatedAt,
 		Instances: map[string]inspectRuntimeRegistryInstance{
 			entry.ID: entry,
 		},
@@ -198,8 +199,8 @@ func TestInspectInstances_PrunesDeadRunningRuntimeEntries(t *testing.T) {
 	}
 }
 
-// TestInspectInstances_PrunesHistoricalTerminalRuntimeEntries verifies older completed external rows do not survive into a fresh TUI session.
-func TestInspectInstances_PrunesHistoricalTerminalRuntimeEntries(t *testing.T) {
+// TestInspectInstances_HidesPreSessionExternalRows verifies a fresh TUI session only auto-attaches external rows created during that session.
+func TestInspectInstances_HidesPreSessionExternalRows(t *testing.T) {
 	projectRoot := t.TempDir()
 	config := core.Config{
 		Meta: core.ConfigMeta{
@@ -225,14 +226,23 @@ func TestInspectInstances_PrunesHistoricalTerminalRuntimeEntries(t *testing.T) {
 				StartedAt: oldStartedAt,
 				UpdatedAt: oldUpdatedAt,
 			},
-			"inspect-live-01": {
-				ID:        "inspect-live-01",
+			"inspect-running-01": {
+				ID:        "inspect-running-01",
 				PID:       os.Getpid(),
 				Kind:      "inspect",
-				Title:     "Ingest live row",
+				Title:     "Ingest running before session",
 				Status:    "running",
 				StartedAt: oldStartedAt,
 				UpdatedAt: oldUpdatedAt,
+			},
+			"inspect-current-01": {
+				ID:        "inspect-current-01",
+				PID:       os.Getpid(),
+				Kind:      "inspect",
+				Title:     "Ingest running this session",
+				Status:    "running",
+				StartedAt: nowForTest(t).Add(10 * time.Second),
+				UpdatedAt: nowForTest(t).Add(10 * time.Second),
 			},
 		},
 	}
@@ -245,18 +255,63 @@ func TestInspectInstances_PrunesHistoricalTerminalRuntimeEntries(t *testing.T) {
 	if len(instances) != 1 {
 		t.Fatalf("InspectInstances length = %d, want 1", len(instances))
 	}
-	if instances[0].ID != "inspect-live-01" {
-		t.Fatalf("row id = %q, want %q", instances[0].ID, "inspect-live-01")
+	if instances[0].ID != "inspect-current-01" {
+		t.Fatalf("row id = %q, want %q", instances[0].ID, "inspect-current-01")
 	}
 	registry, err = loadInspectRuntimeRegistry(registryPath)
 	if err != nil {
 		t.Fatalf("loadInspectRuntimeRegistry: %v", err)
 	}
-	if len(registry.Instances) != 1 {
-		t.Fatalf("runtime registry length = %d, want 1", len(registry.Instances))
+	if len(registry.Instances) != 2 {
+		t.Fatalf("runtime registry length = %d, want 2", len(registry.Instances))
 	}
 	if _, ok := registry.Instances["inspect-old-01"]; ok {
 		t.Fatalf("expected stale historical row to be pruned")
+	}
+}
+
+// TestInspectInstances_PrunesSyntheticRuntimeEntries verifies example/test runtime rows are removed before TUI attachment.
+func TestInspectInstances_PrunesSyntheticRuntimeEntries(t *testing.T) {
+	projectRoot := t.TempDir()
+	config := core.Config{
+		Meta: core.ConfigMeta{
+			ConfigPath: filepath.Join(projectRoot, ".hylla", "config.toml"),
+		},
+	}
+	registryPath, err := inspectRuntimeRegistryPathForConfig(config)
+	if err != nil {
+		t.Fatalf("inspectRuntimeRegistryPathForConfig: %v", err)
+	}
+	startedAt := nowForTest(t).Add(-1 * time.Minute)
+	registry := inspectRuntimeRegistry{
+		Version:   inspectRuntimeRegistryVersion,
+		UpdatedAt: startedAt,
+		Instances: map[string]inspectRuntimeRegistryInstance{
+			"inspect-synthetic-01": {
+				ID:        "inspect-synthetic-01",
+				PID:       os.Getpid(),
+				Kind:      "inspect",
+				Title:     "Ingest feature/bootstrap (example.com/repo)",
+				Status:    "running",
+				StartedAt: startedAt,
+				UpdatedAt: startedAt,
+			},
+		},
+	}
+	if err := writeInspectRuntimeRegistry(registryPath, registry); err != nil {
+		t.Fatalf("writeInspectRuntimeRegistry: %v", err)
+	}
+
+	service := newTUIService(&Runner{config: config})
+	if got := len(service.InspectInstances()); got != 0 {
+		t.Fatalf("InspectInstances length = %d, want 0", got)
+	}
+	registry, err = loadInspectRuntimeRegistry(registryPath)
+	if err != nil {
+		t.Fatalf("loadInspectRuntimeRegistry: %v", err)
+	}
+	if len(registry.Instances) != 0 {
+		t.Fatalf("runtime registry length = %d, want 0", len(registry.Instances))
 	}
 }
 

@@ -8,6 +8,13 @@ type compositeLogBuffer struct {
 	sources []logSource
 }
 
+// Keep the composite log buffer wired to the logSource contract even when no current
+// runtime surface needs multi-source composition.
+var (
+	_ logSource = (*compositeLogBuffer)(nil)
+	_           = newCompositeLogBuffer
+)
+
 // newCompositeLogBuffer allocates one composite log source from the provided inputs.
 func newCompositeLogBuffer(sources ...logSource) *compositeLogBuffer {
 	filtered := make([]logSource, 0, len(sources))

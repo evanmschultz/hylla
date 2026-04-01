@@ -372,7 +372,7 @@ func (i *inspectVersionScreen) buildCustomRefForm() {
 
 func (i *inspectVersionScreen) buildCommitForm() {
 	if len(i.commitOptions) == 0 && i.service != nil {
-		options, err := i.service.ResolveRepoCommits(context.Background(), i.plan.SourceURL, i.plan.RunID, i.plan.Branch, i.commitLimit)
+		options, err := i.service.ResolveSourceCommits(context.Background(), i.plan, i.commitLimit)
 		if err == nil {
 			i.commitOptions = append([]RepoCommitOption(nil), options...)
 		}
@@ -445,7 +445,9 @@ func (i *inspectVersionScreen) reloadBranchInfo(branch string) error {
 		i.commitOptions = append([]RepoCommitOption(nil), i.info.CommitOptions...)
 		return nil
 	}
-	info, err := i.service.ResolveRepoVersion(context.Background(), i.plan.SourceURL, i.plan.RunID, branch)
+	nextPlan := i.plan
+	nextPlan.Branch = branch
+	info, err := i.service.ResolveSourceVersion(context.Background(), nextPlan)
 	if err != nil {
 		return err
 	}
