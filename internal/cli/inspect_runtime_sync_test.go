@@ -260,6 +260,54 @@ func TestInspectInstances_PrunesHistoricalTerminalRuntimeEntries(t *testing.T) {
 	}
 }
 
+// TestInspectInstances_PrunesTerminalRuntimeEntriesOlderThanRetention verifies long-running TUI sessions still age out old external terminal rows.
+func TestInspectInstances_PrunesTerminalRuntimeEntriesOlderThanRetention(t *testing.T) {
+	projectRoot := t.TempDir()
+	config := core.Config{
+		Meta: core.ConfigMeta{
+			ConfigPath: filepath.Join(projectRoot, ".hylla", "config.toml"),
+		},
+	}
+	service := newTUIService(&Runner{config: config})
+	service.session.startedAt = nowForTest(t).Add(-2 * externalInspectTerminalRetention)
+
+	registryPath, err := inspectRuntimeRegistryPathForConfig(config)
+	if err != nil {
+		t.Fatalf("inspectRuntimeRegistryPathForConfig: %v", err)
+	}
+	oldUpdatedAt := nowForTest(t).Add(-1 * externalInspectTerminalRetention).Add(-5 * time.Minute)
+	registry := inspectRuntimeRegistry{
+		Version:   inspectRuntimeRegistryVersion,
+		UpdatedAt: oldUpdatedAt,
+		Instances: map[string]inspectRuntimeRegistryInstance{
+			"inspect-expired-01": {
+				ID:        "inspect-expired-01",
+				PID:       5150,
+				Kind:      "inspect",
+				Title:     "Ingest expired row",
+				Status:    "completed",
+				StartedAt: oldUpdatedAt.Add(-1 * time.Minute),
+				UpdatedAt: oldUpdatedAt,
+			},
+		},
+	}
+	if err := writeInspectRuntimeRegistry(registryPath, registry); err != nil {
+		t.Fatalf("writeInspectRuntimeRegistry: %v", err)
+	}
+
+	instances := service.InspectInstances()
+	if len(instances) != 0 {
+		t.Fatalf("InspectInstances length = %d, want 0", len(instances))
+	}
+	registry, err = loadInspectRuntimeRegistry(registryPath)
+	if err != nil {
+		t.Fatalf("loadInspectRuntimeRegistry: %v", err)
+	}
+	if len(registry.Instances) != 0 {
+		t.Fatalf("runtime registry length = %d, want 0", len(registry.Instances))
+	}
+}
+
 // TestDismissInspect_RemovesExternalRuntimeInspectEntry verifies terminal external rows can be dismissed and pruned from the runtime registry.
 func TestDismissInspect_RemovesExternalRuntimeInspectEntry(t *testing.T) {
 	projectRoot := t.TempDir()

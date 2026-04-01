@@ -26,6 +26,8 @@ const (
 	inspectRuntimeRegistryVersion = 1
 	// inspectRuntimeRegistryFileName stores externally started inspect/update rows.
 	inspectRuntimeRegistryFileName = "inspect_instances.json"
+	// externalInspectTerminalRetention limits how long completed external inspect/update rows remain visible in the TUI.
+	externalInspectTerminalRetention = 20 * time.Minute
 )
 
 // inspectRuntimeRegistry stores externally managed inspect/update process state.
@@ -210,16 +212,28 @@ func isAttachableInspectRuntimeEntry(entry inspectRuntimeRegistryInstance, sessi
 	case "running", "stopping":
 		return true
 	}
-	if sessionStartedAt.IsZero() {
-		return false
-	}
-	if !entry.UpdatedAt.IsZero() && !entry.UpdatedAt.UTC().Before(sessionStartedAt.UTC()) {
+	cutoff := externalInspectTerminalCutoff(sessionStartedAt, time.Now().UTC())
+	if !entry.UpdatedAt.IsZero() && !entry.UpdatedAt.UTC().Before(cutoff) {
 		return true
 	}
-	if !entry.StartedAt.IsZero() && !entry.StartedAt.UTC().Before(sessionStartedAt.UTC()) {
+	if !entry.StartedAt.IsZero() && !entry.StartedAt.UTC().Before(cutoff) {
 		return true
 	}
 	return false
+}
+
+// externalInspectTerminalCutoff computes the oldest terminal external row that should still remain visible.
+func externalInspectTerminalCutoff(sessionStartedAt time.Time, now time.Time) time.Time {
+	now = now.UTC()
+	cutoff := now.Add(-externalInspectTerminalRetention)
+	if sessionStartedAt.IsZero() {
+		return cutoff
+	}
+	sessionStartedAt = sessionStartedAt.UTC()
+	if sessionStartedAt.After(cutoff) {
+		return sessionStartedAt
+	}
+	return cutoff
 }
 
 // inspectRuntimeRegistryPathForConfig resolves the inspect/update runtime registry path from a resolved config.

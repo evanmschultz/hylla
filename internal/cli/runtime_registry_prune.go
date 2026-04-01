@@ -87,11 +87,11 @@ func pruneStaleInspectRuntimeRegistry(path string, registry inspectRuntimeRegist
 
 // pruneHistoricalInspectRuntimeRegistry removes terminal inspect/update rows that predate the current TUI session.
 func pruneHistoricalInspectRuntimeRegistry(path string, registry inspectRuntimeRegistry, sessionStartedAt time.Time) (inspectRuntimeRegistry, error) {
-	if len(registry.Instances) == 0 || sessionStartedAt.IsZero() {
+	if len(registry.Instances) == 0 {
 		return registry, nil
 	}
 	mutated := false
-	sessionStartedAt = sessionStartedAt.UTC()
+	cutoff := externalInspectTerminalCutoff(sessionStartedAt, time.Now().UTC())
 	for key, entry := range registry.Instances {
 		status := normalizeInspectRuntimeStatus(entry.Status)
 		switch status {
@@ -100,10 +100,10 @@ func pruneHistoricalInspectRuntimeRegistry(path string, registry inspectRuntimeR
 		}
 		updatedAt := entry.UpdatedAt.UTC()
 		startedAt := entry.StartedAt.UTC()
-		if !updatedAt.IsZero() && !updatedAt.Before(sessionStartedAt) {
+		if !updatedAt.IsZero() && !updatedAt.Before(cutoff) {
 			continue
 		}
-		if !startedAt.IsZero() && !startedAt.Before(sessionStartedAt) {
+		if !startedAt.IsZero() && !startedAt.Before(cutoff) {
 			continue
 		}
 		delete(registry.Instances, key)
