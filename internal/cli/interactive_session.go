@@ -188,6 +188,8 @@ type mcpInstance struct {
 	Logs       logSource                       // Logs captures server output.
 	PID        int                             // PID records the owning process for runtime metadata.
 	StatusHint string                          // StatusHint stores externally reported lifecycle status.
+	attachMCP  interface{ Close() error }      // attachMCP holds one optional attached MCP notification client.
+	attachStop context.CancelFunc              // attachStop cancels one attached MCP notification loop.
 	logger     ports.Logger                    // logger emits log output.
 	logCloser  io.Closer                       // logCloser closes optional file log output.
 	errCh      chan error                      // errCh captures server exit errors.
@@ -298,4 +300,19 @@ func (m *mcpInstance) closeLogOutput() {
 	}
 	_ = m.logCloser.Close()
 	m.logCloser = nil
+}
+
+// closeAttachedMCPClient closes one optional attached MCP notification client.
+func (m *mcpInstance) closeAttachedMCPClient() {
+	if m == nil {
+		return
+	}
+	if m.attachStop != nil {
+		m.attachStop()
+		m.attachStop = nil
+	}
+	if m.attachMCP != nil {
+		_ = m.attachMCP.Close()
+		m.attachMCP = nil
+	}
 }

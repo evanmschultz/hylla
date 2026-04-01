@@ -4,6 +4,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -2856,6 +2857,122 @@ func TestNewTUIService_AttachesReachableRuntimeMCPInstances(t *testing.T) {
 	}
 }
 
+// TestNewTUIService_AttachesRuntimeMCPTaskProgress verifies attached external MCP instances update external ingest rows from task notifications.
+func TestNewTUIService_AttachesRuntimeMCPTaskProgress(t *testing.T) {
+	projectRoot := t.TempDir()
+	logPath := filepath.Join(projectRoot, ".hylla", "logs", "hylla.log")
+	config := core.Config{
+		CLI: core.CLIConfig{
+			LogFile: logPath,
+		},
+		Meta: core.ConfigMeta{
+			ConfigPath: filepath.Join(projectRoot, ".hylla", "config.toml"),
+		},
+	}
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatalf("mkdir log path: %v", err)
+	}
+	registryPath, err := mcpRuntimeRegistryPathForConfig(config)
+	if err != nil {
+		t.Fatalf("mcpRuntimeRegistryPathForConfig: %v", err)
+	}
+	startedAt := nowForTest(t).Add(-5 * time.Minute)
+	mcpEntry := mcpRuntimeRegistryInstance{
+		ID:         "mcp-09",
+		PID:        4242,
+		ListenAddr: ":8090",
+		Endpoint:   "/mcp",
+		GraphRefs:  []string{"local"},
+		Status:     "running",
+		StartedAt:  startedAt,
+		UpdatedAt:  startedAt,
+	}
+	mcpRegistry := mcpRuntimeRegistry{
+		Version:   mcpRuntimeRegistryVersion,
+		UpdatedAt: startedAt,
+		Instances: map[string]mcpRuntimeRegistryInstance{
+			mcpRuntimeRegistryKey(mcpEntry.ListenAddr, mcpEntry.Endpoint): mcpEntry,
+		},
+	}
+	if err := writeMCPRuntimeRegistry(registryPath, mcpRegistry); err != nil {
+		t.Fatalf("writeMCPRuntimeRegistry: %v", err)
+	}
+	inspectRegistryPath, err := inspectRuntimeRegistryPathForConfig(config)
+	if err != nil {
+		t.Fatalf("inspectRuntimeRegistryPathForConfig: %v", err)
+	}
+	inspectEntry := inspectRuntimeRegistryInstance{
+		ID:        "inspect-task-01",
+		PID:       5150,
+		Kind:      "inspect",
+		Title:     "Ingest github.com/evanmschultz/hylla",
+		Status:    "running",
+		RunID:     "inspect-update-1",
+		TaskID:    "task-123",
+		StartedAt: startedAt,
+	}
+	inspectRegistry := inspectRuntimeRegistry{
+		Version:   inspectRuntimeRegistryVersion,
+		UpdatedAt: startedAt,
+		Instances: map[string]inspectRuntimeRegistryInstance{
+			inspectEntry.ID: inspectEntry,
+		},
+	}
+	if err := writeInspectRuntimeRegistry(inspectRegistryPath, inspectRegistry); err != nil {
+		t.Fatalf("writeInspectRuntimeRegistry: %v", err)
+	}
+
+	originalFactory := newMCPToolClient
+	t.Cleanup(func() { newMCPToolClient = originalFactory })
+	newMCPToolClient = func(baseURL string) (mcpToolClient, error) {
+		return &stubMCPClient{
+			initResult:      &mcp.InitializeResult{},
+			listToolsResult: &mcp.ListToolsResult{},
+		}, nil
+	}
+
+	notifyFactory := newMCPNotificationClient
+	t.Cleanup(func() { newMCPNotificationClient = notifyFactory })
+	notificationClient := &stubMCPClient{}
+	newMCPNotificationClient = func(_ string) (mcpNotificationClient, error) {
+		return notificationClient, nil
+	}
+
+	service := newTUIService(&Runner{config: config})
+	if notificationClient.notifyHandler == nil {
+		t.Fatalf("expected notification handler to be registered")
+	}
+	payload := map[string]any{
+		"task_id":  "task-123",
+		"status":   "running",
+		"progress": 7,
+		"total":    10,
+		"message":  "embeddings 7/10",
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var params mcp.NotificationParams
+	if err := json.Unmarshal(raw, &params); err != nil {
+		t.Fatalf("Unmarshal notification params: %v", err)
+	}
+	notificationClient.notifyHandler(mcp.JSONRPCNotification{
+		JSONRPC: mcp.JSONRPC_VERSION,
+		Notification: mcp.Notification{
+			Method: "hylla.task.progress",
+			Params: params,
+		},
+	})
+	instances := service.InspectInstances()
+	if len(instances) != 1 {
+		t.Fatalf("InspectInstances length = %d, want 1", len(instances))
+	}
+	if instances[0].Status != "running • 7/10 • embeddings 7/10" {
+		t.Fatalf("row status = %q, want %q", instances[0].Status, "running • 7/10 • embeddings 7/10")
+	}
+}
+
 // TestNewTUIService_AttachSkipsUnreachableRuntimeMCPInstances verifies unreachable runtime MCP entries are not attached at startup.
 func TestNewTUIService_AttachSkipsUnreachableRuntimeMCPInstances(t *testing.T) {
 	projectRoot := t.TempDir()
@@ -4469,6 +4586,7 @@ type stubMCPClient struct {
 	listToolsResult *mcp.ListToolsResult
 	callResults     []*mcp.CallToolResult
 	calls           []mcp.CallToolRequest
+	notifyHandler   func(mcp.JSONRPCNotification)
 }
 
 // Start records transport startup.
@@ -4517,4 +4635,9 @@ func (s *stubMCPClient) CallTool(_ context.Context, req mcp.CallToolRequest) (*m
 // Close closes the stub client.
 func (s *stubMCPClient) Close() error {
 	return nil
+}
+
+// OnNotification records one notification handler for attached MCP progress tests.
+func (s *stubMCPClient) OnNotification(handler func(mcp.JSONRPCNotification)) {
+	s.notifyHandler = handler
 }

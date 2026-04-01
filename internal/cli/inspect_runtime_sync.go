@@ -45,8 +45,22 @@ type inspectRuntimeRegistryInstance struct {
 	RunID       string    `json:"run_id,omitempty"`
 	TaskID      string    `json:"task_id,omitempty"`
 	ArtifactRef string    `json:"artifact_ref,omitempty"`
+	Progress    int       `json:"progress,omitempty"`
+	Total       int       `json:"total,omitempty"`
+	Message     string    `json:"message,omitempty"`
+	Error       string    `json:"error,omitempty"`
 	StartedAt   time.Time `json:"started_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// inspectTaskProgressNotification captures one MCP task-progress payload for external row updates.
+type inspectTaskProgressNotification struct {
+	TaskID   string `json:"task_id"`
+	Status   string `json:"status"`
+	Progress int    `json:"progress"`
+	Total    int    `json:"total"`
+	Message  string `json:"message"`
+	Error    string `json:"error"`
 }
 
 // syncRuntimeInspectInstances attaches externally managed inspect/update rows started by CLI or MCP processes.
@@ -130,15 +144,16 @@ func (s *tuiService) attachRuntimeInspectRegistry(registry inspectRuntimeRegistr
 			}
 			logPaths := s.externalProcessLogPaths(processID)
 			instance = &inspectInstance{
-				ID:          processID,
-				Title:       strings.TrimSpace(entry.Title),
-				StartedAt:   startedAt,
-				Logs:        newFileLogBuffer(tuiMCPAttachLogTailBytes, logPaths...),
-				status:      strings.TrimSpace(strings.ToLower(entry.Status)),
-				External:    true,
-				PID:         entry.PID,
-				RegistryKey: key,
-				LogFilePath: s.externalProcessLogPath(processID),
+				ID:              processID,
+				Title:           strings.TrimSpace(entry.Title),
+				StartedAt:       startedAt,
+				Logs:            newFileLogBuffer(tuiMCPAttachLogTailBytes, logPaths...),
+				status:          strings.TrimSpace(strings.ToLower(entry.Status)),
+				progressSummary: inspectRuntimeProgressSummary(entry),
+				External:        true,
+				PID:             entry.PID,
+				RegistryKey:     key,
+				LogFilePath:     s.externalProcessLogPath(processID),
 			}
 			s.session.inspectRuns = append(s.session.inspectRuns, instance)
 			continue
@@ -150,6 +165,7 @@ func (s *tuiService) attachRuntimeInspectRegistry(registry inspectRuntimeRegistr
 			instance.StartedAt = entry.StartedAt.UTC()
 		}
 		instance.status = strings.TrimSpace(strings.ToLower(entry.Status))
+		instance.progressSummary = inspectRuntimeProgressSummary(entry)
 		instance.PID = entry.PID
 		instance.RegistryKey = key
 		instance.LogFilePath = s.externalProcessLogPath(processID)
@@ -248,12 +264,57 @@ func upsertInspectRuntimeRegistryEntry(path string, key string, entry inspectRun
 	entry.RunID = strings.TrimSpace(entry.RunID)
 	entry.TaskID = strings.TrimSpace(entry.TaskID)
 	entry.ArtifactRef = strings.TrimSpace(entry.ArtifactRef)
+	entry.Message = strings.TrimSpace(entry.Message)
+	entry.Error = strings.TrimSpace(entry.Error)
+	if entry.Progress < 0 {
+		entry.Progress = 0
+	}
+	if entry.Total < 0 {
+		entry.Total = 0
+	}
+	if entry.Total > 0 && entry.Progress > entry.Total {
+		entry.Progress = entry.Total
+	}
 	if entry.StartedAt.IsZero() {
 		entry.StartedAt = now
 	}
 	entry.StartedAt = entry.StartedAt.UTC()
 	entry.UpdatedAt = now
 	registry.Instances[key] = entry
+	return writeInspectRuntimeRegistry(path, registry)
+}
+
+// updateInspectRuntimeRegistryTaskProgress applies one MCP task-progress notification to matching external rows.
+func updateInspectRuntimeRegistryTaskProgress(path string, progress inspectTaskProgressNotification) error {
+	path = strings.TrimSpace(path)
+	progress.TaskID = strings.TrimSpace(progress.TaskID)
+	if path == "" || progress.TaskID == "" {
+		return nil
+	}
+	registry, err := loadInspectRuntimeRegistry(path)
+	if err != nil {
+		return err
+	}
+	mutated := false
+	now := time.Now().UTC()
+	for key, entry := range registry.Instances {
+		if strings.TrimSpace(entry.TaskID) != progress.TaskID {
+			continue
+		}
+		entry.Status = normalizeInspectRuntimeStatus(progress.Status)
+		entry.Progress = progress.Progress
+		entry.Total = progress.Total
+		entry.Message = strings.TrimSpace(progress.Message)
+		entry.Error = strings.TrimSpace(progress.Error)
+		entry.UpdatedAt = now
+		registry.Instances[key] = entry
+		mutated = true
+	}
+	if !mutated {
+		return nil
+	}
+	registry.Version = inspectRuntimeRegistryVersion
+	registry.UpdatedAt = now
 	return writeInspectRuntimeRegistry(path, registry)
 }
 
@@ -351,6 +412,8 @@ func inspectRuntimeStatusForError(err error, ctx context.Context) string {
 // normalizeInspectRuntimeStatus normalizes persisted external inspect/update statuses.
 func normalizeInspectRuntimeStatus(status string) string {
 	switch strings.TrimSpace(strings.ToLower(status)) {
+	case "failed":
+		return "error"
 	case "running", "completed", "error", "stopped", "stopping":
 		return strings.TrimSpace(strings.ToLower(status))
 	default:
@@ -430,4 +493,25 @@ func externalInspectRunID(options inspectOptions) string {
 		runID = fmt.Sprintf("inspect-%s", time.Now().UTC().Format("20060102T150405Z"))
 	}
 	return runID
+}
+
+// inspectRuntimeProgressSummary renders one concise process-row summary from persisted task progress.
+func inspectRuntimeProgressSummary(entry inspectRuntimeRegistryInstance) string {
+	parts := make([]string, 0, 2)
+	if entry.Total > 0 {
+		progress := entry.Progress
+		if progress < 0 {
+			progress = 0
+		}
+		if progress > entry.Total {
+			progress = entry.Total
+		}
+		parts = append(parts, fmt.Sprintf("%d/%d", progress, entry.Total))
+	}
+	if message := strings.TrimSpace(entry.Message); message != "" {
+		parts = append(parts, message)
+	} else if errText := strings.TrimSpace(entry.Error); errText != "" && strings.EqualFold(strings.TrimSpace(entry.Status), "error") {
+		parts = append(parts, errText)
+	}
+	return strings.TrimSpace(strings.Join(parts, " • "))
 }

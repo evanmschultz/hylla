@@ -110,10 +110,10 @@ the work already completed on this branch.
   runs now attach into the TUI through the shared external inspect/update
   runtime registry. Keep verifying that all three entrypoints remain visible as
   first-class process rows.
-- The remaining MCP/TUI gap is richer live progress fidelity:
-  - the TUI still does not consume `hylla.task.progress` directly,
-  - so externally started rows rely on file-backed logs plus registry lifecycle
-    state rather than task notifications as the primary source of row updates.
+- Attached external MCP servers now consume `hylla.task.progress` directly and
+  write task-driven progress/status updates into the shared external
+  inspect/update runtime registry, so MCP-started ingest rows can update in the
+  TUI without depending only on file-backed logs.
 - Preserve and validate unified process visibility so ingest/update work appears
   in the TUI whether it was started:
   - from the TUI itself,
@@ -121,7 +121,8 @@ the work already completed on this branch.
   - or through the MCP server.
 - Preserve stable run identity in the TUI process list and compact log view so
   externally started runs can be correlated with later cost summaries.
-- Fix process-log history hygiene for external and restarted runs:
+- The remaining TUI/process gap is process-log history hygiene for external and
+  restarted runs:
   - today per-process log files are opened in append mode,
   - while ids such as `inspect-03` are reused across TUI sessions,
   - which can mix older full-enrichment lines into a later embeddings-only view,

@@ -201,3 +201,82 @@ func TestDismissInspect_RemovesExternalRuntimeInspectEntry(t *testing.T) {
 		t.Fatalf("runtime registry still has %d entries, want 0", len(registry.Instances))
 	}
 }
+
+// TestUpdateInspectRuntimeRegistryTaskProgress verifies MCP task progress mutates matching external inspect rows.
+func TestUpdateInspectRuntimeRegistryTaskProgress(t *testing.T) {
+	projectRoot := t.TempDir()
+	config := core.Config{
+		Meta: core.ConfigMeta{
+			ConfigPath: filepath.Join(projectRoot, ".hylla", "config.toml"),
+		},
+	}
+	registryPath, err := inspectRuntimeRegistryPathForConfig(config)
+	if err != nil {
+		t.Fatalf("inspectRuntimeRegistryPathForConfig: %v", err)
+	}
+	startedAt := nowForTest(t).Add(-2 * time.Minute)
+	registry := inspectRuntimeRegistry{
+		Version:   inspectRuntimeRegistryVersion,
+		UpdatedAt: startedAt,
+		Instances: map[string]inspectRuntimeRegistryInstance{
+			"inspect-task-01": {
+				ID:        "inspect-task-01",
+				PID:       5150,
+				Kind:      "inspect",
+				Title:     "Ingest github.com/evanmschultz/hylla",
+				Status:    "running",
+				RunID:     "inspect-update-1",
+				TaskID:    "task-123",
+				StartedAt: startedAt,
+			},
+		},
+	}
+	if err := writeInspectRuntimeRegistry(registryPath, registry); err != nil {
+		t.Fatalf("writeInspectRuntimeRegistry: %v", err)
+	}
+	progress := inspectTaskProgressNotification{
+		TaskID:   "task-123",
+		Status:   "running",
+		Progress: 6,
+		Total:    10,
+		Message:  "embeddings 6/10",
+	}
+	if err := updateInspectRuntimeRegistryTaskProgress(registryPath, progress); err != nil {
+		t.Fatalf("updateInspectRuntimeRegistryTaskProgress: %v", err)
+	}
+	registry, err = loadInspectRuntimeRegistry(registryPath)
+	if err != nil {
+		t.Fatalf("loadInspectRuntimeRegistry: %v", err)
+	}
+	got := registry.Instances["inspect-task-01"]
+	if got.Progress != 6 || got.Total != 10 {
+		t.Fatalf("progress = %d/%d, want 6/10", got.Progress, got.Total)
+	}
+	if got.Message != "embeddings 6/10" {
+		t.Fatalf("message = %q, want %q", got.Message, "embeddings 6/10")
+	}
+	if summary := inspectRuntimeProgressSummary(got); summary != "6/10 • embeddings 6/10" {
+		t.Fatalf("progress summary = %q, want %q", summary, "6/10 • embeddings 6/10")
+	}
+	progress = inspectTaskProgressNotification{
+		TaskID:   "task-123",
+		Status:   "failed",
+		Progress: 10,
+		Total:    10,
+		Error:    "provider failed",
+	}
+	if err := updateInspectRuntimeRegistryTaskProgress(registryPath, progress); err != nil {
+		t.Fatalf("updateInspectRuntimeRegistryTaskProgress failed status: %v", err)
+	}
+	registry, err = loadInspectRuntimeRegistry(registryPath)
+	if err != nil {
+		t.Fatalf("loadInspectRuntimeRegistry failed status: %v", err)
+	}
+	got = registry.Instances["inspect-task-01"]
+	if got.Status != "error" {
+		t.Fatalf("status = %q, want %q", got.Status, "error")
+	}
+	if got.Error != "provider failed" {
+		t.Fatalf("error = %q, want %q", got.Error, "provider failed")
+	}
+}

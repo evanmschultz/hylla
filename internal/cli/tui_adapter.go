@@ -23,6 +23,7 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/resources/llm"
 	mcpclient "github.com/mark3labs/mcp-go/client"
+	mcptransport "github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/muesli/termenv"
 )
@@ -98,6 +99,30 @@ var newMCPToolClient = func(baseURL string) (mcpToolClient, error) {
 	return mcpclient.NewStreamableHttpClient(baseURL)
 }
 
+// mcpInitClient captures the shared MCP startup/initialize operations used by both tool and notification sessions.
+type mcpInitClient interface {
+	// Start initializes the transport.
+	Start(ctx context.Context) error
+	// Initialize negotiates protocol capabilities.
+	Initialize(ctx context.Context, request mcp.InitializeRequest) (*mcp.InitializeResult, error)
+}
+
+// mcpNotificationClient captures the notification-capable MCP client operations used for attached external progress.
+type mcpNotificationClient interface {
+	// Start initializes the transport.
+	Start(ctx context.Context) error
+	// Initialize negotiates protocol capabilities.
+	Initialize(ctx context.Context, request mcp.InitializeRequest) (*mcp.InitializeResult, error)
+	// OnNotification registers one notification handler.
+	OnNotification(handler func(notification mcp.JSONRPCNotification))
+	// Close releases transport resources.
+	Close() error
+}
+
+var newMCPNotificationClient = func(baseURL string) (mcpNotificationClient, error) {
+	return mcpclient.NewStreamableHttpClient(baseURL, mcptransport.WithContinuousListening())
+}
+
 // tuiChatCompletion executes one chat completion request and is overrideable in tests.
 var tuiChatCompletion = func(s *tuiService, ctx context.Context, req tui.ChatRequest) (string, error) {
 	return s.ChatCompletion(ctx, req)
@@ -148,19 +173,20 @@ type tuiSession struct {
 
 // inspectInstance tracks a running inspect job.
 type inspectInstance struct {
-	ID          string
-	Title       string
-	StartedAt   time.Time
-	Logs        logSource
-	Done        chan error
-	Cancel      context.CancelFunc
-	External    bool
-	PID         int
-	LogFilePath string
-	RegistryKey string
-	mu          sync.RWMutex
-	status      string
-	batch       *inspectBatchState
+	ID              string
+	Title           string
+	StartedAt       time.Time
+	Logs            logSource
+	Done            chan error
+	Cancel          context.CancelFunc
+	External        bool
+	PID             int
+	LogFilePath     string
+	RegistryKey     string
+	mu              sync.RWMutex
+	status          string
+	progressSummary string
+	batch           *inspectBatchState
 }
 
 // inspectBatchState tracks aggregate progress for a synthetic batch parent ingest.
@@ -199,6 +225,24 @@ func (i *inspectInstance) statusValue() string {
 	return value
 }
 
+// displayStatusValue returns the row-facing status label, including live external progress when available.
+func (i *inspectInstance) displayStatusValue() string {
+	if i == nil {
+		return ""
+	}
+	status := i.statusValue()
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	summary := strings.TrimSpace(i.progressSummary)
+	if summary == "" {
+		return status
+	}
+	if status == "" {
+		return summary
+	}
+	return status + " • " + summary
+}
+
 // titleValue returns the current display title for the ingest instance.
 func (i *inspectInstance) titleValue() string {
 	if i == nil {
@@ -235,6 +279,7 @@ func newTUIService(runner *Runner) *tuiService {
 	}
 	service.attachWorkspaceLogger()
 	service.attachRuntimeMCPInstances()
+	service.attachRuntimeMCPTaskProgress()
 	service.syncRuntimeInspectInstances()
 	return service
 }
@@ -413,6 +458,89 @@ func (s *tuiService) attachRuntimeMCPInstances() {
 		s.logInfo("tui mcp runtime attach succeeded", "instance_id", instanceID, "listen_addr", listenAddr, "endpoint", endpoint, "log_file", s.externalProcessLogPath(instanceID))
 	}
 	s.session.nextMCPID = maxMCPInstanceNumericID(s.session.mcpInstances)
+}
+
+// attachRuntimeMCPTaskProgress subscribes attached external MCP instances to task-progress notifications.
+func (s *tuiService) attachRuntimeMCPTaskProgress() {
+	if s == nil || s.session == nil || s.runner == nil {
+		return
+	}
+	for _, instance := range s.session.mcpInstances {
+		if instance == nil || instance.Managed || instance.isStopped() {
+			continue
+		}
+		s.attachExternalMCPTaskProgress(instance)
+	}
+}
+
+// attachExternalMCPTaskProgress opens one notification-capable MCP client for an externally managed instance.
+func (s *tuiService) attachExternalMCPTaskProgress(instance *mcpInstance) {
+	if s == nil || s.runner == nil || instance == nil {
+		return
+	}
+	if instance.attachMCP != nil {
+		return
+	}
+	baseURL := mcpBaseURL(instance.ListenAddr, instance.Endpoint)
+	client, err := newMCPNotificationClient(baseURL)
+	if err != nil {
+		s.logWarn("tui mcp task progress attach connect failed", "instance_id", instance.ID, "base_url", baseURL, "err", err)
+		return
+	}
+	registryPath, err := inspectRuntimeRegistryPathForConfig(s.runner.config)
+	if err != nil {
+		_ = client.Close()
+		s.logWarn("tui mcp task progress attach registry path failed", "instance_id", instance.ID, "err", err)
+		return
+	}
+	client.OnNotification(func(notification mcp.JSONRPCNotification) {
+		if err := s.handleMCPTaskProgressNotification(registryPath, instance, notification); err != nil {
+			s.logWarn("tui mcp task progress notification failed", "instance_id", instance.ID, "err", err)
+		}
+	})
+	attachCtx, cancel := context.WithCancel(context.Background())
+	openCtx, openCancel := context.WithTimeout(attachCtx, tuiMCPToolSessionOpenTimeout)
+	defer openCancel()
+	if err := initializeMCPClient(openCtx, client); err != nil {
+		cancel()
+		_ = client.Close()
+		s.logWarn("tui mcp task progress attach initialize failed", "instance_id", instance.ID, "base_url", baseURL, "err", err)
+		return
+	}
+	instance.attachMCP = client
+	instance.attachStop = cancel
+	s.logInfo("tui mcp task progress attach succeeded", "instance_id", instance.ID, "base_url", baseURL)
+}
+
+// handleMCPTaskProgressNotification applies one MCP task-progress notification to the external inspect runtime registry.
+func (s *tuiService) handleMCPTaskProgressNotification(registryPath string, instance *mcpInstance, notification mcp.JSONRPCNotification) error {
+	if s == nil {
+		return nil
+	}
+	if strings.TrimSpace(notification.Method) != "hylla.task.progress" {
+		return nil
+	}
+	raw, err := json.Marshal(notification.Params)
+	if err != nil {
+		return fmt.Errorf("marshal task progress notification params: %w", err)
+	}
+	var payload inspectTaskProgressNotification
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return fmt.Errorf("decode task progress notification: %w", err)
+	}
+	if err := updateInspectRuntimeRegistryTaskProgress(registryPath, payload); err != nil {
+		return fmt.Errorf("update inspect runtime registry: %w", err)
+	}
+	s.logDebug(
+		"tui mcp task progress notification applied",
+		"instance_id", fallbackText(strings.TrimSpace(instance.ID), "external"),
+		"task_id", strings.TrimSpace(payload.TaskID),
+		"status", normalizeInspectRuntimeStatus(payload.Status),
+		"progress", payload.Progress,
+		"total", payload.Total,
+		"message", strings.TrimSpace(payload.Message),
+	)
+	return nil
 }
 
 // seedLogBufferFromFileTail appends recent log-file bytes into a buffer for attached MCP log views.
@@ -1112,6 +1240,7 @@ func (s *tuiService) DismissMCP(_ context.Context, id string) error {
 		if !isDismissableMCPStatus(status) {
 			return fmt.Errorf("mcp instance %q is not terminal (status: %s)", id, fallbackText(status, "unknown"))
 		}
+		instance.closeAttachedMCPClient()
 		s.session.mcpInstances = append(s.session.mcpInstances[:index], s.session.mcpInstances[index+1:]...)
 		s.syncMCPRuntimeAndClientConfig()
 		return nil
@@ -3490,7 +3619,7 @@ func (s *tuiService) findMCPInstance(id string) *mcpInstance {
 }
 
 // initializeMCPClient starts and initializes an MCP client session.
-func initializeMCPClient(ctx context.Context, client mcpToolClient) error {
+func initializeMCPClient(ctx context.Context, client mcpInitClient) error {
 	if client == nil {
 		return fmt.Errorf("mcp client is nil")
 	}
@@ -4098,7 +4227,7 @@ func (s *tuiService) toTUIInspectInstance(instance *inspectInstance) *tui.Inspec
 		ID:          instance.ID,
 		Title:       instance.titleValue(),
 		StartedAt:   instance.StartedAt,
-		Status:      instance.statusValue(),
+		Status:      instance.displayStatusValue(),
 		LogFilePath: logFilePath,
 		Logs:        instance.Logs,
 		Done:        instance.Done,
