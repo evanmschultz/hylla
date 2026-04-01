@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,9 @@ var Default = Check
 
 // UI groups specialist TUI verification targets.
 type UI mg.Namespace
+
+// Dgraph groups local Docker-managed Dgraph instance targets.
+type Dgraph mg.Namespace
 
 const (
 	// coverageThreshold is the minimum allowed total statement coverage.
@@ -58,6 +62,12 @@ const (
 	devDgraphVolume = "hylla-dgraph-data"
 	// devDgraphImage is the Docker image used for the long-lived local Dgraph container.
 	devDgraphImage = "dgraph/standalone:latest"
+	// defaultDgraphInstanceName is the canonical local instance name used by run/dev flows.
+	defaultDgraphInstanceName = "local"
+	// defaultDgraphGRPCPort is the default local Dgraph gRPC port.
+	defaultDgraphGRPCPort = 9080
+	// defaultDgraphHTTPPort is the default local Dgraph HTTP port.
+	defaultDgraphHTTPPort = 8080
 	// defaultInspectFixture is the default fixture repo used by the inspect helper target.
 	defaultInspectFixture = fixtureGoName
 	// defaultVHSArtifactDir is the default output directory for VHS artifact captures.
@@ -96,6 +106,10 @@ var (
 		".tmp":           {},
 		"worklogs":       {},
 	}
+	// dgraphInstancePattern constrains human-provided instance names to Docker-safe, shell-friendly characters.
+	dgraphInstancePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+	// dockerPortPattern extracts host and container ports from docker ps port summaries.
+	dockerPortPattern = regexp.MustCompile(`(?:^|:)(\d+)->(\d+)/tcp`)
 )
 
 // Bootstrap installs the pinned Go tooling required by local and CI verification.
@@ -160,6 +174,138 @@ func Build() error {
 		return fmt.Errorf("render build section: %w", err)
 	}
 	return buildBinary(printer)
+}
+
+// List prints managed local Dgraph instances discovered from Docker.
+func (Dgraph) List() error {
+	printer := newPrinter()
+	if err := printer.Section("Dgraph"); err != nil {
+		return fmt.Errorf("render dgraph list section: %w", err)
+	}
+	instances, err := listManagedDgraphInstances()
+	if err != nil {
+		return err
+	}
+	rows := make([][]string, 0, len(instances))
+	for _, instance := range instances {
+		rows = append(rows, []string{
+			instance.InstanceName,
+			instance.ContainerName,
+			formatDgraphPort(instance.GRPCPort),
+			formatDgraphPort(instance.HTTPPort),
+			formatDgraphStatus(instance.Status),
+			instance.VolumeName,
+		})
+	}
+	return printer.Table(laslig.Table{
+		Title:  "Managed Dgraph instances",
+		Header: []string{"instance", "container", "grpc", "http", "status", "volume"},
+		Rows:   rows,
+		Empty:  "No managed Dgraph instances found.",
+	})
+}
+
+// Start launches or restarts one named local Dgraph instance.
+func (Dgraph) Start(name string, grpcPort int, httpPort int) error {
+	printer := newPrinter()
+	if err := printer.Section("Dgraph"); err != nil {
+		return fmt.Errorf("render dgraph start section: %w", err)
+	}
+	spec, err := newDgraphInstanceSpec(name, grpcPort, httpPort)
+	if err != nil {
+		return err
+	}
+	return ensureDgraphInstance(printer, spec)
+}
+
+// Stop stops and removes one named local Dgraph container while preserving its volume.
+func (Dgraph) Stop(name string) error {
+	printer := newPrinter()
+	if err := printer.Section("Dgraph"); err != nil {
+		return fmt.Errorf("render dgraph stop section: %w", err)
+	}
+	spec, err := resolveNamedDgraphInstance(name)
+	if err != nil {
+		return err
+	}
+	exists, err := hasContainer(spec.ContainerName)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return printer.Notice(laslig.Notice{
+			Level: laslig.NoticeInfoLevel,
+			Title: "Dgraph instance not found",
+			Body:  fmt.Sprintf("No container exists for instance %q.", spec.InstanceName),
+		})
+	}
+	if err := runQuietSpinnerEnv(printer, nil, fmt.Sprintf("Stopping Dgraph instance %s", spec.InstanceName), fmt.Sprintf("Stopped Dgraph instance %s", spec.InstanceName), "docker", "rm", "-f", spec.ContainerName); err != nil {
+		return err
+	}
+	return printer.KV(laslig.KV{
+		Title: "Stopped instance",
+		Pairs: []laslig.Field{
+			{Label: "instance", Value: spec.InstanceName, Identifier: true},
+			{Label: "container", Value: spec.ContainerName, Identifier: true},
+			{Label: "volume", Value: spec.VolumeName, Identifier: true},
+		},
+	})
+}
+
+// Reset wipes one named local Dgraph instance and recreates it with the same or default ports.
+func (Dgraph) Reset(name string) error {
+	printer := newPrinter()
+	if err := printer.Section("Dgraph"); err != nil {
+		return fmt.Errorf("render dgraph reset section: %w", err)
+	}
+	spec, err := resolveDgraphInstanceForReset(name)
+	if err != nil {
+		return err
+	}
+	if exists, err := hasContainer(spec.ContainerName); err != nil {
+		return err
+	} else if exists {
+		if err := runQuietSpinnerEnv(printer, nil, fmt.Sprintf("Removing Dgraph container %s", spec.InstanceName), fmt.Sprintf("Removed Dgraph container %s", spec.InstanceName), "docker", "rm", "-f", spec.ContainerName); err != nil {
+			return err
+		}
+	}
+	if err := runQuietSpinnerEnv(printer, nil, fmt.Sprintf("Removing Dgraph volume %s", spec.InstanceName), fmt.Sprintf("Removed Dgraph volume %s", spec.InstanceName), "docker", "volume", "rm", spec.VolumeName); err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			return err
+		}
+	}
+	if err := ensureDgraphInstance(printer, spec); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Logs streams docker logs for one named local Dgraph instance.
+func (Dgraph) Logs(name string) error {
+	printer := newPrinter()
+	if err := printer.Section("Dgraph"); err != nil {
+		return fmt.Errorf("render dgraph logs section: %w", err)
+	}
+	spec, err := resolveNamedDgraphInstance(name)
+	if err != nil {
+		return err
+	}
+	exists, err := hasContainer(spec.ContainerName)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("dgraph instance %q not found", spec.InstanceName)
+	}
+	if err := printer.StatusLine(laslig.StatusLine{
+		Level:  laslig.NoticeInfoLevel,
+		Text:   "Streaming Dgraph logs",
+		Detail: spec.InstanceName,
+	}); err != nil {
+		return fmt.Errorf("write dgraph logs status: %w", err)
+	}
+	return runStreamingEnv(printer, nil, fmt.Sprintf("Waiting for Dgraph logs from %s", spec.InstanceName), fmt.Sprintf("Still waiting for Dgraph logs from %s", spec.InstanceName), "Dgraph log output detected", "Dgraph logs command exited without streamed output", "docker", "logs", "-f", spec.ContainerName)
 }
 
 // Run starts local Dgraph when needed and launches Hylla with normal logging.
@@ -949,39 +1095,243 @@ func liveTestPattern(scope string) string {
 
 // ensureDevDgraph starts the long-lived local Dgraph container when it is missing or stopped.
 func ensureDevDgraph(printer *laslig.Printer) error {
-	running, err := hasRunningContainer(devDgraphName)
+	spec, err := newDgraphInstanceSpec(defaultDgraphInstanceName, defaultDgraphGRPCPort, defaultDgraphHTTPPort)
+	if err != nil {
+		return err
+	}
+	return ensureDgraphInstance(printer, spec)
+}
+
+// dgraphInstanceSpec captures one named local Dgraph instance.
+type dgraphInstanceSpec struct {
+	InstanceName  string
+	ContainerName string
+	VolumeName    string
+	GRPCPort      int
+	HTTPPort      int
+	Status        string
+}
+
+// newDgraphInstanceSpec normalizes one requested instance definition.
+func newDgraphInstanceSpec(name string, grpcPort int, httpPort int) (dgraphInstanceSpec, error) {
+	instanceName, err := normalizeDgraphInstanceName(name)
+	if err != nil {
+		return dgraphInstanceSpec{}, err
+	}
+	if grpcPort <= 0 || httpPort <= 0 {
+		return dgraphInstanceSpec{}, fmt.Errorf("grpc and http ports must be positive")
+	}
+	if grpcPort == httpPort {
+		return dgraphInstanceSpec{}, fmt.Errorf("grpc and http ports must differ")
+	}
+	return dgraphInstanceSpec{
+		InstanceName:  instanceName,
+		ContainerName: dgraphContainerName(instanceName),
+		VolumeName:    dgraphVolumeName(instanceName),
+		GRPCPort:      grpcPort,
+		HTTPPort:      httpPort,
+	}, nil
+}
+
+// resolveNamedDgraphInstance resolves one instance identity without inferring ports.
+func resolveNamedDgraphInstance(name string) (dgraphInstanceSpec, error) {
+	instanceName, err := normalizeDgraphInstanceName(name)
+	if err != nil {
+		return dgraphInstanceSpec{}, err
+	}
+	return dgraphInstanceSpec{
+		InstanceName:  instanceName,
+		ContainerName: dgraphContainerName(instanceName),
+		VolumeName:    dgraphVolumeName(instanceName),
+	}, nil
+}
+
+// resolveDgraphInstanceForReset resolves one reset target using live container ports when available.
+func resolveDgraphInstanceForReset(name string) (dgraphInstanceSpec, error) {
+	spec, err := resolveNamedDgraphInstance(name)
+	if err != nil {
+		return dgraphInstanceSpec{}, err
+	}
+	instances, err := listManagedDgraphInstances()
+	if err != nil {
+		return dgraphInstanceSpec{}, err
+	}
+	for _, instance := range instances {
+		if instance.InstanceName == spec.InstanceName {
+			if instance.GRPCPort > 0 {
+				spec.GRPCPort = instance.GRPCPort
+			}
+			if instance.HTTPPort > 0 {
+				spec.HTTPPort = instance.HTTPPort
+			}
+			return spec, nil
+		}
+	}
+	if spec.InstanceName == defaultDgraphInstanceName {
+		spec.GRPCPort = defaultDgraphGRPCPort
+		spec.HTTPPort = defaultDgraphHTTPPort
+		return spec, nil
+	}
+	return dgraphInstanceSpec{}, fmt.Errorf("dgraph instance %q not found; start it first so ports can be discovered", spec.InstanceName)
+}
+
+// ensureDgraphInstance starts or launches one named Dgraph instance.
+func ensureDgraphInstance(printer *laslig.Printer, spec dgraphInstanceSpec) error {
+	running, err := hasRunningContainer(spec.ContainerName)
 	if err != nil {
 		return err
 	}
 	if running {
-		return nil
+		return printer.Notice(laslig.Notice{
+			Level: laslig.NoticeInfoLevel,
+			Title: "Dgraph already running",
+			Body:  fmt.Sprintf("Instance %q is already running on grpc=%d http=%d.", spec.InstanceName, spec.GRPCPort, spec.HTTPPort),
+		})
 	}
 
-	exists, err := hasContainer(devDgraphName)
+	exists, err := hasContainer(spec.ContainerName)
 	if err != nil {
 		return err
 	}
 	if exists {
-		if err := runQuietSpinnerEnv(printer, nil, "Starting local Dgraph", "Local Dgraph ready", "docker", "start", devDgraphName); err != nil {
+		if err := runQuietSpinnerEnv(printer, nil, fmt.Sprintf("Starting Dgraph instance %s", spec.InstanceName), fmt.Sprintf("Dgraph instance %s ready", spec.InstanceName), "docker", "start", spec.ContainerName); err != nil {
 			return err
 		}
 		return nil
 	}
-	return runQuietSpinnerEnv(
-		printer,
-		nil,
-		"Launching local Dgraph",
-		"Local Dgraph ready",
-		"docker",
+	args := []string{
 		"run",
 		"-d",
-		"--name", devDgraphName,
-		"-p", "8080:8080",
-		"-p", "9080:9080",
-		"-v", devDgraphVolume+":/dgraph",
+		"--name", spec.ContainerName,
+		"-p", fmt.Sprintf("%d:8080", spec.HTTPPort),
+		"-p", fmt.Sprintf("%d:9080", spec.GRPCPort),
+		"-v", spec.VolumeName + ":/dgraph",
 		"--restart", "unless-stopped",
+		"--label", "hylla.managed=true",
+		"--label", "hylla.kind=dgraph",
+		"--label", "hylla.instance=" + spec.InstanceName,
 		devDgraphImage,
-	)
+	}
+	return runQuietSpinnerEnv(printer, nil, fmt.Sprintf("Launching Dgraph instance %s", spec.InstanceName), fmt.Sprintf("Dgraph instance %s ready", spec.InstanceName), "docker", args...)
+}
+
+// listManagedDgraphInstances returns Docker-managed Hylla Dgraph instances in stable order.
+func listManagedDgraphInstances() ([]dgraphInstanceSpec, error) {
+	out, err := output("docker", "ps", "-a", "--format", "{{.Names}}\t{{.Status}}\t{{.Ports}}")
+	if err != nil {
+		return nil, err
+	}
+	instances := make([]dgraphInstanceSpec, 0)
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) < 3 {
+			continue
+		}
+		instanceName, ok := dgraphInstanceNameFromContainer(parts[0])
+		if !ok {
+			continue
+		}
+		grpcPort, httpPort := parseDgraphPublishedPorts(parts[2])
+		instances = append(instances, dgraphInstanceSpec{
+			InstanceName:  instanceName,
+			ContainerName: parts[0],
+			VolumeName:    dgraphVolumeName(instanceName),
+			GRPCPort:      grpcPort,
+			HTTPPort:      httpPort,
+			Status:        strings.TrimSpace(parts[1]),
+		})
+	}
+	sort.Slice(instances, func(i, j int) bool {
+		return instances[i].InstanceName < instances[j].InstanceName
+	})
+	return instances, nil
+}
+
+// normalizeDgraphInstanceName validates one human-provided instance name.
+func normalizeDgraphInstanceName(name string) (string, error) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return "", fmt.Errorf("instance name is required")
+	}
+	if !dgraphInstancePattern.MatchString(name) {
+		return "", fmt.Errorf("instance name %q is invalid; use lowercase letters, numbers, dots, dashes, or underscores", name)
+	}
+	return name, nil
+}
+
+// dgraphContainerName returns the Docker container name for one instance.
+func dgraphContainerName(instance string) string {
+	if strings.TrimSpace(instance) == defaultDgraphInstanceName {
+		return devDgraphName
+	}
+	return devDgraphName + "-" + strings.TrimSpace(instance)
+}
+
+// dgraphVolumeName returns the Docker volume name for one instance.
+func dgraphVolumeName(instance string) string {
+	if strings.TrimSpace(instance) == defaultDgraphInstanceName {
+		return devDgraphVolume
+	}
+	return devDgraphVolume + "-" + strings.TrimSpace(instance)
+}
+
+// dgraphInstanceNameFromContainer maps a managed Docker container name back to one logical instance name.
+func dgraphInstanceNameFromContainer(container string) (string, bool) {
+	container = strings.TrimSpace(container)
+	switch {
+	case container == devDgraphName:
+		return defaultDgraphInstanceName, true
+	case container == "hylla-dgraph-test":
+		return "", false
+	case strings.HasPrefix(container, devDgraphName+"-"):
+		return strings.TrimPrefix(container, devDgraphName+"-"), true
+	default:
+		return "", false
+	}
+}
+
+// parseDgraphPublishedPorts extracts published host ports for Dgraph gRPC and HTTP from docker ps output.
+func parseDgraphPublishedPorts(value string) (int, int) {
+	matches := dockerPortPattern.FindAllStringSubmatch(value, -1)
+	var grpcPort int
+	var httpPort int
+	for _, match := range matches {
+		if len(match) != 3 {
+			continue
+		}
+		hostPort, err := strconv.Atoi(match[1])
+		if err != nil {
+			continue
+		}
+		switch match[2] {
+		case "9080":
+			grpcPort = hostPort
+		case "8080":
+			httpPort = hostPort
+		}
+	}
+	return grpcPort, httpPort
+}
+
+// formatDgraphPort renders one Dgraph port or a placeholder.
+func formatDgraphPort(port int) string {
+	if port <= 0 {
+		return "-"
+	}
+	return strconv.Itoa(port)
+}
+
+// formatDgraphStatus renders one Dgraph status or a placeholder.
+func formatDgraphStatus(status string) string {
+	status = strings.TrimSpace(status)
+	if status == "" {
+		return "-"
+	}
+	return status
 }
 
 // hasRunningContainer reports whether one Docker container is currently running.

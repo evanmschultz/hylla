@@ -50,6 +50,8 @@ Hylla can start Dgraph automatically for several common local flows:
 ```
 mage run
 mage dev
+mage dgraph:list
+mage dgraph:start local 9080 8080
 hylla inspect --dgraph-start --source-dir .test-fixtures/hylla-fixture-go --enrichment-mode structural_only
 hylla mcp --transport streamablehttp --listen :7389 --endpoint /mcp --dgraph-start
 ```
@@ -60,6 +62,32 @@ Manual checks are also fine:
 docker ps | grep hylla-dgraph
 curl -sf http://localhost:8080/health
 ```
+
+## Managed local Dgraph instances
+
+Mage now exposes a small operator-facing surface for named local Dgraph instances:
+
+```bash
+mage dgraph:list
+mage dgraph:start local 9080 8080
+mage dgraph:start scratch 9180 8180
+mage dgraph:logs scratch
+mage dgraph:stop scratch
+mage dgraph:reset local
+```
+
+Behavior notes:
+
+- `local` is the canonical instance used by `mage run` and `mage dev`
+- `local` keeps the legacy Docker names:
+  - container: `hylla-dgraph`
+  - volume: `hylla-dgraph-data`
+- named instances use suffixed Docker resources:
+  - container: `hylla-dgraph-<name>`
+  - volume: `hylla-dgraph-data-<name>`
+- `mage dgraph:stop <name>` stops and removes the container but preserves the volume
+- `mage dgraph:reset <name>` removes the container, wipes the volume, and recreates the instance with the same discovered ports
+- `mage dgraph:list` shows all managed local instances, including stopped ones
 
 ## Interactive TUI: Dgraph + MCP + Chat
 
@@ -135,7 +163,7 @@ The footer intentionally keeps hints concise. A fuller context-aware `?` shortcu
 reference is planned so users can discover focused commands without crowding the
 bottom status line.
 
-Docker cleanup (manual for now):
+Docker cleanup (manual when you intentionally go around Mage):
 
 - Stop a container: `docker stop <container>`
 - Remove a container + data: `docker rm <container>` and
