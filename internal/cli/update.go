@@ -44,16 +44,17 @@ var (
 
 // updateOptions captures CLI flags for the top-level update command.
 type updateOptions struct {
-	All          bool   // All selects every ingested lineage in the chosen graph.
-	ArtifactRef  string // ArtifactRef narrows the command to one artifact lineage.
-	Branch       string // Branch overrides the selected artifact branch when not encoded in artifact_ref.
-	SourceDir    string // SourceDir points at one local checkout used for local-vs-remote update selection.
-	SourceChoice string // SourceChoice forces auto|remote|local when SourceDir is available.
-	DryRun       bool   // DryRun previews update actions without executing them.
-	Mode         string // Mode filters lineages by stored/inferred update mode.
-	GraphRef     string // GraphRef selects one named graph.
-	DgraphAddr   string // DgraphAddr overrides the target Dgraph address.
-	OnlyOutdated bool   // OnlyOutdated keeps only actionable rows in the final plan.
+	All                       bool   // All selects every ingested lineage in the chosen graph.
+	ArtifactRef               string // ArtifactRef narrows the command to one artifact lineage.
+	Branch                    string // Branch overrides the selected artifact branch when not encoded in artifact_ref.
+	SourceDir                 string // SourceDir points at one local checkout used for local-vs-remote update selection.
+	SourceChoice              string // SourceChoice forces auto|remote|local when SourceDir is available.
+	DryRun                    bool   // DryRun previews update actions without executing them.
+	Mode                      string // Mode filters lineages by stored/inferred update mode.
+	GraphRef                  string // GraphRef selects one named graph.
+	DgraphAddr                string // DgraphAddr overrides the target Dgraph address.
+	OnlyOutdated              bool   // OnlyOutdated keeps only actionable rows in the final plan.
+	SuppressCompletionSummary bool   // SuppressCompletionSummary disables per-lineage non-TUI inspect summaries during update execution.
 }
 
 // updatePolicyShowOptions captures CLI flags for update-policy show.
@@ -86,6 +87,7 @@ func (r *Runner) runUpdate(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	options.SuppressCompletionSummary = true
 	entry := inspectRuntimeRegistryInstance{
 		ID:        externalUpdateProcessID(),
 		PID:       os.Getpid(),
@@ -522,14 +524,15 @@ func (r *Runner) executeArtifactUpdatePlan(ctx context.Context, options updateOp
 		return nil
 	}
 	inspectOptions := inspectOptions{
-		SourceURL:      plan.Metadata.SourceURL,
-		ArtifactID:     plan.Metadata.ArtifactRef.ArtifactID,
-		Branch:         plan.Metadata.ArtifactRef.Branch,
-		Interactive:    false,
-		EnrichmentMode: strings.TrimSpace(plan.EnrichmentMode),
-		GraphRef:       strings.TrimSpace(options.GraphRef),
-		DgraphAddr:     strings.TrimSpace(options.DgraphAddr),
-		RunID:          updateInspectRunID(plan),
+		SourceURL:                 plan.Metadata.SourceURL,
+		ArtifactID:                plan.Metadata.ArtifactRef.ArtifactID,
+		Branch:                    plan.Metadata.ArtifactRef.Branch,
+		Interactive:               false,
+		EnrichmentMode:            strings.TrimSpace(plan.EnrichmentMode),
+		GraphRef:                  strings.TrimSpace(options.GraphRef),
+		DgraphAddr:                strings.TrimSpace(options.DgraphAddr),
+		RunID:                     updateInspectRunID(plan),
+		SuppressCompletionSummary: options.SuppressCompletionSummary,
 	}
 	if plan.Policy != nil && plan.Policy.Mode == core.ArtifactUpdateModeFloatingBranch {
 		if requestedBranch := strings.TrimSpace(plan.RequestedRef); requestedBranch != "" {
@@ -548,15 +551,16 @@ func (r *Runner) executePreparedArtifactUpdatePlan(ctx context.Context, options 
 	}
 	if prepared.Source.Choice == updateSourceChoiceLocal {
 		inspectOptions := inspectOptions{
-			SourceDir:      strings.TrimSpace(prepared.Source.LocalRepoRoot),
-			ArtifactID:     prepared.Plan.Metadata.ArtifactRef.ArtifactID,
-			Branch:         prepared.Plan.Metadata.ArtifactRef.Branch,
-			Commit:         strings.TrimSpace(prepared.Source.LocalCommit),
-			Interactive:    false,
-			EnrichmentMode: strings.TrimSpace(prepared.Plan.EnrichmentMode),
-			GraphRef:       strings.TrimSpace(options.GraphRef),
-			DgraphAddr:     strings.TrimSpace(options.DgraphAddr),
-			RunID:          updateInspectRunID(prepared.Plan),
+			SourceDir:                 strings.TrimSpace(prepared.Source.LocalRepoRoot),
+			ArtifactID:                prepared.Plan.Metadata.ArtifactRef.ArtifactID,
+			Branch:                    prepared.Plan.Metadata.ArtifactRef.Branch,
+			Commit:                    strings.TrimSpace(prepared.Source.LocalCommit),
+			Interactive:               false,
+			EnrichmentMode:            strings.TrimSpace(prepared.Plan.EnrichmentMode),
+			GraphRef:                  strings.TrimSpace(options.GraphRef),
+			DgraphAddr:                strings.TrimSpace(options.DgraphAddr),
+			RunID:                     updateInspectRunID(prepared.Plan),
+			SuppressCompletionSummary: options.SuppressCompletionSummary,
 		}
 		return runInspectWithOptionsForUpdate(r, ctx, inspectOptions)
 	}

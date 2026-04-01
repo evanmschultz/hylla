@@ -291,6 +291,37 @@ func TestExecuteArtifactUpdatePlan_PreservesEmbeddingsOnlyMode(t *testing.T) {
 	}
 }
 
+// TestExecuteArtifactUpdatePlan_PropagatesSummarySuppression verifies update execution can suppress per-lineage non-TUI inspect summaries.
+func TestExecuteArtifactUpdatePlan_PropagatesSummarySuppression(t *testing.T) {
+	lockUpdateHooksForTest(t)
+	original := runInspectWithOptionsForUpdate
+	defer func() {
+		runInspectWithOptionsForUpdate = original
+	}()
+	var captured inspectOptions
+	runInspectWithOptionsForUpdate = func(_ *Runner, _ context.Context, options inspectOptions) error {
+		captured = options
+		return nil
+	}
+
+	runner := &Runner{}
+	err := runner.executeArtifactUpdatePlan(context.Background(), updateOptions{SuppressCompletionSummary: true}, artifactUpdatePlan{
+		Metadata: core.ArtifactMetadata{
+			ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/acme/project", Branch: "main"},
+			SourceURL:   "https://github.com/acme/project.git",
+		},
+		ActionClass:    updatepkg.ActionStructuralEmbeddingsUpdate,
+		RequestedRef:   "v1.2.3",
+		EnrichmentMode: core.EnrichmentModeEmbeddingsOnly,
+	})
+	if err != nil {
+		t.Fatalf("executeArtifactUpdatePlan: %v", err)
+	}
+	if !captured.SuppressCompletionSummary {
+		t.Fatalf("SuppressCompletionSummary = false, want true")
+	}
+}
+
 // TestExecuteArtifactUpdatePlan_FloatingBranchUsesBranchSelector verifies branch-tracking updates execute via inspect branch selection instead of ref/tag selection.
 func TestExecuteArtifactUpdatePlan_FloatingBranchUsesBranchSelector(t *testing.T) {
 	lockUpdateHooksForTest(t)

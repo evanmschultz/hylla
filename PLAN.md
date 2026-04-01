@@ -296,3 +296,24 @@ the work already completed on this branch.
     runtime/server-level operations that both CLI and TUI call,
   - and treat new duplicated CLI/TUI source-planning logic as a bug until that
     refactor lands.
+
+## 12. Restore TUI Presentation Boundaries
+
+- Keep non-TUI CLI rendering out of TUI-consumed process logs and panes.
+- In particular:
+  - final `laslig` inspect/update completion summaries must remain a direct CLI
+    concern,
+  - they must not be mirrored into process log files that the TUI renders,
+  - and Bubble Tea views must consume structured runtime state instead of
+    replayed CLI presentation output.
+- External inspect/update attachment should remain bounded to structured
+  runtime/process state:
+  - running/stopping/completed/error lifecycle,
+  - concise progress summaries,
+  - explicit result metadata captured as data,
+  - not arbitrary terminal-rendered summaries.
+- The current immediate safety rule:
+  - suppress final non-TUI inspect completion summaries for TUI-managed and
+    externally attached runtime flows,
+  - and keep the history/graph-explorer surfaces as the source of truth for
+    post-run cost metadata until the deeper refactor lands.

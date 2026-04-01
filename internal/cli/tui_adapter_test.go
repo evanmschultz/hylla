@@ -1088,6 +1088,17 @@ func TestInspectOptionsFromPlan_Branch(t *testing.T) {
 	}
 }
 
+// TestInspectOptionsFromPlan_SuppressesCompletionSummary verifies TUI-managed inspect runs do not emit non-TUI laslig completion output.
+func TestInspectOptionsFromPlan_SuppressesCompletionSummary(t *testing.T) {
+	plan := tui.InspectPlan{
+		SourceURL: "https://github.com/org/repo.git",
+	}
+	options := inspectOptionsFromPlan(plan)
+	if !options.SuppressCompletionSummary {
+		t.Fatalf("SuppressCompletionSummary = false, want true")
+	}
+}
+
 // TestMapDgraphUnavailable verifies error mapping for Dgraph connectivity.
 func TestMapDgraphUnavailable(t *testing.T) {
 	mapped := mapDgraphUnavailable(&dgraphUnavailableError{addr: "localhost:9080"})

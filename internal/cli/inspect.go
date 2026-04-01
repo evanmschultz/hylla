@@ -32,22 +32,23 @@ import (
 
 // inspectOptions captures configuration for the inspect command.
 type inspectOptions struct {
-	SourceDir       string             // SourceDir is the local repo path.
-	SourceURL       string             // SourceURL is the GitHub repo URL to clone.
-	ArtifactID      string             // ArtifactID overrides module-based detection.
-	Branch          string             // Branch overrides git branch detection.
-	Commit          string             // Commit overrides git commit detection.
-	Ref             string             // Ref selects a git ref (tag/branch/commit).
-	Version         string             // Version selects a semver tag.
-	RunID           string             // RunID overrides the inspect run ID.
-	EnrichmentMode  string             // EnrichmentMode selects structural_only|embeddings_only|full_enrichment.
-	Interactive     bool               // Interactive enables prompts when version is missing.
-	GraphRef        string             // GraphRef selects a named Dgraph graph for ingest.
-	DgraphAddr      string             // DgraphAddr overrides the Dgraph gRPC address.
-	DgraphStart     dgraphStartOptions // DgraphStart configures Docker startup overrides.
-	SummaryProvider string             // SummaryProvider overrides provider selection.
-	SummaryModel    string             // SummaryModel overrides the summary model.
-	EmbeddingModel  string             // EmbeddingModel overrides the embedding model.
+	SourceDir                 string             // SourceDir is the local repo path.
+	SourceURL                 string             // SourceURL is the GitHub repo URL to clone.
+	ArtifactID                string             // ArtifactID overrides module-based detection.
+	Branch                    string             // Branch overrides git branch detection.
+	Commit                    string             // Commit overrides git commit detection.
+	Ref                       string             // Ref selects a git ref (tag/branch/commit).
+	Version                   string             // Version selects a semver tag.
+	RunID                     string             // RunID overrides the inspect run ID.
+	EnrichmentMode            string             // EnrichmentMode selects structural_only|embeddings_only|full_enrichment.
+	Interactive               bool               // Interactive enables prompts when version is missing.
+	GraphRef                  string             // GraphRef selects a named Dgraph graph for ingest.
+	DgraphAddr                string             // DgraphAddr overrides the Dgraph gRPC address.
+	DgraphStart               dgraphStartOptions // DgraphStart configures Docker startup overrides.
+	SummaryProvider           string             // SummaryProvider overrides provider selection.
+	SummaryModel              string             // SummaryModel overrides the summary model.
+	EmbeddingModel            string             // EmbeddingModel overrides the embedding model.
+	SuppressCompletionSummary bool               // SuppressCompletionSummary disables the final non-TUI laslig completion summary.
 }
 
 const (
@@ -64,6 +65,7 @@ func (r *Runner) runInspect(ctx context.Context, args []string) error {
 		return err
 	}
 	options.RunID = externalInspectRunID(options)
+	options.SuppressCompletionSummary = true
 	entry := inspectRuntimeRegistryInstance{
 		ID:        options.RunID,
 		PID:       os.Getpid(),
@@ -361,7 +363,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		if err != nil {
 			return err
 		}
-		if err := renderInspectCompletionSummary(artifactRef, runID, mode, resumeSnapshot, commit, runTotals, runCalls); err != nil {
+		if err := maybeRenderInspectCompletionSummary(options, artifactRef, runID, mode, resumeSnapshot, commit, runTotals, runCalls); err != nil {
 			return err
 		}
 		if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, repoIngestUpdate{
@@ -583,7 +585,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 				return err
 			}
 		}
-		if err := renderInspectCompletionSummary(artifactRef, runID, core.EnrichmentModeStructuralOnly, plan.Snapshot, commit, nil, nil); err != nil {
+		if err := maybeRenderInspectCompletionSummary(options, artifactRef, runID, core.EnrichmentModeStructuralOnly, plan.Snapshot, commit, nil, nil); err != nil {
 			return err
 		}
 		success = true
@@ -614,11 +616,19 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			return err
 		}
 	}
-	if err := renderInspectCompletionSummary(artifactRef, runID, mode, plan.Snapshot, commit, runTotals, runCalls); err != nil {
+	if err := maybeRenderInspectCompletionSummary(options, artifactRef, runID, mode, plan.Snapshot, commit, runTotals, runCalls); err != nil {
 		return err
 	}
 	success = true
 	return nil
+}
+
+// maybeRenderInspectCompletionSummary renders the final laslig inspect summary unless the caller explicitly suppresses it.
+func maybeRenderInspectCompletionSummary(options inspectOptions, artifactRef core.ArtifactRef, runID string, mode string, snapshot int64, commit string, totals *core.RunCostTotals, calls []core.LLMCallRecord) error {
+	if options.SuppressCompletionSummary {
+		return nil
+	}
+	return renderInspectCompletionSummary(artifactRef, runID, mode, snapshot, commit, totals, calls)
 }
 
 // shouldNoOpAfterBranchBootstrap reports whether a copied branch lineage already satisfies the requested inspect work.

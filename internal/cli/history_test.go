@@ -178,3 +178,25 @@ func TestRenderInspectCompletionSummary_PrintsFinalRunMetadata(t *testing.T) {
 		t.Fatalf("expected llm lane table, got %q", output)
 	}
 }
+
+// TestMaybeRenderInspectCompletionSummary_Suppressed verifies TUI and external runtime flows can suppress the non-TUI laslig summary.
+func TestMaybeRenderInspectCompletionSummary_Suppressed(t *testing.T) {
+	output, err := captureStdout(func() error {
+		return maybeRenderInspectCompletionSummary(
+			inspectOptions{SuppressCompletionSummary: true},
+			core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla", Branch: "main"},
+			"inspect-06",
+			core.EnrichmentModeStructuralOnly,
+			7,
+			"abcdef1234567890",
+			nil,
+			nil,
+		)
+	})
+	if err != nil {
+		t.Fatalf("maybeRenderInspectCompletionSummary: %v", err)
+	}
+	if strings.TrimSpace(output) != "" {
+		t.Fatalf("expected suppressed completion summary to write nothing, got %q", output)
+	}
+}

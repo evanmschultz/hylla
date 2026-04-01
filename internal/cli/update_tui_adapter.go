@@ -226,7 +226,7 @@ func (s *tuiService) runUpdateArtifacts(ctx context.Context, runner *Runner, req
 				"source", string(plan.Source.Choice),
 			)
 		}
-		if err := runner.executePreparedArtifactUpdatePlan(execCtx, updateOptions{}, plan); err != nil {
+		if err := runner.executePreparedArtifactUpdatePlan(execCtx, updateOptions{SuppressCompletionSummary: true}, plan); err != nil {
 			if log != nil {
 				log.Error("artifact update failed", "artifact_ref", plan.Plan.ArtifactRefString(), "err", err)
 			}

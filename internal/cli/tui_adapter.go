@@ -6413,15 +6413,16 @@ func inspectOptionsFromPlan(plan tui.InspectPlan) inspectOptions {
 		repoDir = ""
 	}
 	options := inspectOptions{
-		SourceDir:      repoDir,
-		SourceURL:      repoURL,
-		Branch:         strings.TrimSpace(plan.Branch),
-		GraphRef:       strings.TrimSpace(plan.GraphRef),
-		DgraphAddr:     strings.TrimSpace(plan.DgraphAddr),
-		EnrichmentMode: strings.TrimSpace(plan.EnrichmentMode),
-		Ref:            strings.TrimSpace(plan.Ref),
-		Version:        strings.TrimSpace(plan.Version),
-		RunID:          strings.TrimSpace(plan.RunID),
+		SourceDir:                 repoDir,
+		SourceURL:                 repoURL,
+		Branch:                    strings.TrimSpace(plan.Branch),
+		GraphRef:                  strings.TrimSpace(plan.GraphRef),
+		DgraphAddr:                strings.TrimSpace(plan.DgraphAddr),
+		EnrichmentMode:            strings.TrimSpace(plan.EnrichmentMode),
+		Ref:                       strings.TrimSpace(plan.Ref),
+		Version:                   strings.TrimSpace(plan.Version),
+		RunID:                     strings.TrimSpace(plan.RunID),
+		SuppressCompletionSummary: true,
 	}
 	if plan.AdvancedSet {
 		options.ArtifactID = strings.TrimSpace(plan.Advanced.ArtifactID)
