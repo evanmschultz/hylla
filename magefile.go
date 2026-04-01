@@ -258,22 +258,37 @@ func (Dgraph) Reset(name string) error {
 	}
 	spec, err := resolveDgraphInstanceForReset(name)
 	if err != nil {
+		if renderErr := renderDgraphResetError(printer, err); renderErr != nil {
+			return renderErr
+		}
 		return err
 	}
 	if exists, err := hasContainer(spec.ContainerName); err != nil {
+		if renderErr := renderDgraphResetError(printer, err); renderErr != nil {
+			return renderErr
+		}
 		return err
 	} else if exists {
 		if err := runQuietSpinnerEnv(printer, nil, fmt.Sprintf("Removing Dgraph container %s", spec.InstanceName), fmt.Sprintf("Removed Dgraph container %s", spec.InstanceName), "docker", "rm", "-f", spec.ContainerName); err != nil {
+			if renderErr := renderDgraphResetError(printer, err); renderErr != nil {
+				return renderErr
+			}
 			return err
 		}
 	}
 	if err := runQuietSpinnerEnv(printer, nil, fmt.Sprintf("Removing Dgraph volume %s", spec.InstanceName), fmt.Sprintf("Removed Dgraph volume %s", spec.InstanceName), "docker", "volume", "rm", spec.VolumeName); err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
+			if renderErr := renderDgraphResetError(printer, err); renderErr != nil {
+				return renderErr
+			}
 			return err
 		}
 	}
 	if err := ensureDgraphInstance(printer, spec); err != nil {
+		if renderErr := renderDgraphResetError(printer, err); renderErr != nil {
+			return renderErr
+		}
 		return err
 	}
 	return nil
@@ -1185,6 +1200,21 @@ func renderDgraphSelectionHelp(printer *laslig.Printer, verb string) error {
 		}, "\n"),
 	}); err != nil {
 		return fmt.Errorf("render dgraph %s help notice: %w", verb, err)
+	}
+	return renderDgraphListTable(printer)
+}
+
+// renderDgraphResetError renders one reset-specific operator error with the current instance list.
+func renderDgraphResetError(printer *laslig.Printer, targetErr error) error {
+	if err := printer.Notice(laslig.Notice{
+		Level: laslig.NoticeErrorLevel,
+		Title: "Dgraph reset failed",
+		Body:  targetErr.Error(),
+		Detail: []string{
+			"Run `mage dgraph:list` to confirm the managed instance name and ports.",
+		},
+	}); err != nil {
+		return fmt.Errorf("render dgraph reset error notice: %w", err)
 	}
 	return renderDgraphListTable(printer)
 }
