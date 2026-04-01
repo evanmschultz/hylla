@@ -155,6 +155,11 @@ the work already completed on this branch.
     forward,
   - confirm local-path and remote-URL ingests converge on the same canonical
     GitHub artifact identity when they refer to the same repo and branch,
+  - confirm bare-root local sources resolve canonical Git metadata from the
+    bare repo root itself (for example `git -C /.../tillsyn`), derive origin
+    identity from that bare root, materialize the requested branch snapshot for
+    ingest, and do not fork lineage through a visible child checkout path such
+    as `/.../tillsyn/main`,
   - confirm nested local module ingests remain distinguishable by canonical
     source-relative subpath instead of forking root repo lineages,
   - confirm MCP overview surfaces expose the same totals without raw DQL,

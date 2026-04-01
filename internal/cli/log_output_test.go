@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -337,5 +338,81 @@ func TestCombineInteractiveProcessMirrorOutput(t *testing.T) {
 	}
 	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
 		t.Fatalf("expected aggregate log file to remain untouched, stat err=%v", err)
+	}
+}
+
+// TestCombineInteractiveProcessLogOutputs_TruncatesProcessLogOnFreshRun verifies
+// reused process ids do not append stale lines into a later run-specific log.
+func TestCombineInteractiveProcessLogOutputs_TruncatesProcessLogOnFreshRun(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "logs", "hylla.log")
+	processLogPath, err := resolveProcessLogFilePath(logPath, "inspect-02")
+	if err != nil {
+		t.Fatalf("resolveProcessLogFilePath: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(processLogPath), 0o755); err != nil {
+		t.Fatalf("mkdir process log dir: %v", err)
+	}
+	if err := os.WriteFile(processLogPath, []byte("stale line\n"), 0o600); err != nil {
+		t.Fatalf("write stale process log: %v", err)
+	}
+	writer, closer, err := CombineInteractiveProcessLogOutputs(io.Discard, io.Discard, logPath, "inspect-02")
+	if err != nil {
+		t.Fatalf("CombineInteractiveProcessLogOutputs: %v", err)
+	}
+	t.Cleanup(func() { _ = closer.Close() })
+	if _, err := writer.Write([]byte("fresh line\n")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	content, err := os.ReadFile(processLogPath)
+	if err != nil {
+		t.Fatalf("read process log: %v", err)
+	}
+	if strings.Contains(string(content), "stale line") {
+		t.Fatalf("expected stale content to be truncated, got %q", string(content))
+	}
+	if !strings.Contains(string(content), "fresh line") {
+		t.Fatalf("expected fresh content, got %q", string(content))
+	}
+}
+
+// TestCombineInteractiveProcessMirrorOutput_TruncatesProcessLogOnFreshRun verifies
+// mirror-only process logs also start from a clean file for each fresh run.
+func TestCombineInteractiveProcessMirrorOutput_TruncatesProcessLogOnFreshRun(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "logs", "hylla.log")
+	processLogPath, err := resolveProcessLogFilePath(logPath, "inspect-01")
+	if err != nil {
+		t.Fatalf("resolveProcessLogFilePath: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(processLogPath), 0o755); err != nil {
+		t.Fatalf("mkdir process log dir: %v", err)
+	}
+	if err := os.WriteFile(processLogPath, []byte("old mirror line\n"), 0o600); err != nil {
+		t.Fatalf("write stale process log: %v", err)
+	}
+	writer, closer, err := CombineInteractiveProcessMirrorOutput(io.Discard, logPath, "inspect-01")
+	if err != nil {
+		t.Fatalf("CombineInteractiveProcessMirrorOutput: %v", err)
+	}
+	t.Cleanup(func() { _ = closer.Close() })
+	if _, err := writer.Write([]byte("new mirror line\n")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	content, err := os.ReadFile(processLogPath)
+	if err != nil {
+		t.Fatalf("read process log: %v", err)
+	}
+	if strings.Contains(string(content), "old mirror line") {
+		t.Fatalf("expected stale mirror content to be truncated, got %q", string(content))
+	}
+	if !strings.Contains(string(content), "new mirror line") {
+		t.Fatalf("expected new mirror content, got %q", string(content))
 	}
 }

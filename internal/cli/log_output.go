@@ -73,7 +73,7 @@ func CombineInteractiveProcessLogOutputs(primary io.Writer, aggregate io.Writer,
 			closeAll(closers)
 			return nil, nil, err
 		}
-		processFile, err := openLogFile(processLogPath)
+		processFile, err := openFreshLogFile(processLogPath)
 		if err != nil {
 			closeAll(closers)
 			return nil, nil, err
@@ -102,7 +102,7 @@ func CombineInteractiveProcessMirrorOutput(primary io.Writer, logFilePath string
 		if err != nil {
 			return nil, nil, err
 		}
-		processFile, err := openLogFile(processLogPath)
+		processFile, err := openFreshLogFile(processLogPath)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -133,6 +133,26 @@ func openLogFile(logFilePath string) (*os.File, error) {
 	file, err := os.OpenFile(resolved, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open log file: %w", err)
+	}
+	return file, nil
+}
+
+// openFreshLogFile resolves and opens one log file path, truncating any prior contents.
+func openFreshLogFile(logFilePath string) (*os.File, error) {
+	logFilePath = strings.TrimSpace(logFilePath)
+	if logFilePath == "" {
+		return nil, nil
+	}
+	resolved, err := resolveLogFilePath(logFilePath)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
+		return nil, fmt.Errorf("create log dir: %w", err)
+	}
+	file, err := os.OpenFile(resolved, os.O_TRUNC|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open fresh log file: %w", err)
 	}
 	return file, nil
 }
