@@ -195,8 +195,8 @@ github.com/erikgeiser/coninput v0.0.0-20211004153227-1c3628e74d0f h1:Y/CXytFA4m6
 github.com/erikgeiser/coninput v0.0.0-20211004153227-1c3628e74d0f/go.mod h1:vw97MGsxSvLiUE2X8qFplwetxpGLQrlU1Q9AUEIzCaM=
 github.com/evanmschultz/fantasy v0.0.0-20260219222711-d1be5103494b h1:XjFlVxiXEHkvfGoBeAskdPAs25o7LwNro2B8USOgu6E=
 github.com/evanmschultz/fantasy v0.0.0-20260219222711-d1be5103494b/go.mod h1:vpR/vcgCtKZ5SWHNbW/5c1b+DMDNNO15j+t/evoQb/4=
-github.com/evanmschultz/laslig v0.2.2 h1:4PHfsZd4Q1alMKjvlky/dJOI6tzrmqWcW22Gh37/mww=
-github.com/evanmschultz/laslig v0.2.2/go.mod h1:4+qYxQTo7ar8F6aLZCtwonxmjpmf4JrnVwCPQrhOOAU=
+github.com/evanmschultz/laslig v0.2.3 h1:QM/NhoFjOimQWJF/xPhZNPxh0mPo6uqGBjDR5VwJok4=
+github.com/evanmschultz/laslig v0.2.3/go.mod h1:4+qYxQTo7ar8F6aLZCtwonxmjpmf4JrnVwCPQrhOOAU=
 github.com/felixge/httpsnoop v1.0.4 h1:NFTV2Zj1bL4mc9sqWACXbQFVBBg2W3GPvqp8/ESS2Wg=
 github.com/felixge/httpsnoop v1.0.4/go.mod h1:m8KPJKqk1gH5J9DgRY2ASl2lWCfGKXixSwevea8zH2U=
 github.com/frankban/quicktest v1.14.6 h1:7Xjx+VpznH+oBnejlPUj8oUpdxnVs4f8XU8WnHkI4W8=
