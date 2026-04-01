@@ -65,6 +65,22 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithNumber("limit", mcp.Description("Max repos to return")),
 	), s.handleRepoList)
 
+	server.AddTool(mcp.NewTool("hylla.run.list",
+		mcp.WithDescription("List historical LLM runs assembled from the durable llm.Call ledger."),
+		mcp.WithString("artifact_ref", mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
+		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
+		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
+		mcp.WithNumber("limit", mcp.Description("Max historical runs to return")),
+	), s.handleRunList)
+
+	server.AddTool(mcp.NewTool("hylla.run.get",
+		mcp.WithDescription("Return one historical LLM run plus its durable per-call records."),
+		mcp.WithString("run_id", mcp.Required(), mcp.Description("Historical run ID")),
+		mcp.WithString("artifact_ref", mcp.Description("Optional artifact ref (artifact_id or artifact_id@branch)")),
+		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
+		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
+	), s.handleRunGet)
+
 	server.AddTool(mcp.NewTool("hylla.search",
 		mcp.WithDescription("Hybrid search across keyword and vector signals (deduped with metadata)."),
 		mcp.WithArray("search_types",
@@ -515,6 +531,100 @@ func (s *mcpServer) handleRepoList(ctx context.Context, req mcp.CallToolRequest)
 		"artifacts": repos,
 	}
 	return toolResult(response)
+}
+
+// handleRunList returns aggregated historical run rows from the durable llm.Call ledger.
+func (s *mcpServer) handleRunList(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if s == nil {
+		return toolError(fmt.Errorf("mcp server is nil"))
+	}
+	var args runListArgs
+	if err := req.BindArguments(&args); err != nil {
+		return toolError(fmt.Errorf("parse arguments: %w", err))
+	}
+	limit, err := normalizeLimit(args.Limit, defaultHistoryRunLimit, maxHistoryRunLimit)
+	if err != nil {
+		return toolError(err)
+	}
+	repoRef, err := parseScopedRepoRef(args.ArtifactRef, args.Branch)
+	if err != nil {
+		return toolError(err)
+	}
+	graph, err := s.registry.selectGraph(args.GraphRef)
+	if err != nil {
+		return toolError(err)
+	}
+	repoRef, err = s.resolveScopedRepoRef(ctx, graph, repoRef)
+	if err != nil {
+		return toolError(err)
+	}
+	storage, err := graph.requireDgraphStorage()
+	if err != nil {
+		return toolError(err)
+	}
+	rows, err := loadRunHistoryRows(ctx, storage, repoRef, "", limit)
+	if err != nil {
+		return toolError(err)
+	}
+	runs := summarizeRunHistoryRows(rows, limit)
+	return toolResult(map[string]any{
+		"graph_ref": graph.name,
+		"count":     len(runs),
+		"runs":      runs,
+	})
+}
+
+// handleRunGet returns one historical run plus durable call detail rows.
+func (s *mcpServer) handleRunGet(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if s == nil {
+		return toolError(fmt.Errorf("mcp server is nil"))
+	}
+	var args runGetArgs
+	if err := req.BindArguments(&args); err != nil {
+		return toolError(fmt.Errorf("parse arguments: %w", err))
+	}
+	runID := strings.TrimSpace(args.RunID)
+	if runID == "" {
+		return toolError(fmt.Errorf("run_id is required"))
+	}
+	repoRef, err := parseScopedRepoRef(args.ArtifactRef, args.Branch)
+	if err != nil {
+		return toolError(err)
+	}
+	graph, err := s.registry.selectGraph(args.GraphRef)
+	if err != nil {
+		return toolError(err)
+	}
+	repoRef, err = s.resolveScopedRepoRef(ctx, graph, repoRef)
+	if err != nil {
+		return toolError(err)
+	}
+	storage, err := graph.requireDgraphStorage()
+	if err != nil {
+		return toolError(err)
+	}
+	rows, err := loadRunHistoryRows(ctx, storage, repoRef, runID, 1)
+	if err != nil {
+		return toolError(err)
+	}
+	runs := summarizeRunHistoryRows(rows, 0)
+	if len(runs) == 0 {
+		if repoRef.ArtifactID != "" {
+			return toolError(fmt.Errorf("run %s not found for %s", runID, repoRef.String()))
+		}
+		return toolError(fmt.Errorf("run %s not found", runID))
+	}
+	if len(runs) == 1 {
+		return toolResult(map[string]any{
+			"graph_ref": graph.name,
+			"run":       runs[0],
+		})
+	}
+	return toolResult(map[string]any{
+		"graph_ref": graph.name,
+		"count":     len(runs),
+		"runs":      runs,
+	})
 }
 
 // decodeRepoListMetadata parses artifact.Metadata query responses into list rows.

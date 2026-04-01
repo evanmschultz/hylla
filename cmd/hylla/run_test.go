@@ -290,6 +290,7 @@ func TestSuppressTerminalLogsForArgs(t *testing.T) {
 	}{
 		{name: "empty args", args: nil, want: true},
 		{name: "interactive command", args: []string{"interactive"}, want: true},
+		{name: "history command", args: []string{"history", "artifacts"}, want: true},
 		{name: "inspect command", args: []string{"inspect"}, want: false},
 		{name: "help flag", args: []string{"--help"}, want: true},
 		{name: "help command", args: []string{"help"}, want: true},

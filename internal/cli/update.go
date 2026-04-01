@@ -143,8 +143,7 @@ func (r *Runner) runUpdateWithOptions(ctx context.Context, options updateOptions
 		if executed == 0 && manualIntervention {
 			return fmt.Errorf("no selected repo groups were actionable; review the update plan output")
 		}
-		_, _ = fmt.Fprintf(os.Stdout, "\nExecuted %d update(s).\n", executed)
-		return nil
+		return renderUpdateCompletionSummary(executed)
 	}
 	plans, err := r.planArtifactUpdates(ctx, service, storage, options)
 	if err != nil {
@@ -170,8 +169,7 @@ func (r *Runner) runUpdateWithOptions(ctx context.Context, options updateOptions
 	if executed == 0 && updatePlansNeedManualIntervention(plans) {
 		return fmt.Errorf("no selected lineages were actionable; review the update plan output")
 	}
-	_, _ = fmt.Fprintf(os.Stdout, "\nExecuted %d update(s).\n", executed)
-	return nil
+	return renderUpdateCompletionSummary(executed)
 }
 
 // runUpdatePolicyShow prints the stored or inferred policy for one lineage.

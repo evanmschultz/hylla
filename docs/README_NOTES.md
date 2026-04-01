@@ -219,7 +219,7 @@ Examples:
 ```
 ./hylla --log-level debug
 ./hylla mcp --listen :7389 --log-level debug
-./hylla inspect --repo-dir . --enrichment-mode full_enrichment --log-level debug
+./hylla inspect --source-dir . --enrichment-mode full_enrichment --log-level debug
 ```
 
 Chat debug logs now include:
@@ -234,6 +234,30 @@ This makes it easier to tell whether:
 - The LLM responded.
 - The response was empty.
 - The chat viewport actually rendered the assistant output.
+
+## History and cost inspection
+
+Hylla now has a non-TUI history surface for artifact metadata and durable LLM run history:
+
+```bash
+./hylla history artifacts
+./hylla history artifact --artifact-ref github.com/evanmschultz/hylla@main
+./hylla history runs --artifact-ref github.com/evanmschultz/hylla@main
+./hylla history run --run-id inspect-update-123 --artifact-ref github.com/evanmschultz/hylla@main
+```
+
+These commands are intended for durable operator inspection:
+
+- list stored artifact lineages and their latest run / lineage cost rollups
+- inspect one artifact metadata row directly
+- list historical runs from the durable `llm.Call` ledger
+- inspect one historical run, including per-call provider/model/token/cost detail
+
+Rendering expectations:
+
+- non-TUI history output should stay on the `laslig` path
+- final `inspect` / `update` success output should include the completed run metadata and latest-run cost summary
+- matching cost metadata should also remain visible in graph explorer artifact details and in MCP metadata helpers
 
 ## VHS screenshot coverage for TUI
 

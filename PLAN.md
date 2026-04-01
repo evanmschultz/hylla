@@ -9,8 +9,13 @@ the work already completed on this branch.
 - Move human-facing non-TUI command output onto `laslig` in:
   - `internal/cli/update.go`
   - `internal/cli/llm_config.go`
+  - new artifact/run history query surfaces
   - shared terminal-facing error/report surfaces in `internal/cli/errors.go`
     and `internal/cli/runner.go`
+- Treat this as a standing requirement for future non-TUI commands too:
+  - final metadata summaries should not be plain `fmt` dumps,
+  - list/detail inspection commands should render stable `laslig` tables or records,
+  - and final verification should confirm the styled and plain-terminal paths both stay readable.
 - Keep these out of scope for direct `laslig` replacement:
   - Bubble Tea / Lip Gloss TUI rendering
   - MCP protocol JSON responses
@@ -139,6 +144,12 @@ the work already completed on this branch.
   - when lineage totals should appear,
   - whether per-call detail belongs inline or behind a separate detailed view,
   - and how much provider/model detail should be shown by default.
+- The required destination surfaces for that discussion are now explicit:
+  - graph explorer metadata/details,
+  - final `inspect` / `update` CLI summaries,
+  - historical run lookup by `run_id`,
+  - repo/lineage history listing,
+  - and any durable MCP helper that backs those operator views.
 
 ## 9. Rebuild The DB And Revalidate End-To-End
 
@@ -153,6 +164,11 @@ the work already completed on this branch.
   - confirm latest-run totals match the final ingest/update execution,
   - confirm lineage totals match the full tracked history from the reset
     forward,
+  - confirm graph explorer metadata/details show the expected cost rollups,
+  - confirm CLI success output shows the final run metadata and cost summary
+    through `laslig`,
+  - confirm historical run lookup can retrieve old run data by `run_id`,
+  - confirm repo/lineage history listing works without raw DQL,
   - confirm local-path and remote-URL ingests converge on the same canonical
     GitHub artifact identity when they refer to the same repo and branch,
   - confirm bare-root local sources resolve canonical Git metadata from the
@@ -164,7 +180,9 @@ the work already completed on this branch.
     source-relative subpath instead of forking root repo lineages,
   - confirm MCP overview surfaces expose the same totals without raw DQL,
   - confirm the TUI shows the intended process/cost information,
-  - confirm logs contain the expected latest-run cost summary.
+  - confirm logs contain the expected latest-run cost summary,
+  - confirm every affected command path supports `h`, `help`, `-h`, and
+    `--help` with realistic examples and no stray runtime startup noise.
 
 ## 10. Canonicalize Local And Remote Artifact Identity
 

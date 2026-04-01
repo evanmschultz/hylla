@@ -73,6 +73,9 @@ You are a senior Go dev. YOU ALWAYS:
 -   For UI inspection, use `mage inspect`.
 -   Run `mage check` locally before pushing code.
 -   Coverage below 70% is a failure; stop and fix coverage before continuing work.
+-   For non-TUI CLI work, prefer `github.com/evanmschultz/laslig` for durable human-facing output instead of ad-hoc `fmt` rendering.
+-   Every command path you touch must keep complete help coverage through `h`, `help`, `-h`, and `--help`, with realistic examples and no runtime boot/log noise on help-only invocations.
+-   When CLI changes expose metadata or cost state, verify the matching TUI/graph-explorer and MCP surfaces stay aligned too.
 
 ## Fixture Repo Workflow
 

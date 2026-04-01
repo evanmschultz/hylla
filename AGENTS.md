@@ -42,9 +42,18 @@ You are a senior Go dev. YOU ALWAYS:
 - tracked automation lives in the root `magefile.go`
 - keep the public task surface small and obvious; prefer a few clear entrypoints over many overlapping commands
 - for non-TUI CLI and task-runner output, prefer `github.com/evanmschultz/laslig`
+- for non-TUI product CLI output, default to `github.com/evanmschultz/laslig` for final summaries, metadata tables, run-history views, and other durable human-facing rendering
 - keep interactive TUI rendering on the existing Bubble Tea/Lip Gloss path unless the work is explicitly about replacing a non-interactive output surface
 - deterministic verification belongs in `mage check`; live provider/enrichment coverage belongs in `mage integration`
 - package-scoped verification belongs in `mage checkPkg <pkg>`; do not treat it like a raw unit-test shortcut
+- every command and subcommand must keep complete Fang/Cobra help coverage:
+  - write meaningful `Long` descriptions and realistic `Example` blocks,
+  - keep usage/error guidance readable in both styled and plain terminals,
+  - and verify `h`, `help`, `-h`, and `--help` for every affected command path
+- when adding new artifact/run/history CLI or MCP surfaces, make sure final verification also checks:
+  - graph explorer metadata rendering for the surfaced cost/history fields,
+  - compact TUI log visibility for the same run-level cost data when applicable,
+  - and the corresponding MCP tool/docs coverage
 
 ## Tech Stack
 

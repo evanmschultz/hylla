@@ -161,5 +161,10 @@ func suppressTerminalLogsForArgs(args []string) bool {
 	if cli.IsHelpOnlyInvocation(args) {
 		return true
 	}
-	return strings.TrimSpace(args[0]) == "interactive"
+	switch strings.TrimSpace(args[0]) {
+	case "interactive", "llm-config", "history":
+		return true
+	default:
+		return false
+	}
 }

@@ -32,6 +32,22 @@ type repoListArgs struct {
 	Limit    int    `json:"limit"`     // Limit caps returned artifact refs.
 }
 
+// runListArgs describes arguments for listing stored LLM run history.
+type runListArgs struct {
+	GraphRef    string `json:"graph_ref"`    // GraphRef selects a graph registry entry.
+	ArtifactRef string `json:"artifact_ref"` // ArtifactRef optionally scopes the run history.
+	Branch      string `json:"branch"`       // Branch overrides the artifact_ref branch when provided.
+	Limit       int    `json:"limit"`        // Limit caps returned historical runs.
+}
+
+// runGetArgs describes arguments for loading one stored LLM run detail view.
+type runGetArgs struct {
+	GraphRef    string `json:"graph_ref"`    // GraphRef selects a graph registry entry.
+	ArtifactRef string `json:"artifact_ref"` // ArtifactRef optionally scopes the run lookup.
+	Branch      string `json:"branch"`       // Branch overrides the artifact_ref branch when provided.
+	RunID       string `json:"run_id"`       // RunID selects the historical run.
+}
+
 // searchArgs describes arguments for hybrid search helper.
 type searchArgs struct {
 	GraphRef       string    `json:"graph_ref"`       // GraphRef selects a graph registry entry.

@@ -1331,7 +1331,7 @@ func TestRunInspect_DuplicateCommitRefreshesMetadata_NestedModule(t *testing.T) 
 // TestRunInspectEnrichment_MissingDgraph verifies early Dgraph error.
 func TestRunInspectEnrichment_MissingDgraph(t *testing.T) {
 	runner := &Runner{logger: &stubLogger{}, storage: nil, config: core.Config{}}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false, runner.logger, core.EnrichmentModeFull)
+	_, _, err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false, runner.logger, core.EnrichmentModeFull)
 	if err == nil || !strings.Contains(err.Error(), "dgraph address") {
 		t.Fatalf("expected dgraph address error, got %v", err)
 	}
@@ -1340,7 +1340,7 @@ func TestRunInspectEnrichment_MissingDgraph(t *testing.T) {
 // TestRunInspectEnrichment_NilRunner verifies nil runner handling.
 func TestRunInspectEnrichment_NilRunner(t *testing.T) {
 	var runner *Runner
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false, &stubLogger{}, core.EnrichmentModeFull)
+	_, _, err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{}, nil, true, false, &stubLogger{}, core.EnrichmentModeFull)
 	if err == nil || !strings.Contains(err.Error(), "runner is nil") {
 		t.Fatalf("expected runner nil error, got %v", err)
 	}
@@ -1470,7 +1470,7 @@ func TestRunInspectEnrichment_EmbeddingsOnlyUsesSharedPostStructural(t *testing.
 	config.Dgraph.Addr = "localhost:9080"
 	storage := &stubStorage{}
 	runner := &Runner{logger: &stubLogger{}, storage: storage, config: config}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, storage, false, false, runner.logger, core.EnrichmentModeEmbeddingsOnly)
+	_, _, err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, storage, false, false, runner.logger, core.EnrichmentModeEmbeddingsOnly)
 	if err != nil {
 		t.Fatalf("runInspectEnrichment: %v", err)
 	}
@@ -1494,7 +1494,7 @@ func TestRunInspectEnrichment_InvalidSummaryProvider(t *testing.T) {
 	config.Embedding.ProviderRef = "embedding"
 	storage := &stubStorage{}
 	runner := &Runner{logger: &stubLogger{}, storage: storage, config: config}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, storage, true, false, runner.logger, core.EnrichmentModeFull)
+	_, _, err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, storage, true, false, runner.logger, core.EnrichmentModeFull)
 	if err == nil || !strings.Contains(err.Error(), "summary provider_ref") {
 		t.Fatalf("expected summary provider_ref error, got %v", err)
 	}
@@ -1515,7 +1515,7 @@ func TestRunInspectEnrichment_MissingEmbeddingProvider(t *testing.T) {
 	config.Embedding.ProviderRef = "missing"
 	storage := &stubStorage{}
 	runner := &Runner{logger: &stubLogger{}, storage: storage, config: config}
-	err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, storage, true, false, runner.logger, core.EnrichmentModeFull)
+	_, _, err := runner.runInspectEnrichment(contextBackground(), structuralRequest(), core.StructuralBatch{}, inspectOptions{}, inspectDgraphTarget{Addr: "localhost:9080"}, storage, true, false, runner.logger, core.EnrichmentModeFull)
 	if err == nil || !strings.Contains(err.Error(), "provider_ref") {
 		t.Fatalf("expected provider_ref error, got %v", err)
 	}

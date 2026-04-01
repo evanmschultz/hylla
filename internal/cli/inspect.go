@@ -357,7 +357,11 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			},
 			Commit: commit,
 		}
-		if err := r.runInspectEnrichment(ctx, req, core.StructuralBatch{}, options, target, storage, true, true, inspectLogger, mode); err != nil {
+		runTotals, runCalls, err := r.runInspectEnrichment(ctx, req, core.StructuralBatch{}, options, target, storage, true, true, inspectLogger, mode)
+		if err != nil {
+			return err
+		}
+		if err := renderInspectCompletionSummary(artifactRef, runID, mode, resumeSnapshot, commit, runTotals, runCalls); err != nil {
 			return err
 		}
 		if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, repoIngestUpdate{
@@ -579,10 +583,13 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 				return err
 			}
 		}
+		if err := renderInspectCompletionSummary(artifactRef, runID, core.EnrichmentModeStructuralOnly, plan.Snapshot, commit, nil, nil); err != nil {
+			return err
+		}
 		success = true
 		return nil
 	}
-	err = r.runInspectEnrichment(ctx, req, batch, options, target, storage, activateAfterIngest, false, inspectLogger, mode)
+	runTotals, runCalls, err := r.runInspectEnrichment(ctx, req, batch, options, target, storage, activateAfterIngest, false, inspectLogger, mode)
 	if err != nil {
 		return err
 	}
@@ -606,6 +613,9 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, commitUpdate); err != nil {
 			return err
 		}
+	}
+	if err := renderInspectCompletionSummary(artifactRef, runID, mode, plan.Snapshot, commit, runTotals, runCalls); err != nil {
+		return err
 	}
 	success = true
 	return nil
@@ -1274,12 +1284,12 @@ func maxInt64() int64 {
 }
 
 // runInspectEnrichment runs the enrichment pipeline after a successful inspect ingest.
-func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Request, batch core.StructuralBatch, options inspectOptions, target inspectDgraphTarget, storage ports.StoragePort, activateAfterIngest bool, allowSnapshotFallback bool, logger ports.Logger, mode string) error {
+func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Request, batch core.StructuralBatch, options inspectOptions, target inspectDgraphTarget, storage ports.StoragePort, activateAfterIngest bool, allowSnapshotFallback bool, logger ports.Logger, mode string) (*core.RunCostTotals, []core.LLMCallRecord, error) {
 	if r == nil {
-		return fmt.Errorf("runner is nil")
+		return nil, nil, fmt.Errorf("runner is nil")
 	}
 	if strings.TrimSpace(target.Addr) == "" {
-		return fmt.Errorf("dgraph address is empty")
+		return nil, nil, fmt.Errorf("dgraph address is empty")
 	}
 	if logger == nil {
 		logger = r.logger
@@ -1296,11 +1306,11 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		StartedAt:      enrichmentStart,
 		EmbeddingModel: embeddingModel,
 	}); err != nil {
-		return err
+		return nil, nil, err
 	}
 	blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(ctx, storage, req.ArtifactRef, req.Version.Start, batch, allowSnapshotFallback)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	var modelMeta *core.EnrichmentModel
 	switch strings.TrimSpace(mode) {
@@ -1316,26 +1326,26 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 				EndedAt:        time.Now().UTC(),
 				EmbeddingModel: embeddingModel,
 			})
-			return err
+			return nil, nil, err
 		}
 		runTotals = &report.LatestRun
 		runCalls = append([]core.LLMCallRecord(nil), report.Calls...)
 	case core.EnrichmentModeFull:
 		embeddingRef, err := resolveEmbeddingProviderRef(r.config)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		embedder, err := factory.buildEmbeddingProvider(embeddingRef)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		summaryRef, err := resolveSummaryProviderRef(options, r.config)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		summarizer, summaryMeta, err := factory.buildSummaryProvider(summaryRef)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		summaryProvider := summaryMeta.Provider
 		summaryInterface := summaryMeta.Interface
@@ -1351,22 +1361,22 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 
 		ledgerClient, err := dgraphstore.Open(target.Addr)
 		if err != nil {
-			return fmt.Errorf("ledger client: %w", err)
+			return nil, nil, fmt.Errorf("ledger client: %w", err)
 		}
 		defer func() {
 			_ = ledgerClient.Close()
 		}()
 		ledger, err := dgraphledger.NewLedger(ledgerClient)
 		if err != nil {
-			return fmt.Errorf("ledger: %w", err)
+			return nil, nil, fmt.Errorf("ledger: %w", err)
 		}
 		templates, err := prompts.NewTemplateStore()
 		if err != nil {
-			return fmt.Errorf("template store: %w", err)
+			return nil, nil, fmt.Errorf("template store: %w", err)
 		}
 		service, err := enrichment.NewService(storage, ledger, summarizer, embedder, templates, loadStructuredModelAllowlistFallback(logger), logger)
 		if err != nil {
-			return fmt.Errorf("enrichment service: %w", err)
+			return nil, nil, fmt.Errorf("enrichment service: %w", err)
 		}
 		if err := service.CreateTasks(ctx, enrichment.CreateTasksRequest{
 			ArtifactRef:  req.ArtifactRef,
@@ -1384,7 +1394,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 				EndedAt:        time.Now().UTC(),
 				EmbeddingModel: embeddingModel,
 			})
-			return fmt.Errorf("create enrichment tasks: %w", err)
+			return nil, nil, fmt.Errorf("create enrichment tasks: %w", err)
 		}
 		logger.Info("running inspect enrichment", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID)
 		report, err := service.Run(ctx, enrichment.Request{
@@ -1418,12 +1428,12 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 				EndedAt:        time.Now().UTC(),
 				EmbeddingModel: embeddingModel,
 			})
-			return err
+			return nil, nil, err
 		}
 		runTotals = &report.LatestRun
 		runCalls = append([]core.LLMCallRecord(nil), report.Calls...)
 	default:
-		return fmt.Errorf("unknown enrichment_mode %q", mode)
+		return nil, nil, fmt.Errorf("unknown enrichment_mode %q", mode)
 	}
 	activationNow := time.Now().UTC()
 	if activateAfterIngest {
@@ -1443,7 +1453,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 				EndedAt:        time.Now().UTC(),
 				EmbeddingModel: embeddingModel,
 			})
-			return err
+			return nil, nil, err
 		}
 	} else if strings.TrimSpace(req.RunID) != "" {
 		if err := storage.ClearRunID(ctx, req.ArtifactRef, req.RunID); err != nil {
@@ -1455,7 +1465,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 				EndedAt:        time.Now().UTC(),
 				EmbeddingModel: embeddingModel,
 			})
-			return err
+			return nil, nil, err
 		}
 	}
 	if _, err := updateRepoEnrichmentMetadata(ctx, storage, req.ArtifactRef, repoEnrichmentUpdate{
@@ -1468,9 +1478,9 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		StartedAt:      enrichmentStart,
 		EndedAt:        activationNow,
 	}); err != nil {
-		return err
+		return nil, nil, err
 	}
-	return nil
+	return runTotals, runCalls, nil
 }
 
 // updateRepoEnrichmentMetadataBestEffort updates enrichment metadata even when the primary run context has been canceled.

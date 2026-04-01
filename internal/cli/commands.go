@@ -34,6 +34,7 @@ Run without arguments to launch the interactive menu.`,
 		&cobra.Group{ID: "ingest", Title: "Ingest"},
 		&cobra.Group{ID: "server", Title: "Server"},
 		&cobra.Group{ID: "config", Title: "Config"},
+		&cobra.Group{ID: "history", Title: "History"},
 	)
 	registerGlobalFlags(root)
 	root.AddCommand(r.inspectCommand(ctx))
@@ -41,6 +42,7 @@ Run without arguments to launch the interactive menu.`,
 	root.AddCommand(r.updatePolicyCommand(ctx))
 	root.AddCommand(r.mcpCommand(ctx))
 	root.AddCommand(r.llmConfigCommand(ctx))
+	root.AddCommand(r.historyCommand(ctx))
 	root.AddCommand(r.interactiveCommand(ctx))
 	registerHelpCommand(root)
 	return root

@@ -48,24 +48,75 @@ Purpose: Run ad-hoc DQL queries with guardrails (no mutations).
 Arguments:
 
 - `query` (string, required): DQL query.
-- `repo_ref` (string, optional): `repo@branch` for metadata checks.
+- `artifact_ref` (string, optional): `artifact_id@branch` for metadata checks.
+- `branch` (string, optional): Override the artifact branch when `artifact_ref` omits it.
 - `graph_ref` (string, optional): Graph registry key.
 - `vars` (object, optional): DQL variable map.
 
 Response: `{ graph_ref, response }` where `response` is raw Dgraph JSON.
 
-### hylla.repo.overview
+### hylla.artifact.overview
 
-Purpose: Summarize repo metadata with example nodes.
+Purpose: Summarize artifact metadata with example nodes.
 
 Arguments:
 
-- `repo_ref` (string, required): `repo@branch`.
+- `artifact_ref` (string, required): `artifact_id@branch`.
+- `branch` (string, optional): Override the artifact branch when `artifact_ref` omits it.
 - `graph_ref` (string, optional): Graph registry key.
 - `limit` (number, optional): Max items per section.
 - `include_summary` (bool, optional): Include summaries in results.
 
 Response: Overview payload with metadata and example nodes.
+
+### hylla.artifact.metadata
+
+Purpose: Return normalized artifact metadata and decoded cost rollups for one artifact branch.
+
+Arguments:
+
+- `artifact_ref` (string, required): `artifact_id@branch`.
+- `branch` (string, optional): Override the artifact branch when `artifact_ref` omits it.
+- `graph_ref` (string, optional): Graph registry key.
+
+Response: `{ graph_ref, source, metadata }` where `metadata` includes decoded `llm_cost_summary`.
+
+### hylla.artifact.list
+
+Purpose: List artifact refs available in the selected graph.
+
+Arguments:
+
+- `graph_ref` (string, optional): Graph registry key.
+- `limit` (number, optional): Max artifacts to return.
+
+Response: `{ graph_ref, count, source, artifacts }`.
+
+### hylla.run.list
+
+Purpose: List historical LLM runs assembled from the durable `llm.Call` ledger.
+
+Arguments:
+
+- `artifact_ref` (string, optional): `artifact_id@branch`.
+- `branch` (string, optional): Override the artifact branch when `artifact_ref` omits it.
+- `graph_ref` (string, optional): Graph registry key.
+- `limit` (number, optional): Max historical runs to return.
+
+Response: `{ graph_ref, count, runs }`.
+
+### hylla.run.get
+
+Purpose: Return one historical LLM run plus durable per-call detail rows.
+
+Arguments:
+
+- `run_id` (string, required): Historical run id.
+- `artifact_ref` (string, optional): `artifact_id@branch`.
+- `branch` (string, optional): Override the artifact branch when `artifact_ref` omits it.
+- `graph_ref` (string, optional): Graph registry key.
+
+Response: `{ graph_ref, run }` for one match, or `{ graph_ref, count, runs }` when the same run id exists in multiple artifact scopes.
 
 ### hylla.search
 
@@ -82,7 +133,8 @@ Arguments:
 - `embedding_model` (string, optional): Override embedding model.
 - `node_type` (string, optional): `block`, `package`, `project`, or `any`.
 - `limit` (number, optional): Max results per type.
-- `repo_ref` (string, optional): `repo@branch`.
+- `artifact_ref` (string, optional): `artifact_id@branch`.
+- `branch` (string, optional): Override the artifact branch when `artifact_ref` omits it.
 - `graph_ref` (string, optional): Graph registry key.
 
 Response: Results array with dedupe metadata and raw query responses.
@@ -102,7 +154,8 @@ Arguments:
 - `fields` (array, optional): `summary`, `docstring`, `content`.
 - `node_type` (string, optional): `block`, `package`, `project`, or `any`.
 - `limit` (number, optional): Max results per type.
-- `repo_ref` (string, optional): `repo@branch`.
+- `artifact_ref` (string, optional): `artifact_id@branch`.
+- `branch` (string, optional): Override the artifact branch when `artifact_ref` omits it.
 - `graph_ref` (string, optional): Graph registry key.
 
 Response: Results array with dedupe metadata and raw query response.
@@ -123,7 +176,8 @@ Arguments:
 - `embedding_model` (string, optional): Override embedding model.
 - `node_type` (string, optional): `block`, `package`, `project`, or `any`.
 - `limit` (number, optional): Max results per type.
-- `repo_ref` (string, optional): `repo@branch`.
+- `artifact_ref` (string, optional): `artifact_id@branch`.
+- `branch` (string, optional): Override the artifact branch when `artifact_ref` omits it.
 - `graph_ref` (string, optional): Graph registry key.
 
 Response: Results array with dedupe metadata and raw query response.
@@ -146,7 +200,8 @@ Purpose: Find inbound/outbound references for a node.
 
 Arguments:
 
-- `repo_ref` (string, required): `repo@branch`.
+- `artifact_ref` (string, required): `artifact_id@branch`.
+- `branch` (string, optional): Override the artifact branch when `artifact_ref` omits it.
 - `node_id` (string, required): Stable node ID.
 - `node_type` (string, optional): `block` or `package`.
 - `direction` (string, optional): `inbound` or `outbound`.
@@ -161,7 +216,8 @@ Purpose: Traverse graph edges with recursion.
 
 Arguments:
 
-- `repo_ref` (string, required): `repo@branch`.
+- `artifact_ref` (string, required): `artifact_id@branch`.
+- `branch` (string, optional): Override the artifact branch when `artifact_ref` omits it.
 - `node_id` (string, required): Stable node ID.
 - `edge` (string, required): `contains`, `depends_on`, `depends_on_package`, or `defines_value_of`.
 - `direction` (string, optional): `inbound` or `outbound`.
@@ -177,7 +233,8 @@ Purpose: Expand a node with all predicates and reverse edges.
 
 Arguments:
 
-- `repo_ref` (string, required): `repo@branch`.
+- `artifact_ref` (string, required): `artifact_id@branch`.
+- `branch` (string, optional): Override the artifact branch when `artifact_ref` omits it.
 - `node_id` (string, required): Stable node ID.
 - `graph_ref` (string, optional): Graph registry key.
 - `limit` (number, optional): Max reverse edges.
@@ -190,10 +247,16 @@ Purpose: Ingest a repo snapshot (structural or enrichment modes).
 
 Arguments:
 
-- `repo_dir` (string, required): Repo path to ingest.
-- `repo_id` (string, optional): Override repo ID (default: module path).
+- `source_dir` (string, optional): Local source root to ingest.
+- `source_url` (string, optional): GitHub source URL to ingest.
+- `artifact_id` (string, optional): Override the canonical artifact id.
 - `branch` (string, optional): Override git branch.
 - `commit` (string, optional): Override git commit hash.
+- `ref` (string, optional): Git ref to materialize before ingest.
+- `version` (string, optional): Semver tag to materialize before ingest.
+- `target_goos` (string, optional): Override GOOS for build-tag evaluation.
+- `target_goarch` (string, optional): Override GOARCH for build-tag evaluation.
+- `build_tags` (array, optional): Additional Go build tags.
 - `run_id` (string, optional): Override ingest run ID.
 - `enrichment_mode` (string, optional): `structural_only`, `embeddings_only`, or `full_enrichment`.
 - `graph_ref` (string, optional): Graph registry key.

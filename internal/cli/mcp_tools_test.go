@@ -430,6 +430,80 @@ func TestHandleRepoList_ProjectFallback(t *testing.T) {
 	}
 }
 
+// TestHandleRunList verifies historical run rows are returned from the durable ledger.
+func TestHandleRunList(t *testing.T) {
+	t.Parallel()
+	storage := &stubStorage{
+		queryResponse: []byte(`{"calls":[
+			{"artifact_ref":"github.com/charmbracelet/fang@main","run_id":"inspect-01","call_key":"summary-01","llm_operation":"summary","provider_type":"openai","provider_ref":"openai","model_reported":"gpt-4.1-mini","estimated_cost_usd":0.0012,"recorded_at":"2026-03-31T20:00:00Z"},
+			{"artifact_ref":"github.com/charmbracelet/fang@main","run_id":"inspect-01","call_key":"embedding-01","llm_operation":"embedding","provider_type":"openai","provider_ref":"openai","model_reported":"text-embedding-3-small","estimated_cost_usd":0.0002,"recorded_at":"2026-03-31T20:00:01Z"}
+		]}`),
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/charmbracelet/fang", Branch: "main"}},
+		loadRepoMetadataOK: true,
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"artifact_ref": "github.com/charmbracelet/fang@main",
+			},
+		},
+	}
+	result, err := server.handleRunList(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleRunList: %v", err)
+	}
+	var response map[string]any
+	decodeToolJSON(t, result, &response)
+	if int(response["count"].(float64)) != 1 {
+		t.Fatalf("expected one run, got %v", response["count"])
+	}
+	runs, ok := response["runs"].([]any)
+	if !ok || len(runs) != 1 {
+		t.Fatalf("expected one run row, got %#v", response["runs"])
+	}
+	row, ok := runs[0].(map[string]any)
+	if !ok {
+		t.Fatalf("expected run row object, got %#v", runs[0])
+	}
+	if row["run_id"] != "inspect-01" {
+		t.Fatalf("expected run_id inspect-01, got %v", row["run_id"])
+	}
+}
+
+// TestHandleRunGet verifies one historical run detail view returns per-call detail.
+func TestHandleRunGet(t *testing.T) {
+	t.Parallel()
+	storage := &stubStorage{
+		queryResponse: []byte(`{"calls":[
+			{"artifact_ref":"github.com/charmbracelet/fang@main","run_id":"inspect-02","call_key":"summary-01","llm_operation":"summary","provider_type":"openai","provider_ref":"openai","model_reported":"gpt-4.1-mini","estimated_cost_usd":0.0012,"target_node_type":"block","target_ids":["block/a"],"recorded_at":"2026-03-31T20:00:00Z"},
+			{"artifact_ref":"github.com/charmbracelet/fang@main","run_id":"inspect-02","call_key":"embedding-01","llm_operation":"embedding","provider_type":"openai","provider_ref":"openai","model_reported":"text-embedding-3-small","estimated_cost_usd":0.0002,"target_node_type":"package","target_ids":["pkg/a"],"recorded_at":"2026-03-31T20:00:01Z"}
+		]}`),
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"run_id": "inspect-02",
+			},
+		},
+	}
+	result, err := server.handleRunGet(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleRunGet: %v", err)
+	}
+	var response map[string]any
+	decodeToolJSON(t, result, &response)
+	run, ok := response["run"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected run object, got %#v", response["run"])
+	}
+	calls, ok := run["calls"].([]any)
+	if !ok || len(calls) != 2 {
+		t.Fatalf("expected two call rows, got %#v", run["calls"])
+	}
+}
+
 // TestHandleKeywordSearch verifies keyword search queries run.
 func TestHandleKeywordSearch(t *testing.T) {
 	t.Parallel()
