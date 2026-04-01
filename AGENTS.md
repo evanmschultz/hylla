@@ -31,6 +31,7 @@ You are a senior Go dev. YOU ALWAYS:
 - `mage run|dev`: Run with `.hylla/config.toml` (starts local Dgraph when needed).
 - `mage dgraph:list`: List managed local Dgraph instances.
 - `mage dgraph:help`: Explain the managed local Dgraph model and current named instances.
+- `mage dgraph:destroy <name>`: Remove one named local Dgraph instance without recreating it.
 - `mage dgraph:start <name> <grpcPort> <httpPort>`: Start one named local Dgraph instance.
 - `mage dgraph:stop <name>`: Stop and remove one named local Dgraph container while preserving its volume.
 - `mage dgraph:reset <name>`: Wipe one named local Dgraph instance and recreate it.

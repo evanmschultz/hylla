@@ -62,8 +62,8 @@ const (
 	devDgraphVolume = "hylla-dgraph-data"
 	// devDgraphImage is the Docker image used for the long-lived local Dgraph container.
 	devDgraphImage = "dgraph/standalone:latest"
-	// defaultDgraphInstanceName is the canonical local instance name used by run/dev flows.
-	defaultDgraphInstanceName = "local"
+	// defaultDgraphInstanceName is the canonical dev instance name used by run/dev flows.
+	defaultDgraphInstanceName = "dev"
 	// defaultDgraphGRPCPort is the default local Dgraph gRPC port.
 	defaultDgraphGRPCPort = 9080
 	// defaultDgraphHTTPPort is the default local Dgraph HTTP port.
@@ -239,6 +239,42 @@ func (Dgraph) Stop(name string) error {
 	}
 	return printer.KV(laslig.KV{
 		Title: "Stopped instance",
+		Pairs: []laslig.Field{
+			{Label: "instance", Value: spec.InstanceName, Identifier: true},
+			{Label: "container", Value: spec.ContainerName, Identifier: true},
+			{Label: "volume", Value: spec.VolumeName, Identifier: true},
+		},
+	})
+}
+
+// Destroy stops and removes one named local Dgraph instance, including its volume, without restarting it.
+func (Dgraph) Destroy(name string) error {
+	printer := newPrinter()
+	if err := printer.Section("Dgraph"); err != nil {
+		return fmt.Errorf("render dgraph destroy section: %w", err)
+	}
+	if isHelpArg(name) {
+		return renderDgraphSelectionHelp(printer, "destroy")
+	}
+	spec, err := resolveNamedDgraphInstance(name)
+	if err != nil {
+		return renderDgraphDestroyError(printer, err)
+	}
+	if exists, err := hasContainer(spec.ContainerName); err != nil {
+		return renderDgraphDestroyError(printer, err)
+	} else if exists {
+		if err := runQuietSpinnerEnv(printer, nil, fmt.Sprintf("Removing Dgraph container %s", spec.InstanceName), fmt.Sprintf("Removed Dgraph container %s", spec.InstanceName), "docker", "rm", "-f", spec.ContainerName); err != nil {
+			return renderDgraphDestroyError(printer, err)
+		}
+	}
+	if err := runQuietSpinnerEnv(printer, nil, fmt.Sprintf("Removing Dgraph volume %s", spec.InstanceName), fmt.Sprintf("Removed Dgraph volume %s", spec.InstanceName), "docker", "volume", "rm", spec.VolumeName); err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			return renderDgraphDestroyError(printer, err)
+		}
+	}
+	return printer.KV(laslig.KV{
+		Title: "Destroyed instance",
 		Pairs: []laslig.Field{
 			{Label: "instance", Value: spec.InstanceName, Identifier: true},
 			{Label: "container", Value: spec.ContainerName, Identifier: true},
@@ -1125,7 +1161,7 @@ func renderDgraphHelp(printer *laslig.Printer) error {
 		Pairs: []laslig.Field{
 			{Label: "docker daemon", Value: "One shared local Docker daemon hosts every Hylla-managed Dgraph container."},
 			{Label: "instance selector", Value: "The instance name selects which container + volume pair to act on."},
-			{Label: "default instance", Value: "local", Identifier: true},
+			{Label: "default instance", Value: defaultDgraphInstanceName, Identifier: true},
 			{Label: "local container", Value: devDgraphName, Identifier: true},
 			{Label: "local volume", Value: devDgraphVolume, Identifier: true},
 		},
@@ -1138,6 +1174,7 @@ func renderDgraphHelp(printer *laslig.Printer) error {
 		Body: strings.Join([]string{
 			"`mage dgraph:start <name> <grpcPort> <httpPort>` creates or restarts one named instance.",
 			"`mage dgraph:reset <name>` wipes only that named instance and recreates it with the same discovered ports.",
+			"`mage dgraph:destroy <name>` removes that named instance without recreating it.",
 			"`mage dgraph:stop <name>` removes only that container and preserves its volume.",
 			"`mage dgraph:list` shows the named instances you can act on right now.",
 		}, "\n"),
@@ -1152,9 +1189,10 @@ func renderDgraphHelp(printer *laslig.Printer) error {
 		Title: "Examples",
 		Body: strings.Join([]string{
 			"`mage dgraph:list`",
-			"`mage dgraph:start local 9080 8080`",
+			"`mage dgraph:start dev 9080 8080`",
 			"`mage dgraph:start scratch 9180 8180`",
-			"`mage dgraph:reset local`",
+			"`mage dgraph:reset dev`",
+			"`mage dgraph:destroy scratch`",
 			"`mage dgraph:logs scratch`",
 		}, "\n"),
 	})
@@ -1181,9 +1219,10 @@ func renderDgraphStartHelp(printer *laslig.Printer) error {
 // renderDgraphSelectionHelp explains selector-based targets like reset/stop/logs.
 func renderDgraphSelectionHelp(printer *laslig.Printer, verb string) error {
 	action := map[string]string{
-		"reset": "wipe one named instance and recreate it with the same discovered ports",
-		"stop":  "stop and remove one named container while preserving its volume",
-		"logs":  "stream logs for one named instance",
+		"reset":   "wipe one named instance and recreate it with the same discovered ports",
+		"stop":    "stop and remove one named container while preserving its volume",
+		"destroy": "remove one named instance completely without restarting it",
+		"logs":    "stream logs for one named instance",
 	}[verb]
 	if action == "" {
 		action = "act on one named instance"
@@ -1195,7 +1234,7 @@ func renderDgraphSelectionHelp(printer *laslig.Printer, verb string) error {
 			fmt.Sprintf("`mage dgraph:%s <name>`", verb),
 			"",
 			fmt.Sprintf("This command will %s.", action),
-			"`name` is the instance selector, not a separate Docker endpoint.",
+			"`name` is the instance selector for one Docker-managed Dgraph instance, not a remote endpoint.",
 			"Use `mage dgraph:list` to see the currently managed instances.",
 		}, "\n"),
 	}); err != nil {
@@ -1215,6 +1254,21 @@ func renderDgraphResetError(printer *laslig.Printer, targetErr error) error {
 		},
 	}); err != nil {
 		return fmt.Errorf("render dgraph reset error notice: %w", err)
+	}
+	return renderDgraphListTable(printer)
+}
+
+// renderDgraphDestroyError renders one destroy-specific operator error with the current instance list.
+func renderDgraphDestroyError(printer *laslig.Printer, targetErr error) error {
+	if err := printer.Notice(laslig.Notice{
+		Level: laslig.NoticeErrorLevel,
+		Title: "Dgraph destroy failed",
+		Body:  targetErr.Error(),
+		Detail: []string{
+			"Run `mage dgraph:list` to confirm the managed instance name before destroying it.",
+		},
+	}); err != nil {
+		return fmt.Errorf("render dgraph destroy error notice: %w", err)
 	}
 	return renderDgraphListTable(printer)
 }
@@ -1408,6 +1462,9 @@ func normalizeDgraphInstanceName(name string) (string, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" {
 		return "", fmt.Errorf("instance name is required")
+	}
+	if name == "local" {
+		name = defaultDgraphInstanceName
 	}
 	if !dgraphInstancePattern.MatchString(name) {
 		return "", fmt.Errorf("instance name %q is invalid; use lowercase letters, numbers, dots, dashes, or underscores", name)
