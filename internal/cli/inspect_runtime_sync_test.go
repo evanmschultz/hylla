@@ -151,6 +151,53 @@ func TestInspectInstances_AttachesRuntimeInspectInstancesAfterStartup(t *testing
 	}
 }
 
+// TestInspectInstances_PrunesDeadRunningRuntimeEntries verifies dead running external rows are removed before TUI attachment.
+func TestInspectInstances_PrunesDeadRunningRuntimeEntries(t *testing.T) {
+	projectRoot := t.TempDir()
+	config := core.Config{
+		Meta: core.ConfigMeta{
+			ConfigPath: filepath.Join(projectRoot, ".hylla", "config.toml"),
+		},
+	}
+	registryPath, err := inspectRuntimeRegistryPathForConfig(config)
+	if err != nil {
+		t.Fatalf("inspectRuntimeRegistryPathForConfig: %v", err)
+	}
+	startedAt := nowForTest(t).Add(-2 * time.Minute)
+	registry := inspectRuntimeRegistry{
+		Version:   inspectRuntimeRegistryVersion,
+		UpdatedAt: startedAt,
+		Instances: map[string]inspectRuntimeRegistryInstance{
+			"inspect-stale-01": {
+				ID:        "inspect-stale-01",
+				PID:       5150,
+				Kind:      "inspect",
+				Title:     "Ingest github.com/evanmschultz/hylla",
+				Status:    "running",
+				StartedAt: startedAt,
+			},
+		},
+	}
+	if err := writeInspectRuntimeRegistry(registryPath, registry); err != nil {
+		t.Fatalf("writeInspectRuntimeRegistry: %v", err)
+	}
+	originalAlive := isRuntimeProcessAlive
+	t.Cleanup(func() { isRuntimeProcessAlive = originalAlive })
+	isRuntimeProcessAlive = func(int) bool { return false }
+
+	service := newTUIService(&Runner{config: config})
+	if got := len(service.InspectInstances()); got != 0 {
+		t.Fatalf("InspectInstances length = %d, want 0", got)
+	}
+	registry, err = loadInspectRuntimeRegistry(registryPath)
+	if err != nil {
+		t.Fatalf("loadInspectRuntimeRegistry after prune: %v", err)
+	}
+	if len(registry.Instances) != 0 {
+		t.Fatalf("runtime registry still has %d entries, want 0", len(registry.Instances))
+	}
+}
+
 // TestDismissInspect_RemovesExternalRuntimeInspectEntry verifies terminal external rows can be dismissed and pruned from the runtime registry.
 func TestDismissInspect_RemovesExternalRuntimeInspectEntry(t *testing.T) {
 	projectRoot := t.TempDir()

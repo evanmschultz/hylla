@@ -15,6 +15,13 @@ import (
 
 // ensureCleanWorktree fails when git reports uncommitted changes.
 func ensureCleanWorktree(ctx context.Context, repoRoot string) error {
+	bare, err := gitIsBareRepository(ctx, repoRoot)
+	if err != nil {
+		return err
+	}
+	if bare {
+		return nil
+	}
 	status, err := gitStatusPorcelain(ctx, repoRoot)
 	if err != nil {
 		return err
@@ -205,6 +212,15 @@ func snapshotForCommit(ledger []core.SnapshotEntry, currentCommit string) int64 
 // gitStatusPorcelain returns `git status --porcelain` output for the repo.
 func gitStatusPorcelain(ctx context.Context, repoRoot string) (string, error) {
 	return runGit(ctx, repoRoot, "status", "--porcelain")
+}
+
+// gitIsBareRepository reports whether the repo root is a bare Git repository.
+func gitIsBareRepository(ctx context.Context, repoRoot string) (bool, error) {
+	output, err := runGit(ctx, repoRoot, "rev-parse", "--is-bare-repository")
+	if err != nil {
+		return false, err
+	}
+	return strings.EqualFold(strings.TrimSpace(output), "true"), nil
 }
 
 // gitLatestTag returns the latest reachable git tag, if available.

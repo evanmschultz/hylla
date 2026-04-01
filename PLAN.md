@@ -68,6 +68,12 @@ the work already completed on this branch.
 - Re-check Codex-session MCP exposure after each cost slice so the server's
   higher-level metadata/query surfaces stay visible without falling back to raw
   DQL.
+- Keep runtime-registry hygiene under validation too:
+  - stale dead MCP endpoints must be pruned from `.hylla/runtime/mcp_instances.json`,
+  - and stale dead external inspect/update rows must be pruned from
+    `.hylla/runtime/inspect_instances.json`
+    so the TUI cannot drift into showing dead runtime state after crashes or
+    abrupt shutdowns.
 
 ## 6. Extend Cost Tracking Beyond Rollups
 
@@ -160,6 +166,8 @@ the work already completed on this branch.
   - and prove the rebuilt environment reflects the full tracked history under
     the new identity and cost-tracking rules.
 - Re-run the validation during that final confirmation phase:
+  - confirm bare-repo local ingest no longer routes dirty-worktree checks
+    through `git status --porcelain`,
   - confirm durable per-call ledger rows exist,
   - confirm latest-run totals match the final ingest/update execution,
   - confirm lineage totals match the full tracked history from the reset
@@ -188,6 +196,17 @@ the work already completed on this branch.
     identity from that bare root, materialize the requested branch snapshot for
     ingest, and do not fork lineage through a visible child checkout path such
     as `/.../tillsyn/main`,
+  - confirm the same bare-root resolution works for a structural-only ingest
+    against a real bare repo path such as `/Users/evanschultz/Documents/Code/hylla/laslig`,
+    including branch discovery/materialization from the bare repo metadata
+    rather than a child checkout path,
+  - confirm a locally cloned upstream-owned repo still converges correctly when
+    its `origin` points at the upstream GitHub repo:
+    - clone `github.com/charmbracelet/fang`,
+    - ingest/update from the remote URL,
+    - then ingest/update from the local clone path,
+    - and confirm both converge on `github.com/charmbracelet/fang@<branch>`
+      instead of forking to a local-path artifact id,
   - confirm nested local module ingests remain distinguishable by canonical
     source-relative subpath instead of forking root repo lineages,
   - confirm MCP overview surfaces expose the same totals without raw DQL,

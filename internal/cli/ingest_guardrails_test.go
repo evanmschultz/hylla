@@ -37,6 +37,21 @@ func TestEnsureCleanWorktree_Clean(t *testing.T) {
 	}
 }
 
+// TestEnsureCleanWorktree_BareRepositoryAllowed verifies bare repos skip dirty-worktree guardrails.
+func TestEnsureCleanWorktree_BareRepositoryAllowed(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := filepath.Join(t.TempDir(), "origin.git")
+	if _, err := runGit(context.Background(), filepath.Dir(repo), "init", "--bare", repo); err != nil {
+		t.Fatalf("git init --bare: %v", err)
+	}
+	if err := ensureCleanWorktree(context.Background(), repo); err != nil {
+		t.Fatalf("expected bare repository to skip dirty-worktree guardrails, got %v", err)
+	}
+}
+
 // TestEnsureCleanWorktree_DirtyDisallowed verifies dirty worktrees fail.
 func TestEnsureCleanWorktree_DirtyDisallowed(t *testing.T) {
 	t.Parallel()

@@ -81,6 +81,10 @@ func (s *tuiService) syncRuntimeInspectInstances() {
 		s.logWarn("tui inspect runtime attach load failed", "err", err, "path", registryPath)
 		return
 	}
+	registry, err = pruneStaleInspectRuntimeRegistry(registryPath, registry)
+	if err != nil {
+		s.logWarn("tui inspect runtime prune failed", "err", err, "path", registryPath)
+	}
 	s.attachRuntimeInspectRegistry(registry)
 }
 

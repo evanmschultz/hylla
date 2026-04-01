@@ -2790,8 +2790,13 @@ func TestNewTUIService_AttachesReachableRuntimeMCPInstances(t *testing.T) {
 	}
 
 	service := newTUIService(&Runner{config: config})
-	if len(probedURLs) != 1 || probedURLs[0] != "http://127.0.0.1:8090/mcp" {
-		t.Fatalf("probed URLs = %#v, want [http://127.0.0.1:8090/mcp]", probedURLs)
+	if len(probedURLs) == 0 {
+		t.Fatalf("expected at least one readiness probe")
+	}
+	for _, probedURL := range probedURLs {
+		if probedURL != "http://127.0.0.1:8090/mcp" {
+			t.Fatalf("probed URL = %q, want %q", probedURL, "http://127.0.0.1:8090/mcp")
+		}
 	}
 	if len(service.session.mcpInstances) != 1 {
 		t.Fatalf("mcpInstances length = %d, want 1", len(service.session.mcpInstances))
@@ -3007,11 +3012,14 @@ func TestNewTUIService_AttachSkipsUnreachableRuntimeMCPInstances(t *testing.T) {
 		t.Fatalf("writeMCPRuntimeRegistry: %v", err)
 	}
 
-	originalFactory := newMCPToolClient
-	t.Cleanup(func() { newMCPToolClient = originalFactory })
-	newMCPToolClient = func(_ string) (mcpToolClient, error) {
-		return &stubMCPClient{initErr: errors.New("dial refused")}, nil
-	}
+	originalReachable := isRuntimeMCPBaseURLReachable
+	originalAlive := isRuntimeProcessAlive
+	t.Cleanup(func() {
+		isRuntimeMCPBaseURLReachable = originalReachable
+		isRuntimeProcessAlive = originalAlive
+	})
+	isRuntimeMCPBaseURLReachable = func(string) bool { return false }
+	isRuntimeProcessAlive = func(int) bool { return false }
 
 	service := newTUIService(&Runner{config: config})
 	if len(service.session.mcpInstances) != 0 {
@@ -3019,6 +3027,13 @@ func TestNewTUIService_AttachSkipsUnreachableRuntimeMCPInstances(t *testing.T) {
 	}
 	if service.session.nextMCPID != 0 {
 		t.Fatalf("nextMCPID = %d, want %d", service.session.nextMCPID, 0)
+	}
+	registry, err = loadMCPRuntimeRegistry(registryPath)
+	if err != nil {
+		t.Fatalf("loadMCPRuntimeRegistry after attach: %v", err)
+	}
+	if len(registry.Instances) != 0 {
+		t.Fatalf("runtime registry still has %d entries, want 0", len(registry.Instances))
 	}
 }
 

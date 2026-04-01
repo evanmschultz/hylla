@@ -409,6 +409,10 @@ func (s *tuiService) attachRuntimeMCPInstances() {
 		s.logWarn("tui mcp runtime attach load failed", "err", err, "path", registryPath)
 		return
 	}
+	registry, err = pruneStaleMCPRuntimeRegistry(registryPath, registry)
+	if err != nil {
+		s.logWarn("tui mcp runtime prune failed", "err", err, "path", registryPath)
+	}
 	if len(registry.Instances) == 0 {
 		return
 	}
@@ -429,7 +433,7 @@ func (s *tuiService) attachRuntimeMCPInstances() {
 			continue
 		}
 		baseURL := mcpBaseURL(listenAddr, endpoint)
-		if !isMCPBaseURLReachable(baseURL) {
+		if !isRuntimeMCPBaseURLReachable(baseURL) {
 			continue
 		}
 		instanceID := strings.TrimSpace(entry.ID)
