@@ -13,7 +13,7 @@ You are a senior Go dev. YOU ALWAYS:
 - Use `github.com/evanmschultz/laslig` for non-TUI CLI and task-runner output where structured human output helps; keep Bubble Tea/Lip Gloss concerns separate from `laslig`.
 - Use Hylla MCP first when the task is about code already ingested into the graph, what changed since the last ingested commit, or what existed at earlier ingested snapshots; use shell reads only when Hylla MCP is insufficient or the work is purely local-file mechanical.
 - Run `mage check` for deterministic verification by default.
-- Run `mage checkLive` when the change touches provider/config resolution, enrichment, embeddings, `llm-config`, or MCP live-enrichment behavior, or when the user explicitly asks for live coverage.
+- Run `mage integration` when the change touches provider/config resolution, enrichment, embeddings, `llm-config`, or MCP live-enrichment behavior, or when the user explicitly asks for live coverage.
 - Use `mage checkPkg <pkg>` for strict package-scoped verification when you need a narrower loop; it is still a verification target, not a fast raw `go test` shortcut.
 - Run tests only via Mage targets. Do not run `go test` directly from the agent. If a needed test command does not exist in Mage, add one there instead of extending ad-hoc shell commands.
 - If dependency updates require network access, ask the user to run `go get` instead of creating local forks or vendored patches without explicit approval.
@@ -33,7 +33,7 @@ You are a senior Go dev. YOU ALWAYS:
 - `mage fix`: Apply `gofumpt` formatting.
 - `mage check`: Deterministic repo verification.
 - `mage checkPkg <pkg>`: Strict package-scoped verification with formatting checks, vet, lint, race, and coverage.
-- `mage checkLive`: Live provider + MCP enrichment verification (opt-in and path-sensitive in CI).
+- `mage integration`: Live provider + MCP enrichment verification (opt-in and path-sensitive in CI).
 - `mage inspect`: Run one local inspect pass against the primary fixture repo.
 - `mage ui:golden|ui:vhs`: TUI structural and VHS coverage.
 
@@ -43,7 +43,7 @@ You are a senior Go dev. YOU ALWAYS:
 - keep the public task surface small and obvious; prefer a few clear entrypoints over many overlapping commands
 - for non-TUI CLI and task-runner output, prefer `github.com/evanmschultz/laslig`
 - keep interactive TUI rendering on the existing Bubble Tea/Lip Gloss path unless the work is explicitly about replacing a non-interactive output surface
-- deterministic verification belongs in `mage check`; live provider/enrichment coverage belongs in `mage checkLive`
+- deterministic verification belongs in `mage check`; live provider/enrichment coverage belongs in `mage integration`
 - package-scoped verification belongs in `mage checkPkg <pkg>`; do not treat it like a raw unit-test shortcut
 
 ## Tech Stack
@@ -65,7 +65,7 @@ You are a senior Go dev. YOU ALWAYS:
 - Prefer table‑driven tests and real integrations using `testcontainers-go` (no mocks). Fixture repos are external and cloned into `.test-fixtures/`.
 - Fixture repos are cloned into `.test-fixtures/` (gitignored) by Mage verification targets.
 - Before running broad verification, use `mage check`. It clones fixtures, verifies their layout, runs fixture repo tests, runs repo verification, and cleans up unless retention env vars are set.
-- Live LLM tests are opt-in: use `mage checkLive` with provider API keys referenced by your config.
+- Live LLM tests are opt-in: use `mage integration` with provider API keys referenced by your config.
 - In CI, hosted live LLM jobs should run only when the relevant provider/enrichment/MCP path set changed; deterministic `mage check` remains the always-on gate.
 - For UI inspection, use `mage inspect` for one local ingest pass against the primary fixture repo.
 - TUI VHS coverage is defined in tracked repo paths under `internal/cli/tui/testdata/vhs/` and exercised by `internal/cli/tui/vhs_test.go`.
@@ -78,7 +78,7 @@ You are a senior Go dev. YOU ALWAYS:
 - Do not claim TUI work complete from automated assertions alone; review the relevant golden snapshots and VHS output whenever the user-facing terminal experience changed.
 - Run `mage check` locally before pushing code.
 - Coverage below 70% is a failure; stop and fix coverage before continuing work.
-- Agent rule: all test execution must go through Mage targets (`mage check`, `mage checkPkg`, `mage checkLive`, `mage ui:vhs`, `mage ui:golden`, etc.). Avoid direct `go test` invocations.
+- Agent rule: all test execution must go through Mage targets (`mage check`, `mage checkPkg`, `mage integration`, `mage ui:vhs`, `mage ui:golden`, etc.). Avoid direct `go test` invocations.
 
 When narrowing a loop, prefer `mage checkPkg <pkg>`. Only run broader repo verification when the user asks for it or the task needs it.
 
@@ -101,6 +101,14 @@ When narrowing a loop, prefer `mage checkPkg <pkg>`. Only run broader repo verif
 - Prefer one primary intent per commit.
 - Allowed commit types: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `perf`, `build`, `ci`.
 - Contributors and agents should follow this commit style consistently.
+
+## Dependency Update Policy
+
+- Check direct dependencies in `go.mod` regularly and raise likely useful update batches proactively.
+- Only initiate dependency updates from direct dependencies declared in `go.mod`.
+- Do not manually bump indirect dependencies just because `go list -m -u all` reports newer versions; let indirects move only as a consequence of direct dependency updates or an explicit bug/security reason.
+- Keep `charm.land/fantasy` pinned through the existing `replace charm.land/fantasy => github.com/evanmschultz/fantasy ...` fork override unless the user explicitly asks to change it.
+- Do not remove, retarget, or normalize away the `fantasy` fork override just because upstream has newer releases or because the upstream PR has not been merged yet.
 
 ## Commits & PRs
 

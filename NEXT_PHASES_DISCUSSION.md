@@ -101,7 +101,7 @@ ingest modes, graph registry, guardrails, and task progress notifications.
    - Auto-release patch versions and update package managers (Brew, etc).
 
 10) LLM endpoint CI verification (Phase 8)
-   - GitHub Actions run conditional `mage checkLive` lanes against the
+   - GitHub Actions run conditional `mage integration` lanes against the
      selected provider set (embeddings + summaries) and a provider matrix we
      select.
    - Secrets via GitHub Actions repo/org secrets; no secrets in repo.

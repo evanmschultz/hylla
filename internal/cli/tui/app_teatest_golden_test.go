@@ -348,16 +348,27 @@ func assertAppGoldenSnapshot(t *testing.T, app *App, waitFor string) {
 	t.Helper()
 	tm := newTeatestModel(t, app)
 	snapshot := ""
+	previousStable := ""
+	stableFrames := 0
 	teatest.WaitFor(
 		t,
 		tm.Output(),
 		func(out []byte) bool {
 			rendered := string(out)
 			if !strings.Contains(rendered, waitFor) {
+				previousStable = ""
+				stableFrames = 0
 				return false
 			}
+			normalized := normalizeGoldenView(rendered)
+			if normalized != previousStable {
+				previousStable = normalized
+				stableFrames = 1
+				return false
+			}
+			stableFrames++
 			snapshot = rendered
-			return true
+			return stableFrames >= 2
 		},
 		teatest.WithDuration(goldenWaitDuration),
 		teatest.WithCheckInterval(goldenCheckInterval),

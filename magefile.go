@@ -261,8 +261,8 @@ func CheckPkg(pkg string) error {
 	return runPackageChecks(printer, session, pkg, strings.TrimSpace(os.Getenv("HYLLA_TEST_RUN")))
 }
 
-// CheckLive runs only the live LLM/provider coverage lane.
-func CheckLive() error {
+// Integration runs only the live LLM/provider integration lane.
+func Integration() error {
 	config := resolvedConfigPath(true)
 	if config == "" {
 		return errors.New("HYLLA_CONFIG or .hylla/config.toml is required for live LLM checks")
@@ -316,6 +316,11 @@ func CheckLive() error {
 		return fmt.Errorf("write live success notice: %w", err)
 	}
 	return nil
+}
+
+// CheckLive is a deprecated alias for Integration kept for compatibility.
+func CheckLive() error {
+	return Integration()
 }
 
 // Inspect runs one local inspect pass against the primary fixture repository.
@@ -935,7 +940,7 @@ func resolveLiveScope() (string, error) {
 	}
 }
 
-// liveTestPattern converts one live scope into the go test run pattern used by CheckLive.
+// liveTestPattern converts one live scope into the go test run pattern used by Integration.
 func liveTestPattern(scope string) string {
 	switch scope {
 	case "provider":

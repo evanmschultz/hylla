@@ -125,7 +125,7 @@ changed:
 
 - conditional GitHub-hosted jobs that use a CI-owned config + GitHub Secrets for
   provider-backed PR coverage
-- local `mage checkLive` runs
+- local `mage integration` runs
 - future nightly/manual self-hosted workflows for Ollama-backed checks
 
 ## Why evidence-first is required

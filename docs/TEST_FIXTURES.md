@@ -123,12 +123,12 @@ rm -rf .test-fixtures
 - Use `mage check` in CI and normal development. It clones fixtures, verifies
   their layout, runs fixture repo tests, and cleans up unless retention env vars
   are set.
-- `mage checkLive` keeps live MCP/LLM coverage opt-in and separate from the
+- `mage integration` keeps live MCP/LLM coverage opt-in and separate from the
   deterministic gate. Run it when provider/config/enrichment/MCP live behavior
   changed.
 - Use `mage inspect` for local graph inspection (it is separate from tests).
 - Live LLM tests are opt-in: export the API key env vars referenced by your
-  config, then run `mage checkLive`.
+  config, then run `mage integration`.
 
 ## Future language parity
 

@@ -270,7 +270,7 @@ Status: Complete (2026-01-31)
 
 -   [ ] Add GitHub Actions workflows that validate real LLM calls across a
       provider matrix (providers selected by us).
--   [ ] Run `mage checkLive` against:
+-   [ ] Run `mage integration` against:
       - Together.ai for embeddings + summaries (baseline path).
       - Additional providers as we choose (OpenAI, OpenRouter, Anthropic, etc.).
 -   [ ] Add a committed CI config (e.g., `hylla.ci.toml`) that uses **cheap**

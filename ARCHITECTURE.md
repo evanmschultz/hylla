@@ -230,7 +230,7 @@ References:
 - Integration-first: real Dgraph, gopls, tree-sitter, and git via testcontainers.
 - Fixture repos live in external GitHub repos and are cloned into `.test-fixtures/` by Mage verification.
 - Use `mage inspect` to build one clean Dgraph graph for UI inspection.
-- Live LLM tests are opt-in (`mage checkLive`) and require exported API keys.
+- Live LLM tests are opt-in (`mage integration`) and require exported API keys.
 
 ## Developer UX and Queries
 

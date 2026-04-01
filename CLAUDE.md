@@ -24,7 +24,7 @@ You are a senior Go dev. YOU ALWAYS:
 -   `mage fix`: Apply `gofumpt` formatting.
 -   `mage check`: Deterministic repo verification.
 -   `mage checkPkg <pkg>`: Strict package-scoped verification.
--   `mage checkLive`: Opt-in live provider + MCP enrichment verification.
+-   `mage integration`: Opt-in live provider + MCP enrichment verification.
 -   `mage ui:golden|ui:vhs`: TUI structural and VHS coverage.
 
 ## Worktrees
@@ -69,7 +69,7 @@ You are a senior Go dev. YOU ALWAYS:
 -   Prefer table‑driven tests and real integrations using `testcontainers-go` (no mocks). Fixture repos are external and cloned into `.test-fixtures/`.
 -   Fixture repos are cloned into `.test-fixtures/` (gitignored) by Mage verification targets.
 -   Before running tests: use `mage check` for deterministic verification.
--   Live LLM tests are opt-in: use `mage checkLive` when provider/config/enrichment/MCP live behavior changed.
+-   Live LLM tests are opt-in: use `mage integration` when provider/config/enrichment/MCP live behavior changed.
 -   For UI inspection, use `mage inspect`.
 -   Run `mage check` locally before pushing code.
 -   Coverage below 70% is a failure; stop and fix coverage before continuing work.

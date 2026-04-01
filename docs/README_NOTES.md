@@ -341,7 +341,7 @@ Use the Mage targets to drive fixture-backed verification:
 ```
 mage check
 mage checkPkg ./internal/cli
-mage checkLive
+mage integration
 ```
 
 To run live LLM tests (optional, env-gated):
@@ -350,7 +350,7 @@ To run live LLM tests (optional, env-gated):
 mkdir -p .hylla
 cp .hylla/config.example.toml .hylla/config.toml
 export OPENAI_API_KEY=... # or whatever api_key_env values your config references
-mage checkLive
+mage integration
 ```
 
 To commit/push fixture changes without touching this repo, use ordinary `git`
@@ -948,8 +948,8 @@ Fixed footer (always appended):
 ## Live LLM tests
 
 By default, live LLM tests are opt-in and will not run even if API keys are set.
-Use `mage checkLive` to run the live provider + MCP suite.
-Do not run `mage check` and `mage checkLive` at the same time; both spin up
+Use `mage integration` to run the live provider + MCP suite.
+Do not run `mage check` and `mage integration` at the same time; both spin up
 Docker containers and gopls processes and can interfere with each other.
 
 For faster iteration on a single package, use:
@@ -982,10 +982,10 @@ Example local invocation:
 
 ```
 export OPENAI_API_KEY=...
-mage checkLive
+mage integration
 ```
 
-`mage checkLive` prints the resolved summary/embedding provider + model before
+`mage integration` prints the resolved summary/embedding provider + model before
 running tests, so contributors can confirm which configuration is live.
 
 ## Distribution (planned)
