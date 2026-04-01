@@ -30,9 +30,10 @@ func (s *tuiService) UpdateArtifactOptions(ctx context.Context) ([]tui.UpdateArt
 	if err != nil {
 		return nil, err
 	}
+	localSourceHint := resolveUpdateSourceHint()
 	options := make([]tui.UpdateArtifactOption, 0, len(groupPlans))
 	for _, plan := range groupPlans {
-		options = append(options, groupedUpdateOption(plan))
+		options = append(options, groupedUpdateOption(ctx, plan, localSourceHint))
 	}
 	sort.SliceStable(options, func(left int, right int) bool {
 		leftLabel := strings.ToLower(strings.TrimSpace(options[left].Display))
@@ -88,7 +89,7 @@ func (s *tuiService) StartUpdateArtifacts(ctx context.Context, req tui.UpdateArt
 		}()
 		runner := NewRunner(log, s.runner.storage, s.runner.config, s.runner.schema, s.runner.options)
 		log.Info("update run starting", "targets", len(targetIDs))
-		if err := s.runUpdateArtifacts(updateCtx, runner, tui.UpdateArtifactsRequest{TargetIDs: targetIDs}, log); err != nil {
+		if err := s.runUpdateArtifacts(updateCtx, runner, tui.UpdateArtifactsRequest{TargetIDs: targetIDs, SourceChoices: req.SourceChoices}, log); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(updateCtx.Err(), context.Canceled) {
 				log.Info("update run canceled", "targets", len(targetIDs))
 				instance.setStatus("stopped")
@@ -125,6 +126,7 @@ func (s *tuiService) runUpdateArtifacts(ctx context.Context, runner *Runner, req
 		return err
 	}
 	targetIDs := normalizeUpdateRequestTargetIDs(req.TargetIDs)
+	sourceChoices := normalizeUpdateSourceChoices(req.SourceChoices)
 	if len(targetIDs) == 0 {
 		return fmt.Errorf("no update targets were selected")
 	}
@@ -140,7 +142,9 @@ func (s *tuiService) runUpdateArtifacts(ctx context.Context, runner *Runner, req
 		groupByID[groupPlan.Key.String()] = groupPlan
 	}
 	artifactRefs := make([]string, 0, len(targetIDs))
+	artifactSourceChoices := map[string]updateSourceChoice{}
 	seenRefs := map[string]struct{}{}
+	localSourceHint := resolveUpdateSourceHint()
 	for _, targetID := range targetIDs {
 		groupPlan, ok := groupByID[targetID]
 		if !ok {
@@ -166,6 +170,7 @@ func (s *tuiService) runUpdateArtifacts(ctx context.Context, runner *Runner, req
 			if artifactRefValue == "" {
 				continue
 			}
+			artifactSourceChoices[artifactRefValue] = updateSourceChoice(strings.TrimSpace(sourceChoices[targetID]))
 			if _, ok := seenRefs[artifactRefValue]; ok {
 				continue
 			}
@@ -177,7 +182,7 @@ func (s *tuiService) runUpdateArtifacts(ctx context.Context, runner *Runner, req
 	if err != nil {
 		return err
 	}
-	executablePlans := make([]artifactUpdatePlan, 0, len(artifactRefs))
+	executablePlans := make([]preparedArtifactUpdatePlan, 0, len(artifactRefs))
 	for _, artifactRefValue := range artifactRefs {
 		ref, err := resolveUpdateArtifactRef(ctx, storage, artifactRefValue, "", s.runner.logger)
 		if err != nil {
@@ -194,32 +199,41 @@ func (s *tuiService) runUpdateArtifacts(ctx context.Context, runner *Runner, req
 		if plan.Err != nil {
 			return fmt.Errorf("plan update for %s: %w", ref.String(), plan.Err)
 		}
-		if !plan.ActionClass.Actionable() {
-			reason := strings.TrimSpace(plan.Reason)
+		prepared, err := prepareArtifactUpdatePlanWithSource(ctx, plan, updateSourceSelectionOptions{
+			LocalSourceDir: localSourceHint,
+			Choice:         artifactSourceChoices[artifactRefValue],
+			Explicit:       artifactSourceChoices[artifactRefValue] != "",
+		})
+		if err != nil {
+			return err
+		}
+		if !prepared.Plan.ActionClass.Actionable() {
+			reason := strings.TrimSpace(prepared.Plan.Reason)
 			if reason == "" {
 				reason = "update is not actionable"
 			}
 			return fmt.Errorf("artifact %s is not actionable: %s", ref.String(), reason)
 		}
-		executablePlans = append(executablePlans, plan)
+		executablePlans = append(executablePlans, prepared)
 	}
-	_, err = executeArtifactUpdatePlans(ctx, executablePlans, func(execCtx context.Context, plan artifactUpdatePlan) error {
+	_, err = executePreparedArtifactUpdatePlans(ctx, executablePlans, func(execCtx context.Context, plan preparedArtifactUpdatePlan) error {
 		if log != nil {
 			log.Info(
 				"executing artifact update",
-				"artifact_ref", plan.ArtifactRefString(),
-				"action", string(plan.ActionClass),
-				"ref", strings.TrimSpace(plan.RequestedRef),
+				"artifact_ref", plan.Plan.ArtifactRefString(),
+				"action", string(plan.Plan.ActionClass),
+				"ref", strings.TrimSpace(plan.Plan.RequestedRef),
+				"source", string(plan.Source.Choice),
 			)
 		}
-		if err := runner.executeArtifactUpdatePlan(execCtx, updateOptions{}, plan); err != nil {
+		if err := runner.executePreparedArtifactUpdatePlan(execCtx, updateOptions{}, plan); err != nil {
 			if log != nil {
-				log.Error("artifact update failed", "artifact_ref", plan.ArtifactRefString(), "err", err)
+				log.Error("artifact update failed", "artifact_ref", plan.Plan.ArtifactRefString(), "err", err)
 			}
 			return err
 		}
 		if log != nil {
-			log.Debug("artifact update completed", "artifact_ref", plan.ArtifactRefString())
+			log.Debug("artifact update completed", "artifact_ref", plan.Plan.ArtifactRefString())
 		}
 		return nil
 	})
@@ -278,8 +292,8 @@ func (s *tuiService) resolveUpdateService() (*updatepkg.Service, error) {
 }
 
 // groupedUpdateOption converts one backend repo/branch plan into a TUI picker row.
-func groupedUpdateOption(plan updatepkg.RepoBranchPlan) tui.UpdateArtifactOption {
-	return tui.UpdateArtifactOption{
+func groupedUpdateOption(ctx context.Context, plan updatepkg.RepoBranchPlan, localSourceDir string) tui.UpdateArtifactOption {
+	option := tui.UpdateArtifactOption{
 		TargetID:          plan.Key.String(),
 		Display:           strings.TrimSpace(plan.Display),
 		Branch:            strings.TrimSpace(plan.Key.TrackedBranch),
@@ -296,6 +310,32 @@ func groupedUpdateOption(plan updatepkg.RepoBranchPlan) tui.UpdateArtifactOption
 		PolicyArtifactRef: strings.TrimSpace(plan.PolicyArtifactRef),
 		PolicyMode:        groupedPolicyMode(plan),
 	}
+	selection, ok, err := evaluateGroupedUpdateSourceSelection(ctx, plan, localSourceDir)
+	if err != nil {
+		option.ActionClass = string(updateActionBlocked)
+		option.Reason = err.Error()
+		option.Selectable = false
+		return option
+	}
+	if !ok {
+		return option
+	}
+	option.SourceChoiceRequired = selection.ChoiceRequired
+	option.SourceChoice = string(selection.Choice)
+	option.SourceRelation = string(selection.Relation)
+	option.LocalSourceDir = strings.TrimSpace(selection.LocalSourceDir)
+	option.LocalCommit = strings.TrimSpace(selection.LocalCommit)
+	option.RemoteCommit = strings.TrimSpace(selection.RemoteCommit)
+	option.LocalAhead = selection.LocalAhead
+	option.RemoteAhead = selection.RemoteAhead
+	if selection.ChoiceRequired {
+		option.Selectable = false
+		option.ActionClass = string(updateActionConfirmRequired)
+		option.Reason = strings.TrimSpace(selection.Reason)
+	} else if reason := strings.TrimSpace(selection.Reason); reason != "" {
+		option.Reason = reason
+	}
+	return option
 }
 
 // groupedLineageRefs returns every stored lineage ref grouped under one target.
@@ -340,6 +380,48 @@ func normalizeUpdateRequestTargetIDs(values []string) []string {
 		normalized = append(normalized, value)
 	}
 	return normalized
+}
+
+// normalizeUpdateSourceChoices trims and preserves explicit grouped-target source-choice selections.
+func normalizeUpdateSourceChoices(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	normalized := make(map[string]string, len(values))
+	for key, value := range values {
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "" || value == "" {
+			continue
+		}
+		normalized[key] = value
+	}
+	return normalized
+}
+
+// evaluateGroupedUpdateSourceSelection resolves one grouped target into an optional local-vs-remote choice state.
+func evaluateGroupedUpdateSourceSelection(ctx context.Context, plan updatepkg.RepoBranchPlan, localSourceDir string) (updateSourceSelection, bool, error) {
+	if strings.TrimSpace(localSourceDir) == "" || len(plan.Lineages) == 0 {
+		return updateSourceSelection{}, false, nil
+	}
+	for _, lineage := range plan.Lineages {
+		if lineage.Policy == nil || lineage.Err != nil {
+			continue
+		}
+		prepared, err := prepareArtifactUpdatePlanWithSource(ctx, lineage, updateSourceSelectionOptions{
+			LocalSourceDir: localSourceDir,
+			Choice:         updateSourceChoiceAuto,
+			Explicit:       false,
+		})
+		if err != nil {
+			return updateSourceSelection{}, false, err
+		}
+		if strings.TrimSpace(prepared.Source.LocalSourceDir) == "" {
+			continue
+		}
+		return prepared.Source, true, nil
+	}
+	return updateSourceSelection{}, false, nil
 }
 
 // repoUpdateDisplay renders one artifact lineage label for update pickers and previews.

@@ -246,3 +246,12 @@ the work already completed on this branch.
   - local source `/Users/evanschultz/Documents/Code/third_party/fantasy`,
   - and explicit confirmation when local is ahead of the previously tracked
     remote branch.
+- Landed implementation details:
+  - `hylla update` now exposes `--source-dir` and `--source-choice auto|remote|local`
+  - dry-run and execution both surface the selected local-vs-remote decision
+  - the TUI update picker now exposes the same decision through the `s` source shortcut
+  - the same shared source-choice preparation path is used before the actual update execution
+- Remaining validation for this slice belongs in the final end-to-end phase:
+  - remote-first then local-second against `github.com/evanmschultz/fantasy@feature-embeddings`
+  - local-first then remote-second against that same lineage
+  - explicit confirmation that a local checkout ahead of the tracked remote requires an operator decision instead of silently drifting

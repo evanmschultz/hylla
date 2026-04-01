@@ -237,6 +237,81 @@ func TestUpdateScreen_ConfirmSubmitSelectsProcess(t *testing.T) {
 	}
 }
 
+// TestUpdateScreen_SourceChoiceEnterOpensModal verifies source-choice-required rows open the source modal before selection.
+func TestUpdateScreen_SourceChoiceEnterOpensModal(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
+		return []UpdateArtifactOption{
+			{
+				TargetID:             "github.com/acme/project@main",
+				Display:              "acme/project@main",
+				ActionClass:          "confirm_required",
+				Reason:               "local checkout is 1 commit ahead of the tracked remote target; choose local HEAD or stay on remote",
+				SourceChoiceRequired: true,
+				LocalSourceDir:       "/tmp/project",
+				LocalCommit:          "abc1234",
+				RemoteCommit:         "def5678",
+			},
+		}, nil
+	}
+	screen := newUpdateScreen(service).(*updateScreen)
+	loadUpdateScreenForTest(t, screen)
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatalf("expected source-choice modal command")
+	}
+	msg := cmd()
+	open, ok := msg.(openModalMsg)
+	if !ok {
+		t.Fatalf("expected openModalMsg, got %T", msg)
+	}
+	if open.modal == nil || open.modal.id != updateSourceModalID {
+		t.Fatalf("modal id = %q, want %q", open.modal.id, updateSourceModalID)
+	}
+}
+
+// TestUpdateScreen_SourceChoiceSelectionFlowsIntoStart verifies chosen source selections are forwarded into the update start request.
+func TestUpdateScreen_SourceChoiceSelectionFlowsIntoStart(t *testing.T) {
+	t.Parallel()
+	var captured UpdateArtifactsRequest
+	service := newStubServiceForTUI(t)
+	service.updateArtifactOptionsFn = func() ([]UpdateArtifactOption, error) {
+		return []UpdateArtifactOption{
+			{
+				TargetID:             "github.com/acme/project@main",
+				Display:              "acme/project@main",
+				ActionClass:          "confirm_required",
+				Reason:               "local checkout is 1 commit ahead of the tracked remote target; choose local HEAD or stay on remote",
+				SourceChoiceRequired: true,
+				LocalSourceDir:       "/tmp/project",
+				LocalCommit:          "abc1234",
+				RemoteCommit:         "def5678",
+			},
+		}, nil
+	}
+	service.startUpdateArtifactsFn = func(req UpdateArtifactsRequest) (*InspectInstance, error) {
+		captured = req
+		return &InspectInstance{ID: "inspect-update-1", Title: "Update github.com/acme/project@main", Status: "running"}, nil
+	}
+	screen := newUpdateScreen(service).(*updateScreen)
+	loadUpdateScreenForTest(t, screen)
+
+	_, _ = screen.Update(modalResultMsg{ID: updateSourceModalID, Confirmed: true, Choice: updateSourceChoiceLocalValue})
+	screen.selected = map[string]struct{}{"github.com/acme/project@main": {}}
+	screen.phase = updatePhaseConfirm
+	screen.action = updateConfirmRun
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatalf("expected process-selection command")
+	}
+	if got := captured.SourceChoices["github.com/acme/project@main"]; got != updateSourceChoiceLocalValue {
+		t.Fatalf("captured source choice = %q, want local", got)
+	}
+}
+
 // TestStartUpdateSelection_ErrorShowsModal verifies update startup failures surface a user-facing modal.
 func TestStartUpdateSelection_ErrorShowsModal(t *testing.T) {
 	t.Parallel()

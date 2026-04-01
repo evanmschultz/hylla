@@ -382,11 +382,12 @@ func assertAppGoldenSnapshot(t *testing.T, app *App, waitFor string) {
 	golden.RequireEqual(t, normalizeGoldenView(snapshot))
 }
 
-// normalizeGoldenView removes ANSI control sequences and normalizes trailing newlines.
+// normalizeGoldenView removes ANSI control sequences and normalizes leading/trailing blank lines.
 func normalizeGoldenView(view string) string {
 	normalized := stripANSI(view)
 	normalized = strings.ReplaceAll(normalized, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "")
+	normalized = trimLeadingWhitespaceLines(normalized)
 	normalized = trimTrailingWhitespaceLines(normalized)
 	return strings.TrimRight(normalized, "\n") + "\n"
 }

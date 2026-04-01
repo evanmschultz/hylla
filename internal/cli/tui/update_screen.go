@@ -34,6 +34,12 @@ const (
 	updatePolicyChoiceFloatingBranch = "floating_branch"
 	// updatePolicyChoicePinned persists pinned/no-auto-advance behavior for the selected lineage.
 	updatePolicyChoicePinned = "pinned"
+	// updateSourceModalID identifies the in-screen local-vs-remote choice modal.
+	updateSourceModalID = "update-source"
+	// updateSourceChoiceLocalValue keeps the local-HEAD modal choice stable.
+	updateSourceChoiceLocalValue = "local"
+	// updateSourceChoiceRemoteValue keeps the tracked-remote modal choice stable.
+	updateSourceChoiceRemoteValue = "remote"
 )
 
 // updateConfirmAction captures the selected confirmation action.
@@ -85,27 +91,29 @@ func (item updateListItem) Description() string {
 
 // updateScreen renders the TUI-only ingested-source update flow.
 type updateScreen struct {
-	service   Service
-	width     int
-	height    int
-	loading   bool
-	phase     updatePhase
-	options   []UpdateArtifactOption
-	list      list.Model
-	selected  map[string]struct{}
-	choice    string
-	policyRef string
-	loadErr   error
-	action    updateConfirmAction
+	service       Service
+	width         int
+	height        int
+	loading       bool
+	phase         updatePhase
+	options       []UpdateArtifactOption
+	list          list.Model
+	selected      map[string]struct{}
+	choice        string
+	policyRef     string
+	loadErr       error
+	action        updateConfirmAction
+	sourceChoices map[string]string
 }
 
 // newUpdateScreen constructs the batch update flow screen.
 func newUpdateScreen(service Service) screen {
 	s := &updateScreen{
-		service:  service,
-		loading:  true,
-		phase:    updatePhasePicker,
-		selected: map[string]struct{}{},
+		service:       service,
+		loading:       true,
+		phase:         updatePhasePicker,
+		selected:      map[string]struct{}{},
+		sourceChoices: map[string]string{},
 	}
 	s.rebuildList(true)
 	return s
@@ -140,7 +148,7 @@ func (u *updateScreen) Help() string {
 	if u.loading {
 		return renderHelpLine(u.width, keyEscBack, keyCtrlCQuit)
 	}
-	return renderHelpLine(u.width, keyUpDownMove, keySpaceToggle, keyCtrlASelectAll, keyUpdatePolicy, keyEnterNext, keyEscBack, keyCtrlCQuit)
+	return renderHelpLine(u.width, keyUpDownMove, keySpaceToggle, keyCtrlASelectAll, keyUpdatePolicy, keyUpdateSource, keyEnterNext, keyEscBack, keyCtrlCQuit)
 }
 
 // Update processes picker navigation, selection toggles, and confirmation input.
@@ -227,6 +235,9 @@ func (u *updateScreen) updatePicker(msg tea.KeyMsg) (screen, tea.Cmd) {
 	if strings.EqualFold(msg.String(), "p") && !u.list.SettingFilter() {
 		return u, u.openPolicyChoiceModal()
 	}
+	if strings.EqualFold(msg.String(), "s") && !u.list.SettingFilter() {
+		return u, u.openSourceChoiceModal()
+	}
 	if msg.Type == tea.KeyCtrlA && !u.list.SettingFilter() {
 		return u, u.toggleAllSelectableChoices()
 	}
@@ -235,6 +246,9 @@ func (u *updateScreen) updatePicker(msg tea.KeyMsg) (screen, tea.Cmd) {
 	}
 	if msg.Type == tea.KeyEnter && !u.list.SettingFilter() {
 		if u.selectedCount() == 0 {
+			if cmd := u.ensureSelectedSourceChoice(); cmd != nil {
+				return u, cmd
+			}
 			if !u.selectedRowSelectable() {
 				return u, u.disabledChoiceModal()
 			}
@@ -247,6 +261,9 @@ func (u *updateScreen) updatePicker(msg tea.KeyMsg) (screen, tea.Cmd) {
 			}
 			u.selected[choice] = struct{}{}
 			u.choice = choice
+		}
+		if cmd := u.ensureSelectedSourceChoicesForBatch(); cmd != nil {
+			return u, cmd
 		}
 		if u.selectedCount() == 0 {
 			return u, u.disabledChoiceModal()
@@ -306,7 +323,7 @@ func (u *updateScreen) startUpdate() tea.Cmd {
 			"update-empty",
 		))
 	}
-	return startUpdateSelection(u.service, UpdateArtifactsRequest{TargetIDs: targetIDs})
+	return startUpdateSelection(u.service, UpdateArtifactsRequest{TargetIDs: targetIDs, SourceChoices: u.selectedSourceChoices()})
 }
 
 // startUpdateSelection starts one background update run and routes focus into its process logs.
@@ -417,6 +434,7 @@ func (u *updateScreen) pickerView() string {
 		bulletStyle().Render("Space toggles rows. Enter advances to a final confirmation step."),
 		bulletStyle().Render("Press ctrl+a to toggle all actionable targets before confirming the batch update."),
 		bulletStyle().Render("Press p to adopt or edit policy when the highlighted target has one clear lineage to change."),
+		bulletStyle().Render("Press s to choose between a matching local checkout HEAD and the tracked remote target when Hylla requires an explicit source decision."),
 		bulletStyle().Render("Unavailable rows either need policy adoption, contain blocked work, or do not currently have actionable updates."),
 		"",
 	)
@@ -478,7 +496,7 @@ func (u *updateScreen) toggleSelectedChoice() tea.Cmd {
 		return u.disabledChoiceModal()
 	}
 	option, ok := u.optionForChoice(choice)
-	if !ok || !option.Selectable {
+	if !ok || (!option.Selectable && strings.TrimSpace(u.sourceChoices[strings.TrimSpace(option.TargetID)]) == "") {
 		return u.disabledChoiceModal()
 	}
 	if u.selected == nil {
@@ -600,7 +618,13 @@ func (u *updateScreen) selectedRowSelectable() bool {
 		return false
 	}
 	option, ok := u.optionForChoice(u.selectedChoice())
-	return ok && option.Selectable
+	if !ok {
+		return false
+	}
+	if option.Selectable {
+		return true
+	}
+	return option.SourceChoiceRequired && strings.TrimSpace(u.sourceChoices[strings.TrimSpace(option.TargetID)]) != ""
 }
 
 // optionForChoice resolves one picker choice into the backing option.
@@ -760,6 +784,12 @@ func renderUpdateOptionSummary(option UpdateArtifactOption) string {
 	if reason := strings.TrimSpace(option.Reason); reason != "" {
 		parts = append(parts, reason)
 	}
+	if source := strings.TrimSpace(option.SourceChoice); source != "" {
+		parts = append(parts, "source="+source)
+	}
+	if option.SourceChoiceRequired {
+		parts = append(parts, "choose source")
+	}
 	if !option.Selectable {
 		parts = append(parts, "unavailable")
 	}
@@ -813,6 +843,12 @@ func updateOptionSubtitle(option UpdateArtifactOption) string {
 	}
 	if reason := strings.TrimSpace(option.Reason); reason != "" {
 		parts = append(parts, reason)
+	}
+	if source := strings.TrimSpace(option.SourceChoice); source != "" {
+		parts = append(parts, "source="+source)
+	}
+	if option.SourceChoiceRequired {
+		parts = append(parts, "choose source")
 	}
 	if !option.Selectable {
 		parts = append(parts, "unavailable")
@@ -909,7 +945,10 @@ func (u *updateScreen) handleModalResult(msg modalResultMsg) (screen, tea.Cmd) {
 		return u, nil
 	}
 	if msg.ID != updatePolicyModalID {
-		return u, nil
+		if msg.ID != updateSourceModalID {
+			return u, nil
+		}
+		return u, u.handleSourceChoiceModalResult(msg)
 	}
 	policyRef := strings.TrimSpace(u.policyRef)
 	u.policyRef = ""
@@ -932,6 +971,181 @@ func (u *updateScreen) handleModalResult(msg modalResultMsg) (screen, tea.Cmd) {
 		))
 	}
 	return u, u.startPolicyUpdate(policyRef, mode)
+}
+
+// selectedSourceChoices returns the currently accepted grouped-target source choices.
+func (u *updateScreen) selectedSourceChoices() map[string]string {
+	if u == nil || len(u.sourceChoices) == 0 {
+		return nil
+	}
+	selected := make(map[string]string, len(u.sourceChoices))
+	for _, option := range u.options {
+		targetID := strings.TrimSpace(option.TargetID)
+		if _, ok := u.selected[targetID]; !ok {
+			continue
+		}
+		if choice := strings.TrimSpace(u.sourceChoices[targetID]); choice != "" {
+			selected[targetID] = choice
+		}
+	}
+	return selected
+}
+
+// ensureSelectedSourceChoice opens the source-choice modal for the highlighted row when required.
+func (u *updateScreen) ensureSelectedSourceChoice() tea.Cmd {
+	if u == nil {
+		return nil
+	}
+	option, ok := u.optionForChoice(u.selectedChoice())
+	if !ok || !option.SourceChoiceRequired {
+		return nil
+	}
+	if strings.TrimSpace(u.sourceChoices[strings.TrimSpace(option.TargetID)]) != "" {
+		return nil
+	}
+	return u.openSourceChoiceModal()
+}
+
+// ensureSelectedSourceChoicesForBatch verifies every selected row already has a required source decision.
+func (u *updateScreen) ensureSelectedSourceChoicesForBatch() tea.Cmd {
+	if u == nil {
+		return nil
+	}
+	missing := make([]string, 0, 1)
+	for _, option := range u.selectedOptions() {
+		if !option.SourceChoiceRequired {
+			continue
+		}
+		if strings.TrimSpace(u.sourceChoices[strings.TrimSpace(option.TargetID)]) != "" {
+			continue
+		}
+		missing = append(missing, strings.TrimSpace(option.Display))
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return openModalCmd(newErrorModal(
+		"Choose update source",
+		[]string{
+			"One or more selected targets still need an explicit local-vs-remote choice.",
+			"",
+			strings.Join(missing, "\n"),
+			"",
+			"Highlight each target and press s to choose local HEAD or the tracked remote target.",
+		},
+		"update-source-missing",
+	))
+}
+
+// openSourceChoiceModal opens one modal for adopting local HEAD or the tracked remote target for the highlighted row.
+func (u *updateScreen) openSourceChoiceModal() tea.Cmd {
+	if u == nil {
+		return nil
+	}
+	choice := strings.TrimSpace(u.selectedChoice())
+	if choice == "" || choice == updateEmptyChoice {
+		return openModalCmd(newErrorModal(
+			"Choose a target",
+			[]string{"Highlight one repo/branch target before choosing a source."},
+			"update-source-empty",
+		))
+	}
+	option, ok := u.optionForChoice(choice)
+	if !ok {
+		return openModalCmd(newErrorModal(
+			"Choose a target",
+			[]string{"The highlighted update target is no longer available."},
+			"update-source-missing",
+		))
+	}
+	if strings.TrimSpace(option.LocalSourceDir) == "" {
+		return openModalCmd(newErrorModal(
+			"Local source unavailable",
+			[]string{"No matching local checkout was found for the highlighted lineage."},
+			"update-source-unavailable",
+		))
+	}
+	selection := 1
+	if strings.TrimSpace(u.sourceChoices[strings.TrimSpace(option.TargetID)]) == updateSourceChoiceLocalValue {
+		selection = 0
+	}
+	return openModalCmd(newMenuModalWithSelection(
+		"Choose update source",
+		updateSourceModalBody(option),
+		[]modalOption{
+			{Label: "Use local checkout HEAD", Value: updateSourceChoiceLocalValue},
+			{Label: "Stay on tracked remote target", Value: updateSourceChoiceRemoteValue},
+		},
+		updateSourceModalID,
+		selection,
+	))
+}
+
+// handleSourceChoiceModalResult saves one local-vs-remote selection and refreshes the highlighted row.
+func (u *updateScreen) handleSourceChoiceModalResult(msg modalResultMsg) tea.Cmd {
+	if u == nil || !msg.Confirmed {
+		return nil
+	}
+	option, ok := u.optionForChoice(u.selectedChoice())
+	if !ok {
+		return openModalCmd(newErrorModal(
+			"Choose a target",
+			[]string{"The highlighted update target is no longer available."},
+			"update-source-missing",
+		))
+	}
+	value := strings.TrimSpace(msg.Choice)
+	switch value {
+	case updateSourceChoiceLocalValue, updateSourceChoiceRemoteValue:
+	default:
+		return openModalCmd(newErrorModal(
+			"Choose a source",
+			[]string{"Pick either local HEAD or the tracked remote target."},
+			"update-source-choice-missing",
+		))
+	}
+	if u.sourceChoices == nil {
+		u.sourceChoices = map[string]string{}
+	}
+	u.sourceChoices[strings.TrimSpace(option.TargetID)] = value
+	if value == updateSourceChoiceLocalValue {
+		option.SourceChoice = updateSourceChoiceLocalValue
+	} else {
+		option.SourceChoice = updateSourceChoiceRemoteValue
+	}
+	for index := range u.options {
+		if strings.TrimSpace(u.options[index].TargetID) == strings.TrimSpace(option.TargetID) {
+			u.options[index].SourceChoice = option.SourceChoice
+			break
+		}
+	}
+	return u.refreshListItems()
+}
+
+// updateSourceModalBody renders one concise local-vs-remote selection summary for the highlighted row.
+func updateSourceModalBody(option UpdateArtifactOption) []string {
+	body := []string{
+		"Hylla found a matching local checkout for this lineage and needs an explicit update source choice.",
+	}
+	if relation := strings.TrimSpace(option.SourceRelation); relation != "" {
+		body = append(body, "", "comparison: "+relation)
+	}
+	if option.LocalAhead > 0 || option.RemoteAhead > 0 {
+		body = append(body, fmt.Sprintf("local +%d / remote +%d", option.LocalAhead, option.RemoteAhead))
+	}
+	if localCommit := updateShortHash(strings.TrimSpace(option.LocalCommit)); localCommit != "" {
+		body = append(body, "local HEAD: "+localCommit)
+	}
+	if remoteCommit := updateShortHash(strings.TrimSpace(option.RemoteCommit)); remoteCommit != "" {
+		body = append(body, "remote target: "+remoteCommit)
+	}
+	if sourceDir := strings.TrimSpace(option.LocalSourceDir); sourceDir != "" {
+		body = append(body, "local checkout: "+sourceDir)
+	}
+	if reason := strings.TrimSpace(option.Reason); reason != "" {
+		body = append(body, "", reason)
+	}
+	return body
 }
 
 // openPolicyChoiceModal opens one modal for adopting or editing the highlighted lineage policy.

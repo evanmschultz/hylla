@@ -268,6 +268,12 @@ Behavior:
 
 - Default (async): Returns immediately with a task record and emits `hylla.task.progress` notifications as the task runs.
 - `stream=true`: Keeps the tool call open, streams `hylla.task.progress` events over SSE, and returns when the ingest completes.
+- When `source_dir` points at a Git checkout with a canonical GitHub remote,
+  Hylla derives artifact identity from that remote lineage instead of forking
+  on the local filesystem path.
+- Reusing the same `artifact_id@branch` through `hylla.ingest` is the current
+  branch-scoped MCP update path for already ingested lineages; there is no
+  separate `hylla.update` MCP tool.
 
 ### hylla.task.get
 

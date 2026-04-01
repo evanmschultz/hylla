@@ -624,12 +624,30 @@ type UpdateArtifactOption struct {
 	PolicyArtifactRef string
 	// PolicyMode records the effective mode for the editable lineage when PolicyArtifactRef is set.
 	PolicyMode string
+	// SourceChoiceRequired reports whether this grouped target needs an explicit local-vs-remote decision before it can execute.
+	SourceChoiceRequired bool
+	// SourceChoice records the accepted local-vs-remote decision when one was already chosen.
+	SourceChoice string
+	// SourceRelation reports how the local checkout compares to the tracked remote target when a matching checkout was found.
+	SourceRelation string
+	// LocalSourceDir records the matching local checkout used for source-choice evaluation when available.
+	LocalSourceDir string
+	// LocalCommit records the local checkout HEAD commit used for comparison when available.
+	LocalCommit string
+	// RemoteCommit records the tracked remote target commit used for comparison when available.
+	RemoteCommit string
+	// LocalAhead reports how many commits local HEAD is ahead when applicable.
+	LocalAhead int
+	// RemoteAhead reports how many commits the tracked remote target is ahead when applicable.
+	RemoteAhead int
 }
 
 // UpdateArtifactsRequest captures one batch update request from the TUI.
 type UpdateArtifactsRequest struct {
 	// TargetIDs identifies the selected repo/branch targets to update.
 	TargetIDs []string
+	// SourceChoices records explicit local-vs-remote selections keyed by grouped target id.
+	SourceChoices map[string]string
 }
 
 // RepoDeleteOption captures one artifact row for the TUI delete picker.

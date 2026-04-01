@@ -38,6 +38,25 @@ func trimTrailingWhitespaceLines(view string) string {
 	return strings.Join(lines[:last], "\n")
 }
 
+// trimLeadingWhitespaceLines removes leading blank lines from a view.
+func trimLeadingWhitespaceLines(view string) string {
+	lines := strings.Split(view, "\n")
+	first := 0
+	for first < len(lines) {
+		if strings.TrimSpace(lines[first]) != "" {
+			break
+		}
+		first++
+	}
+	if first == 0 {
+		return view
+	}
+	if first >= len(lines) {
+		return ""
+	}
+	return strings.Join(lines[first:], "\n")
+}
+
 // parsePort parses a port number from a string.
 func parsePort(value string) int {
 	value = strings.TrimSpace(value)

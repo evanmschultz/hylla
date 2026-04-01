@@ -1,5 +1,3 @@
-                                                                                                    
-                                                                                                    
   ┌───────┐                                                                                         
   │ HYLLA │                                                                                         
   └───────┘                                                                                         
@@ -12,6 +10,7 @@
   │ Space toggles rows. Enter advances to a final confirmation step.                                
   │ Press ctrl+a to toggle all actionable targets before confirming the batch update.               
   │ Press p to adopt or edit policy when the highlighted target has one clear lineage to change.    
+  │ Press s to choose between a matching local checkout HEAD and the tracked remote target when Hyll
   │ Unavailable rows either need policy adoption, contain blocked work, or do not currently have act
   │                                                                                                 
   │                                                                                                 
@@ -27,4 +26,4 @@
   │                                                                                                 
   ╰─────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                     
-  ↑/↓ move • space toggle • ctrl+a toggle all • p policy • enter next • esc back • ctrl+c quit …    
+  ↑/↓ move • space toggle • ctrl+a toggle all • p policy • s source • enter next • esc back …       

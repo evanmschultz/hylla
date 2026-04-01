@@ -102,10 +102,15 @@ func (r *Runner) updateCommand(ctx context.Context) *cobra.Command {
 		Use:   "update",
 		Short: "Update already-ingested lineages",
 		Long: `Resolves current targets for one or more ingested lineages according to stored
-or inferred update policy, then reuses the inspect pipeline to apply any needed work.`,
+or inferred update policy, then reuses the inspect pipeline to apply any needed work.
+
+When you also provide --source-dir, Hylla compares that local checkout HEAD against
+the tracked remote target and can require an explicit local-vs-remote choice before
+proceeding.`,
 		Example: `  hylla update --all --dry-run
   hylla update --artifact-ref github.com/charmbracelet/fang@main --dry-run
-  hylla update --artifact-ref github.com/charmbracelet/fang --branch main`,
+  hylla update --artifact-ref github.com/charmbracelet/fang --branch main
+  hylla update --artifact-ref github.com/evanmschultz/fantasy@feature-embeddings --source-dir /Users/evanschultz/Documents/Code/third_party/fantasy --source-choice local`,
 		GroupID:            "ingest",
 		DisableFlagParsing: true,
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -253,6 +258,8 @@ func registerUpdateFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("all", false, "Update every ingested lineage in the selected graph")
 	cmd.Flags().String("artifact-ref", "", "Update one artifact lineage (artifact_id[@branch])")
 	cmd.Flags().String("branch", "", "Override the artifact branch when --artifact-ref omits it")
+	cmd.Flags().String("source-dir", "", "Compare one local checkout against the tracked remote target before updating")
+	cmd.Flags().String("source-choice", "", "Select auto|remote|local when --source-dir is provided")
 	cmd.Flags().Bool("dry-run", false, "Preview update actions without executing them")
 	cmd.Flags().String("mode", "", "Filter by stable_release|floating_branch|pinned")
 	cmd.Flags().String("graph", "", "Select a graph registry key to update (dgraph only)")

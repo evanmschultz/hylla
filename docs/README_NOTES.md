@@ -303,6 +303,38 @@ Rendering expectations:
 - final `inspect` / `update` success output should include the completed run metadata and latest-run cost summary
 - matching cost metadata should also remain visible in graph explorer artifact details and in MCP metadata helpers
 
+## Source-aware update planning
+
+`hylla update` can now compare a matching local checkout against the tracked
+remote target for one existing lineage before it applies work.
+
+Examples:
+
+```bash
+./hylla update --artifact-ref github.com/evanmschultz/fantasy@feature-embeddings --dry-run
+./hylla update --artifact-ref github.com/evanmschultz/fantasy@feature-embeddings --source-dir /Users/evanschultz/Documents/Code/third_party/fantasy --dry-run
+./hylla update --artifact-ref github.com/evanmschultz/fantasy@feature-embeddings --source-dir /Users/evanschultz/Documents/Code/third_party/fantasy --source-choice local
+./hylla update --artifact-ref github.com/evanmschultz/fantasy@feature-embeddings --source-dir /Users/evanschultz/Documents/Code/third_party/fantasy --source-choice remote
+```
+
+Behavior notes:
+
+- `--source-dir` is only valid for one lineage at a time; use `--artifact-ref`
+  and optionally `--branch`
+- Hylla compares:
+  - the stored lineage source identity
+  - the tracked remote target commit
+  - and the supplied local checkout HEAD
+- when the supplied local checkout is ahead of the tracked remote target,
+  Hylla requires an explicit choice instead of silently preferring one side
+- `--source-choice auto` is the default when `--source-dir` is present
+- `--source-choice local` forces the update to use the supplied local checkout
+  HEAD
+- `--source-choice remote` keeps the update on the tracked remote target even
+  when the local checkout is ahead
+- the TUI update picker mirrors the same model through the `s` source shortcut
+  when a highlighted row needs a local-vs-remote decision
+
 ## VHS screenshot coverage for TUI
 
 Use VHS to record repeatable TUI screenshots for menu/chat path debugging.

@@ -47,6 +47,8 @@ type updateOptions struct {
 	All          bool   // All selects every ingested lineage in the chosen graph.
 	ArtifactRef  string // ArtifactRef narrows the command to one artifact lineage.
 	Branch       string // Branch overrides the selected artifact branch when not encoded in artifact_ref.
+	SourceDir    string // SourceDir points at one local checkout used for local-vs-remote update selection.
+	SourceChoice string // SourceChoice forces auto|remote|local when SourceDir is available.
 	DryRun       bool   // DryRun previews update actions without executing them.
 	Mode         string // Mode filters lineages by stored/inferred update mode.
 	GraphRef     string // GraphRef selects one named graph.
@@ -149,24 +151,32 @@ func (r *Runner) runUpdateWithOptions(ctx context.Context, options updateOptions
 	if err != nil {
 		return err
 	}
-	printArtifactUpdatePlans(plans, options.DryRun)
-	if options.DryRun {
-		return nil
-	}
-	executablePlans := make([]artifactUpdatePlan, 0, len(plans))
-	for _, plan := range plans {
-		if !plan.ActionClass.Actionable() || plan.Err != nil || plan.Policy == nil {
-			continue
-		}
-		executablePlans = append(executablePlans, plan)
-	}
-	executed, err := executeArtifactUpdatePlans(ctx, executablePlans, func(execCtx context.Context, plan artifactUpdatePlan) error {
-		return r.executeArtifactUpdatePlan(execCtx, options, plan)
+	preparedPlans, err := prepareArtifactUpdatePlans(ctx, plans, updateSourceSelectionOptions{
+		LocalSourceDir: strings.TrimSpace(options.SourceDir),
+		Choice:         updateSourceChoice(strings.TrimSpace(options.SourceChoice)),
+		Explicit:       strings.TrimSpace(options.SourceDir) != "",
 	})
 	if err != nil {
 		return err
 	}
-	if executed == 0 && updatePlansNeedManualIntervention(plans) {
+	printPreparedArtifactUpdatePlans(preparedPlans, options.DryRun)
+	if options.DryRun {
+		return nil
+	}
+	executablePlans := make([]preparedArtifactUpdatePlan, 0, len(preparedPlans))
+	for _, plan := range preparedPlans {
+		if !plan.Plan.ActionClass.Actionable() || plan.Plan.Err != nil || plan.Plan.Policy == nil {
+			continue
+		}
+		executablePlans = append(executablePlans, plan)
+	}
+	executed, err := executePreparedArtifactUpdatePlans(ctx, executablePlans, func(execCtx context.Context, plan preparedArtifactUpdatePlan) error {
+		return r.executePreparedArtifactUpdatePlan(execCtx, options, plan)
+	})
+	if err != nil {
+		return err
+	}
+	if executed == 0 && preparedUpdatePlansNeedManualIntervention(preparedPlans) {
 		return fmt.Errorf("no selected lineages were actionable; review the update plan output")
 	}
 	return renderUpdateCompletionSummary(executed)
@@ -248,6 +258,8 @@ func parseUpdateArgs(args []string) (updateOptions, error) {
 	fs.BoolVar(&options.All, "all", false, "Update every ingested lineage in the selected graph")
 	fs.StringVar(&options.ArtifactRef, "artifact-ref", "", "Update one artifact lineage (artifact_id[@branch])")
 	fs.StringVar(&options.Branch, "branch", "", "Override the artifact branch when --artifact-ref omits it")
+	fs.StringVar(&options.SourceDir, "source-dir", "", "Compare one local checkout against the tracked remote target before updating")
+	fs.StringVar(&options.SourceChoice, "source-choice", "", "Select auto|remote|local when --source-dir is provided")
 	fs.BoolVar(&options.DryRun, "dry-run", false, "Preview update actions without executing them")
 	fs.StringVar(&options.Mode, "mode", "", "Filter by stable_release|floating_branch|pinned")
 	fs.StringVar(&options.GraphRef, "graph", "", "Select a graph registry key (dgraph only)")
@@ -264,6 +276,15 @@ func parseUpdateArgs(args []string) (updateOptions, error) {
 	}
 	if !options.All && strings.TrimSpace(options.ArtifactRef) == "" {
 		return updateOptions{}, fmt.Errorf("use --all or provide --artifact-ref")
+	}
+	if options.All && strings.TrimSpace(options.SourceDir) != "" {
+		return updateOptions{}, fmt.Errorf("--source-dir requires --artifact-ref because local-vs-remote choice is resolved per lineage")
+	}
+	if strings.TrimSpace(options.SourceChoice) != "" && strings.TrimSpace(options.SourceDir) == "" {
+		return updateOptions{}, fmt.Errorf("--source-choice requires --source-dir")
+	}
+	if _, err := parseUpdateSourceChoice(options.SourceChoice); err != nil {
+		return updateOptions{}, err
 	}
 	if mode := strings.TrimSpace(options.Mode); mode != "" {
 		switch core.ArtifactUpdateMode(mode) {
@@ -460,6 +481,19 @@ func (r *Runner) planArtifactUpdates(ctx context.Context, service *updatepkg.Ser
 	return plans, nil
 }
 
+// prepareArtifactUpdatePlans applies optional local-vs-remote source-choice handling to a set of lineage plans.
+func prepareArtifactUpdatePlans(ctx context.Context, plans []artifactUpdatePlan, options updateSourceSelectionOptions) ([]preparedArtifactUpdatePlan, error) {
+	prepared := make([]preparedArtifactUpdatePlan, 0, len(plans))
+	for _, plan := range plans {
+		item, err := prepareArtifactUpdatePlanWithSource(ctx, plan, options)
+		if err != nil {
+			return nil, err
+		}
+		prepared = append(prepared, item)
+	}
+	return prepared, nil
+}
+
 // matchesUpdateModeFilter reports whether the plan matches the requested mode filter.
 func matchesUpdateModeFilter(plan artifactUpdatePlan, mode string) bool {
 	mode = strings.TrimSpace(mode)
@@ -505,6 +539,28 @@ func (r *Runner) executeArtifactUpdatePlan(ctx context.Context, options updateOp
 		inspectOptions.Ref = plan.RequestedRef
 	}
 	return runInspectWithOptionsForUpdate(r, ctx, inspectOptions)
+}
+
+// executePreparedArtifactUpdatePlan executes one prepared lineage update through the existing inspect pipeline.
+func (r *Runner) executePreparedArtifactUpdatePlan(ctx context.Context, options updateOptions, prepared preparedArtifactUpdatePlan) error {
+	if !prepared.Plan.ActionClass.Actionable() {
+		return nil
+	}
+	if prepared.Source.Choice == updateSourceChoiceLocal {
+		inspectOptions := inspectOptions{
+			SourceDir:      strings.TrimSpace(prepared.Source.LocalRepoRoot),
+			ArtifactID:     prepared.Plan.Metadata.ArtifactRef.ArtifactID,
+			Branch:         prepared.Plan.Metadata.ArtifactRef.Branch,
+			Commit:         strings.TrimSpace(prepared.Source.LocalCommit),
+			Interactive:    false,
+			EnrichmentMode: strings.TrimSpace(prepared.Plan.EnrichmentMode),
+			GraphRef:       strings.TrimSpace(options.GraphRef),
+			DgraphAddr:     strings.TrimSpace(options.DgraphAddr),
+			RunID:          updateInspectRunID(prepared.Plan),
+		}
+		return runInspectWithOptionsForUpdate(r, ctx, inspectOptions)
+	}
+	return r.executeArtifactUpdatePlan(ctx, options, prepared.Plan)
 }
 
 // updateInspectRunID derives one unique inspect run id for one artifact update execution.
@@ -553,6 +609,74 @@ func printArtifactUpdatePlans(plans []artifactUpdatePlan, dryRun bool) {
 			_, _ = fmt.Fprintf(os.Stdout, "  error: %s\n", plan.Err)
 		}
 	}
+}
+
+// printPreparedArtifactUpdatePlans renders one concise dry-run summary with any source-choice details applied.
+func printPreparedArtifactUpdatePlans(plans []preparedArtifactUpdatePlan, dryRun bool) {
+	if len(plans) == 0 {
+		if dryRun {
+			_, _ = fmt.Fprintln(os.Stdout, "No matching lineages for update dry-run.")
+		} else {
+			_, _ = fmt.Fprintln(os.Stdout, "No matching lineages to update.")
+		}
+		return
+	}
+	header := "Update plan"
+	if dryRun {
+		header = "Update dry-run"
+	}
+	_, _ = fmt.Fprintf(os.Stdout, "%s (%d lineages)\n", header, len(plans))
+	for _, prepared := range plans {
+		plan := prepared.Plan
+		mode := plan.ModeString()
+		if mode == "" {
+			mode = "unknown"
+		}
+		line := fmt.Sprintf("- %s  mode=%s  action=%s", plan.ArtifactRefString(), mode, plan.ActionClass)
+		if strings.TrimSpace(plan.RequestedRef) != "" {
+			line += fmt.Sprintf("  ref=%s", plan.RequestedRef)
+		}
+		if strings.TrimSpace(plan.TargetCommit) != "" {
+			line += fmt.Sprintf("  commit=%s", shortHash(plan.TargetCommit))
+		}
+		_, _ = fmt.Fprintln(os.Stdout, line)
+		if reason := strings.TrimSpace(plan.Reason); reason != "" {
+			_, _ = fmt.Fprintf(os.Stdout, "  %s\n", reason)
+		}
+		if sourceLine := renderPreparedUpdateSourceSummary(prepared.Source); sourceLine != "" {
+			_, _ = fmt.Fprintf(os.Stdout, "  %s\n", sourceLine)
+		}
+		if plan.Err != nil {
+			_, _ = fmt.Fprintf(os.Stdout, "  error: %s\n", plan.Err)
+		}
+	}
+}
+
+// renderPreparedUpdateSourceSummary renders one concise source-choice status line.
+func renderPreparedUpdateSourceSummary(selection updateSourceSelection) string {
+	if strings.TrimSpace(selection.LocalSourceDir) == "" {
+		return ""
+	}
+	parts := []string{"source=" + string(selection.Choice)}
+	if selection.ChoiceRequired {
+		parts = []string{"source=choice-required"}
+	}
+	if selection.Relation != updateSourceRelationUnknown {
+		parts = append(parts, "relation="+string(selection.Relation))
+	}
+	if selection.LocalAhead > 0 {
+		parts = append(parts, fmt.Sprintf("local_ahead=%d", selection.LocalAhead))
+	}
+	if selection.RemoteAhead > 0 {
+		parts = append(parts, fmt.Sprintf("remote_ahead=%d", selection.RemoteAhead))
+	}
+	if localCommit := shortHash(strings.TrimSpace(selection.LocalCommit)); localCommit != "" {
+		parts = append(parts, "local_commit="+localCommit)
+	}
+	if remoteCommit := shortHash(strings.TrimSpace(selection.RemoteCommit)); remoteCommit != "" {
+		parts = append(parts, "remote_commit="+remoteCommit)
+	}
+	return strings.Join(parts, "  ")
 }
 
 // printRepoBranchUpdatePlans renders grouped dry-run summaries for repo/branch-first discovery.
@@ -702,6 +826,20 @@ func updatePlansNeedManualIntervention(plans []artifactUpdatePlan) bool {
 			return true
 		}
 		switch plan.ActionClass {
+		case updateActionConfirmRequired, updateActionBlocked:
+			return true
+		}
+	}
+	return false
+}
+
+// preparedUpdatePlansNeedManualIntervention reports whether the selected prepared plans require explicit follow-up instead of a no-op success.
+func preparedUpdatePlansNeedManualIntervention(plans []preparedArtifactUpdatePlan) bool {
+	for _, plan := range plans {
+		if plan.Plan.Err != nil {
+			return true
+		}
+		switch plan.Plan.ActionClass {
 		case updateActionConfirmRequired, updateActionBlocked:
 			return true
 		}
