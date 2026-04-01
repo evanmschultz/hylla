@@ -8,7 +8,7 @@
   │                              │ │ ────────────────────────────                                │  
   │ No items.                    │ │ INFO  inspect-1  hylla-fixture-go v0.5.0  branch copied sou │  
   │                              │ │ INFO  4/5  inspect-1  hylla-fixture-go  enrichment progress │  
-  │                              │ │                                                             │  
+  │                              │ │ INFO  inspect-1  hylla-fixture-go run=inspect-2026031...  e │  
   │                              │ │                                                             │  
   │                              │ │                                                             │  
   │                              │ │                                                             │  
@@ -22,7 +22,7 @@
   │                              │ ╰─────────────────────────────────────────────────────────────╯  
   │ │ Ingest inspect-1 (complet… │ ╭─────────────────────────────────────────────────────────────╮  
   │ │                            │ │ Filter logs: substring                                      │  
-  │                              │ │ lines 2 • view compact • / filter • match substring • ...   │  
+  │                              │ │ lines 3 • view compact • / filter • match substring • ...   │  
   ╰──────────────────────────────╯ ╰─────────────────────────────────────────────────────────────╯  
                                                                                                     
   ↑/↓ scroll • / filter logs • ctrl+o log settings • ctrl+y copy logs • m manage …                  

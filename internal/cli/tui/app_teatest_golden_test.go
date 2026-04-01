@@ -55,7 +55,7 @@ func TestAppGolden_WorkspaceInspectProcessLogs(t *testing.T) {
 	t.Parallel()
 	app := newGoldenTestAppInspectLogs(t)
 	app = applyAppMsg(t, app, modalResultMsg{ID: modalIDHomeMenu, Confirmed: true, Choice: homeChoiceOpenStatus})
-	assertAppGoldenSnapshot(t, app, "hylla-fixture-go v0.5.0")
+	assertAppGoldenSnapshot(t, app, "branch copied")
 }
 
 // TestAppGolden_ManageProcessesModal snapshots the workspace manage-processes modal overlay.
@@ -141,6 +141,7 @@ func newGoldenTestAppInspectLogs(t *testing.T) *App {
 				content: strings.Join([]string{
 					`2026-03-13T18:43:07-07:00 INFO inspect-1: branch copied selected_ref=v0.5.0 source=github.com/evanmschultz/hylla-fixture-go@main target=github.com/evanmschultz/hylla-fixture-go@fixture/branch-scope artifact_id=github.com/evanmschultz/hylla-fixture-go run_id=inspect-20260317T203017Z`,
 					`2026-03-13T18:43:08-07:00 INFO inspect-1: enrichment progress completed=4 total=5 artifact_id=github.com/evanmschultz/hylla-fixture-go run_id=inspect-20260317T203017Z node_type=block work_id=scc:efa5`,
+					`2026-03-13T18:43:09-07:00 INFO inspect-1: embedding run completed artifact_id=github.com/evanmschultz/hylla-fixture-go artifact_ref=github.com/evanmschultz/hylla-fixture-go@main run_id=inspect-20260317T203017Z embedding_calls=19 embedding_provider_type=openai embedding_model_reported=text-embedding-3-small estimated_cost_usd=0.00012764 provider_reported_cost_usd=0.00012001 usage_total_tokens=6382`,
 				}, "\n"),
 				changed: true,
 			},

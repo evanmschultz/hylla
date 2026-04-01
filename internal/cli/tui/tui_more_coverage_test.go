@@ -790,9 +790,9 @@ func TestCompactProcessLogLine_EmbeddingRunSummaryKeepsOutcomeCounts(t *testing.
 		"inspect-04",
 		"fang",
 		"embedding run completed",
-		"enrichment_targets=60",
+		"targets=60",
 		"embedded=59",
-		"enrichment_reused=0",
+		"reused=0",
 		"reembedded=0",
 		"skipped=1",
 	} {
@@ -815,9 +815,8 @@ func TestCompactProcessLogLine_EmbeddingRunSummaryIncludesCostMetadata(t *testin
 		"embedding run completed",
 		"embedding_provider=openai",
 		"embedding_model=text-embedding-3-small",
-		"embedding_cost_source=computed",
-		"estimated_cost_usd=0.0123",
-		"usage_total_tokens=4321",
+		"estimated=0.0123",
+		"tokens=4321",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
@@ -825,7 +824,7 @@ func TestCompactProcessLogLine_EmbeddingRunSummaryIncludesCostMetadata(t *testin
 	}
 }
 
-// TestCompactProcessLogLine_EmbeddingRunSummaryPromotesCostMetadata verifies compact mode surfaces run-level cost and provider context.
+// TestCompactProcessLogLine_EmbeddingRunSummaryPromotesCostMetadata verifies compact mode surfaces a short run-level cost summary.
 func TestCompactProcessLogLine_EmbeddingRunSummaryPromotesCostMetadata(t *testing.T) {
 	t.Parallel()
 
@@ -836,14 +835,12 @@ func TestCompactProcessLogLine_EmbeddingRunSummaryPromotesCostMetadata(t *testin
 		"inspect-05",
 		"hylla",
 		"embedding run completed",
-		"embedding_calls=19",
-		"estimated_cost_usd=0.000128",
-		"provider_reported_cost_usd=0.00012",
-		"usage_total_tokens=6382",
+		"embedding=19",
+		"estimated=0.000128",
+		"provider_cost=0.00012",
+		"tokens=6382",
 		"embedding_provider=openai",
 		"embedding_model=text-embedding-3-small",
-		"embedding_cost_source=computed",
-		"pricing_version=2026-03-31",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
@@ -859,17 +856,15 @@ func TestCompactProcessLogLine_EnrichmentRunSummaryPromotesSummaryAndEmbeddingCo
 	got := compactProcessLogLine(raw)
 	for _, want := range []string{
 		"enrichment run completed",
-		"summary_calls=140",
-		"embedding_calls=175",
-		"estimated_cost_usd=0.012345",
-		"provider_reported_cost_usd=0.011111",
-		"usage_total_tokens=24000",
+		"summary=140",
+		"embedding=175",
+		"estimated=0.012345",
+		"provider_cost=0.011111",
+		"tokens=24000",
 		"summary_provider=openrouter",
 		"summary_model=gpt-5.4-mini",
 		"embedding_provider=openai",
 		"embedding_model=text-embedding-3-small",
-		"summary_cost_source=provider_response",
-		"embedding_cost_source=computed",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
@@ -877,20 +872,20 @@ func TestCompactProcessLogLine_EnrichmentRunSummaryPromotesSummaryAndEmbeddingCo
 	}
 }
 
-// TestCompactProcessLogLine_EmbeddingRunSummaryKeepsProviderRefAndPricingMode verifies compact mode preserves provider provenance for embedding-only runs.
-func TestCompactProcessLogLine_EmbeddingRunSummaryKeepsProviderRefAndPricingMode(t *testing.T) {
+// TestCompactProcessLogLine_EmbeddingRunSummaryTrimsVerboseProvenance verifies compact mode drops verbose provenance-only fields.
+func TestCompactProcessLogLine_EmbeddingRunSummaryTrimsVerboseProvenance(t *testing.T) {
 	t.Parallel()
 
 	raw := `2026-03-31T20:17:06-07:00 INFO inspect-05: embedding run completed artifact_id=github.com/evanmschultz/hylla artifact_ref=github.com/evanmschultz/hylla@main run_id=inspect-20260331T031706Z ingest_snapshot=8 enrichment_targets=175 embedding_calls=19 embedding_provider_type=openai embedding_provider_ref=openai/default embedding_model_reported=text-embedding-3-small embedding_cost_source=computed embedding_pricing_mode=catalog pricing_version=2026-03-31 estimated_cost_usd=0.00012764`
 	got := compactProcessLogLine(raw)
-	for _, want := range []string{
-		"embedding_provider=openai",
-		"embedding_provider_ref=openai/default",
-		"embedding_pricing_mode=catalog",
-		"pricing_version=2026-03-31",
-	} {
+	for _, want := range []string{"embedding_provider=openai", "estimated=0.000128"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+	for _, unwanted := range []string{"embedding_provider_ref=", "embedding_pricing_mode=", "pricing_version=", "embedding_cost_source="} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("compactProcessLogLine() unexpectedly kept %q in %q", unwanted, got)
 		}
 	}
 }
@@ -906,10 +901,10 @@ func TestCompactProcessLogLine_StructuralScopeSummaryKeepsSplitCounts(t *testing
 		"inspect-07",
 		"hylla",
 		"structural scope ready",
-		"metadata_touched=5215",
-		"rows_reopened=1481",
-		"metadata_only=3734",
-		"definition_changed=59",
+		"touched=5215",
+		"reopened=1481",
+		"metadata=3734",
+		"changed=59",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
@@ -928,9 +923,9 @@ func TestCompactProcessLogLine_EnrichmentRunSummaryKeepsOutcomeCounts(t *testing
 		"inspect-05",
 		"uuid",
 		"enrichment run completed",
-		"enrichment_targets=175",
+		"targets=175",
 		"summarized=140",
-		"enrichment_reused=20",
+		"reused=20",
 		"degraded=15",
 	} {
 		if !strings.Contains(got, want) {
@@ -952,12 +947,11 @@ func TestCompactProcessLogLine_EnrichmentRunSummaryIncludesProviderMetadata(t *t
 		"enrichment run completed",
 		"summary_provider=openai",
 		"summary_model=gpt-4.1-mini",
-		"summary_cost_source=provider_response",
 		"embedding_provider=openai",
 		"embedding_model=text-embedding-3-small",
-		"estimated_cost_usd=0.0456",
-		"provider_reported_cost_usd=0.044",
-		"usage_total_tokens=9876",
+		"estimated=0.0456",
+		"provider_cost=0.044",
+		"tokens=9876",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
@@ -965,20 +959,38 @@ func TestCompactProcessLogLine_EnrichmentRunSummaryIncludesProviderMetadata(t *t
 	}
 }
 
-// TestCompactProcessLogLine_EnrichmentRunSummaryKeepsProviderRefsAndPricingModes verifies compact mode keeps summary and embedding provenance details beyond provider/model names.
-func TestCompactProcessLogLine_EnrichmentRunSummaryKeepsProviderRefsAndPricingModes(t *testing.T) {
+// TestCompactProcessLogLine_EnrichmentRunSummaryTrimsVerboseProvenance verifies compact mode drops verbose provider refs and pricing metadata.
+func TestCompactProcessLogLine_EnrichmentRunSummaryTrimsVerboseProvenance(t *testing.T) {
 	t.Parallel()
 
 	raw := `2026-03-31T20:17:06-07:00 INFO inspect-05: enrichment run completed artifact_id=github.com/google/uuid artifact_ref=github.com/google/uuid@master run_id=inspect-20260331T201706Z ingest_snapshot=1 enrichment_targets=175 summarized=140 enrichment_reused=20 degraded=15 summary_provider_type=openai summary_provider_ref=openai/chat summary_model_reported=gpt-4.1-mini summary_cost_source=provider_response summary_pricing_mode=provider_response embedding_provider_type=openai embedding_provider_ref=openai/default embedding_model_reported=text-embedding-3-small embedding_cost_source=computed embedding_pricing_mode=catalog estimated_cost_usd=0.0456 provider_reported_cost_usd=0.044 usage_total_tokens=9876`
 	got := compactProcessLogLine(raw)
-	for _, want := range []string{
-		"summary_provider_ref=openai/chat",
-		"summary_pricing_mode=provider_response",
-		"embedding_provider_ref=openai/default",
-		"embedding_pricing_mode=catalog",
-	} {
+	for _, want := range []string{"summary_provider=openai", "embedding_provider=openai", "estimated=0.0456"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+	for _, unwanted := range []string{"summary_provider_ref=", "summary_pricing_mode=", "embedding_provider_ref=", "embedding_pricing_mode=", "summary_cost_source=", "embedding_cost_source="} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("compactProcessLogLine() unexpectedly kept %q in %q", unwanted, got)
+		}
+	}
+}
+
+// TestCompactProcessLogLine_LLMCallCompletionStaysShort verifies hot-path llm-call rows keep only the smallest useful compact metadata.
+func TestCompactProcessLogLine_LLMCallCompletionStaysShort(t *testing.T) {
+	t.Parallel()
+
+	raw := `2026-03-31T20:17:06-07:00 INFO inspect-05: llm call completed artifact_id=github.com/google/uuid artifact_ref=github.com/google/uuid@master run_id=inspect-20260331T201706Z operation=embedding provider_type=openai provider_ref=openai/default model_reported=text-embedding-3-small cost_source=computed pricing_version=2026-03-31 estimated_cost_usd=0.00012764 usage_total_tokens=6382 usage_input_tokens=6000 usage_output_tokens=0`
+	got := compactProcessLogLine(raw)
+	for _, want := range []string{"llm call completed", "provider=openai", "model=text-embedding-3-small", "estimated=0.000128", "tokens=6382"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+	for _, unwanted := range []string{"provider_ref=", "cost_source=", "pricing_version=", "usage_input_tokens=", "usage_output_tokens="} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("compactProcessLogLine() unexpectedly kept %q in %q", unwanted, got)
 		}
 	}
 }
@@ -1396,6 +1408,33 @@ func TestChatScreen_ProcessLogsDisplayModeToggle(t *testing.T) {
 	}
 	if !strings.Contains(screen.logView.View(), "2026-03-13T18:43:07-07:00 INFO inspect-01") {
 		t.Fatalf("expected raw viewport content after apply, got %q", screen.logView.View())
+	}
+}
+
+// TestChatScreen_SelectProcessResizesLogViewport verifies process selection reapplies log viewport sizing.
+func TestChatScreen_SelectProcessResizesLogViewport(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.inspectInstances = []InspectInstance{
+		{
+			ID:     "inspect-01",
+			Status: "completed",
+			Logs: &stubLogBuffer{
+				content: `2026-03-31T20:17:06-07:00 INFO inspect-05: embedding run completed artifact_id=github.com/google/uuid artifact_ref=github.com/google/uuid@master run_id=inspect-20260331T201706Z embedding_calls=19 embedding_provider_type=openai embedding_model_reported=text-embedding-3-small estimated_cost_usd=0.0123 usage_total_tokens=4321`,
+			},
+		},
+	}
+	screen := newChatScreen(service, newChatStore()).(*chatScreen)
+	screen.SetSize(98, 26)
+	screen.syncProcessList()
+	screen.selectProcess("ingest", "inspect-01")
+
+	if screen.logView.Width != screen.chatInnerWidth() {
+		t.Fatalf("log view width = %d, want %d", screen.logView.Width, screen.chatInnerWidth())
+	}
+	if screen.logView.Height < 3 {
+		t.Fatalf("log view height = %d, want >= 3", screen.logView.Height)
 	}
 }
 

@@ -1576,6 +1576,10 @@ func (c *chatScreen) syncActiveProcessFromList() {
 	c.activeProcessTitle = strings.TrimSpace(item.title)
 	c.activeProcessLogFile = strings.TrimSpace(item.logFilePath)
 	c.activeProcessLogs = item.logs
+	if c.width > 0 && c.height > 0 {
+		c.resizeLogsFilterInput()
+		c.resizeLogViewport()
+	}
 	if selectionChanged && c.activeProcessLogs != nil {
 		// Reload from the selected process snapshot immediately; the new buffer may
 		// have historical lines but no recent change signal.
@@ -1973,38 +1977,7 @@ func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[stri
 		seen["enrichment_reused"] = struct{}{}
 		seen["copy_forwarded"] = struct{}{}
 	}
-	for _, candidate := range []struct {
-		label   string
-		prefer  string
-		aliases []string
-	}{
-		{label: "summary_calls", prefer: "summary_calls"},
-		{label: "embedding_calls", prefer: "embedding_calls"},
-		{label: "summary_provider", prefer: "summary_provider_type"},
-		{label: "summary_provider_ref", prefer: "summary_provider_ref"},
-		{label: "summary_model", prefer: "summary_model_reported", aliases: []string{"summary_model_requested"}},
-		{label: "summary_cost_source", prefer: "summary_cost_source"},
-		{label: "summary_pricing_mode", prefer: "summary_pricing_mode"},
-		{label: "summary_pricing_version", prefer: "summary_pricing_version"},
-		{label: "embedding_provider", prefer: "embedding_provider_type"},
-		{label: "embedding_provider_ref", prefer: "embedding_provider_ref"},
-		{label: "embedding_model", prefer: "embedding_model_reported", aliases: []string{"embedding_model_requested"}},
-		{label: "embedding_cost_source", prefer: "embedding_cost_source"},
-		{label: "embedding_pricing_mode", prefer: "embedding_pricing_mode"},
-		{label: "embedding_pricing_version", prefer: "embedding_pricing_version"},
-		{label: "provider", prefer: "provider_type"},
-		{label: "provider_ref", prefer: "provider_ref"},
-		{label: "model", prefer: "model_reported", aliases: []string{"model_requested"}},
-		{label: "cost_source", prefer: "cost_source"},
-		{label: "pricing_mode", prefer: "pricing_mode"},
-		{label: "pricing_version", prefer: "pricing_version"},
-		{label: "estimated_cost_usd", prefer: "estimated_cost_usd"},
-		{label: "provider_reported_cost_usd", prefer: "provider_reported_cost_usd"},
-		{label: "reconciled_cost_usd", prefer: "reconciled_cost_usd"},
-		{label: "usage_total_tokens", prefer: "usage_total_tokens"},
-		{label: "usage_input_tokens", prefer: "usage_input_tokens"},
-		{label: "usage_output_tokens", prefer: "usage_output_tokens"},
-	} {
+	for _, candidate := range compactProcessLogMetaCandidates(entry) {
 		if value := compactProcessLogValue(entry.Fields, candidate.prefer, candidate.aliases...); value != "" {
 			parts = append(parts, renderCompactProcessLogMetaToken(candidate.label, shortCompactValue(value, 24), false))
 			seen[candidate.prefer] = struct{}{}
@@ -2038,6 +2011,9 @@ func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[stri
 		if _, ok := seen[key]; ok {
 			continue
 		}
+		if shouldHideCompactExtraKey(key, entry) {
+			continue
+		}
 		value := compactIdentityValue(entry.Fields, key)
 		if value == "" {
 			continue
@@ -2050,6 +2026,83 @@ func renderCompactProcessLogMeta(entry compactProcessLogEntry, promoted map[stri
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// shouldHideCompactExtraKey reports whether one overflow metadata key is too verbose for compact mode.
+func shouldHideCompactExtraKey(key string, entry compactProcessLogEntry) bool {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return true
+	}
+	switch key {
+	case "summary_provider_ref", "summary_cost_source", "summary_pricing_mode", "summary_pricing_version",
+		"embedding_provider_ref", "embedding_cost_source", "embedding_pricing_mode", "embedding_pricing_version",
+		"provider_ref", "cost_source", "pricing_mode", "pricing_version",
+		"usage_input_tokens", "usage_output_tokens", "reconciled_cost_usd":
+		return true
+	}
+	if isCompactLLMCallCompletion(entry) {
+		switch key {
+		case "operation":
+			return false
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// compactMetaCandidate stores one structured metadata field considered for compact log rendering.
+type compactMetaCandidate struct {
+	label   string
+	prefer  string
+	aliases []string
+}
+
+// compactProcessLogMetaCandidates chooses a small, readable metadata set for compact log mode.
+func compactProcessLogMetaCandidates(entry compactProcessLogEntry) []compactMetaCandidate {
+	if isCompactLLMCallCompletion(entry) {
+		return []compactMetaCandidate{
+			{label: "provider", prefer: "provider_type"},
+			{label: "model", prefer: "model_reported", aliases: []string{"model_requested"}},
+			{label: "estimated_cost_usd", prefer: "estimated_cost_usd"},
+			{label: "usage_total_tokens", prefer: "usage_total_tokens"},
+		}
+	}
+	if isCompactRunCompletion(entry) {
+		return []compactMetaCandidate{
+			{label: "summary_calls", prefer: "summary_calls"},
+			{label: "embedding_calls", prefer: "embedding_calls"},
+			{label: "summary_provider", prefer: "summary_provider_type"},
+			{label: "summary_model", prefer: "summary_model_reported", aliases: []string{"summary_model_requested"}},
+			{label: "embedding_provider", prefer: "embedding_provider_type"},
+			{label: "embedding_model", prefer: "embedding_model_reported", aliases: []string{"embedding_model_requested"}},
+			{label: "estimated_cost_usd", prefer: "estimated_cost_usd"},
+			{label: "provider_reported_cost_usd", prefer: "provider_reported_cost_usd"},
+			{label: "usage_total_tokens", prefer: "usage_total_tokens"},
+		}
+	}
+	return []compactMetaCandidate{
+		{label: "summary_calls", prefer: "summary_calls"},
+		{label: "embedding_calls", prefer: "embedding_calls"},
+		{label: "estimated_cost_usd", prefer: "estimated_cost_usd"},
+		{label: "usage_total_tokens", prefer: "usage_total_tokens"},
+	}
+}
+
+// isCompactLLMCallCompletion reports whether one compact line describes a single provider call completion.
+func isCompactLLMCallCompletion(entry compactProcessLogEntry) bool {
+	return strings.EqualFold(strings.TrimSpace(entry.Stem), "llm call completed")
+}
+
+// isCompactRunCompletion reports whether one compact line describes an ingest/enrichment completion summary.
+func isCompactRunCompletion(entry compactProcessLogEntry) bool {
+	switch strings.ToLower(strings.TrimSpace(entry.Stem)) {
+	case "embedding run completed", "enrichment run completed":
+		return true
+	default:
+		return false
+	}
 }
 
 // renderCompactProcessLogMetaToken styles one compact metadata key/value pair.
@@ -2069,6 +2122,22 @@ func renderCompactProcessLogMetaToken(key string, value string, deEmphasize bool
 // compactMetaDisplayKey shortens verbose structured keys for compact process-log mode.
 func compactMetaDisplayKey(key string) string {
 	switch strings.TrimSpace(key) {
+	case "summary_calls":
+		return "summary"
+	case "embedding_calls":
+		return "embedding"
+	case "enrichment_targets":
+		return "targets"
+	case "enrichment_reused":
+		return "reused"
+	case "metadata_touched":
+		return "touched"
+	case "rows_reopened":
+		return "reopened"
+	case "metadata_only":
+		return "metadata"
+	case "definition_changed":
+		return "changed"
 	case "summary_provider_type":
 		return "summary_provider"
 	case "summary_model_requested", "summary_model_reported":
@@ -2081,6 +2150,18 @@ func compactMetaDisplayKey(key string) string {
 		return "provider"
 	case "model_requested", "model_reported":
 		return "model"
+	case "estimated_cost_usd":
+		return "estimated"
+	case "provider_reported_cost_usd":
+		return "provider_cost"
+	case "reconciled_cost_usd":
+		return "reconciled"
+	case "usage_total_tokens":
+		return "tokens"
+	case "usage_input_tokens":
+		return "in"
+	case "usage_output_tokens":
+		return "out"
 	default:
 		return key
 	}
@@ -2627,6 +2708,10 @@ func (c *chatScreen) selectProcess(kind string, id string) {
 			c.procList.Select(index)
 			c.syncActiveProcessFromList()
 			c.view = workspaceViewProcessLogs
+			if c.width > 0 && c.height > 0 {
+				c.resizeLogsFilterInput()
+				c.resizeLogViewport()
+			}
 			c.setFocus(chatFocusViewport)
 			return
 		}
