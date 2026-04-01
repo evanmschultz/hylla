@@ -68,6 +68,7 @@ curl -sf http://localhost:8080/health
 Mage now exposes a small operator-facing surface for named local Dgraph instances:
 
 ```bash
+mage dgraph:help
 mage dgraph:list
 mage dgraph:start local 9080 8080
 mage dgraph:start scratch 9180 8180
@@ -78,6 +79,7 @@ mage dgraph:reset local
 
 Behavior notes:
 
+- all managed instances run under the same local Docker daemon; the instance name selects which container + volume pair Hylla should manage
 - `local` is the canonical instance used by `mage run` and `mage dev`
 - `local` keeps the legacy Docker names:
   - container: `hylla-dgraph`
@@ -88,6 +90,7 @@ Behavior notes:
 - `mage dgraph:stop <name>` stops and removes the container but preserves the volume
 - `mage dgraph:reset <name>` removes the container, wipes the volume, and recreates the instance with the same discovered ports
 - `mage dgraph:list` shows all managed local instances, including stopped ones
+- `mage dgraph:help` explains the instance model and shows the current managed-instance table
 
 ## Interactive TUI: Dgraph + MCP + Chat
 

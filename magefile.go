@@ -182,27 +182,16 @@ func (Dgraph) List() error {
 	if err := printer.Section("Dgraph"); err != nil {
 		return fmt.Errorf("render dgraph list section: %w", err)
 	}
-	instances, err := listManagedDgraphInstances()
-	if err != nil {
-		return err
+	return renderDgraphListTable(printer)
+}
+
+// Help explains the managed local Dgraph model and target usage.
+func (Dgraph) Help() error {
+	printer := newPrinter()
+	if err := printer.Section("Dgraph"); err != nil {
+		return fmt.Errorf("render dgraph help section: %w", err)
 	}
-	rows := make([][]string, 0, len(instances))
-	for _, instance := range instances {
-		rows = append(rows, []string{
-			instance.InstanceName,
-			instance.ContainerName,
-			formatDgraphPort(instance.GRPCPort),
-			formatDgraphPort(instance.HTTPPort),
-			formatDgraphStatus(instance.Status),
-			instance.VolumeName,
-		})
-	}
-	return printer.Table(laslig.Table{
-		Title:  "Managed Dgraph instances",
-		Header: []string{"instance", "container", "grpc", "http", "status", "volume"},
-		Rows:   rows,
-		Empty:  "No managed Dgraph instances found.",
-	})
+	return renderDgraphHelp(printer)
 }
 
 // Start launches or restarts one named local Dgraph instance.
@@ -210,6 +199,9 @@ func (Dgraph) Start(name string, grpcPort int, httpPort int) error {
 	printer := newPrinter()
 	if err := printer.Section("Dgraph"); err != nil {
 		return fmt.Errorf("render dgraph start section: %w", err)
+	}
+	if isHelpArg(name) {
+		return renderDgraphStartHelp(printer)
 	}
 	spec, err := newDgraphInstanceSpec(name, grpcPort, httpPort)
 	if err != nil {
@@ -223,6 +215,9 @@ func (Dgraph) Stop(name string) error {
 	printer := newPrinter()
 	if err := printer.Section("Dgraph"); err != nil {
 		return fmt.Errorf("render dgraph stop section: %w", err)
+	}
+	if isHelpArg(name) {
+		return renderDgraphSelectionHelp(printer, "stop")
 	}
 	spec, err := resolveNamedDgraphInstance(name)
 	if err != nil {
@@ -258,6 +253,9 @@ func (Dgraph) Reset(name string) error {
 	if err := printer.Section("Dgraph"); err != nil {
 		return fmt.Errorf("render dgraph reset section: %w", err)
 	}
+	if isHelpArg(name) {
+		return renderDgraphSelectionHelp(printer, "reset")
+	}
 	spec, err := resolveDgraphInstanceForReset(name)
 	if err != nil {
 		return err
@@ -286,6 +284,9 @@ func (Dgraph) Logs(name string) error {
 	printer := newPrinter()
 	if err := printer.Section("Dgraph"); err != nil {
 		return fmt.Errorf("render dgraph logs section: %w", err)
+	}
+	if isHelpArg(name) {
+		return renderDgraphSelectionHelp(printer, "logs")
 	}
 	spec, err := resolveNamedDgraphInstance(name)
 	if err != nil {
@@ -1100,6 +1101,127 @@ func ensureDevDgraph(printer *laslig.Printer) error {
 		return err
 	}
 	return ensureDgraphInstance(printer, spec)
+}
+
+// renderDgraphHelp explains the managed-instance model and lists known instances.
+func renderDgraphHelp(printer *laslig.Printer) error {
+	if err := printer.KV(laslig.KV{
+		Title: "Managed local Dgraph model",
+		Pairs: []laslig.Field{
+			{Label: "docker daemon", Value: "One shared local Docker daemon hosts every Hylla-managed Dgraph container."},
+			{Label: "instance selector", Value: "The instance name selects which container + volume pair to act on."},
+			{Label: "default instance", Value: "local", Identifier: true},
+			{Label: "local container", Value: devDgraphName, Identifier: true},
+			{Label: "local volume", Value: devDgraphVolume, Identifier: true},
+		},
+	}); err != nil {
+		return fmt.Errorf("render dgraph help kv: %w", err)
+	}
+	if err := printer.Notice(laslig.Notice{
+		Level: laslig.NoticeInfoLevel,
+		Title: "Command pattern",
+		Body: strings.Join([]string{
+			"`mage dgraph:start <name> <grpcPort> <httpPort>` creates or restarts one named instance.",
+			"`mage dgraph:reset <name>` wipes only that named instance and recreates it with the same discovered ports.",
+			"`mage dgraph:stop <name>` removes only that container and preserves its volume.",
+			"`mage dgraph:list` shows the named instances you can act on right now.",
+		}, "\n"),
+	}); err != nil {
+		return fmt.Errorf("render dgraph help notice: %w", err)
+	}
+	if err := renderDgraphListTable(printer); err != nil {
+		return err
+	}
+	return printer.Notice(laslig.Notice{
+		Level: laslig.NoticeInfoLevel,
+		Title: "Examples",
+		Body: strings.Join([]string{
+			"`mage dgraph:list`",
+			"`mage dgraph:start local 9080 8080`",
+			"`mage dgraph:start scratch 9180 8180`",
+			"`mage dgraph:reset local`",
+			"`mage dgraph:logs scratch`",
+		}, "\n"),
+	})
+}
+
+// renderDgraphStartHelp explains the start target and current instance list.
+func renderDgraphStartHelp(printer *laslig.Printer) error {
+	if err := printer.Notice(laslig.Notice{
+		Level: laslig.NoticeInfoLevel,
+		Title: "Usage",
+		Body: strings.Join([]string{
+			"`mage dgraph:start <name> <grpcPort> <httpPort>`",
+			"",
+			"`name` is the logical instance selector.",
+			"`grpcPort` publishes Dgraph gRPC (container 9080).",
+			"`httpPort` publishes Dgraph HTTP (container 8080).",
+		}, "\n"),
+	}); err != nil {
+		return fmt.Errorf("render dgraph start help notice: %w", err)
+	}
+	return renderDgraphListTable(printer)
+}
+
+// renderDgraphSelectionHelp explains selector-based targets like reset/stop/logs.
+func renderDgraphSelectionHelp(printer *laslig.Printer, verb string) error {
+	action := map[string]string{
+		"reset": "wipe one named instance and recreate it with the same discovered ports",
+		"stop":  "stop and remove one named container while preserving its volume",
+		"logs":  "stream logs for one named instance",
+	}[verb]
+	if action == "" {
+		action = "act on one named instance"
+	}
+	if err := printer.Notice(laslig.Notice{
+		Level: laslig.NoticeInfoLevel,
+		Title: "Usage",
+		Body: strings.Join([]string{
+			fmt.Sprintf("`mage dgraph:%s <name>`", verb),
+			"",
+			fmt.Sprintf("This command will %s.", action),
+			"`name` is the instance selector, not a separate Docker endpoint.",
+			"Use `mage dgraph:list` to see the currently managed instances.",
+		}, "\n"),
+	}); err != nil {
+		return fmt.Errorf("render dgraph %s help notice: %w", verb, err)
+	}
+	return renderDgraphListTable(printer)
+}
+
+// renderDgraphListTable renders the known managed-instance table for Dgraph help/list flows.
+func renderDgraphListTable(printer *laslig.Printer) error {
+	instances, err := listManagedDgraphInstances()
+	if err != nil {
+		return err
+	}
+	rows := make([][]string, 0, len(instances))
+	for _, instance := range instances {
+		rows = append(rows, []string{
+			instance.InstanceName,
+			instance.ContainerName,
+			formatDgraphPort(instance.GRPCPort),
+			formatDgraphPort(instance.HTTPPort),
+			formatDgraphStatus(instance.Status),
+			instance.VolumeName,
+		})
+	}
+	return printer.Table(laslig.Table{
+		Title:  "Managed Dgraph instances",
+		Header: []string{"instance", "container", "grpc", "http", "status", "volume"},
+		Rows:   rows,
+		Empty:  "No managed Dgraph instances found.",
+	})
+}
+
+// isHelpArg reports whether one positional target argument is acting as help.
+func isHelpArg(value string) bool {
+	switch strings.TrimSpace(strings.ToLower(value)) {
+	case "-h", "--help", "h", "help":
+		return true
+	default:
+		return false
+	}
 }
 
 // dgraphInstanceSpec captures one named local Dgraph instance.
