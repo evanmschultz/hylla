@@ -162,6 +162,7 @@ type summaryStreamingPort interface {
 type tuiSession struct {
 	mu                 sync.RWMutex
 	runner             *Runner
+	startedAt          time.Time
 	mcpInstances       []*mcpInstance
 	nextMCPID          int
 	inspectRuns        []*inspectInstance
@@ -274,6 +275,7 @@ func newTUIService(runner *Runner) *tuiService {
 		runner: runner,
 		session: &tuiSession{
 			runner:             runner,
+			startedAt:          time.Now().UTC(),
 			graphAddrOverrides: map[string]string{},
 		},
 	}

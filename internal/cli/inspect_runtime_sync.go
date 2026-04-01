@@ -85,6 +85,10 @@ func (s *tuiService) syncRuntimeInspectInstances() {
 	if err != nil {
 		s.logWarn("tui inspect runtime prune failed", "err", err, "path", registryPath)
 	}
+	registry, err = pruneHistoricalInspectRuntimeRegistry(registryPath, registry, s.session.startedAt)
+	if err != nil {
+		s.logWarn("tui inspect runtime history prune failed", "err", err, "path", registryPath)
+	}
 	s.attachRuntimeInspectRegistry(registry)
 }
 
@@ -105,6 +109,7 @@ func (s *tuiService) attachRuntimeInspectRegistry(registry inspectRuntimeRegistr
 	seen := map[string]struct{}{}
 	for _, key := range keys {
 		entry := registry.Instances[key]
+		attachable := isAttachableInspectRuntimeEntry(entry, s.session.startedAt)
 		processID := strings.TrimSpace(entry.ID)
 		if processID == "" {
 			processID = strings.TrimSpace(key)
@@ -112,7 +117,6 @@ func (s *tuiService) attachRuntimeInspectRegistry(registry inspectRuntimeRegistr
 		if processID == "" {
 			continue
 		}
-		seen[key] = struct{}{}
 
 		// Do not let an external row override a managed in-session row with the same process ID.
 		managedConflict := false
@@ -140,6 +144,9 @@ func (s *tuiService) attachRuntimeInspectRegistry(registry inspectRuntimeRegistr
 			}
 		}
 		if instance == nil {
+			if !attachable {
+				continue
+			}
 			startedAt := entry.StartedAt
 			if startedAt.IsZero() {
 				startedAt = time.Now().UTC()
@@ -160,8 +167,13 @@ func (s *tuiService) attachRuntimeInspectRegistry(registry inspectRuntimeRegistr
 				LogFilePath:     s.externalProcessLogPath(processID),
 			}
 			s.session.inspectRuns = append(s.session.inspectRuns, instance)
+			seen[key] = struct{}{}
 			continue
 		}
+		if !attachable {
+			continue
+		}
+		seen[key] = struct{}{}
 		instance.mu.Lock()
 		instance.ID = processID
 		instance.Title = strings.TrimSpace(entry.Title)
@@ -189,6 +201,25 @@ func (s *tuiService) attachRuntimeInspectRegistry(registry inspectRuntimeRegistr
 		filtered = append(filtered, instance)
 	}
 	s.session.inspectRuns = filtered
+}
+
+// isAttachableInspectRuntimeEntry reports whether one persisted external row should appear in the current TUI session.
+func isAttachableInspectRuntimeEntry(entry inspectRuntimeRegistryInstance, sessionStartedAt time.Time) bool {
+	status := normalizeInspectRuntimeStatus(entry.Status)
+	switch status {
+	case "running", "stopping":
+		return true
+	}
+	if sessionStartedAt.IsZero() {
+		return false
+	}
+	if !entry.UpdatedAt.IsZero() && !entry.UpdatedAt.UTC().Before(sessionStartedAt.UTC()) {
+		return true
+	}
+	if !entry.StartedAt.IsZero() && !entry.StartedAt.UTC().Before(sessionStartedAt.UTC()) {
+		return true
+	}
+	return false
 }
 
 // inspectRuntimeRegistryPathForConfig resolves the inspect/update runtime registry path from a resolved config.
@@ -352,12 +383,16 @@ func runWithExternalInspectRuntime(ctx context.Context, baseLogger ports.Logger,
 	if processID == "" {
 		return run(baseLogger)
 	}
-	registryPath, registryErr := inspectRuntimeRegistryPathForConfig(config)
-	if registryErr == nil {
+	registryPath := ""
+	registryErr := error(nil)
+	if shouldPersistExternalInspectRuntime(config) {
+		registryPath, registryErr = inspectRuntimeRegistryPathForConfig(config)
+	}
+	if registryPath != "" && registryErr == nil {
 		if err := upsertInspectRuntimeRegistryEntry(registryPath, processID, entry); err != nil && baseLogger != nil {
 			baseLogger.Warn("inspect runtime registry running-state write failed", "err", err, "path", registryPath, "key", processID)
 		}
-	} else if baseLogger != nil {
+	} else if registryErr != nil && baseLogger != nil {
 		baseLogger.Warn("inspect runtime registry path resolution failed", "err", registryErr)
 	}
 	processLogger := baseLogger
@@ -374,7 +409,7 @@ func runWithExternalInspectRuntime(ctx context.Context, baseLogger ports.Logger,
 		}()
 	}
 	runErr := run(processLogger)
-	if registryErr == nil {
+	if registryPath != "" && registryErr == nil {
 		finalEntry := entry
 		finalEntry.Status = inspectRuntimeStatusForError(runErr, ctx)
 		if err := upsertInspectRuntimeRegistryEntry(registryPath, processID, finalEntry); err != nil && processLogger != nil {

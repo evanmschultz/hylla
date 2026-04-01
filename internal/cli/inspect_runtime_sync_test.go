@@ -198,6 +198,68 @@ func TestInspectInstances_PrunesDeadRunningRuntimeEntries(t *testing.T) {
 	}
 }
 
+// TestInspectInstances_PrunesHistoricalTerminalRuntimeEntries verifies older completed external rows do not survive into a fresh TUI session.
+func TestInspectInstances_PrunesHistoricalTerminalRuntimeEntries(t *testing.T) {
+	projectRoot := t.TempDir()
+	config := core.Config{
+		Meta: core.ConfigMeta{
+			ConfigPath: filepath.Join(projectRoot, ".hylla", "config.toml"),
+		},
+	}
+	registryPath, err := inspectRuntimeRegistryPathForConfig(config)
+	if err != nil {
+		t.Fatalf("inspectRuntimeRegistryPathForConfig: %v", err)
+	}
+	oldStartedAt := nowForTest(t).Add(-10 * time.Minute)
+	oldUpdatedAt := oldStartedAt.Add(30 * time.Second)
+	registry := inspectRuntimeRegistry{
+		Version:   inspectRuntimeRegistryVersion,
+		UpdatedAt: oldUpdatedAt,
+		Instances: map[string]inspectRuntimeRegistryInstance{
+			"inspect-old-01": {
+				ID:        "inspect-old-01",
+				PID:       5150,
+				Kind:      "inspect",
+				Title:     "Ingest stale row",
+				Status:    "completed",
+				StartedAt: oldStartedAt,
+				UpdatedAt: oldUpdatedAt,
+			},
+			"inspect-live-01": {
+				ID:        "inspect-live-01",
+				PID:       os.Getpid(),
+				Kind:      "inspect",
+				Title:     "Ingest live row",
+				Status:    "running",
+				StartedAt: oldStartedAt,
+				UpdatedAt: oldUpdatedAt,
+			},
+		},
+	}
+	if err := writeInspectRuntimeRegistry(registryPath, registry); err != nil {
+		t.Fatalf("writeInspectRuntimeRegistry: %v", err)
+	}
+
+	service := newTUIService(&Runner{config: config})
+	instances := service.InspectInstances()
+	if len(instances) != 1 {
+		t.Fatalf("InspectInstances length = %d, want 1", len(instances))
+	}
+	if instances[0].ID != "inspect-live-01" {
+		t.Fatalf("row id = %q, want %q", instances[0].ID, "inspect-live-01")
+	}
+	registry, err = loadInspectRuntimeRegistry(registryPath)
+	if err != nil {
+		t.Fatalf("loadInspectRuntimeRegistry: %v", err)
+	}
+	if len(registry.Instances) != 1 {
+		t.Fatalf("runtime registry length = %d, want 1", len(registry.Instances))
+	}
+	if _, ok := registry.Instances["inspect-old-01"]; ok {
+		t.Fatalf("expected stale historical row to be pruned")
+	}
+}
+
 // TestDismissInspect_RemovesExternalRuntimeInspectEntry verifies terminal external rows can be dismissed and pruned from the runtime registry.
 func TestDismissInspect_RemovesExternalRuntimeInspectEntry(t *testing.T) {
 	projectRoot := t.TempDir()
@@ -217,11 +279,12 @@ func TestDismissInspect_RemovesExternalRuntimeInspectEntry(t *testing.T) {
 		Kind:      "inspect",
 		Title:     "Ingest github.com/evanmschultz/hylla",
 		Status:    "completed",
-		StartedAt: nowForTest(t).Add(-2 * time.Minute),
+		StartedAt: service.session.startedAt.Add(1 * time.Second),
+		UpdatedAt: service.session.startedAt.Add(1 * time.Second),
 	}
 	registry := inspectRuntimeRegistry{
 		Version:   inspectRuntimeRegistryVersion,
-		UpdatedAt: time.Now().UTC(),
+		UpdatedAt: entry.UpdatedAt,
 		Instances: map[string]inspectRuntimeRegistryInstance{
 			entry.ID: entry,
 		},
@@ -325,5 +388,18 @@ func TestUpdateInspectRuntimeRegistryTaskProgress(t *testing.T) {
 	}
 	if got.Error != "provider failed" {
 		t.Fatalf("error = %q, want %q", got.Error, "provider failed")
+	}
+}
+
+// TestShouldPersistExternalInspectRuntime_SkipsImplicitTestProjectRuntime verifies test binaries without an explicit config path do not write runtime rows into the checkout.
+func TestShouldPersistExternalInspectRuntime_SkipsImplicitTestProjectRuntime(t *testing.T) {
+	if got := shouldPersistExternalInspectRuntime(core.DefaultConfig()); got {
+		t.Fatalf("shouldPersistExternalInspectRuntime(default config) = true, want false in test binaries")
+	}
+
+	config := core.DefaultConfig()
+	config.Meta.ConfigPath = filepath.Join(t.TempDir(), ".hylla", "config.toml")
+	if got := shouldPersistExternalInspectRuntime(config); !got {
+		t.Fatalf("shouldPersistExternalInspectRuntime(explicit config path) = false, want true")
 	}
 }

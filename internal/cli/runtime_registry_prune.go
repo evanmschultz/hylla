@@ -2,8 +2,12 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/evanmschultz/hylla/internal/core"
 )
 
 // pruneStaleMCPRuntimeRegistry removes dead or unreachable running MCP entries from runtime state.
@@ -79,4 +83,45 @@ func pruneStaleInspectRuntimeRegistry(path string, registry inspectRuntimeRegist
 	registry.Version = inspectRuntimeRegistryVersion
 	registry.UpdatedAt = time.Now().UTC()
 	return registry, writeInspectRuntimeRegistry(path, registry)
+}
+
+// pruneHistoricalInspectRuntimeRegistry removes terminal inspect/update rows that predate the current TUI session.
+func pruneHistoricalInspectRuntimeRegistry(path string, registry inspectRuntimeRegistry, sessionStartedAt time.Time) (inspectRuntimeRegistry, error) {
+	if len(registry.Instances) == 0 || sessionStartedAt.IsZero() {
+		return registry, nil
+	}
+	mutated := false
+	sessionStartedAt = sessionStartedAt.UTC()
+	for key, entry := range registry.Instances {
+		status := normalizeInspectRuntimeStatus(entry.Status)
+		switch status {
+		case "running", "stopping":
+			continue
+		}
+		updatedAt := entry.UpdatedAt.UTC()
+		startedAt := entry.StartedAt.UTC()
+		if !updatedAt.IsZero() && !updatedAt.Before(sessionStartedAt) {
+			continue
+		}
+		if !startedAt.IsZero() && !startedAt.Before(sessionStartedAt) {
+			continue
+		}
+		delete(registry.Instances, key)
+		mutated = true
+	}
+	if !mutated {
+		return registry, nil
+	}
+	registry.Version = inspectRuntimeRegistryVersion
+	registry.UpdatedAt = time.Now().UTC()
+	return registry, writeInspectRuntimeRegistry(path, registry)
+}
+
+// shouldPersistExternalInspectRuntime reports whether one external inspect/update run should write runtime state to disk.
+func shouldPersistExternalInspectRuntime(config core.Config) bool {
+	if strings.TrimSpace(config.Meta.ConfigPath) != "" {
+		return true
+	}
+	base := strings.TrimSpace(filepath.Base(os.Args[0]))
+	return !strings.HasSuffix(base, ".test")
 }
