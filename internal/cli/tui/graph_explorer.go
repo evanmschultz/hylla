@@ -245,11 +245,11 @@ type graphExplorerNodeItem struct {
 
 // Title renders the primary node row label.
 func (i graphExplorerNodeItem) Title() string {
-	if filePath := strings.TrimSpace(i.filePath); filePath != "" {
-		return filePath
-	}
 	if label := strings.TrimSpace(i.label); label != "" {
 		return label
+	}
+	if filePath := strings.TrimSpace(i.filePath); filePath != "" {
+		return filePath
 	}
 	return strings.TrimSpace(i.id)
 }
@@ -1087,7 +1087,7 @@ func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, d
 	if label := strings.TrimSpace(context.Title()); label != "" {
 		e.structureLabel = label
 	}
-	items := explorerStructureItemsFromNav(response)
+	items := explorerStructureItemsFromNav(response, strings.TrimSpace(context.id))
 	if len(items) == 0 {
 		if strings.TrimSpace(direction) == "inbound" {
 			e.listMode = graphExplorerListArtifacts
@@ -1355,18 +1355,23 @@ func explorerOverviewStructureItems(response ArtifactOverviewResponse) []graphEx
 }
 
 // explorerStructureItemsFromNav converts graph.nav rows into structural browser rows.
-func explorerStructureItemsFromNav(response GraphNavResponse) []graphExplorerNodeItem {
+func explorerStructureItemsFromNav(response GraphNavResponse, rootNodeID string) []graphExplorerNodeItem {
 	items := make([]graphExplorerNodeItem, 0, len(response.Results))
 	for _, row := range response.Results {
+		rowID := strings.TrimSpace(row.ID)
+		if rowID == "" || rowID == strings.TrimSpace(rootNodeID) {
+			continue
+		}
 		item := graphExplorerNodeItem{
 			graphRef:    strings.TrimSpace(response.GraphRef),
-			id:          strings.TrimSpace(row.ID),
+			id:          rowID,
 			artifactRef: strings.TrimSpace(row.ArtifactRef),
 			branch:      strings.TrimSpace(row.Branch),
 			parentID:    strings.TrimSpace(row.ParentID),
 			filePath:    strings.TrimSpace(row.FilePath),
 			blockKind:   strings.TrimSpace(row.BlockKind),
 			nodeType:    explorerStructuralNodeType("", strings.TrimSpace(row.BlockKind)),
+			label:       explorerNodeTailLabel(rowID),
 			sourceLabel: "structure",
 		}
 		items = append(items, item)
@@ -1378,9 +1383,10 @@ func explorerStructureItemsFromNav(response GraphNavResponse) []graphExplorerNod
 func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, defaultNodeType string, sourceLabel string) []graphExplorerNodeItem {
 	items := make([]graphExplorerNodeItem, 0, len(rows))
 	for _, row := range rows {
+		rowID := strings.TrimSpace(explorerAnyString(row["id"]))
 		item := graphExplorerNodeItem{
 			graphRef:    strings.TrimSpace(graphRef),
-			id:          strings.TrimSpace(explorerAnyString(row["id"])),
+			id:          rowID,
 			artifactRef: strings.TrimSpace(explorerAnyString(row["artifact_ref"])),
 			branch:      strings.TrimSpace(explorerAnyString(row["branch"])),
 			parentID:    strings.TrimSpace(explorerAnyString(row["parent_id"])),
@@ -1389,6 +1395,7 @@ func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, defa
 			nodeType:    explorerStructuralNodeType(defaultNodeType, explorerAnyString(row["block_kind"])),
 			summary:     strings.TrimSpace(explorerAnyString(row["summary"])),
 			docstring:   strings.TrimSpace(explorerAnyString(row["docstring"])),
+			label:       explorerNodeTailLabel(rowID),
 			sourceLabel: strings.TrimSpace(sourceLabel),
 		}
 		if item.id == "" && item.filePath == "" {
@@ -1397,6 +1404,18 @@ func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, defa
 		items = append(items, item)
 	}
 	return items
+}
+
+// explorerNodeTailLabel renders a stable node identifier with the tail preserved for narrow explorer rows.
+func explorerNodeTailLabel(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	if len(id) <= 44 {
+		return id
+	}
+	return "…" + id[len(id)-43:]
 }
 
 // explorerStructuralNodeType prefers explicit structural types before falling back to block kind labels.

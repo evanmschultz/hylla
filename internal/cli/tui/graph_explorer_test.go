@@ -545,8 +545,15 @@ func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
 	if session.Explorer.listMode != graphExplorerListStructure {
 		t.Fatalf("listMode = %q, want %q", session.Explorer.listMode, graphExplorerListStructure)
 	}
-	if _, ok := session.Explorer.selectedNode(); !ok {
+	item, ok := session.Explorer.selectedNode()
+	if !ok {
 		t.Fatalf("expected structural frontier node selection")
+	}
+	if item.id != "node-2" {
+		t.Fatalf("selected node after down = %#v, want node-2", item)
+	}
+	if item.Title() != "node-2" {
+		t.Fatalf("title after down = %q, want node tail label", item.Title())
 	}
 
 	_, cmd = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
@@ -561,9 +568,22 @@ func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
 	if screen.focus != chatFocusExplorerList {
 		t.Fatalf("focus after back = %v, want explorer list", screen.focus)
 	}
-	item, ok := session.Explorer.selectedNode()
+	item, ok = session.Explorer.selectedNode()
 	if !ok || item.id != "node-1" {
 		t.Fatalf("selected node after up = %#v, want node-1", item)
+	}
+}
+
+// TestExplorerNodeTailLabel_PreservesIdentifierSuffix verifies structural browser rows keep the end of the node id visible.
+func TestExplorerNodeTailLabel_PreservesIdentifierSuffix(t *testing.T) {
+	t.Parallel()
+
+	got := explorerNodeTailLabel("github.com/evanmschultz/autent/store/ClientStore")
+	if !strings.HasSuffix(got, "/ClientStore") {
+		t.Fatalf("explorerNodeTailLabel() = %q, want visible id suffix", got)
+	}
+	if !strings.HasPrefix(got, "…") {
+		t.Fatalf("explorerNodeTailLabel() = %q, want leading ellipsis for truncated ids", got)
 	}
 }
 
