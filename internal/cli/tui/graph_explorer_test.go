@@ -475,7 +475,7 @@ func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
 
 	screen := newChatScreen(service, store).(*chatScreen)
 	screen.SetSize(100, 30)
-	screen.setFocus(chatFocusExplorerList)
+	screen.setFocus(chatFocusExplorerDetail)
 
 	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]")})
 	if cmd == nil {
@@ -497,6 +497,9 @@ func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
 	screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
 	if session.Explorer.listMode != graphExplorerListSearch {
 		t.Fatalf("listMode after back = %q, want %q", session.Explorer.listMode, graphExplorerListSearch)
+	}
+	if screen.focus != chatFocusExplorerList {
+		t.Fatalf("focus after back = %v, want explorer list", screen.focus)
 	}
 }
 

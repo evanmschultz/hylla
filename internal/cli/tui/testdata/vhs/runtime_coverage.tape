@@ -86,7 +86,7 @@ Screenshot "__SHOT_DIR__/09-no-chats-view.png"
 
 Ctrl+K
 Wait+Screen /Global navigation and quick actions\./
-Wait+Screen /> New graph explorer/
+Wait+Screen /> Open graph explorer/
 Sleep 250ms
 Down
 Sleep 80ms

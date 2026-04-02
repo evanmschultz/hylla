@@ -250,7 +250,18 @@ func TestHandleDQLQuery(t *testing.T) {
 // TestHandleRepoOverview verifies artifact overview queries run.
 func TestHandleRepoOverview(t *testing.T) {
 	t.Parallel()
-	storage := &stubStorage{queryResponse: []byte(`{"data":{"metadata":[{"llm_cost_summary":"{\"latest_run\":{\"run_id\":\"inspect-01\",\"embedding_calls\":2,\"costs\":{\"estimated_usd\":0.0123},\"updated_at\":\"2026-03-31T20:00:00Z\"},\"lineage\":{\"embedding_calls\":4,\"costs\":{\"estimated_usd\":0.0345},\"updated_at\":\"2026-03-31T20:00:00Z\"}}"}],"projects":[]}}`)}
+	storage := &stubStorage{
+		queryResponse: []byte(`{"data":{"metadata":[{"llm_cost_summary":"{\"latest_run\":{\"run_id\":\"inspect-01\",\"embedding_calls\":2,\"costs\":{\"estimated_usd\":0.0123},\"updated_at\":\"2026-03-31T20:00:00Z\"},\"lineage\":{\"embedding_calls\":4,\"costs\":{\"estimated_usd\":0.0345},\"updated_at\":\"2026-03-31T20:00:00Z\"}}"}],"projects":[]}}`),
+		loadRepoMetadata: core.ArtifactMetadata{
+			ArtifactRef:      core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
+			CurrentSnapshot:  1,
+			IngestSnapshot:   1,
+			EnrichmentMode:   core.EnrichmentModeFull,
+			SummaryAvailable: true,
+			EnrichmentStatus: core.EnrichmentStatusComplete,
+		},
+		loadRepoMetadataOK: true,
+	}
 	server := newTestMCPServer(storage)
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{

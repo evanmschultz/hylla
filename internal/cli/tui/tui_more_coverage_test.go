@@ -1971,6 +1971,9 @@ func TestChatScreen_ManageChatsIncludesCreateActions(t *testing.T) {
 	var foundGraphCustom bool
 	var foundGuide bool
 	for _, option := range modal.options {
+		if option.Value == "manage:chat:new:graph-explorer" && option.Label != "Open graph explorer" {
+			t.Fatalf("explorer label = %q, want open graph explorer", option.Label)
+		}
 		switch option.Value {
 		case "manage:chat:new:graph-explorer":
 			foundExplorer = true

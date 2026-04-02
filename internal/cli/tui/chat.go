@@ -306,6 +306,19 @@ func (s *chatStore) sessionByID(id string) *chatSession {
 	return nil
 }
 
+// sessionByKind returns the first session matching the requested workspace kind.
+func (s *chatStore) sessionByKind(kind chatKind) *chatSession {
+	if s == nil {
+		return nil
+	}
+	for _, session := range s.sessions {
+		if session != nil && session.Kind == kind {
+			return session
+		}
+	}
+	return nil
+}
+
 // chatListItem models a chat sidebar entry.
 type chatListItem struct {
 	id    string
@@ -941,7 +954,7 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		}
 		return openModalCmd(c.newExplorerActionsModal(session)), true
 	case "]":
-		if c.focus != chatFocusExplorerList {
+		if c.focus != chatFocusExplorerList && c.focus != chatFocusExplorerDetail {
 			return nil, false
 		}
 		item, ok := session.Explorer.selectedNode()
@@ -950,7 +963,7 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		}
 		return tea.Batch(c.spinner.Tick, c.requestExplorerNav(session, item)), true
 	case "[":
-		if c.focus != chatFocusExplorerList {
+		if c.focus != chatFocusExplorerList && c.focus != chatFocusExplorerDetail {
 			return nil, false
 		}
 		if !session.Explorer.stepBackListMode() {
@@ -3245,7 +3258,7 @@ func (c *chatScreen) newManageRootModal() *modal {
 // newManageChatsModal builds chat-specific management actions.
 func (c *chatScreen) newManageChatsModal() *modal {
 	options := []modalOption{
-		{Label: "Create session: Graph explorer", Value: "manage:chat:new:graph-explorer"},
+		{Label: "Open graph explorer", Value: "manage:chat:new:graph-explorer"},
 		{Label: "Create chat: Graph (defaults)", Value: "manage:chat:new:graph-default"},
 		{Label: "Create chat: Graph (custom)", Value: "manage:chat:new:graph-custom"},
 		{Label: "Create chat: Getting started", Value: "manage:chat:new:getting-started"},

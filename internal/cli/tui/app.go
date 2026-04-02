@@ -33,7 +33,7 @@ const (
 )
 
 const (
-	// homeChoiceNewGraphExplorer starts one graph explorer session using graph defaults.
+	// homeChoiceNewGraphExplorer opens the singleton graph explorer session.
 	homeChoiceNewGraphExplorer = "home:new-graph-explorer"
 	// homeChoiceNewGraphDefault starts one graph chat using config/runtime defaults.
 	homeChoiceNewGraphDefault = "home:new-graph-default"
@@ -625,7 +625,7 @@ func (a *App) handleHomeMenuChoice(msg modalResultMsg) (tea.Model, tea.Cmd) {
 	}
 	switch strings.TrimSpace(msg.Choice) {
 	case homeChoiceNewGraphExplorer:
-		if err := a.createDefaultChat(chatKindGraphExplorer); err != nil {
+		if err := a.openGraphExplorer(); err != nil {
 			return a, openModalCmd(newErrorModal("Unable to start graph explorer", []string{err.Error()}, "home-graph-explorer"))
 		}
 		return a, a.ensureWorkspaceVisibleCmd()
@@ -812,6 +812,16 @@ func (a *App) createDefaultChat(kind chatKind) error {
 		return fmt.Errorf("chat service is unavailable")
 	}
 	if kind == chatKindGraphExplorer {
+		if existing := a.store.sessionByKind(chatKindGraphExplorer); existing != nil {
+			a.store.setActiveByID(existing.ID)
+			if workspace, ok := a.chatScreenFromScreen(); ok {
+				workspace.syncLists()
+				workspace.ensureViewport()
+				workspace.activateConversation()
+				workspace.setFocus(chatFocusExplorerList)
+			}
+			return nil
+		}
 		options, err := a.service.GraphList(a.ctx)
 		if err != nil {
 			return err
@@ -869,7 +879,7 @@ func (a *App) createDefaultChat(kind chatKind) error {
 			workspace.syncLists()
 			workspace.ensureViewport()
 			workspace.activateConversation()
-			workspace.setFocus(chatFocusInput)
+			workspace.setFocus(chatFocusExplorerList)
 		}
 		return nil
 	}
@@ -907,6 +917,22 @@ func (a *App) createDefaultChat(kind chatKind) error {
 		workspace.activateConversation()
 		workspace.setFocus(chatFocusInput)
 	}
+	return nil
+}
+
+// openGraphExplorer opens the singleton graph explorer and focuses its list pane.
+func (a *App) openGraphExplorer() error {
+	if err := a.createDefaultChat(chatKindGraphExplorer); err != nil {
+		return err
+	}
+	workspace, ok := a.chatScreenFromScreen()
+	if !ok || workspace == nil {
+		return nil
+	}
+	workspace.activateConversation()
+	workspace.setFocus(chatFocusExplorerList)
+	workspace.syncLists()
+	workspace.ensureViewport()
 	return nil
 }
 
@@ -998,7 +1024,7 @@ func (a *App) stopAllMCP() {
 // newHomeMenuModal builds the global home/command modal.
 func newHomeMenuModal(showStartupToggle bool) *modal {
 	options := []modalOption{
-		{Label: "New graph explorer", Value: homeChoiceNewGraphExplorer},
+		{Label: "Open graph explorer", Value: homeChoiceNewGraphExplorer},
 		{Label: "New graph chat (defaults)", Value: homeChoiceNewGraphDefault},
 		{Label: "New graph chat (custom)", Value: homeChoiceNewGraphCustom},
 		{Label: "New getting started chat", Value: homeChoiceNewGettingStarted},

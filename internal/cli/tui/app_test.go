@@ -228,6 +228,48 @@ func TestAppUpdate_CreateWorkspaceExplorer(t *testing.T) {
 	if len(session.Explorer.artifacts) != 1 {
 		t.Fatalf("expected explorer artifacts to be preloaded")
 	}
+	screen, ok := app.screen.(*chatScreen)
+	if !ok {
+		t.Fatalf("expected workspace screen active")
+	}
+	if screen.focus != chatFocusExplorerList {
+		t.Fatalf("focus = %v, want explorer list", screen.focus)
+	}
+}
+
+// TestAppUpdate_CreateWorkspaceExplorer_ReusesExisting verifies graph explorer stays singleton across repeated open requests.
+func TestAppUpdate_CreateWorkspaceExplorer_ReusesExisting(t *testing.T) {
+	t.Parallel()
+	service := newStubServiceForTUI(t)
+	service.graphListFn = func() ([]GraphOption, error) {
+		return []GraphOption{{Name: "local", Label: "local"}}, nil
+	}
+	service.artifactListFn = func(req ArtifactListRequest) (ArtifactListResponse, error) {
+		return ArtifactListResponse{
+			GraphRefs: req.GraphRefs,
+			Artifacts: []ArtifactListItem{{GraphRef: "local", ArtifactRef: "github.com/acme/project", Branch: "main"}},
+		}, nil
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.modal = nil
+	_, cmd := app.Update(createWorkspaceChatMsg{Kind: chatKindGraphExplorer, Custom: false})
+	runAppCmd(t, app, cmd, 0)
+	first := app.store.activeSession()
+	if first == nil {
+		t.Fatalf("expected explorer session")
+	}
+	_, cmd = app.Update(createWorkspaceChatMsg{Kind: chatKindGraphExplorer, Custom: false})
+	runAppCmd(t, app, cmd, 0)
+	if app.store.count() != 1 {
+		t.Fatalf("session count = %d, want 1 explorer session", app.store.count())
+	}
+	second := app.store.activeSession()
+	if second == nil || second.ID != first.ID {
+		t.Fatalf("expected explorer session %q to be reused, got %#v", first.ID, second)
+	}
 }
 
 // TestAppQuitStopsMCP verifies quit stops running MCP servers.
