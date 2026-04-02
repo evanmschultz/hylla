@@ -623,7 +623,9 @@ type explorerResponseMsg struct {
 	NodeFullFocusDetail bool
 	Refs                RefsFindResponse
 	Nav                 GraphNavResponse
-	Structure           GraphNavResponse
+	// NavContext records the source row that triggered graph traversal.
+	NavContext graphExplorerNodeItem
+	Structure  GraphNavResponse
 	// StructureDirection records inbound or outbound structural traversal.
 	StructureDirection string
 	// StructureContext records the source row that triggered the structural browse request.
@@ -713,8 +715,10 @@ func (c *chatScreen) SetSize(width, height int) {
 	c.sidebarW = clampSidebarWidth(width)
 	c.resizeLists()
 	c.textarea.SetWidth(c.chatInnerWidth())
-	c.resizeLogsFilterInput()
-	c.resizeLogViewport()
+	if c.view == workspaceViewProcessLogs {
+		c.resizeLogsFilterInput()
+		c.resizeLogViewport()
+	}
 	c.ensureViewport()
 }
 
@@ -842,7 +846,9 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			return c, cmd
 		}
 	case logTickMsg:
-		c.syncProcessList()
+		if c.view == workspaceViewProcessLogs || c.focus == chatFocusProcesses {
+			c.syncProcessList()
+		}
 		if c.view == workspaceViewProcessLogs {
 			c.refreshActiveProcess()
 		}
@@ -954,6 +960,29 @@ func selectedExplorerNodeKey(session *chatSession) string {
 		return ""
 	}
 	return item.cacheKey()
+}
+
+// currentExplorerGraphTarget returns the anchored graph root when graph mode is active, otherwise the selected node.
+func currentExplorerGraphTarget(session *chatSession) (graphExplorerNodeItem, bool) {
+	if session == nil || session.Explorer == nil {
+		return graphExplorerNodeItem{}, false
+	}
+	if item, ok := session.Explorer.graphRootNode(); ok {
+		return item, true
+	}
+	return session.Explorer.selectedNode()
+}
+
+// explorerGraphEdgeForNode chooses the default dependency edge for one node type.
+func explorerGraphEdgeForNode(item graphExplorerNodeItem) string {
+	switch strings.TrimSpace(defaultExplorerValue(item.nodeType, item.blockKind)) {
+	case "package":
+		return "code.depends_on_package"
+	case "project":
+		return ""
+	default:
+		return "code.depends_on"
+	}
 }
 
 // maybeRequestSelectedExplorerNodeDetail loads full detail for the currently selected explorer node when needed.
@@ -1160,7 +1189,7 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		if c.focus != chatFocusExplorerList && c.focus != chatFocusExplorerDetail && c.focus != chatFocusInput {
 			return nil, false
 		}
-		item, ok := session.Explorer.selectedNode()
+		item, ok := currentExplorerGraphTarget(session)
 		if !ok {
 			return nil, false
 		}
@@ -1169,7 +1198,11 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		} else {
 			session.Explorer.navDirection = "outbound"
 		}
-		session.Explorer.navEdge = "code.depends_on"
+		edge := explorerGraphEdgeForNode(item)
+		if edge == "" {
+			return nil, false
+		}
+		session.Explorer.navEdge = edge
 		return tea.Batch(c.spinner.Tick, c.requestExplorerNav(session, item)), true
 	default:
 		if c.focus == chatFocusExplorerList {
@@ -4067,7 +4100,7 @@ func (c *chatScreen) beginExplorerRequest(session *chatSession, label string) {
 	} else {
 		c.logInfo("tui explorer request started", "session_id", session.ID, "label", strings.TrimSpace(label))
 	}
-	c.syncLists()
+	c.syncChatList()
 }
 
 // handleExplorerResponse applies one typed explorer response to the active session.
@@ -4096,7 +4129,7 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 	session.PendingTrace = nil
 	session.PendingStreamed = false
 	session.PendingProgressLive = false
-	c.syncLists()
+	c.syncChatList()
 	if msg.Err != nil {
 		c.logError("tui explorer request failed", "session_id", msg.SessionID, "kind", string(msg.Kind), "err", msg.Err)
 		return openModalCmd(newErrorModal("Explorer request failed", []string{msg.Err.Error()}, "explorer-request"))
@@ -4145,9 +4178,28 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 			return cmd
 		}
 	case explorerResponseNav:
-		session.Explorer.enterGraphNavigation(msg.Nav)
+		root := msg.NavContext
+		if strings.TrimSpace(root.id) == "" {
+			root = graphExplorerNodeItem{
+				graphRef:    strings.TrimSpace(msg.Nav.GraphRef),
+				id:          strings.TrimSpace(msg.Nav.NodeID),
+				artifactRef: strings.TrimSpace(msg.Nav.ArtifactRef),
+				branch:      strings.TrimSpace(msg.Nav.Branch),
+			}
+		}
+		session.Explorer.enterGraphNavigation(msg.Nav, root)
 		c.setFocus(chatFocusExplorerList)
-		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "node_id", strings.TrimSpace(msg.Nav.NodeID), "result_count", len(msg.Nav.Results), "depth", msg.Nav.Depth)
+		c.logInfo(
+			"tui explorer request completed",
+			"session_id", msg.SessionID,
+			"kind", string(msg.Kind),
+			"node_id", strings.TrimSpace(msg.Nav.NodeID),
+			"result_count_raw", len(msg.Nav.Results),
+			"result_count_frontier", len(session.Explorer.navigationFrontier()),
+			"depth", msg.Nav.Depth,
+			"edge", strings.TrimSpace(msg.Nav.Edge),
+			"direction", strings.TrimSpace(msg.Nav.Direction),
+		)
 		if cmd := c.maybeRequestSelectedExplorerNodeDetail(session); cmd != nil {
 			c.syncComposerForSession(session)
 			c.ensureViewportForSession(session)
@@ -4313,7 +4365,14 @@ func (c *chatScreen) requestExplorerNav(session *chatSession, item graphExplorer
 	requestID := session.ExplorerPendingRequestID
 	return func() tea.Msg {
 		response, err := c.service.GraphNav(context.Background(), req)
-		return explorerResponseMsg{SessionID: session.ID, RequestID: requestID, Kind: explorerResponseNav, Nav: response, Err: err}
+		return explorerResponseMsg{
+			SessionID:  session.ID,
+			RequestID:  requestID,
+			Kind:       explorerResponseNav,
+			Nav:        response,
+			NavContext: item,
+			Err:        err,
+		}
 	}
 }
 
@@ -4956,6 +5015,10 @@ func (c *chatScreen) logExplorerLayout(reason string, session *chatSession, rend
 	selectionKind := "none"
 	selectionID := ""
 	selectionTitle := ""
+	graphRootID := ""
+	if root, ok := explorer.graphRootNode(); ok {
+		graphRootID = strings.TrimSpace(root.id)
+	}
 	if item, ok := explorer.selectedNode(); ok {
 		selectionKind = "node"
 		selectionID = strings.TrimSpace(item.id)
@@ -5022,6 +5085,12 @@ func (c *chatScreen) logExplorerLayout(reason string, session *chatSession, rend
 		"detail_at_top", explorer.detail.AtTop(),
 		"detail_at_bottom", explorer.detail.AtBottom(),
 		"pending", session.Pending,
+		"graph_mode", explorer.inGraphMode(),
+		"graph_root_id", graphRootID,
+		"graph_edge", strings.TrimSpace(explorer.navEdge),
+		"graph_direction", strings.TrimSpace(explorer.navDirection),
+		"graph_frontier_count_raw", len(explorerNavigationResults(explorer.navigation)),
+		"graph_frontier_count_filtered", len(explorer.navigationFrontier()),
 		"structure_history_depth", len(explorer.structureHistory),
 		"rendered_width", renderedWidth,
 		"rendered_height", renderedHeight,
@@ -5063,6 +5132,14 @@ func (c *chatScreen) logExplorerLayout(reason string, session *chatSession, rend
 func chatPaneFrameSize() (int, int) {
 	style := paneFrameStyle(false)
 	return style.GetHorizontalFrameSize(), style.GetVerticalFrameSize()
+}
+
+// explorerNavigationResults returns the raw graph-nav rows when available.
+func explorerNavigationResults(response *GraphNavResponse) []GraphNavItem {
+	if response == nil {
+		return nil
+	}
+	return response.Results
 }
 
 func (c *chatScreen) closeActive() {

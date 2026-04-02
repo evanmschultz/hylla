@@ -185,7 +185,7 @@ type graphExplorerState struct {
 	structureExitMode graphExplorerListMode
 	structureHistory  []graphExplorerStructureLevel
 	graphEntry        *graphExplorerListSnapshot
-	graphHistory      []graphExplorerNavigationLevel
+	graphRoot         *graphExplorerNodeItem
 	detailTitle       string
 	detailText        string
 	detailRaw         string
@@ -205,12 +205,6 @@ type graphExplorerStructureLevel struct {
 // graphExplorerListSnapshot stores one prior explorer dataset and cursor target.
 type graphExplorerListSnapshot struct {
 	mode         graphExplorerListMode
-	selectionKey string
-}
-
-// graphExplorerNavigationLevel stores one prior graph frontier while graph mode remains active.
-type graphExplorerNavigationLevel struct {
-	response     GraphNavResponse
 	selectionKey string
 }
 
@@ -1137,10 +1131,7 @@ func (e *graphExplorerState) setReferences(response RefsFindResponse) {
 	e.references = &response
 	e.listMode = graphExplorerListReferences
 	e.rebuildList()
-	e.detailTitle = "References"
-	e.detailText = renderExplorerReferencesSummary(response)
-	e.detailRaw = prettyExplorerJSON(response.Response)
-	e.refreshDetailViewport(true)
+	e.refreshDetailFromSelection()
 }
 
 // setNavigation stores graph.nav rows and switches the explorer list into navigation mode.
@@ -1151,10 +1142,7 @@ func (e *graphExplorerState) setNavigation(response GraphNavResponse) {
 	e.navigation = &response
 	e.listMode = graphExplorerListNavigation
 	e.rebuildList()
-	e.detailTitle = "Traversal"
-	e.detailText = renderExplorerNavigationSummary(response)
-	e.detailRaw = prettyExplorerJSON(response.Response)
-	e.refreshDetailViewport(true)
+	e.refreshDetailFromSelection()
 }
 
 // setOverview stores the latest artifact overview document for the inspector.
@@ -1235,36 +1223,23 @@ func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, d
 }
 
 // enterGraphNavigation promotes one graph.nav response into explicit graph-browse mode.
-func (e *graphExplorerState) enterGraphNavigation(response GraphNavResponse) {
+func (e *graphExplorerState) enterGraphNavigation(response GraphNavResponse, root graphExplorerNodeItem) {
 	if e == nil {
 		return
 	}
 	if !e.inGraphMode() {
 		snapshot := e.currentListSnapshot()
 		e.graphEntry = &snapshot
-	} else if e.listMode == graphExplorerListNavigation && e.navigation != nil {
-		e.graphHistory = append(e.graphHistory, graphExplorerNavigationLevel{
-			response:     *e.navigation,
-			selectionKey: e.currentListSnapshot().selectionKey,
-		})
 	}
+	rootCopy := root
+	e.graphRoot = &rootCopy
 	e.setNavigation(response)
 }
 
-// stepBackGraphMode restores the prior graph frontier or returns to the pre-graph dataset.
+// stepBackGraphMode restores the pre-graph dataset.
 func (e *graphExplorerState) stepBackGraphMode() bool {
 	if e == nil || !e.inGraphMode() {
 		return false
-	}
-	if len(e.graphHistory) > 0 {
-		level := e.graphHistory[len(e.graphHistory)-1]
-		e.graphHistory = e.graphHistory[:len(e.graphHistory)-1]
-		e.navigation = &level.response
-		e.listMode = graphExplorerListNavigation
-		e.rebuildList()
-		e.restoreSelection(level.selectionKey)
-		e.refreshDetailFromSelection()
-		return true
 	}
 	snapshot := *e.graphEntry
 	e.clearGraphMode()
@@ -1358,7 +1333,7 @@ func (e *graphExplorerState) rebuildList() {
 			e.list.Title = "Traversal"
 		}
 		if e.navigation != nil {
-			for _, item := range e.navigation.Results {
+			for _, item := range e.navigationFrontier() {
 				items = append(items, graphExplorerNodeItem{
 					graphRef:    strings.TrimSpace(e.navigation.GraphRef),
 					id:          strings.TrimSpace(item.ID),
@@ -1406,8 +1381,8 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			e.detailRaw = prettyExplorerJSON(full.Response)
 			break
 		}
-		e.detailTitle = "Explorer detail"
-		e.detailText = renderExplorerNodeSummary(item, e.pinActive, e.artifactPinLabel())
+		e.detailTitle = "Node detail"
+		e.detailText = renderExplorerNodePendingSummary(item, e.pinActive, e.artifactPinLabel())
 		e.detailRaw = prettyExplorerValue(explorerSelectedNodeRaw(item))
 	case graphExplorerListSearch:
 		item, ok := e.list.SelectedItem().(graphExplorerNodeItem)
@@ -1424,8 +1399,8 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			e.detailRaw = prettyExplorerJSON(full.Response)
 			break
 		}
-		e.detailTitle = "Search detail"
-		e.detailText = renderExplorerNodeSummary(item, e.pinActive, e.artifactPinLabel())
+		e.detailTitle = "Node detail"
+		e.detailText = renderExplorerNodePendingSummary(item, e.pinActive, e.artifactPinLabel())
 		e.detailRaw = prettyExplorerValue(explorerSelectedNodeRaw(item))
 	case graphExplorerListReferences:
 		item, ok := e.list.SelectedItem().(graphExplorerNodeItem)
@@ -1442,15 +1417,20 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			e.detailRaw = prettyExplorerJSON(full.Response)
 			break
 		}
-		e.detailTitle = "Reference detail"
-		e.detailText = renderExplorerNodeSummary(item, e.pinActive, e.artifactPinLabel())
+		e.detailTitle = "Node detail"
+		e.detailText = renderExplorerNodePendingSummary(item, e.pinActive, e.artifactPinLabel())
 		e.detailRaw = prettyExplorerValue(explorerSelectedNodeRaw(item))
 	case graphExplorerListNavigation:
 		item, ok := e.list.SelectedItem().(graphExplorerNodeItem)
 		if !ok {
 			e.detailTitle = "Traversal"
-			e.detailText = "## Traversal\n\nRun a traversal to inspect connected graph nodes."
-			e.detailRaw = ""
+			if e.navigation != nil {
+				e.detailText = renderExplorerNavigationEmptyState(*e.navigation)
+				e.detailRaw = prettyExplorerJSON(e.navigation.Response)
+			} else {
+				e.detailText = "## Traversal\n\nRun a traversal to inspect connected graph nodes."
+				e.detailRaw = ""
+			}
 			e.refreshDetailViewport(true)
 			return
 		}
@@ -1460,8 +1440,8 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			e.detailRaw = prettyExplorerJSON(full.Response)
 			break
 		}
-		e.detailTitle = "Traversal detail"
-		e.detailText = renderExplorerNodeSummary(item, e.pinActive, e.artifactPinLabel())
+		e.detailTitle = "Node detail"
+		e.detailText = renderExplorerNodePendingSummary(item, e.pinActive, e.artifactPinLabel())
 		e.detailRaw = prettyExplorerValue(explorerSelectedNodeRaw(item))
 	default:
 		item, ok := e.list.SelectedItem().(graphExplorerArtifactItem)
@@ -1477,6 +1457,22 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 		e.detailRaw = ""
 	}
 	e.refreshDetailViewport(true)
+}
+
+// navigationFrontier returns graph.nav results with the traversal root removed.
+func (e *graphExplorerState) navigationFrontier() []GraphNavItem {
+	if e == nil || e.navigation == nil {
+		return nil
+	}
+	frontier := make([]GraphNavItem, 0, len(e.navigation.Results))
+	rootID := strings.TrimSpace(e.navigation.NodeID)
+	for _, item := range e.navigation.Results {
+		if strings.TrimSpace(item.ID) == rootID {
+			continue
+		}
+		frontier = append(frontier, item)
+	}
+	return frontier
 }
 
 // refreshDetailViewport updates the rendered inspector viewport from the active detail buffers.
@@ -1550,6 +1546,14 @@ func (e *graphExplorerState) selectedNode() (graphExplorerNodeItem, bool) {
 	return item, true
 }
 
+// graphRootNode returns the anchored graph root while graph mode remains active.
+func (e *graphExplorerState) graphRootNode() (graphExplorerNodeItem, bool) {
+	if e == nil || e.graphRoot == nil {
+		return graphExplorerNodeItem{}, false
+	}
+	return *e.graphRoot, true
+}
+
 // inGraphMode reports whether the explorer is currently browsing an explicit graph frontier.
 func (e *graphExplorerState) inGraphMode() bool {
 	return e != nil && e.graphEntry != nil
@@ -1561,7 +1565,7 @@ func (e *graphExplorerState) clearGraphMode() {
 		return
 	}
 	e.graphEntry = nil
-	e.graphHistory = nil
+	e.graphRoot = nil
 }
 
 // currentListSnapshot captures the active dataset and selected row identity.
@@ -1912,10 +1916,12 @@ func renderExplorerArtifactSummary(item ArtifactListItem, pinActive bool, pinLab
 	return strings.Join(lines, "\n")
 }
 
-// renderExplorerNodeSummary builds markdown inspector content for one list-selected node row.
-func renderExplorerNodeSummary(item graphExplorerNodeItem, pinActive bool, pinLabel string) string {
+// renderExplorerNodePendingSummary renders the temporary inspector state while node.full is loading.
+func renderExplorerNodePendingSummary(item graphExplorerNodeItem, pinActive bool, pinLabel string) string {
 	lines := []string{
-		"## Selected node",
+		"## Node detail",
+		"",
+		"_Loading full node detail..._",
 		"",
 		explorerMarkdownBullet("Graph", defaultExplorerValue(item.graphRef, "<none>")),
 		explorerMarkdownBullet("Artifact", defaultExplorerValue(item.artifactRef, "<none>")),
@@ -1936,46 +1942,24 @@ func renderExplorerNodeSummary(item graphExplorerNodeItem, pinActive bool, pinLa
 	return strings.Join(lines, "\n")
 }
 
-// renderExplorerReferencesSummary builds markdown inspector content for refs.find responses.
-func renderExplorerReferencesSummary(response RefsFindResponse) string {
-	lines := []string{
-		"## References",
-		"",
-		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
-		explorerMarkdownBullet("Artifact", defaultExplorerValue(response.ArtifactRef, "<none>")),
-		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
-		explorerMarkdownBullet("Root node", defaultExplorerValue(response.NodeID, "<none>")),
-		explorerMarkdownBullet("Unique rows", fmt.Sprintf("%d", response.Dedupe.Unique)),
-		explorerMarkdownBullet("Duplicates removed", fmt.Sprintf("%d", response.Dedupe.Duplicates)),
-	}
-	if response.Root != nil {
-		lines = append(lines, explorerMarkdownBullet("Root file", defaultExplorerValue(response.Root.FilePath, "<none>")))
-	}
-	if table := explorerNodeTableMarkdown("Connected nodes", response.Results); table != "" {
-		lines = append(lines, "", table)
-	}
-	return strings.Join(lines, "\n")
-}
-
-// renderExplorerNavigationSummary builds markdown inspector content for graph.nav responses.
-func renderExplorerNavigationSummary(response GraphNavResponse) string {
+// renderExplorerNavigationEmptyState builds markdown for an empty filtered graph frontier.
+func renderExplorerNavigationEmptyState(response GraphNavResponse) string {
 	lines := []string{
 		"## Traversal",
 		"",
+		fmt.Sprintf(
+			"No %s `%s` neighbors were found for the selected root after filtering out the root node itself.",
+			defaultExplorerValue(strings.TrimSpace(response.Direction), "outbound"),
+			defaultExplorerValue(strings.TrimSpace(response.Edge), "code.depends_on"),
+		),
+		"",
 		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
 		explorerMarkdownBullet("Artifact", defaultExplorerValue(response.ArtifactRef, "<none>")),
 		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
 		explorerMarkdownBullet("Root node", defaultExplorerValue(response.NodeID, "<none>")),
-		explorerMarkdownBullet("Edge", defaultExplorerValue(response.Edge, "<none>")),
-		explorerMarkdownBullet("Direction", defaultExplorerValue(response.Direction, "outbound")),
 		explorerMarkdownBullet("Traversal scope", defaultExplorerValue(response.TraversalScope, "artifact")),
 		explorerMarkdownBullet("Depth", fmt.Sprintf("%d", response.Depth)),
 		explorerMarkdownBullet("Limit", fmt.Sprintf("%d", response.Limit)),
-		explorerMarkdownBullet("Unique rows", fmt.Sprintf("%d", response.Dedupe.Unique)),
-		explorerMarkdownBullet("Duplicates removed", fmt.Sprintf("%d", response.Dedupe.Duplicates)),
-	}
-	if table := explorerGraphNavTableMarkdown("Frontier", response.Results); table != "" {
-		lines = append(lines, "", table)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -2330,52 +2314,6 @@ func explorerOverviewTableMarkdown(title string, rows []map[string]any) string {
 		"### " + strings.TrimSpace(title),
 		"",
 		explorerMarkdownTable([]string{"Path", "Kind", "Preview"}, tableRows),
-	}, "\n")
-}
-
-// explorerNodeTableMarkdown renders one refs.find table section.
-func explorerNodeTableMarkdown(title string, rows []ReferenceItem) string {
-	if len(rows) == 0 {
-		return ""
-	}
-	tableRows := make([][]string, 0, min(len(rows), 8))
-	for idx, row := range rows {
-		if idx >= 8 {
-			break
-		}
-		tableRows = append(tableRows, []string{
-			defaultExplorerValue(row.FilePath, row.ID),
-			defaultExplorerValue(row.BlockKind, "<node>"),
-			defaultExplorerValue(row.ArtifactRef, "<artifact>"),
-		})
-	}
-	return strings.Join([]string{
-		"### " + strings.TrimSpace(title),
-		"",
-		explorerMarkdownTable([]string{"Node", "Kind", "Artifact"}, tableRows),
-	}, "\n")
-}
-
-// explorerGraphNavTableMarkdown renders one graph.nav frontier table section.
-func explorerGraphNavTableMarkdown(title string, rows []GraphNavItem) string {
-	if len(rows) == 0 {
-		return ""
-	}
-	tableRows := make([][]string, 0, min(len(rows), 8))
-	for idx, row := range rows {
-		if idx >= 8 {
-			break
-		}
-		tableRows = append(tableRows, []string{
-			defaultExplorerValue(row.FilePath, row.ID),
-			defaultExplorerValue(row.BlockKind, "<node>"),
-			defaultExplorerValue(row.ArtifactRef, "<artifact>"),
-		})
-	}
-	return strings.Join([]string{
-		"### " + strings.TrimSpace(title),
-		"",
-		explorerMarkdownTable([]string{"Node", "Kind", "Artifact"}, tableRows),
 	}, "\n")
 }
 

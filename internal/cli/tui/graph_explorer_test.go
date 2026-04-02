@@ -687,8 +687,12 @@ func TestChatScreen_HandleExplorerKey_GraphTraverseAndEscReturn(t *testing.T) {
 
 	service := newStubServiceForTUI(t)
 	directions := []string{}
+	nodeIDs := []string{}
+	edges := []string{}
 	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
 		directions = append(directions, req.Direction)
+		nodeIDs = append(nodeIDs, req.NodeID)
+		edges = append(edges, req.Edge)
 		return GraphNavResponse{
 			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
 			ArtifactRef:    req.Scope.ArtifactRef,
@@ -699,14 +703,23 @@ func TestChatScreen_HandleExplorerKey_GraphTraverseAndEscReturn(t *testing.T) {
 			TraversalScope: req.TraversalScope,
 			Depth:          req.Depth,
 			Limit:          req.Limit,
-			Results: []GraphNavItem{{
-				ID:          "github.com/acme/project/domain/Authz",
-				ArtifactRef: req.Scope.ArtifactRef,
-				Branch:      req.Scope.Branch,
-				ParentID:    req.NodeID,
-				FilePath:    "domain/authz.go",
-				BlockKind:   "function",
-			}},
+			Results: []GraphNavItem{
+				{
+					ID:          req.NodeID,
+					ArtifactRef: req.Scope.ArtifactRef,
+					Branch:      req.Scope.Branch,
+					FilePath:    "app/root.go",
+					BlockKind:   "package",
+				},
+				{
+					ID:          "github.com/acme/project/domain/Authz",
+					ArtifactRef: req.Scope.ArtifactRef,
+					Branch:      req.Scope.Branch,
+					ParentID:    req.NodeID,
+					FilePath:    "domain/authz.go",
+					BlockKind:   "function",
+				},
+			},
 		}, nil
 	}
 
@@ -757,6 +770,28 @@ func TestChatScreen_HandleExplorerKey_GraphTraverseAndEscReturn(t *testing.T) {
 	if got := slices.Clone(directions); len(got) != 1 || got[0] != "outbound" {
 		t.Fatalf("directions = %#v, want outbound request", got)
 	}
+	if got := slices.Clone(edges); len(got) != 1 || got[0] != "code.depends_on_package" {
+		t.Fatalf("edges = %#v, want package dependency traversal", got)
+	}
+	if len(explorer.list.Items()) != 1 {
+		t.Fatalf("graph frontier item count = %d, want 1 after filtering root", len(explorer.list.Items()))
+	}
+	if item, ok := explorer.selectedNode(); !ok || item.id != "github.com/acme/project/domain/Authz" {
+		t.Fatalf("selected graph frontier row = %#v, want dependency child", item)
+	}
+
+	_, cmd = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("{")})
+	if cmd == nil {
+		t.Fatalf("expected inbound graph command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if got := slices.Clone(directions); len(got) != 2 || got[0] != "outbound" || got[1] != "inbound" {
+		t.Fatalf("directions = %#v, want outbound then inbound", got)
+	}
+	if got := slices.Clone(nodeIDs); len(got) != 2 || got[0] != "github.com/acme/project/app" || got[1] != "github.com/acme/project/app" {
+		t.Fatalf("nodeIDs = %#v, want anchored root on both requests", got)
+	}
 
 	if _, handled := screen.HandleBack(); !handled {
 		t.Fatalf("expected esc/back handler to restore structural mode")
@@ -770,6 +805,47 @@ func TestChatScreen_HandleExplorerKey_GraphTraverseAndEscReturn(t *testing.T) {
 	item, ok := explorer.selectedNode()
 	if !ok || item.id != "github.com/acme/project/app" {
 		t.Fatalf("selected structural node after esc = %#v, want original package row", item)
+	}
+}
+
+// TestGraphExplorerEnterGraphNavigation_EmptyFrontierFiltersRoot verifies graph mode drops the root row and shows an explicit empty state when no neighbors remain.
+func TestGraphExplorerEnterGraphNavigation_EmptyFrontierFiltersRoot(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 24)
+	root := graphExplorerNodeItem{
+		graphRef:    "local",
+		id:          "github.com/acme/project/app",
+		artifactRef: "github.com/acme/project",
+		branch:      "main",
+		nodeType:    "package",
+		label:       "app",
+	}
+	explorer.enterGraphNavigation(GraphNavResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         root.id,
+		Edge:           "code.depends_on_package",
+		Direction:      "outbound",
+		TraversalScope: "artifact",
+		Depth:          2,
+		Limit:          5,
+		Results: []GraphNavItem{{
+			ID:          root.id,
+			ArtifactRef: "github.com/acme/project",
+			Branch:      "main",
+			FilePath:    "app/root.go",
+			BlockKind:   "package",
+		}},
+	}, root)
+
+	if len(explorer.list.Items()) != 0 {
+		t.Fatalf("graph frontier item count = %d, want 0 when only the root was returned", len(explorer.list.Items()))
+	}
+	if !strings.Contains(explorer.detailText, "No outbound `code.depends_on_package` neighbors") {
+		t.Fatalf("detailText = %q, want explicit empty frontier guidance", explorer.detailText)
 	}
 }
 

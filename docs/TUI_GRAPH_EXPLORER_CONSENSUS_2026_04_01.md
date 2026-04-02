@@ -9,6 +9,9 @@ Date: 2026-04-01
 - Structural `[` still behaves too much like a generic "back" action instead of a strict structural "up" action.
 - The default right-pane inspector still falls back to `Selected node` summary markdown instead of loading full node detail by default.
 - Full graph navigation exists in the service layer and action modal, but not as a first-class browser workflow.
+- Explicit graph mode currently stacks every `{` or `}` toggle into history, so `Esc` behaves like repeated back presses instead of leaving graph mode immediately.
+- Graph mode currently includes the root node in the rendered frontier, which makes inbound and outbound graph traversal look empty or misleading.
+- Graph traversal currently hardcodes `code.depends_on`, which is wrong for package rows that need `code.depends_on_package`.
 
 ## Confirmed Root Causes
 
@@ -28,6 +31,18 @@ Date: 2026-04-01
 
 - The right pane currently shows lightweight row summary markdown unless `node.full` was explicitly opened or already cached.
 - That makes the resting explorer view feel incomplete and inconsistent.
+
+### Graph Mode State Bug
+
+- The current graph mode stores a stack of prior graph frontiers while toggling between `{` and `}`.
+- That makes `Esc` unwind one synthetic direction toggle at a time instead of acting as a clean "leave graph mode" command.
+- The current implementation also renders the root node as part of the frontier because the backend includes it in `graph.nav` results and the explorer does not filter it out.
+
+### Graph Edge Selection Bug
+
+- Graph traversal currently uses `code.depends_on` for every selected row.
+- That works for block-level nodes, but not for package rows.
+- Package graph traversal should use `code.depends_on_package`.
 
 ## Consensus Fixes
 
@@ -79,7 +94,7 @@ Date: 2026-04-01
 
 - Full graph traversal should be a separate explicit mode anchored on the currently selected node.
 - Once graph mode is entered, the left pane becomes a graph frontier browser rather than a structural frontier browser.
-- Graph mode should have its own history stack.
+- Graph mode should be anchored on one root node, not driven by a toggle history stack.
 - The chrome must clearly show:
   - current mode
   - root node
@@ -87,6 +102,9 @@ Date: 2026-04-01
   - direction
   - scope
   - depth
+- `Esc` should leave graph mode immediately in one keypress and restore the structural position that was active before graph mode was entered.
+- The root node must be filtered out of the graph frontier rows shown in the list pane.
+- If there are no neighbors after filtering, the explorer should show an explicit empty-state message rather than re-listing the root node.
 
 ## Recommendation On Keys
 
@@ -109,6 +127,12 @@ Suggested graph keys:
 - `}`: open outbound graph frontier from the selected node
 - `{`: open inbound graph frontier from the selected node
 - `Esc`: leave graph mode and return to the current structural location
+
+Confirmed final key choice:
+
+- `[` and `]` stay structural-only
+- `{` and `}` are graph inbound and outbound
+- `Esc` always exits graph mode immediately
 
 Why this is the best tradeoff:
 
@@ -133,16 +157,8 @@ Why this is weaker:
 2. Do not push structural history when `code.contains` returns no children.
 3. Make structural `[` climb to parent scope, then artifact overview, then stop.
 4. Auto-request `node.full` on selection change and make full detail the default right-pane content.
-5. Add a first-class graph mode backed by existing `refs.find` and `graph.nav` service calls.
-6. Add explicit graph entry keys and graph-mode chrome/help text.
-7. Remove the remaining periodic process-log resize churn while explorer is active.
-
-## Open Decision
-
-The only major UX decision still open is the graph-mode entry key.
-
-Current recommendation:
-
-- keep `[` and `]` structural-only
-- use explicit graph keys for inbound and outbound traversal
-- return from graph mode to the structural position you came from
+5. Replace stacked graph history with one anchored graph root plus one stored structural return snapshot.
+6. Filter the root node out of graph frontiers and show explicit empty-state text when no neighbors remain.
+7. Infer graph edge type from the selected row, including `code.depends_on_package` for package nodes.
+8. Add explicit graph entry keys and graph-mode chrome/help text.
+9. Remove the remaining periodic process-log resize churn while explorer is active.
