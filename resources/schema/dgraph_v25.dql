@@ -87,6 +87,7 @@ task_created_at: datetime .
 task_updated_at: datetime .
 
 # Edges
+repo_project_snapshots: [uid] @reverse .
 code.contains: [uid] @reverse .
 code.depends_on: [uid] @reverse .
 code.depends_on_package: [uid] @reverse .

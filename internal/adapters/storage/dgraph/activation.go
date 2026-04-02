@@ -259,6 +259,10 @@ func (s *Storage) UpsertArtifactMetadata(ctx context.Context, metadata core.Arti
 	}
 	builder := &strings.Builder{}
 	deleteBuilder := &strings.Builder{}
+	projectSnapshotUIDs, err := s.lookupProjectSnapshotUIDs(ctx, metadata.ArtifactRef)
+	if err != nil {
+		return fmt.Errorf("lookup project snapshots: %w", err)
+	}
 	writeType(builder, subject, "artifact.Metadata")
 	writeArtifactIdentity(builder, subject, metadata.ArtifactRef)
 	writeString(builder, subject, "source_id", metadata.SourceID)
@@ -297,6 +301,12 @@ func (s *Storage) UpsertArtifactMetadata(ctx context.Context, metadata core.Arti
 	writeOptionalMetadataTime(builder, deleteBuilder, subject, "enrichment_started_at", metadata.EnrichmentStartedAt)
 	writeOptionalMetadataTime(builder, deleteBuilder, subject, "enrichment_ended_at", metadata.EnrichmentEndedAt)
 	writeOptionalMetadataString(builder, deleteBuilder, subject, "llm_cost_summary", metadata.LLMCostSummary)
+	writeDeletePredicateIfUID(deleteBuilder, subject, "repo_project_snapshots")
+	for _, uid := range projectSnapshotUIDs {
+		if object := uidSubject(uid); object != "" {
+			fmt.Fprintf(builder, "%s <repo_project_snapshots> %s .\n", subject, object)
+		}
+	}
 	deleteNQuads := strings.TrimSpace(deleteBuilder.String())
 	if deleteNQuads != "" && strings.HasPrefix(subject, "<") {
 		if err := client.DeleteNQuads(ctx, deleteNQuads); err != nil {
@@ -337,6 +347,42 @@ func writeDeletePredicateIfUID(builder *strings.Builder, subject string, predica
 		return
 	}
 	writeDeletePredicate(builder, subject, predicate)
+}
+
+// lookupProjectSnapshotUIDs returns all project node UIDs currently stored for one artifact lineage.
+func (s *Storage) lookupProjectSnapshotUIDs(ctx context.Context, artifactRef core.ArtifactRef) ([]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	client, err := s.getClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	filter := joinFilterClauses("type(code.Project)", artifactBranchFilter(artifactRef))
+	query := fmt.Sprintf(`{
+		q(func: eq(artifact_ref, %q)) @filter(%s) {
+			uid
+		}
+	}`, artifactRefValue(artifactRef), filter)
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("query project snapshots: %w", err)
+	}
+	var result struct {
+		Q []struct {
+			UID string `json:"uid"`
+		} `json:"q"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("decode project snapshots: %w", err)
+	}
+	uids := make([]string, 0, len(result.Q))
+	for _, row := range result.Q {
+		if uid := strings.TrimSpace(row.UID); uid != "" {
+			uids = append(uids, uid)
+		}
+	}
+	return uids, nil
 }
 
 // LoadArtifactIndex loads the activation index for an artifact_id when present.

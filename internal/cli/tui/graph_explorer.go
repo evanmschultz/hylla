@@ -198,6 +198,11 @@ type graphExplorerState struct {
 	detailRenderValue     string
 }
 
+const (
+	// explorerNodeTypeRepo identifies one repo-lineage root row in structural mode.
+	explorerNodeTypeRepo = "repo"
+)
+
 // graphExplorerStructureLevel stores one in-memory structural frontier so "[" can pop locally.
 type graphExplorerStructureLevel struct {
 	items []graphExplorerNodeItem
@@ -250,18 +255,20 @@ func (i graphExplorerArtifactItem) FilterValue() string {
 
 // graphExplorerNodeItem backs search, refs, and graph-nav list rows.
 type graphExplorerNodeItem struct {
-	graphRef    string
-	id          string
-	artifactRef string
-	branch      string
-	parentID    string
-	filePath    string
-	blockKind   string
-	nodeType    string
-	summary     string
-	docstring   string
-	label       string
-	sourceLabel string
+	graphRef     string
+	id           string
+	artifactRef  string
+	branch       string
+	parentID     string
+	filePath     string
+	blockKind    string
+	nodeType     string
+	versionStart int64
+	latestCommit string
+	summary      string
+	docstring    string
+	label        string
+	sourceLabel  string
 }
 
 // Title renders the primary node row label.
@@ -1169,9 +1176,9 @@ func (e *graphExplorerState) setOverview(response ArtifactOverviewResponse) {
 		e.rebuildList()
 		e.restorePreferredSelection()
 	}
-	e.detailTitle = "Artifact overview"
-	e.detailText = renderExplorerOverviewSummary(response)
-	e.detailRaw = prettyExplorerJSON(response.Response)
+	e.detailTitle = "Repository metadata"
+	e.detailText = renderExplorerMetadataSummary(&response)
+	e.detailRaw = prettyExplorerValue(explorerDataFirstMap(response.Response, "metadata"))
 	e.refreshDetailViewport(true)
 }
 
@@ -1225,6 +1232,35 @@ func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, d
 	e.rebuildList()
 	e.restorePreferredSelection()
 	e.refreshDetailFromSelection()
+}
+
+// descendRepoRoot promotes one repo lineage root into its project snapshot frontier.
+func (e *graphExplorerState) descendRepoRoot() bool {
+	if e == nil || e.overview == nil {
+		return false
+	}
+	item, ok := e.selectedNode()
+	if !ok || !e.metadataRowSelected(item) {
+		return false
+	}
+	items := explorerOverviewProjectSnapshotItems(*e.overview)
+	if len(items) == 0 {
+		e.detailTitle = "Repository metadata"
+		e.detailText = renderExplorerMetadataSummary(e.overview)
+		e.detailRaw = prettyExplorerValue(explorerDataFirstMap(e.overview.Response, "metadata"))
+		e.refreshDetailViewport(true)
+		return true
+	}
+	if e.listMode != graphExplorerListStructure {
+		return false
+	}
+	e.pushStructureLevel()
+	e.structureItems = items
+	e.structureLabel = explorerHumanArtifactLabel(e.structureRoot.ArtifactRef, e.structureRoot.Branch)
+	e.listMode = graphExplorerListStructure
+	e.rebuildList()
+	e.refreshDetailFromSelection()
+	return true
 }
 
 // enterGraphNavigation promotes one graph.nav response into explicit graph-browse mode.
@@ -1610,7 +1646,15 @@ func (e *graphExplorerState) restorePreferredSelection() {
 
 // metadataRowSelected reports whether the current list row is the synthetic repo metadata row.
 func (e *graphExplorerState) metadataRowSelected(item graphExplorerNodeItem) bool {
-	return e != nil && strings.TrimSpace(item.nodeType) == "metadata"
+	if e == nil {
+		return false
+	}
+	switch strings.TrimSpace(item.nodeType) {
+	case "metadata", explorerNodeTypeRepo:
+		return true
+	default:
+		return false
+	}
 }
 
 // currentListSnapshot captures the active dataset and selected row identity.
@@ -1704,12 +1748,24 @@ func explorerOverviewStructureItems(response ArtifactOverviewResponse) []graphEx
 			id:          strings.TrimSpace(firstNonEmptyExplorerString(explorerAnyString(metadata["artifact_ref"]), response.ArtifactRef)),
 			artifactRef: strings.TrimSpace(response.ArtifactRef),
 			branch:      strings.TrimSpace(response.Branch),
-			nodeType:    "metadata",
-			label:       "repo metadata",
-			sourceLabel: "metadata",
+			nodeType:    explorerNodeTypeRepo,
+			label:       explorerHumanArtifactLabel(response.ArtifactRef, response.Branch),
+			sourceLabel: "repo",
 		})
+		return items
 	}
-	rows := explorerDataMaps(response.Response, "projects")
+	return explorerOverviewProjectSnapshotItems(response)
+}
+
+// explorerOverviewProjectSnapshotItems converts overview project rows into one project snapshot frontier.
+func explorerOverviewProjectSnapshotItems(response ArtifactOverviewResponse) []graphExplorerNodeItem {
+	rows := explorerOverviewMetadataProjectSnapshots(response)
+	if len(rows) == 0 {
+		rows = explorerDataMaps(response.Response, "projects")
+	}
+	metadata := explorerDataFirstMap(response.Response, "metadata")
+	descriptorLabels := explorerSnapshotDescriptorLabels(metadata["snapshot_descriptors"])
+	currentSnapshot := explorerAnyInt(metadata["current_snapshot"])
 	nodeType := "project"
 	sourceLabel := "project"
 	if len(rows) == 0 {
@@ -1722,14 +1778,44 @@ func explorerOverviewStructureItems(response ArtifactOverviewResponse) []graphEx
 		nodeType = "block"
 		sourceLabel = "block"
 	}
-	items = append(items, explorerStructureItemsFromMaps(
-		rows,
-		strings.TrimSpace(response.GraphRef),
-		strings.TrimSpace(response.ArtifactRef),
-		strings.TrimSpace(response.Branch),
-		nodeType,
-		sourceLabel,
-	)...)
+	if nodeType != "project" {
+		return explorerStructureItemsFromMaps(
+			rows,
+			strings.TrimSpace(response.GraphRef),
+			strings.TrimSpace(response.ArtifactRef),
+			strings.TrimSpace(response.Branch),
+			nodeType,
+			sourceLabel,
+		)
+	}
+	items := make([]graphExplorerNodeItem, 0, len(rows))
+	for _, row := range rows {
+		rowID := strings.TrimSpace(explorerAnyString(row["id"]))
+		rowArtifactRef := firstNonEmptyExplorerString(strings.TrimSpace(explorerAnyString(row["artifact_ref"])), strings.TrimSpace(response.ArtifactRef))
+		rowBranch := firstNonEmptyExplorerString(strings.TrimSpace(explorerAnyString(row["branch"])), strings.TrimSpace(response.Branch))
+		if rowID == "" {
+			continue
+		}
+		item := graphExplorerNodeItem{
+			graphRef:     strings.TrimSpace(response.GraphRef),
+			id:           rowID,
+			artifactRef:  rowArtifactRef,
+			branch:       rowBranch,
+			blockKind:    strings.TrimSpace(explorerAnyString(row["block_kind"])),
+			nodeType:     "project",
+			versionStart: explorerAnyInt(row["version_start"]),
+			latestCommit: strings.TrimSpace(explorerAnyString(row["latest_commit"])),
+			summary:      strings.TrimSpace(explorerAnyString(row["summary"])),
+			docstring:    strings.TrimSpace(explorerAnyString(row["docstring"])),
+			sourceLabel:  explorerProjectSnapshotSourceLabel(explorerAnyInt(row["version_start"]), currentSnapshot),
+		}
+		if label := strings.TrimSpace(descriptorLabels[item.versionStart]); label != "" {
+			item.label = label
+		} else {
+			item.label = explorerProjectSnapshotLabel(item, item.versionStart)
+		}
+		items = append(items, item)
+	}
 	return items
 }
 
@@ -1768,18 +1854,20 @@ func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, arti
 		rowArtifactRef := firstNonEmptyExplorerString(strings.TrimSpace(explorerAnyString(row["artifact_ref"])), strings.TrimSpace(artifactRef))
 		rowBranch := firstNonEmptyExplorerString(strings.TrimSpace(explorerAnyString(row["branch"])), strings.TrimSpace(branch))
 		item := graphExplorerNodeItem{
-			graphRef:    strings.TrimSpace(graphRef),
-			id:          rowID,
-			artifactRef: rowArtifactRef,
-			branch:      rowBranch,
-			parentID:    strings.TrimSpace(explorerAnyString(row["parent_id"])),
-			filePath:    strings.TrimSpace(explorerAnyString(row["file_path"])),
-			blockKind:   strings.TrimSpace(explorerAnyString(row["block_kind"])),
-			nodeType:    explorerStructuralNodeType(defaultNodeType, explorerAnyString(row["block_kind"])),
-			summary:     strings.TrimSpace(explorerAnyString(row["summary"])),
-			docstring:   strings.TrimSpace(explorerAnyString(row["docstring"])),
-			label:       explorerNodeListLabel(rowID, rowArtifactRef, rowBranch),
-			sourceLabel: strings.TrimSpace(sourceLabel),
+			graphRef:     strings.TrimSpace(graphRef),
+			id:           rowID,
+			artifactRef:  rowArtifactRef,
+			branch:       rowBranch,
+			parentID:     strings.TrimSpace(explorerAnyString(row["parent_id"])),
+			filePath:     strings.TrimSpace(explorerAnyString(row["file_path"])),
+			blockKind:    strings.TrimSpace(explorerAnyString(row["block_kind"])),
+			nodeType:     explorerStructuralNodeType(defaultNodeType, explorerAnyString(row["block_kind"])),
+			versionStart: explorerAnyInt(row["version_start"]),
+			latestCommit: strings.TrimSpace(explorerAnyString(row["latest_commit"])),
+			summary:      strings.TrimSpace(explorerAnyString(row["summary"])),
+			docstring:    strings.TrimSpace(explorerAnyString(row["docstring"])),
+			label:        explorerNodeListLabel(rowID, rowArtifactRef, rowBranch),
+			sourceLabel:  strings.TrimSpace(sourceLabel),
 		}
 		if item.id == "" && item.filePath == "" {
 			continue
@@ -1791,7 +1879,7 @@ func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, arti
 
 // explorerNodeListLabel renders one structural browser row label relative to its artifact root.
 func explorerNodeListLabel(id string, artifactRef string, branch string) string {
-	id = strings.TrimSpace(id)
+	id = explorerTrimNodeNamespace(id)
 	if id == "" {
 		return ""
 	}
@@ -1814,7 +1902,7 @@ func explorerNodeListLabel(id string, artifactRef string, branch string) string 
 
 // explorerScopeDisplayLabel renders the human explorer scope label without the GitHub host prefix.
 func explorerScopeDisplayLabel(id string, artifactRef string, branch string) string {
-	id = strings.TrimSpace(id)
+	id = explorerTrimNodeNamespace(id)
 	if id == "" {
 		id = explorerArtifactRepoPath(artifactRef, branch)
 	}
@@ -1870,13 +1958,23 @@ func explorerHumanArtifactLabel(artifactRef string, branch string) string {
 
 // explorerTrimGitHubHost removes the redundant GitHub host prefix from explorer labels.
 func explorerTrimGitHubHost(value string) string {
+	value = explorerTrimNodeNamespace(value)
 	return strings.TrimPrefix(strings.TrimSpace(value), "github.com/")
+}
+
+// explorerTrimNodeNamespace removes synthetic explorer identity prefixes before display compaction.
+func explorerTrimNodeNamespace(value string) string {
+	value = strings.TrimSpace(value)
+	for _, prefix := range []string{"project:", "package:", "repo:", "metadata:"} {
+		value = strings.TrimPrefix(value, prefix)
+	}
+	return strings.TrimSpace(value)
 }
 
 // explorerStructuralNodeType prefers explicit structural types before falling back to block kind labels.
 func explorerStructuralNodeType(nodeType string, blockKind string) string {
 	switch strings.TrimSpace(nodeType) {
-	case "project", "package":
+	case explorerNodeTypeRepo, "project", "package":
 		return strings.TrimSpace(nodeType)
 	}
 	if kind := strings.TrimSpace(blockKind); kind != "" {
@@ -1893,6 +1991,8 @@ func explorerStructuralNodeType(nodeType string, blockKind string) string {
 // explorerStructuralChildNodeType infers the next structural child type from the current browse context.
 func explorerStructuralChildNodeType(item graphExplorerNodeItem) string {
 	switch strings.TrimSpace(item.nodeType) {
+	case explorerNodeTypeRepo:
+		return "project"
 	case "project":
 		return "package"
 	case "package":
@@ -2036,7 +2136,7 @@ func renderExplorerMetadataSummary(response *ArtifactOverviewResponse) string {
 		"## Repository metadata",
 		"",
 		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
-		explorerMarkdownBullet("Artifact", defaultExplorerValue(response.ArtifactRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(explorerHumanArtifactLabel(response.ArtifactRef, response.Branch), "<none>")),
 		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
 	}
 	rows := [][]string{
@@ -2058,6 +2158,9 @@ func renderExplorerMetadataSummary(response *ArtifactOverviewResponse) string {
 	if costTable := explorerCostSummaryMarkdown(metadata["llm_cost_summary"]); costTable != "" {
 		lines = append(lines, "", costTable)
 	}
+	if table := explorerMapTableMarkdown("Project snapshots", explorerAnyMaps(metadata["project_snapshots"])); table != "" {
+		lines = append(lines, "", table)
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -2069,47 +2172,6 @@ func graphNavigationLabel(direction string) string {
 	default:
 		return "Dependencies"
 	}
-}
-
-// renderExplorerOverviewSummary builds markdown inspector content for artifact overview responses.
-func renderExplorerOverviewSummary(response ArtifactOverviewResponse) string {
-	lines := []string{
-		"## Artifact overview",
-		"",
-		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
-		explorerMarkdownBullet("Artifact", defaultExplorerValue(response.ArtifactRef, "<none>")),
-		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
-		explorerMarkdownBullet("Limit", fmt.Sprintf("%d", response.Limit)),
-		explorerMarkdownBullet("Include summary", fmt.Sprintf("%t", response.IncludeSummary)),
-	}
-	if metadata := explorerDataFirstMap(response.Response, "metadata"); len(metadata) > 0 {
-		rows := [][]string{
-			{"snapshot", explorerAnyString(metadata["current_snapshot"])},
-			{"ingest snapshot", explorerAnyString(metadata["ingest_snapshot"])},
-			{"tag", explorerAnyString(metadata["latest_tag"])},
-			{"release", explorerAnyString(metadata["latest_release"])},
-			{"enrichment mode", defaultExplorerValue(explorerEnrichmentModeLabel(explorerAnyString(metadata["enrichment_mode"])), "<none>")},
-			{"summary", explorerAnyString(metadata["summary_available"])},
-			{"embedding mode", explorerAnyString(metadata["embedding_mode"])},
-			{"enrichment status", explorerAnyString(metadata["enrichment_status"])},
-			{"processed", explorerAnyString(metadata["processed_at"])},
-		}
-		lines = append(lines, "", "### Metadata", "", explorerMarkdownTable([]string{"Field", "Value"}, rows))
-		if costTable := explorerCostSummaryMarkdown(metadata["llm_cost_summary"]); costTable != "" {
-			lines = append(lines, "", costTable)
-		}
-	}
-	if table := explorerOverviewTableMarkdown("Projects", explorerDataMaps(response.Response, "projects")); table != "" {
-		lines = append(lines, "", table)
-	}
-	if table := explorerOverviewTableMarkdown("Packages", explorerDataMaps(response.Response, "packages")); table != "" {
-		lines = append(lines, "", table)
-	}
-	if table := explorerOverviewTableMarkdown("Blocks", explorerDataMaps(response.Response, "blocks")); table != "" {
-		lines = append(lines, "", table)
-	}
-	lines = append(lines, "", "_Raw payload remains available in raw mode._")
-	return strings.Join(lines, "\n")
 }
 
 // explorerCostSummaryMarkdown renders one compact cost summary table when cost metadata is available.
@@ -2228,14 +2290,14 @@ func renderExplorerNodeFullSummary(response NodeFullResponse) string {
 	}
 
 	filePath := explorerAnyString(node["file_path"])
-	blockKind := explorerAnyString(node["block_kind"])
+	blockKind := firstNonEmptyExplorerString(explorerAnyString(node["block_kind"]), explorerAnyString(node["code_unit_kind"]), explorerAnyString(node["node_domain"]))
 	lines := []string{
 		"## Node detail",
 		"",
 		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
-		explorerMarkdownBullet("Artifact", defaultExplorerValue(response.ArtifactRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(explorerHumanArtifactLabel(response.ArtifactRef, response.Branch), "<none>")),
 		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
-		explorerMarkdownBullet("Node", defaultExplorerValue(response.NodeID, "<none>")),
+		explorerMarkdownBullet("Node", defaultExplorerValue(explorerTrimGitHubHost(response.NodeID), "<none>")),
 		explorerMarkdownBullet("Traversal scope", defaultExplorerValue(response.TraversalScope, "artifact")),
 		explorerMarkdownBullet("File", defaultExplorerValue(filePath, "<none>")),
 		explorerMarkdownBullet("Kind", defaultExplorerValue(blockKind, "<none>")),
@@ -2265,6 +2327,9 @@ func renderExplorerNodeFullSummary(response NodeFullResponse) string {
 		lines = append(lines, "", table)
 	}
 	if table := explorerNodeAdditionalMetadataMarkdown(node); table != "" {
+		lines = append(lines, "", table)
+	}
+	if table := explorerNodeLLMCostMarkdown(response.Response); table != "" {
 		lines = append(lines, "", table)
 	}
 	lines = append(lines, "", "_Raw node payload remains available in raw mode._")
@@ -2401,29 +2466,6 @@ func explorerMarkdownCell(value string) string {
 	return truncateExplorerSnippet(value, 72)
 }
 
-// explorerOverviewTableMarkdown renders one sample overview table section.
-func explorerOverviewTableMarkdown(title string, rows []map[string]any) string {
-	if len(rows) == 0 {
-		return ""
-	}
-	tableRows := make([][]string, 0, min(len(rows), 5))
-	for idx, row := range rows {
-		if idx >= 5 {
-			break
-		}
-		tableRows = append(tableRows, []string{
-			explorerAnyString(row["file_path"]),
-			explorerAnyString(row["block_kind"]),
-			firstNonEmptyExplorerString(explorerAnyString(row["summary"]), explorerAnyString(row["docstring"]), explorerAnyString(row["id"])),
-		})
-	}
-	return strings.Join([]string{
-		"### " + strings.TrimSpace(title),
-		"",
-		explorerMarkdownTable([]string{"Path", "Kind", "Preview"}, tableRows),
-	}, "\n")
-}
-
 // explorerMapTableMarkdown renders one node relation table section from raw node.full edges.
 func explorerMapTableMarkdown(title string, rows []map[string]any) string {
 	if len(rows) == 0 {
@@ -2435,15 +2477,53 @@ func explorerMapTableMarkdown(title string, rows []map[string]any) string {
 			break
 		}
 		tableRows = append(tableRows, []string{
-			firstNonEmptyExplorerString(explorerAnyString(row["file_path"]), explorerAnyString(row["id"])),
+			firstNonEmptyExplorerString(explorerAnyString(row["file_path"]), explorerTrimGitHubHost(explorerAnyString(row["id"]))),
 			firstNonEmptyExplorerString(explorerAnyString(row["block_kind"]), explorerAnyString(row["parent_id"]), "<node>"),
-			explorerAnyString(row["artifact_ref"]),
+			explorerHumanArtifactLabel(explorerAnyString(row["artifact_ref"]), explorerAnyString(row["branch"])),
 		})
 	}
 	return strings.Join([]string{
 		"### " + strings.TrimSpace(title),
 		"",
 		explorerMarkdownTable([]string{"Node", "Kind", "Artifact"}, tableRows),
+	}, "\n")
+}
+
+// explorerNodeLLMCostMarkdown renders one compact node-attributed LLM cost section from node.full payloads.
+func explorerNodeLLMCostMarkdown(raw json.RawMessage) string {
+	rows := explorerDataMaps(raw, "llm_calls")
+	if len(rows) == 0 {
+		return ""
+	}
+	var estimated float64
+	var provider float64
+	summaryCalls := 0
+	embeddingCalls := 0
+	for _, row := range rows {
+		switch strings.TrimSpace(explorerAnyString(row["llm_operation"])) {
+		case "summary":
+			summaryCalls++
+		case "embedding":
+			embeddingCalls++
+		}
+		estimated += explorerAnyFloat(row["estimated_cost_usd"])
+		provider += explorerAnyFloat(row["provider_reported_cost_usd"])
+	}
+	callLabels := make([]string, 0, 2)
+	if label := explorerCountLabel("summary", summaryCalls); label != "" {
+		callLabels = append(callLabels, label)
+	}
+	if label := explorerCountLabel("embedding", embeddingCalls); label != "" {
+		callLabels = append(callLabels, label)
+	}
+	return strings.Join([]string{
+		"### Node LLM cost",
+		"",
+		explorerMarkdownTable([]string{"Calls", "Estimated", "Provider"}, [][]string{{
+			strings.TrimSpace(strings.Join(callLabels, ", ")),
+			explorerCurrencyString(estimated),
+			explorerCurrencyString(provider),
+		}}),
 	}, "\n")
 }
 
@@ -2523,6 +2603,121 @@ func explorerAnyString(value any) string {
 		}
 		return strings.TrimSpace(fmt.Sprintf("%v", typed))
 	}
+}
+
+// explorerAnyFloat converts one arbitrary decoded JSON number into float64.
+func explorerAnyFloat(value any) float64 {
+	switch typed := value.(type) {
+	case float64:
+		return typed
+	case int:
+		return float64(typed)
+	case int64:
+		return float64(typed)
+	case json.Number:
+		parsed, _ := typed.Float64()
+		return parsed
+	default:
+		return 0
+	}
+}
+
+// explorerAnyInt converts one arbitrary decoded JSON number into int64.
+func explorerAnyInt(value any) int64 {
+	switch typed := value.(type) {
+	case int:
+		return int64(typed)
+	case int64:
+		return typed
+	case float64:
+		return int64(typed)
+	case json.Number:
+		parsed, _ := typed.Int64()
+		return parsed
+	default:
+		return 0
+	}
+}
+
+// explorerOverviewMetadataProjectSnapshots extracts project snapshot rows nested under repo metadata.
+func explorerOverviewMetadataProjectSnapshots(response ArtifactOverviewResponse) []map[string]any {
+	metadata := explorerDataFirstMap(response.Response, "metadata")
+	if len(metadata) == 0 {
+		return nil
+	}
+	return explorerAnyMaps(metadata["project_snapshots"])
+}
+
+// explorerSnapshotDescriptorLabels maps one snapshot/version number to the richest available display label.
+func explorerSnapshotDescriptorLabels(raw any) map[int64]string {
+	rows := make(map[int64]string)
+	encoded := strings.TrimSpace(explorerAnyString(raw))
+	if encoded == "" {
+		return rows
+	}
+	var descriptors []struct {
+		VersionInt    int64  `json:"version_int"`
+		LatestTag     string `json:"latest_tag"`
+		LatestRelease string `json:"latest_release"`
+		ModuleVersion string `json:"module_version"`
+		GitDescribe   string `json:"git_describe"`
+		Commit        string `json:"commit"`
+	}
+	if err := json.Unmarshal([]byte(encoded), &descriptors); err != nil {
+		return rows
+	}
+	for _, descriptor := range descriptors {
+		if descriptor.VersionInt <= 0 {
+			continue
+		}
+		label := firstNonEmptyExplorerString(
+			strings.TrimSpace(descriptor.LatestTag),
+			strings.TrimSpace(descriptor.LatestRelease),
+			strings.TrimSpace(descriptor.ModuleVersion),
+			strings.TrimSpace(descriptor.GitDescribe),
+			explorerShortCommit(strings.TrimSpace(descriptor.Commit)),
+		)
+		if label == "" {
+			continue
+		}
+		rows[descriptor.VersionInt] = label
+	}
+	return rows
+}
+
+// explorerProjectSnapshotLabel renders one fallback label for a project snapshot row.
+func explorerProjectSnapshotLabel(item graphExplorerNodeItem, versionStart int64) string {
+	if versionStart > 0 {
+		return fmt.Sprintf("snapshot %d", versionStart)
+	}
+	if short := explorerShortCommit(item.latestCommit); short != "" {
+		return short
+	}
+	if label := explorerNodeListLabel(item.id, item.artifactRef, item.branch); label != "" {
+		return label
+	}
+	return "project"
+}
+
+// explorerProjectSnapshotSourceLabel renders the secondary snapshot status chip for a project row.
+func explorerProjectSnapshotSourceLabel(versionStart int64, currentSnapshot int64) string {
+	parts := []string{"project"}
+	if versionStart > 0 {
+		parts = append(parts, fmt.Sprintf("snapshot %d", versionStart))
+	}
+	if currentSnapshot > 0 && versionStart == currentSnapshot {
+		parts = append(parts, "current")
+	}
+	return strings.Join(parts, "  •  ")
+}
+
+// explorerShortCommit returns a compact git hash label for one commit.
+func explorerShortCommit(commit string) string {
+	commit = strings.TrimSpace(commit)
+	if len(commit) > 12 {
+		return commit[:12]
+	}
+	return commit
 }
 
 // firstNonEmptyExplorerString returns the first non-empty string from the provided values.

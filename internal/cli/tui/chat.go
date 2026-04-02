@@ -710,6 +710,9 @@ func (c *chatScreen) Init() tea.Cmd {
 }
 
 func (c *chatScreen) SetSize(width, height int) {
+	if c.width == width && c.height == height {
+		return
+	}
 	c.width = width
 	c.height = height
 	c.sidebarW = clampSidebarWidth(width)
@@ -976,6 +979,8 @@ func currentExplorerGraphTarget(session *chatSession) (graphExplorerNodeItem, bo
 // explorerGraphEdgeForNode chooses the default dependency edge for one node type.
 func explorerGraphEdgeForNode(item graphExplorerNodeItem) string {
 	switch strings.TrimSpace(defaultExplorerValue(item.nodeType, item.blockKind)) {
+	case explorerNodeTypeRepo:
+		return ""
 	case "package":
 		return "code.depends_on_package"
 	case "project":
@@ -988,6 +993,9 @@ func explorerGraphEdgeForNode(item graphExplorerNodeItem) string {
 // explorerStructuralParentSelectionKey returns the row identity for the structural parent, when one exists.
 func explorerStructuralParentSelectionKey(item graphExplorerNodeItem) (string, bool) {
 	parentID := strings.TrimSpace(item.parentID)
+	if parentID == "" && strings.TrimSpace(item.nodeType) == "project" {
+		parentID = strings.TrimSpace(item.artifactRef)
+	}
 	if parentID == "" {
 		return "", false
 	}
@@ -996,6 +1004,9 @@ func explorerStructuralParentSelectionKey(item graphExplorerNodeItem) (string, b
 		id:          parentID,
 		artifactRef: strings.TrimSpace(item.artifactRef),
 		branch:      strings.TrimSpace(item.branch),
+	}
+	if parentID == strings.TrimSpace(item.artifactRef) {
+		parent.nodeType = explorerNodeTypeRepo
 	}
 	return parent.cacheKey(), true
 }
@@ -1171,6 +1182,9 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		item, ok := session.Explorer.selectedNode()
 		if !ok {
 			return nil, false
+		}
+		if session.Explorer.metadataRowSelected(item) && !session.Explorer.inGraphMode() {
+			return nil, session.Explorer.descendRepoRoot()
 		}
 		if session.Explorer.inGraphMode() {
 			if explorerStructuralChildNodeType(item) == "" {
@@ -1379,6 +1393,11 @@ func (c *chatScreen) openExplorerNodeDetail(session *chatSession, item graphExpl
 		return nil
 	}
 	c.setFocus(chatFocusExplorerDetail)
+	if session.Explorer.metadataRowSelected(item) {
+		session.Explorer.refreshDetailFromSelection()
+		c.ensureViewportForSession(session)
+		return nil
+	}
 	if _, ok := session.Explorer.cachedNodeFull(item); ok {
 		session.Explorer.refreshDetailFromSelection()
 		c.ensureViewportForSession(session)
@@ -1564,9 +1583,6 @@ func (c *chatScreen) renderExplorer(session *chatSession) string {
 	explorer := session.Explorer
 	if explorer == nil {
 		return c.renderChat(session)
-	}
-	if explorer.width != c.chatInnerWidth() || explorer.height != bodyHeight {
-		explorer.SetSize(c.chatInnerWidth(), bodyHeight)
 	}
 	body := explorer.View(c.focus == chatFocusExplorerList, c.focus == chatFocusExplorerDetail)
 	c.logExplorerLayout("render", session, body)
@@ -2072,7 +2088,11 @@ func (c *chatScreen) ensureViewportForSession(session *chatSession) {
 		return
 	}
 	if session.Kind == chatKindGraphExplorer && session.Explorer != nil {
-		session.Explorer.SetSize(c.chatInnerWidth(), c.chatBodyInnerHeight())
+		width := c.chatInnerWidth()
+		height := c.chatBodyInnerHeight()
+		if session.Explorer.width != width || session.Explorer.height != height {
+			session.Explorer.SetSize(width, height)
+		}
 		c.logExplorerLayout("ensure-viewport", session, "")
 		return
 	}

@@ -180,6 +180,7 @@ type App struct {
 	startupShowHome bool
 	sizedWidth      int
 	sizedHeight     int
+	appliedHeight   int
 	// chatScreen mirrors the most-recently opened workspace screen so background
 	// chat worker messages can still be consumed while another screen is active.
 	chatScreen *chatScreen
@@ -194,6 +195,7 @@ func (a *App) invalidateScreenSize() {
 	}
 	a.sizedWidth = 0
 	a.sizedHeight = 0
+	a.appliedHeight = 0
 }
 
 // NewApp constructs a TUI App.
@@ -578,23 +580,18 @@ func (a *App) applyScreenSize() {
 		return
 	}
 	contentWidth, contentHeight := appContentSize(a.width, a.height)
-	if a.sizedWidth == contentWidth && a.sizedHeight == contentHeight {
-		return
-	}
-	a.screen.SetSize(contentWidth, contentHeight)
 	helpLines := helpHeight(a.screen.Help())
 	availableHeight := contentHeight - helpLines - appHeaderReservedRows(a.width, a.height, helpLines)
 	if availableHeight < 1 {
 		availableHeight = 1
 	}
-	if availableHeight == contentHeight {
-		a.sizedWidth = contentWidth
-		a.sizedHeight = contentHeight
+	if a.sizedWidth == contentWidth && a.sizedHeight == contentHeight && a.appliedHeight == availableHeight {
 		return
 	}
 	a.screen.SetSize(contentWidth, availableHeight)
 	a.sizedWidth = contentWidth
-	a.sizedHeight = availableHeight
+	a.sizedHeight = contentHeight
+	a.appliedHeight = availableHeight
 }
 
 // helpHeight returns the vertical rows consumed by rendered footer help.

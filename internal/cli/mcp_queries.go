@@ -308,6 +308,15 @@ func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int,
     llm_cost_summary
     embedding_model
     processed_at
+    project_snapshots: repo_project_snapshots (first: %d, orderdesc: version_start) {
+      id
+      artifact_ref
+      branch
+      latest_commit
+      version_start
+      version_end
+%s
+    }
   }
   projects(func: type(code.Project), first: %d) @filter(%s) {
     %s
@@ -318,7 +327,7 @@ func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int,
   blocks(func: type(code.Block), first: %d) @filter(%s) {
     %s
   }
-}`, repoRefValue(repoRef), metadataFilter, limit, filter, projectFields, limit, filter, packageFields, limit, filter, blockFields)
+}`, repoRefValue(repoRef), metadataFilter, limit, indentForNestedField(projectFields), limit, filter, projectFields, limit, filter, packageFields, limit, filter, blockFields)
 }
 
 // keywordSearchQuery builds a DQL query for keyword search.
@@ -495,5 +504,28 @@ func buildNodeFullQuery(repoRef core.ArtifactRef, sourceID string, snapshot int6
     callers_pkg: ~code.depends_on_package (first: %d) @filter(%s) { id artifact_ref branch source_id parent_id }
     contains: ~code.contains (first: %d) @filter(%s) { id artifact_ref branch source_id parent_id file_path block_kind }
   }
-}`, nodeID, rootFilter, limit, edgeFilter, limit, edgeFilter, limit, edgeFilter, limit, edgeFilter)
+  llm_calls(func: eq(target_ids, %q), first: %d) @filter(eq(artifact_ref, %q)) {
+    call_key
+    llm_operation
+    model_reported
+    estimated_cost_usd
+    provider_reported_cost_usd
+    recorded_at
+    target_node_type
+    target_ids
+  }
+}`, nodeID, rootFilter, limit, edgeFilter, limit, edgeFilter, limit, edgeFilter, limit, edgeFilter, nodeID, max(limit*4, 25), repoRefValue(repoRef))
+}
+
+// indentForNestedField shifts one block of DQL fields for nested object selection.
+func indentForNestedField(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	lines := strings.Split(value, "\n")
+	for idx, line := range lines {
+		lines[idx] = "      " + strings.TrimSpace(line)
+	}
+	return strings.Join(lines, "\n")
 }

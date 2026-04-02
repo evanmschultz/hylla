@@ -1071,7 +1071,7 @@ func TestGraphExplorerState_ClearArtifactPin_ResetsIllegalSearchState(t *testing
 	}
 }
 
-// TestGraphExplorerSetOverview_RendersMarkdownSections verifies artifact overview detail renders structured markdown sections.
+// TestGraphExplorerSetOverview_RendersMarkdownSections verifies repo metadata detail renders structured markdown sections.
 func TestGraphExplorerSetOverview_RendersMarkdownSections(t *testing.T) {
 	t.Parallel()
 
@@ -1133,13 +1133,13 @@ func TestGraphExplorerSetOverview_RendersMarkdownSections(t *testing.T) {
 		}),
 	})
 
-	if !strings.Contains(explorer.detailText, "## Artifact overview") {
-		t.Fatalf("expected artifact overview heading, got %q", explorer.detailText)
+	if !strings.Contains(explorer.detailText, "## Repository metadata") {
+		t.Fatalf("expected repository metadata heading, got %q", explorer.detailText)
 	}
 	if !strings.Contains(explorer.detailText, "### Metadata") {
 		t.Fatalf("expected metadata section, got %q", explorer.detailText)
 	}
-	if !strings.Contains(explorer.detailText, "enrichment mode") || !strings.Contains(explorer.detailText, "embeddings only") {
+	if !strings.Contains(explorer.detailText, "enrichment mode") || !strings.Contains(explorer.detailText, "embeddings_only") {
 		t.Fatalf("expected enrichment mode row, got %q", explorer.detailText)
 	}
 	if !strings.Contains(explorer.detailText, "enrichment status") {
@@ -1148,11 +1148,8 @@ func TestGraphExplorerSetOverview_RendersMarkdownSections(t *testing.T) {
 	if !strings.Contains(explorer.detailText, "### LLM cost") || !strings.Contains(explorer.detailText, "$0.0123") {
 		t.Fatalf("expected llm cost table, got %q", explorer.detailText)
 	}
-	if !strings.Contains(explorer.detailText, "### Projects") || !strings.Contains(explorer.detailText, "### Packages") || !strings.Contains(explorer.detailText, "### Blocks") {
-		t.Fatalf("expected overview tables, got %q", explorer.detailText)
-	}
-	if !strings.Contains(explorer.detailText, "_Raw payload remains available in raw mode._") {
-		t.Fatalf("expected raw-mode hint, got %q", explorer.detailText)
+	if !strings.Contains(explorer.detailText, "acme/project") {
+		t.Fatalf("expected human artifact label, got %q", explorer.detailText)
 	}
 }
 
@@ -1180,7 +1177,7 @@ func TestGraphExplorer_ToggleRaw_RendersJSON(t *testing.T) {
 	explorer.toggleRaw()
 
 	view := ansi.Strip(explorer.detail.View())
-	if !strings.Contains(view, "\"metadata\"") {
+	if !strings.Contains(view, "\"latest_tag\": \"v1.2.3\"") {
 		t.Fatalf("expected raw JSON detail view, got %q", view)
 	}
 }

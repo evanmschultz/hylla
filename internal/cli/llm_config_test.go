@@ -6,10 +6,13 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
 )
+
+var captureStdoutMu sync.Mutex
 
 // TestBuildLLMConfigReport_OK verifies the report includes summary and embedding details.
 func TestBuildLLMConfigReport_OK(t *testing.T) {
@@ -83,6 +86,9 @@ func TestRunLLMConfig_Command(t *testing.T) {
 
 // captureStdout captures stdout for the duration of fn.
 func captureStdout(fn func() error) (string, error) {
+	captureStdoutMu.Lock()
+	defer captureStdoutMu.Unlock()
+
 	original := os.Stdout
 	r, w, err := os.Pipe()
 	if err != nil {
