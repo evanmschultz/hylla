@@ -599,7 +599,7 @@ func TestAppView_OuterInsetTeatest(t *testing.T) {
 
 	helpLine := ""
 	for _, line := range lines {
-		if strings.Contains(line, "tab next pane") || strings.Contains(line, "filter rows") {
+		if strings.Contains(line, "tab next pane") || strings.Contains(line, "/ search") {
 			helpLine = line
 			break
 		}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/bubbles/list"
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -198,8 +199,8 @@ func TestGraphExplorerSetNodeFull_RendersMarkdownCode(t *testing.T) {
 	}
 }
 
-// TestChatScreenHandleBack_ExplorerFilterClearsFilter verifies Esc clears the explorer filter before leaving the workspace.
-func TestChatScreenHandleBack_ExplorerFilterClearsFilter(t *testing.T) {
+// TestChatScreen_ExplorerSlashFocusesInput verifies slash moves explorer focus into the footer search composer.
+func TestChatScreen_ExplorerSlashFocusesInput(t *testing.T) {
 	t.Parallel()
 
 	service := newStubServiceForTUI(t)
@@ -225,25 +226,13 @@ func TestChatScreenHandleBack_ExplorerFilterClearsFilter(t *testing.T) {
 	screen.setFocus(chatFocusExplorerList)
 
 	screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+
+	if screen.focus != chatFocusInput {
+		t.Fatalf("focus = %v, want %v", screen.focus, chatFocusInput)
+	}
 	screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
-
-	session := store.activeSession()
-	if session == nil || session.Explorer == nil || !session.Explorer.settingFilter() {
-		t.Fatalf("expected explorer filter to be active")
-	}
-
-	cmd, handled := screen.HandleBack()
-	if !handled {
-		t.Fatalf("expected HandleBack to consume active explorer filter")
-	}
-	if cmd != nil {
-		_ = cmd()
-	}
-	if session.Explorer.settingFilter() {
-		t.Fatalf("expected explorer filter editor to be closed")
-	}
-	if strings.TrimSpace(session.Explorer.list.FilterValue()) != "" {
-		t.Fatalf("expected explorer filter value to be cleared, got %q", session.Explorer.list.FilterValue())
+	if got := screen.textarea.Value(); got != "a" {
+		t.Fatalf("textarea value = %q, want %q", got, "a")
 	}
 }
 
@@ -558,13 +547,12 @@ func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
 	}
 
 	_, cmd = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
-	if cmd == nil {
-		t.Fatalf("expected structural up command")
+	if cmd != nil {
+		t.Fatalf("expected structural up to restore the prior list locally")
 	}
-	processCmdMsg(t, screen, cmd(), 0)
 
-	if session.Explorer.listMode != graphExplorerListStructure {
-		t.Fatalf("listMode after up = %q, want %q", session.Explorer.listMode, graphExplorerListStructure)
+	if session.Explorer.listMode != graphExplorerListSearch {
+		t.Fatalf("listMode after up = %q, want %q", session.Explorer.listMode, graphExplorerListSearch)
 	}
 	if screen.focus != chatFocusExplorerList {
 		t.Fatalf("focus after back = %v, want explorer list", screen.focus)
@@ -572,6 +560,98 @@ func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
 	item, ok = session.Explorer.selectedNode()
 	if !ok || item.id != "node-1" {
 		t.Fatalf("selected node after up = %#v, want node-1", item)
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_StructureBackPopsLocalHistory verifies "[" restores the previous structural level without a second graph request.
+func TestChatScreen_HandleExplorerKey_StructureBackPopsLocalHistory(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	outboundCalls := 0
+	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
+		outboundCalls++
+		return GraphNavResponse{
+			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
+			ArtifactRef:    req.Scope.ArtifactRef,
+			Branch:         req.Scope.Branch,
+			NodeID:         req.NodeID,
+			Edge:           req.Edge,
+			Direction:      req.Direction,
+			TraversalScope: req.TraversalScope,
+			Depth:          req.Depth,
+			Limit:          req.Limit,
+			Results: []GraphNavItem{{
+				ID:          "github.com/acme/project/store/ClientStore",
+				ArtifactRef: req.Scope.ArtifactRef,
+				Branch:      req.Scope.Branch,
+				ParentID:    req.NodeID,
+				FilePath:    "store/store.go",
+				BlockKind:   "function",
+			}},
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 30)
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"packages": []map[string]any{{
+					"id": "github.com/acme/project/store",
+				}},
+			},
+		}),
+	})
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]")})
+	if cmd == nil {
+		t.Fatalf("expected descend command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if outboundCalls != 1 {
+		t.Fatalf("outboundCalls = %d, want 1", outboundCalls)
+	}
+	session := store.activeSession()
+	if session == nil || session.Explorer == nil {
+		t.Fatalf("expected active explorer session")
+	}
+	item, ok := session.Explorer.selectedNode()
+	if !ok || item.id != "github.com/acme/project/store/ClientStore" {
+		t.Fatalf("selected node after descend = %#v", item)
+	}
+
+	_, cmd = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
+	if cmd != nil {
+		t.Fatalf("expected local pop without async command")
+	}
+	if outboundCalls != 1 {
+		t.Fatalf("outboundCalls after pop = %d, want 1", outboundCalls)
+	}
+	if session.Explorer.listMode != graphExplorerListStructure {
+		t.Fatalf("listMode after pop = %q, want %q", session.Explorer.listMode, graphExplorerListStructure)
+	}
+	item, ok = session.Explorer.selectedNode()
+	if !ok || item.id != "github.com/acme/project/store" {
+		t.Fatalf("selected node after pop = %#v, want package root", item)
 	}
 }
 
@@ -1047,6 +1127,45 @@ func TestGraphExplorerState_ViewHeightFitsConfiguredPane(t *testing.T) {
 	}
 }
 
+// TestGraphExplorerState_ViewWidthFitsConfiguredPane verifies explorer chrome never renders wider than the assigned chat pane.
+func TestGraphExplorerState_ViewWidthFitsConfiguredPane(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(221, 44)
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"projects": []map[string]any{
+					{
+						"id":           "github.com/acme/project/cmd/example",
+						"artifact_ref": "github.com/acme/project",
+						"branch":       "main",
+						"block_kind":   "package",
+						"summary":      strings.Repeat("summary line ", 12),
+						"docstring":    strings.Repeat("docstring line ", 10),
+					},
+					{
+						"id":           "github.com/acme/project/pkg/ping",
+						"artifact_ref": "github.com/acme/project",
+						"branch":       "main",
+						"block_kind":   "package",
+						"summary":      strings.Repeat("summary line ", 12),
+						"docstring":    strings.Repeat("docstring line ", 10),
+					},
+				},
+			},
+		}),
+	})
+
+	if got := lipgloss.Width(explorer.View(true, false)); got > 221 {
+		t.Fatalf("explorer view width = %d, want <= 221", got)
+	}
+}
+
 // TestGraphExplorerState_DetailViewportScrolls verifies long inspector content can be navigated with viewport key handling.
 func TestGraphExplorerState_DetailViewportScrolls(t *testing.T) {
 	t.Parallel()
@@ -1054,7 +1173,7 @@ func TestGraphExplorerState_DetailViewportScrolls(t *testing.T) {
 	explorer := newGraphExplorerState([]string{"local"}, "local")
 	explorer.SetSize(100, 16)
 	explorer.detailText = "## Detail\n\n```text\n" + strings.Repeat("line\n", 80) + "```"
-	explorer.refreshDetailViewport()
+	explorer.refreshDetailViewport(true)
 
 	initialOffset := explorer.detail.YOffset
 	updated, _ := explorer.detail.Update(tea.KeyMsg{Type: tea.KeyDown})
@@ -1062,6 +1181,70 @@ func TestGraphExplorerState_DetailViewportScrolls(t *testing.T) {
 
 	if explorer.detail.YOffset <= initialOffset {
 		t.Fatalf("detail viewport did not scroll: before=%d after=%d", initialOffset, explorer.detail.YOffset)
+	}
+}
+
+// TestGraphExplorerState_DetailViewportScrollSurvivesResize verifies explorer detail scroll offset is preserved across layout-only refreshes.
+func TestGraphExplorerState_DetailViewportScrollSurvivesResize(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 16)
+	explorer.detailText = "## Detail\n\n```text\n" + strings.Repeat("line\n", 80) + "```"
+	explorer.refreshDetailViewport(true)
+	applyViewportScrollKey(&explorer.detail, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("f")})
+	before := explorer.detail.YOffset
+
+	explorer.SetSize(96, 16)
+
+	if explorer.detail.YOffset < before {
+		t.Fatalf("detail viewport offset shrank across resize: before=%d after=%d", before, explorer.detail.YOffset)
+	}
+}
+
+// TestChatScreen_HandleScrollableViewportKey_ChatViewport verifies vi-style scrolling also applies to regular chat transcripts.
+func TestChatScreen_HandleScrollableViewportKey_ChatViewport(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Kind:     chatKindGraph,
+		Viewport: viewport.New(32, 6),
+	})
+	store.setActive(0)
+	store.activeSession().Viewport.SetContent(strings.Repeat("line\n", 120))
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 24)
+	screen.setFocus(chatFocusViewport)
+
+	initialOffset := store.activeSession().Viewport.YOffset
+	if !screen.handleScrollableViewportKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")}) {
+		t.Fatalf("expected chat viewport scroll key to be handled")
+	}
+	if store.activeSession().Viewport.YOffset <= initialOffset {
+		t.Fatalf("chat viewport did not scroll down: before=%d after=%d", initialOffset, store.activeSession().Viewport.YOffset)
+	}
+}
+
+// TestChatScreen_ApplyProcessLogFilter_PreservesOffset verifies log redraws do not jump back to the top when the user is not pinned to bottom.
+func TestChatScreen_ApplyProcessLogFilter_PreservesOffset(t *testing.T) {
+	t.Parallel()
+
+	screen := newChatScreen(newStubServiceForTUI(t), newChatStore()).(*chatScreen)
+	screen.SetSize(100, 24)
+	screen.rawProcessLogLines = strings.Split(strings.TrimSpace(strings.Repeat("line\n", 120)), "\n")
+	screen.applyProcessLogFilter(true)
+	applyViewportScrollKey(&screen.logView, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u")})
+	before := screen.logView.YOffset
+
+	screen.applyProcessLogFilter(false)
+
+	if screen.logView.YOffset < before {
+		t.Fatalf("log viewport offset shrank across redraw: before=%d after=%d", before, screen.logView.YOffset)
 	}
 }
 

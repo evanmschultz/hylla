@@ -6,19 +6,19 @@
   ╭──────────────────────────────╮ ╭─────────────────────────────────────────────────────────────╮  
   │    Chats                     │ │  Search keyword (graph)  •  Graph local  •  Node block  •   │  
   │                              │ │ Fields docstring/content  •  Pin none                       │  
-  │ │ Graph explorer (local)     │ │ enter detail  •  tab panes  •  / filter rows  •  ctrl+o     │  
-  │ │                            │ │ settings  •  a actions                                      │  
-  │                              │ │ ╭────────────────╮ ╭────────────────────────────╮           │  
-  │                              │ │ │    Explorer    │ │                            │           │  
-  │                              │ │ │                │ │   ## Artifacts             │           │  
-  │                              │ │ │ No items.      │ │                            │           │  
-  │                              │ │ │                │ │   Browse artifacts,        │           │  
-  │                              │ │ │                │ │   pin one, or search       │           │  
-  │                              │ │ │                │ │   across the selected      │           │  
-  │                              │ │ │                │ │   graph scope.             │           │  
-  ╰──────────────────────────────╯ │ │                │ │                            │           │  
-  ╭──────────────────────────────╮ │ │                │ │                            │           │  
-  │    Processes                 │ │ ╰────────────────╯ ╰────────────────────────────╯           │  
+  │ │ Graph explorer (local)     │ │ enter detail  •  tab panes  •  / search  •  ctrl+o settings │  
+  │ │                            │ │ •  a actions                                                │  
+  │                              │ │ ╭─────────────────╮ ╭────────────────────────────╮          │  
+  │                              │ │ │    Artifacts    │ │                            │          │  
+  │                              │ │ │                 │ │   ## Artifacts             │          │  
+  │                              │ │ │ No items.       │ │                            │          │  
+  │                              │ │ │                 │ │   Browse artifacts,        │          │  
+  │                              │ │ │                 │ │   pin one, or search       │          │  
+  │                              │ │ │                 │ │   across the selected      │          │  
+  │                              │ │ │                 │ │   graph scope.             │          │  
+  ╰──────────────────────────────╯ │ │                 │ │                            │          │  
+  ╭──────────────────────────────╮ │ │                 │ │                            │          │  
+  │    Processes                 │ │ ╰─────────────────╯ ╰────────────────────────────╯          │  
   │                              │ ╰─────────────────────────────────────────────────────────────╯  
   │ │ MCP mcp-1 (running)        │ ╭─────────────────────────────────────────────────────────────╮  
   │ │                            │ │ ┃ Search phrase...                                          │  
@@ -27,4 +27,4 @@
                                    │ search keyword (graph) • scope selected graph • graph ...   │  
                                    ╰─────────────────────────────────────────────────────────────╯  
                                                                                                     
-  ↑/↓ move • enter select • ] traverse • [ back results • / filter rows • a actions …               
+  ↑/↓ move • enter select • ] traverse • [ up • / search • a actions • ctrl+o settings …            

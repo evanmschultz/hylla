@@ -55,13 +55,10 @@ func TestTUIVHS_MenuCoverage(t *testing.T) {
 		ConfigTOML:   vhsConfigTOML("localhost:9080"),
 		ExpectedShots: []string{
 			"01-home-modal.png",
-			"02-chat-provider.png",
-			"03-chat-model.png",
-			"04-chat-mcp-select.png",
-			"05-chat-workspace.png",
-			"06-manage-processes-modal.png",
-			"07-shortcuts-modal.png",
-			"08-quit-modal.png",
+			"02-explorer-workspace.png",
+			"03-manage-processes-modal.png",
+			"04-shortcuts-modal.png",
+			"05-quit-modal.png",
 		},
 	})
 }
@@ -77,7 +74,7 @@ func TestTUIVHS_FirstRunCoverage(t *testing.T) {
 			"01-startup-setup-modal.png",
 			"02-startup-disabled-modal.png",
 			"03-home-modal.png",
-			"04-chat-provider-screen.png",
+			"04-explorer-screen.png",
 		},
 	})
 }
@@ -125,7 +122,7 @@ func TestTUIVHS_RuntimeCoverage(t *testing.T) {
 			"06-manage-processes-modal.png",
 			"07-shortcuts-modal.png",
 			"08-close-chat-modal.png",
-			"09-no-chats-view.png",
+			"09-explorer-workspace.png",
 			"10-status-screen.png",
 			"11-quit-modal.png",
 		},

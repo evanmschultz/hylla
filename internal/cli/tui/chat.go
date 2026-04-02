@@ -218,6 +218,10 @@ type chatSession struct {
 	PendingTrace []string
 	// PendingProgressLive reports whether progress events were persisted live into chat history.
 	PendingProgressLive bool
+	// ExplorerRequestSeq increments for each explorer request issued by this session.
+	ExplorerRequestSeq int
+	// ExplorerPendingRequestID stores the active explorer request generation.
+	ExplorerPendingRequestID int
 }
 
 type chatStore struct {
@@ -422,6 +426,16 @@ const (
 	workspaceViewProcessLogs
 )
 
+// String renders the user-facing workspace view label for diagnostics.
+func (v workspaceView) String() string {
+	switch v {
+	case workspaceViewProcessLogs:
+		return "process-logs"
+	default:
+		return "conversation"
+	}
+}
+
 // chatScreen renders chat sessions with a sidebar.
 type chatScreen struct {
 	service  Service
@@ -482,6 +496,10 @@ type chatScreen struct {
 	logsFilterModalDisplayMode processLogDisplayMode
 	// copyLogsFn allows tests to stub clipboard behavior.
 	copyLogsFn func(text string) error
+	// lastSidebarLayoutLog deduplicates sidebar layout diagnostics.
+	lastSidebarLayoutLog string
+	// lastExplorerLayoutLog deduplicates explorer layout diagnostics.
+	lastExplorerLayoutLog string
 }
 
 type chatFocus int
@@ -496,6 +514,26 @@ const (
 	// chatDefaultMaxTokens is used when chat.max_tokens is unset or invalid.
 	chatDefaultMaxTokens = 8192
 )
+
+// String renders the user-facing focus label for diagnostics.
+func (f chatFocus) String() string {
+	switch f {
+	case chatFocusChats:
+		return "chats"
+	case chatFocusProcesses:
+		return "processes"
+	case chatFocusViewport:
+		return "viewport"
+	case chatFocusInput:
+		return "input"
+	case chatFocusExplorerList:
+		return "explorer-list"
+	case chatFocusExplorerDetail:
+		return "explorer-detail"
+	default:
+		return "unknown"
+	}
+}
 
 // chatStreamState tracks incremental assistant rendering.
 type chatStreamState struct {
@@ -571,6 +609,7 @@ const (
 // explorerResponseMsg returns one async explorer service result to the workspace.
 type explorerResponseMsg struct {
 	SessionID string
+	RequestID int
 	Kind      explorerResponseKind
 	Artifacts ArtifactListResponse
 	Search    SearchResponse
@@ -934,15 +973,40 @@ func (c *chatScreen) normalizeFocusForActiveSession() {
 	if c == nil || c.store == nil || c.view != workspaceViewConversation {
 		return
 	}
+	prev := c.focus
 	session := c.store.activeSession()
 	if session != nil && session.Kind == chatKindGraphExplorer && session.Explorer != nil {
 		if c.focus == chatFocusViewport {
 			c.focus = chatFocusExplorerList
 		}
+		if prev != c.focus {
+			c.logDebug(
+				"tui focus normalized for explorer session",
+				"prev_focus", prev.String(),
+				"next_focus", c.focus.String(),
+				"session_id", strings.TrimSpace(session.ID),
+				"session_kind", string(session.Kind),
+			)
+		}
 		return
 	}
 	if c.focus == chatFocusExplorerList || c.focus == chatFocusExplorerDetail {
 		c.focus = chatFocusViewport
+	}
+	if prev != c.focus {
+		sessionID := ""
+		sessionKind := ""
+		if session != nil {
+			sessionID = strings.TrimSpace(session.ID)
+			sessionKind = string(session.Kind)
+		}
+		c.logDebug(
+			"tui focus normalized for non-explorer session",
+			"prev_focus", prev.String(),
+			"next_focus", c.focus.String(),
+			"session_id", sessionID,
+			"session_kind", sessionKind,
+		)
 	}
 }
 
@@ -968,6 +1032,12 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		return nil, false
 	}
 	switch msg.String() {
+	case "/":
+		if c.focus == chatFocusInput {
+			return nil, false
+		}
+		c.setFocus(chatFocusInput)
+		return nil, true
 	case "ctrl+o":
 		return openModalCmd(c.newExplorerSettingsModal(session)), true
 	case "a":
@@ -992,18 +1062,11 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 			return nil, false
 		}
 		if session.Explorer.listMode == graphExplorerListStructure {
-			item, ok := session.Explorer.selectedNode()
-			if !ok {
-				session.Explorer.stepBackListMode()
-				c.setFocus(chatFocusExplorerList)
-				return nil, true
+			if !session.Explorer.stepBackListMode() {
+				return nil, false
 			}
-			if strings.TrimSpace(item.parentID) == "" {
-				session.Explorer.stepBackListMode()
-				c.setFocus(chatFocusExplorerList)
-				return nil, true
-			}
-			return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "inbound")), true
+			c.setFocus(chatFocusExplorerList)
+			return nil, true
 		}
 		if !session.Explorer.stepBackListMode() {
 			return nil, false
@@ -1018,13 +1081,22 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 	}
 }
 
-// handleScrollableViewportKey applies shared vi-style scrolling shortcuts to explorer detail and process log panes.
+// handleScrollableViewportKey applies shared vi-style scrolling shortcuts to chat, explorer detail, and process log panes.
 func (c *chatScreen) handleScrollableViewportKey(msg tea.KeyMsg) bool {
 	if c == nil {
 		return false
 	}
 	if c.view == workspaceViewProcessLogs && c.focus == chatFocusViewport && !c.logsFilterActive {
 		return applyViewportScrollKey(&c.logView, msg)
+	}
+	if c.view == workspaceViewConversation && c.focus == chatFocusViewport {
+		if c.store == nil {
+			return false
+		}
+		session := c.store.activeSession()
+		if session != nil && session.Kind != chatKindGraphExplorer {
+			return applyViewportScrollKey(&session.Viewport, msg)
+		}
 	}
 	if c.focus != chatFocusExplorerDetail {
 		return false
@@ -1254,6 +1326,7 @@ func (c *chatScreen) renderSidebar() string {
 
 	chats := paneFrameStyle(c.focus == chatFocusChats).Render(chatContent)
 	processes := paneFrameStyle(c.focus == chatFocusProcesses).Render(procContent)
+	c.logSidebarLayout(sidebarInnerWidth, chatOuter, procOuter)
 	return lipgloss.JoinVertical(lipgloss.Left, chats, processes)
 }
 
@@ -1318,6 +1391,7 @@ func (c *chatScreen) renderExplorer(session *chatSession) string {
 	}
 	explorer.SetSize(c.chatInnerWidth(), bodyHeight)
 	body := explorer.View(c.focus == chatFocusExplorerList, c.focus == chatFocusExplorerDetail)
+	c.logExplorerLayout("render", session, body)
 	bodyContent := lipgloss.NewStyle().
 		Width(c.chatInnerWidth()).
 		Height(bodyHeight).
@@ -1575,6 +1649,7 @@ func (c *chatScreen) advanceFocus(delta int) {
 
 // setFocus updates the active focus and input state.
 func (c *chatScreen) setFocus(next chatFocus) {
+	prev := c.focus
 	if next == chatFocusInput && c.view != workspaceViewConversation {
 		next = chatFocusViewport
 	}
@@ -1586,6 +1661,24 @@ func (c *chatScreen) setFocus(next chatFocus) {
 		next = chatFocusExplorerList
 	}
 	c.focus = next
+	if prev != next {
+		sessionID := ""
+		sessionKind := ""
+		if c.store != nil {
+			if session := c.store.activeSession(); session != nil {
+				sessionID = strings.TrimSpace(session.ID)
+				sessionKind = string(session.Kind)
+			}
+		}
+		c.logDebug(
+			"tui focus changed",
+			"prev_focus", prev.String(),
+			"next_focus", next.String(),
+			"view", c.view.String(),
+			"session_id", sessionID,
+			"session_kind", sessionKind,
+		)
+	}
 	if next == chatFocusInput {
 		c.textarea.Focus()
 		c.syncComposerForActiveSession()
@@ -1793,6 +1886,7 @@ func (c *chatScreen) ensureViewportForSession(session *chatSession) {
 	}
 	if session.Kind == chatKindGraphExplorer && session.Explorer != nil {
 		session.Explorer.SetSize(c.chatInnerWidth(), c.chatBodyInnerHeight())
+		c.logExplorerLayout("ensure-viewport", session, "")
 		return
 	}
 	if session.Viewport.Width == 0 {
@@ -1810,6 +1904,14 @@ func (c *chatScreen) ensureViewportForSession(session *chatSession) {
 	if session.LastRender != availableWidth {
 		session.LastRender = availableWidth
 	}
+	c.logDebug(
+		"tui chat viewport resized",
+		"session_id", strings.TrimSpace(session.ID),
+		"session_kind", string(session.Kind),
+		"width", session.Viewport.Width,
+		"height", session.Viewport.Height,
+		"pending_meta_lines", c.pendingMetaLines(session),
+	)
 }
 
 // resizeLogViewport applies layout constraints to the process log viewport.
@@ -1828,6 +1930,15 @@ func (c *chatScreen) resizeLogViewport() {
 	c.logView.Height = height
 	c.logView.MouseWheelEnabled = true
 	c.logView.MouseWheelDelta = 3
+	c.logDebug(
+		"tui process log viewport resized",
+		"active_process_kind", strings.TrimSpace(c.activeProcessKind),
+		"active_process_id", strings.TrimSpace(c.activeProcessID),
+		"width", c.logView.Width,
+		"height", c.logView.Height,
+		"offset", c.logView.YOffset,
+		"at_bottom", c.logView.AtBottom(),
+	)
 	if len(c.rawProcessLogLines) > 0 {
 		c.applyProcessLogFilter(atBottom)
 	}
@@ -2694,6 +2805,7 @@ func (c *chatScreen) applyProcessLogFilter(atBottom bool) {
 	if c == nil {
 		return
 	}
+	oldOffset := c.logView.YOffset
 	allLines := c.rawProcessLogLines
 	filterText := strings.TrimSpace(c.logsFilterInput.Value())
 	c.totalProcessLogLines = len(allLines)
@@ -2719,10 +2831,7 @@ func (c *chatScreen) applyProcessLogFilter(atBottom bool) {
 	if c.filteredProcessLogLines == 0 && c.totalProcessLogLines > 0 {
 		displayText = "No log lines match the current filters."
 	}
-	c.logView.SetContent(displayText)
-	if atBottom {
-		c.logView.GotoBottom()
-	}
+	setViewportContent(&c.logView, displayText, false, atBottom, oldOffset)
 }
 
 // detectProcessLogLevel classifies one log line into a coarse level bucket.
@@ -3053,7 +3162,7 @@ func (c *chatScreen) newExplorerSettingsModal(session *chatSession) *modal {
 	}
 	return newMenuModalWithSelection(
 		"Explorer settings",
-		[]string{"Switch graph scope and search mode without leaving the workspace.", "Summary and vector search use the pinned or selected artifact when one is required.", "Only the footer phrase input accepts free text; slash in the list filters the current rows."},
+		[]string{"Switch graph scope and search mode without leaving the workspace.", "Summary and vector search use the pinned or selected artifact when one is required.", "Slash focuses the footer phrase input; structural browse stays on [ and ]."},
 		options,
 		modalIDExplorerSettings,
 		explorer.settingsChoice,
@@ -3818,6 +3927,8 @@ func (c *chatScreen) beginExplorerRequest(session *chatSession, label string) {
 	if c == nil || session == nil {
 		return
 	}
+	session.ExplorerRequestSeq++
+	session.ExplorerPendingRequestID = session.ExplorerRequestSeq
 	session.Pending = true
 	session.PendingStatus = strings.TrimSpace(label)
 	session.PendingSteps = nil
@@ -3828,6 +3939,7 @@ func (c *chatScreen) beginExplorerRequest(session *chatSession, label string) {
 		c.logInfo(
 			"tui explorer request started",
 			"session_id", session.ID,
+			"request_id", session.ExplorerPendingRequestID,
 			"label", strings.TrimSpace(label),
 			"graph_ref", strings.TrimSpace(session.Explorer.activeGraphRef),
 			"search_mode", session.Explorer.searchMode.String(),
@@ -3850,6 +3962,17 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 	if session == nil || session.Explorer == nil {
 		return nil
 	}
+	if msg.RequestID != 0 && session.ExplorerPendingRequestID != 0 && msg.RequestID != session.ExplorerPendingRequestID {
+		c.logWarn(
+			"tui explorer response dropped as stale",
+			"session_id", msg.SessionID,
+			"request_id", msg.RequestID,
+			"pending_request_id", session.ExplorerPendingRequestID,
+			"kind", string(msg.Kind),
+		)
+		return nil
+	}
+	session.ExplorerPendingRequestID = 0
 	session.Pending = false
 	session.PendingStatus = ""
 	session.PendingSteps = nil
@@ -3870,7 +3993,11 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "result_count", len(msg.Search.Results), "graph_refs", msg.Search.GraphRefs, "query_len", len(strings.TrimSpace(session.Explorer.lastQuery)))
 	case explorerResponseOverview:
 		session.Explorer.setOverview(msg.Overview)
-		c.setFocus(chatFocusExplorerDetail)
+		if session.Explorer.listMode == graphExplorerListStructure {
+			c.setFocus(chatFocusExplorerList)
+		} else {
+			c.setFocus(chatFocusExplorerDetail)
+		}
 		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "artifact_ref", strings.TrimSpace(msg.Overview.ArtifactRef), "branch", strings.TrimSpace(msg.Overview.Branch), "payload_bytes", len(msg.Overview.Response))
 	case explorerResponseNodeFull:
 		session.Explorer.setNodeFull(msg.NodeFull)
@@ -3891,6 +4018,7 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 	}
 	c.syncComposerForSession(session)
 	c.ensureViewportForSession(session)
+	c.logExplorerLayout("response-"+string(msg.Kind), session, "")
 	return nil
 }
 
@@ -3904,20 +4032,26 @@ func (c *chatScreen) requestExplorerArtifacts(session *chatSession) tea.Cmd {
 		Limit:     max(session.Explorer.limit*4, 50),
 	}
 	c.beginExplorerRequest(session, "Loading artifacts...")
+	requestID := session.ExplorerPendingRequestID
 	return func() tea.Msg {
 		response, err := c.service.ArtifactList(context.Background(), req)
-		return explorerResponseMsg{SessionID: session.ID, Kind: explorerResponseArtifacts, Artifacts: response, Err: err}
+		return explorerResponseMsg{SessionID: session.ID, RequestID: requestID, Kind: explorerResponseArtifacts, Artifacts: response, Err: err}
 	}
 }
 
 // requestExplorerSearch runs a phrase-first search using the current explorer settings.
 func (c *chatScreen) requestExplorerSearch(sessionID string, req SearchRequest) tea.Cmd {
-	if c == nil || c.service == nil {
+	if c == nil || c.service == nil || c.store == nil {
 		return nil
 	}
+	session := c.store.sessionByID(sessionID)
+	if session == nil {
+		return nil
+	}
+	requestID := session.ExplorerPendingRequestID
 	return func() tea.Msg {
 		response, err := c.service.SearchGraph(context.Background(), req)
-		return explorerResponseMsg{SessionID: sessionID, Kind: explorerResponseSearch, Search: response, Err: err}
+		return explorerResponseMsg{SessionID: sessionID, RequestID: requestID, Kind: explorerResponseSearch, Search: response, Err: err}
 	}
 }
 
@@ -3936,9 +4070,10 @@ func (c *chatScreen) requestExplorerOverview(session *chatSession, item Artifact
 		IncludeSummary: true,
 	}
 	c.beginExplorerRequest(session, "Loading artifact overview...")
+	requestID := session.ExplorerPendingRequestID
 	return func() tea.Msg {
 		response, err := c.service.ArtifactOverview(context.Background(), req)
-		return explorerResponseMsg{SessionID: session.ID, Kind: explorerResponseOverview, Overview: response, Err: err}
+		return explorerResponseMsg{SessionID: session.ID, RequestID: requestID, Kind: explorerResponseOverview, Overview: response, Err: err}
 	}
 }
 
@@ -3958,9 +4093,10 @@ func (c *chatScreen) requestExplorerNodeFull(session *chatSession, item graphExp
 		Limit:          max(session.Explorer.limit, 25),
 	}
 	c.beginExplorerRequest(session, "Loading node detail...")
+	requestID := session.ExplorerPendingRequestID
 	return func() tea.Msg {
 		response, err := c.service.NodeFull(context.Background(), req)
-		return explorerResponseMsg{SessionID: session.ID, Kind: explorerResponseNodeFull, NodeFull: response, Err: err}
+		return explorerResponseMsg{SessionID: session.ID, RequestID: requestID, Kind: explorerResponseNodeFull, NodeFull: response, Err: err}
 	}
 }
 
@@ -3982,9 +4118,10 @@ func (c *chatScreen) requestExplorerRefs(session *chatSession, item graphExplore
 		Limit:          max(session.Explorer.limit, 20),
 	}
 	c.beginExplorerRequest(session, "Loading references...")
+	requestID := session.ExplorerPendingRequestID
 	return func() tea.Msg {
 		response, err := c.service.RefsFind(context.Background(), req)
-		return explorerResponseMsg{SessionID: session.ID, Kind: explorerResponseRefs, Refs: response, Err: err}
+		return explorerResponseMsg{SessionID: session.ID, RequestID: requestID, Kind: explorerResponseRefs, Refs: response, Err: err}
 	}
 }
 
@@ -4007,9 +4144,10 @@ func (c *chatScreen) requestExplorerNav(session *chatSession, item graphExplorer
 		Limit:          max(session.Explorer.limit/2, 1),
 	}
 	c.beginExplorerRequest(session, "Traversing graph...")
+	requestID := session.ExplorerPendingRequestID
 	return func() tea.Msg {
 		response, err := c.service.GraphNav(context.Background(), req)
-		return explorerResponseMsg{SessionID: session.ID, Kind: explorerResponseNav, Nav: response, Err: err}
+		return explorerResponseMsg{SessionID: session.ID, RequestID: requestID, Kind: explorerResponseNav, Nav: response, Err: err}
 	}
 }
 
@@ -4036,10 +4174,12 @@ func (c *chatScreen) requestExplorerStructureNav(session *chatSession, item grap
 		label = "Browsing structure up..."
 	}
 	c.beginExplorerRequest(session, label)
+	requestID := session.ExplorerPendingRequestID
 	return func() tea.Msg {
 		response, err := c.service.GraphNav(context.Background(), req)
 		return explorerResponseMsg{
 			SessionID:          session.ID,
+			RequestID:          requestID,
 			Kind:               explorerResponseStructure,
 			Structure:          response,
 			StructureDirection: req.Direction,
@@ -4563,6 +4703,8 @@ func (c *chatScreen) renderSession(session *chatSession) {
 	if session == nil {
 		return
 	}
+	atBottom := session.Viewport.AtBottom() || strings.TrimSpace(session.Viewport.View()) == ""
+	oldOffset := session.Viewport.YOffset
 	var chunks []string
 	frameWidth, _ := chatPaneFrameSize()
 	wrapWidth := session.Viewport.Width
@@ -4588,9 +4730,167 @@ func (c *chatScreen) renderSession(session *chatSession) {
 		}
 		chunks = append(chunks, strings.TrimSuffix(rendered, "\n"))
 	}
-	session.Viewport.SetContent(strings.Join(chunks, "\n\n"))
-	session.Viewport.GotoBottom()
+	setViewportContent(&session.Viewport, strings.Join(chunks, "\n\n"), false, atBottom, oldOffset)
 	c.logDebug("tui chat viewport rendered", "session_id", session.ID, "messages", len(session.Messages), "viewport_chars", len(session.Viewport.View()))
+}
+
+// setViewportContent replaces viewport content while preserving either top, bottom, or the current scroll offset.
+func setViewportContent(view *viewport.Model, content string, resetTop bool, stickBottom bool, oldOffset int) {
+	if view == nil {
+		return
+	}
+	view.SetContent(content)
+	switch {
+	case resetTop:
+		view.GotoTop()
+	case stickBottom:
+		view.GotoBottom()
+	default:
+		view.SetYOffset(oldOffset)
+	}
+}
+
+// logSidebarLayout emits one deduplicated sidebar layout snapshot for TUI diagnostics.
+func (c *chatScreen) logSidebarLayout(innerWidth int, chatOuter int, procOuter int) {
+	if c == nil {
+		return
+	}
+	signature := fmt.Sprintf(
+		"sidebar=%d inner=%d chat_outer=%d proc_outer=%d focus=%s chat_items=%d proc_items=%d",
+		c.sidebarW,
+		innerWidth,
+		chatOuter,
+		procOuter,
+		c.focus.String(),
+		len(c.chatList.Items()),
+		len(c.procList.Items()),
+	)
+	if signature == c.lastSidebarLayoutLog {
+		return
+	}
+	c.lastSidebarLayoutLog = signature
+	c.logDebug(
+		"tui sidebar layout",
+		"sidebar_width", c.sidebarW,
+		"sidebar_inner_width", innerWidth,
+		"chat_outer_height", chatOuter,
+		"process_outer_height", procOuter,
+		"chat_items", len(c.chatList.Items()),
+		"process_items", len(c.procList.Items()),
+		"focus", c.focus.String(),
+	)
+}
+
+// logExplorerLayout emits one deduplicated explorer layout snapshot for corruption diagnostics.
+func (c *chatScreen) logExplorerLayout(reason string, session *chatSession, rendered string) {
+	if c == nil || session == nil || session.Explorer == nil {
+		return
+	}
+	explorer := session.Explorer
+	selectionKind := "none"
+	selectionID := ""
+	selectionTitle := ""
+	if item, ok := explorer.selectedNode(); ok {
+		selectionKind = "node"
+		selectionID = strings.TrimSpace(item.id)
+		selectionTitle = strings.TrimSpace(item.Title())
+	} else if item, ok := explorer.selectedArtifact(); ok {
+		selectionKind = "artifact"
+		selectionID = strings.TrimSpace(item.ArtifactRef)
+		selectionTitle = strings.TrimSpace(explorerArtifactRefLabel(item.ArtifactRef, item.Branch))
+	}
+	detailView := explorer.detail.View()
+	renderedWidth := 0
+	renderedHeight := 0
+	if strings.TrimSpace(rendered) != "" {
+		renderedWidth = lipgloss.Width(rendered)
+		renderedHeight = lipgloss.Height(rendered)
+	}
+	signature := fmt.Sprintf(
+		"%s|focus=%s|view=%s|mode=%s|ew=%d|eh=%d|lw=%d|lh=%d|dw=%d|dh=%d|items=%d|idx=%d|sel=%s|detail=%d|offset=%d|rw=%d|rh=%d",
+		reason,
+		c.focus.String(),
+		c.view.String(),
+		explorer.listMode,
+		explorer.width,
+		explorer.height,
+		explorer.list.Width(),
+		explorer.list.Height(),
+		explorer.detail.Width,
+		explorer.detail.Height,
+		len(explorer.list.Items()),
+		explorer.list.Index(),
+		selectionID,
+		len(strings.TrimSpace(detailView)),
+		explorer.detail.YOffset,
+		renderedWidth,
+		renderedHeight,
+	)
+	if signature == c.lastExplorerLayoutLog {
+		return
+	}
+	c.lastExplorerLayoutLog = signature
+	c.logDebug(
+		"tui explorer layout",
+		"reason", strings.TrimSpace(reason),
+		"session_id", strings.TrimSpace(session.ID),
+		"focus", c.focus.String(),
+		"view", c.view.String(),
+		"chat_inner_width", c.chatInnerWidth(),
+		"chat_body_height", c.chatBodyInnerHeight(),
+		"explorer_width", explorer.width,
+		"explorer_height", explorer.height,
+		"list_mode", string(explorer.listMode),
+		"list_width", explorer.list.Width(),
+		"list_height", explorer.list.Height(),
+		"detail_width", explorer.detail.Width,
+		"detail_height", explorer.detail.Height,
+		"item_count", len(explorer.list.Items()),
+		"selected_index", explorer.list.Index(),
+		"selection_kind", selectionKind,
+		"selection_id", selectionID,
+		"selection_title", selectionTitle,
+		"detail_title", strings.TrimSpace(explorer.detailTitle),
+		"detail_chars", len(strings.TrimSpace(detailView)),
+		"detail_offset", explorer.detail.YOffset,
+		"detail_at_top", explorer.detail.AtTop(),
+		"detail_at_bottom", explorer.detail.AtBottom(),
+		"pending", session.Pending,
+		"structure_history_depth", len(explorer.structureHistory),
+		"rendered_width", renderedWidth,
+		"rendered_height", renderedHeight,
+	)
+	if explorer.detail.Width <= 0 || explorer.detail.Height <= 0 || explorer.list.Width() <= 0 || explorer.list.Height() <= 0 {
+		c.logWarn(
+			"tui explorer layout suspicious",
+			"reason", strings.TrimSpace(reason),
+			"session_id", strings.TrimSpace(session.ID),
+			"list_width", explorer.list.Width(),
+			"list_height", explorer.list.Height(),
+			"detail_width", explorer.detail.Width,
+			"detail_height", explorer.detail.Height,
+		)
+	}
+	if strings.TrimSpace(selectionID) != "" && strings.TrimSpace(detailView) == "" {
+		c.logWarn(
+			"tui explorer detail unexpectedly blank",
+			"reason", strings.TrimSpace(reason),
+			"session_id", strings.TrimSpace(session.ID),
+			"selection_kind", selectionKind,
+			"selection_id", selectionID,
+			"list_mode", string(explorer.listMode),
+			"detail_title", strings.TrimSpace(explorer.detailTitle),
+		)
+	}
+	if renderedWidth > c.chatInnerWidth() {
+		c.logWarn(
+			"tui explorer render wider than chat pane",
+			"reason", strings.TrimSpace(reason),
+			"session_id", strings.TrimSpace(session.ID),
+			"rendered_width", renderedWidth,
+			"chat_inner_width", c.chatInnerWidth(),
+		)
+	}
 }
 
 // chatPaneFrameSize returns horizontal and vertical frame costs for chat panes.

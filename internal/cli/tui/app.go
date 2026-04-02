@@ -219,9 +219,9 @@ func NewApp(ctx context.Context, service Service) (*App, error) {
 
 // Run executes the Bubble Tea program.
 func (a *App) Run() error {
-	// Mouse reporting is intentionally disabled to avoid leaking terminal mouse
-	// escape mode when interactive runs are interrupted.
-	program := tea.NewProgram(a, tea.WithAltScreen())
+	// Cell-motion mouse support keeps viewport wheel scrolling available across
+	// the explorer, chat transcripts, and process logs.
+	program := tea.NewProgram(a, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, err := program.Run()
 	if err != nil {
 		return err
@@ -249,6 +249,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		a.width = msg.Width
 		a.height = msg.Height
+		if a.chatScreen != nil {
+			a.chatScreen.logDebug("tui window resized", "width", msg.Width, "height", msg.Height)
+		}
 		a.applyScreenSize()
 	case pushScreenMsg:
 		if msg.screen != nil {

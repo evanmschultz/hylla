@@ -32,14 +32,11 @@ Wait+Screen /Global navigation and quick actions\./
 Sleep 250ms
 Screenshot "__SHOT_DIR__/03-home-modal.png"
 
-Type "j"
 Enter
-Wait+Screen /Chat provider/
+Wait+Screen /Graph explorer \(local\)|Artifacts|Search phrase/
 Sleep 250ms
-Screenshot "__SHOT_DIR__/04-chat-provider-screen.png"
+Screenshot "__SHOT_DIR__/04-explorer-screen.png"
 
-Escape
-Wait+Screen /Chats|No chats yet/
 Ctrl+C
 Wait+Screen /Exit Hylla/
 Enter

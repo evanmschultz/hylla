@@ -27,9 +27,9 @@ var (
 	keyKill             = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "close/stop/dismiss"))
 	keyExplorerActions  = key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "actions"))
 	keyExplorerSettings = key.NewBinding(key.WithKeys("ctrl+o"), key.WithHelp("ctrl+o", "settings"))
-	keyExplorerBack     = key.NewBinding(key.WithKeys("["), key.WithHelp("[", "back results"))
+	keyExplorerBack     = key.NewBinding(key.WithKeys("["), key.WithHelp("[", "up"))
 	keyExplorerTraverse = key.NewBinding(key.WithKeys("]"), key.WithHelp("]", "traverse"))
-	keyExplorerFilter   = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter rows"))
+	keyExplorerFilter   = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "search"))
 	keyLogsFilter       = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter logs"))
 	keyLogsOptions      = key.NewBinding(
 		key.WithKeys("ctrl+o"),

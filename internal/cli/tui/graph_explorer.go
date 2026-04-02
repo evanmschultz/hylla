@@ -150,44 +150,53 @@ func (f graphExplorerKeywordFields) label() string {
 
 // graphExplorerState stores one in-memory graph exploration session.
 type graphExplorerState struct {
-	width           int
-	height          int
-	availableGraphs []string
-	activeGraphRef  string
-	searchMode      graphExplorerSearchMode
-	keywordFields   graphExplorerKeywordFields
-	vectorField     string
-	nodeType        string
-	limit           int
-	refsDirection   string
-	refsScope       string
-	navEdge         string
-	navDirection    string
-	navScope        string
-	navDepth        int
-	artifactPin     ArtifactListItem
-	pinActive       bool
-	listMode        graphExplorerListMode
-	list            list.Model
-	detail          viewport.Model
-	renderer        markdownRenderer
-	artifacts       []ArtifactListItem
-	search          *SearchResponse
-	searchResults   []SearchResult
-	references      *RefsFindResponse
-	navigation      *GraphNavResponse
-	overview        *ArtifactOverviewResponse
-	nodeFull        *NodeFullResponse
-	structureItems  []graphExplorerNodeItem
-	structureRoot   ArtifactListItem
-	structureLabel  string
-	detailTitle     string
-	detailText      string
-	detailRaw       string
-	showRaw         bool
-	settingsChoice  int
-	actionChoice    int
-	lastQuery       string
+	width             int
+	height            int
+	availableGraphs   []string
+	activeGraphRef    string
+	searchMode        graphExplorerSearchMode
+	keywordFields     graphExplorerKeywordFields
+	vectorField       string
+	nodeType          string
+	limit             int
+	refsDirection     string
+	refsScope         string
+	navEdge           string
+	navDirection      string
+	navScope          string
+	navDepth          int
+	artifactPin       ArtifactListItem
+	pinActive         bool
+	listMode          graphExplorerListMode
+	list              list.Model
+	detail            viewport.Model
+	renderer          markdownRenderer
+	artifacts         []ArtifactListItem
+	search            *SearchResponse
+	searchResults     []SearchResult
+	references        *RefsFindResponse
+	navigation        *GraphNavResponse
+	overview          *ArtifactOverviewResponse
+	nodeFull          *NodeFullResponse
+	structureItems    []graphExplorerNodeItem
+	structureRoot     ArtifactListItem
+	structureLabel    string
+	structureExitMode graphExplorerListMode
+	structureHistory  []graphExplorerStructureLevel
+	detailTitle       string
+	detailText        string
+	detailRaw         string
+	showRaw           bool
+	settingsChoice    int
+	actionChoice      int
+	lastQuery         string
+}
+
+// graphExplorerStructureLevel stores one in-memory structural frontier so "[" can pop locally.
+type graphExplorerStructureLevel struct {
+	items []graphExplorerNodeItem
+	root  ArtifactListItem
+	label string
 }
 
 // graphExplorerArtifactItem backs the explorer artifact browser list.
@@ -260,6 +269,9 @@ func (i graphExplorerNodeItem) Description() string {
 	if source := strings.TrimSpace(i.sourceLabel); source != "" {
 		parts = append(parts, source)
 	}
+	if filePath := strings.TrimSpace(i.filePath); filePath != "" && filePath != strings.TrimSpace(i.label) {
+		parts = append(parts, "file "+shortCompactPathValue(filePath, 32))
+	}
 	if kind := strings.TrimSpace(i.nodeType); kind != "" {
 		parts = append(parts, kind)
 	} else if kind := strings.TrimSpace(i.blockKind); kind != "" {
@@ -294,37 +306,38 @@ func newGraphExplorerState(graphRefs []string, defaultGraph string) *graphExplor
 		activeGraph = graphRefs[0]
 	}
 	explorerList := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
-	explorerList.Title = "Explorer"
+	explorerList.Title = "Artifacts"
 	explorerList.SetShowStatusBar(false)
 	explorerList.SetShowHelp(false)
-	explorerList.SetShowFilter(true)
+	explorerList.SetShowFilter(false)
 	explorerList.SetShowPagination(false)
-	explorerList.SetFilteringEnabled(true)
+	explorerList.SetFilteringEnabled(false)
 	explorerList.DisableQuitKeybindings()
-	explorerList.FilterInput.Prompt = "Filter rows: "
-	explorerList.FilterInput.Placeholder = "Press / to filter visible rows"
+	explorerList.FilterInput.Prompt = "Search phrase: "
+	explorerList.FilterInput.Placeholder = "Press / to focus search"
 	explorerList.FilterInput.CharLimit = 512
 	explorerList.SetFilterState(list.Unfiltered)
 	explorerList.Styles.Title = selectedOptionStyle().Padding(0, 1)
 	explorerList.Styles.NoItems = bulletStyle()
 
 	state := &graphExplorerState{
-		availableGraphs: graphRefs,
-		activeGraphRef:  activeGraph,
-		searchMode:      graphExplorerSearchKeyword,
-		keywordFields:   defaultGraphExplorerKeywordFields(),
-		vectorField:     "summary",
-		nodeType:        "block",
-		limit:           graphExplorerDefaultLimit,
-		refsDirection:   "inbound",
-		refsScope:       "artifact",
-		navEdge:         "code.depends_on",
-		navDirection:    "outbound",
-		navScope:        "artifact",
-		navDepth:        2,
-		listMode:        graphExplorerListArtifacts,
-		list:            explorerList,
-		detail:          viewport.New(0, 0),
+		availableGraphs:   graphRefs,
+		activeGraphRef:    activeGraph,
+		searchMode:        graphExplorerSearchKeyword,
+		keywordFields:     defaultGraphExplorerKeywordFields(),
+		vectorField:       "summary",
+		nodeType:          "block",
+		limit:             graphExplorerDefaultLimit,
+		refsDirection:     "inbound",
+		refsScope:         "artifact",
+		navEdge:           "code.depends_on",
+		navDirection:      "outbound",
+		navScope:          "artifact",
+		navDepth:          2,
+		listMode:          graphExplorerListArtifacts,
+		structureExitMode: graphExplorerListArtifacts,
+		list:              explorerList,
+		detail:            viewport.New(0, 0),
 	}
 	state.detail.MouseWheelEnabled = true
 	state.detail.MouseWheelDelta = 3
@@ -536,13 +549,13 @@ func (e *graphExplorerState) subHeaderLine() string {
 		} else if label := strings.TrimSpace(e.structureContextLabel()); label != "" {
 			parts = append(parts, "Selected "+label)
 		}
-		parts = append(parts, "enter detail", "[ up", "] down", "/ filter rows", "ctrl+o settings", "a actions")
+		parts = append(parts, "enter detail", "[ up", "] down", "/ search", "ctrl+o settings", "a actions")
 		return strings.Join(parts, "  •  ")
 	}
 	parts := []string{
 		"enter detail",
 		"tab panes",
-		"/ filter rows",
+		"/ search",
 		"ctrl+o settings",
 		"a actions",
 	}
@@ -611,6 +624,10 @@ func (e *graphExplorerState) SetSize(width int, height int) {
 	if e == nil || width <= 0 || height <= 0 {
 		return
 	}
+	prevListWidth := e.list.Width()
+	prevListHeight := e.list.Height()
+	prevDetailWidth := e.detail.Width
+	prevDetailHeight := e.detail.Height
 	e.width = width
 	e.height = height
 	bodyHeight := height - explorerHeaderLineCount
@@ -642,7 +659,9 @@ func (e *graphExplorerState) SetSize(width int, height int) {
 	e.list.SetSize(listInnerWidth, listInnerHeight)
 	e.detail.Width = detailInnerWidth
 	e.detail.Height = detailInnerHeight
-	e.refreshDetailViewport()
+	if prevListWidth != listInnerWidth || prevListHeight != listInnerHeight || prevDetailWidth != detailInnerWidth || prevDetailHeight != detailInnerHeight {
+		e.refreshDetailViewport(false)
+	}
 }
 
 // View renders the split explorer list and inspector panes.
@@ -650,21 +669,45 @@ func (e *graphExplorerState) View(listFocused bool, detailFocused bool) string {
 	if e == nil {
 		return ""
 	}
+	listInnerWidth := max(1, e.list.Width())
+	listInnerHeight := max(1, e.list.Height())
+	detailInnerWidth := max(1, e.detail.Width)
+	detailInnerHeight := max(1, e.detail.Height)
+	bodyHeight := max(1, e.height-explorerHeaderLineCount)
+	width := max(1, e.width)
+	frameWidth, frameHeight := chatPaneFrameSize()
 	listPanel := paneFrameStyle(listFocused).Render(strings.TrimRight(e.list.View(), "\n"))
+	listPanel = lipgloss.NewStyle().
+		MaxWidth(listInnerWidth + frameWidth).
+		MaxHeight(listInnerHeight + frameHeight).
+		Render(listPanel)
 	detailContent := e.detail.View()
 	if strings.TrimSpace(detailContent) == "" {
 		detailContent = "No explorer detail yet."
 	}
 	detailPanel := paneFrameStyle(detailFocused).Render(strings.TrimRight(detailContent, "\n"))
-	body := lipgloss.JoinHorizontal(lipgloss.Top, listPanel, " ", detailPanel)
+	detailPanel = lipgloss.NewStyle().
+		MaxWidth(detailInnerWidth + frameWidth).
+		MaxHeight(detailInnerHeight + frameHeight).
+		Render(detailPanel)
+	body := lipgloss.NewStyle().
+		Width(width).
+		MaxWidth(width).
+		Height(bodyHeight).
+		MaxHeight(bodyHeight).
+		Render(lipgloss.JoinHorizontal(lipgloss.Top, listPanel, " ", detailPanel))
 	headerLines := []string{
 		explorerHeaderLineStyle().Render(e.headerLine()),
 		hintStyle().Render(e.subHeaderLine()),
 	}
 	header := lipgloss.NewStyle().
-		Width(max(1, e.width)).
+		Width(width).
+		MaxWidth(width).
 		Render(strings.Join(headerLines, "\n"))
-	return lipgloss.JoinVertical(lipgloss.Left, header, body)
+	return lipgloss.NewStyle().
+		Width(width).
+		MaxWidth(width).
+		Render(lipgloss.JoinVertical(lipgloss.Left, header, body))
 }
 
 // cycleSearchMode advances to the next search mode.
@@ -819,7 +862,7 @@ func (e *graphExplorerState) toggleRaw() {
 		return
 	}
 	e.showRaw = !e.showRaw
-	e.refreshDetailViewport()
+	e.refreshDetailViewport(true)
 }
 
 // cycleLimit advances to the next explorer result limit.
@@ -929,7 +972,11 @@ func (e *graphExplorerState) stepBackListMode() bool {
 		return false
 	}
 	if e.listMode == graphExplorerListStructure {
-		e.listMode = graphExplorerListArtifacts
+		if e.popStructureLevel() {
+			return true
+		}
+		e.listMode = e.structureExitMode
+		e.structureHistory = nil
 		e.rebuildList()
 		e.refreshDetailFromSelection()
 		return true
@@ -991,6 +1038,8 @@ func (e *graphExplorerState) setArtifacts(response ArtifactListResponse) {
 	e.structureItems = nil
 	e.structureRoot = ArtifactListItem{}
 	e.structureLabel = ""
+	e.structureHistory = nil
+	e.structureExitMode = graphExplorerListArtifacts
 	e.listMode = graphExplorerListArtifacts
 	e.rebuildList()
 	e.refreshDetailFromSelection()
@@ -1005,6 +1054,7 @@ func (e *graphExplorerState) setSearchResults(response SearchResponse) {
 	e.searchResults = append([]SearchResult{}, response.Results...)
 	e.references = nil
 	e.navigation = nil
+	e.structureHistory = nil
 	e.listMode = graphExplorerListSearch
 	e.rebuildList()
 	e.refreshDetailFromSelection()
@@ -1021,7 +1071,7 @@ func (e *graphExplorerState) setReferences(response RefsFindResponse) {
 	e.detailTitle = "References"
 	e.detailText = renderExplorerReferencesSummary(response)
 	e.detailRaw = prettyExplorerJSON(response.Response)
-	e.refreshDetailViewport()
+	e.refreshDetailViewport(true)
 }
 
 // setNavigation stores graph.nav rows and switches the explorer list into navigation mode.
@@ -1035,7 +1085,7 @@ func (e *graphExplorerState) setNavigation(response GraphNavResponse) {
 	e.detailTitle = "Traversal"
 	e.detailText = renderExplorerNavigationSummary(response)
 	e.detailRaw = prettyExplorerJSON(response.Response)
-	e.refreshDetailViewport()
+	e.refreshDetailViewport(true)
 }
 
 // setOverview stores the latest artifact overview document for the inspector.
@@ -1052,13 +1102,15 @@ func (e *graphExplorerState) setOverview(response ArtifactOverviewResponse) {
 	e.structureLabel = explorerScopeDisplayLabel("", e.structureRoot.ArtifactRef, e.structureRoot.Branch)
 	e.structureItems = explorerOverviewStructureItems(response)
 	if len(e.structureItems) > 0 {
+		e.structureExitMode = graphExplorerListArtifacts
+		e.structureHistory = nil
 		e.listMode = graphExplorerListStructure
 		e.rebuildList()
 	}
 	e.detailTitle = "Artifact overview"
 	e.detailText = renderExplorerOverviewSummary(response)
 	e.detailRaw = prettyExplorerJSON(response.Response)
-	e.refreshDetailViewport()
+	e.refreshDetailViewport(true)
 }
 
 // setNodeFull stores the latest node expansion document for the inspector.
@@ -1070,7 +1122,7 @@ func (e *graphExplorerState) setNodeFull(response NodeFullResponse) {
 	e.detailTitle = "Node detail"
 	e.detailText = renderExplorerNodeFullSummary(response)
 	e.detailRaw = prettyExplorerJSON(response.Response)
-	e.refreshDetailViewport()
+	e.refreshDetailViewport(true)
 }
 
 // setStructureNavigation stores one structural browse response without switching into generic traversal mode.
@@ -1079,30 +1131,60 @@ func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, d
 		return
 	}
 	e.navigation = &response
+	nextRoot := e.structureRoot
 	if root := explorerArtifactFromNode(context); strings.TrimSpace(root.ArtifactRef) != "" {
-		e.structureRoot = root
+		nextRoot = root
 	}
+	if e.listMode != graphExplorerListStructure {
+		e.structureExitMode = e.listMode
+		e.structureHistory = nil
+	} else {
+		e.pushStructureLevel()
+	}
+	e.structureRoot = nextRoot
 	if label := strings.TrimSpace(explorerScopeDisplayLabel(context.id, e.structureRoot.ArtifactRef, e.structureRoot.Branch)); label != "" {
 		e.structureLabel = label
 	}
 	items := explorerStructureItemsFromNav(response, strings.TrimSpace(context.id))
 	if len(items) == 0 {
-		if strings.TrimSpace(direction) == "inbound" {
-			e.listMode = graphExplorerListArtifacts
-			e.rebuildList()
-			e.refreshDetailFromSelection()
-			return
-		}
 		e.detailTitle = "Explorer detail"
 		e.detailText = "## Structural browse\n\nNo structural child nodes were found for the selected item."
 		e.detailRaw = prettyExplorerJSON(response.Response)
-		e.refreshDetailViewport()
+		e.refreshDetailViewport(true)
 		return
 	}
 	e.structureItems = items
 	e.listMode = graphExplorerListStructure
 	e.rebuildList()
 	e.refreshDetailFromSelection()
+}
+
+// pushStructureLevel snapshots the current structural frontier before descending to children.
+func (e *graphExplorerState) pushStructureLevel() {
+	if e == nil || e.listMode != graphExplorerListStructure || len(e.structureItems) == 0 {
+		return
+	}
+	e.structureHistory = append(e.structureHistory, graphExplorerStructureLevel{
+		items: append([]graphExplorerNodeItem{}, e.structureItems...),
+		root:  e.structureRoot,
+		label: e.structureLabel,
+	})
+}
+
+// popStructureLevel restores the previous structural frontier when history is available.
+func (e *graphExplorerState) popStructureLevel() bool {
+	if e == nil || len(e.structureHistory) == 0 {
+		return false
+	}
+	level := e.structureHistory[len(e.structureHistory)-1]
+	e.structureHistory = e.structureHistory[:len(e.structureHistory)-1]
+	e.structureItems = append([]graphExplorerNodeItem{}, level.items...)
+	e.structureRoot = level.root
+	e.structureLabel = level.label
+	e.listMode = graphExplorerListStructure
+	e.rebuildList()
+	e.refreshDetailFromSelection()
+	return true
 }
 
 // rebuildList regenerates the explorer list rows for the active list mode.
@@ -1136,6 +1218,7 @@ func (e *graphExplorerState) rebuildList() {
 				nodeType:    strings.TrimSpace(result.NodeType),
 				summary:     strings.TrimSpace(result.Summary),
 				docstring:   strings.TrimSpace(result.Docstring),
+				label:       explorerNodeListLabel(strings.TrimSpace(result.ID), strings.TrimSpace(result.ArtifactRef), strings.TrimSpace(result.Branch)),
 				sourceLabel: renderExplorerSearchMetadataLabel(result.Metadata),
 			})
 		}
@@ -1151,6 +1234,7 @@ func (e *graphExplorerState) rebuildList() {
 					parentID:    strings.TrimSpace(item.ParentID),
 					filePath:    strings.TrimSpace(item.FilePath),
 					blockKind:   strings.TrimSpace(item.BlockKind),
+					label:       explorerNodeListLabel(strings.TrimSpace(item.ID), strings.TrimSpace(item.ArtifactRef), strings.TrimSpace(item.Branch)),
 					sourceLabel: "refs",
 				})
 			}
@@ -1167,12 +1251,13 @@ func (e *graphExplorerState) rebuildList() {
 					parentID:    strings.TrimSpace(item.ParentID),
 					filePath:    strings.TrimSpace(item.FilePath),
 					blockKind:   strings.TrimSpace(item.BlockKind),
+					label:       explorerNodeListLabel(strings.TrimSpace(item.ID), strings.TrimSpace(item.ArtifactRef), strings.TrimSpace(item.Branch)),
 					sourceLabel: "nav",
 				})
 			}
 		}
 	default:
-		e.list.Title = "Explorer"
+		e.list.Title = "Artifacts"
 		for _, item := range e.artifacts {
 			items = append(items, graphExplorerArtifactItem{artifact: item})
 		}
@@ -1196,7 +1281,7 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			e.detailTitle = "Explorer"
 			e.detailText = "## Explorer\n\nSelect one structural node to inspect its details."
 			e.detailRaw = ""
-			e.refreshDetailViewport()
+			e.refreshDetailViewport(true)
 			return
 		}
 		e.detailTitle = "Explorer detail"
@@ -1217,7 +1302,7 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			e.detailTitle = "Search detail"
 			e.detailText = "## Search detail\n\nRun a phrase search to inspect graph results here."
 			e.detailRaw = ""
-			e.refreshDetailViewport()
+			e.refreshDetailViewport(true)
 			return
 		}
 		e.detailTitle = "Search detail"
@@ -1233,7 +1318,7 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			e.detailTitle = "References"
 			e.detailText = "## References\n\nRun a references query to inspect callers and reverse edges."
 			e.detailRaw = ""
-			e.refreshDetailViewport()
+			e.refreshDetailViewport(true)
 			return
 		}
 		e.detailTitle = "Reference detail"
@@ -1247,7 +1332,7 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			e.detailTitle = "Traversal"
 			e.detailText = "## Traversal\n\nRun a traversal to inspect connected graph nodes."
 			e.detailRaw = ""
-			e.refreshDetailViewport()
+			e.refreshDetailViewport(true)
 			return
 		}
 		e.detailTitle = "Traversal detail"
@@ -1261,21 +1346,22 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			e.detailTitle = "Artifacts"
 			e.detailText = "## Artifacts\n\nBrowse artifacts, pin one, or search across the selected graph scope."
 			e.detailRaw = ""
-			e.refreshDetailViewport()
+			e.refreshDetailViewport(true)
 			return
 		}
 		e.detailTitle = "Artifact detail"
 		e.detailText = renderExplorerArtifactSummary(item.artifact, e.pinActive, e.artifactPinLabel())
 		e.detailRaw = ""
 	}
-	e.refreshDetailViewport()
+	e.refreshDetailViewport(true)
 }
 
 // refreshDetailViewport updates the rendered inspector viewport from the active detail buffers.
-func (e *graphExplorerState) refreshDetailViewport() {
+func (e *graphExplorerState) refreshDetailViewport(resetTop bool) {
 	if e == nil {
 		return
 	}
+	oldOffset := e.detail.YOffset
 	body := strings.TrimSpace(e.detailText)
 	if e.showRaw && strings.TrimSpace(e.detailRaw) != "" {
 		body = "```json\n" + strings.TrimSpace(e.detailRaw) + "\n```"
@@ -1288,8 +1374,7 @@ func (e *graphExplorerState) refreshDetailViewport() {
 	if strings.TrimSpace(content) == "" {
 		content = body
 	}
-	e.detail.SetContent(content)
-	e.detail.GotoTop()
+	setViewportContent(&e.detail, content, resetTop, false, oldOffset)
 }
 
 // selectedArtifact returns the active artifact row when the explorer is browsing artifacts.

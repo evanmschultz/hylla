@@ -21,6 +21,9 @@ Type "j"
 Type "j"
 Type "j"
 Type "j"
+Type "j"
+Type "j"
+Type "j"
 Wait+Screen /> Manage processes \(workspace\)/
 Type "j"
 Wait+Screen /> Start Dgraph \(custom\)/
@@ -63,7 +66,7 @@ Enter
 
 Wait+Screen /API keys|Select an API key variable/
 Escape
-Wait+Screen /Chats|No chats yet/
+Wait+Screen /Graph explorer \(local\)|Artifacts|Search phrase/
 Ctrl+C
 Wait+Screen /Exit Hylla/
 Enter

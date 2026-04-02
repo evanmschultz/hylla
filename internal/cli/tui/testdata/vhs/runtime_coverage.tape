@@ -33,7 +33,7 @@ Wait+Screen /Starting MCP/
 Sleep 400ms
 Screenshot "__SHOT_DIR__/02-start-mcp-work-screen.png"
 
-Wait+Screen /Chats|No chats yet/
+Wait+Screen /Graph explorer \(local\)|Artifacts|Search phrase/
 Sleep 600ms
 
 Ctrl+K
@@ -80,9 +80,9 @@ Screenshot "__SHOT_DIR__/08-close-chat-modal.png"
 Sleep 200ms
 Enter
 
-Wait+Screen /No chats yet\. Open Home \(ctrl\+k\) to start a chat\./
+Wait+Screen /Graph explorer \(local\)|Artifacts|Search phrase/
 Sleep 350ms
-Screenshot "__SHOT_DIR__/09-no-chats-view.png"
+Screenshot "__SHOT_DIR__/09-explorer-workspace.png"
 
 Ctrl+K
 Wait+Screen /Global navigation and quick actions\./
@@ -118,7 +118,7 @@ Sleep 350ms
 Screenshot "__SHOT_DIR__/10-status-screen.png"
 
 Escape
-Wait+Screen /Chats|No chats yet/
+Wait+Screen /Graph explorer \(local\)|Artifacts|Search phrase/
 Ctrl+C
 Wait+Screen /Exit Hylla/
 Sleep 250ms
