@@ -1166,6 +1166,207 @@ func TestGraphExplorerState_ViewWidthFitsConfiguredPane(t *testing.T) {
 	}
 }
 
+// TestExplorerCompactSlashPath_DropsLeadingSegmentsFirst verifies structural scope labels preserve the meaningful tail by removing leading path segments first.
+func TestExplorerCompactSlashPath_DropsLeadingSegmentsFirst(t *testing.T) {
+	t.Parallel()
+
+	if got := explorerCompactSlashPath("evanschultz/autent/SessionFilter", 22); got != "autent/SessionFilter" {
+		t.Fatalf("explorerCompactSlashPath(...) = %q, want %q", got, "autent/SessionFilter")
+	}
+	if got := explorerCompactSlashPath("evanschultz/autent/SessionFilter", 14); got != "SessionFilter" {
+		t.Fatalf("explorerCompactSlashPath(...) = %q, want %q", got, "SessionFilter")
+	}
+}
+
+// TestGraphExplorerState_StructureNavInfersPackageRows verifies structural descent from a project labels package children as packages instead of generic blocks.
+func TestGraphExplorerState_StructureNavInfersPackageRows(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"projects": []map[string]any{{
+					"id":           "project:github.com/acme/project",
+					"artifact_ref": "github.com/acme/project",
+					"branch":       "main",
+					"block_kind":   "project",
+				}},
+			},
+		}),
+	})
+
+	context := graphExplorerNodeItem{
+		graphRef:    "local",
+		id:          "project:github.com/acme/project",
+		artifactRef: "github.com/acme/project",
+		branch:      "main",
+		nodeType:    "project",
+		label:       "project:github.com/acme/project",
+	}
+	explorer.setStructureNavigation(GraphNavResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		NodeID:      context.id,
+		Results: []GraphNavItem{{
+			ID:          "github.com/acme/project/app",
+			ArtifactRef: "github.com/acme/project@main",
+			Branch:      "main",
+		}},
+	}, "outbound", context)
+
+	item, ok := explorer.selectedNode()
+	if !ok {
+		t.Fatalf("expected selected structural row")
+	}
+	if item.nodeType != "package" {
+		t.Fatalf("nodeType = %q, want %q", item.nodeType, "package")
+	}
+}
+
+// TestGraphExplorerState_RefreshDetailUsesCachedNodeFull verifies selected structural nodes render cached full-node detail instead of stale traversal payloads.
+func TestGraphExplorerState_RefreshDetailUsesCachedNodeFull(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 24)
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"packages": []map[string]any{{
+					"id":           "github.com/acme/project/app",
+					"artifact_ref": "github.com/acme/project",
+					"branch":       "main",
+					"block_kind":   "package",
+				}},
+			},
+		}),
+	})
+	explorer.setNodeFull(NodeFullResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         "github.com/acme/project/app",
+		TraversalScope: "artifact",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"node": []map[string]any{{
+					"id":           "github.com/acme/project/app",
+					"artifact_ref": "github.com/acme/project",
+					"branch":       "main",
+					"file_path":    "app/service.go",
+					"block_kind":   "package",
+					"summary":      "App package summary.",
+				}},
+			},
+		}),
+	})
+
+	explorer.refreshDetailFromSelection()
+
+	if explorer.detailTitle != "Node detail" {
+		t.Fatalf("detailTitle = %q, want %q", explorer.detailTitle, "Node detail")
+	}
+	if !strings.Contains(explorer.detailText, "App package summary.") {
+		t.Fatalf("detailText = %q, want cached node.full content", explorer.detailText)
+	}
+	if !strings.Contains(explorer.detailRaw, "\"node\"") {
+		t.Fatalf("detailRaw = %q, want node.full payload", explorer.detailRaw)
+	}
+}
+
+// TestChatScreen_ExplorerFooterHeightStable verifies the explorer footer keeps a fixed height even if the textarea model height drifts.
+func TestChatScreen_ExplorerFooterHeightStable(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       graphExplorerSessionID,
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: newGraphExplorerState([]string{"local"}, "local"),
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.textarea.SetHeight(10)
+
+	if got := screen.mainFooterInnerHeight(); got != explorerFooterInnerHeight {
+		t.Fatalf("mainFooterInnerHeight() = %d, want %d", got, explorerFooterInnerHeight)
+	}
+}
+
+// TestChatScreen_ExplorerBackWorksFromInputWhenEmpty verifies browser-back remains available from the empty explorer phrase input.
+func TestChatScreen_ExplorerBackWorksFromInputWhenEmpty(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	store := newChatStore()
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"projects": []map[string]any{{
+					"id":           "project:github.com/acme/project",
+					"artifact_ref": "github.com/acme/project",
+					"branch":       "main",
+					"block_kind":   "project",
+				}},
+			},
+		}),
+	})
+	explorer.setStructureNavigation(GraphNavResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		NodeID:      "project:github.com/acme/project",
+		Results: []GraphNavItem{{
+			ID:          "github.com/acme/project/app",
+			ArtifactRef: "github.com/acme/project@main",
+			Branch:      "main",
+		}},
+	}, "outbound", graphExplorerNodeItem{
+		graphRef:    "local",
+		id:          "project:github.com/acme/project",
+		artifactRef: "github.com/acme/project",
+		branch:      "main",
+		nodeType:    "project",
+		label:       "project:github.com/acme/project",
+	})
+
+	store.add(&chatSession{
+		ID:       graphExplorerSessionID,
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusInput)
+
+	screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'['}})
+
+	if explorer.listMode != graphExplorerListStructure || len(explorer.structureHistory) != 0 {
+		t.Fatalf("expected structural back navigation to pop locally")
+	}
+	if got := explorer.structureContextLabel(); got != "acme/project" {
+		t.Fatalf("structureContextLabel() = %q, want %q", got, "acme/project")
+	}
+}
+
 // TestGraphExplorerState_DetailViewportScrolls verifies long inspector content can be navigated with viewport key handling.
 func TestGraphExplorerState_DetailViewportScrolls(t *testing.T) {
 	t.Parallel()

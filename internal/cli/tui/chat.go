@@ -39,6 +39,10 @@ const (
 	chatStreamMetaSuffix = "]"
 	// processLogsFooterInnerHeight reserves two footer rows for filter input + status.
 	processLogsFooterInnerHeight = 2
+	// conversationFooterInnerHeight keeps the standard chat composer height stable.
+	conversationFooterInnerHeight = 3
+	// explorerFooterInnerHeight keeps the explorer composer plus one status row stable.
+	explorerFooterInnerHeight = 4
 	// modalIDLogsFilterSettings identifies the process log filter settings modal.
 	modalIDLogsFilterSettings = "logs-filter-settings"
 	// modalIDProcessLogLinePicker identifies the filtered process log line picker modal.
@@ -744,7 +748,6 @@ func (c *chatScreen) Help() string {
 }
 
 func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
-	c.syncProcessList()
 	switch msg := msg.(type) {
 	case modalResultMsg:
 		return c, c.handleModalResult(msg)
@@ -796,6 +799,11 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 				return c, nil
 			}
 			if c.focus == chatFocusExplorerList {
+				if session := c.activeExplorerSession(); session != nil && session.Explorer != nil {
+					if item, ok := session.Explorer.selectedNode(); ok {
+						return c, c.openExplorerNodeDetail(session, item)
+					}
+				}
 				c.setFocus(chatFocusExplorerDetail)
 				return c, nil
 			}
@@ -832,6 +840,7 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			return c, cmd
 		}
 	case logTickMsg:
+		c.syncProcessList()
 		c.refreshActiveProcess()
 		return c, logTick()
 	case chatResponseMsg:
@@ -1046,7 +1055,10 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		}
 		return openModalCmd(c.newExplorerActionsModal(session)), true
 	case "]":
-		if c.focus != chatFocusExplorerList && c.focus != chatFocusExplorerDetail {
+		if c.focus == chatFocusInput && strings.TrimSpace(c.textarea.Value()) != "" {
+			return nil, false
+		}
+		if c.focus != chatFocusExplorerList && c.focus != chatFocusExplorerDetail && c.focus != chatFocusInput {
 			return nil, false
 		}
 		if item, ok := session.Explorer.selectedArtifact(); ok {
@@ -1058,7 +1070,10 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		}
 		return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "outbound")), true
 	case "[":
-		if c.focus != chatFocusExplorerList && c.focus != chatFocusExplorerDetail {
+		if c.focus == chatFocusInput && strings.TrimSpace(c.textarea.Value()) != "" {
+			return nil, false
+		}
+		if c.focus != chatFocusExplorerList && c.focus != chatFocusExplorerDetail && c.focus != chatFocusInput {
 			return nil, false
 		}
 		if session.Explorer.listMode == graphExplorerListStructure {
@@ -1207,8 +1222,22 @@ func (c *chatScreen) handleExplorerDefaultAction() tea.Cmd {
 		if !ok {
 			return nil
 		}
-		return c.requestExplorerNodeFull(session, item)
+		return c.openExplorerNodeDetail(session, item)
 	}
+}
+
+// openExplorerNodeDetail focuses the inspector and loads one full node payload when the cache is cold.
+func (c *chatScreen) openExplorerNodeDetail(session *chatSession, item graphExplorerNodeItem) tea.Cmd {
+	if c == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	c.setFocus(chatFocusExplorerDetail)
+	if _, ok := session.Explorer.cachedNodeFull(item); ok {
+		session.Explorer.refreshDetailFromSelection()
+		c.ensureViewportForSession(session)
+		return nil
+	}
+	return tea.Batch(c.spinner.Tick, c.requestExplorerNodeFull(session, item))
 }
 
 // handleProcessLogsKey processes logs-mode filtering and copy shortcuts.
@@ -2988,16 +3017,12 @@ func (c *chatScreen) mainFooterInnerHeight() int {
 	if c.view == workspaceViewProcessLogs {
 		return processLogsFooterInnerHeight
 	}
-	height := c.textarea.Height()
-	if height < 3 {
-		height = 3
-	}
 	if c.store != nil {
 		if session := c.store.activeSession(); session != nil && session.Kind == chatKindGraphExplorer {
-			return height + 1
+			return explorerFooterInnerHeight
 		}
 	}
-	return height
+	return conversationFooterInnerHeight
 }
 
 // chatBodyInnerHeight returns the available content height for the message viewport + pending rows.
@@ -3311,7 +3336,7 @@ func (c *chatScreen) handleExplorerActionChoice(msg modalResultMsg) tea.Cmd {
 		if !ok {
 			return nil
 		}
-		return tea.Batch(c.spinner.Tick, c.requestExplorerNodeFull(session, item))
+		return c.openExplorerNodeDetail(session, item)
 	case "explorer-action:node:refs":
 		item, ok := explorer.selectedNode()
 		if !ok {
