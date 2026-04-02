@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -571,6 +572,89 @@ func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
 	item, ok = session.Explorer.selectedNode()
 	if !ok || item.id != "node-1" {
 		t.Fatalf("selected node after up = %#v, want node-1", item)
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_IgnoresTraverseWhilePending verifies structural traversal does not enqueue overlapping requests.
+func TestChatScreen_HandleExplorerKey_IgnoresTraverseWhilePending(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 30)
+	explorer.setSearchResults(SearchResponse{
+		GraphRefs: []string{"local"},
+		Results: []SearchResult{{
+			GraphRef:    "local",
+			ID:          "node-1",
+			NodeType:    "block",
+			ArtifactRef: "github.com/acme/project",
+			Branch:      "main",
+			FilePath:    "main.go",
+			Summary:     "handles explorer search",
+		}},
+	})
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+		Pending:  true,
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerDetail)
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]")})
+	if cmd != nil {
+		t.Fatalf("expected no traverse command while pending")
+	}
+}
+
+// TestApplyListNavigationKey_ViStyle verifies explorer list navigation honors vi-style paging and bounds.
+func TestApplyListNavigationKey_ViStyle(t *testing.T) {
+	t.Parallel()
+
+	model := list.New([]list.Item{
+		graphExplorerNodeItem{id: "node-1", label: "node-1"},
+		graphExplorerNodeItem{id: "node-2", label: "node-2"},
+		graphExplorerNodeItem{id: "node-3", label: "node-3"},
+		graphExplorerNodeItem{id: "node-4", label: "node-4"},
+		graphExplorerNodeItem{id: "node-5", label: "node-5"},
+		graphExplorerNodeItem{id: "node-6", label: "node-6"},
+	}, list.NewDefaultDelegate(), 40, 4)
+
+	if !applyListNavigationKey(&model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("G")}) {
+		t.Fatalf("expected end navigation to be handled")
+	}
+	if got := model.Index(); got != 5 {
+		t.Fatalf("index after G = %d, want 5", got)
+	}
+	if !applyListNavigationKey(&model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u")}) {
+		t.Fatalf("expected half-page up to be handled")
+	}
+	if got := model.Index(); got != 4 {
+		t.Fatalf("index after u = %d, want 4", got)
+	}
+	if !applyListNavigationKey(&model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("b")}) {
+		t.Fatalf("expected page up to be handled")
+	}
+	if got := model.Index(); got != 1 {
+		t.Fatalf("index after b = %d, want 1", got)
+	}
+	if !applyListNavigationKey(&model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("g")}) {
+		t.Fatalf("expected top navigation to be handled")
+	}
+	if got := model.Index(); got != 0 {
+		t.Fatalf("index after g = %d, want 0", got)
+	}
+	if applyListNavigationKey(&model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")}) {
+		t.Fatalf("expected / to remain unhandled for filtering")
 	}
 }
 

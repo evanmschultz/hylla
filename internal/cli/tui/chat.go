@@ -952,6 +952,18 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 	if session == nil || session.Explorer == nil {
 		return nil, false
 	}
+	if session.Pending {
+		switch msg.String() {
+		case "up", "down", "j", "k", "pgup", "pgdown", "b", "f", "u", "d", "g", "G", "home", "end":
+			if c.focus == chatFocusExplorerList {
+				return nil, applyListNavigationKey(&session.Explorer.list, msg)
+			}
+			if c.focus == chatFocusExplorerDetail {
+				return nil, applyViewportScrollKey(&session.Explorer.detail, msg)
+			}
+		}
+		return nil, false
+	}
 	if c.focus == chatFocusExplorerList && session.Explorer.settingFilter() {
 		return nil, false
 	}
@@ -999,6 +1011,9 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		c.setFocus(chatFocusExplorerList)
 		return nil, true
 	default:
+		if c.focus == chatFocusExplorerList {
+			return nil, applyListNavigationKey(&session.Explorer.list, msg)
+		}
 		return nil, false
 	}
 }
@@ -1019,6 +1034,55 @@ func (c *chatScreen) handleScrollableViewportKey(msg tea.KeyMsg) bool {
 		return false
 	}
 	return applyViewportScrollKey(&session.Explorer.detail, msg)
+}
+
+// applyListNavigationKey applies one shared vi-style navigation shortcut to the supplied list model.
+func applyListNavigationKey(model *list.Model, msg tea.KeyMsg) bool {
+	if model == nil {
+		return false
+	}
+	items := model.Items()
+	if len(items) == 0 {
+		return false
+	}
+	index := model.Index()
+	maxIndex := len(items) - 1
+	pageSize := model.Height() - 1
+	if pageSize < 1 {
+		pageSize = 1
+	}
+	halfPage := pageSize / 2
+	if halfPage < 1 {
+		halfPage = 1
+	}
+	switch msg.String() {
+	case "up", "k":
+		index--
+	case "down", "j":
+		index++
+	case "pgup", "b":
+		index -= pageSize
+	case "pgdown", "f":
+		index += pageSize
+	case "u":
+		index -= halfPage
+	case "d":
+		index += halfPage
+	case "g", "home":
+		index = 0
+	case "G", "end":
+		index = maxIndex
+	default:
+		return false
+	}
+	if index < 0 {
+		index = 0
+	}
+	if index > maxIndex {
+		index = maxIndex
+	}
+	model.Select(index)
+	return true
 }
 
 // applyViewportScrollKey applies one shared scroll shortcut to the supplied viewport.
@@ -1053,6 +1117,9 @@ func applyViewportScrollKey(view *viewport.Model, msg tea.KeyMsg) bool {
 func (c *chatScreen) handleExplorerDefaultAction() tea.Cmd {
 	session := c.activeExplorerSession()
 	if session == nil || session.Explorer == nil {
+		return nil
+	}
+	if session.Pending {
 		return nil
 	}
 	explorer := session.Explorer
