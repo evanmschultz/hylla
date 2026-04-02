@@ -13,25 +13,36 @@ Show
 Type "__HYLLA_BIN__ --config __HYLLA_CONFIG__ --log-level debug"
 Enter
 Wait+Screen /Global navigation and quick actions\./
-Sleep 200ms
-Type "j"
-Type "j"
-Type "j"
-Type "j"
-Type "j"
-Type "j"
-Type "j"
-Type "j"
-Type "j"
-Type "j"
-Wait+Screen /> Manage processes \(workspace\)/
-Type "j"
-Wait+Screen /> Start Dgraph \(custom\)/
-Type "j"
-Wait+Screen /> View running instances \(workspace\)/
-Type "j"
-Wait+Screen /> Print LLM config/
-Type "j"
+Ctrl+K
+Wait+Screen /Global navigation and quick actions\./
+Wait+Screen /> Open graph explorer/
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
+Sleep 80ms
+Down
 Wait+Screen /> Manage API keys/
 Enter
 
@@ -66,7 +77,7 @@ Enter
 
 Wait+Screen /API keys|Select an API key variable/
 Escape
-Wait+Screen /Graph explorer \(local\)|Artifacts|Search phrase/
+Wait+Screen /Explorer|Artifacts|Search phrase/
 Ctrl+C
 Wait+Screen /Exit Hylla/
 Enter

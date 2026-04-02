@@ -985,6 +985,21 @@ func explorerGraphEdgeForNode(item graphExplorerNodeItem) string {
 	}
 }
 
+// explorerStructuralParentSelectionKey returns the row identity for the structural parent, when one exists.
+func explorerStructuralParentSelectionKey(item graphExplorerNodeItem) (string, bool) {
+	parentID := strings.TrimSpace(item.parentID)
+	if parentID == "" {
+		return "", false
+	}
+	parent := graphExplorerNodeItem{
+		graphRef:    strings.TrimSpace(item.graphRef),
+		id:          parentID,
+		artifactRef: strings.TrimSpace(item.artifactRef),
+		branch:      strings.TrimSpace(item.branch),
+	}
+	return parent.cacheKey(), true
+}
+
 // maybeRequestSelectedExplorerNodeDetail loads full detail for the currently selected explorer node when needed.
 func (c *chatScreen) maybeRequestSelectedExplorerNodeDetail(session *chatSession) tea.Cmd {
 	if c == nil || session == nil || session.Explorer == nil {
@@ -992,6 +1007,10 @@ func (c *chatScreen) maybeRequestSelectedExplorerNodeDetail(session *chatSession
 	}
 	item, ok := session.Explorer.selectedNode()
 	if !ok {
+		return nil
+	}
+	if session.Explorer.metadataRowSelected(item) {
+		session.Explorer.refreshDetailFromSelection()
 		return nil
 	}
 	if _, ok := session.Explorer.cachedNodeFull(item); ok {
@@ -1154,7 +1173,10 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 			return nil, false
 		}
 		if session.Explorer.inGraphMode() {
-			return nil, false
+			if explorerStructuralChildNodeType(item) == "" {
+				return nil, false
+			}
+			return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "outbound")), true
 		}
 		if explorerStructuralChildNodeType(item) == "" {
 			return nil, false
@@ -1168,7 +1190,16 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 			return nil, false
 		}
 		if session.Explorer.inGraphMode() {
-			return nil, false
+			item, ok := session.Explorer.selectedNode()
+			if !ok {
+				return nil, false
+			}
+			parentSelectionKey, ok := explorerStructuralParentSelectionKey(item)
+			if !ok {
+				return nil, false
+			}
+			session.Explorer.setPreferredSelectionKey(parentSelectionKey)
+			return tea.Batch(c.spinner.Tick, c.requestExplorerOverview(session, explorerArtifactFromNode(item))), true
 		}
 		if session.Explorer.listMode == graphExplorerListStructure {
 			if !session.Explorer.stepBackListMode() {
@@ -1534,7 +1565,9 @@ func (c *chatScreen) renderExplorer(session *chatSession) string {
 	if explorer == nil {
 		return c.renderChat(session)
 	}
-	explorer.SetSize(c.chatInnerWidth(), bodyHeight)
+	if explorer.width != c.chatInnerWidth() || explorer.height != bodyHeight {
+		explorer.SetSize(c.chatInnerWidth(), bodyHeight)
+	}
 	body := explorer.View(c.focus == chatFocusExplorerList, c.focus == chatFocusExplorerDetail)
 	c.logExplorerLayout("render", session, body)
 	bodyContent := lipgloss.NewStyle().
@@ -4291,6 +4324,9 @@ func (c *chatScreen) requestExplorerNodeFullAuto(session *chatSession, item grap
 // requestExplorerNodeFullWithFocus expands one selected node and optionally focuses the inspector when the response lands.
 func (c *chatScreen) requestExplorerNodeFullWithFocus(session *chatSession, item graphExplorerNodeItem, focusDetail bool) tea.Cmd {
 	if c == nil || c.service == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	if session.Explorer.metadataRowSelected(item) {
 		return nil
 	}
 	req := NodeFullRequest{

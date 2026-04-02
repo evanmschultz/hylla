@@ -560,7 +560,7 @@ func TestAppView_OuterInsetTeatest(t *testing.T) {
 		t,
 		tm.Output(),
 		func(out []byte) bool {
-			return bytes.Contains(out, []byte("Graph explorer (local)"))
+			return bytes.Contains(out, []byte("Explorer"))
 		},
 		teatest.WithDuration(2*time.Second),
 		teatest.WithCheckInterval(20*time.Millisecond),

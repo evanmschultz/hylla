@@ -6,7 +6,7 @@
   ╭──────────────────────────────╮ ╭─────────────────────────────────────────────────────────────╮  
   │    Chats                     │ │  Search keyword (graph)  •  Graph local  •  Node block  •   │  
   │                              │ │ Fields docstring/content  •  Pin none                       │  
-  │ │ Graph explorer (local)     │ │ enter detail  •  tab panes  •  / search  •  ctrl+o settings │  
+  │ │ Explorer                   │ │ enter detail  •  tab panes  •  / search  •  ctrl+o settings │  
   │ │                            │ │ •  a actions                                                │  
   │                              │ │ ╭─────────────────╮ ╭────────────────────────────╮          │  
   │                              │ │ │    Artifacts    │ │                            │          │  
@@ -27,4 +27,4 @@
                                    │ search keyword (graph) • scope selected graph • graph ...   │  
                                    ╰─────────────────────────────────────────────────────────────╯  
                                                                                                     
-  ↑/↓ move • enter select • ] down • [ up • { graph in • } graph out • / search • a actions …       
+  ↑/↓ move • enter select • ] down • [ up • { dependents • } dependencies • / search • a actions • c

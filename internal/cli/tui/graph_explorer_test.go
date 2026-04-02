@@ -844,7 +844,7 @@ func TestGraphExplorerEnterGraphNavigation_EmptyFrontierFiltersRoot(t *testing.T
 	if len(explorer.list.Items()) != 0 {
 		t.Fatalf("graph frontier item count = %d, want 0 when only the root was returned", len(explorer.list.Items()))
 	}
-	if !strings.Contains(explorer.detailText, "No outbound `code.depends_on_package` neighbors") {
+	if !strings.Contains(explorer.detailText, "No dependencies `code.depends_on_package` neighbors") {
 		t.Fatalf("detailText = %q, want explicit empty frontier guidance", explorer.detailText)
 	}
 }

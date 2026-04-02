@@ -6,7 +6,7 @@
   ╭──────────────────────────────╮ ╭─────────────────────────────────────────────────────────────╮  
   │    Chats                     │ │ Ingest inspect-1 (completed)                                │  
   │                              │ │ ────────────────────────────                                │  
-  │ │ Graph explorer (local)     │ │ INFO  inspect-1  x/ansi ansi/v0.11.6  branch copied source= │  
+  │ │ Explorer                   │ │ INFO  inspect-1  x/ansi ansi/v0.11.6  branch copied source= │  
   │ │                            │ │                                                             │  
   │                              │ │                                                             │  
   │                              │ │                                                             │  

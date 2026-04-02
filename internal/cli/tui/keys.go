@@ -29,8 +29,8 @@ var (
 	keyExplorerSettings = key.NewBinding(key.WithKeys("ctrl+o"), key.WithHelp("ctrl+o", "settings"))
 	keyExplorerBack     = key.NewBinding(key.WithKeys("["), key.WithHelp("[", "up"))
 	keyExplorerTraverse = key.NewBinding(key.WithKeys("]"), key.WithHelp("]", "down"))
-	keyExplorerGraphIn  = key.NewBinding(key.WithKeys("{"), key.WithHelp("{", "graph in"))
-	keyExplorerGraphOut = key.NewBinding(key.WithKeys("}"), key.WithHelp("}", "graph out"))
+	keyExplorerGraphIn  = key.NewBinding(key.WithKeys("{"), key.WithHelp("{", "dependents"))
+	keyExplorerGraphOut = key.NewBinding(key.WithKeys("}"), key.WithHelp("}", "dependencies"))
 	keyExplorerFilter   = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "search"))
 	keyLogsFilter       = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter logs"))
 	keyLogsOptions      = key.NewBinding(

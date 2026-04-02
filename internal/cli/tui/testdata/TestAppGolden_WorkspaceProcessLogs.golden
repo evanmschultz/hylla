@@ -6,7 +6,7 @@
   ╭──────────────────────────────╮ ╭─────────────────────────────────────────────────────────────╮  
   │    Chats                     │ │ MCP mcp-1 (running)                                         │  
   │                              │ │ ───────────────────                                         │  
-  │ │ Graph explorer (local)     │ │ INFO  mcp-1  hylla  mcp http request method=POST rpc_method │  
+  │ │ Explorer                   │ │ INFO  mcp-1  hylla  mcp http request method=POST rpc_method │  
   │ │                            │ │                                                             │  
   │                              │ │                                                             │  
   │                              │ │                                                             │  

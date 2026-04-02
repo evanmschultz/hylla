@@ -150,49 +150,52 @@ func (f graphExplorerKeywordFields) label() string {
 
 // graphExplorerState stores one in-memory graph exploration session.
 type graphExplorerState struct {
-	width             int
-	height            int
-	availableGraphs   []string
-	activeGraphRef    string
-	searchMode        graphExplorerSearchMode
-	keywordFields     graphExplorerKeywordFields
-	vectorField       string
-	nodeType          string
-	limit             int
-	refsDirection     string
-	refsScope         string
-	navEdge           string
-	navDirection      string
-	navScope          string
-	navDepth          int
-	artifactPin       ArtifactListItem
-	pinActive         bool
-	listMode          graphExplorerListMode
-	list              list.Model
-	detail            viewport.Model
-	renderer          markdownRenderer
-	artifacts         []ArtifactListItem
-	search            *SearchResponse
-	searchResults     []SearchResult
-	references        *RefsFindResponse
-	navigation        *GraphNavResponse
-	overview          *ArtifactOverviewResponse
-	nodeFull          *NodeFullResponse
-	nodeFullCache     map[string]NodeFullResponse
-	structureItems    []graphExplorerNodeItem
-	structureRoot     ArtifactListItem
-	structureLabel    string
-	structureExitMode graphExplorerListMode
-	structureHistory  []graphExplorerStructureLevel
-	graphEntry        *graphExplorerListSnapshot
-	graphRoot         *graphExplorerNodeItem
-	detailTitle       string
-	detailText        string
-	detailRaw         string
-	showRaw           bool
-	settingsChoice    int
-	actionChoice      int
-	lastQuery         string
+	width                 int
+	height                int
+	availableGraphs       []string
+	activeGraphRef        string
+	searchMode            graphExplorerSearchMode
+	keywordFields         graphExplorerKeywordFields
+	vectorField           string
+	nodeType              string
+	limit                 int
+	refsDirection         string
+	refsScope             string
+	navEdge               string
+	navDirection          string
+	navScope              string
+	navDepth              int
+	artifactPin           ArtifactListItem
+	pinActive             bool
+	listMode              graphExplorerListMode
+	list                  list.Model
+	detail                viewport.Model
+	renderer              markdownRenderer
+	artifacts             []ArtifactListItem
+	search                *SearchResponse
+	searchResults         []SearchResult
+	references            *RefsFindResponse
+	navigation            *GraphNavResponse
+	overview              *ArtifactOverviewResponse
+	nodeFull              *NodeFullResponse
+	nodeFullCache         map[string]NodeFullResponse
+	structureItems        []graphExplorerNodeItem
+	structureRoot         ArtifactListItem
+	structureLabel        string
+	structureExitMode     graphExplorerListMode
+	structureHistory      []graphExplorerStructureLevel
+	graphEntry            *graphExplorerListSnapshot
+	graphRoot             *graphExplorerNodeItem
+	detailTitle           string
+	detailText            string
+	detailRaw             string
+	showRaw               bool
+	settingsChoice        int
+	actionChoice          int
+	lastQuery             string
+	preferredSelectionKey string
+	detailRenderKey       string
+	detailRenderValue     string
 }
 
 // graphExplorerStructureLevel stores one in-memory structural frontier so "[" can pop locally.
@@ -404,7 +407,7 @@ func (e *graphExplorerState) footerStatus() string {
 		"scope " + e.searchScopeLabel(),
 		"graph " + e.graphScopeLabel(),
 		"refs " + strings.TrimSpace(defaultExplorerValue(e.refsDirection, "inbound")) + "/" + strings.TrimSpace(defaultExplorerValue(e.refsScope, "artifact")),
-		"nav " + strings.TrimSpace(defaultExplorerValue(e.navEdge, "code.depends_on")) + "/" + strings.TrimSpace(defaultExplorerValue(e.navDirection, "outbound")) + fmt.Sprintf("/d%d", e.navDepth),
+		"nav " + strings.ToLower(graphNavigationLabel(strings.TrimSpace(e.navDirection))) + "/" + strings.TrimSpace(defaultExplorerValue(e.navEdge, "code.depends_on")) + fmt.Sprintf("/d%d", e.navDepth),
 		fmt.Sprintf("limit %d", e.limit),
 	}
 	if e.listMode != "" {
@@ -546,7 +549,7 @@ func (e *graphExplorerState) headerLine() string {
 			rootLabel = explorerCompactSlashPath(rootLabel, max(24, e.width/3))
 		}
 		parts := []string{
-			"Graph " + defaultExplorerValue(strings.TrimSpace(e.navigation.Direction), "outbound"),
+			graphNavigationLabel(strings.TrimSpace(e.navigation.Direction)),
 			"Edge " + defaultExplorerValue(strings.TrimSpace(e.navigation.Edge), "code.depends_on"),
 			"Root " + defaultExplorerValue(strings.TrimSpace(rootLabel), "<none>"),
 			"Scope " + defaultExplorerValue(strings.TrimSpace(e.navigation.TraversalScope), "artifact"),
@@ -603,7 +606,7 @@ func (e *graphExplorerState) subHeaderLine() string {
 		if item, ok := e.selectedNode(); ok {
 			parts = append(parts, "Selected "+defaultExplorerValue(item.Title(), "<node>"))
 		}
-		parts = append(parts, "enter detail", "{ inbound", "} outbound", "esc return", "/ search", "ctrl+o settings", "a actions")
+		parts = append(parts, "enter detail", "{ dependents", "} dependencies", "esc return", "/ search", "ctrl+o settings", "a actions")
 		return strings.Join(parts, "  •  ")
 	}
 	if e.listMode == graphExplorerListStructure {
@@ -616,7 +619,7 @@ func (e *graphExplorerState) subHeaderLine() string {
 			}
 			parts = append(parts, "Selected "+label)
 		}
-		parts = append(parts, "enter detail", "[ up", "] down", "{ graph in", "} graph out", "/ search", "ctrl+o settings", "a actions")
+		parts = append(parts, "enter detail", "[ up", "] down", "{ dependents", "} dependencies", "/ search", "ctrl+o settings", "a actions")
 		return strings.Join(parts, "  •  ")
 	}
 	parts := []string{
@@ -627,7 +630,7 @@ func (e *graphExplorerState) subHeaderLine() string {
 		"a actions",
 	}
 	if _, ok := e.selectedNode(); ok {
-		parts = append(parts, "{ graph in", "} graph out")
+		parts = append(parts, "{ dependents", "} dependencies")
 	}
 	return strings.Join(parts, "  •  ")
 }
@@ -1164,6 +1167,7 @@ func (e *graphExplorerState) setOverview(response ArtifactOverviewResponse) {
 		e.structureHistory = nil
 		e.listMode = graphExplorerListStructure
 		e.rebuildList()
+		e.restorePreferredSelection()
 	}
 	e.detailTitle = "Artifact overview"
 	e.detailText = renderExplorerOverviewSummary(response)
@@ -1219,6 +1223,7 @@ func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, d
 	e.structureItems = items
 	e.listMode = graphExplorerListStructure
 	e.rebuildList()
+	e.restorePreferredSelection()
 	e.refreshDetailFromSelection()
 }
 
@@ -1328,7 +1333,7 @@ func (e *graphExplorerState) rebuildList() {
 		}
 	case graphExplorerListNavigation:
 		if e.inGraphMode() && e.navigation != nil {
-			e.list.Title = "Graph " + defaultExplorerValue(strings.TrimSpace(e.navigation.Direction), "outbound")
+			e.list.Title = graphNavigationLabel(strings.TrimSpace(e.navigation.Direction))
 		} else {
 			e.list.Title = "Traversal"
 		}
@@ -1374,6 +1379,12 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			e.detailRaw = ""
 			e.refreshDetailViewport(true)
 			return
+		}
+		if e.metadataRowSelected(item) {
+			e.detailTitle = "Repository metadata"
+			e.detailText = renderExplorerMetadataSummary(e.overview)
+			e.detailRaw = prettyExplorerValue(explorerDataFirstMap(e.overview.Response, "metadata"))
+			break
 		}
 		if full, ok := e.cachedNodeFull(item); ok {
 			e.detailTitle = "Node detail"
@@ -1434,6 +1445,12 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			e.refreshDetailViewport(true)
 			return
 		}
+		if e.metadataRowSelected(item) {
+			e.detailTitle = "Repository metadata"
+			e.detailText = renderExplorerMetadataSummary(e.overview)
+			e.detailRaw = prettyExplorerValue(explorerDataFirstMap(e.overview.Response, "metadata"))
+			break
+		}
 		if full, ok := e.cachedNodeFull(item); ok {
 			e.detailTitle = "Node detail"
 			e.detailText = renderExplorerNodeFullSummary(full)
@@ -1489,7 +1506,13 @@ func (e *graphExplorerState) refreshDetailViewport(resetTop bool) {
 		body = "## Explorer\n\nNo explorer detail yet."
 	}
 	renderWidth := max(20, e.detail.Width-2)
-	content := e.renderer.render(body, renderWidth)
+	renderKey := fmt.Sprintf("%t|%d|%s", e.showRaw, renderWidth, body)
+	content := e.detailRenderValue
+	if renderKey != e.detailRenderKey {
+		content = e.renderer.render(body, renderWidth)
+		e.detailRenderKey = renderKey
+		e.detailRenderValue = content
+	}
 	if strings.TrimSpace(content) == "" {
 		content = body
 	}
@@ -1566,6 +1589,28 @@ func (e *graphExplorerState) clearGraphMode() {
 	}
 	e.graphEntry = nil
 	e.graphRoot = nil
+}
+
+// setPreferredSelectionKey remembers one row identity to restore after the next dataset rebuild.
+func (e *graphExplorerState) setPreferredSelectionKey(selectionKey string) {
+	if e == nil {
+		return
+	}
+	e.preferredSelectionKey = strings.TrimSpace(selectionKey)
+}
+
+// restorePreferredSelection restores one queued row identity after the current rebuild.
+func (e *graphExplorerState) restorePreferredSelection() {
+	if e == nil || strings.TrimSpace(e.preferredSelectionKey) == "" {
+		return
+	}
+	e.restoreSelection(e.preferredSelectionKey)
+	e.preferredSelectionKey = ""
+}
+
+// metadataRowSelected reports whether the current list row is the synthetic repo metadata row.
+func (e *graphExplorerState) metadataRowSelected(item graphExplorerNodeItem) bool {
+	return e != nil && strings.TrimSpace(item.nodeType) == "metadata"
 }
 
 // currentListSnapshot captures the active dataset and selected row identity.
@@ -1652,6 +1697,18 @@ func (e *graphExplorerState) structureContextLabelWithinWidth(width int) string 
 
 // explorerOverviewStructureItems converts overview project/package/block rows into the structural browser dataset.
 func explorerOverviewStructureItems(response ArtifactOverviewResponse) []graphExplorerNodeItem {
+	items := make([]graphExplorerNodeItem, 0, 1)
+	if metadata := explorerDataFirstMap(response.Response, "metadata"); len(metadata) > 0 {
+		items = append(items, graphExplorerNodeItem{
+			graphRef:    strings.TrimSpace(response.GraphRef),
+			id:          strings.TrimSpace(firstNonEmptyExplorerString(explorerAnyString(metadata["artifact_ref"]), response.ArtifactRef)),
+			artifactRef: strings.TrimSpace(response.ArtifactRef),
+			branch:      strings.TrimSpace(response.Branch),
+			nodeType:    "metadata",
+			label:       "repo metadata",
+			sourceLabel: "metadata",
+		})
+	}
 	rows := explorerDataMaps(response.Response, "projects")
 	nodeType := "project"
 	sourceLabel := "project"
@@ -1665,14 +1722,15 @@ func explorerOverviewStructureItems(response ArtifactOverviewResponse) []graphEx
 		nodeType = "block"
 		sourceLabel = "block"
 	}
-	return explorerStructureItemsFromMaps(
+	items = append(items, explorerStructureItemsFromMaps(
 		rows,
 		strings.TrimSpace(response.GraphRef),
 		strings.TrimSpace(response.ArtifactRef),
 		strings.TrimSpace(response.Branch),
 		nodeType,
 		sourceLabel,
-	)
+	)...)
+	return items
 }
 
 // explorerStructureItemsFromNav converts graph.nav rows into structural browser rows.
@@ -1944,12 +2002,13 @@ func renderExplorerNodePendingSummary(item graphExplorerNodeItem, pinActive bool
 
 // renderExplorerNavigationEmptyState builds markdown for an empty filtered graph frontier.
 func renderExplorerNavigationEmptyState(response GraphNavResponse) string {
+	title := graphNavigationLabel(strings.TrimSpace(response.Direction))
 	lines := []string{
-		"## Traversal",
+		"## " + title,
 		"",
 		fmt.Sprintf(
 			"No %s `%s` neighbors were found for the selected root after filtering out the root node itself.",
-			defaultExplorerValue(strings.TrimSpace(response.Direction), "outbound"),
+			strings.ToLower(title),
 			defaultExplorerValue(strings.TrimSpace(response.Edge), "code.depends_on"),
 		),
 		"",
@@ -1962,6 +2021,54 @@ func renderExplorerNavigationEmptyState(response GraphNavResponse) string {
 		explorerMarkdownBullet("Limit", fmt.Sprintf("%d", response.Limit)),
 	}
 	return strings.Join(lines, "\n")
+}
+
+// renderExplorerMetadataSummary renders the artifact metadata row as a dedicated explorer detail view.
+func renderExplorerMetadataSummary(response *ArtifactOverviewResponse) string {
+	if response == nil {
+		return "## Repository metadata\n\nNo repository metadata is loaded yet."
+	}
+	metadata := explorerDataFirstMap(response.Response, "metadata")
+	if len(metadata) == 0 {
+		return "## Repository metadata\n\nNo repository metadata is available for the selected artifact."
+	}
+	lines := []string{
+		"## Repository metadata",
+		"",
+		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(response.ArtifactRef, "<none>")),
+		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
+	}
+	rows := [][]string{
+		{"current snapshot", explorerAnyString(metadata["current_snapshot"])},
+		{"ingest snapshot", explorerAnyString(metadata["ingest_snapshot"])},
+		{"latest tag", explorerAnyString(metadata["latest_tag"])},
+		{"latest release", explorerAnyString(metadata["latest_release"])},
+		{"module version", explorerAnyString(metadata["module_version"])},
+		{"git describe", explorerAnyString(metadata["git_describe"])},
+		{"target commit", explorerAnyString(metadata["target_commit"])},
+		{"last processed commit", explorerAnyString(metadata["last_processed_commit"])},
+		{"last structural commit", explorerAnyString(metadata["last_structural_commit"])},
+		{"enrichment mode", explorerAnyString(metadata["enrichment_mode"])},
+		{"enrichment status", explorerAnyString(metadata["enrichment_status"])},
+		{"summary available", explorerAnyString(metadata["summary_available"])},
+		{"processed at", explorerAnyString(metadata["processed_at"])},
+	}
+	lines = append(lines, "", "### Metadata", "", explorerMarkdownTable([]string{"Field", "Value"}, rows))
+	if costTable := explorerCostSummaryMarkdown(metadata["llm_cost_summary"]); costTable != "" {
+		lines = append(lines, "", costTable)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// graphNavigationLabel renders the user-facing graph navigation title for one direction.
+func graphNavigationLabel(direction string) string {
+	switch strings.TrimSpace(direction) {
+	case "inbound":
+		return "Dependents"
+	default:
+		return "Dependencies"
+	}
 }
 
 // renderExplorerOverviewSummary builds markdown inspector content for artifact overview responses.

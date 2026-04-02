@@ -19,7 +19,7 @@ Sleep 400ms
 Screenshot "__SHOT_DIR__/01-home-modal.png"
 
 Enter
-Wait+Screen /Graph explorer \(local\)|Artifacts|Search phrase/
+Wait+Screen /Explorer|Artifacts|Search phrase/
 Sleep 300ms
 Screenshot "__SHOT_DIR__/02-explorer-workspace.png"
 

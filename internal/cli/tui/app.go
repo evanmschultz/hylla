@@ -178,11 +178,22 @@ type App struct {
 	getStarted      string
 	store           *chatStore
 	startupShowHome bool
+	sizedWidth      int
+	sizedHeight     int
 	// chatScreen mirrors the most-recently opened workspace screen so background
 	// chat worker messages can still be consumed while another screen is active.
 	chatScreen *chatScreen
 	// pendingAutoPort stores deferred runtime startup metadata awaiting confirmation.
 	pendingAutoPort *pendingAutoPortStart
+}
+
+// invalidateScreenSize forces the next sizing pass to reapply dimensions.
+func (a *App) invalidateScreenSize() {
+	if a == nil {
+		return
+	}
+	a.sizedWidth = 0
+	a.sizedHeight = 0
 }
 
 // NewApp constructs a TUI App.
@@ -265,6 +276,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.screen != nil {
 			a.screen = msg.screen
 			a.rememberChatScreen(msg.screen)
+			a.invalidateScreenSize()
 			a.applyScreenSize()
 			return a, a.screen.Init()
 		}
@@ -419,6 +431,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	nextScreen, cmd := a.screen.Update(msg)
 	if nextScreen != nil {
 		a.screen = nextScreen
+		a.invalidateScreenSize()
 		a.applyScreenSize()
 	}
 	return a, cmd
@@ -452,6 +465,7 @@ func (a *App) pushScreen(next screen) {
 	}
 	a.screen = next
 	a.rememberChatScreen(next)
+	a.invalidateScreenSize()
 	a.applyScreenSize()
 }
 
@@ -464,6 +478,7 @@ func (a *App) popScreen() {
 	a.history = a.history[:len(a.history)-1]
 	a.screen = last
 	a.rememberChatScreen(last)
+	a.invalidateScreenSize()
 	a.applyScreenSize()
 }
 
@@ -510,6 +525,7 @@ func (a *App) activateWorkspace(clearHistory bool) *chatScreen {
 	}
 	if a.chatScreen != nil {
 		a.screen = a.chatScreen
+		a.invalidateScreenSize()
 		a.applyScreenSize()
 		a.chatScreen.syncLists()
 		a.chatScreen.syncComposerForActiveSession()
@@ -523,6 +539,7 @@ func (a *App) activateWorkspace(clearHistory bool) *chatScreen {
 	}
 	a.screen = workspace
 	a.rememberChatScreen(workspace)
+	a.invalidateScreenSize()
 	a.applyScreenSize()
 	workspace.syncLists()
 	workspace.syncComposerForActiveSession()
@@ -561,6 +578,9 @@ func (a *App) applyScreenSize() {
 		return
 	}
 	contentWidth, contentHeight := appContentSize(a.width, a.height)
+	if a.sizedWidth == contentWidth && a.sizedHeight == contentHeight {
+		return
+	}
 	a.screen.SetSize(contentWidth, contentHeight)
 	helpLines := helpHeight(a.screen.Help())
 	availableHeight := contentHeight - helpLines - appHeaderReservedRows(a.width, a.height, helpLines)
@@ -568,9 +588,13 @@ func (a *App) applyScreenSize() {
 		availableHeight = 1
 	}
 	if availableHeight == contentHeight {
+		a.sizedWidth = contentWidth
+		a.sizedHeight = contentHeight
 		return
 	}
 	a.screen.SetSize(contentWidth, availableHeight)
+	a.sizedWidth = contentWidth
+	a.sizedHeight = availableHeight
 }
 
 // helpHeight returns the vertical rows consumed by rendered footer help.
@@ -640,6 +664,7 @@ func (a *App) handleModalResult(msg modalResultMsg) (tea.Model, tea.Cmd) {
 	nextScreen, cmd := a.screen.Update(msg)
 	if nextScreen != nil {
 		a.screen = nextScreen
+		a.invalidateScreenSize()
 		a.applyScreenSize()
 	}
 	return a, cmd
@@ -979,13 +1004,10 @@ func (a *App) newGraphExplorerSession() (*chatSession, error) {
 	}
 	explorer.setArtifacts(artifacts)
 	session := &chatSession{
-		Title:    "Graph explorer",
+		Title:    "Explorer",
 		Kind:     chatKindGraphExplorer,
 		Explorer: explorer,
 		Viewport: viewportOrDefault(),
-	}
-	if graphLabel := strings.TrimSpace(explorer.graphScopeLabel()); graphLabel != "" && graphLabel != "<none>" {
-		session.Title = fmt.Sprintf("Graph explorer (%s)", graphLabel)
 	}
 	return session, nil
 }

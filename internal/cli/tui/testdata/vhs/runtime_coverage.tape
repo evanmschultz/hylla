@@ -33,7 +33,7 @@ Wait+Screen /Starting MCP/
 Sleep 400ms
 Screenshot "__SHOT_DIR__/02-start-mcp-work-screen.png"
 
-Wait+Screen /Graph explorer \(local\)|Artifacts|Search phrase/
+Wait+Screen /Explorer|Artifacts|Search phrase/
 Sleep 600ms
 
 Ctrl+K
@@ -80,7 +80,7 @@ Screenshot "__SHOT_DIR__/08-close-chat-modal.png"
 Sleep 200ms
 Enter
 
-Wait+Screen /Graph explorer \(local\)|Artifacts|Search phrase/
+Wait+Screen /Explorer|Artifacts|Search phrase/
 Sleep 350ms
 Screenshot "__SHOT_DIR__/09-explorer-workspace.png"
 
@@ -118,7 +118,7 @@ Sleep 350ms
 Screenshot "__SHOT_DIR__/10-status-screen.png"
 
 Escape
-Wait+Screen /Graph explorer \(local\)|Artifacts|Search phrase/
+Wait+Screen /Explorer|Artifacts|Search phrase/
 Ctrl+C
 Wait+Screen /Exit Hylla/
 Sleep 250ms
