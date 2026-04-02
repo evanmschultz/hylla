@@ -619,9 +619,11 @@ type explorerResponseMsg struct {
 	Search    SearchResponse
 	Overview  ArtifactOverviewResponse
 	NodeFull  NodeFullResponse
-	Refs      RefsFindResponse
-	Nav       GraphNavResponse
-	Structure GraphNavResponse
+	// NodeFullFocusDetail reports whether this node.full response should move focus into the inspector pane.
+	NodeFullFocusDetail bool
+	Refs                RefsFindResponse
+	Nav                 GraphNavResponse
+	Structure           GraphNavResponse
 	// StructureDirection records inbound or outbound structural traversal.
 	StructureDirection string
 	// StructureContext records the source row that triggered the structural browse request.
@@ -730,9 +732,9 @@ func (c *chatScreen) Help() string {
 		case chatFocusChats, chatFocusProcesses:
 			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyManage, keyKill, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		case chatFocusExplorerList:
-			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyExplorerTraverse, keyExplorerBack, keyExplorerFilter, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+			return renderHelpLine(c.width, keyUpDownMove, keyEnterSelect, keyExplorerTraverse, keyExplorerBack, keyExplorerGraphIn, keyExplorerGraphOut, keyExplorerFilter, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		case chatFocusExplorerDetail:
-			return renderHelpLine(c.width, keyUpDownScroll, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
+			return renderHelpLine(c.width, keyUpDownScroll, keyExplorerGraphIn, keyExplorerGraphOut, keyExplorerActions, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		default:
 			return renderHelpLine(c.width, keyEnterSend, keyExplorerSettings, keyTabNext, keyShiftTabPrev, keyCtrlKHome, keyEscBack, keyCtrlCQuit)
 		}
@@ -841,7 +843,9 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		}
 	case logTickMsg:
 		c.syncProcessList()
-		c.refreshActiveProcess()
+		if c.view == workspaceViewProcessLogs {
+			c.refreshActiveProcess()
+		}
 		return c, logTick()
 	case chatResponseMsg:
 		return c, c.handleChatResponse(msg)
@@ -896,10 +900,14 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	case chatFocusExplorerList:
 		session := c.activeExplorerSession()
 		if session != nil && session.Explorer != nil {
+			prevSelectionKey := selectedExplorerNodeKey(session)
 			var cmd tea.Cmd
 			session.Explorer.list, cmd = session.Explorer.list.Update(msg)
 			session.Explorer.refreshDetailFromSelection()
 			cmds = append(cmds, cmd)
+			if nextSelectionKey := selectedExplorerNodeKey(session); nextSelectionKey != "" && nextSelectionKey != prevSelectionKey {
+				cmds = append(cmds, c.maybeRequestSelectedExplorerNodeDetail(session))
+			}
 		}
 	case chatFocusExplorerDetail:
 		session := c.activeExplorerSession()
@@ -936,6 +944,34 @@ func (c *chatScreen) activeExplorerListFiltering() bool {
 	return session.Explorer.settingFilter()
 }
 
+// selectedExplorerNodeKey returns the cache identity for the active explorer row when it is a node.
+func selectedExplorerNodeKey(session *chatSession) string {
+	if session == nil || session.Explorer == nil {
+		return ""
+	}
+	item, ok := session.Explorer.selectedNode()
+	if !ok {
+		return ""
+	}
+	return item.cacheKey()
+}
+
+// maybeRequestSelectedExplorerNodeDetail loads full detail for the currently selected explorer node when needed.
+func (c *chatScreen) maybeRequestSelectedExplorerNodeDetail(session *chatSession) tea.Cmd {
+	if c == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	item, ok := session.Explorer.selectedNode()
+	if !ok {
+		return nil
+	}
+	if _, ok := session.Explorer.cachedNodeFull(item); ok {
+		session.Explorer.refreshDetailFromSelection()
+		return nil
+	}
+	return tea.Batch(c.spinner.Tick, c.requestExplorerNodeFullAuto(session, item))
+}
+
 // HandleBack clears transient explorer filter state before the app pops the workspace.
 func (c *chatScreen) HandleBack() (tea.Cmd, bool) {
 	if c == nil {
@@ -945,13 +981,19 @@ func (c *chatScreen) HandleBack() (tea.Cmd, bool) {
 	if session == nil || session.Explorer == nil {
 		return nil, false
 	}
-	if !session.Explorer.settingFilter() && strings.TrimSpace(session.Explorer.list.FilterValue()) == "" {
-		return nil, false
+	if session.Explorer.settingFilter() || strings.TrimSpace(session.Explorer.list.FilterValue()) != "" {
+		updatedList, cmd := session.Explorer.list.Update(tea.KeyMsg{Type: tea.KeyEsc})
+		session.Explorer.list = updatedList
+		session.Explorer.refreshDetailFromSelection()
+		return cmd, true
 	}
-	updatedList, cmd := session.Explorer.list.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	session.Explorer.list = updatedList
-	session.Explorer.refreshDetailFromSelection()
-	return cmd, true
+	if session.Explorer.inGraphMode() {
+		if session.Explorer.stepBackGraphMode() {
+			c.setFocus(chatFocusExplorerList)
+			return nil, true
+		}
+	}
+	return nil, false
 }
 
 // syncComposerForActiveSession refreshes prompt styling from the active session kind.
@@ -1041,6 +1083,20 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		return nil, false
 	}
 	switch msg.String() {
+	case "up", "down", "j", "k", "pgup", "pgdown", "b", "f", "u", "d", "g", "G", "home", "end":
+		if c.focus == chatFocusExplorerList {
+			prevSelectionKey := selectedExplorerNodeKey(session)
+			if !applyListNavigationKey(&session.Explorer.list, msg) {
+				return nil, false
+			}
+			session.Explorer.refreshDetailFromSelection()
+			if nextSelectionKey := selectedExplorerNodeKey(session); nextSelectionKey != "" && nextSelectionKey != prevSelectionKey {
+				return c.maybeRequestSelectedExplorerNodeDetail(session), true
+			}
+			return nil, true
+		}
+	}
+	switch msg.String() {
 	case "/":
 		if c.focus == chatFocusInput {
 			return nil, false
@@ -1068,12 +1124,21 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		if !ok {
 			return nil, false
 		}
+		if session.Explorer.inGraphMode() {
+			return nil, false
+		}
+		if explorerStructuralChildNodeType(item) == "" {
+			return nil, false
+		}
 		return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "outbound")), true
 	case "[":
 		if c.focus == chatFocusInput && strings.TrimSpace(c.textarea.Value()) != "" {
 			return nil, false
 		}
 		if c.focus != chatFocusExplorerList && c.focus != chatFocusExplorerDetail && c.focus != chatFocusInput {
+			return nil, false
+		}
+		if session.Explorer.inGraphMode() {
 			return nil, false
 		}
 		if session.Explorer.listMode == graphExplorerListStructure {
@@ -1088,6 +1153,24 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		}
 		c.setFocus(chatFocusExplorerList)
 		return nil, true
+	case "{", "}":
+		if c.focus == chatFocusInput && strings.TrimSpace(c.textarea.Value()) != "" {
+			return nil, false
+		}
+		if c.focus != chatFocusExplorerList && c.focus != chatFocusExplorerDetail && c.focus != chatFocusInput {
+			return nil, false
+		}
+		item, ok := session.Explorer.selectedNode()
+		if !ok {
+			return nil, false
+		}
+		if msg.String() == "{" {
+			session.Explorer.navDirection = "inbound"
+		} else {
+			session.Explorer.navDirection = "outbound"
+		}
+		session.Explorer.navEdge = "code.depends_on"
+		return tea.Batch(c.spinner.Tick, c.requestExplorerNav(session, item)), true
 	default:
 		if c.focus == chatFocusExplorerList {
 			return nil, applyListNavigationKey(&session.Explorer.list, msg)
@@ -1851,7 +1934,7 @@ func (c *chatScreen) syncActiveProcessFromList() {
 	c.activeProcessTitle = strings.TrimSpace(item.title)
 	c.activeProcessLogFile = strings.TrimSpace(item.logFilePath)
 	c.activeProcessLogs = item.logs
-	if c.width > 0 && c.height > 0 {
+	if c.width > 0 && c.height > 0 && c.view == workspaceViewProcessLogs {
 		c.resizeLogsFilterInput()
 		c.resizeLogViewport()
 	}
@@ -1859,10 +1942,14 @@ func (c *chatScreen) syncActiveProcessFromList() {
 		// Reload from the selected process snapshot immediately; the new buffer may
 		// have historical lines but no recent change signal.
 		c.rawProcessLogLines = splitProcessLogLines(c.activeProcessLogs.String())
-		c.applyProcessLogFilter(true)
-		return
+		if c.view == workspaceViewProcessLogs {
+			c.applyProcessLogFilter(true)
+			return
+		}
 	}
-	c.refreshActiveProcess()
+	if c.view == workspaceViewProcessLogs {
+		c.refreshActiveProcess()
+	}
 }
 
 // syncListSelection aligns the list cursor with the active chat session.
@@ -1889,8 +1976,13 @@ func (c *chatScreen) syncListSelection() {
 // handleSidebarEnter selects the focused sidebar item and routes the main view.
 func (c *chatScreen) handleSidebarEnter() {
 	if c.focus == chatFocusProcesses {
-		c.syncActiveProcessFromList()
 		c.view = workspaceViewProcessLogs
+		c.syncActiveProcessFromList()
+		if c.width > 0 && c.height > 0 {
+			c.resizeLogsFilterInput()
+			c.resizeLogViewport()
+		}
+		c.refreshActiveProcess()
 		c.setFocus(chatFocusViewport)
 		return
 	}
@@ -4016,6 +4108,12 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 	case explorerResponseSearch:
 		session.Explorer.setSearchResults(msg.Search)
 		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "result_count", len(msg.Search.Results), "graph_refs", msg.Search.GraphRefs, "query_len", len(strings.TrimSpace(session.Explorer.lastQuery)))
+		if cmd := c.maybeRequestSelectedExplorerNodeDetail(session); cmd != nil {
+			c.syncComposerForSession(session)
+			c.ensureViewportForSession(session)
+			c.logExplorerLayout("response-"+string(msg.Kind), session, "")
+			return cmd
+		}
 	case explorerResponseOverview:
 		session.Explorer.setOverview(msg.Overview)
 		if session.Explorer.listMode == graphExplorerListStructure {
@@ -4024,22 +4122,48 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 			c.setFocus(chatFocusExplorerDetail)
 		}
 		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "artifact_ref", strings.TrimSpace(msg.Overview.ArtifactRef), "branch", strings.TrimSpace(msg.Overview.Branch), "payload_bytes", len(msg.Overview.Response))
+		if cmd := c.maybeRequestSelectedExplorerNodeDetail(session); cmd != nil {
+			c.syncComposerForSession(session)
+			c.ensureViewportForSession(session)
+			c.logExplorerLayout("response-"+string(msg.Kind), session, "")
+			return cmd
+		}
 	case explorerResponseNodeFull:
 		session.Explorer.setNodeFull(msg.NodeFull)
-		c.setFocus(chatFocusExplorerDetail)
+		if msg.NodeFullFocusDetail {
+			c.setFocus(chatFocusExplorerDetail)
+		}
 		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "node_id", strings.TrimSpace(msg.NodeFull.NodeID), "artifact_ref", strings.TrimSpace(msg.NodeFull.ArtifactRef), "payload_bytes", len(msg.NodeFull.Response))
 	case explorerResponseRefs:
 		session.Explorer.setReferences(msg.Refs)
 		c.setFocus(chatFocusExplorerList)
 		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "node_id", strings.TrimSpace(msg.Refs.NodeID), "result_count", len(msg.Refs.Results), "duplicates", msg.Refs.Dedupe.Duplicates)
+		if cmd := c.maybeRequestSelectedExplorerNodeDetail(session); cmd != nil {
+			c.syncComposerForSession(session)
+			c.ensureViewportForSession(session)
+			c.logExplorerLayout("response-"+string(msg.Kind), session, "")
+			return cmd
+		}
 	case explorerResponseNav:
-		session.Explorer.setNavigation(msg.Nav)
+		session.Explorer.enterGraphNavigation(msg.Nav)
 		c.setFocus(chatFocusExplorerList)
 		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "node_id", strings.TrimSpace(msg.Nav.NodeID), "result_count", len(msg.Nav.Results), "depth", msg.Nav.Depth)
+		if cmd := c.maybeRequestSelectedExplorerNodeDetail(session); cmd != nil {
+			c.syncComposerForSession(session)
+			c.ensureViewportForSession(session)
+			c.logExplorerLayout("response-"+string(msg.Kind), session, "")
+			return cmd
+		}
 	case explorerResponseStructure:
 		session.Explorer.setStructureNavigation(msg.Structure, msg.StructureDirection, msg.StructureContext)
 		c.setFocus(chatFocusExplorerList)
 		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "node_id", strings.TrimSpace(msg.Structure.NodeID), "result_count", len(msg.Structure.Results), "direction", strings.TrimSpace(msg.StructureDirection))
+		if cmd := c.maybeRequestSelectedExplorerNodeDetail(session); cmd != nil {
+			c.syncComposerForSession(session)
+			c.ensureViewportForSession(session)
+			c.logExplorerLayout("response-"+string(msg.Kind), session, "")
+			return cmd
+		}
 	}
 	c.syncComposerForSession(session)
 	c.ensureViewportForSession(session)
@@ -4102,8 +4226,18 @@ func (c *chatScreen) requestExplorerOverview(session *chatSession, item Artifact
 	}
 }
 
-// requestExplorerNodeFull expands one selected node into the inspector.
+// requestExplorerNodeFull expands one selected node into the inspector and focuses the detail pane on completion.
 func (c *chatScreen) requestExplorerNodeFull(session *chatSession, item graphExplorerNodeItem) tea.Cmd {
+	return c.requestExplorerNodeFullWithFocus(session, item, true)
+}
+
+// requestExplorerNodeFullAuto expands one selected node into the inspector without stealing focus from list or input browsing.
+func (c *chatScreen) requestExplorerNodeFullAuto(session *chatSession, item graphExplorerNodeItem) tea.Cmd {
+	return c.requestExplorerNodeFullWithFocus(session, item, false)
+}
+
+// requestExplorerNodeFullWithFocus expands one selected node and optionally focuses the inspector when the response lands.
+func (c *chatScreen) requestExplorerNodeFullWithFocus(session *chatSession, item graphExplorerNodeItem, focusDetail bool) tea.Cmd {
 	if c == nil || c.service == nil || session == nil || session.Explorer == nil {
 		return nil
 	}
@@ -4121,7 +4255,14 @@ func (c *chatScreen) requestExplorerNodeFull(session *chatSession, item graphExp
 	requestID := session.ExplorerPendingRequestID
 	return func() tea.Msg {
 		response, err := c.service.NodeFull(context.Background(), req)
-		return explorerResponseMsg{SessionID: session.ID, RequestID: requestID, Kind: explorerResponseNodeFull, NodeFull: response, Err: err}
+		return explorerResponseMsg{
+			SessionID:           session.ID,
+			RequestID:           requestID,
+			Kind:                explorerResponseNodeFull,
+			NodeFull:            response,
+			NodeFullFocusDetail: focusDetail,
+			Err:                 err,
+		}
 	}
 }
 

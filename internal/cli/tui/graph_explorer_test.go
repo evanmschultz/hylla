@@ -446,53 +446,11 @@ func TestAppHandleModalResult_ExplorerSettingsSpaceKeepsModalOpen(t *testing.T) 
 	}
 }
 
-// TestChatScreen_HandleExplorerKey_TraverseAndBack verifies direct graph traversal shortcuts change the frontier dataset.
-func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
+// TestChatScreen_HandleExplorerKey_StructureDownRequiresStructuralMode verifies "]" no longer overloads generic graph traversal from non-structural datasets.
+func TestChatScreen_HandleExplorerKey_StructureDownRequiresStructuralMode(t *testing.T) {
 	t.Parallel()
 
 	service := newStubServiceForTUI(t)
-	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
-		if strings.TrimSpace(req.Direction) == "inbound" {
-			return GraphNavResponse{
-				GraphRef:       firstGraphRef(req.Scope.GraphRefs),
-				ArtifactRef:    req.Scope.ArtifactRef,
-				Branch:         req.Scope.Branch,
-				NodeID:         req.NodeID,
-				Edge:           req.Edge,
-				Direction:      req.Direction,
-				TraversalScope: req.TraversalScope,
-				Depth:          req.Depth,
-				Limit:          req.Limit,
-				Results: []GraphNavItem{{
-					ID:          "node-1",
-					ArtifactRef: req.Scope.ArtifactRef,
-					Branch:      req.Scope.Branch,
-					FilePath:    "main.go",
-					BlockKind:   "function",
-				}},
-			}, nil
-		}
-		return GraphNavResponse{
-			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
-			ArtifactRef:    req.Scope.ArtifactRef,
-			Branch:         req.Scope.Branch,
-			NodeID:         req.NodeID,
-			Edge:           req.Edge,
-			Direction:      req.Direction,
-			TraversalScope: req.TraversalScope,
-			Depth:          req.Depth,
-			Limit:          req.Limit,
-			Results: []GraphNavItem{{
-				ID:          "node-2",
-				ArtifactRef: req.Scope.ArtifactRef,
-				Branch:      req.Scope.Branch,
-				ParentID:    req.NodeID,
-				FilePath:    "child.go",
-				BlockKind:   "function",
-			}},
-		}, nil
-	}
-
 	explorer := newGraphExplorerState([]string{"local"}, "local")
 	explorer.SetSize(100, 30)
 	explorer.setSearchResults(SearchResponse{
@@ -523,43 +481,20 @@ func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
 	screen.setFocus(chatFocusExplorerDetail)
 
 	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]")})
-	if cmd == nil {
-		t.Fatalf("expected traverse command")
+	if cmd != nil {
+		t.Fatalf("expected no structural descend command from search results")
 	}
-	processCmdMsg(t, screen, cmd(), 0)
 
 	session := store.activeSession()
 	if session == nil || session.Explorer == nil {
 		t.Fatalf("expected active explorer session")
 	}
-	if session.Explorer.listMode != graphExplorerListStructure {
-		t.Fatalf("listMode = %q, want %q", session.Explorer.listMode, graphExplorerListStructure)
+	if session.Explorer.listMode != graphExplorerListSearch {
+		t.Fatalf("listMode = %q, want %q", session.Explorer.listMode, graphExplorerListSearch)
 	}
 	item, ok := session.Explorer.selectedNode()
-	if !ok {
-		t.Fatalf("expected structural frontier node selection")
-	}
-	if item.id != "node-2" {
-		t.Fatalf("selected node after down = %#v, want node-2", item)
-	}
-	if item.Title() != "node-2" {
-		t.Fatalf("title after down = %q, want node tail label", item.Title())
-	}
-
-	_, cmd = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
-	if cmd != nil {
-		t.Fatalf("expected structural up to restore the prior list locally")
-	}
-
-	if session.Explorer.listMode != graphExplorerListSearch {
-		t.Fatalf("listMode after up = %q, want %q", session.Explorer.listMode, graphExplorerListSearch)
-	}
-	if screen.focus != chatFocusExplorerList {
-		t.Fatalf("focus after back = %v, want explorer list", screen.focus)
-	}
-	item, ok = session.Explorer.selectedNode()
 	if !ok || item.id != "node-1" {
-		t.Fatalf("selected node after up = %#v, want node-1", item)
+		t.Fatalf("selected node = %#v, want node-1", item)
 	}
 }
 
@@ -652,6 +587,189 @@ func TestChatScreen_HandleExplorerKey_StructureBackPopsLocalHistory(t *testing.T
 	item, ok = session.Explorer.selectedNode()
 	if !ok || item.id != "github.com/acme/project/store" {
 		t.Fatalf("selected node after pop = %#v, want package root", item)
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_StructureDownNoOpOnLeaf verifies structural descend does nothing from leaf-level blocks.
+func TestChatScreen_HandleExplorerKey_StructureDownNoOpOnLeaf(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 30)
+	explorer.listMode = graphExplorerListStructure
+	explorer.structureItems = []graphExplorerNodeItem{{
+		graphRef:    "local",
+		id:          "github.com/acme/project/app/SessionFilter",
+		artifactRef: "github.com/acme/project",
+		branch:      "main",
+		nodeType:    "function",
+		label:       "app/SessionFilter",
+	}}
+	explorer.rebuildList()
+	explorer.refreshDetailFromSelection()
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]")})
+	if cmd != nil {
+		t.Fatalf("expected no descend command on leaf node")
+	}
+	if len(explorer.structureHistory) != 0 {
+		t.Fatalf("structureHistory = %d, want 0", len(explorer.structureHistory))
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_StructureUpNoOpAtRoot verifies structural up does nothing at the top structural frontier.
+func TestChatScreen_HandleExplorerKey_StructureUpNoOpAtRoot(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 30)
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"packages": []map[string]any{{
+					"id":           "github.com/acme/project/app",
+					"artifact_ref": "github.com/acme/project",
+					"branch":       "main",
+					"block_kind":   "package",
+				}},
+			},
+		}),
+	})
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
+	if cmd != nil {
+		t.Fatalf("expected no async command at structural root")
+	}
+	if explorer.listMode != graphExplorerListStructure {
+		t.Fatalf("listMode = %q, want %q", explorer.listMode, graphExplorerListStructure)
+	}
+	if len(explorer.structureHistory) != 0 {
+		t.Fatalf("structureHistory = %d, want 0", len(explorer.structureHistory))
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_GraphTraverseAndEscReturn verifies {} enter graph mode and Esc restores the prior structural location.
+func TestChatScreen_HandleExplorerKey_GraphTraverseAndEscReturn(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	directions := []string{}
+	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
+		directions = append(directions, req.Direction)
+		return GraphNavResponse{
+			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
+			ArtifactRef:    req.Scope.ArtifactRef,
+			Branch:         req.Scope.Branch,
+			NodeID:         req.NodeID,
+			Edge:           req.Edge,
+			Direction:      req.Direction,
+			TraversalScope: req.TraversalScope,
+			Depth:          req.Depth,
+			Limit:          req.Limit,
+			Results: []GraphNavItem{{
+				ID:          "github.com/acme/project/domain/Authz",
+				ArtifactRef: req.Scope.ArtifactRef,
+				Branch:      req.Scope.Branch,
+				ParentID:    req.NodeID,
+				FilePath:    "domain/authz.go",
+				BlockKind:   "function",
+			}},
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 30)
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"packages": []map[string]any{{
+					"id":           "github.com/acme/project/app",
+					"artifact_ref": "github.com/acme/project",
+					"branch":       "main",
+					"block_kind":   "package",
+				}},
+			},
+		}),
+	})
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("}")})
+	if cmd == nil {
+		t.Fatalf("expected outbound graph command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if !explorer.inGraphMode() {
+		t.Fatalf("expected explicit graph mode to be active")
+	}
+	if explorer.listMode != graphExplorerListNavigation {
+		t.Fatalf("listMode = %q, want %q", explorer.listMode, graphExplorerListNavigation)
+	}
+	if got := slices.Clone(directions); len(got) != 1 || got[0] != "outbound" {
+		t.Fatalf("directions = %#v, want outbound request", got)
+	}
+
+	if _, handled := screen.HandleBack(); !handled {
+		t.Fatalf("expected esc/back handler to restore structural mode")
+	}
+	if explorer.inGraphMode() {
+		t.Fatalf("expected graph mode to be cleared after esc")
+	}
+	if explorer.listMode != graphExplorerListStructure {
+		t.Fatalf("listMode after esc = %q, want %q", explorer.listMode, graphExplorerListStructure)
+	}
+	item, ok := explorer.selectedNode()
+	if !ok || item.id != "github.com/acme/project/app" {
+		t.Fatalf("selected structural node after esc = %#v, want original package row", item)
 	}
 }
 
@@ -1279,6 +1397,90 @@ func TestGraphExplorerState_RefreshDetailUsesCachedNodeFull(t *testing.T) {
 	}
 	if !strings.Contains(explorer.detailRaw, "\"node\"") {
 		t.Fatalf("detailRaw = %q, want node.full payload", explorer.detailRaw)
+	}
+}
+
+// TestChatScreen_ExplorerSelectionAutoLoadsNodeFull verifies moving the explorer cursor requests full detail for the newly selected node.
+func TestChatScreen_ExplorerSelectionAutoLoadsNodeFull(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	requested := []string{}
+	service.nodeFullFn = func(req NodeFullRequest) (NodeFullResponse, error) {
+		requested = append(requested, req.NodeID)
+		return NodeFullResponse{
+			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
+			ArtifactRef:    req.Scope.ArtifactRef,
+			Branch:         req.Scope.Branch,
+			NodeID:         req.NodeID,
+			TraversalScope: req.TraversalScope,
+			Response: explorerTestRawMessage(t, map[string]any{
+				"data": map[string]any{
+					"node": []map[string]any{{
+						"id":           req.NodeID,
+						"artifact_ref": req.Scope.ArtifactRef,
+						"branch":       req.Scope.Branch,
+						"block_kind":   "package",
+						"summary":      "full detail for " + req.NodeID,
+					}},
+				},
+			}),
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 24)
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"packages": []map[string]any{
+					{
+						"id":           "github.com/acme/project/app",
+						"artifact_ref": "github.com/acme/project",
+						"branch":       "main",
+						"block_kind":   "package",
+					},
+					{
+						"id":           "github.com/acme/project/domain",
+						"artifact_ref": "github.com/acme/project",
+						"branch":       "main",
+						"block_kind":   "package",
+					},
+				},
+			},
+		}),
+	})
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       graphExplorerSessionID,
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if cmd == nil {
+		t.Fatalf("expected node.full request after selection change")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if got := slices.Clone(requested); len(got) != 1 || got[0] != "github.com/acme/project/domain" {
+		t.Fatalf("requested node.full = %#v, want domain package", got)
+	}
+	if explorer.detailTitle != "Node detail" {
+		t.Fatalf("detailTitle = %q, want %q", explorer.detailTitle, "Node detail")
+	}
+	if !strings.Contains(explorer.detailText, "full detail for github.com/acme/project/domain") {
+		t.Fatalf("detailText = %q, want full detail for selected node", explorer.detailText)
 	}
 }
 

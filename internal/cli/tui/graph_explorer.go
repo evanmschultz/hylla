@@ -184,6 +184,8 @@ type graphExplorerState struct {
 	structureLabel    string
 	structureExitMode graphExplorerListMode
 	structureHistory  []graphExplorerStructureLevel
+	graphEntry        *graphExplorerListSnapshot
+	graphHistory      []graphExplorerNavigationLevel
 	detailTitle       string
 	detailText        string
 	detailRaw         string
@@ -198,6 +200,18 @@ type graphExplorerStructureLevel struct {
 	items []graphExplorerNodeItem
 	root  ArtifactListItem
 	label string
+}
+
+// graphExplorerListSnapshot stores one prior explorer dataset and cursor target.
+type graphExplorerListSnapshot struct {
+	mode         graphExplorerListMode
+	selectionKey string
+}
+
+// graphExplorerNavigationLevel stores one prior graph frontier while graph mode remains active.
+type graphExplorerNavigationLevel struct {
+	response     GraphNavResponse
+	selectionKey string
 }
 
 // graphExplorerArtifactItem backs the explorer artifact browser list.
@@ -311,6 +325,15 @@ func explorerNodeCacheKey(graphRef string, artifactRef string, branch string, no
 		strings.TrimSpace(artifactRef),
 		strings.TrimSpace(branch),
 		strings.TrimSpace(nodeID),
+	}, "|"))
+}
+
+// explorerArtifactSelectionKey renders one stable artifact-row selection key.
+func explorerArtifactSelectionKey(item ArtifactListItem) string {
+	return strings.TrimSpace(strings.Join([]string{
+		strings.TrimSpace(item.GraphRef),
+		strings.TrimSpace(item.ArtifactRef),
+		strings.TrimSpace(item.Branch),
 	}, "|"))
 }
 
@@ -523,6 +546,22 @@ func (e *graphExplorerState) headerLine() string {
 	if e == nil {
 		return ""
 	}
+	if e.inGraphMode() && e.navigation != nil {
+		rootLabel := explorerScopeDisplayLabel(strings.TrimSpace(e.navigation.NodeID), strings.TrimSpace(e.navigation.ArtifactRef), strings.TrimSpace(e.navigation.Branch))
+		if e.width > 0 {
+			rootLabel = explorerCompactSlashPath(rootLabel, max(24, e.width/3))
+		}
+		parts := []string{
+			"Graph " + defaultExplorerValue(strings.TrimSpace(e.navigation.Direction), "outbound"),
+			"Edge " + defaultExplorerValue(strings.TrimSpace(e.navigation.Edge), "code.depends_on"),
+			"Root " + defaultExplorerValue(strings.TrimSpace(rootLabel), "<none>"),
+			"Scope " + defaultExplorerValue(strings.TrimSpace(e.navigation.TraversalScope), "artifact"),
+		}
+		if filter := e.filterLabel(); filter != "" {
+			parts = append(parts, "Filter "+filter)
+		}
+		return strings.Join(parts, "  •  ")
+	}
 	if e.listMode == graphExplorerListStructure {
 		scopeLabel := e.structureContextLabel()
 		artifactLabel := e.structureArtifactLabel()
@@ -565,6 +604,14 @@ func (e *graphExplorerState) subHeaderLine() string {
 	if e == nil {
 		return ""
 	}
+	if e.inGraphMode() && e.navigation != nil {
+		parts := []string{}
+		if item, ok := e.selectedNode(); ok {
+			parts = append(parts, "Selected "+defaultExplorerValue(item.Title(), "<node>"))
+		}
+		parts = append(parts, "enter detail", "{ inbound", "} outbound", "esc return", "/ search", "ctrl+o settings", "a actions")
+		return strings.Join(parts, "  •  ")
+	}
 	if e.listMode == graphExplorerListStructure {
 		parts := []string{}
 		if item, ok := e.selectedNode(); ok {
@@ -575,7 +622,7 @@ func (e *graphExplorerState) subHeaderLine() string {
 			}
 			parts = append(parts, "Selected "+label)
 		}
-		parts = append(parts, "enter detail", "[ up", "] down", "/ search", "ctrl+o settings", "a actions")
+		parts = append(parts, "enter detail", "[ up", "] down", "{ graph in", "} graph out", "/ search", "ctrl+o settings", "a actions")
 		return strings.Join(parts, "  •  ")
 	}
 	parts := []string{
@@ -586,7 +633,7 @@ func (e *graphExplorerState) subHeaderLine() string {
 		"a actions",
 	}
 	if _, ok := e.selectedNode(); ok {
-		parts = append(parts, "] traverse")
+		parts = append(parts, "{ graph in", "} graph out")
 	}
 	return strings.Join(parts, "  •  ")
 }
@@ -998,14 +1045,7 @@ func (e *graphExplorerState) stepBackListMode() bool {
 		return false
 	}
 	if e.listMode == graphExplorerListStructure {
-		if e.popStructureLevel() {
-			return true
-		}
-		e.listMode = e.structureExitMode
-		e.structureHistory = nil
-		e.rebuildList()
-		e.refreshDetailFromSelection()
-		return true
+		return e.popStructureLevel()
 	}
 	switch e.listMode {
 	case graphExplorerListNavigation:
@@ -1060,6 +1100,7 @@ func (e *graphExplorerState) setArtifacts(response ArtifactListResponse) {
 	if e == nil {
 		return
 	}
+	e.clearGraphMode()
 	e.artifacts = append([]ArtifactListItem{}, response.Artifacts...)
 	e.structureItems = nil
 	e.structureRoot = ArtifactListItem{}
@@ -1076,6 +1117,7 @@ func (e *graphExplorerState) setSearchResults(response SearchResponse) {
 	if e == nil {
 		return
 	}
+	e.clearGraphMode()
 	e.search = &response
 	e.searchResults = append([]SearchResult{}, response.Results...)
 	e.references = nil
@@ -1091,6 +1133,7 @@ func (e *graphExplorerState) setReferences(response RefsFindResponse) {
 	if e == nil {
 		return
 	}
+	e.clearGraphMode()
 	e.references = &response
 	e.listMode = graphExplorerListReferences
 	e.rebuildList()
@@ -1119,6 +1162,7 @@ func (e *graphExplorerState) setOverview(response ArtifactOverviewResponse) {
 	if e == nil {
 		return
 	}
+	e.clearGraphMode()
 	e.overview = &response
 	e.structureRoot = ArtifactListItem{
 		GraphRef:    strings.TrimSpace(response.GraphRef),
@@ -1160,10 +1204,19 @@ func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, d
 	if e == nil {
 		return
 	}
+	e.clearGraphMode()
 	e.navigation = &response
 	nextRoot := e.structureRoot
 	if root := explorerArtifactFromNode(context); strings.TrimSpace(root.ArtifactRef) != "" {
 		nextRoot = root
+	}
+	items := explorerStructureItemsFromNav(response, strings.TrimSpace(context.id), explorerStructuralChildNodeType(context))
+	if len(items) == 0 {
+		e.detailTitle = "Explorer detail"
+		e.detailText = "## Structural browse\n\nNo structural child nodes were found for the selected item."
+		e.detailRaw = prettyExplorerJSON(response.Response)
+		e.refreshDetailViewport(true)
+		return
 	}
 	if e.listMode != graphExplorerListStructure {
 		e.structureExitMode = e.listMode
@@ -1175,18 +1228,47 @@ func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, d
 	if label := strings.TrimSpace(explorerScopeDisplayLabel(context.id, e.structureRoot.ArtifactRef, e.structureRoot.Branch)); label != "" {
 		e.structureLabel = label
 	}
-	items := explorerStructureItemsFromNav(response, strings.TrimSpace(context.id), explorerStructuralChildNodeType(context))
-	if len(items) == 0 {
-		e.detailTitle = "Explorer detail"
-		e.detailText = "## Structural browse\n\nNo structural child nodes were found for the selected item."
-		e.detailRaw = prettyExplorerJSON(response.Response)
-		e.refreshDetailViewport(true)
-		return
-	}
 	e.structureItems = items
 	e.listMode = graphExplorerListStructure
 	e.rebuildList()
 	e.refreshDetailFromSelection()
+}
+
+// enterGraphNavigation promotes one graph.nav response into explicit graph-browse mode.
+func (e *graphExplorerState) enterGraphNavigation(response GraphNavResponse) {
+	if e == nil {
+		return
+	}
+	if !e.inGraphMode() {
+		snapshot := e.currentListSnapshot()
+		e.graphEntry = &snapshot
+	} else if e.listMode == graphExplorerListNavigation && e.navigation != nil {
+		e.graphHistory = append(e.graphHistory, graphExplorerNavigationLevel{
+			response:     *e.navigation,
+			selectionKey: e.currentListSnapshot().selectionKey,
+		})
+	}
+	e.setNavigation(response)
+}
+
+// stepBackGraphMode restores the prior graph frontier or returns to the pre-graph dataset.
+func (e *graphExplorerState) stepBackGraphMode() bool {
+	if e == nil || !e.inGraphMode() {
+		return false
+	}
+	if len(e.graphHistory) > 0 {
+		level := e.graphHistory[len(e.graphHistory)-1]
+		e.graphHistory = e.graphHistory[:len(e.graphHistory)-1]
+		e.navigation = &level.response
+		e.listMode = graphExplorerListNavigation
+		e.rebuildList()
+		e.restoreSelection(level.selectionKey)
+		e.refreshDetailFromSelection()
+		return true
+	}
+	snapshot := *e.graphEntry
+	e.clearGraphMode()
+	return e.restoreListSnapshot(snapshot)
 }
 
 // pushStructureLevel snapshots the current structural frontier before descending to children.
@@ -1270,7 +1352,11 @@ func (e *graphExplorerState) rebuildList() {
 			}
 		}
 	case graphExplorerListNavigation:
-		e.list.Title = "Traversal"
+		if e.inGraphMode() && e.navigation != nil {
+			e.list.Title = "Graph " + defaultExplorerValue(strings.TrimSpace(e.navigation.Direction), "outbound")
+		} else {
+			e.list.Title = "Traversal"
+		}
 		if e.navigation != nil {
 			for _, item := range e.navigation.Results {
 				items = append(items, graphExplorerNodeItem{
@@ -1462,6 +1548,69 @@ func (e *graphExplorerState) selectedNode() (graphExplorerNodeItem, bool) {
 		return graphExplorerNodeItem{}, false
 	}
 	return item, true
+}
+
+// inGraphMode reports whether the explorer is currently browsing an explicit graph frontier.
+func (e *graphExplorerState) inGraphMode() bool {
+	return e != nil && e.graphEntry != nil
+}
+
+// clearGraphMode forgets the current graph-frontier return and history state.
+func (e *graphExplorerState) clearGraphMode() {
+	if e == nil {
+		return
+	}
+	e.graphEntry = nil
+	e.graphHistory = nil
+}
+
+// currentListSnapshot captures the active dataset and selected row identity.
+func (e *graphExplorerState) currentListSnapshot() graphExplorerListSnapshot {
+	if e == nil {
+		return graphExplorerListSnapshot{}
+	}
+	snapshot := graphExplorerListSnapshot{mode: e.listMode}
+	if item, ok := e.selectedNode(); ok {
+		snapshot.selectionKey = item.cacheKey()
+		return snapshot
+	}
+	if item, ok := e.selectedArtifact(); ok {
+		snapshot.selectionKey = explorerArtifactSelectionKey(item)
+	}
+	return snapshot
+}
+
+// restoreListSnapshot restores one prior dataset and selected-row identity.
+func (e *graphExplorerState) restoreListSnapshot(snapshot graphExplorerListSnapshot) bool {
+	if e == nil {
+		return false
+	}
+	e.listMode = snapshot.mode
+	e.rebuildList()
+	e.restoreSelection(snapshot.selectionKey)
+	e.refreshDetailFromSelection()
+	return true
+}
+
+// restoreSelection aligns the list cursor with one cached node or artifact identity.
+func (e *graphExplorerState) restoreSelection(selectionKey string) {
+	if e == nil || strings.TrimSpace(selectionKey) == "" {
+		return
+	}
+	for index, item := range e.list.Items() {
+		switch typed := item.(type) {
+		case graphExplorerNodeItem:
+			if typed.cacheKey() == selectionKey {
+				e.list.Select(index)
+				return
+			}
+		case graphExplorerArtifactItem:
+			if explorerArtifactSelectionKey(typed.artifact) == selectionKey {
+				e.list.Select(index)
+				return
+			}
+		}
+	}
 }
 
 // structureArtifactLabel renders the artifact label for the active structural browser scope.
