@@ -33,6 +33,8 @@ type graphExplorerListMode string
 const (
 	// graphExplorerListArtifacts renders browsable artifact rows.
 	graphExplorerListArtifacts graphExplorerListMode = "artifacts"
+	// graphExplorerListStructure renders one structural browser frontier.
+	graphExplorerListStructure graphExplorerListMode = "structure"
 	// graphExplorerListSearch renders search result rows.
 	graphExplorerListSearch graphExplorerListMode = "search"
 	// graphExplorerListReferences renders flattened refs.find rows.
@@ -176,6 +178,9 @@ type graphExplorerState struct {
 	navigation      *GraphNavResponse
 	overview        *ArtifactOverviewResponse
 	nodeFull        *NodeFullResponse
+	structureItems  []graphExplorerNodeItem
+	structureRoot   ArtifactListItem
+	structureLabel  string
 	detailTitle     string
 	detailText      string
 	detailRaw       string
@@ -289,7 +294,7 @@ func newGraphExplorerState(graphRefs []string, defaultGraph string) *graphExplor
 		activeGraph = graphRefs[0]
 	}
 	explorerList := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
-	explorerList.Title = "Results"
+	explorerList.Title = "Explorer"
 	explorerList.SetShowStatusBar(false)
 	explorerList.SetShowHelp(false)
 	explorerList.SetShowFilter(true)
@@ -365,6 +370,11 @@ func (e *graphExplorerState) footerStatus() string {
 		parts = append(parts, "artifact "+e.artifactPinLabel())
 	} else if _, ok := e.selectedSearchArtifact(); ok {
 		parts = append(parts, "artifact "+e.currentArtifactLabel())
+	}
+	if e.listMode == graphExplorerListStructure {
+		if label := strings.TrimSpace(e.structureArtifactLabel()); label != "" {
+			parts = append(parts, "browse "+label)
+		}
 	}
 	if e.showRaw {
 		parts = append(parts, "raw on")
@@ -483,6 +493,20 @@ func (e *graphExplorerState) headerLine() string {
 	if e == nil {
 		return ""
 	}
+	if e.listMode == graphExplorerListStructure {
+		parts := []string{
+			"Explorer",
+			"Graph " + e.graphScopeLabel(),
+			"Artifact " + e.structureArtifactLabel(),
+		}
+		if context := strings.TrimSpace(e.structureContextLabel()); context != "" {
+			parts = append(parts, "Scope "+context)
+		}
+		if filter := e.filterLabel(); filter != "" {
+			parts = append(parts, "Filter "+filter)
+		}
+		return strings.Join(parts, "  •  ")
+	}
 	parts := []string{
 		"Search " + e.searchModeLabel(),
 		"Graph " + e.graphScopeLabel(),
@@ -506,6 +530,16 @@ func (e *graphExplorerState) headerLine() string {
 func (e *graphExplorerState) subHeaderLine() string {
 	if e == nil {
 		return ""
+	}
+	if e.listMode == graphExplorerListStructure {
+		parts := []string{}
+		if item, ok := e.selectedNode(); ok {
+			parts = append(parts, "Selected "+defaultExplorerValue(item.Title(), "<node>"))
+		} else if label := strings.TrimSpace(e.structureContextLabel()); label != "" {
+			parts = append(parts, "Selected "+label)
+		}
+		parts = append(parts, "enter detail", "[ up", "] down", "/ filter rows", "ctrl+o settings", "a actions")
+		return strings.Join(parts, "  •  ")
 	}
 	parts := []string{
 		"enter detail",
@@ -896,6 +930,12 @@ func (e *graphExplorerState) stepBackListMode() bool {
 	if e == nil {
 		return false
 	}
+	if e.listMode == graphExplorerListStructure {
+		e.listMode = graphExplorerListArtifacts
+		e.rebuildList()
+		e.refreshDetailFromSelection()
+		return true
+	}
 	switch e.listMode {
 	case graphExplorerListNavigation:
 		switch {
@@ -950,6 +990,9 @@ func (e *graphExplorerState) setArtifacts(response ArtifactListResponse) {
 		return
 	}
 	e.artifacts = append([]ArtifactListItem{}, response.Artifacts...)
+	e.structureItems = nil
+	e.structureRoot = ArtifactListItem{}
+	e.structureLabel = ""
 	e.listMode = graphExplorerListArtifacts
 	e.rebuildList()
 	e.refreshDetailFromSelection()
@@ -1003,6 +1046,17 @@ func (e *graphExplorerState) setOverview(response ArtifactOverviewResponse) {
 		return
 	}
 	e.overview = &response
+	e.structureRoot = ArtifactListItem{
+		GraphRef:    strings.TrimSpace(response.GraphRef),
+		ArtifactRef: strings.TrimSpace(response.ArtifactRef),
+		Branch:      strings.TrimSpace(response.Branch),
+	}
+	e.structureLabel = "projects"
+	e.structureItems = explorerOverviewStructureItems(response)
+	if len(e.structureItems) > 0 {
+		e.listMode = graphExplorerListStructure
+		e.rebuildList()
+	}
 	e.detailTitle = "Artifact overview"
 	e.detailText = renderExplorerOverviewSummary(response)
 	e.detailRaw = prettyExplorerJSON(response.Response)
@@ -1021,6 +1075,38 @@ func (e *graphExplorerState) setNodeFull(response NodeFullResponse) {
 	e.refreshDetailViewport()
 }
 
+// setStructureNavigation stores one structural browse response without switching into generic traversal mode.
+func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, direction string, context graphExplorerNodeItem) {
+	if e == nil {
+		return
+	}
+	e.navigation = &response
+	if root := explorerArtifactFromNode(context); strings.TrimSpace(root.ArtifactRef) != "" {
+		e.structureRoot = root
+	}
+	if label := strings.TrimSpace(context.Title()); label != "" {
+		e.structureLabel = label
+	}
+	items := explorerStructureItemsFromNav(response)
+	if len(items) == 0 {
+		if strings.TrimSpace(direction) == "inbound" {
+			e.listMode = graphExplorerListArtifacts
+			e.rebuildList()
+			e.refreshDetailFromSelection()
+			return
+		}
+		e.detailTitle = "Explorer detail"
+		e.detailText = "## Structural browse\n\nNo structural child nodes were found for the selected item."
+		e.detailRaw = prettyExplorerJSON(response.Response)
+		e.refreshDetailViewport()
+		return
+	}
+	e.structureItems = items
+	e.listMode = graphExplorerListStructure
+	e.rebuildList()
+	e.refreshDetailFromSelection()
+}
+
 // rebuildList regenerates the explorer list rows for the active list mode.
 func (e *graphExplorerState) rebuildList() {
 	if e == nil {
@@ -1028,6 +1114,11 @@ func (e *graphExplorerState) rebuildList() {
 	}
 	var items []list.Item
 	switch e.listMode {
+	case graphExplorerListStructure:
+		e.list.Title = "Explorer"
+		for _, item := range e.structureItems {
+			items = append(items, item)
+		}
 	case graphExplorerListSearch:
 		e.list.Title = "Results"
 		for _, result := range e.searchResults {
@@ -1078,7 +1169,7 @@ func (e *graphExplorerState) rebuildList() {
 			}
 		}
 	default:
-		e.list.Title = "Artifacts"
+		e.list.Title = "Explorer"
 		for _, item := range e.artifacts {
 			items = append(items, graphExplorerArtifactItem{artifact: item})
 		}
@@ -1096,6 +1187,27 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 	}
 	e.applySearchScopeRules()
 	switch e.listMode {
+	case graphExplorerListStructure:
+		item, ok := e.list.SelectedItem().(graphExplorerNodeItem)
+		if !ok {
+			e.detailTitle = "Explorer"
+			e.detailText = "## Explorer\n\nSelect one structural node to inspect its details."
+			e.detailRaw = ""
+			e.refreshDetailViewport()
+			return
+		}
+		e.detailTitle = "Explorer detail"
+		e.detailText = renderExplorerNodeSummary(item, e.pinActive, e.artifactPinLabel())
+		switch {
+		case e.nodeFull != nil && strings.TrimSpace(e.nodeFull.NodeID) == strings.TrimSpace(item.id):
+			e.detailRaw = prettyExplorerJSON(e.nodeFull.Response)
+		case e.navigation != nil:
+			e.detailRaw = prettyExplorerJSON(e.navigation.Response)
+		case e.overview != nil:
+			e.detailRaw = prettyExplorerJSON(e.overview.Response)
+		default:
+			e.detailRaw = ""
+		}
 	case graphExplorerListSearch:
 		item, ok := e.list.SelectedItem().(graphExplorerNodeItem)
 		if !ok {
@@ -1199,6 +1311,106 @@ func (e *graphExplorerState) selectedNode() (graphExplorerNodeItem, bool) {
 		return graphExplorerNodeItem{}, false
 	}
 	return item, true
+}
+
+// structureArtifactLabel renders the artifact label for the active structural browser scope.
+func (e *graphExplorerState) structureArtifactLabel() string {
+	if e == nil {
+		return "<none>"
+	}
+	label := explorerArtifactRefLabel(e.structureRoot.ArtifactRef, e.structureRoot.Branch)
+	return defaultExplorerValue(strings.TrimSpace(label), "<none>")
+}
+
+// structureContextLabel renders the current structural browse location for header chrome.
+func (e *graphExplorerState) structureContextLabel() string {
+	if e == nil {
+		return ""
+	}
+	if label := strings.TrimSpace(e.structureLabel); label != "" {
+		return label
+	}
+	if item, ok := e.selectedNode(); ok {
+		return defaultExplorerValue(item.Title(), "<node>")
+	}
+	return ""
+}
+
+// explorerOverviewStructureItems converts overview project/package/block rows into the structural browser dataset.
+func explorerOverviewStructureItems(response ArtifactOverviewResponse) []graphExplorerNodeItem {
+	rows := explorerDataMaps(response.Response, "projects")
+	nodeType := "project"
+	sourceLabel := "project"
+	if len(rows) == 0 {
+		rows = explorerDataMaps(response.Response, "packages")
+		nodeType = "package"
+		sourceLabel = "package"
+	}
+	if len(rows) == 0 {
+		rows = explorerDataMaps(response.Response, "blocks")
+		nodeType = "block"
+		sourceLabel = "block"
+	}
+	return explorerStructureItemsFromMaps(rows, strings.TrimSpace(response.GraphRef), nodeType, sourceLabel)
+}
+
+// explorerStructureItemsFromNav converts graph.nav rows into structural browser rows.
+func explorerStructureItemsFromNav(response GraphNavResponse) []graphExplorerNodeItem {
+	items := make([]graphExplorerNodeItem, 0, len(response.Results))
+	for _, row := range response.Results {
+		item := graphExplorerNodeItem{
+			graphRef:    strings.TrimSpace(response.GraphRef),
+			id:          strings.TrimSpace(row.ID),
+			artifactRef: strings.TrimSpace(row.ArtifactRef),
+			branch:      strings.TrimSpace(row.Branch),
+			parentID:    strings.TrimSpace(row.ParentID),
+			filePath:    strings.TrimSpace(row.FilePath),
+			blockKind:   strings.TrimSpace(row.BlockKind),
+			nodeType:    explorerStructuralNodeType("", strings.TrimSpace(row.BlockKind)),
+			sourceLabel: "structure",
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+// explorerStructureItemsFromMaps converts decoded overview rows into structural browser rows.
+func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, defaultNodeType string, sourceLabel string) []graphExplorerNodeItem {
+	items := make([]graphExplorerNodeItem, 0, len(rows))
+	for _, row := range rows {
+		item := graphExplorerNodeItem{
+			graphRef:    strings.TrimSpace(graphRef),
+			id:          strings.TrimSpace(explorerAnyString(row["id"])),
+			artifactRef: strings.TrimSpace(explorerAnyString(row["artifact_ref"])),
+			branch:      strings.TrimSpace(explorerAnyString(row["branch"])),
+			parentID:    strings.TrimSpace(explorerAnyString(row["parent_id"])),
+			filePath:    strings.TrimSpace(explorerAnyString(row["file_path"])),
+			blockKind:   strings.TrimSpace(explorerAnyString(row["block_kind"])),
+			nodeType:    explorerStructuralNodeType(defaultNodeType, explorerAnyString(row["block_kind"])),
+			summary:     strings.TrimSpace(explorerAnyString(row["summary"])),
+			docstring:   strings.TrimSpace(explorerAnyString(row["docstring"])),
+			sourceLabel: strings.TrimSpace(sourceLabel),
+		}
+		if item.id == "" && item.filePath == "" {
+			continue
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+// explorerStructuralNodeType prefers explicit structural types before falling back to block kind labels.
+func explorerStructuralNodeType(nodeType string, blockKind string) string {
+	switch strings.TrimSpace(nodeType) {
+	case "project", "package", "block":
+		return strings.TrimSpace(nodeType)
+	}
+	switch strings.TrimSpace(blockKind) {
+	case "project", "package":
+		return strings.TrimSpace(blockKind)
+	default:
+		return defaultExplorerValue(strings.TrimSpace(nodeType), "block")
+	}
 }
 
 // prettyExplorerJSON renders indented JSON for the inspector raw mode.

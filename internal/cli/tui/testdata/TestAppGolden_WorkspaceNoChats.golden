@@ -4,25 +4,27 @@
   ────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                     
   ╭──────────────────────────────╮ ╭─────────────────────────────────────────────────────────────╮  
-  │    Chats                     │ │ No chats yet. Open Home (ctrl+k) to start a chat.           │  
-  │                              │ │                                                             │  
-  │ No items.                    │ │                                                             │  
-  │                              │ │                                                             │  
-  │                              │ │                                                             │  
-  │                              │ │                                                             │  
-  │                              │ │                                                             │  
-  │                              │ │                                                             │  
-  │                              │ │                                                             │  
-  │                              │ │                                                             │  
-  │                              │ │                                                             │  
-  │                              │ │                                                             │  
-  ╰──────────────────────────────╯ │                                                             │  
-  ╭──────────────────────────────╮ │                                                             │  
-  │    Processes                 │ ╰─────────────────────────────────────────────────────────────╯  
-  │                              │ ╭─────────────────────────────────────────────────────────────╮  
-  │ │ MCP mcp-1 (running)        │ │ ┃ Send a message...                                         │  
-  │ │                            │ │ ┃                                                           │  
+  │    Chats                     │ │  Search keyword (graph)  •  Graph local  •  Node block  •   │  
+  │                              │ │ Fields docstring/content  •  Pin none                       │  
+  │ │ Graph explorer (local)     │ │ enter detail  •  tab panes  •  / filter rows  •  ctrl+o     │  
+  │ │                            │ │ settings  •  a actions                                      │  
+  │                              │ │ ╭────────────────╮ ╭────────────────────────────╮           │  
+  │                              │ │ │    Explorer    │ │                            │           │  
+  │                              │ │ │                │ │   ## Artifacts             │           │  
+  │                              │ │ │ No items.      │ │                            │           │  
+  │                              │ │ │                │ │   Browse artifacts,        │           │  
+  │                              │ │ │                │ │   pin one, or search       │           │  
+  │                              │ │ │                │ │   across the selected      │           │  
+  │                              │ │ │                │ │   graph scope.             │           │  
+  ╰──────────────────────────────╯ │ │                │ │                            │           │  
+  ╭──────────────────────────────╮ │ │                │ │                            │           │  
+  │    Processes                 │ │ ╰────────────────╯ ╰────────────────────────────╯           │  
+  │                              │ ╰─────────────────────────────────────────────────────────────╯  
+  │ │ MCP mcp-1 (running)        │ ╭─────────────────────────────────────────────────────────────╮  
+  │ │                            │ │ ┃ Search phrase...                                          │  
   │                              │ │ ┃                                                           │  
-  ╰──────────────────────────────╯ ╰─────────────────────────────────────────────────────────────╯  
+  ╰──────────────────────────────╯ │ ┃                                                           │  
+                                   │ search keyword (graph) • scope selected graph • graph ...   │  
+                                   ╰─────────────────────────────────────────────────────────────╯  
                                                                                                     
-  enter send • tab next pane • shift+tab prev pane • ctrl+k home • esc back • ctrl+c quit • ? help  
+  enter send • ctrl+o settings • tab next pane • shift+tab prev pane • ctrl+k home • esc back …     

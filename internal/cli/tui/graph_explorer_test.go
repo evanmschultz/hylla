@@ -246,6 +246,40 @@ func TestChatScreenHandleBack_ExplorerFilterClearsFilter(t *testing.T) {
 	}
 }
 
+// TestChatScreen_CloseChatByID_IgnoresExplorer verifies the singleton explorer cannot be closed from generic chat management paths.
+func TestChatScreen_CloseChatByID_IgnoresExplorer(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       graphExplorerSessionID,
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: newGraphExplorerState([]string{"local"}, "local"),
+		Viewport: defaultViewport(),
+	})
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph chat",
+		Kind:     chatKindGraph,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.closeChatByID(graphExplorerSessionID)
+
+	if store.sessionByID(graphExplorerSessionID) == nil {
+		t.Fatalf("expected explorer session to remain present")
+	}
+
+	screen.closeChatByID("chat-01")
+	if store.sessionByID("chat-01") != nil {
+		t.Fatalf("expected ordinary chat session to close")
+	}
+}
+
 // TestChatScreen_HandleExplorerSettingsChoice_GraphScopeReloadsArtifacts verifies graph-scope toggles immediately refresh artifact rows.
 func TestChatScreen_HandleExplorerSettingsChoice_GraphScopeReloadsArtifacts(t *testing.T) {
 	t.Parallel()
@@ -428,6 +462,26 @@ func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
 
 	service := newStubServiceForTUI(t)
 	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
+		if strings.TrimSpace(req.Direction) == "inbound" {
+			return GraphNavResponse{
+				GraphRef:       firstGraphRef(req.Scope.GraphRefs),
+				ArtifactRef:    req.Scope.ArtifactRef,
+				Branch:         req.Scope.Branch,
+				NodeID:         req.NodeID,
+				Edge:           req.Edge,
+				Direction:      req.Direction,
+				TraversalScope: req.TraversalScope,
+				Depth:          req.Depth,
+				Limit:          req.Limit,
+				Results: []GraphNavItem{{
+					ID:          "node-1",
+					ArtifactRef: req.Scope.ArtifactRef,
+					Branch:      req.Scope.Branch,
+					FilePath:    "main.go",
+					BlockKind:   "function",
+				}},
+			}, nil
+		}
 		return GraphNavResponse{
 			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
 			ArtifactRef:    req.Scope.ArtifactRef,
@@ -442,6 +496,7 @@ func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
 				ID:          "node-2",
 				ArtifactRef: req.Scope.ArtifactRef,
 				Branch:      req.Scope.Branch,
+				ParentID:    req.NodeID,
 				FilePath:    "child.go",
 				BlockKind:   "function",
 			}},
@@ -487,19 +542,28 @@ func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
 	if session == nil || session.Explorer == nil {
 		t.Fatalf("expected active explorer session")
 	}
-	if session.Explorer.listMode != graphExplorerListNavigation {
-		t.Fatalf("listMode = %q, want %q", session.Explorer.listMode, graphExplorerListNavigation)
+	if session.Explorer.listMode != graphExplorerListStructure {
+		t.Fatalf("listMode = %q, want %q", session.Explorer.listMode, graphExplorerListStructure)
 	}
 	if _, ok := session.Explorer.selectedNode(); !ok {
-		t.Fatalf("expected navigation frontier node selection")
+		t.Fatalf("expected structural frontier node selection")
 	}
 
-	screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
-	if session.Explorer.listMode != graphExplorerListSearch {
-		t.Fatalf("listMode after back = %q, want %q", session.Explorer.listMode, graphExplorerListSearch)
+	_, cmd = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
+	if cmd == nil {
+		t.Fatalf("expected structural up command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if session.Explorer.listMode != graphExplorerListStructure {
+		t.Fatalf("listMode after up = %q, want %q", session.Explorer.listMode, graphExplorerListStructure)
 	}
 	if screen.focus != chatFocusExplorerList {
 		t.Fatalf("focus after back = %v, want explorer list", screen.focus)
+	}
+	item, ok := session.Explorer.selectedNode()
+	if !ok || item.id != "node-1" {
+		t.Fatalf("selected node after up = %#v, want node-1", item)
 	}
 }
 

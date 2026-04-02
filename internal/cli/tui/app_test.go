@@ -40,6 +40,39 @@ func TestNewApp_HomeModal(t *testing.T) {
 	}
 }
 
+// TestNewApp_PreloadsGraphExplorer verifies startup keeps the singleton explorer session present in the workspace store.
+func TestNewApp_PreloadsGraphExplorer(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.graphListFn = func() ([]GraphOption, error) {
+		return []GraphOption{{Name: "local", Label: "local"}}, nil
+	}
+	service.artifactListFn = func(req ArtifactListRequest) (ArtifactListResponse, error) {
+		return ArtifactListResponse{
+			GraphRefs: req.GraphRefs,
+			Artifacts: []ArtifactListItem{{
+				GraphRef:    "local",
+				ArtifactRef: "github.com/acme/project",
+				Branch:      "main",
+			}},
+		}, nil
+	}
+
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+
+	session := app.store.sessionByID(graphExplorerSessionID)
+	if session == nil || session.Kind != chatKindGraphExplorer || session.Explorer == nil {
+		t.Fatalf("expected preloaded graph explorer session, got %#v", session)
+	}
+	if app.store.nextID != 0 {
+		t.Fatalf("nextID = %d, want 0 because explorer uses a reserved session id", app.store.nextID)
+	}
+}
+
 // TestAppUpdate_OpenWorkspaceManageProcesses verifies Home manage action stays in workspace shell.
 func TestAppUpdate_OpenWorkspaceManageProcesses(t *testing.T) {
 	t.Parallel()
@@ -434,7 +467,7 @@ func TestAppView_OuterInsetTeatest(t *testing.T) {
 		t,
 		tm.Output(),
 		func(out []byte) bool {
-			return bytes.Contains(out, []byte("No chats yet."))
+			return bytes.Contains(out, []byte("Graph explorer (local)"))
 		},
 		teatest.WithDuration(2*time.Second),
 		teatest.WithCheckInterval(20*time.Millisecond),

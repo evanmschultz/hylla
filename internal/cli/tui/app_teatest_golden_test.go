@@ -31,7 +31,7 @@ func TestAppGolden_WorkspaceNoChats(t *testing.T) {
 	t.Parallel()
 	app := newGoldenTestApp(t)
 	app = applyAppMsg(t, app, modalResultMsg{ID: modalIDHomeMenu, Confirmed: false})
-	assertAppGoldenSnapshot(t, app, "enter send • tab next pane")
+	assertAppGoldenSnapshot(t, app, "Graph explorer (local)")
 }
 
 // TestAppGolden_WorkspaceProcessLogs snapshots the workspace process-log viewport.

@@ -30,6 +30,8 @@ const (
 const (
 	// appOuterInset keeps rendered panes off terminal edges to avoid clipped borders.
 	appOuterInset = 2
+	// graphExplorerSessionID is the reserved singleton session ID for the always-present explorer.
+	graphExplorerSessionID = "chat-explorer"
 )
 
 const (
@@ -200,6 +202,7 @@ func NewApp(ctx context.Context, service Service) (*App, error) {
 		app.modal = newStartupPrereqModal(prereq)
 		return app, nil
 	}
+	app.ensureStartupExplorerSession()
 	if app.startupShowHome {
 		app.modal = newHomeMenuModal(true)
 	}
@@ -812,69 +815,9 @@ func (a *App) createDefaultChat(kind chatKind) error {
 		return fmt.Errorf("chat service is unavailable")
 	}
 	if kind == chatKindGraphExplorer {
-		if existing := a.store.sessionByKind(chatKindGraphExplorer); existing != nil {
-			a.store.setActiveByID(existing.ID)
-			if workspace, ok := a.chatScreenFromScreen(); ok {
-				workspace.syncLists()
-				workspace.ensureViewport()
-				workspace.activateConversation()
-				workspace.setFocus(chatFocusExplorerList)
-			}
-			return nil
-		}
-		options, err := a.service.GraphList(a.ctx)
-		if err != nil {
+		if _, err := a.ensureGraphExplorerSession(); err != nil {
 			return err
 		}
-		options = dedupeGraphOptions(options)
-		graphRefs := make([]string, 0, len(options))
-		for _, option := range options {
-			name := strings.TrimSpace(option.Name)
-			if name == "" {
-				continue
-			}
-			graphRefs = append(graphRefs, name)
-		}
-		if len(graphRefs) == 0 {
-			return fmt.Errorf("no graph refs available; start Dgraph first")
-		}
-		defaultGraph := strings.TrimSpace(a.service.Config().MCP.DefaultGraph)
-		if defaultGraph != "" {
-			found := false
-			for _, graphRef := range graphRefs {
-				if graphRef == defaultGraph {
-					found = true
-					break
-				}
-			}
-			if !found {
-				defaultGraph = ""
-			}
-		}
-		if defaultGraph == "" {
-			defaultGraph = graphRefs[0]
-		}
-		explorer := newGraphExplorerState(graphRefs, defaultGraph)
-		artifacts, err := a.service.ArtifactList(a.ctx, ArtifactListRequest{
-			GraphRefs: explorer.graphScopeRefs(),
-			Limit:     50,
-		})
-		if err != nil {
-			return err
-		}
-		explorer.setArtifacts(artifacts)
-		a.store.nextID++
-		session := &chatSession{
-			ID:       fmt.Sprintf("chat-%02d", a.store.nextID),
-			Title:    "Graph explorer",
-			Kind:     kind,
-			Explorer: explorer,
-			Viewport: viewportOrDefault(),
-		}
-		if graphLabel := strings.TrimSpace(explorer.graphScopeLabel()); graphLabel != "" && graphLabel != "<none>" {
-			session.Title = fmt.Sprintf("Graph explorer (%s)", graphLabel)
-		}
-		a.store.add(session)
 		if workspace, ok := a.chatScreenFromScreen(); ok {
 			workspace.syncLists()
 			workspace.ensureViewport()
@@ -920,9 +863,97 @@ func (a *App) createDefaultChat(kind chatKind) error {
 	return nil
 }
 
+// ensureStartupExplorerSession preloads the singleton graph explorer when startup prerequisites are satisfied.
+func (a *App) ensureStartupExplorerSession() {
+	if a == nil {
+		return
+	}
+	_, _ = a.ensureGraphExplorerSession()
+}
+
+// ensureGraphExplorerSession creates or reuses the singleton graph explorer session.
+func (a *App) ensureGraphExplorerSession() (*chatSession, error) {
+	if a == nil || a.store == nil || a.service == nil {
+		return nil, fmt.Errorf("graph explorer service is unavailable")
+	}
+	if existing := a.store.sessionByKind(chatKindGraphExplorer); existing != nil {
+		a.store.setActiveByID(existing.ID)
+		return existing, nil
+	}
+	session, err := a.newGraphExplorerSession()
+	if err != nil {
+		return nil, err
+	}
+	session.ID = graphExplorerSessionID
+	a.store.add(session)
+	if workspace, ok := a.chatScreenFromScreen(); ok {
+		workspace.syncLists()
+		workspace.ensureViewport()
+	}
+	return session, nil
+}
+
+// newGraphExplorerSession builds one explorer session from the current graph registry and artifact inventory.
+func (a *App) newGraphExplorerSession() (*chatSession, error) {
+	if a == nil || a.service == nil {
+		return nil, fmt.Errorf("graph explorer service is unavailable")
+	}
+	options, err := a.service.GraphList(a.ctx)
+	if err != nil {
+		return nil, err
+	}
+	options = dedupeGraphOptions(options)
+	graphRefs := make([]string, 0, len(options))
+	for _, option := range options {
+		name := strings.TrimSpace(option.Name)
+		if name == "" {
+			continue
+		}
+		graphRefs = append(graphRefs, name)
+	}
+	if len(graphRefs) == 0 {
+		return nil, fmt.Errorf("no graph refs available; start Dgraph first")
+	}
+	defaultGraph := strings.TrimSpace(a.service.Config().MCP.DefaultGraph)
+	if defaultGraph != "" {
+		found := false
+		for _, graphRef := range graphRefs {
+			if graphRef == defaultGraph {
+				found = true
+				break
+			}
+		}
+		if !found {
+			defaultGraph = ""
+		}
+	}
+	if defaultGraph == "" {
+		defaultGraph = graphRefs[0]
+	}
+	explorer := newGraphExplorerState(graphRefs, defaultGraph)
+	artifacts, err := a.service.ArtifactList(a.ctx, ArtifactListRequest{
+		GraphRefs: explorer.graphScopeRefs(),
+		Limit:     50,
+	})
+	if err != nil {
+		return nil, err
+	}
+	explorer.setArtifacts(artifacts)
+	session := &chatSession{
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: viewportOrDefault(),
+	}
+	if graphLabel := strings.TrimSpace(explorer.graphScopeLabel()); graphLabel != "" && graphLabel != "<none>" {
+		session.Title = fmt.Sprintf("Graph explorer (%s)", graphLabel)
+	}
+	return session, nil
+}
+
 // openGraphExplorer opens the singleton graph explorer and focuses its list pane.
 func (a *App) openGraphExplorer() error {
-	if err := a.createDefaultChat(chatKindGraphExplorer); err != nil {
+	if _, err := a.ensureGraphExplorerSession(); err != nil {
 		return err
 	}
 	workspace, ok := a.chatScreenFromScreen()

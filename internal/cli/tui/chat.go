@@ -564,6 +564,8 @@ const (
 	explorerResponseNodeFull  explorerResponseKind = "node-full"
 	explorerResponseRefs      explorerResponseKind = "refs"
 	explorerResponseNav       explorerResponseKind = "nav"
+	// explorerResponseStructure reports one structural up/down browse result.
+	explorerResponseStructure explorerResponseKind = "structure"
 )
 
 // explorerResponseMsg returns one async explorer service result to the workspace.
@@ -576,7 +578,12 @@ type explorerResponseMsg struct {
 	NodeFull  NodeFullResponse
 	Refs      RefsFindResponse
 	Nav       GraphNavResponse
-	Err       error
+	Structure GraphNavResponse
+	// StructureDirection records inbound or outbound structural traversal.
+	StructureDirection string
+	// StructureContext records the source row that triggered the structural browse request.
+	StructureContext graphExplorerNodeItem
+	Err              error
 }
 
 // newChatScreen constructs the chat view.
@@ -707,6 +714,9 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			if cmd, handled := c.handleProcessLogsKey(msg); handled {
 				return c, cmd
 			}
+		}
+		if handled := c.handleScrollableViewportKey(msg); handled {
+			return c, nil
 		}
 		if cmd, handled := c.handleExplorerKey(msg); handled {
 			return c, cmd
@@ -957,14 +967,31 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		if c.focus != chatFocusExplorerList && c.focus != chatFocusExplorerDetail {
 			return nil, false
 		}
+		if item, ok := session.Explorer.selectedArtifact(); ok {
+			return c.requestExplorerOverview(session, item), true
+		}
 		item, ok := session.Explorer.selectedNode()
 		if !ok {
 			return nil, false
 		}
-		return tea.Batch(c.spinner.Tick, c.requestExplorerNav(session, item)), true
+		return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "outbound")), true
 	case "[":
 		if c.focus != chatFocusExplorerList && c.focus != chatFocusExplorerDetail {
 			return nil, false
+		}
+		if session.Explorer.listMode == graphExplorerListStructure {
+			item, ok := session.Explorer.selectedNode()
+			if !ok {
+				session.Explorer.stepBackListMode()
+				c.setFocus(chatFocusExplorerList)
+				return nil, true
+			}
+			if strings.TrimSpace(item.parentID) == "" {
+				session.Explorer.stepBackListMode()
+				c.setFocus(chatFocusExplorerList)
+				return nil, true
+			}
+			return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "inbound")), true
 		}
 		if !session.Explorer.stepBackListMode() {
 			return nil, false
@@ -974,6 +1001,52 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 	default:
 		return nil, false
 	}
+}
+
+// handleScrollableViewportKey applies shared vi-style scrolling shortcuts to explorer detail and process log panes.
+func (c *chatScreen) handleScrollableViewportKey(msg tea.KeyMsg) bool {
+	if c == nil {
+		return false
+	}
+	if c.view == workspaceViewProcessLogs && c.focus == chatFocusViewport && !c.logsFilterActive {
+		return applyViewportScrollKey(&c.logView, msg)
+	}
+	if c.focus != chatFocusExplorerDetail {
+		return false
+	}
+	session := c.activeExplorerSession()
+	if session == nil || session.Explorer == nil {
+		return false
+	}
+	return applyViewportScrollKey(&session.Explorer.detail, msg)
+}
+
+// applyViewportScrollKey applies one shared scroll shortcut to the supplied viewport.
+func applyViewportScrollKey(view *viewport.Model, msg tea.KeyMsg) bool {
+	if view == nil {
+		return false
+	}
+	switch msg.String() {
+	case "up", "k":
+		view.ScrollUp(1)
+	case "down", "j":
+		view.ScrollDown(1)
+	case "pgup", "b":
+		view.PageUp()
+	case "pgdown", "f":
+		view.PageDown()
+	case "u":
+		view.HalfPageUp()
+	case "d":
+		view.HalfPageDown()
+	case "g", "home":
+		view.GotoTop()
+	case "G", "end":
+		view.GotoBottom()
+	default:
+		return false
+	}
+	return true
 }
 
 // handleExplorerDefaultAction opens the most likely drill-down for the selected explorer row.
@@ -3272,6 +3345,10 @@ func (c *chatScreen) newManageChatsModal() *modal {
 			Label: fmt.Sprintf("Open chat: %s", chat.title),
 			Value: "manage:chat:view:" + chat.id,
 		})
+		session := c.store.sessionByID(chat.id)
+		if session != nil && session.Kind == chatKindGraphExplorer {
+			continue
+		}
 		options = append(options, modalOption{
 			Label: fmt.Sprintf("Close chat: %s", chat.title),
 			Value: "manage:chat:close:" + chat.id,
@@ -3363,6 +3440,9 @@ func (c *chatScreen) newQuickActionModalCmd() tea.Cmd {
 	label := strings.TrimSpace(item.title)
 	if label == "" {
 		label = item.id
+	}
+	if session := c.store.sessionByID(item.id); session != nil && session.Kind == chatKindGraphExplorer {
+		return nil
 	}
 	return openModalCmd(newConfirmModal(
 		"Close chat?",
@@ -3497,6 +3577,9 @@ func (c *chatScreen) handleManageChoice(choice string) tea.Cmd {
 			c.ensureViewport()
 			return nil
 		case "close":
+			if session := c.store.sessionByID(id); session != nil && session.Kind == chatKindGraphExplorer {
+				return nil
+			}
 			return openModalCmd(newConfirmModal(
 				"Close chat?",
 				[]string{fmt.Sprintf("Close chat %s?", id)},
@@ -3568,6 +3651,9 @@ func (c *chatScreen) closeChatByID(chatID string) {
 	for index, session := range c.store.sessions {
 		if session == nil || strings.TrimSpace(session.ID) != chatID {
 			continue
+		}
+		if session.Kind == chatKindGraphExplorer {
+			return
 		}
 		c.store.sessions = append(c.store.sessions[:index], c.store.sessions[index+1:]...)
 		if len(c.store.sessions) == 0 {
@@ -3731,6 +3817,10 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 		session.Explorer.setNavigation(msg.Nav)
 		c.setFocus(chatFocusExplorerList)
 		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "node_id", strings.TrimSpace(msg.Nav.NodeID), "result_count", len(msg.Nav.Results), "depth", msg.Nav.Depth)
+	case explorerResponseStructure:
+		session.Explorer.setStructureNavigation(msg.Structure, msg.StructureDirection, msg.StructureContext)
+		c.setFocus(chatFocusExplorerList)
+		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "node_id", strings.TrimSpace(msg.Structure.NodeID), "result_count", len(msg.Structure.Results), "direction", strings.TrimSpace(msg.StructureDirection))
 	}
 	c.syncComposerForSession(session)
 	c.ensureViewportForSession(session)
@@ -3853,6 +3943,42 @@ func (c *chatScreen) requestExplorerNav(session *chatSession, item graphExplorer
 	return func() tea.Msg {
 		response, err := c.service.GraphNav(context.Background(), req)
 		return explorerResponseMsg{SessionID: session.ID, Kind: explorerResponseNav, Nav: response, Err: err}
+	}
+}
+
+// requestExplorerStructureNav traverses structural containment edges from the selected node.
+func (c *chatScreen) requestExplorerStructureNav(session *chatSession, item graphExplorerNodeItem, direction string) tea.Cmd {
+	if c == nil || c.service == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	req := GraphNavRequest{
+		Scope: GraphScope{
+			GraphRefs:   explorerNodeGraphRefs(session.Explorer, item),
+			ArtifactRef: strings.TrimSpace(item.artifactRef),
+			Branch:      strings.TrimSpace(item.branch),
+		},
+		NodeID:         strings.TrimSpace(item.id),
+		Edge:           "code.contains",
+		Direction:      strings.TrimSpace(defaultExplorerValue(direction, "outbound")),
+		TraversalScope: "artifact",
+		Depth:          1,
+		Limit:          max(session.Explorer.limit, 20),
+	}
+	label := "Browsing structure down..."
+	if req.Direction == "inbound" {
+		label = "Browsing structure up..."
+	}
+	c.beginExplorerRequest(session, label)
+	return func() tea.Msg {
+		response, err := c.service.GraphNav(context.Background(), req)
+		return explorerResponseMsg{
+			SessionID:          session.ID,
+			Kind:               explorerResponseStructure,
+			Structure:          response,
+			StructureDirection: req.Direction,
+			StructureContext:   item,
+			Err:                err,
+		}
 	}
 }
 

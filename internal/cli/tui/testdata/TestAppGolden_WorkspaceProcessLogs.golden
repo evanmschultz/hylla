@@ -6,8 +6,8 @@
   ╭──────────────────────────────╮ ╭─────────────────────────────────────────────────────────────╮  
   │    Chats                     │ │ MCP mcp-1 (running)                                         │  
   │                              │ │ ───────────────────                                         │  
-  │ No items.                    │ │ INFO  mcp-1  hylla  mcp http request method=POST rpc_method │  
-  │                              │ │                                                             │  
+  │ │ Graph explorer (local)     │ │ INFO  mcp-1  hylla  mcp http request method=POST rpc_method │  
+  │ │                            │ │                                                             │  
   │                              │ │                                                             │  
   │                              │ │                                                             │  
   │                              │ │                                                             │  
