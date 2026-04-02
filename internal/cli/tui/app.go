@@ -868,7 +868,17 @@ func (a *App) ensureStartupExplorerSession() {
 	if a == nil {
 		return
 	}
-	_, _ = a.ensureGraphExplorerSession()
+	if _, err := a.ensureGraphExplorerSession(); err != nil {
+		return
+	}
+	workspace, ok := a.chatScreenFromScreen()
+	if !ok || workspace == nil {
+		return
+	}
+	workspace.activateConversation()
+	workspace.setFocus(chatFocusExplorerList)
+	workspace.syncLists()
+	workspace.ensureViewport()
 }
 
 // ensureGraphExplorerSession creates or reuses the singleton graph explorer session.

@@ -71,6 +71,16 @@ func TestNewApp_PreloadsGraphExplorer(t *testing.T) {
 	if app.store.nextID != 0 {
 		t.Fatalf("nextID = %d, want 0 because explorer uses a reserved session id", app.store.nextID)
 	}
+	workspace, ok := app.screen.(*chatScreen)
+	if !ok || workspace == nil {
+		t.Fatalf("screen = %T, want *chatScreen", app.screen)
+	}
+	if app.store.activeSession() == nil || app.store.activeSession().ID != graphExplorerSessionID {
+		t.Fatalf("active session = %#v, want preloaded explorer", app.store.activeSession())
+	}
+	if workspace.focus != chatFocusExplorerList {
+		t.Fatalf("workspace focus = %v, want %v", workspace.focus, chatFocusExplorerList)
+	}
 }
 
 // TestAppUpdate_OpenWorkspaceManageProcesses verifies Home manage action stays in workspace shell.
@@ -506,7 +516,7 @@ func TestAppView_OuterInsetTeatest(t *testing.T) {
 
 	helpLine := ""
 	for _, line := range lines {
-		if strings.Contains(line, "ctrl+k home") {
+		if strings.Contains(line, "tab next pane") || strings.Contains(line, "filter rows") {
 			helpLine = line
 			break
 		}

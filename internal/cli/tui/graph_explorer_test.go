@@ -574,16 +574,69 @@ func TestChatScreen_HandleExplorerKey_TraverseAndBack(t *testing.T) {
 	}
 }
 
-// TestExplorerNodeTailLabel_PreservesIdentifierSuffix verifies structural browser rows keep the end of the node id visible.
-func TestExplorerNodeTailLabel_PreservesIdentifierSuffix(t *testing.T) {
+// TestExplorerNodeListLabel_PreservesIdentifierSuffix verifies structural browser rows keep the end of the node id visible.
+func TestExplorerNodeListLabel_PreservesIdentifierSuffix(t *testing.T) {
 	t.Parallel()
 
-	got := explorerNodeTailLabel("github.com/evanmschultz/autent/store/ClientStore")
+	got := explorerNodeListLabel(
+		"github.com/evanmschultz/autent/deep/path/with/many/segments/that/keep/going/until/ClientStore",
+		"github.com/evanmschultz/autent@main",
+		"main",
+	)
+	if strings.Contains(got, "github.com/") {
+		t.Fatalf("explorerNodeListLabel() = %q, want host prefix removed", got)
+	}
 	if !strings.HasSuffix(got, "/ClientStore") {
-		t.Fatalf("explorerNodeTailLabel() = %q, want visible id suffix", got)
+		t.Fatalf("explorerNodeListLabel() = %q, want visible id suffix", got)
 	}
 	if !strings.HasPrefix(got, "…") {
-		t.Fatalf("explorerNodeTailLabel() = %q, want leading ellipsis for truncated ids", got)
+		t.Fatalf("explorerNodeListLabel() = %q, want leading ellipsis for truncated ids", got)
+	}
+}
+
+// TestExplorerOverviewStructureItems_UseArtifactFallback verifies overview rows inherit the root artifact identity for relative structural labels.
+func TestExplorerOverviewStructureItems_UseArtifactFallback(t *testing.T) {
+	t.Parallel()
+
+	items := explorerOverviewStructureItems(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/evanmschultz/autent@main",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"packages": []map[string]any{{
+					"id": "github.com/evanmschultz/autent/store",
+				}},
+			},
+		}),
+	})
+	if len(items) != 1 {
+		t.Fatalf("len(items) = %d, want 1", len(items))
+	}
+	if got := items[0].Title(); got != "store" {
+		t.Fatalf("title = %q, want %q", got, "store")
+	}
+}
+
+// TestGraphExplorerState_HeaderLine_StructureUsesScope verifies structural browse chrome leads with the selected scope label.
+func TestGraphExplorerState_HeaderLine_StructureUsesScope(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.structureRoot = ArtifactListItem{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/evanmschultz/autent@main",
+		Branch:      "main",
+	}
+	explorer.structureLabel = "evanmschultz/autent/store"
+	explorer.listMode = graphExplorerListStructure
+
+	got := explorer.headerLine()
+	if !strings.HasPrefix(got, "Scope evanmschultz/autent/store") {
+		t.Fatalf("headerLine() = %q, want scope-first header", got)
+	}
+	if strings.Contains(got, "github.com/") {
+		t.Fatalf("headerLine() = %q, want host prefix removed", got)
 	}
 }
 

@@ -494,13 +494,11 @@ func (e *graphExplorerState) headerLine() string {
 		return ""
 	}
 	if e.listMode == graphExplorerListStructure {
+		scope := defaultExplorerValue(strings.TrimSpace(e.structureContextLabel()), "<none>")
 		parts := []string{
-			"Explorer",
+			"Scope " + scope,
 			"Graph " + e.graphScopeLabel(),
 			"Artifact " + e.structureArtifactLabel(),
-		}
-		if context := strings.TrimSpace(e.structureContextLabel()); context != "" {
-			parts = append(parts, "Scope "+context)
 		}
 		if filter := e.filterLabel(); filter != "" {
 			parts = append(parts, "Filter "+filter)
@@ -1051,7 +1049,7 @@ func (e *graphExplorerState) setOverview(response ArtifactOverviewResponse) {
 		ArtifactRef: strings.TrimSpace(response.ArtifactRef),
 		Branch:      strings.TrimSpace(response.Branch),
 	}
-	e.structureLabel = "projects"
+	e.structureLabel = explorerScopeDisplayLabel("", e.structureRoot.ArtifactRef, e.structureRoot.Branch)
 	e.structureItems = explorerOverviewStructureItems(response)
 	if len(e.structureItems) > 0 {
 		e.listMode = graphExplorerListStructure
@@ -1084,7 +1082,7 @@ func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, d
 	if root := explorerArtifactFromNode(context); strings.TrimSpace(root.ArtifactRef) != "" {
 		e.structureRoot = root
 	}
-	if label := strings.TrimSpace(context.Title()); label != "" {
+	if label := strings.TrimSpace(explorerScopeDisplayLabel(context.id, e.structureRoot.ArtifactRef, e.structureRoot.Branch)); label != "" {
 		e.structureLabel = label
 	}
 	items := explorerStructureItemsFromNav(response, strings.TrimSpace(context.id))
@@ -1115,7 +1113,12 @@ func (e *graphExplorerState) rebuildList() {
 	var items []list.Item
 	switch e.listMode {
 	case graphExplorerListStructure:
-		e.list.Title = "Explorer"
+		scope := strings.TrimSpace(e.structureContextLabel())
+		if scope == "" {
+			e.list.Title = "Scope"
+		} else {
+			e.list.Title = "Scope " + scope
+		}
 		for _, item := range e.structureItems {
 			items = append(items, item)
 		}
@@ -1318,7 +1321,7 @@ func (e *graphExplorerState) structureArtifactLabel() string {
 	if e == nil {
 		return "<none>"
 	}
-	label := explorerArtifactRefLabel(e.structureRoot.ArtifactRef, e.structureRoot.Branch)
+	label := explorerHumanArtifactLabel(e.structureRoot.ArtifactRef, e.structureRoot.Branch)
 	return defaultExplorerValue(strings.TrimSpace(label), "<none>")
 }
 
@@ -1351,7 +1354,14 @@ func explorerOverviewStructureItems(response ArtifactOverviewResponse) []graphEx
 		nodeType = "block"
 		sourceLabel = "block"
 	}
-	return explorerStructureItemsFromMaps(rows, strings.TrimSpace(response.GraphRef), nodeType, sourceLabel)
+	return explorerStructureItemsFromMaps(
+		rows,
+		strings.TrimSpace(response.GraphRef),
+		strings.TrimSpace(response.ArtifactRef),
+		strings.TrimSpace(response.Branch),
+		nodeType,
+		sourceLabel,
+	)
 }
 
 // explorerStructureItemsFromNav converts graph.nav rows into structural browser rows.
@@ -1362,16 +1372,18 @@ func explorerStructureItemsFromNav(response GraphNavResponse, rootNodeID string)
 		if rowID == "" || rowID == strings.TrimSpace(rootNodeID) {
 			continue
 		}
+		artifactRef := firstNonEmptyExplorerString(strings.TrimSpace(row.ArtifactRef), strings.TrimSpace(response.ArtifactRef))
+		branch := firstNonEmptyExplorerString(strings.TrimSpace(row.Branch), strings.TrimSpace(response.Branch))
 		item := graphExplorerNodeItem{
 			graphRef:    strings.TrimSpace(response.GraphRef),
 			id:          rowID,
-			artifactRef: strings.TrimSpace(row.ArtifactRef),
-			branch:      strings.TrimSpace(row.Branch),
+			artifactRef: artifactRef,
+			branch:      branch,
 			parentID:    strings.TrimSpace(row.ParentID),
 			filePath:    strings.TrimSpace(row.FilePath),
 			blockKind:   strings.TrimSpace(row.BlockKind),
 			nodeType:    explorerStructuralNodeType("", strings.TrimSpace(row.BlockKind)),
-			label:       explorerNodeTailLabel(rowID),
+			label:       explorerNodeListLabel(rowID, artifactRef, branch),
 			sourceLabel: "structure",
 		}
 		items = append(items, item)
@@ -1380,22 +1392,24 @@ func explorerStructureItemsFromNav(response GraphNavResponse, rootNodeID string)
 }
 
 // explorerStructureItemsFromMaps converts decoded overview rows into structural browser rows.
-func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, defaultNodeType string, sourceLabel string) []graphExplorerNodeItem {
+func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, artifactRef string, branch string, defaultNodeType string, sourceLabel string) []graphExplorerNodeItem {
 	items := make([]graphExplorerNodeItem, 0, len(rows))
 	for _, row := range rows {
 		rowID := strings.TrimSpace(explorerAnyString(row["id"]))
+		rowArtifactRef := firstNonEmptyExplorerString(strings.TrimSpace(explorerAnyString(row["artifact_ref"])), strings.TrimSpace(artifactRef))
+		rowBranch := firstNonEmptyExplorerString(strings.TrimSpace(explorerAnyString(row["branch"])), strings.TrimSpace(branch))
 		item := graphExplorerNodeItem{
 			graphRef:    strings.TrimSpace(graphRef),
 			id:          rowID,
-			artifactRef: strings.TrimSpace(explorerAnyString(row["artifact_ref"])),
-			branch:      strings.TrimSpace(explorerAnyString(row["branch"])),
+			artifactRef: rowArtifactRef,
+			branch:      rowBranch,
 			parentID:    strings.TrimSpace(explorerAnyString(row["parent_id"])),
 			filePath:    strings.TrimSpace(explorerAnyString(row["file_path"])),
 			blockKind:   strings.TrimSpace(explorerAnyString(row["block_kind"])),
 			nodeType:    explorerStructuralNodeType(defaultNodeType, explorerAnyString(row["block_kind"])),
 			summary:     strings.TrimSpace(explorerAnyString(row["summary"])),
 			docstring:   strings.TrimSpace(explorerAnyString(row["docstring"])),
-			label:       explorerNodeTailLabel(rowID),
+			label:       explorerNodeListLabel(rowID, rowArtifactRef, rowBranch),
 			sourceLabel: strings.TrimSpace(sourceLabel),
 		}
 		if item.id == "" && item.filePath == "" {
@@ -1406,16 +1420,61 @@ func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, defa
 	return items
 }
 
-// explorerNodeTailLabel renders a stable node identifier with the tail preserved for narrow explorer rows.
-func explorerNodeTailLabel(id string) string {
+// explorerNodeListLabel renders one structural browser row label relative to its artifact root.
+func explorerNodeListLabel(id string, artifactRef string, branch string) string {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return ""
 	}
-	if len(id) <= 44 {
-		return id
+	repoPath := explorerArtifactRepoPath(artifactRef, branch)
+	label := id
+	if repoPath != "" {
+		label = strings.TrimPrefix(label, repoPath)
+		label = strings.TrimPrefix(label, "/")
 	}
-	return "…" + id[len(id)-43:]
+	label = explorerTrimGitHubHost(label)
+	label = strings.TrimSpace(label)
+	if label == "" {
+		label = explorerTrimGitHubHost(id)
+	}
+	if len(label) <= 44 {
+		return label
+	}
+	return "…" + label[len(label)-43:]
+}
+
+// explorerScopeDisplayLabel renders the human explorer scope label without the GitHub host prefix.
+func explorerScopeDisplayLabel(id string, artifactRef string, branch string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		id = explorerArtifactRepoPath(artifactRef, branch)
+	}
+	return explorerTrimGitHubHost(id)
+}
+
+// explorerArtifactRepoPath renders the branchless artifact repo path used for relative structural labels.
+func explorerArtifactRepoPath(artifactRef string, branch string) string {
+	artifactRef = strings.TrimSpace(artifactRef)
+	branch = strings.TrimSpace(branch)
+	if artifactRef == "" {
+		return ""
+	}
+	if branch != "" {
+		suffix := "@" + branch
+		artifactRef = strings.TrimSuffix(artifactRef, suffix)
+	}
+	return strings.TrimSpace(artifactRef)
+}
+
+// explorerHumanArtifactLabel renders one artifact label without the GitHub host prefix.
+func explorerHumanArtifactLabel(artifactRef string, branch string) string {
+	label := explorerArtifactRefLabel(artifactRef, branch)
+	return explorerTrimGitHubHost(label)
+}
+
+// explorerTrimGitHubHost removes the redundant GitHub host prefix from explorer labels.
+func explorerTrimGitHubHost(value string) string {
+	return strings.TrimPrefix(strings.TrimSpace(value), "github.com/")
 }
 
 // explorerStructuralNodeType prefers explicit structural types before falling back to block kind labels.
