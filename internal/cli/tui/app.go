@@ -138,6 +138,14 @@ func showWorkspaceStatusCmd() tea.Cmd {
 	return func() tea.Msg { return showWorkspaceStatusMsg{} }
 }
 
+// showStartupExplorerMsg asks the app shell to restore the singleton explorer after startup work completes.
+type showStartupExplorerMsg struct{}
+
+// showStartupExplorerCmd restores the startup workspace with the singleton explorer active.
+func showStartupExplorerCmd() tea.Cmd {
+	return func() tea.Msg { return showStartupExplorerMsg{} }
+}
+
 // createWorkspaceChatMsg asks the app shell to create a chat from workspace/manage flows.
 type createWorkspaceChatMsg struct {
 	Kind   chatKind
@@ -197,12 +205,12 @@ func NewApp(ctx context.Context, service Service) (*App, error) {
 		startupShowHome: startupPreferenceHome(service),
 	}
 	app.rememberChatScreen(workspace)
+	app.ensureStartupExplorerSession()
 	prereq := detectStartupPrereqs(ctx, service)
 	if startupPreferencePrereq(service) && (!prereq.HasDgraph || !prereq.HasMCP) {
 		app.modal = newStartupPrereqModal(prereq)
 		return app, nil
 	}
-	app.ensureStartupExplorerSession()
 	if app.startupShowHome {
 		app.modal = newHomeMenuModal(true)
 	}
@@ -315,6 +323,19 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if fallbackID != "" {
 			workspace.selectProcess(fallbackKind, fallbackID)
 		}
+		return a, nil
+	case showStartupExplorerMsg:
+		if _, err := a.ensureGraphExplorerSession(); err != nil {
+			return a, openModalCmd(newErrorModal("Unable to start graph explorer", []string{err.Error()}, "startup-graph-explorer"))
+		}
+		workspace := a.activateWorkspace(false)
+		if workspace == nil {
+			return a, nil
+		}
+		workspace.syncLists()
+		workspace.activateConversation()
+		workspace.setFocus(chatFocusExplorerList)
+		workspace.ensureViewport()
 		return a, nil
 	case createWorkspaceChatMsg:
 		if msg.Custom {
@@ -801,12 +822,17 @@ func (a *App) startDefaultMCPWithListen(includeDgraph bool, listenAddr string) t
 		if instance == nil || strings.TrimSpace(instance.ID) == "" {
 			return nil, fmt.Errorf("mcp startup returned no running instance")
 		}
-		return tea.Sequence(
-			popScreenCmd(),
-			selectWorkspaceProcessCmd("mcp", instance.ID),
-		), nil
+		return a.returnToStartupExplorerCmd(), nil
 	}
 	return pushScreenCmd(newWorkScreen(title, message, work))
+}
+
+// returnToStartupExplorerCmd restores the startup workspace with the singleton explorer active.
+func (a *App) returnToStartupExplorerCmd() tea.Cmd {
+	return tea.Batch(
+		popScreenCmd(),
+		showStartupExplorerCmd(),
+	)
 }
 
 // createDefaultChat creates one chat session from current defaults without setup prompts.

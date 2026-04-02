@@ -83,6 +83,42 @@ func TestNewApp_PreloadsGraphExplorer(t *testing.T) {
 	}
 }
 
+// TestNewApp_PreloadsGraphExplorer_WithStartupPrereq verifies the singleton explorer still exists when startup prereq setup opens first.
+func TestNewApp_PreloadsGraphExplorer_WithStartupPrereq(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.mcpInstances = nil
+	service.graphListFn = func() ([]GraphOption, error) {
+		return []GraphOption{{Name: "local", Label: "local"}}, nil
+	}
+	service.artifactListFn = func(req ArtifactListRequest) (ArtifactListResponse, error) {
+		return ArtifactListResponse{
+			GraphRefs: req.GraphRefs,
+			Artifacts: []ArtifactListItem{{
+				GraphRef:    "local",
+				ArtifactRef: "github.com/acme/project",
+				Branch:      "main",
+			}},
+		}, nil
+	}
+
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	if app.modal == nil || app.modal.id != modalIDStartupPrereq {
+		t.Fatalf("expected startup prereq modal, got %#v", app.modal)
+	}
+	session := app.store.sessionByID(graphExplorerSessionID)
+	if session == nil || session.Kind != chatKindGraphExplorer || session.Explorer == nil {
+		t.Fatalf("expected preloaded graph explorer session under prereq modal, got %#v", session)
+	}
+	if app.store.activeSession() == nil || app.store.activeSession().ID != graphExplorerSessionID {
+		t.Fatalf("active session = %#v, want preloaded explorer", app.store.activeSession())
+	}
+}
+
 // TestAppUpdate_OpenWorkspaceManageProcesses verifies Home manage action stays in workspace shell.
 func TestAppUpdate_OpenWorkspaceManageProcesses(t *testing.T) {
 	t.Parallel()
@@ -219,6 +255,53 @@ func TestAppUpdate_ShowWorkspaceStatus_PrefersActiveRows(t *testing.T) {
 	}
 	if workspace.activeProcessKind != "ingest" || workspace.activeProcessID != "inspect-1" {
 		t.Fatalf("expected active running process ingest inspect-1, got %s %s", workspace.activeProcessKind, workspace.activeProcessID)
+	}
+}
+
+// TestApp_ReturnToStartupExplorerCmd_RestoresExplorer verifies startup completion restores the explorer workspace instead of forcing process logs.
+func TestApp_ReturnToStartupExplorerCmd_RestoresExplorer(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.graphListFn = func() ([]GraphOption, error) {
+		return []GraphOption{{Name: "local", Label: "local"}}, nil
+	}
+	service.artifactListFn = func(req ArtifactListRequest) (ArtifactListResponse, error) {
+		return ArtifactListResponse{
+			GraphRefs: req.GraphRefs,
+			Artifacts: []ArtifactListItem{{
+				GraphRef:    "local",
+				ArtifactRef: "github.com/acme/project",
+				Branch:      "main",
+			}},
+		}, nil
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	workspace, ok := app.screen.(*chatScreen)
+	if !ok {
+		t.Fatalf("screen = %T, want *chatScreen", app.screen)
+	}
+	app.history = []screen{workspace}
+	app.screen = newWorkScreen("Starting MCP", "Launching default MCP server...", func() (tea.Cmd, error) {
+		return nil, nil
+	})
+	runAppCmd(t, app, app.returnToStartupExplorerCmd(), 0)
+
+	workspace, ok = app.screen.(*chatScreen)
+	if !ok {
+		t.Fatalf("screen = %T, want *chatScreen", app.screen)
+	}
+	if workspace.view != workspaceViewConversation {
+		t.Fatalf("workspace view = %v, want conversation", workspace.view)
+	}
+	if workspace.focus != chatFocusExplorerList {
+		t.Fatalf("workspace focus = %v, want %v", workspace.focus, chatFocusExplorerList)
+	}
+	if app.store.activeSession() == nil || app.store.activeSession().ID != graphExplorerSessionID {
+		t.Fatalf("active session = %#v, want explorer session", app.store.activeSession())
 	}
 }
 

@@ -6,8 +6,8 @@
   ╭──────────────────────────────╮ ╭─────────────────────────────────────────────────────────────╮  
   │    Chats                     │ │ Ingest inspect-1 (completed)                                │  
   │                              │ │ ────────────────────────────                                │  
-  │ No items.                    │ │ INFO  inspect-1  hylla-fixture-go v0.5.0  branch copied sou │  
-  │                              │ │ INFO  4/5  inspect-1  hylla-fixture-go  enrichment progress │  
+  │ │ Graph explorer (local)     │ │ INFO  inspect-1  hylla-fixture-go v0.5.0  branch copied sou │  
+  │ │                            │ │ INFO  4/5  inspect-1  hylla-fixture-go  enrichment progress │  
   │                              │ │ INFO  inspect-1  hylla-fixture-go run=inspect-2026031...  e │  
   │                              │ │                                                             │  
   │                              │ │                                                             │  
