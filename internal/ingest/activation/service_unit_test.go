@@ -206,6 +206,7 @@ func TestService_Activate_UnitSuccess(t *testing.T) {
 				ArtifactRef: ref,
 				SnapshotDescriptors: []core.SnapshotDescriptorEntry{
 					{
+						SnapshotInt:   2,
 						VersionInt:    2,
 						Commit:        "c3",
 						LatestTag:     "v0.2.0",
@@ -338,7 +339,7 @@ func TestService_CopyBranch_UnitSuccess(t *testing.T) {
 					LastProcessedCommit:  "c9",
 					TargetCommit:         "c9",
 					IngestSnapshot:       4,
-					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 4, Commit: "c9"}},
+					IngestSnapshotLedger: []core.SnapshotEntry{{SnapshotInt: 4, Commit: "c9"}},
 					LastStructuralCommit: "c9",
 					LastEnrichmentCommit: "c9",
 					LatestTag:            "v0.4.0",
@@ -414,8 +415,8 @@ func TestService_CopyBranch_PreserveActivation(t *testing.T) {
 					TargetCommit:         "c4",
 					LastStructuralCommit: "c4",
 					IngestSnapshot:       4,
-					SnapshotLedger:       []core.SnapshotEntry{{VersionInt: 4, Commit: "c4"}},
-					IngestSnapshotLedger: []core.SnapshotEntry{{VersionInt: 4, Commit: "c4"}},
+					SnapshotLedger:       []core.SnapshotEntry{{SnapshotInt: 4, Commit: "c4"}},
+					IngestSnapshotLedger: []core.SnapshotEntry{{SnapshotInt: 4, Commit: "c4"}},
 				}, true, nil
 			default:
 				return core.ArtifactMetadata{}, false, nil
@@ -525,11 +526,11 @@ func TestUpsertSnapshotEntry_VerifiesInsertAndUpdate(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("expected empty entries")
 	}
-	entries = upsertSnapshotEntry(entries, core.SnapshotEntry{VersionInt: 1, Commit: "c1"})
+	entries = upsertSnapshotEntry(entries, core.SnapshotEntry{SnapshotInt: 1, Commit: "c1"})
 	if len(entries) != 1 {
 		t.Fatalf("expected snapshot insert")
 	}
-	entries = upsertSnapshotEntry(entries, core.SnapshotEntry{VersionInt: 1, Commit: "c2"})
+	entries = upsertSnapshotEntry(entries, core.SnapshotEntry{SnapshotInt: 1, Commit: "c2"})
 	if entries[0].Commit != "c2" {
 		t.Fatalf("expected snapshot update")
 	}

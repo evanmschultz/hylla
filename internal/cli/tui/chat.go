@@ -1051,13 +1051,15 @@ func explorerStructuralParentSelectionKey(item graphExplorerNodeItem) (string, b
 		return "", false
 	}
 	parent := graphExplorerNodeItem{
-		graphRef:    strings.TrimSpace(item.graphRef),
-		id:          parentID,
-		artifactRef: strings.TrimSpace(item.artifactRef),
-		branch:      strings.TrimSpace(item.branch),
+		graphRef:      strings.TrimSpace(item.graphRef),
+		id:            parentID,
+		artifactRef:   strings.TrimSpace(item.artifactRef),
+		branch:        strings.TrimSpace(item.branch),
+		snapshotStart: item.snapshotStart,
 	}
 	if parentID == strings.TrimSpace(item.artifactRef) {
 		parent.nodeType = explorerNodeTypeRepo
+		parent.snapshotStart = 0
 	}
 	return parent.cacheKey(), true
 }
@@ -1271,6 +1273,7 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 				strings.TrimSpace(item.artifactRef),
 				strings.TrimSpace(item.branch),
 				strings.TrimSpace(item.artifactRef),
+				0,
 			)
 			if session.Explorer.overview != nil && !parentIsRepoRoot {
 				session.Explorer.refreshDescendRepoRoot = true
@@ -1278,11 +1281,18 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 			return tea.Batch(c.spinner.Tick, c.requestExplorerOverview(session, explorerArtifactFromNode(item))), true
 		}
 		if session.Explorer.listMode == graphExplorerListStructure {
-			if !session.Explorer.stepBackListMode() {
-				return nil, false
+			if session.Explorer.stepBackListMode() {
+				c.setFocus(chatFocusExplorerList)
+				return nil, true
 			}
-			c.setFocus(chatFocusExplorerList)
-			return nil, true
+			if item, ok := session.Explorer.selectedNode(); ok && session.Explorer.metadataRowSelected(item) {
+				return c.requestExplorerArtifacts(session), true
+			}
+			if context := session.Explorer.structureContext; context != nil && session.Explorer.metadataRowSelected(*context) {
+				session.Explorer.lineageSnapshot = 0
+				return c.requestExplorerOverview(session, session.Explorer.structureRoot), true
+			}
+			return nil, false
 		}
 		if !session.Explorer.stepBackListMode() {
 			return nil, false
@@ -1647,7 +1657,6 @@ func (c *chatScreen) renderExplorer(session *chatSession) string {
 		return c.renderChat(session)
 	}
 	body := explorer.View(c.focus == chatFocusExplorerList, c.focus == chatFocusExplorerDetail)
-	c.logExplorerLayout("render", session, body)
 	bodyContent := lipgloss.NewStyle().
 		Width(c.chatInnerWidth()).
 		Height(bodyHeight).
@@ -4609,6 +4618,7 @@ func (c *chatScreen) requestExplorerOverview(session *chatSession, item Artifact
 		},
 		Limit:          max(session.Explorer.limit, 10),
 		IncludeSummary: true,
+		Snapshot:       explorerOverviewSnapshot(session, item),
 	}
 	c.beginExplorerRequest(session, "Loading artifact overview...")
 	requestID := session.ExplorerPendingRequestID
@@ -4616,6 +4626,36 @@ func (c *chatScreen) requestExplorerOverview(session *chatSession, item Artifact
 		response, err := c.service.ArtifactOverview(context.Background(), req)
 		return explorerResponseMsg{SessionID: session.ID, RequestID: requestID, Kind: explorerResponseOverview, Overview: response, Err: err}
 	}
+}
+
+// explorerOverviewSnapshot resolves the historical snapshot pin that should be preserved for overview reloads.
+func explorerOverviewSnapshot(session *chatSession, item ArtifactListItem) int64 {
+	if session == nil || session.Explorer == nil {
+		return 0
+	}
+	explorer := session.Explorer
+	if explorer.structureContext != nil {
+		if snapshot := explorer.structureContext.snapshotStart; snapshot > 0 {
+			return snapshot
+		}
+	}
+	if selected, ok := explorer.selectedNode(); ok {
+		if snapshot := selected.snapshotStart; snapshot > 0 {
+			return snapshot
+		}
+	}
+	if root, ok := explorer.graphRootNode(); ok {
+		if snapshot := root.snapshotStart; snapshot > 0 {
+			return snapshot
+		}
+	}
+	if explorer.lineageSnapshot > 0 {
+		return explorer.lineageSnapshot
+	}
+	if item.CurrentSnapshot > 0 {
+		return item.CurrentSnapshot
+	}
+	return 0
 }
 
 // requestExplorerNodeFull expands one selected node into the inspector and focuses the detail pane on completion.
@@ -4645,6 +4685,7 @@ func (c *chatScreen) requestExplorerNodeFullWithFocus(session *chatSession, item
 		NodeID:         strings.TrimSpace(item.id),
 		TraversalScope: strings.TrimSpace(session.Explorer.refsScope),
 		Limit:          max(session.Explorer.limit, 25),
+		Snapshot:       item.snapshotStart,
 	}
 	c.beginExplorerRequest(session, "Loading node detail...")
 	requestID := session.ExplorerPendingRequestID
@@ -4677,6 +4718,7 @@ func (c *chatScreen) requestExplorerRefs(session *chatSession, item graphExplore
 		Direction:      strings.TrimSpace(session.Explorer.refsDirection),
 		TraversalScope: strings.TrimSpace(session.Explorer.refsScope),
 		Limit:          max(session.Explorer.limit, 20),
+		Snapshot:       item.snapshotStart,
 	}
 	c.beginExplorerRequest(session, "Loading references...")
 	requestID := session.ExplorerPendingRequestID
@@ -4710,6 +4752,7 @@ func (c *chatScreen) requestExplorerNav(session *chatSession, item graphExplorer
 		TraversalScope: strings.TrimSpace(session.Explorer.navScope),
 		Depth:          session.Explorer.navDepth,
 		Limit:          max(session.Explorer.limit/2, 1),
+		Snapshot:       item.snapshotStart,
 	}
 	c.beginExplorerRequest(session, "Traversing graph...")
 	requestID := session.ExplorerPendingRequestID
@@ -4743,6 +4786,7 @@ func (c *chatScreen) requestExplorerStructureNav(session *chatSession, item grap
 		TraversalScope: "artifact",
 		Depth:          1,
 		Limit:          max(session.Explorer.limit, 20),
+		Snapshot:       item.snapshotStart,
 	}
 	label := "Browsing structure down..."
 	if req.Direction == "inbound" {

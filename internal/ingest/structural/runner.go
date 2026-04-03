@@ -48,13 +48,14 @@ func (r *Runner) IngestRangeWithResult(ctx context.Context, repoRoot, fromRev, t
 	if r == nil {
 		return IngestBatchResult{}, fmt.Errorf("runner is nil")
 	}
+	req = req.normalizedIntervals()
 	diff, err := r.diff.Diff(ctx, repoRoot, fromRev, toRev)
 	if err != nil {
 		return IngestBatchResult{}, fmt.Errorf("diff revisions: %w", err)
 	}
 	deleted := deletedGoFiles(repoRoot, diff)
 	definitionClosed := definitionClosedGoFiles(repoRoot, diff)
-	if err := r.service.DeleteFiles(ctx, req.ArtifactRef, repoRoot, deleted, definitionClosed, req.Version.Start, req.Commit); err != nil {
+	if err := r.service.DeleteFiles(ctx, req.ArtifactRef, repoRoot, deleted, definitionClosed, req.Snapshot.Start, req.Version.Start, req.Commit, req.VersionTimestamp); err != nil {
 		return IngestBatchResult{}, err
 	}
 	req.FilePaths = changedGoFiles(repoRoot, diff)

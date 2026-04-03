@@ -43,24 +43,24 @@ type StoragePort interface {
 	// When all ID slices are empty, the implementation should touch every current open row for the artifact_ref.
 	// The returned counts report how many project, package, and block rows were touched.
 	TouchOpenStructuralMetadata(ctx context.Context, artifactRef core.ArtifactRef, latestCommit string, projectIDs []string, packageIDs []string, blockIDs []string) (int, int, int, error)
-	// CloseProjects closes open project nodes by ID at the specified version end before currentStart.
-	CloseProjects(ctx context.Context, artifactRef core.ArtifactRef, ids []string, versionEnd int64, currentStart int64) error
-	// CloseProjectsDefinition closes project definitions by ID at the specified definition end before currentStart.
-	CloseProjectsDefinition(ctx context.Context, artifactRef core.ArtifactRef, ids []string, definitionVersionEnd int64, definitionCommitEnd string, currentStart int64) error
-	// ClosePackages closes open package nodes by ID at the specified version end before currentStart.
-	ClosePackages(ctx context.Context, artifactRef core.ArtifactRef, ids []string, versionEnd int64, currentStart int64) error
-	// ClosePackagesDefinition closes package definitions by ID at the specified definition end before currentStart.
-	ClosePackagesDefinition(ctx context.Context, artifactRef core.ArtifactRef, ids []string, definitionVersionEnd int64, definitionCommitEnd string, currentStart int64) error
-	// CloseBlocks closes open block nodes by ID at the specified version end before currentStart.
-	CloseBlocks(ctx context.Context, artifactRef core.ArtifactRef, ids []string, versionEnd int64, currentStart int64) error
-	// CloseBlocksDefinition closes block definitions by ID at the specified definition end before currentStart.
-	CloseBlocksDefinition(ctx context.Context, artifactRef core.ArtifactRef, ids []string, definitionVersionEnd int64, definitionCommitEnd string, currentStart int64) error
+	// CloseProjects closes open project nodes by ID with semver, snapshot, and commit-time end bounds before currentStart.
+	CloseProjects(ctx context.Context, artifactRef core.ArtifactRef, ids []string, versionEnd int64, snapshotEnd int64, commitTimestampEnd int64, currentStart int64) error
+	// CloseProjectsDefinition closes project definitions by ID with semver, snapshot, and commit-time end bounds before currentStart.
+	CloseProjectsDefinition(ctx context.Context, artifactRef core.ArtifactRef, ids []string, definitionVersionEnd int64, definitionSnapshotEnd int64, definitionCommitEnd string, commitTimestampEnd int64, currentStart int64) error
+	// ClosePackages closes open package nodes by ID with semver, snapshot, and commit-time end bounds before currentStart.
+	ClosePackages(ctx context.Context, artifactRef core.ArtifactRef, ids []string, versionEnd int64, snapshotEnd int64, commitTimestampEnd int64, currentStart int64) error
+	// ClosePackagesDefinition closes package definitions by ID with semver, snapshot, and commit-time end bounds before currentStart.
+	ClosePackagesDefinition(ctx context.Context, artifactRef core.ArtifactRef, ids []string, definitionVersionEnd int64, definitionSnapshotEnd int64, definitionCommitEnd string, commitTimestampEnd int64, currentStart int64) error
+	// CloseBlocks closes open block nodes by ID with semver, snapshot, and commit-time end bounds before currentStart.
+	CloseBlocks(ctx context.Context, artifactRef core.ArtifactRef, ids []string, versionEnd int64, snapshotEnd int64, commitTimestampEnd int64, currentStart int64) error
+	// CloseBlocksDefinition closes block definitions by ID with semver, snapshot, and commit-time end bounds before currentStart.
+	CloseBlocksDefinition(ctx context.Context, artifactRef core.ArtifactRef, ids []string, definitionVersionEnd int64, definitionSnapshotEnd int64, definitionCommitEnd string, commitTimestampEnd int64, currentStart int64) error
 	// DeleteRun removes staged data for the given artifact_ref and run id.
 	DeleteRun(ctx context.Context, artifactRef core.ArtifactRef, runID string) error
-	// CloseFilePaths closes block nodes for the given artifact_ref and file paths.
-	CloseFilePaths(ctx context.Context, artifactRef core.ArtifactRef, paths []string, versionEnd int64) error
-	// CloseFilePathsDefinition closes definition metadata for block nodes at the given file paths.
-	CloseFilePathsDefinition(ctx context.Context, artifactRef core.ArtifactRef, paths []string, definitionVersionEnd int64, definitionCommitEnd string) error
+	// CloseFilePaths closes block nodes for the given artifact_ref and file paths with semver, snapshot, and commit-time end bounds.
+	CloseFilePaths(ctx context.Context, artifactRef core.ArtifactRef, paths []string, versionEnd int64, snapshotEnd int64, commitTimestampEnd int64) error
+	// CloseFilePathsDefinition closes definition metadata for block nodes at the given file paths with semver, snapshot, and commit-time end bounds.
+	CloseFilePathsDefinition(ctx context.Context, artifactRef core.ArtifactRef, paths []string, definitionVersionEnd int64, definitionSnapshotEnd int64, definitionCommitEnd string, commitTimestampEnd int64) error
 	// WriteEnrichment persists enrichment updates for code nodes.
 	WriteEnrichment(ctx context.Context, updates []core.EnrichmentUpdate) error
 	// LoadBlockEnrichmentInputs returns enrichment inputs for block IDs at the snapshot.

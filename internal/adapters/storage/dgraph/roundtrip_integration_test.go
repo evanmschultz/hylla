@@ -482,13 +482,13 @@ func TestStorage_WriteStructural_ResolvesHistoricalExternalPackageDependencies(t
 	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 2, "provider-v2")); err != nil {
 		t.Fatalf("WriteStructural(provider v2): %v", err)
 	}
-	if err := storage.CloseBlocks(ctx, providerRef, []string{providerTypeID, providerMethodID}, 2, 3); err != nil {
+	if err := storage.CloseBlocks(ctx, providerRef, []string{providerTypeID, providerMethodID}, 2, 2, 0, 3); err != nil {
 		t.Fatalf("CloseBlocks(provider v2): %v", err)
 	}
-	if err := storage.ClosePackages(ctx, providerRef, []string{providerPackageID, providerEmptyPackageID}, 2, 3); err != nil {
+	if err := storage.ClosePackages(ctx, providerRef, []string{providerPackageID, providerEmptyPackageID}, 2, 2, 0, 3); err != nil {
 		t.Fatalf("ClosePackages(provider v2): %v", err)
 	}
-	if err := storage.CloseProjects(ctx, providerRef, []string{providerProjectID}, 2, 3); err != nil {
+	if err := storage.CloseProjects(ctx, providerRef, []string{providerProjectID}, 2, 2, 0, 3); err != nil {
 		t.Fatalf("CloseProjects(provider v2): %v", err)
 	}
 	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 3, "provider-v3")); err != nil {
@@ -708,25 +708,25 @@ func TestStorage_WriteStructural_ReconcilesStaleOlderProviderEdges(t *testing.T)
 		t.Fatalf("expected consumer v2 to bind to the only open provider row initially, got %d", consumerV2ToProviderV1Before)
 	}
 
-	if err := storage.CloseBlocks(ctx, providerRef, []string{providerTypeID, providerMethodID}, 1, 2); err != nil {
+	if err := storage.CloseBlocks(ctx, providerRef, []string{providerTypeID, providerMethodID}, 1, 1, 0, 2); err != nil {
 		t.Fatalf("CloseBlocks(provider v1): %v", err)
 	}
-	if err := storage.ClosePackages(ctx, providerRef, []string{providerPackageID, providerEmptyPackageID}, 1, 2); err != nil {
+	if err := storage.ClosePackages(ctx, providerRef, []string{providerPackageID, providerEmptyPackageID}, 1, 1, 0, 2); err != nil {
 		t.Fatalf("ClosePackages(provider v1): %v", err)
 	}
-	if err := storage.CloseProjects(ctx, providerRef, []string{providerProjectID}, 1, 2); err != nil {
+	if err := storage.CloseProjects(ctx, providerRef, []string{providerProjectID}, 1, 1, 0, 2); err != nil {
 		t.Fatalf("CloseProjects(provider v1): %v", err)
 	}
 	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 2, "provider-v2")); err != nil {
 		t.Fatalf("WriteStructural(provider v2): %v", err)
 	}
-	if err := storage.CloseBlocks(ctx, providerRef, []string{providerTypeID, providerMethodID}, 2, 3); err != nil {
+	if err := storage.CloseBlocks(ctx, providerRef, []string{providerTypeID, providerMethodID}, 2, 2, 0, 3); err != nil {
 		t.Fatalf("CloseBlocks(provider v2): %v", err)
 	}
-	if err := storage.ClosePackages(ctx, providerRef, []string{providerPackageID, providerEmptyPackageID}, 2, 3); err != nil {
+	if err := storage.ClosePackages(ctx, providerRef, []string{providerPackageID, providerEmptyPackageID}, 2, 2, 0, 3); err != nil {
 		t.Fatalf("ClosePackages(provider v2): %v", err)
 	}
-	if err := storage.CloseProjects(ctx, providerRef, []string{providerProjectID}, 2, 3); err != nil {
+	if err := storage.CloseProjects(ctx, providerRef, []string{providerProjectID}, 2, 2, 0, 3); err != nil {
 		t.Fatalf("CloseProjects(provider v2): %v", err)
 	}
 	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 3, "provider-v3")); err != nil {
@@ -820,10 +820,10 @@ func TestStorage_WriteStructural_ReconcilesClosedHistoricalPackageDependencyEdge
 	if err := storage.WriteStructural(ctx, structuralFixtureBatch(providerRef, 3, "provider-v3")); err != nil {
 		t.Fatalf("WriteStructural(provider v3): %v", err)
 	}
-	if err := storage.CloseBlocks(ctx, consumerRef, []string{consumerBlockID}, 2, 3); err != nil {
+	if err := storage.CloseBlocks(ctx, consumerRef, []string{consumerBlockID}, 2, 2, 0, 3); err != nil {
 		t.Fatalf("CloseBlocks(consumer v2): %v", err)
 	}
-	if err := storage.ClosePackages(ctx, consumerRef, []string{consumerPackageID}, 2, 3); err != nil {
+	if err := storage.ClosePackages(ctx, consumerRef, []string{consumerPackageID}, 2, 2, 0, 3); err != nil {
 		t.Fatalf("ClosePackages(consumer v2): %v", err)
 	}
 
@@ -936,29 +936,29 @@ func TestStorage_ClosureAndDeletionFlows(t *testing.T) {
 		t.Fatalf("expected run_id to be cleared, found %d nodes", count)
 	}
 
-	if err := storage.CloseFilePathsDefinition(ctx, ref, []string{"pkg/thing.go"}, 4, "c4"); err != nil {
+	if err := storage.CloseFilePathsDefinition(ctx, ref, []string{"pkg/thing.go"}, 4, 4, "c4", 0); err != nil {
 		t.Fatalf("CloseFilePathsDefinition: %v", err)
 	}
-	if err := storage.CloseFilePaths(ctx, ref, []string{"pkg/thing.go"}, 4); err != nil {
+	if err := storage.CloseFilePaths(ctx, ref, []string{"pkg/thing.go"}, 4, 4, 0); err != nil {
 		t.Fatalf("CloseFilePaths: %v", err)
 	}
-	if got := queryNodeField(t, client, ref, "github.com/acme/mod/pkg/Thing", "version_end"); got != "4" {
-		t.Fatalf("CloseFilePaths version_end = %q, want 4", got)
+	if got := queryNodeField(t, client, ref, "github.com/acme/mod/pkg/Thing", "snapshot_end"); got != "4" {
+		t.Fatalf("CloseFilePaths snapshot_end = %q, want 4", got)
 	}
 	if got := queryNodeField(t, client, ref, "github.com/acme/mod/pkg/Thing", "definition_commit_end"); got != "c4" {
 		t.Fatalf("CloseFilePathsDefinition definition_commit_end = %q, want c4", got)
 	}
 
-	if err := storage.CloseBlocks(ctx, ref, []string{"github.com/acme/mod/pkg/Thing.String"}, 5, 10); err != nil {
+	if err := storage.CloseBlocks(ctx, ref, []string{"github.com/acme/mod/pkg/Thing.String"}, 5, 5, 0, 10); err != nil {
 		t.Fatalf("CloseBlocks: %v", err)
 	}
-	if err := storage.CloseBlocksDefinition(ctx, ref, []string{"github.com/acme/mod/pkg/Thing.String"}, 5, "c5", 10); err != nil {
+	if err := storage.CloseBlocksDefinition(ctx, ref, []string{"github.com/acme/mod/pkg/Thing.String"}, 5, 5, "c5", 0, 10); err != nil {
 		t.Fatalf("CloseBlocksDefinition: %v", err)
 	}
-	if err := storage.ClosePackages(ctx, ref, []string{"github.com/acme/mod/pkg", "github.com/acme/mod/internal/empty"}, 6, 10); err != nil {
+	if err := storage.ClosePackages(ctx, ref, []string{"github.com/acme/mod/pkg", "github.com/acme/mod/internal/empty"}, 6, 6, 0, 10); err != nil {
 		t.Fatalf("ClosePackages: %v", err)
 	}
-	if err := storage.ClosePackagesDefinition(ctx, ref, []string{"github.com/acme/mod/pkg"}, 6, "c6", 10); err != nil {
+	if err := storage.ClosePackagesDefinition(ctx, ref, []string{"github.com/acme/mod/pkg"}, 6, 6, "c6", 0, 10); err != nil {
 		t.Fatalf("ClosePackagesDefinition: %v", err)
 	}
 	if ids, err := storage.EmptyProjectIDs(ctx, ref, []string{"project:github.com/acme/mod"}); err != nil {
@@ -966,10 +966,10 @@ func TestStorage_ClosureAndDeletionFlows(t *testing.T) {
 	} else if len(ids) != 1 || ids[0] != "project:github.com/acme/mod" {
 		t.Fatalf("EmptyProjectIDs() = %#v", ids)
 	}
-	if err := storage.CloseProjects(ctx, ref, []string{"project:github.com/acme/mod"}, 7, 10); err != nil {
+	if err := storage.CloseProjects(ctx, ref, []string{"project:github.com/acme/mod"}, 7, 7, 0, 10); err != nil {
 		t.Fatalf("CloseProjects: %v", err)
 	}
-	if err := storage.CloseProjectsDefinition(ctx, ref, []string{"project:github.com/acme/mod"}, 7, "c7", 10); err != nil {
+	if err := storage.CloseProjectsDefinition(ctx, ref, []string{"project:github.com/acme/mod"}, 7, 7, "c7", 0, 10); err != nil {
 		t.Fatalf("CloseProjectsDefinition: %v", err)
 	}
 

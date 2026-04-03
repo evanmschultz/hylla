@@ -623,7 +623,7 @@ func TestStorageStructuralAndEnrichmentLifecycle(t *testing.T) {
 		t.Fatalf("EmptyPackageIDs before close = %v, %v", empty, err)
 	}
 
-	if err := storage.CloseFilePathsDefinition(ctx, repoRef, []string{"pkg/example.go"}, 4, "commit-def"); err != nil {
+	if err := storage.CloseFilePathsDefinition(ctx, repoRef, []string{"pkg/example.go"}, 4, 4, "commit-def", 0); err != nil {
 		t.Fatalf("CloseFilePathsDefinition: %v", err)
 	}
 	raw, err := storage.Query(ctx, `{
@@ -648,10 +648,10 @@ func TestStorageStructuralAndEnrichmentLifecycle(t *testing.T) {
 		t.Fatalf("definition closure result = %+v", definitionResult.Q)
 	}
 
-	if err := storage.CloseFilePaths(ctx, repoRef, []string{"pkg/types.go"}, 3); err != nil {
+	if err := storage.CloseFilePaths(ctx, repoRef, []string{"pkg/types.go"}, 3, 3, 0); err != nil {
 		t.Fatalf("CloseFilePaths: %v", err)
 	}
-	if err := storage.CloseBlocks(ctx, repoRef, []string{"example.com/mod/pkg/Example"}, 3, 0); err != nil {
+	if err := storage.CloseBlocks(ctx, repoRef, []string{"example.com/mod/pkg/Example"}, 3, 3, 0, 0); err != nil {
 		t.Fatalf("CloseBlocks: %v", err)
 	}
 	emptyPackages, err := storage.EmptyPackageIDs(ctx, repoRef, []string{"example.com/mod/pkg"})
@@ -660,10 +660,10 @@ func TestStorageStructuralAndEnrichmentLifecycle(t *testing.T) {
 	}
 	assertIDs(t, emptyPackages, "example.com/mod/pkg")
 
-	if err := storage.ClosePackagesDefinition(ctx, repoRef, []string{"example.com/mod/pkg"}, 6, "pkg-def", 0); err != nil {
+	if err := storage.ClosePackagesDefinition(ctx, repoRef, []string{"example.com/mod/pkg"}, 6, 6, "pkg-def", 0, 0); err != nil {
 		t.Fatalf("ClosePackagesDefinition: %v", err)
 	}
-	if err := storage.ClosePackages(ctx, repoRef, []string{"example.com/mod/pkg"}, 3, 0); err != nil {
+	if err := storage.ClosePackages(ctx, repoRef, []string{"example.com/mod/pkg"}, 3, 3, 0, 0); err != nil {
 		t.Fatalf("ClosePackages: %v", err)
 	}
 	emptyProjects, err := storage.EmptyProjectIDs(ctx, repoRef, []string{"example.com/mod/project"})
@@ -672,10 +672,10 @@ func TestStorageStructuralAndEnrichmentLifecycle(t *testing.T) {
 	}
 	assertIDs(t, emptyProjects, "example.com/mod/project")
 
-	if err := storage.CloseProjectsDefinition(ctx, repoRef, []string{"example.com/mod/project"}, 7, "proj-def", 0); err != nil {
+	if err := storage.CloseProjectsDefinition(ctx, repoRef, []string{"example.com/mod/project"}, 7, 7, "proj-def", 0, 0); err != nil {
 		t.Fatalf("CloseProjectsDefinition: %v", err)
 	}
-	if err := storage.CloseProjects(ctx, repoRef, []string{"example.com/mod/project"}, 3, 0); err != nil {
+	if err := storage.CloseProjects(ctx, repoRef, []string{"example.com/mod/project"}, 3, 3, 0, 0); err != nil {
 		t.Fatalf("CloseProjects: %v", err)
 	}
 

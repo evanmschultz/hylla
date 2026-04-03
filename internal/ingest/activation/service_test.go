@@ -152,8 +152,8 @@ func TestService_Activate_UpdatesMetadataAndClearsRunID(t *testing.T) {
 	if len(metadata.SnapshotLedger) != 1 {
 		t.Fatalf("expected snapshot ledger to contain entry")
 	}
-	if metadata.SnapshotLedger[0].VersionInt != versionStart {
-		t.Fatalf("expected ledger snapshot %d, got %d", versionStart, metadata.SnapshotLedger[0].VersionInt)
+	if metadata.SnapshotLedger[0].SnapshotValue() != versionStart {
+		t.Fatalf("expected ledger snapshot %d, got %d", versionStart, metadata.SnapshotLedger[0].SnapshotValue())
 	}
 
 	index, ok, err := storage.LoadArtifactIndex(ctx, ref.ArtifactID)
@@ -217,14 +217,14 @@ func TestService_CopyBranch_ClonesNodesAndMetadata(t *testing.T) {
 		LastStructuralCommit: "abc123",
 		LastEnrichmentCommit: "abc123",
 		SnapshotLedger: []core.SnapshotEntry{{
-			VersionInt: versionStart,
-			Commit:     "abc123",
-			Timestamp:  now.Unix(),
+			SnapshotInt: versionStart,
+			Commit:      "abc123",
+			Timestamp:   now.Unix(),
 		}},
 		IngestSnapshotLedger: []core.SnapshotEntry{{
-			VersionInt: versionStart,
-			Commit:     "abc123",
-			Timestamp:  now.Unix(),
+			SnapshotInt: versionStart,
+			Commit:      "abc123",
+			Timestamp:   now.Unix(),
 		}},
 		ProcessedAt: now,
 	}); err != nil {

@@ -17,6 +17,7 @@ type repoOverviewArgs struct {
 	Branch         string `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
 	Limit          int    `json:"limit"`           // Limit caps returned nodes per section.
 	IncludeSummary bool   `json:"include_summary"` // IncludeSummary toggles summary fields.
+	Snapshot       int64  `json:"snapshot"`        // Snapshot pins the overview to one historical ingest snapshot.
 }
 
 // repoMetadataArgs describes arguments for direct artifact metadata lookup.
@@ -98,6 +99,7 @@ type findReferencesArgs struct {
 	Direction      string `json:"direction"`       // Direction selects inbound/outbound edges.
 	TraversalScope string `json:"traversal_scope"` // TraversalScope selects artifact|source|global edge expansion.
 	Limit          int    `json:"limit"`           // Limit caps returned references.
+	Snapshot       int64  `json:"snapshot"`        // Snapshot pins the traversal to one historical ingest snapshot.
 }
 
 // graphNavArgs describes arguments for graph navigation queries.
@@ -111,6 +113,7 @@ type graphNavArgs struct {
 	TraversalScope string `json:"traversal_scope"` // TraversalScope selects artifact|source|global edge expansion.
 	Depth          int    `json:"depth"`           // Depth caps hop count from the root node.
 	Limit          int    `json:"limit"`           // Limit caps root nodes.
+	Snapshot       int64  `json:"snapshot"`        // Snapshot pins the traversal to one historical ingest snapshot.
 }
 
 // nodeFullArgs describes arguments for node expansion.
@@ -121,6 +124,7 @@ type nodeFullArgs struct {
 	NodeID         string `json:"node_id"`         // NodeID is the stable node identifier.
 	TraversalScope string `json:"traversal_scope"` // TraversalScope selects artifact|source|global reverse-edge expansion.
 	Limit          int    `json:"limit"`           // Limit caps reverse edge expansion.
+	Snapshot       int64  `json:"snapshot"`        // Snapshot pins expansion to one historical ingest snapshot.
 }
 
 // ingestArgs describes arguments for the ingest tool.

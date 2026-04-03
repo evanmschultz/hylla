@@ -7,15 +7,21 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
 )
 
 // RepoVersionInfo captures version metadata for an ingested repo.
 type RepoVersionInfo struct {
-	Commit        string // Commit is the resolved git commit hash.
-	LatestTag     string // LatestTag is the latest reachable git tag.
-	LatestRelease string // LatestRelease is the latest GitHub release tag.
-	GitDescribe   string // GitDescribe is the git describe string for the commit.
-	ModuleVersion string // ModuleVersion is the Go module version for the commit (0 when no semver tags exist).
+	Commit           string // Commit is the resolved git commit hash.
+	CommitTimestamp  int64  // CommitTimestamp is the git committer UNIX timestamp for the commit.
+	LatestTag        string // LatestTag is the latest reachable git tag.
+	LatestRelease    string // LatestRelease is the latest GitHub release tag.
+	GitDescribe      string // GitDescribe is the git describe string for the commit.
+	ModuleVersion    string // ModuleVersion is the Go module version for the commit (0 when no semver tags exist).
+	VersionSemverStr string // VersionSemverStr is the canonical semver string used for exact display/filter round-trip.
+	VersionOrdinal   int64  // VersionOrdinal is the deterministic sortable semver ordinal used for interval filtering.
 }
 
 // resolveSelectableArtifactID derives the artifact identity used for local version selection.
@@ -52,6 +58,10 @@ func buildRepoVersionInfo(ctx context.Context, repoRoot string, repoID string, c
 	if err != nil {
 		return RepoVersionInfo{}, err
 	}
+	commitTime, err := gitCommitTime(ctx, repoRoot, commit)
+	if err != nil {
+		return RepoVersionInfo{}, err
+	}
 	moduleVersion := exactTag
 	if canonical, _, ok := semverCoreFromTag(moduleVersion); ok {
 		moduleVersion = canonical
@@ -60,22 +70,22 @@ func buildRepoVersionInfo(ctx context.Context, repoRoot string, repoID string, c
 		if latestSemver == "" {
 			moduleVersion = "0"
 		} else {
-			commitTime, err := gitCommitTime(ctx, repoRoot, commit)
-			if err != nil {
-				return RepoVersionInfo{}, err
-			}
 			major := modulePathMajor(repoID)
 			moduleVersion = pseudoVersion(latestSemver, major, commitTime, commit)
 		}
 	}
+	versionSemverStr, versionOrdinal := normalizeVersionSelector(exactTag)
 	normalizedLatestTag := normalizeLatestTagForRepoID(repoID, latestTag, latestSemver)
 	normalizedLatestRelease := normalizeLatestReleaseForRepoID(repoID, latestRelease)
 	return RepoVersionInfo{
-		Commit:        commit,
-		LatestTag:     normalizedLatestTag,
-		LatestRelease: normalizedLatestRelease,
-		GitDescribe:   strings.TrimSpace(describe),
-		ModuleVersion: strings.TrimSpace(moduleVersion),
+		Commit:           commit,
+		CommitTimestamp:  commitTime.UTC().Unix(),
+		LatestTag:        normalizedLatestTag,
+		LatestRelease:    normalizedLatestRelease,
+		GitDescribe:      strings.TrimSpace(describe),
+		ModuleVersion:    strings.TrimSpace(moduleVersion),
+		VersionSemverStr: versionSemverStr,
+		VersionOrdinal:   versionOrdinal,
 	}, nil
 }
 
@@ -462,6 +472,11 @@ func isValidTagPrefix(prefix string) bool {
 
 // semverCompare compares two semver parts, returning 1 if a>b, -1 if a<b.
 func semverCompare(a semverParts, b semverParts) int {
+	left := canonicalSemverFromParts(a)
+	right := canonicalSemverFromParts(b)
+	if left != "" && right != "" {
+		return semver.Compare(left, right)
+	}
 	if a.Major != b.Major {
 		return compareInts(a.Major, b.Major)
 	}
@@ -471,22 +486,7 @@ func semverCompare(a semverParts, b semverParts) int {
 	if a.Patch != b.Patch {
 		return compareInts(a.Patch, b.Patch)
 	}
-	if a.Pre == b.Pre {
-		return 0
-	}
-	if a.Pre == "" {
-		return 1
-	}
-	if b.Pre == "" {
-		return -1
-	}
-	if a.Pre > b.Pre {
-		return 1
-	}
-	if a.Pre < b.Pre {
-		return -1
-	}
-	return 0
+	return compareStrings(a.Pre, b.Pre)
 }
 
 // isStableSemverParts reports whether parsed semver parts describe a stable tag.
@@ -506,6 +506,18 @@ func compareInts(a int, b int) int {
 	}
 }
 
+// compareStrings compares strings, returning 1 if a>b, -1 if a<b.
+func compareStrings(a string, b string) int {
+	switch {
+	case a > b:
+		return 1
+	case a < b:
+		return -1
+	default:
+		return 0
+	}
+}
+
 // shortHash returns the first 12 characters of a hash.
 func shortHash(hash string) string {
 	hash = strings.TrimSpace(hash)
@@ -513,4 +525,124 @@ func shortHash(hash string) string {
 		return hash
 	}
 	return hash[:12]
+}
+
+const (
+	versionOrdinalMajorBits = 10
+	versionOrdinalMinorBits = 10
+	versionOrdinalPatchBits = 10
+	versionOrdinalStageBits = 4
+	versionOrdinalPreBits   = 8
+	versionStageUnknown     = 1
+	versionStageDev         = 2
+	versionStageAlpha       = 4
+	versionStageBeta        = 7
+	versionStageRC          = 10
+	versionStageStable      = 15
+)
+
+// normalizeVersionSelector returns one canonical semver selector string plus its sortable ordinal.
+func normalizeVersionSelector(moduleVersion string) (string, int64) {
+	moduleVersion = strings.TrimSpace(moduleVersion)
+	if moduleVersion == "" || moduleVersion == "0" {
+		return "", 0
+	}
+	if module.IsPseudoVersion(moduleVersion) {
+		return moduleVersion, 0
+	}
+	canonical := moduleVersion
+	if coreValue, _, ok := semverCoreFromTag(moduleVersion); ok {
+		canonical = coreValue
+	}
+	if module.IsPseudoVersion(canonical) {
+		return canonical, 0
+	}
+	ordinal, ok := semverOrdinal(canonical)
+	if !ok {
+		return canonical, 0
+	}
+	return canonical, ordinal
+}
+
+// semverOrdinal converts one canonical semver-ish selector into a sortable integer.
+func semverOrdinal(version string) (int64, bool) {
+	parsed, ok := parseSemverTag(version)
+	if !ok {
+		return 0, false
+	}
+	stage, preNum := semverStageOrdinal(parsed.Pre)
+	maxMajor := int64((1 << versionOrdinalMajorBits) - 1)
+	maxMinor := int64((1 << versionOrdinalMinorBits) - 1)
+	maxPatch := int64((1 << versionOrdinalPatchBits) - 1)
+	if int64(parsed.Major) > maxMajor || int64(parsed.Minor) > maxMinor || int64(parsed.Patch) > maxPatch {
+		return 0, false
+	}
+	value := int64(parsed.Major)
+	value = (value << versionOrdinalMinorBits) | int64(parsed.Minor)
+	value = (value << versionOrdinalPatchBits) | int64(parsed.Patch)
+	value = (value << versionOrdinalStageBits) | stage
+	value = (value << versionOrdinalPreBits) | preNum
+	return value, true
+}
+
+// semverStageOrdinal normalizes supported prerelease families into sortable ordinal parts.
+func semverStageOrdinal(pre string) (int64, int64) {
+	pre = strings.TrimSpace(pre)
+	if pre == "" {
+		return versionStageStable, 0
+	}
+	stageName, stageNumber, ok := parseKnownPrerelease(pre)
+	if ok {
+		switch stageName {
+		case "dev":
+			return versionStageDev, stageNumber
+		case "alpha":
+			return versionStageAlpha, stageNumber
+		case "beta":
+			return versionStageBeta, stageNumber
+		case "rc":
+			return versionStageRC, stageNumber
+		}
+	}
+	return versionStageUnknown, 0
+}
+
+// canonicalSemverFromParts rebuilds one semver string in canonical compareable form.
+func canonicalSemverFromParts(parts semverParts) string {
+	if parts.Major < 0 || parts.Minor < 0 || parts.Patch < 0 {
+		return ""
+	}
+	value := fmt.Sprintf("v%d.%d.%d", parts.Major, parts.Minor, parts.Patch)
+	if strings.TrimSpace(parts.Pre) != "" {
+		value += "-" + strings.TrimSpace(parts.Pre)
+	}
+	if !semver.IsValid(value) {
+		return ""
+	}
+	return semver.Canonical(value)
+}
+
+// parseKnownPrerelease parses normalized prerelease families supported by the semver ordinal encoding.
+func parseKnownPrerelease(pre string) (string, int64, bool) {
+	pre = strings.TrimSpace(pre)
+	if pre == "" {
+		return "", 0, false
+	}
+	parts := strings.Split(pre, ".")
+	if len(parts) == 0 {
+		return "", 0, false
+	}
+	name := strings.ToLower(strings.TrimSpace(parts[0]))
+	number := int64(0)
+	if len(parts) > 1 {
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64); err == nil && parsed > 0 {
+			number = parsed
+		}
+	}
+	switch name {
+	case "dev", "alpha", "beta", "rc":
+		return name, number, true
+	default:
+		return "", 0, false
+	}
 }

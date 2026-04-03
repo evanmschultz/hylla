@@ -50,6 +50,18 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 			ingest_snapshot
 			ingest_snapshot_ledger
 			snapshot_descriptors
+			repo_project_snapshots {
+				id
+				artifact_ref
+				branch
+				snapshot_start
+				snapshot_end
+				version_start
+				version_end
+				version_semver_str
+				version_timestamp
+				latest_commit
+			}
 			last_structural_commit
 			last_embedding_commit
 			last_enrichment_commit
@@ -93,6 +105,18 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 			IngestSnapshot       int64  `json:"ingest_snapshot"`
 			IngestSnapshotLedger string `json:"ingest_snapshot_ledger"`
 			SnapshotDescriptors  string `json:"snapshot_descriptors"`
+			RepoProjectSnapshots []struct {
+				ID               string `json:"id"`
+				ArtifactRef      string `json:"artifact_ref"`
+				Branch           string `json:"branch"`
+				SnapshotStart    int64  `json:"snapshot_start"`
+				SnapshotEnd      int64  `json:"snapshot_end"`
+				VersionStart     int64  `json:"version_start"`
+				VersionEnd       int64  `json:"version_end"`
+				VersionSemverStr string `json:"version_semver_str"`
+				VersionTimestamp int64  `json:"version_timestamp"`
+				LatestCommit     string `json:"latest_commit"`
+			} `json:"repo_project_snapshots"`
 			LastStructuralCommit string `json:"last_structural_commit"`
 			LastEmbeddingCommit  string `json:"last_embedding_commit"`
 			LastEnrichmentCommit string `json:"last_enrichment_commit"`
@@ -162,6 +186,21 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 			enrichmentEndedAt = parsed
 		}
 	}
+	projectSnapshots := make([]core.RepoProjectSnapshot, 0, len(node.RepoProjectSnapshots))
+	for _, snapshot := range node.RepoProjectSnapshots {
+		projectSnapshots = append(projectSnapshots, core.RepoProjectSnapshot{
+			ID:               snapshot.ID,
+			ArtifactRef:      snapshot.ArtifactRef,
+			Branch:           snapshot.Branch,
+			SnapshotStart:    snapshot.SnapshotStart,
+			SnapshotEnd:      snapshot.SnapshotEnd,
+			VersionStart:     snapshot.VersionStart,
+			VersionEnd:       snapshot.VersionEnd,
+			VersionSemverStr: snapshot.VersionSemverStr,
+			VersionTimestamp: snapshot.VersionTimestamp,
+			LatestCommit:     snapshot.LatestCommit,
+		})
+	}
 	return core.ArtifactMetadata{
 		SourceID:             node.SourceID,
 		SourceKind:           core.SourceKind(node.SourceKind),
@@ -182,6 +221,7 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 		IngestSnapshot:       node.IngestSnapshot,
 		IngestSnapshotLedger: ingestLedger,
 		SnapshotDescriptors:  snapshotDescriptors,
+		RepoProjectSnapshots: projectSnapshots,
 		LastStructuralCommit: node.LastStructuralCommit,
 		LastEmbeddingCommit:  node.LastEmbeddingCommit,
 		LastEnrichmentCommit: node.LastEnrichmentCommit,
@@ -669,12 +709,19 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 			is_test
 			version_start
 			version_end
+			version_semver_str
+			version_timestamp
+			snapshot_start
+			snapshot_end
 			introduced_version
 			introduced_commit
 			definition_version_start
 			definition_version_end
+			definition_snapshot_start
+			definition_snapshot_end
 			definition_commit_start
 			definition_commit_end
+			commit_timestamp_end
 			latest_commit
 			commit_membership
 			go_version
@@ -760,12 +807,19 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 		IsTest                     bool      `json:"is_test"`
 		VersionStart               int64     `json:"version_start"`
 		VersionEnd                 int64     `json:"version_end"`
+		VersionSemverStr           string    `json:"version_semver_str"`
+		VersionTimestamp           int64     `json:"version_timestamp"`
+		SnapshotStart              int64     `json:"snapshot_start"`
+		SnapshotEnd                int64     `json:"snapshot_end"`
 		IntroducedVersion          int64     `json:"introduced_version"`
 		IntroducedCommit           string    `json:"introduced_commit"`
 		DefinitionVersionStart     int64     `json:"definition_version_start"`
 		DefinitionVersionEnd       int64     `json:"definition_version_end"`
+		DefinitionSnapshotStart    int64     `json:"definition_snapshot_start"`
+		DefinitionSnapshotEnd      int64     `json:"definition_snapshot_end"`
 		DefinitionCommitStart      string    `json:"definition_commit_start"`
 		DefinitionCommitEnd        string    `json:"definition_commit_end"`
+		CommitTimestampEnd         int64     `json:"commit_timestamp_end"`
 		LatestCommit               string    `json:"latest_commit"`
 		CommitMembership           []string  `json:"commit_membership"`
 		GoVersion                  string    `json:"go_version"`
@@ -865,12 +919,19 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 		writeBool(builder, subject, "is_test", node.IsTest)
 		writeInt(builder, subject, "version_start", node.VersionStart)
 		writeInt(builder, subject, "version_end", node.VersionEnd)
+		writeString(builder, subject, "version_semver_str", node.VersionSemverStr)
+		writeInt(builder, subject, "version_timestamp", node.VersionTimestamp)
+		writeInt(builder, subject, "snapshot_start", node.SnapshotStart)
+		writeInt(builder, subject, "snapshot_end", node.SnapshotEnd)
 		writeInt(builder, subject, "introduced_version", node.IntroducedVersion)
 		writeString(builder, subject, "introduced_commit", node.IntroducedCommit)
 		writeInt(builder, subject, "definition_version_start", node.DefinitionVersionStart)
 		writeInt(builder, subject, "definition_version_end", node.DefinitionVersionEnd)
+		writeInt(builder, subject, "definition_snapshot_start", node.DefinitionSnapshotStart)
+		writeInt(builder, subject, "definition_snapshot_end", node.DefinitionSnapshotEnd)
 		writeString(builder, subject, "definition_commit_start", node.DefinitionCommitStart)
 		writeString(builder, subject, "definition_commit_end", node.DefinitionCommitEnd)
+		writeInt(builder, subject, "commit_timestamp_end", node.CommitTimestampEnd)
 		writeString(builder, subject, "latest_commit", node.LatestCommit)
 		writeCommitMembership(builder, subject, node.LatestCommit, node.CommitMembership)
 		writeString(builder, subject, "go_version", node.GoVersion)

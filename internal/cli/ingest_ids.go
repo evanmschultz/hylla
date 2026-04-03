@@ -47,7 +47,14 @@ func listIDsAtSnapshot(ctx context.Context, storage ports.StoragePort, repoRef c
 	if snapshot == 0 {
 		return nil, nil, nil, fmt.Errorf("snapshot is empty")
 	}
-	filter := fmt.Sprintf("eq(artifact_ref, %q) AND le(version_start, %d) AND ge(version_end, %d)", strings.TrimSpace(repoRef.String()), snapshot, snapshot)
+	filter := fmt.Sprintf(
+		"eq(artifact_ref, %q) AND ((le(snapshot_start, %d) AND ge(snapshot_end, %d)) OR (NOT has(snapshot_start) AND le(version_start, %d) AND ge(version_end, %d)))",
+		strings.TrimSpace(repoRef.String()),
+		snapshot,
+		snapshot,
+		snapshot,
+		snapshot,
+	)
 	if branch := strings.TrimSpace(repoRef.Branch); branch != "" {
 		filter = fmt.Sprintf("%s AND eq(branch, %q)", filter, branch)
 	}

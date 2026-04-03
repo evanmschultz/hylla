@@ -181,6 +181,7 @@ type graphExplorerState struct {
 	nodeFullCache            map[string]NodeFullResponse
 	structureItems           []graphExplorerNodeItem
 	structureRoot            ArtifactListItem
+	lineageSnapshot          int64
 	structureLabel           string
 	structureContext         *graphExplorerNodeItem
 	structureExitMode        graphExplorerListMode
@@ -262,20 +263,23 @@ func (i graphExplorerArtifactItem) FilterValue() string {
 
 // graphExplorerNodeItem backs search, refs, and graph-nav list rows.
 type graphExplorerNodeItem struct {
-	graphRef     string
-	id           string
-	artifactRef  string
-	branch       string
-	parentID     string
-	filePath     string
-	blockKind    string
-	nodeType     string
-	versionStart int64
-	latestCommit string
-	summary      string
-	docstring    string
-	label        string
-	sourceLabel  string
+	graphRef         string
+	id               string
+	artifactRef      string
+	branch           string
+	parentID         string
+	filePath         string
+	blockKind        string
+	nodeType         string
+	snapshotStart    int64
+	snapshotEnd      int64
+	versionStart     int64
+	versionSemverStr string
+	latestCommit     string
+	summary          string
+	docstring        string
+	label            string
+	sourceLabel      string
 }
 
 // Title renders the primary node row label.
@@ -326,16 +330,17 @@ func (i graphExplorerNodeItem) FilterValue() string {
 
 // cacheKey renders one stable node.full cache key for the selected node identity.
 func (i graphExplorerNodeItem) cacheKey() string {
-	return explorerNodeCacheKey(i.graphRef, i.artifactRef, i.branch, i.id)
+	return explorerNodeCacheKey(i.graphRef, i.artifactRef, i.branch, i.id, i.snapshotStart)
 }
 
 // explorerNodeCacheKey renders one stable node.full cache key.
-func explorerNodeCacheKey(graphRef string, artifactRef string, branch string, nodeID string) string {
+func explorerNodeCacheKey(graphRef string, artifactRef string, branch string, nodeID string, snapshotStart int64) string {
 	return strings.TrimSpace(strings.Join([]string{
 		strings.TrimSpace(graphRef),
 		strings.TrimSpace(artifactRef),
 		strings.TrimSpace(branch),
 		strings.TrimSpace(nodeID),
+		fmt.Sprintf("%d", snapshotStart),
 	}, "|"))
 }
 
@@ -1112,6 +1117,7 @@ func (e *graphExplorerState) setArtifacts(response ArtifactListResponse) {
 		return
 	}
 	e.clearGraphMode()
+	e.lineageSnapshot = 0
 	e.artifacts = append([]ArtifactListItem{}, response.Artifacts...)
 	e.structureItems = nil
 	e.structureRoot = ArtifactListItem{}
@@ -1192,6 +1198,7 @@ func (e *graphExplorerState) setOverview(response ArtifactOverviewResponse) {
 	}
 	e.clearGraphMode()
 	e.overview = &response
+	e.lineageSnapshot = response.Snapshot
 	e.structureRoot = ArtifactListItem{
 		GraphRef:    strings.TrimSpace(response.GraphRef),
 		ArtifactRef: strings.TrimSpace(response.ArtifactRef),
@@ -1222,7 +1229,7 @@ func (e *graphExplorerState) setNodeFull(response NodeFullResponse) {
 	if e.nodeFullCache == nil {
 		e.nodeFullCache = make(map[string]NodeFullResponse)
 	}
-	e.nodeFullCache[explorerNodeCacheKey(response.GraphRef, response.ArtifactRef, response.Branch, response.NodeID)] = response
+	e.nodeFullCache[explorerNodeCacheKey(response.GraphRef, response.ArtifactRef, response.Branch, response.NodeID, response.Snapshot)] = response
 	e.detailTitle = "Node detail"
 	e.detailText = renderExplorerNodeFullSummary(response)
 	e.detailRaw = prettyExplorerJSON(response.Response)
@@ -1236,6 +1243,9 @@ func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, d
 	}
 	e.clearGraphMode()
 	e.navigation = &response
+	if context.snapshotStart > 0 {
+		e.lineageSnapshot = context.snapshotStart
+	}
 	nextRoot := e.structureRoot
 	if root := explorerArtifactFromNode(context); strings.TrimSpace(root.ArtifactRef) != "" {
 		nextRoot = root
@@ -1296,6 +1306,7 @@ func (e *graphExplorerState) descendRepoRoot() bool {
 		return false
 	}
 	e.pushStructureLevel()
+	e.lineageSnapshot = 0
 	contextCopy := item
 	e.structureContext = &contextCopy
 	e.structureItems = items
@@ -1960,22 +1971,25 @@ func explorerOverviewProjectSnapshotItems(response ArtifactOverviewResponse) []g
 			continue
 		}
 		item := graphExplorerNodeItem{
-			graphRef:     strings.TrimSpace(response.GraphRef),
-			id:           rowID,
-			artifactRef:  rowArtifactRef,
-			branch:       rowBranch,
-			blockKind:    strings.TrimSpace(explorerAnyString(row["block_kind"])),
-			nodeType:     "project",
-			versionStart: explorerAnyInt(row["version_start"]),
-			latestCommit: strings.TrimSpace(explorerAnyString(row["latest_commit"])),
-			summary:      strings.TrimSpace(explorerAnyString(row["summary"])),
-			docstring:    strings.TrimSpace(explorerAnyString(row["docstring"])),
-			sourceLabel:  explorerProjectSnapshotSourceLabel(explorerAnyInt(row["version_start"]), currentSnapshot),
+			graphRef:         strings.TrimSpace(response.GraphRef),
+			id:               rowID,
+			artifactRef:      rowArtifactRef,
+			branch:           rowBranch,
+			blockKind:        strings.TrimSpace(explorerAnyString(row["block_kind"])),
+			nodeType:         "project",
+			snapshotStart:    explorerAnyInt(row["snapshot_start"]),
+			snapshotEnd:      explorerAnyInt(row["snapshot_end"]),
+			versionStart:     explorerAnyInt(row["version_start"]),
+			versionSemverStr: strings.TrimSpace(explorerAnyString(row["version_semver_str"])),
+			latestCommit:     strings.TrimSpace(explorerAnyString(row["latest_commit"])),
+			summary:          strings.TrimSpace(explorerAnyString(row["summary"])),
+			docstring:        strings.TrimSpace(explorerAnyString(row["docstring"])),
+			sourceLabel:      explorerProjectSnapshotSourceLabel(explorerAnyInt(row["snapshot_start"]), currentSnapshot),
 		}
-		if label := strings.TrimSpace(descriptorLabels[item.versionStart]); label != "" {
+		if label := strings.TrimSpace(descriptorLabels[item.snapshotStart]); label != "" {
 			item.label = label
 		} else {
-			item.label = explorerProjectSnapshotLabel(item, item.versionStart)
+			item.label = explorerProjectSnapshotLabel(item, item.snapshotStart)
 		}
 		items = append(items, item)
 	}
@@ -1993,16 +2007,17 @@ func explorerStructureItemsFromNav(response GraphNavResponse, rootNodeID string,
 		artifactRef := firstNonEmptyExplorerString(strings.TrimSpace(row.ArtifactRef), strings.TrimSpace(response.ArtifactRef))
 		branch := firstNonEmptyExplorerString(strings.TrimSpace(row.Branch), strings.TrimSpace(response.Branch))
 		item := graphExplorerNodeItem{
-			graphRef:    strings.TrimSpace(response.GraphRef),
-			id:          rowID,
-			artifactRef: artifactRef,
-			branch:      branch,
-			parentID:    strings.TrimSpace(row.ParentID),
-			filePath:    strings.TrimSpace(row.FilePath),
-			blockKind:   strings.TrimSpace(row.BlockKind),
-			nodeType:    explorerStructuralNodeType(defaultNodeType, strings.TrimSpace(row.BlockKind)),
-			label:       explorerNodeListLabel(rowID, artifactRef, branch),
-			sourceLabel: "structure",
+			graphRef:      strings.TrimSpace(response.GraphRef),
+			id:            rowID,
+			artifactRef:   artifactRef,
+			branch:        branch,
+			parentID:      strings.TrimSpace(row.ParentID),
+			filePath:      strings.TrimSpace(row.FilePath),
+			blockKind:     strings.TrimSpace(row.BlockKind),
+			nodeType:      explorerStructuralNodeType(defaultNodeType, strings.TrimSpace(row.BlockKind)),
+			snapshotStart: response.Snapshot,
+			label:         explorerNodeListLabel(rowID, artifactRef, branch),
+			sourceLabel:   "structure",
 		}
 		items = append(items, item)
 	}
@@ -2017,20 +2032,23 @@ func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, arti
 		rowArtifactRef := firstNonEmptyExplorerString(strings.TrimSpace(explorerAnyString(row["artifact_ref"])), strings.TrimSpace(artifactRef))
 		rowBranch := firstNonEmptyExplorerString(strings.TrimSpace(explorerAnyString(row["branch"])), strings.TrimSpace(branch))
 		item := graphExplorerNodeItem{
-			graphRef:     strings.TrimSpace(graphRef),
-			id:           rowID,
-			artifactRef:  rowArtifactRef,
-			branch:       rowBranch,
-			parentID:     strings.TrimSpace(explorerAnyString(row["parent_id"])),
-			filePath:     strings.TrimSpace(explorerAnyString(row["file_path"])),
-			blockKind:    strings.TrimSpace(explorerAnyString(row["block_kind"])),
-			nodeType:     explorerStructuralNodeType(defaultNodeType, explorerAnyString(row["block_kind"])),
-			versionStart: explorerAnyInt(row["version_start"]),
-			latestCommit: strings.TrimSpace(explorerAnyString(row["latest_commit"])),
-			summary:      strings.TrimSpace(explorerAnyString(row["summary"])),
-			docstring:    strings.TrimSpace(explorerAnyString(row["docstring"])),
-			label:        explorerNodeListLabel(rowID, rowArtifactRef, rowBranch),
-			sourceLabel:  strings.TrimSpace(sourceLabel),
+			graphRef:         strings.TrimSpace(graphRef),
+			id:               rowID,
+			artifactRef:      rowArtifactRef,
+			branch:           rowBranch,
+			parentID:         strings.TrimSpace(explorerAnyString(row["parent_id"])),
+			filePath:         strings.TrimSpace(explorerAnyString(row["file_path"])),
+			blockKind:        strings.TrimSpace(explorerAnyString(row["block_kind"])),
+			nodeType:         explorerStructuralNodeType(defaultNodeType, explorerAnyString(row["block_kind"])),
+			snapshotStart:    explorerAnyInt(row["snapshot_start"]),
+			snapshotEnd:      explorerAnyInt(row["snapshot_end"]),
+			versionStart:     explorerAnyInt(row["version_start"]),
+			versionSemverStr: strings.TrimSpace(explorerAnyString(row["version_semver_str"])),
+			latestCommit:     strings.TrimSpace(explorerAnyString(row["latest_commit"])),
+			summary:          strings.TrimSpace(explorerAnyString(row["summary"])),
+			docstring:        strings.TrimSpace(explorerAnyString(row["docstring"])),
+			label:            explorerNodeListLabel(rowID, rowArtifactRef, rowBranch),
+			sourceLabel:      strings.TrimSpace(sourceLabel),
 		}
 		if item.id == "" && item.filePath == "" {
 			continue
@@ -2278,7 +2296,7 @@ func renderExplorerNavigationEmptyState(response GraphNavResponse) string {
 		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
 		explorerMarkdownBullet("Artifact", defaultExplorerValue(explorerHumanArtifactLabel(response.ArtifactRef, response.Branch), "<none>")),
 		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
-		explorerMarkdownBullet("Root node", defaultExplorerValue(response.NodeID, "<none>")),
+		explorerMarkdownBullet("Root node", defaultExplorerValue(explorerScopeDisplayLabel(response.NodeID, response.ArtifactRef, response.Branch), "<none>")),
 		explorerMarkdownBullet("Traversal scope", defaultExplorerValue(response.TraversalScope, "artifact")),
 		explorerMarkdownBullet("Depth", fmt.Sprintf("%d", response.Depth)),
 		explorerMarkdownBullet("Limit", fmt.Sprintf("%d", response.Limit)),
@@ -2321,12 +2339,19 @@ func renderExplorerMetadataSummary(response *ArtifactOverviewResponse) string {
 		{"processed at", explorerAnyString(metadata["processed_at"])},
 	}
 	lines = append(lines, "", "### Metadata", "", explorerMarkdownTable([]string{"Field", "Value"}, rows))
+	if table := explorerNodeMetadataTableMarkdown(metadata); table != "" {
+		lines = append(lines, "", "### All scalar fields", "", strings.TrimPrefix(table, "### Metadata\n\n"))
+	}
 	if costTable := explorerCostSummaryMarkdown(metadata["llm_cost_summary"]); costTable != "" {
 		lines = append(lines, "", costTable)
 	}
 	if table := explorerMapTableMarkdown("Project snapshots", explorerAnyMaps(metadata["project_snapshots"])); table != "" {
 		lines = append(lines, "", table)
 	}
+	if table := explorerNodeAdditionalMetadataMarkdown(metadata); table != "" {
+		lines = append(lines, "", table)
+	}
+	lines = append(lines, "", "_Raw metadata payload remains available in raw mode._")
 	return strings.Join(lines, "\n")
 }
 
@@ -2824,21 +2849,25 @@ func explorerSnapshotDescriptorLabels(raw any) map[int64]string {
 		return rows
 	}
 	var descriptors []struct {
-		VersionInt    int64  `json:"version_int"`
-		LatestTag     string `json:"latest_tag"`
-		LatestRelease string `json:"latest_release"`
-		ModuleVersion string `json:"module_version"`
-		GitDescribe   string `json:"git_describe"`
-		Commit        string `json:"commit"`
+		SnapshotInt      int64  `json:"snapshot_int"`
+		VersionInt       int64  `json:"version_int"`
+		VersionSemverStr string `json:"version_semver_str"`
+		LatestTag        string `json:"latest_tag"`
+		LatestRelease    string `json:"latest_release"`
+		ModuleVersion    string `json:"module_version"`
+		GitDescribe      string `json:"git_describe"`
+		Commit           string `json:"commit"`
 	}
 	if err := json.Unmarshal([]byte(encoded), &descriptors); err != nil {
 		return rows
 	}
 	for _, descriptor := range descriptors {
-		if descriptor.VersionInt <= 0 {
+		snapshot := descriptor.SnapshotInt
+		if snapshot <= 0 {
 			continue
 		}
 		label := firstNonEmptyExplorerString(
+			strings.TrimSpace(descriptor.VersionSemverStr),
 			strings.TrimSpace(descriptor.LatestTag),
 			strings.TrimSpace(descriptor.LatestRelease),
 			strings.TrimSpace(descriptor.ModuleVersion),
@@ -2848,15 +2877,18 @@ func explorerSnapshotDescriptorLabels(raw any) map[int64]string {
 		if label == "" {
 			continue
 		}
-		rows[descriptor.VersionInt] = label
+		rows[snapshot] = label
 	}
 	return rows
 }
 
 // explorerProjectSnapshotLabel renders one fallback label for a project snapshot row.
-func explorerProjectSnapshotLabel(item graphExplorerNodeItem, versionStart int64) string {
-	if versionStart > 0 {
-		return fmt.Sprintf("snapshot %d", versionStart)
+func explorerProjectSnapshotLabel(item graphExplorerNodeItem, snapshotStart int64) string {
+	if label := strings.TrimSpace(item.versionSemverStr); label != "" {
+		return label
+	}
+	if snapshotStart > 0 {
+		return fmt.Sprintf("snapshot %d", snapshotStart)
 	}
 	if short := explorerShortCommit(item.latestCommit); short != "" {
 		return short
@@ -2868,12 +2900,12 @@ func explorerProjectSnapshotLabel(item graphExplorerNodeItem, versionStart int64
 }
 
 // explorerProjectSnapshotSourceLabel renders the secondary snapshot status chip for a project row.
-func explorerProjectSnapshotSourceLabel(versionStart int64, currentSnapshot int64) string {
+func explorerProjectSnapshotSourceLabel(snapshotStart int64, currentSnapshot int64) string {
 	parts := []string{"project"}
-	if versionStart > 0 {
-		parts = append(parts, fmt.Sprintf("snapshot %d", versionStart))
+	if snapshotStart > 0 {
+		parts = append(parts, fmt.Sprintf("snapshot %d", snapshotStart))
 	}
-	if currentSnapshot > 0 && versionStart == currentSnapshot {
+	if currentSnapshot > 0 && snapshotStart == currentSnapshot {
 		parts = append(parts, "current")
 	}
 	return strings.Join(parts, "  •  ")

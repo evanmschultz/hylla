@@ -33,14 +33,28 @@ type Request struct {
 	RootDir          string            // RootDir is the artifact checkout root used to normalize stored file paths.
 	FullSnapshot     bool              // FullSnapshot reports whether this ingest scans a full snapshot rather than a diff range.
 	RunID            string
-	Version          core.VersionInterval
-	Commit           string   // Commit is the git hash associated with this structural ingest.
-	TargetGOOS       string   // TargetGOOS overrides GOOS for build-tag evaluation during structural ingest.
-	TargetGOARCH     string   // TargetGOARCH overrides GOARCH for build-tag evaluation during structural ingest.
-	BuildTags        []string // BuildTags applies additional Go build tags (equivalent to `-tags`) during structural ingest.
-	DisableWorkspace bool     // DisableWorkspace turns off ancestor go.work discovery for nested-module ingests.
+	Version          core.VersionInterval // Version captures the semver interval for this structural row batch.
+	Snapshot         core.VersionInterval // Snapshot captures the ingest snapshot interval for this structural row batch.
+	VersionSemverStr string               // VersionSemverStr stores the canonical semver string used to open this batch.
+	VersionTimestamp int64                // VersionTimestamp stores the commit UNIX timestamp used to open this batch.
+	Commit           string               // Commit is the git hash associated with this structural ingest.
+	TargetGOOS       string               // TargetGOOS overrides GOOS for build-tag evaluation during structural ingest.
+	TargetGOARCH     string               // TargetGOARCH overrides GOARCH for build-tag evaluation during structural ingest.
+	BuildTags        []string             // BuildTags applies additional Go build tags (equivalent to `-tags`) during structural ingest.
+	DisableWorkspace bool                 // DisableWorkspace turns off ancestor go.work discovery for nested-module ingests.
 	FilePaths        []string
 	DefinitionPaths  []string // DefinitionPaths lists files whose content changed.
+}
+
+// normalizedIntervals returns a request with snapshot intervals defaulted from the legacy version interval when needed.
+func (r Request) normalizedIntervals() Request {
+	if r.Snapshot.Start <= 0 {
+		r.Snapshot.Start = r.Version.Start
+	}
+	if r.Snapshot.End <= 0 {
+		r.Snapshot.End = r.Version.End
+	}
+	return r
 }
 
 // IngestBatchResult captures one structural ingest write plus the materialization summary behind it.
@@ -80,6 +94,7 @@ func (s *Service) IngestWithBatch(ctx context.Context, req Request) (core.Struct
 
 // IngestWithResult parses files, writes structural rows, and returns the persisted batch plus materialization counts.
 func (s *Service) IngestWithResult(ctx context.Context, req Request) (IngestBatchResult, error) {
+	req = req.normalizedIntervals()
 	observed, err := s.BuildBatch(ctx, req)
 	if err != nil {
 		return IngestBatchResult{}, err
@@ -128,7 +143,7 @@ func (s *Service) IngestWithResult(ctx context.Context, req Request) (IngestBatc
 }
 
 // DeleteFiles closes structural data for removed files.
-func (s *Service) DeleteFiles(ctx context.Context, repoRef core.ArtifactRef, rootDir string, versionPaths []string, definitionPaths []string, currentStart int64, commit string) error {
+func (s *Service) DeleteFiles(ctx context.Context, repoRef core.ArtifactRef, rootDir string, versionPaths []string, definitionPaths []string, currentSnapshotStart int64, currentVersionStart int64, commit string, commitTimestampEnd int64) error {
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
@@ -146,11 +161,11 @@ func (s *Service) DeleteFiles(ctx context.Context, repoRef core.ArtifactRef, roo
 	if err != nil {
 		return err
 	}
-	previous, err := s.storage.PreviousSnapshot(ctx, repoRef, currentStart)
+	versionEnd, snapshotEnd, err := s.previousLineageEnds(ctx, repoRef, currentSnapshotStart, currentVersionStart)
 	if err != nil {
 		return err
 	}
-	if previous == 0 {
+	if snapshotEnd == 0 {
 		return nil
 	}
 	commit = strings.TrimSpace(commit)
@@ -159,11 +174,11 @@ func (s *Service) DeleteFiles(ctx context.Context, repoRef core.ArtifactRef, roo
 		return err
 	}
 	if len(normalizedDefinitionPaths) > 0 {
-		if err := s.storage.CloseFilePathsDefinition(ctx, repoRef, normalizedDefinitionPaths, previous, commit); err != nil {
+		if err := s.storage.CloseFilePathsDefinition(ctx, repoRef, normalizedDefinitionPaths, versionEnd, snapshotEnd, commit, commitTimestampEnd); err != nil {
 			return fmt.Errorf("close file definitions: %w", err)
 		}
 	}
-	if err := s.storage.CloseFilePaths(ctx, repoRef, normalizedVersionPaths, previous); err != nil {
+	if err := s.storage.CloseFilePaths(ctx, repoRef, normalizedVersionPaths, versionEnd, snapshotEnd, commitTimestampEnd); err != nil {
 		return fmt.Errorf("close file paths: %w", err)
 	}
 	if len(packageIDs) == 0 {
@@ -176,10 +191,10 @@ func (s *Service) DeleteFiles(ctx context.Context, repoRef core.ArtifactRef, roo
 	if len(emptyPackages) == 0 {
 		return nil
 	}
-	if err := s.storage.ClosePackagesDefinition(ctx, repoRef, emptyPackages, previous, commit, currentStart); err != nil {
+	if err := s.storage.ClosePackagesDefinition(ctx, repoRef, emptyPackages, versionEnd, snapshotEnd, commit, commitTimestampEnd, currentSnapshotStart); err != nil {
 		return err
 	}
-	if err := s.storage.ClosePackages(ctx, repoRef, emptyPackages, previous, currentStart); err != nil {
+	if err := s.storage.ClosePackages(ctx, repoRef, emptyPackages, versionEnd, snapshotEnd, commitTimestampEnd, currentSnapshotStart); err != nil {
 		return err
 	}
 	projectIDs, err := s.storage.ProjectIDsForPackageIDs(ctx, repoRef, emptyPackages)
@@ -196,13 +211,68 @@ func (s *Service) DeleteFiles(ctx context.Context, repoRef core.ArtifactRef, roo
 	if len(emptyProjects) == 0 {
 		return nil
 	}
-	if err := s.storage.CloseProjectsDefinition(ctx, repoRef, emptyProjects, previous, commit, currentStart); err != nil {
+	if err := s.storage.CloseProjectsDefinition(ctx, repoRef, emptyProjects, versionEnd, snapshotEnd, commit, commitTimestampEnd, currentSnapshotStart); err != nil {
 		return err
 	}
-	if err := s.storage.CloseProjects(ctx, repoRef, emptyProjects, previous, currentStart); err != nil {
+	if err := s.storage.CloseProjects(ctx, repoRef, emptyProjects, versionEnd, snapshotEnd, commitTimestampEnd, currentSnapshotStart); err != nil {
 		return err
 	}
 	return nil
+}
+
+// previousLineageEnds returns the prior semver and snapshot interval ends for one artifact lineage.
+func (s *Service) previousLineageEnds(ctx context.Context, repoRef core.ArtifactRef, currentSnapshotStart int64, currentVersionStart int64) (int64, int64, error) {
+	if s == nil {
+		return 0, 0, fmt.Errorf("service is nil")
+	}
+	snapshotEnd, err := s.storage.PreviousSnapshot(ctx, repoRef, currentSnapshotStart)
+	if err != nil {
+		return 0, 0, err
+	}
+	if snapshotEnd <= 0 {
+		return 0, 0, nil
+	}
+	versionEnd, err := s.previousVersionForCurrent(ctx, repoRef, currentVersionStart)
+	if err != nil {
+		return 0, 0, err
+	}
+	return versionEnd, snapshotEnd, nil
+}
+
+// previousVersionForCurrent resolves the nearest lower semver ordinal for one current version.
+//
+// Historical backfills intentionally skip semver closure when a later version ordinal is
+// already recorded in metadata. Snapshot closure still happens, but version intervals are
+// left untouched rather than corrupting newer rows with an older semantic boundary.
+func (s *Service) previousVersionForCurrent(ctx context.Context, repoRef core.ArtifactRef, currentVersionStart int64) (int64, error) {
+	if s == nil {
+		return 0, fmt.Errorf("service is nil")
+	}
+	if currentVersionStart <= 0 {
+		return 0, nil
+	}
+	metadata, _, err := s.storage.LoadArtifactMetadata(ctx, repoRef)
+	if err != nil {
+		return 0, err
+	}
+	var previous int64
+	var maxSeen int64
+	for _, descriptor := range metadata.SnapshotDescriptors {
+		version := descriptor.VersionInt
+		if version <= 0 {
+			continue
+		}
+		if version > maxSeen {
+			maxSeen = version
+		}
+		if version < currentVersionStart && version > previous {
+			previous = version
+		}
+	}
+	if maxSeen > currentVersionStart {
+		return 0, nil
+	}
+	return previous, nil
 }
 
 // BuildBatch builds a structural batch without persisting it.
@@ -274,6 +344,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				Language:     req.Language,
 				CodeUnitKind: core.CodeUnitKindProject,
 				Version:      req.Version,
+				Snapshot:     req.Snapshot,
 				RunID:        req.RunID,
 				GoVersion:    pkgInfo.GoVersion,
 				Docstring:    projectDocstring,
@@ -305,6 +376,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				Language:     req.Language,
 				CodeUnitKind: core.CodeUnitKindPackage,
 				Version:      req.Version,
+				Snapshot:     req.Snapshot,
 				RunID:        req.RunID,
 				Build:        file.Build,
 				Internal:     golang.IsInternalImport(pkgInfo.ImportPath),
@@ -410,6 +482,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				Language:       req.Language,
 				CodeUnitKind:   decl.Kind.CodeUnitKind(),
 				Version:        req.Version,
+				Snapshot:       req.Snapshot,
 				RunID:          req.RunID,
 				Kind:           decl.Kind,
 				Visibility:     golang.VisibilityForName(decl.Name),
@@ -515,7 +588,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	assignContainsMetadata(projects, packages, blocks, containsEdges)
 	assignPackageDependencyMetadata(packages, packageDependencies)
 	assignExternalDocs(blocks, externalDocs)
-	assignSCCAndLevels(blocks, dependencyEdges, req.ArtifactRef, req.Version.Start)
+	assignSCCAndLevels(blocks, dependencyEdges, req.ArtifactRef, req.Snapshot.Start)
 
 	batch := core.StructuralBatch{
 		Projects:            mapValues(projects),

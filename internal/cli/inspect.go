@@ -354,6 +354,10 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			RootDir:      repoRoot,
 			RunID:        runID,
 			Version: core.VersionInterval{
+				Start: 0,
+				End:   maxInt64(),
+			},
+			Snapshot: core.VersionInterval{
 				Start: resumeSnapshot,
 				End:   maxInt64(),
 			},
@@ -440,6 +444,10 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if err != nil {
 		return err
 	}
+	versionInfo, err := buildRepoVersionInfo(ctx, repoRoot, artifactID, commit, latestTag, latestRelease)
+	if err != nil {
+		return err
+	}
 	backfillIngest, err := isBackfillCommit(ctx, repoRoot, metadata.LastStructuralCommit, commit)
 	if err != nil {
 		return err
@@ -455,10 +463,16 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		FullSnapshot: plan.FromRev == "",
 		RunID:        runID,
 		Version: core.VersionInterval{
-			Start: plan.VersionStart,
+			Start: versionInfo.VersionOrdinal,
 			End:   maxInt64(),
 		},
-		Commit: commit,
+		Snapshot: core.VersionInterval{
+			Start: plan.Snapshot,
+			End:   maxInt64(),
+		},
+		VersionSemverStr: versionInfo.VersionSemverStr,
+		VersionTimestamp: versionInfo.CommitTimestamp,
+		Commit:           commit,
 	}
 	batch := core.StructuralBatch{}
 	batchSummary := structural.MaterializationSummary{}
@@ -541,10 +555,6 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	}
 	if plan.Snapshot == 0 && !plan.RunStructural {
 		return fmt.Errorf("no structural snapshot available for %s", artifactRef.String())
-	}
-	versionInfo, err := buildRepoVersionInfo(ctx, repoRoot, artifactID, commit, latestTag, latestRelease)
-	if err != nil {
-		return err
 	}
 	if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, buildStructuralIngestMetadataUpdate(identity, updatePolicy, plan.Snapshot, commit, versionInfo)); err != nil {
 		return err
@@ -1318,7 +1328,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 	}); err != nil {
 		return nil, nil, err
 	}
-	blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(ctx, storage, req.ArtifactRef, req.Version.Start, batch, allowSnapshotFallback)
+	blockIDs, packageIDs, projectIDs, err := resolveEnrichmentIDs(ctx, storage, req.ArtifactRef, req.Snapshot.Start, batch, allowSnapshotFallback)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1391,7 +1401,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		if err := service.CreateTasks(ctx, enrichment.CreateTasksRequest{
 			ArtifactRef:  req.ArtifactRef,
 			RunID:        req.RunID,
-			VersionStart: req.Version.Start,
+			VersionStart: req.Snapshot.Start,
 			BlockIDs:     blockIDs,
 			PackageIDs:   packageIDs,
 			ProjectIDs:   projectIDs,
@@ -1410,7 +1420,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		report, err := service.Run(ctx, enrichment.Request{
 			ArtifactRef:             req.ArtifactRef,
 			RunID:                   req.RunID,
-			VersionStart:            req.Version.Start,
+			VersionStart:            req.Snapshot.Start,
 			SummaryProvider:         summaryProvider,
 			SummaryInterface:        summaryInterface,
 			SummaryVersion:          r.config.Enrichment.Version,
@@ -1450,7 +1460,7 @@ func (r *Runner) runInspectEnrichment(ctx context.Context, req structural.Reques
 		if err := activateSnapshot(ctx, storage, target.Addr, logger, activation.ActivateRequest{
 			ArtifactRef:   req.ArtifactRef,
 			RunID:         req.RunID,
-			VersionStart:  req.Version.Start,
+			VersionStart:  req.Snapshot.Start,
 			TargetCommit:  req.Commit,
 			DefaultBranch: req.ArtifactRef.Branch,
 			Now:           activationNow,

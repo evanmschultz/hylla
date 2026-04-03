@@ -225,8 +225,8 @@ func TestPlanStructuralIngest_BackfillWithoutPriorAncestorUsesReverseDiff(t *tes
 	if plan.FromRev != strings.TrimSpace(third) {
 		t.Fatalf("expected reverse diff base commit %q, got %q", strings.TrimSpace(third), plan.FromRev)
 	}
-	if plan.Snapshot != 4 || plan.VersionStart != 4 {
-		t.Fatalf("expected next snapshot/version_start 4, got snapshot=%d version_start=%d", plan.Snapshot, plan.VersionStart)
+	if plan.Snapshot != 4 {
+		t.Fatalf("expected next snapshot 4, got snapshot=%d", plan.Snapshot)
 	}
 }
 
@@ -310,8 +310,8 @@ func TestPlanStructuralIngest_NoGoChanges(t *testing.T) {
 	if plan.RunStructural {
 		t.Fatalf("expected structural ingest to be skipped")
 	}
-	if plan.Snapshot != 2 || plan.VersionStart != 2 {
-		t.Fatalf("expected snapshot/version_start to stay at 2, got snapshot=%d version_start=%d", plan.Snapshot, plan.VersionStart)
+	if plan.Snapshot != 2 {
+		t.Fatalf("expected snapshot to stay at 2, got snapshot=%d", plan.Snapshot)
 	}
 	if plan.FromRev != strings.TrimSpace(second) {
 		t.Fatalf("from_rev = %q, want %q", plan.FromRev, strings.TrimSpace(second))

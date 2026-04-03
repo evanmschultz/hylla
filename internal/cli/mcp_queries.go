@@ -157,9 +157,12 @@ func normalizeDQLVars(vars map[string]string) map[string]string {
 	return normalized
 }
 
-// latestVersionFilter returns a DQL filter expression for open version_end nodes.
+// latestVersionFilter returns a DQL filter expression for open snapshot_end nodes.
+//
+// Legacy rows may still only carry version_* intervals, so overview/search/traversal
+// queries keep a compatibility fallback until the DB is fully rebuilt.
 func latestVersionFilter() string {
-	return fmt.Sprintf("eq(version_end, %d)", openVersionEnd)
+	return fmt.Sprintf("(eq(snapshot_end, %d) OR (NOT has(snapshot_end) AND eq(version_end, %d)))", openVersionEnd, openVersionEnd)
 }
 
 // snapshotVersionFilter returns a DQL filter expression scoped to one active snapshot.
@@ -167,7 +170,7 @@ func snapshotVersionFilter(snapshot int64) string {
 	if snapshot <= 0 {
 		return latestVersionFilter()
 	}
-	return fmt.Sprintf("le(version_start, %d) AND ge(version_end, %d)", snapshot, snapshot)
+	return fmt.Sprintf("((le(snapshot_start, %d) AND ge(snapshot_end, %d)) OR (NOT has(snapshot_start) AND le(version_start, %d) AND ge(version_end, %d)))", snapshot, snapshot, snapshot, snapshot)
 }
 
 // rootNodeFilter returns the root-node lookup filter for scoped traversal tools.
@@ -192,21 +195,21 @@ func traversalFilter(scope string, repoRef core.ArtifactRef, sourceID string, sn
 }
 
 // inboundPackageTraversalFilter returns the refs.find edge filter for reverse package lookups.
-func inboundPackageTraversalFilter(scope string, repoRef core.ArtifactRef, sourceID string) string {
+func inboundPackageTraversalFilter(scope string, repoRef core.ArtifactRef, sourceID string, snapshot int64) string {
 	switch normalizeTraversalScope(scope, traversalScopeArtifact) {
 	case traversalScopeSource:
-		return joinFilterClauses(sourceScopeFilter(sourceID), repoBranchFilter(repoRef))
+		return joinFilterClauses(sourceScopeFilter(sourceID), repoBranchFilter(repoRef), snapshotVersionFilter(snapshot))
 	case traversalScopeGlobal:
-		return ""
+		return snapshotVersionFilter(snapshot)
 	default:
-		return repoScopeFilter(repoRef)
+		return joinFilterClauses(repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
 	}
 }
 
 // findReferencesTraversalFilter returns the edge-expansion filter for refs.find queries.
 func findReferencesTraversalFilter(edge string, inbound bool, scope string, repoRef core.ArtifactRef, sourceID string, snapshot int64) string {
 	if inbound && edge == "code.depends_on_package" {
-		return inboundPackageTraversalFilter(scope, repoRef, sourceID)
+		return inboundPackageTraversalFilter(scope, repoRef, sourceID, snapshot)
 	}
 	return traversalFilter(scope, repoRef, sourceID, snapshot)
 }
@@ -215,13 +218,13 @@ func findReferencesTraversalFilter(edge string, inbound bool, scope string, repo
 func navTraversalFilter(scope string, repoRef core.ArtifactRef, sourceID string, snapshot int64) string {
 	switch normalizeTraversalScope(scope, traversalScopeArtifact) {
 	case traversalScopeSource:
-		filter := joinFilterClauses(sourceScopeFilter(sourceID), repoBranchFilter(repoRef), latestVersionFilter())
+		filter := joinFilterClauses(sourceScopeFilter(sourceID), repoBranchFilter(repoRef), snapshotVersionFilter(snapshot))
 		if strings.TrimSpace(filter) == "" {
 			return rootNodeFilter(repoRef, snapshot)
 		}
 		return filter
 	case traversalScopeGlobal:
-		return latestVersionFilter()
+		return snapshotVersionFilter(snapshot)
 	default:
 		return rootNodeFilter(repoRef, snapshot)
 	}
@@ -271,18 +274,23 @@ func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int,
 	if includeSummary {
 		fields = append(fields, "summary")
 	}
-	projectOverviewFieldsList := append(append([]string{}, fields...), "latest_commit", "version_start", "version_end")
+	projectOverviewFieldsList := append(append([]string{}, fields...), "latest_commit", "version_start", "version_end", "version_semver_str", "version_timestamp", "snapshot_start", "snapshot_end")
 	projectFields := strings.Join(projectOverviewFieldsList, "\n    ")
 	projectSnapshotFields := strings.Join(projectOverviewFieldsList, "\n      ")
-	packageFields := strings.Join(append(fields, "parent_id"), "\n    ")
-	blockFields := strings.Join(append(fields, "file_path", "block_kind"), "\n    ")
+	packageFields := strings.Join(append(fields, "parent_id", "version_start", "version_end", "version_semver_str", "version_timestamp", "snapshot_start", "snapshot_end"), "\n    ")
+	blockFields := strings.Join(append(fields, "file_path", "block_kind", "version_start", "version_end", "version_semver_str", "version_timestamp", "snapshot_start", "snapshot_end"), "\n    ")
 	filter := joinFilterClauses(repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
 	metadataFilter := joinFilterClauses("type(artifact.Metadata)", repoBranchFilter(repoRef))
 	return fmt.Sprintf(`{
   metadata(func: eq(artifact_ref, %q)) @filter(%s) {
+    source_id
+    source_kind
     artifact_ref
+    artifact_kind
     branch
+    language
     current_snapshot
+    snapshot_ledger
     ingest_snapshot
     ingest_snapshot_ledger
     snapshot_descriptors
@@ -307,10 +315,12 @@ func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int,
     enrichment_started_at
     enrichment_ended_at
     enrichment_models
+    ingest_version
+    schema_rev
     llm_cost_summary
     embedding_model
     processed_at
-    project_snapshots: repo_project_snapshots (first: %d, orderdesc: version_start) @filter(%s) {
+    project_snapshots: repo_project_snapshots (first: %d, orderdesc: version_timestamp) {
 %s
     }
   }
@@ -323,7 +333,7 @@ func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int,
   blocks(func: type(code.Block), first: %d) @filter(%s) {
     %s
   }
-}`, repoRefValue(repoRef), metadataFilter, limit, snapshotVersionFilter(snapshot), indentForNestedField(projectSnapshotFields), limit, filter, projectFields, limit, filter, packageFields, limit, filter, blockFields)
+}`, repoRefValue(repoRef), metadataFilter, limit, indentForNestedField(projectSnapshotFields), limit, filter, projectFields, limit, filter, packageFields, limit, filter, blockFields)
 }
 
 // keywordSearchQuery builds a DQL query for keyword search.

@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -45,6 +46,12 @@ func TestListIDsAtSnapshot_ParsesEnvelope(t *testing.T) {
 	}
 	if len(projects) != 1 || projects[0] != "project:p1" {
 		t.Fatalf("unexpected project IDs: %v", projects)
+	}
+	if storage.lastQuery == "" {
+		t.Fatalf("expected snapshot query to be issued")
+	}
+	if want := `le(snapshot_start, 2) AND ge(snapshot_end, 2)`; !strings.Contains(storage.lastQuery, want) {
+		t.Fatalf("expected query to contain %q, got %q", want, storage.lastQuery)
 	}
 }
 

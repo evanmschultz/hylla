@@ -239,32 +239,32 @@ func (s *stubStorage) TouchOpenStructuralMetadata(_ context.Context, _ core.Arti
 }
 
 // CloseProjects is a no-op for tests.
-func (s *stubStorage) CloseProjects(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64) error {
+func (s *stubStorage) CloseProjects(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64, _ int64, _ int64) error {
 	return nil
 }
 
 // CloseProjectsDefinition is a no-op for tests.
-func (s *stubStorage) CloseProjectsDefinition(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ string, _ int64) error {
+func (s *stubStorage) CloseProjectsDefinition(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64, _ string, _ int64, _ int64) error {
 	return nil
 }
 
 // ClosePackages is a no-op for tests.
-func (s *stubStorage) ClosePackages(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64) error {
+func (s *stubStorage) ClosePackages(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64, _ int64, _ int64) error {
 	return nil
 }
 
 // ClosePackagesDefinition is a no-op for tests.
-func (s *stubStorage) ClosePackagesDefinition(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ string, _ int64) error {
+func (s *stubStorage) ClosePackagesDefinition(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64, _ string, _ int64, _ int64) error {
 	return nil
 }
 
 // CloseBlocks is a no-op for tests.
-func (s *stubStorage) CloseBlocks(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64) error {
+func (s *stubStorage) CloseBlocks(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64, _ int64, _ int64) error {
 	return nil
 }
 
 // CloseBlocksDefinition is a no-op for tests.
-func (s *stubStorage) CloseBlocksDefinition(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ string, _ int64) error {
+func (s *stubStorage) CloseBlocksDefinition(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64, _ string, _ int64, _ int64) error {
 	return nil
 }
 
@@ -274,12 +274,12 @@ func (s *stubStorage) DeleteRun(_ context.Context, _ core.ArtifactRef, _ string)
 }
 
 // CloseFilePaths is a no-op for tests.
-func (s *stubStorage) CloseFilePaths(_ context.Context, _ core.ArtifactRef, _ []string, _ int64) error {
+func (s *stubStorage) CloseFilePaths(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64, _ int64) error {
 	return nil
 }
 
 // CloseFilePathsDefinition is a no-op for tests.
-func (s *stubStorage) CloseFilePathsDefinition(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ string) error {
+func (s *stubStorage) CloseFilePathsDefinition(_ context.Context, _ core.ArtifactRef, _ []string, _ int64, _ int64, _ string, _ int64) error {
 	return nil
 }
 

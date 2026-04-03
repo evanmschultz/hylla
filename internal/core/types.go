@@ -119,15 +119,22 @@ type VersionInterval struct {
 
 // NodeMetadata carries versioning metadata for an existing node ID.
 type NodeMetadata struct {
-	ID                     string   // ID is the stable identifier for the node.
-	IntroducedVersion      int64    // IntroducedVersion is the first snapshot where this ID appears.
-	IntroducedCommit       string   // IntroducedCommit is the first commit where this ID appears.
-	DefinitionVersionStart int64    // DefinitionVersionStart is when the node's own code/content last changed.
-	DefinitionVersionEnd   int64    // DefinitionVersionEnd is when the node's own code/content stopped being current.
-	DefinitionCommitStart  string   // DefinitionCommitStart is the commit where the node's own code/content last changed.
-	DefinitionCommitEnd    string   // DefinitionCommitEnd is the commit where the node's own code/content stopped being current.
-	LatestCommit           string   // LatestCommit is the most recent commit observed for this node UID.
-	CommitMembership       []string // CommitMembership records the commits that still match this live row.
+	ID                      string   // ID is the stable identifier for the node.
+	IntroducedVersion       int64    // IntroducedVersion is the first semver ordinal where this ID appears.
+	IntroducedCommit        string   // IntroducedCommit is the first commit where this ID appears.
+	SnapshotStart           int64    // SnapshotStart is the first ingest snapshot where this node row is valid.
+	SnapshotEnd             int64    // SnapshotEnd is the last ingest snapshot where this node row is valid.
+	DefinitionVersionStart  int64    // DefinitionVersionStart is when the node's own code/content last changed in semver terms.
+	DefinitionVersionEnd    int64    // DefinitionVersionEnd is when the node's own code/content stopped being current in semver terms.
+	DefinitionSnapshotStart int64    // DefinitionSnapshotStart is when the node's own code/content last changed in snapshot terms.
+	DefinitionSnapshotEnd   int64    // DefinitionSnapshotEnd is when the node's own code/content stopped being current in snapshot terms.
+	DefinitionCommitStart   string   // DefinitionCommitStart is the commit where the node's own code/content last changed.
+	DefinitionCommitEnd     string   // DefinitionCommitEnd is the commit where the node's own code/content stopped being current.
+	LatestCommit            string   // LatestCommit is the most recent commit observed for this node UID.
+	VersionSemverStr        string   // VersionSemverStr is the canonical semver string associated with this row's version start.
+	VersionTimestamp        int64    // VersionTimestamp is the git commit UNIX timestamp associated with VersionStart.
+	CommitTimestampEnd      int64    // CommitTimestampEnd closes one row's timestamp interval when the row stops being current.
+	CommitMembership        []string // CommitMembership records the commits that still match this live row.
 }
 
 // BuildLabels capture build-constraint labels for filtering.
@@ -227,56 +234,68 @@ const (
 
 // Project carries structural data needed to persist a project node.
 type Project struct {
-	ID                     string
-	SourceID               string
-	SourceKind             SourceKind
-	ArtifactRef            ArtifactRef
-	ArtifactKind           ArtifactKind
-	Language               Language
-	CodeUnitKind           CodeUnitKind
-	Version                VersionInterval // Version spans the lifetime of this node UID.
-	IntroducedVersion      int64           // IntroducedVersion is the first snapshot where this ID appeared.
-	IntroducedCommit       string          // IntroducedCommit is the commit hash where this ID first appeared.
-	DefinitionVersionStart int64           // DefinitionVersionStart is when this node's own code/content last changed.
-	DefinitionVersionEnd   int64           // DefinitionVersionEnd is when this node's own code/content stopped being current.
-	DefinitionCommitStart  string          // DefinitionCommitStart is the commit where this node's own code/content last changed.
-	DefinitionCommitEnd    string          // DefinitionCommitEnd is the commit where this node's own code/content stopped being current.
-	LatestCommit           string          // LatestCommit records the most recent commit observed for this node UID.
-	CommitMembership       []string        // CommitMembership records the commits that still match this live row.
-	RunID                  string
-	ContainsIDs            []string // ContainsIDs lists stable child IDs owned by this project's contains edges.
-	GoVersion              string
-	Docstring              string // Docstring is the package-style comment for the project when available.
+	ID                      string
+	SourceID                string
+	SourceKind              SourceKind
+	ArtifactRef             ArtifactRef
+	ArtifactKind            ArtifactKind
+	Language                Language
+	CodeUnitKind            CodeUnitKind
+	Version                 VersionInterval // Version spans the semver lifetime of this node UID.
+	Snapshot                VersionInterval // Snapshot spans the ingest-snapshot lifetime of this node UID.
+	IntroducedVersion       int64           // IntroducedVersion is the first semver ordinal where this ID appeared.
+	IntroducedCommit        string          // IntroducedCommit is the commit hash where this ID first appeared.
+	DefinitionVersionStart  int64           // DefinitionVersionStart is when this node's own code/content last changed in semver terms.
+	DefinitionVersionEnd    int64           // DefinitionVersionEnd is when this node's own code/content stopped being current in semver terms.
+	DefinitionSnapshotStart int64           // DefinitionSnapshotStart is when this node's own code/content last changed in snapshot terms.
+	DefinitionSnapshotEnd   int64           // DefinitionSnapshotEnd is when this node's own code/content stopped being current in snapshot terms.
+	DefinitionCommitStart   string          // DefinitionCommitStart is the commit where this node's own code/content last changed.
+	DefinitionCommitEnd     string          // DefinitionCommitEnd is the commit where this node's own code/content stopped being current.
+	LatestCommit            string          // LatestCommit records the most recent commit observed for this node UID.
+	VersionSemverStr        string          // VersionSemverStr is the canonical semver string associated with Version.Start.
+	VersionTimestamp        int64           // VersionTimestamp is the git commit UNIX timestamp associated with Version.Start.
+	CommitTimestampEnd      int64           // CommitTimestampEnd closes one row's commit-time interval when the row stops being current.
+	CommitMembership        []string        // CommitMembership records the commits that still match this live row.
+	RunID                   string
+	ContainsIDs             []string // ContainsIDs lists stable child IDs owned by this project's contains edges.
+	GoVersion               string
+	Docstring               string // Docstring is the package-style comment for the project when available.
 }
 
 // Package carries structural data needed to persist a package node.
 type Package struct {
-	ID                     string
-	ParentID               string
-	SourceID               string
-	SourceKind             SourceKind
-	ArtifactRef            ArtifactRef
-	ArtifactKind           ArtifactKind
-	Language               Language
-	CodeUnitKind           CodeUnitKind
-	Version                VersionInterval // Version spans the lifetime of this node UID.
-	IntroducedVersion      int64           // IntroducedVersion is the first snapshot where this ID appeared.
-	IntroducedCommit       string          // IntroducedCommit is the commit hash where this ID first appeared.
-	DefinitionVersionStart int64           // DefinitionVersionStart is when this node's own code/content last changed.
-	DefinitionVersionEnd   int64           // DefinitionVersionEnd is when this node's own code/content stopped being current.
-	DefinitionCommitStart  string          // DefinitionCommitStart is the commit where this node's own code/content last changed.
-	DefinitionCommitEnd    string          // DefinitionCommitEnd is the commit where this node's own code/content stopped being current.
-	LatestCommit           string          // LatestCommit records the most recent commit observed for this node UID.
-	CommitMembership       []string        // CommitMembership records the commits that still match this live row.
-	RunID                  string
-	Build                  BuildLabels
-	Internal               bool
-	IsTest                 bool
-	ModulePath             string
-	ContainsIDs            []string          // ContainsIDs lists stable child IDs owned by this package's contains edges.
-	DepsPackage            []string          // DepsPackage lists direct package dependency IDs for logical traversal.
-	DepsPackageVersions    map[string]string // DepsPackageVersions maps package dependency ID to module version.
-	Docstring              string            // Docstring is the package comment for this package.
+	ID                      string
+	ParentID                string
+	SourceID                string
+	SourceKind              SourceKind
+	ArtifactRef             ArtifactRef
+	ArtifactKind            ArtifactKind
+	Language                Language
+	CodeUnitKind            CodeUnitKind
+	Version                 VersionInterval // Version spans the semver lifetime of this node UID.
+	Snapshot                VersionInterval // Snapshot spans the ingest-snapshot lifetime of this node UID.
+	IntroducedVersion       int64           // IntroducedVersion is the first semver ordinal where this ID appeared.
+	IntroducedCommit        string          // IntroducedCommit is the commit hash where this ID first appeared.
+	DefinitionVersionStart  int64           // DefinitionVersionStart is when this node's own code/content last changed in semver terms.
+	DefinitionVersionEnd    int64           // DefinitionVersionEnd is when this node's own code/content stopped being current in semver terms.
+	DefinitionSnapshotStart int64           // DefinitionSnapshotStart is when this node's own code/content last changed in snapshot terms.
+	DefinitionSnapshotEnd   int64           // DefinitionSnapshotEnd is when this node's own code/content stopped being current in snapshot terms.
+	DefinitionCommitStart   string          // DefinitionCommitStart is the commit where this node's own code/content last changed.
+	DefinitionCommitEnd     string          // DefinitionCommitEnd is the commit where this node's own code/content stopped being current.
+	LatestCommit            string          // LatestCommit records the most recent commit observed for this node UID.
+	VersionSemverStr        string          // VersionSemverStr is the canonical semver string associated with Version.Start.
+	VersionTimestamp        int64           // VersionTimestamp is the git commit UNIX timestamp associated with Version.Start.
+	CommitTimestampEnd      int64           // CommitTimestampEnd closes one row's commit-time interval when the row stops being current.
+	CommitMembership        []string        // CommitMembership records the commits that still match this live row.
+	RunID                   string
+	Build                   BuildLabels
+	Internal                bool
+	IsTest                  bool
+	ModulePath              string
+	ContainsIDs             []string          // ContainsIDs lists stable child IDs owned by this package's contains edges.
+	DepsPackage             []string          // DepsPackage lists direct package dependency IDs for logical traversal.
+	DepsPackageVersions     map[string]string // DepsPackageVersions maps package dependency ID to module version.
+	Docstring               string            // Docstring is the package comment for this package.
 }
 
 // Block carries structural data needed to persist a code block node.
@@ -289,14 +308,20 @@ type Block struct {
 	ArtifactKind                  ArtifactKind
 	Language                      Language
 	CodeUnitKind                  CodeUnitKind
-	Version                       VersionInterval // Version spans the lifetime of this node UID.
-	IntroducedVersion             int64           // IntroducedVersion is the first snapshot where this ID appeared.
+	Version                       VersionInterval // Version spans the semver lifetime of this node UID.
+	Snapshot                      VersionInterval // Snapshot spans the ingest-snapshot lifetime of this node UID.
+	IntroducedVersion             int64           // IntroducedVersion is the first semver ordinal where this ID appeared.
 	IntroducedCommit              string          // IntroducedCommit is the commit hash where this ID first appeared.
-	DefinitionVersionStart        int64           // DefinitionVersionStart is when this node's own code/content last changed.
-	DefinitionVersionEnd          int64           // DefinitionVersionEnd is when this node's own code/content stopped being current.
+	DefinitionVersionStart        int64           // DefinitionVersionStart is when this node's own code/content last changed in semver terms.
+	DefinitionVersionEnd          int64           // DefinitionVersionEnd is when this node's own code/content stopped being current in semver terms.
+	DefinitionSnapshotStart       int64           // DefinitionSnapshotStart is when this node's own code/content last changed in snapshot terms.
+	DefinitionSnapshotEnd         int64           // DefinitionSnapshotEnd is when this node's own code/content stopped being current in snapshot terms.
 	DefinitionCommitStart         string          // DefinitionCommitStart is the commit where this node's own code/content last changed.
 	DefinitionCommitEnd           string          // DefinitionCommitEnd is the commit where this node's own code/content stopped being current.
 	LatestCommit                  string          // LatestCommit records the most recent commit observed for this node UID.
+	VersionSemverStr              string          // VersionSemverStr is the canonical semver string associated with Version.Start.
+	VersionTimestamp              int64           // VersionTimestamp is the git commit UNIX timestamp associated with Version.Start.
+	CommitTimestampEnd            int64           // CommitTimestampEnd closes one row's commit-time interval when the row stops being current.
 	CommitMembership              []string        // CommitMembership records the commits that still match this live row.
 	RunID                         string
 	Kind                          BlockKind

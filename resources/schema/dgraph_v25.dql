@@ -23,13 +23,18 @@ version_start: int .
 version_end: int . # Open/current records use MaxInt64 sentinel.
 version_semver_str: string .
 version_timestamp: int . # Git committer unix seconds UTC (pseudo/untagged ordering)
+snapshot_start: int .
+snapshot_end: int .
 introduced_version: int .
 introduced_commit: string .
 definition_version_start: int .
 definition_version_end: int .
+definition_snapshot_start: int .
+definition_snapshot_end: int .
 definition_commit_start: string .
 definition_commit_end: string .
 latest_commit: string .
+commit_timestamp_end: int .
 commit_membership: [string] @index(exact) .
 go_version: string .
 
@@ -170,13 +175,20 @@ type code.Project {
   node_domain
   version_start
   version_end
+  version_semver_str
+  version_timestamp
+  snapshot_start
+  snapshot_end
   introduced_version
   introduced_commit
   definition_version_start
   definition_version_end
+  definition_snapshot_start
+  definition_snapshot_end
   definition_commit_start
   definition_commit_end
   latest_commit
+  commit_timestamp_end
   commit_membership
   contains_ids
   go_version
@@ -265,13 +277,20 @@ type code.Package {
   is_test
   version_start
   version_end
+  version_semver_str
+  version_timestamp
+  snapshot_start
+  snapshot_end
   introduced_version
   introduced_commit
   definition_version_start
   definition_version_end
+  definition_snapshot_start
+  definition_snapshot_end
   definition_commit_start
   definition_commit_end
   latest_commit
+  commit_timestamp_end
   commit_membership
   content
   content_embedding
@@ -314,13 +333,20 @@ type code.Block {
   is_test
   version_start
   version_end
+  version_semver_str
+  version_timestamp
+  snapshot_start
+  snapshot_end
   introduced_version
   introduced_commit
   definition_version_start
   definition_version_end
+  definition_snapshot_start
+  definition_snapshot_end
   definition_commit_start
   definition_commit_end
   latest_commit
+  commit_timestamp_end
   commit_membership
   content
   content_embedding

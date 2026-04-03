@@ -50,6 +50,7 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 		mcp.WithNumber("limit", mcp.Description("Max items per section")),
 		mcp.WithBoolean("include_summary", mcp.Description("Include summaries in results")),
+		mcp.WithNumber("snapshot", mcp.Description("Optional ingest snapshot override for historical browsing")),
 	), s.handleRepoOverview)
 
 	server.AddTool(mcp.NewTool("hylla.artifact.metadata",
@@ -139,6 +140,7 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("direction", mcp.Description("inbound|outbound"), mcp.Enum("inbound", "outbound")),
 		mcp.WithString("traversal_scope", mcp.Description("artifact|source|global edge expansion scope"), mcp.Enum(traversalScopeArtifact, traversalScopeSource, traversalScopeGlobal)),
 		mcp.WithNumber("limit", mcp.Description("Max references")),
+		mcp.WithNumber("snapshot", mcp.Description("Optional ingest snapshot override for historical browsing")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleFindReferences)
 
@@ -152,6 +154,7 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("traversal_scope", mcp.Description("artifact|source|global edge expansion scope"), mcp.Enum(traversalScopeArtifact, traversalScopeSource, traversalScopeGlobal)),
 		mcp.WithNumber("depth", mcp.Description("Recurse depth (max guardrail)")),
 		mcp.WithNumber("limit", mcp.Description("Max roots")),
+		mcp.WithNumber("snapshot", mcp.Description("Optional ingest snapshot override for historical browsing")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleGraphNav)
 
@@ -163,6 +166,7 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("traversal_scope", mcp.Description("artifact|source|global reverse-edge expansion scope"), mcp.Enum(traversalScopeArtifact, traversalScopeSource, traversalScopeGlobal)),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 		mcp.WithNumber("limit", mcp.Description("Max reverse edges")),
+		mcp.WithNumber("snapshot", mcp.Description("Optional ingest snapshot override for historical browsing")),
 	), s.handleNodeFull)
 
 	server.AddTool(mcp.NewTool("hylla.ingest",
@@ -324,6 +328,9 @@ func (s *mcpServer) handleRepoOverview(ctx context.Context, req mcp.CallToolRequ
 	}
 	includeSummary := args.IncludeSummary && metadata.SummaryAvailable
 	snapshot := activeSnapshotForMetadata(metadata)
+	if args.Snapshot > 0 {
+		snapshot = args.Snapshot
+	}
 	query := buildRepoOverviewQuery(repoRef, snapshot, limit, includeSummary)
 	raw, err := storage.Query(ctx, query, nil)
 	if err != nil {
@@ -1140,6 +1147,9 @@ func (s *mcpServer) handleFindReferences(ctx context.Context, req mcp.CallToolRe
 		return toolError(fmt.Errorf("artifact metadata not found for %s", repoRef.String()))
 	}
 	snapshot := activeSnapshotForMetadata(metadata)
+	if args.Snapshot > 0 {
+		snapshot = args.Snapshot
+	}
 	edge := referenceEdge(nodeType)
 	inbound := direction == "inbound"
 	traversalScope := normalizeTraversalScope(args.TraversalScope, defaultReferenceTraversalScope(nodeType, direction))
@@ -1217,6 +1227,9 @@ func (s *mcpServer) handleGraphNav(ctx context.Context, req mcp.CallToolRequest)
 		return toolError(err)
 	}
 	snapshot := activeSnapshotForMetadata(metadata)
+	if args.Snapshot > 0 {
+		snapshot = args.Snapshot
+	}
 	direction := normalizeDirection(args.Direction, "outbound")
 	switch direction {
 	case "inbound", "outbound":
@@ -1294,6 +1307,9 @@ func (s *mcpServer) handleNodeFull(ctx context.Context, req mcp.CallToolRequest)
 		return toolError(fmt.Errorf("artifact metadata not found for %s", repoRef.String()))
 	}
 	snapshot := activeSnapshotForMetadata(metadata)
+	if args.Snapshot > 0 {
+		snapshot = args.Snapshot
+	}
 	traversalScope := normalizeTraversalScope(args.TraversalScope, traversalScopeArtifact)
 	traversal := logicalTraversalScope{
 		storage:   storage,

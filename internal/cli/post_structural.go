@@ -29,15 +29,18 @@ func buildStructuralIngestMetadataUpdate(identity artifactIdentity, updatePolicy
 		UpdatePolicy:         updatePolicy,
 		Snapshot:             snapshot,
 		LastStructuralCommit: strings.TrimSpace(commit),
+		CommitTimestamp:      versionInfo.CommitTimestamp,
 		LatestTag:            versionInfo.LatestTag,
 		LatestRelease:        versionInfo.LatestRelease,
 		ModuleVersion:        versionInfo.ModuleVersion,
 		GitDescribe:          versionInfo.GitDescribe,
+		VersionOrdinal:       versionInfo.VersionOrdinal,
+		VersionSemverStr:     versionInfo.VersionSemverStr,
 	}
 	if snapshot > 0 || strings.TrimSpace(commit) != "" {
 		update.LedgerEntry = &core.SnapshotEntry{
-			VersionInt: snapshot,
-			Commit:     strings.TrimSpace(commit),
+			SnapshotInt: snapshot,
+			Commit:      strings.TrimSpace(commit),
 		}
 	}
 	return update
@@ -85,7 +88,7 @@ func runEmbeddingsOnlyWithSharedPostStructural(ctx context.Context, storage port
 	if err := service.CreateTasks(ctx, enrichment.CreateTasksRequest{
 		ArtifactRef:  req.ArtifactRef,
 		RunID:        req.RunID,
-		VersionStart: req.Version.Start,
+		VersionStart: req.Snapshot.Start,
 		BlockIDs:     blockIDs,
 		PackageIDs:   packageIDs,
 		ProjectIDs:   projectIDs,
@@ -95,7 +98,7 @@ func runEmbeddingsOnlyWithSharedPostStructural(ctx context.Context, storage port
 	return service.RunEmbeddingsOnly(ctx, enrichment.Request{
 		ArtifactRef:             req.ArtifactRef,
 		RunID:                   req.RunID,
-		VersionStart:            req.Version.Start,
+		VersionStart:            req.Snapshot.Start,
 		BlockIDs:                blockIDs,
 		PackageIDs:              packageIDs,
 		ProjectIDs:              projectIDs,

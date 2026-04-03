@@ -359,32 +359,32 @@ func TestStorage_IntegrationRoundTrips(t *testing.T) {
 			t.Fatalf("PreviousSnapshot() = %d, %v", got, err)
 		}
 
-		if err := storage.CloseBlocks(ctx, ref, []string{ids.funcBlockID}, 8, 9); err != nil {
+		if err := storage.CloseBlocks(ctx, ref, []string{ids.funcBlockID}, 8, 8, 0, 9); err != nil {
 			t.Fatalf("CloseBlocks: %v", err)
 		}
-		if err := storage.CloseBlocksDefinition(ctx, ref, []string{ids.constBlockID}, 8, "c8", 9); err != nil {
+		if err := storage.CloseBlocksDefinition(ctx, ref, []string{ids.constBlockID}, 8, 8, "c8", 0, 9); err != nil {
 			t.Fatalf("CloseBlocksDefinition: %v", err)
 		}
-		if err := storage.ClosePackages(ctx, ref, []string{ids.emptyPackageID}, 8, 9); err != nil {
+		if err := storage.ClosePackages(ctx, ref, []string{ids.emptyPackageID}, 8, 8, 0, 9); err != nil {
 			t.Fatalf("ClosePackages: %v", err)
 		}
-		if err := storage.CloseProjects(ctx, ref, []string{ids.emptyProjectID}, 8, 9); err != nil {
+		if err := storage.CloseProjects(ctx, ref, []string{ids.emptyProjectID}, 8, 8, 0, 9); err != nil {
 			t.Fatalf("CloseProjects: %v", err)
 		}
-		if err := storage.CloseFilePaths(ctx, ref, []string{"/repo/types.go"}, 8); err != nil {
+		if err := storage.CloseFilePaths(ctx, ref, []string{"/repo/types.go"}, 8, 8, 0); err != nil {
 			t.Fatalf("CloseFilePaths: %v", err)
 		}
-		if err := storage.CloseFilePathsDefinition(ctx, ref, []string{"/repo/main.go"}, 8, "c8"); err != nil {
+		if err := storage.CloseFilePathsDefinition(ctx, ref, []string{"/repo/main.go"}, 8, 8, "c8", 0); err != nil {
 			t.Fatalf("CloseFilePathsDefinition: %v", err)
 		}
 
 		blockVersionEnd := fetchScalar[float64](t, client, fmt.Sprintf(`{
 			q(func: eq(artifact_ref, %q)) @filter(type(code.Block) AND %s AND eq(id, %q)) {
-				version_end
+				snapshot_end
 			}
-		}`, ref.String(), artifactBranchFilter(ref), ids.funcBlockID), "version_end")
+		}`, ref.String(), artifactBranchFilter(ref), ids.funcBlockID), "snapshot_end")
 		if int64(blockVersionEnd) != 8 {
-			t.Fatalf("func block version_end = %v, want 8", blockVersionEnd)
+			t.Fatalf("func block snapshot_end = %v, want 8", blockVersionEnd)
 		}
 		definitionEnd := fetchScalar[float64](t, client, fmt.Sprintf(`{
 			q(func: eq(artifact_ref, %q)) @filter(type(code.Block) AND %s AND eq(id, %q)) {

@@ -370,6 +370,8 @@ type ArtifactOverviewRequest struct {
 	Limit int
 	// IncludeSummary requests summary fields when available.
 	IncludeSummary bool
+	// Snapshot pins the overview to one historical ingest snapshot when non-zero.
+	Snapshot int64
 }
 
 // ArtifactOverviewResponse captures one raw overview payload.
@@ -384,6 +386,8 @@ type ArtifactOverviewResponse struct {
 	Limit int
 	// IncludeSummary records whether summaries were requested.
 	IncludeSummary bool
+	// Snapshot records the pinned snapshot used for this payload when non-zero.
+	Snapshot int64
 	// Response carries the raw overview payload.
 	Response json.RawMessage
 }
@@ -398,6 +402,8 @@ type NodeFullRequest struct {
 	TraversalScope string
 	// Limit caps reverse-edge expansion.
 	Limit int
+	// Snapshot pins expansion to one historical ingest snapshot when non-zero.
+	Snapshot int64
 }
 
 // NodeFullResponse captures one raw node expansion payload.
@@ -414,6 +420,8 @@ type NodeFullResponse struct {
 	TraversalScope string
 	// Limit records the reverse-edge cap.
 	Limit int
+	// Snapshot records the pinned snapshot used for this payload when non-zero.
+	Snapshot int64
 	// Response carries the raw expansion payload.
 	Response json.RawMessage
 }
@@ -478,6 +486,8 @@ type RefsFindRequest struct {
 	TraversalScope string
 	// Limit caps returned references.
 	Limit int
+	// Snapshot pins the traversal to one historical ingest snapshot when non-zero.
+	Snapshot int64
 }
 
 // RefsFindResponse captures one flattened references payload.
@@ -496,6 +506,8 @@ type RefsFindResponse struct {
 	Results []ReferenceItem
 	// Dedupe summarizes the dedupe counts.
 	Dedupe ReferencesDedupe
+	// Snapshot records the pinned snapshot used for this payload when non-zero.
+	Snapshot int64
 	// Response carries the raw traversal payload.
 	Response json.RawMessage
 }
@@ -516,6 +528,8 @@ type GraphNavRequest struct {
 	Depth int
 	// Limit caps returned root nodes.
 	Limit int
+	// Snapshot pins the traversal to one historical ingest snapshot when non-zero.
+	Snapshot int64
 }
 
 // GraphNavItem captures one flattened graph navigation row.
@@ -568,6 +582,8 @@ type GraphNavResponse struct {
 	Results []GraphNavItem
 	// Dedupe summarizes the dedupe counts.
 	Dedupe GraphNavDedupe
+	// Snapshot records the pinned snapshot used for this payload when non-zero.
+	Snapshot int64
 	// Response carries the raw traversal payload.
 	Response json.RawMessage
 }

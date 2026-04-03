@@ -51,7 +51,7 @@ func (r *Runner) Run(ctx context.Context, req Request) error {
 	if req.Structural.RunID == "" || req.Structural.RunID != req.Enrichment.RunID {
 		return fmt.Errorf("run_id mismatch between structural and enrichment")
 	}
-	if req.Structural.Version.Start == 0 || req.Structural.Version.Start != req.Enrichment.VersionStart {
+	if req.Structural.Snapshot.Start == 0 || req.Structural.Snapshot.Start != req.Enrichment.VersionStart {
 		return fmt.Errorf("version_start mismatch between structural and enrichment")
 	}
 

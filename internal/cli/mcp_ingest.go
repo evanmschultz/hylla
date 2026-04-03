@@ -425,6 +425,10 @@ func (s *mcpServer) runIngestCore(ctx context.Context, state *taskState, graph *
 	if err != nil {
 		return err
 	}
+	versionInfo, err := buildRepoVersionInfo(ctx, repoRoot, artifactID, commit, latestTag, latestRelease)
+	if err != nil {
+		return err
+	}
 	backfillIngest, err := isBackfillCommit(ctx, repoRoot, metadata.LastStructuralCommit, commit)
 	if err != nil {
 		return err
@@ -440,9 +444,15 @@ func (s *mcpServer) runIngestCore(ctx context.Context, state *taskState, graph *
 		FullSnapshot: plan.FromRev == "",
 		RunID:        runID,
 		Version: core.VersionInterval{
-			Start: plan.VersionStart,
+			Start: versionInfo.VersionOrdinal,
 			End:   maxInt64(),
 		},
+		Snapshot: core.VersionInterval{
+			Start: plan.Snapshot,
+			End:   maxInt64(),
+		},
+		VersionSemverStr: versionInfo.VersionSemverStr,
+		VersionTimestamp: versionInfo.CommitTimestamp,
 		Commit:           commit,
 		TargetGOOS:       strings.TrimSpace(args.TargetGOOS),
 		TargetGOARCH:     strings.TrimSpace(args.TargetGOARCH),
@@ -535,10 +545,6 @@ func (s *mcpServer) runIngestCore(ctx context.Context, state *taskState, graph *
 	}
 	if plan.Snapshot == 0 && !plan.RunStructural {
 		return fmt.Errorf("no structural snapshot available for %s", repoRef.String())
-	}
-	versionInfo, err := buildRepoVersionInfo(ctx, repoRoot, artifactID, commit, latestTag, latestRelease)
-	if err != nil {
-		return err
 	}
 	updatedMeta, err := updateRepoIngestMetadata(ctx, storage, repoRef, buildStructuralIngestMetadataUpdate(identity, updatePolicy, plan.Snapshot, commit, versionInfo))
 	if err != nil {
@@ -864,7 +870,7 @@ func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, r
 	if err := service.CreateTasks(ctx, enrichment.CreateTasksRequest{
 		ArtifactRef:  req.ArtifactRef,
 		RunID:        req.RunID,
-		VersionStart: req.Version.Start,
+		VersionStart: req.Snapshot.Start,
 		BlockIDs:     blockIDs,
 		PackageIDs:   packageIDs,
 		ProjectIDs:   projectIDs,
@@ -874,7 +880,7 @@ func (s *mcpServer) runFullEnrichment(ctx context.Context, graph *graphTarget, r
 	report, err := service.Run(ctx, enrichment.Request{
 		ArtifactRef:             req.ArtifactRef,
 		RunID:                   req.RunID,
-		VersionStart:            req.Version.Start,
+		VersionStart:            req.Snapshot.Start,
 		SummaryProvider:         summaryMeta.Provider,
 		SummaryInterface:        summaryMeta.Interface,
 		SummaryVersion:          s.config.Enrichment.Version,

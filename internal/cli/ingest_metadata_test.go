@@ -16,7 +16,7 @@ func TestUpdateRepoIngestMetadata(t *testing.T) {
 		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: repoRef},
 		loadRepoMetadataOK: true,
 	}
-	entry := core.SnapshotEntry{VersionInt: 2, Commit: "abc123"}
+	entry := core.SnapshotEntry{SnapshotInt: 2, VersionInt: 2, Commit: "abc123"}
 	meta, err := updateRepoIngestMetadata(context.Background(), storage, repoRef, repoIngestUpdate{
 		UpdatePolicy:         &core.ArtifactUpdatePolicy{Mode: core.ArtifactUpdateModeStableRelease, SelectorKind: core.ArtifactUpdateSelectorKindVersionTag, SelectorValue: "v1.2.3"},
 		Snapshot:             2,
@@ -42,7 +42,7 @@ func TestUpdateRepoIngestMetadata(t *testing.T) {
 	if len(meta.SnapshotDescriptors) != 1 {
 		t.Fatalf("expected snapshot descriptor entry")
 	}
-	if meta.SnapshotDescriptors[0].VersionInt != 2 || meta.SnapshotDescriptors[0].Commit != "abc123" {
+	if meta.SnapshotDescriptors[0].SnapshotInt != 2 || meta.SnapshotDescriptors[0].Commit != "abc123" {
 		t.Fatalf("unexpected snapshot descriptor: %+v", meta.SnapshotDescriptors[0])
 	}
 	if storage.upsertRepoMetadata.LastStructuralCommit != "abc123" {
@@ -77,10 +77,10 @@ func TestUpdateRepoIngestMetadata_BackfillPreservesCurrentDescriptor(t *testing.
 			ModuleVersion:   "v0.3.0",
 			GitDescribe:     "v0.3.0-0-gcurrent",
 			SnapshotLedger: []core.SnapshotEntry{
-				{VersionInt: 3, Commit: "current", Timestamp: 3},
+				{SnapshotInt: 3, VersionInt: 3, Commit: "current", Timestamp: 3},
 			},
 			SnapshotDescriptors: []core.SnapshotDescriptorEntry{
-				{VersionInt: 3, Commit: "current", LatestTag: "v0.3.0", LatestRelease: "v0.3.0", ModuleVersion: "v0.3.0", GitDescribe: "v0.3.0-0-gcurrent", Timestamp: 3},
+				{SnapshotInt: 3, VersionInt: 3, Commit: "current", LatestTag: "v0.3.0", LatestRelease: "v0.3.0", ModuleVersion: "v0.3.0", GitDescribe: "v0.3.0-0-gcurrent", Timestamp: 3},
 			},
 		},
 		loadRepoMetadataOK: true,
@@ -88,7 +88,7 @@ func TestUpdateRepoIngestMetadata_BackfillPreservesCurrentDescriptor(t *testing.
 
 	_, err := updateRepoIngestMetadata(context.Background(), storage, repoRef, repoIngestUpdate{
 		Snapshot:             2,
-		LedgerEntry:          &core.SnapshotEntry{VersionInt: 2, Commit: "old"},
+		LedgerEntry:          &core.SnapshotEntry{SnapshotInt: 2, VersionInt: 2, Commit: "old"},
 		LastStructuralCommit: "old",
 		LatestTag:            "v0.1.0",
 		LatestRelease:        "v0.1.0",
@@ -111,13 +111,13 @@ func TestUpdateRepoIngestMetadata_BackfillPreservesCurrentDescriptor(t *testing.
 	if len(storage.upsertRepoMetadata.SnapshotDescriptors) != 2 {
 		t.Fatalf("expected two snapshot descriptors, got %d", len(storage.upsertRepoMetadata.SnapshotDescriptors))
 	}
-	if storage.upsertRepoMetadata.SnapshotDescriptors[0].VersionInt != 2 {
+	if storage.upsertRepoMetadata.SnapshotDescriptors[0].SnapshotInt != 2 {
 		t.Fatalf("expected backfill descriptor to be recorded, got %+v", storage.upsertRepoMetadata.SnapshotDescriptors)
 	}
 	if len(storage.upsertRepoMetadata.SnapshotLedger) != 2 {
 		t.Fatalf("expected backfill snapshot ledger entry, got %+v", storage.upsertRepoMetadata.SnapshotLedger)
 	}
-	if storage.upsertRepoMetadata.SnapshotLedger[0].VersionInt != 2 {
+	if storage.upsertRepoMetadata.SnapshotLedger[0].SnapshotValue() != 2 {
 		t.Fatalf("expected backfill snapshot ledger to include snapshot 2, got %+v", storage.upsertRepoMetadata.SnapshotLedger)
 	}
 }
@@ -152,7 +152,7 @@ func TestBuildStructuralIngestMetadataUpdate(t *testing.T) {
 	if update.Snapshot != 7 {
 		t.Fatalf("expected snapshot 7, got %d", update.Snapshot)
 	}
-	if update.LedgerEntry == nil || update.LedgerEntry.VersionInt != 7 || update.LedgerEntry.Commit != "abc123" {
+	if update.LedgerEntry == nil || update.LedgerEntry.SnapshotValue() != 7 || update.LedgerEntry.Commit != "abc123" {
 		t.Fatalf("unexpected ledger entry: %+v", update.LedgerEntry)
 	}
 	if update.LastStructuralCommit != "abc123" {

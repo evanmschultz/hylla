@@ -403,9 +403,9 @@ func assertBlockRunner(t *testing.T, client *dgraph.Client, id string) {
 
 // versionedBlockRunner captures version metadata for a block ID.
 type versionedBlockRunner struct {
-	ID                   string `json:"id"`
-	VersionStart         int64  `json:"version_start"`
-	DefinitionVersionEnd int64  `json:"definition_version_end"`
+	ID                    string `json:"id"`
+	VersionStart          int64  `json:"version_start"`
+	DefinitionSnapshotEnd int64  `json:"definition_snapshot_end"`
 }
 
 // fetchBlocksByIDRunner loads all block versions for a given ID.
@@ -416,7 +416,7 @@ func fetchBlocksByIDRunner(t *testing.T, client *dgraph.Client, id string) []ver
 		q(func: eq(id, %q)) @filter(type(code.Block)) {
 			id
 			version_start
-			definition_version_end
+			definition_snapshot_end
 		}
 	}`, id)
 	raw, err := client.Query(context.Background(), query)
@@ -435,7 +435,7 @@ func fetchBlocksByIDRunner(t *testing.T, client *dgraph.Client, id string) []ver
 	return result.Q
 }
 
-// assertDefinitionEndRunner verifies definition_version_end for a specific version_start.
+// assertDefinitionEndRunner verifies definition_snapshot_end for a specific version_start.
 func assertDefinitionEndRunner(t *testing.T, nodes []versionedBlockRunner, start, expectedEnd int64) {
 	t.Helper()
 
@@ -443,8 +443,8 @@ func assertDefinitionEndRunner(t *testing.T, nodes []versionedBlockRunner, start
 		if node.VersionStart != start {
 			continue
 		}
-		if node.DefinitionVersionEnd != expectedEnd {
-			t.Fatalf("expected definition_end %d for version_start %d, got %d", expectedEnd, start, node.DefinitionVersionEnd)
+		if node.DefinitionSnapshotEnd != expectedEnd {
+			t.Fatalf("expected definition_snapshot_end %d for version_start %d, got %d", expectedEnd, start, node.DefinitionSnapshotEnd)
 		}
 		return
 	}

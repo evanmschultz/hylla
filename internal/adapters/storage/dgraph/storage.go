@@ -37,6 +37,65 @@ type Storage struct {
 // maxInt64Value is the sentinel for open-ended version intervals.
 const maxInt64Value = int64(^uint64(0) >> 1)
 
+// effectiveSnapshotInterval falls back to the legacy version interval when snapshot values are absent.
+func effectiveSnapshotInterval(snapshot core.VersionInterval, version core.VersionInterval) core.VersionInterval {
+	if snapshot.Start <= 0 {
+		snapshot.Start = version.Start
+	}
+	if snapshot.End <= 0 {
+		snapshot.End = version.End
+	}
+	return snapshot
+}
+
+// effectiveDefinitionSnapshotInterval falls back to definition version bounds when snapshot bounds are absent.
+func effectiveDefinitionSnapshotInterval(start int64, end int64, versionStart int64, versionEnd int64) (int64, int64) {
+	if start <= 0 {
+		start = versionStart
+	}
+	if end <= 0 {
+		end = versionEnd
+	}
+	return start, end
+}
+
+// effectiveSnapshotStart returns the stored snapshot start or falls back to the legacy version start.
+func effectiveSnapshotStart(snapshotStart int64, versionStart int64) int64 {
+	if snapshotStart > 0 {
+		return snapshotStart
+	}
+	return versionStart
+}
+
+// effectiveSnapshotEnd returns the stored snapshot end or falls back to the legacy version end.
+func effectiveSnapshotEnd(snapshotEnd int64, versionEnd int64) int64 {
+	if snapshotEnd > 0 {
+		return snapshotEnd
+	}
+	return versionEnd
+}
+
+// openSnapshotFilter returns a compatibility filter for currently open structural rows.
+func openSnapshotFilter() string {
+	return fmt.Sprintf("(eq(snapshot_end, %d) OR (NOT has(snapshot_end) AND eq(version_end, %d)))", maxInt64Value, maxInt64Value)
+}
+
+// snapshotAtFilter returns a compatibility filter for rows active at one snapshot.
+func snapshotAtFilter(snapshot int64) string {
+	if snapshot <= 0 {
+		return openSnapshotFilter()
+	}
+	return fmt.Sprintf("((le(snapshot_start, %d) AND ge(snapshot_end, %d)) OR (NOT has(snapshot_start) AND le(version_start, %d) AND ge(version_end, %d)))", snapshot, snapshot, snapshot, snapshot)
+}
+
+// beforeSnapshotFilter returns a compatibility filter for rows opened before one snapshot.
+func beforeSnapshotFilter(snapshot int64) string {
+	if snapshot <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("(lt(snapshot_start, %d) OR (NOT has(snapshot_start) AND lt(version_start, %d)))", snapshot, snapshot)
+}
+
 // edgeIDRef decodes a raw UID edge target with its stable logical ID.
 type edgeIDRef struct {
 	ID string `json:"id"`
@@ -263,6 +322,8 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 	}
 
 	for _, project := range batch.Projects {
+		snapshot := effectiveSnapshotInterval(project.Snapshot, project.Version)
+		definitionSnapshotStart, definitionSnapshotEnd := effectiveDefinitionSnapshotInterval(project.DefinitionSnapshotStart, project.DefinitionSnapshotEnd, project.DefinitionVersionStart, project.DefinitionVersionEnd)
 		subject := blankFor(project.ID)
 		writeType(builder, subject, "code.Project")
 		writeString(builder, subject, "node_domain", "code")
@@ -276,12 +337,19 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "id", project.ID)
 		writeInt(builder, subject, "version_start", project.Version.Start)
 		writeInt(builder, subject, "version_end", project.Version.End)
+		writeString(builder, subject, "version_semver_str", project.VersionSemverStr)
+		writeInt(builder, subject, "version_timestamp", project.VersionTimestamp)
+		writeInt(builder, subject, "snapshot_start", snapshot.Start)
+		writeInt(builder, subject, "snapshot_end", snapshot.End)
 		writeInt(builder, subject, "introduced_version", project.IntroducedVersion)
 		writeString(builder, subject, "introduced_commit", project.IntroducedCommit)
 		writeInt(builder, subject, "definition_version_start", project.DefinitionVersionStart)
 		writeInt(builder, subject, "definition_version_end", project.DefinitionVersionEnd)
+		writeInt(builder, subject, "definition_snapshot_start", definitionSnapshotStart)
+		writeInt(builder, subject, "definition_snapshot_end", definitionSnapshotEnd)
 		writeString(builder, subject, "definition_commit_start", project.DefinitionCommitStart)
 		writeString(builder, subject, "definition_commit_end", project.DefinitionCommitEnd)
+		writeInt(builder, subject, "commit_timestamp_end", project.CommitTimestampEnd)
 		writeString(builder, subject, "latest_commit", project.LatestCommit)
 		writeCommitMembership(builder, subject, project.LatestCommit, project.CommitMembership)
 		writeString(builder, subject, "run_id", project.RunID)
@@ -291,6 +359,8 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 	}
 
 	for _, pkg := range batch.Packages {
+		snapshot := effectiveSnapshotInterval(pkg.Snapshot, pkg.Version)
+		definitionSnapshotStart, definitionSnapshotEnd := effectiveDefinitionSnapshotInterval(pkg.DefinitionSnapshotStart, pkg.DefinitionSnapshotEnd, pkg.DefinitionVersionStart, pkg.DefinitionVersionEnd)
 		subject := blankFor(pkg.ID)
 		writeType(builder, subject, "code.Package")
 		writeString(builder, subject, "node_domain", "code")
@@ -305,12 +375,19 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "parent_id", pkg.ParentID)
 		writeInt(builder, subject, "version_start", pkg.Version.Start)
 		writeInt(builder, subject, "version_end", pkg.Version.End)
+		writeString(builder, subject, "version_semver_str", pkg.VersionSemverStr)
+		writeInt(builder, subject, "version_timestamp", pkg.VersionTimestamp)
+		writeInt(builder, subject, "snapshot_start", snapshot.Start)
+		writeInt(builder, subject, "snapshot_end", snapshot.End)
 		writeInt(builder, subject, "introduced_version", pkg.IntroducedVersion)
 		writeString(builder, subject, "introduced_commit", pkg.IntroducedCommit)
 		writeInt(builder, subject, "definition_version_start", pkg.DefinitionVersionStart)
 		writeInt(builder, subject, "definition_version_end", pkg.DefinitionVersionEnd)
+		writeInt(builder, subject, "definition_snapshot_start", definitionSnapshotStart)
+		writeInt(builder, subject, "definition_snapshot_end", definitionSnapshotEnd)
 		writeString(builder, subject, "definition_commit_start", pkg.DefinitionCommitStart)
 		writeString(builder, subject, "definition_commit_end", pkg.DefinitionCommitEnd)
+		writeInt(builder, subject, "commit_timestamp_end", pkg.CommitTimestampEnd)
 		writeString(builder, subject, "latest_commit", pkg.LatestCommit)
 		writeCommitMembership(builder, subject, pkg.LatestCommit, pkg.CommitMembership)
 		writeString(builder, subject, "run_id", pkg.RunID)
@@ -328,6 +405,8 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 	}
 
 	for _, block := range batch.Blocks {
+		snapshot := effectiveSnapshotInterval(block.Snapshot, block.Version)
+		definitionSnapshotStart, definitionSnapshotEnd := effectiveDefinitionSnapshotInterval(block.DefinitionSnapshotStart, block.DefinitionSnapshotEnd, block.DefinitionVersionStart, block.DefinitionVersionEnd)
 		subject := blankFor(block.ID)
 		writeType(builder, subject, "code.Block")
 		writeString(builder, subject, "node_domain", "code")
@@ -342,12 +421,19 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "parent_id", block.ParentID)
 		writeInt(builder, subject, "version_start", block.Version.Start)
 		writeInt(builder, subject, "version_end", block.Version.End)
+		writeString(builder, subject, "version_semver_str", block.VersionSemverStr)
+		writeInt(builder, subject, "version_timestamp", block.VersionTimestamp)
+		writeInt(builder, subject, "snapshot_start", snapshot.Start)
+		writeInt(builder, subject, "snapshot_end", snapshot.End)
 		writeInt(builder, subject, "introduced_version", block.IntroducedVersion)
 		writeString(builder, subject, "introduced_commit", block.IntroducedCommit)
 		writeInt(builder, subject, "definition_version_start", block.DefinitionVersionStart)
 		writeInt(builder, subject, "definition_version_end", block.DefinitionVersionEnd)
+		writeInt(builder, subject, "definition_snapshot_start", definitionSnapshotStart)
+		writeInt(builder, subject, "definition_snapshot_end", definitionSnapshotEnd)
 		writeString(builder, subject, "definition_commit_start", block.DefinitionCommitStart)
 		writeString(builder, subject, "definition_commit_end", block.DefinitionCommitEnd)
+		writeInt(builder, subject, "commit_timestamp_end", block.CommitTimestampEnd)
 		writeString(builder, subject, "latest_commit", block.LatestCommit)
 		writeCommitMembership(builder, subject, block.LatestCommit, block.CommitMembership)
 		writeString(builder, subject, "run_id", block.RunID)
@@ -541,13 +627,14 @@ func (s *Storage) lookupTouchNodeUIDs(ctx context.Context, repoRef core.Artifact
 	}
 	queryFilter := joinFilterClauses(
 		"type("+typeName+")",
-		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		openSnapshotFilter(),
 		artifactBranchFilter(repoRef),
 	)
 	query := fmt.Sprintf(`{
 		q(func: eq(artifact_ref, %q)) @filter(%s) {
 			uid
 			id
+			snapshot_start
 			version_start
 		}
 	}`, artifactRefValue(repoRef), queryFilter)
@@ -557,9 +644,10 @@ func (s *Storage) lookupTouchNodeUIDs(ctx context.Context, repoRef core.Artifact
 	}
 	var result struct {
 		Q []struct {
-			UID          string `json:"uid"`
-			ID           string `json:"id"`
-			VersionStart int64  `json:"version_start"`
+			UID           string `json:"uid"`
+			ID            string `json:"id"`
+			SnapshotStart int64  `json:"snapshot_start"`
+			VersionStart  int64  `json:"version_start"`
 		} `json:"q"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -573,11 +661,12 @@ func (s *Storage) lookupTouchNodeUIDs(ctx context.Context, repoRef core.Artifact
 		if id == "" || uid == "" {
 			continue
 		}
+		start := effectiveSnapshotStart(node.SnapshotStart, node.VersionStart)
 		current, ok := versionStarts[id]
-		if ok && node.VersionStart <= current {
+		if ok && start <= current {
 			continue
 		}
-		versionStarts[id] = node.VersionStart
+		versionStarts[id] = start
 		results[id] = uid
 	}
 	return results, nil
@@ -619,7 +708,7 @@ func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef 
 	}
 	projects := make([]core.Project, 0, len(ids))
 	for _, chunk := range chunkStrings(ids, 50) {
-		queryFilter := joinFilterClauses("type(code.Project)", fmt.Sprintf("eq(version_end, %d)", maxInt64Value), artifactBranchFilter(repoRef), fmt.Sprintf("(%s)", buildIDFilter(chunk)))
+		queryFilter := joinFilterClauses("type(code.Project)", openSnapshotFilter(), artifactBranchFilter(repoRef), fmt.Sprintf("(%s)", buildIDFilter(chunk)))
 		query := fmt.Sprintf(`{
 			q(func: eq(artifact_ref, %q)) @filter(%s) {
 				id
@@ -668,7 +757,7 @@ func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef 
 	}
 	packages := make([]core.Package, 0, len(ids))
 	for _, chunk := range chunkStrings(ids, 50) {
-		queryFilter := joinFilterClauses("type(code.Package)", fmt.Sprintf("eq(version_end, %d)", maxInt64Value), artifactBranchFilter(repoRef), fmt.Sprintf("(%s)", buildIDFilter(chunk)))
+		queryFilter := joinFilterClauses("type(code.Package)", openSnapshotFilter(), artifactBranchFilter(repoRef), fmt.Sprintf("(%s)", buildIDFilter(chunk)))
 		query := fmt.Sprintf(`{
 			q(func: eq(artifact_ref, %q)) @filter(%s) {
 				id
@@ -749,7 +838,7 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 	blockDeps := make([]core.DependencyEdge, 0)
 	defines := make([]core.DefinesValueEdge, 0)
 	for _, chunk := range chunkStrings(ids, 50) {
-		queryFilter := joinFilterClauses("type(code.Block)", fmt.Sprintf("eq(version_end, %d)", maxInt64Value), artifactBranchFilter(repoRef), fmt.Sprintf("(%s)", buildIDFilter(chunk)))
+		queryFilter := joinFilterClauses("type(code.Block)", openSnapshotFilter(), artifactBranchFilter(repoRef), fmt.Sprintf("(%s)", buildIDFilter(chunk)))
 		query := fmt.Sprintf(`{
 			q(func: eq(artifact_ref, %q)) @filter(%s) {
 				id
@@ -1099,7 +1188,7 @@ func (s *Storage) lookupOpenNodeUIDs(ctx context.Context, repoRef core.ArtifactR
 		filter := buildIDFilter(chunk)
 		queryFilter := joinFilterClauses(
 			"type("+typeName+")",
-			fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+			openSnapshotFilter(),
 			artifactBranchFilter(repoRef),
 			fmt.Sprintf("(%s)", filter),
 		)
@@ -1107,6 +1196,7 @@ func (s *Storage) lookupOpenNodeUIDs(ctx context.Context, repoRef core.ArtifactR
 			q(func: eq(artifact_ref, %q)) @filter(%s) {
 				uid
 				id
+				snapshot_start
 				version_start
 			}
 		}`, artifactRefValue(repoRef), queryFilter)
@@ -1116,9 +1206,10 @@ func (s *Storage) lookupOpenNodeUIDs(ctx context.Context, repoRef core.ArtifactR
 		}
 		var result struct {
 			Q []struct {
-				UID          string `json:"uid"`
-				ID           string `json:"id"`
-				VersionStart int64  `json:"version_start"`
+				UID           string `json:"uid"`
+				ID            string `json:"id"`
+				SnapshotStart int64  `json:"snapshot_start"`
+				VersionStart  int64  `json:"version_start"`
 			} `json:"q"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
@@ -1130,11 +1221,12 @@ func (s *Storage) lookupOpenNodeUIDs(ctx context.Context, repoRef core.ArtifactR
 			if id == "" || uid == "" {
 				continue
 			}
+			start := effectiveSnapshotStart(node.SnapshotStart, node.VersionStart)
 			current, ok := versionStarts[id]
-			if ok && node.VersionStart <= current {
+			if ok && start <= current {
 				continue
 			}
-			versionStarts[id] = node.VersionStart
+			versionStarts[id] = start
 			results[id] = uid
 		}
 	}
@@ -1189,7 +1281,7 @@ func packageVersionStarts(packages []core.Package) map[string]int64 {
 		if id == "" {
 			continue
 		}
-		starts[id] = pkg.Version.Start
+		starts[id] = effectiveSnapshotStart(pkg.Snapshot.Start, pkg.Version.Start)
 	}
 	return starts
 }
@@ -1379,6 +1471,8 @@ func (s *Storage) lookupConsumerPackagesForProviderSnapshot(ctx context.Context,
 				uid
 				id
 				artifact_ref
+				snapshot_start
+				snapshot_end
 				version_start
 				version_end
 			}
@@ -1387,6 +1481,8 @@ func (s *Storage) lookupConsumerPackagesForProviderSnapshot(ctx context.Context,
 			uid
 			id
 			artifact_ref
+			snapshot_start
+			snapshot_end
 			version_start
 			version_end
 			existing: code.depends_on_package @filter(type(code.Package) AND eq(id, %q)) {
@@ -1397,13 +1493,11 @@ func (s *Storage) lookupConsumerPackagesForProviderSnapshot(ctx context.Context,
 		providerID,
 		joinFilterClauses(
 			"type(code.Package)",
-			fmt.Sprintf("le(version_start, %d)", snapshot),
-			fmt.Sprintf("ge(version_end, %d)", snapshot),
+			snapshotAtFilter(snapshot),
 		),
 		joinFilterClauses(
 			"type(code.Package)",
-			fmt.Sprintf("le(version_start, %d)", snapshot),
-			fmt.Sprintf("ge(version_end, %d)", snapshot),
+			snapshotAtFilter(snapshot),
 		),
 		providerID,
 	)
@@ -1414,20 +1508,24 @@ func (s *Storage) lookupConsumerPackagesForProviderSnapshot(ctx context.Context,
 	var result struct {
 		Blocks []struct {
 			Consumers []struct {
-				UID          string `json:"uid"`
-				ID           string `json:"id"`
-				ArtifactRef  string `json:"artifact_ref"`
-				VersionStart int64  `json:"version_start"`
-				VersionEnd   int64  `json:"version_end"`
+				UID           string `json:"uid"`
+				ID            string `json:"id"`
+				ArtifactRef   string `json:"artifact_ref"`
+				SnapshotStart int64  `json:"snapshot_start"`
+				SnapshotEnd   int64  `json:"snapshot_end"`
+				VersionStart  int64  `json:"version_start"`
+				VersionEnd    int64  `json:"version_end"`
 			} `json:"consumers"`
 		} `json:"blocks"`
 		Packages []struct {
-			UID          string `json:"uid"`
-			ID           string `json:"id"`
-			ArtifactRef  string `json:"artifact_ref"`
-			VersionStart int64  `json:"version_start"`
-			VersionEnd   int64  `json:"version_end"`
-			Existing     []struct {
+			UID           string `json:"uid"`
+			ID            string `json:"id"`
+			ArtifactRef   string `json:"artifact_ref"`
+			SnapshotStart int64  `json:"snapshot_start"`
+			SnapshotEnd   int64  `json:"snapshot_end"`
+			VersionStart  int64  `json:"version_start"`
+			VersionEnd    int64  `json:"version_end"`
+			Existing      []struct {
 				UID string `json:"uid"`
 			} `json:"existing"`
 		} `json:"packages"`
@@ -1446,8 +1544,8 @@ func (s *Storage) lookupConsumerPackagesForProviderSnapshot(ctx context.Context,
 				UID:          consumerUID,
 				ID:           consumer.ID,
 				ArtifactRef:  consumer.ArtifactRef,
-				VersionStart: consumer.VersionStart,
-				VersionEnd:   consumer.VersionEnd,
+				VersionStart: effectiveSnapshotStart(consumer.SnapshotStart, consumer.VersionStart),
+				VersionEnd:   effectiveSnapshotEnd(consumer.SnapshotEnd, consumer.VersionEnd),
 			}
 		}
 	}
@@ -1463,8 +1561,8 @@ func (s *Storage) lookupConsumerPackagesForProviderSnapshot(ctx context.Context,
 			UID:          consumerUID,
 			ID:           pkg.ID,
 			ArtifactRef:  pkg.ArtifactRef,
-			VersionStart: pkg.VersionStart,
-			VersionEnd:   pkg.VersionEnd,
+			VersionStart: effectiveSnapshotStart(pkg.SnapshotStart, pkg.VersionStart),
+			VersionEnd:   effectiveSnapshotEnd(pkg.SnapshotEnd, pkg.VersionEnd),
 		}
 	}
 	consumers := make([]packageDependencyCandidate, 0, len(seen))
@@ -1566,17 +1664,18 @@ func providerPackageRequests(packages []core.Package) []packageDependencyRequest
 	seen := make(map[string]struct{}, len(packages))
 	for _, pkg := range packages {
 		id := strings.TrimSpace(pkg.ID)
-		if id == "" || pkg.Version.Start <= 0 {
+		snapshotStart := effectiveSnapshotStart(pkg.Snapshot.Start, pkg.Version.Start)
+		if id == "" || snapshotStart <= 0 {
 			continue
 		}
-		key := packageDependencyRequestKey(id, pkg.Version.Start, pkg.ArtifactRef.String())
+		key := packageDependencyRequestKey(id, snapshotStart, pkg.ArtifactRef.String())
 		if _, ok := seen[key]; ok {
 			continue
 		}
 		seen[key] = struct{}{}
 		requests = append(requests, packageDependencyRequest{
 			ID:          id,
-			Snapshot:    pkg.Version.Start,
+			Snapshot:    snapshotStart,
 			ArtifactRef: pkg.ArtifactRef.String(),
 		})
 	}
@@ -1633,6 +1732,8 @@ func (s *Storage) lookupPackageCandidates(ctx context.Context, ids []string) (ma
 				uid
 				id
 				artifact_ref
+				snapshot_start
+				snapshot_end
 				version_start
 				version_end
 			}
@@ -1643,11 +1744,13 @@ func (s *Storage) lookupPackageCandidates(ctx context.Context, ids []string) (ma
 		}
 		var result struct {
 			Q []struct {
-				UID          string `json:"uid"`
-				ID           string `json:"id"`
-				ArtifactRef  string `json:"artifact_ref"`
-				VersionStart int64  `json:"version_start"`
-				VersionEnd   int64  `json:"version_end"`
+				UID           string `json:"uid"`
+				ID            string `json:"id"`
+				ArtifactRef   string `json:"artifact_ref"`
+				SnapshotStart int64  `json:"snapshot_start"`
+				SnapshotEnd   int64  `json:"snapshot_end"`
+				VersionStart  int64  `json:"version_start"`
+				VersionEnd    int64  `json:"version_end"`
 			} `json:"q"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
@@ -1661,8 +1764,8 @@ func (s *Storage) lookupPackageCandidates(ctx context.Context, ids []string) (ma
 				UID:          node.UID,
 				ID:           node.ID,
 				ArtifactRef:  node.ArtifactRef,
-				VersionStart: node.VersionStart,
-				VersionEnd:   node.VersionEnd,
+				VersionStart: effectiveSnapshotStart(node.SnapshotStart, node.VersionStart),
+				VersionEnd:   effectiveSnapshotEnd(node.SnapshotEnd, node.VersionEnd),
 			})
 		}
 	}
@@ -1689,6 +1792,8 @@ func (s *Storage) lookupPackageDependencyTargets(ctx context.Context, consumerUI
 				uid
 				id
 				artifact_ref
+				snapshot_start
+				snapshot_end
 				version_start
 				version_end
 			}
@@ -1701,11 +1806,13 @@ func (s *Storage) lookupPackageDependencyTargets(ctx context.Context, consumerUI
 	var result struct {
 		Q []struct {
 			Targets []struct {
-				UID          string `json:"uid"`
-				ID           string `json:"id"`
-				ArtifactRef  string `json:"artifact_ref"`
-				VersionStart int64  `json:"version_start"`
-				VersionEnd   int64  `json:"version_end"`
+				UID           string `json:"uid"`
+				ID            string `json:"id"`
+				ArtifactRef   string `json:"artifact_ref"`
+				SnapshotStart int64  `json:"snapshot_start"`
+				SnapshotEnd   int64  `json:"snapshot_end"`
+				VersionStart  int64  `json:"version_start"`
+				VersionEnd    int64  `json:"version_end"`
 			} `json:"code.depends_on_package"`
 		} `json:"q"`
 	}
@@ -1724,8 +1831,8 @@ func (s *Storage) lookupPackageDependencyTargets(ctx context.Context, consumerUI
 			UID:          target.UID,
 			ID:           target.ID,
 			ArtifactRef:  target.ArtifactRef,
-			VersionStart: target.VersionStart,
-			VersionEnd:   target.VersionEnd,
+			VersionStart: effectiveSnapshotStart(target.SnapshotStart, target.VersionStart),
+			VersionEnd:   effectiveSnapshotEnd(target.SnapshotEnd, target.VersionEnd),
 		})
 	}
 	return targets, nil
@@ -1884,11 +1991,11 @@ func (s *Storage) PackageIDsForFilePaths(ctx context.Context, repoRef core.Artif
 	}
 	scopeFilter := joinFilterClauses(
 		"type(code.Package)",
-		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		openSnapshotFilter(),
 		artifactBranchFilter(repoRef),
 	)
 	hitsFilter := joinFilterClauses(
-		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		openSnapshotFilter(),
 		artifactBranchFilter(repoRef),
 		fmt.Sprintf("(%s)", filter),
 	)
@@ -1930,12 +2037,12 @@ func (s *Storage) EmptyPackageIDs(ctx context.Context, repoRef core.ArtifactRef,
 	filter := buildIDFilter(packageIDs)
 	queryFilter := joinFilterClauses(
 		"type(code.Package)",
-		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		openSnapshotFilter(),
 		artifactBranchFilter(repoRef),
 		fmt.Sprintf("(%s)", filter),
 	)
 	countFilter := joinFilterClauses(
-		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		openSnapshotFilter(),
 		artifactBranchFilter(repoRef),
 	)
 	query := fmt.Sprintf(`{
@@ -2018,12 +2125,12 @@ func (s *Storage) EmptyProjectIDs(ctx context.Context, repoRef core.ArtifactRef,
 	filter := buildIDFilter(projectIDs)
 	queryFilter := joinFilterClauses(
 		"type(code.Project)",
-		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		openSnapshotFilter(),
 		artifactBranchFilter(repoRef),
 		fmt.Sprintf("(%s)", filter),
 	)
 	countFilter := joinFilterClauses(
-		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		openSnapshotFilter(),
 		artifactBranchFilter(repoRef),
 	)
 	query := fmt.Sprintf(`{
@@ -2058,34 +2165,34 @@ func (s *Storage) LookupBlocksIntroduced(ctx context.Context, repoRef core.Artif
 	return s.lookupIntroduced(ctx, repoRef, ids, "code.Block")
 }
 
-// CloseProjects closes open project nodes by ID at the specified version end before currentStart.
-func (s *Storage) CloseProjects(ctx context.Context, repoRef core.ArtifactRef, ids []string, versionEnd int64, currentStart int64) error {
-	return s.closeNodes(ctx, repoRef, ids, "code.Project", &versionEnd, nil, nil, currentStart)
+// CloseProjects closes open project nodes by ID with semver and snapshot end bounds before currentStart.
+func (s *Storage) CloseProjects(ctx context.Context, repoRef core.ArtifactRef, ids []string, versionEnd int64, snapshotEnd int64, commitTimestampEnd int64, currentStart int64) error {
+	return s.closeNodes(ctx, repoRef, ids, "code.Project", optionalInt64(versionEnd), optionalInt64(snapshotEnd), nil, nil, nil, optionalInt64(commitTimestampEnd), currentStart)
 }
 
-// CloseProjectsDefinition closes project definitions by ID at the specified definition end before currentStart.
-func (s *Storage) CloseProjectsDefinition(ctx context.Context, repoRef core.ArtifactRef, ids []string, definitionVersionEnd int64, definitionCommitEnd string, currentStart int64) error {
-	return s.closeNodes(ctx, repoRef, ids, "code.Project", nil, &definitionVersionEnd, &definitionCommitEnd, currentStart)
+// CloseProjectsDefinition closes project definitions by ID with semver and snapshot end bounds before currentStart.
+func (s *Storage) CloseProjectsDefinition(ctx context.Context, repoRef core.ArtifactRef, ids []string, definitionVersionEnd int64, definitionSnapshotEnd int64, definitionCommitEnd string, commitTimestampEnd int64, currentStart int64) error {
+	return s.closeNodes(ctx, repoRef, ids, "code.Project", nil, nil, optionalInt64(definitionVersionEnd), optionalInt64(definitionSnapshotEnd), &definitionCommitEnd, optionalInt64(commitTimestampEnd), currentStart)
 }
 
-// ClosePackages closes open package nodes by ID at the specified version end before currentStart.
-func (s *Storage) ClosePackages(ctx context.Context, repoRef core.ArtifactRef, ids []string, versionEnd int64, currentStart int64) error {
-	return s.closeNodes(ctx, repoRef, ids, "code.Package", &versionEnd, nil, nil, currentStart)
+// ClosePackages closes open package nodes by ID with semver and snapshot end bounds before currentStart.
+func (s *Storage) ClosePackages(ctx context.Context, repoRef core.ArtifactRef, ids []string, versionEnd int64, snapshotEnd int64, commitTimestampEnd int64, currentStart int64) error {
+	return s.closeNodes(ctx, repoRef, ids, "code.Package", optionalInt64(versionEnd), optionalInt64(snapshotEnd), nil, nil, nil, optionalInt64(commitTimestampEnd), currentStart)
 }
 
-// ClosePackagesDefinition closes package definitions by ID at the specified definition end before currentStart.
-func (s *Storage) ClosePackagesDefinition(ctx context.Context, repoRef core.ArtifactRef, ids []string, definitionVersionEnd int64, definitionCommitEnd string, currentStart int64) error {
-	return s.closeNodes(ctx, repoRef, ids, "code.Package", nil, &definitionVersionEnd, &definitionCommitEnd, currentStart)
+// ClosePackagesDefinition closes package definitions by ID with semver and snapshot end bounds before currentStart.
+func (s *Storage) ClosePackagesDefinition(ctx context.Context, repoRef core.ArtifactRef, ids []string, definitionVersionEnd int64, definitionSnapshotEnd int64, definitionCommitEnd string, commitTimestampEnd int64, currentStart int64) error {
+	return s.closeNodes(ctx, repoRef, ids, "code.Package", nil, nil, optionalInt64(definitionVersionEnd), optionalInt64(definitionSnapshotEnd), &definitionCommitEnd, optionalInt64(commitTimestampEnd), currentStart)
 }
 
-// CloseBlocks closes open block nodes by ID at the specified version end before currentStart.
-func (s *Storage) CloseBlocks(ctx context.Context, repoRef core.ArtifactRef, ids []string, versionEnd int64, currentStart int64) error {
-	return s.closeNodes(ctx, repoRef, ids, "code.Block", &versionEnd, nil, nil, currentStart)
+// CloseBlocks closes open block nodes by ID with semver and snapshot end bounds before currentStart.
+func (s *Storage) CloseBlocks(ctx context.Context, repoRef core.ArtifactRef, ids []string, versionEnd int64, snapshotEnd int64, commitTimestampEnd int64, currentStart int64) error {
+	return s.closeNodes(ctx, repoRef, ids, "code.Block", optionalInt64(versionEnd), optionalInt64(snapshotEnd), nil, nil, nil, optionalInt64(commitTimestampEnd), currentStart)
 }
 
-// CloseBlocksDefinition closes block definitions by ID at the specified definition end before currentStart.
-func (s *Storage) CloseBlocksDefinition(ctx context.Context, repoRef core.ArtifactRef, ids []string, definitionVersionEnd int64, definitionCommitEnd string, currentStart int64) error {
-	return s.closeNodes(ctx, repoRef, ids, "code.Block", nil, &definitionVersionEnd, &definitionCommitEnd, currentStart)
+// CloseBlocksDefinition closes block definitions by ID with semver and snapshot end bounds before currentStart.
+func (s *Storage) CloseBlocksDefinition(ctx context.Context, repoRef core.ArtifactRef, ids []string, definitionVersionEnd int64, definitionSnapshotEnd int64, definitionCommitEnd string, commitTimestampEnd int64, currentStart int64) error {
+	return s.closeNodes(ctx, repoRef, ids, "code.Block", nil, nil, optionalInt64(definitionVersionEnd), optionalInt64(definitionSnapshotEnd), &definitionCommitEnd, optionalInt64(commitTimestampEnd), currentStart)
 }
 
 // DeleteRun deletes staged nodes and edges for a run_id under a artifact_ref.
@@ -2129,8 +2236,8 @@ func (s *Storage) DeleteRun(ctx context.Context, repoRef core.ArtifactRef, runID
 	return nil
 }
 
-// CloseFilePaths closes open blocks for the artifact_ref matching the file paths.
-func (s *Storage) CloseFilePaths(ctx context.Context, repoRef core.ArtifactRef, paths []string, versionEnd int64) error {
+// CloseFilePaths closes open blocks for the artifact_ref matching the file paths with semver and snapshot end bounds.
+func (s *Storage) CloseFilePaths(ctx context.Context, repoRef core.ArtifactRef, paths []string, versionEnd int64, snapshotEnd int64, commitTimestampEnd int64) error {
 	if s == nil {
 		return fmt.Errorf("storage is nil")
 	}
@@ -2154,7 +2261,7 @@ func (s *Storage) CloseFilePaths(ctx context.Context, repoRef core.ArtifactRef, 
 	}
 	queryFilter := joinFilterClauses(
 		"type(code.Block)",
-		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		openSnapshotFilter(),
 		artifactBranchFilter(repoRef),
 		fmt.Sprintf("(%s)", strings.Join(filters, " OR ")),
 	)
@@ -2179,7 +2286,15 @@ func (s *Storage) CloseFilePaths(ctx context.Context, repoRef core.ArtifactRef, 
 	builder := &strings.Builder{}
 	for _, node := range result.Q {
 		subject := uidSubject(node.UID)
-		writeInt(builder, subject, "version_end", versionEnd)
+		if versionEnd > 0 {
+			writeInt(builder, subject, "version_end", versionEnd)
+		}
+		if snapshotEnd > 0 {
+			writeInt(builder, subject, "snapshot_end", snapshotEnd)
+		}
+		if commitTimestampEnd > 0 {
+			writeInt(builder, subject, "commit_timestamp_end", commitTimestampEnd)
+		}
 	}
 	if err := client.MutateNQuads(ctx, builder.String()); err != nil {
 		return fmt.Errorf("close file path data: %w", err)
@@ -2187,8 +2302,8 @@ func (s *Storage) CloseFilePaths(ctx context.Context, repoRef core.ArtifactRef, 
 	return nil
 }
 
-// CloseFilePathsDefinition closes definition metadata for blocks at the given file paths.
-func (s *Storage) CloseFilePathsDefinition(ctx context.Context, repoRef core.ArtifactRef, paths []string, definitionVersionEnd int64, definitionCommitEnd string) error {
+// CloseFilePathsDefinition closes definition metadata for blocks at the given file paths with semver and snapshot end bounds.
+func (s *Storage) CloseFilePathsDefinition(ctx context.Context, repoRef core.ArtifactRef, paths []string, definitionVersionEnd int64, definitionSnapshotEnd int64, definitionCommitEnd string, commitTimestampEnd int64) error {
 	if s == nil {
 		return fmt.Errorf("storage is nil")
 	}
@@ -2212,7 +2327,7 @@ func (s *Storage) CloseFilePathsDefinition(ctx context.Context, repoRef core.Art
 	}
 	queryFilter := joinFilterClauses(
 		"type(code.Block)",
-		fmt.Sprintf("eq(version_end, %d)", maxInt64Value),
+		openSnapshotFilter(),
 		artifactBranchFilter(repoRef),
 		fmt.Sprintf("(%s)", strings.Join(filters, " OR ")),
 	)
@@ -2237,8 +2352,16 @@ func (s *Storage) CloseFilePathsDefinition(ctx context.Context, repoRef core.Art
 	builder := &strings.Builder{}
 	for _, node := range result.Q {
 		subject := uidSubject(node.UID)
-		writeInt(builder, subject, "definition_version_end", definitionVersionEnd)
+		if definitionVersionEnd > 0 {
+			writeInt(builder, subject, "definition_version_end", definitionVersionEnd)
+		}
+		if definitionSnapshotEnd > 0 {
+			writeInt(builder, subject, "definition_snapshot_end", definitionSnapshotEnd)
+		}
 		writeString(builder, subject, "definition_commit_end", definitionCommitEnd)
+		if commitTimestampEnd > 0 {
+			writeInt(builder, subject, "commit_timestamp_end", commitTimestampEnd)
+		}
 	}
 	if err := client.MutateNQuads(ctx, builder.String()); err != nil {
 		return fmt.Errorf("close definition file path data: %w", err)
@@ -2267,13 +2390,21 @@ func (s *Storage) lookupNodes(ctx context.Context, repoRef core.ArtifactRef, ids
 		query := fmt.Sprintf(`{
 			q(func: eq(artifact_ref, %q)) @filter(%s) {
 				id
+				snapshot_start
+				snapshot_end
 				version_start
+				version_end
+				version_semver_str
+				version_timestamp
 				introduced_version
 				introduced_commit
 				definition_version_start
 				definition_version_end
+				definition_snapshot_start
+				definition_snapshot_end
 				definition_commit_start
 				definition_commit_end
+				commit_timestamp_end
 				latest_commit
 				commit_membership
 			}
@@ -2284,16 +2415,24 @@ func (s *Storage) lookupNodes(ctx context.Context, repoRef core.ArtifactRef, ids
 		}
 		var result struct {
 			Q []struct {
-				ID                     string   `json:"id"`
-				VersionStart           int64    `json:"version_start"`
-				IntroducedVersion      int64    `json:"introduced_version"`
-				IntroducedCommit       string   `json:"introduced_commit"`
-				DefinitionVersionStart int64    `json:"definition_version_start"`
-				DefinitionVersionEnd   int64    `json:"definition_version_end"`
-				DefinitionCommitStart  string   `json:"definition_commit_start"`
-				DefinitionCommitEnd    string   `json:"definition_commit_end"`
-				LatestCommit           string   `json:"latest_commit"`
-				CommitMembership       []string `json:"commit_membership"`
+				ID                      string   `json:"id"`
+				SnapshotStart           int64    `json:"snapshot_start"`
+				SnapshotEnd             int64    `json:"snapshot_end"`
+				VersionStart            int64    `json:"version_start"`
+				VersionEnd              int64    `json:"version_end"`
+				VersionSemverStr        string   `json:"version_semver_str"`
+				VersionTimestamp        int64    `json:"version_timestamp"`
+				IntroducedVersion       int64    `json:"introduced_version"`
+				IntroducedCommit        string   `json:"introduced_commit"`
+				DefinitionVersionStart  int64    `json:"definition_version_start"`
+				DefinitionVersionEnd    int64    `json:"definition_version_end"`
+				DefinitionSnapshotStart int64    `json:"definition_snapshot_start"`
+				DefinitionSnapshotEnd   int64    `json:"definition_snapshot_end"`
+				DefinitionCommitStart   string   `json:"definition_commit_start"`
+				DefinitionCommitEnd     string   `json:"definition_commit_end"`
+				CommitTimestampEnd      int64    `json:"commit_timestamp_end"`
+				LatestCommit            string   `json:"latest_commit"`
+				CommitMembership        []string `json:"commit_membership"`
 			} `json:"q"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
@@ -2303,21 +2442,30 @@ func (s *Storage) lookupNodes(ctx context.Context, repoRef core.ArtifactRef, ids
 			if node.ID == "" {
 				continue
 			}
+			start := effectiveSnapshotStart(node.SnapshotStart, node.VersionStart)
+			end := effectiveSnapshotEnd(node.SnapshotEnd, node.VersionEnd)
 			currentStart, ok := versionStarts[node.ID]
-			if ok && node.VersionStart <= currentStart {
+			if ok && start <= currentStart {
 				continue
 			}
-			versionStarts[node.ID] = node.VersionStart
+			versionStarts[node.ID] = start
 			results[node.ID] = core.NodeMetadata{
-				ID:                     node.ID,
-				IntroducedVersion:      node.IntroducedVersion,
-				IntroducedCommit:       node.IntroducedCommit,
-				DefinitionVersionStart: node.DefinitionVersionStart,
-				DefinitionVersionEnd:   node.DefinitionVersionEnd,
-				DefinitionCommitStart:  node.DefinitionCommitStart,
-				DefinitionCommitEnd:    node.DefinitionCommitEnd,
-				LatestCommit:           node.LatestCommit,
-				CommitMembership:       node.CommitMembership,
+				ID:                      node.ID,
+				SnapshotStart:           start,
+				SnapshotEnd:             end,
+				IntroducedVersion:       node.IntroducedVersion,
+				IntroducedCommit:        node.IntroducedCommit,
+				DefinitionVersionStart:  node.DefinitionVersionStart,
+				DefinitionVersionEnd:    node.DefinitionVersionEnd,
+				DefinitionSnapshotStart: node.DefinitionSnapshotStart,
+				DefinitionSnapshotEnd:   node.DefinitionSnapshotEnd,
+				DefinitionCommitStart:   node.DefinitionCommitStart,
+				DefinitionCommitEnd:     node.DefinitionCommitEnd,
+				VersionSemverStr:        node.VersionSemverStr,
+				VersionTimestamp:        node.VersionTimestamp,
+				CommitTimestampEnd:      node.CommitTimestampEnd,
+				LatestCommit:            node.LatestCommit,
+				CommitMembership:        node.CommitMembership,
 			}
 		}
 	}
@@ -2395,9 +2543,10 @@ func (s *Storage) lookupIntroduced(ctx context.Context, repoRef core.ArtifactRef
 
 // snapshotEntry captures a single entry in the snapshot ledger.
 type snapshotEntry struct {
-	VersionInt int64  `json:"version_int"`
-	Commit     string `json:"commit"`
-	Timestamp  int64  `json:"timestamp"`
+	SnapshotInt int64  `json:"snapshot_int"`
+	VersionInt  int64  `json:"version_int"`
+	Commit      string `json:"commit"`
+	Timestamp   int64  `json:"timestamp"`
 }
 
 // previousSnapshotFromLedger returns the latest snapshot before currentStart.
@@ -2409,8 +2558,12 @@ func previousSnapshotFromLedger(currentStart int64, currentSnapshot int64, rawLe
 			return 0, fmt.Errorf("parse snapshot ledger: %w", err)
 		}
 		for _, entry := range ledger {
-			if entry.VersionInt > 0 && entry.VersionInt < currentStart && entry.VersionInt > previous {
-				previous = entry.VersionInt
+			snapshot := entry.SnapshotInt
+			if snapshot <= 0 {
+				snapshot = entry.VersionInt
+			}
+			if snapshot > 0 && snapshot < currentStart && snapshot > previous {
+				previous = snapshot
 			}
 		}
 	}
@@ -2420,7 +2573,7 @@ func previousSnapshotFromLedger(currentStart int64, currentSnapshot int64, rawLe
 	return previous, nil
 }
 
-// previousSnapshotFromData queries for the latest version_start before currentStart.
+// previousSnapshotFromData queries for the latest snapshot_start before currentStart.
 func (s *Storage) previousSnapshotFromData(ctx context.Context, repoRef core.ArtifactRef, currentStart int64) (int64, error) {
 	if s == nil {
 		return 0, fmt.Errorf("storage is nil")
@@ -2432,9 +2585,10 @@ func (s *Storage) previousSnapshotFromData(ctx context.Context, repoRef core.Art
 	if err != nil {
 		return 0, err
 	}
-	queryFilter := joinFilterClauses("type(code.Block)", fmt.Sprintf("lt(version_start, %d)", currentStart), artifactBranchFilter(repoRef))
+	queryFilter := joinFilterClauses("type(code.Block)", beforeSnapshotFilter(currentStart), artifactBranchFilter(repoRef))
 	query := fmt.Sprintf(`{
-		q(func: eq(artifact_ref, %q), orderdesc: version_start, first: 1) @filter(%s) {
+		q(func: eq(artifact_ref, %q)) @filter(%s) {
+			snapshot_start
 			version_start
 		}
 	}`, artifactRefValue(repoRef), queryFilter)
@@ -2444,20 +2598,25 @@ func (s *Storage) previousSnapshotFromData(ctx context.Context, repoRef core.Art
 	}
 	var result struct {
 		Q []struct {
-			VersionStart int64 `json:"version_start"`
+			SnapshotStart int64 `json:"snapshot_start"`
+			VersionStart  int64 `json:"version_start"`
 		} `json:"q"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return 0, fmt.Errorf("decode prior snapshots: %w", err)
 	}
-	if len(result.Q) == 0 {
-		return 0, nil
+	previous := int64(0)
+	for _, row := range result.Q {
+		start := effectiveSnapshotStart(row.SnapshotStart, row.VersionStart)
+		if start > previous && start < currentStart {
+			previous = start
+		}
 	}
-	return result.Q[0].VersionStart, nil
+	return previous, nil
 }
 
-// closeNodes closes open nodes by ID with optional definition metadata updates before currentStart.
-func (s *Storage) closeNodes(ctx context.Context, repoRef core.ArtifactRef, ids []string, typeName string, versionEnd *int64, definitionVersionEnd *int64, definitionCommitEnd *string, currentStart int64) error {
+// closeNodes closes open nodes by ID with optional version and definition metadata updates before currentStart.
+func (s *Storage) closeNodes(ctx context.Context, repoRef core.ArtifactRef, ids []string, typeName string, versionEnd *int64, snapshotEnd *int64, definitionVersionEnd *int64, definitionSnapshotEnd *int64, definitionCommitEnd *string, commitTimestampEnd *int64, currentStart int64) error {
 	if s == nil {
 		return fmt.Errorf("storage is nil")
 	}
@@ -2471,13 +2630,10 @@ func (s *Storage) closeNodes(ctx context.Context, repoRef core.ArtifactRef, ids 
 	}
 	for _, chunk := range chunkStrings(ids, 50) {
 		filter := buildIDFilter(chunk)
-		startClause := ""
-		if currentStart > 0 {
-			startClause = fmt.Sprintf(" AND lt(version_start, %d)", currentStart)
-		}
 		queryFilter := joinFilterClauses(
 			"type("+typeName+")",
-			fmt.Sprintf("eq(version_end, %d)", maxInt64Value)+startClause,
+			openSnapshotFilter(),
+			beforeSnapshotFilter(currentStart),
 			artifactBranchFilter(repoRef),
 			fmt.Sprintf("(%s)", filter),
 		)
@@ -2505,11 +2661,20 @@ func (s *Storage) closeNodes(ctx context.Context, repoRef core.ArtifactRef, ids 
 			if versionEnd != nil {
 				writeInt(builder, subject, "version_end", *versionEnd)
 			}
+			if snapshotEnd != nil {
+				writeInt(builder, subject, "snapshot_end", *snapshotEnd)
+			}
 			if definitionVersionEnd != nil {
 				writeInt(builder, subject, "definition_version_end", *definitionVersionEnd)
 			}
+			if definitionSnapshotEnd != nil {
+				writeInt(builder, subject, "definition_snapshot_end", *definitionSnapshotEnd)
+			}
 			if definitionCommitEnd != nil {
 				writeString(builder, subject, "definition_commit_end", *definitionCommitEnd)
+			}
+			if commitTimestampEnd != nil {
+				writeInt(builder, subject, "commit_timestamp_end", *commitTimestampEnd)
 			}
 		}
 		if err := client.MutateNQuads(ctx, builder.String()); err != nil {
@@ -2517,6 +2682,14 @@ func (s *Storage) closeNodes(ctx context.Context, repoRef core.ArtifactRef, ids 
 		}
 	}
 	return nil
+}
+
+// optionalInt64 returns a pointer for positive values and nil otherwise.
+func optionalInt64(value int64) *int64 {
+	if value <= 0 {
+		return nil
+	}
+	return &value
 }
 
 // getClient lazily opens the Dgraph client for the adapter.

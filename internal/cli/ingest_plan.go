@@ -15,7 +15,6 @@ import (
 type structuralPlan struct {
 	LatestSnapshot int64
 	Snapshot       int64
-	VersionStart   int64
 	FromRev        string
 	ToRev          string
 	Diff           core.Diff
@@ -32,7 +31,6 @@ func planStructuralIngest(ctx context.Context, repoRoot string, repoRef core.Art
 	plan := structuralPlan{
 		LatestSnapshot: latestSnapshot,
 		Snapshot:       latestSnapshot,
-		VersionStart:   latestSnapshot,
 		ToRev:          strings.TrimSpace(commit),
 	}
 	baseCommit, err := resolveDiffBaseCommit(ctx, repoRoot, plan.ToRev, metadata)
@@ -42,7 +40,6 @@ func planStructuralIngest(ctx context.Context, repoRoot string, repoRef core.Art
 	if baseCommit == "" {
 		plan.RunStructural = true
 		plan.Snapshot = latestSnapshot + 1
-		plan.VersionStart = plan.Snapshot
 		return plan, nil
 	}
 	if diffClient == nil {
@@ -60,7 +57,6 @@ func planStructuralIngest(ctx context.Context, repoRoot string, repoRef core.Art
 	}
 	plan.RunStructural = true
 	plan.Snapshot = latestSnapshot + 1
-	plan.VersionStart = plan.Snapshot
 	return plan, nil
 }
 

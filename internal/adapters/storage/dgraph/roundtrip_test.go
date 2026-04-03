@@ -532,16 +532,16 @@ func TestStorage_RoundTripLifecycle(t *testing.T) {
 	if err := storage.WriteStructural(ctx, oldStructuralBatch(mainRef)); err != nil {
 		t.Fatalf("WriteStructural old batch: %v", err)
 	}
-	if err := storage.CloseProjects(ctx, mainRef, []string{"proj"}, 9, 10); err != nil {
+	if err := storage.CloseProjects(ctx, mainRef, []string{"proj"}, 9, 9, 0, 10); err != nil {
 		t.Fatalf("CloseProjects: %v", err)
 	}
-	if err := storage.ClosePackages(ctx, mainRef, []string{"pkg/main", "pkg/empty"}, 9, 10); err != nil {
+	if err := storage.ClosePackages(ctx, mainRef, []string{"pkg/main", "pkg/empty"}, 9, 9, 0, 10); err != nil {
 		t.Fatalf("ClosePackages: %v", err)
 	}
-	if err := storage.CloseBlocks(ctx, mainRef, []string{"block/typeT", "block/valueV", "block/funcF"}, 9, 10); err != nil {
+	if err := storage.CloseBlocks(ctx, mainRef, []string{"block/typeT", "block/valueV", "block/funcF"}, 9, 9, 0, 10); err != nil {
 		t.Fatalf("CloseBlocks: %v", err)
 	}
-	if err := storage.CloseBlocksDefinition(ctx, mainRef, []string{"block/funcF"}, 9, "c9", 10); err != nil {
+	if err := storage.CloseBlocksDefinition(ctx, mainRef, []string{"block/funcF"}, 9, 9, "c9", 0, 10); err != nil {
 		t.Fatalf("CloseBlocksDefinition: %v", err)
 	}
 	if err := storage.WriteStructural(ctx, newStructuralBatch(mainRef)); err != nil {
@@ -760,10 +760,10 @@ func TestStorage_RoundTripLifecycle(t *testing.T) {
 		t.Fatalf("expected temp run nodes deleted, got %+v", got)
 	}
 
-	if err := storage.CloseFilePaths(ctx, mainRef, []string{"values.go", "type_t.go"}, 11); err != nil {
+	if err := storage.CloseFilePaths(ctx, mainRef, []string{"values.go", "type_t.go"}, 11, 11, 0); err != nil {
 		t.Fatalf("CloseFilePaths: %v", err)
 	}
-	if err := storage.CloseFilePathsDefinition(ctx, mainRef, []string{"values.go", "type_t.go"}, 11, "c11"); err != nil {
+	if err := storage.CloseFilePathsDefinition(ctx, mainRef, []string{"values.go", "type_t.go"}, 11, 11, "c11", 0); err != nil {
 		t.Fatalf("CloseFilePathsDefinition: %v", err)
 	}
 	emptyPackages, err = storage.EmptyPackageIDs(ctx, mainRef, []string{"pkg/main", "pkg/empty"})
@@ -774,7 +774,7 @@ func TestStorage_RoundTripLifecycle(t *testing.T) {
 	if !reflect.DeepEqual(emptyPackages, []string{"pkg/empty", "pkg/main"}) {
 		t.Fatalf("EmptyPackageIDs after closing files = %v, want [pkg/empty pkg/main]", emptyPackages)
 	}
-	if err := storage.ClosePackages(ctx, mainRef, []string{"pkg/main", "pkg/empty"}, 11, 0); err != nil {
+	if err := storage.ClosePackages(ctx, mainRef, []string{"pkg/main", "pkg/empty"}, 11, 11, 0, 0); err != nil {
 		t.Fatalf("ClosePackages final: %v", err)
 	}
 	emptyProjects, err := storage.EmptyProjectIDs(ctx, mainRef, []string{"proj"})

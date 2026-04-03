@@ -205,6 +205,58 @@ func TestPseudoVersion_NoBase(t *testing.T) {
 	}
 }
 
+// TestNormalizeVersionSelector_ExactSemver verifies exact semver tags become filterable selectors.
+func TestNormalizeVersionSelector_ExactSemver(t *testing.T) {
+	t.Parallel()
+	selector, ordinal := normalizeVersionSelector("v1.2.3")
+	if selector != "v1.2.3" {
+		t.Fatalf("selector = %q, want %q", selector, "v1.2.3")
+	}
+	if ordinal == 0 {
+		t.Fatalf("expected non-zero semver ordinal")
+	}
+}
+
+// TestNormalizeVersionSelector_PseudoVersionIgnored verifies pseudo versions do not open semver intervals.
+func TestNormalizeVersionSelector_PseudoVersionIgnored(t *testing.T) {
+	t.Parallel()
+	selector, ordinal := normalizeVersionSelector("v1.2.4-0.20250205123456-abc123456789")
+	if selector != "v1.2.4-0.20250205123456-abc123456789" {
+		t.Fatalf("selector = %q", selector)
+	}
+	if ordinal != 0 {
+		t.Fatalf("ordinal = %d, want 0", ordinal)
+	}
+}
+
+// TestSemverOrdinal_Order verifies stable semver ordering across release stages.
+func TestSemverOrdinal_Order(t *testing.T) {
+	t.Parallel()
+	alpha, ok := semverOrdinal("v1.2.3-alpha.1")
+	if !ok {
+		t.Fatalf("expected alpha semver ordinal")
+	}
+	beta, ok := semverOrdinal("v1.2.3-beta.1")
+	if !ok {
+		t.Fatalf("expected beta semver ordinal")
+	}
+	rc, ok := semverOrdinal("v1.2.3-rc.1")
+	if !ok {
+		t.Fatalf("expected rc semver ordinal")
+	}
+	stable, ok := semverOrdinal("v1.2.3")
+	if !ok {
+		t.Fatalf("expected stable semver ordinal")
+	}
+	next, ok := semverOrdinal("v1.2.4")
+	if !ok {
+		t.Fatalf("expected next patch semver ordinal")
+	}
+	if alpha >= beta || beta >= rc || rc >= stable || stable >= next {
+		t.Fatalf("unexpected semver ordering: alpha=%d beta=%d rc=%d stable=%d next=%d", alpha, beta, rc, stable, next)
+	}
+}
+
 // TestModulePathMajor verifies module major extraction.
 func TestModulePathMajor(t *testing.T) {
 	t.Parallel()
@@ -268,6 +320,12 @@ func TestBuildRepoVersionInfo_ExactSemverTag(t *testing.T) {
 	if info.ModuleVersion != "v1.2.3" {
 		t.Fatalf("expected module version v1.2.3, got %q", info.ModuleVersion)
 	}
+	if info.VersionSemverStr != "v1.2.3" {
+		t.Fatalf("expected version semver selector v1.2.3, got %q", info.VersionSemverStr)
+	}
+	if info.VersionOrdinal == 0 {
+		t.Fatalf("expected non-zero version ordinal for exact semver tag")
+	}
 	if info.LatestTag != "v1.2.3" || info.LatestRelease != "v1.2.3" {
 		t.Fatalf("unexpected latest metadata: latest_tag=%q latest_release=%q", info.LatestTag, info.LatestRelease)
 	}
@@ -293,6 +351,12 @@ func TestBuildRepoVersionInfo_ExactSemverTag_ModulePrefixed(t *testing.T) {
 	}
 	if info.ModuleVersion != "v1.2.3" {
 		t.Fatalf("expected canonical module version v1.2.3, got %q", info.ModuleVersion)
+	}
+	if info.VersionSemverStr != "v1.2.3" {
+		t.Fatalf("expected version semver selector v1.2.3, got %q", info.VersionSemverStr)
+	}
+	if info.VersionOrdinal == 0 {
+		t.Fatalf("expected non-zero version ordinal for exact nested semver tag")
 	}
 	if info.LatestTag != "sub/v1.2.3" {
 		t.Fatalf("expected latest tag sub/v1.2.3, got %q", info.LatestTag)
@@ -325,6 +389,9 @@ func TestBuildRepoVersionInfo_RootIgnoresNestedExactTag(t *testing.T) {
 	}
 	if info.ModuleVersion != "0" {
 		t.Fatalf("expected root artifact to ignore nested exact tag and fall back to 0, got %q", info.ModuleVersion)
+	}
+	if info.VersionSemverStr != "" || info.VersionOrdinal != 0 {
+		t.Fatalf("expected no semver selector for ignored nested tag, got selector=%q ordinal=%d", info.VersionSemverStr, info.VersionOrdinal)
 	}
 	if info.LatestTag != "" {
 		t.Fatalf("expected root artifact latest tag to ignore nested tag input, got %q", info.LatestTag)
@@ -374,6 +441,9 @@ func TestBuildRepoVersionInfo_PseudoVersionBetweenSemverTags(t *testing.T) {
 	if !strings.HasSuffix(info.ModuleVersion, shortHash(strings.TrimSpace(secondCommit))) {
 		t.Fatalf("expected pseudo module version to end with short hash %q, got %q", shortHash(strings.TrimSpace(secondCommit)), info.ModuleVersion)
 	}
+	if info.VersionSemverStr != "" || info.VersionOrdinal != 0 {
+		t.Fatalf("expected non-tag commit to skip semver interval data, got selector=%q ordinal=%d", info.VersionSemverStr, info.VersionOrdinal)
+	}
 }
 
 // TestBuildRepoVersionInfo_PseudoVersionBetweenMatchingModuleTags verifies nested artifacts derive pseudo versions from matching prefixed tags only.
@@ -412,6 +482,9 @@ func TestBuildRepoVersionInfo_PseudoVersionBetweenMatchingModuleTags(t *testing.
 	}
 	if !strings.HasPrefix(info.ModuleVersion, "v1.2.4-0.") {
 		t.Fatalf("expected nested pseudo module version with v1.2.4-0 prefix, got %q", info.ModuleVersion)
+	}
+	if info.VersionSemverStr != "" || info.VersionOrdinal != 0 {
+		t.Fatalf("expected nested non-tag commit to skip semver interval data, got selector=%q ordinal=%d", info.VersionSemverStr, info.VersionOrdinal)
 	}
 	if info.LatestTag != "codec/v1.2.3" {
 		t.Fatalf("expected latest tag codec/v1.2.3, got %q", info.LatestTag)

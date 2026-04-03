@@ -6070,6 +6070,7 @@ func (s *tuiService) ArtifactOverview(ctx context.Context, req tui.ArtifactOverv
 		"branch":          strings.TrimSpace(req.Scope.Branch),
 		"limit":           limit,
 		"include_summary": req.IncludeSummary,
+		"snapshot":        req.Snapshot,
 	}, server.handleRepoOverview)
 	if callErr != nil {
 		return tui.ArtifactOverviewResponse{}, s.wrapExplorerError("artifact overview", callErr, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch)
@@ -6092,6 +6093,7 @@ func (s *tuiService) ArtifactOverview(ctx context.Context, req tui.ArtifactOverv
 		Branch:         strings.TrimSpace(req.Scope.Branch),
 		Limit:          limit,
 		IncludeSummary: includeSummary,
+		Snapshot:       req.Snapshot,
 		Response:       append(json.RawMessage{}, payload.Response...),
 	}
 	s.logInfo("tui explorer artifact overview completed", "graph_ref", response.GraphRef, "artifact_ref", response.ArtifactRef, "branch", response.Branch, "response_bytes", len(response.Response))
@@ -6123,6 +6125,7 @@ func (s *tuiService) NodeFull(ctx context.Context, req tui.NodeFullRequest) (tui
 		"node_id":         strings.TrimSpace(req.NodeID),
 		"traversal_scope": strings.TrimSpace(req.TraversalScope),
 		"limit":           limit,
+		"snapshot":        req.Snapshot,
 	}, server.handleNodeFull)
 	if callErr != nil {
 		return tui.NodeFullResponse{}, s.wrapExplorerError("node full", callErr, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID)
@@ -6141,6 +6144,7 @@ func (s *tuiService) NodeFull(ctx context.Context, req tui.NodeFullRequest) (tui
 		NodeID:         strings.TrimSpace(req.NodeID),
 		TraversalScope: strings.TrimSpace(req.TraversalScope),
 		Limit:          limit,
+		Snapshot:       req.Snapshot,
 		Response:       append(json.RawMessage{}, payload.Response...),
 	}
 	s.logInfo("tui explorer node full completed", "graph_ref", response.GraphRef, "artifact_ref", response.ArtifactRef, "branch", response.Branch, "node_id", response.NodeID, "response_bytes", len(response.Response))
@@ -6174,6 +6178,7 @@ func (s *tuiService) RefsFind(ctx context.Context, req tui.RefsFindRequest) (tui
 		"direction":       strings.TrimSpace(req.Direction),
 		"traversal_scope": strings.TrimSpace(req.TraversalScope),
 		"limit":           limit,
+		"snapshot":        req.Snapshot,
 	}, server.handleFindReferences)
 	if callErr != nil {
 		return tui.RefsFindResponse{}, s.wrapExplorerError("refs", callErr, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "direction", req.Direction)
@@ -6204,6 +6209,7 @@ func (s *tuiService) RefsFind(ctx context.Context, req tui.RefsFindRequest) (tui
 			Unique:     payload.Dedupe.Unique,
 			Duplicates: payload.Dedupe.Duplicates,
 		},
+		Snapshot: req.Snapshot,
 		Response: append(json.RawMessage{}, payload.Response...),
 	}
 	s.logInfo("tui explorer refs completed", "graph_ref", response.GraphRef, "artifact_ref", response.ArtifactRef, "branch", response.Branch, "node_id", response.NodeID, "result_count", len(response.Results), "deduped_unique", response.Dedupe.Unique)
@@ -6242,6 +6248,7 @@ func (s *tuiService) GraphNav(ctx context.Context, req tui.GraphNavRequest) (tui
 		"traversal_scope": strings.TrimSpace(req.TraversalScope),
 		"depth":           depth,
 		"limit":           limit,
+		"snapshot":        req.Snapshot,
 	}, server.handleGraphNav)
 	if callErr != nil {
 		return tui.GraphNavResponse{}, s.wrapExplorerError("graph nav", callErr, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID, "edge", req.Edge, "direction", req.Direction)
@@ -6275,6 +6282,7 @@ func (s *tuiService) GraphNav(ctx context.Context, req tui.GraphNavRequest) (tui
 			Unique:     payload.Dedupe.Unique,
 			Duplicates: payload.Dedupe.Duplicates,
 		},
+		Snapshot: req.Snapshot,
 		Response: append(json.RawMessage{}, payload.Response...),
 	}
 	s.logInfo("tui explorer graph nav completed", "graph_ref", response.GraphRef, "artifact_ref", response.ArtifactRef, "branch", response.Branch, "node_id", response.NodeID, "edge", response.Edge, "direction", response.Direction, "result_count", len(response.Results), "deduped_unique", response.Dedupe.Unique)

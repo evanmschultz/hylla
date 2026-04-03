@@ -666,7 +666,7 @@ func TestHandleFindReferences(t *testing.T) {
 	if len(storage.queries) != 3 {
 		t.Fatalf("expected root + scalar refs + legacy fallback queries, got %d", len(storage.queries))
 	}
-	if !strings.Contains(storage.queries[0], `@filter(eq(artifact_ref, "repo@main") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
+	if !strings.Contains(storage.queries[0], `@filter(eq(artifact_ref, "repo@main") AND eq(branch, "main") AND ((le(snapshot_start, 7) AND ge(snapshot_end, 7)) OR (NOT has(snapshot_start) AND le(version_start, 7) AND ge(version_end, 7))))`) {
 		t.Fatalf("expected root query to stay artifact-scoped, got %s", storage.queries[0])
 	}
 	if !strings.Contains(storage.queries[1], `func: eq(depends_on_ids, "repo/pkg")`) {
@@ -734,15 +734,15 @@ func TestHandleFindReferences_SourceTraversalScope(t *testing.T) {
 	if !strings.Contains(storage.queries[1], `func: eq(depends_on_ids, "id"), first: 1`) {
 		t.Fatalf("expected logical inbound dependency query, got %s", storage.queries[1])
 	}
-	if !strings.Contains(storage.queries[2], `refs: ~code.depends_on (first: 1) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
+	if !strings.Contains(storage.queries[2], `refs: ~code.depends_on (first: 1) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND ((le(snapshot_start, 7) AND ge(snapshot_end, 7)) OR (NOT has(snapshot_start) AND le(version_start, 7) AND ge(version_end, 7))))`) {
 		t.Fatalf("expected legacy fallback dependency query, got %s", storage.queries[2])
 	}
-	if !strings.Contains(storage.queries[1], `eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7)`) {
+	if !strings.Contains(storage.queries[1], `eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND ((le(snapshot_start, 7) AND ge(snapshot_end, 7)) OR (NOT has(snapshot_start) AND le(version_start, 7) AND ge(version_end, 7)))`) {
 		t.Fatalf("expected source-scoped traversal, got %s", storage.queries[1])
 	}
 }
 
-// TestHandleFindReferences_DefaultInboundPackageScope verifies inbound package refs default to global traversal without snapshot trimming later callers.
+// TestHandleFindReferences_DefaultInboundPackageScope verifies inbound package refs honor the selected snapshot even for widened traversal.
 func TestHandleFindReferences_DefaultInboundPackageScope(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
@@ -774,8 +774,8 @@ func TestHandleFindReferences_DefaultInboundPackageScope(t *testing.T) {
 	if !strings.Contains(storage.queries[1], `func: eq(deps_package, "repo/pkg"), first: 1`) {
 		t.Fatalf("expected logical inbound package query, got %s", storage.queries[1])
 	}
-	if strings.Contains(storage.queries[1], `le(version_start, 7) AND ge(version_end, 7)`) {
-		t.Fatalf("expected inbound package refs to avoid snapshot filters, got %s", storage.queries[1])
+	if !strings.Contains(storage.queries[1], `le(snapshot_start, 7) AND ge(snapshot_end, 7)`) {
+		t.Fatalf("expected inbound package refs to honor snapshot filters, got %s", storage.queries[1])
 	}
 	if !strings.Contains(storage.queries[2], `refs: ~code.depends_on_package (first: 1)`) {
 		t.Fatalf("expected legacy fallback package query, got %s", storage.queries[2])

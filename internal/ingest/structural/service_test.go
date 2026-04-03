@@ -704,7 +704,7 @@ func (t *Thing) Do() {}
 	})
 	assertDefinitionEnd(t, thingNodes, 1, 1)
 
-	if err := service.DeleteFiles(ctx, req2.ArtifactRef, repoDir, []string{fileB}, []string{fileB}, 3, "c3"); err != nil {
+	if err := service.DeleteFiles(ctx, req2.ArtifactRef, repoDir, []string{fileB}, []string{fileB}, 3, req2.Version.Start, "c3", req2.VersionTimestamp); err != nil {
 		t.Fatalf("delete b.go: %v", err)
 	}
 
@@ -873,8 +873,8 @@ func (t *Thing) Do() {}
 	if helperVersions[0].VersionStart != 1 {
 		t.Fatalf("helper version_start = %d, want 1", helperVersions[0].VersionStart)
 	}
-	if helperVersions[0].VersionEnd != maxInt64() {
-		t.Fatalf("helper version_end = %d, want %d", helperVersions[0].VersionEnd, maxInt64())
+	if helperVersions[0].SnapshotEnd != maxInt64() {
+		t.Fatalf("helper snapshot_end = %d, want %d", helperVersions[0].SnapshotEnd, maxInt64())
 	}
 }
 
@@ -940,7 +940,7 @@ func Run() {}
 	if err := os.Rename(fileA, fileB); err != nil {
 		t.Fatalf("rename file: %v", err)
 	}
-	if err := service.DeleteFiles(ctx, req1.ArtifactRef, repoDir, []string{fileA}, nil, 2, "c2"); err != nil {
+	if err := service.DeleteFiles(ctx, req1.ArtifactRef, repoDir, []string{fileA}, nil, 2, req1.Version.Start, "c2", req1.VersionTimestamp); err != nil {
 		t.Fatalf("delete a.go: %v", err)
 	}
 
@@ -1026,7 +1026,7 @@ func Foo() {}
 		{VersionInt: 1, Commit: req.Commit, Timestamp: time.Now().Unix()},
 	})
 
-	if err := service.DeleteFiles(ctx, req.ArtifactRef, repoDir, []string{filePath}, []string{filePath}, 2, "c2"); err != nil {
+	if err := service.DeleteFiles(ctx, req.ArtifactRef, repoDir, []string{filePath}, []string{filePath}, 2, req.Version.Start, "c2", req.VersionTimestamp); err != nil {
 		t.Fatalf("delete foo.go: %v", err)
 	}
 
@@ -1224,7 +1224,7 @@ func Ping() string {
 
 	pingV2 := filepath.Join(repoV2, "pkg", "ping", "ping.go")
 	sentinelV2 := filepath.Join(repoV2, "pkg", "ping", "sentinel.go")
-	if err := serviceV2.DeleteFiles(ctx, req1.ArtifactRef, repoV2, []string{sentinelV2}, []string{sentinelV2}, 2, "c2"); err != nil {
+	if err := serviceV2.DeleteFiles(ctx, req1.ArtifactRef, repoV2, []string{sentinelV2}, []string{sentinelV2}, 2, req1.Version.Start, "c2", req1.VersionTimestamp); err != nil {
 		t.Fatalf("delete sentinel.go: %v", err)
 	}
 	req2 := Request{
@@ -1393,9 +1393,9 @@ type externalDocsResult struct {
 type versionedBlock struct {
 	ID                     string `json:"id"`
 	VersionStart           int64  `json:"version_start"`
-	VersionEnd             int64  `json:"version_end"`
+	SnapshotEnd            int64  `json:"snapshot_end"`
 	DefinitionVersionStart int64  `json:"definition_version_start"`
-	DefinitionVersionEnd   int64  `json:"definition_version_end"`
+	DefinitionSnapshotEnd  int64  `json:"definition_snapshot_end"`
 	IntroducedVersion      int64  `json:"introduced_version"`
 	IntroducedCommit       string `json:"introduced_commit"`
 }
@@ -1414,10 +1414,10 @@ type dependencyEdge struct {
 
 // versionedNode captures version metadata for a non-block node.
 type versionedNode struct {
-	ID                   string `json:"id"`
-	VersionStart         int64  `json:"version_start"`
-	VersionEnd           int64  `json:"version_end"`
-	DefinitionVersionEnd int64  `json:"definition_version_end"` // DefinitionVersionEnd captures definition_end for the node.
+	ID                    string `json:"id"`
+	VersionStart          int64  `json:"version_start"`
+	SnapshotEnd           int64  `json:"snapshot_end"`
+	DefinitionSnapshotEnd int64  `json:"definition_snapshot_end"` // DefinitionSnapshotEnd captures definition snapshot closure for the node.
 }
 
 // assertStringSet verifies two string slices match regardless of order.
@@ -1595,9 +1595,9 @@ func fetchBlocksByID(t *testing.T, client *dgraph.Client, id string) []versioned
 		q(func: eq(id, %q)) @filter(type(code.Block)) {
 			id
 			version_start
-			version_end
+			snapshot_end
 			definition_version_start
-			definition_version_end
+			definition_snapshot_end
 			introduced_version
 			introduced_commit
 		}
@@ -1626,8 +1626,8 @@ func fetchNodesByID(t *testing.T, client *dgraph.Client, typeName, id string) []
 		q(func: eq(id, %q)) @filter(type(%s)) {
 			id
 			version_start
-			version_end
-			definition_version_end
+			snapshot_end
+			definition_snapshot_end
 		}
 	}`, id, typeName)
 	raw, err := client.Query(context.Background(), query)
@@ -1646,7 +1646,7 @@ func fetchNodesByID(t *testing.T, client *dgraph.Client, typeName, id string) []
 	return result.Q
 }
 
-// assertClosedNode verifies a node is closed at the expected version end.
+// assertClosedNode verifies a node is closed at the expected snapshot end.
 func assertClosedNode(t *testing.T, client *dgraph.Client, typeName, id string, expectedEnd int64) {
 	t.Helper()
 
@@ -1655,12 +1655,12 @@ func assertClosedNode(t *testing.T, client *dgraph.Client, typeName, id string, 
 		t.Fatalf("expected 1 version for %q, got %d", id, len(nodes))
 	}
 	node := nodes[0]
-	if node.VersionEnd != expectedEnd {
-		t.Fatalf("expected %q version_end %d, got %d", id, expectedEnd, node.VersionEnd)
+	if node.SnapshotEnd != expectedEnd {
+		t.Fatalf("expected %q snapshot_end %d, got %d", id, expectedEnd, node.SnapshotEnd)
 	}
 }
 
-// assertDefinitionClosedNode verifies a node definition is closed at the expected definition end.
+// assertDefinitionClosedNode verifies a node definition is closed at the expected definition snapshot end.
 func assertDefinitionClosedNode(t *testing.T, client *dgraph.Client, typeName, id string, expectedEnd int64) {
 	t.Helper()
 
@@ -1669,8 +1669,8 @@ func assertDefinitionClosedNode(t *testing.T, client *dgraph.Client, typeName, i
 		t.Fatalf("expected 1 version for %q, got %d", id, len(nodes))
 	}
 	node := nodes[0]
-	if node.DefinitionVersionEnd != expectedEnd {
-		t.Fatalf("expected %q definition_version_end %d, got %d", id, expectedEnd, node.DefinitionVersionEnd)
+	if node.DefinitionSnapshotEnd != expectedEnd {
+		t.Fatalf("expected %q definition_snapshot_end %d, got %d", id, expectedEnd, node.DefinitionSnapshotEnd)
 	}
 }
 
@@ -1746,11 +1746,11 @@ func assertVersionedNodes(t *testing.T, nodes []versionedBlock, expect versionEx
 	if previous == nil {
 		t.Fatalf("missing previous node with version_start %d", expect.PreviousStart)
 	}
-	if previous.VersionEnd != expect.PreviousEnd {
-		t.Fatalf("expected previous version_end %d, got %d", expect.PreviousEnd, previous.VersionEnd)
+	if previous.SnapshotEnd != expect.PreviousEnd {
+		t.Fatalf("expected previous snapshot_end %d, got %d", expect.PreviousEnd, previous.SnapshotEnd)
 	}
-	if current.VersionEnd != maxInt64() {
-		t.Fatalf("expected current version_end %d, got %d", maxInt64(), current.VersionEnd)
+	if current.SnapshotEnd != maxInt64() {
+		t.Fatalf("expected current snapshot_end %d, got %d", maxInt64(), current.SnapshotEnd)
 	}
 	if current.DefinitionVersionStart != expect.DefinitionStart {
 		t.Fatalf("expected definition_start %d, got %d", expect.DefinitionStart, current.DefinitionVersionStart)
@@ -1763,7 +1763,7 @@ func assertVersionedNodes(t *testing.T, nodes []versionedBlock, expect versionEx
 	}
 }
 
-// assertDefinitionEnd verifies definition_version_end for a specific version_start.
+// assertDefinitionEnd verifies definition_snapshot_end for a specific version_start.
 func assertDefinitionEnd(t *testing.T, nodes []versionedBlock, start, expectedEnd int64) {
 	t.Helper()
 
@@ -1771,8 +1771,8 @@ func assertDefinitionEnd(t *testing.T, nodes []versionedBlock, start, expectedEn
 		if node.VersionStart != start {
 			continue
 		}
-		if node.DefinitionVersionEnd != expectedEnd {
-			t.Fatalf("expected definition_end %d for version_start %d, got %d", expectedEnd, start, node.DefinitionVersionEnd)
+		if node.DefinitionSnapshotEnd != expectedEnd {
+			t.Fatalf("expected definition_snapshot_end %d for version_start %d, got %d", expectedEnd, start, node.DefinitionSnapshotEnd)
 		}
 		return
 	}

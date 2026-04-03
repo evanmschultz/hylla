@@ -54,9 +54,13 @@ func (s *Service) applyVersionMetadata(ctx context.Context, req Request, batch *
 		project.IntroducedCommit = introCommit
 		project.DefinitionVersionStart = defStart
 		project.DefinitionVersionEnd = defEnd
+		project.DefinitionSnapshotStart = resolveDefinitionSnapshotStart(meta, ok, definitionChanged, project.Snapshot.Start)
+		project.DefinitionSnapshotEnd = resolveDefinitionSnapshotEnd(meta, ok, definitionChanged, project.Snapshot.End)
 		project.DefinitionCommitStart = defCommitStart
 		project.DefinitionCommitEnd = defCommitEnd
 		project.LatestCommit = latest
+		project.VersionSemverStr = req.VersionSemverStr
+		project.VersionTimestamp = req.VersionTimestamp
 		batch.Projects[i] = project
 	}
 
@@ -69,9 +73,13 @@ func (s *Service) applyVersionMetadata(ctx context.Context, req Request, batch *
 		pkg.IntroducedCommit = introCommit
 		pkg.DefinitionVersionStart = defStart
 		pkg.DefinitionVersionEnd = defEnd
+		pkg.DefinitionSnapshotStart = resolveDefinitionSnapshotStart(meta, ok, definitionChanged, pkg.Snapshot.Start)
+		pkg.DefinitionSnapshotEnd = resolveDefinitionSnapshotEnd(meta, ok, definitionChanged, pkg.Snapshot.End)
 		pkg.DefinitionCommitStart = defCommitStart
 		pkg.DefinitionCommitEnd = defCommitEnd
 		pkg.LatestCommit = latest
+		pkg.VersionSemverStr = req.VersionSemverStr
+		pkg.VersionTimestamp = req.VersionTimestamp
 		batch.Packages[i] = pkg
 	}
 
@@ -84,9 +92,13 @@ func (s *Service) applyVersionMetadata(ctx context.Context, req Request, batch *
 		block.IntroducedCommit = introCommit
 		block.DefinitionVersionStart = defStart
 		block.DefinitionVersionEnd = defEnd
+		block.DefinitionSnapshotStart = resolveDefinitionSnapshotStart(meta, ok, definitionChanged, block.Snapshot.Start)
+		block.DefinitionSnapshotEnd = resolveDefinitionSnapshotEnd(meta, ok, definitionChanged, block.Snapshot.End)
 		block.DefinitionCommitStart = defCommitStart
 		block.DefinitionCommitEnd = defCommitEnd
 		block.LatestCommit = latest
+		block.VersionSemverStr = req.VersionSemverStr
+		block.VersionTimestamp = req.VersionTimestamp
 		batch.Blocks[i] = block
 	}
 
@@ -98,11 +110,11 @@ func (s *Service) closePriorVersions(ctx context.Context, req Request, observed 
 	if s == nil {
 		return fmt.Errorf("service is nil")
 	}
-	versionEnd, err := s.storage.PreviousSnapshot(ctx, req.ArtifactRef, req.Version.Start)
+	versionEnd, snapshotEnd, err := s.previousLineageEnds(ctx, req.ArtifactRef, req.Snapshot.Start, req.Version.Start)
 	if err != nil {
 		return err
 	}
-	if versionEnd <= 0 {
+	if snapshotEnd <= 0 {
 		// No prior snapshot exists, so nothing to close.
 		return nil
 	}
@@ -111,40 +123,40 @@ func (s *Service) closePriorVersions(ctx context.Context, req Request, observed 
 	packageDefIDs := mapKeys(changes.PackageIDs)
 	projectDefIDs := mapKeys(changes.ProjectIDs)
 
-	currentStart := req.Version.Start
+	currentStart := req.Snapshot.Start
 	commitEnd := strings.TrimSpace(req.Commit)
 	if req.FullSnapshot {
-		if err := s.closeMissingSnapshotNodes(ctx, req, observed, versionEnd, currentStart, commitEnd); err != nil {
+		if err := s.closeMissingSnapshotNodes(ctx, req, observed, versionEnd, snapshotEnd, currentStart, commitEnd); err != nil {
 			return err
 		}
 	} else {
-		if err := s.closeMissingDefinitionBlocks(ctx, req, observed, versionEnd, currentStart, commitEnd); err != nil {
+		if err := s.closeMissingDefinitionBlocks(ctx, req, observed, versionEnd, snapshotEnd, currentStart, commitEnd); err != nil {
 			return err
 		}
 	}
-	if err := s.storage.CloseBlocksDefinition(ctx, req.ArtifactRef, blockDefIDs, versionEnd, commitEnd, currentStart); err != nil {
+	if err := s.storage.CloseBlocksDefinition(ctx, req.ArtifactRef, blockDefIDs, versionEnd, snapshotEnd, commitEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.ClosePackagesDefinition(ctx, req.ArtifactRef, uniqueStrings(packageDefIDs), versionEnd, commitEnd, currentStart); err != nil {
+	if err := s.storage.ClosePackagesDefinition(ctx, req.ArtifactRef, uniqueStrings(packageDefIDs), versionEnd, snapshotEnd, commitEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.CloseProjectsDefinition(ctx, req.ArtifactRef, uniqueStrings(projectDefIDs), versionEnd, commitEnd, currentStart); err != nil {
+	if err := s.storage.CloseProjectsDefinition(ctx, req.ArtifactRef, uniqueStrings(projectDefIDs), versionEnd, snapshotEnd, commitEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.CloseBlocks(ctx, req.ArtifactRef, idsForBlocks(persisted.Blocks), versionEnd, currentStart); err != nil {
+	if err := s.storage.CloseBlocks(ctx, req.ArtifactRef, idsForBlocks(persisted.Blocks), versionEnd, snapshotEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.ClosePackages(ctx, req.ArtifactRef, idsForPackages(persisted.Packages), versionEnd, currentStart); err != nil {
+	if err := s.storage.ClosePackages(ctx, req.ArtifactRef, idsForPackages(persisted.Packages), versionEnd, snapshotEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.CloseProjects(ctx, req.ArtifactRef, idsForProjects(persisted.Projects), versionEnd, currentStart); err != nil {
+	if err := s.storage.CloseProjects(ctx, req.ArtifactRef, idsForProjects(persisted.Projects), versionEnd, snapshotEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
 	return nil
 }
 
 // closeMissingDefinitionBlocks closes prior-snapshot blocks removed from changed files during diff ingest.
-func (s *Service) closeMissingDefinitionBlocks(ctx context.Context, req Request, batch core.StructuralBatch, versionEnd int64, currentStart int64, commitEnd string) error {
+func (s *Service) closeMissingDefinitionBlocks(ctx context.Context, req Request, batch core.StructuralBatch, versionEnd int64, snapshotEnd int64, currentStart int64, commitEnd string) error {
 	definitionPaths, err := normalizeStoredFilePathSet(req.RootDir, req.DefinitionPaths)
 	if err != nil {
 		return err
@@ -159,7 +171,7 @@ func (s *Service) closeMissingDefinitionBlocks(ctx context.Context, req Request,
 	if len(pathClauses) == 0 {
 		return nil
 	}
-	scope := fmt.Sprintf("eq(artifact_ref, %q) AND le(version_start, %d) AND ge(version_end, %d) AND (%s)", strings.TrimSpace(req.ArtifactRef.String()), versionEnd, versionEnd, strings.Join(pathClauses, " OR "))
+	scope := fmt.Sprintf("eq(artifact_ref, %q) AND ((le(snapshot_start, %d) AND ge(snapshot_end, %d)) OR (NOT has(snapshot_start) AND le(version_start, %d) AND ge(version_end, %d))) AND (%s)", strings.TrimSpace(req.ArtifactRef.String()), snapshotEnd, snapshotEnd, snapshotEnd, snapshotEnd, strings.Join(pathClauses, " OR "))
 	if branch := strings.TrimSpace(req.ArtifactRef.Branch); branch != "" {
 		scope = fmt.Sprintf("%s AND eq(branch, %q)", scope, branch)
 	}
@@ -193,18 +205,18 @@ func (s *Service) closeMissingDefinitionBlocks(ctx context.Context, req Request,
 	if len(missingBlocks) == 0 {
 		return nil
 	}
-	if err := s.storage.CloseBlocksDefinition(ctx, req.ArtifactRef, missingBlocks, versionEnd, commitEnd, currentStart); err != nil {
+	if err := s.storage.CloseBlocksDefinition(ctx, req.ArtifactRef, missingBlocks, versionEnd, snapshotEnd, commitEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.CloseBlocks(ctx, req.ArtifactRef, missingBlocks, versionEnd, currentStart); err != nil {
+	if err := s.storage.CloseBlocks(ctx, req.ArtifactRef, missingBlocks, versionEnd, snapshotEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
 	return nil
 }
 
 // closeMissingSnapshotNodes closes prior-snapshot nodes that disappeared from a full backfill/bootstrap snapshot.
-func (s *Service) closeMissingSnapshotNodes(ctx context.Context, req Request, batch core.StructuralBatch, versionEnd int64, currentStart int64, commitEnd string) error {
-	scope := fmt.Sprintf("eq(artifact_ref, %q) AND le(version_start, %d) AND ge(version_end, %d)", strings.TrimSpace(req.ArtifactRef.String()), versionEnd, versionEnd)
+func (s *Service) closeMissingSnapshotNodes(ctx context.Context, req Request, batch core.StructuralBatch, versionEnd int64, snapshotEnd int64, currentStart int64, commitEnd string) error {
+	scope := fmt.Sprintf("eq(artifact_ref, %q) AND ((le(snapshot_start, %d) AND ge(snapshot_end, %d)) OR (NOT has(snapshot_start) AND le(version_start, %d) AND ge(version_end, %d)))", strings.TrimSpace(req.ArtifactRef.String()), snapshotEnd, snapshotEnd, snapshotEnd, snapshotEnd)
 	if branch := strings.TrimSpace(req.ArtifactRef.Branch); branch != "" {
 		scope = fmt.Sprintf("%s AND eq(branch, %q)", scope, branch)
 	}
@@ -234,22 +246,22 @@ func (s *Service) closeMissingSnapshotNodes(ctx context.Context, req Request, ba
 	missingBlocks := missingIDs(extractIDList(prior.Blocks), idsForBlocks(batch.Blocks))
 	missingPackages := missingIDs(extractIDList(prior.Packages), idsForPackages(batch.Packages))
 	missingProjects := missingIDs(extractIDList(prior.Projects), idsForProjects(batch.Projects))
-	if err := s.storage.CloseBlocksDefinition(ctx, req.ArtifactRef, missingBlocks, versionEnd, commitEnd, currentStart); err != nil {
+	if err := s.storage.CloseBlocksDefinition(ctx, req.ArtifactRef, missingBlocks, versionEnd, snapshotEnd, commitEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.ClosePackagesDefinition(ctx, req.ArtifactRef, missingPackages, versionEnd, commitEnd, currentStart); err != nil {
+	if err := s.storage.ClosePackagesDefinition(ctx, req.ArtifactRef, missingPackages, versionEnd, snapshotEnd, commitEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.CloseProjectsDefinition(ctx, req.ArtifactRef, missingProjects, versionEnd, commitEnd, currentStart); err != nil {
+	if err := s.storage.CloseProjectsDefinition(ctx, req.ArtifactRef, missingProjects, versionEnd, snapshotEnd, commitEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.CloseBlocks(ctx, req.ArtifactRef, missingBlocks, versionEnd, currentStart); err != nil {
+	if err := s.storage.CloseBlocks(ctx, req.ArtifactRef, missingBlocks, versionEnd, snapshotEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.ClosePackages(ctx, req.ArtifactRef, missingPackages, versionEnd, currentStart); err != nil {
+	if err := s.storage.ClosePackages(ctx, req.ArtifactRef, missingPackages, versionEnd, snapshotEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
-	if err := s.storage.CloseProjects(ctx, req.ArtifactRef, missingProjects, versionEnd, currentStart); err != nil {
+	if err := s.storage.CloseProjects(ctx, req.ArtifactRef, missingProjects, versionEnd, snapshotEnd, req.VersionTimestamp, currentStart); err != nil {
 		return err
 	}
 	return nil
@@ -287,6 +299,22 @@ func resolveMetadata(existing core.NodeMetadata, hasExisting bool, introduced co
 		definitionCommitEnd = existing.DefinitionCommitEnd
 	}
 	return introducedVersion, introducedCommit, definitionStart, definitionEnd, definitionCommitStart, definitionCommitEnd, commit
+}
+
+// resolveDefinitionSnapshotStart carries forward definition snapshot lineage until content changes.
+func resolveDefinitionSnapshotStart(existing core.NodeMetadata, hasExisting bool, definitionChanged bool, snapshotStart int64) int64 {
+	if hasExisting && !definitionChanged && existing.DefinitionSnapshotStart > 0 {
+		return existing.DefinitionSnapshotStart
+	}
+	return snapshotStart
+}
+
+// resolveDefinitionSnapshotEnd carries forward definition snapshot lineage until content changes.
+func resolveDefinitionSnapshotEnd(existing core.NodeMetadata, hasExisting bool, definitionChanged bool, snapshotEnd int64) int64 {
+	if hasExisting && !definitionChanged && existing.DefinitionSnapshotEnd > 0 {
+		return existing.DefinitionSnapshotEnd
+	}
+	return snapshotEnd
 }
 
 // idRecord captures an ID payload when decoding DQL snapshot lists.

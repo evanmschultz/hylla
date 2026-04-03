@@ -257,7 +257,7 @@ func buildEnrichmentQuery(repoRef core.ArtifactRef, ids []string, snapshot int64
 		artifactBranchFilter(repoRef),
 	}
 	if snapshot != 0 {
-		filter = append(filter, fmt.Sprintf("le(version_start, %d) AND ge(version_end, %d)", snapshot, snapshot))
+		filter = append(filter, snapshotAtFilter(snapshot))
 	}
 	if len(ids) > 0 {
 		parts := make([]string, 0, len(ids))
@@ -561,7 +561,7 @@ func buildUIDQuery(repoRef core.ArtifactRef, ids []string, snapshot int64, typeN
 		artifactBranchFilter(repoRef),
 	}
 	if snapshot != 0 {
-		filter = append(filter, fmt.Sprintf("le(version_start, %d) AND ge(version_end, %d)", snapshot, snapshot))
+		filter = append(filter, snapshotAtFilter(snapshot))
 	}
 	if len(parts) > 0 {
 		filter = append(filter, fmt.Sprintf("(%s)", strings.Join(parts, " OR ")))

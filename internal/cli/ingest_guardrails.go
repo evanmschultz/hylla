@@ -97,8 +97,8 @@ func ensureCommitNotInIngestLedger(mode string, ledger []core.SnapshotEntry, cur
 		if !strings.EqualFold(existingCommit, currentCommit) {
 			continue
 		}
-		if entry.VersionInt > 0 {
-			return fmt.Errorf("commit %s is already ingested for this branch lineage at snapshot %d (%s)", currentCommit, entry.VersionInt, mode)
+		if snapshot := entry.SnapshotValue(); snapshot > 0 {
+			return fmt.Errorf("commit %s is already ingested for this branch lineage at snapshot %d (%s)", currentCommit, snapshot, mode)
 		}
 		return fmt.Errorf("commit %s is already ingested for this branch lineage (%s)", currentCommit, mode)
 	}
@@ -202,8 +202,8 @@ func snapshotForCommit(ledger []core.SnapshotEntry, currentCommit string) int64 
 		if !strings.EqualFold(strings.TrimSpace(entry.Commit), currentCommit) {
 			continue
 		}
-		if entry.VersionInt > snapshot {
-			snapshot = entry.VersionInt
+		if value := entry.SnapshotValue(); value > snapshot {
+			snapshot = value
 		}
 	}
 	return snapshot

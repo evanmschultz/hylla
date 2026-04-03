@@ -13,7 +13,7 @@ import (
 func TestLatestVersionFilter(t *testing.T) {
 	t.Parallel()
 	filter := latestVersionFilter()
-	expect := fmt.Sprintf("eq(version_end, %d)", openVersionEnd)
+	expect := fmt.Sprintf("(eq(snapshot_end, %d) OR (NOT has(snapshot_end) AND eq(version_end, %d)))", openVersionEnd, openVersionEnd)
 	if filter != expect {
 		t.Fatalf("expected %q, got %q", expect, filter)
 	}
@@ -22,7 +22,7 @@ func TestLatestVersionFilter(t *testing.T) {
 // TestSnapshotVersionFilter verifies active snapshot filtering uses an interval expression.
 func TestSnapshotVersionFilter(t *testing.T) {
 	t.Parallel()
-	if got := snapshotVersionFilter(7); got != "le(version_start, 7) AND ge(version_end, 7)" {
+	if got := snapshotVersionFilter(7); got != "((le(snapshot_start, 7) AND ge(snapshot_end, 7)) OR (NOT has(snapshot_start) AND le(version_start, 7) AND ge(version_end, 7)))" {
 		t.Fatalf("snapshotVersionFilter(7) = %q", got)
 	}
 	if got := snapshotVersionFilter(0); got != latestVersionFilter() {
@@ -67,25 +67,25 @@ func TestBuildFindReferencesQuery_SourceTraversalScope(t *testing.T) {
 	t.Parallel()
 	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	query := buildFindReferencesQuery("code.depends_on", true, repoRef, "github.com/acme/repo", 7, traversalScopeSource, "node", 3)
-	if !strings.Contains(query, `root(func: eq(id, "node"), first: 1) @filter(eq(artifact_ref, "repo@main") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
+	if !strings.Contains(query, `root(func: eq(id, "node"), first: 1) @filter(eq(artifact_ref, "repo@main") AND eq(branch, "main") AND ((le(snapshot_start, 7) AND ge(snapshot_end, 7)) OR (NOT has(snapshot_start) AND le(version_start, 7) AND ge(version_end, 7))))`) {
 		t.Fatalf("expected root artifact filter, got %s", query)
 	}
-	if !strings.Contains(query, `refs: ~code.depends_on (first: 3) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
+	if !strings.Contains(query, `refs: ~code.depends_on (first: 3) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND ((le(snapshot_start, 7) AND ge(snapshot_end, 7)) OR (NOT has(snapshot_start) AND le(version_start, 7) AND ge(version_end, 7))))`) {
 		t.Fatalf("expected source traversal filter, got %s", query)
 	}
 }
 
-// TestBuildFindReferencesQuery_GlobalTraversalScope verifies inbound package refs use root-node identity instead of the target artifact snapshot.
+// TestBuildFindReferencesQuery_GlobalTraversalScope verifies inbound package refs honor the selected snapshot even when traversal widens globally.
 func TestBuildFindReferencesQuery_GlobalTraversalScope(t *testing.T) {
 	t.Parallel()
 	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	query := buildFindReferencesQuery("code.depends_on_package", true, repoRef, "github.com/acme/repo", 7, traversalScopeGlobal, "node", 3)
-	if !strings.Contains(query, `refs: ~code.depends_on_package (first: 3) {`) {
-		t.Fatalf("expected global inbound package refs to avoid snapshot filters, got %s", query)
+	if !strings.Contains(query, `refs: ~code.depends_on_package (first: 3) @filter(((le(snapshot_start, 7) AND ge(snapshot_end, 7)) OR (NOT has(snapshot_start) AND le(version_start, 7) AND ge(version_end, 7))))`) {
+		t.Fatalf("expected global inbound package refs to honor snapshot filters, got %s", query)
 	}
 }
 
-// TestBuildGraphNavQuery_GlobalTraversalScope verifies global traversal drops artifact filters from edge expansion.
+// TestBuildGraphNavQuery_GlobalTraversalScope verifies global traversal drops artifact filters but still honors the selected snapshot.
 func TestBuildGraphNavQuery_GlobalTraversalScope(t *testing.T) {
 	t.Parallel()
 	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
@@ -93,8 +93,8 @@ func TestBuildGraphNavQuery_GlobalTraversalScope(t *testing.T) {
 	if strings.Contains(query, `code.contains @filter(eq(artifact_ref, "repo@main")`) {
 		t.Fatalf("expected global traversal to avoid artifact-scoped edge filtering, got %s", query)
 	}
-	if !strings.Contains(query, `code.contains @filter(eq(version_end,`) {
-		t.Fatalf("expected global traversal to use latest-version filter, got %s", query)
+	if !strings.Contains(query, `code.contains @filter(((le(snapshot_start, 7) AND ge(snapshot_end, 7)) OR (NOT has(snapshot_start) AND le(version_start, 7) AND ge(version_end, 7))))`) {
+		t.Fatalf("expected global traversal to honor snapshot filters, got %s", query)
 	}
 }
 
@@ -103,7 +103,7 @@ func TestBuildNodeFullQuery_SourceTraversalScope(t *testing.T) {
 	t.Parallel()
 	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	query := buildNodeFullQuery(repoRef, "github.com/acme/repo", 7, traversalScopeSource, "node", 3)
-	if !strings.Contains(query, `callers_pkg: ~code.depends_on_package (first: 3) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND le(version_start, 7) AND ge(version_end, 7))`) {
+	if !strings.Contains(query, `callers_pkg: ~code.depends_on_package (first: 3) @filter(eq(source_id, "github.com/acme/repo") AND eq(branch, "main") AND ((le(snapshot_start, 7) AND ge(snapshot_end, 7)) OR (NOT has(snapshot_start) AND le(version_start, 7) AND ge(version_end, 7))))`) {
 		t.Fatalf("expected source-scoped callers_pkg filter, got %s", query)
 	}
 }
@@ -115,6 +115,9 @@ func TestBuildRepoOverviewQuery_Metadata(t *testing.T) {
 	query := buildRepoOverviewQuery(repoRef, 7, 1, false)
 	if !strings.Contains(query, "ingest_snapshot") {
 		t.Fatalf("expected ingest_snapshot field, got %s", query)
+	}
+	if !strings.Contains(query, "snapshot_ledger") {
+		t.Fatalf("expected snapshot_ledger field, got %s", query)
 	}
 	if !strings.Contains(query, "last_structural_commit") {
 		t.Fatalf("expected last_structural_commit field, got %s", query)
@@ -128,6 +131,9 @@ func TestBuildRepoOverviewQuery_Metadata(t *testing.T) {
 	if !strings.Contains(query, "snapshot_descriptors") {
 		t.Fatalf("expected snapshot_descriptors field, got %s", query)
 	}
+	if !strings.Contains(query, "source_id") || !strings.Contains(query, "artifact_kind") || !strings.Contains(query, "language") || !strings.Contains(query, "ingest_version") || !strings.Contains(query, "schema_rev") {
+		t.Fatalf("expected expanded metadata fields, got %s", query)
+	}
 	if !strings.Contains(query, "llm_cost_summary") {
 		t.Fatalf("expected llm_cost_summary field, got %s", query)
 	}
@@ -139,8 +145,8 @@ func TestBuildRepoOverviewQuery_ProjectSnapshotsAvoidDuplicateFields(t *testing.
 	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
 	query := buildRepoOverviewQuery(repoRef, 7, 1, true)
 	projectSnapshotSection := strings.SplitN(strings.SplitN(query, "project_snapshots: repo_project_snapshots", 2)[1], "  }\n  projects", 2)[0]
-	if !strings.Contains(projectSnapshotSection, "@filter(le(version_start, 7) AND ge(version_end, 7))") {
-		t.Fatalf("expected nested project snapshots to honor snapshot filter, got %s", query)
+	if strings.Contains(projectSnapshotSection, "@filter(") {
+		t.Fatalf("expected nested project snapshots to avoid active snapshot filtering, got %s", query)
 	}
 	for _, field := range []string{"id", "artifact_ref", "branch", "latest_commit", "version_start", "version_end"} {
 		if got := strings.Count(projectSnapshotSection, "\n      "+field+"\n"); got != 1 {
@@ -172,7 +178,7 @@ func TestBuildVectorSearchQuery_TypeFilter(t *testing.T) {
 	if !strings.Contains(query, `eq(branch, "main")`) {
 		t.Fatalf("expected branch scope in vector query, got %s", query)
 	}
-	if !strings.Contains(query, `le(version_start, 7) AND ge(version_end, 7)`) {
+	if !strings.Contains(query, `le(snapshot_start, 7) AND ge(snapshot_end, 7)`) {
 		t.Fatalf("expected snapshot scope in vector query, got %s", query)
 	}
 	if !strings.Contains(query, `similar_to(summary_embedding, 50`) {

@@ -88,9 +88,9 @@ func (s *Service) Activate(ctx context.Context, req ActivateRequest) error {
 	metadata.LastProcessedCommit = targetCommit
 	metadata.ProcessedAt = now
 	metadata.SnapshotLedger = upsertSnapshotEntry(metadata.SnapshotLedger, core.SnapshotEntry{
-		VersionInt: req.VersionStart,
-		Commit:     targetCommit,
-		Timestamp:  now.Unix(),
+		SnapshotInt: req.VersionStart,
+		Commit:      targetCommit,
+		Timestamp:   now.Unix(),
 	})
 	metadata = promoteSnapshotDescriptor(metadata, req.VersionStart, targetCommit)
 	if err := s.storage.UpsertArtifactMetadata(ctx, metadata); err != nil {
@@ -263,11 +263,11 @@ func (s *Service) DeleteBranch(ctx context.Context, repoRef core.ArtifactRef) er
 
 // upsertSnapshotEntry inserts or updates a snapshot entry in the ledger.
 func upsertSnapshotEntry(entries []core.SnapshotEntry, entry core.SnapshotEntry) []core.SnapshotEntry {
-	if entry.VersionInt == 0 {
+	if entry.SnapshotValue() == 0 {
 		return entries
 	}
 	for i := range entries {
-		if entries[i].VersionInt == entry.VersionInt {
+		if entries[i].SnapshotValue() == entry.SnapshotValue() {
 			entries[i] = entry
 			return entries
 		}
@@ -278,7 +278,7 @@ func upsertSnapshotEntry(entries []core.SnapshotEntry, entry core.SnapshotEntry)
 // promoteSnapshotDescriptor restores branch-facing descriptive metadata for the activated snapshot.
 func promoteSnapshotDescriptor(metadata core.ArtifactMetadata, versionStart int64, targetCommit string) core.ArtifactMetadata {
 	for _, descriptor := range metadata.SnapshotDescriptors {
-		if descriptor.VersionInt != versionStart {
+		if descriptor.SnapshotValue() != versionStart {
 			continue
 		}
 		if strings.TrimSpace(targetCommit) != "" && strings.TrimSpace(descriptor.Commit) != "" && strings.TrimSpace(descriptor.Commit) != strings.TrimSpace(targetCommit) {

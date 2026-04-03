@@ -24,6 +24,9 @@ type repoIngestUpdate struct {
 	UpdatePolicy         *core.ArtifactUpdatePolicy // UpdatePolicy records persisted lineage tracking behavior when known.
 	Snapshot             int64                      // Snapshot is the latest structural snapshot number.
 	LedgerEntry          *core.SnapshotEntry        // LedgerEntry records the snapshot ledger update.
+	CommitTimestamp      int64                      // CommitTimestamp is the git committer UNIX timestamp associated with the ingest commit.
+	VersionOrdinal       int64                      // VersionOrdinal is the deterministic semver ordinal for the ingested commit when known.
+	VersionSemverStr     string                     // VersionSemverStr is the canonical semver string for the ingested commit when known.
 	LastStructuralCommit string                     // LastStructuralCommit is the latest structural commit hash.
 	LastEmbeddingCommit  string                     // LastEmbeddingCommit is the latest embeddings-only commit hash.
 	LastEnrichmentCommit string                     // LastEnrichmentCommit is the latest full enrichment commit hash.
@@ -249,8 +252,8 @@ func upsertSnapshotLedger(ledger []core.SnapshotEntry, entry core.SnapshotEntry)
 	}
 	ledger = append(ledger, entry)
 	sort.SliceStable(ledger, func(i, j int) bool {
-		if ledger[i].VersionInt != ledger[j].VersionInt {
-			return ledger[i].VersionInt < ledger[j].VersionInt
+		if ledger[i].SnapshotValue() != ledger[j].SnapshotValue() {
+			return ledger[i].SnapshotValue() < ledger[j].SnapshotValue()
 		}
 		return ledger[i].Timestamp < ledger[j].Timestamp
 	})
@@ -260,17 +263,20 @@ func upsertSnapshotLedger(ledger []core.SnapshotEntry, entry core.SnapshotEntry)
 // snapshotDescriptorFromUpdate builds a descriptor tuple when ingest metadata includes descriptive fields.
 func snapshotDescriptorFromUpdate(update repoIngestUpdate) (core.SnapshotDescriptorEntry, bool) {
 	descriptor := core.SnapshotDescriptorEntry{
-		VersionInt:    update.Snapshot,
-		Commit:        snapshotDescriptorCommit(update),
-		LatestTag:     strings.TrimSpace(update.LatestTag),
-		LatestRelease: strings.TrimSpace(update.LatestRelease),
-		ModuleVersion: strings.TrimSpace(update.ModuleVersion),
-		GitDescribe:   strings.TrimSpace(update.GitDescribe),
+		SnapshotInt:      update.Snapshot,
+		VersionInt:       update.VersionOrdinal,
+		Commit:           snapshotDescriptorCommit(update),
+		CommitTimestamp:  update.CommitTimestamp,
+		VersionSemverStr: strings.TrimSpace(update.VersionSemverStr),
+		LatestTag:        strings.TrimSpace(update.LatestTag),
+		LatestRelease:    strings.TrimSpace(update.LatestRelease),
+		ModuleVersion:    strings.TrimSpace(update.ModuleVersion),
+		GitDescribe:      strings.TrimSpace(update.GitDescribe),
 	}
-	if descriptor.VersionInt <= 0 || descriptor.Commit == "" {
+	if descriptor.SnapshotInt <= 0 || descriptor.Commit == "" {
 		return core.SnapshotDescriptorEntry{}, false
 	}
-	if descriptor.LatestTag == "" && descriptor.LatestRelease == "" && descriptor.ModuleVersion == "" && descriptor.GitDescribe == "" {
+	if descriptor.LatestTag == "" && descriptor.LatestRelease == "" && descriptor.ModuleVersion == "" && descriptor.GitDescribe == "" && descriptor.VersionSemverStr == "" {
 		return core.SnapshotDescriptorEntry{}, false
 	}
 	descriptor.Timestamp = time.Now().UTC().Unix()
@@ -295,18 +301,18 @@ func snapshotDescriptorCommit(update repoIngestUpdate) string {
 // upsertSnapshotDescriptors inserts or updates a per-snapshot descriptive tuple.
 func upsertSnapshotDescriptors(entries []core.SnapshotDescriptorEntry, entry core.SnapshotDescriptorEntry) []core.SnapshotDescriptorEntry {
 	entry.Commit = strings.TrimSpace(entry.Commit)
-	if entry.VersionInt <= 0 || entry.Commit == "" {
+	if entry.SnapshotValue() <= 0 || entry.Commit == "" {
 		return entries
 	}
 	if entry.Timestamp == 0 {
 		entry.Timestamp = time.Now().UTC().Unix()
 	}
 	for i := range entries {
-		if entries[i].VersionInt == entry.VersionInt {
+		if entries[i].SnapshotValue() == entry.SnapshotValue() {
 			entries[i] = entry
 			sort.SliceStable(entries, func(left, right int) bool {
-				if entries[left].VersionInt != entries[right].VersionInt {
-					return entries[left].VersionInt < entries[right].VersionInt
+				if entries[left].SnapshotValue() != entries[right].SnapshotValue() {
+					return entries[left].SnapshotValue() < entries[right].SnapshotValue()
 				}
 				return entries[left].Timestamp < entries[right].Timestamp
 			})
@@ -315,8 +321,8 @@ func upsertSnapshotDescriptors(entries []core.SnapshotDescriptorEntry, entry cor
 	}
 	entries = append(entries, entry)
 	sort.SliceStable(entries, func(left, right int) bool {
-		if entries[left].VersionInt != entries[right].VersionInt {
-			return entries[left].VersionInt < entries[right].VersionInt
+		if entries[left].SnapshotValue() != entries[right].SnapshotValue() {
+			return entries[left].SnapshotValue() < entries[right].SnapshotValue()
 		}
 		return entries[left].Timestamp < entries[right].Timestamp
 	})
