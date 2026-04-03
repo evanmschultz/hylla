@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -432,8 +433,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	nextScreen, cmd := a.screen.Update(msg)
 	if nextScreen != nil {
+		if shouldInvalidateScreenSize(a.screen, nextScreen) {
+			a.invalidateScreenSize()
+		}
 		a.screen = nextScreen
-		a.invalidateScreenSize()
 		a.applyScreenSize()
 	}
 	return a, cmd
@@ -660,11 +663,44 @@ func (a *App) handleModalResult(msg modalResultMsg) (tea.Model, tea.Cmd) {
 	}
 	nextScreen, cmd := a.screen.Update(msg)
 	if nextScreen != nil {
+		if shouldInvalidateScreenSize(a.screen, nextScreen) {
+			a.invalidateScreenSize()
+		}
 		a.screen = nextScreen
-		a.invalidateScreenSize()
 		a.applyScreenSize()
 	}
 	return a, cmd
+}
+
+// shouldInvalidateScreenSize reports whether one screen transition needs a full size invalidation.
+func shouldInvalidateScreenSize(current screen, next screen) bool {
+	if !sameScreenInstance(current, next) {
+		return true
+	}
+	_, keepChatHot := next.(*chatScreen)
+	return !keepChatHot
+}
+
+// sameScreenInstance reports whether two screen interfaces point at the same concrete instance.
+func sameScreenInstance(left screen, right screen) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	leftValue := reflect.ValueOf(left)
+	rightValue := reflect.ValueOf(right)
+	if !leftValue.IsValid() || !rightValue.IsValid() {
+		return !leftValue.IsValid() && !rightValue.IsValid()
+	}
+	if leftValue.Type() != rightValue.Type() {
+		return false
+	}
+	if leftValue.Kind() == reflect.Ptr && rightValue.Kind() == reflect.Ptr {
+		return leftValue.Pointer() == rightValue.Pointer()
+	}
+	if leftValue.Type().Comparable() {
+		return left == right
+	}
+	return false
 }
 
 // handleHomeMenuChoice executes one home-modal action.

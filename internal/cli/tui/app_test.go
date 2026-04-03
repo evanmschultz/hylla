@@ -10,12 +10,142 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/exp/teatest"
 )
 
 var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+
+// TestProcessListMatchesItems_StableRows verifies stable process rows do not force pointless sidebar rebuilds.
+func TestProcessListMatchesItems_StableRows(t *testing.T) {
+	t.Parallel()
+
+	buffer := &stubLogBuffer{content: "logs"}
+	current := []list.Item{
+		processListItem{kind: "ingest", id: "inspect-01", title: "Ingest inspect-01 (running)", status: "running", logFilePath: "/tmp/inspect.log", logs: buffer},
+	}
+	next := []list.Item{
+		processListItem{kind: "ingest", id: "inspect-01", title: "Ingest inspect-01 (running)", status: "running", logFilePath: "/tmp/inspect.log", logs: buffer},
+	}
+
+	if !processListMatchesItems(current, next) {
+		t.Fatalf("expected stable process rows to compare equal")
+	}
+}
+
+// TestProcessListMatchesItems_LogBufferChange verifies the stable-row fast path still notices live buffer swaps.
+func TestProcessListMatchesItems_LogBufferChange(t *testing.T) {
+	t.Parallel()
+
+	current := []list.Item{
+		processListItem{kind: "ingest", id: "inspect-01", title: "Ingest inspect-01 (running)", status: "running", logFilePath: "/tmp/inspect.log", logs: &stubLogBuffer{content: "first"}},
+	}
+	next := []list.Item{
+		processListItem{kind: "ingest", id: "inspect-01", title: "Ingest inspect-01 (running)", status: "running", logFilePath: "/tmp/inspect.log", logs: &stubLogBuffer{content: "second"}},
+	}
+
+	if processListMatchesItems(current, next) {
+		t.Fatalf("expected distinct log buffers to compare unequal")
+	}
+}
+
+// TestSameScreenInstance_PointerIdentity verifies app-level sizing logic can detect same-screen updates without forcing invalidation.
+func TestSameScreenInstance_PointerIdentity(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	first := newChatScreen(service, newChatStore()).(*chatScreen)
+	second := newChatScreen(service, newChatStore()).(*chatScreen)
+
+	if !sameScreenInstance(first, first) {
+		t.Fatalf("expected same pointer instance to compare equal")
+	}
+	if sameScreenInstance(first, second) {
+		t.Fatalf("expected distinct chat screens to compare unequal")
+	}
+	if sameScreenInstance(first, nil) {
+		t.Fatalf("expected non-nil and nil screens to compare unequal")
+	}
+}
+
+// TestShouldInvalidateScreenSize_SkipsChatOnly verifies same-instance chat updates avoid redundant invalidation while other screens still redraw fully.
+func TestShouldInvalidateScreenSize_SkipsChatOnly(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	chat := newChatScreen(service, newChatStore()).(*chatScreen)
+	update := newUpdateScreen(service).(*updateScreen)
+
+	if shouldInvalidateScreenSize(chat, chat) {
+		t.Fatalf("expected same chat screen instance to skip invalidation")
+	}
+	if !shouldInvalidateScreenSize(update, update) {
+		t.Fatalf("expected same non-chat screen instance to keep invalidation")
+	}
+	if !shouldInvalidateScreenSize(chat, update) {
+		t.Fatalf("expected different screen instances to invalidate")
+	}
+}
+
+// TestAppUpdate_EnterFromProcessesRestoresExplorerViewport verifies same-instance workspace transitions still resize explorer panes correctly.
+func TestAppUpdate_EnterFromProcessesRestoresExplorerViewport(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.graphListFn = func() ([]GraphOption, error) {
+		return []GraphOption{{Name: "local", Label: "local"}}, nil
+	}
+	service.artifactListFn = func(req ArtifactListRequest) (ArtifactListResponse, error) {
+		return ArtifactListResponse{
+			GraphRefs: req.GraphRefs,
+			Artifacts: []ArtifactListItem{{
+				GraphRef:    "local",
+				ArtifactRef: "github.com/acme/project",
+				Branch:      "main",
+			}},
+		}, nil
+	}
+	service.mcpInstances = []MCPInstance{{
+		ID:     "mcp-1",
+		Status: "running",
+		Logs:   &stubLogBuffer{content: "mcp logs"},
+	}}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	workspace, ok := app.screen.(*chatScreen)
+	if !ok {
+		t.Fatalf("screen = %T, want *chatScreen", app.screen)
+	}
+	workspace.SetSize(120, 32)
+	workspace.selectProcess("mcp", "mcp-1")
+	workspace.setFocus(chatFocusChats)
+	if workspace.view != workspaceViewProcessLogs {
+		t.Fatalf("workspace view = %v, want process logs", workspace.view)
+	}
+	session := app.store.activeSession()
+	if session == nil || session.Explorer == nil {
+		t.Fatalf("expected active explorer session")
+	}
+	explorer := session.Explorer
+	explorer.width = 0
+	explorer.height = 0
+
+	_, cmd := app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd != nil {
+		runAppCmd(t, app, cmd, 0)
+	}
+
+	if workspace.view != workspaceViewConversation {
+		t.Fatalf("workspace view = %v, want conversation", workspace.view)
+	}
+	if explorer.width == 0 || explorer.height == 0 {
+		t.Fatalf("expected explorer viewport to be sized after same-instance enter transition, got %dx%d", explorer.width, explorer.height)
+	}
+}
 
 // TestNewApp_HomeModal verifies the startup home modal is shown when prereqs are ready.
 func TestNewApp_HomeModal(t *testing.T) {

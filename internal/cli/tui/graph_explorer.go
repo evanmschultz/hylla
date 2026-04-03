@@ -212,16 +212,25 @@ const (
 
 // graphExplorerStructureLevel stores one in-memory structural frontier so "[" can pop locally.
 type graphExplorerStructureLevel struct {
-	items   []graphExplorerNodeItem
-	root    ArtifactListItem
-	label   string
-	context *graphExplorerNodeItem
+	items        []graphExplorerNodeItem
+	root         ArtifactListItem
+	label        string
+	context      *graphExplorerNodeItem
+	selectionKey string
 }
 
 // graphExplorerListSnapshot stores one prior explorer dataset and cursor target.
 type graphExplorerListSnapshot struct {
-	mode         graphExplorerListMode
-	selectionKey string
+	mode              graphExplorerListMode
+	selectionKey      string
+	detailOffset      int
+	structureRoot     ArtifactListItem
+	structureLabel    string
+	structureContext  *graphExplorerNodeItem
+	structureItems    []graphExplorerNodeItem
+	structureHistory  []graphExplorerStructureLevel
+	structureExitMode graphExplorerListMode
+	lineageSnapshot   int64
 }
 
 // graphExplorerArtifactItem backs the explorer artifact browser list.
@@ -1285,7 +1294,7 @@ func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, d
 	e.refreshDetailFromSelection()
 }
 
-// descendRepoRoot promotes one repo lineage root into its project snapshot frontier.
+// descendRepoRoot advances selection from the repo lineage row into the first project snapshot.
 func (e *graphExplorerState) descendRepoRoot() bool {
 	if e == nil || e.overview == nil {
 		return false
@@ -1305,17 +1314,15 @@ func (e *graphExplorerState) descendRepoRoot() bool {
 	if e.listMode != graphExplorerListStructure {
 		return false
 	}
-	e.pushStructureLevel()
-	e.lineageSnapshot = 0
-	contextCopy := item
-	e.structureContext = &contextCopy
-	e.structureItems = items
-	e.structureLabel = explorerHumanArtifactLabel(e.structureRoot.ArtifactRef, e.structureRoot.Branch)
-	e.listMode = graphExplorerListStructure
-	e.rebuildList()
-	e.restorePreferredSelection()
-	e.refreshDetailFromSelection()
-	return true
+	for index, candidate := range e.structureItems {
+		if e.metadataRowSelected(candidate) {
+			continue
+		}
+		e.list.Select(index)
+		e.refreshDetailFromSelection()
+		return true
+	}
+	return false
 }
 
 // enterGraphNavigation promotes one graph.nav response into explicit graph-browse mode.
@@ -1348,9 +1355,10 @@ func (e *graphExplorerState) pushStructureLevel() {
 		return
 	}
 	e.structureHistory = append(e.structureHistory, graphExplorerStructureLevel{
-		items: append([]graphExplorerNodeItem{}, e.structureItems...),
-		root:  e.structureRoot,
-		label: e.structureLabel,
+		items:        append([]graphExplorerNodeItem{}, e.structureItems...),
+		root:         e.structureRoot,
+		label:        e.structureLabel,
+		selectionKey: e.currentSelectionKey(),
 		context: func() *graphExplorerNodeItem {
 			if e.structureContext == nil {
 				return nil
@@ -1374,6 +1382,7 @@ func (e *graphExplorerState) popStructureLevel() bool {
 	e.structureContext = level.context
 	e.listMode = graphExplorerListStructure
 	e.rebuildList()
+	e.restoreSelection(level.selectionKey)
 	e.refreshDetailFromSelection()
 	return true
 }
@@ -1459,6 +1468,11 @@ func (e *graphExplorerState) rebuildList() {
 		}
 	}
 	e.list.SetItems(items)
+	if len(items) == 0 {
+		e.list.ResetSelected()
+		e.preferredSelectionKey = ""
+		return
+	}
 	switch {
 	case strings.TrimSpace(e.preferredSelectionKey) != "":
 		if e.restorePreferredSelection() {
@@ -1729,6 +1743,7 @@ func (e *graphExplorerState) clearGraphMode() {
 	}
 	e.graphEntry = nil
 	e.graphRoot = nil
+	e.navigation = nil
 }
 
 // setPreferredSelectionKey remembers one row identity to restore after the next dataset rebuild.
@@ -1835,7 +1850,35 @@ func (e *graphExplorerState) currentListSnapshot() graphExplorerListSnapshot {
 	if e == nil {
 		return graphExplorerListSnapshot{}
 	}
-	snapshot := graphExplorerListSnapshot{mode: e.listMode}
+	snapshot := graphExplorerListSnapshot{
+		mode:              e.listMode,
+		detailOffset:      e.detail.YOffset,
+		structureRoot:     e.structureRoot,
+		structureLabel:    e.structureLabel,
+		structureExitMode: e.structureExitMode,
+		lineageSnapshot:   e.lineageSnapshot,
+	}
+	if e.structureContext != nil {
+		contextCopy := *e.structureContext
+		snapshot.structureContext = &contextCopy
+	}
+	snapshot.structureItems = append([]graphExplorerNodeItem{}, e.structureItems...)
+	if len(e.structureHistory) > 0 {
+		snapshot.structureHistory = make([]graphExplorerStructureLevel, 0, len(e.structureHistory))
+		for _, level := range e.structureHistory {
+			levelCopy := graphExplorerStructureLevel{
+				items:        append([]graphExplorerNodeItem{}, level.items...),
+				root:         level.root,
+				label:        level.label,
+				selectionKey: level.selectionKey,
+			}
+			if level.context != nil {
+				contextCopy := *level.context
+				levelCopy.context = &contextCopy
+			}
+			snapshot.structureHistory = append(snapshot.structureHistory, levelCopy)
+		}
+	}
 	if item, ok := e.selectedNode(); ok {
 		snapshot.selectionKey = item.cacheKey()
 		return snapshot
@@ -1852,8 +1895,36 @@ func (e *graphExplorerState) restoreListSnapshot(snapshot graphExplorerListSnaps
 		return false
 	}
 	e.listMode = snapshot.mode
+	e.structureRoot = snapshot.structureRoot
+	e.structureLabel = snapshot.structureLabel
+	e.structureItems = append([]graphExplorerNodeItem{}, snapshot.structureItems...)
+	e.structureHistory = nil
+	if len(snapshot.structureHistory) > 0 {
+		e.structureHistory = make([]graphExplorerStructureLevel, 0, len(snapshot.structureHistory))
+		for _, level := range snapshot.structureHistory {
+			levelCopy := graphExplorerStructureLevel{
+				items:        append([]graphExplorerNodeItem{}, level.items...),
+				root:         level.root,
+				label:        level.label,
+				selectionKey: level.selectionKey,
+			}
+			if level.context != nil {
+				contextCopy := *level.context
+				levelCopy.context = &contextCopy
+			}
+			e.structureHistory = append(e.structureHistory, levelCopy)
+		}
+	}
+	e.structureContext = nil
+	if snapshot.structureContext != nil {
+		contextCopy := *snapshot.structureContext
+		e.structureContext = &contextCopy
+	}
+	e.structureExitMode = snapshot.structureExitMode
+	e.lineageSnapshot = snapshot.lineageSnapshot
 	e.rebuildList()
 	e.restoreSelection(snapshot.selectionKey)
+	e.setPreferredDetailOffset(snapshot.detailOffset, snapshot.selectionKey)
 	e.refreshDetailFromSelection()
 	return true
 }
@@ -1915,7 +1986,8 @@ func (e *graphExplorerState) structureContextLabelWithinWidth(width int) string 
 
 // explorerOverviewStructureItems converts overview project/package/block rows into the structural browser dataset.
 func explorerOverviewStructureItems(response ArtifactOverviewResponse) []graphExplorerNodeItem {
-	items := make([]graphExplorerNodeItem, 0, 1)
+	projectSnapshots := explorerOverviewProjectSnapshotItems(response)
+	items := make([]graphExplorerNodeItem, 0, len(projectSnapshots)+1)
 	if metadata := explorerDataFirstMap(response.Response, "metadata"); len(metadata) > 0 {
 		items = append(items, graphExplorerNodeItem{
 			graphRef:    strings.TrimSpace(response.GraphRef),
@@ -1926,9 +1998,8 @@ func explorerOverviewStructureItems(response ArtifactOverviewResponse) []graphEx
 			label:       explorerHumanArtifactLabel(response.ArtifactRef, response.Branch),
 			sourceLabel: "repo",
 		})
-		return items
 	}
-	return explorerOverviewProjectSnapshotItems(response)
+	return append(items, projectSnapshots...)
 }
 
 // explorerOverviewProjectSnapshotItems converts overview project rows into one project snapshot frontier.
@@ -2345,7 +2416,11 @@ func renderExplorerMetadataSummary(response *ArtifactOverviewResponse) string {
 	if costTable := explorerCostSummaryMarkdown(metadata["llm_cost_summary"]); costTable != "" {
 		lines = append(lines, "", costTable)
 	}
-	if table := explorerMapTableMarkdown("Project snapshots", explorerAnyMaps(metadata["project_snapshots"])); table != "" {
+	projectSnapshots := explorerAnyMaps(metadata["project_snapshots"])
+	if len(projectSnapshots) == 0 {
+		projectSnapshots = explorerAnyMaps(metadata["repo_project_snapshots"])
+	}
+	if table := explorerMapTableMarkdown("Project snapshots", projectSnapshots); table != "" {
 		lines = append(lines, "", table)
 	}
 	if table := explorerNodeAdditionalMetadataMarkdown(metadata); table != "" {
@@ -2838,7 +2913,10 @@ func explorerOverviewMetadataProjectSnapshots(response ArtifactOverviewResponse)
 	if len(metadata) == 0 {
 		return nil
 	}
-	return explorerAnyMaps(metadata["project_snapshots"])
+	if rows := explorerAnyMaps(metadata["project_snapshots"]); len(rows) > 0 {
+		return rows
+	}
+	return explorerAnyMaps(metadata["repo_project_snapshots"])
 }
 
 // explorerSnapshotDescriptorLabels maps one snapshot/version number to the richest available display label.

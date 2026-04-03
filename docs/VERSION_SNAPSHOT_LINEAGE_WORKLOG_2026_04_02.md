@@ -48,6 +48,25 @@ Scope:
 - added explicit root escapes for `project snapshots -> repo metadata -> artifacts`
 - removed one remaining raw `github.com/` leak from graph empty-state detail
 - replaced ad hoc prerelease string ordering with canonical semver comparison in tag selection
+- stopped `{` / `}` from mutating stale graph traversal state when the selected row cannot traverse dependencies
+- made graph refresh-in-place recompute dependency edges from the anchored graph root instead of replaying stale `navEdge`
+- narrowed app-level same-screen size invalidation to the chat workspace so explorer/layout churn is reduced without breaking full-screen redraws elsewhere
+- added targeted TUI regression tests for unsupported graph-nav rows, graph refresh edge recomputation, and same-screen invalidation rules
+- changed structural `[` / `]` from graph mode to act on the selected frontier node instead of the anchored graph root
+- changed structural parent re-entry to use real `code.contains` inbound traversal for package/block rows instead of overview reload hacks
+- stopped process-log viewport resize work from rerunning when width and height are unchanged
+- made local structural back restore the previously selected parent row instead of dropping to the first available item after pop
+- added app-level coverage for same-instance process-log -> conversation transitions so explorer sizing stays alive when the workspace remains on the same chat screen instance
+- made graph-mode snapshots capture and restore the real structural context instead of only the list mode plus row key
+- cleared stale graph navigation payload state when graph mode exits and when empty graph frontiers rebuild the list
+- made graph-mode structural `[` / `]` prefer the selected frontier row and fall back to the anchored root only when the frontier is empty
+- switched graph-mode structural parent reloads from overview hacks to explicit inbound `code.contains` traversal for package/block rows
+- captured and restored structural root/context/history/detail offset when entering and leaving graph mode so graph browsing no longer drops the explorer onto unrelated roots
+- changed repo overview structure mode so the root frontier now keeps the repo lineage row and project snapshots together instead of forcing a second synthetic project-snapshot dataset
+- changed structural `[` at the repo root so selecting a project snapshot returns to the repo metadata row locally before leaving overview
+- taught repo metadata/project snapshot rendering to accept both `project_snapshots` and `repo_project_snapshots` payload shapes so the explorer cannot silently drop project snapshots when the raw response uses the stored field name
+- added a stable-process-row fast path so log ticks stop rebuilding the process sidebar when nothing visible actually changed
+- reran `mage checkPkg ./internal/cli/tui` on the current uncommitted diff after the latest graph-root fallback and viewport refresh changes; it still passes
 
 ### Not Done / Still Wrong
 
@@ -58,6 +77,10 @@ Scope:
 - historical overview and graph traversal are improved but not yet fully snapshot-pinned
 - full metadata detail is improved but not yet proven to include every stored field end to end
 - hot-path TUI churn is reduced but not proven gone
+- `{` / `}` dependency traversal still becomes unreliable after some refresh/root transitions
+- explorer root/back behavior still bounces between artifacts and repo overview more often than intended
+- repo metadata is still presented through a synthetic structural-root flow instead of a clean first-class lineage mode
+- package-back from graph mode now exits graph mode cleanly, but the exact intermediate selected lineage root row still depends on the current synthetic repo-metadata/project-root modeling
 
 ## Verification Log
 
@@ -67,16 +90,35 @@ Scope:
 - `mage checkPkg ./internal/ingest/activation`: passed
 - `mage checkPkg ./internal/adapters/storage/dgraph`: passed
 - `mage checkPkg ./internal/cli/tui`: passed
+- `mage checkPkg ./internal/cli/tui`: passed again after landing graph-nav stale-state and same-screen invalidation fixes
+- `mage fix`: passed again after the latest graph-mode structural fallback and process-log churn changes
+- `mage checkPkg ./internal/cli/tui`: passed again after adding app-level same-instance coverage plus graph-mode empty-frontier/backtracking regressions
+- `mage checkPkg ./internal/cli/tui`: passed again after structural-back selection restore and graph-mode selected-frontier reanchor fixes
+- `mage fix`: passed again after graph-state teardown and structural-snapshot restore changes
+- `mage checkPkg ./internal/cli/tui`: passed again after graph-state teardown and structural-snapshot restore changes
+- runtime log pass after the latest TUI fixes: completed; artifacts/overview root transitions and synthetic repo-root behavior are still the main live risks
+- `mage fix`: passed again after repo-root structure frontier cleanup
+- `mage checkPkg ./internal/cli/tui`: passed again after repo-root structure frontier cleanup
+- `mage fix`: passed again after repo-project snapshot payload fallback plus stable process-row fast path
+- `mage checkPkg ./internal/cli/tui`: passed again after repo-project snapshot payload fallback plus stable process-row fast path
+- `mage check`: passed on the current tree
+- `mage integration`: passed on the current tree
+- `mage check`: passed again on the exact final tree after the last root-frontier fallback fix
+- `mage integration`: passed again on the exact final tree after the last root-frontier fallback fix
 - first QA pass completed with concrete follow-up findings; not all follow-ups are resolved yet
-- full `mage check` / `mage integration`: not run yet for the current state
+- broad repo gates are green on the current tree; final live dogfood validation is still pending
 
 ## Current Focus
 
-- finish the remaining live semantic gaps before broad repo gates:
-  - remove remaining `version_*` / snapshot overloading in metadata and read paths
+- broad repo gates are green; the next step is live dogfood validation after DB reset/reingest
+- during live validation, specifically re-check:
+  - repo root/back behavior after ingest/update refresh-in-place
+  - `{` / `}` stability after lineage-root transitions
+  - remaining process-log churn while ingest logs are open
+- after live validation, the remaining architectural work is still:
+  - remove the remaining `version_*` / snapshot overloading in metadata and read paths
   - make repo metadata/project lineage a first-class modeled path, not a partially synthetic explorer special case
   - harden explorer root/back/snapshot pinning behavior and remaining lag hot paths
-- complete QA review passes against the current code and update this file with findings before broad repo gates
 
 ## Review Findings To Carry Forward
 
@@ -132,6 +174,116 @@ Scope:
   - commit-lineage start is still represented as `version_timestamp` instead of an explicit `commit_timestamp_start`
   - activation/enrichment task DTO naming still carries snapshot semantics under `VersionStart`
 
+### Review 5: Live Runtime Log Pass After Reingest
+
+- live Hylla MCP data confirms repo metadata -> project snapshot lineage edges exist and round-trip for `laslig` and `autent`
+- `laslig` repo metadata contains two project snapshots ordered by commit timestamp:
+  - `v0.2.4`: `snapshot_start=2`, `version_start=8408832`
+  - `v0.2.3`: `snapshot_start=1`, `version_start=8404736`
+- explorer auto-refresh after ingest/update is firing, but the root/back flow still bounces between `artifacts` and `overview` in some sessions
+- `{` / `}` can still leave stale graph state behind:
+  - unsupported rows mutate graph direction without issuing a valid traversal
+  - refresh-in-place can reissue graph traversal from stale `navEdge` state instead of recomputing from the anchored root
+- repo metadata is still the only root-row item in overview mode; project snapshots only appear after explicit `]`
+- repeated `ensure-viewport` logs show the explorer body oscillating between heights `44` and `51` on the same session, which points to remaining local layout churn in addition to backend latency
+- the remaining churn likely includes app-level same-screen resize passes, not just DB or MCP work
+
+### Review 6: Post-Reingest TUI Follow-Up
+
+- package-scoped TUI verification is still green after the latest graph/root fixes, but the remaining live risk is structural re-entry after graph browsing rather than the dependency query itself
+- the prior graph-mode implementation still used the anchored graph root for structural `[` / `]` transitions in some paths; this explains the user-visible “works sometimes” behavior after selecting a frontier node
+- the prior graph-mode parent restore also still used overview reload hacks for package/block parents, which was weaker than a real `code.contains` inbound query and lost the actual parent chain
+- process-log churn in live logs still included repeated same-size viewport resizes while ingest logs were open; that is local UI work, not DB latency
+
+### Review 6: Live Runtime Log Pass After Latest TUI Fixes
+
+- focused TUI package verification is green on the current diff, but runtime logs still show a few live behavior gaps that are not fully covered by the current tests
+- graph mode is materially better on package/block nodes:
+  - live logs show inbound graph traversal on `laslig/examples/all/runArgs` returning a non-empty frontier and loading `node.full` correctly for the selected frontier row
+- graph/root transitions are still brittle in some sessions:
+  - after leaving graph mode, the explorer can bounce `artifacts -> overview -> artifacts -> overview` instead of settling cleanly on the intended structural root
+  - repo overview still lands on a single repo-lineage row by default, so project snapshots remain hidden behind explicit `]`
+- the remaining `{` / `}` risk is now mostly stale anchored-root behavior across root transitions rather than generic graph-nav failure:
+  - unsupported roots must not poison the next traversal direction/edge
+  - refresh-in-place must keep recomputing dependency edges from the live anchored root or selected frontier row
+- remaining local churn is still visible in the logs:
+  - repeated `tui process log viewport resized` entries continue while the process logs view is active
+  - app-level repaint coverage still needs to prove same-instance workspace transitions preserve chat/explorer sizing without starving redraws elsewhere
+
+### Review 7: Focused Explorer Hot-Path Follow-Up
+
+- fixed since review 6:
+  - structural `[` / `]` in graph mode now prefer the selected frontier row and only fall back to the anchored root when the frontier is empty
+  - structural back from graph-selected package/block nodes now rebuilds the intended parent frontier instead of replaying stale graph-root state
+  - process-log sync no longer resizes the viewport on every tick when the log pane dimensions are unchanged
+  - the TUI tests now cover one real same-instance `App.Update(...)` workspace transition, graph refresh fallback from unsupported roots, and graph backtracking from empty frontiers
+- still open after review 7:
+  - repo metadata is still too synthetic in the explorer and still needs a cleaner first-class lineage presentation
+  - root/back behavior still needs one more fresh runtime log pass after reingest to prove the `artifacts <-> overview` bounce is actually gone
+  - broader repo gates (`mage check`, `mage integration`) and final QA passes are still outstanding
+
+### Review 8: Graph-State Cleanup QA
+
+- fixed since review 7:
+  - empty graph frontiers now reset the list selection instead of keeping a stale cursor index
+  - graph-mode teardown now drops stale navigation payload state when leaving graph mode
+  - the pre-graph snapshot now restores the structural root, context, history, lineage snapshot, and detail offset instead of only the list mode plus selection key
+- still open after review 8:
+  - repo metadata is still presented as a synthetic structural root row instead of a first-class lineage mode
+  - root/back still needs one more live validation pass after reingest to prove the artifacts/overview bounce is gone
+  - the broad repo gates and final live dogfood pass are still pending
+
+### Review 9: Latest Runtime Log Pass Before Broad Gates
+
+- the latest focused runtime log read still shows the explorer root path bouncing between `Loading artifacts...` and `Loading artifact overview...` in sessions that pass through the synthetic repo-metadata root
+- the remaining `{` / `}` reliability risk now looks concentrated in root-transition and re-anchor behavior, not generic dependency-query failure on normal package/block rows
+- process-log resize spam is still visible while ingest logs are open; some of it is expected because the log body is still growing, but the explorer fixes must continue to avoid letting hidden log work perturb explorer layout
+- the next broad gates must run on the tree that includes:
+  - graph-state teardown clearing stale navigation payloads
+  - empty-frontier cursor reset
+  - selected-frontier structural re-entry
+  - structural parent reload via inbound `code.contains`
+
+### Review 10: Final Pre-Gate Runtime Log Read
+
+- live logs still show one remaining synthetic-root weakness:
+  - refresh and root transitions can still alternate `Loading artifacts...` and `Loading artifact overview...` while the explorer is sitting on the repo-metadata root path
+- the current runtime evidence points to the repo-metadata/project-snapshot root flow, not package/block dependency queries, as the main remaining `{` / `}` reliability risk
+- normal package/block dependency traversals are materially healthier now:
+  - recent logs show non-empty dependency frontiers and successful `node.full` loads for selected frontier rows
+- process-log churn is still measurable while ingest logs are active:
+  - repeated `tui process log viewport resized` lines continue in the live log
+  - some resize work is legitimate because the log body is growing, but the chat/process tick path still needs one more guard so it does not perturb explorer responsiveness more than necessary
+- before broad repo gates, the next implementation pass must:
+  - harden the repo-metadata/root refresh path so refresh-in-place cannot bounce between artifacts and overview
+  - keep graph-mode structural re-entry stable when the current root is repo metadata or one project snapshot row
+  - trim any remaining process/log tick work that does not change visible dimensions or visible process selection
+
+### Review 11: Repo-Root Frontier Cleanup
+
+- landed after review 10:
+  - repo overview structure mode now renders the repo lineage row and project snapshots in one frontier
+  - structural `]` on the repo row now advances selection into the first project snapshot locally instead of swapping datasets
+  - structural `[` on a root project snapshot now restores the repo metadata row locally before leaving overview
+- still open after review 11:
+  - live runtime validation still needs to confirm the artifacts/overview bounce is actually gone after reingest
+  - the remaining process-log tick churn still needs one more live check after the next broad gates
+
+### Review 12: Broad Gate Verification
+
+- `mage check` passed on the current tree
+- `mage integration` passed on the current tree
+- the remaining acceptance risk is now live runtime behavior after DB reset/reingest, not deterministic or live Mage coverage
+
+### Review 13: Final QA After Broad Gates
+
+- one final reviewer confirmed the worklog is still honest that the broader semver/snapshot/commit migration is incomplete even though the current TUI/runtime slice is green
+- one final reviewer found a real gap in the latest repo-root fix:
+  - root-level `[` restore originally only handled `project` rows
+  - overview can still fall back to `metadata + package` or `metadata + block`
+  - that gap is now fixed and covered with a dedicated regression test
+- the remaining acceptance risk is still live runtime behavior after DB reset/reingest, not the current deterministic or live Mage gates
+
 ## Implementation Checklist
 
 ### Data Model And Storage
@@ -170,6 +322,8 @@ Scope:
 - [ ] strip `github.com/` and namespace prefixes from all user-facing labels
 - [ ] preserve selection, history, and scroll on ingest/update refresh
 - [ ] keep full node detail visible by default instead of dropping to placeholder summaries
+- [ ] make `{` / `}` stable across refreshes, root transitions, and unsupported row types
+- [ ] stop same-screen layout updates from forcing unnecessary explorer resize churn
 
 ### Performance And Regression Protection
 

@@ -4,6 +4,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -647,7 +648,9 @@ type explorerResponseMsg struct {
 	StructureDirection string
 	// StructureContext records the source row that triggered the structural browse request.
 	StructureContext graphExplorerNodeItem
-	Err              error
+	// StructurePreserveHistory keeps structural up-transitions from fabricating a down-browse history stack.
+	StructurePreserveHistory bool
+	Err                      error
 }
 
 // newChatScreen constructs the chat view.
@@ -1022,9 +1025,25 @@ func currentExplorerGraphTarget(session *chatSession) (graphExplorerNodeItem, bo
 		return graphExplorerNodeItem{}, false
 	}
 	if item, ok := session.Explorer.graphRootNode(); ok {
-		return item, true
+		if explorerGraphEdgeForNode(item) != "" {
+			return item, true
+		}
 	}
 	return session.Explorer.selectedNode()
+}
+
+// currentExplorerGraphStructuralTarget prefers the selected graph frontier row for structural transitions and falls back to the anchored root.
+func currentExplorerGraphStructuralTarget(session *chatSession) (graphExplorerNodeItem, bool) {
+	if session == nil || session.Explorer == nil {
+		return graphExplorerNodeItem{}, false
+	}
+	if item, ok := session.Explorer.selectedNode(); ok {
+		return item, true
+	}
+	if item, ok := session.Explorer.graphRootNode(); ok {
+		return item, true
+	}
+	return graphExplorerNodeItem{}, false
 }
 
 // explorerGraphEdgeForNode chooses the default dependency edge for one node type.
@@ -1062,6 +1081,35 @@ func explorerStructuralParentSelectionKey(item graphExplorerNodeItem) (string, b
 		parent.snapshotStart = 0
 	}
 	return parent.cacheKey(), true
+}
+
+// requestExplorerStructuralParent reloads the closest structural parent frontier for one node.
+func (c *chatScreen) requestExplorerStructuralParent(session *chatSession, item graphExplorerNodeItem) tea.Cmd {
+	if c == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	nodeType := strings.TrimSpace(defaultExplorerValue(item.nodeType, item.blockKind))
+	switch nodeType {
+	case explorerNodeTypeRepo:
+		return c.requestExplorerArtifacts(session)
+	case "project":
+		session.Explorer.setPreferredSelectionKey(explorerNodeCacheKey(
+			strings.TrimSpace(item.graphRef),
+			strings.TrimSpace(item.artifactRef),
+			strings.TrimSpace(item.branch),
+			strings.TrimSpace(item.artifactRef),
+			0,
+		))
+		session.Explorer.lineageSnapshot = item.snapshotStart
+		return c.requestExplorerOverview(session, explorerArtifactFromNode(item))
+	default:
+		parentSelectionKey, ok := explorerStructuralParentSelectionKey(item)
+		if !ok {
+			return nil
+		}
+		session.Explorer.setPreferredSelectionKey(parentSelectionKey)
+		return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "inbound", true))
+	}
 }
 
 // maybeRequestSelectedExplorerNodeDetail loads full detail for the currently selected explorer node when needed.
@@ -1242,15 +1290,19 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 			return nil, session.Explorer.descendRepoRoot()
 		}
 		if session.Explorer.inGraphMode() {
+			item, ok = currentExplorerGraphStructuralTarget(session)
+			if !ok {
+				return nil, false
+			}
 			if explorerStructuralChildNodeType(item) == "" {
 				return nil, false
 			}
-			return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "outbound")), true
+			return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "outbound", false)), true
 		}
 		if explorerStructuralChildNodeType(item) == "" {
 			return nil, false
 		}
-		return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "outbound")), true
+		return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "outbound", false)), true
 	case "[":
 		if c.focus == chatFocusInput && strings.TrimSpace(c.textarea.Value()) != "" {
 			return nil, false
@@ -1259,31 +1311,33 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 			return nil, false
 		}
 		if session.Explorer.inGraphMode() {
-			item, ok := session.Explorer.selectedNode()
+			item, ok := currentExplorerGraphStructuralTarget(session)
 			if !ok {
 				return nil, false
 			}
-			parentSelectionKey, ok := explorerStructuralParentSelectionKey(item)
-			if !ok {
-				return nil, false
+			if cmd := c.requestExplorerStructuralParent(session, item); cmd != nil {
+				return cmd, true
 			}
-			session.Explorer.setPreferredSelectionKey(parentSelectionKey)
-			parentIsRepoRoot := parentSelectionKey == explorerNodeCacheKey(
-				strings.TrimSpace(item.graphRef),
-				strings.TrimSpace(item.artifactRef),
-				strings.TrimSpace(item.branch),
-				strings.TrimSpace(item.artifactRef),
-				0,
-			)
-			if session.Explorer.overview != nil && !parentIsRepoRoot {
-				session.Explorer.refreshDescendRepoRoot = true
-			}
-			return tea.Batch(c.spinner.Tick, c.requestExplorerOverview(session, explorerArtifactFromNode(item))), true
+			return nil, false
 		}
 		if session.Explorer.listMode == graphExplorerListStructure {
 			if session.Explorer.stepBackListMode() {
 				c.setFocus(chatFocusExplorerList)
 				return nil, true
+			}
+			if item, ok := session.Explorer.selectedNode(); ok && !session.Explorer.metadataRowSelected(item) {
+				metadataSelectionKey := explorerNodeCacheKey(
+					strings.TrimSpace(item.graphRef),
+					strings.TrimSpace(item.artifactRef),
+					strings.TrimSpace(item.branch),
+					strings.TrimSpace(item.artifactRef),
+					0,
+				)
+				if session.Explorer.restoreSelection(metadataSelectionKey) {
+					session.Explorer.refreshDetailFromSelection()
+					c.setFocus(chatFocusExplorerList)
+					return nil, true
+				}
 			}
 			if item, ok := session.Explorer.selectedNode(); ok && session.Explorer.metadataRowSelected(item) {
 				return c.requestExplorerArtifacts(session), true
@@ -1310,14 +1364,14 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		if !ok {
 			return nil, false
 		}
+		edge := explorerGraphEdgeForNode(item)
+		if edge == "" {
+			return nil, false
+		}
 		if msg.String() == "{" {
 			session.Explorer.navDirection = "inbound"
 		} else {
 			session.Explorer.navDirection = "outbound"
-		}
-		edge := explorerGraphEdgeForNode(item)
-		if edge == "" {
-			return nil, false
 		}
 		session.Explorer.navEdge = edge
 		return tea.Batch(c.spinner.Tick, c.requestExplorerNav(session, item)), true
@@ -2029,6 +2083,10 @@ func (c *chatScreen) syncProcessList() {
 	if len(items) == 0 {
 		items = append(items, processListItem{title: "No running jobs", kind: "none", id: ""})
 	}
+	if processListMatchesItems(c.procList.Items(), items) {
+		c.syncActiveProcessFromList()
+		return
+	}
 	c.procList.SetItems(items)
 	selected := false
 	if preserveKind != "" && preserveID != "" {
@@ -2049,6 +2107,61 @@ func (c *chatScreen) syncProcessList() {
 		c.procList.Select(0)
 	}
 	c.syncActiveProcessFromList()
+}
+
+// processListMatchesItems reports whether the current process rows already match one rebuilt process dataset.
+func processListMatchesItems(current []list.Item, next []list.Item) bool {
+	if len(current) != len(next) {
+		return false
+	}
+	for index := range current {
+		currentItem, ok := current[index].(processListItem)
+		if !ok {
+			return false
+		}
+		nextItem, ok := next[index].(processListItem)
+		if !ok {
+			return false
+		}
+		if !sameProcessListItem(currentItem, nextItem) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameProcessListItem reports whether two process sidebar rows are equivalent for list-refresh purposes.
+func sameProcessListItem(left processListItem, right processListItem) bool {
+	return strings.TrimSpace(left.kind) == strings.TrimSpace(right.kind) &&
+		strings.TrimSpace(left.id) == strings.TrimSpace(right.id) &&
+		strings.TrimSpace(left.title) == strings.TrimSpace(right.title) &&
+		strings.TrimSpace(left.status) == strings.TrimSpace(right.status) &&
+		strings.TrimSpace(left.logFilePath) == strings.TrimSpace(right.logFilePath) &&
+		sameProcessLogBuffer(left.logs, right.logs)
+}
+
+// sameProcessLogBuffer reports whether two process-log buffers refer to the same underlying live stream.
+func sameProcessLogBuffer(left LogBuffer, right LogBuffer) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	leftValue := reflect.ValueOf(left)
+	rightValue := reflect.ValueOf(right)
+	if !leftValue.IsValid() || !rightValue.IsValid() {
+		return !leftValue.IsValid() && !rightValue.IsValid()
+	}
+	if leftValue.Type() != rightValue.Type() {
+		return false
+	}
+	if leftValue.Type().Comparable() {
+		return left == right
+	}
+	switch leftValue.Kind() {
+	case reflect.Ptr, reflect.UnsafePointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return leftValue.Pointer() == rightValue.Pointer()
+	default:
+		return false
+	}
 }
 
 // syncActiveFromList updates the active chat based on the list selection.
@@ -2089,7 +2202,9 @@ func (c *chatScreen) syncActiveProcessFromList() {
 	c.activeProcessLogs = item.logs
 	if c.width > 0 && c.height > 0 && c.view == workspaceViewProcessLogs {
 		c.resizeLogsFilterInput()
-		c.resizeLogViewport()
+		if c.logView.Width != c.chatInnerWidth() || c.logView.Height != c.processLogBodyHeight() {
+			c.resizeLogViewport()
+		}
 	}
 	if selectionChanged && c.activeProcessLogs != nil {
 		// Reload from the selected process snapshot immediately; the new buffer may
@@ -2103,6 +2218,19 @@ func (c *chatScreen) syncActiveProcessFromList() {
 	if c.view == workspaceViewProcessLogs {
 		c.refreshActiveProcess()
 	}
+}
+
+// processLogBodyHeight returns the current process-log viewport body height for the active workspace size.
+func (c *chatScreen) processLogBodyHeight() int {
+	if c == nil {
+		return 3
+	}
+	_, frameHeight := chatPaneFrameSize()
+	height := c.chatBodyInnerHeight() - frameHeight
+	if height < 3 {
+		height = 3
+	}
+	return height
 }
 
 // syncListSelection aligns the list cursor with the active chat session.
@@ -2198,11 +2326,12 @@ func (c *chatScreen) resizeLogViewport() {
 		return
 	}
 	atBottom := c.logView.AtBottom()
-	_, frameHeight := chatPaneFrameSize()
 	width := c.chatInnerWidth()
-	height := c.chatBodyInnerHeight() - frameHeight
-	if height < 3 {
-		height = 3
+	height := c.processLogBodyHeight()
+	if c.logView.Width == width && c.logView.Height == height {
+		c.logView.MouseWheelEnabled = true
+		c.logView.MouseWheelDelta = 3
+		return
 	}
 	c.logView.Width = width
 	c.logView.Height = height
@@ -3224,6 +3353,7 @@ func (c *chatScreen) activateConversation() {
 	c.logsFilterActive = false
 	c.logsFilterInput.Blur()
 	c.syncComposerForActiveSession()
+	c.ensureViewport()
 	if c.focus == chatFocusInput {
 		c.textarea.Focus()
 	}
@@ -4485,7 +4615,12 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 			return cmd
 		}
 	case explorerResponseStructure:
-		session.Explorer.setStructureNavigation(msg.Structure, msg.StructureDirection, msg.StructureContext, isRefreshResponse)
+		session.Explorer.setStructureNavigation(
+			msg.Structure,
+			msg.StructureDirection,
+			msg.StructureContext,
+			msg.StructurePreserveHistory || isRefreshResponse,
+		)
 		if !isRefreshResponse {
 			c.setFocus(chatFocusExplorerList)
 		}
@@ -4543,7 +4678,7 @@ func (c *chatScreen) requestExplorerRefresh(session *chatSession) tea.Cmd {
 				cmd = c.requestExplorerOverview(session, explorer.structureRoot)
 				break
 			}
-			cmd = c.requestExplorerStructureNav(session, *explorer.structureContext, "outbound")
+			cmd = c.requestExplorerStructureNav(session, *explorer.structureContext, "outbound", false)
 			break
 		}
 		cmd = c.requestExplorerOverview(session, explorer.structureRoot)
@@ -4567,14 +4702,17 @@ func (c *chatScreen) requestExplorerRefresh(session *chatSession) tea.Cmd {
 		session.ExplorerRefreshInPlace = false
 		return nil
 	case graphExplorerListNavigation:
-		root, ok := explorer.graphRootNode()
-		if !ok {
-			root, ok = explorer.selectedNode()
-		}
+		root, ok := currentExplorerGraphTarget(session)
 		if !ok {
 			session.ExplorerRefreshInPlace = false
 			return nil
 		}
+		edge := explorerGraphEdgeForNode(root)
+		if edge == "" {
+			session.ExplorerRefreshInPlace = false
+			return nil
+		}
+		explorer.navEdge = edge
 		cmd = c.requestExplorerNav(session, root)
 	default:
 		session.ExplorerRefreshInPlace = false
@@ -4770,7 +4908,7 @@ func (c *chatScreen) requestExplorerNav(session *chatSession, item graphExplorer
 }
 
 // requestExplorerStructureNav traverses structural containment edges from the selected node.
-func (c *chatScreen) requestExplorerStructureNav(session *chatSession, item graphExplorerNodeItem, direction string) tea.Cmd {
+func (c *chatScreen) requestExplorerStructureNav(session *chatSession, item graphExplorerNodeItem, direction string, preserveHistory bool) tea.Cmd {
 	if c == nil || c.service == nil || session == nil || session.Explorer == nil {
 		return nil
 	}
@@ -4797,13 +4935,14 @@ func (c *chatScreen) requestExplorerStructureNav(session *chatSession, item grap
 	return func() tea.Msg {
 		response, err := c.service.GraphNav(context.Background(), req)
 		return explorerResponseMsg{
-			SessionID:          session.ID,
-			RequestID:          requestID,
-			Kind:               explorerResponseStructure,
-			Structure:          response,
-			StructureDirection: req.Direction,
-			StructureContext:   item,
-			Err:                err,
+			SessionID:                session.ID,
+			RequestID:                requestID,
+			Kind:                     explorerResponseStructure,
+			Structure:                response,
+			StructureDirection:       req.Direction,
+			StructureContext:         item,
+			StructurePreserveHistory: preserveHistory,
+			Err:                      err,
 		}
 	}
 }

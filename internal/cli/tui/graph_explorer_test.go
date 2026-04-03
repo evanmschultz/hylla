@@ -434,6 +434,119 @@ func TestChatScreen_RequestExplorerRefresh_StructureDoesNotGrowHistory(t *testin
 	}
 }
 
+// TestChatScreen_HandleExplorerKey_StructureRootBackSelectsRepoMetadata verifies "[" returns from a root project snapshot row to the repo metadata row before leaving overview.
+func TestChatScreen_HandleExplorerKey_StructureRootBackSelectsRepoMetadata(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	store := newChatStore()
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	overview := ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"metadata": []map[string]any{{
+					"artifact_ref": "github.com/acme/project",
+					"project_snapshots": []map[string]any{
+						{
+							"id":                 "project:github.com/acme/project",
+							"artifact_ref":       "github.com/acme/project",
+							"branch":             "main",
+							"snapshot_start":     2,
+							"version_semver_str": "v1.2.0",
+						},
+					},
+				}},
+			},
+		}),
+	}
+	explorer.setOverview(overview)
+	if !explorer.descendRepoRoot() {
+		t.Fatalf("expected repo descend to select first project snapshot")
+	}
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	cmd, handled := screen.handleExplorerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'['}})
+	if !handled {
+		t.Fatalf("expected [ to be handled at the root project snapshot row")
+	}
+	if cmd != nil {
+		t.Fatalf("expected local selection restore, got async command")
+	}
+	item, ok := store.activeSession().Explorer.selectedNode()
+	if !ok {
+		t.Fatalf("expected selected node after root back")
+	}
+	if item.nodeType != explorerNodeTypeRepo {
+		t.Fatalf("selected node type = %q, want repo metadata row", item.nodeType)
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_StructureRootBackSelectsRepoMetadata_FromPackageFallback verifies root-level "[" still restores the repo metadata row when overview falls back directly to packages.
+func TestChatScreen_HandleExplorerKey_StructureRootBackSelectsRepoMetadata_FromPackageFallback(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	store := newChatStore()
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"metadata": []map[string]any{{
+					"artifact_ref": "github.com/acme/project",
+				}},
+				"packages": []map[string]any{{
+					"id": "github.com/acme/project/pkg/service",
+				}},
+			},
+		}),
+	})
+	explorer.list.Select(1)
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	cmd, handled := screen.handleExplorerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'['}})
+	if !handled {
+		t.Fatalf("expected [ to be handled at the root package fallback row")
+	}
+	if cmd != nil {
+		t.Fatalf("expected local selection restore, got async command")
+	}
+	item, ok := store.activeSession().Explorer.selectedNode()
+	if !ok {
+		t.Fatalf("expected selected node after root back")
+	}
+	if item.nodeType != explorerNodeTypeRepo {
+		t.Fatalf("selected node type = %q, want repo metadata row", item.nodeType)
+	}
+}
+
 // TestChatScreen_PollInspectCompletionForExplorerRefresh_DetectsTerminalTransition verifies completed ingest runs trigger one explorer refresh edge.
 func TestChatScreen_PollInspectCompletionForExplorerRefresh_DetectsTerminalTransition(t *testing.T) {
 	t.Parallel()
@@ -1026,7 +1139,10 @@ func TestChatScreen_HandleExplorerKey_StructureUpNoOpAtRoot(t *testing.T) {
 	screen.SetSize(100, 30)
 	screen.setFocus(chatFocusExplorerList)
 
-	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
+	cmd, handled := screen.handleExplorerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
+	if handled {
+		t.Fatalf("expected structural root back to be ignored")
+	}
 	if cmd != nil {
 		t.Fatalf("expected no async command at structural root")
 	}
@@ -1035,6 +1151,69 @@ func TestChatScreen_HandleExplorerKey_StructureUpNoOpAtRoot(t *testing.T) {
 	}
 	if len(explorer.structureHistory) != 0 {
 		t.Fatalf("structureHistory = %d, want 0", len(explorer.structureHistory))
+	}
+}
+
+// TestGraphExplorerState_PopStructureLevelRestoresParentSelection verifies local structural back restores the previously selected parent row.
+func TestGraphExplorerState_PopStructureLevelRestoresParentSelection(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 30)
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"projects": []map[string]any{{
+					"id":             "project:github.com/acme/project",
+					"artifact_ref":   "github.com/acme/project",
+					"branch":         "main",
+					"block_kind":     "project",
+					"snapshot_start": 2,
+				}},
+			},
+		}),
+	})
+	project, ok := explorer.selectedNode()
+	if !ok {
+		t.Fatalf("expected selected project row")
+	}
+	explorer.setStructureNavigation(GraphNavResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		NodeID:      project.id,
+		Results: []GraphNavItem{
+			{ID: "github.com/acme/project/app", ArtifactRef: "github.com/acme/project@main", Branch: "main", BlockKind: "package"},
+			{ID: "github.com/acme/project/store", ArtifactRef: "github.com/acme/project@main", Branch: "main", BlockKind: "package"},
+		},
+	}, "outbound", project, false)
+	explorer.list.Select(1)
+	selectedPackage, ok := explorer.selectedNode()
+	if !ok {
+		t.Fatalf("expected selected package row")
+	}
+	explorer.setStructureNavigation(GraphNavResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		NodeID:      selectedPackage.id,
+		Results: []GraphNavItem{{
+			ID:          "github.com/acme/project/store/ClientStore",
+			ArtifactRef: "github.com/acme/project@main",
+			Branch:      "main",
+			BlockKind:   "struct",
+		}},
+	}, "outbound", selectedPackage, false)
+
+	if !explorer.popStructureLevel() {
+		t.Fatalf("expected structural pop to succeed")
+	}
+	item, ok := explorer.selectedNode()
+	if !ok || item.id != selectedPackage.id {
+		t.Fatalf("selected node after pop = %#v, want previously selected parent package", item)
 	}
 }
 
@@ -1206,6 +1385,725 @@ func TestGraphExplorerEnterGraphNavigation_EmptyFrontierFiltersRoot(t *testing.T
 	}
 }
 
+// TestChatScreen_HandleExplorerKey_GraphTraverseUnsupportedNodePreservesState verifies unsupported rows do not mutate graph traversal state.
+func TestChatScreen_HandleExplorerKey_GraphTraverseUnsupportedNodePreservesState(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 30)
+	explorer.navDirection = "inbound"
+	explorer.navEdge = "code.depends_on"
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"projects": []map[string]any{{
+					"id":                 "project:github.com/acme/project",
+					"artifact_ref":       "github.com/acme/project",
+					"branch":             "main",
+					"version_start":      2,
+					"snapshot_start":     1,
+					"version_semver_str": "v0.2.0",
+				}},
+			},
+		}),
+	})
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("}")})
+	if cmd != nil {
+		t.Fatalf("expected no graph traversal command for project row")
+	}
+	if explorer.navDirection != "inbound" {
+		t.Fatalf("navDirection = %q, want unchanged inbound", explorer.navDirection)
+	}
+	if explorer.navEdge != "code.depends_on" {
+		t.Fatalf("navEdge = %q, want unchanged code.depends_on", explorer.navEdge)
+	}
+	if explorer.inGraphMode() {
+		t.Fatalf("expected unsupported project row to stay out of graph mode")
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_GraphUpUsesSelectedFrontier verifies "[" exits graph mode relative to the selected frontier node, not the anchored root.
+func TestChatScreen_HandleExplorerKey_GraphUpUsesSelectedFrontier(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	var captured GraphNavRequest
+	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
+		captured = req
+		return GraphNavResponse{
+			GraphRef:    firstGraphRef(req.Scope.GraphRefs),
+			ArtifactRef: req.Scope.ArtifactRef,
+			Branch:      req.Scope.Branch,
+			NodeID:      req.NodeID,
+			Edge:        req.Edge,
+			Direction:   req.Direction,
+			Results: []GraphNavItem{{
+				ID:          "github.com/acme/project/app",
+				ArtifactRef: "github.com/acme/project@main",
+				Branch:      "main",
+				BlockKind:   "package",
+			}},
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 30)
+	root := graphExplorerNodeItem{
+		graphRef:      "local",
+		id:            "github.com/acme/project/app",
+		artifactRef:   "github.com/acme/project",
+		branch:        "main",
+		nodeType:      "package",
+		label:         "app",
+		snapshotStart: 2,
+		parentID:      "project:github.com/acme/project",
+	}
+	child := graphExplorerNodeItem{
+		graphRef:      "local",
+		id:            "github.com/acme/project/app/SessionFilter",
+		artifactRef:   "github.com/acme/project",
+		branch:        "main",
+		nodeType:      "block",
+		label:         "SessionFilter",
+		snapshotStart: 2,
+		parentID:      "github.com/acme/project/app",
+	}
+	explorer.enterGraphNavigation(GraphNavResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         root.id,
+		Edge:           "code.depends_on_package",
+		Direction:      "outbound",
+		TraversalScope: "artifact",
+		Results: []GraphNavItem{{
+			ID:          child.id,
+			ArtifactRef: child.artifactRef,
+			Branch:      child.branch,
+			BlockKind:   "func",
+			FilePath:    "app/session_filter.go",
+			ParentID:    child.parentID,
+		}},
+	}, root)
+	explorer.rebuildList()
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
+	if cmd == nil {
+		t.Fatalf("expected structural parent command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if captured.NodeID != child.id {
+		t.Fatalf("graph traversal node = %q, want selected frontier block", captured.NodeID)
+	}
+	if captured.Direction != "inbound" {
+		t.Fatalf("graph traversal direction = %q, want inbound", captured.Direction)
+	}
+	if captured.Edge != "code.contains" {
+		t.Fatalf("graph traversal edge = %q, want code.contains", captured.Edge)
+	}
+}
+
+// TestChatScreen_RequestExplorerRefresh_GraphModeRecomputesEdge verifies graph refresh uses the anchored root semantics instead of stale nav state.
+func TestChatScreen_RequestExplorerRefresh_GraphModeRecomputesEdge(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	var captured GraphNavRequest
+	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
+		captured = req
+		return GraphNavResponse{
+			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
+			ArtifactRef:    req.Scope.ArtifactRef,
+			Branch:         req.Scope.Branch,
+			NodeID:         req.NodeID,
+			Edge:           req.Edge,
+			Direction:      req.Direction,
+			TraversalScope: req.TraversalScope,
+			Depth:          req.Depth,
+			Results: []GraphNavItem{{
+				ID:          req.NodeID,
+				ArtifactRef: req.Scope.ArtifactRef,
+				Branch:      req.Scope.Branch,
+				FilePath:    "app/root.go",
+				BlockKind:   "package",
+			}},
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 24)
+	root := graphExplorerNodeItem{
+		graphRef:         "local",
+		id:               "github.com/acme/project/app",
+		artifactRef:      "github.com/acme/project",
+		branch:           "main",
+		nodeType:         "package",
+		label:            "app",
+		snapshotStart:    3,
+		versionSemverStr: "v0.3.0",
+	}
+	explorer.listMode = graphExplorerListStructure
+	explorer.structureRoot = ArtifactListItem{GraphRef: "local", ArtifactRef: "github.com/acme/project", Branch: "main"}
+	explorer.structureItems = []graphExplorerNodeItem{root}
+	explorer.rebuildList()
+	explorer.enterGraphNavigation(GraphNavResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         root.id,
+		Edge:           "code.depends_on_package",
+		Direction:      "outbound",
+		TraversalScope: "artifact",
+		Depth:          2,
+		Limit:          5,
+		Results: []GraphNavItem{{
+			ID:          root.id,
+			ArtifactRef: "github.com/acme/project",
+			Branch:      "main",
+			FilePath:    "app/root.go",
+			BlockKind:   "package",
+		}},
+	}, root)
+	explorer.navEdge = "code.calls"
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+
+	cmd := screen.requestExplorerRefresh(store.activeSession())
+	if cmd == nil {
+		t.Fatalf("expected graph refresh command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if captured.Edge != "code.depends_on_package" {
+		t.Fatalf("refresh graph edge = %q, want recomputed package dependency edge", captured.Edge)
+	}
+	if captured.Snapshot != 3 {
+		t.Fatalf("refresh graph snapshot = %d, want 3", captured.Snapshot)
+	}
+}
+
+// TestChatScreen_RequestExplorerRefresh_GraphModeFallsBackFromUnsupportedRoot verifies refresh-in-place does not strand graph mode on stale unsupported roots.
+func TestChatScreen_RequestExplorerRefresh_GraphModeFallsBackFromUnsupportedRoot(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	var captured GraphNavRequest
+	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
+		captured = req
+		return GraphNavResponse{
+			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
+			ArtifactRef:    req.Scope.ArtifactRef,
+			Branch:         req.Scope.Branch,
+			NodeID:         req.NodeID,
+			Edge:           req.Edge,
+			Direction:      req.Direction,
+			TraversalScope: req.TraversalScope,
+			Depth:          req.Depth,
+			Results: []GraphNavItem{{
+				ID:          req.NodeID,
+				ArtifactRef: req.Scope.ArtifactRef,
+				Branch:      req.Scope.Branch,
+				FilePath:    "app/root.go",
+				BlockKind:   "package",
+			}},
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 24)
+	root := graphExplorerNodeItem{
+		graphRef:      "local",
+		id:            "project:github.com/acme/project",
+		artifactRef:   "github.com/acme/project",
+		branch:        "main",
+		nodeType:      "project",
+		label:         "v0.2.0",
+		snapshotStart: 2,
+	}
+	child := graphExplorerNodeItem{
+		graphRef:      "local",
+		id:            "github.com/acme/project/app",
+		artifactRef:   "github.com/acme/project",
+		branch:        "main",
+		nodeType:      "package",
+		label:         "app",
+		snapshotStart: 2,
+	}
+	explorer.enterGraphNavigation(GraphNavResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         root.id,
+		Edge:           "code.depends_on",
+		Direction:      "outbound",
+		TraversalScope: "artifact",
+		Depth:          2,
+		Limit:          5,
+		Results: []GraphNavItem{{
+			ID:          child.id,
+			ArtifactRef: child.artifactRef,
+			Branch:      child.branch,
+			BlockKind:   "package",
+			FilePath:    "app/root.go",
+		}},
+	}, root)
+	explorer.rebuildList()
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+
+	cmd := screen.requestExplorerRefresh(store.activeSession())
+	if cmd == nil {
+		t.Fatalf("expected graph refresh command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if captured.NodeID != child.id {
+		t.Fatalf("refresh graph node = %q, want selected frontier child", captured.NodeID)
+	}
+	if captured.Edge != "code.depends_on_package" {
+		t.Fatalf("refresh graph edge = %q, want package dependency edge", captured.Edge)
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_GraphTraverseFallsBackFromUnsupportedRoot verifies stale unsupported graph roots do not strand dependency traversal.
+func TestChatScreen_HandleExplorerKey_GraphTraverseFallsBackFromUnsupportedRoot(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	var captured GraphNavRequest
+	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
+		captured = req
+		return GraphNavResponse{
+			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
+			ArtifactRef:    req.Scope.ArtifactRef,
+			Branch:         req.Scope.Branch,
+			NodeID:         req.NodeID,
+			Edge:           req.Edge,
+			Direction:      req.Direction,
+			TraversalScope: req.TraversalScope,
+			Depth:          req.Depth,
+			Results: []GraphNavItem{{
+				ID:          req.NodeID,
+				ArtifactRef: req.Scope.ArtifactRef,
+				Branch:      req.Scope.Branch,
+				FilePath:    "app/root.go",
+				BlockKind:   "package",
+			}},
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 24)
+	root := graphExplorerNodeItem{
+		graphRef:         "local",
+		id:               "project:github.com/acme/project",
+		artifactRef:      "github.com/acme/project",
+		branch:           "main",
+		nodeType:         "project",
+		label:            "v0.2.0",
+		snapshotStart:    2,
+		versionSemverStr: "v0.2.0",
+	}
+	child := graphExplorerNodeItem{
+		graphRef:      "local",
+		id:            "github.com/acme/project/app",
+		artifactRef:   "github.com/acme/project",
+		branch:        "main",
+		nodeType:      "package",
+		label:         "app",
+		snapshotStart: 2,
+	}
+	explorer.enterGraphNavigation(GraphNavResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         root.id,
+		Edge:           "code.depends_on",
+		Direction:      "outbound",
+		TraversalScope: "artifact",
+		Depth:          2,
+		Limit:          5,
+		Results: []GraphNavItem{{
+			ID:          child.id,
+			ArtifactRef: child.artifactRef,
+			Branch:      child.branch,
+			BlockKind:   "package",
+			FilePath:    "app/root.go",
+		}},
+	}, root)
+	explorer.rebuildList()
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("}")})
+	if cmd == nil {
+		t.Fatalf("expected graph traversal command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if captured.NodeID != child.id {
+		t.Fatalf("graph traversal node = %q, want selected frontier child", captured.NodeID)
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_GraphBackUsesSelectedFrontier verifies "[" leaves graph mode through the selected node's structural parent, not the anchored graph root.
+func TestChatScreen_HandleExplorerKey_GraphBackUsesSelectedFrontier(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.artifactOverviewFn = func(req ArtifactOverviewRequest) (ArtifactOverviewResponse, error) {
+		return ArtifactOverviewResponse{
+			GraphRef:    "local",
+			ArtifactRef: req.Scope.ArtifactRef,
+			Branch:      req.Scope.Branch,
+			Snapshot:    req.Snapshot,
+			Response: explorerTestRawMessage(t, map[string]any{
+				"data": map[string]any{
+					"metadata": []map[string]any{{
+						"artifact_ref":     req.Scope.ArtifactRef,
+						"current_snapshot": req.Snapshot,
+					}},
+					"projects": []map[string]any{{
+						"id":                 "project:" + req.Scope.ArtifactRef,
+						"artifact_ref":       req.Scope.ArtifactRef,
+						"branch":             req.Scope.Branch,
+						"snapshot_start":     req.Snapshot,
+						"version_semver_str": "v0.2.0",
+					}},
+				},
+			}),
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 24)
+	root := graphExplorerNodeItem{
+		graphRef:      "local",
+		id:            "github.com/acme/project/app",
+		artifactRef:   "github.com/acme/project",
+		branch:        "main",
+		nodeType:      "package",
+		label:         "app",
+		snapshotStart: 2,
+	}
+	child := graphExplorerNodeItem{
+		graphRef:      "local",
+		id:            "github.com/acme/project/app/service",
+		artifactRef:   "github.com/acme/project",
+		branch:        "main",
+		parentID:      root.id,
+		nodeType:      "package",
+		blockKind:     "package",
+		label:         "service",
+		snapshotStart: 2,
+	}
+	explorer.enterGraphNavigation(GraphNavResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         root.id,
+		Edge:           "code.depends_on",
+		Direction:      "outbound",
+		TraversalScope: "artifact",
+		Depth:          2,
+		Results: []GraphNavItem{{
+			ID:          child.id,
+			ArtifactRef: child.artifactRef,
+			Branch:      child.branch,
+			ParentID:    child.parentID,
+			BlockKind:   child.blockKind,
+			FilePath:    "app/service/service.go",
+		}},
+	}, root)
+	explorer.rebuildList()
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
+	if cmd == nil {
+		t.Fatalf("expected structural parent traversal command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if explorer.listMode != graphExplorerListStructure {
+		t.Fatalf("listMode = %q, want structure", explorer.listMode)
+	}
+	if explorer.inGraphMode() {
+		t.Fatalf("expected graph mode to exit after package back")
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_GraphDownLeafNoOp verifies "]" does nothing when the selected graph frontier node is already a structural leaf.
+func TestChatScreen_HandleExplorerKey_GraphDownLeafNoOp(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 24)
+	root := graphExplorerNodeItem{
+		graphRef:      "local",
+		id:            "github.com/acme/project/app",
+		artifactRef:   "github.com/acme/project",
+		branch:        "main",
+		nodeType:      "package",
+		label:         "app",
+		snapshotStart: 2,
+	}
+	child := graphExplorerNodeItem{
+		graphRef:      "local",
+		id:            "github.com/acme/project/app/service.Run",
+		artifactRef:   "github.com/acme/project",
+		branch:        "main",
+		parentID:      root.id,
+		nodeType:      "function",
+		blockKind:     "func",
+		label:         "service.Run",
+		snapshotStart: 2,
+	}
+	explorer.enterGraphNavigation(GraphNavResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         root.id,
+		Edge:           "code.depends_on",
+		Direction:      "outbound",
+		TraversalScope: "artifact",
+		Depth:          2,
+		Results: []GraphNavItem{{
+			ID:          child.id,
+			ArtifactRef: child.artifactRef,
+			Branch:      child.branch,
+			ParentID:    child.parentID,
+			BlockKind:   child.blockKind,
+			FilePath:    "app/service.go",
+		}},
+	}, root)
+	explorer.rebuildList()
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	cmd, handled := screen.handleExplorerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]")})
+	if handled {
+		t.Fatalf("expected leaf block descend to be ignored")
+	}
+	if cmd != nil {
+		t.Fatalf("expected no structural child traversal command at a leaf block")
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_GraphBackFallsBackFromEmptyFrontier verifies structural back can escape graph mode even when the frontier is empty.
+func TestChatScreen_HandleExplorerKey_GraphBackFallsBackFromEmptyFrontier(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
+		return GraphNavResponse{
+			GraphRef:    firstGraphRef(req.Scope.GraphRefs),
+			ArtifactRef: req.Scope.ArtifactRef,
+			Branch:      req.Scope.Branch,
+			NodeID:      req.NodeID,
+			Edge:        req.Edge,
+			Direction:   req.Direction,
+			Results: []GraphNavItem{{
+				ID:          "project:" + req.Scope.ArtifactRef,
+				ArtifactRef: req.Scope.ArtifactRef,
+				Branch:      req.Scope.Branch,
+				BlockKind:   "project",
+			}},
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 24)
+	root := graphExplorerNodeItem{
+		graphRef:      "local",
+		id:            "github.com/acme/project/app",
+		artifactRef:   "github.com/acme/project",
+		branch:        "main",
+		nodeType:      "package",
+		label:         "app",
+		parentID:      "project:github.com/acme/project",
+		snapshotStart: 2,
+	}
+	explorer.enterGraphNavigation(GraphNavResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         root.id,
+		Edge:           "code.depends_on_package",
+		Direction:      "outbound",
+		TraversalScope: "artifact",
+		Depth:          2,
+		Limit:          5,
+		Results: []GraphNavItem{{
+			ID:          root.id,
+			ArtifactRef: root.artifactRef,
+			Branch:      root.branch,
+			BlockKind:   "package",
+			FilePath:    "app/root.go",
+		}},
+	}, root)
+	explorer.rebuildList()
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	cmd, handled := screen.handleExplorerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
+	if !handled {
+		t.Fatalf("expected structural back key to be handled")
+	}
+	if cmd == nil {
+		t.Fatalf("expected structural back command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if explorer.inGraphMode() {
+		t.Fatalf("expected graph mode to exit after structural back")
+	}
+	if explorer.listMode != graphExplorerListStructure {
+		t.Fatalf("listMode = %q, want structure", explorer.listMode)
+	}
+	item, ok := explorer.selectedNode()
+	if !ok {
+		t.Fatalf("expected selected structural row after structural back")
+	}
+	if !explorer.metadataRowSelected(item) && item.id != "project:github.com/acme/project" {
+		t.Fatalf("selected node = %q, want lineage root row", item.id)
+	}
+}
+
+// TestChatScreen_ActivateConversation_RefreshesExplorerViewport verifies conversation re-entry refreshes explorer sizing after leaving process logs.
+func TestChatScreen_ActivateConversation_RefreshesExplorerViewport(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.view = workspaceViewProcessLogs
+	explorer.width = 0
+	explorer.height = 0
+
+	screen.activateConversation()
+
+	if explorer.width == 0 || explorer.height == 0 {
+		t.Fatalf("expected explorer viewport to be refreshed on conversation activation, got %dx%d", explorer.width, explorer.height)
+	}
+}
+
 // TestChatScreen_HandleExplorerKey_IgnoresTraverseWhilePending verifies structural traversal does not enqueue overlapping requests.
 func TestChatScreen_HandleExplorerKey_IgnoresTraverseWhilePending(t *testing.T) {
 	t.Parallel()
@@ -1330,6 +2228,80 @@ func TestExplorerOverviewStructureItems_UseArtifactFallback(t *testing.T) {
 	}
 	if got := items[0].Title(); got != "store" {
 		t.Fatalf("title = %q, want %q", got, "store")
+	}
+}
+
+// TestExplorerOverviewStructureItems_IncludeRepoAndSnapshots verifies overview roots keep repo metadata visible while surfacing project snapshots in the same frontier.
+func TestExplorerOverviewStructureItems_IncludeRepoAndSnapshots(t *testing.T) {
+	t.Parallel()
+
+	items := explorerOverviewStructureItems(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"metadata": []map[string]any{{
+					"artifact_ref": "github.com/acme/project",
+					"project_snapshots": []map[string]any{
+						{
+							"id":                 "project:github.com/acme/project",
+							"artifact_ref":       "github.com/acme/project",
+							"branch":             "main",
+							"snapshot_start":     2,
+							"version_semver_str": "v1.2.0",
+						},
+					},
+				}},
+			},
+		}),
+	})
+
+	if len(items) != 2 {
+		t.Fatalf("len(items) = %d, want 2", len(items))
+	}
+	if items[0].nodeType != explorerNodeTypeRepo {
+		t.Fatalf("first node type = %q, want repo", items[0].nodeType)
+	}
+	if items[1].nodeType != "project" {
+		t.Fatalf("second node type = %q, want project", items[1].nodeType)
+	}
+}
+
+// TestExplorerOverviewMetadataProjectSnapshots_FallsBackToRepoField verifies legacy or direct repo_project_snapshots payloads still surface project snapshots.
+func TestExplorerOverviewMetadataProjectSnapshots_FallsBackToRepoField(t *testing.T) {
+	t.Parallel()
+
+	items := explorerOverviewProjectSnapshotItems(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"metadata": []map[string]any{{
+					"artifact_ref": "github.com/acme/project",
+					"repo_project_snapshots": []map[string]any{
+						{
+							"id":                 "project:github.com/acme/project",
+							"artifact_ref":       "github.com/acme/project",
+							"branch":             "main",
+							"snapshot_start":     2,
+							"version_semver_str": "v1.2.0",
+						},
+					},
+				}},
+			},
+		}),
+	})
+
+	if len(items) != 1 {
+		t.Fatalf("len(items) = %d, want 1", len(items))
+	}
+	if items[0].nodeType != "project" {
+		t.Fatalf("nodeType = %q, want project", items[0].nodeType)
+	}
+	if got := items[0].Title(); got != "v1.2.0" {
+		t.Fatalf("Title() = %q, want %q", got, "v1.2.0")
 	}
 }
 
@@ -1507,6 +2479,40 @@ func TestGraphExplorerSetOverview_RendersMarkdownSections(t *testing.T) {
 	}
 	if !strings.Contains(explorer.detailText, "acme/project") {
 		t.Fatalf("expected human artifact label, got %q", explorer.detailText)
+	}
+}
+
+// TestRenderExplorerMetadataSummary_ProjectSnapshotFallback verifies metadata detail still renders project snapshots when the raw payload uses repo_project_snapshots.
+func TestRenderExplorerMetadataSummary_ProjectSnapshotFallback(t *testing.T) {
+	t.Parallel()
+
+	body := renderExplorerMetadataSummary(&ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"metadata": []map[string]any{{
+					"artifact_ref": "github.com/acme/project",
+					"repo_project_snapshots": []map[string]any{
+						{
+							"id":                 "project:github.com/acme/project",
+							"artifact_ref":       "github.com/acme/project",
+							"branch":             "main",
+							"snapshot_start":     2,
+							"version_semver_str": "v1.2.0",
+						},
+					},
+				}},
+			},
+		}),
+	})
+
+	if !strings.Contains(body, "Project snapshots") {
+		t.Fatalf("expected project snapshot table in metadata summary, got %q", body)
+	}
+	if !strings.Contains(body, "v1.2.0") {
+		t.Fatalf("expected fallback snapshot label in metadata summary, got %q", body)
 	}
 }
 
