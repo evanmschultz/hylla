@@ -226,6 +226,14 @@ type chatSession struct {
 	ExplorerRequestSeq int
 	// ExplorerPendingRequestID stores the active explorer request generation.
 	ExplorerPendingRequestID int
+	// ExplorerRefreshInPlace reports whether the active refresh request should preserve focus and location.
+	ExplorerRefreshInPlace bool
+	// ExplorerRefreshRequestID stores the explorer request generation reserved for in-place refresh.
+	ExplorerRefreshRequestID int
+	// ExplorerRefreshQueued reports whether a background refresh should run after the current pending request completes.
+	ExplorerRefreshQueued bool
+	// ExplorerLastAppliedRequestID stores the newest explorer response applied to this session.
+	ExplorerLastAppliedRequestID int
 }
 
 type chatStore struct {
@@ -504,6 +512,13 @@ type chatScreen struct {
 	lastSidebarLayoutLog string
 	// lastExplorerLayoutLog deduplicates explorer layout diagnostics.
 	lastExplorerLayoutLog string
+	// inspectStates tracks inspect lifecycle state and artifact identity so terminal transitions can refresh the matching explorer data.
+	inspectStates map[string]inspectRefreshState
+}
+
+type inspectRefreshState struct {
+	State       string
+	ArtifactRef string
 }
 
 type chatFocus int
@@ -622,7 +637,9 @@ type explorerResponseMsg struct {
 	// NodeFullFocusDetail reports whether this node.full response should move focus into the inspector pane.
 	NodeFullFocusDetail bool
 	Refs                RefsFindResponse
-	Nav                 GraphNavResponse
+	// RefsContext records the source row that triggered refs traversal when the backend omits Root.
+	RefsContext graphExplorerNodeItem
+	Nav         GraphNavResponse
 	// NavContext records the source row that triggered graph traversal.
 	NavContext graphExplorerNodeItem
 	Structure  GraphNavResponse
@@ -692,6 +709,7 @@ func newChatScreen(service Service, store *chatStore) screen {
 		view:                       workspaceViewConversation,
 		logView:                    viewport.New(0, 0),
 		copyLogsFn:                 copyTextToClipboard,
+		inspectStates:              make(map[string]inspectRefreshState),
 	}
 	screen.logView.MouseWheelEnabled = true
 	screen.logView.MouseWheelDelta = 3
@@ -849,13 +867,30 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			return c, cmd
 		}
 	case logTickMsg:
+		var cmds []tea.Cmd
+		refreshSession := c.explorerSessionForBackgroundRefresh()
+		if c.pollInspectCompletionForExplorerRefresh() {
+			if cmd := c.requestExplorerRefresh(refreshSession); cmd != nil {
+				cmds = append(cmds, cmd)
+			} else if refreshSession != nil {
+				refreshSession.ExplorerRefreshQueued = refreshSession.Pending
+			}
+		}
+		if refreshSession != nil && refreshSession.ExplorerRefreshQueued && !refreshSession.Pending {
+			if cmd := c.requestExplorerRefresh(refreshSession); cmd != nil {
+				cmds = append(cmds, cmd)
+			} else {
+				refreshSession.ExplorerRefreshQueued = false
+			}
+		}
 		if c.view == workspaceViewProcessLogs || c.focus == chatFocusProcesses {
 			c.syncProcessList()
 		}
 		if c.view == workspaceViewProcessLogs {
 			c.refreshActiveProcess()
 		}
-		return c, logTick()
+		cmds = append(cmds, logTick())
+		return c, tea.Batch(cmds...)
 	case chatResponseMsg:
 		return c, c.handleChatResponse(msg)
 	case explorerResponseMsg:
@@ -909,11 +944,13 @@ func (c *chatScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	case chatFocusExplorerList:
 		session := c.activeExplorerSession()
 		if session != nil && session.Explorer != nil {
-			prevSelectionKey := selectedExplorerNodeKey(session)
+			prevSelectionKey := selectedExplorerSelectionKey(session)
 			var cmd tea.Cmd
 			session.Explorer.list, cmd = session.Explorer.list.Update(msg)
-			session.Explorer.refreshDetailFromSelection()
 			cmds = append(cmds, cmd)
+			if nextSelectionKey := selectedExplorerSelectionKey(session); nextSelectionKey != prevSelectionKey {
+				session.Explorer.refreshDetailFromSelection()
+			}
 			if nextSelectionKey := selectedExplorerNodeKey(session); nextSelectionKey != "" && nextSelectionKey != prevSelectionKey {
 				cmds = append(cmds, c.maybeRequestSelectedExplorerNodeDetail(session))
 			}
@@ -963,6 +1000,20 @@ func selectedExplorerNodeKey(session *chatSession) string {
 		return ""
 	}
 	return item.cacheKey()
+}
+
+// selectedExplorerSelectionKey returns the cache identity for the active explorer row, including artifacts.
+func selectedExplorerSelectionKey(session *chatSession) string {
+	if session == nil || session.Explorer == nil {
+		return ""
+	}
+	if item, ok := session.Explorer.selectedNode(); ok {
+		return item.cacheKey()
+	}
+	if item, ok := session.Explorer.selectedArtifact(); ok {
+		return explorerArtifactSelectionKey(item)
+	}
+	return ""
 }
 
 // currentExplorerGraphTarget returns the anchored graph root when graph mode is active, otherwise the selected node.
@@ -1144,11 +1195,13 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 	switch msg.String() {
 	case "up", "down", "j", "k", "pgup", "pgdown", "b", "f", "u", "d", "g", "G", "home", "end":
 		if c.focus == chatFocusExplorerList {
-			prevSelectionKey := selectedExplorerNodeKey(session)
+			prevSelectionKey := selectedExplorerSelectionKey(session)
 			if !applyListNavigationKey(&session.Explorer.list, msg) {
 				return nil, false
 			}
-			session.Explorer.refreshDetailFromSelection()
+			if nextSelectionKey := selectedExplorerSelectionKey(session); nextSelectionKey != prevSelectionKey {
+				session.Explorer.refreshDetailFromSelection()
+			}
 			if nextSelectionKey := selectedExplorerNodeKey(session); nextSelectionKey != "" && nextSelectionKey != prevSelectionKey {
 				return c.maybeRequestSelectedExplorerNodeDetail(session), true
 			}
@@ -1213,6 +1266,15 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 				return nil, false
 			}
 			session.Explorer.setPreferredSelectionKey(parentSelectionKey)
+			parentIsRepoRoot := parentSelectionKey == explorerNodeCacheKey(
+				strings.TrimSpace(item.graphRef),
+				strings.TrimSpace(item.artifactRef),
+				strings.TrimSpace(item.branch),
+				strings.TrimSpace(item.artifactRef),
+			)
+			if session.Explorer.overview != nil && !parentIsRepoRoot {
+				session.Explorer.refreshDescendRepoRoot = true
+			}
 			return tea.Batch(c.spinner.Tick, c.requestExplorerOverview(session, explorerArtifactFromNode(item))), true
 		}
 		if session.Explorer.listMode == graphExplorerListStructure {
@@ -3441,7 +3503,7 @@ func (c *chatScreen) newExplorerActionsModal(session *chatSession) *modal {
 		options = append(options, modalOption{Label: "Back to artifact browser", Value: "explorer-action:browse:artifacts"})
 	}
 	if item, ok := explorer.selectedArtifact(); ok {
-		label := defaultExplorerValue(item.ArtifactRef, "<artifact>")
+		label := defaultExplorerValue(explorerHumanArtifactLabel(item.ArtifactRef, item.Branch), "<artifact>")
 		options = append(options,
 			modalOption{Label: fmt.Sprintf("Open artifact overview: %s", label), Value: "explorer-action:artifact:overview"},
 			modalOption{Label: fmt.Sprintf("Pin artifact scope: %s", label), Value: "explorer-action:artifact:pin"},
@@ -4125,6 +4187,109 @@ func (c *chatScreen) handleProcessActionResult(msg processActionResultMsg) tea.C
 	}
 }
 
+// explorerSessionForBackgroundRefresh returns the singleton explorer session even when another chat is active.
+func (c *chatScreen) explorerSessionForBackgroundRefresh() *chatSession {
+	if c == nil || c.store == nil {
+		return nil
+	}
+	return c.store.sessionByKind(chatKindGraphExplorer)
+}
+
+// pollInspectCompletionForExplorerRefresh detects ingest/update runs that just transitioned into a terminal state.
+func (c *chatScreen) pollInspectCompletionForExplorerRefresh() bool {
+	if c == nil || c.service == nil {
+		return false
+	}
+	session := c.explorerSessionForBackgroundRefresh()
+	if session == nil {
+		return false
+	}
+	nextStates := make(map[string]inspectRefreshState)
+	refresh := false
+	for _, instance := range c.service.InspectInstances() {
+		id := strings.TrimSpace(instance.ID)
+		if id == "" {
+			continue
+		}
+		current := inspectRefreshState{
+			State:       inspectStateValue(instance),
+			ArtifactRef: strings.TrimSpace(instance.ArtifactRef),
+		}
+		nextStates[id] = current
+		if !inspectStateIsTerminal(current.State) {
+			continue
+		}
+		if prev, ok := c.inspectStates[id]; ok {
+			if prev.State == current.State && prev.ArtifactRef == current.ArtifactRef {
+				continue
+			}
+		}
+		if explorerRefreshMatchesArtifact(session, current.ArtifactRef) {
+			refresh = true
+		}
+	}
+	c.inspectStates = nextStates
+	return refresh
+}
+
+func explorerRefreshMatchesArtifact(session *chatSession, artifactRef string) bool {
+	if session == nil || session.Explorer == nil {
+		return false
+	}
+	artifactRef = strings.TrimSpace(artifactRef)
+	if artifactRef == "" || session.Explorer.listMode == graphExplorerListArtifacts {
+		return true
+	}
+	currentArtifactRef := strings.TrimSpace(session.Explorer.currentArtifactRef())
+	if currentArtifactRef == "" {
+		return true
+	}
+	currentID, currentBranch := splitExplorerArtifactIdentity(currentArtifactRef)
+	nextID, nextBranch := splitExplorerArtifactIdentity(artifactRef)
+	if currentID == "" || nextID == "" {
+		return currentArtifactRef == artifactRef
+	}
+	if currentID != nextID {
+		return false
+	}
+	return currentBranch == "" || nextBranch == "" || currentBranch == nextBranch
+}
+
+func splitExplorerArtifactIdentity(value string) (string, string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", ""
+	}
+	id, branch, found := strings.Cut(value, "@")
+	if !found {
+		return strings.TrimSpace(id), ""
+	}
+	return strings.TrimSpace(id), strings.TrimSpace(branch)
+}
+
+// inspectStateValue returns one normalized inspect lifecycle state for transition tracking.
+func inspectStateValue(instance InspectInstance) string {
+	state := strings.TrimSpace(strings.ToLower(instance.State))
+	if state != "" {
+		return state
+	}
+	status := strings.TrimSpace(strings.ToLower(instance.Status))
+	if idx := strings.Index(status, "•"); idx >= 0 {
+		status = strings.TrimSpace(status[:idx])
+	}
+	return status
+}
+
+// inspectStateIsTerminal reports whether one inspect lifecycle state should trigger explorer refresh.
+func inspectStateIsTerminal(state string) bool {
+	switch strings.TrimSpace(strings.ToLower(state)) {
+	case "completed", "error", "failed", "stopped":
+		return true
+	default:
+		return false
+	}
+}
+
 // beginExplorerRequest marks one explorer service operation as pending.
 func (c *chatScreen) beginExplorerRequest(session *chatSession, label string) {
 	if c == nil || session == nil {
@@ -4165,7 +4330,29 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 	if session == nil || session.Explorer == nil {
 		return nil
 	}
+	isRefreshResponse := msg.RequestID != 0 && msg.RequestID == session.ExplorerRefreshRequestID
+	defer func() {
+		if isRefreshResponse {
+			session.ExplorerRefreshInPlace = false
+			session.ExplorerRefreshRequestID = 0
+		}
+	}()
+	if msg.RequestID != 0 && msg.RequestID <= session.ExplorerLastAppliedRequestID {
+		c.logWarn(
+			"tui explorer response dropped as stale",
+			"session_id", msg.SessionID,
+			"request_id", msg.RequestID,
+			"last_applied_request_id", session.ExplorerLastAppliedRequestID,
+			"kind", string(msg.Kind),
+		)
+		return nil
+	}
 	if msg.RequestID != 0 && session.ExplorerPendingRequestID != 0 && msg.RequestID != session.ExplorerPendingRequestID {
+		if msg.RequestID == session.ExplorerRefreshRequestID {
+			session.ExplorerRefreshQueued = true
+			session.ExplorerRefreshInPlace = false
+			session.ExplorerRefreshRequestID = 0
+		}
 		c.logWarn(
 			"tui explorer response dropped as stale",
 			"session_id", msg.SessionID,
@@ -4182,9 +4369,16 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 	session.PendingTrace = nil
 	session.PendingStreamed = false
 	session.PendingProgressLive = false
+	if msg.RequestID != 0 {
+		session.ExplorerLastAppliedRequestID = msg.RequestID
+	}
 	c.syncChatList()
 	if msg.Err != nil {
+		session.Explorer.refreshDescendRepoRoot = false
 		c.logError("tui explorer request failed", "session_id", msg.SessionID, "kind", string(msg.Kind), "err", msg.Err)
+		if isRefreshResponse {
+			return nil
+		}
 		return openModalCmd(newErrorModal("Explorer request failed", []string{msg.Err.Error()}, "explorer-request"))
 	}
 	switch msg.Kind {
@@ -4201,10 +4395,28 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 			return cmd
 		}
 	case explorerResponseOverview:
+		savedDetailOffset := session.Explorer.preferredDetailOffset
+		hadSavedDetailOffset := session.Explorer.hasPreferredDetailOffset
+		savedSelectionKey := strings.TrimSpace(session.Explorer.preferredSelectionKey)
 		session.Explorer.setOverview(msg.Overview)
-		if session.Explorer.listMode == graphExplorerListStructure {
+		if isRefreshResponse && savedSelectionKey != "" {
+			session.Explorer.setPreferredSelectionKey(savedSelectionKey)
+		}
+		didDescendRepoRoot := false
+		if session.Explorer.refreshDescendRepoRoot {
+			session.Explorer.refreshDescendRepoRoot = false
+			if isRefreshResponse && hadSavedDetailOffset {
+				session.Explorer.setPreferredDetailOffset(savedDetailOffset, savedSelectionKey)
+			}
+			didDescendRepoRoot = session.Explorer.descendRepoRoot()
+		}
+		if isRefreshResponse && hadSavedDetailOffset && !didDescendRepoRoot {
+			session.Explorer.setPreferredDetailOffset(savedDetailOffset, session.Explorer.currentSelectionKey())
+			session.Explorer.refreshDetailFromSelection()
+		}
+		if !isRefreshResponse && session.Explorer.listMode == graphExplorerListStructure {
 			c.setFocus(chatFocusExplorerList)
-		} else {
+		} else if !isRefreshResponse {
 			c.setFocus(chatFocusExplorerDetail)
 		}
 		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "artifact_ref", strings.TrimSpace(msg.Overview.ArtifactRef), "branch", strings.TrimSpace(msg.Overview.Branch), "payload_bytes", len(msg.Overview.Response))
@@ -4221,8 +4433,10 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 		}
 		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "node_id", strings.TrimSpace(msg.NodeFull.NodeID), "artifact_ref", strings.TrimSpace(msg.NodeFull.ArtifactRef), "payload_bytes", len(msg.NodeFull.Response))
 	case explorerResponseRefs:
-		session.Explorer.setReferences(msg.Refs)
-		c.setFocus(chatFocusExplorerList)
+		session.Explorer.setReferences(msg.Refs, msg.RefsContext)
+		if !isRefreshResponse {
+			c.setFocus(chatFocusExplorerList)
+		}
 		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "node_id", strings.TrimSpace(msg.Refs.NodeID), "result_count", len(msg.Refs.Results), "duplicates", msg.Refs.Dedupe.Duplicates)
 		if cmd := c.maybeRequestSelectedExplorerNodeDetail(session); cmd != nil {
 			c.syncComposerForSession(session)
@@ -4241,7 +4455,9 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 			}
 		}
 		session.Explorer.enterGraphNavigation(msg.Nav, root)
-		c.setFocus(chatFocusExplorerList)
+		if !isRefreshResponse {
+			c.setFocus(chatFocusExplorerList)
+		}
 		c.logInfo(
 			"tui explorer request completed",
 			"session_id", msg.SessionID,
@@ -4260,8 +4476,10 @@ func (c *chatScreen) handleExplorerResponse(msg explorerResponseMsg) tea.Cmd {
 			return cmd
 		}
 	case explorerResponseStructure:
-		session.Explorer.setStructureNavigation(msg.Structure, msg.StructureDirection, msg.StructureContext)
-		c.setFocus(chatFocusExplorerList)
+		session.Explorer.setStructureNavigation(msg.Structure, msg.StructureDirection, msg.StructureContext, isRefreshResponse)
+		if !isRefreshResponse {
+			c.setFocus(chatFocusExplorerList)
+		}
 		c.logInfo("tui explorer request completed", "session_id", msg.SessionID, "kind", string(msg.Kind), "node_id", strings.TrimSpace(msg.Structure.NodeID), "result_count", len(msg.Structure.Results), "direction", strings.TrimSpace(msg.StructureDirection))
 		if cmd := c.maybeRequestSelectedExplorerNodeDetail(session); cmd != nil {
 			c.syncComposerForSession(session)
@@ -4291,6 +4509,75 @@ func (c *chatScreen) requestExplorerArtifacts(session *chatSession) tea.Cmd {
 		response, err := c.service.ArtifactList(context.Background(), req)
 		return explorerResponseMsg{SessionID: session.ID, RequestID: requestID, Kind: explorerResponseArtifacts, Artifacts: response, Err: err}
 	}
+}
+
+// requestExplorerRefresh reloads the current explorer dataset in place without moving focus or selection.
+func (c *chatScreen) requestExplorerRefresh(session *chatSession) tea.Cmd {
+	if c == nil || session == nil || session.Explorer == nil || session.Pending {
+		return nil
+	}
+	explorer := session.Explorer
+	explorer.setPreferredSelectionKey(selectedExplorerSelectionKey(session))
+	explorer.setPreferredDetailOffset(explorer.detail.YOffset, explorer.currentSelectionKey())
+	explorer.refreshDescendRepoRoot = false
+	session.ExplorerRefreshInPlace = true
+	session.ExplorerRefreshRequestID = 0
+	session.ExplorerRefreshQueued = false
+	var cmd tea.Cmd
+	switch explorer.listMode {
+	case graphExplorerListArtifacts:
+		cmd = c.requestExplorerArtifacts(session)
+	case graphExplorerListStructure:
+		if explorer.structureContext != nil {
+			if explorer.metadataRowSelected(*explorer.structureContext) {
+				explorer.refreshDescendRepoRoot = true
+				cmd = c.requestExplorerOverview(session, explorer.structureRoot)
+				break
+			}
+			cmd = c.requestExplorerStructureNav(session, *explorer.structureContext, "outbound")
+			break
+		}
+		cmd = c.requestExplorerOverview(session, explorer.structureRoot)
+	case graphExplorerListSearch:
+		req, err := explorer.searchRequest(explorer.lastQuery)
+		if err != nil {
+			session.ExplorerRefreshInPlace = false
+			return nil
+		}
+		c.beginExplorerRequest(session, "Refreshing explorer...")
+		cmd = tea.Batch(c.spinner.Tick, c.requestExplorerSearch(session.ID, req))
+	case graphExplorerListReferences:
+		if explorer.referencesRoot != nil {
+			cmd = c.requestExplorerRefs(session, *explorer.referencesRoot)
+			break
+		}
+		if item, ok := explorer.selectedNode(); ok {
+			cmd = c.requestExplorerRefs(session, item)
+			break
+		}
+		session.ExplorerRefreshInPlace = false
+		return nil
+	case graphExplorerListNavigation:
+		root, ok := explorer.graphRootNode()
+		if !ok {
+			root, ok = explorer.selectedNode()
+		}
+		if !ok {
+			session.ExplorerRefreshInPlace = false
+			return nil
+		}
+		cmd = c.requestExplorerNav(session, root)
+	default:
+		session.ExplorerRefreshInPlace = false
+		return nil
+	}
+	if cmd == nil {
+		session.ExplorerRefreshInPlace = false
+		return nil
+	}
+	session.ExplorerRefreshRequestID = session.ExplorerPendingRequestID
+	session.ExplorerRefreshQueued = false
+	return cmd
 }
 
 // requestExplorerSearch runs a phrase-first search using the current explorer settings.
@@ -4395,7 +4682,14 @@ func (c *chatScreen) requestExplorerRefs(session *chatSession, item graphExplore
 	requestID := session.ExplorerPendingRequestID
 	return func() tea.Msg {
 		response, err := c.service.RefsFind(context.Background(), req)
-		return explorerResponseMsg{SessionID: session.ID, RequestID: requestID, Kind: explorerResponseRefs, Refs: response, Err: err}
+		return explorerResponseMsg{
+			SessionID:   session.ID,
+			RequestID:   requestID,
+			Kind:        explorerResponseRefs,
+			Refs:        response,
+			RefsContext: item,
+			Err:         err,
+		}
 	}
 }
 
@@ -5084,13 +5378,13 @@ func (c *chatScreen) logExplorerLayout(reason string, session *chatSession, rend
 		selectionID = strings.TrimSpace(item.ArtifactRef)
 		selectionTitle = strings.TrimSpace(explorerArtifactRefLabel(item.ArtifactRef, item.Branch))
 	}
-	detailView := explorer.detail.View()
 	renderedWidth := 0
 	renderedHeight := 0
 	if strings.TrimSpace(rendered) != "" {
 		renderedWidth = lipgloss.Width(rendered)
 		renderedHeight = lipgloss.Height(rendered)
 	}
+	detailChars := len(strings.TrimSpace(explorer.detailText)) + len(strings.TrimSpace(explorer.detailRaw))
 	signature := fmt.Sprintf(
 		"%s|focus=%s|view=%s|mode=%s|ew=%d|eh=%d|lw=%d|lh=%d|dw=%d|dh=%d|items=%d|idx=%d|sel=%s|detail=%d|offset=%d|rw=%d|rh=%d",
 		reason,
@@ -5106,7 +5400,7 @@ func (c *chatScreen) logExplorerLayout(reason string, session *chatSession, rend
 		len(explorer.list.Items()),
 		explorer.list.Index(),
 		selectionID,
-		len(strings.TrimSpace(detailView)),
+		detailChars,
 		explorer.detail.YOffset,
 		renderedWidth,
 		renderedHeight,
@@ -5136,7 +5430,7 @@ func (c *chatScreen) logExplorerLayout(reason string, session *chatSession, rend
 		"selection_id", selectionID,
 		"selection_title", selectionTitle,
 		"detail_title", strings.TrimSpace(explorer.detailTitle),
-		"detail_chars", len(strings.TrimSpace(detailView)),
+		"detail_chars", detailChars,
 		"detail_offset", explorer.detail.YOffset,
 		"detail_at_top", explorer.detail.AtTop(),
 		"detail_at_bottom", explorer.detail.AtBottom(),
@@ -5162,7 +5456,7 @@ func (c *chatScreen) logExplorerLayout(reason string, session *chatSession, rend
 			"detail_height", explorer.detail.Height,
 		)
 	}
-	if strings.TrimSpace(selectionID) != "" && strings.TrimSpace(detailView) == "" {
+	if strings.TrimSpace(selectionID) != "" && detailChars == 0 {
 		c.logWarn(
 			"tui explorer detail unexpectedly blank",
 			"reason", strings.TrimSpace(reason),

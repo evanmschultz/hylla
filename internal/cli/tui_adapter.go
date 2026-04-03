@@ -175,6 +175,7 @@ type inspectInstance struct {
 	ID              string
 	Title           string
 	StartedAt       time.Time
+	ArtifactRef     string
 	Logs            logSource
 	Done            chan error
 	Cancel          context.CancelFunc
@@ -3830,6 +3831,9 @@ func (s *tuiService) startInspectRun(ctx context.Context, plan tui.InspectPlan, 
 			return
 		}
 		options = resolvedOptions
+		instance.mu.Lock()
+		instance.ArtifactRef = strings.TrimSpace(inspectArtifactRefFromOptions(options))
+		instance.mu.Unlock()
 		s.logInfo("tui inspect start requested", "source_dir", options.SourceDir, "source_url", options.SourceURL, "graph_ref", options.GraphRef, "enrichment_mode", options.EnrichmentMode, "run_id", options.RunID, "branch", options.Branch, "commit", options.Commit, "ref", options.Ref, "version", options.Version)
 		err = runner.runInspectWithOptions(inspectCtx, options)
 		if errors.Is(err, context.Canceled) {
@@ -4192,6 +4196,8 @@ func (s *tuiService) toTUIInspectInstance(instance *inspectInstance) *tui.Inspec
 		Title:       instance.titleValue(),
 		StartedAt:   instance.StartedAt,
 		Status:      instance.displayStatusValue(),
+		State:       instance.statusValue(),
+		ArtifactRef: strings.TrimSpace(instance.ArtifactRef),
 		LogFilePath: logFilePath,
 		Logs:        instance.Logs,
 		Done:        instance.Done,
@@ -4257,6 +4263,19 @@ func inspectProcessRepoLabel(plan tui.InspectPlan) string {
 		return base + "/" + strings.Trim(strings.TrimSpace(parsed.Prefix), "/")
 	}
 	return base
+}
+
+// inspectArtifactRefFromOptions renders one canonical artifact ref for an inspect run when resolution succeeded.
+func inspectArtifactRefFromOptions(options inspectOptions) string {
+	artifactID := strings.TrimSpace(options.ArtifactID)
+	if artifactID == "" {
+		return ""
+	}
+	branch := strings.TrimSpace(options.Branch)
+	if branch == "" {
+		return artifactID
+	}
+	return artifactID + "@" + branch
 }
 
 // inspectBatchRepoLabel derives one stable repo label for parent batch logs and process titles.

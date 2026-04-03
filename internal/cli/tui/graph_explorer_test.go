@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -124,6 +125,19 @@ func TestGraphExplorerArtifactItem_TitlePreservesCanonicalRef(t *testing.T) {
 	}
 }
 
+// TestGraphExplorerArtifactItem_TitleTrimsGitHubHost verifies GitHub artifact rows hide the redundant host prefix.
+func TestGraphExplorerArtifactItem_TitleTrimsGitHubHost(t *testing.T) {
+	t.Parallel()
+
+	item := graphExplorerArtifactItem{artifact: ArtifactListItem{
+		ArtifactRef: "github.com/acme/project@main",
+		Branch:      "main",
+	}}
+	if got := item.Title(); got != "acme/project@main" {
+		t.Fatalf("Title() = %q, want %q", got, "acme/project@main")
+	}
+}
+
 // TestGraphExplorerState_ArtifactLabelsPreserveCanonicalRef verifies selected and pinned scope labels do not append a second branch suffix.
 func TestGraphExplorerState_ArtifactLabelsPreserveCanonicalRef(t *testing.T) {
 	t.Parallel()
@@ -146,6 +160,23 @@ func TestGraphExplorerState_ArtifactLabelsPreserveCanonicalRef(t *testing.T) {
 	explorer.pinArtifact(item)
 	if got := explorer.artifactPinLabel(); got != "charm.land/fang/v2@main" {
 		t.Fatalf("artifactPinLabel() = %q, want canonical artifact ref", got)
+	}
+}
+
+// TestRenderExplorerArtifactSummary_TrimsGitHubHost verifies artifact detail does not leak the redundant GitHub host prefix.
+func TestRenderExplorerArtifactSummary_TrimsGitHubHost(t *testing.T) {
+	t.Parallel()
+
+	body := renderExplorerArtifactSummary(ArtifactListItem{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project@main",
+		Branch:      "main",
+	}, false, "")
+	if strings.Contains(body, "github.com/acme/project@main") {
+		t.Fatalf("expected trimmed artifact label, got %q", body)
+	}
+	if !strings.Contains(body, "acme/project@main") {
+		t.Fatalf("expected trimmed artifact label in summary, got %q", body)
 	}
 }
 
@@ -233,6 +264,332 @@ func TestChatScreen_ExplorerSlashFocusesInput(t *testing.T) {
 	screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 	if got := screen.textarea.Value(); got != "a" {
 		t.Fatalf("textarea value = %q, want %q", got, "a")
+	}
+}
+
+// TestChatScreen_RequestExplorerRefresh_StructurePreservesSelection verifies in-place explorer refresh reloads overview data without bouncing the structural selection.
+func TestChatScreen_RequestExplorerRefresh_StructurePreservesSelection(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	overviewCalls := 0
+	overview := ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"metadata": []map[string]any{{
+					"artifact_ref": "github.com/acme/project",
+					"project_snapshots": []map[string]any{
+						{
+							"id":            "project:github.com/acme/project@v2",
+							"artifact_ref":  "github.com/acme/project",
+							"branch":        "main",
+							"version_start": 2,
+							"latest_commit": "def5678",
+						},
+						{
+							"id":            "project:github.com/acme/project@v1",
+							"artifact_ref":  "github.com/acme/project",
+							"branch":        "main",
+							"version_start": 1,
+							"latest_commit": "abc1234",
+						},
+					},
+				}},
+			},
+		}),
+	}
+	service.artifactOverviewFn = func(req ArtifactOverviewRequest) (ArtifactOverviewResponse, error) {
+		overviewCalls++
+		return overview, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setOverview(overview)
+	if !explorer.descendRepoRoot() {
+		t.Fatalf("expected descendRepoRoot to enter project snapshots")
+	}
+	explorer.list.Select(1)
+	selectionKey := explorer.currentSelectionKey()
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	cmd := screen.requestExplorerRefresh(store.activeSession())
+	if cmd == nil {
+		t.Fatalf("expected refresh command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if overviewCalls != 1 {
+		t.Fatalf("artifact overview calls = %d, want 1", overviewCalls)
+	}
+	if got := store.activeSession().Explorer.currentSelectionKey(); got != selectionKey {
+		t.Fatalf("selection key after refresh = %q, want %q", got, selectionKey)
+	}
+	if store.activeSession().Explorer.listMode != graphExplorerListStructure {
+		t.Fatalf("listMode = %q, want structure", store.activeSession().Explorer.listMode)
+	}
+	if screen.focus != chatFocusExplorerList {
+		t.Fatalf("focus = %v, want explorer list", screen.focus)
+	}
+}
+
+// TestChatScreen_RequestExplorerRefresh_StructureDoesNotGrowHistory verifies in-place structural refresh replaces the current frontier without creating synthetic back-stack entries.
+func TestChatScreen_RequestExplorerRefresh_StructureDoesNotGrowHistory(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
+		return GraphNavResponse{
+			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
+			ArtifactRef:    req.Scope.ArtifactRef,
+			Branch:         req.Scope.Branch,
+			NodeID:         req.NodeID,
+			Edge:           req.Edge,
+			Direction:      req.Direction,
+			TraversalScope: req.TraversalScope,
+			Depth:          req.Depth,
+			Response:       explorerTestRawMessage(t, map[string]any{"data": map[string]any{"node": []map[string]any{}}}),
+			Results: []GraphNavItem{{
+				ID:          "github.com/acme/project/app/service",
+				ArtifactRef: "github.com/acme/project@main",
+				Branch:      "main",
+				BlockKind:   "func",
+				FilePath:    "app/service.go",
+			}},
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"projects": []map[string]any{{
+					"id":           "project:github.com/acme/project",
+					"artifact_ref": "github.com/acme/project",
+					"branch":       "main",
+					"block_kind":   "project",
+				}},
+			},
+		}),
+	})
+	project, ok := explorer.selectedNode()
+	if !ok {
+		t.Fatalf("expected selected project row")
+	}
+	explorer.setStructureNavigation(GraphNavResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		NodeID:      project.id,
+		Results: []GraphNavItem{{
+			ID:          "github.com/acme/project/app",
+			ArtifactRef: "github.com/acme/project@main",
+			Branch:      "main",
+			BlockKind:   "package",
+		}},
+	}, "outbound", project, false)
+	if got := len(explorer.structureHistory); got != 1 {
+		t.Fatalf("initial structure history = %d, want 1", got)
+	}
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	cmd := screen.requestExplorerRefresh(store.activeSession())
+	if cmd == nil {
+		t.Fatalf("expected refresh command")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if got := len(store.activeSession().Explorer.structureHistory); got != 1 {
+		t.Fatalf("structure history after refresh = %d, want 1", got)
+	}
+}
+
+// TestChatScreen_PollInspectCompletionForExplorerRefresh_DetectsTerminalTransition verifies completed ingest runs trigger one explorer refresh edge.
+func TestChatScreen_PollInspectCompletionForExplorerRefresh_DetectsTerminalTransition(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.inspectInstances = []InspectInstance{{ID: "inspect-01", State: "running", Status: "running"}}
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: newGraphExplorerState([]string{"local"}, "local"),
+		Viewport: defaultViewport(),
+	})
+	screen := newChatScreen(service, store).(*chatScreen)
+
+	if screen.pollInspectCompletionForExplorerRefresh() {
+		t.Fatalf("expected initial poll not to trigger refresh")
+	}
+	service.inspectInstances = []InspectInstance{{ID: "inspect-01", State: "completed", Status: "completed"}}
+	if !screen.pollInspectCompletionForExplorerRefresh() {
+		t.Fatalf("expected terminal transition to trigger refresh")
+	}
+	if screen.pollInspectCompletionForExplorerRefresh() {
+		t.Fatalf("expected stable terminal state not to retrigger refresh")
+	}
+}
+
+// TestChatScreen_PollInspectCompletionForExplorerRefresh_MatchesArtifact verifies background refresh only fires for the artifact currently shown in explorer detail modes.
+func TestChatScreen_PollInspectCompletionForExplorerRefresh_MatchesArtifact(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	service.inspectInstances = []InspectInstance{{ID: "inspect-01", State: "running", Status: "running", ArtifactRef: "github.com/acme/other@main"}}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"projects": []map[string]any{{
+					"id":           "project:github.com/acme/project",
+					"artifact_ref": "github.com/acme/project",
+					"branch":       "main",
+					"block_kind":   "project",
+				}},
+			},
+		}),
+	})
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	screen := newChatScreen(service, store).(*chatScreen)
+
+	if screen.pollInspectCompletionForExplorerRefresh() {
+		t.Fatalf("expected initial poll not to trigger refresh")
+	}
+	service.inspectInstances = []InspectInstance{{ID: "inspect-01", State: "completed", Status: "completed", ArtifactRef: "github.com/acme/other@main"}}
+	if screen.pollInspectCompletionForExplorerRefresh() {
+		t.Fatalf("expected unrelated artifact completion not to refresh current explorer")
+	}
+	service.inspectInstances = []InspectInstance{{ID: "inspect-01", State: "completed", Status: "completed", ArtifactRef: "github.com/acme/project@main"}}
+	if !screen.pollInspectCompletionForExplorerRefresh() {
+		t.Fatalf("expected matching artifact completion to refresh current explorer")
+	}
+}
+
+// TestChatScreen_LogTickQueuesExplorerRefreshUntilPendingClears verifies terminal inspect transitions queue one refresh when the explorer is already busy.
+func TestChatScreen_LogTickQueuesExplorerRefreshUntilPendingClears(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	overviewCalls := 0
+	service.artifactOverviewFn = func(req ArtifactOverviewRequest) (ArtifactOverviewResponse, error) {
+		overviewCalls++
+		return ArtifactOverviewResponse{
+			GraphRef:    "local",
+			ArtifactRef: "github.com/acme/project",
+			Branch:      "main",
+			Response: explorerTestRawMessage(t, map[string]any{
+				"data": map[string]any{
+					"projects": []map[string]any{{
+						"id":           "project:github.com/acme/project",
+						"artifact_ref": "github.com/acme/project",
+						"branch":       "main",
+						"block_kind":   "project",
+					}},
+				},
+			}),
+		}, nil
+	}
+	service.inspectInstances = []InspectInstance{{ID: "inspect-01", State: "running", Status: "running"}}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"projects": []map[string]any{{
+					"id":           "project:github.com/acme/project",
+					"artifact_ref": "github.com/acme/project",
+					"branch":       "main",
+					"block_kind":   "project",
+				}},
+			},
+		}),
+	})
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+		Pending:  true,
+	})
+	store.setActive(0)
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+
+	if refresh := screen.pollInspectCompletionForExplorerRefresh(); refresh {
+		t.Fatalf("expected initial running state not to request refresh")
+	}
+	service.inspectInstances = []InspectInstance{{ID: "inspect-01", State: "completed", Status: "completed"}}
+
+	_, cmd := screen.Update(logTickMsg(time.Now()))
+	if cmd == nil {
+		t.Fatalf("expected log tick batch")
+	}
+	if !store.activeSession().ExplorerRefreshQueued {
+		t.Fatalf("expected refresh to queue while explorer request is pending")
+	}
+	if overviewCalls != 0 {
+		t.Fatalf("artifact overview calls while pending = %d, want 0", overviewCalls)
+	}
+
+	store.activeSession().Pending = false
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if got := overviewCalls; got != 1 {
+		t.Fatalf("artifact overview calls after pending cleared = %d, want 1", got)
+	}
+	if store.activeSession().ExplorerRefreshQueued {
+		t.Fatalf("expected queued refresh to clear after issuing request")
 	}
 }
 
@@ -1139,7 +1496,7 @@ func TestGraphExplorerSetOverview_RendersMarkdownSections(t *testing.T) {
 	if !strings.Contains(explorer.detailText, "### Metadata") {
 		t.Fatalf("expected metadata section, got %q", explorer.detailText)
 	}
-	if !strings.Contains(explorer.detailText, "enrichment mode") || !strings.Contains(explorer.detailText, "embeddings_only") {
+	if !strings.Contains(explorer.detailText, "enrichment mode") || !strings.Contains(explorer.detailText, "embeddings only") {
 		t.Fatalf("expected enrichment mode row, got %q", explorer.detailText)
 	}
 	if !strings.Contains(explorer.detailText, "enrichment status") {
@@ -1408,7 +1765,7 @@ func TestGraphExplorerState_StructureNavInfersPackageRows(t *testing.T) {
 			ArtifactRef: "github.com/acme/project@main",
 			Branch:      "main",
 		}},
-	}, "outbound", context)
+	}, "outbound", context, false)
 
 	item, ok := explorer.selectedNode()
 	if !ok {
@@ -1618,7 +1975,7 @@ func TestChatScreen_ExplorerBackWorksFromInputWhenEmpty(t *testing.T) {
 		branch:      "main",
 		nodeType:    "project",
 		label:       "project:github.com/acme/project",
-	})
+	}, false)
 
 	store.add(&chatSession{
 		ID:       graphExplorerSessionID,

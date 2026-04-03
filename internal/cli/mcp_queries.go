@@ -271,7 +271,9 @@ func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int,
 	if includeSummary {
 		fields = append(fields, "summary")
 	}
-	projectFields := strings.Join(fields, "\n    ")
+	projectOverviewFieldsList := append(append([]string{}, fields...), "latest_commit", "version_start", "version_end")
+	projectFields := strings.Join(projectOverviewFieldsList, "\n    ")
+	projectSnapshotFields := strings.Join(projectOverviewFieldsList, "\n      ")
 	packageFields := strings.Join(append(fields, "parent_id"), "\n    ")
 	blockFields := strings.Join(append(fields, "file_path", "block_kind"), "\n    ")
 	filter := joinFilterClauses(repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
@@ -308,13 +310,7 @@ func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int,
     llm_cost_summary
     embedding_model
     processed_at
-    project_snapshots: repo_project_snapshots (first: %d, orderdesc: version_start) {
-      id
-      artifact_ref
-      branch
-      latest_commit
-      version_start
-      version_end
+    project_snapshots: repo_project_snapshots (first: %d, orderdesc: version_start) @filter(%s) {
 %s
     }
   }
@@ -327,7 +323,7 @@ func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int,
   blocks(func: type(code.Block), first: %d) @filter(%s) {
     %s
   }
-}`, repoRefValue(repoRef), metadataFilter, limit, indentForNestedField(projectFields), limit, filter, projectFields, limit, filter, packageFields, limit, filter, blockFields)
+}`, repoRefValue(repoRef), metadataFilter, limit, snapshotVersionFilter(snapshot), indentForNestedField(projectSnapshotFields), limit, filter, projectFields, limit, filter, packageFields, limit, filter, blockFields)
 }
 
 // keywordSearchQuery builds a DQL query for keyword search.

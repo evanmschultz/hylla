@@ -150,52 +150,58 @@ func (f graphExplorerKeywordFields) label() string {
 
 // graphExplorerState stores one in-memory graph exploration session.
 type graphExplorerState struct {
-	width                 int
-	height                int
-	availableGraphs       []string
-	activeGraphRef        string
-	searchMode            graphExplorerSearchMode
-	keywordFields         graphExplorerKeywordFields
-	vectorField           string
-	nodeType              string
-	limit                 int
-	refsDirection         string
-	refsScope             string
-	navEdge               string
-	navDirection          string
-	navScope              string
-	navDepth              int
-	artifactPin           ArtifactListItem
-	pinActive             bool
-	listMode              graphExplorerListMode
-	list                  list.Model
-	detail                viewport.Model
-	renderer              markdownRenderer
-	artifacts             []ArtifactListItem
-	search                *SearchResponse
-	searchResults         []SearchResult
-	references            *RefsFindResponse
-	navigation            *GraphNavResponse
-	overview              *ArtifactOverviewResponse
-	nodeFull              *NodeFullResponse
-	nodeFullCache         map[string]NodeFullResponse
-	structureItems        []graphExplorerNodeItem
-	structureRoot         ArtifactListItem
-	structureLabel        string
-	structureExitMode     graphExplorerListMode
-	structureHistory      []graphExplorerStructureLevel
-	graphEntry            *graphExplorerListSnapshot
-	graphRoot             *graphExplorerNodeItem
-	detailTitle           string
-	detailText            string
-	detailRaw             string
-	showRaw               bool
-	settingsChoice        int
-	actionChoice          int
-	lastQuery             string
-	preferredSelectionKey string
-	detailRenderKey       string
-	detailRenderValue     string
+	width                    int
+	height                   int
+	availableGraphs          []string
+	activeGraphRef           string
+	searchMode               graphExplorerSearchMode
+	keywordFields            graphExplorerKeywordFields
+	vectorField              string
+	nodeType                 string
+	limit                    int
+	refsDirection            string
+	refsScope                string
+	navEdge                  string
+	navDirection             string
+	navScope                 string
+	navDepth                 int
+	artifactPin              ArtifactListItem
+	pinActive                bool
+	listMode                 graphExplorerListMode
+	list                     list.Model
+	detail                   viewport.Model
+	renderer                 markdownRenderer
+	artifacts                []ArtifactListItem
+	search                   *SearchResponse
+	searchResults            []SearchResult
+	references               *RefsFindResponse
+	navigation               *GraphNavResponse
+	overview                 *ArtifactOverviewResponse
+	nodeFull                 *NodeFullResponse
+	nodeFullCache            map[string]NodeFullResponse
+	structureItems           []graphExplorerNodeItem
+	structureRoot            ArtifactListItem
+	structureLabel           string
+	structureContext         *graphExplorerNodeItem
+	structureExitMode        graphExplorerListMode
+	structureHistory         []graphExplorerStructureLevel
+	referencesRoot           *graphExplorerNodeItem
+	graphEntry               *graphExplorerListSnapshot
+	graphRoot                *graphExplorerNodeItem
+	detailTitle              string
+	detailText               string
+	detailRaw                string
+	showRaw                  bool
+	settingsChoice           int
+	actionChoice             int
+	lastQuery                string
+	preferredSelectionKey    string
+	preferredDetailOffset    int
+	preferredDetailSelection string
+	hasPreferredDetailOffset bool
+	refreshDescendRepoRoot   bool
+	detailRenderKey          string
+	detailRenderValue        string
 }
 
 const (
@@ -205,9 +211,10 @@ const (
 
 // graphExplorerStructureLevel stores one in-memory structural frontier so "[" can pop locally.
 type graphExplorerStructureLevel struct {
-	items []graphExplorerNodeItem
-	root  ArtifactListItem
-	label string
+	items   []graphExplorerNodeItem
+	root    ArtifactListItem
+	label   string
+	context *graphExplorerNodeItem
 }
 
 // graphExplorerListSnapshot stores one prior explorer dataset and cursor target.
@@ -1109,10 +1116,12 @@ func (e *graphExplorerState) setArtifacts(response ArtifactListResponse) {
 	e.structureItems = nil
 	e.structureRoot = ArtifactListItem{}
 	e.structureLabel = ""
+	e.structureContext = nil
 	e.structureHistory = nil
 	e.structureExitMode = graphExplorerListArtifacts
 	e.listMode = graphExplorerListArtifacts
 	e.rebuildList()
+	e.restorePreferredSelection()
 	e.refreshDetailFromSelection()
 }
 
@@ -1125,22 +1134,42 @@ func (e *graphExplorerState) setSearchResults(response SearchResponse) {
 	e.search = &response
 	e.searchResults = append([]SearchResult{}, response.Results...)
 	e.references = nil
+	e.referencesRoot = nil
 	e.navigation = nil
 	e.structureHistory = nil
 	e.listMode = graphExplorerListSearch
 	e.rebuildList()
+	e.restorePreferredSelection()
 	e.refreshDetailFromSelection()
 }
 
 // setReferences stores refs.find rows and switches the explorer list into references mode.
-func (e *graphExplorerState) setReferences(response RefsFindResponse) {
+func (e *graphExplorerState) setReferences(response RefsFindResponse, context graphExplorerNodeItem) {
 	if e == nil {
 		return
 	}
 	e.clearGraphMode()
 	e.references = &response
+	e.referencesRoot = nil
+	if response.Root != nil && strings.TrimSpace(response.Root.ID) != "" {
+		root := graphExplorerNodeItem{
+			graphRef:    strings.TrimSpace(response.GraphRef),
+			id:          strings.TrimSpace(response.Root.ID),
+			artifactRef: strings.TrimSpace(response.Root.ArtifactRef),
+			branch:      strings.TrimSpace(response.Root.Branch),
+			parentID:    strings.TrimSpace(response.Root.ParentID),
+			filePath:    strings.TrimSpace(response.Root.FilePath),
+			blockKind:   strings.TrimSpace(response.Root.BlockKind),
+			nodeType:    explorerStructuralNodeType("", strings.TrimSpace(response.Root.BlockKind)),
+		}
+		e.referencesRoot = &root
+	} else if strings.TrimSpace(context.id) != "" {
+		contextCopy := context
+		e.referencesRoot = &contextCopy
+	}
 	e.listMode = graphExplorerListReferences
 	e.rebuildList()
+	e.restorePreferredSelection()
 	e.refreshDetailFromSelection()
 }
 
@@ -1152,6 +1181,7 @@ func (e *graphExplorerState) setNavigation(response GraphNavResponse) {
 	e.navigation = &response
 	e.listMode = graphExplorerListNavigation
 	e.rebuildList()
+	e.restorePreferredSelection()
 	e.refreshDetailFromSelection()
 }
 
@@ -1168,6 +1198,7 @@ func (e *graphExplorerState) setOverview(response ArtifactOverviewResponse) {
 		Branch:      strings.TrimSpace(response.Branch),
 	}
 	e.structureLabel = explorerScopeDisplayLabel("", e.structureRoot.ArtifactRef, e.structureRoot.Branch)
+	e.structureContext = nil
 	e.structureItems = explorerOverviewStructureItems(response)
 	if len(e.structureItems) > 0 {
 		e.structureExitMode = graphExplorerListArtifacts
@@ -1199,7 +1230,7 @@ func (e *graphExplorerState) setNodeFull(response NodeFullResponse) {
 }
 
 // setStructureNavigation stores one structural browse response without switching into generic traversal mode.
-func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, direction string, context graphExplorerNodeItem) {
+func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, direction string, context graphExplorerNodeItem, preserveHistory bool) {
 	if e == nil {
 		return
 	}
@@ -1211,6 +1242,14 @@ func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, d
 	}
 	items := explorerStructureItemsFromNav(response, strings.TrimSpace(context.id), explorerStructuralChildNodeType(context))
 	if len(items) == 0 {
+		if preserveHistory {
+			e.structureRoot = nextRoot
+			contextCopy := context
+			e.structureContext = &contextCopy
+			e.structureItems = nil
+			e.listMode = graphExplorerListStructure
+			e.rebuildList()
+		}
 		e.detailTitle = "Explorer detail"
 		e.detailText = "## Structural browse\n\nNo structural child nodes were found for the selected item."
 		e.detailRaw = prettyExplorerJSON(response.Response)
@@ -1220,13 +1259,15 @@ func (e *graphExplorerState) setStructureNavigation(response GraphNavResponse, d
 	if e.listMode != graphExplorerListStructure {
 		e.structureExitMode = e.listMode
 		e.structureHistory = nil
-	} else {
+	} else if !preserveHistory {
 		e.pushStructureLevel()
 	}
 	e.structureRoot = nextRoot
 	if label := strings.TrimSpace(explorerScopeDisplayLabel(context.id, e.structureRoot.ArtifactRef, e.structureRoot.Branch)); label != "" {
 		e.structureLabel = label
 	}
+	contextCopy := context
+	e.structureContext = &contextCopy
 	e.structureItems = items
 	e.listMode = graphExplorerListStructure
 	e.rebuildList()
@@ -1255,10 +1296,13 @@ func (e *graphExplorerState) descendRepoRoot() bool {
 		return false
 	}
 	e.pushStructureLevel()
+	contextCopy := item
+	e.structureContext = &contextCopy
 	e.structureItems = items
 	e.structureLabel = explorerHumanArtifactLabel(e.structureRoot.ArtifactRef, e.structureRoot.Branch)
 	e.listMode = graphExplorerListStructure
 	e.rebuildList()
+	e.restorePreferredSelection()
 	e.refreshDetailFromSelection()
 	return true
 }
@@ -1296,6 +1340,13 @@ func (e *graphExplorerState) pushStructureLevel() {
 		items: append([]graphExplorerNodeItem{}, e.structureItems...),
 		root:  e.structureRoot,
 		label: e.structureLabel,
+		context: func() *graphExplorerNodeItem {
+			if e.structureContext == nil {
+				return nil
+			}
+			copy := *e.structureContext
+			return &copy
+		}(),
 	})
 }
 
@@ -1309,6 +1360,7 @@ func (e *graphExplorerState) popStructureLevel() bool {
 	e.structureItems = append([]graphExplorerNodeItem{}, level.items...)
 	e.structureRoot = level.root
 	e.structureLabel = level.label
+	e.structureContext = level.context
 	e.listMode = graphExplorerListStructure
 	e.rebuildList()
 	e.refreshDetailFromSelection()
@@ -1320,6 +1372,7 @@ func (e *graphExplorerState) rebuildList() {
 	if e == nil {
 		return
 	}
+	currentSelectionKey := e.currentSelectionKey()
 	var items []list.Item
 	switch e.listMode {
 	case graphExplorerListStructure:
@@ -1395,8 +1448,23 @@ func (e *graphExplorerState) rebuildList() {
 		}
 	}
 	e.list.SetItems(items)
-	if len(items) > 0 && e.list.Index() >= len(items) {
+	switch {
+	case strings.TrimSpace(e.preferredSelectionKey) != "":
+		if e.restorePreferredSelection() {
+			break
+		}
+		if strings.TrimSpace(currentSelectionKey) != "" && e.restoreSelection(currentSelectionKey) {
+			break
+		}
+		if len(items) > 0 {
+			e.list.Select(0)
+		}
+	case strings.TrimSpace(currentSelectionKey) != "":
+		e.restoreSelection(currentSelectionKey)
+	case len(items) > 0 && e.list.Index() >= len(items):
 		e.list.Select(len(items) - 1)
+	case len(items) > 0 && e.list.Index() < 0:
+		e.list.Select(0)
 	}
 }
 
@@ -1405,6 +1473,10 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 	if e == nil {
 		return
 	}
+	selectionKey := e.currentSelectionKey()
+	oldTitle := e.detailTitle
+	oldText := e.detailText
+	oldRaw := e.detailRaw
 	e.applySearchScopeRules()
 	switch e.listMode {
 	case graphExplorerListStructure:
@@ -1509,7 +1581,22 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 		e.detailText = renderExplorerArtifactSummary(item.artifact, e.pinActive, e.artifactPinLabel())
 		e.detailRaw = ""
 	}
-	e.refreshDetailViewport(true)
+	currentSelectionKey := e.currentSelectionKey()
+	preservePreferredOffset := e.hasPreferredDetailOffset &&
+		currentSelectionKey != "" &&
+		currentSelectionKey == strings.TrimSpace(e.preferredDetailSelection)
+	if !preservePreferredOffset {
+		e.hasPreferredDetailOffset = false
+		e.preferredDetailOffset = 0
+		e.preferredDetailSelection = ""
+	}
+	resetTop := true
+	if preservePreferredOffset {
+		resetTop = false
+	} else if selectionKey == currentSelectionKey && oldTitle == e.detailTitle && oldText == e.detailText && oldRaw == e.detailRaw {
+		resetTop = false
+	}
+	e.refreshDetailViewport(resetTop)
 }
 
 // navigationFrontier returns graph.nav results with the traversal root removed.
@@ -1534,6 +1621,9 @@ func (e *graphExplorerState) refreshDetailViewport(resetTop bool) {
 		return
 	}
 	oldOffset := e.detail.YOffset
+	if e.hasPreferredDetailOffset {
+		oldOffset = e.preferredDetailOffset
+	}
 	body := strings.TrimSpace(e.detailText)
 	if e.showRaw && strings.TrimSpace(e.detailRaw) != "" {
 		body = "```json\n" + strings.TrimSpace(e.detailRaw) + "\n```"
@@ -1553,6 +1643,9 @@ func (e *graphExplorerState) refreshDetailViewport(resetTop bool) {
 		content = body
 	}
 	setViewportContent(&e.detail, content, resetTop, false, oldOffset)
+	e.hasPreferredDetailOffset = false
+	e.preferredDetailOffset = 0
+	e.preferredDetailSelection = ""
 }
 
 // cachedNodeFull returns one cached node.full payload for the selected node when available.
@@ -1635,13 +1728,82 @@ func (e *graphExplorerState) setPreferredSelectionKey(selectionKey string) {
 	e.preferredSelectionKey = strings.TrimSpace(selectionKey)
 }
 
-// restorePreferredSelection restores one queued row identity after the current rebuild.
-func (e *graphExplorerState) restorePreferredSelection() {
-	if e == nil || strings.TrimSpace(e.preferredSelectionKey) == "" {
+// setPreferredDetailOffset remembers one inspector scroll offset to restore after the next dataset rebuild.
+func (e *graphExplorerState) setPreferredDetailOffset(offset int, selectionKey string) {
+	if e == nil {
 		return
 	}
-	e.restoreSelection(e.preferredSelectionKey)
-	e.preferredSelectionKey = ""
+	if offset < 0 {
+		offset = 0
+	}
+	e.preferredDetailOffset = offset
+	e.preferredDetailSelection = strings.TrimSpace(selectionKey)
+	e.hasPreferredDetailOffset = true
+}
+
+// restorePreferredSelection restores one queued row identity after the current rebuild.
+func (e *graphExplorerState) restorePreferredSelection() bool {
+	if e == nil || strings.TrimSpace(e.preferredSelectionKey) == "" {
+		return false
+	}
+	if e.restoreSelection(e.preferredSelectionKey) {
+		e.preferredSelectionKey = ""
+		return true
+	}
+	return false
+}
+
+// currentSelectionKey returns the stable identity for the currently selected explorer row.
+func (e *graphExplorerState) currentSelectionKey() string {
+	if e == nil {
+		return ""
+	}
+	if item, ok := e.selectedNode(); ok {
+		return item.cacheKey()
+	}
+	if item, ok := e.selectedArtifact(); ok {
+		return explorerArtifactSelectionKey(item)
+	}
+	return ""
+}
+
+// currentArtifactRef returns the artifact currently anchored by the active explorer dataset.
+func (e *graphExplorerState) currentArtifactRef() string {
+	if e == nil {
+		return ""
+	}
+	withBranch := func(artifactRef string, branch string) string {
+		artifactRef = strings.TrimSpace(artifactRef)
+		branch = strings.TrimSpace(branch)
+		if artifactRef == "" || strings.Contains(artifactRef, "@") || branch == "" {
+			return artifactRef
+		}
+		return artifactRef + "@" + branch
+	}
+	switch e.listMode {
+	case graphExplorerListArtifacts:
+		if item, ok := e.selectedArtifact(); ok {
+			return withBranch(item.ArtifactRef, item.Branch)
+		}
+	case graphExplorerListStructure:
+		return withBranch(e.structureRoot.ArtifactRef, e.structureRoot.Branch)
+	case graphExplorerListSearch:
+		if item, ok := e.effectiveSearchArtifact(); ok {
+			return withBranch(item.ArtifactRef, item.Branch)
+		}
+	case graphExplorerListReferences:
+		if e.referencesRoot != nil {
+			return withBranch(e.referencesRoot.artifactRef, e.referencesRoot.branch)
+		}
+	case graphExplorerListNavigation:
+		if e.graphRoot != nil {
+			return withBranch(e.graphRoot.artifactRef, e.graphRoot.branch)
+		}
+	}
+	if item, ok := e.selectedNode(); ok {
+		return withBranch(item.artifactRef, item.branch)
+	}
+	return ""
 }
 
 // metadataRowSelected reports whether the current list row is the synthetic repo metadata row.
@@ -1686,24 +1848,25 @@ func (e *graphExplorerState) restoreListSnapshot(snapshot graphExplorerListSnaps
 }
 
 // restoreSelection aligns the list cursor with one cached node or artifact identity.
-func (e *graphExplorerState) restoreSelection(selectionKey string) {
+func (e *graphExplorerState) restoreSelection(selectionKey string) bool {
 	if e == nil || strings.TrimSpace(selectionKey) == "" {
-		return
+		return false
 	}
 	for index, item := range e.list.Items() {
 		switch typed := item.(type) {
 		case graphExplorerNodeItem:
 			if typed.cacheKey() == selectionKey {
 				e.list.Select(index)
-				return
+				return true
 			}
 		case graphExplorerArtifactItem:
 			if explorerArtifactSelectionKey(typed.artifact) == selectionKey {
 				e.list.Select(index)
-				return
+				return true
 			}
 		}
 	}
+	return false
 }
 
 // structureArtifactLabel renders the artifact label for the active structural browser scope.
@@ -2058,7 +2221,7 @@ func renderExplorerArtifactSummary(item ArtifactListItem, pinActive bool, pinLab
 		"## Artifact",
 		"",
 		explorerMarkdownBullet("Graph", defaultExplorerValue(item.GraphRef, "<none>")),
-		explorerMarkdownBullet("Artifact", defaultExplorerValue(item.ArtifactRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(explorerHumanArtifactLabel(item.ArtifactRef, item.Branch), "<none>")),
 		explorerMarkdownBullet("Branch", defaultExplorerValue(item.Branch, "<none>")),
 		explorerMarkdownBullet("Snapshots", fmt.Sprintf("current=%d, ingest=%d", item.CurrentSnapshot, item.IngestSnapshot)),
 		explorerMarkdownBullet("Latest tag", defaultExplorerValue(item.LatestTag, "<none>")),
@@ -2082,9 +2245,9 @@ func renderExplorerNodePendingSummary(item graphExplorerNodeItem, pinActive bool
 		"_Loading full node detail..._",
 		"",
 		explorerMarkdownBullet("Graph", defaultExplorerValue(item.graphRef, "<none>")),
-		explorerMarkdownBullet("Artifact", defaultExplorerValue(item.artifactRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(explorerHumanArtifactLabel(item.artifactRef, item.branch), "<none>")),
 		explorerMarkdownBullet("Branch", defaultExplorerValue(item.branch, "<none>")),
-		explorerMarkdownBullet("Node ID", defaultExplorerValue(item.id, "<none>")),
+		explorerMarkdownBullet("Node ID", defaultExplorerValue(explorerTrimGitHubHost(item.id), "<none>")),
 		explorerMarkdownBullet("Node type", defaultExplorerValue(item.nodeType, defaultExplorerValue(item.blockKind, "<none>"))),
 		explorerMarkdownBullet("File", defaultExplorerValue(item.filePath, "<none>")),
 	}
@@ -2113,7 +2276,7 @@ func renderExplorerNavigationEmptyState(response GraphNavResponse) string {
 		),
 		"",
 		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
-		explorerMarkdownBullet("Artifact", defaultExplorerValue(response.ArtifactRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(explorerHumanArtifactLabel(response.ArtifactRef, response.Branch), "<none>")),
 		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
 		explorerMarkdownBullet("Root node", defaultExplorerValue(response.NodeID, "<none>")),
 		explorerMarkdownBullet("Traversal scope", defaultExplorerValue(response.TraversalScope, "artifact")),
@@ -2136,8 +2299,11 @@ func renderExplorerMetadataSummary(response *ArtifactOverviewResponse) string {
 		"## Repository metadata",
 		"",
 		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
-		explorerMarkdownBullet("Artifact", defaultExplorerValue(explorerHumanArtifactLabel(response.ArtifactRef, response.Branch), "<none>")),
-		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(explorerHumanArtifactLabel(
+			firstNonEmptyExplorerString(response.ArtifactRef, explorerAnyString(metadata["artifact_ref"])),
+			firstNonEmptyExplorerString(response.Branch, explorerAnyString(metadata["branch"])),
+		), "<none>")),
+		explorerMarkdownBullet("Branch", defaultExplorerValue(firstNonEmptyExplorerString(response.Branch, explorerAnyString(metadata["branch"])), "<none>")),
 	}
 	rows := [][]string{
 		{"current snapshot", explorerAnyString(metadata["current_snapshot"])},
@@ -2149,7 +2315,7 @@ func renderExplorerMetadataSummary(response *ArtifactOverviewResponse) string {
 		{"target commit", explorerAnyString(metadata["target_commit"])},
 		{"last processed commit", explorerAnyString(metadata["last_processed_commit"])},
 		{"last structural commit", explorerAnyString(metadata["last_structural_commit"])},
-		{"enrichment mode", explorerAnyString(metadata["enrichment_mode"])},
+		{"enrichment mode", explorerEnrichmentModeLabel(explorerAnyString(metadata["enrichment_mode"]))},
 		{"enrichment status", explorerAnyString(metadata["enrichment_status"])},
 		{"summary available", explorerAnyString(metadata["summary_available"])},
 		{"processed at", explorerAnyString(metadata["processed_at"])},
@@ -2250,7 +2416,7 @@ func explorerCurrencyString(value any) string {
 func explorerArtifactRefLabel(artifactRef string, branch string) string {
 	artifactRef = strings.TrimSpace(artifactRef)
 	if artifactRef != "" {
-		return artifactRef
+		return explorerTrimGitHubHost(artifactRef)
 	}
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
@@ -2281,9 +2447,9 @@ func renderExplorerNodeFullSummary(response NodeFullResponse) string {
 			"## Node detail",
 			"",
 			explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
-			explorerMarkdownBullet("Artifact", defaultExplorerValue(response.ArtifactRef, "<none>")),
+			explorerMarkdownBullet("Artifact", defaultExplorerValue(explorerHumanArtifactLabel(response.ArtifactRef, response.Branch), "<none>")),
 			explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
-			explorerMarkdownBullet("Node", defaultExplorerValue(response.NodeID, "<none>")),
+			explorerMarkdownBullet("Node", defaultExplorerValue(explorerTrimGitHubHost(response.NodeID), "<none>")),
 			"",
 			"_Raw node payload remains available in raw mode._",
 		}, "\n")
@@ -2517,7 +2683,9 @@ func explorerNodeLLMCostMarkdown(raw json.RawMessage) string {
 		callLabels = append(callLabels, label)
 	}
 	return strings.Join([]string{
-		"### Node LLM cost",
+		"### Lineage node LLM cost",
+		"",
+		"_Aggregate LLM cost for this node id across the current artifact lineage._",
 		"",
 		explorerMarkdownTable([]string{"Calls", "Estimated", "Provider"}, [][]string{{
 			strings.TrimSpace(strings.Join(callLabels, ", ")),

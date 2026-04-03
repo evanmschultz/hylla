@@ -16,8 +16,24 @@ The explorer is now much closer to the intended model.
 - The split explorer render no longer overruns the chat pane width and corrupts borders.
 - Repo metadata is now surfaced as a first-class explorer root row.
 - Repo metadata now has stored project-snapshot lineage edges to versioned project nodes.
-- Repo overview queries already load nested `project_snapshots` under repo metadata.
+- Repo overview queries now load nested `project_snapshots` under repo metadata without the duplicate-field Dgraph failure.
+- Nested `project_snapshots` now honor the requested snapshot filter instead of leaking newer project rows into historical explorer views.
 - Project snapshot rows already use richer labels from snapshot descriptors when available.
+- Artifact list rows and artifact detail now strip the redundant `github.com/` host prefix.
+- Explorer refresh is now wired to inspect/update terminal-state transitions and reloads the matching explorer dataset in place.
+- Explorer refresh now queues behind pending explorer work instead of dropping terminal-state updates.
+- Explorer refresh now preserves list mode, structural history, selection, and inspector scroll position for the active frontier.
+- Explorer hot-path churn was reduced by avoiding unconditional explorer detail rebuilds on every list update and by cheap-gating the heavy layout diagnostics.
+- Repository metadata detail now uses humanized enrichment-mode labels.
+- Node detail cost chrome is explicitly labeled as lineage-wide until snapshot-scoped node cost exists.
+
+## Reality Check
+
+The remaining work is now mostly the next data-model and multi-instance slice, not the already-fixed runtime regressions above.
+
+Important caveat:
+
+- node-attributed LLM cost is still lineage-wide, not snapshot-scoped; the UI now says so explicitly instead of implying per-snapshot precision
 
 ## Confirmed Working Model
 

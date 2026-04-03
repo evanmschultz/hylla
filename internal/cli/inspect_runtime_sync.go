@@ -164,6 +164,7 @@ func (s *tuiService) attachRuntimeInspectRegistry(registry inspectRuntimeRegistr
 				ID:              processID,
 				Title:           strings.TrimSpace(entry.Title),
 				StartedAt:       startedAt,
+				ArtifactRef:     strings.TrimSpace(entry.ArtifactRef),
 				Logs:            newFileLogBuffer(tuiMCPAttachLogTailBytes, logPaths...),
 				status:          strings.TrimSpace(strings.ToLower(entry.Status)),
 				progressSummary: inspectRuntimeProgressSummary(entry),
@@ -183,6 +184,7 @@ func (s *tuiService) attachRuntimeInspectRegistry(registry inspectRuntimeRegistr
 		instance.mu.Lock()
 		instance.ID = processID
 		instance.Title = strings.TrimSpace(entry.Title)
+		instance.ArtifactRef = strings.TrimSpace(entry.ArtifactRef)
 		if !entry.StartedAt.IsZero() {
 			instance.StartedAt = entry.StartedAt.UTC()
 		}

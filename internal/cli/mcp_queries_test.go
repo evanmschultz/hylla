@@ -133,6 +133,28 @@ func TestBuildRepoOverviewQuery_Metadata(t *testing.T) {
 	}
 }
 
+// TestBuildRepoOverviewQuery_ProjectSnapshotsAvoidDuplicateFields verifies nested project snapshots do not repeat scalar fields.
+func TestBuildRepoOverviewQuery_ProjectSnapshotsAvoidDuplicateFields(t *testing.T) {
+	t.Parallel()
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
+	query := buildRepoOverviewQuery(repoRef, 7, 1, true)
+	projectSnapshotSection := strings.SplitN(strings.SplitN(query, "project_snapshots: repo_project_snapshots", 2)[1], "  }\n  projects", 2)[0]
+	if !strings.Contains(projectSnapshotSection, "@filter(le(version_start, 7) AND ge(version_end, 7))") {
+		t.Fatalf("expected nested project snapshots to honor snapshot filter, got %s", query)
+	}
+	for _, field := range []string{"id", "artifact_ref", "branch", "latest_commit", "version_start", "version_end"} {
+		if got := strings.Count(projectSnapshotSection, "\n      "+field+"\n"); got != 1 {
+			t.Fatalf("nested project snapshots field %q count = %d, want 1 in query %s", field, got, query)
+		}
+	}
+	projectSection := strings.SplitN(strings.SplitN(query, "projects(func: type(code.Project)", 2)[1], "  packages", 2)[0]
+	for _, field := range []string{"id", "artifact_ref", "branch", "latest_commit", "version_start", "version_end"} {
+		if !strings.Contains(projectSection, field) {
+			t.Fatalf("expected top-level projects to include %q, got %s", field, query)
+		}
+	}
+}
+
 // TestBuildVectorSearchQuery_TypeFilter verifies vector search roots enforce the requested node type.
 func TestBuildVectorSearchQuery_TypeFilter(t *testing.T) {
 	t.Parallel()

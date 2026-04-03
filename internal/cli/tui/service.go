@@ -231,6 +231,10 @@ type InspectInstance struct {
 	Title     string
 	StartedAt time.Time
 	Status    string
+	// State reports the normalized ingest lifecycle state without progress suffixes.
+	State string
+	// ArtifactRef records the lineage targeted by the ingest/update run when available.
+	ArtifactRef string
 	// LogFilePath points at the persisted log file for this ingest process when available.
 	LogFilePath string
 	Logs        LogBuffer
