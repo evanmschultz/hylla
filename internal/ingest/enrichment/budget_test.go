@@ -1,7 +1,10 @@
 // Package enrichment provides tests for enrichment budgeting.
 package enrichment
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestBudgetState_SummaryBudget verifies summary call budgeting.
 func TestBudgetState_SummaryBudget(t *testing.T) {
@@ -11,6 +14,8 @@ func TestBudgetState_SummaryBudget(t *testing.T) {
 	}
 	if err := state.chargeSummary(); err == nil {
 		t.Fatalf("expected summary budget error")
+	} else if !strings.Contains(err.Error(), "increase enrichment.budget_calls") {
+		t.Fatalf("expected actionable summary budget error, got %q", err.Error())
 	}
 }
 

@@ -341,7 +341,7 @@ func (b *budgetState) chargeSummary() error {
 		return nil
 	}
 	if b.summaryLimit > 0 && b.summaryCalls >= b.summaryLimit {
-		return fmt.Errorf("summary budget exceeded")
+		return fmt.Errorf("summary call budget exceeded: used %d of %d summary calls; increase enrichment.budget_calls or reduce enrichment.retry_max", b.summaryCalls, b.summaryLimit)
 	}
 	b.summaryCalls++
 	return nil
