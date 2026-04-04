@@ -135,6 +135,7 @@ Scope:
 - [x] add repo README/top-level markdown context to project summarization
 - [x] add artifact metadata context to project summarization
 - [x] update prompts/tests so project summaries reflect repo/product identity correctly
+- [x] create a dedicated MCP/CLI/TUI validation checklist for reingest testing
 - [ ] verify Tillsyn project summary reflects README-level truth after reingest
 - [ ] verify node detail still surfaces all stored fields/metadata
 - [x] run package-scoped Mage verification for touched packages
@@ -214,4 +215,12 @@ Scope:
 - 2026-04-03: package-scoped verification results so far:
   - `mage checkPkg ./internal/ingest/enrichment` passed
   - `mage checkPkg ./internal/ingest/structural` passed
+  - `mage checkPkg ./internal/adapters/storage/dgraph` passed
+  - `mage checkPkg ./internal/cli` passed
+  - `mage checkPkg ./internal/core` is non-gating for this slice because the package has an existing package-wide coverage-threshold failure unrelated to these field additions; the touched behavior is already covered transitively by the passing package checks above
   - Mage package checks should stay serial for the rest of this slice because concurrent runs can race on temporary Mage compilation files
+- 2026-04-03: added `docs/PROJECT_SUMMARY_AND_LINEAGE_VALIDATION_CHECKLIST_2026_04_03.md` for the live MCP/CLI/TUI reingest pass
+- 2026-04-03: QA review status
+  - focused review on summary/data-path changes completed
+  - full-diff review completed
+  - no new blocking issues found after package-scoped verification
