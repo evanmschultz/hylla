@@ -66,6 +66,8 @@ func testMetadata(ref core.ArtifactRef, snapshot int64, commit string, when time
 		LatestRelease:        "mod/v1.2.3",
 		ModuleVersion:        "mod/v1.2.3",
 		GitDescribe:          "mod/v1.2.3-0-g" + commit,
+		ReadmeMarkdown:       "# Example\n\nPrimary readme.",
+		TopLevelMarkdownDocs: `{"ARCHITECTURE.md":"Architecture notes."}`,
 		ProcessedAt:          when,
 		IngestVersion:        "test-ingest",
 		SchemaRev:            "schema-v1",
@@ -235,6 +237,8 @@ func oldStructuralBatch(ref core.ArtifactRef) core.StructuralBatch {
 				DefinitionCommitStart:  "c8",
 				LatestCommit:           "c8",
 				RunID:                  "run-8",
+				DepsPackage:            []string{"pkg/empty"},
+				DepsPackageVersions:    map[string]string{"pkg/empty": "v1.2.3"},
 				Docstring:              "package main doc",
 			},
 			{
@@ -503,6 +507,9 @@ func TestStorage_RoundTripLifecycle(t *testing.T) {
 	if loadedMetadata.ArtifactRef != metadata.ArtifactRef || loadedMetadata.SourceID != metadata.SourceID || loadedMetadata.ArtifactKind != metadata.ArtifactKind {
 		t.Fatalf("loaded metadata mismatch: %+v", loadedMetadata)
 	}
+	if loadedMetadata.ReadmeMarkdown != metadata.ReadmeMarkdown || loadedMetadata.TopLevelMarkdownDocs != metadata.TopLevelMarkdownDocs {
+		t.Fatalf("loaded repo-doc metadata mismatch: %+v", loadedMetadata)
+	}
 	if len(loadedMetadata.SnapshotDescriptors) != len(metadata.SnapshotDescriptors) {
 		t.Fatalf("snapshot descriptors len = %d, want %d", len(loadedMetadata.SnapshotDescriptors), len(metadata.SnapshotDescriptors))
 	}
@@ -624,7 +631,7 @@ func TestStorage_RoundTripLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadPackageEnrichmentInputs: %v", err)
 	}
-	if got := packageInputs["pkg/main"]; got.NodeType != core.EnrichmentNodePackage || len(got.ChildIDs) != 3 {
+	if got := packageInputs["pkg/main"]; got.NodeType != core.EnrichmentNodePackage || len(got.ChildIDs) != 3 || !reflect.DeepEqual(got.DepsPackage, []string{"pkg/empty"}) {
 		t.Fatalf("unexpected package input: %+v", got)
 	}
 	projectInputs, err := storage.LoadProjectEnrichmentInputs(ctx, mainRef, []string{"proj"}, 10)

@@ -69,6 +69,8 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 			latest_release
 			module_version
 			git_describe
+			readme_markdown
+			top_level_markdown_docs
 			summary_available
 			embedding_mode
 			enrichment_status
@@ -124,6 +126,8 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 			LatestRelease        string `json:"latest_release"`
 			ModuleVersion        string `json:"module_version"`
 			GitDescribe          string `json:"git_describe"`
+			ReadmeMarkdown       string `json:"readme_markdown"`
+			TopLevelMarkdownDocs string `json:"top_level_markdown_docs"`
 			EnrichmentModels     string `json:"enrichment_models"`
 			EmbeddingModel       string `json:"embedding_model"`
 			EnrichmentMode       string `json:"enrichment_mode"`
@@ -229,6 +233,8 @@ func (s *Storage) LoadArtifactMetadata(ctx context.Context, artifactRef core.Art
 		LatestRelease:        node.LatestRelease,
 		ModuleVersion:        node.ModuleVersion,
 		GitDescribe:          node.GitDescribe,
+		ReadmeMarkdown:       node.ReadmeMarkdown,
+		TopLevelMarkdownDocs: node.TopLevelMarkdownDocs,
 		EnrichmentModels:     node.EnrichmentModels,
 		EmbeddingModel:       node.EmbeddingModel,
 		EnrichmentMode:       node.EnrichmentMode,
@@ -328,6 +334,8 @@ func (s *Storage) UpsertArtifactMetadata(ctx context.Context, metadata core.Arti
 	writeOptionalMetadataString(builder, deleteBuilder, subject, "latest_release", metadata.LatestRelease)
 	writeOptionalMetadataString(builder, deleteBuilder, subject, "module_version", metadata.ModuleVersion)
 	writeOptionalMetadataString(builder, deleteBuilder, subject, "git_describe", metadata.GitDescribe)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "readme_markdown", metadata.ReadmeMarkdown)
+	writeOptionalMetadataString(builder, deleteBuilder, subject, "top_level_markdown_docs", metadata.TopLevelMarkdownDocs)
 	writeOptionalMetadataTime(builder, deleteBuilder, subject, "processed_at", metadata.ProcessedAt)
 	writeOptionalMetadataString(builder, deleteBuilder, subject, "ingest_version", metadata.IngestVersion)
 	writeOptionalMetadataString(builder, deleteBuilder, subject, "schema_rev", metadata.SchemaRev)

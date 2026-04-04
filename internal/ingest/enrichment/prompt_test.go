@@ -12,7 +12,7 @@ import (
 func TestBuildContainerPrompt_WithContext(t *testing.T) {
 	prompt := buildContainerPrompt(core.EnrichmentNodePackage, "example/pkg", "doc", "schema-here", map[string]string{
 		"child": "summary",
-	})
+	}, map[string]string{"dep/pkg": "dependency summary"}, nil)
 	if prompt == "" {
 		t.Fatalf("expected prompt output")
 	}
@@ -22,16 +22,56 @@ func TestBuildContainerPrompt_WithContext(t *testing.T) {
 	if !strings.Contains(prompt, "important_comments[].type") {
 		t.Fatalf("expected enum guidance in prompt")
 	}
+	if !containsAll(prompt, []string{"Child summaries:", "Direct package dependency summaries:", "dep/pkg: dependency summary"}) {
+		t.Fatalf("expected package prompt to include dependency context")
+	}
 }
 
 // TestBuildContainerPrompt_NoContext verifies output rules are present when no context exists.
 func TestBuildContainerPrompt_NoContext(t *testing.T) {
-	prompt := buildContainerPrompt(core.EnrichmentNodeProject, "example/project", "", "schema-here", nil)
+	prompt := buildContainerPrompt(core.EnrichmentNodeProject, "example/project", "", "schema-here", nil, nil, &core.ArtifactMetadata{
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example/project", Branch: "main"},
+		LatestTag:       "v1.2.3",
+		ReadmeMarkdown:  "# Example\n\nProject docs.",
+		ModuleVersion:   "v1.2.3",
+		GitDescribe:     "v1.2.3",
+		CurrentSnapshot: 3,
+	})
 	if prompt == "" {
 		t.Fatalf("expected prompt output")
 	}
 	if !containsAll(prompt, []string{"Output rules:", "Examples (valid JSON):", "schema-here"}) {
 		t.Fatalf("expected prompt to include output rules, examples, and schema")
+	}
+	if !strings.Contains(prompt, "README.md:") {
+		t.Fatalf("expected project prompt to include repo docs")
+	}
+	if !containsAll(prompt, []string{"Repo metadata:", "Project docstring (supporting context only", "Child package summaries:"}) {
+		t.Fatalf("expected project prompt sections, got:\n%s", prompt)
+	}
+}
+
+// TestBuildContainerPrompt_ProjectRepoDocs verifies project prompts include additional top-level markdown docs.
+func TestBuildContainerPrompt_ProjectRepoDocs(t *testing.T) {
+	t.Parallel()
+
+	prompt := buildContainerPrompt(core.EnrichmentNodeProject, "example/project", "helper package docs", "schema-here", map[string]string{
+		"example/project/pkg": "package summary",
+	}, nil, &core.ArtifactMetadata{
+		ArtifactRef:          core.ArtifactRef{ArtifactID: "example/project", Branch: "main"},
+		CurrentSnapshot:      4,
+		TargetCommit:         "deadbeef",
+		LastProcessedCommit:  "deadbeef",
+		LastStructuralCommit: "deadbeef",
+		LatestTag:            "v1.2.3",
+		ModuleVersion:        "v1.2.3",
+		GitDescribe:          "v1.2.3-0-gdeadbeef",
+		ReadmeMarkdown:       "# Example\n\nRepo readme.",
+		TopLevelMarkdownDocs: `{"ARCHITECTURE.md":"Project architecture.","PLAN.md":"Implementation plan."}`,
+	})
+
+	if !containsAll(prompt, []string{"ARCHITECTURE.md:", "PLAN.md:", "Repo readme.", "target_commit: deadbeef"}) {
+		t.Fatalf("expected project prompt to include repo docs and metadata, got:\n%s", prompt)
 	}
 }
 

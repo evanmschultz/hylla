@@ -181,7 +181,7 @@ func TestLoadExternalSummaries(t *testing.T) {
 	}
 	service := newUnitService(t, storage, &stubLedger{})
 	workItems := map[string]*workItem{
-		"w1": {NodeType: core.EnrichmentNodeBlock, ContextIDs: []string{"ext"}},
+		"w1": {NodeType: core.EnrichmentNodeBlock, ChildContextIDs: []string{"ext"}},
 	}
 	external, err := service.loadExternalSummaries(context.Background(), ref, 1, workItems, map[string]struct{}{}, map[string]struct{}{})
 	if err != nil {

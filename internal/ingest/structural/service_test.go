@@ -16,6 +16,7 @@ import (
 	"github.com/evanmschultz/hylla/internal/adapters/parser/treesitter"
 	"github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
+	golang "github.com/evanmschultz/hylla/internal/lang/go"
 	"github.com/evanmschultz/hylla/internal/testutil"
 )
 
@@ -174,74 +175,48 @@ func TestThing(t *testing.T) {}
 	}
 }
 
-// TestService_Ingest_ProjectDocstringFallback verifies project docstring fallback to module packages.
-func TestService_Ingest_ProjectDocstringFallback(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping docker integration test in short mode")
-	}
-	if _, err := exec.LookPath("gopls"); err != nil {
-		t.Skipf("gopls not installed: %v", err)
-	}
+// TestProjectDocstring_UsesMatchingRootIdentity verifies matching root package comments still seed supporting project docstrings.
+func TestProjectDocstring_UsesMatchingRootIdentity(t *testing.T) {
+	t.Parallel()
 
-	ctx, addr, client := startDgraph(t)
-	schema := loadSchema(t)
+	info := golang.PackageInfo{
+		Name:       "tillsyn",
+		ImportPath: "github.com/evanmschultz/tillsyn",
+		ModulePath: "github.com/evanmschultz/tillsyn",
+	}
+	got := projectDocstring(info, "github.com/evanmschultz/tillsyn", "Package tillsyn describes the product.")
+	if got != "Package tillsyn describes the product." {
+		t.Fatalf("projectDocstring() = %q", got)
+	}
+}
 
-	storage, err := dgraph.NewStorage(addr, schema)
-	if err != nil {
-		t.Fatalf("new storage: %v", err)
-	}
-	if err := storage.InstallSchema(ctx); err != nil {
-		t.Fatalf("install schema: %v", err)
-	}
+// TestProjectDocstring_SkipsHelperRootPackages verifies helper packages at the repo root do not define project identity.
+func TestProjectDocstring_SkipsHelperRootPackages(t *testing.T) {
+	t.Parallel()
 
-	repoDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
-		t.Fatalf("write go.mod: %v", err)
+	info := golang.PackageInfo{
+		Name:       "tillsyndocs",
+		ImportPath: "github.com/evanmschultz/tillsyn",
+		ModulePath: "github.com/evanmschultz/tillsyn",
 	}
-	pkgDir := filepath.Join(repoDir, "pkg")
-	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
-		t.Fatalf("mkdir pkg: %v", err)
+	got := projectDocstring(info, "github.com/evanmschultz/tillsyn", "Package tillsyndocs embeds repo docs.")
+	if got != "" {
+		t.Fatalf("expected helper package docstring to be skipped, got %q", got)
 	}
+}
 
-	source := `// Package pkg describes the module.
-package pkg
+// TestProjectDocstring_UsesParentSegmentForSemanticImportVersion verifies /vN module suffixes do not break root identity matching.
+func TestProjectDocstring_UsesParentSegmentForSemanticImportVersion(t *testing.T) {
+	t.Parallel()
 
-type Thing struct{}
-`
-	sourcePath := filepath.Join(pkgDir, "pkg.go")
-	if err := os.WriteFile(sourcePath, []byte(source), 0o600); err != nil {
-		t.Fatalf("write source: %v", err)
+	info := golang.PackageInfo{
+		Name:       "widget",
+		ImportPath: "github.com/acme/widget/v2",
+		ModulePath: "github.com/acme/widget/v2",
 	}
-
-	parser := treesitter.New()
-	lspClient, err := gopls.New(ctx, repoDir)
-	if err != nil {
-		t.Fatalf("start gopls: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = lspClient.Close()
-	})
-
-	service, err := NewService(parser, lspClient, storage)
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
-
-	req := Request{
-		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
-		RunID:           "run-1",
-		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
-		Commit:          "deadbeef",
-		FilePaths:       []string{sourcePath},
-		DefinitionPaths: []string{sourcePath},
-	}
-	if err := service.Ingest(ctx, req); err != nil {
-		t.Fatalf("ingest: %v", err)
-	}
-
-	project := fetchProject(t, client, "project:example.com/test")
-	if project.Docstring != "Package pkg describes the module." {
-		t.Fatalf("expected module docstring fallback, got %q", project.Docstring)
+	got := projectDocstring(info, "github.com/acme/widget/v2", "Package widget describes v2.")
+	if got != "Package widget describes v2." {
+		t.Fatalf("projectDocstring() with semantic import version = %q", got)
 	}
 }
 
@@ -1371,12 +1346,6 @@ type packageResult struct {
 	IsTest    bool   `json:"is_test"`
 }
 
-// projectResult captures a subset of project fields from Dgraph.
-type projectResult struct {
-	ID        string `json:"id"`
-	Docstring string `json:"docstring"`
-}
-
 // definesValueResult captures defines_value_of edges for a block.
 type definesValueResult struct {
 	ID             string           `json:"id"`
@@ -1461,32 +1430,6 @@ func fetchPackage(t *testing.T, client *dgraph.Client, id string) packageResult 
 	}
 	if len(result.Q) != 1 {
 		t.Fatalf("expected package %q, got %+v", id, result.Q)
-	}
-	return result.Q[0]
-}
-
-// fetchProject loads project metadata from Dgraph.
-func fetchProject(t *testing.T, client *dgraph.Client, id string) projectResult {
-	t.Helper()
-
-	query := fmt.Sprintf(`{
-		q(func: eq(id, %q)) @filter(type(code.Project)) {
-			id
-			docstring
-		}
-	}`, id)
-	raw, err := client.Query(context.Background(), query)
-	if err != nil {
-		t.Fatalf("query: %v", err)
-	}
-	var result struct {
-		Q []projectResult `json:"q"`
-	}
-	if err := json.Unmarshal(raw, &result); err != nil {
-		t.Fatalf("unmarshal query response: %v", err)
-	}
-	if len(result.Q) != 1 {
-		t.Fatalf("expected project %q, got %+v", id, result.Q)
 	}
 	return result.Q[0]
 }

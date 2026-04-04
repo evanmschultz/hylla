@@ -117,6 +117,8 @@ latest_tag: string .
 latest_release: string .
 module_version: string .
 git_describe: string .
+readme_markdown: string .
+top_level_markdown_docs: string .
 enrichment_models: string .
 embedding_model: string .
 enrichment_mode: string @index(hash) .
@@ -417,6 +419,8 @@ type artifact.Metadata {
   latest_release
   module_version
   git_describe
+  readme_markdown
+  top_level_markdown_docs
   enrichment_models
   embedding_model
   enrichment_mode

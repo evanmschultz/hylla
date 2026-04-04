@@ -159,6 +159,7 @@ func (s *Storage) LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.
 			"contains_ids",
 			`code.contains { id }`,
 			"docstring",
+			"deps_package",
 		})
 		raw, err := client.Query(ctx, query)
 		if err != nil {
@@ -389,7 +390,8 @@ func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentN
 			Children    []struct {
 				ID string `json:"id"`
 			} `json:"code.contains"`
-			Docstring string `json:"docstring"`
+			Docstring   string   `json:"docstring"`
+			DepsPackage []string `json:"deps_package"`
 		} `json:"nodes"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -404,6 +406,7 @@ func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentN
 			Docstring:    node.Docstring,
 			VersionStart: snapshot,
 			ChildIDs:     logicalChildIDs(node.ContainsIDs, mergeLogicalFallbackIDs(childIDs[node.ID], enrichmentEdgeIDs(node.Children))),
+			DepsPackage:  append([]string(nil), node.DepsPackage...),
 		}
 	}
 	return output, nil

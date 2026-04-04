@@ -64,6 +64,8 @@ func TestStorage_RoundTrip_MetadataStructuralAndEnrichment(t *testing.T) {
 		LatestRelease:        "v0.3.0",
 		ModuleVersion:        "v0.3.0",
 		GitDescribe:          "v0.3.0-0-gc3",
+		ReadmeMarkdown:       "# Example\n\nProject readme.",
+		TopLevelMarkdownDocs: `{"ARCHITECTURE.md":"Architecture notes."}`,
 		ProcessedAt:          now,
 		IngestVersion:        "1",
 		SchemaRev:            "rev-1",
@@ -117,6 +119,9 @@ func TestStorage_RoundTrip_MetadataStructuralAndEnrichment(t *testing.T) {
 	}
 	if len(loadedMetadata.SnapshotDescriptors) != 2 {
 		t.Fatalf("expected snapshot descriptors to round-trip, got %#v", loadedMetadata.SnapshotDescriptors)
+	}
+	if loadedMetadata.ReadmeMarkdown != metadata.ReadmeMarkdown || loadedMetadata.TopLevelMarkdownDocs != metadata.TopLevelMarkdownDocs {
+		t.Fatalf("expected repo-doc metadata to round-trip, got %#v", loadedMetadata)
 	}
 	if loadedMetadata.UpdatePolicy == nil || loadedMetadata.UpdatePolicy.Mode != core.ArtifactUpdateModeStableRelease {
 		t.Fatalf("expected update policy to round-trip, got %#v", loadedMetadata.UpdatePolicy)
@@ -183,7 +188,7 @@ func TestStorage_RoundTrip_MetadataStructuralAndEnrichment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadPackageEnrichmentInputs: %v", err)
 	}
-	if len(packageInputs["github.com/acme/mod/pkg"].ChildIDs) != 2 {
+	if len(packageInputs["github.com/acme/mod/pkg"].ChildIDs) != 2 || len(packageInputs["github.com/acme/mod/pkg"].DepsPackage) == 0 {
 		t.Fatalf("LoadPackageEnrichmentInputs() = %#v", packageInputs)
 	}
 	projectInputs, err := storage.LoadProjectEnrichmentInputs(ctx, ref, []string{"project:github.com/acme/mod"}, versionThree)

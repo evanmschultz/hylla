@@ -24,6 +24,9 @@ type stubStorage struct {
 	packageInputsBySnapshot map[int64]map[string]core.EnrichmentInput
 	projectInputs           map[string]core.EnrichmentInput
 	projectInputsBySnapshot map[int64]map[string]core.EnrichmentInput
+	artifactMetadata        core.ArtifactMetadata
+	artifactMetadataOK      bool
+	artifactMetadataErr     error
 	previousSnapshot        int64
 	updates                 []core.EnrichmentUpdate
 	snapshots               map[string]core.EnrichmentSnapshot
@@ -54,6 +57,14 @@ func (s *stubStorage) LoadProjectEnrichmentInputs(_ context.Context, _ core.Arti
 		return inputs, nil
 	}
 	return s.projectInputs, nil
+}
+
+// LoadArtifactMetadata returns configured artifact metadata for unit tests.
+func (s *stubStorage) LoadArtifactMetadata(_ context.Context, _ core.ArtifactRef) (core.ArtifactMetadata, bool, error) {
+	if s.artifactMetadataErr != nil {
+		return core.ArtifactMetadata{}, false, s.artifactMetadataErr
+	}
+	return s.artifactMetadata, s.artifactMetadataOK, nil
 }
 
 // PreviousSnapshot returns the configured previous snapshot value.
@@ -362,6 +373,139 @@ func TestService_Run_UnitProgress(t *testing.T) {
 	}
 	if last.Phase != core.ProgressPhaseEnrichment {
 		t.Fatalf("expected enrichment phase, got %q", last.Phase)
+	}
+}
+
+// TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts verifies package/project summaries receive the intended higher-level context.
+func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(1)
+	storage := &stubStorage{
+		blockInputs: map[string]core.EnrichmentInput{
+			"example.com/mod/pkg/Child": {
+				ID:        "example.com/mod/pkg/Child",
+				NodeType:  core.EnrichmentNodeBlock,
+				BlockKind: core.BlockKindFunc,
+				Content:   "func Child() {}",
+				Docstring: "Child doc.",
+			},
+			"example.com/mod/dep/Helper": {
+				ID:        "example.com/mod/dep/Helper",
+				NodeType:  core.EnrichmentNodeBlock,
+				BlockKind: core.BlockKindFunc,
+				Content:   "func Helper() {}",
+				Docstring: "Helper doc.",
+			},
+		},
+		packageInputs: map[string]core.EnrichmentInput{
+			"example.com/mod/pkg": {
+				ID:          "example.com/mod/pkg",
+				NodeType:    core.EnrichmentNodePackage,
+				Docstring:   "Package pkg doc.",
+				ChildIDs:    []string{"example.com/mod/pkg/Child"},
+				DepsPackage: []string{"example.com/mod/dep"},
+			},
+			"example.com/mod/dep": {
+				ID:        "example.com/mod/dep",
+				NodeType:  core.EnrichmentNodePackage,
+				Docstring: "Package dep doc.",
+				ChildIDs:  []string{"example.com/mod/dep/Helper"},
+			},
+		},
+		projectInputs: map[string]core.EnrichmentInput{
+			"project:example.com/mod": {
+				ID:       "project:example.com/mod",
+				NodeType: core.EnrichmentNodeProject,
+				ChildIDs: []string{"example.com/mod/pkg", "example.com/mod/dep"},
+			},
+		},
+		artifactMetadata: core.ArtifactMetadata{
+			ArtifactRef:          ref,
+			CurrentSnapshot:      versionStart,
+			LatestTag:            "v1.2.3",
+			LatestRelease:        "v1.2.3",
+			ModuleVersion:        "v1.2.3",
+			GitDescribe:          "v1.2.3-0-gdeadbeef",
+			LastProcessedCommit:  "deadbeef",
+			ReadmeMarkdown:       "# Example\n\nExample project overview.",
+			TopLevelMarkdownDocs: `{"ARCHITECTURE.md":"Architecture summary."}`,
+		},
+		artifactMetadataOK: true,
+	}
+
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{
+		{ArtifactRef: ref, NodeDomain: "code", TargetID: "example.com/mod/pkg/Child", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+		{ArtifactRef: ref, NodeDomain: "code", TargetID: "example.com/mod/dep/Helper", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+		{ArtifactRef: ref, NodeDomain: "code", TargetID: "example.com/mod/pkg", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+		{ArtifactRef: ref, NodeDomain: "code", TargetID: "example.com/mod/dep", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+		{ArtifactRef: ref, NodeDomain: "code", TargetID: "project:example.com/mod", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+	}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+
+	templates, err := prompts.NewTemplateStore()
+	if err != nil {
+		t.Fatalf("templates: %v", err)
+	}
+	enricher := &recordingEnricher{}
+	service, err := NewService(storage, ledger, enricher, enricher, templates, testStructuredModelAllowlist(), applogger.New(io.Discard))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	service.tokens = stubTokenCounter{}
+
+	req := Request{
+		ArtifactRef:         ref,
+		RunID:               "run-1",
+		VersionStart:        versionStart,
+		SummaryProvider:     "openai",
+		SummaryInterface:    "unit",
+		SummaryVersion:      "v1",
+		SummaryModel:        "gpt-4o-mini-2024-07-18",
+		SummaryMaxTokens:    64,
+		SummaryTemperature:  0.0,
+		EmbeddingModel:      "test-embed",
+		EmbeddingDimensions: 3,
+		Timeout:             5 * time.Second,
+	}
+
+	if _, err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+
+	var packagePrompt string
+	var projectPrompt string
+	for _, summaryReq := range enricher.summaryRequests {
+		if strings.Contains(summaryReq.Prompt, "ID: example.com/mod/pkg") {
+			packagePrompt = summaryReq.Prompt
+		}
+		if strings.Contains(summaryReq.Prompt, "ID: project:example.com/mod") {
+			projectPrompt = summaryReq.Prompt
+		}
+	}
+	if !containsAll(packagePrompt, []string{
+		"Child summaries:",
+		"- example.com/mod/pkg/Child: summary",
+		"Direct package dependency summaries:",
+		"- example.com/mod/dep: summary",
+	}) {
+		t.Fatalf("package prompt missing child/dependency context:\n%s", packagePrompt)
+	}
+	if !containsAll(projectPrompt, []string{
+		"Repo metadata:",
+		"artifact_ref: example.com/mod@main",
+		"latest_tag: v1.2.3",
+		"Repo docs:",
+		"README.md:",
+		"Example project overview.",
+		"ARCHITECTURE.md:",
+		"Architecture summary.",
+		"Child package summaries:",
+		"- example.com/mod/pkg: summary",
+	}) {
+		t.Fatalf("project prompt missing repo/doc context:\n%s", projectPrompt)
 	}
 }
 
@@ -737,13 +881,15 @@ func (summaryFailureEnricher) Embed(_ context.Context, req core.EmbeddingRequest
 	return core.EmbeddingResult{Vectors: make([][]float32, len(req.Inputs)), Model: req.Model}, nil
 }
 
-// recordingEnricher captures embedding requests for oversize tests.
+// recordingEnricher captures summary and embedding requests for prompt/context assertions.
 type recordingEnricher struct {
-	requests []core.EmbeddingRequest
+	summaryRequests []core.SummaryRequest
+	requests        []core.EmbeddingRequest
 }
 
 // Summarize returns a stable structured payload for embedding tests.
 func (r *recordingEnricher) Summarize(_ context.Context, req core.SummaryRequest) (core.SummaryResult, error) {
+	r.summaryRequests = append(r.summaryRequests, req)
 	return core.SummaryResult{
 		Text:  `{"summary":"summary","docstring_accuracy":"not_applicable","docstring_completeness":"not_applicable","important_comments":[]}`,
 		Model: req.Model,
@@ -851,6 +997,199 @@ func TestService_Run_DegradesStructuredSummaryFailures_Unit(t *testing.T) {
 	}
 	if task.InputDigest != "" {
 		t.Fatalf("expected degraded task digest to remain empty")
+	}
+}
+
+// TestService_Run_ProjectPromptIncludesRepoContext verifies project summaries use repo docs and metadata in addition to child package summaries.
+func TestService_Run_ProjectPromptIncludesRepoContext(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(2)
+	storage := &stubStorage{
+		packageInputs: map[string]core.EnrichmentInput{
+			"pkg": {
+				ID:        "pkg",
+				NodeType:  core.EnrichmentNodePackage,
+				Docstring: "Package doc.",
+			},
+		},
+		projectInputs: map[string]core.EnrichmentInput{
+			"project:example.com/mod": {
+				ID:        "project:example.com/mod",
+				NodeType:  core.EnrichmentNodeProject,
+				Docstring: "",
+				ChildIDs:  []string{"pkg"},
+			},
+		},
+		artifactMetadata: core.ArtifactMetadata{
+			ArtifactRef:          ref,
+			CurrentSnapshot:      versionStart,
+			LatestTag:            "v0.2.0",
+			ModuleVersion:        "v0.2.0",
+			GitDescribe:          "v0.2.0-0-gdeadbeef",
+			LastProcessedCommit:  "deadbeef",
+			ReadmeMarkdown:       "# Example\n\nThis project is a TUI product.",
+			TopLevelMarkdownDocs: `{"ARCHITECTURE.md":"Architecture notes."}`,
+		},
+		artifactMetadataOK: true,
+	}
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{
+		{
+			ArtifactRef:  ref,
+			NodeDomain:   "code",
+			TargetID:     "pkg",
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+		{
+			ArtifactRef:  ref,
+			NodeDomain:   "code",
+			TargetID:     "project:example.com/mod",
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+	}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+
+	service := newUnitService(t, storage, ledger)
+	enricher := &recordingEnricher{}
+	service.summarizer = enricher
+	service.embedder = enricher
+	req := Request{
+		ArtifactRef:      ref,
+		RunID:            "run-1",
+		VersionStart:     versionStart,
+		SummaryProvider:  "openai",
+		SummaryModel:     "gpt-5-mini",
+		SummaryMaxTokens: 64,
+		EmbeddingModel:   "test-embed",
+		Timeout:          5 * time.Second,
+	}
+	if _, err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+
+	found := ""
+	for _, request := range enricher.summaryRequests {
+		if strings.Contains(request.Prompt, "You are summarizing a project.") {
+			found = request.Prompt
+			break
+		}
+	}
+	if found == "" {
+		t.Fatalf("expected project prompt to be captured")
+	}
+	for _, part := range []string{
+		"Repo metadata:",
+		"latest_tag: v0.2.0",
+		"README.md:",
+		"This project is a TUI product.",
+		"ARCHITECTURE.md:",
+		"Architecture notes.",
+		"Child package summaries:",
+		"- pkg: summary",
+	} {
+		if !strings.Contains(found, part) {
+			t.Fatalf("project prompt missing %q:\n%s", part, found)
+		}
+	}
+}
+
+// TestService_Run_PackagePromptIncludesDependencySummaries verifies package summaries include direct package dependency summaries.
+func TestService_Run_PackagePromptIncludesDependencySummaries(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(3)
+	storage := &stubStorage{
+		packageInputs: map[string]core.EnrichmentInput{
+			"pkg/dep": {
+				ID:        "pkg/dep",
+				NodeType:  core.EnrichmentNodePackage,
+				Docstring: "Dependency package doc.",
+			},
+			"pkg/main": {
+				ID:          "pkg/main",
+				NodeType:    core.EnrichmentNodePackage,
+				Docstring:   "Main package doc.",
+				DepsPackage: []string{"pkg/dep"},
+			},
+		},
+	}
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{
+		{
+			ArtifactRef:  ref,
+			NodeDomain:   "code",
+			TargetID:     "pkg/dep",
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+		{
+			ArtifactRef:  ref,
+			NodeDomain:   "code",
+			TargetID:     "pkg/main",
+			VersionStart: versionStart,
+			RunID:        "run-1",
+			Status:       core.IngestTaskStructuralDone,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+	}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+
+	service := newUnitService(t, storage, ledger)
+	enricher := &recordingEnricher{}
+	service.summarizer = enricher
+	service.embedder = enricher
+	req := Request{
+		ArtifactRef:      ref,
+		RunID:            "run-1",
+		VersionStart:     versionStart,
+		SummaryProvider:  "openai",
+		SummaryModel:     "gpt-5-mini",
+		SummaryMaxTokens: 64,
+		EmbeddingModel:   "test-embed",
+		Timeout:          5 * time.Second,
+	}
+	if _, err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+
+	found := ""
+	for _, request := range enricher.summaryRequests {
+		if strings.Contains(request.Prompt, "ID: pkg/main") {
+			found = request.Prompt
+			break
+		}
+	}
+	if found == "" {
+		t.Fatalf("expected target package prompt to be captured")
+	}
+	for _, part := range []string{
+		"Child summaries:",
+		"(none)",
+		"Direct package dependency summaries:",
+		"- pkg/dep: summary",
+	} {
+		if !strings.Contains(found, part) {
+			t.Fatalf("package prompt missing %q:\n%s", part, found)
+		}
 	}
 }
 

@@ -52,13 +52,13 @@ func TestBuildBlockGroups_FiltersAncestorDeps(t *testing.T) {
 		t.Fatalf("expected groups for struct, method, and greet blocks")
 	}
 
-	if containsString(methodGroup.ContextIDs, structID) {
+	if containsString(methodGroup.summaryContextIDs(), structID) {
 		t.Fatalf("expected method context to skip ancestor %s", structID)
 	}
-	if !containsString(methodGroup.ContextIDs, greetID) {
+	if !containsString(methodGroup.DependencyContextIDs, greetID) {
 		t.Fatalf("expected method context to include dependency %s", greetID)
 	}
-	if !containsString(structGroup.ContextIDs, methodID) {
+	if !containsString(structGroup.ChildContextIDs, methodID) {
 		t.Fatalf("expected struct context to include child %s", methodID)
 	}
 
@@ -119,13 +119,13 @@ func TestBuildBlockGroups_FiltersTransitiveAncestorDeps(t *testing.T) {
 		t.Fatalf("expected groups for type, method, and const blocks")
 	}
 
-	if !containsString(typeGroup.ContextIDs, methodID) {
+	if !containsString(typeGroup.ChildContextIDs, methodID) {
 		t.Fatalf("expected type context to include child %s", methodID)
 	}
 	if !containsString(typeGroup.Deps, methodGroup.ID) {
 		t.Fatalf("expected type deps to include child group %s", methodGroup.ID)
 	}
-	if containsString(methodGroup.ContextIDs, constID) {
+	if containsString(methodGroup.summaryContextIDs(), constID) {
 		t.Fatalf("expected method context to skip transitive ancestor dep %s", constID)
 	}
 	if containsString(methodGroup.Deps, constGroup.ID) {

@@ -390,6 +390,9 @@ func (s *mcpServer) runIngestCore(ctx context.Context, state *taskState, graph *
 		default:
 			refreshUpdate.LastStructuralCommit = commit
 		}
+		if err := applyRepoSummaryDocs(&refreshUpdate, repoRoot); err != nil {
+			return err
+		}
 		updatedMeta, err := updateRepoIngestMetadata(ctx, storage, repoRef, refreshUpdate)
 		if err != nil {
 			return err
@@ -546,7 +549,11 @@ func (s *mcpServer) runIngestCore(ctx context.Context, state *taskState, graph *
 	if plan.Snapshot == 0 && !plan.RunStructural {
 		return fmt.Errorf("no structural snapshot available for %s", repoRef.String())
 	}
-	updatedMeta, err := updateRepoIngestMetadata(ctx, storage, repoRef, buildStructuralIngestMetadataUpdate(identity, updatePolicy, plan.Snapshot, commit, versionInfo))
+	metadataUpdate := buildStructuralIngestMetadataUpdate(identity, updatePolicy, plan.Snapshot, commit, versionInfo)
+	if err := applyRepoSummaryDocs(&metadataUpdate, repoRoot); err != nil {
+		return err
+	}
+	updatedMeta, err := updateRepoIngestMetadata(ctx, storage, repoRef, metadataUpdate)
 	if err != nil {
 		return err
 	}

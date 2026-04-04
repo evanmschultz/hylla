@@ -741,6 +741,73 @@ func TestRunIngest_DuplicateCommitRefreshesMetadata_NestedModule(t *testing.T) {
 	}
 }
 
+// TestRunIngest_PersistsRepoSummaryDocs verifies MCP ingest stores README and other top-level markdown docs in artifact metadata.
+func TestRunIngest_PersistsRepoSummaryDocs(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	repoRoot := t.TempDir()
+	goMod := []byte("module example.com/repo\n\ngo 1.25\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), goMod, 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "README.md"), []byte("# Example\n\nReadme body."), 0o644); err != nil {
+		t.Fatalf("write README.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "ARCHITECTURE.md"), []byte("Architecture body."), 0o644); err != nil {
+		t.Fatalf("write ARCHITECTURE.md: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "config", "user.name", "Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "add", "go.mod", "main.go", "README.md", "ARCHITECTURE.md"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoRoot, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	commit, err := runGit(context.Background(), repoRoot, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v", err)
+	}
+	commit = strings.TrimSpace(commit)
+
+	storage := &stubStorage{}
+	graph := &graphTarget{
+		name:          "local",
+		backend:       "dgraph",
+		storage:       storage,
+		metadataCache: newRepoMetadataCache(0),
+	}
+	server := newTestMCPServer(storage)
+	if err := server.runIngest(context.Background(), &taskState{}, graph, ingestArgs{
+		SourceDir:      repoRoot,
+		ArtifactID:     "example.com/repo",
+		Commit:         commit,
+		Branch:         "main",
+		EnrichmentMode: core.EnrichmentModeStructuralOnly,
+	}); err != nil {
+		t.Fatalf("runIngest: %v", err)
+	}
+	if storage.upsertRepoMetadata.ReadmeMarkdown != "# Example\n\nReadme body." {
+		t.Fatalf("ReadmeMarkdown = %q", storage.upsertRepoMetadata.ReadmeMarkdown)
+	}
+	if !strings.Contains(storage.upsertRepoMetadata.TopLevelMarkdownDocs, "ARCHITECTURE.md") {
+		t.Fatalf("TopLevelMarkdownDocs = %q", storage.upsertRepoMetadata.TopLevelMarkdownDocs)
+	}
+}
+
 // TestRunIngest_BranchBootstrapExactCommit_NoOp verifies first ingest on a new branch reuses baseline lineage and exits as a no-op when the target commit already exists.
 func TestRunIngest_BranchBootstrapExactCommit_NoOp(t *testing.T) {
 	t.Parallel()

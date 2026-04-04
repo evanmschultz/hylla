@@ -89,6 +89,8 @@ type ArtifactMetadata struct {
 	LatestRelease        string                    // LatestRelease is the latest GitHub release tag at ingest time.
 	ModuleVersion        string                    // ModuleVersion is the Go module version for the ingested commit.
 	GitDescribe          string                    // GitDescribe is the git describe output for the ingested commit.
+	ReadmeMarkdown       string                    // ReadmeMarkdown stores the top-level README markdown used for project-summary context.
+	TopLevelMarkdownDocs string                    // TopLevelMarkdownDocs stores JSON-encoded top-level markdown docs used for project-summary context.
 	ProcessedAt          time.Time                 // ProcessedAt is the timestamp of the last activation.
 	IngestVersion        string                    // IngestVersion records the ingest pipeline version.
 	SchemaRev            string                    // SchemaRev records the schema revision used during ingest.

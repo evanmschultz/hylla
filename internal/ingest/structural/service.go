@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/token"
 	"os"
+	"path"
 	"sort"
 	"strings"
 
@@ -627,16 +628,13 @@ func projectDocstring(info golang.PackageInfo, projectKey string, docstring stri
 	if strings.TrimSpace(docstring) == "" {
 		return ""
 	}
-	if strings.TrimSpace(projectKey) == "" {
+	if !isProjectRootPackage(info, projectKey) {
 		return ""
 	}
-	if isProjectRootPackage(info, projectKey) {
-		return docstring
+	if !isProjectIdentityPackage(info, projectKey) {
+		return ""
 	}
-	if info.ModulePath != "" && info.ModulePath == projectKey {
-		return docstring
-	}
-	return ""
+	return docstring
 }
 
 // isProjectRootPackage reports whether the package is rooted at the project ID.
@@ -648,6 +646,63 @@ func isProjectRootPackage(info golang.PackageInfo, projectKey string) bool {
 		return true
 	}
 	return info.ModulePath != "" && info.ModulePath == projectKey && info.ImportPath == info.ModulePath
+}
+
+// isProjectIdentityPackage reports whether the package name plausibly represents the project itself.
+func isProjectIdentityPackage(info golang.PackageInfo, projectKey string) bool {
+	name := normalizeProjectIdentityToken(info.Name)
+	if name == "" {
+		return false
+	}
+	if name == "main" {
+		return true
+	}
+	base := normalizeProjectIdentityToken(projectKeyBaseSegment(projectKey))
+	if base == "" || base == "." || base == "/" {
+		return false
+	}
+	return name == base
+}
+
+// projectKeyBaseSegment returns the last non-semantic-import-version path segment for identity checks.
+func projectKeyBaseSegment(projectKey string) string {
+	projectKey = strings.TrimSpace(projectKey)
+	if projectKey == "" {
+		return ""
+	}
+	base := strings.TrimSpace(path.Base(projectKey))
+	if !looksLikeSemanticImportVersion(base) {
+		return base
+	}
+	parent := strings.TrimSpace(path.Base(path.Dir(projectKey)))
+	if parent == "." || parent == "/" {
+		return base
+	}
+	return parent
+}
+
+// looksLikeSemanticImportVersion reports whether one path segment is a Go semantic import version suffix.
+func looksLikeSemanticImportVersion(segment string) bool {
+	segment = strings.TrimSpace(strings.ToLower(segment))
+	if len(segment) < 2 || segment[0] != 'v' {
+		return false
+	}
+	for _, r := range segment[1:] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeProjectIdentityToken collapses common package/module naming differences for identity checks.
+func normalizeProjectIdentityToken(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return ""
+	}
+	replacer := strings.NewReplacer("-", "", "_", "", ".", "")
+	return replacer.Replace(value)
 }
 
 // isTypeDeclKind reports whether a block kind represents a named type.

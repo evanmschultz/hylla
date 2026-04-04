@@ -3,6 +3,7 @@ package enrichment
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -184,6 +185,10 @@ func (s *Service) Run(ctx context.Context, req Request) (core.LLMRunReport, erro
 	if err != nil {
 		return core.LLMRunReport{}, err
 	}
+	artifactMetadata, _, err := s.storage.LoadArtifactMetadata(ctx, req.ArtifactRef)
+	if err != nil {
+		return core.LLMRunReport{}, err
+	}
 
 	taskByID := mapTasksByID(tasks)
 	blockTaskIDs := mapKeySet(blockInputs)
@@ -206,6 +211,10 @@ func (s *Service) Run(ctx context.Context, req Request) (core.LLMRunReport, erro
 	}
 	for id, input := range projectInputs {
 		item := newContainerWorkItem("proj:"+id, core.EnrichmentNodeProject, input)
+		if artifactMetadata.ArtifactRef.ArtifactID != "" {
+			metaCopy := artifactMetadata
+			item.RepoMetadata = &metaCopy
+		}
 		workItems[item.ID] = item
 	}
 
@@ -214,9 +223,9 @@ func (s *Service) Run(ctx context.Context, req Request) (core.LLMRunReport, erro
 		case core.EnrichmentNodeBlock:
 			assignBlockDependencies(item, blockWorkByID, blockTaskIDs)
 		case core.EnrichmentNodePackage:
-			assignContainerDependencies(item, blockWorkByID, blockTaskIDs)
+			assignPackageDependencies(item, blockWorkByID, blockTaskIDs, packageWorkByID, packageTaskIDs)
 		case core.EnrichmentNodeProject:
-			assignContainerDependencies(item, packageWorkByID, packageTaskIDs)
+			assignProjectDependencies(item, packageWorkByID, packageTaskIDs)
 		}
 	}
 
@@ -277,13 +286,26 @@ func (s *Service) validateSummaryDependencies() error {
 
 // workItem groups tasks and dependencies for enrichment scheduling.
 type workItem struct {
-	ID         string                  // ID is the scheduler identifier.
-	NodeType   core.EnrichmentNodeType // NodeType distinguishes block/package/project.
-	BlockKind  core.BlockKind          // BlockKind is the block kind for block groups.
-	BlockIDs   []string                // BlockIDs are members of an SCC group.
-	Inputs     []core.EnrichmentInput  // Inputs provide structural data.
-	ContextIDs []string                // ContextIDs capture child/dependency IDs.
-	Deps       []string                // Deps lists prerequisite work IDs.
+	ID                   string                  // ID is the scheduler identifier.
+	NodeType             core.EnrichmentNodeType // NodeType distinguishes block/package/project.
+	BlockKind            core.BlockKind          // BlockKind is the block kind for block groups.
+	BlockIDs             []string                // BlockIDs are members of an SCC group.
+	Inputs               []core.EnrichmentInput  // Inputs provide structural data.
+	ChildContextIDs      []string                // ChildContextIDs capture direct contains edges used as summary context.
+	DependencyContextIDs []string                // DependencyContextIDs capture same-level dependency summaries used as summary context.
+	RepoMetadata         *core.ArtifactMetadata  // RepoMetadata carries repo-level summary context for project work items.
+	Deps                 []string                // Deps lists prerequisite work IDs.
+}
+
+// summaryContextIDs returns the combined child and dependency context identifiers for one work item.
+func (w *workItem) summaryContextIDs() []string {
+	if w == nil {
+		return nil
+	}
+	merged := make([]string, 0, len(w.ChildContextIDs)+len(w.DependencyContextIDs))
+	merged = append(merged, w.ChildContextIDs...)
+	merged = append(merged, w.DependencyContextIDs...)
+	return uniqueSorted(merged)
 }
 
 // budgetState tracks summary and embedding budgets for a single run.
@@ -492,11 +514,16 @@ func (s *Service) logLLMCall(req Request, operation core.LLMOperation, telemetry
 
 // newContainerWorkItem builds a work item for a package or project.
 func newContainerWorkItem(id string, nodeType core.EnrichmentNodeType, input core.EnrichmentInput) *workItem {
+	dependencyIDs := []string(nil)
+	if nodeType == core.EnrichmentNodePackage && len(input.DepsPackage) > 0 {
+		dependencyIDs = append(dependencyIDs, input.DepsPackage...)
+	}
 	return &workItem{
-		ID:         id,
-		NodeType:   nodeType,
-		Inputs:     []core.EnrichmentInput{input},
-		ContextIDs: append([]string(nil), input.ChildIDs...),
+		ID:                   id,
+		NodeType:             nodeType,
+		Inputs:               []core.EnrichmentInput{input},
+		ChildContextIDs:      append([]string(nil), input.ChildIDs...),
+		DependencyContextIDs: dependencyIDs,
 	}
 }
 
@@ -535,7 +562,9 @@ func buildBlockGroups(inputs map[string]core.EnrichmentInput, taskIDs map[string
 		})
 		sort.Strings(group.BlockIDs)
 		group.BlockKind = resolveGroupBlockKind(group.Inputs)
-		group.ContextIDs = buildGroupContextIDs(group.Inputs, blockToWork, taskIDs, group.ID, parentByID, depGraph, ancestorCache)
+		children, deps := buildGroupContextSets(group.Inputs, blockToWork, taskIDs, group.ID, parentByID, depGraph, ancestorCache)
+		group.ChildContextIDs = children
+		group.DependencyContextIDs = deps
 		list = append(list, group)
 	}
 	return list, blockToWork
@@ -547,7 +576,7 @@ func assignBlockDependencies(item *workItem, blockWorkByID map[string]string, ta
 		return
 	}
 	deps := make(map[string]struct{})
-	for _, id := range item.ContextIDs {
+	for _, id := range item.summaryContextIDs() {
 		if _, ok := taskIDs[id]; !ok {
 			continue
 		}
@@ -558,17 +587,42 @@ func assignBlockDependencies(item *workItem, blockWorkByID map[string]string, ta
 	item.Deps = mapKeysSorted(deps)
 }
 
-// assignContainerDependencies populates prerequisites for package/project work items.
-func assignContainerDependencies(item *workItem, workByID map[string]string, taskIDs map[string]struct{}) {
+// assignPackageDependencies populates prerequisites for package work items across child blocks and direct package deps.
+func assignPackageDependencies(item *workItem, blockWorkByID map[string]string, blockTaskIDs map[string]struct{}, packageWorkByID map[string]string, packageTaskIDs map[string]struct{}) {
 	if item == nil || len(item.Inputs) == 0 {
 		return
 	}
 	deps := make(map[string]struct{})
-	for _, child := range item.ContextIDs {
-		if _, ok := taskIDs[child]; !ok {
+	for _, child := range item.ChildContextIDs {
+		if _, ok := blockTaskIDs[child]; !ok {
 			continue
 		}
-		if workID := workByID[child]; workID != "" && workID != item.ID {
+		if workID := blockWorkByID[child]; workID != "" && workID != item.ID {
+			deps[workID] = struct{}{}
+		}
+	}
+	for _, depID := range item.DependencyContextIDs {
+		if _, ok := packageTaskIDs[depID]; !ok {
+			continue
+		}
+		if workID := packageWorkByID[depID]; workID != "" && workID != item.ID {
+			deps[workID] = struct{}{}
+		}
+	}
+	item.Deps = mapKeysSorted(deps)
+}
+
+// assignProjectDependencies populates prerequisites for project work items from direct package children.
+func assignProjectDependencies(item *workItem, packageWorkByID map[string]string, packageTaskIDs map[string]struct{}) {
+	if item == nil || len(item.Inputs) == 0 {
+		return
+	}
+	deps := make(map[string]struct{})
+	for _, child := range item.ChildContextIDs {
+		if _, ok := packageTaskIDs[child]; !ok {
+			continue
+		}
+		if workID := packageWorkByID[child]; workID != "" && workID != item.ID {
 			deps[workID] = struct{}{}
 		}
 	}
@@ -582,21 +636,27 @@ func (s *Service) loadExternalSummaries(ctx context.Context, repoRef core.Artifa
 	for _, item := range workItems {
 		switch item.NodeType {
 		case core.EnrichmentNodeBlock:
-			for _, id := range item.ContextIDs {
+			for _, id := range item.summaryContextIDs() {
 				if _, ok := blockTaskIDs[id]; ok {
 					continue
 				}
 				blockIDs[id] = struct{}{}
 			}
 		case core.EnrichmentNodePackage:
-			for _, id := range item.ContextIDs {
+			for _, id := range item.ChildContextIDs {
 				if _, ok := blockTaskIDs[id]; ok {
 					continue
 				}
 				blockIDs[id] = struct{}{}
 			}
+			for _, id := range item.DependencyContextIDs {
+				if _, ok := packageTaskIDs[id]; ok {
+					continue
+				}
+				packageIDs[id] = struct{}{}
+			}
 		case core.EnrichmentNodeProject:
-			for _, id := range item.ContextIDs {
+			for _, id := range item.ChildContextIDs {
 				if _, ok := packageTaskIDs[id]; ok {
 					continue
 				}
@@ -725,13 +785,15 @@ func (s *Service) processItem(ctx context.Context, req Request, item *workItem, 
 	if item == nil {
 		return nil, "", fmt.Errorf("work item is nil")
 	}
-	context := buildContextMap(item.ContextIDs, completed, external)
-	summaryContextIDs := uniqueSorted(item.ContextIDs)
+	summaryContextIDs := item.summaryContextIDs()
+	context := buildContextMap(summaryContextIDs, completed, external)
+	childContext := buildContextMap(item.ChildContextIDs, completed, external)
+	dependencyContext := buildContextMap(item.DependencyContextIDs, completed, external)
 	switch item.NodeType {
 	case core.EnrichmentNodeBlock:
 		return s.processBlockGroup(ctx, req, item, tasks, context, summaryContextIDs, progress, previousSnapshot, budget)
 	case core.EnrichmentNodePackage, core.EnrichmentNodeProject:
-		return s.processContainer(ctx, req, item, tasks, context, summaryContextIDs, progress, previousSnapshot, budget)
+		return s.processContainer(ctx, req, item, tasks, context, childContext, dependencyContext, summaryContextIDs, progress, previousSnapshot, budget)
 	default:
 		return nil, "", fmt.Errorf("unsupported node type: %s", item.NodeType)
 	}
@@ -810,13 +872,14 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 }
 
 // processContainer summarizes a package/project and persists updates.
-func (s *Service) processContainer(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, context map[string]string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
+func (s *Service) processContainer(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, context map[string]string, childContext map[string]string, dependencyContext map[string]string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
 	if len(item.Inputs) != 1 {
 		return nil, "", fmt.Errorf("container work item missing input")
 	}
 	input := item.Inputs[0]
+	projectDocs := projectPromptDocs(item.RepoMetadata)
 	templateName := string(item.NodeType)
-	digest, err := InputDigest(item.NodeType, "", templateName, "", input.Docstring, context, nil)
+	digest, err := InputDigest(item.NodeType, "", templateName, "", input.Docstring, context, projectDocs)
 	if err != nil {
 		return nil, "", err
 	}
@@ -829,7 +892,7 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 		return s.copyForwardContainer(ctx, req, item, input.ID, tasks, digest, summaryContextIDs, progress, previousSnapshot, time.Now().UTC())
 	}
 
-	prompt := buildContainerPrompt(item.NodeType, input.ID, input.Docstring, s.schemaText, context)
+	prompt := buildContainerPrompt(item.NodeType, input.ID, input.Docstring, s.schemaText, childContext, dependencyContext, item.RepoMetadata)
 	payload, summaryEmbedding, docstringEmbedding, err := s.summarizeContainer(ctx, req, prompt, input.Docstring, item.NodeType, input.ID, budget)
 	if err != nil {
 		if isStructuredSummaryFailure(err) {
@@ -1831,9 +1894,17 @@ func groupDocstrings(inputs []core.EnrichmentInput) string {
 }
 
 // buildContainerPrompt renders a package or project prompt.
-func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, docstring string, schemaText string, context map[string]string) string {
+func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, docstring string, schemaText string, childContext map[string]string, dependencyContext map[string]string, metadata *core.ArtifactMetadata) string {
+	if nodeType == core.EnrichmentNodeProject {
+		return buildProjectPrompt(id, docstring, schemaText, childContext, metadata)
+	}
+	return buildPackagePrompt(id, docstring, schemaText, childContext, dependencyContext)
+}
+
+// buildPackagePrompt renders a package summary prompt.
+func buildPackagePrompt(id string, docstring string, schemaText string, childContext map[string]string, dependencyContext map[string]string) string {
 	var builder strings.Builder
-	fmt.Fprintf(&builder, "You are summarizing a %s.\n", nodeType)
+	fmt.Fprintf(&builder, "You are summarizing a %s.\n", core.EnrichmentNodePackage)
 	fmt.Fprintf(&builder, "ID: %s\n\n", id)
 	fmt.Fprintf(&builder, "Docstring:\n")
 	if strings.TrimSpace(docstring) == "" {
@@ -1842,14 +1913,50 @@ func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, docstring
 		fmt.Fprintf(&builder, "%s\n\n", strings.TrimSpace(docstring))
 	}
 	fmt.Fprintf(&builder, "Child summaries:\n")
-	if len(context) == 0 {
+	if len(childContext) == 0 {
 		fmt.Fprintf(&builder, "(none)\n")
-		appendSummaryFormat(&builder, schemaText)
-		return strings.TrimSpace(builder.String())
+	} else {
+		items := sortedPromptContext(childContext)
+		for _, item := range items {
+			fmt.Fprintf(&builder, "- %s: %s\n", item.ID, item.Summary)
+		}
 	}
-	items := sortedPromptContext(context)
-	for _, item := range items {
-		fmt.Fprintf(&builder, "- %s: %s\n", item.ID, item.Summary)
+	fmt.Fprintf(&builder, "\nDirect package dependency summaries:\n")
+	if len(dependencyContext) == 0 {
+		fmt.Fprintf(&builder, "(none)\n")
+	} else {
+		items := sortedPromptContext(dependencyContext)
+		for _, item := range items {
+			fmt.Fprintf(&builder, "- %s: %s\n", item.ID, item.Summary)
+		}
+	}
+	appendSummaryFormat(&builder, schemaText)
+	return strings.TrimSpace(builder.String())
+}
+
+// buildProjectPrompt renders a project summary prompt using repo-level context plus child package summaries.
+func buildProjectPrompt(id string, docstring string, schemaText string, childContext map[string]string, metadata *core.ArtifactMetadata) string {
+	var builder strings.Builder
+	fmt.Fprintf(&builder, "You are summarizing a %s.\n", core.EnrichmentNodeProject)
+	fmt.Fprintf(&builder, "ID: %s\n\n", id)
+	fmt.Fprintf(&builder, "Project docstring (supporting context only; prefer repo docs and child package summaries when they disagree):\n")
+	if strings.TrimSpace(docstring) == "" {
+		fmt.Fprintf(&builder, "(none)\n\n")
+	} else {
+		fmt.Fprintf(&builder, "%s\n\n", strings.TrimSpace(docstring))
+	}
+	fmt.Fprintf(&builder, "Repo metadata:\n")
+	writeProjectMetadataContext(&builder, metadata)
+	fmt.Fprintf(&builder, "\nRepo docs:\n")
+	writeProjectDocContext(&builder, metadata)
+	fmt.Fprintf(&builder, "\nChild package summaries:\n")
+	if len(childContext) == 0 {
+		fmt.Fprintf(&builder, "(none)\n")
+	} else {
+		items := sortedPromptContext(childContext)
+		for _, item := range items {
+			fmt.Fprintf(&builder, "- %s: %s\n", item.ID, item.Summary)
+		}
 	}
 	appendSummaryFormat(&builder, schemaText)
 	return strings.TrimSpace(builder.String())
@@ -1857,10 +1964,152 @@ func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, docstring
 
 // appendSummaryFormat writes the shared summary output rules and examples.
 func appendSummaryFormat(builder *strings.Builder, schemaText string) {
-	fmt.Fprintf(builder, "\nSummary requirements:\n- Mention at least one identifier from the ID or child summaries.\n- Use exact identifier spelling from the ID or child summaries.\n- Do not describe the schema.\n\n")
-	fmt.Fprintf(builder, "Output rules:\n- Return ONLY a valid JSON object that matches this schema.\n- Do not include any other text or the schema itself.\n- Use ONLY these enum values:\n  - docstring_accuracy: accurate, partially_accurate, inaccurate, not_applicable\n  - docstring_completeness: complete, partial, missing, not_applicable\n  - important_comments[].type: todo, fixme, deprecated, warning, note, other\n- Do NOT include line/col fields in important_comments.\n- docstring_accuracy/docstring_completeness must evaluate the docstring against the child summaries; do not infer from identifier names.\n- Only use not_applicable for docstring fields when the docstring is empty.\n- important_comments must quote TODO/FIXME/DEPRECATED/WARNING/NOTE text that appears verbatim in the Docstring. Do not invent or paraphrase comments.\n- If there are no important comments, return an empty array.\n\n")
+	fmt.Fprintf(builder, "\nSummary requirements:\n- Mention at least one identifier from the ID or the supplied summaries/metadata context.\n- Use exact identifier spelling from the supplied context.\n- Do not describe the schema.\n\n")
+	fmt.Fprintf(builder, "Output rules:\n- Return ONLY a valid JSON object that matches this schema.\n- Do not include any other text or the schema itself.\n- Use ONLY these enum values:\n  - docstring_accuracy: accurate, partially_accurate, inaccurate, not_applicable\n  - docstring_completeness: complete, partial, missing, not_applicable\n  - important_comments[].type: todo, fixme, deprecated, warning, note, other\n- Do NOT include line/col fields in important_comments.\n- docstring_accuracy/docstring_completeness must evaluate the docstring against the supplied summaries and repo context; do not infer from identifier names.\n- Only use not_applicable for docstring fields when the docstring is empty.\n- important_comments must quote TODO/FIXME/DEPRECATED/WARNING/NOTE text that appears verbatim in the Docstring. Do not invent or paraphrase comments.\n- If there are no important comments, return an empty array.\n\n")
 	fmt.Fprintf(builder, "Examples (valid JSON):\n{\n  \"summary\": \"Explains what the code does in 1-2 sentences.\",\n  \"docstring_accuracy\": \"not_applicable\",\n  \"docstring_completeness\": \"not_applicable\",\n  \"important_comments\": []\n}\n{\n  \"summary\": \"Summarizes the behavior and mentions an identifier.\",\n  \"docstring_accuracy\": \"accurate\",\n  \"docstring_completeness\": \"partial\",\n  \"important_comments\": [\n    {\"type\": \"todo\", \"text\": \"Add retry handling\"}\n  ]\n}\n\n")
 	fmt.Fprintf(builder, "Schema:\n%s", schemaText)
+}
+
+// projectPromptDocs returns repo-doc strings that should invalidate copy-forward when they change.
+func projectPromptDocs(metadata *core.ArtifactMetadata) map[string]string {
+	if metadata == nil {
+		return nil
+	}
+	docs := make(map[string]string)
+	if readme := strings.TrimSpace(metadata.ReadmeMarkdown); readme != "" {
+		docs["README.md"] = readme
+	}
+	for name, body := range decodeTopLevelMarkdownDocs(metadata.TopLevelMarkdownDocs) {
+		if strings.TrimSpace(body) == "" {
+			continue
+		}
+		docs[name] = body
+	}
+	if summary := projectMetadataContextSummary(metadata); summary != "" {
+		docs["_artifact_metadata"] = summary
+	}
+	if len(docs) == 0 {
+		return nil
+	}
+	return docs
+}
+
+// writeProjectMetadataContext renders key repo metadata used to orient the project summary.
+func writeProjectMetadataContext(builder *strings.Builder, metadata *core.ArtifactMetadata) {
+	if metadata == nil {
+		fmt.Fprintf(builder, "(none)\n")
+		return
+	}
+	rows := []string{
+		formatProjectMetadataRow("artifact_ref", metadata.ArtifactRef.String()),
+		formatProjectMetadataRow("current_snapshot", int64String(metadata.CurrentSnapshot)),
+		formatProjectMetadataRow("target_commit", metadata.TargetCommit),
+		formatProjectMetadataRow("latest_tag", metadata.LatestTag),
+		formatProjectMetadataRow("latest_release", metadata.LatestRelease),
+		formatProjectMetadataRow("module_version", metadata.ModuleVersion),
+		formatProjectMetadataRow("git_describe", metadata.GitDescribe),
+		formatProjectMetadataRow("last_processed_commit", metadata.LastProcessedCommit),
+		formatProjectMetadataRow("last_structural_commit", metadata.LastStructuralCommit),
+	}
+	wrote := false
+	for _, row := range rows {
+		if row == "" {
+			continue
+		}
+		wrote = true
+		fmt.Fprintf(builder, "- %s\n", row)
+	}
+	if !wrote {
+		fmt.Fprintf(builder, "(none)\n")
+	}
+}
+
+// writeProjectDocContext renders README and selected top-level docs for project-summary prompts.
+func writeProjectDocContext(builder *strings.Builder, metadata *core.ArtifactMetadata) {
+	if metadata == nil {
+		fmt.Fprintf(builder, "(none)\n")
+		return
+	}
+	wrote := false
+	if readme := strings.TrimSpace(metadata.ReadmeMarkdown); readme != "" {
+		wrote = true
+		fmt.Fprintf(builder, "README.md:\n%s\n", readme)
+	}
+	topDocs := decodeTopLevelMarkdownDocs(metadata.TopLevelMarkdownDocs)
+	if len(topDocs) > 0 {
+		names := make([]string, 0, len(topDocs))
+		for name := range topDocs {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			body := strings.TrimSpace(topDocs[name])
+			if body == "" {
+				continue
+			}
+			wrote = true
+			fmt.Fprintf(builder, "\n%s:\n%s\n", name, body)
+		}
+	}
+	if !wrote {
+		fmt.Fprintf(builder, "(none)\n")
+	}
+}
+
+// decodeTopLevelMarkdownDocs decodes JSON-encoded top-level markdown docs.
+func decodeTopLevelMarkdownDocs(raw string) map[string]string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	decoded := make(map[string]string)
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		return nil
+	}
+	return decoded
+}
+
+// projectMetadataContextSummary builds one stable digest string for repo metadata prompt context.
+func projectMetadataContextSummary(metadata *core.ArtifactMetadata) string {
+	if metadata == nil {
+		return ""
+	}
+	parts := []string{
+		formatProjectMetadataRow("artifact_ref", metadata.ArtifactRef.String()),
+		formatProjectMetadataRow("current_snapshot", int64String(metadata.CurrentSnapshot)),
+		formatProjectMetadataRow("target_commit", metadata.TargetCommit),
+		formatProjectMetadataRow("latest_tag", metadata.LatestTag),
+		formatProjectMetadataRow("latest_release", metadata.LatestRelease),
+		formatProjectMetadataRow("module_version", metadata.ModuleVersion),
+		formatProjectMetadataRow("git_describe", metadata.GitDescribe),
+		formatProjectMetadataRow("last_processed_commit", metadata.LastProcessedCommit),
+		formatProjectMetadataRow("last_structural_commit", metadata.LastStructuralCommit),
+	}
+	clean := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part != "" {
+			clean = append(clean, part)
+		}
+	}
+	return strings.Join(clean, "\n")
+}
+
+// formatProjectMetadataRow renders one non-empty metadata row.
+func formatProjectMetadataRow(label string, value string) string {
+	label = strings.TrimSpace(label)
+	value = strings.TrimSpace(value)
+	if label == "" || value == "" {
+		return ""
+	}
+	return label + ": " + value
+}
+
+// int64String renders positive int64 values for prompt metadata context.
+func int64String(value int64) string {
+	if value <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d", value)
 }
 
 // ensureLogger defaults to a no-op logger when none is provided.

@@ -96,6 +96,7 @@ type EnrichmentInput struct {
 	Docstring         string             // Docstring is the parsed doc comment for the node.
 	ExternalDocs      map[string]string  // ExternalDocs caches external docstrings.
 	DepsProject       []string           // DepsProject lists direct internal dependency IDs.
+	DepsPackage       []string           // DepsPackage lists direct package dependency IDs.
 	DepsStdlib        []string           // DepsStdlib lists standard library dependency imports.
 	DepsThirdParty    []string           // DepsThirdParty lists third-party dependency imports.
 	ChildIDs          []string           // ChildIDs are direct contains edges.

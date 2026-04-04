@@ -72,9 +72,10 @@ func buildProjectDepGraph(inputs map[string]core.EnrichmentInput, taskIDs map[st
 	return graph
 }
 
-// buildGroupContextIDs collects dependency and child IDs that live outside the work item.
-func buildGroupContextIDs(inputs []core.EnrichmentInput, blockWorkByID map[string]string, taskIDs map[string]struct{}, workID string, parentByID map[string]string, depGraph map[string][]string, ancestorCache map[string]map[string]struct{}) []string {
+// buildGroupContextSets collects child and dependency IDs that live outside the work item.
+func buildGroupContextSets(inputs []core.EnrichmentInput, blockWorkByID map[string]string, taskIDs map[string]struct{}, workID string, parentByID map[string]string, depGraph map[string][]string, ancestorCache map[string]map[string]struct{}) ([]string, []string) {
 	deps := make(map[string]struct{})
+	children := make(map[string]struct{})
 	for _, input := range inputs {
 		ancestors := ancestorsForNode(parentByID, input.ID, ancestorCache)
 		for _, dep := range input.DepsProject {
@@ -96,11 +97,11 @@ func buildGroupContextIDs(inputs []core.EnrichmentInput, blockWorkByID map[strin
 				continue
 			}
 			if blockWorkByID[child] != workID {
-				deps[child] = struct{}{}
+				children[child] = struct{}{}
 			}
 		}
 	}
-	return mapKeysSorted(deps)
+	return mapKeysSorted(children), mapKeysSorted(deps)
 }
 
 // ancestorsForNode resolves and caches the lexical ancestor set for one block ID.

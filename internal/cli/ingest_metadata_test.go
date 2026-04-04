@@ -122,6 +122,33 @@ func TestUpdateRepoIngestMetadata_BackfillPreservesCurrentDescriptor(t *testing.
 	}
 }
 
+// TestUpdateRepoIngestMetadata_RepoSummaryDocsLoadedClearsStaleDocs verifies explicit repo-doc reloads can clear stale markdown context.
+func TestUpdateRepoIngestMetadata_RepoSummaryDocsLoadedClearsStaleDocs(t *testing.T) {
+	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
+	storage := &stubStorage{
+		loadRepoMetadata: core.ArtifactMetadata{
+			ArtifactRef:          repoRef,
+			ReadmeMarkdown:       "old readme",
+			TopLevelMarkdownDocs: `{"ARCHITECTURE.md":"old"}`,
+		},
+		loadRepoMetadataOK: true,
+	}
+
+	if _, err := updateRepoIngestMetadata(context.Background(), storage, repoRef, repoIngestUpdate{
+		RepoSummaryDocsLoaded: true,
+		ReadmeMarkdown:        "",
+		TopLevelMarkdownDocs:  "",
+	}); err != nil {
+		t.Fatalf("updateRepoIngestMetadata: %v", err)
+	}
+	if storage.upsertRepoMetadata.ReadmeMarkdown != "" {
+		t.Fatalf("expected ReadmeMarkdown to clear, got %q", storage.upsertRepoMetadata.ReadmeMarkdown)
+	}
+	if storage.upsertRepoMetadata.TopLevelMarkdownDocs != "" {
+		t.Fatalf("expected TopLevelMarkdownDocs to clear, got %q", storage.upsertRepoMetadata.TopLevelMarkdownDocs)
+	}
+}
+
 // TestBuildStructuralIngestMetadataUpdate verifies inspect and MCP share the same structural metadata-touch payload.
 func TestBuildStructuralIngestMetadataUpdate(t *testing.T) {
 	identity := artifactIdentity{

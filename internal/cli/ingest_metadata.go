@@ -15,25 +15,28 @@ import (
 
 // repoIngestUpdate captures structural ingest metadata updates.
 type repoIngestUpdate struct {
-	SourceID             string                     // SourceID identifies the source container for this artifact.
-	SourceKind           core.SourceKind            // SourceKind identifies the source container type.
-	SourceURL            string                     // SourceURL records the canonical source URL when known.
-	ArtifactKind         core.ArtifactKind          // ArtifactKind identifies the importable artifact type.
-	ArtifactSubpath      string                     // ArtifactSubpath records the artifact directory under the source root.
-	Language             core.Language              // Language identifies the primary source language.
-	UpdatePolicy         *core.ArtifactUpdatePolicy // UpdatePolicy records persisted lineage tracking behavior when known.
-	Snapshot             int64                      // Snapshot is the latest structural snapshot number.
-	LedgerEntry          *core.SnapshotEntry        // LedgerEntry records the snapshot ledger update.
-	CommitTimestamp      int64                      // CommitTimestamp is the git committer UNIX timestamp associated with the ingest commit.
-	VersionOrdinal       int64                      // VersionOrdinal is the deterministic semver ordinal for the ingested commit when known.
-	VersionSemverStr     string                     // VersionSemverStr is the canonical semver string for the ingested commit when known.
-	LastStructuralCommit string                     // LastStructuralCommit is the latest structural commit hash.
-	LastEmbeddingCommit  string                     // LastEmbeddingCommit is the latest embeddings-only commit hash.
-	LastEnrichmentCommit string                     // LastEnrichmentCommit is the latest full enrichment commit hash.
-	LatestTag            string                     // LatestTag is the latest reachable git tag at ingest time.
-	LatestRelease        string                     // LatestRelease is the latest GitHub release tag at ingest time.
-	ModuleVersion        string                     // ModuleVersion is the Go module version for the ingested commit.
-	GitDescribe          string                     // GitDescribe is the git describe output for the ingested commit.
+	SourceID              string                     // SourceID identifies the source container for this artifact.
+	SourceKind            core.SourceKind            // SourceKind identifies the source container type.
+	SourceURL             string                     // SourceURL records the canonical source URL when known.
+	ArtifactKind          core.ArtifactKind          // ArtifactKind identifies the importable artifact type.
+	ArtifactSubpath       string                     // ArtifactSubpath records the artifact directory under the source root.
+	Language              core.Language              // Language identifies the primary source language.
+	UpdatePolicy          *core.ArtifactUpdatePolicy // UpdatePolicy records persisted lineage tracking behavior when known.
+	Snapshot              int64                      // Snapshot is the latest structural snapshot number.
+	LedgerEntry           *core.SnapshotEntry        // LedgerEntry records the snapshot ledger update.
+	CommitTimestamp       int64                      // CommitTimestamp is the git committer UNIX timestamp associated with the ingest commit.
+	VersionOrdinal        int64                      // VersionOrdinal is the deterministic semver ordinal for the ingested commit when known.
+	VersionSemverStr      string                     // VersionSemverStr is the canonical semver string for the ingested commit when known.
+	LastStructuralCommit  string                     // LastStructuralCommit is the latest structural commit hash.
+	LastEmbeddingCommit   string                     // LastEmbeddingCommit is the latest embeddings-only commit hash.
+	LastEnrichmentCommit  string                     // LastEnrichmentCommit is the latest full enrichment commit hash.
+	LatestTag             string                     // LatestTag is the latest reachable git tag at ingest time.
+	LatestRelease         string                     // LatestRelease is the latest GitHub release tag at ingest time.
+	ModuleVersion         string                     // ModuleVersion is the Go module version for the ingested commit.
+	GitDescribe           string                     // GitDescribe is the git describe output for the ingested commit.
+	RepoSummaryDocsLoaded bool                       // RepoSummaryDocsLoaded reports whether repo-doc fields were loaded intentionally for this update.
+	ReadmeMarkdown        string                     // ReadmeMarkdown stores README markdown for project-summary context.
+	TopLevelMarkdownDocs  string                     // TopLevelMarkdownDocs stores JSON-encoded top-level docs for project-summary context.
 }
 
 // repoEnrichmentUpdate captures artifact metadata changes after enrichment attempts.
@@ -104,6 +107,10 @@ func updateRepoIngestMetadata(ctx context.Context, storage ports.StoragePort, re
 	}
 	if strings.TrimSpace(update.LastEnrichmentCommit) != "" {
 		metadata.LastEnrichmentCommit = strings.TrimSpace(update.LastEnrichmentCommit)
+	}
+	if update.RepoSummaryDocsLoaded {
+		metadata.ReadmeMarkdown = strings.TrimSpace(update.ReadmeMarkdown)
+		metadata.TopLevelMarkdownDocs = strings.TrimSpace(update.TopLevelMarkdownDocs)
 	}
 	if err := storage.UpsertArtifactMetadata(ctx, metadata); err != nil {
 		return core.ArtifactMetadata{}, err

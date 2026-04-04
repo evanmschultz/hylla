@@ -412,6 +412,9 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		default:
 			refreshUpdate.LastStructuralCommit = commit
 		}
+		if err := applyRepoSummaryDocs(&refreshUpdate, repoRoot); err != nil {
+			return err
+		}
 		if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, refreshUpdate); err != nil {
 			return err
 		}
@@ -556,7 +559,11 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 	if plan.Snapshot == 0 && !plan.RunStructural {
 		return fmt.Errorf("no structural snapshot available for %s", artifactRef.String())
 	}
-	if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, buildStructuralIngestMetadataUpdate(identity, updatePolicy, plan.Snapshot, commit, versionInfo)); err != nil {
+	metadataUpdate := buildStructuralIngestMetadataUpdate(identity, updatePolicy, plan.Snapshot, commit, versionInfo)
+	if err := applyRepoSummaryDocs(&metadataUpdate, repoRoot); err != nil {
+		return err
+	}
+	if _, err := updateRepoIngestMetadata(ctx, storage, artifactRef, metadataUpdate); err != nil {
 		return err
 	}
 	if err := verifyExplicitBranchStructuralCommit(ctx, storage, artifactRef, options.Branch, commit); err != nil {

@@ -195,13 +195,13 @@ func TestEnrichmentHelperFunctions(t *testing.T) {
 		t.Fatalf("expected decodeBlockInputs external_docs error")
 	}
 
-	containerRaw := []byte(`{"nodes":[{"id":"pkg","parent_id":"project","docstring":"pkg docs","code.contains":[{"id":"child"}]}]}`)
+	containerRaw := []byte(`{"nodes":[{"id":"pkg","parent_id":"project","docstring":"pkg docs","deps_package":["dep/pkg"],"code.contains":[{"id":"child"}]}]}`)
 	containerInputs, err := decodeContainerInputs(containerRaw, 5, core.EnrichmentNodePackage, map[string][]string{"pkg": {"child"}})
 	if err != nil {
 		t.Fatalf("decodeContainerInputs: %v", err)
 	}
 	container := containerInputs["pkg"]
-	if container.ID != "pkg" || container.ParentID != "project" || len(container.ChildIDs) != 1 || container.NodeType != core.EnrichmentNodePackage {
+	if container.ID != "pkg" || container.ParentID != "project" || len(container.ChildIDs) != 1 || len(container.DepsPackage) != 1 || container.NodeType != core.EnrichmentNodePackage {
 		t.Fatalf("decodeContainerInputs() = %#v", container)
 	}
 
