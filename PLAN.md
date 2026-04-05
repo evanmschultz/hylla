@@ -189,6 +189,42 @@ the work already completed on this branch.
     forward,
   - confirm graph explorer metadata/details show the expected cost rollups,
   - confirm CLI success output shows the final run metadata and cost summary
+
+## 10. Add Compatibility-Version Analysis And Recovery
+
+- Separate declared language/runtime version from Hylla's effective analysis
+  version when a repository declares a version that is too old for the code it
+  actually uses.
+- For Go first:
+  - detect stdlib/API-too-new issues relative to the declared `go.mod` version,
+    including explicit `stdversion`-style checks instead of assuming compile
+    success is sufficient,
+  - record structured compatibility findings in metadata,
+  - log clear warnings during ingest,
+  - probe upward to the earliest compatible analysis toolchain only when
+    needed for successful structural/doc analysis,
+  - use that effective toolchain consistently across structural analysis, LSP
+    bootstrap/config, and stdlib doc extraction when recovery is required,
+  - and keep third-party dependency resolution grounded in the repository's
+    actual module graph instead of arbitrary installed package versions.
+- Preserve the distinction in metadata:
+  - declared version,
+  - effective analysis version used by Hylla,
+  - minimum compatible version found,
+  - issue details and evidence,
+  - and clear upgrade/fix recommendations for the repository owner.
+- Use the effective analysis toolchain for external stdlib doc extraction when
+  recovery was required; do not silently rewrite the repo's declared version.
+- Persist compatibility findings in repo/project metadata as structured issues so
+  later CLI/TUI/MCP surfaces can show:
+  - what was declared,
+  - what Hylla actually had to use,
+  - the earliest compatible version found,
+  - and what should be changed in the repo.
+- Generalize this later with a shared framework plus language-specific
+  hardening for ecosystems such as Python and C, where dependency/runtime
+  compatibility drift is more chaotic and may require different probing,
+  warning, and recovery rules.
     through `laslig`,
   - confirm historical run lookup can retrieve old run data by `run_id`,
   - confirm repo/lineage history listing works without raw DQL,
