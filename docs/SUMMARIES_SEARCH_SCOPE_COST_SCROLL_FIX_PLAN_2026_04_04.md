@@ -628,6 +628,17 @@ Why:
 - better natural-language discovery
 - better match for what dogfooding users expect
 
+Validated post-push MCP correction:
+
+- direct MCP keyword search must follow the same artifact-scoped default semantics when callers omit `fields`
+- when `artifact_ref` is present, omitted keyword fields must default to:
+  - `summary`
+  - `docstring`
+  - `content`
+- graph-wide searches without `artifact_ref` must keep the non-summary default because summary search still requires artifact metadata/enrichment context
+- explicit caller-provided `fields` still win
+- the implementation must make this scope-aware in shared MCP keyword defaulting code, not just in the TUI toggle layer
+
 ### Scope Panel Filter
 
 Recommended behavior:
@@ -706,6 +717,14 @@ Group membership should respect visibility/test filters:
 Implementation note:
 
 - scope row/view-models must carry `visibility`, `internal`, and `is_test` state so grouping and local filter interactions stay truthful without reconstructing that state from rendered text
+
+Validated post-push MCP correction:
+
+- block-level dependency metadata shown in `node.full` must reflect the block's own dependency surface, not package-wide import union state
+- do not let block `deps_stdlib`, `deps_third_party`, or dependency-relation maps inherit unrelated package imports or test-only imports
+- package-level import aggregation can still exist for package truth, but it must not be persisted as if it were block-local dependency metadata
+- specifically, non-test blocks must not surface `testing` or third-party test helper imports in normal/raw `node.full` dependency metadata unless the block itself actually depends on them
+- add regression coverage for a package that imports extra helpers only from test files so a non-test block remains clean
 
 ## Cost Fix
 

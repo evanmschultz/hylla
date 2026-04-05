@@ -78,7 +78,7 @@ func assignDependencyMetadata(
 	projectRelations map[string]map[string]map[core.DependencyRelation]struct{},
 	externalRelations map[string]map[string]map[core.DependencyRelation]struct{},
 	blockPackages map[string]string,
-	packageImports map[string]map[string]struct{},
+	blockImports map[string]map[string]struct{},
 	packages map[string]core.Package,
 	moduleVersions map[string]map[string]string,
 	packageGoVersion map[string]string,
@@ -103,7 +103,7 @@ func assignDependencyMetadata(
 		block.DependencyRelationsProject = normalizeRelationMap(projectRelations[id], projectDeps[id])
 		pkgID := blockPackages[id]
 		modulePath := packages[pkgID].ModulePath
-		imports := packageImports[pkgID]
+		imports := blockImports[id]
 		goVersion := packageGoVersion[pkgID]
 		block.GoVersion = goVersion
 		moduleDeps := moduleVersions[modulePath]
@@ -181,6 +181,25 @@ func cloneStringMap(values map[string]string) map[string]string {
 			continue
 		}
 		cloned[key] = strings.TrimSpace(value)
+	}
+	if len(cloned) == 0 {
+		return nil
+	}
+	return cloned
+}
+
+// cloneStringSet returns a shallow copy of a string set.
+func cloneStringSet(values map[string]struct{}) map[string]struct{} {
+	if len(values) == 0 {
+		return nil
+	}
+	cloned := make(map[string]struct{}, len(values))
+	for key := range values {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		cloned[key] = struct{}{}
 	}
 	if len(cloned) == 0 {
 		return nil

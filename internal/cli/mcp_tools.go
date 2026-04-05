@@ -1694,9 +1694,12 @@ func activeSnapshotForMetadata(metadata core.ArtifactMetadata) int64 {
 	return 0
 }
 
-// normalizeKeywordFields validates keyword search field selections.
-func normalizeKeywordFields(fields []string) ([]string, error) {
+// normalizeKeywordFields validates keyword search field selections and applies scope-aware defaults.
+func normalizeKeywordFields(fields []string, artifactScoped bool) ([]string, error) {
 	if len(fields) == 0 {
+		if artifactScoped {
+			return []string{"summary", "docstring", "content"}, nil
+		}
 		return []string{"docstring", "content"}, nil
 	}
 	seen := map[string]struct{}{}

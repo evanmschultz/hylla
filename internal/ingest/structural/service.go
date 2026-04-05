@@ -309,7 +309,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	pkgByURI := make(map[string]golang.PackageInfo, len(files))
 	projects := make(map[string]core.Project)
 	packages := make(map[string]core.Package)
-	packageImports := make(map[string]map[string]struct{})
+	blockImports := make(map[string]map[string]struct{})
 	packageGoVersion := make(map[string]string)
 
 	for _, file := range files {
@@ -434,15 +434,13 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		if err != nil {
 			return core.StructuralBatch{}, err
 		}
+		fileImports := make(map[string]struct{})
 		for _, imp := range file.Imports {
-			if packageImports[pkg.ID] == nil {
-				packageImports[pkg.ID] = make(map[string]struct{})
-			}
 			importPath := strings.TrimSpace(imp.Path)
 			if importPath == "" {
 				continue
 			}
-			packageImports[pkg.ID][importPath] = struct{}{}
+			fileImports[importPath] = struct{}{}
 			if classifyImportPath(importPath, pkg.ModulePath) == importStdlib {
 				continue
 			}
@@ -501,6 +499,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 			}
 			blocks[id] = block
 			blockPackages[id] = pkg.ID
+			blockImports[id] = cloneStringSet(fileImports)
 
 			if decl.Receiver != "" {
 				addContains(containsEdges, receiverID, id)
@@ -590,7 +589,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		}
 	}
 
-	assignDependencyMetadata(blocks, dependencyEdges, projectRelations, externalRelations, blockPackages, packageImports, packages, moduleVersions, packageGoVersion)
+	assignDependencyMetadata(blocks, dependencyEdges, projectRelations, externalRelations, blockPackages, blockImports, packages, moduleVersions, packageGoVersion)
 	assignContainsMetadata(projects, packages, blocks, containsEdges)
 	assignPackageDependencyMetadata(packages, packageDependencies)
 	assignExternalDocs(blocks, externalDocs)

@@ -128,7 +128,7 @@ func (s *mcpServer) executeKeywordSearch(
 	nodeType string,
 	limit int,
 ) (searchExecution, error) {
-	fields, err := normalizeKeywordFields(fields)
+	fields, err := normalizeKeywordFields(fields, repoRef.ArtifactID != "")
 	if err != nil {
 		return searchExecution{}, err
 	}

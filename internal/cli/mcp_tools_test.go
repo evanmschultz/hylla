@@ -602,6 +602,63 @@ func TestHandleKeywordSearch(t *testing.T) {
 	}
 }
 
+// TestHandleKeywordSearch_ArtifactScopedOmittedFieldsIncludeSummary verifies artifact-scoped keyword searches default omitted fields to include summary.
+func TestHandleKeywordSearch_ArtifactScopedOmittedFieldsIncludeSummary(t *testing.T) {
+	storage := &stubStorage{
+		queryResponse: []byte(`{"data":{"results":[]}}`),
+		loadRepoMetadata: core.ArtifactMetadata{
+			ArtifactRef:      core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
+			SummaryAvailable: true,
+		},
+		loadRepoMetadataOK: true,
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"artifact_ref": "repo@main",
+				"query":        "logger",
+				"node_type":    "block",
+			},
+		},
+	}
+	result, err := server.handleKeywordSearch(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleKeywordSearch: %v", err)
+	}
+	var response searchEnvelope
+	decodeToolJSON(t, result, &response)
+	if got, want := response.Search.KeywordFields, []string{"summary", "docstring", "content"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("keyword_fields = %v, want %v", got, want)
+	}
+	if !strings.Contains(storage.lastQuery, "summary") {
+		t.Fatalf("expected artifact-scoped default keyword query to include summary clauses, got %s", storage.lastQuery)
+	}
+}
+
+// TestHandleKeywordSearch_GlobalOmittedFieldsExcludeSummary verifies graph-wide keyword defaults still avoid summary search.
+func TestHandleKeywordSearch_GlobalOmittedFieldsExcludeSummary(t *testing.T) {
+	storage := &stubStorage{queryResponse: []byte(`{"data":{"results":[]}}`)}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"query":     "logger",
+				"node_type": "block",
+			},
+		},
+	}
+	result, err := server.handleKeywordSearch(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleKeywordSearch: %v", err)
+	}
+	var response searchEnvelope
+	decodeToolJSON(t, result, &response)
+	if got, want := response.Search.KeywordFields, []string{"docstring", "content"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("keyword_fields = %v, want %v", got, want)
+	}
+}
+
 // TestHandleKeywordSearch_IncludeTestsWidensVisibilityMetadata verifies keyword search reports the effective widened visibility mode.
 func TestHandleKeywordSearch_IncludeTestsWidensVisibilityMetadata(t *testing.T) {
 	t.Parallel()
@@ -1226,7 +1283,21 @@ func TestNormalizeTraversalScope(t *testing.T) {
 // TestNormalizeKeywordFields_Invalid verifies invalid field errors.
 func TestNormalizeKeywordFields_Invalid(t *testing.T) {
 	t.Parallel()
-	if _, err := normalizeKeywordFields([]string{"nope"}); err == nil {
+	if _, err := normalizeKeywordFields([]string{"nope"}, false); err == nil {
 		t.Fatalf("expected unknown field error")
+	}
+}
+
+// TestNormalizeKeywordFields_Defaults verifies scope-aware keyword defaulting.
+func TestNormalizeKeywordFields_Defaults(t *testing.T) {
+	if got, err := normalizeKeywordFields(nil, true); err != nil {
+		t.Fatalf("artifact normalizeKeywordFields: %v", err)
+	} else if strings.Join(got, ",") != "summary,docstring,content" {
+		t.Fatalf("artifact defaults = %v, want [summary docstring content]", got)
+	}
+	if got, err := normalizeKeywordFields(nil, false); err != nil {
+		t.Fatalf("global normalizeKeywordFields: %v", err)
+	} else if strings.Join(got, ",") != "docstring,content" {
+		t.Fatalf("global defaults = %v, want [docstring content]", got)
 	}
 }
