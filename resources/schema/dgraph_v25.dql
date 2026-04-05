@@ -14,6 +14,7 @@ language: string @index(hash) .
 code_unit_kind: string @index(hash) .
 node_domain: string @index(hash) .
 id: string @index(hash) .
+tail_symbol: string @index(term) .
 target_id: string @index(hash) .
 parent_id: string @index(hash) .
 contains_ids: [string] @index(exact) .
@@ -174,6 +175,7 @@ type code.Project {
   language
   code_unit_kind
   id
+  tail_symbol
   node_domain
   version_start
   version_end
@@ -272,6 +274,7 @@ type code.Package {
   language
   code_unit_kind
   id
+  tail_symbol
   node_domain
   parent_id
   contains_ids
@@ -305,6 +308,7 @@ type code.Package {
   important_comments
   important_comment_types
   summary_context_ids
+  go_version
   build_goos
   build_goarch
   build_tags
@@ -327,6 +331,7 @@ type code.Block {
   language
   code_unit_kind
   id
+  tail_symbol
   node_domain
   parent_id
   contains_ids
@@ -360,6 +365,7 @@ type code.Block {
   docstring_completeness
   important_comments
   important_comment_types
+  go_version
   visibility
   block_kind
   file_path

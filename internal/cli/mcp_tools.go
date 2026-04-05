@@ -89,6 +89,10 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 			mcp.WithStringEnumItems([]string{"keyword", "vector"}),
 		),
 		mcp.WithString("query", mcp.Description("Search terms")),
+		mcp.WithString("visibility_mode", mcp.Description("public_only|include_private"), mcp.Enum(searchVisibilityModePublicOnly, searchVisibilityModeIncludePrivate)),
+		mcp.WithString("test_mode", mcp.Description("hide_tests|include_tests"), mcp.Enum(searchTestModeHideTests, searchTestModeIncludeTests)),
+		mcp.WithString("internal_mode", mcp.Description("include_internal|only_internal|exclude_internal"), mcp.Enum(searchInternalModeIncludeInternal, searchInternalModeOnlyInternal, searchInternalModeExcludeInternal)),
+		mcp.WithString("id_search_mode", mcp.Description("tail_symbol|exact_full_id"), mcp.Enum(searchIDSearchModeTailSymbol, searchIDSearchModeExactFullID)),
 		mcp.WithArray("fields",
 			mcp.Description("Fields to search"),
 			mcp.WithStringEnumItems([]string{"summary", "docstring", "content"}),
@@ -107,6 +111,10 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 	server.AddTool(mcp.NewTool("hylla.search.keyword",
 		mcp.WithDescription("Keyword search across summaries/docstrings/content."),
 		mcp.WithString("query", mcp.Required(), mcp.Description("Search terms")),
+		mcp.WithString("visibility_mode", mcp.Description("public_only|include_private"), mcp.Enum(searchVisibilityModePublicOnly, searchVisibilityModeIncludePrivate)),
+		mcp.WithString("test_mode", mcp.Description("hide_tests|include_tests"), mcp.Enum(searchTestModeHideTests, searchTestModeIncludeTests)),
+		mcp.WithString("internal_mode", mcp.Description("include_internal|only_internal|exclude_internal"), mcp.Enum(searchInternalModeIncludeInternal, searchInternalModeOnlyInternal, searchInternalModeExcludeInternal)),
+		mcp.WithString("id_search_mode", mcp.Description("tail_symbol|exact_full_id"), mcp.Enum(searchIDSearchModeTailSymbol, searchIDSearchModeExactFullID)),
 		mcp.WithArray("fields",
 			mcp.Description("Fields to search"),
 			mcp.WithStringEnumItems([]string{"summary", "docstring", "content"}),
@@ -124,6 +132,9 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithArray("vector", mcp.Description("Embedding vector"), mcp.WithNumberItems()),
 		mcp.WithString("query_text", mcp.Description("Optional text to embed for the query")),
 		mcp.WithString("embedding_model", mcp.Description("Optional embedding model override")),
+		mcp.WithString("visibility_mode", mcp.Description("public_only|include_private"), mcp.Enum(searchVisibilityModePublicOnly, searchVisibilityModeIncludePrivate)),
+		mcp.WithString("test_mode", mcp.Description("hide_tests|include_tests"), mcp.Enum(searchTestModeHideTests, searchTestModeIncludeTests)),
+		mcp.WithString("internal_mode", mcp.Description("include_internal|only_internal|exclude_internal"), mcp.Enum(searchInternalModeIncludeInternal, searchInternalModeOnlyInternal, searchInternalModeExcludeInternal)),
 		mcp.WithString("node_type", mcp.Description("block|package|project|any"), mcp.Enum("block", "package", "project", "any")),
 		mcp.WithNumber("limit", mcp.Description("Max results per type")),
 		mcp.WithString("artifact_ref", mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
@@ -163,6 +174,7 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("artifact_ref", mcp.Required(), mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
 		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
 		mcp.WithString("node_id", mcp.Required(), mcp.Description("Stable node ID")),
+		mcp.WithString("detail_mode", mcp.Description("normal|raw"), mcp.Enum(nodeFullDetailModeNormal, nodeFullDetailModeRaw)),
 		mcp.WithString("traversal_scope", mcp.Description("artifact|source|global reverse-edge expansion scope"), mcp.Enum(traversalScopeArtifact, traversalScopeSource, traversalScopeGlobal)),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 		mcp.WithNumber("limit", mcp.Description("Max reverse edges")),
@@ -918,6 +930,10 @@ func (s *mcpServer) handleSearch(ctx context.Context, req mcp.CallToolRequest) (
 	if err != nil {
 		return toolError(err)
 	}
+	visibilityMode := effectiveSearchVisibilityMode(args.VisibilityMode, args.TestMode)
+	testMode := normalizeSearchTestMode(args.TestMode)
+	internalMode := normalizeSearchInternalMode(args.InternalMode)
+	idSearchMode := normalizeSearchIDMode(args.IDSearchMode)
 	vectorField := ""
 	if containsString(searchTypes, string(searchSourceVector)) {
 		vectorField = normalizeEmbeddingField(args.Field)
@@ -929,9 +945,13 @@ func (s *mcpServer) handleSearch(ctx context.Context, req mcp.CallToolRequest) (
 	var hits []searchHit
 	responses := map[string]json.RawMessage{}
 	meta := searchResponseMeta{
-		Sources:  searchTypes,
-		Limit:    limit,
-		NodeType: nodeType,
+		Sources:        searchTypes,
+		Limit:          limit,
+		NodeType:       nodeType,
+		VisibilityMode: visibilityMode,
+		TestMode:       testMode,
+		InternalMode:   internalMode,
+		IDSearchMode:   idSearchMode,
 	}
 	if repoRef.ArtifactID != "" {
 		meta.ArtifactRef = repoRef.ArtifactID
@@ -945,7 +965,7 @@ func (s *mcpServer) handleSearch(ctx context.Context, req mcp.CallToolRequest) (
 	for _, searchType := range searchTypes {
 		switch searchType {
 		case string(searchSourceKeyword):
-			exec, err := s.executeKeywordSearch(ctx, graph, storage, repoRef, snapshot, args.Query, args.Fields, nodeType, limit)
+			exec, err := s.executeKeywordSearch(ctx, graph, storage, repoRef, snapshot, args.Query, args.Fields, visibilityMode, testMode, internalMode, idSearchMode, nodeType, limit)
 			if err != nil {
 				return toolError(err)
 			}
@@ -953,7 +973,7 @@ func (s *mcpServer) handleSearch(ctx context.Context, req mcp.CallToolRequest) (
 			meta.KeywordFields = exec.KeywordFields
 			responses[string(searchSourceKeyword)] = exec.Raw
 		case string(searchSourceVector):
-			exec, err := s.executeVectorSearch(ctx, graph, storage, repoRef, snapshot, vectorField, args.Vector, args.QueryText, args.EmbeddingModel, nodeType, limit)
+			exec, err := s.executeVectorSearch(ctx, graph, storage, repoRef, snapshot, vectorField, args.Vector, args.QueryText, args.EmbeddingModel, visibilityMode, testMode, internalMode, nodeType, limit)
 			if err != nil {
 				return toolError(err)
 			}
@@ -1008,17 +1028,25 @@ func (s *mcpServer) handleKeywordSearch(ctx context.Context, req mcp.CallToolReq
 		return toolError(err)
 	}
 	nodeType := normalizeNodeType(args.NodeType, "block")
-	exec, err := s.executeKeywordSearch(ctx, graph, storage, repoRef, snapshot, args.Query, args.Fields, nodeType, limit)
+	visibilityMode := effectiveSearchVisibilityMode(args.VisibilityMode, args.TestMode)
+	testMode := normalizeSearchTestMode(args.TestMode)
+	internalMode := normalizeSearchInternalMode(args.InternalMode)
+	idSearchMode := normalizeSearchIDMode(args.IDSearchMode)
+	exec, err := s.executeKeywordSearch(ctx, graph, storage, repoRef, snapshot, args.Query, args.Fields, visibilityMode, testMode, internalMode, idSearchMode, nodeType, limit)
 	if err != nil {
 		return toolError(err)
 	}
 	results, deduped := mergeSearchHits(exec.Hits, limit)
 	meta := searchResponseMeta{
-		Sources:       []string{string(exec.Source)},
-		Limit:         limit,
-		NodeType:      nodeType,
-		KeywordFields: exec.KeywordFields,
-		Deduped:       deduped,
+		Sources:        []string{string(exec.Source)},
+		Limit:          limit,
+		NodeType:       nodeType,
+		VisibilityMode: visibilityMode,
+		TestMode:       testMode,
+		InternalMode:   internalMode,
+		IDSearchMode:   idSearchMode,
+		KeywordFields:  exec.KeywordFields,
+		Deduped:        deduped,
 	}
 	if repoRef.ArtifactID != "" {
 		meta.ArtifactRef = repoRef.ArtifactID
@@ -1070,17 +1098,23 @@ func (s *mcpServer) handleVectorSearch(ctx context.Context, req mcp.CallToolRequ
 		return toolError(fmt.Errorf("field must be summary, content, or docstring"))
 	}
 	nodeType := normalizeNodeType(args.NodeType, "block")
-	exec, err := s.executeVectorSearch(ctx, graph, storage, repoRef, snapshot, field, args.Vector, args.QueryText, args.EmbeddingModel, nodeType, limit)
+	visibilityMode := effectiveSearchVisibilityMode(args.VisibilityMode, args.TestMode)
+	testMode := normalizeSearchTestMode(args.TestMode)
+	internalMode := normalizeSearchInternalMode(args.InternalMode)
+	exec, err := s.executeVectorSearch(ctx, graph, storage, repoRef, snapshot, field, args.Vector, args.QueryText, args.EmbeddingModel, visibilityMode, testMode, internalMode, nodeType, limit)
 	if err != nil {
 		return toolError(err)
 	}
 	results, deduped := mergeSearchHits(exec.Hits, limit)
 	meta := searchResponseMeta{
-		Sources:     []string{string(exec.Source)},
-		Limit:       limit,
-		NodeType:    nodeType,
-		VectorField: exec.VectorField,
-		Deduped:     deduped,
+		Sources:        []string{string(exec.Source)},
+		Limit:          limit,
+		NodeType:       nodeType,
+		VisibilityMode: visibilityMode,
+		TestMode:       testMode,
+		InternalMode:   internalMode,
+		VectorField:    exec.VectorField,
+		Deduped:        deduped,
 	}
 	if repoRef.ArtifactID != "" {
 		meta.ArtifactRef = repoRef.ArtifactID
@@ -1310,6 +1344,7 @@ func (s *mcpServer) handleNodeFull(ctx context.Context, req mcp.CallToolRequest)
 	if args.Snapshot > 0 {
 		snapshot = args.Snapshot
 	}
+	detailMode := normalizeNodeFullDetailMode(args.DetailMode)
 	traversalScope := normalizeTraversalScope(args.TraversalScope, traversalScopeArtifact)
 	traversal := logicalTraversalScope{
 		storage:   storage,
@@ -1323,13 +1358,17 @@ func (s *mcpServer) handleNodeFull(ctx context.Context, req mcp.CallToolRequest)
 	if err != nil {
 		return toolError(err)
 	}
-	filtered, err := redactNodeFullResponse(raw, metadata)
-	if err != nil {
-		return toolError(err)
+	filtered := raw
+	if detailMode != nodeFullDetailModeRaw {
+		filtered, err = redactNodeFullResponse(raw, metadata)
+		if err != nil {
+			return toolError(err)
+		}
 	}
 	return toolResult(map[string]any{
-		"graph_ref": graph.name,
-		"response":  json.RawMessage(filtered),
+		"graph_ref":   graph.name,
+		"detail_mode": detailMode,
+		"response":    json.RawMessage(filtered),
 	})
 }
 
@@ -1360,22 +1399,52 @@ func redactNodeFullResponse(raw []byte, metadata core.ArtifactMetadata) ([]byte,
 				delete(fields, field)
 			}
 		}
-		switch metadata.EmbeddingMode {
-		case core.EmbeddingModeSummaryContentDocstring:
-			// Keep all embeddings.
-		case core.EmbeddingModeContentDocstring:
-			delete(fields, "summary_embedding")
-		default:
-			delete(fields, "summary_embedding")
-			delete(fields, "content_embedding")
-			delete(fields, "docstring_embedding")
-		}
+		annotateEmbeddingField(fields, "summary_embedding", metadata.EmbeddingMode == core.EmbeddingModeSummaryContentDocstring)
+		annotateEmbeddingField(fields, "content_embedding", metadata.EmbeddingMode == core.EmbeddingModeSummaryContentDocstring || metadata.EmbeddingMode == core.EmbeddingModeContentDocstring)
+		annotateEmbeddingField(fields, "docstring_embedding", metadata.EmbeddingMode == core.EmbeddingModeSummaryContentDocstring || metadata.EmbeddingMode == core.EmbeddingModeContentDocstring)
 	}
 	filtered, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("encode node_full response: %w", err)
 	}
 	return filtered, nil
+}
+
+// annotateEmbeddingField replaces raw embedding vectors with presence and dimension metadata in normal detail mode.
+func annotateEmbeddingField(fields map[string]any, field string, allowed bool) {
+	if len(fields) == 0 {
+		return
+	}
+	presentField := field + "_present"
+	dimensionField := field + "_dimensions"
+	if !allowed {
+		fields[presentField] = false
+		delete(fields, dimensionField)
+		delete(fields, field)
+		return
+	}
+	dimensions := embeddingDimensions(fields[field])
+	fields[presentField] = dimensions > 0
+	if dimensions > 0 {
+		fields[dimensionField] = dimensions
+	} else {
+		delete(fields, dimensionField)
+	}
+	delete(fields, field)
+}
+
+// embeddingDimensions reports the length of one decoded embedding vector when present.
+func embeddingDimensions(value any) int {
+	switch typed := value.(type) {
+	case []any:
+		return len(typed)
+	case []float32:
+		return len(typed)
+	case []float64:
+		return len(typed)
+	default:
+		return 0
+	}
 }
 
 // loadActiveSnapshot returns one artifact_ref snapshot for query-time interval filtering.

@@ -30,6 +30,10 @@ type searchNode struct {
 	ParentID    string `json:"parent_id,omitempty"`
 	FilePath    string `json:"file_path,omitempty"`
 	BlockKind   string `json:"block_kind,omitempty"`
+	TailSymbol  string `json:"tail_symbol,omitempty"`
+	Visibility  string `json:"visibility,omitempty"`
+	Internal    bool   `json:"internal,omitempty"`
+	IsTest      bool   `json:"is_test,omitempty"`
 	Docstring   string `json:"docstring,omitempty"`
 	Summary     string `json:"summary,omitempty"`
 	NodeType    string `json:"node_type"`
@@ -59,6 +63,10 @@ type searchResult struct {
 	ParentID    string               `json:"parent_id,omitempty"`
 	FilePath    string               `json:"file_path,omitempty"`
 	BlockKind   string               `json:"block_kind,omitempty"`
+	TailSymbol  string               `json:"tail_symbol,omitempty"`
+	Visibility  string               `json:"visibility,omitempty"`
+	Internal    bool                 `json:"internal,omitempty"`
+	IsTest      bool                 `json:"is_test,omitempty"`
 	Docstring   string               `json:"docstring,omitempty"`
 	Summary     string               `json:"summary,omitempty"`
 	NodeType    string               `json:"node_type"`
@@ -67,14 +75,18 @@ type searchResult struct {
 
 // searchResponseMeta describes the executed search parameters.
 type searchResponseMeta struct {
-	Sources       []string `json:"sources"`
-	Limit         int      `json:"limit"`
-	NodeType      string   `json:"node_type"`
-	ArtifactRef   string   `json:"artifact_ref,omitempty"`
-	Branch        string   `json:"branch,omitempty"`
-	KeywordFields []string `json:"keyword_fields,omitempty"`
-	VectorField   string   `json:"vector_field,omitempty"`
-	Deduped       int      `json:"deduped"`
+	Sources        []string `json:"sources"`
+	Limit          int      `json:"limit"`
+	NodeType       string   `json:"node_type"`
+	VisibilityMode string   `json:"visibility_mode,omitempty"`
+	TestMode       string   `json:"test_mode,omitempty"`
+	InternalMode   string   `json:"internal_mode,omitempty"`
+	IDSearchMode   string   `json:"id_search_mode,omitempty"`
+	ArtifactRef    string   `json:"artifact_ref,omitempty"`
+	Branch         string   `json:"branch,omitempty"`
+	KeywordFields  []string `json:"keyword_fields,omitempty"`
+	VectorField    string   `json:"vector_field,omitempty"`
+	Deduped        int      `json:"deduped"`
 }
 
 // searchEnvelope wraps search responses with metadata and raw Dgraph payloads.
@@ -88,12 +100,16 @@ type searchEnvelope struct {
 
 // searchExecution captures a single search execution.
 type searchExecution struct {
-	Source        searchSource
-	Raw           json.RawMessage
-	Hits          []searchHit
-	NodeType      string
-	KeywordFields []string
-	VectorField   string
+	Source         searchSource
+	Raw            json.RawMessage
+	Hits           []searchHit
+	NodeType       string
+	KeywordFields  []string
+	VectorField    string
+	VisibilityMode string
+	TestMode       string
+	InternalMode   string
+	IDSearchMode   string
 }
 
 // executeKeywordSearch runs keyword search and returns hits plus raw response.
@@ -105,6 +121,10 @@ func (s *mcpServer) executeKeywordSearch(
 	snapshot int64,
 	query string,
 	fields []string,
+	visibilityMode string,
+	testMode string,
+	internalMode string,
+	idSearchMode string,
 	nodeType string,
 	limit int,
 ) (searchExecution, error) {
@@ -121,38 +141,24 @@ func (s *mcpServer) executeKeywordSearch(
 			return searchExecution{}, err
 		}
 	}
-	filter, err := buildKeywordFilter(fields, query)
+	filter, err := buildKeywordFilter(fields, query, idSearchMode)
 	if err != nil {
 		return searchExecution{}, err
 	}
 	if err := validateSearchNodeType(nodeType); err != nil {
 		return searchExecution{}, err
 	}
+	modeFilter := searchModeFilter(nodeType, visibilityMode, testMode, internalMode)
 
 	var raw []byte
 	if nodeType == "any" {
-		filterClause := filter
-		if repoRef.ArtifactID != "" {
-			filterClause = fmt.Sprintf("%s AND %s AND (%s)", repoScopeFilter(repoRef), snapshotVersionFilter(snapshot), filter)
-		}
-		summaryField := ""
-		if includeSummary {
-			summaryField = " summary"
-		}
-		query := fmt.Sprintf(`{
-  blocks(func: type(code.Block), first: %d) @filter(%s) {
-    id artifact_ref branch parent_id file_path block_kind docstring%s
-  }
-  packages(func: type(code.Package), first: %d) @filter(%s) {
-    id artifact_ref branch parent_id docstring%s
-  }
-  projects(func: type(code.Project), first: %d) @filter(%s) {
-    id artifact_ref branch docstring%s
-  }
-}`, limit, filterClause, summaryField, limit, filterClause, summaryField, limit, filterClause, summaryField)
+		blocksQuery := keywordSearchQuery("code.Block", filter, searchModeFilter("block", visibilityMode, testMode, internalMode), repoRef, snapshot, limit, includeSummary)
+		packagesQuery := keywordSearchQuery("code.Package", filter, searchModeFilter("package", visibilityMode, testMode, internalMode), repoRef, snapshot, limit, includeSummary)
+		projectsQuery := keywordSearchQuery("code.Project", filter, searchModeFilter("project", visibilityMode, testMode, internalMode), repoRef, snapshot, limit, includeSummary)
+		query := fmt.Sprintf("{\n  %s\n  %s\n  %s\n}", trimOuterBraces(strings.Replace(blocksQuery, "results(func: type(code.Block)", "blocks(func: type(code.Block)", 1)), trimOuterBraces(strings.Replace(packagesQuery, "results(func: type(code.Package)", "packages(func: type(code.Package)", 1)), trimOuterBraces(strings.Replace(projectsQuery, "results(func: type(code.Project)", "projects(func: type(code.Project)", 1)))
 		raw, err = storage.Query(ctx, query, nil)
 	} else {
-		query := keywordSearchQuery(dgraphTypeForSearch(nodeType), filter, repoRef, snapshot, limit, includeSummary)
+		query := keywordSearchQuery(dgraphTypeForSearch(nodeType), filter, modeFilter, repoRef, snapshot, limit, includeSummary)
 		raw, err = storage.Query(ctx, query, nil)
 	}
 	if err != nil {
@@ -168,11 +174,15 @@ func (s *mcpServer) executeKeywordSearch(
 	}
 	hits = filterSearchHitsByRepoRef(hits, repoRef)
 	return searchExecution{
-		Source:        searchSourceKeyword,
-		Raw:           json.RawMessage(filteredRaw),
-		Hits:          hits,
-		NodeType:      nodeType,
-		KeywordFields: fields,
+		Source:         searchSourceKeyword,
+		Raw:            json.RawMessage(filteredRaw),
+		Hits:           hits,
+		NodeType:       nodeType,
+		KeywordFields:  fields,
+		VisibilityMode: effectiveSearchVisibilityMode(visibilityMode, testMode),
+		TestMode:       normalizeSearchTestMode(testMode),
+		InternalMode:   normalizeSearchInternalMode(internalMode),
+		IDSearchMode:   normalizeSearchIDMode(idSearchMode),
 	}, nil
 }
 
@@ -187,6 +197,9 @@ func (s *mcpServer) executeVectorSearch(
 	vector []float32,
 	queryText string,
 	embeddingModel string,
+	visibilityMode string,
+	testMode string,
+	internalMode string,
 	nodeType string,
 	limit int,
 ) (searchExecution, error) {
@@ -210,17 +223,18 @@ func (s *mcpServer) executeVectorSearch(
 		return searchExecution{}, err
 	}
 	predicate := embeddingPredicate(field)
+	modeFilter := searchModeFilter(nodeType, visibilityMode, testMode, internalMode)
 	var raw []byte
 	if nodeType == "any" {
-		blockRoot, err := buildVectorSearchRoot("blocks", "code.Block", predicate, repoRef, snapshot, limit, vector)
+		blockRoot, err := buildVectorSearchRoot("blocks", "code.Block", predicate, searchModeFilter("block", visibilityMode, testMode, internalMode), repoRef, snapshot, limit, vector)
 		if err != nil {
 			return searchExecution{}, err
 		}
-		packageRoot, err := buildVectorSearchRoot("packages", "code.Package", predicate, repoRef, snapshot, limit, vector)
+		packageRoot, err := buildVectorSearchRoot("packages", "code.Package", predicate, searchModeFilter("package", visibilityMode, testMode, internalMode), repoRef, snapshot, limit, vector)
 		if err != nil {
 			return searchExecution{}, err
 		}
-		projectRoot, err := buildVectorSearchRoot("projects", "code.Project", predicate, repoRef, snapshot, limit, vector)
+		projectRoot, err := buildVectorSearchRoot("projects", "code.Project", predicate, searchModeFilter("project", visibilityMode, testMode, internalMode), repoRef, snapshot, limit, vector)
 		if err != nil {
 			return searchExecution{}, err
 		}
@@ -231,7 +245,7 @@ func (s *mcpServer) executeVectorSearch(
 		}
 	} else {
 		dgraphType := dgraphTypeForSearch(nodeType)
-		query, err := buildVectorSearchQuery(dgraphType, predicate, repoRef, snapshot, limit, vector)
+		query, err := buildVectorSearchQuery(dgraphType, predicate, modeFilter, repoRef, snapshot, limit, vector)
 		if err != nil {
 			return searchExecution{}, err
 		}
@@ -250,11 +264,14 @@ func (s *mcpServer) executeVectorSearch(
 	}
 	hits = filterSearchHitsByRepoRef(hits, repoRef)
 	return searchExecution{
-		Source:      searchSourceVector,
-		Raw:         json.RawMessage(filteredRaw),
-		Hits:        hits,
-		NodeType:    nodeType,
-		VectorField: field,
+		Source:         searchSourceVector,
+		Raw:            json.RawMessage(filteredRaw),
+		Hits:           hits,
+		NodeType:       nodeType,
+		VectorField:    field,
+		VisibilityMode: effectiveSearchVisibilityMode(visibilityMode, testMode),
+		TestMode:       normalizeSearchTestMode(testMode),
+		InternalMode:   normalizeSearchInternalMode(internalMode),
 	}, nil
 }
 
@@ -445,6 +462,14 @@ func buildSearchHits(nodes []searchNode, source searchSource, limit int) []searc
 	return hits
 }
 
+// trimOuterBraces removes one leading and trailing brace pair from a DQL query block.
+func trimOuterBraces(query string) string {
+	query = strings.TrimSpace(query)
+	query = strings.TrimPrefix(query, "{")
+	query = strings.TrimSuffix(query, "}")
+	return strings.TrimSpace(query)
+}
+
 // mergeSearchHits dedupes hits and produces ranked results.
 func mergeSearchHits(hits []searchHit, maxResults int) ([]searchResult, int) {
 	byID := make(map[string]*searchResult, len(hits))
@@ -463,6 +488,10 @@ func mergeSearchHits(hits []searchHit, maxResults int) ([]searchResult, int) {
 				ParentID:    hit.Node.ParentID,
 				FilePath:    hit.Node.FilePath,
 				BlockKind:   hit.Node.BlockKind,
+				TailSymbol:  hit.Node.TailSymbol,
+				Visibility:  hit.Node.Visibility,
+				Internal:    hit.Node.Internal,
+				IsTest:      hit.Node.IsTest,
 				Docstring:   hit.Node.Docstring,
 				Summary:     hit.Node.Summary,
 				NodeType:    hit.Node.NodeType,

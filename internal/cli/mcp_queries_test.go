@@ -30,6 +30,31 @@ func TestSnapshotVersionFilter(t *testing.T) {
 	}
 }
 
+// TestSearchModeFilter_ProjectSkipsVisibility verifies project searches remain eligible in the default public-only mode.
+func TestSearchModeFilter_ProjectSkipsVisibility(t *testing.T) {
+	t.Parallel()
+	filter := searchModeFilter("project", searchVisibilityModePublicOnly, searchTestModeHideTests, searchInternalModeIncludeInternal)
+	if strings.Contains(filter, `visibility`) {
+		t.Fatalf("expected project search filter to skip visibility gating, got %q", filter)
+	}
+	if strings.Contains(filter, `is_test`) {
+		t.Fatalf("expected project search filter to skip test gating, got %q", filter)
+	}
+	if strings.Contains(filter, `internal`) {
+		t.Fatalf("expected project search filter to skip internal gating, got %q", filter)
+	}
+}
+
+// TestSearchModeFilter_IncludeTestsForcesIncludePrivate verifies test-inclusive search also removes the public-only visibility gate.
+func TestSearchModeFilter_IncludeTestsForcesIncludePrivate(t *testing.T) {
+	t.Parallel()
+
+	filter := searchModeFilter("block", searchVisibilityModePublicOnly, searchTestModeIncludeTests, searchInternalModeIncludeInternal)
+	if strings.Contains(filter, `visibility`) {
+		t.Fatalf("expected include_tests to widen visibility, got %q", filter)
+	}
+}
+
 // TestBuildGraphNavQuery_Depth verifies recurse depth translation and filters.
 func TestBuildGraphNavQuery_Depth(t *testing.T) {
 	t.Parallel()
@@ -165,7 +190,7 @@ func TestBuildRepoOverviewQuery_ProjectSnapshotsAvoidDuplicateFields(t *testing.
 func TestBuildVectorSearchQuery_TypeFilter(t *testing.T) {
 	t.Parallel()
 	repoRef := core.ArtifactRef{ArtifactID: "repo", Branch: "main"}
-	query, err := buildVectorSearchQuery("code.Block", "summary_embedding", repoRef, 7, 5, []float32{0.1, 0.2})
+	query, err := buildVectorSearchQuery("code.Block", "summary_embedding", "", repoRef, 7, 5, []float32{0.1, 0.2})
 	if err != nil {
 		t.Fatalf("buildVectorSearchQuery: %v", err)
 	}
@@ -189,7 +214,7 @@ func TestBuildVectorSearchQuery_TypeFilter(t *testing.T) {
 // TestBuildVectorSearchQuery_UnscopedLimit verifies unscoped vector roots preserve the requested limit.
 func TestBuildVectorSearchQuery_UnscopedLimit(t *testing.T) {
 	t.Parallel()
-	query, err := buildVectorSearchQuery("code.Block", "summary_embedding", core.ArtifactRef{}, 7, 5, []float32{0.1, 0.2})
+	query, err := buildVectorSearchQuery("code.Block", "summary_embedding", "", core.ArtifactRef{}, 7, 5, []float32{0.1, 0.2})
 	if err != nil {
 		t.Fatalf("buildVectorSearchQuery: %v", err)
 	}

@@ -398,6 +398,8 @@ type NodeFullRequest struct {
 	Scope GraphScope
 	// NodeID is the stable node identifier.
 	NodeID string
+	// DetailMode controls raw vs normal node detail payloads.
+	DetailMode string
 	// TraversalScope controls reverse-edge expansion scope.
 	TraversalScope string
 	// Limit caps reverse-edge expansion.
@@ -416,6 +418,8 @@ type NodeFullResponse struct {
 	Branch string
 	// NodeID is the stable node identifier.
 	NodeID string
+	// DetailMode records whether the payload was requested in raw or normal mode.
+	DetailMode string
 	// TraversalScope records the traversal scope used for expansion.
 	TraversalScope string
 	// Limit records the reverse-edge cap.
@@ -752,6 +756,14 @@ type SearchRequest struct {
 	Branch string
 	// Query is the user-entered search phrase.
 	Query string
+	// VisibilityMode controls whether private results are included.
+	VisibilityMode string
+	// TestMode controls whether test results are included.
+	TestMode string
+	// InternalMode controls whether internal-package results are included.
+	InternalMode string
+	// IDSearchMode controls tail-symbol vs exact full-id matching.
+	IDSearchMode string
 	// Fields selects keyword predicates to search.
 	Fields []string
 	// Field selects the embedding predicate for vector search.
@@ -800,6 +812,14 @@ type SearchResult struct {
 	FilePath string
 	// BlockKind identifies the code block kind when available.
 	BlockKind string
+	// TailSymbol stores the searchable tail symbol when available.
+	TailSymbol string
+	// Visibility records the identifier visibility when available.
+	Visibility string
+	// Internal reports whether the row lives under an internal package path.
+	Internal bool
+	// IsTest reports whether the row represents a test node.
+	IsTest bool
 	// Summary is the rendered summary text when available.
 	Summary string
 	// Docstring is the rendered docstring text when available.
@@ -818,6 +838,14 @@ type SearchResponseMeta struct {
 	Limit int
 	// NodeType records the selected node type filter.
 	NodeType string
+	// VisibilityMode records the visibility search mode used for this query.
+	VisibilityMode string
+	// TestMode records the test filtering mode used for this query.
+	TestMode string
+	// InternalMode records the internal-package filtering mode used for this query.
+	InternalMode string
+	// IDSearchMode records the ID search mode used for this query.
+	IDSearchMode string
 	// ArtifactRef records the pinned artifact scope when present.
 	ArtifactRef string
 	// Branch records the selected branch scope when present.

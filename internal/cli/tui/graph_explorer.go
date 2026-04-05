@@ -27,6 +27,30 @@ const (
 	explorerHeaderLineCount = 2
 )
 
+const (
+	graphExplorerSearchVisibilityModePublicOnly     = "public_only"
+	graphExplorerSearchVisibilityModeIncludePrivate = "include_private"
+	graphExplorerSearchTestModeHideTests            = "hide_tests"
+	graphExplorerSearchTestModeIncludeTests         = "include_tests"
+	graphExplorerSearchInternalModeIncludeInternal  = "include_internal"
+	graphExplorerSearchInternalModeOnlyInternal     = "only_internal"
+	graphExplorerSearchInternalModeExcludeInternal  = "exclude_internal"
+	graphExplorerSearchIDModeTailSymbol             = "tail_symbol"
+	graphExplorerSearchIDModeExactFullID            = "exact_full_id"
+	graphExplorerNodeFullDetailModeNormal           = "normal"
+	graphExplorerNodeFullDetailModeRaw              = "raw"
+)
+
+// normalizeGraphExplorerNodeFullDetailMode resolves the node-full detail mode in the TUI package.
+func normalizeGraphExplorerNodeFullDetailMode(value string) string {
+	switch strings.TrimSpace(value) {
+	case graphExplorerNodeFullDetailModeRaw:
+		return graphExplorerNodeFullDetailModeRaw
+	default:
+		return graphExplorerNodeFullDetailModeNormal
+	}
+}
+
 // graphExplorerListMode identifies which dataset is currently rendered in the explorer list pane.
 type graphExplorerListMode string
 
@@ -101,7 +125,7 @@ type graphExplorerKeywordFields struct {
 // defaultGraphExplorerKeywordFields returns the default keyword field selection.
 func defaultGraphExplorerKeywordFields() graphExplorerKeywordFields {
 	return graphExplorerKeywordFields{
-		Summary:   false,
+		Summary:   true,
 		Docstring: true,
 		Content:   true,
 	}
@@ -155,6 +179,10 @@ type graphExplorerState struct {
 	availableGraphs          []string
 	activeGraphRef           string
 	searchMode               graphExplorerSearchMode
+	visibilityMode           string
+	testMode                 string
+	internalMode             string
+	idSearchMode             string
 	keywordFields            graphExplorerKeywordFields
 	vectorField              string
 	nodeType                 string
@@ -196,6 +224,7 @@ type graphExplorerState struct {
 	settingsChoice           int
 	actionChoice             int
 	lastQuery                string
+	summarySuppressedByScope bool
 	preferredSelectionKey    string
 	preferredDetailOffset    int
 	preferredDetailSelection string
@@ -279,7 +308,11 @@ type graphExplorerNodeItem struct {
 	parentID         string
 	filePath         string
 	blockKind        string
+	tailSymbol       string
 	nodeType         string
+	visibility       string
+	internal         bool
+	isTest           bool
 	snapshotStart    int64
 	snapshotEnd      int64
 	versionStart     int64
@@ -304,7 +337,7 @@ func (i graphExplorerNodeItem) Title() string {
 
 // Description renders secondary node metadata and snippet text.
 func (i graphExplorerNodeItem) Description() string {
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 6)
 	if source := strings.TrimSpace(i.sourceLabel); source != "" {
 		parts = append(parts, source)
 	}
@@ -315,6 +348,18 @@ func (i graphExplorerNodeItem) Description() string {
 		parts = append(parts, kind)
 	} else if kind := strings.TrimSpace(i.blockKind); kind != "" {
 		parts = append(parts, kind)
+	}
+	if tail := strings.TrimSpace(i.tailSymbol); tail != "" && tail != strings.TrimSpace(i.id) {
+		parts = append(parts, "tail "+tail)
+	}
+	if visibility := strings.TrimSpace(i.visibility); visibility != "" {
+		parts = append(parts, visibility)
+	}
+	if i.internal {
+		parts = append(parts, "internal")
+	}
+	if i.isTest {
+		parts = append(parts, "test")
 	}
 	snippet := strings.TrimSpace(i.summary)
 	if snippet == "" {
@@ -334,6 +379,10 @@ func (i graphExplorerNodeItem) FilterValue() string {
 		i.artifactRef,
 		i.branch,
 		i.id,
+		i.tailSymbol,
+		i.visibility,
+		fmt.Sprintf("%t", i.internal),
+		fmt.Sprintf("%t", i.isTest),
 	}, " "))
 }
 
@@ -349,6 +398,18 @@ func explorerNodeCacheKey(graphRef string, artifactRef string, branch string, no
 		strings.TrimSpace(artifactRef),
 		strings.TrimSpace(branch),
 		strings.TrimSpace(nodeID),
+		fmt.Sprintf("%d", snapshotStart),
+	}, "|"))
+}
+
+// explorerNodeFullCacheKey renders one stable node.full cache key for the selected node identity and detail mode.
+func explorerNodeFullCacheKey(graphRef string, artifactRef string, branch string, nodeID string, detailMode string, snapshotStart int64) string {
+	return strings.TrimSpace(strings.Join([]string{
+		strings.TrimSpace(graphRef),
+		strings.TrimSpace(artifactRef),
+		strings.TrimSpace(branch),
+		strings.TrimSpace(nodeID),
+		strings.TrimSpace(detailMode),
 		fmt.Sprintf("%d", snapshotStart),
 	}, "|"))
 }
@@ -373,12 +434,14 @@ func newGraphExplorerState(graphRefs []string, defaultGraph string) *graphExplor
 	explorerList.Title = "Artifacts"
 	explorerList.SetShowStatusBar(false)
 	explorerList.SetShowHelp(false)
-	explorerList.SetShowFilter(false)
+	explorerList.SetShowFilter(true)
 	explorerList.SetShowPagination(false)
-	explorerList.SetFilteringEnabled(false)
+	explorerList.SetFilteringEnabled(true)
 	explorerList.DisableQuitKeybindings()
-	explorerList.FilterInput.Prompt = "Search phrase: "
-	explorerList.FilterInput.Placeholder = "Press / to focus search"
+	explorerList.KeyMap.Filter.SetKeys("ctrl+f")
+	explorerList.KeyMap.Filter.SetHelp("ctrl+f", "filter")
+	explorerList.FilterInput.Prompt = "Filter (fzf-style): "
+	explorerList.FilterInput.Placeholder = "Press ctrl+f to fuzzy-find rows"
 	explorerList.FilterInput.CharLimit = 512
 	explorerList.SetFilterState(list.Unfiltered)
 	explorerList.Styles.Title = selectedOptionStyle().Padding(0, 1)
@@ -388,6 +451,10 @@ func newGraphExplorerState(graphRefs []string, defaultGraph string) *graphExplor
 		availableGraphs:   graphRefs,
 		activeGraphRef:    activeGraph,
 		searchMode:        graphExplorerSearchKeyword,
+		visibilityMode:    graphExplorerSearchVisibilityModePublicOnly,
+		testMode:          graphExplorerSearchTestModeHideTests,
+		internalMode:      graphExplorerSearchInternalModeIncludeInternal,
+		idSearchMode:      graphExplorerSearchIDModeTailSymbol,
 		keywordFields:     defaultGraphExplorerKeywordFields(),
 		vectorField:       "summary",
 		nodeType:          "block",
@@ -434,6 +501,10 @@ func (e *graphExplorerState) footerStatus() string {
 		"search " + e.searchModeLabel(),
 		"scope " + e.searchScopeLabel(),
 		"graph " + e.graphScopeLabel(),
+		"vis " + e.effectiveVisibilityMode(),
+		"tests " + e.effectiveTestMode(),
+		"internal " + e.effectiveInternalMode(),
+		"id " + e.effectiveIDSearchMode(),
 		"refs " + strings.TrimSpace(defaultExplorerValue(e.refsDirection, "inbound")) + "/" + strings.TrimSpace(defaultExplorerValue(e.refsScope, "artifact")),
 		"nav " + strings.ToLower(graphNavigationLabel(strings.TrimSpace(e.navDirection))) + "/" + strings.TrimSpace(defaultExplorerValue(e.navEdge, "code.depends_on")) + fmt.Sprintf("/d%d", e.navDepth),
 		fmt.Sprintf("limit %d", e.limit),
@@ -668,10 +739,17 @@ func (e *graphExplorerState) applySearchScopeRules() {
 	if e == nil {
 		return
 	}
-	if _, ok := e.effectiveSearchArtifact(); ok {
+	if _, ok := e.selectedSearchArtifact(); ok {
+		if e.summarySuppressedByScope {
+			e.keywordFields.Summary = defaultGraphExplorerKeywordFields().Summary
+			e.summarySuppressedByScope = false
+		}
 		return
 	}
 	e.searchMode = graphExplorerSearchKeyword
+	if e.keywordFields.Summary {
+		e.summarySuppressedByScope = true
+	}
 	e.keywordFields.Summary = false
 }
 
@@ -701,20 +779,81 @@ func (e *graphExplorerState) searchRequest(query string) (SearchRequest, error) 
 		return SearchRequest{}, fmt.Errorf("select or pin an artifact before using summary/vector search")
 	}
 	req := SearchRequest{
-		GraphRefs:   graphRefs,
-		Query:       query,
-		Fields:      e.keywordFields.list(),
-		Field:       strings.TrimSpace(e.vectorField),
-		QueryText:   query,
-		NodeType:    strings.TrimSpace(e.nodeType),
-		Limit:       e.limit,
-		SearchTypes: e.searchMode.searchTypes(),
+		GraphRefs:      graphRefs,
+		Query:          query,
+		VisibilityMode: e.effectiveVisibilityMode(),
+		TestMode:       e.effectiveTestMode(),
+		InternalMode:   e.effectiveInternalMode(),
+		IDSearchMode:   e.effectiveIDSearchMode(),
+		Fields:         e.keywordFields.list(),
+		Field:          strings.TrimSpace(e.vectorField),
+		QueryText:      query,
+		NodeType:       strings.TrimSpace(e.nodeType),
+		Limit:          e.limit,
+		SearchTypes:    e.searchMode.searchTypes(),
 	}
 	if hasArtifact {
 		req.ArtifactRef = strings.TrimSpace(item.ArtifactRef)
 		req.Branch = strings.TrimSpace(item.Branch)
 	}
 	return req, nil
+}
+
+// effectiveVisibilityMode returns the current visibility filter mode.
+func (e *graphExplorerState) effectiveVisibilityMode() string {
+	if e == nil {
+		return graphExplorerSearchVisibilityModePublicOnly
+	}
+	if e.effectiveTestMode() == graphExplorerSearchTestModeIncludeTests {
+		return graphExplorerSearchVisibilityModeIncludePrivate
+	}
+	switch strings.TrimSpace(e.visibilityMode) {
+	case graphExplorerSearchVisibilityModeIncludePrivate:
+		return graphExplorerSearchVisibilityModeIncludePrivate
+	default:
+		return graphExplorerSearchVisibilityModePublicOnly
+	}
+}
+
+// effectiveTestMode returns the current test filter mode.
+func (e *graphExplorerState) effectiveTestMode() string {
+	if e == nil {
+		return graphExplorerSearchTestModeHideTests
+	}
+	switch strings.TrimSpace(e.testMode) {
+	case graphExplorerSearchTestModeIncludeTests:
+		return graphExplorerSearchTestModeIncludeTests
+	default:
+		return graphExplorerSearchTestModeHideTests
+	}
+}
+
+// effectiveInternalMode returns the current internal-package filter mode.
+func (e *graphExplorerState) effectiveInternalMode() string {
+	if e == nil {
+		return graphExplorerSearchInternalModeIncludeInternal
+	}
+	switch strings.TrimSpace(e.internalMode) {
+	case graphExplorerSearchInternalModeOnlyInternal:
+		return graphExplorerSearchInternalModeOnlyInternal
+	case graphExplorerSearchInternalModeExcludeInternal:
+		return graphExplorerSearchInternalModeExcludeInternal
+	default:
+		return graphExplorerSearchInternalModeIncludeInternal
+	}
+}
+
+// effectiveIDSearchMode returns the current ID search mode.
+func (e *graphExplorerState) effectiveIDSearchMode() string {
+	if e == nil {
+		return graphExplorerSearchIDModeTailSymbol
+	}
+	switch strings.TrimSpace(e.idSearchMode) {
+	case graphExplorerSearchIDModeExactFullID:
+		return graphExplorerSearchIDModeExactFullID
+	default:
+		return graphExplorerSearchIDModeTailSymbol
+	}
 }
 
 // SetSize applies layout constraints to the explorer list and detail panes.
@@ -830,9 +969,11 @@ func (e *graphExplorerState) toggleKeywordField(name string) {
 	if strings.TrimSpace(name) == "summary" {
 		if _, ok := e.selectedSearchArtifact(); !ok {
 			e.keywordFields.Summary = false
+			e.summarySuppressedByScope = true
 			e.refreshDetailFromSelection()
 			return
 		}
+		e.summarySuppressedByScope = false
 	}
 	e.keywordFields.toggle(name)
 	e.refreshDetailFromSelection()
@@ -853,6 +994,57 @@ func (e *graphExplorerState) cycleNodeType() {
 	default:
 		e.nodeType = "package"
 	}
+}
+
+// cycleVisibilityMode advances the visibility search mode.
+func (e *graphExplorerState) cycleVisibilityMode() {
+	if e == nil {
+		return
+	}
+	if e.visibilityMode == graphExplorerSearchVisibilityModeIncludePrivate {
+		e.visibilityMode = graphExplorerSearchVisibilityModePublicOnly
+		return
+	}
+	e.visibilityMode = graphExplorerSearchVisibilityModeIncludePrivate
+}
+
+// cycleTestMode advances the test search mode.
+func (e *graphExplorerState) cycleTestMode() {
+	if e == nil {
+		return
+	}
+	if e.testMode == graphExplorerSearchTestModeIncludeTests {
+		e.testMode = graphExplorerSearchTestModeHideTests
+		return
+	}
+	e.testMode = graphExplorerSearchTestModeIncludeTests
+}
+
+// cycleInternalMode advances the internal-package search mode.
+func (e *graphExplorerState) cycleInternalMode() {
+	if e == nil {
+		return
+	}
+	switch e.internalMode {
+	case graphExplorerSearchInternalModeOnlyInternal:
+		e.internalMode = graphExplorerSearchInternalModeExcludeInternal
+	case graphExplorerSearchInternalModeExcludeInternal:
+		e.internalMode = graphExplorerSearchInternalModeIncludeInternal
+	default:
+		e.internalMode = graphExplorerSearchInternalModeOnlyInternal
+	}
+}
+
+// cycleIDSearchMode advances the ID search mode.
+func (e *graphExplorerState) cycleIDSearchMode() {
+	if e == nil {
+		return
+	}
+	if e.idSearchMode == graphExplorerSearchIDModeExactFullID {
+		e.idSearchMode = graphExplorerSearchIDModeTailSymbol
+		return
+	}
+	e.idSearchMode = graphExplorerSearchIDModeExactFullID
 }
 
 // cycleVectorField advances to the next vector field.
@@ -1147,6 +1339,18 @@ func (e *graphExplorerState) setSearchResults(response SearchResponse) {
 	}
 	e.clearGraphMode()
 	e.search = &response
+	if response.Search.VisibilityMode != "" {
+		e.visibilityMode = response.Search.VisibilityMode
+	}
+	if response.Search.TestMode != "" {
+		e.testMode = response.Search.TestMode
+	}
+	if response.Search.InternalMode != "" {
+		e.internalMode = response.Search.InternalMode
+	}
+	if response.Search.IDSearchMode != "" {
+		e.idSearchMode = response.Search.IDSearchMode
+	}
 	e.searchResults = append([]SearchResult{}, response.Results...)
 	e.references = nil
 	e.referencesRoot = nil
@@ -1234,11 +1438,12 @@ func (e *graphExplorerState) setNodeFull(response NodeFullResponse) {
 	if e == nil {
 		return
 	}
+	response.DetailMode = normalizeGraphExplorerNodeFullDetailMode(response.DetailMode)
 	e.nodeFull = &response
 	if e.nodeFullCache == nil {
 		e.nodeFullCache = make(map[string]NodeFullResponse)
 	}
-	e.nodeFullCache[explorerNodeCacheKey(response.GraphRef, response.ArtifactRef, response.Branch, response.NodeID, response.Snapshot)] = response
+	e.nodeFullCache[explorerNodeFullCacheKey(response.GraphRef, response.ArtifactRef, response.Branch, response.NodeID, response.DetailMode, response.Snapshot)] = response
 	e.detailTitle = "Node detail"
 	e.detailText = renderExplorerNodeFullSummary(response)
 	e.detailRaw = prettyExplorerJSON(response.Response)
@@ -1416,7 +1621,11 @@ func (e *graphExplorerState) rebuildList() {
 				parentID:    strings.TrimSpace(result.ParentID),
 				filePath:    strings.TrimSpace(result.FilePath),
 				blockKind:   strings.TrimSpace(result.BlockKind),
+				tailSymbol:  strings.TrimSpace(result.TailSymbol),
 				nodeType:    strings.TrimSpace(result.NodeType),
+				visibility:  strings.TrimSpace(result.Visibility),
+				internal:    result.Internal,
+				isTest:      result.IsTest,
 				summary:     strings.TrimSpace(result.Summary),
 				docstring:   strings.TrimSpace(result.Docstring),
 				label:       explorerNodeListLabel(strings.TrimSpace(result.ID), strings.TrimSpace(result.ArtifactRef), strings.TrimSpace(result.Branch)),
@@ -1678,7 +1887,11 @@ func (e *graphExplorerState) cachedNodeFull(item graphExplorerNodeItem) (NodeFul
 	if e == nil || e.nodeFullCache == nil {
 		return NodeFullResponse{}, false
 	}
-	full, ok := e.nodeFullCache[item.cacheKey()]
+	mode := graphExplorerNodeFullDetailModeNormal
+	if e.showRaw {
+		mode = graphExplorerNodeFullDetailModeRaw
+	}
+	full, ok := e.nodeFullCache[explorerNodeFullCacheKey(item.graphRef, item.artifactRef, item.branch, item.id, mode, item.snapshotStart)]
 	return full, ok
 }
 
@@ -1692,7 +1905,11 @@ func explorerSelectedNodeRaw(item graphExplorerNodeItem) map[string]any {
 		"parent_id":    strings.TrimSpace(item.parentID),
 		"file_path":    strings.TrimSpace(item.filePath),
 		"block_kind":   strings.TrimSpace(item.blockKind),
+		"tail_symbol":  strings.TrimSpace(item.tailSymbol),
 		"node_type":    strings.TrimSpace(item.nodeType),
+		"visibility":   strings.TrimSpace(item.visibility),
+		"internal":     item.internal,
+		"is_test":      item.isTest,
 		"summary":      strings.TrimSpace(item.summary),
 		"docstring":    strings.TrimSpace(item.docstring),
 		"source_label": strings.TrimSpace(item.sourceLabel),

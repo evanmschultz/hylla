@@ -19,7 +19,7 @@ func TestRenderSummaryRepairPrompt(t *testing.T) {
 	if prompt == "" {
 		t.Fatalf("expected non-empty prompt")
 	}
-	if !containsAll(prompt, []string{"missing required field", "\"summary\"", "{\"type\":\"object\"}"}) {
+	if !containsAll(prompt, []string{"missing required field", "\"summary\"", "{\"type\":\"object\"}", "Preserve the original meaning", "smallest valid change"}) {
 		t.Fatalf("expected prompt to include error, raw text, and schema")
 	}
 }

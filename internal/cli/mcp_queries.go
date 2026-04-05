@@ -16,6 +16,24 @@ const openVersionEnd = int64(^uint64(0) >> 1)
 
 const vectorSearchScopedOversampleFactor = 10
 
+const (
+	searchVisibilityModePublicOnly     = "public_only"
+	searchVisibilityModeIncludePrivate = "include_private"
+
+	searchTestModeHideTests    = "hide_tests"
+	searchTestModeIncludeTests = "include_tests"
+
+	searchInternalModeIncludeInternal = "include_internal"
+	searchInternalModeOnlyInternal    = "only_internal"
+	searchInternalModeExcludeInternal = "exclude_internal"
+
+	searchIDSearchModeTailSymbol  = "tail_symbol"
+	searchIDSearchModeExactFullID = "exact_full_id"
+
+	nodeFullDetailModeNormal = "normal"
+	nodeFullDetailModeRaw    = "raw"
+)
+
 // queryNeeds captures enrichment requirements inferred from a DQL query.
 type queryNeeds struct {
 	Summary            bool // Summary reports whether summary text is required.
@@ -118,6 +136,125 @@ func joinFilterClauses(clauses ...string) string {
 		clean = append(clean, clause)
 	}
 	return strings.Join(clean, " AND ")
+}
+
+// normalizeSearchVisibilityMode resolves the requested visibility search mode.
+func normalizeSearchVisibilityMode(value string) string {
+	switch strings.TrimSpace(value) {
+	case searchVisibilityModeIncludePrivate:
+		return searchVisibilityModeIncludePrivate
+	default:
+		return searchVisibilityModePublicOnly
+	}
+}
+
+// effectiveSearchVisibilityMode applies cross-mode visibility rules shared by MCP and TUI search callers.
+func effectiveSearchVisibilityMode(visibilityMode string, testMode string) string {
+	if normalizeSearchTestMode(testMode) == searchTestModeIncludeTests {
+		return searchVisibilityModeIncludePrivate
+	}
+	return normalizeSearchVisibilityMode(visibilityMode)
+}
+
+// normalizeSearchTestMode resolves the requested test search mode.
+func normalizeSearchTestMode(value string) string {
+	switch strings.TrimSpace(value) {
+	case searchTestModeIncludeTests:
+		return searchTestModeIncludeTests
+	default:
+		return searchTestModeHideTests
+	}
+}
+
+// normalizeSearchInternalMode resolves the requested internal-package search mode.
+func normalizeSearchInternalMode(value string) string {
+	switch strings.TrimSpace(value) {
+	case searchInternalModeOnlyInternal:
+		return searchInternalModeOnlyInternal
+	case searchInternalModeExcludeInternal:
+		return searchInternalModeExcludeInternal
+	default:
+		return searchInternalModeIncludeInternal
+	}
+}
+
+// normalizeSearchIDMode resolves the requested ID-search mode.
+func normalizeSearchIDMode(value string) string {
+	switch strings.TrimSpace(value) {
+	case searchIDSearchModeExactFullID:
+		return searchIDSearchModeExactFullID
+	default:
+		return searchIDSearchModeTailSymbol
+	}
+}
+
+// normalizeNodeFullDetailMode resolves the node-full response mode.
+func normalizeNodeFullDetailMode(value string) string {
+	switch strings.TrimSpace(value) {
+	case nodeFullDetailModeRaw:
+		return nodeFullDetailModeRaw
+	default:
+		return nodeFullDetailModeNormal
+	}
+}
+
+// searchVisibilityFilter returns the visibility filter clause for the requested mode.
+func searchVisibilityFilter(visibilityMode string, testMode string) string {
+	if effectiveSearchVisibilityMode(visibilityMode, testMode) == searchVisibilityModeIncludePrivate {
+		return ""
+	}
+	return `eq(visibility, "public")`
+}
+
+// searchTestFilter returns the test filter clause for the requested mode.
+func searchTestFilter(mode string) string {
+	if normalizeSearchTestMode(mode) == searchTestModeIncludeTests {
+		return ""
+	}
+	return `NOT eq(is_test, true)`
+}
+
+// searchInternalFilter returns the internal-package filter clause for the requested mode.
+func searchInternalFilter(mode string) string {
+	switch normalizeSearchInternalMode(mode) {
+	case searchInternalModeOnlyInternal:
+		return `eq(internal, true)`
+	case searchInternalModeExcludeInternal:
+		return `NOT eq(internal, true)`
+	default:
+		return ""
+	}
+}
+
+// searchModeFilter combines visibility, test, and internal filters for one node type.
+func searchModeFilter(nodeType string, visibilityMode string, testMode string, internalMode string) string {
+	clauses := make([]string, 0, 3)
+	if strings.TrimSpace(nodeType) != "project" {
+		if clause := searchVisibilityFilter(visibilityMode, testMode); clause != "" {
+			clauses = append(clauses, clause)
+		}
+		if clause := searchTestFilter(testMode); clause != "" {
+			clauses = append(clauses, clause)
+		}
+		if clause := searchInternalFilter(internalMode); clause != "" {
+			clauses = append(clauses, clause)
+		}
+	}
+	return joinFilterClauses(clauses...)
+}
+
+// buildIDSearchFilter returns the ID-search clause for the requested mode.
+func buildIDSearchFilter(mode string, query string) (string, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return "", fmt.Errorf("query is empty")
+	}
+	switch normalizeSearchIDMode(mode) {
+	case searchIDSearchModeExactFullID:
+		return fmt.Sprintf(`eq(id, %q)`, query), nil
+	default:
+		return fmt.Sprintf(`anyofterms(tail_symbol, %q)`, query), nil
+	}
 }
 
 // normalizeLimit resolves a default limit and enforces a hard cap.
@@ -337,13 +474,21 @@ func buildRepoOverviewQuery(repoRef core.ArtifactRef, snapshot int64, limit int,
 }
 
 // keywordSearchQuery builds a DQL query for keyword search.
-func keywordSearchQuery(nodeType string, filter string, repoRef core.ArtifactRef, snapshot int64, limit int, includeSummary bool) string {
+func keywordSearchQuery(nodeType string, queryFilter string, modeFilter string, repoRef core.ArtifactRef, snapshot int64, limit int, includeSummary bool) string {
 	typeFilter := ""
+	clauses := []string{}
 	if repoRef.ArtifactID != "" {
-		typeFilter = fmt.Sprintf(" @filter(%s AND %s AND (%s))", repoScopeFilter(repoRef), snapshotVersionFilter(snapshot), filter)
+		clauses = append(clauses, repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
 	} else {
-		typeFilter = fmt.Sprintf(" @filter(%s AND (%s))", latestVersionFilter(), filter)
+		clauses = append(clauses, latestVersionFilter())
 	}
+	if strings.TrimSpace(modeFilter) != "" {
+		clauses = append(clauses, modeFilter)
+	}
+	if strings.TrimSpace(queryFilter) != "" {
+		clauses = append(clauses, "("+queryFilter+")")
+	}
+	typeFilter = fmt.Sprintf(" @filter(%s)", joinFilterClauses(clauses...))
 	summaryField := ""
 	if includeSummary {
 		summaryField = "\n    summary"
@@ -356,23 +501,29 @@ func keywordSearchQuery(nodeType string, filter string, repoRef core.ArtifactRef
     parent_id
     file_path
     block_kind
+    tail_symbol
+    visibility
+    internal
+    is_test
     docstring
 %s
   }
 }`, nodeType, limit, typeFilter, summaryField)
 }
 
-// buildKeywordFilter constructs an anyofterms OR filter across fields.
-func buildKeywordFilter(fields []string, query string) (string, error) {
+// buildKeywordFilter constructs an anyofterms OR filter across fields plus optional ID matching.
+func buildKeywordFilter(fields []string, query string, idSearchMode string) (string, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return "", fmt.Errorf("query is empty")
 	}
-	if len(fields) == 0 {
-		return "", fmt.Errorf("fields are empty")
+	clauses := make([]string, 0, len(fields)+1)
+	if idClause, err := buildIDSearchFilter(idSearchMode, query); err == nil && strings.TrimSpace(idClause) != "" {
+		clauses = append(clauses, idClause)
+	} else if err != nil {
+		return "", err
 	}
 	quoted := strconv.Quote(query)
-	clauses := make([]string, 0, len(fields))
 	for _, field := range fields {
 		field = strings.TrimSpace(field)
 		if field == "" {
@@ -387,8 +538,8 @@ func buildKeywordFilter(fields []string, query string) (string, error) {
 }
 
 // buildVectorSearchQuery builds a full DQL query for vector similarity.
-func buildVectorSearchQuery(nodeType string, predicate string, repoRef core.ArtifactRef, snapshot int64, limit int, vector []float32) (string, error) {
-	root, err := buildVectorSearchRoot("results", nodeType, predicate, repoRef, snapshot, limit, vector)
+func buildVectorSearchQuery(nodeType string, predicate string, modeFilter string, repoRef core.ArtifactRef, snapshot int64, limit int, vector []float32) (string, error) {
+	root, err := buildVectorSearchRoot("results", nodeType, predicate, modeFilter, repoRef, snapshot, limit, vector)
 	if err != nil {
 		return "", err
 	}
@@ -396,7 +547,7 @@ func buildVectorSearchQuery(nodeType string, predicate string, repoRef core.Arti
 }
 
 // buildVectorSearchRoot builds a single root block for vector similarity.
-func buildVectorSearchRoot(rootName string, nodeType string, predicate string, repoRef core.ArtifactRef, snapshot int64, limit int, vector []float32) (string, error) {
+func buildVectorSearchRoot(rootName string, nodeType string, predicate string, modeFilter string, repoRef core.ArtifactRef, snapshot int64, limit int, vector []float32) (string, error) {
 	if len(vector) == 0 {
 		return "", fmt.Errorf("vector is empty")
 	}
@@ -412,12 +563,17 @@ func buildVectorSearchRoot(rootName string, nodeType string, predicate string, r
 	typeFilter := fmt.Sprintf("type(%s)", nodeType)
 	filter := ""
 	candidateLimit := limit
+	clauses := []string{typeFilter}
 	if repoRef.ArtifactID != "" {
 		candidateLimit = vectorSearchCandidateLimit(limit, true)
-		filter = fmt.Sprintf(" @filter(%s AND %s AND %s)", typeFilter, repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
+		clauses = append(clauses, repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))
 	} else {
-		filter = fmt.Sprintf(" @filter(%s AND %s)", typeFilter, latestVersionFilter())
+		clauses = append(clauses, latestVersionFilter())
 	}
+	if strings.TrimSpace(modeFilter) != "" {
+		clauses = append(clauses, modeFilter)
+	}
+	filter = fmt.Sprintf(" @filter(%s)", joinFilterClauses(clauses...))
 	return fmt.Sprintf(`%s(func: similar_to(%s, %d, %s))%s {
     id
     artifact_ref
@@ -425,6 +581,10 @@ func buildVectorSearchRoot(rootName string, nodeType string, predicate string, r
     parent_id
     file_path
     block_kind
+    tail_symbol
+    visibility
+    internal
+    is_test
     docstring
     summary
   }`, rootName, predicate, candidateLimit, vectorLiteral, filter), nil

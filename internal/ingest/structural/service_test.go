@@ -220,6 +220,82 @@ func TestProjectDocstring_UsesParentSegmentForSemanticImportVersion(t *testing.T
 	}
 }
 
+// TestService_BuildBatch_MethodContainedByReceiverOnly verifies methods are no longer direct package children.
+func TestService_BuildBatch_MethodContainedByReceiverOnly(t *testing.T) {
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx := context.Background()
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	source := `package main
+
+type Thing struct{}
+
+func (t *Thing) Do() {}
+`
+	sourcePath := filepath.Join(repoDir, "main.go")
+	if err := os.WriteFile(sourcePath, []byte(source), 0o600); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service := &Service{parser: parser, lsp: lspClient}
+	batch, err := service.BuildBatch(ctx, Request{
+		ArtifactRef: core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
+		RootDir:     repoDir,
+		FilePaths:   []string{sourcePath},
+	})
+	if err != nil {
+		t.Fatalf("build batch: %v", err)
+	}
+
+	const (
+		pkgID    = "example.com/test"
+		typeID   = "example.com/test/Thing"
+		methodID = "example.com/test/Thing.Do"
+	)
+	if containsEdge(batch.ContainsEdges, pkgID, methodID) {
+		t.Fatalf("package should not directly contain method %q", methodID)
+	}
+	if !containsEdge(batch.ContainsEdges, typeID, methodID) {
+		t.Fatalf("receiver %q should contain method %q", typeID, methodID)
+	}
+	for _, project := range batch.Projects {
+		if project.ID == "project:example.com/test" && project.TailSymbol != "test" {
+			t.Fatalf("project tail symbol = %q, want test", project.TailSymbol)
+		}
+	}
+	for _, pkg := range batch.Packages {
+		if pkg.ID == pkgID && pkg.TailSymbol != "test" {
+			t.Fatalf("package tail symbol = %q, want test", pkg.TailSymbol)
+		}
+	}
+	for _, block := range batch.Blocks {
+		switch block.ID {
+		case typeID:
+			if block.TailSymbol != "Thing" {
+				t.Fatalf("type tail symbol = %q, want Thing", block.TailSymbol)
+			}
+		case methodID:
+			if block.TailSymbol != "Thing.Do" {
+				t.Fatalf("method tail symbol = %q, want Thing.Do", block.TailSymbol)
+			}
+		}
+	}
+}
+
 // TestService_Ingest_DefinesValueEdges verifies explicit type annotations create edges.
 func TestService_Ingest_DefinesValueEdges(t *testing.T) {
 	if testing.Short() {
@@ -1321,6 +1397,16 @@ func assertBlock(t *testing.T, client *dgraph.Client, id string) {
 	if len(result.Q) != 1 || result.Q[0].ID != id {
 		t.Fatalf("expected block %q, got %+v", id, result.Q)
 	}
+}
+
+// containsEdge reports whether one structural batch contains the requested parent->child edge.
+func containsEdge(edges []core.ContainsEdge, parentID, childID string) bool {
+	for _, edge := range edges {
+		if edge.ParentID == parentID && edge.ChildID == childID {
+			return true
+		}
+	}
+	return false
 }
 
 // maxInt64 returns the max int64 sentinel used for open version ranges.

@@ -1,4 +1,4 @@
-// Package poststructural centralizes task and copy-forward helpers shared by post-structural ingest modes.
+// Package poststructural centralizes task and prior-enrichment reuse helpers shared by post-structural ingest modes.
 package poststructural
 
 import (
@@ -12,7 +12,7 @@ import (
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
-// Storage defines the snapshot lookups needed for post-structural reuse checks.
+// Storage defines the snapshot lookups needed for post-structural enrichment-reuse checks.
 type Storage interface {
 	// PreviousSnapshot resolves the prior snapshot for the artifact.
 	PreviousSnapshot(ctx context.Context, artifactRef core.ArtifactRef, currentStart int64) (int64, error)
@@ -36,7 +36,10 @@ type TaskSeedRequest struct {
 	ProjectIDs []string
 }
 
-// CopyForwardUpdateRequest describes how to project a prior snapshot into a new update.
+// CopyForwardUpdateRequest describes how to reuse a prior enrichment payload on the current lineage row.
+//
+// The historical name is kept for now because callers still use CopyForward* APIs, but
+// this request does not imply structural row duplication or historical row mutation.
 type CopyForwardUpdateRequest struct {
 	// ArtifactRef scopes the reused update.
 	ArtifactRef core.ArtifactRef
@@ -137,7 +140,7 @@ func MapTasksByID(tasks []core.IngestTask) map[string]core.IngestTask {
 	return mapped
 }
 
-// ResolvePreviousSnapshot loads the previous snapshot for copy-forward decisions.
+// ResolvePreviousSnapshot loads the previous snapshot for prior-enrichment reuse decisions.
 func ResolvePreviousSnapshot(ctx context.Context, storage Storage, artifactRef core.ArtifactRef, versionStart int64) (int64, error) {
 	if storage == nil {
 		return 0, fmt.Errorf("storage is nil")
@@ -145,7 +148,7 @@ func ResolvePreviousSnapshot(ctx context.Context, storage Storage, artifactRef c
 	return storage.PreviousSnapshot(ctx, artifactRef, versionStart)
 }
 
-// ShouldCopyForward reports whether every ID has the same digest in the latest prior task.
+// ShouldCopyForward reports whether every ID can reuse prior enrichment because the latest prior digest still matches.
 func ShouldCopyForward(ctx context.Context, ledger ports.LedgerPort, artifactRef core.ArtifactRef, ids []string, versionStart int64, digest string, previousSnapshot int64) (bool, error) {
 	if previousSnapshot == 0 {
 		return false, nil
@@ -177,7 +180,7 @@ func LoadSnapshots(ctx context.Context, storage Storage, artifactRef core.Artifa
 	return storage.LookupEnrichmentSnapshots(ctx, artifactRef, ids, snapshot, nodeType)
 }
 
-// BuildCopyForwardUpdate projects a prior snapshot into the current snapshot.
+// BuildCopyForwardUpdate reuses a prior enrichment payload for the current lineage row.
 func BuildCopyForwardUpdate(snapshot core.EnrichmentSnapshot, req CopyForwardUpdateRequest) core.EnrichmentUpdate {
 	summaryContextIDs := snapshot.SummaryContextIDs
 	if req.SummaryContextIDs != nil {

@@ -1144,8 +1144,23 @@ func TestStorage_TouchOpenStructuralMetadata_UpdatesWholeArtifactWhenIDsOmitted(
 	storage := newRoundTripStorage(t, ctx, client)
 
 	ref := core.ArtifactRef{ArtifactID: "github.com/acme/mod", Branch: "main"}
+	projectID := "project:" + ref.ArtifactID
+	packageID := ref.ArtifactID + "/pkg"
+	blockID := ref.ArtifactID + "/pkg/Thing"
 	if err := storage.WriteStructural(ctx, structuralFixtureBatch(ref, 3, "run-touch")); err != nil {
 		t.Fatalf("WriteStructural: %v", err)
+	}
+	for _, id := range []string{projectID, packageID, blockID} {
+		uid := queryNodeField(t, client, ref, id, "uid")
+		if uid == "" {
+			t.Fatalf("expected uid for %q before tail-symbol delete", id)
+		}
+		if err := client.DeleteNQuads(ctx, fmt.Sprintf("%s <tail_symbol> * .", uidSubject(uid))); err != nil {
+			t.Fatalf("DeleteNQuads(%q): %v", id, err)
+		}
+		if got := queryNodeField(t, client, ref, id, "tail_symbol"); got != "" {
+			t.Fatalf("tail_symbol for %q after delete = %q, want empty", id, got)
+		}
 	}
 	projectCount, packageCount, blockCount, err := storage.TouchOpenStructuralMetadata(ctx, ref, "c4", nil, nil, nil)
 	if err != nil {
@@ -1155,33 +1170,42 @@ func TestStorage_TouchOpenStructuralMetadata_UpdatesWholeArtifactWhenIDsOmitted(
 		t.Fatalf("touch counts = (%d,%d,%d), want (1,2,2)", projectCount, packageCount, blockCount)
 	}
 
-	projects, err := storage.LookupProjects(ctx, ref, []string{"project:" + ref.ArtifactID})
+	projects, err := storage.LookupProjects(ctx, ref, []string{projectID})
 	if err != nil {
 		t.Fatalf("LookupProjects: %v", err)
 	}
-	assertCommitMembership(t, projects["project:"+ref.ArtifactID].CommitMembership, "c3", "c4")
-	if projects["project:"+ref.ArtifactID].LatestCommit != "c4" {
-		t.Fatalf("project latest commit = %q, want c4", projects["project:"+ref.ArtifactID].LatestCommit)
+	assertCommitMembership(t, projects[projectID].CommitMembership, "c3", "c4")
+	if projects[projectID].LatestCommit != "c4" {
+		t.Fatalf("project latest commit = %q, want c4", projects[projectID].LatestCommit)
 	}
-	packages, err := storage.LookupPackages(ctx, ref, []string{ref.ArtifactID + "/pkg", ref.ArtifactID + "/internal/empty"})
+	if got := queryNodeField(t, client, ref, projectID, "tail_symbol"); got != "mod" {
+		t.Fatalf("project tail symbol = %q, want mod", got)
+	}
+	packages, err := storage.LookupPackages(ctx, ref, []string{packageID, ref.ArtifactID + "/internal/empty"})
 	if err != nil {
 		t.Fatalf("LookupPackages: %v", err)
 	}
-	assertCommitMembership(t, packages[ref.ArtifactID+"/pkg"].CommitMembership, "c3", "c4")
-	if packages[ref.ArtifactID+"/pkg"].LatestCommit != "c4" {
-		t.Fatalf("package latest commit = %q, want c4", packages[ref.ArtifactID+"/pkg"].LatestCommit)
+	assertCommitMembership(t, packages[packageID].CommitMembership, "c3", "c4")
+	if packages[packageID].LatestCommit != "c4" {
+		t.Fatalf("package latest commit = %q, want c4", packages[packageID].LatestCommit)
+	}
+	if got := queryNodeField(t, client, ref, packageID, "tail_symbol"); got != "pkg" {
+		t.Fatalf("package tail symbol = %q, want pkg", got)
 	}
 	assertCommitMembership(t, packages[ref.ArtifactID+"/internal/empty"].CommitMembership, "c3", "c4")
 	if packages[ref.ArtifactID+"/internal/empty"].LatestCommit != "c4" {
 		t.Fatalf("empty package latest commit = %q, want c4", packages[ref.ArtifactID+"/internal/empty"].LatestCommit)
 	}
-	blocks, err := storage.LookupBlocks(ctx, ref, []string{ref.ArtifactID + "/pkg/Thing"})
+	blocks, err := storage.LookupBlocks(ctx, ref, []string{blockID})
 	if err != nil {
 		t.Fatalf("LookupBlocks: %v", err)
 	}
-	assertCommitMembership(t, blocks[ref.ArtifactID+"/pkg/Thing"].CommitMembership, "c3", "c4")
-	if blocks[ref.ArtifactID+"/pkg/Thing"].LatestCommit != "c4" {
-		t.Fatalf("block latest commit = %q, want c4", blocks[ref.ArtifactID+"/pkg/Thing"].LatestCommit)
+	assertCommitMembership(t, blocks[blockID].CommitMembership, "c3", "c4")
+	if blocks[blockID].LatestCommit != "c4" {
+		t.Fatalf("block latest commit = %q, want c4", blocks[blockID].LatestCommit)
+	}
+	if got := queryNodeField(t, client, ref, blockID, "tail_symbol"); got != "Thing" {
+		t.Fatalf("block tail symbol = %q, want Thing", got)
 	}
 	blocks, err = storage.LookupBlocks(ctx, ref, []string{ref.ArtifactID + "/pkg/Thing.String"})
 	if err != nil {
@@ -1257,6 +1281,7 @@ func structuralFixtureBatch(ref core.ArtifactRef, versionStart int64, runID stri
 				LatestCommit:           fmt.Sprintf("c%d", versionStart),
 				RunID:                  runID,
 				Build:                  core.BuildLabels{Goos: []string{"darwin"}, Goarch: []string{"arm64"}, Tags: []string{"integration"}},
+				GoVersion:              "1.26.1",
 				ModulePath:             ref.ArtifactID,
 				Docstring:              "Package docs.",
 			},
@@ -1279,6 +1304,7 @@ func structuralFixtureBatch(ref core.ArtifactRef, versionStart int64, runID stri
 				LatestCommit:           fmt.Sprintf("c%d", versionStart),
 				RunID:                  runID,
 				Internal:               true,
+				GoVersion:              "1.26.1",
 				ModulePath:             ref.ArtifactID,
 				Docstring:              "Empty package docs.",
 			},
@@ -1302,6 +1328,7 @@ func structuralFixtureBatch(ref core.ArtifactRef, versionStart int64, runID stri
 				DefinitionCommitEnd:           fmt.Sprintf("c%d", versionStart),
 				LatestCommit:                  fmt.Sprintf("c%d", versionStart),
 				RunID:                         runID,
+				GoVersion:                     "1.26.1",
 				Kind:                          core.BlockKindStruct,
 				Visibility:                    core.VisibilityPublic,
 				FilePath:                      "pkg/thing.go",
@@ -1339,6 +1366,7 @@ func structuralFixtureBatch(ref core.ArtifactRef, versionStart int64, runID stri
 				DefinitionCommitEnd:           fmt.Sprintf("c%d", versionStart),
 				LatestCommit:                  fmt.Sprintf("c%d", versionStart),
 				RunID:                         runID,
+				GoVersion:                     "1.26.1",
 				Kind:                          core.BlockKindMethod,
 				Visibility:                    core.VisibilityPublic,
 				FilePath:                      "pkg/thing.go",

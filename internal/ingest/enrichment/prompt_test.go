@@ -11,6 +11,8 @@ import (
 // TestBuildContainerPrompt_WithContext verifies output rules are present when context exists.
 func TestBuildContainerPrompt_WithContext(t *testing.T) {
 	prompt := buildContainerPrompt(core.EnrichmentNodePackage, "example/pkg", "doc", "schema-here", map[string]string{
+		"go_version": "go1.26.0",
+	}, map[string]string{
 		"child": "summary",
 	}, map[string]string{"dep/pkg": "dependency summary"}, nil)
 	if prompt == "" {
@@ -22,14 +24,14 @@ func TestBuildContainerPrompt_WithContext(t *testing.T) {
 	if !strings.Contains(prompt, "important_comments[].type") {
 		t.Fatalf("expected enum guidance in prompt")
 	}
-	if !containsAll(prompt, []string{"Child summaries:", "Direct package dependency summaries:", "dep/pkg: dependency summary"}) {
+	if !containsAll(prompt, []string{"Focus:", "Version context:", "go_version: go1.26.0", "Child summaries:", "Direct package dependency summaries:", "dep/pkg: dependency summary"}) {
 		t.Fatalf("expected package prompt to include dependency context")
 	}
 }
 
 // TestBuildContainerPrompt_NoContext verifies output rules are present when no context exists.
 func TestBuildContainerPrompt_NoContext(t *testing.T) {
-	prompt := buildContainerPrompt(core.EnrichmentNodeProject, "example/project", "", "schema-here", nil, nil, &core.ArtifactMetadata{
+	prompt := buildContainerPrompt(core.EnrichmentNodeProject, "example/project", "", "schema-here", nil, nil, nil, &core.ArtifactMetadata{
 		ArtifactRef:     core.ArtifactRef{ArtifactID: "example/project", Branch: "main"},
 		LatestTag:       "v1.2.3",
 		ReadmeMarkdown:  "# Example\n\nProject docs.",
@@ -46,7 +48,7 @@ func TestBuildContainerPrompt_NoContext(t *testing.T) {
 	if !strings.Contains(prompt, "README.md:") {
 		t.Fatalf("expected project prompt to include repo docs")
 	}
-	if !containsAll(prompt, []string{"Repo metadata:", "Project docstring (supporting context only", "Child package summaries:"}) {
+	if !containsAll(prompt, []string{"Focus:", "Version context:", "Repo metadata:", "Project docstring (supporting context only", "Child package summaries:"}) {
 		t.Fatalf("expected project prompt sections, got:\n%s", prompt)
 	}
 }
@@ -56,6 +58,8 @@ func TestBuildContainerPrompt_ProjectRepoDocs(t *testing.T) {
 	t.Parallel()
 
 	prompt := buildContainerPrompt(core.EnrichmentNodeProject, "example/project", "helper package docs", "schema-here", map[string]string{
+		"go_version": "go1.26.0",
+	}, map[string]string{
 		"example/project/pkg": "package summary",
 	}, nil, &core.ArtifactMetadata{
 		ArtifactRef:          core.ArtifactRef{ArtifactID: "example/project", Branch: "main"},
@@ -70,7 +74,7 @@ func TestBuildContainerPrompt_ProjectRepoDocs(t *testing.T) {
 		TopLevelMarkdownDocs: `{"ARCHITECTURE.md":"Project architecture.","PLAN.md":"Implementation plan."}`,
 	})
 
-	if !containsAll(prompt, []string{"ARCHITECTURE.md:", "PLAN.md:", "Repo readme.", "target_commit: deadbeef"}) {
+	if !containsAll(prompt, []string{"Version context:", "go_version: go1.26.0", "ARCHITECTURE.md:", "PLAN.md:", "Repo readme.", "target_commit: deadbeef"}) {
 		t.Fatalf("expected project prompt to include repo docs and metadata, got:\n%s", prompt)
 	}
 }

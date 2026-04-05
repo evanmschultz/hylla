@@ -125,10 +125,13 @@ func (s *Storage) LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.Ar
 			"receiver_type_id",
 			"scc_id",
 			"level",
+			"go_version",
 			"content",
 			"docstring",
 			"external_docs",
 			"deps_project",
+			"deps_third_party_versions",
+			"deps_stdlib_versions",
 			"dependency_relations_stdlib",
 			"dependency_relations_third_party",
 		})
@@ -158,8 +161,10 @@ func (s *Storage) LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.
 			"parent_id",
 			"contains_ids",
 			`code.contains { id }`,
+			"go_version",
 			"docstring",
 			"deps_package",
+			"deps_package_versions",
 		})
 		raw, err := client.Query(ctx, query)
 		if err != nil {
@@ -186,6 +191,7 @@ func (s *Storage) LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.
 			"id",
 			"contains_ids",
 			`code.contains { id }`,
+			"go_version",
 			"docstring",
 		})
 		raw, err := client.Query(ctx, query)
@@ -315,10 +321,13 @@ func decodeBlockInputs(raw []byte, snapshot int64, childIDs map[string][]string)
 			ReceiverTypeID            string   `json:"receiver_type_id"`
 			SCCID                     string   `json:"scc_id"`
 			Level                     int      `json:"level"`
+			GoVersion                 string   `json:"go_version"`
 			Content                   string   `json:"content"`
 			Docstring                 string   `json:"docstring"`
 			ExternalDocs              string   `json:"external_docs"`
 			DepsProject               []string `json:"deps_project"`
+			DepsThirdPartyVersions    string   `json:"deps_third_party_versions"`
+			DepsStdlibVersions        string   `json:"deps_stdlib_versions"`
 			DependencyRelationsStdlib string   `json:"dependency_relations_stdlib"`
 			DependencyRelationsThird  string   `json:"dependency_relations_third_party"`
 		} `json:"nodes"`
@@ -338,26 +347,40 @@ func decodeBlockInputs(raw []byte, snapshot int64, childIDs map[string][]string)
 		if err != nil {
 			return nil, fmt.Errorf("parse stdlib deps: %w", err)
 		}
+		stdlibVersions, err := parseStringMap(node.DepsStdlibVersions)
+		if err != nil {
+			return nil, fmt.Errorf("parse stdlib version context: %w", err)
+		}
 		thirdPartyDeps, err := parseDependencyRelationKeys(node.DependencyRelationsThird)
 		if err != nil {
 			return nil, fmt.Errorf("parse third-party deps: %w", err)
 		}
+		thirdPartyVersions, err := parseStringMap(node.DepsThirdPartyVersions)
+		if err != nil {
+			return nil, fmt.Errorf("parse third-party version context: %w", err)
+		}
+		goVersion := strings.TrimSpace(node.GoVersion)
+		if goVersion == "" {
+			goVersion = firstStringMapValue(stdlibVersions)
+		}
 		output[node.ID] = core.EnrichmentInput{
-			ID:             node.ID,
-			NodeType:       core.EnrichmentNodeBlock,
-			BlockKind:      core.BlockKind(node.BlockKind),
-			ParentID:       node.ParentID,
-			ReceiverTypeID: node.ReceiverTypeID,
-			VersionStart:   snapshot,
-			SCCID:          node.SCCID,
-			Level:          node.Level,
-			Content:        node.Content,
-			Docstring:      node.Docstring,
-			ExternalDocs:   docs,
-			DepsProject:    node.DepsProject,
-			DepsStdlib:     stdlibDeps,
-			DepsThirdParty: thirdPartyDeps,
-			ChildIDs:       logicalChildIDs(node.ContainsIDs, mergeLogicalFallbackIDs(childIDs[node.ID], enrichmentEdgeIDs(node.Children))),
+			ID:                     node.ID,
+			NodeType:               core.EnrichmentNodeBlock,
+			BlockKind:              core.BlockKind(node.BlockKind),
+			ParentID:               node.ParentID,
+			ReceiverTypeID:         node.ReceiverTypeID,
+			VersionStart:           snapshot,
+			SCCID:                  node.SCCID,
+			Level:                  node.Level,
+			GoVersion:              goVersion,
+			Content:                node.Content,
+			Docstring:              node.Docstring,
+			ExternalDocs:           docs,
+			DepsProject:            node.DepsProject,
+			DepsStdlib:             stdlibDeps,
+			DepsThirdParty:         thirdPartyDeps,
+			DepsThirdPartyVersions: thirdPartyVersions,
+			ChildIDs:               logicalChildIDs(node.ContainsIDs, mergeLogicalFallbackIDs(childIDs[node.ID], enrichmentEdgeIDs(node.Children))),
 		}
 	}
 	return output, nil
@@ -380,6 +403,39 @@ func parseDependencyRelationKeys(raw string) ([]string, error) {
 	return keys, nil
 }
 
+// parseStringMap decodes one stored JSON string map.
+func parseStringMap(raw string) (map[string]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	values := make(map[string]string)
+	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+		return nil, err
+	}
+	if len(values) == 0 {
+		return nil, nil
+	}
+	return values, nil
+}
+
+// firstStringMapValue returns the first stable value from a string map.
+func firstStringMapValue(values map[string]string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if value := strings.TrimSpace(values[key]); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 // decodeContainerInputs converts Dgraph JSON into enrichment inputs for packages/projects.
 func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentNodeType, childIDs map[string][]string) (map[string]core.EnrichmentInput, error) {
 	var result struct {
@@ -390,8 +446,10 @@ func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentN
 			Children    []struct {
 				ID string `json:"id"`
 			} `json:"code.contains"`
-			Docstring   string   `json:"docstring"`
-			DepsPackage []string `json:"deps_package"`
+			GoVersion           string   `json:"go_version"`
+			Docstring           string   `json:"docstring"`
+			DepsPackage         []string `json:"deps_package"`
+			DepsPackageVersions string   `json:"deps_package_versions"`
 		} `json:"nodes"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -399,14 +457,20 @@ func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentN
 	}
 	output := make(map[string]core.EnrichmentInput)
 	for _, node := range result.Nodes {
+		packageVersions, err := parseStringMap(node.DepsPackageVersions)
+		if err != nil {
+			return nil, fmt.Errorf("parse package version context: %w", err)
+		}
 		output[node.ID] = core.EnrichmentInput{
-			ID:           node.ID,
-			NodeType:     nodeType,
-			ParentID:     node.ParentID,
-			Docstring:    node.Docstring,
-			VersionStart: snapshot,
-			ChildIDs:     logicalChildIDs(node.ContainsIDs, mergeLogicalFallbackIDs(childIDs[node.ID], enrichmentEdgeIDs(node.Children))),
-			DepsPackage:  append([]string(nil), node.DepsPackage...),
+			ID:                  node.ID,
+			NodeType:            nodeType,
+			ParentID:            node.ParentID,
+			GoVersion:           strings.TrimSpace(node.GoVersion),
+			Docstring:           node.Docstring,
+			VersionStart:        snapshot,
+			ChildIDs:            logicalChildIDs(node.ContainsIDs, mergeLogicalFallbackIDs(childIDs[node.ID], enrichmentEdgeIDs(node.Children))),
+			DepsPackage:         append([]string(nil), node.DepsPackage...),
+			DepsPackageVersions: packageVersions,
 		}
 	}
 	return output, nil

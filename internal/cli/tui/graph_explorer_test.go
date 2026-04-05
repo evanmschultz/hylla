@@ -31,13 +31,6 @@ func TestNewGraphExplorerState_DefaultSearchGraphWide(t *testing.T) {
 	t.Parallel()
 
 	explorer := newGraphExplorerState([]string{"local"}, "local")
-	explorer.setArtifacts(ArtifactListResponse{
-		Artifacts: []ArtifactListItem{{
-			GraphRef:    "local",
-			ArtifactRef: "github.com/acme/project",
-			Branch:      "main",
-		}},
-	})
 
 	req, err := explorer.searchRequest("needle")
 	if err != nil {
@@ -2361,6 +2354,31 @@ func TestGraphExplorerState_ToggleKeywordSummary_WithoutArtifactKeepsOff(t *test
 	}
 }
 
+// TestGraphExplorerState_DefaultKeywordSummary_WithArtifactScope verifies summary keyword search defaults on when one artifact scope is available.
+func TestGraphExplorerState_DefaultKeywordSummary_WithArtifactScope(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.setArtifacts(ArtifactListResponse{
+		Artifacts: []ArtifactListItem{{
+			GraphRef:    "local",
+			ArtifactRef: "github.com/acme/project",
+			Branch:      "main",
+		}},
+	})
+
+	if !explorer.keywordFields.Summary {
+		t.Fatalf("expected summary keyword field to default on with artifact scope")
+	}
+	req, err := explorer.searchRequest("needle")
+	if err != nil {
+		t.Fatalf("searchRequest: %v", err)
+	}
+	if !slices.Contains(req.Fields, "summary") {
+		t.Fatalf("Fields = %#v, want summary field by default", req.Fields)
+	}
+}
+
 // TestGraphExplorerState_ClearArtifactPin_ResetsIllegalSearchState verifies clearing the last artifact scope falls back to graph-safe search semantics.
 func TestGraphExplorerState_ClearArtifactPin_ResetsIllegalSearchState(t *testing.T) {
 	t.Parallel()
@@ -2842,13 +2860,16 @@ func TestChatScreen_ExplorerSelectionAutoLoadsNodeFull(t *testing.T) {
 
 	service := newStubServiceForTUI(t)
 	requested := []string{}
+	requestedModes := []string{}
 	service.nodeFullFn = func(req NodeFullRequest) (NodeFullResponse, error) {
 		requested = append(requested, req.NodeID)
+		requestedModes = append(requestedModes, req.DetailMode)
 		return NodeFullResponse{
 			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
 			ArtifactRef:    req.Scope.ArtifactRef,
 			Branch:         req.Scope.Branch,
 			NodeID:         req.NodeID,
+			DetailMode:     req.DetailMode,
 			TraversalScope: req.TraversalScope,
 			Response: explorerTestRawMessage(t, map[string]any{
 				"data": map[string]any{
@@ -2912,11 +2933,74 @@ func TestChatScreen_ExplorerSelectionAutoLoadsNodeFull(t *testing.T) {
 	if got := slices.Clone(requested); len(got) != 1 || got[0] != "github.com/acme/project/domain" {
 		t.Fatalf("requested node.full = %#v, want domain package", got)
 	}
+	if got := slices.Clone(requestedModes); len(got) != 1 || got[0] != graphExplorerNodeFullDetailModeNormal {
+		t.Fatalf("requested node.full detail mode = %#v, want normal", got)
+	}
 	if explorer.detailTitle != "Node detail" {
 		t.Fatalf("detailTitle = %q, want %q", explorer.detailTitle, "Node detail")
 	}
 	if !strings.Contains(explorer.detailText, "full detail for github.com/acme/project/domain") {
 		t.Fatalf("detailText = %q, want full detail for selected node", explorer.detailText)
+	}
+}
+
+// TestChatScreen_ExplorerSelectionAutoLoadsNodeFullRaw verifies raw inspector mode forwards the raw node.full request mode.
+func TestChatScreen_ExplorerSelectionAutoLoadsNodeFullRaw(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	requestedModes := []string{}
+	service.nodeFullFn = func(req NodeFullRequest) (NodeFullResponse, error) {
+		requestedModes = append(requestedModes, req.DetailMode)
+		return NodeFullResponse{
+			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
+			ArtifactRef:    req.Scope.ArtifactRef,
+			Branch:         req.Scope.Branch,
+			NodeID:         req.NodeID,
+			DetailMode:     req.DetailMode,
+			TraversalScope: req.TraversalScope,
+			Response: explorerTestRawMessage(t, map[string]any{
+				"data": map[string]any{
+					"node": []map[string]any{{
+						"id":           req.NodeID,
+						"artifact_ref": req.Scope.ArtifactRef,
+						"branch":       req.Scope.Branch,
+						"block_kind":   "package",
+						"summary":      "raw detail for " + req.NodeID,
+					}},
+				},
+			}),
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.showRaw = true
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       graphExplorerSessionID,
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	cmd := screen.requestExplorerNodeFullWithFocus(store.activeSession(), graphExplorerNodeItem{
+		graphRef:    "local",
+		artifactRef: "github.com/acme/project",
+		branch:      "main",
+		id:          "github.com/acme/project/domain",
+	}, true)
+	if cmd == nil {
+		t.Fatalf("expected node.full request for raw inspector mode")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if got := slices.Clone(requestedModes); len(got) != 1 || got[0] != graphExplorerNodeFullDetailModeRaw {
+		t.Fatalf("requested node.full detail mode = %#v, want raw", got)
 	}
 }
 

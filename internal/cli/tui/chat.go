@@ -3556,6 +3556,10 @@ func (c *chatScreen) newExplorerSettingsModal(session *chatSession) *modal {
 		{Label: fmt.Sprintf("Search mode: %s", explorer.searchModeLabel()), Value: "explorer-settings:toggle:search-mode"},
 		{Label: fmt.Sprintf("Graph scope: %s", explorer.graphScopeLabel()), Value: "explorer-settings:toggle:graph-scope"},
 		{Label: fmt.Sprintf("Node type: %s", defaultExplorerValue(explorer.nodeType, "block")), Value: "explorer-settings:toggle:node-type"},
+		{Label: fmt.Sprintf("Visibility mode: %s", explorer.effectiveVisibilityMode()), Value: "explorer-settings:toggle:visibility-mode"},
+		{Label: fmt.Sprintf("Test mode: %s", explorer.effectiveTestMode()), Value: "explorer-settings:toggle:test-mode"},
+		{Label: fmt.Sprintf("Internal mode: %s", explorer.effectiveInternalMode()), Value: "explorer-settings:toggle:internal-mode"},
+		{Label: fmt.Sprintf("ID search mode: %s", explorer.effectiveIDSearchMode()), Value: "explorer-settings:toggle:id-search-mode"},
 		{Label: fmt.Sprintf("Keyword summary: %s", explorer.keywordSummaryLabel()), Value: "explorer-settings:toggle:kw:summary"},
 		{Label: fmt.Sprintf("Keyword docstring: %s", onOffLabel(explorer.keywordFields.Docstring)), Value: "explorer-settings:toggle:kw:docstring"},
 		{Label: fmt.Sprintf("Keyword content: %s", onOffLabel(explorer.keywordFields.Content)), Value: "explorer-settings:toggle:kw:content"},
@@ -3596,6 +3600,14 @@ func (c *chatScreen) handleExplorerSettingsChoice(msg modalResultMsg) tea.Cmd {
 		cmd = tea.Batch(c.spinner.Tick, c.requestExplorerArtifacts(session))
 	case "explorer-settings:toggle:node-type":
 		explorer.cycleNodeType()
+	case "explorer-settings:toggle:visibility-mode":
+		explorer.cycleVisibilityMode()
+	case "explorer-settings:toggle:test-mode":
+		explorer.cycleTestMode()
+	case "explorer-settings:toggle:internal-mode":
+		explorer.cycleInternalMode()
+	case "explorer-settings:toggle:id-search-mode":
+		explorer.cycleIDSearchMode()
 	case "explorer-settings:toggle:kw:summary":
 		explorer.toggleKeywordField("summary")
 	case "explorer-settings:toggle:kw:docstring":
@@ -3608,6 +3620,11 @@ func (c *chatScreen) handleExplorerSettingsChoice(msg modalResultMsg) tea.Cmd {
 		explorer.cycleLimit()
 	case "explorer-settings:toggle:raw":
 		explorer.toggleRaw()
+		if cmd := c.maybeRequestSelectedExplorerNodeDetail(session); cmd != nil {
+			c.syncComposerForSession(session)
+			c.ensureViewportForSession(session)
+			return cmd
+		}
 	default:
 		return nil
 	}
@@ -3691,6 +3708,9 @@ func (c *chatScreen) handleExplorerActionChoice(msg modalResultMsg) tea.Cmd {
 		return tea.Batch(c.spinner.Tick, c.requestExplorerArtifacts(session))
 	case "explorer-action:toggle:raw":
 		explorer.toggleRaw()
+		if cmd := c.maybeRequestSelectedExplorerNodeDetail(session); cmd != nil {
+			return cmd
+		}
 	case "explorer-action:pin:clear":
 		explorer.clearArtifactPin()
 	case "explorer-action:browse:artifacts":
@@ -4821,9 +4841,13 @@ func (c *chatScreen) requestExplorerNodeFullWithFocus(session *chatSession, item
 			Branch:      strings.TrimSpace(item.branch),
 		},
 		NodeID:         strings.TrimSpace(item.id),
+		DetailMode:     graphExplorerNodeFullDetailModeNormal,
 		TraversalScope: strings.TrimSpace(session.Explorer.refsScope),
 		Limit:          max(session.Explorer.limit, 25),
 		Snapshot:       item.snapshotStart,
+	}
+	if session.Explorer.showRaw {
+		req.DetailMode = graphExplorerNodeFullDetailModeRaw
 	}
 	c.beginExplorerRequest(session, "Loading node detail...")
 	requestID := session.ExplorerPendingRequestID

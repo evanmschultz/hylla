@@ -8,17 +8,26 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path"
+	"runtime"
 	"strings"
 )
 
-// loadStdlibDocs parses Go stdlib sources and returns docstrings keyed by Hylla IDs.
-func loadStdlibDocs(importPath string) (map[string]string, error) {
+// lookupStdlibGOROOT resolves the GOROOT for one requested toolchain version.
+var lookupStdlibGOROOT = toolchainGOROOT
+
+// loadStdlibDocs parses Go stdlib sources for one requested toolchain context and returns docstrings keyed by Hylla IDs.
+func loadStdlibDocs(importPath string, goVersion string) (map[string]string, error) {
 	importPath = strings.TrimSpace(importPath)
 	if importPath == "" {
 		return nil, fmt.Errorf("import path is empty")
 	}
-	pkg, err := build.Default.Import(importPath, "", build.IgnoreVendor)
+	ctx, err := stdlibBuildContext(goVersion)
+	if err != nil {
+		return nil, err
+	}
+	pkg, err := ctx.Import(importPath, "", build.IgnoreVendor)
 	if err != nil {
 		return nil, fmt.Errorf("import stdlib package: %w", err)
 	}
@@ -33,7 +42,7 @@ func loadStdlibDocs(importPath string) (map[string]string, error) {
 		return nil, fmt.Errorf("stdlib package has no go files: %s", importPath)
 	}
 	fset := token.NewFileSet()
-	//nolint:staticcheck // Allowed files are already resolved by go/build for the current build context.
+	//nolint:staticcheck // Allowed files are already resolved by go/build for the selected build context.
 	pkgs, err := parser.ParseDir(fset, pkg.Dir, stdlibDocFilter(allowed), parser.ParseComments)
 	if err != nil {
 		return nil, fmt.Errorf("parse stdlib package: %w", err)
@@ -50,6 +59,68 @@ func loadStdlibDocs(importPath string) (map[string]string, error) {
 	}
 	docPkg := doc.New(astPkg, importPath, doc.AllDecls|doc.AllMethods)
 	return stdlibDocsFromPackage(importPath, docPkg), nil
+}
+
+// stdlibBuildContext resolves the build context for one requested stdlib toolchain version.
+func stdlibBuildContext(goVersion string) (build.Context, error) {
+	ctx := build.Default
+	goVersion = strings.TrimSpace(goVersion)
+	if goVersion == "" || sameToolchainLineage(goVersion, runtime.Version()) {
+		return ctx, nil
+	}
+	goroot, err := lookupStdlibGOROOT(goVersion)
+	if err != nil {
+		return build.Context{}, fmt.Errorf("resolve stdlib goroot for %s: %w", goVersion, err)
+	}
+	goroot = strings.TrimSpace(goroot)
+	if goroot == "" {
+		return build.Context{}, fmt.Errorf("stdlib goroot is empty for %s", goVersion)
+	}
+	ctx.GOROOT = goroot
+	return ctx, nil
+}
+
+// toolchainGOROOT resolves GOROOT for one requested Go toolchain without downloading a different toolchain.
+func toolchainGOROOT(goVersion string) (string, error) {
+	toolchain := toolchainName(goVersion)
+	if toolchain == "" {
+		return "", fmt.Errorf("go version is empty")
+	}
+	cmd := exec.Command("go", "env", "GOROOT")
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN="+toolchain+"+path")
+	output, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("go env GOROOT for %s: %w", toolchain, err)
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// toolchainName normalizes one Go version into the toolchain name expected by GOTOOLCHAIN.
+func toolchainName(goVersion string) string {
+	goVersion = strings.TrimSpace(goVersion)
+	if goVersion == "" {
+		return ""
+	}
+	if strings.HasPrefix(goVersion, "go") {
+		return goVersion
+	}
+	return "go" + goVersion
+}
+
+// sameToolchainLineage reports whether the requested toolchain version can safely reuse the local stdlib tree.
+func sameToolchainLineage(requested string, local string) bool {
+	requested = strings.TrimPrefix(strings.TrimSpace(requested), "go")
+	local = strings.TrimPrefix(strings.TrimSpace(local), "go")
+	if requested == "" || local == "" {
+		return false
+	}
+	if requested == local {
+		return true
+	}
+	if strings.Count(requested, ".") == 1 && strings.HasPrefix(local, requested+".") {
+		return true
+	}
+	return false
 }
 
 // stdlibDocFilter filters parsed files to those selected by the Go build.

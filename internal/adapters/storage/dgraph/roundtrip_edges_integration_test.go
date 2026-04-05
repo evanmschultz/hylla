@@ -219,11 +219,34 @@ func TestStorage_LoadOpenStructuralBatch_LoadsOpenRowsAndEdges(t *testing.T) {
 	if len(loaded.Projects) != 1 || loaded.Projects[0].ID != projectID {
 		t.Fatalf("projects = %+v, want %q", loaded.Projects, projectID)
 	}
+	if loaded.Projects[0].TailSymbol != "open-batch" {
+		t.Fatalf("project tail symbol = %q, want open-batch", loaded.Projects[0].TailSymbol)
+	}
+	if loaded.Projects[0].GoVersion != "1.26.1" {
+		t.Fatalf("project go version = %q, want 1.26.1", loaded.Projects[0].GoVersion)
+	}
 	if len(loaded.Packages) != 1 || loaded.Packages[0].ID != packageID {
 		t.Fatalf("packages = %+v, want %q", loaded.Packages, packageID)
 	}
+	if loaded.Packages[0].TailSymbol != "pkg" {
+		t.Fatalf("package tail symbol = %q, want pkg", loaded.Packages[0].TailSymbol)
+	}
+	if loaded.Packages[0].GoVersion != "1.26.1" {
+		t.Fatalf("package go version = %q, want 1.26.1", loaded.Packages[0].GoVersion)
+	}
 	if len(loaded.Blocks) != 2 {
 		t.Fatalf("blocks = %+v, want 2 rows", loaded.Blocks)
+	}
+	for _, block := range loaded.Blocks {
+		if block.GoVersion != "1.26.1" {
+			t.Fatalf("block %+v missing go version 1.26.1", block)
+		}
+		if block.ID == typeID && block.TailSymbol != "Thing" {
+			t.Fatalf("type tail symbol = %q, want Thing", block.TailSymbol)
+		}
+		if block.ID == methodID && block.TailSymbol != "Thing.String" {
+			t.Fatalf("method tail symbol = %q, want Thing.String", block.TailSymbol)
+		}
 	}
 	if len(loaded.ContainsEdges) != 4 {
 		t.Fatalf("contains edges = %+v, want 4 outgoing edges", loaded.ContainsEdges)

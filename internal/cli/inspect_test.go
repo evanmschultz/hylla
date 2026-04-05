@@ -1422,7 +1422,7 @@ func TestEmbeddingsOnlySummaryDegradePort_CopyForwardSkipsEmbedder(t *testing.T)
 		Content:   "func Run() {}",
 		Docstring: "Run executes the repo.",
 	}
-	digest, err := enrichment.InputDigest(core.EnrichmentNodeBlock, input.BlockKind, string(input.BlockKind), input.Content, input.Docstring, nil, nil)
+	digest, err := enrichment.InputDigest(core.EnrichmentNodeBlock, input.BlockKind, string(input.BlockKind), input.Content, input.Docstring, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("InputDigest: %v", err)
 	}

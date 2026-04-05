@@ -32,14 +32,15 @@ type PromptContext struct {
 
 // PromptData supplies template fields for a block summary prompt.
 type PromptData struct {
-	ID            string          // ID is the stable node identifier.
-	BlockKind     string          // BlockKind is the block kind string.
-	Content       string          // Content is the source span for the block.
-	Docstring     string          // Docstring is the parsed doc comment for the block.
-	Context       []PromptContext // Context includes child/dependency summaries.
-	ExternalDocs  []PromptContext // ExternalDocs includes external docstrings.
-	Identifiers   []string        // Identifiers lists symbol names to anchor summaries.
-	SummarySchema string          // SummarySchema describes the expected output shape.
+	ID             string          // ID is the stable node identifier.
+	BlockKind      string          // BlockKind is the block kind string.
+	Content        string          // Content is the source span for the block.
+	Docstring      string          // Docstring is the parsed doc comment for supporting context.
+	VersionContext []PromptContext // VersionContext includes toolchain and dependency versions.
+	Context        []PromptContext // Context includes child/dependency summaries.
+	ExternalDocs   []PromptContext // ExternalDocs includes external docstrings.
+	Identifiers    []string        // Identifiers lists symbol names to anchor summaries.
+	SummarySchema  string          // SummarySchema describes the expected output shape.
 }
 
 // FieldValue returns the value for a template field name.
@@ -53,6 +54,8 @@ func (d PromptData) FieldValue(name string) (any, bool) {
 		return d.Content, true
 	case "Docstring":
 		return d.Docstring, true
+	case "VersionContext":
+		return d.VersionContext, true
 	case "Context":
 		return d.Context, true
 	case "ExternalDocs":
@@ -207,14 +210,15 @@ func collectFields(node parse.Node, fields map[string]struct{}, root bool) {
 // validateTemplateFields ensures templates only reference known fields.
 func validateTemplateFields(name string, fields map[string]struct{}) error {
 	allowed := map[string]struct{}{
-		"ID":            {},
-		"BlockKind":     {},
-		"Content":       {},
-		"Docstring":     {},
-		"Context":       {},
-		"ExternalDocs":  {},
-		"Identifiers":   {},
-		"SummarySchema": {},
+		"ID":             {},
+		"BlockKind":      {},
+		"Content":        {},
+		"Docstring":      {},
+		"VersionContext": {},
+		"Context":        {},
+		"ExternalDocs":   {},
+		"Identifiers":    {},
+		"SummarySchema":  {},
 	}
 	for field := range fields {
 		if _, ok := allowed[field]; !ok {

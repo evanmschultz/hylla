@@ -326,7 +326,7 @@ func (s *Service) inputDigest(input core.EnrichmentInput, content string, docstr
 	if input.NodeType == core.EnrichmentNodeBlock {
 		templateName = string(input.BlockKind)
 	}
-	return poststructural.InputDigest(input.NodeType, input.BlockKind, templateName, content, docstring, nil, nil)
+	return poststructural.InputDigest(input.NodeType, input.BlockKind, templateName, content, docstring, nil, nil, nil)
 }
 
 // copyForwardInput reuses a prior snapshot when the node digest is unchanged.

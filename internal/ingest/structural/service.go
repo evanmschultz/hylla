@@ -347,6 +347,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				Version:      req.Version,
 				Snapshot:     req.Snapshot,
 				RunID:        req.RunID,
+				TailSymbol:   core.TailSymbolForID(projectID),
 				GoVersion:    pkgInfo.GoVersion,
 				Docstring:    projectDocstring,
 			}
@@ -380,6 +381,8 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				Snapshot:     req.Snapshot,
 				RunID:        req.RunID,
 				Build:        file.Build,
+				TailSymbol:   core.TailSymbolForID(pkgInfo.ImportPath),
+				GoVersion:    pkgInfo.GoVersion,
 				Internal:     golang.IsInternalImport(pkgInfo.ImportPath),
 				IsTest:       testPkg,
 				ModulePath:   pkgInfo.ModulePath,
@@ -485,6 +488,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 				Version:        req.Version,
 				Snapshot:       req.Snapshot,
 				RunID:          req.RunID,
+				TailSymbol:     core.TailSymbolForID(id),
 				Kind:           decl.Kind,
 				Visibility:     golang.VisibilityForName(decl.Name),
 				FilePath:       storedFilePath,
@@ -498,11 +502,12 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 			blocks[id] = block
 			blockPackages[id] = pkg.ID
 
-			addContains(containsEdges, pkg.ID, id)
 			if decl.Receiver != "" {
 				addContains(containsEdges, receiverID, id)
 				addDependencyEdge(dependencyEdges, id, receiverID, decl.ReceiverRange.Start)
 				addDependencyRelation(projectRelations, id, receiverID, core.RelationUsesType)
+			} else {
+				addContains(containsEdges, pkg.ID, id)
 			}
 
 			declTargets = append(declTargets, declTarget{
@@ -752,7 +757,7 @@ type fileCache struct {
 	packages map[string]golang.PackageInfo
 	asts     map[string]*golang.ASTFile
 	docs     map[string]string
-	stdlib   map[string]map[string]string // stdlib caches stdlib docs keyed by import path.
+	stdlib   map[string]map[string]string // stdlib caches stdlib docs keyed by import path plus Go version.
 }
 
 // newFileCache seeds a file cache from pre-parsed files and package info.
@@ -882,7 +887,7 @@ func (c *fileCache) ExternalDoc(ctx context.Context, uri string, pos golang.Posi
 }
 
 // StdlibDoc returns cached documentation for a stdlib dependency symbol.
-func (c *fileCache) StdlibDoc(importPath string, docKey string) string {
+func (c *fileCache) StdlibDoc(importPath string, docKey string, goVersion string) string {
 	if c == nil {
 		return ""
 	}
@@ -891,15 +896,16 @@ func (c *fileCache) StdlibDoc(importPath string, docKey string) string {
 	if importPath == "" || docKey == "" {
 		return ""
 	}
-	if docs, ok := c.stdlib[importPath]; ok {
+	cacheKey := strings.TrimSpace(importPath + "@" + goVersion)
+	if docs, ok := c.stdlib[cacheKey]; ok {
 		return strings.TrimSpace(docs[docKey])
 	}
-	docs, err := loadStdlibDocs(importPath)
+	docs, err := loadStdlibDocs(importPath, goVersion)
 	if err != nil {
-		c.stdlib[importPath] = map[string]string{}
+		c.stdlib[cacheKey] = map[string]string{}
 		return ""
 	}
-	c.stdlib[importPath] = docs
+	c.stdlib[cacheKey] = docs
 	for key, doc := range docs {
 		doc = strings.TrimSpace(doc)
 		if doc == "" {
@@ -1257,7 +1263,7 @@ func buildExternalRelations(ctx context.Context, resolver definitionResolver, ca
 			}
 			doc := definitionDocstring(ctx, cache, def)
 			if doc == "" && classification == importStdlib {
-				doc = cache.StdlibDoc(importPath, docKey)
+				doc = cache.StdlibDoc(importPath, docKey, pkg.GoVersion)
 			}
 			if doc == "" {
 				continue

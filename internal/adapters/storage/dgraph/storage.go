@@ -354,6 +354,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeCommitMembership(builder, subject, project.LatestCommit, project.CommitMembership)
 		writeString(builder, subject, "run_id", project.RunID)
 		writeStrings(builder, subject, "contains_ids", mergedStringSlices(project.ContainsIDs, containsIDsByParent[project.ID]))
+		writeString(builder, subject, "tail_symbol", firstNonEmpty(project.TailSymbol, core.TailSymbolForID(project.ID)))
 		writeString(builder, subject, "go_version", project.GoVersion)
 		writeString(builder, subject, "docstring", project.Docstring)
 	}
@@ -396,6 +397,8 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeStrings(builder, subject, "build_goos", pkg.Build.Goos)
 		writeStrings(builder, subject, "build_goarch", pkg.Build.Goarch)
 		writeStrings(builder, subject, "build_tags", pkg.Build.Tags)
+		writeString(builder, subject, "tail_symbol", firstNonEmpty(pkg.TailSymbol, core.TailSymbolForID(pkg.ID)))
+		writeString(builder, subject, "go_version", pkg.GoVersion)
 		writeStrings(builder, subject, "contains_ids", mergedStringSlices(pkg.ContainsIDs, containsIDsByParent[pkg.ID]))
 		writeStrings(builder, subject, "deps_package", mergedStringSlices(pkg.DepsPackage, packageDepsBySource[pkg.ID]))
 		if err := writeJSON(builder, subject, "deps_package_versions", mergedStringMaps(pkg.DepsPackageVersions, packageDepVersionsBySource[pkg.ID])); err != nil {
@@ -438,6 +441,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeCommitMembership(builder, subject, block.LatestCommit, block.CommitMembership)
 		writeString(builder, subject, "run_id", block.RunID)
 		writeString(builder, subject, "block_kind", string(block.Kind))
+		writeString(builder, subject, "tail_symbol", firstNonEmpty(block.TailSymbol, core.TailSymbolForID(block.ID)))
 		writeString(builder, subject, "visibility", string(block.Visibility))
 		writeString(builder, subject, "file_path", block.FilePath)
 		writeString(builder, subject, "receiver_type_id", block.ReceiverTypeID)
@@ -446,6 +450,7 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "defines_value_of_id", firstNonEmpty(block.DefinesValueOfID, definesValueBySource[block.ID]))
 		writeString(builder, subject, "content", block.Content)
 		writeString(builder, subject, "docstring", block.Docstring)
+		writeString(builder, subject, "go_version", block.GoVersion)
 		writeBool(builder, subject, "internal", block.Internal)
 		writeString(builder, subject, "scc_id", block.SCCID)
 		writeInt(builder, subject, "scc_size", int64(block.SCCSize))
@@ -587,6 +592,7 @@ func (s *Storage) TouchOpenStructuralMetadata(ctx context.Context, repoRef core.
 			subject := uidSubject(uids[id])
 			writeString(builder, subject, "latest_commit", latestCommit)
 			writeCommitMembership(builder, subject, latestCommit, nil)
+			writeString(builder, subject, "tail_symbol", core.TailSymbolForID(id))
 		}
 		return len(ordered), nil
 	}
@@ -712,6 +718,7 @@ func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef 
 		query := fmt.Sprintf(`{
 			q(func: eq(artifact_ref, %q)) @filter(%s) {
 				id
+				tail_symbol
 				go_version
 				docstring
 				commit_membership
@@ -726,6 +733,7 @@ func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef 
 		var result struct {
 			Q []struct {
 				ID               string      `json:"id"`
+				TailSymbol       string      `json:"tail_symbol"`
 				GoVersion        string      `json:"go_version"`
 				Docstring        string      `json:"docstring"`
 				CommitMembership []string    `json:"commit_membership"`
@@ -739,6 +747,7 @@ func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef 
 		for _, project := range result.Q {
 			projects = append(projects, core.Project{
 				ID:               project.ID,
+				TailSymbol:       firstNonEmpty(project.TailSymbol, core.TailSymbolForID(project.ID)),
 				GoVersion:        project.GoVersion,
 				Docstring:        project.Docstring,
 				CommitMembership: project.CommitMembership,
@@ -762,8 +771,10 @@ func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef 
 			q(func: eq(artifact_ref, %q)) @filter(%s) {
 				id
 				parent_id
+				tail_symbol
 				internal
 				is_test
+				go_version
 				build_goos
 				build_goarch
 				build_tags
@@ -784,8 +795,10 @@ func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef 
 			Q []struct {
 				ID                  string               `json:"id"`
 				ParentID            string               `json:"parent_id"`
+				TailSymbol          string               `json:"tail_symbol"`
 				Internal            bool                 `json:"internal"`
 				IsTest              bool                 `json:"is_test"`
+				GoVersion           string               `json:"go_version"`
 				BuildGoos           []string             `json:"build_goos"`
 				BuildGoarch         []string             `json:"build_goarch"`
 				BuildTags           []string             `json:"build_tags"`
@@ -815,6 +828,8 @@ func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef 
 					Goarch: pkg.BuildGoarch,
 					Tags:   pkg.BuildTags,
 				},
+				TailSymbol:          firstNonEmpty(pkg.TailSymbol, core.TailSymbolForID(pkg.ID)),
+				GoVersion:           pkg.GoVersion,
 				Internal:            pkg.Internal,
 				IsTest:              pkg.IsTest,
 				ContainsIDs:         preferredLogicalIDs(pkg.ContainsIDs, edgeRefIDs(pkg.Contains)),
@@ -844,6 +859,7 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				id
 				parent_id
 				block_kind
+				tail_symbol
 				visibility
 				file_path
 				receiver_type_id
@@ -854,6 +870,7 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				scc_id
 				scc_size
 				level
+				go_version
 				deps_project
 				deps_third_party
 				deps_stdlib
@@ -884,6 +901,7 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				ID                            string               `json:"id"`
 				ParentID                      string               `json:"parent_id"`
 				BlockKind                     string               `json:"block_kind"`
+				TailSymbol                    string               `json:"tail_symbol"`
 				Visibility                    string               `json:"visibility"`
 				FilePath                      string               `json:"file_path"`
 				ReceiverTypeID                string               `json:"receiver_type_id"`
@@ -894,6 +912,7 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				SCCID                         string               `json:"scc_id"`
 				SCCSize                       int                  `json:"scc_size"`
 				Level                         int                  `json:"level"`
+				GoVersion                     string               `json:"go_version"`
 				DepsProject                   []string             `json:"deps_project"`
 				DepsThirdParty                []string             `json:"deps_third_party"`
 				DepsStdlib                    []string             `json:"deps_stdlib"`
@@ -951,6 +970,7 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				ID:                            block.ID,
 				ParentID:                      block.ParentID,
 				Kind:                          core.BlockKind(block.BlockKind),
+				TailSymbol:                    firstNonEmpty(block.TailSymbol, core.TailSymbolForID(block.ID)),
 				Visibility:                    core.Visibility(block.Visibility),
 				FilePath:                      block.FilePath,
 				ReceiverTypeID:                block.ReceiverTypeID,
@@ -961,6 +981,7 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				SCCID:                         block.SCCID,
 				SCCSize:                       block.SCCSize,
 				Level:                         block.Level,
+				GoVersion:                     block.GoVersion,
 				DepsProject:                   block.DepsProject,
 				DepsThirdParty:                block.DepsThirdParty,
 				DepsStdlib:                    block.DepsStdlib,

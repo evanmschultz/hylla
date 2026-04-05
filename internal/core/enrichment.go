@@ -84,25 +84,28 @@ type EmbeddingResult struct {
 
 // EnrichmentInput holds the structural data needed to summarize a node.
 type EnrichmentInput struct {
-	ID                string             // ID is the stable node ID.
-	NodeType          EnrichmentNodeType // NodeType distinguishes block/package/project.
-	BlockKind         BlockKind          // BlockKind is set for blocks only.
-	ParentID          string             // ParentID links to the containing node.
-	ReceiverTypeID    string             // ReceiverTypeID links methods to their types.
-	VersionStart      int64              // VersionStart is the snapshot this input represents.
-	SCCID             string             // SCCID groups blocks in the same strongly connected component.
-	Level             int                // Level orders nodes by dependency depth.
-	Content           string             // Content is the primary source text for summaries.
-	Docstring         string             // Docstring is the parsed doc comment for the node.
-	ExternalDocs      map[string]string  // ExternalDocs caches external docstrings.
-	DepsProject       []string           // DepsProject lists direct internal dependency IDs.
-	DepsPackage       []string           // DepsPackage lists direct package dependency IDs.
-	DepsStdlib        []string           // DepsStdlib lists standard library dependency imports.
-	DepsThirdParty    []string           // DepsThirdParty lists third-party dependency imports.
-	ChildIDs          []string           // ChildIDs are direct contains edges.
-	Summary           string             // Summary holds the current summary (if any).
-	SummaryContext    map[string]string  // SummaryContext maps context ID to summary text.
-	SummaryContextIDs []string           // SummaryContextIDs records the context IDs used.
+	ID                     string             // ID is the stable node ID.
+	NodeType               EnrichmentNodeType // NodeType distinguishes block/package/project.
+	BlockKind              BlockKind          // BlockKind is set for blocks only.
+	ParentID               string             // ParentID links to the containing node.
+	ReceiverTypeID         string             // ReceiverTypeID links methods to their types.
+	VersionStart           int64              // VersionStart is the snapshot this input represents.
+	SCCID                  string             // SCCID groups blocks in the same strongly connected component.
+	Level                  int                // Level orders nodes by dependency depth.
+	GoVersion              string             // GoVersion captures the effective Go toolchain context for this node.
+	Content                string             // Content is the primary source text for summaries.
+	Docstring              string             // Docstring is the parsed doc comment for the node.
+	ExternalDocs           map[string]string  // ExternalDocs caches external docstrings.
+	DepsProject            []string           // DepsProject lists direct internal dependency IDs.
+	DepsPackage            []string           // DepsPackage lists direct package dependency IDs.
+	DepsPackageVersions    map[string]string  // DepsPackageVersions maps direct package dependency IDs to module versions.
+	DepsStdlib             []string           // DepsStdlib lists standard library dependency imports.
+	DepsThirdParty         []string           // DepsThirdParty lists third-party dependency imports.
+	DepsThirdPartyVersions map[string]string  // DepsThirdPartyVersions maps direct third-party imports to module versions.
+	ChildIDs               []string           // ChildIDs are direct contains edges.
+	Summary                string             // Summary holds the current summary (if any).
+	SummaryContext         map[string]string  // SummaryContext maps context ID to summary text.
+	SummaryContextIDs      []string           // SummaryContextIDs records the context IDs used.
 }
 
 // EnrichmentSnapshot captures summary data from a prior snapshot.

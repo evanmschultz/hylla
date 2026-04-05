@@ -105,6 +105,7 @@ func assignDependencyMetadata(
 		modulePath := packages[pkgID].ModulePath
 		imports := packageImports[pkgID]
 		goVersion := packageGoVersion[pkgID]
+		block.GoVersion = goVersion
 		moduleDeps := moduleVersions[modulePath]
 
 		stdlib := make(map[string]struct{})

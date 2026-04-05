@@ -810,7 +810,7 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 		return nil, "", err
 	}
 	templateName := string(item.BlockKind)
-	digest, err := InputDigest(core.EnrichmentNodeBlock, item.BlockKind, templateName, content, docstring, context, promptResult.ExternalDocs)
+	digest, err := InputDigest(core.EnrichmentNodeBlock, item.BlockKind, templateName, content, docstring, context, promptResult.ExternalDocs, blockVersionContext(item.Inputs))
 	if err != nil {
 		return nil, "", err
 	}
@@ -879,7 +879,7 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 	input := item.Inputs[0]
 	projectDocs := projectPromptDocs(item.RepoMetadata)
 	templateName := string(item.NodeType)
-	digest, err := InputDigest(item.NodeType, "", templateName, "", input.Docstring, context, projectDocs)
+	digest, err := InputDigest(item.NodeType, "", templateName, "", input.Docstring, context, projectDocs, containerVersionContext(input))
 	if err != nil {
 		return nil, "", err
 	}
@@ -892,7 +892,7 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 		return s.copyForwardContainer(ctx, req, item, input.ID, tasks, digest, summaryContextIDs, progress, previousSnapshot, time.Now().UTC())
 	}
 
-	prompt := buildContainerPrompt(item.NodeType, input.ID, input.Docstring, s.schemaText, childContext, dependencyContext, item.RepoMetadata)
+	prompt := buildContainerPrompt(item.NodeType, input.ID, input.Docstring, s.schemaText, containerVersionContext(input), childContext, dependencyContext, item.RepoMetadata)
 	payload, summaryEmbedding, docstringEmbedding, err := s.summarizeContainer(ctx, req, prompt, input.Docstring, item.NodeType, input.ID, budget)
 	if err != nil {
 		if isStructuredSummaryFailure(err) {
@@ -1047,16 +1047,17 @@ func (s *Service) degradeContainer(ctx context.Context, req Request, item *workI
 }
 
 // buildBlockPrompt renders the block template using current context.
-func (s *Service) buildBlockPrompt(item *workItem, content string, docstring string, context map[string]string, externalDocs map[string]string) (string, error) {
+func (s *Service) buildBlockPrompt(item *workItem, content string, docstring string, versionContext map[string]string, context map[string]string, externalDocs map[string]string) (string, error) {
 	data := prompts.PromptData{
-		ID:            strings.Join(item.BlockIDs, ", "),
-		BlockKind:     blockKindLabel(item.BlockKind, item.Inputs),
-		Content:       content,
-		Docstring:     docstring,
-		Context:       sortedPromptContext(context),
-		ExternalDocs:  sortedPromptContext(externalDocs),
-		Identifiers:   blockIdentifierHints(item.BlockIDs),
-		SummarySchema: s.schemaText,
+		ID:             strings.Join(item.BlockIDs, ", "),
+		BlockKind:      blockKindLabel(item.BlockKind, item.Inputs),
+		Content:        content,
+		Docstring:      docstring,
+		VersionContext: sortedPromptContext(versionContext),
+		Context:        sortedPromptContext(context),
+		ExternalDocs:   sortedPromptContext(externalDocs),
+		Identifiers:    blockIdentifierHints(item.BlockIDs),
+		SummarySchema:  s.schemaText,
 	}
 	return s.templates.RenderBlockPrompt(string(item.BlockKind), data)
 }
@@ -1081,6 +1082,7 @@ func (s *Service) buildBlockPromptWithBudget(ctx context.Context, req Request, i
 	if err != nil {
 		return promptBudgetResult{}, err
 	}
+	versionContext := blockVersionContext(item.Inputs)
 	stages := []struct {
 		includeStdlibDocs     bool
 		includeThirdPartyDocs bool
@@ -1092,7 +1094,7 @@ func (s *Service) buildBlockPromptWithBudget(ctx context.Context, req Request, i
 	}
 	for index, stage := range stages {
 		externalDocs := buildPromptExternalDocs(externalDocstrings, deps, stage.includeStdlibDocs, stage.includeThirdPartyDocs)
-		prompt, err := s.buildBlockPrompt(item, content, docstring, context, externalDocs)
+		prompt, err := s.buildBlockPrompt(item, content, docstring, versionContext, context, externalDocs)
 		if err != nil {
 			return promptBudgetResult{}, err
 		}
@@ -1117,7 +1119,7 @@ func (s *Service) buildBlockPromptWithBudget(ctx context.Context, req Request, i
 		}
 	}
 	externalDocs := buildPromptExternalDocs(externalDocstrings, deps, false, false)
-	prompt, err := s.buildBlockPrompt(item, content, docstring, context, externalDocs)
+	prompt, err := s.buildBlockPrompt(item, content, docstring, versionContext, context, externalDocs)
 	if err != nil {
 		return promptBudgetResult{}, err
 	}
@@ -1771,6 +1773,53 @@ func buildContextMap(contextIDs []string, completed, external map[string]string)
 	return context
 }
 
+// blockVersionContext collects stable version-sensitive prompt inputs for one block work item.
+func blockVersionContext(inputs []core.EnrichmentInput) map[string]string {
+	if len(inputs) == 0 {
+		return nil
+	}
+	values := make(map[string]string)
+	for _, input := range inputs {
+		setVersionContextValue(values, "go_version", input.GoVersion)
+		for dep, version := range input.DepsThirdPartyVersions {
+			setVersionContextValue(values, "third_party:"+strings.TrimSpace(dep), version)
+		}
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	return values
+}
+
+// containerVersionContext collects stable version-sensitive prompt inputs for one package or project.
+func containerVersionContext(input core.EnrichmentInput) map[string]string {
+	values := make(map[string]string)
+	setVersionContextValue(values, "go_version", input.GoVersion)
+	for dep, version := range input.DepsPackageVersions {
+		setVersionContextValue(values, "package:"+strings.TrimSpace(dep), version)
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	return values
+}
+
+// setVersionContextValue records one trimmed version-context entry when present.
+func setVersionContextValue(values map[string]string, key, value string) {
+	if values == nil {
+		return
+	}
+	key = strings.TrimSpace(key)
+	value = strings.TrimSpace(value)
+	if key == "" || value == "" {
+		return
+	}
+	if _, exists := values[key]; exists {
+		return
+	}
+	values[key] = value
+}
+
 // unprocessedWorkItems returns work items that were never processed by the scheduler.
 func unprocessedWorkItems(workItems map[string]*workItem, processed map[string]struct{}) []*workItem {
 	if len(workItems) == 0 {
@@ -1894,83 +1943,67 @@ func groupDocstrings(inputs []core.EnrichmentInput) string {
 }
 
 // buildContainerPrompt renders a package or project prompt.
-func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, docstring string, schemaText string, childContext map[string]string, dependencyContext map[string]string, metadata *core.ArtifactMetadata) string {
+func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, docstring string, schemaText string, versionContext map[string]string, childContext map[string]string, dependencyContext map[string]string, metadata *core.ArtifactMetadata) string {
 	if nodeType == core.EnrichmentNodeProject {
-		return buildProjectPrompt(id, docstring, schemaText, childContext, metadata)
+		return buildProjectPrompt(id, docstring, schemaText, versionContext, childContext, metadata)
 	}
-	return buildPackagePrompt(id, docstring, schemaText, childContext, dependencyContext)
+	return buildPackagePrompt(id, docstring, schemaText, versionContext, childContext, dependencyContext)
 }
 
 // buildPackagePrompt renders a package summary prompt.
-func buildPackagePrompt(id string, docstring string, schemaText string, childContext map[string]string, dependencyContext map[string]string) string {
+func buildPackagePrompt(id string, docstring string, schemaText string, versionContext map[string]string, childContext map[string]string, dependencyContext map[string]string) string {
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "You are summarizing a %s.\n", core.EnrichmentNodePackage)
 	fmt.Fprintf(&builder, "ID: %s\n\n", id)
-	fmt.Fprintf(&builder, "Docstring:\n")
+	fmt.Fprintf(&builder, "Focus:\n- Explain what this package does, why it exists, and how it fits into the module.\n- Treat the package docstring, version context, child summaries, and dependency summaries as supporting context only.\n- Prefer behavior, responsibilities, and boundaries over repeating identifiers.\n\n")
+	fmt.Fprintf(&builder, "Docstring (supporting context only):\n")
 	if strings.TrimSpace(docstring) == "" {
 		fmt.Fprintf(&builder, "(none)\n\n")
 	} else {
 		fmt.Fprintf(&builder, "%s\n\n", strings.TrimSpace(docstring))
 	}
-	fmt.Fprintf(&builder, "Child summaries:\n")
-	if len(childContext) == 0 {
-		fmt.Fprintf(&builder, "(none)\n")
-	} else {
-		items := sortedPromptContext(childContext)
-		for _, item := range items {
-			fmt.Fprintf(&builder, "- %s: %s\n", item.ID, item.Summary)
-		}
-	}
-	fmt.Fprintf(&builder, "\nDirect package dependency summaries:\n")
-	if len(dependencyContext) == 0 {
-		fmt.Fprintf(&builder, "(none)\n")
-	} else {
-		items := sortedPromptContext(dependencyContext)
-		for _, item := range items {
-			fmt.Fprintf(&builder, "- %s: %s\n", item.ID, item.Summary)
-		}
-	}
+	writePromptContextSection(&builder, "Version context", versionContext)
+	fmt.Fprintf(&builder, "\n")
+	writePromptContextSection(&builder, "Child summaries", childContext)
+	fmt.Fprintf(&builder, "\n")
+	writePromptContextSection(&builder, "Direct package dependency summaries", dependencyContext)
 	appendSummaryFormat(&builder, schemaText)
 	return strings.TrimSpace(builder.String())
 }
 
 // buildProjectPrompt renders a project summary prompt using repo-level context plus child package summaries.
-func buildProjectPrompt(id string, docstring string, schemaText string, childContext map[string]string, metadata *core.ArtifactMetadata) string {
+func buildProjectPrompt(id string, docstring string, schemaText string, versionContext map[string]string, childContext map[string]string, metadata *core.ArtifactMetadata) string {
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "You are summarizing a %s.\n", core.EnrichmentNodeProject)
 	fmt.Fprintf(&builder, "ID: %s\n\n", id)
-	fmt.Fprintf(&builder, "Project docstring (supporting context only; prefer repo docs and child package summaries when they disagree):\n")
+	fmt.Fprintf(&builder, "Focus:\n- Explain what this project does, why it exists, and how it fits into the repository.\n- Treat the project docstring, version context, repo metadata, repo docs, and child package summaries as supporting context only.\n- Prefer repository docs and child package summaries when they disagree with the docstring.\n\n")
+	fmt.Fprintf(&builder, "Project docstring (supporting context only):\n")
 	if strings.TrimSpace(docstring) == "" {
 		fmt.Fprintf(&builder, "(none)\n\n")
 	} else {
 		fmt.Fprintf(&builder, "%s\n\n", strings.TrimSpace(docstring))
 	}
+	writePromptContextSection(&builder, "Version context", versionContext)
+	fmt.Fprintf(&builder, "\n")
 	fmt.Fprintf(&builder, "Repo metadata:\n")
 	writeProjectMetadataContext(&builder, metadata)
 	fmt.Fprintf(&builder, "\nRepo docs:\n")
 	writeProjectDocContext(&builder, metadata)
-	fmt.Fprintf(&builder, "\nChild package summaries:\n")
-	if len(childContext) == 0 {
-		fmt.Fprintf(&builder, "(none)\n")
-	} else {
-		items := sortedPromptContext(childContext)
-		for _, item := range items {
-			fmt.Fprintf(&builder, "- %s: %s\n", item.ID, item.Summary)
-		}
-	}
+	fmt.Fprintf(&builder, "\n")
+	writePromptContextSection(&builder, "Child package summaries", childContext)
 	appendSummaryFormat(&builder, schemaText)
 	return strings.TrimSpace(builder.String())
 }
 
 // appendSummaryFormat writes the shared summary output rules and examples.
 func appendSummaryFormat(builder *strings.Builder, schemaText string) {
-	fmt.Fprintf(builder, "\nSummary requirements:\n- Mention at least one identifier from the ID or the supplied summaries/metadata context.\n- Use exact identifier spelling from the supplied context.\n- Do not describe the schema.\n\n")
+	fmt.Fprintf(builder, "\nSummary requirements:\n- Describe the node's behavior, intent, and system role.\n- Mention at least one identifier only when it improves clarity.\n- Use exact identifier spelling from the supplied context.\n- Do not describe the schema.\n\n")
 	fmt.Fprintf(builder, "Output rules:\n- Return ONLY a valid JSON object that matches this schema.\n- Do not include any other text or the schema itself.\n- Use ONLY these enum values:\n  - docstring_accuracy: accurate, partially_accurate, inaccurate, not_applicable\n  - docstring_completeness: complete, partial, missing, not_applicable\n  - important_comments[].type: todo, fixme, deprecated, warning, note, other\n- Do NOT include line/col fields in important_comments.\n- docstring_accuracy/docstring_completeness must evaluate the docstring against the supplied summaries and repo context; do not infer from identifier names.\n- Only use not_applicable for docstring fields when the docstring is empty.\n- important_comments must quote TODO/FIXME/DEPRECATED/WARNING/NOTE text that appears verbatim in the Docstring. Do not invent or paraphrase comments.\n- If there are no important comments, return an empty array.\n\n")
 	fmt.Fprintf(builder, "Examples (valid JSON):\n{\n  \"summary\": \"Explains what the code does in 1-2 sentences.\",\n  \"docstring_accuracy\": \"not_applicable\",\n  \"docstring_completeness\": \"not_applicable\",\n  \"important_comments\": []\n}\n{\n  \"summary\": \"Summarizes the behavior and mentions an identifier.\",\n  \"docstring_accuracy\": \"accurate\",\n  \"docstring_completeness\": \"partial\",\n  \"important_comments\": [\n    {\"type\": \"todo\", \"text\": \"Add retry handling\"}\n  ]\n}\n\n")
 	fmt.Fprintf(builder, "Schema:\n%s", schemaText)
 }
 
-// projectPromptDocs returns repo-doc strings that should invalidate copy-forward when they change.
+// projectPromptDocs returns repo-doc strings that should invalidate enrichment reuse when they change.
 func projectPromptDocs(metadata *core.ArtifactMetadata) map[string]string {
 	if metadata == nil {
 		return nil
@@ -2053,6 +2086,19 @@ func writeProjectDocContext(builder *strings.Builder, metadata *core.ArtifactMet
 	}
 	if !wrote {
 		fmt.Fprintf(builder, "(none)\n")
+	}
+}
+
+// writePromptContextSection renders a stable prompt section for version or summary context entries.
+func writePromptContextSection(builder *strings.Builder, title string, values map[string]string) {
+	fmt.Fprintf(builder, "%s:\n", title)
+	if len(values) == 0 {
+		fmt.Fprintf(builder, "(none)\n")
+		return
+	}
+	items := sortedPromptContext(values)
+	for _, item := range items {
+		fmt.Fprintf(builder, "- %s: %s\n", item.ID, item.Summary)
 	}
 }
 

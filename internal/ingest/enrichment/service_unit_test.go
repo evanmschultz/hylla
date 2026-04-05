@@ -383,40 +383,50 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 	storage := &stubStorage{
 		blockInputs: map[string]core.EnrichmentInput{
 			"example.com/mod/pkg/Child": {
-				ID:        "example.com/mod/pkg/Child",
-				NodeType:  core.EnrichmentNodeBlock,
-				BlockKind: core.BlockKindFunc,
-				Content:   "func Child() {}",
-				Docstring: "Child doc.",
+				ID:                     "example.com/mod/pkg/Child",
+				NodeType:               core.EnrichmentNodeBlock,
+				BlockKind:              core.BlockKindFunc,
+				Content:                "func Child() {}",
+				Docstring:              "Child doc.",
+				GoVersion:              "go1.26.0",
+				DepsThirdPartyVersions: map[string]string{"github.com/acme/widget": "v1.2.3"},
 			},
 			"example.com/mod/dep/Helper": {
-				ID:        "example.com/mod/dep/Helper",
-				NodeType:  core.EnrichmentNodeBlock,
-				BlockKind: core.BlockKindFunc,
-				Content:   "func Helper() {}",
-				Docstring: "Helper doc.",
+				ID:                     "example.com/mod/dep/Helper",
+				NodeType:               core.EnrichmentNodeBlock,
+				BlockKind:              core.BlockKindFunc,
+				Content:                "func Helper() {}",
+				Docstring:              "Helper doc.",
+				GoVersion:              "go1.26.0",
+				DepsThirdPartyVersions: map[string]string{"github.com/acme/widget": "v1.2.3"},
 			},
 		},
 		packageInputs: map[string]core.EnrichmentInput{
 			"example.com/mod/pkg": {
-				ID:          "example.com/mod/pkg",
-				NodeType:    core.EnrichmentNodePackage,
-				Docstring:   "Package pkg doc.",
-				ChildIDs:    []string{"example.com/mod/pkg/Child"},
-				DepsPackage: []string{"example.com/mod/dep"},
+				ID:                  "example.com/mod/pkg",
+				NodeType:            core.EnrichmentNodePackage,
+				Docstring:           "Package pkg doc.",
+				GoVersion:           "go1.26.0",
+				ChildIDs:            []string{"example.com/mod/pkg/Child"},
+				DepsPackage:         []string{"example.com/mod/dep"},
+				DepsPackageVersions: map[string]string{"example.com/mod/dep": "v0.9.0"},
 			},
 			"example.com/mod/dep": {
-				ID:        "example.com/mod/dep",
-				NodeType:  core.EnrichmentNodePackage,
-				Docstring: "Package dep doc.",
-				ChildIDs:  []string{"example.com/mod/dep/Helper"},
+				ID:                  "example.com/mod/dep",
+				NodeType:            core.EnrichmentNodePackage,
+				Docstring:           "Package dep doc.",
+				GoVersion:           "go1.26.0",
+				ChildIDs:            []string{"example.com/mod/dep/Helper"},
+				DepsPackageVersions: map[string]string{"example.com/mod/dep": "v0.9.0"},
 			},
 		},
 		projectInputs: map[string]core.EnrichmentInput{
 			"project:example.com/mod": {
-				ID:       "project:example.com/mod",
-				NodeType: core.EnrichmentNodeProject,
-				ChildIDs: []string{"example.com/mod/pkg", "example.com/mod/dep"},
+				ID:                  "project:example.com/mod",
+				NodeType:            core.EnrichmentNodeProject,
+				GoVersion:           "go1.26.0",
+				ChildIDs:            []string{"example.com/mod/pkg", "example.com/mod/dep"},
+				DepsPackageVersions: map[string]string{"example.com/mod/pkg": "v0.9.0", "example.com/mod/dep": "v0.9.0"},
 			},
 		},
 		artifactMetadata: core.ArtifactMetadata{
@@ -477,7 +487,11 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 
 	var packagePrompt string
 	var projectPrompt string
+	var blockPrompt string
 	for _, summaryReq := range enricher.summaryRequests {
+		if strings.Contains(summaryReq.Prompt, "ID: example.com/mod/pkg/Child") {
+			blockPrompt = summaryReq.Prompt
+		}
 		if strings.Contains(summaryReq.Prompt, "ID: example.com/mod/pkg") {
 			packagePrompt = summaryReq.Prompt
 		}
@@ -486,6 +500,10 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 		}
 	}
 	if !containsAll(packagePrompt, []string{
+		"Focus:",
+		"Version context:",
+		"go_version: go1.26.0",
+		"package:example.com/mod/dep: v0.9.0",
 		"Child summaries:",
 		"- example.com/mod/pkg/Child: summary",
 		"Direct package dependency summaries:",
@@ -494,6 +512,10 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 		t.Fatalf("package prompt missing child/dependency context:\n%s", packagePrompt)
 	}
 	if !containsAll(projectPrompt, []string{
+		"Focus:",
+		"Version context:",
+		"go_version: go1.26.0",
+		"package:example.com/mod/pkg: v0.9.0",
 		"Repo metadata:",
 		"artifact_ref: example.com/mod@main",
 		"latest_tag: v1.2.3",
@@ -506,6 +528,16 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 		"- example.com/mod/pkg: summary",
 	}) {
 		t.Fatalf("project prompt missing repo/doc context:\n%s", projectPrompt)
+	}
+	if !containsAll(blockPrompt, []string{
+		"Focus:",
+		"Source:",
+		"Docstring (supporting context only):",
+		"Version context:",
+		"go_version: go1.26.0",
+		"third_party:github.com/acme/widget: v1.2.3",
+	}) {
+		t.Fatalf("block prompt missing version/docstring context:\n%s", blockPrompt)
 	}
 }
 

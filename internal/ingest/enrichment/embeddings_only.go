@@ -381,7 +381,7 @@ func (s *Service) buildEmbeddingsOnlyUpdate(ctx context.Context, req Request, in
 
 // embeddingsOnlyInputDigest computes the digest used to detect unchanged embedding inputs.
 func embeddingsOnlyInputDigest(input core.EnrichmentInput) (string, error) {
-	return poststructural.InputDigest(input.NodeType, input.BlockKind, embeddingsOnlyDigestTemplate, strings.TrimSpace(input.Content), strings.TrimSpace(input.Docstring), nil, nil)
+	return poststructural.InputDigest(input.NodeType, input.BlockKind, embeddingsOnlyDigestTemplate, strings.TrimSpace(input.Content), strings.TrimSpace(input.Docstring), nil, nil, nil)
 }
 
 // unchangedForEmbeddingsOnly reports whether the embeddable text is unchanged between snapshots.

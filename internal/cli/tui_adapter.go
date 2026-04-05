@@ -6123,6 +6123,7 @@ func (s *tuiService) NodeFull(ctx context.Context, req tui.NodeFullRequest) (tui
 		"artifact_ref":    strings.TrimSpace(req.Scope.ArtifactRef),
 		"branch":          strings.TrimSpace(req.Scope.Branch),
 		"node_id":         strings.TrimSpace(req.NodeID),
+		"detail_mode":     strings.TrimSpace(req.DetailMode),
 		"traversal_scope": strings.TrimSpace(req.TraversalScope),
 		"limit":           limit,
 		"snapshot":        req.Snapshot,
@@ -6131,8 +6132,9 @@ func (s *tuiService) NodeFull(ctx context.Context, req tui.NodeFullRequest) (tui
 		return tui.NodeFullResponse{}, s.wrapExplorerError("node full", callErr, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID)
 	}
 	var payload struct {
-		GraphRef string          `json:"graph_ref"`
-		Response json.RawMessage `json:"response"`
+		GraphRef   string          `json:"graph_ref"`
+		DetailMode string          `json:"detail_mode"`
+		Response   json.RawMessage `json:"response"`
 	}
 	if err := decodeExplorerToolResult(callResult, &payload); err != nil {
 		return tui.NodeFullResponse{}, s.wrapExplorerError("node full", err, "graph_ref", graphRef, "artifact_ref", req.Scope.ArtifactRef, "branch", req.Scope.Branch, "node_id", req.NodeID)
@@ -6142,6 +6144,7 @@ func (s *tuiService) NodeFull(ctx context.Context, req tui.NodeFullRequest) (tui
 		ArtifactRef:    strings.TrimSpace(req.Scope.ArtifactRef),
 		Branch:         strings.TrimSpace(req.Scope.Branch),
 		NodeID:         strings.TrimSpace(req.NodeID),
+		DetailMode:     strings.TrimSpace(payload.DetailMode),
 		TraversalScope: strings.TrimSpace(req.TraversalScope),
 		Limit:          limit,
 		Snapshot:       req.Snapshot,

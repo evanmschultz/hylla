@@ -1,4 +1,4 @@
-// Package poststructural centralizes task and copy-forward helpers shared by post-structural ingest modes.
+// Package poststructural centralizes task and prior-enrichment reuse helpers shared by post-structural ingest modes.
 package poststructural
 
 import (
@@ -19,6 +19,7 @@ type digestPayload struct {
 	Docstring string       `json:"docstring"`
 	Context   []digestItem `json:"context"`
 	External  []digestItem `json:"external_docs"`
+	Version   []digestItem `json:"version_context"`
 }
 
 // digestItem captures a context ID and its text.
@@ -27,8 +28,8 @@ type digestItem struct {
 	Text string `json:"text"`
 }
 
-// InputDigest computes a stable digest for post-structural inputs.
-func InputDigest(nodeType core.EnrichmentNodeType, kind core.BlockKind, templateName string, content string, docstring string, context map[string]string, externalDocs map[string]string) (string, error) {
+// InputDigest computes a stable digest for post-structural inputs and prior-enrichment reuse checks.
+func InputDigest(nodeType core.EnrichmentNodeType, kind core.BlockKind, templateName string, content string, docstring string, context map[string]string, externalDocs map[string]string, versionContext map[string]string) (string, error) {
 	payload := digestPayload{
 		NodeType:  string(nodeType),
 		BlockKind: string(kind),
@@ -37,6 +38,7 @@ func InputDigest(nodeType core.EnrichmentNodeType, kind core.BlockKind, template
 		Docstring: docstring,
 		Context:   mapToDigestItems(context),
 		External:  mapToDigestItems(externalDocs),
+		Version:   mapToDigestItems(versionContext),
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

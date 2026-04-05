@@ -83,6 +83,9 @@ func TestAssignDependencyMetadata(t *testing.T) {
 	assertSliceContains(t, block1.DepsProject, block2.ID)
 	assertSliceContains(t, block1.DepsStdlib, "fmt")
 	assertSliceContains(t, block1.DepsThirdParty, "github.com/other/x")
+	if block1.GoVersion != "1.25.0" {
+		t.Fatalf("expected block Go version to copy from package context, got %q", block1.GoVersion)
+	}
 	assertRelationContains(t, block1.DependencyRelationsProject, block2.ID, core.RelationCalls)
 	assertRelationContains(t, block1.DependencyRelationsThirdParty, "github.com/other/x", core.RelationUsesType)
 	assertRelationContains(t, block1.DependencyRelationsStdlib, "fmt", core.RelationCalls)

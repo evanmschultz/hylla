@@ -55,6 +55,10 @@ type searchArgs struct {
 	ArtifactRef    string    `json:"artifact_ref"`    // ArtifactRef scopes the search.
 	Branch         string    `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
 	Query          string    `json:"query"`           // Query holds keyword terms.
+	VisibilityMode string    `json:"visibility_mode"` // VisibilityMode controls public vs private search results.
+	TestMode       string    `json:"test_mode"`       // TestMode controls whether test nodes are included.
+	InternalMode   string    `json:"internal_mode"`   // InternalMode controls internal-package visibility.
+	IDSearchMode   string    `json:"id_search_mode"`  // IDSearchMode controls tail-symbol vs exact-id matching.
 	Fields         []string  `json:"fields"`          // Fields selects predicates to search.
 	Field          string    `json:"field"`           // Field selects the embedding predicate.
 	QueryText      string    `json:"query_text"`      // QueryText is optional text to embed.
@@ -67,13 +71,17 @@ type searchArgs struct {
 
 // keywordSearchArgs describes arguments for keyword search helper.
 type keywordSearchArgs struct {
-	GraphRef    string   `json:"graph_ref"`    // GraphRef selects a graph registry entry.
-	ArtifactRef string   `json:"artifact_ref"` // ArtifactRef scopes the search.
-	Branch      string   `json:"branch"`       // Branch overrides the artifact_ref branch when provided.
-	Query       string   `json:"query"`        // Query holds keyword terms.
-	NodeType    string   `json:"node_type"`    // NodeType filters code blocks/packages/projects.
-	Fields      []string `json:"fields"`       // Fields selects predicates to search.
-	Limit       int      `json:"limit"`        // Limit caps returned nodes per type.
+	GraphRef       string   `json:"graph_ref"`       // GraphRef selects a graph registry entry.
+	ArtifactRef    string   `json:"artifact_ref"`    // ArtifactRef scopes the search.
+	Branch         string   `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
+	Query          string   `json:"query"`           // Query holds keyword terms.
+	VisibilityMode string   `json:"visibility_mode"` // VisibilityMode controls public vs private search results.
+	TestMode       string   `json:"test_mode"`       // TestMode controls whether test nodes are included.
+	InternalMode   string   `json:"internal_mode"`   // InternalMode controls internal-package visibility.
+	IDSearchMode   string   `json:"id_search_mode"`  // IDSearchMode controls tail-symbol vs exact-id matching.
+	NodeType       string   `json:"node_type"`       // NodeType filters code blocks/packages/projects.
+	Fields         []string `json:"fields"`          // Fields selects predicates to search.
+	Limit          int      `json:"limit"`           // Limit caps returned nodes per type.
 }
 
 // vectorSearchArgs describes arguments for vector search helper.
@@ -81,6 +89,9 @@ type vectorSearchArgs struct {
 	GraphRef       string    `json:"graph_ref"`       // GraphRef selects a graph registry entry.
 	ArtifactRef    string    `json:"artifact_ref"`    // ArtifactRef scopes the search.
 	Branch         string    `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
+	VisibilityMode string    `json:"visibility_mode"` // VisibilityMode controls public vs private search results.
+	TestMode       string    `json:"test_mode"`       // TestMode controls whether test nodes are included.
+	InternalMode   string    `json:"internal_mode"`   // InternalMode controls internal-package visibility.
 	Field          string    `json:"field"`           // Field selects the embedding predicate.
 	NodeType       string    `json:"node_type"`       // NodeType filters code blocks/packages/projects.
 	QueryText      string    `json:"query_text"`      // QueryText is optional text to embed.
@@ -122,6 +133,7 @@ type nodeFullArgs struct {
 	ArtifactRef    string `json:"artifact_ref"`    // ArtifactRef scopes the root node lookup.
 	Branch         string `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
 	NodeID         string `json:"node_id"`         // NodeID is the stable node identifier.
+	DetailMode     string `json:"detail_mode"`     // DetailMode controls raw vs normal node detail rendering.
 	TraversalScope string `json:"traversal_scope"` // TraversalScope selects artifact|source|global reverse-edge expansion.
 	Limit          int    `json:"limit"`           // Limit caps reverse edge expansion.
 	Snapshot       int64  `json:"snapshot"`        // Snapshot pins expansion to one historical ingest snapshot.

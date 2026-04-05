@@ -1,12 +1,26 @@
 You are summarizing a Go {{.BlockKind}}.
 ID: {{.ID}}
 
+Focus:
+- Explain what this code does, why it exists, and how it behaves.
+- Treat Source as the primary truth.
+- Use Docstring, Version context, Internal context, and External docstrings as supporting context only.
+- Prefer behavior, intent, invariants, and system role over repeating identifiers.
+
 Source:
 {{.Content}}
 
-Docstring:
+Docstring (supporting context only):
 {{- if .Docstring}}
 {{.Docstring}}
+{{- else}}
+(none)
+{{- end}}
+
+Version context:
+{{- if .VersionContext}}
+{{range .VersionContext}}- {{.ID}}: {{.Summary}}
+{{end}}
 {{- else}}
 (none)
 {{- end}}
@@ -36,8 +50,9 @@ Identifiers:
 {{- end}}
 
 Summary requirements:
-- Mention at least one identifier from the list above.
-- Use exact identifier spelling from the list above.
+- Summarize the behavior, intent, and system role of this code.
+- Mention at least one identifier only when it improves clarity.
+- Use exact identifier spelling from the supplied context.
 - Do not describe the schema.
 
 Output rules:

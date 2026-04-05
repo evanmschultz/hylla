@@ -13,6 +13,9 @@ func TestTemplateStore_Render(t *testing.T) {
 		ID:        "example.Func",
 		BlockKind: "func",
 		Content:   "func Example() {}",
+		VersionContext: []PromptContext{
+			{ID: "go_version", Summary: "go1.26.0"},
+		},
 		Context: []PromptContext{
 			{ID: "dep.A", Summary: "does a thing"},
 		},
@@ -26,5 +29,8 @@ func TestTemplateStore_Render(t *testing.T) {
 	}
 	if prompt == "" {
 		t.Fatalf("expected prompt output")
+	}
+	if !containsAll(prompt, []string{"Focus:", "Version context:", "go_version: go1.26.0"}) {
+		t.Fatalf("expected prompt to include focus and version context")
 	}
 }

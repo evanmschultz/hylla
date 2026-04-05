@@ -1,7 +1,11 @@
 // Package core holds language-agnostic domain types shared across services.
 package core
 
-import "fmt"
+import (
+	"fmt"
+	"path"
+	"strings"
+)
 
 // SourceKind identifies the type of source container for ingested code.
 type SourceKind string
@@ -109,6 +113,24 @@ func (r ArtifactRef) String() string {
 		return r.ArtifactID
 	}
 	return fmt.Sprintf("%s@%s", r.ArtifactID, r.Branch)
+}
+
+// TailSymbolForID derives the searchable tail symbol for one stable node ID.
+func TailSymbolForID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	id = strings.TrimPrefix(id, "project:")
+	id = strings.TrimSpace(strings.Trim(id, "/"))
+	if id == "" {
+		return ""
+	}
+	tail := strings.TrimSpace(path.Base(id))
+	if tail == "" || tail == "." || tail == "/" {
+		return id
+	}
+	return tail
 }
 
 // VersionInterval captures the closed interval for versioned nodes.
@@ -258,6 +280,7 @@ type Project struct {
 	CommitMembership        []string        // CommitMembership records the commits that still match this live row.
 	RunID                   string
 	ContainsIDs             []string // ContainsIDs lists stable child IDs owned by this project's contains edges.
+	TailSymbol              string
 	GoVersion               string
 	Docstring               string // Docstring is the package-style comment for the project when available.
 }
@@ -289,6 +312,8 @@ type Package struct {
 	CommitMembership        []string        // CommitMembership records the commits that still match this live row.
 	RunID                   string
 	Build                   BuildLabels
+	TailSymbol              string
+	GoVersion               string
 	Internal                bool
 	IsTest                  bool
 	ModulePath              string
@@ -324,6 +349,8 @@ type Block struct {
 	CommitTimestampEnd            int64           // CommitTimestampEnd closes one row's commit-time interval when the row stops being current.
 	CommitMembership              []string        // CommitMembership records the commits that still match this live row.
 	RunID                         string
+	TailSymbol                    string
+	GoVersion                     string
 	Kind                          BlockKind
 	Visibility                    Visibility
 	FilePath                      string

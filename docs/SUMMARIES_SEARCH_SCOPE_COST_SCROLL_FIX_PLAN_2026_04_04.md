@@ -1012,6 +1012,7 @@ Compatibility metadata/storage design work:
 
 These are intentionally deferred from the first implementation slice and should move into a later roadmap/plan file when this slice is done.
 
+- after the functional slice is stable, update the Docker-backed Dgraph test/runtime version from the current older v25.1.x path to the newest stable upstream Dgraph release, then run full-repo Mage verification as the final dependency/toolchain sweep for this slice
 - revisit whether trivial `const` / `var` / `type_alias` nodes should eventually skip dedicated summaries
 - revisit whether `type_alias` remains worth summarizing after extended dogfooding
 - revisit prompt-template factoring for future prompt caching so shared stable prompt prefixes maximize cacheability without changing the model behavior now

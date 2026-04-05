@@ -5,10 +5,14 @@
      │  Summary and vector search use the pinned or selected artifact when one is required.  │      
      │  Slash focuses the footer phrase input; structural browse stays on [ and ].           │      
      │                                                                                       │      
-     │  > Search mode: keyword (graph)                                                       │      
+     │  > Search mode: keyword (artifact)                                                    │      
      │    Graph scope: local                                                                 │      
      │    Node type: block                                                                   │      
-     │    Keyword summary: off                                                               │      
+     │    Visibility mode: public_only                                                       │      
+     │    Test mode: hide_tests                                                              │      
+     │    Internal mode: include_internal                                                    │      
+     │    ID search mode: tail_symbol                                                        │      
+     │    Keyword summary: on                                                                │      
      │    Keyword docstring: on                                                              │      
      │    Keyword content: on                                                                │      
      │    Vector field: summary                                                              │      

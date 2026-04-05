@@ -602,6 +602,39 @@ func TestHandleKeywordSearch(t *testing.T) {
 	}
 }
 
+// TestHandleKeywordSearch_IncludeTestsWidensVisibilityMetadata verifies keyword search reports the effective widened visibility mode.
+func TestHandleKeywordSearch_IncludeTestsWidensVisibilityMetadata(t *testing.T) {
+	t.Parallel()
+	storage := &stubStorage{queryResponse: []byte(`{"data":{"results":[]}}`)}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"query":           "logger",
+				"fields":          []string{"content"},
+				"node_type":       "block",
+				"test_mode":       searchTestModeIncludeTests,
+				"visibility_mode": searchVisibilityModePublicOnly,
+			},
+		},
+	}
+	result, err := server.handleKeywordSearch(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleKeywordSearch: %v", err)
+	}
+	if strings.Contains(storage.lastQuery, `eq(visibility, "public")`) {
+		t.Fatalf("expected widened keyword query to drop public-only visibility filter, got %s", storage.lastQuery)
+	}
+	var response searchEnvelope
+	decodeToolJSON(t, result, &response)
+	if response.Search.VisibilityMode != searchVisibilityModeIncludePrivate {
+		t.Fatalf("expected effective visibility mode %q, got %q", searchVisibilityModeIncludePrivate, response.Search.VisibilityMode)
+	}
+	if response.Search.TestMode != searchTestModeIncludeTests {
+		t.Fatalf("expected test mode %q, got %q", searchTestModeIncludeTests, response.Search.TestMode)
+	}
+}
+
 // TestHandleVectorSearch verifies vector search queries run.
 func TestHandleVectorSearch(t *testing.T) {
 	t.Parallel()
@@ -632,6 +665,44 @@ func TestHandleVectorSearch(t *testing.T) {
 	decodeToolJSON(t, result, &response)
 	if response["graph_ref"] != "local" {
 		t.Fatalf("expected graph_ref to be local")
+	}
+}
+
+// TestHandleVectorSearch_IncludeTestsWidensVisibilityMetadata verifies vector search reports the effective widened visibility mode.
+func TestHandleVectorSearch_IncludeTestsWidensVisibilityMetadata(t *testing.T) {
+	t.Parallel()
+	storage := &stubStorage{
+		queryResponse:      []byte(`{"data":{"results":[]}}`),
+		loadRepoMetadata:   core.ArtifactMetadata{ArtifactRef: core.ArtifactRef{ArtifactID: "repo", Branch: "main"}, EmbeddingMode: core.EmbeddingModeContentDocstring},
+		loadRepoMetadataOK: true,
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"artifact_ref":    "repo@main",
+				"field":           "content",
+				"vector":          []float32{0.1, 0.2},
+				"limit":           1,
+				"test_mode":       searchTestModeIncludeTests,
+				"visibility_mode": searchVisibilityModePublicOnly,
+			},
+		},
+	}
+	result, err := server.handleVectorSearch(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleVectorSearch: %v", err)
+	}
+	if strings.Contains(storage.lastQuery, `eq(visibility, "public")`) {
+		t.Fatalf("expected widened vector query to drop public-only visibility filter, got %s", storage.lastQuery)
+	}
+	var response searchEnvelope
+	decodeToolJSON(t, result, &response)
+	if response.Search.VisibilityMode != searchVisibilityModeIncludePrivate {
+		t.Fatalf("expected effective visibility mode %q, got %q", searchVisibilityModeIncludePrivate, response.Search.VisibilityMode)
+	}
+	if response.Search.TestMode != searchTestModeIncludeTests {
+		t.Fatalf("expected test mode %q, got %q", searchTestModeIncludeTests, response.Search.TestMode)
 	}
 }
 
@@ -979,6 +1050,46 @@ func TestHandleNodeFull(t *testing.T) {
 	}
 	if _, ok := root["callers"]; !ok {
 		t.Fatalf("expected logical callers in node payload, got %#v", root)
+	}
+}
+
+// TestRedactNodeFullResponse_ReplacesEmbeddingsWithPresenceMetadata verifies normal detail mode keeps embedding state without exposing raw vectors.
+func TestRedactNodeFullResponse_ReplacesEmbeddingsWithPresenceMetadata(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`{"data":{"node":[{"id":"id","summary_embedding":[1,2,3],"content_embedding":[4,5],"docstring_embedding":[]}]}}`)
+	filtered, err := redactNodeFullResponse(raw, core.ArtifactMetadata{
+		SummaryAvailable: true,
+		EmbeddingMode:    core.EmbeddingModeSummaryContentDocstring,
+	})
+	if err != nil {
+		t.Fatalf("redactNodeFullResponse: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(filtered, &payload); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	node := payload["data"].(map[string]any)["node"].([]any)[0].(map[string]any)
+	if _, ok := node["summary_embedding"]; ok {
+		t.Fatalf("expected summary_embedding to be removed, got %#v", node)
+	}
+	if node["summary_embedding_present"] != true {
+		t.Fatalf("summary_embedding_present = %#v, want true", node["summary_embedding_present"])
+	}
+	if node["summary_embedding_dimensions"] != float64(3) {
+		t.Fatalf("summary_embedding_dimensions = %#v, want 3", node["summary_embedding_dimensions"])
+	}
+	if node["content_embedding_present"] != true {
+		t.Fatalf("content_embedding_present = %#v, want true", node["content_embedding_present"])
+	}
+	if node["content_embedding_dimensions"] != float64(2) {
+		t.Fatalf("content_embedding_dimensions = %#v, want 2", node["content_embedding_dimensions"])
+	}
+	if node["docstring_embedding_present"] != false {
+		t.Fatalf("docstring_embedding_present = %#v, want false", node["docstring_embedding_present"])
+	}
+	if _, ok := node["docstring_embedding_dimensions"]; ok {
+		t.Fatalf("did not expect docstring embedding dimensions for empty vector, got %#v", node["docstring_embedding_dimensions"])
 	}
 }
 
