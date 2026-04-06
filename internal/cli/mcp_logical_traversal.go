@@ -15,13 +15,17 @@ import (
 
 // logicalTraversalNode captures the stable logical relationship fields MCP traversal needs.
 type logicalTraversalNode struct {
-	ID               string                    `json:"id"`                  // ID is the stable logical node ID.
-	ArtifactRef      string                    `json:"artifact_ref"`        // ArtifactRef identifies the artifact lineage for the node.
-	Branch           string                    `json:"branch,omitempty"`    // Branch is the git branch for the node.
-	SourceID         string                    `json:"source_id,omitempty"` // SourceID is the canonical repository/module identifier.
-	ParentID         string                    `json:"parent_id,omitempty"` // ParentID is the stable container ID when present.
-	FilePath         string                    `json:"file_path,omitempty"` // FilePath is the file containing the block when present.
-	BlockKind        string                    `json:"block_kind,omitempty"`
+	ID               string                    `json:"id"`                            // ID is the stable logical node ID.
+	ArtifactRef      string                    `json:"artifact_ref"`                  // ArtifactRef identifies the artifact lineage for the node.
+	Branch           string                    `json:"branch,omitempty"`              // Branch is the git branch for the node.
+	SourceID         string                    `json:"source_id,omitempty"`           // SourceID is the canonical repository/module identifier.
+	ParentID         string                    `json:"parent_id,omitempty"`           // ParentID is the stable container ID when present.
+	FilePath         string                    `json:"file_path,omitempty"`           // FilePath is the file containing the block when present.
+	BlockKind        string                    `json:"block_kind,omitempty"`          // BlockKind identifies the code block kind when present.
+	TailSymbol       string                    `json:"tail_symbol,omitempty"`         // TailSymbol stores the searchable tail symbol when present.
+	Visibility       string                    `json:"visibility,omitempty"`          // Visibility records identifier visibility when present.
+	Internal         bool                      `json:"internal,omitempty"`            // Internal reports whether the node lives under an internal package path.
+	IsTest           bool                      `json:"is_test,omitempty"`             // IsTest reports whether the node belongs to test-only code.
 	ContainsIDs      []string                  `json:"contains_ids,omitempty"`        // ContainsIDs lists stable child IDs owned by this node.
 	DependsOnIDs     []string                  `json:"depends_on_ids,omitempty"`      // DependsOnIDs lists stable structural dependency targets owned by this block.
 	DefinesValueOfID string                    `json:"defines_value_of_id,omitempty"` // DefinesValueOfID points at the stable definition target when present.
@@ -47,6 +51,10 @@ const logicalTraversalNodeFields = `
     parent_id
     file_path
     block_kind
+    tail_symbol
+    visibility
+    internal
+    is_test
     contains_ids
     depends_on_ids
     defines_value_of_id
@@ -514,6 +522,10 @@ func logicalNodeToMap(node logicalTraversalNode) map[string]any {
 		"parent_id":    node.ParentID,
 		"file_path":    node.FilePath,
 		"block_kind":   node.BlockKind,
+		"tail_symbol":  node.TailSymbol,
+		"visibility":   node.Visibility,
+		"internal":     node.Internal,
+		"is_test":      node.IsTest,
 	}
 }
 

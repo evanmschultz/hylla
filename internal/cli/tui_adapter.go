@@ -5780,6 +5780,10 @@ func graphNavItemToTUI(item graphNavItem) tui.GraphNavItem {
 		ParentID:    strings.TrimSpace(item.ParentID),
 		FilePath:    strings.TrimSpace(item.FilePath),
 		BlockKind:   strings.TrimSpace(item.BlockKind),
+		TailSymbol:  strings.TrimSpace(item.TailSymbol),
+		Visibility:  strings.TrimSpace(item.Visibility),
+		Internal:    item.Internal,
+		IsTest:      item.IsTest,
 	}
 }
 

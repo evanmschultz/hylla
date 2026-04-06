@@ -22,6 +22,75 @@ import (
 
 const dgraphImage = "dgraph/standalone:v25.1.0"
 
+// blockDepsTestLSP returns deterministic definition and package metadata for block dependency regressions.
+type blockDepsTestLSP struct {
+	repoDir string
+}
+
+// Definition resolves the imported package for the regression test external uses.
+func (l blockDepsTestLSP) Definition(_ context.Context, fileURI string, _ golang.Position) (golang.Definition, error) {
+	switch {
+	case strings.HasSuffix(fileURI, "main_test.go"):
+		return golang.Definition{
+			URI:               l.fileURI("testing", "testing.go"),
+			PackageImportPath: "testing",
+			Name:              "T",
+			Position:          golang.Position{Line: 1, Column: 5},
+		}, nil
+	default:
+		return golang.Definition{
+			URI:               l.fileURI("spinner", "spinner.go"),
+			PackageImportPath: "github.com/charmbracelet/bubbles/spinner",
+			Name:              "Model",
+			Position:          golang.Position{Line: 1, Column: 5},
+		}, nil
+	}
+}
+
+// PackageInfo returns package metadata for the regression test modules.
+func (l blockDepsTestLSP) PackageInfo(_ context.Context, fileURI string) (golang.PackageInfo, error) {
+	switch {
+	case strings.Contains(fileURI, "/spinner/"):
+		return golang.PackageInfo{
+			ImportPath: "github.com/charmbracelet/bubbles/spinner",
+			Name:       "spinner",
+			ModulePath: "github.com/charmbracelet/bubbles/spinner",
+		}, nil
+	case strings.Contains(fileURI, "/term/"):
+		return golang.PackageInfo{
+			ImportPath: "github.com/charmbracelet/x/term",
+			Name:       "term",
+			ModulePath: "github.com/charmbracelet/x/term",
+		}, nil
+	case strings.Contains(fileURI, "/testing/"):
+		return golang.PackageInfo{
+			ImportPath: "testing",
+			Name:       "testing",
+		}, nil
+	default:
+		return golang.PackageInfo{
+			ImportPath: "example.com/test",
+			Name:       "main",
+			ModulePath: "example.com/test",
+		}, nil
+	}
+}
+
+// References are unused in the regression test.
+func (blockDepsTestLSP) References(context.Context, string, golang.Position) ([]golang.Reference, error) {
+	return nil, nil
+}
+
+// Doc is unused in the regression test.
+func (blockDepsTestLSP) Doc(context.Context, string, golang.Position) (string, error) {
+	return "", nil
+}
+
+// fileURI renders a file:// URI rooted at the test workspace.
+func (l blockDepsTestLSP) fileURI(parts ...string) string {
+	return "file://" + filepath.Join(append([]string{l.repoDir}, parts...)...)
+}
+
 // TestService_Ingest_Smoke verifies a minimal structural ingest flow.
 func TestService_Ingest_Smoke(t *testing.T) {
 	if testing.Short() {
@@ -632,6 +701,171 @@ func Run() string {
 	}
 	if !found {
 		t.Fatalf("expected external package dependency edge, got %+v", batch.PackageDependencies)
+	}
+}
+
+// TestService_BuildBatch_BlockDependenciesStayDeclarationLocal verifies dot-imported and test-only deps stay declaration-local.
+func TestService_BuildBatch_BlockDependenciesStayDeclarationLocal(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping structural regression in short mode")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	workspaceDir := t.TempDir()
+	repoDir := filepath.Join(workspaceDir, "repo")
+	if err := os.MkdirAll(repoDir, 0o700); err != nil {
+		t.Fatalf("mkdir repo root: %v", err)
+	}
+	spinnerDir := filepath.Join(workspaceDir, "spinner")
+	if err := os.MkdirAll(spinnerDir, 0o700); err != nil {
+		t.Fatalf("mkdir spinner stub: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(spinnerDir, "go.mod"), []byte("module github.com/charmbracelet/bubbles/spinner\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write spinner go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(spinnerDir, "spinner.go"), []byte(`package spinner
+
+type Model struct{}
+
+func New() Model {
+	return Model{}
+}
+`), 0o600); err != nil {
+		t.Fatalf("write spinner source: %v", err)
+	}
+
+	termDir := filepath.Join(workspaceDir, "term")
+	if err := os.MkdirAll(termDir, 0o700); err != nil {
+		t.Fatalf("mkdir term stub: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(termDir, "go.mod"), []byte("module github.com/charmbracelet/x/term\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write term go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(termDir, "term.go"), []byte("package term\n"), 0o600); err != nil {
+		t.Fatalf("write term source: %v", err)
+	}
+
+	goMod := `module example.com/test
+
+go 1.24.0
+
+require (
+	github.com/charmbracelet/bubbles/spinner v0.0.0
+	github.com/charmbracelet/x/term v0.0.0
+)
+
+replace github.com/charmbracelet/bubbles/spinner => ./spinner
+replace github.com/charmbracelet/x/term => ./term
+`
+	goMod = strings.ReplaceAll(goMod, "=> ./spinner", "=> ../spinner")
+	goMod = strings.ReplaceAll(goMod, "=> ./term", "=> ../term")
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte(goMod), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+
+	mainPath := filepath.Join(repoDir, "main.go")
+	if err := os.WriteFile(mainPath, []byte(`package main
+
+import (
+	. "github.com/charmbracelet/bubbles/spinner"
+	_ "github.com/charmbracelet/x/term"
+)
+
+func activityFrames() Model {
+	return New()
+}
+
+func neighbor() {}
+`), 0o600); err != nil {
+		t.Fatalf("write main source: %v", err)
+	}
+
+	testPath := filepath.Join(repoDir, "main_test.go")
+	if err := os.WriteFile(testPath, []byte(`package main
+
+import "testing"
+
+func TestActivityFrames(t *testing.T) {}
+`), 0o600); err != nil {
+		t.Fatalf("write test source: %v", err)
+	}
+
+	parser := treesitter.New()
+	service := &Service{parser: parser, lsp: blockDepsTestLSP{repoDir: repoDir}}
+	batch, err := service.BuildBatch(ctx, Request{
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
+		RootDir:         repoDir,
+		FilePaths:       []string{mainPath, testPath},
+		DefinitionPaths: []string{mainPath, testPath},
+	})
+	if err != nil {
+		t.Fatalf("build batch: %v", err)
+	}
+
+	findBlock := func(id string) (core.Block, bool) {
+		for _, block := range batch.Blocks {
+			if block.ID == id {
+				return block, true
+			}
+		}
+		return core.Block{}, false
+	}
+	hasDependency := func(values []string, want string) bool {
+		for _, value := range values {
+			if value == want {
+				return true
+			}
+		}
+		return false
+	}
+	hasPackageDependency := func(to string) bool {
+		for _, edge := range batch.PackageDependencies {
+			if edge.ToID == to {
+				return true
+			}
+		}
+		return false
+	}
+
+	activityFrames, ok := findBlock("example.com/test/activityFrames")
+	if !ok {
+		t.Fatalf("missing activityFrames block in %+v", batch.Blocks)
+	}
+	if !hasDependency(activityFrames.DepsThirdParty, "github.com/charmbracelet/bubbles/spinner") {
+		t.Fatalf("expected activityFrames to keep dot-imported spinner dependency, got %+v", activityFrames.DepsThirdParty)
+	}
+	if hasDependency(activityFrames.DepsThirdParty, "github.com/charmbracelet/x/term") {
+		t.Fatalf("did not expect blank import to bleed into activityFrames deps, got %+v", activityFrames.DepsThirdParty)
+	}
+	if hasDependency(activityFrames.DepsStdlib, "testing") {
+		t.Fatalf("did not expect test-only stdlib import to bleed into activityFrames deps, got %+v", activityFrames.DepsStdlib)
+	}
+
+	neighbor, ok := findBlock("example.com/test/neighbor")
+	if !ok {
+		t.Fatalf("missing neighbor block in %+v", batch.Blocks)
+	}
+	if hasDependency(neighbor.DepsThirdParty, "github.com/charmbracelet/bubbles/spinner") ||
+		hasDependency(neighbor.DepsThirdParty, "github.com/charmbracelet/x/term") ||
+		hasDependency(neighbor.DepsStdlib, "testing") {
+		t.Fatalf("did not expect neighbor to inherit sibling imports, got third-party=%+v stdlib=%+v", neighbor.DepsThirdParty, neighbor.DepsStdlib)
+	}
+
+	testBlock, ok := findBlock("example.com/test/TestActivityFrames")
+	if !ok {
+		t.Fatalf("missing TestActivityFrames block in %+v", batch.Blocks)
+	}
+	if !hasDependency(testBlock.DepsStdlib, "testing") {
+		t.Fatalf("expected TestActivityFrames to depend on testing, got %+v", testBlock.DepsStdlib)
+	}
+	if hasDependency(testBlock.DepsThirdParty, "github.com/charmbracelet/x/term") {
+		t.Fatalf("did not expect blank import to bleed into test block deps, got %+v", testBlock.DepsThirdParty)
+	}
+
+	if !hasPackageDependency("github.com/charmbracelet/x/term") {
+		t.Fatalf("expected blank import to remain in package dependency truth, got %+v", batch.PackageDependencies)
 	}
 }
 

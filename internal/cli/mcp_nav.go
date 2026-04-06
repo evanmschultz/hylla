@@ -15,6 +15,10 @@ type graphNavItem struct {
 	ParentID    string `json:"parent_id,omitempty"`
 	FilePath    string `json:"file_path,omitempty"`
 	BlockKind   string `json:"block_kind,omitempty"`
+	TailSymbol  string `json:"tail_symbol,omitempty"`
+	Visibility  string `json:"visibility,omitempty"`
+	Internal    bool   `json:"internal,omitempty"`
+	IsTest      bool   `json:"is_test,omitempty"`
 }
 
 // graphNavDedupe summarizes dedupe counts for graph navigation.
@@ -46,6 +50,10 @@ func dedupeGraphNav(raw []byte, edge string) ([]graphNavItem, graphNavDedupe, er
 			ParentID:    stringField(node, "parent_id"),
 			FilePath:    stringField(node, "file_path"),
 			BlockKind:   stringField(node, "block_kind"),
+			TailSymbol:  stringField(node, "tail_symbol"),
+			Visibility:  stringField(node, "visibility"),
+			Internal:    boolField(node, "internal"),
+			IsTest:      boolField(node, "is_test"),
 		}
 		if item.ID != "" {
 			key := graphNavKey(item)
@@ -127,5 +135,21 @@ func stringField(node map[string]any, key string) string {
 		return strings.TrimSpace(typed)
 	default:
 		return strings.TrimSpace(fmt.Sprint(typed))
+	}
+}
+
+// boolField extracts a boolean field from a JSON map.
+func boolField(node map[string]any, key string) bool {
+	value, ok := node[key]
+	if !ok {
+		return false
+	}
+	switch typed := value.(type) {
+	case bool:
+		return typed
+	case string:
+		return strings.EqualFold(strings.TrimSpace(typed), "true")
+	default:
+		return strings.EqualFold(strings.TrimSpace(fmt.Sprint(typed)), "true")
 	}
 }

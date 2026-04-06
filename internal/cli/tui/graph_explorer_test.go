@@ -510,7 +510,9 @@ func TestChatScreen_HandleExplorerKey_StructureRootBackSelectsRepoMetadata_FromP
 			},
 		}),
 	})
-	explorer.list.Select(1)
+	if !explorer.restoreSelection(explorerNodeCacheKey("local", "github.com/acme/project", "main", "github.com/acme/project/pkg/service", 0)) {
+		t.Fatalf("expected package fallback row selection")
+	}
 	store.add(&chatSession{
 		ID:       "chat-01",
 		Title:    "Explorer",
@@ -2180,23 +2182,18 @@ func TestApplyListNavigationKey_ViStyle(t *testing.T) {
 	}
 }
 
-// TestExplorerNodeListLabel_PreservesIdentifierSuffix verifies structural browser rows keep the end of the node id visible.
-func TestExplorerNodeListLabel_PreservesIdentifierSuffix(t *testing.T) {
+// TestExplorerScopeRowLabel_UsesFinalSegment verifies scope browsing only shows the final identifier segment.
+func TestExplorerScopeRowLabel_UsesFinalSegment(t *testing.T) {
 	t.Parallel()
 
-	got := explorerNodeListLabel(
+	got := explorerScopeRowLabel(
 		"github.com/evanmschultz/autent/deep/path/with/many/segments/that/keep/going/until/ClientStore",
+		"",
 		"github.com/evanmschultz/autent@main",
 		"main",
 	)
-	if strings.Contains(got, "github.com/") {
-		t.Fatalf("explorerNodeListLabel() = %q, want host prefix removed", got)
-	}
-	if !strings.HasSuffix(got, "/ClientStore") {
-		t.Fatalf("explorerNodeListLabel() = %q, want visible id suffix", got)
-	}
-	if !strings.HasPrefix(got, "…") {
-		t.Fatalf("explorerNodeListLabel() = %q, want leading ellipsis for truncated ids", got)
+	if got != "ClientStore" {
+		t.Fatalf("explorerScopeRowLabel() = %q, want %q", got, "ClientStore")
 	}
 }
 
@@ -2797,6 +2794,113 @@ func TestGraphExplorerState_StructureNavInfersPackageRows(t *testing.T) {
 	}
 	if item.nodeType != "package" {
 		t.Fatalf("nodeType = %q, want %q", item.nodeType, "package")
+	}
+}
+
+// TestGraphExplorerState_RebuildList_GroupsAndFiltersStructureRows verifies scope browsing groups filtered rows by kind with counts.
+func TestGraphExplorerState_RebuildList_GroupsAndFiltersStructureRows(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.listMode = graphExplorerListStructure
+	explorer.structureItems = []graphExplorerNodeItem{
+		{nodeType: "package", id: "github.com/acme/project/app", artifactRef: "github.com/acme/project", branch: "main", label: "app"},
+		{nodeType: "package", id: "github.com/acme/project/internal/tooling", artifactRef: "github.com/acme/project", branch: "main", label: "tooling", internal: true},
+		{nodeType: "function", blockKind: "function", id: "github.com/acme/project/app/Run", artifactRef: "github.com/acme/project", branch: "main", label: "Run", visibility: "public"},
+		{nodeType: "function", blockKind: "function", id: "github.com/acme/project/app/helper", artifactRef: "github.com/acme/project", branch: "main", label: "helper", visibility: "private"},
+		{nodeType: "function", blockKind: "function", id: "github.com/acme/project/app/TestRun", artifactRef: "github.com/acme/project", branch: "main", label: "TestRun", isTest: true},
+	}
+
+	explorer.rebuildList()
+
+	items := explorer.list.Items()
+	if len(items) != 5 {
+		t.Fatalf("len(list items) = %d, want 5 visible grouped rows", len(items))
+	}
+	header, ok := items[0].(graphExplorerGroupItem)
+	if !ok || header.Title() != "Packages (2)" {
+		t.Fatalf("first item = %#v, want packages group header", items[0])
+	}
+	if _, ok := items[1].(graphExplorerNodeItem); !ok {
+		t.Fatalf("second item should be a selectable package row")
+	}
+	header, ok = items[3].(graphExplorerGroupItem)
+	if !ok || header.Title() != "Functions (1)" {
+		t.Fatalf("fourth item = %#v, want functions group header", items[3])
+	}
+	if got, ok := explorer.selectedNode(); !ok || got.Title() != "app" {
+		t.Fatalf("selected node = %#v (ok=%v), want first visible package row", got, ok)
+	}
+	for _, item := range items {
+		node, ok := item.(graphExplorerNodeItem)
+		if !ok {
+			continue
+		}
+		if node.Title() == "helper" || node.Title() == "TestRun" {
+			t.Fatalf("unexpected hidden scope row still visible: %#v", node)
+		}
+	}
+}
+
+// TestGraphExplorerState_StructureRowsExcludeInternal verifies the internal filter applies to scope browsing.
+func TestGraphExplorerState_StructureRowsExcludeInternal(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.listMode = graphExplorerListStructure
+	explorer.internalMode = graphExplorerSearchInternalModeExcludeInternal
+	explorer.structureItems = []graphExplorerNodeItem{
+		{nodeType: "package", id: "github.com/acme/project/app", artifactRef: "github.com/acme/project", branch: "main", label: "app"},
+		{nodeType: "package", id: "github.com/acme/project/internal/tooling", artifactRef: "github.com/acme/project", branch: "main", label: "tooling", internal: true},
+	}
+
+	explorer.rebuildList()
+
+	items := explorer.list.Items()
+	if len(items) != 2 {
+		t.Fatalf("len(list items) = %d, want 2 grouped rows with internal package hidden", len(items))
+	}
+	if header, ok := items[0].(graphExplorerGroupItem); !ok || header.Title() != "Packages (1)" {
+		t.Fatalf("first item = %#v, want one visible package group header", items[0])
+	}
+	node, ok := items[1].(graphExplorerNodeItem)
+	if !ok || node.Title() != "app" {
+		t.Fatalf("visible package row = %#v, want app", items[1])
+	}
+}
+
+// TestExplorerStructureItemsFromNav_PreservesFilterMetadata verifies scope-nav rows keep visibility and test metadata for local filtering.
+func TestExplorerStructureItemsFromNav_PreservesFilterMetadata(t *testing.T) {
+	t.Parallel()
+
+	items := explorerStructureItemsFromNav(GraphNavResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		NodeID:      "github.com/acme/project/app",
+		Snapshot:    7,
+		Results: []GraphNavItem{{
+			ID:          "github.com/acme/project/app/helper",
+			ArtifactRef: "github.com/acme/project",
+			Branch:      "main",
+			BlockKind:   "function",
+			TailSymbol:  "helper",
+			Visibility:  "private",
+			Internal:    true,
+			IsTest:      true,
+		}},
+	}, "github.com/acme/project/app", "function")
+	if len(items) != 1 {
+		t.Fatalf("len(items) = %d, want 1", len(items))
+	}
+	if items[0].label != "helper" {
+		t.Fatalf("label = %q, want %q", items[0].label, "helper")
+	}
+	if items[0].visibility != "private" || !items[0].internal || !items[0].isTest {
+		t.Fatalf("item metadata = %#v, want preserved visibility/internal/test flags", items[0])
+	}
+	if items[0].sourceLabel != "" {
+		t.Fatalf("sourceLabel = %q, want empty structure row label metadata", items[0].sourceLabel)
 	}
 }
 

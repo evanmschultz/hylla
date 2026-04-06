@@ -633,6 +633,13 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 			return err
 		}
 	}
+	inspectLogger.Info("inspect run completed", appendRunCostLogFields([]any{
+		"artifact_ref", artifactRef.String(),
+		"run_id", runID,
+		"mode", mode,
+		"commit", commit,
+		"ingest_snapshot", plan.Snapshot,
+	}, runTotals)...)
 	if err := maybeRenderInspectCompletionSummary(options, artifactRef, runID, mode, plan.Snapshot, commit, runTotals, runCalls); err != nil {
 		return err
 	}

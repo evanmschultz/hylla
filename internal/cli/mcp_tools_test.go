@@ -918,8 +918,8 @@ func TestHandleGraphNav(t *testing.T) {
 	t.Parallel()
 	storage := &stubStorage{
 		queryResponses: [][]byte{
-			[]byte(`{"data":{"q":[{"id":"id","artifact_ref":"repo@main","branch":"main","contains_ids":["child-a","child-b"]}]}}`),
-			[]byte(`{"data":{"q":[{"id":"child-a","artifact_ref":"repo@main","branch":"main"},{"id":"child-b","artifact_ref":"repo@main","branch":"main"}]}}`),
+			[]byte(`{"data":{"q":[{"id":"id","artifact_ref":"repo@main","branch":"main","tail_symbol":"Root","visibility":"public","internal":false,"is_test":false,"contains_ids":["child-a","child-b"]}]}}`),
+			[]byte(`{"data":{"q":[{"id":"child-a","artifact_ref":"repo@main","branch":"main","tail_symbol":"Alpha","visibility":"private","internal":true,"is_test":true},{"id":"child-b","artifact_ref":"repo@main","branch":"main","tail_symbol":"Beta","visibility":"public","internal":false,"is_test":false}]}}`),
 			[]byte(`{"data":{"q":[]}}`),
 			[]byte(`{"data":{"q":[]}}`),
 		},
@@ -965,6 +965,29 @@ func TestHandleGraphNav(t *testing.T) {
 	results, ok := response["results"].([]any)
 	if !ok || len(results) != 3 {
 		t.Fatalf("expected root and both children despite limit=1, got %#v", response["results"])
+	}
+	resultsByID := make(map[string]map[string]any, len(results))
+	for _, result := range results {
+		row, ok := result.(map[string]any)
+		if !ok {
+			t.Fatalf("expected map result, got %#v", result)
+		}
+		id, _ := row["id"].(string)
+		resultsByID[id] = row
+	}
+	root, ok := resultsByID["id"]
+	if !ok {
+		t.Fatalf("expected root traversal result, got %#v", resultsByID)
+	}
+	if root["tail_symbol"] != "Root" || root["visibility"] != "public" {
+		t.Fatalf("expected root traversal metadata, got %#v", root)
+	}
+	child, ok := resultsByID["child-a"]
+	if !ok {
+		t.Fatalf("expected child traversal result, got %#v", resultsByID)
+	}
+	if child["tail_symbol"] != "Alpha" || child["visibility"] != "private" || child["internal"] != true || child["is_test"] != true {
+		t.Fatalf("expected child traversal metadata, got %#v", child)
 	}
 }
 

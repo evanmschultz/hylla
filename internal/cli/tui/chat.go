@@ -1455,6 +1455,15 @@ func applyListNavigationKey(model *list.Model, msg tea.KeyMsg) bool {
 	if index > maxIndex {
 		index = maxIndex
 	}
+	direction := 1
+	switch msg.String() {
+	case "up", "k", "pgup", "b", "u":
+		direction = -1
+	}
+	index = graphExplorerSelectableIndex(items, index, direction)
+	if index < 0 {
+		return false
+	}
 	model.Select(index)
 	return true
 }

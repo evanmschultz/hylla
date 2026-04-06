@@ -4,12 +4,14 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -299,6 +301,27 @@ func (i graphExplorerArtifactItem) FilterValue() string {
 	return strings.TrimSpace(i.Title() + " " + i.Description())
 }
 
+// graphExplorerGroupItem renders one synthesized structural group header with a filtered row count.
+type graphExplorerGroupItem struct {
+	title       string
+	filterValue string
+}
+
+// Title renders the group header title.
+func (i graphExplorerGroupItem) Title() string {
+	return strings.TrimSpace(i.title)
+}
+
+// Description keeps group headers visually compact inside the scope browser.
+func (i graphExplorerGroupItem) Description() string {
+	return ""
+}
+
+// FilterValue returns the group filter corpus so fuzzy filtering can preserve matching headers.
+func (i graphExplorerGroupItem) FilterValue() string {
+	return strings.TrimSpace(i.filterValue)
+}
+
 // graphExplorerNodeItem backs search, refs, and graph-nav list rows.
 type graphExplorerNodeItem struct {
 	graphRef         string
@@ -386,6 +409,44 @@ func (i graphExplorerNodeItem) FilterValue() string {
 	}, " "))
 }
 
+// graphExplorerListDelegate customizes explorer list rendering so structural group headers are visually distinct.
+type graphExplorerListDelegate struct {
+	delegate list.DefaultDelegate
+}
+
+// newGraphExplorerListDelegate builds the explorer list delegate with one shared default row renderer.
+func newGraphExplorerListDelegate() graphExplorerListDelegate {
+	return graphExplorerListDelegate{delegate: list.NewDefaultDelegate()}
+}
+
+// Height reports the list row height.
+func (d graphExplorerListDelegate) Height() int {
+	return d.delegate.Height()
+}
+
+// Spacing reports the delegate row spacing.
+func (d graphExplorerListDelegate) Spacing() int {
+	return d.delegate.Spacing()
+}
+
+// Update forwards row-level updates to the wrapped default delegate.
+func (d graphExplorerListDelegate) Update(msg tea.Msg, model *list.Model) tea.Cmd {
+	return d.delegate.Update(msg, model)
+}
+
+// Render draws either a synthesized group header or a normal explorer row.
+func (d graphExplorerListDelegate) Render(w io.Writer, model list.Model, index int, item list.Item) {
+	if group, ok := item.(graphExplorerGroupItem); ok {
+		style := subtleStyle().Bold(true).PaddingLeft(1)
+		if index == model.Index() {
+			style = selectedOptionStyle().PaddingLeft(1)
+		}
+		_, _ = fmt.Fprint(w, style.Render(group.Title()))
+		return
+	}
+	d.delegate.Render(w, model, index, item)
+}
+
 // cacheKey renders one stable node.full cache key for the selected node identity.
 func (i graphExplorerNodeItem) cacheKey() string {
 	return explorerNodeCacheKey(i.graphRef, i.artifactRef, i.branch, i.id, i.snapshotStart)
@@ -430,7 +491,7 @@ func newGraphExplorerState(graphRefs []string, defaultGraph string) *graphExplor
 	if activeGraph == "" && len(graphRefs) > 0 {
 		activeGraph = graphRefs[0]
 	}
-	explorerList := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
+	explorerList := list.New([]list.Item{}, newGraphExplorerListDelegate(), 0, 0)
 	explorerList.Title = "Artifacts"
 	explorerList.SetShowStatusBar(false)
 	explorerList.SetShowHelp(false)
@@ -1520,12 +1581,14 @@ func (e *graphExplorerState) descendRepoRoot() bool {
 		return false
 	}
 	for index, candidate := range e.structureItems {
+		_ = index
 		if e.metadataRowSelected(candidate) {
 			continue
 		}
-		e.list.Select(index)
-		e.refreshDetailFromSelection()
-		return true
+		if e.restoreSelection(candidate.cacheKey()) {
+			e.refreshDetailFromSelection()
+			return true
+		}
 	}
 	return false
 }
@@ -1607,9 +1670,7 @@ func (e *graphExplorerState) rebuildList() {
 		} else {
 			e.list.Title = "Scope " + scope
 		}
-		for _, item := range e.structureItems {
-			items = append(items, item)
-		}
+		items = e.groupedStructureListItems()
 	case graphExplorerListSearch:
 		e.list.Title = "Results"
 		for _, result := range e.searchResults {
@@ -1700,6 +1761,7 @@ func (e *graphExplorerState) rebuildList() {
 	case len(items) > 0 && e.list.Index() < 0:
 		e.list.Select(0)
 	}
+	e.ensureSelectableSelection(1)
 }
 
 // refreshDetailFromSelection rebuilds the default inspector view from the current list selection.
@@ -2213,7 +2275,6 @@ func explorerOverviewStructureItems(response ArtifactOverviewResponse) []graphEx
 			branch:      strings.TrimSpace(response.Branch),
 			nodeType:    explorerNodeTypeRepo,
 			label:       explorerHumanArtifactLabel(response.ArtifactRef, response.Branch),
-			sourceLabel: "repo",
 		})
 	}
 	return append(items, projectSnapshots...)
@@ -2227,18 +2288,14 @@ func explorerOverviewProjectSnapshotItems(response ArtifactOverviewResponse) []g
 	}
 	metadata := explorerDataFirstMap(response.Response, "metadata")
 	descriptorLabels := explorerSnapshotDescriptorLabels(metadata["snapshot_descriptors"])
-	currentSnapshot := explorerAnyInt(metadata["current_snapshot"])
 	nodeType := "project"
-	sourceLabel := "project"
 	if len(rows) == 0 {
 		rows = explorerDataMaps(response.Response, "packages")
 		nodeType = "package"
-		sourceLabel = "package"
 	}
 	if len(rows) == 0 {
 		rows = explorerDataMaps(response.Response, "blocks")
 		nodeType = "block"
-		sourceLabel = "block"
 	}
 	if nodeType != "project" {
 		return explorerStructureItemsFromMaps(
@@ -2247,7 +2304,6 @@ func explorerOverviewProjectSnapshotItems(response ArtifactOverviewResponse) []g
 			strings.TrimSpace(response.ArtifactRef),
 			strings.TrimSpace(response.Branch),
 			nodeType,
-			sourceLabel,
 		)
 	}
 	items := make([]graphExplorerNodeItem, 0, len(rows))
@@ -2265,6 +2321,10 @@ func explorerOverviewProjectSnapshotItems(response ArtifactOverviewResponse) []g
 			branch:           rowBranch,
 			blockKind:        strings.TrimSpace(explorerAnyString(row["block_kind"])),
 			nodeType:         "project",
+			tailSymbol:       strings.TrimSpace(explorerAnyString(row["tail_symbol"])),
+			visibility:       strings.TrimSpace(explorerAnyString(row["visibility"])),
+			internal:         explorerAnyBool(row["internal"]),
+			isTest:           explorerAnyBool(row["is_test"]),
 			snapshotStart:    explorerAnyInt(row["snapshot_start"]),
 			snapshotEnd:      explorerAnyInt(row["snapshot_end"]),
 			versionStart:     explorerAnyInt(row["version_start"]),
@@ -2272,7 +2332,6 @@ func explorerOverviewProjectSnapshotItems(response ArtifactOverviewResponse) []g
 			latestCommit:     strings.TrimSpace(explorerAnyString(row["latest_commit"])),
 			summary:          strings.TrimSpace(explorerAnyString(row["summary"])),
 			docstring:        strings.TrimSpace(explorerAnyString(row["docstring"])),
-			sourceLabel:      explorerProjectSnapshotSourceLabel(explorerAnyInt(row["snapshot_start"]), currentSnapshot),
 		}
 		if label := strings.TrimSpace(descriptorLabels[item.snapshotStart]); label != "" {
 			item.label = label
@@ -2302,10 +2361,13 @@ func explorerStructureItemsFromNav(response GraphNavResponse, rootNodeID string,
 			parentID:      strings.TrimSpace(row.ParentID),
 			filePath:      strings.TrimSpace(row.FilePath),
 			blockKind:     strings.TrimSpace(row.BlockKind),
+			tailSymbol:    strings.TrimSpace(row.TailSymbol),
 			nodeType:      explorerStructuralNodeType(defaultNodeType, strings.TrimSpace(row.BlockKind)),
+			visibility:    strings.TrimSpace(row.Visibility),
+			internal:      row.Internal,
+			isTest:        row.IsTest,
 			snapshotStart: response.Snapshot,
-			label:         explorerNodeListLabel(rowID, artifactRef, branch),
-			sourceLabel:   "structure",
+			label:         explorerScopeRowLabel(rowID, strings.TrimSpace(row.TailSymbol), artifactRef, branch),
 		}
 		items = append(items, item)
 	}
@@ -2313,7 +2375,7 @@ func explorerStructureItemsFromNav(response GraphNavResponse, rootNodeID string,
 }
 
 // explorerStructureItemsFromMaps converts decoded overview rows into structural browser rows.
-func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, artifactRef string, branch string, defaultNodeType string, sourceLabel string) []graphExplorerNodeItem {
+func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, artifactRef string, branch string, defaultNodeType string) []graphExplorerNodeItem {
 	items := make([]graphExplorerNodeItem, 0, len(rows))
 	for _, row := range rows {
 		rowID := strings.TrimSpace(explorerAnyString(row["id"]))
@@ -2327,7 +2389,11 @@ func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, arti
 			parentID:         strings.TrimSpace(explorerAnyString(row["parent_id"])),
 			filePath:         strings.TrimSpace(explorerAnyString(row["file_path"])),
 			blockKind:        strings.TrimSpace(explorerAnyString(row["block_kind"])),
+			tailSymbol:       strings.TrimSpace(explorerAnyString(row["tail_symbol"])),
 			nodeType:         explorerStructuralNodeType(defaultNodeType, explorerAnyString(row["block_kind"])),
+			visibility:       strings.TrimSpace(explorerAnyString(row["visibility"])),
+			internal:         explorerAnyBool(row["internal"]),
+			isTest:           explorerAnyBool(row["is_test"]),
 			snapshotStart:    explorerAnyInt(row["snapshot_start"]),
 			snapshotEnd:      explorerAnyInt(row["snapshot_end"]),
 			versionStart:     explorerAnyInt(row["version_start"]),
@@ -2335,8 +2401,7 @@ func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, arti
 			latestCommit:     strings.TrimSpace(explorerAnyString(row["latest_commit"])),
 			summary:          strings.TrimSpace(explorerAnyString(row["summary"])),
 			docstring:        strings.TrimSpace(explorerAnyString(row["docstring"])),
-			label:            explorerNodeListLabel(rowID, rowArtifactRef, rowBranch),
-			sourceLabel:      strings.TrimSpace(sourceLabel),
+			label:            explorerScopeRowLabel(rowID, strings.TrimSpace(explorerAnyString(row["tail_symbol"])), rowArtifactRef, rowBranch),
 		}
 		if item.id == "" && item.filePath == "" {
 			continue
@@ -2344,6 +2409,24 @@ func explorerStructureItemsFromMaps(rows []map[string]any, graphRef string, arti
 		items = append(items, item)
 	}
 	return items
+}
+
+// explorerScopeRowLabel renders one structural browser row label using only the final identifier segment.
+func explorerScopeRowLabel(id string, tailSymbol string, artifactRef string, branch string) string {
+	tailSymbol = strings.TrimSpace(explorerTrimNodeNamespace(tailSymbol))
+	if tailSymbol != "" {
+		return tailSymbol
+	}
+	label := explorerNodeListLabel(id, artifactRef, branch)
+	label = strings.TrimSpace(strings.TrimPrefix(label, "…"))
+	label = strings.Trim(strings.TrimSpace(label), "/")
+	if slash := strings.LastIndex(label, "/"); slash >= 0 {
+		label = strings.TrimSpace(label[slash+1:])
+	}
+	if label == "" {
+		label = strings.TrimSpace(explorerTrimNodeNamespace(id))
+	}
+	return label
 }
 
 // explorerNodeListLabel renders one structural browser row label relative to its artifact root.
@@ -2376,6 +2459,246 @@ func explorerScopeDisplayLabel(id string, artifactRef string, branch string) str
 		id = explorerArtifactRepoPath(artifactRef, branch)
 	}
 	return explorerTrimGitHubHost(id)
+}
+
+// explorerAnyBool extracts one boolean-ish value from decoded JSON fixtures.
+func explorerAnyBool(value any) bool {
+	switch typed := value.(type) {
+	case bool:
+		return typed
+	case string:
+		return strings.EqualFold(strings.TrimSpace(typed), "true")
+	default:
+		return strings.EqualFold(strings.TrimSpace(fmt.Sprint(typed)), "true")
+	}
+}
+
+// graphExplorerStructureGroup describes one synthesized scope-browser group.
+type graphExplorerStructureGroup struct {
+	order int
+	title string
+	items []graphExplorerNodeItem
+}
+
+// groupedStructureListItems converts filtered structural rows into grouped list rows with counts.
+func (e *graphExplorerState) groupedStructureListItems() []list.Item {
+	filtered := e.filteredStructureItems()
+	if len(filtered) == 0 {
+		return nil
+	}
+	groups := make(map[string]*graphExplorerStructureGroup)
+	order := make([]string, 0, len(filtered))
+	for _, item := range filtered {
+		key, title, rank := explorerStructureGroupForItem(item)
+		group, ok := groups[key]
+		if !ok {
+			group = &graphExplorerStructureGroup{order: rank, title: title}
+			groups[key] = group
+			order = append(order, key)
+		}
+		group.items = append(group.items, item)
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		left := groups[order[i]]
+		right := groups[order[j]]
+		if left.order != right.order {
+			return left.order < right.order
+		}
+		return strings.ToLower(left.title) < strings.ToLower(right.title)
+	})
+	items := make([]list.Item, 0, len(filtered)+len(order))
+	for _, key := range order {
+		group := groups[key]
+		sort.SliceStable(group.items, func(i, j int) bool {
+			left := strings.ToLower(strings.TrimSpace(group.items[i].Title()))
+			right := strings.ToLower(strings.TrimSpace(group.items[j].Title()))
+			if left != right {
+				return left < right
+			}
+			return strings.ToLower(strings.TrimSpace(group.items[i].id)) < strings.ToLower(strings.TrimSpace(group.items[j].id))
+		})
+		filterParts := make([]string, 0, len(group.items)+1)
+		filterParts = append(filterParts, group.title)
+		for _, row := range group.items {
+			filterParts = append(filterParts, row.FilterValue())
+		}
+		items = append(items, graphExplorerGroupItem{
+			title:       fmt.Sprintf("%s (%d)", group.title, len(group.items)),
+			filterValue: strings.Join(filterParts, " "),
+		})
+		for _, row := range group.items {
+			items = append(items, row)
+		}
+	}
+	return items
+}
+
+// filteredStructureItems applies the explorer visibility, internal, and test defaults to structure browsing.
+func (e *graphExplorerState) filteredStructureItems() []graphExplorerNodeItem {
+	if e == nil {
+		return nil
+	}
+	filtered := make([]graphExplorerNodeItem, 0, len(e.structureItems))
+	for _, item := range e.structureItems {
+		if e.structureItemVisible(item) {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered
+}
+
+// structureItemVisible reports whether one structural row should render under the active explorer filters.
+func (e *graphExplorerState) structureItemVisible(item graphExplorerNodeItem) bool {
+	if e == nil {
+		return true
+	}
+	if e.effectiveTestMode() == graphExplorerSearchTestModeHideTests && item.isTest {
+		return false
+	}
+	if !explorerStructureScopeExempt(item) {
+		switch e.effectiveInternalMode() {
+		case graphExplorerSearchInternalModeOnlyInternal:
+			if !item.internal {
+				return false
+			}
+		case graphExplorerSearchInternalModeExcludeInternal:
+			if item.internal {
+				return false
+			}
+		}
+	}
+	if explorerStructureVisibilityEligible(item) && e.effectiveVisibilityMode() == graphExplorerSearchVisibilityModePublicOnly && strings.EqualFold(strings.TrimSpace(item.visibility), "private") {
+		return false
+	}
+	return true
+}
+
+// explorerStructureScopeExempt reports whether one row should remain eligible regardless of internal-mode filtering.
+func explorerStructureScopeExempt(item graphExplorerNodeItem) bool {
+	switch strings.TrimSpace(item.nodeType) {
+	case explorerNodeTypeRepo, "project":
+		return true
+	default:
+		return false
+	}
+}
+
+// explorerStructureVisibilityEligible reports whether one scope row meaningfully participates in public/private filtering.
+func explorerStructureVisibilityEligible(item graphExplorerNodeItem) bool {
+	switch strings.TrimSpace(item.nodeType) {
+	case explorerNodeTypeRepo, "project", "package":
+		return false
+	default:
+		return true
+	}
+}
+
+// explorerStructureGroupForItem resolves the stable group key, label, and order for one structural row.
+func explorerStructureGroupForItem(item graphExplorerNodeItem) (string, string, int) {
+	nodeType := strings.TrimSpace(item.nodeType)
+	blockKind := strings.TrimSpace(item.blockKind)
+	switch nodeType {
+	case explorerNodeTypeRepo:
+		return "repo", "Repository", 0
+	case "project":
+		return "projects", "Projects", 10
+	case "package":
+		return "packages", "Packages", 20
+	case "function":
+		return "functions", "Functions", 30
+	case "method":
+		return "methods", "Methods", 40
+	}
+	switch blockKind {
+	case "struct":
+		return "structs", "Structs", 50
+	case "interface":
+		return "interfaces", "Interfaces", 60
+	case "type":
+		return "types", "Types", 70
+	case "type_alias":
+		return "type_aliases", "Type Aliases", 80
+	case "const":
+		return "consts", "Consts", 90
+	case "var":
+		return "vars", "Vars", 100
+	case "test":
+		return "tests", "Tests", 110
+	}
+	if blockKind != "" {
+		title := explorerStructureGroupTitle(blockKind)
+		return blockKind, title, 200
+	}
+	if nodeType != "" {
+		title := explorerStructureGroupTitle(nodeType)
+		return nodeType, title, 210
+	}
+	return "other", "Other", 220
+}
+
+// explorerStructureGroupTitle converts one internal node/kind token into a compact title-cased group label.
+func explorerStructureGroupTitle(value string) string {
+	parts := strings.Fields(strings.ReplaceAll(strings.TrimSpace(value), "_", " "))
+	for index, part := range parts {
+		if part == "" {
+			continue
+		}
+		parts[index] = strings.ToUpper(part[:1]) + strings.ToLower(part[1:])
+	}
+	return strings.Join(parts, " ")
+}
+
+// graphExplorerItemSelectable reports whether one list item can own explorer selection.
+func graphExplorerItemSelectable(item list.Item) bool {
+	_, ok := item.(graphExplorerGroupItem)
+	return !ok
+}
+
+// ensureSelectableSelection nudges the current cursor onto the nearest selectable explorer row.
+func (e *graphExplorerState) ensureSelectableSelection(direction int) bool {
+	if e == nil {
+		return false
+	}
+	items := e.list.Items()
+	if len(items) == 0 {
+		return false
+	}
+	index := graphExplorerSelectableIndex(items, e.list.Index(), direction)
+	if index < 0 {
+		return false
+	}
+	e.list.Select(index)
+	return true
+}
+
+// graphExplorerSelectableIndex finds the nearest selectable list index from one starting point.
+func graphExplorerSelectableIndex(items []list.Item, start int, direction int) int {
+	if len(items) == 0 {
+		return -1
+	}
+	if direction == 0 {
+		direction = 1
+	}
+	if start < 0 {
+		start = 0
+	}
+	if start >= len(items) {
+		start = len(items) - 1
+	}
+	if graphExplorerItemSelectable(items[start]) {
+		return start
+	}
+	for index := start; index >= 0 && index < len(items); index += direction {
+		if graphExplorerItemSelectable(items[index]) {
+			return index
+		}
+	}
+	for index := start - direction; index >= 0 && index < len(items); index -= direction {
+		if graphExplorerItemSelectable(items[index]) {
+			return index
+		}
+	}
+	return -1
 }
 
 // explorerCompactSlashPath removes leading slash segments first so scope labels preserve the meaningful tail.
@@ -3192,18 +3515,6 @@ func explorerProjectSnapshotLabel(item graphExplorerNodeItem, snapshotStart int6
 		return label
 	}
 	return "project"
-}
-
-// explorerProjectSnapshotSourceLabel renders the secondary snapshot status chip for a project row.
-func explorerProjectSnapshotSourceLabel(snapshotStart int64, currentSnapshot int64) string {
-	parts := []string{"project"}
-	if snapshotStart > 0 {
-		parts = append(parts, fmt.Sprintf("snapshot %d", snapshotStart))
-	}
-	if currentSnapshot > 0 && snapshotStart == currentSnapshot {
-		parts = append(parts, "current")
-	}
-	return strings.Join(parts, "  •  ")
 }
 
 // explorerShortCommit returns a compact git hash label for one commit.

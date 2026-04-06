@@ -78,7 +78,6 @@ func assignDependencyMetadata(
 	projectRelations map[string]map[string]map[core.DependencyRelation]struct{},
 	externalRelations map[string]map[string]map[core.DependencyRelation]struct{},
 	blockPackages map[string]string,
-	blockImports map[string]map[string]struct{},
 	packages map[string]core.Package,
 	moduleVersions map[string]map[string]string,
 	packageGoVersion map[string]string,
@@ -103,7 +102,6 @@ func assignDependencyMetadata(
 		block.DependencyRelationsProject = normalizeRelationMap(projectRelations[id], projectDeps[id])
 		pkgID := blockPackages[id]
 		modulePath := packages[pkgID].ModulePath
-		imports := blockImports[id]
 		goVersion := packageGoVersion[pkgID]
 		block.GoVersion = goVersion
 		moduleDeps := moduleVersions[modulePath]
@@ -117,35 +115,30 @@ func assignDependencyMetadata(
 		for imp, rels := range externalRelations[id] {
 			switch classifyImportPath(imp, modulePath) {
 			case importStdlib:
-				stdlib[imp] = struct{}{}
-				if goVersion != "" {
-					stdlibVersions[imp] = goVersion
-				}
-				stdlibRelationSets[imp] = rels
+				mergeDependencyImportMetadata(stdlib, stdlibVersions, stdlibRelationSets, imp, rels, goVersion, "")
 			case importThirdParty:
-				thirdParty[imp] = struct{}{}
-				if version, ok := moduleVersionForImport(imp, moduleDeps); ok {
-					thirdPartyVersions[imp] = version
-				}
-				thirdPartyRelationSets[imp] = rels
+				version, _ := moduleVersionForImport(imp, moduleDeps)
+				mergeDependencyImportMetadata(thirdParty, thirdPartyVersions, thirdPartyRelationSets, imp, rels, "", version)
 			case importProject:
 				// Project imports are captured by block dependencies.
 			}
 		}
-		for imp := range imports {
-			switch classifyImportPath(imp, modulePath) {
-			case importStdlib:
-				stdlib[imp] = struct{}{}
-				if goVersion != "" {
-					stdlibVersions[imp] = goVersion
+		for depID := range projectDeps[id] {
+			depPkgID := blockPackages[depID]
+			depModulePath := packages[depPkgID].ModulePath
+			depModuleDeps := moduleVersions[depModulePath]
+			depGoVersion := packageGoVersion[depPkgID]
+			for imp, depRelations := range externalRelations[depID] {
+				mergedRelations := mergeRelationSets(projectRelations[id][depID], depRelations)
+				switch classifyImportPath(imp, depModulePath) {
+				case importStdlib:
+					mergeDependencyImportMetadata(stdlib, stdlibVersions, stdlibRelationSets, imp, mergedRelations, depGoVersion, "")
+				case importThirdParty:
+					version, _ := moduleVersionForImport(imp, depModuleDeps)
+					mergeDependencyImportMetadata(thirdParty, thirdPartyVersions, thirdPartyRelationSets, imp, mergedRelations, "", version)
+				case importProject:
+					// Project imports are already represented by direct block edges.
 				}
-			case importThirdParty:
-				thirdParty[imp] = struct{}{}
-				if version, ok := moduleVersionForImport(imp, moduleDeps); ok {
-					thirdPartyVersions[imp] = version
-				}
-			case importProject:
-				// Project imports are captured by block dependencies.
 			}
 		}
 
@@ -169,6 +162,45 @@ func assignDependencyMetadata(
 	}
 }
 
+// mergeDependencyImportMetadata accumulates one external dependency plus relation metadata into the target sets.
+func mergeDependencyImportMetadata(
+	deps map[string]struct{},
+	versions map[string]string,
+	relations map[string]map[core.DependencyRelation]struct{},
+	importPath string,
+	relationSet map[core.DependencyRelation]struct{},
+	goVersion string,
+	moduleVersion string,
+) {
+	importPath = strings.TrimSpace(importPath)
+	if importPath == "" {
+		return
+	}
+	deps[importPath] = struct{}{}
+	if strings.TrimSpace(goVersion) != "" {
+		versions[importPath] = strings.TrimSpace(goVersion)
+	}
+	if strings.TrimSpace(moduleVersion) != "" {
+		versions[importPath] = strings.TrimSpace(moduleVersion)
+	}
+	relations[importPath] = mergeRelationSets(relations[importPath], relationSet)
+}
+
+// mergeRelationSets unions two dependency-relation sets into one stable map.
+func mergeRelationSets(left map[core.DependencyRelation]struct{}, right map[core.DependencyRelation]struct{}) map[core.DependencyRelation]struct{} {
+	if len(left) == 0 && len(right) == 0 {
+		return nil
+	}
+	merged := make(map[core.DependencyRelation]struct{}, len(left)+len(right))
+	for relation := range left {
+		merged[relation] = struct{}{}
+	}
+	for relation := range right {
+		merged[relation] = struct{}{}
+	}
+	return merged
+}
+
 // cloneStringMap returns a shallow copy of a string map.
 func cloneStringMap(values map[string]string) map[string]string {
 	if len(values) == 0 {
@@ -181,25 +213,6 @@ func cloneStringMap(values map[string]string) map[string]string {
 			continue
 		}
 		cloned[key] = strings.TrimSpace(value)
-	}
-	if len(cloned) == 0 {
-		return nil
-	}
-	return cloned
-}
-
-// cloneStringSet returns a shallow copy of a string set.
-func cloneStringSet(values map[string]struct{}) map[string]struct{} {
-	if len(values) == 0 {
-		return nil
-	}
-	cloned := make(map[string]struct{}, len(values))
-	for key := range values {
-		key = strings.TrimSpace(key)
-		if key == "" {
-			continue
-		}
-		cloned[key] = struct{}{}
 	}
 	if len(cloned) == 0 {
 		return nil

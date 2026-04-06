@@ -717,6 +717,10 @@ Group membership should respect visibility/test filters:
 Implementation note:
 
 - scope row/view-models must carry `visibility`, `internal`, and `is_test` state so grouping and local filter interactions stay truthful without reconstructing that state from rendered text
+- grouped scope rendering must operate on filtered structure rows, not on the raw structure dataset
+- group headers/counts must be synthesized inside the scope browser list model rather than implied only by sorting
+- structure rows should render their concise label without a redundant `structure` source tag
+- block row labels inside scope browsing should use the final ID segment/tail symbol instead of the repo-relative slash path
 
 Validated post-push MCP correction:
 
@@ -725,6 +729,9 @@ Validated post-push MCP correction:
 - package-level import aggregation can still exist for package truth, but it must not be persisted as if it were block-local dependency metadata
 - specifically, non-test blocks must not surface `testing` or third-party test helper imports in normal/raw `node.full` dependency metadata unless the block itself actually depends on them
 - add regression coverage for a package that imports extra helpers only from test files so a non-test block remains clean
+- do not stop at file-local import approximation; the intended end-state for this slice is declaration-local block dependency metadata derived from each declaration's own semantic usage surface
+- the implementation should use the existing `go/packages` + `types.Info` load already present in structural ingest rather than adding a new `gopls` RPC dependency for declaration-local import ownership
+- add regression coverage for declaration-local external usage that selector-only logic would miss, such as dot-imported symbols used inside one declaration but not its same-file siblings
 
 ## Cost Fix
 
@@ -1008,6 +1015,9 @@ Compatibility metadata/storage design work:
 - scope panel should group rows by type/kind with counts and alphabetical ordering
 - type groups should be split, not collapsed into one generic `types` group
 - scope panel should support inline `ctrl+f` fuzzy filtering
+- scope browsing must apply the same default visibility/test/internal semantics as explorer search instead of surfacing raw unfiltered structure rows
+- scope row labels should show only the final slash segment because the enclosing scope header already carries the broader package/repo context
+- scope rows should not show a redundant `structure` source tag in their secondary metadata line
 - normal detail should hide raw embeddings and show boolean presence/state plus dimensions
 - repo metadata keeps stored aggregate cost truth
 - node-level cost should be computed from `llm.Call.target_ids`
@@ -1026,6 +1036,12 @@ Compatibility metadata/storage design work:
 - search request/result structs must carry `visibility_mode`, `test_mode`, `internal_mode`, and `id_search_mode` explicitly
 - in this first slice, `internal_mode` and `test_mode` apply to block/package results; project rows remain eligible unless project metadata shape is explicitly expanded later
 - normal vs raw node detail must be an explicit request/cache mode, not only renderer behavior or one-off response post-processing
+- block dependency metadata must be declaration-local, not file-local or package-local:
+  - package import aggregation remains package metadata only
+  - block `deps_stdlib`, `deps_third_party`, and dependency-relation maps must come from the declaration's own semantic usage surface
+  - sibling declarations in the same file must not inherit each other's imports
+  - blank imports remain package-only, not block dependencies
+  - the declaration-local import ownership pass should be derived from the existing structural-ingest `go/packages` / `types.Info` data, not a secondary `gopls` walk
 
 ## Roadmap Items For Later Planning
 
@@ -1055,11 +1071,18 @@ These are intentionally deferred from the first implementation slice and should 
 - stale summaries are never reused when self/child/dependency/version-context inputs changed
 - historical rows keep the old summaries for old intervals while current-lineage rows carry newly recomputed summaries
 - scope groups show counts and stable ordering
+- scope groups split the type family into concrete kind buckets instead of one generic `types` group
+- scope browsing hides private results by default
+- scope browsing hides test results by default
+- scope browsing keeps internal results included by default unless the internal filter changes
+- scope rows do not show the redundant `structure` tag
+- scope row labels show the final segment instead of the repo-relative slash tail
 - inline scope filter works without modal interference
 - normal node detail does not dump raw embedding vectors
 - raw vs normal node detail does not cross-contaminate cached payloads
 - project/package/block detail shows node cost summary
 - ingest logs show clear total run cost
+- block dependency metadata does not inherit unrelated sibling/file/test imports
 - summary repair fallback follows the refreshed summary rules
 - version-context changes invalidate stale summary reuse when prompt inputs materially change
 - scrolling large detail panes is materially smoother

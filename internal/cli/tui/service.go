@@ -550,6 +550,14 @@ type GraphNavItem struct {
 	FilePath string
 	// BlockKind identifies the code block kind when available.
 	BlockKind string
+	// TailSymbol stores the searchable tail symbol when available.
+	TailSymbol string
+	// Visibility records the identifier visibility when available.
+	Visibility string
+	// Internal reports whether the row lives under an internal package path.
+	Internal bool
+	// IsTest reports whether the row represents a test node.
+	IsTest bool
 }
 
 // GraphNavDedupe summarizes flattened graph navigation counts.

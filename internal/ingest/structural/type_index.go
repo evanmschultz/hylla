@@ -31,8 +31,18 @@ type typeIndex struct {
 	pkgInfoByURI map[string]golang.PackageInfo
 	// pkgInfoByImport maps import paths to package metadata.
 	pkgInfoByImport map[string]golang.PackageInfo
+	// usesByURI stores identifier/object uses keyed by file URI for declaration-local semantic scans.
+	usesByURI map[string][]objectUse
 	// activePaths stores the active compiled files for the selected build context.
 	activePaths map[string]struct{}
+}
+
+// objectUse captures one resolved identifier use with its source position.
+type objectUse struct {
+	// Position pinpoints the identifier use inside one file.
+	Position golang.Position
+	// Object is the resolved type-checked object for the identifier.
+	Object types.Object
 }
 
 // buildTarget captures optional build-context overrides for package loading.
@@ -72,6 +82,7 @@ func buildTypeIndex(ctx context.Context, roots []string, target buildTarget) (*t
 		objsByPos:       make(map[declKey]types.Object),
 		pkgInfoByURI:    make(map[string]golang.PackageInfo),
 		pkgInfoByImport: make(map[string]golang.PackageInfo),
+		usesByURI:       make(map[string][]objectUse),
 		activePaths:     make(map[string]struct{}),
 	}
 	index.indexPackages(pkgs)
@@ -94,6 +105,20 @@ func (t *typeIndex) References(key declKey) ([]golang.Reference, bool) {
 	}
 	refs, ok := t.refs[key]
 	return refs, ok
+}
+
+// ObjectUses returns type-checked identifier uses for one file URI.
+func (t *typeIndex) ObjectUses(uri string) []objectUse {
+	if t == nil {
+		return nil
+	}
+	uses := t.usesByURI[uri]
+	if len(uses) == 0 {
+		return nil
+	}
+	cloned := make([]objectUse, len(uses))
+	copy(cloned, uses)
+	return cloned
 }
 
 // IsActivePath reports whether a file path is active for the selected build context.
@@ -199,6 +224,7 @@ func (t *typeIndex) indexUses(pkg *packages.Package) {
 			t.refs[key] = append(t.refs[key], ref)
 		}
 		t.recordObjectPosition(ident, obj)
+		t.recordObjectUse(ident, obj)
 	}
 }
 
@@ -214,6 +240,21 @@ func (t *typeIndex) recordObjectPosition(ident *ast.Ident, obj types.Object) {
 	if _, exists := t.objsByPos[key]; !exists {
 		t.objsByPos[key] = obj
 	}
+}
+
+// recordObjectUse appends one identifier/object use to the per-file use index.
+func (t *typeIndex) recordObjectUse(ident *ast.Ident, obj types.Object) {
+	if t == nil || ident == nil || obj == nil {
+		return
+	}
+	key, ok := declKeyFromIdent(t.fset, ident)
+	if !ok || key.URI == "" {
+		return
+	}
+	t.usesByURI[key.URI] = append(t.usesByURI[key.URI], objectUse{
+		Position: golang.Position{Line: key.Line, Column: key.Column},
+		Object:   obj,
+	})
 }
 
 // packageInfoForObject resolves package metadata for a resolved object.

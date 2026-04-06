@@ -799,7 +799,16 @@ func (s *mcpServer) runIngestCore(ctx context.Context, state *taskState, graph *
 	}); err != nil {
 		return err
 	}
-	s.logger.Info("ingest complete", "artifact_ref", repoRef.String(), "commit", commit, "ingest_snapshot", plan.Snapshot, "module_version", versionInfo.ModuleVersion, "git_describe", versionInfo.GitDescribe, "latest_release", versionInfo.LatestRelease, "latest_tag", versionInfo.LatestTag)
+	s.logger.Info("ingest complete", appendRunCostLogFields([]any{
+		"artifact_ref", repoRef.String(),
+		"run_id", req.RunID,
+		"commit", commit,
+		"ingest_snapshot", plan.Snapshot,
+		"module_version", versionInfo.ModuleVersion,
+		"git_describe", versionInfo.GitDescribe,
+		"latest_release", versionInfo.LatestRelease,
+		"latest_tag", versionInfo.LatestTag,
+	}, runTotals)...)
 	state.Update(100, 100, "ingest complete")
 	success = true
 	return nil

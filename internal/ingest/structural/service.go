@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"os"
 	"path"
 	"sort"
@@ -309,7 +310,6 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	pkgByURI := make(map[string]golang.PackageInfo, len(files))
 	projects := make(map[string]core.Project)
 	packages := make(map[string]core.Package)
-	blockImports := make(map[string]map[string]struct{})
 	packageGoVersion := make(map[string]string)
 
 	for _, file := range files {
@@ -499,7 +499,6 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 			}
 			blocks[id] = block
 			blockPackages[id] = pkg.ID
-			blockImports[id] = cloneStringSet(fileImports)
 
 			if decl.Receiver != "" {
 				addContains(containsEdges, receiverID, id)
@@ -534,7 +533,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		blocks[fromID] = block
 	}
 
-	externalRelations, externalDocs, err := buildExternalRelations(ctx, resolver, cache, files)
+	externalRelations, externalDocs, err := buildExternalMetadata(ctx, resolver, cache, typeIndex, declTargets)
 	if err != nil {
 		return core.StructuralBatch{}, err
 	}
@@ -589,7 +588,7 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		}
 	}
 
-	assignDependencyMetadata(blocks, dependencyEdges, projectRelations, externalRelations, blockPackages, blockImports, packages, moduleVersions, packageGoVersion)
+	assignDependencyMetadata(blocks, dependencyEdges, projectRelations, externalRelations, blockPackages, packages, moduleVersions, packageGoVersion)
 	assignContainsMetadata(projects, packages, blocks, containsEdges)
 	assignPackageDependencyMetadata(packages, packageDependencies)
 	assignExternalDocs(blocks, externalDocs)
@@ -1210,74 +1209,165 @@ func assignExternalDocs(blocks map[string]core.Block, docs map[string]map[string
 	}
 }
 
-// buildExternalRelations derives dependency relations for external imports per block ID.
-func buildExternalRelations(ctx context.Context, resolver definitionResolver, cache *fileCache, files []golang.File) (map[string]map[string]map[core.DependencyRelation]struct{}, map[string]map[string]string, error) {
+// buildExternalMetadata derives declaration-local external dependency relations and docs per block ID.
+func buildExternalMetadata(ctx context.Context, resolver definitionResolver, cache *fileCache, index *typeIndex, targets []declTarget) (map[string]map[string]map[core.DependencyRelation]struct{}, map[string]map[string]string, error) {
 	if resolver == nil {
 		return nil, nil, fmt.Errorf("resolver is nil")
 	}
 	if cache == nil {
 		return nil, nil, fmt.Errorf("file cache is nil")
 	}
+	if index == nil {
+		return nil, nil, fmt.Errorf("type index is nil")
+	}
 	relations := make(map[string]map[string]map[core.DependencyRelation]struct{})
 	externalDocs := make(map[string]map[string]string)
-	for _, file := range files {
-		astFile, err := cache.AST(ctx, file.URI)
+	targetsByURI := groupDeclTargetsByURI(targets)
+	for fileURI, fileTargets := range targetsByURI {
+		uses := index.ObjectUses(fileURI)
+		if len(uses) == 0 {
+			continue
+		}
+		astFile, err := cache.AST(ctx, fileURI)
 		if err != nil {
 			return nil, nil, err
 		}
-		selectorRelations := golang.SelectorRelations(astFile)
-		if len(selectorRelations) == 0 {
-			continue
-		}
-		for _, selector := range selectorRelations {
-			decl, pkg, ok, err := cache.DeclAt(ctx, file.URI, selector.Position)
-			if err != nil {
-				return nil, nil, err
-			}
+		for _, use := range uses {
+			target, ok := declTargetAtPosition(fileTargets, use.Position)
 			if !ok {
 				continue
 			}
-			def, defPkg, err := resolver.ResolveDefinition(ctx, file.URI, selector.Position)
-			if err != nil {
-				return nil, nil, err
-			}
-			importPath := strings.TrimSpace(defPkg.ImportPath)
+			importPath := importPathForObject(use.Object)
 			if importPath == "" {
 				continue
 			}
-			if def.PackageImportPath != "" {
-				importPath = def.PackageImportPath
-			}
-			classification := classifyImportPath(importPath, pkg.ModulePath)
+			classification := classifyImportPath(importPath, target.PkgInfo.ModulePath)
 			switch classification {
 			case importProject:
 				continue
 			case importStdlib, importThirdParty:
 			}
-			fromID := golang.BuildID(pkg.ImportPath, golang.Definition{Name: decl.Name, Receiver: decl.Receiver})
-			addExternalRelation(relations, fromID, importPath, selector.Relation)
-			docKey := externalDocKey(importPath, def, selector)
-			if docKey == "" {
-				continue
+			relation, ok := golang.RelationForUsage(astFile, use.Position, target.Decl.Kind)
+			if !ok {
+				relation = core.RelationUsesType
 			}
-			doc := definitionDocstring(ctx, cache, def)
-			if doc == "" && classification == importStdlib {
-				doc = cache.StdlibDoc(importPath, docKey, pkg.GoVersion)
+			addExternalRelation(relations, target.BlockID, importPath, relation)
+			if err := maybeAddExternalDoc(ctx, resolver, cache, externalDocs, target, use, importPath, classification); err != nil {
+				return nil, nil, err
 			}
-			if doc == "" {
-				continue
-			}
-			if externalDocs[fromID] == nil {
-				externalDocs[fromID] = make(map[string]string)
-			}
-			externalDocs[fromID][docKey] = doc
 		}
 	}
 	return relations, externalDocs, nil
 }
 
+// groupDeclTargetsByURI buckets declaration targets by source file for declaration-local semantic scans.
+func groupDeclTargetsByURI(targets []declTarget) map[string][]declTarget {
+	grouped := make(map[string][]declTarget)
+	for _, target := range targets {
+		uri := strings.TrimSpace(target.FileURI)
+		if uri == "" {
+			continue
+		}
+		grouped[uri] = append(grouped[uri], target)
+	}
+	return grouped
+}
+
+// declTargetAtPosition resolves the declaration target that owns one source position.
+func declTargetAtPosition(targets []declTarget, pos golang.Position) (declTarget, bool) {
+	for _, target := range targets {
+		if positionWithinRange(pos, target.Decl.SpanRange) {
+			return target, true
+		}
+	}
+	return declTarget{}, false
+}
+
+// positionWithinRange reports whether one source position falls within a declaration span.
+func positionWithinRange(pos golang.Position, rng golang.Range) bool {
+	if comparePositions(pos, rng.Start) < 0 {
+		return false
+	}
+	return comparePositions(pos, rng.End) <= 0
+}
+
+// comparePositions orders two 0-based source positions lexicographically.
+func comparePositions(left golang.Position, right golang.Position) int {
+	if left.Line != right.Line {
+		if left.Line < right.Line {
+			return -1
+		}
+		return 1
+	}
+	if left.Column < right.Column {
+		return -1
+	}
+	if left.Column > right.Column {
+		return 1
+	}
+	return 0
+}
+
+// importPathForObject resolves the effective import path for one type-checked object use.
+func importPathForObject(obj types.Object) string {
+	switch typed := obj.(type) {
+	case *types.PkgName:
+		if imported := typed.Imported(); imported != nil {
+			return strings.TrimSpace(imported.Path())
+		}
+	}
+	if obj == nil || obj.Pkg() == nil {
+		return ""
+	}
+	return strings.TrimSpace(obj.Pkg().Path())
+}
+
+// maybeAddExternalDoc loads and caches one external dependency docstring when available.
+func maybeAddExternalDoc(
+	ctx context.Context,
+	resolver definitionResolver,
+	cache *fileCache,
+	externalDocs map[string]map[string]string,
+	target declTarget,
+	use objectUse,
+	importPath string,
+	classification importClass,
+) error {
+	def, defPkg, err := resolver.ResolveDefinition(ctx, target.FileURI, use.Position)
+	if err != nil {
+		return err
+	}
+	if resolved := strings.TrimSpace(defPkg.ImportPath); resolved != "" {
+		importPath = resolved
+	}
+	if resolved := strings.TrimSpace(def.PackageImportPath); resolved != "" {
+		importPath = resolved
+	}
+	docKey := externalDocKey(importPath, def, objectDocFallbackName(use.Object))
+	if docKey == "" {
+		return nil
+	}
+	if existing := externalDocs[target.BlockID]; existing != nil {
+		if _, ok := existing[docKey]; ok {
+			return nil
+		}
+	}
+	doc := definitionDocstring(ctx, cache, def)
+	if doc == "" && classification == importStdlib {
+		doc = cache.StdlibDoc(importPath, docKey, target.PkgInfo.GoVersion)
+	}
+	if doc == "" {
+		return nil
+	}
+	if externalDocs[target.BlockID] == nil {
+		externalDocs[target.BlockID] = make(map[string]string)
+	}
+	externalDocs[target.BlockID][docKey] = doc
+	return nil
+}
+
 // externalDocKey builds a stable key for an external dependency docstring entry.
-func externalDocKey(importPath string, def golang.Definition, selector golang.SelectorRelation) string {
+func externalDocKey(importPath string, def golang.Definition, fallbackName string) string {
 	importPath = strings.TrimSpace(importPath)
 	if importPath == "" {
 		return ""
@@ -1287,12 +1377,20 @@ func externalDocKey(importPath string, def golang.Definition, selector golang.Se
 		symbol = ""
 	}
 	if symbol == "" {
-		symbol = strings.TrimSpace(selector.Name)
+		symbol = strings.TrimSpace(fallbackName)
 	}
 	if symbol == "" {
 		return importPath
 	}
 	return golang.BuildID(importPath, golang.Definition{Name: symbol})
+}
+
+// objectDocFallbackName returns one stable fallback symbol name for an external object doc entry.
+func objectDocFallbackName(obj types.Object) string {
+	if obj == nil {
+		return ""
+	}
+	return strings.TrimSpace(obj.Name())
 }
 
 // addExternalRelation records an external relation for a block and import path.
