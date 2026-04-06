@@ -1294,12 +1294,12 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 			if !ok {
 				return nil, false
 			}
-			if explorerStructuralChildNodeType(item) == "" {
+			if !session.Explorer.canDescendStructureNode(item) {
 				return nil, false
 			}
 			return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "outbound", false)), true
 		}
-		if explorerStructuralChildNodeType(item) == "" {
+		if !session.Explorer.canDescendStructureNode(item) {
 			return nil, false
 		}
 		return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "outbound", false)), true

@@ -1097,6 +1097,216 @@ func TestChatScreen_HandleExplorerKey_StructureDownNoOpOnLeaf(t *testing.T) {
 	}
 }
 
+// TestChatScreen_HandleExplorerKey_StructureDownRequestsTypeChildren verifies type-like rows can descend into owned method children.
+func TestChatScreen_HandleExplorerKey_StructureDownRequestsTypeChildren(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	var captured GraphNavRequest
+	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
+		captured = req
+		return GraphNavResponse{
+			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
+			ArtifactRef:    req.Scope.ArtifactRef,
+			Branch:         req.Scope.Branch,
+			NodeID:         req.NodeID,
+			Edge:           req.Edge,
+			Direction:      req.Direction,
+			TraversalScope: req.TraversalScope,
+			Results: []GraphNavItem{{
+				ID:          "github.com/acme/project/app/Service.Run",
+				ArtifactRef: req.Scope.ArtifactRef,
+				Branch:      req.Scope.Branch,
+				ParentID:    req.NodeID,
+				BlockKind:   "method",
+				TailSymbol:  "Service.Run",
+				FilePath:    "app/service.go",
+			}},
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 30)
+	explorer.listMode = graphExplorerListStructure
+	explorer.structureItems = []graphExplorerNodeItem{{
+		graphRef:      "local",
+		id:            "github.com/acme/project/app/Service",
+		artifactRef:   "github.com/acme/project",
+		branch:        "main",
+		nodeType:      "struct",
+		blockKind:     "struct",
+		label:         "Service",
+		filePath:      "app/service.go",
+		snapshotStart: 7,
+	}}
+	item := explorer.structureItems[0]
+	explorer.nodeFullCache[explorerNodeFullCacheKey(item.graphRef, item.artifactRef, item.branch, item.id, graphExplorerNodeFullDetailModeNormal, item.snapshotStart)] = NodeFullResponse{
+		GraphRef:    item.graphRef,
+		ArtifactRef: item.artifactRef,
+		Branch:      item.branch,
+		NodeID:      item.id,
+		DetailMode:  graphExplorerNodeFullDetailModeNormal,
+		Snapshot:    item.snapshotStart,
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"node": []map[string]any{{
+					"id":           item.id,
+					"contains_ids": []string{"github.com/acme/project/app/Service.Run"},
+					"code.contains": []map[string]any{{
+						"id":           "github.com/acme/project/app/Service.Run",
+						"artifact_ref": item.artifactRef,
+						"branch":       item.branch,
+						"parent_id":    item.id,
+						"block_kind":   "method",
+						"tail_symbol":  "Service.Run",
+					}},
+				}},
+			},
+		}),
+	}
+	explorer.rebuildList()
+	explorer.refreshDetailFromSelection()
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	cmd, handled := screen.handleExplorerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]")})
+	if !handled {
+		t.Fatalf("expected structural descend to be handled for a struct row with methods")
+	}
+	if cmd == nil {
+		t.Fatalf("expected structural descend command for a struct row with methods")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if captured.NodeID != "github.com/acme/project/app/Service" {
+		t.Fatalf("graph traversal node = %q, want selected struct row", captured.NodeID)
+	}
+	if captured.Edge != "code.contains" {
+		t.Fatalf("graph traversal edge = %q, want code.contains", captured.Edge)
+	}
+	if captured.Direction != "outbound" {
+		t.Fatalf("graph traversal direction = %q, want outbound", captured.Direction)
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_StructureDownSkipsKnownEmptyType verifies cached empty type detail keeps `]` as a no-op.
+func TestChatScreen_HandleExplorerKey_StructureDownSkipsKnownEmptyType(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 30)
+	explorer.listMode = graphExplorerListStructure
+	item := graphExplorerNodeItem{
+		graphRef:    "local",
+		id:          "github.com/acme/project/app/Config",
+		artifactRef: "github.com/acme/project",
+		branch:      "main",
+		nodeType:    "struct",
+		blockKind:   "struct",
+		label:       "Config",
+		filePath:    "app/service.go",
+	}
+	explorer.structureItems = []graphExplorerNodeItem{item}
+	explorer.nodeFullCache[explorerNodeFullCacheKey(item.graphRef, item.artifactRef, item.branch, item.id, graphExplorerNodeFullDetailModeNormal, item.snapshotStart)] = NodeFullResponse{
+		GraphRef:    item.graphRef,
+		ArtifactRef: item.artifactRef,
+		Branch:      item.branch,
+		NodeID:      item.id,
+		DetailMode:  graphExplorerNodeFullDetailModeNormal,
+		Snapshot:    item.snapshotStart,
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"node": []map[string]any{{
+					"id":            item.id,
+					"contains_ids":  []string{},
+					"code.contains": []map[string]any{},
+				}},
+			},
+		}),
+	}
+	explorer.rebuildList()
+	explorer.refreshDetailFromSelection()
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	cmd, handled := screen.handleExplorerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]")})
+	if handled {
+		t.Fatalf("expected cached empty struct row to keep descend as a no-op")
+	}
+	if cmd != nil {
+		t.Fatalf("expected no structural descend command for a cached empty struct row")
+	}
+}
+
+// TestChatScreen_HandleExplorerKey_StructureDownSkipsTypeWithoutCachedDetail verifies type rows stay non-descendable until node detail proves owned children.
+func TestChatScreen_HandleExplorerKey_StructureDownSkipsTypeWithoutCachedDetail(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 30)
+	explorer.listMode = graphExplorerListStructure
+	explorer.structureItems = []graphExplorerNodeItem{{
+		graphRef:    "local",
+		id:          "github.com/acme/project/app/Service",
+		artifactRef: "github.com/acme/project",
+		branch:      "main",
+		nodeType:    "struct",
+		blockKind:   "struct",
+		label:       "Service",
+		filePath:    "app/service.go",
+	}}
+	explorer.rebuildList()
+	explorer.refreshDetailFromSelection()
+
+	store := newChatStore()
+	store.add(&chatSession{
+		ID:       "chat-01",
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	})
+	store.setActive(0)
+
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+	screen.setFocus(chatFocusExplorerList)
+
+	cmd, handled := screen.handleExplorerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]")})
+	if handled {
+		t.Fatalf("expected type row without cached detail to keep descend as a no-op")
+	}
+	if cmd != nil {
+		t.Fatalf("expected no structural descend command without cached type detail")
+	}
+}
+
 // TestChatScreen_HandleExplorerKey_StructureUpNoOpAtRoot verifies structural up does nothing at the top structural frontier.
 func TestChatScreen_HandleExplorerKey_StructureUpNoOpAtRoot(t *testing.T) {
 	t.Parallel()
@@ -2901,6 +3111,29 @@ func TestExplorerStructureItemsFromNav_PreservesFilterMetadata(t *testing.T) {
 	}
 	if items[0].sourceLabel != "" {
 		t.Fatalf("sourceLabel = %q, want empty structure row label metadata", items[0].sourceLabel)
+	}
+}
+
+// TestGraphExplorerNodeItem_DescriptionOmitsFilePrefix verifies scope metadata shows compact relative paths without a redundant file prefix.
+func TestGraphExplorerNodeItem_DescriptionOmitsFilePrefix(t *testing.T) {
+	t.Parallel()
+
+	item := graphExplorerNodeItem{
+		label:      "Config",
+		filePath:   "app/service.go",
+		nodeType:   "struct",
+		tailSymbol: "Config",
+	}
+
+	got := item.Description()
+	if strings.Contains(got, "file app/service.go") {
+		t.Fatalf("Description() = %q, want no literal file prefix", got)
+	}
+	if !strings.Contains(got, "app/service.go") {
+		t.Fatalf("Description() = %q, want relative path metadata", got)
+	}
+	if !strings.Contains(got, "struct") {
+		t.Fatalf("Description() = %q, want kind metadata", got)
 	}
 }
 

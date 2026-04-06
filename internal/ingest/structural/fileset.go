@@ -105,6 +105,82 @@ func (s *Service) expandFileSet(ctx context.Context, seed []string, target build
 					newDirs[filepath.Dir(refPath)] = struct{}{}
 				}
 			}
+			typedUses := typeIndex.ObjectUses(file.URI)
+			if pkgInfo, ok := typeIndex.PackageInfo(file.URI); ok {
+				for _, use := range typedUses {
+					importPath := importPathForObject(use.Object)
+					if classifyImportPath(importPath, pkgInfo.ModulePath) != importProject {
+						continue
+					}
+					def, defPkg, ok, err := typeIndex.ResolveDefinition(ctx, file.URI, use.Position)
+					if err != nil {
+						return nil, nil, nil, nil, nil, fmt.Errorf("definition for project dependency: %w", err)
+					}
+					if !ok || strings.TrimSpace(def.URI) == "" {
+						continue
+					}
+					if resolved := strings.TrimSpace(def.PackageImportPath); resolved != "" {
+						importPath = resolved
+					}
+					if resolved := strings.TrimSpace(defPkg.ImportPath); resolved != "" {
+						importPath = resolved
+					}
+					if classifyImportPath(importPath, pkgInfo.ModulePath) != importProject {
+						continue
+					}
+					defPath, err := golang.PathFromURI(def.URI)
+					if err != nil {
+						return nil, nil, nil, nil, nil, fmt.Errorf("definition path: %w", err)
+					}
+					absDefPath, err := filepath.Abs(defPath)
+					if err != nil {
+						return nil, nil, nil, nil, nil, fmt.Errorf("abs definition path: %w", err)
+					}
+					defPath = absDefPath
+					if !isUnderRoots(defPath, roots) {
+						continue
+					}
+					if _, ok := fileSet[defPath]; ok {
+						continue
+					}
+					newDirs[filepath.Dir(defPath)] = struct{}{}
+				}
+			}
+			if len(typedUses) > 0 || len(file.Source) == 0 || shouldSkipInactiveCustomTaggedLookup(file, typeIndex, target) {
+				continue
+			}
+			astFile, err := golang.ParseAST(file.Path, file.Source)
+			if err != nil {
+				return nil, nil, nil, nil, nil, fmt.Errorf("parse AST for inactive dependency expansion: %w", err)
+			}
+			for _, pos := range astIdentifierPositions(astFile) {
+				def, err := s.lsp.Definition(ctx, file.URI, pos)
+				if err != nil {
+					if isDefinitionInactiveFileError(err) {
+						continue
+					}
+					return nil, nil, nil, nil, nil, fmt.Errorf("definition for inactive project dependency: %w", err)
+				}
+				if strings.TrimSpace(def.URI) == "" {
+					continue
+				}
+				defPath, err := golang.PathFromURI(def.URI)
+				if err != nil {
+					return nil, nil, nil, nil, nil, fmt.Errorf("inactive definition path: %w", err)
+				}
+				absDefPath, err := filepath.Abs(defPath)
+				if err != nil {
+					return nil, nil, nil, nil, nil, fmt.Errorf("abs inactive definition path: %w", err)
+				}
+				defPath = absDefPath
+				if !isUnderRoots(defPath, roots) {
+					continue
+				}
+				if _, ok := fileSet[defPath]; ok {
+					continue
+				}
+				newDirs[filepath.Dir(defPath)] = struct{}{}
+			}
 		}
 		if len(newDirs) == 0 {
 			return files, refs, roots, typeIndex.pkgInfoByURI, typeIndex, nil

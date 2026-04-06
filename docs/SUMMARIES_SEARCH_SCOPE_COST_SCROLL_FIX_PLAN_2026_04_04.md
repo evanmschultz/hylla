@@ -721,17 +721,34 @@ Implementation note:
 - group headers/counts must be synthesized inside the scope browser list model rather than implied only by sorting
 - structure rows should render their concise label without a redundant `structure` source tag
 - block row labels inside scope browsing should use the final ID segment/tail symbol instead of the repo-relative slash path
+- scope secondary metadata should stay concise and truthful:
+  - keep the relative file path when present
+  - keep the concrete structural kind
+  - keep `internal` / `test` only when true
+  - do not add redundant `tail ...` text when the title already uses the tail symbol or final ID segment
+  - do not treat constructor/free-function parameter mentions as if they were structural children
 
 Validated post-push MCP correction:
 
 - block-level dependency metadata shown in `node.full` must reflect the block's own dependency surface, not package-wide import union state
 - do not let block `deps_stdlib`, `deps_third_party`, or dependency-relation maps inherit unrelated package imports or test-only imports
 - package-level import aggregation can still exist for package truth, but it must not be persisted as if it were block-local dependency metadata
+- project-local direct block dependencies (`code.depends_on`, `depends_on_ids`, `dependency_relations_project`) must also be declaration-local and direct:
+  - do not derive persisted project-local block deps from broad declaration-reference fanout
+  - do not let interface calls fan out to concrete implementations or test doubles
+  - do not let non-test prod blocks pick up `_test.go` helper declarations as direct deps
+  - build project-local direct deps from declaration-local typed uses and map each use back to the owning top-level declaration/block for that definition
+  - when a selector targets an interface method declared inside an interface type, normalize the direct dependency to the owning interface block if there is no standalone method block
+  - the current structural builder loop that fans out from the file-set reference cache is not an acceptable end-state for direct block dependency truth and must be replaced for this slice
+  - the persisted direct edge set must reflect only what the declaration itself uses, not every declaration that references the same symbol elsewhere in the workspace
 - specifically, non-test blocks must not surface `testing` or third-party test helper imports in normal/raw `node.full` dependency metadata unless the block itself actually depends on them
 - add regression coverage for a package that imports extra helpers only from test files so a non-test block remains clean
 - do not stop at file-local import approximation; the intended end-state for this slice is declaration-local block dependency metadata derived from each declaration's own semantic usage surface
 - the implementation should use the existing `go/packages` + `types.Info` load already present in structural ingest rather than adding a new `gopls` RPC dependency for declaration-local import ownership
 - add regression coverage for declaration-local external usage that selector-only logic would miss, such as dot-imported symbols used inside one declaration but not its same-file siblings
+- add regression coverage for project-local interface/test-double over-expansion:
+  - a prod method that calls through an interface field should depend on the contract it actually names
+  - that prod method should not acquire direct deps on concrete implementations or `_test.go` fake methods unless it directly uses them
 
 ## Cost Fix
 
@@ -1018,6 +1035,10 @@ Compatibility metadata/storage design work:
 - scope browsing must apply the same default visibility/test/internal semantics as explorer search instead of surfacing raw unfiltered structure rows
 - scope row labels should show only the final slash segment because the enclosing scope header already carries the broader package/repo context
 - scope rows should not show a redundant `structure` source tag in their secondary metadata line
+- type-like rows with real owned children should still be descendable in scope browsing:
+  - receiver-owned methods under structs / interfaces / named types / generic types should open with `]`
+  - when node detail is already loaded and shows an empty `contains` set, `]` should remain a no-op for that selected type row instead of forcing an empty browse hop
+  - package-level constructors like `NewService(cfg Config)` do not make `Config` descendable, because that is a parameter use, not a structural child
 - normal detail should hide raw embeddings and show boolean presence/state plus dimensions
 - repo metadata keeps stored aggregate cost truth
 - node-level cost should be computed from `llm.Call.target_ids`

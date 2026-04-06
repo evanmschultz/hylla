@@ -365,7 +365,7 @@ func (i graphExplorerNodeItem) Description() string {
 		parts = append(parts, source)
 	}
 	if filePath := strings.TrimSpace(i.filePath); filePath != "" && filePath != strings.TrimSpace(i.label) {
-		parts = append(parts, "file "+shortCompactPathValue(filePath, 32))
+		parts = append(parts, shortCompactPathValue(filePath, 32))
 	}
 	if kind := strings.TrimSpace(i.nodeType); kind != "" {
 		parts = append(parts, kind)
@@ -1957,6 +1957,20 @@ func (e *graphExplorerState) cachedNodeFull(item graphExplorerNodeItem) (NodeFul
 	return full, ok
 }
 
+// cachedNodeFullForStructuralDescend returns any cached node.full payload suitable for structural descend checks.
+func (e *graphExplorerState) cachedNodeFullForStructuralDescend(item graphExplorerNodeItem) (NodeFullResponse, bool) {
+	if e == nil || e.nodeFullCache == nil {
+		return NodeFullResponse{}, false
+	}
+	for _, mode := range []string{graphExplorerNodeFullDetailModeNormal, graphExplorerNodeFullDetailModeRaw} {
+		full, ok := e.nodeFullCache[explorerNodeFullCacheKey(item.graphRef, item.artifactRef, item.branch, item.id, mode, item.snapshotStart)]
+		if ok {
+			return full, true
+		}
+	}
+	return NodeFullResponse{}, false
+}
+
 // explorerSelectedNodeRaw renders one compact raw payload for the currently selected node row.
 func explorerSelectedNodeRaw(item graphExplorerNodeItem) map[string]any {
 	return map[string]any{
@@ -2789,9 +2803,39 @@ func explorerStructuralChildNodeType(item graphExplorerNodeItem) string {
 		return "package"
 	case "package":
 		return "block"
+	case "struct", "interface", "type", "generic_type":
+		return "method"
 	default:
-		return ""
+		switch strings.TrimSpace(item.blockKind) {
+		case "struct", "interface", "type", "generic_type":
+			return "method"
+		default:
+			return ""
+		}
 	}
+}
+
+// canDescendStructureNode reports whether one structural row should honor `]` descent in the current explorer state.
+func (e *graphExplorerState) canDescendStructureNode(item graphExplorerNodeItem) bool {
+	childType := explorerStructuralChildNodeType(item)
+	if childType == "" {
+		return false
+	}
+	if childType != "method" {
+		return true
+	}
+	full, ok := e.cachedNodeFullForStructuralDescend(item)
+	if !ok {
+		return false
+	}
+	node := explorerDataFirstMap(full.Response, "node")
+	if len(node) == 0 {
+		return false
+	}
+	if len(explorerAnyStrings(node["contains_ids"])) > 0 {
+		return true
+	}
+	return len(explorerAnyMaps(node["code.contains"])) > 0
 }
 
 // prettyExplorerJSON renders indented JSON for the inspector raw mode.
@@ -3383,6 +3427,26 @@ func explorerAnyMaps(value any) []map[string]any {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// explorerAnyStrings converts one arbitrary JSON array into a slice of strings.
+func explorerAnyStrings(value any) []string {
+	switch typed := value.(type) {
+	case []string:
+		return append([]string(nil), typed...)
+	case []any:
+		values := make([]string, 0, len(typed))
+		for _, item := range typed {
+			text := strings.TrimSpace(explorerAnyString(item))
+			if text == "" {
+				continue
+			}
+			values = append(values, text)
+		}
+		return values
+	default:
+		return nil
+	}
 }
 
 // explorerAnyString converts one arbitrary decoded JSON value into display text.

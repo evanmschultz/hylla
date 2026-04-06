@@ -869,6 +869,155 @@ func TestActivityFrames(t *testing.T) {}
 	}
 }
 
+// TestService_BuildBatch_ProjectDependenciesStayDeclarationLocal verifies direct same-project deps do not fan out to impls or test doubles.
+func TestService_BuildBatch_ProjectDependenciesStayDeclarationLocal(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping gopls integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	appDir := filepath.Join(repoDir, "app")
+	sqliteDir := filepath.Join(repoDir, "sqlite")
+	inmemDir := filepath.Join(repoDir, "inmem")
+	for _, dir := range []string{appDir, sqliteDir, inmemDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+
+	appPath := filepath.Join(appDir, "service.go")
+	if err := os.WriteFile(appPath, []byte(`package app
+
+type Repository interface {
+	GetClient() string
+	WithinTx(func() error) error
+}
+
+type Service struct {
+	repo Repository
+}
+
+func (s *Service) IssueSession() (string, error) {
+	if err := s.repo.WithinTx(func() error { return nil }); err != nil {
+		return "", err
+	}
+	return copyMap(s.repo.GetClient()), nil
+}
+
+func copyMap(value string) string {
+	return value
+}
+`), 0o600); err != nil {
+		t.Fatalf("write app source: %v", err)
+	}
+
+	appTestPath := filepath.Join(appDir, "service_test.go")
+	if err := os.WriteFile(appTestPath, []byte(`package app
+
+import "testing"
+
+type disabledPrincipalRepository struct{}
+
+func (disabledPrincipalRepository) GetClient() string {
+	return "disabled"
+}
+
+func (disabledPrincipalRepository) WithinTx(fn func() error) error {
+	return fn()
+}
+
+func TestIssueSession(t *testing.T) {
+	service := Service{repo: disabledPrincipalRepository{}}
+	if _, err := service.IssueSession(); err != nil {
+		t.Fatalf("issue session: %v", err)
+	}
+}
+`), 0o600); err != nil {
+		t.Fatalf("write app test source: %v", err)
+	}
+
+	sqlitePath := filepath.Join(sqliteDir, "store.go")
+	if err := os.WriteFile(sqlitePath, []byte(`package sqlite
+
+type Store struct{}
+
+func (Store) GetClient() string {
+	return "sqlite"
+}
+
+func (Store) WithinTx(fn func() error) error {
+	return fn()
+}
+`), 0o600); err != nil {
+		t.Fatalf("write sqlite source: %v", err)
+	}
+
+	inmemPath := filepath.Join(inmemDir, "store.go")
+	if err := os.WriteFile(inmemPath, []byte(`package inmem
+
+type Store struct{}
+
+func (Store) GetClient() string {
+	return "inmem"
+}
+
+func (Store) WithinTx(fn func() error) error {
+	return fn()
+}
+`), 0o600); err != nil {
+		t.Fatalf("write inmem source: %v", err)
+	}
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service := &Service{parser: parser, lsp: lspClient}
+	batch, err := service.BuildBatch(ctx, Request{
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
+		RootDir:         repoDir,
+		FilePaths:       []string{appPath, appTestPath, sqlitePath, inmemPath},
+		DefinitionPaths: []string{appPath, appTestPath, sqlitePath, inmemPath},
+	})
+	if err != nil {
+		t.Fatalf("build batch: %v", err)
+	}
+
+	blocksByID := make(map[string]core.Block, len(batch.Blocks))
+	for _, block := range batch.Blocks {
+		blocksByID[block.ID] = block
+	}
+	issueSession, ok := blocksByID["example.com/test/app/Service.IssueSession"]
+	if !ok {
+		t.Fatalf("missing Service.IssueSession block in %+v", batch.Blocks)
+	}
+	if _, ok := blocksByID["example.com/test/sqlite/Store.GetClient"]; !ok {
+		t.Fatalf("missing sqlite concrete method block in %+v", batch.Blocks)
+	}
+	assertBlockDependencyRelation(t, issueSession, "example.com/test/app/Repository", core.RelationCalls)
+	assertBlockDependencyRelation(t, issueSession, "example.com/test/app/copyMap", core.RelationCalls)
+	assertBlockHasNoDependency(t, issueSession, "example.com/test/sqlite/Store.GetClient")
+	assertBlockHasNoDependency(t, issueSession, "example.com/test/sqlite/Store.WithinTx")
+	assertBlockHasNoDependency(t, issueSession, "example.com/test/inmem/Store.GetClient")
+	assertBlockHasNoDependency(t, issueSession, "example.com/test/inmem/Store.WithinTx")
+	assertBlockHasNoDependency(t, issueSession, "example.com/test/app/disabledPrincipalRepository.GetClient")
+	assertBlockHasNoDependency(t, issueSession, "example.com/test/app/disabledPrincipalRepository.WithinTx")
+}
+
 // TestService_Ingest_CloseAndCreate verifies close-and-create versioning for changed dependencies.
 func TestService_Ingest_CloseAndCreate(t *testing.T) {
 	if testing.Short() {
@@ -2054,6 +2203,30 @@ func assertDependency(t *testing.T, block blockResult, id string, relation core.
 		}
 	}
 	t.Fatalf("expected dependency %q with relation %q, got %+v", id, relation, relations)
+}
+
+// assertBlockDependencyRelation verifies a structural batch block carries one direct dependency relation.
+func assertBlockDependencyRelation(t *testing.T, block core.Block, id string, relation core.DependencyRelation) {
+	t.Helper()
+
+	values := block.DependencyRelationsProject[id]
+	for _, value := range values {
+		if value == relation {
+			return
+		}
+	}
+	t.Fatalf("expected block dependency %q with relation %q, got %+v", id, relation, block.DependencyRelationsProject)
+}
+
+// assertBlockHasNoDependency verifies a structural batch block omits one direct dependency.
+func assertBlockHasNoDependency(t *testing.T, block core.Block, id string) {
+	t.Helper()
+
+	for _, depID := range block.DependsOnIDs {
+		if depID == id {
+			t.Fatalf("did not expect dependency %q in %+v", id, block.DependsOnIDs)
+		}
+	}
 }
 
 // assertStringContains ensures a slice contains the target string.

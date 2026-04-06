@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/evanmschultz/hylla/internal/adapters/parser/treesitter"
 	"github.com/evanmschultz/hylla/internal/core"
 	golang "github.com/evanmschultz/hylla/internal/lang/go"
 )
@@ -185,6 +186,81 @@ func TestExpandFileSet_TracksInactiveDefaultBuildTagFiles(t *testing.T) {
 	}
 }
 
+// TestExpandFileSet_InactiveFileAddsProjectDefinitionOwner verifies inactive files can still pull same-project definition owners into the batch.
+func TestExpandFileSet_InactiveFileAddsProjectDefinitionOwner(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), []byte("module example.com/root\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	appDir := filepath.Join(repoRoot, "app")
+	libDir := filepath.Join(repoRoot, "lib")
+	for _, dir := range []string{appDir, libDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	runPath := filepath.Join(appDir, "run_linux.go")
+	runSource := []byte(`//go:build linux && amd64
+// +build linux,amd64
+
+package app
+
+import "example.com/root/lib"
+
+func Run() string {
+	return lib.Normalize()
+}
+`)
+	if err := os.WriteFile(runPath, runSource, 0o600); err != nil {
+		t.Fatalf("write run source: %v", err)
+	}
+	libPath := filepath.Join(libDir, "normalize.go")
+	libSource := []byte(`package lib
+
+func Normalize() string {
+	return "ok"
+}
+`)
+	if err := os.WriteFile(libPath, libSource, 0o600); err != nil {
+		t.Fatalf("write lib source: %v", err)
+	}
+
+	runURI := "file://" + filepath.ToSlash(runPath)
+	libURI := "file://" + filepath.ToSlash(libPath)
+	service := &Service{
+		parser: treesitter.New(),
+		lsp: &filesetTestLSP{
+			definitions: map[positionKey]golang.Definition{
+				{URI: runURI, Line: 8, Column: 12}: {
+					URI:               libURI,
+					PackageImportPath: "example.com/root/lib",
+					Name:              "Normalize",
+					Position:          golang.Position{Line: 2, Column: 5},
+				},
+			},
+		},
+	}
+
+	files, _, _, _, index, err := service.expandFileSet(context.Background(), []string{runPath}, buildTarget{})
+	if err != nil {
+		t.Fatalf("expandFileSet() error = %v", err)
+	}
+	if index == nil {
+		t.Fatal("expected type index")
+	}
+	if index.IsActivePath(runPath) {
+		t.Fatalf("expected inactive build-tagged file %q to remain inactive", runPath)
+	}
+	if !containsParsedFile(files, runPath) {
+		t.Fatalf("expected parsed files to include inactive seed %q, got %+v", runPath, files)
+	}
+	if !containsParsedFile(files, libPath) {
+		t.Fatalf("expected parsed files to include project dependency owner %q, got %+v", libPath, files)
+	}
+}
+
 // TestShouldSkipInactiveCustomTaggedLookup_DefaultTags verifies fallback lookups short-circuit for files gated by missing custom tags.
 func TestShouldSkipInactiveCustomTaggedLookup_DefaultTags(t *testing.T) {
 	t.Parallel()
@@ -246,11 +322,17 @@ type filesetTestLSP struct {
 	references      []golang.Reference
 	referencesErr   error
 	referencesCalls int
+	definitions     map[positionKey]golang.Definition
+	definitionCalls int
 }
 
-// Definition is unused in this regression test.
-func (l *filesetTestLSP) Definition(context.Context, string, golang.Position) (golang.Definition, error) {
-	return golang.Definition{}, fmt.Errorf("unexpected definition call")
+// Definition returns the canned definition for one identifier position.
+func (l *filesetTestLSP) Definition(_ context.Context, fileURI string, pos golang.Position) (golang.Definition, error) {
+	l.definitionCalls++
+	if def, ok := l.definitions[positionKey{URI: fileURI, Line: pos.Line, Column: pos.Column}]; ok {
+		return def, nil
+	}
+	return golang.Definition{}, nil
 }
 
 // PackageInfo is unused in this regression test.
@@ -270,4 +352,21 @@ func (l *filesetTestLSP) References(context.Context, string, golang.Position) ([
 // Doc is unused in this regression test.
 func (l *filesetTestLSP) Doc(context.Context, string, golang.Position) (string, error) {
 	return "", fmt.Errorf("unexpected doc call")
+}
+
+// positionKey indexes canned definition responses by file URI and position.
+type positionKey struct {
+	URI    string
+	Line   int
+	Column int
+}
+
+// containsParsedFile reports whether one parsed file list contains the target path.
+func containsParsedFile(files []golang.File, want string) bool {
+	for _, file := range files {
+		if file.Path == want {
+			return true
+		}
+	}
+	return false
 }

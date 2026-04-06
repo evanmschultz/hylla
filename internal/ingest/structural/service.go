@@ -292,13 +292,9 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		Tags:             req.BuildTags,
 		DisableWorkspace: req.DisableWorkspace,
 	}
-	files, refIndex, roots, pkgInfoByURI, typeIndex, err := s.expandFileSet(ctx, req.FilePaths, target)
+	files, _, _, pkgInfoByURI, typeIndex, err := s.expandFileSet(ctx, req.FilePaths, target)
 	if err != nil {
 		return core.StructuralBatch{}, err
-	}
-	fileURISet := make(map[string]struct{}, len(files))
-	for _, file := range files {
-		fileURISet[file.URI] = struct{}{}
 	}
 
 	lspResolver, err := resolve.NewResolver(s.lsp, s.parser)
@@ -537,55 +533,8 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	if err != nil {
 		return core.StructuralBatch{}, err
 	}
-
-	for _, target := range declTargets {
-		if target.Decl.Name == "" || target.Decl.Name == "_" || isZeroRange(target.Decl.NameRange) {
-			continue
-		}
-		key := declKeyFor(target.FileURI, target.Decl)
-		refs, ok := refIndex[key]
-		if !ok {
-			return core.StructuralBatch{}, fmt.Errorf("reference cache miss for %s", target.Decl.Name)
-		}
-		for _, ref := range refs {
-			if strings.TrimSpace(ref.URI) == "" {
-				continue
-			}
-			if samePosition(ref.URI, ref.Range.Start, target.FileURI, target.Decl.NameRange.Start) {
-				continue
-			}
-			if _, ok := fileURISet[ref.URI]; !ok {
-				refPath, err := golang.PathFromURI(ref.URI)
-				if err != nil {
-					return core.StructuralBatch{}, fmt.Errorf("reference path: %w", err)
-				}
-				if isUnderRoots(refPath, roots) {
-					return core.StructuralBatch{}, fmt.Errorf("reference missing from batch: %s", refPath)
-				}
-				continue
-			}
-			fromDecl, fromPkg, ok, err := cache.DeclAt(ctx, ref.URI, ref.Range.Start)
-			if err != nil {
-				return core.StructuralBatch{}, err
-			}
-			if !ok {
-				continue
-			}
-			fromID := golang.BuildID(fromPkg.ImportPath, golang.Definition{Name: fromDecl.Name, Receiver: fromDecl.Receiver})
-			if fromID == target.BlockID {
-				continue
-			}
-			relation := golang.DefaultRelationForKind(target.Decl.Kind)
-			astFile, err := cache.AST(ctx, ref.URI)
-			if err != nil {
-				return core.StructuralBatch{}, err
-			}
-			if rel, ok := golang.RelationForUsage(astFile, ref.Range.Start, target.Decl.Kind); ok {
-				relation = rel
-			}
-			addDependencyEdge(dependencyEdges, fromID, target.BlockID, ref.Range.Start)
-			addDependencyRelation(projectRelations, fromID, target.BlockID, relation)
-		}
+	if err := buildProjectDependencyMetadata(ctx, resolver, cache, typeIndex, declTargets, dependencyEdges, projectRelations); err != nil {
+		return core.StructuralBatch{}, err
 	}
 
 	assignDependencyMetadata(blocks, dependencyEdges, projectRelations, externalRelations, blockPackages, packages, moduleVersions, packageGoVersion)
@@ -946,11 +895,6 @@ func isZeroRange(rng golang.Range) bool {
 	return rng.Start.Line == 0 && rng.Start.Column == 0 && rng.End.Line == 0 && rng.End.Column == 0
 }
 
-// samePosition reports whether two positions point to the same URI and location.
-func samePosition(uri string, pos golang.Position, otherURI string, otherPos golang.Position) bool {
-	return uri == otherURI && pos.Line == otherPos.Line && pos.Column == otherPos.Column
-}
-
 // mergeBuildLabels unions build label slices for package aggregation.
 func mergeBuildLabels(a, b core.BuildLabels) core.BuildLabels {
 	return core.BuildLabels{
@@ -1013,6 +957,173 @@ func addDependencyRelation(relations map[string]map[string]map[core.DependencyRe
 		relations[fromID][toID] = make(map[core.DependencyRelation]struct{})
 	}
 	relations[fromID][toID][relation] = struct{}{}
+}
+
+// buildProjectDependencyMetadata derives declaration-local same-project dependency edges and relations.
+func buildProjectDependencyMetadata(
+	ctx context.Context,
+	resolver definitionResolver,
+	cache *fileCache,
+	index *typeIndex,
+	targets []declTarget,
+	edges map[string]core.DependencyEdge,
+	relations map[string]map[string]map[core.DependencyRelation]struct{},
+) error {
+	if resolver == nil {
+		return fmt.Errorf("resolver is nil")
+	}
+	if cache == nil {
+		return fmt.Errorf("file cache is nil")
+	}
+	if index == nil {
+		return fmt.Errorf("type index is nil")
+	}
+	targetsByURI := groupDeclTargetsByURI(targets)
+	for fileURI, fileTargets := range targetsByURI {
+		astFile, err := cache.AST(ctx, fileURI)
+		if err != nil {
+			return err
+		}
+		uses := projectDependencyUses(astFile, index, fileURI, fileTargets)
+		if len(uses) == 0 {
+			continue
+		}
+		for _, use := range uses {
+			target, ok := declTargetAtPosition(fileTargets, use.Position)
+			if !ok {
+				continue
+			}
+			importPath := importPathForObject(use.Object)
+			if use.Object != nil && classifyImportPath(importPath, target.PkgInfo.ModulePath) != importProject {
+				continue
+			}
+			def, defPkg, err := resolver.ResolveDefinition(ctx, target.FileURI, use.Position)
+			if err != nil {
+				return err
+			}
+			if resolved := strings.TrimSpace(def.PackageImportPath); resolved != "" {
+				importPath = resolved
+			}
+			if resolved := strings.TrimSpace(defPkg.ImportPath); resolved != "" {
+				importPath = resolved
+			}
+			if classifyImportPath(importPath, target.PkgInfo.ModulePath) != importProject {
+				continue
+			}
+			ownerDecl, ownerPkg, ok, err := declarationOwnerForDefinition(ctx, cache, def, defPkg)
+			if err != nil {
+				return err
+			}
+			if !ok || strings.TrimSpace(ownerDecl.Name) == "" {
+				continue
+			}
+			if strings.TrimSpace(ownerPkg.ImportPath) == "" {
+				ownerPkg = defPkg
+			}
+			if strings.TrimSpace(ownerPkg.ImportPath) == "" {
+				continue
+			}
+			toID := golang.BuildID(ownerPkg.ImportPath, golang.Definition{Name: ownerDecl.Name, Receiver: ownerDecl.Receiver})
+			if toID == "" || toID == target.BlockID {
+				continue
+			}
+			relation := projectDependencyRelation(astFile, use, ownerDecl.Kind)
+			addDependencyEdge(edges, target.BlockID, toID, use.Position)
+			addDependencyRelation(relations, target.BlockID, toID, relation)
+		}
+	}
+	return nil
+}
+
+// projectDependencyUses returns declaration-local typed uses when available and falls back to AST identifiers for inactive files.
+func projectDependencyUses(astFile *golang.ASTFile, index *typeIndex, fileURI string, targets []declTarget) []objectUse {
+	if index != nil {
+		uses := index.ObjectUses(fileURI)
+		if len(uses) > 0 {
+			return uses
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	var uses []objectUse
+	for _, pos := range astIdentifierPositions(astFile) {
+		if _, ok := declTargetAtPosition(targets, pos); !ok {
+			continue
+		}
+		uses = append(uses, objectUse{Position: pos})
+	}
+	return uses
+}
+
+// astIdentifierPositions returns distinct identifier positions from one AST file.
+func astIdentifierPositions(astFile *golang.ASTFile) []golang.Position {
+	if astFile == nil || astFile.File == nil || astFile.Fset == nil {
+		return nil
+	}
+	seen := make(map[golang.Position]struct{})
+	var positions []golang.Position
+	ast.Inspect(astFile.File, func(node ast.Node) bool {
+		ident, ok := node.(*ast.Ident)
+		if !ok || ident == nil {
+			return true
+		}
+		pos, ok := positionForToken(astFile.Fset, ident.Pos())
+		if !ok {
+			return true
+		}
+		if _, ok := seen[pos]; ok {
+			return true
+		}
+		seen[pos] = struct{}{}
+		positions = append(positions, pos)
+		return true
+	})
+	return positions
+}
+
+// declarationOwnerForDefinition resolves one definition back to its owning top-level declaration.
+func declarationOwnerForDefinition(ctx context.Context, cache *fileCache, def golang.Definition, fallbackPkg golang.PackageInfo) (golang.Decl, golang.PackageInfo, bool, error) {
+	if cache == nil {
+		return golang.Decl{}, golang.PackageInfo{}, false, fmt.Errorf("file cache is nil")
+	}
+	decl, pkg, ok, err := cache.DeclAt(ctx, def.URI, def.Position)
+	if err != nil {
+		return golang.Decl{}, golang.PackageInfo{}, false, err
+	}
+	if ok {
+		return decl, pkg, true, nil
+	}
+	file, err := cache.File(ctx, def.URI)
+	if err != nil {
+		return golang.Decl{}, golang.PackageInfo{}, false, err
+	}
+	decl, ok = findDeclByName(file, def)
+	if !ok {
+		return golang.Decl{}, golang.PackageInfo{}, false, nil
+	}
+	if strings.TrimSpace(fallbackPkg.ImportPath) == "" {
+		pkgInfo, err := cache.PackageInfo(ctx, def.URI)
+		if err != nil {
+			return golang.Decl{}, golang.PackageInfo{}, false, err
+		}
+		fallbackPkg = pkgInfo
+	}
+	return decl, fallbackPkg, true, nil
+}
+
+// projectDependencyRelation classifies one declaration-local same-project dependency relation.
+func projectDependencyRelation(astFile *golang.ASTFile, use objectUse, ownerKind core.BlockKind) core.DependencyRelation {
+	relation := golang.DefaultRelationForKind(ownerKind)
+	if rel, ok := golang.RelationForUsage(astFile, use.Position, ownerKind); ok {
+		relation = rel
+	}
+	if isTypeDeclKind(ownerKind) && relation == core.RelationConverts {
+		if _, ok := use.Object.(*types.Func); ok {
+			return core.RelationCalls
+		}
+	}
+	return relation
 }
 
 // collectDefinesValueEdges gathers explicit type annotations for const/var declarations.
