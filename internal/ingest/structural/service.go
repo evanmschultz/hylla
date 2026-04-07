@@ -1037,12 +1037,16 @@ func buildProjectDependencyMetadata(
 	return nil
 }
 
-// projectDependencyUses returns declaration-local typed uses when available and falls back to AST identifiers for inactive files.
+// projectDependencyUses returns declaration-local typed uses when available and falls back to AST identifiers only for inactive files.
 func projectDependencyUses(astFile *golang.ASTFile, index *typeIndex, fileURI string, targets []declTarget) []objectUse {
 	if index != nil {
 		uses := index.ObjectUses(fileURI)
 		if len(uses) > 0 {
 			return uses
+		}
+		path, err := golang.PathFromURI(fileURI)
+		if err == nil && index.IsActivePath(path) {
+			return nil
 		}
 	}
 	if len(targets) == 0 {

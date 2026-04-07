@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -249,10 +250,13 @@ func (c *Client) Definition(ctx context.Context, fileURI string, pos golang.Posi
 	if loc.URI != "" {
 		targetContent, err := c.contentForURI(loc.URI)
 		if err != nil {
-			return golang.Definition{}, err
+			if !errors.Is(err, os.ErrNotExist) {
+				return golang.Definition{}, err
+			}
+		} else {
+			loc.Range.Start = golang.PositionFromUTF16(loc.Range.Start, targetContent)
+			loc.Range.End = golang.PositionFromUTF16(loc.Range.End, targetContent)
 		}
-		loc.Range.Start = golang.PositionFromUTF16(loc.Range.Start, targetContent)
-		loc.Range.End = golang.PositionFromUTF16(loc.Range.End, targetContent)
 	}
 	return golang.Definition{
 		URI:      loc.URI,
@@ -729,22 +733,31 @@ type location struct {
 
 // parseLocation decodes a definition response into a single location.
 func parseLocation(raw json.RawMessage) (location, error) {
-	if len(raw) == 0 {
-		return location{}, fmt.Errorf("empty location result")
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return location{}, nil
 	}
 
 	var loc location
-	if err := json.Unmarshal(raw, &loc); err == nil && loc.URI != "" {
+	if err := json.Unmarshal(trimmed, &loc); err == nil && loc.URI != "" {
 		return loc, nil
 	}
 
 	var list []location
-	if err := json.Unmarshal(raw, &list); err == nil && len(list) > 0 {
-		return list[0], nil
+	if err := json.Unmarshal(trimmed, &list); err == nil && len(list) > 0 {
+		if list[0].URI != "" {
+			return list[0], nil
+		}
+		if list[0].TargetURI != "" {
+			return location{
+				URI:   list[0].TargetURI,
+				Range: list[0].TargetRange,
+			}, nil
+		}
 	}
 
 	var links []location
-	if err := json.Unmarshal(raw, &links); err == nil && len(links) > 0 {
+	if err := json.Unmarshal(trimmed, &links); err == nil && len(links) > 0 {
 		link := links[0]
 		return location{
 			URI:   link.TargetURI,

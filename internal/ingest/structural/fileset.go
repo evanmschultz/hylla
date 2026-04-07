@@ -146,7 +146,7 @@ func (s *Service) expandFileSet(ctx context.Context, seed []string, target build
 					newDirs[filepath.Dir(defPath)] = struct{}{}
 				}
 			}
-			if len(typedUses) > 0 || len(file.Source) == 0 || shouldSkipInactiveCustomTaggedLookup(file, typeIndex, target) {
+			if len(typedUses) > 0 || len(file.Source) == 0 || typeIndex.IsActivePath(file.Path) || shouldSkipInactiveCustomTaggedLookup(file, typeIndex, target) {
 				continue
 			}
 			astFile, err := golang.ParseAST(file.Path, file.Source)

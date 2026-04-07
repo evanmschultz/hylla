@@ -261,6 +261,51 @@ func Normalize() string {
 	}
 }
 
+// TestExpandFileSet_ActiveFileWithoutTypedUsesSkipsInactiveFallback verifies active files do not trigger the inactive-file definition walk just because type info is sparse.
+func TestExpandFileSet_ActiveFileWithoutTypedUsesSkipsInactiveFallback(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), []byte("module example.com/root\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	docPath := filepath.Join(repoRoot, "doc.go")
+	docSource := []byte("package root\n")
+	if err := os.WriteFile(docPath, docSource, 0o600); err != nil {
+		t.Fatalf("write doc.go: %v", err)
+	}
+
+	docURI := "file://" + filepath.ToSlash(docPath)
+	service := &Service{
+		parser: &filesetTestParser{
+			files: []golang.File{
+				{
+					URI:         docURI,
+					Path:        docPath,
+					PackageName: "root",
+					Source:      docSource,
+				},
+			},
+		},
+		lsp: &filesetTestLSP{
+			definitionErrs: map[positionKey]error{
+				{URI: docURI, Line: 0, Column: 8}: fmt.Errorf("unexpected active-file fallback"),
+			},
+		},
+	}
+
+	files, _, _, _, _, err := service.expandFileSet(context.Background(), []string{docPath}, buildTarget{})
+	if err != nil {
+		t.Fatalf("expandFileSet() error = %v", err)
+	}
+	if !containsParsedFile(files, docPath) {
+		t.Fatalf("expected parsed files to include %q, got %+v", docPath, files)
+	}
+	if lsp := service.lsp.(*filesetTestLSP); lsp.definitionCalls != 0 {
+		t.Fatalf("definition calls = %d, want 0 for active file", lsp.definitionCalls)
+	}
+}
+
 // TestShouldSkipInactiveCustomTaggedLookup_DefaultTags verifies fallback lookups short-circuit for files gated by missing custom tags.
 func TestShouldSkipInactiveCustomTaggedLookup_DefaultTags(t *testing.T) {
 	t.Parallel()
@@ -323,12 +368,16 @@ type filesetTestLSP struct {
 	referencesErr   error
 	referencesCalls int
 	definitions     map[positionKey]golang.Definition
+	definitionErrs  map[positionKey]error
 	definitionCalls int
 }
 
 // Definition returns the canned definition for one identifier position.
 func (l *filesetTestLSP) Definition(_ context.Context, fileURI string, pos golang.Position) (golang.Definition, error) {
 	l.definitionCalls++
+	if err, ok := l.definitionErrs[positionKey{URI: fileURI, Line: pos.Line, Column: pos.Column}]; ok {
+		return golang.Definition{}, err
+	}
 	if def, ok := l.definitions[positionKey{URI: fileURI, Line: pos.Line, Column: pos.Column}]; ok {
 		return def, nil
 	}
