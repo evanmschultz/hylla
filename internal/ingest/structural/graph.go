@@ -401,11 +401,30 @@ func classifyImportPath(path, modulePath string) importClass {
 	if path == "" {
 		return importThirdParty
 	}
+	if isStdlibImport(path) {
+		return importStdlib
+	}
 	if modulePath != "" && hasPathPrefix(path, modulePath) {
 		return importProject
 	}
+	return importThirdParty
+}
+
+// classifyImportPathWithModuleDeps assigns an import path to a dependency class while
+// respecting nested-module boundaries recorded in the current module's dependency map.
+func classifyImportPathWithModuleDeps(path, modulePath string, moduleDeps map[string]string) importClass {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return importThirdParty
+	}
 	if isStdlibImport(path) {
 		return importStdlib
+	}
+	if nestedModulePath, ok := longestModulePathMatch(path, moduleDeps); ok && nestedModulePath != "" && nestedModulePath != strings.TrimSpace(modulePath) {
+		return importThirdParty
+	}
+	if modulePath != "" && hasPathPrefix(path, modulePath) {
+		return importProject
 	}
 	return importThirdParty
 }
@@ -420,8 +439,23 @@ func hasPathPrefix(path, prefix string) bool {
 
 // moduleVersionForImport finds the module version for a given import path.
 func moduleVersionForImport(importPath string, versions map[string]string) (string, bool) {
-	if importPath == "" || len(versions) == 0 {
+	_, version, ok := longestModulePathMatchWithVersion(importPath, versions)
+	if !ok {
 		return "", false
+	}
+	return version, true
+}
+
+// longestModulePathMatch returns the longest module path prefix recorded for an import path.
+func longestModulePathMatch(importPath string, versions map[string]string) (string, bool) {
+	modulePath, _, ok := longestModulePathMatchWithVersion(importPath, versions)
+	return modulePath, ok
+}
+
+// longestModulePathMatchWithVersion returns the longest matching module path prefix and version.
+func longestModulePathMatchWithVersion(importPath string, versions map[string]string) (string, string, bool) {
+	if importPath == "" || len(versions) == 0 {
+		return "", "", false
 	}
 	longest := ""
 	version := ""
@@ -435,9 +469,9 @@ func moduleVersionForImport(importPath string, versions map[string]string) (stri
 		}
 	}
 	if longest == "" {
-		return "", false
+		return "", "", false
 	}
-	return version, true
+	return longest, version, true
 }
 
 // normalizeRelationMap converts relation sets into sorted slices per target.

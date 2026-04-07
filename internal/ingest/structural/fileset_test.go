@@ -202,8 +202,8 @@ func TestExpandFileSet_InactiveFileAddsProjectDefinitionOwner(t *testing.T) {
 		}
 	}
 	runPath := filepath.Join(appDir, "run_linux.go")
-	runSource := []byte(`//go:build linux && amd64
-// +build linux,amd64
+	runSource := []byte(`//go:build linux && !linux
+// +build linux,!linux
 
 package app
 

@@ -9,7 +9,6 @@ import (
 
 // TestRunDgraphList_PrintsManagedInstances verifies the local Dgraph inventory output.
 func TestRunDgraphList_PrintsManagedInstances(t *testing.T) {
-	t.Parallel()
 	original := listDgraphContainersFn
 	listDgraphContainersFn = func(context.Context) ([]dgraphContainerStatus, error) {
 		return []dgraphContainerStatus{
@@ -37,7 +36,6 @@ func TestRunDgraphList_PrintsManagedInstances(t *testing.T) {
 
 // TestRunDgraphStartCommand_NewNamedInstanceRequiresPorts verifies new named instances must opt into explicit ports.
 func TestRunDgraphStartCommand_NewNamedInstanceRequiresPorts(t *testing.T) {
-	t.Parallel()
 	originalExists := dockerContainerExistsFn
 	dockerContainerExistsFn = func(context.Context, string) (bool, error) {
 		return false, nil
@@ -54,7 +52,6 @@ func TestRunDgraphStartCommand_NewNamedInstanceRequiresPorts(t *testing.T) {
 
 // TestRunDgraphStartCommand_ExistingInstanceUsesDiscoveredPorts verifies existing instances can be restarted without retyping ports.
 func TestRunDgraphStartCommand_ExistingInstanceUsesDiscoveredPorts(t *testing.T) {
-	t.Parallel()
 	originalExists := dockerContainerExistsFn
 	originalStart := startDgraphDockerFn
 	originalList := listDgraphContainersFn
@@ -94,7 +91,6 @@ func TestRunDgraphStartCommand_ExistingInstanceUsesDiscoveredPorts(t *testing.T)
 
 // TestRunDgraphDestroy_RemovesVolumeEvenWhenContainerMissing verifies destroy clears persisted data for stopped-or-missing instances.
 func TestRunDgraphDestroy_RemovesVolumeEvenWhenContainerMissing(t *testing.T) {
-	t.Parallel()
 	originalExists := dockerContainerExistsFn
 	originalRun := runDockerFn
 	dockerContainerExistsFn = func(context.Context, string) (bool, error) {

@@ -529,11 +529,11 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 		blocks[fromID] = block
 	}
 
-	externalRelations, externalDocs, err := buildExternalMetadata(ctx, resolver, cache, typeIndex, declTargets)
+	externalRelations, externalDocs, err := buildExternalMetadata(ctx, resolver, cache, typeIndex, moduleVersions, declTargets)
 	if err != nil {
 		return core.StructuralBatch{}, err
 	}
-	if err := buildProjectDependencyMetadata(ctx, resolver, cache, typeIndex, declTargets, dependencyEdges, projectRelations); err != nil {
+	if err := buildProjectDependencyMetadata(ctx, resolver, cache, typeIndex, moduleVersions, declTargets, dependencyEdges, projectRelations); err != nil {
 		return core.StructuralBatch{}, err
 	}
 
@@ -965,6 +965,7 @@ func buildProjectDependencyMetadata(
 	resolver definitionResolver,
 	cache *fileCache,
 	index *typeIndex,
+	moduleVersions map[string]map[string]string,
 	targets []declTarget,
 	edges map[string]core.DependencyEdge,
 	relations map[string]map[string]map[core.DependencyRelation]struct{},
@@ -993,8 +994,9 @@ func buildProjectDependencyMetadata(
 			if !ok {
 				continue
 			}
+			moduleDeps := moduleVersions[target.PkgInfo.ModulePath]
 			importPath := importPathForObject(use.Object)
-			if use.Object != nil && classifyImportPath(importPath, target.PkgInfo.ModulePath) != importProject {
+			if use.Object != nil && classifyImportPathWithModuleDeps(importPath, target.PkgInfo.ModulePath, moduleDeps) != importProject {
 				continue
 			}
 			def, defPkg, err := resolver.ResolveDefinition(ctx, target.FileURI, use.Position)
@@ -1007,7 +1009,7 @@ func buildProjectDependencyMetadata(
 			if resolved := strings.TrimSpace(defPkg.ImportPath); resolved != "" {
 				importPath = resolved
 			}
-			if classifyImportPath(importPath, target.PkgInfo.ModulePath) != importProject {
+			if classifyImportPathWithModuleDeps(importPath, target.PkgInfo.ModulePath, moduleDeps) != importProject {
 				continue
 			}
 			ownerDecl, ownerPkg, ok, err := declarationOwnerForDefinition(ctx, cache, def, defPkg)
@@ -1321,7 +1323,7 @@ func assignExternalDocs(blocks map[string]core.Block, docs map[string]map[string
 }
 
 // buildExternalMetadata derives declaration-local external dependency relations and docs per block ID.
-func buildExternalMetadata(ctx context.Context, resolver definitionResolver, cache *fileCache, index *typeIndex, targets []declTarget) (map[string]map[string]map[core.DependencyRelation]struct{}, map[string]map[string]string, error) {
+func buildExternalMetadata(ctx context.Context, resolver definitionResolver, cache *fileCache, index *typeIndex, moduleVersions map[string]map[string]string, targets []declTarget) (map[string]map[string]map[core.DependencyRelation]struct{}, map[string]map[string]string, error) {
 	if resolver == nil {
 		return nil, nil, fmt.Errorf("resolver is nil")
 	}
@@ -1348,11 +1350,12 @@ func buildExternalMetadata(ctx context.Context, resolver definitionResolver, cac
 			if !ok {
 				continue
 			}
+			moduleDeps := moduleVersions[target.PkgInfo.ModulePath]
 			importPath := importPathForObject(use.Object)
 			if importPath == "" {
 				continue
 			}
-			classification := classifyImportPath(importPath, target.PkgInfo.ModulePath)
+			classification := classifyImportPathWithModuleDeps(importPath, target.PkgInfo.ModulePath, moduleDeps)
 			switch classification {
 			case importProject:
 				continue

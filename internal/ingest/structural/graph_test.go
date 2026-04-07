@@ -172,6 +172,28 @@ func TestAssignDependencyMetadata_PropagatesDirectProjectDependencyImports(t *te
 	assertRelationContains(t, caller.DependencyRelationsThirdParty, "github.com/other/x", core.RelationCalls)
 }
 
+// TestClassifyImportPathWithModuleDeps_TreatsNestedModulesAsExternal verifies nested modules
+// under the same repo prefix do not become same-module project dependencies.
+func TestClassifyImportPathWithModuleDeps_TreatsNestedModulesAsExternal(t *testing.T) {
+	t.Parallel()
+
+	modulePath := "github.com/acme/proj"
+	moduleDeps := map[string]string{
+		"github.com/acme/proj/codec":   localModuleVersion,
+		"github.com/acme/proj/x/clock": localModuleVersion,
+	}
+
+	if got := classifyImportPathWithModuleDeps("github.com/acme/proj/pkg/app", modulePath, moduleDeps); got != importProject {
+		t.Fatalf("classifyImportPathWithModuleDeps(project) = %q, want %q", got, importProject)
+	}
+	if got := classifyImportPathWithModuleDeps("github.com/acme/proj/codec/pkg/label", modulePath, moduleDeps); got != importThirdParty {
+		t.Fatalf("classifyImportPathWithModuleDeps(nested module) = %q, want %q", got, importThirdParty)
+	}
+	if got := classifyImportPathWithModuleDeps("fmt", modulePath, moduleDeps); got != importStdlib {
+		t.Fatalf("classifyImportPathWithModuleDeps(stdlib) = %q, want %q", got, importStdlib)
+	}
+}
+
 // assertBlockGraph checks SCC and level metadata on a block.
 func assertBlockGraph(t *testing.T, block core.Block, sccID string, sccSize, level int) {
 	t.Helper()
