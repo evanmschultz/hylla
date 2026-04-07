@@ -94,7 +94,7 @@ instance does not exist yet, Hylla creates it with the requested ports, image,
 and volume settings.`,
 		Example: `  hylla dgraph start --name local
   hylla dgraph start --name fantasy --grpc-port 9180 --http-port 8180
-  hylla dgraph start --name go --grpc-port 9280 --http-port 8280 --image dgraph/standalone:latest`,
+  hylla dgraph start --name go --grpc-port 9280 --http-port 8280 --image dgraph/standalone:v25.1.0`,
 		DisableFlagParsing: true,
 		RunE: func(_ *cobra.Command, args []string) error {
 			return r.runDgraphStartCommand(ctx, args)

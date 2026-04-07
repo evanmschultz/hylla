@@ -23,7 +23,7 @@ var (
 
 const (
 	// defaultDgraphImage is the default Docker image for Dgraph standalone.
-	defaultDgraphImage = "dgraph/standalone:latest"
+	defaultDgraphImage = "dgraph/standalone:v25.1.0"
 	// defaultDgraphName is the default Docker container name for Dgraph.
 	defaultDgraphName = "hylla-dgraph"
 	// defaultDgraphGRPCPort is the default host gRPC port for Dgraph.

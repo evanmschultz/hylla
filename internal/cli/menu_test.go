@@ -173,7 +173,7 @@ func TestBuildMCPArgs(t *testing.T) {
 			Name:     "hylla-dgraph-team",
 			GRPCPort: 9999,
 			HTTPPort: 8888,
-			Image:    "dgraph/standalone:latest",
+			Image:    "dgraph/standalone:v25.1.0",
 			Volume:   "hylla-dgraph-data-team",
 		},
 	}
@@ -189,7 +189,7 @@ func TestBuildMCPArgs(t *testing.T) {
 		"--dgraph-name", "hylla-dgraph-team",
 		"--dgraph-grpc-port", "9999",
 		"--dgraph-http-port", "8888",
-		"--dgraph-image", "dgraph/standalone:latest",
+		"--dgraph-image", "dgraph/standalone:v25.1.0",
 		"--dgraph-volume", "hylla-dgraph-data-team",
 	}
 	if len(got) != len(want) {

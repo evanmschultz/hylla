@@ -153,7 +153,7 @@ func (s *stubService) DgraphDefaults() DgraphStartOptions {
 		Name:     "hylla-dgraph",
 		GRPCPort: 9080,
 		HTTPPort: 8080,
-		Image:    "dgraph/standalone:latest",
+		Image:    "dgraph/standalone:v25.1.0",
 		Volume:   "hylla-dgraph-data",
 	}
 }

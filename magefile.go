@@ -61,7 +61,7 @@ const (
 	// devDgraphVolume is the Docker volume used by the long-lived local Dgraph container.
 	devDgraphVolume = "hylla-dgraph-data"
 	// devDgraphImage is the Docker image used for the long-lived local Dgraph container.
-	devDgraphImage = "dgraph/standalone:latest"
+	devDgraphImage = "dgraph/standalone:v25.1.0"
 	// defaultDgraphInstanceName is the canonical local instance name used by run/dev flows.
 	defaultDgraphInstanceName = "local"
 	// defaultDgraphGRPCPort is the default local Dgraph gRPC port.
