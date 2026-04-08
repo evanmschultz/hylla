@@ -136,10 +136,8 @@ func TestMaterializeComparedBatch_ReopensWhenSelectedSummaryContextChanges(t *te
 	prior.Blocks[0].SummaryDepThirdPartyIDs = []string{"github.com/example/old"}
 	observed.Packages[0].SummaryContextIDs = []string{"example.com/test/Thing"}
 	observed.Packages[0].SummaryChildContextIDs = []string{"example.com/test/Thing"}
-	observed.Packages[0].SummaryDepPackageIDs = []string{"example.com/dep/current"}
 	prior.Packages[0].SummaryContextIDs = []string{"example.com/test/Helper"}
 	prior.Packages[0].SummaryChildContextIDs = []string{"example.com/test/Helper"}
-	prior.Packages[0].SummaryDepPackageIDs = []string{"example.com/dep/prior"}
 	observed.Projects[0].SummaryContextIDs = []string{"example.com/test"}
 	observed.Projects[0].SummaryChildContextIDs = []string{"example.com/test"}
 	observed.Projects[0].SummaryDepProjectIDs = []string{"example.com/test/Run"}

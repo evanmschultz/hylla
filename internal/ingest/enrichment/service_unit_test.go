@@ -560,8 +560,8 @@ func TestService_Run_BlockSelectedExternalContextChangeBreaksCopyForwardReuse(t 
 	}
 }
 
-// TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts verifies package/project summaries receive the intended higher-level context.
-func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
+// TestService_Run_UsesChildSummariesAndRepoDocsInPrompts verifies package/project summaries receive the intended higher-level context.
+func TestService_Run_UsesChildSummariesAndRepoDocsInPrompts(t *testing.T) {
 	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	versionStart := int64(1)
 	storage := &stubStorage{
@@ -594,10 +594,9 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 				Docstring:              "Package pkg doc.",
 				GoVersion:              "go1.26.0",
 				ChildIDs:               []string{"example.com/mod/pkg/Child"},
-				SummaryContextIDs:      []string{"example.com/mod/pkg/Child", "example.com/mod/dep"},
+				SummaryContextIDs:      []string{"example.com/mod/pkg/Child"},
 				SummaryChildContextIDs: []string{"example.com/mod/pkg/Child"},
 				DepsPackage:            []string{"example.com/mod/dep"},
-				SummaryDepPackageIDs:   []string{"example.com/mod/dep"},
 				DepsPackageVersions:    map[string]string{"example.com/mod/dep": "v0.9.0"},
 			},
 			"example.com/mod/dep": {
@@ -624,10 +623,9 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 				NodeType:               core.EnrichmentNodeProject,
 				GoVersion:              "go1.26.0",
 				ChildIDs:               []string{"example.com/mod/pkg", "example.com/mod/dep"},
-				SummaryContextIDs:      []string{"example.com/ext/pkg", "example.com/mod/dep", "example.com/mod/pkg"},
+				SummaryContextIDs:      []string{"example.com/mod/dep", "example.com/mod/pkg"},
 				SummaryChildContextIDs: []string{"example.com/mod/pkg", "example.com/mod/dep"},
 				DepsPackage:            []string{"example.com/ext/pkg"},
-				SummaryDepPackageIDs:   []string{"example.com/ext/pkg"},
 				DepsPackageVersions:    map[string]string{"example.com/ext/pkg": "v1.1.0", "example.com/mod/pkg": "v0.9.0", "example.com/mod/dep": "v0.9.0"},
 			},
 		},
@@ -709,19 +707,24 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 		"Focus:",
 		"Version context:",
 		"go_version: go1.26.0",
-		"package:example.com/mod/dep: v0.9.0",
 		"Child summaries:",
 		"- example.com/mod/pkg/Child: summary",
+	}) {
+		t.Fatalf("package prompt missing child context:\n%s", packagePrompt)
+	}
+	for _, part := range []string{
 		"Direct package dependency summaries:",
 		"- example.com/mod/dep: summary",
-	}) {
-		t.Fatalf("package prompt missing child/dependency context:\n%s", packagePrompt)
+		"package:example.com/mod/dep: v0.9.0",
+	} {
+		if strings.Contains(packagePrompt, part) {
+			t.Fatalf("package prompt should omit dependency summary/version context %q:\n%s", part, packagePrompt)
+		}
 	}
 	if !containsAll(projectPrompt, []string{
 		"Focus:",
 		"Version context:",
 		"go_version: go1.26.0",
-		"package:example.com/ext/pkg: v1.1.0",
 		"Repo metadata:",
 		"artifact_ref: example.com/mod@main",
 		"latest_tag: v1.2.3",
@@ -732,10 +735,17 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 		"Architecture summary.",
 		"Child package summaries:",
 		"- example.com/mod/pkg: summary",
-		"Direct package dependency summaries:",
-		"- example.com/ext/pkg: summary",
 	}) {
 		t.Fatalf("project prompt missing repo/doc context:\n%s", projectPrompt)
+	}
+	for _, part := range []string{
+		"Direct package dependency summaries:",
+		"- example.com/ext/pkg: summary",
+		"package:example.com/ext/pkg: v1.1.0",
+	} {
+		if strings.Contains(projectPrompt, part) {
+			t.Fatalf("project prompt should omit dependency summary/version context %q:\n%s", part, projectPrompt)
+		}
 	}
 	if !containsAll(blockPrompt, []string{
 		"Focus:",
@@ -893,7 +903,7 @@ func TestService_Run_LogsOutcomeSummary(t *testing.T) {
 	}
 }
 
-// TestService_Run_PackageUsesPersistedSelectedContext verifies package prompts use persisted selected child and package context instead of the raw candidate set.
+// TestService_Run_PackageUsesPersistedSelectedContext verifies package prompts use persisted selected child context instead of the raw candidate set.
 func TestService_Run_PackageUsesPersistedSelectedContext(t *testing.T) {
 	t.Parallel()
 
@@ -906,12 +916,10 @@ func TestService_Run_PackageUsesPersistedSelectedContext(t *testing.T) {
 		GoVersion:              "1.26.1",
 		ChildIDs:               []string{"example.com/mod/pkg/Public", "example.com/mod/pkg/privateHelper", "example.com/mod/pkg/TestOnly"},
 		DepsPackage:            []string{"example.com/dep/pkg", "example.com/mod/internal/support"},
-		SummaryContextIDs:      []string{"example.com/dep/pkg", "example.com/mod/pkg/Public"},
+		SummaryContextIDs:      []string{"example.com/mod/pkg/Public"},
 		SummaryChildContextIDs: []string{"example.com/mod/pkg/Public"},
-		SummaryDepPackageIDs:   []string{"example.com/dep/pkg"},
 	}
 	oldContext := map[string]string{
-		"example.com/dep/pkg":               "dependency package summary",
 		"example.com/mod/pkg/TestOnly":      "test child summary",
 		"example.com/mod/pkg/privateHelper": "private child summary",
 	}
@@ -926,7 +934,6 @@ func TestService_Run_PackageUsesPersistedSelectedContext(t *testing.T) {
 		previousSnapshot: 1,
 		snapshots: map[string]core.EnrichmentSnapshot{
 			"example.com/mod/pkg/Public": {ID: "example.com/mod/pkg/Public", Summary: "public child summary"},
-			"example.com/dep/pkg":        {ID: "example.com/dep/pkg", Summary: "dependency package summary"},
 		},
 	}
 	ledger := &stubLedger{
@@ -983,14 +990,14 @@ func TestService_Run_PackageUsesPersistedSelectedContext(t *testing.T) {
 	if !strings.Contains(prompt, "public child summary") {
 		t.Fatalf("prompt missing selected child summary: %q", prompt)
 	}
-	if !strings.Contains(prompt, "dependency package summary") {
-		t.Fatalf("prompt missing selected package dependency summary: %q", prompt)
-	}
 	if strings.Contains(prompt, "private child summary") || strings.Contains(prompt, "test child summary") {
 		t.Fatalf("prompt included filtered package context: %q", prompt)
 	}
-	if len(storage.snapshotLookupSizes) != 2 || storage.snapshotLookupSizes[0] != 1 || storage.snapshotLookupSizes[1] != 1 {
-		t.Fatalf("snapshot lookup sizes = %v, want [1 1] for selected child+package context only", storage.snapshotLookupSizes)
+	if strings.Contains(prompt, "package:example.com/dep/pkg:") {
+		t.Fatalf("prompt included dependency package version context: %q", prompt)
+	}
+	if len(storage.snapshotLookupSizes) != 1 || storage.snapshotLookupSizes[0] != 1 {
+		t.Fatalf("snapshot lookup sizes = %v, want [1] for selected child context only", storage.snapshotLookupSizes)
 	}
 	entry, ok := logger.find("debug", "enrichment summary context selected")
 	if !ok {
@@ -1005,17 +1012,17 @@ func TestService_Run_PackageUsesPersistedSelectedContext(t *testing.T) {
 	if got := entry.fields["selected_child_context_ids"]; got != 1 {
 		t.Fatalf("selected_child_context_ids = %#v, want 1", got)
 	}
-	if got := entry.fields["selected_dependency_context_ids"]; got != 1 {
-		t.Fatalf("selected_dependency_context_ids = %#v, want 1", got)
+	if got := entry.fields["selected_dependency_context_ids"]; got != 0 {
+		t.Fatalf("selected_dependency_context_ids = %#v, want 0", got)
 	}
-	if got := entry.fields["selected_summary_context_ids"]; got != 2 {
-		t.Fatalf("selected_summary_context_ids = %#v, want 2", got)
+	if got := entry.fields["selected_summary_context_ids"]; got != 1 {
+		t.Fatalf("selected_summary_context_ids = %#v, want 1", got)
 	}
 	if len(storage.updates) != 1 {
 		t.Fatalf("updates = %d, want 1", len(storage.updates))
 	}
-	if got := storage.updates[0].SummaryContextIDs; len(got) != 2 || got[0] != "example.com/dep/pkg" || got[1] != "example.com/mod/pkg/Public" {
-		t.Fatalf("written summary_context_ids = %v, want selected merged context", got)
+	if got := storage.updates[0].SummaryContextIDs; len(got) != 1 || got[0] != "example.com/mod/pkg/Public" {
+		t.Fatalf("written summary_context_ids = %v, want selected child context", got)
 	}
 }
 
@@ -1558,8 +1565,8 @@ func TestService_Run_ProjectPromptIncludesRepoContext(t *testing.T) {
 	}
 }
 
-// TestService_Run_PackagePromptIncludesDependencySummaries verifies package summaries include direct package dependency summaries.
-func TestService_Run_PackagePromptIncludesDependencySummaries(t *testing.T) {
+// TestService_Run_PackagePromptOmitsDependencySummaries verifies package summaries stay focused on child summaries.
+func TestService_Run_PackagePromptOmitsDependencySummaries(t *testing.T) {
 	t.Parallel()
 
 	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
@@ -1567,12 +1574,10 @@ func TestService_Run_PackagePromptIncludesDependencySummaries(t *testing.T) {
 	storage := &stubStorage{
 		packageInputs: map[string]core.EnrichmentInput{
 			"pkg/main": {
-				ID:                   "pkg/main",
-				NodeType:             core.EnrichmentNodePackage,
-				Docstring:            "Main package doc.",
-				SummaryContextIDs:    []string{"pkg/dep"},
-				DepsPackage:          []string{"pkg/dep"},
-				SummaryDepPackageIDs: []string{"pkg/dep"},
+				ID:          "pkg/main",
+				NodeType:    core.EnrichmentNodePackage,
+				Docstring:   "Main package doc.",
+				DepsPackage: []string{"pkg/dep"},
 			},
 		},
 		snapshots: map[string]core.EnrichmentSnapshot{
@@ -1628,11 +1633,17 @@ func TestService_Run_PackagePromptIncludesDependencySummaries(t *testing.T) {
 	for _, part := range []string{
 		"Child summaries:",
 		"(none)",
-		"Direct package dependency summaries:",
-		"- pkg/dep: summary",
 	} {
 		if !strings.Contains(found, part) {
 			t.Fatalf("package prompt missing %q:\n%s", part, found)
+		}
+	}
+	for _, part := range []string{
+		"Direct package dependency summaries:",
+		"- pkg/dep: summary",
+	} {
+		if strings.Contains(found, part) {
+			t.Fatalf("package prompt should omit dependency summaries %q:\n%s", part, found)
 		}
 	}
 }

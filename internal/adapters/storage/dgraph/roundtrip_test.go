@@ -239,9 +239,8 @@ func oldStructuralBatch(ref core.ArtifactRef) core.StructuralBatch {
 				DefinitionCommitStart:  "c8",
 				LatestCommit:           "c8",
 				RunID:                  "run-8",
-				SummaryContextIDs:      []string{"block/funcF", "pkg/empty"},
+				SummaryContextIDs:      []string{"block/funcF"},
 				SummaryChildContextIDs: []string{"block/funcF"},
-				SummaryDepPackageIDs:   []string{"pkg/empty"},
 				DepsPackage:            []string{"pkg/empty"},
 				DepsPackageVersions:    map[string]string{"pkg/empty": "v1.2.3"},
 				Docstring:              "package main doc",
@@ -768,8 +767,8 @@ func TestStorage_RoundTripLifecycle(t *testing.T) {
 	if !reflect.DeepEqual(featureLoaded.Projects[0].SummaryContextIDs, []string{"pkg/main"}) {
 		t.Fatalf("feature project summary_context_ids = %v, want [pkg/main]", featureLoaded.Projects[0].SummaryContextIDs)
 	}
-	if !reflect.DeepEqual(featureLoaded.Packages[0].SummaryDepPackageIDs, []string{"pkg/empty"}) {
-		t.Fatalf("feature package summary_dep_package_ids = %v, want [pkg/empty]", featureLoaded.Packages[0].SummaryDepPackageIDs)
+	if len(featureLoaded.Packages[0].SummaryDepPackageIDs) != 0 {
+		t.Fatalf("feature package summary_dep_package_ids = %v, want empty", featureLoaded.Packages[0].SummaryDepPackageIDs)
 	}
 	if !reflect.DeepEqual(featureLoaded.Blocks[0].SummaryDepStdlibIDs, []string{"fmt"}) {
 		t.Fatalf("feature block summary_dep_stdlib_ids = %v, want [fmt]", featureLoaded.Blocks[0].SummaryDepStdlibIDs)

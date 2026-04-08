@@ -229,8 +229,8 @@ func TestStorage_LoadOpenStructuralBatch_LoadsOpenRowsAndEdges(t *testing.T) {
 	if !reflect.DeepEqual(loaded.Projects[0].SummaryContextIDs, []string{emptyPackageID, packageID}) {
 		t.Fatalf("project summary_context_ids = %v, want [%s %s]", loaded.Projects[0].SummaryContextIDs, emptyPackageID, packageID)
 	}
-	if !reflect.DeepEqual(loaded.Projects[0].SummaryDepPackageIDs, []string{emptyPackageID}) {
-		t.Fatalf("project summary_dep_package_ids = %v, want [%s]", loaded.Projects[0].SummaryDepPackageIDs, emptyPackageID)
+	if len(loaded.Projects[0].SummaryDepPackageIDs) != 0 {
+		t.Fatalf("project summary_dep_package_ids = %v, want empty", loaded.Projects[0].SummaryDepPackageIDs)
 	}
 	if len(loaded.Packages) != 1 || loaded.Packages[0].ID != packageID {
 		t.Fatalf("packages = %+v, want %q", loaded.Packages, packageID)
@@ -241,8 +241,8 @@ func TestStorage_LoadOpenStructuralBatch_LoadsOpenRowsAndEdges(t *testing.T) {
 	if loaded.Packages[0].GoVersion != "1.26.1" {
 		t.Fatalf("package go version = %q, want 1.26.1", loaded.Packages[0].GoVersion)
 	}
-	if !reflect.DeepEqual(loaded.Packages[0].SummaryDepPackageIDs, []string{emptyPackageID}) {
-		t.Fatalf("package summary_dep_package_ids = %v, want [%s]", loaded.Packages[0].SummaryDepPackageIDs, emptyPackageID)
+	if len(loaded.Packages[0].SummaryDepPackageIDs) != 0 {
+		t.Fatalf("package summary_dep_package_ids = %v, want empty", loaded.Packages[0].SummaryDepPackageIDs)
 	}
 	if len(loaded.Blocks) != 2 {
 		t.Fatalf("blocks = %+v, want 2 rows", loaded.Blocks)

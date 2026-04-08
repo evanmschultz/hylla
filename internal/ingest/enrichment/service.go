@@ -520,16 +520,14 @@ func (s *Service) logLLMCall(req Request, operation core.LLMOperation, telemetry
 func newContainerWorkItem(id string, nodeType core.EnrichmentNodeType, input core.EnrichmentInput) *workItem {
 	rawChildContextIDs := uniqueSorted(input.ChildIDs)
 	rawDependencyContextIDs := uniqueSorted(input.DepsPackage)
-	summaryContextIDs := uniqueSorted(input.SummaryContextIDs)
+	summaryContextIDs := uniqueSorted(input.SummaryChildContextIDs)
 	selectedChildContextIDs := uniqueSorted(input.SummaryChildContextIDs)
-	selectedDependencyContextIDs := uniqueSorted(input.SummaryDepPackageIDs)
 	return &workItem{
 		ID:                            id,
 		NodeType:                      nodeType,
 		Inputs:                        []core.EnrichmentInput{input},
 		SummaryContextIDs:             summaryContextIDs,
 		ChildContextIDs:               selectedChildContextIDs,
-		DependencyContextIDs:          selectedDependencyContextIDs,
 		CandidateChildContextIDs:      rawChildContextIDs,
 		CandidateDependencyContextIDs: rawDependencyContextIDs,
 	}
@@ -831,13 +829,12 @@ func (s *Service) processItem(ctx context.Context, req Request, item *workItem, 
 	summaryContextIDs := item.summaryContextIDs()
 	context := buildContextMap(summaryContextIDs, completed, external)
 	childContext := buildContextMap(item.ChildContextIDs, completed, external)
-	dependencyContext := buildContextMap(item.DependencyContextIDs, completed, external)
 	s.logContextSelection(req, item, completed, external, context)
 	switch item.NodeType {
 	case core.EnrichmentNodeBlock:
 		return s.processBlockGroup(ctx, req, item, tasks, context, summaryContextIDs, progress, previousSnapshot, budget)
 	case core.EnrichmentNodePackage, core.EnrichmentNodeProject:
-		return s.processContainer(ctx, req, item, tasks, context, childContext, dependencyContext, summaryContextIDs, progress, previousSnapshot, budget)
+		return s.processContainer(ctx, req, item, tasks, context, childContext, summaryContextIDs, progress, previousSnapshot, budget)
 	default:
 		return nil, "", fmt.Errorf("unsupported node type: %s", item.NodeType)
 	}
@@ -933,7 +930,7 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 }
 
 // processContainer summarizes a package/project and persists updates.
-func (s *Service) processContainer(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, context map[string]string, childContext map[string]string, dependencyContext map[string]string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
+func (s *Service) processContainer(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, context map[string]string, childContext map[string]string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
 	if len(item.Inputs) != 1 {
 		return nil, "", fmt.Errorf("container work item missing input")
 	}
@@ -948,7 +945,7 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 		"node_id", input.ID,
 		"selected_summary_context_ids", len(summaryContextIDs),
 		"selected_child_context_ids", len(childContext),
-		"selected_dependency_context_ids", len(dependencyContext),
+		"selected_dependency_context_ids", len(item.DependencyContextIDs),
 		"digest_context_ids", len(context),
 		"version_context_ids", len(containerVersionContext(input)),
 		"loaded_external_doc_ids", len(projectDocs),
@@ -967,7 +964,7 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 		return s.copyForwardContainer(ctx, req, item, input.ID, tasks, digest, summaryContextIDs, progress, previousSnapshot, time.Now().UTC())
 	}
 
-	prompt := buildContainerPrompt(item.NodeType, input.ID, input.Docstring, s.schemaText, containerVersionContext(input), childContext, dependencyContext, item.RepoMetadata)
+	prompt := buildContainerPrompt(item.NodeType, input.ID, input.Docstring, s.schemaText, containerVersionContext(input), childContext, item.RepoMetadata)
 	payload, summaryEmbedding, docstringEmbedding, err := s.summarizeContainer(ctx, req, prompt, input.Docstring, item.NodeType, input.ID, budget)
 	if err != nil {
 		if isStructuredSummaryFailure(err) {
@@ -1976,20 +1973,6 @@ func blockVersionContext(inputs []core.EnrichmentInput) map[string]string {
 func containerVersionContext(input core.EnrichmentInput) map[string]string {
 	values := make(map[string]string)
 	setVersionContextValue(values, "go_version", input.GoVersion)
-	selectedPackages := make(map[string]struct{}, len(input.SummaryDepPackageIDs))
-	for _, dep := range input.SummaryDepPackageIDs {
-		dep = strings.TrimSpace(dep)
-		if dep == "" {
-			continue
-		}
-		selectedPackages[dep] = struct{}{}
-	}
-	for dep, version := range input.DepsPackageVersions {
-		if _, ok := selectedPackages[strings.TrimSpace(dep)]; !ok {
-			continue
-		}
-		setVersionContextValue(values, "package:"+strings.TrimSpace(dep), version)
-	}
 	if len(values) == 0 {
 		return nil
 	}
@@ -2135,19 +2118,19 @@ func groupDocstrings(inputs []core.EnrichmentInput) string {
 }
 
 // buildContainerPrompt renders a package or project prompt.
-func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, docstring string, schemaText string, versionContext map[string]string, childContext map[string]string, dependencyContext map[string]string, metadata *core.ArtifactMetadata) string {
+func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, docstring string, schemaText string, versionContext map[string]string, childContext map[string]string, metadata *core.ArtifactMetadata) string {
 	if nodeType == core.EnrichmentNodeProject {
-		return buildProjectPrompt(id, docstring, schemaText, versionContext, childContext, dependencyContext, metadata)
+		return buildProjectPrompt(id, docstring, schemaText, versionContext, childContext, metadata)
 	}
-	return buildPackagePrompt(id, docstring, schemaText, versionContext, childContext, dependencyContext)
+	return buildPackagePrompt(id, docstring, schemaText, versionContext, childContext)
 }
 
 // buildPackagePrompt renders a package summary prompt.
-func buildPackagePrompt(id string, docstring string, schemaText string, versionContext map[string]string, childContext map[string]string, dependencyContext map[string]string) string {
+func buildPackagePrompt(id string, docstring string, schemaText string, versionContext map[string]string, childContext map[string]string) string {
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "You are summarizing a %s.\n", core.EnrichmentNodePackage)
 	fmt.Fprintf(&builder, "ID: %s\n\n", id)
-	fmt.Fprintf(&builder, "Focus:\n- Explain what this package does, why it exists, and how it fits into the module.\n- Treat the package docstring, version context, child summaries, and dependency summaries as supporting context only.\n- Prefer behavior, responsibilities, and boundaries over repeating identifiers.\n\n")
+	fmt.Fprintf(&builder, "Focus:\n- Explain what this package does, why it exists, and how it fits into the module.\n- Treat the package docstring, version context, and child summaries as supporting context only.\n- Prefer behavior, responsibilities, and boundaries over repeating identifiers.\n\n")
 	fmt.Fprintf(&builder, "Docstring (supporting context only):\n")
 	if strings.TrimSpace(docstring) == "" {
 		fmt.Fprintf(&builder, "(none)\n\n")
@@ -2157,18 +2140,16 @@ func buildPackagePrompt(id string, docstring string, schemaText string, versionC
 	writePromptContextSection(&builder, "Version context", versionContext)
 	fmt.Fprintf(&builder, "\n")
 	writePromptContextSection(&builder, "Child summaries", childContext)
-	fmt.Fprintf(&builder, "\n")
-	writePromptContextSection(&builder, "Direct package dependency summaries", dependencyContext)
 	appendSummaryFormat(&builder, schemaText)
 	return strings.TrimSpace(builder.String())
 }
 
 // buildProjectPrompt renders a project summary prompt using repo-level context plus selected package summaries.
-func buildProjectPrompt(id string, docstring string, schemaText string, versionContext map[string]string, childContext map[string]string, dependencyContext map[string]string, metadata *core.ArtifactMetadata) string {
+func buildProjectPrompt(id string, docstring string, schemaText string, versionContext map[string]string, childContext map[string]string, metadata *core.ArtifactMetadata) string {
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "You are summarizing a %s.\n", core.EnrichmentNodeProject)
 	fmt.Fprintf(&builder, "ID: %s\n\n", id)
-	fmt.Fprintf(&builder, "Focus:\n- Explain what this project does, why it exists, and how it fits into the repository.\n- Treat the project docstring, version context, repo metadata, repo docs, child package summaries, and direct package dependency summaries as supporting context only.\n- Prefer repository docs and package summaries when they disagree with the docstring.\n\n")
+	fmt.Fprintf(&builder, "Focus:\n- Explain what this project does, why it exists, and how it fits into the repository.\n- Treat the project docstring, version context, repo metadata, repo docs, and child package summaries as supporting context only.\n- Prefer repository docs and package summaries when they disagree with the docstring.\n\n")
 	fmt.Fprintf(&builder, "Project docstring (supporting context only):\n")
 	if strings.TrimSpace(docstring) == "" {
 		fmt.Fprintf(&builder, "(none)\n\n")
@@ -2183,8 +2164,6 @@ func buildProjectPrompt(id string, docstring string, schemaText string, versionC
 	writeProjectDocContext(&builder, metadata)
 	fmt.Fprintf(&builder, "\n")
 	writePromptContextSection(&builder, "Child package summaries", childContext)
-	fmt.Fprintf(&builder, "\n")
-	writePromptContextSection(&builder, "Direct package dependency summaries", dependencyContext)
 	appendSummaryFormat(&builder, schemaText)
 	return strings.TrimSpace(builder.String())
 }

@@ -58,17 +58,9 @@ func selectPackageSummaryContext(pkg core.Package, packages map[string]core.Pack
 		}
 		children = append(children, childID)
 	}
-	depPackages := make([]string, 0, len(pkg.DepsPackage))
-	for _, depID := range uniqueSortedStrings(pkg.DepsPackage) {
-		if depPkg, ok := packages[depID]; ok && !packageAllowsPackageSummaryContext(pkg, depPkg) {
-			continue
-		}
-		depPackages = append(depPackages, depID)
-	}
 	return summaryContextSelection{
-		Merged:     uniqueSortedStrings(append(append([]string(nil), children...), depPackages...)),
-		Children:   children,
-		DepPackage: depPackages,
+		Merged:   append([]string(nil), children...),
+		Children: children,
 	}
 }
 
@@ -84,16 +76,6 @@ func packageAllowsBlockSummaryContext(pkg core.Package, block core.Block) bool {
 }
 
 // packageAllowsPackageSummaryContext reports whether one package dependency is eligible summary context for another package.
-func packageAllowsPackageSummaryContext(pkg core.Package, dep core.Package) bool {
-	if dep.IsTest && !pkg.IsTest {
-		return false
-	}
-	if dep.Internal && !pkg.Internal && !pkg.IsTest {
-		return false
-	}
-	return true
-}
-
 // selectBlockSummaryContext preserves block-group normalization semantics while filtering test-only context.
 func selectBlockSummaryContext(blocks map[string]core.Block) map[string]summaryContextSelection {
 	selections := make(map[string]summaryContextSelection, len(blocks))
@@ -142,7 +124,7 @@ func selectBlockSummaryContext(blocks map[string]core.Block) map[string]summaryC
 		})
 		allowTestContext := blockGroupAllowsTestContext(group.Blocks)
 		children, depProject := buildBlockGroupSummaryContextSets(group.Blocks, workByBlockID, taskIDs, group.ID, parentByID, depGraph, ancestorCache, blocks, allowTestContext)
-		depStdlib, depThirdParty := buildBlockExternalSummaryContext(group.Blocks, depProject, blocks, allowTestContext)
+		depStdlib, depThirdParty := buildBlockExternalSummaryContext(group.Blocks)
 		selection := summaryContextSelection{
 			Merged:        uniqueSortedStrings(append(append([]string(nil), children...), depProject...)),
 			Children:      children,
@@ -232,22 +214,12 @@ func buildBlockGroupSummaryContextSets(blocks []core.Block, blockWorkByID map[st
 	return sortedKeys(children), sortedKeys(deps)
 }
 
-// buildBlockExternalSummaryContext expands selected block context into split stdlib and third-party source fields.
-func buildBlockExternalSummaryContext(group []core.Block, depProject []string, blocks map[string]core.Block, allowTestContext bool) ([]string, []string) {
+// buildBlockExternalSummaryContext expands one block group's own body-level external deps into split stdlib and third-party context fields.
+func buildBlockExternalSummaryContext(group []core.Block) ([]string, []string) {
 	stdlib := make(map[string]struct{})
 	thirdParty := make(map[string]struct{})
 	for _, block := range group {
 		addBlockExternalSummaryContext(stdlib, thirdParty, block)
-	}
-	for _, depID := range depProject {
-		dep, ok := blocks[depID]
-		if !ok {
-			continue
-		}
-		if dep.IsTest && !allowTestContext {
-			continue
-		}
-		addBlockExternalSummaryContext(stdlib, thirdParty, dep)
 	}
 	return sortedKeys(stdlib), sortedKeys(thirdParty)
 }

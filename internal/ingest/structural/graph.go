@@ -123,25 +123,6 @@ func assignDependencyMetadata(
 				// Project imports are captured by block dependencies.
 			}
 		}
-		for depID := range projectDeps[id] {
-			depPkgID := blockPackages[depID]
-			depModulePath := packages[depPkgID].ModulePath
-			depModuleDeps := moduleVersions[depModulePath]
-			depGoVersion := packageGoVersion[depPkgID]
-			for imp, depRelations := range externalRelations[depID] {
-				mergedRelations := mergeRelationSets(projectRelations[id][depID], depRelations)
-				switch classifyImportPath(imp, depModulePath) {
-				case importStdlib:
-					mergeDependencyImportMetadata(stdlib, stdlibVersions, stdlibRelationSets, imp, mergedRelations, depGoVersion, "")
-				case importThirdParty:
-					version, _ := moduleVersionForImport(imp, depModuleDeps)
-					mergeDependencyImportMetadata(thirdParty, thirdPartyVersions, thirdPartyRelationSets, imp, mergedRelations, "", version)
-				case importProject:
-					// Project imports are already represented by direct block edges.
-				}
-			}
-		}
-
 		block.DepsStdlib = sortedKeys(stdlib)
 		block.DepsThirdParty = sortedKeys(thirdParty)
 		if len(stdlibVersions) > 0 {

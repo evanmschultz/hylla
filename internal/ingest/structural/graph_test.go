@@ -128,8 +128,9 @@ func TestAssignDependencyMetadata_DoesNotBleedPackageOnlyImports(t *testing.T) {
 	assertSliceContains(t, testBlock.DepsStdlib, "testing")
 }
 
-// TestAssignDependencyMetadata_PropagatesDirectProjectDependencyImports verifies direct same-project dependency edges surface their external imports.
-func TestAssignDependencyMetadata_PropagatesDirectProjectDependencyImports(t *testing.T) {
+// TestAssignDependencyMetadata_DoesNotInheritDependencyBlockExternalImports verifies direct same-project dependency edges
+// keep project dependency meaning without copying stdlib/third-party imports from the dependency block body.
+func TestAssignDependencyMetadata_DoesNotInheritDependencyBlockExternalImports(t *testing.T) {
 	caller := core.Block{ID: "github.com/acme/proj/pkg1/RemoteAllSignals"}
 	callee := core.Block{ID: "github.com/acme/proj/pkg1/RemotePing"}
 	blocks := map[string]core.Block{
@@ -155,7 +156,11 @@ func TestAssignDependencyMetadata_PropagatesDirectProjectDependencyImports(t *te
 		},
 	}
 	externalRelations := map[string]map[string]map[core.DependencyRelation]struct{}{
+		caller.ID: {
+			"context": {core.RelationReads: {}},
+		},
 		callee.ID: {
+			"fmt":                {core.RelationCalls: {}},
 			"github.com/other/x": {core.RelationCalls: {}},
 		},
 	}
@@ -167,9 +172,18 @@ func TestAssignDependencyMetadata_PropagatesDirectProjectDependencyImports(t *te
 
 	caller = blocks[caller.ID]
 	assertSliceContains(t, caller.DepsProject, callee.ID)
-	assertSliceContains(t, caller.DepsThirdParty, "github.com/other/x")
-	assertVersionContains(t, caller.DepsThirdPartyVersions, "github.com/other/x", "v1.2.3")
-	assertRelationContains(t, caller.DependencyRelationsThirdParty, "github.com/other/x", core.RelationCalls)
+	assertSliceContains(t, caller.DepsStdlib, "context")
+	assertRelationContains(t, caller.DependencyRelationsStdlib, "context", core.RelationReads)
+	assertSliceNotContains(t, caller.DepsStdlib, "fmt")
+	if len(caller.DepsThirdParty) != 0 {
+		t.Fatalf("caller.DepsThirdParty = %v, want empty when dependency block owns the third-party import", caller.DepsThirdParty)
+	}
+	if len(caller.DepsThirdPartyVersions) != 0 {
+		t.Fatalf("caller.DepsThirdPartyVersions = %v, want empty when dependency block owns the third-party import", caller.DepsThirdPartyVersions)
+	}
+	if len(caller.DependencyRelationsThirdParty) != 0 {
+		t.Fatalf("caller.DependencyRelationsThirdParty = %v, want empty when dependency block owns the third-party import", caller.DependencyRelationsThirdParty)
+	}
 }
 
 // TestClassifyImportPathWithModuleDeps_TreatsNestedModulesAsExternal verifies nested modules

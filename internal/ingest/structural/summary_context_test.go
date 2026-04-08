@@ -9,8 +9,8 @@ import (
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
-// TestAssignSummaryContextMetadata_PackageFiltersChildrenAndPackageDeps verifies package context honors visibility and test eligibility.
-func TestAssignSummaryContextMetadata_PackageFiltersChildrenAndPackageDeps(t *testing.T) {
+// TestAssignSummaryContextMetadata_PackageFiltersChildren verifies package context honors visibility and test eligibility using child summaries only.
+func TestAssignSummaryContextMetadata_PackageFiltersChildren(t *testing.T) {
 	t.Parallel()
 
 	projects := map[string]core.Project{
@@ -62,16 +62,16 @@ func TestAssignSummaryContextMetadata_PackageFiltersChildrenAndPackageDeps(t *te
 	if !reflect.DeepEqual(got.SummaryChildContextIDs, []string{"example.com/mod/pkg/Public"}) {
 		t.Fatalf("package child context = %v, want [example.com/mod/pkg/Public]", got.SummaryChildContextIDs)
 	}
-	if !reflect.DeepEqual(got.SummaryDepPackageIDs, []string{"example.com/ext/pkg"}) {
-		t.Fatalf("package dep context = %v, want [example.com/ext/pkg]", got.SummaryDepPackageIDs)
+	if len(got.SummaryDepPackageIDs) != 0 {
+		t.Fatalf("package dep context = %v, want empty", got.SummaryDepPackageIDs)
 	}
-	if !reflect.DeepEqual(got.SummaryContextIDs, []string{"example.com/ext/pkg", "example.com/mod/pkg/Public"}) {
-		t.Fatalf("package merged context = %v, want [example.com/ext/pkg example.com/mod/pkg/Public]", got.SummaryContextIDs)
+	if !reflect.DeepEqual(got.SummaryContextIDs, []string{"example.com/mod/pkg/Public"}) {
+		t.Fatalf("package merged context = %v, want [example.com/mod/pkg/Public]", got.SummaryContextIDs)
 	}
 }
 
-// TestAssignSummaryContextMetadata_InternalAndTestPackagesKeepEligibleContext verifies internal/test package summaries keep matching private/test context.
-func TestAssignSummaryContextMetadata_InternalAndTestPackagesKeepEligibleContext(t *testing.T) {
+// TestAssignSummaryContextMetadata_InternalAndTestPackagesKeepEligibleChildren verifies internal/test package summaries keep matching private/test child context while omitting package dependency summaries.
+func TestAssignSummaryContextMetadata_InternalAndTestPackagesKeepEligibleChildren(t *testing.T) {
 	t.Parallel()
 
 	packages := map[string]core.Package{
@@ -118,16 +118,16 @@ func TestAssignSummaryContextMetadata_InternalAndTestPackagesKeepEligibleContext
 	if !reflect.DeepEqual(internalPkg.SummaryChildContextIDs, []string{"example.com/mod/internal/pkg/Public", "example.com/mod/internal/pkg/privateHelper"}) {
 		t.Fatalf("internal package child context = %v, want public+private children", internalPkg.SummaryChildContextIDs)
 	}
-	if !reflect.DeepEqual(internalPkg.SummaryDepPackageIDs, []string{"example.com/mod/internal/support"}) {
-		t.Fatalf("internal package dep context = %v, want internal dep", internalPkg.SummaryDepPackageIDs)
+	if len(internalPkg.SummaryDepPackageIDs) != 0 {
+		t.Fatalf("internal package dep context = %v, want empty", internalPkg.SummaryDepPackageIDs)
 	}
 
 	testPkg := packages["example.com/mod/pkg_test"]
 	if !reflect.DeepEqual(testPkg.SummaryChildContextIDs, []string{"example.com/mod/pkg_test/TestPublic"}) {
 		t.Fatalf("test package child context = %v, want test child", testPkg.SummaryChildContextIDs)
 	}
-	if !reflect.DeepEqual(testPkg.SummaryDepPackageIDs, []string{"example.com/mod/pkg_test_helpers"}) {
-		t.Fatalf("test package dep context = %v, want test dep", testPkg.SummaryDepPackageIDs)
+	if len(testPkg.SummaryDepPackageIDs) != 0 {
+		t.Fatalf("test package dep context = %v, want empty", testPkg.SummaryDepPackageIDs)
 	}
 }
 
@@ -191,11 +191,11 @@ func TestAssignSummaryContextMetadata_BlockKeepsMergedContextInternalOnly(t *tes
 		if !reflect.DeepEqual(got.SummaryContextIDs, []string{"example.com/mod/pkg/Dep"}) {
 			t.Fatalf("%s merged context = %v, want [example.com/mod/pkg/Dep]", id, got.SummaryContextIDs)
 		}
-		if !reflect.DeepEqual(got.SummaryDepStdlibIDs, []string{"context", "fmt"}) {
-			t.Fatalf("%s stdlib split = %v, want [context fmt]", id, got.SummaryDepStdlibIDs)
+		if !reflect.DeepEqual(got.SummaryDepStdlibIDs, []string{"fmt"}) {
+			t.Fatalf("%s stdlib split = %v, want [fmt]", id, got.SummaryDepStdlibIDs)
 		}
-		if !reflect.DeepEqual(got.SummaryDepThirdPartyIDs, []string{"github.com/acme/client", "github.com/acme/lib", "github.com/acme/self"}) {
-			t.Fatalf("%s third-party split = %v, want [github.com/acme/client github.com/acme/lib github.com/acme/self]", id, got.SummaryDepThirdPartyIDs)
+		if !reflect.DeepEqual(got.SummaryDepThirdPartyIDs, []string{"github.com/acme/client", "github.com/acme/self"}) {
+			t.Fatalf("%s third-party split = %v, want [github.com/acme/client github.com/acme/self]", id, got.SummaryDepThirdPartyIDs)
 		}
 	}
 }
@@ -218,9 +218,8 @@ func TestLogSummaryContextSelections_EmitsCandidateAndSelectedCounts(t *testing.
 			ID:                     "example.com/mod/pkg",
 			ContainsIDs:            []string{"example.com/mod/pkg/Public", "example.com/mod/pkg/TestOnly"},
 			DepsPackage:            []string{"example.com/ext/pkg"},
-			SummaryContextIDs:      []string{"example.com/ext/pkg", "example.com/mod/pkg/Public"},
+			SummaryContextIDs:      []string{"example.com/mod/pkg/Public"},
 			SummaryChildContextIDs: []string{"example.com/mod/pkg/Public"},
-			SummaryDepPackageIDs:   []string{"example.com/ext/pkg"},
 		},
 	}
 	blocks := map[string]core.Block{
@@ -253,8 +252,8 @@ func TestLogSummaryContextSelections_EmitsCandidateAndSelectedCounts(t *testing.
 	if got := entry.fields["selected_child_context_ids"]; got != 1 {
 		t.Fatalf("selected_child_context_ids = %#v, want 1", got)
 	}
-	if got := entry.fields["selected_dependency_context_ids"]; got != 1 {
-		t.Fatalf("selected_dependency_context_ids = %#v, want 1", got)
+	if got := entry.fields["selected_dependency_context_ids"]; got != 0 {
+		t.Fatalf("selected_dependency_context_ids = %#v, want 0", got)
 	}
 
 	blockEntry, ok := logger.find("debug", "structural summary context selected", "node_id", "example.com/mod/pkg/Public")

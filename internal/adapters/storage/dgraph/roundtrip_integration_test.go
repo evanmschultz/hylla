@@ -215,8 +215,8 @@ func TestStorage_RoundTrip_MetadataStructuralAndEnrichment(t *testing.T) {
 	if got, want := packageInput.SummaryChildContextIDs, []string{"github.com/acme/mod/pkg/Thing", "github.com/acme/mod/pkg/Thing.String"}; !equalStringSlices(got, want) {
 		t.Fatalf("package summary_child_context_ids = %v, want %v", got, want)
 	}
-	if got, want := packageInput.SummaryDepPackageIDs, []string{"github.com/acme/mod/internal/empty"}; !equalStringSlices(got, want) {
-		t.Fatalf("package summary_dep_package_ids = %v, want %v", got, want)
+	if len(packageInput.SummaryDepPackageIDs) != 0 {
+		t.Fatalf("package summary_dep_package_ids = %v, want empty", packageInput.SummaryDepPackageIDs)
 	}
 	projectInputs, err := storage.LoadProjectEnrichmentInputs(ctx, ref, []string{"project:github.com/acme/mod"}, versionThree)
 	if err != nil {
@@ -229,8 +229,8 @@ func TestStorage_RoundTrip_MetadataStructuralAndEnrichment(t *testing.T) {
 	if got, want := projectInput.SummaryChildContextIDs, []string{"github.com/acme/mod/pkg"}; !equalStringSlices(got, want) {
 		t.Fatalf("project summary_child_context_ids = %v, want %v", got, want)
 	}
-	if got, want := projectInput.SummaryDepPackageIDs, []string{"github.com/acme/mod/internal/empty"}; !equalStringSlices(got, want) {
-		t.Fatalf("project summary_dep_package_ids = %v, want %v", got, want)
+	if len(projectInput.SummaryDepPackageIDs) != 0 {
+		t.Fatalf("project summary_dep_package_ids = %v, want empty", projectInput.SummaryDepPackageIDs)
 	}
 
 	updates := []core.EnrichmentUpdate{
@@ -1295,7 +1295,6 @@ func structuralFixtureBatch(ref core.ArtifactRef, versionStart int64, runID stri
 			GoVersion:              "1.26.1",
 			SummaryContextIDs:      []string{emptyPackageID, packageID},
 			SummaryChildContextIDs: []string{packageID},
-			SummaryDepPackageIDs:   []string{emptyPackageID},
 			Docstring:              "Project docs.",
 		}},
 		Packages: []core.Package{
@@ -1320,9 +1319,8 @@ func structuralFixtureBatch(ref core.ArtifactRef, versionStart int64, runID stri
 				Build:                  core.BuildLabels{Goos: []string{"darwin"}, Goarch: []string{"arm64"}, Tags: []string{"integration"}},
 				GoVersion:              "1.26.1",
 				ModulePath:             ref.ArtifactID,
-				SummaryContextIDs:      []string{emptyPackageID, methodID, typeID},
+				SummaryContextIDs:      []string{methodID, typeID},
 				SummaryChildContextIDs: []string{methodID, typeID},
-				SummaryDepPackageIDs:   []string{emptyPackageID},
 				Docstring:              "Package docs.",
 			},
 			{
