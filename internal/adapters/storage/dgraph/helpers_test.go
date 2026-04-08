@@ -182,26 +182,26 @@ func TestEnrichmentHelperFunctions(t *testing.T) {
 		t.Fatalf("parseDependencyRelationKeys(empty) = %#v, %v", got, err)
 	}
 
-	blockRaw := []byte(`{"nodes":[{"id":"block","block_kind":"func","parent_id":"pkg","receiver_type_id":"recv","scc_id":"scc","level":2,"go_version":"1.25.0","content":"func Block() {}","docstring":"block docs","external_docs":"{\"dep\":\"docs\"}","deps_project":["project/block"],"deps_third_party_versions":"{\"github.com/acme/lib\":\"v1.2.3\"}","deps_stdlib_versions":"{\"fmt\":\"1.25.0\"}","dependency_relations_stdlib":"{\"fmt\":[\"calls\"]}","dependency_relations_third_party":"{\"github.com/acme/lib\":[\"calls\"]}","code.contains":[{"id":"child-a"},{"id":"child-b"}]}]}`)
+	blockRaw := []byte(`{"nodes":[{"id":"block","block_kind":"func","parent_id":"pkg","receiver_type_id":"recv","scc_id":"scc","level":2,"go_version":"1.25.0","content":"func Block() {}","docstring":"block docs","external_docs":"{\"dep\":\"docs\"}","deps_project":["project/block"],"summary_context_ids":["project/block"],"summary_child_context_ids":["child-a"],"summary_dep_project_ids":["project/block"],"summary_dep_stdlib_ids":["fmt"],"summary_dep_third_party_ids":["github.com/acme/lib"],"deps_third_party_versions":"{\"github.com/acme/lib\":\"v1.2.3\"}","deps_stdlib_versions":"{\"fmt\":\"1.25.0\"}","dependency_relations_stdlib":"{\"fmt\":[\"calls\"]}","dependency_relations_third_party":"{\"github.com/acme/lib\":[\"calls\"]}","code.contains":[{"id":"child-a"},{"id":"child-b"}]}]}`)
 	blockInputs, err := decodeBlockInputs(blockRaw, 11, map[string][]string{"block": {"child-a", "child-b"}})
 	if err != nil {
 		t.Fatalf("decodeBlockInputs: %v", err)
 	}
 	block := blockInputs["block"]
-	if block.ID != "block" || block.VersionStart != 11 || block.GoVersion != "1.25.0" || len(block.ChildIDs) != 2 || len(block.ExternalDocs) != 1 || len(block.DepsStdlib) != 1 || len(block.DepsThirdParty) != 1 || block.DepsThirdPartyVersions["github.com/acme/lib"] != "v1.2.3" {
+	if block.ID != "block" || block.VersionStart != 11 || block.GoVersion != "1.25.0" || len(block.ChildIDs) != 2 || len(block.ExternalDocs) != 1 || len(block.DepsStdlib) != 1 || len(block.DepsThirdParty) != 1 || block.DepsThirdPartyVersions["github.com/acme/lib"] != "v1.2.3" || len(block.SummaryContextIDs) != 1 || len(block.SummaryDepStdlibIDs) != 1 || len(block.SummaryDepThirdPartyIDs) != 1 {
 		t.Fatalf("decodeBlockInputs() = %#v", block)
 	}
 	if _, err := decodeBlockInputs([]byte(`{"nodes":[{"id":"block","external_docs":"{"}]}`), 1, nil); err == nil {
 		t.Fatalf("expected decodeBlockInputs external_docs error")
 	}
 
-	containerRaw := []byte(`{"nodes":[{"id":"pkg","parent_id":"project","go_version":"1.26.0","docstring":"pkg docs","deps_package":["dep/pkg"],"deps_package_versions":"{\"dep/pkg\":\"v2.0.0\"}","code.contains":[{"id":"child"}]}]}`)
+	containerRaw := []byte(`{"nodes":[{"id":"pkg","parent_id":"project","summary_context_ids":["child","dep/pkg"],"summary_child_context_ids":["child"],"summary_dep_package_ids":["dep/pkg"],"go_version":"1.26.0","docstring":"pkg docs","deps_package":["dep/pkg"],"deps_package_versions":"{\"dep/pkg\":\"v2.0.0\"}","code.contains":[{"id":"child"}]}]}`)
 	containerInputs, err := decodeContainerInputs(containerRaw, 5, core.EnrichmentNodePackage, map[string][]string{"pkg": {"child"}})
 	if err != nil {
 		t.Fatalf("decodeContainerInputs: %v", err)
 	}
 	container := containerInputs["pkg"]
-	if container.ID != "pkg" || container.ParentID != "project" || container.GoVersion != "1.26.0" || len(container.ChildIDs) != 1 || len(container.DepsPackage) != 1 || container.DepsPackageVersions["dep/pkg"] != "v2.0.0" || container.NodeType != core.EnrichmentNodePackage {
+	if container.ID != "pkg" || container.ParentID != "project" || container.GoVersion != "1.26.0" || len(container.ChildIDs) != 1 || len(container.DepsPackage) != 1 || container.DepsPackageVersions["dep/pkg"] != "v2.0.0" || container.NodeType != core.EnrichmentNodePackage || len(container.SummaryContextIDs) != 2 || len(container.SummaryChildContextIDs) != 1 || len(container.SummaryDepPackageIDs) != 1 {
 		t.Fatalf("decodeContainerInputs() = %#v", container)
 	}
 

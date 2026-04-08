@@ -3,6 +3,7 @@ package dgraph
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -225,6 +226,12 @@ func TestStorage_LoadOpenStructuralBatch_LoadsOpenRowsAndEdges(t *testing.T) {
 	if loaded.Projects[0].GoVersion != "1.26.1" {
 		t.Fatalf("project go version = %q, want 1.26.1", loaded.Projects[0].GoVersion)
 	}
+	if !reflect.DeepEqual(loaded.Projects[0].SummaryContextIDs, []string{emptyPackageID, packageID}) {
+		t.Fatalf("project summary_context_ids = %v, want [%s %s]", loaded.Projects[0].SummaryContextIDs, emptyPackageID, packageID)
+	}
+	if !reflect.DeepEqual(loaded.Projects[0].SummaryDepPackageIDs, []string{emptyPackageID}) {
+		t.Fatalf("project summary_dep_package_ids = %v, want [%s]", loaded.Projects[0].SummaryDepPackageIDs, emptyPackageID)
+	}
 	if len(loaded.Packages) != 1 || loaded.Packages[0].ID != packageID {
 		t.Fatalf("packages = %+v, want %q", loaded.Packages, packageID)
 	}
@@ -233,6 +240,9 @@ func TestStorage_LoadOpenStructuralBatch_LoadsOpenRowsAndEdges(t *testing.T) {
 	}
 	if loaded.Packages[0].GoVersion != "1.26.1" {
 		t.Fatalf("package go version = %q, want 1.26.1", loaded.Packages[0].GoVersion)
+	}
+	if !reflect.DeepEqual(loaded.Packages[0].SummaryDepPackageIDs, []string{emptyPackageID}) {
+		t.Fatalf("package summary_dep_package_ids = %v, want [%s]", loaded.Packages[0].SummaryDepPackageIDs, emptyPackageID)
 	}
 	if len(loaded.Blocks) != 2 {
 		t.Fatalf("blocks = %+v, want 2 rows", loaded.Blocks)
@@ -246,6 +256,17 @@ func TestStorage_LoadOpenStructuralBatch_LoadsOpenRowsAndEdges(t *testing.T) {
 		}
 		if block.ID == methodID && block.TailSymbol != "Thing.String" {
 			t.Fatalf("method tail symbol = %q, want Thing.String", block.TailSymbol)
+		}
+		if block.ID == methodID {
+			if !reflect.DeepEqual(block.SummaryContextIDs, []string{typeID}) {
+				t.Fatalf("method summary_context_ids = %v, want [%s]", block.SummaryContextIDs, typeID)
+			}
+			if !reflect.DeepEqual(block.SummaryDepStdlibIDs, []string{"fmt"}) {
+				t.Fatalf("method summary_dep_stdlib_ids = %v, want [fmt]", block.SummaryDepStdlibIDs)
+			}
+			if !reflect.DeepEqual(block.SummaryDepThirdPartyIDs, []string{"github.com/acme/lib"}) {
+				t.Fatalf("method summary_dep_third_party_ids = %v, want [github.com/acme/lib]", block.SummaryDepThirdPartyIDs)
+			}
 		}
 	}
 	if len(loaded.ContainsEdges) != 4 {

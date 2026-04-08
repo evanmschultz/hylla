@@ -15,16 +15,20 @@ func TestBuildBlockGroups_FiltersAncestorDeps(t *testing.T) {
 
 	inputs := map[string]core.EnrichmentInput{
 		structID: {
-			ID:        structID,
-			BlockKind: core.BlockKindStruct,
-			ParentID:  "example.com/mod/pkg",
-			ChildIDs:  []string{methodID},
+			ID:                     structID,
+			BlockKind:              core.BlockKindStruct,
+			ParentID:               "example.com/mod/pkg",
+			ChildIDs:               []string{methodID},
+			SummaryContextIDs:      []string{methodID},
+			SummaryChildContextIDs: []string{methodID},
 		},
 		methodID: {
-			ID:          methodID,
-			BlockKind:   core.BlockKindMethod,
-			ParentID:    structID,
-			DepsProject: []string{structID, greetID},
+			ID:                   methodID,
+			BlockKind:            core.BlockKindMethod,
+			ParentID:             structID,
+			DepsProject:          []string{structID, greetID},
+			SummaryContextIDs:    []string{greetID},
+			SummaryDepProjectIDs: []string{greetID},
 		},
 		greetID: {
 			ID:        greetID,
@@ -81,16 +85,20 @@ func TestBuildBlockGroups_FiltersTransitiveAncestorDeps(t *testing.T) {
 
 	inputs := map[string]core.EnrichmentInput{
 		typeID: {
-			ID:        typeID,
-			BlockKind: core.BlockKindTypeAlias,
-			ParentID:  "example.com/mod/pkg",
-			ChildIDs:  []string{methodID},
+			ID:                     typeID,
+			BlockKind:              core.BlockKindTypeAlias,
+			ParentID:               "example.com/mod/pkg",
+			ChildIDs:               []string{methodID},
+			SummaryContextIDs:      []string{methodID},
+			SummaryChildContextIDs: []string{methodID},
 		},
 		methodID: {
-			ID:          methodID,
-			BlockKind:   core.BlockKindMethod,
-			ParentID:    typeID,
-			DepsProject: []string{constID},
+			ID:                   methodID,
+			BlockKind:            core.BlockKindMethod,
+			ParentID:             typeID,
+			DepsProject:          []string{constID},
+			SummaryContextIDs:    nil,
+			SummaryDepProjectIDs: nil,
 		},
 		constID: {
 			ID:          constID,
@@ -130,6 +138,44 @@ func TestBuildBlockGroups_FiltersTransitiveAncestorDeps(t *testing.T) {
 	}
 	if containsString(methodGroup.Deps, constGroup.ID) {
 		t.Fatalf("expected method deps to skip const group %s", constGroup.ID)
+	}
+}
+
+// TestBuildBlockGroups_SeparatesExternalDocSelection verifies raw external dependency candidates do not become merged summary context.
+func TestBuildBlockGroups_SeparatesExternalDocSelection(t *testing.T) {
+	t.Parallel()
+
+	blockID := "example.com/mod/Do"
+	inputs := map[string]core.EnrichmentInput{
+		blockID: {
+			ID:                      blockID,
+			BlockKind:               core.BlockKindFunc,
+			ParentID:                "example.com/mod/pkg",
+			DepsStdlib:              []string{"fmt", "testing"},
+			DepsThirdParty:          []string{"github.com/acme/prod", "github.com/acme/testhelper"},
+			SummaryContextIDs:       nil,
+			SummaryDepStdlibIDs:     []string{"fmt"},
+			SummaryDepThirdPartyIDs: []string{"github.com/acme/prod"},
+		},
+	}
+	taskIDs := map[string]struct{}{blockID: {}}
+
+	groups, _ := buildBlockGroups(inputs, taskIDs)
+	if len(groups) != 1 {
+		t.Fatalf("expected one block group, got %d", len(groups))
+	}
+	group := groups[0]
+	if len(group.SummaryContextIDs) != 0 {
+		t.Fatalf("expected merged summary context to stay internal-only, got %v", group.SummaryContextIDs)
+	}
+	if !containsString(group.StdlibContextIDs, "fmt") || containsString(group.StdlibContextIDs, "testing") {
+		t.Fatalf("unexpected selected stdlib context ids: %v", group.StdlibContextIDs)
+	}
+	if !containsString(group.ThirdPartyContextIDs, "github.com/acme/prod") || containsString(group.ThirdPartyContextIDs, "github.com/acme/testhelper") {
+		t.Fatalf("unexpected selected third-party context ids: %v", group.ThirdPartyContextIDs)
+	}
+	if !containsString(group.CandidateStdlibContextIDs, "testing") || !containsString(group.CandidateThirdPartyContextIDs, "github.com/acme/testhelper") {
+		t.Fatalf("expected raw external candidates to be preserved for logging, got stdlib=%v third_party=%v", group.CandidateStdlibContextIDs, group.CandidateThirdPartyContextIDs)
 	}
 }
 

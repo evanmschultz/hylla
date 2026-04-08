@@ -17,8 +17,9 @@ func TestPromptTokenLimit_Percent(t *testing.T) {
 // TestBuildPromptExternalDocs_TrimsDocstrings verifies docstring trimming preserves names.
 func TestBuildPromptExternalDocs_TrimsDocstrings(t *testing.T) {
 	docstrings := map[string]string{
-		"fmt/Println":            "Println formats output.",
-		"github.com/acme/pkg/Fn": "Fn does work.",
+		"fmt/Println":                "Println formats output.",
+		"github.com/acme/pkg/Fn":     "Fn does work.",
+		"github.com/acme/ignored/Fn": "ignored",
 	}
 	deps := dependencySets{
 		Stdlib: map[string]struct{}{
@@ -40,6 +41,9 @@ func TestBuildPromptExternalDocs_TrimsDocstrings(t *testing.T) {
 	}
 	if _, ok := trimStdlib["github.com/acme/pkg"]; !ok {
 		t.Fatalf("expected third-party dependency name to be preserved")
+	}
+	if _, ok := trimStdlib["github.com/acme/ignored/Fn"]; ok {
+		t.Fatalf("expected unmatched docstring to stay out of prompt context")
 	}
 
 	trimAll := buildPromptExternalDocs(docstrings, deps, false, false)

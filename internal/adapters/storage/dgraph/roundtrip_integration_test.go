@@ -5,12 +5,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"testing"
 	"time"
 
 	"github.com/evanmschultz/hylla/internal/core"
 )
+
+// equalStringSlices reports whether two string slices match exactly in order.
+func equalStringSlices(got []string, want []string) bool {
+	got = append([]string(nil), got...)
+	want = append([]string(nil), want...)
+	slices.Sort(got)
+	slices.Sort(want)
+	return slices.Equal(got, want)
+}
 
 // TestStorage_RoundTrip_MetadataStructuralAndEnrichment verifies the adapter round-trips core storage flows.
 func TestStorage_RoundTrip_MetadataStructuralAndEnrichment(t *testing.T) {
@@ -181,22 +191,46 @@ func TestStorage_RoundTrip_MetadataStructuralAndEnrichment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadBlockEnrichmentInputs: %v", err)
 	}
-	if len(blockInputs["github.com/acme/mod/pkg/Thing"].DepsProject) != 1 {
+	blockInput := blockInputs["github.com/acme/mod/pkg/Thing"]
+	if len(blockInput.DepsProject) != 1 {
 		t.Fatalf("LoadBlockEnrichmentInputs() = %#v", blockInputs)
+	}
+	if got, want := blockInput.SummaryContextIDs, []string{"github.com/acme/mod/pkg/Thing.String"}; !equalStringSlices(got, want) {
+		t.Fatalf("block summary_context_ids = %v, want %v", got, want)
+	}
+	if got, want := blockInput.SummaryDepStdlibIDs, []string{"fmt"}; !equalStringSlices(got, want) {
+		t.Fatalf("block summary_dep_stdlib_ids = %v, want %v", got, want)
+	}
+	if got, want := blockInput.SummaryDepThirdPartyIDs, []string{"github.com/acme/lib"}; !equalStringSlices(got, want) {
+		t.Fatalf("block summary_dep_third_party_ids = %v, want %v", got, want)
 	}
 	packageInputs, err := storage.LoadPackageEnrichmentInputs(ctx, ref, []string{"github.com/acme/mod/pkg"}, versionThree)
 	if err != nil {
 		t.Fatalf("LoadPackageEnrichmentInputs: %v", err)
 	}
-	if len(packageInputs["github.com/acme/mod/pkg"].ChildIDs) != 2 || len(packageInputs["github.com/acme/mod/pkg"].DepsPackage) == 0 {
+	packageInput := packageInputs["github.com/acme/mod/pkg"]
+	if len(packageInput.ChildIDs) != 2 || len(packageInput.DepsPackage) == 0 {
 		t.Fatalf("LoadPackageEnrichmentInputs() = %#v", packageInputs)
+	}
+	if got, want := packageInput.SummaryChildContextIDs, []string{"github.com/acme/mod/pkg/Thing", "github.com/acme/mod/pkg/Thing.String"}; !equalStringSlices(got, want) {
+		t.Fatalf("package summary_child_context_ids = %v, want %v", got, want)
+	}
+	if got, want := packageInput.SummaryDepPackageIDs, []string{"github.com/acme/mod/internal/empty"}; !equalStringSlices(got, want) {
+		t.Fatalf("package summary_dep_package_ids = %v, want %v", got, want)
 	}
 	projectInputs, err := storage.LoadProjectEnrichmentInputs(ctx, ref, []string{"project:github.com/acme/mod"}, versionThree)
 	if err != nil {
 		t.Fatalf("LoadProjectEnrichmentInputs: %v", err)
 	}
-	if len(projectInputs["project:github.com/acme/mod"].ChildIDs) != 2 {
+	projectInput := projectInputs["project:github.com/acme/mod"]
+	if len(projectInput.ChildIDs) != 2 {
 		t.Fatalf("LoadProjectEnrichmentInputs() = %#v", projectInputs)
+	}
+	if got, want := projectInput.SummaryChildContextIDs, []string{"github.com/acme/mod/pkg"}; !equalStringSlices(got, want) {
+		t.Fatalf("project summary_child_context_ids = %v, want %v", got, want)
+	}
+	if got, want := projectInput.SummaryDepPackageIDs, []string{"github.com/acme/mod/internal/empty"}; !equalStringSlices(got, want) {
+		t.Fatalf("project summary_dep_package_ids = %v, want %v", got, want)
 	}
 
 	updates := []core.EnrichmentUpdate{
@@ -1259,6 +1293,9 @@ func structuralFixtureBatch(ref core.ArtifactRef, versionStart int64, runID stri
 			LatestCommit:           fmt.Sprintf("c%d", versionStart),
 			RunID:                  runID,
 			GoVersion:              "1.26.1",
+			SummaryContextIDs:      []string{emptyPackageID, packageID},
+			SummaryChildContextIDs: []string{packageID},
+			SummaryDepPackageIDs:   []string{emptyPackageID},
 			Docstring:              "Project docs.",
 		}},
 		Packages: []core.Package{
@@ -1283,6 +1320,9 @@ func structuralFixtureBatch(ref core.ArtifactRef, versionStart int64, runID stri
 				Build:                  core.BuildLabels{Goos: []string{"darwin"}, Goarch: []string{"arm64"}, Tags: []string{"integration"}},
 				GoVersion:              "1.26.1",
 				ModulePath:             ref.ArtifactID,
+				SummaryContextIDs:      []string{emptyPackageID, methodID, typeID},
+				SummaryChildContextIDs: []string{methodID, typeID},
+				SummaryDepPackageIDs:   []string{emptyPackageID},
 				Docstring:              "Package docs.",
 			},
 			{
@@ -1332,6 +1372,10 @@ func structuralFixtureBatch(ref core.ArtifactRef, versionStart int64, runID stri
 				Kind:                          core.BlockKindStruct,
 				Visibility:                    core.VisibilityPublic,
 				FilePath:                      "pkg/thing.go",
+				SummaryContextIDs:             []string{methodID},
+				SummaryDepProjectIDs:          []string{methodID},
+				SummaryDepStdlibIDs:           []string{"fmt"},
+				SummaryDepThirdPartyIDs:       []string{"github.com/acme/lib"},
 				SCCID:                         "scc-1",
 				SCCSize:                       2,
 				Level:                         1,
@@ -1371,6 +1415,10 @@ func structuralFixtureBatch(ref core.ArtifactRef, versionStart int64, runID stri
 				Visibility:                    core.VisibilityPublic,
 				FilePath:                      "pkg/thing.go",
 				ReceiverTypeID:                typeID,
+				SummaryContextIDs:             []string{typeID},
+				SummaryDepProjectIDs:          []string{typeID},
+				SummaryDepStdlibIDs:           []string{"fmt"},
+				SummaryDepThirdPartyIDs:       []string{"github.com/acme/lib"},
 				SCCID:                         "scc-1",
 				SCCSize:                       2,
 				Level:                         2,

@@ -747,6 +747,11 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 			important_comments
 			important_comment_types
 			summary_context_ids
+			summary_child_context_ids
+			summary_dep_project_ids
+			summary_dep_package_ids
+			summary_dep_stdlib_ids
+			summary_dep_third_party_ids
 			visibility
 			block_kind
 			file_path
@@ -845,6 +850,11 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 		ImportantComments          string    `json:"important_comments"`
 		ImportantCommentTypes      []string  `json:"important_comment_types"`
 		SummaryContextIDs          []string  `json:"summary_context_ids"`
+		SummaryChildContextIDs     []string  `json:"summary_child_context_ids"`
+		SummaryDepProjectIDs       []string  `json:"summary_dep_project_ids"`
+		SummaryDepPackageIDs       []string  `json:"summary_dep_package_ids"`
+		SummaryDepStdlibIDs        []string  `json:"summary_dep_stdlib_ids"`
+		SummaryDepThirdPartyIDs    []string  `json:"summary_dep_third_party_ids"`
 		Visibility                 string    `json:"visibility"`
 		BlockKind                  string    `json:"block_kind"`
 		FilePath                   string    `json:"file_path"`
@@ -963,6 +973,11 @@ func (s *Storage) CopyBranch(ctx context.Context, source core.ArtifactRef, targe
 		writeString(builder, subject, "important_comments", node.ImportantComments)
 		writeStrings(builder, subject, "important_comment_types", node.ImportantCommentTypes)
 		writeStrings(builder, subject, "summary_context_ids", node.SummaryContextIDs)
+		writeStrings(builder, subject, "summary_child_context_ids", node.SummaryChildContextIDs)
+		writeStrings(builder, subject, "summary_dep_project_ids", node.SummaryDepProjectIDs)
+		writeStrings(builder, subject, "summary_dep_package_ids", node.SummaryDepPackageIDs)
+		writeStrings(builder, subject, "summary_dep_stdlib_ids", node.SummaryDepStdlibIDs)
+		writeStrings(builder, subject, "summary_dep_third_party_ids", node.SummaryDepThirdPartyIDs)
 		writeString(builder, subject, "visibility", node.Visibility)
 		writeString(builder, subject, "block_kind", node.BlockKind)
 		writeString(builder, subject, "file_path", node.FilePath)

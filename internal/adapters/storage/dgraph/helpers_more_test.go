@@ -295,6 +295,11 @@ func TestEnrichmentDecoders(t *testing.T) {
 				"docstring":"Hello docs.",
 				"external_docs":"{\"dep\":\"doc\"}",
 				"deps_project":["project/dep"],
+				"summary_context_ids":["project/dep"],
+				"summary_child_context_ids":["child/id"],
+				"summary_dep_project_ids":["project/dep"],
+				"summary_dep_stdlib_ids":["fmt"],
+				"summary_dep_third_party_ids":["github.com/acme/lib"],
 				"deps_third_party_versions":"{\"github.com/acme/lib\":\"v2.0.0\"}",
 				"deps_stdlib_versions":"{\"fmt\":\"1.26.0\"}",
 				"dependency_relations_stdlib":"{\"fmt\":[\"calls\"]}",
@@ -307,18 +312,18 @@ func TestEnrichmentDecoders(t *testing.T) {
 		t.Fatalf("decodeBlockInputs: %v", err)
 	}
 	block := blockInputs["block/id"]
-	if block.ID != "block/id" || block.NodeType != core.EnrichmentNodeBlock || block.GoVersion != "1.26.0" || len(block.ChildIDs) != 1 || block.DepsStdlib[0] != "fmt" || block.DepsThirdPartyVersions["github.com/acme/lib"] != "v2.0.0" {
+	if block.ID != "block/id" || block.NodeType != core.EnrichmentNodeBlock || block.GoVersion != "1.26.0" || len(block.ChildIDs) != 1 || block.DepsStdlib[0] != "fmt" || block.DepsThirdPartyVersions["github.com/acme/lib"] != "v2.0.0" || len(block.SummaryDepStdlibIDs) != 1 || len(block.SummaryDepThirdPartyIDs) != 1 {
 		t.Fatalf("decodeBlockInputs() = %#v", block)
 	}
 
 	containerInputs, err := decodeContainerInputs([]byte(`{
-		"nodes":[{"id":"pkg/id","parent_id":"project/id","go_version":"1.26.0","docstring":"Pkg docs.","deps_package_versions":"{\"dep/pkg\":\"v3.0.0\"}","code.contains":[{"id":"block/id"}]}]
+		"nodes":[{"id":"pkg/id","parent_id":"project/id","summary_context_ids":["block/id","dep/pkg"],"summary_child_context_ids":["block/id"],"summary_dep_package_ids":["dep/pkg"],"go_version":"1.26.0","docstring":"Pkg docs.","deps_package_versions":"{\"dep/pkg\":\"v3.0.0\"}","code.contains":[{"id":"block/id"}]}]
 	}`), 9, core.EnrichmentNodePackage, map[string][]string{"pkg/id": {"block/id"}})
 	if err != nil {
 		t.Fatalf("decodeContainerInputs: %v", err)
 	}
 	container := containerInputs["pkg/id"]
-	if container.NodeType != core.EnrichmentNodePackage || container.ParentID != "project/id" || container.GoVersion != "1.26.0" || container.DepsPackageVersions["dep/pkg"] != "v3.0.0" || len(container.ChildIDs) != 1 {
+	if container.NodeType != core.EnrichmentNodePackage || container.ParentID != "project/id" || container.GoVersion != "1.26.0" || container.DepsPackageVersions["dep/pkg"] != "v3.0.0" || len(container.ChildIDs) != 1 || len(container.SummaryDepPackageIDs) != 1 {
 		t.Fatalf("decodeContainerInputs() = %#v", container)
 	}
 

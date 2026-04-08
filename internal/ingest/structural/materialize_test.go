@@ -122,6 +122,48 @@ func TestSubtractBatchCounts_ClampsAtZero(t *testing.T) {
 	}
 }
 
+// TestMaterializeComparedBatch_ReopensWhenSelectedSummaryContextChanges verifies persisted structural summary-context changes reopen lineage rows.
+func TestMaterializeComparedBatch_ReopensWhenSelectedSummaryContextChanges(t *testing.T) {
+	t.Parallel()
+
+	observed, prior := testMaterializationBatches()
+	prior.Blocks[2].Content = observed.Blocks[2].Content
+	observed.Blocks[0].SummaryDepProjectIDs = []string{"example.com/test/Thing"}
+	observed.Blocks[0].SummaryDepStdlibIDs = []string{"context"}
+	observed.Blocks[0].SummaryDepThirdPartyIDs = []string{"github.com/example/new"}
+	prior.Blocks[0].SummaryDepProjectIDs = []string{"example.com/test/Helper"}
+	prior.Blocks[0].SummaryDepStdlibIDs = []string{"fmt"}
+	prior.Blocks[0].SummaryDepThirdPartyIDs = []string{"github.com/example/old"}
+	observed.Packages[0].SummaryContextIDs = []string{"example.com/test/Thing"}
+	observed.Packages[0].SummaryChildContextIDs = []string{"example.com/test/Thing"}
+	observed.Packages[0].SummaryDepPackageIDs = []string{"example.com/dep/current"}
+	prior.Packages[0].SummaryContextIDs = []string{"example.com/test/Helper"}
+	prior.Packages[0].SummaryChildContextIDs = []string{"example.com/test/Helper"}
+	prior.Packages[0].SummaryDepPackageIDs = []string{"example.com/dep/prior"}
+	observed.Projects[0].SummaryContextIDs = []string{"example.com/test"}
+	observed.Projects[0].SummaryChildContextIDs = []string{"example.com/test"}
+	observed.Projects[0].SummaryDepProjectIDs = []string{"example.com/test/Run"}
+	prior.Projects[0].SummaryContextIDs = []string{"example.com/test/prior"}
+	prior.Projects[0].SummaryChildContextIDs = []string{"example.com/test/prior"}
+	prior.Projects[0].SummaryDepProjectIDs = []string{"example.com/test/Helper"}
+
+	result := materializeComparedBatch(observed, prior)
+
+	assertBatchIDs(t, idsForBlocks(result.Persisted.Blocks), "example.com/test/Run")
+	assertBatchIDs(t, idsForPackages(result.Persisted.Packages), "example.com/test")
+	assertBatchIDs(t, idsForProjects(result.Persisted.Projects), "project:example.com/test")
+	assertBatchIDs(t, idsForBlocks(result.MetadataOnly.Blocks), "example.com/test/Helper", "example.com/test/Thing")
+	if _, ok := result.DefinitionChanged.PackageIDs["example.com/test"]; !ok {
+		t.Fatalf("package should be marked as directly changed")
+	}
+	if _, ok := result.DefinitionChanged.ProjectIDs["project:example.com/test"]; !ok {
+		t.Fatalf("project should be marked as directly changed")
+	}
+	if _, ok := result.DefinitionChanged.BlockIDs["example.com/test/Run"]; !ok {
+		t.Fatalf("block should be marked as directly changed")
+	}
+}
+
 // testMaterializationBatches returns one observed/prior pair covering changed, impacted, and unchanged nodes.
 func testMaterializationBatches() (core.StructuralBatch, core.StructuralBatch) {
 	project := core.Project{

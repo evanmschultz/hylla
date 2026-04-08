@@ -376,6 +376,190 @@ func TestService_Run_UnitProgress(t *testing.T) {
 	}
 }
 
+// TestService_Run_BlockPromptUsesPersistedSelectedExternalContext verifies block prompts use selected external-doc context instead of raw dependency candidates.
+func TestService_Run_BlockPromptUsesPersistedSelectedExternalContext(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(1)
+	storage := &stubStorage{
+		blockInputs: map[string]core.EnrichmentInput{
+			"block": {
+				ID:                      "block",
+				NodeType:                core.EnrichmentNodeBlock,
+				BlockKind:               core.BlockKindFunc,
+				Content:                 "func Run() {}",
+				Docstring:               "Run doc.",
+				ExternalDocs:            map[string]string{"fmt/Println": "fmt docs", "testing/T.Helper": "testing docs", "github.com/acme/prod/Fn": "prod docs", "github.com/acme/testhelper/Helper": "test helper docs"},
+				DepsStdlib:              []string{"fmt", "testing"},
+				DepsThirdParty:          []string{"github.com/acme/prod", "github.com/acme/testhelper"},
+				DepsThirdPartyVersions:  map[string]string{"github.com/acme/prod": "v1.2.3", "github.com/acme/testhelper": "v9.9.9"},
+				SummaryDepStdlibIDs:     []string{"fmt"},
+				SummaryDepThirdPartyIDs: []string{"github.com/acme/prod"},
+			},
+		},
+	}
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  ref,
+		NodeDomain:   "code",
+		TargetID:     "block",
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskStructuralDone,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+	logger := &recordingLogger{}
+	enricher := &recordingEnricher{}
+	service := newUnitServiceWithLogger(t, storage, ledger, logger)
+	service.summarizer = enricher
+	service.embedder = enricher
+
+	req := Request{
+		ArtifactRef:         ref,
+		RunID:               "run-1",
+		VersionStart:        versionStart,
+		SummaryProvider:     "openai",
+		SummaryInterface:    "unit",
+		SummaryVersion:      "v1",
+		SummaryModel:        "gpt-4o-mini-2024-07-18",
+		SummaryMaxTokens:    64,
+		SummaryTemperature:  0.2,
+		EmbeddingModel:      "text-embedding-3-small",
+		EmbeddingDimensions: 3,
+		Timeout:             5 * time.Second,
+	}
+
+	if _, err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+	if len(enricher.summaryRequests) != 1 {
+		t.Fatalf("expected one summary request, got %d", len(enricher.summaryRequests))
+	}
+	prompt := enricher.summaryRequests[0].Prompt
+	if !strings.Contains(prompt, "fmt docs") || !strings.Contains(prompt, "prod docs") {
+		t.Fatalf("expected selected external docs in prompt, got %q", prompt)
+	}
+	if strings.Contains(prompt, "testing docs") || strings.Contains(prompt, "test helper docs") {
+		t.Fatalf("expected filtered external docs to stay out of prompt, got %q", prompt)
+	}
+	entry, ok := logger.find("debug", "enrichment block prompt context prepared")
+	if !ok {
+		t.Fatalf("expected prompt context log, got %#v", logger.entries)
+	}
+	if got := entry.fields["candidate_external_doc_stdlib_ids"]; got != 2 {
+		t.Fatalf("candidate_external_doc_stdlib_ids = %#v, want 2", got)
+	}
+	if got := entry.fields["selected_external_doc_stdlib_ids"]; got != 1 {
+		t.Fatalf("selected_external_doc_stdlib_ids = %#v, want 1", got)
+	}
+	if got := entry.fields["candidate_external_doc_third_party_ids"]; got != 2 {
+		t.Fatalf("candidate_external_doc_third_party_ids = %#v, want 2", got)
+	}
+	if got := entry.fields["selected_external_doc_third_party_ids"]; got != 1 {
+		t.Fatalf("selected_external_doc_third_party_ids = %#v, want 1", got)
+	}
+}
+
+// TestService_Run_BlockSelectedExternalContextChangeBreaksCopyForwardReuse verifies policy-only selected external context changes invalidate reuse.
+func TestService_Run_BlockSelectedExternalContextChangeBreaksCopyForwardReuse(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(2)
+	oldInput := core.EnrichmentInput{
+		ID:                      "block",
+		NodeType:                core.EnrichmentNodeBlock,
+		BlockKind:               core.BlockKindFunc,
+		Content:                 "func Run() {}",
+		Docstring:               "Run doc.",
+		ExternalDocs:            map[string]string{"github.com/acme/prod/Fn": "prod docs", "github.com/acme/testhelper/Helper": "test helper docs"},
+		DepsThirdParty:          []string{"github.com/acme/prod", "github.com/acme/testhelper"},
+		DepsThirdPartyVersions:  map[string]string{"github.com/acme/prod": "v1.2.3", "github.com/acme/testhelper": "v9.9.9"},
+		SummaryDepThirdPartyIDs: []string{"github.com/acme/prod", "github.com/acme/testhelper"},
+	}
+	oldExternalDocs := buildPromptExternalDocs(oldInput.ExternalDocs, dependencySetsFromIDs(nil, oldInput.SummaryDepThirdPartyIDs), true, true)
+	oldDigest, err := InputDigest(core.EnrichmentNodeBlock, core.BlockKindFunc, string(core.BlockKindFunc), oldInput.Content, oldInput.Docstring, nil, oldExternalDocs, blockVersionContext([]core.EnrichmentInput{oldInput}))
+	if err != nil {
+		t.Fatalf("old digest: %v", err)
+	}
+
+	currentInput := oldInput
+	currentInput.SummaryDepThirdPartyIDs = []string{"github.com/acme/prod"}
+	storage := &stubStorage{
+		blockInputs: map[string]core.EnrichmentInput{
+			"block": currentInput,
+		},
+		previousSnapshot: 1,
+		snapshots: map[string]core.EnrichmentSnapshot{
+			"block": {
+				ID:               "block",
+				Summary:          "stale summary",
+				SummaryEmbedding: []float32{1, 2},
+			},
+		},
+	}
+	ledger := &stubLedger{
+		latestByID: map[string]core.IngestTask{
+			"block": {
+				ArtifactRef:  ref,
+				TargetID:     "block",
+				VersionStart: 1,
+				InputDigest:  oldDigest,
+			},
+		},
+	}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  ref,
+		NodeDomain:   "code",
+		TargetID:     "block",
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskStructuralDone,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+	enricher := &recordingEnricher{}
+	service := newUnitServiceWithLogger(t, storage, ledger, &recordingLogger{})
+	service.summarizer = enricher
+	service.embedder = enricher
+
+	req := Request{
+		ArtifactRef:         ref,
+		RunID:               "run-1",
+		VersionStart:        versionStart,
+		SummaryProvider:     "openai",
+		SummaryInterface:    "unit",
+		SummaryVersion:      "v1",
+		SummaryModel:        "gpt-4o-mini-2024-07-18",
+		SummaryMaxTokens:    64,
+		SummaryTemperature:  0.2,
+		EmbeddingModel:      "text-embedding-3-small",
+		EmbeddingDimensions: 3,
+		Timeout:             5 * time.Second,
+	}
+
+	if _, err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+	if len(enricher.summaryRequests) != 1 {
+		t.Fatalf("expected one fresh summary request after selected external context changed, got %d", len(enricher.summaryRequests))
+	}
+	if len(storage.updates) == 0 {
+		t.Fatalf("expected enrichment updates to be written")
+	}
+	if got := storage.updates[0].Summary; got != "summary" {
+		t.Fatalf("expected fresh summary write, got %q", got)
+	}
+}
+
 // TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts verifies package/project summaries receive the intended higher-level context.
 func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
@@ -383,51 +567,72 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 	storage := &stubStorage{
 		blockInputs: map[string]core.EnrichmentInput{
 			"example.com/mod/pkg/Child": {
-				ID:                     "example.com/mod/pkg/Child",
-				NodeType:               core.EnrichmentNodeBlock,
-				BlockKind:              core.BlockKindFunc,
-				Content:                "func Child() {}",
-				Docstring:              "Child doc.",
-				GoVersion:              "go1.26.0",
-				DepsThirdPartyVersions: map[string]string{"github.com/acme/widget": "v1.2.3"},
+				ID:                      "example.com/mod/pkg/Child",
+				NodeType:                core.EnrichmentNodeBlock,
+				BlockKind:               core.BlockKindFunc,
+				Content:                 "func Child() {}",
+				Docstring:               "Child doc.",
+				GoVersion:               "go1.26.0",
+				SummaryDepThirdPartyIDs: []string{"github.com/acme/widget"},
+				DepsThirdPartyVersions:  map[string]string{"github.com/acme/widget": "v1.2.3"},
 			},
 			"example.com/mod/dep/Helper": {
-				ID:                     "example.com/mod/dep/Helper",
-				NodeType:               core.EnrichmentNodeBlock,
-				BlockKind:              core.BlockKindFunc,
-				Content:                "func Helper() {}",
-				Docstring:              "Helper doc.",
-				GoVersion:              "go1.26.0",
-				DepsThirdPartyVersions: map[string]string{"github.com/acme/widget": "v1.2.3"},
+				ID:                      "example.com/mod/dep/Helper",
+				NodeType:                core.EnrichmentNodeBlock,
+				BlockKind:               core.BlockKindFunc,
+				Content:                 "func Helper() {}",
+				Docstring:               "Helper doc.",
+				GoVersion:               "go1.26.0",
+				SummaryDepThirdPartyIDs: []string{"github.com/acme/widget"},
+				DepsThirdPartyVersions:  map[string]string{"github.com/acme/widget": "v1.2.3"},
 			},
 		},
 		packageInputs: map[string]core.EnrichmentInput{
 			"example.com/mod/pkg": {
-				ID:                  "example.com/mod/pkg",
-				NodeType:            core.EnrichmentNodePackage,
-				Docstring:           "Package pkg doc.",
-				GoVersion:           "go1.26.0",
-				ChildIDs:            []string{"example.com/mod/pkg/Child"},
-				DepsPackage:         []string{"example.com/mod/dep"},
-				DepsPackageVersions: map[string]string{"example.com/mod/dep": "v0.9.0"},
+				ID:                     "example.com/mod/pkg",
+				NodeType:               core.EnrichmentNodePackage,
+				Docstring:              "Package pkg doc.",
+				GoVersion:              "go1.26.0",
+				ChildIDs:               []string{"example.com/mod/pkg/Child"},
+				SummaryContextIDs:      []string{"example.com/mod/pkg/Child", "example.com/mod/dep"},
+				SummaryChildContextIDs: []string{"example.com/mod/pkg/Child"},
+				DepsPackage:            []string{"example.com/mod/dep"},
+				SummaryDepPackageIDs:   []string{"example.com/mod/dep"},
+				DepsPackageVersions:    map[string]string{"example.com/mod/dep": "v0.9.0"},
 			},
 			"example.com/mod/dep": {
-				ID:                  "example.com/mod/dep",
+				ID:                     "example.com/mod/dep",
+				NodeType:               core.EnrichmentNodePackage,
+				Docstring:              "Package dep doc.",
+				GoVersion:              "go1.26.0",
+				ChildIDs:               []string{"example.com/mod/dep/Helper"},
+				SummaryContextIDs:      []string{"example.com/mod/dep/Helper"},
+				SummaryChildContextIDs: []string{"example.com/mod/dep/Helper"},
+				DepsPackageVersions:    map[string]string{"example.com/mod/dep": "v0.9.0"},
+			},
+			"example.com/ext/pkg": {
+				ID:                  "example.com/ext/pkg",
 				NodeType:            core.EnrichmentNodePackage,
-				Docstring:           "Package dep doc.",
+				Docstring:           "External package doc.",
 				GoVersion:           "go1.26.0",
-				ChildIDs:            []string{"example.com/mod/dep/Helper"},
-				DepsPackageVersions: map[string]string{"example.com/mod/dep": "v0.9.0"},
+				DepsPackageVersions: map[string]string{"example.com/ext/pkg": "v1.1.0"},
 			},
 		},
 		projectInputs: map[string]core.EnrichmentInput{
 			"project:example.com/mod": {
-				ID:                  "project:example.com/mod",
-				NodeType:            core.EnrichmentNodeProject,
-				GoVersion:           "go1.26.0",
-				ChildIDs:            []string{"example.com/mod/pkg", "example.com/mod/dep"},
-				DepsPackageVersions: map[string]string{"example.com/mod/pkg": "v0.9.0", "example.com/mod/dep": "v0.9.0"},
+				ID:                     "project:example.com/mod",
+				NodeType:               core.EnrichmentNodeProject,
+				GoVersion:              "go1.26.0",
+				ChildIDs:               []string{"example.com/mod/pkg", "example.com/mod/dep"},
+				SummaryContextIDs:      []string{"example.com/ext/pkg", "example.com/mod/dep", "example.com/mod/pkg"},
+				SummaryChildContextIDs: []string{"example.com/mod/pkg", "example.com/mod/dep"},
+				DepsPackage:            []string{"example.com/ext/pkg"},
+				SummaryDepPackageIDs:   []string{"example.com/ext/pkg"},
+				DepsPackageVersions:    map[string]string{"example.com/ext/pkg": "v1.1.0", "example.com/mod/pkg": "v0.9.0", "example.com/mod/dep": "v0.9.0"},
 			},
+		},
+		snapshots: map[string]core.EnrichmentSnapshot{
+			"example.com/ext/pkg": {Summary: "summary"},
 		},
 		artifactMetadata: core.ArtifactMetadata{
 			ArtifactRef:          ref,
@@ -450,6 +655,7 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 		{ArtifactRef: ref, NodeDomain: "code", TargetID: "example.com/mod/dep/Helper", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
 		{ArtifactRef: ref, NodeDomain: "code", TargetID: "example.com/mod/pkg", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
 		{ArtifactRef: ref, NodeDomain: "code", TargetID: "example.com/mod/dep", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+		{ArtifactRef: ref, NodeDomain: "code", TargetID: "example.com/ext/pkg", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
 		{ArtifactRef: ref, NodeDomain: "code", TargetID: "project:example.com/mod", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
 	}); err != nil {
 		t.Fatalf("create tasks: %v", err)
@@ -489,13 +695,13 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 	var projectPrompt string
 	var blockPrompt string
 	for _, summaryReq := range enricher.summaryRequests {
-		if strings.Contains(summaryReq.Prompt, "ID: example.com/mod/pkg/Child") {
+		if strings.Contains(summaryReq.Prompt, "You are summarizing a Go func.\nID: example.com/mod/pkg/Child\n") {
 			blockPrompt = summaryReq.Prompt
 		}
-		if strings.Contains(summaryReq.Prompt, "ID: example.com/mod/pkg") {
+		if strings.Contains(summaryReq.Prompt, "You are summarizing a package.\nID: example.com/mod/pkg\n") {
 			packagePrompt = summaryReq.Prompt
 		}
-		if strings.Contains(summaryReq.Prompt, "ID: project:example.com/mod") {
+		if strings.Contains(summaryReq.Prompt, "You are summarizing a project.\nID: project:example.com/mod\n") {
 			projectPrompt = summaryReq.Prompt
 		}
 	}
@@ -515,7 +721,7 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 		"Focus:",
 		"Version context:",
 		"go_version: go1.26.0",
-		"package:example.com/mod/pkg: v0.9.0",
+		"package:example.com/ext/pkg: v1.1.0",
 		"Repo metadata:",
 		"artifact_ref: example.com/mod@main",
 		"latest_tag: v1.2.3",
@@ -526,6 +732,8 @@ func TestService_Run_UsesPackageDependenciesAndRepoDocsInPrompts(t *testing.T) {
 		"Architecture summary.",
 		"Child package summaries:",
 		"- example.com/mod/pkg: summary",
+		"Direct package dependency summaries:",
+		"- example.com/ext/pkg: summary",
 	}) {
 		t.Fatalf("project prompt missing repo/doc context:\n%s", projectPrompt)
 	}
@@ -682,6 +890,230 @@ func TestService_Run_LogsOutcomeSummary(t *testing.T) {
 	}
 	if got := entry.fields["embedding_model_reported"]; got != "text-embedding-3-small" {
 		t.Fatalf("embedding_model_reported = %#v", got)
+	}
+}
+
+// TestService_Run_PackageUsesPersistedSelectedContext verifies package prompts use persisted selected child and package context instead of the raw candidate set.
+func TestService_Run_PackageUsesPersistedSelectedContext(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(2)
+	input := core.EnrichmentInput{
+		ID:                     "example.com/mod/pkg",
+		NodeType:               core.EnrichmentNodePackage,
+		Docstring:              "Package docs.",
+		GoVersion:              "1.26.1",
+		ChildIDs:               []string{"example.com/mod/pkg/Public", "example.com/mod/pkg/privateHelper", "example.com/mod/pkg/TestOnly"},
+		DepsPackage:            []string{"example.com/dep/pkg", "example.com/mod/internal/support"},
+		SummaryContextIDs:      []string{"example.com/dep/pkg", "example.com/mod/pkg/Public"},
+		SummaryChildContextIDs: []string{"example.com/mod/pkg/Public"},
+		SummaryDepPackageIDs:   []string{"example.com/dep/pkg"},
+	}
+	oldContext := map[string]string{
+		"example.com/dep/pkg":               "dependency package summary",
+		"example.com/mod/pkg/TestOnly":      "test child summary",
+		"example.com/mod/pkg/privateHelper": "private child summary",
+	}
+	oldDigest, err := InputDigest(core.EnrichmentNodePackage, "", string(core.EnrichmentNodePackage), "", input.Docstring, oldContext, nil, containerVersionContext(input))
+	if err != nil {
+		t.Fatalf("old digest: %v", err)
+	}
+	storage := &stubStorage{
+		packageInputs: map[string]core.EnrichmentInput{
+			input.ID: input,
+		},
+		previousSnapshot: 1,
+		snapshots: map[string]core.EnrichmentSnapshot{
+			"example.com/mod/pkg/Public": {ID: "example.com/mod/pkg/Public", Summary: "public child summary"},
+			"example.com/dep/pkg":        {ID: "example.com/dep/pkg", Summary: "dependency package summary"},
+		},
+	}
+	ledger := &stubLedger{
+		latestByID: map[string]core.IngestTask{
+			input.ID: {
+				ArtifactRef:  ref,
+				TargetID:     input.ID,
+				VersionStart: 1,
+				Status:       core.IngestTaskEnriched,
+				InputDigest:  oldDigest,
+			},
+		},
+	}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  ref,
+		NodeDomain:   "code",
+		TargetID:     input.ID,
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskStructuralDone,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+	recorder := &recordingEnricher{}
+	logger := &recordingLogger{}
+	service := newUnitServiceWithLogger(t, storage, ledger, logger)
+	service.summarizer = recorder
+	service.embedder = recorder
+	req := Request{
+		ArtifactRef:         ref,
+		RunID:               "run-1",
+		VersionStart:        versionStart,
+		SummaryProvider:     "openai",
+		SummaryInterface:    "unit",
+		SummaryVersion:      "v1",
+		SummaryModel:        "gpt-4o-mini-2024-07-18",
+		SummaryMaxTokens:    64,
+		SummaryTemperature:  0.2,
+		EmbeddingModel:      "text-embedding-3-small",
+		EmbeddingDimensions: 3,
+		Timeout:             5 * time.Second,
+	}
+
+	if _, err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+	if len(recorder.summaryRequests) != 1 {
+		t.Fatalf("summary requests = %d, want 1 fresh summary after digest mismatch", len(recorder.summaryRequests))
+	}
+	prompt := recorder.summaryRequests[0].Prompt
+	if !strings.Contains(prompt, "public child summary") {
+		t.Fatalf("prompt missing selected child summary: %q", prompt)
+	}
+	if !strings.Contains(prompt, "dependency package summary") {
+		t.Fatalf("prompt missing selected package dependency summary: %q", prompt)
+	}
+	if strings.Contains(prompt, "private child summary") || strings.Contains(prompt, "test child summary") {
+		t.Fatalf("prompt included filtered package context: %q", prompt)
+	}
+	if len(storage.snapshotLookupSizes) != 2 || storage.snapshotLookupSizes[0] != 1 || storage.snapshotLookupSizes[1] != 1 {
+		t.Fatalf("snapshot lookup sizes = %v, want [1 1] for selected child+package context only", storage.snapshotLookupSizes)
+	}
+	entry, ok := logger.find("debug", "enrichment summary context selected")
+	if !ok {
+		t.Fatalf("expected selected-context debug log, got %#v", logger.entries)
+	}
+	if got := entry.fields["candidate_child_context_ids"]; got != 3 {
+		t.Fatalf("candidate_child_context_ids = %#v, want 3", got)
+	}
+	if got := entry.fields["candidate_dependency_context_ids"]; got != 2 {
+		t.Fatalf("candidate_dependency_context_ids = %#v, want 2", got)
+	}
+	if got := entry.fields["selected_child_context_ids"]; got != 1 {
+		t.Fatalf("selected_child_context_ids = %#v, want 1", got)
+	}
+	if got := entry.fields["selected_dependency_context_ids"]; got != 1 {
+		t.Fatalf("selected_dependency_context_ids = %#v, want 1", got)
+	}
+	if got := entry.fields["selected_summary_context_ids"]; got != 2 {
+		t.Fatalf("selected_summary_context_ids = %#v, want 2", got)
+	}
+	if len(storage.updates) != 1 {
+		t.Fatalf("updates = %d, want 1", len(storage.updates))
+	}
+	if got := storage.updates[0].SummaryContextIDs; len(got) != 2 || got[0] != "example.com/dep/pkg" || got[1] != "example.com/mod/pkg/Public" {
+		t.Fatalf("written summary_context_ids = %v, want selected merged context", got)
+	}
+}
+
+// TestService_Run_BlockUsesPersistedSelectedExternalDocs verifies block prompts use persisted selected stdlib and third-party context instead of raw dependency unions.
+func TestService_Run_BlockUsesPersistedSelectedExternalDocs(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(1)
+	storage := &stubStorage{
+		blockInputs: map[string]core.EnrichmentInput{
+			"example.com/mod/pkg/Run": {
+				ID:                      "example.com/mod/pkg/Run",
+				NodeType:                core.EnrichmentNodeBlock,
+				BlockKind:               core.BlockKindFunc,
+				Content:                 "func Run() { fmt.Println(\"ok\") }",
+				Docstring:               "Run executes the command.",
+				GoVersion:               "1.26.1",
+				ExternalDocs:            map[string]string{"fmt": "fmt docs", "testing": "testing docs", "github.com/acme/lib": "third-party docs", "github.com/acme/testkit": "testkit docs"},
+				DepsStdlib:              []string{"fmt", "testing"},
+				DepsThirdParty:          []string{"github.com/acme/lib", "github.com/acme/testkit"},
+				SummaryDepStdlibIDs:     []string{"fmt"},
+				SummaryDepThirdPartyIDs: []string{"github.com/acme/lib"},
+			},
+		},
+	}
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  ref,
+		NodeDomain:   "code",
+		TargetID:     "example.com/mod/pkg/Run",
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskStructuralDone,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+	recorder := &recordingEnricher{}
+	logger := &recordingLogger{}
+	service := newUnitServiceWithLogger(t, storage, ledger, logger)
+	service.summarizer = recorder
+	service.embedder = recorder
+	req := Request{
+		ArtifactRef:         ref,
+		RunID:               "run-1",
+		VersionStart:        versionStart,
+		SummaryProvider:     "openai",
+		SummaryInterface:    "unit",
+		SummaryVersion:      "v1",
+		SummaryModel:        "gpt-4o-mini-2024-07-18",
+		SummaryMaxTokens:    64,
+		SummaryTemperature:  0.2,
+		EmbeddingModel:      "text-embedding-3-small",
+		EmbeddingDimensions: 3,
+		Timeout:             5 * time.Second,
+	}
+
+	if _, err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+	if len(recorder.summaryRequests) != 1 {
+		t.Fatalf("summary requests = %d, want 1", len(recorder.summaryRequests))
+	}
+	prompt := recorder.summaryRequests[0].Prompt
+	if !strings.Contains(prompt, "fmt docs") || !strings.Contains(prompt, "third-party docs") {
+		t.Fatalf("prompt missing selected external docs: %q", prompt)
+	}
+	if strings.Contains(prompt, "testing docs") || strings.Contains(prompt, "testkit docs") {
+		t.Fatalf("prompt included filtered external docs: %q", prompt)
+	}
+	selectionEntry, ok := logger.find("debug", "enrichment summary context selected")
+	if !ok {
+		t.Fatalf("expected selected-context debug log, got %#v", logger.entries)
+	}
+	if got := selectionEntry.fields["candidate_external_doc_stdlib_ids"]; got != 2 {
+		t.Fatalf("candidate_external_doc_stdlib_ids = %#v, want 2", got)
+	}
+	if got := selectionEntry.fields["candidate_external_doc_third_party_ids"]; got != 2 {
+		t.Fatalf("candidate_external_doc_third_party_ids = %#v, want 2", got)
+	}
+	if got := selectionEntry.fields["selected_external_doc_stdlib_ids"]; got != 1 {
+		t.Fatalf("selected_external_doc_stdlib_ids = %#v, want 1", got)
+	}
+	if got := selectionEntry.fields["selected_external_doc_third_party_ids"]; got != 1 {
+		t.Fatalf("selected_external_doc_third_party_ids = %#v, want 1", got)
+	}
+	promptEntry, ok := logger.find("debug", "enrichment block prompt context prepared")
+	if !ok {
+		t.Fatalf("expected block prompt context log, got %#v", logger.entries)
+	}
+	if got := promptEntry.fields["loaded_external_doc_stdlib_ids"]; got != 1 {
+		t.Fatalf("loaded_external_doc_stdlib_ids = %#v, want 1", got)
+	}
+	if got := promptEntry.fields["loaded_external_doc_third_party_ids"]; got != 1 {
+		t.Fatalf("loaded_external_doc_third_party_ids = %#v, want 1", got)
 	}
 }
 
@@ -1039,19 +1471,20 @@ func TestService_Run_ProjectPromptIncludesRepoContext(t *testing.T) {
 	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	versionStart := int64(2)
 	storage := &stubStorage{
-		packageInputs: map[string]core.EnrichmentInput{
-			"pkg": {
-				ID:        "pkg",
-				NodeType:  core.EnrichmentNodePackage,
-				Docstring: "Package doc.",
-			},
-		},
 		projectInputs: map[string]core.EnrichmentInput{
 			"project:example.com/mod": {
-				ID:        "project:example.com/mod",
-				NodeType:  core.EnrichmentNodeProject,
-				Docstring: "",
-				ChildIDs:  []string{"pkg"},
+				ID:                     "project:example.com/mod",
+				NodeType:               core.EnrichmentNodeProject,
+				Docstring:              "",
+				ChildIDs:               []string{"pkg"},
+				SummaryContextIDs:      []string{"pkg"},
+				SummaryChildContextIDs: []string{"pkg"},
+			},
+		},
+		snapshots: map[string]core.EnrichmentSnapshot{
+			"pkg": {
+				ID:      "pkg",
+				Summary: "summary",
 			},
 		},
 		artifactMetadata: core.ArtifactMetadata{
@@ -1068,28 +1501,16 @@ func TestService_Run_ProjectPromptIncludesRepoContext(t *testing.T) {
 	}
 	ledger := &stubLedger{}
 	now := time.Now().UTC()
-	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{
-		{
-			ArtifactRef:  ref,
-			NodeDomain:   "code",
-			TargetID:     "pkg",
-			VersionStart: versionStart,
-			RunID:        "run-1",
-			Status:       core.IngestTaskStructuralDone,
-			CreatedAt:    now,
-			UpdatedAt:    now,
-		},
-		{
-			ArtifactRef:  ref,
-			NodeDomain:   "code",
-			TargetID:     "project:example.com/mod",
-			VersionStart: versionStart,
-			RunID:        "run-1",
-			Status:       core.IngestTaskStructuralDone,
-			CreatedAt:    now,
-			UpdatedAt:    now,
-		},
-	}); err != nil {
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  ref,
+		NodeDomain:   "code",
+		TargetID:     "project:example.com/mod",
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskStructuralDone,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
 		t.Fatalf("create tasks: %v", err)
 	}
 
@@ -1145,43 +1566,34 @@ func TestService_Run_PackagePromptIncludesDependencySummaries(t *testing.T) {
 	versionStart := int64(3)
 	storage := &stubStorage{
 		packageInputs: map[string]core.EnrichmentInput{
-			"pkg/dep": {
-				ID:        "pkg/dep",
-				NodeType:  core.EnrichmentNodePackage,
-				Docstring: "Dependency package doc.",
-			},
 			"pkg/main": {
-				ID:          "pkg/main",
-				NodeType:    core.EnrichmentNodePackage,
-				Docstring:   "Main package doc.",
-				DepsPackage: []string{"pkg/dep"},
+				ID:                   "pkg/main",
+				NodeType:             core.EnrichmentNodePackage,
+				Docstring:            "Main package doc.",
+				SummaryContextIDs:    []string{"pkg/dep"},
+				DepsPackage:          []string{"pkg/dep"},
+				SummaryDepPackageIDs: []string{"pkg/dep"},
+			},
+		},
+		snapshots: map[string]core.EnrichmentSnapshot{
+			"pkg/dep": {
+				ID:      "pkg/dep",
+				Summary: "summary",
 			},
 		},
 	}
 	ledger := &stubLedger{}
 	now := time.Now().UTC()
-	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{
-		{
-			ArtifactRef:  ref,
-			NodeDomain:   "code",
-			TargetID:     "pkg/dep",
-			VersionStart: versionStart,
-			RunID:        "run-1",
-			Status:       core.IngestTaskStructuralDone,
-			CreatedAt:    now,
-			UpdatedAt:    now,
-		},
-		{
-			ArtifactRef:  ref,
-			NodeDomain:   "code",
-			TargetID:     "pkg/main",
-			VersionStart: versionStart,
-			RunID:        "run-1",
-			Status:       core.IngestTaskStructuralDone,
-			CreatedAt:    now,
-			UpdatedAt:    now,
-		},
-	}); err != nil {
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  ref,
+		NodeDomain:   "code",
+		TargetID:     "pkg/main",
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskStructuralDone,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
 		t.Fatalf("create tasks: %v", err)
 	}
 

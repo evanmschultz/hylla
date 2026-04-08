@@ -286,26 +286,30 @@ func (s *Service) validateSummaryDependencies() error {
 
 // workItem groups tasks and dependencies for enrichment scheduling.
 type workItem struct {
-	ID                   string                  // ID is the scheduler identifier.
-	NodeType             core.EnrichmentNodeType // NodeType distinguishes block/package/project.
-	BlockKind            core.BlockKind          // BlockKind is the block kind for block groups.
-	BlockIDs             []string                // BlockIDs are members of an SCC group.
-	Inputs               []core.EnrichmentInput  // Inputs provide structural data.
-	ChildContextIDs      []string                // ChildContextIDs capture direct contains edges used as summary context.
-	DependencyContextIDs []string                // DependencyContextIDs capture same-level dependency summaries used as summary context.
-	RepoMetadata         *core.ArtifactMetadata  // RepoMetadata carries repo-level summary context for project work items.
-	Deps                 []string                // Deps lists prerequisite work IDs.
+	ID                            string                  // ID is the scheduler identifier.
+	NodeType                      core.EnrichmentNodeType // NodeType distinguishes block/package/project.
+	BlockKind                     core.BlockKind          // BlockKind is the block kind for block groups.
+	BlockIDs                      []string                // BlockIDs are members of an SCC group.
+	Inputs                        []core.EnrichmentInput  // Inputs provide structural data.
+	SummaryContextIDs             []string                // SummaryContextIDs is the canonical persisted merged internal summary-context selection.
+	ChildContextIDs               []string                // ChildContextIDs captures selected internal child context used by prompts.
+	DependencyContextIDs          []string                // DependencyContextIDs captures selected internal dependency context used by prompts.
+	StdlibContextIDs              []string                // StdlibContextIDs captures selected stdlib external-doc context used by block prompts.
+	ThirdPartyContextIDs          []string                // ThirdPartyContextIDs captures selected third-party external-doc context used by block prompts.
+	CandidateChildContextIDs      []string                // CandidateChildContextIDs records raw structural child candidates before persisted selection is applied.
+	CandidateDependencyContextIDs []string                // CandidateDependencyContextIDs records raw structural dependency candidates before persisted selection is applied.
+	CandidateStdlibContextIDs     []string                // CandidateStdlibContextIDs records raw stdlib dependency candidates before persisted selection is applied.
+	CandidateThirdPartyContextIDs []string                // CandidateThirdPartyContextIDs records raw third-party dependency candidates before persisted selection is applied.
+	RepoMetadata                  *core.ArtifactMetadata  // RepoMetadata carries repo-level summary context for project work items.
+	Deps                          []string                // Deps lists prerequisite work IDs.
 }
 
-// summaryContextIDs returns the combined child and dependency context identifiers for one work item.
+// summaryContextIDs returns the canonical selected summary-context identifiers for one work item.
 func (w *workItem) summaryContextIDs() []string {
 	if w == nil {
 		return nil
 	}
-	merged := make([]string, 0, len(w.ChildContextIDs)+len(w.DependencyContextIDs))
-	merged = append(merged, w.ChildContextIDs...)
-	merged = append(merged, w.DependencyContextIDs...)
-	return uniqueSorted(merged)
+	return uniqueSorted(w.SummaryContextIDs)
 }
 
 // budgetState tracks summary and embedding budgets for a single run.
@@ -514,16 +518,20 @@ func (s *Service) logLLMCall(req Request, operation core.LLMOperation, telemetry
 
 // newContainerWorkItem builds a work item for a package or project.
 func newContainerWorkItem(id string, nodeType core.EnrichmentNodeType, input core.EnrichmentInput) *workItem {
-	dependencyIDs := []string(nil)
-	if nodeType == core.EnrichmentNodePackage && len(input.DepsPackage) > 0 {
-		dependencyIDs = append(dependencyIDs, input.DepsPackage...)
-	}
+	rawChildContextIDs := uniqueSorted(input.ChildIDs)
+	rawDependencyContextIDs := uniqueSorted(input.DepsPackage)
+	summaryContextIDs := uniqueSorted(input.SummaryContextIDs)
+	selectedChildContextIDs := uniqueSorted(input.SummaryChildContextIDs)
+	selectedDependencyContextIDs := uniqueSorted(input.SummaryDepPackageIDs)
 	return &workItem{
-		ID:                   id,
-		NodeType:             nodeType,
-		Inputs:               []core.EnrichmentInput{input},
-		ChildContextIDs:      append([]string(nil), input.ChildIDs...),
-		DependencyContextIDs: dependencyIDs,
+		ID:                            id,
+		NodeType:                      nodeType,
+		Inputs:                        []core.EnrichmentInput{input},
+		SummaryContextIDs:             summaryContextIDs,
+		ChildContextIDs:               selectedChildContextIDs,
+		DependencyContextIDs:          selectedDependencyContextIDs,
+		CandidateChildContextIDs:      rawChildContextIDs,
+		CandidateDependencyContextIDs: rawDependencyContextIDs,
 	}
 }
 
@@ -562,12 +570,44 @@ func buildBlockGroups(inputs map[string]core.EnrichmentInput, taskIDs map[string
 		})
 		sort.Strings(group.BlockIDs)
 		group.BlockKind = resolveGroupBlockKind(group.Inputs)
-		children, deps := buildGroupContextSets(group.Inputs, blockToWork, taskIDs, group.ID, parentByID, depGraph, ancestorCache)
-		group.ChildContextIDs = children
-		group.DependencyContextIDs = deps
+		candidateChildren, candidateDeps := buildGroupContextSets(group.Inputs, blockToWork, taskIDs, group.ID, parentByID, depGraph, ancestorCache)
+		group.SummaryContextIDs = selectedSummaryContextIDs(group.Inputs)
+		group.ChildContextIDs = collectSelectedContextIDs(group.Inputs, func(input core.EnrichmentInput) []string {
+			return input.SummaryChildContextIDs
+		})
+		group.DependencyContextIDs = collectSelectedContextIDs(group.Inputs, func(input core.EnrichmentInput) []string {
+			return input.SummaryDepProjectIDs
+		})
+		group.StdlibContextIDs = collectSelectedContextIDs(group.Inputs, func(input core.EnrichmentInput) []string {
+			return input.SummaryDepStdlibIDs
+		})
+		group.ThirdPartyContextIDs = collectSelectedContextIDs(group.Inputs, func(input core.EnrichmentInput) []string {
+			return input.SummaryDepThirdPartyIDs
+		})
+		candidateExternalDeps := collectDependencySets(group.Inputs)
+		group.CandidateChildContextIDs = candidateChildren
+		group.CandidateDependencyContextIDs = candidateDeps
+		group.CandidateStdlibContextIDs = mapKeysSorted(candidateExternalDeps.Stdlib)
+		group.CandidateThirdPartyContextIDs = mapKeysSorted(candidateExternalDeps.ThirdParty)
 		list = append(list, group)
 	}
 	return list, blockToWork
+}
+
+// selectedSummaryContextIDs returns the stable persisted internal summary-context IDs from one input group.
+func selectedSummaryContextIDs(inputs []core.EnrichmentInput) []string {
+	return collectSelectedContextIDs(inputs, func(input core.EnrichmentInput) []string {
+		return input.SummaryContextIDs
+	})
+}
+
+// collectSelectedContextIDs returns one stable merged split-context selection from grouped enrichment inputs.
+func collectSelectedContextIDs(inputs []core.EnrichmentInput, selector func(core.EnrichmentInput) []string) []string {
+	selected := make([]string, 0)
+	for _, input := range inputs {
+		selected = append(selected, selector(input)...)
+	}
+	return uniqueSorted(selected)
 }
 
 // assignBlockDependencies populates prerequisites for a block work item.
@@ -593,20 +633,17 @@ func assignPackageDependencies(item *workItem, blockWorkByID map[string]string, 
 		return
 	}
 	deps := make(map[string]struct{})
-	for _, child := range item.ChildContextIDs {
-		if _, ok := blockTaskIDs[child]; !ok {
+	for _, contextID := range item.summaryContextIDs() {
+		if _, ok := blockTaskIDs[contextID]; ok {
+			if workID := blockWorkByID[contextID]; workID != "" && workID != item.ID {
+				deps[workID] = struct{}{}
+			}
 			continue
 		}
-		if workID := blockWorkByID[child]; workID != "" && workID != item.ID {
-			deps[workID] = struct{}{}
-		}
-	}
-	for _, depID := range item.DependencyContextIDs {
-		if _, ok := packageTaskIDs[depID]; !ok {
-			continue
-		}
-		if workID := packageWorkByID[depID]; workID != "" && workID != item.ID {
-			deps[workID] = struct{}{}
+		if _, ok := packageTaskIDs[contextID]; ok {
+			if workID := packageWorkByID[contextID]; workID != "" && workID != item.ID {
+				deps[workID] = struct{}{}
+			}
 		}
 	}
 	item.Deps = mapKeysSorted(deps)
@@ -618,11 +655,11 @@ func assignProjectDependencies(item *workItem, packageWorkByID map[string]string
 		return
 	}
 	deps := make(map[string]struct{})
-	for _, child := range item.ChildContextIDs {
-		if _, ok := packageTaskIDs[child]; !ok {
+	for _, contextID := range item.summaryContextIDs() {
+		if _, ok := packageTaskIDs[contextID]; !ok {
 			continue
 		}
-		if workID := packageWorkByID[child]; workID != "" && workID != item.ID {
+		if workID := packageWorkByID[contextID]; workID != "" && workID != item.ID {
 			deps[workID] = struct{}{}
 		}
 	}
@@ -657,6 +694,12 @@ func (s *Service) loadExternalSummaries(ctx context.Context, repoRef core.Artifa
 			}
 		case core.EnrichmentNodeProject:
 			for _, id := range item.ChildContextIDs {
+				if _, ok := packageTaskIDs[id]; ok {
+					continue
+				}
+				packageIDs[id] = struct{}{}
+			}
+			for _, id := range item.DependencyContextIDs {
 				if _, ok := packageTaskIDs[id]; ok {
 					continue
 				}
@@ -789,6 +832,7 @@ func (s *Service) processItem(ctx context.Context, req Request, item *workItem, 
 	context := buildContextMap(summaryContextIDs, completed, external)
 	childContext := buildContextMap(item.ChildContextIDs, completed, external)
 	dependencyContext := buildContextMap(item.DependencyContextIDs, completed, external)
+	s.logContextSelection(req, item, completed, external, context)
 	switch item.NodeType {
 	case core.EnrichmentNodeBlock:
 		return s.processBlockGroup(ctx, req, item, tasks, context, summaryContextIDs, progress, previousSnapshot, budget)
@@ -803,12 +847,29 @@ func (s *Service) processItem(ctx context.Context, req Request, item *workItem, 
 func (s *Service) processBlockGroup(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, context map[string]string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
 	content, externalDocstrings := groupContentAndDocs(item.Inputs)
 	docstring := groupDocstrings(item.Inputs)
-	deps := collectDependencySets(item.Inputs)
-	promptResult, err := s.buildBlockPromptWithBudget(ctx, req, item, content, docstring, context, externalDocstrings, deps)
+	selectedDeps := dependencySetsFromIDs(item.StdlibContextIDs, item.ThirdPartyContextIDs)
+	promptResult, err := s.buildBlockPromptWithBudget(ctx, req, item, content, docstring, context, externalDocstrings, selectedDeps)
 	if err != nil {
 		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
 		return nil, "", err
 	}
+	s.logger.Debug(
+		"enrichment block prompt context prepared",
+		"artifact_ref", req.ArtifactRef.String(),
+		"run_id", req.RunID,
+		"work_id", item.ID,
+		"block_kind", item.BlockKind,
+		"selected_summary_context_ids", len(summaryContextIDs),
+		"digest_context_ids", len(context),
+		"version_context_ids", len(blockVersionContext(item.Inputs)),
+		"candidate_external_doc_stdlib_ids", len(item.CandidateStdlibContextIDs),
+		"candidate_external_doc_third_party_ids", len(item.CandidateThirdPartyContextIDs),
+		"selected_external_doc_stdlib_ids", len(item.StdlibContextIDs),
+		"selected_external_doc_third_party_ids", len(item.ThirdPartyContextIDs),
+		"loaded_external_doc_stdlib_ids", countPromptContextMatches(promptResult.ExternalDocs, selectedDeps.Stdlib),
+		"loaded_external_doc_third_party_ids", countPromptContextMatches(promptResult.ExternalDocs, selectedDeps.ThirdParty),
+		"loaded_external_doc_ids", len(promptResult.ExternalDocs),
+	)
 	templateName := string(item.BlockKind)
 	digest, err := InputDigest(core.EnrichmentNodeBlock, item.BlockKind, templateName, content, docstring, context, promptResult.ExternalDocs, blockVersionContext(item.Inputs))
 	if err != nil {
@@ -878,6 +939,20 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 	}
 	input := item.Inputs[0]
 	projectDocs := projectPromptDocs(item.RepoMetadata)
+	s.logger.Debug(
+		"enrichment container prompt context prepared",
+		"artifact_ref", req.ArtifactRef.String(),
+		"run_id", req.RunID,
+		"work_id", item.ID,
+		"node_type", item.NodeType,
+		"node_id", input.ID,
+		"selected_summary_context_ids", len(summaryContextIDs),
+		"selected_child_context_ids", len(childContext),
+		"selected_dependency_context_ids", len(dependencyContext),
+		"digest_context_ids", len(context),
+		"version_context_ids", len(containerVersionContext(input)),
+		"loaded_external_doc_ids", len(projectDocs),
+	)
 	templateName := string(item.NodeType)
 	digest, err := InputDigest(item.NodeType, "", templateName, "", input.Docstring, context, projectDocs, containerVersionContext(input))
 	if err != nil {
@@ -1756,6 +1831,45 @@ func (s *Service) markGroupFailed(ctx context.Context, blockIDs []string, tasks 
 	return nil
 }
 
+// logContextSelection records candidate-vs-selected summary-context counts before prompt assembly.
+func (s *Service) logContextSelection(req Request, item *workItem, completed, external, context map[string]string) {
+	if s == nil || item == nil {
+		return
+	}
+	completedCount, externalCount, missingCount := loadedContextCounts(item.summaryContextIDs(), completed, external)
+	selectedOther := len(item.summaryContextIDs()) - len(item.ChildContextIDs) - len(item.DependencyContextIDs)
+	if selectedOther < 0 {
+		selectedOther = 0
+	}
+	fields := []any{
+		"artifact_ref", req.ArtifactRef.String(),
+		"run_id", req.RunID,
+		"work_id", item.ID,
+		"node_type", item.NodeType,
+		"candidate_child_context_ids", len(item.CandidateChildContextIDs),
+		"candidate_dependency_context_ids", len(item.CandidateDependencyContextIDs),
+		"candidate_context_ids", len(item.CandidateChildContextIDs) + len(item.CandidateDependencyContextIDs),
+		"selected_summary_context_ids", len(item.summaryContextIDs()),
+		"selected_child_context_ids", len(item.ChildContextIDs),
+		"selected_dependency_context_ids", len(item.DependencyContextIDs),
+		"candidate_external_doc_stdlib_ids", len(item.CandidateStdlibContextIDs),
+		"candidate_external_doc_third_party_ids", len(item.CandidateThirdPartyContextIDs),
+		"selected_external_doc_stdlib_ids", len(item.StdlibContextIDs),
+		"selected_external_doc_third_party_ids", len(item.ThirdPartyContextIDs),
+		"selected_other_context_ids", selectedOther,
+		"digest_context_ids", len(context),
+		"loaded_completed_context_ids", completedCount,
+		"loaded_external_context_ids", externalCount,
+		"missing_context_ids", missingCount,
+	}
+	if item.NodeType == core.EnrichmentNodeBlock {
+		fields = append(fields, "block_kind", item.BlockKind, "block_ids", strings.Join(item.BlockIDs, ","))
+	} else if len(item.Inputs) > 0 {
+		fields = append(fields, "node_id", item.Inputs[0].ID)
+	}
+	s.logger.Debug("enrichment summary context selected", fields...)
+}
+
 // buildContextMap builds a map of context IDs to summary strings.
 func buildContextMap(contextIDs []string, completed, external map[string]string) map[string]string {
 	context := make(map[string]string)
@@ -1773,6 +1887,62 @@ func buildContextMap(contextIDs []string, completed, external map[string]string)
 	return context
 }
 
+// loadedContextCounts reports how many selected context IDs resolve from completed summaries, external summaries, or remain missing.
+func loadedContextCounts(contextIDs []string, completed, external map[string]string) (int, int, int) {
+	completedCount := 0
+	externalCount := 0
+	missingCount := 0
+	for _, id := range uniqueSorted(contextIDs) {
+		if _, ok := completed[id]; ok {
+			completedCount++
+			continue
+		}
+		if _, ok := external[id]; ok {
+			externalCount++
+			continue
+		}
+		missingCount++
+	}
+	return completedCount, externalCount, missingCount
+}
+
+// dependencySetsFromIDs converts selected stdlib and third-party dependency IDs into prompt dependency sets.
+func dependencySetsFromIDs(stdlibIDs, thirdPartyIDs []string) dependencySets {
+	sets := dependencySets{
+		Stdlib:     make(map[string]struct{}, len(stdlibIDs)),
+		ThirdParty: make(map[string]struct{}, len(thirdPartyIDs)),
+	}
+	for _, id := range stdlibIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		sets.Stdlib[id] = struct{}{}
+	}
+	for _, id := range thirdPartyIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		sets.ThirdParty[id] = struct{}{}
+	}
+	return sets
+}
+
+// countPromptContextMatches reports how many prompt context entries belong to one dependency-set family.
+func countPromptContextMatches(values map[string]string, deps map[string]struct{}) int {
+	if len(values) == 0 || len(deps) == 0 {
+		return 0
+	}
+	count := 0
+	for key := range values {
+		if docKeyMatchesDependency(key, deps) {
+			count++
+		}
+	}
+	return count
+}
+
 // blockVersionContext collects stable version-sensitive prompt inputs for one block work item.
 func blockVersionContext(inputs []core.EnrichmentInput) map[string]string {
 	if len(inputs) == 0 {
@@ -1781,7 +1951,18 @@ func blockVersionContext(inputs []core.EnrichmentInput) map[string]string {
 	values := make(map[string]string)
 	for _, input := range inputs {
 		setVersionContextValue(values, "go_version", input.GoVersion)
+		selectedThirdParty := make(map[string]struct{}, len(input.SummaryDepThirdPartyIDs))
+		for _, dep := range input.SummaryDepThirdPartyIDs {
+			dep = strings.TrimSpace(dep)
+			if dep == "" {
+				continue
+			}
+			selectedThirdParty[dep] = struct{}{}
+		}
 		for dep, version := range input.DepsThirdPartyVersions {
+			if _, ok := selectedThirdParty[strings.TrimSpace(dep)]; !ok {
+				continue
+			}
 			setVersionContextValue(values, "third_party:"+strings.TrimSpace(dep), version)
 		}
 	}
@@ -1795,7 +1976,18 @@ func blockVersionContext(inputs []core.EnrichmentInput) map[string]string {
 func containerVersionContext(input core.EnrichmentInput) map[string]string {
 	values := make(map[string]string)
 	setVersionContextValue(values, "go_version", input.GoVersion)
+	selectedPackages := make(map[string]struct{}, len(input.SummaryDepPackageIDs))
+	for _, dep := range input.SummaryDepPackageIDs {
+		dep = strings.TrimSpace(dep)
+		if dep == "" {
+			continue
+		}
+		selectedPackages[dep] = struct{}{}
+	}
 	for dep, version := range input.DepsPackageVersions {
+		if _, ok := selectedPackages[strings.TrimSpace(dep)]; !ok {
+			continue
+		}
 		setVersionContextValue(values, "package:"+strings.TrimSpace(dep), version)
 	}
 	if len(values) == 0 {
@@ -1945,7 +2137,7 @@ func groupDocstrings(inputs []core.EnrichmentInput) string {
 // buildContainerPrompt renders a package or project prompt.
 func buildContainerPrompt(nodeType core.EnrichmentNodeType, id string, docstring string, schemaText string, versionContext map[string]string, childContext map[string]string, dependencyContext map[string]string, metadata *core.ArtifactMetadata) string {
 	if nodeType == core.EnrichmentNodeProject {
-		return buildProjectPrompt(id, docstring, schemaText, versionContext, childContext, metadata)
+		return buildProjectPrompt(id, docstring, schemaText, versionContext, childContext, dependencyContext, metadata)
 	}
 	return buildPackagePrompt(id, docstring, schemaText, versionContext, childContext, dependencyContext)
 }
@@ -1971,12 +2163,12 @@ func buildPackagePrompt(id string, docstring string, schemaText string, versionC
 	return strings.TrimSpace(builder.String())
 }
 
-// buildProjectPrompt renders a project summary prompt using repo-level context plus child package summaries.
-func buildProjectPrompt(id string, docstring string, schemaText string, versionContext map[string]string, childContext map[string]string, metadata *core.ArtifactMetadata) string {
+// buildProjectPrompt renders a project summary prompt using repo-level context plus selected package summaries.
+func buildProjectPrompt(id string, docstring string, schemaText string, versionContext map[string]string, childContext map[string]string, dependencyContext map[string]string, metadata *core.ArtifactMetadata) string {
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "You are summarizing a %s.\n", core.EnrichmentNodeProject)
 	fmt.Fprintf(&builder, "ID: %s\n\n", id)
-	fmt.Fprintf(&builder, "Focus:\n- Explain what this project does, why it exists, and how it fits into the repository.\n- Treat the project docstring, version context, repo metadata, repo docs, and child package summaries as supporting context only.\n- Prefer repository docs and child package summaries when they disagree with the docstring.\n\n")
+	fmt.Fprintf(&builder, "Focus:\n- Explain what this project does, why it exists, and how it fits into the repository.\n- Treat the project docstring, version context, repo metadata, repo docs, child package summaries, and direct package dependency summaries as supporting context only.\n- Prefer repository docs and package summaries when they disagree with the docstring.\n\n")
 	fmt.Fprintf(&builder, "Project docstring (supporting context only):\n")
 	if strings.TrimSpace(docstring) == "" {
 		fmt.Fprintf(&builder, "(none)\n\n")
@@ -1991,6 +2183,8 @@ func buildProjectPrompt(id string, docstring string, schemaText string, versionC
 	writeProjectDocContext(&builder, metadata)
 	fmt.Fprintf(&builder, "\n")
 	writePromptContextSection(&builder, "Child package summaries", childContext)
+	fmt.Fprintf(&builder, "\n")
+	writePromptContextSection(&builder, "Direct package dependency summaries", dependencyContext)
 	appendSummaryFormat(&builder, schemaText)
 	return strings.TrimSpace(builder.String())
 }

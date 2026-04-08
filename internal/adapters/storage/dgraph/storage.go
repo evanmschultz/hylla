@@ -354,6 +354,12 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeCommitMembership(builder, subject, project.LatestCommit, project.CommitMembership)
 		writeString(builder, subject, "run_id", project.RunID)
 		writeStrings(builder, subject, "contains_ids", mergedStringSlices(project.ContainsIDs, containsIDsByParent[project.ID]))
+		writeStrings(builder, subject, "summary_context_ids", project.SummaryContextIDs)
+		writeStrings(builder, subject, "summary_child_context_ids", project.SummaryChildContextIDs)
+		writeStrings(builder, subject, "summary_dep_project_ids", project.SummaryDepProjectIDs)
+		writeStrings(builder, subject, "summary_dep_package_ids", project.SummaryDepPackageIDs)
+		writeStrings(builder, subject, "summary_dep_stdlib_ids", project.SummaryDepStdlibIDs)
+		writeStrings(builder, subject, "summary_dep_third_party_ids", project.SummaryDepThirdPartyIDs)
 		writeString(builder, subject, "tail_symbol", firstNonEmpty(project.TailSymbol, core.TailSymbolForID(project.ID)))
 		writeString(builder, subject, "go_version", project.GoVersion)
 		writeString(builder, subject, "docstring", project.Docstring)
@@ -400,6 +406,12 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "tail_symbol", firstNonEmpty(pkg.TailSymbol, core.TailSymbolForID(pkg.ID)))
 		writeString(builder, subject, "go_version", pkg.GoVersion)
 		writeStrings(builder, subject, "contains_ids", mergedStringSlices(pkg.ContainsIDs, containsIDsByParent[pkg.ID]))
+		writeStrings(builder, subject, "summary_context_ids", pkg.SummaryContextIDs)
+		writeStrings(builder, subject, "summary_child_context_ids", pkg.SummaryChildContextIDs)
+		writeStrings(builder, subject, "summary_dep_project_ids", pkg.SummaryDepProjectIDs)
+		writeStrings(builder, subject, "summary_dep_package_ids", pkg.SummaryDepPackageIDs)
+		writeStrings(builder, subject, "summary_dep_stdlib_ids", pkg.SummaryDepStdlibIDs)
+		writeStrings(builder, subject, "summary_dep_third_party_ids", pkg.SummaryDepThirdPartyIDs)
 		writeStrings(builder, subject, "deps_package", mergedStringSlices(pkg.DepsPackage, packageDepsBySource[pkg.ID]))
 		if err := writeJSON(builder, subject, "deps_package_versions", mergedStringMaps(pkg.DepsPackageVersions, packageDepVersionsBySource[pkg.ID])); err != nil {
 			return err
@@ -446,6 +458,12 @@ func (s *Storage) WriteStructural(ctx context.Context, batch core.StructuralBatc
 		writeString(builder, subject, "file_path", block.FilePath)
 		writeString(builder, subject, "receiver_type_id", block.ReceiverTypeID)
 		writeStrings(builder, subject, "contains_ids", mergedStringSlices(block.ContainsIDs, containsIDsByParent[block.ID]))
+		writeStrings(builder, subject, "summary_context_ids", block.SummaryContextIDs)
+		writeStrings(builder, subject, "summary_child_context_ids", block.SummaryChildContextIDs)
+		writeStrings(builder, subject, "summary_dep_project_ids", block.SummaryDepProjectIDs)
+		writeStrings(builder, subject, "summary_dep_package_ids", block.SummaryDepPackageIDs)
+		writeStrings(builder, subject, "summary_dep_stdlib_ids", block.SummaryDepStdlibIDs)
+		writeStrings(builder, subject, "summary_dep_third_party_ids", block.SummaryDepThirdPartyIDs)
 		writeStrings(builder, subject, "depends_on_ids", mergedStringSlices(block.DependsOnIDs, blockDepsBySource[block.ID]))
 		writeString(builder, subject, "defines_value_of_id", firstNonEmpty(block.DefinesValueOfID, definesValueBySource[block.ID]))
 		writeString(builder, subject, "content", block.Content)
@@ -723,6 +741,12 @@ func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef 
 				docstring
 				commit_membership
 				contains_ids
+				summary_context_ids
+				summary_child_context_ids
+				summary_dep_project_ids
+				summary_dep_package_ids
+				summary_dep_stdlib_ids
+				summary_dep_third_party_ids
 				code.contains { id }
 			}
 		}`, artifactRefValue(repoRef), queryFilter)
@@ -732,13 +756,19 @@ func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef 
 		}
 		var result struct {
 			Q []struct {
-				ID               string      `json:"id"`
-				TailSymbol       string      `json:"tail_symbol"`
-				GoVersion        string      `json:"go_version"`
-				Docstring        string      `json:"docstring"`
-				CommitMembership []string    `json:"commit_membership"`
-				ContainsIDs      []string    `json:"contains_ids"`
-				Contains         []edgeIDRef `json:"code.contains"`
+				ID                      string      `json:"id"`
+				TailSymbol              string      `json:"tail_symbol"`
+				GoVersion               string      `json:"go_version"`
+				Docstring               string      `json:"docstring"`
+				CommitMembership        []string    `json:"commit_membership"`
+				ContainsIDs             []string    `json:"contains_ids"`
+				SummaryContextIDs       []string    `json:"summary_context_ids"`
+				SummaryChildContextIDs  []string    `json:"summary_child_context_ids"`
+				SummaryDepProjectIDs    []string    `json:"summary_dep_project_ids"`
+				SummaryDepPackageIDs    []string    `json:"summary_dep_package_ids"`
+				SummaryDepStdlibIDs     []string    `json:"summary_dep_stdlib_ids"`
+				SummaryDepThirdPartyIDs []string    `json:"summary_dep_third_party_ids"`
+				Contains                []edgeIDRef `json:"code.contains"`
 			} `json:"q"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
@@ -746,12 +776,18 @@ func (s *Storage) loadOpenProjects(ctx context.Context, client *Client, repoRef 
 		}
 		for _, project := range result.Q {
 			projects = append(projects, core.Project{
-				ID:               project.ID,
-				TailSymbol:       firstNonEmpty(project.TailSymbol, core.TailSymbolForID(project.ID)),
-				GoVersion:        project.GoVersion,
-				Docstring:        project.Docstring,
-				CommitMembership: project.CommitMembership,
-				ContainsIDs:      preferredLogicalIDs(project.ContainsIDs, edgeRefIDs(project.Contains)),
+				ID:                      project.ID,
+				TailSymbol:              firstNonEmpty(project.TailSymbol, core.TailSymbolForID(project.ID)),
+				GoVersion:               project.GoVersion,
+				Docstring:               project.Docstring,
+				CommitMembership:        project.CommitMembership,
+				ContainsIDs:             preferredLogicalIDs(project.ContainsIDs, edgeRefIDs(project.Contains)),
+				SummaryContextIDs:       project.SummaryContextIDs,
+				SummaryChildContextIDs:  project.SummaryChildContextIDs,
+				SummaryDepProjectIDs:    project.SummaryDepProjectIDs,
+				SummaryDepPackageIDs:    project.SummaryDepPackageIDs,
+				SummaryDepStdlibIDs:     project.SummaryDepStdlibIDs,
+				SummaryDepThirdPartyIDs: project.SummaryDepThirdPartyIDs,
 			})
 		}
 	}
@@ -781,6 +817,12 @@ func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef 
 				docstring
 				commit_membership
 				contains_ids
+				summary_context_ids
+				summary_child_context_ids
+				summary_dep_project_ids
+				summary_dep_package_ids
+				summary_dep_stdlib_ids
+				summary_dep_third_party_ids
 				deps_package
 				deps_package_versions
 				code.contains { id }
@@ -793,22 +835,28 @@ func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef 
 		}
 		var result struct {
 			Q []struct {
-				ID                  string               `json:"id"`
-				ParentID            string               `json:"parent_id"`
-				TailSymbol          string               `json:"tail_symbol"`
-				Internal            bool                 `json:"internal"`
-				IsTest              bool                 `json:"is_test"`
-				GoVersion           string               `json:"go_version"`
-				BuildGoos           []string             `json:"build_goos"`
-				BuildGoarch         []string             `json:"build_goarch"`
-				BuildTags           []string             `json:"build_tags"`
-				Docstring           string               `json:"docstring"`
-				CommitMembership    []string             `json:"commit_membership"`
-				ContainsIDs         []string             `json:"contains_ids"`
-				DepsPackage         []string             `json:"deps_package"`
-				DepsPackageVersions string               `json:"deps_package_versions"`
-				Contains            []edgeIDRef          `json:"code.contains"`
-				DependsOnPackage    []packageDepFacetRef `json:"code.depends_on_package"`
+				ID                      string               `json:"id"`
+				ParentID                string               `json:"parent_id"`
+				TailSymbol              string               `json:"tail_symbol"`
+				Internal                bool                 `json:"internal"`
+				IsTest                  bool                 `json:"is_test"`
+				GoVersion               string               `json:"go_version"`
+				BuildGoos               []string             `json:"build_goos"`
+				BuildGoarch             []string             `json:"build_goarch"`
+				BuildTags               []string             `json:"build_tags"`
+				Docstring               string               `json:"docstring"`
+				CommitMembership        []string             `json:"commit_membership"`
+				ContainsIDs             []string             `json:"contains_ids"`
+				SummaryContextIDs       []string             `json:"summary_context_ids"`
+				SummaryChildContextIDs  []string             `json:"summary_child_context_ids"`
+				SummaryDepProjectIDs    []string             `json:"summary_dep_project_ids"`
+				SummaryDepPackageIDs    []string             `json:"summary_dep_package_ids"`
+				SummaryDepStdlibIDs     []string             `json:"summary_dep_stdlib_ids"`
+				SummaryDepThirdPartyIDs []string             `json:"summary_dep_third_party_ids"`
+				DepsPackage             []string             `json:"deps_package"`
+				DepsPackageVersions     string               `json:"deps_package_versions"`
+				Contains                []edgeIDRef          `json:"code.contains"`
+				DependsOnPackage        []packageDepFacetRef `json:"code.depends_on_package"`
 			} `json:"q"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
@@ -828,15 +876,21 @@ func (s *Storage) loadOpenPackages(ctx context.Context, client *Client, repoRef 
 					Goarch: pkg.BuildGoarch,
 					Tags:   pkg.BuildTags,
 				},
-				TailSymbol:          firstNonEmpty(pkg.TailSymbol, core.TailSymbolForID(pkg.ID)),
-				GoVersion:           pkg.GoVersion,
-				Internal:            pkg.Internal,
-				IsTest:              pkg.IsTest,
-				ContainsIDs:         preferredLogicalIDs(pkg.ContainsIDs, edgeRefIDs(pkg.Contains)),
-				DepsPackage:         preferredLogicalIDs(pkg.DepsPackage, sortedStringMapKeys(rawPackageVersions)),
-				DepsPackageVersions: preferredStringMap(packageVersions, rawPackageVersions),
-				Docstring:           pkg.Docstring,
-				CommitMembership:    pkg.CommitMembership,
+				TailSymbol:              firstNonEmpty(pkg.TailSymbol, core.TailSymbolForID(pkg.ID)),
+				GoVersion:               pkg.GoVersion,
+				Internal:                pkg.Internal,
+				IsTest:                  pkg.IsTest,
+				ContainsIDs:             preferredLogicalIDs(pkg.ContainsIDs, edgeRefIDs(pkg.Contains)),
+				SummaryContextIDs:       pkg.SummaryContextIDs,
+				SummaryChildContextIDs:  pkg.SummaryChildContextIDs,
+				SummaryDepProjectIDs:    pkg.SummaryDepProjectIDs,
+				SummaryDepPackageIDs:    pkg.SummaryDepPackageIDs,
+				SummaryDepStdlibIDs:     pkg.SummaryDepStdlibIDs,
+				SummaryDepThirdPartyIDs: pkg.SummaryDepThirdPartyIDs,
+				DepsPackage:             preferredLogicalIDs(pkg.DepsPackage, sortedStringMapKeys(rawPackageVersions)),
+				DepsPackageVersions:     preferredStringMap(packageVersions, rawPackageVersions),
+				Docstring:               pkg.Docstring,
+				CommitMembership:        pkg.CommitMembership,
 			})
 		}
 	}
@@ -864,6 +918,12 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				file_path
 				receiver_type_id
 				contains_ids
+				summary_context_ids
+				summary_child_context_ids
+				summary_dep_project_ids
+				summary_dep_package_ids
+				summary_dep_stdlib_ids
+				summary_dep_third_party_ids
 				depends_on_ids
 				defines_value_of_id
 				internal
@@ -906,6 +966,12 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				FilePath                      string               `json:"file_path"`
 				ReceiverTypeID                string               `json:"receiver_type_id"`
 				ContainsIDs                   []string             `json:"contains_ids"`
+				SummaryContextIDs             []string             `json:"summary_context_ids"`
+				SummaryChildContextIDs        []string             `json:"summary_child_context_ids"`
+				SummaryDepProjectIDs          []string             `json:"summary_dep_project_ids"`
+				SummaryDepPackageIDs          []string             `json:"summary_dep_package_ids"`
+				SummaryDepStdlibIDs           []string             `json:"summary_dep_stdlib_ids"`
+				SummaryDepThirdPartyIDs       []string             `json:"summary_dep_third_party_ids"`
 				DependsOnIDs                  []string             `json:"depends_on_ids"`
 				DefinesValueOfID              string               `json:"defines_value_of_id"`
 				Internal                      bool                 `json:"internal"`
@@ -975,6 +1041,12 @@ func (s *Storage) loadOpenBlocks(ctx context.Context, client *Client, repoRef co
 				FilePath:                      block.FilePath,
 				ReceiverTypeID:                block.ReceiverTypeID,
 				ContainsIDs:                   preferredLogicalIDs(block.ContainsIDs, edgeRefIDs(block.Contains)),
+				SummaryContextIDs:             block.SummaryContextIDs,
+				SummaryChildContextIDs:        block.SummaryChildContextIDs,
+				SummaryDepProjectIDs:          block.SummaryDepProjectIDs,
+				SummaryDepPackageIDs:          block.SummaryDepPackageIDs,
+				SummaryDepStdlibIDs:           block.SummaryDepStdlibIDs,
+				SummaryDepThirdPartyIDs:       block.SummaryDepThirdPartyIDs,
 				DependsOnIDs:                  dependsOnIDs,
 				DefinesValueOfID:              definesValueOfID,
 				Internal:                      block.Internal,

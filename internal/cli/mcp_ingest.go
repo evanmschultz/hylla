@@ -506,7 +506,7 @@ func (s *mcpServer) runIngestCore(ctx context.Context, state *taskState, graph *
 		defer func() {
 			_ = lspClient.Close()
 		}()
-		service, err := structural.NewService(parser, lspClient, storage)
+		service, err := structural.NewService(parser, lspClient, storage, s.logger)
 		if err != nil {
 			return err
 		}

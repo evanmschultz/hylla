@@ -464,39 +464,63 @@ func sourceImpacted(id string, impactedBlocks map[string]struct{}, impactedPacka
 
 // comparableProject captures project fields that reflect the project's own definition.
 type comparableProject struct {
-	GoVersion string
-	Docstring string
+	GoVersion               string
+	Docstring               string
+	SummaryContextIDs       []string
+	SummaryChildContextIDs  []string
+	SummaryDepProjectIDs    []string
+	SummaryDepPackageIDs    []string
+	SummaryDepStdlibIDs     []string
+	SummaryDepThirdPartyIDs []string
 }
 
 // comparablePackage captures package fields that reflect the package's own definition.
 type comparablePackage struct {
-	ParentID    string
-	Build       core.BuildLabels
-	Internal    bool
-	IsTest      bool
-	Docstring   string
-	PackageDeps []string
+	ParentID                string
+	Build                   core.BuildLabels
+	Internal                bool
+	IsTest                  bool
+	Docstring               string
+	PackageDeps             []string
+	SummaryContextIDs       []string
+	SummaryChildContextIDs  []string
+	SummaryDepProjectIDs    []string
+	SummaryDepPackageIDs    []string
+	SummaryDepStdlibIDs     []string
+	SummaryDepThirdPartyIDs []string
 }
 
 // comparableBlock captures block fields that reflect the block's own definition.
 type comparableBlock struct {
-	ParentID       string
-	Kind           core.BlockKind
-	Visibility     core.Visibility
-	FilePath       string
-	ReceiverTypeID string
-	Internal       bool
-	Build          core.BuildLabels
-	IsTest         bool
-	Content        string
-	Docstring      string
+	ParentID                string
+	Kind                    core.BlockKind
+	Visibility              core.Visibility
+	FilePath                string
+	ReceiverTypeID          string
+	Internal                bool
+	Build                   core.BuildLabels
+	IsTest                  bool
+	Content                 string
+	Docstring               string
+	SummaryContextIDs       []string
+	SummaryChildContextIDs  []string
+	SummaryDepProjectIDs    []string
+	SummaryDepPackageIDs    []string
+	SummaryDepStdlibIDs     []string
+	SummaryDepThirdPartyIDs []string
 }
 
 // normalizeComparableProject produces a project compare payload with trimmed values.
 func normalizeComparableProject(project core.Project) comparableProject {
 	return comparableProject{
-		GoVersion: strings.TrimSpace(project.GoVersion),
-		Docstring: strings.TrimSpace(project.Docstring),
+		GoVersion:               strings.TrimSpace(project.GoVersion),
+		Docstring:               strings.TrimSpace(project.Docstring),
+		SummaryContextIDs:       uniqueSortedStrings(project.SummaryContextIDs),
+		SummaryChildContextIDs:  uniqueSortedStrings(project.SummaryChildContextIDs),
+		SummaryDepProjectIDs:    uniqueSortedStrings(project.SummaryDepProjectIDs),
+		SummaryDepPackageIDs:    uniqueSortedStrings(project.SummaryDepPackageIDs),
+		SummaryDepStdlibIDs:     uniqueSortedStrings(project.SummaryDepStdlibIDs),
+		SummaryDepThirdPartyIDs: uniqueSortedStrings(project.SummaryDepThirdPartyIDs),
 	}
 }
 
@@ -504,12 +528,18 @@ func normalizeComparableProject(project core.Project) comparableProject {
 func normalizeComparablePackage(pkg core.Package, index structuralBatchIndex) comparablePackage {
 	_ = index
 	return comparablePackage{
-		ParentID:    strings.TrimSpace(pkg.ParentID),
-		Build:       normalizeBuildLabels(pkg.Build),
-		Internal:    pkg.Internal,
-		IsTest:      pkg.IsTest,
-		Docstring:   strings.TrimSpace(pkg.Docstring),
-		PackageDeps: packageDependencyKeys(pkg.DepsPackage, pkg.DepsPackageVersions),
+		ParentID:                strings.TrimSpace(pkg.ParentID),
+		Build:                   normalizeBuildLabels(pkg.Build),
+		Internal:                pkg.Internal,
+		IsTest:                  pkg.IsTest,
+		Docstring:               strings.TrimSpace(pkg.Docstring),
+		PackageDeps:             packageDependencyKeys(pkg.DepsPackage, pkg.DepsPackageVersions),
+		SummaryContextIDs:       uniqueSortedStrings(pkg.SummaryContextIDs),
+		SummaryChildContextIDs:  uniqueSortedStrings(pkg.SummaryChildContextIDs),
+		SummaryDepProjectIDs:    uniqueSortedStrings(pkg.SummaryDepProjectIDs),
+		SummaryDepPackageIDs:    uniqueSortedStrings(pkg.SummaryDepPackageIDs),
+		SummaryDepStdlibIDs:     uniqueSortedStrings(pkg.SummaryDepStdlibIDs),
+		SummaryDepThirdPartyIDs: uniqueSortedStrings(pkg.SummaryDepThirdPartyIDs),
 	}
 }
 
@@ -517,16 +547,22 @@ func normalizeComparablePackage(pkg core.Package, index structuralBatchIndex) co
 func normalizeComparableBlock(block core.Block, index structuralBatchIndex) comparableBlock {
 	_ = index
 	return comparableBlock{
-		ParentID:       strings.TrimSpace(block.ParentID),
-		Kind:           block.Kind,
-		Visibility:     block.Visibility,
-		FilePath:       strings.TrimSpace(block.FilePath),
-		ReceiverTypeID: strings.TrimSpace(block.ReceiverTypeID),
-		Internal:       block.Internal,
-		Build:          normalizeBuildLabels(block.Build),
-		IsTest:         block.IsTest,
-		Content:        block.Content,
-		Docstring:      strings.TrimSpace(block.Docstring),
+		ParentID:                strings.TrimSpace(block.ParentID),
+		Kind:                    block.Kind,
+		Visibility:              block.Visibility,
+		FilePath:                strings.TrimSpace(block.FilePath),
+		ReceiverTypeID:          strings.TrimSpace(block.ReceiverTypeID),
+		Internal:                block.Internal,
+		Build:                   normalizeBuildLabels(block.Build),
+		IsTest:                  block.IsTest,
+		Content:                 block.Content,
+		Docstring:               strings.TrimSpace(block.Docstring),
+		SummaryContextIDs:       uniqueSortedStrings(block.SummaryContextIDs),
+		SummaryChildContextIDs:  uniqueSortedStrings(block.SummaryChildContextIDs),
+		SummaryDepProjectIDs:    uniqueSortedStrings(block.SummaryDepProjectIDs),
+		SummaryDepPackageIDs:    uniqueSortedStrings(block.SummaryDepPackageIDs),
+		SummaryDepStdlibIDs:     uniqueSortedStrings(block.SummaryDepStdlibIDs),
+		SummaryDepThirdPartyIDs: uniqueSortedStrings(block.SummaryDepThirdPartyIDs),
 	}
 }
 

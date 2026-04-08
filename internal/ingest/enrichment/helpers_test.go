@@ -170,24 +170,33 @@ func TestShouldCopyForward(t *testing.T) {
 	}
 }
 
-// TestLoadExternalSummaries verifies external summaries are loaded for context IDs.
+// TestLoadExternalSummaries verifies external summaries are loaded only for selected summary-context IDs.
 func TestLoadExternalSummaries(t *testing.T) {
 	t.Parallel()
 	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
 	storage := &stubStorage{
 		snapshots: map[string]core.EnrichmentSnapshot{
-			"ext": {Summary: "external"},
+			"selected": {Summary: "external"},
+			"raw":      {Summary: "should stay filtered"},
 		},
 	}
 	service := newUnitService(t, storage, &stubLedger{})
 	workItems := map[string]*workItem{
-		"w1": {NodeType: core.EnrichmentNodeBlock, ChildContextIDs: []string{"ext"}},
+		"w1": {
+			NodeType:                 core.EnrichmentNodeBlock,
+			SummaryContextIDs:        []string{"selected"},
+			ChildContextIDs:          nil,
+			CandidateChildContextIDs: []string{"raw"},
+		},
 	}
 	external, err := service.loadExternalSummaries(context.Background(), ref, 1, workItems, map[string]struct{}{}, map[string]struct{}{})
 	if err != nil {
 		t.Fatalf("load external summaries: %v", err)
 	}
-	if external["ext"] != "external" {
-		t.Fatalf("expected external summary")
+	if external["selected"] != "external" {
+		t.Fatalf("expected selected external summary, got %v", external)
+	}
+	if _, ok := external["raw"]; ok {
+		t.Fatalf("expected raw unselected context to stay filtered, got %v", external)
 	}
 }

@@ -517,7 +517,7 @@ func (r *Runner) runInspectWithOptions(ctx context.Context, options inspectOptio
 		defer func() {
 			_ = lspClient.Close()
 		}()
-		service, err := structural.NewService(parser, lspClient, storage)
+		service, err := structural.NewService(parser, lspClient, storage, inspectLogger)
 		if err != nil {
 			return err
 		}

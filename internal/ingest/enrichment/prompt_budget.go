@@ -77,8 +77,6 @@ func buildPromptExternalDocs(docstrings map[string]string, deps dependencySets, 
 			} else {
 				output[key] = ""
 			}
-		default:
-			output[key] = trimmed
 		}
 	}
 	for dep := range deps.Stdlib {

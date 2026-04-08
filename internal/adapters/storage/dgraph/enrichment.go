@@ -122,6 +122,11 @@ func (s *Storage) LoadBlockEnrichmentInputs(ctx context.Context, repoRef core.Ar
 			"parent_id",
 			"contains_ids",
 			`code.contains { id }`,
+			"summary_context_ids",
+			"summary_child_context_ids",
+			"summary_dep_project_ids",
+			"summary_dep_stdlib_ids",
+			"summary_dep_third_party_ids",
 			"receiver_type_id",
 			"scc_id",
 			"level",
@@ -161,6 +166,9 @@ func (s *Storage) LoadPackageEnrichmentInputs(ctx context.Context, repoRef core.
 			"parent_id",
 			"contains_ids",
 			`code.contains { id }`,
+			"summary_context_ids",
+			"summary_child_context_ids",
+			"summary_dep_package_ids",
 			"go_version",
 			"docstring",
 			"deps_package",
@@ -191,8 +199,13 @@ func (s *Storage) LoadProjectEnrichmentInputs(ctx context.Context, repoRef core.
 			"id",
 			"contains_ids",
 			`code.contains { id }`,
+			"summary_context_ids",
+			"summary_child_context_ids",
+			"summary_dep_package_ids",
 			"go_version",
 			"docstring",
+			"deps_package",
+			"deps_package_versions",
 		})
 		raw, err := client.Query(ctx, query)
 		if err != nil {
@@ -311,11 +324,16 @@ func loadEnrichmentInputsChunked[T any](ids []string, batchSize int, loader func
 func decodeBlockInputs(raw []byte, snapshot int64, childIDs map[string][]string) (map[string]core.EnrichmentInput, error) {
 	var result struct {
 		Nodes []struct {
-			ID          string   `json:"id"`
-			BlockKind   string   `json:"block_kind"`
-			ParentID    string   `json:"parent_id"`
-			ContainsIDs []string `json:"contains_ids"`
-			Children    []struct {
+			ID                      string   `json:"id"`
+			BlockKind               string   `json:"block_kind"`
+			ParentID                string   `json:"parent_id"`
+			ContainsIDs             []string `json:"contains_ids"`
+			SummaryContextIDs       []string `json:"summary_context_ids"`
+			SummaryChildContextIDs  []string `json:"summary_child_context_ids"`
+			SummaryDepProjectIDs    []string `json:"summary_dep_project_ids"`
+			SummaryDepStdlibIDs     []string `json:"summary_dep_stdlib_ids"`
+			SummaryDepThirdPartyIDs []string `json:"summary_dep_third_party_ids"`
+			Children                []struct {
 				ID string `json:"id"`
 			} `json:"code.contains"`
 			ReceiverTypeID            string   `json:"receiver_type_id"`
@@ -364,23 +382,28 @@ func decodeBlockInputs(raw []byte, snapshot int64, childIDs map[string][]string)
 			goVersion = firstStringMapValue(stdlibVersions)
 		}
 		output[node.ID] = core.EnrichmentInput{
-			ID:                     node.ID,
-			NodeType:               core.EnrichmentNodeBlock,
-			BlockKind:              core.BlockKind(node.BlockKind),
-			ParentID:               node.ParentID,
-			ReceiverTypeID:         node.ReceiverTypeID,
-			VersionStart:           snapshot,
-			SCCID:                  node.SCCID,
-			Level:                  node.Level,
-			GoVersion:              goVersion,
-			Content:                node.Content,
-			Docstring:              node.Docstring,
-			ExternalDocs:           docs,
-			DepsProject:            node.DepsProject,
-			DepsStdlib:             stdlibDeps,
-			DepsThirdParty:         thirdPartyDeps,
-			DepsThirdPartyVersions: thirdPartyVersions,
-			ChildIDs:               logicalChildIDs(node.ContainsIDs, mergeLogicalFallbackIDs(childIDs[node.ID], enrichmentEdgeIDs(node.Children))),
+			ID:                      node.ID,
+			NodeType:                core.EnrichmentNodeBlock,
+			BlockKind:               core.BlockKind(node.BlockKind),
+			ParentID:                node.ParentID,
+			ReceiverTypeID:          node.ReceiverTypeID,
+			VersionStart:            snapshot,
+			SCCID:                   node.SCCID,
+			Level:                   node.Level,
+			GoVersion:               goVersion,
+			Content:                 node.Content,
+			Docstring:               node.Docstring,
+			ExternalDocs:            docs,
+			DepsProject:             node.DepsProject,
+			DepsStdlib:              stdlibDeps,
+			DepsThirdParty:          thirdPartyDeps,
+			DepsThirdPartyVersions:  thirdPartyVersions,
+			ChildIDs:                logicalChildIDs(node.ContainsIDs, mergeLogicalFallbackIDs(childIDs[node.ID], enrichmentEdgeIDs(node.Children))),
+			SummaryContextIDs:       uniqueStrings(node.SummaryContextIDs),
+			SummaryChildContextIDs:  uniqueStrings(node.SummaryChildContextIDs),
+			SummaryDepProjectIDs:    uniqueStrings(node.SummaryDepProjectIDs),
+			SummaryDepStdlibIDs:     uniqueStrings(node.SummaryDepStdlibIDs),
+			SummaryDepThirdPartyIDs: uniqueStrings(node.SummaryDepThirdPartyIDs),
 		}
 	}
 	return output, nil
@@ -440,10 +463,13 @@ func firstStringMapValue(values map[string]string) string {
 func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentNodeType, childIDs map[string][]string) (map[string]core.EnrichmentInput, error) {
 	var result struct {
 		Nodes []struct {
-			ID          string   `json:"id"`
-			ParentID    string   `json:"parent_id"`
-			ContainsIDs []string `json:"contains_ids"`
-			Children    []struct {
+			ID                     string   `json:"id"`
+			ParentID               string   `json:"parent_id"`
+			ContainsIDs            []string `json:"contains_ids"`
+			SummaryContextIDs      []string `json:"summary_context_ids"`
+			SummaryChildContextIDs []string `json:"summary_child_context_ids"`
+			SummaryDepPackageIDs   []string `json:"summary_dep_package_ids"`
+			Children               []struct {
 				ID string `json:"id"`
 			} `json:"code.contains"`
 			GoVersion           string   `json:"go_version"`
@@ -462,15 +488,18 @@ func decodeContainerInputs(raw []byte, snapshot int64, nodeType core.EnrichmentN
 			return nil, fmt.Errorf("parse package version context: %w", err)
 		}
 		output[node.ID] = core.EnrichmentInput{
-			ID:                  node.ID,
-			NodeType:            nodeType,
-			ParentID:            node.ParentID,
-			GoVersion:           strings.TrimSpace(node.GoVersion),
-			Docstring:           node.Docstring,
-			VersionStart:        snapshot,
-			ChildIDs:            logicalChildIDs(node.ContainsIDs, mergeLogicalFallbackIDs(childIDs[node.ID], enrichmentEdgeIDs(node.Children))),
-			DepsPackage:         append([]string(nil), node.DepsPackage...),
-			DepsPackageVersions: packageVersions,
+			ID:                     node.ID,
+			NodeType:               nodeType,
+			ParentID:               node.ParentID,
+			GoVersion:              strings.TrimSpace(node.GoVersion),
+			Docstring:              node.Docstring,
+			VersionStart:           snapshot,
+			ChildIDs:               logicalChildIDs(node.ContainsIDs, mergeLogicalFallbackIDs(childIDs[node.ID], enrichmentEdgeIDs(node.Children))),
+			SummaryContextIDs:      uniqueStrings(node.SummaryContextIDs),
+			SummaryChildContextIDs: uniqueStrings(node.SummaryChildContextIDs),
+			SummaryDepPackageIDs:   uniqueStrings(node.SummaryDepPackageIDs),
+			DepsPackage:            append([]string(nil), node.DepsPackage...),
+			DepsPackageVersions:    packageVersions,
 		}
 	}
 	return output, nil

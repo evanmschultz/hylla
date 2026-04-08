@@ -23,6 +23,7 @@ type Service struct {
 	parser  ports.ParserPort
 	lsp     ports.LSPPort
 	storage ports.StoragePort
+	logger  ports.Logger
 }
 
 // Request describes a structural ingest run for a set of files.
@@ -66,7 +67,7 @@ type IngestBatchResult struct {
 }
 
 // NewService builds a structural ingest service with required ports.
-func NewService(parser ports.ParserPort, lsp ports.LSPPort, storage ports.StoragePort) (*Service, error) {
+func NewService(parser ports.ParserPort, lsp ports.LSPPort, storage ports.StoragePort, loggers ...ports.Logger) (*Service, error) {
 	if parser == nil {
 		return nil, fmt.Errorf("parser port is nil")
 	}
@@ -76,7 +77,11 @@ func NewService(parser ports.ParserPort, lsp ports.LSPPort, storage ports.Storag
 	if storage == nil {
 		return nil, fmt.Errorf("storage port is nil")
 	}
-	return &Service{parser: parser, lsp: lsp, storage: storage}, nil
+	var logger ports.Logger
+	if len(loggers) > 0 {
+		logger = loggers[0]
+	}
+	return &Service{parser: parser, lsp: lsp, storage: storage, logger: ensureLogger(logger)}, nil
 }
 
 // Ingest parses files, builds structural nodes, and writes them to storage.
@@ -542,6 +547,8 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	assignPackageDependencyMetadata(packages, packageDependencies)
 	assignExternalDocs(blocks, externalDocs)
 	assignSCCAndLevels(blocks, dependencyEdges, req.ArtifactRef, req.Snapshot.Start)
+	assignSummaryContextMetadata(projects, packages, blocks)
+	logSummaryContextSelections(s.logger, req.ArtifactRef, req.RunID, projects, packages, blocks)
 
 	batch := core.StructuralBatch{
 		Projects:            mapValues(projects),
@@ -554,6 +561,47 @@ func (s *Service) BuildBatch(ctx context.Context, req Request) (core.StructuralB
 	}
 	return batch, nil
 }
+
+// ensureLogger returns a no-op logger when structural ingest was constructed without one.
+func ensureLogger(logger ports.Logger) ports.Logger {
+	if logger != nil {
+		return logger
+	}
+	return &noopLogger{}
+}
+
+// noopLogger implements ports.Logger without emitting logs.
+type noopLogger struct{}
+
+// Debug discards debug logs.
+func (n *noopLogger) Debug(string, ...any) {}
+
+// Info discards info logs.
+func (n *noopLogger) Info(string, ...any) {}
+
+// Warn discards warning logs.
+func (n *noopLogger) Warn(string, ...any) {}
+
+// Error discards error logs.
+func (n *noopLogger) Error(string, ...any) {}
+
+// With returns the same no-op logger.
+func (n *noopLogger) With(...any) ports.Logger { return n }
+
+// SetLevel ignores log-level changes.
+func (n *noopLogger) SetLevel(ports.LogLevel) {}
+
+// SetReportTimestamp ignores timestamp configuration.
+func (n *noopLogger) SetReportTimestamp(bool) {}
+
+// SetReportCaller ignores caller configuration.
+func (n *noopLogger) SetReportCaller(bool) {}
+
+// SetTimeFormat ignores time format configuration.
+func (n *noopLogger) SetTimeFormat(string) {}
+
+// SetPrefix ignores prefix configuration.
+func (n *noopLogger) SetPrefix(string) {}
 
 // projectKeyForPackage determines the stable project key for a package.
 func projectKeyForPackage(repoRef core.ArtifactRef, info golang.PackageInfo) string {

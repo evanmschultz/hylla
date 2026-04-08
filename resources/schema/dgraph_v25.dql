@@ -81,6 +81,11 @@ dependency_relations_stdlib: string . # JSON map importPath->[]relation
 
 run_id: string @index(hash) .
 summary_context_ids: [string] .
+summary_child_context_ids: [string] .
+summary_dep_project_ids: [string] .
+summary_dep_package_ids: [string] .
+summary_dep_stdlib_ids: [string] .
+summary_dep_third_party_ids: [string] .
 enriched: bool .
 enriched_at: datetime .
 enrichment_model: string .
@@ -207,6 +212,11 @@ type code.Project {
   important_comments
   important_comment_types
   summary_context_ids
+  summary_child_context_ids
+  summary_dep_project_ids
+  summary_dep_package_ids
+  summary_dep_stdlib_ids
+  summary_dep_third_party_ids
   build_goos
   build_goarch
   build_tags
@@ -308,6 +318,11 @@ type code.Package {
   important_comments
   important_comment_types
   summary_context_ids
+  summary_child_context_ids
+  summary_dep_project_ids
+  summary_dep_package_ids
+  summary_dep_stdlib_ids
+  summary_dep_third_party_ids
   go_version
   build_goos
   build_goarch
@@ -388,6 +403,11 @@ type code.Block {
   dependency_relations_stdlib
   run_id
   summary_context_ids
+  summary_child_context_ids
+  summary_dep_project_ids
+  summary_dep_package_ids
+  summary_dep_stdlib_ids
+  summary_dep_third_party_ids
   enriched
   enriched_at
   enrichment_model

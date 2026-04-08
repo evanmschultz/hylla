@@ -280,6 +280,12 @@ type Project struct {
 	CommitMembership        []string        // CommitMembership records the commits that still match this live row.
 	RunID                   string
 	ContainsIDs             []string // ContainsIDs lists stable child IDs owned by this project's contains edges.
+	SummaryContextIDs       []string // SummaryContextIDs stores the merged, selected summary-context identifiers for this project.
+	SummaryChildContextIDs  []string // SummaryChildContextIDs stores the selected direct child package IDs used as summary context.
+	SummaryDepProjectIDs    []string // SummaryDepProjectIDs stores selected same-artifact dependency IDs used as summary context.
+	SummaryDepPackageIDs    []string // SummaryDepPackageIDs stores selected package dependency IDs used as summary context.
+	SummaryDepStdlibIDs     []string // SummaryDepStdlibIDs stores selected stdlib import paths used as summary context.
+	SummaryDepThirdPartyIDs []string // SummaryDepThirdPartyIDs stores selected third-party import paths used as summary context.
 	TailSymbol              string
 	GoVersion               string
 	Docstring               string // Docstring is the package-style comment for the project when available.
@@ -318,6 +324,12 @@ type Package struct {
 	IsTest                  bool
 	ModulePath              string
 	ContainsIDs             []string          // ContainsIDs lists stable child IDs owned by this package's contains edges.
+	SummaryContextIDs       []string          // SummaryContextIDs stores the merged, selected summary-context identifiers for this package.
+	SummaryChildContextIDs  []string          // SummaryChildContextIDs stores the selected direct child block IDs used as summary context.
+	SummaryDepProjectIDs    []string          // SummaryDepProjectIDs stores selected same-artifact dependency IDs used as summary context.
+	SummaryDepPackageIDs    []string          // SummaryDepPackageIDs stores selected package dependency IDs used as summary context.
+	SummaryDepStdlibIDs     []string          // SummaryDepStdlibIDs stores selected stdlib import paths used as summary context.
+	SummaryDepThirdPartyIDs []string          // SummaryDepThirdPartyIDs stores selected third-party import paths used as summary context.
 	DepsPackage             []string          // DepsPackage lists direct package dependency IDs for logical traversal.
 	DepsPackageVersions     map[string]string // DepsPackageVersions maps package dependency ID to module version.
 	Docstring               string            // Docstring is the package comment for this package.
@@ -356,6 +368,12 @@ type Block struct {
 	FilePath                      string
 	ReceiverTypeID                string
 	ContainsIDs                   []string                        // ContainsIDs lists stable child IDs owned by this block's contains edges.
+	SummaryContextIDs             []string                        // SummaryContextIDs stores the merged, selected summary-context identifiers for this block work item.
+	SummaryChildContextIDs        []string                        // SummaryChildContextIDs stores the selected child block IDs used as summary context.
+	SummaryDepProjectIDs          []string                        // SummaryDepProjectIDs stores selected same-artifact dependency block IDs used as summary context.
+	SummaryDepPackageIDs          []string                        // SummaryDepPackageIDs stores selected package dependency IDs used as summary context.
+	SummaryDepStdlibIDs           []string                        // SummaryDepStdlibIDs stores selected stdlib import paths used as summary context.
+	SummaryDepThirdPartyIDs       []string                        // SummaryDepThirdPartyIDs stores selected third-party import paths used as summary context.
 	DependsOnIDs                  []string                        // DependsOnIDs lists stable block IDs owned by this block's structural depends_on edges.
 	DefinesValueOfID              string                          // DefinesValueOfID stores the logical type target for const/var declarations.
 	Internal                      bool                            // Internal reports whether the block lives under an internal package path.

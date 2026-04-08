@@ -390,6 +390,11 @@ func TestEnrichmentPureHelpers(t *testing.T) {
 			"docstring": "docs",
 			"external_docs": "{\"fmt\":\"fmt docs\"}",
 			"deps_project": ["dep"],
+			"summary_context_ids": ["dep"],
+			"summary_child_context_ids": ["child"],
+			"summary_dep_project_ids": ["dep"],
+			"summary_dep_stdlib_ids": ["fmt"],
+			"summary_dep_third_party_ids": ["github.com/charmbracelet/log"],
 			"deps_third_party_versions": "{\"github.com/charmbracelet/log\":\"v1.2.3\"}",
 			"deps_stdlib_versions": "{\"fmt\":\"1.26.0\"}",
 			"dependency_relations_stdlib": "{\"fmt\":[\"calls\"]}",
@@ -402,20 +407,20 @@ func TestEnrichmentPureHelpers(t *testing.T) {
 		t.Fatalf("decodeBlockInputs: %v", err)
 	}
 	blockInput := blockInputs["block-a"]
-	if blockInput.VersionStart != 8 || blockInput.GoVersion != "1.26.0" || blockInput.ExternalDocs["fmt"] != "fmt docs" || blockInput.DepsThirdPartyVersions["github.com/charmbracelet/log"] != "v1.2.3" {
+	if blockInput.VersionStart != 8 || blockInput.GoVersion != "1.26.0" || blockInput.ExternalDocs["fmt"] != "fmt docs" || blockInput.DepsThirdPartyVersions["github.com/charmbracelet/log"] != "v1.2.3" || len(blockInput.SummaryDepStdlibIDs) != 1 || len(blockInput.SummaryDepThirdPartyIDs) != 1 {
 		t.Fatalf("decodeBlockInputs() = %+v", blockInput)
 	}
 	assertIDs(t, blockInput.ChildIDs, "child")
 	assertIDs(t, blockInput.DepsStdlib, "fmt")
 	assertIDs(t, blockInput.DepsThirdParty, "github.com/charmbracelet/log")
 
-	rawContainer := []byte(`{"nodes":[{"id":"pkg","parent_id":"proj","go_version":"1.26.0","docstring":"docs","deps_package_versions":"{\"dep/pkg\":\"v2.1.0\"}","code.contains":[{"id":"child"}]}]}`)
+	rawContainer := []byte(`{"nodes":[{"id":"pkg","parent_id":"proj","summary_context_ids":["child","dep/pkg"],"summary_child_context_ids":["child"],"summary_dep_package_ids":["dep/pkg"],"go_version":"1.26.0","docstring":"docs","deps_package_versions":"{\"dep/pkg\":\"v2.1.0\"}","code.contains":[{"id":"child"}]}]}`)
 	containerInputs, err := decodeContainerInputs(rawContainer, 5, core.EnrichmentNodePackage, map[string][]string{"pkg": {"child"}})
 	if err != nil {
 		t.Fatalf("decodeContainerInputs: %v", err)
 	}
 	container := containerInputs["pkg"]
-	if container.ParentID != "proj" || container.VersionStart != 5 || container.GoVersion != "1.26.0" || container.DepsPackageVersions["dep/pkg"] != "v2.1.0" {
+	if container.ParentID != "proj" || container.VersionStart != 5 || container.GoVersion != "1.26.0" || container.DepsPackageVersions["dep/pkg"] != "v2.1.0" || len(container.SummaryDepPackageIDs) != 1 {
 		t.Fatalf("decodeContainerInputs() = %+v", container)
 	}
 	assertIDs(t, container.ChildIDs, "child")
