@@ -870,7 +870,7 @@ func packageInfoFromPath(ctx context.Context, filePath string, env []string) (go
 		info.ModuleVersion = pkg.Module.Version
 		info.GoVersion = pkg.Module.GoVersion
 	}
-	return info, nil
+	return golang.CanonicalizeLoadedPackageInfo(info, packageFilesForInfo(pkg)), nil
 }
 
 // packageLoadError joins package load errors into a single failure.
@@ -904,109 +904,32 @@ func isBuildConstraintError(err error) bool {
 
 // packageInfoFromModuleRoot derives package info from go.mod when build tags exclude files.
 func packageInfoFromModuleRoot(filePath string) (golang.PackageInfo, error) {
-	root, err := moduleRootFromPath(filePath)
-	if err != nil {
-		return golang.PackageInfo{}, err
-	}
-	modulePath, goVersion, err := moduleInfoFromGoMod(filepath.Join(root, "go.mod"))
-	if err != nil {
-		return golang.PackageInfo{}, err
-	}
-	rel, err := filepath.Rel(root, filepath.Dir(filePath))
-	if err != nil {
-		return golang.PackageInfo{}, fmt.Errorf("relative import path: %w", err)
-	}
-	importPath := modulePath
-	if rel != "." {
-		importPath = modulePath + "/" + filepath.ToSlash(rel)
-	}
-	name, _ := packageNameFromFile(filePath)
-	return golang.PackageInfo{
-		ImportPath: importPath,
-		Name:       name,
-		ModulePath: modulePath,
-		GoVersion:  goVersion,
-	}, nil
+	return golang.CanonicalPackageInfoForFile(filePath)
 }
 
 // moduleRootFromPath walks upward to find a go.mod file.
 func moduleRootFromPath(filePath string) (string, error) {
-	if strings.TrimSpace(filePath) == "" {
-		return "", fmt.Errorf("file path is empty")
-	}
-	dir := filepath.Dir(filePath)
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir, nil
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "", fmt.Errorf("go.mod not found for %s", filePath)
-		}
-		dir = parent
-	}
+	return golang.ModuleRootFromPath(filePath)
 }
 
 // moduleInfoFromGoMod extracts module path and Go version from a go.mod file.
 func moduleInfoFromGoMod(path string) (string, string, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", "", fmt.Errorf("open go.mod: %w", err)
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-
-	var modulePath string
-	var goVersion string
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "//") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		switch fields[0] {
-		case "module":
-			modulePath = fields[1]
-		case "go":
-			goVersion = fields[1]
-		}
-		if modulePath != "" && goVersion != "" {
-			break
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return "", "", fmt.Errorf("scan go.mod: %w", err)
-	}
-	if modulePath == "" {
-		return "", "", fmt.Errorf("module path missing in go.mod")
-	}
-	return modulePath, goVersion, nil
+	return golang.ModuleInfoFromGoMod(path)
 }
 
 // packageNameFromFile extracts the package name from a Go source file.
 func packageNameFromFile(path string) (string, error) {
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("read source: %w", err)
+	return golang.PackageNameFromFile(path)
+}
+
+// packageFilesForInfo returns one package's best available file list for metadata normalization.
+func packageFilesForInfo(pkg *packages.Package) []string {
+	if pkg == nil {
+		return nil
 	}
-	scanner := bufio.NewScanner(strings.NewReader(string(content)))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(line, "package ") {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 {
-				return fields[1], nil
-			}
-			break
-		}
+	files := append([]string(nil), pkg.CompiledGoFiles...)
+	if len(files) == 0 {
+		files = append(files, pkg.GoFiles...)
 	}
-	if err := scanner.Err(); err != nil {
-		return "", fmt.Errorf("scan package name: %w", err)
-	}
-	return "", fmt.Errorf("package name not found in %s", path)
+	return files
 }

@@ -177,11 +177,32 @@ func (t *typeIndex) indexPackages(pkgs []*packages.Package) {
 				t.pkgInfoByURI[uri] = info
 			}
 		}
-		if info.ImportPath != "" && t.pkgInfoByImport[info.ImportPath].ImportPath == "" {
-			t.pkgInfoByImport[info.ImportPath] = info
-		}
+		t.registerPackageInfo(pkg, info)
 		t.indexDefs(pkg)
 		t.indexUses(pkg)
+	}
+}
+
+// registerPackageInfo stores canonical package metadata under every relevant import-path key.
+func (t *typeIndex) registerPackageInfo(pkg *packages.Package, info golang.PackageInfo) {
+	if t == nil || strings.TrimSpace(info.ImportPath) == "" {
+		return
+	}
+	if t.pkgInfoByImport[info.ImportPath].ImportPath == "" {
+		t.pkgInfoByImport[info.ImportPath] = info
+	}
+	if pkg == nil {
+		return
+	}
+	rawImportPath := strings.TrimSpace(pkg.PkgPath)
+	if rawImportPath == "" || rawImportPath == info.ImportPath {
+		return
+	}
+	if rawImportPath == "command-line-arguments" {
+		return
+	}
+	if t.pkgInfoByImport[rawImportPath].ImportPath == "" {
+		t.pkgInfoByImport[rawImportPath] = info
 	}
 }
 
@@ -262,6 +283,9 @@ func (t *typeIndex) packageInfoForObject(obj types.Object, uri string) golang.Pa
 	if t == nil || obj == nil {
 		return golang.PackageInfo{}
 	}
+	if info, ok := t.pkgInfoByURI[uri]; ok {
+		return info
+	}
 	if obj.Pkg() != nil {
 		if info, ok := t.pkgInfoByImport[obj.Pkg().Path()]; ok {
 			return info
@@ -270,9 +294,6 @@ func (t *typeIndex) packageInfoForObject(obj types.Object, uri string) golang.Pa
 			ImportPath: obj.Pkg().Path(),
 			Name:       obj.Pkg().Name(),
 		}
-	}
-	if info, ok := t.pkgInfoByURI[uri]; ok {
-		return info
 	}
 	return golang.PackageInfo{}
 }
@@ -432,7 +453,7 @@ func packageInfoFromPackage(pkg *packages.Package) golang.PackageInfo {
 		info.ModuleVersion = pkg.Module.Version
 		info.GoVersion = pkg.Module.GoVersion
 	}
-	return info
+	return golang.CanonicalizeLoadedPackageInfo(info, packageFilePaths(pkg))
 }
 
 // packageFilePaths returns the compiled Go files for the package.

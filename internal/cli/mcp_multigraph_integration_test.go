@@ -29,6 +29,7 @@ type blockDepsResponse struct {
 type blockDepsEntry struct {
 	ID             string   `json:"id"`
 	ArtifactRef    string   `json:"artifact_ref"`
+	DependsOnIDs   []string `json:"depends_on_ids"`
 	DepsThirdParty []string `json:"deps_third_party"`
 }
 
@@ -103,9 +104,15 @@ func TestMCP_BranchScopedIngest_PreservesRepoRef(t *testing.T) {
 		t.Fatalf("ingest main branch: %v", err)
 	}
 	remoteDepsQuery := `{
-  blocks(func: eq(id, "github.com/evanmschultz/hylla-fixture-go/pkg/remote/RemoteAllSignals"), first: 1) {
+  blocks(func: has(block_kind), first: 10) @filter(
+    eq(id, "github.com/evanmschultz/hylla-fixture-go/pkg/remote/RemoteAllSignals") OR
+    eq(id, "github.com/evanmschultz/hylla-fixture-go/pkg/remote/RemotePing") OR
+    eq(id, "github.com/evanmschultz/hylla-fixture-go/pkg/remote/RemoteCodecLabel") OR
+    eq(id, "github.com/evanmschultz/hylla-fixture-go/pkg/remote/RemoteClockLabel")
+  ) {
     id
     artifact_ref
+    depends_on_ids
     deps_third_party
   }
 }`
@@ -113,16 +120,37 @@ func TestMCP_BranchScopedIngest_PreservesRepoRef(t *testing.T) {
 	if err := runDQLQuery(ctx, server, "local", remoteDepsQuery, &remoteDeps); err != nil {
 		t.Fatalf("query remote deps on main branch: %v", err)
 	}
-	if len(remoteDeps.Blocks) != 1 {
-		t.Fatalf("expected one RemoteAllSignals block, got %+v", remoteDeps.Blocks)
+	if len(remoteDeps.Blocks) != 4 {
+		t.Fatalf("expected four remote helper blocks, got %+v", remoteDeps.Blocks)
+	}
+	remoteAllSignals, ok := findBlockByID(remoteDeps.Blocks, "github.com/evanmschultz/hylla-fixture-go/pkg/remote/RemoteAllSignals")
+	if !ok {
+		t.Fatalf("expected RemoteAllSignals in branch-scope deps query, got %+v", remoteDeps.Blocks)
+	}
+	if len(remoteAllSignals.DepsThirdParty) != 0 {
+		t.Fatalf("expected RemoteAllSignals raw deps_third_party to stay direct-body-only, got %+v", remoteAllSignals.DepsThirdParty)
 	}
 	for _, dep := range []string{
-		"github.com/evanmschultz/hylla-fixture-go-2/pkg/ping",
-		"github.com/evanmschultz/hylla-fixture-go-2/codec/pkg/label",
-		"github.com/evanmschultz/hylla-fixture-go-2/x/clock/pkg/frozen",
+		"github.com/evanmschultz/hylla-fixture-go/pkg/remote/RemotePing",
+		"github.com/evanmschultz/hylla-fixture-go/pkg/remote/RemoteCodecLabel",
+		"github.com/evanmschultz/hylla-fixture-go/pkg/remote/RemoteClockLabel",
 	} {
-		if !containsString(remoteDeps.Blocks[0].DepsThirdParty, dep) {
-			t.Fatalf("expected RemoteAllSignals deps_third_party to include %q, got %+v", dep, remoteDeps.Blocks[0].DepsThirdParty)
+		if !containsString(remoteAllSignals.DependsOnIDs, dep) {
+			t.Fatalf("expected RemoteAllSignals depends_on_ids to include %q, got %+v", dep, remoteAllSignals.DependsOnIDs)
+		}
+	}
+
+	for blockID, dep := range map[string]string{
+		"github.com/evanmschultz/hylla-fixture-go/pkg/remote/RemotePing":       "github.com/evanmschultz/hylla-fixture-go-2/pkg/ping",
+		"github.com/evanmschultz/hylla-fixture-go/pkg/remote/RemoteCodecLabel": "github.com/evanmschultz/hylla-fixture-go-2/codec/pkg/label",
+		"github.com/evanmschultz/hylla-fixture-go/pkg/remote/RemoteClockLabel": "github.com/evanmschultz/hylla-fixture-go-2/x/clock/pkg/frozen",
+	} {
+		block, ok := findBlockByID(remoteDeps.Blocks, blockID)
+		if !ok {
+			t.Fatalf("expected helper block %q in branch-scope deps query, got %+v", blockID, remoteDeps.Blocks)
+		}
+		if len(block.DepsThirdParty) != 1 || block.DepsThirdParty[0] != dep {
+			t.Fatalf("expected %s deps_third_party to equal [%s], got %+v", blockID, dep, block.DepsThirdParty)
 		}
 	}
 
@@ -728,6 +756,16 @@ func findBlockWithThirdPartyDep(blocks []blockDepsEntry, target string) (blockDe
 			if dep == target {
 				return block, true
 			}
+		}
+	}
+	return blockDepsEntry{}, false
+}
+
+// findBlockByID locates a block by its stable ID.
+func findBlockByID(blocks []blockDepsEntry, target string) (blockDepsEntry, bool) {
+	for _, block := range blocks {
+		if block.ID == target {
+			return block, true
 		}
 	}
 	return blockDepsEntry{}, false

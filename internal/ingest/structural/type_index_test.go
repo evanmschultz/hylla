@@ -4,11 +4,13 @@ package structural
 import (
 	"context"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	golang "github.com/evanmschultz/hylla/internal/lang/go"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -107,6 +109,68 @@ func TestPackagesEnv_DisableWorkspaceOverridesExistingValue(t *testing.T) {
 	}
 	if envMap["GOWORK"] != "off" {
 		t.Fatalf("GOWORK = %q, want off", envMap["GOWORK"])
+	}
+}
+
+// TestPackageInfoFromPackage_CanonicalizesRootMain verifies type-index package metadata uses
+// canonical in-repo package identity instead of the synthetic loader package path.
+func TestPackageInfoFromPackage_CanonicalizesRootMain(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "magefile.go")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/test\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	if err := os.WriteFile(filePath, []byte("//go:build mage\n\npackage main\n"), 0o600); err != nil {
+		t.Fatalf("write magefile.go: %v", err)
+	}
+
+	info := packageInfoFromPackage(&packages.Package{
+		Name:            "main",
+		PkgPath:         "command-line-arguments",
+		GoFiles:         []string{filePath},
+		CompiledGoFiles: []string{filePath},
+		Module: &packages.Module{
+			Path:      "example.com/test",
+			GoVersion: "1.26.0",
+		},
+	})
+
+	want := golang.PackageInfo{
+		ImportPath: "example.com/test",
+		Name:       "main",
+		ModulePath: "example.com/test",
+		GoVersion:  "1.26.0",
+	}
+	if info != want {
+		t.Fatalf("packageInfoFromPackage() = %#v, want %#v", info, want)
+	}
+}
+
+// TestPackageInfoForObject_PrefersDefinitionURI verifies object-level lookups resolve canonical package
+// metadata from the definition file URI instead of the synthetic loader package path.
+func TestPackageInfoForObject_PrefersDefinitionURI(t *testing.T) {
+	t.Parallel()
+
+	index := &typeIndex{
+		pkgInfoByImport: make(map[string]golang.PackageInfo),
+		pkgInfoByURI:    make(map[string]golang.PackageInfo),
+	}
+	info := golang.PackageInfo{
+		ImportPath: "example.com/test",
+		Name:       "main",
+		ModulePath: "example.com/test",
+		GoVersion:  "1.26.0",
+	}
+	const uri = "file:///tmp/example.com/test/magefile.go"
+	index.pkgInfoByURI[uri] = info
+
+	objPkg := types.NewPackage("command-line-arguments", "main")
+	obj := types.NewTypeName(token.NoPos, objPkg, "Thing", nil)
+	got := index.packageInfoForObject(obj, uri)
+	if got != info {
+		t.Fatalf("packageInfoForObject() = %#v, want %#v", got, info)
 	}
 }
 

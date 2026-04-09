@@ -158,6 +158,127 @@ func Run() {}
 	assertBlock(t, client, "example.com/test/Thing.Do")
 }
 
+// TestService_Ingest_RootMainPackageCanonicalizesPersistedIdentity verifies a repo-root package main
+// file persists under the canonical module import path instead of the synthetic command-line-arguments identity.
+func TestService_Ingest_RootMainPackageCanonicalizesPersistedIdentity(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping docker integration test in short mode")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skipf("gopls not installed: %v", err)
+	}
+
+	ctx, addr, client := startDgraph(t)
+	schema := loadSchema(t)
+
+	storage, err := dgraph.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/test\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	source := `//go:build mage
+
+package main
+
+func Build() {}
+`
+	sourcePath := filepath.Join(repoDir, "magefile.go")
+	if err := os.WriteFile(sourcePath, []byte(source), 0o600); err != nil {
+		t.Fatalf("write magefile.go: %v", err)
+	}
+
+	parser := treesitter.New()
+	lspClient, err := gopls.New(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("start gopls: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = lspClient.Close()
+	})
+
+	service, err := NewService(parser, lspClient, storage)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	req := Request{
+		ArtifactRef:     core.ArtifactRef{ArtifactID: "example.com/test", Branch: "main"},
+		RunID:           "run-root-main",
+		Version:         core.VersionInterval{Start: 1, End: maxInt64()},
+		Commit:          "cafebabe",
+		FilePaths:       []string{sourcePath},
+		DefinitionPaths: []string{sourcePath},
+	}
+	if err := service.Ingest(ctx, req); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+
+	query := `{
+		packages(func: type(code.Package)) {
+			id
+			parent_id
+		}
+		projects(func: eq(id, "project:example.com/test")) @filter(type(code.Project)) {
+			id
+			summary_child_context_ids
+			code.contains { id }
+		}
+	}`
+	raw, err := client.Query(ctx, query)
+	if err != nil {
+		t.Fatalf("query canonical root package: %v", err)
+	}
+	var result struct {
+		Packages []struct {
+			ID       string `json:"id"`
+			ParentID string `json:"parent_id"`
+		} `json:"packages"`
+		Projects []struct {
+			ID                     string   `json:"id"`
+			SummaryChildContextIDs []string `json:"summary_child_context_ids"`
+			Contains               []struct {
+				ID string `json:"id"`
+			} `json:"code.contains"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("unmarshal canonical root package query: %v", err)
+	}
+
+	foundCanonical := false
+	for _, pkg := range result.Packages {
+		switch pkg.ID {
+		case "example.com/test":
+			foundCanonical = true
+			if pkg.ParentID != "project:example.com/test" {
+				t.Fatalf("canonical package parent_id = %q, want project:example.com/test", pkg.ParentID)
+			}
+		case "command-line-arguments":
+			t.Fatalf("unexpected synthetic package identity persisted: %+v", pkg)
+		}
+	}
+	if !foundCanonical {
+		t.Fatalf("expected canonical root package example.com/test, got %+v", result.Packages)
+	}
+	if len(result.Projects) != 1 {
+		t.Fatalf("expected one project row, got %+v", result.Projects)
+	}
+	project := result.Projects[0]
+	assertStringSet(t, project.SummaryChildContextIDs, "example.com/test")
+	contained := make([]string, 0, len(project.Contains))
+	for _, child := range project.Contains {
+		contained = append(contained, child.ID)
+	}
+	assertStringSet(t, contained, "example.com/test")
+}
+
 // TestService_Ingest_PackageDocstringPrefersNonTest verifies package docstrings prefer non-test files.
 func TestService_Ingest_PackageDocstringPrefersNonTest(t *testing.T) {
 	if testing.Short() {

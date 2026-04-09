@@ -489,11 +489,64 @@ func TestPackageInfoFromPath_BuildConstraintFile(t *testing.T) {
 	if info.Name != "sample" {
 		t.Fatalf("packageInfoFromPath() name = %q, want sample", info.Name)
 	}
-	if info.ImportPath != "example.com/test/pkg" && info.ImportPath != "command-line-arguments" {
-		t.Fatalf("packageInfoFromPath() import path = %q, want module path or command-line-arguments", info.ImportPath)
+	if info.ImportPath != "example.com/test/pkg" {
+		t.Fatalf("packageInfoFromPath() import path = %q, want module path", info.ImportPath)
 	}
 	if info.ModulePath != "" && info.ModulePath != "example.com/test" {
 		t.Fatalf("packageInfoFromPath() = %#v", info)
+	}
+}
+
+// TestPackageInfoFromPath_CanonicalizesRootMainPackage verifies repo-root package main files do not persist
+// the synthetic go/packages command-line-arguments identity.
+func TestPackageInfoFromPath_CanonicalizesRootMainPackage(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/test\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	filePath := filepath.Join(dir, "magefile.go")
+	if err := os.WriteFile(filePath, []byte("//go:build mage\n\npackage main\n"), 0o600); err != nil {
+		t.Fatalf("write magefile.go: %v", err)
+	}
+
+	info, err := packageInfoFromPath(context.Background(), filePath, os.Environ())
+	if err != nil {
+		t.Fatalf("packageInfoFromPath(): %v", err)
+	}
+	if info.ImportPath != "example.com/test" {
+		t.Fatalf("packageInfoFromPath() import path = %q, want example.com/test", info.ImportPath)
+	}
+	if info.Name != "main" {
+		t.Fatalf("packageInfoFromPath() name = %q, want main", info.Name)
+	}
+	if info.ModulePath != "example.com/test" {
+		t.Fatalf("packageInfoFromPath() module path = %q, want example.com/test", info.ModulePath)
+	}
+}
+
+// TestPackageFilesForInfo_Variants verifies package file selection prefers compiled files and falls back to GoFiles.
+func TestPackageFilesForInfo_Variants(t *testing.T) {
+	t.Parallel()
+
+	if got := packageFilesForInfo(nil); got != nil {
+		t.Fatalf("packageFilesForInfo(nil) = %v, want nil", got)
+	}
+
+	compiled := packageFilesForInfo(&packages.Package{
+		CompiledGoFiles: []string{"compiled.go"},
+		GoFiles:         []string{"source.go"},
+	})
+	if len(compiled) != 1 || compiled[0] != "compiled.go" {
+		t.Fatalf("packageFilesForInfo(compiled) = %v, want [compiled.go]", compiled)
+	}
+
+	fallback := packageFilesForInfo(&packages.Package{
+		GoFiles: []string{"source.go"},
+	})
+	if len(fallback) != 1 || fallback[0] != "source.go" {
+		t.Fatalf("packageFilesForInfo(fallback) = %v, want [source.go]", fallback)
 	}
 }
 
