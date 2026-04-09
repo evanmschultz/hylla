@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -301,11 +302,16 @@ func TestUpdateRepoEnrichmentMetadata_PersistsLLMCallRecords(t *testing.T) {
 		Mode:           core.EnrichmentModeEmbeddingsOnly,
 		EmbeddingModel: "text-embedding-3-small",
 		RunCostTotals: &core.RunCostTotals{
-			RunID:          "run-1",
-			EmbeddingCalls: 1,
-			Usage:          call.OperationTelemetry.Usage,
-			Costs:          call.OperationTelemetry.Costs,
-			UpdatedAt:      now,
+			RunID:             "run-1",
+			EmbeddingCalls:    1,
+			SummaryFailures:   2,
+			EmbeddingFailures: 1,
+			EnrichmentTargets: 7,
+			Reused:            3,
+			DurationMS:        3210,
+			Usage:             call.OperationTelemetry.Usage,
+			Costs:             call.OperationTelemetry.Costs,
+			UpdatedAt:         now,
 		},
 		CallRecords: []core.LLMCallRecord{call},
 		Status:      core.EnrichmentStatusComplete,
@@ -323,6 +329,22 @@ func TestUpdateRepoEnrichmentMetadata_PersistsLLMCallRecords(t *testing.T) {
 	}
 	if storage.upsertRepoMetadata.LLMCostSummary == "" {
 		t.Fatalf("expected llm cost summary to be stored")
+	}
+	var summary core.LLMCostSummary
+	if err := json.Unmarshal([]byte(storage.upsertRepoMetadata.LLMCostSummary), &summary); err != nil {
+		t.Fatalf("decode llm cost summary: %v", err)
+	}
+	if summary.LatestRun.SummaryFailures != 2 {
+		t.Fatalf("latest summary failures = %d, want 2", summary.LatestRun.SummaryFailures)
+	}
+	if summary.LatestRun.EmbeddingFailures != 1 {
+		t.Fatalf("latest embedding failures = %d, want 1", summary.LatestRun.EmbeddingFailures)
+	}
+	if summary.LatestRun.EnrichmentTargets != 7 {
+		t.Fatalf("latest enrichment targets = %d, want 7", summary.LatestRun.EnrichmentTargets)
+	}
+	if summary.LatestRun.DurationMS != 3210 {
+		t.Fatalf("latest duration = %d, want 3210", summary.LatestRun.DurationMS)
 	}
 }
 

@@ -7,7 +7,9 @@ import (
 	"io"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -3045,7 +3047,7 @@ func explorerCostSummaryMarkdown(value any) string {
 	return strings.Join([]string{
 		"### LLM cost",
 		"",
-		explorerMarkdownTable([]string{"Scope", "Calls", "Estimated", "Provider", "Updated"}, rows),
+		explorerMarkdownTable([]string{"Scope", "Calls", "Failures", "Duration", "Estimated", "Provider", "Updated"}, rows),
 	}, "\n")
 }
 
@@ -3065,6 +3067,8 @@ func explorerCostSummaryRow(scope string, totals map[string]any) []string {
 	return []string{
 		scope,
 		strings.Join(calls, ", "),
+		explorerFailureSummaryLabel(totals),
+		explorerDurationString(totals["duration_ms"]),
 		explorerCurrencyString(costs["estimated_usd"]),
 		explorerCurrencyString(costs["provider_reported_usd"]),
 		explorerAnyString(totals["updated_at"]),
@@ -3078,6 +3082,37 @@ func explorerCountLabel(label string, value any) string {
 		return ""
 	}
 	return fmt.Sprintf("%s %s", label, count)
+}
+
+// explorerFailureSummaryLabel formats one compact failure string for cost overview tables.
+func explorerFailureSummaryLabel(totals map[string]any) string {
+	parts := []string{}
+	if text := explorerCountLabel("summary", totals["summary_failures"]); text != "" {
+		parts = append(parts, text)
+	}
+	if text := explorerCountLabel("embedding", totals["embedding_failures"]); text != "" {
+		parts = append(parts, text)
+	}
+	if text := explorerCountLabel("invalid", totals["invalid_summary_payloads"]); text != "" {
+		parts = append(parts, text)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, ", ")
+}
+
+// explorerDurationString formats one millisecond duration field for the metadata table.
+func explorerDurationString(value any) string {
+	text := strings.TrimSpace(explorerAnyString(value))
+	if text == "" || text == "0" {
+		return ""
+	}
+	millis, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || millis <= 0 {
+		return text
+	}
+	return (time.Duration(millis) * time.Millisecond).String()
 }
 
 // explorerCurrencyString formats one decoded numeric dollar field for display.

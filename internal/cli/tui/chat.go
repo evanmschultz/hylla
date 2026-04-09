@@ -1,4 +1,4 @@
-// Package tui provides the Bubble Tea-driven interactive UI.
+// Package tui provides the Bubble Tea-driven interactive UI and explorer workflow for Hylla.
 package tui
 
 import (

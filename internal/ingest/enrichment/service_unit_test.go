@@ -889,6 +889,15 @@ func TestService_Run_LogsOutcomeSummary(t *testing.T) {
 	if got := entry.fields["embedding_calls"]; got != 1 {
 		t.Fatalf("embedding_calls = %#v, want 1", got)
 	}
+	if got := entry.fields["summary_failures"]; got != 0 {
+		t.Fatalf("summary_failures = %#v, want 0", got)
+	}
+	if got := entry.fields["embedding_failures"]; got != 0 {
+		t.Fatalf("embedding_failures = %#v, want 0", got)
+	}
+	if got := entry.fields["invalid_summary_payloads"]; got != 0 {
+		t.Fatalf("invalid_summary_payloads = %#v, want 0", got)
+	}
 	if got := entry.fields["summary_provider_type"]; got != "openai" {
 		t.Fatalf("summary_provider_type = %#v, want %q", got, "openai")
 	}
@@ -1471,6 +1480,53 @@ func TestService_Run_DegradesStructuredSummaryFailures_Unit(t *testing.T) {
 	}
 }
 
+// sequentialSummaryEnricher replays summary responses in order for retry-path tests.
+type sequentialSummaryEnricher struct {
+	summaryRequests []core.SummaryRequest
+	requests        []core.EmbeddingRequest
+	summaryResults  []core.SummaryResult
+}
+
+// Summarize returns the next queued summary response for retry-path tests.
+func (s *sequentialSummaryEnricher) Summarize(_ context.Context, req core.SummaryRequest) (core.SummaryResult, error) {
+	s.summaryRequests = append(s.summaryRequests, req)
+	if len(s.summaryResults) == 0 {
+		return core.SummaryResult{
+			Text:  `{"summary":"summary","docstring_accuracy":"not_applicable","docstring_completeness":"not_applicable","important_comments":[]}`,
+			Model: req.Model,
+		}, nil
+	}
+	result := s.summaryResults[0]
+	s.summaryResults = s.summaryResults[1:]
+	if strings.TrimSpace(result.Model) == "" {
+		result.Model = req.Model
+	}
+	return result, nil
+}
+
+// Embed returns deterministic vectors for retry-path tests.
+func (s *sequentialSummaryEnricher) Embed(_ context.Context, req core.EmbeddingRequest) (core.EmbeddingResult, error) {
+	s.requests = append(s.requests, req)
+	vectors := make([][]float32, 0, len(req.Inputs))
+	for _, input := range req.Inputs {
+		vectors = append(vectors, []float32{float32(len(input)), 1})
+	}
+	return core.EmbeddingResult{
+		Vectors: vectors,
+		Model:   req.Model,
+		Telemetry: core.LLMResponseTelemetry{
+			ProviderType:   "openai",
+			ModelRequested: req.Model,
+			ModelReported:  req.Model,
+			Usage: core.UsageTotals{
+				InputTokens:         int64(len(req.Inputs) * 24),
+				TotalTokens:         int64(len(req.Inputs) * 24),
+				EstimatedInputCount: int64(len(req.Inputs)),
+			},
+		},
+	}, nil
+}
+
 // TestService_Run_ProjectPromptIncludesRepoContext verifies project summaries use repo docs and metadata in addition to child package summaries.
 func TestService_Run_ProjectPromptIncludesRepoContext(t *testing.T) {
 	t.Parallel()
@@ -1558,10 +1614,115 @@ func TestService_Run_ProjectPromptIncludesRepoContext(t *testing.T) {
 		"Architecture notes.",
 		"Child package summaries:",
 		"- pkg: summary",
+		"The subject is the repository/project as a whole",
+		"Do not describe the root package",
 	} {
 		if !strings.Contains(found, part) {
 			t.Fatalf("project prompt missing %q:\n%s", part, found)
 		}
+	}
+}
+
+// TestService_Run_ContainerRetriesPlaceholderSummary verifies low-information container summaries retry before accept.
+func TestService_Run_ContainerRetriesPlaceholderSummary(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(4)
+	storage := &stubStorage{
+		packageInputs: map[string]core.EnrichmentInput{
+			"example.com/mod/pkg": {
+				ID:                     "example.com/mod/pkg",
+				NodeType:               core.EnrichmentNodePackage,
+				Docstring:              "Package docs.",
+				GoVersion:              "1.26.2",
+				SummaryContextIDs:      []string{"example.com/mod/pkg/Public"},
+				SummaryChildContextIDs: []string{"example.com/mod/pkg/Public"},
+			},
+		},
+		snapshots: map[string]core.EnrichmentSnapshot{
+			"example.com/mod/pkg/Public": {ID: "example.com/mod/pkg/Public", Summary: "public child summary"},
+		},
+	}
+	ledger := &stubLedger{}
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(context.Background(), []core.IngestTask{{
+		ArtifactRef:  ref,
+		NodeDomain:   "code",
+		TargetID:     "example.com/mod/pkg",
+		VersionStart: versionStart,
+		RunID:        "run-1",
+		Status:       core.IngestTaskStructuralDone,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+
+	recorder := &sequentialSummaryEnricher{
+		summaryResults: []core.SummaryResult{
+			{
+				Text:  `{"summary":"placeholder","docstring_accuracy":"not_applicable","docstring_completeness":"not_applicable","important_comments":[]}`,
+				Model: "gpt-5-mini",
+				Telemetry: core.LLMResponseTelemetry{
+					ProviderType:   "openai",
+					ModelRequested: "gpt-5-mini",
+					ModelReported:  "gpt-5-mini",
+					Usage:          core.UsageTotals{InputTokens: 100, OutputTokens: 10, TotalTokens: 110},
+				},
+			},
+			{
+				Text:  `{"summary":"Coordinates the public package surface for the module.","docstring_accuracy":"not_applicable","docstring_completeness":"not_applicable","important_comments":[]}`,
+				Model: "gpt-5-mini",
+				Telemetry: core.LLMResponseTelemetry{
+					ProviderType:   "openai",
+					ModelRequested: "gpt-5-mini",
+					ModelReported:  "gpt-5-mini",
+					Usage:          core.UsageTotals{InputTokens: 120, OutputTokens: 20, TotalTokens: 140},
+				},
+			},
+		},
+	}
+	logger := &recordingLogger{}
+	service := newUnitServiceWithLogger(t, storage, ledger, logger)
+	service.summarizer = recorder
+	service.embedder = recorder
+	req := Request{
+		ArtifactRef:      ref,
+		RunID:            "run-1",
+		VersionStart:     versionStart,
+		SummaryProvider:  "openai",
+		SummaryModel:     "gpt-5-mini",
+		SummaryMaxTokens: 64,
+		SummaryRetryMax:  1,
+		EmbeddingModel:   "text-embedding-3-small",
+		Timeout:          5 * time.Second,
+	}
+
+	if _, err := service.Run(context.Background(), req); err != nil {
+		t.Fatalf("run enrichment: %v", err)
+	}
+	if len(recorder.summaryRequests) != 2 {
+		t.Fatalf("summary requests = %d, want 2", len(recorder.summaryRequests))
+	}
+	if len(storage.updates) != 1 {
+		t.Fatalf("updates = %d, want 1", len(storage.updates))
+	}
+	if got := storage.updates[0].Summary; got != "Coordinates the public package surface for the module." {
+		t.Fatalf("summary = %q", got)
+	}
+	entry, ok := logger.find("info", "enrichment run completed")
+	if !ok {
+		t.Fatalf("expected run-completed info log, got %#v", logger.entries)
+	}
+	if got := entry.fields["summary_calls"]; got != 2 {
+		t.Fatalf("summary_calls = %#v, want 2", got)
+	}
+	if got := entry.fields["summary_failures"]; got != 1 {
+		t.Fatalf("summary_failures = %#v, want 1", got)
+	}
+	if got := entry.fields["invalid_summary_payloads"]; got != 1 {
+		t.Fatalf("invalid_summary_payloads = %#v, want 1", got)
 	}
 }
 

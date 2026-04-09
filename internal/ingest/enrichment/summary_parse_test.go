@@ -50,3 +50,23 @@ func TestParseSummaryPayload_ExtractsJSON(t *testing.T) {
 		t.Fatalf("expected summary ok, got %q", payload.Summary)
 	}
 }
+
+// TestValidateStructuredSummaryPayload_RejectsPlaceholderContainer verifies container placeholder text retries.
+func TestValidateStructuredSummaryPayload_RejectsPlaceholderContainer(t *testing.T) {
+	t.Parallel()
+
+	err := validateStructuredSummaryPayload(core.EnrichmentNodePackage, summaryPayload{Summary: "placeholder"})
+	if err == nil {
+		t.Fatalf("expected placeholder summary to be rejected")
+	}
+}
+
+// TestValidateStructuredSummaryPayload_RejectsProjectPackageScope verifies project summaries cannot collapse to one package.
+func TestValidateStructuredSummaryPayload_RejectsProjectPackageScope(t *testing.T) {
+	t.Parallel()
+
+	err := validateStructuredSummaryPayload(core.EnrichmentNodeProject, summaryPayload{Summary: "The root package defines Mage tasks for repository maintenance."})
+	if err == nil {
+		t.Fatalf("expected root-package project summary to be rejected")
+	}
+}

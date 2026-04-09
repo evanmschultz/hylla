@@ -239,11 +239,14 @@ func (s *Service) Run(ctx context.Context, req Request) (core.LLMRunReport, erro
 		return core.LLMRunReport{}, err
 	}
 
+	runStartedAt := time.Now().UTC()
 	budget := newBudgetState(req)
 	counts, err := s.runScheduler(ctx, req, workItems, taskByID, externalSummaries, previousSnapshot, budget)
 	if err != nil {
 		return budget.report(), err
 	}
+	runEndedAt := time.Now().UTC()
+	budget.recordRunOutcomes(req, len(workItems), counts, runEndedAt.Sub(runStartedAt), runEndedAt)
 	fields := []any{
 		"artifact_ref", req.ArtifactRef.String(),
 		"run_id", req.RunID,
@@ -254,6 +257,10 @@ func (s *Service) Run(ctx context.Context, req Request) (core.LLMRunReport, erro
 		"degraded", counts.degradedWrites,
 		"summary_calls", budget.totals.SummaryCalls,
 		"embedding_calls", budget.totals.EmbeddingCalls,
+		"summary_failures", budget.totals.SummaryFailures,
+		"embedding_failures", budget.totals.EmbeddingFailures,
+		"invalid_summary_payloads", budget.totals.InvalidSummaryPayloads,
+		"duration_ms", budget.totals.DurationMS,
 		"estimated_cost_usd", budget.totals.Costs.EstimatedUSD,
 		"provider_reported_cost_usd", budget.totals.Costs.ProviderReportedUSD,
 		"reconciled_cost_usd", budget.totals.Costs.ReconciledUSD,
@@ -421,6 +428,38 @@ func (b *budgetState) recordEmbeddingCall(req Request, telemetry core.LLMRespons
 	b.totals.AddEmbeddingCall(req.RunID, telemetry, now)
 	b.latestEmbeddingTelemetry = telemetry
 	b.recordCall(req, core.LLMOperationEmbedding, telemetry, nodeType, targetIDs, now)
+}
+
+// recordSummaryFailure records one failed summary attempt for the latest run.
+func (b *budgetState) recordSummaryFailure(req Request, now time.Time) {
+	if b == nil {
+		return
+	}
+	b.totals.AddSummaryFailure(req.RunID, now)
+}
+
+// recordEmbeddingFailure records one failed embedding attempt for the latest run.
+func (b *budgetState) recordEmbeddingFailure(req Request, now time.Time) {
+	if b == nil {
+		return
+	}
+	b.totals.AddEmbeddingFailure(req.RunID, now)
+}
+
+// recordInvalidSummaryPayload records one invalid structured-summary response for the latest run.
+func (b *budgetState) recordInvalidSummaryPayload(req Request, now time.Time) {
+	if b == nil {
+		return
+	}
+	b.totals.AddInvalidSummaryPayload(req.RunID, now)
+}
+
+// recordRunOutcomes records aggregate run counts and duration for the latest run.
+func (b *budgetState) recordRunOutcomes(req Request, targets int, counts runOutcomeCounts, duration time.Duration, now time.Time) {
+	if b == nil {
+		return
+	}
+	b.totals.SetRunOutcomes(req.RunID, targets, counts.summarized, counts.reused, counts.degradedWrites, duration, now)
 }
 
 // appendRunCompletionTelemetryFields appends stable provider/model/pricing metadata for one run-complete log.
@@ -1357,12 +1396,14 @@ func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt s
 		if err != nil {
 			lastErr = err
 			artifact = buildSummaryFailureArtifact(req, nodeType, nodeID, blockKind, prompt, "", err, s.schemaText)
+			budget.recordSummaryFailure(req, time.Now().UTC())
 			s.logger.Warn("structured summary request failed", append(fields, "attempt", attempt, "error", err)...)
 			continue
 		}
 		result.Telemetry, err = costing.ApplyPricingEstimate(result.Telemetry)
 		if err != nil {
 			lastErr = err
+			budget.recordSummaryFailure(req, time.Now().UTC())
 			s.logger.Warn("structured summary cost calculation failed", append(fields, "attempt", attempt, "error", err)...)
 			continue
 		}
@@ -1371,9 +1412,15 @@ func (s *Service) summarizeStructured(ctx context.Context, req Request, prompt s
 		s.logLLMCall(req, core.LLMOperationSummary, result.Telemetry, nodeType, []string{nodeID}, recordedAt)
 		payload, err := parseSummaryPayload(result.Text)
 		if err == nil {
+			err = validateStructuredSummaryPayload(nodeType, payload)
+		}
+		if err == nil {
 			return payload, nil
 		}
 		lastErr = err
+		now := time.Now().UTC()
+		budget.recordSummaryFailure(req, now)
+		budget.recordInvalidSummaryPayload(req, now)
 		artifact = buildSummaryFailureArtifact(req, nodeType, nodeID, blockKind, prompt, result.Text, err, s.schemaText)
 		s.logger.Warn("invalid structured summary payload", append(fields, "attempt", attempt, "error", err)...)
 	}
@@ -1426,12 +1473,14 @@ func (s *Service) embedWithRetry(ctx context.Context, req Request, inputs []stri
 		})
 		if err != nil {
 			lastErr = err
+			budget.recordEmbeddingFailure(req, time.Now().UTC())
 			s.logger.Warn("embedding request failed", append(fields, "attempt", attempt, "error", err)...)
 			continue
 		}
 		result.Telemetry, err = costing.ApplyPricingEstimate(result.Telemetry)
 		if err != nil {
 			lastErr = err
+			budget.recordEmbeddingFailure(req, time.Now().UTC())
 			s.logger.Warn("embedding cost calculation failed", append(fields, "attempt", attempt, "error", err)...)
 			continue
 		}
@@ -2130,7 +2179,7 @@ func buildPackagePrompt(id string, docstring string, schemaText string, versionC
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "You are summarizing a %s.\n", core.EnrichmentNodePackage)
 	fmt.Fprintf(&builder, "ID: %s\n\n", id)
-	fmt.Fprintf(&builder, "Focus:\n- Explain what this package does, why it exists, and how it fits into the module.\n- Treat the package docstring, version context, and child summaries as supporting context only.\n- Prefer behavior, responsibilities, and boundaries over repeating identifiers.\n\n")
+	fmt.Fprintf(&builder, "Focus:\n- Explain what this package does, why it exists, and how it fits into the module.\n- Treat the package docstring, version context, and child summaries as supporting context only.\n- Prefer behavior, responsibilities, and boundaries over repeating identifiers.\n- Return one substantive package summary, not meta text about summarizing.\n- Do not output placeholder text such as \"placeholder\" or wrapper phrases such as \"package summary wrapper call\".\n\n")
 	fmt.Fprintf(&builder, "Docstring (supporting context only):\n")
 	if strings.TrimSpace(docstring) == "" {
 		fmt.Fprintf(&builder, "(none)\n\n")
@@ -2149,7 +2198,7 @@ func buildProjectPrompt(id string, docstring string, schemaText string, versionC
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "You are summarizing a %s.\n", core.EnrichmentNodeProject)
 	fmt.Fprintf(&builder, "ID: %s\n\n", id)
-	fmt.Fprintf(&builder, "Focus:\n- Explain what this project does, why it exists, and how it fits into the repository.\n- Treat the project docstring, version context, repo metadata, repo docs, and child package summaries as supporting context only.\n- Prefer repository docs and package summaries when they disagree with the docstring.\n\n")
+	fmt.Fprintf(&builder, "Focus:\n- Explain what this repository-level project does, why it exists, and how its major packages fit together.\n- Treat the project docstring, version context, repo metadata, repo docs, and child package summaries as supporting context only.\n- Prefer repository docs and child package summaries when they disagree with the docstring.\n- The subject is the repository/project as a whole, not any single child package.\n- Do not describe the root package, package main, Mage tasks, or one helper package as if it were the whole project.\n- Do not output placeholder text or wrapper phrases.\n\n")
 	fmt.Fprintf(&builder, "Project docstring (supporting context only):\n")
 	if strings.TrimSpace(docstring) == "" {
 		fmt.Fprintf(&builder, "(none)\n\n")
@@ -2171,7 +2220,7 @@ func buildProjectPrompt(id string, docstring string, schemaText string, versionC
 // appendSummaryFormat writes the shared summary output rules and examples.
 func appendSummaryFormat(builder *strings.Builder, schemaText string) {
 	fmt.Fprintf(builder, "\nSummary requirements:\n- Describe the node's behavior, intent, and system role.\n- Mention at least one identifier only when it improves clarity.\n- Use exact identifier spelling from the supplied context.\n- Do not describe the schema.\n\n")
-	fmt.Fprintf(builder, "Output rules:\n- Return ONLY a valid JSON object that matches this schema.\n- Do not include any other text or the schema itself.\n- Use ONLY these enum values:\n  - docstring_accuracy: accurate, partially_accurate, inaccurate, not_applicable\n  - docstring_completeness: complete, partial, missing, not_applicable\n  - important_comments[].type: todo, fixme, deprecated, warning, note, other\n- Do NOT include line/col fields in important_comments.\n- docstring_accuracy/docstring_completeness must evaluate the docstring against the supplied summaries and repo context; do not infer from identifier names.\n- Only use not_applicable for docstring fields when the docstring is empty.\n- important_comments must quote TODO/FIXME/DEPRECATED/WARNING/NOTE text that appears verbatim in the Docstring. Do not invent or paraphrase comments.\n- If there are no important comments, return an empty array.\n\n")
+	fmt.Fprintf(builder, "Output rules:\n- Return ONLY a valid JSON object that matches this schema.\n- Do not include any other text or the schema itself.\n- Do not return placeholder text, wrapper text, or progress/meta commentary.\n- Use ONLY these enum values:\n  - docstring_accuracy: accurate, partially_accurate, inaccurate, not_applicable\n  - docstring_completeness: complete, partial, missing, not_applicable\n  - important_comments[].type: todo, fixme, deprecated, warning, note, other\n- Do NOT include line/col fields in important_comments.\n- docstring_accuracy/docstring_completeness must evaluate the docstring against the supplied summaries and repo context; do not infer from identifier names.\n- Only use not_applicable for docstring fields when the docstring is empty.\n- important_comments must quote TODO/FIXME/DEPRECATED/WARNING/NOTE text that appears verbatim in the Docstring. Do not invent or paraphrase comments.\n- If there are no important comments, return an empty array.\n\n")
 	fmt.Fprintf(builder, "Examples (valid JSON):\n{\n  \"summary\": \"Explains what the code does in 1-2 sentences.\",\n  \"docstring_accuracy\": \"not_applicable\",\n  \"docstring_completeness\": \"not_applicable\",\n  \"important_comments\": []\n}\n{\n  \"summary\": \"Summarizes the behavior and mentions an identifier.\",\n  \"docstring_accuracy\": \"accurate\",\n  \"docstring_completeness\": \"partial\",\n  \"important_comments\": [\n    {\"type\": \"todo\", \"text\": \"Add retry handling\"}\n  ]\n}\n\n")
 	fmt.Fprintf(builder, "Schema:\n%s", schemaText)
 }

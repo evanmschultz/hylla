@@ -35,6 +35,68 @@ func parseSummaryPayload(raw string) (summaryPayload, error) {
 	return payload, nil
 }
 
+// validateStructuredSummaryPayload rejects low-information container summaries that parse but should retry.
+func validateStructuredSummaryPayload(nodeType core.EnrichmentNodeType, payload summaryPayload) error {
+	if nodeType != core.EnrichmentNodePackage && nodeType != core.EnrichmentNodeProject {
+		return nil
+	}
+	summary := normalizeSummaryText(payload.Summary)
+	if summary == "" {
+		return fmt.Errorf("summary is empty")
+	}
+	if isPlaceholderContainerSummary(summary) {
+		return fmt.Errorf("summary is placeholder")
+	}
+	if isWrapperContainerSummary(summary) {
+		return fmt.Errorf("summary is wrapper text")
+	}
+	if nodeType == core.EnrichmentNodeProject && isPackageScopedProjectSummary(summary) {
+		return fmt.Errorf("project summary collapsed to package scope")
+	}
+	return nil
+}
+
+// normalizeSummaryText returns one case-folded normalized summary string for quality checks.
+func normalizeSummaryText(summary string) string {
+	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(summary)), " "))
+}
+
+// isPlaceholderContainerSummary reports whether one normalized container summary is an obvious placeholder.
+func isPlaceholderContainerSummary(summary string) bool {
+	switch summary {
+	case "placeholder", "summary placeholder", "structured summary placeholder", "structured summary placeholder for code node.":
+		return true
+	}
+	return false
+}
+
+// isWrapperContainerSummary reports whether one normalized container summary is obvious meta wrapper text.
+func isWrapperContainerSummary(summary string) bool {
+	if strings.Contains(summary, "wrapper call") {
+		return true
+	}
+	if strings.HasPrefix(summary, "package summary wrapper") || strings.HasPrefix(summary, "project summary wrapper") {
+		return true
+	}
+	return false
+}
+
+// isPackageScopedProjectSummary reports whether one normalized project summary is clearly describing one package instead of the repo.
+func isPackageScopedProjectSummary(summary string) bool {
+	phrases := []string{
+		"root package",
+		"the root package",
+		"package main",
+		"repository package",
+	}
+	for _, phrase := range phrases {
+		if strings.Contains(summary, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 // extractJSON attempts to pull the first JSON object from text.
 func extractJSON(text string) string {
 	start := strings.Index(text, "{")

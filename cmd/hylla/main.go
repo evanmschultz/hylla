@@ -1,4 +1,4 @@
-// Command hylla is the CLI entrypoint for the Hylla binary.
+// Command hylla is the CLI entrypoint for the Hylla binary and the operator-facing repository surface.
 package main
 
 import (

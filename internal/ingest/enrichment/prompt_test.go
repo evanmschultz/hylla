@@ -24,7 +24,7 @@ func TestBuildContainerPrompt_WithContext(t *testing.T) {
 	if !strings.Contains(prompt, "important_comments[].type") {
 		t.Fatalf("expected enum guidance in prompt")
 	}
-	if !containsAll(prompt, []string{"Focus:", "Version context:", "go_version: go1.26.0", "Child summaries:", "child: summary"}) {
+	if !containsAll(prompt, []string{"Focus:", "Version context:", "go_version: go1.26.0", "Child summaries:", "child: summary", "Do not output placeholder text", "package summary wrapper call"}) {
 		t.Fatalf("expected package prompt to include child context")
 	}
 }
@@ -48,7 +48,7 @@ func TestBuildContainerPrompt_NoContext(t *testing.T) {
 	if !strings.Contains(prompt, "README.md:") {
 		t.Fatalf("expected project prompt to include repo docs")
 	}
-	if !containsAll(prompt, []string{"Focus:", "Version context:", "Repo metadata:", "Project docstring (supporting context only", "Child package summaries:"}) {
+	if !containsAll(prompt, []string{"Focus:", "Version context:", "Repo metadata:", "Project docstring (supporting context only", "Child package summaries:", "Do not describe the root package", "Do not output placeholder text"}) {
 		t.Fatalf("expected project prompt sections, got:\n%s", prompt)
 	}
 }

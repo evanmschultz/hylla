@@ -949,7 +949,7 @@ func renderArtifactCostSummaryTable(printer *laslig.Printer, summary *core.LLMCo
 	rows := artifactCostRows(summary)
 	return printer.Table(laslig.Table{
 		Title:  "LLM cost",
-		Header: []string{"scope", "run", "calls", "estimated", "provider", "updated"},
+		Header: []string{"scope", "run", "calls", "failures", "duration", "estimated", "provider", "updated"},
 		Rows:   rows,
 		Empty:  "No cost rollup stored for this artifact.",
 	})
@@ -1019,6 +1019,8 @@ func artifactCostRows(summary *core.LLMCostSummary) [][]string {
 			"latest run",
 			emptyDash(summary.LatestRun.RunID),
 			historyCallsText(summary.LatestRun.SummaryCalls, summary.LatestRun.EmbeddingCalls),
+			historyFailuresText(summary.LatestRun.SummaryFailures, summary.LatestRun.EmbeddingFailures, summary.LatestRun.InvalidSummaryPayloads),
+			historyDurationText(summary.LatestRun.DurationMS),
 			formatUSD(summary.LatestRun.Costs.EstimatedUSD),
 			formatUSD(summary.LatestRun.Costs.ProviderReportedUSD),
 			emptyDash(summary.LatestRun.UpdatedAt.UTC().Format(time.RFC3339Nano)),
@@ -1029,6 +1031,8 @@ func artifactCostRows(summary *core.LLMCostSummary) [][]string {
 			"lineage",
 			emptyDash(summary.Lineage.RunID),
 			historyCallsText(summary.Lineage.SummaryCalls, summary.Lineage.EmbeddingCalls),
+			historyFailuresText(summary.Lineage.SummaryFailures, summary.Lineage.EmbeddingFailures, summary.Lineage.InvalidSummaryPayloads),
+			historyDurationText(summary.Lineage.DurationMS),
 			formatUSD(summary.Lineage.Costs.EstimatedUSD),
 			formatUSD(summary.Lineage.Costs.ProviderReportedUSD),
 			emptyDash(summary.Lineage.UpdatedAt.UTC().Format(time.RFC3339Nano)),
@@ -1095,6 +1099,32 @@ func historyCallsText(summaryCalls int, embeddingCalls int) string {
 		return "-"
 	}
 	return strings.Join(parts, " ")
+}
+
+// historyFailuresText renders summary/embedding failure counts plus invalid payload rejections.
+func historyFailuresText(summaryFailures int, embeddingFailures int, invalidPayloads int) string {
+	parts := make([]string, 0, 3)
+	if summaryFailures > 0 {
+		parts = append(parts, fmt.Sprintf("summary %d", summaryFailures))
+	}
+	if embeddingFailures > 0 {
+		parts = append(parts, fmt.Sprintf("embedding %d", embeddingFailures))
+	}
+	if invalidPayloads > 0 {
+		parts = append(parts, fmt.Sprintf("invalid %d", invalidPayloads))
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// historyDurationText renders one millisecond duration as a human-readable string.
+func historyDurationText(durationMS int64) string {
+	if durationMS <= 0 {
+		return "-"
+	}
+	return (time.Duration(durationMS) * time.Millisecond).String()
 }
 
 // historyOperationLabel renders one compact lane label for list tables.
