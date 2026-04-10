@@ -363,10 +363,11 @@ func (i graphExplorerNodeItem) Title() string {
 // Description renders secondary node metadata and snippet text.
 func (i graphExplorerNodeItem) Description() string {
 	parts := make([]string, 0, 6)
-	if source := strings.TrimSpace(i.sourceLabel); source != "" {
+	source := strings.TrimSpace(i.sourceLabel)
+	if source != "" {
 		parts = append(parts, source)
 	}
-	if filePath := strings.TrimSpace(i.filePath); filePath != "" && filePath != strings.TrimSpace(i.label) {
+	if filePath := strings.TrimSpace(i.filePath); source != "" && filePath != "" && filePath != strings.TrimSpace(i.label) {
 		parts = append(parts, shortCompactPathValue(filePath, 32))
 	}
 	if kind := strings.TrimSpace(i.nodeType); kind != "" {
@@ -374,7 +375,7 @@ func (i graphExplorerNodeItem) Description() string {
 	} else if kind := strings.TrimSpace(i.blockKind); kind != "" {
 		parts = append(parts, kind)
 	}
-	if tail := strings.TrimSpace(i.tailSymbol); tail != "" && tail != strings.TrimSpace(i.id) {
+	if tail := strings.TrimSpace(i.tailSymbol); source != "" && tail != strings.TrimSpace(i.id) && tail != strings.TrimSpace(i.label) {
 		parts = append(parts, "tail "+tail)
 	}
 	if visibility := strings.TrimSpace(i.visibility); visibility != "" {
@@ -843,6 +844,7 @@ func (e *graphExplorerState) searchRequest(query string) (SearchRequest, error) 
 	}
 	req := SearchRequest{
 		GraphRefs:      graphRefs,
+		Snapshot:       e.effectiveSearchSnapshot(),
 		Query:          query,
 		VisibilityMode: e.effectiveVisibilityMode(),
 		TestMode:       e.effectiveTestMode(),
@@ -860,6 +862,37 @@ func (e *graphExplorerState) searchRequest(query string) (SearchRequest, error) 
 		req.Branch = strings.TrimSpace(item.Branch)
 	}
 	return req, nil
+}
+
+// effectiveSearchSnapshot returns the active historical search pin when one exists.
+func (e *graphExplorerState) effectiveSearchSnapshot() int64 {
+	if e == nil {
+		return 0
+	}
+	if e.structureContext != nil {
+		if snapshot := e.structureContext.snapshotStart; snapshot > 0 {
+			return snapshot
+		}
+	}
+	if item, ok := e.selectedNode(); ok {
+		if snapshot := item.snapshotStart; snapshot > 0 {
+			return snapshot
+		}
+	}
+	if root, ok := e.graphRootNode(); ok {
+		if snapshot := root.snapshotStart; snapshot > 0 {
+			return snapshot
+		}
+	}
+	if e.lineageSnapshot > 0 {
+		return e.lineageSnapshot
+	}
+	if item, ok := e.selectedArtifact(); ok {
+		if item.CurrentSnapshot > 0 {
+			return item.CurrentSnapshot
+		}
+	}
+	return 0
 }
 
 // effectiveVisibilityMode returns the current visibility filter mode.
@@ -2526,12 +2559,7 @@ func (e *graphExplorerState) groupedStructureListItems() []list.Item {
 	for _, key := range order {
 		group := groups[key]
 		sort.SliceStable(group.items, func(i, j int) bool {
-			left := strings.ToLower(strings.TrimSpace(group.items[i].Title()))
-			right := strings.ToLower(strings.TrimSpace(group.items[j].Title()))
-			if left != right {
-				return left < right
-			}
-			return strings.ToLower(strings.TrimSpace(group.items[i].id)) < strings.ToLower(strings.TrimSpace(group.items[j].id))
+			return explorerStructureItemLess(group.items[i], group.items[j])
 		})
 		filterParts := make([]string, 0, len(group.items)+1)
 		filterParts = append(filterParts, group.title)
@@ -2547,6 +2575,24 @@ func (e *graphExplorerState) groupedStructureListItems() []list.Item {
 		}
 	}
 	return items
+}
+
+// explorerStructureItemLess orders structural rows within one group.
+func explorerStructureItemLess(left graphExplorerNodeItem, right graphExplorerNodeItem) bool {
+	if strings.TrimSpace(left.nodeType) == "project" && strings.TrimSpace(right.nodeType) == "project" {
+		if left.versionStart != right.versionStart {
+			return left.versionStart > right.versionStart
+		}
+		if left.snapshotStart != right.snapshotStart {
+			return left.snapshotStart > right.snapshotStart
+		}
+	}
+	leftTitle := strings.ToLower(strings.TrimSpace(left.Title()))
+	rightTitle := strings.ToLower(strings.TrimSpace(right.Title()))
+	if leftTitle != rightTitle {
+		return leftTitle < rightTitle
+	}
+	return strings.ToLower(strings.TrimSpace(left.id)) < strings.ToLower(strings.TrimSpace(right.id))
 }
 
 // filteredStructureItems applies the explorer visibility, internal, and test defaults to structure browsing.
@@ -3591,12 +3637,24 @@ func explorerSnapshotDescriptorLabels(raw any) map[int64]string {
 			strings.TrimSpace(descriptor.GitDescribe),
 			explorerShortCommit(strings.TrimSpace(descriptor.Commit)),
 		)
+		label = explorerMeaningfulSnapshotDescriptorLabel(label)
 		if label == "" {
 			continue
 		}
 		rows[snapshot] = label
 	}
 	return rows
+}
+
+// explorerMeaningfulSnapshotDescriptorLabel removes low-information descriptor labels.
+func explorerMeaningfulSnapshotDescriptorLabel(label string) string {
+	label = strings.TrimSpace(label)
+	switch label {
+	case "", "0":
+		return ""
+	default:
+		return label
+	}
 }
 
 // explorerProjectSnapshotLabel renders one fallback label for a project snapshot row.

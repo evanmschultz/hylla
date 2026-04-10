@@ -152,6 +152,83 @@ func TestHandleSearch_HybridFiltersArtifactLeaks(t *testing.T) {
 	}
 }
 
+// TestHandleSearch_UsesExplicitSnapshot verifies callers can override active-snapshot search history.
+func TestHandleSearch_UsesExplicitSnapshot(t *testing.T) {
+	storage := &stubStorage{
+		queryResponse: []byte(`{"data":{"results":[{"id":"id1","artifact_ref":"repo@main","docstring":"alpha"}]}}`),
+		loadRepoMetadata: core.ArtifactMetadata{
+			ArtifactRef:     core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
+			EmbeddingMode:   core.EmbeddingModeContentDocstring,
+			CurrentSnapshot: 9,
+			IngestSnapshot:  9,
+		},
+		loadRepoMetadataOK: true,
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"artifact_ref": "repo@main",
+				"query":        "alpha",
+				"fields":       []string{"content"},
+				"node_type":    "block",
+				"limit":        5,
+				"snapshot":     7,
+			},
+		},
+	}
+	result, err := server.handleKeywordSearch(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleKeywordSearch: %v", err)
+	}
+	var response searchEnvelope
+	decodeToolJSON(t, result, &response)
+	if response.Search.Snapshot != 7 {
+		t.Fatalf("Search.Snapshot = %d, want 7", response.Search.Snapshot)
+	}
+	if !strings.Contains(storage.lastQuery, "le(snapshot_start, 7)") {
+		t.Fatalf("lastQuery = %q, want explicit snapshot filter", storage.lastQuery)
+	}
+}
+
+// TestHandleSearch_DefaultsToActiveSnapshot verifies omission still loads the active snapshot.
+func TestHandleSearch_DefaultsToActiveSnapshot(t *testing.T) {
+	storage := &stubStorage{
+		queryResponse: []byte(`{"data":{"results":[{"id":"id1","artifact_ref":"repo@main","docstring":"alpha"}]}}`),
+		loadRepoMetadata: core.ArtifactMetadata{
+			ArtifactRef:     core.ArtifactRef{ArtifactID: "repo", Branch: "main"},
+			EmbeddingMode:   core.EmbeddingModeContentDocstring,
+			CurrentSnapshot: 9,
+			IngestSnapshot:  9,
+		},
+		loadRepoMetadataOK: true,
+	}
+	server := newTestMCPServer(storage)
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]any{
+				"artifact_ref": "repo@main",
+				"query":        "alpha",
+				"fields":       []string{"content"},
+				"node_type":    "block",
+				"limit":        5,
+			},
+		},
+	}
+	result, err := server.handleKeywordSearch(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleKeywordSearch: %v", err)
+	}
+	var response searchEnvelope
+	decodeToolJSON(t, result, &response)
+	if response.Search.Snapshot != 9 {
+		t.Fatalf("Search.Snapshot = %d, want 9", response.Search.Snapshot)
+	}
+	if !strings.Contains(storage.lastQuery, "le(snapshot_start, 9)") {
+		t.Fatalf("lastQuery = %q, want active snapshot filter", storage.lastQuery)
+	}
+}
+
 // TestDecodeSearchHitsAny verifies multi-root search decoding.
 func TestDecodeSearchHitsAny(t *testing.T) {
 	raw := []byte(`{"data":{"blocks":[{"id":"b1","artifact_ref":"repo@main"}],"packages":[{"id":"p1","artifact_ref":"repo@main"}],"projects":[{"id":"proj1","artifact_ref":"repo@main"}]}}`)

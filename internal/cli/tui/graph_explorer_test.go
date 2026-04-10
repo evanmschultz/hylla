@@ -42,6 +42,9 @@ func TestNewGraphExplorerState_DefaultSearchGraphWide(t *testing.T) {
 	if req.ArtifactRef != "" {
 		t.Fatalf("ArtifactRef = %q, want empty graph-wide search", req.ArtifactRef)
 	}
+	if req.Snapshot != 0 {
+		t.Fatalf("Snapshot = %d, want zero for latest/current search", req.Snapshot)
+	}
 	if len(req.SearchTypes) != 1 || req.SearchTypes[0] != "keyword" {
 		t.Fatalf("SearchTypes = %#v, want keyword only", req.SearchTypes)
 	}
@@ -59,9 +62,10 @@ func TestGraphExplorerSearchRequest_ArtifactScopedVectorUsesSelection(t *testing
 	explorer := newGraphExplorerState([]string{"local"}, "local")
 	explorer.setArtifacts(ArtifactListResponse{
 		Artifacts: []ArtifactListItem{{
-			GraphRef:    "local",
-			ArtifactRef: "github.com/acme/project",
-			Branch:      "main",
+			GraphRef:        "local",
+			ArtifactRef:     "github.com/acme/project",
+			Branch:          "main",
+			CurrentSnapshot: 5,
 		}},
 	})
 	explorer.cycleSearchMode()
@@ -79,8 +83,27 @@ func TestGraphExplorerSearchRequest_ArtifactScopedVectorUsesSelection(t *testing
 	if req.Branch != "main" {
 		t.Fatalf("Branch = %q, want main", req.Branch)
 	}
+	if req.Snapshot != 5 {
+		t.Fatalf("Snapshot = %d, want selected artifact current snapshot", req.Snapshot)
+	}
 	if len(req.SearchTypes) != 1 || req.SearchTypes[0] != "vector" {
 		t.Fatalf("SearchTypes = %#v, want vector only", req.SearchTypes)
+	}
+}
+
+// TestGraphExplorerSearchRequest_InheritsLineageSnapshot verifies historical explorer sessions pin search to the active lineage snapshot.
+func TestGraphExplorerSearchRequest_InheritsLineageSnapshot(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.lineageSnapshot = 7
+
+	req, err := explorer.searchRequest("needle")
+	if err != nil {
+		t.Fatalf("searchRequest: %v", err)
+	}
+	if req.Snapshot != 7 {
+		t.Fatalf("Snapshot = %d, want 7", req.Snapshot)
 	}
 }
 
@@ -2505,6 +2528,72 @@ func TestExplorerOverviewMetadataProjectSnapshots_FallsBackToRepoField(t *testin
 	}
 }
 
+// TestExplorerOverviewProjectSnapshotItems_ZeroDescriptorFallsBackToSnapshot verifies low-information descriptor labels do not suppress snapshot fallback labels.
+func TestExplorerOverviewProjectSnapshotItems_ZeroDescriptorFallsBackToSnapshot(t *testing.T) {
+	t.Parallel()
+
+	items := explorerOverviewProjectSnapshotItems(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"metadata": []map[string]any{{
+					"artifact_ref":         "github.com/acme/project",
+					"snapshot_descriptors": `[{"snapshot_int":3,"module_version":"0"}]`,
+					"repo_project_snapshots": []map[string]any{
+						{
+							"id":             "project:github.com/acme/project",
+							"artifact_ref":   "github.com/acme/project",
+							"branch":         "main",
+							"snapshot_start": 3,
+						},
+					},
+				}},
+			},
+		}),
+	})
+
+	if len(items) != 1 {
+		t.Fatalf("len(items) = %d, want 1", len(items))
+	}
+	if got := items[0].Title(); got != "snapshot 3" {
+		t.Fatalf("Title() = %q, want %q", got, "snapshot 3")
+	}
+}
+
+// TestGraphExplorerState_GroupedStructureListItems_ProjectsNewestFirst verifies project scope rows stay newest-first instead of lexically sorted.
+func TestGraphExplorerState_GroupedStructureListItems_ProjectsNewestFirst(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.structureItems = []graphExplorerNodeItem{
+		{id: "project:one", nodeType: "project", label: "v1.0.0", versionStart: 1, snapshotStart: 1},
+		{id: "project:three", nodeType: "project", label: "v3.0.0", versionStart: 3, snapshotStart: 3},
+		{id: "project:two", nodeType: "project", label: "v2.0.0", versionStart: 2, snapshotStart: 2},
+	}
+
+	items := explorer.groupedStructureListItems()
+	if len(items) != 4 {
+		t.Fatalf("len(items) = %d, want 4", len(items))
+	}
+	first, ok := items[1].(graphExplorerNodeItem)
+	if !ok {
+		t.Fatalf("items[1] type = %T, want graphExplorerNodeItem", items[1])
+	}
+	second, ok := items[2].(graphExplorerNodeItem)
+	if !ok {
+		t.Fatalf("items[2] type = %T, want graphExplorerNodeItem", items[2])
+	}
+	third, ok := items[3].(graphExplorerNodeItem)
+	if !ok {
+		t.Fatalf("items[3] type = %T, want graphExplorerNodeItem", items[3])
+	}
+	if first.Title() != "v3.0.0" || second.Title() != "v2.0.0" || third.Title() != "v1.0.0" {
+		t.Fatalf("project order = [%q %q %q], want newest-first", first.Title(), second.Title(), third.Title())
+	}
+}
+
 // TestGraphExplorerState_HeaderLine_StructureUsesScope verifies structural browse chrome leads with the selected scope label.
 func TestGraphExplorerState_HeaderLine_StructureUsesScope(t *testing.T) {
 	t.Parallel()
@@ -3114,8 +3203,8 @@ func TestExplorerStructureItemsFromNav_PreservesFilterMetadata(t *testing.T) {
 	}
 }
 
-// TestGraphExplorerNodeItem_DescriptionOmitsFilePrefix verifies scope metadata shows compact relative paths without a redundant file prefix.
-func TestGraphExplorerNodeItem_DescriptionOmitsFilePrefix(t *testing.T) {
+// TestGraphExplorerNodeItem_DescriptionCompactsStructuralRows verifies scope rows drop redundant file and tail metadata.
+func TestGraphExplorerNodeItem_DescriptionCompactsStructuralRows(t *testing.T) {
 	t.Parallel()
 
 	item := graphExplorerNodeItem{
@@ -3126,13 +3215,57 @@ func TestGraphExplorerNodeItem_DescriptionOmitsFilePrefix(t *testing.T) {
 	}
 
 	got := item.Description()
-	if strings.Contains(got, "file app/service.go") {
-		t.Fatalf("Description() = %q, want no literal file prefix", got)
+	if strings.Contains(got, "app/service.go") {
+		t.Fatalf("Description() = %q, want structural file path omitted", got)
 	}
-	if !strings.Contains(got, "app/service.go") {
-		t.Fatalf("Description() = %q, want relative path metadata", got)
+	if strings.Contains(got, "tail Config") {
+		t.Fatalf("Description() = %q, want redundant tail omitted", got)
 	}
 	if !strings.Contains(got, "struct") {
+		t.Fatalf("Description() = %q, want kind metadata", got)
+	}
+}
+
+// TestGraphExplorerNodeItem_DescriptionKeepsSearchMetadata verifies non-structural rows still show file and tail metadata.
+func TestGraphExplorerNodeItem_DescriptionKeepsSearchMetadata(t *testing.T) {
+	t.Parallel()
+
+	item := graphExplorerNodeItem{
+		label:       "Config",
+		filePath:    "app/service.go",
+		nodeType:    "struct",
+		tailSymbol:  "ConfigType",
+		sourceLabel: "search",
+	}
+
+	got := item.Description()
+	if !strings.Contains(got, "app/service.go") {
+		t.Fatalf("Description() = %q, want file path metadata", got)
+	}
+	if !strings.Contains(got, "tail ConfigType") {
+		t.Fatalf("Description() = %q, want tail metadata", got)
+	}
+	if !strings.Contains(got, "struct") {
+		t.Fatalf("Description() = %q, want kind metadata", got)
+	}
+}
+
+// TestGraphExplorerNodeItem_DescriptionOmitsStructuralBlockFilePath verifies block scope rows free width for higher-signal metadata.
+func TestGraphExplorerNodeItem_DescriptionOmitsStructuralBlockFilePath(t *testing.T) {
+	t.Parallel()
+
+	item := graphExplorerNodeItem{
+		label:    "Runner.Run",
+		filePath: "internal/cli/runner.go",
+		nodeType: "func",
+		summary:  "Runs the CLI entrypoint.",
+	}
+
+	got := item.Description()
+	if strings.Contains(got, "internal/cli/runner.go") {
+		t.Fatalf("Description() = %q, want structural block file path omitted", got)
+	}
+	if !strings.Contains(got, "func") {
 		t.Fatalf("Description() = %q, want kind metadata", got)
 	}
 }

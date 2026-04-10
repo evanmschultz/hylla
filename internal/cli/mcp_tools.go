@@ -105,6 +105,7 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithNumber("limit", mcp.Description("Max results per type")),
 		mcp.WithString("artifact_ref", mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
 		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
+		mcp.WithNumber("snapshot", mcp.Description("Optional ingest snapshot override for historical browsing")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleSearch)
 
@@ -123,6 +124,7 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithNumber("limit", mcp.Description("Max results per type")),
 		mcp.WithString("artifact_ref", mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
 		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
+		mcp.WithNumber("snapshot", mcp.Description("Optional ingest snapshot override for historical browsing")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleKeywordSearch)
 
@@ -139,6 +141,7 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithNumber("limit", mcp.Description("Max results per type")),
 		mcp.WithString("artifact_ref", mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
 		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
+		mcp.WithNumber("snapshot", mcp.Description("Optional ingest snapshot override for historical browsing")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleVectorSearch)
 
@@ -957,10 +960,14 @@ func (s *mcpServer) handleSearch(ctx context.Context, req mcp.CallToolRequest) (
 		meta.ArtifactRef = repoRef.ArtifactID
 		meta.Branch = repoRef.Branch
 	}
-	snapshot, err := loadActiveSnapshot(ctx, storage, repoRef)
-	if err != nil {
-		return toolError(err)
+	snapshot := args.Snapshot
+	if snapshot <= 0 {
+		snapshot, err = loadActiveSnapshot(ctx, storage, repoRef)
+		if err != nil {
+			return toolError(err)
+		}
 	}
+	meta.Snapshot = snapshot
 
 	for _, searchType := range searchTypes {
 		switch searchType {
@@ -1023,9 +1030,12 @@ func (s *mcpServer) handleKeywordSearch(ctx context.Context, req mcp.CallToolReq
 	if err != nil {
 		return toolError(err)
 	}
-	snapshot, err := loadActiveSnapshot(ctx, storage, repoRef)
-	if err != nil {
-		return toolError(err)
+	snapshot := args.Snapshot
+	if snapshot <= 0 {
+		snapshot, err = loadActiveSnapshot(ctx, storage, repoRef)
+		if err != nil {
+			return toolError(err)
+		}
 	}
 	nodeType := normalizeNodeType(args.NodeType, "block")
 	visibilityMode := effectiveSearchVisibilityMode(args.VisibilityMode, args.TestMode)
@@ -1046,6 +1056,7 @@ func (s *mcpServer) handleKeywordSearch(ctx context.Context, req mcp.CallToolReq
 		InternalMode:   internalMode,
 		IDSearchMode:   idSearchMode,
 		KeywordFields:  exec.KeywordFields,
+		Snapshot:       snapshot,
 		Deduped:        deduped,
 	}
 	if repoRef.ArtifactID != "" {
@@ -1089,9 +1100,12 @@ func (s *mcpServer) handleVectorSearch(ctx context.Context, req mcp.CallToolRequ
 	if err != nil {
 		return toolError(err)
 	}
-	snapshot, err := loadActiveSnapshot(ctx, storage, repoRef)
-	if err != nil {
-		return toolError(err)
+	snapshot := args.Snapshot
+	if snapshot <= 0 {
+		snapshot, err = loadActiveSnapshot(ctx, storage, repoRef)
+		if err != nil {
+			return toolError(err)
+		}
 	}
 	field := normalizeEmbeddingField(args.Field)
 	if field == "" {
@@ -1113,6 +1127,7 @@ func (s *mcpServer) handleVectorSearch(ctx context.Context, req mcp.CallToolRequ
 		VisibilityMode: visibilityMode,
 		TestMode:       testMode,
 		InternalMode:   internalMode,
+		Snapshot:       snapshot,
 		VectorField:    exec.VectorField,
 		Deduped:        deduped,
 	}

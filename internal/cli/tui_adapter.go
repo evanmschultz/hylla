@@ -5862,6 +5862,7 @@ func (s *tuiService) SearchGraph(ctx context.Context, req tui.SearchRequest) (tu
 		"graph_refs", req.GraphRefs,
 		"artifact_ref", req.ArtifactRef,
 		"branch", req.Branch,
+		"snapshot", req.Snapshot,
 		"query_len", len(strings.TrimSpace(req.Query)),
 		"limit", req.Limit,
 		"search_types", req.SearchTypes,
@@ -5903,6 +5904,7 @@ func (s *tuiService) SearchGraph(ctx context.Context, req tui.SearchRequest) (tu
 			NodeType:      nodeType,
 			ArtifactRef:   strings.TrimSpace(repoRef.ArtifactID),
 			Branch:        strings.TrimSpace(repoRef.Branch),
+			Snapshot:      req.Snapshot,
 			KeywordFields: nil,
 			VectorField:   vectorField,
 		},
@@ -5930,6 +5932,9 @@ func (s *tuiService) SearchGraph(ctx context.Context, req tui.SearchRequest) (tu
 		}
 		if strings.TrimSpace(repoRef.Branch) != "" {
 			args["branch"] = strings.TrimSpace(repoRef.Branch)
+		}
+		if req.Snapshot > 0 {
+			args["snapshot"] = req.Snapshot
 		}
 		if len(req.Vector) > 0 {
 			args["vector"] = append([]float32{}, req.Vector...)
@@ -5967,6 +5972,9 @@ func (s *tuiService) SearchGraph(ctx context.Context, req tui.SearchRequest) (tu
 		if strings.TrimSpace(response.Search.Branch) == "" && strings.TrimSpace(envelope.Search.Branch) != "" {
 			response.Search.Branch = strings.TrimSpace(envelope.Search.Branch)
 		}
+		if response.Search.Snapshot <= 0 && envelope.Search.Snapshot > 0 {
+			response.Search.Snapshot = envelope.Search.Snapshot
+		}
 	}
 	response.Search.KeywordFields = append([]string{}, keywordFields...)
 	s.logInfo(
@@ -5974,6 +5982,7 @@ func (s *tuiService) SearchGraph(ctx context.Context, req tui.SearchRequest) (tu
 		"graph_refs", graphRefs,
 		"artifact_ref", response.Search.ArtifactRef,
 		"branch", response.Search.Branch,
+		"snapshot", response.Search.Snapshot,
 		"result_count", len(response.Results),
 		"deduped", response.Search.Deduped,
 		"sources", response.Search.Sources,

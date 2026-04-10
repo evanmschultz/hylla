@@ -84,6 +84,7 @@ type searchResponseMeta struct {
 	IDSearchMode   string   `json:"id_search_mode,omitempty"`
 	ArtifactRef    string   `json:"artifact_ref,omitempty"`
 	Branch         string   `json:"branch,omitempty"`
+	Snapshot       int64    `json:"snapshot,omitempty"`
 	KeywordFields  []string `json:"keyword_fields,omitempty"`
 	VectorField    string   `json:"vector_field,omitempty"`
 	Deduped        int      `json:"deduped"`

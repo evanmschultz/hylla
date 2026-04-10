@@ -54,6 +54,7 @@ type searchArgs struct {
 	GraphRef       string    `json:"graph_ref"`       // GraphRef selects a graph registry entry.
 	ArtifactRef    string    `json:"artifact_ref"`    // ArtifactRef scopes the search.
 	Branch         string    `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
+	Snapshot       int64     `json:"snapshot"`        // Snapshot pins search to one historical ingest snapshot.
 	Query          string    `json:"query"`           // Query holds keyword terms.
 	VisibilityMode string    `json:"visibility_mode"` // VisibilityMode controls public vs private search results.
 	TestMode       string    `json:"test_mode"`       // TestMode controls whether test nodes are included.
@@ -74,6 +75,7 @@ type keywordSearchArgs struct {
 	GraphRef       string   `json:"graph_ref"`       // GraphRef selects a graph registry entry.
 	ArtifactRef    string   `json:"artifact_ref"`    // ArtifactRef scopes the search.
 	Branch         string   `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
+	Snapshot       int64    `json:"snapshot"`        // Snapshot pins search to one historical ingest snapshot.
 	Query          string   `json:"query"`           // Query holds keyword terms.
 	VisibilityMode string   `json:"visibility_mode"` // VisibilityMode controls public vs private search results.
 	TestMode       string   `json:"test_mode"`       // TestMode controls whether test nodes are included.
@@ -89,6 +91,7 @@ type vectorSearchArgs struct {
 	GraphRef       string    `json:"graph_ref"`       // GraphRef selects a graph registry entry.
 	ArtifactRef    string    `json:"artifact_ref"`    // ArtifactRef scopes the search.
 	Branch         string    `json:"branch"`          // Branch overrides the artifact_ref branch when provided.
+	Snapshot       int64     `json:"snapshot"`        // Snapshot pins search to one historical ingest snapshot.
 	VisibilityMode string    `json:"visibility_mode"` // VisibilityMode controls public vs private search results.
 	TestMode       string    `json:"test_mode"`       // TestMode controls whether test nodes are included.
 	InternalMode   string    `json:"internal_mode"`   // InternalMode controls internal-package visibility.

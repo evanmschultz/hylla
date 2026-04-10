@@ -762,6 +762,8 @@ type SearchRequest struct {
 	ArtifactRef string
 	// Branch overrides the selected artifact branch when provided.
 	Branch string
+	// Snapshot pins the search to one historical ingest snapshot when non-zero.
+	Snapshot int64
 	// Query is the user-entered search phrase.
 	Query string
 	// VisibilityMode controls whether private results are included.
@@ -858,6 +860,8 @@ type SearchResponseMeta struct {
 	ArtifactRef string
 	// Branch records the selected branch scope when present.
 	Branch string
+	// Snapshot records the pinned snapshot used for this query when non-zero.
+	Snapshot int64
 	// KeywordFields records the selected keyword predicates.
 	KeywordFields []string
 	// VectorField records the selected embedding field.
