@@ -364,10 +364,11 @@ func (i graphExplorerNodeItem) Title() string {
 func (i graphExplorerNodeItem) Description() string {
 	parts := make([]string, 0, 6)
 	source := strings.TrimSpace(i.sourceLabel)
+	compactMetadata := explorerCompactListMetadata(source)
 	if source != "" {
 		parts = append(parts, source)
 	}
-	if filePath := strings.TrimSpace(i.filePath); source != "" && filePath != "" && filePath != strings.TrimSpace(i.label) {
+	if filePath := strings.TrimSpace(i.filePath); !compactMetadata && filePath != "" && filePath != strings.TrimSpace(i.label) {
 		parts = append(parts, shortCompactPathValue(filePath, 32))
 	}
 	if kind := strings.TrimSpace(i.nodeType); kind != "" {
@@ -375,7 +376,7 @@ func (i graphExplorerNodeItem) Description() string {
 	} else if kind := strings.TrimSpace(i.blockKind); kind != "" {
 		parts = append(parts, kind)
 	}
-	if tail := strings.TrimSpace(i.tailSymbol); source != "" && tail != strings.TrimSpace(i.id) && tail != strings.TrimSpace(i.label) {
+	if tail := strings.TrimSpace(i.tailSymbol); !compactMetadata && tail != strings.TrimSpace(i.id) && tail != strings.TrimSpace(i.label) {
 		parts = append(parts, "tail "+tail)
 	}
 	if visibility := strings.TrimSpace(i.visibility); visibility != "" {
@@ -395,6 +396,16 @@ func (i graphExplorerNodeItem) Description() string {
 		parts = append(parts, truncateExplorerSnippet(snippet, 84))
 	}
 	return strings.Join(parts, "  •  ")
+}
+
+// explorerCompactListMetadata reports whether one row source should use compact metadata rendering.
+func explorerCompactListMetadata(source string) bool {
+	switch strings.TrimSpace(strings.ToLower(source)) {
+	case "", "uses", "used by":
+		return true
+	default:
+		return false
+	}
 }
 
 // FilterValue returns the filter corpus for the node row.
@@ -707,10 +718,7 @@ func (e *graphExplorerState) headerLine() string {
 		return ""
 	}
 	if e.inGraphMode() && e.navigation != nil {
-		rootLabel := explorerScopeDisplayLabel(strings.TrimSpace(e.navigation.NodeID), strings.TrimSpace(e.navigation.ArtifactRef), strings.TrimSpace(e.navigation.Branch))
-		if e.width > 0 {
-			rootLabel = explorerCompactSlashPath(rootLabel, max(24, e.width/3))
-		}
+		rootLabel := explorerNodeTailLabel(strings.TrimSpace(e.navigation.NodeID), strings.TrimSpace(e.navigation.ArtifactRef), strings.TrimSpace(e.navigation.Branch))
 		parts := []string{
 			graphNavigationLabel(strings.TrimSpace(e.navigation.Direction)),
 			"Edge " + defaultExplorerValue(strings.TrimSpace(e.navigation.Edge), "code.depends_on"),
@@ -1761,8 +1769,8 @@ func (e *graphExplorerState) rebuildList() {
 					parentID:    strings.TrimSpace(item.ParentID),
 					filePath:    strings.TrimSpace(item.FilePath),
 					blockKind:   strings.TrimSpace(item.BlockKind),
-					label:       explorerNodeListLabel(strings.TrimSpace(item.ID), strings.TrimSpace(item.ArtifactRef), strings.TrimSpace(item.Branch)),
-					sourceLabel: "nav",
+					label:       explorerNodeTailLabel(strings.TrimSpace(item.ID), strings.TrimSpace(item.ArtifactRef), strings.TrimSpace(item.Branch)),
+					sourceLabel: graphNavigationSourceLabel(strings.TrimSpace(e.navigation.Direction)),
 				})
 			}
 		}
@@ -1935,9 +1943,14 @@ func (e *graphExplorerState) navigationFrontier() []GraphNavItem {
 	if e == nil || e.navigation == nil {
 		return nil
 	}
-	frontier := make([]GraphNavItem, 0, len(e.navigation.Results))
-	rootID := strings.TrimSpace(e.navigation.NodeID)
-	for _, item := range e.navigation.Results {
+	return graphNavigationFrontier(*e.navigation)
+}
+
+// graphNavigationFrontier filters one graph navigation response down to visible frontier rows.
+func graphNavigationFrontier(response GraphNavResponse) []GraphNavItem {
+	frontier := make([]GraphNavItem, 0, len(response.Results))
+	rootID := strings.TrimSpace(response.NodeID)
+	for _, item := range response.Results {
 		if strings.TrimSpace(item.ID) == rootID {
 			continue
 		}
@@ -2499,6 +2512,18 @@ func explorerNodeListLabel(id string, artifactRef string, branch string) string 
 		return label
 	}
 	return "…" + label[len(label)-43:]
+}
+
+// explorerNodeTailLabel renders the final identifier segment for compact header use.
+func explorerNodeTailLabel(id string, artifactRef string, branch string) string {
+	label := strings.TrimSpace(explorerNodeListLabel(id, artifactRef, branch))
+	if label == "" {
+		return ""
+	}
+	if index := strings.LastIndex(label, "/"); index >= 0 && index+1 < len(label) {
+		return strings.TrimSpace(label[index+1:])
+	}
+	return label
 }
 
 // explorerScopeDisplayLabel renders the human explorer scope label without the GitHub host prefix.
@@ -3069,6 +3094,16 @@ func graphNavigationLabel(direction string) string {
 		return "Dependents"
 	default:
 		return "Dependencies"
+	}
+}
+
+// graphNavigationSourceLabel renders the compact row source label for one graph direction.
+func graphNavigationSourceLabel(direction string) string {
+	switch strings.TrimSpace(direction) {
+	case "inbound":
+		return "used by"
+	default:
+		return "uses"
 	}
 }
 

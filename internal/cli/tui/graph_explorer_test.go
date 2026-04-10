@@ -2616,6 +2616,31 @@ func TestGraphExplorerState_HeaderLine_StructureUsesScope(t *testing.T) {
 	}
 }
 
+// TestGraphExplorerState_HeaderLine_NavigationUsesRootTail verifies dependency/dependent headers show the compact root tail instead of the full scope path.
+func TestGraphExplorerState_HeaderLine_NavigationUsesRootTail(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.width = 120
+	explorer.graphEntry = &graphExplorerListSnapshot{}
+	explorer.navigation = &GraphNavResponse{
+		ArtifactRef:    "github.com/evanmschultz/hylla",
+		Branch:         "main",
+		NodeID:         "github.com/evanmschultz/hylla/internal/cli/preflightErrors",
+		Direction:      "outbound",
+		Edge:           "code.depends_on",
+		TraversalScope: "artifact",
+	}
+
+	got := explorer.headerLine()
+	if !strings.Contains(got, "Root preflightErrors") {
+		t.Fatalf("headerLine() = %q, want compact root tail", got)
+	}
+	if strings.Contains(got, "internal/cli/preflightErrors") {
+		t.Fatalf("headerLine() = %q, want full scope path omitted from root label", got)
+	}
+}
+
 // TestGraphExplorerState_CycleSearchMode_WithoutArtifactStaysKeyword verifies graph-wide explorer state cannot cycle into artifact-only search modes.
 func TestGraphExplorerState_CycleSearchMode_WithoutArtifactStaysKeyword(t *testing.T) {
 	t.Parallel()
@@ -3247,6 +3272,62 @@ func TestGraphExplorerNodeItem_DescriptionKeepsSearchMetadata(t *testing.T) {
 	}
 	if !strings.Contains(got, "struct") {
 		t.Fatalf("Description() = %q, want kind metadata", got)
+	}
+}
+
+// TestGraphExplorerNodeItem_DescriptionCompactsNavigationRows verifies dependency/dependent rows use the same compact metadata policy as scope rows.
+func TestGraphExplorerNodeItem_DescriptionCompactsNavigationRows(t *testing.T) {
+	t.Parallel()
+
+	item := graphExplorerNodeItem{
+		label:       "preflightErrors",
+		filePath:    "internal/cli/preflight.go",
+		nodeType:    "func",
+		tailSymbol:  "preflightErrors",
+		sourceLabel: "uses",
+		visibility:  "private",
+		internal:    true,
+	}
+
+	got := item.Description()
+	if strings.Contains(got, "internal/cli/preflight.go") {
+		t.Fatalf("Description() = %q, want navigation file path omitted", got)
+	}
+	if strings.Contains(got, "tail preflightErrors") {
+		t.Fatalf("Description() = %q, want redundant navigation tail omitted", got)
+	}
+	if !strings.Contains(got, "uses") || !strings.Contains(got, "func") || !strings.Contains(got, "private") || !strings.Contains(got, "internal") {
+		t.Fatalf("Description() = %q, want compact navigation metadata", got)
+	}
+}
+
+// TestGraphExplorerNavigationRows_UseTailLabels verifies dependency/dependent rows title themselves with the final ID segment.
+func TestGraphExplorerNavigationRows_UseTailLabels(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.navigation = &GraphNavResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/evanmschultz/hylla",
+		Branch:      "main",
+		NodeID:      "github.com/evanmschultz/hylla/internal/cli/Runner.Run",
+		Direction:   "inbound",
+		Results: []GraphNavItem{{
+			ID:          "github.com/evanmschultz/hylla/internal/cli/preflightErrors",
+			ArtifactRef: "github.com/evanmschultz/hylla",
+			Branch:      "main",
+			BlockKind:   "func",
+		}},
+	}
+	explorer.listMode = graphExplorerListNavigation
+	explorer.rebuildList()
+
+	item, ok := explorer.list.Items()[0].(graphExplorerNodeItem)
+	if !ok {
+		t.Fatalf("expected graph explorer node item")
+	}
+	if got := item.Title(); got != "preflightErrors" {
+		t.Fatalf("Title() = %q, want tail label", got)
 	}
 }
 
