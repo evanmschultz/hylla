@@ -12,8 +12,8 @@
   │                              │ │ │ Client Dependencies    │ │                          │     │  
   │                              │ │ │  Blocks used by Cl...  │ │   ## Node detail         │     │  
   │                              │ │ │                        │ │                          │     │  
-  │                              │ │ │                        │ │   Loading full node      │     │  
-  │                              │ │ │ │ NewClient            │ │   detail...              │     │  
+  │                              │ │ │                        │ │   Node detail not        │     │  
+  │                              │ │ │ │ NewClient            │ │   loaded yet.            │     │  
   │                              │ │ │ │ function  •  public  │ │                          │     │  
   ╰──────────────────────────────╯ │ │ …                      │ │   • Graph: local         │     │  
   ╭──────────────────────────────╮ │ │                        │ │   • Artifact:            │     │  

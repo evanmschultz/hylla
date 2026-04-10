@@ -80,6 +80,20 @@ func TestAppGolden_ExplorerNavigationPane(t *testing.T) {
 	assertAppGoldenSnapshot(t, app, "Client Dependencies")
 }
 
+// TestAppGolden_ExplorerArtifactList snapshots artifact browser row metadata.
+func TestAppGolden_ExplorerArtifactList(t *testing.T) {
+	t.Parallel()
+	app := newGoldenTestAppExplorerArtifacts(t)
+	assertAppGoldenSnapshot(t, app, "acme/project@main")
+}
+
+// TestAppGolden_ExplorerScopePane snapshots structural scope rows without summary leakage.
+func TestAppGolden_ExplorerScopePane(t *testing.T) {
+	t.Parallel()
+	app := newGoldenTestAppExplorerScope(t)
+	assertAppGoldenSnapshot(t, app, "snapshot 2")
+}
+
 // TestAppGolden_ManageProcessesModal_NoProcesses snapshots process management when no rows exist.
 func TestAppGolden_ManageProcessesModal_NoProcesses(t *testing.T) {
 	t.Parallel()
@@ -270,6 +284,110 @@ func newGoldenTestAppExplorerNavigation(t *testing.T) *App {
 			{ID: "github.com/acme/project/pkg/Client.Summarize", ArtifactRef: "github.com/acme/project", Branch: "main", ParentID: root.id, BlockKind: "method", TailSymbol: "Client.Summarize", Visibility: "public", Internal: true},
 		},
 	}, root)
+	session.Explorer.refreshDetailFromSelection()
+	return app
+}
+
+// newGoldenTestAppExplorerArtifacts constructs one deterministic explorer artifact browser with populated rows.
+func newGoldenTestAppExplorerArtifacts(t *testing.T) *App {
+	t.Helper()
+	service := newStubServiceForTUI(t)
+	service.graphListFn = func() ([]GraphOption, error) {
+		return []GraphOption{{Name: "local", Label: "local"}}, nil
+	}
+	service.artifactListFn = func(req ArtifactListRequest) (ArtifactListResponse, error) {
+		return ArtifactListResponse{
+			GraphRefs: req.GraphRefs,
+			Artifacts: []ArtifactListItem{
+				{
+					GraphRef:         "local",
+					ArtifactRef:      "github.com/acme/project@main",
+					Branch:           "main",
+					EnrichmentMode:   "full_enrichment",
+					EnrichmentStatus: "complete",
+					LatestTag:        "v1.2.3",
+					LatestRelease:    "v1.2.3",
+					SummaryAvailable: true,
+					CurrentSnapshot:  2,
+					IngestSnapshot:   2,
+				},
+			},
+		}, nil
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	_, _ = app.Update(teaWindowSizeForGolden())
+	app.modal = nil
+	_, cmd := app.Update(createWorkspaceChatMsg{Kind: chatKindGraphExplorer, Custom: false})
+	runAppCmd(t, app, cmd, 0)
+	return app
+}
+
+// newGoldenTestAppExplorerScope constructs one deterministic structural scope with project snapshots selected.
+func newGoldenTestAppExplorerScope(t *testing.T) *App {
+	t.Helper()
+	service := newStubServiceForTUI(t)
+	service.graphListFn = func() ([]GraphOption, error) {
+		return []GraphOption{{Name: "local", Label: "local"}}, nil
+	}
+	service.artifactListFn = func(req ArtifactListRequest) (ArtifactListResponse, error) {
+		return ArtifactListResponse{
+			GraphRefs: req.GraphRefs,
+			Artifacts: []ArtifactListItem{{
+				GraphRef:    "local",
+				ArtifactRef: "github.com/acme/project",
+				Branch:      "main",
+			}},
+		}, nil
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	_, _ = app.Update(teaWindowSizeForGolden())
+	app.modal = nil
+	_, cmd := app.Update(createWorkspaceChatMsg{Kind: chatKindGraphExplorer, Custom: false})
+	runAppCmd(t, app, cmd, 0)
+	session := app.store.activeSession()
+	if session == nil || session.Explorer == nil {
+		t.Fatalf("expected explorer session")
+	}
+	session.Explorer.setOverview(ArtifactOverviewResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		Snapshot:    2,
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"metadata": []map[string]any{{
+					"artifact_ref": "github.com/acme/project",
+				}},
+				"projects": []map[string]any{
+					{
+						"id":             "project:github.com/acme/project",
+						"artifact_ref":   "github.com/acme/project",
+						"branch":         "main",
+						"snapshot_start": 2,
+						"block_kind":     "project",
+						"summary":        "Repository summary should not leak into the row.",
+					},
+					{
+						"id":             "project:github.com/acme/project",
+						"artifact_ref":   "github.com/acme/project",
+						"branch":         "main",
+						"snapshot_start": 1,
+						"block_kind":     "project",
+						"summary":        "Older repository summary should also stay out of the row.",
+					},
+				},
+			},
+		}),
+	})
+	if !session.Explorer.restoreSelection(explorerNodeCacheKey("local", "github.com/acme/project", "main", "project:github.com/acme/project", 2)) {
+		t.Fatalf("expected project snapshot selection")
+	}
 	session.Explorer.refreshDetailFromSelection()
 	return app
 }

@@ -224,6 +224,7 @@ type graphExplorerState struct {
 	detailTitle              string
 	detailText               string
 	detailRaw                string
+	pendingNodeFullKey       string
 	showRaw                  bool
 	settingsChoice           int
 	actionChoice             int
@@ -282,18 +283,12 @@ func (i graphExplorerArtifactItem) Title() string {
 
 // Description renders secondary artifact metadata for the browser list.
 func (i graphExplorerArtifactItem) Description() string {
-	parts := make([]string, 0, 3)
-	if graphRef := strings.TrimSpace(i.artifact.GraphRef); graphRef != "" {
-		parts = append(parts, graphRef)
-	}
+	parts := make([]string, 0, 2)
 	if mode := explorerEnrichmentModeLabel(i.artifact.EnrichmentMode); mode != "" {
 		parts = append(parts, mode)
 	}
 	if status := strings.TrimSpace(i.artifact.EnrichmentStatus); status != "" {
 		parts = append(parts, status)
-	}
-	if tag := strings.TrimSpace(i.artifact.LatestTag); tag != "" {
-		parts = append(parts, "tag "+tag)
 	}
 	return strings.Join(parts, "  •  ")
 }
@@ -347,6 +342,7 @@ type graphExplorerNodeItem struct {
 	docstring        string
 	label            string
 	sourceLabel      string
+	descriptionMode  string
 }
 
 // Title renders the primary node row label.
@@ -364,11 +360,11 @@ func (i graphExplorerNodeItem) Title() string {
 func (i graphExplorerNodeItem) Description() string {
 	parts := make([]string, 0, 6)
 	source := strings.TrimSpace(i.sourceLabel)
-	compactMetadata := explorerCompactListMetadata(source)
-	if source != "" {
+	searchMode := strings.EqualFold(strings.TrimSpace(i.descriptionMode), "search")
+	if searchMode && source != "" {
 		parts = append(parts, source)
 	}
-	if filePath := strings.TrimSpace(i.filePath); !compactMetadata && filePath != "" && filePath != strings.TrimSpace(i.label) {
+	if filePath := strings.TrimSpace(i.filePath); searchMode && filePath != "" && filePath != strings.TrimSpace(i.label) {
 		parts = append(parts, shortCompactPathValue(filePath, 32))
 	}
 	if kind := strings.TrimSpace(i.nodeType); kind != "" {
@@ -376,7 +372,7 @@ func (i graphExplorerNodeItem) Description() string {
 	} else if kind := strings.TrimSpace(i.blockKind); kind != "" {
 		parts = append(parts, kind)
 	}
-	if tail := strings.TrimSpace(i.tailSymbol); !compactMetadata && tail != strings.TrimSpace(i.id) && tail != strings.TrimSpace(i.label) {
+	if tail := strings.TrimSpace(i.tailSymbol); searchMode && tail != strings.TrimSpace(i.id) && tail != strings.TrimSpace(i.label) {
 		parts = append(parts, "tail "+tail)
 	}
 	if visibility := strings.TrimSpace(i.visibility); visibility != "" {
@@ -388,24 +384,16 @@ func (i graphExplorerNodeItem) Description() string {
 	if i.isTest {
 		parts = append(parts, "test")
 	}
-	snippet := strings.TrimSpace(i.summary)
-	if snippet == "" {
-		snippet = strings.TrimSpace(i.docstring)
-	}
-	if snippet != "" {
-		parts = append(parts, truncateExplorerSnippet(snippet, 84))
+	if searchMode {
+		snippet := strings.TrimSpace(i.summary)
+		if snippet == "" {
+			snippet = strings.TrimSpace(i.docstring)
+		}
+		if snippet != "" {
+			parts = append(parts, truncateExplorerSnippet(snippet, 84))
+		}
 	}
 	return strings.Join(parts, "  •  ")
-}
-
-// explorerCompactListMetadata reports whether one row source should use compact metadata rendering.
-func explorerCompactListMetadata(source string) bool {
-	switch strings.TrimSpace(strings.ToLower(source)) {
-	case "", "uses", "used by":
-		return true
-	default:
-		return false
-	}
 }
 
 // FilterValue returns the filter corpus for the node row.
@@ -1021,35 +1009,23 @@ func (e *graphExplorerState) View(listFocused bool, detailFocused bool) string {
 	if e == nil {
 		return ""
 	}
-	listInnerWidth := max(1, e.list.Width())
-	detailInnerWidth := max(1, e.detail.Width)
 	bodyHeight := max(1, e.height-explorerHeaderLineCount)
 	width := max(1, e.width)
-	_, frameHeight := chatPaneFrameSize()
-	listPanelInnerHeight := bodyHeight - frameHeight
-	if listPanelInnerHeight < 1 {
-		listPanelInnerHeight = 1
-	}
-	detailPanelInnerHeight := bodyHeight - frameHeight
-	if detailPanelInnerHeight < 1 {
-		detailPanelInnerHeight = 1
+	listWidth := explorerListWidth(width)
+	detailWidth := width - listWidth - 1
+	if detailWidth < 24 {
+		detailWidth = 24
 	}
 	listContent := strings.TrimRight(e.list.View(), "\n")
 	if header := strings.TrimSpace(e.listPaneHeaderView()); header != "" {
 		listContent = strings.TrimRight(strings.Join([]string{header, listContent}, "\n"), "\n")
 	}
-	listPanel := paneFrameStyle(listFocused).
-		Width(listInnerWidth).
-		Height(listPanelInnerHeight).
-		Render(listContent)
+	listPanel := renderExplorerPane(listFocused, listWidth, bodyHeight, listContent)
 	detailContent := e.detail.View()
 	if strings.TrimSpace(detailContent) == "" {
 		detailContent = "No explorer detail yet."
 	}
-	detailPanel := paneFrameStyle(detailFocused).
-		Width(detailInnerWidth).
-		Height(detailPanelInnerHeight).
-		Render(strings.TrimRight(detailContent, "\n"))
+	detailPanel := renderExplorerPane(detailFocused, detailWidth, bodyHeight, strings.TrimRight(detailContent, "\n"))
 	body := lipgloss.NewStyle().
 		Width(width).
 		MaxWidth(width).
@@ -1068,6 +1044,24 @@ func (e *graphExplorerState) View(listFocused bool, detailFocused bool) string {
 		Width(width).
 		MaxWidth(width).
 		Render(lipgloss.JoinVertical(lipgloss.Left, header, body))
+}
+
+func renderExplorerPane(focused bool, totalWidth int, totalHeight int, content string) string {
+	totalWidth = max(1, totalWidth)
+	totalHeight = max(1, totalHeight)
+	frameWidth, frameHeight := chatPaneFrameSize()
+	innerWidth := totalWidth - frameWidth
+	if innerWidth < 1 {
+		innerWidth = 1
+	}
+	innerHeight := totalHeight - frameHeight
+	if innerHeight < 1 {
+		innerHeight = 1
+	}
+	return paneFrameStyle(focused).
+		Width(innerWidth).
+		Height(innerHeight).
+		Render(strings.TrimRight(content, "\n"))
 }
 
 // cycleSearchMode advances to the next search mode.
@@ -1567,6 +1561,7 @@ func (e *graphExplorerState) setNodeFull(response NodeFullResponse) {
 		e.nodeFullCache = make(map[string]NodeFullResponse)
 	}
 	e.nodeFullCache[explorerNodeFullCacheKey(response.GraphRef, response.ArtifactRef, response.Branch, response.NodeID, response.DetailMode, response.Snapshot)] = response
+	e.pendingNodeFullKey = ""
 	e.detailTitle = "Node detail"
 	e.detailText = renderExplorerNodeFullSummary(response)
 	e.detailRaw = prettyExplorerJSON(response.Response)
@@ -1737,22 +1732,23 @@ func (e *graphExplorerState) rebuildList() {
 		e.list.Title = "Results"
 		for _, result := range e.searchResults {
 			items = append(items, graphExplorerNodeItem{
-				graphRef:    strings.TrimSpace(result.GraphRef),
-				id:          strings.TrimSpace(result.ID),
-				artifactRef: strings.TrimSpace(result.ArtifactRef),
-				branch:      strings.TrimSpace(result.Branch),
-				parentID:    strings.TrimSpace(result.ParentID),
-				filePath:    strings.TrimSpace(result.FilePath),
-				blockKind:   strings.TrimSpace(result.BlockKind),
-				tailSymbol:  strings.TrimSpace(result.TailSymbol),
-				nodeType:    strings.TrimSpace(result.NodeType),
-				visibility:  strings.TrimSpace(result.Visibility),
-				internal:    result.Internal,
-				isTest:      result.IsTest,
-				summary:     strings.TrimSpace(result.Summary),
-				docstring:   strings.TrimSpace(result.Docstring),
-				label:       explorerNodeListLabel(strings.TrimSpace(result.ID), strings.TrimSpace(result.ArtifactRef), strings.TrimSpace(result.Branch)),
-				sourceLabel: renderExplorerSearchMetadataLabel(result.Metadata),
+				graphRef:        strings.TrimSpace(result.GraphRef),
+				id:              strings.TrimSpace(result.ID),
+				artifactRef:     strings.TrimSpace(result.ArtifactRef),
+				branch:          strings.TrimSpace(result.Branch),
+				parentID:        strings.TrimSpace(result.ParentID),
+				filePath:        strings.TrimSpace(result.FilePath),
+				blockKind:       strings.TrimSpace(result.BlockKind),
+				tailSymbol:      strings.TrimSpace(result.TailSymbol),
+				nodeType:        strings.TrimSpace(result.NodeType),
+				visibility:      strings.TrimSpace(result.Visibility),
+				internal:        result.Internal,
+				isTest:          result.IsTest,
+				summary:         strings.TrimSpace(result.Summary),
+				docstring:       strings.TrimSpace(result.Docstring),
+				label:           explorerNodeListLabel(strings.TrimSpace(result.ID), strings.TrimSpace(result.ArtifactRef), strings.TrimSpace(result.Branch)),
+				sourceLabel:     renderExplorerSearchMetadataLabel(result.Metadata),
+				descriptionMode: "search",
 			})
 		}
 	case graphExplorerListReferences:
@@ -1844,7 +1840,11 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			break
 		}
 		e.detailTitle = "Node detail"
-		e.detailText = renderExplorerNodePendingSummary(item, e.pinActive, e.artifactPinLabel())
+		if e.pendingNodeFullKey == item.cacheKey() {
+			e.detailText = renderExplorerNodePendingSummary(item, e.pinActive, e.artifactPinLabel())
+		} else {
+			e.detailText = renderExplorerNodeColdSummary(item, e.pinActive, e.artifactPinLabel())
+		}
 		e.detailRaw = prettyExplorerValue(explorerSelectedNodeRaw(item))
 	case graphExplorerListSearch:
 		item, ok := e.list.SelectedItem().(graphExplorerNodeItem)
@@ -1862,7 +1862,11 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			break
 		}
 		e.detailTitle = "Node detail"
-		e.detailText = renderExplorerNodePendingSummary(item, e.pinActive, e.artifactPinLabel())
+		if e.pendingNodeFullKey == item.cacheKey() {
+			e.detailText = renderExplorerNodePendingSummary(item, e.pinActive, e.artifactPinLabel())
+		} else {
+			e.detailText = renderExplorerNodeColdSummary(item, e.pinActive, e.artifactPinLabel())
+		}
 		e.detailRaw = prettyExplorerValue(explorerSelectedNodeRaw(item))
 	case graphExplorerListReferences:
 		item, ok := e.list.SelectedItem().(graphExplorerNodeItem)
@@ -1880,7 +1884,11 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			break
 		}
 		e.detailTitle = "Node detail"
-		e.detailText = renderExplorerNodePendingSummary(item, e.pinActive, e.artifactPinLabel())
+		if e.pendingNodeFullKey == item.cacheKey() {
+			e.detailText = renderExplorerNodePendingSummary(item, e.pinActive, e.artifactPinLabel())
+		} else {
+			e.detailText = renderExplorerNodeColdSummary(item, e.pinActive, e.artifactPinLabel())
+		}
 		e.detailRaw = prettyExplorerValue(explorerSelectedNodeRaw(item))
 	case graphExplorerListNavigation:
 		item, ok := e.list.SelectedItem().(graphExplorerNodeItem)
@@ -1909,7 +1917,11 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 			break
 		}
 		e.detailTitle = "Node detail"
-		e.detailText = renderExplorerNodePendingSummary(item, e.pinActive, e.artifactPinLabel())
+		if e.pendingNodeFullKey == item.cacheKey() {
+			e.detailText = renderExplorerNodePendingSummary(item, e.pinActive, e.artifactPinLabel())
+		} else {
+			e.detailText = renderExplorerNodeColdSummary(item, e.pinActive, e.artifactPinLabel())
+		}
 		e.detailRaw = prettyExplorerValue(explorerSelectedNodeRaw(item))
 	default:
 		item, ok := e.list.SelectedItem().(graphExplorerArtifactItem)
@@ -2013,6 +2025,17 @@ func (e *graphExplorerState) cachedNodeFull(item graphExplorerNodeItem) (NodeFul
 	}
 	full, ok := e.nodeFullCache[explorerNodeFullCacheKey(item.graphRef, item.artifactRef, item.branch, item.id, mode, item.snapshotStart)]
 	return full, ok
+}
+
+func (e *graphExplorerState) markPendingNodeFull(item graphExplorerNodeItem) {
+	if e == nil {
+		return
+	}
+	mode := graphExplorerNodeFullDetailModeNormal
+	if e.showRaw {
+		mode = graphExplorerNodeFullDetailModeRaw
+	}
+	e.pendingNodeFullKey = explorerNodeFullCacheKey(item.graphRef, item.artifactRef, item.branch, item.id, mode, item.snapshotStart)
 }
 
 // cachedNodeFullForStructuralDescend returns any cached node.full payload suitable for structural descend checks.
@@ -3099,6 +3122,31 @@ func renderExplorerNodePendingSummary(item graphExplorerNodeItem, pinActive bool
 		"## Node detail",
 		"",
 		"_Loading full node detail..._",
+		"",
+		explorerMarkdownBullet("Graph", defaultExplorerValue(item.graphRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(explorerHumanArtifactLabel(item.artifactRef, item.branch), "<none>")),
+		explorerMarkdownBullet("Branch", defaultExplorerValue(item.branch, "<none>")),
+		explorerMarkdownBullet("Node ID", defaultExplorerValue(explorerTrimGitHubHost(item.id), "<none>")),
+		explorerMarkdownBullet("Node type", defaultExplorerValue(item.nodeType, defaultExplorerValue(item.blockKind, "<none>"))),
+		explorerMarkdownBullet("File", defaultExplorerValue(item.filePath, "<none>")),
+	}
+	if summary := strings.TrimSpace(item.summary); summary != "" {
+		lines = append(lines, "", "### Summary", "", summary)
+	}
+	if docstring := strings.TrimSpace(item.docstring); docstring != "" {
+		lines = append(lines, "", "### Docstring", "", docstring)
+	}
+	if pinActive {
+		lines = append(lines, "", explorerMarkdownBullet("Pinned scope", defaultExplorerValue(pinLabel, "<none>")))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func renderExplorerNodeColdSummary(item graphExplorerNodeItem, pinActive bool, pinLabel string) string {
+	lines := []string{
+		"## Node detail",
+		"",
+		"_Node detail not loaded yet._",
 		"",
 		explorerMarkdownBullet("Graph", defaultExplorerValue(item.graphRef, "<none>")),
 		explorerMarkdownBullet("Artifact", defaultExplorerValue(explorerHumanArtifactLabel(item.artifactRef, item.branch), "<none>")),

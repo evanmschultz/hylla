@@ -1077,7 +1077,16 @@ func (c *chatScreen) maybeRequestSelectedExplorerNodeDetail(session *chatSession
 		session.Explorer.refreshDetailFromSelection()
 		return nil
 	}
+	session.Explorer.markPendingNodeFull(item)
 	return tea.Batch(c.spinner.Tick, c.requestExplorerNodeFullAuto(session, item))
+}
+
+func (c *chatScreen) syncExplorerSelectionDetail(session *chatSession) tea.Cmd {
+	if c == nil || session == nil || session.Explorer == nil {
+		return nil
+	}
+	session.Explorer.refreshDetailFromSelection()
+	return c.maybeRequestSelectedExplorerNodeDetail(session)
 }
 
 // HandleBack clears transient explorer filter state before the app pops the workspace.
@@ -1092,13 +1101,12 @@ func (c *chatScreen) HandleBack() (tea.Cmd, bool) {
 	if session.Explorer.settingFilter() || strings.TrimSpace(session.Explorer.list.FilterValue()) != "" {
 		updatedList, cmd := session.Explorer.list.Update(tea.KeyMsg{Type: tea.KeyEsc})
 		session.Explorer.list = updatedList
-		session.Explorer.refreshDetailFromSelection()
-		return cmd, true
+		return tea.Batch(cmd, c.syncExplorerSelectionDetail(session)), true
 	}
 	if session.Explorer.inGraphMode() {
 		if session.Explorer.stepBackGraphMode() {
 			c.setFocus(chatFocusExplorerList)
-			return nil, true
+			return c.syncExplorerSelectionDetail(session), true
 		}
 	}
 	return nil, false
@@ -1261,14 +1269,14 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		if session.Explorer.inGraphMode() {
 			if session.Explorer.stepBackGraphMode() {
 				c.setFocus(chatFocusExplorerList)
-				return nil, true
+				return c.syncExplorerSelectionDetail(session), true
 			}
 			return nil, false
 		}
 		if session.Explorer.listMode == graphExplorerListStructure {
 			if session.Explorer.stepBackListMode() {
 				c.setFocus(chatFocusExplorerList)
-				return nil, true
+				return c.syncExplorerSelectionDetail(session), true
 			}
 			if item, ok := session.Explorer.selectedNode(); ok && !session.Explorer.metadataRowSelected(item) {
 				metadataSelectionKey := explorerNodeCacheKey(
@@ -1279,9 +1287,8 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 					0,
 				)
 				if session.Explorer.restoreSelection(metadataSelectionKey) {
-					session.Explorer.refreshDetailFromSelection()
 					c.setFocus(chatFocusExplorerList)
-					return nil, true
+					return c.syncExplorerSelectionDetail(session), true
 				}
 			}
 			if item, ok := session.Explorer.selectedNode(); ok && session.Explorer.metadataRowSelected(item) {
@@ -1474,12 +1481,12 @@ func (c *chatScreen) openExplorerNodeDetail(session *chatSession, item graphExpl
 	}
 	c.setFocus(chatFocusExplorerDetail)
 	if session.Explorer.metadataRowSelected(item) {
-		session.Explorer.refreshDetailFromSelection()
+		c.syncExplorerSelectionDetail(session)
 		c.ensureViewportForSession(session)
 		return nil
 	}
 	if _, ok := session.Explorer.cachedNodeFull(item); ok {
-		session.Explorer.refreshDetailFromSelection()
+		c.syncExplorerSelectionDetail(session)
 		c.ensureViewportForSession(session)
 		return nil
 	}
@@ -3670,8 +3677,8 @@ func (c *chatScreen) handleExplorerActionChoice(msg modalResultMsg) tea.Cmd {
 	case "explorer-action:browse:artifacts":
 		explorer.listMode = graphExplorerListArtifacts
 		explorer.rebuildList()
-		explorer.refreshDetailFromSelection()
 		c.setFocus(chatFocusExplorerList)
+		return c.syncExplorerSelectionDetail(session)
 	case "explorer-action:artifact:overview":
 		item, ok := explorer.selectedArtifact()
 		if !ok {

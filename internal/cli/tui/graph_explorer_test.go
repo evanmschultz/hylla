@@ -128,8 +128,10 @@ func TestGraphExplorerArtifactItem_TitlePreservesCanonicalRef(t *testing.T) {
 	t.Parallel()
 
 	item := graphExplorerArtifactItem{artifact: ArtifactListItem{
+		GraphRef:         "local",
 		ArtifactRef:      "charm.land/fang/v2@main",
 		Branch:           "main",
+		LatestTag:        "v2.0.0",
 		EnrichmentMode:   "full_enrichment",
 		EnrichmentStatus: "failed",
 	}}
@@ -138,6 +140,9 @@ func TestGraphExplorerArtifactItem_TitlePreservesCanonicalRef(t *testing.T) {
 	}
 	if got := item.Description(); !strings.Contains(got, "full") || !strings.Contains(got, "failed") {
 		t.Fatalf("Description() = %q, want mode and status labels", got)
+	}
+	if got := item.Description(); strings.Contains(got, "local") || strings.Contains(got, "tag") {
+		t.Fatalf("Description() = %q, want graph and tag metadata omitted", got)
 	}
 }
 
@@ -1063,9 +1068,10 @@ func TestChatScreen_HandleExplorerKey_StructureBackPopsLocalHistory(t *testing.T
 	}
 
 	_, cmd = screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
-	if cmd != nil {
-		t.Fatalf("expected local pop without async command")
+	if cmd == nil {
+		t.Fatalf("expected local pop to restore detail request for the selected structural node")
 	}
+	processCmdMsg(t, screen, cmd(), 0)
 	if outboundCalls != 1 {
 		t.Fatalf("outboundCalls after pop = %d, want 1", outboundCalls)
 	}
@@ -1739,9 +1745,10 @@ func TestChatScreen_HandleExplorerKey_GraphUpRestoresAnchoredRoot(t *testing.T) 
 	if !handled {
 		t.Fatalf("expected graph back key to be handled")
 	}
-	if cmd != nil {
-		t.Fatalf("expected graph back to restore prior structural view without request")
+	if cmd == nil {
+		t.Fatalf("expected graph back to restore the prior structural view and reload detail")
 	}
+	processCmdMsg(t, screen, cmd(), 0)
 	if explorer.inGraphMode() {
 		t.Fatalf("expected graph mode to be cleared after [")
 	}
@@ -2101,9 +2108,10 @@ func TestChatScreen_HandleExplorerKey_GraphBackRestoresAnchoredRoot(t *testing.T
 	if !handled {
 		t.Fatalf("expected graph back key to be handled")
 	}
-	if cmd != nil {
-		t.Fatalf("expected graph back to restore prior structural view without request")
+	if cmd == nil {
+		t.Fatalf("expected graph back to restore the prior structural view and reload detail")
 	}
+	processCmdMsg(t, screen, cmd(), 0)
 	if explorer.inGraphMode() {
 		t.Fatalf("expected graph mode to exit after [")
 	}
@@ -2246,9 +2254,10 @@ func TestChatScreen_HandleExplorerKey_GraphBackFallsBackFromEmptyFrontier(t *tes
 	if !handled {
 		t.Fatalf("expected graph back key to be handled")
 	}
-	if cmd != nil {
-		t.Fatalf("expected empty-frontier graph back to restore prior structural view without request")
+	if cmd == nil {
+		t.Fatalf("expected empty-frontier graph back to restore the prior structural view and reload detail")
 	}
+	processCmdMsg(t, screen, cmd(), 0)
 
 	if explorer.inGraphMode() {
 		t.Fatalf("expected graph mode to exit after [")
@@ -3319,11 +3328,12 @@ func TestGraphExplorerNodeItem_DescriptionKeepsSearchMetadata(t *testing.T) {
 	t.Parallel()
 
 	item := graphExplorerNodeItem{
-		label:       "Config",
-		filePath:    "app/service.go",
-		nodeType:    "struct",
-		tailSymbol:  "ConfigType",
-		sourceLabel: "search",
+		label:           "Config",
+		filePath:        "app/service.go",
+		nodeType:        "struct",
+		tailSymbol:      "ConfigType",
+		sourceLabel:     "search",
+		descriptionMode: "search",
 	}
 
 	got := item.Description()
@@ -3334,6 +3344,25 @@ func TestGraphExplorerNodeItem_DescriptionKeepsSearchMetadata(t *testing.T) {
 		t.Fatalf("Description() = %q, want tail metadata", got)
 	}
 	if !strings.Contains(got, "struct") {
+		t.Fatalf("Description() = %q, want kind metadata", got)
+	}
+}
+
+// TestGraphExplorerNodeItem_DescriptionOmitsStructuralSummarySnippet verifies scope rows do not consume width with summary previews.
+func TestGraphExplorerNodeItem_DescriptionOmitsStructuralSummarySnippet(t *testing.T) {
+	t.Parallel()
+
+	item := graphExplorerNodeItem{
+		label:    "snapshot 2",
+		nodeType: "project",
+		summary:  "Hylla is a Go-first code ingestion and enrichment system.",
+	}
+
+	got := item.Description()
+	if strings.Contains(got, "Hylla is a Go-first") {
+		t.Fatalf("Description() = %q, want scope summary snippet omitted", got)
+	}
+	if !strings.Contains(got, "project") {
 		t.Fatalf("Description() = %q, want kind metadata", got)
 	}
 }
@@ -3623,6 +3652,96 @@ func TestChatScreen_ExplorerSelectionAutoLoadsNodeFullRaw(t *testing.T) {
 
 	if got := slices.Clone(requestedModes); len(got) != 1 || got[0] != graphExplorerNodeFullDetailModeRaw {
 		t.Fatalf("requested node.full detail mode = %#v, want raw", got)
+	}
+}
+
+// TestChatScreen_ExplorerOverviewAutoLoadsPreferredProjectNodeFull verifies overview responses request full detail for a restored project selection.
+func TestChatScreen_ExplorerOverviewAutoLoadsPreferredProjectNodeFull(t *testing.T) {
+	t.Parallel()
+
+	service := newStubServiceForTUI(t)
+	requested := []string{}
+	service.nodeFullFn = func(req NodeFullRequest) (NodeFullResponse, error) {
+		requested = append(requested, req.NodeID)
+		return NodeFullResponse{
+			GraphRef:       firstGraphRef(req.Scope.GraphRefs),
+			ArtifactRef:    req.Scope.ArtifactRef,
+			Branch:         req.Scope.Branch,
+			NodeID:         req.NodeID,
+			DetailMode:     req.DetailMode,
+			TraversalScope: req.TraversalScope,
+			Snapshot:       req.Snapshot,
+			Response: explorerTestRawMessage(t, map[string]any{
+				"data": map[string]any{
+					"node": []map[string]any{{
+						"id":           req.NodeID,
+						"artifact_ref": req.Scope.ArtifactRef,
+						"branch":       req.Scope.Branch,
+						"block_kind":   "project",
+						"summary":      "full detail for " + req.NodeID,
+					}},
+				},
+			}),
+		}, nil
+	}
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 24)
+	projectID := "project:github.com/acme/project"
+	explorer.setPreferredSelectionKey(explorerNodeCacheKey("local", "github.com/acme/project", "main", projectID, 2))
+
+	store := newChatStore()
+	session := &chatSession{
+		ID:       graphExplorerSessionID,
+		Title:    "Graph explorer",
+		Kind:     chatKindGraphExplorer,
+		Explorer: explorer,
+		Viewport: defaultViewport(),
+	}
+	store.add(session)
+	store.setActive(0)
+	screen := newChatScreen(service, store).(*chatScreen)
+	screen.SetSize(100, 30)
+
+	screen.beginExplorerRequest(session, "Loading artifact overview...")
+	cmd := screen.handleExplorerResponse(explorerResponseMsg{
+		SessionID: graphExplorerSessionID,
+		RequestID: session.ExplorerPendingRequestID,
+		Kind:      explorerResponseOverview,
+		Overview: ArtifactOverviewResponse{
+			GraphRef:    "local",
+			ArtifactRef: "github.com/acme/project",
+			Branch:      "main",
+			Snapshot:    2,
+			Response: explorerTestRawMessage(t, map[string]any{
+				"data": map[string]any{
+					"metadata": []map[string]any{{
+						"artifact_ref": "github.com/acme/project",
+					}},
+					"projects": []map[string]any{{
+						"id":             projectID,
+						"artifact_ref":   "github.com/acme/project",
+						"branch":         "main",
+						"snapshot_start": 2,
+						"block_kind":     "project",
+					}},
+				},
+			}),
+		},
+	})
+	if cmd == nil {
+		t.Fatalf("expected node.full request after overview response")
+	}
+	processCmdMsg(t, screen, cmd(), 0)
+
+	if got := slices.Clone(requested); len(got) != 1 || got[0] != projectID {
+		t.Fatalf("requested node.full = %#v, want project row", got)
+	}
+	if explorer.detailTitle != "Node detail" {
+		t.Fatalf("detailTitle = %q, want Node detail", explorer.detailTitle)
+	}
+	if !strings.Contains(explorer.detailText, "full detail for "+projectID) {
+		t.Fatalf("detailText = %q, want loaded project node detail", explorer.detailText)
 	}
 }
 
