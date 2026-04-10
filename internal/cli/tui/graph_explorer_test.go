@@ -1537,8 +1537,8 @@ func TestChatScreen_HandleExplorerKey_GraphTraverseAndEscReturn(t *testing.T) {
 	if got := slices.Clone(edges); len(got) != 1 || got[0] != "code.depends_on_package" {
 		t.Fatalf("edges = %#v, want package dependency traversal", got)
 	}
-	if len(explorer.list.Items()) != 1 {
-		t.Fatalf("graph frontier item count = %d, want 1 after filtering root", len(explorer.list.Items()))
+	if len(explorer.list.Items()) != 2 {
+		t.Fatalf("graph frontier item count = %d, want 2 after filtering root and grouping", len(explorer.list.Items()))
 	}
 	if item, ok := explorer.selectedNode(); !ok || item.id != "github.com/acme/project/domain/Authz" {
 		t.Fatalf("selected graph frontier row = %#v, want dependency child", item)
@@ -2626,8 +2626,8 @@ func TestGraphExplorerState_HeaderLine_NavigationUsesRootTail(t *testing.T) {
 	}
 }
 
-// TestGraphExplorerState_NavigationListTitleUsesRootTail verifies dependency/dependent panes name the node they are related to.
-func TestGraphExplorerState_NavigationListTitleUsesRootTail(t *testing.T) {
+// TestGraphExplorerState_NavigationPaneHeaderUsesRootTail verifies dependency/dependent panes name the node they are related to.
+func TestGraphExplorerState_NavigationPaneHeaderUsesRootTail(t *testing.T) {
 	t.Parallel()
 
 	explorer := newGraphExplorerState([]string{"local"}, "local")
@@ -2649,8 +2649,15 @@ func TestGraphExplorerState_NavigationListTitleUsesRootTail(t *testing.T) {
 	explorer.listMode = graphExplorerListNavigation
 	explorer.rebuildList()
 
-	if got := explorer.list.Title; got != "Dependencies of Embedder" {
-		t.Fatalf("list.Title = %q, want root-aware dependency title", got)
+	lines := explorer.listPaneHeaderLines()
+	if len(lines) != 2 {
+		t.Fatalf("len(listPaneHeaderLines) = %d, want 2", len(lines))
+	}
+	if got := lines[0]; got != "Embedder Dependencies" {
+		t.Fatalf("pane title = %q, want root-aware dependency title", got)
+	}
+	if got := lines[1]; got != "Blocks used by Embedder" {
+		t.Fatalf("pane subtitle = %q, want root-aware dependency subtitle", got)
 	}
 }
 
@@ -3179,6 +3186,49 @@ func TestGraphExplorerState_RebuildList_GroupsAndFiltersStructureRows(t *testing
 	}
 }
 
+// TestGraphExplorerState_NavigationRows_GroupAndHideTests verifies nav panes reuse grouped scope filtering and hide test-only rows by default.
+func TestGraphExplorerState_NavigationRows_GroupAndHideTests(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.listMode = graphExplorerListNavigation
+	explorer.navigation = &GraphNavResponse{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/acme/project",
+		Branch:      "main",
+		NodeID:      "github.com/acme/project/app/Run",
+		Direction:   "inbound",
+		Results: []GraphNavItem{
+			{ID: "github.com/acme/project/app/RunCaller", ArtifactRef: "github.com/acme/project", Branch: "main", BlockKind: "func", TailSymbol: "RunCaller", Visibility: "public"},
+			{ID: "github.com/acme/project/app/Service", ArtifactRef: "github.com/acme/project", Branch: "main", BlockKind: "struct", TailSymbol: "Service", Visibility: "public"},
+			{ID: "github.com/acme/project/app/helper", ArtifactRef: "github.com/acme/project", Branch: "main", BlockKind: "func", TailSymbol: "helper", Visibility: "private"},
+			{ID: "github.com/acme/project/app/TestRun", ArtifactRef: "github.com/acme/project", Branch: "main", BlockKind: "func", TailSymbol: "TestRun", Visibility: "public", IsTest: true},
+		},
+	}
+
+	explorer.rebuildList()
+
+	items := explorer.list.Items()
+	if len(items) != 4 {
+		t.Fatalf("len(list items) = %d, want 4 grouped nav rows after filtering", len(items))
+	}
+	if header, ok := items[0].(graphExplorerGroupItem); !ok || header.Title() != "Functions (1)" {
+		t.Fatalf("first item = %#v, want functions group header", items[0])
+	}
+	if header, ok := items[2].(graphExplorerGroupItem); !ok || header.Title() != "Structs (1)" {
+		t.Fatalf("third item = %#v, want structs group header", items[2])
+	}
+	for _, item := range items {
+		node, ok := item.(graphExplorerNodeItem)
+		if !ok {
+			continue
+		}
+		if node.Title() == "TestRun" {
+			t.Fatalf("unexpected hidden test nav row still visible: %#v", node)
+		}
+	}
+}
+
 // TestGraphExplorerState_StructureRowsExcludeInternal verifies the internal filter applies to scope browsing.
 func TestGraphExplorerState_StructureRowsExcludeInternal(t *testing.T) {
 	t.Parallel()
@@ -3288,32 +3338,6 @@ func TestGraphExplorerNodeItem_DescriptionKeepsSearchMetadata(t *testing.T) {
 	}
 }
 
-// TestGraphExplorerNodeItem_DescriptionCompactsNavigationRows verifies dependency/dependent rows use the same compact metadata policy as scope rows.
-func TestGraphExplorerNodeItem_DescriptionCompactsNavigationRows(t *testing.T) {
-	t.Parallel()
-
-	item := graphExplorerNodeItem{
-		label:       "preflightErrors",
-		filePath:    "internal/cli/preflight.go",
-		nodeType:    "func",
-		tailSymbol:  "preflightErrors",
-		sourceLabel: "uses",
-		visibility:  "private",
-		internal:    true,
-	}
-
-	got := item.Description()
-	if strings.Contains(got, "internal/cli/preflight.go") {
-		t.Fatalf("Description() = %q, want navigation file path omitted", got)
-	}
-	if strings.Contains(got, "tail preflightErrors") {
-		t.Fatalf("Description() = %q, want redundant navigation tail omitted", got)
-	}
-	if !strings.Contains(got, "uses") || !strings.Contains(got, "func") || !strings.Contains(got, "private") || !strings.Contains(got, "internal") {
-		t.Fatalf("Description() = %q, want compact navigation metadata", got)
-	}
-}
-
 // TestGraphExplorerNavigationRows_UseTailLabels verifies dependency/dependent rows title themselves with the final ID segment.
 func TestGraphExplorerNavigationRows_UseTailLabels(t *testing.T) {
 	t.Parallel()
@@ -3335,7 +3359,7 @@ func TestGraphExplorerNavigationRows_UseTailLabels(t *testing.T) {
 	explorer.listMode = graphExplorerListNavigation
 	explorer.rebuildList()
 
-	item, ok := explorer.list.Items()[0].(graphExplorerNodeItem)
+	item, ok := explorer.list.Items()[1].(graphExplorerNodeItem)
 	if !ok {
 		t.Fatalf("expected graph explorer node item")
 	}
@@ -3361,6 +3385,40 @@ func TestGraphExplorerNodeItem_DescriptionOmitsStructuralBlockFilePath(t *testin
 	}
 	if !strings.Contains(got, "func") {
 		t.Fatalf("Description() = %q, want kind metadata", got)
+	}
+}
+
+// TestGraphExplorerNodeItem_DescriptionCompactsNavigationRows verifies nav rows omit file paths and relationship labels while retaining compact metadata.
+func TestGraphExplorerNodeItem_DescriptionCompactsNavigationRows(t *testing.T) {
+	t.Parallel()
+
+	item := graphExplorerNodeItem{
+		label:      "preflightErrors",
+		filePath:   "internal/cli/preflight.go",
+		blockKind:  "func",
+		visibility: "private",
+		internal:   true,
+	}
+
+	got := item.Description()
+	if strings.Contains(got, "internal/cli/preflight.go") {
+		t.Fatalf("Description() = %q, want navigation file path omitted", got)
+	}
+	if strings.Contains(got, "uses") || strings.Contains(got, "used by") {
+		t.Fatalf("Description() = %q, want row-level relationship label omitted", got)
+	}
+	if !strings.Contains(got, "func") || !strings.Contains(got, "private") || !strings.Contains(got, "internal") {
+		t.Fatalf("Description() = %q, want compact navigation metadata", got)
+	}
+}
+
+// TestNewGraphExplorerState_DefaultNavDepthIsDirect verifies {} navigation defaults to one-hop direct neighbors.
+func TestNewGraphExplorerState_DefaultNavDepthIsDirect(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	if explorer.navDepth != 1 {
+		t.Fatalf("navDepth = %d, want 1", explorer.navDepth)
 	}
 }
 

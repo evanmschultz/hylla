@@ -539,7 +539,7 @@ func newGraphExplorerState(graphRefs []string, defaultGraph string) *graphExplor
 		navEdge:           "code.depends_on",
 		navDirection:      "outbound",
 		navScope:          "artifact",
-		navDepth:          2,
+		navDepth:          1,
 		listMode:          graphExplorerListArtifacts,
 		structureExitMode: graphExplorerListArtifacts,
 		list:              explorerList,
@@ -996,7 +996,7 @@ func (e *graphExplorerState) SetSize(width int, height int) {
 	if listInnerWidth < 12 {
 		listInnerWidth = 12
 	}
-	listInnerHeight := bodyHeight - frameHeight
+	listInnerHeight := bodyHeight - frameHeight - e.listPaneHeaderLineCount()
 	if listInnerHeight < 1 {
 		listInnerHeight = 1
 	}
@@ -1028,7 +1028,11 @@ func (e *graphExplorerState) View(listFocused bool, detailFocused bool) string {
 	bodyHeight := max(1, e.height-explorerHeaderLineCount)
 	width := max(1, e.width)
 	frameWidth, frameHeight := chatPaneFrameSize()
-	listPanel := paneFrameStyle(listFocused).Render(strings.TrimRight(e.list.View(), "\n"))
+	listContent := strings.TrimRight(e.list.View(), "\n")
+	if header := strings.TrimSpace(e.listPaneHeaderView()); header != "" {
+		listContent = strings.TrimRight(strings.Join([]string{header, listContent}, "\n"), "\n")
+	}
+	listPanel := paneFrameStyle(listFocused).Render(listContent)
 	listPanel = lipgloss.NewStyle().
 		MaxWidth(listInnerWidth + frameWidth).
 		MaxHeight(listInnerHeight + frameHeight).
@@ -1765,31 +1769,8 @@ func (e *graphExplorerState) rebuildList() {
 			}
 		}
 	case graphExplorerListNavigation:
-		if e.navigation != nil {
-			rootLabel := explorerNodeTailLabel(strings.TrimSpace(e.navigation.NodeID), strings.TrimSpace(e.navigation.ArtifactRef), strings.TrimSpace(e.navigation.Branch))
-			title := graphNavigationContextLabel(strings.TrimSpace(e.navigation.Direction), rootLabel)
-			if e.list.Width() > 0 {
-				title = truncateExplorerSnippet(title, max(16, e.list.Width()-4))
-			}
-			e.list.Title = title
-		} else {
-			e.list.Title = "Traversal"
-		}
-		if e.navigation != nil {
-			for _, item := range e.navigationFrontier() {
-				items = append(items, graphExplorerNodeItem{
-					graphRef:    strings.TrimSpace(e.navigation.GraphRef),
-					id:          strings.TrimSpace(item.ID),
-					artifactRef: strings.TrimSpace(item.ArtifactRef),
-					branch:      strings.TrimSpace(item.Branch),
-					parentID:    strings.TrimSpace(item.ParentID),
-					filePath:    strings.TrimSpace(item.FilePath),
-					blockKind:   strings.TrimSpace(item.BlockKind),
-					label:       explorerNodeTailLabel(strings.TrimSpace(item.ID), strings.TrimSpace(item.ArtifactRef), strings.TrimSpace(item.Branch)),
-					sourceLabel: graphNavigationSourceLabel(strings.TrimSpace(e.navigation.Direction)),
-				})
-			}
-		}
+		e.list.Title = ""
+		items = e.groupedNavigationListItems()
 	default:
 		e.list.Title = "Artifacts"
 		for _, item := range e.artifacts {
@@ -1797,6 +1778,9 @@ func (e *graphExplorerState) rebuildList() {
 		}
 	}
 	e.list.SetItems(items)
+	if e.width > 0 && e.height > 0 {
+		e.SetSize(e.width, e.height)
+	}
 	if len(items) == 0 {
 		e.list.ResetSelected()
 		e.preferredSelectionKey = ""
@@ -1954,15 +1938,7 @@ func (e *graphExplorerState) refreshDetailFromSelection() {
 	e.refreshDetailViewport(resetTop)
 }
 
-// navigationFrontier returns graph.nav results with the traversal root removed.
-func (e *graphExplorerState) navigationFrontier() []GraphNavItem {
-	if e == nil || e.navigation == nil {
-		return nil
-	}
-	return graphNavigationFrontier(*e.navigation)
-}
-
-// graphNavigationFrontier filters one graph navigation response down to visible frontier rows.
+// graphNavigationFrontier filters one graph navigation response down to frontier rows with the traversal root removed.
 func graphNavigationFrontier(response GraphNavResponse) []GraphNavItem {
 	frontier := make([]GraphNavItem, 0, len(response.Results))
 	rootID := strings.TrimSpace(response.NodeID)
@@ -1973,6 +1949,20 @@ func graphNavigationFrontier(response GraphNavResponse) []GraphNavItem {
 		frontier = append(frontier, item)
 	}
 	return frontier
+}
+
+// navigationFrontier returns graph.nav results with the traversal root removed and active explorer filters applied.
+func (e *graphExplorerState) navigationFrontier() []GraphNavItem {
+	if e == nil || e.navigation == nil {
+		return nil
+	}
+	filtered := make([]GraphNavItem, 0, len(e.navigation.Results))
+	for _, item := range graphNavigationFrontier(*e.navigation) {
+		if e.nodeItemVisible(e.navigationItemRow(item)) {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered
 }
 
 // refreshDetailViewport updates the rendered inspector viewport from the active detail buffers.
@@ -2572,7 +2562,16 @@ type graphExplorerStructureGroup struct {
 
 // groupedStructureListItems converts filtered structural rows into grouped list rows with counts.
 func (e *graphExplorerState) groupedStructureListItems() []list.Item {
-	filtered := e.filteredStructureItems()
+	return groupedNodeListItems(e.filteredStructureItems())
+}
+
+// groupedNavigationListItems converts filtered navigation rows into grouped list rows with counts.
+func (e *graphExplorerState) groupedNavigationListItems() []list.Item {
+	return groupedNodeListItems(e.filteredNavigationItems())
+}
+
+// groupedNodeListItems converts filtered node rows into grouped list rows with counts.
+func groupedNodeListItems(filtered []graphExplorerNodeItem) []list.Item {
 	if len(filtered) == 0 {
 		return nil
 	}
@@ -2643,15 +2642,52 @@ func (e *graphExplorerState) filteredStructureItems() []graphExplorerNodeItem {
 	}
 	filtered := make([]graphExplorerNodeItem, 0, len(e.structureItems))
 	for _, item := range e.structureItems {
-		if e.structureItemVisible(item) {
+		if e.nodeItemVisible(item) {
 			filtered = append(filtered, item)
 		}
 	}
 	return filtered
 }
 
-// structureItemVisible reports whether one structural row should render under the active explorer filters.
-func (e *graphExplorerState) structureItemVisible(item graphExplorerNodeItem) bool {
+// filteredNavigationItems applies the explorer visibility, internal, and test defaults to navigation rows.
+func (e *graphExplorerState) filteredNavigationItems() []graphExplorerNodeItem {
+	if e == nil || e.navigation == nil {
+		return nil
+	}
+	filtered := make([]graphExplorerNodeItem, 0, len(e.navigation.Results))
+	for _, item := range graphNavigationFrontier(*e.navigation) {
+		row := e.navigationItemRow(item)
+		if e.nodeItemVisible(row) {
+			filtered = append(filtered, row)
+		}
+	}
+	return filtered
+}
+
+// navigationItemRow converts one graph navigation result row into the shared explorer list shape.
+func (e *graphExplorerState) navigationItemRow(item GraphNavItem) graphExplorerNodeItem {
+	if e == nil || e.navigation == nil {
+		return graphExplorerNodeItem{}
+	}
+	return graphExplorerNodeItem{
+		graphRef:    strings.TrimSpace(e.navigation.GraphRef),
+		id:          strings.TrimSpace(item.ID),
+		artifactRef: strings.TrimSpace(item.ArtifactRef),
+		branch:      strings.TrimSpace(item.Branch),
+		parentID:    strings.TrimSpace(item.ParentID),
+		filePath:    strings.TrimSpace(item.FilePath),
+		blockKind:   strings.TrimSpace(item.BlockKind),
+		tailSymbol:  strings.TrimSpace(item.TailSymbol),
+		nodeType:    explorerStructuralNodeType("", strings.TrimSpace(item.BlockKind)),
+		visibility:  strings.TrimSpace(item.Visibility),
+		internal:    item.Internal,
+		isTest:      item.IsTest,
+		label:       explorerNodeTailLabel(strings.TrimSpace(item.ID), strings.TrimSpace(item.ArtifactRef), strings.TrimSpace(item.Branch)),
+	}
+}
+
+// nodeItemVisible reports whether one structural or navigation row should render under the active explorer filters.
+func (e *graphExplorerState) nodeItemVisible(item graphExplorerNodeItem) bool {
 	if e == nil {
 		return true
 	}
@@ -2674,6 +2710,57 @@ func (e *graphExplorerState) structureItemVisible(item graphExplorerNodeItem) bo
 		return false
 	}
 	return true
+}
+
+// listPaneHeaderLineCount reports how many extra list-pane header lines the current mode needs.
+func (e *graphExplorerState) listPaneHeaderLineCount() int {
+	if e == nil {
+		return 0
+	}
+	lines := e.listPaneHeaderLines()
+	if len(lines) == 0 {
+		return 0
+	}
+	return len(lines) + 1
+}
+
+// listPaneHeaderView renders a custom list-pane title/subtitle block when the current mode needs one.
+func (e *graphExplorerState) listPaneHeaderView() string {
+	if e == nil {
+		return ""
+	}
+	lines := e.listPaneHeaderLines()
+	if len(lines) == 0 {
+		return ""
+	}
+	rendered := make([]string, 0, len(lines))
+	for index, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if index == 0 {
+			rendered = append(rendered, selectedOptionStyle().Padding(0, 1).Render(line))
+			continue
+		}
+		rendered = append(rendered, hintStyle().PaddingLeft(1).Render(line))
+	}
+	return strings.Join(rendered, "\n")
+}
+
+// listPaneHeaderLines returns the pane-local header lines for the active list mode.
+func (e *graphExplorerState) listPaneHeaderLines() []string {
+	if e == nil || e.listMode != graphExplorerListNavigation || e.navigation == nil {
+		return nil
+	}
+	rootLabel := explorerNodeTailLabel(strings.TrimSpace(e.navigation.NodeID), strings.TrimSpace(e.navigation.ArtifactRef), strings.TrimSpace(e.navigation.Branch))
+	title := graphNavigationPaneTitle(strings.TrimSpace(e.navigation.Direction), rootLabel)
+	subtitle := graphNavigationPaneSubtitle(strings.TrimSpace(e.navigation.Direction), rootLabel)
+	if e.list.Width() > 0 {
+		title = truncateExplorerSnippet(title, max(16, e.list.Width()-4))
+		subtitle = truncateExplorerSnippet(subtitle, max(16, e.list.Width()-4))
+	}
+	return []string{title, subtitle}
 }
 
 // explorerStructureScopeExempt reports whether one row should remain eligible regardless of internal-mode filtering.
@@ -2872,14 +2959,17 @@ func explorerStructuralNodeType(nodeType string, blockKind string) string {
 	case explorerNodeTypeRepo, "project", "package":
 		return strings.TrimSpace(nodeType)
 	}
-	if kind := strings.TrimSpace(blockKind); kind != "" {
-		return kind
-	}
 	switch strings.TrimSpace(blockKind) {
+	case "func":
+		return "function"
+	case "method":
+		return "method"
 	case "project", "package":
 		return strings.TrimSpace(blockKind)
-	default:
+	case "":
 		return defaultExplorerValue(strings.TrimSpace(nodeType), "block")
+	default:
+		return strings.TrimSpace(blockKind)
 	}
 }
 
@@ -3124,13 +3214,25 @@ func graphNavigationContextLabel(direction string, rootLabel string) string {
 	}
 }
 
-// graphNavigationSourceLabel renders the compact row source label for one graph direction.
-func graphNavigationSourceLabel(direction string) string {
+// graphNavigationPaneTitle renders the pane-local navigation title for one direction.
+func graphNavigationPaneTitle(direction string, rootLabel string) string {
+	rootLabel = defaultExplorerValue(strings.TrimSpace(rootLabel), "<none>")
 	switch strings.TrimSpace(direction) {
 	case "inbound":
-		return "used by"
+		return rootLabel + " Dependents"
 	default:
-		return "uses"
+		return rootLabel + " Dependencies"
+	}
+}
+
+// graphNavigationPaneSubtitle renders the muted pane-local navigation relationship hint.
+func graphNavigationPaneSubtitle(direction string, rootLabel string) string {
+	rootLabel = defaultExplorerValue(strings.TrimSpace(rootLabel), "<none>")
+	switch strings.TrimSpace(direction) {
+	case "inbound":
+		return "Blocks that use " + rootLabel
+	default:
+		return "Blocks used by " + rootLabel
 	}
 }
 
