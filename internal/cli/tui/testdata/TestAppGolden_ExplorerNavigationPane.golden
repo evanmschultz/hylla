@@ -8,17 +8,17 @@
   │ │ Explorer                   │ │ Selected NewClient  •  enter detail  •  { dependents  •  }  │  
   │ │                            │ │ dependencies  •  esc return  •  / search  •  ctrl+o         │  
   │                              │ │ settings  •  a actions                                      │  
-  │                              │ │ ╭──────────────────────────╮ ╭────────────────────────────╮ │  
-  │                              │ │ │ Client Dependencies      │ │                            │ │  
-  │                              │ │ │  Blocks used by Cl...    │ │   ## Node detail           │ │  
-  │                              │ │ │                          │ │                            │ │  
-  │                              │ │ │                          │ │   Loading full node        │ │  
-  │                              │ │ │ │ NewClient              │ │   detail...                │ │  
-  │                              │ │ │ │ function  •  public  … │ │                            │ │  
-  ╰──────────────────────────────╯ │ │                          │ │   • Graph: local           │ │  
-  ╭──────────────────────────────╮ │ │                          │ │   • Artifact:              │ │  
-  │    Processes                 │ │ ╰──────────────────────────╯ │   acme/project             │ │  
-  │                              │ │                              ╰────────────────────────────╯ │  
+  │                              │ │ ╭────────────────────────╮ ╭──────────────────────────╮     │  
+  │                              │ │ │ Client Dependencies    │ │                          │     │  
+  │                              │ │ │  Blocks used by Cl...  │ │   ## Node detail         │     │  
+  │                              │ │ │                        │ │                          │     │  
+  │                              │ │ │                        │ │   Loading full node      │     │  
+  │                              │ │ │ │ NewClient            │ │   detail...              │     │  
+  │                              │ │ │ │ function  •  public  │ │                          │     │  
+  ╰──────────────────────────────╯ │ │ …                      │ │   • Graph: local         │     │  
+  ╭──────────────────────────────╮ │ │                        │ │   • Artifact:            │     │  
+  │    Processes                 │ │ │                        │ │   acme/project           │     │  
+  │                              │ │ ╰────────────────────────╯ ╰──────────────────────────╯     │  
   │ │ MCP mcp-1 (running)        │ ╰─────────────────────────────────────────────────────────────╯  
   │ │                            │ ╭─────────────────────────────────────────────────────────────╮  
   │                              │ │ ┃ Search inside selected artifact...                        │  

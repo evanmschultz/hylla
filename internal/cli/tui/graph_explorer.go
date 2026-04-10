@@ -1022,31 +1022,34 @@ func (e *graphExplorerState) View(listFocused bool, detailFocused bool) string {
 		return ""
 	}
 	listInnerWidth := max(1, e.list.Width())
-	listInnerHeight := max(1, e.list.Height())
 	detailInnerWidth := max(1, e.detail.Width)
-	detailInnerHeight := max(1, e.detail.Height)
 	bodyHeight := max(1, e.height-explorerHeaderLineCount)
 	width := max(1, e.width)
-	frameWidth, frameHeight := chatPaneFrameSize()
+	_, frameHeight := chatPaneFrameSize()
+	listPanelInnerHeight := bodyHeight - frameHeight
+	if listPanelInnerHeight < 1 {
+		listPanelInnerHeight = 1
+	}
+	detailPanelInnerHeight := bodyHeight - frameHeight
+	if detailPanelInnerHeight < 1 {
+		detailPanelInnerHeight = 1
+	}
 	listContent := strings.TrimRight(e.list.View(), "\n")
 	if header := strings.TrimSpace(e.listPaneHeaderView()); header != "" {
 		listContent = strings.TrimRight(strings.Join([]string{header, listContent}, "\n"), "\n")
 	}
-	listPanelHeight := listInnerHeight + frameHeight + e.listPaneHeaderLineCount()
-	listPanel := paneFrameStyle(listFocused).Render(listContent)
-	listPanel = lipgloss.NewStyle().
-		MaxWidth(listInnerWidth + frameWidth).
-		MaxHeight(listPanelHeight).
-		Render(listPanel)
+	listPanel := paneFrameStyle(listFocused).
+		Width(listInnerWidth).
+		Height(listPanelInnerHeight).
+		Render(listContent)
 	detailContent := e.detail.View()
 	if strings.TrimSpace(detailContent) == "" {
 		detailContent = "No explorer detail yet."
 	}
-	detailPanel := paneFrameStyle(detailFocused).Render(strings.TrimRight(detailContent, "\n"))
-	detailPanel = lipgloss.NewStyle().
-		MaxWidth(detailInnerWidth + frameWidth).
-		MaxHeight(detailInnerHeight + frameHeight).
-		Render(detailPanel)
+	detailPanel := paneFrameStyle(detailFocused).
+		Width(detailInnerWidth).
+		Height(detailPanelInnerHeight).
+		Render(strings.TrimRight(detailContent, "\n"))
 	body := lipgloss.NewStyle().
 		Width(width).
 		MaxWidth(width).
