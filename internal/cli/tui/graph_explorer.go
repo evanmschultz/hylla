@@ -720,9 +720,8 @@ func (e *graphExplorerState) headerLine() string {
 	if e.inGraphMode() && e.navigation != nil {
 		rootLabel := explorerNodeTailLabel(strings.TrimSpace(e.navigation.NodeID), strings.TrimSpace(e.navigation.ArtifactRef), strings.TrimSpace(e.navigation.Branch))
 		parts := []string{
-			graphNavigationLabel(strings.TrimSpace(e.navigation.Direction)),
+			graphNavigationContextLabel(strings.TrimSpace(e.navigation.Direction), rootLabel),
 			"Edge " + defaultExplorerValue(strings.TrimSpace(e.navigation.Edge), "code.depends_on"),
-			"Root " + defaultExplorerValue(strings.TrimSpace(rootLabel), "<none>"),
 			"Scope " + defaultExplorerValue(strings.TrimSpace(e.navigation.TraversalScope), "artifact"),
 		}
 		if filter := e.filterLabel(); filter != "" {
@@ -734,17 +733,29 @@ func (e *graphExplorerState) headerLine() string {
 		scopeLabel := e.structureContextLabel()
 		artifactLabel := e.structureArtifactLabel()
 		if e.width > 0 {
-			scopeLabel = e.structureContextLabelWithinWidth(max(24, e.width/3))
-			artifactLabel = e.structureArtifactLabelWithinWidth(max(18, e.width/4))
+			artifactLabel = e.structureArtifactLabelWithinWidth(max(12, min(28, e.width/5)))
+		}
+		graphPart := "Graph " + e.graphScopeLabel()
+		artifactPart := "Artifact " + defaultExplorerValue(strings.TrimSpace(artifactLabel), "<none>")
+		filterPart := ""
+		if filter := e.filterLabel(); filter != "" {
+			filterPart = "Filter " + filter
+		}
+		if e.width > 0 {
+			reserve := len([]rune("Scope ")) + len([]rune(graphPart)) + len([]rune(artifactPart)) + 8
+			if filterPart != "" {
+				reserve += len([]rune(filterPart)) + 4
+			}
+			scopeLabel = e.structureContextLabelWithinWidth(max(12, e.width-reserve))
 		}
 		scope := defaultExplorerValue(strings.TrimSpace(scopeLabel), "<none>")
 		parts := []string{
 			"Scope " + scope,
-			"Graph " + e.graphScopeLabel(),
-			"Artifact " + defaultExplorerValue(strings.TrimSpace(artifactLabel), "<none>"),
+			graphPart,
+			artifactPart,
 		}
-		if filter := e.filterLabel(); filter != "" {
-			parts = append(parts, "Filter "+filter)
+		if filterPart != "" {
+			parts = append(parts, filterPart)
 		}
 		return strings.Join(parts, "  •  ")
 	}
@@ -1754,8 +1765,13 @@ func (e *graphExplorerState) rebuildList() {
 			}
 		}
 	case graphExplorerListNavigation:
-		if e.inGraphMode() && e.navigation != nil {
-			e.list.Title = graphNavigationLabel(strings.TrimSpace(e.navigation.Direction))
+		if e.navigation != nil {
+			rootLabel := explorerNodeTailLabel(strings.TrimSpace(e.navigation.NodeID), strings.TrimSpace(e.navigation.ArtifactRef), strings.TrimSpace(e.navigation.Branch))
+			title := graphNavigationContextLabel(strings.TrimSpace(e.navigation.Direction), rootLabel)
+			if e.list.Width() > 0 {
+				title = truncateExplorerSnippet(title, max(16, e.list.Width()-4))
+			}
+			e.list.Title = title
 		} else {
 			e.list.Title = "Traversal"
 		}
@@ -3094,6 +3110,17 @@ func graphNavigationLabel(direction string) string {
 		return "Dependents"
 	default:
 		return "Dependencies"
+	}
+}
+
+// graphNavigationContextLabel renders a root-aware navigation label for headers and list titles.
+func graphNavigationContextLabel(direction string, rootLabel string) string {
+	rootLabel = defaultExplorerValue(strings.TrimSpace(rootLabel), "<none>")
+	switch strings.TrimSpace(direction) {
+	case "inbound":
+		return "Dependents of " + rootLabel
+	default:
+		return "Dependencies of " + rootLabel
 	}
 }
 

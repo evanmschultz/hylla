@@ -1060,58 +1060,6 @@ func explorerGraphEdgeForNode(item graphExplorerNodeItem) string {
 	}
 }
 
-// explorerStructuralParentSelectionKey returns the row identity for the structural parent, when one exists.
-func explorerStructuralParentSelectionKey(item graphExplorerNodeItem) (string, bool) {
-	parentID := strings.TrimSpace(item.parentID)
-	if parentID == "" && strings.TrimSpace(item.nodeType) == "project" {
-		parentID = strings.TrimSpace(item.artifactRef)
-	}
-	if parentID == "" {
-		return "", false
-	}
-	parent := graphExplorerNodeItem{
-		graphRef:      strings.TrimSpace(item.graphRef),
-		id:            parentID,
-		artifactRef:   strings.TrimSpace(item.artifactRef),
-		branch:        strings.TrimSpace(item.branch),
-		snapshotStart: item.snapshotStart,
-	}
-	if parentID == strings.TrimSpace(item.artifactRef) {
-		parent.nodeType = explorerNodeTypeRepo
-		parent.snapshotStart = 0
-	}
-	return parent.cacheKey(), true
-}
-
-// requestExplorerStructuralParent reloads the closest structural parent frontier for one node.
-func (c *chatScreen) requestExplorerStructuralParent(session *chatSession, item graphExplorerNodeItem) tea.Cmd {
-	if c == nil || session == nil || session.Explorer == nil {
-		return nil
-	}
-	nodeType := strings.TrimSpace(defaultExplorerValue(item.nodeType, item.blockKind))
-	switch nodeType {
-	case explorerNodeTypeRepo:
-		return c.requestExplorerArtifacts(session)
-	case "project":
-		session.Explorer.setPreferredSelectionKey(explorerNodeCacheKey(
-			strings.TrimSpace(item.graphRef),
-			strings.TrimSpace(item.artifactRef),
-			strings.TrimSpace(item.branch),
-			strings.TrimSpace(item.artifactRef),
-			0,
-		))
-		session.Explorer.lineageSnapshot = item.snapshotStart
-		return c.requestExplorerOverview(session, explorerArtifactFromNode(item))
-	default:
-		parentSelectionKey, ok := explorerStructuralParentSelectionKey(item)
-		if !ok {
-			return nil
-		}
-		session.Explorer.setPreferredSelectionKey(parentSelectionKey)
-		return tea.Batch(c.spinner.Tick, c.requestExplorerStructureNav(session, item, "inbound", true))
-	}
-}
-
 // maybeRequestSelectedExplorerNodeDetail loads full detail for the currently selected explorer node when needed.
 func (c *chatScreen) maybeRequestSelectedExplorerNodeDetail(session *chatSession) tea.Cmd {
 	if c == nil || session == nil || session.Explorer == nil {
@@ -1311,12 +1259,9 @@ func (c *chatScreen) handleExplorerKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 			return nil, false
 		}
 		if session.Explorer.inGraphMode() {
-			item, ok := currentExplorerGraphStructuralTarget(session)
-			if !ok {
-				return nil, false
-			}
-			if cmd := c.requestExplorerStructuralParent(session, item); cmd != nil {
-				return cmd, true
+			if session.Explorer.stepBackGraphMode() {
+				c.setFocus(chatFocusExplorerList)
+				return nil, true
 			}
 			return nil, false
 		}

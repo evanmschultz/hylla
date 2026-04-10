@@ -1669,29 +1669,11 @@ func TestChatScreen_HandleExplorerKey_GraphTraverseUnsupportedNodePreservesState
 	}
 }
 
-// TestChatScreen_HandleExplorerKey_GraphUpUsesSelectedFrontier verifies "[" exits graph mode relative to the selected frontier node, not the anchored root.
-func TestChatScreen_HandleExplorerKey_GraphUpUsesSelectedFrontier(t *testing.T) {
+// TestChatScreen_HandleExplorerKey_GraphUpRestoresAnchoredRoot verifies "[" exits graph mode back to the structural root selection.
+func TestChatScreen_HandleExplorerKey_GraphUpRestoresAnchoredRoot(t *testing.T) {
 	t.Parallel()
 
 	service := newStubServiceForTUI(t)
-	var captured GraphNavRequest
-	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
-		captured = req
-		return GraphNavResponse{
-			GraphRef:    firstGraphRef(req.Scope.GraphRefs),
-			ArtifactRef: req.Scope.ArtifactRef,
-			Branch:      req.Scope.Branch,
-			NodeID:      req.NodeID,
-			Edge:        req.Edge,
-			Direction:   req.Direction,
-			Results: []GraphNavItem{{
-				ID:          "github.com/acme/project/app",
-				ArtifactRef: "github.com/acme/project@main",
-				Branch:      "main",
-				BlockKind:   "package",
-			}},
-		}, nil
-	}
 
 	explorer := newGraphExplorerState([]string{"local"}, "local")
 	explorer.SetSize(100, 30)
@@ -1705,6 +1687,11 @@ func TestChatScreen_HandleExplorerKey_GraphUpUsesSelectedFrontier(t *testing.T) 
 		snapshotStart: 2,
 		parentID:      "project:github.com/acme/project",
 	}
+	explorer.structureRoot = ArtifactListItem{GraphRef: "local", ArtifactRef: "github.com/acme/project", Branch: "main"}
+	explorer.structureItems = []graphExplorerNodeItem{root}
+	explorer.listMode = graphExplorerListStructure
+	explorer.rebuildList()
+	explorer.restoreSelection(root.cacheKey())
 	child := graphExplorerNodeItem{
 		graphRef:      "local",
 		id:            "github.com/acme/project/app/SessionFilter",
@@ -1748,20 +1735,22 @@ func TestChatScreen_HandleExplorerKey_GraphUpUsesSelectedFrontier(t *testing.T) 
 	screen.SetSize(100, 30)
 	screen.setFocus(chatFocusExplorerList)
 
-	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
-	if cmd == nil {
-		t.Fatalf("expected structural parent command")
+	cmd, handled := screen.handleExplorerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
+	if !handled {
+		t.Fatalf("expected graph back key to be handled")
 	}
-	processCmdMsg(t, screen, cmd(), 0)
-
-	if captured.NodeID != child.id {
-		t.Fatalf("graph traversal node = %q, want selected frontier block", captured.NodeID)
+	if cmd != nil {
+		t.Fatalf("expected graph back to restore prior structural view without request")
 	}
-	if captured.Direction != "inbound" {
-		t.Fatalf("graph traversal direction = %q, want inbound", captured.Direction)
+	if explorer.inGraphMode() {
+		t.Fatalf("expected graph mode to be cleared after [")
 	}
-	if captured.Edge != "code.contains" {
-		t.Fatalf("graph traversal edge = %q, want code.contains", captured.Edge)
+	if explorer.listMode != graphExplorerListStructure {
+		t.Fatalf("listMode = %q, want structure", explorer.listMode)
+	}
+	item, ok := explorer.selectedNode()
+	if !ok || item.id != root.id {
+		t.Fatalf("selected structural node = %#v, want anchored root", item)
 	}
 }
 
@@ -2042,35 +2031,11 @@ func TestChatScreen_HandleExplorerKey_GraphTraverseFallsBackFromUnsupportedRoot(
 	}
 }
 
-// TestChatScreen_HandleExplorerKey_GraphBackUsesSelectedFrontier verifies "[" leaves graph mode through the selected node's structural parent, not the anchored graph root.
-func TestChatScreen_HandleExplorerKey_GraphBackUsesSelectedFrontier(t *testing.T) {
+// TestChatScreen_HandleExplorerKey_GraphBackRestoresAnchoredRoot verifies "[" returns to the structural root instead of following the selected frontier parent.
+func TestChatScreen_HandleExplorerKey_GraphBackRestoresAnchoredRoot(t *testing.T) {
 	t.Parallel()
 
 	service := newStubServiceForTUI(t)
-	service.artifactOverviewFn = func(req ArtifactOverviewRequest) (ArtifactOverviewResponse, error) {
-		return ArtifactOverviewResponse{
-			GraphRef:    "local",
-			ArtifactRef: req.Scope.ArtifactRef,
-			Branch:      req.Scope.Branch,
-			Snapshot:    req.Snapshot,
-			Response: explorerTestRawMessage(t, map[string]any{
-				"data": map[string]any{
-					"metadata": []map[string]any{{
-						"artifact_ref":     req.Scope.ArtifactRef,
-						"current_snapshot": req.Snapshot,
-					}},
-					"projects": []map[string]any{{
-						"id":                 "project:" + req.Scope.ArtifactRef,
-						"artifact_ref":       req.Scope.ArtifactRef,
-						"branch":             req.Scope.Branch,
-						"snapshot_start":     req.Snapshot,
-						"version_semver_str": "v0.2.0",
-					}},
-				},
-			}),
-		}, nil
-	}
-
 	explorer := newGraphExplorerState([]string{"local"}, "local")
 	explorer.SetSize(100, 24)
 	root := graphExplorerNodeItem{
@@ -2082,6 +2047,11 @@ func TestChatScreen_HandleExplorerKey_GraphBackUsesSelectedFrontier(t *testing.T
 		label:         "app",
 		snapshotStart: 2,
 	}
+	explorer.structureRoot = ArtifactListItem{GraphRef: "local", ArtifactRef: "github.com/acme/project", Branch: "main"}
+	explorer.structureItems = []graphExplorerNodeItem{root}
+	explorer.listMode = graphExplorerListStructure
+	explorer.rebuildList()
+	explorer.restoreSelection(root.cacheKey())
 	child := graphExplorerNodeItem{
 		graphRef:      "local",
 		id:            "github.com/acme/project/app/service",
@@ -2127,17 +2097,22 @@ func TestChatScreen_HandleExplorerKey_GraphBackUsesSelectedFrontier(t *testing.T
 	screen.SetSize(100, 30)
 	screen.setFocus(chatFocusExplorerList)
 
-	_, cmd := screen.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
-	if cmd == nil {
-		t.Fatalf("expected structural parent traversal command")
+	cmd, handled := screen.handleExplorerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
+	if !handled {
+		t.Fatalf("expected graph back key to be handled")
 	}
-	processCmdMsg(t, screen, cmd(), 0)
-
+	if cmd != nil {
+		t.Fatalf("expected graph back to restore prior structural view without request")
+	}
+	if explorer.inGraphMode() {
+		t.Fatalf("expected graph mode to exit after [")
+	}
 	if explorer.listMode != graphExplorerListStructure {
 		t.Fatalf("listMode = %q, want structure", explorer.listMode)
 	}
-	if explorer.inGraphMode() {
-		t.Fatalf("expected graph mode to exit after package back")
+	item, ok := explorer.selectedNode()
+	if !ok || item.id != root.id {
+		t.Fatalf("selected structural node = %#v, want anchored root", item)
 	}
 }
 
@@ -2216,23 +2191,6 @@ func TestChatScreen_HandleExplorerKey_GraphBackFallsBackFromEmptyFrontier(t *tes
 	t.Parallel()
 
 	service := newStubServiceForTUI(t)
-	service.graphNavFn = func(req GraphNavRequest) (GraphNavResponse, error) {
-		return GraphNavResponse{
-			GraphRef:    firstGraphRef(req.Scope.GraphRefs),
-			ArtifactRef: req.Scope.ArtifactRef,
-			Branch:      req.Scope.Branch,
-			NodeID:      req.NodeID,
-			Edge:        req.Edge,
-			Direction:   req.Direction,
-			Results: []GraphNavItem{{
-				ID:          "project:" + req.Scope.ArtifactRef,
-				ArtifactRef: req.Scope.ArtifactRef,
-				Branch:      req.Scope.Branch,
-				BlockKind:   "project",
-			}},
-		}, nil
-	}
-
 	explorer := newGraphExplorerState([]string{"local"}, "local")
 	explorer.SetSize(100, 24)
 	root := graphExplorerNodeItem{
@@ -2245,6 +2203,11 @@ func TestChatScreen_HandleExplorerKey_GraphBackFallsBackFromEmptyFrontier(t *tes
 		parentID:      "project:github.com/acme/project",
 		snapshotStart: 2,
 	}
+	explorer.structureRoot = ArtifactListItem{GraphRef: "local", ArtifactRef: "github.com/acme/project", Branch: "main"}
+	explorer.structureItems = []graphExplorerNodeItem{root}
+	explorer.listMode = graphExplorerListStructure
+	explorer.rebuildList()
+	explorer.restoreSelection(root.cacheKey())
 	explorer.enterGraphNavigation(GraphNavResponse{
 		GraphRef:       "local",
 		ArtifactRef:    "github.com/acme/project",
@@ -2281,15 +2244,14 @@ func TestChatScreen_HandleExplorerKey_GraphBackFallsBackFromEmptyFrontier(t *tes
 
 	cmd, handled := screen.handleExplorerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[")})
 	if !handled {
-		t.Fatalf("expected structural back key to be handled")
+		t.Fatalf("expected graph back key to be handled")
 	}
-	if cmd == nil {
-		t.Fatalf("expected structural back command")
+	if cmd != nil {
+		t.Fatalf("expected empty-frontier graph back to restore prior structural view without request")
 	}
-	processCmdMsg(t, screen, cmd(), 0)
 
 	if explorer.inGraphMode() {
-		t.Fatalf("expected graph mode to exit after structural back")
+		t.Fatalf("expected graph mode to exit after [")
 	}
 	if explorer.listMode != graphExplorerListStructure {
 		t.Fatalf("listMode = %q, want structure", explorer.listMode)
@@ -2298,8 +2260,8 @@ func TestChatScreen_HandleExplorerKey_GraphBackFallsBackFromEmptyFrontier(t *tes
 	if !ok {
 		t.Fatalf("expected selected structural row after structural back")
 	}
-	if !explorer.metadataRowSelected(item) && item.id != "project:github.com/acme/project" {
-		t.Fatalf("selected node = %q, want lineage root row", item.id)
+	if item.id != root.id {
+		t.Fatalf("selected node = %q, want anchored root row", item.id)
 	}
 }
 
@@ -2616,7 +2578,30 @@ func TestGraphExplorerState_HeaderLine_StructureUsesScope(t *testing.T) {
 	}
 }
 
-// TestGraphExplorerState_HeaderLine_NavigationUsesRootTail verifies dependency/dependent headers show the compact root tail instead of the full scope path.
+// TestGraphExplorerState_HeaderLine_StructureCompactsLongScope verifies long scope labels are suffix-compacted to fit the header budget.
+func TestGraphExplorerState_HeaderLine_StructureCompactsLongScope(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.width = 60
+	explorer.structureRoot = ArtifactListItem{
+		GraphRef:    "local",
+		ArtifactRef: "github.com/evanmschultz/hylla@main",
+		Branch:      "main",
+	}
+	explorer.structureLabel = "evanmschultz/hylla/internal/cli/very/deep/package/path"
+	explorer.listMode = graphExplorerListStructure
+
+	got := explorer.headerLine()
+	if strings.Contains(got, "evanmschultz/hylla/internal/cli/very/deep/package/path") {
+		t.Fatalf("headerLine() = %q, want long scope label compacted", got)
+	}
+	if !strings.Contains(got, "package/path") {
+		t.Fatalf("headerLine() = %q, want meaningful tail preserved", got)
+	}
+}
+
+// TestGraphExplorerState_HeaderLine_NavigationUsesRootTail verifies dependency/dependent headers front-load the compact root tail.
 func TestGraphExplorerState_HeaderLine_NavigationUsesRootTail(t *testing.T) {
 	t.Parallel()
 
@@ -2633,11 +2618,39 @@ func TestGraphExplorerState_HeaderLine_NavigationUsesRootTail(t *testing.T) {
 	}
 
 	got := explorer.headerLine()
-	if !strings.Contains(got, "Root preflightErrors") {
-		t.Fatalf("headerLine() = %q, want compact root tail", got)
+	if !strings.HasPrefix(got, "Dependencies of preflightErrors") {
+		t.Fatalf("headerLine() = %q, want root-aware navigation context first", got)
 	}
 	if strings.Contains(got, "internal/cli/preflightErrors") {
 		t.Fatalf("headerLine() = %q, want full scope path omitted from root label", got)
+	}
+}
+
+// TestGraphExplorerState_NavigationListTitleUsesRootTail verifies dependency/dependent panes name the node they are related to.
+func TestGraphExplorerState_NavigationListTitleUsesRootTail(t *testing.T) {
+	t.Parallel()
+
+	explorer := newGraphExplorerState([]string{"local"}, "local")
+	explorer.SetSize(100, 24)
+	explorer.navigation = &GraphNavResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/evanmschultz/hylla",
+		Branch:         "main",
+		NodeID:         "github.com/evanmschultz/hylla/internal/adapters/enrich/composite/Embedder",
+		Direction:      "outbound",
+		TraversalScope: "artifact",
+		Results: []GraphNavItem{{
+			ID:          "github.com/evanmschultz/hylla/internal/core/EmbeddingRequest",
+			ArtifactRef: "github.com/evanmschultz/hylla",
+			Branch:      "main",
+			BlockKind:   "struct",
+		}},
+	}
+	explorer.listMode = graphExplorerListNavigation
+	explorer.rebuildList()
+
+	if got := explorer.list.Title; got != "Dependencies of Embedder" {
+		t.Fatalf("list.Title = %q, want root-aware dependency title", got)
 	}
 }
 
