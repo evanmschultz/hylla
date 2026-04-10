@@ -73,6 +73,13 @@ func TestAppGolden_ExplorerSettingsModal(t *testing.T) {
 	assertAppGoldenSnapshot(t, app, "space toggle  •  enter apply  •  esc cancel")
 }
 
+// TestAppGolden_ExplorerNavigationPane snapshots the graph explorer dependency pane layout.
+func TestAppGolden_ExplorerNavigationPane(t *testing.T) {
+	t.Parallel()
+	app := newGoldenTestAppExplorerNavigation(t)
+	assertAppGoldenSnapshot(t, app, "Client Dependencies")
+}
+
 // TestAppGolden_ManageProcessesModal_NoProcesses snapshots process management when no rows exist.
 func TestAppGolden_ManageProcessesModal_NoProcesses(t *testing.T) {
 	t.Parallel()
@@ -206,6 +213,64 @@ func newGoldenTestAppExplorerSettings(t *testing.T) *App {
 	if app.modal == nil {
 		t.Fatalf("expected explorer settings modal")
 	}
+	return app
+}
+
+// newGoldenTestAppExplorerNavigation constructs one deterministic app instance with graph navigation active.
+func newGoldenTestAppExplorerNavigation(t *testing.T) *App {
+	t.Helper()
+	service := newStubServiceForTUI(t)
+	service.graphListFn = func() ([]GraphOption, error) {
+		return []GraphOption{{Name: "local", Label: "local"}}, nil
+	}
+	service.artifactListFn = func(req ArtifactListRequest) (ArtifactListResponse, error) {
+		return ArtifactListResponse{
+			GraphRefs: req.GraphRefs,
+			Artifacts: []ArtifactListItem{{
+				GraphRef:    "local",
+				ArtifactRef: "github.com/acme/project",
+				Branch:      "main",
+			}},
+		}, nil
+	}
+	app, err := NewApp(context.Background(), service)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	_, _ = app.Update(teaWindowSizeForGolden())
+	app.modal = nil
+	_, cmd := app.Update(createWorkspaceChatMsg{Kind: chatKindGraphExplorer, Custom: false})
+	runAppCmd(t, app, cmd, 0)
+	session := app.store.activeSession()
+	if session == nil || session.Explorer == nil {
+		t.Fatalf("expected explorer session")
+	}
+	root := graphExplorerNodeItem{
+		graphRef:    "local",
+		id:          "github.com/acme/project/pkg/Client",
+		artifactRef: "github.com/acme/project",
+		branch:      "main",
+		blockKind:   "struct",
+		label:       "Client",
+	}
+	session.Explorer.enterGraphNavigation(GraphNavResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         root.id,
+		Direction:      "outbound",
+		Edge:           "code.depends_on",
+		TraversalScope: "artifact",
+		Depth:          1,
+		Limit:          25,
+		Results: []GraphNavItem{
+			{ID: root.id, ArtifactRef: "github.com/acme/project", Branch: "main", BlockKind: "struct", TailSymbol: "Client", Visibility: "public", Internal: true},
+			{ID: "github.com/acme/project/pkg/NewClient", ArtifactRef: "github.com/acme/project", Branch: "main", BlockKind: "func", TailSymbol: "NewClient", Visibility: "public", Internal: true},
+			{ID: "github.com/acme/project/pkg/Client.Embed", ArtifactRef: "github.com/acme/project", Branch: "main", ParentID: root.id, BlockKind: "method", TailSymbol: "Client.Embed", Visibility: "public", Internal: true},
+			{ID: "github.com/acme/project/pkg/Client.Summarize", ArtifactRef: "github.com/acme/project", Branch: "main", ParentID: root.id, BlockKind: "method", TailSymbol: "Client.Summarize", Visibility: "public", Internal: true},
+		},
+	}, root)
+	session.Explorer.refreshDetailFromSelection()
 	return app
 }
 

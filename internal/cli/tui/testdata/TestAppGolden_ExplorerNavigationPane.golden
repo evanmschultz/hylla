@@ -1,0 +1,30 @@
+  │ HYLLA │                                                                                         
+  └───────┘                                                                                         
+  ────────────────────────────────────────────────────────────────────────────────────────────────  
+                                                                                                    
+  ╭──────────────────────────────╮ ╭─────────────────────────────────────────────────────────────╮  
+  │    Chats                     │ │  Dependencies of Client  •  Edge code.depends_on  •  Scope  │  
+  │                              │ │ artifact                                                    │  
+  │ │ Explorer                   │ │ Selected NewClient  •  enter detail  •  { dependents  •  }  │  
+  │ │                            │ │ dependencies  •  esc return  •  / search  •  ctrl+o         │  
+  │                              │ │ settings  •  a actions                                      │  
+  │                              │ │ ╭──────────────────────────╮ ╭────────────────────────────╮ │  
+  │                              │ │ │ Client Dependencies      │ │                            │ │  
+  │                              │ │ │  Blocks used by Cl...    │ │   ## Node detail           │ │  
+  │                              │ │ │                          │ │                            │ │  
+  │                              │ │ │                          │ │   Loading full node        │ │  
+  │                              │ │ │ │ NewClient              │ │   detail...                │ │  
+  │                              │ │ │ │ function  •  public  … │ │                            │ │  
+  ╰──────────────────────────────╯ │ │                          │ │   • Graph: local           │ │  
+  ╭──────────────────────────────╮ │ │                          │ │   • Artifact:              │ │  
+  │    Processes                 │ │ ╰──────────────────────────╯ │   acme/project             │ │  
+  │                              │ │                              ╰────────────────────────────╯ │  
+  │ │ MCP mcp-1 (running)        │ ╰─────────────────────────────────────────────────────────────╯  
+  │ │                            │ ╭─────────────────────────────────────────────────────────────╮  
+  │                              │ │ ┃ Search inside selected artifact...                        │  
+  ╰──────────────────────────────╯ │ ┃                                                           │  
+                                   │ ┃                                                           │  
+                                   │ search keyword (artifact) • scope selected artifact • ...   │  
+                                   ╰─────────────────────────────────────────────────────────────╯  
+                                                                                                    
+  ↑/↓ move • enter select • ] down • [ up • { dependents • } dependencies • / search • a actions • c

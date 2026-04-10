@@ -1032,10 +1032,11 @@ func (e *graphExplorerState) View(listFocused bool, detailFocused bool) string {
 	if header := strings.TrimSpace(e.listPaneHeaderView()); header != "" {
 		listContent = strings.TrimRight(strings.Join([]string{header, listContent}, "\n"), "\n")
 	}
+	listPanelHeight := listInnerHeight + frameHeight + e.listPaneHeaderLineCount()
 	listPanel := paneFrameStyle(listFocused).Render(listContent)
 	listPanel = lipgloss.NewStyle().
 		MaxWidth(listInnerWidth + frameWidth).
-		MaxHeight(listInnerHeight + frameHeight).
+		MaxHeight(listPanelHeight).
 		Render(listPanel)
 	detailContent := e.detail.View()
 	if strings.TrimSpace(detailContent) == "" {
