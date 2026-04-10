@@ -171,6 +171,24 @@ the work already completed on this branch.
   - historical run lookup by `run_id`,
   - repo/lineage history listing,
   - and any durable MCP helper that backs those operator views.
+- Keep the structural-summary policy discussion explicit too:
+  - after canonical package identity normalization, the repo-root Mage package
+    now appears as the canonical package `github.com/evanmschultz/hylla`
+    instead of leaking as `command-line-arguments`,
+  - decide whether project summaries should continue to include that canonical
+    root tooling package as an ordinary project child,
+  - or whether project-summary context should exclude root tooling-only
+    packages while still keeping them in structural graph truth,
+  - and make that a deliberate product-policy decision rather than an
+    incidental side effect of package-identity fixes.
+- Keep the direct-external-dependency policy discussion explicit too:
+  - raw block external dependencies are now intentionally direct-body-only,
+  - helper blocks carry their own external package ids,
+  - and cross-repo lookup/resolution should remain a client concern that starts
+    from those direct stored ids rather than a server-side transitive-expansion
+    feature,
+  - so any future convenience behavior here should be reviewed as a separate
+    product decision instead of widening raw dependency truth again.
 
 ## 9. Rebuild The DB And Revalidate End-To-End
 
