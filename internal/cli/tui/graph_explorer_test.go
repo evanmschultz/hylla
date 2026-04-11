@@ -2794,7 +2794,9 @@ func TestGraphExplorerSetOverview_RendersMarkdownSections(t *testing.T) {
 					"processed_at":      "2026-03-21T09:00:00Z",
 					"llm_cost_summary": map[string]any{
 						"latest_run": map[string]any{
-							"embedding_calls": 2,
+							"summary_failures":         2,
+							"invalid_summary_payloads": 1,
+							"embedding_calls":          2,
 							"costs": map[string]any{
 								"estimated_usd":         0.0123,
 								"provider_reported_usd": 0.0119,
@@ -2845,6 +2847,12 @@ func TestGraphExplorerSetOverview_RendersMarkdownSections(t *testing.T) {
 	if !strings.Contains(explorer.detailText, "### LLM cost") || !strings.Contains(explorer.detailText, "$0.0123") {
 		t.Fatalf("expected llm cost table, got %q", explorer.detailText)
 	}
+	if !strings.Contains(explorer.detailText, "Provider USD") {
+		t.Fatalf("expected provider usd column label, got %q", explorer.detailText)
+	}
+	if !strings.Contains(explorer.detailText, "summary total 2 (invalid subset 1)") {
+		t.Fatalf("expected clarified failure wording, got %q", explorer.detailText)
+	}
 	if !strings.Contains(explorer.detailText, "acme/project") {
 		t.Fatalf("expected human artifact label, got %q", explorer.detailText)
 	}
@@ -2881,6 +2889,20 @@ func TestRenderExplorerMetadataSummary_ProjectSnapshotFallback(t *testing.T) {
 	}
 	if !strings.Contains(body, "v1.2.0") {
 		t.Fatalf("expected fallback snapshot label in metadata summary, got %q", body)
+	}
+}
+
+// TestExplorerFailureSummaryLabel_InvalidIsRenderedAsSummarySubset verifies invalid payloads are shown as a subset of summary failures.
+func TestExplorerFailureSummaryLabel_InvalidIsRenderedAsSummarySubset(t *testing.T) {
+	t.Parallel()
+
+	got := explorerFailureSummaryLabel(map[string]any{
+		"summary_failures":         925,
+		"invalid_summary_payloads": 925,
+	})
+	want := "summary total 925 (invalid subset 925)"
+	if got != want {
+		t.Fatalf("explorerFailureSummaryLabel = %q, want %q", got, want)
 	}
 }
 

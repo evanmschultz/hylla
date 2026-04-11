@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/glamour"
-	"github.com/charmbracelet/glamour/styles"
 )
 
 // markdownRenderer caches one Glamour renderer per wrap width for terminal markdown rendering.
@@ -28,7 +27,7 @@ func (r *markdownRenderer) render(markdown string, width int) string {
 
 	if r.renderer == nil || r.width != wrapWidth {
 		renderer, err := glamour.NewTermRenderer(
-			glamour.WithStandardStyle(styles.DarkStyle),
+			glamour.WithStandardStyle("dracula"),
 			glamour.WithWordWrap(wrapWidth),
 		)
 		if err != nil {

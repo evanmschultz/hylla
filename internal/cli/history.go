@@ -949,7 +949,7 @@ func renderArtifactCostSummaryTable(printer *laslig.Printer, summary *core.LLMCo
 	rows := artifactCostRows(summary)
 	return printer.Table(laslig.Table{
 		Title:  "LLM cost",
-		Header: []string{"scope", "run", "calls", "failures", "duration", "estimated", "provider", "updated"},
+		Header: []string{"scope", "run", "provider calls", "failures", "duration", "estimated usd", "provider usd", "updated"},
 		Rows:   rows,
 		Empty:  "No cost rollup stored for this artifact.",
 	})
@@ -1105,13 +1105,17 @@ func historyCallsText(summaryCalls int, embeddingCalls int) string {
 func historyFailuresText(summaryFailures int, embeddingFailures int, invalidPayloads int) string {
 	parts := make([]string, 0, 3)
 	if summaryFailures > 0 {
-		parts = append(parts, fmt.Sprintf("summary %d", summaryFailures))
+		summaryText := fmt.Sprintf("summary total %d", summaryFailures)
+		if invalidPayloads > 0 {
+			summaryText += fmt.Sprintf(" (invalid subset %d)", invalidPayloads)
+		}
+		parts = append(parts, summaryText)
 	}
 	if embeddingFailures > 0 {
 		parts = append(parts, fmt.Sprintf("embedding %d", embeddingFailures))
 	}
-	if invalidPayloads > 0 {
-		parts = append(parts, fmt.Sprintf("invalid %d", invalidPayloads))
+	if summaryFailures == 0 && invalidPayloads > 0 {
+		parts = append(parts, fmt.Sprintf("invalid subset %d", invalidPayloads))
 	}
 	if len(parts) == 0 {
 		return "-"

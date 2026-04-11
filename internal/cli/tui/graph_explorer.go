@@ -3311,7 +3311,7 @@ func explorerCostSummaryMarkdown(value any) string {
 	return strings.Join([]string{
 		"### LLM cost",
 		"",
-		explorerMarkdownTable([]string{"Scope", "Calls", "Failures", "Duration", "Estimated", "Provider", "Updated"}, rows),
+		explorerMarkdownTable([]string{"Scope", "Provider calls", "Failures", "Duration", "Estimated USD", "Provider USD", "Updated"}, rows),
 	}, "\n")
 }
 
@@ -3351,14 +3351,20 @@ func explorerCountLabel(label string, value any) string {
 // explorerFailureSummaryLabel formats one compact failure string for cost overview tables.
 func explorerFailureSummaryLabel(totals map[string]any) string {
 	parts := []string{}
-	if text := explorerCountLabel("summary", totals["summary_failures"]); text != "" {
-		parts = append(parts, text)
+	summaryFailures := strings.TrimSpace(explorerAnyString(totals["summary_failures"]))
+	invalidPayloads := strings.TrimSpace(explorerAnyString(totals["invalid_summary_payloads"]))
+	if summaryFailures != "" && summaryFailures != "0" {
+		summaryText := fmt.Sprintf("summary total %s", summaryFailures)
+		if invalidPayloads != "" && invalidPayloads != "0" {
+			summaryText += fmt.Sprintf(" (invalid subset %s)", invalidPayloads)
+		}
+		parts = append(parts, summaryText)
 	}
 	if text := explorerCountLabel("embedding", totals["embedding_failures"]); text != "" {
 		parts = append(parts, text)
 	}
-	if text := explorerCountLabel("invalid", totals["invalid_summary_payloads"]); text != "" {
-		parts = append(parts, text)
+	if (summaryFailures == "" || summaryFailures == "0") && invalidPayloads != "" && invalidPayloads != "0" {
+		parts = append(parts, fmt.Sprintf("invalid subset %s", invalidPayloads))
 	}
 	if len(parts) == 0 {
 		return ""

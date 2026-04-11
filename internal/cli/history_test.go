@@ -179,6 +179,17 @@ func TestRenderInspectCompletionSummary_PrintsFinalRunMetadata(t *testing.T) {
 	}
 }
 
+// TestHistoryFailuresText_InvalidIsRenderedAsSummarySubset verifies invalid payloads render as a summary-failure subset, not a peer bucket.
+func TestHistoryFailuresText_InvalidIsRenderedAsSummarySubset(t *testing.T) {
+	t.Parallel()
+
+	got := historyFailuresText(925, 0, 925)
+	want := "summary total 925 (invalid subset 925)"
+	if got != want {
+		t.Fatalf("historyFailuresText = %q, want %q", got, want)
+	}
+}
+
 // TestMaybeRenderInspectCompletionSummary_Suppressed verifies TUI and external runtime flows can suppress the non-TUI laslig summary.
 func TestMaybeRenderInspectCompletionSummary_Suppressed(t *testing.T) {
 	output, err := captureStdout(func() error {
