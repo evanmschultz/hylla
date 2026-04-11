@@ -366,12 +366,67 @@ type schedulerJob struct {
 	previousSnapshot int64
 }
 
-// schedulerResult reports one completed work item back to the dispatcher.
+// taskPersistenceMode describes how one completed work item should update its tracked tasks.
+type taskPersistenceMode string
+
+const (
+	// taskPersistenceNone means the completed work item has no task mutation to apply.
+	taskPersistenceNone taskPersistenceMode = ""
+	// taskPersistenceEnriched marks task rows enriched after a successful or reused persistence write.
+	taskPersistenceEnriched taskPersistenceMode = "enriched"
+	// taskPersistenceDegraded marks task rows degraded after a structured-summary fallback.
+	taskPersistenceDegraded taskPersistenceMode = "degraded"
+	// taskPersistenceFailed marks task rows failed after a fatal work-item error.
+	taskPersistenceFailed taskPersistenceMode = "failed"
+)
+
+// taskPersistencePlan captures the task mutation side effects for one completed work item.
+type taskPersistencePlan struct {
+	mode         taskPersistenceMode
+	ids          []string
+	digest       string
+	errorMessage string
+	attempts     map[string]int
+	now          time.Time
+}
+
+// empty reports whether the plan has no task updates to apply.
+func (p taskPersistencePlan) empty() bool {
+	return p.mode == taskPersistenceNone || len(p.ids) == 0
+}
+
+// persistencePlan captures the serialized write side effects for one work item.
+type persistencePlan struct {
+	updates        []core.EnrichmentUpdate
+	nodeType       core.EnrichmentNodeType
+	nodeID         string
+	onSuccess      taskPersistencePlan
+	onWriteFailure taskPersistencePlan
+	logIDs         []string
+	logSummary     string
+}
+
+// empty reports whether the plan has no persistence side effects to apply.
+func (p persistencePlan) empty() bool {
+	return len(p.updates) == 0 && p.onSuccess.empty() && p.onWriteFailure.empty()
+}
+
+// schedulerResult reports one computed work item back to the dispatcher before persistence.
 type schedulerResult struct {
 	id        string
+	item      *workItem
+	progress  completionProgress
 	summaries map[string]string
 	source    string
+	persist   persistencePlan
+	runErr    error
 	err       error
+}
+
+// schedulerPersistedResult reports one persisted work item back to the dispatcher.
+type schedulerPersistedResult struct {
+	result schedulerResult
+	err    error
 }
 
 // task returns one tracked task snapshot.
@@ -429,6 +484,33 @@ func (r *runTaskState) mark(ctx context.Context, ledger ports.LedgerPort, ids []
 		r.storeTask(task)
 	}
 	return nil
+}
+
+// failureTaskPlan builds one failed-task persistence plan from the current in-run task state.
+func failureTaskPlan(tasks *runTaskState, ids []string, err error, now time.Time) taskPersistencePlan {
+	if tasks == nil || len(ids) == 0 || err == nil {
+		return taskPersistencePlan{}
+	}
+	attempts := make(map[string]int, len(ids))
+	plannedIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		task, ok := tasks.task(id)
+		if !ok {
+			continue
+		}
+		attempts[id] = task.Attempts + 1
+		plannedIDs = append(plannedIDs, id)
+	}
+	if len(plannedIDs) == 0 {
+		return taskPersistencePlan{}
+	}
+	return taskPersistencePlan{
+		mode:         taskPersistenceFailed,
+		ids:          plannedIDs,
+		errorMessage: err.Error(),
+		attempts:     attempts,
+		now:          now,
+	}
 }
 
 // add records one work-item completion source into the aggregate counts.
@@ -904,15 +986,29 @@ func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[s
 	defer cancel()
 	jobs := make(chan schedulerJob)
 	results := make(chan schedulerResult, workerCount)
+	persistJobs := make(chan schedulerResult, workerCount)
+	persisted := make(chan schedulerPersistedResult, workerCount)
 	var workers sync.WaitGroup
 	for i := 0; i < workerCount; i++ {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
 			for job := range jobs {
-				summaries, source, err := s.processItem(runCtx, req, job.item, taskState, job.completedContext, job.externalContext, job.progress, job.previousSnapshot, budget)
+				result, err := s.processItem(runCtx, req, job.item, taskState, job.completedContext, job.externalContext, job.progress, job.previousSnapshot, budget)
+				result.id = job.id
+				result.item = job.item
+				result.progress = job.progress
 				select {
-				case results <- schedulerResult{id: job.id, summaries: summaries, source: source, err: err}:
+				case results <- schedulerResult{
+					id:        result.id,
+					item:      result.item,
+					progress:  result.progress,
+					summaries: result.summaries,
+					source:    result.source,
+					persist:   result.persist,
+					runErr:    result.runErr,
+					err:       err,
+				}:
 				case <-runCtx.Done():
 					return
 				}
@@ -923,10 +1019,28 @@ func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[s
 		close(jobs)
 		workers.Wait()
 	}()
+	var persistence sync.WaitGroup
+	persistence.Add(1)
+	go func() {
+		defer persistence.Done()
+		for result := range persistJobs {
+			err := s.persistWorkResult(runCtx, req, result, taskState)
+			select {
+			case persisted <- schedulerPersistedResult{result: result, err: err}:
+			case <-runCtx.Done():
+				return
+			}
+		}
+	}()
+	defer func() {
+		close(persistJobs)
+		persistence.Wait()
+	}()
 
 	completed := make(map[string]string)
 	processed := make(map[string]struct{}, total)
 	inFlight := 0
+	persisting := 0
 	completedCount := 0
 	for completedCount < total {
 		for inFlight < workerCount && len(ready) > 0 {
@@ -953,39 +1067,58 @@ func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[s
 				return counts, runCtx.Err()
 			}
 		}
-		if inFlight == 0 {
+		if inFlight == 0 && persisting == 0 {
 			break
 		}
-		var result schedulerResult
 		select {
-		case result = <-results:
+		case result := <-results:
+			inFlight--
+			if result.err != nil {
+				cancel()
+				return counts, result.err
+			}
+			if result.runErr != nil && result.persist.empty() {
+				cancel()
+				return counts, result.runErr
+			}
+			select {
+			case persistJobs <- result:
+				persisting++
+			case <-runCtx.Done():
+				return counts, runCtx.Err()
+			}
+		case ack := <-persisted:
+			persisting--
+			if ack.err != nil {
+				cancel()
+				return counts, ack.err
+			}
+			if ack.result.runErr != nil {
+				cancel()
+				return counts, ack.result.runErr
+			}
+			processed[ack.result.id] = struct{}{}
+			completedCount++
+			counts.add(ack.result.source)
+			s.reportProgress(req, core.ProgressUpdate{
+				Phase:     core.ProgressPhaseEnrichment,
+				Completed: completedCount,
+				Total:     total,
+				Message:   fmt.Sprintf("%s %d/%d", core.ProgressPhaseEnrichment, completedCount, total),
+			})
+			for id, summary := range ack.result.summaries {
+				completed[id] = summary
+			}
+			for _, dependent := range dependents[ack.result.id] {
+				depCounts[dependent]--
+				if depCounts[dependent] == 0 {
+					ready = append(ready, dependent)
+				}
+			}
+			sort.Strings(ready)
 		case <-runCtx.Done():
 			return counts, runCtx.Err()
 		}
-		inFlight--
-		if result.err != nil {
-			cancel()
-			return counts, result.err
-		}
-		processed[result.id] = struct{}{}
-		completedCount++
-		counts.add(result.source)
-		s.reportProgress(req, core.ProgressUpdate{
-			Phase:     core.ProgressPhaseEnrichment,
-			Completed: completedCount,
-			Total:     total,
-			Message:   fmt.Sprintf("%s %d/%d", core.ProgressPhaseEnrichment, completedCount, total),
-		})
-		for id, summary := range result.summaries {
-			completed[id] = summary
-		}
-		for _, dependent := range dependents[result.id] {
-			depCounts[dependent]--
-			if depCounts[dependent] == 0 {
-				ready = append(ready, dependent)
-			}
-		}
-		sort.Strings(ready)
 	}
 	if completedCount != total {
 		stalled := unprocessedWorkItems(workItems, processed)
@@ -1045,10 +1178,10 @@ func dispatchContextIDs(item *workItem) []string {
 	return uniqueSorted(contextIDs)
 }
 
-// processItem summarizes a single work item and persists updates.
-func (s *Service) processItem(ctx context.Context, req Request, item *workItem, tasks *runTaskState, completed, external map[string]string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
+// processItem summarizes a single work item and prepares one serialized persistence plan.
+func (s *Service) processItem(ctx context.Context, req Request, item *workItem, tasks *runTaskState, completed, external map[string]string, progress completionProgress, previousSnapshot int64, budget *budgetState) (schedulerResult, error) {
 	if item == nil {
-		return nil, "", fmt.Errorf("work item is nil")
+		return schedulerResult{}, fmt.Errorf("work item is nil")
 	}
 	summaryContextIDs := item.summaryContextIDs()
 	context := buildContextMap(summaryContextIDs, completed, external)
@@ -1060,19 +1193,27 @@ func (s *Service) processItem(ctx context.Context, req Request, item *workItem, 
 	case core.EnrichmentNodePackage, core.EnrichmentNodeProject:
 		return s.processContainer(ctx, req, item, tasks, context, childContext, summaryContextIDs, progress, previousSnapshot, budget)
 	default:
-		return nil, "", fmt.Errorf("unsupported node type: %s", item.NodeType)
+		return schedulerResult{}, fmt.Errorf("unsupported node type: %s", item.NodeType)
 	}
 }
 
-// processBlockGroup summarizes a block SCC group and persists updates.
-func (s *Service) processBlockGroup(ctx context.Context, req Request, item *workItem, tasks *runTaskState, context map[string]string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
+// processBlockGroup summarizes a block SCC group and prepares serialized persistence updates.
+func (s *Service) processBlockGroup(ctx context.Context, req Request, item *workItem, tasks *runTaskState, context map[string]string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, budget *budgetState) (schedulerResult, error) {
 	content, externalDocstrings := groupContentAndDocs(item.Inputs)
 	docstring := groupDocstrings(item.Inputs)
 	selectedDeps := dependencySetsFromIDs(item.StdlibContextIDs, item.ThirdPartyContextIDs)
 	promptResult, err := s.buildBlockPromptWithBudget(ctx, req, item, content, docstring, context, externalDocstrings, selectedDeps)
 	if err != nil {
-		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
-		return nil, "", err
+		now := time.Now().UTC()
+		return schedulerResult{
+			id:       item.ID,
+			item:     item,
+			progress: progress,
+			runErr:   err,
+			persist: persistencePlan{
+				onSuccess: failureTaskPlan(tasks, item.BlockIDs, err, now),
+			},
+		}, nil
 	}
 	s.logger.Debug(
 		"enrichment block prompt context prepared",
@@ -1094,11 +1235,11 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 	templateName := string(item.BlockKind)
 	digest, err := InputDigest(core.EnrichmentNodeBlock, item.BlockKind, templateName, content, docstring, context, promptResult.ExternalDocs, blockVersionContext(item.Inputs))
 	if err != nil {
-		return nil, "", err
+		return schedulerResult{}, err
 	}
 	shouldCopy, err := s.shouldCopyForward(ctx, item.BlockIDs, tasks, digest, previousSnapshot)
 	if err != nil {
-		return nil, "", err
+		return schedulerResult{}, err
 	}
 	now := time.Now().UTC()
 	if shouldCopy {
@@ -1110,8 +1251,15 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 		if isStructuredSummaryFailure(err) {
 			return s.degradeBlockGroup(ctx, req, item, tasks, digest, summaryContextIDs, progress, err, now, budget)
 		}
-		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
-		return nil, "", err
+		return schedulerResult{
+			id:       item.ID,
+			item:     item,
+			progress: progress,
+			runErr:   err,
+			persist: persistencePlan{
+				onSuccess: failureTaskPlan(tasks, item.BlockIDs, err, now),
+			},
+		}, nil
 	}
 	payloadAccuracy, payloadCompleteness = enforceDocstringEvaluation(docstring, payloadAccuracy, payloadCompleteness)
 	importantComments = filterImportantCommentsBySource(importantComments, content, docstring)
@@ -1142,21 +1290,28 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 		}
 		updates = append(updates, update)
 	}
-	if err := s.writeEnrichmentWithRetry(ctx, req, updates, item.NodeType, strings.Join(item.BlockIDs, ",")); err != nil {
-		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
-		return nil, "", err
-	}
-	if err := s.markTasksEnriched(ctx, item.BlockIDs, tasks, digest, now); err != nil {
-		return nil, "", err
-	}
-	s.logEnrichmentCompleted(req, item, enrichmentSummarySource, item.BlockIDs, summary, progress)
-	return summaryByID, enrichmentSummarySource, nil
+	return schedulerResult{
+		id:        item.ID,
+		item:      item,
+		progress:  progress,
+		summaries: summaryByID,
+		source:    enrichmentSummarySource,
+		persist: persistencePlan{
+			updates:        updates,
+			nodeType:       item.NodeType,
+			nodeID:         strings.Join(item.BlockIDs, ","),
+			onSuccess:      taskPersistencePlan{mode: taskPersistenceEnriched, ids: append([]string(nil), item.BlockIDs...), digest: digest, now: now},
+			onWriteFailure: failureTaskPlan(tasks, item.BlockIDs, fmt.Errorf("write enrichment failed"), now),
+			logIDs:         append([]string(nil), item.BlockIDs...),
+			logSummary:     summary,
+		},
+	}, nil
 }
 
-// processContainer summarizes a package/project and persists updates.
-func (s *Service) processContainer(ctx context.Context, req Request, item *workItem, tasks *runTaskState, context map[string]string, childContext map[string]string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
+// processContainer summarizes a package/project and prepares serialized persistence updates.
+func (s *Service) processContainer(ctx context.Context, req Request, item *workItem, tasks *runTaskState, context map[string]string, childContext map[string]string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, budget *budgetState) (schedulerResult, error) {
 	if len(item.Inputs) != 1 {
-		return nil, "", fmt.Errorf("container work item missing input")
+		return schedulerResult{}, fmt.Errorf("container work item missing input")
 	}
 	input := item.Inputs[0]
 	projectDocs := projectPromptDocs(item.RepoMetadata)
@@ -1177,12 +1332,12 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 	templateName := string(item.NodeType)
 	digest, err := InputDigest(item.NodeType, "", templateName, "", input.Docstring, context, projectDocs, containerVersionContext(input))
 	if err != nil {
-		return nil, "", err
+		return schedulerResult{}, err
 	}
 	task, _ := tasks.task(input.ID)
 	shouldCopy, err := poststructural.ShouldCopyForward(ctx, s.ledger, req.ArtifactRef, []string{input.ID}, req.VersionStart, digest, previousSnapshot)
 	if err != nil {
-		return nil, "", err
+		return schedulerResult{}, err
 	}
 	if shouldCopy {
 		return s.copyForwardContainer(ctx, req, item, input.ID, tasks, digest, summaryContextIDs, progress, previousSnapshot, time.Now().UTC())
@@ -1194,8 +1349,21 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 		if isStructuredSummaryFailure(err) {
 			return s.degradeContainer(ctx, req, item, tasks, digest, summaryContextIDs, progress, err, time.Now().UTC(), budget)
 		}
-		_ = s.markTaskFailed(ctx, input.ID, tasks, task.Attempts+1, err)
-		return nil, "", err
+		return schedulerResult{
+			id:       item.ID,
+			item:     item,
+			progress: progress,
+			runErr:   err,
+			persist: persistencePlan{
+				onSuccess: taskPersistencePlan{
+					mode:         taskPersistenceFailed,
+					ids:          []string{input.ID},
+					errorMessage: err.Error(),
+					attempts:     map[string]int{input.ID: task.Attempts + 1},
+					now:          time.Now().UTC(),
+				},
+			},
+		}, nil
 	}
 	docAccuracy, docCompleteness := enforceDocstringEvaluation(input.Docstring, payload.DocstringAccuracy, payload.DocstringCompleteness)
 	importantComments := filterImportantCommentsBySource(payload.ImportantComments, input.Docstring)
@@ -1217,18 +1385,26 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 		EnrichmentModel:       enrichmentModel(req),
 		EnrichmentRunID:       req.RunID,
 	}
-	if err := s.writeEnrichmentWithRetry(ctx, req, []core.EnrichmentUpdate{update}, item.NodeType, input.ID); err != nil {
-		return nil, "", err
-	}
-	if err := s.markTasksEnriched(ctx, []string{input.ID}, tasks, digest, update.EnrichedAt); err != nil {
-		return nil, "", err
-	}
-	s.logEnrichmentCompleted(req, item, enrichmentSummarySource, []string{input.ID}, payload.Summary, progress)
-	return map[string]string{input.ID: payload.Summary}, enrichmentSummarySource, nil
+	return schedulerResult{
+		id:        item.ID,
+		item:      item,
+		progress:  progress,
+		summaries: map[string]string{input.ID: payload.Summary},
+		source:    enrichmentSummarySource,
+		persist: persistencePlan{
+			updates:        []core.EnrichmentUpdate{update},
+			nodeType:       item.NodeType,
+			nodeID:         input.ID,
+			onSuccess:      taskPersistencePlan{mode: taskPersistenceEnriched, ids: []string{input.ID}, digest: digest, now: update.EnrichedAt},
+			onWriteFailure: failureTaskPlan(tasks, []string{input.ID}, fmt.Errorf("write enrichment failed"), update.EnrichedAt),
+			logIDs:         []string{input.ID},
+			logSummary:     payload.Summary,
+		},
+	}, nil
 }
 
 // degradeBlockGroup records a degraded block-group completion after a structured summary failure.
-func (s *Service) degradeBlockGroup(ctx context.Context, req Request, item *workItem, tasks *runTaskState, digest string, summaryContextIDs []string, progress completionProgress, cause error, now time.Time, budget *budgetState) (map[string]string, string, error) {
+func (s *Service) degradeBlockGroup(ctx context.Context, req Request, item *workItem, tasks *runTaskState, digest string, summaryContextIDs []string, progress completionProgress, cause error, now time.Time, budget *budgetState) (schedulerResult, error) {
 	logFields := []any{
 		"node_type", item.NodeType,
 		"block_kind", item.BlockKind,
@@ -1251,8 +1427,15 @@ func (s *Service) degradeBlockGroup(ctx context.Context, req Request, item *work
 	}
 	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields, item.NodeType, item.BlockIDs)
 	if err != nil {
-		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
-		return nil, "", err
+		return schedulerResult{
+			id:       item.ID,
+			item:     item,
+			progress: progress,
+			runErr:   err,
+			persist: persistencePlan{
+				onSuccess: failureTaskPlan(tasks, item.BlockIDs, err, time.Now().UTC()),
+			},
+		}, nil
 	}
 	updates := make([]core.EnrichmentUpdate, 0, len(item.Inputs))
 	summaryByID := make(map[string]string, len(item.Inputs))
@@ -1279,22 +1462,28 @@ func (s *Service) degradeBlockGroup(ctx context.Context, req Request, item *work
 			EnrichmentRunID:       req.RunID,
 		})
 	}
-	if err := s.writeEnrichmentWithRetry(ctx, req, updates, item.NodeType, strings.Join(item.BlockIDs, ",")); err != nil {
-		_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, err)
-		return nil, "", err
-	}
-	if err := s.markTasksDegraded(ctx, item.BlockIDs, tasks, digest, cause, now); err != nil {
-		return nil, "", err
-	}
-	s.logger.Warn("structured summary degraded block group", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "block_ids", strings.Join(item.BlockIDs, ","), "error", cause)
-	s.logEnrichmentCompleted(req, item, enrichmentSummaryDegradedSource, item.BlockIDs, "", progress)
-	return summaryByID, enrichmentSummaryDegradedSource, nil
+	return schedulerResult{
+		id:        item.ID,
+		item:      item,
+		progress:  progress,
+		summaries: summaryByID,
+		source:    enrichmentSummaryDegradedSource,
+		persist: persistencePlan{
+			updates:        updates,
+			nodeType:       item.NodeType,
+			nodeID:         strings.Join(item.BlockIDs, ","),
+			onSuccess:      taskPersistencePlan{mode: taskPersistenceDegraded, ids: append([]string(nil), item.BlockIDs...), digest: digest, errorMessage: cause.Error(), now: now},
+			onWriteFailure: failureTaskPlan(tasks, item.BlockIDs, fmt.Errorf("write enrichment failed"), now),
+			logIDs:         append([]string(nil), item.BlockIDs...),
+			logSummary:     "",
+		},
+	}, nil
 }
 
 // degradeContainer records a degraded package/project completion after a structured summary failure.
-func (s *Service) degradeContainer(ctx context.Context, req Request, item *workItem, tasks *runTaskState, digest string, summaryContextIDs []string, progress completionProgress, cause error, now time.Time, budget *budgetState) (map[string]string, string, error) {
+func (s *Service) degradeContainer(ctx context.Context, req Request, item *workItem, tasks *runTaskState, digest string, summaryContextIDs []string, progress completionProgress, cause error, now time.Time, budget *budgetState) (schedulerResult, error) {
 	if len(item.Inputs) != 1 {
-		return nil, "", fmt.Errorf("container work item missing input")
+		return schedulerResult{}, fmt.Errorf("container work item missing input")
 	}
 	input := item.Inputs[0]
 	logFields := []any{
@@ -1309,9 +1498,15 @@ func (s *Service) degradeContainer(ctx context.Context, req Request, item *workI
 	}
 	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields, item.NodeType, []string{input.ID})
 	if err != nil {
-		task, _ := tasks.task(input.ID)
-		_ = s.markTaskFailed(ctx, input.ID, tasks, task.Attempts+1, err)
-		return nil, "", err
+		return schedulerResult{
+			id:       item.ID,
+			item:     item,
+			progress: progress,
+			runErr:   err,
+			persist: persistencePlan{
+				onSuccess: failureTaskPlan(tasks, []string{input.ID}, err, time.Now().UTC()),
+			},
+		}, nil
 	}
 	docAccuracy, docCompleteness := enforceDocstringEvaluation(input.Docstring, core.DocstringAccuracyUnknown, core.DocstringCompletenessUnknown)
 	update := core.EnrichmentUpdate{
@@ -1332,15 +1527,22 @@ func (s *Service) degradeContainer(ctx context.Context, req Request, item *workI
 		EnrichmentModel:       enrichmentModel(req),
 		EnrichmentRunID:       req.RunID,
 	}
-	if err := s.writeEnrichmentWithRetry(ctx, req, []core.EnrichmentUpdate{update}, item.NodeType, input.ID); err != nil {
-		return nil, "", err
-	}
-	if err := s.markTasksDegraded(ctx, []string{input.ID}, tasks, digest, cause, now); err != nil {
-		return nil, "", err
-	}
-	s.logger.Warn("structured summary degraded container", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "node_type", item.NodeType, "node_id", input.ID, "error", cause)
-	s.logEnrichmentCompleted(req, item, enrichmentSummaryDegradedSource, []string{input.ID}, "", progress)
-	return map[string]string{input.ID: ""}, enrichmentSummaryDegradedSource, nil
+	return schedulerResult{
+		id:        item.ID,
+		item:      item,
+		progress:  progress,
+		summaries: map[string]string{input.ID: ""},
+		source:    enrichmentSummaryDegradedSource,
+		persist: persistencePlan{
+			updates:        []core.EnrichmentUpdate{update},
+			nodeType:       item.NodeType,
+			nodeID:         input.ID,
+			onSuccess:      taskPersistencePlan{mode: taskPersistenceDegraded, ids: []string{input.ID}, digest: digest, errorMessage: cause.Error(), now: now},
+			onWriteFailure: failureTaskPlan(tasks, []string{input.ID}, fmt.Errorf("write enrichment failed"), now),
+			logIDs:         []string{input.ID},
+			logSummary:     "",
+		},
+	}, nil
 }
 
 // buildBlockPrompt renders the block template using current context.
@@ -1880,18 +2082,72 @@ func isRetryableEnrichmentWriteError(err error) bool {
 	return strings.Contains(msg, "transaction has been aborted")
 }
 
+// persistWorkResult applies one completed work item's serialized write side effects.
+func (s *Service) persistWorkResult(ctx context.Context, req Request, result schedulerResult, tasks *runTaskState) error {
+	if s == nil {
+		return fmt.Errorf("service is nil")
+	}
+	plan := result.persist
+	if len(plan.updates) > 0 {
+		if err := s.writeEnrichmentWithRetry(ctx, req, plan.updates, plan.nodeType, plan.nodeID); err != nil {
+			if !plan.onWriteFailure.empty() {
+				_ = s.applyTaskPersistencePlan(ctx, tasks, plan.onWriteFailure)
+			}
+			return err
+		}
+	}
+	if err := s.applyTaskPersistencePlan(ctx, tasks, plan.onSuccess); err != nil {
+		return err
+	}
+	if result.source == enrichmentSummaryDegradedSource && result.item != nil {
+		s.logger.Warn("structured summary degraded", "artifact_ref", req.ArtifactRef.String(), "run_id", req.RunID, "node_type", result.item.NodeType, "work_id", result.item.ID)
+	}
+	if result.source != "" {
+		s.logEnrichmentCompleted(req, result.item, result.source, plan.logIDs, plan.logSummary, result.progress)
+	}
+	return nil
+}
+
+// applyTaskPersistencePlan applies one serialized task-update plan.
+func (s *Service) applyTaskPersistencePlan(ctx context.Context, tasks *runTaskState, plan taskPersistencePlan) error {
+	if plan.empty() {
+		return nil
+	}
+	switch plan.mode {
+	case taskPersistenceEnriched:
+		return s.markTasksEnriched(ctx, plan.ids, tasks, plan.digest, plan.now)
+	case taskPersistenceDegraded:
+		return tasks.mark(ctx, s.ledger, plan.ids, core.IngestTaskDegraded, "", plan.errorMessage, plan.now)
+	case taskPersistenceFailed:
+		for _, id := range plan.ids {
+			attempts, ok := plan.attempts[id]
+			if !ok {
+				task, taskOK := tasks.task(id)
+				if !taskOK {
+					continue
+				}
+				attempts = task.Attempts + 1
+			}
+			if err := s.markTaskFailed(ctx, id, tasks, attempts, fmt.Errorf("%s", plan.errorMessage)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // copyForwardBlocks reuses summaries and embeddings from a previous snapshot.
-func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *workItem, tasks *runTaskState, digest string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, now time.Time) (map[string]string, string, error) {
+func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *workItem, tasks *runTaskState, digest string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, now time.Time) (schedulerResult, error) {
 	snapshots, err := s.storage.LookupEnrichmentSnapshots(ctx, req.ArtifactRef, item.BlockIDs, previousSnapshot, core.EnrichmentNodeBlock)
 	if err != nil {
-		return nil, "", err
+		return schedulerResult{}, err
 	}
 	updates := make([]core.EnrichmentUpdate, 0, len(item.Inputs))
 	summaryByID := make(map[string]string, len(item.Inputs))
 	for _, input := range item.Inputs {
 		snap, ok := snapshots[input.ID]
 		if !ok {
-			return nil, "", fmt.Errorf("missing snapshot for %s", input.ID)
+			return schedulerResult{}, fmt.Errorf("missing snapshot for %s", input.ID)
 		}
 		summaryByID[input.ID] = snap.Summary
 		update := poststructural.BuildCopyForwardUpdate(snap, poststructural.CopyForwardUpdateRequest{
@@ -1907,29 +2163,37 @@ func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *work
 		})
 		updates = append(updates, update)
 	}
-	if err := s.writeEnrichmentWithRetry(ctx, req, updates, item.NodeType, strings.Join(item.BlockIDs, ",")); err != nil {
-		return nil, "", err
-	}
-	if err := s.markTasksEnriched(ctx, item.BlockIDs, tasks, digest, now); err != nil {
-		return nil, "", err
-	}
 	logSummary := ""
 	if len(item.BlockIDs) > 0 {
 		logSummary = summaryByID[item.BlockIDs[0]]
 	}
-	s.logEnrichmentCompleted(req, item, enrichmentReusedSource, item.BlockIDs, logSummary, progress)
-	return summaryByID, enrichmentReusedSource, nil
+	return schedulerResult{
+		id:        item.ID,
+		item:      item,
+		progress:  progress,
+		summaries: summaryByID,
+		source:    enrichmentReusedSource,
+		persist: persistencePlan{
+			updates:        updates,
+			nodeType:       item.NodeType,
+			nodeID:         strings.Join(item.BlockIDs, ","),
+			onSuccess:      taskPersistencePlan{mode: taskPersistenceEnriched, ids: append([]string(nil), item.BlockIDs...), digest: digest, now: now},
+			onWriteFailure: failureTaskPlan(tasks, item.BlockIDs, fmt.Errorf("write enrichment failed"), now),
+			logIDs:         append([]string(nil), item.BlockIDs...),
+			logSummary:     logSummary,
+		},
+	}, nil
 }
 
 // copyForwardContainer reuses summary data from a previous snapshot.
-func (s *Service) copyForwardContainer(ctx context.Context, req Request, item *workItem, id string, tasks *runTaskState, digest string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, now time.Time) (map[string]string, string, error) {
+func (s *Service) copyForwardContainer(ctx context.Context, req Request, item *workItem, id string, tasks *runTaskState, digest string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, now time.Time) (schedulerResult, error) {
 	snapshots, err := s.storage.LookupEnrichmentSnapshots(ctx, req.ArtifactRef, []string{id}, previousSnapshot, item.NodeType)
 	if err != nil {
-		return nil, "", err
+		return schedulerResult{}, err
 	}
 	snap, ok := snapshots[id]
 	if !ok {
-		return nil, "", fmt.Errorf("missing snapshot for %s", id)
+		return schedulerResult{}, fmt.Errorf("missing snapshot for %s", id)
 	}
 	update := poststructural.BuildCopyForwardUpdate(snap, poststructural.CopyForwardUpdateRequest{
 		ArtifactRef:       req.ArtifactRef,
@@ -1942,14 +2206,22 @@ func (s *Service) copyForwardContainer(ctx context.Context, req Request, item *w
 		Enriched:          true,
 		EnrichedAt:        now,
 	})
-	if err := s.writeEnrichmentWithRetry(ctx, req, []core.EnrichmentUpdate{update}, item.NodeType, id); err != nil {
-		return nil, "", err
-	}
-	if err := s.markTasksEnriched(ctx, []string{id}, tasks, digest, now); err != nil {
-		return nil, "", err
-	}
-	s.logEnrichmentCompleted(req, item, enrichmentReusedSource, []string{id}, snap.Summary, progress)
-	return map[string]string{id: snap.Summary}, enrichmentReusedSource, nil
+	return schedulerResult{
+		id:        item.ID,
+		item:      item,
+		progress:  progress,
+		summaries: map[string]string{id: snap.Summary},
+		source:    enrichmentReusedSource,
+		persist: persistencePlan{
+			updates:        []core.EnrichmentUpdate{update},
+			nodeType:       item.NodeType,
+			nodeID:         id,
+			onSuccess:      taskPersistencePlan{mode: taskPersistenceEnriched, ids: []string{id}, digest: digest, now: now},
+			onWriteFailure: failureTaskPlan(tasks, []string{id}, fmt.Errorf("write enrichment failed"), now),
+			logIDs:         []string{id},
+			logSummary:     snap.Summary,
+		},
+	}, nil
 }
 
 // logEnrichmentCompleted reports per-node completion to correlate with progress updates.
@@ -2022,15 +2294,6 @@ func (s *Service) shouldCopyForward(ctx context.Context, blockIDs []string, task
 // markTasksEnriched updates ledger tasks as enriched.
 func (s *Service) markTasksEnriched(ctx context.Context, ids []string, tasks *runTaskState, digest string, now time.Time) error {
 	return tasks.mark(ctx, s.ledger, ids, core.IngestTaskEnriched, digest, "", now)
-}
-
-// markTasksDegraded records a degraded enrichment result without making it copy-forward eligible.
-func (s *Service) markTasksDegraded(ctx context.Context, ids []string, tasks *runTaskState, _ string, cause error, now time.Time) error {
-	message := "structured summary degraded"
-	if cause != nil {
-		message = cause.Error()
-	}
-	return tasks.mark(ctx, s.ledger, ids, core.IngestTaskDegraded, "", message, now)
 }
 
 // markTaskFailed updates ledger task error state.

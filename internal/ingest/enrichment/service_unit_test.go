@@ -35,6 +35,11 @@ type stubStorage struct {
 	snapshotLookupSizes     []int
 	writeErrors             []error
 	writeCalls              int
+	writeStarted            chan string
+	blockWriteForIDs        map[string]chan struct{}
+	failOnConcurrentWrite   bool
+	concurrentWrites        int
+	maxConcurrentWrites     int
 }
 
 // LoadBlockEnrichmentInputs returns block inputs for unit tests.
@@ -76,15 +81,44 @@ func (s *stubStorage) PreviousSnapshot(_ context.Context, _ core.ArtifactRef, _ 
 
 // WriteEnrichment records enrichment updates for assertions.
 func (s *stubStorage) WriteEnrichment(_ context.Context, updates []core.EnrichmentUpdate) error {
+	id := ""
+	if len(updates) > 0 {
+		id = updates[0].ID
+	}
+	s.mu.Lock()
+	s.writeCalls++
+	if s.failOnConcurrentWrite && s.concurrentWrites > 0 {
+		s.mu.Unlock()
+		return fmt.Errorf("concurrent write detected")
+	}
+	s.concurrentWrites++
+	if s.concurrentWrites > s.maxConcurrentWrites {
+		s.maxConcurrentWrites = s.concurrentWrites
+	}
+	var nextErr error
+	if len(s.writeErrors) > 0 {
+		nextErr = s.writeErrors[0]
+		s.writeErrors = s.writeErrors[1:]
+	}
+	writeStarted := s.writeStarted
+	gate := s.blockWriteForIDs[id]
+	s.mu.Unlock()
+
+	if writeStarted != nil {
+		select {
+		case writeStarted <- id:
+		default:
+		}
+	}
+	if gate != nil {
+		<-gate
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.writeCalls++
-	if len(s.writeErrors) > 0 {
-		err := s.writeErrors[0]
-		s.writeErrors = s.writeErrors[1:]
-		if err != nil {
-			return err
-		}
+	s.concurrentWrites--
+	if nextErr != nil {
+		return nextErr
 	}
 	s.updates = append(s.updates, updates...)
 	return nil
@@ -111,13 +145,16 @@ func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.Artifa
 
 // stubLedger implements ledger dependencies for enrichment unit tests.
 type stubLedger struct {
-	mu         sync.Mutex
-	tasks      map[string]core.IngestTask
-	updates    []core.IngestTaskUpdate
-	latest     core.IngestTask
-	latestOk   bool
-	latestErr  error
-	latestByID map[string]core.IngestTask
+	mu                     sync.Mutex
+	tasks                  map[string]core.IngestTask
+	updates                []core.IngestTaskUpdate
+	latest                 core.IngestTask
+	latestOk               bool
+	latestErr              error
+	latestByID             map[string]core.IngestTask
+	failOnConcurrentUpdate bool
+	concurrentUpdates      int
+	maxConcurrentUpdates   int
 }
 
 // CreateTasks stores tasks for unit tests.
@@ -137,6 +174,16 @@ func (l *stubLedger) CreateTasks(_ context.Context, tasks []core.IngestTask) err
 func (l *stubLedger) UpdateTask(_ context.Context, update core.IngestTaskUpdate) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.failOnConcurrentUpdate && l.concurrentUpdates > 0 {
+		return fmt.Errorf("concurrent task update detected")
+	}
+	l.concurrentUpdates++
+	if l.concurrentUpdates > l.maxConcurrentUpdates {
+		l.maxConcurrentUpdates = l.concurrentUpdates
+	}
+	defer func() {
+		l.concurrentUpdates--
+	}()
 	task, ok := l.tasks[update.TargetID]
 	if !ok {
 		return nil
@@ -1279,14 +1326,18 @@ func TestService_CopyForwardBlocks(t *testing.T) {
 		},
 	}
 	req := Request{ArtifactRef: ref, RunID: "run-1", VersionStart: 1}
-	summary, source, err := service.copyForwardBlocks(context.Background(), req, item, &runTaskState{tasks: ledger.tasks}, "digest", nil, completionProgress{Completed: 1, Total: 1}, 1, time.Now().UTC())
+	taskState := &runTaskState{tasks: ledger.tasks}
+	result, err := service.copyForwardBlocks(context.Background(), req, item, taskState, "digest", nil, completionProgress{Completed: 1, Total: 1}, 1, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("copy forward blocks: %v", err)
 	}
-	if source != enrichmentReusedSource {
-		t.Fatalf("reused source = %q, want %q", source, enrichmentReusedSource)
+	if err := service.persistWorkResult(context.Background(), req, result, taskState); err != nil {
+		t.Fatalf("persist copy forward blocks: %v", err)
 	}
-	if summary["block"] != "previous" {
+	if result.source != enrichmentReusedSource {
+		t.Fatalf("reused source = %q, want %q", result.source, enrichmentReusedSource)
+	}
+	if result.summaries["block"] != "previous" {
 		t.Fatalf("expected previous summary")
 	}
 	if ledger.tasks["block"].Status != core.IngestTaskEnriched {
@@ -1328,14 +1379,18 @@ func TestService_CopyForwardContainer(t *testing.T) {
 		},
 	}
 	req := Request{ArtifactRef: ref, RunID: "run-1", VersionStart: 1}
-	summary, source, err := service.copyForwardContainer(context.Background(), req, item, "pkg", &runTaskState{tasks: ledger.tasks}, "digest", nil, completionProgress{Completed: 1, Total: 1}, 1, time.Now().UTC())
+	taskState := &runTaskState{tasks: ledger.tasks}
+	result, err := service.copyForwardContainer(context.Background(), req, item, "pkg", taskState, "digest", nil, completionProgress{Completed: 1, Total: 1}, 1, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("copy forward container: %v", err)
 	}
-	if source != enrichmentReusedSource {
-		t.Fatalf("reused source = %q, want %q", source, enrichmentReusedSource)
+	if err := service.persistWorkResult(context.Background(), req, result, taskState); err != nil {
+		t.Fatalf("persist copy forward container: %v", err)
 	}
-	if summary["pkg"] != "previous" {
+	if result.source != enrichmentReusedSource {
+		t.Fatalf("reused source = %q, want %q", result.source, enrichmentReusedSource)
+	}
+	if result.summaries["pkg"] != "previous" {
 		t.Fatalf("expected previous summary")
 	}
 	if ledger.tasks["pkg"].Status != core.IngestTaskEnriched {
@@ -1622,6 +1677,161 @@ func TestService_RunScheduler_AdvancesReadyBranchesIndependently(t *testing.T) {
 	}
 }
 
+// TestService_RunScheduler_WaitsForPersistenceBeforeUnlockingDependents verifies dependents do not start until prerequisite persistence succeeds.
+func TestService_RunScheduler_WaitsForPersistenceBeforeUnlockingDependents(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	now := time.Now().UTC()
+	tasks := map[string]core.IngestTask{
+		"fast":       {ArtifactRef: ref, NodeDomain: "code", TargetID: "fast", VersionStart: 1, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+		"parentFast": {ArtifactRef: ref, NodeDomain: "code", TargetID: "parentFast", VersionStart: 1, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+	}
+	workItems := map[string]*workItem{
+		"fast": {
+			ID:        "fast",
+			NodeType:  core.EnrichmentNodeBlock,
+			BlockKind: core.BlockKindFunc,
+			BlockIDs:  []string{"fast"},
+			Inputs: []core.EnrichmentInput{{
+				ID:        "fast",
+				NodeType:  core.EnrichmentNodeBlock,
+				BlockKind: core.BlockKindFunc,
+				Content:   "func FastLeaf() {}",
+				Docstring: "Fast leaf.",
+			}},
+		},
+		"parentFast": {
+			ID:                "parentFast",
+			NodeType:          core.EnrichmentNodeBlock,
+			BlockKind:         core.BlockKindFunc,
+			BlockIDs:          []string{"parentFast"},
+			SummaryContextIDs: []string{"fast"},
+			Deps:              []string{"fast"},
+			Inputs: []core.EnrichmentInput{{
+				ID:                "parentFast",
+				NodeType:          core.EnrichmentNodeBlock,
+				BlockKind:         core.BlockKindFunc,
+				Content:           "func ParentFast() {}",
+				Docstring:         "Parent fast.",
+				SummaryContextIDs: []string{"fast"},
+			}},
+		},
+	}
+
+	releaseWrite := make(chan struct{})
+	storage := &stubStorage{
+		writeStarted:     make(chan string, 4),
+		blockWriteForIDs: map[string]chan struct{}{"fast": releaseWrite},
+	}
+	service := newUnitService(t, storage, &stubLedger{})
+	probe := &schedulerProbeEnricher{started: make(chan string, 4)}
+	service.summarizer = probe
+	service.embedder = probe
+	req := Request{
+		ArtifactRef:      ref,
+		RunID:            "run-1",
+		VersionStart:     1,
+		SummaryProvider:  "openai",
+		SummaryModel:     "gpt-5-mini",
+		SummaryMaxTokens: 64,
+		EmbeddingModel:   "test-embed",
+		Timeout:          5 * time.Second,
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := service.runScheduler(context.Background(), req, workItems, tasks, nil, 0, newBudgetState(req))
+		done <- err
+	}()
+
+	waitForProbeStarts(t, probe.started, "FastLeaf")
+	waitForWriteStart(t, storage.writeStarted, "fast")
+	assertProbeNotStarted(t, probe.started, "ParentFast")
+	close(releaseWrite)
+	waitForProbeStarts(t, probe.started, "ParentFast")
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runScheduler error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runScheduler did not complete")
+	}
+}
+
+// TestService_RunScheduler_SerializesPersistence verifies concurrent compute does not issue overlapping writes.
+func TestService_RunScheduler_SerializesPersistence(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	now := time.Now().UTC()
+	tasks := map[string]core.IngestTask{
+		"a": {ArtifactRef: ref, NodeDomain: "code", TargetID: "a", VersionStart: 1, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+		"b": {ArtifactRef: ref, NodeDomain: "code", TargetID: "b", VersionStart: 1, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+	}
+	workItems := map[string]*workItem{
+		"a": {
+			ID:        "a",
+			NodeType:  core.EnrichmentNodeBlock,
+			BlockKind: core.BlockKindFunc,
+			BlockIDs:  []string{"a"},
+			Inputs:    []core.EnrichmentInput{{ID: "a", NodeType: core.EnrichmentNodeBlock, BlockKind: core.BlockKindFunc, Content: "func Alpha() {}", Docstring: "Alpha."}},
+		},
+		"b": {
+			ID:        "b",
+			NodeType:  core.EnrichmentNodeBlock,
+			BlockKind: core.BlockKindFunc,
+			BlockIDs:  []string{"b"},
+			Inputs:    []core.EnrichmentInput{{ID: "b", NodeType: core.EnrichmentNodeBlock, BlockKind: core.BlockKindFunc, Content: "func Beta() {}", Docstring: "Beta."}},
+		},
+	}
+
+	releaseWrite := make(chan struct{})
+	storage := &stubStorage{
+		writeStarted:          make(chan string, 4),
+		blockWriteForIDs:      map[string]chan struct{}{"a": releaseWrite},
+		failOnConcurrentWrite: true,
+	}
+	service := newUnitService(t, storage, &stubLedger{})
+	probe := &schedulerProbeEnricher{started: make(chan string, 4)}
+	service.summarizer = probe
+	service.embedder = probe
+	req := Request{
+		ArtifactRef:      ref,
+		RunID:            "run-1",
+		VersionStart:     1,
+		SummaryProvider:  "openai",
+		SummaryModel:     "gpt-5-mini",
+		SummaryMaxTokens: 64,
+		EmbeddingModel:   "test-embed",
+		Timeout:          5 * time.Second,
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := service.runScheduler(context.Background(), req, workItems, tasks, nil, 0, newBudgetState(req))
+		done <- err
+	}()
+
+	waitForWriteStart(t, storage.writeStarted, "a")
+	assertNoWriteStart(t, storage.writeStarted, "b")
+	close(releaseWrite)
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runScheduler error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runScheduler did not complete")
+	}
+	if storage.maxConcurrentWrites != 1 {
+		t.Fatalf("max concurrent writes = %d, want 1", storage.maxConcurrentWrites)
+	}
+}
+
 // waitForProbeStarts waits until every expected scheduler probe event is observed.
 func waitForProbeStarts(t *testing.T, started <-chan string, expected ...string) {
 	t.Helper()
@@ -1651,6 +1861,40 @@ func assertProbeNotStarted(t *testing.T, started <-chan string, unwanted string)
 		case got := <-started:
 			if got == unwanted {
 				t.Fatalf("unexpected start event %q", got)
+			}
+		case <-timer.C:
+			return
+		}
+	}
+}
+
+// waitForWriteStart waits until the expected storage write begins.
+func waitForWriteStart(t *testing.T, started <-chan string, expected string) {
+	t.Helper()
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case got := <-started:
+			if got == expected {
+				return
+			}
+		case <-timer.C:
+			t.Fatalf("timed out waiting for write start %q", expected)
+		}
+	}
+}
+
+// assertNoWriteStart verifies another write does not begin while the expected blocked write is still in progress.
+func assertNoWriteStart(t *testing.T, started <-chan string, unwanted string) {
+	t.Helper()
+	timer := time.NewTimer(200 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		select {
+		case got := <-started:
+			if got == unwanted {
+				t.Fatalf("unexpected write start %q", got)
 			}
 		case <-timer.C:
 			return
