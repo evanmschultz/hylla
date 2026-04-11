@@ -356,6 +356,7 @@ type processListItem struct {
 	kind        string
 	id          string
 	title       string
+	description string
 	status      string
 	logFilePath string
 	logs        LogBuffer
@@ -365,7 +366,7 @@ type processListItem struct {
 func (i processListItem) Title() string { return i.title }
 
 // Description returns the list item description.
-func (i processListItem) Description() string { return "" }
+func (i processListItem) Description() string { return i.description }
 
 // FilterValue returns the filter value for list searches.
 func (i processListItem) FilterValue() string { return i.title }
@@ -2035,6 +2036,7 @@ func (c *chatScreen) syncProcessList() {
 				kind:        "ingest",
 				id:          strings.TrimSpace(instance.ID),
 				title:       label,
+				description: renderInspectProgressDescription(instance),
 				status:      strings.TrimSpace(instance.Status),
 				logFilePath: strings.TrimSpace(instance.LogFilePath),
 				logs:        instance.Logs,
@@ -2096,6 +2098,7 @@ func sameProcessListItem(left processListItem, right processListItem) bool {
 	return strings.TrimSpace(left.kind) == strings.TrimSpace(right.kind) &&
 		strings.TrimSpace(left.id) == strings.TrimSpace(right.id) &&
 		strings.TrimSpace(left.title) == strings.TrimSpace(right.title) &&
+		strings.TrimSpace(left.description) == strings.TrimSpace(right.description) &&
 		strings.TrimSpace(left.status) == strings.TrimSpace(right.status) &&
 		strings.TrimSpace(left.logFilePath) == strings.TrimSpace(right.logFilePath) &&
 		sameProcessLogBuffer(left.logs, right.logs)
@@ -2447,9 +2450,6 @@ func renderCompactProcessLogEntry(entry compactProcessLogEntry) string {
 	if entry.Level != "" {
 		segments = append(segments, processLogLevelStyle(entry.Level).Render(entry.Level))
 	}
-	if countSummary := renderCompactProcessLogCounts(entry.Counts); countSummary != "" {
-		segments = append(segments, countSummary)
-	}
 	if entry.Prefix != "" {
 		segments = append(segments, processLogPrefixStyle().Render(entry.Prefix))
 	}
@@ -2471,38 +2471,6 @@ func renderCompactProcessLogEntry(entry compactProcessLogEntry) string {
 		segments = append(segments, strings.Join(messageParts, " "))
 	}
 	return strings.Join(segments, "  ")
-}
-
-// renderCompactProcessLogCounts front-loads the most important progress signal in one short summary.
-func renderCompactProcessLogCounts(tokens []compactProcessLogToken) string {
-	if len(tokens) == 0 {
-		return ""
-	}
-	values := make(map[string]string, len(tokens))
-	for _, token := range tokens {
-		values[token.Key] = token.Value
-	}
-	parts := make([]string, 0, 4)
-	if done, ok := values["done"]; ok {
-		if total, ok := values["total"]; ok {
-			parts = append(parts, processLogCountStyle("done").Render(done+"/"+total))
-			delete(values, "total")
-		} else {
-			parts = append(parts, processLogCountStyle("done").Render("done="+done))
-		}
-		delete(values, "done")
-	}
-	for _, key := range []string{"run", "fail", "stop", "pend", "total"} {
-		value, ok := values[key]
-		if !ok {
-			continue
-		}
-		if value == "0" && key != "run" && key != "total" {
-			continue
-		}
-		parts = append(parts, processLogCountStyle(key).Render(key+"="+value))
-	}
-	return strings.Join(parts, " ")
 }
 
 // renderCompactProcessLogIdentity keeps only the most useful non-redundant identity fields for compact mode.

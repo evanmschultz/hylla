@@ -185,7 +185,10 @@ type inspectInstance struct {
 	RegistryKey     string
 	mu              sync.RWMutex
 	status          string
-	progressSummary string
+	progress        int
+	total           int
+	progressMessage string
+	updatedAt       time.Time
 	batch           *inspectBatchState
 }
 
@@ -225,7 +228,7 @@ func (i *inspectInstance) statusValue() string {
 	return value
 }
 
-// displayStatusValue returns the row-facing status label, including live external progress when available.
+// displayStatusValue returns the row-facing status label, including one coarse progress message when available.
 func (i *inspectInstance) displayStatusValue() string {
 	if i == nil {
 		return ""
@@ -233,14 +236,14 @@ func (i *inspectInstance) displayStatusValue() string {
 	status := i.statusValue()
 	i.mu.RLock()
 	defer i.mu.RUnlock()
-	summary := strings.TrimSpace(i.progressSummary)
-	if summary == "" {
+	message := strings.TrimSpace(i.progressMessage)
+	if message == "" {
 		return status
 	}
 	if status == "" {
-		return summary
+		return message
 	}
-	return status + " • " + summary
+	return status + " • " + message
 }
 
 // titleValue returns the current display title for the ingest instance.
@@ -4184,6 +4187,12 @@ func (s *tuiService) toTUIInspectInstance(instance *inspectInstance) *tui.Inspec
 	if s == nil || instance == nil {
 		return nil
 	}
+	instance.mu.RLock()
+	progress := instance.progress
+	total := instance.total
+	progressMessage := strings.TrimSpace(instance.progressMessage)
+	updatedAt := instance.updatedAt
+	instance.mu.RUnlock()
 	logFilePath := s.managedProcessLogPath(instance.ID)
 	if instance.External {
 		logFilePath = strings.TrimSpace(instance.LogFilePath)
@@ -4192,15 +4201,19 @@ func (s *tuiService) toTUIInspectInstance(instance *inspectInstance) *tui.Inspec
 		}
 	}
 	return &tui.InspectInstance{
-		ID:          instance.ID,
-		Title:       instance.titleValue(),
-		StartedAt:   instance.StartedAt,
-		Status:      instance.displayStatusValue(),
-		State:       instance.statusValue(),
-		ArtifactRef: strings.TrimSpace(instance.ArtifactRef),
-		LogFilePath: logFilePath,
-		Logs:        instance.Logs,
-		Done:        instance.Done,
+		ID:              instance.ID,
+		Title:           instance.titleValue(),
+		StartedAt:       instance.StartedAt,
+		Status:          instance.displayStatusValue(),
+		State:           instance.statusValue(),
+		ArtifactRef:     strings.TrimSpace(instance.ArtifactRef),
+		Progress:        progress,
+		Total:           total,
+		ProgressMessage: progressMessage,
+		UpdatedAt:       updatedAt,
+		LogFilePath:     logFilePath,
+		Logs:            instance.Logs,
+		Done:            instance.Done,
 	}
 }
 

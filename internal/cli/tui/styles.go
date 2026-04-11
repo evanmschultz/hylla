@@ -72,24 +72,6 @@ func processLogLevelStyle(level string) lipgloss.Style {
 	}
 }
 
-// processLogCountStyle renders one compact count token.
-func processLogCountStyle(key string) lipgloss.Style {
-	switch key {
-	case "fail":
-		return processLogValueStyle("failed")
-	case "run":
-		return processLogValueStyle("running")
-	case "stop":
-		return processLogValueStyle("stopped")
-	case "pend":
-		return processLogValueStyle("pending")
-	case "done", "total":
-		fallthrough
-	default:
-		return processLogValueStyle("completed")
-	}
-}
-
 // processLogArtifactStyle renders compact artifact/module identity tokens.
 func processLogArtifactStyle() lipgloss.Style {
 	return processLogValueStyle("artifact_id")

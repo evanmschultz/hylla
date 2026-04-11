@@ -3043,8 +3043,8 @@ func TestNewTUIService_AttachesRuntimeMCPTaskProgress(t *testing.T) {
 	if len(instances) != 1 {
 		t.Fatalf("InspectInstances length = %d, want 1", len(instances))
 	}
-	if instances[0].Status != "running • 7/10 • embeddings 7/10" {
-		t.Fatalf("row status = %q, want %q", instances[0].Status, "running • 7/10 • embeddings 7/10")
+	if instances[0].Status != "running • embeddings 7/10" {
+		t.Fatalf("row status = %q, want %q", instances[0].Status, "running • embeddings 7/10")
 	}
 }
 

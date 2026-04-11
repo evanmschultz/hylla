@@ -742,9 +742,6 @@ func TestCompactProcessLogLine_ReordersCounts(t *testing.T) {
 	got := compactProcessLogLine(raw)
 	for _, want := range []string{
 		"INFO",
-		"13/19",
-		"fail=2",
-		"run=4",
 		"inspect-01",
 		"x/ansi",
 		"ansi/v0.11.6",
@@ -757,6 +754,11 @@ func TestCompactProcessLogLine_ReordersCounts(t *testing.T) {
 	if strings.Contains(got, "repo_id=") || strings.Contains(got, "artifact_id=") {
 		t.Fatalf("compactProcessLogLine() unexpectedly kept verbose identity keys in compact output: %q", got)
 	}
+	for _, unwanted := range []string{"13/19", "fail=2", "run=4", "total=19"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("compactProcessLogLine() unexpectedly kept %q in %q", unwanted, got)
+		}
+	}
 }
 
 // TestCompactProcessLogLine_NodeCompletionPromotesCounts verifies fresh node-completion logs surface progress counts in compact mode.
@@ -767,7 +769,6 @@ func TestCompactProcessLogLine_NodeCompletionPromotesCounts(t *testing.T) {
 	got := compactProcessLogLine(raw)
 	for _, want := range []string{
 		"INFO",
-		"60/60",
 		"inspect-04",
 		"fang",
 		"embedding node completed",
@@ -775,6 +776,31 @@ func TestCompactProcessLogLine_NodeCompletionPromotesCounts(t *testing.T) {
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("compactProcessLogLine() missing %q in %q", want, got)
+		}
+	}
+	for _, unwanted := range []string{"60/60", "done=60", "total=60"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("compactProcessLogLine() unexpectedly kept %q in %q", unwanted, got)
+		}
+	}
+}
+
+// TestRenderInspectProgressDescription verifies the process sidebar renders one compact progress bar, count, ETA, and message.
+func TestRenderInspectProgressDescription(t *testing.T) {
+	t.Parallel()
+
+	startedAt := time.Date(2026, time.April, 11, 10, 0, 0, 0, time.UTC)
+	updatedAt := startedAt.Add(5 * time.Minute)
+	got := stripANSI(renderInspectProgressDescription(InspectInstance{
+		StartedAt:       startedAt,
+		UpdatedAt:       updatedAt,
+		Progress:        5,
+		Total:           10,
+		ProgressMessage: "enrichment",
+	}))
+	for _, want := range []string{"5/10", "eta 5m", "enrichment"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("renderInspectProgressDescription() missing %q in %q", want, got)
 		}
 	}
 }
@@ -1393,8 +1419,11 @@ func TestChatScreen_ProcessLogsDisplayModeToggle(t *testing.T) {
 	screen.syncProcessList()
 	screen.selectProcess("ingest", "inspect-01")
 
-	if !strings.Contains(screen.logView.View(), "13/19") {
+	if !strings.Contains(screen.logView.View(), "batch ingest progress") {
 		t.Fatalf("expected compact viewport content, got %q", screen.logView.View())
+	}
+	if strings.Contains(screen.logView.View(), "13/19") {
+		t.Fatalf("did not expect compact live count summary in viewport, got %q", screen.logView.View())
 	}
 	if strings.Contains(screen.logView.View(), "2026-03-13T18:43:07-07:00") {
 		t.Fatalf("did not expect raw timestamp in compact view, got %q", screen.logView.View())

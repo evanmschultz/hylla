@@ -173,7 +173,7 @@ func (s *Service) Run(ctx context.Context, req Request) error {
 		Phase:     core.ProgressPhaseEmbeddings,
 		Completed: 0,
 		Total:     total,
-		Message:   fmt.Sprintf("%s 0/%d", core.ProgressPhaseEmbeddings, total),
+		Message:   string(core.ProgressPhaseEmbeddings),
 	})
 
 	if len(blockInputs) > 0 {
@@ -669,7 +669,7 @@ func (s *Service) advanceProgress(req Request, tracker *progressTracker) {
 		Phase:     core.ProgressPhaseEmbeddings,
 		Completed: tracker.completed,
 		Total:     tracker.total,
-		Message:   fmt.Sprintf("%s %d/%d", core.ProgressPhaseEmbeddings, tracker.completed, tracker.total),
+		Message:   string(core.ProgressPhaseEmbeddings),
 	})
 }
 
@@ -685,7 +685,7 @@ func (s *Service) reportProgress(req Request, update core.ProgressUpdate) {
 		return
 	}
 	if strings.TrimSpace(update.Message) == "" {
-		update.Message = fmt.Sprintf("%s %d/%d", update.Phase, update.Completed, update.Total)
+		update.Message = string(update.Phase)
 	}
 	if req.Progress != nil {
 		req.Progress(update)

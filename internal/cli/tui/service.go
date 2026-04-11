@@ -235,6 +235,14 @@ type InspectInstance struct {
 	State string
 	// ArtifactRef records the lineage targeted by the ingest/update run when available.
 	ArtifactRef string
+	// Progress is the current runtime completed count when available.
+	Progress int
+	// Total is the current runtime total count when available.
+	Total int
+	// ProgressMessage is the latest runtime status message without raw count duplication when available.
+	ProgressMessage string
+	// UpdatedAt reports when the runtime progress last changed.
+	UpdatedAt time.Time
 	// LogFilePath points at the persisted log file for this ingest process when available.
 	LogFilePath string
 	Logs        LogBuffer

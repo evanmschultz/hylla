@@ -2,7 +2,6 @@
 package cli
 
 import (
-	"fmt"
 	"strings"
 	"sync"
 
@@ -73,7 +72,7 @@ func (r *ingestProgressReporter) Report(update core.ProgressUpdate) {
 		if phase == "" {
 			phase = core.ProgressPhaseEnrichment
 		}
-		message = fmt.Sprintf("%s %d/%d", phase, completed, update.Total)
+		message = string(phase)
 	}
 
 	r.mu.Lock()

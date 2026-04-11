@@ -422,8 +422,15 @@ func newGoldenTestAppIngestLogs(t *testing.T) *App {
 	service.mcpInstances = nil
 	service.inspectInstances = []InspectInstance{
 		{
-			ID:     "inspect-1",
-			Status: "completed",
+			ID:              "inspect-1",
+			Title:           "Update github.com/charmbracelet/x/ansi@main",
+			StartedAt:       time.Date(2026, time.April, 11, 10, 0, 0, 0, time.UTC),
+			UpdatedAt:       time.Date(2026, time.April, 11, 10, 5, 0, 0, time.UTC),
+			Status:          "running • enrichment",
+			State:           "running",
+			Progress:        13,
+			Total:           19,
+			ProgressMessage: "enrichment",
 			Logs: &stubLogBuffer{
 				content: `2026-03-13T18:43:07-07:00 INFO inspect-1: branch copied selected_ref=ansi/v0.11.6 source=github.com/charmbracelet/x/ansi@main target=github.com/charmbracelet/x/ansi@feature/very-long-branch-name source_id=github.com/charmbracelet/x artifact_id=github.com/charmbracelet/x/ansi run_id=inspect-20260317T203017Z`,
 				changed: true,

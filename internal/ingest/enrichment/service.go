@@ -1104,7 +1104,7 @@ func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[s
 				Phase:     core.ProgressPhaseEnrichment,
 				Completed: completedCount,
 				Total:     total,
-				Message:   fmt.Sprintf("%s %d/%d", core.ProgressPhaseEnrichment, completedCount, total),
+				Message:   string(core.ProgressPhaseEnrichment),
 			})
 			for id, summary := range ack.result.summaries {
 				completed[id] = summary

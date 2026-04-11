@@ -2,7 +2,6 @@
 package enrichment
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -20,7 +19,7 @@ func (s *Service) reportProgress(req Request, update core.ProgressUpdate) {
 		return
 	}
 	if strings.TrimSpace(update.Message) == "" {
-		update.Message = fmt.Sprintf("%s %d/%d", update.Phase, update.Completed, update.Total)
+		update.Message = string(update.Phase)
 	}
 	if req.Progress != nil {
 		req.Progress(update)

@@ -468,8 +468,8 @@ func TestUpdateInspectRuntimeRegistryTaskProgress(t *testing.T) {
 	if got.Message != "embeddings 6/10" {
 		t.Fatalf("message = %q, want %q", got.Message, "embeddings 6/10")
 	}
-	if summary := inspectRuntimeProgressSummary(got); summary != "6/10 • embeddings 6/10" {
-		t.Fatalf("progress summary = %q, want %q", summary, "6/10 • embeddings 6/10")
+	if summary := inspectRuntimeProgressSummary(got); summary != "embeddings 6/10" {
+		t.Fatalf("progress summary = %q, want %q", summary, "embeddings 6/10")
 	}
 	progress = inspectTaskProgressNotification{
 		TaskID:   "task-123",

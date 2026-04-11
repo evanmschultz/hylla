@@ -167,7 +167,10 @@ func (s *tuiService) attachRuntimeInspectRegistry(registry inspectRuntimeRegistr
 				ArtifactRef:     strings.TrimSpace(entry.ArtifactRef),
 				Logs:            newFileLogBuffer(tuiMCPAttachLogTailBytes, logPaths...),
 				status:          strings.TrimSpace(strings.ToLower(entry.Status)),
-				progressSummary: inspectRuntimeProgressSummary(entry),
+				progress:        entry.Progress,
+				total:           entry.Total,
+				progressMessage: inspectRuntimeProgressSummary(entry),
+				updatedAt:       entry.UpdatedAt.UTC(),
 				External:        true,
 				PID:             entry.PID,
 				RegistryKey:     key,
@@ -189,7 +192,10 @@ func (s *tuiService) attachRuntimeInspectRegistry(registry inspectRuntimeRegistr
 			instance.StartedAt = entry.StartedAt.UTC()
 		}
 		instance.status = strings.TrimSpace(strings.ToLower(entry.Status))
-		instance.progressSummary = inspectRuntimeProgressSummary(entry)
+		instance.progress = entry.Progress
+		instance.total = entry.Total
+		instance.progressMessage = inspectRuntimeProgressSummary(entry)
+		instance.updatedAt = entry.UpdatedAt.UTC()
 		instance.PID = entry.PID
 		instance.RegistryKey = key
 		instance.LogFilePath = s.externalProcessLogPath(processID)
@@ -582,23 +588,13 @@ func externalInspectRunID(options inspectOptions) string {
 	return runID
 }
 
-// inspectRuntimeProgressSummary renders one concise process-row summary from persisted task progress.
+// inspectRuntimeProgressSummary renders one concise process-row message from persisted task progress.
 func inspectRuntimeProgressSummary(entry inspectRuntimeRegistryInstance) string {
-	parts := make([]string, 0, 2)
-	if entry.Total > 0 {
-		progress := entry.Progress
-		if progress < 0 {
-			progress = 0
-		}
-		if progress > entry.Total {
-			progress = entry.Total
-		}
-		parts = append(parts, fmt.Sprintf("%d/%d", progress, entry.Total))
-	}
 	if message := strings.TrimSpace(entry.Message); message != "" {
-		parts = append(parts, message)
-	} else if errText := strings.TrimSpace(entry.Error); errText != "" && strings.EqualFold(strings.TrimSpace(entry.Status), "error") {
-		parts = append(parts, errText)
+		return message
 	}
-	return strings.TrimSpace(strings.Join(parts, " • "))
+	if errText := strings.TrimSpace(entry.Error); errText != "" && strings.EqualFold(strings.TrimSpace(entry.Status), "error") {
+		return errText
+	}
+	return ""
 }

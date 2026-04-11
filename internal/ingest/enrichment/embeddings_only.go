@@ -119,7 +119,7 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) (core.LLMR
 			Phase:     core.ProgressPhaseEmbeddings,
 			Completed: completed,
 			Total:     total,
-			Message:   fmt.Sprintf("%s %d/%d", core.ProgressPhaseEmbeddings, completed, total),
+			Message:   string(core.ProgressPhaseEmbeddings),
 		})
 	}
 	flushPendingReused := func() error {
