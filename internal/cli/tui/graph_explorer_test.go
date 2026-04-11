@@ -3907,6 +3907,29 @@ func TestGraphExplorerState_DetailViewportScrollSurvivesResize(t *testing.T) {
 	}
 }
 
+// TestGraphExplorerNodeItem_Description_UsesGoFuncLabel verifies row metadata keeps the Go-native func label.
+func TestGraphExplorerNodeItem_Description_UsesGoFuncLabel(t *testing.T) {
+	t.Parallel()
+
+	item := graphExplorerNodeItem{
+		nodeType:    explorerStructuralNodeType("", "func"),
+		blockKind:   "func",
+		visibility:  "public",
+		internal:    true,
+		label:       "Run",
+		artifactRef: "github.com/acme/project",
+		branch:      "main",
+	}
+
+	got := item.Description()
+	if !strings.Contains(got, "func") {
+		t.Fatalf("Description() = %q, want func label", got)
+	}
+	if strings.Contains(got, "function") {
+		t.Fatalf("Description() = %q, should not rewrite func to function", got)
+	}
+}
+
 // TestChatScreen_HandleScrollableViewportKey_ChatViewport verifies vi-style scrolling also applies to regular chat transcripts.
 func TestChatScreen_HandleScrollableViewportKey_ChatViewport(t *testing.T) {
 	t.Parallel()

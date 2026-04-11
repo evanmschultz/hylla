@@ -11,6 +11,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/evanmschultz/hylla/internal/core"
 	golang "github.com/evanmschultz/hylla/internal/lang/go"
@@ -1316,7 +1317,30 @@ func contentForDecl(file golang.File, decl golang.Decl) string {
 	if !ok {
 		return ""
 	}
-	return string(span)
+	content := string(span)
+	prefix := declarationContentPrefix(decl.Kind)
+	if prefix == "" {
+		return content
+	}
+	trimmed := strings.TrimSpace(content)
+	if strings.HasPrefix(trimmed, strings.TrimSpace(prefix)) {
+		return content
+	}
+	return prefix + strings.TrimLeftFunc(content, unicode.IsSpace)
+}
+
+// declarationContentPrefix returns the Go declaration keyword excluded from structural spans for some block kinds.
+func declarationContentPrefix(kind core.BlockKind) string {
+	switch kind {
+	case core.BlockKindStruct, core.BlockKindInterface, core.BlockKindTypeAlias, core.BlockKindGenericType:
+		return "type "
+	case core.BlockKindConst:
+		return "const "
+	case core.BlockKindVar:
+		return "var "
+	default:
+		return ""
+	}
 }
 
 // definitionDocstring loads a doc comment for a resolved definition when available.

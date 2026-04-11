@@ -2821,7 +2821,7 @@ func explorerStructureGroupForItem(item graphExplorerNodeItem) (string, string, 
 		return "projects", "Projects", 10
 	case "package":
 		return "packages", "Packages", 20
-	case "function":
+	case "func", "function":
 		return "functions", "Functions", 30
 	case "method":
 		return "methods", "Methods", 40
@@ -2988,7 +2988,7 @@ func explorerStructuralNodeType(nodeType string, blockKind string) string {
 	}
 	switch strings.TrimSpace(blockKind) {
 	case "func":
-		return "function"
+		return "func"
 	case "method":
 		return "method"
 	case "project", "package":

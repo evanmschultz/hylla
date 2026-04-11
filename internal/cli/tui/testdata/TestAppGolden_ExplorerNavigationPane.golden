@@ -14,8 +14,8 @@
   │                              │ │ │                        │ │                          │     │  
   │                              │ │ │                        │ │   ### Summary            │     │  
   │                              │ │ │ │ NewClient            │ │                          │     │  
-  │                              │ │ │ │ function  •  public  │ │   Constructs a           │     │  
-  ╰──────────────────────────────╯ │ │ …                      │ │   composite client       │     │  
+  │                              │ │ │ │ func  •  public  •   │ │   Constructs a           │     │  
+  ╰──────────────────────────────╯ │ │ i…                     │ │   composite client       │     │  
   ╭──────────────────────────────╮ │ │                        │ │   from the provided      │     │  
   │    Processes                 │ │ │                        │ │   interfaces.            │     │  
   │                              │ │ ╰────────────────────────╯ ╰──────────────────────────╯     │  
