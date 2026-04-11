@@ -15,10 +15,14 @@ var (
 	startDgraphDockerFn = startDgraphDocker
 	// dockerContainerExistsFn allows CLI command tests to stub Docker existence checks.
 	dockerContainerExistsFn = dockerContainerExists
+	// dockerContainerRunningFn allows CLI command tests to stub Docker running-state checks.
+	dockerContainerRunningFn = dockerContainerRunning
 	// runDockerFn allows CLI command tests to stub Docker mutation commands.
 	runDockerFn = runDocker
 	// runDockerOutputFn allows CLI command tests to stub Docker output commands.
 	runDockerOutputFn = runDockerOutput
+	// waitForDgraphHTTPFn allows CLI command tests to stub HTTP readiness polling.
+	waitForDgraphHTTPFn = waitForDgraphHTTP
 )
 
 const (
@@ -30,15 +34,21 @@ const (
 	defaultDgraphGRPCPort = 9080
 	// defaultDgraphHTTPPort is the default host HTTP port for Dgraph.
 	defaultDgraphHTTPPort = 8080
+	// defaultDgraphCacheMB caps local standalone alpha cache size for laptop-safe development.
+	defaultDgraphCacheMB = 512
+	// defaultDgraphBadgerGoroutines reduces local standalone Badger parallelism to avoid memory spikes.
+	defaultDgraphBadgerGoroutines = 4
 )
 
 // dgraphDockerOptions configures how a Dgraph Docker container is started.
 type dgraphDockerOptions struct {
-	Name     string // Name is the Docker container name.
-	Image    string // Image is the Docker image reference.
-	Volume   string // Volume is the Docker volume name for Dgraph data.
-	GRPCPort int    // GRPCPort is the host port mapped to Dgraph gRPC (9080).
-	HTTPPort int    // HTTPPort is the host port mapped to Dgraph HTTP (8080).
+	Name             string // Name is the Docker container name.
+	Image            string // Image is the Docker image reference.
+	Volume           string // Volume is the Docker volume name for Dgraph data.
+	GRPCPort         int    // GRPCPort is the host port mapped to Dgraph gRPC (9080).
+	HTTPPort         int    // HTTPPort is the host port mapped to Dgraph HTTP (8080).
+	CacheMB          int    // CacheMB is the local standalone alpha cache size.
+	BadgerGoroutines int    // BadgerGoroutines bounds Badger worker fan-out for local standalone runs.
 }
 
 // dgraphDockerInstance describes a started Dgraph Docker container.
@@ -84,12 +94,21 @@ func normalizeDgraphDockerOptions(options dgraphDockerOptions) (dgraphDockerOpti
 		volume = defaultDgraphVolume(name)
 	}
 	return dgraphDockerOptions{
-		Name:     name,
-		Image:    image,
-		Volume:   volume,
-		GRPCPort: grpcPort,
-		HTTPPort: httpPort,
+		Name:             name,
+		Image:            image,
+		Volume:           volume,
+		GRPCPort:         grpcPort,
+		HTTPPort:         httpPort,
+		CacheMB:          positiveOrDefault(options.CacheMB, defaultDgraphCacheMB),
+		BadgerGoroutines: positiveOrDefault(options.BadgerGoroutines, defaultDgraphBadgerGoroutines),
 	}, nil
+}
+
+func positiveOrDefault(value int, fallback int) int {
+	if value > 0 {
+		return value
+	}
+	return fallback
 }
 
 // dgraphDockerOptionsForTarget builds Docker options from a graph target.
@@ -130,7 +149,7 @@ func startDgraphDocker(ctx context.Context, options dgraphDockerOptions) (dgraph
 	if _, err := exec.LookPath("docker"); err != nil {
 		return dgraphDockerInstance{}, fmt.Errorf("docker not found on PATH. Install Docker Desktop or a compatible daemon")
 	}
-	running, err := dockerContainerRunning(ctx, normalized.Name)
+	running, err := dockerContainerRunningFn(ctx, normalized.Name)
 	if err != nil {
 		return dgraphDockerInstance{}, err
 	}
@@ -150,12 +169,12 @@ func startDgraphDocker(ctx context.Context, options dgraphDockerOptions) (dgraph
 	if err := ensurePortAvailable(normalized.HTTPPort); err != nil {
 		return dgraphDockerInstance{}, err
 	}
-	exists, err := dockerContainerExists(ctx, normalized.Name)
+	exists, err := dockerContainerExistsFn(ctx, normalized.Name)
 	if err != nil {
 		return dgraphDockerInstance{}, err
 	}
 	if exists {
-		if err := runDocker(ctx, "start", normalized.Name); err != nil {
+		if err := runDockerFn(ctx, "start", normalized.Name); err != nil {
 			return dgraphDockerInstance{}, err
 		}
 	} else {
@@ -168,11 +187,12 @@ func startDgraphDocker(ctx context.Context, options dgraphDockerOptions) (dgraph
 			"--restart", "unless-stopped",
 			normalized.Image,
 		}
-		if err := runDocker(ctx, args...); err != nil {
+		args = append(args, dgraphStandaloneCommand(normalized)...)
+		if err := runDockerFn(ctx, args...); err != nil {
 			return dgraphDockerInstance{}, err
 		}
 	}
-	if err := waitForDgraphHTTP(ctx, normalized.HTTPPort); err != nil {
+	if err := waitForDgraphHTTPFn(ctx, normalized.HTTPPort); err != nil {
 		return dgraphDockerInstance{}, err
 	}
 	return dgraphDockerInstance{
@@ -183,6 +203,17 @@ func startDgraphDocker(ctx context.Context, options dgraphDockerOptions) (dgraph
 		HTTPPort: normalized.HTTPPort,
 		Addr:     fmt.Sprintf("localhost:%d", normalized.GRPCPort),
 	}, nil
+}
+
+func dgraphStandaloneCommand(options dgraphDockerOptions) []string {
+	cacheFlag := fmt.Sprintf("size-mb=%d", positiveOrDefault(options.CacheMB, defaultDgraphCacheMB))
+	badgerFlag := fmt.Sprintf("numgoroutines=%d", positiveOrDefault(options.BadgerGoroutines, defaultDgraphBadgerGoroutines))
+	command := strings.Join([]string{
+		"export DGRAPH_ALPHA_WHITELIST=0.0.0.0/0",
+		"export DGRAPH_ALPHA_SECURITY=whitelist=0.0.0.0/0",
+		"dgraph zero & exec dgraph alpha --cache '" + cacheFlag + "' --badger '" + badgerFlag + "'",
+	}, "; ")
+	return []string{"/bin/sh", "-lc", command}
 }
 
 // waitForDgraphHTTP polls the Dgraph HTTP health endpoint until ready.

@@ -161,7 +161,7 @@ func TestShouldCopyForward(t *testing.T) {
 	tasks := map[string]core.IngestTask{
 		"block": {ArtifactRef: ref, TargetID: "block", VersionStart: 1},
 	}
-	ok, err := service.shouldCopyForward(context.Background(), []string{"block"}, tasks, "digest", 1)
+	ok, err := service.shouldCopyForward(context.Background(), []string{"block"}, &runTaskState{tasks: tasks}, "digest", 1)
 	if err != nil {
 		t.Fatalf("should copy forward: %v", err)
 	}

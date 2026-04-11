@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 
 // stubStorage implements storage dependencies for enrichment unit tests.
 type stubStorage struct {
+	mu sync.Mutex
 	ports.StoragePort
 	blockInputs             map[string]core.EnrichmentInput
 	blockInputsBySnapshot   map[int64]map[string]core.EnrichmentInput
@@ -74,6 +76,8 @@ func (s *stubStorage) PreviousSnapshot(_ context.Context, _ core.ArtifactRef, _ 
 
 // WriteEnrichment records enrichment updates for assertions.
 func (s *stubStorage) WriteEnrichment(_ context.Context, updates []core.EnrichmentUpdate) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.writeCalls++
 	if len(s.writeErrors) > 0 {
 		err := s.writeErrors[0]
@@ -93,6 +97,8 @@ func (s *stubStorage) UpsertLLMCallRecords(context.Context, []core.LLMCallRecord
 
 // LookupEnrichmentSnapshots returns configured snapshots for unit tests.
 func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.ArtifactRef, ids []string, _ int64, _ core.EnrichmentNodeType) (map[string]core.EnrichmentSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.snapshotLookupSizes = append(s.snapshotLookupSizes, len(ids))
 	results := make(map[string]core.EnrichmentSnapshot, len(ids))
 	for _, id := range ids {
@@ -105,6 +111,7 @@ func (s *stubStorage) LookupEnrichmentSnapshots(_ context.Context, _ core.Artifa
 
 // stubLedger implements ledger dependencies for enrichment unit tests.
 type stubLedger struct {
+	mu         sync.Mutex
 	tasks      map[string]core.IngestTask
 	updates    []core.IngestTaskUpdate
 	latest     core.IngestTask
@@ -115,6 +122,8 @@ type stubLedger struct {
 
 // CreateTasks stores tasks for unit tests.
 func (l *stubLedger) CreateTasks(_ context.Context, tasks []core.IngestTask) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if l.tasks == nil {
 		l.tasks = make(map[string]core.IngestTask, len(tasks))
 	}
@@ -126,6 +135,8 @@ func (l *stubLedger) CreateTasks(_ context.Context, tasks []core.IngestTask) err
 
 // UpdateTask updates task status for unit tests.
 func (l *stubLedger) UpdateTask(_ context.Context, update core.IngestTaskUpdate) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	task, ok := l.tasks[update.TargetID]
 	if !ok {
 		return nil
@@ -142,6 +153,8 @@ func (l *stubLedger) UpdateTask(_ context.Context, update core.IngestTaskUpdate)
 
 // ListTasks returns tasks that match the requested statuses.
 func (l *stubLedger) ListTasks(_ context.Context, _ core.ArtifactRef, _ int64, statuses []core.IngestTaskStatus) ([]core.IngestTask, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if len(statuses) == 0 {
 		return nil, nil
 	}
@@ -160,12 +173,16 @@ func (l *stubLedger) ListTasks(_ context.Context, _ core.ArtifactRef, _ int64, s
 
 // GetTask returns the requested task when present.
 func (l *stubLedger) GetTask(_ context.Context, _ core.ArtifactRef, targetID string, _ int64) (core.IngestTask, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	task, ok := l.tasks[targetID]
 	return task, ok, nil
 }
 
 // LatestTask reports the configured prior task for one target ID during copy-forward checks.
 func (l *stubLedger) LatestTask(_ context.Context, _ core.ArtifactRef, targetID string, _ int64) (core.IngestTask, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if l.latestByID != nil {
 		if task, ok := l.latestByID[targetID]; ok {
 			return task, true, l.latestErr
@@ -183,27 +200,36 @@ type recordedLogEntry struct {
 
 // recordingLogger records structured log entries for unit tests.
 type recordingLogger struct {
+	mu      sync.Mutex
 	level   ports.LogLevel
 	entries []recordedLogEntry
 }
 
 // Debug records one debug-level log call.
 func (l *recordingLogger) Debug(message string, keyvals ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.entries = append(l.entries, newRecordedLogEntry("debug", message, keyvals...))
 }
 
 // Info records one info-level log call.
 func (l *recordingLogger) Info(message string, keyvals ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.entries = append(l.entries, newRecordedLogEntry("info", message, keyvals...))
 }
 
 // Warn records one warn-level log call.
 func (l *recordingLogger) Warn(message string, keyvals ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.entries = append(l.entries, newRecordedLogEntry("warn", message, keyvals...))
 }
 
 // Error records one error-level log call.
 func (l *recordingLogger) Error(message string, keyvals ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.entries = append(l.entries, newRecordedLogEntry("error", message, keyvals...))
 }
 
@@ -227,6 +253,8 @@ func (l *recordingLogger) SetPrefix(_ string) {}
 
 // count returns how many log entries match one level/message pair.
 func (l *recordingLogger) count(level string, message string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	count := 0
 	for _, entry := range l.entries {
 		if strings.EqualFold(strings.TrimSpace(entry.level), strings.TrimSpace(level)) && strings.TrimSpace(entry.message) == strings.TrimSpace(message) {
@@ -238,6 +266,8 @@ func (l *recordingLogger) count(level string, message string) int {
 
 // find returns the first log entry that matches one level/message pair.
 func (l *recordingLogger) find(level string, message string) (recordedLogEntry, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	for _, entry := range l.entries {
 		if strings.EqualFold(strings.TrimSpace(entry.level), strings.TrimSpace(level)) && strings.TrimSpace(entry.message) == strings.TrimSpace(message) {
 			return entry, true
@@ -1249,7 +1279,7 @@ func TestService_CopyForwardBlocks(t *testing.T) {
 		},
 	}
 	req := Request{ArtifactRef: ref, RunID: "run-1", VersionStart: 1}
-	summary, source, err := service.copyForwardBlocks(context.Background(), req, item, ledger.tasks, "digest", nil, completionProgress{Completed: 1, Total: 1}, 1, time.Now().UTC())
+	summary, source, err := service.copyForwardBlocks(context.Background(), req, item, &runTaskState{tasks: ledger.tasks}, "digest", nil, completionProgress{Completed: 1, Total: 1}, 1, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("copy forward blocks: %v", err)
 	}
@@ -1298,7 +1328,7 @@ func TestService_CopyForwardContainer(t *testing.T) {
 		},
 	}
 	req := Request{ArtifactRef: ref, RunID: "run-1", VersionStart: 1}
-	summary, source, err := service.copyForwardContainer(context.Background(), req, item, "pkg", ledger.tasks, "digest", nil, completionProgress{Completed: 1, Total: 1}, 1, time.Now().UTC())
+	summary, source, err := service.copyForwardContainer(context.Background(), req, item, "pkg", &runTaskState{tasks: ledger.tasks}, "digest", nil, completionProgress{Completed: 1, Total: 1}, 1, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("copy forward container: %v", err)
 	}
@@ -1333,14 +1363,15 @@ func TestService_MarkFailures(t *testing.T) {
 		},
 	}
 	service := newUnitService(t, &stubStorage{}, ledger)
+	taskState := &runTaskState{tasks: ledger.tasks}
 
-	if err := service.markTaskFailed(context.Background(), "block", ledger.tasks, 2, context.DeadlineExceeded); err != nil {
+	if err := service.markTaskFailed(context.Background(), "block", taskState, 2, context.DeadlineExceeded); err != nil {
 		t.Fatalf("mark task failed: %v", err)
 	}
 	if ledger.tasks["block"].Error == "" {
 		t.Fatalf("expected error to be recorded")
 	}
-	if err := service.markGroupFailed(context.Background(), []string{"block"}, ledger.tasks, context.DeadlineExceeded); err != nil {
+	if err := service.markGroupFailed(context.Background(), []string{"block"}, taskState, context.DeadlineExceeded); err != nil {
 		t.Fatalf("mark group failed: %v", err)
 	}
 }
@@ -1363,13 +1394,16 @@ func (summaryFailureEnricher) Embed(_ context.Context, req core.EmbeddingRequest
 
 // recordingEnricher captures summary and embedding requests for prompt/context assertions.
 type recordingEnricher struct {
+	mu              sync.Mutex
 	summaryRequests []core.SummaryRequest
 	requests        []core.EmbeddingRequest
 }
 
 // Summarize returns a stable structured payload for embedding tests.
 func (r *recordingEnricher) Summarize(_ context.Context, req core.SummaryRequest) (core.SummaryResult, error) {
+	r.mu.Lock()
 	r.summaryRequests = append(r.summaryRequests, req)
+	r.mu.Unlock()
 	return core.SummaryResult{
 		Text:  `{"summary":"summary","docstring_accuracy":"not_applicable","docstring_completeness":"not_applicable","important_comments":[]}`,
 		Model: req.Model,
@@ -1390,7 +1424,9 @@ func (r *recordingEnricher) Summarize(_ context.Context, req core.SummaryRequest
 
 // Embed records requests and returns deterministic vectors for assertions.
 func (r *recordingEnricher) Embed(_ context.Context, req core.EmbeddingRequest) (core.EmbeddingResult, error) {
+	r.mu.Lock()
 	r.requests = append(r.requests, req)
+	r.mu.Unlock()
 	vectors := make([][]float32, 0, len(req.Inputs))
 	for _, input := range req.Inputs {
 		vectors = append(vectors, []float32{float32(len(input)), 1})
@@ -1411,6 +1447,215 @@ func (r *recordingEnricher) Embed(_ context.Context, req core.EmbeddingRequest) 
 			},
 		},
 	}, nil
+}
+
+// schedulerProbeEnricher records summary start events and can block selected prompts until released.
+type schedulerProbeEnricher struct {
+	started chan string
+	release map[string]chan struct{}
+}
+
+// Summarize emits one start event keyed by prompt content and optionally blocks until release.
+func (s *schedulerProbeEnricher) Summarize(_ context.Context, req core.SummaryRequest) (core.SummaryResult, error) {
+	target := ""
+	for _, candidate := range []string{"SlowLeaf", "FastLeaf", "ParentFast", "ParentSlow"} {
+		if strings.Contains(req.Prompt, candidate) {
+			target = candidate
+			break
+		}
+	}
+	if strings.TrimSpace(target) != "" {
+		select {
+		case s.started <- target:
+		default:
+		}
+		if gate := s.release[target]; gate != nil {
+			<-gate
+		}
+	}
+	return core.SummaryResult{
+		Text:  fmt.Sprintf(`{"summary":"%s summary","docstring_accuracy":"not_applicable","docstring_completeness":"not_applicable","important_comments":[]}`, strings.ToLower(target)),
+		Model: req.Model,
+		Telemetry: core.LLMResponseTelemetry{
+			ProviderType:   "openai",
+			ProviderRef:    "openai/default",
+			ModelRequested: req.Model,
+			ModelReported:  req.Model,
+			Operation:      "completion",
+			Usage:          core.UsageTotals{InputTokens: 32, OutputTokens: 8, TotalTokens: 40},
+		},
+	}, nil
+}
+
+// Embed returns deterministic vectors for scheduler concurrency tests.
+func (s *schedulerProbeEnricher) Embed(_ context.Context, req core.EmbeddingRequest) (core.EmbeddingResult, error) {
+	vectors := make([][]float32, 0, len(req.Inputs))
+	for _, input := range req.Inputs {
+		vectors = append(vectors, []float32{float32(len(input)), 1})
+	}
+	return core.EmbeddingResult{
+		Vectors: vectors,
+		Model:   req.Model,
+		Telemetry: core.LLMResponseTelemetry{
+			ProviderType:   "openai",
+			ProviderRef:    "openai/default",
+			ModelRequested: req.Model,
+			ModelReported:  req.Model,
+			Operation:      "embedding",
+			Usage:          core.UsageTotals{InputTokens: int64(len(req.Inputs) * 16), TotalTokens: int64(len(req.Inputs) * 16)},
+		},
+	}, nil
+}
+
+// TestService_RunScheduler_AdvancesReadyBranchesIndependently verifies one fast branch can progress while an unrelated branch remains blocked.
+func TestService_RunScheduler_AdvancesReadyBranchesIndependently(t *testing.T) {
+	t.Parallel()
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	now := time.Now().UTC()
+	tasks := map[string]core.IngestTask{
+		"slow":       {ArtifactRef: ref, NodeDomain: "code", TargetID: "slow", VersionStart: 1, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+		"fast":       {ArtifactRef: ref, NodeDomain: "code", TargetID: "fast", VersionStart: 1, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+		"parentFast": {ArtifactRef: ref, NodeDomain: "code", TargetID: "parentFast", VersionStart: 1, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+		"parentSlow": {ArtifactRef: ref, NodeDomain: "code", TargetID: "parentSlow", VersionStart: 1, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+	}
+	workItems := map[string]*workItem{
+		"slow": {
+			ID:        "slow",
+			NodeType:  core.EnrichmentNodeBlock,
+			BlockKind: core.BlockKindFunc,
+			BlockIDs:  []string{"slow"},
+			Inputs: []core.EnrichmentInput{{
+				ID:        "slow",
+				NodeType:  core.EnrichmentNodeBlock,
+				BlockKind: core.BlockKindFunc,
+				Content:   "func SlowLeaf() {}",
+				Docstring: "Slow leaf.",
+			}},
+		},
+		"fast": {
+			ID:        "fast",
+			NodeType:  core.EnrichmentNodeBlock,
+			BlockKind: core.BlockKindFunc,
+			BlockIDs:  []string{"fast"},
+			Inputs: []core.EnrichmentInput{{
+				ID:        "fast",
+				NodeType:  core.EnrichmentNodeBlock,
+				BlockKind: core.BlockKindFunc,
+				Content:   "func FastLeaf() {}",
+				Docstring: "Fast leaf.",
+			}},
+		},
+		"parentFast": {
+			ID:                "parentFast",
+			NodeType:          core.EnrichmentNodeBlock,
+			BlockKind:         core.BlockKindFunc,
+			BlockIDs:          []string{"parentFast"},
+			SummaryContextIDs: []string{"fast"},
+			Deps:              []string{"fast"},
+			Inputs: []core.EnrichmentInput{{
+				ID:                "parentFast",
+				NodeType:          core.EnrichmentNodeBlock,
+				BlockKind:         core.BlockKindFunc,
+				Content:           "func ParentFast() {}",
+				Docstring:         "Parent fast.",
+				SummaryContextIDs: []string{"fast"},
+			}},
+		},
+		"parentSlow": {
+			ID:                "parentSlow",
+			NodeType:          core.EnrichmentNodeBlock,
+			BlockKind:         core.BlockKindFunc,
+			BlockIDs:          []string{"parentSlow"},
+			SummaryContextIDs: []string{"slow"},
+			Deps:              []string{"slow"},
+			Inputs: []core.EnrichmentInput{{
+				ID:                "parentSlow",
+				NodeType:          core.EnrichmentNodeBlock,
+				BlockKind:         core.BlockKindFunc,
+				Content:           "func ParentSlow() {}",
+				Docstring:         "Parent slow.",
+				SummaryContextIDs: []string{"slow"},
+			}},
+		},
+	}
+
+	service := newUnitService(t, &stubStorage{}, &stubLedger{})
+	probe := &schedulerProbeEnricher{
+		started: make(chan string, 8),
+		release: map[string]chan struct{}{
+			"SlowLeaf": make(chan struct{}),
+		},
+	}
+	service.summarizer = probe
+	service.embedder = probe
+	req := Request{
+		ArtifactRef:      ref,
+		RunID:            "run-1",
+		VersionStart:     1,
+		SummaryProvider:  "openai",
+		SummaryModel:     "gpt-5-mini",
+		SummaryMaxTokens: 64,
+		EmbeddingModel:   "test-embed",
+		Timeout:          5 * time.Second,
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := service.runScheduler(context.Background(), req, workItems, tasks, nil, 0, newBudgetState(req))
+		done <- err
+	}()
+
+	waitForProbeStarts(t, probe.started, "SlowLeaf", "FastLeaf")
+	waitForProbeStarts(t, probe.started, "ParentFast")
+	assertProbeNotStarted(t, probe.started, "ParentSlow")
+	close(probe.release["SlowLeaf"])
+	waitForProbeStarts(t, probe.started, "ParentSlow")
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runScheduler error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runScheduler did not complete")
+	}
+}
+
+// waitForProbeStarts waits until every expected scheduler probe event is observed.
+func waitForProbeStarts(t *testing.T, started <-chan string, expected ...string) {
+	t.Helper()
+	remaining := make(map[string]struct{}, len(expected))
+	for _, want := range expected {
+		remaining[want] = struct{}{}
+	}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for len(remaining) > 0 {
+		select {
+		case got := <-started:
+			delete(remaining, got)
+		case <-timer.C:
+			t.Fatalf("timed out waiting for starts: %v", mapKeysSorted(remaining))
+		}
+	}
+}
+
+// assertProbeNotStarted verifies one probe event does not appear within a short timeout.
+func assertProbeNotStarted(t *testing.T, started <-chan string, unwanted string) {
+	t.Helper()
+	timer := time.NewTimer(200 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		select {
+		case got := <-started:
+			if got == unwanted {
+				t.Fatalf("unexpected start event %q", got)
+			}
+		case <-timer.C:
+			return
+		}
+	}
 }
 
 // TestService_Run_DegradesStructuredSummaryFailures_Unit verifies one bad structured summary does not abort the artifact run.
@@ -1482,6 +1727,7 @@ func TestService_Run_DegradesStructuredSummaryFailures_Unit(t *testing.T) {
 
 // sequentialSummaryEnricher replays summary responses in order for retry-path tests.
 type sequentialSummaryEnricher struct {
+	mu              sync.Mutex
 	summaryRequests []core.SummaryRequest
 	requests        []core.EmbeddingRequest
 	summaryResults  []core.SummaryResult
@@ -1489,8 +1735,10 @@ type sequentialSummaryEnricher struct {
 
 // Summarize returns the next queued summary response for retry-path tests.
 func (s *sequentialSummaryEnricher) Summarize(_ context.Context, req core.SummaryRequest) (core.SummaryResult, error) {
+	s.mu.Lock()
 	s.summaryRequests = append(s.summaryRequests, req)
 	if len(s.summaryResults) == 0 {
+		s.mu.Unlock()
 		return core.SummaryResult{
 			Text:  `{"summary":"summary","docstring_accuracy":"not_applicable","docstring_completeness":"not_applicable","important_comments":[]}`,
 			Model: req.Model,
@@ -1498,6 +1746,7 @@ func (s *sequentialSummaryEnricher) Summarize(_ context.Context, req core.Summar
 	}
 	result := s.summaryResults[0]
 	s.summaryResults = s.summaryResults[1:]
+	s.mu.Unlock()
 	if strings.TrimSpace(result.Model) == "" {
 		result.Model = req.Model
 	}
@@ -1506,7 +1755,9 @@ func (s *sequentialSummaryEnricher) Summarize(_ context.Context, req core.Summar
 
 // Embed returns deterministic vectors for retry-path tests.
 func (s *sequentialSummaryEnricher) Embed(_ context.Context, req core.EmbeddingRequest) (core.EmbeddingResult, error) {
+	s.mu.Lock()
 	s.requests = append(s.requests, req)
+	s.mu.Unlock()
 	vectors := make([][]float32, 0, len(req.Inputs))
 	for _, input := range req.Inputs {
 		vectors = append(vectors, []float32{float32(len(input)), 1})

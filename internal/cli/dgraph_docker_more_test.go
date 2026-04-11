@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -110,6 +111,67 @@ exit 0
 	}
 }
 
+// TestDgraphStandaloneCommand_Defaults verifies local standalone startup uses safe alpha tuning.
+func TestDgraphStandaloneCommand_Defaults(t *testing.T) {
+	got := dgraphStandaloneCommand(dgraphDockerOptions{})
+	want := []string{
+		"/bin/sh",
+		"-lc",
+		"export DGRAPH_ALPHA_WHITELIST=0.0.0.0/0; export DGRAPH_ALPHA_SECURITY=whitelist=0.0.0.0/0; dgraph zero & exec dgraph alpha --cache 'size-mb=512' --badger 'numgoroutines=4'",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("dgraphStandaloneCommand() = %#v, want %#v", got, want)
+	}
+}
+
+// TestStartDgraphDocker_NewContainerUsesTunedStandaloneCommand verifies docker run appends the tuned standalone command.
+func TestStartDgraphDocker_NewContainerUsesTunedStandaloneCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell to execute the fake docker script")
+	}
+	withFakeDocker(t, `exit 0`)
+	var captured []string
+	originalRunning := dockerContainerRunningFn
+	originalExists := dockerContainerExistsFn
+	originalRunDocker := runDockerFn
+	originalWaitForHTTP := waitForDgraphHTTPFn
+	dockerContainerRunningFn = func(context.Context, string) (bool, error) { return false, nil }
+	dockerContainerExistsFn = func(context.Context, string) (bool, error) { return false, nil }
+	runDockerFn = func(_ context.Context, args ...string) error {
+		captured = append([]string(nil), args...)
+		return nil
+	}
+	t.Cleanup(func() { dockerContainerRunningFn = originalRunning })
+	t.Cleanup(func() { dockerContainerExistsFn = originalExists })
+	t.Cleanup(func() { runDockerFn = originalRunDocker })
+	waitForDgraphHTTPFn = func(context.Context, int) error { return nil }
+	t.Cleanup(func() { waitForDgraphHTTPFn = originalWaitForHTTP })
+
+	grpcPort := freeTCPPort(t)
+	httpPort := freeTCPPort(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	t.Cleanup(cancel)
+
+	_, err := startDgraphDocker(ctx, dgraphDockerOptions{
+		Name:     "hylla-dgraph-test",
+		GRPCPort: grpcPort,
+		HTTPPort: httpPort,
+	})
+	if err != nil {
+		t.Fatalf("startDgraphDocker: %v", err)
+	}
+	if len(captured) == 0 {
+		t.Fatalf("expected docker run args to be captured")
+	}
+	got := strings.Join(captured, " ")
+	if !strings.Contains(got, "/bin/sh") {
+		t.Fatalf("docker run args missing shell wrapper: %q", got)
+	}
+	if !strings.Contains(got, "dgraph alpha --cache 'size-mb=512' --badger 'numgoroutines=4'") {
+		t.Fatalf("docker run args missing tuned alpha command: %q", got)
+	}
+}
+
 // withFakeDocker writes a temporary docker script and prepends it to PATH.
 func withFakeDocker(t *testing.T, script string) {
 	t.Helper()
@@ -123,13 +185,14 @@ func withFakeDocker(t *testing.T, script string) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+original)
 }
 
-// freeTCPPort reserves a random localhost port for testing.
+// freeTCPPort returns one currently-available localhost port for testing.
 func freeTCPPort(t *testing.T) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen on random port: %v", err)
 	}
-	t.Cleanup(func() { _ = listener.Close() })
-	return listener.Addr().(*net.TCPAddr).Port
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	return port
 }

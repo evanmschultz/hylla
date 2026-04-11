@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -321,6 +323,7 @@ func (w *workItem) summaryContextIDs() []string {
 
 // budgetState tracks summary and embedding budgets for a single run.
 type budgetState struct {
+	mu                       sync.Mutex                // mu guards concurrent budget accounting during one run.
 	summaryCalls             int                       // summaryCalls tracks completed summary calls.
 	embedCalls               int                       // embedCalls tracks completed embedding calls.
 	embedInputs              int                       // embedInputs tracks total embedding inputs.
@@ -345,6 +348,87 @@ type runOutcomeCounts struct {
 type completionProgress struct {
 	Completed int // Completed is the number of finished work items or tasks.
 	Total     int // Total is the total number of work items or tasks in the run.
+}
+
+// runTaskState guards task metadata updates during one concurrent enrichment run.
+type runTaskState struct {
+	mu    sync.Mutex
+	tasks map[string]core.IngestTask
+}
+
+// schedulerJob captures one ready work item plus the compact context snapshot it needs.
+type schedulerJob struct {
+	id               string
+	item             *workItem
+	completedContext map[string]string
+	externalContext  map[string]string
+	progress         completionProgress
+	previousSnapshot int64
+}
+
+// schedulerResult reports one completed work item back to the dispatcher.
+type schedulerResult struct {
+	id        string
+	summaries map[string]string
+	source    string
+	err       error
+}
+
+// task returns one tracked task snapshot.
+func (r *runTaskState) task(id string) (core.IngestTask, bool) {
+	if r == nil {
+		return core.IngestTask{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	task, ok := r.tasks[id]
+	return task, ok
+}
+
+// storeTask writes one updated task snapshot back into the run-local map.
+func (r *runTaskState) storeTask(task core.IngestTask) {
+	if r == nil || strings.TrimSpace(task.TargetID) == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tasks[task.TargetID] = task
+}
+
+// mark records one status transition for the provided task IDs.
+func (r *runTaskState) mark(ctx context.Context, ledger ports.LedgerPort, ids []string, status core.IngestTaskStatus, digest string, errorMessage string, now time.Time) error {
+	if r == nil {
+		return fmt.Errorf("run task state is nil")
+	}
+	if ledger == nil {
+		return fmt.Errorf("ledger is nil")
+	}
+	for _, id := range ids {
+		task, ok := r.task(id)
+		if !ok {
+			return fmt.Errorf("task not found for %s", id)
+		}
+		update := core.IngestTaskUpdate{
+			ArtifactRef:  task.ArtifactRef,
+			TargetID:     task.TargetID,
+			VersionStart: task.VersionStart,
+			Status:       status,
+			Attempts:     task.Attempts + 1,
+			Error:        errorMessage,
+			InputDigest:  digest,
+			UpdatedAt:    now,
+		}
+		if err := ledger.UpdateTask(ctx, update); err != nil {
+			return err
+		}
+		task.Status = status
+		task.Attempts = update.Attempts
+		task.Error = errorMessage
+		task.InputDigest = digest
+		task.UpdatedAt = now
+		r.storeTask(task)
+	}
+	return nil
 }
 
 // add records one work-item completion source into the aggregate counts.
@@ -373,6 +457,8 @@ func (b *budgetState) chargeSummary() error {
 	if b == nil {
 		return nil
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.summaryLimit > 0 && b.summaryCalls >= b.summaryLimit {
 		return fmt.Errorf("summary call budget exceeded: used %d of %d summary calls; increase enrichment.budget_calls or reduce enrichment.retry_max", b.summaryCalls, b.summaryLimit)
 	}
@@ -385,6 +471,8 @@ func (b *budgetState) chargeEmbedding(inputs int) error {
 	if b == nil {
 		return nil
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.embedLimit > 0 && b.embedCalls >= b.embedLimit {
 		return fmt.Errorf("embedding budget exceeded")
 	}
@@ -401,6 +489,8 @@ func (b *budgetState) report() core.LLMRunReport {
 	if b == nil {
 		return core.LLMRunReport{}
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	report := core.LLMRunReport{
 		LatestRun: b.totals,
 	}
@@ -415,6 +505,8 @@ func (b *budgetState) recordSummaryCall(req Request, telemetry core.LLMResponseT
 	if b == nil || !telemetry.HasData() {
 		return
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.totals.AddSummaryCall(req.RunID, telemetry, now)
 	b.latestSummaryTelemetry = telemetry
 	b.recordCall(req, core.LLMOperationSummary, telemetry, nodeType, targetIDs, now)
@@ -425,6 +517,8 @@ func (b *budgetState) recordEmbeddingCall(req Request, telemetry core.LLMRespons
 	if b == nil || !telemetry.HasData() {
 		return
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.totals.AddEmbeddingCall(req.RunID, telemetry, now)
 	b.latestEmbeddingTelemetry = telemetry
 	b.recordCall(req, core.LLMOperationEmbedding, telemetry, nodeType, targetIDs, now)
@@ -435,6 +529,8 @@ func (b *budgetState) recordSummaryFailure(req Request, now time.Time) {
 	if b == nil {
 		return
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.totals.AddSummaryFailure(req.RunID, now)
 }
 
@@ -443,6 +539,8 @@ func (b *budgetState) recordEmbeddingFailure(req Request, now time.Time) {
 	if b == nil {
 		return
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.totals.AddEmbeddingFailure(req.RunID, now)
 }
 
@@ -451,6 +549,8 @@ func (b *budgetState) recordInvalidSummaryPayload(req Request, now time.Time) {
 	if b == nil {
 		return
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.totals.AddInvalidSummaryPayload(req.RunID, now)
 }
 
@@ -459,6 +559,8 @@ func (b *budgetState) recordRunOutcomes(req Request, targets int, counts runOutc
 	if b == nil {
 		return
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.totals.SetRunOutcomes(req.RunID, targets, counts.summarized, counts.reused, counts.degradedWrites, duration, now)
 }
 
@@ -796,34 +898,88 @@ func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[s
 	}
 	sort.Strings(ready)
 
+	taskState := &runTaskState{tasks: tasks}
+	workerCount := defaultEnrichmentWorkerCount(total)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan schedulerJob)
+	results := make(chan schedulerResult, workerCount)
+	var workers sync.WaitGroup
+	for i := 0; i < workerCount; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for job := range jobs {
+				summaries, source, err := s.processItem(runCtx, req, job.item, taskState, job.completedContext, job.externalContext, job.progress, job.previousSnapshot, budget)
+				select {
+				case results <- schedulerResult{id: job.id, summaries: summaries, source: source, err: err}:
+				case <-runCtx.Done():
+					return
+				}
+			}
+		}()
+	}
+	defer func() {
+		close(jobs)
+		workers.Wait()
+	}()
+
 	completed := make(map[string]string)
 	processed := make(map[string]struct{}, total)
+	inFlight := 0
 	completedCount := 0
-	for len(ready) > 0 {
-		currentID := ready[0]
-		ready = ready[1:]
-		item := workItems[currentID]
-		if item == nil {
-			continue
+	for completedCount < total {
+		for inFlight < workerCount && len(ready) > 0 {
+			currentID := ready[0]
+			ready = ready[1:]
+			item := workItems[currentID]
+			if item == nil {
+				continue
+			}
+			contextIDs := dispatchContextIDs(item)
+			progress := completionProgress{Completed: completedCount + inFlight + 1, Total: total}
+			job := schedulerJob{
+				id:               currentID,
+				item:             item,
+				completedContext: availableContextMap(contextIDs, completed),
+				externalContext:  availableContextMap(contextIDs, externalSummaries),
+				progress:         progress,
+				previousSnapshot: previousSnapshot,
+			}
+			select {
+			case jobs <- job:
+				inFlight++
+			case <-runCtx.Done():
+				return counts, runCtx.Err()
+			}
 		}
-		progress := completionProgress{Completed: completedCount + 1, Total: total}
-		summaries, source, err := s.processItem(ctx, req, item, tasks, completed, externalSummaries, progress, previousSnapshot, budget)
-		if err != nil {
-			return counts, err
+		if inFlight == 0 {
+			break
 		}
-		processed[currentID] = struct{}{}
+		var result schedulerResult
+		select {
+		case result = <-results:
+		case <-runCtx.Done():
+			return counts, runCtx.Err()
+		}
+		inFlight--
+		if result.err != nil {
+			cancel()
+			return counts, result.err
+		}
+		processed[result.id] = struct{}{}
 		completedCount++
-		counts.add(source)
+		counts.add(result.source)
 		s.reportProgress(req, core.ProgressUpdate{
 			Phase:     core.ProgressPhaseEnrichment,
 			Completed: completedCount,
 			Total:     total,
 			Message:   fmt.Sprintf("%s %d/%d", core.ProgressPhaseEnrichment, completedCount, total),
 		})
-		for id, summary := range summaries {
+		for id, summary := range result.summaries {
 			completed[id] = summary
 		}
-		for _, dependent := range dependents[currentID] {
+		for _, dependent := range dependents[result.id] {
 			depCounts[dependent]--
 			if depCounts[dependent] == 0 {
 				ready = append(ready, dependent)
@@ -846,13 +1002,13 @@ func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[s
 			itemErr := fmt.Errorf("%s", message)
 			switch item.NodeType {
 			case core.EnrichmentNodeBlock:
-				_ = s.markGroupFailed(ctx, item.BlockIDs, tasks, itemErr)
+				_ = s.markGroupFailed(ctx, item.BlockIDs, taskState, itemErr)
 			case core.EnrichmentNodePackage, core.EnrichmentNodeProject:
 				if len(item.Inputs) == 0 {
 					continue
 				}
-				task := tasks[item.Inputs[0].ID]
-				_ = s.markTaskFailed(ctx, item.Inputs[0].ID, tasks, task.Attempts+1, itemErr)
+				task, _ := taskState.task(item.Inputs[0].ID)
+				_ = s.markTaskFailed(ctx, item.Inputs[0].ID, taskState, task.Attempts+1, itemErr)
 			}
 		}
 		return counts, stalledErr
@@ -860,8 +1016,37 @@ func (s *Service) runScheduler(ctx context.Context, req Request, workItems map[s
 	return counts, nil
 }
 
+// defaultEnrichmentWorkerCount returns the automatic in-flight work cap for one repo run.
+func defaultEnrichmentWorkerCount(total int) int {
+	if total <= 1 {
+		return total
+	}
+	workers := runtime.GOMAXPROCS(0) * 8
+	if workers < 8 {
+		workers = 8
+	}
+	if workers > 32 {
+		workers = 32
+	}
+	if total < workers {
+		return total
+	}
+	return workers
+}
+
+// dispatchContextIDs returns the union of selected summary inputs needed by one work item.
+func dispatchContextIDs(item *workItem) []string {
+	if item == nil {
+		return nil
+	}
+	contextIDs := make([]string, 0, len(item.summaryContextIDs())+len(item.ChildContextIDs))
+	contextIDs = append(contextIDs, item.summaryContextIDs()...)
+	contextIDs = append(contextIDs, item.ChildContextIDs...)
+	return uniqueSorted(contextIDs)
+}
+
 // processItem summarizes a single work item and persists updates.
-func (s *Service) processItem(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, completed, external map[string]string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
+func (s *Service) processItem(ctx context.Context, req Request, item *workItem, tasks *runTaskState, completed, external map[string]string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
 	if item == nil {
 		return nil, "", fmt.Errorf("work item is nil")
 	}
@@ -880,7 +1065,7 @@ func (s *Service) processItem(ctx context.Context, req Request, item *workItem, 
 }
 
 // processBlockGroup summarizes a block SCC group and persists updates.
-func (s *Service) processBlockGroup(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, context map[string]string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
+func (s *Service) processBlockGroup(ctx context.Context, req Request, item *workItem, tasks *runTaskState, context map[string]string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
 	content, externalDocstrings := groupContentAndDocs(item.Inputs)
 	docstring := groupDocstrings(item.Inputs)
 	selectedDeps := dependencySetsFromIDs(item.StdlibContextIDs, item.ThirdPartyContextIDs)
@@ -969,7 +1154,7 @@ func (s *Service) processBlockGroup(ctx context.Context, req Request, item *work
 }
 
 // processContainer summarizes a package/project and persists updates.
-func (s *Service) processContainer(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, context map[string]string, childContext map[string]string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
+func (s *Service) processContainer(ctx context.Context, req Request, item *workItem, tasks *runTaskState, context map[string]string, childContext map[string]string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, budget *budgetState) (map[string]string, string, error) {
 	if len(item.Inputs) != 1 {
 		return nil, "", fmt.Errorf("container work item missing input")
 	}
@@ -994,7 +1179,7 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 	if err != nil {
 		return nil, "", err
 	}
-	task := tasks[input.ID]
+	task, _ := tasks.task(input.ID)
 	shouldCopy, err := poststructural.ShouldCopyForward(ctx, s.ledger, req.ArtifactRef, []string{input.ID}, req.VersionStart, digest, previousSnapshot)
 	if err != nil {
 		return nil, "", err
@@ -1043,7 +1228,7 @@ func (s *Service) processContainer(ctx context.Context, req Request, item *workI
 }
 
 // degradeBlockGroup records a degraded block-group completion after a structured summary failure.
-func (s *Service) degradeBlockGroup(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, digest string, summaryContextIDs []string, progress completionProgress, cause error, now time.Time, budget *budgetState) (map[string]string, string, error) {
+func (s *Service) degradeBlockGroup(ctx context.Context, req Request, item *workItem, tasks *runTaskState, digest string, summaryContextIDs []string, progress completionProgress, cause error, now time.Time, budget *budgetState) (map[string]string, string, error) {
 	logFields := []any{
 		"node_type", item.NodeType,
 		"block_kind", item.BlockKind,
@@ -1107,7 +1292,7 @@ func (s *Service) degradeBlockGroup(ctx context.Context, req Request, item *work
 }
 
 // degradeContainer records a degraded package/project completion after a structured summary failure.
-func (s *Service) degradeContainer(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, digest string, summaryContextIDs []string, progress completionProgress, cause error, now time.Time, budget *budgetState) (map[string]string, string, error) {
+func (s *Service) degradeContainer(ctx context.Context, req Request, item *workItem, tasks *runTaskState, digest string, summaryContextIDs []string, progress completionProgress, cause error, now time.Time, budget *budgetState) (map[string]string, string, error) {
 	if len(item.Inputs) != 1 {
 		return nil, "", fmt.Errorf("container work item missing input")
 	}
@@ -1124,7 +1309,8 @@ func (s *Service) degradeContainer(ctx context.Context, req Request, item *workI
 	}
 	embedResult, err := s.embedWithRetry(ctx, req, inputs, budget, logFields, item.NodeType, []string{input.ID})
 	if err != nil {
-		_ = s.markTaskFailed(ctx, input.ID, tasks, tasks[input.ID].Attempts+1, err)
+		task, _ := tasks.task(input.ID)
+		_ = s.markTaskFailed(ctx, input.ID, tasks, task.Attempts+1, err)
 		return nil, "", err
 	}
 	docAccuracy, docCompleteness := enforceDocstringEvaluation(input.Docstring, core.DocstringAccuracyUnknown, core.DocstringCompletenessUnknown)
@@ -1695,7 +1881,7 @@ func isRetryableEnrichmentWriteError(err error) bool {
 }
 
 // copyForwardBlocks reuses summaries and embeddings from a previous snapshot.
-func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *workItem, tasks map[string]core.IngestTask, digest string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, now time.Time) (map[string]string, string, error) {
+func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *workItem, tasks *runTaskState, digest string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, now time.Time) (map[string]string, string, error) {
 	snapshots, err := s.storage.LookupEnrichmentSnapshots(ctx, req.ArtifactRef, item.BlockIDs, previousSnapshot, core.EnrichmentNodeBlock)
 	if err != nil {
 		return nil, "", err
@@ -1736,7 +1922,7 @@ func (s *Service) copyForwardBlocks(ctx context.Context, req Request, item *work
 }
 
 // copyForwardContainer reuses summary data from a previous snapshot.
-func (s *Service) copyForwardContainer(ctx context.Context, req Request, item *workItem, id string, tasks map[string]core.IngestTask, digest string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, now time.Time) (map[string]string, string, error) {
+func (s *Service) copyForwardContainer(ctx context.Context, req Request, item *workItem, id string, tasks *runTaskState, digest string, summaryContextIDs []string, progress completionProgress, previousSnapshot int64, now time.Time) (map[string]string, string, error) {
 	snapshots, err := s.storage.LookupEnrichmentSnapshots(ctx, req.ArtifactRef, []string{id}, previousSnapshot, item.NodeType)
 	if err != nil {
 		return nil, "", err
@@ -1822,11 +2008,11 @@ func (s *Service) logCompletion(message string, info bool, fields ...any) {
 }
 
 // shouldCopyForward checks whether all tasks in a block group match the digest.
-func (s *Service) shouldCopyForward(ctx context.Context, blockIDs []string, tasks map[string]core.IngestTask, digest string, previousSnapshot int64) (bool, error) {
+func (s *Service) shouldCopyForward(ctx context.Context, blockIDs []string, tasks *runTaskState, digest string, previousSnapshot int64) (bool, error) {
 	if len(blockIDs) == 0 {
 		return false, nil
 	}
-	task, ok := tasks[blockIDs[0]]
+	task, ok := tasks.task(blockIDs[0])
 	if !ok {
 		return false, fmt.Errorf("task not found for %s", blockIDs[0])
 	}
@@ -1834,22 +2020,25 @@ func (s *Service) shouldCopyForward(ctx context.Context, blockIDs []string, task
 }
 
 // markTasksEnriched updates ledger tasks as enriched.
-func (s *Service) markTasksEnriched(ctx context.Context, ids []string, tasks map[string]core.IngestTask, digest string, now time.Time) error {
-	return poststructural.MarkTasks(ctx, s.ledger, tasks, ids, core.IngestTaskEnriched, digest, "", now)
+func (s *Service) markTasksEnriched(ctx context.Context, ids []string, tasks *runTaskState, digest string, now time.Time) error {
+	return tasks.mark(ctx, s.ledger, ids, core.IngestTaskEnriched, digest, "", now)
 }
 
 // markTasksDegraded records a degraded enrichment result without making it copy-forward eligible.
-func (s *Service) markTasksDegraded(ctx context.Context, ids []string, tasks map[string]core.IngestTask, _ string, cause error, now time.Time) error {
+func (s *Service) markTasksDegraded(ctx context.Context, ids []string, tasks *runTaskState, _ string, cause error, now time.Time) error {
 	message := "structured summary degraded"
 	if cause != nil {
 		message = cause.Error()
 	}
-	return poststructural.MarkTasks(ctx, s.ledger, tasks, ids, core.IngestTaskDegraded, "", message, now)
+	return tasks.mark(ctx, s.ledger, ids, core.IngestTaskDegraded, "", message, now)
 }
 
 // markTaskFailed updates ledger task error state.
-func (s *Service) markTaskFailed(ctx context.Context, id string, tasks map[string]core.IngestTask, attempts int, err error) error {
-	task := tasks[id]
+func (s *Service) markTaskFailed(ctx context.Context, id string, tasks *runTaskState, attempts int, err error) error {
+	task, ok := tasks.task(id)
+	if !ok {
+		return fmt.Errorf("task not found for %s", id)
+	}
 	update := core.IngestTaskUpdate{
 		ArtifactRef:  task.ArtifactRef,
 		TargetID:     task.TargetID,
@@ -1860,14 +2049,21 @@ func (s *Service) markTaskFailed(ctx context.Context, id string, tasks map[strin
 		InputDigest:  task.InputDigest,
 		UpdatedAt:    time.Now().UTC(),
 	}
-	return s.ledger.UpdateTask(ctx, update)
+	if err := s.ledger.UpdateTask(ctx, update); err != nil {
+		return err
+	}
+	task.Attempts = update.Attempts
+	task.Error = update.Error
+	task.UpdatedAt = update.UpdatedAt
+	tasks.storeTask(task)
+	return nil
 }
 
 // markGroupFailed records an error for each block in a group.
-func (s *Service) markGroupFailed(ctx context.Context, blockIDs []string, tasks map[string]core.IngestTask, err error) error {
+func (s *Service) markGroupFailed(ctx context.Context, blockIDs []string, tasks *runTaskState, err error) error {
 	for _, id := range blockIDs {
-		task := tasks[id]
-		if task.TargetID == "" {
+		task, ok := tasks.task(id)
+		if !ok || task.TargetID == "" {
 			continue
 		}
 		if updateErr := s.markTaskFailed(ctx, id, tasks, task.Attempts+1, err); updateErr != nil {
@@ -1929,6 +2125,17 @@ func buildContextMap(contextIDs []string, completed, external map[string]string)
 			continue
 		}
 		context[id] = ""
+	}
+	return context
+}
+
+// availableContextMap returns only resolved context entries for the requested IDs.
+func availableContextMap(contextIDs []string, source map[string]string) map[string]string {
+	context := make(map[string]string)
+	for _, id := range uniqueSorted(contextIDs) {
+		if summary, ok := source[id]; ok {
+			context[id] = summary
+		}
 	}
 	return context
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -638,18 +639,166 @@ func TestService_Run_BlockContainmentTransitiveAncestorCycle(t *testing.T) {
 	}
 }
 
+// TestService_Run_IndependentBranchesAdvanceOnRealStorage verifies one fast branch can finish while an unrelated branch is still blocked.
+func TestService_Run_IndependentBranchesAdvanceOnRealStorage(t *testing.T) {
+	ctx, addr, client := startDgraphEnrichment(t)
+	schema := loadSchemaEnrichment(t)
+
+	storage, err := dgraphstore.NewStorage(addr, schema)
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	if err := storage.InstallSchema(ctx); err != nil {
+		t.Fatalf("install schema: %v", err)
+	}
+
+	ledger, err := ledgerdgraph.NewLedger(client)
+	if err != nil {
+		t.Fatalf("new ledger: %v", err)
+	}
+
+	templates, err := prompts.NewTemplateStore()
+	if err != nil {
+		t.Fatalf("templates: %v", err)
+	}
+
+	probe := &schedulerProbeEnricher{
+		started: make(chan string, 8),
+		release: map[string]chan struct{}{
+			"SlowLeaf": make(chan struct{}),
+		},
+	}
+	service, err := NewService(storage, ledger, probe, probe, templates, testStructuredModelAllowlist(), applogger.New(io.Discard))
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	service.tokens = stubTokenCounter{}
+
+	ref := core.ArtifactRef{ArtifactID: "example.com/mod", Branch: "main"}
+	versionStart := int64(1)
+	blockSlow := core.Block{
+		ID:                     "slow",
+		ArtifactRef:            ref,
+		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
+		IntroducedVersion:      versionStart,
+		DefinitionVersionStart: versionStart,
+		DefinitionVersionEnd:   maxInt64Enrichment(),
+		Kind:                   core.BlockKindFunc,
+		Visibility:             core.VisibilityPublic,
+		Content:                "func SlowLeaf() {}",
+		Docstring:              "Slow leaf.",
+	}
+	blockFast := core.Block{
+		ID:                     "fast",
+		ArtifactRef:            ref,
+		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
+		IntroducedVersion:      versionStart,
+		DefinitionVersionStart: versionStart,
+		DefinitionVersionEnd:   maxInt64Enrichment(),
+		Kind:                   core.BlockKindFunc,
+		Visibility:             core.VisibilityPublic,
+		Content:                "func FastLeaf() {}",
+		Docstring:              "Fast leaf.",
+	}
+	blockParentFast := core.Block{
+		ID:                     "parentFast",
+		ArtifactRef:            ref,
+		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
+		IntroducedVersion:      versionStart,
+		DefinitionVersionStart: versionStart,
+		DefinitionVersionEnd:   maxInt64Enrichment(),
+		Kind:                   core.BlockKindFunc,
+		Visibility:             core.VisibilityPublic,
+		Content:                "func ParentFast() {}",
+		Docstring:              "Parent fast.",
+		SummaryContextIDs:      []string{"fast"},
+		SummaryDepProjectIDs:   []string{"fast"},
+		DepsProject:            []string{"fast"},
+	}
+	blockParentSlow := core.Block{
+		ID:                     "parentSlow",
+		ArtifactRef:            ref,
+		Version:                core.VersionInterval{Start: versionStart, End: maxInt64Enrichment()},
+		IntroducedVersion:      versionStart,
+		DefinitionVersionStart: versionStart,
+		DefinitionVersionEnd:   maxInt64Enrichment(),
+		Kind:                   core.BlockKindFunc,
+		Visibility:             core.VisibilityPublic,
+		Content:                "func ParentSlow() {}",
+		Docstring:              "Parent slow.",
+		SummaryContextIDs:      []string{"slow"},
+		SummaryDepProjectIDs:   []string{"slow"},
+		DepsProject:            []string{"slow"},
+	}
+	if err := storage.WriteStructural(ctx, core.StructuralBatch{
+		Blocks: []core.Block{blockSlow, blockFast, blockParentFast, blockParentSlow},
+	}); err != nil {
+		t.Fatalf("write structural: %v", err)
+	}
+
+	now := time.Now().UTC()
+	if err := ledger.CreateTasks(ctx, []core.IngestTask{
+		{ArtifactRef: ref, NodeDomain: "code", TargetID: "slow", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+		{ArtifactRef: ref, NodeDomain: "code", TargetID: "fast", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+		{ArtifactRef: ref, NodeDomain: "code", TargetID: "parentFast", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+		{ArtifactRef: ref, NodeDomain: "code", TargetID: "parentSlow", VersionStart: versionStart, RunID: "run-1", Status: core.IngestTaskStructuralDone, CreatedAt: now, UpdatedAt: now},
+	}); err != nil {
+		t.Fatalf("create tasks: %v", err)
+	}
+
+	req := Request{
+		ArtifactRef:         ref,
+		RunID:               "run-1",
+		VersionStart:        versionStart,
+		SummaryProvider:     "openai",
+		SummaryInterface:    "unit",
+		SummaryVersion:      "v1",
+		SummaryModel:        "gpt-4o-mini-2024-07-18",
+		SummaryMaxTokens:    64,
+		SummaryTemperature:  0.2,
+		EmbeddingModel:      "test-embed",
+		EmbeddingDimensions: 3,
+		Timeout:             5 * time.Second,
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, runErr := service.Run(ctx, req)
+		done <- runErr
+	}()
+
+	waitForProbeStarts(t, probe.started, "SlowLeaf", "FastLeaf")
+	waitForProbeStarts(t, probe.started, "ParentFast")
+	assertProbeNotStarted(t, probe.started, "ParentSlow")
+	close(probe.release["SlowLeaf"])
+	waitForProbeStarts(t, probe.started, "ParentSlow")
+
+	select {
+	case runErr := <-done:
+		if runErr != nil {
+			t.Fatalf("run enrichment: %v", runErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run enrichment did not complete")
+	}
+}
+
 // flakyEnricher simulates transient enrichment failures.
 type flakyEnricher struct {
+	mu        sync.Mutex
 	failCount int
 }
 
 // Summarize fails once, then returns a stable summary.
 func (f *flakyEnricher) Summarize(ctx context.Context, req core.SummaryRequest) (core.SummaryResult, error) {
 	_ = ctx
+	f.mu.Lock()
 	if f.failCount > 0 {
 		f.failCount--
+		f.mu.Unlock()
 		return core.SummaryResult{}, fmt.Errorf("synthetic failure")
 	}
+	f.mu.Unlock()
 	telemetry := core.LLMResponseTelemetry{
 		ProviderType:   "openai",
 		ProviderRef:    "openai/default",

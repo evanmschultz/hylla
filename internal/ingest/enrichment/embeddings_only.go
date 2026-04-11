@@ -58,6 +58,7 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) (core.LLMR
 		return core.LLMRunReport{}, err
 	}
 	taskByID := poststructural.MapTasksByID(tasks)
+	taskState := &runTaskState{tasks: taskByID}
 	if err := verifyTaskCoverage(taskByID, mapKeySet(currentBlocks), mapKeySet(currentPackages), mapKeySet(currentProjects)); err != nil {
 		return core.LLMRunReport{}, err
 	}
@@ -133,12 +134,13 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) (core.LLMR
 		}
 		if err := s.writeEnrichmentWithRetry(ctx, req, updates, "", strings.Join(ids, ",")); err != nil {
 			for _, pending := range pendingReused {
-				_ = s.markTaskFailed(ctx, pending.input.ID, taskByID, taskByID[pending.input.ID].Attempts+1, err)
+				task, _ := taskState.task(pending.input.ID)
+				_ = s.markTaskFailed(ctx, pending.input.ID, taskState, task.Attempts+1, err)
 			}
 			return err
 		}
 		for _, pending := range pendingReused {
-			if err := s.markTasksEnriched(ctx, []string{pending.input.ID}, taskByID, pending.digest, pending.update.EnrichedAt); err != nil {
+			if err := s.markTasksEnriched(ctx, []string{pending.input.ID}, taskState, pending.digest, pending.update.EnrichedAt); err != nil {
 				return err
 			}
 			recordCompletion(pending.input, embeddingsOnlyOutcomeReused)
@@ -203,7 +205,7 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) (core.LLMR
 			return budget.report(), err
 		}
 		if !embeddingsOnlyInputRequiresWrite(currentInput) {
-			if err := s.markTasksEnriched(ctx, []string{currentInput.ID}, taskByID, digest, now); err != nil {
+			if err := s.markTasksEnriched(ctx, []string{currentInput.ID}, taskState, digest, now); err != nil {
 				return budget.report(), err
 			}
 			recordCompletion(currentInput, embeddingsOnlyOutcomeSkipped)
@@ -211,14 +213,16 @@ func (s *Service) RunEmbeddingsOnly(ctx context.Context, req Request) (core.LLMR
 		}
 		update, err := s.buildEmbeddingsOnlyUpdate(ctx, req, currentInput, budget, now)
 		if err != nil {
-			_ = s.markTaskFailed(ctx, currentInput.ID, taskByID, taskByID[currentInput.ID].Attempts+1, err)
+			task, _ := taskState.task(currentInput.ID)
+			_ = s.markTaskFailed(ctx, currentInput.ID, taskState, task.Attempts+1, err)
 			return budget.report(), err
 		}
 		if err := s.writeEnrichmentWithRetry(ctx, req, []core.EnrichmentUpdate{update}, currentInput.NodeType, currentInput.ID); err != nil {
-			_ = s.markTaskFailed(ctx, currentInput.ID, taskByID, taskByID[currentInput.ID].Attempts+1, err)
+			task, _ := taskState.task(currentInput.ID)
+			_ = s.markTaskFailed(ctx, currentInput.ID, taskState, task.Attempts+1, err)
 			return budget.report(), err
 		}
-		if err := s.markTasksEnriched(ctx, []string{currentInput.ID}, taskByID, digest, now); err != nil {
+		if err := s.markTasksEnriched(ctx, []string{currentInput.ID}, taskState, digest, now); err != nil {
 			return budget.report(), err
 		}
 		outcome := embeddingsOnlyOutcomeReembedded
