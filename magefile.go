@@ -88,6 +88,8 @@ const (
 	uiVHSRunEnv = "HYLLA_TUI_VHS_RUN"
 	// uiVHSDirEnv is the env var that overrides the UI VHS artifact directory.
 	uiVHSDirEnv = "HYLLA_TUI_VHS_ARTIFACT_DIR"
+	// defaultGoTestTimeout keeps integration-heavy packages off the Go tool default ten-minute deadline in CI.
+	defaultGoTestTimeout = 20 * time.Minute
 	// firstVisibleOutputUpdateDelay bounds how long output-handoff spinners wait before refreshing their text.
 	firstVisibleOutputUpdateDelay = 1200 * time.Millisecond
 	// minTestSpinnerVisibleDuration keeps the transient test spinner visible long enough to notice in styled terminals.
@@ -654,6 +656,7 @@ type goTestOptions struct {
 	Run          string
 	Tags         string
 	Count        int
+	Timeout      time.Duration
 	Race         bool
 	CoverProfile string
 	CompactView  bool
@@ -942,6 +945,11 @@ func tempCoverageProfile() (string, error) {
 // runGoTestJSON executes go test -json and renders the stream through laslig/gotestout.
 func runGoTestJSON(printer *laslig.Printer, options goTestOptions) error {
 	args := []string{"test", "-json"}
+	timeout := options.Timeout
+	if timeout <= 0 {
+		timeout = defaultGoTestTimeout
+	}
+	args = append(args, "-timeout", timeout.String())
 	if options.Tags != "" {
 		args = append(args, "-tags", options.Tags)
 	}
