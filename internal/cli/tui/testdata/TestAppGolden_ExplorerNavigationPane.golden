@@ -12,12 +12,12 @@
   │                              │ │ │ Client Dependencies    │ │                          │     │  
   │                              │ │ │  Blocks used by Cl...  │ │   ## Node detail         │     │  
   │                              │ │ │                        │ │                          │     │  
-  │                              │ │ │                        │ │   Node detail not        │     │  
-  │                              │ │ │ │ NewClient            │ │   loaded yet.            │     │  
-  │                              │ │ │ │ function  •  public  │ │                          │     │  
-  ╰──────────────────────────────╯ │ │ …                      │ │   • Graph: local         │     │  
-  ╭──────────────────────────────╮ │ │                        │ │   • Artifact:            │     │  
-  │    Processes                 │ │ │                        │ │   acme/project           │     │  
+  │                              │ │ │                        │ │   ### Summary            │     │  
+  │                              │ │ │ │ NewClient            │ │                          │     │  
+  │                              │ │ │ │ function  •  public  │ │   Constructs a           │     │  
+  ╰──────────────────────────────╯ │ │ …                      │ │   composite client       │     │  
+  ╭──────────────────────────────╮ │ │                        │ │   from the provided      │     │  
+  │    Processes                 │ │ │                        │ │   interfaces.            │     │  
   │                              │ │ ╰────────────────────────╯ ╰──────────────────────────╯     │  
   │ │ MCP mcp-1 (running)        │ ╰─────────────────────────────────────────────────────────────╯  
   │ │                            │ ╭─────────────────────────────────────────────────────────────╮  

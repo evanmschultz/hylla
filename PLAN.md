@@ -189,6 +189,16 @@ the work already completed on this branch.
     feature,
   - so any future convenience behavior here should be reviewed as a separate
     product decision instead of widening raw dependency truth again.
+- Keep the node-detail section ordering discussion explicit too:
+  - today the loaded explorer node-detail renderer promotes scalar metadata
+    ahead of the summary, so the first thing operators see is the metadata
+    table instead of the node summary,
+  - decide whether the explorer node-detail view should always render
+    `Summary` first, then `Docstring` / `Code`, and move metadata lower in the
+    inspector,
+  - and, if that becomes the product decision, apply it consistently across
+    loaded, pending, and cold node-detail states with updated TUI golden
+    coverage so the ordering stays stable.
 
 ## 9. Rebuild The DB And Revalidate End-To-End
 

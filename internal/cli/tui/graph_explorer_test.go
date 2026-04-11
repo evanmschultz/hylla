@@ -2884,6 +2884,47 @@ func TestRenderExplorerMetadataSummary_ProjectSnapshotFallback(t *testing.T) {
 	}
 }
 
+// TestRenderExplorerNodeFullSummary_PromotesSummaryBeforeMetadata verifies the explorer detail view shows the summary before the metadata table.
+func TestRenderExplorerNodeFullSummary_PromotesSummaryBeforeMetadata(t *testing.T) {
+	t.Parallel()
+
+	body := renderExplorerNodeFullSummary(NodeFullResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         "github.com/acme/project/pkg/NewClient",
+		TraversalScope: "artifact",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"node": []map[string]any{{
+					"id":             "github.com/acme/project/pkg/NewClient",
+					"artifact_ref":   "github.com/acme/project",
+					"branch":         "main",
+					"file_path":      "pkg/client.go",
+					"block_kind":     "func",
+					"summary":        "Constructs a composite client from the provided interfaces.",
+					"docstring":      "NewClient builds the client implementation.",
+					"content":        "func NewClient(...) {}",
+					"visibility":     "public",
+					"snapshot_start": 2,
+				}},
+			},
+		}),
+	})
+
+	summaryIndex := strings.Index(body, "### Summary")
+	metadataIndex := strings.Index(body, "### Metadata")
+	if summaryIndex < 0 {
+		t.Fatalf("body = %q, want summary section", body)
+	}
+	if metadataIndex < 0 {
+		t.Fatalf("body = %q, want metadata section", body)
+	}
+	if summaryIndex > metadataIndex {
+		t.Fatalf("body = %q, want summary before metadata", body)
+	}
+}
+
 // TestGraphExplorer_ToggleRaw_RendersJSON verifies raw inspector mode swaps markdown sections for JSON payload rendering.
 func TestGraphExplorer_ToggleRaw_RendersJSON(t *testing.T) {
 	t.Parallel()

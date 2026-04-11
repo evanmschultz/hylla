@@ -284,6 +284,29 @@ func newGoldenTestAppExplorerNavigation(t *testing.T) *App {
 			{ID: "github.com/acme/project/pkg/Client.Summarize", ArtifactRef: "github.com/acme/project", Branch: "main", ParentID: root.id, BlockKind: "method", TailSymbol: "Client.Summarize", Visibility: "public", Internal: true},
 		},
 	}, root)
+	session.Explorer.setNodeFull(NodeFullResponse{
+		GraphRef:       "local",
+		ArtifactRef:    "github.com/acme/project",
+		Branch:         "main",
+		NodeID:         "github.com/acme/project/pkg/NewClient",
+		TraversalScope: "artifact",
+		Response: explorerTestRawMessage(t, map[string]any{
+			"data": map[string]any{
+				"node": []map[string]any{{
+					"id":             "github.com/acme/project/pkg/NewClient",
+					"artifact_ref":   "github.com/acme/project",
+					"branch":         "main",
+					"file_path":      "pkg/client.go",
+					"block_kind":     "func",
+					"summary":        "Constructs a composite client from the provided interfaces.",
+					"docstring":      "NewClient wires the summarizer and embedder into a client.",
+					"content":        "func NewClient(...) *Client { return &Client{} }",
+					"visibility":     "public",
+					"snapshot_start": 2,
+				}},
+			},
+		}),
+	})
 	session.Explorer.refreshDetailFromSelection()
 	return app
 }

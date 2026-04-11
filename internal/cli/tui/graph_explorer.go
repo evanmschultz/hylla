@@ -3118,8 +3118,15 @@ func renderExplorerArtifactSummary(item ArtifactListItem, pinActive bool, pinLab
 
 // renderExplorerNodePendingSummary renders the temporary inspector state while node.full is loading.
 func renderExplorerNodePendingSummary(item graphExplorerNodeItem, pinActive bool, pinLabel string) string {
-	lines := []string{
-		"## Node detail",
+	lines := []string{"## Node detail"}
+	if summary := strings.TrimSpace(item.summary); summary != "" {
+		lines = append(lines, "", "### Summary", "", summary)
+	}
+	if docstring := strings.TrimSpace(item.docstring); docstring != "" {
+		lines = append(lines, "", "### Docstring", "", docstring)
+	}
+	lines = append(
+		lines,
 		"",
 		"_Loading full node detail..._",
 		"",
@@ -3129,13 +3136,7 @@ func renderExplorerNodePendingSummary(item graphExplorerNodeItem, pinActive bool
 		explorerMarkdownBullet("Node ID", defaultExplorerValue(explorerTrimGitHubHost(item.id), "<none>")),
 		explorerMarkdownBullet("Node type", defaultExplorerValue(item.nodeType, defaultExplorerValue(item.blockKind, "<none>"))),
 		explorerMarkdownBullet("File", defaultExplorerValue(item.filePath, "<none>")),
-	}
-	if summary := strings.TrimSpace(item.summary); summary != "" {
-		lines = append(lines, "", "### Summary", "", summary)
-	}
-	if docstring := strings.TrimSpace(item.docstring); docstring != "" {
-		lines = append(lines, "", "### Docstring", "", docstring)
-	}
+	)
 	if pinActive {
 		lines = append(lines, "", explorerMarkdownBullet("Pinned scope", defaultExplorerValue(pinLabel, "<none>")))
 	}
@@ -3143,8 +3144,15 @@ func renderExplorerNodePendingSummary(item graphExplorerNodeItem, pinActive bool
 }
 
 func renderExplorerNodeColdSummary(item graphExplorerNodeItem, pinActive bool, pinLabel string) string {
-	lines := []string{
-		"## Node detail",
+	lines := []string{"## Node detail"}
+	if summary := strings.TrimSpace(item.summary); summary != "" {
+		lines = append(lines, "", "### Summary", "", summary)
+	}
+	if docstring := strings.TrimSpace(item.docstring); docstring != "" {
+		lines = append(lines, "", "### Docstring", "", docstring)
+	}
+	lines = append(
+		lines,
 		"",
 		"_Node detail not loaded yet._",
 		"",
@@ -3154,13 +3162,7 @@ func renderExplorerNodeColdSummary(item graphExplorerNodeItem, pinActive bool, p
 		explorerMarkdownBullet("Node ID", defaultExplorerValue(explorerTrimGitHubHost(item.id), "<none>")),
 		explorerMarkdownBullet("Node type", defaultExplorerValue(item.nodeType, defaultExplorerValue(item.blockKind, "<none>"))),
 		explorerMarkdownBullet("File", defaultExplorerValue(item.filePath, "<none>")),
-	}
-	if summary := strings.TrimSpace(item.summary); summary != "" {
-		lines = append(lines, "", "### Summary", "", summary)
-	}
-	if docstring := strings.TrimSpace(item.docstring); docstring != "" {
-		lines = append(lines, "", "### Docstring", "", docstring)
-	}
+	)
 	if pinActive {
 		lines = append(lines, "", explorerMarkdownBullet("Pinned scope", defaultExplorerValue(pinLabel, "<none>")))
 	}
@@ -3440,17 +3442,6 @@ func renderExplorerNodeFullSummary(response NodeFullResponse) string {
 	blockKind := firstNonEmptyExplorerString(explorerAnyString(node["block_kind"]), explorerAnyString(node["code_unit_kind"]), explorerAnyString(node["node_domain"]))
 	lines := []string{
 		"## Node detail",
-		"",
-		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
-		explorerMarkdownBullet("Artifact", defaultExplorerValue(explorerHumanArtifactLabel(response.ArtifactRef, response.Branch), "<none>")),
-		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
-		explorerMarkdownBullet("Node", defaultExplorerValue(explorerTrimGitHubHost(response.NodeID), "<none>")),
-		explorerMarkdownBullet("Traversal scope", defaultExplorerValue(response.TraversalScope, "artifact")),
-		explorerMarkdownBullet("File", defaultExplorerValue(filePath, "<none>")),
-		explorerMarkdownBullet("Kind", defaultExplorerValue(blockKind, "<none>")),
-	}
-	if table := explorerNodeMetadataTableMarkdown(node); table != "" {
-		lines = append(lines, "", table)
 	}
 	if summary := strings.TrimSpace(explorerAnyString(node["summary"])); summary != "" {
 		lines = append(lines, "", "### Summary", "", summary)
@@ -3461,6 +3452,17 @@ func renderExplorerNodeFullSummary(response NodeFullResponse) string {
 	if content := strings.TrimSpace(explorerAnyString(node["content"])); content != "" {
 		lines = append(lines, "", "### Code", "", explorerMarkdownCodeFence(explorerCodeLanguage(filePath, blockKind), content))
 	}
+	lines = append(
+		lines,
+		"",
+		explorerMarkdownBullet("Graph", defaultExplorerValue(response.GraphRef, "<none>")),
+		explorerMarkdownBullet("Artifact", defaultExplorerValue(explorerHumanArtifactLabel(response.ArtifactRef, response.Branch), "<none>")),
+		explorerMarkdownBullet("Branch", defaultExplorerValue(response.Branch, "<none>")),
+		explorerMarkdownBullet("Node", defaultExplorerValue(explorerTrimGitHubHost(response.NodeID), "<none>")),
+		explorerMarkdownBullet("Traversal scope", defaultExplorerValue(response.TraversalScope, "artifact")),
+		explorerMarkdownBullet("File", defaultExplorerValue(filePath, "<none>")),
+		explorerMarkdownBullet("Kind", defaultExplorerValue(blockKind, "<none>")),
+	)
 	if table := explorerMapTableMarkdown("Defines value of", explorerAnyMaps(node["defines_value_of"])); table != "" {
 		lines = append(lines, "", table)
 	}
@@ -3474,6 +3476,9 @@ func renderExplorerNodeFullSummary(response NodeFullResponse) string {
 		lines = append(lines, "", table)
 	}
 	if table := explorerNodeAdditionalMetadataMarkdown(node); table != "" {
+		lines = append(lines, "", table)
+	}
+	if table := explorerNodeMetadataTableMarkdown(node); table != "" {
 		lines = append(lines, "", table)
 	}
 	if table := explorerNodeLLMCostMarkdown(response.Response); table != "" {
