@@ -199,6 +199,22 @@ the work already completed on this branch.
   - and, if that becomes the product decision, apply it consistently across
     loaded, pending, and cold node-detail states with updated TUI golden
     coverage so the ordering stays stable.
+- Keep the multi-endpoint local graph discussion explicit too:
+  - today the TUI explorer rebuilds its graph registry from config and MCP
+    graph selection, so overriding only `HYLLA_DGRAPH_ADDR` is not enough to
+    browse a second local Dgraph instance when `[graphs.local]` is still pinned
+    to the original address,
+  - make local multi-instance comparison a first-class workflow instead of a
+    config-file workaround,
+  - add explicit explorer/runtime support for multiple named local Dgraph
+    endpoints such as `local` and `compare`,
+  - make the TUI process and explorer surfaces select those endpoints by graph
+    identity instead of silently collapsing them back to `local`,
+  - keep ingest/update, MCP, and explorer graph selection aligned so the same
+    named graph target means the same backend everywhere,
+  - and ship that with end-to-end TUI coverage proving a second configured or
+    runtime-discovered local Dgraph endpoint can be browsed without editing the
+    main config or reassigning `graphs.local`.
 
 ## 9. Rebuild The DB And Revalidate End-To-End
 
