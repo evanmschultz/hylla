@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/cli"
@@ -79,6 +80,22 @@ func TestSchemaPathFromEnv(t *testing.T) {
 	}
 }
 
+// TestSchemaPathFromEnv_Default verifies the embedded schema path is used when no override is set.
+func TestSchemaPathFromEnv_Default(t *testing.T) {
+	got := schemaPathFromEnv()
+	if got != "" {
+		t.Fatalf("schemaPathFromEnv() = %q, want empty override path", got)
+	}
+}
+
+// TestEmbeddedSchemaText verifies the canonical schema is bundled into the binary.
+func TestEmbeddedSchemaText(t *testing.T) {
+	got := embeddedSchemaText()
+	if !strings.Contains(got, "type") {
+		t.Fatalf("embeddedSchemaText() does not look like Dgraph schema: %q", got)
+	}
+}
+
 // TestRun_Success verifies run wiring on a successful path.
 func TestRun_Success(t *testing.T) {
 	log := &stubLogger{}
@@ -111,6 +128,18 @@ func TestRun_Success(t *testing.T) {
 	}
 	if log.errorCalls != 0 {
 		t.Fatalf("expected no error logs, got %d", log.errorCalls)
+	}
+}
+
+// TestDefaultRunDependencies_LoadSchemaFile_Embedded verifies default wiring uses the embedded schema without a path.
+func TestDefaultRunDependencies_LoadSchemaFile_Embedded(t *testing.T) {
+	deps := defaultRunDependencies()
+	schema, err := deps.loadSchemaFile("")
+	if err != nil {
+		t.Fatalf("loadSchemaFile(embedded): %v", err)
+	}
+	if !strings.Contains(schema, "type") {
+		t.Fatalf("embedded schema does not look like Dgraph schema: %q", schema)
 	}
 }
 

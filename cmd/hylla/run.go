@@ -42,7 +42,17 @@ func defaultRunDependencies() runDependencies {
 		parseGlobalArgs: cli.ParseGlobalArgs,
 		resolveConfig:   cli.ResolveConfig,
 		applyLogLevel:   cli.ApplyLogLevel,
-		loadSchemaFile:  dgraph.LoadSchemaFile,
+		loadSchemaFile: func(path string) (string, error) {
+			path = strings.TrimSpace(path)
+			if path == "" {
+				schema := embeddedSchemaText()
+				if schema == "" {
+					return "", fmt.Errorf("embedded schema is empty")
+				}
+				return schema, nil
+			}
+			return dgraph.LoadSchemaFile(path)
+		},
 		newStorage: func(addr string, schema string) (ports.StoragePort, error) {
 			return dgraph.NewStorage(addr, schema)
 		},
@@ -132,7 +142,7 @@ func run(ctx context.Context, args []string, deps runDependencies) error {
 	path := deps.schemaPath()
 	schema, err := deps.loadSchemaFile(path)
 	if err != nil {
-		log.Error("hylla schema load failed", "err", err, "schema_path", path)
+		log.Error("hylla schema load failed", "err", err, "schema_path", describeSchemaSource(path))
 		return err
 	}
 	addr := strings.TrimSpace(config.Dgraph.Addr)
@@ -151,6 +161,15 @@ func run(ctx context.Context, args []string, deps runDependencies) error {
 	}
 	log.Info("hylla cli completed")
 	return nil
+}
+
+// describeSchemaSource renders one human-readable schema source for logs.
+func describeSchemaSource(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "embedded"
+	}
+	return path
 }
 
 // suppressTerminalLogsForArgs reports whether command output should avoid writing logger lines to stderr.

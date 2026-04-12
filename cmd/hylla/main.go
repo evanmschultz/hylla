@@ -5,6 +5,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
+
+	schemaassets "github.com/evanmschultz/hylla/resources/schema"
 )
 
 // version identifies the build for diagnostics and support.
@@ -13,9 +16,6 @@ const version = "dev"
 // schemaPathEnv overrides the default schema file location.
 const schemaPathEnv = "HYLLA_SCHEMA_PATH"
 
-// defaultSchemaPath points to the canonical schema in the repository.
-const defaultSchemaPath = "resources/schema/dgraph_v25.dql"
-
 // main wires dependencies and executes the CLI.
 func main() {
 	if err := run(context.Background(), os.Args[1:], defaultRunDependencies()); err != nil {
@@ -23,11 +23,16 @@ func main() {
 	}
 }
 
-// schemaPathFromEnv resolves the schema path override or the default path.
+// embeddedSchemaText returns the canonical embedded schema bundled into the Hylla binary.
+func embeddedSchemaText() string {
+	return strings.TrimSpace(schemaassets.Default())
+}
+
+// schemaPathFromEnv resolves an optional schema path override.
 func schemaPathFromEnv() string {
-	path := os.Getenv(schemaPathEnv)
+	path := strings.TrimSpace(os.Getenv(schemaPathEnv))
 	if path == "" {
-		path = defaultSchemaPath
+		return ""
 	}
 	return filepath.Clean(path)
 }
