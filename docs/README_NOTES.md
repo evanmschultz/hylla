@@ -218,10 +218,50 @@ model instead of copying Go's literally:
 
 ## Local runtime files (.hylla + temp clones)
 
+## Stable vs dev runtime split
+
+The intended operator model is:
+
+```bash
+go install github.com/evanmschultz/hylla/cmd/hylla@v0.1.0-alpha.1
+hylla # from GOBIN or GOPATH/bin
+```
+
+- `go install github.com/evanmschultz/hylla/cmd/hylla@<tag>` is the canonical stable install/update path
+- prerelease tags such as `v0.1.0-alpha.1` work for dogfood installs and do not block a later clean `v0.1.0`
+- the installed stable binary seeds `~/.hylla/config.toml` from the tracked example template on first run when no explicit config override is set
+- the installed stable binary uses `~/.hylla/config.toml` by default and prefers it over nearby checkout-local config
+- stable runtime files live under `~/.hylla/`:
+  - config
+  - `.env`
+  - logs
+  - metadata cache
+  - runtime registries
+
+The intended checkout-local dev model is:
+
+```bash
+cd /path/to/hylla/main
+mage dev
+```
+
+- `mage dev` is the canonical dev entrypoint
+- checkout-local dev uses the checkout's `.hylla/config.toml`
+- dev runtime files stay under the checkout-local `.hylla/`
+- `mage dev` keeps the existing checkout-local config settings, injects a separate dev Dgraph address at launch, and changes the default MCP listen address so dev can coexist with the stable dogfood runtime
+- `mage dev` starts a separate named Dgraph instance on `localhost:9180` / `localhost:8180` by default, instead of sharing the stable `localhost:9080` instance
+
+Codex/MCP ownership rule:
+
+- checkout/product code should not publish `hylla-dev` into a global Codex config
+- `hylla` remains the stable alias
+- `hylla-dev` belongs only in the bare-repo PWD `.codex/config.toml` used for local orchestration agents
+
 Hylla stores runtime files under the user home by default:
 
 - `~/.hylla/.env` holds API keys and is loaded on startup if the same key is not
   already present in your shell environment.
+- `~/.hylla/config.toml` is auto-created from the tracked example template on first stable run when missing.
 - `~/.hylla/runtime/mcp_instances.json` stores MCP runtime endpoint state used
   for local process discovery/attachment. Entries are running-only; stale or
   stopped instances are pruned automatically.
@@ -893,12 +933,16 @@ config lives at `.hylla/config.example.toml` in the repo for reference. Each dev
 can pick their own provider + models by changing `providers.*` entries and the
 `enrichment` / `embedding` / `chat` provider_ref + model values (and `chat.max_tokens`), then setting the
 matching `api_key_env` variable in their shell or `.hylla/.env`. Our local config defaults to
-OpenAI for summaries and Together for embeddings, so developers should set both
-`OPENAI_API_KEY` and `TOGETHERAI_API_KEY` (or swap providers to match their
-available keys). Some OpenAI-compatible providers do not accept a
+the current dogfood provider/model set captured in the tracked example template, so developers should
+set the matching API key env vars for whichever providers that config references
+(or swap providers to match their available keys). Some OpenAI-compatible providers do not accept a
 `dimensions` parameter for embeddings, so omit the `dimensions` field when your
 provider rejects it. Hylla defaults to leaving `embedding.dimensions` unset, so
 only add it when you know your provider supports dimension overrides.
+
+The tracked example config is also the first-run bootstrap template for stable
+home installs, so keep it aligned with the current dogfood defaults you want
+new stable installs to inherit.
 
 API keys must **not** be stored in `.hylla/config.toml`. Hylla validates config
 files and will error if it detects `api_key` fields in TOML.
@@ -930,15 +974,18 @@ keep multiple branches active without mixing changes. Codex should be launched
 from the main worktree (repo root). When working on a branch, `cd` into that
 worktree to edit, test, and commit. See `docs/WORKTREES.md` for details.
 
-### Config precedence (current + planned)
+### Config precedence
 
 Resolution order:
 
 - `--config` (explicit path)
 - `HYLLA_CONFIG` (explicit path)
+- `~/.hylla/config.toml`
 - nearest `.hylla/config.toml` (cwd → parents)
-- global `${XDG_CONFIG_HOME:-~/.config}/hylla/config.toml`
 - defaults
+
+Stable installs now seed and prefer `~/.hylla/config.toml` by default. Checkout-local dev flows should use
+`mage dev`, which passes the local `.hylla/config.toml` explicitly.
 
 ### Structured output allowlist
 

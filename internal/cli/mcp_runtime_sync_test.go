@@ -12,13 +12,14 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 )
 
-// TestSyncCodexMCPConfig_UpdatesLocalAliasAndManagedEntries verifies local Hylla Codex endpoints stay aligned with running MCP instances.
-func TestSyncCodexMCPConfig_UpdatesLocalAliasAndManagedEntries(t *testing.T) {
-	projectRoot := t.TempDir()
+// TestSyncCodexMCPConfig_UpdatesStableAliasAndManagedEntries verifies stable Hylla endpoints stay aligned in the per-user Codex config.
+func TestSyncCodexMCPConfig_UpdatesStableAliasAndManagedEntries(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
 	service := newTUIService(&Runner{
 		config: core.Config{
 			Meta: core.ConfigMeta{
-				ConfigPath: filepath.Join(projectRoot, ".hylla", "config.toml"),
+				ConfigPath: filepath.Join(homeDir, ".hylla", "config.toml"),
 			},
 		},
 	})
@@ -37,7 +38,7 @@ func TestSyncCodexMCPConfig_UpdatesLocalAliasAndManagedEntries(t *testing.T) {
 		},
 	}
 
-	configPath := filepath.Join(projectRoot, ".codex", "config.toml")
+	configPath := filepath.Join(homeDir, ".codex", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
 		t.Fatalf("mkdir codex config dir: %v", err)
 	}
@@ -91,13 +92,14 @@ func TestSyncCodexMCPConfig_UpdatesLocalAliasAndManagedEntries(t *testing.T) {
 	}
 }
 
-// TestSyncCodexMCPConfig_PreservesRemoteHyllaAlias verifies remote `hylla` aliases are not overwritten by local automation.
+// TestSyncCodexMCPConfig_PreservesRemoteHyllaAlias verifies remote `hylla` aliases are not overwritten by stable local automation.
 func TestSyncCodexMCPConfig_PreservesRemoteHyllaAlias(t *testing.T) {
-	projectRoot := t.TempDir()
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
 	service := newTUIService(&Runner{
 		config: core.Config{
 			Meta: core.ConfigMeta{
-				ConfigPath: filepath.Join(projectRoot, ".hylla", "config.toml"),
+				ConfigPath: filepath.Join(homeDir, ".hylla", "config.toml"),
 			},
 		},
 	})
@@ -110,7 +112,7 @@ func TestSyncCodexMCPConfig_PreservesRemoteHyllaAlias(t *testing.T) {
 		},
 	}
 
-	configPath := filepath.Join(projectRoot, ".codex", "config.toml")
+	configPath := filepath.Join(homeDir, ".codex", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
 		t.Fatalf("mkdir codex config dir: %v", err)
 	}
@@ -143,6 +145,36 @@ func TestSyncCodexMCPConfig_PreservesRemoteHyllaAlias(t *testing.T) {
 	managed := ensureNestedStringAnyMap(servers, codexManagedServerKey("http://127.0.0.1:8090/mcp"))
 	if got := anyToString(managed["url"]); got != "http://127.0.0.1:8090/mcp" {
 		t.Fatalf("managed local url = %q", got)
+	}
+}
+
+// TestSyncCodexMCPConfig_LocalRuntimeSkipsSync verifies checkout-local dev runtimes do not mutate the per-user Codex config.
+func TestSyncCodexMCPConfig_LocalRuntimeSkipsSync(t *testing.T) {
+	homeDir := t.TempDir()
+	projectRoot := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	service := newTUIService(&Runner{
+		config: core.Config{
+			Meta: core.ConfigMeta{
+				ConfigPath: filepath.Join(projectRoot, ".hylla", "config.toml"),
+			},
+		},
+	})
+	service.session.mcpInstances = []*mcpInstance{
+		{
+			ID:         "mcp-01",
+			ListenAddr: ":17389",
+			Endpoint:   "/mcp",
+			errCh:      make(chan error, 1),
+		},
+	}
+
+	if err := service.syncCodexMCPConfig(); err != nil {
+		t.Fatalf("syncCodexMCPConfig: %v", err)
+	}
+	configPath := filepath.Join(homeDir, ".codex", "config.toml")
+	if _, err := os.Stat(configPath); !os.IsNotExist(err) {
+		t.Fatalf("expected no stable codex config mutation for local runtime, stat err=%v", err)
 	}
 }
 
@@ -220,41 +252,16 @@ func TestTUIProjectRoot_UsesConfigDirectoryWhenNotHylla(t *testing.T) {
 	}
 }
 
-// TestMCPRuntimeRegistryPathForConfig_EmptyConfigUsesRepoRoot verifies runtime registry paths stay anchored at the repo root from nested module directories.
-func TestMCPRuntimeRegistryPathForConfig_EmptyConfigUsesRepoRoot(t *testing.T) {
-	repoRoot := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(repoRoot, ".git"), 0o755); err != nil {
-		t.Fatalf("mkdir .git: %v", err)
-	}
-	nestedModuleRoot := filepath.Join(repoRoot, "internal", "cli")
-	workingDir := filepath.Join(nestedModuleRoot, "pkg")
-	if err := os.MkdirAll(workingDir, 0o755); err != nil {
-		t.Fatalf("mkdir working dir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(nestedModuleRoot, "go.mod"), []byte("module example.com/nested\n"), 0o600); err != nil {
-		t.Fatalf("write nested go.mod: %v", err)
-	}
-	originalDir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	if err := os.Chdir(workingDir); err != nil {
-		t.Fatalf("chdir working dir: %v", err)
-	}
-	t.Cleanup(func() {
-		if chdirErr := os.Chdir(originalDir); chdirErr != nil {
-			t.Fatalf("restore wd: %v", chdirErr)
-		}
-	})
+// TestMCPRuntimeRegistryPathForConfig_EmptyConfigUsesHyllaHome verifies runtime registry paths default to HYLLA_HOME.
+func TestMCPRuntimeRegistryPathForConfig_EmptyConfigUsesHyllaHome(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv(hyllaHomeEnv, homeDir)
 
 	got, err := mcpRuntimeRegistryPathForConfig(core.Config{})
 	if err != nil {
 		t.Fatalf("mcpRuntimeRegistryPathForConfig: %v", err)
 	}
-	if resolvedRepoRoot, err := filepath.EvalSymlinks(repoRoot); err == nil {
-		repoRoot = resolvedRepoRoot
-	}
-	want := filepath.Join(repoRoot, configDirName, mcpRuntimeRegistryDirName, mcpRuntimeRegistryFileName)
+	want := filepath.Join(homeDir, mcpRuntimeRegistryDirName, mcpRuntimeRegistryFileName)
 	if got != want {
 		t.Fatalf("mcpRuntimeRegistryPathForConfig(core.Config{}) = %q, want %q", got, want)
 	}

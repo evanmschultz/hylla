@@ -3,8 +3,6 @@ package cli
 
 import (
 	"context"
-	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -28,7 +26,7 @@ func configureLLMMetadataStore(ctx context.Context, config core.Config, startBac
 		llm.SetDefaultMetadataStore(store)
 	}
 
-	cacheDir, err := resolveMetadataCacheDir(config.Metadata.CacheDir)
+	cacheDir, err := resolveMetadataCacheDir(config.Metadata.CacheDir, config.Meta.ConfigPath)
 	if err != nil {
 		return nil, err
 	}
@@ -79,20 +77,13 @@ func metadataSourceBaseURL(value string) string {
 	return defaultMetadataSourceBaseURL
 }
 
-// resolveMetadataCacheDir resolves the metadata cache directory override or default path.
-func resolveMetadataCacheDir(override string) (string, error) {
+// resolveMetadataCacheDir resolves the metadata cache directory override or default runtime path.
+func resolveMetadataCacheDir(override string, configPath string) (string, error) {
 	override = strings.TrimSpace(override)
 	if override != "" {
-		if filepath.IsAbs(override) {
-			return filepath.Clean(override), nil
-		}
-		abs, err := filepath.Abs(override)
-		if err != nil {
-			return "", fmt.Errorf("resolve metadata cache dir: %w", err)
-		}
-		return abs, nil
+		return resolveConfigRelativePath(configPath, override, "resolve metadata cache dir")
 	}
-	return resolveHyllaMetadataCacheDir()
+	return resolveHyllaMetadataCacheDir(configPath)
 }
 
 // shouldBackgroundRefreshMetadata reports whether the current command path is long-lived.

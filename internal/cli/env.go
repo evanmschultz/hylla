@@ -14,7 +14,7 @@ import (
 const (
 	// hyllaHomeEnv overrides the Hylla home directory.
 	hyllaHomeEnv = "HYLLA_HOME"
-	// hyllaMetadataCacheDirName is the default metadata cache directory under the Hylla home.
+	// hyllaMetadataCacheDirName is the default metadata cache directory under one runtime root.
 	hyllaMetadataCacheDirName = "metadata-cache"
 	// hyllaEnvFileName is the default filename for local env overrides.
 	hyllaEnvFileName = ".env"
@@ -34,27 +34,19 @@ func resolveHyllaHomeDir() (string, error) {
 	return filepath.Join(home, ".hylla"), nil
 }
 
-// resolveHyllaEnvPath returns the path to the Hylla env file.
-func resolveHyllaEnvPath() (string, error) {
-	base, err := resolveHyllaHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(base, hyllaEnvFileName), nil
+// resolveHyllaEnvPath returns the env file path scoped to one resolved config/runtime root.
+func resolveHyllaEnvPath(configPath string) (string, error) {
+	return runtimePathForConfigPath(configPath, hyllaEnvFileName)
 }
 
-// resolveHyllaMetadataCacheDir returns the base directory for cached LLM metadata.
-func resolveHyllaMetadataCacheDir() (string, error) {
-	base, err := resolveHyllaHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(base, "cache", hyllaMetadataCacheDirName), nil
+// resolveHyllaMetadataCacheDir returns the metadata cache directory scoped to one resolved config/runtime root.
+func resolveHyllaMetadataCacheDir(configPath string) (string, error) {
+	return runtimePathForConfigPath(configPath, hyllaCacheDirName, hyllaMetadataCacheDirName)
 }
 
-// loadHyllaEnvFile loads .hylla/.env into process env when not already set.
-func loadHyllaEnvFile() error {
-	envPath, err := resolveHyllaEnvPath()
+// loadHyllaEnvFile loads one runtime-scoped env file into process env when not already set.
+func loadHyllaEnvFile(configPath string) error {
+	envPath, err := resolveHyllaEnvPath(configPath)
 	if err != nil {
 		return err
 	}
@@ -145,9 +137,9 @@ func writeEnvFile(path string, entries map[string]string) error {
 	return nil
 }
 
-// upsertEnvEntry updates a single env entry in the Hylla env file.
-func upsertEnvEntry(key, value string) error {
-	envPath, err := resolveHyllaEnvPath()
+// upsertEnvEntry updates a single env entry in the runtime-scoped Hylla env file.
+func upsertEnvEntry(configPath string, key, value string) error {
+	envPath, err := resolveHyllaEnvPath(configPath)
 	if err != nil {
 		return err
 	}

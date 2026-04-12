@@ -14,7 +14,6 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/evanmschultz/hylla/internal/core"
-	"github.com/evanmschultz/hylla/internal/ingest/projectpath"
 )
 
 const (
@@ -24,9 +23,7 @@ const (
 	mcpRuntimeRegistryDirName = "runtime"
 	// mcpRuntimeRegistryFileName is the MCP instance registry filename.
 	mcpRuntimeRegistryFileName = "mcp_instances.json"
-	// codexConfigDirName is the project-local Codex config directory.
-	codexConfigDirName = ".codex"
-	// codexConfigFileName is the project-local Codex config filename.
+	// codexConfigFileName is the Codex config filename.
 	codexConfigFileName = "config.toml"
 	// codexMCPServersKey is the top-level Codex MCP servers table key.
 	codexMCPServersKey = "mcp_servers"
@@ -137,9 +134,12 @@ func (s *tuiService) syncMCPRuntimeRegistry() error {
 	return writeFileAtomic(registryPath, append(raw, '\n'), 0o600)
 }
 
-// syncCodexMCPConfig updates project-local Codex MCP entries to mirror active local Hylla MCP endpoints.
+// syncCodexMCPConfig updates stable per-user Codex MCP entries to mirror active local Hylla MCP endpoints.
 func (s *tuiService) syncCodexMCPConfig() error {
 	if s == nil || s.session == nil {
+		return nil
+	}
+	if s.runner == nil || !shouldSyncCodexMCPConfig(s.runner.config) {
 		return nil
 	}
 	configPath, err := s.codexConfigPath()
@@ -500,35 +500,27 @@ func (s *tuiService) mcpRuntimeRegistryPath() (string, error) {
 	return mcpRuntimeRegistryPathForConfig(core.Config{})
 }
 
-// codexConfigPath resolves the project-local Codex config path for MCP endpoint syncing.
+// codexConfigPath resolves the per-user Codex config path for stable MCP endpoint syncing.
 func (s *tuiService) codexConfigPath() (string, error) {
-	projectRoot, err := s.tuiProjectRoot()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(projectRoot, codexConfigDirName, codexConfigFileName), nil
+	return resolveHomeCodexConfigPath()
 }
 
-// tuiProjectRoot resolves the current project root used for local runtime/config syncing.
+// tuiProjectRoot resolves the current runtime root used for local runtime/config syncing.
 func (s *tuiService) tuiProjectRoot() (string, error) {
 	if s != nil && s.runner != nil {
-		return projectRootForConfigPath(s.runner.config.Meta.ConfigPath)
+		return runtimeRootForConfigPath(s.runner.config.Meta.ConfigPath)
 	}
-	return projectRootForConfigPath("")
+	return runtimeRootForConfigPath("")
 }
 
 // mcpRuntimeRegistryPathForConfig resolves the runtime registry path from a resolved config.
 func mcpRuntimeRegistryPathForConfig(config core.Config) (string, error) {
-	projectRoot, err := projectRootForConfigPath(config.Meta.ConfigPath)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(projectRoot, configDirName, mcpRuntimeRegistryDirName, mcpRuntimeRegistryFileName), nil
+	return runtimePathForConfigPath(config.Meta.ConfigPath, mcpRuntimeRegistryDirName, mcpRuntimeRegistryFileName)
 }
 
-// projectRootForConfigPath resolves the project root based on a config path fallback.
-func projectRootForConfigPath(configPath string) (string, error) {
-	return projectpath.ResolveProjectRoot(configPath)
+// shouldSyncCodexMCPConfig reports whether stable MCP automation should update the per-user Codex config.
+func shouldSyncCodexMCPConfig(config core.Config) bool {
+	return isHomeRuntimeConfigPath(config.Meta.ConfigPath)
 }
 
 // writeFileAtomic writes a file atomically by using a temporary sibling file and rename.

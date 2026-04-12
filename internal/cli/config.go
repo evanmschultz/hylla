@@ -2,7 +2,9 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,82 +62,95 @@ func ResolveConfig(options GlobalOptions) (core.Config, error) {
 	if err != nil {
 		return core.Config{}, err
 	}
-	fileConfig, err := loadConfigFile(options.ConfigPath)
+	if !hasExplicitConfigPathOverride(options.ConfigPath) {
+		resolvedPath, err = ensureStableHomeConfigPath(resolvedPath)
+		if err != nil {
+			return core.Config{}, err
+		}
+	}
+	fileConfig, err := loadResolvedConfigFile(resolvedPath)
 	if err != nil {
 		return core.Config{}, err
 	}
-	if err := loadHyllaEnvFile(); err != nil {
+	if err := loadHyllaEnvFile(resolvedPath); err != nil {
 		return core.Config{}, err
 	}
 	config = mergeConfig(config, fileConfig)
 	config = applyEnvOverrides(config)
 	config = applyGlobalOverrides(config, options)
-	config.CLI.LogFile = resolveDefaultLogFile(config.CLI.LogFile)
 	config.Meta.ConfigPath = resolvedPath
+	config.CLI.LogFile, err = resolveDefaultLogFile(config.CLI.LogFile, resolvedPath)
+	if err != nil {
+		return core.Config{}, err
+	}
 	return config, nil
 }
 
+// hasExplicitConfigPathOverride reports whether CLI args or process env supplied a config path.
+func hasExplicitConfigPathOverride(path string) bool {
+	if strings.TrimSpace(path) != "" {
+		return true
+	}
+	return strings.TrimSpace(os.Getenv(configPathEnv)) != ""
+}
+
+// ensureStableHomeConfigPath seeds the tracked stable-home config when default discovery would otherwise miss it.
+func ensureStableHomeConfigPath(resolvedPath string) (string, error) {
+	globalPath := resolveGlobalConfigPath()
+	if globalPath == "" {
+		return resolvedPath, nil
+	}
+	if fileExists(globalPath) {
+		return globalPath, nil
+	}
+	if err := writeStableHomeConfig(globalPath); err != nil {
+		return "", err
+	}
+	return globalPath, nil
+}
+
+// writeStableHomeConfig creates one first-run stable config file from the tracked template.
+func writeStableHomeConfig(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create hylla home dir: %w", err)
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil
+		}
+		return fmt.Errorf("create stable home config: %w", err)
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+	if _, err := io.WriteString(file, defaultHomeConfigTemplate); err != nil {
+		return fmt.Errorf("write stable home config: %w", err)
+	}
+	return nil
+}
+
 // resolveDefaultLogFile returns a runtime default log path when no override is set.
-func resolveDefaultLogFile(current string) string {
+func resolveDefaultLogFile(current string, configPath string) (string, error) {
 	current = strings.TrimSpace(current)
-	if current != "" {
-		return current
+	if current == "" {
+		return runtimePathForConfigPath(configPath, hyllaLogsDirName, "hylla.log")
 	}
-	if repoRoot := findHyllaRepoRoot(); repoRoot != "" {
-		return filepath.Join(repoRoot, configDirName, "logs", "hylla.log")
-	}
-	configHome, err := os.UserConfigDir()
-	if err == nil && strings.TrimSpace(configHome) != "" {
-		return filepath.Join(configHome, "hylla", "logs", "hylla.log")
-	}
-	home, err := os.UserHomeDir()
-	if err == nil && strings.TrimSpace(home) != "" {
-		return filepath.Join(home, ".hylla", "logs", "hylla.log")
-	}
-	return filepath.Join(os.TempDir(), "hylla", "logs", "hylla.log")
-}
-
-// findHyllaRepoRoot walks upward from cwd to locate the Hylla source repository root.
-func findHyllaRepoRoot() string {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return ""
-	}
-	for dir := cwd; ; dir = filepath.Dir(dir) {
-		goModPath := filepath.Join(dir, "go.mod")
-		if fileExists(goModPath) && isHyllaGoModule(goModPath) {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return ""
-		}
-	}
-}
-
-// isHyllaGoModule reports whether a go.mod file belongs to the Hylla module.
-func isHyllaGoModule(goModPath string) bool {
-	content, err := os.ReadFile(goModPath)
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(string(content), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "module ") {
-			modulePath := strings.TrimSpace(strings.TrimPrefix(line, "module "))
-			return modulePath == "github.com/evanmschultz/hylla"
-		}
-	}
-	return false
+	return resolveConfigRelativePath(configPath, current, "resolve log file")
 }
 
 // loadConfigFile loads TOML config from a path or default locations.
 func loadConfigFile(path string) (core.Config, error) {
-	overrides := core.Config{}
 	resolved, err := resolveConfigPath(path)
 	if err != nil {
 		return core.Config{}, err
 	}
+	return loadResolvedConfigFile(resolved)
+}
+
+// loadResolvedConfigFile loads TOML config from one already-resolved path.
+func loadResolvedConfigFile(resolved string) (core.Config, error) {
+	overrides := core.Config{}
 	if resolved == "" {
 		return overrides, nil
 	}
@@ -161,12 +176,12 @@ func resolveConfigPath(path string) (string, error) {
 		return resolveExplicitConfigPath(path)
 	}
 
-	if found := findConfigInParents(defaultConfigRelativePath()); found != "" {
-		return found, nil
-	}
 	global := resolveGlobalConfigPath()
 	if fileExists(global) {
 		return global, nil
+	}
+	if found := findConfigInParents(defaultConfigRelativePath()); found != "" {
+		return found, nil
 	}
 	return "", nil
 }
@@ -197,17 +212,13 @@ func defaultConfigRelativePath() string {
 	return filepath.Join(configDirName, configFileName)
 }
 
-// resolveGlobalConfigPath returns the XDG global config path.
+// resolveGlobalConfigPath returns the home-scoped default config path.
 func resolveGlobalConfigPath() string {
-	base := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME"))
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		base = filepath.Join(home, ".config")
+	base, err := resolveHyllaHomeDir()
+	if err != nil {
+		return ""
 	}
-	return filepath.Clean(filepath.Join(base, "hylla", configFileName))
+	return filepath.Clean(filepath.Join(base, configFileName))
 }
 
 // findConfigInParents walks up the directory tree to locate a config file.

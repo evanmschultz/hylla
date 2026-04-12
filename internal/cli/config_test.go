@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -191,6 +192,18 @@ func TestResolveConfig_EnvFile(t *testing.T) {
 
 	dir := t.TempDir()
 	t.Setenv(hyllaHomeEnv, dir)
+	workingDir := filepath.Join(dir, "workspace")
+	if err := os.MkdirAll(workingDir, 0o755); err != nil {
+		t.Fatalf("mkdir workspace: %v", err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(workingDir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(originalDir) })
 	t.Cleanup(func() {
 		_ = os.Unsetenv(summaryModelEnv)
 	})
@@ -213,6 +226,18 @@ func TestResolveConfig_EnvFile_RespectsOS(t *testing.T) {
 
 	dir := t.TempDir()
 	t.Setenv(hyllaHomeEnv, dir)
+	workingDir := filepath.Join(dir, "workspace")
+	if err := os.MkdirAll(workingDir, 0o755); err != nil {
+		t.Fatalf("mkdir workspace: %v", err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(workingDir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(originalDir) })
 	t.Setenv(summaryModelEnv, "os-summary")
 	envPath := filepath.Join(dir, ".env")
 	if err := os.WriteFile(envPath, []byte("HYLLA_SUMMARY_MODEL=envfile-summary\n"), 0o600); err != nil {
@@ -227,36 +252,24 @@ func TestResolveConfig_EnvFile_RespectsOS(t *testing.T) {
 	}
 }
 
-// TestResolveConfig_DefaultLogFile_RepoRoot verifies repo-local default logging when running from source.
-func TestResolveConfig_DefaultLogFile_RepoRoot(t *testing.T) {
+// TestResolveConfig_DefaultLogFile_LocalConfig verifies local config paths keep default logging under the local runtime root.
+func TestResolveConfig_DefaultLogFile_LocalConfig(t *testing.T) {
 	clearConfigPathEnv(t)
 
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module github.com/evanmschultz/hylla\n"), 0o600); err != nil {
-		t.Fatalf("write go.mod: %v", err)
+	configDir := filepath.Join(dir, configDirName)
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
 	}
-	subdir := filepath.Join(dir, "internal", "cli")
-	if err := os.MkdirAll(subdir, 0o755); err != nil {
-		t.Fatalf("mkdir subdir: %v", err)
+	configPath := filepath.Join(configDir, configFileName)
+	if err := os.WriteFile(configPath, []byte("[cli]\nlog_level = \"debug\"\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
 	}
-	originalDir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	if err := os.Chdir(subdir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(originalDir) })
-
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
 	t.Setenv(logFileEnv, "")
 
-	config, err := ResolveConfig(GlobalOptions{})
+	config, err := ResolveConfig(GlobalOptions{ConfigPath: configPath})
 	if err != nil {
 		t.Fatalf("resolve config: %v", err)
-	}
-	if realDir, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = realDir
 	}
 	want := filepath.Join(dir, ".hylla", "logs", "hylla.log")
 	if config.CLI.LogFile != want {
@@ -264,8 +277,8 @@ func TestResolveConfig_DefaultLogFile_RepoRoot(t *testing.T) {
 	}
 }
 
-// TestResolveConfig_DefaultLogFile_UserConfig verifies installed default logging path when not in repo source.
-func TestResolveConfig_DefaultLogFile_UserConfig(t *testing.T) {
+// TestResolveConfig_DefaultLogFile_HyllaHome verifies installed default logging stays rooted under HYLLA_HOME.
+func TestResolveConfig_DefaultLogFile_HyllaHome(t *testing.T) {
 	clearConfigPathEnv(t)
 
 	dir := t.TempDir()
@@ -282,21 +295,122 @@ func TestResolveConfig_DefaultLogFile_UserConfig(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(originalDir) })
 
-	xdgConfigHome := filepath.Join(dir, "xdg-config")
-	t.Setenv("XDG_CONFIG_HOME", xdgConfigHome)
+	hyllaHome := filepath.Join(dir, ".hylla-stable")
+	t.Setenv(hyllaHomeEnv, hyllaHome)
 	t.Setenv(logFileEnv, "")
 
 	config, err := ResolveConfig(GlobalOptions{})
 	if err != nil {
 		t.Fatalf("resolve config: %v", err)
 	}
-	configHome, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatalf("user config dir: %v", err)
-	}
-	want := filepath.Join(configHome, "hylla", "logs", "hylla.log")
+	want := filepath.Join(hyllaHome, "logs", "hylla.log")
 	if config.CLI.LogFile != want {
 		t.Fatalf("log file = %q, want %q", config.CLI.LogFile, want)
+	}
+}
+
+// TestResolveConfig_BootstrapsStableHomeConfig verifies first stable runs seed the tracked home config template.
+func TestResolveConfig_BootstrapsStableHomeConfig(t *testing.T) {
+	clearConfigPathEnv(t)
+
+	dir := t.TempDir()
+	workingDir := filepath.Join(dir, "workspace")
+	if err := os.MkdirAll(workingDir, 0o755); err != nil {
+		t.Fatalf("mkdir workspace: %v", err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(workingDir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(originalDir) })
+
+	hyllaHome := filepath.Join(dir, ".hylla-stable")
+	t.Setenv(hyllaHomeEnv, hyllaHome)
+
+	config, err := ResolveConfig(GlobalOptions{})
+	if err != nil {
+		t.Fatalf("resolve config: %v", err)
+	}
+
+	configPath := filepath.Join(hyllaHome, configFileName)
+	body, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read bootstrapped config: %v", err)
+	}
+	if !bytes.Equal(body, []byte(defaultHomeConfigTemplate)) {
+		t.Fatalf("bootstrapped config did not match tracked template")
+	}
+	if config.Meta.ConfigPath != configPath {
+		t.Fatalf("config path = %q, want %q", config.Meta.ConfigPath, configPath)
+	}
+}
+
+// TestResolveConfig_BootstrapsStableHomeConfig_PreferredOverLocal verifies first stable runs do not fall back to nearby local config.
+func TestResolveConfig_BootstrapsStableHomeConfig_PreferredOverLocal(t *testing.T) {
+	clearConfigPathEnv(t)
+
+	dir := t.TempDir()
+	hyllaHome := filepath.Join(dir, "stable-home")
+	t.Setenv(hyllaHomeEnv, hyllaHome)
+	localConfigDir := filepath.Join(dir, configDirName)
+	if err := os.MkdirAll(localConfigDir, 0o700); err != nil {
+		t.Fatalf("mkdir local config dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(localConfigDir, configFileName), []byte("[cli]\nlog_level = \"error\"\n"), 0o600); err != nil {
+		t.Fatalf("write local config: %v", err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("get cwd: %v", err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(originalDir) })
+
+	config, err := ResolveConfig(GlobalOptions{})
+	if err != nil {
+		t.Fatalf("resolve config: %v", err)
+	}
+	if config.Meta.ConfigPath != filepath.Join(hyllaHome, configFileName) {
+		t.Fatalf("expected stable home config path, got %q", config.Meta.ConfigPath)
+	}
+	if config.CLI.LogLevel != "debug" {
+		t.Fatalf("expected tracked stable template log level debug, got %q", config.CLI.LogLevel)
+	}
+}
+
+// TestDefaultHomeConfigTemplate_MatchesExampleConfig verifies the embedded bootstrap template matches the tracked example config.
+func TestDefaultHomeConfigTemplate_MatchesExampleConfig(t *testing.T) {
+	t.Parallel()
+
+	examplePath := filepath.Join("..", "..", ".hylla", "config.example.toml")
+	body, err := os.ReadFile(examplePath)
+	if err != nil {
+		t.Fatalf("read example config: %v", err)
+	}
+	if !bytes.Equal(body, []byte(defaultHomeConfigTemplate)) {
+		t.Fatalf("embedded home config template drifted from %s", examplePath)
+	}
+}
+
+// TestDefaultHomeConfigTemplate_MatchesLocalConfig verifies the tracked bootstrap template stays aligned with the checkout-local dogfood config when it exists.
+func TestDefaultHomeConfigTemplate_MatchesLocalConfig(t *testing.T) {
+	t.Parallel()
+
+	localPath := filepath.Join("..", "..", ".hylla", "config.toml")
+	body, err := os.ReadFile(localPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			t.Skipf("local dogfood config %s is not present", localPath)
+		}
+		t.Fatalf("read local config: %v", err)
+	}
+	if !bytes.Equal(body, []byte(defaultHomeConfigTemplate)) {
+		t.Fatalf("embedded home config template drifted from %s", localPath)
 	}
 }
 
@@ -386,6 +500,7 @@ func TestLoadConfigFile_DefaultLocal(t *testing.T) {
 	clearConfigPathEnv(t)
 
 	dir := t.TempDir()
+	t.Setenv(hyllaHomeEnv, filepath.Join(dir, "stable-home"))
 	configDir := filepath.Join(dir, ".hylla")
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatalf("mkdir config dir: %v", err)
@@ -408,6 +523,43 @@ func TestLoadConfigFile_DefaultLocal(t *testing.T) {
 	}
 	if config.CLI.LogLevel != "info" {
 		t.Fatalf("expected log level info, got %q", config.CLI.LogLevel)
+	}
+}
+
+// TestLoadConfigFile_GlobalHyllaHomePreferredOverLocal verifies stable home config wins over nearby checkout config.
+func TestLoadConfigFile_GlobalHyllaHomePreferredOverLocal(t *testing.T) {
+	dir := t.TempDir()
+	homeDir := filepath.Join(dir, "stable-home")
+	t.Setenv(hyllaHomeEnv, homeDir)
+	t.Setenv(configPathEnv, "")
+	if err := os.MkdirAll(homeDir, 0o700); err != nil {
+		t.Fatalf("mkdir home dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(homeDir, "config.toml"), []byte("[cli]\nlog_level = \"error\"\n"), 0o600); err != nil {
+		t.Fatalf("write global config: %v", err)
+	}
+	localConfigDir := filepath.Join(dir, ".hylla")
+	if err := os.MkdirAll(localConfigDir, 0o700); err != nil {
+		t.Fatalf("mkdir local config dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(localConfigDir, "config.toml"), []byte("[cli]\nlog_level = \"debug\"\n"), 0o600); err != nil {
+		t.Fatalf("write local config: %v", err)
+	}
+	originalDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("get cwd: %v", err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(originalDir) })
+
+	config, err := loadConfigFile("")
+	if err != nil {
+		t.Fatalf("load config file: %v", err)
+	}
+	if config.CLI.LogLevel != "error" {
+		t.Fatalf("expected stable home log level error, got %q", config.CLI.LogLevel)
 	}
 }
 
@@ -445,16 +597,15 @@ func TestLoadConfigFile_EnvPathRelativeParent(t *testing.T) {
 	}
 }
 
-// TestLoadConfigFile_GlobalXDG verifies XDG global config detection.
-func TestLoadConfigFile_GlobalXDG(t *testing.T) {
+// TestLoadConfigFile_GlobalHyllaHome verifies home-scoped config detection.
+func TestLoadConfigFile_GlobalHyllaHome(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv(hyllaHomeEnv, dir)
 	t.Setenv(configPathEnv, "")
-	configDir := filepath.Join(dir, "hylla")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("mkdir config dir: %v", err)
 	}
-	configPath := filepath.Join(configDir, "config.toml")
+	configPath := filepath.Join(dir, "config.toml")
 	if err := os.WriteFile(configPath, []byte("[cli]\nlog_level = \"error\"\n"), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}

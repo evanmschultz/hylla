@@ -62,18 +62,26 @@ const (
 	devDgraphVolume = "hylla-dgraph-data"
 	// devDgraphImage is the Docker image used for the long-lived local Dgraph container.
 	devDgraphImage = "dgraph/standalone:v25.1.0"
+	// devDgraphInstanceName is the named Dgraph instance reserved for checkout-local mage dev runs.
+	devDgraphInstanceName = "dev"
 	// defaultDgraphInstanceName is the canonical local instance name used by run/dev flows.
 	defaultDgraphInstanceName = "local"
 	// defaultDgraphGRPCPort is the default local Dgraph gRPC port.
 	defaultDgraphGRPCPort = 9080
 	// defaultDgraphHTTPPort is the default local Dgraph HTTP port.
 	defaultDgraphHTTPPort = 8080
+	// devDgraphGRPCPort keeps checkout-local mage dev on a separate Dgraph instance from the stable dogfood runtime.
+	devDgraphGRPCPort = 9180
+	// devDgraphHTTPPort keeps checkout-local mage dev on a separate Dgraph HTTP port from the stable dogfood runtime.
+	devDgraphHTTPPort = 8180
 	// defaultInspectFixture is the default fixture repo used by the inspect helper target.
 	defaultInspectFixture = fixtureGoName
 	// defaultVHSArtifactDir is the default output directory for VHS artifact captures.
 	defaultVHSArtifactDir = ".tmp/vhs-artifacts"
 	// defaultVHSRunPattern is the default go test pattern for VHS scenarios.
 	defaultVHSRunPattern = "TestTUIVHS_"
+	// devMCPListenAddr keeps checkout-local dev MCP on a separate endpoint from the stable dogfood runtime.
+	devMCPListenAddr = ":17389"
 	// liveLLMEnv is the env var that enables llm_live tests.
 	liveLLMEnv = "HYLLA_LLM_LIVE"
 	// liveLLMScopeEnv is the env var that narrows llm_live execution in CI/local runs.
@@ -395,19 +403,20 @@ func (Dgraph) Logs(name string) error {
 	return runStreamingEnv(printer, nil, fmt.Sprintf("Waiting for Dgraph logs from %s", spec.InstanceName), fmt.Sprintf("Still waiting for Dgraph logs from %s", spec.InstanceName), "Dgraph log output detected", "Dgraph logs command exited without streamed output", "docker", "logs", "-f", spec.ContainerName)
 }
 
-// Dev starts local Dgraph when needed and launches Hylla with debug logging.
+// Dev starts one checkout-local Dgraph instance when needed and launches Hylla with the local config plus dev runtime overrides.
 func Dev() error {
 	printer := newPrinter()
 	if err := printer.Section("Dev"); err != nil {
 		return fmt.Errorf("render dev section: %w", err)
 	}
-	if err := ensureDevDgraph(printer); err != nil {
+	devSpec, err := ensureDevDgraph(printer)
+	if err != nil {
 		return err
 	}
 	if err := printer.StatusLine(laslig.StatusLine{
 		Level:  laslig.NoticeInfoLevel,
 		Text:   "Launching Hylla CLI",
-		Detail: "debug logging",
+		Detail: fmt.Sprintf("checkout-local config + dev dgraph %s", dgraphAddrForPort(devSpec.GRPCPort)),
 	}); err != nil {
 		return fmt.Errorf("write dev launch status: %w", err)
 	}
@@ -415,10 +424,11 @@ func Dev() error {
 	if config := resolvedConfigPath(false); config != "" {
 		args = append(args, "--config", config)
 	}
-	args = append(args, "--log-level", "debug")
+	args = append(args, "--dgraph-addr", dgraphAddrForPort(devSpec.GRPCPort))
+	env := []string{"HYLLA_TUI_DEFAULT_MCP_LISTEN_ADDR=" + devMCPListenAddr}
 	return runStreamingEnv(
 		printer,
-		nil,
+		env,
 		"Waiting for Hylla CLI output",
 		"Still waiting for Hylla CLI output",
 		"Hylla CLI output detected",
@@ -1154,13 +1164,16 @@ func liveTestPattern(scope string) string {
 	}
 }
 
-// ensureDevDgraph starts the long-lived local Dgraph container when it is missing or stopped.
-func ensureDevDgraph(printer *laslig.Printer) error {
-	spec, err := newDgraphInstanceSpec(defaultDgraphInstanceName, defaultDgraphGRPCPort, defaultDgraphHTTPPort)
+// ensureDevDgraph starts the checkout-local dev Dgraph container when it is missing or stopped.
+func ensureDevDgraph(printer *laslig.Printer) (dgraphInstanceSpec, error) {
+	spec, err := newDgraphInstanceSpec(devDgraphInstanceName, devDgraphGRPCPort, devDgraphHTTPPort)
 	if err != nil {
-		return err
+		return dgraphInstanceSpec{}, err
 	}
-	return ensureDgraphInstance(printer, spec)
+	if err := ensureDgraphInstance(printer, spec); err != nil {
+		return dgraphInstanceSpec{}, err
+	}
+	return spec, nil
 }
 
 // renderDgraphHelp explains the checkout-local Dgraph model and lists known instances.
@@ -1171,8 +1184,9 @@ func renderDgraphHelp(printer *laslig.Printer) error {
 			{Label: "docker daemon", Value: "One shared local Docker daemon hosts every Hylla-managed Dgraph container."},
 			{Label: "instance selector", Value: "The instance name selects which container + volume pair to act on."},
 			{Label: "default instance", Value: defaultDgraphInstanceName, Identifier: true},
-			{Label: "local container", Value: devDgraphName, Identifier: true},
-			{Label: "local volume", Value: devDgraphVolume, Identifier: true},
+			{Label: "mage dev instance", Value: devDgraphInstanceName, Identifier: true},
+			{Label: "mage dev container", Value: dgraphContainerName(devDgraphInstanceName), Identifier: true},
+			{Label: "mage dev volume", Value: dgraphVolumeName(devDgraphInstanceName), Identifier: true},
 		},
 	}); err != nil {
 		return fmt.Errorf("render dgraph help kv: %w", err)
@@ -1204,6 +1218,11 @@ func renderDgraphHelp(printer *laslig.Printer) error {
 			"(container `hylla-dgraph`, volume `hylla-dgraph-data`) without recreating it.",
 		}, "\n"),
 	})
+}
+
+// dgraphAddrForPort builds one localhost Dgraph address for a managed instance port.
+func dgraphAddrForPort(port int) string {
+	return fmt.Sprintf("localhost:%d", port)
 }
 
 // renderDgraphStartHelp explains the start target and current instance list.

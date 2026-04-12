@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/evanmschultz/hylla/internal/projectpath"
 )
 
 // CombineLogOutputs tees log output to primary and an optional file path.
@@ -206,6 +205,10 @@ func closeAll(closers []io.Closer) {
 // resolveProcessLogFilePath derives one per-process log file path beside the
 // configured aggregate log file.
 func resolveProcessLogFilePath(logFilePath string, processID string) (string, error) {
+	logFilePath, err := resolveProcessLogBasePath(logFilePath)
+	if err != nil {
+		return "", err
+	}
 	resolved, err := resolveLogFilePath(logFilePath)
 	if err != nil {
 		return "", err
@@ -222,6 +225,23 @@ func resolveProcessLogFilePath(logFilePath string, processID string) (string, er
 	}
 	processDir := filepath.Join(filepath.Dir(resolved), name+".processes")
 	return filepath.Join(processDir, processID+".log"), nil
+}
+
+// resolveProcessLogBasePath keeps repo-local .hylla paths anchored at the repo root for process logs.
+func resolveProcessLogBasePath(logFilePath string) (string, error) {
+	logFilePath = strings.TrimSpace(logFilePath)
+	if filepath.IsAbs(logFilePath) {
+		return logFilePath, nil
+	}
+	clean := filepath.Clean(logFilePath)
+	if clean != configDirName && !strings.HasPrefix(clean, configDirName+string(filepath.Separator)) {
+		return logFilePath, nil
+	}
+	repoRoot, err := resolveRepoRoot("")
+	if err != nil {
+		return "", fmt.Errorf("resolve process log repo root: %w", err)
+	}
+	return filepath.Join(repoRoot, clean), nil
 }
 
 // sanitizeProcessLogID normalizes one process identifier for safe log file names.
@@ -253,16 +273,38 @@ func resolveLogFilePath(path string) (string, error) {
 		}
 	}
 	if !filepath.IsAbs(path) {
-		projectRoot, err := projectpath.ResolveProjectRoot("")
-		if err == nil {
-			path = filepath.Join(projectRoot, path)
-		} else {
-			abs, absErr := filepath.Abs(path)
-			if absErr != nil {
-				return "", fmt.Errorf("resolve absolute path: %w", absErr)
-			}
-			path = abs
+		abs, absErr := filepath.Abs(path)
+		if absErr != nil {
+			return "", fmt.Errorf("resolve absolute path: %w", absErr)
 		}
+		path = abs
 	}
 	return filepath.Clean(path), nil
+}
+
+// resolveConfigRelativePath expands one path relative to the runtime root for one resolved config path.
+func resolveConfigRelativePath(configPath string, path string, action string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", fmt.Errorf("%s: path is empty", strings.TrimSpace(action))
+	}
+	if strings.HasPrefix(path, "~"+string(filepath.Separator)) || path == "~" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolve home dir: %w", err)
+		}
+		if path == "~" {
+			path = home
+		} else {
+			path = filepath.Join(home, strings.TrimPrefix(path, "~"+string(filepath.Separator)))
+		}
+	}
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path), nil
+	}
+	runtimeRoot, err := runtimeRootForConfigPath(configPath)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(runtimeRoot, path), nil
 }

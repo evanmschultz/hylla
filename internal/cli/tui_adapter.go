@@ -6446,12 +6446,15 @@ func truncateForLog(value string, limit int) string {
 
 // EnvPath returns the Hylla env file path.
 func (s *tuiService) EnvPath() (string, error) {
-	return resolveHyllaEnvPath()
+	if s == nil || s.runner == nil {
+		return resolveHyllaEnvPath("")
+	}
+	return resolveHyllaEnvPath(s.runner.config.Meta.ConfigPath)
 }
 
 // ReadEnvFile reads the Hylla env file entries.
 func (s *tuiService) ReadEnvFile() (map[string]string, error) {
-	envPath, err := resolveHyllaEnvPath()
+	envPath, err := s.EnvPath()
 	if err != nil {
 		return nil, err
 	}
@@ -6463,7 +6466,11 @@ func (s *tuiService) ReadEnvFile() (map[string]string, error) {
 
 // UpsertEnvEntry writes a key/value pair to the Hylla env file.
 func (s *tuiService) UpsertEnvEntry(key, value string) error {
-	return upsertEnvEntry(strings.TrimSpace(key), value)
+	configPath := ""
+	if s != nil && s.runner != nil {
+		configPath = s.runner.config.Meta.ConfigPath
+	}
+	return upsertEnvEntry(configPath, strings.TrimSpace(key), value)
 }
 
 // inspectOptionsFromPlan converts a TUI plan into inspect options.

@@ -52,6 +52,8 @@ Notes:
 
 - [ ] Ensure CI runs on PRs + pushes (already in place).
 - [ ] Add release workflow (tag → artifacts → checksums).
+- [ ] Use annotated SemVer tags (`v0.1.0`, `v0.1.0-rc.1`, `v0.1.0-alpha.1`) so GoReleaser can inject `main.version` and auto-mark prereleases.
+- [ ] Run `goreleaser release --snapshot --clean` locally before the first public tag if you want a dry-run check.
 - [ ] Add Brew tap + other package manager updates (Phase 7B plan).
 - [ ] Add changelog or release notes template.
 - [ ] Validate `mage check` is the required deterministic status check.

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -278,11 +277,7 @@ func isSyntheticInspectRuntimeEntry(entry inspectRuntimeRegistryInstance) bool {
 
 // inspectRuntimeRegistryPathForConfig resolves the inspect/update runtime registry path from a resolved config.
 func inspectRuntimeRegistryPathForConfig(config core.Config) (string, error) {
-	projectRoot, err := projectRootForConfigPath(config.Meta.ConfigPath)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(projectRoot, configDirName, mcpRuntimeRegistryDirName, inspectRuntimeRegistryFileName), nil
+	return runtimePathForConfigPath(config.Meta.ConfigPath, mcpRuntimeRegistryDirName, inspectRuntimeRegistryFileName)
 }
 
 // loadInspectRuntimeRegistry reads the inspect/update runtime registry, returning an empty registry when absent.

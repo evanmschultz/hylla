@@ -94,15 +94,15 @@ func TestResolveLogFilePath(t *testing.T) {
 	}
 }
 
-// TestResolveLogFilePath_RelativeHyllaPathUsesRepoRoot verifies repo-local .hylla log paths do not anchor to the package cwd.
-func TestResolveLogFilePath_RelativeHyllaPathUsesRepoRoot(t *testing.T) {
+// TestResolveLogFilePath_RelativeHyllaPathUsesWorkingDir verifies standalone relative log paths normalize from cwd.
+func TestResolveLogFilePath_RelativeHyllaPathUsesWorkingDir(t *testing.T) {
 	t.Parallel()
 
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("getwd: %v", err)
 	}
-	want := filepath.Join(filepath.Clean(filepath.Join(cwd, "..", "..")), ".hylla", "logs", "hylla.log")
+	want := filepath.Join(filepath.Clean(cwd), ".hylla", "logs", "hylla.log")
 	got, err := resolveLogFilePath(filepath.Join(".hylla", "logs", "hylla.log"))
 	if err != nil {
 		t.Fatalf("resolveLogFilePath: %v", err)

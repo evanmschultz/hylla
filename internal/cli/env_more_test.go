@@ -42,10 +42,10 @@ func TestUpsertEnvEntry_WritesAndSetsEnv(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(hyllaHomeEnv, dir)
 
-	if err := upsertEnvEntry("HYLLA_TEST_API_KEY", "token"); err != nil {
+	if err := upsertEnvEntry("", "HYLLA_TEST_API_KEY", "token"); err != nil {
 		t.Fatalf("upsertEnvEntry: %v", err)
 	}
-	envPath, err := resolveHyllaEnvPath()
+	envPath, err := resolveHyllaEnvPath("")
 	if err != nil {
 		t.Fatalf("resolveHyllaEnvPath: %v", err)
 	}
@@ -58,5 +58,23 @@ func TestUpsertEnvEntry_WritesAndSetsEnv(t *testing.T) {
 	}
 	if got, ok := os.LookupEnv("HYLLA_TEST_API_KEY"); !ok || got != "token" {
 		t.Fatalf("process env = %q, want %q", got, "token")
+	}
+}
+
+// TestUpsertEnvEntry_LocalConfigUsesRuntimeRoot verifies local config paths keep env writes under the local runtime root.
+func TestUpsertEnvEntry_LocalConfigUsesRuntimeRoot(t *testing.T) {
+	projectRoot := t.TempDir()
+	configPath := filepath.Join(projectRoot, configDirName, configFileName)
+
+	if err := upsertEnvEntry(configPath, "HYLLA_LOCAL_ONLY", "token"); err != nil {
+		t.Fatalf("upsertEnvEntry: %v", err)
+	}
+	envPath, err := resolveHyllaEnvPath(configPath)
+	if err != nil {
+		t.Fatalf("resolveHyllaEnvPath: %v", err)
+	}
+	want := filepath.Join(projectRoot, configDirName, hyllaEnvFileName)
+	if envPath != want {
+		t.Fatalf("env path = %q, want %q", envPath, want)
 	}
 }
