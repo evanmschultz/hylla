@@ -186,6 +186,35 @@ func Build() error {
 	return buildBinary(printer)
 }
 
+// Install builds the Hylla CLI and copies it into the active Go bin directory.
+func Install() error {
+	printer := newPrinter()
+	if err := printer.Section("Install"); err != nil {
+		return fmt.Errorf("render install section: %w", err)
+	}
+	if err := buildBinary(printer); err != nil {
+		return err
+	}
+	installPath, err := resolveInstallPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(installPath), 0o755); err != nil {
+		return fmt.Errorf("create install dir: %w", err)
+	}
+	if err := copyExecutableFile("hylla", installPath); err != nil {
+		return err
+	}
+	return printer.KV(laslig.KV{
+		Title: "Installed Hylla CLI",
+		Pairs: []laslig.Field{
+			{Label: "binary", Value: installPath},
+			{Label: "runtime", Value: "~/.hylla", Identifier: true},
+			{Label: "mode", Value: "temporary stable install via mage install"},
+		},
+	})
+}
+
 // List prints managed local Dgraph instances discovered from Docker.
 func (Dgraph) List() error {
 	printer := newPrinter()
@@ -846,6 +875,63 @@ func lintPackages(printer *laslig.Printer, packages string) error {
 // buildBinary compiles the Hylla CLI binary with spinner-backed quiet output.
 func buildBinary(printer *laslig.Printer) error {
 	return runQuietSpinnerEnv(printer, nil, "Building Hylla CLI", "Build ready (./cmd/hylla)", "go", "build", "-o", "hylla", "./cmd/hylla")
+}
+
+// resolveInstallPath returns the binary path used by the temporary mage install flow.
+func resolveInstallPath() (string, error) {
+	dir, err := resolveGoBinDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "hylla"), nil
+}
+
+// resolveGoBinDir resolves the active Go bin directory using the same precedence as go install.
+func resolveGoBinDir() (string, error) {
+	if dir := strings.TrimSpace(os.Getenv("GOBIN")); dir != "" {
+		return dir, nil
+	}
+	if data, err := output("go", "env", "GOBIN"); err == nil {
+		if dir := strings.TrimSpace(data); dir != "" {
+			return dir, nil
+		}
+	}
+	if data, err := output("go", "env", "GOPATH"); err == nil {
+		for _, entry := range filepath.SplitList(strings.TrimSpace(data)) {
+			entry = strings.TrimSpace(entry)
+			if entry != "" {
+				return filepath.Join(entry, "bin"), nil
+			}
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home dir for install path: %w", err)
+	}
+	return filepath.Join(home, "go", "bin"), nil
+}
+
+// copyExecutableFile copies one built binary to its install destination and makes it executable.
+func copyExecutableFile(src string, dst string) error {
+	source, err := os.Open(src)
+	if err != nil {
+		return fmt.Errorf("open source binary: %w", err)
+	}
+	defer source.Close()
+
+	target, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	if err != nil {
+		return fmt.Errorf("open install target: %w", err)
+	}
+	defer target.Close()
+
+	if _, err := io.Copy(target, source); err != nil {
+		return fmt.Errorf("copy installed binary: %w", err)
+	}
+	if err := target.Chmod(0o755); err != nil {
+		return fmt.Errorf("chmod installed binary: %w", err)
+	}
+	return nil
 }
 
 // runStage renders one section heading before executing a verification stage.

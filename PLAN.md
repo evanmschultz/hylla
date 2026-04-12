@@ -284,8 +284,12 @@ the work already completed on this branch.
       orders,
     - while always converging on the fork lineage for
       `github.com/evanmschultz/fantasy@feature-embeddings`,
-    - and never drifting to `github.com/charmbracelet/fantasy` unless the
+  - and never drifting to `github.com/charmbracelet/fantasy` unless the
       source remote itself actually points there,
+  - and once the upstream `charm.land/fantasy` PR is accepted and released,
+    switch Hylla back from the temporary fork override to the upstream module
+    path so versioned `go install ...@tag` works without a `replace` directive
+    in `go.mod`,
   - confirm bare-root local sources resolve canonical Git metadata from the
     bare repo root itself (for example `git -C /.../tillsyn`), derive origin
     identity from that bare root, materialize the requested branch snapshot for
@@ -360,6 +364,14 @@ the work already completed on this branch.
   - local source `/Users/evanschultz/Documents/Code/third_party/fantasy`,
   - and explicit confirmation when local is ahead of the previously tracked
     remote branch.
+- Release/install follow-up for this fork:
+  - keep the temporary fork-based dependency only until the upstream
+    `charm.land/fantasy` PR is accepted and released,
+  - then remove the `replace charm.land/fantasy => github.com/evanmschultz/fantasy ...`
+    override from `go.mod`,
+  - move Hylla back to the upstream `charm.land/fantasy` dependency,
+  - and re-verify that `go install github.com/evanmschultz/hylla/cmd/hylla@<tag>`
+    works as the public stable install path.
 - Landed implementation details:
   - `hylla update` now exposes `--source-dir` and `--source-choice auto|remote|local`
   - dry-run and execution both surface the selected local-vs-remote decision

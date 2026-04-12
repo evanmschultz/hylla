@@ -223,12 +223,14 @@ model instead of copying Go's literally:
 The intended operator model is:
 
 ```bash
-go install github.com/evanmschultz/hylla/cmd/hylla@v0.1.0-alpha.1
-hylla # from GOBIN or GOPATH/bin
+mage install
+hylla
 ```
 
-- `go install github.com/evanmschultz/hylla/cmd/hylla@<tag>` is the canonical stable install/update path
-- prerelease tags such as `v0.1.0-alpha.1` work for dogfood installs and do not block a later clean `v0.1.0`
+- `mage install` is the temporary stable install/update path while Hylla still needs a `replace charm.land/fantasy => github.com/evanmschultz/fantasy ...` fork override in `go.mod`
+- `mage install` builds the current checkout and copies `hylla` into the active Go bin directory (`GOBIN`, otherwise the first `GOPATH/bin`, otherwise `~/go/bin`)
+- versioned `go install github.com/evanmschultz/hylla/cmd/hylla@<tag>` is still the intended long-term public install path once the temporary Fantasy fork override is gone
+- prerelease tags such as `v0.1.0-alpha.1` remain the intended dogfood release shape once versioned `go install` is unblocked
 - the installed stable binary seeds `~/.hylla/config.toml` from the tracked example template on first run when no explicit config override is set
 - the installed stable binary uses `~/.hylla/config.toml` by default and prefers it over nearby checkout-local config
 - stable runtime files live under `~/.hylla/`:
