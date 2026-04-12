@@ -370,8 +370,11 @@ the work already completed on this branch.
   - then remove the `replace charm.land/fantasy => github.com/evanmschultz/fantasy ...`
     override from `go.mod`,
   - move Hylla back to the upstream `charm.land/fantasy` dependency,
-  - and re-verify that `go install github.com/evanmschultz/hylla/cmd/hylla@<tag>`
-    works as the public stable install path.
+  - re-verify that `go install github.com/evanmschultz/hylla/cmd/hylla@<tag>`
+    works as the public stable install path,
+  - and before MVP release, fix stable home bootstrap so new stable installs
+    seed `~/.hylla/config.toml` from the intended tracked dogfood config source
+    instead of only relying on the current generic embedded template path.
 - Landed implementation details:
   - `hylla update` now exposes `--source-dir` and `--source-choice auto|remote|local`
   - dry-run and execution both surface the selected local-vs-remote decision
