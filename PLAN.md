@@ -391,6 +391,16 @@ the work already completed on this branch.
     runtime/server-level operations that both CLI and TUI call,
   - and treat new duplicated CLI/TUI source-planning logic as a bug until that
     refactor lands.
+- Execution/progress-model follow-up:
+  - `update` and `inspect` are supposed to share the same execution path and
+    the same progress/logging model,
+  - the only intended product difference is that `update` can batch selected
+    repo/branch project targets instead of forcing one inspect at a time,
+  - restore the same parent/child batch execution semantics that inspect uses,
+  - restore the same aggregate progress logging shape:
+    `finished/failed/stopped/running/total`,
+  - and treat any update-only execution/logging path that makes batch updates
+    dramatically slower or less observable than inspect as a bug to remove.
 
 ## 12. Restore TUI Presentation Boundaries
 
