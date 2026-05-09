@@ -1,0 +1,15 @@
+# _BLOCKERS.toml — workflow/drops/DROP_2_HYLLA_SPEC/
+# Immediate-children sibling blocker ledger.
+# Mirrors inline `Blocked by:` bullets in PLAN.md; PLAN.md is truth.
+#
+# Three immediate children: droplet 2.1 (current-tree functional inventory),
+# droplet 2.2 (planning-docs vision distillation), droplet 2.3 (sibling-repo
+# consumer contracts). All three are parallel-eligible — no shared paths
+# (each writes its own RESEARCH_*.md), no shared packages (no Go code
+# touched). No inter-droplet blockers.
+#
+# Synthesis (orch authors main/SPEC.md after all three close) is NOT a
+# droplet and is therefore not represented here — see PLAN.md "Notes" and
+# SKETCH.md §6 / §8.3.
+
+# (no [[blockers]] rows — all three immediate children run in parallel)
