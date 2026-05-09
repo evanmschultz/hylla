@@ -53,3 +53,157 @@ No findings. The deliverable `RESEARCH_CONSUMER_CONTRACTS.md` (245 lines) suppor
 - **Suggestion**: when the query is a Go identifier that exists as an exact function/method name (here `registerTools`), score exact-name matches in function/method block_kind ABOVE same-package-substring matches in struct/interface block_kind. The current ranking returned 5 results, none of which were the `registerTools` function whose name is in the query.
 
 (Note: a `Bash grep` invocation was attempted as a parallel verification path but was permission-denied at the tool layer, so the verification fell back to direct `Read` exclusively. Not a Hylla miss — a Bash-permission-policy detail.)
+
+## Droplet 2.3 — Round 2
+
+## Verdict
+
+`pass-with-revisions`
+
+All five Round 1 falsification counterexamples were meaningfully mitigated and the cited evidence verifies cleanly against the source files. The Round 2 deliverable is materially stronger than Round 1 — the 42-method enumeration is exact, the 5-axis taxonomy is internally coherent, the transport-oxymoron is gone, the `research/` file is correctly identified, and all five Drop 0 concerns from `tillsyn/main/HYLLA_REFINEMENTS.md` are now surfaced verbatim. The "with-revisions" qualifier is for **one minor finding** (B2 — see Part B below): the deliverable's disambiguation between its 5 capability axes and `GDD_IDEA.md §3.1`'s 5-axis dynamic-config tuple is softer in the deliverable's own prose than in the worklog's open-questions section. A SPEC author reading only the deliverable might still conflate them. Non-blocking; orchestrator can either tighten one paragraph at SPEC-synthesis time or accept the worklog-mediated disambiguation as sufficient.
+
+No new factual errors introduced by Round 2's edits. No banned-pattern leakage. No sentinel-grep regressions.
+
+## Part A — Round 1 mitigation verification
+
+### A1 — CE1 (HIGH) — TUI Service ~30 → 42 methods + 2 missed capability axes
+
+**Mitigated.** Verified by independent re-count of `internal/cli/tui/service.go:14-99` end-to-end:
+
+- **Read class — 23 methods.** Counted: `Config` (line 16), `GraphList` (18), `ListDgraphContainers` (20), `DgraphDefaults` (24), `DgraphGraphOptions` (26), `MCPGraphOptions` (28), `MCPInstances` (36), `InspectInstances` (40), `ResolveSourceVersion` (50), `ResolveSourceCommits` (52), `ResolveRepoVersion` (54), `ResolveRepoCommits` (56), `ArtifactList` (58), `ArtifactOverview` (60), `NodeFull` (62), `RefsFind` (64), `GraphNav` (66), `SearchGraph` (68), `RepoDeleteOptions` (70), `RepoDeletePreview` (72), `UpdateArtifactOptions` (78), `EnvPath` (92), `ReadEnvFile` (94) = 23. ✓
+- **Artifact-Mutation — 4 methods.** Counted: `DeleteRepoBranch` (74), `DeleteRepo` (76), `StartUpdateArtifacts` (80), `UpdateArtifacts` (82) = 4. ✓
+- **Ingest-Lifecycle — 8 methods.** Counted: `StartDgraph` (22), `StartMCP` (30), `StopMCP` (32), `DismissMCP` (34), `StartInspect` (42), `StartInspectBatch` (44), `StopInspect` (46), `DismissInspect` (48) = 8. ✓
+- **Config-Mutation — 3 methods.** Counted: `SetUpdatePolicy` (84), `UpsertEnvEntry` (96), `SaveTUISettings` (98) = 3. ✓
+- **Chat-LLM — 4 methods.** Counted: `MCPChatCompletion` (38), `LLMConfigReport` (86), `SearchContext` (88), `ChatCompletion` (90) = 4. ✓
+
+**Sum:** 23 + 4 + 8 + 3 + 4 = 42. **Matches the deliverable's claim and matches the Round 1 falsification's evidence count.** Each per-axis "Why this is a distinct capability axis" paragraph (deliverable lines 110-118) cleanly justifies why Config-Mutation and Chat-LLM cannot fold into the original three-axis Read/Mutation/Ingest taxonomy.
+
+### A2 — CE2 (HIGH) — `research/` file misidentified
+
+**Mitigated.** Verified by direct `/bin/ls -la /Users/evanschultz/Documents/Code/hylla/research/`: the directory contains exactly one file, `hylla_research_engineering_proposal.md` (41,604 bytes, dated 2026-01-23). NOT `ro-project.md`. Read of the proposal's first 120 lines confirmed: it is a *research + engineering proposal for Hylla itself* — abstract line 11 describes Hylla as a *"living multi-domain knowledge graph designed to accelerate cross-disciplinary discovery"*; §1 covers motivation + goals for Hylla; §2 positions Hylla relative to GraphRAG / KG²RAG / HCGS / SKOS / scholarly extraction / vector indexing / spectral diagnostics. **No Hylla import / runtime call / SDK use anywhere.** Deliverable's "Not a Hylla consumer" verdict survives, and the rebuild-relevance for SPEC §1 mission framing is now explicitly surfaced (deliverable line 291). The dated-2026-01-23 reference is an accurate cite.
+
+### A3 — CE3 (MED) — stdio-vs-HTTP transport contradiction
+
+**Mitigated.** Verified by Read of `internal/cli/mcp.go:1-200`:
+
+- Line 25: `Transport string             // Transport selects the MCP transport (streamablehttp).`
+- Line 26: `ListenAddr string             // ListenAddr is the HTTP listen address for Streamable HTTP.`
+- Line 78 (`runMCP` final return): `return runtime.httpServer.Start(runtime.listenAddr)`
+- Lines 86-90 (`parseMCPArgs` defaults): `defaultTransport := strings.TrimSpace(os.Getenv("MCP_TRANSPORT"))` falling back to `"streamablehttp"`.
+- Lines 146-158 (`serve`): only ever calls `httpServer.Start(listenAddr)`.
+- Lines 161-197 (`streamableHTTPServer`): the only transport builder, with explicit guard `if transport != "" && transport != "streamablehttp" { return ... fmt.Errorf("unknown MCP transport %q", options.Transport) }` at lines 166-167.
+
+**The current binary serves streamable-HTTP only.** No stdio path in committed code. Deliverable's three corrected locations:
+
+- Line 19 (Surface vocabulary paragraph): *"current transport is **streamable HTTP only** per `internal/cli/mcp.go:23-31` (`mcpOptions.Transport string` defaults to `streamablehttp` per `mcp.go:78,86-90` and `serve` at `mcp.go:146-158` only ever calls `httpServer.Start(listenAddr)`); stdio transport is a DROP_1 Drop 2 deliverable, not current state"*. ✓
+- Line 220 (tillsyn entry, current call shape item 3): *"current transport is **streamable-HTTP only** per `internal/cli/mcp.go:23-31` + `mcp.go:78`"* with the explicit practical implication for Tillsyn-spawned subagents. ✓
+- Line 246 (tillsyn entry, Surface consumed → Current): *"Hylla MCP via **streamable-HTTP transport** at the protocol layer (current transport per `internal/cli/mcp.go:23-31,78`)"*. ✓
+
+**No "stdio MCP via streamable-HTTP transport" oxymoron remains anywhere in the deliverable.**
+
+### A4 — CE4 (MED) — `HYLLA_REFINEMENTS.md` Drop 0 partial surfacing
+
+**Mitigated.** Verified by Read of `tillsyn/main/HYLLA_REFINEMENTS.md` end-to-end. All five concerns now surfaced (deliverable lines 226-231):
+
+1. Import-name queries miss (line 21+27 of `HYLLA_REFINEMENTS.md`) → deliverable line 227 with `:21` cite. ✓
+2. `field` vs `fields` schema asymmetry (line 22+28) → deliverable line 228 with `:22,28` cite. ✓
+3. Semantic-query data-carrier flood (line 23+29) → deliverable line 229 with `:23,29` cite. ✓
+4. **NEW** — Net-cost "strictly worse than Grep" (line 30) → deliverable line 230 verbatim quote: *"3 Hylla calls + 1 schema error vs. 1 Grep call. For library-name lookups, Hylla was strictly worse than Grep."* Cross-checked against source file line 30 — verbatim match. ✓
+5. **NEW** — Local-overlay dirty-mode (line 39) → deliverable line 231 quote: *"Hylla is always one drop behind (ingest lags push). A local-overlay mode that reads uncommitted / untracked files and merges them into search results would cut the 'Hylla is stale for my current diff' friction."* Cross-checked against source file line 39 — quote drops the bold `**Local-overlay dirty mode.**` bullet-label prefix but the substantive content is verbatim. Acceptable. ✓
+
+Each of the five maps to a different SPEC section per CE4's mitigation requirement (lines 227-231 explicitly route to SPEC §5 / §3 / §5.5). Deliverable now satisfies the "strongest signal in the whole sibling-repo audit of real-world Hylla call-shape pain" framing it promised.
+
+### A5 — CE5 (MED) — capability classification narrower than actual
+
+**Mitigated** (auto-resolved by A1's 5-axis taxonomy). Deliverable line 110 explicitly names Round 1's structural error: *"Round 1 of this deliverable collapsed both into a single 'Mutation' class — falsification CE5 flagged that as a structural error. The rebuild's capability-tier axis (per `GDD_IDEA.md §3.1`) carries `scoped-edit` for graph mutation; **a separate config-mutation tier (or sub-axis) is required** for tools that write the consumer's local Hylla config rather than the artifact graph."* The 5-axis taxonomy with `SetUpdatePolicy` / `UpsertEnvEntry` / `SaveTUISettings` correctly classified as Config-Mutation (deliverable lines 105-110) is the structural fix CE5 requested. ✓
+
+## Part B — New issues in Round 2
+
+**One minor non-blocking issue (B2). All other B-items clean.**
+
+### B1 — 5-axis taxonomy correctness
+
+**Clean.** Per A1 above: 23+4+8+3+4 = 42, matches `service.go:14-99` exactly. Spot-check classifications confirmed:
+
+- **Read spot-check**: `ArtifactOverview` (line 60) — godoc says *"returns one typed artifact overview payload for inspector rendering"*. Pure read, no mutation, no LLM dispatch. Read classification correct. ✓
+- **Artifact-Mutation spot-check**: `DeleteRepo` (line 76) — godoc says *"removes all ingested data for one artifact across every branch lineage"*. Destructive write to artifact-graph state. Artifact-Mutation classification correct. ✓
+- **Chat-LLM spot-check**: `ChatCompletion` (line 90) — godoc says *"runs a chat completion with the configured provider"*. Outbound LLM dispatch returning free-form text; not Read (not graph rows), not Mutation (no state write), not Ingest (no graph populate). Chat-LLM classification correct. ✓
+
+### B2 — Capability-axis disambiguation (deliverable vs `GDD_IDEA.md §3.1`)
+
+**Minor finding — non-blocking, recommend tightening one paragraph.**
+
+The deliverable's 5 capability axes (Read / Artifact-Mutation / Ingest-Lifecycle / Config-Mutation / Chat-LLM) and `GDD_IDEA.md §3.1`'s 5-axis dynamic-config tuple (Transport / Tool list / Scope binding / Capability tier / Shadow graph) are **orthogonal** — they are two distinct 5-axis decompositions over different conceptual layers. The worklog's open-questions section (Round 2 worklog line 170) makes this distinction sharply: *"The names are **NOT** the same axes. ... The two 5-axis lists are orthogonal; the orchestrator absorbing this into SPEC §5 must NOT conflate them."*
+
+The **deliverable's** prose makes the distinction softer:
+
+- Deliverable line 128: *"The 5-axis capability classification is load-bearing input to SPEC §5 — it both validates the existing 5-axis dynamic-config tuple from `GDD_IDEA.md §3.1` and adds two new orthogonal capability classes the consumer-side surface needs."* — frames the relationship as "validates ... and adds" but never explicitly says "these are NOT the same 5 axes."
+- Deliverable line 247: *"5-axis dynamic-config tuple per `GDD_IDEA.md §3.1` (transport + tool list + scope binding + capability tier + shadow graph per `GDD_IDEA.md §3.1`) which Hylla tools the subagent may call"* — names the GDD axes, but adjacent prose does not clearly distinguish them from the deliverable's 5 capability axes.
+
+A SPEC author reading **only** the deliverable (without the worklog open-questions section) might still conflate the two 5-axis lists, especially since both are described as 5-axis and both route to SPEC §5. The risk is low (orchestrator absorbs both files at SPEC synthesis) but non-zero.
+
+**Recommendation (non-blocking):** at SPEC-synthesis time, the orchestrator either (a) explicitly call out in `main/SPEC.md` that the two 5-axis decompositions are orthogonal layers, or (b) add a one-paragraph disambiguation to the deliverable like the worklog's. Either resolves it. Not gating completion of droplet 2.3.
+
+### B3 — `research/` framing
+
+**Clean.** Deliverable line 291 captures both required framings:
+
+- (a) "Not a Hylla consumer" — *"It is **NOT** a Hylla consumer — it does not import Hylla, run Hylla, or call any Hylla surface; it is itself a *design document for Hylla*."*
+- (b) Rebuild-relevance — *"this proposal predates DROP_1's SKETCH and may carry vocabulary, formal-model details, or motivation framing that DROP_2's SPEC §1-§4 should align with or deliberately diverge from. Surfaced here so the orchestrator can decide whether to cite it directly in SPEC §1 mission framing or hold it as a separate dev-review input."*
+
+The phrase "the 'Not a Hylla consumer' verdict survives independently of the file misidentification corrected here" closes the loop on CE2's "verdict survives" claim. Both framings present, both correctly hedged. ✓
+
+### B4 — Tillsyn `.mcp.json` finding
+
+**Clean.** Verified by direct `/bin/ls -la /Users/evanschultz/Documents/Code/hylla/tillsyn/main/.claude/`: contains only `settings.local.json` (2,536 bytes); no `.mcp.json`. Verified by `/bin/ls -la /Users/evanschultz/Documents/Code/hylla/tillsyn/main/.tillsyn/`: contains `config.toml` / `livewait.secret` / `logs/` / `template.toml` / `tillsyn.db*`; no `.mcp.json`. The deliverable's claim at line 220 — *"`tillsyn/main/` itself contains no `.mcp.json` registering Hylla — Hylla is wired via user-scope `~/.claude/plugins/` Path B"* — is filesystem-accurate.
+
+The deliverable's parenthetical *"the active orchestrator session running THIS drop has Hylla MCP wired through user-scope plugins"* is also accurate from inside this verification context: the QA agent has `mcp__hylla__*` tools available, confirming Hylla is registered via Path B at user-scope. ✓
+
+### B5 — Function-typed callback fields
+
+**Clean.** Verified by Read of `internal/cli/tui/service.go`:
+
+- `MCPChatRequest.Stream func(string)` at line 177; `MCPChatRequest.Progress func(MCPChatProgress)` at line 179. ✓
+- `ChatRequest.Stream func(string)` at line 904 (deliverable cites `:903-906` — line 903 is the `// Stream` godoc, line 904 is the field; the deliverable's `:903-906` range covers it). ✓
+- `ChatRequest.Schema *core.StructuredOutputSchema` at line 906 — pointer to struct, also non-trivially-serializable but not a func; deliverable cites only the func cases.
+
+The function-type-callback claim is true: `Stream func(string)` and `Progress func(MCPChatProgress)` are not JSON-serializable across an MCP wire (functions are unmarshalable and the receiver is the caller's process, not a remote). The deliverable's framing — *"these are not serializable, which is itself a reason the chat axis cannot trivially port to MCP without redesign"* (line 148) — is correct.
+
+### B6 — Successor-framing audit on Round 2 edits
+
+**Clean.** Scanned the Round 2 deliverable end-to-end (305 lines) for banned-phrase use in own-prose. Hits found:
+
+- `Charm v2` (line 136) — third-party version reference (`charm.land/bubbletea/v2`), allow-listed. ✓
+- `bubbletea/v2` (line 136) — third-party import path, allow-listed. ✓
+- `lipgloss/v2` (line 136) — third-party import path, allow-listed. ✓
+- `Astro 5` (line 180) — third-party framework version, allow-listed. ✓
+- `Drop 4c.6 / 4c.7 / 4c.8` (lines 233, 242, 249) — Tillsyn drop refs, allow-listed. ✓
+- `v2.8.4` (line 233) — Tillsyn drop SKETCH version, allow-listed. ✓
+- `bubbletea/v2`, `lipgloss/v2` (line 265, 156) — third-party import paths in `ta`'s go.mod recap and lykta's import recap, allow-listed. ✓
+
+**No own-prose banned phrases authored in Round 2.** The "rebuild" / "current tree" / "redesigned" / "the new tree" / "the foundation" vocabulary is used consistently throughout. The pre-MVP framing pre-amble at line 5 (*"Hylla is pre-MVP. This document deliberately uses 'rebuild' / 'current tree' / 'redesigned' / 'the new tree' / 'the foundation' — never successor-framing"*) is a useful self-binding statement and is itself rule-statement scaffolding (allow-listed under SKETCH §7.8(b)).
+
+### B7 — Round 1 prose preservation (in-place edit, no stale ~25/~30-method count)
+
+**Clean.** Round 2 builder edited the deliverable in place rather than appending a Round 2 section — confirmed by reading the deliverable end-to-end and finding no `## Round 2` section heading. Round 1's "~30 methods" claim has been replaced (deliverable line 58 now says **42 methods**); Round 1's collapsed three-axis taxonomy has been replaced by the 5-axis taxonomy; Round 1's incorrect `ro-project.md` reference for `research/` has been replaced by the corrected `hylla_research_engineering_proposal.md` content.
+
+**No stale Round 1 method count remains** in the deliverable. Searched for variants `~25`, `~30`, `30 methods`, `25 methods` — zero hits in the current deliverable. ✓
+
+The `BUILDER_WORKLOG_2.3.md` correctly carries both Round 1 and Round 2 sections in chronological order per the per-droplet file convention (PLAN.md ## Notes B2 mitigation), so the Round 1 audit history is preserved in the worklog file but does not pollute the deliverable.
+
+### B8 — Open SPEC-level question routing
+
+**Clean.** The deliverable surfaces the SPEC §5 unresolved decisions in two places:
+
+- **Inline routing in capability axis explainers** (deliverable lines 110-118): Config-Mutation paragraph explicitly says *"SPEC §5 must absorb this"*; Chat-LLM paragraph explicitly says *"SPEC §5 must decide: does the rebuild's MCP expose chat primitives at all, or does it stay graph-only and force consumers to wire chat outside Hylla? This deliverable surfaces the choice; it does not resolve it."*
+- **Capability classification per consumer** (deliverable lines 145-146): TUI consumer entry's Config-Mutation classification carries the same routing — *"SPEC §5 must add a fourth capability tier (or a sub-axis on `scoped-edit`) for this. ... The TUI runs at the dev's-laptop trust level so unrestricted in practice today, but the rebuild's MCP-exposed surface (per consumer like Tillsyn) must NOT inadvertently expose config-mutation at `scoped-edit`."*
+
+The worklog Round 2 § "Open questions for orch" carries the same questions in numbered list form (worklog lines 168-174) — five items including the Config-Mutation tier + Chat-LLM tier as SPEC §5 unresolved decisions, the "strictly worse than Grep" rebuild target as a SPEC §5 metric question, and the local-overlay-vs-shadow-graph SPEC §3/§5.5 routing.
+
+**The questions are documented in the deliverable's prose AND in the worklog's open-questions section AND in the builder's return summary** — three-way coverage, all consistent. The orchestrator absorbing this for SPEC synthesis has the questions in front of them via the deliverable alone (the worklog redundancy is bonus). ✓
+
+## Hylla Feedback (Round 2)
+
+None — Round 2 verification ran on direct filesystem reads only. The questions answered (42-method count via `service.go:14-99`; transport via `mcp.go:23-200`; `HYLLA_REFINEMENTS.md` line cites; `research/` directory contents; tillsyn `.claude/` + `.tillsyn/` directory contents; `ChatRequest.Stream` callback at `service.go:903-906`) were all questions where the file path was already known and the lookup was a `Read` of a specific line range. Per `CLAUDE.md` § "Hylla Query Hygiene", Hylla queries were not warranted: *"Skip Hylla entirely for ... qualified-ident spot-checks where the file is already known (Read)."*
+
+No Hylla misses to record. No new ergonomic gripes from Round 2 verification. The Round 1 QA proof's `## Hylla Feedback` entry (the `registerTools` keyword-search miss + suggestion to score exact-name function/method block matches above same-package-substring struct/interface matches) carries forward unchanged — Round 2 didn't re-attempt that query path.
