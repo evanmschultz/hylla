@@ -57,11 +57,11 @@ Quirk: the parser accepts both `--flag value` and `--flag=value` forms; bool fla
 | `history run` | `history` | `read` | artifact-scoped + graph-scoped | `internal/cli/history.go` |
 | `dgraph list` | `runtime` | `read` | filesystem-scoped (Docker host) | `internal/cli/dgraph_command.go:72` |
 | `dgraph start` | `runtime` | `mutation` (Docker container; not graph data) | filesystem-scoped (Docker host) | `internal/cli/dgraph_command.go:87` |
-| `dgraph stop` | `runtime` | `mutation` (container preserve volume) | filesystem-scoped | `internal/cli/dgraph_command.go:106` |
-| `dgraph reset` | `runtime` | `mutation` (wipes volume, recreates) | filesystem-scoped | `internal/cli/dgraph_command.go` |
-| `dgraph destroy` | `runtime` | `mutation` (container + volume) | filesystem-scoped | `internal/cli/dgraph_command.go` |
-| `dgraph clean` | `runtime` | `mutation` | filesystem-scoped | `internal/cli/dgraph_command.go` |
-| `dgraph logs` | `runtime` | `read` | filesystem-scoped | `internal/cli/dgraph_command.go` |
+| `dgraph stop` | `runtime` | `mutation` (container preserve volume) | filesystem-scoped | `internal/cli/dgraph_command.go:105` |
+| `dgraph destroy` | `runtime` | `mutation` (container + volume) | filesystem-scoped | `internal/cli/dgraph_command.go:121` |
+| `dgraph logs` | `runtime` | `read` | filesystem-scoped | `internal/cli/dgraph_command.go:137` |
+
+Note: only **5** subcommands (`list / start / stop / destroy / logs`) are registered on the `hylla dgraph` Cobra tree (`internal/cli/dgraph_command.go:153 cmd.AddCommand(...)`). The mage `dgraph:*` namespace additionally exposes `reset`, `clean`, and `help` targets — those are **mage-only** and have no CLI subcommand peer (see family (g)).
 | `interactive` (hidden) | _none_ | `read` + delegates | process-scoped | `internal/cli/commands.go:207`, `internal/cli/menu.go` |
 | `help` / `h` | _none_ | `read` | process-scoped | `internal/cli/commands.go:57` |
 
@@ -175,7 +175,7 @@ Plus the implicit "graph explorer" surface via `internal/cli/tui_adapter.go tuiS
 | `dgraph` | `internal/cli/tui/dgraph_screen.go` | `managedDgraphInstance` rows from `internal/cli/dgraph_command.go` lifecycle (list/start/stop/etc) | `mutation` (Docker container lifecycle, not graph data) |
 | `llm-config` | `internal/cli/tui/llm_config_screen.go` | `core.Config.Providers`, `core.Config.Enrichment`, `core.Config.Embedding`, `core.Config.Chat`, structured-model snapshot | `read` |
 | `readme` | `internal/cli/tui/readme_screen.go`, `markdown_screen.go`, `markdown_renderer.go` | repo readme markdown loaded from `core.ArtifactMetadata.ReadmeMarkdown` (DQL predicate), rendered via Glamour | `read` |
-| `work` | `internal/cli/tui/work_screen.go` | live process log buffer (`composite_log_buffer.go`); progress events from `core.ProgressUpdate` | `read` (display surface for in-flight ingest) |
+| `work` | `internal/cli/tui/work_screen.go` | `title`, `message`, `spinner` (`bubbles/spinner.Model`), `work func() (tea.Cmd, error)`, `done chan workDoneMsg`, `finished bool` (`work_screen.go:13-20`); spinner-driven async work display | `read` (display surface for in-flight async tasks) |
 | `env-entry` | `internal/cli/tui/env_entry.go` | env-var prompt for missing API keys (e.g. `OPENAI_API_KEY`) | `mutation` (process env state) |
 | graph-explorer | `internal/cli/tui/graph_explorer.go` (called from chat) | same MCP-shaped handlers via `tuiService.GraphNav`, `tuiService.NodeFull`, `tuiService.RefsFind` | `read` |
 
@@ -350,6 +350,9 @@ Quirk: an extension point exists via the unexported `structuredStreamingPort` in
 - `core.EmbeddingMode*` constants: `EmbeddingModeNone`, `EmbeddingModeContentDocstring`, `EmbeddingModeSummaryContentDocstring` (`internal/core/enrichment.go`).
 - `core.EnrichmentStatus*` constants (`internal/core/enrichment_status.go`): `Pending`, `Running`, `Complete`, `Failed`, `Skipped`.
 - `core.EmbeddingOversizePolicy*` (`internal/core/config.go:22`): `ChunkAverage`, `Truncate`, `Skip`.
+- `core.ArtifactUpdatePolicy` struct (`internal/core/update_policy.go:37-44`) — persisted-JSON contract surface consumed verbatim by `hylla update-policy show` / `hylla update-policy set`. Fields: `Mode`, `SelectorKind`, `SelectorValue`, `TrackedBranch`, `AllowPrerelease` (5 JSON fields). Methods: `Clone() *ArtifactUpdatePolicy`, `Validate() error`.
+- `core.ArtifactUpdateMode*` constants (`internal/core/update_policy.go:13-19`) — 3 values: `ArtifactUpdateModeStableRelease` (`"stable_release"`), `ArtifactUpdateModeFloatingBranch` (`"floating_branch"`), `ArtifactUpdateModePinned` (`"pinned"`). The exact string values surface as CLI `--mode` flag values and as JSON-persisted enum payloads in artifact metadata.
+- `core.ArtifactUpdateSelectorKind*` constants (`internal/core/update_policy.go:25-35`) — 5 values: `ArtifactUpdateSelectorKindRelease` (`"release"`), `ArtifactUpdateSelectorKindVersionTag` (`"version_tag"`), `ArtifactUpdateSelectorKindPrereleaseTag` (`"prerelease_tag"`), `ArtifactUpdateSelectorKindBranchHead` (`"branch_head"`), `ArtifactUpdateSelectorKindCommit` (`"commit"`). String values surface as CLI `--selector-kind` flag values and as persisted JSON.
 
 ### `internal/cli` (process-public)
 
@@ -395,7 +398,12 @@ These are the public entrypoints of the `cli` package that `cmd/hylla` and tests
 
 ### `internal/adapters/parser/treesitter`
 
-- `treesitter.NewParser(...) (*Parser, error)` — `ParserPort` impl. Quirk: despite the package name, today the parser is Go-AST-based not tree-sitter (file `internal/adapters/parser/treesitter/`); the rebuild's polyglot axis hinges on this package growing real grammar coverage.
+- `treesitter.New() *Parser` — `ParserPort` impl. The parser is genuinely **tree-sitter today** — `internal/adapters/parser/treesitter/parser.go:12-13` imports `github.com/tree-sitter/go-tree-sitter` + `github.com/tree-sitter/tree-sitter-go/bindings/go`, calls `tree_sitter.NewParser()` and walks `tree.RootNode()` (`parser.go:34-47`). What it is **not** today is polyglot: only the Go grammar is registered, and the parser emits `internal/lang/go.File` DTOs (Go-specific shape) rather than language-neutral parse-result DTOs. The rebuild's polyglot axis therefore hinges on (1) registering additional tree-sitter grammars, and (2) replacing the Go-DTO output with a language-neutral DTO model — **not** an engine swap.
+
+### `internal/adapters/storage/dgraph`
+
+- `dgraph.Open(addr string) (*Client, error)` — public package-level constructor opening a DGraph gRPC connection. Production code calls this directly without going through `NewStorage`: `internal/cli/inspect.go`, `internal/cli/activation_helpers.go`, `internal/cli/dgraph_health.go`, `internal/cli/mcp_ingest.go`, `internal/ingest/poststructural/post_structural.go`. Surfaced for SPEC §7.13 carry-forward / redesign / drop classification.
+- `dgraph.NewStorage(client *Client) ports.StoragePort` — `StoragePort` impl wrapping `Open`'s client.
 
 ### `internal/adapters/enrich/composite`, `internal/adapters/enrich/fantasy`
 
@@ -486,9 +494,9 @@ Quirk: these are stringly-typed contracts. The rebuild can either promote them t
 
 ## (g) Mage targets
 
-Discovered via `mage -l`. Captured directly from `magefile.go` (repo root). 17 targets total, including the 7-target `dgraph:*` namespace.
+Discovered via `mage -l`. Captured directly from `magefile.go` (repo root). **19 targets total**: 9 unnamespaced top-level targets, 2 `ui:*` namespaced targets, and 8 `dgraph:*` namespaced targets.
 
-### Top-level targets
+### Top-level targets (unnamespaced, 9)
 
 | Target | Capability | Description |
 |---|---|---|
@@ -501,12 +509,17 @@ Discovered via `mage -l`. Captured directly from `magefile.go` (repo root). 17 t
 | `inspect` | `ingest` | Runs one local inspect pass against the primary fixture repository. |
 | `install` | `mutation` (`$GOBIN`) | Builds the Hylla CLI and copies it into `$GOBIN`. **Dev-only** per `CLAUDE.md`; agents must not call this. |
 | `integration` | `read` + LLM live | Runs only the live LLM/provider integration lane. Opt-in. |
+
+### `ui:*` namespace (2)
+
+| Target | Capability | Description |
+|---|---|---|
 | `ui:golden` | `read` (write golden snapshots when env requests update) | Runs deterministic TUI golden-coverage suite. |
 | `ui:vhs` | `mutation` (filesystem; renders VHS gifs) | Runs TUI VHS scenarios into the configured artifact directory. |
 
-### `dgraph:*` family (CLI-as-mage-target surface)
+### `dgraph:*` namespace (8)
 
-Mage namespace mirroring `hylla dgraph` CLI surface, intended for dev/CI scaffolding without depending on the hylla binary being on `$PATH`.
+Mage namespace partially mirroring the `hylla dgraph` CLI surface, intended for dev/CI scaffolding without depending on the hylla binary being on `$PATH`. The five lifecycle subcommands (`list`, `start`, `stop`, `destroy`, `logs`) appear in both CLI and mage surfaces; the three additional mage targets (`help`, `reset`, `clean`) have **no CLI peer** today (see family (a) Subcommand Index for the registered CLI surface).
 
 | Target | Capability | Description |
 |---|---|---|
@@ -593,6 +606,36 @@ Quirks:
 - Vector embeddings are `float32vector @index(hnsw(metric:"cosine"))` — three different fields (`summary`, `content`, `docstring`). Dimensions are not pinned in the schema; they are validated at write time.
 - `commit_membership[]` is `@index(exact)` — used for "show all snapshots that contain commit X" queries.
 - The schema embeds Dgraph v25-specific syntax (`@index(hnsw(...))` form) — the rebuild should consider whether to pin the Dgraph version explicitly in SPEC §1 invariants.
+
+### `resources/llm/model_pricing.json`
+
+Embedded JSON catalog of per-model token pricing (file size ~23 kB; loaded by `resources/llm/model_pricing.go`). Consumed by the cost-tracking lane to convert token counters into denominated cost columns. Capability: `read`. Scope-binding: process-scoped (loaded once at start; refreshable via `[metadata]` config).
+
+Quirk: schema is provider-implicit — entries key off model id strings without an explicit provider field; ambiguity resolved by load-order in `metadata_store.go`. The rebuild's structured-cost axis should pin the schema explicitly.
+
+### `resources/llm/structured_models.json`
+
+Embedded JSON allowlist of provider+model pairs supporting structured output (file size ~25 kB; loaded by `resources/llm/structured.go`). Consumed by the structured-model guard before forwarding `Summarize`/`Embed` requests through `EnrichmentPort`. Capability: `read`. Scope-binding: process-scoped.
+
+Quirk: this file plus `model_pricing.json` are the two canonical JSON contract artifacts the runtime metadata refresh (`[metadata]` config family) tries to keep current; missing entries fail-closed at the structured-model guard.
+
+### `resources/prompts/blocks/*.tmpl`
+
+10 Go-template files (one per block-kind summary): `const.tmpl`, `func.tmpl`, `generic_func.tmpl`, `generic_type.tmpl`, `init.tmpl`, `interface.tmpl`, `method.tmpl`, `struct.tmpl`, `type_alias.tmpl`, `var.tmpl`. Loaded via `resources/prompts/store.go` and rendered by the enrichment summary path. Each file is ~2.5 kB and follows the same Go-text-template grammar.
+
+Capability: `read` (loaded once; rendered per-summary). Scope-binding: process-scoped. The set is **block-kind exhaustive today** — adding a new `core.BlockKind` enum value without adding a matching `.tmpl` will fail the prompt-store load step.
+
+Quirk: the 1:1 enum-to-file coupling is implicit. The rebuild should make the registration explicit (manifest TOML or generated index) so adding/removing block kinds is a single-source change.
+
+### `resources/prompts/repair_summary.tmpl`
+
+Single Go-template file (~1.3 kB) loaded by `resources/prompts/repair.go`. Used by the enrichment retry path when an initial summary attempt produces an invalid structured response — the repair prompt re-prompts the model with the raw output to coax a valid response. Capability: `read`. Scope-binding: process-scoped.
+
+### `internal/cli/config.default.toml`
+
+Embedded TOML (~5.2 kB) consumed by `internal/cli/config.go` as the canonical first-run seed for the stable-home config path (`$HYLLA_CONFIG_HOME/config.toml`). When `ensureStableHomeConfigPath` runs and no config exists, this file's contents are written verbatim. Capability: `mutation` (filesystem write on first run). Scope-binding: filesystem-scoped.
+
+Quirk: the file is **not** the same as `.hylla/config.example.toml` at the repo root — the example file is human-facing documentation, the embedded `config.default.toml` is the canonical first-run seed. Drift between the two is a known minor risk (the rebuild should pick one source of truth).
 
 ---
 
