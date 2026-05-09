@@ -12,7 +12,7 @@ Hylla currently runs **lean closeout** (single orch, only two aggregations: refi
 
 ## Hylla Feedback Aggregation
 
-<Roll up every `## Hylla Feedback` subsection from `BUILDER_WORKLOG.md`, `BUILDER_QA_PROOF.md`, `BUILDER_QA_FALSIFICATION.md`, plus any from the three research-agent output MDs in this drop dir. Deduplicate. Append the consolidated entry to the project-root `HYLLA_FEEDBACK.md`. Especially important for this drop — the Hylla v1 inventory agent will be Hylla MCP's largest single-session workout to date and is likely to surface many corner-case misses.>
+<Per CE1 mitigation in `PLAN.md` `## Notes`, this drop uses **per-droplet append files** instead of the WORKFLOW.md File Lifecycle's drop-shared `BUILDER_*.md`. Roll up every `## Hylla Feedback` subsection from the nine per-droplet append files (`BUILDER_WORKLOG_2.1.md`, `BUILDER_WORKLOG_2.2.md`, `BUILDER_WORKLOG_2.3.md`, `BUILDER_QA_PROOF_2.1.md`, `BUILDER_QA_PROOF_2.2.md`, `BUILDER_QA_PROOF_2.3.md`, `BUILDER_QA_FALSIFICATION_2.1.md`, `BUILDER_QA_FALSIFICATION_2.2.md`, `BUILDER_QA_FALSIFICATION_2.3.md`) plus any from the three research-agent deliverables (`RESEARCH_HYLLA_INVENTORY.md`, `RESEARCH_VISION_DISTILLATION.md`, `RESEARCH_CONSUMER_CONTRACTS.md`). The drop-level template-stamped `BUILDER_WORKLOG.md` already in the drop dir is NOT a source — it's a scaffolding placeholder per PLAN.md `## Notes` CE1 mitigation; skip it. Deduplicate. Append the consolidated entry to the project-root `HYLLA_FEEDBACK.md`. Especially important for this drop — the current-tree Hylla inventory agent will be Hylla MCP's largest single-session workout to date and is likely to surface many corner-case misses.>
 
 ## Refinements
 
