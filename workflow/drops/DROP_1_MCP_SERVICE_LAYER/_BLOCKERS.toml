@@ -3,17 +3,59 @@
 # Mirrors inline `Blocked by:` bullets in PLAN.md; PLAN.md is truth.
 # See workflow/drops/WORKFLOW.md § "_BLOCKERS.toml — Sibling Blocker Ledger".
 #
-# Phase 1 sub-drops (1.1–1.7) have no blockers — pure-additive writes to
-# brand-new internal/service/<domain>/ dirs (disjoint compile units).
-# They run fully in parallel; no entries below.
+# Regenerated post-plan-revision (round 2 planner spawn) — added sub-drop 1.0
+# per A1 resolution option α: shared scope-helper package as Phase 1a precursor.
+# Phase 1b sub-drops 1.1-1.7 now block_by [1.0] so they can import
+# internal/service/scope/.
 #
-# Phase 2 sub-drops (1.8–1.10) all share the internal/cli package and
+# Sub-drop 1.0 (Phase 1a) has no blockers — pure-additive write to brand-new
+# internal/service/scope/ dir; leaf node, no TOML entry.
+#
+# Phase 1b sub-drops (1.1-1.7) all blocked_by [1.0]; among themselves no
+# blockers (disjoint compile units, parallel width = 7 after 1.0 ships).
+#
+# Phase 2 sub-drops (1.8-1.10) all share the internal/cli package and
 # MUST serialize per AGENT_CASCADE_DESIGN.md §2.2 + SKETCH.md §6.7.9.
+
+[[blockers]]
+node = "1.1"
+blocked_by = ["1.0"]
+reason = "service/search imports internal/service/scope (ParseScopedRepoRef + ParseOptionalRepoRef)"
+
+[[blockers]]
+node = "1.2"
+blocked_by = ["1.0"]
+reason = "service/artifact imports internal/service/scope"
+
+[[blockers]]
+node = "1.3"
+blocked_by = ["1.0"]
+reason = "service/refs imports internal/service/scope (StringField used by referenceItemFromNode + scope parsers)"
+
+[[blockers]]
+node = "1.4"
+blocked_by = ["1.0"]
+reason = "service/nav imports internal/service/scope (StringField/BoolField + scope parsers); does NOT re-copy these helpers"
+
+[[blockers]]
+node = "1.5"
+blocked_by = ["1.0"]
+reason = "service/node imports internal/service/scope"
+
+[[blockers]]
+node = "1.6"
+blocked_by = ["1.0"]
+reason = "service/run imports internal/service/scope"
+
+[[blockers]]
+node = "1.7"
+blocked_by = ["1.0"]
+reason = "service/ingest imports internal/service/scope"
 
 [[blockers]]
 node = "1.8"
 blocked_by = ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7"]
-reason = "MCP handler rewire calls into all 7 typed services from Phase 1; cannot rewire handlers until services exist"
+reason = "MCP handler rewire calls into all 7 typed services from Phase 1b; deletes duplicates of mcp_refs.go / mcp_nav.go file-level helpers + scope helpers in mcp_tools.go / mcp_nav.go (originals stayed alive through Phase 1)"
 
 [[blockers]]
 node = "1.9"
@@ -23,4 +65,4 @@ reason = "TUI explorer rewire calls into 6 services (search/artifact/refs/nav/no
 [[blockers]]
 node = "1.10"
 blocked_by = ["1.7", "1.8", "1.9"]
-reason = "CLI inspect/update rewire needs ingest service from 1.7; shares internal/cli package with 1.8 + 1.9 so serializes after both per §2.2"
+reason = "CLI inspect/update rewire needs ingest service from 1.7; touches inspect_runtime_sync.go (MCP↔CLI ingest-runtime bridge); shares internal/cli package with 1.8 + 1.9 so serializes after both per §2.2"
