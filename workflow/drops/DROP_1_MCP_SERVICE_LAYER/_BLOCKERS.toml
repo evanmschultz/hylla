@@ -1,0 +1,26 @@
+# _BLOCKERS.toml — workflow/drops/DROP_1_MCP_SERVICE_LAYER/
+# Immediate-children sibling blocker ledger.
+# Mirrors inline `Blocked by:` bullets in PLAN.md; PLAN.md is truth.
+# See workflow/drops/WORKFLOW.md § "_BLOCKERS.toml — Sibling Blocker Ledger".
+#
+# Phase 1 sub-drops (1.1–1.7) have no blockers — pure-additive writes to
+# brand-new internal/service/<domain>/ dirs (disjoint compile units).
+# They run fully in parallel; no entries below.
+#
+# Phase 2 sub-drops (1.8–1.10) all share the internal/cli package and
+# MUST serialize per AGENT_CASCADE_DESIGN.md §2.2 + SKETCH.md §6.7.9.
+
+[[blockers]]
+node = "1.8"
+blocked_by = ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7"]
+reason = "MCP handler rewire calls into all 7 typed services from Phase 1; cannot rewire handlers until services exist"
+
+[[blockers]]
+node = "1.9"
+blocked_by = ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.8"]
+reason = "TUI explorer rewire calls into 6 services (search/artifact/refs/nav/node/run; not ingest — explorer is read-only); shares internal/cli package with 1.8 so serializes after it per §2.2"
+
+[[blockers]]
+node = "1.10"
+blocked_by = ["1.7", "1.8", "1.9"]
+reason = "CLI inspect/update rewire needs ingest service from 1.7; shares internal/cli package with 1.8 + 1.9 so serializes after both per §2.2"
