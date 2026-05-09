@@ -188,3 +188,237 @@ Used Hylla MCP to verify CE-2 (confirmed `Dgraph.Reset` and `Dgraph.Clean` are m
 For this falsification pass, Hylla MCP was used 4 times: 2 misses (both "correct misses" — confirming evidence-of-absence) + 2 clean hits. The clean hits provided load-bearing evidence for CE-2 (the highest-severity counterexample). For non-Go artifacts (CE-4) Hylla was correctly bypassed in favor of `Read` + directory listing — `resources/llm/*.json` and `resources/prompts/blocks/*.tmpl` are not Go files.
 
 No new Hylla bugs uncovered beyond the two "evidence-of-absence ambiguity" findings already in the builder's worklog.
+
+---
+
+## Droplet 2.1 — Round 2
+
+Falsification review of the Round 2 revised deliverables:
+- `workflow/drops/DROP_2_HYLLA_SPEC/RESEARCH_HYLLA_INVENTORY.md` (revised)
+- `workflow/drops/DROP_2_HYLLA_SPEC/RESEARCH_HYLLA_INVENTORY_CLI.md` (revised)
+- `workflow/drops/DROP_2_HYLLA_SPEC/RESEARCH_HYLLA_INVENTORY_CONFIG.md` (Round 1, unchanged)
+- `workflow/drops/DROP_2_HYLLA_SPEC/BUILDER_WORKLOG_2.1.md` (Round 2 section appended)
+
+Round 2 attack scope: (A) reconstruct each Round 1 failure scenario and verify the Round 2 mitigation makes the failure unreachable rather than cosmetic; (B) hunt new failure modes introduced by Round 2 edits; (C) probe attack axes Round 1 did not run.
+
+## Verdict
+
+`pass-with-mitigations` — every Round 1 finding (4 proof + 5 falsification = 9 total) has a real, source-grounded mitigation in Round 2; no banned-phrase / successor-framing leakage was introduced; one MEDIUM Part-C completeness gap surfaced (`dgraph.Open` constructor missing from family (e)) but it is not load-bearing for §7.13 classification.
+
+Severity rollup for Round 2:
+- HIGH new: 0
+- MEDIUM new: 1 (C-1 `dgraph.Open` public constructor missing from family (e))
+- LOW new: 1 (C-2 `parser.go:11-14` line-range cite includes blank lines around imports — cosmetic)
+
+The deliverables now substantively support the SKETCH §5.1 brief and the §7.3 / §7.12 / §7.13 sentinels. The Round 1 HIGH-severity errors that propagated into §7.13 classification are gone. C-1 and C-2 should be addressed in a tiny optional revision pass but do not block SPEC synthesis.
+
+## Part A — Round 1 mitigation adversarial review
+
+Each Round 1 finding gets a "real-or-cosmetic" verdict.
+
+### A1 — Tree-sitter parser claim (Proof Finding 1.1, HIGH) → REAL FIX
+
+**Reconstruct original failure**: Round 1 said *"the parser is Go-AST-based not tree-sitter"* — implying a parser-engine swap is needed for polyglot. The §7.13 classifier could have inherited this and over-scoped the polyglot rebuild.
+
+**Verify Round 2 wording captures the rebuild's actual scope**: `internal/adapters/parser/treesitter/parser.go:1-50` confirms the parser uses `github.com/tree-sitter/go-tree-sitter` (line 12) + `github.com/tree-sitter/tree-sitter-go/bindings/go` (line 13), constructs `tree_sitter.NewParser()` (line 34), and walks `tree.RootNode()` (line 47). Round 2 INVENTORY.md line 401 now says: *"The parser is genuinely **tree-sitter today**…What it is **not** today is polyglot: only the Go grammar is registered, and the parser emits `internal/lang/go.File` DTOs (Go-specific shape) rather than language-neutral parse-result DTOs. The rebuild's polyglot axis therefore hinges on (1) registering additional tree-sitter grammars, and (2) replacing the Go-DTO output with a language-neutral DTO model — **not** an engine swap."*
+
+That is the correct framing. The two rebuild axes (grammar registration + DTO neutralization) are exactly what `parser.go SetLanguage(tree_sitter.NewLanguage(tree_sitter_go.Language()))` exposes today. A SPEC author reading this will not over-scope to "swap engines." **REAL FIX, not cosmetic.**
+
+### A2 — work_screen row (Proof Finding 1.2, MED) → REAL FIX, ALL 6 FIELDS CAPTURED
+
+**Reconstruct**: Round 1 said `work` consumed a "live process log buffer (`composite_log_buffer.go`)" + `core.ProgressUpdate`. Both fictitious.
+
+**Verify**: `internal/cli/tui/work_screen.go:13-20` defines:
+```go
+type workScreen struct {
+    title    string
+    message  string
+    spinner  spinner.Model
+    work     func() (tea.Cmd, error)
+    done     chan workDoneMsg
+    finished bool
+}
+```
+
+Round 2 INVENTORY.md line 178 row reads: *"`title`, `message`, `spinner` (`bubbles/spinner.Model`), `work func() (tea.Cmd, error)`, `done chan workDoneMsg`, `finished bool` (`work_screen.go:13-20`); spinner-driven async work display"*. **All 6 fields captured, types correct, line range exact (13-20 matches the struct body). REAL FIX.**
+
+### A3 — `mage -l` count (Falsification CE-1, HIGH) → REAL FIX, INDEPENDENTLY RE-COUNTED
+
+**Reconstruct**: Round 1 said "17 targets total, 7-target dgraph:* namespace." Reality: 19 total / 8 dgraph:*.
+
+**Live re-count**: ran `mage -l` from the working dir (output captured in this Round 2 review). Counted: 9 unnamespaced (bootstrap, build, check, checkPkg, dev, fix, inspect, install, integration) + 2 ui:* (golden, vhs) + 8 dgraph:* (clean, destroy, help, list, logs, reset, start, stop) = **19**. Source confirmation: `magefile.go` exports `func Bootstrap`, `Fix`, `Build`, `Install`, `Dev`, `Check`, `CheckPkg`, `Integration`, `Inspect` (9 unnamespaced) + `func (UI) Golden`, `(UI) VHS` (2 ui:*) + `func (Dgraph) List`, `Help`, `Clean`, `Start`, `Stop`, `Destroy`, `Reset`, `Logs` (8 dgraph:*).
+
+Round 2 INVENTORY.md line 492 prose now says: *"**19 targets total**: 9 unnamespaced top-level targets, 2 `ui:*` namespaced targets, and 8 `dgraph:*` namespaced targets."* Tables at lines 494-528 split into "Top-level targets (unnamespaced, 9)", "`ui:*` namespace (2)", "`dgraph:*` namespace (8)" — the row counts in each match. **REAL FIX, no missed targets in any namespace.** The fact that `mage checkLive` is referenced from CI but doesn't appear in `mage -l` is correctly flagged as an open quirk in line 576 (this is correct — `magefile.go` does not export a `CheckLive` symbol, confirmed via direct read).
+
+### A4 — Mage targets vs CLI subcommands cleanup (Falsification CE-2, HIGH) → REAL FIX, MAGE-SIDE PRESERVED
+
+**Reconstruct**: Round 1 listed `dgraph reset` + `dgraph clean` as CLI subcommands. They aren't.
+
+**Verify CLI side**: `internal/cli/dgraph_command.go:153 cmd.AddCommand(listCmd, startCmd, stopCmd, destroyCmd, logsCmd)` registers exactly 5 subcommands. The deliverable's INVENTORY.md Subcommand Index now lists exactly the 5 (no `reset`, no `clean`) plus a clarifying paragraph. INVENTORY_CLI.md cleanly deleted both `### hylla dgraph reset` and `### hylla dgraph clean` sections (verified via `git diff` against the Round 1 commit). **REAL FIX on CLI side.**
+
+**Verify mage side preserved**: family (g) of INVENTORY.md still lists `dgraph:reset` (line 525), `dgraph:clean` (line 527), and `dgraph:help` (line 521) as mage-only targets. The 8-row dgraph:* table is intact. INVENTORY.md line 517 explicitly calls out: *"The five lifecycle subcommands (`list`, `start`, `stop`, `destroy`, `logs`) appear in both CLI and mage surfaces; the three additional mage targets (`help`, `reset`, `clean`) have **no CLI peer** today (see family (a) Subcommand Index for the registered CLI surface)."* **The asymmetry is now explicit and routed correctly to the §7.13 classifier.**
+
+### A5 — `core.ArtifactUpdatePolicy` constants and CLI wiring (Falsification CE-3, MED) → REAL FIX, CLI SUBCOMMAND VERIFIED
+
+**Reconstruct**: Round 1 omitted `core.ArtifactUpdatePolicy` + 8 enum constants.
+
+**Verify constants spelled correctly**: `internal/core/update_policy.go:9-44` has:
+- `ArtifactUpdateMode` enum: `ArtifactUpdateModeStableRelease` ("stable_release"), `ArtifactUpdateModeFloatingBranch` ("floating_branch"), `ArtifactUpdateModePinned` ("pinned") — 3 constants.
+- `ArtifactUpdateSelectorKind` enum: `ArtifactUpdateSelectorKindRelease` ("release"), `ArtifactUpdateSelectorKindVersionTag` ("version_tag"), `ArtifactUpdateSelectorKindPrereleaseTag` ("prerelease_tag"), `ArtifactUpdateSelectorKindBranchHead` ("branch_head"), `ArtifactUpdateSelectorKindCommit` ("commit") — 5 constants.
+- `ArtifactUpdatePolicy` struct: 5 JSON fields (`Mode`, `SelectorKind`, `SelectorValue`, `TrackedBranch`, `AllowPrerelease`) + `Clone() *ArtifactUpdatePolicy` + `Validate() error` methods.
+
+Round 2 INVENTORY.md lines 353-355 enumerate every constant by full name with literal string value, struct fields, and method signatures — all match source exactly.
+
+**Verify CLI subcommand actually consumes them**: `internal/cli/commands.go:150-164` registers `setCmd` (Use: "set") and `cmd.AddCommand(showCmd, setCmd)` under the `update-policy` parent. Full Cobra path: `hylla update-policy set`. `registerUpdatePolicySetFlags` (commands.go:279-289) declares `--mode` and `--selector-kind` as `String` flags. Validation happens at runtime via `core.ArtifactUpdatePolicy.Validate()`. **The subcommand is wired exactly as the deliverable claims.** REAL FIX.
+
+### A6 — Non-Go contract artifacts (Falsification CE-4, MED) → REAL FIX, BUT MINOR COMPLETENESS QUESTION
+
+**Reconstruct**: Round 1 missed 5 non-Go artifacts.
+
+**Verify Round 2 added 5**: INVENTORY.md (h) section now contains `resources/llm/model_pricing.json`, `resources/llm/structured_models.json`, `resources/prompts/blocks/*.tmpl`, `resources/prompts/repair_summary.tmpl`, `internal/cli/config.default.toml` — each with a contract description + capability + scope-binding + quirk. Total (h) entries: 10 (5 from Round 1 + 5 new). All 5 added artifacts confirmed present on disk via `ls resources/llm/`, `ls resources/prompts/`, `ls resources/prompts/blocks/`, and `ls internal/cli/config.default.toml`. The 10 block-kind templates exhaustively match the listed names. **REAL FIX.**
+
+**Other non-Go artifacts the inventory could still miss**: directory walk of repo root surfaced `.gitignore`, `.hylla/config.example.toml`. The Round 1 falsification's CE-4 explicitly deprioritized `.hylla/config.example.toml` as a "documentation-contract surface, lower-severity drop." `.gitignore` is purely a git-side convention, not a Hylla contract artifact. Repo root has no `Makefile` (mage replaces it), no `Dockerfile`, no `LICENSE` file, no `package.json`, no `.editorconfig`. **No new MEDIUM/HIGH artifacts missed.**
+
+### A7 — Worklog Hylla-feedback arithmetic (Falsification CE-5, LOW) → REAL FIX, AS DOCUMENTED
+
+**Reconstruct**: Round 1 worklog said "5 of 8" but the right number was 6 of 9.
+
+**Verify**: BUILDER_WORKLOG_2.1.md Round 2 section line 144-146 correctly identifies the right count (3 misses against 9 attempts, 6 saved time) and applies the correction in the audit-trail-friendly way (Round 2 prose annotates the Round 1 stale stat rather than rewriting Round 1 prose in place). The `## Hylla MCP queries run` enumeration at lines 42-50 has 9 numbered entries, of which #1, #7, #9 are tagged as MISS / PARTIAL MISS — confirming the 6/9 arithmetic. **REAL FIX. Audit-trail integrity preserved.**
+
+### A8 — `[Vv]2` allow-list extension (Proof Finding 1.3, LOW) → REAL FIX, COVERAGE CHECK PASSES
+
+**Reconstruct**: Round 1 used 4 third-party version refs that trip §7.8(a)'s `[Vv]2` grep without being on §7.8(b)'s allow-list.
+
+**Verify Round 2 worklog records every match**: BUILDER_WORKLOG_2.1.md Round 2 lines 222-228 enumerates 5 candidates: `GoReleaser v2`, `golangci-lint v2`, `Dgraph v25`, `dgraph_v25.dql`, `dgraph/standalone:v25.x` and `dgraph/standalone:v25.1.0`. Re-scanning the deliverables for `[Vv]2` matches:
+- INVENTORY.md line 544: "GoReleaser v2 release-distribution config" ✓
+- INVENTORY.md line 557: "`golangci-lint` v2 schema" ✓
+- INVENTORY.md line 574: subsection heading "`resources/schema/dgraph_v25.dql`" ✓
+- INVENTORY.md line 582: "Dgraph v25 schema" ✓
+- INVENTORY.md line 603: "Dgraph v25-specific syntax" ✓
+- INVENTORY_CLI.md line 57: `dgraph/standalone:v25.x` ✓
+- CONFIG.md line 82: `https://api.together.xyz/v1` (this is `v1`, not `v2`/`v25` — does NOT trip `[Vv]2`)
+- CONFIG.md line 104: `gpt-4o-mini-2024-07-18` (date string, no `v2`)
+
+**All deliverable matches are covered by the worklog allow-list.** The worklog mentions `dgraph/standalone:v25.1.0` even though the Round 2 edit removed that literal string from the deliverable (Round 1's CLI table example was removed) — that's over-inclusive but not wrong. **REAL FIX.**
+
+### A9 — `[graphs.<key>]` field-count spot-check (Proof Finding 1.4, LOW) → REAL FIX, NO EDIT NEEDED
+
+**Reconstruct**: 5-field claim in CONFIG.md needed cross-check against `core.GraphConfig`.
+
+**Verify**: `internal/core/config.go:87-98` defines `GraphConfig` with exactly 5 fields: `Backend` (`backend`), `Addr` (`addr`), `BaseURL` (`base_url`), `AuthEnv` (`auth_env`), `GraphDir` (`graph_dir`). CONFIG.md table at lines 38-44 lists these same 5 fields with correct TOML tag mappings. **REAL VERIFICATION — count is exhaustive, no missing fields.**
+
+## Part B — New failure modes introduced by Round 2 edits
+
+### B1 — Round 1 stale "Go-AST today" claim still reachable in worklog top-down read order
+
+**Severity**: LOW (audit-trail concern, not a deliverable defect).
+
+**Where**: `BUILDER_WORKLOG_2.1.md:80` still contains the stale claim *"`internal/adapters/parser/treesitter/` package is named tree-sitter but the parser is Go-AST today."* Round 2 explicitly chose NOT to rewrite Round 1 prose (worklog line 192: *"documented the correction at the top of this Round 2 section…rather than rewriting the Round 1 prose in place — Round 1 prose is part of the audit trail and shouldn't be silently rewritten"*).
+
+**Reachability**: a top-down reader sees line 80 BEFORE the Round 2 correction at line 150. The stale claim is reachable.
+
+**Why not a CONFIRMED counterexample**: the worklog is the build-process audit trail, not a §7.13 input. Downstream SPEC synthesis consumes INVENTORY.md / INVENTORY_CLI.md / INVENTORY_CONFIG.md, not the worklog. The deliverables are clean. The audit-trail-vs-correct-current-claim tension is a defensible choice.
+
+**Recommendation**: optional polish — drop a one-line note next to the stale Round 1 line ("[Round 2 correction: this claim was wrong; see Round 2 section for the correct phrasing.]") so the audit trail keeps the historic record without misleading future readers.
+
+### B2 — `update-policy set` subcommand wiring claim verified — REFUTED as a counterexample
+
+**Verify**: Round 2 claims the subcommand is `update-policy set`. Source confirms (`commands.go:150-164`): the `set` Cobra command is registered under the `update-policy` parent via `cmd.AddCommand(showCmd, setCmd)`. The full path is exactly `hylla update-policy set`. `--mode` and `--selector-kind` flag declarations match the constant string values verbatim (commands.go:282-283). **NO COUNTEREXAMPLE; the wiring claim is correct.**
+
+### B3 — Namespace split in family (g) preserved everything from Round 1 — REFUTED
+
+**Verify via `git diff`**: Round 1's "Top-level targets" table covered 11 rows (the 9 unnamespaced + ui:golden + ui:vhs jammed in together). Round 2 split into "Top-level targets (unnamespaced, 9)" + new "`ui:*` namespace (2)" subsection. Every row in the Round 1 table is still present in Round 2 (no row dropped during the split). The dgraph:* table at lines 519-528 still has all 8 rows. **REFUTED — no content loss during the split.**
+
+### B4 — Per-family non-stub schema check on the 5 new (h) entries
+
+Each new (h) subsection must carry: a name + capability + scope-binding + at least one substantive quirk or rebuild-anchor note. Spot-check:
+
+- `resources/llm/model_pricing.json` (lines 605-609): name + size + load-by + capability `read` + scope-binding `process-scoped` + quirk re. provider-implicit schema. ✓
+- `resources/llm/structured_models.json` (lines 611-615): name + size + load-by + capability `read` + scope-binding `process-scoped` + quirk re. fail-closed at structured-model guard. ✓
+- `resources/prompts/blocks/*.tmpl` (lines 617-623): name + 10-file enumeration + load-by + capability `read` + scope-binding + quirk re. 1:1 enum-to-file coupling. ✓
+- `resources/prompts/repair_summary.tmpl` (lines 625-627): name + size + load-by + capability + scope-binding + behavioral context (repair retry). ✓ (lighter on quirks but the contract description is substantive.)
+- `internal/cli/config.default.toml` (lines 629-633): name + size + consumer + capability `mutation` (filesystem write on first run) + scope-binding + quirk re. drift vs `.hylla/config.example.toml`. ✓
+
+**No stub entries.** REFUTED.
+
+### B5 — Successor-framing scan on Round 2 edits
+
+Read every Round 2 edit (per `git diff`) for banned phrases (`v2`, `version 2`, `next-gen Hylla`, `Hylla 2`, `second iteration`, `successor`, `Mark II`, `revision 2`).
+
+Round 2 edit prose uses: "the rebuild", "the rebuild's polyglot axis", "the rebuild should make the registration explicit", "the rebuild's structured-cost axis should pin the schema explicitly", "the rebuild should pick one source of truth". **No banned own-prose phrases.** All `[Vv]2` matches are third-party version refs (covered by A8). **REFUTED.**
+
+## Part C — Untouched attack axes (Round 1 missed; Round 2 should have caught)
+
+### C-1 — `dgraph.Open` constructor missing from family (e) (MED)
+
+**Severity**: MED (factual completeness gap; load-bearing for the §7.13 classifier's "is this constructor a stable contract?" decision, but lower-priority than CE-3's missing `ArtifactUpdatePolicy` because `Open` is not user-facing).
+
+**Where**: `RESEARCH_HYLLA_INVENTORY.md` family (e), `internal/adapters/storage/dgraph` subsection (lines 376-381). Lists `dgraph.NewStorage(addr, schema string) (*Storage, error)`, `dgraph.Storage` struct, `dgraph.Client` struct, `dgraph.LoadSchemaFile(path string) (string, error)` — but **does not list `dgraph.Open(addr string) (*Client, error)`**.
+
+**Evidence**: `internal/adapters/storage/dgraph/Open` is a public package-level constructor (Hylla MCP `node_full` confirmed). It is called from outside the declaring package by:
+- `internal/cli/inspect.go Runner.runInspectEnrichment` (private method, but in a different package).
+- `internal/cli/activation_helpers.go activateSnapshot`, `copyBranchSnapshot`, `deleteRepo`, `deleteRepoBranch`.
+- `internal/cli/dgraph_health.go ensureDgraphReachable`.
+- `internal/cli/mcp_ingest.go mcpServer.runFullEnrichment`.
+- `internal/cli/post_structural.go runEmbeddingsOnlyWithSharedPostStructural`.
+- Plus test fixtures in `internal/ingest/activation`, `internal/ingest/enrichment`, `internal/ingest/structural`, `internal/adapters/ledger/dgraph`.
+
+So `dgraph.Open(addr) (*Client, error)` literally satisfies the family-(e) brief ("called from outside its declaring package"). It's the lower-level Dgraph client constructor that production code uses directly to acquire a `*Client` without going through `NewStorage`. The §7.13 classifier needs an anchor to decide: "carry forward as-is" vs "redesign keeping contract" vs "drop entirely (route everything through `NewStorage`)" — without a row, no decision can attach to it.
+
+**Why Round 1 missed it**: Round 1 falsification ran F1 (missing surface) over CLI / MCP / TUI / typed-error surfaces but not over the storage adapter's public-helper surface.
+
+**Recommendation**: add one bullet to family (e) `internal/adapters/storage/dgraph` subsection:
+
+```
+- `dgraph.Open(addr string) (*Client, error)` (`internal/adapters/storage/dgraph/client.go`) — lower-level Dgraph client constructor used directly by `internal/cli/*` (inspect, activation helpers, dgraph health, MCP ingest, post-structural) and by integration tests. Returns `*Client` (the dgo wrapper) without the `*Storage` `StoragePort` impl.
+```
+
+### C-2 — `parser.go:11-14` line-range cite includes blank lines (LOW, cosmetic)
+
+**Severity**: LOW (cosmetic precision nit).
+
+**Where**: `RESEARCH_HYLLA_INVENTORY.md:401` says imports are at `parser.go:11-14`.
+
+**Evidence**: `parser.go` line 11 is blank; line 12 is `tree_sitter "github.com/tree-sitter/go-tree-sitter"`; line 13 is `tree_sitter_go "github.com/tree-sitter/tree-sitter-go/bindings/go"`; line 14 is blank. The two relevant import lines are 12-13, not 11-14. The 11-14 range is a 4-line span where only 2 lines carry content.
+
+**Why not a CONFIRMED counterexample**: line 11 is the start of the import line break + line 14 is the end of the imports group; a line-range "11-14" is defensible as "the imports group ranges these lines." A reader following the cite lands on the right region. **Cosmetic, not load-bearing.** Recommend tightening to `parser.go:12-13` if a future polish pass touches this region.
+
+### C-3 — Internal post-structural / pipeline / embeddings completeness — REFUTED
+
+Spot-checked `internal/ingest/poststructural/`, `internal/ingest/pipeline/`, `internal/ingest/embeddings/` for missing public surface:
+
+- `internal/ingest/poststructural`: Hylla returns no public `Service` symbol; the package contains internal hooks invoked by the structural runner. The deliverable line 333-335 calls this out as "Post-structural enrichment digest hooks…" which is the right level of detail for §7.13.
+- `internal/ingest/pipeline/runner.go`: deliverable lines 326-327 cover `NewRunner`, `Runner.Run`, `Request`. No additional public symbols Hylla surfaces.
+- `internal/ingest/embeddings/Storage` is an interface but is a cross-package internal interface, not an externally consumed contract. The deliverable line 331 covers `Service.Embed` adequately.
+
+**REFUTED — no untouched material in this axis.**
+
+## Summary (Round 2)
+
+Every Round 1 finding has a real, source-grounded mitigation. The HIGH-severity factual errors (mage-target count, fictitious CLI subcommands, inverted tree-sitter claim) are gone. The MEDIUM-severity scope omissions (`ArtifactUpdatePolicy`, non-Go artifacts) are addressed with substantive non-stub content. The LOW-severity worklog accounting is corrected. The §7.8(b) allow-list extension is documented for the orchestrator's drop-end audit. No new HIGH/MED defects introduced. One MEDIUM Part-C completeness gap surfaced (`dgraph.Open`); one LOW cosmetic line-range nit.
+
+**Verdict: `pass-with-mitigations`.** Round 2 deliverables are ready for SPEC synthesis. C-1 should be addressed in a tiny follow-up edit; C-2 is optional polish.
+
+## Hylla Feedback (Round 2)
+
+For Round 2 falsification, Hylla MCP was used 4 times: 2 clean hits + 1 miss + 1 informational follow-up. Direct file reads + `mage -l` + `git diff` carried most of the verification load.
+
+### Miss 1 — `poststructural` keyword search returned zero results
+
+- **Query**: `hylla_search_keyword query="poststructural" fields=["docstring"] visibility_mode=public_only limit=10`.
+- **Missed because**: zero results. The package `internal/ingest/poststructural` exists on disk (ingested per snapshot 3) but has no public symbols, so the keyword search on docstring returned an empty array. This is a **correct miss** (evidence-of-absence-of-public-surface), same shape as Round 1's Miss 2 pattern.
+- **Worked via**: same Hylla query plus a follow-up `query="post structural enrichment digest"` which returned tangentially-related public symbols, confirming no public `Service` symbol exists. Cross-checked via the deliverable's own claim at lines 333-335.
+- **Suggestion**: same as builder + Round 1 reviewer Miss 2 — distinguishing "no matching nodes" from "matched but score below threshold" via response-shape semantics would help. An empty `results: []` is currently ambiguous.
+
+### Clean queries
+
+- `hylla_search_keyword query="internal/adapters/storage/dgraph" fields=["docstring"] visibility_mode=public_only limit=15` — surfaced `Storage.WriteStructural`, `Open`, `Client`, `LookupPackagesIntroduced`, etc. cleanly. The `Open` constructor surfaced at rank 2 — load-bearing evidence for C-1.
+- `hylla_search_keyword query="NewStorage" id_search_mode=tail_symbol fields=["docstring","content"] limit=5` — surfaced `internal/adapters/storage/dgraph/NewStorage` at rank 1 with the literal signature `func NewStorage(addr, schema string) (*Storage, error)`. Confirmed Round 2's signature claim exactly.
+- `hylla_node_full node_id=internal/adapters/storage/dgraph/NewStorage` — full caller list + content + signature + dependency relations. Provided ground truth for A5 + C-1.
+- `hylla_node_full node_id=internal/adapters/storage/dgraph/Open` — full caller list + signature `func Open(addr string) (*Client, error)`. Showed `Open` is called directly by `internal/cli/*` production code (not just `Storage.getClient`), making it a real public-API surface for family (e). Load-bearing for C-1.
+
+### Net assessment
+
+For this Round 2 falsification pass, Hylla MCP saved time on the `dgraph.Open` discovery (C-1) — a `node_full` query returned the full caller graph in one shot. The miss on `poststructural` is a correct null result. Direct `Read` was the right tool for `parser.go`, `work_screen.go`, `update_policy.go`, `dgraph_command.go`, `commands.go`, `magefile.go`, and the deliverable diff verification — those are all "I know the file path, I want to see the exact content" cases where Hylla doesn't add value over `Read`.
+
+No new Hylla bugs uncovered beyond the "evidence-of-absence ambiguity" pattern already documented across Round 1's feedback.

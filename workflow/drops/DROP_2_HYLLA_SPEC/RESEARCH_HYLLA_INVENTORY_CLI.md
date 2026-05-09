@@ -199,43 +199,41 @@ Subcommands: `artifacts`, `artifact`, `runs`, `run`. Defined in `internal/cli/hi
 
 ## `hylla dgraph *` family
 
-Defined in `internal/cli/dgraph_command.go`. The mage `dgraph:*` namespace mirrors this surface for dev/CI.
+Defined in `internal/cli/dgraph_command.go`. The CLI surface registers exactly **5** subcommands via `cmd.AddCommand(listCmd, startCmd, stopCmd, destroyCmd, logsCmd)` (`dgraph_command.go:153`): `list`, `start`, `stop`, `destroy`, `logs`. The mage `dgraph:*` namespace separately exposes `reset`, `clean`, and `help` targets — those are mage-only and have no peer subcommand on the `hylla` binary today (see family (g) of the parent file).
 
 ### `hylla dgraph list`
 
-No flags beyond globals. `read`.
+No flags beyond globals. `read`. (`dgraph_command.go:72`)
 
 ### `hylla dgraph start`
 
+(`dgraph_command.go:87`)
+
 | Flag | Default | Notes |
 |---|---|---|
-| `--name <name>` | `local` | Instance name; must match `^[a-z0-9][a-z0-9._-]*$`. |
-| `--image <ref>` | pinned (e.g. `dgraph/standalone:v25.1.0`) | Docker image. |
-| `--volume <name>` | derived | Volume name. |
-| `--grpc-port <int>` | `0` (auto) | Host port override. Confirmation prompt may apply per `[tui].confirm_auto_ports` config. |
-| `--http-port <int>` | `0` (auto) | Host port override. |
+| `--name <name>` | required | Instance name; must match `^[a-z0-9][a-z0-9._-]*$`. |
+| `--image <ref>` | `""` (handler defers to upstream pinned image) | Docker image override. |
+| `--volume <name>` | derived | Volume name override. |
+| `--grpc-port <int>` | `0` | Host port mapped to container port 9080. Required (alongside `--http-port`) when creating a new named instance other than `local`. |
+| `--http-port <int>` | `0` | Host port mapped to container port 8080. Same pairing rule as `--grpc-port`. |
 
 Capability: `mutation` (Docker container; not graph data).
 
+Quirk: parser enforces "ports must be provided together" — passing only one of `--grpc-port` / `--http-port` errors. The legacy unnamed instance `local` is the only name allowed to bypass the new-instance port-required rule.
+
 ### `hylla dgraph stop`
 
-| Flag | Default | Notes |
-|---|---|---|
-| `--name <name>` | required | Instance name. |
-
-Capability: `mutation` (preserves volume).
-
-### `hylla dgraph reset`
+(`dgraph_command.go:105`)
 
 | Flag | Default | Notes |
 |---|---|---|
 | `--name <name>` | required | Instance name. |
-| `--grpc-port <int>` | preserved if set previously | Override on recreate. |
-| `--http-port <int>` | preserved | Override on recreate. |
 
-Capability: `mutation` (wipes volume + recreates).
+Capability: `mutation` (removes container, preserves volume).
 
 ### `hylla dgraph destroy`
+
+(`dgraph_command.go:121`)
 
 | Flag | Default | Notes |
 |---|---|---|
@@ -243,17 +241,15 @@ Capability: `mutation` (wipes volume + recreates).
 
 Capability: `mutation` (removes container + volume).
 
-### `hylla dgraph clean`
-
-No required flags. Capability: `mutation` (removes default unnamed instance + volume).
-
 ### `hylla dgraph logs`
+
+(`dgraph_command.go:137`)
 
 | Flag | Default | Notes |
 |---|---|---|
 | `--name <name>` | required | Instance name. |
 
-Capability: `read` (streams docker logs; doesn't kill container).
+Capability: `read` (streams `docker logs -f`; does not kill the container).
 
 ---
 
