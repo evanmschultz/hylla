@@ -121,3 +121,173 @@ Re-ran `mage checkPkg ./internal/service/scope`: format pass, vet pass, race-tes
 - **Missed because**: default visibility filter excludes private symbols. The two helpers are private (`internal=true`, `visibility=private`), so the result set was empty.
 - **Worked via**: re-ran the same query with `visibility_mode=include_private` — both nodes returned at top of results.
 - **Suggestion**: when `node_type=block` is queried without explicit `visibility_mode`, consider either (a) defaulting to `include_private` for `node_type=block` queries (private blocks are the bulk of any Go module's surface area), or (b) returning a hint in the empty-result envelope: "0 results — try `visibility_mode=include_private`." Today the empty envelope gives no signal that a filter is hiding hits.
+
+## Droplet 1.0.2 — Round 1
+
+**Verdict:** pass
+**Reviewed:** `internal/service/scope/{parse.go,parse_test.go}` (post-builder-round-1) cross-referenced byte-for-byte against legacy sources at `internal/cli/mcp_queries.go:80-95` (`parseArtifactRef`), `internal/cli/mcp_tools.go:1804-1811` (`parseOptionalRepoRef`), and `internal/cli/mcp_tools.go:1762-1777` (`parseScopedRepoRef`); Hylla snapshot 3 (commit `497048e`) confirmed the three legacy nodes still exist post-extraction.
+
+## Counterexamples + attacks
+
+### A1 — Behavior divergence vs source (`ParseArtifactRef` vs `parseArtifactRef`) — REFUTED
+
+Side-by-side compare — `mcp_queries.go:81-95` vs `parse.go:19-33` body:
+
+```
+value = strings.TrimSpace(value)
+if value == "" {
+    return core.ArtifactRef{}, fmt.Errorf("artifact_ref is empty")
+}
+parts := strings.SplitN(value, "@", 2)
+ref := core.ArtifactRef{ArtifactID: strings.TrimSpace(parts[0])}
+if ref.ArtifactID == "" {
+    return core.ArtifactRef{}, fmt.Errorf("artifact_ref artifact_id is empty")
+}
+if len(parts) == 2 {
+    ref.Branch = strings.TrimSpace(parts[1])
+}
+return ref, nil
+```
+
+Identical token-for-token. Same trim, same `SplitN(..., 2)`, same independent trim of both halves, same error strings (no `%w`, no sentinel; flat string per source — both source and new code), same `core.ArtifactRef{}` zero on error path, no panic potential added (no slice index past `parts[0]`/`parts[1]` since `SplitN` with `2` always returns ≥1 element, and `parts[1]` is gated on `len(parts) == 2`). No counterexample lands.
+
+### A2 — Behavior divergence vs source (`ParseOptionalRepoRef` vs `parseOptionalRepoRef`) — REFUTED
+
+`mcp_tools.go:1805-1811` vs `parse.go:42-48` body:
+
+```
+value = strings.TrimSpace(value)
+if value == "" {
+    return core.ArtifactRef{}, nil
+}
+return parseArtifactRef(value)        // source
+return ParseArtifactRef(value)        // new
+```
+
+Identical except for the (necessary) capitalization swap on the delegate. Both trim, both short-circuit empty/whitespace-only to zero-ref + nil, both delegate to the artifact parser when non-empty. Note: source double-trims (the delegate also trims), but so does the new code — no observable difference. No counterexample.
+
+### A3 — Behavior divergence vs source (`ParseScopedRepoRef` vs `parseScopedRepoRef`) — REFUTED
+
+`mcp_tools.go:1763-1777` vs `parse.go:59-73`:
+
+```
+repoRef, err := parseOptionalRepoRef(repoRefValue)   // source
+repoRef, err := ParseOptionalRepoRef(repoRefValue)   // new
+if err != nil { return core.ArtifactRef{}, err }
+branch := strings.TrimSpace(branchValue)
+if branch == "" { return repoRef, nil }
+if repoRef.ArtifactID == "" {
+    return core.ArtifactRef{}, fmt.Errorf("branch requires artifact_ref")
+}
+repoRef.Branch = branch
+return repoRef, nil
+```
+
+Token-for-token identical. Override semantics: when both `repoRefValue` carries an `@branchA` AND `branchValue=branchB` is non-empty, line `repoRef.Branch = branch` replaces `branchA` with `branchB` — verified by both source and new code. Test `"repo with embedded branch plus override replaces embedded branch"` (parse_test.go:253-257) asserts `Branch: "main"` for input `("github.com/evanmschultz/hylla@feature", "main")`. No counterexample.
+
+### A4 — Edge-case omissions that could mask a real bug — REFUTED
+
+Walked the omitted matrix; every case reduces to an arm already tested:
+
+- `"foo@bar@baz"` (multi-`@`): covered by parse_test.go:81-85 — `SplitN(..., 2)` only consumes the first `@`, second `@` is part of `Branch`. Asserts `Branch: "feature@beta"`.
+- `"foo@"` (trailing `@`): covered by parse_test.go:64-68 — `parts = ["foo", ""]`, `len == 2`, `Branch = TrimSpace("") = ""`. Asserts empty branch.
+- `"@"` (just `@`): not tested directly. Path: `parts = ["", ""]`, `ArtifactID = "" → "artifact_ref artifact_id is empty"`. Same path as `"@main"` / `"   @main"` (lines 70-79). Behavior locked by existing arm coverage; even if `"@"` were added it would assert the same error.
+- `"@@"`: same path as `"@"` — `parts = ["", "@"]`, errors before `Branch` is read.
+- `"foo @ bar"`: trims to `parts = ["foo", "bar"]` after independent halves trim. Behavior identical between source and new (both call `TrimSpace` on each half). Untested but locked by arm equivalence.
+- `branchValue` containing `@` (e.g., `"feat@v1"`): branch is opaque post-trim — source and new both assign `repoRef.Branch = branch` verbatim. Untested but trivial — divergence impossible without a code change.
+- `repoRefValue="bare"` + `branchValue="   \t  "`: branch trims to `""`, returns repoRef as-is. Untested matrix cell, but covered transitively by the `branch == ""` arm exercised in tests 203-213.
+- Unicode in `ArtifactID`: `TrimSpace` uses `unicode.IsSpace`; `SplitN` is byte-oriented on `@` (ASCII 0x40). Source and new code both inherit stdlib semantics — no divergence possible.
+
+No omitted case constructs a counterexample where source and new diverge.
+
+### A5 — Error wrapping per CLAUDE.md § Errors — REFUTED
+
+CLAUDE.md says wrap with `%w` "when callers need to inspect." Source uses three error sites:
+
+1. `fmt.Errorf("artifact_ref is empty")` — top-of-stack, no inner error to wrap.
+2. `fmt.Errorf("artifact_ref artifact_id is empty")` — top-of-stack, no inner error.
+3. `fmt.Errorf("branch requires artifact_ref")` — top-of-stack, no inner error.
+
+`ParseScopedRepoRef` correctly bubbles the upstream error from `ParseOptionalRepoRef` via plain `return core.ArtifactRef{}, err` (line 62) — no flattening, no string-loss, the original `*errors.errorString` from `ParseArtifactRef` reaches the caller intact. Tests at parse_test.go:259-271 assert the upstream substring `"artifact_ref artifact_id is empty"` survives. New code preserves error identity exactly — `errors.Is` / `errors.As` semantics unchanged from source. No wrap-rule violation.
+
+### A6 — Error-string preservation (caller string-match attack) — REFUTED
+
+Per parent's pure-additive invariant (PLAN.md § N.7), legacy `internal/cli` callers still call the lowercase `parseArtifactRef` / `parseOptionalRepoRef` / `parseScopedRepoRef` — they don't see the new `Parse*` exports yet (sub-drops 1.1-1.7 wire those, 1.8 deletes the duplicates). So a caller string-matching `"branch requires artifact_ref"` keeps hitting source originals. Even when wired later, the new code emits identical strings byte-for-byte:
+
+- `"artifact_ref is empty"` — match
+- `"artifact_ref artifact_id is empty"` — match
+- `"branch requires artifact_ref"` — match
+
+No string drift introduced. No counterexample.
+
+### A7 — Branch override semantics — REFUTED
+
+Builder's claim: `repoRefValue="…@feature", branchValue="main"` → `Branch: "main"` (override wins).
+
+Walking new code (parse.go:59-73) for `("github.com/evanmschultz/hylla@feature", "main")`:
+1. `ParseOptionalRepoRef("github.com/evanmschultz/hylla@feature")` → trims, non-empty, delegates to `ParseArtifactRef`.
+2. `ParseArtifactRef` → trims, non-empty, `SplitN` yields `["github.com/evanmschultz/hylla", "feature"]`, `ArtifactID = "github.com/evanmschultz/hylla"`, `len(parts) == 2 → Branch = "feature"`. Returns `{ArtifactID: "github.com/evanmschultz/hylla", Branch: "feature"}, nil`.
+3. Back in `ParseScopedRepoRef`: `branch = TrimSpace("main") = "main"`, non-empty. `repoRef.ArtifactID != ""`. `repoRef.Branch = "main"`. Returns `{ArtifactID: "github.com/evanmschultz/hylla", Branch: "main"}, nil`.
+
+Test parse_test.go:253-257 asserts exactly this. Override correct.
+
+Adversarial cases:
+- `branchValue` whitespace-only + repo with embedded branch (`"repo@feature", "   "`): source and new both trim branch to `""`, return `{ID: "repo", Branch: "feature"}` — embedded branch preserved. Not tested but follows from the `branch == ""` short-circuit at line 65-67.
+- `branchValue` non-empty + repo whitespace-only (`"   ", "main"`): `ParseOptionalRepoRef("   ")` returns zero-ref + nil; branch trimmed to `"main"`, non-empty; `repoRef.ArtifactID == ""` → `"branch requires artifact_ref"`. Test parse_test.go:222-227 (`whitespace repo and non-empty branch errors`) covers this.
+
+No override bug.
+
+### A8 — Coverage 100% with weak assertions — REFUTED
+
+Walked every test case's `want` value against the legacy code path:
+
+- `TestParseArtifactRef_Variants_ReturnsExpected` (10 cases): each `want` matches what source `parseArtifactRef` would produce. Error cases assert (a) `err != nil`, (b) `err.Error()` contains the substring (via `strings.Contains`), AND (c) `got == core.ArtifactRef{}` zero-ref invariant — all three checks present at parse_test.go:93-103. No "test passes whatever value is returned."
+- `TestParseOptionalRepoRef_Variants_ReturnsExpected` (5 cases): same triple-check pattern at parse_test.go:163-173.
+- `TestParseScopedRepoRef_Variants_ReturnsExpected` (11 cases): same triple-check pattern at parse_test.go:279-289.
+
+Each table case is a typed literal, no fuzz-injection that could pass-on-wrong-value. The substring check uses `strings.Contains` rather than `==` — adversarial: a future drift that adds prefix/suffix would still pass. But for AC-equivalence verification this is appropriate (the AC says "semantics identical"; substring locks the message identity without anchoring to the full string). For source-byte-equivalence today both `Contains` and `==` produce identical results.
+
+Assertion strength is sufficient for the AC. No counterexample.
+
+### A9 — Test naming + parallel discipline (CLAUDE.md § Tests) — REFUTED
+
+Test names: `TestParseArtifactRef_Variants_ReturnsExpected`, `TestParseOptionalRepoRef_Variants_ReturnsExpected`, `TestParseScopedRepoRef_Variants_ReturnsExpected` — all follow `TestFunc_State_Expected` (per CLAUDE.md § Tests). "Variants" is the state ("input matrix"); "ReturnsExpected" is the expected outcome.
+
+Outer `t.Parallel()` at lines 23, 121, 192. Inner subtest `t.Parallel()` at lines 90, 160, 276. Table-driven per the convention. All cases independent (no shared mutable state, no fixture reuse). Discipline correct.
+
+### A10 — Imports + hexagonal architecture — REFUTED
+
+`parse.go` imports (lines 3-8): `fmt`, `strings`, `github.com/evanmschultz/hylla/internal/core`. Matches PLAN.md § Droplet 1.0.2 acceptance line 55 ("declares package `scope` and imports `github.com/evanmschultz/hylla/internal/core` for `core.ArtifactRef`"). No `internal/cli` import, no third-party deps. `parse_test.go` imports `strings`, `testing`, `core` (lines 10-15) — `strings` for `strings.Contains`, `testing` for the test machinery, `core` for the `ArtifactRef` literal. No `errors` package needed (substring-match suffices for these flat-string errors, which is intentional given source uses no sentinels).
+
+Hexagonal boundary: `internal/service/scope` imports `internal/core` only — no inversion violation. `internal/core/ArtifactRef` is the cross-cutting domain type per parent PLAN.md.
+
+### A11 — Hylla cross-check vs Drop-1.0.1's lessons — REFUTED
+
+Per round-1 of droplet 1.0.1 (BUILDER_QA_FALSIFICATION.md A10), Hylla returns private nodes only with `visibility_mode=include_private`. I queried each `parse*` function via `hylla_search_keyword` with `visibility_mode=include_private`; all three legacy nodes returned cleanly (`internal/cli/parseArtifactRef` at `internal/cli/mcp_queries.go`, `internal/cli/parseOptionalRepoRef` and `internal/cli/parseScopedRepoRef` at `internal/cli/mcp_tools.go`). The `hylla_node_full` raw responses exceeded the 25k-char tool output cap (each ~120k chars) — fell back to direct `Read` of source files at the docstring-cited line ranges. Source line numbers verified: 81-95 for `parseArtifactRef`, 1805-1811 for `parseOptionalRepoRef`, 1763-1777 for `parseScopedRepoRef` — all match the parse_test.go docstring citations (line 21, 119, 190). No drift.
+
+Pure-additive invariant intact: legacy `internal/cli/parse*` symbols still exist in Hylla snapshot 3 (no premature deletion), confirming N.7's "duplicate originals stay until Phase 2 sub-drop 1.8."
+
+### A12 — Side-effect / mutation attack — REFUTED
+
+All three functions take `value string` (or `repoRefValue string, branchValue string`) by value. Strings in Go are immutable. `strings.TrimSpace` and `strings.SplitN` return new strings; neither mutates the input. No package-level state, no `init()` side effects, no goroutine spawn, no global writes. `core.ArtifactRef{}` is constructed fresh per call. No side effects. No counterexample.
+
+### A13 — Sentinel-error preservation — REFUTED
+
+Searched source for sentinel declarations (`var Err… = errors.New(...)`) in `internal/cli/mcp_queries.go` and `internal/cli/mcp_tools.go` near the parse functions. None declared for these three errors — source uses inline `fmt.Errorf("...")` everywhere. New code mirrors this exactly (no new sentinels, no removed sentinels). Callers depending on `errors.Is(err, ErrFoo)` aren't possible because no sentinel exists. Substring match is the only available inspection mode in both source and new code — preserved identically. No counterexample.
+
+### A14 — Per-droplet gate independent reproduction — REFUTED
+
+Re-ran `mage checkPkg ./internal/service/scope` from the primary worktree (snapshot 3 + post-builder droplet-1.0.1 + post-builder droplet-1.0.2 working tree): format pass, vet pass, race tests pass (54/54), coverage 100.0%. Builder's verdict reproduces.
+
+Note: repo-wide `mage check` produces 2 govet warnings in `internal/cli/tui/chat.go` (`reflect.Ptr` should be inlined) — pre-existing, unrelated to droplet 1.0.2's `internal/service/scope/` scope. Out of scope for this droplet's QA; not a counterexample.
+
+## Independent verification
+
+`mage checkPkg ./internal/service/scope` confirms 54 tests pass with 100.0% coverage on the post-1.0.2 worktree. Source byte-for-byte equivalence verified against `internal/cli/mcp_queries.go:80-95` and `internal/cli/mcp_tools.go:1762-1777` + `1804-1811`.
+
+## Hylla Feedback
+
+- **Query**: `hylla_node_full` with `node_id="github.com/evanmschultz/hylla/internal/cli/parseArtifactRef"`, `detail_mode="raw"` (and the same for `parseOptionalRepoRef` + `parseScopedRepoRef`).
+- **Missed because**: each call returned a 120k+-char payload that exceeded the MCP tool's 25k-char output cap; the tool wrote the full response to a temp file but couldn't inline-summarize for the agent. For a tiny ~15-line function body this is dramatic over-fetch — `node_full` apparently includes every reverse-edge / call-site / package-context block at `detail_mode=raw`, which scales with repo-wide caller count, not with the target node's own size.
+- **Worked via**: direct `Read` of `internal/cli/mcp_queries.go` (offset=75, limit=25) and `internal/cli/mcp_tools.go` (offset=1755, limit=75) using the `file_path` + line-number hints already present in the `hylla_search_keyword` results plus the parse_test.go docstring citations.
+- **Suggestion**: (a) add a `body_only` or `signature_plus_body` detail mode that returns just the function's source content + docstring + imports, omitting reverse-edges and caller blocks. For QA byte-equivalence work this is the dominant use case and the current `raw` mode is unusable for any function with more than a handful of callers. (b) When `detail_mode=normal` and the response exceeds the cap, prefer truncating the reverse-edges section (least-load-bearing for byte-equivalence comparisons) rather than the function body.
