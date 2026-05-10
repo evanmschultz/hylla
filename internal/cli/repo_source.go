@@ -587,7 +587,8 @@ func isTransientGitCloneFailure(output string, err error) bool {
 	if message == "" {
 		return false
 	}
-	if hasAnySubstring(message,
+	if hasAnySubstring(
+		message,
 		"authentication failed",
 		"repository not found",
 		"permission denied",
@@ -599,7 +600,8 @@ func isTransientGitCloneFailure(output string, err error) bool {
 	) {
 		return false
 	}
-	return hasAnySubstring(message,
+	return hasAnySubstring(
+		message,
 		"could not resolve host",
 		"temporary failure in name resolution",
 		"requested url returned error: 500",

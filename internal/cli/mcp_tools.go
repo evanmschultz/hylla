@@ -21,29 +21,34 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 	if s == nil || server == nil {
 		return
 	}
-	server.AddTool(mcp.NewTool("hylla.graph.list",
+	server.AddTool(mcp.NewTool(
+		"hylla.graph.list",
 		mcp.WithDescription("List configured graphs and defaults."),
 	), s.handleGraphList)
 
-	server.AddTool(mcp.NewTool("hylla.config.refresh",
+	server.AddTool(mcp.NewTool(
+		"hylla.config.refresh",
 		mcp.WithDescription("Reload config and refresh graph registry."),
 		mcp.WithString("config_path", mcp.Description("Optional config path override")),
 	), s.handleConfigRefresh)
 
-	server.AddTool(mcp.NewTool("hylla.dql.query",
+	server.AddTool(mcp.NewTool(
+		"hylla.dql.query",
 		mcp.WithDescription("Run ad-hoc DQL queries (guardrailed; no mutations)."),
 		mcp.WithString("query", mcp.Required(), mcp.Description("DQL query")),
 		mcp.WithString("artifact_ref", mcp.Description("Artifact ref for enrichment checks (artifact_id or artifact_id@branch)")),
 		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
-		mcp.WithObject("vars",
+		mcp.WithObject(
+			"vars",
 			// Keep schema broad here for cross-client compatibility; handler binding
 			// still enforces map[string]string for execution.
 			mcp.Description("DQL variables map"),
 		),
 	), s.handleDQLQuery)
 
-	server.AddTool(mcp.NewTool("hylla.artifact.overview",
+	server.AddTool(mcp.NewTool(
+		"hylla.artifact.overview",
 		mcp.WithDescription("Summarize artifact metadata with example nodes."),
 		mcp.WithString("artifact_ref", mcp.Required(), mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
 		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
@@ -53,20 +58,23 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithNumber("snapshot", mcp.Description("Optional ingest snapshot override for historical browsing")),
 	), s.handleRepoOverview)
 
-	server.AddTool(mcp.NewTool("hylla.artifact.metadata",
+	server.AddTool(mcp.NewTool(
+		"hylla.artifact.metadata",
 		mcp.WithDescription("Return normalized artifact metadata and decoded cost rollups for one artifact branch."),
 		mcp.WithString("artifact_ref", mcp.Required(), mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
 		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleRepoMetadata)
 
-	server.AddTool(mcp.NewTool("hylla.artifact.list",
+	server.AddTool(mcp.NewTool(
+		"hylla.artifact.list",
 		mcp.WithDescription("List artifact refs available in the selected graph."),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 		mcp.WithNumber("limit", mcp.Description("Max repos to return")),
 	), s.handleRepoList)
 
-	server.AddTool(mcp.NewTool("hylla.run.list",
+	server.AddTool(mcp.NewTool(
+		"hylla.run.list",
 		mcp.WithDescription("List historical LLM runs assembled from the durable llm.Call ledger."),
 		mcp.WithString("artifact_ref", mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
 		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
@@ -74,7 +82,8 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithNumber("limit", mcp.Description("Max historical runs to return")),
 	), s.handleRunList)
 
-	server.AddTool(mcp.NewTool("hylla.run.get",
+	server.AddTool(mcp.NewTool(
+		"hylla.run.get",
 		mcp.WithDescription("Return one historical LLM run plus its durable per-call records."),
 		mcp.WithString("run_id", mcp.Required(), mcp.Description("Historical run ID")),
 		mcp.WithString("artifact_ref", mcp.Description("Optional artifact ref (artifact_id or artifact_id@branch)")),
@@ -82,9 +91,11 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleRunGet)
 
-	server.AddTool(mcp.NewTool("hylla.search",
+	server.AddTool(mcp.NewTool(
+		"hylla.search",
 		mcp.WithDescription("Hybrid search across keyword and vector signals (deduped with metadata)."),
-		mcp.WithArray("search_types",
+		mcp.WithArray(
+			"search_types",
 			mcp.Description("Search modes to run"),
 			mcp.WithStringEnumItems([]string{"keyword", "vector"}),
 		),
@@ -93,7 +104,8 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("test_mode", mcp.Description("hide_tests|include_tests"), mcp.Enum(searchTestModeHideTests, searchTestModeIncludeTests)),
 		mcp.WithString("internal_mode", mcp.Description("include_internal|only_internal|exclude_internal"), mcp.Enum(searchInternalModeIncludeInternal, searchInternalModeOnlyInternal, searchInternalModeExcludeInternal)),
 		mcp.WithString("id_search_mode", mcp.Description("tail_symbol|exact_full_id"), mcp.Enum(searchIDSearchModeTailSymbol, searchIDSearchModeExactFullID)),
-		mcp.WithArray("fields",
+		mcp.WithArray(
+			"fields",
 			mcp.Description("Fields to search"),
 			mcp.WithStringEnumItems([]string{"summary", "docstring", "content"}),
 		),
@@ -109,14 +121,16 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleSearch)
 
-	server.AddTool(mcp.NewTool("hylla.search.keyword",
+	server.AddTool(mcp.NewTool(
+		"hylla.search.keyword",
 		mcp.WithDescription("Keyword search across summaries/docstrings/content."),
 		mcp.WithString("query", mcp.Required(), mcp.Description("Search terms")),
 		mcp.WithString("visibility_mode", mcp.Description("public_only|include_private"), mcp.Enum(searchVisibilityModePublicOnly, searchVisibilityModeIncludePrivate)),
 		mcp.WithString("test_mode", mcp.Description("hide_tests|include_tests"), mcp.Enum(searchTestModeHideTests, searchTestModeIncludeTests)),
 		mcp.WithString("internal_mode", mcp.Description("include_internal|only_internal|exclude_internal"), mcp.Enum(searchInternalModeIncludeInternal, searchInternalModeOnlyInternal, searchInternalModeExcludeInternal)),
 		mcp.WithString("id_search_mode", mcp.Description("tail_symbol|exact_full_id"), mcp.Enum(searchIDSearchModeTailSymbol, searchIDSearchModeExactFullID)),
-		mcp.WithArray("fields",
+		mcp.WithArray(
+			"fields",
 			mcp.Description("Fields to search"),
 			mcp.WithStringEnumItems([]string{"summary", "docstring", "content"}),
 		),
@@ -128,7 +142,8 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleKeywordSearch)
 
-	server.AddTool(mcp.NewTool("hylla.search.vector",
+	server.AddTool(mcp.NewTool(
+		"hylla.search.vector",
 		mcp.WithDescription("Vector similarity search over embeddings."),
 		mcp.WithString("field", mcp.Required(), mcp.Description("Embedding field"), mcp.Enum("summary", "content", "docstring")),
 		mcp.WithArray("vector", mcp.Description("Embedding vector"), mcp.WithNumberItems()),
@@ -145,7 +160,8 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleVectorSearch)
 
-	server.AddTool(mcp.NewTool("hylla.refs.find",
+	server.AddTool(mcp.NewTool(
+		"hylla.refs.find",
 		mcp.WithDescription("Find inbound/outbound references for a node."),
 		mcp.WithString("artifact_ref", mcp.Required(), mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
 		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
@@ -158,7 +174,8 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleFindReferences)
 
-	server.AddTool(mcp.NewTool("hylla.graph.nav",
+	server.AddTool(mcp.NewTool(
+		"hylla.graph.nav",
 		mcp.WithDescription("Traverse graph edges with recursion."),
 		mcp.WithString("artifact_ref", mcp.Required(), mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
 		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
@@ -172,7 +189,8 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleGraphNav)
 
-	server.AddTool(mcp.NewTool("hylla.node.full",
+	server.AddTool(mcp.NewTool(
+		"hylla.node.full",
 		mcp.WithDescription("Expand a node with all predicates and reverse edges."),
 		mcp.WithString("artifact_ref", mcp.Required(), mcp.Description("Artifact ref (artifact_id or artifact_id@branch)")),
 		mcp.WithString("branch", mcp.Description("Optional branch override for artifact_ref scope")),
@@ -184,7 +202,8 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithNumber("snapshot", mcp.Description("Optional ingest snapshot override for historical browsing")),
 	), s.handleNodeFull)
 
-	server.AddTool(mcp.NewTool("hylla.ingest",
+	server.AddTool(mcp.NewTool(
+		"hylla.ingest",
 		mcp.WithDescription("Ingest a source snapshot into one artifact graph (structural or enrichment modes)."),
 		mcp.WithString("source_dir", mcp.Description("Local source path to ingest")),
 		mcp.WithString("source_url", mcp.Description("GitHub source URL to ingest (https://github.com/org/repo.git)")),
@@ -199,13 +218,15 @@ func (s *mcpServer) registerTools(server *mcpserver.MCPServer) {
 		mcp.WithString("run_id", mcp.Description("Override ingest run ID")),
 		mcp.WithBoolean("stream", mcp.Description("Stream progress in the tool response (blocks until completion).")),
 		mcp.WithBoolean("interactive", mcp.Description("Return a multi-step prompt when version is unspecified.")),
-		mcp.WithString("enrichment_mode", mcp.Description("structural_only|embeddings_only|full_enrichment"),
+		mcp.WithString(
+			"enrichment_mode", mcp.Description("structural_only|embeddings_only|full_enrichment"),
 			mcp.Enum(core.EnrichmentModeStructuralOnly, core.EnrichmentModeEmbeddingsOnly, core.EnrichmentModeFull),
 		),
 		mcp.WithString("graph_ref", mcp.Description("Graph registry key")),
 	), s.handleIngest)
 
-	server.AddTool(mcp.NewTool("hylla.task.get",
+	server.AddTool(mcp.NewTool(
+		"hylla.task.get",
 		mcp.WithDescription("Get task status for a task ID."),
 		mcp.WithString("task_id", mcp.Required(), mcp.Description("Task ID")),
 	), s.handleTaskGet)

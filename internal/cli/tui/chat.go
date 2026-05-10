@@ -3589,14 +3589,16 @@ func (c *chatScreen) newExplorerActionsModal(session *chatSession) *modal {
 	}
 	if item, ok := explorer.selectedArtifact(); ok {
 		label := defaultExplorerValue(explorerHumanArtifactLabel(item.ArtifactRef, item.Branch), "<artifact>")
-		options = append(options,
+		options = append(
+			options,
 			modalOption{Label: fmt.Sprintf("Open artifact overview: %s", label), Value: "explorer-action:artifact:overview"},
 			modalOption{Label: fmt.Sprintf("Pin artifact scope: %s", label), Value: "explorer-action:artifact:pin"},
 		)
 	}
 	if item, ok := explorer.selectedNode(); ok {
 		label := defaultExplorerValue(item.Title(), defaultExplorerValue(item.id, "<node>"))
-		options = append(options,
+		options = append(
+			options,
 			modalOption{Label: fmt.Sprintf("Open node detail: %s", label), Value: "explorer-action:node:full"},
 			modalOption{Label: fmt.Sprintf("Find references: %s", label), Value: "explorer-action:node:refs"},
 			modalOption{Label: fmt.Sprintf("Refs direction: %s", defaultExplorerValue(explorer.refsDirection, "inbound")), Value: "explorer-action:toggle:refs-direction"},

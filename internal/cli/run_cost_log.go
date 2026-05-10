@@ -7,7 +7,8 @@ func appendRunCostLogFields(fields []any, totals *core.RunCostTotals) []any {
 	if totals == nil {
 		return fields
 	}
-	return append(fields,
+	return append(
+		fields,
 		"summary_calls", totals.SummaryCalls,
 		"embedding_calls", totals.EmbeddingCalls,
 		"summary_failures", totals.SummaryFailures,

@@ -423,14 +423,16 @@ func (u *updateScreen) pickerView() string {
 		"",
 	}
 	if u.loading {
-		lines = append(lines,
+		lines = append(
+			lines,
 			bulletStyle().Render("Loading grouped update plans..."),
 			hintStyle().Render("The screen will populate as soon as planning finishes."),
 			"",
 		)
 		return screenFrameStyle().Render(strings.TrimRight(strings.Join(lines, "\n"), "\n"))
 	}
-	lines = append(lines,
+	lines = append(
+		lines,
 		bulletStyle().Render("Space toggles rows. Enter advances to a final confirmation step."),
 		bulletStyle().Render("Press ctrl+a to toggle all actionable targets before confirming the batch update."),
 		bulletStyle().Render("Press p to adopt or edit policy when the highlighted target has one clear lineage to change."),
@@ -465,7 +467,8 @@ func (u *updateScreen) confirmView() string {
 		}
 		lines = append(lines, "")
 	}
-	lines = append(lines,
+	lines = append(
+		lines,
 		introStyle().Render("Action:"),
 		u.confirmActionLine(updateConfirmBack, "Go back"),
 		u.confirmActionLine(updateConfirmRun, "Apply actionable lineage updates"),

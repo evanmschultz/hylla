@@ -1558,7 +1558,8 @@ func (s *Storage) lookupConsumerPackagesForProviderSnapshot(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	query := fmt.Sprintf(`{
+	query := fmt.Sprintf(
+		`{
 		blocks(func: type(code.Block)) @filter(eq(deps_third_party, %q)) {
 			consumers: ~code.contains @filter(%s) {
 				uid

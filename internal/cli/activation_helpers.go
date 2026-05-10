@@ -431,7 +431,8 @@ func auditDeleteScope(ctx context.Context, storage ports.StoragePort, repoID str
 	} else {
 		unexpectedRepoRefValue = report.scopeLabel
 	}
-	query := fmt.Sprintf(`{
+	query := fmt.Sprintf(
+		`{
   repo_index(func: eq(artifact_id, %q)) @filter(type(artifact.Index)) {
     count(uid)
   }
@@ -504,7 +505,8 @@ func auditDeleteScope(ctx context.Context, storage ports.StoragePort, repoID str
 	} else if indexOK {
 		report.checks = append(report.checks, repoDeleteAuditCheck{label: "artifact.Index branch entry", count: repoIndexBranchCount(index, branch)})
 	}
-	report.checks = append(report.checks,
+	report.checks = append(
+		report.checks,
 		repoDeleteAuditCheck{label: "artifact.Metadata", count: firstAuditCount(result.ArtifactMetadata)},
 		repoDeleteAuditCheck{label: "code.Project", count: firstAuditCount(result.CodeProjects)},
 		repoDeleteAuditCheck{label: "code.Package", count: firstAuditCount(result.CodePackages)},

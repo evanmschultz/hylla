@@ -539,7 +539,8 @@ func (r *repoDeleteScreen) confirmView() string {
 		"",
 	}
 	if r.selectedMode == repoDeleteScopeBranch {
-		lines = append(lines,
+		lines = append(
+			lines,
 			introStyle().Render("This will permanently remove one branch lineage for this artifact."),
 			bulletStyle().Render("Other branches and artifact index data will remain when possible."),
 			bulletStyle().Render("Selected branch lineage: "+repoDeleteBranchDisplay(r.selectedBranch.Name)),
@@ -551,7 +552,8 @@ func (r *repoDeleteScreen) confirmView() string {
 			lines = append(lines, bulletStyle().Render("Last processed commit: "+commit))
 		}
 	} else {
-		lines = append(lines,
+		lines = append(
+			lines,
 			introStyle().Render("This will permanently remove all ingested data for every branch lineage of this artifact."),
 			bulletStyle().Render("Deleted data includes code.Project, code.Package, code.Block, artifact.Metadata, ingest.Task, and the artifact.Index entry."),
 		)
@@ -564,7 +566,8 @@ func (r *repoDeleteScreen) confirmView() string {
 		lines = append(lines, "", introStyle().Render("Branch lineages to remove:"))
 		lines = append(lines, r.confirmBranchLines(r.preview.Branches)...)
 	}
-	lines = append(lines,
+	lines = append(
+		lines,
 		"",
 		introStyle().Render("Action:"),
 		r.confirmActionLine(repoDeleteConfirmCancel, "Keep data and go back"),

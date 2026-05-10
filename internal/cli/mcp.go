@@ -186,7 +186,8 @@ func (s *mcpServer) streamableHTTPServer(options mcpOptions) (*mcpserver.Streama
 
 	// Wire a custom HTTP server so we can log incoming MCP requests.
 	customServer := &http.Server{}
-	httpServer := mcpserver.NewStreamableHTTPServer(mcpSrv,
+	httpServer := mcpserver.NewStreamableHTTPServer(
+		mcpSrv,
 		mcpserver.WithEndpointPath(endpoint),
 		// Prefer stateless Streamable HTTP session handling for local multi-client access.
 		mcpserver.WithStateLess(true),
