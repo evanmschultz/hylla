@@ -34,7 +34,7 @@ See parent DROP_1's PLAN.md "Sub-drop 1.0" row for full per-symbol enumeration w
 
 ### Droplet 1.0.1 — field.go (JSON field accessors + package doc)
 
-- **State:** todo
+- **State:** done
 - **Paths:** `internal/service/scope/field.go`, `internal/service/scope/field_test.go`
 - **Packages:** `internal/service/scope`
 - **Acceptance:**
