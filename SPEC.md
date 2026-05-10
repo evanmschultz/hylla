@@ -22,6 +22,7 @@ Hylla is a **flexible primitives provider for graph-driven development across mu
 - **§1.1.6 Consumer-defined gating.** Each consumer (user / project / app) chooses what its agents can access — project / repo / version / snapshot / branch / package / sub-tree / specific node IDs / tool subset / capability tier. Hylla supports the gates; consumers choose them. *Falsifiable: a rebuild gating decision baked into Hylla code that overrides what a consumer's tuple expresses.*
 - **§1.1.7 Token efficiency by construction.** The MCP must be (a) low-token to use, (b) clear / easy, (c) cover all necessary functionality without bloat, (d) dynamically generated per consumer config so agents are gate-kept by construction. Bound parameters strip from advertised schemas (DROP_1 §8.5 LOCKED schema-rewriting). Disallowed tools never appear in `tools/list`. *Falsifiable: a rebuild MCP that advertises tools the agent cannot use, or accepts parameters the server already knows.*
 - **§1.1.8 `0.x.y` forever semver.** The rebuild stays pre-1.0 indefinitely per `hylla-architecture.md §6.3`. Versioning never crosses the 1.0 boundary. *Falsifiable: a release tag at or above `1.0.0`.*
+- **§1.1.9 Apache 2.0 forever, source-available never.** Hylla's license is Apache 2.0 in perpetuity per `hylla-architecture.md` (license-tier permanence axis surfaced by droplet 2.2 / `RESEARCH_VISION_DISTILLATION.md` axis (i)). The rebuild does not change license; source-available / proprietary variants are never on the table. *Falsifiable: a `LICENSE` file change to anything other than Apache 2.0.*
 
 ### 1.2 Soft invariants (target metrics)
 
@@ -48,14 +49,31 @@ This section names every external surface Hylla currently exposes in committed c
 
 The `hylla` binary today exposes 17 subcommands plus 7 root persistent flags. Detailed per-flag enumeration lives in `RESEARCH_HYLLA_INVENTORY_CLI.md`; per-config-field anchors for §3 migration classification live in `RESEARCH_HYLLA_INVENTORY_CONFIG.md`.
 
-**Root persistent flags**: `--config <path>` / `--log-format` / `--log-level` / `--no-color` / `--json` / `--quiet` / `--verbose`.
+**Root persistent flags** (per `RESEARCH_HYLLA_INVENTORY_CLI.md:13-32`): 8 flags registered by `registerGlobalFlags(root)` (`internal/cli/commands.go:220`); parsed manually by `cli.ParseGlobalArgs` so help-only invocations skip service init. Both `--flag value` and `--flag=value` forms accepted.
 
-**Subcommands** (current 17): `inspect`, `update`, `update-policy`, `mcp`, `chat`, `dgraph list / start / stop / destroy / logs` (5 registered subcommands per `internal/cli/dgraph_command.go:153`; NOT `reset` / `clean` — those exist only as mage targets), `dql`, `graphs`, `runs`, `task`, `version`, `help`. Plus the `inspect` family aliases.
+- `--config <path>` (env: `HYLLA_CONFIG`) — TOML config path; falls back to stable home then parent-walked `.hylla/config.toml`.
+- `--log-file <path>` (env: `HYLLA_LOG_FILE`) — append-mode log file.
+- `--log-level <level>` (env: `HYLLA_LOG_LEVEL`) — `debug` / `info` / `warn` / `warning` / `error`.
+- `--dgraph-addr <addr>` (env: `HYLLA_DGRAPH_ADDR`) — gRPC address override.
+- `--tmp-dir <path>` (no direct env; loaded via TOML `[ingest].temp_dir`).
+- `--mcp-discover-repo-graph <bool>` (no direct env; bool-string parser per `internal/cli/args.go parseBoolValue`).
+- `--mcp-discover-local-graphs <bool>` (no direct env).
+- `--mcp-local-graph-path <path>` (string array, repeatable; appends to `MCP.LocalGraphPaths`).
 
-**Config sections** (11 TOML sections per `internal/core/config.go`):
-- `[core]`, `[mcp]`, `[providers.<provider>]` (one per LLM provider), `[graphs.<key>]` (5 fields: `backend`, `addr`, `base_url`, `auth_env`, `graph_dir` per `core.GraphConfig`), `[enrichment]`, `[embedding]`, `[chat]`, `[metadata]`, `[tui]`, `[update]`, `[bootstrap]`.
+Plus `HYLLA_SCHEMA_PATH` — env-only, no matching CLI flag (read by `cmd/hylla/main.go schemaPathFromEnv`).
 
-**Env-var overrides** (14 named, per `core.ResolveConfig` in `internal/cli/config.go:58-87`): `HYLLA_CONFIG`, `HYLLA_LOG_*` family, `HYLLA_GRAPH_*` family, `HYLLA_DGRAPH_*` family, `HYLLA_PROVIDER_*` family, etc.
+**Subcommands** (per `RESEARCH_HYLLA_INVENTORY.md:46-66`): 17 in total, organized into Cobra group IDs:
+
+- **`ingest` group**: `inspect`, `update`, `update-policy show`, `update-policy set`.
+- **`server` group**: `mcp` (current transport: streamable HTTP only per `internal/cli/commands.go:293`).
+- **`config` group**: `llm-config`.
+- **`history` group**: `history artifacts`, `history artifact`, `history runs`, `history run`.
+- **`runtime` group**: `dgraph list`, `dgraph start`, `dgraph stop`, `dgraph destroy`, `dgraph logs` (5 registered subcommands per `internal/cli/dgraph_command.go:153`; the mage `dgraph:*` namespace additionally exposes `reset`, `clean`, `help` — those are mage-only and have NO CLI subcommand peer).
+- **Top-level**: `interactive` (hidden — implicit default when `hylla` is invoked with no args per `internal/cli/runner.go:54`), `help` / `h`.
+
+**Config sections** (per `RESEARCH_HYLLA_INVENTORY_CONFIG.md:7`): 13 TOML sections — `[meta]` (synthetic, not serialized), `[dgraph]`, `[mcp]`, `[graphs.<key>]` (5 fields per `core.GraphConfig`: `backend`, `addr`, `base_url`, `auth_env`, `graph_dir`), `[cli]`, `[chat]`, `[providers.<provider>]` (one per LLM provider), `[enrichment]`, `[embedding]`, `[metadata]`, `[lsp]`, `[ingest]`, `[tui]`.
+
+**Env-var overrides** (per `applyEnvOverrides` in `internal/cli/config.go:549`): `HYLLA_DGRAPH_ADDR`, `HYLLA_LOG_LEVEL`, `HYLLA_LOG_FILE`, `HYLLA_SUMMARY_PROVIDER_REF`, `HYLLA_EMBEDDING_PROVIDER_REF`, `HYLLA_SUMMARY_MODEL`, `HYLLA_EMBEDDING_MODEL`, `HYLLA_CHAT_PROVIDER_REF`, `HYLLA_CHAT_MODEL`, plus the `HYLLA_METADATA_*` family (`HYLLA_METADATA_ENABLED`, `_SOURCE_BASE_URL`, `_STRUCTURED_URL`, `_PRICING_URL`, `_CACHE_DIR`, `_REFRESH_TTL`, `_FETCH_TIMEOUT`, `_BACKGROUND_REFRESH`). Plus `HYLLA_CONFIG` (path resolution) and `HYLLA_SCHEMA_PATH` (schema override; not in TOML).
 
 **Config resolution order** (per DROP_1 §4.16): `core.DefaultConfig()` → resolved file (`HYLLA_CONFIG` env > `--config` flag > `.hylla/config.toml` > stable home) → `.hylla/.env` overrides → env-var overrides → CLI-flag overrides.
 
@@ -88,7 +106,20 @@ Hylla today registers **16 MCP tools** as a static hard-coded sequence in `inter
 
 ### 2.3 TUI screens
 
-The Bubble Tea TUI in `internal/cli/tui/` exposes 10 screen IDs per `internal/cli/tui/screens.go:9-20` plus the graph-explorer surface. Each screen consumes data from the in-process `Service` interface (see §2.5). Public screens: `setup`, `graph_select`, `dgraph`, `mcp`, `inspect`, `inspect_version`, `update`, `delete`, `chat`, `work`. The `work` screen carries `title / message / spinner / work func() (tea.Cmd, error) / done chan workDoneMsg / finished` per `internal/cli/tui/work_screen.go:13-20`.
+The Bubble Tea TUI in `internal/cli/tui/` exposes 10 screen IDs per `internal/cli/tui/screens.go:9` plus the implicit graph-explorer surface via `tuiService.SearchGraph` (consumed by chat). Each screen consumes data from the in-process `Service` interface (see §2.5).
+
+| Screen ID | Source file | Capability |
+|---|---|---|
+| `chat` | `chat.go` | `read` (delegates to MCP-shaped explorer handlers in-process) |
+| `chat-setup` | `chat.go` (setup phase) | `read` (config inspection only) |
+| `inspect` | `inspect_screen.go`, `inspect_version_screen.go` | `ingest` (delegates to inspect runner) |
+| `update` | `update_screen.go` | `ingest` (delegates) |
+| `repo-delete` | `repo_delete_screen.go` | `mutation` (delete branch / artifact data) |
+| `dgraph` | `dgraph_screen.go` | `mutation` (Docker container lifecycle, not graph data) |
+| `llm-config` | `llm_config_screen.go` | `read` |
+| `readme` | `readme_screen.go`, `markdown_screen.go`, `markdown_renderer.go` | `read` (Glamour-rendered markdown from `core.ArtifactMetadata.ReadmeMarkdown`) |
+| `work` | `work_screen.go` | `read` (display surface for in-flight async tasks; carries `title / message / spinner / work func() (tea.Cmd, error) / done chan workDoneMsg / finished bool` per `work_screen.go:13-20`) |
+| `env-entry` | `env_entry.go` | `mutation` (process env state — env-var prompt for missing API keys e.g. `OPENAI_API_KEY`) |
 
 **Critical surface for rebuild §5**: the `Service` interface at `internal/cli/tui/service.go:14-99` exposes **42 methods across 5 capability classes** (see §5 for the full classification — Read 23 / Artifact-Mutation 4 / Ingest-Lifecycle 8 / Config-Mutation 3 / Chat-LLM 4). The TUI does NOT use the MCP protocol to talk to Hylla; it consumes the underlying `core` services + `ports` adapters via Go method calls.
 
@@ -96,11 +127,11 @@ The Bubble Tea TUI in `internal/cli/tui/` exposes 10 screen IDs per `internal/cl
 
 Hylla's hex boundary today carries 7 ports across 7 files:
 
-- `StoragePort` (`internal/ports/storage.go`) — 39 methods + the `LLMCallLedgerWriter` sub-interface. Includes mutation primitives (`WriteStructural`, `WriteEnrichment`, `UpsertArtifactMetadata`, `UpsertArtifactIndex`, `CopyBranch`, `DeleteBranch`, `TouchOpenStructuralMetadata`, `Close*Definition` family, `DeleteRun`, `ClearRunID`).
+- `StoragePort` (`internal/ports/storage.go`) — 38 methods + the `LLMCallLedgerWriter` sub-interface. Includes mutation primitives (`WriteStructural`, `WriteEnrichment`, `UpsertArtifactMetadata`, `UpsertArtifactIndex`, `CopyBranch`, `DeleteBranch`, `TouchOpenStructuralMetadata`, `Close*Definition` family, `DeleteRun`, `ClearRunID`).
 - `LedgerPort` (`internal/ports/ledger.go`) — 5 methods.
-- `Logger` (`internal/ports/logger.go`) — 9 methods (Charm-log-backed).
+- `Logger` (`internal/ports/logger.go`) — 10 methods (Charm-log-backed).
 - `LSPPort` (`internal/ports/lsp.go`) — 4 methods. **Coupling**: today the LSP DTOs are Go-specific (`internal/lang/go.Position`, `Definition`, `Reference`); rebuild replaces with grammar-neutral DTOs per §6.
-- `ParserPort` (`internal/ports/parser.go`) — 1 method (`Parse(...)` returning `internal/lang/go.File`). Same coupling as LSPPort.
+- `ParserPort` (`internal/ports/parser.go`) — 1 method `ParseFiles(ctx context.Context, paths []string) ([]golang.File, error)` per `internal/ports/parser.go:11-14`. Same coupling as LSPPort.
 - `GitDiffPort` (`internal/ports/git.go`) — 1 method.
 - `EnrichmentPort` (`internal/ports/enrichment.go`) — 2 methods.
 
@@ -204,9 +235,16 @@ Per-surface classification: **carry forward as-is** / **redesign keeping contrac
 - **Redesign keeping contract**: `mage checkLive` rationalization (either add to `-l` or remove from CI).
 - **Drop entirely**: none.
 
-### 3.8 Per-config-field migration approach
+### 3.8 Per-config-field migration: default carry-forward + explicit exceptions
 
-The rebuild commits to applying carry-forward / redesign / drop labels per config field at rebuild-drop time, with the per-field anchors captured in `RESEARCH_HYLLA_INVENTORY_CONFIG.md`. No per-field labels are committed in this SPEC (lighter-touch per dev decision). The §7.13 sentinel verifies labels are applied at SPEC-§3-ingest time during rebuild drops, not at this SPEC's authoring time.
+Per dev decision during build-QA Round 1 closeout (hybrid option), every config field surfaced by `RESEARCH_HYLLA_INVENTORY_CONFIG.md` carries the **default `carry forward as-is` label** unless explicitly listed in §3.8.1 below. This satisfies SKETCH §7.13 with a tractable sentinel target (every field has a label — either default carry-forward or explicit exception) without exhaustive per-field annotation in this SPEC.
+
+#### 3.8.1 Explicit exceptions
+
+- **`[mcp].auth_mode`** (current values `none` / `oauth`) — **redesign keeping contract**: hosted-mode auth flows through `hylla-cloud-auth` (§9), so the `oauth` value path migrates to a different config seam.
+- **`[mcp].discover_repo_graph` / `discover_local_graphs` / `local_graph_paths`** — **carry forward as-is for local-mode TOML**, but the rebuild's MCP server is configured per-spawn via the 5-axis dynamic-config tuple (§5.1). Consumer-spawned MCP children read config from CLI flags / profile file rather than these TOML fields. The TOML fields stay as the local-mode default for the user's own `hylla mcp` invocations.
+- **HTTP transport-related state** (no direct TOML field today; `mcpOptions.Transport` is a CLI flag default `streamablehttp`) — **drop entirely**. HTTP transport drops; `--transport=stdio` becomes the only valid value.
+- **Per-field-classification finalization** for sections beyond the explicit exceptions above is rebuild-drop scope. Each rebuild drop that touches a config-section file (e.g. `[chat]` config in a chat-rebuild drop) finalizes the per-field labels for that section against the live current-tree code at that drop's time. SPEC §3.8.1 is the cumulative classification — additions land here as rebuild drops close.
 
 ---
 
@@ -224,6 +262,8 @@ Every cross-artifact edge carries:
 - `algo_provenance` — the algorithm that COMPUTED the edge (e.g. `embedding-cosine@v0.3.1`, `concept-tag-jaccard@v0.1.0`, `human-curated`). Required field; lets queries filter by trust level + reproduce the computation.
 - `confidence` — `[0.0, 1.0]` numeric. Algorithm-emitted edges carry computed confidence; human-curated edges default to `1.0`.
 - `metadata` — open key/value bag for algorithm-specific or human-curated annotation.
+- `provenance.source_attribution` — source citation when the edge was inferred from a specific document, paper, or repo file (per the profit-sharing-data-model axis surfaced by droplet 2.2 / `RESEARCH_VISION_DISTILLATION.md` axis (j) — every concept-edge ultimately traces to a citable source so attribution + future profit-sharing flows have a target).
+- `provenance.copyright_holder` — known copyright holder for cited source content; populated when the source is published material with identifiable author / publisher / org.
 - `version_start` / `version_end` — schema-managed temporal fields (per `resources/schema/dgraph_v25.dql:23-39` carry forward); edges close + recreate on update, preserving prior versions.
 
 ### 4.2 Concept / category nodes
@@ -278,7 +318,7 @@ Each `hylla mcp` spawn receives one config tuple over CLI flags / env vars / TOM
 |---|---|---|
 | **Transport** | `stdio` (rebuild target) | DROP_1 Drop 2 |
 | **Tool list** | Subset of registered tools advertised by this instance (e.g. `--allow-tools=hylla.search,hylla.refs.find`) | DROP_1 Drop 2 |
-| **Scope binding** | Pre-bound input values: `artifact_ref`, `branch`, `path_prefix`, `node_id`, `subtree_only` | DROP_1 Drop 3 |
+| **Scope binding** | Pre-bound input values — core fields `artifact_ref`, `branch`, `path_prefix`, `node_id`, `subtree_only`. Consumers may register additional consumer-specific scope fields via the profile-file pattern (e.g. Tillsyn's `graph_ref`, `internal_mode`, `visibility_mode`, `test_mode` per `RESEARCH_CONSUMER_CONTRACTS.md:237` — see §8.4). Hylla validates against the registered set at instance startup. | DROP_1 Drop 3 |
 | **Capability tier** | `scoped-read` (default) / `scoped-edit` / `full` (DROP_1 §8.2 LOCKED — no `orch` alias) | DROP_1 Drop 4 |
 | **Shadow graph** | Source artifact + shadow target + `auto-copy` + `auto-cleanup` (default `false` per DROP_1 §8.3 LOCKED) | DROP_1 Drop 4 |
 
@@ -309,6 +349,8 @@ Per droplet 2.3's full enumeration of the 42-method `Service` interface, surface
 
 The Config-Mutation class stays on the in-process Go boundary. The rebuild's MCP NEVER advertises tools that mutate the user's Hylla configuration (`SetUpdatePolicy`, `UpsertEnvEntry`, `SaveTUISettings` and equivalents). The TUI keeps direct local control; CLI's `hylla update-policy set` (and equivalent setup commands) keep direct control. MCP-dispatched headless agents have no path to mutate config.
 
+**Enforcement mechanism**: the rebuild's hex architecture splits the in-process `Service` interface from the MCP-exposed surface. The MCP server (`internal/cli/mcp_*` + the future service-layer adapters from DROP_1 §6.2) imports only the read + artifact-mutation + ingest + chat services; the config-mutation service is in a separate package (`internal/service/config_mutation/`) imported only by the TUI + CLI fronts. The MCP tool registration list is a static enumeration (per DROP_1 Drop 2's tool-allowlist axis) — config-mutation tools are not on the list and cannot be added via the per-spawn `tools_allow` config (the registry rejects unknown tool names at startup join-validation per §5.2). Defense-in-depth: even if a future contributor accidentally adds a config-mutation tool to the registry, the join-validation at startup catches it via the capability-class classifier.
+
 Rationale: the user's local Hylla config is the consumer's substrate for declaring gates (§5.6 below). If MCP-using agents could mutate it, an agent could elevate its own gate by editing the config it runs under. Keeping config-mutation off the MCP wire preserves the gate's integrity.
 
 ### 5.5 Chat-LLM via schema-rewriting (dev-LOCKED, option (c))
@@ -321,7 +363,7 @@ Tools added (rebuild MCP):
 - `hylla.chat.config_report` — read-only LLM config report (current `LLMConfigReport`).
 - `hylla.chat.mcp_completion` — graph chat through one or more MCP server children (current `MCPChatCompletion`). Note: composable with shadow-graph context.
 
-Capability tier: a new **`scoped-chat`** sub-axis on `scoped-edit` tier (consumers explicitly opt agents into chat dispatch). Default `scoped-edit` does NOT auto-include chat — agents that need chat must declare it. This keeps the gate auditable: a "code-edit" agent doesn't accidentally get LLM dispatch power.
+Capability gate: chat is opt-in under the existing `scoped-edit` tier via a separate `--allow-chat` flag (or `chat = true` profile field). The 3-tier model from DROP_1 §8.2 LOCKED stands unchanged (`scoped-read` / `scoped-edit` / `full`); chat is one of multiple sub-flags under `scoped-edit` (alongside e.g. `--allow-shadow-merge` for the merge gate). Default `scoped-edit` does NOT auto-include chat — agents that need chat must declare `--allow-chat` explicitly. This keeps the gate auditable: a "code-edit" agent doesn't accidentally get LLM dispatch power.
 
 ### 5.6 Consumer gate-config: BOTH file + dynamic (dev-LOCKED)
 
@@ -466,7 +508,7 @@ This is what makes research-paper ingestion possible (papers in markdown / org-m
 - **Adding an MCP tool** = registering in the tool slice + writing a service entry + per-tier capability gate metadata.
 - **Adding a consumer (Swift app, web client, etc.)** = writing a thin frontend over services. No service-layer change.
 - **Adding a relation_kind** = registering in the algorithm registry per §4.3. No schema change (the schema accepts open relation_kind enum).
-- **Adding a capability tier** = SPEC-level decision (this SPEC names 3 + `scoped-chat` + the Config-Mutation exclusion); future tiers go in rebuild-drop SKETCHes.
+- **Adding a capability tier** = SPEC-level decision (this SPEC names 3 tiers `scoped-read` / `scoped-edit` / `full` per DROP_1 §8.2 LOCKED, plus the `--allow-chat` opt-in sub-flag under `scoped-edit` per §5.5 and the Config-Mutation MCP-exclusion per §5.4); future tiers go in rebuild-drop SKETCHes if the LOCKED 3-tier model needs to change.
 
 ### 7.4 Concurrency
 
@@ -629,6 +671,14 @@ HTTP MCP transport on `:7389/mcp` exists on current tree (per §2.2). The rebuil
 ### 10.6 Dogfood plan (post-rebuild + Tillsyn)
 
 Once both the rebuild + Tillsyn ship, dogfood graph-driven development via Tillsyn for all additional Hylla dev. The polyglot work + the GDD primitives are built with this functionality in mind so dogfooding is natural, not retrofitted. See `GDD_IDEA.md §8` for the dogfooding roadmap.
+
+### 10.7 Per-ecosystem workspace linking + cross-ecosystem propagation
+
+Per `hylla-architecture.md §7` (workspace-linking axis surfaced by droplet 2.2 / `RESEARCH_VISION_DISTILLATION.md` axis (e)). The Hylla ecosystem repos sit in a cross-repo dependency DAG (Stil → stil-go / stil-swift / stil-solid → lykta / Hylla TUI / Electron / Apple-native). Drift between any two linked repos surfaces as a build-time error (e.g. token mismatch between `stil/dist/tokens.json` and `lykta/tokens/*.go`). The rebuild keeps this discipline: any rebuild change that affects an exported contract (token names, MCP tool names, port interface methods) propagates to dependent repos via the Hylla-self-ingest baseline + Tillsyn's drift-detection cascade.
+
+### 10.8 Product-phase split (Apple-native first; lykta styling deferred)
+
+Per `hylla-architecture.md §2` (product-phase axis surfaced by droplet 2.2 / `RESEARCH_VISION_DISTILLATION.md` axis (g)). Phase 1: Apple-native everything (Tillsyn macOS+iOS, ro-email, ro-browse, plus the existing `hylla` Go binary). Phase 2: lykta styling pass; redesigned bubbletea TUI with lykta-imports per `hylla-architecture.md §1.1`; Electron + web rebuild target (per §1.4 architectural primary-UI framing). The current-tree `internal/cli/tui/` carries forward as the Phase 1 TUI surface that must keep working through the rebuild branch's evolution; the redesigned-with-lykta-styling TUI is Phase 2 target only, no rebuild-branch implementation in this SPEC.
 
 ---
 
