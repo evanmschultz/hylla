@@ -403,7 +403,7 @@ These are the public entrypoints of the `cli` package that `cmd/hylla` and tests
 ### `internal/adapters/storage/dgraph`
 
 - `dgraph.Open(addr string) (*Client, error)` — public package-level constructor opening a DGraph gRPC connection. Production code calls this directly without going through `NewStorage`: `internal/cli/inspect.go`, `internal/cli/activation_helpers.go`, `internal/cli/dgraph_health.go`, `internal/cli/mcp_ingest.go`, `internal/ingest/poststructural/post_structural.go`. Surfaced for SPEC §7.13 carry-forward / redesign / drop classification.
-- `dgraph.NewStorage(client *Client) ports.StoragePort` — `StoragePort` impl wrapping `Open`'s client.
+*(Earlier round had a fabricated `dgraph.NewStorage(client *Client) ports.StoragePort` row here — refuted by `RESEARCH_HYLLA_VERIFICATION.md` V15. The actual signature is `NewStorage(addr, schema string) (*Storage, error)` per `internal/adapters/storage/dgraph/storage.go:134`. See the earlier `dgraph.NewStorage` row in family (e) — that one is correct.)*
 
 ### `internal/adapters/enrich/composite`, `internal/adapters/enrich/fantasy`
 

@@ -4,7 +4,7 @@ Sub-file of `RESEARCH_HYLLA_INVENTORY.md` (droplet 2.1, drop DROP_2_HYLLA_SPEC).
 
 Source: `internal/core/config.go` (struct + TOML tags + defaults via `core.DefaultConfig`), `internal/cli/config.go` (env-var overrides + merge funcs), `.hylla/config.example.toml` (canonical example).
 
-The TOML root has 11 sections: `[meta]` (synthetic; not serialized), `[dgraph]`, `[mcp]`, `[graphs.*]`, `[cli]`, `[chat]`, `[providers.*]`, `[enrichment]`, `[embedding]`, `[metadata]`, `[lsp]`, `[ingest]`, `[tui]`.
+The `Config` struct has **13 fields** total (12 TOML-serialized + 1 non-serialized `[meta]`) per `RESEARCH_HYLLA_VERIFICATION.md` V9 + `internal/core/config.go:32-58`: `[meta]` (synthetic; not serialized), `[dgraph]`, `[mcp]`, `[graphs.*]`, `[cli]`, `[chat]`, `[providers.*]`, `[enrichment]`, `[embedding]`, `[metadata]`, `[lsp]`, `[ingest]`, `[tui]`. *(The earlier "11 sections" prose count was wrong; corrected to 13 here.)*
 
 Every field below is named with its TOML tag, Go type, default value (from `core.DefaultConfig`), env-var override (if any), and a one-line semantic note. The §7.13 classifier should land on each row in `SPEC.md §3`.
 
