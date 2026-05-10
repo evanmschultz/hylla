@@ -23,6 +23,7 @@ Hylla is a **flexible primitives provider for graph-driven development across mu
 - **§1.1.7 Token efficiency by construction.** The MCP must be (a) low-token to use, (b) clear / easy, (c) cover all necessary functionality without bloat, (d) dynamically generated per consumer config so agents are gate-kept by construction. Bound parameters strip from advertised schemas (DROP_1 §8.5 LOCKED schema-rewriting). Disallowed tools never appear in `tools/list`. *Falsifiable: a rebuild MCP that advertises tools the agent cannot use, or accepts parameters the server already knows.*
 - **§1.1.8 `0.x.y` forever semver.** The rebuild stays pre-1.0 indefinitely per `hylla-architecture.md §6.3`. Versioning never crosses the 1.0 boundary. *Falsifiable: a release tag at or above `1.0.0`.*
 - **§1.1.9 Apache 2.0 forever, source-available never.** Hylla's license is Apache 2.0 in perpetuity per `hylla-architecture.md` (license-tier permanence axis surfaced by droplet 2.2 / `RESEARCH_VISION_DISTILLATION.md` axis (i)). The rebuild does not change license; source-available / proprietary variants are never on the table. *Falsifiable: a `LICENSE` file change to anything other than Apache 2.0.*
+- **§1.1.10 Clean-slate rebuild from contracts.** The rebuild is NOT an incremental refactor of current-tree code. It is a CLEAN-SLATE build on a new branch — wipe what is there, start anew (per dev direction 2026-05-09). What carries forward is **the GOOD CONCEPTS as CONTRACTS** (§3.1). What does NOT carry forward is the COUPLED IMPLEMENTATIONS — the `internal/cli/mcp_*.go` mixed presentation+transport+business code, the Go-DTO-coupled LSP/Parser ports, the static hard-coded MCP tool sequence, the stringly-typed handler errors (§3.2). Reference reads of current-tree code happen during research / design (this drop already did them); the rebuild branch builds new code from this SPEC's contracts, drop-by-drop. *Falsifiable: a rebuild-drop commit that copies more than fixture content from current-tree code.*
 
 ### 1.2 Soft invariants (target metrics)
 
@@ -147,7 +148,7 @@ The port surface IS the rebuild's adapter contract. Most carry forward unchanged
 - `internal/ingest/poststructural` — post-structural enrichment digest.
 - `internal/ingest/projectpath` — repo-root discovery.
 - `internal/core` — types, configs, sentinels, mode constants. Notable: `ArtifactRef`, `Config`, `EnrichmentMode*`, `ArtifactKind*`, `NodeMetadata`, `ArtifactUpdatePolicy` + `ArtifactUpdateMode*` (3 constants) + `ArtifactUpdateSelectorKind*` (5 constants) per `internal/core/update_policy.go:13-35`.
-- `internal/adapters/storage/dgraph` — `dgraph.Open(addr string) (*Client, error)` + `dgraph.NewStorage(client *Client) ports.StoragePort`. Production code calls `Open` directly without going through `NewStorage` from `internal/cli/inspect.go`, `activation_helpers.go`, `dgraph_health.go`, `mcp_ingest.go`, `internal/ingest/poststructural/post_structural.go`.
+- `internal/adapters/storage/dgraph` — `dgraph.Open(addr string) (*Client, error)` + `dgraph.NewStorage(addr, schema string) (*Storage, error)` per `internal/adapters/storage/dgraph/storage.go:134` (verified by `RESEARCH_HYLLA_VERIFICATION.md` V15). Production code calls `Open` directly without going through `NewStorage` from `internal/cli/inspect.go`, `activation_helpers.go`, `dgraph_health.go`, `mcp_ingest.go`, `internal/ingest/poststructural/post_structural.go`.
 - `internal/adapters/{git/gogit, lsp/gopls, parser/treesitter, enrich/composite, enrich/fantasy, observability/logger}` — concrete port implementations.
 - `internal/lang/go` — Go-specific DTOs (Position, Range, File, Import, Decl, Definition, PackageInfo, Reference, ASTFile). Carries forward in form for Go grammar; rebuild adds language-neutral parallel under `internal/lang/<grammar>` per §6.
 - `internal/testutil` — fixture helpers exposed for cross-package test use.
@@ -186,65 +187,94 @@ The `dgraph:*` family is its own CLI-as-mage-target surface — consumers (devs 
 
 ---
 
-## 3. Functional invariants — rebuild target
+## 3. Rebuild target — concepts as contracts, implementations clean-slate
 
-Per-surface classification: **carry forward as-is** / **redesign keeping contract** / **drop entirely**. Per-config-field migration labels per acceptance §7.13 (lighter-touch — exhaustive labeling done at rebuild-drop time, not in this SPEC).
+Per dev direction (2026-05-09): the rebuild does NOT classify current-tree code as "carry forward / redesign / drop". The rebuild is **clean-slate from the SPEC's contracts** — the new branch starts blank, builds new code drop-by-drop from this SPEC. What survives is the **good design ideas as contracts**; what does NOT survive is the coupled current-tree implementation. Reference reads of current-tree code already happened during research (droplets 2.1 / 2.2 / 2.3); the rebuild branch builds new from this SPEC, not via `cp -r` from `main`.
 
-### 3.1 CLI surface (§2.1)
+### 3.1 What concepts survive (the contract corpus)
 
-- **Carry forward as-is**: subcommand structure (17 → similar count; rebuild may reorganize but must keep the dev-facing `hylla <verb>` shape stable). Root persistent flags (`--config`, `--log-format`, etc.) carry forward.
-- **Redesign keeping contract**: `hylla mcp` flag set extends per §5 (transport / tool list / scope / capability tier / shadow flags + a TOML `--profile` flag for file-based gate config).
-- **Drop entirely**: none.
-- **Fictitious subcommands** (`dgraph reset` / `dgraph clean` confusion from current-tree mage-target spillover): NEVER add as CLI subcommands; mage-only.
+These are the load-bearing CONCEPTS the rebuild MUST express. Each one is a contract a rebuild-drop builds against. Implementations come from scratch.
 
-### 3.2 MCP surface (§2.2)
+- **§3.1.1 `ArtifactRef = (artifact_id, branch)` as the foundation key.** Every artifact identified by (id, branch). The `(artifact_id, branch, version_start, version_end)` shape is the load-bearing index for time-travel + multi-branch + cross-snapshot queries.
+- **§3.1.2 `version_start` / `version_end` time-travel schema.** Reads default to "current" (`version_end IS NULL`); explicit `as_of_version` queries see prior rows. Schema invariant.
+- **§3.1.3 The 5-axis dynamic-config tuple per spawn** — transport / tool list / scope binding / capability tier / shadow. DROP_1 §5 + §8 LOCKED.
+- **§3.1.4 Hexagonal architecture, interface-first ports.** `internal/ports/*` decouples core from adapters. See §3.2.2 for the per-port DTO redesign.
+- **§3.1.5 The `EnrichmentMode` axis** (`structural_only` / `embeddings_only` / `full_enrichment`) per `internal/core/ingest_modes.go`.
+- **§3.1.6 The graph-registry pattern** (multiple `[graphs.<key>]` per `core.GraphConfig`). Extends to multi-branch ingestion per §3.6.
+- **§3.1.7 Schema-rewriting for token efficiency** (DROP_1 §8.5 LOCKED — bound params strip from advertised schemas).
+- **§3.1.8 Cross-surface equivalence** — CLI / TUI / MCP read paths share handler bodies via the service layer.
+- **§3.1.9 Real-integration tests via testcontainers** (no mocks; Dgraph spun up in tests).
+- **§3.1.10 Goroutine boundedness + ctx cancellation discipline.**
+- **§3.1.11 The 5 capability classes** identified by droplet 2.3 (Read / Artifact-Mutation / Ingest-Lifecycle / Config-Mutation / Chat-LLM). See §5.3.
+- **§3.1.12 The `ArtifactUpdatePolicy` model** (per `internal/core/update_policy.go:12-19, 24-35` per `RESEARCH_HYLLA_VERIFICATION.md` V14 — `ArtifactUpdateMode*` 3 constants + `ArtifactUpdateSelectorKind*` 5 constants).
+- **§3.1.13 Forward-only ingest semantics.** Per dev direction 2026-05-09: an `(artifact_ref, branch)` snapshot moves FORWARD only — once a commit is ingested, you cannot ingest an EARLIER commit. See §3.7; roadmap-deferred re-ingest of older states per §11.
+- **§3.1.14 The Hylla-feedback friction corpus.** The `## Hylla Feedback` discipline + the 5 Tillsyn `HYLLA_REFINEMENTS.md` Drop 0 concerns are load-bearing rebuild input to §5.
 
-- **Carry forward as-is**: read tools (`hylla.search`, `hylla.search.keyword`, `hylla.search.vector`, `hylla.refs.find`, `hylla.graph.nav`, `hylla.node.full`, `hylla.artifact.overview`, `hylla.artifact.metadata`, `hylla.artifact.list`, `hylla.run.list`, `hylla.run.get`, `hylla.task.get`, `hylla.config.refresh`, `hylla.graph.list`, `hylla.dql.query`).
-- **Redesign keeping contract**: `hylla.ingest` (still ingest tool; per-spawn tier required; consumer-side scope binding stronger).
-- **Add at rebuild**: `hylla.graph_edit.{add_node, add_edge, update_metadata, remove_edge}` (DROP_1 §8.4 LOCKED) + `hylla.shadow.{copy, delete, diff, merge}` (DROP_1 §7.3 / Drop 4) + chat tools via schema-rewriting per §5 (option (c) LOCKED).
-- **Drop entirely**: HTTP transport endpoint (`:7389/mcp`). Stdio only.
-- **Schema unification**: singular `field` vs plural `fields` asymmetry resolved (rebuild standardizes on plural `fields` with hybrid path silently first-element-popping when a vector is supplied; both `hylla.search` and `hylla.search.keyword` align).
+### 3.2 What coupling problems get LEFT BEHIND
 
-### 3.3 TUI surface (§2.3)
+Concrete current-tree coupling the rebuild does NOT inherit. Implementations rebuilt clean-slate from contracts:
 
-- **Carry forward as-is** (consumer-contract baseline): all 42 `Service` interface methods for the in-process Go consumer (current-tree TUI must keep working as the Go consumer chain).
-- **Redesign keeping contract**: TUI rendering pass uses lykta styling per `hylla-architecture.md §2.2`. Same 42-method `Service` boundary at the hex edge; lipgloss/v2 + bubbletea/v2 runtime under the hood.
-- **Drop entirely**: HTTP MCP child launching (`StartMCP`'s output target switches to stdio only).
+- **§3.2.1 `internal/cli/mcp_*.go` mixed-concern code** (~4724 LOC across 5 files). Mixes presentation + transport + business logic. Rebuild splits per service-layer pattern (clean-slate, not refactor of those files).
+- **§3.2.2 Go-DTO-coupled `LSPPort` and `ParserPort`** (`ParserPort.ParseFiles` returns `[]golang.File` per `internal/ports/parser.go:11-14` per `RESEARCH_HYLLA_VERIFICATION.md` V7). Rebuild's ports return language-neutral DTOs per §6.
+- **§3.2.3 Static hard-coded MCP tool sequence** (16 `server.AddTool` calls in `registerTools`). Rebuild uses a tool registry that consumers' per-spawn `tools_allow` filters.
+- **§3.2.4 Stringly-typed handler-error patterns** (5 prose patterns per droplet 2.1). Rebuild typifies into `core.Err*` sentinels.
+- **§3.2.5 `hylla.config.refresh` mutating process state** via shared swap (verified at `mcp_tools.go:268-270` per V12). Rebuild redesigns config-refresh as per-spawn restart, not mid-session swap.
+- **§3.2.6 HTTP transport on `:7389/mcp`** (current-tree default; rejected at `mcp.go:166-168` for non-`streamablehttp` per V11). Rebuild drops entirely; stdio only.
+- **§3.2.7 Schema asymmetry** between `hylla.search` (singular `field`) and `hylla.search.keyword` (plural `fields`). Rebuild unifies on plural `fields`.
+- **§3.2.8 First-run silent stable-home config seeding** (`ensureStableHomeConfigPath`). Rebuild keeps the seeding behavior but logs it instead of silently doing it.
+- **§3.2.9 The `mage dgraph:reset|clean` vs CLI subcommand confusion** (mage targets without CLI peers). Rebuild rationalizes — mage targets stay; CLI subcommand list gets only what's actually registered.
+- **§3.2.10 The 4724-LOC `internal/cli/` package without service-layer separation.** Rebuild starts with the service-layer structure DROP_1 §6.2 designs — `internal/service/{search,artifact,refs,nav,node,run,ingest}/` (7 packages; `dql/` merged into `search/`) plus `graph_edit/` and `shadow/` for GDD primitives plus `chat/` for §5.5.
 
-### 3.4 Ports surface (§2.4)
+### 3.3 What gets DROPPED entirely (no successor concept)
 
-- **Carry forward as-is**: `StoragePort`, `LedgerPort`, `Logger`, `GitDiffPort`, `EnrichmentPort` — interface shapes unchanged. Adapters re-implement against the same interfaces for the rebuild branch.
-- **Redesign keeping contract**: `LSPPort` + `ParserPort` — interface methods stay the same shape but DTOs become language-neutral per §6. Today they return `internal/lang/go.File`; rebuild returns `internal/lang/<grammar>.File` or a language-neutral `lang.File` interface depending on §6 design.
-- **Drop entirely**: none.
+- **§3.3.1 HTTP MCP transport.** Stdio-only rebuild per §1.1.1.
+- **§3.3.2 The `dql/` service-layer package** (DROP_1 §6.2 merged into `search/`). Rebuild's service-layer split is 7 packages, not 8.
+- **§3.3.3 `mage checkLive` CI/mage drift.** Either add the target or remove the CI reference; rebuild does the latter.
+- **§3.3.4 The `interactive` hidden subcommand pattern** as the implicit default. Rebuild's CLI surfaces a clearer top-level shape; if interactive mode is needed, it's a named subcommand.
 
-### 3.5 Service entrypoints (§2.5)
+### 3.4 New requirements (not in current tree)
 
-- **Carry forward as-is**: most service entrypoints. Service-layer split per DROP_1 Drop 1 carries forward.
-- **Redesign keeping contract**: `internal/lang/go.*` DTOs become one language adapter among many per §6.
-- **Add at rebuild**: `internal/service/graph_edit/` (DROP_1 Drop 4 deliverable in current-tree, carries forward as a permanent service in the rebuild).
+- **§3.4.1 Polyglot tree-sitter grammars day one.** §6.
+- **§3.4.2 Recursive concept-nodes + cross-graph concept connections.** §4 (especially §4.8 + §4.10).
+- **§3.4.3 Docs ↔ code edges** (markdown sections / docstrings → code symbols). §4.11.
+- **§3.4.4 Dynamic stdio MCP spawning** with per-spawn 5-axis tuple. §5.
+- **§3.4.5 Schema-rewriting for chat-callback fields** (per dev §5.5 decision option (c)).
+- **§3.4.6 GDD primitives core** (`graph_edit.*` + `shadow.*` tools).
+- **§3.4.7 "Strictly worse than Grep" measurable target** for library-name lookups. §1.2.4 + §5.9.
+- **§3.4.8 Local-overlay dirty-mode** for the "Hylla goes stale after edit" friction. §5.10.
+- **§3.4.9 Multi-branch ingestion semantics**. §3.6.
+- **§3.4.10 Apache 2.0 forever, source-available never.** §1.1.9 invariant.
+- **§3.4.11 Recursive concept hierarchies + cross-graph joins.** §4 (load-bearing differentiator vs grep / RAG / KG-RAG; see §4.13).
 
-### 3.6 Error contracts (§2.6)
+### 3.5 Per-config-field migration: default carry-forward + explicit exceptions
 
-- **Carry forward as-is** (typed): `tui.DgraphUnavailableError`.
-- **Redesign keeping contract** (stringly-typed → typed): the 5 prose error patterns in MCP handlers move to typed sentinels (e.g. `core.ErrArtifactMetadataNotFound`, `core.ErrSummariesUnavailable`) so callers can `errors.Is` rather than string-match.
-- **Drop entirely**: none.
+Per dev decision (hybrid option), every config field surfaced by `RESEARCH_HYLLA_INVENTORY_CONFIG.md` (13 fields per `RESEARCH_HYLLA_VERIFICATION.md` V9) carries the **default `carry forward as-is` label** unless explicitly listed below.
 
-### 3.7 Magefile + non-Go artifacts (§2.7, §2.8)
+Explicit exceptions:
 
-- **Carry forward as-is**: `mage -l` target structure (3 namespaces); `dgraph_v25.dql` schema (with Dgraph version-pin updates as needed); `resources/llm/*` and `resources/prompts/*` content.
-- **Redesign keeping contract**: `mage checkLive` rationalization (either add to `-l` or remove from CI).
-- **Drop entirely**: none.
+- **`[mcp].auth_mode`** (`none` / `oauth`) — **redesign**: hosted-mode auth flows through `hylla-cloud-auth` (§9).
+- **`[mcp].discover_repo_graph` / `discover_local_graphs` / `local_graph_paths`** — **carry forward as local-mode default**; consumer-spawned MCP children read from per-spawn 5-axis tuple (§5.1) instead.
+- **HTTP transport-related state** — **drop entirely**: stdio only.
 
-### 3.8 Per-config-field migration: default carry-forward + explicit exceptions
+Per-field finalization for sections beyond the exceptions is rebuild-drop scope.
 
-Per dev decision during build-QA Round 1 closeout (hybrid option), every config field surfaced by `RESEARCH_HYLLA_INVENTORY_CONFIG.md` carries the **default `carry forward as-is` label** unless explicitly listed in §3.8.1 below. This satisfies SKETCH §7.13 with a tractable sentinel target (every field has a label — either default carry-forward or explicit exception) without exhaustive per-field annotation in this SPEC.
+### 3.6 Multi-branch ingestion semantics
 
-#### 3.8.1 Explicit exceptions
+The graph-registry pattern (`[graphs.<key>]`) carries forward (§3.1.6). The rebuild adds clarity on multi-branch concurrency:
 
-- **`[mcp].auth_mode`** (current values `none` / `oauth`) — **redesign keeping contract**: hosted-mode auth flows through `hylla-cloud-auth` (§9), so the `oauth` value path migrates to a different config seam.
-- **`[mcp].discover_repo_graph` / `discover_local_graphs` / `local_graph_paths`** — **carry forward as-is for local-mode TOML**, but the rebuild's MCP server is configured per-spawn via the 5-axis dynamic-config tuple (§5.1). Consumer-spawned MCP children read config from CLI flags / profile file rather than these TOML fields. The TOML fields stay as the local-mode default for the user's own `hylla mcp` invocations.
-- **HTTP transport-related state** (no direct TOML field today; `mcpOptions.Transport` is a CLI flag default `streamablehttp`) — **drop entirely**. HTTP transport drops; `--transport=stdio` becomes the only valid value.
-- **Per-field-classification finalization** for sections beyond the explicit exceptions above is rebuild-drop scope. Each rebuild drop that touches a config-section file (e.g. `[chat]` config in a chat-rebuild drop) finalizes the per-field labels for that section against the live current-tree code at that drop's time. SPEC §3.8.1 is the cumulative classification — additions land here as rebuild drops close.
+- **Per-branch rows**: each `(artifact_id, branch)` pair gets its own row in the schema with distinct `version_start / version_end` timelines. Multiple branches of one artifact coexist in the same DGraph instance.
+- **Per-branch graph keys (optional)**: consumers can register multiple `[graphs.<key>]` entries pointing at different DGraph instances (one per branch, or one per logical scope). Hylla supports either pattern.
+- **Concurrent ingest**: two `hylla.ingest` calls against the same artifact but different branches run concurrently without conflict (different `(artifact_ref, branch)` keys, no shared row contention).
+- **Cross-branch queries**: queries can traverse the `branch` field; consumer chooses to scope to one branch or query across.
+
+### 3.7 Forward-only ingest (no historical regression)
+
+Per dev direction 2026-05-09:
+
+- An `(artifact_ref, branch)` snapshot moves FORWARD only — newer commit replaces older.
+- Re-ingesting an EARLIER commit for the same `(artifact_ref, branch)` is rejected at the ingest entry point with a structured error.
+- "I want to see the older version" is handled by `version_start / version_end` time-travel reads (§3.1.2) — no re-ingest required. Time-travel reads expose prior rows via an `as_of_version` query input on read tools.
+- "Re-ingest from scratch" / "rebuild the graph for an older state" is OUT OF SCOPE for the rebuild MVP. Roadmap-deferred per §11. Future "go back" planning may relax this; the SPEC does not design for it now.
 
 ---
 
@@ -303,6 +333,67 @@ The rebuild's MCP `hylla.graph.nav` extends to multi-artifact navigation: starti
 ### 4.7 Storage shape
 
 Edges live in the existing DGraph schema (per `resources/schema/dgraph_v25.dql`) extended with the §4.1 fields. Schema versioning per the existing `version_start/end` machinery handles edge evolution.
+
+### 4.8 Recursive concept hierarchies
+
+Concept nodes form trees (and DAGs — a concept can have multiple parents). Example: "Convex optimization" → child of "Optimization" → child of "Mathematical analysis"; "Convex optimization" can ALSO be child of "Operations research" (multi-parent). Each concept node carries:
+
+- `parent_concept_ids` — list (DAG, not strict tree).
+- `children_concept_ids` — computed inverse.
+- `depth_hint` — optional integer for visualization (root = 0).
+
+The concept hierarchy is itself a queryable graph: "show me all descendants of `Mathematical analysis`" returns the subtree (or sub-DAG).
+
+### 4.9 Concept-of-concept edges (non-hierarchy)
+
+Concepts relate to other concepts via non-parent/child edges: `prerequisite-of`, `analogous-to`, `dual-of`, `equivalent-modulo-X`, `generalizes`, `specializes`, `co-occurs-with`. Same edge contract as artifact-graph edges (§4.1 — `relation_kind` + `algo_provenance` + `confidence` + `metadata` + provenance fields).
+
+Concept↔concept query example: "show me concepts prerequisite-to consensus protocols" returns a chain.
+
+### 4.10 Cross-graph concept connections (the multi-domain join)
+
+The same concept ("convex optimization") can appear in a math-papers graph, a CS-codebase graph, and a chemistry-papers graph. All three artifact graphs use the SAME `concept_id` — Hylla's concept registry assigns canonical IDs; cross-graph aliases / synonyms map to one ID via `aliases` (§4.2).
+
+Cross-graph queries traverse by `concept_id`; the concept becomes the **JOIN KEY across artifact-kind boundaries**. This is what makes "show me all biology papers AND all math papers that share a concept" possible — the join is at the concept layer, not at artifact-content layer.
+
+### 4.11 Docs ↔ code edges
+
+A doc node (markdown section / docstring / README section / paper paragraph) connects to a code node via typed edges:
+
+- `documents` — this doc describes / explains / refers-to this code symbol.
+- `documented-by` — inverse (code symbol → doc node).
+- `cites` — paper-style citation reference (formal academic).
+- `implements` — code symbol implements algorithm / technique described in doc.
+
+This is the path that makes "docs work in a codebase" — search hits BOTH the doc AND the code symbol; navigation jumps between them. Polyglot adapters (§6) generate these edges during ingestion: when a Go function's docstring mentions a registered concept, the docstring → code edge auto-creates with `algo_provenance=docstring-mention-extraction@v0.x.y`.
+
+### 4.12 Demonstration use cases
+
+What the rebuild's cross-artifact graph enables (consumer flows; not Hylla-baked):
+
+- "Show me all functions across all my ingested codebases that implement consensus protocols" — concept query crossing N codebases via §4.10 cross-graph join.
+- "Show me the math papers cited by this Go module's import dependency tree" — combines §4.4 dependency DAG + §4.11 docs↔code edges + cross-artifact-kind traversal.
+- "Find code that implements the algorithm in paper X" — paper §4.11 doc node → `implements` edge → code node, with optional concept-tag filtering.
+- "What concepts unite these 3 codebases?" — concept-coverage query across all 3 artifact graphs, return shared `concept_id`s.
+- "Cross-domain analogy: math papers analogous to chemistry concepts" — concept-of-concept §4.9 `analogous-to` edges traversed across §4.10 cross-graph boundaries.
+- "Documentation drift detection: which functions changed since the docstring last referenced their behavior?" — temporal §3.1.2 + §4.11 docs↔code edges.
+
+These use cases demonstrate Hylla's potential for early use, contribution, and cross-disciplinary discovery. Consumers compose; Hylla provides primitives.
+
+### 4.13 Why this is different from grep / RAG / KG-RAG
+
+- **Grep**: string-only. No concept layer. Loses on synonyms, abstractions, cross-artifact joins.
+- **Embedding-only RAG**: vector similarity, no provenance. Cannot answer "WHY are these similar"; cannot trace the algorithm-of-relevance.
+- **KG-RAG / Knowledge-graph RAG**: typically per-corpus (one graph per project). No cross-corpus joins; no recursive concept hierarchies; no cross-domain.
+
+Hylla's distinguisher:
+
+1. **Recursive concept hierarchies + concept-of-concept edges** (§4.8 + §4.9).
+2. **Cross-graph concept join** (§4.10) — same `concept_id` across multiple artifact graphs spanning multiple domains.
+3. **Docs ↔ code edges** (§4.11) — first-class linking of natural-language descriptions to executable artifacts.
+4. **`algo_provenance` + `confidence` on every edge** (§4.1) — every connection traces to an algorithm + confidence.
+5. **`version_start / version_end` time-travel** (§3.1.2) — concepts evolve; old assertions stay queryable.
+6. **Primitives-not-policy** (§1.1.4) — consumers compose discovery flows; Hylla doesn't bake in a specific use case.
 
 ---
 
@@ -478,11 +569,28 @@ The current-tree enrichment loop (`internal/ingest/enrichment/Service`) carries 
 
 The rebuild ships day-one polyglot adapters for: Go (carry forward from current tree), Python, TypeScript / JavaScript, Rust. Each adapter ships with: grammar registration + structural mapper + enrichment hooks + ref resolver (LSP-backed where available; grammar-walk fallback otherwise). Additional languages (Swift, Java, C++, Ruby, etc.) ship via the same adapter pattern in subsequent rebuild drops.
 
-### 6.6 Markdown ingestion (per-`ta` reference)
+### 6.6 Markdown ingestion + the ta-inspiration source
 
-Per `RESEARCH_CONSUMER_CONTRACTS.md` §ta — `ta` already uses `gotreesitter` for markdown ingestion. The rebuild adopts a markdown adapter that mirrors `ta/internal/backend/md/Backend`'s scanner pattern. Markdown nodes map to structural-node taxonomy: section headings → `Type` (kind=`section`); paragraphs → `Block`; links → `Reference` (target=URL or another markdown node).
+Markdown ingestion is load-bearing for research-paper artifacts (see §4.11 docs↔code edges) and for docstring-bearing source files. The rebuild ships a markdown adapter under `internal/lang/markdown/`.
 
-This is what makes research-paper ingestion possible (papers in markdown / org-mode / reST). Combined with PDF-to-markdown preprocessing (out of SPEC scope; consumer-side or future deferred work), Hylla can ingest research papers as first-class artifacts.
+`ta` is referenced as a **design-pattern inspiration source** for this adapter, NOT an integration target. Per `RESEARCH_TA_MARKDOWN.md` (verified deep-read with 31 tool calls): ta's markdown backend uses a hand-rolled byte-walking ATX scanner, NOT tree-sitter. The Hylla rebuild EVALUATES ta's choices and adopts what fits — see §6.7.
+
+Hylla does NOT import ta, does NOT depend on ta, does NOT call ta. ta stays separate. The relationship is one-way design study.
+
+Combined with PDF-to-markdown preprocessing (out of SPEC scope; §11.13 deferred), Hylla can ingest research papers as first-class artifacts.
+
+### 6.7 Patterns from ta worth evaluating (inspiration, not integration)
+
+Per `RESEARCH_TA_MARKDOWN.md` (verified):
+
+- **§6.7.1 Hand-rolled scanners as a first-class polyglot tool, not just tree-sitter.** ta's `internal/backend/md/scanner.go` walks bytes with a stack-machine over ATX heading levels — no tree-sitter. Rationale: tree-sitter-markdown's CommonMark tokenizer is heavier than needed when structural slicing is heading-only. The rebuild's polyglot adapter interface (§6.1) accepts EITHER a tree-sitter parse OR a hand-rolled scanner output — backend authors pick per-language.
+- **§6.7.2 Single small `Backend` interface as the format-agnostic seam.** ta defines `record.Backend` with 4 methods (`List` / `Find` / `Emit` / `Splice`) at `record.go:63-82` — both md and file-record backends compile-time-assert it. The rebuild's `lang.Adapter` (§6.1) takes the same shape: small interface, multiple implementations, compile-time assertion.
+- **§6.7.3 Hierarchical `<type>.<chain>` addressing for record identity.** ta's `Section.Path()` walks parent → child slugs. The rebuild's structural-node IDs adopt the same hierarchical slug pattern for navigable, human-readable identifiers.
+- **§6.7.4 Universal `items[]` shape on every data tool.** ta's MCP tools take `items[]` where length 1 = single, length >1 = batch (`tools.go:22, 67, 92, 117, 140`). Collapses N similar tools into one shape. The rebuild's MCP read + mutation tools adopt the same `items[]` shape — agents see fewer distinct tool schemas; batch + single share the same call shape.
+- **§6.7.5 Per-call schema-validation gates on mutations.** ta's `Registry.Validate(sectionPath, data) *ValidationError` runs BEFORE mutation writes. The rebuild's `graph_edit.*` tools adopt the same per-call validation gate via `core.Schema.Validate` returning a typed error.
+- **§6.7.6 Sharply-separated read vs mutation tool surface.** ta's 9 tools split clean: `get` / `list_sections` / `search` / `schema` (read) vs `create` / `update` / `delete` / `move` / `init` (mutation). The rebuild keeps the same separation — read tools never have mutation side effects; mutation tools never advertise as read.
+
+Each pattern is an INPUT to the design conversation per rebuild drop. Some may be adopted, some rejected. ta does not constrain the rebuild — it informs it.
 
 ---
 
@@ -578,6 +686,9 @@ The **only operational FE Hylla consumer today**. Three sub-surfaces:
 - **Capability**: Read primary (search-heavy connection-discovery UI); Mutation (community refinement); Ingest restricted to power-users in Electron (not exposed to non-developer audience).
 - **Data shape**: structured JSON over MCP (local) or HTTP/JSON (hosted), mapped to Solid signals + Astro frontmatter.
 - **Both framings**: per dev §1.4 + `hylla-project.md:146`, Electron is the **architectural primary UI** for non-developer reach; build-order chronologically third (Swift → bubbletea TUI → Electron+web).
+- **Mobile chrome contract** (per `hylla-planning/stil-mobile-chrome.md`): Hylla Electron + web consumes stil-solid for mobile chrome (BottomTabs / floating Command FAB / sheet detents / left drawer / capability vim gate). Sequencing is **swift-first → solid-mirrors-after**: stil-swift owns shape discovery (FAB ergonomics, drag-handle distance, sheet snap points, safe-area handling on real iPhones); once stil-swift is good, stil-solid derives its component contract from stil-swift; then Tillsyn + Hylla pick up stil-solid as a dependency bump (NEVER reimplement chrome). Two JSON contract artifacts: `tokens.json` + `bindings.json`, plus mobile-chrome-specific `data-*` attributes (`data-aside-toggle`, `data-aside-launch="<mode>"`, `data-mobile-command-fab`) on structural primitives.
+- **iOS App Store payment rule** (applies to ALL Hylla iOS apps including any Hylla Electron iOS Capacitor wrap): payment ONLY through Stripe on hylla.io — never through App Store. NO payment UI inside the iOS app per Apple Guideline 3.1.3 / 3.1.5. Compliant pattern: free baseline + passive "Activate at hylla.io" message + license-server-issued magic-link / activation-code unlock. SPEC-level invariant for any Hylla mobile FE.
+- **Open shell decision** (deferred): Path A custom Apple WKWebView shell (shares signing/notarization with ro) vs Path B Capacitor (iOS + Android; per `tillsyn-project.md`). Either way mobile chrome lands identically (CSS / DOM); bridge surface differs (Capacitor plugins vs WKScriptMessageHandler).
 
 ### 8.4 Tillsyn (orchestrator-side stdio-MCP-consumer)
 
@@ -679,6 +790,47 @@ Per `hylla-architecture.md §7` (workspace-linking axis surfaced by droplet 2.2 
 ### 10.8 Product-phase split (Apple-native first; lykta styling deferred)
 
 Per `hylla-architecture.md §2` (product-phase axis surfaced by droplet 2.2 / `RESEARCH_VISION_DISTILLATION.md` axis (g)). Phase 1: Apple-native everything (Tillsyn macOS+iOS, ro-email, ro-browse, plus the existing `hylla` Go binary). Phase 2: lykta styling pass; redesigned bubbletea TUI with lykta-imports per `hylla-architecture.md §1.1`; Electron + web rebuild target (per §1.4 architectural primary-UI framing). The current-tree `internal/cli/tui/` carries forward as the Phase 1 TUI surface that must keep working through the rebuild branch's evolution; the redesigned-with-lykta-styling TUI is Phase 2 target only, no rebuild-branch implementation in this SPEC.
+
+### 10.9 Rebuild branch creation + clean-slate scope
+
+- **Branch name**: TBD (dev to choose). Per `feedback_no_v2_naming.md`: name after work content, no v2. Candidates: `polyglot-foundation` / `hex-rebuild` / `rebuild-foundation` / `spec-driven-rebuild`.
+- **Cut point**: branch off `main` at the SPEC commit (this commit + the closeout commit). Subsequent rebuild drops happen on this branch; current-tree `main` stays as-is until the rebuild branch supersedes.
+- **Clean-slate scope**: rebuild branch starts BLANK in non-essential files (per dev direction "wipe what is there, start anew"). New `go.mod`, new package skeleton, new magefile. Reference reads of current-tree code for design + research; no `cp -r` of implementation files.
+- **What stays from current tree** (read-only references, not code carryover): planning docs (`hylla-planning/*` — separate dir, untouched), the LICENSE (Apache 2.0 invariant §1.1.9), the test-fixture pattern (testcontainers config), prompt templates (`resources/prompts/blocks/*.tmpl` — content stays, ingestion is rebuilt), DGraph schema (`resources/schema/dgraph_v25.dql` — schema stays, adapter is rebuilt).
+
+### 10.10 Drop sequence (proposed; subject to dev direction)
+
+The rebuild's drop sequence is rebuild-drop scope, not SPEC scope. SPEC names what each drop must produce; the planner subagent at each drop's Phase 1 emits droplets. Likely shape:
+
+1. **DROP_3**: scaffold rebuild branch (new `go.mod`, hex package skeleton, new magefile).
+2. **DROP_4**: ports interfaces (carry-forward shape; language-neutral DTOs for `LSPPort` + `ParserPort` per §6).
+3. **DROP_5**: `core` types + config (per §3.1.1 + §3.1.5 + §3.1.6 contracts).
+4. **DROP_6**: storage adapter (DGraph; multi-graph registry per §3.6).
+5. **DROP_7**: ingest pipeline foundation (structural + enrichment + embeddings; forward-only per §3.7).
+6. **DROP_8**: per-language tree-sitter adapters (Go + Python + TypeScript / JavaScript + Rust per §6.5; sub-drops per language; markdown adapter per §6.6 with ta-inspired hand-rolled scanner option per §6.7).
+7. **DROP_9**: service layer per DROP_1 §6.2 (`internal/service/{search,artifact,refs,nav,node,run,ingest}/` + `graph_edit/` + `shadow/` + `chat/`).
+8. **DROP_10**: MCP server with stdio transport + 5-axis dynamic config + schema-rewriting (per §5).
+9. **DROP_11**: GDD primitives (`graph_edit.*` + `shadow.*` tools per §3.4.6).
+10. **DROP_12**: cross-artifact graph + concept-edge model (§4 — recursive concept hierarchies, cross-graph join, docs↔code edges, demonstration use cases per §4.12).
+11. **DROP_13**: TUI rebuild on hex boundary + lykta-styling (§8.1).
+12. **DROP_14**: CLI rebuild (§3.1.8 cross-surface equivalence).
+13. **DROP_15**: dogfood Tillsyn integration (§10.6).
+14. **DROP_16**: hosted API + cloud-auth (§9; greenfield).
+
+Drop sequence may evolve; this captures one valid shape. Each rebuild drop runs the cascade workflow (Plan → plan-QA → discuss → build → build-QA → verify → closeout).
+
+### 10.11 Parallel vs sequential
+
+- **Sequential** (deps stack): DROP_3 → 4 → 5 → 6 → 7 → 8 (per-language adapter foundation) → 9 → 10 → 11 → 12.
+- **Parallel-eligible after the foundation**:
+  - Per-language adapters (DROP_8a/b/c/d): all parallel after DROP_4 + DROP_5 + DROP_7 land.
+  - Per-tool MCP service entries (within DROP_10): parallel within the package set.
+  - DROP_13 (TUI) + DROP_14 (CLI): parallel after DROP_10.
+  - DROP_15 (Tillsyn dogfood) + DROP_16 (hosted API): parallel after the rebuild MVP.
+
+### 10.12 Forward-only ingest invariant carries through
+
+Per §3.7 + §3.1.13: rebuild MVP enforces forward-only ingest. "Go back to older versions" planning is roadmap-deferred per §11; the SPEC does not design for it now.
 
 ---
 
