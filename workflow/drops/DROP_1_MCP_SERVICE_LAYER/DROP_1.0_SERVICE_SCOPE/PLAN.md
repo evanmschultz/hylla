@@ -1,6 +1,6 @@
 # DROP_1.0 — service/scope shared helpers + traversal-scope constants + DQL filter primitives
 
-**State:** planning
+**State:** building
 **Blocked by:** —
 **Paths (expected):** `internal/service/scope/**` (new dir only)
 **Packages (expected):** `internal/service/scope` (new)
@@ -40,7 +40,7 @@ See parent DROP_1's PLAN.md "Sub-drop 1.0" row for full per-symbol enumeration w
 - **Acceptance:**
   - New file `internal/service/scope/field.go` declares package `scope` with a one-paragraph package-level doc comment summarizing the package as "shared scope-resolution helpers, traversal-scope constants, and DQL filter primitives extracted from internal/cli for use by the typed service-layer packages under internal/service/."
   - Exports `StringField(node map[string]any, key string) string` — semantics identical to today's `internal/cli/mcp_nav.go:128-139` private `stringField` (trims string + falls back to `fmt.Sprint(typed)` for non-string types).
-  - Exports `BoolField(node map[string]any, key string) bool` — semantics identical to today's `internal/cli/mcp_nav.go:142-155` private `boolField` (returns `false` for missing/empty, `EqualFold("true")` for string variants).
+  - Exports `BoolField(node map[string]any, key string) bool` — semantics identical to today's `internal/cli/mcp_nav.go:142-155` private `boolField` (returns `false` for missing/empty, bool-typed values pass through directly via type-switch, string variants use `strings.EqualFold("true")` for case-insensitive truth match, default arm calls `fmt.Sprint(typed)` then re-tests case-insensitively for `"true"` to handle non-string non-bool typed values like `json.Number`).
   - Co-located `field_test.go` table-driven tests cover: missing key, string value with surrounding whitespace, non-string scalar (e.g. `int`, `float64`), nil map, the `"true"` / `"True"` / `"TRUE"` / `"false"` / `"other"` cases for `BoolField`, and the bool-typed-value passthrough.
   - `mage checkPkg internal/service/scope` passes. Coverage on the new file is at or above 90% (these are pure leaf functions; trivial to cover fully).
 - **Blocked by:** —
@@ -68,7 +68,7 @@ See parent DROP_1's PLAN.md "Sub-drop 1.0" row for full per-symbol enumeration w
 - **Packages:** `internal/service/scope`
 - **Acceptance:**
   - New file `internal/service/scope/filter.go` declares package `scope`, imports `fmt`, `strings`, and `github.com/evanmschultz/hylla/internal/core` for `core.ArtifactRef`.
-  - Exports the const `OpenVersionEnd int64 = int64(^uint64(0) >> 1)` with a Godoc comment matching today's `internal/cli/mcp_queries.go` `openVersionEnd` ("the sentinel used for open version ranges").
+  - Exports the const `OpenVersionEnd = int64(^uint64(0) >> 1)` (mirrors source verbatim; the `int64(...)` conversion on the RHS already types the constant — explicit type annotation on LHS is redundant per `mcp_queries.go` source) with a Godoc comment matching today's `internal/cli/mcp_queries.go` `openVersionEnd` ("the sentinel used for open version ranges").
   - Exports the following functions with semantics identical to their lowercase counterparts in `internal/cli/mcp_queries.go`:
     - `JoinFilterClauses(clauses ...string) string` — trim each, drop empty, `strings.Join(..., " AND ")`.
     - `RepoBranchFilter(ref core.ArtifactRef) string` — empty if `ref.Branch` blank; else `eq(branch, %q)`.
