@@ -1,0 +1,29 @@
+# _BLOCKERS.toml — workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.0_SERVICE_SCOPE/
+# Immediate-children sibling blocker ledger.
+# Mirrors inline `Blocked by:` bullets in PLAN.md; PLAN.md is truth.
+# See ../../WORKFLOW.md § "_BLOCKERS.toml — Sibling Blocker Ledger".
+#
+# Sub-drop 1.0 (Phase 1a precursor for parent DROP_1) decomposes into 4
+# droplets via Cut A (per-source-file slice). All four droplets write to
+# the same Go package `internal/service/scope` — one compile unit per
+# AGENT_CASCADE_DESIGN.md §2.2 — so they MUST serialize via explicit
+# blocked_by chain. Order matches dependency depth: leaves first, then
+# the DQL primitive cluster, then the traversal layer that composes
+# everything below.
+#
+# Droplet 1.0.1 (field.go) is a leaf — no entry below.
+
+[[blockers]]
+node = "1.0.2"
+blocked_by = ["1.0.1"]
+reason = "parse.go shares internal/service/scope package with field.go (1.0.1) — Go single-compile-unit rule per §2.2; mage checkPkg conflict avoided by serializing"
+
+[[blockers]]
+node = "1.0.3"
+blocked_by = ["1.0.2"]
+reason = "filter.go shares internal/service/scope package with field.go (1.0.1) + parse.go (1.0.2); also imports core.ArtifactRef for RepoBranchFilter / RepoScopeFilter / RepoRefValue (covered transitively)"
+
+[[blockers]]
+node = "1.0.4"
+blocked_by = ["1.0.3"]
+reason = "traversal.go shares internal/service/scope package with all earlier droplets; the assemblers (TraversalFilter / NavTraversalFilter / InboundPackageTraversalFilter) call DQL primitives from filter.go (1.0.3) — depends_on chain matches blocked_by chain"
