@@ -48,7 +48,7 @@ See parent DROP_1's PLAN.md "Sub-drop 1.0" row for full per-symbol enumeration w
 
 ### Droplet 1.0.2 — parse.go (scope parsers)
 
-- **State:** todo
+- **State:** done
 - **Paths:** `internal/service/scope/parse.go`, `internal/service/scope/parse_test.go`
 - **Packages:** `internal/service/scope`
 - **Acceptance:**
