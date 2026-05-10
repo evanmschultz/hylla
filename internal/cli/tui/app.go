@@ -694,7 +694,7 @@ func sameScreenInstance(left screen, right screen) bool {
 	if leftValue.Type() != rightValue.Type() {
 		return false
 	}
-	if leftValue.Kind() == reflect.Ptr && rightValue.Kind() == reflect.Ptr {
+	if leftValue.Kind() == reflect.Pointer && rightValue.Kind() == reflect.Pointer {
 		return leftValue.Pointer() == rightValue.Pointer()
 	}
 	if leftValue.Type().Comparable() {

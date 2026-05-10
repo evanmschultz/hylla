@@ -2121,7 +2121,7 @@ func sameProcessLogBuffer(left LogBuffer, right LogBuffer) bool {
 		return left == right
 	}
 	switch leftValue.Kind() {
-	case reflect.Ptr, reflect.UnsafePointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+	case reflect.Pointer, reflect.UnsafePointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
 		return leftValue.Pointer() == rightValue.Pointer()
 	default:
 		return false
