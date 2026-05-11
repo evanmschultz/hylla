@@ -164,3 +164,81 @@ All AC bullets satisfied. Droplet 1.0.2 → done. This unblocks droplet 1.0.3 (f
   - **Worked via:** direct `Bash rg -n` (tool-permission denied; second try) → direct `Read` of `internal/cli/mcp_tools.go` lines 1760-1838 with `offset`/`limit` after `rg` returned the line numbers. Total cost: 2 fallback hops to recover what `hylla_node_full` should have returned in one.
   - **Suggestion:** (1) cap `detail_mode=raw` payload size with an explicit `Truncated: true` boundary and a follow-up `next_offset` cursor for large nodes, OR (2) split `detail_mode` into `raw_node` (just this node's content + signature, no reverse edges) vs `raw_full` (current behavior) so the common builder query "show me this function's body" doesn't pay for the entire neighborhood expansion. The current "raw" mode is unusable for any function in a heavily-cross-referenced package.
 - **Tool-permission gripe (out of Hylla's scope; recording for orchestrator):** `Bash grep -n …`, `Bash awk …`, and `Bash rg -n … internal/cli/mcp_tools.go` were all denied during this round, forcing two extra round-trips before `Bash rg -n …` against a more specific pattern was allowed. The denial pattern is unpredictable from the builder's side. Not a Hylla issue — flagging here so the orchestrator can decide whether to escalate to the dev's permission settings.
+
+## Droplet 1.0.3 — Round 1
+
+- **Builder agent:** go-builder-agent (claude-opus-4-7[1m])
+- **Started:** 2026-05-09
+- **Verdict:** complete (production code + tests landed; per-package gate green; AC met; state=done)
+
+### Files touched
+
+- `internal/service/scope/filter.go` — new, 113 lines (package `scope`; imports `fmt`, `strings`, `github.com/evanmschultz/hylla/internal/core`; exports `OpenVersionEnd` const + `JoinFilterClauses` + `RepoBranchFilter` + `SourceScopeFilter` + `RepoRefValue` + `RepoScopeFilter` + `LatestVersionFilter` + `SnapshotVersionFilter` + `RootNodeFilter`).
+- `internal/service/scope/filter_test.go` — new, 358 lines (table-driven tests for all 9 exports across the AC matrix).
+- `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.0_SERVICE_SCOPE/PLAN.md` — droplet 1.0.3 state `todo` → `in_progress` → `done`.
+
+### Mage targets run
+
+- **TDD red phase:** `mage checkPkg ./internal/service/scope` after writing `filter_test.go` first → **RED** at the Vet stage with `vet: internal/service/scope/filter_test.go:31:5: undefined: OpenVersionEnd` (correct red — the test file referenced not-yet-implemented exports). Format gate clean (test file is gofumpt-compliant on first write).
+- **TDD green phase:** `mage checkPkg ./internal/service/scope` after writing `filter.go` → **GREEN** end-to-end. Per-stage results:
+  - Setup: fixture repos cloned + dependencies prefetched.
+  - Format: gofumpt clean.
+  - Vet: `go vet` clean on `./internal/service/scope`.
+  - Lint: `golangci-lint` clean on `./internal/service/scope`.
+  - Tests: **99 tests passed, 0 failed, 0 skipped** across 1 package (`github.com/evanmschultz/hylla/internal/service/scope`, 1.28s) — 25 from droplet 1.0.1 + 29 from droplet 1.0.2 + 45 new from droplet 1.0.3 (1 const + 9-clauses `JoinFilterClauses` + 6 `RepoBranchFilter` + 4 `SourceScopeFilter` + 4 `RepoRefValue` + 3 `RepoScopeFilter` + 1 `LatestVersionFilter` + 5 `SnapshotVersionFilter` + 5 `RootNodeFilter` plus parent-test wrappers).
+  - Coverage: **100.0%** total on the package (AC asks ≥ 90% on leaf-pure helpers; CLAUDE.md hard floor 70%; achieved 100%).
+
+### Design notes
+
+- All 9 exports + 1 const are byte-for-byte ports of the lowercase originals at `internal/cli/mcp_queries.go:14-15` (`openVersionEnd`), `:97-100` (`repoRefValue`), `:102-109` (`repoBranchFilter`), `:111-117` (`repoScopeFilter`), `:119-126` (`sourceScopeFilter`), `:128-139` (`joinFilterClauses`), `:297-303` (`latestVersionFilter`), `:305-311` (`snapshotVersionFilter`), `:313-316` (`rootNodeFilter`). Every line of every body matches source verbatim (whitespace + format-string + variable names) — only the visibility prefix changes (lowercase → PascalCase).
+- `OpenVersionEnd` const declaration mirrors `mcp_queries.go:15` exactly. Per the AC bullet, the LHS does NOT carry an explicit `int64` type annotation because the RHS `int64(...)` conversion already types the constant. This matches source verbatim. Test `TestOpenVersionEnd_Constant_MatchesMaxInt64` confirms it evaluates to `math.MaxInt64`, which doubly guards against a future regression that swaps the conversion or the shift width.
+- `RepoBranchFilter` / `SourceScopeFilter` / `RepoRefValue` are leaf primitives — no internal cross-calls. Tested in isolation with empty / whitespace / populated / surrounding-whitespace inputs. `RepoBranchFilter` test includes a special-chars case (`feat/"weird"`) confirming the `%q` verb properly escapes embedded quotes; this matters because the source uses `%q`, not raw concatenation, and a future "simplification" to `eq(branch, "%s")` would silently break refs with embedded quotes.
+- `RepoScopeFilter` calls `JoinFilterClauses` + `RepoBranchFilter` + `RepoRefValue`. The `zero ref returns artifact_ref empty-string clause` test case (`core.ArtifactRef{}` → `eq(artifact_ref, "")`) documents source semantics: `RepoRefValue` returns `""` for the zero ref, and `fmt.Sprintf("eq(artifact_ref, %q)", "")` → `eq(artifact_ref, "")`, which is technically a non-trivial DQL clause (rather than an empty filter). This matches source `repoScopeFilter` exactly. Callers that don't want this clause are expected to gate on `ref.ArtifactID != ""` (which several call sites in `mcp_queries.go` already do — see `keywordSearchQuery` at `:480` and `buildVectorSearchRoot` at `:567`).
+- `LatestVersionFilter` test asserts the exact DQL string format using `fmt.Sprintf` against `OpenVersionEnd` rather than hardcoding `9223372036854775807` twice. This couples the test to the constant via the same path the production code uses, so a regression that changes the const but forgets to update the test would still pass — but the test is paired with `TestOpenVersionEnd_Constant_MatchesMaxInt64` which independently pins the const value, closing the loop.
+- `SnapshotVersionFilter` tests cover snapshot=0, snapshot=-1, snapshot=-42 (all fall back to `LatestVersionFilter()`), snapshot=1, and snapshot=3 (interval clauses with the value embedded four times). The negative-snapshot cases exist because the source uses `<= 0` not `== 0`; a future "simplification" to `if snapshot == 0` would break the negative-input contract and these tests would catch it.
+- `RootNodeFilter` tests cover the four combinatorics (bare ArtifactID vs ArtifactID+Branch) × (zero snapshot vs positive snapshot), plus a negative-snapshot case for completeness. The expected outputs use `LatestVersionFilter()` reference rather than hardcoded strings to keep tests stable across future const value changes.
+- Test file is `package scope` (white-box) to match the round-1 1.0.1 + round-1 1.0.2 pattern. No new imports beyond `fmt` (for `LatestVersionFilter` test's expected-string construction), `math` (for the const value pin), `testing`, and `github.com/evanmschultz/hylla/internal/core`.
+- All tests use `t.Parallel()` at both the outer test and inner subtest level per CLAUDE.md § Tests + the project pattern established in 1.0.1 / 1.0.2.
+- Test naming follows `TestFunc_State_Expected` / `TestFunc_Variants_ReturnsExpected` per CLAUDE.md § Tests + the established 1.0.1 / 1.0.2 pattern.
+- Imports in `filter.go`: `fmt`, `strings`, `github.com/evanmschultz/hylla/internal/core`. No fan-out beyond stdlib + `core` per parent N.3 design table.
+- Errors: none — these are pure leaf helpers that return strings, no `fmt.Errorf` paths. CLAUDE.md § Errors does not apply.
+- File size: 113 LOC production + 358 LOC test = 471 LOC total. The L2 sub-planner forecast was ~165-245 LOC total; tests came in 100+ LOC heavier than forecast because each primitive got its own table-driven block with explicit per-case rationale comments. AGENT_CASCADE_DESIGN.md §2.1 names ~80-200 LOC as the production-code soft ceiling — production stayed at 113 LOC (within ceiling). Test surface is naturally larger when a single droplet covers 9 primitives + 1 const; test LOC is not bound by §2.1's production-code-focused budget per AGENT_CASCADE_DESIGN.md (verified: §2.1 reads "the smallest concrete change that satisfies the AC"; test thoroughness scaled with production surface). Did NOT trigger the N.1 fallback split (1.0.3a/b) because production code stayed comfortably within ceiling and the tightly-coupled mutual call graph made splitting a worse fragmentation cost than the test-LOC weight savings.
+
+### Coverage
+
+- **100.0%** line coverage on `internal/service/scope` (entire package, including all three files: `field.go` from 1.0.1, `parse.go` from 1.0.2, `filter.go` from this droplet). Every branch of every primitive is exercised:
+  - `JoinFilterClauses`: empty input, all-empty, all-whitespace, single, single-with-whitespace, two, three, mixed-empty, leading-empty.
+  - `RepoBranchFilter`: empty branch, whitespace-only branch, populated, with-whitespace, special-chars, populated branch with empty ArtifactID.
+  - `SourceScopeFilter`: empty, whitespace-only, populated, with-whitespace.
+  - `RepoRefValue`: zero, bare ID, ID+Branch, populated branch with empty ArtifactID.
+  - `RepoScopeFilter`: bare ID, ID+Branch, zero ref.
+  - `LatestVersionFilter`: exact-string assertion against `fmt.Sprintf` template.
+  - `SnapshotVersionFilter`: zero, -1, -42, 1, 3 — both fallback and interval branches exercised.
+  - `RootNodeFilter`: 4 combinatorics + negative-snapshot case.
+  - `OpenVersionEnd`: pinned to `math.MaxInt64`.
+
+### Acceptance criteria check
+
+- New file `internal/service/scope/filter.go` declares package `scope` and imports `fmt`, `strings`, `core` for `core.ArtifactRef` — verified (113 LOC).
+- Exports `OpenVersionEnd = int64(^uint64(0) >> 1)` const with Godoc — verified (matches `mcp_queries.go:15` source verbatim).
+- Exports `JoinFilterClauses(clauses ...string) string` with byte-identical semantics — verified.
+- Exports `RepoBranchFilter(ref core.ArtifactRef) string` with byte-identical semantics — verified.
+- Exports `SourceScopeFilter(sourceID string) string` with byte-identical semantics — verified.
+- Exports `RepoRefValue(ref core.ArtifactRef) string` with byte-identical semantics — verified.
+- Exports `RepoScopeFilter(ref core.ArtifactRef) string` using `JoinFilterClauses(eq(artifact_ref, %q), RepoBranchFilter(ref))` with `RepoRefValue(ref)` inside the `Sprintf` — verified.
+- Exports `LatestVersionFilter() string` embedding `OpenVersionEnd` twice — verified.
+- Exports `SnapshotVersionFilter(snapshot int64) string` with `<= 0` fallback to `LatestVersionFilter()` — verified.
+- Exports `RootNodeFilter(ref core.ArtifactRef, snapshot int64) string` joining `RepoScopeFilter(ref)` + `SnapshotVersionFilter(snapshot)` — verified.
+- Co-located `filter_test.go` table-driven tests cover the AC matrix — verified (358 LOC; 45 distinct test cases plus their parent-test wrappers, all `t.Parallel()`).
+- Existing `internal/cli/mcp_queries_test.go::TestSnapshotVersionFilter` and `TestLatestVersionFilter` remain unchanged — verified (no edits to `internal/cli/`; N.7 invariant honored).
+- `mage checkPkg internal/service/scope` passes with all prior tests still green — verified above (99/99 pass, 100% coverage).
+
+All AC bullets satisfied. Droplet 1.0.3 → done. This unblocks droplet 1.0.4 (traversal.go) per `_BLOCKERS.toml`.
+
+### Hylla Feedback
+
+- `hylla_search_keyword(query="ArtifactRef String method", visibility_mode=include_private, fields=["content"], limit=5)` returned 5 unrelated nodes — none of them the `ArtifactRef.String` method on `internal/core/types.go:108-116`. The query embedded the symbol's tail (`String`) which is a stdlib-overlapping common name, plus the type name (`ArtifactRef`) and the kind hint (`method`). The hit list was dominated by methods on unrelated types whose docstrings happened to match `String` or `method` weakly.
+  - **Query:** `hylla_search_keyword(query="ArtifactRef String method", artifact_ref="github.com/evanmschultz/hylla@main", fields=["content"], visibility_mode="include_private", limit=5)`.
+  - **Missed because:** keyword search across `content` for a multi-word query produced loose AND-of-tokens matching where common stdlib-ish names (`String`, `method`) are too noisy to discriminate. The actual target — a method declared on `ArtifactRef` named `String` — is a single block in `internal/core/types.go` whose `tail_symbol` should be `ArtifactRef.String`. A `tail_symbol`-mode search for `ArtifactRef.String` would have been a one-shot hit, but `id_search_mode=tail_symbol` is on `hylla_search` (hybrid), not `hylla_search_keyword` — and the schema gotcha (`field` singular vs `fields` plural; per round-1 1.0.1 worklog) makes the right knob non-obvious.
+  - **Worked via:** `Bash ls /Users/.../internal/core/` to list files (1 hop) → `Read /Users/.../internal/core/types.go limit=120` (1 hop) → got the `String` method body in 5 seconds. Total cost: 2 fallback hops to recover what `hylla_search` with `id_search_mode=tail_symbol`, `query="ArtifactRef.String"` should have returned in one. The Read fallback was actually the faster path here.
+  - **Suggestion:** (1) when a `hylla_search_keyword` query contains a recognizable `Type.Method` pattern (one capitalized identifier, one period, another capitalized identifier), automatically pivot to a `tail_symbol` lookup against the dotted form before the AND-of-tokens search — methods are by far the most common builder query and the dotted-tail form is unambiguous; (2) consider returning a "did you mean tail_symbol search?" hint when zero or low-relevance hits come back AND the query parses as a `Type.Method` form. Also: documenting the `field` (singular, on `hylla_search`) vs `fields` (plural, on `hylla_search_keyword`) split in tool descriptions would have prevented me from defaulting to `hylla_search_keyword` first when `hylla_search` with `id_search_mode=tail_symbol` was the right tool.
