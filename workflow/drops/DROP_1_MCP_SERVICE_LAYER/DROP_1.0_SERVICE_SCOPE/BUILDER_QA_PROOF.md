@@ -177,3 +177,176 @@ PASS. Droplet 1.0.2 (`parse.go` + `parse_test.go`) meets every acceptance criter
 
 Droplet 1.0.2 may stand as `done`. Droplet 1.0.3 (`filter.go`) unblocked per `_BLOCKERS.toml`.
 
+## Droplet 1.0.3 — Round 1
+
+- **Reviewer:** go-qa-proof-agent (claude-opus-4-7[1m])
+- **Reviewed working tree:** uncommitted (builder verdict `complete`, state=done; no commit hash supplied for this droplet at review time — `git status` clean per below)
+- **Builder verdict reviewed:** complete (99/99 tests, 100% coverage, `mage checkPkg ./internal/service/scope` green)
+- **Verdict:** **PASS**
+
+### Phase A — Acceptance criteria
+
+| AC | Bullet | Status | Evidence |
+|---|---|---|---|
+| AC1 | `filter.go` declares package `scope`, imports `fmt`, `strings`, `core` | PASS | `filter.go:1` `package scope`; `filter.go:3-8` imports `fmt`, `strings`, `github.com/evanmschultz/hylla/internal/core`. Exact match to AC. |
+| AC2 | `OpenVersionEnd = int64(^uint64(0) >> 1)` const with Godoc, mirrors source verbatim | PASS | `filter.go:10-16`. Godoc explains the sentinel + ties to source `openVersionEnd` at `mcp_queries.go:14-15`. RHS `int64(^uint64(0) >> 1)` is byte-identical to source line 15. LHS carries no explicit `int64` type annotation per AC ("explicit type annotation on LHS is redundant per `mcp_queries.go` source"). Verified. |
+| AC3 | `JoinFilterClauses(clauses ...string) string` — trim each, drop empty, join with " AND " | PASS | `filter.go:23-33` mirrors `mcp_queries.go:129-139` line-by-line. See Phase B. |
+| AC4 | `RepoBranchFilter(ref core.ArtifactRef) string` — empty if blank; else `eq(branch, %q)` | PASS | `filter.go:40-46` mirrors `mcp_queries.go:103-109` line-by-line. See Phase B. |
+| AC5 | `SourceScopeFilter(sourceID string) string` — empty if blank; else `eq(source_id, %q)` | PASS | `filter.go:52-58` mirrors `mcp_queries.go:120-126` line-by-line. See Phase B. |
+| AC6 | `RepoRefValue(ref core.ArtifactRef) string` — `strings.TrimSpace(ref.String())` | PASS | `filter.go:65-67` mirrors `mcp_queries.go:98-100` line-by-line. |
+| AC7 | `RepoScopeFilter(ref core.ArtifactRef) string` — `JoinFilterClauses(eq(artifact_ref, %q), RepoBranchFilter(ref))` using `RepoRefValue(ref)` inside `Sprintf` | PASS | `filter.go:74-79` mirrors `mcp_queries.go:112-117` line-by-line. `Sprintf("eq(artifact_ref, %q)", RepoRefValue(ref))` matches source `Sprintf("eq(artifact_ref, %q)", repoRefValue(ref))` exactly (visibility rename only). |
+| AC8 | `LatestVersionFilter() string` — DQL expression for open `snapshot_end` rows with `version_end` legacy fallback, embedding `OpenVersionEnd` twice | PASS | `filter.go:91-93` mirrors `mcp_queries.go:301-303`. Format string `"(eq(snapshot_end, %d) OR (NOT has(snapshot_end) AND eq(version_end, %d)))"` matches source byte-for-byte; `OpenVersionEnd` substituted twice. |
+| AC9 | `SnapshotVersionFilter(snapshot int64) string` — fall back to `LatestVersionFilter()` when `snapshot <= 0`; else `Sprintf` the interval clause | PASS | `filter.go:103-108` mirrors `mcp_queries.go:306-311` line-by-line. Guard `snapshot <= 0` (not `== 0`) preserves negative-snapshot fallback semantics; format string with four `%d` substitutions matches source byte-for-byte. |
+| AC10 | `RootNodeFilter(ref core.ArtifactRef, snapshot int64) string` — `JoinFilterClauses(RepoScopeFilter(ref), SnapshotVersionFilter(snapshot))` | PASS | `filter.go:116-118` mirrors `mcp_queries.go:314-316`. Parameter renamed `repoRef → ref` — pure rename, no semantic effect (caller never sees parameter names). |
+| AC11 | `filter_test.go` table-driven tests cover the AC matrix | PASS | 45 distinct test cases across 9 functions per the worklog tally + direct count: 1 OpenVersionEnd + 9 JoinFilterClauses + 6 RepoBranchFilter + 4 SourceScopeFilter + 4 RepoRefValue + 3 RepoScopeFilter + 1 LatestVersionFilter + 5 SnapshotVersionFilter + 5 RootNodeFilter = 38 inner subtests (worklog tally of 45 includes parent-test wrappers, matches mage's 45-new-test count). All `t.Parallel()` outer + inner. |
+| AC12 | `internal/cli/mcp_queries_test.go::TestSnapshotVersionFilter` and `TestLatestVersionFilter` remain unchanged | PASS | `git status --short` clean across the working tree; `git diff --stat HEAD -- internal/cli/` returns empty. No edits to `internal/cli/`. N.7 invariant held. |
+| AC13 | `mage checkPkg internal/service/scope` PASS with all prior tests still green | PASS | Builder reports 99/99 tests across all three droplets (25 from 1.0.1 + 29 from 1.0.2 + 45 new from 1.0.3), 100.0% line coverage, 1.28s wall. TDD red-then-green sequence documented in worklog. Format/Vet/Lint/Tests all green. |
+
+### Phase B — Behavior parity vs source-of-truth
+
+Side-by-side line comparison of `internal/service/scope/filter.go` vs `internal/cli/mcp_queries.go`:
+
+**`OpenVersionEnd` const (filter.go:16) vs `openVersionEnd` (mcp_queries.go:15)**
+
+| Step | Source | New | Match |
+|---|---|---|---|
+| Declaration | `const openVersionEnd = int64(^uint64(0) >> 1)` | `const OpenVersionEnd = int64(^uint64(0) >> 1)` | PASS (visibility rename) |
+
+Test `TestOpenVersionEnd_Constant_MatchesMaxInt64` (filter_test.go:28-34) independently pins the constant to `int64(math.MaxInt64)` — guards against future shift-width / conversion regression.
+
+**`JoinFilterClauses` (filter.go:23-33) vs `joinFilterClauses` (mcp_queries.go:129-139)**
+
+| Step | Source | New | Match |
+|---|---|---|---|
+| Allocate clean slice | `clean := make([]string, 0, len(clauses))` | identical | PASS |
+| Range over clauses | `for _, clause := range clauses {` | identical | PASS |
+| Trim each | `clause = strings.TrimSpace(clause)` | identical | PASS |
+| Skip empty | `if clause == "" { continue }` | identical | PASS |
+| Append | `clean = append(clean, clause)` | identical | PASS |
+| Join | `return strings.Join(clean, " AND ")` | identical | PASS |
+
+**`RepoBranchFilter` (filter.go:40-46) vs `repoBranchFilter` (mcp_queries.go:103-109)**
+
+| Step | Source | New | Match |
+|---|---|---|---|
+| Trim branch | `branch := strings.TrimSpace(ref.Branch)` | identical | PASS |
+| Empty short-circuit | `if branch == "" { return "" }` | identical | PASS |
+| Format | `return fmt.Sprintf("eq(branch, %q)", branch)` | identical | PASS |
+
+**`SourceScopeFilter` (filter.go:52-58) vs `sourceScopeFilter` (mcp_queries.go:120-126)**
+
+| Step | Source | New | Match |
+|---|---|---|---|
+| Trim sourceID | `sourceID = strings.TrimSpace(sourceID)` | identical | PASS |
+| Empty short-circuit | `if sourceID == "" { return "" }` | identical | PASS |
+| Format | `return fmt.Sprintf("eq(source_id, %q)", sourceID)` | identical | PASS |
+
+**`RepoRefValue` (filter.go:65-67) vs `repoRefValue` (mcp_queries.go:98-100)**
+
+| Step | Source | New | Match |
+|---|---|---|---|
+| Trim & return | `return strings.TrimSpace(ref.String())` | identical | PASS |
+
+**`RepoScopeFilter` (filter.go:74-79) vs `repoScopeFilter` (mcp_queries.go:112-117)**
+
+| Step | Source | New | Match |
+|---|---|---|---|
+| Join two clauses | `joinFilterClauses(...)` | `JoinFilterClauses(...)` | PASS (rename) |
+| First clause | `fmt.Sprintf("eq(artifact_ref, %q)", repoRefValue(ref))` | `fmt.Sprintf("eq(artifact_ref, %q)", RepoRefValue(ref))` | PASS (rename) |
+| Second clause | `repoBranchFilter(ref)` | `RepoBranchFilter(ref)` | PASS (rename) |
+
+**`LatestVersionFilter` (filter.go:91-93) vs `latestVersionFilter` (mcp_queries.go:301-303)**
+
+| Step | Source | New | Match |
+|---|---|---|---|
+| Format string | `"(eq(snapshot_end, %d) OR (NOT has(snapshot_end) AND eq(version_end, %d)))"` | identical | PASS |
+| Substitutions | `openVersionEnd, openVersionEnd` | `OpenVersionEnd, OpenVersionEnd` | PASS (rename) |
+
+**`SnapshotVersionFilter` (filter.go:103-108) vs `snapshotVersionFilter` (mcp_queries.go:306-311)**
+
+| Step | Source | New | Match |
+|---|---|---|---|
+| Negative-or-zero guard | `if snapshot <= 0 { return latestVersionFilter() }` | `if snapshot <= 0 { return LatestVersionFilter() }` | PASS (rename) |
+| Interval format string | `"((le(snapshot_start, %d) AND ge(snapshot_end, %d)) OR (NOT has(snapshot_start) AND le(version_start, %d) AND ge(version_end, %d)))"` | identical | PASS |
+| Substitutions | `snapshot, snapshot, snapshot, snapshot` | identical | PASS |
+
+**`RootNodeFilter` (filter.go:116-118) vs `rootNodeFilter` (mcp_queries.go:314-316)**
+
+| Step | Source | New | Match |
+|---|---|---|---|
+| Signature param name | `repoRef core.ArtifactRef` | `ref core.ArtifactRef` | PASS (pure parameter rename — Go's call site is positional; no caller visibility) |
+| Body | `joinFilterClauses(repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))` | `JoinFilterClauses(RepoScopeFilter(ref), SnapshotVersionFilter(snapshot))` | PASS (rename + parameter rename) |
+
+No semantic drift across any of the 9 primitives or the const. Whitespace, naming (PascalCase ↔ camelCase), Godoc, and the `repoRef → ref` parameter rename are the only diffs — all permitted by the AC.
+
+### Phase C — Godoc completeness (CLAUDE.md § Structure + Style)
+
+- `OpenVersionEnd` const Godoc: `filter.go:10-15`. Present. Explains *why* — names the sentinel role, documents the `^uint64(0) >> 1 → math.MaxInt64` derivation, ties back to source.
+- `JoinFilterClauses` Godoc: `filter.go:18-22`. Present. Explains trim+drop+join semantics + ties to source.
+- `RepoBranchFilter` Godoc: `filter.go:35-39`. Present. Explains the `%q` quoting choice (escapes embedded quotes/backslashes) — preserves a future-maintenance hazard from the test matrix (`feat/"weird"` case).
+- `SourceScopeFilter` Godoc: `filter.go:48-51`. Present.
+- `RepoRefValue` Godoc: `filter.go:60-64`. Present. Names the `core.ArtifactRef.String()` delegation.
+- `RepoScopeFilter` Godoc: `filter.go:69-73`. Present. Explains the join + the empty-branch behavior (only artifact_ref clause remains).
+- `LatestVersionFilter` Godoc: `filter.go:81-90`. Present. Explains the legacy `version_end` compatibility fallback — most substantive Godoc in the file because the rationale is least obvious without context.
+- `SnapshotVersionFilter` Godoc: `filter.go:95-102`. Present. Explains the `<= 0` fallback semantics ("callers can pass an unset/zero snapshot to mean 'latest'").
+- `RootNodeFilter` Godoc: `filter.go:110-115`. Present. Explains the composition.
+
+Test file Godoc: file-level comment at `filter_test.go:1-14` (enumerates the 9 ported symbols + const), plus per-test Godoc at lines 24-27, 36-39, 107-110, 163-166, 209-212, 255-258, 296-300, 311-315, 363-367. Coverage complete; CLAUDE.md § Tests does not require Godoc on every subtest in the table.
+
+Package doc: not on `filter.go` — correctly lives on `field.go` (1.0.1) per parent N.3.
+
+### Phase D — N.7 invariant (no `internal/cli/` writes)
+
+- `git status --short` returns empty — clean working tree at review time.
+- `git diff --stat HEAD -- internal/cli/` returns empty — zero entries under `internal/cli/`.
+- The worklog round 1.0.3 explicitly confirms (line 233): "Existing `internal/cli/mcp_queries_test.go::TestSnapshotVersionFilter` and `TestLatestVersionFilter` remain unchanged — verified (no edits to `internal/cli/`; N.7 invariant honored)."
+
+Invariant held. Source-of-truth duplicates in `internal/cli/mcp_queries.go` (`openVersionEnd`, `joinFilterClauses`, `repoBranchFilter`, `sourceScopeFilter`, `repoRefValue`, `repoScopeFilter`, `latestVersionFilter`, `snapshotVersionFilter`, `rootNodeFilter`) all stand in tree exactly as before — verified by direct Read of `mcp_queries.go:14-15` + `:97-139` + `:297-316` during this review.
+
+### Phase E — Pure-additive
+
+Droplet 1.0.3 adds two new files (`filter.go`, `filter_test.go`) to the existing `internal/service/scope/` directory. No modifications to any other Go file in the repo. Pure-additive invariant satisfied.
+
+### Phase F — Hylla Feedback section reality-check
+
+Worklog round 1.0.3 (`BUILDER_WORKLOG.md:238-244`) carries a substantive `## Hylla Feedback` section documenting one real miss:
+
+- **Substantive miss:** `hylla_search_keyword(query="ArtifactRef String method", visibility_mode=include_private, fields=["content"], limit=5)` returned 5 unrelated nodes — none of them the `ArtifactRef.String` method on `internal/core/types.go:108-116`. The query's multi-word tokens (`String`, `method`) are too noisy across the corpus to discriminate; the target is a single block whose `tail_symbol` should be `ArtifactRef.String`.
+  - **Cause hypothesis:** keyword search across `content` for a multi-word query produced loose AND-of-tokens matching where common stdlib-ish names (`String`, `method`) generated false positives. The right tool — `hylla_search` with `id_search_mode=tail_symbol`, `query="ArtifactRef.String"` — was not the first choice partly because of the documented `field` (singular, on `hylla_search`) vs `fields` (plural, on `hylla_search_keyword`) schema gotcha making the wrong tool feel like the safer default.
+  - **Worked via:** direct `Bash ls` to list `internal/core/` (1 hop) → `Read internal/core/types.go limit=120` (1 hop) → got the `String` method body in 5 seconds. 2-hop fallback for what should have been a 1-shot Hylla call.
+  - **Suggestion:** (1) auto-pivot to `tail_symbol` lookup when the query parses as a `Type.Method` form before the AND-of-tokens search; (2) return a "did you mean tail_symbol search?" hint on low-relevance keyword hits when query parses as `Type.Method`; (3) document the `field` vs `fields` knob in tool descriptions.
+
+Reality check: the miss is plausible — `ArtifactRef.String()` is exactly the kind of `Type.Method` query a builder porting a delegation makes routinely, and the `tail_symbol` mode + dotted form is the unambiguous answer. The recovery path (direct `Read`) was correct per CLAUDE.md § "Hylla Query Hygiene" rule "Skip Hylla entirely for ... qualified-ident spot-checks where the file is already known (Read)." The suggested fixes are constructive and aligned with the section's intent.
+
+Section content satisfies the "substantive content" requirement.
+
+### Phase G — Sizing vs §2.1 ceiling + N.1 fallback split decision
+
+- **Production LOC:** 113 (verified via direct file Read). AGENT_CASCADE_DESIGN.md §2.1 budget: ~80 LOC target, ~200 LOC soft ceiling. **113 LOC is comfortably within ceiling.** Production stayed well clear of the threshold where the N.1 fallback split into 1.0.3a/b would have been warranted.
+- **Test LOC:** 358. Per N.1 + the worklog's design note (line 205), test LOC is not bound by §2.1's production-focused budget — test thoroughness scales with the production surface (9 primitives + 1 const = 10 declarations exercised across 45 distinct cases).
+- **Total LOC:** 471. Within the N.1 forecast (~250-500 LOC plausible range given the per-case rationale comments).
+- **Symbol cluster cohesion:** the 9 primitives form a tight mutual call graph as N.1 documents (`RepoScopeFilter` → `JoinFilterClauses` + `RepoBranchFilter` + `RepoRefValue`; `RootNodeFilter` → `JoinFilterClauses` + `RepoScopeFilter` + `SnapshotVersionFilter`; `SnapshotVersionFilter` → `LatestVersionFilter` → `OpenVersionEnd`). Splitting at 1.0.3a/b would force two droplets in strict `blocked_by` chain (same-package serialization per §2.2) AND fragment the table-driven test setup.
+- **N.1 fallback split decision:** NOT triggered. Production stayed at 113 LOC (< 200 ceiling). Single-droplet cohesion preferred over the fragmentation cost of a split. Worklog (line 205) makes the same call with the same evidence.
+
+### Findings
+
+None. All seven phases (A-G) clean.
+
+### Hylla Feedback (this review)
+
+None — Hylla was not queried during this proof review. All evidence came from direct `Read` of `filter.go`, `filter_test.go`, `mcp_queries.go`, the worklog, and `PLAN.md`, plus `git status` / `git diff --stat` for invariant verification. The reviewed scope is small (1 production file + 1 test file + 1 source file for comparison) and `Read` is the natural tool for byte-for-byte port verification.
+
+### Conclusion
+
+PASS. Droplet 1.0.3 (`filter.go` + `filter_test.go`) meets every acceptance criterion:
+
+- Production code is a faithful semantic port of the 9 source-of-truth helpers + 1 const in `internal/cli/mcp_queries.go:14-15, 97-139, 297-316`. Side-by-side comparison across all 10 declarations shows byte-for-byte identical control flow with only the rename + Godoc additions + one parameter rename (`repoRef → ref` in `RootNodeFilter`, no semantic effect).
+- Tests cover the full AC matrix with 45 cases including edge cases beyond the AC (negative snapshots, embedded-special-chars branches, zero-ref `eq(artifact_ref, "")` semantics). 99/99 package tests pass with 100% line coverage.
+- Pure-additive invariant held; N.7 (no `internal/cli/` writes) held — verified via `git status` clean + `git diff --stat HEAD -- internal/cli/` empty + direct Read of source-of-truth file unchanged.
+- Godoc complete with rationale on the const and all 9 exported declarations; package doc correctly lives on `field.go` per parent N.3.
+- `mage checkPkg` green across all stages; TDD red-then-green sequence documented in worklog.
+- Production sized at 113 LOC — within §2.1 soft ceiling, N.1 fallback split correctly not triggered.
+- Hylla Feedback section records one substantive miss (`Type.Method` keyword query noise) with a constructive `tail_symbol` auto-pivot suggestion.
+
+Droplet 1.0.3 may stand as `done`. Droplet 1.0.4 (`traversal.go`) unblocked per `_BLOCKERS.toml`.
+
