@@ -1,7 +1,8 @@
 # DROP_3 — Rebuild scaffolding (SKETCH)
 
-**Status:** draft 1, authored 2026-05-12 by orch
-**Audience:** dev (for sketch-QA approval) + the planner subagent that fills `PLAN.md` Phase 1
+**Status:** draft 2 (R2 reconciliation 2026-05-12), authored 2026-05-12 by orch
+**R2 source:** sketch-QA proof Round 1 verdict `fail` (F4 axis-name mis-cite + F6 PLAN.md scope drift) + falsification Round 1 verdict `pass-with-mitigations` (10 counterexamples, biggest = C1+C2 same axis + C3 EnrichmentMode YAGNI + C4 goreleaser silent coupling). R2 locks: Option B shape (2 droplets, defer EnrichmentMode), `version_*` axis per SPEC §3.1.2 schema invariant, `"hylla CLI"` help stub per C6 attack on positioning preview.
+**Audience:** dev (for sketch-QA Round 2 approval) + the planner subagent that fills `PLAN.md` Phase 1
 **Source contracts:** `SPEC.md` (DROP_2 closed 2026-05-11), specifically §1.1, §2.5, §3.1
 **Branch context:** `polyglot-foundation/` worktree; rebuild root at `next/`; old tree at branch root is reference-only
 
@@ -14,10 +15,11 @@ Establish the rebuild's irreducible foundation inside `next/`. After DROP_3:
 - `next/` is a working Go module that builds.
 - `mage check` from `next/` passes green.
 - `hylla` binary (the rebuild's CLI) compiles and returns a stub `--help`.
-- SPEC §3.1.1 `ArtifactRef` exists as a concrete Go type with its version-window contract (`version_start` / `version_end` per §3.1.2).
-- SPEC §3.1.5 `EnrichmentMode` enum exists with its three constants (`structural_only` / `embeddings_only` / `full_enrichment`).
+- SPEC §3.1.1 `ArtifactRef` exists as a concrete Go type with its `version_start` / `version_end` schema invariant per SPEC §3.1.2.
 
 That is all. DROP_3 is the workflow shakedown — it must exercise Phase 1-7 of `WORKFLOW.md` end-to-end without producing so much output that the cascade machinery itself can't be verified working on this branch.
+
+**R2 deferral.** `EnrichmentMode` (SPEC §3.1.5) was in draft 1 §5.2 / droplet 3.3. R2 defers it — it is unreachable in DROP_3's scope (no ingest pipeline, no enrichment, no storage). It lands in whichever later drop first needs it. See §9.2 / §9.6 lock notes.
 
 ## §2. Boundary invariants — what DROP_3 deliberately does NOT do
 
@@ -32,8 +34,10 @@ Each excluded item is its own scoped later drop. The point of naming them here i
 - **§2.7 No magefile targets beyond `build` / `check` / `fix`.** No `dev`, no `integration`, no `dgraph:*`, no `ui:*`. Those are integration surfaces that arrive when their dependencies do.
 - **§2.8 No `Config` / `GraphConfig`** (SPEC §3.1.6 — graph-registry pattern is its own drop alongside config loading).
 - **§2.9 No `ArtifactUpdatePolicy` / `ArtifactUpdateMode*` / `ArtifactUpdateSelectorKind*`** (SPEC §3.1.12 — separate drop alongside the update policy CLI surface).
+- **§2.10 No release-tooling cutover.** The worktree-root `.goreleaser.yml:5` points `main: ./cmd/hylla` at the OLD tree on this branch. DROP_3 does NOT touch `.goreleaser.yml`. A future drop (release-flow cutover, scoped separately) repoints the goreleaser config to `next/cmd/hylla` once the rebuild has enough surface to release. Until then, any release commands run on `polyglot-foundation` build the old binary, which is acceptable because we are not releasing from this branch. §8.9 sentinel enforces the deferral.
+- **§2.11 No `EnrichmentMode`.** Deferred per R2 reconciliation (was draft 1 §5.2 / droplet 3.3). Unreachable in DROP_3's scope; lands in whichever later drop first needs it.
 
-Cumulative: DROP_3 contains module bootstrap + 2 small concrete types. Net ~120-180 LOC including tests.
+Cumulative: DROP_3 contains module bootstrap + 1 small concrete type (`ArtifactRef` + its version-window). Net ~80-120 LOC including tests.
 
 ## §3. Module shape — separate `next/go.mod`
 
@@ -56,27 +60,26 @@ next/
 ├── magefile.go
 ├── cmd/
 │   └── hylla/
-│       └── main.go         # stub: prints help text, exits 0
+│       └── main.go         # stub: prints "hylla CLI" help text, exits 0
 └── internal/
     └── core/
         ├── artifact_ref.go        # ArtifactRef + version-window types
-        ├── artifact_ref_test.go
-        ├── enrichment_mode.go     # EnrichmentMode enum + constants
-        └── enrichment_mode_test.go
+        └── artifact_ref_test.go
 ```
 
-Files: 6 production + 2 test. No subdirectories beyond what is shown. No `Doc()` mage target. No README inside `internal/core/` (godoc on the package declaration suffices).
+Files: 4 production + 1 test. No subdirectories beyond what is shown. No `Doc()` mage target. No README inside `internal/core/` (godoc on the package declaration suffices).
 
 ## §5. Core types in scope
 
-### §5.1 `ArtifactRef` + `Snapshot` window (SPEC §3.1.1 + §3.1.2 + §3.1.13)
+### §5.1 `ArtifactRef` + version window (SPEC §3.1.1 + §3.1.2 + §3.1.13)
 
 ```go
 package core
 
 // ArtifactRef identifies an artifact (codebase, paper, mixed-content corpus)
-// scoped to one branch. (ArtifactID, Branch) is the foundation key; every
-// other Hylla type that names an artifact composes through ArtifactRef.
+// scoped to one branch. (ArtifactID, Branch) is the foundation key per SPEC
+// §3.1.1; every other Hylla type that names an artifact composes through
+// ArtifactRef.
 type ArtifactRef struct {
     ArtifactID string
     Branch     string
@@ -88,71 +91,57 @@ type ArtifactRef struct {
 // artifact at the default-branch level.
 func (r ArtifactRef) String() string { ... }
 
-// Snapshot bounds an artifact row's validity window using the snapshot_start
-// / snapshot_end axis per SPEC §2.4 modern axis. The rebuild commits to this
-// axis from day one; the legacy version_start / version_end fallback per
-// SPEC §3.1.2 is NOT carried forward (forward-only ingest per §3.1.13 means
-// the rebuild never reads pre-snapshot_* data).
-type Snapshot struct {
+// Version bounds an artifact row's validity window using the version_start /
+// version_end axis per SPEC §3.1.2 schema invariant. Forward-only ingest per
+// SPEC §3.1.13 means the rebuild only writes monotonically-increasing Start
+// values per (ArtifactID, Branch); time-travel reads (as_of_version) are
+// retained per §3.1.2 + §3.7. End == OpenVersionEnd indicates the row is
+// still open (not yet superseded by a later version).
+type Version struct {
     Start int64
     End   int64
 }
 
-// OpenSnapshotEnd is the sentinel End value indicating a row is still open
-// (not yet superseded by a later snapshot). Equals math.MaxInt64.
-const OpenSnapshotEnd = int64(^uint64(0) >> 1)
+// OpenVersionEnd is the sentinel End value indicating a row is still open.
+// Equals math.MaxInt64. Matches the const of the same name in current-tree
+// internal/service/scope/filter.go on `main`.
+const OpenVersionEnd = int64(^uint64(0) >> 1)
 ```
 
-Exact final shape is the planner's call (`Snapshot` as a struct vs `SnapshotStart` / `SnapshotEnd` as bare `int64` fields on `ArtifactRef` are both viable). The contract is: a snapshot is a `[Start, End]` interval over `int64`, `End == OpenSnapshotEnd` means "current," and the rebuild never writes `version_*` legacy columns.
+Exact final shape is the planner's call. Two viable shapes:
+
+- `Version` as a separate struct with `Start` / `End int64` fields (above). Composable; methods like `Open()` / `Contains(int64)` attach naturally.
+- Bare `VersionStart` / `VersionEnd int64` fields on `ArtifactRef` itself. Simpler; matches current-tree `internal/cli/mcp_queries.go` filter shape directly.
+
+The contract is identical either way: `[Start, End]` interval over `int64`, `End == OpenVersionEnd` means "current row," forward-only writes per SPEC §3.1.13.
 
 Test coverage (TDD-first):
 
 - `ArtifactRef.String()` empty branch returns `"artifact_id"`.
 - `ArtifactRef.String()` populated branch returns `"artifact_id@branch"`.
+- `ArtifactRef.String()` empty ArtifactID — planner declares whether this is a valid input (returns `""`) or an invariant violation (panics / returns sentinel). Document the choice.
 - Round-trip parse if planner decides to include a `Parse` function (worth considering — SPEC's ergonomic surface uses `artifact_id@branch` literal strings).
-- `Snapshot` open / closed / equality / ordering tests if the planner declares it as a struct rather than bare fields.
-- `OpenSnapshotEnd` equals `math.MaxInt64` (single sanity-check test).
+- `Version` open / closed / equality / `Contains(int64)` tests if the planner declares it as a struct.
+- `OpenVersionEnd` equals `math.MaxInt64` (single sanity-check test).
 
-### §5.2 `EnrichmentMode` (SPEC §3.1.5)
-
-```go
-package core
-
-// EnrichmentMode selects how much enrichment runs after structural ingest.
-// Per SPEC §3.1.5 the rebuild keeps the same three-axis model the current
-// tree uses (per internal/core/ingest_modes.go on main).
-type EnrichmentMode string
-
-const (
-    EnrichmentModeStructuralOnly EnrichmentMode = "structural_only"
-    EnrichmentModeEmbeddingsOnly EnrichmentMode = "embeddings_only"
-    EnrichmentModeFullEnrichment EnrichmentMode = "full_enrichment"
-)
-
-// Valid returns true when m is one of the three documented modes.
-func (m EnrichmentMode) Valid() bool { ... }
-```
-
-Test coverage:
-
-- `Valid()` returns true for each documented constant.
-- `Valid()` returns false for the empty string + an arbitrary unknown value.
+### §5.2 _(removed in R2 — `EnrichmentMode` deferred per §2.11)_
 
 ## §6. Magefile target list (DROP_3 scope only)
 
-Three targets, no more:
+Four targets, no more:
 
 - **`build`** — `go build ./...` from `next/`. Produces a binary under `next/bin/hylla` (or similar — convention can match the old magefile if the planner wants).
-- **`check`** — the default verification target. Runs `go test -race ./...` + `go vet ./...` + a coverage threshold check (70% floor per SPEC §1.2.1). Coverage threshold is enforced even though `internal/core` is the only package with tests in DROP_3.
+- **`check`** — the default verification target. Runs `go test -race -coverprofile=cover.out -covermode=atomic ./...` + `go vet ./...`. Coverage threshold (70% floor per SPEC §1.2.1) is applied **per-package, only to packages that have test files** — packages with zero `*_test.go` files are excluded from the gate (per §9.5 lock). This is Go's standard granularity; per-file thresholds are not enforced. DROP_3 has tests in `internal/core` only; the gate applies there.
+- **`checkPkg <pkg>`** — single-package version of `check`. Same coverage gate, scoped. Per project CLAUDE.md, build-QA on a droplet uses `mage checkPkg <pkg>` for fast iteration.
 - **`fix`** — `gofumpt -w .` for the rebuild tree. The current tree's mage target uses gofumpt per project CLAUDE.md.
 
-Explicitly excluded from DROP_3's magefile: `dev`, `inspect`, `install`, `integration`, `checkPkg`, `bootstrap`, `ui:*`, `dgraph:*`. Each arrives when its dependency does.
+Explicitly excluded from DROP_3's magefile: `dev`, `inspect`, `install`, `integration`, `bootstrap`, `ui:*`, `dgraph:*`. Each arrives when its dependency does.
 
-The magefile uses `github.com/magefile/mage` per the current-tree convention. Per CLAUDE.md no raw `go test`/`go build` outside mage.
+The magefile uses `github.com/magefile/mage` per the current-tree convention. Per CLAUDE.md no raw `go test`/`go build` outside mage; the `go test` invocation **inside** `mage check` is the canonical path.
 
 ## §7. Droplet decomposition
 
-Three droplets, strict chain `3.1 → 3.2 → 3.3`. Same Go module, so serialized per project CLAUDE.md "Package-share serialization" rule.
+Two droplets, strict chain `3.1 → 3.2`. Same Go module — serialized per project CLAUDE.md "Package-share serialization" rule (the rule fires when droplets share a Go *package*; the bootstrap droplet writes only `module-root` and `cmd/hylla`, droplet 3.2 writes `internal/core` — different packages, but the magefile + go.mod themselves are shared infrastructure that 3.2 imports, so serialization still applies).
 
 ### §7.1 Droplet 3.1 — module bootstrap
 
@@ -160,57 +149,50 @@ Three droplets, strict chain `3.1 → 3.2 → 3.3`. Same Go module, so serialize
 - **Packages:** `github.com/evanmschultz/hylla-next` (module root, no Go files), `.../cmd/hylla` (the stub)
 - **Acceptance:**
   - `next/go.mod` declares module `github.com/evanmschultz/hylla-next` at the current Go toolchain version named by project CLAUDE.md (1.26+).
-  - `next/magefile.go` declares `build`, `check`, `fix` targets per §6. `mage -l` from `next/` lists exactly these three.
-  - `next/cmd/hylla/main.go` compiles. `hylla --help` (after `mage build`) returns a non-empty help string and exits 0. No flag parsing logic beyond `--help` / `-h`.
-  - `mage check` from `next/` passes with no test files yet (vet + race-test target must accept the zero-test case cleanly, OR the magefile gates on coverage only when tests exist).
+  - `next/magefile.go` declares `build`, `check`, `checkPkg`, `fix` targets per §6. `mage -l` from `next/` lists exactly these four.
+  - `next/cmd/hylla/main.go` compiles. `hylla --help` (after `mage build`) prints `"hylla CLI"` (the locked stub per §9.4 R2) and exits 0. No flag parsing logic beyond `--help` / `-h`.
+  - `mage check` from `next/` passes. With zero test files, the coverage gate is a no-op (gate applies per-package only to packages that have tests, per §9.5).
 - **Blocked by:** —
 
-### §7.2 Droplet 3.2 — `ArtifactRef` + `Snapshot` window
+### §7.2 Droplet 3.2 — `ArtifactRef` + version window
 
 - **Paths:** `next/internal/core/artifact_ref.go`, `next/internal/core/artifact_ref_test.go`
 - **Packages:** `github.com/evanmschultz/hylla-next/internal/core`
 - **Acceptance:**
   - `ArtifactRef` struct exported per §5.1. Godoc on every exported declaration.
   - `String()` method renders canonical form. Empty `Branch` omits the `@branch` suffix.
-  - `Snapshot` window type (struct or bare fields per planner) exists with godoc citing SPEC §2.4 modern axis + §3.1.13 forward-only invariant.
-  - `OpenSnapshotEnd` sentinel exported.
+  - Version-window type (struct `Version` OR bare `VersionStart` / `VersionEnd` fields per planner) exists with godoc citing SPEC §3.1.2 schema invariant + §3.1.13 forward-only invariant.
+  - `OpenVersionEnd` sentinel exported.
   - Table-driven tests cover the trace cases named in §5.1.
-  - `mage check` passes with coverage ≥ 90% on this file (90% target for service-grade types per SPEC §1.2.1).
+  - `mage checkPkg internal/core` passes with package coverage ≥ 70% (90% target per SPEC §1.2.1).
 - **Blocked by:** 3.1
-
-### §7.3 Droplet 3.3 — `EnrichmentMode` enum
-
-- **Paths:** `next/internal/core/enrichment_mode.go`, `next/internal/core/enrichment_mode_test.go`
-- **Packages:** `github.com/evanmschultz/hylla-next/internal/core` (same package as 3.2)
-- **Acceptance:**
-  - `EnrichmentMode` typedef + three constants per §5.2. Godoc on each.
-  - `Valid()` method per §5.2.
-  - Table-driven tests cover the three valid modes + at least two invalid (empty + arbitrary).
-  - `mage check` passes with coverage ≥ 90% on this file.
-- **Blocked by:** 3.2
 
 ## §8. Acceptance criteria + sentinel checks
 
 Sketch-QA + build-QA can verify these mechanically:
 
-- **§8.1 Module isolation.** `grep -r "github.com/evanmschultz/hylla[^-]" next/` returns zero matches (rebuild code never imports the old-tree module).
-- **§8.2 Tree shape.** `find next/ -type f -name '*.go'` returns exactly the 6 files named in §4 (4 production + 2 test) at end of DROP_3.
-- **§8.3 Magefile target enumeration.** `mage -l` from `next/` returns exactly three targets.
-- **§8.4 No `v2` / successor framing.** `grep -ri 'v2\|version 2\|next-gen\|successor' next/` returns zero matches (allow-list third-party version refs if they crop up).
-- **§8.5 Help stub.** `next/bin/hylla --help` returns a non-empty string + exits 0.
-- **§8.6 Coverage floor.** `mage check` from `next/` reports ≥ 70% coverage on every package with tests (per SPEC §1.2.1).
-- **§8.7 No raw `go` commands.** All verification routes through `mage`. Per project CLAUDE.md.
-- **§8.8 Forward-only invariant readiness.** The version-window type's godoc names SPEC §3.1.13 — the rebuild does not need to ENFORCE forward-only in DROP_3 (no storage yet), but the contract should reference the invariant so later drops can build against it.
+- **§8.1 Module isolation.** `grep -r "github.com/evanmschultz/hylla[^-]" next/` returns zero matches (rebuild code never imports the old-tree module). The `[^-]` correctly rejects `hylla-next` itself.
+- **§8.2 Tree shape.** `find next/ -type f -name '*.go'` returns exactly 4 files (3 production + 1 test) at end of DROP_3.
+- **§8.3 Magefile target enumeration.** `mage -l` from `next/` returns exactly four targets (`build`, `check`, `checkPkg`, `fix`).
+- **§8.4 No `v2` / successor framing in rebuild prose.** `grep -ri 'v2\|version 2\|next-gen\|successor' next/` returns zero matches against rebuild-authored content (rebuild Go files, godoc, READMEs). **Allow-list mechanism:** third-party version refs (e.g. `GoReleaser v2`, `golangci-lint v2`, `Dgraph v25`, `Bubble Tea v2.x`) are pre-known and allow-listed in a small `.sketch-audit-allow.txt` file at drop dir root (one literal substring per line). The grep filters out any line containing an allow-list substring before counting matches. This mirrors the closeout audit pattern surfaced in `REFINEMENTS.md` DROP_2 entry 5.
+- **§8.5 Help stub literal.** `next/bin/hylla --help` prints `"hylla CLI"` on stdout (locked per §9.4 R2) and exits 0. The bare identifier is checked literally; a positioning string like `"hylla — graph-driven development primitives"` (the rejected draft 1 stub) would fail this sentinel.
+- **§8.6 Coverage floor (per-package, tests-having-only).** `mage check` from `next/` reports ≥ 70% coverage on every package that has at least one `*_test.go` file. Packages with zero test files are excluded from the gate (per §9.5). DROP_3 enforces this against `internal/core` only.
+- **§8.7 No raw `go` commands outside mage.** All verification routes through mage targets. The `go test` invocation **inside** `mage check`'s implementation does not count — that is the canonical path.
+- **§8.8 Forward-only invariant referenced.** The version-window type's godoc cites SPEC §3.1.13 — the rebuild does not need to ENFORCE forward-only in DROP_3 (no storage yet), but the contract should reference the invariant so later drops can build against it. Sentinel: `grep -E "SPEC §3\.1\.13" next/internal/core/artifact_ref.go` returns ≥ 1 match.
+- **§8.9 Release-tooling deferral.** Worktree-root `.goreleaser.yml` is unchanged from `main` at end of DROP_3. The `main:` field still points at the old tree's `./cmd/hylla` (which is correct for `main`-branch releases). DROP_3 explicitly does not repoint goreleaser to `next/cmd/hylla` (per §2.10 boundary invariant). Sentinel: `git diff polyglot-foundation^ -- .goreleaser.yml` shows no changes from the previous DROP_3 commit baseline.
 
-## §9. Open questions — DECIDED 2026-05-12 by dev
+## §9. Locked decisions — Round 2 (2026-05-12)
 
-All five locked. Recorded here for audit + because the planner reads SKETCH.md and needs the explicit ground.
+Round 1 locks landed on a wrong SPEC reading (§9.2 cited a non-existent §2.4 modern axis). Round 2 reconciles against SPEC §3.1.2's actual schema invariant.
 
-- **§9.1 Module path** — DECIDED: `github.com/evanmschultz/hylla-next`. Distinct identity matches the distinct Hylla artifact; subdir form has tooling friction with `go install` and module-path-equals-repo-path assumptions.
-- **§9.2 Snapshot window** — DECIDED: `snapshot_*` axis from day one (SPEC §2.4 modern). Rebuild does not carry the `version_*` legacy fallback. `Snapshot{Start, End int64}` struct OR bare `SnapshotStart` / `SnapshotEnd` fields on `ArtifactRef` both acceptable — planner picks the exact shape during Phase 1. `OpenSnapshotEnd = int64(^uint64(0) >> 1)` is the open-row sentinel.
-- **§9.3 `ArtifactRef.String()` empty branch** — DECIDED: omit `@branch` entirely. Matches current tree behavior.
-- **§9.4 Help stub content** — DECIDED: `"hylla — graph-driven development primitives"` one-liner. No SPEC mission paragraph, no placeholder.
-- **§9.5 Coverage check scope** — DECIDED: ≥70% on every package that has tests; testless packages (e.g. `cmd/hylla` in DROP_3) skipped. Later drops that add real CLI subcommands bring real tests.
+- **§9.1 Module path** — LOCKED R1, unchanged: `github.com/evanmschultz/hylla-next`. Distinct identity matches the distinct Hylla artifact; subdir form has tooling friction with `go install` and module-path-equals-repo-path assumptions.
+- **§9.2 Version-window axis** — REVERTED R2: `version_start / version_end` axis per SPEC §3.1.2 **schema invariant**. The Round 1 lock on `snapshot_*` cited a "SPEC §2.4 modern axis" that does not exist (§2.4 is about `internal/ports/*` interfaces). `Version{Start, End int64}` struct OR bare `VersionStart` / `VersionEnd` fields on `ArtifactRef` — planner picks the exact shape during Phase 1. `OpenVersionEnd = int64(^uint64(0) >> 1)` is the open-row sentinel. Matches the const of the same name in `internal/service/scope/filter.go` on `main`.
+- **§9.3 `ArtifactRef.String()` empty branch** — LOCKED R1, unchanged: omit `@branch` entirely. Matches current tree behavior.
+- **§9.4 Help stub content** — RE-LOCKED R2: `"hylla CLI"` bare identifier. Round 1's `"hylla — graph-driven development primitives"` previewed SPEC §1's mission line as positioning (falsification C6 attack). The bare identifier ships nothing beyond the binary name + the "this is a CLI" disambiguation.
+- **§9.5 Coverage check scope** — LOCKED R1, clarified R2: ≥70% per-package on every package that has at least one `*_test.go` file; testless packages skipped from the gate (Go's standard granularity, not per-file). DROP_3 enforces against `internal/core` only.
+- **§9.6 `EnrichmentMode` deferral** — NEW R2: `EnrichmentMode` (was draft 1 §5.2 / droplet 3.3) is unreachable in DROP_3's scope (falsification C3 attack — no ingest pipeline, no enrichment, no storage). Deferred to whichever later drop first needs it. Per §2.11.
+- **§9.7 Goreleaser deferral** — NEW R2: `.goreleaser.yml` is NOT modified in DROP_3 (falsification C4 attack on silent release-tooling coupling). Per §2.10. A future release-flow cutover drop repoints `main:` to `next/cmd/hylla`.
+- **§9.8 Future-drop CLI-test gate** — NEW R2: §9.5's testless carve-out applies ONLY in DROP_3 for `cmd/hylla` (stub). Future drops that add real CLI subcommands to `next/cmd/` MUST add per-subcommand tests; the carve-out is not a permanent escape hatch (falsification C10 mitigation). This binds future drops, not DROP_3 itself.
 
 ## §10. What sketch-QA should attack
 
@@ -226,7 +208,7 @@ When the sketch-QA pair fires (proof + falsification), useful attack vectors:
 
 Sketch is `done` when:
 
-1. Dev signs off on §9 open questions.
-2. Sketch-QA proof + falsification rounds close with no unmitigated counterexamples.
-3. `SKETCH.md` final answers to §9 are folded into §3-§7 (or referenced from §9 with "decided: …").
-4. The planner agent can read `SKETCH.md` and produce a `PLAN.md` Planner section that fills in droplet rows for 3.1 / 3.2 / 3.3 with no ambiguity.
+1. Dev signs off on §9 locked decisions (R2 done 2026-05-12).
+2. Sketch-QA proof + falsification rounds close with no unmitigated counterexamples. Round 1 closed `fail` + `pass-with-mitigations`; R2 of SKETCH.md (this draft) addresses every blocking finding; Round 2 of sketch-QA will produce `SKETCH_QA_PROOF_R2.md` + `SKETCH_QA_FALSIFICATION_R2.md` per WORKFLOW.md round-suffix discipline.
+3. `SKETCH.md` final answers to §9 are folded into §3-§7 (R2 done).
+4. The planner agent can read `SKETCH.md` and produce a `PLAN.md` Planner section that fills in droplet rows for 3.1 / 3.2 with no ambiguity.
