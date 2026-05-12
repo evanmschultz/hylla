@@ -667,6 +667,19 @@ If DGraph namespaces don't pass validation: application-layer overlay (lightweig
 - **LSP-fetcher specific implementation** — which fetcher pattern (direct-binary-download vs package-manager-wrapper vs Hylla-managed Docker-like sandbox).
 - **Sub-tier-2 granularity beyond memory/resource use case** — when (if ever) ship `Move`/`Copy`/`Clone`/`Borrow` etc.
 - **SPEC §10 drop sequence ≠ design notes XII.2 drop sequence.** SPEC §10 was authored at DROP_2 close (before this session's cascade-sequencing discussion). Design notes XII.2 supersedes for the rebuild drop tree (per the root PLAN.md session-start-reading pointer). Concrete divergence example surfaced in DROP_5.1.1 build-QA R1 falsification C1: SPEC §10.10 says DROP_13 = "TUI rebuild on hex boundary + lykta-styling (§8.1)" but design notes XII.2 says DROP_13 = "Markdown doc adapter (first kind-emitting drop)." A future SPEC-revision drop (or DROP_5.7 expansion if dev wants to expand DROP_5 container scope) should update SPEC §10 to match design notes XII.2 drop sequencing. Out of DROP_5.1 scope.
+- **Electron → Wails sweep across docs (per dev direction 2026-05-12).** SPEC.md + POLYGLOT_GDD_DESIGN_NOTES.md updated this session for Hylla-specific Electron references → Wails. hylla-planning/ repo files (hylla-architecture.md, hylla-brand-surfaces.md, hylla-project.md, lykta-project.md, README.md, stil-mobile-chrome.md, stil-project.md) need same sweep for Hylla-specific Electron references. Tillsyn Electron references stay alone (Tillsyn's own architecture). stil-solid/main/README.md (separate repo) "Hylla Electron" → "Hylla Wails desktop". Cleanup scope: out-of-DROP_5; tracked here so the SPEC-revision-after-DROP_5 drop (DROP_5b) or a dedicated doc-cleanup drop sweeps everything in one pass.
+- **ro-vim → hylla-vim rename** (decided in hylla-architecture.md §6.7, never executed). Lands in DROP_7F per Part XVI.5. Includes: GitHub repo rename, README update, sibling reference cleanup across stil + hylla-planning + stil-solid + Hylla docs.
+- **Hylla repo `.claude/settings.local.json` additionalDirectories** for FE agents working across stil + stil-solid + hylla-vim (post-rename). Setting:
+  ```json
+  {
+    "additionalDirectories": [
+      "/Users/evanschultz/Documents/Code/hylla/stil/main/",
+      "/Users/evanschultz/Documents/Code/hylla/stil-solid/main/",
+      "/Users/evanschultz/Documents/Code/hylla/ro-vim/main/"
+    ]
+  }
+  ```
+  Add at DROP_6F start (or earlier if FE agents need parallel-repo access for hylla-vim rename / engine extraction).
 
 ### XI.2 New opens surfaced by this discussion
 
@@ -677,7 +690,7 @@ If DGraph namespaces don't pass validation: application-layer overlay (lightweig
 - **Mode 3 trigger criteria** — what dogfood metrics justify shipping mode 3? Token-cost-per-feature-implementation threshold? Productivity benchmark?
 - **Config-validation rule language** (post-MVP per XIV.7) — when validation lands, what rule language? Simple allowlist/denylist? Regex? CEL expressions? JSON-schema?
 - **Config-validation per-layer semantics** (post-MVP per XIV.7) — can L6 per-spawn config violate L2 project-TOML constraints? Project-tier supersedes spawn-tier or vice-versa for safety-critical config keys?
-- **L4.5 runtime-overrides activation** (post-MVP per XIV.5) — what dogfood signal triggers shipping the writable runtime-override layer? Electron-app GUI driving config? Tillsyn-orchestrator-managed config?
+- **L4.5 runtime-overrides activation** (post-MVP per XIV.5) — what dogfood signal triggers shipping the writable runtime-override layer? Hylla Wails desktop GUI driving config? Tillsyn-orchestrator-managed config?
 
 ---
 
@@ -722,7 +735,7 @@ Each adapter is a single drop emitting tier-1 + tier-2 (MVP set) + tier-3 nodes 
 
   Drops 16-18 are parallelizable — no shared packages. Plan-QA must verify package-share serialization per `workflow/drops/WORKFLOW.md`.
 
-  Together with DROP_13-15 (Markdown + HTML + CSS), this gives Hylla enough adapters to dogfood its own development (Go binary + Electron+web TS/HTML/CSS + Swift Apple-native).
+  Together with DROP_13-15 (Markdown + HTML + CSS), this gives Hylla enough adapters to dogfood its own development (Go binary + Wails desktop TS/HTML/CSS + Swift Apple-native).
 
 #### GDD primitives layer (after first-wave language adapters)
 
@@ -757,6 +770,20 @@ Each adapter is a single drop emitting tier-1 + tier-2 (MVP set) + tier-3 nodes 
 30. **DROP_X+3+ — mode 3 (Hylla-applies-edits)** — post-dogfood, only if metrics justify per Part VIII.
 
 This ordering is a starting point; actual sequencing depends on dep graph + dev priority. The first-wave parallel multi-language adapter set (DROP_16-18 + DROP_13-15) is the key correction from earlier drafts: Hylla must support its own development languages (Go + Swift + TS/JS + HTML + CSS + Markdown) from MVP day one, not incrementally.
+
+#### Parallel FE track — Hylla desktop app (Wails + Astro/Solid via stil-solid)
+
+Per dev direction 2026-05-12 (see Part XVI for full design): Hylla FE work starts ASAP parallel to Hylla core. NOT gated on foundation drops. Components-first architecture means components are built in stil-solid (shared substrate); only strict wiring lives in Hylla `next/desktop/`. FE agents work across stil + stil-solid + hylla-vim simultaneously via project-level `additionalDirectories` setting.
+
+Suggested ordering on Track 2 (parallel with Track 1's foundation drops above):
+
+- **DROP_6F — stil-solid scaffold + component baseline.** Use stil/main's Astro 5 + Solid setup as template; produce the stil-solid package skeleton consuming stil's tokens + bindings. Starts as soon as DROP_5 closes — no wait on Hylla foundation.
+- **DROP_7F — ro-vim → hylla-vim rename + cross-OS bridge port.** Rename repo; abstract bridge layer; extract engine prototype from stil/main playground.
+- **DROP_8F — Hylla Wails desktop app skeleton.** Wails Go backend + Astro/Solid frontend skeleton wiring stil-solid components + hylla-vim engine. Mock MCP responses for early development.
+- **DROP_9F — Hylla desktop app graph view (`<GraphView/>` in stil-solid, wired in `next/desktop/`).** Similar style to `codebase-memory-mcp` reference.
+- **DROP_10F+ — Feature drops** (settings pane, search results, ingest-progress view, capability-tier picker, etc.). Component in stil-solid; wiring in Hylla.
+
+**First wiring milestone**: as soon as DROP_21 (per-spawn dynamic-schema MCP service-layer) closes on Track 1, swap mock MCP responses for real Hylla calls. Graph behavior becomes verifiable live.
 
 ### XII.3 Complete SPEC §s to amend in DROP_5
 
@@ -878,9 +905,9 @@ Why no write tool in MVP:
 - TOML round-trip preservation (comments, formatting) is non-trivial; risk of clobbering hand-edits.
 - File-edit is git-trackable; PR review catches bad config changes.
 - Concurrent-write concurrency isn't a problem yet (single-writer pattern via file edit).
-- Electron app + Tillsyn + CLI already have file-write capability; they don't need Hylla to be their TOML writer.
+- Wails desktop app + Tillsyn + CLI already have file-write capability; they don't need Hylla to be their TOML writer.
 
-**Post-MVP**: if usage shows real friction (Electron-app GUI-driven config changes without file edits), add a writable runtime-override layer (L4.5 in the cascade) that lives in DGraph and overrides TOML-mirror at read time. TOML stays canonical for repo-shipped settings; runtime-overrides are ephemeral-or-persistent-per-consumer-choice. Captured as a planned future axis; not in MVP.
+**Post-MVP**: if usage shows real friction (Wails desktop GUI-driven config changes without file edits), add a writable runtime-override layer (L4.5 in the cascade) that lives in DGraph and overrides TOML-mirror at read time. TOML stays canonical for repo-shipped settings; runtime-overrides are ephemeral-or-persistent-per-consumer-choice. Captured as a planned future axis; not in MVP.
 
 ### XIV.6 Shadow config — inherit by default, opt-in isolate
 
@@ -1067,6 +1094,114 @@ DROP_6 currently lives AFTER DROP_5's SPEC revision in sequencing. The Logger SP
 - **Option (b) New 5.7 SPEC-amendment sub-drop** — add Logger SPEC text to the DROP_5 container after 5.6, before container-level QA. Pre-commits SPEC text + leaves implementation for DROP_6.
 
 My recommendation: **Option (a)**. SPEC-amendment drops are cheap but adding a 5.7 just for Logger fragments the DROP_5 scope. Logger SPEC text in DROP_6 is more cohesive with its implementation.
+
+---
+
+## Part XVI — Hylla desktop app (Wails + Astro/Solid via stil-solid)
+
+The Hylla rebuild's primary UI per `hylla-planning/hylla-project.md`'s primary-UI framing. SUPERSEDES the Electron designation in `hylla-project.md` (lines 129/146/164/178/232/359/398) + `hylla-architecture.md` (lines 23/57/151) + `stil-project.md` (lines 154/167) + related stil-solid README. SPEC absorption deferred to DROP_5b SPEC-revision drop (after DROP_5 closes); hylla-planning doc cleanup deferred to followup.
+
+### XVI.1 Decision: Wails over Electron
+
+The Hylla desktop app is a **Wails app** (NOT Electron). Decision rationale:
+
+- **Single binary distribution.** Wails apps ship as a single static Go binary; ~10-20MB on each OS. Electron ships ~100MB+ (Chromium bundle + Node runtime). Aligns with `hylla-project.md:122` single-static-binary tenet.
+- **Cross-OS via native webviews.** Wails uses each OS's native webview: WKWebView (macOS), WebView2 (Windows), WebKit2GTK (Linux). No bundled Chromium per app.
+- **Go backend native.** Wails' Go backend integrates with Hylla core directly — no IPC boundary, no spawning a subprocess. The Wails Go backend IS the Hylla MCP client (via `stdio` or in-process).
+- **Same frontend stack as Electron would use.** Astro + Solid + TypeScript + HTML + CSS, served via the OS webview. So stil-solid (Astro-first + Solid islands) carries forward as-is — only the shell-binding layer changes.
+- **No Node runtime.** Removes ~30MB Node bundle from the install. Simplifies distribution (brew/apt/pacman/scoop/Windows-installer don't need to bundle Node).
+
+### XVI.2 Components-first architecture (dev direction 2026-05-12)
+
+**Pretty much everything goes in shared repos (stil / stil-solid / hylla-vim).** Only "strict wiring" stays in Hylla. The architectural pattern:
+
+- **stil** (the design system): tokens + bindings + pure-CSS primitives + Astro playground.
+- **stil-solid** (the component library): all reusable Astro components + Solid islands (cards, modals, command palette, graph view widgets, settings panes, etc.).
+- **hylla-vim** (formerly ro-vim, rename pending — see XVI.5): the vim engine.
+- **Hylla repo's `next/desktop/`** (or similar): the strict wiring layer — which API endpoints to hit, which graph data to pass to which component, which keymap presets to load, app entry point, Wails Go backend.
+
+**Why this matters:** every component built in stil-solid is reusable by other Hylla-org products (Tillsyn, ro-email, hylla-website, future stil-rust consumers, etc.). Building in Hylla first then refactoring out is wasted work. Building in stil-solid from the start with parallel FE agents working in multiple repos simultaneously is the cleaner path.
+
+**FE agents working across multiple repos**: each repo's `.claude/settings.json` grants access to the others (or Hylla project's settings.json's `additionalDirectories` lists the siblings) so a single FE agent session can read + write across the entire stil ecosystem.
+
+### XVI.3 stil-solid scaffolding starts ASAP, parallel with Hylla core
+
+Per dev direction 2026-05-12, the FE track starts IMMEDIATELY parallel to Hylla core foundation drops. NOT gated on DROP_5 close / DROP_6-11 foundation / DROP_19-21 GDD primitives. Reasons:
+
+- The Wails Go backend can be built against mocked MCP responses early; wires up to real Hylla MCP once service-layer drops land.
+- Dev wants graph behavior viewable as soon as anything is wirable — early FE means early validation that Hylla's graph data actually flows correctly through to the rendered view.
+- stil-solid scaffolding doesn't depend on Hylla; it depends on stil-main's design tokens + bindings (which already exist).
+- Wails shell + Astro/Solid skeleton can stand alone with mock data on day one.
+
+### XVI.4 Parallel-track ordering (proposed addition to Part XII.2)
+
+Two parallel tracks after DROP_5 closes:
+
+- **Track 1 (Hylla core, mostly sequential)**: DROP_6 Logger → DROP_7-11 foundation → DROP_12-15 doc adapters → DROP_16-18 first-wave languages → DROP_19-21 GDD primitives → DROP_22-28 second-wave languages → DROP_29+ algorithms → DROP_30+ rereview → DROP_31+ auth → MVP RELEASE.
+- **Track 2 (Hylla FE, parallel with Track 1)**:
+  - **DROP_6F — stil-solid scaffold + component baseline.** Use stil/main's Astro 5 + Solid setup as template; produce the stil-solid npm-package skeleton with placeholder primitives that consume stil's tokens/bindings.
+  - **DROP_7F — ro-vim → hylla-vim rename + cross-OS bridge port.** Rename repo (git mv + README update + sibling reference cleanup). Port the WKScriptMessageHandler bridge to a Wails-compatible adapter (using `runtime.EventsEmit`/`EventsOn`) while keeping the WKWebView path for stil-swift/iOS native chrome. Extract the engine prototype from `stil/main/src/scripts/vim-engine.ts` to hylla-vim repo.
+  - **DROP_8F — Hylla Wails desktop app skeleton.** Wails Go backend scaffold + Astro/Solid frontend skeleton wiring stil-solid components + hylla-vim engine. Mock MCP responses.
+  - **DROP_9F — Hylla desktop app graph view.** Renders graph data similar to the `codebase-memory-mcp` reference (https://github.com/DeusData/codebase-memory-mcp). Powered by a stil-solid `<GraphView/>` component (built in stil-solid, wired in `next/desktop/`).
+  - **DROP_10F+ — Hylla desktop app feature drops.** Settings pane, search results, ingest-progress view, capability-tier picker, etc. Each component goes in stil-solid; wiring goes in Hylla.
+- **First wiring milestone**: as soon as DROP_21 (Per-spawn dynamic-schema MCP service-layer) closes on Track 1, the Wails app's mocked MCP responses get swapped for real Hylla MCP calls. Graph behavior becomes verifiable live.
+
+### XVI.5 ro-vim → hylla-vim rename + Wails bridge port
+
+- Currently `ro-vim/main/README.md` says: skeleton; engine implementation lives in `stil/main/src/scripts/vim-engine.ts`; bridge via `WKScriptMessageHandler` (WKWebView/Apple specific). The rename to `hylla-vim` was decided in `hylla-planning/hylla-architecture.md §6.7` but never executed.
+- **DROP_7F scope**:
+  1. Repo rename: `git mv` ro-vim → hylla-vim; update GitHub repo name + remote URLs in sibling references (stil README, stil-project.md, hylla-project.md, etc.).
+  2. Bridge layer abstraction: extract a small `Bridge` interface inside the vim engine (post(name, payload), on(name, handler), etc.). Implementations: WKWebView (existing), Wails runtime (NEW), web-native (future, for hosted-web consumers using postMessage).
+  3. Engine extraction: move `stil/main/src/scripts/vim-engine.ts` into hylla-vim repo as the canonical engine source; stil/main consumes hylla-vim as a peer dep (or git submodule, or local npm link during dev).
+  4. Cross-OS testing: verify modes (nav/insert/visual/visual-block/command/hint) work across WKWebView + Wails runtime + web-native.
+
+### XVI.6 Where each piece lives
+
+| Component | Repo |
+|---|---|
+| Design tokens, bindings JSON, CSS primitives, playground | stil |
+| Astro components, Solid islands, all reusable UI | stil-solid |
+| Vim engine, mode switching, key dispatch | hylla-vim (post rename) |
+| Wails Go backend, MCP client, app entry point | Hylla repo `next/desktop/` |
+| Hylla-specific wiring (which component renders which graph view, etc.) | Hylla repo `next/desktop/` |
+| Hylla-specific assets (logo, app icon, brand colors if non-stil) | Hylla repo `next/desktop/assets/` |
+
+The line between stil-solid and Hylla-`next/desktop/`: a `<GraphView/>` component lives in stil-solid; **how** Hylla queries graph data + passes it to `<GraphView/>` is wiring in Hylla.
+
+### XVI.7 Frontend-tech-stack invariants
+
+- Astro (static-first; minimal JS).
+- Solid (interactive islands; fine-grained reactivity matches SwiftUI mental model).
+- TypeScript.
+- HTML / CSS via stil's pure-CSS primitives (NOT Tailwind; stil emits `tokens.css`).
+- No React. No Vue. No CSS-framework-of-the-month.
+- Build tool: pnpm + Astro's build (no separate webpack/vite config beyond Astro's defaults).
+
+### XVI.8 SPEC sections to amend (Part XVI)
+
+DROP_5b (a later SPEC-revision drop after DROP_5 closes) amends SPEC.md to:
+
+- **§1.3** — "Electron desktop app" → "Wails desktop app" (per `hylla-project.md` after that doc updates).
+- **§1.4** — Build-order framing: "solid/astro electron + web" → "solid/astro Wails desktop + hosted web".
+- **§4.4** — Cross-repo dep DAG: "Stil → stil-go / stil-swift / stil-solid → lykta / Hylla TUI / Electron / Apple-native" → replace "Electron" with "Hylla Wails desktop".
+- **§4.5** — Three-tier model: "future Hylla Electron + Apple-native" → "future Hylla Wails + Apple-native".
+- **§8.3** — Section title "Solid/astro Electron + web (FE consumer 3)" → "Solid/astro Wails + web (FE consumer 3)". Body Electron→Wails (3 mentions); revisit "Electron preload spawns hylla mcp as stdio child" → Wails Go backend integrates Hylla in-process or via stdio.
+- **§9** — Hosted mode Electron mention → Wails.
+- **§10** — Phase 2 product roadmap "Electron + web rebuild target" → "Wails + web rebuild target".
+
+### XVI.9 hylla-planning doc-update followup (out-of-DROP_5 scope)
+
+After this design-notes-Part-XVI lands + DROP_5b SPEC-revision absorbs the Wails decision into SPEC, a hylla-planning doc-update drop sweeps:
+
+- `hylla-project.md`: lines 129, 146, 164, 178, 232, 359, 398 → Electron → Wails. Repo-structure line 178 `electron/` directory → `desktop/` or `wails/`.
+- `hylla-architecture.md`: lines 23, 57, 151 → "Hylla Electron" → "Hylla Wails". Line 141 bridge-protocol list could mention Wails runtime alongside WKScriptMessageHandler.
+- `README.md`: line 13 "Hylla Electron" → "Hylla Wails".
+- `stil-project.md` (in stil repo, separate): lines 154, 167 → web/Electron adapter list expand to include Wails; "Hylla Electron" → "Hylla Wails".
+- `stil-solid/main/README.md` (in stil-solid repo, separate): "Hylla Electron" mention → "Hylla Wails desktop".
+- `hylla-brand-surfaces.md`: line 5 add Wails to rendering targets.
+- `stil-mobile-chrome.md`: line 201 add Wails to desktop runtime list.
+
+Tillsyn Electron references stay alone — Tillsyn's own architecture call.
 
 ---
 

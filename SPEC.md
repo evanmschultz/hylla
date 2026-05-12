@@ -42,11 +42,11 @@ Hylla is a **flexible primitives provider for graph-driven development across mu
 
 ### 1.3 Mission-level cross-domain ambition
 
-Hylla supports edges between artifacts of **different kinds**: codebases ↔ codebases, codebases ↔ research papers, research papers ↔ research papers across domains (biology ↔ math, etc.). The cross-artifact graph is the rebuild's most novel design axis (see §4) and the load-bearing "primary UI" framing per `hylla-project.md:146` (Electron desktop app, non-developer audience) per `hylla-architecture.md §1.1`. The dev's `research/hylla_research_engineering_proposal.md` (42 KB, 2026-01-23) describes Hylla as "a living multi-domain knowledge graph designed to accelerate cross-disciplinary discovery" — that mission framing carries forward.
+Hylla supports edges between artifacts of **different kinds**: codebases ↔ codebases, codebases ↔ research papers, research papers ↔ research papers across domains (biology ↔ math, etc.). The cross-artifact graph is the rebuild's most novel design axis (see §4) and the load-bearing "primary UI" framing per `hylla-project.md:146` (Wails desktop app, non-developer audience — supersedes earlier Electron designation per dev direction 2026-05-12; see design notes Part XVI) per `hylla-architecture.md §1.1`. The dev's `research/hylla_research_engineering_proposal.md` (42 KB, 2026-01-23) describes Hylla as "a living multi-domain knowledge graph designed to accelerate cross-disciplinary discovery" — that mission framing carries forward.
 
 ### 1.4 Consumer roadmap (mission-level)
 
-Build-order sequencing per dev (one of multiple valid framings — see §8): Swift app first (`stil-swift`), bubbletea TUI second (`lykta`-styled per `hylla-architecture.md §1.1` + `§2.2`), solid/astro electron + web third. Architectural primary-UI identity per `hylla-architecture.md §1.1` + `hylla-project.md:146`: Electron is the primary UI for non-developer reach. Both framings carry forward to §8.
+Build-order sequencing per dev (one of multiple valid framings — see §8): Swift app first (`stil-swift`), Wails desktop + bubbletea TUI roughly parallel (FE skeleton starts ASAP per dev direction 2026-05-12 / design notes Part XVI; lykta-styled bubbletea per `hylla-architecture.md §1.1` + `§2.2`), then hosted web. Architectural primary-UI identity per `hylla-architecture.md §1.1` + `hylla-project.md:146`: Wails desktop (formerly designated Electron — superseded by Wails per design notes Part XVI) is the primary UI for non-developer reach. Both framings carry forward to §8.
 
 ---
 
@@ -326,11 +326,11 @@ The rebuild ships defaults per relation_kind (named in rebuild-drop SKETCHes, NO
 
 ### 4.4 Cross-repo dependency DAG
 
-Per `hylla-architecture.md §4`, Hylla and its sibling repos sit in a cross-repo dependency DAG (Stil → stil-go / stil-swift / stil-solid → lykta / Hylla TUI / Electron / Apple-native). The rebuild's MCP exposes the DAG as queryable: a consumer can ask "what artifacts depend on artifact X?" and Hylla traverses the dependency edges.
+Per `hylla-architecture.md §4`, Hylla and its sibling repos sit in a cross-repo dependency DAG (Stil → stil-go / stil-swift / stil-solid / hylla-vim → lykta / Hylla TUI / Hylla Wails desktop / Apple-native). The rebuild's MCP exposes the DAG as queryable: a consumer can ask "what artifacts depend on artifact X?" and Hylla traverses the dependency edges.
 
 ### 4.5 Three-tier model
 
-Per `hylla-architecture.md §1.1`, every Hylla-aware repo classifies as Platform tier (foundational; Stil, lykta), Tooling tier (dev-tooling; Hylla itself, Tillsyn, hylla-website), or Product tier (end-user; Tillsyn macOS+iOS, ro-email, ro-browse, future Hylla Electron + Apple-native). The cross-artifact graph encodes tier on the artifact node; queries can filter by tier (e.g. "show me all Platform-tier artifacts a Product-tier app depends on transitively").
+Per `hylla-architecture.md §1.1`, every Hylla-aware repo classifies as Platform tier (foundational; Stil, lykta), Tooling tier (dev-tooling; Hylla itself, Tillsyn, hylla-website), or Product tier (end-user; Tillsyn macOS+iOS, ro-email, ro-browse, future Hylla Wails desktop + Apple-native). The cross-artifact graph encodes tier on the artifact node; queries can filter by tier (e.g. "show me all Platform-tier artifacts a Product-tier app depends on transitively").
 
 ### 4.6 Query API for cross-artifact discovery
 
@@ -841,20 +841,20 @@ The **only operational FE Hylla consumer today**. Three sub-surfaces:
 - **Capability**: Read primary; Mutation secondary (community refinement of cross-artifact concept edges); Chat-LLM optional (consumer choice — `scoped-chat` opt-in).
 - **Data shape**: structured JSON over MCP (local) or HTTP+JSON (hosted). Native Codable mapping at SDK boundary.
 
-### 8.3 Solid/astro Electron + web (FE consumer 3 — build-order; primary UI architecturally)
+### 8.3 Solid/astro Wails desktop + web (FE consumer 3 — build-order; primary UI architecturally)
 
-- **Current call shape**: none. `stil-solid/main/` is a greenfield skeleton; `stil/main/` is the Stil design-system showcase (not a Hylla consumer); no `hylla-electron` repo / no `hylla-website` repo on disk.
+- **Current call shape**: none. `stil-solid/main/` is a greenfield skeleton; `stil/main/` is the Stil design-system showcase (not a Hylla consumer); no `hylla-wails` (or `hylla-desktop`) repo / no `hylla-website` repo on disk yet.
 - **Target call shape**:
-  - **Electron local mode**: Electron preload spawns `hylla mcp` as a stdio child + bridge-protocol typed-message contract (per `hylla-architecture.md §5.3`) between preload and Solid renderer.
-  - **Electron hosted mode**: Solid components call hosted Hylla HTTP+WS API (greenfield; §9) gated by `hylla-cloud-auth`.
+  - **Wails desktop local mode**: Wails Go backend integrates Hylla MCP in-process (or spawns `hylla mcp` as a stdio child if separation-of-concerns is preferred per drop decisions) + bridge-protocol typed-message contract (per `hylla-architecture.md §5.3`) between Wails Go backend and Solid renderer via `runtime.EventsEmit`/`runtime.EventsOn`.
+  - **Wails desktop hosted mode**: Solid components call hosted Hylla HTTP+WS API (greenfield; §9) gated by `hylla-cloud-auth`.
   - **`hylla-website`**: non-developer-facing marketing + sign-in + account management. Calls only `hylla-cloud-auth` (no Hylla data). Per `hylla-architecture.md §1.2`, `hylla-website` is tooling-tier; its Hylla call shape is auth-only.
 - **Surface consumed**: stdio MCP (local); HTTP+WS API (hosted); `hylla-cloud-auth` HTTPS endpoints (sign-in / billing / API-key management).
 - **Scope binding**: local mode = local Hylla graph registry per `~/.hylla/config.toml`; hosted mode = per-account bearer-token scope.
-- **Capability**: Read primary (search-heavy connection-discovery UI); Mutation (community refinement); Ingest restricted to power-users in Electron (not exposed to non-developer audience).
+- **Capability**: Read primary (search-heavy connection-discovery UI); Mutation (community refinement); Ingest restricted to power-users in the Wails desktop (not exposed to non-developer audience).
 - **Data shape**: structured JSON over MCP (local) or HTTP/JSON (hosted), mapped to Solid signals + Astro frontmatter.
-- **Both framings**: per dev §1.4 + `hylla-project.md:146`, Electron is the **architectural primary UI** for non-developer reach; build-order chronologically third (Swift → bubbletea TUI → Electron+web).
-- **Mobile chrome contract** (per `hylla-planning/stil-mobile-chrome.md`): Hylla Electron + web consumes stil-solid for mobile chrome (BottomTabs / floating Command FAB / sheet detents / left drawer / capability vim gate). Sequencing is **swift-first → solid-mirrors-after**: stil-swift owns shape discovery (FAB ergonomics, drag-handle distance, sheet snap points, safe-area handling on real iPhones); once stil-swift is good, stil-solid derives its component contract from stil-swift; then Tillsyn + Hylla pick up stil-solid as a dependency bump (NEVER reimplement chrome). Two JSON contract artifacts: `tokens.json` + `bindings.json`, plus mobile-chrome-specific `data-*` attributes (`data-aside-toggle`, `data-aside-launch="<mode>"`, `data-mobile-command-fab`) on structural primitives.
-- **iOS App Store payment rule** (applies to ALL Hylla iOS apps including any Hylla Electron iOS Capacitor wrap): payment ONLY through Stripe on hylla.io — never through App Store. NO payment UI inside the iOS app per Apple Guideline 3.1.3 / 3.1.5. Compliant pattern: free baseline + passive "Activate at hylla.io" message + license-server-issued magic-link / activation-code unlock. SPEC-level invariant for any Hylla mobile FE.
+- **Both framings**: per dev §1.4 + `hylla-project.md:146`, Wails desktop (superseding Electron per design notes Part XVI) is the **architectural primary UI** for non-developer reach; build-order revised per dev direction 2026-05-12: FE skeleton starts ASAP parallel to Hylla core (per design notes Part XVI), with first wiring milestone at DROP_21 (MCP service-layer skeleton).
+- **Mobile chrome contract** (per `hylla-planning/stil-mobile-chrome.md`): Hylla Wails desktop + web consumes stil-solid for mobile chrome (BottomTabs / floating Command FAB / sheet detents / left drawer / capability vim gate). Sequencing is **swift-first → solid-mirrors-after**: stil-swift owns shape discovery (FAB ergonomics, drag-handle distance, sheet snap points, safe-area handling on real iPhones); once stil-swift is good, stil-solid derives its component contract from stil-swift; then Tillsyn + Hylla pick up stil-solid as a dependency bump (NEVER reimplement chrome). Two JSON contract artifacts: `tokens.json` + `bindings.json`, plus mobile-chrome-specific `data-*` attributes (`data-aside-toggle`, `data-aside-launch="<mode>"`, `data-mobile-command-fab`) on structural primitives.
+- **iOS App Store payment rule** (applies to ALL Hylla iOS apps including any Hylla iOS Capacitor wrap of the Astro/Solid codebase): payment ONLY through Stripe on hylla.io — never through App Store. NO payment UI inside the iOS app per Apple Guideline 3.1.3 / 3.1.5. Compliant pattern: free baseline + passive "Activate at hylla.io" message + license-server-issued magic-link / activation-code unlock. SPEC-level invariant for any Hylla mobile FE.
 - **Open shell decision** (deferred): Path A custom Apple WKWebView shell (shares signing/notarization with ro) vs Path B Capacitor (iOS + Android; per `tillsyn-project.md`). Either way mobile chrome lands identically (CSS / DOM); bridge surface differs (Capacitor plugins vs WKScriptMessageHandler).
 
 ### 8.4 Tillsyn (orchestrator-side stdio-MCP-consumer)
@@ -883,7 +883,7 @@ The **only operational FE Hylla consumer today**. Three sub-surfaces:
 Hylla supports two modes per `hylla-architecture.md §1.1` + `hylla-cloud-auth.md`:
 
 - **Local mode** — per-user local install. User runs `hylla` binary; ingests own corpus; local DGraph; local Hylla MCP (stdio). No cloud calls. Default for power users + dev.
-- **Hosted mode** — Hylla-Inc-managed corpus + hosted MCP API + `hylla-cloud-auth` for account / billing / bearer-token issuance. Default for non-developer users (per `hylla-project.md:146` Electron app primary audience).
+- **Hosted mode** — Hylla-Inc-managed corpus + hosted MCP API + `hylla-cloud-auth` for account / billing / bearer-token issuance. Default for non-developer users (per `hylla-project.md:146` Wails desktop app primary audience).
 
 ### 9.1 Cloud auth seam (`hylla-cloud-auth`)
 
@@ -952,11 +952,11 @@ Once both the rebuild + Tillsyn ship, dogfood graph-driven development via Tills
 
 ### 10.7 Per-ecosystem workspace linking + cross-ecosystem propagation
 
-Per `hylla-architecture.md §7` (workspace-linking axis surfaced by droplet 2.2 / `RESEARCH_VISION_DISTILLATION.md` axis (e)). The Hylla ecosystem repos sit in a cross-repo dependency DAG (Stil → stil-go / stil-swift / stil-solid → lykta / Hylla TUI / Electron / Apple-native). Drift between any two linked repos surfaces as a build-time error (e.g. token mismatch between `stil/dist/tokens.json` and `lykta/tokens/*.go`). The rebuild keeps this discipline: any rebuild change that affects an exported contract (token names, MCP tool names, port interface methods) propagates to dependent repos via the Hylla-self-ingest baseline + Tillsyn's drift-detection cascade.
+Per `hylla-architecture.md §7` (workspace-linking axis surfaced by droplet 2.2 / `RESEARCH_VISION_DISTILLATION.md` axis (e)). The Hylla ecosystem repos sit in a cross-repo dependency DAG (Stil → stil-go / stil-swift / stil-solid / hylla-vim → lykta / Hylla TUI / Hylla Wails desktop / Apple-native). Drift between any two linked repos surfaces as a build-time error (e.g. token mismatch between `stil/dist/tokens.json` and `lykta/tokens/*.go`). The rebuild keeps this discipline: any rebuild change that affects an exported contract (token names, MCP tool names, port interface methods) propagates to dependent repos via the Hylla-self-ingest baseline + Tillsyn's drift-detection cascade.
 
 ### 10.8 Product-phase split (Apple-native first; lykta styling deferred)
 
-Per `hylla-architecture.md §2` (product-phase axis surfaced by droplet 2.2 / `RESEARCH_VISION_DISTILLATION.md` axis (g)). Phase 1: Apple-native everything (Tillsyn macOS+iOS, ro-email, ro-browse, plus the existing `hylla` Go binary). Phase 2: lykta styling pass; redesigned bubbletea TUI with lykta-imports per `hylla-architecture.md §1.1`; Electron + web rebuild target (per §1.4 architectural primary-UI framing). The current-tree `internal/cli/tui/` carries forward as the Phase 1 TUI surface that must keep working through the rebuild branch's evolution; the redesigned-with-lykta-styling TUI is Phase 2 target only, no rebuild-branch implementation in this SPEC.
+Per `hylla-architecture.md §2` (product-phase axis surfaced by droplet 2.2 / `RESEARCH_VISION_DISTILLATION.md` axis (g)). Phase 1: Apple-native everything (Tillsyn macOS+iOS, ro-email, ro-browse, plus the existing `hylla` Go binary). Phase 2: lykta styling pass; redesigned bubbletea TUI with lykta-imports per `hylla-architecture.md §1.1`; Wails desktop + web rebuild target (per §1.4 architectural primary-UI framing; supersedes earlier Electron designation per design notes Part XVI). Per dev direction 2026-05-12, FE skeleton (Wails desktop + stil-solid scaffolding + hylla-vim port) starts ASAP parallel to Phase 2 core rebuild work; not gated on TUI redesign. The current-tree `internal/cli/tui/` carries forward as the Phase 1 TUI surface that must keep working through the rebuild branch's evolution; the redesigned-with-lykta-styling TUI is Phase 2 target only, no rebuild-branch implementation in this SPEC.
 
 ### 10.9 Rebuild branch creation + clean-slate scope
 
