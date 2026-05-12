@@ -35,20 +35,20 @@ See parent DROP_1 PLAN.md Sub-drop 1.5 row for full enumeration.
 
 **Objective**
 
-Create a new `internal/service/node/` package by pure-additive extraction of all symbols exclusively owned by the `node.full` handler path from `internal/cli/mcp_queries.go` and `internal/cli/mcp_tools.go`. The package exports: a typed `Request` struct, `NormalizeDetailMode`, `BuildNodeFullQuery`, `RedactResponse`, and the two detail-mode string constants as exported names. Nothing in `internal/cli/` is modified. Phase 2 (sub-drop 1.8/1.10) will delete the originals and rewire the call site.
+Create a new `internal/service/node/` package by pure-additive extraction of all symbols exclusively owned by the `node.full` handler path from `internal/cli/mcp_queries.go` and `internal/cli/mcp_tools.go`. The package exports: `DetailModeNormal`, `DetailModeRaw`, `NormalizeDetailMode`, `BuildNodeFullQuery`, and `RedactResponse` — five symbols total. No `Request` struct in this sub-drop (deferred to Phase 2; see N.X note below). Nothing in `internal/cli/` is modified. Phase 2 (sub-drop 1.8/1.10) will delete the originals and rewire the call site.
 
 **AcceptanceCriteria**
 
-- `internal/service/node/node.go` exists and compiles; exports `Request`, `DetailModeNormal`, `DetailModeRaw`, `NormalizeDetailMode`, `BuildNodeFullQuery`, `RedactResponse`.
-- `BuildNodeFullQuery` signature matches extracted original: `func BuildNodeFullQuery(repoRef core.ArtifactRef, sourceID string, snapshot int64, scope string, nodeID string, limit int) string`.
-- `RedactResponse` signature: `func RedactResponse(raw []byte, metadata core.ArtifactMetadata) ([]byte, error)`.
-- `NormalizeDetailMode(value string) string` returns `"raw"` iff trimmed input == `"raw"`, else `"normal"`.
-- `mage checkPkg internal/service/node` passes green with ≥90% coverage on the new package.
+- `internal/service/node/node.go` exists and compiles; exports exactly 5 symbols: `DetailModeNormal`, `DetailModeRaw`, `NormalizeDetailMode`, `BuildNodeFullQuery`, `RedactResponse`. No `Request` struct.
+- `BuildNodeFullQuery` signature matches extracted original (`internal/cli/mcp_queries.go:661-684`): `func BuildNodeFullQuery(repoRef core.ArtifactRef, sourceID string, snapshot int64, scope string, nodeID string, limit int) string`.
+- `RedactResponse` signature (adapted from `internal/cli/mcp_tools.go:1411-1447`): `func RedactResponse(raw []byte, metadata core.ArtifactMetadata) ([]byte, error)`.
+- `NormalizeDetailMode(value string) string` (adapted from `internal/cli/mcp_queries.go:191-199`) returns `"raw"` iff trimmed input == `"raw"`, else `"normal"`.
+- `mage checkPkg ./internal/service/node` passes green with ≥90% coverage on the new package.
 - `mage check` passes green (no regressions across repo).
 
 **ValidationPlan**
 
-- Builder runs `mage checkPkg internal/service/node` after creating the file.
+- Builder runs `mage checkPkg ./internal/service/node` after creating the file.
 - Builder runs `mage check` for full-repo gate at handoff.
 - Build-QA proof verifies file existence, exported symbols, and test coverage from the mage output.
 - Build-QA falsification attacks: missing test cases for `NormalizeDetailMode` edge inputs, `RedactResponse` non-summary-available path, empty-raw fast-path, JSON error paths.
@@ -57,7 +57,7 @@ Create a new `internal/service/node/` package by pure-additive extraction of all
 
 - `buildNodeFullQuery` has no live handler caller (only 2 tests); extraction must carry the tests faithfully so existing coverage doesn't drop. Mark as copied from `mcp_queries.go:662`.
 - `annotateEmbeddingField` and `embeddingDimensions` are internal helpers with no callers outside the `redactNodeFullResponse` → `annotateEmbeddingField` → `embeddingDimensions` chain; absorbing all three keeps the package self-contained.
-- The `nodeFullArgs` struct is NOT exported into `service/node` — it is the MCP-layer deserialization type that stays in `internal/cli/mcp_types.go`. `service/node.Request` is the typed service-layer shape (scoped to what the service function actually needs).
+- The `nodeFullArgs` struct is NOT exported into `service/node` — it is the MCP-layer deserialization type that stays in `internal/cli/mcp_types.go`. No `Request` struct is introduced in this sub-drop (deferred; see N.X note).
 - `logicalTraversalScope.nodeFullPayload` (owned by sub-drop 1.4/`service/nav`) is NOT in scope here. `service/node` does not import `service/nav`. The caller (`handleNodeFull`) orchestrates: calls `service/nav.NodeFullPayload` for raw bytes, then `service/node.RedactResponse` for decoration. No `blocked_by: 1.4` needed.
 - `normalizeLimit`, `normalizeTraversalScope`, `traversalScopeArtifact`, `parseScopedRepoRef` — all terminate into already-extracted packages (`service/normalize`, `service/scope`). Do not re-copy them.
 
@@ -68,7 +68,7 @@ Create a new `internal/service/node/` package by pure-additive extraction of all
 - reference (normal): `buildNodeFullQuery` source at `internal/cli/mcp_queries.go:662`; existing tests at `internal/cli/mcp_queries_test.go` (`TestBuildNodeFullQuery_IncludesDefinesValueOf`, `TestBuildNodeFullQuery_SourceTraversalScope`) — copy and adapt as `internal/service/node/node_test.go`.
 - reference (normal): `normalizeNodeFullDetailMode` source at `internal/cli/mcp_queries.go` (func body confirmed via Hylla); constants at `mcp_queries.go:33-34`.
 - reference (normal): `redactNodeFullResponse` source at `internal/cli/mcp_tools.go`; `annotateEmbeddingField` + `embeddingDimensions` immediately follow in same file.
-- reference (normal): `nodeFullArgs` at `internal/cli/mcp_types.go` — read for `Request` shape design; do NOT copy the struct; design `service/node.Request` from the fields `handleNodeFull` actually passes to service functions (`ArtifactRef`, `Branch`, `GraphRef`, `NodeID`, `DetailMode`, `TraversalScope`, `Limit`, `Snapshot`).
+- reference (normal): `nodeFullArgs` at `internal/cli/mcp_types.go:133-143` — read-only field-shape reference for understanding the MCP wire structure. `nodeFullArgs` stays in `cli`; no `Request` struct in `service/node`. Phase 2 (sub-drop 1.8/1.10) will design the service-layer request carrier at rewire time when consumer call sites are concrete.
 - decision (normal): Export `DetailModeNormal = "normal"` and `DetailModeRaw = "raw"` as package-level constants — callers should not hard-code string values.
 - decision (normal): `annotateEmbeddingField` and `embeddingDimensions` are unexported helpers inside `node.go`; they are an implementation detail of `RedactResponse`.
 - warning (high): Do not reproduce `normalizeLimit`, `parseScopedRepoRef`, or `normalizeTraversalScope` — those already live in `service/normalize` and `service/scope`. Importing those packages is correct.
@@ -79,12 +79,6 @@ Create a new `internal/service/node/` package by pure-additive extraction of all
 ```
 {
   "changes": [
-    {
-      "file": "internal/service/node/node.go",
-      "symbol": "Request",
-      "action": "add",
-      "shape_hint": "type Request struct { ArtifactRef core.ArtifactRef; SourceID string; Snapshot int64; TraversalScope string; NodeID string; Limit int; DetailMode string }"
-    },
     {
       "file": "internal/service/node/node.go",
       "symbol": "DetailModeNormal",
@@ -158,11 +152,11 @@ Create a new `internal/service/node/` package by pure-additive extraction of all
 **CompletionContract**
 
 - StartCriteria: `internal/service/scope` (1.0) and `internal/service/normalize` (1.0b) are in `done` state; `internal/service/node/` directory does not yet exist.
-- CompletionCriteria: `internal/service/node/node.go` + `internal/service/node/node_test.go` exist; `mage checkPkg internal/service/node` green; `mage check` green; no `internal/cli/` files modified.
+- CompletionCriteria: `internal/service/node/node.go` + `internal/service/node/node_test.go` exist; `mage checkPkg ./internal/service/node` green; `mage check` green; no `internal/cli/` files modified.
 - CompletionChecklist:
-  - [ ] All eight symbols in KindPayload `node.go` changes are present and exported/unexported as specified.
+  - [ ] All seven production symbols in KindPayload `node.go` changes are present and exported/unexported as specified (`DetailModeNormal`, `DetailModeRaw`, `NormalizeDetailMode`, `BuildNodeFullQuery`, `RedactResponse`, `annotateEmbeddingField`, `embeddingDimensions`). No `Request` struct.
   - [ ] Four test funcs in KindPayload `node_test.go` changes are present and all cases pass.
-  - [ ] `mage checkPkg internal/service/node` reports ≥90% coverage.
+  - [ ] `mage checkPkg ./internal/service/node` reports ≥90% coverage.
   - [ ] `mage check` passes with no new errors or warnings.
   - [ ] No `internal/cli/` file is modified (pure-additive verified by `git diff --name-only`).
 
@@ -182,21 +176,20 @@ Create a new `internal/service/node/` package by pure-additive extraction of all
   **`internal/service/node/node.go`** — package `node`, imports `internal/core`, `internal/service/scope`, `encoding/json`, `fmt`, `strings`. Symbols (all new, not yet in tree):
 
   1. `const DetailModeNormal = "normal"` / `const DetailModeRaw = "raw"` — exported string constants (copied from `internal/cli/mcp_queries.go:33-34`).
-  2. `type Request struct` — typed service-layer input (fields: `ArtifactRef core.ArtifactRef`, `SourceID string`, `Snapshot int64`, `TraversalScope string`, `NodeID string`, `Limit int`, `DetailMode string`). NOT a copy of `nodeFullArgs` — `nodeFullArgs` is the MCP deserialization struct; `Request` is the service-layer shape.
-  3. `func NormalizeDetailMode(value string) string` — trims space, returns `DetailModeRaw` iff trimmed == `"raw"`, else `DetailModeNormal`. Adapted from `internal/cli/mcp_queries.go` `normalizeNodeFullDetailMode` func (content confirmed via Hylla: `case nodeFullDetailModeRaw: return nodeFullDetailModeRaw; default: return nodeFullDetailModeNormal`).
-  4. `func BuildNodeFullQuery(repoRef core.ArtifactRef, sourceID string, snapshot int64, scope string, nodeID string, limit int) string` — calls `service_scope.RootNodeFilter`, `service_scope.TraversalFilter`, `service_scope.RepoRefValue`. Adapted from `internal/cli/mcp_queries.go:662-684` (content confirmed via Hylla). NOTE: use the `service/scope` exported names, not the old `internal/cli` private names.
-  5. `func RedactResponse(raw []byte, metadata core.ArtifactMetadata) ([]byte, error)` — adapted from `internal/cli/mcp_tools.go` `redactNodeFullResponse` (content confirmed via Hylla). Uses `core.EmbeddingModeSummaryContentDocstring` and `core.EmbeddingModeContentDocstring`.
-  6. `func annotateEmbeddingField(fields map[string]any, field string, allowed bool)` — unexported. Adapted from `internal/cli/mcp_tools.go` `annotateEmbeddingField` (content confirmed via Hylla).
-  7. `func embeddingDimensions(value any) int` — unexported. Adapted from `internal/cli/mcp_tools.go` `embeddingDimensions` (content confirmed via Hylla: type-switch on `[]any`, `[]float32`, `[]float64`).
+  2. `func NormalizeDetailMode(value string) string` — trims space, returns `DetailModeRaw` iff trimmed == `"raw"`, else `DetailModeNormal`. Adapted from `internal/cli/mcp_queries.go:191-199` `normalizeNodeFullDetailMode` func (content confirmed via Hylla: `case nodeFullDetailModeRaw: return nodeFullDetailModeRaw; default: return nodeFullDetailModeNormal`).
+  3. `func BuildNodeFullQuery(repoRef core.ArtifactRef, sourceID string, snapshot int64, scope string, nodeID string, limit int) string` — calls `scope.RootNodeFilter`, `scope.TraversalFilter`, `scope.RepoRefValue`. Adapted from `internal/cli/mcp_queries.go:661-684` (content confirmed via Hylla). NOTE: use the `service/scope` exported names, not the old `internal/cli` private names.
+  4. `func RedactResponse(raw []byte, metadata core.ArtifactMetadata) ([]byte, error)` — adapted from `internal/cli/mcp_tools.go:1411-1447` `redactNodeFullResponse` (content confirmed via Hylla). Uses `core.EmbeddingModeSummaryContentDocstring` and `core.EmbeddingModeContentDocstring`.
+  5. `func annotateEmbeddingField(fields map[string]any, field string, allowed bool)` — unexported. Adapted from `internal/cli/mcp_tools.go:1449-1470` `annotateEmbeddingField` (content confirmed via Hylla).
+  6. `func embeddingDimensions(value any) int` — unexported. Adapted from `internal/cli/mcp_tools.go:1472-1484` `embeddingDimensions` (content confirmed via Hylla: type-switch on `[]any`, `[]float32`, `[]float64`).
 
   **`internal/service/node/node_test.go`** — package `node_test`, table-driven tests (all new, not yet in tree):
 
   1. `TestBuildNodeFullQuery_IncludesDefinesValueOf` — adapted from `internal/cli/mcp_queries_test.go` (existing test `TestBuildNodeFullQuery_IncludesDefinesValueOf`, file confirmed via Hylla callers list).
   2. `TestBuildNodeFullQuery_SourceTraversalScope` — adapted from `internal/cli/mcp_queries_test.go` (existing test `TestBuildNodeFullQuery_SourceTraversalScope`, file confirmed via Hylla callers list).
-  3. `TestNormalizeDetailMode` — table cases: `""` → `"normal"`, `"raw"` → `"raw"`, `"  raw  "` → `"raw"`, `"Raw"` → `"normal"` (case-sensitive), `"unknown"` → `"normal"`.
-  4. `TestRedactResponse` — table cases: empty `raw` fast-path passthrough, `SummaryAvailable=false` deletes summary fields, embedding annotation with `EmbeddingModeSummaryContentDocstring`, malformed JSON returns error.
+  3. `TestNormalizeDetailMode` — table-driven with `t.Run` subnames: `EmptyString_ReturnsNormal`, `RawLower_ReturnsRaw`, `RawPaddedWhitespace_ReturnsRaw`, `RawMixedCase_ReturnsNormal` (case-sensitive), `UnknownInput_ReturnsNormal`.
+  4. `TestRedactResponse` — table-driven with `t.Run` subnames: `EmptyRawPassthrough`, `SummaryUnavailable_DeletesFields`, `EmbeddingMode_SummaryContentDocstring_AnnotatesAll`, `EmbeddingMode_Unknown_HidesEmbeddings`, `MalformedJSON_ReturnsError`.
 
-  **Verification:** `mage checkPkg internal/service/node` (must pass ≥90% coverage). Then `mage check`.
+  **Verification:** `mage checkPkg ./internal/service/node` (must pass ≥90% coverage). Then `mage check`.
 
 ## Notes
 
@@ -219,7 +212,7 @@ Create a new `internal/service/node/` package by pure-additive extraction of all
 | `redactNodeFullResponse` | `mcp_tools.go` | ABSORB | Sole caller: handleNodeFull |
 | `annotateEmbeddingField` | `mcp_tools.go` | ABSORB | Sole caller: redactNodeFullResponse |
 | `embeddingDimensions` | `mcp_tools.go` | ABSORB | Sole caller: annotateEmbeddingField |
-| `nodeFullArgs` | `mcp_types.go` | READ-ONLY ref | MCP deser type stays in cli; `Request` is new service shape |
+| `nodeFullArgs` | `mcp_types.go:133-143` | READ-ONLY ref | MCP deser type stays in cli; no `Request` in service/node (deferred to Phase 2 per N.X note) |
 | `logicalTraversalScope.nodeFullPayload` | `mcp_logical_traversal.go` | E2 — 1.4 owns | service/node does NOT import service/nav; caller orchestrates |
 | `loadNodeFullRootPayload` | `mcp_logical_traversal.go` | E2 — 1.4 owns | Called by nodeFullPayload; also NOT in 1.5 scope |
 | `normalizeLimit` | `mcp_queries.go` | TERMINATE | → service/normalize (1.0b) |
@@ -235,3 +228,13 @@ Create a new `internal/service/node/` package by pure-additive extraction of all
 
 **Cross-sub-drop residuals (E2)**:
 - `logicalTraversalScope.nodeFullPayload` and its sub-tree (`loadNodeFullRootPayload`, `logicalNodesToMaps`, `marshalLogicalTraversalEnvelope`, `nodeFullRootNode`, `logicalTraversalScope.expandScopedEdge`, `logicalTraversalScope.loadRoot`) are sub-drop 1.4 scope. No escalation to parent needed — the cut is clean at the service boundary: `service/node` receives already-fetched bytes from the caller.
+
+### N.X — `Request` struct deferred to Phase 2 (dev decision 2026-05-12 per R1 falsification C1+C2)
+
+R1 plan proposed an exported `Request` struct mirroring a service-layer input shape. R1 falsification flagged:
+
+(a) Field-set was internally inconsistent with the live `nodeFullArgs` wire shape (`internal/cli/mcp_types.go:133-143`): the proposed struct included `SourceID` (which is metadata-derived inside `handleNodeFull`, not a wire field) and omitted `Branch` and `GraphRef` (which are on the wire and consumed before reaching service functions).
+
+(b) `Request` was YAGNI in this sub-drop — zero call-site consumers; the three exported functions (`BuildNodeFullQuery`, `RedactResponse`, `NormalizeDetailMode`) are all positional and none takes a `Request`.
+
+Dev decision: drop `Request` entirely. This sub-drop ships the five positional exports + two unexported helpers — the smallest concrete design that the test surface can verify. Phase 2 (sub-drop 1.8/1.10) will design the service-layer request carrier at the rewire-site when the exact consumer call shape is known. Aligns with CLAUDE.md "smallest concrete design — no abstraction for hypothetical future variation."
