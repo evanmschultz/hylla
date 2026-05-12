@@ -15,4 +15,45 @@ Ergonomic-only gripes (awkward parameters, confusing response shapes, weird IDs)
 
 ## Per-Drop Aggregations
 
-_(No drops closed yet.)_
+### DROP_2 — Hylla SPEC.md (closed 2026-05-11)
+
+Eight distinct Hylla MCP miss / ergonomic patterns surfaced during DROP_2's research arc — current-tree inventory, vision distillation, consumer-contracts mapping, plus three strict-verification follow-ups (ta, hylla self, fe/stil). Deduplicated across `RESEARCH_*.md` deliverables and the nine `BUILDER_*_2.{1,2,3}.md` per-droplet append files. DROP_2 was Hylla MCP's largest single-session workout to date.
+
+- **Query:** `hylla_search_keyword query="registerTools server.AddTool" fields=["content"]` against `github.com/evanmschultz/hylla@main`.
+  **Missed because:** multi-token phrase query did not match any block, even though 16 `server.AddTool(...)` blocks exist with both tokens adjacent.
+  **Worked via:** direct `Read` of `internal/cli/mcp_tools.go` (three sequential reads).
+  **Suggestion:** rank multi-token-in-same-block matches above empty rather than dropping them.
+
+- **Query:** `hylla_search_keyword query="gotreesitter"` against `github.com/evanmschultz/ta@main`; `hylla_search_keyword query=laslig` against `github.com/evanmschultz/hylla@main`.
+  **Missed because:** the indexer surfaces identifiers / docstrings / summaries but not raw `import "..."` statements. A package referenced only through imports (no exported symbol named for it) is invisible.
+  **Worked via:** `Read` of `go.mod` files.
+  **Suggestion:** index import paths as a queryable axis (dedicated `hylla_imports_find` tool returning files importing a given path).
+
+- **Query (schema gripe):** `hylla_search` takes `field` (singular); `hylla_search_keyword` takes `fields` (plural).
+  **Missed because:** parameter-name asymmetry — easy to swap.
+  **Worked via:** consulting project `CLAUDE.md`, trial-and-error.
+  **Suggestion:** unify on `fields` (plural) across both tools, or return parameter-named errors so the right path is unambiguous.
+
+- **Query:** `hylla_search_keyword query="var ErrSentinel exported sentinel package level" fields=["docstring"]` against `github.com/evanmschultz/hylla@main`.
+  **Missed because:** no exported `var Err…` sentinels exist — a correct miss. But empty `results: []` is ambiguous: "exhaustively no match" vs "matched but score below threshold."
+  **Worked via:** direct `Read` of `errors.go` files + positive-control query on specific error names.
+  **Suggestion:** return `"no matching nodes for query <X> in artifact <Y>"` for true zero, or add `searched_node_count` metadata to disambiguate.
+
+- **Query:** `hylla_search_keyword(query="hylla mcp client", fields=["summary","content"], artifact_ref="github.com/evanmschultz/tillsyn@main")` and two follow-ups.
+  **Missed because:** enrichment (summary + embedding) hadn't completed; keyword search blocked even though structural ingest covered the `content` axis.
+  **Worked via:** direct `Read` of repo files and TOMLs.
+  **Suggestion:** let keyword `content` queries succeed while summary enrichment is mid-flight (structural-ingest already populates `content`). Surface enrichment progress % in the error text so callers can calibrate wait-vs-fallback.
+
+- **Query:** `hylla_search_keyword query="type Error struct error type returns" fields=["docstring"]` against `github.com/evanmschultz/hylla@main`.
+  **Missed because:** loose phrase; ranked broad matches above actual typed-error structs (e.g. `DgraphUnavailableError`).
+  **Worked via:** query refinement to specific error names + direct `Read` of `errors.go` files.
+  **Suggestion:** add a structural search axis — `block_kind=struct visibility=public name_suffix=Error` would surface typed-error structs directly.
+
+- **Query:** `hylla_graph_nav node_id=github.com/evanmschultz/laslig edge=depends_on_package direction=inbound`.
+  **Missed because:** external deps (`laslig` from outside the artifact's module path; `gotreesitter` from outside `ta`) are not represented as graph nodes. Inbound dep traversal can't reach them.
+  **Worked via:** `Read` of `go.mod` files.
+  **Suggestion:** extend the package-graph schema to include third-party direct deps as minimal nodes (ID + import path), enabling `depends_on_package inbound` lookups.
+
+- **Positive control:** `hylla_search_keyword(query="markdown parse", fields=["summary"], artifact_ref="github.com/evanmschultz/ta@main")` returned 15 relevant results (`record.Backend` interface, `backend/md/Backend`, `FileRecordBackend`, sentinels, helpers).
+  **Worked because:** concept-shaped query on a fully-enriched artifact with narrow `fields`.
+  **Keep as positive template:** this is the documented good path — when it works, this is exactly how it should work.

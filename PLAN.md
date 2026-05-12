@@ -19,7 +19,7 @@ This file is the **drop-container index** for hylla's cascade workflow. Each row
 | ID | Title | State | Blocked by | Directory | Closed |
 |---|---|---|---|---|---|
 | DROP_1 | MCP service-layer extraction (foundation for stdio + dynamic config + GDD) | planning | — | `workflow/drops/DROP_1_MCP_SERVICE_LAYER/` | — |
-| DROP_2 | Hylla SPEC.md (foundational specification for the rebuild on a new branch) | planning | — | `workflow/drops/DROP_2_HYLLA_SPEC/` | — |
+| DROP_2 | Hylla SPEC.md (foundational specification for the rebuild on a new branch) | done | — | `workflow/drops/DROP_2_HYLLA_SPEC/` | 2026-05-11 |
 
 ## Notes
 

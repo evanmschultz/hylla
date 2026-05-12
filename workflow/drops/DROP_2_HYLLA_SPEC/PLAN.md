@@ -1,6 +1,6 @@
 # DROP_2 — HYLLA_SPEC (foundational SPEC.md authoring; foundation for the rebuild on a new branch)
 
-**State:** building
+**State:** done
 **Blocked by:** —
 **Paths (expected):** `SPEC.md` (project root), `workflow/drops/DROP_2_HYLLA_SPEC/**`
 **Packages (expected):** none — this is a markdown-authoring drop. No Go code changes.
@@ -9,7 +9,7 @@
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Sketch:** `SKETCH.md` in this dir
 **Started:** 2026-05-09
-**Closed:** —
+**Closed:** 2026-05-11
 
 ## Scope
 
