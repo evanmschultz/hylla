@@ -37,3 +37,26 @@ Append a `## Droplet N.M — Round K` section per build attempt. See `workflow/d
   **Missed because:** Snapshot 4 predates the 1.0b commit where `internal/service/scope/filter.go` was created — symbols not yet in Hylla's index.
   **Worked via:** Direct `Read` of `internal/service/scope/filter.go` — found all 7 exported names immediately.
   **Suggestion:** Surface `commits_since_ingest` or `last_ingest_commit` in artifact metadata so agents can detect ingest-lag before attempting Hylla queries for recently-added symbols, avoiding a wasted round-trip.
+
+## Droplet 1.1.2 — Round 1
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-11
+- **Files touched:**
+  - `internal/service/search/types.go` (new — 96 LOC)
+  - `internal/service/search/decode.go` (new — 228 LOC)
+  - `internal/service/search/decode_test.go` (new — 337 LOC)
+  - `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.1_SERVICE_SEARCH/PLAN.md` (state update only)
+- **Mage targets run:** `mage checkPkg ./internal/service/search` — PASS (123 tests, 93.7% coverage)
+- **Notes:**
+  - All 7 exported struct types ported byte-for-byte from `internal/cli/mcp_search.go` lines 26–114. `SearchHit.Source` and `SearchExecution.Source` use `normalize.SearchSource` (E1 mitigation confirmed working at compile time).
+  - 6 exported functions + 9 unexported helpers ported from `mcp_search.go` lines 280–564. PascalCase rename applied to all exported symbols.
+  - One test data correction: `matchesSearchRepoRef` compares `node.ArtifactRef` against `repoRef.String()`. When `repoRef.Branch == ""`, `repoRef.String()` returns just the artifact ID without `@branch` suffix. Initial test used `"github.com/foo/bar@main"` as node.ArtifactRef with a branchless repoRef — matched correctly after fixing node data to `"github.com/foo/bar"`. This is behavior-faithful to the source — the test data was wrong, not the port.
+  - Pure-additive invariant confirmed: `git diff --stat HEAD -- internal/cli/` returned empty.
+  - Coverage 93.7% exceeds the 90% floor.
+  - 123 table-driven sub-tests with `t.Parallel()` at outer and inner levels.
+  - `internal/core.ArtifactRef.String()` behavior confirmed by reading `internal/core/types.go` directly (snapshot-4 lag; not in Hylla).
+
+### Hylla Feedback
+
+N/A — task touched only non-Go file reads for source-porting purposes; all code understanding came from direct `Read` of source files (snapshot-4 lag means `internal/service/search` and `internal/service/normalize` are not yet in Hylla). No Hylla queries attempted for these symbols. `internal/core/types.go` read directly for `ArtifactRef.String()` semantics.

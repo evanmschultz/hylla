@@ -69,7 +69,7 @@ See parent DROP_1 PLAN.md Sub-drop 1.1 row (lines 103-110) for full enumeration 
 
 ### Droplet 1.1.2 — Search types + decoder/filter cluster
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `internal/service/search/types.go` (new — all search struct types)
   - `internal/service/search/decode.go` (new — decoder and filter functions)
