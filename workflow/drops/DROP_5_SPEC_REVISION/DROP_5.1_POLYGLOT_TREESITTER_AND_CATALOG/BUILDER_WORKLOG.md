@@ -54,3 +54,23 @@ All 16 sentinels (§13.1-§13.16) covered.
 ### Hylla Feedback
 
 N/A — task touched non-Go files only (SPEC.md, PLAN.md, BUILDER_WORKLOG.md are all markdown). Hylla is Go-only today; no Hylla MCP queries were relevant or attempted for this markdown-only build task. No fallback misses to record.
+
+## Droplet 5.1.1 — Round 1.5 (orch-direct C1 fix)
+
+- **Author:** orchestrator (orch-direct edit per dev approval option-b after build-QA R1)
+- **Date:** 2026-05-12
+- **Files touched:** `SPEC.md` (1-line edit)
+- **Scope:** absorb build-QA falsification R1 C1 (drop-ID leak + wrong §10.10 cross-reference at SPEC.md:630)
+
+### Fix
+
+`SPEC.md:630` — kind-registry deferral text changed:
+
+- Before: `Contract declared here; Go implementation lands at the first kind-emitting adapter drop (DROP_13 per §10.10).`
+- After: `Contract declared here; Go implementation lands at the first kind-emitting adapter drop (rebuild drop sequence is tracked outside SPEC).`
+
+Drops both the workflow drop-ID `DROP_13` (per PLAN A15 C2-absorption spirit: SPEC artifact must not import workflow-layer drop-IDs) and the factually-wrong `§10.10` cross-reference (SPEC §10.10 actually says DROP_13 is "TUI rebuild on hex boundary + lykta-styling (§8.1)" per design notes Part XII.2 / SPEC §10 drop-sequence mismatch — flagged in design notes Part XI.1 for future SPEC §10 update).
+
+### Build-QA R2 disposition
+
+Skipped per dev direction. Mechanical 1-line fix, no design change. Same cost-curve discipline as SKETCH R3 + PLAN R2 absorptions in this drop. F1 (§-prefix inconsistency across §6.x H3 headings) explicitly deferred to a future SPEC style sweep (cosmetic, non-blocking).

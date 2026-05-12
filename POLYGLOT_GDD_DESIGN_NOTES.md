@@ -666,6 +666,7 @@ If DGraph namespaces don't pass validation: application-layer overlay (lightweig
 - **Cross-domain hop ranking** — stays consumer-side per primitives-not-policy.
 - **LSP-fetcher specific implementation** — which fetcher pattern (direct-binary-download vs package-manager-wrapper vs Hylla-managed Docker-like sandbox).
 - **Sub-tier-2 granularity beyond memory/resource use case** — when (if ever) ship `Move`/`Copy`/`Clone`/`Borrow` etc.
+- **SPEC §10 drop sequence ≠ design notes XII.2 drop sequence.** SPEC §10 was authored at DROP_2 close (before this session's cascade-sequencing discussion). Design notes XII.2 supersedes for the rebuild drop tree (per the root PLAN.md session-start-reading pointer). Concrete divergence example surfaced in DROP_5.1.1 build-QA R1 falsification C1: SPEC §10.10 says DROP_13 = "TUI rebuild on hex boundary + lykta-styling (§8.1)" but design notes XII.2 says DROP_13 = "Markdown doc adapter (first kind-emitting drop)." A future SPEC-revision drop (or DROP_5.7 expansion if dev wants to expand DROP_5 container scope) should update SPEC §10 to match design notes XII.2 drop sequencing. Out of DROP_5.1 scope.
 
 ### XI.2 New opens surfaced by this discussion
 

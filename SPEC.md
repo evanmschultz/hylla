@@ -627,7 +627,7 @@ Cross-language query example: `kinds_allow=[Pattern]` returns Rust `MatchArm` no
 
 #### Kind registry — declared contract, implementation in later drop
 
-The is-a hierarchy lives in a Hylla-internal kind registry. Contract declared here; Go implementation lands at the first kind-emitting adapter drop (DROP_13 per §10.10).
+The is-a hierarchy lives in a Hylla-internal kind registry. Contract declared here; Go implementation lands at the first kind-emitting adapter drop (rebuild drop sequence is tracked outside SPEC).
 
 - Registry package: `internal/core/kindregistry/`
 - Adapter `init()` registers its emitted kinds + family memberships at registration time.
