@@ -112,3 +112,107 @@ NONE. No CONFIRMED counterexamples across attack axes A-I.
   **Missed because:** snapshot 4 is well behind HEAD (the 1.1.1 commit `ed02173` is the latest, and 1.0b precursors that introduced `internal/service/scope` were also post-snapshot-4 per PLAN.md note N.4). Hylla `@main` would have returned empty for `internal/service/search/dql.go::*` and stale data for `internal/cli/mcp_queries.go` private symbols.
   **Worked via:** direct `Read` of `internal/service/search/dql.go`, `internal/service/search/dql_test.go`, `internal/service/scope/filter.go`, and `internal/cli/mcp_queries.go`. All four files read cleanly in one round trip each.
   **Suggestion:** Same rebuild-MCP affordance as builder + planner: surface `commits_since_ingest` (or `last_ingest_commit`) in artifact metadata so reviewing agents can detect ingest-lag and route directly to `Read` without first paying a wasted Hylla round-trip. The recurrence of this friction across planner + builder + falsification of one droplet (three independent agent roles) is the strongest possible signal that the rebuild MUST expose lag metadata.
+
+## Droplet 1.1.2 — Round 1
+
+- **Reviewer:** `go-qa-falsification-agent`
+- **Verdict:** PASS (no unmitigated counterexamples found)
+- **Commit under attack:** `8c65cf0 feat(search): add types + decode (1.1.2) — 7 structs + 6 decoders`
+- **Files reviewed:**
+  - `internal/service/search/types.go` (104 LOC total / 96 LOC non-blank per builder)
+  - `internal/service/search/decode.go` (319 LOC total / 228 LOC non-blank per builder)
+  - `internal/service/search/decode_test.go` (491 LOC total / 337 LOC non-blank per builder)
+  - Source-of-truth: `internal/cli/mcp_search.go` lines 26–114 (structs) + 280–564 (functions)
+  - Dep: `internal/service/normalize/normalize.go` lines 17–29 (`SearchSource` type + constants)
+- **Verification rerun:** `mage checkPkg ./internal/service/search` — PASS, **123 tests**, **93.7% coverage** (matches builder's claim exactly; ran independently in this session).
+- **Pure-additive proof:** `git diff --stat 8c65cf0~1 8c65cf0 -- internal/cli/` returns empty output. `git diff --stat 8c65cf0~1 8c65cf0 -- internal/service/search/dql.go` returns empty output (no 1.1.1 regression).
+
+### Attack axes — outcomes
+
+Every axis enumerated by the orchestrator (A–H, 25 attack points) was driven and either REFUTED (no counterexample) or accepted as documented design. No CONFIRMED counterexamples.
+
+#### Axis A — Semantic drift per ported struct/function (A1–A12)
+
+| # | Symbol | Source (cli `mcp_search.go`) | Port (`types.go` / `decode.go`) | Verdict |
+|---|---|---|---|---|
+| A1 | `SearchNode` (13 fields) | :26–40 | types.go:11–25 | REFUTED — JSON tags byte-identical: `id`, `artifact_ref`, `branch,omitempty`, `parent_id,omitempty`, `file_path,omitempty`, `block_kind,omitempty`, `tail_symbol,omitempty`, `visibility,omitempty`, `internal,omitempty`, `is_test,omitempty`, `docstring,omitempty`, `summary,omitempty`, `node_type`. |
+| A2 | `SearchHit` (4 fields) | :43–48 | types.go:31–36 | REFUTED — `Node`, `Source`, `Rank`, `SourceLimit`. E1 mitigation confirmed: `Source` is `normalize.SearchSource`, NOT a local re-declaration. |
+| A3 | `SearchResultMetadata` (4 fields) | :51–56 | types.go:39–44 | REFUTED — `sources`, `ranks`, `score`, `total_hits` JSON tags byte-identical. |
+| A4 | `SearchResult` (15 fields) | :59–74 | types.go:47–62 | REFUTED — all 14 SearchNode-derived fields plus nested `metadata` byte-identical. |
+| A5 | `SearchResponseMeta` (13 fields) | :77–91 | types.go:65–79 | REFUTED — sources, limit, node_type, omitempty modes (visibility/test/internal/id_search), artifact_ref/branch/snapshot, keyword_fields/vector_field, deduped — all byte-identical. |
+| A6 | `SearchEnvelope` (5 fields) | :94–100 | types.go:82–88 | REFUTED — `graph_ref`, `results`, `search`, `response,omitempty`, `responses,omitempty` (with `json.RawMessage`) byte-identical. |
+| A7 | `SearchExecution` (10 fields) | :103–114 | types.go:93–104 | REFUTED — E1 mitigation: `Source` is `normalize.SearchSource`. All other field names/types match. |
+| A8 | `FilterSearchHitsByRepoRef` | :280–292 | decode.go:17–29 | REFUTED — `TrimSpace(repoRef.ArtifactID) == ""` → return hits unchanged; otherwise iterate + filter via `matchesSearchRepoRef`. Pre-allocates `len(hits)` capacity. Byte-identical algorithm. |
+| A9 | `FilterSearchRawByRepoRef` | :309–330 | decode.go:35–56 | REFUTED — empty-raw OR empty-ref short-circuit; unmarshal; iterate `[]map[string]any{payload, nestedMap(payload,"data")}`; filter keys `results`/`blocks`/`packages`/`projects`; remarshal. Two error sites preserved: `"decode search raw payload: %w"` and `"encode search raw payload: %w"`. Byte-identical. |
+| A10 | `DecodeSearchHits` signature | :375 | decode.go:63 | REFUTED — `(raw []byte, nodeType string, source normalize.SearchSource, limit int) ([]SearchHit, error)`. E1 mitigation confirmed: `source` is `normalize.SearchSource`. Dispatch: `nodeType == "any"` → `decodeSearchHitsAny`; otherwise `decodeSearchNodes` + per-node `NodeType = nodeType` + `buildSearchHits`. |
+| A11 | `MergeSearchHits` | :475–535 | decode.go:82–142 | REFUTED — `byID := make(map[string]*SearchResult, len(hits))`; skip empty IDs; `repoBranchIDKey` for composite key; metadata accumulation (`Sources[source]++`, `TotalHits++`, `Ranks[source]` updated when smaller, `Score += ScoreFromRank(...)`); sort by `Score` desc → `TotalHits` desc → `ID` asc; truncate via `maxResults > 0 && len(results) > maxResults`; `deduped` only set when `len(hits) > len(byID)`. Byte-identical. |
+| A12 | `ScoreFromRank` + `SummarizeRaw` | :543–552 / :555–564 | decode.go:149–158 / :164–173 | REFUTED — ScoreFromRank: `rank<=0 || limit<=0 → 0`; `score := limit-rank+1`; `score<0 → 0`. SummarizeRaw: `max<=0 → ""`; `TrimSpace`; truncate at `max` + append `"…"`. Byte-identical. |
+
+#### Axis B — 9 unexported helpers (B13)
+
+All 9 helpers exist as lowercase in `decode.go`, each a byte-identical port of its `mcp_search.go` source:
+
+| Helper | Source | Port | Notes |
+|---|---|---|---|
+| `decodeSearchHitsAny` | :390–413 | decode.go:181–204 | Multi-root decode with per-section NodeType assignment ("block"/"package"/"project"). |
+| `decodeSearchNodes` | :416–424 | decode.go:207–215 | Single-root `Results` field. |
+| `decodeSearchPayload` | :427–450 | decode.go:219–242 | Data/Errors envelope; empty-data fallback re-unmarshals raw into target. **Calls `SummarizeRaw` (PascalCase) on the same-package exported port** — the only capitalization-adjusted call relative to source. Semantically identical. |
+| `filterSearchNodeList` | :342–363 | decode.go:245–266 | `[]any` cast, per-item `map[string]any` cast, partial `SearchNode` construction, scope match check. |
+| `matchesSearchRepoRef` | :295–306 | decode.go:270–281 | TrimSpace + `repoRef.String()` comparison + branch lenience. |
+| `nestedMap` | :333–339 | decode.go:284–290 | Nil-payload guard; `_, _ = payload[key].(map[string]any)` cast. |
+| `stringAnyField` | :366–372 | decode.go:294–300 | Nil-fields guard; cast-or-zero; TrimSpace. |
+| `buildSearchHits` | :453–464 | decode.go:303–314 | Pre-allocate; loop with `Rank: i+1`, `SourceLimit: limit`. |
+| `repoBranchIDKey` | :538–540 | decode.go:317–319 | Three TrimSpace'd components joined with `"\x00"`. |
+
+REFUTED for all 9.
+
+#### Axis C — Import + visibility (C14–C16)
+
+- **C14. No `internal/cli` imports.** `types.go:3-7` imports `encoding/json` + `internal/service/normalize` only. `decode.go:3-11` imports `encoding/json`, `fmt`, `sort`, `strings`, `internal/core`, `internal/service/normalize` only. `decode_test.go:3-10` imports `encoding/json`, `strings`, `testing`, `internal/core`, `internal/service/normalize` only. Zero `internal/cli` references in any of the three files. REFUTED.
+- **C15. `normalize.SearchSource` referenced**: confirmed in `types.go:33` (`SearchHit.Source`), `:94` (`SearchExecution.Source`); in `decode.go:63` (`DecodeSearchHits` param), `:181` (`decodeSearchHitsAny` param), `:303` (`buildSearchHits` param). Verified `normalize.SearchSource` exists in source tree at `internal/service/normalize/normalize.go:17`. REFUTED.
+- **C16. No local `searchSource` / `SearchSource` re-declaration.** Full Read of `types.go` and `decode.go` confirms zero `type SearchSource` or `type searchSource` declarations in the search package. The only `Source` references are as struct fields typed against the imported `normalize.SearchSource`. REFUTED.
+
+#### Axis D — Pure-additive (D17–D18)
+
+- **D17.** `git diff --stat 8c65cf0~1 8c65cf0 -- internal/cli/` empty. Zero lines touched in `internal/cli/`. REFUTED.
+- **D18.** `git diff --stat 8c65cf0~1 8c65cf0 -- internal/service/search/dql.go` empty. 1.1.1 untouched. REFUTED.
+
+#### Axis E — Tests (E19–E22)
+
+- **E19. Coverage 93.7%.** Independent rerun: `mage checkPkg ./internal/service/search` PASS, 123 tests, total coverage **93.7%** (matches builder's report). Well above the 90% AC floor. REFUTED.
+- **E20. Test isolation.** `t.Parallel()` at outer-test level on every `func Test*` (decode_test.go lines 41, 53, 69, 89, 101, 112, 135, 148, 176, 202, 210, 228, 247, 260, 272, 292, 323, 355, 391, 416, 441) AND inside every `t.Run` subtest closure (e.g. lines 309, 340, 357, 363, 370, 377, 405, 431, 484). REFUTED.
+- **E21. Test naming.** All test functions follow `TestFunc_State_Expected` / `TestFunc_Variants_ReturnsExpected`. Examples: `TestFilterSearchHitsByRepoRef_EmptyRepoRef_ReturnsAll`, `TestDecodeSearchHits_SingleRoot_ReturnsHits`, `TestScoreFromRank_Variants_ReturnsExpected`. REFUTED.
+- **E22. Test assertion strength.** Strong structured-field assertions throughout:
+  - `TestDecodeSearchHits_SingleRoot_ReturnsHits` (decode_test.go:147–173) asserts `hits[0].Node.NodeType`, `hits[0].Source`, `hits[0].Rank`, `hits[1].Rank` — not just non-empty.
+  - `TestDecodeSearchHits_AnyNodeType_DecodesMultiRoot` (:175–199) asserts presence of all 3 NodeTypes in result set.
+  - `TestFilterSearchRawByRepoRef_Filters_Results` (:111–132) unmarshals output and asserts `len(results) == 1` plus structural shape.
+  - `TestMergeSearchHits_SortsByScore` (:271–285) asserts deterministic ordering via `results[0].ID == "b"`.
+  - `TestMergeSearchHits_Deduplication_MergesOnKey` (:227–244) asserts both result count AND `Metadata.TotalHits`.
+  - REFUTED.
+
+#### Axis F — YAGNI / surface (F23)
+
+- **F23. Over-export.** Exports declared: 7 structs (all required for the Phase 2 caller-side wiring) + 6 functions (all named in droplet AC). 9 helpers correctly lowercase. No accidental PascalCase on helpers, no exported scratch types. REFUTED.
+
+#### Axis G — Godoc (G24)
+
+- All 7 exported structs carry leading Godoc starting with the symbol name: `SearchNode` (types.go:9), `SearchHit` (:27, includes E1-rationale paragraph), `SearchResultMetadata` (:38), `SearchResult` (:46), `SearchResponseMeta` (:64), `SearchEnvelope` (:81), `SearchExecution` (:90, includes E1 note).
+- All 6 exported functions carry leading Godoc: `FilterSearchHitsByRepoRef` (decode.go:13), `FilterSearchRawByRepoRef` (:31), `DecodeSearchHits` (:58), `MergeSearchHits` (:77), `ScoreFromRank` (:144), `SummarizeRaw` (:160). Each names its source-of-truth as "byte-for-byte semantic port of … in internal/cli/mcp_search.go" — useful audit trail.
+- 9 unexported helpers also carry Godoc (decode.go:179, 206, 217, 244, 268, 283, 292, 302, 316) — bonus, not required. REFUTED.
+
+#### Axis H — Mage discipline (H25)
+
+- BUILDER_WORKLOG line 50: `mage checkPkg ./internal/service/search` — PASS (123 tests, 93.7% coverage). The `./` prefix matches the 1.0b finding convention. No raw `go test` / `go build` / `go vet` / `go run` mentioned anywhere in the worklog. REFUTED.
+
+### Counterexample summary
+
+NONE. No CONFIRMED counterexamples across attack axes A–H (25 attack points).
+
+### Unknowns
+
+- **Worklog LOC reporting discrepancy (cosmetic).** Builder worklog reports `types.go = 96 LOC`, `decode.go = 228 LOC`, `decode_test.go = 337 LOC`, but `git diff --stat 8c65cf0~1 8c65cf0` shows 104 / 319 / 491 inserted lines respectively. The delta is consistent with builder's count excluding blank lines + comments. The files themselves match the source-of-truth byte-by-byte (verified inline above); this is purely a worklog convention question, not a code correctness counterexample. Documenting for orchestrator awareness; recommend standardising LOC-reporting convention in `workflow/drops/WORKFLOW.md` Phase 4 guidance.
+- **Phase 2 caller wiring not yet attempted.** This droplet ships the porting layer; no Phase 2 caller in `internal/cli/` or elsewhere has been refactored to call `search.DecodeSearchHits` / `search.MergeSearchHits`. The current state means the cli package still has its own private copies. That's correct per the plan's segmentation (1.1 ports, Phase 2 rewires) but worth flagging: until Phase 2 wires the callers, the new `internal/service/search` package has no production caller (test-only). Not a falsification per se — pure-additive is the explicit AC — but the orchestrator should track that the "shipped-but-not-wired" risk pattern starts here and must be closed in Phase 2.
+
+## Hylla Feedback
+
+N/A — falsification used direct `Read` of source files (`internal/cli/mcp_search.go`, `internal/service/search/{types,decode,decode_test}.go`, `internal/service/normalize/normalize.go`) for byte-by-byte port comparison. No Hylla queries attempted because snapshot 4 predates both the 1.1.1 commit (`ed02173`) and the 1.1.2 commit (`8c65cf0`) — Hylla's index does not yet include `internal/service/search` or `internal/service/normalize.SearchSource`. Same `commits_since_ingest` / `last_ingest_commit` rebuild-MCP affordance previously surfaced by 1.1.1 planner + builder + falsification rounds applies; recording this as the **fourth consecutive agent role** to hit the ingest-lag friction strengthens the rebuild signal.
