@@ -125,3 +125,253 @@ PASS. All 7 acceptance criteria met. Evidence is complete and independently veri
 
 - **Miss (normalize package symbols not yet indexed):** At the time of this review the commit `770f66d` was the HEAD but Hylla has not been reingest-triggered (reingest is drop-end only per CLAUDE.md). As a result, Hylla queries for `NormalizeSearchTypes` or `SearchSource` in the `normalize` package return zero results. This is expected per project rules. Verification proceeded via `Read` on the new files and `git diff` for the commit stat. No Hylla call was attempted for the new symbols — skipped per "changed since last ingest: use git diff" rule. This is not a Hylla bug; it is by design. No friction to report on this axis.
 - **Ergonomic note (visibility_mode zero-result silence — confirmed again):** Per PLAN.md N.7 Hylla Feedback (round 2), Hylla returns zero results without any hint when private symbols are filtered by visibility. This was not encountered in this build-QA review (new package, no Hylla queries needed), but remains a live rebuild-MCP friction item from the planner's round documented above.
+
+---
+
+## Droplet 1.0b.2 — Round 1
+
+- **QA agent:** go-qa-proof-agent (claude-opus-4-7)
+- **Date:** 2026-05-11
+- **Verdict:** PASS
+
+---
+
+### Proof Certificate
+
+**Premises**
+
+1. `internal/service/normalize/limit.go` must define `NormalizeLimit(value, defaultValue, max int) (int, error)` as a byte-for-byte semantic port of `normalizeLimit` at `internal/cli/mcp_queries.go:260-273`, with Godoc; both error paths preserved (post-substitution ≤ 0 → error; > max → error).
+2. `internal/service/normalize/normalizers.go` must define three exported functions with Godoc: `NormalizeNodeType` (port of `mcp_tools.go:1577-1584`), `NormalizeEmbeddingField` (port of `mcp_tools.go:1661-1670`, returns `""` for invalid), `ContainsString` (port of `mcp_tools.go:1813-1821`).
+3. `limit_test.go` and `normalizers_test.go` must be table-driven, cover the AC-required boundaries (zero/negative/valid/above-cap for limit; empty/whitespace/valid for node type; each valid + invalid for embedding field; present/absent/empty slice for contains), use `TestFunc_Variants_ReturnsExpected` naming, and call `t.Parallel()` at both outer and inner subtest levels.
+4. `mage checkPkg ./internal/service/normalize` must pass with coverage ≥ 90% (sub-drop target); cumulative test count = ~41.
+5. No `internal/cli` imports in any of the 4 new files.
+6. Pure-additive: `git diff --stat HEAD~1 HEAD -- internal/cli/` is empty.
+
+---
+
+**Evidence**
+
+**AC #1 — `NormalizeLimit` byte-port:**
+
+Real source at `internal/cli/mcp_queries.go:260-273` (verified via `Read`):
+
+```go
+func normalizeLimit(value int, defaultValue int, max int) (int, error) {
+    limit := value
+    if limit <= 0 {
+        limit = defaultValue
+    }
+    if limit <= 0 {
+        return 0, fmt.Errorf("limit must be positive")
+    }
+    if limit > max {
+        return 0, fmt.Errorf("limit %d exceeds hard cap %d", limit, max)
+    }
+    return limit, nil
+}
+```
+
+Port at `internal/service/normalize/limit.go:14-26`:
+
+```go
+func NormalizeLimit(value int, defaultValue int, max int) (int, error) {
+    limit := value
+    if limit <= 0 {
+        limit = defaultValue
+    }
+    if limit <= 0 {
+        return 0, fmt.Errorf("limit must be positive")
+    }
+    if limit > max {
+        return 0, fmt.Errorf("limit %d exceeds hard cap %d", limit, max)
+    }
+    return limit, nil
+}
+```
+
+Identical body. Only deltas: PascalCase export + 9-line Godoc block (`limit.go:5-13`). Both error paths preserved: post-substitution `<= 0` → `"limit must be positive"`; `> max` → `"limit %d exceeds hard cap %d"`. AC #1 met.
+
+**AC #2 — `NormalizeNodeType` byte-port:**
+
+Source at `internal/cli/mcp_tools.go:1577-1584`:
+
+```go
+func normalizeNodeType(value string, fallback string) string {
+    value = strings.ToLower(strings.TrimSpace(value))
+    if value == "" {
+        return fallback
+    }
+    return value
+}
+```
+
+Port at `internal/service/normalize/normalizers.go:13-19`:
+
+```go
+func NormalizeNodeType(value string, fallback string) string {
+    value = strings.ToLower(strings.TrimSpace(value))
+    if value == "" {
+        return fallback
+    }
+    return value
+}
+```
+
+Identical body. PascalCase export + Godoc (`normalizers.go:5-12`). AC #2 met.
+
+**AC #3 — `NormalizeEmbeddingField` byte-port:**
+
+Source at `internal/cli/mcp_tools.go:1661-1670`:
+
+```go
+func normalizeEmbeddingField(value string) string {
+    value = strings.ToLower(strings.TrimSpace(value))
+    switch value {
+    case "summary", "content", "docstring":
+        return value
+    default:
+        return ""
+    }
+}
+```
+
+Port at `internal/service/normalize/normalizers.go:30-38`:
+
+```go
+func NormalizeEmbeddingField(value string) string {
+    value = strings.ToLower(strings.TrimSpace(value))
+    switch value {
+    case "summary", "content", "docstring":
+        return value
+    default:
+        return ""
+    }
+}
+```
+
+Identical body, including the `default: return ""` form (semantically equal to the bare `return ""` outside the switch — the port uses `default` form, which compiles to the same control flow). Invalid inputs (including empty and whitespace-only post-trim) return `""` per AC #3. Godoc at `normalizers.go:21-29` explicitly states "returns an empty string for any other input — including empty and whitespace-only strings". AC #3 met.
+
+**AC #4 — `ContainsString` byte-port:**
+
+Source at `internal/cli/mcp_tools.go:1813-1821`:
+
+```go
+func containsString(values []string, target string) bool {
+    for _, value := range values {
+        if value == target {
+            return true
+        }
+    }
+    return false
+}
+```
+
+Port at `internal/service/normalize/normalizers.go:46-53`:
+
+```go
+func ContainsString(values []string, target string) bool {
+    for _, value := range values {
+        if value == target {
+            return true
+        }
+    }
+    return false
+}
+```
+
+Identical body. PascalCase export + Godoc (`normalizers.go:40-45`). AC #4 met.
+
+**AC #5 — Godoc + table-case coverage:**
+
+Godoc verified on all 4 exported symbols (`limit.go:5-13`, `normalizers.go:5-12`, `normalizers.go:21-29`, `normalizers.go:40-45`).
+
+Table cases mapped to AC #5 boundaries:
+
+| AC #5 boundary | File / test | Case name | Present |
+|---|---|---|---|
+| `NormalizeLimit` zero value | `limit_test.go:23-30` | `zero value uses default within cap` | yes |
+| `NormalizeLimit` negative value | `limit_test.go:31-38` | `negative value uses default within cap` | yes |
+| `NormalizeLimit` valid value | `limit_test.go:39-46` + `47-54` | `valid positive value within cap`, `value equal to max is valid` | yes |
+| `NormalizeLimit` above-cap | `limit_test.go:55-62` | `value above cap returns error` | yes |
+| `NormalizeLimit` extra (defensive) | `limit_test.go:63-86` | zero+zero-default, neg+neg-default, default-above-cap | yes (8 total cases) |
+| `NormalizeNodeType` empty | `normalizers_test.go:20-25` | `empty value returns fallback` | yes |
+| `NormalizeNodeType` whitespace | `normalizers_test.go:26-31` | `whitespace-only value returns fallback` | yes |
+| `NormalizeNodeType` valid | `normalizers_test.go:32-49` | mixed-case, lowercase, trimmed-and-lowercased | yes (5 total cases) |
+| `NormalizeEmbeddingField` each valid | `normalizers_test.go:75-89` | summary, content, docstring | yes |
+| `NormalizeEmbeddingField` invalid | `normalizers_test.go:90-99` | unknown, empty | yes (7 total cases) |
+| `ContainsString` present | `normalizers_test.go:137-141` + `166-176` | mid, head, tail | yes |
+| `ContainsString` absent | `normalizers_test.go:142-146` + `160-165` | absent, partial-non-match | yes |
+| `ContainsString` empty slice | `normalizers_test.go:148-152` + `154-158` | empty, nil | yes (7 total cases) |
+
+AC #5 met.
+
+**AC #6 — Naming + `t.Parallel()`:**
+
+| Test | Naming | Outer `t.Parallel()` | Inner `t.Parallel()` |
+|---|---|---|---|
+| `TestNormalizeLimit_Variants_ReturnsExpected` | `TestFunc_Variants_ReturnsExpected` form | `limit_test.go:13` | `limit_test.go:91` |
+| `TestNormalizeNodeType_Variants_ReturnsExpected` | same | `normalizers_test.go:12` | `normalizers_test.go:54` |
+| `TestNormalizeEmbeddingField_Variants_ReturnsExpected` | same | `normalizers_test.go:68` | `normalizers_test.go:114` |
+| `TestContainsString_Variants_ReturnsExpected` | same | `normalizers_test.go:128` | `normalizers_test.go:182` |
+
+All four tests follow the convention. AC #6 met.
+
+**AC #7 — `mage checkPkg ./internal/service/normalize` passes:**
+
+Independently re-run this session. Results:
+
+- Format (gofumpt): PASS
+- Vet: PASS
+- Lint (golangci-lint): PASS
+- Tests: **41/41 passed** (matches builder claim; cumulative 1.0b.1 + 1.0b.2)
+- Coverage: **97.6%** (≥ 90% sub-drop target, ≥ 70% project hard floor)
+
+AC #7 met.
+
+**Pure-additive invariant (AC #8):**
+
+`git diff --stat HEAD~1 HEAD -- internal/cli/` returned empty — `internal/cli/` is untouched in commit `322a900`. The HEAD commit stat (`git log -1 --stat HEAD`) shows only `internal/service/normalize/{limit.go,limit_test.go,normalizers.go,normalizers_test.go}` plus drop dir PLAN.md / BUILDER_WORKLOG.md.
+
+**No `internal/cli` imports (AC #9):**
+
+- `limit.go:3`: `import "fmt"` — only stdlib.
+- `normalizers.go:3`: `import "strings"` — only stdlib.
+- `limit_test.go:3-7`: `import ("testing"; "github.com/evanmschultz/hylla/internal/service/normalize")` — only stdlib + package under test.
+- `normalizers_test.go:3-7`: same.
+
+No `internal/cli` import anywhere. AC #9 met.
+
+**Collision check (`ContainsString` vs prior 1.0b.1 files):**
+
+`normalize.go` (1.0b.1) defines `SearchSource` + `NormalizeSearchTypes` only — no `ContainsString` symbol. No collision.
+
+---
+
+**Trace or cases**
+
+1. `NormalizeLimit` zero+positive-default: `value=0` → `limit=0` → `limit <= 0` true → `limit = defaultValue (10)` → `limit <= 0` false → `limit > max (100)` false → return `(10, nil)`. Matches source.
+2. `NormalizeLimit` zero+zero-default: `value=0, defaultValue=0` → `limit=0` → substitute → `limit=0` still → `limit <= 0` true → return error. Matches source.
+3. `NormalizeLimit` above-cap: `value=101, max=100` → `limit=101` → first `<= 0` false → second `<= 0` false → `limit > max` true → return error. Matches source.
+4. `NormalizeNodeType` whitespace: `value="   "` → `TrimSpace` → `""` → `value == ""` true → return `fallback`. Matches source.
+5. `NormalizeEmbeddingField` mixed-case: `value="Summary"` → `TrimSpace` + `ToLower` → `"summary"` → switch matches `"summary"` → return `"summary"`. Matches source.
+6. `NormalizeEmbeddingField` invalid: `value="unknown"` → switch falls to `default` → return `""`. Matches source.
+7. `ContainsString` present: linear scan finds match → return true. Matches source.
+8. `ContainsString` nil slice: range over nil produces zero iterations → return false. Matches source.
+
+---
+
+**Conclusion**
+
+PASS. All 9 acceptance criteria met. All 4 functions are byte-for-byte semantic ports of their source-of-truth counterparts with only PascalCase export + Godoc as deltas. Tests cover every AC-required boundary plus defensive extras (41 tests total). `mage checkPkg` passes green with 97.6% coverage (well above the 90% sub-drop target). Pure-additive invariant holds (`internal/cli/` untouched). No `internal/cli` imports in any new file.
+
+---
+
+**Unknowns**
+
+- The 2.4% uncovered lines were not introspected during this proof review. Given the per-function complexity (5-13 LOC each, all linear with no exception paths beyond what the table tests exercise), the uncovered fraction is most likely the bare `default:` return statement in `NormalizeEmbeddingField` or a defensive branch — not a finding. Falsification-side review may inspect more deeply. Not blocking.
+
+---
+
+## Hylla Feedback
+
+None — this review relied on direct `Read` of cited file:line ranges in `internal/cli/` and `internal/service/normalize/`, plus `Bash` for `mage checkPkg`, `git log -1 --stat HEAD`, and `git diff --stat HEAD~1 HEAD -- internal/cli/`. Hylla was not queried because (a) the new 1.0b.2 files are post-last-ingest and would not be indexed (use `git diff` / `Read` per CLAUDE.md rule), and (b) the source-of-truth file:line coordinates were given verbatim in the spawn prompt — a targeted `Read` is strictly faster and more reliable than a Hylla search whose path is already known. No friction to report on this round.

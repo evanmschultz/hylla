@@ -100,3 +100,135 @@ PASS. No counterexample found across all 15 attack axes. The port is byte-for-by
 
 - **Miss (new package symbols not yet indexed):** The `internal/service/normalize` package was just committed at HEAD (`770f66d`). Hylla reingest is drop-end only per CLAUDE.md; no query was attempted for the new symbols. All verification proceeded via `Read` on the new files plus `git diff --stat`. This is expected behavior by design. No rebuild-MCP friction to report on this axis.
 - **Ergonomic note (visibility_mode zero-result silence — confirmed pattern):** Private symbol queries without `visibility_mode=include_private` return zero results with no filter hint. This was not encountered in this review (no Hylla queries needed), but remains a live rebuild-MCP friction item from the planner rounds documented in PLAN.md § Hylla Feedback and the proof twin's certificate.
+
+---
+
+## Droplet 1.0b.2 — Round 1
+
+- **QA agent:** go-qa-falsification-agent (claude-opus-4-7[1m])
+- **Date:** 2026-05-11
+- **Verdict:** PASS
+
+---
+
+### Falsification Certificate
+
+**Premises**
+
+1. `NormalizeLimit`, `NormalizeNodeType`, `NormalizeEmbeddingField`, and `ContainsString` are byte-for-byte semantic ports of `normalizeLimit` (`internal/cli/mcp_queries.go:261-273`), `normalizeNodeType` (`internal/cli/mcp_tools.go:1577-1584`), `normalizeEmbeddingField` (`internal/cli/mcp_tools.go:1661-1670`), and `containsString` (`internal/cli/mcp_tools.go:1813-1821`) — symbol visibility is the only change.
+2. `NormalizeLimit` returns error on both AC error paths: value ≤ 0 after default substitution AND value > max, in that order, with the same threshold operators.
+3. AC #5 enumerates required cases per function and every case is covered.
+4. File split per planner: `limit.go` holds only `NormalizeLimit`; `normalizers.go` holds the three error-free leaves; test files paired correctly.
+5. `mage checkPkg ./internal/service/normalize` passes at 97.6% coverage.
+6. Pure-additive: no `internal/cli/*.go` modifications; no `internal/cli` imports in the new files.
+
+---
+
+**Evidence**
+
+**A. Semantic drift comparison:**
+
+| Function | Source (file:line) | Port (file:line) | Delta |
+|---|---|---|---|
+| `NormalizeLimit` | `mcp_queries.go:261-273` | `limit.go:14-26` | exported name + Godoc only |
+| `NormalizeNodeType` | `mcp_tools.go:1577-1584` | `normalizers.go:13-19` | exported name + Godoc only |
+| `NormalizeEmbeddingField` | `mcp_tools.go:1661-1670` | `normalizers.go:30-38` | exported name + Godoc only |
+| `ContainsString` | `mcp_tools.go:1813-1821` | `normalizers.go:46-53` | exported name + Godoc only |
+
+**`NormalizeLimit` line-by-line:** Source line 262 `limit := value` matches port line 15. Source line 263 `if limit <= 0` matches port line 16. Source line 266 `if limit <= 0` (post-default-substitution) matches port line 19. Source line 269 `if limit > max` matches port line 22. Error messages verbatim. Both error paths preserved in same order.
+
+**`NormalizeEmbeddingField` switch order:** Source line 1665 `case "summary", "content", "docstring":` matches port line 33 — exact case order preserved.
+
+**B. Test coverage (`limit_test.go` + `normalizers_test.go`):**
+
+| Function | AC cases required | Cases present | Verdict |
+|---|---|---|---|
+| `NormalizeLimit` | zero, negative, valid, above-cap | 8 cases at `limit_test.go:23-86` covering all 4 AC + pathological defaults | covered |
+| `NormalizeNodeType` | empty, whitespace, valid | 5 cases at `normalizers_test.go:20-49` covering all 3 AC + Pascal-case + trim-and-lower | covered |
+| `NormalizeEmbeddingField` | each valid value, invalid value | 7 cases at `normalizers_test.go:75-109` covering all 3 valid values + invalid + empty + case + whitespace | covered |
+| `ContainsString` | present, absent, empty slice | 7 cases at `normalizers_test.go:136-177` covering present (first/last/middle), absent, empty, nil, no-partial-match | covered |
+
+**Test isolation (`t.Parallel()`):** `limit_test.go:13` (outer) + `:91` (inner). `normalizers_test.go:12,54` (NormalizeNodeType), `:68,114` (NormalizeEmbeddingField), `:128,182` (ContainsString). All confirmed at both levels.
+
+**Test naming:** `TestNormalizeLimit_Variants_ReturnsExpected`, `TestNormalizeNodeType_Variants_ReturnsExpected`, `TestNormalizeEmbeddingField_Variants_ReturnsExpected`, `TestContainsString_Variants_ReturnsExpected` — all follow `TestFunc_Variants_ReturnsExpected`.
+
+**C. Cumulative coverage (independent run):**
+
+`mage checkPkg ./internal/service/normalize` rerun this session:
+- Format: gofumpt passed.
+- Vet: passed.
+- Lint: golangci-lint passed.
+- Tests: 41/41 passed (10 from 1.0b.1 + 31 from 1.0b.2).
+- Coverage: **97.6%** (above 90% AC, well above 70% project floor).
+
+**D. Pure-additive:**
+
+`git diff --stat HEAD~1 HEAD -- internal/cli/` → empty. `git show --stat HEAD` confirms commit `322a900` touched only `internal/service/normalize/{limit.go,limit_test.go,normalizers.go,normalizers_test.go}` plus drop-dir MDs.
+
+**No `internal/cli` imports:** `limit.go:3` imports only `fmt`. `normalizers.go:3` imports only `strings`. Test files import only `testing` + `github.com/evanmschultz/hylla/internal/service/normalize`.
+
+**E. File-split discipline:**
+
+- `limit.go` contains exactly one declaration: `func NormalizeLimit` (lines 14-26). No other production symbols. Matches planner's N.2 cluster rationale (NormalizeLimit isolated due to error return).
+- `normalizers.go` contains exactly three declarations: `NormalizeNodeType` (lines 13-19), `NormalizeEmbeddingField` (lines 30-38), `ContainsString` (lines 46-53). Matches planner's grouping.
+- `limit_test.go` contains exactly one test function (`TestNormalizeLimit_Variants_ReturnsExpected`). `normalizers_test.go` contains exactly three test functions (one per non-error normalizer). Pairing correct.
+
+**F. YAGNI / surface:**
+
+- Exactly 4 exported symbols across the new files: `NormalizeLimit`, `NormalizeNodeType`, `NormalizeEmbeddingField`, `ContainsString`. No over-export.
+- Zero private helpers introduced in production or test files.
+
+**G. Godoc on every exported function:**
+
+- `NormalizeLimit` (`limit.go:5-13`): explains 3-step rule sequence + cites source-of-truth.
+- `NormalizeNodeType` (`normalizers.go:5-12`): explains fallback + non-validation contract + cites source.
+- `NormalizeEmbeddingField` (`normalizers.go:21-29`): enumerates valid set, explains empty-return for invalid, cites source.
+- `ContainsString` (`normalizers.go:40-45`): explains exact-equality semantics + nil/empty handling, cites source.
+
+All four Godoc blocks are WHY-focused (rationale, contract) rather than HOW-restating.
+
+**H. Mage discipline:**
+
+`BUILDER_WORKLOG.md` line 59 records `mage checkPkg ./internal/service/normalize` with the correct `./` prefix. No raw `go test` / `go build` / `go vet` / `go run` invocations anywhere in the round's worklog section.
+
+---
+
+**Trace or cases — attacks attempted**
+
+| # | Axis | Attack | Outcome |
+|---|---|---|---|
+| A1 | NormalizeLimit error-return paths | Collapsed paths? threshold flipped? default-substitution order swapped? | REFUTED — both paths preserved at same operators (`<=`, `>`), same order, identical messages |
+| A2 | NormalizeNodeType byte-port | Trim/lower order swap? missing fallback? | REFUTED — line-for-line port |
+| A3 | NormalizeEmbeddingField byte-port | Switch case order changed? valid set drift? default branch missing? | REFUTED — case order `"summary","content","docstring"` preserved |
+| A4 | ContainsString byte-port | Case-folding added? nil-slice mishandled? | REFUTED — exact `==` loop preserved; nil slice returns false via `range` semantics |
+| B5 | AC test coverage | Missing required case per function? | REFUTED — all 4 AC categories covered for each function |
+| B6 | Test isolation | Missing `t.Parallel()` at outer or inner? | REFUTED — both levels in all 4 tests |
+| B7 | Test naming | Misnamed test function? | REFUTED — all 4 follow `TestFunc_Variants_ReturnsExpected` |
+| C8 | Cumulative coverage | Below 90% AC? | REFUTED — independent `mage checkPkg` run shows 97.6% |
+| D9 | Pure-additive | `internal/cli` modified? | REFUTED — `git diff --stat HEAD~1 HEAD -- internal/cli/` empty |
+| D10 | No `internal/cli` imports | Import slipped in? | REFUTED — only `fmt` and `strings` in production; only stdlib + local pkg in tests |
+| E11 | `limit.go` contains only NormalizeLimit | Other functions lumped in? | REFUTED — single declaration confirmed |
+| E12 | `normalizers.go` contains the 3 error-free leaves | Wrong set? | REFUTED — exactly the 3 expected functions |
+| E13 | Test file pairing | Tests in wrong file? | REFUTED — limit_test.go tests only NormalizeLimit; normalizers_test.go tests the other 3 |
+| F14 | Over-export | Symbols exported beyond AC? | REFUTED — exactly 4 |
+| F15 | Helper bloat | Private helpers added? | REFUTED — none |
+| G16 | Godoc on exports | Missing or HOW-focused Godoc? | REFUTED — all 4 have substantive WHY-focused Godoc citing source-of-truth |
+| H17 | Mage discipline | Raw `go` invocations? wrong `checkPkg` argument format? | REFUTED — only `mage checkPkg ./internal/service/normalize` with correct `./` prefix |
+
+---
+
+**Conclusion**
+
+PASS. No counterexample found across all 17 attack axes. The four functions are byte-for-byte semantic ports with only visibility + Godoc changes; every AC bullet is independently verifiable; tests cover every required case with strict assertions and full `t.Parallel()` discipline; file split matches planner's N.2 cluster rationale; pure-additive invariant holds; mage discipline is correct throughout.
+
+---
+
+**Unknowns**
+
+None.
+
+---
+
+## Hylla Feedback
+
+None — review touched only files in `internal/service/normalize` (newly committed at HEAD; per CLAUDE.md, files changed since last ingest go directly to `Read`) plus source-of-truth files at known offsets in `internal/cli/`. All verification used direct `Read` calls on known file paths. No Hylla queries were attempted; no fallback misses to report for this round.
