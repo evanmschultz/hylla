@@ -80,7 +80,7 @@ Phase 1b's effective shape becomes `{1.0, 1.0b} → {1.1, 1.2, 1.3, 1.4, 1.5, 1.
 
 ### Sub-drop 1.0b — service/normalize input-normalization helpers (round-4 D3, dev-locked option (b))
 
-- **State:** planning
+- **State:** done
 - **Directory:** `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.0b_SERVICE_NORMALIZE/`
 - **Scope:** Create `internal/service/normalize/` package containing the input-normalization helpers + search-source enum constants used by BOTH MCP handlers AND the TUI explorer. Round-4 bidirectional walk via `hylla_node_full` confirmed these helpers form a parallel cluster to the scope helpers (D3 family — same MCP-and-TUI dual-callsite pattern that motivated 1.0). Round-3 falsification D3 dev-locked option (b): consolidate into a separate utility package — NOT a typed-service surface. Round-4 walk findings:
   - `normalizeLimit` (today in `internal/cli/mcp_queries.go`) — leaf: stdlib `fmt`. **17 callers** discovered: 9 mcpServer handlers (`handleFindReferences`, `handleGraphNav`, `handleKeywordSearch`, `handleNodeFull`, `handleRepoList`, `handleRepoOverview`, `handleRunList`, `handleSearch`, `handleVectorSearch` — all in `mcp_tools.go`), 2 functions in `internal/cli/history.go` (`parseHistoryArtifactsArgs`, `parseHistoryRunsArgs` — **NEW round-4 finding: history.go has additional rewire sites for normalizeLimit beyond just the parseScopedRepoRef site**), 6 `tuiService` methods in `tui_adapter.go` (`ArtifactList`, `ArtifactOverview`, `GraphNav`, `NodeFull`, `RefsFind`, `SearchGraph`). Becomes `normalize.NormalizeLimit`.

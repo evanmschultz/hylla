@@ -1,6 +1,6 @@
 # DROP_1.0b — service/normalize input-normalization helpers + searchSource enum
 
-**State:** building
+**State:** done
 **Blocked by:** —
 **Paths (expected):** `internal/service/normalize/**` (new dir only)
 **Packages (expected):** `internal/service/normalize` (new)
@@ -10,7 +10,7 @@
 **Sketch:** `../SKETCH.md` (parent's design source — round-4 D3 dev-locked option (b) "shared internal/service/normalize/ package")
 **Parent QA history (durable):** `../PLAN_QA_PROOF*.md`, `../PLAN_QA_FALSIFICATION*.md`, `../SKETCH_QA_*.md`
 **Started:** 2026-05-11
-**Closed:** —
+**Closed:** 2026-05-11
 
 ## Scope
 
