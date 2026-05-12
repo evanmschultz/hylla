@@ -163,3 +163,120 @@ One orch-routed non-blocker flagged by the builder worklog (line 27): `next/bin/
 ### Hylla Feedback
 
 N/A — droplet 3.1 source lives in the rebuild tree under `next/`, which is uncommitted to Hylla (the rebuild is a parallel module, not the ingested old tree). All evidence-gathering used direct `Read` on the three source files plus `mage -l` from `next/`. No Hylla queries fired; no fallback misses to record.
+
+## Droplet 3.1 — Round 2
+
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-11
+- **Scope:** verify R2 closes the two load-bearing counterexamples from build-QA falsification R1 (C30 path-escape in `CheckPkg`, C31 placeholder-test bypass of coverage gate) without regressing 3.1.A1-A6 or touching the deferred fragility flags C32-C35.
+- **Evidence basis:** direct `Read` of the post-R2 `next/magefile.go` (358 lines), `next/cmd/hylla/main.go` (32 lines), `next/go.mod` (3 lines); `git show 0576e58` for the exact R2 diff (`next/magefile.go: +28 −7`, `BUILDER_WORKLOG.md: +54`); orchestrator-provided runtime evidence on `mage checkPkg ../internal/core` (exit 1 with stderr literal) and `mage check` clean-tree (exit 0); `test -d next/internal` returning `ABSENT` for scaffold cleanup.
+
+### C30 closure verification
+
+R2 added a path-locality guard to `CheckPkg` before any path normalization. Quoted post-R2 source at `next/magefile.go:108-115`:
+
+```go
+func CheckPkg(pkg string) error {
+	if pkg == "" {
+		return fmt.Errorf("checkPkg: pkg argument is required (e.g. `mage checkPkg internal/core`)")
+	}
+	if strings.ContainsRune(pkg, ':') || !filepath.IsLocal(pkg) || filepath.Clean(pkg) == "." {
+		return fmt.Errorf("checkPkg: %q is not a local package path (must be inside next/)", pkg)
+	}
+	target := "./" + strings.TrimPrefix(pkg, "./")
+```
+
+- **Guard fires BEFORE any `go test` invocation.** Line 112 is the guard; line 115 is the FIRST line that touches the normalization `target := "./" + strings.TrimPrefix(...)`; lines 116, 119 invoke `goTest(target)` and `goVet(target)` respectively. The guard is therefore positioned BEFORE both normalization AND the `exec.Command("go", "test", ...)` call inside `goTest` (`next/magefile.go:154`). Any `pkg` that fails the guard returns from `CheckPkg` with an error before `target` is ever constructed, so the C30 R1 construction (`"./../internal/core"` reaching `go test`) is unreachable.
+- **Uses `filepath.IsLocal` from `path/filepath`.** The import is at `next/magefile.go:21` (`"path/filepath"`); the guard predicate at line 112 calls `filepath.IsLocal(pkg)`. `filepath.IsLocal` is the documented stdlib primitive for "does this path stay within the current directory" — per `go doc path/filepath.IsLocal` it returns false for any path containing `..`, absolute paths (Unix `/foo`, Windows `C:\foo` or `\foo`), Windows-reserved names (`NUL`, `COM1`, etc.), and the empty string. The orchestrator's two test inputs both fail this check: `../internal/core` (contains `..` → not local) and `/tmp/foo` (absolute → not local).
+- **Error message matches the runtime stderr literally.** Source format string at line 113: `"checkPkg: %q is not a local package path (must be inside next/)"`. With `pkg = "../internal/core"` the `%q` verb renders `"../internal/core"` (Go string quoting with double-quotes); the rendered error string is `checkPkg: "../internal/core" is not a local package path (must be inside next/)`. Orchestrator's captured stderr was exactly `Error: checkPkg: "../internal/core" is not a local package path (must be inside next/)` (the `Error: ` prefix is mage's outer wrapper, not part of the fmt.Errorf output). Literal match.
+- **Defense-in-depth — `:` rejection.** `strings.ContainsRune(pkg, ':')` (line 112) is short-circuit-evaluated first. `filepath.IsLocal` does NOT flag `:` on Unix (a Windows drive-letter character is a valid path char on Unix), so the `:` rejection covers Windows drive letters (`C:foo`) and URI-shaped inputs (`https://...`) on Unix-host builds. Defensive; not strictly required to close the C30 R1 construction but worth recording as additional coverage.
+- **Defense-in-depth — `Clean(pkg) == "."` rejection.** `filepath.IsLocal` accepts `.` and `./` as local; the guard explicitly rejects them because "run `go test` against `next/` itself" is what `mage check` does, not `mage checkPkg`. Tightens scope, matches the documented contract on line 100-102.
+
+**Runtime verification (orchestrator-provided, cited per spawn appendix):** `mage checkPkg ../internal/core` from `next/` returned exit 1 with stderr `Error: checkPkg: "../internal/core" is not a local package path (must be inside next/)`. Builder worklog § Droplet 3.1 Round 2 (`BUILDER_WORKLOG.md:72-73`) independently records the same exit-status + stderr behavior for `../internal/core` AND `/tmp/foo`. Both axes confirm: the guard fires, the error message matches the source format string, and `go test` is never invoked for path-escape inputs.
+
+**Verdict:** C30 closed.
+
+### C31 closure verification
+
+R2 pivoted the coverage-gate loop from `for pkg, c := range pkgs` (with `if !hasTests[pkg] { continue }` carve-out) to `for pkg := range hasTests` with a presence-and-coverage-rows check. Quoted post-R2 source at `next/magefile.go:268-289`:
+
+```go
+var failures []string
+// Iterate hasTests (not pkgs) so packages declared "has tests" via file
+// presence but absent / empty in the coverage profile are caught. A
+// package can land in hasTests but produce zero coverage rows when every
+// *_test.go in it is excluded by build tag (e.g. //go:build never) and
+// the package has no production *.go files for the profile to instrument,
+// OR when the test files compile but no func TestX runs. Either way a
+// hasTests package with zero coverage rows is a placeholder-test bypass
+// per SKETCH §9.9 / CLAUDE.md M12 — fail loudly.
+//
+// Closes build-QA falsification R1 C31.
+for pkg := range hasTests {
+	c, ok := pkgs[pkg]
+	if !ok || c.total == 0 {
+		failures = append(failures, fmt.Sprintf("  %s: *_test.go files present but no test functions ran (placeholder-test? excluded by build tag?)", pkg))
+		continue
+	}
+	pct := float64(c.covered) / float64(c.total) * 100.0
+	if pct < coverageThreshold {
+		failures = append(failures, fmt.Sprintf("  %s: %.1f%% < %.1f%%", pkg, pct, coverageThreshold))
+	}
+}
+```
+
+- **Iteration over `hasTests`, not `pkgs`.** Line 279 declares `for pkg := range hasTests` — every package the file-walker flagged as having ≥1 `*_test.go` file is now evaluated, regardless of whether the coverage profile contains rows for it.
+- **Two failure cases handled in one branch.** Line 280: `c, ok := pkgs[pkg]`. Line 281: `if !ok || c.total == 0`. This captures both (a) the package is in `hasTests` but absent from `pkgs` (no coverage rows emitted at all — happens when all `_test.go` files are excluded by `//go:build never` AND the package has no production statements to instrument, so `go test` writes nothing for it), and (b) the package is in both maps but `c.total == 0` (the profile parser created a `*cov` entry but `numStmts` summed to zero — happens when test files compile but no `func TestX` runs, leaving statements uncovered with zero `numStmts` accumulation).
+- **Pre-R2 short-circuit removed.** R1 source had `if c.total == 0 { continue }` (per R1 falsification quote at `BUILDER_QA_FALSIFICATION.md:76-78`). That `continue` is gone from the R2 source — `git show 0576e58 -- next/magefile.go` shows the line removed (the `-` lines in the diff include `if c.total == 0 { continue }`). The placeholder-test bypass path no longer exists.
+- **Developer-facing error message names the failure modes.** Format string at line 282: `"  %s: *_test.go files present but no test functions ran (placeholder-test? excluded by build tag?)"`. Both diagnostic hints (`placeholder-test?` and `excluded by build tag?`) appear, so a future developer triggering the gate sees exactly the two scenarios SKETCH §9.9 / CLAUDE.md M12 ban. The error message is then wrapped at line 291 into `"coverage floor (%.1f%%) violated:\n%s"` with `coverageThreshold = 70.0` per line 37.
+- **Testless-package carve-out preserved (regression check).** SKETCH §9.5 says packages with zero `*_test.go` files are excluded from the gate. Under the new loop, `pkg` is iterated only if `pkg ∈ hasTests`. A package in `pkgs` but absent from `hasTests` (testless production package — `cmd/hylla` today) is never entered. The carve-out semantics survive the pivot. Empirical confirmation: orchestrator's `mage check` on clean tree exits 0 (cited in spawn), and builder worklog § R2 records `mage check` exit 0 with `cmd/hylla` correctly carved out (`BUILDER_WORKLOG.md:70`).
+
+**Builder's transient-scaffold verification (cited per spawn appendix).** Builder worklog § Droplet 3.1 Round 2 (`BUILDER_WORKLOG.md:64-68`) records two empirical demonstrations of the fix using a transient `next/internal/dummy/` scaffold (production file + `//go:build never\npackage dummy` test file):
+
+- Variant 1 (production file with one function): `mage check` exit non-zero, error `coverage floor (70.0%) violated:\n  github.com/evanmschultz/hylla-next/internal/dummy: 0.0% < 70.0%` — caught by the existing 70% gate.
+- Variant 2 (production file empty / no statements): `mage check` exit non-zero, error `coverage floor (70.0%) violated:\n  github.com/evanmschultz/hylla-next/internal/dummy: *_test.go files present but no test functions ran (placeholder-test? excluded by build tag?)` — caught by the NEW zero-rows check (the C31-specific failure path quoted from line 282 verbatim).
+
+Variant 2's error string is exactly the format-string template at line 282 with `%s` bound to `github.com/evanmschultz/hylla-next/internal/dummy`, demonstrating that the new failure path fires on the exact C31 R1 construction (`//go:build never` test file with no production statements).
+
+**Verdict:** C31 closed.
+
+### R1 acceptance regression check
+
+R2 commit `0576e58` modified exactly two files: `next/magefile.go` (+28/-7) and `BUILDER_WORKLOG.md` (+54/-0). Per `git show 0576e58 -- next/go.mod next/cmd/hylla/main.go` (returned empty), neither R1 baseline file was touched. R1 acceptance bullets re-verified against the post-R2 source:
+
+- **3.1.A1 (go.mod module path + Go 1.26+):** untouched. `next/go.mod` is still the 3-line `module github.com/evanmschultz/hylla-next` + `go 1.26.1` shape (verified by direct `Read` post-R2). pass.
+- **3.1.A2 (exactly four targets, locked signatures):** target signatures unchanged. `func Build() error` (line 53), `func Check() error` (line 77), `func CheckPkg(pkg string) error` (line 108), `func Fix() error` (line 131). Note: R2 added 11 godoc lines inside `CheckPkg`'s comment block, so `CheckPkg`'s function header shifted from R1's line 97 to R2's line 108 — but the signature `func CheckPkg(pkg string) error` is byte-identical. No new exported package-level funcs added (R2 diff scanned end-to-end; only changes are in-body for `CheckPkg` lines 112-114, in-body for `coverageGate` lines 268-289, and a godoc block at lines 97-107). pass.
+- **3.1.A3 (`hylla CLI\n` byte-exact):** `next/cmd/hylla/main.go` untouched (git show returned empty). The single `fmt.Fprint(os.Stdout, "hylla CLI\n")` at line 25 is unchanged. R1's orch-side runtime byte-diff (`diff <(printf 'hylla CLI\n') <(./bin/hylla --help)` exit 0) remains binding since the source byte that fed the build did not change. pass.
+- **3.1.A4 (`mage check` exit 0, no-op coverage gate for testless tree):** orchestrator-provided `mage check` exit 0 on clean post-R2 tree (cited in spawn). Mechanism: `cmd/hylla` is testless, so `packagesWithTests()` returns an empty set, so the R2 loop body at lines 279-289 never enters, so `failures` is empty, so `coverageGate` returns nil on line 293. The pivot from `for pkg, c := range pkgs` to `for pkg := range hasTests` is semantically equivalent on the testless-carve-out axis — under both forms, a package absent from `hasTests` is never gated. pass.
+- **3.1.A5 (`var Default = Check`):** line 28 unchanged. R2 diff does not touch the `Default` declaration. pass.
+- **3.1.A6 (only the three Paths under `next/` were created by 3.1):** R2 did not create new files under `next/` — only edited `magefile.go`. The transient `next/internal/dummy/` scaffold was scrubbed before R2 close (verified below). pass.
+
+No regression.
+
+### Scope discipline
+
+- **Scaffold cleanup.** `test -d /Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/next/internal` returned `ABSENT`. The transient `next/internal/dummy/` directory (used to empirically demonstrate the C31 fix per builder worklog lines 63-68) is gone, along with its parent `next/internal/` directory. Post-R2 working tree has no scaffold residue under `next/`.
+- **C32-C35 untouched (deferred per dev).** R2 diff (`git show 0576e58 -- next/magefile.go`, 35 lines changed) was scanned for any drift into the four fragility-flag areas:
+  - **C32 (stale `cover.out` reuse / shared profile filename):** the `coverageGate("cover.out")` literal is still at line 84 (in `Check`) and line 122 (in `CheckPkg`). R2 did not parameterize the profile filename, did not add a `Clean` target, did not change `cover.out` open path. Untouched.
+  - **C33 (vet-after-test-failure order — fail-fast bypasses vet):** `Check` body at lines 77-85 is byte-identical to R1 (R2 diff does not include lines 77-85). Order is still `goTest → goVet → coverageGate`, still fail-fast at the first error. Untouched.
+  - **C34 (profile parser silent `continue` on malformed lines):** the parser block at lines 200-231 (R1 lines 188-217 in falsification cite — shifted by R2's godoc additions but body-identical) still has five `continue` paths with no `fmt.Fprintf(os.Stderr, ...)` warnings. R2 diff does not touch these lines. Untouched.
+  - **C35 (CWD coupling — `readModulePath("go.mod")` + `filepath.WalkDir(".", ...)` assume CWD = `next/`):** `readModulePath` at line 341 still opens `"go.mod"` literally; `packagesWithTests` at line 309 still calls `filepath.WalkDir(".", ...)`. R2 diff does not add CWD guards. Untouched.
+
+No scope creep. The R2 commit message (`fix(next): magefile checkpkg path guard and coverage zero-rows gate`) accurately describes the change set.
+
+### Verdict
+
+**pass.**
+
+Both load-bearing R1 counterexamples (C30 + C31) are mechanically closed in `next/magefile.go` with surgical, scope-respecting fixes:
+
+- C30: pre-normalization guard at line 112 using `filepath.IsLocal` + defensive `:`/`.` rejection. Orchestrator-side runtime exit-1 + stderr-literal match confirms guard fires before `go test` invocation.
+- C31: gate loop pivoted from `for pkg, c := range pkgs` to `for pkg := range hasTests` with `!ok || c.total == 0` failure path. Removes the pre-R2 `c.total == 0` short-circuit that constituted the C31 bypass. Builder's two-variant transient scaffold demonstrates both failure modes fire with the verbatim line-282 error message.
+
+R1 acceptance bullets 3.1.A1-A6 are non-regressed (R2 commit touched only `magefile.go` body + godoc + `BUILDER_WORKLOG.md`; `go.mod` and `main.go` are byte-identical to R1 per `git show`). The transient C31 verification scaffold was scrubbed (`test -d next/internal` → ABSENT). C32-C35 fragility flags remain explicitly deferred — R2 diff confirms none of the four areas were touched.
+
+One non-blocker carry-forward (from R1, not introduced by R2): `next/bin/hylla` may or may not now be gitignored at worktree-root level (R1 build-QA-falsification noted `/next/bin/` is in `.gitignore`; R1 builder worklog flagged it as missing — this discrepancy is out of scope for R2 review and was not retested here). Orchestrator hygiene item for Phase 6/7, not a 3.1 acceptance gap.
+
+### Hylla Feedback
+
+N/A — droplet 3.1 source lives in the rebuild tree under `next/`, which is uncommitted to Hylla. Evidence-gathering used direct `Read` on the three source files, `git show 0576e58` for the R2 diff, `test -d` for scaffold cleanup, and orchestrator-provided runtime evidence cited in the spawn appendix. No Hylla queries fired; no fallback misses to record.

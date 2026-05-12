@@ -258,3 +258,218 @@ Droplet 3.1's acceptance bullets are met on the happy path. C30 + C31 are constr
 - T1 Three deliverables present + match worklog; `mage -l` direct invocation confirms exactly four targets; magefile + main.go are stdlib-only; runtime `--help` byte-diff deferred (sandbox denial).
 - T2 Two CONSTRUCTIBLE counterexamples (C30 path-escape in `CheckPkg`, C31 placeholder-test `//go:build never` bypass of the coverage gate) plus four lower-severity fragility flags.
 - T3 Verdict `pass-with-mitigations`; orchestrator should land C30 + C31 fixes (each ~5 LOC in `next/magefile.go`) as a 3.1.b builder droplet before drop close.
+
+## Droplet 3.1 — Round 2
+
+- **QA Falsification agent:** `go-qa-falsification-agent`
+- **Started:** 2026-05-11
+- **Implementation under review:** R2 patch to `next/magefile.go` (commit `0576e58` — `fix(next): magefile checkpkg path guard and coverage zero-rows gate`), per BUILDER_WORKLOG.md § `## Droplet 3.1 — Round 2`.
+- **Working dir:** `/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/`
+- **Counterexample numbering:** continues from C35 (last from R1).
+- **Scope guard observed:** C32–C35 not re-fired per orchestrator directive.
+- **Evidence basis:** direct Read of `next/magefile.go` (358 lines), `go doc path/filepath.IsLocal` (stdlib-confirmed contract), `git log --oneline next/magefile.go` (confirms R2 commit), `git status` (working tree clean → scaffold scrub verified).
+
+### Pass A — C30 / C31 Mitigation Falsification
+
+#### C30 attack candidates
+
+**A1 — `filepath.IsLocal` rejects `..`-bearing inputs lexically.**
+- Input: `mage checkPkg internal/../../escape`.
+- `go doc path/filepath.IsLocal` (verbatim): "is within the subtree rooted at the directory in which path is evaluated … If IsLocal(path) returns true, then Join(base, path) will always produce a path contained within base and Clean(path) will always produce an unrooted path with no `..` path elements."
+- `Clean("internal/../../escape")` → `"../escape"` — contains `..` → IsLocal returns false → guard at `next/magefile.go:112` rejects with `"checkPkg: %q is not a local package path (must be inside next/)"`.
+- **Verdict: defeated.**
+
+**A2 — Absolute path.**
+- Input: `mage checkPkg /tmp/foo`.
+- IsLocal: false (absolute). Guard rejects.
+- Builder's R2 worklog (`BUILDER_WORKLOG.md:73`) shows this case running and producing `checkPkg: "/tmp/foo" is not a local package path`.
+- **Verdict: defeated.**
+
+**A3 — Empty input.**
+- Input: `mage checkPkg ""`.
+- Magefile line 109–110 special-cases empty with a distinct message: `"checkPkg: pkg argument is required (e.g. \`mage checkPkg internal/core\`)"`.
+- IsLocal would also reject empty (per doc: "is not empty"), so the order is `pkg == ""` first (better UX), then the combined guard. Two distinct error messages for the two distinct misuse modes.
+- **Verdict: defeated.**
+
+**A4 — Whitespace-only input.**
+- Input: `mage checkPkg "   "`.
+- `pkg == ""` → false (3 chars). `ContainsRune(":")` → false. `IsLocal("   ")` → **true** (3 spaces is a valid-shape local filename — not absolute, not empty, not Windows-reserved, no `..`). `Clean("   ")` → `"   "` (Clean does NOT trim whitespace) — not equal to `"."`.
+- Guard accepts. Target: `"./" + "   "` = `"./   "`. `go test ./   ` is invoked; `go test` will fail with a directory-not-found error.
+- This is a UX failure (confusing error from `go test` rather than a clean error from the guard), not a security failure — `go test` does not escape `next/`. The package-not-found error is the actual outcome, not silent acceptance.
+- **Verdict: theoretical-only** (UX wart, not a bypass). Optional follow-up: `strings.TrimSpace(pkg)` before the empty check would give a clean error path. Not blocking.
+
+**A5 — Symlink inside `next/`.**
+- Setup: `ln -s /tmp/bar next/foo`, then `mage checkPkg foo`.
+- IsLocal documentation (verbatim): "IsLocal is a purely lexical operation. In particular, it does not account for the effect of any symbolic links that may exist in the filesystem."
+- Guard accepts (IsLocal is lexically-clean). `go test ./foo` follows the symlink → tests run against `/tmp/bar`.
+- **Constructible** but the threat model for a dev-tool magefile in a private dev-only repo is low. Hylla rebuild has no policy of dev-machine symlinks under `next/`. Even if exploited, it requires either (a) a malicious symlink already on disk, or (b) the dev to type a weird path themselves.
+- **Verdict: theoretical-only (deferred-area note).** Hardening would require a filesystem `EvalSymlinks` + prefix check inside `CheckPkg` — overkill for the threat model. Same family as the C35-deferred CWD/relative-path fragility.
+
+**A6 — Trailing slash `internal/core/`.**
+- Input: `mage checkPkg internal/core/`.
+- IsLocal: true. Clean: `"internal/core"`. Not `.`. Guard accepts.
+- `strings.TrimPrefix("internal/core/", "./")` → unchanged (no `./` prefix). Target: `"./internal/core/"`. `go test` accepts trailing-slash relative paths.
+- **Verdict: defeated** (passes correctly).
+
+**A7 — `.//foo` (double slash after `./`).**
+- Input: `mage checkPkg .//foo`.
+- IsLocal: true. Clean: `"foo"`. Not `.`. Guard accepts.
+- TrimPrefix strips `./` once → `"/foo"`. Target: `"./" + "/foo"` = `".//foo"`. Passed to `go test`, which will Clean it again internally to `./foo`.
+- **Verdict: defeated** (cosmetic oddity, not a bypass).
+
+**A8 — Unicode fullwidth slash `／`.**
+- Input: `mage checkPkg ／foo`.
+- `／` (U+FF0F) is not a path separator on Unix; Go's `path/filepath` does not normalize it. IsLocal: true. Clean: `"／foo"`. Not `.`. Guard accepts.
+- Target: `"./" + "／foo"` = `"./／foo"`. `go test` looks for a directory literally named `／foo` — fails with not-found.
+- **Verdict: theoretical-only** (not a bypass).
+
+#### C31 attack candidates
+
+**A9 — Variant A: `t.Skip()` everywhere.**
+- File: `internal/foo/foo_test.go` with `func TestX(t *testing.T) { t.Skip("skip all") }` plus production `internal/foo/foo.go` with `func DoThing() int { return 42 }`.
+- `go test` compiles and runs `TestX`, which immediately skips. Coverage profile entries exist for `DoThing` with count=0 (statement present but not exercised).
+- `pkgs[foo].total = 1, covered = 0`. New zero-rows check: `c.total == 0` → false (total IS > 0). Falls through to 70% gate → `0.0% < 70.0%` → fails.
+- **Verdict: defeated** (existing 70% gate catches; new check not even needed).
+
+**A10 — Variant B: external test package `package foo_test`.**
+- File: `internal/foo/foo_test.go` declares `package foo_test` (external test package).
+- `packagesWithTests()` keys on `filepath.Dir(path)` (line 324), not on parsed package declaration. So the file at `internal/foo/foo_test.go` maps to import path `.../internal/foo` regardless of `package foo` vs `package foo_test`.
+- `go test ./...` includes external test packages in the same target. Coverage rows go to the production package's import path. Semantically equivalent to in-package tests for the gate.
+- **Verdict: defeated.**
+
+**A11 — Variant C: only `BenchmarkX`, no `TestX`.**
+- File: `internal/foo/foo_test.go` with only `func BenchmarkX(b *testing.B) { ... }` (no `TestX`).
+- By default `go test` does NOT run benchmarks (requires `-bench=...`). The benchmark file compiles, test binary runs zero functions. Production statements still have profile entries with count=0.
+- If production has statements: 70% gate fires with `"X: 0.0% < 70.0%"`.
+- If production has zero statements: new zero-rows check fires with `"no test functions ran (placeholder-test? excluded by build tag?)"`.
+- Either path: fails the gate. **Verdict: defeated** for the bypass attack, but see C36 below — the second error message is misleading when in fact a `BenchmarkX` exists (it ran zero functions because benchmarks-by-default-disabled, not because of a build tag or placeholder).
+
+**A12 — Variant D: test file with `package different`.**
+- Same conclusion as A10 — the walker keys on directory, not on parsed package. **Defeated.**
+
+#### Pass A summary
+
+R2's mitigations close every constructible bypass against C30 and C31 within the dev-tool threat model. Two areas remain noted but not landed: A4 (whitespace UX) and A5 (symlink lexical-only IsLocal — deferred-area, related to C35). One landed finding emerges from A11: the new check's error message is misleading in a benign edge case (see C36 below).
+
+### Pass B — New R2 Surface
+
+#### C36 — Zero-statement production package with a real `TestX` trips the new check with a misleading error
+
+**Severity:** low (diagnostic-quality / error-message accuracy, not correctness bypass).
+
+**Location:** `next/magefile.go:279-289` (the new R2 loop).
+
+**Quoted code (lines 279-289):**
+
+```go
+for pkg := range hasTests {
+    c, ok := pkgs[pkg]
+    if !ok || c.total == 0 {
+        failures = append(failures, fmt.Sprintf("  %s: *_test.go files present but no test functions ran (placeholder-test? excluded by build tag?)", pkg))
+        continue
+    }
+    pct := float64(c.covered) / float64(c.total) * 100.0
+    if pct < coverageThreshold {
+        failures = append(failures, fmt.Sprintf("  %s: %.1f%% < %.1f%%", pkg, pct, coverageThreshold))
+    }
+}
+```
+
+**Construction.** Create a package whose production code has zero coverage-instrumented statements but whose test file declares real `TestX` functions:
+
+```go
+// next/internal/codes/codes.go
+package codes
+
+const (
+    OK   = 1
+    Fail = 2
+)
+```
+
+```go
+// next/internal/codes/codes_test.go
+package codes
+
+import "testing"
+
+func TestConstantsAreStable(t *testing.T) {
+    if OK != 1 { t.Fatalf("OK changed") }
+    if Fail != 2 { t.Fatalf("Fail changed") }
+}
+```
+
+`go test ./...` compiles and runs `TestConstantsAreStable` (real test, real assertions, passes). Coverage profile: Go's `-coverprofile` only emits entries for **statements**; constant declarations don't generate statements. So `pkgs["internal/codes"]` is either absent or `total == 0`.
+
+`packagesWithTests()` adds `.../internal/codes` to `hasTests` (file at line 324 detected). The new loop hits the `!ok || c.total == 0` branch and appends the failure message `"internal/codes: *_test.go files present but no test functions ran (placeholder-test? excluded by build tag?)"`.
+
+**Two problems:**
+1. **False rejection** of a legitimate testing pattern (asserting constants / types / wire-format invariants in a package with no executable statements). The R2 fix is *stricter* than SKETCH §9.9's intent ("a `*_test.go` file must contain at least one `TestX` function"). This package satisfies that — it has a real `TestX`.
+2. **Misleading error message** — "no test functions ran" is literally false. `TestConstantsAreStable` ran and passed.
+
+**Why it lands.** R2's check conflates "package has zero coverage rows in profile" with "no test functions ran." These are not equivalent. Coverage row absence can be caused by (a) build-tag-excluded test files [the original C31 case], (b) `TestX` functions that exist but skip immediately [defeated by 70% gate], (c) production code with zero coverage-instrumented statements [this case — a real testing scenario].
+
+**Impact.** Low today: hylla's rebuild has no zero-statement packages yet. Medium tomorrow: when a future drop adds a sentinel-error package, a constants package, or an interface-only package with conformance tests asserting type-implementation, it will fail `mage check` for the wrong reason. Build-QA agents reading the error will hunt for a non-existent "placeholder test" or "build tag exclusion" while the real cause is "no statements to instrument."
+
+**Verdict: `landed`** (low severity — error-message accuracy + over-strict rejection of a legitimate testing pattern).
+
+#### B-attack #2 — Loop direction change does not affect cross-package coverage attribution
+
+**Construction.** Package `internal/foo` has zero `_test.go` files but is exercised by `internal/bar/bar_test.go` calling `foo.DoThing()`. Coverage profile includes `internal/foo` with `count > 0` for the exercised statements.
+
+Pre-R2: outer loop iterated `pkgs` (which includes `internal/foo`), checked `!hasTests["internal/foo"]` → true → continue. Skipped.
+
+Post-R2: outer loop iterates `hasTests` (which does NOT include `internal/foo`). Never checked. Skipped.
+
+Net behavior: identical. Cross-package coverage attribution is still ignored — by design per SKETCH §9.5 (carve-out by file presence, not coverage presence). **Defeated.**
+
+#### B-attack #3 — `filepath.IsLocal` accepts `.` and `./`; R2 specifically rejects `Clean(pkg) == "."`
+
+**Verification.** Per `go doc path/filepath.IsLocal` semantics + the magefile line 112: `filepath.Clean(pkg) == "."` is the explicit reject. So `mage checkPkg .` and `mage checkPkg ./` both fail the guard cleanly:
+- `Clean(".")` → `"."` → matches reject.
+- `Clean("./")` → `"."` → matches reject.
+- `Clean("./.")` → `"."` → matches reject.
+
+This closes the "run go test against next/ itself" surface that `mage check` already covers. **Correctly enforced.**
+
+#### B-attack #4 — `CheckPkg` error message implies CWD = `next/`
+
+**Construction.** Error message text: `"checkPkg: %q is not a local package path (must be inside next/)"`. This implies the magefile assumes CWD is `next/`. If `mage -d next checkPkg internal/core` is run from elsewhere, mage's `-d` flag chdirs first, so CWD is effectively `next/` by the time the magefile executes. So the implication is accurate in practice.
+
+This is a re-emergence of C35's deferred-area concern. Per orchestrator directive, NOT re-fired. **Deferred-area note, not landed as new counterexample.**
+
+#### B-attack #5 — `IsLocal` does not normalize `.//foo`, `foo//bar`, double-slash patterns
+
+See A7 / A8 above. All produce malformed but non-escaping inputs to `go test`. **Theoretical-only.**
+
+#### B-attack #6 — Race / parallelism in zero-rows check
+
+The new check runs sequentially after `goTest` completes. `coverageGate` reads `cover.out` (single file, single reader). `packagesWithTests()` walks the tree (single walker). No concurrency surface. **Not applicable.**
+
+#### B-attack #7 — Walker traversal: hidden directories + `bin` skipped
+
+Confirmed at magefile lines 313-318 — `bin`, `vendor`, and any directory starting with `.` (other than `.` itself) are skipped via `fs.SkipDir`. So `next/bin/`'s build artifacts and `.git/` / `.idea/` etc. are excluded from the test-file walk. **Correct.**
+
+#### B-attack #8 — Builder claim "scaffold scrubbed" — verified
+
+`git status` from the polyglot-foundation root reports working tree clean. `git ls-files next/` returns four entries: `next/README.md`, `next/cmd/hylla/main.go`, `next/go.mod`, `next/magefile.go`. No `next/internal/` content tracked OR untracked. The R2 worklog claim at `BUILDER_WORKLOG.md:67-68` ("Scrub: removed both files via `rm`, removed empty `next/internal/dummy/` + `next/internal/` directories via `rmdir`") is verified. **No counterexample.**
+
+### Mitigations
+
+| C# | Fix | Owner | Scope |
+|---|---|---|---|
+| C36 | Tighten the zero-rows error message + branch. Two paths: (a) **Refine the message** — change to `"%s: *_test.go files present but no statements instrumented (zero-statement package? all tests skipped?)"` so the diagnostic doesn't lie about test-function execution. (b) **AST-validate** — extend `packagesWithTests()` to require `(?m)^func\s+Test[A-Z]\w*\s*\(` to match in at least one `_test.go` file per package (the R1 C31 mitigation option (a) the builder explicitly deferred). Option (b) closes both C31 and C36 at the AST layer instead of the coverage-rows layer: a real `TestX` plus a zero-statement production package would pass cleanly, while a `//go:build never` placeholder would still be rejected at file-walk time. Recommend (b) for full closure; (a) is the minimum surface fix if the builder wants to keep the coverage-rows approach. | builder, optional | local to `next/magefile.go:279-289` + `next/magefile.go:303-337`. |
+
+### Verdict
+
+**`pass-with-mitigations`.**
+
+R2's C30 + C31 mitigations close every constructible bypass within the dev-tool threat model. Eight Pass A attack candidates exhaustively probed; all defeated, with two `theoretical-only` notes (A4 whitespace UX, A5 symlink lexical-only — the latter is a C35-family deferred area).
+
+One new finding (C36) lands against the R2 zero-rows check: a legitimate testing pattern (real `TestX` against a zero-statement production package like a constants-only or types-only package) is rejected with a misleading error. Severity is low — no constructible failure in DROP_3's current tree (no zero-statement packages exist yet), but a foreseeable failure mode for any future drop adding a sentinel-error / constants / interface-only package. Not blocking R2 close; mitigation is a 1-line message tweak OR a more thorough AST-based fix (R1 C31 option (a) the builder explicitly deferred to a future drop).
+
+**Routing.** R2 fixes are commit-clean (`0576e58`), working tree clean, scaffold scrubbed. C36 can be landed in a follow-up R3 if the orchestrator wants both error-message accuracy and the AST-based tightening; otherwise defer to a future hardening drop. The droplet 3.1 implementation is ready to transition to drop close (Phase 6) on the C30 + C31 axis.
+
+### Hylla Feedback
+
+None — R2 falsification is a narrow Go magefile review in a fresh module. Evidence sourced from: direct `Read` of `next/magefile.go`, `go doc path/filepath.IsLocal` (stdlib, not Hylla scope), `git log --oneline` / `git status` / `git ls-files` (git, not Hylla scope), R1 prior counterexamples in `BUILDER_QA_FALSIFICATION.md` (same file, append-only audit trail). No Hylla queries fired during R2.
