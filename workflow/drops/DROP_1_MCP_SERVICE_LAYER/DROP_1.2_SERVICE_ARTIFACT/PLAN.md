@@ -353,7 +353,7 @@ Create `internal/service/artifact/list.go`. Port the following symbols:
 
 **Executor:**
 
-9. Define typed executor: `ExecuteList(ctx context.Context, storage ports.StoragePort, limit int) ([]ArtifactListItem, error)` — **new, not yet in tree**. Mirrors `handleRepoList`: calls `queryMetadataRows` with `BuildListMetadataQuery(limit)`, then `decodeProjectFallback` fallback with `BuildListProjectFallbackQuery(limit)`, merges and deduplicates results (using `artifactBranchKey`), sorts by `ArtifactRef` + `Branch` (mirrors `sort.Slice` in original handler), truncates to `limit`. Builder confirms sort and truncation logic from `handleRepoList` body in `mcp_tools.go`.
+9. Define typed executor: `ExecuteList(ctx context.Context, storage ports.StoragePort, limit int) ([]ArtifactListItem, error)` — **new, not yet in tree**. Mirrors `handleRepoList` (mcp_tools.go:521-578): calls `queryMetadataRows` with `BuildListMetadataQuery(limit)` for the primary `artifact.Metadata` path; if the result is empty, falls back to `decodeProjectFallback(projectsRaw)` — replacing `repos` entirely, NOT merging — via `BuildListProjectFallbackQuery(limit)` (live: `if len(repos) == 0 { repos = decodeProjectFallback(...) }`, mcp_tools.go:547-558). Sorts by the 3-tuple `(ArtifactRef, Branch, Source)` (mirroring `sort.Slice` at mcp_tools.go:559-567, where `Source` is the ternary tiebreaker). Truncates to `limit` (mcp_tools.go:568-570). Builder confirms all three behaviors from `handleRepoList` body before porting.
 
 **Acceptance:**
 - `mage checkPkg ./internal/service/artifact` passes (covers 1.2.1, 1.2.2, and 1.2.3 together).
@@ -443,6 +443,8 @@ File path: `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.2_SERVICE_ARTIFACT/_B
 This sub-drop creates `internal/service/artifact/` only. No file in `internal/cli/` is modified. The originals remain present and compiling in `internal/cli` until Phase 2 sub-drop 1.8 rewires and deletes them. The `internal/cli` package continues to build cleanly throughout this sub-drop.
 
 ## Hylla Feedback
+
+> **Closeout aggregation note:** entries 1 and 4 below are success-reports ("worked on first try", "no fallbacks needed"), not rebuild-MCP friction. Per `feedback_hylla_feedback_rebuild_only.md`, drop them when aggregating into project-root `HYLLA_FEEDBACK.md` at Phase 7 closeout. Keep entries 2 and 3.
 
 - **Private-symbol walk with `visibility_mode=include_private` worked correctly.** All private helper functions (`normalizeRepoOverviewPayloadMap`, `normalizeRepoOverviewMetadataRows`, `decodeStoredLLMCostSummary`, `repoMetadataItem`, `repoListMetadataRow`, `artifactBranchKey`, `decodeRepoListMetadata`, `decodeRepoListProjectFallback`) resolved on first `hylla_node_full` call without fallback. The explicit `visibility_mode=include_private` flag is load-bearing — R1 failure was rooted in incomplete walks likely missing this parameter.
 
