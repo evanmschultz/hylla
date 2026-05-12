@@ -375,3 +375,74 @@ PASS. All 9 acceptance criteria met. All 4 functions are byte-for-byte semantic 
 ## Hylla Feedback
 
 None — this review relied on direct `Read` of cited file:line ranges in `internal/cli/` and `internal/service/normalize/`, plus `Bash` for `mage checkPkg`, `git log -1 --stat HEAD`, and `git diff --stat HEAD~1 HEAD -- internal/cli/`. Hylla was not queried because (a) the new 1.0b.2 files are post-last-ingest and would not be indexed (use `git diff` / `Read` per CLAUDE.md rule), and (b) the source-of-truth file:line coordinates were given verbatim in the spawn prompt — a targeted `Read` is strictly faster and more reliable than a Hylla search whose path is already known. No friction to report on this round.
+
+---
+
+## Droplet 1.0b.3 — Round 1
+
+- **QA agent:** go-qa-proof-agent (claude-opus-4-7)
+- **Date:** 2026-05-11
+- **Verdict:** PASS
+
+---
+
+### Proof Certificate
+
+**Premises**
+
+1. `internal/service/normalize/graph_refs.go` must define exported `DedupeStringList(values []string) []string` with Godoc — byte-port of `dedupeStringList` at `internal/cli/tui_adapter.go:3724-3740`.
+2. Same file must define exported `NormalizedGraphRefs(graphRefs []string, defaultGraph string) []string` with Godoc — byte-port of `normalizedGraphRefs` at `internal/cli/tui_adapter.go:3711-3722`. Must call `DedupeStringList` (same package, no qualifier). Must fall back to `strings.TrimSpace(defaultGraph)` single-element slice when deduped list empty; return `nil` when both empty.
+3. `internal/service/normalize/graph_refs_test.go` must table-test both functions with required matrix (nil, empty, duplicates, whitespace, mixed for `DedupeStringList`; non-empty deduped, empty+default, empty+empty (nil), single-element for `NormalizedGraphRefs`).
+4. Test names must follow `TestFunc_State_Expected`/`TestFunc_Variants_ReturnsExpected`; `t.Parallel()` at outer + inner.
+5. `mage checkPkg ./internal/service/normalize` passes green; coverage ≥ 90%.
+6. Neither file imports any `internal/cli/*` package.
+7. Commit is pure-additive — no `internal/cli/` touches in `HEAD~1..HEAD`.
+8. Builder's reported Hylla feedback (default `test_mode=hide_tests` hides test functions even with `visibility_mode=include_private`) is reproducible.
+
+**Evidence**
+
+- **AC #1 byte-port — DedupeStringList:** `Read` of `internal/cli/tui_adapter.go:3724-3740` (source) and `internal/service/normalize/graph_refs.go:9-24` (port). Bodies are byte-identical: `seen := map[string]struct{}{}` → `out := make([]string, 0, len(values))` → range with `value = strings.TrimSpace(value)`, empty skip, seen-map skip, append, return out. Differences are exclusively (i) `dedupeStringList` → `DedupeStringList` (export), (ii) Godoc expansion. No drift.
+- **AC #2 byte-port — NormalizedGraphRefs:** `Read` of `internal/cli/tui_adapter.go:3711-3722` (source) and `internal/service/normalize/graph_refs.go:32-42` (port). Bodies byte-identical: `refs := DedupeStringList(graphRefs)` → `if len(refs) > 0 { return refs }` → `defaultGraph = strings.TrimSpace(defaultGraph)` → `if defaultGraph == "" { return nil }` → `return []string{defaultGraph}`. Same-package call (`DedupeStringList`, no `normalize.` qualifier) confirmed at line 33. Nil-return path at line 39 verified. `strings.TrimSpace` fallback at line 37/41 verified.
+- **AC #3 test matrix:** `Read` of `graph_refs_test.go:9-146`. `TestDedupeStringList_Variants_ReturnsExpected` has 6 cases: nil input (line 21-24), empty slice (26-29), duplicates preserving order (31-34), whitespace-only entries (36-39), trim-before-dedup (41-44), mixed empty/non-empty (46-49) — exceeds AC. `TestNormalizedGraphRefs_Variants_ReturnsExpected` has 6 cases: non-empty list deduped (84-89), empty+non-empty default returns single-element slice (90-95), empty+empty default returns nil (96-101), single-element list (102-107), whitespace-only default returns nil (108-113), default trimmed before use (114-119) — exceeds AC. The empty-empty case explicitly asserts `got != nil` failure when `want == nil` (lines 129-134).
+- **AC #4 naming + parallelism:** Test function names exactly match `TestFunc_Variants_ReturnsExpected` pattern (lines 12, 75). `t.Parallel()` at outer (lines 13, 76) and inner subtest (lines 55, 125). PASS.
+- **AC #5 mage checkPkg:** Independently re-ran `mage checkPkg ./internal/service/normalize`. Output: `[PKG PASS] github.com/evanmschultz/hylla/internal/service/normalize (1.22s)`, `tests: 55, passed: 55, failed: 0`, `Coverage: total 98.3%`, `[SUCCESS] Coverage threshold met`. 55 tests = 1.0b.1 (≈10) + 1.0b.2 (≈30) + 1.0b.3 (12 = 6+6) cumulative. PASS.
+- **AC #6 no cli imports:** `Read` of `graph_refs.go:3` shows only `import "strings"`. `Read` of `graph_refs_test.go:3-7` shows only `"testing"` + `"github.com/evanmschultz/hylla/internal/service/normalize"`. No `internal/cli/*` reference in either file.
+- **Pure-additive invariant:** `git diff --stat HEAD~1 HEAD -- internal/cli/` returned empty output (exit 0, no rows). Full commit stat shows only `internal/service/normalize/graph_refs.go` (+42), `internal/service/normalize/graph_refs_test.go` (+146), `BUILDER_WORKLOG.md` (+40), and a one-line `PLAN.md` state update. Zero `internal/cli` touches.
+- **AC #8 Hylla repro:** Ran `hylla_search_keyword(query="TestDedupeStringList", visibility_mode=include_private)` without `test_mode=include_tests` → `results: []` (zero hits) with response metadata explicitly showing `"test_mode": "hide_tests"` despite caller not setting it. Re-ran with `test_mode=include_tests` → 1 hit at `internal/cli/TestDedupeStringList`. Builder's report is accurate: default is `hide_tests`, must be opted-in to find test functions.
+
+**Trace or cases**
+
+- **DedupeStringList byte-fidelity:** source `dedupeStringList(values []string) []string` → port `DedupeStringList(values []string) []string`. Loop body (10 LOC) char-for-char identical apart from exported casing on the function name and the longer Godoc preamble (3 lines vs 1).
+- **NormalizedGraphRefs byte-fidelity:** source 12 LOC → port 11 LOC (Godoc adjusted, body unchanged). The intra-package call `DedupeStringList(graphRefs)` at port line 33 corresponds to `dedupeStringList(graphRefs)` at source line 3713 — only the case-change export rename, otherwise identical.
+- **Empty-default nil case:** source line 3719 returns `nil`; port line 39 returns `nil`. Test case "empty list with empty default returns nil" (line 96-101) asserts this with explicit `got != nil` failure check at line 130-133.
+- **Whitespace-default trimming case:** source line 3717 trims via `strings.TrimSpace`, then line 3718 checks empty; port lines 37-38 identical. Test case "whitespace-only default with empty list returns nil" (108-113) exercises trim-to-empty path; "default value is trimmed before use" (114-119) exercises trim-to-non-empty path.
+- **Pure-additive trace:** `git diff --stat HEAD~1 HEAD -- internal/cli/` produced no output ⇒ no file in `internal/cli/` changed in the 1.0b.3 commit. Combined with the verified full-commit stat (which lists no `internal/cli` paths at all), the pure-extract invariant holds.
+
+**Conclusion**
+
+PASS. All eight verifications green:
+- AC #1, #2: byte-port fidelity confirmed via side-by-side read; same-package call + nil/fallback paths verified.
+- AC #3: test matrix meets and exceeds required coverage (6 cases each, including bonus whitespace-default + trim-default cases for `NormalizedGraphRefs`).
+- AC #4: naming pattern + outer/inner `t.Parallel()` confirmed.
+- AC #5: independent `mage checkPkg` green, 55/55 tests, 98.3% coverage (well above 90% floor).
+- AC #6: no `internal/cli/*` imports in either file.
+- Pure-additive: zero `internal/cli/` touches in `HEAD~1..HEAD`.
+- Hylla feedback: reproduced; report is accurate and substantive.
+
+The 1.0b sub-drop (final droplet) is functionally complete per the proof-side review. Falsification-side review must run independently before sub-drop close.
+
+**Unknowns**
+
+- None material. The 1.7% uncovered lines were not separately introspected; given the cumulative 98.3% across 1.0b.1/1.0b.2/1.0b.3 and the linear-control-flow nature of all three files (no exception paths beyond what the tables exercise), the uncovered fraction is almost certainly the implicit zero-value `default:` branch in `NormalizeEmbeddingField` from 1.0b.2 — not a 1.0b.3 finding. Not blocking.
+
+---
+
+## Hylla Feedback
+
+**Substantive rebuild-MCP friction (1.0b.3 Round 1 — reproduced):** `hylla_search_keyword` default `test_mode` is `hide_tests` even when `visibility_mode=include_private` is explicitly set. A user searching for a known test-function symbol with `visibility_mode=include_private` reasonably expects test functions in the result set — that is the whole point of opting in to private. Instead the call silently returns zero hits and the user has no signal that test discovery was suppressed unless they read the `search` echo block in the response. **Rebuild MCP should either** (a) default `test_mode` to `include_tests` when `visibility_mode=include_private` (the most common "I want to find everything including internals" intent), or (b) emit a hint field on zero-result responses noting that `test_mode=hide_tests` may have filtered hits (mirroring the pattern of suggesting query reformulations on misses). Today's behavior makes "find this test" feel like Hylla is broken rather than like the user forgot a flag.
+
+Reproduction:
+- `hylla_search_keyword(query="TestDedupeStringList", visibility_mode=include_private)` → `results: []` with `"test_mode": "hide_tests"` in echo.
+- `hylla_search_keyword(query="TestDedupeStringList", visibility_mode=include_private, test_mode=include_tests)` → 1 hit at `internal/cli/TestDedupeStringList`.
+
+The default conflict (`visibility_mode=include_private` → expand scope) vs (`test_mode=hide_tests` → restrict scope) is the friction worth fixing.
