@@ -36,6 +36,7 @@ This worktree is on the **`polyglot-foundation`** branch — the Hylla rebuild's
 | DROP_1 | MCP service-layer extraction (foundation for stdio + dynamic config + GDD) | planning | — | `workflow/drops/DROP_1_MCP_SERVICE_LAYER/` | — |
 | DROP_2 | Hylla SPEC.md (foundational specification for the rebuild on a new branch) | done | — | `workflow/drops/DROP_2_HYLLA_SPEC/` | 2026-05-11 |
 | DROP_3 | Rebuild scaffolding — first cut of `next/` (core types + skeleton tree) | done | DROP_2 | `workflow/drops/DROP_3_REBUILD_SCAFFOLD/` | 2026-05-12 |
+| DROP_4 | EnrichmentMode enum (SPEC §3.1.5) — small follow-up shakedown drop in `next/internal/core/` | planning | DROP_3 | `workflow/drops/DROP_4_ENRICHMENT_MODE_ENUM/` | — |
 
 ## Notes
 
