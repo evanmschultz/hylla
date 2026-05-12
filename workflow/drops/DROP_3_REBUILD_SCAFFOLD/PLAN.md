@@ -71,7 +71,7 @@ Two droplets, strict chain `3.1 → 3.2`. Topological dep: 3.2 cannot run `mage 
 
 ### Droplet 3.2 — `ArtifactRef` + `Version` window
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `next/internal/core/artifact_ref.go`
   - `next/internal/core/artifact_ref_test.go`
