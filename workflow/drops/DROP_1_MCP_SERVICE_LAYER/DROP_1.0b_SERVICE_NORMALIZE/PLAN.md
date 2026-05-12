@@ -19,8 +19,8 @@ Phase 1a precursor sub-drop (parallel peer of 1.0 service/scope). Pure-additive 
 Symbol surface (~10 exported items per parent PLAN.md round-4 walk + round-4 falsification E1 fix):
 
 - **Normalizers** (6): `NormalizeLimit` (17 callers across MCP handlers + history.go + tuiService), `NormalizeSearchTypes`, `NormalizeNodeType`, `NormalizeEmbeddingField`, `ContainsString`, `NormalizedGraphRefs` (calls `DedupeStringList`).
-- **Transitive dep** (1): `DedupeStringList` (11 production callers across MCP runtime + TUI adapter).
-- **Search-source enum** (3): `SearchSource` type alias + `SearchSourceKeyword` constant + `SearchSourceVector` constant. Required because `NormalizeSearchTypes` switches on the constants and 4 OTHER non-const callers in `mcp_search.go` use `searchSource` as a field/return type.
+- **Transitive dep** (1): `DedupeStringList` (10 production + 1 test caller across MCP runtime + TUI adapter).
+- **Search-source enum** (3): `SearchSource` type alias + `SearchSourceKeyword` constant + `SearchSourceVector` constant. Required because `NormalizeSearchTypes` switches on the constants and 5 OTHER non-const callers in `mcp_search.go` use `searchSource` as a field/return type.
 
 See parent DROP_1 `PLAN.md` Sub-drop 1.0b row (lines 81-101) for full per-symbol enumeration with `code.depends_on` + `callers` walks AND the N.7.j L2-walk-obligation note (L2 sub-planner re-walks closed transitive graph against the live tree before authoring).
 
@@ -38,9 +38,10 @@ See parent DROP_1 `PLAN.md` Sub-drop 1.0b row (lines 81-101) for full per-symbol
   1. `internal/service/normalize/normalize.go` exists; `package normalize` declaration present; package-level Godoc comment describes the package purpose.
   2. `type SearchSource string` exported with Godoc.
   3. `const SearchSourceKeyword SearchSource = "keyword"` and `const SearchSourceVector SearchSource = "vector"` exported with Godoc.
-  4. `func NormalizeSearchTypes(requested []string, query string, queryText string, vector []float32) ([]string, error)` exported with Godoc. Logic is a byte-for-byte semantic port of `normalizeSearchTypes` in `internal/cli/mcp_tools.go` (verified: switches on `string(SearchSourceKeyword)` and `string(SearchSourceVector)` — the constant usage pattern must match).
+  4. `func NormalizeSearchTypes(requested []string, query string, queryText string, vector []float32) ([]string, error)` exported with Godoc. Logic is a byte-for-byte semantic port of `normalizeSearchTypes` at `internal/cli/mcp_tools.go:1625-1659` (verified: switches on `string(SearchSourceKeyword)` and `string(SearchSourceVector)` — the constant usage pattern must match).
   5. `normalize_test.go` table-driven tests cover: empty `requested` with keyword input infers `["keyword"]`; empty `requested` with vector input infers `["vector"]`; both infer both; neither returns error; explicit valid list deduplicates and normalizes; unknown value returns error; empty list after normalization returns error.
-  6. `mage checkPkg internal/service/normalize` passes (build + vet + test + coverage ≥ 70%).
+  6. Test names follow `TestFunc_State_Expected` / `TestFunc_Variants_ReturnsExpected` per CLAUDE.md § Tests + sub-drop 1.0 precedent (e.g. `TestNormalizeSearchTypes_Variants_ReturnsExpected`).
+  7. `mage checkPkg internal/service/normalize` passes (build + vet + test + coverage ≥ 90%).
 - **Source of truth:** `internal/cli/mcp_tools.go` (for `normalizeSearchTypes` body); `internal/cli/mcp_search.go` lines 15-23 (for `searchSource` type + constants). Both verified via Hylla `hylla_node_full` this session.
 
 ### Droplet 1.0b.2 — NormalizeLimit, NormalizeNodeType, NormalizeEmbeddingField, ContainsString
@@ -55,11 +56,12 @@ See parent DROP_1 `PLAN.md` Sub-drop 1.0b row (lines 81-101) for full per-symbol
 - **Blocked by:** 1.0b.1 (package must exist before adding files to same compile unit)
 - **Acceptance:**
   1. `func NormalizeLimit(value int, defaultValue int, max int) (int, error)` — exported Godoc; logic is a byte-for-byte semantic port of `normalizeLimit` at `internal/cli/mcp_queries.go:261-273`. Returns error when value ≤ 0 after default substitution; returns error when value > max.
-  2. `func NormalizeNodeType(value string, fallback string) string` — exported Godoc; port of `normalizeNodeType` at `internal/cli/mcp_tools.go`.
-  3. `func NormalizeEmbeddingField(value string) string` — exported Godoc; port of `normalizeEmbeddingField` at `internal/cli/mcp_tools.go`. Returns `""` for invalid inputs.
-  4. `func ContainsString(values []string, target string) bool` — exported Godoc; port of `containsString` at `internal/cli/mcp_tools.go`.
+  2. `func NormalizeNodeType(value string, fallback string) string` — exported Godoc; port of `normalizeNodeType` at `internal/cli/mcp_tools.go:1577-1584`.
+  3. `func NormalizeEmbeddingField(value string) string` — exported Godoc; port of `normalizeEmbeddingField` at `internal/cli/mcp_tools.go:1661-1670`. Returns `""` for invalid inputs.
+  4. `func ContainsString(values []string, target string) bool` — exported Godoc; port of `containsString` at `internal/cli/mcp_tools.go:1813-1821`.
   5. Each function has Godoc on exported symbol. Tests are table-driven: `NormalizeLimit` covers zero value, negative value, valid value, above-cap; `NormalizeNodeType` covers empty, whitespace, valid; `NormalizeEmbeddingField` covers each valid value, invalid value; `ContainsString` covers present, absent, empty slice.
-  6. `mage checkPkg internal/service/normalize` passes green (covers all files including 1.0b.1 artifacts).
+  6. Test names follow `TestFunc_State_Expected` / `TestFunc_Variants_ReturnsExpected` per CLAUDE.md § Tests + sub-drop 1.0 precedent (e.g. `TestNormalizeLimit_Variants_ReturnsExpected`, `TestContainsString_Variants_ReturnsExpected`).
+  7. `mage checkPkg internal/service/normalize` passes green (covers all files including 1.0b.1 artifacts; coverage ≥ 90%).
 - **Source of truth:** `internal/cli/mcp_queries.go:261` (`normalizeLimit`); `internal/cli/mcp_tools.go` (remaining three functions). All verified via `hylla_node_full` and `Read` this session.
 
 ### Droplet 1.0b.3 — DedupeStringList, NormalizedGraphRefs
@@ -71,11 +73,12 @@ See parent DROP_1 `PLAN.md` Sub-drop 1.0b row (lines 81-101) for full per-symbol
 - **Packages:** `internal/service/normalize`
 - **Blocked by:** 1.0b.2 (serializes `mage checkPkg` runs across same package; avoids compile-unit race between concurrent builders)
 - **Acceptance:**
-  1. `func DedupeStringList(values []string) []string` — exported Godoc; port of `dedupeStringList` at `internal/cli/tui_adapter.go`. Behavior: trims whitespace, skips empty, deduplicates preserving first-seen order.
-  2. `func NormalizedGraphRefs(graphRefs []string, defaultGraph string) []string` — exported Godoc; port of `normalizedGraphRefs` at `internal/cli/tui_adapter.go`. Calls `DedupeStringList` (same package). Falls back to `strings.TrimSpace(defaultGraph)` single-element slice if deduped list is empty; returns nil if both empty.
+  1. `func DedupeStringList(values []string) []string` — exported Godoc; port of `dedupeStringList` at `internal/cli/tui_adapter.go:3724-3740`. Behavior: trims whitespace, skips empty, deduplicates preserving first-seen order.
+  2. `func NormalizedGraphRefs(graphRefs []string, defaultGraph string) []string` — exported Godoc; port of `normalizedGraphRefs` at `internal/cli/tui_adapter.go:3711-3722`. Calls `DedupeStringList` (same package). Falls back to `strings.TrimSpace(defaultGraph)` single-element slice if deduped list is empty; returns nil if both empty.
   3. Table-driven tests: `DedupeStringList` covers nil input, empty slice, duplicates, whitespace-only entries, mixed; `NormalizedGraphRefs` covers non-empty list (deduped), empty list with non-empty default, empty list with empty default (nil), single-element list.
-  4. `mage checkPkg internal/service/normalize` passes green (all three droplets' files covered).
-  5. No import of any `internal/cli` package (pure extract — no circular dependency).
+  4. Test names follow `TestFunc_State_Expected` / `TestFunc_Variants_ReturnsExpected` per CLAUDE.md § Tests + sub-drop 1.0 precedent (e.g. `TestDedupeStringList_Variants_ReturnsExpected`, `TestNormalizedGraphRefs_Variants_ReturnsExpected`).
+  5. `mage checkPkg internal/service/normalize` passes green (all three droplets' files covered; coverage ≥ 90%).
+  6. No import of any `internal/cli` package (pure extract — no circular dependency).
 - **Source of truth:** `internal/cli/tui_adapter.go` (`normalizedGraphRefs`, `dedupeStringList`); `internal/cli/tui_adapter_test.go` (`TestDedupeStringList`, `TestNormalizedGraphRefs`) as reference for test shape. All verified via `hylla_node_full` this session.
 
 ## Notes
@@ -164,3 +167,4 @@ The originals stay intact. Phase 2 sub-drops 1.8/1.9/1.10 rewire callers and del
 
 - **Miss (file location for `normalizeLimit`):** Keyword search for `normalizeLimit` against `fields=["content", "docstring"]` returned `mcpServer.handleRepoList` as the top hit (content match to `normalizeLimit` call site) rather than the `normalizeLimit` function definition itself. Worked via: `hylla_node_full(node_id="github.com/evanmschultz/hylla/internal/cli/normalizeLimit")` which returned `file_path: "internal/cli/mcp_queries.go"` — confirmed. Suggestion: keyword search on function name should rank the definition block higher than call-site blocks.
 - **Ergonomic note (visibility_mode):** Querying private symbols without `visibility_mode=include_private` returns zero results without any hint that the result is filtered. A warning in the response when zero results are returned due to visibility filtering would save a retry loop. This was noted in the 1.0 sub-drop feedback and confirmed again here.
+- **Miss (round 2 — `start_line`/`end_line` not in schema):** `hylla_node_full(detail_mode=summary)` was tried to resolve function line ranges for C.1 anchors. The response does not include `start_line` or `end_line` fields — only `file_path` and the function body via `content`. Worked via: sequential `Read` calls into the source files at targeted offsets until each function declaration was located. Suggestion: `hylla_node_full` responses should expose `start_line` and `end_line` so planners can add `file:line` anchors to AC bullets without scanning entire large files. This is a rebuild-MCP schema gap that caused multiple Read calls per symbol.
