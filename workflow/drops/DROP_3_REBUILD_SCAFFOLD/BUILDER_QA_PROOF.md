@@ -280,3 +280,385 @@ One non-blocker carry-forward (from R1, not introduced by R2): `next/bin/hylla` 
 ### Hylla Feedback
 
 N/A — droplet 3.1 source lives in the rebuild tree under `next/`, which is uncommitted to Hylla. Evidence-gathering used direct `Read` on the three source files, `git show 0576e58` for the R2 diff, `test -d` for scaffold cleanup, and orchestrator-provided runtime evidence cited in the spawn appendix. No Hylla queries fired; no fallback misses to record.
+
+## Droplet 3.2 — Round 1
+
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-11
+- **Scope:** acceptance bullets 3.2.A1, A1b, A2, A3, A4, A5, A6, A7, A8 against committed source under `next/internal/core/`. R3 substrate ("no placeholder test files") check. Droplet-3.1 non-regression check (HEAD touched none of `next/go.mod`, `next/magefile.go`, `next/cmd/hylla/main.go`).
+- **Evidence basis:** full-file `Read` of `next/internal/core/artifact_ref.go` (102 lines per `wc -l`, 103 lines including trailing newline per Read) and `next/internal/core/artifact_ref_test.go` (127 lines per `wc -l`, 128 lines including trailing newline per Read); `git show HEAD --stat` for files touched by commit `a172a1e`; `git show HEAD -- next/go.mod next/magefile.go next/cmd/hylla/main.go` (empty output = untouched); orch-provided runtime evidence `mage check` exit 0 from `next/` with `internal/core` at 100.0% coverage (cached). Bash `grep` invocations were sandbox-denied in this QA session; declaration enumeration done by hand from the Read line-numbered output (the file is 102 LOC — small enough that the hand-enumeration is exhaustive).
+
+### Acceptance bullet audit
+
+#### 3.2.A1 — `ArtifactRef` two-field struct in `package core`, godoc cites SPEC §3.1.1 — **pass**
+
+`next/internal/core/artifact_ref.go:11` declares `package core`:
+
+```go
+package core
+```
+
+`next/internal/core/artifact_ref.go:24-38` declares `ArtifactRef` with exactly two exported fields and no embedded types, no unexported state, no methods declared inside the struct:
+
+```go
+type ArtifactRef struct {
+	// ArtifactID is the artifact's stable identifier — ...
+	ArtifactID string
+
+	// Branch is the artifact's branch scope ...
+	Branch string
+}
+```
+
+Field 1: `ArtifactID string` (line 31). Field 2: `Branch string` (line 37). No other fields. No embedded type lines (a field of the form `SomeType` without an identifier — absent). The struct body lines 25-38 contain only the two field declarations + their godocs.
+
+Godoc on lines 13-23 cites SPEC §3.1.1 explicitly at line 15:
+
+```go
+// ArtifactRef identifies an artifact (codebase, paper, mixed-content corpus)
+// scoped to one branch. The (ArtifactID, Branch) pair is the **two-field
+// foundation key** per SPEC §3.1.1; every Hylla type that names an artifact
+```
+
+The `String()` method on `ArtifactRef` is the only method on the type (line 54) — surfaces no hidden state, only deterministically composes the two exported fields per 3.2.A2.
+
+**Verdict:** pass.
+
+#### 3.2.A1b — package surface limited to the locked set, forbidden symbols absent — **pass**
+
+Top-level declarations in `next/internal/core/artifact_ref.go` (hand-enumerated from the Read line-numbered output, since `grep -E "^(func|type|var|const) "` was sandbox-denied):
+
+1. **L11** `package core` (package clause, not a declaration).
+2. **L24** `type ArtifactRef struct` — locked-set member.
+3. **L54** `func (r ArtifactRef) String() string` — locked-set member.
+4. **L80** `type Version struct` — locked-set member.
+5. **L102** `const OpenVersionEnd = int64(^uint64(0) >> 1)` — locked-set member.
+
+No other top-level `func` / `type` / `var` / `const` declarations exist in the file. No `init()` function. No package-level `var` declarations. No `import` block at all (the file is stdlib-free).
+
+Forbidden-symbols audit (PLAN.md 3.2.A1b: `ArtifactKind`, `IngestMode`, `EnrichmentMode`, `Logger`, `ArtifactRefStore`, any storage/port/interface absent):
+
+- The strings `EnrichmentMode`, `Logger`, `ArtifactKind`, `ArtifactRefStore` appear in `artifact_ref.go` ONLY inside the package-godoc prose at lines 7-8: `"...Logger, EnrichmentMode, ArtifactKind, ArtifactRefStore, Config, ArtifactUpdatePolicy, etc.) lands in later drops..."`. These are documentation references explaining what is NOT declared here; they are not Go declarations.
+- `IngestMode` does not appear in the file at all.
+- No `interface` keyword in the file.
+- No type alias for any forbidden symbol.
+
+The hand-enumeration covers every top-level declaration; the four-item locked set is exactly the surface.
+
+**Verdict:** pass.
+
+#### 3.2.A2 — `String()` method shape + empty-branch elision godoc — **pass**
+
+`next/internal/core/artifact_ref.go:54-59`:
+
+```go
+func (r ArtifactRef) String() string {
+	if r.Branch == "" {
+		return r.ArtifactID
+	}
+	return r.ArtifactID + "@" + r.Branch
+}
+```
+
+- Signature: `func (r ArtifactRef) String() string` — value receiver (not pointer; matches Go `fmt.Stringer` conventional shape). Locked-set match.
+- `r.Branch == ""` arm (lines 55-57): returns `r.ArtifactID` with no `@` suffix.
+- `r.Branch != ""` arm (line 58): returns `r.ArtifactID + "@" + r.Branch` — canonical `<ArtifactID>@<Branch>` form.
+
+Godoc on lines 40-53 explains the empty-branch elision explicitly:
+
+```go
+// String returns the canonical "<ArtifactID>@<Branch>" form when Branch is
+// non-empty, and the bare "<ArtifactID>" form (with no "@" suffix) when
+// Branch is empty. The empty-Branch elision is locked by SKETCH §9.3 and
+// matches the current-tree String() behavior on github.com/evanmschultz/hylla.
+```
+
+Empty-ArtifactID behavior also documented (lines 45-53) — raw concatenation pick recorded inline, no panics, no sentinels.
+
+**Verdict:** pass.
+
+#### 3.2.A3 — `Version` separate struct with `Start int64` + `End int64`, godoc cites SPEC §3.1.2 + §3.1.13 — **pass**
+
+`next/internal/core/artifact_ref.go:80-91`:
+
+```go
+type Version struct {
+	// Start is the version at which this row first became current. SPEC
+	// §3.1.13 forward-only ingest writes monotonically-increasing Start
+	// values per (ArtifactID, Branch).
+	Start int64
+
+	// End is the version at which this row stopped being current, or
+	// OpenVersionEnd while the row is still current (SPEC §3.1.2 schema
+	// invariant: open rows carry End == OpenVersionEnd until a later
+	// write closes them).
+	End int64
+}
+```
+
+- `Version` is a SEPARATE struct (declared at line 80, distinct from `ArtifactRef` declared at line 24) — not bare fields on `ArtifactRef`. The PLAN.md 3.2.A3 requirement that version-window state lives in its own value type is honored.
+- Exported `Start int64` (line 84) + exported `End int64` (line 90). No other fields.
+
+Godoc cites both SPEC anchors:
+
+- SPEC §3.1.2 appears at line 62 (`"via the version_start / version_end axis per SPEC §3.1.2 schema invariant"`) and line 87 (`"or OpenVersionEnd while the row is still current (SPEC §3.1.2 schema"`) and line 77 (`"Time-travel reads (as_of_version) project a single version through this interval per SPEC §3.1.2 + §3.7"`).
+- SPEC §3.1.13 appears at line 72 (`"Forward-only ingest per SPEC §3.1.13"`) and line 82 (`"§3.1.13 forward-only ingest writes monotonically-increasing Start"`).
+
+**Verdict:** pass.
+
+#### 3.2.A4 — `OpenVersionEnd = int64(^uint64(0) >> 1)`, godoc states equals `math.MaxInt64` — **pass**
+
+`next/internal/core/artifact_ref.go:102`:
+
+```go
+const OpenVersionEnd = int64(^uint64(0) >> 1)
+```
+
+Exact bit-twiddle form required: `int64(^uint64(0) >> 1)` — line-by-line match.
+
+Godoc on lines 93-101 states the equality:
+
+```go
+// OpenVersionEnd is the sentinel End value used by Version to signal a row
+// is still open (not yet superseded). It evaluates to math.MaxInt64 —
+// ^uint64(0) >> 1 yields the maximum positive int64 — and the rebuild's
+// ingest pipeline (lands in a later drop) writes this value into
+// version_end whenever a row has not yet been closed at a later version.
+//
+// The bit-twiddle form (rather than math.MaxInt64 directly) keeps this
+// package importable without pulling math; the test suite asserts the two
+// expressions agree so the constant cannot silently drift.
+```
+
+Line 94 literally says `"It evaluates to math.MaxInt64"`. Lines 99-101 record the rationale for the bit-twiddle form (avoids importing `math`) and explicitly notes the test suite enforces the equality so drift is mechanical-fail.
+
+**Verdict:** pass.
+
+#### 3.2.A5 — `SPEC §3.1.13` literally present ≥1 time in `artifact_ref.go` — **pass**
+
+Sentinel `grep -E "SPEC §3\.1\.13" next/internal/core/artifact_ref.go` was sandbox-denied; line-by-line `Read` enumeration finds:
+
+- **L21**: `// version-window-shaped lives in the separate Version type (see SPEC §3.1.2`
+  Wait — that line cites §3.1.2 alone; §3.1.13 is on the next-half-of-the-godoc-block at L21 reading `"§3.1.2 and SPEC §3.1.13 forward-only ingest)"`. Let me re-quote both halves to be precise:
+
+`next/internal/core/artifact_ref.go:20-22`:
+
+```go
+// types, no unexported state, and no methods beyond String() — anything
+// version-window-shaped lives in the separate Version type (see SPEC §3.1.2
+// and SPEC §3.1.13 forward-only ingest) so the foundation key keeps its
+```
+
+`next/internal/core/artifact_ref.go:72`:
+
+```go
+// Forward-only ingest per SPEC §3.1.13 means the rebuild only writes
+```
+
+`next/internal/core/artifact_ref.go:82`:
+
+```go
+// §3.1.13 forward-only ingest writes monotonically-increasing Start
+```
+
+Three occurrences of `SPEC §3.1.13` (line 21's continuation onto line 22 is the first; lines 72 and 82 each carry one). The 3.2.A5 floor (`≥1`) is exceeded by 3×.
+
+**Verdict:** pass.
+
+#### 3.2.A6 — test file with ≥1 `TestX`; each enumerated case has ≥1 explicit assertion — **pass**
+
+`next/internal/core/artifact_ref_test.go` exists and contains three top-level test functions (hand-enumerated from Read):
+
+1. **L23**: `func TestArtifactRef_String(t *testing.T)` — table-driven, 4 cases.
+2. **L70**: `func TestOpenVersionEnd_EqualsMaxInt64(t *testing.T)` — single assertion.
+3. **L87**: `func TestVersion_Fields(t *testing.T)` — table-driven, 3 cases.
+
+Per R2 mitigation M22 (explicit assertions per enumerated case, not just total coverage %), each case in the spawn appendix's enumeration is checked:
+
+**Case: `String()` empty Branch.** L36-40:
+
+```go
+{
+	name: "populated_artifact_id_empty_branch",
+	ref:  core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla-next", Branch: ""},
+	want: "github.com/evanmschultz/hylla-next",
+},
+```
+
+Explicit assertion at L57-59 inside the subtest loop:
+
+```go
+got := tc.ref.String()
+if got != tc.want {
+	t.Fatalf("ArtifactRef{%q, %q}.String() = %q, want %q", tc.ref.ArtifactID, tc.ref.Branch, got, tc.want)
+}
+```
+
+The `want` is the bare `ArtifactID` (no `@` suffix) — exercises the `r.Branch == ""` arm at `artifact_ref.go:55-57`. Covered.
+
+**Case: `String()` populated Branch.** L31-35:
+
+```go
+{
+	name: "populated_artifact_id_and_branch",
+	ref:  core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla-next", Branch: "polyglot-foundation"},
+	want: "github.com/evanmschultz/hylla-next@polyglot-foundation",
+},
+```
+
+`want` exercises the `r.ArtifactID + "@" + r.Branch` arm at `artifact_ref.go:58`. Covered.
+
+**Case: `String()` empty ArtifactID (builder's option (a) raw-concat pick).** Two subtests cover this:
+
+L41-45 — `empty_artifact_id_populated_branch`:
+
+```go
+{
+	name: "empty_artifact_id_populated_branch",
+	ref:  core.ArtifactRef{ArtifactID: "", Branch: "main"},
+	want: "@main",
+},
+```
+
+L46-50 — `zero_value`:
+
+```go
+{
+	name: "zero_value",
+	ref:  core.ArtifactRef{},
+	want: "",
+},
+```
+
+The `empty_artifact_id_populated_branch` case asserts `ArtifactRef{ArtifactID: "", Branch: "main"}.String() == "@main"` (raw concat: `"" + "@" + "main"`); the `zero_value` case asserts `ArtifactRef{}.String() == ""` (Branch == "" arm returns `""`). Both literally match the picks recorded in `BUILDER_WORKLOG.md:119` and the godoc at `artifact_ref.go:48-49`. Covered.
+
+**Case: `OpenVersionEnd == math.MaxInt64`.** L70-75:
+
+```go
+func TestOpenVersionEnd_EqualsMaxInt64(t *testing.T) {
+	t.Parallel()
+	if core.OpenVersionEnd != int64(math.MaxInt64) {
+		t.Fatalf("OpenVersionEnd = %d, want math.MaxInt64 = %d", core.OpenVersionEnd, int64(math.MaxInt64))
+	}
+}
+```
+
+Explicit equality assertion against `int64(math.MaxInt64)`. `math` import present at L8. Covered.
+
+**Case: `Version` zero-value + populated case.** L87-127 — table-driven with three cases:
+
+L96-101 — `zero_value`:
+
+```go
+{
+	name:      "zero_value",
+	v:         core.Version{},
+	wantStart: 0,
+	wantEnd:   0,
+},
+```
+
+L102-107 — `open_row` (populated):
+
+```go
+{
+	name:      "open_row",
+	v:         core.Version{Start: 1, End: core.OpenVersionEnd},
+	wantStart: 1,
+	wantEnd:   int64(math.MaxInt64),
+},
+```
+
+L108-113 — `closed_row` (extra populated case, beyond the spawn's "zero-value + populated" floor):
+
+```go
+{
+	name:      "closed_row",
+	v:         core.Version{Start: 5, End: 10},
+	wantStart: 5,
+	wantEnd:   10,
+},
+```
+
+Per-case explicit assertions at L119-124:
+
+```go
+if tc.v.Start != tc.wantStart {
+	t.Fatalf("Version{%d, %d}.Start = %d, want %d", tc.v.Start, tc.v.End, tc.v.Start, tc.wantStart)
+}
+if tc.v.End != tc.wantEnd {
+	t.Fatalf("Version{%d, %d}.End = %d, want %d", tc.v.Start, tc.v.End, tc.v.End, tc.wantEnd)
+}
+```
+
+Both `Start` and `End` are asserted explicitly for each of the three cases. Zero-value + populated floor exceeded (open_row + closed_row are both populated). Covered.
+
+All five spawn-enumerated cases have ≥1 explicit assertion. No `t.Skip()` / empty / placeholder test bodies anywhere in the file.
+
+**Verdict:** pass.
+
+#### 3.2.A7 — `mage checkPkg internal/core` exit 0 + coverage ≥70% — **pass**
+
+Builder worklog `BUILDER_WORKLOG.md:125` records `mage checkPkg internal/core` exit 0 with `coverage: 100.0% of statements`. Orch's spawn-appendix runtime verification independently confirms `mage check` (which subsumes `internal/core` via `./...`) cached at 100.0% on the same package. 100.0% ≥ 70.0% (PLAN.md 3.2.A7 floor) and ≥ 90% (SPEC §1.2.1 project-wide target).
+
+Mechanism: every statement in `artifact_ref.go` is exercised — both arms of `String()` (Branch == "" and Branch != ""), plus the `OpenVersionEnd` constant evaluation, plus literal-value reads on `Version.Start` / `Version.End`. No dead code.
+
+**Verdict:** pass.
+
+#### 3.2.A8 — drop-end cumulative `mage check` from `next/` exit 0 — **pass**
+
+Orch's spawn-appendix evidence: `mage check` exit 0 with `internal/core` at 100.0% (cached). Builder worklog `BUILDER_WORKLOG.md:126` independently records the same `mage check` exit 0 result post-3.2 with `cmd/hylla` testless-carved-out per SKETCH §9.5 (`packagesWithTests()` returns `{internal/core}` only, so `cmd/hylla` is excluded from the gate) and `internal/core` cached at 100.0%.
+
+**Verdict:** pass.
+
+### Builder pick verification
+
+Each builder pick from `BUILDER_WORKLOG.md` § "Droplet 3.2 — Round 1" cross-checked against committed source:
+
+- **TDD RED-GREEN observed.** Worklog L118 records `mage checkPkg internal/core` RED (`no non-test Go files in /Users/.../next/internal/core`) → implementation authored → GREEN at 100.0%. Verification mechanism is the worklog narrative — the committed source is the GREEN end-state. Plausible and consistent with the file shape. PASS.
+- **Test package = `core_test` (external).** `artifact_ref_test.go:5` reads `package core_test`. Import at L11 is `"github.com/evanmschultz/hylla-next/internal/core"`. Symbol references all qualified as `core.ArtifactRef` / `core.Version` / `core.OpenVersionEnd`. External-test-package shape confirmed. PASS.
+- **Empty-ArtifactID raw concatenation.** `String()` body at `artifact_ref.go:54-59` does `r.ArtifactID + "@" + r.Branch` (no validation, no sentinel). Test cases `empty_artifact_id_populated_branch` (`want: "@main"`) and `zero_value` (`want: ""`) exercise it literally. Godoc at L45-53 records the pick. PASS.
+- **`Version.Open()` / `Version.Contains()` / `Parse()` skipped per YAGNI.** Hand-enumeration of top-level declarations in `artifact_ref.go` (above, 3.2.A1b) shows only `ArtifactRef`, `String()`, `Version`, `OpenVersionEnd`. No `Open`, no `Contains`, no `Parse`. PASS.
+
+All four picks match the committed source byte-for-byte.
+
+### Cross-cuts
+
+#### R3 substrate — "No placeholder test files" — **honored**
+
+`artifact_ref_test.go` contains three actual `TestX` functions, each with real assertion logic:
+
+- `TestArtifactRef_String` (L23) — 4-case table-driven, explicit `t.Fatalf` on mismatch at L58.
+- `TestOpenVersionEnd_EqualsMaxInt64` (L70) — explicit `if core.OpenVersionEnd != int64(math.MaxInt64)` at L72.
+- `TestVersion_Fields` (L87) — 3-case table-driven, explicit `t.Fatalf` on both `Start` and `End` mismatches at L120 and L123.
+
+None is empty, none is a `t.Skip()` placeholder, none is a no-op. The R3 substrate "every `*_test.go` must contain ≥1 real `TestX` function" gate fires correctly: the file has 3 such functions, each with explicit assertions. Build-tag exclusions (`//go:build never`) absent — file compiles in the default build. The R2 magefile zero-rows check (which catches placeholder bypass) would not fire here because real tests run and emit coverage.
+
+#### Non-regression on droplet 3.1 — **clean**
+
+`git show HEAD --stat` (commit `a172a1e95d68f5eb3e5e92811eedeac36083b34a` titled `feat(core): add ArtifactRef Version and OpenVersionEnd`) reports exactly four files touched:
+
+```
+ next/internal/core/artifact_ref.go                 | 102 +++++++++++++++++
+ next/internal/core/artifact_ref_test.go            | 127 +++++++++++++++++++++
+ workflow/drops/DROP_3_REBUILD_SCAFFOLD/BUILDER_WORKLOG.md     |  55 +++++++++
+ workflow/drops/DROP_3_REBUILD_SCAFFOLD/PLAN.md     |   2 +-
+```
+
+`git show HEAD -- next/go.mod next/magefile.go next/cmd/hylla/main.go` returned empty (no output) — none of the three droplet-3.1 source files were modified by the 3.2 commit. 3.1 acceptance bullets 3.1.A1-A6 are non-regressed (the source bytes that produced their R1 + R2 verdicts are byte-identical post-3.2 commit).
+
+### Verdict
+
+**pass.**
+
+All nine acceptance bullets (3.2.A1, A1b, A2, A3, A4, A5, A6, A7, A8) are satisfied by committed source under `next/internal/core/`. Four builder picks (TDD RED-GREEN, external test package, empty-ArtifactID raw-concat, YAGNI-skipped helpers) match the source byte-for-byte. R3 substrate ("no placeholder test files") fires correctly — three real `TestX` functions with explicit assertions per case. Droplet 3.1 non-regression confirmed via `git show HEAD --stat` + `git show HEAD -- <3.1 files>` (empty).
+
+One small precision note (not a finding): the spawn appendix lists the test file as 113 LOC; `wc -l` reports 127 (Read shows 128 with the trailing line). The discrepancy is the LOC-vs-physical-lines convention — non-blank-non-comment lines vs raw `wc -l`. Either count satisfies the substantive 3.2.A6 requirement (file exists, has ≥1 `TestX`, every enumerated case has ≥1 explicit assertion).
+
+The carry-forward 3.1 R1 `next/bin/hylla` `.gitignore` hygiene item (now joined by `next/cover.out` per builder worklog L142) remains open as an orchestrator Phase 6 / Phase 7 hygiene concern. Not a 3.2 acceptance gap.
+
+### Hylla Feedback
+
+N/A — droplet 3.2 source lives in the rebuild tree under `next/`, which is uncommitted to Hylla (the rebuild is a parallel module, not the ingested old tree). All evidence-gathering used direct `Read` on the two source files, `git show HEAD --stat` for the commit's file list, `git show HEAD -- <3.1 paths>` for non-regression, `wc -l` for line counts, and orchestrator-provided `mage check` runtime evidence cited in the spawn appendix. No Hylla queries fired during this proof review.
+
+(Builder's own `BUILDER_WORKLOG.md` § Hylla Feedback for 3.2 R1 records one positive data point — `hylla_search_keyword(query="OpenVersionEnd", ...)` returned the old-tree `OpenVersionEnd` const cleanly — which the orchestrator should aggregate at drop end. That entry lives in the builder worklog and is not duplicated here.)

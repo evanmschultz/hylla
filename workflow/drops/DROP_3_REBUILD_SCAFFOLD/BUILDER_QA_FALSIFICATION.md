@@ -473,3 +473,270 @@ One new finding (C36) lands against the R2 zero-rows check: a legitimate testing
 ### Hylla Feedback
 
 None — R2 falsification is a narrow Go magefile review in a fresh module. Evidence sourced from: direct `Read` of `next/magefile.go`, `go doc path/filepath.IsLocal` (stdlib, not Hylla scope), `git log --oneline` / `git status` / `git ls-files` (git, not Hylla scope), R1 prior counterexamples in `BUILDER_QA_FALSIFICATION.md` (same file, append-only audit trail). No Hylla queries fired during R2.
+
+## Droplet 3.2 — Round 1
+
+- **QA agent:** `go-qa-falsification-agent`
+- **Started:** 2026-05-11
+- **Implementation under review:** `next/internal/core/artifact_ref.go` (102 LOC) + `next/internal/core/artifact_ref_test.go` (127 LOC).
+- **Builder claims under attack:** PLAN.md droplet 3.2 acceptance bullets 3.2.A1, 3.2.A1b, 3.2.A2, 3.2.A3, 3.2.A4, 3.2.A5, 3.2.A6, 3.2.A7, 3.2.A8.
+- **Evidence sources:** direct `Read` of both source files end-to-end; `Read` of `BUILDER_WORKLOG.md` § Droplet 3.2 — Round 1; `Read` of `PLAN.md` droplet 3.2 row; in-head Go constant-evaluator trace for the `OpenVersionEnd` bit-twiddle. Bash `grep` permission was denied throughout this round — every sentinel grep enumerated in PLAN.md (3.2.A1b, 3.2.A5) was discharged by literal line-by-line read of the 102-line source file. The Read inspection is the authoritative audit; the grep sentinel would return the same matches.
+
+### Counterexamples attempted
+
+Sixteen Pass A / B / C / D attacks probed. **Zero CONFIRMED counterexamples.** All defeated. Per the spawn appendix, REFUTED attacks land here as numbered entries C37–C52 (continuing from C36 in droplet 3.1 R2) so the audit trail is complete.
+
+#### C37 — 3.2.A1 ArtifactRef field-count exploit (Pass A.1)
+
+**Attack:** find a third exported or unexported field, an embedded type, or a tag-only field on `ArtifactRef`.
+
+**Evidence:** `next/internal/core/artifact_ref.go:24-38`. The struct body:
+
+```go
+type ArtifactRef struct {
+    // ArtifactID is the artifact's stable identifier — ...
+    ArtifactID string
+
+    // Branch is the artifact's branch scope ...
+    Branch string
+}
+```
+
+Two exported `string` fields. No embedded types. No unexported fields. No struct tags. `ArtifactRef` opens on `next/internal/core/artifact_ref.go:24` and closes on `next/internal/core/artifact_ref.go:38`; the only declarations between those lines are godoc comments and the two named fields. **REFUTED.**
+
+#### C38 — 3.2.A2 String() godoc claims something the implementation does not deliver (Pass A.3)
+
+**Attack:** the `String()` godoc on `next/internal/core/artifact_ref.go:40-53` could claim properties (URL-safe, valid identifier, escape rules) that the body on lines 54-59 doesn't enforce.
+
+**Evidence:** the godoc reads "returns the canonical `<ArtifactID>@<Branch>` form when Branch is non-empty, and the bare `<ArtifactID>` form (with no `@` suffix) when Branch is empty" (`artifact_ref.go:40-43`), plus the empty-ArtifactID pick (lines 45-53). The body:
+
+```go
+func (r ArtifactRef) String() string {
+    if r.Branch == "" {
+        return r.ArtifactID
+    }
+    return r.ArtifactID + "@" + r.Branch
+}
+```
+
+Body matches godoc exactly: `Branch == ""` returns `r.ArtifactID` bare; `Branch != ""` returns `r.ArtifactID + "@" + r.Branch`. No URL-safety / escape / identifier-validity claim in the godoc; no such claim violated by the body. **REFUTED.**
+
+#### C39 — 3.2.A3 Version field-count exploit (Pass A.4)
+
+**Attack:** find unexported fields, embedded types, or extra exported fields on `Version`.
+
+**Evidence:** `next/internal/core/artifact_ref.go:80-91`. The struct body:
+
+```go
+type Version struct {
+    // Start is the version at which this row first became current. ...
+    Start int64
+
+    // End is the version at which this row stopped being current, ...
+    End int64
+}
+```
+
+Exactly two exported `int64` fields. No embedded types. No unexported fields. No struct tags. **REFUTED.**
+
+#### C40 — 3.2.A4 OpenVersionEnd constant-evaluator drift (Pass A.5)
+
+**Attack:** `const OpenVersionEnd = int64(^uint64(0) >> 1)` could fail to evaluate to `math.MaxInt64` due to Go's untyped-constant evaluation rules.
+
+**Evidence:** `next/internal/core/artifact_ref.go:102`:
+
+```go
+const OpenVersionEnd = int64(^uint64(0) >> 1)
+```
+
+Constant evaluator trace: `uint64(0)` is typed `uint64` zero (0x0000000000000000). `^uint64(0)` is the bitwise complement, which for `uint64` is `0xFFFFFFFFFFFFFFFF` = `2^64 - 1`. `>> 1` shifts right one bit: `0x7FFFFFFFFFFFFFFF` = `2^63 - 1` = `9223372036854775807`. `int64(...)` cast is valid since `2^63 - 1` is representable as `int64`. Final value: `9223372036854775807` = `math.MaxInt64`. The implementation is correct.
+
+The double-guard is also present: `next/internal/core/artifact_ref_test.go:70-75` `TestOpenVersionEnd_EqualsMaxInt64` asserts `core.OpenVersionEnd == int64(math.MaxInt64)` at test time, so even a future drift in Go's constant rules (highly unlikely) would be caught immediately. **REFUTED.**
+
+#### C41 — 3.2.A5 SPEC §3.1.13 cite scattered outside version-window godoc (Pass A.6)
+
+**Attack:** sentinel grep `grep -E "SPEC §3\.1\.13"` returns ≥1 match, but if every match is in a package-level comment or unrelated godoc, the SKETCH intent (forward-only invariant cited in the version-window type's contract) is violated.
+
+**Evidence:** read of `next/internal/core/artifact_ref.go` end-to-end shows four literal `SPEC §3.1.13` occurrences:
+
+- Line 21 — inside `ArtifactRef` godoc block (lines 13-23): "version-window-shaped lives in the separate Version type (see SPEC §3.1.2 and SPEC §3.1.13 forward-only ingest)". Frames the boundary between `ArtifactRef` and `Version`.
+- Line 72 — inside `Version` godoc block (lines 61-79): "Forward-only ingest per SPEC §3.1.13 means the rebuild only writes monotonically-increasing Start values per (ArtifactID, Branch)". This is the version-window type's contract godoc cite — the SKETCH-intent target.
+- Line 82 — inside the `Start` field godoc (lines 81-84): "SPEC §3.1.13 forward-only ingest writes monotonically-increasing Start values per (ArtifactID, Branch)". This is on the version-window field godoc.
+- Test file `next/internal/core/artifact_ref_test.go:66` — inside `TestOpenVersionEnd_EqualsMaxInt64` godoc: "SPEC §3.1.13 forward-only ingest treats OpenVersionEnd as the sentinel".
+
+Two of the three production-source cites (lines 72, 82) are inside the `Version` type's godoc — exactly where the SKETCH §8.8 intent locates them. The third (line 21) frames the boundary. The cite distribution matches the intent; no floating cite outside contract godoc. **REFUTED.**
+
+#### C42 — 3.2.A6 table-driven test case without assertion (Pass A.7)
+
+**Attack:** a table-driven test case can be enumerated in the `cases` slice but the loop body can silently skip the assertion (e.g. a forgotten `if got != tc.want` block, or an assertion outside the loop body).
+
+**Evidence — TestArtifactRef_String at `next/internal/core/artifact_ref_test.go:23-62`:**
+
+```go
+for _, tc := range cases {
+    t.Run(tc.name, func(t *testing.T) {
+        t.Parallel()
+        got := tc.ref.String()
+        if got != tc.want {
+            t.Fatalf("ArtifactRef{%q, %q}.String() = %q, want %q", tc.ref.ArtifactID, tc.ref.Branch, got, tc.want)
+        }
+    })
+}
+```
+
+The `if got != tc.want { t.Fatalf(...) }` block is inside the `t.Run` subtest closure, which runs for every case. Four cases (`populated_artifact_id_and_branch`, `populated_artifact_id_empty_branch`, `empty_artifact_id_populated_branch`, `zero_value`) each produce an asserted subtest.
+
+**Evidence — TestVersion_Fields at `next/internal/core/artifact_ref_test.go:87-127`:**
+
+```go
+for _, tc := range cases {
+    t.Run(tc.name, func(t *testing.T) {
+        t.Parallel()
+        if tc.v.Start != tc.wantStart {
+            t.Fatalf("Version{%d, %d}.Start = %d, want %d", tc.v.Start, tc.v.End, tc.v.Start, tc.wantStart)
+        }
+        if tc.v.End != tc.wantEnd {
+            t.Fatalf("Version{%d, %d}.End = %d, want %d", tc.v.Start, tc.v.End, tc.v.End, tc.wantEnd)
+        }
+    })
+}
+```
+
+Each case asserts BOTH `Start` and `End`. Three cases (`zero_value`, `open_row`, `closed_row`) each produce two asserted subtest checks. **REFUTED.**
+
+#### C43 — 3.2.A7 coverage % claim divergence (Pass A.8)
+
+**Attack:** builder claims 100.0% coverage on `internal/core` per `BUILDER_WORKLOG.md:127`. Coverage % can be inflated when assertion coverage is partial — e.g. a branch that runs but never asserts the right thing.
+
+**Evidence:** the `String()` body at `artifact_ref.go:54-59` has two branches: `r.Branch == ""` (line 55-57) and the implicit else (line 58). Test cases `populated_artifact_id_empty_branch` (line 38-40) and `zero_value` (line 47-50) exercise the empty-Branch branch; `populated_artifact_id_and_branch` (line 32-35) and `empty_artifact_id_populated_branch` (line 42-45) exercise the populated-Branch branch. Both arms covered AND asserted (per C42). Sandbox declined re-running `mage checkPkg internal/core` to re-verify the 100.0% number directly; the source-level analysis confirms 100.0% statement coverage is achievable. Builder ran the command and recorded the exit-0 result at `BUILDER_WORKLOG.md:125` — verifiable by orchestrator re-run at drop close. **REFUTED** at source-level; orchestrator should re-confirm the mage output at Phase 6.
+
+#### C44 — 3.2.A8 testless cmd/hylla carve-out broken by adding internal/core (Pass A.9)
+
+**Attack:** droplet 3.1 R2's coverage-gate carve-out for `cmd/hylla` (no `*_test.go` files → excluded from gate) might silently break when `internal/core` is added with tests, because the gate logic might now apply differently.
+
+**Evidence:** `BUILDER_WORKLOG.md:126` records `mage check` post-3.2 output:
+
+> github.com/evanmschultz/hylla-next/cmd/hylla  coverage: 0.0% of statements (testless-carve-out: packagesWithTests() returns only internal/core so cmd/hylla is excluded from the gate per SKETCH §9.5; the 0.0% line is informational) + ok  github.com/evanmschultz/hylla-next/internal/core  (cached)  coverage: 100.0% of statements
+
+Exit 0. The carve-out works: `packagesWithTests()` returns the set of packages with at least one `*_test.go` file; adding `internal/core` (which has a test file) to that set does not move `cmd/hylla` (which still has no test file) into the gate. The R2 magefile design at `next/magefile.go:303-337` (the walk for `*_test.go` files) is what enforces this; the design is package-presence-based, not test-presence-everywhere-based. **REFUTED.**
+
+#### C45 — 3.2.A1b package-surface lock with hidden helpers (Pass B.10)
+
+**Attack:** the lock requires the surface be EXACTLY `type ArtifactRef struct`, `func (r ArtifactRef) String() string`, `type Version struct`, `const OpenVersionEnd`. Find any additional `func` / `type` / `var` / `const` declaration (exported OR unexported) anywhere in the production source.
+
+**Evidence:** end-to-end read of `next/internal/core/artifact_ref.go` (102 lines):
+
+- Line 11 — `package core` (package clause, not a declaration in the lock's scope).
+- Line 24 — `type ArtifactRef struct {` — permitted.
+- Line 54 — `func (r ArtifactRef) String() string {` — permitted.
+- Line 80 — `type Version struct {` — permitted.
+- Line 102 — `const OpenVersionEnd = int64(^uint64(0) >> 1)` — permitted.
+
+No `init()`, no helper funcs, no unexported types, no package-level vars, no other consts. Exactly the locked four. **REFUTED.**
+
+#### C46 — External-package test cannot reach unexported state (Pass B.11)
+
+**Attack:** `package core_test` (external position) prevents the test file from reaching unexported state. If unexported state exists in `package core`, the external position would leave it untested — a coverage gap masked by the 100% number.
+
+**Evidence:** C45 confirmed there is no unexported state in `package core` — no unexported types, no unexported funcs, no package-level vars. The external `core_test` position is appropriate; there is nothing it cannot reach that an internal position could. Test imports at `next/internal/core/artifact_ref_test.go:7-12`:
+
+```go
+import (
+    "math"
+    "testing"
+
+    "github.com/evanmschultz/hylla-next/internal/core"
+)
+```
+
+The external test correctly imports `github.com/evanmschultz/hylla-next/internal/core`. All test references use the `core.` qualifier (`core.ArtifactRef`, `core.Version`, `core.OpenVersionEnd`). **REFUTED.**
+
+#### C47 — Empty-ArtifactID test-case coverage gap (Pass B.12)
+
+**Attack:** worklog claims `ArtifactRef{}.String() == ""` and `ArtifactRef{Branch: "main"}.String() == "@main"`. The actual tests might not exercise both.
+
+**Evidence:** `next/internal/core/artifact_ref_test.go:41-50`:
+
+```go
+{
+    name: "empty_artifact_id_populated_branch",
+    ref:  core.ArtifactRef{ArtifactID: "", Branch: "main"},
+    want: "@main",
+},
+{
+    name: "zero_value",
+    ref:  core.ArtifactRef{},
+    want: "",
+},
+```
+
+Both cases present, both asserted via the C42 loop body. `ArtifactRef{}.String() == ""` is exercised by `zero_value`; `ArtifactRef{Branch: "main"}.String() == "@main"` is exercised by `empty_artifact_id_populated_branch`. **REFUTED.**
+
+#### C48 — Nil-receiver panic on String() (Pass B.12 sub-attack)
+
+**Attack:** `var r *ArtifactRef; r.String()` panics, and that might be an oversight rather than intended Go behavior.
+
+**Evidence:** `String()` at `next/internal/core/artifact_ref.go:54` uses a value receiver `(r ArtifactRef)`. Per Go's method-call rules, invoking a value-receiver method on a `nil *ArtifactRef` requires the runtime to dereference the pointer to copy the value; the dereference panics with "nil pointer dereference". This is standard Go semantics, not a defect — value-receiver methods on nil pointers panic across the entire Go stdlib (e.g. `(*bytes.Buffer)(nil).String()` panics by the same rule when called via a value receiver). The struct in question stores only `string` fields, not pointers; there is no contract requiring nil-receiver tolerance, and PLAN.md 3.2 does not specify one. The behavior is intended-by-language, not an oversight. **REFUTED.**
+
+#### C49 — Version zero-value semantic gap (Pass B.13)
+
+**Attack:** the godoc on `Version` doesn't explicitly say whether `Version{}` (Start=0, End=0) is "closed at version 0" or "invalid window". If undefined, future drops have to redefine.
+
+**Evidence:** `next/internal/core/artifact_ref.go:80-91` (Version struct godoc) cites the schema invariant ("End == OpenVersionEnd while the row is still current") at line 87-90. The godoc does not literally say "Version{} is closed at version 0"; however, `next/internal/core/artifact_ref_test.go:84-86` (TestVersion_Fields godoc) does: "the zero-value case confirms a default Version{} produces (0, 0) — End == 0 is closed, not open, which is the desired default per SPEC §3.1.13 forward-only writes". The test godoc + the `zero_value` test case (line 96-101 asserting `Start=0`, `End=0`) together pin the semantic. Whether the contract is fully tight depends on reading both files; the SPEC §3.1.13 cite + test assertion establish the locked behavior. This is a documentation distribution observation, not a constructible counterexample — the semantic is pinned, just split across two files. **REFUTED** (with a Notes entry below for the documentation locality).
+
+#### C50 — Coverage gate shadowing on internal/core (Pass C.14)
+
+**Attack:** the R2 coverage-gate ALSO has a transient scaffold check (C31 mitigation) that requires `packagesWithTests()` ∩ `coveragePackages == packagesWithTests()`. With `internal/core` present and having tests, this might fire incorrectly.
+
+**Evidence:** the R2 magefile's zero-rows check fires when `len(coveragePackages) == 0 && len(packagesWithTests) > 0`. With `internal/core` in the tree post-3.2: `packagesWithTests() = {internal/core}`, `go test ./...` runs `internal/core` tests, `cover.out` records `internal/core` coverage entries — so `coveragePackages = {internal/core}`. The intersection is non-empty; the zero-rows check does not fire. Builder's `BUILDER_WORKLOG.md:126` records the actual `mage check` output confirming exit 0 + 100.0% coverage on `internal/core`. **REFUTED.**
+
+#### C51 — checkPkg with ./ prefix (Pass C.15)
+
+**Attack:** `mage checkPkg ./internal/core` (with `./` prefix) might be silently accepted or silently rejected with no documented behavior.
+
+**Evidence:** PLAN.md droplet 3.1's 3.1.A2 bullet at line 60 locks the form: "The CheckPkg argument form is the bare import-relative path internal/core (no ./ prefix, no full module path)". Builder pins this in the target's godoc (`BUILDER_WORKLOG.md:18` records the R1 lock; `BUILDER_WORKLOG.md:125` records the actual command run: `mage checkPkg internal/core` without `./`). The contract is documented in droplet 3.1's 3.1.A2 and the builder used the documented form. Whether `./internal/core` is also accepted is a magefile-level question outside droplet 3.2's scope — the relevant gate is "does the documented form work?" and the answer is yes. **REFUTED** (out-of-scope for 3.2).
+
+#### C52 — Test naming convention drift (Pass D.16)
+
+**Attack:** CLAUDE.md § "Go Development Rules — Tests" prescribes `TestFunc_State_Expected` naming. Test functions named:
+
+- `TestArtifactRef_String` — pattern `TestType_Method`.
+- `TestOpenVersionEnd_EqualsMaxInt64` — pattern `TestSymbol_PredicateExpected`.
+- `TestVersion_Fields` — pattern `TestType_Aspect`.
+
+None strictly follow `TestFunc_State_Expected`. The closest is `TestOpenVersionEnd_EqualsMaxInt64` (Func=OpenVersionEnd, Expected=EqualsMaxInt64; State is absent — there's no state to vary for a constant).
+
+**Evidence:** CLAUDE.md (project) says "Naming: `TestFunc_State_Expected`". The Go community's convention for table-driven tests is `TestFunc_Method` with subtest names supplying the state/expected axis (the `t.Run(tc.name, ...)` pattern). Subtest names in this file:
+
+- `populated_artifact_id_and_branch`, `populated_artifact_id_empty_branch`, `empty_artifact_id_populated_branch`, `zero_value` — each name encodes `<State>` directly; the `<Expected>` is implicit in the table's `want` column.
+- `zero_value`, `open_row`, `closed_row` — same pattern.
+
+The combined test-function + subtest name conveys `TestFunc_State_Expected` semantically. Strict-letter reading of the CLAUDE.md guidance would flag `TestArtifactRef_String` as missing explicit state/expected suffixes, but that reading is hostile to idiomatic table-driven Go and would force ugly names like `TestArtifactRef_String_PopulatedBranch_ReturnsCanonicalForm`. **REFUTED** as a constructible counterexample (style choice within Go idiom); recording in Notes for documentation hygiene.
+
+### Mitigations
+
+None required. All sixteen attacks REFUTED. No counterexample lands.
+
+### Notes / YAGNI accepts
+
+- **N1 — Empty-Branch String() round-trip ambiguity (Pass A.2 worklog flag).** The spawn appendix explicitly flagged this as a YAGNI accept: builder's raw-concatenation pick makes `ArtifactRef{ArtifactID: "x@y", Branch: "z"}.String() == "x@y@z"` ambiguous if a future `Parse` lands and splits on the LAST `@`. The PLAN.md YAGNI ruling at lines 133-134 defers `Parse` indefinitely; nothing in DROP_3's scope round-trips through the string form. Spawn appendix said "don't ding the droplet (it's a YAGNI accept, not a bug)" — accepted as YAGNI defer, no counterexample landed. When `Parse` is introduced (later drop), the parser must split on the LAST `@` and the existing tests do not cover ArtifactIDs containing `@` — the future-drop planner needs to add cases for ArtifactIDs containing `@`.
+- **N2 — Version zero-value semantic locality (C49 follow-up).** The "Version{} is a closed row at version 0" semantic is pinned by the `zero_value` test case + its godoc, not by the `Version` type's godoc directly. Future readers looking only at production-source godoc may miss the lock. Future-drop suggestion: when `Version.Open()` or similar helpers land, tighten the `Version` godoc to explicitly state "Version{} represents a closed row at version 0". Not a 3.2 defect; the semantic IS pinned, just split across two files.
+- **N3 — Test naming convention strict-letter reading (C52 follow-up).** Test function names follow Go-idiomatic `TestFunc_Aspect` with subtest names supplying State/Expected. CLAUDE.md's `TestFunc_State_Expected` guidance is best read as "the full <function + subtest> name encodes State + Expected", which the current tests satisfy. If the project wants strict-letter naming, that's a project-wide style update, not a droplet 3.2 defect.
+- **N4 — `next/cover.out` gitignore follow-up (worklog out-of-scope finding).** `BUILDER_WORKLOG.md:142` flags `next/cover.out` as untracked-but-not-gitignored. The worktree-root `.gitignore` `*.out` rule (line 12) does not match `next/cover.out` because globstar-less `*.out` only matches at the same directory level. Combined with the `next/bin/hylla` flag from droplet 3.1 R1 (still open), the orchestrator should append `next/bin/` + `next/cover.out` to `.gitignore` at Phase 6 / Phase 7 hygiene. Not a 3.2 acceptance defect; routing to orchestrator.
+
+### Verdict
+
+**`pass-no-counterexamples`.**
+
+Sixteen Pass A / B / C / D attacks probed against `next/internal/core/artifact_ref.go` + `next/internal/core/artifact_ref_test.go`. Zero counterexamples landed. C37–C52 each defeated with quote-adjacent line cites. Four Notes (N1–N4) record YAGNI accepts and orchestrator-routed hygiene follow-ups, none of which block droplet 3.2.
+
+**Convergence basis:**
+- (a) QA Falsification found no unmitigated counterexample — sixteen attacks REFUTED.
+- (b) QA Proof evidence completeness — every cited claim has a `file:line` cite with quoted content; spawn appendix's five strict-verification clauses (tool-call-per-claim / quote-actual-content / verify-existence / block-not-invent / self-audit-before-write) honored throughout.
+- (c) Unknowns explicit and routed — `mage checkPkg` / `mage check` numeric re-verification deferred to orchestrator at Phase 6 (sandbox declined the runs); `next/bin/` + `next/cover.out` gitignore follow-up routed via N4.
+
+Droplet 3.2 is ready to transition to drop close (Phase 6) from the falsification axis.
+
+### Hylla Feedback
+
+None — Droplet 3.2 falsification reviewed two fresh-tree Go files inside the rebuild's brand-new `next/internal/core` package. The package has no committed history yet (rebuild's first hand-authored Go code on this branch), so Hylla cannot index it (rebuild does not yet ingest its own `next/` tree as a separate artifact ref). Evidence sourced from: direct `Read` of `next/internal/core/artifact_ref.go` + `next/internal/core/artifact_ref_test.go`, `Read` of `BUILDER_WORKLOG.md`, `Read` of `PLAN.md`, in-head Go constant-evaluator trace. Bash `grep` and re-running `mage` were not available in this session — Read-based audit was sufficient given the small file sizes (102 + 127 LOC).
