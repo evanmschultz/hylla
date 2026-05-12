@@ -20,7 +20,7 @@ One droplet. No `blocked_by` within DROP_4 (DROP_3 is closed; `internal/core` pa
 
 ### Droplet 4.1 — `EnrichmentMode` typed enum
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `next/internal/core/enrichment_mode.go`
   - `next/internal/core/enrichment_mode_test.go`
