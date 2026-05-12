@@ -196,3 +196,115 @@ PASS. `ArtifactMetadataItem` is a clean 27-field byte-port of `repoMetadataItem`
 ### Hylla Feedback
 
 - **`hylla_search_keyword` returns the result correctly, but `hylla_node_full` `external_docs` and `dependency_relations_*` blob fields balloon node responses to ~6-10K tokens** even for small structs/functions. Query: `hylla_node_full(node_id=".../normalizeRepoMetadataItem", detail_mode=normal)`. Missed because: `normal` mode still includes the stdlib doc cache and qualified-dep manifests. Worked via: paying the token cost (2 calls × ~8K tokens) because `detail_mode=summary` would drop `content`, which is the field needed for byte-for-byte port verification. Suggestion: introduce `detail_mode=concise` that keeps `content`, `docstring`, `code.depends_on`, `callers`, but drops `external_docs`, `dependency_relations_*`, `summary_context_ids`, `summary_dep_*`. This is the third time across DROP_1.2 reviews that the same friction has surfaced — first in 1.2.1 builder worklog, second in 1.2.1 proof review, now here on 1.2.2. Strong signal for a rebuild-MCP refinement.
+
+## Droplet 1.2.3 — Round 1
+
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-11
+- **HEAD commit:** `a0b6c32 feat(artifact): add list.go (1.2.3) — list executors + decode chain`
+- **Files under review:**
+  - `internal/service/artifact/list.go` (319 LOC including final newline; ~233 source LOC excluding tests/blanks)
+  - `internal/service/artifact/list_test.go` (546 LOC, 24 tests, all 6 AC-named tests present)
+- **Sources byte-ported against:**
+  - `internal/cli/mcp_queries.go:371-406` — `buildRepoListMetadataQuery` + `buildRepoListProjectFallbackQuery`
+  - `internal/cli/mcp_tools.go` — `repoListItem` (struct), `repoListMetadataRow` (struct), `artifactBranchKey` (func), `decodeRepoListMetadata` (func), `decodeRepoListProjectFallback` (func), `queryRepoMetadataRows` (func), `handleRepoList` (lines 521-578 — only the list-execution portion, not the MCP wrapping)
+
+### Premises (what must hold for PASS)
+
+1. `BuildListMetadataQuery` is a literal-string byte-port of `buildRepoListMetadataQuery` (limit parameterization included).
+2. `BuildListProjectFallbackQuery` is a literal-string byte-port of `buildRepoListProjectFallbackQuery`, with the only semantic delta being a call to `scope.LatestVersionFilter()` (public) replacing private `latestVersionFilter()` — and the two are byte-for-byte identical per the scope-package docstring.
+3. `ArtifactListItem` is a 21-field byte-port of `repoListItem` with identical Go types and identical JSON tags.
+4. `repoListMetadataRow` (in `list.go`) is a 20-field package-private byte-port of the source struct of the same name, identical types and JSON tags, declared at package level (not function-local).
+5. `artifactBranchKey` is a literal byte-port of the source `artifactBranchKey` (same NUL-joined trimmed-key formula).
+6. `decodeListMetadata` is a control-flow + literal-string byte-port of `decodeRepoListMetadata`: empty-input → nil; unmarshal error → wrapped `%w`; DQL errors → first-message error; `data.repos` fallback; dedup via `artifactBranchKey`; skip empty refs; Source="artifact.Metadata"; LLM cost summary via `decodeStoredLLMCostSummary` with `%w` wrapping.
+7. `decodeProjectFallback` is a control-flow + literal-string byte-port of `decodeRepoListProjectFallback`: same structure, Source="code.Project", minimal fields.
+8. `queryMetadataRows` is a literal byte-port of `queryRepoMetadataRows`: nil-storage rejection + `storage.Query` + `decodeListMetadata` delegation.
+9. `ExecuteList` reproduces three load-bearing `handleRepoList` semantics: (a) **fallback-replace** (`if len(repos) == 0 { repos = decodeProjectFallback(...) }`, replacing not merging); (b) **3-tuple sort** `(ArtifactRef, Branch, Source)`; (c) **truncate-to-limit**.
+10. All 6 named AC tests exist and the package gate passes at ≥ 90% coverage.
+11. Pure-additive: no `internal/cli/` deltas; no regression of `overview.go` (1.2.1) or `metadata.go` (1.2.2).
+12. `decodeStoredLLMCostSummary` still lives in `overview.go` and remains callable bare-name (same package).
+13. Godoc on all four exports: `BuildListMetadataQuery`, `BuildListProjectFallbackQuery`, `ArtifactListItem`, `ExecuteList`.
+
+### Evidence (per premise)
+
+1. **`BuildListMetadataQuery`** — Source `buildRepoListMetadataQuery` (`mcp_queries.go:371-396`) read directly; built `BuildListMetadataQuery` (`list.go:94-119`) compared line-by-line. Literal-identical query string (same `repos(func: type(artifact.Metadata), first: %d)` header, same 20 predicate lines in the same order: `artifact_ref`, `branch`, `current_snapshot`, `ingest_snapshot`, `llm_cost_summary`, `latest_tag`, `latest_release`, `source_url`, `artifact_subpath`, `target_commit`, `last_processed_commit`, `last_processed_tag`, `last_structural_commit`, `module_version`, `git_describe`, `update_policy`, `enrichment_mode`, `enrichment_status`, `summary_available`, `processed_at`). Test `TestBuildListMetadataQuery_Format` (list_test.go:18) covers the `type(artifact.Metadata)` and `first: 50` substrings; `TestBuildListMetadataQuery_LimitSubstituted` (line 30) covers the parameterization for additional limits. ✓
+
+2. **`BuildListProjectFallbackQuery`** — Source `buildRepoListProjectFallbackQuery` (`mcp_queries.go:399-406`) compared against built `BuildListProjectFallbackQuery` (`list.go:124-131`). Identical template body. The only diff is `scope.LatestVersionFilter()` (public, in `internal/service/scope/filter.go`) replacing private `latestVersionFilter()`. Hylla docstring for `scope.LatestVersionFilter` declares it `byte-for-byte identical to the lowercase latestVersionFilter helper in internal/cli/mcp_queries.go that this function extracts`, so the resulting query strings are bit-identical at runtime. Test `TestBuildListProjectFallbackQuery_Format` (line 56) asserts `type(code.Project)`, `first: 20`, and `@filter(` substrings. ✓
+
+3. **`ArtifactListItem` (21 fields)** — Source `repoListItem` retrieved via `hylla_node_full(node_id=".../repoListItem", visibility_mode=include_private)`, full content rendered. Compared field-by-field against `ArtifactListItem` (`list.go:19-63`). All 21 fields present, identical names, identical Go types (including `*core.LLMCostSummary` for the pointer field), identical JSON tags including the `omitempty` flag pattern (every field except `ArtifactRef` and `Source` carries `omitempty`; matches source). Compile-time field-count trap `TestArtifactListItem_FieldCount` (line 361) constructs a literal with every named field — adding/removing a field breaks the test build, which is a tighter check than a runtime `reflect.NumField` assertion. ✓
+
+4. **`repoListMetadataRow` (20 fields)** — Source struct retrieved via Hylla; compared against `list.go:68-89`. All 20 fields present, identical names, identical types (`string`, `int64`, `bool`), identical JSON tags. Declared at **package level** (line 68 — outside any function), not nested inside a function body. Test `TestDecodeListMetadata_ParsesRows` indirectly exercises every field via JSON unmarshal; `TestDecodeListMetadata_DecodesLLMCostSummary` exercises the `LLMCostSummary string` field specifically. ✓
+
+5. **`artifactBranchKey`** — Source body retrieved via Hylla: `return strings.TrimSpace(artifactRef) + "\x00" + strings.TrimSpace(branch)`. Built body (`list.go:137`) is character-identical. Two callers verified: `decodeListMetadata` at line 178 and `decodeProjectFallback` at line 257. Tests `TestArtifactBranchKey_Separates` (line 75) and `TestArtifactBranchKey_TrimsWhitespace` (line 89) cover dedup + trim behavior. ✓
+
+6. **`decodeListMetadata`** — Source `decodeRepoListMetadata` content pulled via Hylla; compared against `list.go:146-215`. Identical structure: inner `payload` type with `Repos`, `Data.Repos`, `Errors []{Message string}`; empty-input → nil; `json.Unmarshal` error wrapped with `decode artifact metadata list response: %w`; `decoded.Errors[0].Message` first-error surfacing; `data.repos` fallback when top-level `repos` is empty; `make([]ArtifactListItem, 0, len(rows))` + `seen` map dedup; `strings.TrimSpace(repo.ArtifactRef)` empty-skip; `repo.Branch = strings.TrimSpace(repo.Branch)` in-loop trim; `artifactBranchKey` dedup; full 19-field assignment (CurrentSnapshot through ProcessedAt, NOT LLMCostSummary which is handled after) + `Source: "artifact.Metadata"`; `if strings.TrimSpace(repo.LLMCostSummary) != ""` gate; `decodeStoredLLMCostSummary` with `decode llm cost summary for %s: %w` wrap. Identical to source modulo type name (`ArtifactListItem` vs `repoListItem`). Tests cover all 7 control branches (`_EmptyInput`, `_ParsesRows`, `_ParsesNestedDataWrapper`, `_DeduplicatesRows`, `_SkipsEmptyArtifactRef`, `_ErrorOnQueryErrors`, `_DecodesLLMCostSummary` at lines 103, 115, 141, 157, 174, 187, 199). ✓
+
+7. **`decodeProjectFallback`** — Source `decodeRepoListProjectFallback` content pulled via Hylla; compared against `list.go:221-269`. Identical structure: inner `projectRow{ArtifactRef, Branch}` type, `payload{Projects, Data.Projects, Errors}` wrapper, `decode project fallback list response: %w` error wrap, identical dedup using `artifactBranchKey`, identical minimal-field assignment `{ArtifactRef, Branch, Source: "code.Project"}`. Tests cover 5 branches (`_EmptyInput`, `_ParsesRefs`, `_ParsesNestedDataWrapper`, `_DeduplicatesRows`, `_SkipsEmptyArtifactRef`, `_ErrorOnQueryErrors` at lines 220, 232, 255, 271, 288, 301). ✓
+
+8. **`queryMetadataRows`** — Source `queryRepoMetadataRows` content pulled via Hylla: 10-line function — nil-storage check (`fmt.Errorf("storage is nil")`), `storage.Query(ctx, query, nil)`, return-on-error, `decodeRepoListMetadata(raw)`. Built `queryMetadataRows` (`list.go:274-283`) is identical modulo function name. Tests at lines 315, 324, 339 cover nil-storage, storage-error propagation, success path. ✓
+
+9. **`ExecuteList` (3 critical semantics)** — Source: `handleRepoList` body lines 543-570 in `mcp_tools.go` read directly. Built: `list.go:290-318`.
+   - **(a) Fallback-replace.** Source line 548-557:
+     ```
+     if len(repos) == 0 {
+         projectsRaw, fallbackErr := storage.Query(...)
+         if fallbackErr != nil { return toolError(fallbackErr) }
+         repos, err = decodeRepoListProjectFallback(projectsRaw)
+         if err != nil { return toolError(err) }
+         source = "code.Project"
+     }
+     ```
+     Built lines 295-304:
+     ```
+     if len(repos) == 0 {
+         projectsRaw, fallbackErr := storage.Query(ctx, BuildListProjectFallbackQuery(limit), nil)
+         if fallbackErr != nil { return nil, fallbackErr }
+         repos, err = decodeProjectFallback(projectsRaw)
+         if err != nil { return nil, err }
+     }
+     ```
+     Semantically identical — `repos` is **replaced**, never appended. The `source` tracking is the MCP-response wrapping concern that lives one layer above (the future MCP adapter); inside the service layer each item carries its own `Source` field, so the data is faithfully preserved. Test `TestExecuteList_DoesNotMergePrimaryAndFallback` (line 440) explicitly asserts that when metadata is empty the result contains ONLY fallback items, all with `Source="code.Project"`. ✓
+   - **(b) 3-tuple sort.** Source line 559-567 vs built line 305-313 — character-identical except for the type name in the slice literal (`repoListItem` → `ArtifactListItem`). Ternary tiebreaker order: ArtifactRef → Branch → Source. Test `TestExecuteList_SortsByThreeTuple` (line 466) asserts `(github.com/a/a, feat) < (github.com/a/a, main) < (github.com/z/z, main)`. ✓
+   - **(c) Truncate.** Source line 568-570:
+     ```
+     if len(repos) > limit {
+         repos = append([]repoListItem{}, repos[:limit]...)
+     }
+     ```
+     Built line 314-316 byte-identical modulo type name. The `append([]T{}, slice[:n]...)` idiom preserves the source's defensive-copy semantics (does not retain backing storage). Test `TestExecuteList_TruncatesToLimit` (line 499) asserts a 3-item result with `limit=2` yields exactly 2 items. ✓
+
+   Additional `ExecuteList` tests: `TestExecuteList_UsesMetadataPath` (line 394) confirms primary-path Source attribution; `TestExecuteList_FallsBackToProjectWhenMetadataEmpty` (line 414) confirms fallback path activation; `TestExecuteList_NilStorageReturnsError` (line 519) confirms nil-storage rejects via the inner `queryMetadataRows` nil-check; `TestExecuteList_FallbackStorageErrorPropagates` (line 529) confirms fallback-query errors bubble up.
+
+10. **AC test presence + mage gate.** All 6 named AC tests confirmed at the line numbers above. `mage checkPkg ./internal/service/artifact` re-run independently as part of this review: **74 tests passed, 0 failed, 93.1% coverage** (exceeds 90% bar; coverage threshold is 70% hard floor). golangci-lint clean. Output excerpt: `[PKG PASS] github.com/evanmschultz/hylla/internal/service/artifact (1.29s)` / `Minimum total coverage: 70.0%. [SUCCESS] Coverage threshold met / Total coverage is 93.1%.` ✓
+
+11. **Pure-additive.** `git diff --stat HEAD~1 HEAD -- internal/cli/` returned **no output** (empty). `git show --stat HEAD -- internal/service/artifact/` shows only `list.go` and `list_test.go` (with the worklog + sub-drop PLAN.md update outside the package). `git diff --stat HEAD~1 HEAD -- internal/service/artifact/overview.go internal/service/artifact/metadata.go` returned **empty** — neither 1.2.1 nor 1.2.2 was touched. ✓
+
+12. **`decodeStoredLLMCostSummary` same-package access.** Confirmed present at `internal/service/artifact/overview.go:172-185` (read directly). Same package (`package artifact`, line 4). `list.go:205` calls it bare-name `decodeStoredLLMCostSummary(repo.LLMCostSummary)` — legal package-private access, compiles, exercised at runtime by `TestDecodeListMetadata_DecodesLLMCostSummary` and the live `mage checkPkg` gate. ✓
+
+13. **Godoc on exports.** `BuildListMetadataQuery` carries 3-line godoc (list.go:91-93); `BuildListProjectFallbackQuery` carries 3-line godoc (list.go:121-123); `ArtifactListItem` carries 4-line godoc plus per-field comments on every one of the 21 fields (list.go:15-62); `ExecuteList` carries 5-line godoc covering query order, fallback-replace semantics, sort tuple, truncation (list.go:285-289). All comments lead with the symbol name per Go convention. ✓
+
+### Trace / cases summary
+
+- **Happy-path primary metadata query**: `ExecuteList` → `queryMetadataRows` → `storage.Query(BuildListMetadataQuery(limit))` → `decodeListMetadata` → sort → truncate → return. Covered by `TestExecuteList_UsesMetadataPath`, `TestExecuteList_SortsByThreeTuple`, `TestExecuteList_TruncatesToLimit`.
+- **Fallback path**: primary returns empty → `ExecuteList` calls `storage.Query(BuildListProjectFallbackQuery(limit))` → `decodeProjectFallback` → sort → truncate → return (all items now `Source="code.Project"`). Covered by `TestExecuteList_FallsBackToProjectWhenMetadataEmpty`, `TestExecuteList_DoesNotMergePrimaryAndFallback`.
+- **Error paths**: nil storage → `queryMetadataRows` returns `storage is nil`; primary storage error → propagates from `queryMetadataRows`; fallback storage error → propagates from `ExecuteList`; primary JSON unmarshal error → wrapped via `decodeListMetadata`; DQL `errors` payload → wrapped first-message. Covered by `TestQueryMetadataRows_NilStorageReturnsError`, `TestQueryMetadataRows_StorageErrorPropagates`, `TestExecuteList_NilStorageReturnsError`, `TestExecuteList_FallbackStorageErrorPropagates`, `TestDecodeListMetadata_ErrorOnQueryErrors`, `TestDecodeProjectFallback_ErrorOnQueryErrors`.
+- **Edge cases**: empty input bytes → `(nil, nil)`; `{"data":{"repos":[...]}}` wrapper → fallback path activates; empty `artifact_ref` → row skipped; duplicate `(artifact_ref, branch)` → second dedupe'd; LLM cost summary with `summary_calls=1` → non-nil decoded pointer (per IsZero); whitespace-only LLM cost summary → skipped. All covered.
+
+### Conclusion
+
+**PASS.**
+
+Droplet 1.2.3 is a clean byte-port of the 9 named source symbols (2 DQL builders + 2 DTO structs + 3 decode helpers + `artifactBranchKey` + `queryMetadataRows`) plus a faithful `ExecuteList` extraction that preserves all three load-bearing `handleRepoList` semantics (fallback-replace, 3-tuple sort, truncate-to-limit). The only intentional deltas are: (a) public type names (`ArtifactListItem`), (b) public function names (`BuildListMetadataQuery`, `BuildListProjectFallbackQuery`, `ExecuteList`), (c) public dependency `scope.LatestVersionFilter()` replacing private `latestVersionFilter()` (proven identical via scope-package docstring + 1.2.1/1.2.2 prior verification), (d) `ExecuteList` returning `[]ArtifactListItem` instead of an MCP wrapper response — the `graph_ref`/`count`/`source` envelope is the future MCP adapter's responsibility, not the service layer's, and per-row `Source` attribution is preserved on every item.
+
+Coverage 93.1% exceeds the 90% droplet bar; all 74 package tests green; golangci-lint clean; pure-additive invariant holds (no `internal/cli/` deltas, no 1.2.1/1.2.2 regression); same-package `decodeStoredLLMCostSummary` access works; godoc on all 4 exports. AC-anchor tests all present at the line numbers called out in the appendix.
+
+### Unknowns
+
+- None blocking. Two minor observations routed to orchestrator (informational, not blocking):
+  1. The `source` string ("artifact.Metadata" vs "code.Project") that source `handleRepoList` returns in its MCP response envelope is **not** returned from `ExecuteList` directly; callers must derive it either by inspecting the first item's `Source` field or by recording fallback activation. This is correct service-layer design (the envelope belongs to the MCP adapter, not the service), and the per-row `Source` field is faithful, so there is no information loss. If the MCP adapter droplet later needs the response-level `source` string, it can compute it from `len(repos) > 0 && repos[0].Source` or from a small adapter shim. Not a defect of 1.2.3; just a forward-looking note for the wiring drop.
+  2. `TestArtifactListItem_FieldCount` is a compile-error trap (struct-literal with every field) rather than a runtime `reflect.NumField == 21` assertion. This is strictly stronger — adding a field is a compile error (caught earlier than runtime) and removing a field also breaks the literal. The AC bullet says "21-field count assertion" which the compile-trap satisfies. Same pattern as 1.2.2's `ArtifactMetadataItem` field-count test. No action needed.
+
+### Hylla Feedback
+
+- **`hylla_node_full` `external_docs` payload bloat persists into the 1.2.3 review.** Query: `hylla_node_full(artifact_ref="github.com/evanmschultz/hylla@main", node_id=".../decodeRepoListMetadata", detail_mode=normal)`. Missed because: the response includes a ~3KB inlined stdlib doc cache (`encoding/json/Unmarshal`, `fmt/Errorf`, `strings/TrimSpace`) plus `dependency_relations_project` + `dependency_relations_stdlib` JSON blobs that aren't needed for byte-port verification. Worked via: paid the ~9K-token cost on each of 4 node fetches (`repoListItem`, `repoListMetadataRow`, `artifactBranchKey`, `decodeRepoListMetadata`, `decodeRepoListProjectFallback`, `queryRepoMetadataRows`). Suggestion: same as 1.2.1/1.2.2 reviews — introduce `detail_mode=concise` that keeps `content`, `docstring`, `code.depends_on`, `callers` but drops `external_docs`, `dependency_relations_*`, `summary_*` embedding blobs. **This is the fourth time across DROP_1.2 reviews that this exact friction has surfaced** (1.2.1 worklog, 1.2.1 proof, 1.2.2 proof, now 1.2.3 proof). Cumulative token cost across the four reviews is in the 30K+ range for what should be sub-token-budget structural lookups. Strong, recurring signal for a rebuild-MCP refinement; ranking this as the top ergonomic issue surfaced by DROP_1.2 review work.
+- **Stale ingest correctly flagged by Hylla on `decodeStoredLLMCostSummary`.** Query: `hylla_search_keyword(query="decodeStoredLLMCostSummary", fields=["content"], visibility_mode=include_private)`. Returned only the legacy `internal/cli/mcp_tools.go` instance — the `internal/service/artifact/overview.go:172` instance from droplet 1.2.1 is not in the index (ingest is drop-end-only per project policy, and this is mid-drop). This is **not** a Hylla defect, it's the documented drop-end ingest cadence working as designed. Worked via: direct `Read` of `internal/service/artifact/overview.go:1-200`. Recording it here purely so the orchestrator can confirm the drop-end reingest covers all 1.2.x service-package changes when DROP_1.2 closes.
