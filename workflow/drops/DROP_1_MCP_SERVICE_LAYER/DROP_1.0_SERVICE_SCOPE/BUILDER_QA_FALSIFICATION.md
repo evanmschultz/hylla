@@ -519,3 +519,178 @@ Source byte-for-byte equivalence verified against `internal/cli/mcp_queries.go:1
 - **Missed because**: round-1.0.2 lesson (over-fetch from reverse-edges scaling with callsites) recurred — `latestVersionFilter` is called from 5+ DQL-builder helpers in `mcp_queries.go`, plus indirectly via `snapshotVersionFilter` and `rootNodeFilter`, plus integration test files. The reverse-edge payload exceeded the 25k output cap.
 - **Worked via**: direct `Read` of `internal/cli/mcp_queries.go` at the lines surfaced by `hylla_search_keyword`'s envelope. Same fix-pattern as round-1.0.2 A11.
 - **Suggestion**: priority on the `body_only` detail mode (suggested in round-1.0.2). For byte-equivalence QA the dominant query is "show me the source bytes of this symbol's body + signature + docstring + immediate imports, omitting all caller / reverse-edge / package-context blocks." A flag like `detail_mode=body_only` or `include_reverse_edges=false` would resolve both the round-1.0.2 and the round-1.0.3 misses in one knob.
+
+## Droplet 1.0.4 — Round 1
+
+- **QA agent:** go-qa-falsification-agent (claude-opus-4-7[1m])
+- **Started:** 2026-05-11
+- **Verdict:** **pass** (no unmitigated counterexample found across the 8 required attack axes + YAGNI / mage / Hylla discipline)
+
+### Attack scope
+
+- Production: `internal/service/scope/traversal.go` (133 LOC committed at `aeb9218 feat(scope): add traversal.go (1.0.4) — traversal scope filters`).
+- Tests: `internal/service/scope/traversal_test.go` (438 LOC).
+- Source-of-truth: `internal/cli/mcp_tools.go` (`normalizeTraversalScope`, `traversalScope{Artifact,Global,Source}`) and `internal/cli/mcp_queries.go` (`traversalFilter`, `navTraversalFilter`, `inboundPackageTraversalFilter`).
+- Hylla snapshot 3 (commit `497048e3bc7e62fb1ec005ec5fc60ee59e2ebe61`); LATEST commit on `commit_membership` chain is `92a2445`. AC + parent N.2 pure-additive invariant.
+
+### A1 — Semantic drift from source-of-truth — REFUTED
+
+Pulled each source-of-truth body via `hylla_node_full` on snapshot 3 and diffed token-for-token against the new exports. Modulo case (lowercase private → exported PascalCase), every body is identical:
+
+- `normalizeTraversalScope` (source `content` field) vs `NormalizeTraversalScope` (traversal.go:41-52) — identical control flow: `strings.ToLower(strings.TrimSpace(value))`, empty → `fallback`, switch arms `traversalScopeArtifact, traversalScopeSource, traversalScopeGlobal` matching the new `TraversalScopeArtifact, TraversalScopeSource, TraversalScopeGlobal` (same three-case order), default → `fallback`. **No semantic drift.**
+- `traversalFilter` (source `content` field) vs `TraversalFilter` (traversal.go:71-84) — identical switch arms, identical join order `sourceScopeFilter, repoBranchFilter, snapshotVersionFilter`, identical `strings.TrimSpace(filter) == ""` fallback guard, identical `rootNodeFilter` fallback. **No drift.**
+- `inboundPackageTraversalFilter` (source `content` field) vs `InboundPackageTraversalFilter` (traversal.go:124-133) — Source arm uses the unchecked join (no fallback). Global arm returns `snapshotVersionFilter(snapshot)` only. Default arm uses `joinFilterClauses(repoScopeFilter, snapshotVersionFilter)` NOT `rootNodeFilter`. **Divergence-from-traversalFilter pattern preserved verbatim.**
+
+### A2 — NavTraversalFilter vs TraversalFilter byte-identity — REFUTED
+
+Source `navTraversalFilter.content` field (Hylla snapshot 3) is character-identical to `traversalFilter.content` modulo function name. Port at traversal.go:94-107 is character-identical to traversal.go:71-84 modulo function name. The test `TestNavTraversalFilter_Variants_ReturnsExpected` (traversal_test.go:260-295) does NOT rely on source-port reasoning — it does live equality assertion across 9 input tuples (`gotTraversal != gotNav` → `t.Fatalf`). A future refactor that diverges only one body trips this test on round-1. **Equality invariant test-anchored, not just code-review-anchored.**
+
+### A3 — InboundPackageTraversalFilter divergence pin — REFUTED
+
+Per AC, the Source arm of `InboundPackageTraversalFilter` has **no** `RootNodeFilter` fallback when the join is empty, AND the Default arm uses `JoinFilterClauses(RepoScopeFilter, SnapshotVersionFilter)` NOT `RootNodeFilter`. Both invariants are preserved:
+
+- traversal.go:127 — `return JoinFilterClauses(SourceScopeFilter(sourceID), RepoBranchFilter(repoRef), SnapshotVersionFilter(snapshot))` — no fallback guard, no `RootNodeFilter` reference.
+- traversal.go:131 — `return JoinFilterClauses(RepoScopeFilter(repoRef), SnapshotVersionFilter(snapshot))` — spelled out as the documented formula rather than via `RootNodeFilter(repoRef, snapshot)`.
+
+Test `TestInboundPackageTraversalFilter_ArtifactScope_DiffersFromTraversalFilter` (traversal_test.go:422-438) explicitly pins both forms (one for inbound, one for traversal) against their documented formulas with `t.Fatalf` on mismatch. Even though `RootNodeFilter` is defined as exactly `JoinFilterClauses(RepoScopeFilter, SnapshotVersionFilter)` today (filter.go:116-118), the test guards documented intent rather than accidental equality — a future `RootNodeFilter` change with an added clause would break the traversal-side assertion but not the inbound-side, surfacing the contract intent.
+
+### A4 — Pure-additive invariant (N.2 / N.7) — REFUTED
+
+`git diff aeb9218^..aeb9218 --stat -- internal/cli/` returned **empty output**. The full diff stat for commit `aeb9218`:
+
+```
+ internal/service/scope/traversal.go                | 133 +++++++
+ internal/service/scope/traversal_test.go           | 438 +++++++++++++++++++++
+ .../DROP_1.0_SERVICE_SCOPE/BUILDER_WORKLOG.md      |  64 +++
+ .../DROP_1.0_SERVICE_SCOPE/PLAN.md                 |   2 +-
+ 4 files changed, 636 insertions(+), 1 deletion(-)
+```
+
+No file under `internal/cli/{mcp_tools.go, mcp_nav.go, mcp_queries.go, mcp_refs.go}` was modified. Parent N.2 pure-additive invariant + sub-drop N.7 reaffirmation both hold.
+
+### A5 — NormalizeTraversalScope edge cases — REFUTED
+
+All five edge cases from the prompt are exercised by traversal_test.go:52-139:
+
+- Empty input → fallback: `name="empty input returns fallback"` case (lines 61-66).
+- Whitespace-only → fallback: `name="whitespace-only input returns fallback"` (lines 67-72), uses `"   \t\n  "`.
+- Uppercase / mixed-case → lowercased and matched: `"ARTIFACT"` (lines 91-96), `"GlObAl"` (lines 97-102).
+- Invalid input → fallback: `"local"` (lines 110-114), `"everything"` (lines 115-120), `"repository"` (lines 121-126).
+- Fallback itself invalid (preserve source behavior — the source has no fallback validation) — covered indirectly by `"local"` + `fallback=TraversalScopeArtifact` (which IS valid); but more critically, the source `normalizeTraversalScope` body (Hylla snapshot 3 content) does NOT validate the `fallback` parameter, so neither does the port. **Source-fidelity preserved.** If a caller passes garbage as fallback, both source and port return that garbage — equivalent behavior, no port-introduced regression.
+
+Surrounding-whitespace trimming verified by `"  source  "` (lines 103-108). Counterexample construction attempts:
+
+- `"Source\n"` → expected `"source"` after trim+lower. Not asserted directly in the table, but the trim semantics are tested via `"  source  "` + the lowercase semantics via `"ARTIFACT"`; combination is straightforward. **No defect.**
+- `" source "` (non-breaking space) → `strings.TrimSpace` per stdlib docs strips Unicode whitespace including U+00A0. Source behavior preserved (the port and source both call `strings.TrimSpace`). **No defect.**
+
+### A6 — Coverage gap analysis — REFUTED
+
+`mage checkPkg ./internal/service/scope` re-run in this falsification pass produced:
+
+```
+[PKG PASS] github.com/evanmschultz/hylla/internal/service/scope (1.32s)
+Test summary
+  tests: 146  passed: 146  failed: 0  skipped: 0
+Coverage
+  scope | cover
+  total | 97.6%
+```
+
+Builder's coverage claim **verified independently**. The uncovered 2.4% is the `RootNodeFilter` fallback lines inside `TraversalFilter` and `NavTraversalFilter` source-scope arms (traversal.go:75-77 and traversal.go:98-100). Reachability proof of unreachability:
+
+- The fallback fires only when `strings.TrimSpace(filter) == ""` where `filter = JoinFilterClauses(SourceScopeFilter(sourceID), RepoBranchFilter(repoRef), SnapshotVersionFilter(snapshot))`.
+- `SnapshotVersionFilter(snapshot)` (filter.go:103-108) is total: snapshot ≤ 0 → returns `LatestVersionFilter()` which is the literal Sprintf-ed non-empty string `(eq(snapshot_end, ...) OR ...)` (filter.go:91-93); snapshot > 0 → returns the bidirectional interval Sprintf-ed non-empty string (filter.go:107).
+- Therefore `SnapshotVersionFilter` is never the empty string for any int64 input.
+- Therefore `JoinFilterClauses(..., snapshotClause)` always contains a non-empty trimmed clause (the snapshot one) and returns a non-empty string.
+- Therefore the source-scope fallback is unreachable for any valid input — only mocking `JoinFilterClauses` or `SnapshotVersionFilter` could trip it, which would break the byte-for-byte port contract.
+
+**Coverage gap is mathematically unreachable, not a real defect.** Source-fidelity preservation under AC outweighs the synthetic 100% target.
+
+### A7 — Hylla Feedback section quality — REFUTED
+
+Builder's worklog `## Hylla Feedback` (BUILDER_WORKLOG.md:304-308) contains three entries:
+
+1. Confirms the `visibility_mode=include_private` workaround held one-shot for this droplet's queries (positive note framed as "lesson continues to hold").
+2. Tool-permission gripe about denied `Bash gofumpt`/`grep` — **explicitly marked "not a Hylla issue"** and recorded only for orchestrator visibility.
+3. Schema-gotcha repeat: `hylla_search` `field` (singular) vs `hylla_search_keyword` `fields` (plural) split + suggestion to document `id_search_mode=tail_symbol` more prominently or shortcut it. Concrete rebuild-MCP friction suggestion.
+
+Entry 1 is borderline "worked fine trivia" but is framed as confirmation that a prior workaround is now load-bearing (i.e. the lesson is "manual every time" not "fixed"). Entries 2-3 are concrete actionable rebuild-MCP friction suggestions. **Marginal pass** — entry 1 could be tighter, but it does record a recurring workaround the rebuild should eliminate (default `include_private` for `node_type=block` queries). No "everything worked perfectly" filler. Per `feedback_hylla_feedback_rebuild_only.md`, the bar is satisfied.
+
+### A8 — Sub-drop closure readiness — REFUTED
+
+This is the FINAL droplet of sub-drop 1.0. Verified droplet 1.0.4 calls compose correctly against the already-landed droplets 1.0.1-1.0.3 outputs:
+
+- `RepoScopeFilter` referenced in `InboundPackageTraversalFilter` default arm (traversal.go:131) — defined at `internal/service/scope/filter.go:74-79`. ✓
+- `SourceScopeFilter` referenced in Source arms of all three assemblers — defined at `filter.go:52-58`. ✓
+- `RepoBranchFilter` — defined at `filter.go:40-46`. ✓
+- `SnapshotVersionFilter` — defined at `filter.go:103-108`. ✓
+- `JoinFilterClauses` — defined at `filter.go:23-33`. ✓
+- `RootNodeFilter` — defined at `filter.go:116-118`. ✓
+- `core.ArtifactRef` — Parent N.4 walk closes at `core.ArtifactRef` (module boundary); the type exists at `internal/core/types.go`. ✓
+
+All transitively required symbols from 1.0.1-1.0.3 acceptance criteria are satisfied AND consumed by 1.0.4. The 146/146 test pass rate (99 prior + 47 new) further confirms no broken-link orphans. **Sub-drop 1.0 closure-ready** pending the build-QA proof sibling's green.
+
+### A9 — YAGNI pressure — REFUTED
+
+`traversal.go` introduces exactly the symbols AC requires:
+
+- 3 constants (`TraversalScope{Artifact,Global,Source}`) — AC-specified.
+- 1 normalizer (`NormalizeTraversalScope`) — AC-specified.
+- 3 assemblers (`TraversalFilter`, `NavTraversalFilter`, `InboundPackageTraversalFilter`) — AC-specified.
+
+No helper functions beyond AC. No struct wrapper "for testability" (forbidden by parent N.3). No extra exports. No unjustified test-only types. **Production surface matches AC exactly.**
+
+One borderline observation: the three constants are declared as three separate `const` declarations rather than the AC's literal wording "in one `const ()` block" (traversal.go:15, 23, 31). Builder rationale in worklog:268 — "separated into three `const` declarations rather than a single `const ()` group because each constant's documentation comment is several sentences and grouping them obscures the Godoc rendering per package." This is stylistic, has zero runtime impact, and the constants pin to correct values via `TestTraversalScopeConstants_Values_MatchesSource` (traversal_test.go:23-45). **Minor AC-wording deviation, justified, not a counterexample.** Flagging as a finding rather than a defect.
+
+### A10 — Mage discipline — REFUTED
+
+Builder worklog (BUILDER_WORKLOG.md:260-267) records:
+
+- `mage checkPkg ./internal/service/scope` (TDD red phase) — declared.
+- `mage fix` (gofumpt drift cleanup) — declared, valid per CLAUDE.md § Build Verification.
+- `mage checkPkg ./internal/service/scope` (TDD green phase) — declared.
+
+No raw `go test`, `go build`, `go vet`, or `go run` invocations anywhere in the worklog. No `mage install`. No `mage integration`. No `GOPROXY` / `GOSUMDB` bypasses. **Mage discipline clean.**
+
+### A11 — Acceptance criteria literal coverage — REFUTED with one MINOR observation
+
+Walking every AC bullet from PLAN.md:92-104:
+
+- `traversal.go` package `scope`, imports `strings` + `internal/core` ✓ (traversal.go:1, 3-7).
+- Three constants with Godoc, exact literal values "artifact" / "global" / "source" ✓ — but in **three separate** `const` declarations rather than a single `const ()` block as AC says (see A9). Justified stylistic deviation.
+- `NormalizeTraversalScope` semantics identical to source ✓ (A1).
+- `TraversalFilter` Source / Global / Default arms identical to source ✓ (A1, A2).
+- `NavTraversalFilter` byte-identical to `TraversalFilter` ✓ (A2).
+- `InboundPackageTraversalFilter` source-arm-no-fallback + default-arm-uses-explicit-join ✓ (A3).
+- Co-located `traversal_test.go` table-driven covering each AC scenario ✓.
+- `mage checkPkg internal/service/scope` passes, all prior tests still green ✓ (independently re-run, 146/146).
+- Coverage ≥ 70% / target ≥ 90% ✓ (97.6%).
+
+All AC bullets satisfied modulo the stylistic `const ()`-vs-three-`const` deviation already noted.
+
+## Counterexamples
+
+None. All 11 attack axes either refuted or downgraded to minor findings.
+
+## Findings (non-blocking)
+
+- **F1 — AC literal-wording deviation on `const ()` block.** AC says "Exports the three traversal-scope constants in one `const ()` block"; implementation uses three separate `const` declarations. Builder rationale (rich per-constant Godoc rendering) is reasonable and the constants' values + Godoc completeness are preserved + tested. No runtime impact. **Recommendation:** accept as-is OR if reviewer prefers literal AC compliance, condense to one block — but the current form arguably renders better in `go doc`.
+
+## Independent verification
+
+- `mage checkPkg ./internal/service/scope` independently re-run in this falsification pass: **146/146 passed, 0 failed, 0 skipped, 97.6% coverage**. Builder's "146/146" and "97.6%" claims verified character-for-character.
+- `git diff aeb9218^..aeb9218 --stat -- internal/cli/` returned empty. Pure-additive invariant verified.
+- `hylla_node_full` against snapshot 3 fetched source `content` fields for `normalizeTraversalScope`, `traversalFilter`, `navTraversalFilter`, `inboundPackageTraversalFilter`, plus the three `traversalScope*` constants. Each diffed character-for-character against the new exports (modulo private→public case). Identical.
+- All dependency symbols (`JoinFilterClauses`, `RepoBranchFilter`, `SourceScopeFilter`, `RepoScopeFilter`, `SnapshotVersionFilter`, `RootNodeFilter`, `RepoRefValue`, `LatestVersionFilter`, `OpenVersionEnd`) confirmed to exist in `internal/service/scope/filter.go` from droplet 1.0.3 with matching signatures.
+
+## Hylla Feedback
+
+- **Query**: `hylla_search_keyword` with `query="normalizeTraversalScope"`, `fields=["content"]`, `limit=5`. Default `visibility_mode=public_only` returned **zero results** for a symbol that exists in the index (`internal/cli/normalizeTraversalScope`).
+- **Missed because**: The default `visibility_mode=public_only` hides every private (lowercase-leading) Go symbol — but Hylla's index treats `visibility=private` and `visibility=public` as the discriminator, NOT presence/absence in the graph. For a falsification pass that NEEDS to look at private originals to byte-compare against an extraction port, the default makes the tool effectively useless until the flag is flipped. This is the recurring round-1.0.1 → round-1.0.3 issue surfacing for the fourth time. **Pattern: every QA pass against a private→public extraction port must remember to flip `visibility_mode`, with no in-tool hint when results come back empty.**
+- **Worked via**: re-issued each `hylla_search_keyword` / `hylla_node_full` call with `visibility_mode=include_private`. All four target symbols (`normalizeTraversalScope`, `traversalFilter`, `navTraversalFilter`, `inboundPackageTraversalFilter`) plus the three `traversalScope*` constants returned full content + edges in one shot per call.
+- **Suggestion**: when a search returns zero results AND the query has no `visibility_mode` override, the response envelope should include a hint like `"hint": "0 public results; 4 private results suppressed by default visibility_mode=public_only; pass visibility_mode=include_private to include"`. Even better: change the default to `include_private` when `node_type=block` AND `id_search_mode=tail_symbol` are both set (the falsification-port-byte-compare use case), since at that point the caller is clearly drilling into specific implementation symbols, not browsing public API surface.
+
+- **Query**: `hylla_node_full` returns a substantial envelope (callers, deps_project, callers_pkg, contains, etc.) for every node. For byte-equivalence QA the only fields needed are `content`, `docstring`, `file_path`, `commit_membership`, and `visibility`. The current response shape forces the caller to wade through ~5kb of metadata to find the 12-line `content` field.
+- **Missed because**: not actually a miss — the data is there — but the response shape is ergonomically suboptimal for byte-port QA, which is structurally the most common QA-pass query.
+- **Worked via**: scrolled to the `content` field manually.
+- **Suggestion**: this is round-1.0.3 falsification's repeat suggestion — a `detail_mode=body_only` or `fields=["content","docstring","file_path","visibility"]` filter on `hylla_node_full` would shrink the response 20×. Sub-drop 1.0 has now surfaced this in three consecutive falsification rounds (1.0.2, 1.0.3, 1.0.4) — high-confidence rebuild requirement.

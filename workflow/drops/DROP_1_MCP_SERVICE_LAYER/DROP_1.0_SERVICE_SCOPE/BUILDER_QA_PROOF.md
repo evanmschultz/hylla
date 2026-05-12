@@ -350,3 +350,102 @@ PASS. Droplet 1.0.3 (`filter.go` + `filter_test.go`) meets every acceptance crit
 
 Droplet 1.0.3 may stand as `done`. Droplet 1.0.4 (`traversal.go`) unblocked per `_BLOCKERS.toml`.
 
+## Droplet 1.0.4 — Round 1
+
+- **Reviewer:** go-qa-proof-agent (claude-opus-4-7[1m])
+- **Reviewed commit:** `aeb9218` (`feat(scope): add traversal.go (1.0.4) — traversal scope filters`)
+- **Builder verdict reviewed:** complete (round 1; production + tests landed; per-package gate green; AC met; state=done)
+- **Verdict:** **PASS**
+
+### Premises
+
+P1. Production code in `internal/service/scope/traversal.go` is a byte-for-byte semantic port of the lowercase source-of-truth originals in `internal/cli/mcp_tools.go` (constants + `normalizeTraversalScope`) and `internal/cli/mcp_queries.go` (`traversalFilter`, `navTraversalFilter`, `inboundPackageTraversalFilter`). Only the visibility prefix (lowercase → PascalCase) and Godoc additions differ.
+
+P2. The co-located `traversal_test.go` covers every AC matrix bullet with table-driven cases, including the documented byte-identity between `TraversalFilter` and `NavTraversalFilter` and the documented divergence between `InboundPackageTraversalFilter` and `TraversalFilter` at the artifact-scope arm.
+
+P3. The pure-additive N.2 / N.7 invariant held — commit `aeb9218` made zero changes to any file under `internal/cli/`.
+
+P4. The mandated verification target `mage checkPkg ./internal/service/scope` passes end-to-end (Setup → Format → Vet → Lint → Tests → Coverage), with no raw `go` toolchain bypasses and no `mage install` / `mage integration` invocations.
+
+P5. Coverage clears both thresholds: 97.6% total package line coverage ≥ 90% sub-drop target ≥ 70% repo floor.
+
+P6. Every export carries Godoc per CLAUDE.md § Structure + Style.
+
+### Evidence
+
+E1 (P1 — byte comparison). Source-of-truth read directly from `internal/cli/mcp_tools.go:1595-1613` (constants + `normalizeTraversalScope`) and `internal/cli/mcp_queries.go:318-368` (three filter assemblers). Port read from `internal/service/scope/traversal.go:9-133`. Side-by-side findings:
+
+- Constants `traversalScopeArtifact = "artifact"`, `traversalScopeGlobal = "global"`, `traversalScopeSource = "source"` (cli/mcp_tools.go:1596-1598) → `TraversalScopeArtifact`, `TraversalScopeGlobal`, `TraversalScopeSource` (traversal.go:15, 23, 31). Literal string values identical.
+- `normalizeTraversalScope` (cli/mcp_tools.go:1602-1613): `value = strings.ToLower(strings.TrimSpace(value))` → empty returns fallback → switch on `traversalScopeArtifact, traversalScopeSource, traversalScopeGlobal` → default returns fallback. Port `NormalizeTraversalScope` (traversal.go:41-52) is identical modulo the Pascal-case constants in the case arm.
+- `traversalFilter` (cli/mcp_queries.go:319-332): switch on `normalizeTraversalScope(scope, traversalScopeArtifact)` → source arm: `filter := joinFilterClauses(sourceScopeFilter(sourceID), repoBranchFilter(repoRef), snapshotVersionFilter(snapshot))` then `if strings.TrimSpace(filter) == "" { return rootNodeFilter(repoRef, snapshot) }` else return filter → global arm: `return snapshotVersionFilter(snapshot)` → default arm: `return rootNodeFilter(repoRef, snapshot)`. Port `TraversalFilter` (traversal.go:71-84) is identical with Pascal-case rename.
+- `navTraversalFilter` (cli/mcp_queries.go:355-368): byte-identical body to `traversalFilter`. Port `NavTraversalFilter` (traversal.go:94-107) is byte-identical to `TraversalFilter` per the same source pattern. The Godoc on `NavTraversalFilter` explicitly documents the intentional duplication for future-divergence hygiene.
+- `inboundPackageTraversalFilter` (cli/mcp_queries.go:335-344): source arm returns `joinFilterClauses(sourceScopeFilter(sourceID), repoBranchFilter(repoRef), snapshotVersionFilter(snapshot))` (NO `rootNodeFilter` fallback) → global arm returns `snapshotVersionFilter(snapshot)` → default arm returns `joinFilterClauses(repoScopeFilter(repoRef), snapshotVersionFilter(snapshot))`. Port `InboundPackageTraversalFilter` (traversal.go:124-133) is identical with Pascal-case rename.
+
+E2 (P2 — test coverage of AC matrix). Read `traversal_test.go:1-438` directly. Five top-level tests:
+
+- `TestTraversalScopeConstants_Values_MatchesSource` (lines 23-45): 3 cases pinning each constant to its literal string `"artifact"` / `"global"` / `"source"`.
+- `TestNormalizeTraversalScope_Variants_ReturnsExpected` (lines 52-139): 11 cases covering empty input, whitespace-only input, exact lowercase match for each of the three constants, uppercase-canonicalized input, mixed-case input, surrounding whitespace, and three distinct invalid-fallback variants.
+- `TestTraversalFilter_Variants_ReturnsExpected` (lines 149-254): 9 cases covering artifact (bare + branched ref × zero + positive snapshot), empty-scope default, unknown-scope fallback, global with positive + zero snapshots, source with populated `sourceID` × bare + branched ref, and the source-scope-with-zero-everything case that documents the unreachable-fallback semantics.
+- `TestNavTraversalFilter_Variants_ReturnsExpected` (lines 260-295): 9 cases asserting `NavTraversalFilter == TraversalFilter` for every covered combination. If either function ever diverges, this test trips.
+- `TestInboundPackageTraversalFilter_Variants_ReturnsExpected` (lines 307-411): 9 cases mirroring the `TraversalFilter` matrix but asserting the inbound formula (no `RootNodeFilter` fallback in source arm; `JoinFilterClauses(RepoScopeFilter, SnapshotVersionFilter)` in artifact arm).
+- `TestInboundPackageTraversalFilter_ArtifactScope_DiffersFromTraversalFilter` (lines 422-438): dedicated pin test documenting the formula difference vs `TraversalFilter` at the artifact-scope arm, guarding against a future `RootNodeFilter` change silently affecting inbound lookups.
+
+E3 (P3 — N.2 / N.7 pure-additive invariant). `git show --stat aeb9218 -- internal/cli/` returned empty (no output, exit 0). `git show --name-only aeb9218` lists exactly four files: `internal/service/scope/traversal.go`, `internal/service/scope/traversal_test.go`, `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.0_SERVICE_SCOPE/BUILDER_WORKLOG.md`, `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.0_SERVICE_SCOPE/PLAN.md`. Zero files under `internal/cli/` touched.
+
+E4 (P4 — mage verification ran live this turn). `mage checkPkg ./internal/service/scope` executed end-to-end:
+
+- Setup: fixture repos `hylla-fixture-go` + `hylla-fixture-go-2` cloned + dependencies prefetched, layout verified.
+- Format: gofumpt clean.
+- Vet: `go vet` clean on `./internal/service/scope` (the no-`./` variant `mage checkPkg internal/service/scope` errors at the Vet stage with "package internal/service/scope is not in std" — that is a pre-existing mage-target path-resolution quirk on the `internal/...` prefix, NOT a 1.0.4 regression; the documented invocation form `./internal/service/scope` works correctly).
+- Lint: golangci-lint clean on `./internal/service/scope`.
+- Tests: `[PKG PASS] github.com/evanmschultz/hylla/internal/service/scope (1.49s)` with summary `tests: 146 / passed: 146 / failed: 0 / skipped: 0`.
+- Coverage: `total | 97.6%`, `[SUCCESS] Coverage threshold met (Total coverage is 97.6%)`.
+
+E5 (P4 — no forbidden invocations). `BUILDER_WORKLOG.md:258-260` records only `mage checkPkg ./internal/service/scope` (red + green phases) plus one `mage fix` (test-file-only gofumpt drift; worklog line 260 documents that `git status` confirmed no `internal/cli/*.go` modifications). No raw `go test`, `go build`, `go vet`, `mage install`, or `mage integration` invocations.
+
+E6 (P5 — coverage). mage output line `Total coverage is 97.6%` ≥ 90% AC target ≥ 70% CLAUDE.md hard floor. The 2.4% gap is identified in the worklog (line 277) as the unreachable `RootNodeFilter` fallback in the source-scope arms of `TraversalFilter` / `NavTraversalFilter`; that branch cannot be reached without mocking `JoinFilterClauses` to return empty for non-empty inputs, which would break the byte-for-byte port contract — preserved-for-fidelity is the correct call.
+
+E7 (P6 — Godoc). Read `traversal.go:9-31` (three constants, each with multi-sentence Godoc citing the source line and the "do not rename without coordinated schema migration" hygiene), `traversal.go:33-40` (`NormalizeTraversalScope`), `traversal.go:53-70` (`TraversalFilter` with unreachable-fallback rationale), `traversal.go:86-93` (`NavTraversalFilter` with future-divergence rationale), `traversal.go:109-123` (`InboundPackageTraversalFilter` with `RootNodeFilter` vs explicit-join rationale). Every export carries Godoc; rationale is captured (not just signature restatement).
+
+### Trace or cases
+
+Cumulative test count math: 25 (1.0.1 `field.go`) + 29 (1.0.2 `parse.go`) + 45 (1.0.3 `filter.go`) + 47 (1.0.4 `traversal.go`) = 146. mage output `tests: 146` matches.
+
+Behavioral trace through the four new symbols across the three scopes:
+
+- `NormalizeTraversalScope("ARTIFACT", "global")` → `"artifact"` (lowercased, matched canonical) ✓
+- `NormalizeTraversalScope("  ", "source")` → `"source"` (whitespace → empty → fallback) ✓
+- `NormalizeTraversalScope("local", "artifact")` → `"artifact"` (unknown → fallback) ✓
+- `TraversalFilter("artifact", ref, "", 7)` → `RootNodeFilter(ref, 7)` (default arm) ✓
+- `TraversalFilter("global", ref, "ignored", 7)` → `SnapshotVersionFilter(7)` (global ignores ref+source) ✓
+- `TraversalFilter("source", ref, "src-1", 7)` → `JoinFilterClauses(SourceScopeFilter("src-1"), RepoBranchFilter(ref), SnapshotVersionFilter(7))` (source arm, snapshot clause non-empty so fallback unreached) ✓
+- `NavTraversalFilter(any, any, any, any)` ≡ `TraversalFilter(any, any, any, any)` (byte-identical bodies + 9-case equality test) ✓
+- `InboundPackageTraversalFilter("artifact", ref, "", 7)` → `JoinFilterClauses(RepoScopeFilter(ref), SnapshotVersionFilter(7))` — differs from `TraversalFilter`'s `RootNodeFilter(ref, 7)` only by spelling-out vs delegation; both happen to be string-equal today, but the inbound formula is preserved-as-written for future-`RootNodeFilter`-change isolation ✓
+
+### Conclusion
+
+PASS. Droplet 1.0.4 (`traversal.go` + `traversal_test.go`) meets every acceptance criterion:
+
+- Production code is a faithful byte-for-byte port of the seven source-of-truth declarations in `internal/cli/mcp_tools.go:1595-1613` and `internal/cli/mcp_queries.go:318-368`. Side-by-side comparison confirms identical control flow with only Pascal-case rename + Godoc additions.
+- The test surface adds 47 new cases covering the full AC matrix: three constant-pinning cases, eleven `NormalizeTraversalScope` variants, three nine-case assembler matrices (one of which directly asserts `Nav == Traversal` for 9 inputs), and a dedicated artifact-scope-formula-divergence pin between `InboundPackageTraversalFilter` and `TraversalFilter`. Cumulative package tests: 146 / 146 pass.
+- N.2 / N.7 pure-additive invariant held: commit `aeb9218` touched zero files under `internal/cli/`, verified via `git show --stat aeb9218 -- internal/cli/` empty.
+- `mage checkPkg ./internal/service/scope` green end-to-end this turn (Setup → Format → Vet → Lint → Tests → Coverage all clear). No raw `go` toolchain invocations; no forbidden `mage install` / `mage integration`. The TDD red→green sequence is documented in `BUILDER_WORKLOG.md:258-267`.
+- Coverage 97.6% comfortably clears both the 90% sub-drop target and the 70% repo floor. The 2.4% gap is the documented-as-unreachable `RootNodeFilter` fallback in `TraversalFilter` / `NavTraversalFilter` source-scope arms, preserved for byte-for-byte fidelity with source — the correct call.
+- Godoc complete on all seven exports with rationale (constant-rename hygiene, unreachable-fallback explanation, byte-identity-with-future-divergence rationale, formula-spelling-out rationale).
+
+Droplet 1.0.4 may stand as `done`. **This is the final droplet of Cut A (1.0.1 → 1.0.2 → 1.0.3 → 1.0.4 all complete).** After the build-QA falsification twin closes, sub-drop 1.0 closes; Phase 7 closeout follows under orchestrator control.
+
+### Findings
+
+None. All six premises (P1-P6) clean.
+
+### Hylla Feedback
+
+- **Hylla miss — `hylla_node_full(detail_mode=raw)` payload bloat continues.** Tried to fetch `internal/cli/normalizeTraversalScope`, `internal/cli/traversalFilter`, `internal/cli/navTraversalFilter`, `internal/cli/inboundPackageTraversalFilter` with `detail_mode=raw` for byte-for-byte port verification. All four calls returned payloads exceeding the tool's max-token output (125,898 / 131,040 / 130,095 / 128,556 characters respectively for ~10-15 LOC function bodies), forcing write-to-tempfile fallback per call.
+  - **Query:** `hylla_node_full(artifact_ref="github.com/evanmschultz/hylla@main", node_id="github.com/evanmschultz/hylla/internal/cli/<symbol>", detail_mode="raw")`.
+  - **Missed because:** `detail_mode=raw` inlines every reverse-edge row + every neighbor's full content + summary embedding payloads for a small leaf func. The function body itself is ≤ 15 LOC; the response is ~130KB. This is the same root cause flagged in 1.0.2 (BUILDER_WORKLOG.md:161-165): raw mode does not paginate or trim the reverse-edge expansion against per-node body size, so a function in a cross-referenced package inflates by orders of magnitude.
+  - **Worked via:** direct `Read` of `internal/cli/mcp_tools.go:1550-1700` (one `Read` call, ~150 LOC range) and `internal/cli/mcp_queries.go:300-370` (one `Read` call, ~70 LOC range). Total cost: 2 `Read` hops to recover what 4 `hylla_node_full` calls should have returned. The 1.0.2 worklog's prior suggestion still applies.
+  - **Suggestion:** (1) cap `detail_mode=raw` payload size with an explicit `Truncated: true` boundary and a follow-up `next_offset` cursor for large nodes, OR (2) split `detail_mode` into `raw_node` (just this node's content + signature, no reverse edges) vs `raw_full` (current behavior) so the common QA query "show me this function's body for byte-comparison" doesn't pay for the entire neighborhood expansion. This is the same suggestion droplet 1.0.2 made; surfacing again because it bit the proof review on every source-of-truth fetch.
+- **Hylla success — `hylla_search_keyword(visibility_mode=include_private)` worked perfectly for symbol discovery.** Both first queries (`"normalizeTraversalScope traversalScopeArtifact traversalScopeGlobal traversalScopeSource"` and `"traversalFilter navTraversalFilter inboundPackageTraversalFilter"`) returned the expected nodes with correct file paths and visibility metadata on first try once `visibility_mode=include_private` was set. The default `visibility_mode=public_only` returned zero results — same finding as 1.0.1 worklog line 50-54. The workaround is well-established now; the underlying ergonomic issue (private symbols are the common builder/QA query, public-only default surprises) remains worth fixing per 1.0.1's suggestion.
+- **Tool-permission gripe (out of Hylla's scope; recording for orchestrator):** `Bash grep -n …`, `Bash awk …` against files under `internal/cli/` were denied; only `Read` worked. Same pattern as droplet 1.0.2 (worklog line 166) and 1.0.3 (worklog line 244). Not a Hylla issue — flagging here so the orchestrator can decide whether to escalate to the dev's permission settings or whether `Read`-only is the intended access pattern for review agents.
+
