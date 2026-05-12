@@ -45,7 +45,7 @@ Single droplet. DROP_5.1 is a markdown-only SPEC-amendment sub-drop; the entire 
 
 ### Droplet 5.1.1 — SPEC.md amendments (polyglot tree-sitter foundation)
 
-- **State:** `todo`
+- **State:** `done`
 - **Paths:** `SPEC.md` (worktree root)
 - **Packages:** — (markdown only; no Go packages)
 - **Blocked by:** —

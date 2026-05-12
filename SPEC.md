@@ -24,13 +24,21 @@ Hylla is a **flexible primitives provider for graph-driven development across mu
 - **§1.1.8 `0.x.y` forever semver.** The rebuild stays pre-1.0 indefinitely per `hylla-architecture.md §6.3`. Versioning never crosses the 1.0 boundary. *Falsifiable: a release tag at or above `1.0.0`.*
 - **§1.1.9 Apache 2.0 forever, source-available never.** Hylla's license is Apache 2.0 in perpetuity per `hylla-architecture.md` (license-tier permanence axis surfaced by droplet 2.2 / `RESEARCH_VISION_DISTILLATION.md` axis (i)). The rebuild does not change license; source-available / proprietary variants are never on the table. *Falsifiable: a `LICENSE` file change to anything other than Apache 2.0.*
 - **§1.1.10 Clean-slate rebuild from contracts.** The rebuild is NOT an incremental refactor of current-tree code. It is a CLEAN-SLATE build on a new branch — wipe what is there, start anew (per dev direction 2026-05-09). What carries forward is **the GOOD CONCEPTS as CONTRACTS** (§3.1). What does NOT carry forward is the COUPLED IMPLEMENTATIONS — the `internal/cli/mcp_*.go` mixed presentation+transport+business code, the Go-DTO-coupled LSP/Parser ports, the static hard-coded MCP tool sequence, the stringly-typed handler errors (§3.2). Reference reads of current-tree code happen during research / design (this drop already did them); the rebuild branch builds new code from this SPEC's contracts, drop-by-drop. *Falsifiable: a rebuild-drop commit that copies more than fixture content from current-tree code.*
+- **§1.1.11 LSP-required-from-day-one for graph creation.** LSP-required-from-day-one is the invariant: tree-sitter alone cannot resolve cross-file references; cross-package dep edges and import-target resolution depend on LSP-equivalent semantic info. Tree-sitter gives structural extraction within a file (names of functions, types, etc.) but cannot resolve cross-file calls, cross-package dependencies, TypeScript path aliases, Go vendoring, or Python namespace packages. These ARE the dep-graph edges — without LSP-equivalent resolution the dep graph is wrong. Grammar-walk-fallback exists for languages where no LSP is available, with reduced precision on cross-file resolution; it is not the day-one default for Tier-A or Tier-B languages (see §6.8). *Falsifiable: a rebuild language-adapter drop that ships without LSP integration for languages where an LSP is available.*
+- **§1.1.12 Hylla DISTRIBUTION bundles LSPs; Hylla GO BINARY stays single-static.** Per the Hylla Go binary tenet (hylla-project.md:122): the Go binary must remain a single static binary with no CGO runtime dependencies. The Hylla DISTRIBUTION package carries LSP binaries as sibling files in the install package — distributed via brew/apt/pacman/scoop/Windows installer — not embedded in the Go binary executable. Hylla manages LSP lifecycle (spawn-on-demand per language, `hylla update lsp:*`, version-compatibility checking, sandbox-per-LSP isolation). See §6.8 for the 3-tier LSP shipping strategy. *Falsifiable: a CGO dependency introduced in the Hylla Go binary, OR an LSP binary embedded directly in the Go binary executable.*
+- **§1.1.13 Hylla does NOT use SQLite under any condition. SQLite explicitly NOT used.** No SQLite for config storage, no SQLite for graph data, no SQLite for on-disk caches, no SQLite for test fixtures, no SQLite for any other purpose. Storage is DGraph; ephemeral state is in-memory or filesystem-as-files. The config cascade (future §3.1.X) uses TOML as canonical source with DGraph-mirror; SQLite is not in the stack at any layer. This is a general invariant — it is not config-specific. *Falsifiable: any SQLite import (`CGO mattn/go-sqlite3` OR pure-Go `modernc.org/sqlite` OR pure-Go `ncruces/go-sqlite3`), `//go:embed` of a SQLite binary, OR a transitive SQLite dependency via `go.sum` anywhere in Hylla source.*
 
 ### 1.2 Soft invariants (target metrics)
 
 - **§1.2.1 Coverage**: 70% per-package floor; 90% target for service packages.
 - **§1.2.2 Service-package size cap**: per-domain split with a soft LOC ceiling (no single service package over ~2k LOC).
 - **§1.2.3 Cycle-free `internal/` import graph**: verifiable via `go vet` + a cycle test target.
-- **§1.2.4 Token-cost-per-useful-result**: rebuild MCP must measurably beat raw Grep on the library-name-lookup axis where Hylla currently loses (see `tillsyn/main/HYLLA_REFINEMENTS.md:30` — quantitative net-cost finding from droplet 2.3).
+- **§1.2.4 Token-cost-per-useful-result + summary-policy rules**: rebuild MCP must measurably beat raw Grep on the library-name-lookup axis where Hylla currently loses (see `tillsyn/main/HYLLA_REFINEMENTS.md:30` — quantitative net-cost finding from droplet 2.3). Three composable rules govern which nodes receive their own dedicated LLM summary call. These rules apply ON TOP OF EnrichmentMode (§3.1.5) — EnrichmentMode is artifact-level coarse (which enrichments run at all); the rules below are finer-grain per-kind (which nodes get their OWN summary call vs coverage-via-parent). **Context — content-duplication invariant matters here**: a tier-1 parent's `content` field includes the full text of its children; when the parent gets an LLM summary call, the child's text IS already covered by the parent's summary. The summary-policy rules decide whether children ALSO get their own dedicated call.
+  - **§1.2.4.1 Token-count floor** — nodes below the default 50-token content floor skip the LLM summary call. Configurable per consumer via `summary_policy.token_floor` (default 50; range 0-200). Tier-1 nodes below the floor receive a structural placeholder (kind + signature + brief auto-text), no LLM call.
+  - **§1.2.4.2 Skip-for-in-code-prose by default** — `DocstringBlock`, `CommentBlock`, `LicenseHeader`, `GoDoc-file-node`, `Pydoc`, `Rustdoc`, `Javadoc` blocks skip their own dedicated LLM summary call by default. Their text is already covered by the parent tier-1 node's summary (per content-duplication invariant) — a separate summary on the child would be a redundant second LLM call on the same text. Default skip; consumer can opt in to per-child-node summaries via `summary_policy.in_code_prose ∈ {skip (default), generate, generate_if_token_count > N}`. Concept-tag extraction and embedding still run on child nodes regardless of this rule.
+  - **§1.2.4.3 Per-kind override** — consumer config can override defaults per kind via `summary_policy.per_kind` (e.g. enable summary on `Theorem` for academic-paper consumers; disable on `Paragraph` for terse-content consumers). Composable with the above two rules.
+  - **§1.2.4.4 Tier-2 always skip-summary** — tier-2 analysis-substrate nodes (`Allocation`, `ResourceAcquisition`, `ResourceRelease`, `EarlyReturn`, `Panic`/`Throw`, `Defer`/`Finally`, `FunctionCall`-selective, `Spawn`, etc.) always skip their own dedicated LLM summary call regardless of token count. Their value is structural, not semantic. Concept-tag inheritance from parent tier-1 node applies. This rule is independent of §1.2.4.2 (different scope: tier-2 structural, not in-code prose).
+  - **Scope fence**: §1.2.4 declares the rules. The per-spawn tuple sub-axis keypaths that surface these knobs (`summary_policy.token_floor`, `summary_policy.in_code_prose`, `summary_policy.per_kind`) are defined in the future §3.1.3 expansion (tuple sub-axes). Config storage for these values is defined in a future §3.1.X config-cascade section.
 
 ### 1.3 Mission-level cross-domain ambition
 
@@ -544,18 +552,89 @@ Each supported language ships as one adapter under `internal/lang/<grammar>` reg
 
 Adapters register at init via `lang.Register(grammar, adapter)`. Adding a language = writing one adapter file + registering. No core code change.
 
-### 6.2 Language-neutral structural-node taxonomy
+**LSP-required-from-day-one for graph-creation correctness** (per §1.1.11): tree-sitter alone gives structural extraction within a file but cannot resolve cross-file references, cross-package dep edges, or import-target resolution (TypeScript path aliases, Go vendoring, Python namespace packages). The `RefResolver` component MUST integrate with an LSP (via `LSPPort`) for languages in the Tier-A and Tier-B shipping sets (§6.8) — LSP-equivalent resolution is required for a correct dep graph. Grammar-walk-fallback is the alternative for languages without any available LSP (Tier-C), with the acknowledged limitation of reduced-precision cross-file resolution.
 
-The rebuild's structural nodes are language-neutral:
+**Tier-2 emission contract**: adapters MAY emit tier-2 analysis-substrate nodes (§6.2) in addition to tier-1 structural nodes. Tier-2 nodes carry `summary_required=false` (per §1.2.4.4 — tier-2 always skip-summary). Tier-2 nodes inherit concept-tags from their parent tier-1 node. Tier-2 emission is opt-in per adapter — a Go adapter that ships day one may emit `Allocation` / `ResourceAcquisition` / `ResourceRelease` / `EarlyReturn` / `Defer` / `Spawn` as tier-2 nodes from day one; adapters that do not yet emit tier-2 are valid (they emit tier-1 only).
 
-- **`Function`** — a callable unit. Sub-fields: `name`, `signature` (language-specific shape, opaque to core), `decl_range`, `body_range`, `doc_block`, `references` (filled by `RefResolver`).
-- **`Type`** — a type / class / interface / trait / enum. Sub-fields: `name`, `kind` (`struct` / `interface` / `class` / `enum` / `trait`), `decl_range`, `members`, `doc_block`.
-- **`Method`** — function attached to a type. Sub-fields: `name`, `receiver_type`, `signature`, `decl_range`, `body_range`, `doc_block`.
-- **`Import`** — an external dependency reference. Sub-fields: `path`, `alias`, `decl_range`.
-- **`Reference`** — a use site of a `Function` / `Type` / `Method` / `Import`. Sub-fields: `target_id`, `range`.
-- **`Block`** — a doc-block / comment-block / annotation. Sub-fields: `kind`, `text`, `range`.
+### §6.2 3-tier hierarchical kind catalog
 
-Each language adapter maps tree-sitter `Node`s to this taxonomy. Languages without classes (e.g. C, Go) use `Type.kind=struct` for structs / records; languages with traits (Rust) use `Type.kind=trait`.
+The rebuild's structural-node taxonomy is **3-tier hierarchical**, replacing the prior 6-kind monolithic list. The catalog is **OPEN per language-adapter drop** — each adapter emits its language's relevant subset; cross-language family relationships enable kind-broadening and kind-narrowing in queries.
+
+#### Tier 1 — Structural (always persisted, always LLM-summarized)
+
+Symbol-level nodes that are the addressable units a human or agent acts on. Each tier-1 node receives full enrichment: LLM summary, embedding, concept-tag extraction, docs↔code edges.
+
+**Code-side, Tier 1** (per design notes Part I.3.1):
+
+| Family | Kinds |
+|---|---|
+| Module-level | `Module`, `Package`, `Namespace` |
+| Imports | `Import`, `Use`, `Include`, `Require`, `From` |
+| Functions | `Function`, `Method`, `StaticMethod`, `ClassMethod`, `Constructor`, `Destructor`, `Lambda`, `Closure`, `AnonymousFunction`, `Getter`, `Setter` |
+| Types | `Class`, `AbstractClass`, `Interface`, `Trait`, `Protocol`, `Struct`, `Enum`, `Union`, `TypeAlias`, `NewType`, `Record`, `TypeClass`, `Functor`, `Mixin`, `Generic`/`TypeParameter` |
+| Values | `Variable`, `Constant`, `Field`, `Property`, `InstanceVariable`, `ClassVariable` |
+| ADT | `Variant`, `Constructor` (ADT case), `Pattern` |
+| Meta | `Macro`, `Template`, `Annotation`, `Decorator`, `Attribute` |
+| Tests | `TestFunction`, `TestCase`, `Benchmark`, `Fixture`, `Setup`, `Teardown` |
+| Code-doc cross | `DocstringBlock`, `CommentBlock`, `LicenseHeader` |
+
+**Document-side, Tier 1** (per design notes Part II):
+
+| Family | Kinds |
+|---|---|
+| Structural | `Document`, `Section`, `Heading`, `Paragraph` (content-heavy) |
+| Academic (paper-specific) | `Theorem`, `Lemma`, `Proof`, `Definition`, `Corollary`, `Example`, `Remark`, `BibEntry` |
+| Code-doc cross (project docs) | `README`-Section, `CHANGELOG`-Entry, `API-Doc`-Function, `Tutorial`-Step, `RFC`-Section |
+
+#### Tier 2 — Analysis-substrate (persisted, NOT LLM-summarized)
+
+Sub-symbol nodes enabling graph-traversal heuristics (memory-leak detection, concurrency-bug detection, resource-flow analysis). Persisted with structural parent-child relationships. No dedicated LLM summary call (concept-tag inheritance from parent tier-1 node per §1.2.4.4).
+
+**Code-side, Tier 2 — MVP set** (per design notes Part I.3.2):
+
+| Family | Kinds |
+|---|---|
+| Memory/resource | `Allocation`, `ResourceAcquisition`, `ResourceRelease` |
+| Control-flow significant | `EarlyReturn`, `Panic`/`Throw`, `Defer`/`Finally` |
+| Calls (selective) | `FunctionCall` (only for registered-interesting targets) |
+| Async | `Spawn` (goroutine / tokio-task / JS-promise / thread.start) |
+
+**Document-side, Tier 2** (per design notes Part I.3.3):
+
+| Family | Kinds |
+|---|---|
+| Specialized | `Citation`, `Equation`, `Figure`, `Table`, `CodeBlock` (inside markdown) |
+
+#### Tier 3 — Opaque (NOT persisted as separate nodes)
+
+Loop counters, single-line expressions without resource semantics, syntactic noise. Lives inside the parent's `body_range` text; searchable via the parent symbol's content but not its own node identity.
+
+**Document-side, Tier 3**: `InlineCode`, `Hyperlink`, `EmDash`, `Image-Inline`.
+
+#### Content-duplication invariant
+
+Every tier-1 parent's `content` field INCLUDES the full text of its tier-2 and tier-3 children. A `Function`'s `content` = its entire `{ … }` body INCLUDING embedded docstrings, comments, loop bodies, allocation sites, resource acquisitions, function calls — every child node's text appears in the parent's content. Tier-2 child nodes (and tier-1 doc-children like `DocstringBlock`) carry their OWN `content` field with their own text — a substring of the parent's content. Same text, two places: parent has it as part of its full body; child has it as its standalone unit. Intentional redundancy for queryability. The loop-in-function analogy generalizes universally: a `for { ... }` loop's text appears in both the parent `Function`'s content AND the `LoopStatement` tier-2 child's content (when emitted). Same rule applies to docstrings, comments, allocations, match arms, async blocks, doc-side citations, equations, code-blocks.
+
+#### Kind-hierarchy resolution
+
+Kinds form an is-a hierarchy. Kind queries (`kinds_allow=[Function]`) resolve to include all is-a-Function kinds. Three MVP is-a relationships (per design notes Part I.3.4):
+
+- `Method is-a Function` — all Method sub-kinds (`StaticMethod`, `ClassMethod`, etc.) resolve under a `kinds_allow=[Function]` filter.
+- `MatchArm is-a Pattern` — pattern-match arms are sub-kinds of the ADT `Pattern` family.
+- `Trait is-a Abstraction` — `Interface`, `Trait`, `Protocol` sub-kinds form a cross-language `Abstraction` family; a `kinds_allow=[Abstraction]` query returns all three.
+
+Cross-language query example: `kinds_allow=[Pattern]` returns Rust `MatchArm` nodes, Haskell `Pattern` nodes, Swift `CasePattern` nodes. `kinds_allow=[Abstraction]` returns Rust `Trait`, Go `Interface`, Java `Interface`, Swift `Protocol`.
+
+#### Kind registry — declared contract, implementation in later drop
+
+The is-a hierarchy lives in a Hylla-internal kind registry. Contract declared here; Go implementation lands at the first kind-emitting adapter drop (DROP_13 per §10.10).
+
+- Registry package: `internal/core/kindregistry/`
+- Adapter `init()` registers its emitted kinds + family memberships at registration time.
+- Catalog is OPEN per adapter — adapters add kinds; family memberships are DECLARED in code, preventing cross-language drift.
+- Registry queryable via `kindregistry.IsA(Method, Function) → true`.
+
+Each language adapter maps tree-sitter `Node`s to this catalog. Languages without classes (e.g. C, Go) use `Struct` for structs / records; languages with traits (Rust, Swift) use `Trait` / `Protocol`.
 
 ### 6.3 Enrichment hooks language-agnostic
 
@@ -565,19 +644,41 @@ The current-tree enrichment loop (`internal/ingest/enrichment/Service`) carries 
 
 `hylla.search` results carry a `language` field on each hit. Cross-language searches (e.g. "find all functions named `HandleRequest`") return matches from every ingested language adapter. Per-language filters (`--language=go`) narrow at the consumer's option.
 
-### 6.5 Initial language set (rebuild MVP)
+### 6.5 Language set — 12 MVP languages + 8 post-MVP languages
 
-The rebuild ships day-one polyglot adapters for: Go (carry forward from current tree), Python, TypeScript / JavaScript, Rust. Each adapter ships with: grammar registration + structural mapper + enrichment hooks + ref resolver (LSP-backed where available; grammar-walk fallback otherwise). Additional languages (Swift, Java, C++, Ruby, etc.) ship via the same adapter pattern in subsequent rebuild drops.
+The rebuild targets **12 MVP languages** (per design notes Part III.1): Go, TypeScript, JavaScript, Python, Rust, Java, C, C++, C#, Swift, Kotlin, Ruby. Each MVP adapter ships with: grammar registration + structural mapper + enrichment hooks + ref resolver (LSP-backed per §1.1.11; grammar-walk fallback for Tier-C only per §6.8).
 
-### 6.6 Markdown ingestion + the ta-inspiration source
+**8 post-MVP languages** ship via the same adapter pattern in subsequent rebuild drops: PHP, Scala, Elixir, Bash, Lua, Dart, Zig, Haskell.
 
-Markdown ingestion is load-bearing for research-paper artifacts (see §4.11 docs↔code edges) and for docstring-bearing source files. The rebuild ships a markdown adapter under `internal/lang/markdown/`.
+**Always-supported regardless of language tier** (ride the doc-adapter framework, not the language-adapter framework): Markdown, HTML, JSON, YAML, TOML, SQL, plain text.
 
-`ta` is referenced as a **design-pattern inspiration source** for this adapter, NOT an integration target. Per `RESEARCH_TA_MARKDOWN.md` (verified deep-read with 31 tool calls): ta's markdown backend uses a hand-rolled byte-walking ATX scanner, NOT tree-sitter. The Hylla rebuild EVALUATES ta's choices and adopts what fits — see §6.7.
+MVP language set rationale: covers ~95% of production code volume across the open-source ecosystem. JVM coverage via Java + Kotlin (Scala post-MVP). .NET via C#. Apple via Swift. Systems via C / C++ / Rust. Scripting via Python / Ruby. Web via TypeScript / JavaScript.
 
-Hylla does NOT import ta, does NOT depend on ta, does NOT call ta. ta stays separate. The relationship is one-way design study.
+### 6.6 Doc-format adapters + ta-inspiration discipline
 
-Combined with PDF-to-markdown preprocessing (out of SPEC scope; §11.13 deferred), Hylla can ingest research papers as first-class artifacts.
+Doc-format adapters handle non-code-language documents. The adapter contract is the same as code-language adapters (§6.1); the parser backend may differ (tree-sitter grammar, hand-rolled scanner, or dedicated Go parser per §6.7).
+
+#### Doc-format table
+
+| Tier | Formats |
+|---|---|
+| MVP | Markdown, HTML, RST (reStructuredText), plain text |
+| Post-MVP | AsciiDoc, Org-mode, LaTeX, Jupyter Notebooks |
+| Deferred | PDF (per §11.13 — preprocessed via external tool to Markdown first) |
+
+All always-supported formats from §6.5 (JSON, YAML, TOML, SQL) ride the doc-adapter framework as structural-only (no LLM summary per token-count floor §1.2.4.1; concept-extraction and embedding still run).
+
+#### Research-spike gate before doc-adapter implementation
+
+A dedicated research-spike drop is required BEFORE any doc-adapter ships. The spike: evaluates `tree-sitter-markdown` quality, `tree-sitter-html`, `tree-sitter-rst`, `tree-sitter-latex`, `langchain-go` document loaders, `goldmark` Go markdown parser, and ta's hand-rolled byte-walker pattern as inspiration. Output: per-format implementation recommendation table. No doc-adapter ships without the spike's recommendation in place.
+
+#### Never-use-ta-directly discipline
+
+**NEVER USE ta DIRECTLY.** ta is a one-way design study. Hylla NEVER imports ta, NEVER depends on ta, NEVER calls ta code. Patterns from ta are RE-IMPLEMENTED in Hylla when adopted (see §6.7 for the specific patterns worth evaluating). The discipline is absolute — no import path pointing at any ta module or package may appear anywhere in Hylla source.
+
+Mechanical enforcement of this sentinel (import-grep against `ta/` paths) is deferred to the first language-adapter drop where Go imports actually land — the current sub-drop (5.1) has no Go code, so the sentinel has nothing to check. The discipline LOCK is recorded here; sentinel enforcement arrives with the first import-bearing rebuild drop.
+
+Markdown ingestion is load-bearing for research-paper artifacts (see §4.11 docs↔code edges) and for docstring-bearing source files. The rebuild ships a markdown adapter under `internal/lang/markdown/`. Combined with PDF-to-markdown preprocessing (out of SPEC scope; §11.13 deferred), Hylla can ingest research papers as first-class artifacts.
 
 ### 6.7 Patterns from ta worth evaluating (inspiration, not integration)
 
@@ -591,6 +692,72 @@ Per `RESEARCH_TA_MARKDOWN.md` (verified):
 - **§6.7.6 Sharply-separated read vs mutation tool surface.** ta's 9 tools split clean: `get` / `list_sections` / `search` / `schema` (read) vs `create` / `update` / `delete` / `move` / `init` (mutation). The rebuild keeps the same separation — read tools never have mutation side effects; mutation tools never advertise as read.
 
 Each pattern is an INPUT to the design conversation per rebuild drop. Some may be adopted, some rejected. ta does not constrain the rebuild — it informs it.
+
+### §6.8 LSP shipping strategy — 3-tier (Hylla-distribution-bundled by default)
+
+The Hylla DISTRIBUTION package bundles LSPs as sibling files in the install package (brew/apt/pacman/scoop/Windows installer). The Hylla GO BINARY stays single + static (per §1.1.12). Hylla manages LSP lifecycle: spawn-on-demand per language, `hylla update lsp:*`, version-compatibility checking, sandbox-per-LSP isolation.
+
+**Tier A — Hylla-distribution-bundled by default** (ships in the standard install; user runs `brew install hylla` and gets these):
+
+| LSP | Language | Notes |
+|---|---|---|
+| gopls | Go | Pure Go; small (~30MB) |
+| sourcekit-lsp | Swift | macOS: Xcode-bundled; Linux/Windows: Hylla bundle |
+| typescript-language-server | TypeScript / JavaScript | Node-bundled inside Hylla install package |
+| html-language-server | HTML | Same Node bundle |
+| css-language-server | CSS | Same Node bundle |
+| ruff (LSP mode) | Python | Rust binary; small |
+| rust-analyzer | Rust | ~80MB per arch; bundled subject to per-arch distribution-size budget |
+| clangd | C / C++ | ~100MB per arch; bundled subject to per-arch distribution-size budget |
+
+The specific Tier-A vs Tier-B partition for size-borderline LSPs (rust-analyzer, clangd) is finalized at the LSP-shipping rebuild drop — that drop commits the specific bundle manifest. The 3-tier strategy is LOCKED here; membership for size-borderline entries is deferred.
+
+**Tier B — Hylla-fetcher-installed on-demand** (`hylla install lsp:<name>`):
+
+| LSP | Language | Why on-demand |
+|---|---|---|
+| jdtls | Java | JDK bundle (~500MB) |
+| omnisharp / dotnet-lsp | C# | .NET runtime (~150MB+) |
+| kotlin-language-server | Kotlin | JVM |
+| solargraph | Ruby | Ruby runtime |
+| intelephense | PHP | PHP runtime |
+
+**Tier C — system-LSP-if-present, grammar-walk fallback**: niche / outdated LSPs Hylla does not manage. Hylla uses whatever is on `$PATH`; falls back to grammar-walk (lower-precision cross-file resolution, per §1.1.11) when absent. Tree-sitter still provides structural extraction in all Tier-C cases.
+
+### §6.9 Hierarchical-ID generation — ta-inspired (NOT ta-using)
+
+Node IDs for document-tier nodes (Sections, Paragraphs, and their sub-kinds) use a hierarchical-ID scheme that is ta-inspired (NOT ta-using): the ID is generated entirely within Hylla with no import of or dependency on ta.
+
+**Format**: `<artifact_ref>/<file-path>/<section-slug-chain>/<paragraph-index>`
+
+Example: `github.com/me/foo@main/README.md/installation/quick-start/0`
+
+**Slug derivation**: deterministic from heading title. `## Quick Start` → `quick-start` (lowercase, spaces → hyphens, non-alphanumeric stripped, leading/trailing hyphens removed).
+
+**Stability across renames — stable-slug-on-first-encounter**: at first ingest, cache the slug derived from the heading title. On subsequent ingest, prefer the cached slug regardless of any rename; emit a `kind=section-rename` alias edge when the title-derived slug changes (new title → new slug, but old slug remains the canonical ID and continues to resolve via the alias edge). This prevents node-ID churn when authors rename headings.
+
+**Same-title disambiguation (intra-file)**: when multiple sections share the same title within the same parent container in the same file, append a positional index suffix to occurrences after the first. First match → `overview`; second → `overview-2`; third → `overview-3`. Cross-file same-title is already disambiguated by the `<file-path>` component in the ID; only intra-file conflicts need this rule.
+
+**Format-agnostic**: HTML / RST / AsciiDoc / plain text all use the same pattern (different parser backend, same tier model + ID scheme per §6.1 adapter contract).
+
+Cross-reference: the never-use-ta-directly discipline (§6.6) applies here — the hierarchical-ID algorithm is re-implemented in Hylla, not borrowed from ta source.
+
+### §6.10 Token-count-aware splitting cascade
+
+Large paragraph-tier nodes may exceed consumer-configured token budgets. The splitting cascade handles oversized nodes without polluting the kind catalog.
+
+**Default**: 500 tokens per `Paragraph` node maximum. Configurable per consumer (future §3.1.X config cascade).
+
+**Splitting cascade**:
+1. If paragraph content exceeds N tokens → attempt split at sentence boundary (`. ` / `? ` / `! ` followed by whitespace).
+2. If resulting fragments still exceed N tokens → attempt split at clause boundary (`, ` / `; `).
+3. If still too large after clause-boundary split → **KEEP THE PARAGRAPH INTACT**: do NOT introduce a new kind. Instead, set `metadata.split_exhausted=true` + `metadata.split_token_count=<N>` on the existing `Paragraph` node. The over-budget case is queryable for consumer review without catalog noise.
+
+**Split siblings**: when a split succeeds, the resulting fragments are sibling nodes under the parent `Section`, indexed (`paragraph-0`, `paragraph-0-split-1`, `paragraph-0-split-2`, etc.).
+
+**Tokenizer**: rebuild-drop decision (likely `tiktoken-go` or equivalent; named-but-not-locked in this SPEC). The token-count logic is pluggable per the adapter contract.
+
+**Rationale**: word-boundary splits would destroy semantic units (mid-word breaks, broken qualified identifiers, truncated code spans). The cascade stops at clause-boundary and emits a queryable flag when even clause-boundary splitting is insufficient. Consumers can discover oversized nodes via `metadata.split_exhausted=true` and apply their own post-processing.
 
 ---
 
