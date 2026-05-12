@@ -1,6 +1,6 @@
 # DROP_1.2 — service/artifact typed artifact extraction
 
-**State:** planning
+**State:** building
 **Blocked by:** — (parent's 1.0 + 1.0b precursors closed 2026-05-11; both Phase 1a precursors complete)
 **Paths (expected):** `internal/service/artifact/**` (new dir only)
 **Packages (expected):** `internal/service/artifact` (new)
