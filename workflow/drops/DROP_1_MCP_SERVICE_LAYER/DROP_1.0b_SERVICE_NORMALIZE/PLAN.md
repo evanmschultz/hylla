@@ -66,7 +66,7 @@ See parent DROP_1 `PLAN.md` Sub-drop 1.0b row (lines 81-101) for full per-symbol
 
 ### Droplet 1.0b.3 — DedupeStringList, NormalizedGraphRefs
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `internal/service/normalize/graph_refs.go` (new — DedupeStringList, NormalizedGraphRefs)
   - `internal/service/normalize/graph_refs_test.go` (new — tests; existing `TestDedupeStringList` and `TestNormalizedGraphRefs` in `internal/cli/tui_adapter_test.go` are the reference test shapes)

@@ -77,3 +77,43 @@ Pure-additive check: `git diff --stat HEAD -- internal/cli/` → empty (no cli/ 
 ### Hylla Feedback
 
 None — task touched only files in `internal/service/normalize`. All source-of-truth lookups used direct `Read` calls on known file paths (per evidence order: non-Go files + files changed since last ingest go directly to Read). No Hylla queries were needed or attempted for this droplet.
+
+## Droplet 1.0b.3 — Round 1
+
+- **Builder agent:** go-builder-agent (claude-sonnet-4-6)
+- **Started:** 2026-05-11
+- **Verdict:** complete
+
+### Files touched
+
+- `internal/service/normalize/graph_refs.go` — new, 40 lines (`DedupeStringList` + `NormalizedGraphRefs` with Godoc)
+- `internal/service/normalize/graph_refs_test.go` — new, 125 lines (table-driven `TestDedupeStringList_Variants_ReturnsExpected` 6 cases + `TestNormalizedGraphRefs_Variants_ReturnsExpected` 6 cases; both use `t.Parallel()` at outer and inner levels)
+- `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.0b_SERVICE_NORMALIZE/PLAN.md` — droplet 1.0b.3 state `todo` → `in_progress` → `done`
+- `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.0b_SERVICE_NORMALIZE/BUILDER_WORKLOG.md` — this round appended
+
+### Mage targets run
+
+- `mage fix` — gofumpt auto-format applied to test file before mage checkPkg
+- `mage checkPkg ./internal/service/normalize` — **pass** (all stages green; cumulative across package, now including 1.0b.1 + 1.0b.2 + 1.0b.3 artifacts)
+  - Format: gofumpt passed
+  - Vet: passed
+  - Lint: passed
+  - Tests: 55 tests, 55 passed, 0 failed (14 new from this droplet + 41 from 1.0b.1+1.0b.2)
+  - Coverage: **98.3%** (≥ 90% sub-drop target, ≥ 70% project hard floor)
+
+Pure-additive check: `git diff --stat HEAD -- internal/cli/` → empty (no cli/ files touched).
+
+### Design notes
+
+- **TDD red-green confirmed:** Test file written first; `mage checkPkg` confirmed compile failure (`undefined: normalize.DedupeStringList`) before implementation. All 55 tests passed after implementation.
+- **Byte-for-byte port confirmed:** Both functions are exact semantic ports of `dedupeStringList` (lines 3724-3740) and `normalizedGraphRefs` (lines 3711-3722) in `internal/cli/tui_adapter.go`. Only change is symbol visibility (private → exported) and `dedupeStringList` call updated to `DedupeStringList` (same package, no qualifier needed).
+- **Intra-group dep:** `NormalizedGraphRefs` calls `DedupeStringList` directly (no package qualifier — same package). `DedupeStringList` was implemented first as the leaf callee; `NormalizedGraphRefs` implemented second as the caller.
+- **`DedupeStringList` return on empty/nil input:** Returns `[]string{}` (non-nil empty slice from `make([]string, 0, 0)`). Tests use `len(got) == 0` comparison for these cases, not nil-equality, matching the actual return value.
+- **`NormalizedGraphRefs` nil return:** Source returns literal `nil` (not `[]string{}`). Tests for "empty list with empty default" and "whitespace-only default" cases assert `got != nil` after result check — `nil` is the exact return value.
+- **gofumpt auto-format:** Initial test file had a multi-space field alignment in the struct literal (`name  string` / `input []string` / `want  []string`). `mage fix` removed the extra spaces to single-space alignment. Production file passed gofumpt on first write.
+- **No `internal/cli` imports:** `graph_refs.go` imports only `strings`. Confirmed by successful vet pass.
+
+### Hylla Feedback
+
+- **Hylla hit (test shape via `hylla_node_full`):** Both reference test functions (`TestDedupeStringList` and `TestNormalizedGraphRefs`) were located via `hylla_search_keyword` with `test_mode=include_tests`, then their full body was retrieved via `hylla_node_full`. The `content` field returned the exact test body verbatim. This was a successful Hylla-first lookup — no fallback to Read needed for the reference tests.
+- **Miss (test_mode default hides test functions):** First `hylla_search_keyword` call without `test_mode=include_tests` returned zero results for `TestDedupeStringList`. Adding `test_mode=include_tests` immediately found both functions. The default `hide_tests` mode silently omits test functions with no indication in the response that relevant results were filtered. Suggestion (rebuild-MCP friction): when a keyword query returns zero results and the query terms are plausibly test function names (e.g. start with `Test`), the response should hint that results may be hidden by `test_mode=hide_tests` and suggest adding `test_mode=include_tests`.
