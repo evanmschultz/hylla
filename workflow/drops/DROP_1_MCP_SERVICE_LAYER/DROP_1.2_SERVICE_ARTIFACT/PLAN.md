@@ -201,7 +201,7 @@ CompletionChecklist:
 
 #### Droplet 1.2.1 — artifact overview DQL builder + normalizer chain
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `internal/service/artifact/overview.go` (new — not yet in tree)
   - `internal/service/artifact/overview_test.go` (new — not yet in tree)
