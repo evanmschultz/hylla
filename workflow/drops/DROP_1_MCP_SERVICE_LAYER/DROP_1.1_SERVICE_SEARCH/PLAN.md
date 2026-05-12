@@ -50,12 +50,16 @@ See parent DROP_1 PLAN.md Sub-drop 1.1 row (lines 103-110) for full enumeration 
      - `func BuildVectorSearchRoot(rootName, nodeType, predicate, modeFilter string, repoRef core.ArtifactRef, snapshot int64, limit int, vector []float32) (string, error)` — port of `buildVectorSearchRoot` at `internal/cli/mcp_queries.go:550`. Imports `internal/service/scope` for `RepoScopeFilter`, `SnapshotVersionFilter`, `JoinFilterClauses`, `LatestVersionFilter`.
      - `func VectorSearchCandidateLimit(limit int, scoped bool) int` — port of `vectorSearchCandidateLimit` at `internal/cli/mcp_queries.go:594`.
      - `func BuildIDSearchFilter(mode, query string) (string, error)` — port of `buildIDSearchFilter` at `internal/cli/mcp_queries.go:247`.
-     - `func SearchModeFilter(nodeType, visibilityMode, testMode, internalMode string) string` — port of `searchModeFilter` at `internal/cli/mcp_queries.go:229`. Calls the internal mode-string helpers below.
+     - `func SearchModeFilter(nodeType, visibilityMode, testMode, internalMode string) string` — port of `searchModeFilter` at `internal/cli/mcp_queries.go:229`. Calls the three private filter helpers listed in AC#3a below.
      - `func EffectiveSearchVisibilityMode(visibilityMode, testMode string) string` — port of `effectiveSearchVisibilityMode` at `internal/cli/mcp_queries.go:152`.
      - `func NormalizeSearchVisibilityMode(value string) string` — port of `normalizeSearchVisibilityMode` at `internal/cli/mcp_queries.go:142`.
      - `func NormalizeSearchTestMode(value string) string` — port of `normalizeSearchTestMode` at `internal/cli/mcp_queries.go:159`.
      - `func NormalizeSearchInternalMode(value string) string` — port of `normalizeSearchInternalMode` at `internal/cli/mcp_queries.go:169`.
      - `func NormalizeSearchIDMode(value string) string` — port of `normalizeSearchIDMode` at `internal/cli/mcp_queries.go:182`.
+  3a. The following private filter helpers port as unexported functions in `dql.go` (sole caller: `SearchModeFilter`; verified via Hylla refs_find + Read this session):
+     - `searchVisibilityFilter(visibilityMode, testMode string) string` — source: `internal/cli/mcp_queries.go:202` (Godoc at line 201).
+     - `searchTestFilter(mode string) string` — source: `internal/cli/mcp_queries.go:210` (Godoc at line 209).
+     - `searchInternalFilter(mode string) string` — source: `internal/cli/mcp_queries.go:218` (Godoc at line 217).
   3. The following unexported mode-string constants are declared in `dql.go` (they are search-domain internal values used only within this package):
      - `searchVisibilityModePublicOnly`, `searchVisibilityModeIncludePrivate`, `searchTestModeHideTests`, `searchTestModeIncludeTests`, `searchInternalModeIncludeInternal`, `searchInternalModeOnlyInternal`, `searchInternalModeExcludeInternal`, `searchIDSearchModeTailSymbol`, `searchIDSearchModeExactFullID`
      - Source: `internal/cli/mcp_queries.go:19-35` (verified via Read this session).
@@ -90,7 +94,7 @@ See parent DROP_1 PLAN.md Sub-drop 1.1 row (lines 103-110) for full enumeration 
      - `func ScoreFromRank(rank int, limit int) int` — port of `scoreFromRank` at `internal/cli/mcp_search.go:543`.
      - `func SummarizeRaw(raw []byte, max int) string` — port of `summarizeRaw` at `internal/cli/mcp_search.go:555`.
   4. The following unexported helpers live in `decode.go`: `decodeSearchHitsAny`, `decodeSearchNodes`, `decodeSearchPayload`, `filterSearchNodeList`, `matchesSearchRepoRef`, `nestedMap`, `stringAnyField`, `buildSearchHits`, `repoBranchIDKey` (source: `internal/cli/mcp_search.go`, verified via Read this session).
-  5. `decode_test.go` contains table-driven tests for exported functions. Test naming convention per CLAUDE.md § Tests. Coverage ≥ 90% for this cluster's contribution.
+  5. `decode_test.go` contains table-driven tests for exported functions. Test naming: `TestFunc_State_Expected` / `TestFunc_Variants_ReturnsExpected` (same convention as 1.1.1 and 1.1.3). Coverage ≥ 90% for this cluster's contribution.
   6. `mage checkPkg ./internal/service/search` passes.
 
 ### Droplet 1.1.3 — Search executors + helpers + RawDQL op
@@ -102,7 +106,16 @@ See parent DROP_1 PLAN.md Sub-drop 1.1 row (lines 103-110) for full enumeration 
 - **Packages:** `internal/service/search`
 - **Blocked by:** 1.1.2 (same-package compile-unit rule; also: executor depends on types and decoders from 1.1.2, and DQL builders from 1.1.1)
 - **Acceptance:**
-  1. A `Service` type (struct or functional wrapper) is declared with injected deps sufficient to run keyword and vector search without referencing `internal/cli`. The typed API must accept `ports.StoragePort` at a minimum; embedding for vector search is accepted as an injected function parameter on the vector search method (type `func(ctx context.Context, text, model string) ([]float32, error)`) so that the service has no compile-time dep on any mcpServer method. This API shape is marked **new, not yet in tree**.
+  1. A `Service` struct is declared with a single injected field matching hylla's hexagonal pattern (verified against `internal/ingest/activation/Service` and `internal/update/Service` via Hylla `hylla_node_full` this session):
+     ```go
+     // Service executes typed search operations against a StoragePort.
+     type Service struct {
+         storage ports.StoragePort
+     }
+     // NewService returns a Service backed by the given StoragePort.
+     func NewService(storage ports.StoragePort) *Service
+     ```
+     `storage ports.StoragePort` is the only struct field — embedding for vector search is not injected at construction time; the pre-computed `[]float32` vector is a per-call parameter on `VectorSearch`. This API shape is marked **new, not yet in tree**.
   2. The following exported functions are declared and documented:
      - `func ValidateSearchNodeType(nodeType string) error` — port of `validateSearchNodeType` at `internal/cli/mcp_tools.go` (verified via Hylla: stdlib-only leaf). New, not yet in tree.
      - `func DgraphTypeForSearch(nodeType string) string` — port of `dgraphTypeForSearch` at `internal/cli/mcp_tools.go`. New, not yet in tree.
@@ -110,9 +123,9 @@ See parent DROP_1 PLAN.md Sub-drop 1.1 row (lines 103-110) for full enumeration 
      - `func NormalizeKeywordFields(fields []string, artifactScoped bool) ([]string, error)` — port of `normalizeKeywordFields` at `internal/cli/mcp_tools.go`. Caller: only `executeKeywordSearch` (verified via Hylla). New, not yet in tree.
      - `func TrimOuterBraces(query string) string` — port of `trimOuterBraces` at `internal/cli/mcp_search.go:466`. New, not yet in tree.
   3. The `Service` type exposes at minimum:
-     - `func (s *Service) KeywordSearch(ctx context.Context, storage ports.StoragePort, repoRef core.ArtifactRef, snapshot int64, query string, fields []string, visibilityMode, testMode, internalMode, idSearchMode, nodeType string, limit int, includeSummary bool) (SearchExecution, error)` — typed equivalent of `mcpServer.executeKeywordSearch` without enrichment checks. **New, not yet in tree.** The `includeSummary` parameter replaces the mcpServer-bound `ensureQueryMetadata` call — caller is responsible for ensuring enrichment before calling with `includeSummary: true`.
-     - `func (s *Service) VectorSearch(ctx context.Context, storage ports.StoragePort, repoRef core.ArtifactRef, snapshot int64, field string, vector []float32, visibilityMode, testMode, internalMode, nodeType string, limit int) (SearchExecution, error)` — typed equivalent of `mcpServer.executeVectorSearch` without the embedding call. Accepts a pre-computed vector. **New, not yet in tree.** Caller computes the vector from queryText before calling.
-     - `func (s *Service) RawDQL(ctx context.Context, storage ports.StoragePort, query string, vars map[string]string) (json.RawMessage, error)` — guardrailed DQL pass-through. The `vars` map is accepted in `$`-prefixed form (the caller is responsible for prefixing; builder may optionally inline the normalization). **New, not yet in tree.**
+     - `func (s *Service) KeywordSearch(ctx context.Context, repoRef core.ArtifactRef, snapshot int64, query string, fields []string, visibilityMode, testMode, internalMode, idSearchMode, nodeType string, limit int) (SearchExecution, error)` — typed equivalent of `mcpServer.executeKeywordSearch` without enrichment checks. **New, not yet in tree.** `includeSummary` is derived internally via `normalize.ContainsString(fields, "summary")` (port of `mcp_search.go:136`; `normalize.ContainsString` at `internal/service/normalize/normalizers.go:46`). The method does NOT call `ensureQueryMetadata` — callers (Phase 2 CLI rewire) remain responsible for validating enrichment availability before passing `"summary"` in `fields`. Note: `storage` is accessed via the receiver field `s.storage`, not a per-call parameter.
+     - `func (s *Service) VectorSearch(ctx context.Context, repoRef core.ArtifactRef, snapshot int64, field string, vector []float32, visibilityMode, testMode, internalMode, nodeType string, limit int) (SearchExecution, error)` — typed equivalent of `mcpServer.executeVectorSearch` without the embedding call. Accepts a pre-computed vector. **New, not yet in tree.** Caller computes the vector from queryText before calling. `storage` is accessed via `s.storage`.
+     - `func (s *Service) RawDQL(ctx context.Context, query string, vars map[string]string) (json.RawMessage, error)` — guardrailed DQL pass-through. The `vars` map is accepted in `$`-prefixed form (the caller is responsible for prefixing; builder may optionally inline the normalization). `storage` is accessed via `s.storage`. **New, not yet in tree.**
   4. `executor_test.go` contains table-driven tests for exported leaf functions (`ValidateSearchNodeType`, `DgraphTypeForSearch`, `EmbeddingPredicate`, `NormalizeKeywordFields`, `TrimOuterBraces`). Integration tests for `KeywordSearch`/`VectorSearch`/`RawDQL` are opt-in (require live Dgraph) — unit test with a mock/stub `ports.StoragePort` is acceptable as the primary gate. Test naming: `TestFunc_State_Expected`.
   5. `mage checkPkg ./internal/service/search` passes; coverage ≥ 90%.
 
@@ -138,7 +151,7 @@ Cut B (per-symbol-cluster) chosen over Cut A (per source file) because:
 
 1. **`searchSource` re-declaration avoided.** `types.go` uses `normalize.SearchSource` (from `internal/service/normalize`) for all `Source` fields. The `searchSource` type in `internal/cli/mcp_search.go` is NOT redeclared. This is the correct resolution of 1.0b round-4 falsification E1.
 
-2. **`queryNeeds`/`detectQueryNeeds`/`containsField` NOT ported.** These are CLI-layer enrichment-check helpers. The typed search service does not perform enrichment validation. The `KeywordSearch` method accepts `includeSummary bool` and trusts the caller to pre-validate enrichment availability. This keeps `internal/service/search` pure: it runs queries against a StoragePort and decodes results; enrichment orchestration stays in `internal/cli`.
+2. **`queryNeeds`/`detectQueryNeeds`/`containsField` NOT ported.** These are CLI-layer enrichment-check helpers. The typed search service does not perform enrichment validation. The `KeywordSearch` method derives `includeSummary` internally via `normalize.ContainsString(fields, "summary")` — a byte-port of `mcp_search.go:136` — rather than accepting it as a caller parameter. This eliminates the `fields`/`includeSummary` mismatch foot-gun identified in F-3. The method does NOT gate on enrichment availability; callers (Phase 2 CLI rewire) remain responsible for calling `ensureQueryMetadata` before passing `"summary"` in `fields`. This keeps `internal/service/search` pure: it runs queries against a StoragePort and decodes results; enrichment orchestration stays in `internal/cli`.
 
 3. **`normalizeDQLVars` NOT ported.** Its only production caller is `handleDQLQuery` in `internal/cli/mcp_tools.go`. The `RawDQL` service op either accepts pre-normalized vars or the builder inlines the 20-LOC normalization logic as a private helper in `executor.go`.
 
@@ -195,3 +208,13 @@ Coverage floor: ≥ 90% (per sub-drop 1.0/1.0b precedent — exceeds the 70% pro
 ### N.7 Pure-Additive Invariant
 
 `internal/cli/mcp_search.go` and `internal/cli/mcp_queries.go` are NOT modified in sub-drop 1.1. The originals remain fully compilable. No callers in `internal/cli` are rewired until Phase 2 sub-drop 1.8. The new `internal/service/search/` package is purely additive — new files in a new directory.
+
+## Hylla Feedback
+
+Aggregated from R1 QA falsification + R2 planner pass. Entries reflect rebuild-MCP friction only.
+
+**Entry 1 (from R1 falsification) — Snapshot staleness lag not surfaced in artifact metadata** (rebuild-MCP friction): Hylla `hylla_search_keyword` missed `normalize.ContainsString` + `normalize.NormalizeLimit` (exist in tree at `internal/service/normalize/normalizers.go:46` and `internal/service/normalize/limit.go:14` respectively) because snapshot 4 predates the 1.0b commit. The "@main resolves to latest ingest" contract is technically honored but the gap is invisible to agents — a reviewer has to cross-check filesystem against Hylla to confirm dependencies exist. **Suggestion:** expose `last_ingest_at` and `commits_since_ingest` (or `lag_vs_head`) in the artifact metadata response so agents can detect and report ingest lag automatically rather than via fallback-tool divergence.
+
+**Entry 2 (from R1 falsification) — `hylla_refs_find` response shape** (rebuild-MCP friction): the response duplicates the ref list across multiple top-level keys (`response.data.root[0].refs`, `results`, and the `root` block). The dedupe count is buried in a nested `dedupe` object. For agents iterating quickly across many symbols, the triplicated payload creates parsing overhead. **Suggestion:** a flatter shape — one canonical `refs[]` list with a top-level `unique_count` integer — would reduce per-call cognitive load and round-trip latency in agent reasoning.
+
+**Entry 3 (from R2 planner) — Private symbol lookup via `hylla_node_full` with bare tail-symbol ID** (rebuild-MCP friction): querying `hylla_node_full` with `node_id="internal/cli/mcp_queries.go::searchVisibilityFilter"` (path-scoped private symbol) returned empty. Snapshot staleness is the likely cause (private symbols in `mcp_queries.go` were not in snapshot 4). Fallback to direct `Read` found all three helpers immediately. **Suggestion:** when `hylla_node_full` returns empty for a private-symbol query, surface a hint indicating whether the miss is due to snapshot lag vs. symbol-not-found, so agents don't waste a retry on an ingestion-lag miss they should route directly to `Read`.
