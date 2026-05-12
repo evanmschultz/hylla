@@ -57,3 +57,12 @@ Eight distinct Hylla MCP miss / ergonomic patterns surfaced during DROP_2's rese
 - **Positive control:** `hylla_search_keyword(query="markdown parse", fields=["summary"], artifact_ref="github.com/evanmschultz/ta@main")` returned 15 relevant results (`record.Backend` interface, `backend/md/Backend`, `FileRecordBackend`, sentinels, helpers).
   **Worked because:** concept-shaped query on a fully-enriched artifact with narrow `fields`.
   **Keep as positive template:** this is the documented good path — when it works, this is exactly how it should work.
+
+### DROP_3 — Rebuild scaffolding (closed 2026-05-12)
+
+Minimal this drop. The rebuild's `next/` code is uncommitted to Hylla as a separate artifact (parallel module, not the ingested old-tree artifact), so QA work was source-level `Read` against committed files. Hylla MCP was used sparingly but worked cleanly when queried.
+
+- **Positive control — `OpenVersionEnd` keyword lookup worked first-try.** `hylla_search_keyword(query="OpenVersionEnd", artifact_ref="github.com/evanmschultz/hylla@main", fields=["content"])` returned the old-tree const + its docstring on rank 1.
+  **Why this is notable:** by-exact-symbol-name keyword lookups have been a documented weak axis in DROP_2 HYLLA_FEEDBACK.md entries 1 / 4 / 6 (multi-token phrase queries returning empty, etc.). This round it worked cleanly.
+  **Open question for next drop:** is this improved Hylla behavior, or improved query discipline (concept-shaped queries + narrow `fields` per CLAUDE.md § Hylla Query Hygiene)? Worth tracking the trend across DROP_4+ to attribute.
+- **No new misses.** Zero `## Hylla Feedback` fallback notes in any builder/QA worklog this drop.

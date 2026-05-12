@@ -1,6 +1,6 @@
 # DROP_3 — Rebuild scaffolding (first cut of `next/`)
 
-**State:** building
+**State:** done
 **Blocked by:** DROP_2 (closed 2026-05-11; SPEC.md is the contract source)
 **Paths (expected):** `next/go.mod`, `next/cmd/hylla/`, `next/internal/core/`, `next/magefile.go`
 **Packages (expected):** `github.com/evanmschultz/hylla-next` (new module), `.../cmd/hylla`, `.../internal/core`
@@ -9,7 +9,7 @@
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Sketch:** `SKETCH.md` in this dir (authored during Phase 0/1 before planner spawns)
 **Started:** 2026-05-12
-**Closed:** —
+**Closed:** 2026-05-12
 
 ## Scope
 
