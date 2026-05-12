@@ -674,6 +674,9 @@ If DGraph namespaces don't pass validation: application-layer overlay (lightweig
 - **Re-review cadence sub-axis API** — exact shape of consumer config (`review_cadence={interval: "weekly", sample_rate: 0.1, ...}`).
 - **`summary_token_floor` per-kind override** — should the floor differ by kind (DocstringBlock floor=0, Allocation floor=∞)? Probably yes; capture in SPEC.
 - **Mode 3 trigger criteria** — what dogfood metrics justify shipping mode 3? Token-cost-per-feature-implementation threshold? Productivity benchmark?
+- **Config-validation rule language** (post-MVP per XIV.7) — when validation lands, what rule language? Simple allowlist/denylist? Regex? CEL expressions? JSON-schema?
+- **Config-validation per-layer semantics** (post-MVP per XIV.7) — can L6 per-spawn config violate L2 project-TOML constraints? Project-tier supersedes spawn-tier or vice-versa for safety-critical config keys?
+- **L4.5 runtime-overrides activation** (post-MVP per XIV.5) — what dogfood signal triggers shipping the writable runtime-override layer? Electron-app GUI driving config? Tillsyn-orchestrator-managed config?
 
 ---
 
@@ -699,6 +702,7 @@ Each is a separate rebuild drop with its own SKETCH → plan → build → QA cy
 4. **DROP_9 — Concept registry + canonical-ID mechanism** (per V.1).
 5. **DROP_10 — Shadow-graph implementation (DGraph predicate-prefix; validation drop)** (per X.1; validates the recommendation against DGraph 25 namespaces).
 6. **DROP_11 — DGraph adapter (StoragePort concrete implementation)** (the actual persistence layer; required before any ingest drop).
+7. **DROP_11.5 — Configuration cascade engine** (TOML parser for L0-L3; DGraph mirror writer for L4; effective-config merger for L6; `hylla.config.show` + `hylla.config.reload` MCP tools per Part XIV).
 
 #### Doc adapter layer (parallel after foundation)
 
@@ -780,6 +784,10 @@ This ordering is a starting point; actual sequencing depends on dep graph + dev 
 | **§6.X (NEW)** | Linter + formatter responsibility model | VII.7 |
 | **§1.1.3 + §3.1.3** | Add `file_write_mode` sub-axis; name mode 3 as planned future | VII.7, VIII.4 |
 | **§3.X or §1.1.X (NEW)** | Shadow-graph implementation: DGraph predicate-prefix-per-shadow with app-layer fallback | X.5 |
+| **NEW §3.1.X "Configuration cascade"** | 7-layer cascade (L0 compile-time → L6 per-spawn-ephemeral); most-specific wins; TOML-canonical + DGraph-mirror | XIV.9 |
+| **NEW §1.1.X invariant** | Config is git-trackable; canonical source is TOML; DGraph mirror is read-only-queryable; SQLite explicitly NOT used for config | XIV.9 |
+| **NEW §5.X MCP config surface** | `hylla.config.show` + `hylla.config.reload` + `shadow.config.isolate`; NO `hylla.config.set` in MVP; future: L4.5 runtime-overrides + validation | XIV.9 |
+| **§3.1.6 graph-registry** | Confirm `[graphs.<key>]` sections are the L3 home | XIV.9 |
 
 ---
 
@@ -811,6 +819,133 @@ The §3.1.3 tuple grows from a fixed 5-axis to an open-registry of named sub-axe
 | `shadow.id` | str (specific shadow) | (newly-spawned) | Per §1.1.3 |
 
 Consumer's `agents.toml` (Tillsyn-style) declares per-agent tuples picking sub-axis values. Hylla doesn't bake role names — primitives-not-policy.
+
+---
+
+## Part XIV — Configuration cascade + storage
+
+Where config values (the §3.1.3 tuple sub-axes from Part XIII, including `summary_policy.*` from Part I.2, plus everything else in the tuple) physically live, and how they merge into an effective value at MCP-tool-call time.
+
+### XIV.1 7-layer cascade
+
+| Layer | Scope | Lifetime | Store | Examples |
+|---|---|---|---|---|
+| **L0 Compile-time defaults** | All Hylla installs | Hylla binary version | Go source | `token_floor=50`, default model IDs |
+| **L1 System TOML** | All projects for this user | Until user edits | `~/.hylla/config.toml` | DGraph endpoint, LSP paths, default model endpoints |
+| **L2 Project TOML** | One project | Project repo lifetime | `<repo>/.hylla/config.toml` (git-tracked) | Project-default ingest exclusions, project-default `summary_policy` |
+| **L3 Per-graph TOML section** | One graph-registry key | Same as L2 | `[graphs.<key>]` and `[graphs.<key>.<axis>]` tables in L2 file | Per-graph `summary_policy`, per-graph LSP set, per-graph `enrichment_mode` |
+| **L4 DGraph mirror** | One graph | Until next config reload | DGraph node `kind=ProjectConfig` per graph, with `version_start/version_end` | Read-only queryable mirror of L0-L3; supports time-travel + audit |
+| **L5 Shadow config (optional)** | One shadow | Shadow lifetime | DGraph node `kind=ShadowConfig` in shadow's namespace prefix (Part X) | Stricter linting for this planning session, different `summary_policy` for a one-off shadow |
+| **L6 Per-spawn tuple** | One MCP session | Spawn lifetime (ephemeral) | Process memory | Consumer-passed args at MCP-server init |
+
+**Precedence**: most-specific wins. L6 > L5 > L4 > L3 > L2 > L1 > L0. Effective config object built at MCP-server-init time + cached for the spawn lifetime.
+
+### XIV.2 Bootstrap discipline
+
+L0 + L1 are **mandatorily file-based**. Hylla must read DGraph endpoint, default storage path, and LSP paths BEFORE DGraph is running. DGraph-only or SQLite-only would create a chicken-egg bootstrap. TOML at the base layer is non-negotiable.
+
+### XIV.3 Storage choice rationale
+
+| Property | TOML-only (rejected) | DGraph-only (rejected) | Hybrid (CHOSEN) |
+|---|---|---|---|
+| Git-trackable | ✓ | ✗ | ✓ (TOML canonical) |
+| Queryable via MCP | ✗ | ✓ | ✓ (DGraph mirror) |
+| Time-travel | ✗ | ✓ | ✓ (DGraph mirror has `version_start/end`) |
+| Bootstrap-friendly | ✓ | ✗ | ✓ |
+| Per-graph isolated | ✓ | ✓ | ✓ |
+
+SQLite explicitly rejected — adds a dependency without solving anything TOML + DGraph doesn't already solve.
+
+### XIV.4 Time-travel on config is REAL
+
+Hylla is a time-travel-first product (every node + edge has `version_start/version_end`). Config alone is not the exception.
+
+Use cases:
+
+- "Why does this edge have no summary?" → check `summary_policy.token_floor` at the edge's `version_start`.
+- "When did this graph switch from `embeddings_only` to `full_enrichment`?" → query config history.
+- Tillsyn-style programmatic config edits need forensic history.
+
+DGraph mirror's `version_start/version_end` carries the history; TOML reloads bump the mirror's version.
+
+### XIV.5 Write surface — MVP is minimal
+
+**MVP MCP surface**: `hylla.config.show` (read-only effective merged config; returns per-key source layer) + `hylla.config.reload` (re-reads TOML files + refreshes DGraph mirror). **NO** `hylla.config.set` MCP tool.
+
+Why no write tool in MVP:
+
+- TOML round-trip preservation (comments, formatting) is non-trivial; risk of clobbering hand-edits.
+- File-edit is git-trackable; PR review catches bad config changes.
+- Concurrent-write concurrency isn't a problem yet (single-writer pattern via file edit).
+- Electron app + Tillsyn + CLI already have file-write capability; they don't need Hylla to be their TOML writer.
+
+**Post-MVP**: if usage shows real friction (Electron-app GUI-driven config changes without file edits), add a writable runtime-override layer (L4.5 in the cascade) that lives in DGraph and overrides TOML-mirror at read time. TOML stays canonical for repo-shipped settings; runtime-overrides are ephemeral-or-persistent-per-consumer-choice. Captured as a planned future axis; not in MVP.
+
+### XIV.6 Shadow config — inherit by default, opt-in isolate
+
+Per Part X (DGraph predicate-prefix-per-shadow), shadows have their own namespace. Shadow config:
+
+- **Default behavior**: inherit from parent graph. Shadow has empty config; queries fall through to parent graph's effective config. Override-on-specific-key in shadow namespace (`kind=ShadowConfig` node with just the keys the shadow overrides). Matches the per-spawn cascade pattern; no special case.
+- **Opt-in `shadow.config.isolate(shadow_id)` MCP tool**: copies the parent graph's full effective config into the shadow's namespace at the call moment, freezing the shadow's config against later parent changes. Useful for shadows that need multi-day stability (long-running planning sessions across config-tightening events).
+
+### XIV.7 Validation — named as planned future axis, deferred to post-MVP
+
+Per-graph config-validation rules (e.g. forbid `enrichment_mode=structural_only` on `[graphs.production]`) are a real surface but DON'T ship in MVP. Reasons:
+
+- Rule language design is open (allowlist/denylist? regex? CEL expressions?).
+- Violation handling design is open (reject + log? warn? auto-correct?).
+- Per-layer validation rules are open (can L6 violate L2 if L2 forbids it?).
+- Don't gold-plate before dogfooding reveals which validation rules matter.
+
+**SPEC names validation as a planned future axis**, so the cascade's API doesn't have to change when validation lands. Specifically `validation` is a named-but-empty axis in MVP.
+
+### XIV.8 Concrete: `summary_policy.token_floor` through the cascade
+
+- **L0** Hylla Go code: `const DefaultSummaryTokenFloor = 50`.
+- **L1** `~/.hylla/config.toml`:
+
+  ```toml
+  [summary_policy]
+  token_floor = 75
+  ```
+
+- **L2** `<repo>/.hylla/config.toml`:
+
+  ```toml
+  [summary_policy]
+  token_floor = 100
+  ```
+
+- **L3** `[graphs.api.summary_policy]` section in the same TOML:
+
+  ```toml
+  [graphs.api.summary_policy]
+  token_floor = 50
+  in_code_prose = "skip"
+  per_kind = { Section = true, Paragraph = false }
+  ```
+
+- **L4** DGraph node:
+
+  ```
+  kind=ProjectConfig
+  graph_ref="api"
+  summary_policy.token_floor=50
+  config_source_hash="<sha256 of merged TOML>"
+  version_start=<timestamp>
+  ```
+
+- **L5** Shadow override (optional): `kind=ShadowConfig` in shadow namespace with `summary_policy.token_floor=200`.
+- **L6** Per-spawn tuple: `summary_policy.token_floor=20` passed at MCP-init.
+
+Effective value at runtime for that spawn: 20 (L6 wins).
+
+### XIV.9 SPEC sections to amend (Part XIV)
+
+- **NEW §3.1.X "Configuration cascade"** — names the 7-layer cascade + precedence + the TOML-canonical / DGraph-mirror split.
+- **§3.1.6 graph-registry pattern** — confirm `[graphs.<key>]` sections are the L3 home (already the current-tree pattern; just make it explicit).
+- **NEW §1.1.X invariant** — "config is git-trackable; canonical source is TOML; DGraph mirror is read-only-queryable; SQLite is explicitly NOT used for config." Prevents the temptation to store config-only-in-DGraph and lose project-portability.
+- **NEW §5.X MCP config surface** — `hylla.config.show` + `hylla.config.reload` + `shadow.config.isolate`. NO `hylla.config.set` in MVP. Future axes: L4.5 runtime-overrides + validation surface.
 
 ---
 
