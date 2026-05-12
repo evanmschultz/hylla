@@ -1,0 +1,4 @@
+[[blocker]]
+from   = "1.2.2"
+to     = "1.2.1"
+reason = "same-package compile unit: internal/service/artifact — parallel builders would trip each other's mage checkPkg run"
