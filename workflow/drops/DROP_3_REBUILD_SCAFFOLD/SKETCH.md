@@ -1,8 +1,9 @@
 # DROP_3 — Rebuild scaffolding (SKETCH)
 
-**Status:** draft 2 (R2 reconciliation 2026-05-12), authored 2026-05-12 by orch
+**Status:** draft 3 (R3 polish 2026-05-12), authored 2026-05-12 by orch
+**R3 source:** sketch-QA Round 2 proof `pass-with-notes` (F16-F19) + falsification `pass-with-mitigations` (C11-C20). R3 lands the 4 load-bearing fixes (M11 sentinel baseline → content-based grep; M12 placeholder-test ban; M14+M15 allow-list at worktree root; M17 CLAUDE.md substrate for future-drop CLI test gate) + the prose polish bundle. No R3 sketch-QA round.
 **R2 source:** sketch-QA proof Round 1 verdict `fail` (F4 axis-name mis-cite + F6 PLAN.md scope drift) + falsification Round 1 verdict `pass-with-mitigations` (10 counterexamples, biggest = C1+C2 same axis + C3 EnrichmentMode YAGNI + C4 goreleaser silent coupling). R2 locks: Option B shape (2 droplets, defer EnrichmentMode), `version_*` axis per SPEC §3.1.2 schema invariant, `"hylla CLI"` help stub per C6 attack on positioning preview.
-**Audience:** dev (for sketch-QA Round 2 approval) + the planner subagent that fills `PLAN.md` Phase 1
+**Audience:** dev (R3 polish landed) + the planner subagent that fills `PLAN.md` Phase 1
 **Source contracts:** `SPEC.md` (DROP_2 closed 2026-05-11), specifically §1.1, §2.5, §3.1
 **Branch context:** `polyglot-foundation/` worktree; rebuild root at `next/`; old tree at branch root is reference-only
 
@@ -67,7 +68,7 @@ next/
         └── artifact_ref_test.go
 ```
 
-Files: 4 production + 1 test. No subdirectories beyond what is shown. No `Doc()` mage target. No README inside `internal/core/` (godoc on the package declaration suffices).
+Files: 3 production `.go` + 1 test `.go` + `go.mod` + `magefile.go`. (The earlier draft prose said "4 production + 1 test" — `go.mod` is not a Go source file; per §8.2 sentinel the count is "exactly 4 `.go` files.") No subdirectories beyond what is shown. No `Doc()` mage target. No README inside `internal/core/` (godoc on the package declaration suffices).
 
 ## §5. Core types in scope
 
@@ -108,12 +109,9 @@ type Version struct {
 const OpenVersionEnd = int64(^uint64(0) >> 1)
 ```
 
-Exact final shape is the planner's call. Two viable shapes:
+**Pre-emptive shape lock (R3 per sketch-QA proof F16 / falsification C16):** the planner picks `Version` as a separate struct (above), NOT bare `VersionStart` / `VersionEnd` fields on `ArtifactRef`. Rationale: SPEC §3.1.1 frames `ArtifactRef = (artifact_id, branch)` as the **two-field foundation key**; adding two more fields directly to `ArtifactRef` reshapes that key from (id, branch) to (id, branch, start, end), violating the SPEC's primary-key framing. A separate `Version` struct keeps `ArtifactRef` true to SPEC §3.1.1 and lets `Version` carry its own methods (`Open()`, `Contains(int64)`) cleanly.
 
-- `Version` as a separate struct with `Start` / `End int64` fields (above). Composable; methods like `Open()` / `Contains(int64)` attach naturally.
-- Bare `VersionStart` / `VersionEnd int64` fields on `ArtifactRef` itself. Simpler; matches current-tree `internal/cli/mcp_queries.go` filter shape directly.
-
-The contract is identical either way: `[Start, End]` interval over `int64`, `End == OpenVersionEnd` means "current row," forward-only writes per SPEC §3.1.13.
+The contract: `[Start, End]` interval over `int64`, `End == OpenVersionEnd` means "current row," forward-only writes per SPEC §3.1.13.
 
 Test coverage (TDD-first):
 
@@ -141,7 +139,7 @@ The magefile uses `github.com/magefile/mage` per the current-tree convention. Pe
 
 ## §7. Droplet decomposition
 
-Two droplets, strict chain `3.1 → 3.2`. Same Go module — serialized per project CLAUDE.md "Package-share serialization" rule (the rule fires when droplets share a Go *package*; the bootstrap droplet writes only `module-root` and `cmd/hylla`, droplet 3.2 writes `internal/core` — different packages, but the magefile + go.mod themselves are shared infrastructure that 3.2 imports, so serialization still applies).
+Two droplets, strict chain `3.1 → 3.2`. **Topological ordering**, not package-share serialization: droplet 3.1 creates the module (`go.mod`, `magefile.go`) that 3.2's `internal/core` package must compile inside. 3.2 cannot run `mage checkPkg internal/core` until 3.1 has landed the magefile + go.mod. CLAUDE.md's "Package-share serialization" rule (different rule) fires when two droplets write to the same Go package — that does NOT apply here (different packages) but the topological dep does. Either framing produces the same `blocked_by` edge.
 
 ### §7.1 Droplet 3.1 — module bootstrap
 
@@ -174,12 +172,12 @@ Sketch-QA + build-QA can verify these mechanically:
 - **§8.1 Module isolation.** `grep -r "github.com/evanmschultz/hylla[^-]" next/` returns zero matches (rebuild code never imports the old-tree module). The `[^-]` correctly rejects `hylla-next` itself.
 - **§8.2 Tree shape.** `find next/ -type f -name '*.go'` returns exactly 4 files (3 production + 1 test) at end of DROP_3.
 - **§8.3 Magefile target enumeration.** `mage -l` from `next/` returns exactly four targets (`build`, `check`, `checkPkg`, `fix`).
-- **§8.4 No `v2` / successor framing in rebuild prose.** `grep -ri 'v2\|version 2\|next-gen\|successor' next/` returns zero matches against rebuild-authored content (rebuild Go files, godoc, READMEs). **Allow-list mechanism:** third-party version refs (e.g. `GoReleaser v2`, `golangci-lint v2`, `Dgraph v25`, `Bubble Tea v2.x`) are pre-known and allow-listed in a small `.sketch-audit-allow.txt` file at drop dir root (one literal substring per line). The grep filters out any line containing an allow-list substring before counting matches. This mirrors the closeout audit pattern surfaced in `REFINEMENTS.md` DROP_2 entry 5.
+- **§8.4 No `v2` / successor framing in rebuild prose.** `grep -ri 'v2\|version 2\|next-gen\|successor' next/` returns zero matches against rebuild-authored content (rebuild Go files, godoc, READMEs). **Allow-list mechanism:** third-party version refs (e.g. `GoReleaser v2`, `golangci-lint v2`, `Dgraph v25`, `Bubble Tea v2.x`) are pre-known and listed in `.audit-allow.txt` **at the worktree root** (one literal substring per line, `#`-prefixed lines are comments, empty lines ignored). The sentinel filters out any matched line before counting remainder. Worktree-root location (not per-drop) so every drop's audit reads the same allow-list; future drops only edit the file when a NEW third-party version ref crops up. Mirrors the closeout audit pattern surfaced in `REFINEMENTS.md` DROP_2 entry 5.
 - **§8.5 Help stub literal.** `next/bin/hylla --help` prints `"hylla CLI"` on stdout (locked per §9.4 R2) and exits 0. The bare identifier is checked literally; a positioning string like `"hylla — graph-driven development primitives"` (the rejected draft 1 stub) would fail this sentinel.
 - **§8.6 Coverage floor (per-package, tests-having-only).** `mage check` from `next/` reports ≥ 70% coverage on every package that has at least one `*_test.go` file. Packages with zero test files are excluded from the gate (per §9.5). DROP_3 enforces this against `internal/core` only.
 - **§8.7 No raw `go` commands outside mage.** All verification routes through mage targets. The `go test` invocation **inside** `mage check`'s implementation does not count — that is the canonical path.
 - **§8.8 Forward-only invariant referenced.** The version-window type's godoc cites SPEC §3.1.13 — the rebuild does not need to ENFORCE forward-only in DROP_3 (no storage yet), but the contract should reference the invariant so later drops can build against it. Sentinel: `grep -E "SPEC §3\.1\.13" next/internal/core/artifact_ref.go` returns ≥ 1 match.
-- **§8.9 Release-tooling deferral.** Worktree-root `.goreleaser.yml` is unchanged from `main` at end of DROP_3. The `main:` field still points at the old tree's `./cmd/hylla` (which is correct for `main`-branch releases). DROP_3 explicitly does not repoint goreleaser to `next/cmd/hylla` (per §2.10 boundary invariant). Sentinel: `git diff polyglot-foundation^ -- .goreleaser.yml` shows no changes from the previous DROP_3 commit baseline.
+- **§8.9 Release-tooling deferral.** Worktree-root `.goreleaser.yml` is unchanged from `main` at end of DROP_3. The `main:` field still points at the old tree's `./cmd/hylla` (which is correct for `main`-branch releases). DROP_3 explicitly does not repoint goreleaser to `next/cmd/hylla` (per §2.10 boundary invariant). **Content-based sentinel** (R3 per F18 / C11): `grep -E '^\s*main:\s*\./cmd/hylla' .goreleaser.yml` returns exactly 1 match. Durable across multi-commit drops; doesn't rely on a fragile `polyglot-foundation^` baseline ref that breaks when DROP_3 lands ≥2 commits.
 
 ## §9. Locked decisions — Round 2 (2026-05-12)
 
@@ -190,9 +188,11 @@ Round 1 locks landed on a wrong SPEC reading (§9.2 cited a non-existent §2.4 m
 - **§9.3 `ArtifactRef.String()` empty branch** — LOCKED R1, unchanged: omit `@branch` entirely. Matches current tree behavior.
 - **§9.4 Help stub content** — RE-LOCKED R2: `"hylla CLI"` bare identifier. Round 1's `"hylla — graph-driven development primitives"` previewed SPEC §1's mission line as positioning (falsification C6 attack). The bare identifier ships nothing beyond the binary name + the "this is a CLI" disambiguation.
 - **§9.5 Coverage check scope** — LOCKED R1, clarified R2: ≥70% per-package on every package that has at least one `*_test.go` file; testless packages skipped from the gate (Go's standard granularity, not per-file). DROP_3 enforces against `internal/core` only.
-- **§9.6 `EnrichmentMode` deferral** — NEW R2: `EnrichmentMode` (was draft 1 §5.2 / droplet 3.3) is unreachable in DROP_3's scope (falsification C3 attack — no ingest pipeline, no enrichment, no storage). Deferred to whichever later drop first needs it. Per §2.11.
-- **§9.7 Goreleaser deferral** — NEW R2: `.goreleaser.yml` is NOT modified in DROP_3 (falsification C4 attack on silent release-tooling coupling). Per §2.10. A future release-flow cutover drop repoints `main:` to `next/cmd/hylla`.
-- **§9.8 Future-drop CLI-test gate** — NEW R2: §9.5's testless carve-out applies ONLY in DROP_3 for `cmd/hylla` (stub). Future drops that add real CLI subcommands to `next/cmd/` MUST add per-subcommand tests; the carve-out is not a permanent escape hatch (falsification C10 mitigation). This binds future drops, not DROP_3 itself.
+- **§9.6 `EnrichmentMode` deferral** — NEW R2: `EnrichmentMode` (was draft 1 §5.2 / droplet 3.3) is unreachable in DROP_3's scope (falsification C3 attack — no ingest pipeline, no enrichment, no storage). Deferred to whichever later drop first needs it. Per §2.11. Likely landing drop per SPEC §10.10 phasing: alongside the structural-ingest / enrichment pipeline drops (post-storage).
+- **§9.7 Goreleaser deferral** — NEW R2: `.goreleaser.yml` is NOT modified in DROP_3 (falsification C4 attack on silent release-tooling coupling). Per §2.10. A future release-flow cutover drop repoints `main:` to `next/cmd/hylla`. **Phase-order assumption (R3 per C18):** the rebuild does not release from `polyglot-foundation` until that cutover drop lands. This is intentional — releases continue from `main` until the rebuild is feature-complete enough to take over.
+- **§9.8 Future-drop CLI-test gate** — NEW R2, substrate added R3: §9.5's testless carve-out applies ONLY in DROP_3 for `cmd/hylla` (stub). Future drops that add real CLI subcommands to `next/cmd/` MUST add per-subcommand tests; the carve-out is not a permanent escape hatch (falsification C10 mitigation). **Substrate (R3 per M17):** the rule is now codified in worktree `CLAUDE.md` § "Go Development Rules — Tests" → "CLI-subcommand test gate (polyglot-foundation branch)". Future drops' build-QA falsification verifies `next/cmd/hylla/<subcommand>_test.go` exists with ≥1 `TestX` function before clearing.
+- **§9.9 No placeholder test files** — NEW R3 (per M12 / C12 attack on placeholder-test-pattern circumventing the coverage gate): a `*_test.go` file must contain at least one `TestX` function. Empty / skeleton test files are banned. Substrate: worktree `CLAUDE.md` § "Go Development Rules — Tests" → "No placeholder test files."
+- **§9.10 Audit allow-list location** — NEW R3 (per M14 + M15 / C14 + C15 attacks): `.audit-allow.txt` lives at **worktree root**, not drop-dir root. Worktree-root location prevents drift across drops — every drop's sentinel reads the same file. The file was created in R3 with initial entries (GoReleaser v2, golangci-lint v2, Dgraph v25, Bubble Tea v2.x, dgraph/standalone:v25, tree-sitter v0.20/v0.21).
 
 ## §10. What sketch-QA should attack
 

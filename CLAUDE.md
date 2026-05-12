@@ -200,6 +200,8 @@ Key targets: `mage build`, `mage check` (default — deterministic verification)
 - **For UI inspection**, use `mage inspect`.
 - **CLI help coverage** — every command path you touch must keep complete help through `h`, `help`, `-h`, and `--help`, with realistic examples and no runtime boot/log noise on help-only invocations.
 - **Cross-surface alignment** — when CLI changes expose metadata or cost state, verify the matching TUI/graph-explorer and MCP surfaces stay aligned too.
+- **No placeholder test files.** A `*_test.go` file must contain at least one `TestX` function. Empty / skeleton test files game the coverage gate (a tested package with zero test functions reports 0% coverage but technically passes Go's "package has tests" check). If you don't have a test yet, don't write the file.
+- **CLI-subcommand test gate (polyglot-foundation branch).** When a future drop adds a real CLI subcommand to `next/cmd/hylla/` (anything beyond the help stub from DROP_3), it MUST add a co-located `*_test.go` for that subcommand. DROP_3's `cmd/hylla` testless carve-out applies only to the help stub itself; later drops do not inherit the carve-out. Falsification-QA on any CLI drop verifies a `next/cmd/hylla/<subcommand>_test.go` exists with at least one `TestX` function before clearing build-QA.
 
 ### Build Discipline
 

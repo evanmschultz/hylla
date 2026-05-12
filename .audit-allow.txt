@@ -1,0 +1,24 @@
+# Hylla audit allow-list (sketch + closeout sentinels)
+#
+# Substrings on this list are pre-known third-party version references that
+# trip the `[Vv]2` / "version 2" / "next-gen" / "successor" grep sentinels
+# (see workflow/drops/_TEMPLATE and individual drop SKETCH §8.4 patterns).
+# The sentinel reads this file at audit time, filters out any matched line,
+# then counts the remainder.
+#
+# One literal substring per line. Lines starting with `#` are comments.
+# Empty lines ignored.
+#
+# Add entries here when a NEW third-party version ref crops up in committed
+# content. Never delete entries unless the upstream is no longer referenced.
+#
+# Maintained at worktree root so every drop's sentinel sees the same list.
+
+GoReleaser v2
+golangci-lint v2
+Dgraph v25
+dgraph/standalone:v25
+Bubble Tea v2
+Bubble Tea v2.x
+tree-sitter v0.20
+tree-sitter v0.21
