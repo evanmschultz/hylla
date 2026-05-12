@@ -41,7 +41,7 @@ Two droplets, strict chain `3.1 → 3.2`. Topological dep: 3.2 cannot run `mage 
 
 ### Droplet 3.1 — module bootstrap
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `next/go.mod`
   - `next/magefile.go`

@@ -51,6 +51,7 @@ Thumbs.db
 .cache/
 *.log
 /hylla
+/next/bin/
 /.hylla/config.toml
 /.hylla/graph/
 /.hylla/cache/
