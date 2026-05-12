@@ -1201,7 +1201,7 @@ After this design-notes-Part-XVI lands + DROP_5b SPEC-revision absorbs the Wails
 - `hylla-brand-surfaces.md`: line 5 add Wails to rendering targets.
 - `stil-mobile-chrome.md`: line 201 add Wails to desktop runtime list.
 
-Tillsyn Electron references stay alone — Tillsyn's own architecture call.
+**UPDATE 2026-05-12**: per dev correction, Tillsyn also moves from Electron to Wails — same single-static-binary cross-OS rationale applies. Tillsyn Wails desktop + Capacitor mobile remains the architecture; the SHELL technology updated from Electron to Wails. Sweep across hylla-planning/tillsyn-project.md + all cross-references completed this session.
 
 ---
 
