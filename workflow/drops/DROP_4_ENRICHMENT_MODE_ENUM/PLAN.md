@@ -1,6 +1,6 @@
 # DROP_4 — EnrichmentMode enum (SPEC §3.1.5)
 
-**State:** building
+**State:** done
 **Blocked by:** DROP_3 (closed 2026-05-12)
 **Paths (expected):** `next/internal/core/enrichment_mode.go`, `next/internal/core/enrichment_mode_test.go`
 **Packages (expected):** `github.com/evanmschultz/hylla-next/internal/core`
@@ -8,7 +8,7 @@
 **Workflow:** `workflow/drops/WORKFLOW.md`
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Started:** 2026-05-12
-**Closed:** —
+**Closed:** 2026-05-12
 
 ## Scope
 
