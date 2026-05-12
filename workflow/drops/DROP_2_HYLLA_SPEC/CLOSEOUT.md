@@ -44,9 +44,9 @@ Eight distinct out-of-scope findings, rolled up below and appended to `REFINEMEN
 
 ## Hylla Self-Reingest
 
-- **Triggered:** Deferred until after `git push` + CI confirms clean. Project CLAUDE.md rule: "Always `enrichment_mode=full_enrichment`, always from the GitHub remote, never before `git push` + CI green." Markdown-only drop has no CI work to wait on; reingest fires immediately after push lands.
+- **Triggered:** 2026-05-12 03:03 UTC, immediately after `99d37ce` reached `origin/main`. Markdown-only drop — no CI work to wait on.
 - **Mode:** `full_enrichment`
-- **Source:** `github.com/evanmschultz/hylla@main`
-- **Result:** _(filled in after the post-push ingest call returns)_
+- **Source:** `https://github.com/evanmschultz/hylla.git` ref `main`
+- **Result:** Task `task-97e1e36962ad7f1b` queued (status: `queued`, async). Subsequent `hylla_node_full` / `hylla_search` calls against `github.com/evanmschultz/hylla@main` will pick up the new ingest once the task completes server-side.
 
 Even though this drop only touches markdown, the reingest still matters — `SPEC.md`, `CLOSEOUT.md`, `HYLLA_FEEDBACK.md`, `REFINEMENTS.md`, and the workflow drop dir are inputs future agent sessions need indexed.
