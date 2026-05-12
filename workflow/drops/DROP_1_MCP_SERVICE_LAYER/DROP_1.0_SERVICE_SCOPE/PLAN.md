@@ -86,7 +86,7 @@ See parent DROP_1's PLAN.md "Sub-drop 1.0" row for full per-symbol enumeration w
 
 ### Droplet 1.0.4 — traversal.go (traversal-scope constants + NormalizeTraversalScope + traversal-filter assemblers)
 
-- **State:** todo
+- **State:** done
 - **Paths:** `internal/service/scope/traversal.go`, `internal/service/scope/traversal_test.go`
 - **Packages:** `internal/service/scope`
 - **Acceptance:**
