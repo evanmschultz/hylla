@@ -1,0 +1,29 @@
+# _BLOCKERS.toml — workflow/drops/DROP_5_SPEC_REVISION/
+# Sub-drop sibling blocker ledger. Mirrors PLAN.md `Blocked by` bullets.
+# PLAN.md is truth; this is coordination hint.
+# Sequential ordering per dev direction 2026-05-12.
+
+[[blockers]]
+node = "5.2"
+blocked_by = ["5.1"]
+reason = "tuple's kind/lang filter sub-axes reference the kind taxonomy defined in 5.1's SPEC §6.2 expansion"
+
+[[blockers]]
+node = "5.3"
+blocked_by = ["5.2"]
+reason = "sequential ordering per dev direction; concept-extraction reframe may reference tuple sub-axes from 5.2"
+
+[[blockers]]
+node = "5.4"
+blocked_by = ["5.3"]
+reason = "sequential ordering per dev direction; GDD primitives expansion may reference re-review cadence from 5.3"
+
+[[blockers]]
+node = "5.5"
+blocked_by = ["5.4"]
+reason = "sequential ordering per dev direction; config cascade stores tuple sub-axes from 5.2 (transitive) and file-write-mode from 5.4"
+
+[[blockers]]
+node = "5.6"
+blocked_by = ["5.5"]
+reason = "sequential ordering per dev direction; picks up cross-cutting naming conventions from 5.1-5.5"

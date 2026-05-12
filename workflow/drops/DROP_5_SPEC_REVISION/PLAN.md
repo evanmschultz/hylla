@@ -1,0 +1,92 @@
+# DROP_5 — SPEC revision absorbing POLYGLOT_GDD_DESIGN_NOTES.md (container drop)
+
+**State:** planning
+**Blocked by:** DROP_4 (closed 2026-05-12)
+**Paths (expected):** `SPEC.md` (markdown-only; no Go code)
+**Packages (expected):** —
+**PLAN.md ref:** `PLAN.md` → DROP_5 row
+**Workflow:** `workflow/drops/WORKFLOW.md`
+**Cascade concept:** `AGENT_CASCADE_DESIGN.md`
+**Started:** 2026-05-12
+**Closed:** —
+
+## Scope
+
+Container drop. Absorbs design decisions from `POLYGLOT_GDD_DESIGN_NOTES.md` (worktree root) into `SPEC.md` as amendments. Decomposed into 6 sequential sub-drops (5.1-5.6) per the cascade's sub-drop recursion pattern (WORKFLOW.md § "Sub-Drops"), plus a final container-level QA pass per AGENT_CASCADE_DESIGN.md §7 ancestor-re-QA pattern to verify cross-drop coherence on the cumulative SPEC.md.
+
+All sub-drops are markdown-only (SPEC.md amendments). No Go code in DROP_5. `mage check` from `next/` remains trivially green throughout.
+
+## Planner
+
+Six sub-drops, sequential ordering enforced by `blocked_by` chain. Each closes via SKETCH → plan → build → QA cycle before next starts. Container can't close until all 6 sub-drops are done + container-level QA passes.
+
+### Sub-drop 5.1 — Polyglot tree-sitter + 3-tier catalog + LSP requirements
+
+- **State:** planning
+- **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.1_POLYGLOT_TREESITTER_AND_CATALOG/`
+- **Scope:** SPEC §6 expansion (3-tier kind catalog code + doc; LSP-required-from-day-one; Hylla-distribution-bundled LSPs Tier A/B/C; hierarchical-ID + token-count-aware splitting; 12 MVP + 8 post-MVP language set; doc-adapter research-spike + never-use-ta-directly discipline). SPEC §1.2.4 expansion (token-count summary floor + skip-for-in-code-prose by default + per-kind override). New §1.1.X invariants (LSP-required, distribution-bundles-LSPs).
+- **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Parts I, II, III + related XII.3 entries.
+- **Blocked by:** —
+
+### Sub-drop 5.2 — Tuple sub-axes expansion
+
+- **State:** planning
+- **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.2_TUPLE_AXES_EXPANSION/`
+- **Scope:** SPEC §3.1.3 expansion from 5-axis fixed to N-axis open registry. Sub-axes: `scope_binding.kinds_allow/deny`, `scope_binding.language_allow/deny`, `capability_tier.file_write_mode`, `capability_tier.summary_lane`, `capability_tier.summary_policy.{token_floor, in_code_prose, doc_files, per_kind}`, `capability_tier.review_cadence`, `trust.algo_provenance_allowlist/denylist`, `trust.confidence_threshold`. SPEC §1.1.7 explicit kind-filter rule.
+- **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Part XIII + tuple references in Parts I, II, IV, VII.
+- **Blocked by:** 5.1 (tuple's kind/lang filters reference the kind taxonomy defined in 5.1).
+
+### Sub-drop 5.3 — Concept extraction LLM-driven + bottom-up cascade + code-project docs ingest
+
+- **State:** planning
+- **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/`
+- **Scope:** SPEC §4.11 reframe from "auto-create" to LLM-driven + periodic re-review. §4.1 `algo_metadata` JSON field + re-review version dimension. §6.3 explicit bottom-up topological cascade order + merge-cascade-walks-ancestors-only invariant. §6.6 code-project docs (README/CHANGELOG/docs/*.md/CONTRIBUTING) as named scopes. New §4.X re-review cadence as consumer-configurable lane.
+- **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Part IV.
+- **Blocked by:** 5.2 (sequential per dev direction).
+
+### Sub-drop 5.4 — GDD primitives + file-write modes + linter/formatter + never-run-tests
+
+- **State:** planning
+- **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.4_GDD_PRIMITIVES_AND_LINTER_RESPONSIBILITY/`
+- **Scope:** SPEC §1.1.3 GDD primitives expansion (`file_write_mode` sub-axis; modes 1+2 in MVP; mode 3 named as planned future). NEW §1.1.X "Hylla never runs tests" hard invariant. NEW §6.X linter + formatter responsibility model (Hylla-owned parse-error always; style-lint optional consumer-configurable; formatter Tier A pure-Go bundled / Tier B fetcher / Tier C system). Part VIII mode-3 deferred-plan captured for post-dogfood refinement.
+- **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Parts VII, VIII.
+- **Blocked by:** 5.3 (sequential per dev direction).
+
+### Sub-drop 5.5 — Config cascade + MCP config surface
+
+- **State:** planning
+- **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.5_CONFIG_CASCADE/`
+- **Scope:** NEW §3.1.X "Configuration cascade" (7-layer L0 compile-time → L6 per-spawn-ephemeral; most-specific wins; TOML-canonical + DGraph-mirror with `version_start/version_end`). NEW §1.1.X invariant (config git-trackable; canonical source TOML; DGraph mirror read-only-queryable; SQLite explicitly NOT used). NEW §5.X MCP config surface (`hylla.config.show` + `hylla.config.reload` + `shadow.config.isolate`; NO `hylla.config.set` in MVP; future L4.5 runtime-overrides + validation surface). §3.1.6 graph-registry confirm `[graphs.<key>]` sections are L3 home.
+- **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Part XIV.
+- **Blocked by:** 5.4 (sequential per dev direction).
+
+### Sub-drop 5.6 — Concept canonical-ID + shadow implementation + algorithm registry deep detail
+
+- **State:** planning
+- **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.6_CONCEPT_REGISTRY_AND_SHADOW_AND_ALGO_REGISTRY/`
+- **Scope:** §4.10 hybrid canonical-ID mechanism (Hylla-internal slug + alias table + optional external-ontology grounding). §4.2 concept-node shape additions (`slug`, `aliases`, `external_refs`). §4.3 algorithm registry deep detail (`internal/algoregistry/` package shape, version lifecycle, replay semantics, three concrete relation_kind algorithm examples). NEW §3.X or §1.1.X shadow-graph implementation (DGraph predicate-prefix-per-shadow with app-layer overlay fallback; validate-at-first-shadow-impl-drop caveat).
+- **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Parts V, IX, X.
+- **Blocked by:** 5.5 (sequential per dev direction; picks up cross-cutting naming from 5.1-5.5).
+
+## Container-level QA pass (final)
+
+After all 6 sub-drops close:
+
+- Orch spawns container-level QA twins (`CONTAINER_QA_PROOF.md` + `CONTAINER_QA_FALSIFICATION.md`) per AGENT_CASCADE_DESIGN.md §7 ancestor-re-QA pattern. Opus, parallel, background.
+- Twins read the FULL post-amended SPEC.md and verify cross-sub-drop coherence:
+  - No orphaned cross-references.
+  - No numbering conflicts across new §X.Y clauses.
+  - No definition drift (kind taxonomy from 5.1 still referenced correctly downstream).
+  - All tuple sub-axes from Part XIII appear in §3.1.3 expansion.
+  - Every Part XII.3 / XIV.9 entry in `POLYGLOT_GDD_DESIGN_NOTES.md` landed somewhere in SPEC.md.
+  - No decision lands in TWO places with conflicting framings.
+- Falsification twin actively attacks: can you construct a tuple where 5.2's axes are valid but 5.5's config cascade can't store them? Does any sub-drop's "future axis" placeholder conflict with another sub-drop's actual definition?
+- Fail → route findings to owning sub-drop OR open remediation sub-drop 5.7+.
+- Pass → container closes; root `PLAN.md` flips DROP_5 to done.
+
+## Notes
+
+- Source-of-truth input across all sub-drops: `POLYGLOT_GDD_DESIGN_NOTES.md` at worktree root.
+- Per project rule (memory `feedback_plan_docs_living_only.md`): this PLAN.md is forward-looking only. No historical resolution lists.
+- All sub-drops are markdown-only. No Go code in any sub-drop within DROP_5.
+- Sequential ordering enforced via `_BLOCKERS.toml` chain (each sub-drop blocks the next) per dev direction 2026-05-12.
