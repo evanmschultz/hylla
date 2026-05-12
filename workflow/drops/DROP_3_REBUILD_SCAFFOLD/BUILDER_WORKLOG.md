@@ -40,3 +40,57 @@ Append a `## Droplet N.M — Round K` section per build attempt. See `workflow/d
 ### Hylla Feedback
 
 None — task touched only non-Go files (PLAN.md edit) plus brand-new Go files in a fresh module. No Hylla queries were needed: the SPEC anchors and SKETCH locks were inline in the spawn appendix + PLAN.md, the magefile shape was copied (SHAPE not CODE per SPEC §1.1.10) from the worktree-root `magefile.go` via direct `Read`, and the help-stub byte-string was specified literally in 3.1.A3. The old tree's magefile is in this same worktree (un-ingested as a separate artifact in this branch's `polyglot-foundation` view) so reading it via `Read` was cheaper than a Hylla call.
+
+## Droplet 3.1 — Round 2
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-11
+- **State transition:** `done` (R1 close) → `in_progress` (R2 open) → `done` (R2 close), per PLAN.md droplet 3.1 row.
+- **Scope:** narrow repair of two build-QA falsification R1 counterexamples (C30 + C31) in `next/magefile.go`. C32–C35 fragility flags explicitly deferred by orchestrator/dev; not touched. `next/go.mod` and `next/cmd/hylla/main.go` are R1-clean and not touched.
+- **Files touched:**
+  - `next/magefile.go` — C30 guard added in `CheckPkg` (godoc lines 97-107, guard at lines 112-114); C31 zero-coverage-rows check in `coverageGate` (lines 268-289, replacing the pre-R2 `for pkg, c := range pkgs` loop that carved testless packages via continue).
+  - `workflow/drops/DROP_3_REBUILD_SCAFFOLD/PLAN.md` — droplet 3.1 row state cycle `done → in_progress → done`.
+  - `workflow/drops/DROP_3_REBUILD_SCAFFOLD/BUILDER_WORKLOG.md` — this section (appended; R1 section unchanged).
+- **C30 fix — `CheckPkg` path-escape guard.**
+  - Construction in R1: `target := "./" + strings.TrimPrefix(pkg, "./")` allowed `mage checkPkg ../internal/core` to construct `./../internal/core` and run `go test` outside `next/`.
+  - Fix shape: before path normalization, reject any input where any of (a) empty, (b) contains `:` (defensive — Windows drive letters / URI shapes; `filepath.IsLocal` does not flag `:` on Unix), (c) `!filepath.IsLocal(pkg)` (covers `..`, absolute paths, Windows-reserved names — per `go doc path/filepath.IsLocal`), (d) `filepath.Clean(pkg) == "."` (`IsLocal` accepts `.` and `./`; we reject explicitly because "run go test against next/ itself" is already `mage check`, not `mage checkPkg .`).
+  - Error message: `checkPkg: %q is not a local package path (must be inside next/)`.
+  - Godoc on `CheckPkg` updated (lines 97-107) to document the guard semantics + the closure of falsification R1 C30.
+- **C31 fix — coverage-gate zero-rows check.**
+  - Construction in R1: a `*_test.go` file containing `//go:build never\npackage foo` (and no other test files) marks the package as `hasTests` via `packagesWithTests()` file-presence walk, but `go test` emits zero or absent coverage rows. Pre-R2 the `c.total == 0` branch at the old line 261 short-circuited via `continue`, so the package got a free pass — neutralizing SKETCH §9.9 / CLAUDE.md M12 "no placeholder test files" at the mechanical gate.
+  - Fix shape: changed the gate loop from `for pkg, c := range pkgs` (with `if !hasTests[pkg] { continue }`) to `for pkg := range hasTests` (looking up `pkgs[pkg]`). Two cases now fail loudly: (1) `pkg` is in `hasTests` but absent from `pkgs` (package has only `//go:build never` test files and no production statements to instrument — `go test` emits no profile rows for it at all), (2) `pkg` is in `hasTests`, present in `pkgs`, with `total == 0` (no statements ever executed). Both cases append `"  %s: *_test.go files present but no test functions ran (placeholder-test? excluded by build tag?)"` to `failures`. Testless packages (in `pkgs` but not in `hasTests`) are naturally excluded — same SKETCH §9.5 carve-out semantics as before, achieved via iteration direction.
+  - Picked option (a) per spec: simpler, mechanical, build-tag-aware. Option (b) (AST scan for `func TestX`) deferred — if a legitimate use case for excluded `_test.go` files coexisting with real tests emerges later, a future drop can swap.
+- **C31 transient verification scaffold (created + verified + scrubbed):**
+  - Created `next/internal/dummy/dummy.go` (`package dummy`, no functions in final form) + `next/internal/dummy/dummy_test.go` (`//go:build never\npackage dummy`).
+  - Variant 1 (production file with one function): `mage check` returned non-zero with `coverage floor (70.0%) violated:\n  github.com/evanmschultz/hylla-next/internal/dummy: 0.0% < 70.0%` — caught by existing 70% gate (production statements covered 0% by zero test runs).
+  - Variant 2 (production file empty / no statements): `mage check` returned non-zero with `coverage floor (70.0%) violated:\n  github.com/evanmschultz/hylla-next/internal/dummy: *_test.go files present but no test functions ran (placeholder-test? excluded by build tag?)` — caught by the new zero-rows check (the C31-specific failure path).
+  - Both variants demonstrate the fix: zero-tests-run is now mechanically rejected regardless of production-statement presence.
+  - Scrub: removed both files via `rm`, removed empty `next/internal/dummy/` + `next/internal/` directories via `rmdir`. Post-scrub `git status` reports only `next/magefile.go` + `workflow/drops/DROP_3_REBUILD_SCAFFOLD/PLAN.md` modified, no untracked files under `next/internal/`.
+- **Verifications run (from `next/`, all clean tree post-scaffold-scrub):**
+  - `mage check` — exit 0. Stdout: `	github.com/evanmschultz/hylla-next/cmd/hylla		coverage: 0.0% of statements`. The single `cmd/hylla` package remains testless → carved out by `packagesWithTests()` returning an empty set → loop body never fires → empty `failures` slice → returns nil. Same R1 happy-path behavior preserved.
+  - `mage checkPkg cmd/hylla` — exit 0 (happy path on an existing in-`next/` package). Same testless carve-out applies.
+  - `mage checkPkg ../internal/core` — exit non-zero. Stderr: `Error: checkPkg: "../internal/core" is not a local package path (must be inside next/)`. C30 guard fires before `go test` is invoked.
+  - `mage checkPkg /tmp/foo` — exit non-zero. Stderr: `Error: checkPkg: "/tmp/foo" is not a local package path (must be inside next/)`. C30 guard fires.
+  - `mage checkPkg internal/core` — exit non-zero (NOT a C30 hit). Stderr from `go test`: `stat /Users/.../next/internal/core: directory not found`. The C30 guard PASSES for this valid-shape input; the underlying `go test` fails because droplet 3.2 has not yet created `internal/core/`. This is expected pre-3.2 and matches the spawn appendix's "underlying `go test` failure on a missing package is expected pre-3.2" note.
+  - `mage build` — exit 0. Produces `next/bin/hylla` (no regression on R1's binary build).
+- **Picks (recorded so build-QA falsification R2 has the contract):**
+  - C30 guard order: explicit empty check first → combined IsLocal/`:`/`Clean(pkg)==".".` check second. Two error messages (empty vs not-local) so users distinguish "missing arg" from "bad shape" cleanly.
+  - C30 `:` rejection: chose `strings.ContainsRune(pkg, ':')` over a more elaborate URL/drive-letter regex. The spec called the check defensive; ContainsRune is sufficient for the documented threat model (Windows drive letters, URI prefixes) and adds zero allocation.
+  - C31 loop pivot: iterated `hasTests` rather than `pkgs` (semantically equivalent to "for each package declared has-tests, demand evidence of execution"). Considered keeping the `for pkg, c := range pkgs` outer loop and adding a separate `for pkg := range hasTests` audit loop after, but single-loop pivot is shorter, has one failure message path, and removes the `c.total == 0 { continue }` line entirely (which is what made C31 land in the first place).
+- **Acceptance bullet coverage (R2 reverification, with R1 baselines reaffirmed):**
+  - **3.1.A1**: pass (untouched — `next/go.mod` not modified in R2).
+  - **3.1.A2**: pass (`mage -l` still lists exactly four targets; CheckPkg signature unchanged — only body + godoc edited).
+  - **3.1.A3**: pass (untouched — `next/cmd/hylla/main.go` not modified in R2).
+  - **3.1.A4**: pass — `mage check` exits 0 from `next/` on clean post-scaffold tree; coverage gate remains a no-op via testless carve-out (the new iteration direction is fully equivalent on the carve-out axis).
+  - **3.1.A5**: pass (`var Default = Check` untouched).
+  - **3.1.A6**: pass — only `next/magefile.go` modified under `next/`; transient C31 scaffold created and removed before R2 close. `git status` confirms no new untracked files under `next/internal/`.
+- **Hard rules observed:**
+  - `mage install` not run.
+  - C32–C35 not touched.
+  - `next/go.mod` not modified.
+  - `next/cmd/hylla/main.go` not modified.
+  - Scaffold scrubbed; `git status` post-R2-close shows only `next/magefile.go` and `workflow/drops/DROP_3_REBUILD_SCAFFOLD/BUILDER_WORKLOG.md` modified. PLAN.md's droplet 3.1 row cycled `done → in_progress → done` during R2 in the working tree, but the net file-diff against HEAD is empty (R1 left the row at `done`, R2 ends at `done`), so PLAN.md does not appear in `git status`. No untracked files under `next/internal/` — scaffold cleanup confirmed.
+
+### Hylla Feedback
+
+None — R2 task is a narrow Go magefile patch in a fresh module; the falsification report quoted the exact line ranges + intended fix shape, and `filepath.IsLocal` semantics were resolved via `go doc path/filepath.IsLocal` (stdlib, not Hylla scope). No Hylla queries fired during R2.

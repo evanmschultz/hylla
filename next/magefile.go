@@ -94,9 +94,23 @@ func Check() error {
 // prepending ./ before invoking go test / go vet so callers can use the
 // natural import form (which is what 3.2's build-QA uses for
 // `mage checkPkg internal/core`).
+//
+// The argument is gated through path/filepath.IsLocal so any input that would
+// escape next/ (containing "..", absolute, empty, Windows-reserved) is
+// rejected before go test / go vet are invoked. `.` is rejected explicitly
+// (filepath.IsLocal accepts ".") since "run go test against next/ itself" is
+// what `mage check` already does; CheckPkg is the per-package gate. A `:` is
+// rejected defensively to catch Windows-style drive letters and URI-shaped
+// inputs that IsLocal does not flag on Unix.
+//
+// Closes build-QA falsification R1 C30 (path-escape via `mage checkPkg
+// ../internal/core`).
 func CheckPkg(pkg string) error {
 	if pkg == "" {
 		return fmt.Errorf("checkPkg: pkg argument is required (e.g. `mage checkPkg internal/core`)")
+	}
+	if strings.ContainsRune(pkg, ':') || !filepath.IsLocal(pkg) || filepath.Clean(pkg) == "." {
+		return fmt.Errorf("checkPkg: %q is not a local package path (must be inside next/)", pkg)
 	}
 	target := "./" + strings.TrimPrefix(pkg, "./")
 	if err := goTest(target); err != nil {
@@ -252,13 +266,20 @@ func coverageGate(profilePath string) error {
 	}
 
 	var failures []string
-	for pkg, c := range pkgs {
-		if !hasTests[pkg] {
-			// Carve-out per SKETCH §9.5: packages with zero *_test.go files
-			// are excluded from the gate.
-			continue
-		}
-		if c.total == 0 {
+	// Iterate hasTests (not pkgs) so packages declared "has tests" via file
+	// presence but absent / empty in the coverage profile are caught. A
+	// package can land in hasTests but produce zero coverage rows when every
+	// *_test.go in it is excluded by build tag (e.g. //go:build never) and
+	// the package has no production *.go files for the profile to instrument,
+	// OR when the test files compile but no func TestX runs. Either way a
+	// hasTests package with zero coverage rows is a placeholder-test bypass
+	// per SKETCH §9.9 / CLAUDE.md M12 — fail loudly.
+	//
+	// Closes build-QA falsification R1 C31.
+	for pkg := range hasTests {
+		c, ok := pkgs[pkg]
+		if !ok || c.total == 0 {
+			failures = append(failures, fmt.Sprintf("  %s: *_test.go files present but no test functions ran (placeholder-test? excluded by build tag?)", pkg))
 			continue
 		}
 		pct := float64(c.covered) / float64(c.total) * 100.0
