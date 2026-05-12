@@ -1,6 +1,6 @@
 # DROP_3 — Rebuild scaffolding (first cut of `next/`)
 
-**State:** planning
+**State:** building
 **Blocked by:** DROP_2 (closed 2026-05-11; SPEC.md is the contract source)
 **Paths (expected):** `next/go.mod`, `next/cmd/hylla/`, `next/internal/core/`, `next/magefile.go`
 **Packages (expected):** `github.com/evanmschultz/hylla-next` (new module), `.../cmd/hylla`, `.../internal/core`
