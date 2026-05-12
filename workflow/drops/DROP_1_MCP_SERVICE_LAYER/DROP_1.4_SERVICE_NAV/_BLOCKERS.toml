@@ -1,0 +1,33 @@
+# _BLOCKERS.toml — workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.4_SERVICE_NAV/
+# Immediate-children sibling blocker ledger.
+# Mirrors inline `Blocked by:` bullets in PLAN.md; PLAN.md is truth.
+
+[[blockers]]
+node = "1.4.2"
+blocked_by = ["1.4.1"]
+reason = "same package internal/service/nav; 1.4.1 establishes the package"
+
+[[blockers]]
+node = "1.4.3"
+blocked_by = ["1.4.2"]
+reason = "same package; util.go uses dqlQuote/dqlFirst from dql.go; cloneStringSet serves expandNavNode in later droplets"
+
+[[blockers]]
+node = "1.4.4"
+blocked_by = ["1.4.3"]
+reason = "same package; query.go uses MergeLogicalTraversalGroups, DedupeLogicalTraversalNodes from util.go"
+
+[[blockers]]
+node = "1.4.5"
+blocked_by = ["1.4.4"]
+reason = "same package; scope.go uses LogicalTraversalNode type and QueryLogicalTraversalNodes from query.go; ALSO conditionally blocked by sub-drop 1.3 completing (see N.4 in PLAN.md)"
+
+[[blockers]]
+node = "1.4.6"
+blocked_by = ["1.4.5"]
+reason = "same package; scope_nav.go calls ExpandScopedEdge + QueryLegacyReverseEdge on LogicalTraversalScope from scope.go"
+
+[[blockers]]
+node = "1.4.7"
+blocked_by = ["1.4.6"]
+reason = "same package; scope_payload.go calls FindReferencesPayload chain which uses ExpandScopedEdge from scope_nav.go"
