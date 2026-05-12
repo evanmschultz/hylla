@@ -1,6 +1,6 @@
 # DROP_1.1 — service/search typed search extraction
 
-**State:** building
+**State:** done
 **Blocked by:** — (parent's 1.0 + 1.0b precursors closed 2026-05-11; both Phase 1a precursors complete)
 **Paths (expected):** `internal/service/search/**` (new dir only)
 **Packages (expected):** `internal/service/search` (new)
@@ -10,7 +10,7 @@
 **Sketch:** `../SKETCH.md`
 **Parent QA history (durable):** `../PLAN_QA_PROOF*.md`, `../PLAN_QA_FALSIFICATION*.md`, `../SKETCH_QA_*.md`
 **Started:** 2026-05-11
-**Closed:** —
+**Closed:** 2026-05-11
 
 ## Scope
 

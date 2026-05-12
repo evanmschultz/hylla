@@ -102,7 +102,7 @@ Phase 1b's effective shape becomes `{1.0, 1.0b} → {1.1, 1.2, 1.3, 1.4, 1.5, 1.
 
 ### Sub-drop 1.1 — service/search extraction
 
-- **State:** planning
+- **State:** done
 - **Directory:** `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.1_SERVICE_SEARCH/`
 - **Scope:** Create `internal/service/search/` package. Extract typed search service (Hybrid / Keyword / Vector) + RawDQL handler from `internal/cli/mcp_search.go` (564 lines) plus the search-side DQL builders in `internal/cli/mcp_queries.go` (e.g. `keywordSearchQuery`, `buildVectorSearchRoot`, `buildKeywordFilter`, `searchModeFilter`, `effectiveSearchVisibilityMode`, `normalizeSearchIDMode`, `normalizeSearchInternalMode`, `normalizeSearchTestMode`, `validateSearchNodeType`, `decodeSearchHits`, `filterSearchHitsByRepoRef`, `filterSearchRawByRepoRef`, `dgraphTypeForSearch`, `normalizeKeywordFields`, `trimOuterBraces`, `searchExecution`, `queryNeeds`). Imports `internal/service/scope` for `ParseScopedRepoRef` / `ParseOptionalRepoRef` / `RepoBranchFilter` / `RepoRefValue` / `JoinFilterClauses` / `RepoScopeFilter` / `RootNodeFilter` / `SnapshotVersionFilter` (DQL primitives that `keywordSearchQuery` + `buildVectorSearchRoot` reach). Imports `internal/service/normalize` for `SearchSourceKeyword` / `SearchSourceVector` constants + `ContainsString` (used by `executeKeywordSearch`). Co-located tests. Pure-additive — `internal/cli/mcp_search.go` and `internal/cli/mcp_queries.go` not modified in this sub-drop.
 - **Paths (expected):** `internal/service/search/**` (new dir only).
