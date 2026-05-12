@@ -69,7 +69,7 @@ Files: 6 production + 2 test. No subdirectories beyond what is shown. No `Doc()`
 
 ## §5. Core types in scope
 
-### §5.1 `ArtifactRef` (SPEC §3.1.1)
+### §5.1 `ArtifactRef` + `Snapshot` window (SPEC §3.1.1 + §3.1.2 + §3.1.13)
 
 ```go
 package core
@@ -83,23 +83,35 @@ type ArtifactRef struct {
 }
 
 // String returns the canonical "artifact_id@branch" form, omitting the @branch
-// suffix when Branch is empty. The empty-branch form is used by callers that
-// reference an artifact at the default-branch level (e.g. consumers that have
-// not bound to a specific branch).
+// suffix when Branch is empty (matches current-tree core.ArtifactRef.String()
+// behavior). The empty-branch form is used by callers that reference an
+// artifact at the default-branch level.
 func (r ArtifactRef) String() string { ... }
+
+// Snapshot bounds an artifact row's validity window using the snapshot_start
+// / snapshot_end axis per SPEC §2.4 modern axis. The rebuild commits to this
+// axis from day one; the legacy version_start / version_end fallback per
+// SPEC §3.1.2 is NOT carried forward (forward-only ingest per §3.1.13 means
+// the rebuild never reads pre-snapshot_* data).
+type Snapshot struct {
+    Start int64
+    End   int64
+}
+
+// OpenSnapshotEnd is the sentinel End value indicating a row is still open
+// (not yet superseded by a later snapshot). Equals math.MaxInt64.
+const OpenSnapshotEnd = int64(^uint64(0) >> 1)
 ```
 
-Plus a `Version` / `VersionWindow` shape capturing SPEC §3.1.2 (`version_start` / `version_end` schema). Exact name + shape decided by the planner, but should support:
-
-- The "current row" default (`version_end IS NULL` semantic, or a sentinel like `OpenVersionEnd` — see SPEC §3.1.13 forward-only ingest).
-- An "as-of-version" query shape so future drops can express time-travel without refactoring the foundation.
+Exact final shape is the planner's call (`Snapshot` as a struct vs `SnapshotStart` / `SnapshotEnd` as bare `int64` fields on `ArtifactRef` are both viable). The contract is: a snapshot is a `[Start, End]` interval over `int64`, `End == OpenSnapshotEnd` means "current," and the rebuild never writes `version_*` legacy columns.
 
 Test coverage (TDD-first):
 
-- `ArtifactRef.String()` empty branch.
-- `ArtifactRef.String()` populated branch.
+- `ArtifactRef.String()` empty branch returns `"artifact_id"`.
+- `ArtifactRef.String()` populated branch returns `"artifact_id@branch"`.
 - Round-trip parse if planner decides to include a `Parse` function (worth considering — SPEC's ergonomic surface uses `artifact_id@branch` literal strings).
-- Version-window equality + ordering tests if the shape is anything more structured than `int64`.
+- `Snapshot` open / closed / equality / ordering tests if the planner declares it as a struct rather than bare fields.
+- `OpenSnapshotEnd` equals `math.MaxInt64` (single sanity-check test).
 
 ### §5.2 `EnrichmentMode` (SPEC §3.1.5)
 
@@ -153,14 +165,15 @@ Three droplets, strict chain `3.1 → 3.2 → 3.3`. Same Go module, so serialize
   - `mage check` from `next/` passes with no test files yet (vet + race-test target must accept the zero-test case cleanly, OR the magefile gates on coverage only when tests exist).
 - **Blocked by:** —
 
-### §7.2 Droplet 3.2 — `ArtifactRef` + version-window types
+### §7.2 Droplet 3.2 — `ArtifactRef` + `Snapshot` window
 
 - **Paths:** `next/internal/core/artifact_ref.go`, `next/internal/core/artifact_ref_test.go`
 - **Packages:** `github.com/evanmschultz/hylla-next/internal/core`
 - **Acceptance:**
   - `ArtifactRef` struct exported per §5.1. Godoc on every exported declaration.
   - `String()` method renders canonical form. Empty `Branch` omits the `@branch` suffix.
-  - Version-window type (exact name + shape per planner) exists with godoc citing SPEC §3.1.2 + §3.1.13.
+  - `Snapshot` window type (struct or bare fields per planner) exists with godoc citing SPEC §2.4 modern axis + §3.1.13 forward-only invariant.
+  - `OpenSnapshotEnd` sentinel exported.
   - Table-driven tests cover the trace cases named in §5.1.
   - `mage check` passes with coverage ≥ 90% on this file (90% target for service-grade types per SPEC §1.2.1).
 - **Blocked by:** 3.1
@@ -189,15 +202,15 @@ Sketch-QA + build-QA can verify these mechanically:
 - **§8.7 No raw `go` commands.** All verification routes through `mage`. Per project CLAUDE.md.
 - **§8.8 Forward-only invariant readiness.** The version-window type's godoc names SPEC §3.1.13 — the rebuild does not need to ENFORCE forward-only in DROP_3 (no storage yet), but the contract should reference the invariant so later drops can build against it.
 
-## §9. Open questions for the dev
+## §9. Open questions — DECIDED 2026-05-12 by dev
 
-These need a call before sketch-QA fires; flagged for explicit decision rather than left to the planner:
+All five locked. Recorded here for audit + because the planner reads SKETCH.md and needs the explicit ground.
 
-- **§9.1 Module path.** I've named it `github.com/evanmschultz/hylla-next`. Alternative: `github.com/evanmschultz/hylla/next` (subdir-rooted at the same repo path, distinct go module). The latter is closer to "this IS Hylla, just in `next/`" framing; the former is closer to "the rebuild is its own identity for now." Either works mechanically. Your call.
-- **§9.2 Version-window type shape.** Three options: (a) two `int64` fields `VersionStart` / `VersionEnd`, (b) a `VersionWindow` struct with `Start` / `End` and methods, (c) name them `SnapshotStart` / `SnapshotEnd` per the SPEC's more recent `snapshot_*` terminology (SPEC §2.4 mentions `snapshot_end` as the modern axis with `version_*` as legacy fallback). The legacy fallback is for old data; the rebuild can pick the modern axis from day one. Rec: (c) with `int64` pair on `ArtifactRef` or a small `Snapshot` struct.
-- **§9.3 `String()` on `ArtifactRef` for empty branch.** Two options: omit `@branch` entirely (`"artifact_id"`) vs render `"artifact_id@"` (trailing `@`). The current tree uses option A per `core.ArtifactRef.String()`. Rec: match current tree.
-- **§9.4 Help stub content.** Three options: (a) literal `"hylla — graph-driven development primitives"` one-liner, (b) the full SPEC mission paragraph, (c) defer the help content to a later CLI drop and just emit `"hylla scaffold"` placeholder. Rec: (a) — short, ships meaning, doesn't preview surface that isn't built.
-- **§9.5 Coverage check scope.** Current-tree mage's `check` runs coverage across all packages. DROP_3 has only `internal/core` with tests. Should `mage check` (a) require ≥70% coverage on every package that has tests, ignoring testless packages, or (b) require coverage on every package full stop, forcing trivial smoke tests on `cmd/hylla`? Rec: (a). The help stub is so thin that coverage on it is busywork.
+- **§9.1 Module path** — DECIDED: `github.com/evanmschultz/hylla-next`. Distinct identity matches the distinct Hylla artifact; subdir form has tooling friction with `go install` and module-path-equals-repo-path assumptions.
+- **§9.2 Snapshot window** — DECIDED: `snapshot_*` axis from day one (SPEC §2.4 modern). Rebuild does not carry the `version_*` legacy fallback. `Snapshot{Start, End int64}` struct OR bare `SnapshotStart` / `SnapshotEnd` fields on `ArtifactRef` both acceptable — planner picks the exact shape during Phase 1. `OpenSnapshotEnd = int64(^uint64(0) >> 1)` is the open-row sentinel.
+- **§9.3 `ArtifactRef.String()` empty branch** — DECIDED: omit `@branch` entirely. Matches current tree behavior.
+- **§9.4 Help stub content** — DECIDED: `"hylla — graph-driven development primitives"` one-liner. No SPEC mission paragraph, no placeholder.
+- **§9.5 Coverage check scope** — DECIDED: ≥70% on every package that has tests; testless packages (e.g. `cmd/hylla` in DROP_3) skipped. Later drops that add real CLI subcommands bring real tests.
 
 ## §10. What sketch-QA should attack
 
