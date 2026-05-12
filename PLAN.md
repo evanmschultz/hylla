@@ -18,6 +18,8 @@ This file is the **drop-container index** for hylla's cascade workflow. Each row
 
 This worktree is on the **`polyglot-foundation`** branch — the Hylla rebuild's working trunk. All new rebuild code lives under **`next/`** (see `next/README.md`). The old tree at branch root (`cmd/`, `internal/`, `magefile.go`, etc.) is **reference-only** — kept on this branch for git-history continuity, scheduled for removal in a later cleanup drop. Rebuild Go code never imports anything from the old tree.
 
+**Required session-start reading for any rebuild drop from DROP_5 onward**: `POLYGLOT_GDD_DESIGN_NOTES.md` at worktree root. This doc is the **canonical cross-drop design input** for the rebuild — locks 3-tier kind catalog, polyglot block kinds, LSP-required + Hylla-distribution-bundles-LSPs invariant, doc-format adapters, summary-policy rules, concept canonical-ID hybrid, shadow-graph DGraph-predicate-prefix recommendation, algorithm registry pluggability, configuration cascade, Logger port shape (slog-backed), and a 33-drop sequencing roadmap to MVP RELEASE. Every rebuild SKETCH cites the relevant Part(s) before authoring. Deferred items across the cascade are tracked in Parts XI.1 (still-open, rebuild-drop scope) + XI.2 (new opens) + XV.6+XV.9 (Logger deferrals) + per-drop CLOSEOUT.md + REFINEMENTS.md.
+
 **Hylla artifacts in play:**
 
 - `github.com/evanmschultz/hylla-next@polyglot-foundation` — the rebuild artifact, ingested from `next/`. Subagent queries about rebuild code go here.
