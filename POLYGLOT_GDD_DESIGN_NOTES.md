@@ -19,6 +19,22 @@ Replaces SPEC §6.2's current 6-monolithic-kind taxonomy with a tiered model whe
 - **Tier 2 — Analysis-substrate (persisted, NOT LLM-summarized).** Sub-symbol nodes enabling graph-traversal heuristics (memory-leak detection, resource-flow analysis, concurrency-bug detection). Persisted with structural relationships + concept-tag inheritance from parent tier-1 node. No dedicated LLM call.
 - **Tier 3 — Opaque (lives inside parent's body_range, not separately persisted).** Loop counters, single-line expressions without resource semantics, syntactic noise. Searchable via the parent symbol's content axis but not its own node.
 
+#### I.1.4 Content-duplication invariant (applies across all tiers)
+
+When a child node is emitted (tier-2 promoted from inside a tier-1 parent, OR tier-1 doc child like DocstringBlock inside a Function), the child's text **also remains in the parent's content field**. Same text, two places. Intentional redundancy for queryability.
+
+- **Parent contains everything**: a Function's content field = its entire `{ … }` body INCLUDING embedded docstrings, comments, loop bodies, allocation sites, resource acquisitions, function calls — every child node's text appears in the parent's content.
+- **Children are addressable separately**: a LoopStatement tier-2 child has its own content field carrying just the loop's text. A DocstringBlock child has its own content field carrying just the docstring text. Same text as in parent's content; different node identity.
+- **Loop-in-function analogy generalizes universally**: this is exactly the model dev framed in the GDD-discussions session. A `for { ... }` loop's text appears in both the parent Function's content AND the LoopStatement tier-2 child's content (when emitted). Same rule applies to docstrings, comments, allocations, resource acquisitions, match arms, async blocks, etc.
+- **Why this is right**:
+  - Search-everywhere works at parent level: `hylla.search "memory leak"` against `kind=Function` matches functions whose body OR docstring OR embedded constructs mention the concept.
+  - Targeted search works at child level: `hylla.search "memory leak" kinds=[DocstringBlock]` returns only docstring matches.
+  - Graph nav works in both directions via parent-child edges.
+  - Concept-tag extraction can operate at the right granularity: prose-extraction LLM runs on DocstringBlock content; code-extraction runs on Function body content; both contribute concept-edges (one direct, one via the docstring child).
+  - Token cost paid once during ingest (LLM call per node, not per duplicated text instance).
+- **Storage cost trade-off**: same text appears at parent + child in DGraph string storage. Cheap byte cost; gained query simplicity (every node self-contained for search, no substring-extraction logic).
+- **Doc-side generalizes too**: a Markdown Section's content includes its embedded CodeBlock text, Equation text, Citation text. Children carry their own. Same rule.
+
 ### I.2 Token-count summary skip rule
 
 Replaces / extends SPEC §1.2.4.
