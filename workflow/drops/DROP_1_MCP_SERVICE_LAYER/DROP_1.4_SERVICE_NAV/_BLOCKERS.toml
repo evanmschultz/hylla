@@ -15,12 +15,12 @@ reason = "same package; util.go uses dqlQuote/dqlFirst from dql.go; cloneStringS
 [[blockers]]
 node = "1.4.4"
 blocked_by = ["1.4.3"]
-reason = "same package; query.go uses MergeLogicalTraversalGroups, DedupeLogicalTraversalNodes from util.go"
+reason = "same package; query.go uses DedupeLogicalTraversalNodes (called by queryLogicalTraversalNodes + queryLogicalTraversalRefs), sanitizeLogicalIDs, and buildLogicalIDFilter (called by queryLogicalNodesByIDs) from util.go"
 
 [[blockers]]
 node = "1.4.5"
 blocked_by = ["1.4.4"]
-reason = "same package; scope.go uses LogicalTraversalNode type and QueryLogicalTraversalNodes from query.go; ALSO conditionally blocked by sub-drop 1.3 completing (see N.4 in PLAN.md)"
+reason = "same package; scope.go uses LogicalTraversalNode type and QueryLogicalTraversalNodes from query.go; ALSO blocked by sub-drop 1.3 completing (N.4 resolved — 1.4.5 imports refs.FindReferencesTraversalFilter)"
 
 [[blockers]]
 node = "1.4.6"
