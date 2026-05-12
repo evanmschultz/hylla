@@ -64,12 +64,18 @@ Per-drop lifecycle is canonical in `workflow/drops/WORKFLOW.md` (Phases 1–7: p
 
 **Code is NEVER committed or pushed without per-droplet QA passing first**, and **Hylla self-reingest is drop-end only** — both rules are enforced inside WORKFLOW.md's phases. Subagents never trigger reingest.
 
+## Branch Context — polyglot-foundation
+
+This worktree is on the **`polyglot-foundation`** branch. The rebuild lives under **`next/`** (see `next/README.md`). The old tree at branch root is **reference-only** — never imported by rebuild code. Rebuild work treats `next/` as the project root for path-relative reasoning; cascade workflow docs (`PLAN.md`, `CLAUDE.md`, `WORKFLOW.md`, `workflow/drops/`, `SPEC.md`) stay at worktree root, not inside `next/`.
+
 ## Hylla Self-Ingest Baseline
 
-Hylla ingests its own committed code as the primary evidence source for builder / QA / planner subagents.
+Hylla ingests committed code as the primary evidence source for builder / QA / planner subagents. The rebuild branch has **two artifacts in play** — one for the rebuild, one for the old tree as reference.
 
-- **Artifact ref**: `github.com/evanmschultz/hylla@main` — Hylla resolves `@main` to the latest ingest automatically. Do not track snapshot numbers or commit hashes here.
-- **Ingest is drop-end only**, not per-droplet. Only the orchestrator triggers ingest. Always `enrichment_mode=full_enrichment`, always from the GitHub remote, never before `git push` + CI green. Subagents never trigger ingest.
+- **Rebuild artifact**: `github.com/evanmschultz/hylla-next@polyglot-foundation` — ingested from the `next/` subdirectory of this worktree (`source_dir` + `artifact_id` override on `hylla_ingest`). Subagent queries about rebuild code use this artifact.
+- **Reference artifact**: `github.com/evanmschultz/hylla@main` — ingested from the `main/` worktree (the current tree). Subagent queries about the old surface, prior design rationale, or SPEC-cited current behavior use this artifact.
+- **Ingest is drop-end only**, not per-droplet. Only the orchestrator triggers ingest. Always `enrichment_mode=full_enrichment`, never before `git push` + CI green. Subagents never trigger ingest.
+- **Ingest invocation hint (rebuild artifact):** `hylla_ingest(source_url="https://github.com/evanmschultz/hylla.git", ref=<commit-hash>, branch="polyglot-foundation", artifact_id="github.com/evanmschultz/hylla-next", source_dir="next", enrichment_mode="full_enrichment")`. Note: `ref` must be a commit hash; `main` / `polyglot-foundation` as a literal ref fails resolution (observed 2026-05-12; tracked in `HYLLA_FEEDBACK.md`).
 
 ### Code Understanding Rules
 

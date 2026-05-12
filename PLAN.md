@@ -14,14 +14,31 @@ This file is the **drop-container index** for hylla's cascade workflow. Each row
 - Do **not** edit drop rows mid-build. Drop-internal state lives in `workflow/drops/DROP_N_<NAME>/PLAN.md`, not here.
 - Cross-drop ordering goes in the `Blocked by` column — same semantics as droplet `blocked_by` inside a drop's `PLAN.md`.
 
+## Branch Context — polyglot-foundation
+
+This worktree is on the **`polyglot-foundation`** branch — the Hylla rebuild's working trunk. All new rebuild code lives under **`next/`** (see `next/README.md`). The old tree at branch root (`cmd/`, `internal/`, `magefile.go`, etc.) is **reference-only** — kept on this branch for git-history continuity, scheduled for removal in a later cleanup drop. Rebuild Go code never imports anything from the old tree.
+
+**Hylla artifacts in play:**
+
+- `github.com/evanmschultz/hylla-next@polyglot-foundation` — the rebuild artifact, ingested from `next/`. Subagent queries about rebuild code go here.
+- `github.com/evanmschultz/hylla@main` — the old-tree reference artifact, ingested from `main/`. Subagent queries when the SPEC, prior design decisions, or the old surface need consultation go here.
+
+**Drop state on this branch:**
+
+- DROP_1 (MCP service-layer extraction on `main`) does **not** apply to the rebuild. It stays open on `main` only; this branch ignores it.
+- DROP_2 (SPEC authoring) is closed on `main` and inherited here at branch point. The closed-out `SPEC.md` is the contract source for every rebuild drop.
+- DROP_3 onward — the rebuild proper. DROP_3 is the first scaffolding drop (see `SPEC.md §10.9-§10.12`).
+
 ## Drop Tree
 
 | ID | Title | State | Blocked by | Directory | Closed |
 |---|---|---|---|---|---|
 | DROP_1 | MCP service-layer extraction (foundation for stdio + dynamic config + GDD) | planning | — | `workflow/drops/DROP_1_MCP_SERVICE_LAYER/` | — |
 | DROP_2 | Hylla SPEC.md (foundational specification for the rebuild on a new branch) | done | — | `workflow/drops/DROP_2_HYLLA_SPEC/` | 2026-05-11 |
+| DROP_3 | Rebuild scaffolding — first cut of `next/` (core types + skeleton tree) | planning | DROP_2 | `workflow/drops/DROP_3_REBUILD_SCAFFOLD/` | — |
 
 ## Notes
 
 - The cascade workflow was adopted on `2026-05-09`. Pre-adoption planning lives in `LEGACY_PLAN.md` and the other legacy docs listed above; that material is not migrated into the cascade index — it stays as historical reference.
 - The first drop should be small enough to exercise the full Phase 1–7 lifecycle (planner → plan-QA twins → discuss → build → build-QA twins → verify → closeout) without producing too much output to review. Treat it as a workflow shakedown.
+- DROP_3 scaffolding (this branch's first build drop) is itself the cascade's first Go-code drop after the SPEC. Sketch + planner work happens before any code goes in `next/`.
