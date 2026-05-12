@@ -39,4 +39,31 @@ Append a `## Droplet N.M — Round K` section per build attempt. See `workflow/d
 
 ### Hylla Feedback
 
-- **`hylla_node_full` with `detail_mode=raw` returns oversized payloads (53K+ tokens) for functions with standard library callers.** Query: `hylla_node_full(node_id="github.com/evanmschultz/hylla/internal/cli/normalizeRepoOverviewPayload", detail_mode=raw)`. Missed because: `external_docs` embeds full Godoc for every stdlib symbol referenced (json, strings, fmt, etc.), ballooning the response to 132K characters. Worked via: direct `Read` of `internal/cli/mcp_tools.go` at the relevant line ranges. Suggestion: add `detail_mode=concise` (or make `detail_mode=summary` drop `external_docs` + `dependency_relations_*` JSON-string blobs while retaining `content`, `code.depends_on`, and `callers`). This was the same ergonomic issue logged in the PLAN.md Hylla Feedback section (entry 2) — confirming it is reproducible and load-bearing friction.
+- **`hylla_node_full` with `detail_mode=raw` returns oversized payloads (53K+ tokens) for functions with standard library callers.**
+
+## Droplet 1.2.2 — Round 1
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-11
+- **Files touched:**
+  - `internal/service/artifact/metadata.go` (new, 110 LOC)
+  - `internal/service/artifact/metadata_test.go` (new, 230 LOC)
+  - `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.2_SERVICE_ARTIFACT/PLAN.md` (state: todo → in_progress → done)
+  - `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.2_SERVICE_ARTIFACT/BUILDER_WORKLOG.md` (this file)
+- **Mage targets run:**
+  - `mage fix` (pass — gofumpt formatting)
+  - `mage checkPkg ./internal/service/artifact` (pass — 43 tests, 92.2% coverage, vet + lint clean)
+- **Pure-additive check:** `git diff --stat HEAD -- internal/cli/` → empty (no cli files touched)
+- **Notes:**
+  - All source symbols verified via Hylla `hylla_node_full(detail_mode=summary)` before any authoring. Struct content (27 fields) confirmed from Hylla `content` field. Function body for `normalizeRepoMetadataItem` obtained from Hylla `content` field — exact field-by-field copy without needing a file read fallback.
+  - `core.ArtifactMetadata` fields verified: `EnrichmentStatus` is type `core.EnrichmentStatus` (requires `string()` cast), timestamps are `time.Time` (zero check via `.IsZero()`), `LLMCostSummary` is a `string` (decoded via `decodeStoredLLMCostSummary`).
+  - `LoadArtifactMetadata` returns `(core.ArtifactMetadata, bool, error)` — the `bool` not-found path produces a wrapped sentinel error in `ExecuteMetadata`.
+  - `metadataTestStorage` embeds `*stubStorage` and overrides `LoadArtifactMetadata` via a function field, avoiding any modification of `overview_test.go`.
+  - RED confirmed: `mage checkPkg` with only `metadata_test.go` present → `undefined: NormalizeMetadataItem` vet error. GREEN: all 43 tests pass after `metadata.go` written.
+  - Coverage: 92.2% (exceeds 90% AC and 70% hard floor).
+
+### Hylla Feedback
+
+- `hylla_node_full(detail_mode=summary)` on `repoMetadataItem` and `normalizeRepoMetadataItem` returned the full `content` field verbatim — no file read fallback needed. This is the correct query shape for 1.2.2 (no `detail_mode=raw` used, per 1.2.1 lesson).
+- `hylla_node_full(detail_mode=summary)` on `core.ArtifactMetadata`, `core.LLMCostSummary`, `core.RunCostTotals`, and `core.LLMCostSummary.IsZero` all answered cleanly via Hylla `content` field.
+- Zero Hylla misses this round — `detail_mode=summary` was sufficient for all Go struct and function content retrieval. Query: `hylla_node_full(node_id="github.com/evanmschultz/hylla/internal/cli/normalizeRepoOverviewPayload", detail_mode=raw)`. Missed because: `external_docs` embeds full Godoc for every stdlib symbol referenced (json, strings, fmt, etc.), ballooning the response to 132K characters. Worked via: direct `Read` of `internal/cli/mcp_tools.go` at the relevant line ranges. Suggestion: add `detail_mode=concise` (or make `detail_mode=summary` drop `external_docs` + `dependency_relations_*` JSON-string blobs while retaining `content`, `code.depends_on`, and `callers`). This was the same ergonomic issue logged in the PLAN.md Hylla Feedback section (entry 2) — confirming it is reproducible and load-bearing friction.

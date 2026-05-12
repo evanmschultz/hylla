@@ -241,7 +241,7 @@ Create `internal/service/artifact/overview.go`. Port the following symbols from 
 
 #### Droplet 1.2.2 — artifact metadata struct + normalizer + executor
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `internal/service/artifact/metadata.go` (new — not yet in tree)
   - `internal/service/artifact/metadata_test.go` (new — not yet in tree)
