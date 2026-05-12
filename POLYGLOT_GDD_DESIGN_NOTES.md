@@ -35,14 +35,31 @@ When a child node is emitted (tier-2 promoted from inside a tier-1 parent, OR ti
 - **Storage cost trade-off**: same text appears at parent + child in DGraph string storage. Cheap byte cost; gained query simplicity (every node self-contained for search, no substring-extraction logic).
 - **Doc-side generalizes too**: a Markdown Section's content includes its embedded CodeBlock text, Equation text, Citation text. Children carry their own. Same rule.
 
-### I.2 Token-count summary skip rule
+### I.2 Summary-policy rules — token-count floor + in-code-prose skip + per-kind override
 
-Replaces / extends SPEC §1.2.4.
+Replaces / extends SPEC §1.2.4. Three composable rules govern when the LLM summary call runs.
 
-- Default rule: nodes below **50 tokens** of content skip the LLM summary call.
-- Configurable per consumer via `summary_token_floor` in consumer config (default 50; range 0-200).
-- Tier-2 nodes are ALWAYS skip-summary regardless of token count (their value is structural, not semantic).
-- Tier-1 nodes with content below the floor get **structural placeholder summary** (kind + signature + brief auto-text), but no LLM call.
+#### I.2.1 Token-count floor
+
+- Default: nodes below **50 tokens** of content skip the LLM summary call.
+- Configurable per consumer via `summary_policy.token_floor` (default 50; range 0-200).
+- Tier-1 nodes with content below the floor get a structural placeholder summary (kind + signature + brief auto-text), no LLM call.
+
+#### I.2.2 Skip-for-in-code-prose (DEFAULT)
+
+In-code prose blocks (`DocstringBlock`, `CommentBlock`, `LicenseHeader`, `GoDoc-file-node`, equivalent Pydoc / Rustdoc / Javadoc blocks) **skip the LLM summary call by default**. Rationale: the prose IS already human-authored documentation; summarizing a summary is wasted cost. The content itself is the retrieval-and-embedding substrate.
+
+- **Concept-tag extraction STILL runs** on these blocks (docs↔code edge auto-creation depends on it).
+- **Embedding STILL runs** on these blocks (search-by-similarity depends on it; derives from existing prose content).
+- **Configurable per consumer** via `summary_policy.in_code_prose ∈ {skip (default), generate, generate_if_token_count > N}`.
+
+#### I.2.3 Tier-2 always skip-summary
+
+Tier-2 nodes (Allocation / ResourceAcquisition / etc.) are ALWAYS skip-summary regardless of token count. Their value is structural, not semantic. Concept-tag inheritance from parent tier-1 node.
+
+#### I.2.4 Per-kind override (consumer-configurable)
+
+Consumer config can override any default per kind: `summary_policy.per_kind: { Section: yes, Paragraph: no, Citation: no, Theorem: yes, DocstringBlock: yes }`. Lets a research-paper consumer get Theorem-level summaries without bloating storage with Paragraph summaries; lets a Java-doc-heavy consumer opt-in to Javadoc summaries.
 
 ### I.3 Polyglot block_kind catalog — hierarchical, open-per-adapter-drop
 
@@ -156,54 +173,66 @@ Behavioral rules:
 
 **Rationale for MVP set**: covers ~95% of production code volume across the open-source ecosystem. JVM coverage via Java + Kotlin (Scala post-MVP). .NET via C#. Apple via Swift. Systems via C/C++/Rust. Scripting via Python/Ruby. Web via TS/JS.
 
-### III.2 LSP shipping reality — honest framing
+### III.2 LSP-required-from-day-one for graph creation
 
-We **cannot** fully bundle all LSPs in a single Go binary without violating the single-static-binary tenet (hylla-project.md:122). Realistic 3-tier LSP shipping strategy:
+LSP integration is REQUIRED from the first language adapter, not deferred. Tree-sitter alone gives structural extraction within a file — names of functions, types, etc. — but cannot resolve:
 
-#### III.2.1 Tier A — Bundled in Go binary
+- Cross-file reference resolution (does call `Foo()` resolve to `pkg/x.Foo` or `pkg/y.Foo`?).
+- Cross-package dep edges (which symbols in package A reference symbols in package B?).
+- Import-target resolution (TypeScript path aliases, Go vendoring, Python namespace packages).
 
-| LSP | Why bundleable |
-|---|---|
-| gopls | Pure Go, ~30MB stripped |
+These ARE the dep-graph edges. Without LSP-equivalent resolution, the dep graph is wrong. The current tree's dep-graph code does this inefficiently/uncleanly but the CONCEPT (LSP-resolved references drive the dep graph) is correct and must be in the rebuild from day one.
 
-Tier A is currently 1 LSP (gopls). Other pure-Go LSPs added if/when they exist.
+### III.3 LSP shipping — Hylla-distribution-bundled by default
 
-#### III.2.2 Tier B — Hylla-managed install via `hylla install lsp:<name>`
+The **Hylla DISTRIBUTION package** bundles LSPs alongside the Hylla binary. The Hylla GO BINARY itself stays single + static per hylla-project.md:122. LSP binaries are sibling files in the install package, fetched + bundled at distribution build time.
 
-Hylla fetches platform-appropriate binary to `~/.hylla/lsp/`, manages updates, spawns on demand.
+Distribution mechanism: brew / apt / pacman / scoop / Windows installer each pull "Hylla + bundled LSPs" as a single install. User runs `brew install hylla`; gets the Hylla binary AND gopls AND sourcekit-lsp AND typescript-language-server etc. in `~/.hylla/lsp/` (or platform equivalent). Hylla manages LSP lifecycle: spawn-on-demand per language, version updates via `hylla update lsp:*`, version-compatibility checking, sandbox-per-LSP for isolation.
 
-| LSP | Size estimate | Why fetched |
+#### III.3.1 Tier A — Hylla-distribution-bundled (by default)
+
+Shipped in the brew/apt/etc. install package; user does nothing.
+
+| LSP | Language | Note |
 |---|---|---|
-| rust-analyzer | ~80MB per arch | Separate Rust binary |
-| clangd | ~100MB per arch | LLVM-based |
-| pyright | ~50MB + Node bundle | Node-based; we bundle Node |
-| typescript-language-server | ~30MB + Node | Same |
-| sourcekit-lsp | macOS only | Ships with Xcode normally |
-| dotnet-lsp / omnisharp | ~150MB + .NET | Needs .NET runtime |
-| jdtls (Java) | ~500MB + JDK | Heavy; consider system-LSP-only |
-| kotlin-language-server | JVM | Same |
-| solargraph (Ruby) | Ruby runtime | Same |
-| intelephense (PHP) | PHP runtime | Same |
+| gopls | Go | Pure Go; small (~30MB) |
+| sourcekit-lsp | Swift | macOS-bundled with Xcode; Hylla bundle covers Linux/Windows |
+| typescript-language-server | TS/JS | Node-bundled inside Hylla install package |
+| html-language-server | HTML | Same Node bundle |
+| css-language-server | CSS | Same Node bundle |
+| ruff (LSP mode) | Python | Rust binary; small |
+| rust-analyzer | Rust | ~80MB per arch; bundled if distribution size tolerates |
+| clangd | C / C++ | ~100MB per arch; bundled if distribution size tolerates |
 
-#### III.2.3 Tier C — System-LSP-if-present, grammar-walk-fallback
+Plus formatters (gofumpt, prettier, ruff, rustfmt, clang-format) shipped same pattern.
 
-For LSPs too heavyweight to bundle (jdtls, omnisharp, JVM-langs, Ruby, PHP at scale), Hylla uses the user's system LSP if present (`which jdtls`); falls back to tree-sitter grammar-walk-only structural extraction otherwise.
+#### III.3.2 Tier B — Hylla-fetcher-installed on-demand
 
-### III.3 MVP shipping discipline
+`hylla install lsp:<name>` fetches platform-appropriate binary. For LSPs too heavy for default-bundle (JDK / .NET / Ruby / PHP runtime needs).
 
-**Day-one Hylla works without ANY LSP installed.** Structural extraction (tier-1 nodes) is fully covered by tree-sitter parsing alone. LSP integration adds:
+| LSP | Language | Why on-demand |
+|---|---|---|
+| jdtls | Java | JDK bundle (~500MB) |
+| omnisharp / dotnet-lsp | C# | .NET runtime (~150MB+) |
+| kotlin-language-server | Kotlin | JVM |
+| solargraph | Ruby | Ruby runtime |
+| intelephense | PHP | PHP runtime |
 
-- Precise reference resolution (currently grammar-walk approximates).
-- Type-aware concept extraction (LSP gives types; grammar walks don't).
-- Refactoring primitives (rename, extract, inline) — needed only for future mode 3.
+#### III.3.3 Tier C — System-LSP-if-present, grammar-walk fallback
 
-Each `hylla install lsp:<lang>` opts-in semantic precision for one language. No flag-day requirement.
+For niche / outdated LSPs Hylla doesn't manage. Hylla uses what's on $PATH; falls back to grammar-walk (lower-precision cross-file resolution) if absent. Tree-sitter still provides structural extraction.
 
-### III.4 SPEC sections to amend (Part III)
+### III.4 MVP shipping discipline
 
-- **§6.1** — add LSP-tier-A/B/C contract; clarify grammar-walk-fallback is the day-one default.
+Day-one Hylla install delivers Tier-A LSPs ready to use. Cross-file dep-graph correctness is available out-of-box for the bundled languages (Go, Swift, TS/JS, HTML, CSS, Python, Rust, C/C++). Tier-B LSPs (JVM languages, .NET, Ruby, PHP) require user opt-in via `hylla install lsp:<lang>`. Tier-C language coverage relies on user-managed system LSPs.
+
+Distribution-size note: the Hylla install package will be 200MB-1GB depending on which Tier-A LSPs ship by default. Acceptable given the alternative (user manually installs 10+ LSPs to use Hylla).
+
+### III.5 SPEC sections to amend (Part III)
+
+- **§6.1** — add LSP-required-from-day-one invariant; add LSP-tier-A/B/C contract for shipping.
 - **§6.5** — replace "initial language set" with the III.1 list.
-- **NEW §6.8** — LSP shipping strategy (Tier A bundled / Tier B fetched / Tier C system-or-fallback).
+- **NEW §6.8** — LSP shipping strategy (Tier A Hylla-distribution-bundled by default / Tier B Hylla-fetcher-installed on-demand / Tier C system-LSP-or-grammar-walk-fallback). Hylla DISTRIBUTION bundles LSPs; Hylla GO BINARY stays single-static.
 
 ---
 
@@ -247,6 +276,15 @@ When block X (at level K) merges into live:
 ### IV.4 Code-project docs ingest via the same pipeline
 
 README.md / docs/*.md / CHANGELOG.md / CONTRIBUTING.md ingest via the markdown adapter (Part VI). Their sections + headings + paragraphs become passage-tier nodes per Part II. Same LLM extraction + same docs↔code edge production cross-links them to code symbols across all 12 MVP languages via shared `concept_id` (Part V's join key).
+
+### IV.4b Doc-file summary lane — configurable summary vs concept-extraction-only
+
+Open design question dev surfaced: when ingesting a Markdown / HTML / RST doc file, do we run LLM summary on its passage nodes (Section, Paragraph), or do we only run LLM-as-concept-extractor (emit concept-edges, no separate summary string)?
+
+- **Default for MVP**: hybrid — summary on `kind=Section` (chapter-level, long-form), skip on `kind=Paragraph` and below (terse units). Concept-extraction runs everywhere regardless.
+- **Per-consumer configurable** via `summary_policy.doc_files ∈ {summary_long_only (default), summary_all, concept_extraction_only, disabled}`.
+- **Per-kind override** in consumer config (composable with I.2.4): `summary_policy.per_kind: { Section: yes, Paragraph: no, Citation: no, Theorem: yes }`. Lets a research-paper consumer get Theorem-level summaries without Paragraph noise.
+- **Relationship to EnrichmentMode (SPEC §3.1.5)**: EnrichmentMode is artifact-level coarse; `summary_policy.*` is finer-grain per-kind. They compose. `enrichment_mode=full_enrichment` + `summary_policy.in_code_prose=skip` + `summary_policy.doc_files=summary_long_only` = structural + embeddings + concept-extraction + summaries on the configured kinds only.
 
 ### IV.5 Cross-language docs↔code edges
 
@@ -618,31 +656,9 @@ If DGraph namespaces don't pass validation: application-layer overlay (lightweig
 
 ---
 
-## Part XI — Updated open-questions list
+## Part XI — Open-questions list
 
-Replaces my prior turn's §7 with decisions resolved + new opens surfaced.
-
-### XI.1 Resolved by T1-T8 + this turn
-
-- ~~Granularity floor~~ → 3-tier model + token-count summary skip (Part I).
-- ~~Document-tier vs code-tier confusion~~ → kind-discriminated; doc-side catalog separate (Part II).
-- ~~Concept canonical-ID mechanism~~ → hybrid slug + alias + optional external grounding (Part V).
-- ~~Shadow implementation strategy~~ → DGraph predicate-prefix-per-shadow (Part X).
-- ~~Re-review cadence~~ → configurable per consumer (Part IV.6).
-- ~~File-write modes for MVP~~ → modes 1 + 2; mode 3 deferred (Part VII + VIII).
-- ~~Summary-lane policy~~ → hybrid default; configurable (Part VII.4).
-- ~~LSP shipping~~ → 3-tier strategy (Part III).
-- ~~Tier-2 kinds prioritization~~ → MVP set + post-MVP incrementals (Part I.3.2).
-- ~~Production-language set~~ → 12 MVP + 8 post-MVP (Part III.1).
-- ~~Docstrings/comments separate from code body~~ → SEPARATE (Part I.5.2).
-- ~~Bottom-up summarization cascade~~ → topological level 0 → N; merge walks ancestors only (Part IV.2-3).
-- ~~"Auto" concept-extraction framing~~ → LLM-driven with re-review (Part IV).
-- ~~Test execution responsibility~~ → never Hylla (Part VII.5).
-- ~~Formatter responsibility~~ → 3-tier (bundled / fetched / system) (Part VII.6.2).
-- ~~Linter responsibility~~ → hybrid (parse-error always; style-lint optional consumer-configurable) (Part VII.6.3).
-- ~~Algorithm registry shape~~ → registry + provenance + metadata + confidence (Part IX).
-
-### XI.2 Still open (rebuild-drop scope; not SPEC-locked)
+### XI.1 Still open (rebuild-drop scope; not SPEC-locked)
 
 - **Specific algorithm defaults per relation_kind** — each algorithm-shipping drop picks defaults at land time (concept-extraction model, similarity threshold, embedder model).
 - **Markdown / HTML / other doc adapter implementation** — research-spike drop required (Part VI.2).
@@ -651,7 +667,7 @@ Replaces my prior turn's §7 with decisions resolved + new opens surfaced.
 - **LSP-fetcher specific implementation** — which fetcher pattern (direct-binary-download vs package-manager-wrapper vs Hylla-managed Docker-like sandbox).
 - **Sub-tier-2 granularity beyond memory/resource use case** — when (if ever) ship `Move`/`Copy`/`Clone`/`Borrow` etc.
 
-### XI.3 New opens surfaced by this discussion
+### XI.2 New opens surfaced by this discussion
 
 - **External-ontology grounding strategy** — should Hylla ship pre-populated Wikidata mappings for common concepts? Or stay strictly opt-in consumer-curated?
 - **Hierarchical-kind taxonomy machinery** — how is the `Method is-a Function` relationship encoded + queried? Needs SPEC clause.
@@ -673,28 +689,69 @@ Replaces my prior turn's §7 with decisions resolved + new opens surfaced.
 
 ### XII.2 Proposed DROP_6+ ordering (after SPEC revision)
 
-Each is a separate rebuild drop with its own SKETCH → plan → build → QA cycle:
+Each is a separate rebuild drop with its own SKETCH → plan → build → QA cycle. **Hard rule**: every language-adapter drop ships ALL TIERS (1+2+3) + LSP integration from day one. No "tier-1 only" / "no LSP yet" partial-shipping. LSP is required for cross-file dep-graph correctness.
+
+#### Foundation layer (sequential, blocking)
 
 1. **DROP_6 — `Logger` port** (small, foundational; needed by all subsequent subsystems).
 2. **DROP_7 — `StoragePort` interface (no implementation)** (interface declaration; sets contract for DGraph adapter later).
-3. **DROP_8 — Algorithm registry skeleton** (`internal/algoregistry/` package + interface + dummy registrations).
-4. **DROP_9 — Markdown doc adapter research-spike** (planner-only drop; no Go code; output is recommendation table per VI.2).
-5. **DROP_10 — Markdown doc adapter implementation** (per spike's recommendation).
-6. **DROP_11 — Concept registry + canonical-ID mechanism** (per V.1).
-7. **DROP_12 — Shadow-graph implementation (DGraph namespace prefix; validation drop)** (per X.1; validates the recommendation).
-8. **DROP_13 — Go language adapter** (first language adapter; tier-1 only; grammar-walk references; no LSP integration yet).
-9. **DROP_14 — `graph_edit.*` MCP tools (shadow scope)** (mode 2 GDD primitives).
-10. **DROP_15 — `shadow.{copy,delete,diff,merge}` MCP tools**.
-11. **DROP_16-22 — additional language adapters** (Python, TypeScript, Rust, Java, C/C++, etc.).
-12. **DROP_23+ — LSP integrations per language** (Tier A: gopls in-binary; Tier B: fetcher; Tier C: system-or-fallback).
-13. **DROP_24+ — tier-2 emissions per language** (Allocation / ResourceAcquisition / etc.).
-14. **DROP_25+ — concept-extraction algorithm registrations** (default extractors per relation_kind).
-15. **DROP_26+ — re-review cadence engine**.
-16. **DROP_27+ — auth + cloud boundary (per SPEC §9)**.
-17. **DROP_X — MVP RELEASE**.
-18. **DROP_X+1+ — mode 3 (Hylla-applies-edits) — post-dogfood, only if metrics justify**.
+3. **DROP_8 — Algorithm registry skeleton** (`internal/algoregistry/` package + interface + registration API; no algorithms registered yet).
+4. **DROP_9 — Concept registry + canonical-ID mechanism** (per V.1).
+5. **DROP_10 — Shadow-graph implementation (DGraph predicate-prefix; validation drop)** (per X.1; validates the recommendation against DGraph 25 namespaces).
+6. **DROP_11 — DGraph adapter (StoragePort concrete implementation)** (the actual persistence layer; required before any ingest drop).
 
-This ordering is a starting point; actual sequencing depends on dep graph + dev priority.
+#### Doc adapter layer (parallel after foundation)
+
+7. **DROP_12 — Doc adapter research-spike** (planner-only drop; no Go code; output is per-format recommendation table per VI.2).
+8. **DROP_13 — Markdown doc adapter** (per spike's recommendation; tier-1 doc nodes + tier-2 specialized kinds; hierarchical-ID generation; token-count-aware splitting).
+9. **DROP_14 — HTML doc adapter** (parallel with DROP_13; same patterns).
+10. **DROP_15 — CSS doc adapter** (parallel with DROP_13; tier-1 only — CSS doesn't have meaningful tier-2 analysis-substrate).
+
+#### First-wave language adapters (PARALLEL after DROP_11; LSP-required + all-tiers from day one)
+
+Each adapter is a single drop emitting tier-1 + tier-2 (MVP set) + tier-3 nodes WITH LSP-driven cross-file reference resolution. LSP shipping per Part III.3 (Tier-A bundled in distribution).
+
+11. **DROP_16 — Go language adapter** (gopls Tier-A bundled; tier-1 + tier-2 MVP set + tier-3 opaque body; LSP cross-file references).
+12. **DROP_17 — TypeScript+JavaScript adapter** (typescript-language-server Tier-A bundled; same tier coverage; JSX + TSX handled).
+13. **DROP_18 — Swift adapter** (sourcekit-lsp Tier-A bundled / macOS-system on macOS; same tier coverage).
+
+  Drops 16-18 are parallelizable — no shared packages. Plan-QA must verify package-share serialization per `workflow/drops/WORKFLOW.md`.
+
+  Together with DROP_13-15 (Markdown + HTML + CSS), this gives Hylla enough adapters to dogfood its own development (Go binary + Electron+web TS/HTML/CSS + Swift Apple-native).
+
+#### GDD primitives layer (after first-wave language adapters)
+
+14. **DROP_19 — `graph_edit.*` MCP tools (shadow scope)** (mode 2 GDD primitives).
+15. **DROP_20 — `shadow.{copy,delete,diff,merge}` MCP tools**.
+16. **DROP_21 — Per-spawn dynamic-schema MCP service-layer** (the 5+ axis tuple per §3.1.3; tool-filtering by tuple).
+
+#### Second-wave language adapters (parallel; same shape as first wave)
+
+17. **DROP_22 — Python adapter** (pyright Tier-A bundled).
+18. **DROP_23 — Rust adapter** (rust-analyzer Tier-A or Tier-B bundled depending on distribution-size budget).
+19. **DROP_24 — C / C++ adapter** (clangd Tier-A or Tier-B bundled).
+20. **DROP_25 — Java adapter** (jdtls Tier-B fetcher).
+21. **DROP_26 — Kotlin adapter** (kotlin-language-server Tier-B fetcher).
+22. **DROP_27 — C# adapter** (omnisharp Tier-B fetcher).
+23. **DROP_28 — Ruby adapter** (solargraph Tier-B fetcher).
+
+#### Algorithm registrations + re-review engine
+
+24. **DROP_29+ — concept-extraction algorithm registrations** (default extractors per relation_kind per IX.3; one drop per algorithm family).
+25. **DROP_30+ — re-review cadence engine** (consumer-configurable per IV.6).
+
+#### Auth + cloud + release
+
+26. **DROP_31+ — auth + cloud boundary** (per SPEC §9).
+27. **DROP_X — MVP RELEASE**.
+
+#### Post-MVP increment
+
+28. **DROP_X+1+ — Tier-2 kind expansions** (Move/Copy/Clone/Borrow/Deref/Drop for Rust-style flow analysis; async-detail kinds; pattern-match kinds; etc.).
+29. **DROP_X+2+ — additional language adapters** (PHP, Scala, Elixir, Bash, Lua, Dart, Zig, Haskell).
+30. **DROP_X+3+ — mode 3 (Hylla-applies-edits)** — post-dogfood, only if metrics justify per Part VIII.
+
+This ordering is a starting point; actual sequencing depends on dep graph + dev priority. The first-wave parallel multi-language adapter set (DROP_16-18 + DROP_13-15) is the key correction from earlier drafts: Hylla must support its own development languages (Go + Swift + TS/JS + HTML + CSS + Markdown) from MVP day one, not incrementally.
 
 ### XII.3 Complete SPEC §s to amend in DROP_5
 
@@ -702,7 +759,9 @@ This ordering is a starting point; actual sequencing depends on dep graph + dev 
 |---|---|---|
 | **§1.1.X (NEW)** | Add "Hylla never runs tests" hard invariant | VII.5 |
 | **§1.1.7** | Add explicit kind-filter rule to token-efficiency invariant | II.3 |
-| **§1.2.4** | Add token-count summary-skip rule (`summary_token_floor`, default 50) | I.2 |
+| **§1.2.4** | Add token-count summary-floor + skip-for-in-code-prose default + per-kind override; doc-file summary lane configurable | I.2, IV.4b |
+| **§1.1.X (NEW)** | Add "LSP required from day one for graph creation; cross-file dep edges depend on it" as hard invariant | III.2 |
+| **§1.1.X (NEW)** | Add "Hylla distribution package bundles LSPs; Hylla Go binary stays single-static" — preserves the single-static-binary tenet while still managing LSPs for the user | III.3 |
 | **§3.1.3** | Expand 5-axis tuple to N-axis-open; register sub-axes: `file_write_mode`, `summary_lane`, `summary_token_floor`, `kinds_allow`, `kinds_deny`, `language_allow`, `language_deny`, `algo_provenance_allowlist`, `algo_provenance_denylist`, `review_cadence`, hierarchical kind resolution | II.2, IV.6, VII.3, VII.4, IX.2.3 |
 | **§4.1** | Add `algo_metadata` JSON field; name re-review version dimension | IV.6, IX.4 |
 | **§4.2** | Add `slug`, `aliases`, `external_refs` to concept-node shape | V.2 |
@@ -715,7 +774,7 @@ This ordering is a starting point; actual sequencing depends on dep graph + dev 
 | **§6.3** | Add bottom-up topological cascade order; merge-cascade walks ancestors only | IV.6 |
 | **§6.5** | Replace "initial language set" with the 12 MVP + 8 post-MVP list | III.4 |
 | **§6.6** | Expand to doc-format table; name research-spike drop; never-use-ta discipline | VI.6 |
-| **§6.8 (NEW)** | LSP shipping strategy (Tier A/B/C) | III.4 |
+| **§6.8 (NEW)** | LSP shipping strategy (Tier A distribution-bundled / Tier B fetcher / Tier C system-or-fallback); Hylla manages LSP lifecycle | III.3, III.5 |
 | **§6.9 (NEW)** | Hierarchical-ID generation pattern | VI.6 |
 | **§6.10 (NEW)** | Token-count-aware splitting | VI.6 |
 | **§6.X (NEW)** | Linter + formatter responsibility model | VII.7 |
@@ -740,7 +799,10 @@ The §3.1.3 tuple grows from a fixed 5-axis to an open-registry of named sub-axe
 | `scope_binding.branch` / `version` | str / int | (current) | Existing |
 | `capability_tier.file_write_mode` | enum | `read-only-graph` | Per VII.3 |
 | `capability_tier.summary_lane` | enum | `hybrid` | Per VII.4 |
-| `capability_tier.summary_token_floor` | int | 50 | Per I.2 |
+| `capability_tier.summary_policy.token_floor` | int | 50 | Per I.2.1 |
+| `capability_tier.summary_policy.in_code_prose` | enum: `skip` / `generate` / `generate_if_token_count > N` | `skip` | Per I.2.2 |
+| `capability_tier.summary_policy.doc_files` | enum: `summary_long_only` / `summary_all` / `concept_extraction_only` / `disabled` | `summary_long_only` | Per IV.4b |
+| `capability_tier.summary_policy.per_kind` | map of kind → boolean | (defaults per kind) | Per I.2.4 + IV.4b |
 | `capability_tier.review_cadence` | object | (consumer-defined) | Per IV.6 |
 | `trust.algo_provenance_allowlist` | list of algo refs | (all) | Per IX.2.3 |
 | `trust.algo_provenance_denylist` | list of algo refs | (none) | Per IX.2.3 |
