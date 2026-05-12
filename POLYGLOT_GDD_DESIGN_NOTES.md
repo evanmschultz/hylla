@@ -696,7 +696,7 @@ Each is a separate rebuild drop with its own SKETCH → plan → build → QA cy
 
 #### Foundation layer (sequential, blocking)
 
-1. **DROP_6 — `Logger` port** (small, foundational; needed by all subsequent subsystems).
+1. **DROP_6 — `Logger` port (slog-backed)** (small, foundational; needed by all subsequent subsystems). Port shape: 4 log methods (Debug / Info / Warn / Error) + `With(keyvals ...any) Logger` for structured context propagation; setters moved to a `LoggerConfig` struct consumed at adapter construction (down from current tree's 10-method port at `main/internal/ports/logger.go`). Default adapter: `log/slog`-backed (stdlib; no Charm-log dependency). `NoOp` adapter for tests + quiet mode. **2-droplet split** per cohesion + ≤3-files/droplet soft rule: 6.1 port interface + NoOp adapter + tests; 6.2 slog adapter + tests (~270 LOC total across 5 files; 6.2 blocked by 6.1). TUIHandler / file-rotating handler / MCP-capture handler DEFERRED to their respective surface drops (TUI / ops / MCP service). Full port-shape detail in Part XV.
 2. **DROP_7 — `StoragePort` interface (no implementation)** (interface declaration; sets contract for DGraph adapter later).
 3. **DROP_8 — Algorithm registry skeleton** (`internal/algoregistry/` package + interface + registration API; no algorithms registered yet).
 4. **DROP_9 — Concept registry + canonical-ID mechanism** (per V.1).
@@ -946,6 +946,126 @@ Effective value at runtime for that spawn: 20 (L6 wins).
 - **§3.1.6 graph-registry pattern** — confirm `[graphs.<key>]` sections are the L3 home (already the current-tree pattern; just make it explicit).
 - **NEW §1.1.X invariant** — "config is git-trackable; canonical source is TOML; DGraph mirror is read-only-queryable; SQLite is explicitly NOT used for config." Prevents the temptation to store config-only-in-DGraph and lose project-portability.
 - **NEW §5.X MCP config surface** — `hylla.config.show` + `hylla.config.reload` + `shadow.config.isolate`. NO `hylla.config.set` in MVP. Future axes: L4.5 runtime-overrides + validation surface.
+
+---
+
+## Part XV — Logger port shape (DROP_6)
+
+Where the rebuild's `Logger` port surface, its slog-backed default adapter, and its NoOp adapter live. Locks DROP_6 design before its SKETCH lands.
+
+### XV.1 Decision: slog over Charm-log
+
+The rebuild's default Logger adapter is `log/slog`-backed (Go stdlib, no CGO, no third-party dep). Rationale:
+
+- **Multi-destination handler composition.** `slog.Handler` is a 4-method interface (`Enabled`, `Handle`, `WithAttrs`, `WithGroup`). Multiple handlers can fan-out via a thin multi-handler wrapper — file + stderr + TUI pane + MCP-side capture all compose naturally. Charm-log assumes terminal-stream rendering; routing structured records into a TUI fights its API grain.
+- **Structural-record → tea.Msg → lipgloss-rendering**. A `TUIHandler` implements `Handle(ctx, slog.Record)` by sending a typed `tea.Msg` to the Bubble Tea program; the TUI's update function renders with lipgloss styling. Clean separation: log call sites stay structural; rendering lives in the handler.
+- **Stdlib zero-dep.** Removes `github.com/charmbracelet/log` transitive dep tree. Aligns with SPEC §1.1.10 clean-slate-from-contracts framing.
+- **Port stays portable.** The port interface (`Debug(msg, keyvals...)` etc.) is a thin shim over both `slog.Logger.Debug(msg, args...)` and Charm-log's `Debug(msg, keyvals...)`. Adapter choice doesn't constrain the port; we pick slog for the adapter-side advantages.
+
+### XV.2 Port interface signature
+
+Lives at `next/internal/ports/logger.go`. ~20 LOC. Down from current tree's 10-method port.
+
+```go
+package ports
+
+type LogLevel int
+
+const (
+    LogLevelDebug LogLevel = iota
+    LogLevelInfo
+    LogLevelWarn
+    LogLevelError
+)
+
+// Logger is the service-layer logging contract. Implementations adapt to a
+// backing logger (slog, etc.) via internal/adapters/log/<name>/.
+type Logger interface {
+    Debug(msg string, keyvals ...any)
+    Info(msg string, keyvals ...any)
+    Warn(msg string, keyvals ...any)
+    Error(msg string, keyvals ...any)
+    With(keyvals ...any) Logger
+}
+```
+
+Notes:
+
+- 4 log methods + `With`. Setters from current-tree port (`SetLevel`, `SetReportTimestamp`, `SetReportCaller`, `SetTimeFormat`, `SetPrefix`) moved to `LoggerConfig` (see XV.3) — they were adapter-concern leakage in the current tree's port.
+- `Fatal()` method NOT in port (current tree has `LogLevelFatal` enum value but no `Fatal()` method — the rebuild drops the asymmetry).
+- `keyvals ...any` for structured key-value pairs. Matches slog's `args ...any` convention.
+- `With` returns a new Logger with context attrs; never mutates the receiver (immutability invariant).
+
+### XV.3 LoggerConfig struct
+
+Lives in the same `next/internal/ports/logger.go` file OR alongside adapter at `next/internal/adapters/log/slog/adapter.go`. Builder-drop call.
+
+```go
+type LoggerConfig struct {
+    Level             LogLevel
+    ReportTimestamp   bool
+    ReportCaller      bool
+    TimeFormat        string  // empty = use slog default
+    Prefix            string  // empty = no prefix
+}
+```
+
+Consumed at adapter construction. Once an adapter is built with a config, the resulting Logger is immutable (no `SetLevel` etc. on the port).
+
+### XV.4 Default adapter — slog-backed
+
+Lives at `next/internal/adapters/log/slog/adapter.go`. ~80 LOC.
+
+```go
+package slog
+
+import "log/slog"
+
+// New constructs a Logger backed by *slog.Logger with the given config and
+// handler. Pass slog.NewTextHandler(stderr, opts) for default terminal output;
+// pass a custom slog.Handler for TUI / file-rotating / MCP-capture.
+func New(cfg ports.LoggerConfig, handler slog.Handler) ports.Logger { ... }
+```
+
+Test file `adapter_test.go` (~80 LOC) uses a capturing `slog.Handler` to assert call sites produce the right structured records.
+
+### XV.5 NoOp adapter
+
+Lives at `next/internal/adapters/log/noop/noop.go`. ~30 LOC. Logger that discards everything; for tests + quiet mode.
+
+Test file `noop_test.go` (~30 LOC) confirms invariants: no panic on any method; `With` returns identity-style; all methods are nil-safe.
+
+### XV.6 Deferred — TUIHandler / file-rotating handler / MCP-capture handler
+
+Out of DROP_6 scope. Each lands when its consuming surface lands:
+
+- **TUIHandler** — lands with the TUI rebuild drop. Implements `slog.Handler` by sending typed `tea.Msg` events to a Bubble Tea program; TUI's update function renders with lipgloss. SPEC text at TUI-drop SKETCH time.
+- **File-rotating handler** — lands with the ops/observability rebuild drop. Wraps an underlying writer with size + age + count rotation. Likely uses `log/slog`-compatible third-party like `lumberjack` OR a pure-Go implementation.
+- **MCP-capture handler** — lands with the MCP service rebuild drop. Captures structured records for MCP-side audit / replay; emits them through the MCP transport.
+
+### XV.7 DROP_6 droplet split
+
+Two droplets per ≤3-files/droplet cohesion guidance:
+
+- **DROP_6.1** — port interface + NoOp adapter + tests. Files: `next/internal/ports/logger.go`, `next/internal/adapters/log/noop/noop.go`, `next/internal/adapters/log/noop/noop_test.go`. ~150 LOC. Validates port contract in isolation; NoOp is trivially correct.
+- **DROP_6.2** — slog adapter + tests. Files: `next/internal/adapters/log/slog/adapter.go`, `next/internal/adapters/log/slog/adapter_test.go`. ~150 LOC. Materializes the default. Blocked by 6.1.
+
+### XV.8 SPEC sections to amend (Part XV)
+
+DROP_6 SKETCH commits these — NOT 5.1, NOT 5.X. Listed here so DROP_6's SKETCH author has the queue:
+
+- **§2.4 amendment** — current text describes the 10-method Charm-log port as part of current-tree inventory; reword to clarify "current tree" framing AND name the rebuild's 4-method + LoggerConfig replacement.
+- **§2.5 or NEW §2.X** — add the rebuild's Logger port specification (interface + LoggerConfig + adapter pattern + slog default + NoOp).
+- **§1.1.X NEW (if landed in DROP_6 not 5.X)** — "Logger backed by stdlib `log/slog`; no Charm-log or other third-party logger dependency in Hylla source." *Falsifiable: a `github.com/charmbracelet/log` import OR any non-stdlib logger import.*
+
+### XV.9 Open question — Logger SPEC text in 5.X vs DROP_6
+
+DROP_6 currently lives AFTER DROP_5's SPEC revision in sequencing. The Logger SPEC text could land in:
+
+- **Option (a) DROP_6 SKETCH** (recommended) — Logger SPEC commits when the implementation lands, not before. Avoids the gap-between-SPEC-and-impl problem.
+- **Option (b) New 5.7 SPEC-amendment sub-drop** — add Logger SPEC text to the DROP_5 container after 5.6, before container-level QA. Pre-commits SPEC text + leaves implementation for DROP_6.
+
+My recommendation: **Option (a)**. SPEC-amendment drops are cheap but adding a 5.7 just for Logger fragments the DROP_5 scope. Logger SPEC text in DROP_6 is more cohesive with its implementation.
 
 ---
 
