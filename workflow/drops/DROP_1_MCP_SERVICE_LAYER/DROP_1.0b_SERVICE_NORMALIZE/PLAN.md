@@ -1,6 +1,6 @@
 # DROP_1.0b — service/normalize input-normalization helpers + searchSource enum
 
-**State:** planning
+**State:** building
 **Blocked by:** —
 **Paths (expected):** `internal/service/normalize/**` (new dir only)
 **Packages (expected):** `internal/service/normalize` (new)
