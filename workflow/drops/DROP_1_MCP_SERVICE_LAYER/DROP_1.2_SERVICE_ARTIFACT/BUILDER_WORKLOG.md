@@ -67,3 +67,31 @@ Append a `## Droplet N.M — Round K` section per build attempt. See `workflow/d
 - `hylla_node_full(detail_mode=summary)` on `repoMetadataItem` and `normalizeRepoMetadataItem` returned the full `content` field verbatim — no file read fallback needed. This is the correct query shape for 1.2.2 (no `detail_mode=raw` used, per 1.2.1 lesson).
 - `hylla_node_full(detail_mode=summary)` on `core.ArtifactMetadata`, `core.LLMCostSummary`, `core.RunCostTotals`, and `core.LLMCostSummary.IsZero` all answered cleanly via Hylla `content` field.
 - Zero Hylla misses this round — `detail_mode=summary` was sufficient for all Go struct and function content retrieval. Query: `hylla_node_full(node_id="github.com/evanmschultz/hylla/internal/cli/normalizeRepoOverviewPayload", detail_mode=raw)`. Missed because: `external_docs` embeds full Godoc for every stdlib symbol referenced (json, strings, fmt, etc.), ballooning the response to 132K characters. Worked via: direct `Read` of `internal/cli/mcp_tools.go` at the relevant line ranges. Suggestion: add `detail_mode=concise` (or make `detail_mode=summary` drop `external_docs` + `dependency_relations_*` JSON-string blobs while retaining `content`, `code.depends_on`, and `callers`). This was the same ergonomic issue logged in the PLAN.md Hylla Feedback section (entry 2) — confirming it is reproducible and load-bearing friction.
+
+## Droplet 1.2.3 — Round 1
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-11
+- **Files touched:**
+  - `internal/service/artifact/list.go` (new, 233 LOC)
+  - `internal/service/artifact/list_test.go` (new, 390 LOC)
+  - `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.2_SERVICE_ARTIFACT/PLAN.md` (state: todo → in_progress → done)
+  - `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.2_SERVICE_ARTIFACT/BUILDER_WORKLOG.md` (this file)
+- **Mage targets run:**
+  - `mage checkPkg ./internal/service/artifact` (pass — 74 tests, 93.1% coverage, vet + lint clean)
+- **Pure-additive check:** `git diff --stat HEAD -- internal/cli/` → empty (no cli files touched)
+- **Notes:**
+  - All 9 symbols verified via Hylla `hylla_node_full(detail_mode=normal)` before authoring. Function bodies for `decodeRepoListMetadata`, `decodeRepoListProjectFallback`, `queryRepoMetadataRows`, and `artifactBranchKey` obtained from Hylla `content` field verbatim.
+  - `handleRepoList` source read via `Read` at `mcp_tools.go:521-578` to confirm fallback-replace semantics (not merge), 3-tuple sort `(ArtifactRef, Branch, Source)`, and truncate-to-limit behavior.
+  - `buildRepoListProjectFallbackQuery` source confirmed at `mcp_queries.go:399` — calls `latestVersionFilter()` which maps to `scope.LatestVersionFilter()` in the service layer.
+  - `repoListMetadataRow` struct confirmed as 20 fields (all strings + int64 + bool), `LLMCostSummary` stored as string in Dgraph.
+  - Test collision avoided: `overview_test.go` already defines `stubStorage` with a `queryFn` function field. Tests use closure-based `queryFn` injection rather than additional wrapper types.
+  - First iteration RED was compile error (undefined symbols). First RED→GREEN run had 1 failure: `TestDecodeListMetadata_DecodesLLMCostSummary` used `{"total_cost":0.01}` — not a real `core.LLMCostSummary` field. Fix: use `{"latest_run":{"summary_calls":1}}` which matches the actual struct shape and makes `IsZero()` return false.
+  - Coverage: 93.1% (exceeds 90% AC).
+  - `ExecuteList` nil-storage path is handled by `queryMetadataRows` returning an error, so no explicit nil-check is needed in `ExecuteList` itself; the test verifies this path.
+
+### Hylla Feedback
+
+- `hylla_node_full(detail_mode=normal)` on all 9 source symbols returned `content` verbatim — no file-read fallbacks required for function bodies. The pattern from droplet 1.2.1 (`detail_mode=raw` is bloated; `detail_mode=normal` is sufficient) confirmed to hold here as well.
+- `core.LLMCostSummary` and `core.RunCostTotals` structs returned cleanly from Hylla; discovering the actual JSON field names required the `content` field from `hylla_node_full` — worked well.
+- One ergonomic note: when a test uses a struct literal to verify field count (compile-time check), Hylla cannot return the struct's exact field list unless `content` is present. `detail_mode=normal` returned `content` for all structs queried — this worked well. No miss to log.

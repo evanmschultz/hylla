@@ -298,7 +298,7 @@ Create `internal/service/artifact/metadata.go`. Port the following symbols:
 
 #### Droplet 1.2.3 — artifact list executors + decode chain
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `internal/service/artifact/list.go` (new — not yet in tree)
   - `internal/service/artifact/list_test.go` (new — not yet in tree)
