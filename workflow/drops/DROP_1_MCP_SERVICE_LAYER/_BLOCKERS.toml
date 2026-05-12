@@ -42,8 +42,8 @@ reason = "service/refs imports internal/service/scope (StringField + scope parse
 
 [[blockers]]
 node = "1.4"
-blocked_by = ["1.0", "1.0b"]
-reason = "service/nav imports internal/service/scope (StringField/BoolField + scope parsers + DQL filters + navTraversalFilter) and internal/service/normalize; does NOT re-copy these helpers"
+blocked_by = ["1.0", "1.0b", "1.3"]
+reason = "service/nav imports internal/service/scope (StringField/BoolField + scope parsers + DQL filters + navTraversalFilter) and internal/service/normalize; does NOT re-copy these helpers; ALSO imports internal/service/refs for FindReferencesTraversalFilter per L2 cross-sub-drop coordination 2026-05-12 (logicalTraversalScope.refsScopeFilter calls it)"
 
 [[blockers]]
 node = "1.5"
