@@ -99,7 +99,7 @@ See parent DROP_1 PLAN.md Sub-drop 1.1 row (lines 103-110) for full enumeration 
 
 ### Droplet 1.1.3 — Search executors + helpers + RawDQL op
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `internal/service/search/executor.go` (new — KeywordSearch executor, VectorSearch executor, EmbeddingPredicate, NormalizeKeywordFields, ValidateSearchNodeType, DgraphTypeForSearch, TrimOuterBraces, RawDQL op, service type definition)
   - `internal/service/search/executor_test.go` (new — table-driven tests)
