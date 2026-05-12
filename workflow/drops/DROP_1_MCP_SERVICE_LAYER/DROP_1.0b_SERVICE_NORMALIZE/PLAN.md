@@ -46,7 +46,7 @@ See parent DROP_1 `PLAN.md` Sub-drop 1.0b row (lines 81-101) for full per-symbol
 
 ### Droplet 1.0b.2 — NormalizeLimit, NormalizeNodeType, NormalizeEmbeddingField, ContainsString
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `internal/service/normalize/limit.go` (new — NormalizeLimit with error return)
   - `internal/service/normalize/limit_test.go` (new — table-driven tests for NormalizeLimit)
