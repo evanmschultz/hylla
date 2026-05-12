@@ -84,6 +84,19 @@ After all 6 sub-drops close:
 - Fail → route findings to owning sub-drop OR open remediation sub-drop 5.7+.
 - Pass → container closes; root `PLAN.md` flips DROP_5 to done.
 
+## §1.1.X invariant slot reservation (cross-sub-drop coordination)
+
+Pre-reserved to prevent numbering collision across sequentially-landing sub-drops. Sub-drops' Phase 1 planners use these slots; only deviate if SPEC has grown additional §1.1.X clauses in unrelated drops landing in parallel.
+
+- **§1.1.11** — LSP-required-from-day-one (5.1, landed in §11 of 5.1 SKETCH).
+- **§1.1.12** — Distribution-bundles-LSPs / Go-binary-single-static (5.1, landed in §11 of 5.1 SKETCH).
+- **§1.1.13** — No SQLite anywhere in Hylla (5.1, landed in §11 of 5.1 SKETCH).
+- **§1.1.14** — Hylla never runs tests (5.4).
+- **§1.1.15** — Config canonical TOML + git-trackable (5.5).
+- **§1.1.16+** — Reserved for 5.6's potential invariants (concept-canonical-ID + shadow impl + algo registry); pinned at 5.6 SKETCH time.
+
+Planners pick from this list at Phase 1 per sub-drop; container-level QA pass verifies no collisions or skips.
+
 ## Notes
 
 - Source-of-truth input across all sub-drops: `POLYGLOT_GDD_DESIGN_NOTES.md` at worktree root.

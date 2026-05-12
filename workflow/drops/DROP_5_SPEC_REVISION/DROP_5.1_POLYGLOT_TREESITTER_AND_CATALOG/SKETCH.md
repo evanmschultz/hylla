@@ -1,8 +1,9 @@
 # DROP_5.1 — Polyglot tree-sitter + 3-tier catalog + LSP requirements (SKETCH)
 
-**Status:** draft 1, authored 2026-05-12 by orch
-**Audience:** dev (sign-off on §14 locks) + planner subagent for Phase 1
-**Source contracts:** `POLYGLOT_GDD_DESIGN_NOTES.md` Parts I, II, III + XII.3 entries scoped to 5.1; current `SPEC.md`
+**Status:** draft 2 (R2 absorbed sketch-QA R1 mitigations 2026-05-12), authored 2026-05-12 by orch
+**R2 source:** sketch-QA Round 1 proof `pass-with-notes` (1 blocking F1 + 3 sentinel mismatches F2-F4 + 2 lower-sev) + falsification `pass-with-mitigations` (11 confirmed, 4 refuted, 3 exhausted). Dev correction during Phase 3 discussion: QA agents misframed C1 (SQLite scope — design notes Part XIV.3 supersede hylla-project.md:160; keep general invariant in 5.1, rephrase for breadth) and C7 (EnrichmentMode "composition" — content-duplication invariant means parent already summarizes docstring text; child skip is dedup not contradiction; rephrase §10 not add composition clause). R2 absorbs corrected mitigations + accepted §3+§4 polish: M1a* (rephrased general SQLite invariant; KEEP in 5.1), M7* (rephrased §10 per content-duplication model; no separate composition clause), M8 (kind-registry clause in §3.5), M3 (§10 keypath references → 5.5 cross-ref), M9 (§1.1.X slot pre-reservation in container PLAN), F2/F3/F4 sentinel regex fixes, C2 content-duplication phrasing tightening, C5 same-title positional index suffix, C6 word-boundary fallback → warning-emission, C11 single-droplet rationale tweak. Deferred: C4 LSP size budget (to LSP-shipping rebuild drop), C10 ta-import sentinel (to first language-adapter drop). Followup flagged: hylla-project.md:160 doc-update (out of 5.1 scope).
+**Audience:** dev (R2 locks signed off) + planner subagent for Phase 1
+**Source contracts:** `POLYGLOT_GDD_DESIGN_NOTES.md` Parts I, II, III + XII.3 entries scoped to 5.1; current `SPEC.md`. Design notes supersede `hylla-planning/hylla-project.md` where conflicts arise.
 **Branch context:** `polyglot-foundation/` worktree; SPEC.md at worktree root is the amendment target; markdown-only drop
 
 ---
@@ -46,9 +47,11 @@ Replaces the existing 6-kind monolithic taxonomy with:
 - **Tier 2 — Analysis-substrate (persisted, NOT LLM-summarized).** Sub-symbol nodes enabling graph-traversal heuristics; concept-tag inheritance from parent tier-1 node.
 - **Tier 3 — Opaque (lives inside parent's body_range, not separately persisted).** Loop counters, single-line expressions without resource semantics, syntactic noise.
 
-**Content-duplication invariant** (applies across all tiers): when a child node is emitted (tier-2 promoted from inside a tier-1 parent, OR tier-1 doc child like DocstringBlock inside a Function), the child's text **also remains in the parent's content field**. Same text, two places. Intentional redundancy for queryability. Loop-in-function analogy generalizes universally.
+**Content-duplication invariant** (applies across all tiers): every tier-1 parent's `content` field **INCLUDES the full text of its tier-2 and tier-3 children**. A Function's `content` = its entire `{ … }` body INCLUDING embedded docstrings, comments, loop bodies, allocation sites, function calls, etc. Tier-2 child nodes (and tier-1 doc-children like DocstringBlock) carry their OWN `content` field with their own text — a substring of the parent's content. Same text, two places: parent has it as part of its full body, child has it as its standalone unit. Intentional redundancy for queryability. Loop-in-function analogy generalizes universally (the loop's text lives in both the Function's `content` and the LoopStatement child's `content`).
 
 **Hierarchical kind resolution**: kinds form an is-a hierarchy (`Method is-a Function`, `MatchArm is-a Pattern`, `Trait is-a Abstraction`). Kind queries (`kinds_allow=[Function]`) resolve to include all is-a-Function kinds.
+
+**Kind registry — declared in SPEC, implementation in later drop**: the is-a hierarchy lives in a Hylla-internal kind-registry. SPEC declares: (a) registry exists at `internal/core/kindregistry/` package; (b) adapter `init()` registers its emitted kinds + family memberships at registration time; (c) catalog is OPEN per adapter — adapters add kinds — but family memberships are DECLARED in code, preventing cross-language drift; (d) registry queryable via `kindregistry.IsA(Method, Function) → true`. Actual implementation of the registry is a later rebuild-drop (not 5.1; not within DROP_5 SPEC-revision container at all). 5.1 only declares the registry's existence + contract in SPEC; the Go code lands when the first language-adapter drop materializes.
 
 **Code-side, Tier 1 (structural)** — full table per design notes Part I.3.1:
 - Module-level, Imports, Functions, Types, Values, ADT, Meta, Tests, Code-doc cross families.
@@ -82,7 +85,7 @@ Replace markdown-only framing with:
 
 - **Doc-format table** (MVP: Markdown, HTML, RST, plain text; post-MVP: AsciiDoc, Org-mode, LaTeX, Jupyter Notebooks; deferred PDF per existing §11.13).
 - **Research-spike drop** named as implementation-strategy gate before any doc-adapter ships. Planner researches `tree-sitter-markdown` quality, `tree-sitter-html`, `tree-sitter-rst`, `tree-sitter-latex`, `langchain-go` document loaders, `goldmark` Go markdown parser, ta's hand-rolled byte-walker pattern as inspiration. Output: per-format recommendation table.
-- **Never-use-ta-directly discipline**: ta is one-way design study. No import, no dependency, no call from Hylla code. Patterns RE-IMPLEMENTED in Hylla.
+- **Never-use-ta-directly discipline**: ta is one-way design study. No import, no dependency, no call from Hylla code. Patterns RE-IMPLEMENTED in Hylla. **Mechanical sentinel** (import-grep against `ta/` paths) deferred to the first language-adapter drop where Go imports actually land — 5.1 has no Go code so the sentinel has nothing to check. The discipline LOCK is recorded in SPEC now; sentinel enforcement arrives with the first import-bearing rebuild drop. (C10 deferral.)
 
 ## §7. SPEC NEW §6.8 — LSP shipping strategy (Hylla-distribution-bundled by default)
 
@@ -94,6 +97,8 @@ Add new §6.8 with the 3-tier shipping strategy:
 
 Hylla DISTRIBUTION package bundles LSPs as sibling files in the install package, distributed via brew/apt/pacman/scoop/Windows installer. Hylla GO BINARY itself stays single + static per hylla-project.md:122. Hylla manages LSP lifecycle: spawn-on-demand per language, `hylla update lsp:*`, version-compatibility checking, sandbox-per-LSP for isolation.
 
+**Tier-A specific membership deferred** (C4): rust-analyzer (~80MB/arch) and clangd (~100MB/arch) are listed as "subject to size budget" in design notes Part III.3.1. 5.1 declares the 3-tier STRATEGY in SPEC; the specific Tier-A vs Tier-B partition for size-borderline LSPs is finalized at the LSP-shipping rebuild drop (after DROP_5 SPEC revision closes). 5.1's SPEC text covers the framework; the rebuild drop commits the specific bundle manifest.
+
 ## §8. SPEC NEW §6.9 — hierarchical-ID generation
 
 Add new §6.9 with ta-inspired hierarchical-ID pattern:
@@ -101,6 +106,7 @@ Add new §6.9 with ta-inspired hierarchical-ID pattern:
 - **Format**: `<artifact_ref>/<file-path>/<section-slug-chain>/<paragraph-index>`. Example: `github.com/me/foo@main/README.md/installation/quick-start/0`.
 - **Slug derivation**: deterministic from heading title (`## Quick Start` → `quick-start`).
 - **Stability across renames** via **stable-slug-on-first-encounter**: cache slug-from-title at first ingest; on subsequent ingest, prefer cached slug; emit `kind=section-rename` alias edge when title-derived slug changes; old IDs continue to resolve via aliases.
+- **Same-title disambiguation (intra-file)**: when multiple sections share the same title within the same parent (e.g. two top-level `## Overview` sections in the same Markdown file), append a positional index suffix to occurrences after the first: first match → `overview`; second → `overview-2`; third → `overview-3`. File extension does NOT help here — cross-file same-title is already disambiguated by `<file-path>` in the ID; only intra-file conflicts need this rule. (C5 absorption.)
 - **Format-agnostic**: HTML / RST / AsciiDoc all use the same pattern (different parser, same tier model + ID scheme).
 - **NEVER USE ta DIRECTLY** discipline recorded inline (cross-reference to §6.6).
 
@@ -109,29 +115,32 @@ Add new §6.9 with ta-inspired hierarchical-ID pattern:
 Add new §6.10 with the splitting cascade:
 
 - **Default**: 500 tokens per paragraph max (configurable per consumer).
-- **Cascade**: if paragraph exceeds N tokens → split at sentence boundary (`. ` / `? ` / `! `) → if still too large, split at clause boundary (`, ` / `; `) → if still too large, split at word boundary.
+- **Cascade**: if paragraph exceeds N tokens → split at sentence boundary (`. ` / `? ` / `! `) → if still too large, split at clause boundary (`, ` / `; `) → **if still too large, KEEP THE PARAGRAPH INTACT and emit a `kind=too-large-paragraph` warning node** linked to the original paragraph for downstream attention. (C6 absorption — word-boundary splits would destroy semantic units; warning-emission preserves the unit + surfaces the over-budget case for consumer review.)
 - **Each split is a sibling node** under the parent section, indexed (`paragraph-0`, `paragraph-0-split-1`, etc.).
 - **Tokenizer**: rebuild-drop decision (likely `tiktoken-go` or similar; named-but-not-locked here).
 
 ## §10. SPEC §1.2.4 — three composable summary-policy rules
 
-Expand §1.2.4 from token-cost-target-metric prose into three composable rules:
+Expand §1.2.4 with three composable RULES governing which nodes get their own dedicated LLM summary call. The rules apply ON TOP OF EnrichmentMode (§3.1.5) — EnrichmentMode is artifact-level coarse (which enrichments run at all); these rules are finer-grain per-kind (which nodes get their OWN summary call vs. coverage-via-parent).
 
-- **§1.2.4.1 Token-count floor** — default 50; configurable via `summary_policy.token_floor` in consumer config.
-- **§1.2.4.2 Skip-for-in-code-prose by default** — `DocstringBlock`, `CommentBlock`, `LicenseHeader`, `GoDoc-file-node`, `Pydoc`, `Rustdoc`, `Javadoc` blocks skip LLM summary by default. Configurable via `summary_policy.in_code_prose ∈ {skip (default), generate, generate_if_token_count > N}`. **Concept-tag extraction + embedding still run** on these blocks.
-- **§1.2.4.3 Per-kind override** — `summary_policy.per_kind: { Section = true, Paragraph = false, ... }`. Composable with the above two rules.
-- **Tier-2 always skip-summary** regardless of token count. Concept-tag inheritance from parent tier-1 node.
+**Context — content-duplication invariant matters here**: per §3 above, a tier-1 parent's `content` field INCLUDES the full text of its children (docstrings, comments, loop bodies, etc.). When the parent gets its LLM summary call per EnrichmentMode, the parent's content (including child text) is what the LLM sees — so child text IS already summarized via the parent's summary. The summary-policy rules below decide whether children ALSO get their OWN dedicated summary call (usually redundant, configurable per consumer).
 
-Note: the `summary_policy.*` tuple sub-axes themselves (where these knobs live in the per-spawn tuple) are defined in 5.2's §3.1.3 expansion. 5.1 declares the rules; 5.2 declares how the rules are surfaced via tuple sub-axes.
+- **§1.2.4.1 Token-count floor** — nodes below default 50 tokens of content skip the LLM summary call. Configurable per consumer.
+- **§1.2.4.2 Skip-for-in-code-prose by default** — `DocstringBlock`, `CommentBlock`, `LicenseHeader`, `GoDoc-file-node`, `Pydoc`, `Rustdoc`, `Javadoc` blocks skip their OWN dedicated LLM summary call by default. Their text IS already covered by the parent tier-1 node's summary (per content-duplication invariant) — a separate summary on the child node would be a second LLM call on the same text, redundant and divergence-prone. Default skip; consumer can OPT IN to per-child-node summaries (rarely useful; available for consumers who want a separately-addressable summary of just the docstring). Concept-tag extraction + embedding STILL run on child nodes regardless of this rule.
+- **§1.2.4.3 Per-kind override** — consumer config can override defaults per kind (e.g. enable summary on `Theorem` kind for academic-paper consumers; disable on `Paragraph` kind for terse-content consumers). Composable with the above two rules.
+- **Tier-2 always skip-summary** regardless of token count. Concept-tag inheritance from parent tier-1 node. Same dedup logic — tier-2 child text is part of parent's content.
+
+This is rules-in-prose. The per-spawn TUPLE sub-axis keypaths that surface these knobs (`summary_policy.token_floor`, `summary_policy.in_code_prose`, `summary_policy.per_kind`) are defined in 5.2's §3.1.3 expansion. 5.1 declares the rules; 5.2 declares how the rules are surfaced as tuple sub-axes; 5.5 declares where the values are stored (config cascade). Cross-sub-drop scope fence: 5.1 has the rules; 5.2 has the tuple syntax; 5.5 has the storage layer.
 
 ## §11. SPEC NEW §1.1.X hard invariants
 
-Add two new §1.1.X falsifiable invariants:
+Add three new falsifiable invariants. Slot reservation pre-locked at the DROP_5 container PLAN.md level (per M9): 5.1 owns §1.1.11 + §1.1.12 + §1.1.13.
 
-- **§1.1.X — LSP-required-from-day-one for graph creation.** Tree-sitter alone cannot resolve cross-file references; cross-package dep edges + import-target resolution depend on LSP-equivalent semantic info. *Falsifiable: a rebuild language-adapter drop that ships without LSP integration for languages where an LSP is available.*
-- **§1.1.X — Hylla DISTRIBUTION bundles LSPs; Hylla GO BINARY stays single-static; SQLite explicitly NOT used.** Per hylla-project.md:122 the Go binary tenet holds; the distribution package carries LSPs as sibling files. SQLite is not a Hylla dependency for config, graph data, or any other purpose. *Falsifiable: a CGO dependency in the Hylla Go binary, OR a SQLite import anywhere in Hylla source.*
+- **§1.1.11 — LSP-required-from-day-one for graph creation.** Tree-sitter alone cannot resolve cross-file references; cross-package dep edges + import-target resolution depend on LSP-equivalent semantic info. *Falsifiable: a rebuild language-adapter drop that ships without LSP integration for languages where an LSP is available.*
 
-Exact §1.1.X numbers (11, 12) chosen by planner during Phase 1 based on current SPEC numbering.
+- **§1.1.12 — Hylla DISTRIBUTION bundles LSPs; Hylla GO BINARY stays single-static.** Per hylla-project.md:122 the Go binary tenet holds; the distribution package carries LSPs as sibling files. *Falsifiable: a CGO dependency in the Hylla Go binary, OR an LSP binary embedded directly in the Go binary executable.*
+
+- **§1.1.13 — Hylla does NOT use SQLite under any condition.** No SQLite for config storage, no SQLite for graph data, no SQLite for on-disk caches, no SQLite for test fixtures, no SQLite for any other purpose. Storage is DGraph; ephemeral state is in-memory or filesystem-as-files. This is a general invariant, not config-specific. **Note**: hylla-planning/hylla-project.md:122 reads "no CGO via `modernc.org/sqlite` for any local SQLite needs" — that line predates the rebuild SPEC and is superseded. A followup doc-update to hylla-project.md removes the SQLite mention; out of 5.1 scope. *Falsifiable: any SQLite import (CGO or pure-Go `modernc.org/sqlite`) anywhere in Hylla source.*
 
 ## §12. Droplet decomposition
 
@@ -150,33 +159,38 @@ Mechanical verification of the SPEC.md diff:
 
 - **§13.1** `grep -E '^### §6\.2' SPEC.md` matches; section body contains "3-tier" and the catalog tables.
 - **§13.2** `grep -E '^### §6\.8' SPEC.md` matches (NEW section); body contains "Tier A" / "Tier B" / "Tier C" / "Hylla-distribution-bundled" / "single-static".
-- **§13.3** `grep -E '^### §6\.9' SPEC.md` matches; body contains "hierarchical-ID" + "stable-slug-on-first-encounter" + "ta-inspired NOT ta-using".
+- **§13.3** `grep -E '^### §6\.9' SPEC.md` matches; body contains "hierarchical-ID" + "stable-slug-on-first-encounter" + the ta-inspiration discipline phrasing. Builder commits the §6.9 section title or first sentence to include the literal phrase "ta-inspired (NOT ta-using)" so this sentinel is checkable. (F3 fix — earlier the sentinel demanded a literal token §6.9 prose didn't commit to.)
 - **§13.4** `grep -E '^### §6\.10' SPEC.md` matches; body contains "token-count-aware" + "sentence boundary".
 - **§13.5** `grep -E 'NEVER USE ta DIRECTLY' SPEC.md` returns ≥1 match (the discipline lock).
 - **§13.6** `grep -E '12 MVP languages' SPEC.md` returns ≥1 match; the 12 language names are enumerated.
 - **§13.7** `grep -E 'LSP-required-from-day-one' SPEC.md` returns ≥1 match (invariant lock).
 - **§13.8** `grep -E 'SQLite explicitly NOT used' SPEC.md` returns ≥1 match (invariant lock).
-- **§13.9** Content-duplication invariant phrase: `grep -E 'parent.*content.*INCLUDES' SPEC.md` returns ≥1 match.
+- **§13.9** Content-duplication invariant phrase present in §6.2 prose: `grep -E "parent's.{0,30}content.{0,30}INCLUDES" SPEC.md` returns ≥1 match. Builder commits §6.2 prose to use the literal token "INCLUDES" (capitalized) so the sentinel matches. (F2 fix — earlier the sentinel didn't match the prose as written; now both sides aligned on "INCLUDES" as the load-bearing token.)
 - **§13.10** Three summary-policy rules visible: `grep -E '(token_floor|in_code_prose|per_kind)' SPEC.md` returns ≥3 distinct matches.
 - **§13.11** `mage check` from `next/` exits 0 (trivially green; SPEC.md edits don't touch Go code).
 - **§13.12** `grep -E '^## 6\. Polyglot tree-sitter ingestion' SPEC.md` still matches (section header preserved; only sub-section content changed).
-- **§13.13** No deleted SPEC headings — the existing §6 structure expands, not contracts. `git diff SPEC.md | grep '^- ## '` returns zero matches.
+- **§13.13** No deleted SPEC headings — the existing §6 structure expands, not contracts. `git diff SPEC.md | grep -E '^-## '` returns zero matches. (F4 fix — git unified diff format is `-## ` not `- ## `; regex updated to match the actual diff format.)
 - **§13.14** No `v2`/successor framing in 5.1's SPEC additions. Existing audit allow-list at worktree root applies.
 
 ## §14. Locked decisions — Round 1 (2026-05-12)
 
-- **§14.1 Single droplet** — LOCKED: one SPEC.md diff in one builder pass. SPEC-amendment drops are markdown-only; multi-droplet split adds no value when the file under change is a single file.
+- **§14.1 Single droplet** — LOCKED: one SPEC.md diff in one builder pass. SPEC-amendment drops are markdown-only; multi-droplet split adds limited value when the file under change is a single file. **Trade-off acknowledged (C11)**: multi-droplet would add QA-failure-locality (a regression in one section localizes to one droplet). Mitigated here by build-QA falsification's mandatory section-by-section walk of the SPEC diff — a regression in §6.2 doesn't go undetected just because §6.9 also changed in the same droplet. Single droplet retained for SKETCH simplicity; if build-QA finds the trade-off was wrong, R2 builder can split.
 - **§14.2 3-tier model boundary at "what gets persisted"** — LOCKED: tier 1 + tier 2 persist as nodes; tier 3 lives inside parent's body_range text. Per design notes Part I.1. No tier-2 LLM summary (concept-tag inheritance only).
 - **§14.3 Content-duplication invariant** — LOCKED: parent content INCLUDES child text. Per design notes Part I.1.4 + content-duplication-invariant commit.
 - **§14.4 In-code-prose default skip-summary** — LOCKED: `DocstringBlock` + `CommentBlock` + `LicenseHeader` + `GoDoc-file-node` (+ language equivalents) skip LLM summary by default. Per design notes Part I.2.2. Concept-extraction + embedding still run.
 - **§14.5 LSP-required-from-day-one** — LOCKED as §1.1.X invariant. Per design notes Part III.2. Cross-file dep-graph correctness depends on LSP-equivalent resolution.
-- **§14.6 Hylla-distribution-bundles-LSPs / Go-binary-single-static / SQLite-NOT-used** — LOCKED as §1.1.X invariant. Per design notes Part III.3. Hylla GO BINARY tenet from hylla-project.md:122 holds; LSPs ship as sibling files in the install package.
+- **§14.6 Hylla-distribution-bundles-LSPs / Go-binary-single-static** — LOCKED as §1.1.12 invariant per §11 above. Per design notes Part III.3. Hylla GO BINARY tenet from hylla-project.md:122 holds; LSPs ship as sibling files in the install package.
+- **§14.6b No SQLite anywhere** — LOCKED as separate §1.1.13 invariant per §11 above. Per design notes Part XIV.3 (which scopes "SQLite explicitly rejected" within the config-cascade discussion, but the rule is GENERAL — no SQLite for graph data, on-disk caches, test fixtures, or any other purpose). Supersedes hylla-project.md:122's pure-Go-SQLite allowance — that line is obsolete and a doc-update followup (see §14.13 below) corrects it. (Dev-correction during Phase 3 R1 discussion: QA agents misframed C1 as "move to 5.5" because they saw the SQLite framing within Part XIV; the rule is general, 5.1 is the correct home.)
 - **§14.7 Never-use-ta-directly** — LOCKED. Per design notes Part VI.5. ta is one-way design study; no import/dependency/call.
 - **§14.8 12 MVP + 8 post-MVP language set** — LOCKED. Per design notes Part III.1.
 - **§14.9 Doc-adapter implementation strategy deferred to research-spike** — LOCKED: 5.1 NAMES the spike; actual implementation choice is the spike's deliverable in a later drop. Per design notes Part VI.2.
 - **§14.10 Tokenizer choice deferred** — LOCKED: 5.1 NAMES the splitting cascade; actual tokenizer is rebuild-drop decision. Likely `tiktoken-go` or similar; not pinned in SPEC.
-- **§14.11 §1.1.X exact numbering** — DEFERRED to planner Phase 1 (planner picks the next-available §1.1.X numbers based on current SPEC.md state).
+- **§14.11 §1.1.X numbering pre-reserved at DROP_5 container level** — LOCKED R2 per M9: 5.1 owns §1.1.11 (LSP-required), §1.1.12 (distribution-bundles-LSPs / Go-binary-single-static), §1.1.13 (no-SQLite). 5.4 owns §1.1.14 (never-run-tests; planner Phase 1 confirms). 5.5 owns §1.1.15 (config TOML-canonical-git-trackable; planner Phase 1 confirms). DROP_5 container PLAN.md records the reservation. Sequential `_BLOCKERS.toml` chain prevents conflict but pre-reservation makes builder Phase 4 invariant-numbering deterministic. (M9 absorption.)
 - **§14.12 NO Go code in 5.1** — LOCKED. SPEC.md amendments only.
+- **§14.13 hylla-project.md:122 SQLite-mention doc-update followup (deferred out-of-5.1)** — LOCKED R2 per C1 dev-correction: the SPEC §1.1.13 no-SQLite invariant supersedes hylla-project.md:122's "no CGO via `modernc.org/sqlite` for any local SQLite needs" phrasing. A future doc-update drop (markdown-only, in hylla-planning repo) drops that SQLite mention. Out of 5.1 scope; flagged here so it doesn't get lost.
+- **§14.14 LSP Tier-A specific bundle manifest deferred to LSP-shipping rebuild drop** — LOCKED R2 per C4: 5.1's SPEC commits the 3-tier shipping STRATEGY; the specific Tier-A vs Tier-B membership for size-borderline LSPs (rust-analyzer, clangd) is the LSP-shipping rebuild drop's deliverable, not 5.1.
+- **§14.15 Never-use-ta sentinel deferred to first language-adapter drop** — LOCKED R2 per C10: 5.1 has no Go code; the import-grep sentinel makes sense at the first import-bearing rebuild drop. Discipline LOCK is recorded in SPEC now; sentinel enforcement arrives later.
+- **§14.16 Kind-registry implementation deferred** — LOCKED R2 per M8: 5.1 declares `internal/core/kindregistry/` registry EXISTS in SPEC + contract (adapter `init()` registers family memberships; queryable via `kindregistry.IsA`). Actual Go implementation lands in the first language-adapter drop. 5.1 is SPEC text only.
 
 ## §15. What sketch-QA should attack
 
@@ -199,7 +213,7 @@ When the sketch-QA pair fires (proof + falsification), useful attack vectors:
 
 Sketch is `done` when:
 
-1. Dev signs off on §14 locked decisions.
-2. Sketch-QA proof + falsification rounds close with no unmitigated counterexamples. Round 1 writes `SKETCH_QA_PROOF.md` + `SKETCH_QA_FALSIFICATION.md`; subsequent rounds use `_R2.md` / `_R3.md` suffix per WORKFLOW.md.
-3. Locked decisions in §14 absorb every blocking finding; deferred items get §2 entries naming the future drop they land in.
+1. Dev signs off on §14 locked decisions (R1 done 2026-05-12; R2 mitigations signed off 2026-05-12 during Phase 3 discussion).
+2. Sketch-QA proof + falsification rounds close with no unmitigated counterexamples. Round 1 closed `pass-with-notes` (proof, 6 findings) + `pass-with-mitigations` (falsification, 11 confirmed + 4 refuted + 3 exhausted). Round 2 of sketch-QA will produce `SKETCH_QA_PROOF_R2.md` + `SKETCH_QA_FALSIFICATION_R2.md` per WORKFLOW.md round-suffix discipline, attacking R2 absorption + any new attack surface.
+3. Locked decisions in §14 absorb every blocking finding (F1/C1 corrected per dev framing; C7 rephrased not composed; C8 kind-registry declared; sentinel regex fixes landed; deferrals to later drops named). R2 absorption verified: C1 → §11 / §14.6b broadened-and-kept-in-5.1; C7 → §10 reframed via content-duplication; C8 → §3 registry clause; C3 → §10 keypath cross-ref; C9 → §14.11 pre-reservation; F2/F3/F4 → §13.9/13.3/13.13 fixes; C2 → §3 phrasing; C5 → §8 positional suffix; C6 → §9 warning-emission; C11 → §14.1 trade-off acknowledgment; C4 → §14.14 deferral; C10 → §14.15 deferral; hylla-project.md:122 followup → §14.13.
 4. The planner agent can read `SKETCH.md` and produce a `PLAN.md` Planner section that fills droplet 5.1.1 with no ambiguity.
