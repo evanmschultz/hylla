@@ -28,7 +28,7 @@ See parent DROP_1 `PLAN.md` Sub-drop 1.0b row (lines 81-101) for full per-symbol
 
 ### Droplet 1.0b.1 — Package scaffold + SearchSource enum + NormalizeSearchTypes
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `internal/service/normalize/normalize.go` (new — package doc, SearchSource type, SearchSourceKeyword, SearchSourceVector constants, NormalizeSearchTypes function)
   - `internal/service/normalize/normalize_test.go` (new — tests for NormalizeSearchTypes)
