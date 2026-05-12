@@ -37,8 +37,100 @@ See `SKETCH.md` in this directory for the full design sketch — boundary invari
 
 ## Planner
 
-_(Filled by the planner subagent in Phase 1, after `SKETCH.md` is sketch-QA-cleared. See `workflow/drops/WORKFLOW.md` § "Phase 1 — Plan" for deliverable rules.)_
+Two droplets, strict chain `3.1 → 3.2`. Topological dep: 3.2 cannot run `mage checkPkg internal/core` until 3.1's `go.mod` + `magefile.go` exist (SKETCH §7 framing). Packages are disjoint (different package paths inside one module) so the chain is topological, not package-share serialization.
+
+### Droplet 3.1 — module bootstrap
+
+- **State:** todo
+- **Paths:**
+  - `next/go.mod`
+  - `next/magefile.go`
+  - `next/cmd/hylla/main.go`
+- **Packages:**
+  - `github.com/evanmschultz/hylla-next` (module root; the magefile compiles under `//go:build mage` build tag, not a normal Go package)
+  - `github.com/evanmschultz/hylla-next/cmd/hylla` (the `package main` for the binary)
+- **Acceptance:**
+  - **3.1.A1** — `next/go.mod` declares module path `github.com/evanmschultz/hylla-next` and Go toolchain version `1.26` or higher (per CLAUDE.md § "Tech Stack" → "Go 1.26+", SKETCH §9.1 module-path lock, SKETCH §7.1 bullet 1).
+  - **3.1.A2** — `next/magefile.go` declares exactly four exported mage targets: `Build`, `Check`, `CheckPkg`, `Fix`. `mage -l` from `next/` lists exactly these four (per SKETCH §6 R2 four-target list + §8.3 sentinel). `dev`, `inspect`, `install`, `integration`, `bootstrap`, `ui:*`, `dgraph:*` are NOT present (per SKETCH §6 final paragraph + §2.7).
+  - **3.1.A3** — `next/cmd/hylla/main.go` compiles. After `mage build`, invoking the built binary with `--help` prints the literal string `hylla CLI` on stdout and exits 0 (per SKETCH §9.4 R2 help-stub lock + §8.5 sentinel). No flag parsing beyond `--help` / `-h`. No positioning prose (e.g. `"hylla — graph-driven development primitives"` was rejected per SKETCH §9.4 R2).
+  - **3.1.A4** — `mage check` from `next/` exits 0. With zero `*_test.go` files in this droplet, the per-package coverage gate is a no-op: the gate applies only to packages that have at least one `*_test.go` file (per SKETCH §9.5 + §6 `check` target description). `go vet ./...` (invoked inside `mage check`) passes clean.
+  - **3.1.A5** — `mage check` defines `Check` as the default target (per SKETCH §6 — "the default verification target"). Invoking `mage` with no argument from `next/` runs `Check`.
+  - **3.1.A6** — No file other than the three listed `Paths` is created by this droplet. In particular, `internal/storage/` is NOT created (per SKETCH §2 boundary invariants and explicit exclusion in this PLAN.md `Paths (expected)` header).
+- **Verification:**
+  - `mage -l` from `next/` (exactly four targets)
+  - `mage build` from `next/` (produces the binary)
+  - `./bin/hylla --help` (or equivalent path produced by `mage build`) exits 0 with stdout containing the literal `hylla CLI`
+  - `mage check` from `next/` (default target, no-op coverage gate for testless packages)
+- **Blocked by:** —
+
+### Droplet 3.2 — `ArtifactRef` + `Version` window
+
+- **State:** todo
+- **Paths:**
+  - `next/internal/core/artifact_ref.go`
+  - `next/internal/core/artifact_ref_test.go`
+- **Packages:**
+  - `github.com/evanmschultz/hylla-next/internal/core`
+- **Acceptance:**
+  - **3.2.A1** — Exported `ArtifactRef` struct in `package core`, with exported fields `ArtifactID string` and `Branch string` and NOTHING ELSE (per SPEC §3.1.1 — `ArtifactRef = (artifact_id, branch)` is the two-field foundation key; SKETCH §5.1 R3 pre-lock forbids embedding `version_*` fields on this struct). Godoc on the type cites SPEC §3.1.1.
+  - **3.2.A2** — Method `func (r ArtifactRef) String() string` returns `"<ArtifactID>@<Branch>"` when `Branch != ""` and returns `"<ArtifactID>"` (no `@` suffix) when `Branch == ""` (per SKETCH §5.1 contract + §9.3 R1 empty-branch lock). Godoc explains the empty-branch elision.
+  - **3.2.A3** — Exported `Version` struct in `package core` declared as a SEPARATE struct (NOT bare fields on `ArtifactRef`), with exported fields `Start int64` and `End int64`. Godoc cites SPEC §3.1.2 schema invariant (`version_start` / `version_end` time-travel axis) and SPEC §3.1.13 forward-only ingest. (Per SKETCH §5.1 R3 pre-emptive shape lock + §9.2 R2 axis-name lock; rationale: adding two more fields directly to `ArtifactRef` would reshape the (id, branch) two-field foundation key from SPEC §3.1.1.)
+  - **3.2.A4** — Exported constant `OpenVersionEnd = int64(^uint64(0) >> 1)` in `package core`. Godoc states it is the open-row sentinel equivalent to `math.MaxInt64` (per SKETCH §5.1 `OpenVersionEnd` definition).
+  - **3.2.A5** — Godoc in `artifact_ref.go` literally contains the string `SPEC §3.1.13` at least once (per SKETCH §8.8 sentinel: `grep -E "SPEC §3\.1\.13" next/internal/core/artifact_ref.go` returns ≥1 match — the forward-only invariant must be cited in the version-window type's contract).
+  - **3.2.A6** — Table-driven test file `artifact_ref_test.go` in `package core` (or `package core_test`; builder picks per Go test-package convention) with at least one `TestX` function (per CLAUDE.md § "Go Development Rules — Tests" → "No placeholder test files"; SKETCH §9.9). Test cases cover, at minimum:
+    - `ArtifactRef.String()` with empty `Branch` returns `"<ArtifactID>"` (no `@` suffix).
+    - `ArtifactRef.String()` with populated `Branch` returns `"<ArtifactID>@<Branch>"`.
+    - `ArtifactRef.String()` empty-`ArtifactID` behavior — builder picks: (a) returns `""` / `"@<Branch>"`, OR (b) panics / returns a sentinel. The choice is recorded in godoc on `String()`.
+    - `OpenVersionEnd == math.MaxInt64` (single sanity-check assertion).
+    - `Version` zero-value behavior and at least one populated `Version` case (the builder picks whether to add a `Contains(int64)` or `Open()` helper method; if added, it gets table-driven coverage; if not added, the bare struct is exercised by literal-value assertions only — SKETCH §5.1's `Open()` / `Contains(int64)` are SUGGESTIONS, not required).
+  - **3.2.A7** — `mage checkPkg internal/core` from `next/` exits 0. Per-package coverage on `github.com/evanmschultz/hylla-next/internal/core` is ≥70% (per SPEC §1.2.1 hard floor; SKETCH §9.5 + §8.6 sentinel). `go vet` (inside `mage check` / `mage checkPkg`) passes clean.
+- **Verification:**
+  - `mage checkPkg internal/core` from `next/` (per CLAUDE.md § "Build Verification" — per-droplet verification uses `mage checkPkg <pkg>`)
+  - `mage check` from `next/` (drop-end full verification per WORKFLOW.md Phase 6 — applied at drop close, not per droplet)
+- **Blocked by:** 3.1
 
 ## Notes
 
-_(Cross-droplet decisions, library choices, deferrals, YAGNI rulings — added by planner / orch during the discuss phase.)_
+### Cross-droplet decisions (folded from SKETCH §9)
+
+- **Module path** — `github.com/evanmschultz/hylla-next` (SKETCH §9.1, locked R1).
+- **Version-window axis** — `version_start` / `version_end` per SPEC §3.1.2 (SKETCH §9.2, reverted R2 — the Round 1 `snapshot_*` lock cited a non-existent SPEC anchor).
+- **`Version` shape** — separate struct (NOT bare `VersionStart` / `VersionEnd` fields on `ArtifactRef`). Locked by SKETCH §5.1 R3 to honor SPEC §3.1.1's two-field foundation key. Builder does NOT re-decide.
+- **`ArtifactRef.String()` empty branch** — omit `@branch` entirely (SKETCH §9.3, locked R1).
+- **Help stub literal** — `hylla CLI` bare identifier (SKETCH §9.4 re-locked R2; the rejected draft 1 positioning string was a falsification C6 attack).
+- **Coverage gate scope** — per-package, ≥70% floor, applied only to packages with at least one `*_test.go` file. DROP_3 enforces against `internal/core` only (SKETCH §9.5).
+- **No placeholder test files** — every `*_test.go` MUST contain at least one `TestX` function (CLAUDE.md § "Go Development Rules — Tests"; SKETCH §9.9).
+
+### Deferrals (NOT in this drop — each is a later drop)
+
+- **`EnrichmentMode`** (SPEC §3.1.5) — deferred per SKETCH §2.11 / §9.6. Unreachable in DROP_3's scope; lands alongside the structural-ingest / enrichment pipeline drops.
+- **`StoragePort`, `Logger`, DGraph adapter, ingest pipeline, MCP, TUI, tree-sitter** — each excluded per SKETCH §2.1-§2.6. Separate later drops.
+- **`Config` / `GraphConfig` / `ArtifactUpdatePolicy`** — SKETCH §2.8 / §2.9. Later drops.
+- **`.goreleaser.yml` repoint** — NOT modified in DROP_3 (SKETCH §9.7 / §2.10). A future release-flow cutover drop repoints `main:` to `next/cmd/hylla`. Sentinel: `.goreleaser.yml`'s `main: ./cmd/hylla` line must be unchanged at drop close (SKETCH §8.9, content-based grep).
+- **`internal/storage/`** — NOT created in DROP_3 (per sketch-QA Round 1 F6 fix; the drop's `Paths (expected)` header excludes it).
+- **Magefile targets beyond the four** — `dev`, `inspect`, `install`, `integration`, `bootstrap`, `ui:*`, `dgraph:*` arrive when their dependencies do (SKETCH §6 / §2.7).
+- **Real CLI subcommands** — DROP_3 ships only the help stub. Future drops that add real CLI subcommands to `next/cmd/hylla/` MUST add per-subcommand `*_test.go` files with ≥1 `TestX` function (CLAUDE.md § "Go Development Rules — Tests — CLI-subcommand test gate"; SKETCH §9.8). DROP_3's testless `cmd/hylla` carve-out is for the help stub only and does not extend to future CLI work.
+
+### Drop-end sentinels (run during Phase 6 / Phase 7 verify + closeout, NOT per droplet)
+
+Per SKETCH §8 — orchestrator-level checks, not droplet acceptance:
+
+- **§8.1** Module isolation: `grep -r "github.com/evanmschultz/hylla[^-]" next/` returns zero matches.
+- **§8.2** Tree shape: `find next/ -type f -name '*.go'` returns exactly 4 `.go` files (`magefile.go`, `cmd/hylla/main.go`, `internal/core/artifact_ref.go`, `internal/core/artifact_ref_test.go`). `go.mod` is not counted (not a `.go` file).
+- **§8.4** No `v2` / successor framing: `grep -ri 'v2\|version 2\|next-gen\|successor' next/` returns zero matches against rebuild-authored content after filtering through `.audit-allow.txt` at worktree root.
+- **§8.7** No raw `go` commands outside mage targets in any rebuild verification path.
+- **§8.9** `.goreleaser.yml` `main:` line unchanged (content-based grep).
+
+### YAGNI rulings
+
+- **`Parse(string) (ArtifactRef, error)`** — SKETCH §5.1 lists it as "worth considering"; this PLAN intentionally does NOT require it. The builder MAY add it if a test case needs round-trip parsing, but it is not in the acceptance bar. SPEC ergonomic surface uses `artifact_id@branch` literal strings, but no DROP_3 consumer needs `Parse` yet.
+- **`Version.Open()` / `Version.Contains(int64)`** — SKETCH §5.1 lists these as SUGGESTIONS. Builder decides whether to add either; if added, table-driven coverage is required (folded into 3.2.A6). If not added, the bare struct's fields are exercised by literal-value test assertions.
+
+### Granularity rationale (per CLAUDE.md § "Drops and Droplets")
+
+Two droplets, both well under the ≤3-file / ~80 LOC typical droplet ceiling:
+
+- **3.1**: 3 files (`go.mod`, `magefile.go`, `main.go`). `go.mod` is generated by `go mod init` (effectively zero hand-LOC). Magefile is ~60-80 LOC (four small target funcs + a coverage-gate helper). `main.go` is ~10-20 LOC (parse `--help`/`-h`, print literal, exit).
+- **3.2**: 2 files (`artifact_ref.go`, `artifact_ref_test.go`). Production ~30-40 LOC (struct + struct + const + one method + godoc). Test ~50-80 LOC (table-driven).
+
+Net drop total: ~150-220 LOC across 4 `.go` files + `go.mod`, comfortably under the SKETCH §2 "~80-120 LOC net" target band when test LOC is excluded per WORKFLOW droplet-sizing convention (test LOC does not count against the ceiling because tests are the gate, not the change).

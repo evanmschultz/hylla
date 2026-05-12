@@ -1,0 +1,13 @@
+# _BLOCKERS.toml — workflow/drops/DROP_3_REBUILD_SCAFFOLD/
+# Immediate-children sibling blocker ledger.
+# Mirrors inline `Blocked by:` bullets in PLAN.md; PLAN.md is truth.
+
+[[blockers]]
+node = "3.1"
+blocked_by = []
+reason = "head of chain; creates next/go.mod + next/magefile.go + next/cmd/hylla/main.go (module bootstrap, no prior droplet to depend on)"
+
+[[blockers]]
+node = "3.2"
+blocked_by = ["3.1"]
+reason = "topological dep — 3.2 writes next/internal/core/{artifact_ref.go,artifact_ref_test.go} and verifies via `mage checkPkg internal/core`, which requires 3.1's go.mod + magefile.go to exist; packages are disjoint (cmd/hylla vs internal/core) so this is topological, not package-share serialization"
