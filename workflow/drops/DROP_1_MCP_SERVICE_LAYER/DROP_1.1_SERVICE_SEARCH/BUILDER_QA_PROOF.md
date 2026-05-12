@@ -177,3 +177,100 @@ None — this proof review used only Read + Bash + `git` against on-disk state p
 ### Hylla Feedback
 
 None — this proof review used only Read + Bash + `git` against on-disk state plus the mage gate. The comparison files (`internal/cli/mcp_search.go`, `internal/service/normalize/normalize.go`) were addressed by exact file:line ranges from the spawn-prompt appendix, and per CLAUDE.md § "Hylla Query Hygiene" we skip Hylla for files changed since the last ingest (`internal/service/search/{types.go,decode.go,decode_test.go}` were just created in commit `8c65cf0`, post-dating snapshot 4). The current-MCP Hylla ergonomics axis (rebuild-MCP friction) has nothing new to surface from this review.
+
+## Droplet 1.1.3 — Round 1
+
+- **Reviewer:** `go-qa-proof-agent`
+- **Date:** 2026-05-11
+- **Verdict:** PASS
+- **Files reviewed:**
+  - `internal/service/search/executor.go` (HEAD = `3d5320f`, 332 LOC)
+  - `internal/service/search/executor_test.go` (HEAD = `3d5320f`, 792 LOC)
+  - `internal/cli/mcp_tools.go` (read-only via Hylla — source-of-truth for `validateSearchNodeType`, `dgraphTypeForSearch`, `embeddingPredicate`, `normalizeKeywordFields`)
+  - `internal/cli/mcp_search.go` (read-only via Hylla — source-of-truth for `trimOuterBraces`, `executeKeywordSearch`, `executeVectorSearch`)
+  - `internal/service/normalize/normalizers.go:40-53` (Read — `ContainsString` byte-port verification)
+  - `internal/ports/storage.go:11-15` (Read — `StoragePort.Query` signature verification)
+- **Mage targets re-run independently:** `mage checkPkg ./internal/service/search` → PASS (181 tests, 181 passed, 0 failed, lint pass, coverage 91.9%)
+
+### Proof certificate
+
+**Premises** (acceptance criteria 1-5 from droplet 1.1.3 row of PLAN.md + spawn-prompt verification checks 1-11):
+
+1. `Service` struct declared with single field `storage ports.StoragePort` matching hexagonal precedent (`internal/ingest/activation/Service`, `internal/update/Service`). `NewService` returns `*Service` backed by the given port.
+2. 5 leaf functions byte-for-byte semantic ports of the cited cli/ sources (modulo PascalCase rename + Godoc): `ValidateSearchNodeType`, `DgraphTypeForSearch`, `EmbeddingPredicate`, `NormalizeKeywordFields`, `TrimOuterBraces`.
+3. 3 Service methods declared per spec: `KeywordSearch` (no `includeSummary` parameter — F-3 mitigation; uses `s.storage`; no `ensureQueryMetadata`; any-fan-out branch matches source), `VectorSearch` (pre-computed vector only — no `embedQueryText`; empty vector rejected; uses `s.storage`; no enrichment checks), `RawDQL` (guardrailed pass-through; vars normalized to `$`-prefixed).
+4. `executor_test.go` contains table-driven tests; naming `TestFunc_State_Expected`; `t.Parallel()` at outer + inner; coverage ≥ 90% (reported 91.9% cumulative for the search package).
+5. `mage checkPkg ./internal/service/search` passes.
+6. (Pure-additive invariant from N.7) `internal/cli/` untouched in HEAD~1..HEAD.
+7. (No-regression invariant) 1.1.1 (`dql.go`) + 1.1.2 (`types.go`, `decode.go`) untouched in HEAD~1..HEAD.
+8. (Import hygiene from N.3#6) Zero `internal/cli` imports.
+9. Godoc on every exported declaration.
+
+**Evidence:**
+
+- **`Service` struct + `NewService`:** `executor.go:20-22` declares `type Service struct { storage ports.StoragePort }` (single field, matching AC#1 exact spec). `executor.go:25-27` declares `func NewService(storage ports.StoragePort) *Service { return &Service{storage: storage} }`.
+- **Hexagonal precedent:** Hylla `hylla_search_keyword(query="activation NewService Service")` returned `github.com/evanmschultz/hylla/internal/ingest/activation/Service.CopyBranch` at `internal/ingest/activation/service.go` and `github.com/evanmschultz/hylla/internal/update/Service.PlanAllGroups` at `internal/update/service.go` — both follow the same typed-Service-with-injected-port pattern.
+- **5 leaf functions byte-port** (each verified via Hylla `hylla_node_full` content vs. executor.go Read, diff modulo PascalCase + Godoc):
+  - `ValidateSearchNodeType` (`executor.go:35-42`) vs `validateSearchNodeType` (Hylla: `internal/cli/mcp_tools.go`): switch body, error template `"unknown node_type %q"`, control flow byte-identical.
+  - `DgraphTypeForSearch` (`executor.go:49-58`) vs `dgraphTypeForSearch` (Hylla: `internal/cli/mcp_tools.go`): 3-case switch with `"code.Block"` default — byte-identical.
+  - `EmbeddingPredicate` (`executor.go:65-74`) vs `embeddingPredicate` (Hylla): 2-case switch with `"docstring_embedding"` default — byte-identical.
+  - `NormalizeKeywordFields` (`executor.go:84-110`) vs `normalizeKeywordFields` (Hylla: 27-line content body): scope-aware-default branch, dedupe via `seen` map, lower+trim normalization, error templates — byte-identical.
+  - `TrimOuterBraces` (`executor.go:118-123`) vs `trimOuterBraces` (Hylla: `internal/cli/mcp_search.go`): 4-line trim sequence (TrimSpace → TrimPrefix → TrimSuffix → TrimSpace) byte-identical.
+- **`KeywordSearch` F-3 mitigation (load-bearing).** Signature at `executor.go:136-148` has 11 parameters — `ctx, repoRef, snapshot, query, fields, visibilityMode, testMode, internalMode, idSearchMode, nodeType, limit`. **No `includeSummary` parameter.** `includeSummary` is derived internally at `executor.go:154`: `includeSummary := normalize.ContainsString(fields, "summary")`. This matches source-of-truth at `mcp_search.go executeKeywordSearch` line 137-equivalent: `includeSummary := containsString(fields, "summary")` (per Hylla content for `mcpServer.executeKeywordSearch`). The port omits the `ensureQueryMetadata` call from the cli source (lines 140-142 of the Hylla content) per AC#3 — callers handle enrichment.
+- **`KeywordSearch` `s.storage` usage:** `executor.go:180` (`raw, err = s.storage.Query(ctx, combinedQuery, nil)`) and `executor.go:183` (`raw, err = s.storage.Query(ctx, singleQuery, nil)`) — both branches use the receiver field, not a per-call parameter. The cli source passes `storage` as a parameter (per Hylla content); the port correctly hoists it to the receiver.
+- **`KeywordSearch` any-fan-out branch (`executor.go:170-180`):** Three `KeywordSearchQuery` calls for `code.Block` / `code.Package` / `code.Project`, then three `TrimOuterBraces(strings.Replace(..., "results(func: type(code.<T>)", "<plural>(func: type(code.<T>)", 1))` substitutions, then `fmt.Sprintf("{\n  %s\n  %s\n  %s\n}", ...)` combiner. Matches source-of-truth at `mcpServer.executeKeywordSearch` (Hylla content lines 161-168 of method body) modulo PascalCase + `s.storage` receiver hoist.
+- **`KeywordSearch` post-Query pipeline (`executor.go:188-208`):** `FilterSearchRawByRepoRef` → `DecodeSearchHits(..., normalize.SearchSourceKeyword, ...)` → `FilterSearchHitsByRepoRef` → `SearchExecution{Source: normalize.SearchSourceKeyword, ...}`. Matches source modulo cross-package rename and `normalize.SearchSourceKeyword` substitution.
+- **`VectorSearch` pre-computed vector contract.** Signature at `executor.go:219-230` has 10 parameters — `ctx, repoRef, snapshot, field, vector, visibilityMode, testMode, internalMode, nodeType, limit`. **No `queryText` parameter, no `embeddingModel` parameter.** Source-of-truth (Hylla content for `mcpServer.executeVectorSearch`) carries both `queryText string, embeddingModel string` and contains a `s.embedQueryText(ctx, queryText, embeddingModel)` fallback when `len(vector) == 0`. The port deliberately omits this — the empty-vector path returns an error at `executor.go:234`: `if len(vector) == 0 { return SearchExecution{}, fmt.Errorf("vector is required") }`. AC#3 explicit: "callers supply a pre-computed vector."
+- **`VectorSearch` empty-vector rejection test:** `executor_test.go:540-553` (`TestVectorSearch_EmptyVector_ReturnsError`) calls `VectorSearch` with `nil` vector and a stub whose `queryFn` errors loudly if invoked; the test asserts the error comes back without storage being called.
+- **`VectorSearch` enrichment-skip.** No `ensureVectorMetadata` call (source line equivalent omitted). `executor.go:240-294` runs the build-query → storage.Query → filter → decode pipeline with no metadata side-call.
+- **`VectorSearch` `s.storage`:** lines 260 + 270.
+- **`RawDQL` (`executor.go:301-308`):** `s.storage.Query(ctx, query, normalised)` returning `json.RawMessage(raw)`. `normalised := normalizeDQLVarsLocal(vars)` at line 302 invokes the local helper at lines 313-332 which trims keys, drops empty keys, and prepends `$` if missing. Tests `TestRawDQL_VarsNormalized_PrefixAdded` (line 651) and `TestRawDQL_VarsAlreadyPrefixed_PassedThrough` (line 673) confirm both `"type"` → `"$type"` normalization and idempotency on `"$type"` (no double-prefix). PLAN.md AC#3 allowed "may optionally inline the normalization" — builder chose inlining, with the safety bonus of accepting either form.
+- **Imports** (`executor.go:3-12`): `context`, `encoding/json`, `fmt`, `strings`, `github.com/evanmschultz/hylla/internal/core`, `github.com/evanmschultz/hylla/internal/ports`, `github.com/evanmschultz/hylla/internal/service/normalize`. Test file (`executor_test.go:3-11`): `context`, `encoding/json`, `errors`, `testing`, `github.com/evanmschultz/hylla/internal/core`, `github.com/evanmschultz/hylla/internal/ports`. **Zero `internal/cli/*` imports in either file.** `internal/service/scope` not imported by executor.go because the called scope-aware functions (`BuildKeywordFilter`, `KeywordSearchQuery`, `SearchModeFilter`, `BuildVectorSearchRoot`, `BuildVectorSearchQuery`, `FilterSearchRawByRepoRef`, `DecodeSearchHits`, `FilterSearchHitsByRepoRef`, `EffectiveSearchVisibilityMode`, `NormalizeSearchTestMode`, `NormalizeSearchInternalMode`, `NormalizeSearchIDMode`) are all same-package symbols from 1.1.1 + 1.1.2.
+- **`StoragePort.Query` signature alignment:** `internal/ports/storage.go:14-15` declares `Query(ctx context.Context, query string, vars map[string]string) ([]byte, error)`. All three Service method call sites (`executor.go:180, 183, 260, 270, 303`) match this signature exactly.
+- **`normalize.ContainsString` byte-port:** `internal/service/normalize/normalizers.go:40-53` declares `func ContainsString(values []string, target string) bool` with linear-scan body — exact byte-port of the cli `containsString` referenced by the F-3 mitigation. Used at `executor.go:154` in `KeywordSearch`.
+- **Pure-additive invariant:** `git diff --stat HEAD~1 HEAD -- internal/cli/` returned empty output (verified this session). Commit `3d5320f` touches only `internal/service/search/{executor.go,executor_test.go}` plus two workflow MDs (`BUILDER_WORKLOG.md`, `PLAN.md` state update).
+- **No regression on 1.1.1 + 1.1.2:** `git diff HEAD~1 HEAD -- internal/service/search/dql.go internal/service/search/types.go internal/service/search/decode.go` returned empty output (verified this session).
+- **Mage gate (independent re-run):** `mage checkPkg ./internal/service/search` reported: `tests: 181`, `passed: 181`, `failed: 0`, `skipped: 0`, lint `[SUCCESS]`, coverage `total | 91.9%` (exceeds the 90% goal and the 70% floor from PLAN.md N.6). 181 cumulative across all three droplet test files (`dql_test.go` from 1.1.1 + `types_test.go`/`decode_test.go` from 1.1.2 + `executor_test.go` from 1.1.3).
+- **Test naming + parallelism:** All 22 top-level test functions in `executor_test.go` follow `TestFunc_State_Expected` or `TestFunc_Variants_ReturnsExpected` (sample: lines 182, 208, 232, 260, 287, 306, 324, 397, 446, 456, 472, 486, 506, 528, 540, 556, 568, 590, 611, 631, 651, 673, 698, 719, 743, 764). Outer `t.Parallel()` at line 183, 209, 233, etc. Inner `t.Parallel()` inside each `t.Run` subtest in the table-driven cases (lines 198, 222, 249, 276, 372, 435 — `tc := tc` capture present in every table loop, lines 196, 220, 247, 274, 371, 434, preventing the loop-variable-capture race).
+- **Godoc on every export:** Verified by Read of `executor.go`:
+  - `Service` — godoc at lines 14-19 (6 lines covering hexagonal role + enrichment contract).
+  - `NewService` — godoc at line 24.
+  - `ValidateSearchNodeType` — godoc at lines 29-34 (includes byte-port attribution).
+  - `DgraphTypeForSearch` — godoc at lines 44-48.
+  - `EmbeddingPredicate` — godoc at lines 60-64.
+  - `NormalizeKeywordFields` — godoc at lines 76-83.
+  - `TrimOuterBraces` — godoc at lines 112-117.
+  - `KeywordSearch` — godoc at lines 125-135 (explicitly notes F-3 mitigation: "includeSummary is derived internally from the normalised fields slice so that callers cannot pass a mismatched pair").
+  - `VectorSearch` — godoc at lines 210-218 (explicitly notes the no-`embedQueryText` contract).
+  - `RawDQL` — godoc at lines 296-300.
+
+**Trace or cases:**
+
+- **F-3 mitigation trace.** Spawn-prompt verification check 3(a): "`includeSummary` is internally derived (NOT a parameter)." Inspection of `executor.go:136-148` confirms no such parameter. Derivation at line 154: `includeSummary := normalize.ContainsString(fields, "summary")`. Source-of-truth at `mcpServer.executeKeywordSearch` (Hylla content body line 136-equivalent): `includeSummary := containsString(fields, "summary")`. **Byte-for-byte equivalent in semantics; F-3 cannot occur because no caller can pass a mismatched `includeSummary`/`fields` pair — the value is computed after normalization.**
+- **`KeywordSearch` summary+empty-artifact-ref rejection trace.** `executor.go:155-159`: if `includeSummary && repoRef.ArtifactID == ""`, return `fmt.Errorf("artifact_ref is required when searching summaries")`. Test `TestKeywordSearch_SummaryRequiresArtifactRef_ReturnsError` (line 473-482) covers this with an empty `core.ArtifactRef{}` and `fields=[]string{"summary"}`.
+- **`KeywordSearch` invalid-node-type trace.** `executor.go:164-166`: `ValidateSearchNodeType(nodeType)` called after filter build (matches source order). Test `TestKeywordSearch_InvalidNodeType_ReturnsError` (line 456-469) passes `"blob"` and a stub whose `queryFn` errors if invoked — confirming storage is NOT called when node_type validation fails (the guard at line 164 fires before storage at line 180/183).
+- **`KeywordSearch` storage-error propagation trace.** `executor.go:185-187`: `if err != nil { return SearchExecution{}, err }`. Test `TestKeywordSearch_StorageError_Propagates` (line 486-503) injects `errors.New("storage failure")` via the stub and asserts `errors.Is(err, storageErr)` — verifying the error chain is preserved (not flattened to a string).
+- **`KeywordSearch` happy-path trace.** Test `TestKeywordSearch_HappyPath_ReturnsExecution` (line 507-524) feeds `{"data":{"results":[]}}` through the full pipeline; result `exec.Source == "keyword"`. `TestKeywordSearch_IncludeSummaryWithRepoRef_HappyPath` (line 764-781) verifies the F-3 happy path: `summary` field with non-empty artifact_ref succeeds; `exec.KeywordFields` contains `"summary"`.
+- **`KeywordSearch` any-fan-out trace.** Test `TestKeywordSearch_AnyNodeType_HappyPath` (line 719-739) passes `nodeType="any"`; the stub receives the combined query and returns `{"data":{"blocks":[],"packages":[],"projects":[]}}`; result `exec.NodeType == "any"` and `exec.Source == "keyword"`.
+- **`VectorSearch` empty-vector rejection trace.** `executor.go:234-236`: `if len(vector) == 0 { return SearchExecution{}, fmt.Errorf("vector is required") }`. Test at line 540-553 uses a `nil` vector and a loud-failing stub; storage is not called. This is the explicit F-3-style guardrail required by AC#3.
+- **`VectorSearch` missing-artifact-ref trace.** `executor.go:231-233`: `if repoRef.ArtifactID == "" { return SearchExecution{}, fmt.Errorf("artifact_ref is required for vector search") }`. Test `TestVectorSearch_RequiresArtifactRef_ReturnsError` (line 528-536) verifies.
+- **`VectorSearch` any-fan-out trace.** `executor.go:246-260` issues three `BuildVectorSearchRoot` calls (block/package/project), each with its own `SearchModeFilter` call producing per-type filter, then combines via `fmt.Sprintf("{\n  %s\n  %s\n  %s\n}", ...)`. Test `TestVectorSearch_AnyNodeType_HappyPath` (line 743-760) covers.
+- **`RawDQL` vars-normalization trace.** `TestRawDQL_VarsNormalized_PrefixAdded` (line 651-669) passes `map[string]string{"type": "code.Block"}` and asserts `capturedVars["$type"]` exists. `TestRawDQL_VarsAlreadyPrefixed_PassedThrough` (line 673-694) passes `map[string]string{"$type": "code.Block"}` and asserts (a) `capturedVars["$type"] == "code.Block"`, (b) `capturedVars["$$type"]` absent. `TestRawDQL_NilVars_PassedNilToStorage` (line 698-715) passes `nil` and asserts the stub receives nil. The 3-case test fully covers the `normalizeDQLVarsLocal` branches (empty → nil, prefixed → preserved, unprefixed → prefixed).
+- **Hexagonal-precedent trace.** Hylla `hylla_search_keyword(query="activation NewService Service")` returned `internal/ingest/activation/Service` and `internal/update/Service` — both confirming the codebase-wide convention of a typed `Service` struct with port deps injected via constructor. The 1.1.3 port follows this precedent exactly.
+
+**Conclusion:** Every premise has direct file:line evidence backed by source-of-truth comparison via Hylla `hylla_node_full` content reads (for the 5 leaf ports + 2 method ports) or direct file Read (for `normalize.ContainsString`, `StoragePort.Query` signature, and on-disk verification of executor.go/executor_test.go bodies). The F-3 mitigation is correctly implemented via internal-derive after normalization (`executor.go:154`) with the load-bearing Godoc at `executor.go:132-135` documenting the contract. The `VectorSearch` no-`embedQueryText` contract is similarly enforced and tested. Mage gate passes independently at 91.9% coverage (exceeds 90% goal). Pure-additive invariant holds. No regression on 1.1.1 + 1.1.2. Hexagonal precedent confirmed. All 11 spawn-prompt verification checks cleared. **PASS.**
+
+**Unknowns:**
+
+- **Stale doc-comment on `TestRawDQL_StorageError_Propagates` (cosmetic, non-blocking).** Line 609 of `executor_test.go` reads: `// TestRawDQL_EmptyQuery_ReturnsError is not in the spec but guards nil returns. // Per the source handleDQLQuery:287 empty query is an error.` — but the function name is `TestRawDQL_StorageError_Propagates` and the body tests storage error propagation, not empty-query handling. The test logic is correct; the comment was clearly a copy-paste vestige from an earlier draft. Route: cosmetic fixup; can roll into a follow-up cleanup commit or be left as-is — does NOT block PASS verdict. Surface to orchestrator only as a note.
+- **Sub-drop-1.1 closeout signal.** Per spawn-prompt, 1.1.3 is "FINAL of sub-drop 1.1." Provided the falsification sibling also returns PASS, sub-drop 1.1 has all three droplets through build-QA green. The orchestrator should advance to Phase 6 verification (`mage check` from `main/`, then `git push`, then `gh run watch --exit-status`) before declaring sub-drop 1.1 done. Not in this proof's scope.
+
+### Hylla Feedback
+
+None — Hylla answered everything needed.
+
+- The 5 source-of-truth leaf functions (`validateSearchNodeType`, `dgraphTypeForSearch`, `embeddingPredicate`, `normalizeKeywordFields`, `trimOuterBraces`) all resolved cleanly via `hylla_node_full` with `tail_symbol` IDs.
+- `mcpServer.executeKeywordSearch` and `mcpServer.executeVectorSearch` resolved by full ID with complete `content` body for byte-comparison.
+- Hexagonal precedent search (`activation NewService Service`) via `hylla_search_keyword` returned the right anchor nodes (`activation/Service.CopyBranch`, `update/Service.PlanAllGroups`) on first try.
+- `normalize.ContainsString` (added in 1.1.x post-baseline) correctly returned an empty node — snapshot-4 staleness as expected — and Read fell back cleanly to `internal/service/normalize/normalizers.go:40-53`. This is documented MCP behavior (no rebuild-MCP friction worth reporting).
+- `StoragePort.Query` signature read directly from `internal/ports/storage.go:14-15` rather than Hylla — a small efficiency choice (file path was known from the spawn-prompt appendix), not a Hylla miss.

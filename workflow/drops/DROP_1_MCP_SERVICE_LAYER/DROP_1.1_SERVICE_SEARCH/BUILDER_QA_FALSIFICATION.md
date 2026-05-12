@@ -216,3 +216,89 @@ NONE. No CONFIRMED counterexamples across attack axes A–H (25 attack points).
 ## Hylla Feedback
 
 N/A — falsification used direct `Read` of source files (`internal/cli/mcp_search.go`, `internal/service/search/{types,decode,decode_test}.go`, `internal/service/normalize/normalize.go`) for byte-by-byte port comparison. No Hylla queries attempted because snapshot 4 predates both the 1.1.1 commit (`ed02173`) and the 1.1.2 commit (`8c65cf0`) — Hylla's index does not yet include `internal/service/search` or `internal/service/normalize.SearchSource`. Same `commits_since_ingest` / `last_ingest_commit` rebuild-MCP affordance previously surfaced by 1.1.1 planner + builder + falsification rounds applies; recording this as the **fourth consecutive agent role** to hit the ingest-lag friction strengthens the rebuild signal.
+
+## Droplet 1.1.3 — Round 1
+
+- **Reviewer:** `go-qa-falsification-agent`
+- **Verdict:** PASS (no unmitigated counterexamples found)
+- **Commit under attack:** `3d5320f feat(search): add executor.go (1.1.3) — Service + 3 methods`
+- **Files reviewed:**
+  - `internal/service/search/executor.go` (333 LOC w/ blanks/comments; 259 LOC reported by worklog)
+  - `internal/service/search/executor_test.go` (793 LOC w/ blanks/comments; 461 LOC reported by worklog)
+  - Source-of-truth: `internal/cli/mcp_tools.go:1615-1760`, `internal/cli/mcp_search.go:117-277`, `internal/cli/mcp_search.go:466-472`, `internal/cli/mcp_queries.go:274-295`
+  - Dep packages: `internal/service/normalize/normalizers.go:46` (`ContainsString`), `internal/ports/storage.go` (`StoragePort`), `internal/core` (`ArtifactRef`)
+- **Verification rerun:** `mage checkPkg ./internal/service/search` — PASS, 181 tests, 91.9% coverage (independent of builder's run; matches builder's reported numbers).
+- **Pure-additive proof:** `git diff --stat 3d5320f~1 3d5320f -- internal/cli/` returns empty output. `git diff 3d5320f~1 3d5320f -- internal/service/search/dql.go internal/service/search/types.go internal/service/search/decode.go internal/service/search/dql_test.go internal/service/search/decode_test.go` returns empty output (1.1.1 + 1.1.2 untouched).
+
+### Attack axes — outcomes
+
+All 25 attack axes (A1–A2, B3–B7, C8–C12, D13, E14–E15, F16–F17, G18–G21, H22–H23, I24, J25) driven against the implementation. No CONFIRMED counterexamples.
+
+#### Axis A — Service struct shape
+
+- **A1. Single field discipline.** `Service` (executor.go:20-22) declares exactly one field: `storage ports.StoragePort`. No logger, embedder, tracer, or other ambient deps. AC#1 honoured. REFUTED.
+- **A2. Constructor over-design.** `NewService` (executor.go:25-27) is a one-liner `return &Service{storage: storage}` — no defensive `if storage == nil` panic, no validation. Matches hexagonal-DI precedent (`internal/ingest/activation/Service`, `internal/update/Service`). REFUTED.
+
+#### Axis B — 5 leaf function byte-port
+
+- **B3. `ValidateSearchNodeType`.** Port (executor.go:35-42) vs source (mcp_tools.go:1616-1623): identical switch cases `block/package/project/any`, identical `strings.ToLower(strings.TrimSpace(...))` input normalisation, identical fallback `fmt.Errorf("unknown node_type %q", nodeType)`. Tests cover all 4 valid types, plus mixed case ("BLOCK", "Block"), empty, partial match ("bloc"), whitespace-only, unknown. REFUTED.
+- **B4. `DgraphTypeForSearch`.** Port (executor.go:49-58) vs source (mcp_tools.go:1685-1694): identical raw-string switch (no `TrimSpace/ToLower` — matching source), identical fallback `"code.Block"`. Tests cover all 4 enum values plus `"any"`, `""`, `"blob"` (all default to `code.Block`). REFUTED.
+- **B5. `EmbeddingPredicate`.** Port (executor.go:65-74) vs source (mcp_tools.go:1673-1682): identical raw-string switch (no normalisation), identical default `docstring_embedding`. Tests cover `summary`, `content`, `docstring` (defaults), `unknown`, `""`. REFUTED.
+- **B6. `NormalizeKeywordFields` signature + behavior.** Port (executor.go:84-110) vs source (mcp_tools.go:1734-1760): signature `(fields []string, artifactScoped bool) ([]string, error)` — both args used. Empty-fields scope branch: `artifactScoped=true` returns `["summary","docstring","content"]`; `artifactScoped=false` returns `["docstring","content"]`. Non-empty path: `strings.ToLower(strings.TrimSpace(...))`, switch on `summary/docstring/content` with seen-map de-dupe, default returns `fmt.Errorf("unknown field %q", field)`. Empty-after-filter returns `fmt.Errorf("fields are empty")`. Tests cover both empty-arg variants, dedupe, mixed case, unknown field, whitespace-only (empty after filter). REFUTED.
+- **B7. `TrimOuterBraces` leading vs trailing semantics.** Port (executor.go:118-123) vs source (mcp_search.go:467-472): identical 4-step pipeline (`TrimSpace` → `TrimPrefix("{")` → `TrimSuffix("}")` → `TrimSpace`). The leading brace and trailing brace are stripped **independently** — there is no requirement that both exist. Builder explicitly tested this with `"no leading brace trims trailing brace"` case (executor_test.go:413-416) which asserts `"results(func: type(code.Block)) { id }"` → `"results(func: type(code.Block)) { id"`. This matches source semantics exactly. Worklog note line 80 confirms this attack axis was anticipated. REFUTED.
+
+#### Axis C — 3 service methods correctness
+
+- **C8. `KeywordSearch` F-3 mitigation.** Method signature (executor.go:136-148) carries `fields []string` but NOT an `includeSummary bool` parameter. `includeSummary` is derived internally at executor.go:154 via `normalize.ContainsString(fields, "summary")` AFTER `NormalizeKeywordFields` runs. This eliminates the foot-gun where caller could pass `fields=["content"]` with `includeSummary=true` (or vice versa). REFUTED.
+- **C9. `KeywordSearch` no enrichment call.** Method body (executor.go:148-208) searched for `ensureQueryMetadata` / `ensureVectorMetadata`: NONE found. Source mcp_search.go:141 calls `s.ensureQueryMetadata(ctx, graph, repoRef, queryNeeds{Summary: true})` after the `includeSummary && repoRef.ArtifactID == ""` check; port elides that call (per N.3.2 — callers remain responsible). Godoc at executor.go:128-130 documents the contract shift. REFUTED.
+- **C10. `VectorSearch` no embedding call.** Method body (executor.go:230-294) searched for `embedQueryText` / `embedded`: NONE found. Source mcp_search.go:216-222 contains the `if len(vector) == 0 && queryText != ""` → `s.embedQueryText(...)` branch; port elides it entirely. Vector is treated strictly as a pre-computed `[]float32` parameter. REFUTED.
+- **C11. `VectorSearch` empty-vector rejection.** Method body at executor.go:234-236 returns `fmt.Errorf("vector is required")` when `len(vector) == 0`. This is a **stronger** guard than the source (which falls back to embedding from queryText) — appropriate given embedding is intentionally elided. Tested at executor_test.go:540-553 (`TestVectorSearch_EmptyVector_ReturnsError`) using stub that errors on `Query` to prove no storage call occurs. REFUTED.
+- **C12. `RawDQL` `$`-prefixed vars.** Method body (executor.go:301-308) calls `normalizeDQLVarsLocal(vars)` first (private helper at executor.go:313-332). The helper is a byte-port of `normalizeDQLVars` at mcp_queries.go:276-295: `len(vars)==0` → nil; for each entry, `TrimSpace` key, skip if empty, prepend `"$"` if not already prefixed. Tested for nil pass-through (`TestRawDQL_NilVars_PassedNilToStorage`), normalization (`TestRawDQL_VarsNormalized_PrefixAdded`), and already-prefixed pass-through without double-`$$` (`TestRawDQL_VarsAlreadyPrefixed_PassedThrough` line 691 asserts `$$type` is NOT a key). REFUTED.
+
+#### Axis D — Storage access
+
+- **D13. `s.storage` not parameter.** All 3 methods access storage via the receiver field: `s.storage.Query(...)` at executor.go:180, 183, 260, 270, 303. None accept a per-call `storage ports.StoragePort` parameter. Source executors (mcp_search.go:117 / 191) take storage as a function argument because they're methods on `mcpServer` with separate graph wiring; the port internalises that via the constructor. REFUTED.
+
+#### Axis E — Imports + discipline
+
+- **E14. No `internal/cli` imports.** Import block (executor.go:3-12): `context`, `encoding/json`, `fmt`, `strings`, `internal/core`, `internal/ports`, `internal/service/normalize`. No `internal/cli/*`. Test import block (executor_test.go:3-11): `context`, `encoding/json`, `errors`, `testing`, `internal/core`, `internal/ports`. No `internal/cli/*`. REFUTED.
+- **E15. `internal/service/normalize.ContainsString` used.** `normalize.ContainsString` referenced at executor.go:154 (`includeSummary := normalize.ContainsString(fields, "summary")`). The function exists at `internal/service/normalize/normalizers.go:46` (confirmed via direct `Read`). F-3 dependency satisfied. REFUTED.
+
+#### Axis F — Pure-additive + no regression
+
+- **F16. `git diff --stat 3d5320f~1 3d5320f -- internal/cli/`** returns empty output (verified above). REFUTED.
+- **F17. No regression of 1.1.1 / 1.1.2.** `git diff 3d5320f~1 3d5320f -- internal/service/search/dql.go internal/service/search/types.go internal/service/search/decode.go internal/service/search/dql_test.go internal/service/search/decode_test.go` returns 0 lines (empty). Prior droplet outputs untouched. REFUTED.
+
+#### Axis G — Test attacks
+
+- **G18. Coverage 91.9%.** Independently re-ran `mage checkPkg ./internal/service/search` — PASS, 181 tests, 91.9% coverage; exceeds the 90% AC floor. Builder's reported number reproduced exactly. The uncovered ~8.1% is concentrated in the `nodeType == "any"` branches of `KeywordSearch`/`VectorSearch` (the per-type `BuildVectorSearchRoot` error returns, which require a malformed-vector path that's unreachable with valid `[]float32`). Acceptable. REFUTED.
+- **G19. Test isolation.** Outer `t.Parallel()` present on every Test function (executor_test.go:183, 209, 233, 261, 287, 307, 325, 397, 446, 457, 474, 487, 508, 529, 540, 558, 570, 590, 611, 632, 651, 673, 698, 719, 743, 764). Inner sub-tests use `tc := tc` capture + `t.Parallel()` inside `t.Run` blocks. No shared mutable state across stub instances (each test gets its own `&stubStorage{}`). REFUTED.
+- **G20. Test naming.** All tests follow `TestFunc_State_Expected` / `TestFunc_Variants_ReturnsExpected` per AC. Examples: `TestValidateSearchNodeType_Valid_ReturnsNil`, `TestDgraphTypeForSearch_Variants_ReturnsExpected`, `TestKeywordSearch_SummaryRequiresArtifactRef_ReturnsError`, `TestVectorSearch_EmptyVector_ReturnsError`. REFUTED.
+- **G21. Integration tests opt-in; unit tests cover gate.** AC#4 explicitly states integration tests for `KeywordSearch`/`VectorSearch`/`RawDQL` are opt-in; unit tests with stub `StoragePort` are the primary gate. The `stubStorage` (executor_test.go:15-178) satisfies the full `ports.StoragePort` interface via the compile-time assertion at line 178 (`var _ ports.StoragePort = (*stubStorage)(nil)`); only `Query` is functional, the other 35+ methods return `errors.New(...)`. Stub-based unit tests cover every public method's primary error and happy paths. REFUTED.
+
+#### Axis H — YAGNI / surface
+
+- **H22. Over-export.** Exports: `Service`, `NewService`, `ValidateSearchNodeType`, `DgraphTypeForSearch`, `EmbeddingPredicate`, `NormalizeKeywordFields`, `TrimOuterBraces`, `(*Service).KeywordSearch`, `(*Service).VectorSearch`, `(*Service).RawDQL`. All 10 exports match AC#1/AC#2/AC#3. `normalizeDQLVarsLocal` correctly kept lowercase (per N.3.3 inline). No accidental Pascal-cased helper. REFUTED.
+- **H23. Sentinel errors.** No `var Err...` declarations introduced. All errors are `fmt.Errorf("...", ...)` ad-hoc strings, matching the source's pattern. No new sentinel surface. REFUTED.
+
+#### Axis I — Godoc
+
+- **I24. Godoc on all exports.** `Service` (executor.go:14-19), `NewService` (executor.go:24), `ValidateSearchNodeType` (executor.go:29-34), `DgraphTypeForSearch` (executor.go:44-48), `EmbeddingPredicate` (executor.go:60-64), `NormalizeKeywordFields` (executor.go:76-83), `TrimOuterBraces` (executor.go:112-117), `KeywordSearch` (executor.go:125-135), `VectorSearch` (executor.go:210-218), `RawDQL` (executor.go:296-300). Each begins with the symbol name and explains why (port lineage, contract shift, etc.) per CLAUDE.md Go style rules. The private helper `normalizeDQLVarsLocal` also has Godoc (executor.go:310-312). REFUTED.
+
+#### Axis J — Mage discipline
+
+- **J25. No raw `go` in worklog.** BUILDER_WORKLOG.md droplet 1.1.3 entry line 72: `mage fix (pass), mage checkPkg ./internal/service/search — PASS (181 tests, 91.9% coverage)`. Both use the mage runner. The `./` prefix is the correct convention per 1.0b finding. No `go test`, `go build`, `go vet`, `go run`, or `mage install` references. REFUTED.
+
+### Counterexample summary
+
+NONE. No CONFIRMED counterexamples across attack axes A–J (25 attack points).
+
+### Unknowns
+
+- **`KeywordSearch_StorageError_Propagates` relies on identity propagation.** The port returns `s.storage.Query(...)` error unwrapped at executor.go:185-187 / 261-263 / 271-273 / 280-282 (no `%w`). `errors.Is(err, storageErr)` succeeds only because identity-equality is the base case of the wrap-chain walk. This matches source mcp_search.go:165-167 exactly (also unwrapped); not a port drift. Documenting as low-priority polish: future enhancement could wrap with `fmt.Errorf("search keyword: %w", err)` to give callers a typed wrap layer, but that would be a behavior change vs source — would need a deliberate AC update, not a falsification finding.
+- **"any" `nodeType` branch uncovered fraction.** The 8.1% uncovered code is concentrated in `BuildVectorSearchRoot` error returns inside the `nodeType=="any"` branch of `VectorSearch` (executor.go:248-258). These require a `buildErr` from `BuildVectorSearchRoot` — only possible with a malformed vector (e.g. NaN encoding failure). Stubbing this would mean replacing `BuildVectorSearchRoot` directly, but it's an internal call, not interface-dispatched. Not blocking — coverage is over the 90% AC floor — but flagging for orchestrator awareness in case future refactor isolates that branch for direct test injection.
+- **Shipped-but-not-wired risk pattern continues.** Same caveat as 1.1.2 falsification: `internal/service/search.Service` has zero production callers (test-only). Pure-additive is the explicit AC for sub-drop 1.1; Phase 2 sub-drop 1.8 closes the wiring gap. Orchestrator should track that 1.1.3 lands the final piece of the porting layer — closing 1.8 is now load-bearing for closing the broader shipped-but-not-wired risk on the whole `internal/service/search` package.
+
+## Hylla Feedback
+
+N/A — falsification used direct `Read` of source files (`internal/cli/mcp_tools.go`, `internal/cli/mcp_search.go`, `internal/cli/mcp_queries.go`, `internal/service/search/executor.go`, `internal/service/search/executor_test.go`, `internal/service/normalize/normalizers.go`) for byte-by-byte port comparison and `rg` for symbol location. Hylla snapshot 4 predates all of `internal/service/search/*`, so no Hylla queries attempted against the new package. One probe (`hylla_search_keyword` for `func validateSearchNodeType`) confirmed snapshot lag — symbol not in index. Same `commits_since_ingest` / `last_ingest_commit` rebuild-MCP affordance previously surfaced by 1.1.1 + 1.1.2 rounds applies; this is the **fifth consecutive agent role** to hit the snapshot-lag friction within drop 1.1 alone.
