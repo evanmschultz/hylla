@@ -35,7 +35,7 @@ See parent DROP_1 PLAN.md Sub-drop 1.1 row (lines 103-110) for full enumeration 
 
 ### Droplet 1.1.1 — Search DQL builders + mode-filter cluster
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `internal/service/search/dql.go` (new — all DQL builder functions and search-mode filter helpers, plus mode-string constants)
   - `internal/service/search/dql_test.go` (new — table-driven tests)
