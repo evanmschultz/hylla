@@ -42,7 +42,7 @@ Phase 1b's effective shape becomes `{1.0, 1.0b} → {1.1, 1.2, 1.3, 1.4, 1.5, 1.
 
 ### Sub-drop 1.0 — service/scope shared helpers + traversal-scope constants + DQL filter primitives
 
-- **State:** planning
+- **State:** done
 - **Directory:** `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.0_SERVICE_SCOPE/`
 - **Scope:** Create `internal/service/scope/` package containing the canonical scope-resolution helpers, the traversal-scope constants + their normalizing utility, and the scope-aware DQL filter primitives that 1.1–1.7 all need. Copy the **closed transitive call graph** rooted at the seed symbols, evaluated against `code.depends_on` AND `callers` edges in Hylla via `hylla_node_full` (round-4 bidirectional walk). Round-4 walk results:
   - **Scope parsers** (`code.depends_on` confirmed leaf at `core.ArtifactRef` + stdlib):

@@ -1,6 +1,6 @@
 # DROP_1.0 — service/scope shared helpers + traversal-scope constants + DQL filter primitives
 
-**State:** building
+**State:** done
 **Blocked by:** —
 **Paths (expected):** `internal/service/scope/**` (new dir only)
 **Packages (expected):** `internal/service/scope` (new)
@@ -10,7 +10,7 @@
 **Sketch:** `../SKETCH.md` (parent's design source — Specify block at §6, mandate at §6.7.6)
 **Parent QA history (durable):** `../PLAN_QA_PROOF*.md`, `../PLAN_QA_FALSIFICATION*.md`, `../SKETCH_QA_*.md`
 **Started:** 2026-05-09
-**Closed:** —
+**Closed:** 2026-05-11
 
 ## Scope
 
