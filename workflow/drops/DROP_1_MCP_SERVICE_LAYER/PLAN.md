@@ -111,7 +111,7 @@ Phase 1b's effective shape becomes `{1.0, 1.0b} → {1.1, 1.2, 1.3, 1.4, 1.5, 1.
 
 ### Sub-drop 1.2 — service/artifact extraction
 
-- **State:** planning
+- **State:** done
 - **Directory:** `workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.2_SERVICE_ARTIFACT/`
 - **Scope:** Create `internal/service/artifact/` package. Extract typed artifact service (`overview` / `metadata` / `list`) from the artifact-related handlers in `internal/cli/mcp_queries.go` plus the supporting DQL builder `buildRepoOverviewQuery` (which reaches `RepoScopeFilter` + `JoinFilterClauses` from 1.0). Imports `internal/service/scope` for scope parsers + DQL filter primitives. Imports `internal/service/normalize` for `NormalizeLimit` (used by repoList). Co-located tests. Pure-additive — `mcp_queries.go` not modified.
 - **Paths (expected):** `internal/service/artifact/**` (new dir only).
