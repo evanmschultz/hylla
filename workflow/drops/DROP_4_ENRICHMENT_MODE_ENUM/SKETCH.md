@@ -1,8 +1,9 @@
 # DROP_4 — EnrichmentMode enum (SKETCH)
 
-**Status:** draft 1, authored 2026-05-12 by orch
-**Audience:** dev (sign-off on §9 locks) + the planner subagent that fills `PLAN.md` Phase 1
-**Source contracts:** `SPEC.md` §3.1.5 (the `EnrichmentMode` axis); inherited DROP_3 locks (`next/` module shape, `internal/core` package, `mage check` + `mage checkPkg <pkg>` gates, "no placeholder test files" rule, `.audit-allow.txt` at worktree root)
+**Status:** draft 2 (R2 absorbed sketch-QA R1 mitigations 2026-05-12), authored 2026-05-12 by orch
+**R2 source:** sketch-QA Round 1 proof `pass-with-notes` (3 non-blocking notes N1-N3, all deferred) + falsification `pass-with-mitigations` (7 confirmed counterexamples, 4 refuted). R2 absorbs 5 mitigations: M1a (§9.10 boundary-discipline lock per C1), M7 (§9.11 DROP_3 §3.2.A1b lock-release acknowledgment per C7), M2 (tightened §8.2 const-line-anchored regex), M3 (§8.14 tree-shape successor sentinel), M5 (§5 JSON silent-acceptance test). Rejected: M6 quantitative "three-call threshold" rule (M1a boundary lock absorbs the failure mode without fiat threshold). Proof N1-N3 deferred (planner-absorbable / cosmetic / subsumed by M1a). Unknowns U1 (date skew) resolved forward to 2026-05-12 for lineage consistency; U2 (where `Parse` lives) deferred to the loader drop that lands it.
+**Audience:** dev (R2 locks signed off) + the planner subagent that fills `PLAN.md` Phase 1
+**Source contracts:** `SPEC.md` §3.1.5 (the `EnrichmentMode` axis); inherited DROP_3 locks (`next/` module shape, `internal/core` package, `mage check` + `mage checkPkg <pkg>` gates, "no placeholder test files" rule, `.audit-allow.txt` at worktree root); DROP_3 droplet 3.2.A1b axis-based scope lock (released here per §9.11)
 **Branch context:** `polyglot-foundation/` worktree; rebuild root at `next/`; old tree at branch root is reference-only
 
 ---
@@ -119,6 +120,7 @@ Table-driven test fixtures should cover at minimum:
 - **Zero value rejects.** `EnrichmentMode("").IsValid() == false`. The zero value is invalid; this is a load-bearing contract for boundary loaders.
 - **String round-trip.** `EnrichmentModeFull.String() == "full_enrichment"` for each of the three constants.
 - **String-cast round-trip.** `EnrichmentMode("full_enrichment") == EnrichmentModeFull` (constants are not stripped of their alias type — equality through string-cast must work because boundary loaders will type-cast raw strings).
+- **JSON silent-acceptance reject (boundary safety).** `json.Unmarshal([]byte(`{"mode":"foo"}`), &dst)` against a struct with `Mode EnrichmentMode` field succeeds at parse (no error returned), AND `dst.Mode.IsValid() == false` on the populated struct. Proves the typed alias passes `encoding/json` unmarshal silently AND the `IsValid` boundary check catches the invalid value — the explicit assertion of the §9.10 boundary-discipline contract. (R2 per falsification C5 / M5.)
 
 Coverage target: 100% on the new file's exported surface (3 constants + 2 methods + the type itself = 100% is trivial to hit with the cases above).
 
@@ -152,7 +154,7 @@ If the magefile needs hardening (per DROP_3's deferred C32-C36 items in `REFINEM
 Sketch-QA + build-QA can verify these mechanically:
 
 - **§8.1 Type declaration.** `grep -E '^type EnrichmentMode string$' next/internal/core/enrichment_mode.go` returns exactly 1 match.
-- **§8.2 String values match SPEC verbatim.** `grep -E '"structural_only"|"embeddings_only"|"full_enrichment"' next/internal/core/enrichment_mode.go` returns exactly 3 matches across the three const lines.
+- **§8.2 String values match SPEC verbatim — const-line-anchored.** `grep -E '^\s*EnrichmentMode\w+\s+EnrichmentMode\s*=\s*"(structural_only|embeddings_only|full_enrichment)"\s*$' next/internal/core/enrichment_mode.go` returns exactly 3 matches anchored on the const-line shape. The const-line anchor prevents docstring evolution (godoc mentioning the strings in prose) from inflating the count above 3. (R2 per falsification C2 / M2 — round-1 regex `'"structural_only"|"embeddings_only"|"full_enrichment"'` matched anywhere in the file and was fragile to docstring authoring.)
 - **§8.3 Three exported constants of the typed alias.** `grep -E '^\s*EnrichmentMode(StructuralOnly|EmbeddingsOnly|Full)\s+EnrichmentMode\s*=' next/internal/core/enrichment_mode.go` returns exactly 3 matches.
 - **§8.4 SPEC reference present.** `grep -E 'SPEC §3\.1\.5' next/internal/core/enrichment_mode.go` returns ≥1 match.
 - **§8.5 No raw `string` aliasing into untyped constants.** `grep -E '^\s*EnrichmentMode\w+\s*=\s*"' next/internal/core/enrichment_mode.go` returns zero matches — meaning no constant is declared as untyped string (each must include the `EnrichmentMode` type annotation between the name and `=`). Catches the "regressed back to untyped consts like current tree" failure mode.
@@ -164,8 +166,9 @@ Sketch-QA + build-QA can verify these mechanically:
 - **§8.11 Per-package coverage gate.** `mage checkPkg internal/core` exits 0 from `next/` and the printed coverage for the package is ≥70%. Target: ≥90% (trivially 100% on the new exported surface).
 - **§8.12 No raw `go` commands.** `mage`-based verification only, per the inherited DROP_3 §8.7 sentinel.
 - **§8.13 `cmd/hylla` testless-carve-out unchanged.** `cmd/hylla` still has no `*_test.go` files and `mage check` still passes via the coverage-gate carve-out for testless packages (per DROP_3 §9.5 / §9.8). DROP_4 does NOT add a CLI subcommand, so the CLI-subcommand test gate does NOT fire.
+- **§8.14 Tree-shape successor sentinel (post-DROP_4).** `find next/ -type f -name '*.go'` returns exactly 6 files at end of DROP_4: the 4 from DROP_3 (`magefile.go`, `cmd/hylla/main.go`, `internal/core/artifact_ref.go`, `internal/core/artifact_ref_test.go`) plus the 2 added by DROP_4 (`internal/core/enrichment_mode.go`, `internal/core/enrichment_mode_test.go`). Note: DROP_3 SKETCH §8.2 sentinel ("exactly 4 .go files at end of DROP_3") referenced DROP_3's drop-end state and is now obsolete — successor drops bump the count. Future-drop sentinel-authoring discipline: any drop that lands new `.go` files updates the next drop's tree-shape sentinel count. (R2 per falsification C3 / M3 — closes the "predecessor sentinel silently violated" gap.)
 
-## §9. Locked decisions — Round 1 (2026-05-12)
+## §9. Locked decisions — Round 1 (2026-05-12) + Round 2 (2026-05-12)
 
 - **§9.1 Typed string enum** — LOCKED: `type EnrichmentMode string` with three typed constants. Rationale: type safety at boundary points (config / CLI / MCP param parse). Current tree's untyped string constants permit any string through; rebuild can do better with zero extra LOC. See §3 for the full shape.
 - **§9.2 String values match SPEC + current-tree behavioral contract** — LOCKED: `"structural_only"` / `"embeddings_only"` / `"full_enrichment"` taken verbatim from SPEC §3.1.5 and matching `main/internal/core/ingest_modes.go` exactly. Wire-compatibility with any Hylla MCP `hylla_ingest` consumer that has already learned the API is preserved.
@@ -176,6 +179,8 @@ Sketch-QA + build-QA can verify these mechanically:
 - **§9.7 File paths** — LOCKED: `next/internal/core/enrichment_mode.go` + `_test.go`. Same package as `artifact_ref.go`. External `package core_test` test file (matches DROP_3 convention).
 - **§9.8 No magefile changes** — LOCKED: DROP_4 reuses DROP_3's `build` / `check` / `checkPkg` / `fix` unchanged. Magefile hardening for C32-C36 is a separate later drop.
 - **§9.9 Single droplet** — LOCKED: one builder pass. No sub-drops; no parallel builders. Validates the cascade's 1-droplet handling.
+- **§9.10 Boundary discipline — raw-string promotion happens at parse, not downstream** — NEW R2 (per falsification C1 / M1a): callers that receive a raw `string` from an untyped boundary (TOML config field, CLI flag value, JSON body, MCP tool param) MUST `strings.TrimSpace` + cast + `IsValid()` AT the parse site, then promote the validated `EnrichmentMode` value to downstream code. Downstream consumers receive typed `EnrichmentMode` and MUST NOT re-cast to `string` for re-trim or re-validation — the typed value is trusted once it crosses the parse boundary. Rationale: keeps the `Parse` function deferral (§2.2) safe by codifying the call pattern every boundary loader implements until a centralized `Parse` lands in a later drop. Documented in godoc on the `EnrichmentMode` type. The §5 JSON silent-acceptance test case is the executable assertion of this contract.
+- **§9.11 DROP_3 droplet 3.2.A1b lock release — `EnrichmentMode` lands in `internal/core` as scheduled** — NEW R2 (per falsification C7 / M7): DROP_3 droplet 3.2.A1b (PLAN.md line 82) forbade `EnrichmentMode` (and `ArtifactKind`, `IngestMode`, `Logger`, `ArtifactRefStore`, any storage / port / interface declarations) from `internal/core` for the scope of DROP_3, noting the lock was an "axis-based scope lock, not name-based" mitigation per its R2 plan-QA falsification. DROP_3's intent was to keep its workflow shakedown narrow; the lock was scoped to DROP_3's drop-end state only. DROP_4 is the legitimate "later drop that re-introduces `EnrichmentMode` per SPEC §3.1.5" — exactly the path DROP_3's axis-based scope lock anticipated. No SPEC change, no contract violation. The other DROP_3 §3.2.A1b forbiddances (`ArtifactKind`, `IngestMode`, `Logger`, `ArtifactRefStore`, storage / port / interface declarations) remain forbidden in DROP_4; each lands in its own later drop on its own SPEC-anchored axis.
 
 ## §10. What sketch-QA should attack
 
@@ -196,7 +201,7 @@ When the sketch-QA pair fires (proof + falsification), useful attack vectors:
 
 Sketch is `done` when:
 
-1. Dev signs off on §9 locked decisions.
-2. Sketch-QA proof + falsification rounds close with no unmitigated counterexamples. Round 1 writes `SKETCH_QA_PROOF.md` + `SKETCH_QA_FALSIFICATION.md`; any subsequent rounds use the `_R2.md` / `_R3.md` round-suffix convention per `workflow/drops/WORKFLOW.md`.
-3. Locked decisions in §9 absorb every blocking finding; deferred items get §2 entries naming the future drop they land in.
+1. Dev signs off on §9 locked decisions (R1 done 2026-05-12; R2 mitigations signed off 2026-05-12).
+2. Sketch-QA proof + falsification rounds close with no unmitigated counterexamples. Round 1 closed `pass-with-notes` (proof, 3 non-blocking notes) + `pass-with-mitigations` (falsification, 7 confirmed, 4 refuted). Round 2 of sketch-QA will produce `SKETCH_QA_PROOF_R2.md` + `SKETCH_QA_FALSIFICATION_R2.md` per WORKFLOW.md round-suffix discipline, attacking R2's 5 absorbed mitigations + any new attack surface introduced by them.
+3. Locked decisions in §9 absorb every blocking finding; deferred items get §2 entries naming the future drop they land in. R2 absorption verified: C1 → §9.10; C7 → §9.11; C2 → §8.2 rewrite; C3 → §8.14 added; C5 → §5 new test bullet.
 4. The planner agent can read `SKETCH.md` and produce a `PLAN.md` Planner section that fills in droplet 4.1 with no ambiguity.
