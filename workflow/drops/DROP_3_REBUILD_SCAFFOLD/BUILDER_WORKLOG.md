@@ -94,3 +94,12 @@ None — task touched only non-Go files (PLAN.md edit) plus brand-new Go files i
 ### Hylla Feedback
 
 None — R2 task is a narrow Go magefile patch in a fresh module; the falsification report quoted the exact line ranges + intended fix shape, and `filepath.IsLocal` semantics were resolved via `go doc path/filepath.IsLocal` (stdlib, not Hylla scope). No Hylla queries fired during R2.
+
+## Droplet 3.1 — Deferred QA Findings (orch decision 2026-05-12)
+
+Build-QA R2 falsification landed **C36** as a low-severity finding; dev accepted defer to a future hardening drop. Recorded here so DROP_3 closeout aggregates it into worktree-root `REFINEMENTS.md`.
+
+- **C36 — Coverage-gate zero-rows error message is misleading for legitimate constants-only / types-only packages.** A package whose production code generates zero coverage statements (e.g. `package codes` with only `const OK = 1`) plus a real `*_test.go` with `TestX` functions trips the new R2 zero-rows check at `next/magefile.go:268-289` with `"no test functions ran (placeholder-test? excluded by build tag?)"` — which is factually wrong: tests DID run; the package just has no statements to instrument.
+- **No current trigger.** DROP_3 ships no zero-statement packages. Droplet 3.2's `internal/core` (`ArtifactRef`, `Version`, `OpenVersionEnd`, `String()` method) has multiple statements; the gate behaves correctly there.
+- **Mitigation options** (deferred): (a) refine the error message to distinguish "zero coverage rows = no test functions ran" from "zero coverage rows = no statements to instrument" — could be a small follow-up R3 patch; (b) replace the coverage-rows heuristic with AST-grep for `func TestX(` in `packagesWithTests()` — bigger change, the original C31 option (b) the R2 builder explicitly deferred. Falsification's preferred long-term fix is (b).
+- **Status:** open, deferred. To be addressed in a future magefile-hardening drop.
