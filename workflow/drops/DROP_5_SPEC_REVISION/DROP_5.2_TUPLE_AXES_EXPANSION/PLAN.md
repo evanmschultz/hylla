@@ -1,6 +1,6 @@
 # DROP_5.2 — Tuple sub-axes expansion (N-axis open registry)
 
-**State:** planning
+**State:** building
 **Blocked by:** 5.1 (done 2026-05-12; kind taxonomy now defined in SPEC §6.2)
 **Paths (expected):** `SPEC.md` (worktree root; markdown-only amendments)
 **Packages (expected):** —
