@@ -1327,89 +1327,230 @@ If the SKETCH skips any of these, the SKETCH-QA twin pair attacks the gap as a S
 
 ---
 
-## Part XVIII — Classification + visibility + multilingual nodes + corpus mode (DROP_5.3 reshape)
+## Part XVIII — Ingest-all-minus-skip-list + multilingual nodes (DROP_5.3 + DROP_5b retroactive)
 
-**Authored:** 2026-05-12 by orchestrator after dev's 5.3-C8 reshape direction (rejecting hardcoded doc-scope list; adopting ingest-mode-arg + classifier-pipeline + visibility-node-field + visibility-tuple-sub-axis distribution).
+**Authored:** 2026-05-12 by orchestrator. **Revised 2026-05-12** — dropped prior classifier-pipeline + visibility-node-field + visibility-tuple-sub-axis content per dev simplification ("let's just do (ingest ALL) and ONLY filter on read; we ingest everything minus a small list that we code into the binary"). Kept multilingual node-field design.
 
-**Triggered by:** dev's HYLLA-NEXT GDD-DISCUSSIONS quote 2026-05-12:
+### XVIII.1 — Ingest layer: ingest-all minus a hardcoded skip-list
 
-> NO, we don't want a list like that determining what we consider a "doc"... we need to see file extension, determine what to do with it heuristically, but maybe use a cheap llm, configed in users stuff, to look at the file and see if it is a document or something else.... either way, for a coding project, we want EVERYTHING ingested in the graph, .github, docker, all md files, EVERYTHING... we will need to decide what is "public" vs private, but to find issues, the "graph" holds EVERYTHING.... so right now we treat it ALL as going in the graph, actually, in "refinements" post mvp, we can allow people to have project/repo configs so they can only ingest public things, or actual docs and so on to use as context like context7... [...] we should have a list of "known" things that are docs or different things that would effect "I want info on this project, like context7, give me that, but also allow me to graph nav and fully search, and search versions" but also a list of things like docker, gitignore, etc. that would be "internal" so they can be used for project development... and when things fall out of that, we will have a cheap llm look and give a confidence score and decide if it is "public" vs "private"
+For MVP:
 
-Plus dev's ingest-time configurability note: ingest can be configured (default = ingest all; opt-in via `--mode public-only` to filter at ingest time via LLM + heuristic + binary-shipped known-lists + consumer TOML overrides).
+- Hylla ingests EVERY file in the corpus by default — `.github/`, docker files, all `*.md`, config files, EVERYTHING. The graph holds everything (per dev's "to find issues, the graph holds EVERYTHING").
+- EXCEPT a hardcoded skip-list compiled into the Hylla Go binary. Files with NO reading value for Hylla's purpose — they'd waste tokens without semantic content.
+- Skip-list is **NOT configurable in MVP**. Go const slice in the binary.
+- **NO** public/internal classifier in MVP. **NO** visibility node-level field. **NO** visibility tuple sub-axis. **NO** ingest-mode CLI args. **NO** LLM-driven anything at ingest time.
+- **Read-time filter** via existing MCP/CLI/server mechanisms — tuple's existing sub-axes (`path_prefix`, `kinds_allow/deny`, `language_allow/deny`, `artifact_allow`, `version_pin`, etc.) authored in 5.2.
 
-### XVIII.1 — Ingest layer + ingest-mode CLI argument
+### XVIII.2 — Skip-list contents (binary Go const, MVP)
 
-- **Default mode**: `--mode all`. Hylla ingests EVERY file in the target repo / corpus into the graph. No filter. The graph holds everything (per dev's "to find issues, the 'graph' holds EVERYTHING").
-- **Code-project public-only mode**: `--mode public-only`. Available ONLY for code-corpus ingestion. During ingest, the classifier runs (heuristic + binary-shipped lists + cheap-LLM for unclassified files); only nodes classified as `public` are persisted. Skipped nodes are NOT in graph.
-- **Doc / paper / mixed corpus modes**: separate mode values to be expanded (`--mode docs` for documentation corpora; `--mode papers` for research-paper corpora; `--mode mixed` triggers discovery LLM pass for corpus-type detection). Exact taxonomy is an open question (see OWNERSHIP_CONTRACT.md §3).
-- **Corpus type detection**: `--mode auto` (default if user doesn't specify) invokes a cheap "discovery LLM" pass that examines repo top-level structure + file extensions and recommends a corpus type. Discovery LLM is itself a registered algorithm (5.6 territory; config in 5.5).
+Files with no reading value for Hylla:
 
-### XVIII.2 — Visibility classification pipeline (default-mode post-ingest enrichment)
+- **Lockfiles** (auto-generated; resolved versions surface via LSP/manifest layer): `go.sum`, `Cargo.lock`, `package-lock.json`, `yarn.lock`, `Pipfile.lock`, `Gemfile.lock`, `composer.lock`, `poetry.lock`.
+- **Build outputs**: `target/`, `build/`, `dist/`, `bin/`, `out/`.
+- **Vendored deps**: `node_modules/`, `vendor/`, `bower_components/`.
+- **Tool caches**: `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`, `.mypy_cache/`, `.next/`, `.cache/`, `.tox/`, `.nox/`, `.parcel-cache/`.
+- **Binaries**: `*.exe`, `*.dll`, `*.so`, `*.dylib`, `*.a`, `*.o`, `*.class`, `*.pyc`, `*.pyo`. (WASM modules handled separately — they may have ingestable source-language origin.)
+- **OS junk**: `.DS_Store`, `Thumbs.db`, `desktop.ini`.
+- **`.git/` internal directory** (NOT `.github/` — that IS ingested).
+- **Archive files**: `*.zip`, `*.tar`, `*.gz`, `*.bz2`, `*.7z`, `*.rar`.
 
-Every node ingested under `--mode all` (the default) gets a `visibility` field via classification pipeline:
+### XVIII.3 — Manifests ARE ingested (not in skip-list)
 
-- **Step 1 — File-extension heuristic**: extension → visibility tag (e.g. `.md` / `.rst` / `.html` → `public`; `.dockerignore` / `.gitignore` → `internal`).
-- **Step 2 — Binary-shipped known-lists**: Hylla binary ships default `known_public[]` (README*, CHANGELOG*, LICENSE*, NOTICE*, AUTHORS*, docs/*, *.md, *.rst, etc.) and `known_internal[]` (Dockerfile*, docker-compose*, .github/*, .gitignore, .dockerignore, vendor/*, node_modules/*, etc.). Consumer overrides defaults via `config.toml` (5.5 territory).
-- **Step 3 — Cheap-LLM classifier**: for files not matched by Step 1 or Step 2, dispatch to the classifier algorithm (registered in 5.6's algo registry; config in 5.5's cascade). Classifier returns `{visibility: public | internal, confidence: 0.0-1.0, rationale: "<short>"}`. Stored as `enrichment_metadata.classifier_result` (per 5.3's enrichment_metadata field).
-- **Step 4 — Node-level field population**: each node gets `visibility ∈ {public, internal, unclassified}` based on the classification outcome. Default behavior: if classifier confidence below threshold, mark `unclassified` and surface in query results with tag.
+Per-language dep manifests carry declarative intent and ARE ingested for dep tracking + GDD validation. See Part XIX for the full dep-tracking model. Examples:
 
-### XVIII.3 — Public-only mode classifier runs at ingest
+- Go: `go.mod`, `go.work`
+- Python: `requirements.txt`, `pyproject.toml`, `Pipfile`, `setup.py`, `setup.cfg`
+- JS/TS: `package.json`
+- Rust: `Cargo.toml`
+- Java: `pom.xml`, `build.gradle`, `build.gradle.kts`, `settings.gradle`
+- Swift: `Package.swift`
+- Ruby: `Gemfile`
+- C#: `*.csproj`, `packages.config`
+- Kotlin: `build.gradle.kts`
+- C/C++: `CMakeLists.txt`, `Makefile`, `meson.build`, Conan/vcpkg manifests
 
-Under `--mode public-only`:
+Effectively READ-ONLY: devs don't hand-edit (use `go mod add` / `uv add` / `npm install` / etc.); Hylla NEVER directly edits even in future Mode 3 GDD (Mode 3 invokes the tool, not the manifest text). Consumers can build their own hooks.
 
-- The classification pipeline runs DURING ingest (before node persistence).
-- Only nodes with classification result `public` (above confidence threshold) are persisted to graph.
-- Skipped nodes are NOT in graph; they're logged for operator audit.
-- Code-specific shortcut: LSP visibility rules (Go `Foo` vs `foo`; Python `_private` vs public; TypeScript `export` vs internal) drive code-node visibility WITHOUT requiring LLM classifier. Heuristic is fast + zero LLM cost for code corpora.
-
-### XVIII.4 — `visibility` node-level field
-
-- Type: enum `{ public, internal, unclassified }` (3-value; pending dev call on whether `unclassified` survives as a query-time value or classifier MUST resolve before persistence).
-- Stored at structural-node level (every ingested node has it).
-- Populated by classification pipeline (XVIII.2 or XVIII.3 depending on ingest mode).
-
-### XVIII.5 — `visibility_allow` / `visibility_deny` tuple sub-axes (5.7-territory; additive via §3.1.3 open-registry)
-
-- `scope_binding.visibility_allow`: list of visibility tags. Default: `[public, internal, unclassified]` (open-world; everything visible).
-- `scope_binding.visibility_deny`: list of visibility tags. Default: empty.
-- **Hylla-org "context7-like info" use case**: tuple sets `visibility_allow=[public]` → consumer sees only `public` nodes (READMEs, docs, etc.).
-- **Hylla-org "find issues" use case**: tuple keeps default `[public, internal, unclassified]` → consumer sees everything (Dockerfile bugs, .github workflows, etc.).
-- **Fail-loud**: overlapping `visibility_allow ∩ visibility_deny ≠ ∅ → config-error` at tuple-validate time (per standing principle from memory `feedback_fail_loud_always`).
-
-### XVIII.6 — Multilingual nodes (programming + human language at node level)
+### XVIII.4 — Multilingual nodes (programming + human language at node level)
 
 `language` is a node-level field, NOT just a parser-output enum:
 
-- **Programming language** (e.g. `go`, `python`, `typescript`, `rust`) for code-corpus nodes. Enables polyglot repos (a monorepo with both Go services and Python tooling has per-node language tags; per-language adapters claim their own nodes correctly without ambiguity).
-- **Human language** (e.g. `en`, `es`, `zh`, `de`) for doc-corpus nodes. Enables multilingual docs (a project's `docs/en/`, `docs/es/`, `docs/zh/` get correctly tagged at structural-ingestion time; cross-language concept-edges resolved by 5.6's canonical-ID mechanism).
+- **Programming language** (e.g. `go`, `python`, `typescript`, `rust`) for code-corpus nodes. Enables polyglot repos (a monorepo with both Go services and Python tooling — per-node language tags so per-language adapters claim their nodes correctly).
+- **Human language** (e.g. `en`, `es`, `zh`, `de`) for doc-corpus nodes. Enables multilingual docs (a project's `docs/en/`, `docs/es/`, `docs/zh/` get tagged at structural-ingestion time; cross-language concept-edges resolved by 5.6's canonical-ID mechanism).
 - **Field placement**: SPEC §4.2 (node shape) gets explicit `language` field. SPEC §6.5 (language set) cross-references for valid values per corpus type.
-- **Owner**: DROP_5b retroactive into 5.1's prior §6.5 + node-shape (5.1 left this implicit via parser-output; 5.b makes it explicit).
+- **Owner**: DROP_5b retroactive into 5.1's prior §6.5 + node shape (5.1 left this implicit via parser-output; DROP_5b makes it explicit).
 
-### XVIII.7 — Multilingual single-doc handling (OPEN dev call)
+### XVIII.5 — Multilingual single-doc handling (OPEN dev call)
 
 When a single document contains multiple language sections (e.g. a README with English + Spanish + Chinese), two options:
 
-- **(a) Per-language sub-nodes**: structural ingestion emits separate tier-1 nodes per language section. Cleaner; matches tier-1 split per language section. `language` field is a single value per node.
-- **(b) `language` as list field**: single node tagged with multiple language values. Single-node-per-section preserved.
+- **(a) Per-language sub-nodes**: structural ingestion emits separate tier-1 nodes per language section. Cleaner; matches tier-1 split per language section. `language` field is single-value per node.
+- **(b) `language` as list field**: single node tagged with multiple language values.
 
-Recommendation: per-language sub-nodes. Pending dev confirm.
+Recommendation: per-language sub-nodes (cleaner querying; concept-edges cross language via canonical-ID). Pending dev confirm.
 
-### XVIII.8 — Roadmap (post-MVP; tracked in REFINEMENTS.md)
+### XVIII.6 — Roadmap (post-MVP; tracked in REFINEMENTS.md)
 
-- **Self-improving classifier**: accumulate classifier-LLM outputs over time + use them to train a programmatic heuristic that progressively reduces LLM-call cost. Each LLM classifier result feeds back to grow the binary's known-public + known-internal lists (within version-bumped binary releases). MVP ships with fixed lists; post-MVP self-improves.
-- **Project/repo configs for ingest-time visibility filter**: current MVP supports `--mode public-only` at ingest. Post-MVP allows project/repo to ship `.hylla-ingest.toml` (or section in `config.toml`) declaring default ingest mode. Removes per-invocation arg need.
-- **Code visibility via LSP**: post-MVP, deepen LSP-based code visibility detection for languages without simple naming conventions (Java `private` keyword, C++ `private:` section, etc.).
-- **Discovery LLM cache**: discovery LLM pass for `--mode auto` corpus type detection could cache results per-repo (versioned with ref-hash) to avoid re-classifying on every ingest.
+- **Configurable skip-list**: consumer `config.toml` overrides of binary-default skip-list. Post-MVP refinement.
+- (Possibly post-MVP if desired) **Visibility classifier**: cheap-LLM-driven classifier returning public/private confidence — was MVP-scoped in pre-2026-05-12 design; simplified away. Post-MVP add-on if Hylla-org "context7-like info" surface demands it.
+- (Possibly post-MVP) **Project/repo configs for ingest-time filter modes**.
+- (If classifier is later added post-MVP) **Self-improving classifier**: accumulate classifier-LLM outputs and train a programmatic heuristic that progressively reduces LLM cost.
 
-### XVIII.9 — Cross-sub-drop ownership boundaries
+### XVIII.7 — Cross-sub-drop ownership boundaries
 
 Per OWNERSHIP_CONTRACT.md §1:
 
-- **5.3** — §6.6 reshape (this Part XVIII content); ingest-mode CLI arg dispatch; node-level `visibility` field; classifier-pipeline orchestration.
-- **5.5** — config cascade for classifier config (model, threshold, known-lists) + ingest-mode default per project/repo (post-MVP roadmap) + consumer override semantics.
-- **5.6** — classifier algorithm registry entry + algo_provenance for visibility classification + discovery LLM as registered algo.
-- **5.7** — `visibility_allow` / `visibility_deny` tuple sub-axes (additive via §3.1.3 open-registry); concurrent classifier execution; multi-tenant per-tenant override of known-lists.
-- **DROP_5b** — `language` field at node level retroactive into 5.1's prior §6.5 + SPEC §4.2 node-shape.
+- **5.3** — §6.6 ingest-all-minus-skip-list SPEC text; binary-skip-list-pattern declaration in SPEC.
+- **DROP_5b retroactive** — `language` field at node level into 5.1's prior §6.5 + SPEC §4.2 node shape.
+- **DROP_8+** — Go const skip-list code implementation (binary; post-DROP_5 work).
+- **Read-time filter** — existing tuple sub-axes from 5.2 (no new visibility-specific sub-axis).
+
+---
+
+## Part XIX — Dependency tracking + version resolution + cross-corpus references (DROP_5.3 §6.7)
+
+**Authored:** 2026-05-12 by orchestrator after dev clarification on dep-tracking model. Canonical content for NEW SPEC §6.7.
+
+**Triggered by:** dev's HYLLA-NEXT GDD-DISCUSSIONS direction 2026-05-12 — manifests-for-GDD-validation, LSP + manifests both have value (non-redundant), unified dep model across code/docs/concepts, edge-facets + target-node-attributes pattern, cross-language deps IN MVP, cross-graph edges first-class.
+
+### XIX.1 — Why manifests get ingested (declarative intent)
+
+LSP-derived dep info gives us "used / resolved" — what the code actually loads. Manifests (go.mod, requirements.txt, etc.) give us "declared / intent" — what the project SAYS it depends on. **Non-redundant**:
+
+- **LSP**: in-code imports + resolved package paths + resolved versions
+- **Manifests**: declared version constraints + replace directives + retract directives + toolchain version + optional/test/build deps grouping
+
+GDD validation needs BOTH: drift detection (declared vs resolved), used-but-not-declared (compile broken), declared-but-unused (`go mod tidy` candidates).
+
+### XIX.2 — Per-language-adapter contract expansion (DROP_5b retroactive into 5.1 §6.1)
+
+Adapter contract today: Grammar + StructuralMapper + EnrichmentHooks + RefResolver.
+
+Polyglot rebuild adds TWO ports:
+
+- **DepManifestParser** (per language) — parses the language's dep manifest(s); emits Module nodes + initial dep edges with declared version info.
+- **StdlibDetector** (per language) — classifies an import path as stdlib vs third-party.
+  - Go: import path matches stdlib package list (no `domain.tld/` prefix).
+  - Python: import name in `sys.stdlib_module_names` (Python 3.10+).
+  - Rust: path starts with `std::` / `core::` / `alloc::`.
+  - TypeScript/JS: Node.js builtin module list (`fs`, `path`, etc.).
+
+### XIX.3 — Dep model: edge facets + target node attributes (Option B, current-Hylla pattern)
+
+Source nodes carry NO `deps` slice. Deps live as outbound `depends_on` edges in Dgraph with `@facets`. Target nodes carry shared attributes referenced by many incoming edges.
+
+**PER-EDGE FACETS** (on the `depends_on` predicate, per-relationship info):
+
+- `relation_kind` enum: `imports` | `calls` | `cites` | `references` | `links_to` | `extends` | `depends_on_runtime` | `uses_type` | `relates_to` | ...
+- `dep_kind` enum: `project_internal` | `stdlib` | `external` (see XIX.4 below)
+- `declared_version_constraint` string: `"^1.2"` | `"v1.2.3"` | `""` (no manifest declaration)
+- `declared_in` string: source manifest path or `""` if from in-code import only
+- `location` Position: source-file location of the dep declaration
+- `is_test_only` bool
+- `is_cross_language` bool (source.language != target.language)
+- `is_external_non_ingested` bool (target is URI/identifier; not a graph node yet)
+- `metadata` map: free-form (DOI, citation key, arxiv ID, ISBN, etc.)
+
+**PER-TARGET NODE ATTRIBUTES** (on target node, shared across incoming edges):
+
+- `target_id` + Dgraph UID
+- `target_kind`: `Module` | `Package` | `Function` | `Method` | `Paper` | `Doc` | `Paragraph` | `Concept` | `Binary` | etc.
+- `target_language`: `go` | `python` | `en` | `""` (lang-agnostic)
+- `is_stdlib` bool (target IS stdlib; meaningful for code modules only)
+- `resolved_version` string
+- `canonical_metadata`: registry URL, ISBN, DOI prefix, module path, etc.
+
+**Cost rationale**: Dgraph optimizes graph traversal; `@facets` directive surfaces edge metadata in the SAME query as edge traversal — not a separate db call. Target deduplication (Module(cobra) stored once, referenced by many edges) wins on storage + update efficiency. Pay the cost in TRAVERSAL, not in storage.
+
+### XIX.4 — dep_kind trichotomy (lang-agnostic)
+
+Same enum across code + docs. Docs effectively use 2 of 3 values (`stdlib` only meaningful for code Modules):
+
+- `project_internal` — target within same artifact_ref / project boundary.
+- `stdlib` — target is language stdlib (code only).
+- `external` — anything else (third-party code, external papers, external docs, cross-language deps, etc.).
+
+Lang doesn't determine dep_kind; **project membership** does. `target_language` is a SEPARATE attribute on target node. `dep_kind` computed at edge-creation time and stored as facet for fast filtering without re-traversing to target.
+
+### XIX.5 — Test-dep direction (DAG direction note)
+
+Tests carry outbound `depends_on` edges to:
+
+- (a) **Code under test** (function / method / struct being tested) — relation_kind = `calls` or `uses_type` typically.
+- (b) **External deps the tests use** — testing framework, mock libraries, fixtures, snapshot baselines.
+
+Production code does **NOT** carry inbound edges from tests (no inverse). LSP + tree-sitter detect this direction natively via build tags / file naming conventions / `#[cfg(test)]` / `_test.go` suffix / etc. The `is_test_only: true` facet on the edge marks the dep as test-only.
+
+Per dev clarification 2026-05-12: this enables future dead-code-detection algorithms (post-MVP) that detect "graph navs that only cycle to tests or don't cycle at all" — see REFINEMENTS.md post-MVP entry.
+
+### XIX.6 — Two-pass dep resolution per ingest
+
+**Pass 1 — Manifest parsing**: `DepManifestParser` reads each manifest. Emits Module nodes + declared-version `depends_on` edges (relation_kind=`imports`, declared_in=manifest_path, declared_version_constraint=manifest declaration).
+
+**Pass 2 — Source-code import resolution**: tree-sitter + RefResolver/LSP parses imports in source. Resolves each import to:
+
+- **stdlib node** (target.is_stdlib=true, dep_kind=`stdlib`)
+- **manifest-declared Module node** (dep_kind=`external`, declared_version_constraint inherited from Pass 1)
+- **in-project node** (dep_kind=`project_internal`)
+- **UNDECLARED but present** — compile-error candidate; fail-loud per standing principle.
+
+**Reconciliation** surfaces drift candidates (declared-but-unused, used-but-not-declared, version mismatch). All queryable via Dgraph `@facets`.
+
+### XIX.7 — Cross-language deps (MVP schema; phased detection)
+
+Schema supports day-one via `is_cross_language: true` + `target_language` facet/attribute split.
+
+**MVP detection** (high-confidence cases):
+
+- **FFI declarations**: `cgo` blocks in Go; `extern "C"` in C++; `ctypes` calls in Python; FFI in Rust.
+- **Subprocess literals**: `subprocess.run(['/usr/bin/foo', ...])` or `os.exec.Command("foo")` with literal binary names.
+- **WASM imports**: `import("./module.wasm")` in TS/JS pointing at a WASM bundle.
+- **Build-tool invocations**: Makefile's `gcc foo.c`, `cargo build`, build-script content.
+
+**Post-MVP detection** (lower-confidence cases):
+
+- Dynamic invocation / runtime FFI
+- Generated code
+- Reflection-driven calls
+- Plugin systems
+
+### XIX.8 — Cross-graph + cross-artifact + external-non-ingested
+
+**Cross-graph edges** (per dev's "biology and math" concept-mapping example): `target_id` namespaced (e.g. `graph:biology/concept:dna-replication`). Concept-edges traverse graph boundaries naturally via Dgraph predicate-prefix-per-shadow (5.6 territory).
+
+**Cross-artifact**: `target_id` namespaced with artifact version (e.g. `github.com/foo/bar@v1.2.3:internal/baz/Func`). A node in `hylla@main` can `depends_on` a node in `tillsyn@v2.1`.
+
+**External non-ingested**: `target_id` is a URI/identifier scheme (e.g. `arxiv:1234.5678`, `doi:10.1234/...`, `pypi:cobra`, `https://...`). Edge facet `is_external_non_ingested: true`. Target may be a stub node OR just an identifier; future ingest of the target source promotes stub to full node + the edge retains validity.
+
+### XIX.9 — Doc-side dep semantics (same edge model)
+
+Doc/paper corpora use the SAME `depends_on` edge type with facets distinguishing semantics:
+
+- **Paper paragraph cites another paper via arxiv**: edge `{relation_kind: cites, dep_kind: external, is_external_non_ingested: true, metadata: {arxiv_id: "1234.5678", citation_key: "Smith2023"}}`. Target Paper node (if ingested) or arxiv URI stub.
+- **README links to external URL**: edge `{relation_kind: links_to, dep_kind: external, is_external_non_ingested: true, metadata: {url: "https://..."}}`.
+- **README references in-repo doc**: edge `{relation_kind: references, dep_kind: project_internal}`. Target is in-graph Doc node.
+- **Concept-edge biology→math**: edge `{relation_kind: relates_to, dep_kind: external, metadata: {confidence: 0.7, algo_id: "concept-extract@v0.3"}}`. Target Concept(math) in math graph.
+
+### XIX.10 — LSP-driven where strong; grammar-walk fallback elsewhere
+
+Tier-1 MVP languages (Go, Python, TypeScript, Rust) have strong LSPs; use LSP-driven resolution for in-code imports.
+
+Tier-2 / post-MVP languages without strong LSPs (PHP, Scala, Elixir, Bash, Lua, Dart, Zig, Haskell) fall back to grammar-walk-only (tree-sitter import detection + manifest cross-ref; no LSP). Per 5.1's "grammar-walk-fallback noted as reduced-precision alternative."
+
+### XIX.11 — GDD validation use cases built on this model
+
+- **Drift detection**: `declared_version_constraint` (edge facet from Pass 1) vs `resolved_version` (target node) — compare.
+- **Used-but-not-declared**: in-code imports (Pass 2) with no matching manifest declaration (Pass 1) — fail-loud config-error.
+- **Declared-but-unused**: manifest declarations (Pass 1) with no in-code import (Pass 2) — `go mod tidy` candidate; warning.
+- **Cross-language dep audit**: filter edges where `is_cross_language: true` — surface for review.
+- **External-non-ingested surface**: filter edges where `is_external_non_ingested: true` — list targets that could be ingested (papers, docs).
+
+### XIX.12 — Cross-sub-drop ownership boundaries
+
+- **5.3** — §6.7 SPEC text (edge-facets schema + target-node-attributes schema + dep_kind trichotomy + test-dep direction + cross-language + cross-graph + external-non-ingested + GDD validation use cases).
+- **DROP_5b retroactive** — DepManifestParser + StdlibDetector ports added to 5.1 §6.1 adapter contract.
+- **5.6** — Per-language DepManifestParser implementations registered in algo registry. Post-MVP cheap-LLM classifier algorithms (if added later) also live in algo registry.
+- **5.5** — Config cascade for any consumer-configurable patterns (post-MVP; e.g. configurable skip-list, configurable manifest parser preferences).
 
 ---
 
