@@ -35,13 +35,10 @@ Specifically authors:
   - §7.3 Decision-maker LLM pattern for non-code corpora (DM-LLM → unit boundary detection → ready-queue dispatch)
   - §7.4 Multi-tenant dispatch model (per-tenant goroutine quota; weighted-round-robin per `dispatch_priority`; tenant isolation)
   - §7.5 DB concurrency contract (StoragePort impls MUST support concurrent read AND write; batching MUST NOT block reads)
-- **§3.1.3 tuple sub-axis additions** (open-registry append per 5.2's §3.3) — **5 sub-axes total per dev-confirmed 2026-05-12 5.3-C8 distribution**:
+- **§3.1.3 tuple sub-axis additions** (open-registry append per 5.2's §3.3) — **3 sub-axes** (visibility sub-axes REMOVED 2026-05-12 per dev simplification — ingest-all-minus-skip-list + read-time filtering via existing tuple sub-axes; NO visibility tuple sub-axis in MVP):
   - `capability_tier.concurrency_max` (int 1-256; default `min(NumCPU * 2, 16)`)
   - `capability_tier.dispatch_priority` (int 1-100; default 50)
   - `scope_binding.tenant_id` (str; unset = single-tenant CLI mode)
-  - `scope_binding.visibility_allow` (list of visibility tags: `public` / `internal` / `unclassified`; default `[public, internal, unclassified]` = open-world; Hylla-org "public-info" use case sets `[public]`)
-  - `scope_binding.visibility_deny` (list of visibility tags; default empty)
-- **Ingest-mode CLI arg integration** (5.3 owns the arg + heuristic dispatch; 5.7 owns the concurrent classifier execution semantics). Multi-tenant model includes per-tenant ingest-mode overrides + per-tenant known-public/known-internal list overrides.
 - **Multi-form version pinning compatibility note** (cross-ref to 5.2's §8.1 artifact_allow + version_pin shape; multi-tenant + multi-artifact + concurrent-resolution coherence).
 - **Back-ingest forward-pointer** (XVII.5 — NOT MVP; future capability; tuple shape supports without schema change).
 - **Cross-ref discipline mandate confirmation** (XVII.6 — 5.7 SKETCH author extends OWNERSHIP_CONTRACT.md §6 with any additional operation paths discovered during authoring).

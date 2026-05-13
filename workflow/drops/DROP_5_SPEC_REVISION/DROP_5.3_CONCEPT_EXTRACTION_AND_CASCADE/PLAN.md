@@ -12,16 +12,17 @@
 
 ## Scope
 
-Amend `SPEC.md` to land concept-extraction LLM-driven semantics + bottom-up topological cascade ORDER + code-project docs as named scopes + re-review cadence per `POLYGLOT_GDD_DESIGN_NOTES.md` Part IV. Specifically:
+Amend `SPEC.md` to land concept-extraction LLM-driven semantics + bottom-up topological cascade ORDER + ingest-all-minus-skip-list pattern + dep-tracking model + re-review cadence per `POLYGLOT_GDD_DESIGN_NOTES.md` Parts IV / XVIII / XIX. Specifically:
 
 - **§4.11 reframe** — from "auto-create" framing to LLM-driven concept extraction + periodic re-review cadence. Concepts are emitted by LLM during enrichment, not pattern-matched on AST.
-- **§4.1 `algo_metadata` JSON field** — every node carries an `algo_metadata` object pointing to the algorithm registry entry that produced its enrichment. Re-review version dimension (when the algorithm version updates, marked nodes are re-review candidates).
+- **§4.1.1 NEW sub-section** — `enrichment_metadata` JSON field on enriched nodes (POINTER to algorithm registry entry that produced enrichment; re-review version dimension). Renamed from `algo_metadata` to avoid collision with design notes Part IX.4 edge-level `algo_metadata`. Per F1 absorption.
 - **§6.3 bottom-up topological cascade ORDER** — explicit invariant: enrichment walks the dep-graph bottom-up (leaves → roots); cascade-walks-ancestors-only invariant (a node's enrichment context includes ONLY its dep-ancestors, never its descendants).
-- **§6.6 code-project docs as named scopes** — README.md / CHANGELOG.md / docs/*.md / CONTRIBUTING.md as enrichment scopes within a code project (separate from the code-corpus path; concept-edges may cross between them).
+- **§6.6 ingest-all-minus-skip-list pattern** — Hylla ingests every file in the corpus by default; EXCEPT a hardcoded Go-const skip-list of no-reading-value files (lockfiles, caches, build outputs, binaries, OS junk, `.git/` internals). NOT configurable in MVP. Per dev simplification 2026-05-12; design notes Part XVIII.
+- **NEW §6.7 — Dependency tracking + version resolution + cross-corpus references** — edge-facets + target-node-attributes split (Option B / current-Hylla pattern); `dep_kind` trichotomy (`project_internal` / `stdlib` / `external`) lang-agnostic; test-dep direction; cross-language deps schema day-one (detection phased); cross-graph + cross-artifact + external-non-ingested target IDs; per-language DepManifestParser + StdlibDetector ports (added to 5.1 §6.1 retroactive via DROP_5b); GDD validation use cases. Per design notes Part XIX.
 - **NEW §4.X re-review cadence** — consumer-configurable lane registered as a sub-axis (5.2's `capability_tier.review_cadence` keypath; SHAPE defined HERE in 5.3 as the object schema).
 - **`summary_policy.doc_files` rule** (§1.2.4.5 NEW) — the rule that 5.2 registered as keypath-pending-rule.
 
-Source-of-truth input: `POLYGLOT_GDD_DESIGN_NOTES.md` **Part IV** (primary) + Part IX.2 (re-review cadence) + Part XVII.6 (cross-ref discipline mandate — 5.3 anchors to forthcoming §1.1.17 / §7 where dispatch/scheduling is described, does NOT define them).
+Source-of-truth input: `POLYGLOT_GDD_DESIGN_NOTES.md` **Part IV** (primary) + **Part XVIII** (ingest-all-minus-skip-list + multilingual) + **Part XIX** (dep tracking + cross-corpus refs) + Part IX.2 (re-review cadence) + Part XVII.6 (cross-ref discipline mandate — 5.3 anchors to forthcoming §1.1.17 / §7 where dispatch/scheduling is described, does NOT define them).
 
 Cross-sub-drop boundaries (per OWNERSHIP_CONTRACT.md §1):
 
@@ -36,6 +37,10 @@ Deferred to later sub-drops within DROP_5 (NOT in 5.3 scope):
 - Concurrent enrichment execution (ready-queue scheduler, goroutine pool sizing, back-pressure) → 5.7.
 - Decision-maker LLM pattern for non-code corpora (decision-maker LLM that chunks docs/papers before enrichment dispatch) → 5.7.
 - `[concepts.<id>]` config storage layer → 5.5.
+- Go-const skip-list binary implementation → DROP_8+ (5.3 declares the SPEC pattern only).
+- DepManifestParser + StdlibDetector port additions to 5.1 §6.1 adapter contract → DROP_5b retroactive.
+- Per-language DepManifestParser implementations → per-language adapter drops (DROP_16+ Go adapter / DROP_17+ TS+JS adapter / etc.).
+- Visibility classifier + visibility node-field + visibility tuple sub-axes → DROPPED from MVP per dev simplification 2026-05-12; post-MVP add-on if needed (REFINEMENTS.md tracking).
 
 ## Planner
 
