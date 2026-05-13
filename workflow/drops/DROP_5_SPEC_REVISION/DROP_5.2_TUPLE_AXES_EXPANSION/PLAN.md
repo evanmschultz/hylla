@@ -1,6 +1,6 @@
 # DROP_5.2 — Tuple sub-axes expansion (N-axis open registry)
 
-**State:** building
+**State:** done
 **Blocked by:** 5.1 (done 2026-05-12; kind taxonomy now defined in SPEC §6.2)
 **Paths (expected):** `SPEC.md` (worktree root; markdown-only amendments)
 **Packages (expected):** —
@@ -8,7 +8,7 @@
 **Workflow:** `workflow/drops/WORKFLOW.md`
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Started:** 2026-05-12
-**Closed:** —
+**Closed:** 2026-05-12
 
 ## Scope
 
