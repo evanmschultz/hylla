@@ -698,9 +698,13 @@ The edge-level `algo_metadata` field (design notes Part IX.4 — algorithm-speci
 
 **LOCKED:** When a doc file produces a concept-edge, it uses the same concept canonical-ID mechanism (5.6's §4.10 hybrid slug + alias table) as code-corpus concept-edges. There is no separate doc-corpus concept namespace. The join key is universal: code functions and doc sections that mention "Convex Optimization" BOTH link to `concept_id=convex-optimization`.
 
-### §14.10 No §1.1.X slot for cascade ORDER
+### §14.10 §1.1.17 slot — 5.3 lands a STUB; 5.7 owns full clauses
 
-**LOCKED:** The bottom-up topological cascade ORDER does not warrant its own §1.1.X hard invariant in 5.3. The ORDER is an architectural property of §6.3. The falsifiable invariant for ORDER enforcement (level-by-level-serial-is-forbidden) belongs to §1.1.17 (5.7). 5.3 authors the ORDER; 5.7 makes it falsifiable.
+**LOCKED (REFINED 2026-05-12 post-TME-audit):** 5.3 lands the `§1.1.17` SLOT itself plus a single-paragraph invariant statement (the dep-set-satisfied dispatch rule + the level-by-level-serial-forbidden negative). 5.3 does NOT author falsification clauses, the ready-queue scheduler shape, goroutine pool, back-pressure semantics, or any execution-model content — those remain 5.7's scope. 5.7 expands the stub with full falsification language + execution-model integration.
+
+Rationale for the refinement: 5.3 is already authoring §6.3 cascade ORDER; co-locating the invariant statement avoids a `[FUTURE §1.1.17]` anchor in 5.3 SPEC text that only DROP_5b can resolve. Locking the invariant paragraph EARLY lets 5.4 / 5.5 / 5.6 SKETCH authors cross-ref `§1.1.17` as a real anchor instead of a `[FUTURE]` marker. Cross-sub-drop ownership stays clean: 5.3 owns the slot + invariant statement; 5.7 owns the falsifiable clauses + execution model.
+
+(The prior version of this lock — "5.3 does NOT claim §1.1.17 at all" — is superseded by this refinement. A29 in PLAN.md encodes the build-time acceptance criteria.)
 
 ### §14.11 No Go code in 5.3
 
