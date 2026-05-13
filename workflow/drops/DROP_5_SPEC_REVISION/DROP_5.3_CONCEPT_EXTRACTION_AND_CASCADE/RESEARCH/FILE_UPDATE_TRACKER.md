@@ -102,9 +102,18 @@
 - ✅ Surgical updates to POLYGLOT_GDD_DESIGN_NOTES (Part XIX REVISED + Part XX NEW).
 - ✅ Surgical updates to REFINEMENTS (12 post-MVP items added).
 - ✅ Surgical updates to OWNERSHIP_CONTRACT (table rows revised + new rows added; §1.1.17 status updated).
-- ⏳ QA twins (completeness verification) — dispatch this turn AFTER commit.
+- ✅ QA twins R2 completed — proof PASS (2 nits); falsification FAIL (4 confirmed + 2 low).
+- ✅ R2 fix-pass 2026-05-13: 8 sub-findings absorbed orch-direct:
+  - F-R2-1 (HIGH) — SKETCH §13.6 sentinel rewritten to use `git diff` form (SPEC.md has zero existing @index; schema decorations live in dgraph_v25.dql).
+  - F-R2-2 (HIGH) — SKETCH §11.1 block-quote text fixed (`owned by §7.`; removed `(5.7 scope)`). §11.2 consolidated; R3-correction paragraph dropped.
+  - F-R2-3 (MEDIUM) — PLAN A10 expanded with explicit §6.6.1-§6.6.5 heading-text guidance.
+  - F-R2-4 (LOW) — Design notes XII.3 row 798 split into edge-level + node-level rows (algo_metadata stays JSON for edges; enrichment_* flat predicates for nodes per LOCK §14.3).
+  - F-R2-6 (LOW) — PLAN A33 sentinel §13.47.b added (catches bare `5.7`-style workflow-version tokens).
+  - F-R2-7 (LOW) — PLAN A36 scope extended to §5.X headings.
+  - Proof 1.1 (low) — Design notes Part XVIII.2 OS-junk group expanded with `basename_prefix` predicate + Mac `._*` resource forks + 5-predicate grammar summary.
+  - Proof 1.2 (low) — Design notes Part XIX REVISED line 1428 typo `Part XX(?)` fixed to `SKETCH R3 §14.3 LOCK`.
 - ⏳ Archive existing SPEC §6.7 ta-patterns to `RESEARCH/ta_inspiration_history.md` — builder does this during Phase 4 per PLAN R2 A13.
-- ⏳ SPEC.md amendments — Phase 4 builder work; AFTER plan-QA R2 passes.
+- ⏳ SPEC.md amendments — Phase 4 builder work; AFTER plan-QA R2 absorption commit lands (THIS commit).
 
 ---
 

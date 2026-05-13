@@ -422,15 +422,13 @@ Per §14.10 REFINED LOCK 2026-05-12: 5.3 lands `§1.1.17` SLOT + single-paragrap
 
 ### §11.1 Required §1.1.17 entry text
 
-The §1.1.17 entry is a single bullet in SPEC's §1.1 invariant list:
+The §1.1.17 entry is a single bullet in SPEC's §1.1 invariant list. Builder MUST use this text verbatim:
 
-> **§1.1.17 — Bottom-up cascade ORDER is structurally observed by the execution model.** A node N is eligible for enrichment dispatch IFF every member of N's dep-set (defined per §6.3) has reached status `enriched`. Level-by-level-serial dispatch (waiting for every Level-K node before any Level-(K+1) node) is FORBIDDEN — once N's specific dep-set is satisfied, N is dispatch-eligible regardless of other Level-K peers' state. Concrete falsification clauses, ready-queue scheduler, goroutine pool sizing, and back-pressure are owned by §7 (5.7 scope).
+> **§1.1.17 — Bottom-up cascade ORDER is structurally observed by the execution model.** A node N is eligible for enrichment dispatch IFF every member of N's dep-set (defined per §6.3) has reached status `enriched`. Level-by-level-serial dispatch (waiting for every Level-K node before any Level-(K+1) node) is FORBIDDEN — once N's specific dep-set is satisfied, N is dispatch-eligible regardless of other Level-K peers' state. Concrete falsification clauses, ready-queue scheduler, goroutine pool sizing, and back-pressure are owned by §7.
 
 ### §11.2 Forward-pointer text discipline
 
-Per A24 sentinel + plan-QA F3 finding: the §1.1.17 stub MUST NOT contain literal `DROP_5.7` (would trigger A24 no-drop-ID grep). Use `§7 (5.7 scope)` form — "5.7" alone matches `[^§]\b5\.[1-9]\b` regex; surrounded by parenthesis context, OK. Final text uses `owned by §7` only — full DROP-ID stripped.
-
-(R3 correction: §11.1's text above uses `5.7 scope` — that's still flagged by A24's regex. Builder text MUST use just `§7` with no "5.7" reference. Updated wording: `Concrete falsification clauses, ready-queue scheduler, goroutine pool sizing, and back-pressure are owned by §7.`)
+Per A24 sentinel + plan-QA F3 finding: the §1.1.17 stub MUST NOT contain literal `DROP_5.7` (would trigger A24 no-drop-ID grep). It also MUST NOT contain bare `5.7` token (per plan-QA R2 F-R2-2 — the bare token still trips standing principle against workflow-drop-IDs in SPEC text even if the A24 regex doesn't catch it). Final text uses `owned by §7.` only — no DROP-ID, no bare workflow-version number. §11.1's block-quote above is verbatim-correct.
 
 ### §11.3 Replaces some §6.3 forward-refs
 
@@ -463,7 +461,7 @@ The build-QA proof + falsification agents run these sentinels against SPEC.md at
 - **§13.3** `grep -E 'enrichment_review_due' SPEC.md` returns ≥3 matches (§4.1.1 definition + §4.X cadence connection + §4.4 query example).
 - **§13.4** `grep -cE 'enrichment_algo_provenance|enrichment_algo_version|enrichment_review_due|enrichment_last_reviewed_at|enrichment_review_pass' SPEC.md` returns ≥5 (5 sibling predicates each named at least once).
 - **§13.5** `grep -E '@index\(bool\)' SPEC.md` returns ≥1 match in §4.1.1 (the `enrichment_review_due` index decoration).
-- **§13.6** `grep -E '@index\(hash\)' SPEC.md` returns ≥7 (existing + 2 new from `enrichment_algo_provenance` + `enrichment_algo_version`).
+- **§13.6** Per plan-QA R2 F-R2-1: SPEC.md currently has ZERO `@index` annotations (schema decorations live in `resources/schema/dgraph_v25.dql`, NOT in SPEC.md narrative). The 5.3 diff ADDS `@index(hash)` annotations in §4.1.1 + §4.2.X + §6.7 inline schema fragments. Sentinel rewrites as: `git diff HEAD SPEC.md | grep -cE '^\+.*@index\(hash\)'` returns ≥3 (covers `enrichment_algo_provenance`, `enrichment_algo_version`, `node_language` minimum; refined-hybrid §6.7 schema fragments may add more — `target_id`, `parent_id`, etc. if listed).
 - **§13.7** `awk '/^### §6\.3/,/^### §[0-9]/' SPEC.md | grep -cE '(bottom-?up|leaves.{0,20}root).{0,80}(dep|enrich|level)'` returns ≥1.
 - **§13.8** `awk '/^### §6\.3/,/^### §[0-9]/' SPEC.md | grep -cE '(SCC|strongly[- ]connected)'` returns ≥1.
 - **§13.9** `awk '/^### §6\.3/,/^### §[0-9]/' SPEC.md | grep -cE '(multi.?root|multiple roots|independent cascade)'` returns ≥1.

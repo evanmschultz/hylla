@@ -795,7 +795,8 @@ Suggested ordering on Track 2 (parallel with Track 1's foundation drops above):
 | **§1.1.X (NEW)** | Add "LSP required from day one for graph creation; cross-file dep edges depend on it" as hard invariant | III.2 |
 | **§1.1.X (NEW)** | Add "Hylla distribution package bundles LSPs; Hylla Go binary stays single-static" — preserves the single-static-binary tenet while still managing LSPs for the user | III.3 |
 | **§3.1.3** | Expand 5-axis tuple to N-axis-open; register sub-axes: `file_write_mode`, `summary_lane`, `summary_token_floor`, `kinds_allow`, `kinds_deny`, `language_allow`, `language_deny`, `algo_provenance_allowlist`, `algo_provenance_denylist`, `review_cadence`, hierarchical kind resolution | II.2, IV.6, VII.3, VII.4, IX.2.3 |
-| **§4.1** | Add `algo_metadata` JSON field; name re-review version dimension | IV.6, IX.4 |
+| **§4.1 (edge-level)** | Add edge-level `algo_metadata` JSON field on `depends_on` and other edges — algorithm-specific parameters like `{"embedder_model": "starcoder-1.3b", "threshold": 0.78}` per Part IX.4 (UNCHANGED — still JSON; opaque read-back blob; distinct concept from node-level enrichment_*) | IV.6, IX.4 |
+| **§4.1.1 (node-level NEW per DROP_5.3 R3)** | Add node-level `enrichment_*` as 5 sibling top-level @index'd predicates per SKETCH R3 §4 + LOCK §14.3 (`enrichment_algo_provenance: string @index(hash)`, `enrichment_algo_version: string @index(hash)`, `enrichment_review_due: bool @index(bool)`, `enrichment_last_reviewed_at: datetime`, `enrichment_review_pass: int`). REPLACES prior `algo_metadata` JSON-wrapper proposal for the node-level re-review-version-dimension role. | IV.6, IX.4 + SKETCH R3 §4 / §14.3 |
 | **§4.2** | Add `slug`, `aliases`, `external_refs` to concept-node shape | V.2 |
 | **§4.3** | Add IX.2/IX.3/IX.4 as expansion subsections | IX.6 |
 | **§4.10** | Fill in canonical-ID mechanism with hybrid pattern | V.2 |
@@ -1350,9 +1351,12 @@ Files with no reading value for Hylla:
 - **Vendored deps**: `node_modules/`, `vendor/`, `bower_components/`.
 - **Tool caches**: `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`, `.mypy_cache/`, `.next/`, `.cache/`, `.tox/`, `.nox/`, `.parcel-cache/`.
 - **Binaries**: `*.exe`, `*.dll`, `*.so`, `*.dylib`, `*.a`, `*.o`, `*.class`, `*.pyc`, `*.pyo`. (WASM modules handled separately — they may have ingestable source-language origin.)
-- **OS junk**: `.DS_Store`, `Thumbs.db`, `desktop.ini`.
+- **OS junk** (basename_literal match): `.DS_Store`, `Thumbs.db`, `desktop.ini`.
+- **OS junk** (basename_prefix match): `._*` — Mac resource forks created automatically by macOS on non-HFS filesystems (FAT external drives, SMB shares, NFS mounts). Per plan-QA R1 F7 finding + SKETCH §14.5.1 5-predicate grammar (Updated 2026-05-13).
 - **`.git/` internal directory** (NOT `.github/` — that IS ingested).
 - **Archive files**: `*.zip`, `*.tar`, `*.gz`, `*.bz2`, `*.7z`, `*.rar`.
+
+**Skip-list predicate grammar** (per SKETCH R3 §14.5.1, plan-QA R1 F7 absorption 2026-05-13): the binary Go const uses 5 literal-only predicates — `basename_literal` (exact filename match), `basename_suffix` (exact extension match), `basename_prefix` (exact filename prefix match — catches Mac `._*`), `dir_component` (any path component equals one of a literal set), `exact_relative_path` (exact relative-path match). NO regex; NO globs. Fail-loud at `mage test` time on cross-predicate duplicates.
 
 ### XVIII.3 — Manifests ARE ingested (not in skip-list)
 
@@ -1425,7 +1429,7 @@ Additional clarifications from research:
 
 - **`@facets(eq(...))` FILTER syntax remains UNKNOWN** (Stream A §6.1). Current Hylla uses facet RETRIEVAL (`code.depends_on @facets(async, deferred, line, col) { id }` at `storage.go:951`). FILTER syntax for "find all edges where facet=value in one DQL query" is not confirmed in v25. Builder verifies via Context7 at SPEC-author time; fallback is retrieve-and-filter-client-side.
 - **`target_id` is `string @index(hash)` — NO scheme registry** (dev decision 2026-05-13). Type-prefix discriminators (`project:`, `concept:`, `paper:`, `doc:`) as convention; external-source identifiers (arxiv:, doi:, https://, etc.) as open value. Unknown "scheme" does NOT fail. Fail-loud only on structural malformation.
-- **`enrichment_metadata` JSON-blob shape is REJECTED** — see Part XX(?) lock and DROP_5.3 SKETCH R3 §4. Instead: 5 sibling top-level scalar predicates with `@index` (`enrichment_algo_provenance: string @index(hash)`, `enrichment_algo_version: string @index(hash)`, `enrichment_review_due: bool @index(bool)`, `enrichment_last_reviewed_at: datetime`, `enrichment_review_pass: int`). Matches current Hylla's queryable-scalar pattern.
+- **`enrichment_metadata` JSON-blob shape is REJECTED** — see SKETCH R3 §14.3 LOCK + DROP_5.3 SKETCH R3 §4. Instead: 5 sibling top-level scalar predicates with `@index` (`enrichment_algo_provenance: string @index(hash)`, `enrichment_algo_version: string @index(hash)`, `enrichment_review_due: bool @index(bool)`, `enrichment_last_reviewed_at: datetime`, `enrichment_review_pass: int`). Matches current Hylla's queryable-scalar pattern.
 
 The historical Part XIX content below (XIX.1-XIX.12) records the journey to the refined-hybrid landing. DROP_5.3 SKETCH R3 §7 is the canonical SPEC-amendment recipe.
 
