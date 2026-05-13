@@ -146,6 +146,16 @@ This becomes a SPAWN-PROMPT discipline mandate: every Agent dispatch for the nam
 
 ---
 
-## §8. `.audit-allow.toml` migration note (dev-confirmed 2026-05-12)
+## §8. Audit allow-list — final design + current-state note (dev-clarified 2026-05-12)
 
-Prior `.audit-allow.txt` (plain-text substring list) migrated to `.audit-allow.toml` (categorized TOML) per dev rule: no plain-text config files in Hylla worktree; TOML is the format-of-trust. Helper `workflow/audit-allow-extract.sh` converts TOML entries to a flat substring list for `grep -vF -f` consumption by audit sentinels. Future sentinel templates reference the helper; existing sentinels in DROP_5.1 / DROP_5.2 / DROP_5.3 SKETCH §13 are unaffected because they don't currently use `.audit-allow.*` directly (those that should — `[Vv]2` audit pattern — are eligible for update in DROP_5b retroactive sweep).
+**Final design** (per dev rule 2026-05-12: "no needless extra files / no plain-text config formats users don't already trust"):
+
+- Audit allow-list **defaults compiled into the Hylla Go binary** (compile-time consts; single source of truth that ships with the binary release).
+- Consumer **overrides + additions** live in `config.toml` (Hylla's existing user-config file). Consumer extends the binary's defaults with their own project-specific allow-list entries.
+- NO standalone `.audit-allow.*` file in the final design. NO Python helper. NO Bash extraction layer.
+
+**Current state** (pre-binary-defaults migration):
+
+- Legacy `.audit-allow.txt` (plain-text substring list, worktree-root) preserved as-is to keep current sentinel-grep invocations working through DROP_5.
+- Binary-defaults migration is a refinement item (tracked in `REFINEMENTS.md`). Ships in a future drop (likely DROP_8+ once StoragePort + Config-cascade infrastructure is in place to plumb the consumer override path).
+- DO NOT introduce new audit-allow files (`.toml`, `.json`, etc.) or external helpers (Python, Bash) in DROP_5 or DROP_5b. Wait for the binary-defaults migration.
