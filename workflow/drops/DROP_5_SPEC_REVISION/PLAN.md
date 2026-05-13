@@ -12,13 +12,13 @@
 
 ## Scope
 
-Container drop. Absorbs design decisions from `POLYGLOT_GDD_DESIGN_NOTES.md` (worktree root) into `SPEC.md` as amendments. Decomposed into 6 sequential sub-drops (5.1-5.6) per the cascade's sub-drop recursion pattern (WORKFLOW.md § "Sub-Drops"), plus a final container-level QA pass per AGENT_CASCADE_DESIGN.md §7 ancestor-re-QA pattern to verify cross-drop coherence on the cumulative SPEC.md.
+Container drop. Absorbs design decisions from `POLYGLOT_GDD_DESIGN_NOTES.md` (worktree root) into `SPEC.md` as amendments. Decomposed into 7 sequential sub-drops (5.1-5.7; 5.7 inserted between 5.3 and 5.4 per dev-confirmed 2026-05-12 hybrid concurrent-by-construction pattern) per the cascade's sub-drop recursion pattern (WORKFLOW.md § "Sub-Drops"), plus a final container-level QA pass per AGENT_CASCADE_DESIGN.md §7 ancestor-re-QA pattern to verify cross-drop coherence on the cumulative SPEC.md.
 
 All sub-drops are markdown-only (SPEC.md amendments). No Go code in DROP_5. `mage check` from `next/` remains trivially green throughout.
 
 ## Planner
 
-Six sub-drops, sequential ordering enforced by `blocked_by` chain. Each closes via SKETCH → plan → build → QA cycle before next starts. Container can't close until all 6 sub-drops are done + container-level QA passes.
+Seven sub-drops (5.1-5.7), sequential ordering enforced by `blocked_by` chain. Each closes via SKETCH → plan → build → QA cycle before next starts. Container can't close until all 7 sub-drops are done + container-level QA passes.
 
 ### Sub-drop 5.1 — Polyglot tree-sitter + 3-tier catalog + LSP requirements
 
@@ -44,13 +44,21 @@ Six sub-drops, sequential ordering enforced by `blocked_by` chain. Each closes v
 - **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Part IV.
 - **Blocked by:** 5.2 (sequential per dev direction).
 
+### Sub-drop 5.7 — Concurrent-by-construction invariant + execution model + concurrency tuple sub-axes
+
+- **State:** planning
+- **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.7_CONCURRENT_BY_CONSTRUCTION/`
+- **Scope:** NEW §1.1.17 invariant "Concurrent-by-construction" (Hylla concurrent by construction subject to dep-graph constraints; falsifiable throughput targets — first-ingest 100k-LOC ≤ 10min on 16-core hardware, incremental 100-file PR ≤ 3min, parallel ≥ 50× serial baseline). NEW §7 "Execution Model" section (ready-queue scheduler; goroutine pool sizing; back-pressure; concurrency limits per-spawn/per-tenant/per-algo; decision-maker LLM pattern for non-code corpora; multi-tenant dispatch model with per-tenant isolation + per-tenant quota; DB concurrency contract — StoragePort impls MUST support concurrent read + write). NEW §3.1.3 tuple sub-axis additions (`capability_tier.concurrency_max`, `capability_tier.dispatch_priority`, `scope_binding.tenant_id`). Extension of OWNERSHIP_CONTRACT.md §6 with any additional operation paths discovered during authoring.
+- **Source:** Section to author in `POLYGLOT_GDD_DESIGN_NOTES.md` (Part XVII — concurrent-by-construction / execution model / multi-tenant; authored 2026-05-12 by orchestrator as canonical SPEC-revision input). Also incorporates `RESEARCH_PARALLELIZATION.md` findings (current Hylla is sequential structural / serial enrichment / no doc-path).
+- **Blocked by:** 5.3 (5.7's §7 Execution Model anchors to 5.3's §6.3 cascade ORDER; sequential per dev direction).
+
 ### Sub-drop 5.4 — GDD primitives + file-write modes + linter/formatter + never-run-tests
 
 - **State:** planning
 - **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.4_GDD_PRIMITIVES_AND_LINTER_RESPONSIBILITY/`
 - **Scope:** SPEC §1.1.3 GDD primitives expansion (`file_write_mode` sub-axis; modes 1+2 in MVP; mode 3 named as planned future). NEW §1.1.X "Hylla never runs tests" hard invariant. NEW §6.X linter + formatter responsibility model (Hylla-owned parse-error always; style-lint optional consumer-configurable; formatter Tier A pure-Go bundled / Tier B fetcher / Tier C system). Part VIII mode-3 deferred-plan captured for post-dogfood refinement.
 - **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Parts VII, VIII.
-- **Blocked by:** 5.3 (sequential per dev direction).
+- **Blocked by:** 5.7 (5.4's `file_write_mode` semantics must reference 5.7's execution model for dispatch behavior; sequential per dev direction).
 
 ### Sub-drop 5.5 — Config cascade + MCP config surface
 
@@ -70,7 +78,7 @@ Six sub-drops, sequential ordering enforced by `blocked_by` chain. Each closes v
 
 ## Container-level QA pass (final)
 
-After all 6 sub-drops close:
+After all 7 sub-drops close:
 
 - Orch spawns container-level QA twins (`CONTAINER_QA_PROOF.md` + `CONTAINER_QA_FALSIFICATION.md`) per AGENT_CASCADE_DESIGN.md §7 ancestor-re-QA pattern. Opus, parallel, background.
 - Twins read the FULL post-amended SPEC.md and verify cross-sub-drop coherence:
@@ -93,7 +101,9 @@ Pre-reserved to prevent numbering collision across sequentially-landing sub-drop
 - **§1.1.13** — No SQLite anywhere in Hylla (5.1, landed in §11 of 5.1 SKETCH).
 - **§1.1.14** — Hylla never runs tests (5.4).
 - **§1.1.15** — Config canonical TOML + git-trackable (5.5).
-- **§1.1.16+** — Reserved for 5.6's potential invariants (concept-canonical-ID + shadow impl + algo registry); pinned at 5.6 SKETCH time.
+- **§1.1.16** — Search-result + graph-nav consumer-gate (5.2 NEW per dev-call 1.1 option-c split; 5.2 build phase active 2026-05-12).
+- **§1.1.17** — Concurrent-by-construction (5.7 NEW per dev-confirmed 2026-05-12 hybrid pattern; falsifiable throughput targets in invariant text).
+- **§1.1.18+** — Reserved for 5.6's potential invariants (concept-canonical-ID + shadow impl + algo registry); pinned at 5.6 SKETCH time.
 
 Planners pick from this list at Phase 1 per sub-drop; container-level QA pass verifies no collisions or skips.
 
