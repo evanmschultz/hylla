@@ -1,8 +1,10 @@
 # DROP_5.2 — Tuple sub-axes expansion (N-axis open registry) (SKETCH)
 
-**Status:** draft 1, authored 2026-05-12 by SKETCH-author subagent (go-planning-agent, Phase 0)
+**Status:** draft 2, absorbed sketch-QA r1 mitigations 2026-05-12. Round: R2.
 **Audience:** dev (sign-off on §14 locked decisions) + planner subagent for Phase 1
-**Source contracts:** `POLYGLOT_GDD_DESIGN_NOTES.md` Part XIII (primary) + Parts I.5, II.3, IV.4, VII (secondary); current `SPEC.md` §3.1.3 + §1.1.7 + §1.2.4; DROP_5.1 SKETCH (structural model).
+**Source contracts:** `POLYGLOT_GDD_DESIGN_NOTES.md` Part XIII (primary) + Parts I.2, II.3, IV.4, VII (secondary); current `SPEC.md` §3.1.3 + §1.1.7 + §1.2.4; DROP_5.1 SKETCH (structural model).
+**R2 absorption log:** dev-confirmed 6 §14 locks (1.1 split, 1.2 fail-loud, 1.3-1.4 confirms, 1.5 list+map, 1.6 symmetric deny-hierarchical); orch-default fix-in-drops C4-C9 + F4-F8 + C7 + C10. See SKETCH_QA_PROOF.md and SKETCH_QA_FALSIFICATION.md for the originating QA findings.
+**Closed sketch-QA:** r1 → R2 absorption
 **Branch context:** `polyglot-foundation/` worktree; SPEC.md at worktree root is the amendment target; markdown-only drop.
 
 ---
@@ -30,6 +32,7 @@ Each excluded item is its own sub-drop within DROP_5. Naming them resolves scope
 - **§2.5 No shadow-graph implementation detail.** `shadow.access_mode` and `shadow.id` are carried forward as named sub-axes in the registry table. Shadow implementation semantics (DGraph predicate-prefix, merge/copy atomicity, shadow-config isolation) go to 5.6's scope per container PLAN allocation.
 - **§2.6 No Go code.** SPEC.md amendments only. `mage check` from `next/` remains trivially green throughout.
 - **§2.7 No DROP_5.1 scope re-do.** `summary_policy.*` sub-axes are registered in the §3.1.3 table as tuple KEYPATHS pointing at the rules already declared in §1.2.4 (5.1's work). 5.2 adds the keypath names; it does NOT re-define the rules. Cross-sub-drop scope fence: 5.1 has the rules; 5.2 has the tuple syntax.
+- **§2.8 No `file_write_mode` mode semantics.** The `capability_tier.file_write_mode` sub-axis is registered in §3.1.3 with its NAME, TYPE (enum: `read-only-graph` / `shadow-metadata` / `hylla-applied`), and DEFAULT (`read-only-graph`). The SEMANTICS of each mode value (what the mode does, how Hylla behaves, when each is appropriate) live in §1.1.3 GDD primitives expansion, AUTHORED BY 5.4 per OWNERSHIP_CONTRACT.md §1. 5.2 cross-references §1.1.3 from the §3.1.3 table; 5.2 does NOT inline mode definitions. Cross-sub-drop scope fence.
 
 ---
 
@@ -77,15 +80,18 @@ Four new sub-axes under `scope_binding`, per design notes Part II.2 + Part XIII:
 These rules govern ALL MCP read operations (search, refs, nav, node, etc.):
 
 - **Rule 1 — Empty allow + empty deny = unrestricted.** If both `kinds_allow` and `kinds_deny` are empty, no kind filtering applies. Same for language filters.
-- **Rule 2 — Allow restricts the universe; deny excludes from the restricted set.** When `kinds_allow` is non-empty: only nodes whose kind (or a super-kind in the is-a hierarchy) appears in `kinds_allow` are eligible. When `kinds_deny` is non-empty: nodes whose kind (or sub-kinds in the is-a hierarchy) appear in `kinds_deny` are excluded from the eligible set.
-- **Rule 3 — Hierarchical kind resolution.** `kinds_allow=[Function]` includes `Method`, `StaticMethod`, `ClassMethod`, `Constructor`, `Destructor`, `Lambda`, `Closure`, `AnonymousFunction`, `Getter`, `Setter` (all is-a-Function per §6.2 kind-registry). `kinds_deny=[ResourceRelease]` excludes `Drop`, `Close`, `Unlock` (all sub-kinds of ResourceRelease).
+- **Rule 2 — Allow restricts the universe; deny excludes from the restricted set.** When `kinds_allow` AND `kinds_deny` BOTH non-empty: overlap between the two lists at the same kind name fails tuple-validate with a structured `config-error: overlapping kind in kinds_allow + kinds_deny: <kind>`. When the two lists are disjoint: `kinds_allow` restricts the universe to the declared set (plus hierarchically-resolved is-a sub-kinds); `kinds_deny` then excludes additional kinds from within that restricted set. Because the two lists are disjoint, the deny can only exclude kinds that are in the allow-set via hierarchical resolution — which is the intended use case (e.g. allow all Functions, deny Constructors). See §14.4 for the config-error semantic; see §14.5 for the hierarchical deny extension.
+- **Rule 3 — Hierarchical kind resolution.** `kinds_allow=[Function]` includes `Method` (per §6.2 declared `Method is-a Function` relationship). `kinds_deny=[Abstraction]` excludes `Trait` (per §6.2 declared `Trait is-a Abstraction` relationship). Other is-a sub-kinds (additional Function sub-kinds, Pattern sub-kinds beyond MatchArm, etc.) become available as 5.6 + language-adapter drops expand the kind-registry.
 - **Rule 4 — Search-result contract.** Disallowed kinds and disallowed languages never appear in MCP read results. Filtering is server-side, not consumer-side.
 - **Rule 5 — graph-nav tunneling.** When `graph_nav` traversal reaches a node whose kind is filtered by `kinds_deny` or outside `kinds_allow`, that node is INVISIBLE to the traversal. Edges that pass THROUGH a filtered-kind node are "tunneled": traversal continues past the filtered intermediate to its next eligible neighbor. The consumer sees no gap in the traversal; filtered nodes are as if they do not exist.
 - **Rule 6 — tools/list contract.** The dynamic-schema machinery (future DROP_21 per-spawn MCP service-layer) applies `kinds_allow / kinds_deny` when generating the advertised tool schemas. A doc-only agent (e.g. `kinds_allow=[Document, Section, Paragraph]`) never sees `kind=Class` as an advertised parameter option in `hylla.search`. This is a forward-contract in SPEC; the implementation lands at DROP_21.
 
-### §4.3 Relationship to §1.1.7 (token efficiency)
+### §4.3 Why the split: §1.1.7 covers tools/list filter; new §1.1.X covers search-result + graph-nav consumer-gate
 
-Rule 4 + Rule 6 extend §1.1.7's token-efficiency invariant: disallowed kinds are invisible not just from schema but from ALL results. Agents see EXACTLY their declared kind scope. This is why the kind-filter rule belongs in §1.1.7 as an additional falsifiable sub-clause — it IS a token-efficiency mechanism, not a separate concern.
+The kind-filter rule SPLITS across two SPEC amendment targets (dev-confirmed 2026-05-12, option-c split per §14.2):
+
+- **§1.1.7 amendment (tools/list filter only):** Rule 6 extends §1.1.7's token-efficiency invariant — disallowed kinds never appear in advertised tool schemas. This is genuinely token-efficiency by construction: the dynamic-schema machinery strips disallowed kind names from `tools/list` parameter docs. Amending §1.1.7 with this clause is appropriate because the token-efficiency framing is the correct motivation.
+- **New §1.1.X slot (search-result + graph-nav consumer-gate invariant):** Rule 4 and Rule 5 (the graph-nav tunneling contract) describe what nodes the agent CAN OBSERVE in read responses. This is a scope-binding-invariant concern, closer to §1.1.6's "consumer-defined gating" family. Two of the three filter contracts (search-result contract and graph-nav tunneling contract) are NOT token-efficiency-shaped — they are server-side enforcement of the agent's declared kind scope. Placing this in a new §1.1.X slot gives it a clean, standalone falsification surface without bundling into §1.1.7's tools/list surface.
 
 ---
 
@@ -97,21 +103,17 @@ Five new sub-axes (plus the four summary_policy keypaths that are cross-referenc
 
 | Sub-axis | Type | Default | Source |
 |---|---|---|---|
-| `capability_tier.file_write_mode` | enum: `read-only-graph` / `shadow-metadata` / `hylla-applied` (future) | `read-only-graph` | Part VII.3 |
+| `capability_tier.file_write_mode` | enum: `read-only-graph` / `shadow-metadata` / `hylla-applied` (future) | `read-only-graph` | Part VII.3; mode semantics defined in §1.1.3 by 5.4 per OWNERSHIP_CONTRACT.md §1 |
 | `capability_tier.summary_lane` | enum: `hybrid` / `pure-ingest` / `pure-agent` / `disabled` | `hybrid` | Part VII.4 |
 | `capability_tier.summary_policy.token_floor` | int (0-200) | 50 | Part I.2.1 (rules in §1.2.4.1) |
 | `capability_tier.summary_policy.in_code_prose` | enum: `skip` / `generate` / `generate_if_token_count > N` | `skip` | Part I.2.2 (rules in §1.2.4.2) |
-| `capability_tier.summary_policy.doc_files` | enum: `summary_long_only` / `summary_all` / `concept_extraction_only` / `disabled` | `summary_long_only` | Part IV.4b |
+| `capability_tier.summary_policy.doc_files` | enum: `summary_long_only` / `summary_all` / `concept_extraction_only` / `disabled` | `summary_long_only` | Part IV.4b; rule definition lands in 5.3 per OWNERSHIP_CONTRACT.md §1; 5.2 registers keypath only |
 | `capability_tier.summary_policy.per_kind` | map of kind → boolean | (defaults per kind) | Part I.2.4 (rules in §1.2.4.3) |
 | `capability_tier.review_cadence` | object | (consumer-defined) | Part IV.6 (shape defined in 5.3) |
 
-### §5.2 file_write_mode semantics
+### §5.2 file_write_mode — sub-axis registration only; semantics in §1.1.3 (owned by 5.4)
 
-Three modes; MVP ships modes 1 + 2:
-
-- **`read-only-graph` (DEFAULT):** Agent reads via Hylla MCP; writes files via its own tools (Claude Code Edit/Write, Cursor, etc.); Hylla reingests on commit. Hylla is NOT on the write path. Infrastructure required in Hylla: nothing beyond parser + LSP for reads.
-- **`shadow-metadata`:** Agent calls `graph_edit.*` on a shadow to plan edits. No file touched. The shadow is a SPEC of intended changes. Infrastructure required: shadow-graph engine + `graph_edit.*` MCP tools (already committed in §1.1.3).
-- **`hylla-applied` / `hylla-applied-with-tests` (FUTURE):** Deferred post-dogfood per Part VIII. Named here so the tuple API is forward-compatible when mode 3 ships. No implementation in MVP.
+`capability_tier.file_write_mode` is registered as a sub-axis with three enum values (`read-only-graph` / `shadow-metadata` / `hylla-applied`). The behavioral SEMANTICS of each mode (what Hylla does, when each mode applies, MVP vs future) are defined in §1.1.3 GDD primitives expansion by 5.4. 5.2 only registers the sub-axis name + type + default + cross-reference to §1.1.3 for semantics. See OWNERSHIP_CONTRACT.md §1 for sub-drop boundary. See §2.8 for the boundary-invariant statement.
 
 ### §5.3 summary_lane semantics
 
@@ -123,6 +125,8 @@ Three modes; MVP ships modes 1 + 2:
 ### §5.4 summary_policy sub-axes as tuple keypaths
 
 IMPORTANT: the `summary_policy.*` sub-axes in the §3.1.3 table are KEYPATHS that surface the §1.2.4 RULES into the per-spawn tuple. The RULES live in §1.2.4 (authored in 5.1). 5.2 adds the NAMES by which those rules are tunable per-spawn. Do not duplicate the rule definitions in §3.1.3; instead, cross-reference §1.2.4 as the rule source.
+
+**`summary_policy.doc_files` cross-sub-drop note:** The `doc_files` rule is NOT currently in §1.2.4 (5.1 absorbed §1.2.4.1-§1.2.4.4 from Part I.2; it did NOT absorb Part IV.4b's `doc_files` rule). The rule definition for `doc_files` lands in 5.3's §1.2.4 amendment (as a new §1.2.4.5 clause per OWNERSHIP_CONTRACT.md §1). 5.2 registers the tuple keypath only; build-QA on 5.3 verifies the rule lands. This mirrors the `review_cadence` precedent (§5.5 below): registered keypath in 5.2; shape/rule content in 5.3.
 
 ### §5.5 review_cadence as registered-but-shape-deferred sub-axis
 
@@ -138,14 +142,14 @@ Three new sub-axes forming a new top-level trust group:
 
 | Sub-axis | Type | Default | Source |
 |---|---|---|---|
-| `trust.algo_provenance_allowlist` | list of algo refs (format: `<name>@<semver-constraint>`) | (all) | Part IX.2.3 |
-| `trust.algo_provenance_denylist` | list of algo refs | (none) | Part IX.2.3 |
+| `trust.algo_provenance_allowlist` | list of algo refs (format defined in 5.6 per OWNERSHIP_CONTRACT.md §1) | (all) | Part IX.2.3 |
+| `trust.algo_provenance_denylist` | list of algo refs (format defined in 5.6) | (none) | Part IX.2.3 |
 | `trust.confidence_threshold` | float 0.0–1.0 | 0.0 | Part IX.2.3 |
 
 ### §6.2 Behavioral rules
 
 - **Empty allowlist + empty denylist = trust all.** No algo_provenance filtering. Default state.
-- **Non-empty allowlist:** only edges whose `algo_provenance` matches an entry are returned. Format: `embedding-cosine@v0.4.0` (exact); `embedding-cosine@v0.4.0+` (semver range, minimum); `human-curated` (no version needed). Consumers that only trust human-curated edges: `algo_provenance_allowlist=[human-curated]`.
+- **Non-empty allowlist:** only edges whose `algo_provenance` matches an entry are returned. Each entry references an algorithm registered in `internal/algoregistry/`; the EXACT entry format (`<name>@<semver-constraint>`, wildcard syntax, etc.) is defined by 5.6's algo-registry contract per OWNERSHIP_CONTRACT.md §1. Consumers that only trust human-curated edges: `algo_provenance_allowlist=[human-curated]`.
 - **Non-empty denylist:** edges whose `algo_provenance` matches an entry are excluded.
 - **confidence_threshold:** edges with `confidence < threshold` are excluded. Default 0.0 = accept all. A consumer that only wants high-confidence edges: `confidence_threshold=0.8`.
 - **Allowlist + denylist + threshold compose:** all three filters apply. An edge must satisfy allowlist (if non-empty) AND NOT match denylist AND have confidence ≥ threshold.
@@ -183,7 +187,9 @@ The §3.1.3 expansion must be a COMPLETE table — existing sub-axes that alread
 |---|---|---|---|
 | `transport` | enum: `stdio` | `stdio` | Per §1.1.1; only stdio in rebuild |
 | `tool_list` | list of tool names | (all registered) | Per §1.1.7 + §3.1.7; schema-rewriting strips bound params |
-| `scope_binding.artifact_ref` | str | (required for most tools) | Per §5.1 existing base fields |
+| `scope_binding.artifact_allow` | list of artifact_refs | (empty = all-allowed; open-world default per §11.1) | Per Part XIII + dev-call 1.5 |
+| `scope_binding.version_pin` | map from artifact_ref → opaque version-string | @LATEST per listed artifact | Per Part XIII + dev-call 1.5 |
+| `scope_binding.version_range` | optional map from artifact_ref → [start, end] version-string tuple | empty (point-version via `version_pin`) | Per Part XIII + dev-call 1.5 |
 | `scope_binding.branch` | str | (current) | Per §5.1 |
 | `scope_binding.path_prefix` | str | (none) | Per §5.1 |
 | `scope_binding.node_id` | str | (none) | Per §5.1 |
@@ -191,6 +197,18 @@ The §3.1.3 expansion must be a COMPLETE table — existing sub-axes that alread
 | `capability_tier.level` | enum: `scoped-read` / `scoped-edit` / `full` | `scoped-read` | Per §5.1 + §8.2 LOCKED; the coarse tier level |
 
 Note: `capability_tier.level` is introduced here as the explicit sub-axis key for the existing coarse tier value (formerly just called "capability tier = scoped-read/scoped-edit/full"). This clarifies the distinction: `capability_tier.level` is the coarse gate; `capability_tier.file_write_mode` + `capability_tier.summary_lane` etc. are finer-grain sub-axes under the same group.
+
+### §8.1 Opaque-typed version strings and back-ingest forward-compatibility
+
+The version-string type for `scope_binding.version_pin` and `scope_binding.version_range` is **opaque per artifact backend**. Hylla resolves the string per-artifact-backend at query time. The SPEC does NOT constrain the version-string form — artifact backends choose their own encoding:
+
+- Git artifacts: git hash | semver tag | branch HEAD | `@LATEST`
+- Non-git artifacts (research papers, doc corpora): snapshot label | DOI+revision | ISBN+edition
+- Special values: `@LATEST` (default when unset), `@<global-temporal-anchor>` (future cross-artifact time-travel)
+
+**Distinction from graph-wide version fields:** The graph-wide `version_start` / `version_end` fields (§3.1.1 / §3.1.2) are the authoritative time-travel substrate — immutable per-edge metadata written at ingest time. The per-spawn `version_pin` overlays for query-time selection only; it is a FILTER applied on top of the graph, not a graph schema field. Both concepts are in SPEC; they are distinct and both necessary.
+
+**Back-ingest forward-compatibility:** When a query's `version_pin` references a version NOT currently in the graph, Hylla CAN trigger back-ingest of that version. This capability is NOT built in MVP. The opaque version-string design means the tuple shape supports back-ingest without schema change when it ships.
 
 ---
 
@@ -200,21 +218,35 @@ Note: `capability_tier.level` is introduced here as the explicit sub-axis key fo
 
 Current SPEC §1.1.7 states: "Token efficiency by construction. The MCP must be (a) low-token to use, (b) clear / easy, (c) cover all necessary functionality without bloat, (d) dynamically generated per consumer config so agents are gate-kept by construction. Bound parameters strip from advertised schemas (DROP_1 §8.5 LOCKED schema-rewriting). Disallowed tools never appear in `tools/list`. Falsifiable: a rebuild MCP that advertises tools the agent cannot use, or accepts parameters the server already knows."
 
-### §9.2 The amendment
+### §9.2 The amendment (option-c split)
 
-Add a kind-filter sub-clause to §1.1.7 that extends the falsification surface:
+The kind-filter rule SPLITS across TWO SPEC amendment targets (dev-confirmed 2026-05-12, per §14.2):
 
-The addition says: every MCP read response carries a tuple; the tuple's `scope_binding.kinds_allow / kinds_deny` and `scope_binding.language_allow / language_deny` sub-axes (§3.1.3) filter nodes pre-return on the server side. An agent set to `kinds_allow=[Function]` NEVER receives `kind=Paragraph` nodes in any read response — not in search results, not in graph-nav results, not in node lookups. Filtering is server-side by construction; the consumer cannot override it by adjusting a query parameter.
+**§1.1.7 tools/list amendment:** Add a tools/list kind-filter sub-clause to §1.1.7 that extends the existing falsification surface. The addition says: the dynamic-schema machinery applies `kinds_allow / kinds_deny` when generating the advertised tool schemas. An agent with `kinds_allow=[Function]` never sees `kind=Class` as an advertised parameter option in `hylla.search`. This is genuinely token-efficiency by construction — disallowed kinds are stripped from the schema before it reaches the agent. The falsification sub-clause extension: *"Additionally falsifiable: a rebuild MCP `tools/list` response that advertises kind values outside the spawn's `scope_binding.kinds_allow` filter."*
 
-The falsification extension: *"Additionally falsifiable: a rebuild MCP read response that returns nodes of a kind outside the spawn's `scope_binding.kinds_allow` filter, OR returns nodes of a language outside `scope_binding.language_allow`, OR includes intermediate nodes of a filtered kind in a `graph_nav` traversal result (tunneling contract)."*
+**New §1.1.X slot (search-result + graph-nav consumer-gate invariant):** A new §1.1.X invariant (slot §1.1.16, TBD pinned at build time per OWNERSHIP_CONTRACT.md §2) covers the search-result contract and graph-nav tunneling contract. Every MCP read response carries a tuple; the tuple's `scope_binding.kinds_allow / kinds_deny` and `scope_binding.language_allow / language_deny` sub-axes (§3.1.3) filter nodes pre-return on the server side. An agent set to `kinds_allow=[Function]` NEVER receives `kind=Paragraph` nodes in any read response — not in search results, not in graph-nav results. Filtering is server-side by construction. The falsification clause: *"Falsifiable: a rebuild MCP read response that returns nodes of a kind outside the spawn's `scope_binding.kinds_allow` filter, OR returns nodes of a language outside `scope_binding.language_allow`, OR includes intermediate nodes of a filtered kind in a `graph_nav` traversal result (tunneling contract)."*
 
-### §9.3 Why this belongs in §1.1.7 (not a new §1.1.X slot)
+### §9.3 Why the split: §1.1.7 covers tools/list filter; new §1.1.X covers search-result + graph-nav consumer-gate
 
-Design notes Part II.3 explicitly says: "§1.1.7 — add explicit kind-filter rule to the token-efficiency invariant." The kind-filter IS a token-efficiency mechanism — agents receive only the kinds they can act on, reducing irrelevant context without per-query consumer-side filtering boilerplate. This is the same "gate-kept by construction" philosophy already in §1.1.7. Adding it as a sub-clause to the existing invariant is correct; creating a new §1.1.X slot for it would be redundant.
+Design notes Part II.3 says "§1.1.7 — add explicit kind-filter rule to the token-efficiency invariant." The tools/list contract IS a token-efficiency mechanism — agents see only kinds they can act on in the advertised schema. This part of the kind-filter genuinely extends §1.1.7.
+
+The search-result contract and graph-nav tunneling contract are DIFFERENT in character: they describe what nodes the agent CAN OBSERVE in read responses. This is a scope-binding-invariant concern, closer to §1.1.6's "consumer-defined gating" family. Placing these in a new §1.1.X slot gives the consumer-gate invariant a standalone falsification surface, preserves the separation of concerns between schema-level token-efficiency (§1.1.7) and server-side result filtering (§1.1.16), and avoids bundling three semantically distinct contracts under one §1.1.7 clause.
 
 ### §9.4 Build-time slot recheck (C4 rule)
 
 The builder MUST re-verify §1.1.7 exists at its current location in SPEC.md before authoring the amendment. Slot collision check: `grep -nE '^- \*\*§1\.1\.[0-9]+' SPEC.md` returns the full list of existing §1.1.X clauses. As of SKETCH authoring (2026-05-12), §1.1.7 is confirmed at SPEC.md line 23 — "Token efficiency by construction." §1.1.8 through §1.1.13 also confirmed. The builder re-runs this check at build time to guard against any concurrent SPEC change.
+
+For the new §1.1.X slot (§1.1.16, TBD): the builder verifies the slot number is still available at build time using the same `grep -nE` command above, then pins the slot in OWNERSHIP_CONTRACT.md §2 before authoring. If §1.1.16 has been claimed by a concurrent build, the builder uses the next available slot and updates the contract.
+
+### §9.5 New §1.1.X slot content — search-result + graph-nav consumer-gate invariant
+
+The new §1.1.X slot (slot §1.1.16, TBD pinned at build time) captures the server-side enforcement of the agent's declared kind and language scope for ALL read operations except tools/list schema:
+
+- **Search-result contract:** Every `hylla.search`, `hylla.node`, `hylla.refs` response applies `scope_binding.kinds_allow / kinds_deny` and `scope_binding.language_allow / language_deny` server-side before returning results. The consumer never receives nodes outside their declared scope.
+- **Graph-nav tunneling contract:** `hylla.graph_nav` traversal applies the same filters. When traversal encounters a node whose kind is filtered by `kinds_deny` or outside `kinds_allow`, that node is INVISIBLE to the traversal. Edges that pass THROUGH a filtered-kind node are tunneled: traversal continues past the filtered intermediate to its next eligible neighbor. The consumer sees no gap in the traversal; filtered nodes are as if they do not exist. For multi-hop chains (A → B_filtered → C_filtered → D_eligible), tunneling continues through the ENTIRE filtered chain until an eligible neighbor is reached.
+- **Falsifiable:** a rebuild MCP read response that returns nodes of a kind outside the spawn's `scope_binding.kinds_allow` filter, OR returns nodes of a language outside `scope_binding.language_allow`, OR includes intermediate nodes of a filtered kind in a `graph_nav` traversal result (tunneling contract).
+
+This invariant is distinct from §1.1.7 in that it does not reduce token count in the schema — it enforces the consumer's scope gate in real data responses.
 
 ---
 
@@ -312,20 +344,20 @@ Mechanical verification of the SPEC.md diff. Each sentinel is a runnable grep co
 
 ### Behavioral rule checks
 
-- **§13.14** Empty-allow/deny default documented: `grep -E 'Empty allow.{0,20}empty deny.{0,30}unrestricted' SPEC.md` returns ≥1 match in §3.1.3. Builder commits the §3.1.3 prose to include the literal phrase so this sentinel is checkable.
-- **§13.15** Hierarchical kind resolution for filters: `grep -E 'kinds_allow.{0,30}is-a' SPEC.md` returns ≥1 match (the hierarchical resolution rule for kinds_allow). Builder commits this literal phrasing.
-- **§13.16** graph-nav tunneling contract: `grep -E 'tunnel' SPEC.md` returns ≥1 match in §3.1.3 or §6 context describing the tunneling behavior for filtered kinds during graph traversal.
+- **§13.14** Empty-allow/deny default documented: Two-grep semantic-coverage check: (1) `grep -E '(empty (allow|deny)|unset (allow|deny))' SPEC.md` returns ≥2 matches in §3.1.3; (2) `grep -E '(unrestricted|no .* filter|no kind .* filter)' SPEC.md` returns ≥1 match in §3.1.3. Builder commits §3.1.3 prose using both the empty/unset phrasing and the unrestricted-outcome phrasing.
+- **§13.15** Hierarchical kind resolution for filters: `grep -E '(kinds_allow|kinds_deny).{0,50}is-a|hierarchical' SPEC.md` returns ≥2 matches (covering both §4.2 behavioral prose and §11.1 doctrine prose about hierarchical resolution for allow AND deny). Builder commits both phrasings using "is-a" near `kinds_allow` in the §4.2 Rule 3 context and "hierarchical" in the §11.1 doctrine context.
+- **§13.16** graph-nav tunneling contract (multi-hop coverage): `grep -E 'multi.{0,3}hop.{0,80}tunnel|tunnel.{0,80}chain|sequence of filtered|continues past.{0,50}filtered' SPEC.md` returns ≥1 match. Builder commits §3.1.3 / §1.1.16 prose that explicitly describes multi-hop tunneling behavior — the prose must address what happens when a chain of filtered intermediates is encountered (tunneling continues through the entire filtered chain until an eligible neighbor is reached).
 - **§13.17** Server-side filtering invariant: `grep -E 'server-side' SPEC.md` returns ≥1 match in §3.1.3 proximity. Builder commits §3.1.3 prose to include "server-side" as a literal token describing where kind and language filters apply.
 
 ### §1.1.7 amendment checks
 
 - **§13.18** `grep -E '^- \*\*§1\.1\.7' SPEC.md` matches (the §1.1.7 invariant heading still exists).
 - **§13.19** Kind-filter addition in §1.1.7: `grep -E 'kinds_allow' SPEC.md` returns ≥2 matches (one in §3.1.3, one in §1.1.7's falsification sub-clause).
-- **§13.20** `grep -E 'tunneling contract' SPEC.md` or equivalent phrase returns ≥1 match in the §1.1.7 falsification sub-clause. Builder commits the exact literal phrase "tunneling contract" so this sentinel is checkable.
+- **§13.20** Tunneling contract inside falsification clause body: two checks: (1) `grep -E 'tunneling contract' SPEC.md` returns ≥1 match; (2) the match must appear inside a falsification clause body — verify via: `grep -nE 'tunneling contract' SPEC.md` then confirm the line number falls within the §1.1.16 new-slot invariant body (not as a stray reference). Builder commits the exact literal phrase "tunneling contract" inside the §1.1.16 falsification clause, not just anywhere in SPEC.
 
 ### Cross-ref discipline check (C2)
 
-- **§13.21** No workflow drop-IDs in 5.2's SPEC additions: `git diff HEAD SPEC.md | grep -E '^\+.*DROP_5|^\+.*drop-5'` returns zero matches. (This checks the DIFF not the full file — existing SPEC text may already mention other drop contexts from migration docs; the new SPEC additions introduced by 5.2 must not add new drop-ID references.)
+- **§13.21** No workflow drop-IDs in 5.2's SPEC additions: `git diff HEAD SPEC.md | grep -E '^\+.*(DROP[_-]?5|drop[_-]?5|\b5\.[1-9]\b|sub-drop|workflow/drops/)'` returns zero matches. (Broader pattern than draft-1: catches bare numeric drop-IDs like `(per 5.2)`, lowercase forms, workflow-path references, and sub-drop prose that would leak internal structure into SPEC. This checks the DIFF not the full file — existing SPEC text from prior drops is exempt.)
 
 ### Preservation checks
 
@@ -337,6 +369,8 @@ Mechanical verification of the SPEC.md diff. Each sentinel is a runnable grep co
 
 - **§13.25** summary_policy sub-axes cross-reference §1.2.4: `grep -E 'summary_policy\.token_floor' SPEC.md` returns ≥2 matches (one existing in §1.2.4.1, one new in §3.1.3 table). The §3.1.3 entry references §1.2.4 as the rule source — builder commits the cross-reference explicitly.
 
+- **§13.26** Positive-confirmation that 5.2 SPEC additions contain proper §-anchors (not drop-ID-only or free-floating claims): `git diff HEAD SPEC.md | grep -E '^\+.*§[0-9]+\.[0-9]+'` returns ≥3 matches (the 5.2 additions cross-reference at least 3 existing SPEC §-anchors such as §6.2, §1.2.4, §1.1.7 to demonstrate proper internal coherence). This confirms the diff is non-trivial and uses SPEC-internal cross-references.
+
 ---
 
 ## §14. Locked decisions — Draft 1 (2026-05-12)
@@ -345,25 +379,25 @@ Mechanical verification of the SPEC.md diff. Each sentinel is a runnable grep co
 
 **LOCKED:** One SPEC.md diff in one builder pass. SPEC-amendment drops are markdown-only; the single-file constraint makes multi-droplet splits add friction without value. Same rationale as 5.1 §14.1.
 
-### §14.2 §1.1.7 amendment (not new §1.1.X slot)
+### §14.2 §1.1.7 amendment + new §1.1.X slot (option-c split)
 
-**LOCKED (recommended; dev sign-off needed):** The kind-filter rule is an extension of the existing §1.1.7 "token efficiency" invariant, not a new invariant. Design notes Part II.3 explicitly says "add explicit kind-filter rule to the token-efficiency invariant." The `kinds_allow / kinds_deny` filter IS token-efficiency by construction — agents see only what they can act on. The builder adds a falsification sub-clause to §1.1.7 rather than creating a new §1.1.X slot. See §9.3 for full rationale. OPEN QUESTION if dev wants a new slot instead — see §16.1.
+**LOCKED (dev-confirmed 2026-05-12, option-c split):** The kind-filter rule splits across §1.1.7 amendment (tools/list filter only) AND a new §1.1.X slot (search-result + graph-nav consumer-gate invariant, slot §1.1.16 TBD pinned at build time per OWNERSHIP_CONTRACT.md §2). The tools/list filter is genuinely token-efficiency by construction (dynamic-schema strips disallowed kinds from advertised tool schemas). The search-result + graph-nav consumer-gate invariant is a distinct semantic — it describes server-side enforcement of agent scope across all read operations, closer to §1.1.6's consumer-gate-enforcement family. See §9.3 for the split rationale; see §9.5 for the new §1.1.X slot content.
 
 ### §14.3 Empty allow-list = unrestricted ("open world" default)
 
 **LOCKED:** An absent or empty `kinds_allow` imposes no kind filter. An absent `language_allow` imposes no language filter. This is the "primitives-not-policy" default: Hylla does not restrict by default; consumers opt in to restrictions via non-empty allow-lists. The alternative (empty allow-list = deny-all) would break every existing consumer that hasn't set these new sub-axes. The open-world default is the only backward-compatible choice.
 
-### §14.4 deny-wins-over-allow when both populated
+### §14.4 kinds_allow ∩ kinds_deny overlap → CONFIG-ERROR (fail-loud)
 
-**LOCKED (recommended; dev sign-off needed):** Per design notes Part II.2 "Allow + deny both populated: allow restricts the set; deny excludes from that set." This means: (1) `kinds_allow` filters down to a set, (2) `kinds_deny` further excludes from that filtered set. A kind that appears in BOTH `kinds_allow` AND `kinds_deny` is EXCLUDED (deny wins within the restricted set). This is standard firewall semantics: allow says "these are eligible"; deny says "even from the eligible set, these specific ones are excluded." OPEN QUESTION: should overlap between allow and deny be a config ERROR rather than a silent deny-wins? See §16.2.
+**LOCKED (dev-confirmed 2026-05-12, fail-loud):** Overlapping `kinds_allow ∩ kinds_deny` is a tuple-validate CONFIG-ERROR. Hylla surfaces a structured error at tuple-load / validate / dispatch time with message `config-error: overlapping kind in kinds_allow + kinds_deny: <kind>`. No silent precedence. Matches §5.2 join-validation philosophy + standing fail-loud principle. The non-overlap case (deny names a kind NOT literally in allow but in the hierarchically-resolved allow set — e.g. `kinds_allow=[Function], kinds_deny=[Constructor]`) IS legal: `kinds_deny` restricts the hierarchically-resolved set. A kind in BOTH lists as a literal value fails-loud.
 
 ### §14.5 Hierarchical resolution applies to deny as well as allow
 
-**LOCKED:** `kinds_deny=[ResourceRelease]` denies ALL is-a-ResourceRelease sub-kinds. This mirrors the hierarchical allow semantics. A consumer that wants to allow all Functions but deny Constructors can set `kinds_allow=[Function], kinds_deny=[Constructor]` and get all Functions except Constructors (and their sub-kinds).
+**LOCKED (dev-confirmed 2026-05-12, principle-of-least-surprise + matches fail-loud principle):** `kinds_deny=[Abstraction]` denies ALL is-a-Abstraction sub-kinds (e.g. `Trait`). Mirrors hierarchical allow semantics. Asymmetric semantics (allow propagates hierarchically, deny doesn't) would surprise consumers writing `kinds_deny=[Function]` expecting `Method` also excluded. Symmetric semantics are the only consumer-mental-model-safe choice. Design notes Part II.2 is silent on deny-side hierarchical resolution; this is the SKETCH's symmetric-semantics extension, recommended on principle-of-least-surprise grounds and confirmed by dev 2026-05-12.
 
-### §14.6 graph-nav tunneling (filtered kinds are invisible, not error)
+### §14.6 graph-nav tunneling (filtered kinds are invisible, not error; prose-only)
 
-**LOCKED:** When `graph_nav` traversal encounters a filtered node, it does NOT raise an error and does NOT stop traversal. The filtered node is invisible — edges through it are tunneled to the next eligible neighbor. This preserves the consumer's traversal flow while enforcing the kind gate. The alternative (error on filtered intermediate) would make graph-nav unusable for consumers with strict kind scopes (every traversal that hits a filtered intermediate would fail). Tunneling is the correct behavior.
+**LOCKED (dev-confirmed 2026-05-12):** When `graph_nav` traversal encounters a filtered node, it does NOT raise an error and does NOT stop traversal. The filtered node is invisible — edges through it are tunneled to the next eligible neighbor. This preserves the consumer's traversal flow while enforcing the kind gate. Behavior described in prose only (no named concept in SPEC for 5.2; elevate to a named concept if a later sub-drop needs to cross-reference it). The tunneling behavior is described in §9.5 (multi-hop chain semantics explicitly defined there).
 
 ### §14.7 summary_policy sub-axes are keypaths, not rule re-definitions
 
@@ -395,14 +429,26 @@ Mechanical verification of the SPEC.md diff. Each sentinel is a runnable grep co
 
 ### §14.14 tools/list forward-contract for kind-filter
 
-**LOCKED:** The tools/list behavior described in §4.2 Rule 6 (dynamic schema excludes kinds outside `kinds_allow`) is declared as a FORWARD CONTRACT in §3.1.3. The implementation lands at DROP_21 (per-spawn dynamic-schema MCP service-layer). SPEC commits the contract; the build drop commits the code. This is the same "declared-in-SPEC, implemented-in-drop" pattern as the kind-registry (§6.2) and the shadow-graph implementation (future 5.6 + DROP_10).
+**LOCKED:** The tools/list behavior described in §4.2 Rule 6 (dynamic schema excludes kinds outside `kinds_allow`) is declared as a FORWARD CONTRACT in §3.1.3. The implementation lands at a future per-spawn dynamic-schema MCP service-layer drop. SPEC commits the contract; the build drop commits the code. This is the same "declared-in-SPEC, implemented-in-drop" pattern as the kind-registry (§6.2) and the shadow-graph implementation (future 5.6 + DROP_10).
+
+### §14.15 trust.algo_provenance entry format defers to 5.6
+
+**LOCKED (dev-confirmed 2026-05-12):** `trust.algo_provenance_allowlist` and `trust.algo_provenance_denylist` entry FORMAT defers to 5.6 (algo registry sub-drop). 5.2 registers the sub-axis names + types only; entry-string format opaque until 5.6. The §3.1.3 table row notes "format defined in 5.6 per OWNERSHIP_CONTRACT.md §1" — builder does NOT commit a format spec (no `<name>@<semver-constraint>` syntax in SPEC text). See §6.1 table and §6.2 behavioral rules for the registered form.
+
+### §14.16 scope_binding artifact selector adopts list+map form
+
+**LOCKED (dev-confirmed 2026-05-12):** `scope_binding` artifact selector adopts Part XIII list-form `artifact_allow` (replacing single-string `artifact_ref` shape from §5.1). Per-artifact version pinning via `version_pin` map; optional `version_range` map for version-diff queries. Version-string opaque; back-ingest is forward-compatible without schema change. The §5.1 base fields `artifact_ref` (str, required) is superseded — single-artifact consumers use `artifact_allow=[<single-ref>]`. See §8 carry-forward table and §8.1 for full shape specification.
+
+### §14.17 §3.1.3 expansion sweeps residual "5-axis" references
+
+**LOCKED:** The §3.1.3 expansion must scrub residual `5-axis` references in SPEC.md outside historical/migration prose. After the diff, `grep -E '5-axis' SPEC.md` should return matches only in migration/historical prose contexts; the operative §3.1.3 description must use `N-axis` or `per-spawn config tuple`. Sentinel: `git diff HEAD SPEC.md | grep -E '^\+.*5-axis'` returns zero matches (new text added by 5.2 must not introduce new `5-axis` phrasing). Any existing `5-axis` references not in §3.1.3 itself that need updating (e.g. SPEC §5.1 or other sections referencing "5-axis") are part of the §3.1.3 coherence update the builder performs.
 
 ---
 
 ## §15. Deferred items
 
 - **§15.1 `review_cadence` object shape** — registered in the §3.1.3 table as type `object` with shape TBD. Deferred to 5.3 (concept extraction + re-review cadence). Rationale: the shape depends on the cadence semantics (interval, sample_rate, drift-detection threshold, etc.) which are 5.3's design responsibility.
-- **§15.2 Algorithm-registry deep detail** — `algo_provenance_allowlist / denylist` sub-axes registered with format `<name>@<semver-constraint>`. The DEEP semantics (exact semver comparison algorithm, `@*` wildcard syntax, what happens when the referenced algorithm doesn't exist in the registry) are deferred to 5.6. Rationale: 5.6 owns the algorithm registry; the constraint syntax is most naturally specified there.
+- **§15.2 Algorithm-registry deep detail** — `algo_provenance_allowlist / denylist` sub-axes registered as named sub-axes with entry format TBD pending 5.6 (per §14.15). The DEEP semantics (exact entry-string format, semver comparison algorithm, `@*` wildcard syntax, what happens when the referenced algorithm doesn't exist in the registry) are deferred to 5.6. Rationale: 5.6 owns the algorithm registry; the constraint syntax is most naturally specified there.
 - **§15.3 Config storage for sub-axis values** — how `[tuples.<id>]` TOML sections store these sub-axis values in L2-L6 config layers is deferred to 5.5 (config cascade). Rationale: the config cascade is 5.5's scope; 5.2 declares what CAN BE configured, not where it's stored.
 - **§15.4 Shadow implementation detail** — shadow.access_mode / shadow.id are named; the full implementation model (DGraph predicate-prefix, merge atomicity, isolation semantics) is deferred to 5.6 + DROP_10. Rationale: DROP_10 is the shadow validation drop; SPEC validation text accompanies the implementation validation.
 - **§15.5 Mode 3 (`hylla-applied` / `hylla-applied-with-tests`)** — named as future values in the `file_write_mode` enum. Implementation deferred post-dogfood per Part VIII rationale (6-12 months of editor-adapter work; measurement required first). The name is locked now to preserve API compatibility.
@@ -410,23 +456,25 @@ Mechanical verification of the SPEC.md diff. Each sentinel is a runnable grep co
 
 ---
 
-## §16. Open questions for dev discussion at sketch-QA (Phase 0.3)
+## §16. Open questions — all resolved at sketch-QA round 1
 
 ### §16.1 Should the kind-filter rule be §1.1.7 amendment or a new §1.1.X slot?
 
-Design notes Part II.3 says "add explicit kind-filter rule to the token-efficiency invariant" — pointing to §1.1.7 amendment. But some readers may prefer the kind-filter to be a standalone invariant (cleaner falsifiability; separate from token-efficiency which is more of a design goal than a hard rule). **My recommendation: amend §1.1.7** (design notes authority; kind-filter IS a token-efficiency mechanism). Dev call if a separate slot is preferred.
+**RESOLVED 2026-05-12: option-c split per §14.2.** The kind-filter rule splits across §1.1.7 amendment (tools/list filter only, genuinely token-efficiency) and a new §1.1.X slot (search-result + graph-nav consumer-gate, closer to §1.1.6 enforcement family). See §14.2 + §9.3 + §9.5 for the split rationale and new slot content.
+
+**Slot-contingency note (C10 absorption):** The new consumer-gate slot is reserved as §1.1.16 in OWNERSHIP_CONTRACT.md §2. If the planner's Phase 1 needs to use "new slot" path: verify §1.1.16 is still available at build time using `grep -nE '^- \*\*§1\.1\.[0-9]+' SPEC.md`. If §1.1.16 has been claimed by a concurrent build, the builder coordinates with the orchestrator to pick the next-available slot and update OWNERSHIP_CONTRACT.md §2 before authoring. C4 build-time slot recheck applies to BOTH the §1.1.7 amendment path AND the §1.1.16 new-slot path.
 
 ### §16.2 Should overlap between kinds_allow and kinds_deny be a config error or a silent deny-wins?
 
-The current §14.4 lock says "deny wins within the restricted set." An alternative position: if a kind appears in BOTH `kinds_allow` AND `kinds_deny`, it is a misconfiguration — Hylla fails-loud at join-validation with a structured error. This would match §5.2's join-validation-fail-loud philosophy and make consumer configs self-correcting. Tradeoff: more friction for consumers building exploratory configs; cleaner invariant. Dev call on which semantics to commit.
+**RESOLVED 2026-05-12: fail-loud per §14.4.** Overlap is a CONFIG-ERROR. Hylla surfaces a structured error at tuple-validate time. No silent deny-wins. See §14.4 + §4.2 Rule 2 for the fail-loud semantic.
 
 ### §16.3 Does graph-nav tunneling need a named concept in SPEC or is the behavioral description sufficient?
 
-§14.6 locks tunneling behavior. The SPEC could either: (a) describe it in behavioral prose only ("filtered nodes are invisible from traversal — traversal continues past filtered intermediates"), or (b) give it a named concept with a dedicated sub-section. Option (b) makes the concept easier to cross-reference from other SPEC sections and QA attacks. Option (a) is simpler. Recommendation: option (a) prose-only for 5.2; elevate to a named concept if a later sub-drop needs to cross-reference it specifically.
+**RESOLVED 2026-05-12: prose-only per §14.6.** Tunneling behavior is described in behavioral prose in §3.1.3 / §1.1.16; no named concept for 5.2.
 
 ### §16.4 Should `trust.algo_provenance_allowlist` format explicitly commit to semver constraints in 5.2?
 
-The §14.2 lock uses `<name>@<semver-constraint>` format (e.g. `embedding-cosine@v0.4.0+`). But 5.6 owns the algorithm-registry detail, including the exact semver comparison algorithm. Does committing the `@<semver-constraint>` FORMAT in 5.2's §3.1.3 table over-specify what should be 5.6's decision? Alternative: 5.2 says `trust.algo_provenance_allowlist` is a list of "algo refs" with format TBD pending 5.6. This leaves the exact format open for 5.6. Recommendation: leave format TBD in the table (no `@` semver constraint syntax in 5.2's SPEC text); let 5.6 commit the format. This is the cleanest sub-drop boundary.
+**RESOLVED 2026-05-12: format TBD deferred to 5.6 per §14.15.** 5.2 registers sub-axis names + types only; entry-string format opaque until 5.6. See §14.15 + §6.1 table.
 
 ---
 
