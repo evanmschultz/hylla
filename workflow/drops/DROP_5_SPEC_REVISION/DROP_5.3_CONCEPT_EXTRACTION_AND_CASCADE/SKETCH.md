@@ -776,14 +776,15 @@ The new cadence shape lands as a new top-level §4.X section (not §4.3.5 sub-cl
 
 Builder determines the exact §4.X slot at build time: `grep -nE '^### §4\.[0-9]+' SPEC.md` and claim the next available slot. As of SKETCH authoring (2026-05-12), §4 ends at §4.13 per current SPEC; 5.2 build adds no new §4.N sections; §4.14 is expected to be available. If §4.14 is taken (unlikely given OWNERSHIP_CONTRACT §2 slot table has no §4.X reservations), the builder stops and returns to the orchestrator. No dev call needed unless slot collision is found.
 
-### §16.6 Q6 — Multilingual single-doc handling — OPEN dev call (carry forward)
+### §16.6 Q6 — Multilingual single-doc handling — RESOLVED 2026-05-12: per-language sub-nodes
 
-When a single document contains sections in multiple human languages (e.g. a README with English + Spanish + Chinese sections), two options remain open:
+When a single document contains sections in multiple human languages (e.g. a README with English + Spanish + Chinese sections), structural ingestion emits separate tier-1 nodes per language section. Each node has a SINGLE `language` value (`en` / `es` / `zh`). Cross-language coherence via 5.6 canonical-ID at the concept-edge layer.
 
-- **(a) Per-language sub-nodes**: structural ingestion emits separate tier-1 nodes per language section. `language` field is single-value per node. Cleaner querying; concept-edges cross language via canonical-ID.
-- **(b) `language` as list field**: single node tagged with multiple language values.
+**Rationale**: query simplicity in DQL (equality filter vs array-membership); aligns with existing structural-tier split pattern; per-language concept-extraction natural fit; cleaner concept-edge source-language semantics; simpler search ranking; mixed-content edge case degrades gracefully.
 
-Recommendation: option (a) per-language sub-nodes. Dev confirm needed. This is a DROP_5b + doc-adapter concern; it does NOT block 5.3's SPEC text (the §6.7 dep model and §6.6 ingest-all pattern are language-agnostic). Carry forward.
+**MVP implementation phasing**: schema locked now (per-language sub-nodes). Detection sophistication phases — MVP uses directory-structure heuristic (`docs/en/`, `docs/es/`); post-MVP cheap-LLM language-detect per section for in-doc mixed-language case. Schema forward-compatible; detection grows without schema change.
+
+Lands in DROP_5b retroactive (language field at node-level absorption into 5.1 §6.5 + SPEC §4.2 node shape).
 
 ---
 
