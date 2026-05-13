@@ -391,9 +391,20 @@ Mechanical verification of the SPEC.md diff. Each sentinel is a runnable grep co
 
 **LOCKED (dev-confirmed 2026-05-12, fail-loud):** Overlapping `kinds_allow ∩ kinds_deny` is a tuple-validate CONFIG-ERROR. Hylla surfaces a structured error at tuple-load / validate / dispatch time with message `config-error: overlapping kind in kinds_allow + kinds_deny: <kind>`. No silent precedence. Matches §5.2 join-validation philosophy + standing fail-loud principle. The non-overlap case (deny names a kind NOT literally in allow but in the hierarchically-resolved allow set — e.g. `kinds_allow=[Function], kinds_deny=[Constructor]`) IS legal: `kinds_deny` restricts the hierarchically-resolved set. A kind in BOTH lists as a literal value fails-loud.
 
-### §14.5 Hierarchical resolution applies to deny as well as allow
+### §14.5 **LOCKED (dev-clarified 2026-05-12, REVERSAL): allow is HIERARCHICAL (per Rule 3); deny is LITERAL (does NOT propagate down is-a). User intent honored — kinds listed as distinct entities mean what they list.**
 
-**LOCKED (dev-confirmed 2026-05-12, principle-of-least-surprise + matches fail-loud principle):** `kinds_deny=[Abstraction]` denies ALL is-a-Abstraction sub-kinds (e.g. `Trait`). Mirrors hierarchical allow semantics. Asymmetric semantics (allow propagates hierarchically, deny doesn't) would surprise consumers writing `kinds_deny=[Function]` expecting `Method` also excluded. Symmetric semantics are the only consumer-mental-model-safe choice. Design notes Part II.2 is silent on deny-side hierarchical resolution; this is the SKETCH's symmetric-semantics extension, recommended on principle-of-least-surprise grounds and confirmed by dev 2026-05-12.
+**REVERSED from draft-1 lock (2026-05-12):** The original lock said deny propagates symmetrically down the is-a hierarchy. Dev clarified: deny is LITERAL, not hierarchical. Allow stays hierarchical. The asymmetric reading matches user mental model — kinds are listed as distinct entities; users mean what they list.
+
+**Asymmetric semantic:**
+- **Allow side (UNCHANGED):** `kinds_allow=[Function]` includes `Method`, all is-a-Function sub-kinds per §6.2 Rule 3.
+- **Deny side (FLIPPED):** `kinds_deny=[Function]` excludes ONLY the literal `Function` kind. Does NOT propagate to `Method` or other is-a-Function sub-kinds. To exclude a kind family, the consumer lists each member: `kinds_deny=[Function, Method, Constructor, …]`.
+
+**Three consequence examples (§6.2 MVP is-a relationships):**
+1. `kinds_allow=[Method], kinds_deny=[Function]` → LEGAL. Allow-set is `{Method}`; deny=`Function` is literal, does not reach `Method`. Returns Methods.
+2. `kinds_allow=[Function], kinds_deny=[Method]` → LEGAL. Allow-set includes `Method` via hierarchy; deny literal `Method` removes it. Returns Functions except Methods.
+3. `kinds_allow=[Function], kinds_deny=[Function]` → CONFIG-ERROR (literal overlap per Rule 2 — same kind string in both lists).
+
+**Rationale for reversal:** "Principle-of-least-surprise" cuts both ways. A consumer who writes `kinds_deny=[Function]` to exclude the abstract `Function` kind — but not sub-kinds — is also expressing a coherent intent (deny the parent concept, keep the concrete sub-kinds). The literal-deny semantic is the only interpretation that makes explicit listing the authoritative source of truth. Users who want to deny a kind family must be explicit — and that explicitness is load-bearing when is-a hierarchies grow via language-adapter drops.
 
 ### §14.6 graph-nav tunneling (filtered kinds are invisible, not error; prose-only)
 

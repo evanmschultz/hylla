@@ -109,3 +109,80 @@ None. §1.1.16 confirmed available at build time (C4 check). §1.1.14 and §1.1.
 ### Hylla Feedback
 
 N/A — task touched non-Go files only (SPEC.md, BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla MCP queries were relevant or attempted for this markdown-only build task. No fallback misses to record.
+
+---
+
+## Droplet 5.2.1 — Round 2 (R2 absorption, 2026-05-12)
+
+- **Builder:** `go-builder-agent` (R2 absorber role)
+- **Authority:** orch+dev pre-approved R2 absorption; no re-QA round.
+- **Files touched:** `SPEC.md` (worktree root), `SKETCH.md` (§14.5 LOCK reversal), `PLAN.md` (A11 + A14 + A5 updates), `BUILDER_WORKLOG.md` (this append)
+- **Mage targets run:** None (markdown-only)
+
+### Mitigation table — C1–C9 + §14.5 REVERSAL + NITs
+
+| Finding | Description | Action | Status |
+|---|---|---|---|
+| §14.5 REVERSAL | deny-hierarchical → deny-LITERAL (dev-clarified 2026-05-12) | SPEC Rule 3 rewritten; kinds_deny table row updated; SKETCH §14.5 LOCK header reversed; PLAN.md A11 rewritten | DONE |
+| C1 | A14 sentinel `\b5\.[1-9]\b` fires on §-anchor false-positives | PLAN.md A14 sentinel tightened to `[^§]\b5\.[1-9]\b` form (negative char class excludes §-prefixed anchors) | DONE |
+| C2 | New `DROP_1` refs in §3.1.3 additions (lines 212 + 231) | SPEC line 212: `DROP_1 §5 + §8 LOCKED` → `§5 + §8 LOCKED`; line 231: `DROP_1 §8.2 LOCKED` → `§8.2 LOCKED` | DONE |
+| C3 | Fail-loud rule missing for `language_allow ∩ language_deny` and `algo_provenance_allowlist ∩ algo_provenance_denylist` | SPEC Rule 2 extended with language overlap CONFIG-ERROR clause; trust behavioral rules extended with `algo_provenance` overlap fail-loud rule | DONE |
+| C4 | §1.1.16 uses shorthand `hylla.search`, `hylla.node`, `hylla.refs` | §1.1.16 search-result contract updated to enumerate: `hylla.search.keyword`, `hylla.search.vector`, `hylla.search` (hybrid), `hylla.node.full`, `hylla.refs.find` | DONE |
+| C5 | §1.1.16 scoped to "read operations" — write-op filtering silent | §1.1.16 extended with "Write-op symmetric filtering" sub-clause; out-of-scope write raises `out-of-scope-write` error; falsifiable clause extended | DONE |
+| C6 | §1.1.7 language-filter asymmetry unexplained | §1.1.7 extended with one-sentence explanatory note: language filtering NOT at tools/list schema level because tools accept kind values not language values | DONE |
+| C7 | Rule 1 covers kinds + language but not `artifact_allow` empty/unset | SPEC Rule 1 extended: `scope_binding.artifact_allow` unset = all-allowed; empty list = all-allowed; non-empty = restrict to listed refs | DONE |
+| C8 | Hierarchical overlap (`allow=[Method], deny=[Function]`) silently negates allow with no diagnostic | RESOLVED AS SIDE-EFFECT of §14.5 reversal: under deny-literal, `kinds_deny=[Function]` does NOT propagate to `Method`; allow-set `{Method}` is returned; no silent shadowing. No separate treatment needed. | RESOLVED |
+| C9 | Multi-hop tunneling edge cases (no eligible neighbor, cycle) not in SPEC | SPEC Rule 5 extended with chain-end (graceful termination) + cycle (config-error or runtime `filtered-cycle-detected`) sub-clauses; §1.1.16 extended with same | DONE |
+| NIT C10 | §3.1.3 H3 vs §3.1.4-14 bullet cosmetic inconsistency | Deferred to future SPEC style sweep — no change | DEFERRED |
+| NIT C11 | §1.1.13 → §1.1.16 numbering gap | Deferred to DROP_5b retroactive closeout — OWNERSHIP_CONTRACT §2 documents reservations | DEFERRED |
+| NIT §14.15 semver sentinel false-positive | §14.15 sentinel matched `version_pin` row's "semver tag" description | PLAN.md A5 §14.15 sentinel tightened to scope to trust sub-axis rows only (version-string forms in `version_pin` no longer fire) | DONE |
+
+### Post-R2 SPEC.md line delta (approximate)
+
+| Section | Change |
+|---|---|
+| §1.1.7 (line 23) | +2 sentences (language-filter asymmetry note, C6) |
+| §1.1.16 (line 30) | Expanded: tool enumeration (C4), write-op clause (C5), chain-end + cycle edge cases (C9) |
+| §3.1.3 table line 212 | -7 chars (`DROP_1 ` removed, C2) |
+| §3.1.3 kinds_deny row (line 228) | Rewritten: deny-literal note replaces deny-hierarchical note (§14.5 reversal) |
+| §3.1.3 table line 231 | -7 chars (`DROP_1 ` removed, C2) |
+| §3.1.3 Rule 1 (line 249) | +1 sentence (`artifact_allow` open-world, C7) |
+| §3.1.3 Rule 2 (line 250) | +2 sentences (language overlap CONFIG-ERROR, C3; hierarchical-conflict NOT error, §14.5) |
+| §3.1.3 Rule 3 (line 251) | Full rewrite: asymmetric allow-hierarchical / deny-literal; three consequence examples (§14.5 reversal) |
+| §3.1.3 Rule 5 (line 253) | +2 sub-clauses (chain-end + cycle, C9) |
+| §3.1.3 trust rules | +1 bullet (algo_provenance overlap fail-loud, C3) |
+
+### A1-A19 acceptance bullet self-verification (post-R2)
+
+| Bullet | Post-R2 Status | Notes |
+|---|---|---|
+| A1 | PASS | §3.1.3 N-axis heading + 6 groups unchanged |
+| A2 | PASS | kinds_allow/deny present; Rule 1-6 all present including R2 additions |
+| A3 | PASS | language_allow/deny present with open-world defaults |
+| A4 | PASS | capability_tier sub-axes unchanged |
+| A5 | PASS | trust sub-axes present; §14.15 LOCK sentinel tightened; algo_provenance overlap rule added |
+| A6 | PASS | shadow carry-forward unchanged |
+| A7 | PASS | artifact_allow + version_pin + version_range unchanged |
+| A8 | PASS | §1.1.7 amended with C6 note; tools/list kind-filter + "Additionally falsifiable" phrase intact |
+| A9 | PASS | §1.1.16 present; "tunneling contract" literal intact in falsification clause |
+| A10 | PASS | Rule 2 CONFIG-ERROR on kinds overlap intact |
+| A11 | PASS (REWRITTEN) | R2: asymmetric semantic — allow hierarchical, deny literal; three consequence examples; sentinel §13.15 still passes (Rule 3 "is-a" near kinds_allow + Rule 2 "hierarchically-resolved" = ≥2 matches) |
+| A12 | PASS | Multi-hop tunneling explicit in Rule 5 + §1.1.16; C9 edge cases added alongside |
+| A13 | PASS | Rule 1 two-grep: "empty allow/deny" + "unrestricted" both present; artifact_allow extension additive |
+| A14 | PASS (TIGHTENED) | C1: sentinel pattern tightened `[^§]\b5\.[1-9]\b`; C2: DROP_1 refs removed from lines 212 + 231; diff now has zero DROP_1 or bare drop-IDs |
+| A15a | PASS | No new "5-axis" in R2 additions |
+| A15b | PASS | §5.1 heading + §5.3 disambiguation unchanged from R1 |
+| A16 | PASS | Markdown-only; trivially green |
+| A17 | PASS | No `v2` in R2 additions |
+| A18 | PASS | §1.1.1-§1.1.13 preserved; §1.1.16 unchanged |
+| A19 | PASS | summary_policy.doc_files unchanged |
+
+### Deviations from spawn prompt
+
+1. **C8 resolved as side-effect of §14.5 reversal.** Spawn prompt listed C8 as a separate item but did not explicitly prescribe a fix beyond the reversal itself. Under deny-literal semantics, `kinds_allow=[Method], kinds_deny=[Function]` is LEGAL (deny doesn't propagate to Method), so there is no silent-shadowing bug to fix. No separate Rule 2 extension for C8 was needed.
+2. **§1.1.16 tool enumeration (C4) — `hylla.graph_nav` naming.** SPEC already uses `hylla.graph_nav` (underscore) in §1.1.16; consistent with §1.1.3. The C4 fix for read-op tools uses the three-part form for search/node/refs but retains `hylla.graph_nav` for graph-nav (consistent with existing §1.1.3 usage). The §3.2.7 schema-asymmetry issue (underscore vs dot) is tracked as a separate rebuild fix; this R2 absorption did not change it.
+3. **NIT C10 and C11 deferred.** Cosmetic inconsistencies (§3.1.3 H3 vs §3.1.4-14 bullet; §1.1.13 → §1.1.16 gap) carry zero semantic impact and are documented for future SPEC style sweep.
+
+### Hylla Feedback
+
+N/A — task touched non-Go files only (SPEC.md, SKETCH.md, PLAN.md, BUILDER_WORKLOG.md are markdown). Hylla is Go-only today. No Hylla MCP queries were relevant or attempted. No fallback misses to record.
