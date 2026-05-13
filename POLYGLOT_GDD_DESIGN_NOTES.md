@@ -1205,6 +1205,128 @@ After this design-notes-Part-XVI lands + DROP_5b SPEC-revision absorbs the Wails
 
 ---
 
+## Part XVII — Concurrent-by-construction invariant + execution model + multi-tenant dispatch (DROP_5.7)
+
+**Authored:** 2026-05-12 by orchestrator after dev-confirmed hybrid pattern (new 5.7 sub-drop + cross-ref discipline + DROP_5b retroactive absorption). Section is canonical SPEC-revision input for 5.7's SKETCH author.
+
+**Triggered by:** dev's HYLLA-NEXT GDD-DISCUSSIONS session quote:
+
+> ingestion when not parallelized can take 20 hours, parallelized even in the bad way it works now takes 15 minutes max. if we do it right, a large project, first ingestion should take 8 minutes, and with proper usage, with constant incremental, every version or pr, it should only take a minute or two. so.... go routines is ABSOLUTELY needed for usability and adoption, to the point that if it isn't there, hylla has NO chance of being used and adopted. ... we NEED the parallelization in pretty much EVERYTHING we do, including db calls and writes.... effing EVERYTHING!!!!! remember, this will also be used as a service from remote (a hylla org product) and our db there will be effing massive, so reads need to be fast, and we will be CONSTANTLY ingesting new projects, versions of existing projects, new papers, and updates to papers! we can't have a bottleneck! it needs to be as fast as possible while making sure we get structure and hierarchy RIGHT!
+
+**Plus parallelization research findings** (`workflow/drops/DROP_5_SPEC_REVISION/RESEARCH_PARALLELIZATION.md`): current Hylla structural ingestion is fully sequential; current enrichment has correct dep-ordering but serial execution ("a patch"); no doc-enrichment path in current tree; SPEC §6.3 only covers DTO-neutrality; design notes Part IV covers cascade ORDER only.
+
+### XVII.1 — Foundational §1.1.17 invariant (Concurrent-by-construction)
+
+Authored as a new §1.1.X hard invariant in SPEC.md. Slot reserved as **§1.1.17** per OWNERSHIP_CONTRACT.md §2 (build-time slot recheck per C4 rule still applies). The invariant text:
+
+> **§1.1.17 — Concurrent-by-construction.** Hylla is concurrent by construction. Structural ingestion (parsing, AST extraction, graph building), LLM enrichment (concept extraction, summarization, embedding), DB reads, DB writes, doc/paper enrichment, multi-tenant dispatch, and consumer-tuple-spawned operations all run concurrently subject to explicit dependency constraints. Sequential execution is permitted ONLY where the dep-graph REQUIRES it (e.g., a node's enrichment waits for its specific deps to be enriched first), and NEVER as the implementation default. Falsifiable: (a) first-ingest of a 100k-LOC mid-sized project exceeds 10 minutes on commodity 16-core hardware; (b) incremental ingest of a 100-file PR exceeds 3 minutes on the same hardware; (c) level-N enrichment cannot dispatch a ready node because level-N-minus-1 hasn't fully completed (level-by-level serial behavior is forbidden — the scheduler MUST be a ready-queue that dispatches as soon as a node's specific deps are satisfied, regardless of level); (d) any DB write path that serializes writes when batching is safe; (e) parallel ingest is not at least 50× faster than serial baseline on the same hardware (relative invariant for future-proofing against hardware changes); (f) a Hylla goroutine that holds a lock across an LLM call, a DB call, or a network call (locks must be SHORT and FINE-GRAINED).
+
+### XVII.2 — Execution Model section (§7 new in SPEC)
+
+A new top-level SPEC section. Sub-sections:
+
+#### XVII.2.1 — Ready-queue scheduler
+
+The cascade-walking enrichment dispatcher implements a **ready-queue**, not a level-by-level serial loop. When a node's all-deps are enriched (status `done` in the DB), the scheduler MUST dispatch that node to an available enrichment worker IMMEDIATELY. The cascade ORDER (5.3's §6.3 — bottom-up topological) is the DEPENDENCY GRAPH; the EXECUTION MODEL is concurrent ready-queue dispatch over that graph.
+
+Behavior:
+
+- A node `N` is dispatchable when ALL of `N`'s dep-set are in status `enriched`.
+- A worker pool of size `K` (configurable; default = `min(NumCPU * 2, 16)`; tuple-overridable via `capability_tier.concurrency_max`) pulls ready nodes from the queue.
+- When a worker completes a node, downstream nodes whose dep-set is newly-satisfied are added to the ready queue.
+- One branch of the dep-graph can be 15 levels deep through the cascade while another branch is still at level 8 — concurrency does not respect tree-symmetry, only dep-satisfaction.
+
+Falsifiable per §1.1.17 (c).
+
+#### XVII.2.2 — Goroutine pool sizing + back-pressure
+
+- **Pool size**: tunable per process; default `min(NumCPU * 2, 16)`; minimum 1; per-spawn override via `capability_tier.concurrency_max`.
+- **Per-tenant cap** (multi-tenant mode): per-tenant goroutine slot count from L_3 / L_4 config. One tenant cannot starve the pool.
+- **Per-algo cap**: some algorithms are CPU-bound (embeddings, tree-walks); others are LLM-call-bound (summarization, concept-extraction). Per-algo concurrency cap prevents LLM-call flood from saturating outbound rate limits. Default values + override via algo registry config (5.6 + 5.5).
+- **Back-pressure**: when ready queue size exceeds `pool_size * 4`, new node additions block until queue drains below threshold. Falsifiable: ready queue without back-pressure (unbounded memory growth on large cascade).
+
+#### XVII.2.3 — Decision-maker LLM pattern for non-code corpora
+
+Non-code corpora (markdown docs, research papers, doc-format extensions per 5.1's §6.6) lack the AST-derived structural unit-boundaries that code corpora have. Decision-maker LLMs (DM-LLMs) fill that gap:
+
+- **DM-LLM input**: raw doc text + corpus-level hints (document type, section-heading regex if any, target unit-size).
+- **DM-LLM output**: a decision sequence — `{unit_kind: <kind>, span: <byte-range>, enrichment_lane: <lane>}` per detected unit. Possible outputs: per-section enrichment (a paper §3 becomes a unit), per-paragraph enrichment (a doc paragraph becomes a unit), per-figure-caption enrichment (a paper figure caption becomes a unit), or "skip" (a unit is non-enrichment-worthy).
+- **Concurrency**: DM-LLMs run IN PARALLEL across documents (one DM-LLM per top-level doc; fanout per top-level section if the doc structure permits). DM-LLM output feeds the ready-queue scheduler with unit-tagged enrichment tasks.
+- **Cost model**: DM-LLM dispatch counts against the per-tenant LLM-call quota. DM-LLM is a cheap-model role (e.g. haiku-class); enrichment is the expensive-model role (sonnet/opus-class).
+- **Falsifiable**: a non-code corpus that ingests without invoking a DM-LLM (i.e. falls back to whole-document-as-one-unit or regex-only chunking).
+- **For code corpora**: AST IS the decision; no DM-LLM needed. The DM-LLM machinery is dormant for code paths.
+
+#### XVII.2.4 — Multi-tenant dispatch model
+
+Remote-service tier (Hylla org product) requires multi-tenant concurrency. Single-machine CLI tier is effectively a single-tenant case of the same model.
+
+- **Tenant identity**: per-spawn tuple's `scope_binding.tenant_id` (str; default unset in CLI mode; required in remote service mode).
+- **Tenant isolation**:
+  - Each tenant has its own goroutine quota (L_3 / L_4 config; default 4 workers per tenant).
+  - Tenant-A's ingestion does not starve Tenant-B's queries (separate ready queues per tenant; shared worker pool with per-tenant quota).
+  - Tenant config isolation: L_3 / L_4 config layers are per-tenant (5.5 territory; 5.7 references).
+  - Algo registry CAN be shared (5.6 territory) but per-tenant `algo_provenance_allowlist` controls visible algos.
+- **Concurrent ingestion across tenants**: tenant-A ingesting hylla@v1 + tenant-B ingesting tillsyn@v2 + tenant-C ingesting paper-corpus@2026 all proceed concurrently. The dispatcher fairness algorithm: weighted-round-robin per `dispatch_priority`.
+- **Concurrent reads across tenants**: per-tenant query goroutines pull from a shared DB connection pool (sized N * tenants by default; tenant quota caps per-tenant connection use). DGraph adapter (DROP_11) MUST support concurrent read AND write per §1.1.17 (d).
+- **Falsifiable**: any cross-tenant data leak (Tenant-A's tuple reads Tenant-B's nodes without explicit shared-corpus declaration).
+
+#### XVII.2.5 — DB concurrency contract
+
+Authored as a falsification clause in §1.1.17, restated here for execution-model coherence:
+
+- StoragePort implementations MUST support concurrent reads AND concurrent writes. Implementation may use batching for write optimization but MUST NOT block reads during write batches.
+- Write batching strategy is implementation choice (e.g. per-cascade-level batched mutation, or per-second time-windowed batches) — falsifiable case is write batching that BLOCKS reads.
+- DGraph adapter (DROP_11) is the canonical StoragePort impl; its connection pool is sized configurable per environment (CLI: small pool, ~10; remote service: large pool per tenant).
+- Read replicas: future capability, not MVP. DGraph cluster setup with leader/follower is post-MVP.
+- Falsifiable per §1.1.17 (d).
+
+### XVII.3 — Tuple sub-axis additions (§3.1.3 expansion via open-registry semantics from 5.2's §3.3)
+
+Three new sub-axes added to the §3.1.3 tuple registry (5.2 graduated the registry to open; 5.7 ADDS rows per §3.3's open-additionality):
+
+| Sub-axis | Type | Default | Notes |
+|---|---|---|---|
+| `capability_tier.concurrency_max` | int (1-256) | `min(NumCPU * 2, 16)` | Per-spawn worker pool size cap. Overrides default for this spawn only; never raised above process-wide ceiling. |
+| `capability_tier.dispatch_priority` | int (1-100) | 50 | Weighted-round-robin scheduling weight in multi-tenant mode. Higher = more frequent dispatch turns. CLI mode (single-tenant): irrelevant. |
+| `scope_binding.tenant_id` | str | unset (single-tenant) | Multi-tenant isolation key. Required when Hylla is running in remote service mode; unset means single-tenant CLI mode. |
+
+Empty / unset defaults preserve backward-compat per 5.2's open-world default doctrine.
+
+### XVII.4 — Multi-form version pinning compatibility note (from 5.2's §8.1 absorption)
+
+5.2 landed `scope_binding.artifact_allow` (list) + `version_pin` (map artifact_ref → opaque version-string) + `version_range` (optional map). XVII.2.4's multi-tenant model interacts with these: a single tenant's query can span multiple artifacts (`artifact_allow=[hylla@HEAD, tillsyn@v2.1, paper-corpus@2026-01]`); the concurrent-ingestion model means each artifact's version-pin is resolved independently and concurrently against the storage backend. Cross-artifact concept-edge resolution (5.6's concept canonical-ID) traverses concurrently across listed artifacts.
+
+### XVII.5 — Back-ingest hook (forward-pointer; NOT MVP)
+
+When a tuple's `version_pin` references a version NOT currently in the graph, Hylla CAN trigger back-ingest of that version on demand. The decision was: NOT BUILT in MVP, but the tuple shape supports it (version-string opaque means no schema change when back-ingest ships). Mentioned here so the execution model section commits to back-ingest as a future concurrency path (back-ingest is yet another ready-queue producer; the scheduler model from XVII.2.1 covers it without rework).
+
+### XVII.6 — Cross-ref discipline mandate
+
+Per `OWNERSHIP_CONTRACT.md §6`: every subsequent SPEC.md text (in 5.4 / 5.5 / 5.6 / DROP_5b retroactive / all post-DROP_5 drops) that describes any of the operation paths enumerated in OWNERSHIP_CONTRACT.md §6 MUST include a `§-anchor` cross-reference to `§1.1.17` (Concurrent-by-construction invariant) OR `§7` (Execution Model). Plan-QA falsification on sub-drops 5.4+ MUST attack the "missing cross-ref" case as a SUBSTANTIVE finding.
+
+### XVII.7 — Why hybrid and not pure-pepper / pure-silo
+
+(Recorded so future readers know what was rejected and why; not actionable design.)
+
+- **Pure-pepper** (concurrency in every sub-drop without canonical invariant) — rejected because no canonical source means drift-prone definitions, no single falsifiability clause, awkward distribution of cross-cutting concepts (decision-maker LLM, multi-tenant, DB concurrency don't naturally distribute).
+- **Pure-silo** (5.7 owns everything, no cross-refs in other sub-drops) — rejected because retrofit pain (every later SPEC section touching operation paths needs anchor added retroactively) and builder confusion (DROP_8 reading AlgoRegistry SPEC §3.X without concurrency anchor defaults to serial dispatch).
+- **Hybrid** (5.7 canonical source + cross-ref discipline mandate + DROP_5b retroactive absorption into 5.1/5.2/5.3) — single source of truth + universal anchor + zero retrofit in build drops + falsification gate on every later sub-drop verifies cross-refs present.
+
+### XVII.8 — 5.7 SKETCH author scope check
+
+The 5.7 SKETCH author's prompt MUST verify the SPEC text they produce covers:
+
+- §1.1.17 invariant text with all 6 falsifiability sub-clauses (a-f from XVII.1).
+- §7 Execution Model section with 5 sub-sections (XVII.2.1-XVII.2.5).
+- §3.1.3 tuple sub-axis additions (XVII.3 — 3 sub-axes).
+- Multi-form version pinning compatibility note (XVII.4).
+- Back-ingest forward-pointer (XVII.5).
+- Cross-ref discipline mandate confirmation (XVII.6).
+
+If the SKETCH skips any of these, the SKETCH-QA twin pair attacks the gap as a SUBSTANTIVE finding.
+
+---
+
 ## Closing — what's NOT in this doc
 
 - **SPEC.md actual diff**: produced by the DROP_5 SKETCH + plan + build cycle. This doc is the input.
