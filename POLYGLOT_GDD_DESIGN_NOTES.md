@@ -1327,6 +1327,92 @@ If the SKETCH skips any of these, the SKETCH-QA twin pair attacks the gap as a S
 
 ---
 
+## Part XVIII — Classification + visibility + multilingual nodes + corpus mode (DROP_5.3 reshape)
+
+**Authored:** 2026-05-12 by orchestrator after dev's 5.3-C8 reshape direction (rejecting hardcoded doc-scope list; adopting ingest-mode-arg + classifier-pipeline + visibility-node-field + visibility-tuple-sub-axis distribution).
+
+**Triggered by:** dev's HYLLA-NEXT GDD-DISCUSSIONS quote 2026-05-12:
+
+> NO, we don't want a list like that determining what we consider a "doc"... we need to see file extension, determine what to do with it heuristically, but maybe use a cheap llm, configed in users stuff, to look at the file and see if it is a document or something else.... either way, for a coding project, we want EVERYTHING ingested in the graph, .github, docker, all md files, EVERYTHING... we will need to decide what is "public" vs private, but to find issues, the "graph" holds EVERYTHING.... so right now we treat it ALL as going in the graph, actually, in "refinements" post mvp, we can allow people to have project/repo configs so they can only ingest public things, or actual docs and so on to use as context like context7... [...] we should have a list of "known" things that are docs or different things that would effect "I want info on this project, like context7, give me that, but also allow me to graph nav and fully search, and search versions" but also a list of things like docker, gitignore, etc. that would be "internal" so they can be used for project development... and when things fall out of that, we will have a cheap llm look and give a confidence score and decide if it is "public" vs "private"
+
+Plus dev's ingest-time configurability note: ingest can be configured (default = ingest all; opt-in via `--mode public-only` to filter at ingest time via LLM + heuristic + binary-shipped known-lists + consumer TOML overrides).
+
+### XVIII.1 — Ingest layer + ingest-mode CLI argument
+
+- **Default mode**: `--mode all`. Hylla ingests EVERY file in the target repo / corpus into the graph. No filter. The graph holds everything (per dev's "to find issues, the 'graph' holds EVERYTHING").
+- **Code-project public-only mode**: `--mode public-only`. Available ONLY for code-corpus ingestion. During ingest, the classifier runs (heuristic + binary-shipped lists + cheap-LLM for unclassified files); only nodes classified as `public` are persisted. Skipped nodes are NOT in graph.
+- **Doc / paper / mixed corpus modes**: separate mode values to be expanded (`--mode docs` for documentation corpora; `--mode papers` for research-paper corpora; `--mode mixed` triggers discovery LLM pass for corpus-type detection). Exact taxonomy is an open question (see OWNERSHIP_CONTRACT.md §3).
+- **Corpus type detection**: `--mode auto` (default if user doesn't specify) invokes a cheap "discovery LLM" pass that examines repo top-level structure + file extensions and recommends a corpus type. Discovery LLM is itself a registered algorithm (5.6 territory; config in 5.5).
+
+### XVIII.2 — Visibility classification pipeline (default-mode post-ingest enrichment)
+
+Every node ingested under `--mode all` (the default) gets a `visibility` field via classification pipeline:
+
+- **Step 1 — File-extension heuristic**: extension → visibility tag (e.g. `.md` / `.rst` / `.html` → `public`; `.dockerignore` / `.gitignore` → `internal`).
+- **Step 2 — Binary-shipped known-lists**: Hylla binary ships default `known_public[]` (README*, CHANGELOG*, LICENSE*, NOTICE*, AUTHORS*, docs/*, *.md, *.rst, etc.) and `known_internal[]` (Dockerfile*, docker-compose*, .github/*, .gitignore, .dockerignore, vendor/*, node_modules/*, etc.). Consumer overrides defaults via `config.toml` (5.5 territory).
+- **Step 3 — Cheap-LLM classifier**: for files not matched by Step 1 or Step 2, dispatch to the classifier algorithm (registered in 5.6's algo registry; config in 5.5's cascade). Classifier returns `{visibility: public | internal, confidence: 0.0-1.0, rationale: "<short>"}`. Stored as `enrichment_metadata.classifier_result` (per 5.3's enrichment_metadata field).
+- **Step 4 — Node-level field population**: each node gets `visibility ∈ {public, internal, unclassified}` based on the classification outcome. Default behavior: if classifier confidence below threshold, mark `unclassified` and surface in query results with tag.
+
+### XVIII.3 — Public-only mode classifier runs at ingest
+
+Under `--mode public-only`:
+
+- The classification pipeline runs DURING ingest (before node persistence).
+- Only nodes with classification result `public` (above confidence threshold) are persisted to graph.
+- Skipped nodes are NOT in graph; they're logged for operator audit.
+- Code-specific shortcut: LSP visibility rules (Go `Foo` vs `foo`; Python `_private` vs public; TypeScript `export` vs internal) drive code-node visibility WITHOUT requiring LLM classifier. Heuristic is fast + zero LLM cost for code corpora.
+
+### XVIII.4 — `visibility` node-level field
+
+- Type: enum `{ public, internal, unclassified }` (3-value; pending dev call on whether `unclassified` survives as a query-time value or classifier MUST resolve before persistence).
+- Stored at structural-node level (every ingested node has it).
+- Populated by classification pipeline (XVIII.2 or XVIII.3 depending on ingest mode).
+
+### XVIII.5 — `visibility_allow` / `visibility_deny` tuple sub-axes (5.7-territory; additive via §3.1.3 open-registry)
+
+- `scope_binding.visibility_allow`: list of visibility tags. Default: `[public, internal, unclassified]` (open-world; everything visible).
+- `scope_binding.visibility_deny`: list of visibility tags. Default: empty.
+- **Hylla-org "context7-like info" use case**: tuple sets `visibility_allow=[public]` → consumer sees only `public` nodes (READMEs, docs, etc.).
+- **Hylla-org "find issues" use case**: tuple keeps default `[public, internal, unclassified]` → consumer sees everything (Dockerfile bugs, .github workflows, etc.).
+- **Fail-loud**: overlapping `visibility_allow ∩ visibility_deny ≠ ∅ → config-error` at tuple-validate time (per standing principle from memory `feedback_fail_loud_always`).
+
+### XVIII.6 — Multilingual nodes (programming + human language at node level)
+
+`language` is a node-level field, NOT just a parser-output enum:
+
+- **Programming language** (e.g. `go`, `python`, `typescript`, `rust`) for code-corpus nodes. Enables polyglot repos (a monorepo with both Go services and Python tooling has per-node language tags; per-language adapters claim their own nodes correctly without ambiguity).
+- **Human language** (e.g. `en`, `es`, `zh`, `de`) for doc-corpus nodes. Enables multilingual docs (a project's `docs/en/`, `docs/es/`, `docs/zh/` get correctly tagged at structural-ingestion time; cross-language concept-edges resolved by 5.6's canonical-ID mechanism).
+- **Field placement**: SPEC §4.2 (node shape) gets explicit `language` field. SPEC §6.5 (language set) cross-references for valid values per corpus type.
+- **Owner**: DROP_5b retroactive into 5.1's prior §6.5 + node-shape (5.1 left this implicit via parser-output; 5.b makes it explicit).
+
+### XVIII.7 — Multilingual single-doc handling (OPEN dev call)
+
+When a single document contains multiple language sections (e.g. a README with English + Spanish + Chinese), two options:
+
+- **(a) Per-language sub-nodes**: structural ingestion emits separate tier-1 nodes per language section. Cleaner; matches tier-1 split per language section. `language` field is a single value per node.
+- **(b) `language` as list field**: single node tagged with multiple language values. Single-node-per-section preserved.
+
+Recommendation: per-language sub-nodes. Pending dev confirm.
+
+### XVIII.8 — Roadmap (post-MVP; tracked in REFINEMENTS.md)
+
+- **Self-improving classifier**: accumulate classifier-LLM outputs over time + use them to train a programmatic heuristic that progressively reduces LLM-call cost. Each LLM classifier result feeds back to grow the binary's known-public + known-internal lists (within version-bumped binary releases). MVP ships with fixed lists; post-MVP self-improves.
+- **Project/repo configs for ingest-time visibility filter**: current MVP supports `--mode public-only` at ingest. Post-MVP allows project/repo to ship `.hylla-ingest.toml` (or section in `config.toml`) declaring default ingest mode. Removes per-invocation arg need.
+- **Code visibility via LSP**: post-MVP, deepen LSP-based code visibility detection for languages without simple naming conventions (Java `private` keyword, C++ `private:` section, etc.).
+- **Discovery LLM cache**: discovery LLM pass for `--mode auto` corpus type detection could cache results per-repo (versioned with ref-hash) to avoid re-classifying on every ingest.
+
+### XVIII.9 — Cross-sub-drop ownership boundaries
+
+Per OWNERSHIP_CONTRACT.md §1:
+
+- **5.3** — §6.6 reshape (this Part XVIII content); ingest-mode CLI arg dispatch; node-level `visibility` field; classifier-pipeline orchestration.
+- **5.5** — config cascade for classifier config (model, threshold, known-lists) + ingest-mode default per project/repo (post-MVP roadmap) + consumer override semantics.
+- **5.6** — classifier algorithm registry entry + algo_provenance for visibility classification + discovery LLM as registered algo.
+- **5.7** — `visibility_allow` / `visibility_deny` tuple sub-axes (additive via §3.1.3 open-registry); concurrent classifier execution; multi-tenant per-tenant override of known-lists.
+- **DROP_5b** — `language` field at node level retroactive into 5.1's prior §6.5 + SPEC §4.2 node-shape.
+
+---
+
 ## Closing — what's NOT in this doc
 
 - **SPEC.md actual diff**: produced by the DROP_5 SKETCH + plan + build cycle. This doc is the input.
