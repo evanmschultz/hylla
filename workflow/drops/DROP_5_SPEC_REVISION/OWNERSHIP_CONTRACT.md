@@ -146,16 +146,20 @@ This becomes a SPAWN-PROMPT discipline mandate: every Agent dispatch for the nam
 
 ---
 
-## §8. Audit allow-list — final design + current-state note (dev-clarified 2026-05-12)
+## §8. Audit allow-list — single mechanism: binary defaults + config.toml overrides (dev-rule 2026-05-12)
 
-**Final design** (per dev rule 2026-05-12: "no needless extra files / no plain-text config formats users don't already trust"):
+**Final design and ONLY design** (per dev rule 2026-05-12: "no needless extra files / no plain-text config formats users don't already trust"):
 
 - Audit allow-list **defaults compiled into the Hylla Go binary** (compile-time consts; single source of truth that ships with the binary release).
-- Consumer **overrides + additions** live in `config.toml` (Hylla's existing user-config file). Consumer extends the binary's defaults with their own project-specific allow-list entries.
-- NO standalone `.audit-allow.*` file in the final design. NO Python helper. NO Bash extraction layer.
+- Consumer **overrides + additions** live in `config.toml` (Hylla's existing user-config file; Hylla's standard format users already trust). Consumer extends the binary's defaults with their own project-specific allow-list entries.
+- **NO standalone audit-allow file in any form** — no `.txt`, no `.toml`, no `.json`, no `.audit-allow.*`. NO Python helper. NO Bash extraction layer. NO temporary "transition" file.
 
-**Current state** (pre-binary-defaults migration):
+**Current state (post-2026-05-12 cleanup)**:
 
-- Legacy `.audit-allow.txt` (plain-text substring list, worktree-root) preserved as-is to keep current sentinel-grep invocations working through DROP_5.
-- Binary-defaults migration is a refinement item (tracked in `REFINEMENTS.md`). Ships in a future drop (likely DROP_8+ once StoragePort + Config-cascade infrastructure is in place to plumb the consumer override path).
-- DO NOT introduce new audit-allow files (`.toml`, `.json`, etc.) or external helpers (Python, Bash) in DROP_5 or DROP_5b. Wait for the binary-defaults migration.
+- The legacy `.audit-allow.txt` was DELETED. The earlier orch-attempted `.audit-allow.toml` + Bash/Python helper was DELETED. Both wrong; neither aligned with dev rule.
+- For sub-drops authored from 2026-05-12 forward (DROP_5.2 R2 onward, DROP_5.3, DROP_5.4-5.7, DROP_5b, DROP_6+), the v2 audit sentinel uses a TIGHTENED Hylla-specific pattern that doesn't need allow-listing for legitimate third-party version refs:
+  - Replace broad `grep -E '[Vv]2|version 2|next-gen|successor|Mark II|revision 2'` with Hylla-targeted `grep -E '\bHylla v2\b|\bHylla 2\b|next-gen Hylla|Hylla successor|Hylla[ -]?[Vv]2'` (or equivalent).
+  - Third-party refs (`GoReleaser v2`, `Dgraph v25`, `Bubble Tea v2`, `tree-sitter v0.20`, etc.) don't match the tightened pattern — no allow-list needed.
+- The Hylla Go binary will ship audit-allow defaults as compile-time consts when the binary-defaults code lands (likely DROP_8+ once Config-cascade infrastructure is in place); `config.toml` overrides plumb through the same cascade.
+
+**Closed drops (DROP_2 / DROP_3 / DROP_4) reference the old `.audit-allow.txt` in their committed audit-trail artifacts (BUILDER_QA, SKETCH_QA, PLAN_QA, etc.).** Those references are HISTORY — they record what existed at time-of-close. DO NOT rewrite closed-drop audit-trail docs.
