@@ -1,6 +1,6 @@
 # DROP_5 — SPEC revision absorbing POLYGLOT_GDD_DESIGN_NOTES.md (container drop)
 
-**State:** planning
+**State:** building
 **Blocked by:** DROP_4 (closed 2026-05-12)
 **Paths (expected):** `SPEC.md` (markdown-only; no Go code)
 **Packages (expected):** —
@@ -22,7 +22,7 @@ Six sub-drops, sequential ordering enforced by `blocked_by` chain. Each closes v
 
 ### Sub-drop 5.1 — Polyglot tree-sitter + 3-tier catalog + LSP requirements
 
-- **State:** planning
+- **State:** done (closed 2026-05-12)
 - **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.1_POLYGLOT_TREESITTER_AND_CATALOG/`
 - **Scope:** SPEC §6 expansion (3-tier kind catalog code + doc; LSP-required-from-day-one; Hylla-distribution-bundled LSPs Tier A/B/C; hierarchical-ID + token-count-aware splitting; 12 MVP + 8 post-MVP language set; doc-adapter research-spike + never-use-ta-directly discipline). SPEC §1.2.4 expansion (token-count summary floor + skip-for-in-code-prose by default + per-kind override). New §1.1.X invariants (LSP-required, distribution-bundles-LSPs).
 - **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Parts I, II, III + related XII.3 entries.

@@ -1,6 +1,6 @@
 # DROP_5.1 — Polyglot tree-sitter + 3-tier catalog + LSP requirements
 
-**State:** building
+**State:** done
 **Blocked by:** —
 **Paths (expected):** `SPEC.md` (worktree root; markdown-only amendments)
 **Packages (expected):** —
@@ -8,7 +8,7 @@
 **Workflow:** `workflow/drops/WORKFLOW.md`
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Started:** 2026-05-12
-**Closed:** —
+**Closed:** 2026-05-12
 
 ## Scope
 
