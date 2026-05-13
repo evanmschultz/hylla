@@ -1,0 +1,34 @@
+# Hylla audit allow-list (TOML — replaces prior `.audit-allow.txt` per dev rule 2026-05-12: no plain-text config files in Hylla; TOML is the format-of-trust).
+#
+# Substrings here are pre-known false-positives for audit sentinels that scan
+# committed content for forbidden patterns (e.g. `v2`, `version 2`, `successor`,
+# `next-gen`). Each category targets a specific sentinel family.
+#
+# Sentinels extract relevant entries via the helper `workflow/audit-allow-extract.sh`
+# which converts TOML entries to a flat substring list for `grep -vF -f` consumption.
+# The TOML is the source of truth; helper output is ephemeral.
+#
+# Add entries when a NEW upstream reference crops up. Never delete unless the
+# upstream is no longer referenced anywhere in committed content.
+
+[third_party_versions]
+# Upstream version references that legitimately match the v2 audit sentinel.
+# Targeted by: SKETCH §8.4 patterns + closeout audit-runner invocations.
+entries = [
+    "GoReleaser v2",
+    "golangci-lint v2",
+    "Dgraph v25",
+    "dgraph/standalone:v25",
+    "Bubble Tea v2",
+    "Bubble Tea v2.x",
+    "tree-sitter v0.20",
+    "tree-sitter v0.21",
+]
+
+# Future categories:
+# [spec_section_anchors] — if a sentinel needs to allow-list legitimate §-anchor
+#   patterns (currently handled by tightening the sentinel pattern itself per
+#   the C1 absorption pattern; no entries needed today).
+# [historical_source_refs] — if a sentinel needs to allow-list factually-correct
+#   historical drop-ID source references (currently handled by rewrite-to-§-anchor
+#   per the C2 absorption pattern; no entries needed today).
