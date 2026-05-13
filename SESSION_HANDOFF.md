@@ -1,8 +1,8 @@
 # Session Handoff — written mid-DROP_5, target next-session resumption
 
-**Authored:** 2026-05-12 at end of HYLLA-NEXT GDD-DISCUSSIONS session.
-**Read by:** the next orchestrator session resuming DROP_5 sub-drop cascade work.
-**Replace at each handoff point.** Single-instance file. Overwrite at next handoff.
+**Authored:** 2026-05-12 (end of session covering 5.2 build-QA absorption + 5.2 closeout + 5.3 SKETCH R2 + 5.3 plan author + multiple design simplifications).
+**Replaces:** prior SESSION_HANDOFF.md from earlier 2026-05-12 (pre-5.2-build state).
+**Read by:** next orchestrator session resuming DROP_5 sub-drop cascade work.
 
 This supplements `workflow/drops/WORKFLOW.md` § "Recovery After Restart" with cross-session context the canonical procedure doesn't surface.
 
@@ -13,207 +13,305 @@ This supplements `workflow/drops/WORKFLOW.md` § "Recovery After Restart" with c
 ### 1.1 Worktree + branch
 
 - Worktree: `/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/`.
-- Branch: `polyglot-foundation`. Many commits ahead of branch baseline.
+- Branch: `polyglot-foundation`. ~22 commits ahead of origin baseline; everything PUSHED to `origin/polyglot-foundation` as of session end.
 - Worktree clean (verify with `git status` at session start).
 
 ### 1.2 Drop tree state
 
 | ID | State | Notes |
 |---|---|---|
-| DROP_1 | planning (main-branch only) | does NOT apply to rebuild; ignore on this branch |
 | DROP_2 | done 2026-05-11 | SPEC.md authored |
-| DROP_3 | done 2026-05-12 | Rebuild scaffolding (next/, ArtifactRef, Version, OpenVersionEnd) |
+| DROP_3 | done 2026-05-12 | Rebuild scaffolding |
 | DROP_4 | done 2026-05-12 | EnrichmentMode enum |
-| **DROP_5** | **building** | container drop; SPEC revision absorbing POLYGLOT_GDD_DESIGN_NOTES.md |
-| └─ 5.1 | building → ready-for-closeout | Polyglot tree-sitter + 3-tier catalog + LSP; builder done; build-QA done; C1 fix applied orch-direct; closeout NOT yet committed |
-| └─ 5.2 | planning | Tuple sub-axes expansion (scope-paragraph in container PLAN) |
-| └─ 5.3 | planning | Concept extraction LLM-driven + bottom-up cascade |
-| └─ 5.4 | planning | GDD primitives + linter/formatter + never-run-tests |
+| **DROP_5** | **building** | container; absorbing POLYGLOT_GDD_DESIGN_NOTES.md into SPEC.md |
+| └─ 5.1 | done 2026-05-12 | Polyglot tree-sitter + 3-tier catalog + LSP |
+| └─ 5.2 | done 2026-05-12 | Tuple sub-axes (N-axis open registry) + §14.5 reversal |
+| └─ 5.3 | building | SKETCH R2 done; PLAN authored (droplet 5.3.1 + A1-A26); **awaits plan-QA twin spawn** |
+| └─ 5.4 | planning | GDD primitives + file_write_mode + linter/formatter + never-run-tests |
 | └─ 5.5 | planning | Config cascade + MCP config surface |
-| └─ 5.6 | planning | Concept canonical-ID + shadow impl + algorithm registry |
+| └─ 5.6 | planning | Concept canonical-ID + shadow impl + algo registry deep detail |
+| └─ 5.7 | planning | Concurrent-by-construction invariant + execution model + 3 concurrency tuple sub-axes |
+| DROP_5b | not started | post-DROP_5 SPEC-revision (Wails + Logger + concurrency cross-refs retroactive + language node-field + DepManifestParser/StdlibDetector retroactive + sentinel pattern improvements) |
+| DROP_6+ | not started | First real Go code drop (Logger slog port) |
 
 ### 1.3 Required session-start reading
 
-Per root PLAN.md (just updated this session): **`POLYGLOT_GDD_DESIGN_NOTES.md` at worktree root is the canonical cross-drop design input.** Read at session start. ~1300 lines. Parts I-XVI cover all locked design decisions.
-
-Always-on auto-load: `CLAUDE.md` (project rules) + `MEMORY.md` (auto-memory index). MEMORY.md now indexes 13 memories (5 written this session — see §3).
+Always-on auto-load: `CLAUDE.md` + `MEMORY.md` (auto-memory index).
 
 Read deliberately at session-start:
-- `PLAN.md` (root drop tree) — auto-loaded per CLAUDE.md
+- `PLAN.md` (root drop tree) — auto-loaded
 - `workflow/drops/WORKFLOW.md` — cascade lifecycle
-- `POLYGLOT_GDD_DESIGN_NOTES.md` — design substrate
+- `POLYGLOT_GDD_DESIGN_NOTES.md` — design substrate (1500+ lines now; **Parts I-XIX**)
 - `SESSION_HANDOFF.md` (this file) — cross-session context
+- `workflow/drops/DROP_5_SPEC_REVISION/OWNERSHIP_CONTRACT.md` — cross-sub-drop ownership (heavily updated this session)
 
 ---
 
-## 2. Decisions locked this session (2026-05-12)
+## 2. Locked design decisions this session (2026-05-12)
 
-### 2.1 Hylla + Tillsyn = Wails desktop (NOT Electron)
+### 2.1 §14.5 REVERSAL — deny is LITERAL, not hierarchical
 
-Per dev direction, BOTH Hylla AND Tillsyn use Wails as their cross-OS desktop wrapper. Single-binary distribution; OS-native webviews (WKWebView/WebView2/WebKit2GTK). Astro + Solid frontend stack unchanged. Full design in design notes Part XVI.
+- Allow remains hierarchical (`kinds_allow=[Function]` includes Method via is-a per §6.2).
+- **Deny is LITERAL**: `kinds_deny=[Function]` excludes ONLY the literal Function kind; does NOT propagate to Method or other sub-kinds.
+- `kinds_allow=[Method], kinds_deny=[Function]` → returns Methods (legitimate filter; NOT a config error).
+- Literal-name overlap (same kind in both lists) remains config-error fail-loud per Rule 2 (unchanged).
+- Reasoning: "kinds are listed as different kinds in our system; do what they say."
+- LANDED in 5.2 SPEC R2 + 5.2 SKETCH §14.5 + 5.2 PLAN A11.
 
-**Sweep complete** across SPEC.md + design notes + hylla-planning (8 files) + stil/main/README.md. stil-solid/main/README.md edit on disk, commit blocked on git-pointer drift (see §5).
+### 2.2 Ingest-all-minus-binary-skip-list (MVP simplification)
 
-### 2.2 Components-first architecture
+- Ingest EVERY file in corpus by default.
+- EXCEPT a hardcoded Go-const skip-list in the binary — files with NO reading value (lockfiles like go.sum, caches, build outputs, binaries, OS junk, `.git/` internals).
+- NOT configurable in MVP. Configurable becomes post-MVP refinement.
+- **NO** classifier pipeline / NO visibility node-field / NO visibility tuple sub-axes / NO ingest-mode CLI args / NO LLM at ingest time. All simplified away.
+- Read-time filter via EXISTING tuple sub-axes (path_prefix, kinds_allow, language_allow, artifact_allow, version_pin, etc.) authored in 5.2.
+- LANDED in design notes Part XVIII (revised) + 5.3 SKETCH R2 §6.6 + OWNERSHIP_CONTRACT §1.
+- Skip-list binary Go const code → DROP_8+.
 
-"Pretty much everything goes in shared repos (stil / stil-solid / hylla-vim). Only strict wiring stays in Hylla `next/desktop/`." Components built in stil-solid from day one (not refactored later). Per design notes Part XVI.2.
+### 2.3 Dep-tracking model (Part XIX / SPEC §6.7)
 
-### 2.3 FE skeleton starts ASAP parallel to Hylla core
+- Manifests INGESTED (NOT in skip-list): go.mod, requirements.txt, pyproject.toml, Pipfile, package.json, Cargo.toml, pom.xml, build.gradle, Package.swift, Gemfile, *.csproj, etc. Effectively READ-ONLY (devs use tool calls; Hylla never edits manifest text even in Mode 3 GDD).
+- LSP gives "used/resolved"; manifest gives "declared/intent". Non-redundant; both ingested.
+- **Option B (current Hylla pattern)**: edge-facets + target-node-attributes split. Dgraph `@facets` traversal pattern. Source nodes carry NO `deps[]` slice.
+- **dep_kind trichotomy** lang-agnostic: `project_internal` / `stdlib` / `external`. Same enum across code + docs (docs effectively use 2 of 3; stdlib only meaningful for code Modules).
+- **Test-dep direction**: tests carry outbound `depends_on` edges to code-under-test + external test deps; code does NOT have inbound test edges; `is_test_only: true` facet marks the edge; LSP+tree-sitter detect direction natively.
+- **Cross-language deps IN MVP**: schema day-one (`is_cross_language` facet + `target_language` attribute); detection phased (MVP: FFI declarations, subprocess literals, WASM imports, build-tool invocations; post-MVP: lower-confidence cases).
+- **Cross-graph + cross-artifact + external-non-ingested** targets: `target_id` namespaced; concept-mapping across disparate domains supported day-one.
+- **Per-language-adapter contract** adds 2 new ports: `DepManifestParser` + `StdlibDetector`. Land via DROP_5b retroactive into 5.1 §6.1.
+- LANDED in design notes Part XIX (NEW) + 5.3 SKETCH R2 §6.7 + OWNERSHIP_CONTRACT §1.
 
-NOT gated on foundation drops. Track 2 (FE) runs parallel with Track 1 (Hylla core) per design notes Part XII.2 + XVI.4.
+### 2.4 Multilingual single-doc handling → per-language sub-nodes
 
-### 2.4 slog over Charm-log for Logger port
+- When a doc has multiple language sections (e.g. README with English + Spanish + Chinese), structural ingestion emits separate tier-1 nodes per language section. Each node has SINGLE `language` value.
+- Cross-language coherence via 5.6 canonical-ID at concept-edge layer.
+- MVP detection: directory-structure heuristic (`docs/en/`, `docs/es/`). Post-MVP: cheap-LLM language-detect per section.
+- Schema locks now; detection sophistication phases without schema change.
+- LANDED in OWNERSHIP_CONTRACT §1 + 5.3 SKETCH §16.6.
 
-Per design notes Part XV. Port shape: 4 log methods + With + LoggerConfig struct (down from current-tree's 10-method port). 2-droplet split: DROP_6.1 port + NoOp adapter; DROP_6.2 slog adapter. TUIHandler / file-rotating / MCP-capture deferred to their respective surface drops.
+### 2.5 Audit-allow → binary defaults + config.toml overrides (no standalone file)
 
-### 2.5 ro-vim → hylla-vim rename pending
+- Defaults compiled into Hylla Go binary (compile-time consts).
+- Consumer overrides + additions live in `config.toml` (Hylla's existing user config).
+- NO standalone `.audit-allow.*` file in any form. NO Python helper. NO Bash extraction layer.
+- Status 2026-05-12: legacy `.audit-allow.txt` DELETED; v2 audit sentinel TIGHTENED to Hylla-specific patterns (`Hylla v2 / Hylla 2 / next-gen Hylla / Hylla successor`).
+- Binary-defaults code → DROP_8+.
 
-Per design notes Part XVI.5. Lands in DROP_7F: repo rename + bridge abstraction (WKWebView + Wails runtime). Engine extraction from `stil/main/src/scripts/vim-engine.ts` to hylla-vim repo. The hylla-architecture.md doc already uses the `hylla-vim` name; rename completes the filesystem-side.
+### 2.6 DQL discipline mandate (Context7 for all DB-touching drops)
 
-### 2.6 No SQLite in Hylla (any condition)
+- All DB-touching sub-drop SKETCH authors + builders + plan authors MUST use Context7 for current DGraph v25+ DQL semantics.
+- Rebuild commits Hylla to: raw DQL queries (no ORM); JSON marshal/unmarshal internally; `@index` decorations on hot query paths; DGraph v25+ as version target.
+- LANDED in OWNERSHIP_CONTRACT §7.
 
-Per SPEC §1.1.13 (new this session via DROP_5.1). Falsifiability covers CGO + pure-Go (modernc/ncruces) + `//go:embed` + transitive deps via go.sum.
+### 2.7 Fail-loud is ALWAYS the principle
 
-### 2.7 Configuration cascade — 7-layer TOML-canonical + DGraph-mirror
+- Silent precedence / silent shadowing / silent default-coercion is always wrong.
+- Surface, error, validate-loudly.
+- Standing rule across every drop and SPEC decision.
+- Memory: `feedback_fail_loud_always`.
 
-Per design notes Part XIV. Detailed framework; SPEC absorption in DROP_5.5.
+### 2.8 5.3 SKETCH R2 dev-confirmed locks
 
-### 2.8 Closeout streamlining
+- F1: `algo_metadata` renamed to `enrichment_metadata` (node-level field; edge-level `algo_metadata` from design notes Part IX.4 unchanged).
+- F2: NEW SPEC §4.1.1 sub-section "Enriched-node metadata" placement.
+- Q1: `on-write` cadence = BACKGROUND (non-blocking).
+- Q3: `doc_files=summary_all` does NOT override tier-2 skip (unconditional).
+- C3: `review_cadence.mode` default = `disabled` + startup warning when stale algo entries.
+- C4: JSON-on-node + DGraph `@index` on `review_due`.
 
-CLOSEOUT.md only when substantive content. REFINEMENTS.md only when real deferred items. HYLLA_FEEDBACK.md only when subagent recorded actual MCP friction. PLAN.md state-flip + commit IS the canonical close-signal. Per memory `feedback_closeout_streamline`.
+### 2.9 5.7 PLAN scope reverted
 
-### 2.9 Always Section 0 SEMI-FORMAL REASONING
-
-No exceptions outside trivial-answer carve-out. Routine-feeling responses are EXACTLY when Section 0 catches wrong-winner picks. Per memory `feedback_always_use_section_0`.
-
----
-
-## 3. Memories written this session (5 new — at `~/.claude/projects/-Users-evanschultz-Documents-Code-hylla-hylla/memory/`)
-
-- `feedback_plan_docs_living_only.md` — plan docs forward-looking only; no resolved/historical lists.
-- `feedback_qa_contradiction_authority_check.md` — QA subagents often pick wrong canonical doc in contradictions; orch must check authority direction before relaying.
-- `feedback_always_use_section_0.md` — ALWAYS render Section 0 (the canonical CLAUDE.md / output-style rule, restated as memory).
-- `feedback_orch_fabrication_self_check.md` — orch can fabricate too ("X uses framework Y" from directory listing). Apply tool-call-per-claim + self-audit-before-write to orch claims.
-- `feedback_closeout_streamline.md` — see 2.8 above.
-
-Plus existing 8 memories (QA opus / planners-builders sonnet, no-v2 naming, pre-MVP status, Hylla-feedback-rebuild-only, GDD vision, TL;DR section numbering, subagent fabrication, prior session-handoff state).
-
----
-
-## 4. settings.local.json populated this session
-
-`.claude/settings.local.json` now carries `permissions.additionalDirectories`:
-
-```json
-"additionalDirectories": [
-  "/Users/evanschultz/Documents/Code/hylla/stil/main/",
-  "/Users/evanschultz/Documents/Code/hylla/stil-solid/main/",
-  "/Users/evanschultz/Documents/Code/hylla/ro-vim/main/"
-]
-```
-
-FE agents launched from this project can now read/write across stil + stil-solid + ro-vim worktrees simultaneously. After ro-vim → hylla-vim rename, add fourth entry for hylla-vim/main/.
-
-Note: `additionalDirectories` is nested UNDER `permissions`, not top-level. Schema enforced.
-
----
-
-## 5. Pending git-pointer drift fix (stil-solid)
-
-The dev fixed stil/main/.git pointer this session. **stil-solid/main/.git STILL needs the same fix** before its README commit can land. One-line fix:
-
-```bash
-echo "gitdir: /Users/evanschultz/Documents/Code/hylla/stil-solid/.bare/worktrees/main" > /Users/evanschultz/Documents/Code/hylla/stil-solid/main/.git
-```
-
-After dev runs that: `cd /Users/evanschultz/Documents/Code/hylla/stil-solid/main && git add README.md && git commit -m "docs: supersede hylla electron with wails desktop"`.
-
-The README edit is already on disk (line 3 says "Tillsyn + Hylla Wails desktops").
+- Visibility sub-axes REMOVED (no visibility tuple sub-axis in MVP per simplification).
+- Back to 3 tuple sub-axes: `capability_tier.concurrency_max`, `capability_tier.dispatch_priority`, `scope_binding.tenant_id`.
 
 ---
 
-## 6. Immediate next-session moves
+## 3. Memories written this session
 
-### 6.1 Cold-start procedure (in order)
+10 memories now indexed in MEMORY.md. New this session:
+
+- `feedback_fail_loud_always` — silent precedence is always wrong.
+- `feedback_nits_first_class` — NITs are fix-in-drop default; defer only for scope/contradiction/style-sweep exceptions.
+- `feedback_read_dev_rants_to_conclusion` — read dev's stream-of-consciousness to the TERMINAL position; never anchor on early reasoning.
+- `feedback_spawn_only_with_explicit_consent` — never dispatch background agents on aggregate absorption without explicit dev go-ahead.
+
+Plus existing 6 memories that continue to apply.
+
+---
+
+## 4. Files updated this session (verify each is on latest plans)
+
+### 4.1 Worktree-root files
+
+- `SPEC.md` — 5.2 R2 absorbed (§14.5 reversal applied + C1-C9 mitigations + asymmetric kind-filter semantics). 1127+ lines.
+- `POLYGLOT_GDD_DESIGN_NOTES.md` — Part XVIII REVISED (ingest-all-minus-skip-list + multilingual; classifier content dropped); Part XIX NEW (dep tracking model). 1550+ lines.
+- `PLAN.md` (root) — DROP_5 row at `building`. 7 sub-drops.
+- `REFINEMENTS.md` — post-MVP entries reframed (dead-code-detection, lower-confidence cross-lang detection, configurable skip-list, GDD validation features, visibility classifier post-MVP-if-needed, audit-allow binary-defaults plan).
+- `SESSION_HANDOFF.md` — THIS FILE.
+- `.audit-allow.toml` + `workflow/audit-allow-extract.sh` — DELETED (wrong direction; reverted).
+- `.audit-allow.txt` — DELETED (legacy; per dev rule no standalone files).
+
+### 4.2 DROP_5 container coordination
+
+- `workflow/drops/DROP_5_SPEC_REVISION/OWNERSHIP_CONTRACT.md` — substantial updates: §1 has 20+ rows for cross-cutting concepts including the new ingest-simplification + dep-model + test-dep direction; §3 all open questions resolved; §5 DROP_5b retroactive expanded; §7 DQL discipline mandate; §8 audit-allow binary-only plan.
+- `workflow/drops/DROP_5_SPEC_REVISION/PLAN.md` — container PLAN; 7 sub-drops; 5.1 + 5.2 marked `done`.
+
+### 4.3 DROP_5.2 sub-drop (CLOSED)
+
+- `.../DROP_5.2_TUPLE_AXES_EXPANSION/SKETCH.md` — R2 with §14.5 reversal LOCK.
+- `.../DROP_5.2_TUPLE_AXES_EXPANSION/PLAN.md` — A1-A19 + A11 rewritten for asymmetric semantic; state `done`; closed 2026-05-12.
+- `.../DROP_5.2_TUPLE_AXES_EXPANSION/BUILDER_WORKLOG.md` — R1 + R2 rounds appended.
+- `.../DROP_5.2_TUPLE_AXES_EXPANSION/BUILDER_QA_PROOF.md` + `BUILDER_QA_FALSIFICATION.md` — committed history.
+
+### 4.4 DROP_5.3 sub-drop (PLAN AUTHORED; AWAITS PLAN-QA)
+
+- `.../DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/SKETCH.md` — R2 (792 lines); §6.6 ingest-all-minus-skip-list + NEW §6.7 dep-tracking model (10 sub-sections) + §16 open questions all resolved.
+- `.../DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/PLAN.md` — `## Planner` filled: droplet 5.3.1 + A1-A26 acceptance bullets covering all 40 SKETCH §13 sentinels; Notes section with C4 build-time slot recheck + cross-sub-drop boundary acknowledgments.
+- `.../DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/SKETCH_QA_PROOF.md` + `SKETCH_QA_FALSIFICATION.md` — committed history.
+
+### 4.5 DROP_5.7 sub-drop (scope locked; queued; blocked_by 5.3)
+
+- `.../DROP_5.7_CONCURRENT_BY_CONSTRUCTION/PLAN.md` — 3 tuple sub-axes (no visibility sub-axes); concurrent-by-construction invariant + execution model scope.
+
+### 4.6 No-changes-this-session files (still on prior plans; safe)
+
+- DROP_5.1 sub-drop dir (closed; audit-trail integrity).
+- DROP_5.4 / 5.5 / 5.6 sub-drop dirs (not yet scaffolded).
+- Legacy planning docs (LEGACY_PLAN, AGILE_PLAN, etc.) — read-only reference.
+
+---
+
+## 5. Immediate next-session moves
+
+### 5.1 Cold-start procedure (in order)
 
 1. `cd /Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/`.
 2. `git status` (verify clean).
-3. `git log --oneline -15` (recent commits).
-4. Read CLAUDE.md (auto-loaded), root PLAN.md, workflow/drops/WORKFLOW.md, POLYGLOT_GDD_DESIGN_NOTES.md.
+3. `git log --oneline -20` (recent commits).
+4. Read CLAUDE.md (auto-loaded), root PLAN.md, workflow/drops/WORKFLOW.md, POLYGLOT_GDD_DESIGN_NOTES.md (esp. Parts XVIII + XIX new this session), OWNERSHIP_CONTRACT.md.
 5. Read this SESSION_HANDOFF.md.
-6. Check stil-solid pointer; commit stil-solid README if dev fixed pointer.
+6. Check MEMORY.md for the 10 memories (4 new this session).
 
-### 6.2 First substantive move: DROP_5.1 Phase 7 closeout (streamlined)
+### 5.2 First substantive move: spawn 5.3 plan-QA twins
 
-Per memory `feedback_closeout_streamline`:
+5.3 PLAN.md `## Planner` section is authored. Standard cascade pattern: spawn proof + falsification twins in parallel (opus, background).
 
-1. Append DROP_5.1 entry to `REFINEMENTS.md` capturing:
-   - F1 §-prefix inconsistency style-sweep deferred (future SPEC style sweep).
-   - SPEC §10 drop sequence vs design-notes XII.2 mismatch (DROP_5b followup).
-   - Section 0 + memory writing patterns established this session.
-2. SKIP CLOSEOUT.md (no substantive postmortem).
-3. SKIP HYLLA_FEEDBACK.md append (no Hylla MCP friction).
-4. Edit `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.1_POLYGLOT_TREESITTER_AND_CATALOG/PLAN.md` header `state: building → state: done` and set `Closed: 2026-05-12`.
-5. Edit `workflow/drops/DROP_5_SPEC_REVISION/PLAN.md` sub-drop 5.1 row `state: planning → state: done`.
-6. Commit `docs(drop-5.1): state done + refinement`.
+**REQUIRES EXPLICIT DEV AUTHORIZATION** per memory `feedback_spawn_only_with_explicit_consent`. Ask before spawning.
 
-### 6.3 Then advance to DROP_5.2
+### 5.3 Then advance 5.3 through Phase 5-7
 
-Full cycle (SKETCH → sketch-QA → plan → plan-QA → build → build-QA → closeout). Scope per DROP_5 container PLAN: §3.1.3 tuple sub-axes expansion (kinds_allow/deny / language_allow/deny / file_write_mode / summary_lane / summary_policy.{token_floor,in_code_prose,doc_files,per_kind} / review_cadence / algo_provenance_allowlist/denylist / confidence_threshold) + §1.1.7 kind-filter rule. Depends on 5.1 kind taxonomy (already landed in SPEC).
+1. Plan-QA twins return → R2 absorption (orch-direct mechanical OR planner R2 absorber agent).
+2. Advance 5.3 state to `building`.
+3. Spawn 5.3 builder (sonnet, background) — authors SPEC.md amendments per A1-A26 acceptance bullets.
+4. Spawn 5.3 build-QA twins (proof + falsification, opus, parallel) when builder returns.
+5. Build-QA R2 absorption.
+6. 5.3 closeout (state-flip + commit).
 
----
+### 5.4 Then 5.4 / 5.5 / 5.6 / 5.7 cycles
 
-## 7. Full DROP_5 remaining work estimate
+Per dev-confirmed parallel cadence: 2-at-a-time concurrency where applicable (SKETCH/plan phases parallel; build serial across SPEC.md).
 
-| Sub-drop | Status | Estimate (LLM cycles) |
-|---|---|---|
-| 5.1 closeout | ready to author | ~30 min |
-| 5.2 | full cycle | ~6-10 cycles, 2-3 hours |
-| 5.3 | full cycle | ~6-10 cycles, 2-3 hours |
-| 5.4 | full cycle | ~6-10 cycles, 2-3 hours |
-| 5.5 | full cycle | ~6-10 cycles, 2-3 hours |
-| 5.6 | full cycle | ~6-10 cycles, 2-3 hours |
-| Container QA | twins | ~1 hour |
-| Container closeout | aggregate | ~15 min |
+Each sub-drop: scaffold dir → SKETCH author → SKETCH-QA twins → SKETCH R2 → plan author → plan-QA twins → plan R2 → state advance → builder → build-QA twins → build-QA R2 → closeout.
 
-**Total**: ~12-15 hours of orchestrated cascade work to finish DROP_5.
+### 5.5 Then container QA + container closeout
 
----
+After all 7 sub-drops close, spawn container-level QA twins per AGENT_CASCADE_DESIGN.md §7. Then DROP_5 container closes.
 
-## 8. After DROP_5 closes
+### 5.6 Then DROP_5b SPEC-revision
 
-### 8.1 DROP_5b SPEC-revision drop
+Mostly mechanical orch-direct edits:
+- Wails desktop absorbed into SPEC §1.3/1.4/4.4/4.5/8.3/9/10.
+- Logger port shape (Part XV) absorbed.
+- SPEC §10 drop-sequence reconciliation with design notes Part XII.2.
+- Concurrency cross-refs (`§1.1.17 / §7` anchors) retroactive into 5.1/5.2/5.3 prior SPEC text per OWNERSHIP_CONTRACT §6.
+- `language` node-level field into SPEC §4.2 + cross-ref §6.5.
+- `DepManifestParser` + `StdlibDetector` ports added to 5.1 §6.1 adapter contract.
+- 5.2 build-QA forward-flagged absorption candidates (lines 30, 247, 252, 253 + 7 other operation paths).
+- Sentinel pattern improvements (A14 + §14.15).
 
-Absorbs into SPEC: Wails decision (Part XVI.8), Logger port shape (Part XV.8), hylla-project.md cleanup followup, SPEC §10 drop-sequence update.
+### 5.7 Then DROP_6 — first real Go code drop
 
-### 8.2 Track 1 (Hylla core) — sequential
-
-DROP_6 Logger (slog; 2-droplet) → DROP_7-11 foundation (StoragePort, AlgoRegistry, ConceptRegistry, Shadow, DGraph adapter) → DROP_11.5 Config cascade engine → DROP_12-15 doc adapters (research-spike, Markdown, HTML, CSS) → DROP_16-18 first-wave language adapters (Go, TS+JS, Swift) → DROP_19-21 GDD primitives + MCP service-layer → DROP_22-28 second-wave languages → DROP_29+ algorithm registrations → DROP_30+ re-review engine → DROP_31+ auth + cloud → MVP RELEASE.
-
-### 8.3 Track 2 (FE) — parallel with Track 1
-
-DROP_6F stil-solid scaffold → DROP_7F ro-vim → hylla-vim rename + bridge port → DROP_8F Hylla Wails desktop skeleton → DROP_9F graph view → DROP_10F+ feature drops.
-
-### 8.4 Post-MVP
-
-Mode 3 (Hylla-applies-edits) trigger-gated, Tier-2 kind expansions, additional language adapters (PHP/Scala/Elixir/Bash/Lua/Dart/Zig/Haskell), config validation rule language, L4.5 runtime-overrides if needed.
+Logger port + slog adapter (2-droplet split: 6.1 port + NoOp adapter; 6.2 slog adapter).
 
 ---
 
-## 9. Critical deferred items inventory (don't let these get forgotten)
+## 6. Full DROP_5 remaining work estimate
 
-  Full inventory in earlier handoff response + tracked across design notes Part XI.1 + XI.2 + per-drop SKETCH §14. Highlights:
+| Phase | Estimate |
+|---|---|
+| 5.3 plan-QA + R2 + build + build-QA + close | ~3-4 hours |
+| 5.4 full cycle | ~3-4 hours |
+| 5.5 full cycle | ~3-4 hours |
+| 5.6 full cycle | ~3-4 hours |
+| 5.7 full cycle | ~3-4 hours |
+| Container QA twins | ~1 hour |
+| Container closeout | ~15 min |
 
-- hylla-planning/ed Electron→Wails sweep COMPLETE (this session). Remaining followup: stil-solid README commit (pending git-pointer fix).
-- ro-vim → hylla-vim rename: DROP_7F.
-- LSP Tier-A specific bundle manifest (rust-analyzer/clangd): LSP-shipping drop.
-- Kind-registry Go implementation: DROP_13 (first kind-emitting drop).
-- never-use-ta import-grep sentinel: first language-adapter drop.
-- F1 §-prefix style-sweep: future SPEC style sweep.
-- SPEC §10 drop sequence ≠ design notes XII.2: DROP_5b SPEC-revision.
-- TUIHandler / file-rotating handler / MCP-capture handler: their respective surface drops.
-- C36 magefile coverage-gate error message: REFINEMENTS.md (DROP_3-deferred); future magefile-hardening drop.
-- C32-C35 magefile fragility flags: same.
+**Total**: ~16-20 hours of orchestrated cascade work to finish DROP_5.
+
+Then DROP_5b (~3-4 hours) → DROP_6 first real Go code drop.
+
+---
+
+## 7. Open items (none blocking; all routed)
+
+All open dev-call questions from this session RESOLVED:
+
+- ✅ §14.5 reversal (deny LITERAL not hierarchical).
+- ✅ §6.6 ingest-all-minus-skip-list (no classifier; no visibility node-field; no visibility tuple sub-axis).
+- ✅ Multilingual single-doc → per-language sub-nodes.
+- ✅ Audit-allow → binary defaults + config.toml overrides.
+- ✅ DQL + Context7 discipline.
+- ✅ Cross-language deps IN MVP scope.
+- ✅ Test-dep direction.
+- ✅ Dead-code-detection algorithm → post-MVP REFINEMENT.
+
+OWNERSHIP_CONTRACT.md §3 open coordination = **empty** (all resolved).
+
+---
+
+## 8. Critical patterns to remember (from new memories)
+
+### 8.1 Read dev's stream-of-consciousness to the TERMINAL position
+
+  Dev shares thinking-tokens; the LAST coherent stance is the actionable one. Anchoring on early reasoning steps and missing the terminal position is a recurring failure mode I committed twice this session before the dev called it out. Memory: `feedback_read_dev_rants_to_conclusion`.
+
+### 8.2 Never spawn agents on aggregate absorption without EXPLICIT dev go-ahead
+
+  Individual call ratifications do NOT authorize aggregate dispatch when open questions remain. Memory: `feedback_spawn_only_with_explicit_consent`. I violated this once this session; dev killed the agents.
+
+### 8.3 Fail-loud is ALWAYS the principle
+
+  Silent precedence / silent shadowing / silent default-coercion is always wrong. Memory: `feedback_fail_loud_always`.
+
+### 8.4 NITs are first-class fixes
+
+  Default is fix-in-drop via R2/R3 absorption; defer to REFINEMENTS.md only for scope/contradiction/style-sweep exceptions. Memory: `feedback_nits_first_class`.
+
+### 8.5 Use Context7 for DGraph v25+ semantics
+
+  All DB-touching sub-drop spawn prompts include Context7 mandate. OWNERSHIP_CONTRACT §7.
+
+---
+
+## 9. Quick git log (last 15 commits at handoff time)
+
+Run `git log --oneline -15` at session start. Highlights expected:
+
+- `docs(drop-5.3): planner fills droplet 5.3.1`
+- `docs(drop-5): resolve multilingual single-doc to per-language sub-nodes`
+- `docs(drop-5.2): state done + closed date`
+- `docs(drop-5.2): state done + closeout`
+- `feat(spec): drop 5.2 r2 absorbs build-qa r1 mitigations`
+- `docs(drop-5.3): sketch r2 absorbs sketch-qa r1 + section 6.6 reshape + new 6.7`
+- `docs(drop-5): revert 5.7 visibility sub-axes + expand 5.3 with section 6.7`
+- `docs(drop-5): absorb ingest-simplification + dep-model + test-dep direction`
+- `docs(branch): revise part xviii + add part xix dep tracking model`
+- `chore(audit): delete audit-allow.txt; tighten v2 sentinel; binary-only plan`
+- `chore(audit): revert toml migration; defer to binary + config.toml`
+- `docs(drop-5.2): build qa r1`
+- `docs(drop-5.2): plan r2 absorbs plan-qa r1 + advance to building`
+
+All pushed to `origin/polyglot-foundation`.
 
 ---
 
@@ -221,38 +319,15 @@ Mode 3 (Hylla-applies-edits) trigger-gated, Tier-2 kind expansions, additional l
 
 After memory compaction:
 
-- This file (`SESSION_HANDOFF.md`) carries the cross-session state; the conversation transcript can drop.
-- Key memories at `~/.claude/projects/-Users-evanschultz-Documents-Code-hylla-hylla/memory/` persist (auto-loaded via MEMORY.md).
+- This file (`SESSION_HANDOFF.md`) carries cross-session state; conversation transcript can drop.
+- 10 memories at `~/.claude/projects/-Users-evanschultz-Documents-Code-hylla-hylla/memory/` persist (auto-loaded via MEMORY.md).
 - All committed work persists in git.
-- Pending: stil-solid pointer fix (§5 above) + stil-solid README commit.
-
----
-
-## 11. Quick git log (last 15 commits at handoff time)
-
-Run `git log --oneline -15` at session start. Highlights expected:
-
-- `docs(drop-5.1): plan r2 + plan-qa r1 + advance to building`
-- `docs(drop-5.1): planner fills droplet 5.1.1`
-- `docs(drop-5.1): sketch r3 polish absorbs sketch-qa r2 mitigations`
-- `feat(spec): drop 5.1 polyglot foundation + 3-tier catalog + lsp + invariants`
-- `fix(spec): drop sketch-13 ref + 10.10 cross-ref from kind-registry`
-- `docs(branch): add part xv logger port shape with slog decision`
-- `docs(branch): require design notes as session-start reading for rebuild drops`
-- `docs(branch): add part xvi configuration cascade + storage`  (this was earlier)
-- `docs(spec): supersede electron with wails for hylla desktop ui`
-- `docs: supersede electron with wails for hylla desktop ui` (hylla-planning)
-- `docs: supersede tillsyn electron with wails per dev direction` (hylla-planning)
-- `docs(branch): note tillsyn wails update in part xvi`
-- `docs(hylla-project): drop sqlite hedge from go stack line` (hylla-planning repo)
-- `docs: supersede electron with wails desktop in adapter list` (stil repo)
-
-Plus the in-progress 5.1 closeout commit will be the next one.
+- No pending external dependencies (no broken pointers; no in-flight agents).
 
 ---
 
 ## End notes
 
-The cascade discipline is now substantially streamlined: closeout/HYLLA-FEEDBACK skipped when empty; FE work parallel-tracked; Wails decision locked across docs; multiple memories codify recurring failure modes. Future sessions inherit a leaner, more focused workflow.
+Compaction-ready. The cascade has gained substantial discipline this session — 4 new memories codify failure modes the orch should not repeat. Future sessions inherit a leaner workflow.
 
-Compaction-ready.
+5.3 plan-QA twin spawn is the natural first move post-compaction, gated on explicit dev authorization.
