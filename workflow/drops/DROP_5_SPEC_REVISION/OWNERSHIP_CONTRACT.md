@@ -47,6 +47,14 @@ The contract is a **forward-looking living document**: rows can be added, refine
 | Algorithm registry deep detail (§4.3 — `internal/algoregistry/` shape + provenance lookup + version semantics + replay) | **5.6** | 5.2 (`algo_provenance_allowlist/denylist` format defined here, NOT in 5.2), 5.3 (`algo_metadata` field references registry entries) |
 | Concept canonical-ID hybrid (§4.10 — slug + alias table + optional external grounding) + concept-node shape (§4.2 — `slug`, `aliases`, `external_refs`) | **5.6** | 5.3 (concept-extraction populates identity-lane fields from 5.6 contract) |
 | Shadow-graph predicate-prefix-per-shadow (§3.X or §1.1.16) | **5.6** | 5.5 (MCP `shadow.config.isolate` tool defined in 5.5 references 5.6's shadow-graph implementation) |
+| Asymmetric kind-filter semantics — allow is HIERARCHICAL (per Rule 3); deny is LITERAL (does NOT propagate down is-a) — dev-confirmed 2026-05-12 reversal of prior §14.5 LOCK | **5.2** (R2 absorbs reversal into SPEC §3.1.3 Rule 3 + §14.5) | All (standing semantic from R2 forward) |
+| Language field at node level — programming language (`go`, `python`, etc.) for code-corpus nodes + human language (`en`, `es`, `zh`, etc.) for doc-corpus nodes | **DROP_5b retroactive** (5.1 LANDED implicitly via parser-output; explicit node-level field added in DROP_5b SPEC §4.2 + §6.5 amendment) | All language-sensitive query paths |
+| Multilingual single-doc handling — per-language sub-nodes vs `language` as list field | **OPEN dev call** (see §3 below) | Future doc-adapter drops |
+| Ingest-mode CLI arg — `--mode all` (default) / `--mode public-only` (code-projects only) / future modes for doc-corpus + paper-corpus + mixed-corpus | **5.3** (CLI arg + heuristic dispatch + post-ingest classifier orchestration) | 5.5 (config cascade for arg defaults), 5.7 (concurrent classifier execution) |
+| Visibility classification pipeline — heuristic file-extension matching + binary-shipped known-public/known-internal lists + cheap-LLM classifier for unclassified | **5.3** (dispatch + node-level `visibility` field) | 5.5 (classifier config + known-lists + consumer overrides), 5.6 (classifier algorithm in algo registry) |
+| Visibility node-level field — `public` / `internal` / `unclassified` per-node tag, populated by classification pipeline | **5.3** | Query-time tuple filter (5.7) |
+| Visibility tuple sub-axis — `scope_binding.visibility_allow` / `scope_binding.visibility_deny` (list of visibility tags) | **5.7** (extended scope per dev-confirmed 2026-05-12 distribution; additive via §3.1.3 open-registry) | Default `visibility_allow=[public, internal, unclassified]` (open-world); Hylla-org "public-info" use case sets `[public]` |
+| Corpus type detection — arg flag overrides; heuristic on file extensions + tree-shape; cheap-LLM "discovery pass" for ambiguous cases | **5.3** | 5.5 (config for discovery LLM model) |
 
 ---
 
@@ -74,7 +82,9 @@ Extends container `PLAN.md` slot reservations. Build-time slot recheck per C4 ru
 
 These are pending dev decisions surfaced during DROP_5 plan-phase work. The contract carries them forward so subsequent SKETCH authors don't independently re-decide.
 
-- (none currently open — concurrent enrichment placement resolved 2026-05-12 to Option (b) hybrid new 5.7 sub-drop + cross-ref discipline; see §1 ownership rows for 5.7 deliverables + §6 cross-ref discipline addendum below)
+- **Multilingual single-doc handling** — when a single document has sections in multiple human languages (e.g. README with both English and Spanish sections), should structural ingestion emit per-language sub-nodes (cleaner; matches tier-1 split per language section) OR should the `language` field at node level be a LIST of language tags? My rec: per-language sub-nodes. Dev call pending.
+- **Visibility tuple sub-axis 3-value vs 2-value** — should `visibility` accept `public / internal / unclassified` (3-value; unclassified surfaces classifier ambiguity at query time) OR `public / internal` only (2-value; classifier MUST resolve before persistence, never leaving unclassified state)? Default `visibility_allow=[public, internal, unclassified]` makes only sense in the 3-value model. Dev call pending.
+- **Ingest-mode CLI arg taxonomy** — confirmed `--mode all` (default) + `--mode public-only` (code-corpus). What additional modes exist? Doc-corpus default behavior? Paper-corpus default behavior? Mixed-corpus heuristic + discovery LLM? Dev call pending on full arg taxonomy.
 
 ---
 
@@ -87,7 +97,7 @@ These are pending dev decisions surfaced during DROP_5 plan-phase work. The cont
 
 ## §5. Forward-pointer to future drops
 
-- DROP_5b (SPEC-revision absorbing Wails + Logger + SPEC §10 mismatch + **retroactive concurrency cross-refs into 5.1 / 5.2 / 5.3 prior SPEC text**) — adds §1.1.17 cross-refs to 5.1's §6.1 per-language-adapter contract (goroutine-safe), 5.1's §6.5 12-MVP-language set (per-language parser concurrency), 5.2's §3.1.3 tuple table (cross-ref to 5.7's concurrency sub-axes), 5.3's §6.3 cascade ORDER (cross-ref to 5.7's §7 execution model). Mechanical orch-direct edits per the cross-ref discipline addendum in §6 below.
+- DROP_5b (SPEC-revision absorbing Wails + Logger + SPEC §10 mismatch + **retroactive concurrency cross-refs into 5.1 / 5.2 / 5.3 prior SPEC text** + **language field at node level absorption** + **7 5.2-build-QA absorption candidates**) — adds §1.1.17 cross-refs to 5.1's §6.1 per-language-adapter contract (goroutine-safe), 5.1's §6.5 12-MVP-language set (per-language parser concurrency + explicit `language` node-level field), 5.2's §3.1.3 tuple table (cross-ref to 5.7's concurrency + visibility sub-axes), 5.3's §6.3 cascade ORDER (cross-ref to 5.7's §7 execution model). Specific 5.2-build-QA absorption candidates needing §1.1.17 / §7 anchors: §1.1.7 amendment body (structural pipeline), §1.1.16 search-result contract, §1.1.16 graph-nav tunneling contract, §3.1.3 Rule 4 server-side filtering, §3.1.3 Rule 5 graph-nav tunneling, §3.1.3 Rule 6 tools/list forward-contract, §3.1.3 trust sub-axis behavioral rules. Plus add `language` as a structural node-level field in SPEC §4.2 (node shape) and cross-ref from §6.5 (language set). All mechanical orch-direct edits per the cross-ref discipline addendum in §6 below.
 - DROP_6+ (real Go code drops) — contract retires; the post-DROP_5 + DROP_5b SPEC has a single coherent surface with §1.1.17 invariant + §7 execution model + cross-refs everywhere needed; cross-drop ownership concerns shift to package boundaries (CLAUDE.md / WORKFLOW.md), not concept boundaries.
 
 ---
@@ -116,4 +126,26 @@ Every SPEC.md text authored after 5.7 lands (and retroactively absorbed into 5.1
 
 **Sub-drops 5.1 / 5.2 / 5.3 are exempt at their own SKETCH/build time** (5.7 hasn't landed yet) — DROP_5b absorbs their cross-refs retroactively, mechanically, orch-direct.
 
-**The 5.7 SKETCH author's prompt** carries the directive: "*Your job is to author the §1.1.17 invariant + §7 execution model + 3 tuple sub-axis additions, AND to extend this OWNERSHIP_CONTRACT.md §6 with any additional operation paths discovered during authoring. Future sub-drops anchor to your SPEC additions; you cannot retroactively change the invariant text without dev approval.*"
+**The 5.7 SKETCH author's prompt** carries the directive: "*Your job is to author the §1.1.17 invariant + §7 execution model + 5 tuple sub-axis additions (3 concurrency + 2 visibility per dev-confirmed 2026-05-12 5.3-C8 distribution), AND to extend this OWNERSHIP_CONTRACT.md §6 with any additional operation paths discovered during authoring. Future sub-drops anchor to your SPEC additions; you cannot retroactively change the invariant text without dev approval.*"
+
+---
+
+## §7. DQL discipline mandate (dev-confirmed 2026-05-12)
+
+**All sub-drop SKETCH authors + builders + plan authors for DB-touching sub-drops (5.5 config cascade, 5.6 algo registry + shadow + canonical-ID, 5.7 DB concurrency contract, DROP_11 DGraph adapter, all post-DROP_5 drops touching DB)** MUST be prompted to **use Context7 for current DGraph v25+ DQL semantics**.
+
+The rebuild SPEC commits Hylla to:
+
+- **DGraph v25+ as the version target** (latest stable; not v24 or earlier).
+- **Writing raw DQL queries directly** (no ORM layer).
+- **Marshaling / unmarshaling JSON internally as needed** — JSON-on-node fields are first-class.
+- **`@index` decorations on hot query paths** — e.g. `enrichment_metadata.review_due` (5.3), `visibility` (5.3), `algo_provenance` (5.6).
+- **Per-tenant DB context** — Hylla org mode requires per-tenant connection routing + per-tenant quota.
+
+This becomes a SPAWN-PROMPT discipline mandate: every Agent dispatch for the named sub-drops includes a clause directing the agent to invoke Context7 for current DGraph v25+ semantics before authoring.
+
+---
+
+## §8. `.audit-allow.toml` migration note (dev-confirmed 2026-05-12)
+
+Prior `.audit-allow.txt` (plain-text substring list) migrated to `.audit-allow.toml` (categorized TOML) per dev rule: no plain-text config files in Hylla worktree; TOML is the format-of-trust. Helper `workflow/audit-allow-extract.sh` converts TOML entries to a flat substring list for `grep -vF -f` consumption by audit sentinels. Future sentinel templates reference the helper; existing sentinels in DROP_5.1 / DROP_5.2 / DROP_5.3 SKETCH §13 are unaffected because they don't currently use `.audit-allow.*` directly (those that should — `[Vv]2` audit pattern — are eligible for update in DROP_5b retroactive sweep).
