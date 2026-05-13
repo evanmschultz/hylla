@@ -1413,6 +1413,22 @@ Per OWNERSHIP_CONTRACT.md §1:
 
 **Triggered by:** dev's HYLLA-NEXT GDD-DISCUSSIONS direction 2026-05-12 — manifests-for-GDD-validation, LSP + manifests both have value (non-redundant), unified dep model across code/docs/concepts, edge-facets + target-node-attributes pattern, cross-language deps IN MVP, cross-graph edges first-class.
 
+### XIX.0 — REVISED 2026-05-13 — refined-hybrid (c') per Stream A research + dev decision
+
+**The Part XIX content below is the journey; the load-bearing current position is the refined-hybrid (c') summary in this XIX.0 block + DROP_5.3 SKETCH R3 §7.** Stream A research (`workflow/drops/DROP_5_SPEC_REVISION/DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/RESEARCH/dgraph_v25_dep_shape.md`) discovered current Hylla DOES use `@facets` at the storage-adapter layer (schema-file-only analysis missed this). The "Option B" framing in XIX.3 below is partially-correct but Go-influenced. Three polyglot corrections lock the final shape:
+
+- **CORRECTION 1 — 3-way universal trichotomy** (REPLACES XIX.4's `project_internal/stdlib/external` if read alongside current Hylla's 4-way `deps_project/deps_package/deps_third_party/deps_stdlib`). hylla-next adopts `deps_internal / deps_stdlib / deps_external` — language-agnostic, polyglot across code AND doc corpora.
+- **CORRECTION 2 — `code.depends_on_package` collapses to facet `dep_target_kind`** on `code.depends_on`. Current Hylla's separate `code.depends_on_package` predicate is Go-influenced; hylla-next removes it; facet carries the package/module/function/type distinction.
+- **CORRECTION 3 — NO stringified-JSON relation maps**. Current Hylla's `dependency_relations_project / dependency_relations_third_party / dependency_relations_stdlib: string` (JSON maps) are the dual-write anti-pattern Stream C §3 flagged. hylla-next stores per-edge metadata in `@facets` only. Stringified-JSON for OPAQUE blobs (e.g. `important_comments`) remains valid; for queryable relation metadata it's prohibited.
+
+Additional clarifications from research:
+
+- **`@facets(eq(...))` FILTER syntax remains UNKNOWN** (Stream A §6.1). Current Hylla uses facet RETRIEVAL (`code.depends_on @facets(async, deferred, line, col) { id }` at `storage.go:951`). FILTER syntax for "find all edges where facet=value in one DQL query" is not confirmed in v25. Builder verifies via Context7 at SPEC-author time; fallback is retrieve-and-filter-client-side.
+- **`target_id` is `string @index(hash)` — NO scheme registry** (dev decision 2026-05-13). Type-prefix discriminators (`project:`, `concept:`, `paper:`, `doc:`) as convention; external-source identifiers (arxiv:, doi:, https://, etc.) as open value. Unknown "scheme" does NOT fail. Fail-loud only on structural malformation.
+- **`enrichment_metadata` JSON-blob shape is REJECTED** — see Part XX(?) lock and DROP_5.3 SKETCH R3 §4. Instead: 5 sibling top-level scalar predicates with `@index` (`enrichment_algo_provenance: string @index(hash)`, `enrichment_algo_version: string @index(hash)`, `enrichment_review_due: bool @index(bool)`, `enrichment_last_reviewed_at: datetime`, `enrichment_review_pass: int`). Matches current Hylla's queryable-scalar pattern.
+
+The historical Part XIX content below (XIX.1-XIX.12) records the journey to the refined-hybrid landing. DROP_5.3 SKETCH R3 §7 is the canonical SPEC-amendment recipe.
+
 ### XIX.1 — Why manifests get ingested (declarative intent)
 
 LSP-derived dep info gives us "used / resolved" — what the code actually loads. Manifests (go.mod, requirements.txt, etc.) give us "declared / intent" — what the project SAYS it depends on. **Non-redundant**:
@@ -1551,6 +1567,82 @@ Tier-2 / post-MVP languages without strong LSPs (PHP, Scala, Elixir, Bash, Lua, 
 - **DROP_5b retroactive** — DepManifestParser + StdlibDetector ports added to 5.1 §6.1 adapter contract.
 - **5.6** — Per-language DepManifestParser implementations registered in algo registry. Post-MVP cheap-LLM classifier algorithms (if added later) also live in algo registry.
 - **5.5** — Config cascade for any consumer-configurable patterns (post-MVP; e.g. configurable skip-list, configurable manifest parser preferences).
+
+---
+
+## Part XX — Doc-side parsing strategy: 3-layer hybrid (ta-as-library + LLM-shape-classification + line-count fallback)
+
+**Authored:** 2026-05-13 by orchestrator after Stream B (doc parsing library matrix) + Stream D (ta polyglot requirements) + dev correction on ta-as-library path.
+
+**Triggered by:** dev rejection of goldmark + ta-as-MCP-composition (Stream B's pre-dev-pivot recommendation) in favor of ta-as-library — versioned + `go mod` consumable. Dev quote 2026-05-13: *"ta we control as an org. So i prefer making ta a dep. … we can make versioned ta and hylla can go mod use it!"*
+
+**Authoritative reference**: `POLYGLOT_REQUIREMENTS_FOR_TA.md` (at polyglot-foundation root; dev moves to `ta/main/POLYGLOT_REQUIREMENTS.md` manually per cross-repo write block). DROP_5.3 SKETCH R3 §14.21-§14.23 + §5 declare the doc-side architecture; this Part XX captures the design substrate.
+
+### XX.1 — 3-layer doc-side architecture
+
+For every unstructured-doc file type hylla-next ingests (`.md`, `.pdf`, `.docx`, `.txt`, plus academic-paper PDFs), three layers of structural extraction try in order:
+
+- **Layer 1 — ta with extended shapes (deterministic, structured-content path)**: ta exposes a canonical 22-entry shape-enum (paragraph, table, figure, equation, citation, heading-N, list, code-block, blockquote, image, link, figure-caption, abstract, footnote, reference-entry, definition-list, frontmatter, raw-html, etc. — full enumeration in `POLYGLOT_REQUIREMENTS_FOR_TA.md` §4). Per-format ta backend (md / pdf / docx / txt) emits shapes deterministically when content is well-formed. Each shape has a stable hierarchical ID via ta's `<type>.<chain>` address scheme. **Preferred path; works when content is structured.**
+
+- **Layer 2 — LLM-shape-classification fallback (deterministic-within-model-version, structured-content-ambiguous path)**: when Layer 1's extraction is ambiguous (academic PDFs without explicit structure, mixed-content blocks, unfamiliar formats), ta exposes a `ChunkClassifier` interface that lets a consumer-supplied LLM classify chunks against the shape-enum. ta provides: prompt template, closed-enum schema, JSON-response parser. ta does NOT ship an LLM client (consumer chooses provider). Determinism contract: temperature-zero + JSON-mode + stable shape-enum → identical output within a single model version. **Drift across LLM-version updates is documented limitation.**
+
+- **Layer 3 — line-count chunking ultimate fallback (deterministic-per-file-version, no-structure path)**: when both Layer 1 and Layer 2 fail (truly unstructured content, scanned PDFs, formats with no parser), ta supports `ChunkByLines(buf, opts)` returning chunks with IDs `<file-path>:L<line-start>-L<line-end>` or `<file-path>:B<byte-start>-B<byte-end>`. Deterministic per-file-version; not stable across rewrites; **accepted limitation for papers/static content**.
+
+### XX.2 — Cultural shift: incentivize structured authoring
+
+Per dev observation 2026-05-13: *"we hope that with [hylla] as a mental model in the world, people will do md and coding docs in a highly structured way!"* Layer 1 is the preferred path; consumers writing well-structured content get deterministic cross-version-stable IDs. Layers 2-3 are graceful degradation for legacy / unstructured content.
+
+### XX.3 — ta as the unified parsing + editing library
+
+hylla-next consumes ta as a Go module dependency (`go mod` require). ta provides BOTH parsing (Layer 1) AND structured editing (Mode 3 GDD — `record.Backend` interface with `Splice` byte-accurate replacement). The MCP-composition path (ta-as-MCP-client) is REJECTED in favor of ta-as-library.
+
+This requires:
+
+- **ta `internal/` → `pkg/` restructure** — current ta has all packages under `internal/` (Apache-2.0 license, Go 1.26.2 module). The restructure is a prerequisite for hylla-next library consumption. Full plan in `POLYGLOT_REQUIREMENTS_FOR_TA.md` §8 (15-package inventory with restructure verdicts).
+- **Polyglot extension of ta's backends** — current ta has ATX-Markdown + TOML backends only. Per-format backends for `.pdf` (pdfcpu wrap), `.docx` (nguyenthenguyen/docx wrap pending license verify), `.txt` (stdlib), plus shape-enum extension on `.md` (goldmark wrap internally for richer AST). Full milestone roadmap in `POLYGLOT_REQUIREMENTS_FOR_TA.md` §11 (~10-15 sprints for M1-M9).
+- **Dep-license alignment** — ta is Apache-2.0; hylla-next is open. Library licenses verified by adapter-drop owners (DROP_16+) before adoption: pdfcpu (likely Apache 2.0), nguyenthenguyen/docx (pending), goldmark (likely MIT). unioffice REJECTED per Stream B (commercial metered-key).
+
+### XX.4 — Per-format adapter mapping in hylla-next
+
+hylla-next SPEC §6.1 declares the polyglot adapter contract. Doc-side adapters live at `internal/lang/<format>/` and implement ports the ingest layer talks to. Each adapter is a thin wrapper over ta's per-format backend:
+
+| hylla-next adapter | ta package consumed |
+|---|---|
+| `internal/lang/md/adapter.go` | `ta/pkg/backend/md` + `ta/pkg/record` |
+| `internal/lang/pdf/adapter.go` | `ta/pkg/backend/pdf` (new per ta polyglot M5) |
+| `internal/lang/pdf-academic/adapter.go` | `ta/pkg/backend/pdf` + `ta/pkg/classify` (Layer 2 LLM-shape-classification) |
+| `internal/lang/docx/adapter.go` | `ta/pkg/backend/docx` (new per ta polyglot M6) |
+| `internal/lang/txt/adapter.go` | `ta/pkg/backend/txt` (new per ta polyglot M4) |
+| `internal/lang/<other>/adapter.go` | `ta/pkg/chunk` (Layer 3 line-count fallback) |
+
+Doc-side per-format adapter implementations ship in DROP_16+ per-format adapter drops AFTER ta's `internal/` → `pkg/` restructure lands.
+
+### XX.5 — Cross-sub-drop ownership boundaries (Part XX)
+
+- **DROP_5.3** — SPEC §4.2.X doc.* / concept.* / paper.* type-family stubs (universal predicates only; no per-type concrete predicates).
+- **DROP_5b retroactive** — DepManifestParser + StdlibDetector + per-language `IDBuilder` ports added to 5.1 §6.1 adapter contract. PLUS doc-side adapter port additions to the same contract.
+- **DROP_16+** — per-format adapter implementations consuming ta `pkg/` packages.
+- **ta-side roadmap** — `internal/` → `pkg/` restructure + polyglot extension milestones M1-M9 per `POLYGLOT_REQUIREMENTS_FOR_TA.md`. ta's owner (dev) decides timing.
+
+### XX.6 — Format defer set for hylla-next MVP
+
+Per Stream B + dev decision: hylla-next MVP doc-side covers `.md` (ta with goldmark internal) + `.pdf` general (ta with pdfcpu) + `.txt` (ta with stdlib) + `.docx` (ta with nguyenthenguyen/docx pending license). **DEFERRED**:
+
+- `.doc` legacy Word binary — subprocess `libreoffice --headless --convert-to docx` OR scope-out entirely.
+- `.rst`, `.adoc`, `.org` — no pure-Go libraries surfaced; defer to post-MVP.
+- Academic-paper PDFs — no Go-native academic parser; Layer 2 LLM-shape-classification fallback covers MVP need.
+
+Defer set tracked in `REFINEMENTS.md` post-MVP entries.
+
+### XX.7 — Determinism guarantees per layer
+
+| Layer | Determinism | Cross-version stability |
+|---|---|---|
+| Layer 1 (ta structured) | Bit-for-bit deterministic given identical bytes. | Stable when content structurally identical; section IDs follow heading slugs. |
+| Layer 2 (LLM-shape-classification) | Deterministic within single LLM model version (temp=0 + JSON-mode + closed-enum). | May drift across LLM-version updates; ta records model ID for audit. |
+| Layer 3 (line-count) | Bit-for-bit deterministic given identical bytes. | NOT stable across edits; line numbers shift. Accepted limitation. |
+
+Cultural framing per dev 2026-05-13: papers don't get updated that often; structured content is encouraged; Layer 3 is the safety net.
 
 ---
 

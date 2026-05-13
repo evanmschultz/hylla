@@ -38,8 +38,8 @@
 | File | Affected by | Status | Notes |
 |---|---|---|---|
 | `SPEC.md` | All 5 streams | **PENDING 5.3 BUILDER** | Builder edits SPEC.md during Phase 4. Not orch-direct. PLAN R2 A-bullets define gates. |
-| `POLYGLOT_GDD_DESIGN_NOTES.md` | All 5 streams | **PENDING orch-direct** | Part XIX revise (refined-hybrid); NEW Part XX (doc-side parsing strategy via ta-as-library). Surgical updates in next orch turn. |
-| `REFINEMENTS.md` | All 5 streams | **PENDING orch-direct** | Add post-MVP items: ta-as-library §8 restructure tracking, academic-PDF gap, format defer set, hexagonal violation fix, CLI monolith decomp, comment-shape decomp. Surgical update next turn. |
+| `POLYGLOT_GDD_DESIGN_NOTES.md` | All 5 streams | **UPDATED 2026-05-13 (orch-direct)** | Part XIX REVISED with XIX.0 banner block (refined-hybrid c' + 3 polyglot corrections; @facets RETRIEVAL not FILTER; target_id no scheme registry; enrichment_metadata flat predicates). Part XX NEW (7 sub-sections; doc-side 3-layer architecture; ta-as-library composition; format defer set; per-format adapter mapping; determinism guarantees). |
+| `REFINEMENTS.md` | All 5 streams | **UPDATED 2026-05-13 (orch-direct)** | NEW DROP_5.3 research findings section with 12 post-MVP items: ta restructure tracking, academic-PDF gap, format defer set, hexagonal violation fix (DROP_5c/5b), CLI monolith decomp, code.Comment first-class, per-language IDBuilder, code.Block decomp, library license verifications, @facets filter syntax verification, tree-sitter grammar dispatch abstraction, cross-repo authoring sandbox gap. |
 | `POLYGLOT_REQUIREMENTS_FOR_TA.md` | Stream D | **landed 2026-05-13** at polyglot-foundation root | Dev moves to `/Users/evanschultz/Documents/Code/hylla/ta/main/POLYGLOT_REQUIREMENTS.md` manually. |
 
 ### DROP_5.3 sub-drop files
@@ -47,8 +47,8 @@
 | File | Affected by | Status | Notes |
 |---|---|---|---|
 | `DROP_5.3_.../SKETCH.md` | All 5 streams | **R3 LANDED 2026-05-13** | Clean rewrite; supersedes R2 in full. 16 sections + 50 sentinels + 25 LOCKS. R2 in git history. |
-| `DROP_5.3_.../PLAN.md` | All 5 streams | **PENDING planner R2 subagent (dispatched 2026-05-13)** | Planner subagent absorbs R1 + plan-QA findings + research findings into clean R2. |
-| `DROP_5.3_.../OWNERSHIP_CONTRACT.md` (container) | All 5 streams | **PENDING orch-direct** | Cross-sub-drop boundary updates: DROP_5b retroactive scope expansion (code.Block decomp, IDBuilder, hexagonal fix); DROP_5c new sub-drop for hexagonal fix OR DROP_5b retroactive (dev decides). Surgical update next turn. |
+| `DROP_5.3_.../PLAN.md` | All 5 streams | **R2 LANDED 2026-05-13** | Planner subagent (sonnet) clean rewrite — A1-A38 acceptance bullets all sentinel-grounded against SKETCH R3 §13.1-§13.50. Absorbed 12 plan-QA R1 confirmed counterexamples (F1-F10, F14, F15). 3 build-time unknowns routed to Notes (§4.X slot, @facets filter syntax, §6.6 sub-heading numbering). |
+| `DROP_5.3_.../OWNERSHIP_CONTRACT.md` (container) | All 5 streams | **UPDATED 2026-05-13 (orch-direct)** | §1 table: revised enrichment_* row (5 sibling top-level predicates); revised dep model row (refined-hybrid c' with 3 polyglot corrections); revised dep_kind trichotomy row (3-way universal); revised target_id row (no scheme registry); ADDED rows for doc.* type families, node_language, parent_id, tail_symbol, ta-as-library, doc-side 3-layer architecture, hexagonal violation fix scope, code.Block decomp, per-language IDBuilder. §2 invariant slot table: §1.1.17 status updated (5.3 stub + 5.7 full clauses). |
 | `DROP_5.3_.../RESEARCH/ta_inspiration_history.md` | Per dev §6.7 supersede | **PENDING orch-direct** | Archive of existing SPEC §6.7 ta-patterns content before builder removes from SPEC. Surgical update next turn or as part of build phase. |
 
 ### Sibling sub-drops (retroactive via DROP_5b OR new DROP_5c)
@@ -96,11 +96,14 @@
 ## Phase status (2026-05-13)
 
 - ✅ Research streams A-E completed.
-- ✅ SKETCH R3 clean rewrite landed (this turn).
+- ✅ SKETCH R3 clean rewrite landed.
 - ✅ `POLYGLOT_REQUIREMENTS_FOR_TA.md` landed at polyglot-foundation root (dev moves manually).
-- ⏳ PLAN R2 — planner subagent dispatched this turn (background).
-- ⏳ Surgical updates to design notes / REFINEMENTS / OWNERSHIP_CONTRACT — orch-direct next turn after planner returns.
-- ⏳ QA twins (completeness verification) — dispatched after planner returns + surgical updates land.
+- ✅ PLAN R2 — planner subagent clean rewrite landed (A1-A38).
+- ✅ Surgical updates to POLYGLOT_GDD_DESIGN_NOTES (Part XIX REVISED + Part XX NEW).
+- ✅ Surgical updates to REFINEMENTS (12 post-MVP items added).
+- ✅ Surgical updates to OWNERSHIP_CONTRACT (table rows revised + new rows added; §1.1.17 status updated).
+- ⏳ QA twins (completeness verification) — dispatch this turn AFTER commit.
+- ⏳ Archive existing SPEC §6.7 ta-patterns to `RESEARCH/ta_inspiration_history.md` — builder does this during Phase 4 per PLAN R2 A13.
 - ⏳ SPEC.md amendments — Phase 4 builder work; AFTER plan-QA R2 passes.
 
 ---
