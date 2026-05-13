@@ -30,7 +30,7 @@ Seven sub-drops (5.1-5.7), sequential ordering enforced by `blocked_by` chain. E
 
 ### Sub-drop 5.2 — Tuple sub-axes expansion
 
-- **State:** planning
+- **State:** done (closed 2026-05-12)
 - **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.2_TUPLE_AXES_EXPANSION/`
 - **Scope:** SPEC §3.1.3 expansion from 5-axis fixed to N-axis open registry. Sub-axes: `scope_binding.kinds_allow/deny`, `scope_binding.language_allow/deny`, `capability_tier.file_write_mode`, `capability_tier.summary_lane`, `capability_tier.summary_policy.{token_floor, in_code_prose, doc_files, per_kind}`, `capability_tier.review_cadence`, `trust.algo_provenance_allowlist/denylist`, `trust.confidence_threshold`. SPEC §1.1.7 explicit kind-filter rule.
 - **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Part XIII + tuple references in Parts I, II, IV, VII.
