@@ -87,3 +87,29 @@ All 38 A-bullet sentinels verified by reading edited SPEC.md sections:
 ### Hylla Feedback
 
 N/A — task touched non-Go files only. Hylla MCP is Go-only; no Hylla queries were run.
+
+---
+
+## Droplet 5.3.1 — Round 1 Fix-pass (orch-direct absorption of build-QA R1 findings) 2026-05-14
+
+Build-QA R1 returned: proof FAIL on A33 (3 "sub-drop" tokens in additions); falsification FAIL on 3 CEs. Orch-direct fix-pass absorbed all 4 issues. No builder R2 needed — all surgical mechanical edits.
+
+### Findings absorbed
+
+- **A33 PROOF FINDING — 3 sub-drop tokens** absorbed. Builder's worklog Round-1 incorrectly self-reported A33 PASS — root cause was builder spotted only the `DROP_5` regex clause and missed the parallel `sub-drop` clause in the same sentinel. Fixed via 3 prose substitutions in SPEC.md (semantics preserved):
+  - §6.6.3: `"the current rebuild sub-drop has no Go code"` → `"this SPEC-only drop has no Go code"`.
+  - §6.7 Pass 1: `"added to §6.1 adapter contract by a retroactive sub-drop"` → `"added retroactively to §6.1 adapter contract"`.
+  - §6.7 StdlibDetector: same substitution.
+
+- **CE 2.1 FALSIFICATION FINDING — §1.1.17 placed BEFORE §1.1.16** absorbed. Builder's SKETCH §11.1 directive "immediately before §1.1.16" resulted in non-monotonic ordering (1..13, 17, 16). Fixed: §1.1.17 moved to AFTER §1.1.16. Monotonic order restored.
+
+- **CE 2.2 FALSIFICATION FINDING — `kind=doc.Section` substitution** ACCEPTED as justified refinement. Dev approved 2026-05-14 with Context7 verification requirement. Context7 confirmed dotted DGraph type names are idiomatic (current Hylla uses `code.Project`, `code.Block`, `artifact.Metadata`). The §1.2.4.5 rule explicitly states "doc-format nodes (those with a `doc.*` type family per §4.2.1)" then specifies kind value — `doc.Section` is type-discriminated and internally consistent with the namespace 5.3 establishes in §4.2.1. PLAN A28 + SKETCH §9.1 locked `kind=Section` text predated the §4.2.1 type-family decision being final.
+
+- **CE 2.3 FALSIFICATION FINDING — `[FUTURE §1.1.17]` partition violated** absorbed. SKETCH §11.3 partitions: ONLY §6.3 anchors resolve to concrete `§1.1.17`; §4.X cadence + §6.7 keep bracket-markers for DROP_5b mechanical absorption. Reverted §4.14 mode-semantics line + §6.7 Pass 2 line to `[FUTURE §1.1.17] and [FUTURE §7]` form. §6.3 concrete anchor preserved per A9.
+
+### Sentinel re-verification post-fix-pass
+
+- A33 primary §13.47: now PASS — 0 sub-drop matches in cumulative diff.
+- A30 + A32: still PASS.
+- A8 + A9: still PASS (§6.3 anchor preserved).
+- Build-QA R2 will verify in fresh-context review.
