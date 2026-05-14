@@ -112,8 +112,12 @@
   - F-R2-7 (LOW) — PLAN A36 scope extended to §5.X headings.
   - Proof 1.1 (low) — Design notes Part XVIII.2 OS-junk group expanded with `basename_prefix` predicate + Mac `._*` resource forks + 5-predicate grammar summary.
   - Proof 1.2 (low) — Design notes Part XIX REVISED line 1428 typo `Part XX(?)` fixed to `SKETCH R3 §14.3 LOCK`.
+- ✅ QA twins R3 completed — proof PASS (8/8 R2 fixes verified verbatim; 15 no-regression spot-checks clear); falsification FAIL (1 HIGH coverage gap + 1 LOW wording imprecision).
+- ✅ R3 fix-pass 2026-05-14: 2 sub-findings absorbed orch-direct:
+  - F-R3-1 (HIGH) — OWNERSHIP_CONTRACT §7 line 157 stale references fixed: `enrichment_metadata.review_due` JSON-wrapper sub-field replaced with `enrichment_review_due: bool @index(bool)` flat predicate per LOCK §14.3; `visibility` classifier reference removed (DROPPED from MVP per dev simplification 2026-05-12; SKETCH §15.13). Root cause: F-R2-4 fix-pass sweep was scoped to design-notes Part XII.3 row 798 but didn't sweep all canonical docs for the same stale conflation.
+  - F-R3-2 (LOW) — Wording precision fix in OWNERSHIP_CONTRACT row 38 + POLYGLOT_GDD_DESIGN_NOTES line 799: "5 sibling top-level @index'd predicates" → "5 sibling top-level scalar predicates (3 with @index on hot query paths; 2 non-indexed)". Only 3 of 5 (algo_provenance, algo_version, review_due) carry @index; last_reviewed_at (datetime) + review_pass (int) are non-indexed per SKETCH §4.2.
 - ⏳ Archive existing SPEC §6.7 ta-patterns to `RESEARCH/ta_inspiration_history.md` — builder does this during Phase 4 per PLAN R2 A13.
-- ⏳ SPEC.md amendments — Phase 4 builder work; AFTER plan-QA R2 absorption commit lands (THIS commit).
+- ⏳ SPEC.md amendments — Phase 4 builder work; AFTER plan-QA R3 absorption commit lands (THIS commit).
 
 ---
 
