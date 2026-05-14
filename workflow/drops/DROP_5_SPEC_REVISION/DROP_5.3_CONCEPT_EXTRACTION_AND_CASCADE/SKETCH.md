@@ -436,7 +436,7 @@ Per A24 sentinel + plan-QA F3 finding: the §1.1.17 stub MUST NOT contain litera
 
 ### §11.4 5.3 does NOT author execution model
 
-Strict: 5.3 SPEC text does NOT contain scheduler, pool, back-pressure, dispatch-quota content. Sentinel §13.49 verifies (≤2 lines total in `git diff` containing those substrings — the §6.3 boundary line + the §1.1.17 stub forward-pointer line).
+Strict: 5.3 SPEC text does NOT contain scheduler, pool, back-pressure, dispatch-quota content. Sentinel §13.44 verifies (≤2 lines total in `git diff` containing those substrings — the §6.3 boundary line + the §1.1.17 stub forward-pointer line).
 
 **Evidence cite**: SKETCH R3 §14.10 REFINED; plan-QA F3 + F4 + F15 findings.
 
@@ -515,6 +515,7 @@ The build-QA proof + falsification agents run these sentinels against SPEC.md at
 - **§13.45** §6.3 bracket-marker resolution: `awk '/^### §6\.3/,/^### §[0-9]/' SPEC.md | grep -cE '\[FUTURE §1\.1\.17\]'` returns 0; `awk '/^### §6\.3/,/^### §[0-9]/' SPEC.md | grep -cE '§1\.1\.17'` returns ≥1.
 - **§13.46** `grep -cE '^- \*\*§1\.1\.(1[0-7]|[1-9])\b' SPEC.md` returns ≥15 (existing §1.1.1-§1.1.13 + §1.1.16 + new §1.1.17 = 15; §1.1.14/§1.1.15 reserved-not-landed for 5.4/5.5).
 - **§13.47** No workflow drop-IDs: `git diff HEAD SPEC.md | grep -cE '^\+.*(DROP[_-]?5|drop[_-]?5|sub-drop|workflow/drops/)'` returns 0. (Note: A24 regex `\b5\.[1-9]\b` previously caught §-anchor refs; refined to exclude `§5\.[1-9]` pattern.)
+- **§13.47.b** No bare workflow-version tokens (per plan-QA R2 F-R2-6 absorption): `git diff HEAD SPEC.md | grep -cE '^\+.*[^§\d]\b5\.[1-7]\b'` returns 0 (catches bare `5.7`-style tokens NOT preceded by `§` or digit; allows legitimate §5.X anchor references and semver strings like `v5.2.1`). PLAN A33 cites both §13.47 + §13.47.b.
 - **§13.48** No `v2` Hylla-framing: `git diff HEAD SPEC.md | grep -cE '^\+.*(\bHylla v2\b|\bHylla 2\b|next-gen Hylla|Hylla successor)'` returns 0.
 - **§13.49** No bare "forthcoming": `git diff HEAD SPEC.md | grep -cE '^\+.*forthcoming'` returns 0.
 - **§13.50** `mage check` from `next/` exits 0 (SPEC.md edits don't touch Go code; trivially green).

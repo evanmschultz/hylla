@@ -122,7 +122,12 @@
   - F-R4-2 (MEDIUM) — OWNERSHIP_CONTRACT line 47 algo registry row: `algo_metadata` (wrong field) replaced with `enrichment_algo_provenance` (node-level scalar predicate per LOCK §14.3; distinct from edge-level `algo_metadata` per Part IX.4).
   - F-R4-3 (LOW) — wording precision fix at 3 additional sites: SKETCH line 17 (also fixed `enrichment_metadata` framing → `enrichment_*` family), PLAN line 21, design notes line 1432. All now read "5 sibling top-level scalar predicates (3 with @index on hot query paths; 2 non-indexed)".
 - ✅ Stream F (LLM API library research) completed 2026-05-14 — deliverable at `RESEARCH/llm_api_lib.md`. Recommendation: stay on fantasy under environment-permission uncertainty (WebSearch/WebFetch denied; live-internet axes unverified). Follow-up routed to REFINEMENTS.md.
-- ⏳ Exhaustive doc-wide sweep — bash grep operations were denied at environment level; falsification R4's self-attack pass considered review_cadence + file_write_mode + LLM-driven + tuple-sub-axis as additional sweep targets and found "no other obvious sweep targets surfaced." Trusted; R5 would catch any remaining if convergence isn't real.
+- ✅ Exhaustive doc-wide sweep — R5 proof's full-Read sweep across 12 stale-token patterns returned ZERO stale-canonical residue. Pattern declared BROKEN.
+- ✅ QA twins R5 completed 2026-05-14 — proof PASS (all R4 fixes verified verbatim; 12-pattern sweep clean); falsification FAIL (3 LOW findings on DIFFERENT axis — sentinel-precision / cross-ref-typo within PLAN+SKETCH internal coordination). Falsification's own pattern-break verdict: BROKEN on stale-concept axis.
+- ✅ R5 fix-pass 2026-05-14: 3 trivial mechanical edits absorbed orch-direct:
+  - F-R5-1 (LOW) — PLAN A29: added parallel negative-sentinel `grep -cE 'summary_policy\.doc_files.*pending' SPEC.md returns 0` (matches A27's pattern).
+  - F-R5-2 (LOW) — SKETCH §11.4 typo: `§13.49` → `§13.44` (1-char fix; cited correct scheduler-content sentinel ID).
+  - F-R5-3 (LOW) — SKETCH §13 list: added §13.47.b entry that PLAN A33 references (back-propagated R2 F-R2-6 absorption from PLAN-only to SKETCH list).
 - ⏳ Archive existing SPEC §6.7 ta-patterns to `RESEARCH/ta_inspiration_history.md` — builder does this during Phase 4 per PLAN R2 A13.
 - ⏳ SPEC.md amendments — Phase 4 builder work; AFTER plan-QA R4 absorption commit lands (THIS commit).
 
