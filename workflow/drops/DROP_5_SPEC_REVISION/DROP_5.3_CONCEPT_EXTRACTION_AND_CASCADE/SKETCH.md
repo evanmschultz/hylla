@@ -14,7 +14,7 @@ This SKETCH is the DECISION + AMENDMENT-RECIPE document. Rationale lives in `RES
 5.3 amends `SPEC.md` to land:
 
 - **§4.11 reframe** — LLM-driven concept extraction flow replacing "auto-create" framing.
-- **§4.1.1 NEW** — `enrichment_metadata` as 5 sibling top-level `@index`'d predicates (NOT JSON sub-field wrapper).
+- **§4.1.1 NEW** — `enrichment_*` family as 5 sibling top-level scalar predicates (3 with `@index` on hot query paths; 2 non-indexed) — NOT a JSON sub-field wrapper. The `enrichment_metadata` JSON-blob framing is REJECTED per LOCK §14.3.
 - **§4.2.X NEW** — `doc.*` / `concept.*` / `paper.*` type families (stubs only; concrete predicates in DROP_16+).
 - **§4.X NEW** — re-review cadence shape (consumer-configurable lane).
 - **§1.2.4.5 NEW** — `summary_policy.doc_files` rule (the rule 5.2 registered as keypath-pending).

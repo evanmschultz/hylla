@@ -116,8 +116,15 @@
 - ✅ R3 fix-pass 2026-05-14: 2 sub-findings absorbed orch-direct:
   - F-R3-1 (HIGH) — OWNERSHIP_CONTRACT §7 line 157 stale references fixed: `enrichment_metadata.review_due` JSON-wrapper sub-field replaced with `enrichment_review_due: bool @index(bool)` flat predicate per LOCK §14.3; `visibility` classifier reference removed (DROPPED from MVP per dev simplification 2026-05-12; SKETCH §15.13). Root cause: F-R2-4 fix-pass sweep was scoped to design-notes Part XII.3 row 798 but didn't sweep all canonical docs for the same stale conflation.
   - F-R3-2 (LOW) — Wording precision fix in OWNERSHIP_CONTRACT row 38 + POLYGLOT_GDD_DESIGN_NOTES line 799: "5 sibling top-level @index'd predicates" → "5 sibling top-level scalar predicates (3 with @index on hot query paths; 2 non-indexed)". Only 3 of 5 (algo_provenance, algo_version, review_due) carry @index; last_reviewed_at (datetime) + review_pass (int) are non-indexed per SKETCH §4.2.
+- ✅ QA twins R4 completed — proof FAIL (1 HIGH F-R4-1 same-pattern-as-F-R3-1 coverage gap); falsification FAIL (3 findings: F-R4-1 dup + F-R4-2 MEDIUM `algo_metadata` mis-citation + F-R4-3 LOW imprecise wording in 3 more sites). Both twins flagged RECURRING NARROW-SCOPE-FIX-PASS PATTERN — fix-pass kept fixing named targets, missing same-concept instances elsewhere.
+- ✅ R4 fix-pass 2026-05-14: 4 distinct edits across 4 files absorbed orch-direct:
+  - F-R4-1 (HIGH/MEDIUM) — OWNERSHIP_CONTRACT line 144 5.7-SKETCH-author prompt directive: dropped "+ 2 visibility" reference; changed "5 tuple sub-axis additions" → "3 concurrency tuple sub-axis additions" + explicit cite to design notes Part XVIII.6 + SKETCH §15.13 (visibility classifier DROPPED per dev simplification 2026-05-12).
+  - F-R4-2 (MEDIUM) — OWNERSHIP_CONTRACT line 47 algo registry row: `algo_metadata` (wrong field) replaced with `enrichment_algo_provenance` (node-level scalar predicate per LOCK §14.3; distinct from edge-level `algo_metadata` per Part IX.4).
+  - F-R4-3 (LOW) — wording precision fix at 3 additional sites: SKETCH line 17 (also fixed `enrichment_metadata` framing → `enrichment_*` family), PLAN line 21, design notes line 1432. All now read "5 sibling top-level scalar predicates (3 with @index on hot query paths; 2 non-indexed)".
+- ✅ Stream F (LLM API library research) completed 2026-05-14 — deliverable at `RESEARCH/llm_api_lib.md`. Recommendation: stay on fantasy under environment-permission uncertainty (WebSearch/WebFetch denied; live-internet axes unverified). Follow-up routed to REFINEMENTS.md.
+- ⏳ Exhaustive doc-wide sweep — bash grep operations were denied at environment level; falsification R4's self-attack pass considered review_cadence + file_write_mode + LLM-driven + tuple-sub-axis as additional sweep targets and found "no other obvious sweep targets surfaced." Trusted; R5 would catch any remaining if convergence isn't real.
 - ⏳ Archive existing SPEC §6.7 ta-patterns to `RESEARCH/ta_inspiration_history.md` — builder does this during Phase 4 per PLAN R2 A13.
-- ⏳ SPEC.md amendments — Phase 4 builder work; AFTER plan-QA R3 absorption commit lands (THIS commit).
+- ⏳ SPEC.md amendments — Phase 4 builder work; AFTER plan-QA R4 absorption commit lands (THIS commit).
 
 ---
 

@@ -44,7 +44,7 @@ The contract is a **forward-looking living document**: rows can be added, refine
 | Config cascade L0-L6 (§3.1.X new) + TOML-canonical + DGraph-mirror | **5.5** | 5.2 (`[tuples.<id>]` storage location ref), all (cascade is canonical layer-knob home) |
 | MCP config surface (`hylla.config.show`, `hylla.config.reload`, `shadow.config.isolate` — §5.X new) | **5.5** | None |
 | Config canonical TOML + git-trackable invariant (§1.1.15) | **5.5** | None |
-| Algorithm registry deep detail (§4.3 — `internal/algoregistry/` shape + provenance lookup + version semantics + replay) | **5.6** | 5.2 (`algo_provenance_allowlist/denylist` format defined here, NOT in 5.2), 5.3 (`algo_metadata` field references registry entries) |
+| Algorithm registry deep detail (§4.3 — `internal/algoregistry/` shape + provenance lookup + version semantics + replay) | **5.6** | 5.2 (`algo_provenance_allowlist/denylist` format defined here, NOT in 5.2), 5.3 (`enrichment_algo_provenance` node-level scalar predicate per LOCK §14.3 references registry entries — distinct from edge-level `algo_metadata` per design notes Part IX.4) |
 | Concept canonical-ID hybrid (§4.10 — slug + alias table + optional external grounding) + concept-node shape (§4.2 — `slug`, `aliases`, `external_refs`) | **5.6** | 5.3 (concept-extraction populates identity-lane fields from 5.6 contract) |
 | Shadow-graph predicate-prefix-per-shadow (§3.X or §1.1.16) | **5.6** | 5.5 (MCP `shadow.config.isolate` tool defined in 5.5 references 5.6's shadow-graph implementation) |
 | Asymmetric kind-filter semantics — allow is HIERARCHICAL (per Rule 3); deny is LITERAL (does NOT propagate down is-a) — dev-confirmed 2026-05-12 reversal of prior §14.5 LOCK | **5.2** (R2 absorbs reversal into SPEC §3.1.3 Rule 3 + §14.5) | All (standing semantic from R2 forward) |
@@ -141,7 +141,7 @@ Every SPEC.md text authored after 5.7 lands (and retroactively absorbed into 5.1
 
 **Sub-drops 5.1 / 5.2 / 5.3 are exempt at their own SKETCH/build time** (5.7 hasn't landed yet) — DROP_5b absorbs their cross-refs retroactively, mechanically, orch-direct.
 
-**The 5.7 SKETCH author's prompt** carries the directive: "*Your job is to author the §1.1.17 invariant + §7 execution model + 5 tuple sub-axis additions (3 concurrency + 2 visibility per dev-confirmed 2026-05-12 5.3-C8 distribution), AND to extend this OWNERSHIP_CONTRACT.md §6 with any additional operation paths discovered during authoring. Future sub-drops anchor to your SPEC additions; you cannot retroactively change the invariant text without dev approval.*"
+**The 5.7 SKETCH author's prompt** carries the directive: "*Your job is to author the §1.1.17 invariant + §7 execution model + 3 concurrency tuple sub-axis additions (`capability_tier.concurrency_max`, `capability_tier.dispatch_priority`, `scope_binding.tenant_id`; the visibility sub-axes were DROPPED from MVP per dev simplification 2026-05-12 — see §1 row + design notes Part XVIII.6 + SKETCH §15.13), AND to extend this OWNERSHIP_CONTRACT.md §6 with any additional operation paths discovered during authoring. Future sub-drops anchor to your SPEC additions; you cannot retroactively change the invariant text without dev approval.*"
 
 ---
 
