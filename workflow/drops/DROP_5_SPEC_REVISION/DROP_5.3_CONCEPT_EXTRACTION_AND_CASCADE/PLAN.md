@@ -45,6 +45,8 @@ Per OWNERSHIP_CONTRACT.md §1 + SKETCH R3 §10. Items OUT OF SCOPE for 5.3:
 - **Per-language adapter implementations** — per-language adapter drops (DROP_16+).
 - **code.Block decomposition** — DROP_5b retroactive into 5.1 §4.2.
 - **Per-language IDBuilder** — DROP_5b retroactive into 5.1 §6.1.
+- **§6.2 tier-1 doc-catalog ↔ §4.2.1 namespace reconciliation** — DROP_5b retroactive into 5.1 §6.2 `Structural` row (substitute `doc.Document, doc.Section, doc.Heading, doc.Paragraph`). Per build-QA R2 CE 2.2-R2 (2026-05-14).
+- **§6.3 dep-set ORDER + stub-node enrichment-state semantics** — 5.7 scope (execution model owns dep-set + stub-node behavior). Per build-QA R2 SUSPECTED finding (2026-05-14).
 - **Per-type predicate enumeration for doc.*/concept.*/paper.*** — per-format adapter drops (DROP_16+).
 
 ---

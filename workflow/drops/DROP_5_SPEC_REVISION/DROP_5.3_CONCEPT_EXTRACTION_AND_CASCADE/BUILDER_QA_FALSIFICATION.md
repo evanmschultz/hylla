@@ -197,3 +197,249 @@ The builder removed the parenthetical "(5.1)" from §6.6.3 prose ("the current s
 ## Hylla Feedback
 
 N/A — review touched non-Go files only. Hylla MCP is Go-only; no Hylla queries were run.
+
+---
+
+## Droplet 5.3.1 — Round 2
+
+- **QA agent:** `go-qa-falsification-agent`
+- **Started:** 2026-05-14
+- **Scope:** post-fix-pass cumulative SPEC.md state; re-attack R1 CEs for residuals + fresh attack vectors (cross-ref integrity, type-namespace consistency, stale concepts, fail-loud, YAGNI, ambiguity).
+- **Files reviewed:**
+  - `SPEC.md` (worktree root; sections §1.1, §1.2.4, §3.1.3, §4.1.1, §4.2.1, §4.11, §4.14, §6.2, §6.3, §6.6, §6.7)
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/SKETCH.md` (§9, §11, §13)
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/PLAN.md`
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/BUILDER_WORKLOG.md` (R1 + fix-pass)
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/BUILDER_QA_FALSIFICATION.md` (R1)
+- **Methodology:** anti-fabrication — every CE backed by Read tool call with verbatim quote ≤2 lines; suspected-but-ungrounded findings recorded separately.
+
+### Verdict
+
+**fail** — 1 confirmed counterexample (cross-section type-namespace inconsistency that the R1 CE 2.2 fix-pass missed sweep-wise); 1 suspected-but-defensible (deferred); 2 informational findings.
+
+### Re-attack of R1-resolved CEs (residual sweep)
+
+#### CE 2.1 residual — §1.1.17 placement (RESOLVED, no residual)
+
+**Attack vector:** verify §1.1.17 monotonic placement; check whether other §1.1.X bullets out of order or whether anything else cross-references §1.1.17 with an ordering assumption that the move broke.
+
+**Evidence (Read SPEC.md:29-31):**
+```
+- **§1.1.13 Hylla does NOT use SQLite under any condition...
+- **§1.1.16 Search-result + graph-nav consumer-gate invariant...
+- **§1.1.17 — Bottom-up cascade ORDER is structurally observed...
+```
+
+§1.1.17 sits after §1.1.16. Monotonic restoration verified. §1.1.14 + §1.1.15 are absent (reserved per OWNERSHIP_CONTRACT §2; not within 5.3's authorship scope per A32 sentinel description). §6.3 cross-ref to §1.1.17 (line 827: "is per §1.1.17 and `[FUTURE §7]`") resolves correctly. No downstream cross-ref ordering assumption broken.
+
+**Status:** mitigated by fix-pass.
+
+#### CE 2.2 residual — `kind=doc.Section` substitution (STILL STANDING — cross-section inconsistency)
+
+**Attack vector (load-bearing fresh sweep):** the fix-pass justified `kind=doc.Section` via §4.2.1 type-family namespace. But does §6.2 (which 5.3 did NOT touch) still use UNprefixed `Document` / `Section` / `Heading` / `Paragraph` kind names for doc-side tier-1? If yes, §1.2.4.5's `kind=doc.Section` references a namespace prefix that §6.2's tier-1 catalog does NOT carry.
+
+**Evidence (Read SPEC.md:752-758, §6.2 doc-side tier-1 table):**
+
+```
+**Document-side, Tier 1** (per design notes Part II):
+
+| Family | Kinds |
+|---|---|
+| Structural | `Document`, `Section`, `Heading`, `Paragraph` (content-heavy) |
+| Academic (paper-specific) | `Theorem`, `Lemma`, `Proof`, `Definition`, `Corollary`, `Example`, `Remark`, `BibEntry` |
+```
+
+Unprefixed: `Document`, `Section`, `Heading`, `Paragraph`, `Theorem`, etc.
+
+**Evidence (Read SPEC.md:399-425, §4.2.1 type-family stubs):**
+
+```
+**`doc.*` type family** (structural document nodes):
+- **`doc.Doc`** — root container for a document...
+- **`doc.Section`** — heading-anchored container.
+- **`doc.Paragraph`** — leaf prose block.
+```
+
+Prefixed: `doc.Doc`, `doc.Section`, `doc.Paragraph`, etc.
+
+**Evidence (Read SPEC.md:43, §1.2.4.5):**
+
+> `summary_long_only` (DEFAULT) — LLM summary on `kind=doc.Section` ONLY; all other doc-side tier-1 kinds skip
+
+References the PREFIXED namespace.
+
+**Reasoning:** the drop introduced the `doc.*` prefix namespace in §4.2.1 (NEW) and §1.2.4.5 (NEW), but §6.2's pre-existing tier-1 doc kind catalog uses UNPREFIXED kind names. A reader querying `kind=doc.Section` against the §6.2-cataloged kinds gets ZERO results; a reader querying `kind=Section` against the §4.2.1-namespaced types gets ZERO results. Either:
+
+- (a) §4.2.1 should NOT use the `doc.` prefix (align with §6.2 convention), OR
+- (b) §6.2 needs an update to use `doc.*` prefix (but 5.3 SCOPE excludes §6.2 per OWNERSHIP_CONTRACT — would be a different drop), OR
+- (c) SPEC needs an explicit reconciliation paragraph: "§6.2's tier-1 doc kinds map to §4.2.1 namespace as `doc.<kind>`" or equivalent.
+
+R1 fix-pass justified `kind=doc.Section` based on §4.2.1's namespace consistency — but that justification looked only at §4.2.1↔§1.2.4.5 alignment; the cross-section pair §6.2↔§4.2.1 was unswept. This is the same pattern dev called out: "every concept fix-pass touched, sweep for the SAME concept elsewhere."
+
+**Defensibility consideration:** one could argue §6.2 will be updated retroactively by DROP_5b mechanical sed-replacement (the same way bracket-markers get absorbed). But:
+
+1. §6.2 kind updates are NOT a mechanical text replacement — they touch the canonical kind catalog and are load-bearing for the kind registry (§6.2 line 803 "Registry package: `internal/core/kindregistry/`"). This is semantic, not mechanical.
+2. SKETCH §11.3 partition explicitly enumerates bracket-marker absorption; no parallel SKETCH provision for cross-section kind-name reconciliation exists.
+3. No SPEC text states "§6.2 tier-1 doc kinds are implicitly `doc.*`-prefixed." A reader cannot infer the reconciliation; ambiguity is silent.
+
+**Severity:** medium — load-bearing semantic inconsistency. Affects the kind registry's discriminator. If a future per-format adapter emits `kind=doc.Section`, the §6.2-cataloged `Section` kind never matches; if it emits `kind=Section`, the §1.2.4.5 `doc_files` rule's `summary_long_only` mode never fires.
+
+**Suggested fix:** add a one-paragraph reconciliation note in §4.2.1 immediately after the type-family declaration: "Type-family-prefixed kind names (`doc.Doc`, `doc.Section`, etc.) are the canonical predicate values; the §6.2 tier-1 doc kind catalog's un-prefixed names (`Document`, `Section`, etc.) are SHORTHAND for cross-language family-naming and resolve to the prefixed form at registry-write time." OR explicitly defer the §6.2↔§4.2.1 reconciliation to a future drop in SKETCH-supplement form, but record that gap in REFINEMENTS.md so the next adapter drop catches it.
+
+**Status:** still standing.
+
+#### CE 2.3 residual — `[FUTURE §1.1.17]` partition (RESOLVED, no residual)
+
+**Attack vector:** verify every `[FUTURE §1.1.17]` and `§1.1.17` occurrence aligns with SKETCH §11.3 partition (§6.3 concrete; §4.11 + §4.14 + §6.7 keep bracket).
+
+**Evidence (Read SPEC.md:827, §6.3 boundary):**
+
+> The EXECUTION MODEL — concurrent dispatch, scheduling, pool sizing — is per §1.1.17 and `[FUTURE §7]`.
+
+Concrete `§1.1.17` ✓ (per SKETCH §11.3 partition for §6.3).
+
+**Evidence (Read SPEC.md:505, §4.11 step 5):**
+
+> operation timing per `[FUTURE §1.1.17]` / `[FUTURE §7]`.
+
+Bracket form ✓.
+
+**Evidence (Read SPEC.md:569, §4.14 mode-semantics `continuous`):**
+
+> Scheduling and pool sizing per `[FUTURE §1.1.17]` and `[FUTURE §7]`.
+
+Bracket form ✓.
+
+**Evidence (Read SPEC.md:987, §6.7 Pass 2):**
+
+> Both passes run per `[FUTURE §1.1.17]` and `[FUTURE §7]`.
+
+Bracket form ✓.
+
+All four occurrences match SKETCH §11.3 partition exactly. No residual.
+
+**Status:** mitigated by fix-pass.
+
+#### A33 residual — sub-drop / drop-ID tokens (RESOLVED, no residual; minor demonstrative ambiguity)
+
+**Attack vector:** verify zero `sub-drop` / `DROP_5` / `workflow/drops/` tokens in 5.3 additions; check whether the substituted prose introduces new ambiguity.
+
+**Evidence (Read SPEC.md:867-869, §6.6.3):**
+
+> **NEVER USE ta DIRECTLY.** ta is a one-way design study...
+> Mechanical enforcement of this sentinel (import-grep against `ta/` paths) is deferred to the first language-adapter drop where Go imports actually land — this SPEC-only drop has no Go code, so the sentinel has nothing to check.
+
+Phrase: "this SPEC-only drop has no Go code". The demonstrative "this" lacks a clear antecedent within SPEC itself (the SPEC doesn't define what "drop" means or which drop "this" is). A reader reading SPEC.md cold encounters undefined "this SPEC-only drop."
+
+**Defensibility consideration:** the prose semantically conveys "the SPEC-revision drop that authored this paragraph." A reader can infer it from context. The substitution achieves the A33 sentinel goal (no `sub-drop` literal) without inventing a worse alternative. The ambiguity is mild prose noise, not a load-bearing semantic gap.
+
+**Status:** mitigated by fix-pass; minor prose ambiguity noted but not load-bearing.
+
+### Fresh attack vectors
+
+#### Fresh CE 3.1 — §6.6.5 glob-notation contradicts no-glob predicate grammar (CONFIRMED, low severity)
+
+**Attack vector:** SPEC §6.6.5 explicitly states "no regex; no globs" for the 5-predicate grammar, but the content-group enumeration immediately above uses `*.X` glob notation.
+
+**Evidence (Read SPEC.md:885, 888, §6.6.5 skip-list content groups):**
+
+```
+- Binaries: `*.exe`, `*.dll`, `*.so`, `*.dylib`, `*.pyc`, `*.pyo`, `*.class`, `*.o`, `*.a`
+- Archives: `*.zip`, `*.tar`, `*.gz`, `*.bz2`, `*.xz`, `*.7z`, `*.rar`
+```
+
+**Evidence (Read SPEC.md:892, §6.6.5 grammar declaration):**
+
+> **Skip-list 5-predicate grammar (literal-only; no regex; no globs):**
+
+**Evidence (Read SPEC.md:897):**
+
+> 2. `basename_suffix` — exact extension match including the dot — literal trailing-string on basename, NOT a glob (e.g. `.pyc`, `.exe`).
+
+The basename_suffix examples are correctly given as `.pyc`, `.exe` (literal suffix form). But the immediately-above content groups use `*.pyc`, `*.exe` notation — which IS glob notation by convention.
+
+**Reasoning:** A careful reader sees the glob-notation list, then the "no globs" rule, then the literal-suffix predicate. The mapping `*.exe` (content group) → `basename_suffix=.exe` (predicate) is implicit but unstated. A SPEC implementer copy-pasting the content groups into binary const literals would write `*.exe` and break the predicate semantics.
+
+**Severity:** low — confusing but not load-bearing. A binary-const implementor following the predicate grammar will translate correctly; a naive reader gets a brief contradictory impression.
+
+**Suggested fix:** in §6.6.5 content groups, either (a) change `*.exe` to `.exe` to match the basename_suffix literal form, OR (b) add a one-line reconciliation note before the content groups: "Content-group notation `*.X` is informal shorthand for the `basename_suffix` predicate value `.X` (no actual glob matching)."
+
+**Status:** still standing as a low-severity polish item.
+
+### Suspected-but-defensible findings
+
+#### Suspected 4.1 — §6.3 wait-for-deps deadlock potential on external/stdlib deps
+
+**Attack vector:** §6.3 ORDER invariant requires every dep-set member reach `enriched`. External / stdlib deps may never be ingested (stub-node status). Without explicit auto-enrichment for stubs, parent enrichment would deadlock.
+
+**Evidence (Read SPEC.md:819, §6.3 ORDER invariant):**
+
+> parent enrichment MUST NOT begin until ALL members of a node's dep-set (defined per the refined-hybrid dep-tracking model at §6.7 — denormalized scalar lists `deps_internal / deps_stdlib / deps_external` plus typed `[uid] @reverse` edges) have reached status `enriched`.
+
+**Evidence (Read SPEC.md:1010, §6.7 stub-node retention):**
+
+> Stub nodes may stand in for not-yet-ingested targets. Future ingest of the target source promotes stub to full node; edge retains validity.
+
+**Reasoning:** the invariant says "ALL members" — including `deps_stdlib` and `deps_external` which may be stubs. No SPEC text states "stub nodes default to `status=enriched` for ORDER-eligibility purposes" or "external/stdlib dep-set members are treated as enriched at dispatch-eligibility time." A reader could conclude this is a deadlock condition.
+
+**Defensibility:** the actual ORDER semantics are fully owned by 5.7's §1.1.17 expansion (per SKETCH §11.4); 5.3 explicitly only lands the stub invariant. The "treat external/stub members as enriched" detail belongs to 5.7's scheduler logic. Not a 5.3 spec gap; a 5.7 obligation.
+
+**Status:** suspected — could not construct concrete grounded CE without crossing into 5.7's scope; tools tried: Read of §6.3, §6.7, §1.1.17 stub. Mark as Unknown routed to dev for 5.7 attention.
+
+### Informational findings (not CEs)
+
+#### Finding 5.1 — §1.1.14 + §1.1.15 numeric gap
+
+§1.1 list jumps §1.1.13 → §1.1.16 → §1.1.17. §1.1.14 + §1.1.15 are absent without an in-SPEC "reserved" marker. PLAN A32 + SKETCH note these are reserved per OWNERSHIP_CONTRACT §2 for 5.4/5.5 — but SPEC itself doesn't flag the gap. A cold reader sees an unexplained numeric jump. Not a 5.3 issue (5.3 didn't create the gap; the gap existed in HEAD~1); just noted. No action.
+
+#### Finding 5.2 — §1.1.17 stub cross-refs §6.3 for dep-set definition, but §6.3 cross-refs §6.7 for the actual definition
+
+Cross-ref chain: §1.1.17 → §6.3 → §6.7. One level of indirection. Defensible because §6.3 IS where the ORDER invariant is stated (and uses dep-set from §6.7 as substrate). Reading the cross-refs in either direction lands the reader on the right substrate. Mild but not a violation.
+
+---
+
+## Counterexamples (Round 2)
+
+### CE 2.2-R2 — Type-namespace inconsistency between §6.2 tier-1 doc catalog (unprefixed) and §4.2.1 type-family namespace (prefixed)
+
+**Severity:** medium. Load-bearing semantic gap missed by the R1 fix-pass scope (which only swept §4.2.1↔§1.2.4.5 pair). The §6.2 (pre-existing) ↔ §4.2.1 (new in 5.3) pair was unswept.
+
+**Verbatim evidence:**
+- SPEC.md:756 (§6.2 tier-1 doc): `| Structural | \`Document\`, \`Section\`, \`Heading\`, \`Paragraph\` (content-heavy) |`
+- SPEC.md:410 (§4.2.1): `- **\`doc.Section\`** — heading-anchored container.`
+- SPEC.md:43 (§1.2.4.5): `LLM summary on \`kind=doc.Section\` ONLY`
+
+**Suggested fix:** orchestrator-direct one-paragraph reconciliation in §4.2.1 OR defer the §6.2↔§4.2.1 namespace reconciliation to REFINEMENTS.md for a future adapter drop, but record the gap explicitly so it doesn't propagate silently.
+
+### CE 3.1-R2 — §6.6.5 glob-notation in content groups contradicts "no globs" rule
+
+**Severity:** low. Polish / clarity gap; not load-bearing for correctness (binary-const implementor will follow predicate grammar, not content-group notation).
+
+**Verbatim evidence:**
+- SPEC.md:885: `Binaries: \`*.exe\`, \`*.dll\`, \`*.so\`, \`*.dylib\`, \`*.pyc\`, \`*.pyo\`, \`*.class\`, \`*.o\`, \`*.a\``
+- SPEC.md:892: `**Skip-list 5-predicate grammar (literal-only; no regex; no globs):**`
+
+**Suggested fix:** one-line reconciliation note in §6.6.5 OR substitute `.exe` for `*.exe` in content-group lines.
+
+---
+
+## Summary
+
+**Verdict:** fail (1 medium CE + 1 low CE confirmed; R1's 3 CEs all mitigated; 1 suspected routed to 5.7).
+
+**Confirmed counterexamples (R2):**
+- **CE 2.2-R2 (medium)** — §6.2 unprefixed tier-1 doc kinds vs §4.2.1 prefixed namespace inconsistency. R1 fix-pass swept §4.2.1↔§1.2.4.5 but missed the §6.2 pair. Resolution: either reconciliation paragraph in §4.2.1, OR defer to REFINEMENTS.md with explicit gap-note.
+- **CE 3.1-R2 (low)** — §6.6.5 content-group glob notation (`*.exe`) inside a section that explicitly bans globs. Polish gap.
+
+**Mitigated R1 CEs (confirmed resolved by fix-pass):**
+- CE 2.1 (§1.1.17 placement): order is §1.1.13 → §1.1.16 → §1.1.17. ✓
+- CE 2.3 (`[FUTURE §1.1.17]` partition): §6.3 concrete; §4.11/§4.14/§6.7 bracket. ✓
+- A33 (sub-drop tokens): zero occurrences in additions. ✓
+
+**Suspected (routed):** §6.3 wait-for-deps deadlock on external/stdlib stub members — 5.7-scope expansion obligation, not 5.3 gap.
+
+**Routing recommendation:** orch to dispatch a build-R3 absorption OR orch-direct fix-pass for the 2 confirmed CEs. CE 2.2-R2 is the load-bearing one — needs a reconciliation paragraph in §4.2.1 (one Edit) OR explicit REFINEMENTS.md entry. CE 3.1-R2 is a polish single-line touch in §6.6.5. Suspected 4.1 routes to dev for 5.7 attention (not actionable in 5.3).
+
+## Hylla Feedback
+
+N/A — review touched non-Go files only (SPEC.md, SKETCH.md, PLAN.md, BUILDER_WORKLOG.md, prior BUILDER_QA_FALSIFICATION.md). Hylla MCP is Go-only; no Hylla queries were run.

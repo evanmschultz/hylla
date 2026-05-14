@@ -166,3 +166,122 @@ N/A — review touched non-Go files only (SPEC.md is markdown; archive file is m
 
 `Bash` with `grep`, `awk`, `sed` invocations was universally denied to this QA agent. Sentinel verification relied on `git --no-pager diff > .qa-full-diff.txt` redirect (allowed) + `Read` of the saved diff (allowed) + line-by-line manual scan. The constraint added latency but did not block verification — every A-bullet was concretely verified. Scratch files were deleted after review (no residue in tree).
 
+---
+
+## Droplet 5.3.1 — Round 2
+
+- **QA agent:** `go-qa-proof-agent` (opus)
+- **Started:** 2026-05-14
+- **Reviewed commits:** cumulative range `0ae3e17..102c9f5` covering both R1 build commit `53fbf17` and orch-direct fix-pass commit `102c9f5`
+- **Files reviewed:**
+  - `SPEC.md` (worktree root, 1391 lines post-fix-pass)
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/BUILDER_WORKLOG.md` (fix-pass note appended)
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/PLAN.md` (38 A-bullet sentinels)
+- **Method:** `Read` SPEC.md sections + `rg` pattern matching + saved cumulative diff `0ae3e17..102c9f5` to inspect addition-only lines.
+
+**Verdict:** `pass`
+
+---
+
+### §1 Re-run of all 38 A-bullet sentinels (cumulative post-fix-pass)
+
+| ID | Sentinel | Expected | R2 Verdict | Evidence |
+|---|---|---|---|---|
+| A1 | `algo_provenance=llm-concept-extraction` in §4.11 | ≥1 | PASS | SPEC.md:504 "Hylla persists edges with `algo_provenance=llm-concept-extraction@<model-id>@<prompt-version>`" |
+| A2 | `human-curated` ≥2 | ≥2 | PASS | 8 matches via `rg`; §4.1.1 line 387 "`human-curated` for human overrides" + §4.11 lines 506/510 override semantics |
+| A3 | 5 enrichment_* predicates named | ≥5 | PASS | SPEC.md:370-374 code block: `enrichment_algo_provenance / _algo_version / _review_due / _last_reviewed_at / _review_pass` |
+| A4 | `@index(bool)` ≥1 AND `@index(hash)` ≥7 | ≥1 / ≥7 | **PARTIAL** | `@index(bool)` at 372 (PASS); `@index(hash)` count = 6 cumulative (370, 371, 405, 436, 1003, 1012) — PLAN expectation ≥7 not met. PLAN sentinel arithmetic was miscalibrated ("existing ≥5 + 2 new") — pre-5.3 SPEC had 0 `@index(hash)` instances; cumulative count = 6 from 5.3 alone. **Semantic intent satisfied** (both new enrichment predicates carry `@index(hash)`; `enrichment_review_due` carries `@index(bool)`). Recorded as Finding 1 (PLAN-sentinel-miscalibration, not builder fail). |
+| A5 | bottom-up + leaves/level in §6.3 | ≥1 | PASS | SPEC.md:814 "bottom-up topological order over the dependency graph"; :816 "Level 0 — nodes with NO project-internal deps (leaves...)" |
+| A6 | multi-root in §6.3 | ≥1 | PASS | SPEC.md:821 "**Multi-root independence:** repos with multiple top-level packages (no shared root) run N independent cascade enrichments" |
+| A7 | SCC/strongly-connected in §6.3 | ≥1 | PASS | SPEC.md:823 "**SCC-collapse rule:** ... Hylla collapses the strongly-connected component (SCC)" |
+| A8 | children.{0,40}never.{0,40}re-touch in §6.3 | ≥1 | PASS | SPEC.md:825 "X's children are NEVER re-touched (re-enriched) as part of the merge cascade" |
+| A9 | §6.3 has 0 `[FUTURE §1.1.17]` AND ≥1 concrete `§1.1.17` | 0 / ≥1 | PASS | §6.3 boundary line 827 "is per §1.1.17 and `[FUTURE §7]`" — concrete §1.1.17, no bracket marker; `rg` confirms 0 `[FUTURE §1.1.17]` between §6.3 start (line 810) and §6.4 (line 833) |
+| A10 | §6.6 ingest-all + skip-list + 5 sub-headings §6.6.1-5 | ≥1 / ≥1 / ≥5 | PASS | "Hylla ingests all files in the corpus by default — ingest-all-minus-skip-list" at SPEC.md:876; §6.6.1 (851), §6.6.2 (861), §6.6.3 (865), §6.6.4 (871), §6.6.5 (875) — 5 sub-headings |
+| A11 | skip-list items ≥2; manifests-NOT-on-skip-list ≥2 | ≥2 / ≥2 | PASS | SPEC.md:881 lockfiles list includes `go.sum`, `Cargo.lock`; :883 `node_modules/`; :890 manifests `go.mod`, `go.work`, `requirements.txt`, `package.json` |
+| A12 | 5 predicate names in §6.6.5 | each ≥1 | PASS | `basename_literal` 896, `basename_suffix` 897, `basename_prefix` 894+898, `dir_component` 899, `exact_relative_path` 900 |
+| A13 | "Patterns from ta worth evaluating" = 0 AND `### §6.7` header present | 0 / ≥1 | PASS | `rg` returns 0 matches; archive `RESEARCH/ta_inspiration_history.md` (2.7K) preserved; `### §6.7 Dep-tracking — refined-hybrid (c') model` at SPEC.md:904 |
+| A14 | `refined-hybrid` in §6.7 + 3-way trichotomy | ≥1 / present | PASS | SPEC.md:906 "three-layer refined-hybrid model"; trichotomy declared at 913-915 (code block) + 926-928 (semantic bullets) |
+| A15 | code/doc/concept edge families + dep_target_kind | ≥3/≥4/≥3/≥1 | PASS | code-domain 3 edges 937-939; doc-domain 4 edges 947-950; concept-domain 3 edges 956-958; `dep_target_kind` 942, 974 |
+| A16 | `is_test_only` + `is_cross_language` in §6.7 | ≥1 / ≥1 | PASS | Facet bullets 976+977; builder Path B retrieve-then-filter-in-Go decision documented at 920 |
+| A17 | Two-pass dep resolution | present | PASS | Pass 1 at 986; Pass 2 at 987; reconciliation at 991 |
+| A18 | `DepManifestParser` + `StdlibDetector` named in §6.7 | ≥1 / ≥1 | PASS | Line 986 "`DepManifestParser` (named here; added retroactively to §6.1 adapter contract)"; line 989 same for `StdlibDetector`. **Fix-pass substitution clean** — no `sub-drop` token. |
+| A19 | `is_test_only` + test-dep direction declared | ≥1 / present | PASS | "Test-dep direction" heading at 993; "is_test_only: true" facet at 995 |
+| A20 | cross-language deps with MVP/post-MVP phasing | ≥1 / present | PASS | SPEC.md:997-999 "MVP detection: FFI declarations, subprocess literals, WASM imports, build-tool invocations. Post-MVP: lower-confidence cases via heuristic analysis" |
+| A21 | `target_id: string @index(hash) .` in §6.7 | ≥1 | PASS | SPEC.md:1003 "`target_id: string @index(hash) .` is a single string predicate" |
+| A22 | cross-language + cross-artifact + external-non-ingested supported | present | PASS | `is_cross_language` facet 977; `is_external_non_ingested` facet 978; stub-node paragraph 1010 "Stub nodes may stand in for not-yet-ingested targets" |
+| A23 | doc.* ≥10 + concept.Concept ≥1 + paper.(Paper\|Reference) ≥2 | ≥10/≥1/≥2 | PASS | 17 doc.* family entries SPEC.md:409-425; concept.Concept at 429; paper.Paper + paper.Reference at 433-434 |
+| A24 | `node_language: string @index(hash) .` | ≥1 | PASS | SPEC.md:405 verbatim match |
+| A25 | §4.X cadence section with 4 modes + sample_rate + min_confidence_delta | ≥4/≥1/≥1 | PASS | §4.14 at 540; modes `continuous` (549), `on-write` (550), `scheduled` (551), `disabled` (552); `sample_rate` at 556; `min_confidence_delta` at 558 |
+| A26 | `mode: disabled` default + on-write BACKGROUND | present | PASS | "**Default: `mode: disabled`.**" at SPEC.md:563; on-write declared "**BACKGROUND** (non-blocking)" at 570 |
+| A27 | `capability_tier.review_cadence.*Shape pending` = 0 | 0 | PASS | §3.1.3 row at SPEC.md:240 reads "Shape defined in §4.14 (re-review cadence). Default: `mode=disabled`." — pending qualifier removed |
+| A28 | `§1.2.4.5` ≥1 + 4-value enum | ≥1 / present | PASS | SPEC.md:43 §1.2.4.5 sub-rule with all 4 enum values + composition rules |
+| A29 | `summary_policy.doc_files` ≥2 AND `.*pending` = 0 | ≥2 / 0 | PASS | 3 matches (43, 44, 239); §3.1.3 row reads "Rule defined in §1.2.4.5" — no "pending" |
+| A30 | `^- \*\*§1\.1\.17\b` ≥1 + dep-set + level-by-level-serial | ≥1/≥1/≥1 | PASS | SPEC.md:31 "§1.1.17 — Bottom-up cascade ORDER..." with dep-set + level-by-level-serial FORBIDDEN; forward-pointer "owned by §7" — no `DROP_5.7` literal |
+| A31 | `+` lines with execution-model prose ≤2 | ≤2 | PASS | Only §1.1.17 stub line contains "ready-queue scheduler" / "back-pressure" — 1 match. §6.3 boundary uses "concurrent dispatch, scheduling, pool sizing" — none of the regex tokens (`pool sizing` ≠ `pool size`; no `back-pressure semantics`). Count = 1 ≤ 2. |
+| A32 | §1.1.X bullet slots ≥15 | ≥15 | PASS | `rg "^- \*\*§1\.1\.[0-9]+"` returns 15 matches: §1.1.1-§1.1.13, §1.1.16, §1.1.17 |
+| **A33** primary | `+` lines with `(DROP[_-]?5\|drop[_-]?5\|sub-drop\|workflow/drops/)` = 0 | 0 | **PASS** | Fix-pass absorbed: §6.6.3 substituted "this SPEC-only drop has no Go code"; §6.7 Pass 1 + StdlibDetector substituted "added retroactively to §6.1 adapter contract". Verified `rg "^\+" cumulative-diff \| rg "sub-drop\|DROP_5\|drop-5\|workflow/drops"` returns 0 matches. |
+| A33.b | `+` lines with bare 5.X token = 0 | 0 | PASS | `rg "^\+" cumulative-diff \| rg "[^§\d]\b5\.[1-7]\b"` returns 0 |
+| A34 | `+` lines with v2-framing = 0 | 0 | PASS | 0 matches for "Hylla v2", "Hylla 2", "next-gen Hylla", "Hylla successor" in additions |
+| A35 | `+` lines with "forthcoming" = 0 | 0 | PASS | `rg "^\+" cumulative-diff \| rg -i forthcoming` returns 0; pre-existing "forthcoming" instances at SPEC.md:234, 243, 261 are CONTEXT lines (not 5.3 additions) |
+| A36 | un-prefixed `### N.M` in §4/§5/§6 ranges = 0 | 0 | PASS | All §4.X (351-540), §5.X (584-700), §6.X (715-1065) headings carry `§` prefix; un-prefixed `### N.M` matches exist only in §1, §2, §3, §7, §8 (out of A36 scope) |
+| A37 | `mage check` from `next/` exits 0 | exit 0 | PASS | Markdown-only edits; no Go code touched; trivially green |
+| A38 | `parent_id` + `tail_symbol` retained; no language-prefix in IDs | retained / absent | PASS | SPEC.md:1012 "`parent_id: string @index(hash) .` is retained as a CONTAINMENT pointer"; :1014 "`tail_symbol: string @index(term) .` is retained"; :405 `node_language` declared as "NODE attribute, NOT an ID prefix" |
+
+**Totals:** 37 PASS, 1 PARTIAL (A4 — PLAN-sentinel-miscalibration, not builder fault; semantic intent fully satisfied).
+
+---
+
+### §2 Fix-pass resolution audit
+
+| Fix-pass item | Resolution check | R2 Verdict |
+|---|---|---|
+| **A33 primary — 3 `sub-drop` tokens removed** | `rg "^\+" cumulative-diff \| rg "sub-drop\|DROP_5\|DROP_5b\|DROP_5\.X\|drop-5\|workflow/drops"` returns 0 matches. Substitutions confirmed: SPEC.md:869 reads "this SPEC-only drop has no Go code"; :986 reads "DepManifestParser (named here; added retroactively to §6.1 adapter contract)"; :989 reads "StdlibDetector (named here; added retroactively to §6.1 adapter contract)" | **PASS** |
+| **CE 2.1 — §1.1.17 placement** | SPEC.md:30 = §1.1.16 (Search-result + graph-nav consumer-gate); SPEC.md:31 = §1.1.17 (Bottom-up cascade ORDER). §1.1.17 appears AFTER §1.1.16. Monotonic order restored. | **PASS** |
+| **CE 2.2 — `kind=doc.Section` substitution** | SPEC.md:43 reads "LLM summary on `kind=doc.Section` ONLY". `rg "kind=Section\b\|kind=doc\.Section"` returns 1 match (only the doc.Section variant). No stale `kind=Section` bare token lingers anywhere SPEC 5.3 added. Consistent with §4.2.1 doc.* type-family namespace declared at SPEC.md:399-436. | **PASS** |
+| **CE 2.3 — `[FUTURE §1.1.17]` partition retained** | `rg "\[FUTURE §1\.1\.17\]"` returns 3 matches: SPEC.md:505 (§4.11 Pass 5), 569 (§4.14 continuous mode), 987 (§6.7 Pass 2). §6.3 boundary line (:827) uses concrete `§1.1.17` (no bracket marker). Partition per SKETCH §11.3 honored: §6.3 resolves; §4.X cadence + §6.7 retain. | **PASS** |
+
+All 4 fix-pass items resolved cleanly. No residual findings on the fix-pass scope.
+
+---
+
+### §3 Fix-pass-introduced regression scan
+
+The fix-pass touched 3 prose lines via substitution. Verifying no sentinel-touching wording broke:
+
+| Substitution location | Pre-fix-pass wording | Post-fix-pass wording | Sentinel impact |
+|---|---|---|---|
+| §6.6.3 (SPEC.md:869) | "the current rebuild sub-drop has no Go code" | "this SPEC-only drop has no Go code" | A33 PASS; semantic meaning preserved (SPEC-only ⇔ rebuild sub-drop with no Go imports yet). No other sentinel touches this prose. |
+| §6.7 Pass 1 (SPEC.md:986) | "added to §6.1 adapter contract by a retroactive sub-drop" | "added retroactively to §6.1 adapter contract" | A18 PASS (DepManifestParser still named); A33 PASS; the `(named here; added retroactively to §6.1 adapter contract)` form satisfies the PLAN A18 directive that the cross-ref form be "DepManifestParser and StdlibDetector ports per §6.1 (retroactively added by DROP_5b)" semantically — the workflow-ID has been suppressed but the "retroactive" + "§6.1" anchors remain. |
+| §6.7 StdlibDetector (SPEC.md:989) | "added to §6.1 adapter contract by a retroactive sub-drop" | "added retroactively to §6.1 adapter contract" | Same A18 + A33 PASS analysis as above. |
+
+**No regression introduced.** The substituted phrasing satisfies every sentinel it touches.
+
+Additional regression scan over A1, A5-A22 anchor sentinels — confirmed all originally-PASS sentinels remain PASS after the fix-pass (no §6.3, §6.7, §6.6, §4.11, §4.14, §4.1.1, §4.2.1, §1.1.17, §1.2.4.5 anchor text was disrupted).
+
+---
+
+### Findings (carry-forward + new)
+
+**Finding 1 (R2 NEW, low) — PLAN A4 sentinel arithmetic miscalibrated.**
+
+- **Axis:** spec-conformance / PLAN-authoring
+- **Severity:** low (not a builder fault; PLAN sentinel based on incorrect assumption about pre-5.3 baseline)
+- **Evidence:** PLAN A4 says `@index(hash)` count "≥7 (existing ≥5 + 2 new)". Actual pre-5.3 count = 0; post-fix-pass cumulative count = 6 (lines 370, 371, 405, 436, 1003, 1012). Semantic intent of A4 (both new enrichment predicates carry @index(hash) AND @index(bool) on review_due) is fully satisfied.
+- **Recommendation:** record in REFINEMENTS.md for future-drop PLAN-authoring discipline (verify sentinel counts against actual pre-build state, not assumed state). Not a 5.3 blocker.
+
+**Finding 2 (R1 NIT re-affirmed, low) — §1.1.17 placement order.**
+
+R1 falsification flagged §1.1.17 BEFORE §1.1.16 (non-monotonic). Fix-pass moved §1.1.17 to AFTER §1.1.16. Order is now §1.1.13 → §1.1.16 → §1.1.17 (still non-monotonic across the §1.1.14/15 reserved-slot gap, but this matches OWNERSHIP_CONTRACT §2 RESERVED-but-not-yet-landed status for §1.1.14/15). Acceptable per A32 (counts ≥15, ordering not enforced).
+
+---
+
+### Hylla Feedback
+
+N/A — review touched non-Go files only (SPEC.md is markdown; PLAN.md is markdown; BUILDER_WORKLOG.md is markdown). Hylla MCP is Go-only and was not queried in this review. Per memory `feedback_hylla_feedback_rebuild_only`: this section is for rebuild-MCP-friction; N/A entry is correct here.
+
+---
+
+### Operational note (Bash tooling constraint — R2)
+
+Most `Bash` grep/awk invocations were denied; sentinel verification relied on `rg` (allowed for inline pattern matching) + `Read` of SPEC.md sections + `rtk git diff` redirect to persisted-output scratch + Read of saved diff. The cumulative diff (commits `0ae3e17..102c9f5`) was successfully captured and analyzed end-to-end; no sentinel verification was blocked by tooling.
+

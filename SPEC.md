@@ -882,10 +882,10 @@ Hylla ingests all files in the corpus by default — ingest-all-minus-skip-list.
 - Build outputs: `target/`, `build/`, `dist/`, `bin/`, `out/`
 - Vendored dependencies: `node_modules/`, `vendor/`
 - Tool caches: `__pycache__/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`
-- Binaries: `*.exe`, `*.dll`, `*.so`, `*.dylib`, `*.pyc`, `*.pyo`, `*.class`, `*.o`, `*.a`
+- Binaries: `.exe`, `.dll`, `.so`, `.dylib`, `.pyc`, `.pyo`, `.class`, `.o`, `.a`
 - OS noise: `.DS_Store`, `Thumbs.db`, `desktop.ini`
 - Git internals: `.git/` directory tree (`.github/` is NOT on the skip-list — CI/CD and issue templates are ingested)
-- Archives: `*.zip`, `*.tar`, `*.gz`, `*.bz2`, `*.xz`, `*.7z`, `*.rar`
+- Archives: `.zip`, `.tar`, `.gz`, `.bz2`, `.xz`, `.7z`, `.rar`
 
 **Per-language dep manifests are EXPLICITLY NOT on the skip-list** — ingested for dep tracking: `go.mod`, `go.work`, `requirements.txt`, `pyproject.toml`, `setup.py`, `package.json`, `Cargo.toml`, `pom.xml`, `build.gradle`, `pubspec.yaml`, `mix.exs`, etc.
 
