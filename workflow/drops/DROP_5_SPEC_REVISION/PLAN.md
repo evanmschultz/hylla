@@ -38,7 +38,7 @@ Seven sub-drops (5.1-5.7), sequential ordering enforced by `blocked_by` chain. E
 
 ### Sub-drop 5.3 — Concept extraction LLM-driven + bottom-up cascade + code-project docs ingest
 
-- **State:** planning
+- **State:** done (closed 2026-05-14)
 - **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/`
 - **Scope:** SPEC §4.11 reframe from "auto-create" to LLM-driven + periodic re-review. §4.1 `algo_metadata` JSON field + re-review version dimension. §6.3 explicit bottom-up topological cascade order + merge-cascade-walks-ancestors-only invariant. §6.6 code-project docs (README/CHANGELOG/docs/*.md/CONTRIBUTING) as named scopes. New §4.X re-review cadence as consumer-configurable lane.
 - **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Part IV.

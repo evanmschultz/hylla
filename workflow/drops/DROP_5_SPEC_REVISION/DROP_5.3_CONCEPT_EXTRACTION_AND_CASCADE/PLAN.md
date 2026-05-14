@@ -1,6 +1,6 @@
 # DROP_5.3 — Concept extraction + cascade ORDER + ingest + dep-tracking refined-hybrid + doc-side type families
 
-**State:** building
+**State:** done
 **Blocked by:** — (5.2 done 2026-05-12; plan-QA R5 converged 2026-05-14 with pattern broken on stale-concept axis; orch+dev accepted Path B advance-to-building)
 **Paths (expected):** `SPEC.md` (worktree root; markdown-only amendments); `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/RESEARCH/ta_inspiration_history.md` (archive for existing §6.7 ta-patterns prose)
 **Packages (expected):** — (markdown only; no Go packages)
@@ -8,7 +8,7 @@
 **Workflow:** `workflow/drops/WORKFLOW.md`
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Started:** 2026-05-12
-**Closed:** —
+**Closed:** 2026-05-14
 **R2 absorption:** clean rewrite 2026-05-13; supersedes R1 in full per dev directive. R1 in git history (commit 0d468a4).
 
 ---
