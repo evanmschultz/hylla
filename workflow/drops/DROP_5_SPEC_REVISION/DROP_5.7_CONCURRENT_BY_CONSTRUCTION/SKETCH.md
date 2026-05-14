@@ -1,6 +1,6 @@
-# DROP_5.7 — Concurrent-by-construction invariant + execution model + concurrency tuple sub-axes (SKETCH R1)
+# DROP_5.7 — Concurrent-by-construction invariant + execution model + concurrency tuple sub-axes (SKETCH R2)
 
-**Status:** R1 initial draft — authored by planner subagent 2026-05-14.
+**Status:** R2 — broad-sweep absorption of plan-QA R1 + dev design decisions (2026-05-14).
 **Audience:** dev (sign-off on §13 LOCKS) + builder for Phase 4 + plan-QA twins.
 **Source contracts:** `POLYGLOT_GDD_DESIGN_NOTES.md` Part XVII (primary, canonical); `workflow/drops/DROP_5_SPEC_REVISION/OWNERSHIP_CONTRACT.md` §1 + §6; `SPEC.md` post-5.3 close (§1.1.17 stub at line 31, §3.1.3 table, §7 "Quality bars"); `DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/SKETCH.md` R3 (structural + sentinel template).
 
@@ -71,7 +71,9 @@ The 5.3 stub was focused on ORDER (dep-set semantics) as the bridge from §6.3 t
 - Current §10 "Migration path" → §11 "Migration path"
 - Current §11 "Deferred features" → §12 "Deferred features"
 
-All internal SPEC.md cross-references to §7.* / §8.* / §9.* / §10.* / §11.* must be updated to reflect the new numbers. Sentinel §13.5 LOCK and §14.1 verification sentence both enforce this.
+All internal SPEC.md cross-references to §7.* / §8.* / §9.* / §10.* / §11.* / §12.* must be updated to reflect the new numbers. Sentinels §13.41-§13.44 + §14.1 verification sentence both enforce this.
+
+**ALSO: §12 "References" → §13 "References" (CRITICAL — planner-QA confirmed SPEC has 12 sections, not 11).** The renumber table above is exhaustive; §12 References MUST shift to §13 References. Add sentinel §13.41.f (see §13 sentinels).
 
 ### §4.1 §7 "Execution Model" — opening
 
@@ -107,15 +109,15 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 - Default: `min(NumCPU * 2, 16)`; minimum 1.
 - Per-spawn override via `capability_tier.concurrency_max` (§3.1.3).
-- Process-wide ceiling enforced: a per-spawn `concurrency_max` NEVER raises the pool above the process-wide ceiling.
+- Process-wide ceiling enforced: the process ceiling is `min(NumCPU * 4, 64)` (hard maximum; never configurable above this). A per-spawn `concurrency_max` NEVER raises the pool above the process ceiling. If `concurrency_max > process_ceiling`, the effective value is `min(concurrency_max, process_ceiling)` AND a structured WARNING-level log entry is emitted at startup listing the requested value, the ceiling, and the effective value. No silent clamping — every ceiling-hit is visible in startup logs.
 
 **Per-tenant cap (multi-tenant mode):**
 
-- Per-tenant goroutine slot count from L_3 / L_4 config (5.5 territory). One tenant cannot starve the pool.
+- Per-tenant goroutine slot count is set via the config cascade (§3.1.X); one tenant cannot starve the pool. Default 4 workers per tenant; config-cascade-owned (exact storage in a future config-cascade SPEC-revision drop).
 
 **Per-algo cap:**
 
-- CPU-bound algorithms (embeddings, tree-walks) and LLM-call-bound algorithms (summarization, concept-extraction) may carry per-algo concurrency caps to prevent rate-limit saturation. Default values + per-algo overrides are defined in the algorithm registry (§4.3 + 5.5/5.6 territory). This sub-section declares that per-algo caps EXIST; exact defaults are registry-owned.
+- CPU-bound algorithms (embeddings, tree-walks) and LLM-call-bound algorithms (summarization, concept-extraction) may carry per-algo concurrency caps to prevent rate-limit saturation. Default values + per-algo overrides are defined in the algorithm registry per §4.3; exact defaults are registry-owned (a future algorithm-registry SPEC-revision drop specifies them). This sub-section declares that per-algo caps EXIST at the SPEC level.
 
 **Back-pressure:**
 
@@ -136,7 +138,7 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 **Concurrency:** DM-LLMs run IN PARALLEL across documents (one DM-LLM per top-level doc; fanout per top-level section if structure permits). DM-LLM output feeds the ready-queue scheduler with unit-tagged enrichment tasks — same scheduler as §7.1.
 
-**Cost model:** DM-LLM dispatch counts against the per-tenant LLM-call quota. DM-LLM is a cheap-model role (e.g. haiku-class); per-unit enrichment is the expensive-model role (sonnet/opus-class).
+**Cost model:** DM-LLM dispatch counts against the per-tenant LLM-call quota. DM-LLM uses the model bound to algorithm-registry entry `dm-llm` per §4.3; configuration cascade per §3.1.X resolves the model identifier. No provider-coupled tier names in SPEC — model binding lives in the cascade.
 
 **Code corpora:** AST IS the decision; no DM-LLM needed. The DM-LLM machinery is dormant for code paths.
 
@@ -150,10 +152,10 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 **Tenant isolation:**
 
-- Each tenant has its own goroutine quota (L_3 / L_4 config; default 4 workers per tenant — 5.5 owns config storage; §7.4 declares the semantics).
+- Each tenant has its own goroutine quota (default 4 workers per tenant; config-cascade-owned per §3.1.X; §7.4 declares the semantics).
 - Tenant-A's ingestion does NOT starve Tenant-B's queries: separate ready queues per tenant; shared worker pool with per-tenant quota.
-- Tenant config isolation: L_3 / L_4 config layers are per-tenant (5.5 territory; §7.4 references).
-- Algo registry MAY be shared (5.6 territory) but per-tenant `algo_provenance_allowlist` (§3.1.3 `trust` group) controls visible algos.
+- Tenant config isolation: config cascade layers are per-tenant (§3.1.X; §7.4 references — exact storage in a future config-cascade SPEC-revision drop).
+- Algo registry MAY be shared but per-tenant `algo_provenance_allowlist` (§3.1.3 `trust` group) controls visible algos (scoping detail in a future algorithm-registry SPEC-revision drop).
 
 **Concurrent ingestion across tenants:** multiple tenants ingesting different artifacts concurrently proceed without cross-tenant interference. Dispatch fairness: weighted-round-robin per `capability_tier.dispatch_priority`.
 
@@ -184,6 +186,44 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 **Evidence cite:** Part XVII.2.5 + XVII.5.
 
+### §4.7 §7.6 — Structured-output dispatch (NEW — B2 dev decision)
+
+**Context:** algorithm registry entries (§4.3; deep detail in a future algorithm-registry SPEC-revision drop) carry an `output_mode` field declaring the structured-output mechanism the algo requires. The DISPATCHER behavior — reading `output_mode` and switching modes — is 5.7-owned (execution model). The algo-entry field shape is a future algorithm-registry SPEC-revision drop.
+
+**`output_mode` values:**
+
+- `object` — dispatcher uses `ObjectCall[T]` (requires provider `ObjectMode` support); returns an `ObjectResult[T]`.
+- `tool` — dispatcher uses `AgentTool[T]` via `NewAgentTool[TInput any]`; returns structured result via tool-calling (requires provider tool-calling support).
+- `auto` — dispatcher probes provider capability at startup. If provider supports `ObjectMode`, uses `object`. If provider supports only tool-calling, uses `tool`. If provider supports neither, fails loudly at startup with a structured error naming the algorithm and the missing capability. No silent fallback.
+
+**Fantasy type references (cross-ref for builder):** `charm.land/fantasy.ObjectMode`, `ObjectResult[T]`, `NoObjectGeneratedError`, `Agent`, `NewAgentTool[TInput any]`. These are the fantasy-layer primitives the dispatcher uses — new, not yet in tree.
+
+**DISPATCHER LOCK:** a provider–algo mismatch (`output_mode=object` + provider lacking `ObjectMode`) MUST fail loudly at startup. Never at enrichment dispatch time (too late). Mismatch discovery at request-time is a correctness bug.
+
+**Ownership split:**
+- 5.7 owns: SPEC §7.6 declaring the dispatcher behavior (reads `output_mode`, switches modes per above rules; validates at startup; fail-loud on mismatch).
+- Future algorithm-registry SPEC-revision drop owns: `output_mode` field shape in algo-entry records; per-algo declarations.
+
+**Evidence cite:** dev decision (B2) 2026-05-14; fantasy types from `charm.land/fantasy` API (new, not yet in tree — builder verifies current fantasy API surface at Phase 4 time via Context7).
+
+### §4.8 §7.7 — `models.<algo_id>` cascade keypath family (NEW — B3 dev decision)
+
+**Context:** algorithm registry entries carry a `model_keypath: string` field (a future algorithm-registry SPEC-revision drop owns the field shape). `model_keypath` references the cascade location of the model identifier for that algorithm — it is NOT the model identifier itself.
+
+**`models.<algo_id>` keypath family:**
+
+- Each algorithm `<algo_id>` in the registry (e.g. `dm_llm`, `concept_extraction`, `summarization`) MAY have a corresponding `models.<algo_id>` key in the config cascade (§3.1.X).
+- The value at `models.<algo_id>` is the model identifier string (e.g. `anthropic/claude-3-5-haiku-20241022` or any provider-prefixed ID per §2.1 capability axis config).
+- Resolution follows the full cascade L_0-L_6; the most-specific non-empty layer wins.
+- **Fail-loud if unset at every cascade layer:** if `models.<algo_id>` is unresolved (absent at all cascade layers for an algo that requires a model), startup MUST fail with a structured error naming the algorithm and the missing keypath. No silent fallback to any default model. This is a hard invariant per `feedback_fail_loud_always`.
+
+**Ownership split:**
+- The `models.<algo_id>` cascade keypath FAMILY is 5.5-territory (config cascade owns keypath family declaration; a future config-cascade SPEC-revision drop specifies storage).
+- The `model_keypath` algo-entry field shape is a future algorithm-registry SPEC-revision drop territory.
+- 5.7 REFERENCES both (DM-LLM in §7.3 uses `models.dm_llm`; the DISPATCHER in §7.6 reads `model_keypath` to resolve the correct cascade key). §7 is the canonical cross-ref for the resolution-and-fail-loud behavior.
+
+**Evidence cite:** dev decision (B3) 2026-05-14.
+
 ---
 
 ## §5 §3.1.3 tuple sub-axis additions
@@ -194,8 +234,8 @@ Per §3.3 open-registry semantics (5.2): additions do not break existing consume
 
 | Group | Sub-axis | Type | Default | Notes |
 |---|---|---|---|---|
-| `capability_tier` | `capability_tier.concurrency_max` | int (1–256) | `min(NumCPU * 2, 16)` | Per-spawn worker pool size cap. Overrides process default for this spawn only; NEVER raised above process-wide ceiling. See §7.2. |
-| `capability_tier` | `capability_tier.dispatch_priority` | int (1–100) | 50 | Weighted-round-robin scheduling weight in multi-tenant mode. Higher = more frequent dispatch turns. CLI mode (single-tenant, `tenant_id` unset): irrelevant but accepted. See §7.4. |
+| `capability_tier` | `capability_tier.concurrency_max` | int (1-256) | `min(NumCPU * 2, 16)` | Per-spawn worker pool size cap. Overrides process default for this spawn only; NEVER raised above process-wide ceiling (ceiling = `min(NumCPU * 4, 64)`; ceiling-hit emits WARNING log). See §7.2. |
+| `capability_tier` | `capability_tier.dispatch_priority` | int (1-100) | 50 | Weighted-round-robin scheduling weight in multi-tenant mode. Higher = more frequent dispatch turns. CLI mode (single-tenant, `tenant_id` unset): irrelevant but accepted. See §7.4. |
 | `scope_binding` | `scope_binding.tenant_id` | str | unset | Multi-tenant isolation key. Required when Hylla runs in remote service mode; unset = single-tenant CLI mode. See §7.4. |
 
 **Visibility sub-axes NOT added.** Per dev simplification 2026-05-12: no `visibility` tuple sub-axis in MVP. Read-time filtering via existing `kinds_allow/deny` + `language_allow/deny` sub-axes (5.2-owned). OWNERSHIP_CONTRACT.md §1 + design notes Part XVIII.6 confirm this.
@@ -242,22 +282,41 @@ The §7 opening sentence (§4.1) explicitly names OWNERSHIP_CONTRACT.md §6 cros
 |---|---|---|
 | §7 | §8 | Quality bars |
 | §8 | §9 | Consumer contracts |
-| §9 | §10 | Hosted mode auth |
+| §9 | §10 | Hosted mode auth (Cloud + auth boundary) |
 | §10 | §11 | Migration path |
-| §11 | §12 | Deferred features |
+| §11 | §12 | Deferred / out-of-scope |
+| §12 | §13 | References |
 
-**Internal cross-references in SPEC.md that must be updated:**
+**CRITICAL: §12 References shifts to §13 References.** SPEC.md has 12 top-level sections before 5.7, NOT 11 (confirmed by plan-QA-falsification). All 6 sections renumber; inserting §7 Execution Model makes SPEC have 13 top-level sections after 5.7.
 
-The builder must search SPEC.md for all occurrences of `§7`, `§8`, `§9`, `§10`, `§11` (as SPEC section references, NOT sub-section references within the new §7 such as `§7.1`, `§7.2`, etc.) and update them to their new numbers. Key references to audit:
+**Internal cross-references in SPEC.md that must be updated (exhaustive enumeration from plan-QA-falsification sweep):**
 
-- §1.1.1 (current §10 migration reference — will become §11): `lives only in §10 migration and §11 deferred` → `§11 migration and §12 deferred`.
-- §1.3 (Wails desktop reference to §10): check for §10 mentions.
-- §4.7 "Storage shape" reference to existing DGraph schema: check for §7 mentions.
-- §5.1 table `Drop introducing it on current tree` column: check for §7/§8 references.
-- §5.3 capability classes: check for §5.4/§5.5 sub-section references within §5 (these are NOT affected — §5 stays §5).
-- §6.3 `[FUTURE §7]` bracket-marker: this bracket-marker now RESOLVES to the concrete §7 anchor. The 5.7 diff must replace `[FUTURE §7]` in §6.3 with the literal `§7`. Sentinel §13.8.b verifies.
+The builder must search SPEC.md for all occurrences of `§7`, `§8`, `§9`, `§10`, `§11`, `§12` (as SPEC section references — NOT sub-section refs within the new §7 itself, such as `§7.1`, `§7.2`) and update to new numbers. Confirmed inbound references from SPEC read:
 
-Sentinel §13.8.a verifies the old §7 title "Quality bars" now appears under §8. Sentinel §13.8.b verifies `[FUTURE §7]` no longer appears in §6.3.
+| SPEC line (approx) | Current text (extract) | Required change |
+|---|---|---|
+| 17 | "§10 migration and §11 deferred" | "§11 migration and §12 deferred" |
+| 52 | "see §8" (Consumer roadmap cross-ref) | "see §9" |
+| 185 | "§11 deferred rationalization" | "§12 deferred rationalization" |
+| 343 | "Roadmap-deferred per §11" | "per §12" |
+| 590 | "see §8.4" (Tillsyn consumer) | "see §9.4" |
+| 689 | "wiring per §10" (Tillsyn dogfood) | "per §11" |
+| 827 | `[FUTURE §7]` in §6.3 boundary sentence | `§7` (resolved by 5.7; sentinel §13.44) |
+| 857 | "per §11.13 — preprocessed" (PDF) | "§12.13" |
+| 873 | "§11.13 deferred" (PDF-to-markdown) | "§12.13" |
+| 1158 | "see §9" (hosted HTTP API) | "see §10" |
+| 1169 | "§9" (Wails hosted mode) | "§10" |
+| 1302 | "§8.1" (TUI rebuild roadmap) | "§9.1" |
+| 1304 | "§10.6" (Tillsyn dogfood roadmap) | "§11.6" |
+| 1305 | "§9" (hosted API roadmap) | "§10" |
+| 1320 | "roadmap-deferred per §11" | "per §12" |
+| 1324 | `## 11. Deferred / out-of-scope` header | `## 12. Deferred / out-of-scope` |
+| 1328-1340 | §11.1 ... §11.13 (13 sub-section anchors in Deferred body) | §12.1 ... §12.13 |
+| 1344 | `## 12. References` header | `## 13. References` |
+
+Sub-section headers that shift: every `### 8.X` (Quality bars), `### 9.X` (Consumer contracts), `### 10.X` (Cloud/auth), `### 11.X` (Migration) header text must be updated. The builder audits ALL sub-section headers under renumbered sections, not just `##` top-level headers.
+
+Sentinel §13.41 verifies the old §7 title "Quality bars" now appears under §8. Sentinel §13.44 verifies `[FUTURE §7]` no longer appears in §6.3. Additional per-ref sentinels §13.41.a-§13.41.f cover all 6 top-level header renumbers (see §13 sentinels).
 
 ---
 
@@ -265,7 +324,7 @@ Sentinel §13.8.a verifies the old §7 title "Quality bars" now appears under §
 
 5.7 is a markdown-only SPEC-amendment sub-drop. Same single-droplet rationale as DROP_5.1 + DROP_5.2 + DROP_5.3: one SPEC.md diff in one builder pass.
 
-The SPEC additions are substantial (§1.1.17 expansion + §7 section with 5 sub-sections + 3 tuple sub-axis rows + section renumbering + internal cross-ref updates) but they are logically coherent: one insertion point (§1.1.17), one new section (§7), one table append (§3.1.3). A single build-QA pass can cover all acceptance criteria. Multi-droplet split is NOT warranted.
+The SPEC additions are substantial (§1.1.17 expansion + §7 section with 7 sub-sections + 3 tuple sub-axis rows + section renumbering + 18+ internal cross-ref line updates + B2 structured-output sub-section + B3 model-keypath sub-section) but they are logically coherent: one insertion point (§1.1.17), one new section (§7), one table append (§3.1.3). A single build-QA pass can cover all acceptance criteria. Multi-droplet split is NOT warranted.
 
 Exception trigger: if build-QA determines QA-failure-locality is compromised (e.g. §1.1.17 expansion passes but §7 has issues), a 5.7.1a / 5.7.1b split may be warranted. QA agents' call.
 
@@ -280,7 +339,10 @@ Exception trigger: if build-QA determines QA-failure-locality is compromised (e.
 - **§9.5** Back-ingest builder drop → POST-MVP (5.7 writes the forward-pointer only).
 - **§9.6** DROP_5b retroactive cross-ref absorption: `[FUTURE §1.1.17]` + `[FUTURE §7]` markers in §4.11, §4.14, §6.7 → resolved by DROP_5b; 5.7 does NOT touch those. The only `[FUTURE §7]` that resolves in 5.7's diff is the one in §6.3 (see §7 above).
 - **§9.7** Per-algo cap default values → 5.5 (config layer) + 5.6 (algo registry entry shape).
-- **§9.8** Tenant config isolation implementation (L_3 / L_4 config layers per-tenant) → 5.5.
+- **§9.8** Tenant config isolation implementation (config cascade layers per-tenant) → 5.5.
+- **§9.9** `output_mode` field shape in algo-entry records → a future algorithm-registry SPEC-revision drop (5.6 territory). 5.7 owns the dispatcher behavior only.
+- **§9.10** `models.<algo_id>` cascade keypath family declaration + storage → 5.5 (config cascade). 5.7 owns the reference + fail-loud semantics. `model_keypath` algo-entry field → a future algorithm-registry SPEC-revision drop (5.6 territory).
+- **§9.11** `enrichment_status` / `enrichment_ineligible` predicate home in DGraph schema → DROP_5b retroactive (§4.1.1 predicate registration). 5.7 authors the LOGICAL STATE in §7.1; the schema-slot is DROP_5b-owned. See OWNERSHIP_CONTRACT.md §1 new row.
 
 ---
 
@@ -294,7 +356,7 @@ Exception trigger: if build-QA determines QA-failure-locality is compromised (e.
 
 ## §11 SPEC section count impact
 
-Before 5.7: SPEC.md has 11 numbered top-level sections (§1 through §7 Quality bars = current §7, then continuing...). After 5.7: 12 numbered top-level sections. The new §7 is inserted between §6 (Polyglot tree-sitter ingestion) and §8 (Quality bars, formerly §7). This is the natural placement for an execution-model section — it logically follows the ingestion contract (§6) that defines what runs concurrently.
+Before 5.7: SPEC.md has 12 numbered top-level sections (§1-§12, with §12 References at the tail — confirmed by plan-QA-falsification review). After 5.7: 13 numbered top-level sections. The new §7 is inserted between §6 (Polyglot tree-sitter ingestion) and §8 (Quality bars, formerly §7). §12 References shifts to §13 References. This is the natural placement for an execution-model section — it logically follows the ingestion contract (§6) that defines what runs concurrently.
 
 ---
 
@@ -305,8 +367,8 @@ Before 5.7: SPEC.md has 11 numbered top-level sections (§1 through §7 Quality 
 - **File:** `SPEC.md` (worktree root; markdown-only amendments)
 - **Paths:** `SPEC.md`
 - **Packages:** — (no Go code)
-- **What:** Replace §1.1.17 stub with full 6-clause invariant text. Renumber §7→§8 through §11→§12. Insert new §7 "Execution Model" (5 sub-sections). Append 3 rows to §3.1.3 table. Update internal cross-refs. Replace `[FUTURE §7]` in §6.3 with `§7`. Update §1.1.1 and any other inter-section references affected by renumbering.
-- **Acceptance:** sentinel battery §13.1-§13.44 passes (enumerated below).
+- **What:** Replace §1.1.17 stub with full 6-clause invariant text. Renumber §7→§8 through §12→§13. Insert new §7 "Execution Model" (7 sub-sections: §7.1-§7.7). Append 3 rows to §3.1.3 table. Update all 18+ inbound cross-refs (see §7 table). Replace `[FUTURE §7]` in §6.3 with `§7`. No tier-coupled model names in SPEC text.
+- **Acceptance:** sentinel battery §13.1-§13.X passes (enumerated below; R2 extends to §13.55+ with new sentinels).
 
 ---
 
@@ -366,17 +428,52 @@ Build-QA proof + falsification agents run these sentinels against SPEC.md (and/o
 - **§13.39** `grep -cE '1-100' SPEC.md` returns ≥1 (`dispatch_priority` range declared).
 - **§13.40** `grep -cE 'unset.*single.tenant|single.tenant.*CLI' SPEC.md` returns ≥1 (`tenant_id` default semantics).
 
-### §13.41-§13.44 — Section renumbering + internal cross-ref updates
+### §13.41-§13.55 — Section renumbering + internal cross-ref updates + new sentinels (R2 expanded)
+
+**Top-level header renumbers (all 6 required — plan-QA confirmed 12 sections before 5.7):**
 
 - **§13.41** `grep -E '^## 8\. Quality bars' SPEC.md` returns ≥1 (old §7 now §8).
 - **§13.42** `grep -E '^## 9\. Consumer contracts' SPEC.md` returns ≥1 (old §8 now §9).
-- **§13.43** `grep -E '§10 migration|§11 deferred|§12 deferred' SPEC.md` returns ≥1 (cross-refs updated — specifically §1.1.1 or similar that cites migration + deferred sections).
+- **§13.41.c** `grep -E '^## 10\.' SPEC.md` returns ≥1 (old §9 Cloud/auth now §10).
+- **§13.41.d** `grep -E '^## 11\. Migration' SPEC.md` returns ≥1 (old §10 Migration now §11).
+- **§13.41.e** `grep -E '^## 12\. Deferred' SPEC.md` returns ≥1 (old §11 Deferred now §12).
+- **§13.41.f** `grep -E '^## 13\. References' SPEC.md` returns ≥1 (old §12 References now §13 — CRITICAL).
+
+**Negative sentinels (old headers must be GONE):**
+
+- **§13.41.neg.a** `grep -cE '^## 7\. Quality bars' SPEC.md` returns 0 (old §7 header must not remain at §7).
+- **§13.41.neg.b** `grep -cE '^## 12\. References' SPEC.md` returns 0 (old §12 References must not remain at §12).
+
+**Cross-ref renumber sentinels (positive + inverse for distinguishability — C3 fix applied to all):**
+
+- **§13.43.a** (positive): `grep -cE '§11 migration|§12 deferred' SPEC.md` returns ≥1 (new refs present post-renumber).
+- **§13.43.b** (inverse): `grep -cE '§10 migration\b|§11 deferred\b' SPEC.md` returns 0 (old refs gone post-renumber — "§11 deferred" in original §1.1.1 must not survive; note "§11 migration" is the NEW form so invert only the OLD forms `§10 migration` + `§11 deferred`).
 - **§13.44** `awk '/^### §6\.3/,/^### §6\.[0-9]/' SPEC.md | grep -cE '\[FUTURE §7\]'` returns 0 (bracket-marker resolved to concrete §7 anchor in §6.3 boundary sentence).
 
-### §13.45-§13.48 — No-workflow-ID + no-v2 discipline
+**Additional LOCK coverage sentinels (F1/F2/F3):**
+
+- **§13.49** `awk '/^### §7\.2/,/^### §7\.3/' SPEC.md | grep -cE 'ceiling|process.wide'` returns ≥1 (§14.3 LOCK — ceiling enforcement text present in §7.2).
+- **§13.50** `awk '/^### §7\.2/,/^### §7\.3/' SPEC.md | grep -cE 'WARNING|warn.*ceiling|ceiling.*warn'` returns ≥1 (§14.3 LOCK — fail-loud ceiling-hit WARNING present; no silent clamping).
+- **§13.51** `awk '/^### §7\.3/,/^### §7\.4/' SPEC.md | grep -cE 'dormant|AST IS the decision|no DM.LLM needed'` returns ≥1 (§14.5 LOCK — DM-LLM dormant for code corpora stated in §7.3).
+- **§13.52** `awk '/^### §7\.4/,/^### §7\.5/' SPEC.md | grep -cE 'artifact_allow.*version_pin|version_pin.*artifact_allow'` returns ≥1 (§14.10 LOCK — multi-form pinning compatibility note present in §7.4).
+
+**B2 structured-output dispatch sentinels:**
+
+- **§13.53** `grep -cE 'output_mode' SPEC.md` returns ≥1 (§7.6 declares dispatcher behavior).
+- **§13.54** `awk '/^### §7\.6/,/^### §7\.7|^## [89]\./' SPEC.md | grep -cE 'fail.{0,10}loud|startup.*fail|fail.*startup'` returns ≥1 (§7.6 — mismatch fails loudly at startup).
+
+**B3 model-keypath sentinels:**
+
+- **§13.55** `awk '/^### §7\.7/,/^## [89]\./' SPEC.md | grep -cE 'model_keypath|models\.<algo_id>'` returns ≥1 (§7.7 — model keypath family present).
+
+**No-tier-coupling sentinel (B1):**
+
+- **§13.56** `git diff HEAD SPEC.md POLYGLOT_GDD_DESIGN_NOTES.md | grep -ciE '^\+.*(haiku|sonnet|opus|cheap.{0,10}model|expensive.{0,10}model|model.class|tier.class)'` returns 0 (no Anthropic-tier-coupled prose in additions).
+
+### §13.45-§13.48 — No-workflow-ID + no-v2 discipline (unchanged from R1)
 
 - **§13.45** `git diff HEAD SPEC.md | grep -cE '^\+.*(DROP[_-]?5|drop[_-]?5|workflow/drops/)'` returns 0.
-- **§13.46** `git diff HEAD SPEC.md | grep -cE '^\+.*[^§\d]\b5\.[1-7]\b'` returns 0 (no bare `5.7` workflow-version tokens, per 5.3 §13.47.b pattern).
+- **§13.46** `git diff HEAD SPEC.md | grep -cE '^\+.*[^§\d]\b5\.[1-7]\b'` returns 0 (no bare `5.7` workflow-version tokens).
 - **§13.47** `git diff HEAD SPEC.md | grep -cE '^\+.*(\bHylla v2\b|\bHylla 2\b|next-gen Hylla|Hylla successor)'` returns 0.
 - **§13.48** `mage check` from `next/` exits 0 (SPEC.md edits don't touch Go code; trivially green).
 
@@ -384,17 +481,19 @@ Build-QA proof + falsification agents run these sentinels against SPEC.md (and/o
 
 ## §14 LOCKS
 
-### §14.1 Section renumber: §7→§8 through §11→§12 (CRITICAL)
+### §14.1 Section renumber: §7→§8 through §12→§13 (CRITICAL)
 
-5.7 INSERTS new §7 "Execution Model" between current §6 and current §7. All sections currently numbered §7 through §11 shift up by one. Builder must update ALL internal SPEC.md cross-references to the renumbered sections before finalizing the diff. Failing to update ANY cross-ref is a substantive build-QA finding.
+5.7 INSERTS new §7 "Execution Model" between current §6 and current §7. All sections currently numbered §7 through §12 shift up by one (SPEC has 12 sections before 5.7; §12 References → §13 References). Builder must update ALL internal SPEC.md cross-references to the renumbered sections before finalizing the diff. See §7 exhaustive inbound-ref table. Failing to update ANY cross-ref is a substantive build-QA finding.
 
-### §14.2 `enrichment_ineligible` state for stub nodes (EXPLICIT, no silent coercion)
+### §14.2 `enrichment_ineligible` state for stub nodes (EXPLICIT, no silent coercion) + schema-slot dependency
 
 External/stdlib dep-set members that exist as stub nodes with `is_external_non_ingested=true` are treated as `enrichment_ineligible` — not as `enriched`. These are DISTINCT states. `enrichment_ineligible` satisfies the dep-set constraint for ORDER purposes (downstream nodes proceed). This resolution of the §6.3 dep-set deadlock risk (OWNERSHIP_CONTRACT.md §1 row 74) is EXPLICIT: the state is named, queryable, and surfaced. No silent state coercion.
 
-### §14.3 `concurrency_max` ceiling enforcement
+**Schema-slot dependency (acknowledged):** `enrichment_ineligible` is a LOGICAL STATE defined in §7.1 for scheduler semantics. The per-node DGraph predicate that STORES this state (`enrichment_status: string @index(hash)` or equivalent) is NOT authored by 5.7 — it is owned by DROP_5b retroactive (§4.1.1 predicate registration). Until DROP_5b lands, `enrichment_ineligible` is a SPEC-declared state without a DGraph schema slot. This is intentional deferred-schema: the SPEC commits the state machine; the schema-slot lands in DROP_5b. A `[FUTURE §4.1.1-status]` bracket-marker in §7.1 MUST mark this dependency explicitly — DROP_5b resolves it. See OWNERSHIP_CONTRACT.md §1 new row for `enrichment_status` routing.
 
-A per-spawn `capability_tier.concurrency_max` value NEVER raises the worker pool above the process-wide ceiling. If `concurrency_max > process_ceiling`, the effective value is `min(concurrency_max, process_ceiling)`. The SPEC text must make this explicit. No silent override.
+### §14.3 `concurrency_max` ceiling enforcement (FAIL-LOUD — no silent clamping)
+
+The process ceiling is `min(NumCPU * 4, 64)`. A per-spawn `capability_tier.concurrency_max` NEVER raises the worker pool above this ceiling. If `concurrency_max > process_ceiling`, the effective value is `min(concurrency_max, process_ceiling)` AND a structured WARNING-level log entry MUST be emitted at startup listing: (a) the algorithm or spawn requesting the override, (b) the requested `concurrency_max` value, (c) the process ceiling, (d) the effective value applied. No silent clamping. The SPEC text in §7.2 MUST include this fail-loud rule explicitly. Sentinels §13.49 + §13.50 verify the ceiling-enforcement text and WARNING-log requirement are both present.
 
 ### §14.4 `tenant_id` in CLI single-tenant mode (accepted behavior)
 
@@ -402,7 +501,7 @@ A per-spawn `capability_tier.concurrency_max` value NEVER raises the worker pool
 
 ### §14.5 DM-LLM is dormant for code corpora (no special invoke path needed)
 
-The decision-maker LLM machinery (§7.3) is present in the runtime but inactive for code-corpus ingest paths. This is architectural fact, not a configuration flag. AST provides unit boundaries; DM-LLM is not consulted. Attempting to configure DM-LLM activation for a code path is a config-error fail-loud.
+The decision-maker LLM machinery (§7.3) is present in the runtime but inactive for code-corpus ingest paths. This is architectural fact, not a configuration flag. AST provides unit boundaries; DM-LLM is not consulted. Attempting to configure DM-LLM activation for a code path is a config-error fail-loud. Sentinel §13.51 verifies the "dormant" / "AST IS the decision" language is present in §7.3.
 
 ### §14.6 Back-ingest forward-pointer is NOT MVP (no design commitment)
 
@@ -422,7 +521,19 @@ The one `[FUTURE §7]` bracket-marker in §6.3 (boundary sentence: "The ORDER is
 
 ### §14.10 §7.4 multi-form version pinning compatibility note placement
 
-The multi-form version pinning compatibility note (Part XVII.4) belongs in §7.4 (multi-tenant dispatch), as it describes how multi-tenant concurrent ingestion interacts with `artifact_allow + version_pin`. It may be a named sub-paragraph (§7.4.1) or a prose paragraph within §7.4. Builder's call on exact formatting — SPEC.md style is consistent across sections.
+The multi-form version pinning compatibility note (Part XVII.4) belongs in §7.4 (multi-tenant dispatch), as it describes how multi-tenant concurrent ingestion interacts with `artifact_allow + version_pin`. It may be a named sub-paragraph (§7.4.1) or a prose paragraph within §7.4. Builder's call on exact formatting — SPEC.md style is consistent across sections. Sentinel §13.52 verifies the note is present.
+
+### §14.11 No provider-coupled tier names in SPEC (B1 — kill tier abstraction)
+
+SPEC.md and POLYGLOT_GDD_DESIGN_NOTES.md Part XVII MUST NOT contain Anthropic-model-class names (`haiku`, `sonnet`, `opus`) or cost-tier framing (`cheap-model role`, `expensive-model role`, `model-class`, `tier-class`). DM-LLM model binding references `models.dm_llm` cascade keypath per §7.7; no inline provider names. Sentinel §13.56 verifies additions are clean.
+
+### §14.12 Structured-output dispatch startup validation (B2)
+
+Provider–algo mismatch for `output_mode` MUST fail at startup, not at first enrichment dispatch. `auto` mode validates capability at startup. `object` / `tool` modes verify provider support at startup. Deferred validation = correctness bug. No fallback mode. Sentinel §13.54 verifies fail-loud startup language in §7.6.
+
+### §14.13 `models.<algo_id>` fail-loud if unset (B3)
+
+If `models.<algo_id>` is absent at ALL cascade layers for an algorithm that requires a model, startup MUST fail with a structured error. No silent fallback to any default model identifier. The fail-loud rule applies at startup, not at first invocation. Sentinel §13.55 verifies the keypath-family reference in §7.7.
 
 ---
 
@@ -436,4 +547,7 @@ See §9 for the full list. Short form:
 - Back-ingest builder → POST-MVP.
 - `[FUTURE §7]` / `[FUTURE §1.1.17]` markers in §4.11, §4.14, §6.7 → DROP_5b retroactive.
 - Per-algo cap default values → 5.5 + 5.6.
-- L_3 / L_4 per-tenant config isolation implementation → 5.5.
+- Config cascade layers per-tenant isolation implementation → 5.5.
+- `output_mode` algo-entry field shape → future algorithm-registry SPEC-revision drop (5.6).
+- `models.<algo_id>` cascade keypath family declaration + storage → 5.5; `model_keypath` field → 5.6.
+- `enrichment_status` DGraph predicate home → DROP_5b retroactive (§4.1.1). `[FUTURE §4.1.1-status]` bracket-marker in §7.1 marks the dependency.

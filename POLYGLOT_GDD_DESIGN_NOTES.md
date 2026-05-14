@@ -1253,7 +1253,7 @@ Non-code corpora (markdown docs, research papers, doc-format extensions per 5.1'
 - **DM-LLM input**: raw doc text + corpus-level hints (document type, section-heading regex if any, target unit-size).
 - **DM-LLM output**: a decision sequence — `{unit_kind: <kind>, span: <byte-range>, enrichment_lane: <lane>}` per detected unit. Possible outputs: per-section enrichment (a paper §3 becomes a unit), per-paragraph enrichment (a doc paragraph becomes a unit), per-figure-caption enrichment (a paper figure caption becomes a unit), or "skip" (a unit is non-enrichment-worthy).
 - **Concurrency**: DM-LLMs run IN PARALLEL across documents (one DM-LLM per top-level doc; fanout per top-level section if the doc structure permits). DM-LLM output feeds the ready-queue scheduler with unit-tagged enrichment tasks.
-- **Cost model**: DM-LLM dispatch counts against the per-tenant LLM-call quota. DM-LLM is a cheap-model role (e.g. haiku-class); enrichment is the expensive-model role (sonnet/opus-class).
+- **Cost model**: DM-LLM dispatch counts against the per-tenant LLM-call quota. DM-LLM uses the model bound to algorithm-registry entry `dm-llm` per §4.3; configuration cascade per §3.1.X resolves the model identifier. No provider-coupled tier names in SPEC — model binding lives in the cascade.
 - **Falsifiable**: a non-code corpus that ingests without invoking a DM-LLM (i.e. falls back to whole-document-as-one-unit or regex-only chunking).
 - **For code corpora**: AST IS the decision; no DM-LLM needed. The DM-LLM machinery is dormant for code paths.
 
