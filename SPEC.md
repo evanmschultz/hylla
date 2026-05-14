@@ -27,6 +27,7 @@ Hylla is a **flexible primitives provider for graph-driven development across mu
 - **§1.1.11 LSP-required-from-day-one for graph creation.** LSP-required-from-day-one is the invariant: tree-sitter alone cannot resolve cross-file references; cross-package dep edges and import-target resolution depend on LSP-equivalent semantic info. Tree-sitter gives structural extraction within a file (names of functions, types, etc.) but cannot resolve cross-file calls, cross-package dependencies, TypeScript path aliases, Go vendoring, or Python namespace packages. These ARE the dep-graph edges — without LSP-equivalent resolution the dep graph is wrong. Grammar-walk-fallback exists for languages where no LSP is available, with reduced precision on cross-file resolution; it is not the day-one default for Tier-A or Tier-B languages (see §6.8). *Falsifiable: a rebuild language-adapter drop that ships without LSP integration for languages where an LSP is available.*
 - **§1.1.12 Hylla DISTRIBUTION bundles LSPs; Hylla GO BINARY stays single-static.** Per the Hylla Go binary tenet (hylla-project.md:122): the Go binary must remain a single static binary with no CGO runtime dependencies. The Hylla DISTRIBUTION package carries LSP binaries as sibling files in the install package — distributed via brew/apt/pacman/scoop/Windows installer — not embedded in the Go binary executable. Hylla manages LSP lifecycle (spawn-on-demand per language, `hylla update lsp:*`, version-compatibility checking, sandbox-per-LSP isolation). See §6.8 for the 3-tier LSP shipping strategy. *Falsifiable: a CGO dependency introduced in the Hylla Go binary, OR an LSP binary embedded directly in the Go binary executable.*
 - **§1.1.13 Hylla does NOT use SQLite under any condition. SQLite explicitly NOT used.** No SQLite for config storage, no SQLite for graph data, no SQLite for on-disk caches, no SQLite for test fixtures, no SQLite for any other purpose. Storage is DGraph; ephemeral state is in-memory or filesystem-as-files. The config cascade (future §3.1.X) uses TOML as canonical source with DGraph-mirror; SQLite is not in the stack at any layer. This is a general invariant — it is not config-specific. *Falsifiable: any SQLite import (`CGO mattn/go-sqlite3` OR pure-Go `modernc.org/sqlite` OR pure-Go `ncruces/go-sqlite3`), `//go:embed` of a SQLite binary, OR a transitive SQLite dependency via `go.sum` anywhere in Hylla source.*
+- **§1.1.17 — Bottom-up cascade ORDER is structurally observed by the execution model.** A node N is eligible for enrichment dispatch IFF every member of N's dep-set (defined per §6.3) has reached status `enriched`. Level-by-level-serial dispatch (waiting for every Level-K node before any Level-(K+1) node) is FORBIDDEN — once N's specific dep-set is satisfied, N is dispatch-eligible regardless of other Level-K peers' state. Concrete falsification clauses, ready-queue scheduler, goroutine pool sizing, and back-pressure are owned by §7.
 - **§1.1.16 Search-result + graph-nav consumer-gate invariant.** Every MCP read operation applies the spawn's `scope_binding.kinds_allow / kinds_deny` and `scope_binding.language_allow / language_deny` (§3.1.3) server-side before returning results. The consumer never receives nodes outside their declared scope. This enforcement is in two parts: (1) **Search-result contract** — every `hylla.search.keyword`, `hylla.search.vector`, `hylla.search` (hybrid), `hylla.node.full`, `hylla.refs.find` response filters results server-side; disallowed kinds and disallowed languages are removed before the response reaches the consumer; (2) **Graph-nav tunneling contract** — `hylla.graph_nav` traversal applies the same scope filters; when traversal encounters a node whose kind is outside `kinds_allow` or inside `kinds_deny`, that node is INVISIBLE to the consumer; edges that pass THROUGH a filtered-kind node are tunneled — traversal continues past the filtered intermediate to its next eligible neighbor; for multi-hop chains (A → B_filtered → C_filtered → D_eligible), tunneling continues through the entire filtered chain until an eligible neighbor is reached; the consumer sees no gap in the traversal and filtered intermediate nodes do not appear in the result; when tunneling reaches a dead-end chain with no eligible neighbor, traversal terminates gracefully returning whatever eligible nodes were reached — NOT an error; when tunneling encounters a cycle of filtered nodes, a `traversal-error: filtered-cycle-detected` is returned at runtime (statically detectable cases fail-loud at validate-time). **Write-op symmetric filtering:** `hylla.graph_edit.*` write operations also respect `scope_binding.kinds_allow / kinds_deny` and `scope_binding.language_allow / language_deny` — a write attempt on a node of a disallowed kind raises a structured `out-of-scope-write` error; out-of-scope writes do not silently succeed. This invariant is distinct from §1.1.7 in that it does not reduce token count in the schema — it enforces the consumer's scope gate in real data responses. *Falsifiable: a rebuild MCP read response that returns nodes of a kind outside the spawn's `scope_binding.kinds_allow` filter, OR returns nodes of a language outside `scope_binding.language_allow`, OR includes intermediate nodes of a filtered kind in a `graph_nav` traversal result (tunneling contract), OR allows a `hylla.graph_edit.*` write on a node of a kind outside `scope_binding.kinds_allow`.*
 
 ### 1.2 Soft invariants (target metrics)
@@ -39,7 +40,8 @@ Hylla is a **flexible primitives provider for graph-driven development across mu
   - **§1.2.4.2 Skip-for-in-code-prose by default** — `DocstringBlock`, `CommentBlock`, `LicenseHeader`, `GoDoc-file-node`, `Pydoc`, `Rustdoc`, `Javadoc` blocks skip their own dedicated LLM summary call by default. Their text is already covered by the parent tier-1 node's summary (per content-duplication invariant) — a separate summary on the child would be a redundant second LLM call on the same text. Default skip; consumer can opt in to per-child-node summaries via `summary_policy.in_code_prose ∈ {skip (default), generate, generate_if_token_count > N}`. Concept-tag extraction and embedding still run on child nodes regardless of this rule.
   - **§1.2.4.3 Per-kind override** — consumer config can override defaults per kind via `summary_policy.per_kind` (e.g. enable summary on `Theorem` for academic-paper consumers; disable on `Paragraph` for terse-content consumers). Composable with the above two rules.
   - **§1.2.4.4 Tier-2 always skip-summary** — tier-2 analysis-substrate nodes (`Allocation`, `ResourceAcquisition`, `ResourceRelease`, `EarlyReturn`, `Panic`/`Throw`, `Defer`/`Finally`, `FunctionCall`-selective, `Spawn`, etc.) always skip their own dedicated LLM summary call regardless of token count. Their value is structural, not semantic. Concept-tag inheritance from parent tier-1 node applies. This rule is independent of §1.2.4.2 (different scope: tier-2 structural, not in-code prose).
-  - **Scope fence**: §1.2.4 declares the rules. The per-spawn tuple sub-axis keypaths that surface these knobs (`summary_policy.token_floor`, `summary_policy.in_code_prose`, `summary_policy.per_kind`) are defined in §3.1.3 (tuple sub-axis registry). Config storage for these values is defined in a future §3.1.X config-cascade section.
+  - **§1.2.4.5 `doc_files` rule** — controls LLM summary behavior for doc-format nodes (those with a `doc.*` type family per §4.2.1). Four-value enum: `summary_long_only` (DEFAULT) — LLM summary on `kind=doc.Section` ONLY; all other doc-side tier-1 kinds skip; `summary_all` — LLM summary on every doc-side tier-1 node regardless of kind (tier-2 skip per §1.2.4.4 still unconditional); `concept_extraction_only` — skip ALL LLM summary on doc-format nodes; run only concept-extraction pass (§4.11); `disabled` — no LLM activity on doc-format nodes. Composition rules: (1) §1.2.4.4 tier-2 always-skip-summary is UNCONDITIONAL and overrides `doc_files=summary_all` — hard rule, no override path; (2) §1.2.4.3 `per_kind` is a VETO-and-GRANT over `doc_files` — can both grant summary for skipped kinds AND deny summary for included kinds; (3) §1.2.4.1 token-count floor applies ON TOP of this rule. Keypath: `capability_tier.summary_policy.doc_files` (§3.1.3).
+  - **Scope fence**: §1.2.4 declares the rules. The per-spawn tuple sub-axis keypaths that surface these knobs (`summary_policy.token_floor`, `summary_policy.in_code_prose`, `summary_policy.per_kind`, `summary_policy.doc_files`) are defined in §3.1.3 (tuple sub-axis registry). Config storage for these values is defined in a future §3.1.X config-cascade section.
 
 ### 1.3 Mission-level cross-domain ambition
 
@@ -234,8 +236,8 @@ The per-spawn dynamic-config tuple is an open sub-axis registry organized into s
 | `capability_tier` | `capability_tier.summary_policy.token_floor` | int (0–200) | 50 | Keypath surfacing §1.2.4.1 rule — cross-ref §1.2.4 as rule source; not a rule redefinition |
 | `capability_tier` | `capability_tier.summary_policy.in_code_prose` | enum: `skip` / `generate` / `generate_if_token_count > N` | `skip` | Keypath surfacing §1.2.4.2 rule — cross-ref §1.2.4 as rule source |
 | `capability_tier` | `capability_tier.summary_policy.per_kind` | map of kind → boolean | `{}` | Keypath surfacing §1.2.4.3 rule — cross-ref §1.2.4 as rule source |
-| `capability_tier` | `capability_tier.summary_policy.doc_files` | enum: `summary_long_only` / `summary_all` / `concept_extraction_only` / `disabled` | `summary_long_only` | Rule definition pending §1.2.4.5 (forthcoming in a subsequent SPEC-revision drop). This drop registers the tuple keypath only. Cross-ref §1.2.4 when §1.2.4.5 lands. |
-| `capability_tier` | `capability_tier.review_cadence` | object | (consumer-defined) | Shape pending a forthcoming SPEC-revision drop. This drop registers the keypath name only. |
+| `capability_tier` | `capability_tier.summary_policy.doc_files` | enum: `summary_long_only` / `summary_all` / `concept_extraction_only` / `disabled` | `summary_long_only` | Rule defined in §1.2.4.5. Cross-ref §1.2.4 for composition context. |
+| `capability_tier` | `capability_tier.review_cadence` | object | (consumer-defined) | Shape defined in §4.14 (re-review cadence). Default: `mode=disabled`. |
 | `shadow` | `shadow.access_mode` | enum: `none` / `read` / `write` | `none` | Per §1.1.3 existing behavior; carry-forward stable key name |
 | `shadow` | `shadow.id` | str (specific shadow ID) | (newly-spawned if write mode) | Per §1.1.3 |
 | `trust` | `trust.algo_provenance_allowlist` | list of algo refs | (all) | Empty = trust all; entry format defined in a forthcoming algo-registry SPEC-revision drop |
@@ -346,7 +348,7 @@ Per dev direction 2026-05-09:
 
 The rebuild's most novel design axis. Hylla supports edges between artifacts of any kind (codebases ↔ codebases, codebases ↔ research papers, research papers ↔ research papers across domains).
 
-### 4.1 Edge contract
+### §4.1 Edge contract
 
 Every cross-artifact edge carries:
 
@@ -360,7 +362,31 @@ Every cross-artifact edge carries:
 - `provenance.copyright_holder` — known copyright holder for cited source content; populated when the source is published material with identifiable author / publisher / org.
 - `version_start` / `version_end` — schema-managed temporal fields (per `resources/schema/dgraph_v25.dql:23-39` carry forward); edges close + recreate on update, preserving prior versions.
 
-### 4.2 Concept / category nodes
+#### §4.1.1 Enrichment metadata — 5 sibling top-level scalar predicates
+
+Every enriched graph node carries five sibling top-level scalar predicates for enrichment provenance and re-review management. These are NOT a JSON wrapper — they are flat, individually-indexed DGraph predicates matching the current-tree pattern for queryable scalar metadata:
+
+```
+enrichment_algo_provenance: string @index(hash) .
+enrichment_algo_version:    string @index(hash) .
+enrichment_review_due:      bool   @index(bool)  .
+enrichment_last_reviewed_at: datetime            .
+enrichment_review_pass:     int                  .
+```
+
+NO `enrichment_metadata: string` (JSON blob) predicate. Per DGraph v25 semantics: `@index` works on top-level scalar predicates only; sub-field indexing on a JSON blob is unsupported.
+
+**Field semantics:**
+
+- `enrichment_algo_provenance` — string pointer to the algorithm registry entry (per §4.3). Queryable via `@filter(eq(enrichment_algo_provenance, "llm-concept-extraction@<model-id>@<prompt-version>"))`.
+- `enrichment_algo_version` — string version dimension. Queryable for re-review candidacy: "which nodes were enriched by a now-stale version?"
+- `enrichment_review_due` — boolean flag set when a node needs re-enrichment. Primary hot-path query: `@filter(eq(enrichment_review_due, true))`. Also the trigger for re-review cadence (§4.14).
+- `enrichment_last_reviewed_at` — datetime of last enrichment pass. Non-indexed; date arithmetic happens client-side.
+- `enrichment_review_pass` — int monotonic counter (incremented on each completed enrichment pass). Non-indexed.
+
+`enrichment_algo_provenance` format follows the canonical provenance string pattern established by §4.1's `algo_provenance` edge field: `<algo-name>@<model-id>@<prompt-version>` for LLM-driven algorithms; `human-curated` for human overrides.
+
+### §4.2 Concept / category nodes
 
 Edges between artifacts often go through **concept nodes** — typed nodes representing abstract concepts (e.g. "consensus protocol", "convex optimization", "mutual recursion"). A research paper P references concept C; a codebase X implements concept C; the cross-artifact edge `(P, X, "shared-concept", algo_provenance=concept-tag-jaccard@v0.1.0)` is computed by walking P's concept-tag set ∩ X's concept-tag set.
 
@@ -370,7 +396,46 @@ Concept nodes themselves carry:
 - `aliases` — synonym list for matching.
 - `provenance` — how the concept was added (algorithm-classified / human-curated / external-ontology-imported).
 
-### 4.3 Algorithm registry — pluggable per dev decision (§8.4 lighter-touch)
+#### §4.2.1 Type families — doc.* / concept.* / paper.* (stubs)
+
+Hylla's polyglot graph defines three type-family namespaces beyond code nodes. Per-type concrete predicate enumeration is deferred to per-format adapter drops (DROP_16+); these stubs commit the namespace.
+
+All `doc.*` / `concept.*` / `paper.*` types share the universal predicate set from §4.1 + §4.1.1 + §4.2 (including `enrichment_*` family and `node_language`).
+
+**`node_language: string @index(hash) .`** — language identifier carried by every node: e.g. `en`, `es`, `zh`, `go`, `python`, `<empty>`. Language is a node attribute, NOT an ID prefix (per §6.9 ID-gen contract).
+
+**`doc.*` type family** (structural document nodes):
+
+- **`doc.Doc`** — root container for a document (markdown file, PDF, docx, txt, etc.).
+- **`doc.Section`** — heading-anchored container.
+- **`doc.Paragraph`** — leaf prose block.
+- **`doc.CodeBlock`** — fenced or indented code block with optional `language` attribute.
+- **`doc.List`** + **`doc.ListItem`** — ordered/unordered list container + item.
+- **`doc.Table`** + **`doc.TableRow`** + **`doc.TableCell`** — tabular data.
+- **`doc.Blockquote`** — quote container.
+- **`doc.Image`** — embedded image reference.
+- **`doc.Link`** — hyperlink leaf.
+- **`doc.Figure`** + **`doc.FigureCaption`** — image+caption pair (academic papers).
+- **`doc.Equation`** — math (LaTeX/MathML inline; academic).
+- **`doc.Citation`** — inline citation reference (academic).
+- **`doc.Abstract`** — paper abstract container.
+- **`doc.Footnote`** — numbered footnote body.
+- **`doc.DefinitionList`** — term/definition pairs.
+- **`doc.Frontmatter`** — YAML/TOML metadata block at file head.
+- **`doc.ReferenceEntry`** — bibliography list entry.
+
+**`concept.*` type family:**
+
+- **`concept.Concept`** — extracted concept node. Carries `concept_id`, `domain`, `aliases`, `provenance` per §4.2 base definition plus `enrichment_*` predicates.
+
+**`paper.*` type family:**
+
+- **`paper.Paper`** — academic paper container.
+- **`paper.Reference`** — cited external paper.
+
+The full 22-entry shape-enum is per `POLYGLOT_REQUIREMENTS_FOR_TA.md` §4.1. Concrete predicate sets per type (e.g. `paper.Paper.doi: string @index(hash)`, `doc.Section.heading_level: int`) land in per-format adapter drops.
+
+### §4.3 Algorithm registry — pluggable per dev decision (§8.4 lighter-touch)
 
 The rebuild **does not lock specific algorithms in the SPEC**. The SPEC names the contract (edges + concept nodes + algo_provenance field) and the registry API. Consumers pick algorithms per edge-type:
 
@@ -380,25 +445,25 @@ The rebuild **does not lock specific algorithms in the SPEC**. The SPEC names th
 
 The rebuild ships defaults per relation_kind (named in rebuild-drop SKETCHes, NOT in this SPEC) but the registry stays open. Algorithm choice is rebuild-drop scope, not SPEC scope.
 
-### 4.4 Cross-repo dependency DAG
+### §4.4 Cross-repo dependency DAG
 
 Per `hylla-architecture.md §4`, Hylla and its sibling repos sit in a cross-repo dependency DAG (Stil → stil-go / stil-swift / stil-solid / hylla-vim → lykta / Hylla TUI / Hylla Wails desktop / Apple-native). The rebuild's MCP exposes the DAG as queryable: a consumer can ask "what artifacts depend on artifact X?" and Hylla traverses the dependency edges.
 
-### 4.5 Three-tier model
+### §4.5 Three-tier model
 
 Per `hylla-architecture.md §1.1`, every Hylla-aware repo classifies as Platform tier (foundational; Stil, lykta), Tooling tier (dev-tooling; Hylla itself, Tillsyn, hylla-website), or Product tier (end-user; Tillsyn macOS+iOS, ro-email, ro-browse, future Hylla Wails desktop + Apple-native). The cross-artifact graph encodes tier on the artifact node; queries can filter by tier (e.g. "show me all Platform-tier artifacts a Product-tier app depends on transitively").
 
-### 4.6 Query API for cross-artifact discovery
+### §4.6 Query API for cross-artifact discovery
 
 The rebuild's MCP `hylla.graph.nav` extends to multi-artifact navigation: starting from a node in artifact A, walk outbound `relation_kind=*` edges across artifacts. Filterable by relation_kind, algo_provenance trust level, confidence threshold, tier, domain.
 
 `hylla.refs.find` similarly extends: "find all references to concept C" returns nodes across all artifacts that reference C, ranked by edge confidence.
 
-### 4.7 Storage shape
+### §4.7 Storage shape
 
 Edges live in the existing DGraph schema (per `resources/schema/dgraph_v25.dql`) extended with the §4.1 fields. Schema versioning per the existing `version_start/end` machinery handles edge evolution.
 
-### 4.8 Recursive concept hierarchies
+### §4.8 Recursive concept hierarchies
 
 Concept nodes form trees (and DAGs — a concept can have multiple parents). Example: "Convex optimization" → child of "Optimization" → child of "Mathematical analysis"; "Convex optimization" can ALSO be child of "Operations research" (multi-parent). Each concept node carries:
 
@@ -408,19 +473,19 @@ Concept nodes form trees (and DAGs — a concept can have multiple parents). Exa
 
 The concept hierarchy is itself a queryable graph: "show me all descendants of `Mathematical analysis`" returns the subtree (or sub-DAG).
 
-### 4.9 Concept-of-concept edges (non-hierarchy)
+### §4.9 Concept-of-concept edges (non-hierarchy)
 
 Concepts relate to other concepts via non-parent/child edges: `prerequisite-of`, `analogous-to`, `dual-of`, `equivalent-modulo-X`, `generalizes`, `specializes`, `co-occurs-with`. Same edge contract as artifact-graph edges (§4.1 — `relation_kind` + `algo_provenance` + `confidence` + `metadata` + provenance fields).
 
 Concept↔concept query example: "show me concepts prerequisite-to consensus protocols" returns a chain.
 
-### 4.10 Cross-graph concept connections (the multi-domain join)
+### §4.10 Cross-graph concept connections (the multi-domain join)
 
 The same concept ("convex optimization") can appear in a math-papers graph, a CS-codebase graph, and a chemistry-papers graph. All three artifact graphs use the SAME `concept_id` — Hylla's concept registry assigns canonical IDs; cross-graph aliases / synonyms map to one ID via `aliases` (§4.2).
 
 Cross-graph queries traverse by `concept_id`; the concept becomes the **JOIN KEY across artifact-kind boundaries**. This is what makes "show me all biology papers AND all math papers that share a concept" possible — the join is at the concept layer, not at artifact-content layer.
 
-### 4.11 Docs ↔ code edges
+### §4.11 Docs ↔ code edges + LLM-driven concept extraction
 
 A doc node (markdown section / docstring / README section / paper paragraph) connects to a code node via typed edges:
 
@@ -429,9 +494,22 @@ A doc node (markdown section / docstring / README section / paper paragraph) con
 - `cites` — paper-style citation reference (formal academic).
 - `implements` — code symbol implements algorithm / technique described in doc.
 
-This is the path that makes "docs work in a codebase" — search hits BOTH the doc AND the code symbol; navigation jumps between them. Polyglot adapters (§6) generate these edges during ingestion: when a Go function's docstring mentions a registered concept, the docstring → code edge auto-creates with `algo_provenance=docstring-mention-extraction@v0.x.y`.
+This is the path that makes "docs work in a codebase" — search hits BOTH the doc AND the code symbol; navigation jumps between them. The cross-language docs↔code framing names the concept's canonical slug per §4.10 as the join key across doc and code artifacts.
 
-### 4.12 Demonstration use cases
+**LLM-driven concept extraction — 6-step production flow:**
+
+1. LLM processes a tier-1 node's `summary` + `content` + `docstring` fields.
+2. LLM identifies concept references within that content.
+3. LLM emits candidate concept-edges with model-reported confidence scores.
+4. Hylla persists edges with `algo_provenance=llm-concept-extraction@<model-id>@<prompt-version>` and `confidence=<model-score>`.
+5. Periodic re-review triggers on the consumer-configurable cadence (§4.14) when `enrichment_review_due=true` is set; operation timing per `[FUTURE §1.1.17]` / `[FUTURE §7]`.
+6. Human-curated overrides land as separate edges with `algo_provenance=human-curated`, `confidence=1.0`.
+
+No "auto-create" vocabulary applies to concept edge production; every edge carries an explicit provenance.
+
+**Human-curated override semantics:** default behavior is human-curated wins (`confidence=1.0` is ceiling). `trust.algo_provenance_allowlist` (§3.1.3) enforces preference where consumers want stricter filtering (e.g. `algo_provenance_allowlist=[human-curated]` to trust only human-curated edges). When re-review fires and an LLM-concept-extraction edge conflicts with an existing `human-curated` edge, the `human-curated` edge is preserved; the LLM result is stored as a candidate edge with lower confidence for consumer inspection.
+
+### §4.12 Demonstration use cases
 
 What the rebuild's cross-artifact graph enables (consumer flows; not Hylla-baked):
 
@@ -444,7 +522,7 @@ What the rebuild's cross-artifact graph enables (consumer flows; not Hylla-baked
 
 These use cases demonstrate Hylla's potential for early use, contribution, and cross-disciplinary discovery. Consumers compose; Hylla provides primitives.
 
-### 4.13 Why this is different from grep / RAG / KG-RAG
+### §4.13 Why this is different from grep / RAG / KG-RAG
 
 - **Grep**: string-only. No concept layer. Loses on synonyms, abstractions, cross-artifact joins.
 - **Embedding-only RAG**: vector similarity, no provenance. Cannot answer "WHY are these similar"; cannot trace the algorithm-of-relevance.
@@ -459,13 +537,49 @@ Hylla's distinguisher:
 5. **`version_start / version_end` time-travel** (§3.1.2) — concepts evolve; old assertions stay queryable.
 6. **Primitives-not-policy** (§1.1.4) — consumers compose discovery flows; Hylla doesn't bake in a specific use case.
 
+### §4.14 Re-review cadence (consumer-configurable lane)
+
+The `capability_tier.review_cadence` object (§3.1.3) controls when Hylla automatically re-enriches nodes that have `enrichment_review_due=true`. The cadence is a consumer-configurable lane — each consumer (project / agent spawn) sets its own mode.
+
+**Object schema:**
+
+```
+review_cadence: {
+  mode: enum {
+    continuous,   // re-review any node with enrichment_review_due=true as soon as it surfaces
+    on-write,     // re-review when source content changes (merge-cascade trigger); BACKGROUND
+    scheduled,    // periodic sampling pass at configured interval
+    disabled,     // no automatic re-review; nodes accumulate review_due=true flag only
+  },
+  // mode=scheduled only:
+  interval: string,          // ISO 8601 duration; e.g. "P7D" (7 days)
+  sample_rate: float,        // 0.0–1.0; fraction of review_due=true nodes per sweep
+  // applies to all modes:
+  min_confidence_delta: float,  // skip re-review if algo_confidence delta < threshold; default 0.0
+  algo_scope: list of string,   // empty=all; non-empty=filter by algo-ref per §4.3
+}
+```
+
+**Default: `mode: disabled`.**
+
+When any node has `enrichment_review_due=true` and the spawn's cadence is `disabled`, Hylla emits a startup warning: `"WARNING: enrichment algo '<provenance>' has N node(s) with enrichment_review_due=true; consider setting review_cadence.mode"`. Warning is suppressable via config.
+
+**Mode semantics:**
+
+- `continuous` — Hylla checks `@filter(eq(enrichment_review_due, true))` continuously; background re-enrichment pass when capacity exists. Scheduling and pool sizing per §1.1.17 and `[FUTURE §7]`.
+- `on-write` — merge-cascade (§6.3) triggers a BACKGROUND (non-blocking) re-review pass for affected nodes. Consumer who queries immediately after a merge may see stale enrichment until the background job completes — expected behavior.
+- `scheduled` — periodic sweep samples `sample_rate` fraction of `enrichment_review_due=true` nodes at `interval` cadence.
+- `disabled` — `enrichment_review_due=true` is set on nodes by algo-version registry check (when the consuming spawn's registered version differs from the recorded `enrichment_algo_version`); no automatic re-enrichment runs. Consumer queries `@filter(eq(enrichment_review_due, true))` to discover candidates and re-enriches manually.
+
+`algo_scope` entry format defers to the algorithm registry definition at §4.3.
+
 ---
 
 ## 5. Capability axes + dynamic stdio MCP
 
 This section is the rebuild's MCP contract. It absorbs DROP_1 §5 (5-axis dynamic-config tuple) + §8 LOCKED decisions + the 4 dev decisions from DROP_2 build-QA closeout.
 
-### 5.1 Six orthogonal dynamic-config axes (per spawn)
+### §5.1 Six orthogonal dynamic-config axes (per spawn)
 
 Each `hylla mcp` spawn receives one config tuple over CLI flags / env vars / TOML profile file (whichever the consumer prefers — see §5.6). The six independent axes are:
 
@@ -480,7 +594,7 @@ Each `hylla mcp` spawn receives one config tuple over CLI flags / env vars / TOM
 
 **Note on naming**: these six dynamic-config axes are *per-spawn config knobs the consumer composes*. They are ORTHOGONAL TO the 5 capability classes named in §5.3 below (Read / Artifact-Mutation / Ingest-Lifecycle / Config-Mutation / Chat-LLM) which describe *capability classes the surface methods belong to*. Six axes (N-axis registry) vs 5 capability classes — different concepts; do not conflate. The dynamic-config axes parameterize the §5.3 capability classes; the class names are Hylla-internal taxonomy, not agent identities.
 
-### 5.2 Join-validation rules (bidirectional, fail-loud)
+### §5.2 Join-validation rules (bidirectional, fail-loud)
 
 Per DROP_1 §5.1 — `hylla mcp` runs join validation BEFORE registering any tool. Conflicting tuples fail-loud at instance startup with structured errors citing the violated invariant:
 
@@ -491,7 +605,7 @@ Per DROP_1 §5.1 — `hylla mcp` runs join validation BEFORE registering any too
 
 Error messages name the violated invariant (e.g. `mutation tool requested without --tier=scoped-edit or --tier=full`) so consumers fix configs in one round-trip.
 
-### 5.3 Capability classes (orthogonal to §5.1 axes)
+### §5.3 Capability classes (orthogonal to §5.1 axes)
 
 Per droplet 2.3's full enumeration of the 42-method `Service` interface, surface methods classify into 5 capability classes:
 
@@ -501,7 +615,7 @@ Per droplet 2.3's full enumeration of the 42-method `Service` interface, surface
 - **Config-Mutation** (current count: 3 in `Service`; **NEW capability class** identified by DROP_2 droplet 2.3) — writes the user's local Hylla configuration (env files, `config.toml`, lineage policies). **Per §1.1.6 + dev decision §5.4: NOT exposed via MCP**. Stays on the in-process Go boundary (TUI / CLI direct use); MCP-using agents NEVER gain config-mutation. Protects gate integrity (an MCP-using agent can't elevate its own gate by mutating config).
 - **Chat-LLM-Completion** (current count: 4 in `Service`; **NEW capability class** identified by DROP_2 droplet 2.3) — outbound LLM dispatch through Hylla. **Per dev decision §5.5: exposed via MCP using schema-rewriting** (option (c) LOCKED).
 
-### 5.4 Config-mutation: EXCLUDED from MCP (dev-LOCKED)
+### §5.4 Config-mutation: EXCLUDED from MCP (dev-LOCKED)
 
 The Config-Mutation class stays on the in-process Go boundary. The rebuild's MCP NEVER advertises tools that mutate the user's Hylla configuration (`SetUpdatePolicy`, `UpsertEnvEntry`, `SaveTUISettings` and equivalents). The TUI keeps direct local control; CLI's `hylla update-policy set` (and equivalent setup commands) keep direct control. MCP-dispatched headless agents have no path to mutate config.
 
@@ -509,7 +623,7 @@ The Config-Mutation class stays on the in-process Go boundary. The rebuild's MCP
 
 Rationale: the user's local Hylla config is the consumer's substrate for declaring gates (§5.6 below). If MCP-using agents could mutate it, an agent could elevate its own gate by editing the config it runs under. Keeping config-mutation off the MCP wire preserves the gate's integrity.
 
-### 5.5 Chat-LLM via schema-rewriting (dev-LOCKED, option (c))
+### §5.5 Chat-LLM via schema-rewriting (dev-LOCKED, option (c))
 
 Chat tools are exposed via MCP, with the function-pointer fields stripped from the advertised schema. The rebuild applies the same schema-rewriting machinery DROP_1 §8.5 LOCKED for scope binding: function-callback fields (`Stream func(string)`, `Progress func(MCPChatProgress)`) are not advertised; consumers pass an MCP-native `progressToken` field instead, and the server emits `notifications/progress` events back to the client. Final completion lands in the tool-call response per standard MCP shape.
 
@@ -521,7 +635,7 @@ Tools added (rebuild MCP):
 
 Capability gate: chat is opt-in under the existing `scoped-edit` tier via a separate `--allow-chat` flag (or `chat = true` profile field). The 3-tier model from DROP_1 §8.2 LOCKED stands unchanged (`scoped-read` / `scoped-edit` / `full`); chat is one of multiple sub-flags under `scoped-edit` (alongside e.g. `--allow-shadow-merge` for the merge gate). Default `scoped-edit` does NOT auto-include chat — agents that need chat must declare `--allow-chat` explicitly. This keeps the gate auditable: a "code-edit" agent doesn't accidentally get LLM dispatch power.
 
-### 5.6 Consumer gate-config: BOTH file + dynamic (dev-LOCKED)
+### §5.6 Consumer gate-config: BOTH file + dynamic (dev-LOCKED)
 
 Per dev decision §5.6 + DROP_1 §8.6 LOCKED, the rebuild supports all three patterns for declaring per-agent gate-config:
 
@@ -552,7 +666,7 @@ Per dev decision §5.6 + DROP_1 §8.6 LOCKED, the rebuild supports all three pat
 
 **Resolution order**: env vars < TOML profile file < CLI flags (later wins, mirroring the existing `core.ResolveConfig` flow).
 
-### 5.7 Schema-stripping for token efficiency (DROP_1 §8.5 LOCKED)
+### §5.7 Schema-stripping for token efficiency (DROP_1 §8.5 LOCKED)
 
 When scope binding pre-binds a parameter, the advertised tool schema **strips** the bound parameter from its input shape. Three benefits:
 
@@ -562,7 +676,7 @@ When scope binding pre-binds a parameter, the advertised tool schema **strips** 
 
 The same machinery applies to capability-tier filtering (disallowed tools never appear in `tools/list`) and shadow-context filtering (shadow tools only appear when shadow context is configured). The agent sees exactly its allowed surface; nothing more.
 
-### 5.8 Dynamic stdio MCP spawning
+### §5.8 Dynamic stdio MCP spawning
 
 A user / project / app spawns one Hylla MCP child per agent (or per agent-kind). Each spawn:
 
@@ -574,7 +688,7 @@ A user / project / app spawns one Hylla MCP child per agent (or per agent-kind).
 
 Tillsyn's per-spawn `<bundle>/plugin/.mcp.json` writes the Hylla entry per dev's `agents.toml` (target state — current tree has Tillsyn dispatcher's `render.go:217-219` "Hylla awareness deliberately omitted per F.7.10"; rebuild + Tillsyn dogfood lands the wiring per §10).
 
-### 5.9 Search semantics — beating Grep on library-name lookups (per §1.2.4)
+### §5.9 Search semantics — beating Grep on library-name lookups (per §1.2.4)
 
 Per `tillsyn/main/HYLLA_REFINEMENTS.md:30` quantitative finding: today's Hylla loses to raw Grep on library-name lookups (3 Hylla calls + 1 schema error vs 1 Grep call). The rebuild's MCP must close this gap. Concrete commitments:
 
@@ -583,7 +697,7 @@ Per `tillsyn/main/HYLLA_REFINEMENTS.md:30` quantitative finding: today's Hylla l
 - **`hylla.imports.find` reverse-lookup tool** — given an import path, return all artifacts that import it. Direct API for the library-name-lookup case.
 - **Behavior-vs-data-carrier ranking bias** — semantic queries down-rank pure data-carrier symbols (struct names, field accessors) when behavior-bearing matches exist.
 
-### 5.10 Local-overlay dirty-mode (per `HYLLA_REFINEMENTS.md:39`)
+### §5.10 Local-overlay dirty-mode (per `HYLLA_REFINEMENTS.md:39`)
 
 Hylla goes stale immediately after a local edit until reingest. The rebuild ships **two patterns**:
 
@@ -598,7 +712,7 @@ The two patterns may converge or stay distinct — rebuild-drop scope to decide.
 
 The single biggest greenfield axis. Today `internal/lang/go` has Go-specific DTOs; the rebuild treats every tree-sitter grammar as a first-class plug-in. Per §1.1.2: the engine is already tree-sitter (`internal/adapters/parser/treesitter/parser.go:12-13` imports tree-sitter v0.x.y bindings); the work is grammar registration + language-neutral DTOs + per-language structural mappers.
 
-### 6.1 Per-language ingestion contract
+### §6.1 Per-language ingestion contract
 
 Each supported language ships as one adapter under `internal/lang/<grammar>` registering:
 
@@ -693,15 +807,34 @@ The is-a hierarchy lives in a Hylla-internal kind registry. Contract declared he
 
 Each language adapter maps tree-sitter `Node`s to this catalog. Languages without classes (e.g. C, Go) use `Struct` for structs / records; languages with traits (Rust, Swift) use `Trait` / `Protocol`.
 
-### 6.3 Enrichment hooks language-agnostic
+### §6.3 Enrichment cascade ORDER + enrichment hooks
+
+#### Bottom-up topological enrichment ORDER
+
+The enrichment cascade observes bottom-up topological order over the dependency graph. Level assignment:
+
+- **Level 0** — nodes with NO project-internal deps (leaves of the dep graph; i.e. `deps_internal` is an empty list).
+- **Level N** — nodes whose dep-set includes at least one Level-(N-1) node.
+
+**ORDER invariant:** parent enrichment MUST NOT begin until ALL members of a node's dep-set (defined per the refined-hybrid dep-tracking model at §6.7 — denormalized scalar lists `deps_internal / deps_stdlib / deps_external` plus typed `[uid] @reverse` edges) have reached status `enriched`.
+
+**Multi-root independence:** repos with multiple top-level packages (no shared root) run N independent cascade enrichments concurrently — one per root. No synthetic repo-root node is injected. Per-root cascades are independent and may proceed in parallel.
+
+**SCC-collapse rule:** when the dep graph contains a cycle, Hylla collapses the strongly-connected component (SCC) to a single enrichment unit. All SCC-member nodes are enriched together in one combined LLM context call. An SCC marker is recorded on each member node. A cross-level cycle (a dependency arc that crosses enrichment levels but is NOT contained within an SCC) is a config-error fail-loud — Hylla halts enrichment for the affected subtree and emits a structured error.
+
+**Merge-cascade ancestors-only invariant:** when node X merges into live, X's children are NEVER re-touched (re-enriched) as part of the merge cascade — cost bound is O(depth × cost). Sibling-edge update clarification: concept-edges (§4.11) are properties of the source node X. Removing or updating an edge during X's re-enrichment does NOT write to the target node. DGraph's `@reverse` traversal provides inbound traversal without requiring denormalized inverse-edge fields on sibling nodes. Hylla does NOT materialize such inverse-edge fields.
+
+**Boundary:** the ORDER is the dependency constraint graph. The EXECUTION MODEL — concurrent dispatch, scheduling, pool sizing — is per §1.1.17 and `[FUTURE §7]`.
+
+#### Enrichment hooks language-agnostic
 
 The current-tree enrichment loop (`internal/ingest/enrichment/Service`) carries forward, with the structural-node DTOs becoming language-neutral. The summary-generation prompts under `resources/prompts/blocks/*.tmpl` (10 block-kind templates per `core.BlockKind`) extend with per-language sub-templates as needed; default generic templates work for any language.
 
-### 6.4 MCP search shape across all ingested languages
+### §6.4 MCP search shape across all ingested languages
 
 `hylla.search` results carry a `language` field on each hit. Cross-language searches (e.g. "find all functions named `HandleRequest`") return matches from every ingested language adapter. Per-language filters (`--language=go`) narrow at the consumer's option.
 
-### 6.5 Language set — 12 MVP languages + 8 post-MVP languages
+### §6.5 Language set — 12 MVP languages + 8 post-MVP languages
 
 The rebuild targets **12 MVP languages** (per design notes Part III.1): Go, TypeScript, JavaScript, Python, Rust, Java, C, C++, C#, Swift, Kotlin, Ruby. Each MVP adapter ships with: grammar registration + structural mapper + enrichment hooks + ref resolver (LSP-backed per §1.1.11; grammar-walk fallback for Tier-C only per §6.8).
 
@@ -711,11 +844,11 @@ The rebuild targets **12 MVP languages** (per design notes Part III.1): Go, Type
 
 MVP language set rationale: covers ~95% of production code volume across the open-source ecosystem. JVM coverage via Java + Kotlin (Scala post-MVP). .NET via C#. Apple via Swift. Systems via C / C++ / Rust. Scripting via Python / Ruby. Web via TypeScript / JavaScript.
 
-### 6.6 Doc-format adapters + ta-inspiration discipline
+### §6.6 Doc-format adapters + ta-inspiration discipline
 
 Doc-format adapters handle non-code-language documents. The adapter contract is the same as code-language adapters (§6.1); the parser backend may differ (tree-sitter grammar, hand-rolled scanner, or dedicated Go parser per §6.7).
 
-#### Doc-format table
+#### §6.6.1 Doc-format table
 
 | Tier | Formats |
 |---|---|
@@ -725,30 +858,160 @@ Doc-format adapters handle non-code-language documents. The adapter contract is 
 
 All always-supported formats from §6.5 (JSON, YAML, TOML, SQL) ride the doc-adapter framework as structural-only (no LLM summary per token-count floor §1.2.4.1; concept-extraction and embedding still run).
 
-#### Research-spike gate before doc-adapter implementation
+#### §6.6.2 Research-spike gate
 
 A dedicated research-spike drop is required BEFORE any doc-adapter ships. The spike: evaluates `tree-sitter-markdown` quality, `tree-sitter-html`, `tree-sitter-rst`, `tree-sitter-latex`, `langchain-go` document loaders, `goldmark` Go markdown parser, and ta's hand-rolled byte-walker pattern as inspiration. Output: per-format implementation recommendation table. No doc-adapter ships without the spike's recommendation in place.
 
-#### Never-use-ta-directly discipline
+#### §6.6.3 Never-use-ta-directly discipline
 
-**NEVER USE ta DIRECTLY.** ta is a one-way design study. Hylla NEVER imports ta, NEVER depends on ta, NEVER calls ta code. Patterns from ta are RE-IMPLEMENTED in Hylla when adopted (see §6.7 for the specific patterns worth evaluating). The discipline is absolute — no import path pointing at any ta module or package may appear anywhere in Hylla source.
+**NEVER USE ta DIRECTLY.** ta is a one-way design study. Hylla NEVER imports ta, NEVER depends on ta, NEVER calls ta code. Patterns from ta are RE-IMPLEMENTED in Hylla when adopted (see §6.7 for dep-tracking patterns; §6.9 for hierarchical-ID pattern). The discipline is absolute — no import path pointing at any ta module or package may appear anywhere in Hylla source.
 
-Mechanical enforcement of this sentinel (import-grep against `ta/` paths) is deferred to the first language-adapter drop where Go imports actually land — the current sub-drop (5.1) has no Go code, so the sentinel has nothing to check. The discipline LOCK is recorded here; sentinel enforcement arrives with the first import-bearing rebuild drop.
+Mechanical enforcement of this sentinel (import-grep against `ta/` paths) is deferred to the first language-adapter drop where Go imports actually land — the current rebuild sub-drop has no Go code, so the sentinel has nothing to check. The discipline LOCK is recorded here; sentinel enforcement arrives with the first import-bearing rebuild drop.
+
+#### §6.6.4 Markdown load-bearing for docs and source-docstrings
 
 Markdown ingestion is load-bearing for research-paper artifacts (see §4.11 docs↔code edges) and for docstring-bearing source files. The rebuild ships a markdown adapter under `internal/lang/markdown/`. Combined with PDF-to-markdown preprocessing (out of SPEC scope; §11.13 deferred), Hylla can ingest research papers as first-class artifacts.
 
-### 6.7 Patterns from ta worth evaluating (inspiration, not integration)
+#### §6.6.5 Ingest scope — all-minus-binary-skip-list
 
-Per `RESEARCH_TA_MARKDOWN.md` (verified):
+Hylla ingests all files in the corpus by default — ingest-all-minus-skip-list. The ONLY files excluded are those on a hardcoded Go-const binary skip-list (not configurable in MVP; Go const implementation in a future build drop).
 
-- **§6.7.1 Hand-rolled scanners as a first-class polyglot tool, not just tree-sitter.** ta's `internal/backend/md/scanner.go` walks bytes with a stack-machine over ATX heading levels — no tree-sitter. Rationale: tree-sitter-markdown's CommonMark tokenizer is heavier than needed when structural slicing is heading-only. The rebuild's polyglot adapter interface (§6.1) accepts EITHER a tree-sitter parse OR a hand-rolled scanner output — backend authors pick per-language.
-- **§6.7.2 Single small `Backend` interface as the format-agnostic seam.** ta defines `record.Backend` with 4 methods (`List` / `Find` / `Emit` / `Splice`) at `record.go:63-82` — both md and file-record backends compile-time-assert it. The rebuild's `lang.Adapter` (§6.1) takes the same shape: small interface, multiple implementations, compile-time assertion.
-- **§6.7.3 Hierarchical `<type>.<chain>` addressing for record identity.** ta's `Section.Path()` walks parent → child slugs. The rebuild's structural-node IDs adopt the same hierarchical slug pattern for navigable, human-readable identifiers.
-- **§6.7.4 Universal `items[]` shape on every data tool.** ta's MCP tools take `items[]` where length 1 = single, length >1 = batch (`tools.go:22, 67, 92, 117, 140`). Collapses N similar tools into one shape. The rebuild's MCP read + mutation tools adopt the same `items[]` shape — agents see fewer distinct tool schemas; batch + single share the same call shape.
-- **§6.7.5 Per-call schema-validation gates on mutations.** ta's `Registry.Validate(sectionPath, data) *ValidationError` runs BEFORE mutation writes. The rebuild's `graph_edit.*` tools adopt the same per-call validation gate via `core.Schema.Validate` returning a typed error.
-- **§6.7.6 Sharply-separated read vs mutation tool surface.** ta's 9 tools split clean: `get` / `list_sections` / `search` / `schema` (read) vs `create` / `update` / `delete` / `move` / `init` (mutation). The rebuild keeps the same separation — read tools never have mutation side effects; mutation tools never advertise as read.
+**Skip-list content groups:**
 
-Each pattern is an INPUT to the design conversation per rebuild drop. Some may be adopted, some rejected. ta does not constrain the rebuild — it informs it.
+- Lockfiles: `go.sum`, `Cargo.lock`, `package-lock.json`, `yarn.lock`, `poetry.lock`, `Pipfile.lock`, etc.
+- Build outputs: `target/`, `build/`, `dist/`, `bin/`, `out/`
+- Vendored dependencies: `node_modules/`, `vendor/`
+- Tool caches: `__pycache__/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`
+- Binaries: `*.exe`, `*.dll`, `*.so`, `*.dylib`, `*.pyc`, `*.pyo`, `*.class`, `*.o`, `*.a`
+- OS noise: `.DS_Store`, `Thumbs.db`, `desktop.ini`
+- Git internals: `.git/` directory tree (`.github/` is NOT on the skip-list — CI/CD and issue templates are ingested)
+- Archives: `*.zip`, `*.tar`, `*.gz`, `*.bz2`, `*.xz`, `*.7z`, `*.rar`
+
+**Per-language dep manifests are EXPLICITLY NOT on the skip-list** — ingested for dep tracking: `go.mod`, `go.work`, `requirements.txt`, `pyproject.toml`, `setup.py`, `package.json`, `Cargo.toml`, `pom.xml`, `build.gradle`, `pubspec.yaml`, `mix.exs`, etc.
+
+**Skip-list 5-predicate grammar (literal-only; no regex; no globs):**
+
+The binary const implements five predicate kinds. Match order: `basename_literal` → `basename_suffix` → `basename_prefix` → `dir_component` → `exact_relative_path` (short-circuit on first hit):
+
+1. `basename_literal` — exact filename match (e.g. `go.sum`, `.DS_Store`).
+2. `basename_suffix` — exact extension match including the dot — literal trailing-string on basename, NOT a glob (e.g. `.pyc`, `.exe`).
+3. `basename_prefix` — exact filename prefix match (catches Mac `._*` resource forks; entry: `._`).
+4. `dir_component` — any path component equals one of a literal set (e.g. `node_modules`, `vendor`, `__pycache__`).
+5. `exact_relative_path` — exact relative-path match from corpus root (initial MVP set may be empty).
+
+**Fail-loud duplicate rule:** if the same literal appears under two different predicate types in the binary const, the test suite MUST fail at `mage check` time. A dedicated test `TestSkipListNoDuplicates` scans all five sets and calls `t.Fatal` on duplicates — this is build-time enforcement, not runtime-init.
+
+### §6.7 Dep-tracking — refined-hybrid (c') model
+
+Hylla tracks dependencies using a three-layer refined-hybrid model combining fast scalar-list filtering, typed graph-traversal edges, and queryable per-edge facets.
+
+#### Three layers
+
+1. **Denormalized scalar-list predicates** — filter-by-membership (fast `@index(exact)` queries):
+
+   ```
+   deps_internal: [string] @index(exact) .
+   deps_stdlib:   [string] @index(exact) .
+   deps_external: [string] @index(exact) .
+   ```
+
+2. **Typed `[uid] @reverse` edges** — graph traversal (see edge families below).
+
+3. **`@facets` on edges** — queryable per-edge attributes (retrieval confirmed in current Hylla; `@facets(eq(...))` DQL FILTER syntax is unverified in DGraph v25 documentation — Hylla uses retrieve-then-filter-in-Go for per-edge facet filtering).
+
+NO stringified-JSON relation maps — anti-pattern; `@index` on JSON sub-fields is unsupported in DGraph v25.
+
+#### 3-way dep_kind trichotomy (universal; replaces Go-influenced 4-way split)
+
+- `deps_internal` — target within same artifact_ref / project boundary. Universal across all languages and doc corpora.
+- `deps_stdlib` — language stdlib (empty list for languages without a clear stdlib boundary).
+- `deps_external` — everything else: third-party libraries, external papers, cross-language deps, cross-artifact deps.
+
+Language does NOT determine `dep_kind`; PROJECT MEMBERSHIP does.
+
+#### Typed edge families
+
+**Code-domain (universal naming):**
+
+```
+code.contains:         [uid] @reverse .
+code.depends_on:       [uid] @reverse .
+code.defines_value_of: [uid] @reverse .
+```
+
+`code.depends_on_package` (current-tree schema) COLLAPSES to facet `dep_target_kind` (package/module/function/type) on `code.depends_on`.
+
+**Doc-domain (NEW):**
+
+```
+doc.contains:    [uid] @reverse .
+doc.cites:       [uid] @reverse .
+doc.references:  [uid] @reverse .
+doc.links_to:    [uid] @reverse .
+```
+
+**Concept-domain (NEW):**
+
+```
+concept.relates_to: [uid] @reverse .
+concept.is_a:       [uid] @reverse .
+concept.part_of:    [uid] @reverse .
+```
+
+**Cross-domain (NEW, sparse):**
+
+```
+cross.mentions:    [uid] @reverse .
+cross.implements:  [uid] @reverse .
+```
+
+#### Edge facets (per-edge queryable attributes)
+
+Facets on `code.depends_on`, `doc.cites`, `concept.relates_to`, and related edges carry language-agnostic per-edge metadata. Facets are NOT declared in DGraph schema — they are mutation-time edge attributes:
+
+- `relation_kind` — string: `calls`, `imports`, `cites`, `extends`, `references`
+- `dep_kind` — string: `internal`, `stdlib`, `external` (mirrors §6.7 trichotomy)
+- `dep_target_kind` — string: `package`, `module`, `function`, `type` (replaces `code.depends_on_package`)
+- `target_language` — string: `go`, `python`, `en`, etc. (meaningful for cross-language; empty for same-language)
+- `is_test_only` — bool: marks test-only dep edges
+- `is_cross_language` — bool: marks cross-language dep edges
+- `is_external_non_ingested` — bool: target exists but is not yet ingested into Hylla
+- `module_version` — string: declared version constraint from manifest
+- `line` — int: source-file line number
+- `col` — int: source-file column number
+- `declared_in` — string: source manifest path
+
+#### Two-pass dep resolution
+
+- **Pass 1 — Manifest parsing:** `DepManifestParser` (named here; added to §6.1 adapter contract by a retroactive sub-drop) reads each dep manifest. Emits Module nodes + declared-version `depends_on` edges (`relation_kind=imports`, `declared_in=manifest_path`, `module_version=<declared-constraint>`).
+- **Pass 2 — Source-code import resolution:** tree-sitter + RefResolver/LSP parses imports in source files. Resolves each import to stdlib / manifest-declared / in-project / undeclared-fail-loud targets. Both passes run per §1.1.17 and `[FUTURE §7]`.
+
+`StdlibDetector` (named here; added to §6.1 adapter contract by a retroactive sub-drop) classifies an import path as stdlib vs third-party per language.
+
+Reconciliation between Pass 1 and Pass 2 surfaces drift candidates (e.g. import used in code but not declared in manifest).
+
+#### Test-dep direction
+
+Tests carry OUTBOUND `depends_on` edges to (a) code under test and (b) external test dependencies. Production code does NOT carry inbound edges from tests. LSP + tree-sitter detect test direction natively via build tags / file-naming conventions (`_test.go` suffix, `#[cfg(test)]`, etc.). The `is_test_only: true` facet marks test-only dep edges.
+
+#### Cross-language deps
+
+Schema supports cross-language deps from day one via `is_cross_language: true` facet + `target_language` attribute on target nodes. MVP detection: FFI declarations, subprocess literals, WASM imports, build-tool invocations. Post-MVP: lower-confidence cases via heuristic analysis.
+
+#### Cross-artifact + external-non-ingested targets
+
+`target_id: string @index(hash) .` is a single string predicate for targeting nodes in external artifacts or not-yet-ingested sources. NO registered-scheme list. Common namespace-prefix conventions are INFORMATIONAL:
+
+- Type-prefix discriminators (Hylla-internal): `project:<artifact-ref>`, `concept:<slug>`, `paper:<doi-or-arxiv-id>`, `doc:<path>`
+- External-source identifiers (open value): `arxiv:1234.5678`, `doi:10.1234/...`, `pypi:cobra`, `npm:react`, `https://...`
+
+Fail-loud rules: empty `target_id` fails; control-character `target_id` fails; same `target_id` resolving to different target-node UIDs across two adapters is a consistency fail-loud at edge-write time. Unknown "scheme" does NOT fail — Hylla tracks, not gates.
+
+Stub nodes may stand in for not-yet-ingested targets. Future ingest of the target source promotes stub to full node; edge retains validity.
+
+`parent_id: string @index(hash) .` is retained as a CONTAINMENT pointer (child→container direction), NOT an inbound-dep direction. Absent on root types (`code.Project`, `doc.Doc`). Present on `code.Package`, `code.Block`, `doc.Section`, `doc.Paragraph`, `concept.Concept`.
+
+`tail_symbol: string @index(term) .` is retained as a separate field for `@index(term)` fast token-search (Hylla MCP `id_search_mode: "tail_symbol"`). Per-language derivation (`TailSymbolFor(id)`) moves to per-language adapter contract.
 
 ### §6.8 LSP shipping strategy — 3-tier (Hylla-distribution-bundled by default)
 

@@ -53,7 +53,7 @@ Per OWNERSHIP_CONTRACT.md §1 + SKETCH R3 §10. Items OUT OF SCOPE for 5.3:
 
 ### Droplet 5.3.1 — SPEC.md amendments
 
-- **State:** `todo`
+- **State:** `done`
 - **Paths:** `SPEC.md` (worktree root) + `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/RESEARCH/ta_inspiration_history.md` (archive for current §6.7 ta-patterns prose; new file)
 - **Packages:** — (markdown only; no Go)
 - **Blocked by:** — (single droplet, no sibling)
