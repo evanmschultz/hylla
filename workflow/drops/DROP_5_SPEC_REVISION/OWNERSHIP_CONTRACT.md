@@ -151,6 +151,33 @@ Every SPEC.md text authored after 5.7 lands (and retroactively absorbed into 5.1
 
 **The 5.7 SKETCH author's prompt** carries the directive: "*Your job is to author the §1.1.17 invariant + §7 execution model + 3 concurrency tuple sub-axis additions (`capability_tier.concurrency_max`, `capability_tier.dispatch_priority`, `scope_binding.tenant_id`; the visibility sub-axes were DROPPED from MVP per dev simplification 2026-05-12 — see §1 row + design notes Part XVIII.6 + SKETCH §15.13), AND to extend this OWNERSHIP_CONTRACT.md §6 with any additional operation paths discovered during authoring. Future sub-drops anchor to your SPEC additions; you cannot retroactively change the invariant text without dev approval.*"
 
+### §6.5 Tool-keyed namespace mandate — file-centric, not project-language-keyed (dev-confirmed 2026-05-14)
+
+**Polyglot-from-start (§1.1.2) means file-centric / tool-keyed config, NOT project-language-keyed.** No real repo is monoglot — code repos mix Go + JS + Python + Shell + Markdown + TOML + JSON; doc dirs mix PDF + DOCX + MD + TXT + EPUB. A "project language" is the wrong abstraction for tool configuration. Hylla operates on FILES; each file has a kind (detected by extension + tree-sitter grammar); TOOLS (parsers, LSPs, linters, formatters, doc adapters) attach to file kinds via their own internal manifests.
+
+**Canonical cascade keypath family for tool configuration:**
+
+- **Process default:** `[tools.<category>.<tool-name>]` — e.g., `[tools.lint.golangci-lint]`, `[tools.format.gofumpt]`, `[tools.lsp.gopls]`, `[tools.parser.tree-sitter-go]`, `[tools.doc.md-adapter]`.
+- **Per-graph override:** `[graphs.<key>.tools.<category>.<tool-name>]` — graph-specific tool tuning, including disabling a tool per-graph.
+- **NEVER use a `<language>` axis as a tool-config grouping key.** `<language>` is a node-attribute query axis (§3.1.3 `language_allow/deny` filters search results by node language), NOT a tool-config grouping axis.
+
+**Existing SPEC text that ALREADY uses tool-keyed framing (canonical examples; verbatim alignment with this mandate):**
+
+- §6.11.1 Formatters: tool-named with file-types in parens (`gofumpt (Go)`, `prettier (JS / TS / CSS / HTML / Markdown)`, `ruff (Python)`, etc.). Tool axis primary; file-types are tool internal.
+- §6.6 ingest scope: file-pattern based (`basename_literal`, `basename_suffix`, etc.) — file kind detected per file.
+- §6.7 dep trichotomy: `deps_internal / deps_stdlib / deps_external` — explicitly polyglot; "Language does NOT determine dep_kind; PROJECT MEMBERSHIP does" per §1 OWNERSHIP_CONTRACT row.
+- §6.8 LSP shipping 3-tier: tools-keyed (gopls, pyright, etc.).
+
+**Plan-QA falsification on every sub-drop FROM 5.5 ONWARD (and every post-DROP_5 SPEC-amending drop)** MUST attack the "language-axis-as-tool-config-grouping" regression as a SUBSTANTIVE finding when any `<language>` axis appears in a cascade keypath for tool configuration. Falsification CE if SKETCH or SPEC proposes `[graphs.<key>.lint.<language>]` or similar `<language>`-keyed tool-config namespace.
+
+**Acceptable language-axis usages (NOT regressions):**
+
+- §3.1.3 `language_allow/deny` — query-time filter on node `node_language` attribute.
+- §6.5 "12 MVP languages" — describes parser/LSP coverage scope.
+- Tool-internal file-kind manifests — each tool internally knows which file kinds it handles (e.g., gofumpt's internal mapping `.go` files → format).
+
+**DROP_5.5 SKETCH R2 is the first sub-drop where this mandate is enforced** (5.5 SKETCH R1 surfaced the proposed regression; R2 absorbs the mental-model shift). 5.5 R2's cascade keypath family for tool config uses `[tools.<category>.<tool-name>]` exclusively.
+
 ---
 
 ## §7. DQL discipline mandate (dev-confirmed 2026-05-12)
