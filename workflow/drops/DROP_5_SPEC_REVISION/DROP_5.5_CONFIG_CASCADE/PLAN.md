@@ -196,7 +196,7 @@ Find:
 ```
 Replace with:
 ```
-## Part XVII — Concurrent-by-construction invariant + execution model + multi-graph/multi-artifact dispatch (DROP_5.7; multi-tenant rip-out per dev decision 2026-05-14)
+## Part XVII — Concurrent-by-construction invariant + execution model + multi-graph/multi-artifact dispatch (DROP_5.7; multi-tenant primitives REMOVED per dev decision 2026-05-14)
 ```
 
 **Edit P2 — §XVII.1 invariant text — strip "multi-tenant dispatch" from enumeration (line 1223)**
@@ -244,9 +244,9 @@ Replace with:
 Replace from `#### XVII.2.4 — Multi-tenant dispatch model` through the end of the sub-section (up to `#### XVII.2.5`) with:
 
 ```
-#### XVII.2.4 — Concurrent multi-graph + multi-artifact dispatch (REPLACES former multi-tenant model; dev decision 2026-05-14)
+#### XVII.2.4 — Concurrent multi-graph + multi-artifact dispatch (multi-tenant primitives REMOVED; former model retired per dev decision 2026-05-14)
 
-Single-DB model. Hylla uses one DGraph instance. "Graphs" partition data via predicate-field discriminator (`graph_key` on nodes; `[graphs.<key>]` config sections per §XIV.1 L3). No DGraph namespace separation; no `scope_binding.tenant_id`; no per-tenant goroutine quota.
+Single-DB model. Hylla uses one DGraph instance. "Graphs" partition data via predicate-field discriminator (`graph_key` on nodes; `[graphs.<key>]` config sections per §XIV.1 L3). DGraph namespace separation NOT used; `scope_binding.tenant_id` REMOVED; per-tenant goroutine quota REMOVED.
 
 - **Graph identity**: predicate-field discriminator on nodes (existing 5.2 `core.GraphConfig` pattern + `graph_key` node-level field).
 - **Artifact identity**: per-artifact via `artifact_ref` + `scope_binding.artifact_allow`.
@@ -321,6 +321,6 @@ Replace with:
 
 #### Post-edit verification (builder runs in order)
 
-1. Run sentinel §14.44: `git grep -ciE 'multi.tenant|tenant_id|\[tenants\.|per.tenant|tenant.isolation|tenant.scoping|tenant.quota|\btenant\b' SPEC.md POLYGLOT_GDD_DESIGN_NOTES.md workflow/drops/DROP_5_SPEC_REVISION/OWNERSHIP_CONTRACT.md workflow/drops/DROP_5_SPEC_REVISION/DROP_5.5_CONFIG_CASCADE/SKETCH.md workflow/drops/DROP_5_SPEC_REVISION/DROP_5.5_CONFIG_CASCADE/PLAN.md` — MUST return 0.
+1. Run sentinel §14.44 (R4-rewritten — narrow scope + negation-context exclusion): `git grep -iE 'multi.tenant|tenant_id|\[tenants\.|per.tenant|tenant.isolation|tenant.scoping|tenant.quota|\btenant\b' SPEC.md POLYGLOT_GDD_DESIGN_NOTES.md | grep -ivE 'NOT used|does NOT (exist|use)|REMOVED|removed (per|by|in)|Falsifiable.*tenant|Multi-tenant.*NOT|namespace separation.*NOT|\bsingle.tenant\b|namespace 0|guest namespace|no multi.tenant|NO multi.tenant'` — MUST produce empty output. Coordination docs (OWNERSHIP_CONTRACT.md / SKETCH.md / PLAN.md) are out of sentinel scope per R4 dev decision; negation-context lines (REMOVED, NOT used, Falsifiable-tenant clauses) are excluded as load-bearing rule-statement preservations.
 2. Run existing sentinels §14.1-§14.43 (from SKETCH §8).
 3. `mage check` from `next/` exits 0.
