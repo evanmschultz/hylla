@@ -1150,7 +1150,7 @@ Cross-reference: the never-use-ta-directly discipline (§6.6) applies here — t
 
 Large paragraph-tier nodes may exceed consumer-configured token budgets. The splitting cascade handles oversized nodes without polluting the kind catalog.
 
-**Default**: 500 tokens per `Paragraph` node maximum. Configurable per consumer (future §3.1.X config cascade).
+**Default**: 500 tokens per `Paragraph` node maximum. Configurable per consumer (§3.1.15 config cascade).
 
 **Splitting cascade**:
 1. If paragraph content exceeds N tokens → attempt split at sentence boundary (`. ` / `? ` / `! ` followed by whitespace).

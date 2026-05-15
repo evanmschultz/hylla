@@ -243,7 +243,7 @@ Recommended builder order:
 - **§14.29** `grep -cE '^### §5\.12' SPEC.md` returns 0 (no spurious §5.12 added).
 - **§14.30** `grep -cE '§1\.1\.15.*§1\.1\.16|§1\.1\.16.*§1\.1\.15' SPEC.md` returns 0 (§1.1.15 and §1.1.16 are distinct bullets; §1.1.16 text untouched).
 - **§14.31** `git diff HEAD SPEC.md | grep -ciE '^\+.*DROP_[0-9]+(\.[0-9]+)?'` returns 0 (no DROP_N or DROP_N.M literal in any added lines — catches any drop-ID leak, not just DROP_5.5).
-- **§14.32** `grep -cE '\bHylla v2\b|\bHylla 2\b|next-gen Hylla' SPEC.md` returns 0 (no v2 framing).
+- **§14.32** (R5 rewrite — add-only diff form per build-QA R1 proof finding) `git diff HEAD SPEC.md | grep -ciE '^\+.*\bHylla v2\b|^\+.*\bHylla 2\b|^\+.*next-gen Hylla'` returns 0 (no v2 framing in builder ADDITIONS — full-file grep was structurally unsatisfiable because pre-existing dev-authored disclaimer text deliberately names "Hylla v2" as forbidden framing; R5 narrows to add-only diff scope mirroring §14.31's pattern).
 - **§14.33** `grep -cE '^- \*\*§1\.1\.14' SPEC.md` returns ≥1 AND `grep -cE '^- \*\*§1\.1\.15' SPEC.md` returns ≥1 AND `grep -cE '^- \*\*§1\.1\.16' SPEC.md` returns ≥1 (§1.1.14, §1.1.15, §1.1.16 all exist; none accidentally deleted).
 - **§14.34** `grep -cE '^### §5\.10' SPEC.md` returns ≥1 AND `grep -cE '^### §5\.11' SPEC.md` returns ≥1 (§5.10 not accidentally overwritten).
 - **§14.35** `grep -cE '^- \*\*§3\.1\.14' SPEC.md` returns ≥1 (§3.1.14 bullet not accidentally deleted).
