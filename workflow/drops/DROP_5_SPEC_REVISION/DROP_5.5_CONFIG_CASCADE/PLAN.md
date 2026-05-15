@@ -35,7 +35,7 @@ Single droplet decomposition, matching 5.1.1/5.2.1/5.3.1/5.7.1/5.4.1 precedent. 
 
 | Field | Value |
 |---|---|
-| State | todo |
+| State | done |
 | Paths | `SPEC.md` + `POLYGLOT_GDD_DESIGN_NOTES.md` (R3 rip-out; both markdown-only) |
 | Packages | — (markdown only) |
 | Blocked by | — (sole droplet) |

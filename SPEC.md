@@ -35,10 +35,11 @@ Hylla is a **flexible primitives provider for graph-driven development across mu
 - **§1.1.10 Clean-slate rebuild from contracts.** The rebuild is NOT an incremental refactor of current-tree code. It is a CLEAN-SLATE build on a new branch — wipe what is there, start anew (per dev direction 2026-05-09). What carries forward is **the GOOD CONCEPTS as CONTRACTS** (§3.1). What does NOT carry forward is the COUPLED IMPLEMENTATIONS — the `internal/cli/mcp_*.go` mixed presentation+transport+business code, the Go-DTO-coupled LSP/Parser ports, the static hard-coded MCP tool sequence, the stringly-typed handler errors (§3.2). Reference reads of current-tree code happen during research / design (this drop already did them); the rebuild branch builds new code from this SPEC's contracts, drop-by-drop. *Falsifiable: a rebuild-drop commit that copies more than fixture content from current-tree code.*
 - **§1.1.11 LSP-required-from-day-one for graph creation.** LSP-required-from-day-one is the invariant: tree-sitter alone cannot resolve cross-file references; cross-package dep edges and import-target resolution depend on LSP-equivalent semantic info. Tree-sitter gives structural extraction within a file (names of functions, types, etc.) but cannot resolve cross-file calls, cross-package dependencies, TypeScript path aliases, Go vendoring, or Python namespace packages. These ARE the dep-graph edges — without LSP-equivalent resolution the dep graph is wrong. Grammar-walk-fallback exists for languages where no LSP is available, with reduced precision on cross-file resolution; it is not the day-one default for Tier-A or Tier-B languages (see §6.8). *Falsifiable: a rebuild language-adapter drop that ships without LSP integration for languages where an LSP is available.*
 - **§1.1.12 Hylla DISTRIBUTION bundles LSPs; Hylla GO BINARY stays single-static.** Per the Hylla Go binary tenet (hylla-project.md:122): the Go binary must remain a single static binary with no CGO runtime dependencies. The Hylla DISTRIBUTION package carries LSP binaries as sibling files in the install package — distributed via brew/apt/pacman/scoop/Windows installer — not embedded in the Go binary executable. Hylla manages LSP lifecycle (spawn-on-demand per language, `hylla update lsp:*`, version-compatibility checking, sandbox-per-LSP isolation). See §6.8 for the 3-tier LSP shipping strategy. *Falsifiable: a CGO dependency introduced in the Hylla Go binary, OR an LSP binary embedded directly in the Go binary executable.*
-- **§1.1.13 Hylla does NOT use SQLite under any condition. SQLite explicitly NOT used.** No SQLite for config storage, no SQLite for graph data, no SQLite for on-disk caches, no SQLite for test fixtures, no SQLite for any other purpose. Storage is DGraph; ephemeral state is in-memory or filesystem-as-files. The config cascade (future §3.1.X) uses TOML as canonical source with DGraph-mirror; SQLite is not in the stack at any layer. This is a general invariant — it is not config-specific. *Falsifiable: any SQLite import (`CGO mattn/go-sqlite3` OR pure-Go `modernc.org/sqlite` OR pure-Go `ncruces/go-sqlite3`), `//go:embed` of a SQLite binary, OR a transitive SQLite dependency via `go.sum` anywhere in Hylla source.*
+- **§1.1.13 Hylla does NOT use SQLite under any condition. SQLite explicitly NOT used.** No SQLite for config storage, no SQLite for graph data, no SQLite for on-disk caches, no SQLite for test fixtures, no SQLite for any other purpose. Storage is DGraph; ephemeral state is in-memory or filesystem-as-files. The config cascade (§3.1.15) uses TOML as canonical source with DGraph-mirror; SQLite is not in the stack at any layer. This is a general invariant — it is not config-specific. *Falsifiable: any SQLite import (`CGO mattn/go-sqlite3` OR pure-Go `modernc.org/sqlite` OR pure-Go `ncruces/go-sqlite3`), `//go:embed` of a SQLite binary, OR a transitive SQLite dependency via `go.sum` anywhere in Hylla source.*
 - **§1.1.14 Hylla never runs tests.** Hylla MUST NOT run tests as part of any ingest cycle, shadow-merge cycle, or mode-3 edit cycle (post-MVP). Test execution is the consumer's responsibility (the consumer's orchestration layer decides when and which tests run). Hylla's linter integration (§6.11) reports parse errors and optionally invokes consumer-configured style linters — it does NOT execute test suites. This invariant applies regardless of file-write mode (§1.1.3 / §3.1.3). *Falsifiable: any Hylla code path that invokes a test runner, executes test binaries, or evaluates test output as a gate for ingest / shadow-merge / editor-adapter apply.*
+- **§1.1.15 Config is git-trackable; canonical source is TOML; DGraph mirror is read-only-queryable; SQLite explicitly NOT used for config.** The canonical config source for all Hylla settings is TOML (L1 `~/.hylla/config.toml` for system-level; L2 `<repo>/.hylla/config.toml` for project-level; L3 `[graphs.<key>]` sections for per-graph). Project-level TOML (`<repo>/.hylla/config.toml`) is git-tracked by design — config changes flow through version control, PR review, and history. The L4 DGraph mirror (`kind=ProjectConfig` nodes per §3.1.15) is a read-only-queryable materialized view of the merged TOML config with `version_start/version_end` time-travel; it is NOT the canonical source. Writing config requires editing TOML files + running `hylla.config.reload` (§5.11). SQLite is explicitly NOT used for config storage at any cascade layer — it is not in Hylla's stack at any layer (§1.1.13 extends to config specifically: no SQLite anywhere, including config). *Falsifiable: any Hylla code path that reads config from a source other than TOML + DGraph mirror, OR that writes config to SQLite, OR that treats the DGraph mirror as mutable by agents, OR that routes config edits through an MCP write tool (`hylla.config.set` does not exist in MVP).*
 - **§1.1.16 Search-result + graph-nav consumer-gate invariant.** Every MCP read operation applies the spawn's `scope_binding.kinds_allow / kinds_deny` and `scope_binding.language_allow / language_deny` (§3.1.3) server-side before returning results. The consumer never receives nodes outside their declared scope. This enforcement is in two parts: (1) **Search-result contract** — every `hylla.search.keyword`, `hylla.search.vector`, `hylla.search` (hybrid), `hylla.node.full`, `hylla.refs.find` response filters results server-side; disallowed kinds and disallowed languages are removed before the response reaches the consumer; (2) **Graph-nav tunneling contract** — `hylla.graph_nav` traversal applies the same scope filters; when traversal encounters a node whose kind is outside `kinds_allow` or inside `kinds_deny`, that node is INVISIBLE to the consumer; edges that pass THROUGH a filtered-kind node are tunneled — traversal continues past the filtered intermediate to its next eligible neighbor; for multi-hop chains (A → B_filtered → C_filtered → D_eligible), tunneling continues through the entire filtered chain until an eligible neighbor is reached; the consumer sees no gap in the traversal and filtered intermediate nodes do not appear in the result; when tunneling reaches a dead-end chain with no eligible neighbor, traversal terminates gracefully returning whatever eligible nodes were reached — NOT an error; when tunneling encounters a cycle of filtered nodes, a `traversal-error: filtered-cycle-detected` is returned at runtime (statically detectable cases fail-loud at validate-time). **Write-op symmetric filtering:** `hylla.graph_edit.*` write operations also respect `scope_binding.kinds_allow / kinds_deny` and `scope_binding.language_allow / language_deny` — a write attempt on a node of a disallowed kind raises a structured `out-of-scope-write` error; out-of-scope writes do not silently succeed. This invariant is distinct from §1.1.7 in that it does not reduce token count in the schema — it enforces the consumer's scope gate in real data responses. *Falsifiable: a rebuild MCP read response that returns nodes of a kind outside the spawn's `scope_binding.kinds_allow` filter, OR returns nodes of a language outside `scope_binding.language_allow`, OR includes intermediate nodes of a filtered kind in a `graph_nav` traversal result (tunneling contract), OR allows a `hylla.graph_edit.*` write on a node of a kind outside `scope_binding.kinds_allow`.*
-- **§1.1.17 — Concurrent-by-construction.** Hylla is concurrent by construction. Structural ingestion (parsing, AST extraction, graph building), LLM enrichment (concept extraction, summarization, embedding), DB reads, DB writes, doc/paper enrichment, multi-tenant dispatch, and consumer-tuple-spawned operations all run concurrently subject to explicit dependency constraints. Sequential execution is permitted ONLY where the dep-graph REQUIRES it (e.g., a node's enrichment waits for its specific deps to be enriched first), and NEVER as the implementation default. Falsifiable: (a) first-ingest of a 100k-LOC mid-sized project exceeds 10 minutes on commodity 16-core hardware; (b) incremental ingest of a 100-file PR exceeds 3 minutes on the same hardware; (c) level-N enrichment cannot dispatch a ready node because level-N-minus-1 hasn't fully completed (level-by-level serial behavior is forbidden — the scheduler MUST be a ready-queue that dispatches as soon as a node's specific deps are satisfied, regardless of level); (d) any DB write path that serializes writes when batching is safe; (e) parallel ingest is not at least 50× faster than serial baseline on the same hardware (relative invariant for future-proofing against hardware changes); (f) a Hylla goroutine that holds a lock across an LLM call, a DB call, or a network call (locks must be SHORT and FINE-GRAINED). See §7 for the execution model that implements this invariant.
+- **§1.1.17 — Concurrent-by-construction.** Hylla is concurrent by construction. Structural ingestion (parsing, AST extraction, graph building), LLM enrichment (concept extraction, summarization, embedding), DB reads, DB writes, doc/paper enrichment, multi-graph/multi-artifact concurrent dispatch, and consumer-tuple-spawned operations all run concurrently subject to explicit dependency constraints. Sequential execution is permitted ONLY where the dep-graph REQUIRES it (e.g., a node's enrichment waits for its specific deps to be enriched first), and NEVER as the implementation default. Falsifiable: (a) first-ingest of a 100k-LOC mid-sized project exceeds 10 minutes on commodity 16-core hardware; (b) incremental ingest of a 100-file PR exceeds 3 minutes on the same hardware; (c) level-N enrichment cannot dispatch a ready node because level-N-minus-1 hasn't fully completed (level-by-level serial behavior is forbidden — the scheduler MUST be a ready-queue that dispatches as soon as a node's specific deps are satisfied, regardless of level); (d) any DB write path that serializes writes when batching is safe; (e) parallel ingest is not at least 50× faster than serial baseline on the same hardware (relative invariant for future-proofing against hardware changes); (f) a Hylla goroutine that holds a lock across an LLM call, a DB call, or a network call (locks must be SHORT and FINE-GRAINED). See §7 for the execution model that implements this invariant.
 
 ### 1.2 Soft invariants (target metrics)
 
@@ -51,7 +52,7 @@ Hylla is a **flexible primitives provider for graph-driven development across mu
   - **§1.2.4.3 Per-kind override** — consumer config can override defaults per kind via `summary_policy.per_kind` (e.g. enable summary on `Theorem` for academic-paper consumers; disable on `Paragraph` for terse-content consumers). Composable with the above two rules.
   - **§1.2.4.4 Tier-2 always skip-summary** — tier-2 analysis-substrate nodes (`Allocation`, `ResourceAcquisition`, `ResourceRelease`, `EarlyReturn`, `Panic`/`Throw`, `Defer`/`Finally`, `FunctionCall`-selective, `Spawn`, etc.) always skip their own dedicated LLM summary call regardless of token count. Their value is structural, not semantic. Concept-tag inheritance from parent tier-1 node applies. This rule is independent of §1.2.4.2 (different scope: tier-2 structural, not in-code prose).
   - **§1.2.4.5 `doc_files` rule** — controls LLM summary behavior for doc-format nodes (those with a `doc.*` type family per §4.2.1). Four-value enum: `summary_long_only` (DEFAULT) — LLM summary on `kind=doc.Section` ONLY; all other doc-side tier-1 kinds skip; `summary_all` — LLM summary on every doc-side tier-1 node regardless of kind (tier-2 skip per §1.2.4.4 still unconditional); `concept_extraction_only` — skip ALL LLM summary on doc-format nodes; run only concept-extraction pass (§4.11); `disabled` — no LLM activity on doc-format nodes. Composition rules: (1) §1.2.4.4 tier-2 always-skip-summary is UNCONDITIONAL and overrides `doc_files=summary_all` — hard rule, no override path; (2) §1.2.4.3 `per_kind` is a VETO-and-GRANT over `doc_files` — can both grant summary for skipped kinds AND deny summary for included kinds; (3) §1.2.4.1 token-count floor applies ON TOP of this rule. Keypath: `capability_tier.summary_policy.doc_files` (§3.1.3).
-  - **Scope fence**: §1.2.4 declares the rules. The per-spawn tuple sub-axis keypaths that surface these knobs (`summary_policy.token_floor`, `summary_policy.in_code_prose`, `summary_policy.per_kind`, `summary_policy.doc_files`) are defined in §3.1.3 (tuple sub-axis registry). Config storage for these values is defined in a future §3.1.X config-cascade section.
+  - **Scope fence**: §1.2.4 declares the rules. The per-spawn tuple sub-axis keypaths that surface these knobs (`summary_policy.token_floor`, `summary_policy.in_code_prose`, `summary_policy.per_kind`, `summary_policy.doc_files`) are defined in §3.1.3 (tuple sub-axis registry). Config storage for these values is defined in §3.1.15 (configuration cascade).
 
 ### 1.3 Mission-level cross-domain ambition
 
@@ -240,7 +241,6 @@ The per-spawn dynamic-config tuple is an open sub-axis registry organized into s
 | `scope_binding` | `scope_binding.kinds_deny` | list of kind strings | (none) | Empty = deny none; deny is LITERAL — excludes only the named kind(s); does NOT propagate to is-a sub-kinds per §6.2. To deny a kind family, list each member explicitly (e.g. `kinds_deny=[Function, Method, Constructor]`). |
 | `scope_binding` | `scope_binding.language_allow` | list of language tags | (all) | Tags: `go`, `python`, `markdown`, etc. (§6.5); empty = no language filter |
 | `scope_binding` | `scope_binding.language_deny` | list of language tags | (none) | Empty = deny none |
-| `scope_binding` | `scope_binding.tenant_id` | str | unset | Multi-tenant isolation key. Required when Hylla runs in remote service mode; unset = single-tenant CLI mode. See §7.4. |
 | `capability_tier` | `capability_tier.level` | enum: `scoped-read` / `scoped-edit` / `full` | `scoped-read` | Carry-forward coarse tier gate per §5 + §8.2 LOCKED |
 | `capability_tier` | `capability_tier.file_write_mode` | enum: `read-only-graph` / `shadow-metadata` / `hylla-applied` | `read-only-graph` | Sub-axis name + enum values registered here; mode semantics defined in §1.1.3 by a forthcoming GDD-primitives SPEC-revision drop — mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics |
 | `capability_tier` | `capability_tier.summary_lane` | enum: `hybrid` / `pure-ingest` / `pure-agent` / `disabled` | `hybrid` | `hybrid`: agent writes `metadata.author_note`; ingest regenerates canonical summary; `pure-ingest`: ingest is sole source; `pure-agent`: agent writes; ingest skips regen; `disabled`: no summarization |
@@ -250,7 +250,6 @@ The per-spawn dynamic-config tuple is an open sub-axis registry organized into s
 | `capability_tier` | `capability_tier.summary_policy.doc_files` | enum: `summary_long_only` / `summary_all` / `concept_extraction_only` / `disabled` | `summary_long_only` | Rule defined in §1.2.4.5. Cross-ref §1.2.4 for composition context. |
 | `capability_tier` | `capability_tier.review_cadence` | object | (consumer-defined) | Shape defined in §4.14 (re-review cadence). Default: `mode=disabled`. |
 | `capability_tier` | `capability_tier.concurrency_max` | int (1–256) | `min(NumCPU * 2, 16)` | Per-spawn worker pool size cap. Overrides process default for this spawn only; NEVER raised above process-wide ceiling (ceiling = `min(NumCPU * 4, 64)`; ceiling-hit emits WARNING log). See §7.2. |
-| `capability_tier` | `capability_tier.dispatch_priority` | int (1–100) | 50 | Weighted-round-robin scheduling weight in multi-tenant mode. Higher = more frequent dispatch turns. CLI mode (single-tenant, `tenant_id` unset): irrelevant but accepted. See §7.4. |
 | `shadow` | `shadow.access_mode` | enum: `none` / `read` / `write` | `none` | Per §1.1.3 existing behavior; carry-forward stable key name |
 | `shadow` | `shadow.id` | str (specific shadow ID) | (newly-spawned if write mode) | Per §1.1.3 |
 | `trust` | `trust.algo_provenance_allowlist` | list of algo refs | (all) | Empty = trust all; entry format defined in a forthcoming algo-registry SPEC-revision drop |
@@ -279,7 +278,7 @@ These rules govern ALL MCP read operations (search, refs, nav, node, etc.) when 
 
 - **§3.1.4 Hexagonal architecture, interface-first ports.** `internal/ports/*` decouples core from adapters. See §3.2.2 for the per-port DTO redesign.
 - **§3.1.5 The `EnrichmentMode` axis** (`structural_only` / `embeddings_only` / `full_enrichment`) per `internal/core/ingest_modes.go`.
-- **§3.1.6 The graph-registry pattern** (multiple `[graphs.<key>]` per `core.GraphConfig`). Extends to multi-branch ingestion per §3.6.
+- **§3.1.6 The graph-registry pattern** (multiple `[graphs.<key>]` per `core.GraphConfig`). Extends to multi-branch ingestion per §3.6. In the configuration cascade (§3.1.15), `[graphs.<key>]` sections and their sub-tables (`[graphs.<key>.<axis>]`) are the L3 per-graph TOML layer — the most-specific TOML layer before the ephemeral L5 shadow and L6 per-spawn tuple.
 - **§3.1.7 Schema-rewriting for token efficiency** (DROP_1 §8.5 LOCKED — bound params strip from advertised schemas).
 - **§3.1.8 Cross-surface equivalence** — CLI / TUI / MCP read paths share handler bodies via the service layer.
 - **§3.1.9 Real-integration tests via testcontainers** (no mocks; Dgraph spun up in tests).
@@ -288,6 +287,66 @@ These rules govern ALL MCP read operations (search, refs, nav, node, etc.) when 
 - **§3.1.12 The `ArtifactUpdatePolicy` model** (per `internal/core/update_policy.go:12-19, 24-35` per `RESEARCH_HYLLA_VERIFICATION.md` V14 — `ArtifactUpdateMode*` 3 constants + `ArtifactUpdateSelectorKind*` 5 constants).
 - **§3.1.13 Forward-only ingest semantics.** Per dev direction 2026-05-09: an `(artifact_ref, branch)` snapshot moves FORWARD only — once a commit is ingested, you cannot ingest an EARLIER commit. See §3.7; roadmap-deferred re-ingest of older states per §12.
 - **§3.1.14 The Hylla-feedback friction corpus.** The `## Hylla Feedback` discipline + the 5 Tillsyn `HYLLA_REFINEMENTS.md` Drop 0 concerns are load-bearing rebuild input to §5.
+
+### §3.1.15 Configuration cascade (7-layer, L0-L6)
+
+All §3.1.3 tuple sub-axis values (and Hylla process-wide config values beyond the tuple) have a canonical physical home in one of seven cascade layers. The effective config at any MCP spawn is the merge of all layers, most-specific layer wins.
+
+#### Cascade layer table
+
+| Layer | Scope | Lifetime | Store | Examples |
+|---|---|---|---|---|
+| **L0 Compile-time defaults** | All Hylla installs | Hylla binary version | Go source constants | `summary_policy.token_floor = 50`; default pool size; `file_write_mode = read-only-graph` |
+| **L1 System TOML** | All projects for this user | Until user edits | `~/.hylla/config.toml` | DGraph endpoint, LSP paths, default model endpoints |
+| **L2 Project TOML** | One project | Project repo lifetime | `<repo>/.hylla/config.toml` (git-tracked) | Project-default ingest exclusions, project-default `summary_policy` |
+| **L3 Per-graph TOML section** | One graph-registry key | Same as L2 | `[graphs.<key>]` and `[graphs.<key>.<axis>]` tables in L2 file | Per-graph `summary_policy`, per-graph LSP set, per-graph `enrichment_mode`; per-graph `models.<algo_id>` values |
+| **L4 DGraph mirror** | One graph | Until next config reload | DGraph node `kind=ProjectConfig` per graph, with `version_start/version_end` | Read-only queryable mirror of L0-L3; supports time-travel + audit |
+| **L5 Shadow config (optional)** | One shadow | Shadow lifetime | DGraph node `kind=ShadowConfig` in shadow's namespace prefix (§3.X shadow-graph implementation) | Stricter linting for this planning session; different `summary_policy` for a one-off shadow |
+| **L6 Per-spawn tuple** | One MCP session | Spawn lifetime (ephemeral) | Process memory | Consumer-passed args at MCP-server init; values in the §3.1.3 sub-axis registry |
+
+**Precedence:** most-specific wins. L6 > L5 > L4 > L3 > L2 > L1 > L0. Effective config is built at MCP-server-init time and cached for the spawn lifetime. Config merge and L4 mirror reads run per §1.1.17 and §7.
+
+#### Bootstrap discipline
+
+L0 and L1 are mandatorily file-based (Go constants and `~/.hylla/config.toml` respectively). Hylla must read the DGraph endpoint, default storage path, and LSP paths BEFORE DGraph is running. A DGraph-only or SQLite-only base layer would create a chicken-and-egg bootstrap failure. TOML at L1 is non-negotiable for bootstrapping.
+
+#### `models.<algo_id>` cascade keypath family
+
+Each algorithm registered in the algorithm registry (§4.3; deep detail in a future algo-registry SPEC-revision drop) MAY have a corresponding `models.<algo_id>` key in the cascade. Examples: `models.dm_llm`, `models.concept_extraction`, `models.summarization`. The value at `models.<algo_id>` is a provider-prefixed model identifier string. Resolution follows L0-L6; the most-specific non-empty layer wins. If `models.<algo_id>` is unresolved at all layers for an algo that requires a model, Hylla MUST fail loudly at startup — no silent fallback to any default model (per §7.7). Any cascade layer (L0 through L6) may set a `models.<algo_id>` value; no layer is the exclusive home. L3 (`[graphs.<key>.models.<algo_id>]`) is the idiomatic home for per-graph model selection.
+
+#### DGraph mirror — L4
+
+The L4 DGraph mirror carries a `kind=ProjectConfig` node per graph. It is a read-only-queryable materialized view of the merged L0-L3 config. It is NOT the canonical source — TOML is canonical. The mirror is written at config-reload time by `hylla.config.reload` (§5.11) when TOML changes are committed. DGraph mirror writes carry `version_start / version_end` per §3.1.2, enabling time-travel config queries. L4 mirror reads and writes run per §1.1.17 and §7.
+
+#### Time-travel on config
+
+Config history is queryable: "when did this graph switch `enrichment_mode`?" queries the L4 mirror's `version_start / version_end` timeline. "Why does this edge have no summary?" checks `summary_policy.token_floor` at the edge's `version_start`. The L4 mirror makes config a first-class time-travel axis alongside graph data.
+
+#### Validation — named as planned future axis
+
+Per-graph config-validation rules (e.g. forbid `enrichment_mode=structural_only` on `[graphs.production]`) are a real future surface. Rule language design, violation handling, and per-layer validation semantics are open design questions deferred post-MVP dogfood. The cascade names `validation` as a reserved but empty axis in MVP; the cascade's API does not change when validation lands. No validation rules run in MVP.
+
+#### Concrete cascade example — `summary_policy.token_floor`
+
+- **L0** Go constant: `const DefaultSummaryTokenFloor = 50`.
+- **L1** `~/.hylla/config.toml`: `[summary_policy]\ntoken_floor = 75`
+- **L2** `<repo>/.hylla/config.toml`: `[summary_policy]\ntoken_floor = 100`
+- **L3** `[graphs.api.summary_policy]` section: `token_floor = 50`
+- **L4** DGraph node: `kind=ProjectConfig`, `graph_ref="api"`, `summary_policy.token_floor=50`, `version_start=<timestamp>`.
+- **L5** Shadow override (optional): `kind=ShadowConfig` in shadow namespace with `summary_policy.token_floor=200`.
+- **L6** Per-spawn tuple: `summary_policy.token_floor=20` passed at MCP-init.
+- **Effective value at runtime for that spawn:** 20 (L6 wins).
+
+#### Tool-keyed cascade namespace (polyglot-from-start)
+
+The cascade is keyed by TOOL, not by language. Language is a node-attribute query axis (`language_allow/deny` in §3.1.3); it is NOT a tool-config grouping axis. Hylla operates on files; each file has a kind detected by extension and tree-sitter grammar; tools (parsers, LSPs, linters, formatters, doc adapters) attach to file kinds via their own internal manifests. A "project language" is the wrong config abstraction — no real repo is monoglot.
+
+**Canonical cascade keypath family for tool configuration:**
+
+- **Process default:** `[tools.<category>.<tool-name>]` in L1 `~/.hylla/config.toml` or L2 `<repo>/.hylla/config.toml`. Examples: `[tools.lint.golangci-lint]`, `[tools.lint.ruff]`, `[tools.lint.eslint]`, `[tools.format.gofumpt]`, `[tools.format.prettier]`, `[tools.lsp.gopls]`, `[tools.parser.tree-sitter-go]`, `[tools.doc.md-adapter]`.
+- **Per-graph override:** `[graphs.<key>.tools.<category>.<tool-name>]` in L3. Examples: `[graphs.api.tools.lint.golangci-lint]` (override golangci-lint rules for the `api` graph); `[graphs.experimental.tools.format.prettier]` with `disabled = true` (disable prettier formatting for the `experimental` graph). Per-graph overrides inherit process-default values and override only the keys they set.
+
+Config reads and writes in the tool-keyed namespace run per §1.1.17 and §7.
 
 ### 3.2 What coupling problems get LEFT BEHIND
 
@@ -719,6 +778,18 @@ Hylla goes stale immediately after a local edit until reingest. The rebuild ship
 
 The two patterns may converge or stay distinct — rebuild-drop scope to decide. SPEC commits to supporting both shapes; specific implementation choices live downstream.
 
+### §5.11 MCP config surface — read-only + reload (MVP)
+
+The rebuild exposes three MCP operations for config observability. These are the ONLY MCP config operations in MVP; per §5.4, config-mutation is excluded from MCP.
+
+- **`hylla.config.show`** — returns the effective merged config for this spawn: per-key values AND source-layer annotation (which cascade layer L0-L6 supplied each key's effective value). Includes all resolved §3.1.3 tuple sub-axes plus process-wide config keys. Dispatch runs per §1.1.17 and §7.
+- **`hylla.config.reload`** — re-reads TOML files (L1 + L2 + L3) and refreshes the L4 DGraph mirror. The reload path reads TOML on disk, recomputes the merged config, writes updated `kind=ProjectConfig` nodes to DGraph with a new `version_start`. A currently-live spawn retains its L6 per-spawn tuple; reload affects future spawns and the L4 mirror. TOML reads and DGraph mirror writes run per §1.1.17 and §7.
+- **`shadow.config.isolate(shadow_id)`** — copies the parent graph's full effective config (L0-L4 merged) into the shadow's namespace at the call moment, as a `kind=ShadowConfig` DGraph node. Freezes the shadow's config against later parent-graph config changes (useful for long-running planning sessions across config-reload events). Shadow config reads and writes run per §1.1.17 and §7.
+
+**NO `hylla.config.set` in MVP.** Rationale: TOML round-trip preservation (comments, formatting) is non-trivial and risks clobbering hand-edits. File-edit is git-trackable; PR review catches bad config changes. MCP-using agents writing config would be able to modify the gates they operate under, undermining §5.4's integrity guarantee.
+
+**Future forward-pointer — L4.5 runtime-overrides + validation surface:** if post-dogfood usage shows real friction (GUI-driven config changes without file edits), a writable runtime-override layer (L4.5) may be added between the DGraph mirror (L4) and shadow config (L5). L4.5 would live in DGraph and override TOML-mirror at read time; TOML would remain canonical for repo-shipped settings. If added, a validation surface would accompany it — per-graph config-validation rules (§3.1.15 `validation` reserved axis). Both are post-MVP. This sub-section names them as planned future axes so the cascade's API does not change when they ship.
+
 ---
 
 ## 6. Polyglot tree-sitter ingestion
@@ -1108,7 +1179,7 @@ All formatting and linting operations that shell out to external tools or make L
 #### §6.11.2 Linters — Hylla-owned parse-error detection always
 
 - **Parse-error detection (always on; Hylla-owned):** tree-sitter structural parsing (§1.1.2) MUST succeed for an edit to apply. If the post-edit source text fails tree-sitter parse (the grammar reports a `MISSING` or `ERROR` node covering > 0 bytes of non-whitespace), the edit is automatically rolled back and a structured error is returned to the caller naming the error position and edit that caused it. This invariant applies in mode 3 only (mode 1 and mode 2 do not touch source files). Parse-error detection uses the same concurrent structural parsing path per §1.1.17 and §7.
-- **Style lint (optional; consumer-configurable):** consumers declare per-language linter commands in their config (§3.1.X config cascade; exact keypath TBD by 5.5). Examples: `golangci-lint run`, `eslint`, `ruff check`, `clippy`. Hylla shells out to the declared linter post-edit. On linter failure, the edit is either rolled back (strict mode, default) or marked as `draft` (lenient mode) per consumer policy. No linter is configured by default — this is opt-in. The consumer's linter config is consumer-owned; Hylla does not bundle style linters.
+- **Style lint (optional; consumer-configurable):** consumers declare linter commands per tool in the config cascade (§3.1.15 `[tools.lint.<tool-name>]` namespace; per-graph overrides via `[graphs.<key>.tools.lint.<tool-name>]`). Examples: `golangci-lint run`, `eslint`, `ruff check`, `clippy`. Hylla shells out to the declared linter post-edit. On linter failure, the edit is either rolled back (strict mode, default) or marked as `draft` (lenient mode) per consumer policy. No linter is configured by default — this is opt-in. The consumer's linter config is consumer-owned; Hylla does not bundle style linters.
 
 #### §6.11.3 Responsibility boundary summary
 
@@ -1125,7 +1196,7 @@ All formatting and linting operations that shell out to external tools or make L
 
 ## 7. Execution Model
 
-This section defines Hylla's concurrent execution model. All operation paths in this section implement the §1.1.17 (Concurrent-by-construction) invariant. Per OWNERSHIP_CONTRACT.md §6, any subsequent SPEC text describing reads, writes, LLM dispatch, structural parsing, LSP queries, cascade walking, ingestion pipeline dispatch, doc/paper/non-code enrichment dispatch, algorithm registry invocations, shadow create/merge/delete, or multi-tenant scoping MUST include a `§-anchor` cross-reference to §1.1.17 or §7.
+This section defines Hylla's concurrent execution model. All operation paths in this section implement the §1.1.17 (Concurrent-by-construction) invariant. Per OWNERSHIP_CONTRACT.md §6, any subsequent SPEC text describing reads, writes, LLM dispatch, structural parsing, LSP queries, cascade walking, ingestion pipeline dispatch, doc/paper/non-code enrichment dispatch, algorithm registry invocations, shadow create/merge/delete, or multi-graph/multi-artifact concurrent dispatch MUST include a `§-anchor` cross-reference to §1.1.17 or §7.
 
 ### §7.1 Ready-queue scheduler
 
@@ -1153,10 +1224,6 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 - Per-spawn override via `capability_tier.concurrency_max` (§3.1.3).
 - Process-wide ceiling enforced: the process ceiling is `min(NumCPU * 4, 64)` (hard maximum; never configurable above this). A per-spawn `concurrency_max` NEVER raises the pool above the process ceiling. If `concurrency_max > process_ceiling`, the effective value is `min(concurrency_max, process_ceiling)` AND a structured WARNING-level log entry is emitted at startup listing the requested value, the ceiling, and the effective value. No silent clamping — every ceiling-hit is visible in startup logs.
 
-**Per-tenant cap (multi-tenant mode):**
-
-- Per-tenant goroutine slot count is set via the config cascade (§3.1.X); one tenant cannot starve the pool. Default 4 workers per tenant; config-cascade-owned (exact storage in a future config-cascade SPEC-revision drop).
-
 **Per-algo cap:**
 
 - CPU-bound algorithms (embeddings, tree-walks) and LLM-call-bound algorithms (summarization, concept-extraction) may carry per-algo concurrency caps to prevent rate-limit saturation. Default values + per-algo overrides are defined in the algorithm registry per §4.3; exact defaults are registry-owned (a future algo-registry SPEC-revision drop specifies them). This sub-section declares that per-algo caps EXIST at the SPEC level.
@@ -1180,30 +1247,25 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 **Concurrency:** DM-LLMs run IN PARALLEL across documents (one DM-LLM per top-level doc; fanout per top-level section if structure permits). DM-LLM output feeds the ready-queue scheduler with unit-tagged enrichment tasks — same scheduler as §7.1.
 
-**Cost model:** DM-LLM dispatch counts against the per-tenant LLM-call quota. DM-LLM uses the model bound to algorithm-registry entry `dm_llm` per §4.3; configuration cascade per §3.1.X resolves the model identifier via `models.dm_llm` (§7.7). No provider-coupled tier names in SPEC — model binding lives in the cascade.
+**Cost model:** DM-LLM dispatch counts against the global LLM-call rate limit (process-level; configurable per §7.2 per-algo cap). DM-LLM uses the model bound to algorithm-registry entry `dm_llm` per §4.3; configuration cascade per §3.1.15 resolves the model identifier via `models.dm_llm` (§7.7). No provider-coupled tier names in SPEC — model binding lives in the cascade.
 
 **Code corpora:** AST IS the decision; no DM-LLM needed. The DM-LLM machinery is dormant for code paths.
 
 **Falsifiable:** a non-code corpus ingest that proceeds without invoking a DM-LLM AND falls back to whole-document-as-one-unit chunking (i.e. neither Layer 1 ta-shapes nor Layer 2 LLM-shape-classification nor §7.3 DM-LLM was invoked).
 
-### §7.4 Multi-tenant dispatch model
+### §7.4 Concurrent multi-graph + multi-artifact dispatch
 
-**Tenant identity:** `scope_binding.tenant_id` (str; default unset in CLI mode; required in remote service mode). Per §3.1.3.
+**Graph identity**: graphs are organized by predicate-field discriminator on nodes (existing 5.2 `[graphs.<key>]` config + `core.GraphConfig` pattern + `graph_key` node-level field). Hylla is single-DB; "graphs" partition data within the single DGraph instance, NOT across namespaces. Multi-tenant namespace separation (DGraph Enterprise feature) is NOT used.
 
-**Tenant isolation:**
+**Artifact identity**: per-artifact via existing `artifact_ref` (§6.9 ID-gen) + `scope_binding.artifact_allow` (§3.1.3).
 
-- Each tenant has its own goroutine quota (default 4 workers per tenant; config-cascade-owned per §3.1.X; §7.4 declares the semantics).
-- Tenant-A's ingestion does NOT starve Tenant-B's queries: separate ready queues per tenant; shared worker pool with per-tenant quota.
-- Tenant config isolation: config cascade layers are per-tenant (§3.1.X; §7.4 references — exact storage in a future config-cascade SPEC-revision drop).
-- Algo registry MAY be shared but per-tenant `algo_provenance_allowlist` (§3.1.3 `trust` group) controls visible algos (scoping detail in a future algo-registry SPEC-revision drop).
+**Concurrent ingestion across graphs/artifacts**: each graph or artifact runs its own ready queue; shared worker pool sized per §7.2. Concurrent ingestion runs per §1.1.17 and §7.
 
-**Concurrent ingestion across tenants:** multiple tenants ingesting different artifacts concurrently proceed without cross-tenant interference. Dispatch fairness: weighted-round-robin per `capability_tier.dispatch_priority`.
+**Concurrent reads across graphs/artifacts**: per-query goroutines pull from a shared DB connection pool; concurrent read+write per §7.5 contract. Concurrent reads run per §1.1.17 and §7.
 
-**Concurrent reads across tenants:** per-tenant query goroutines pull from a shared DB connection pool (sized `N × tenants` by default; tenant quota caps per-tenant connection use). The DGraph adapter (per §1.1.17 (d) + §7.5) MUST support concurrent read AND write.
+**Multi-form version pinning compatibility**: per-spawn `scope_binding.version_pin` / `version_range` (§3.1.3) interacts with concurrent multi-artifact ingestion — each artifact's version is resolved independently and concurrently against the storage backend. Cross-artifact concept-edge resolution (§4.10; deep semantics in a future algo-registry SPEC-revision drop) traverses concurrently across listed artifacts. No schema change needed — the `artifact_allow.*version_pin` opaque-string shape already supports it.
 
-**Falsifiable:** any cross-tenant data leak — Tenant-A's tuple reads Tenant-B's nodes without an explicit shared-corpus declaration in both tenants' `scope_binding.artifact_allow`.
-
-**Multi-form version pinning compatibility:** A single tenant's query can span multiple artifacts (`artifact_allow=[hylla@HEAD, tillsyn@v2.1, paper-corpus@2026-01]` per §3.1.3 `scope_binding.artifact_allow`). The concurrent-ingestion model means each artifact's `version_pin` (per §3.1.3 `scope_binding.version_pin`) is resolved independently and concurrently against the storage backend. Cross-artifact concept-edge resolution (§4.10; deep semantics in a future algo-registry SPEC-revision drop) traverses concurrently across listed artifacts. No schema change needed for multi-artifact concurrent resolution — the `artifact_allow.*version_pin` opaque-string shape already supports it.
+**Falsifiable**: a Hylla rebuild that requires per-namespace data separation (DGraph Enterprise multi-tenancy) for routine multi-graph operation; OR a Hylla rebuild that ships a `tenant_id` per-spawn axis as part of MVP.
 
 ### §7.5 DB concurrency contract
 
@@ -1215,7 +1277,7 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 **DGraph adapter specifics:**
 
-- The DGraph adapter (DROP_11) is the canonical StoragePort impl. Its connection pool is sized configurable per environment: CLI mode (small pool, ~10); remote service mode (large pool per tenant).
+- The DGraph adapter (DROP_11) is the canonical StoragePort impl. Its connection pool is sized configurable per environment: CLI mode (small pool, ~10); remote service mode (large pool for concurrent multi-graph multi-user access).
 - Read replicas: future capability, NOT MVP. DGraph cluster leader/follower is post-MVP.
 
 **Back-ingest forward-pointer:** when a tuple's `version_pin` references a version NOT currently in the graph, Hylla CAN trigger back-ingest of that version on demand. NOT built in MVP. The tuple shape supports it without schema change (`version_pin` is opaque; no schema migration needed). When back-ingest ships, it is a ready-queue producer — the scheduler model from §7.1 covers it without rework.
@@ -1242,14 +1304,14 @@ Algorithm registry entries carry a `model_keypath: string` field (field shape ow
 
 **`models.<algo_id>` keypath family:**
 
-- Each algorithm `<algo_id>` in the registry (e.g. `dm_llm`, `concept_extraction`, `summarization`) MAY have a corresponding `models.<algo_id>` key in the config cascade (§3.1.X).
+- Each algorithm `<algo_id>` in the registry (e.g. `dm_llm`, `concept_extraction`, `summarization`) MAY have a corresponding `models.<algo_id>` key in the config cascade (§3.1.15).
 - The value at `models.<algo_id>` is the provider-prefixed model identifier string (per §2.1 capability axis config — exact format is provider-specific, e.g. `<provider>/<model-id>`). SPEC names no specific model identifiers.
 - Resolution follows the full cascade L_0-L_6; the most-specific non-empty layer wins.
 - **Fail-loud if unset at every cascade layer:** if `models.<algo_id>` is unresolved (absent at all cascade layers for an algo that requires a model), startup MUST fail with a structured error naming the algorithm and the missing keypath. No silent fallback to any default model. This is a hard invariant.
 
 **Scope:**
 
-- The `models.<algo_id>` cascade keypath FAMILY is owned by the config cascade layer (a future config-cascade SPEC-revision drop specifies storage).
+- The `models.<algo_id>` cascade keypath FAMILY is owned by the config cascade layer (§3.1.15; storage specified by this drop).
 - The `model_keypath` algo-entry field shape is owned by the algorithm registry (§4.3 algo-entry shape extension; a future algo-registry SPEC-revision drop specifies it).
 - §7 is the canonical cross-ref for the resolution-and-fail-loud behavior.
 
