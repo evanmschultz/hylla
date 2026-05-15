@@ -1,8 +1,8 @@
-# DROP_5.5 — Config cascade + MCP config surface (SKETCH R1)
+# DROP_5.5 — Config cascade + MCP config surface (SKETCH R2)
 
-**Status:** R1 — initial planning pass.
+**Status:** R2 — CE1 (DROP-ID leak) + CE2 (sentinel miscalibration) + CE3 (§6.11.2 stale bracket — 5th insertion site) absorbed. Mental-model shift to tool-keyed cascade namespace (§6.5 mandate) applied. Broad-sweep of `<language>`-axis keypaths completed.
 **Audience:** dev (sign-off on §14 LOCKS) + builder for Phase 4 + plan-QA twins.
-**Source contracts:** `POLYGLOT_GDD_DESIGN_NOTES.md` Part XIV (primary, canonical; lines 854-978); `workflow/drops/DROP_5_SPEC_REVISION/OWNERSHIP_CONTRACT.md` §1 rows 44-46, 77 + §6 cross-ref mandate; `SPEC.md` post-5.4 close (§1.1.14:39, §1.1.16:40, §3.1.6:282, §5.1-§5.10:591-720, §7.2:1156, §7.4:1196, §7.7:1245); `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.4_GDD_PRIMITIVES_AND_LINTER_RESPONSIBILITY/SKETCH.md` (sentinel-grammar template).
+**Source contracts:** `POLYGLOT_GDD_DESIGN_NOTES.md` Part XIV (primary, canonical; lines 854-978); `workflow/drops/DROP_5_SPEC_REVISION/OWNERSHIP_CONTRACT.md` §1 rows 44-46, 77 + §6 cross-ref mandate + §6.5 tool-keyed namespace mandate; `SPEC.md` post-5.4 close (§1.1.14:39, §1.1.16:40, §3.1.6:282, §5.1-§5.10:591-720, §6.11.2:1111, §7.2:1156, §7.4:1196, §7.7:1245); `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.4_GDD_PRIMITIVES_AND_LINTER_RESPONSIBILITY/SKETCH.md` (sentinel-grammar template).
 
 This SKETCH is the DECISION + AMENDMENT-RECIPE document. Section 0 reasoning stays in the orchestrator-facing response only — not here.
 
@@ -76,7 +76,7 @@ SPEC.md confirmed:
 >
 > #### Per-tenant config isolation
 >
-> In multi-tenant mode (`scope_binding.tenant_id` set; §3.1.3), each tenant's config resolution is scoped to that tenant. L2 and L3 TOML layers carry tenant-specific overrides under a `[tenants.<tenant_id>]` table family. L4 DGraph mirror stores per-tenant `kind=ProjectConfig` rows. L6 per-spawn tuple is always per-spawn and therefore inherently per-tenant. Per-tenant goroutine slot count (§7.2: "default 4 workers per tenant; config-cascade-owned") is stored as a cascade key; the per-tenant cap keypath and its default value are declared at the multi-tenant dispatch sub-drop (DROP_5.6 / future multi-tenant SPEC-revision drop). Config cascade resolution, DGraph mirror reads, and tenant-scoped writes all run per §1.1.17 and §7.
+> In multi-tenant mode (`scope_binding.tenant_id` set; §3.1.3), each tenant's config resolution is scoped to that tenant. L2 and L3 TOML layers carry tenant-specific overrides under a `[tenants.<tenant_id>]` table family. L4 DGraph mirror stores per-tenant `kind=ProjectConfig` rows. L6 per-spawn tuple is always per-spawn and therefore inherently per-tenant. Per-tenant goroutine slot count (§7.2: "default 4 workers per tenant; config-cascade-owned") is stored as a cascade key; the per-tenant cap keypath and its default value are declared at the multi-tenant dispatch sub-drop (a future multi-tenant SPEC-revision drop). Config cascade resolution, DGraph mirror reads, and tenant-scoped writes all run per §1.1.17 and §7.
 >
 > #### DGraph mirror — L4
 >
@@ -100,10 +100,21 @@ SPEC.md confirmed:
 > - **L5** Shadow override (optional): `kind=ShadowConfig` in shadow namespace with `summary_policy.token_floor=200`.
 > - **L6** Per-spawn tuple: `summary_policy.token_floor=20` passed at MCP-init.
 > - **Effective value at runtime for that spawn:** 20 (L6 wins).
+>
+> #### Tool-keyed cascade namespace (polyglot-from-start)
+>
+> The cascade is keyed by TOOL, not by language. Language is a node-attribute query axis (`language_allow/deny` in §3.1.3); it is NOT a tool-config grouping axis. Hylla operates on files; each file has a kind detected by extension and tree-sitter grammar; tools (parsers, LSPs, linters, formatters, doc adapters) attach to file kinds via their own internal manifests. A "project language" is the wrong config abstraction — no real repo is monoglot.
+>
+> **Canonical cascade keypath family for tool configuration:**
+>
+> - **Process default:** `[tools.<category>.<tool-name>]` in L1 `~/.hylla/config.toml` or L2 `<repo>/.hylla/config.toml`. Examples: `[tools.lint.golangci-lint]`, `[tools.lint.ruff]`, `[tools.lint.eslint]`, `[tools.format.gofumpt]`, `[tools.format.prettier]`, `[tools.lsp.gopls]`, `[tools.parser.tree-sitter-go]`, `[tools.doc.md-adapter]`.
+> - **Per-graph override:** `[graphs.<key>.tools.<category>.<tool-name>]` in L3. Examples: `[graphs.api.tools.lint.golangci-lint]` (override golangci-lint rules for the `api` graph); `[graphs.experimental.tools.format.prettier]` with `disabled = true` (disable prettier formatting for the `experimental` graph). Per-graph overrides inherit process-default values and override only the keys they set.
+>
+> Config reads and writes in the tool-keyed namespace run per §1.1.17 and §7.
 
 ### §3.3 Evidence cite
 
-Part XIV §XIV.1 (layer table), §XIV.2 (bootstrap discipline), §XIV.3 (storage choice rationale), §XIV.4 (time-travel), §XIV.8 (concrete example for `summary_policy.token_floor`). OWNERSHIP_CONTRACT.md row 77 (`models.<algo_id>` keypath family — 5.5 declares + storage). §7.2 bracket ("per-tenant config cascade (§3.1.X)"). §7.4 bracket ("Tenant config isolation: config cascade layers are per-tenant (§3.1.X)"). §7.7 bracket ("`models.<algo_id>` cascade keypath — future config-cascade SPEC-revision drop specifies storage"). §6.11.2 bracket ("config (§3.1.X config cascade; exact keypath TBD by 5.5)") — resolved: keypath is consumer-declared per-language linter key under `[graphs.<key>.lint]` or equivalent; 5.5 names the cascade layer (L2/L3) as the linter-config home.
+Part XIV §XIV.1 (layer table), §XIV.2 (bootstrap discipline), §XIV.3 (storage choice rationale), §XIV.4 (time-travel), §XIV.8 (concrete example for `summary_policy.token_floor`). OWNERSHIP_CONTRACT.md §6.5 (tool-keyed cascade namespace mandate; `[tools.<category>.<tool-name>]` + `[graphs.<key>.tools.<category>.<tool-name>]` keypath family; no `<language>` axis in tool-config grouping). OWNERSHIP_CONTRACT.md row 77 (`models.<algo_id>` keypath family — 5.5 declares + storage). §7.2 bracket ("per-tenant config cascade (§3.1.X)"). §7.4 bracket ("Tenant config isolation: config cascade layers are per-tenant (§3.1.X)"). §7.7 bracket ("`models.<algo_id>` cascade keypath — future config-cascade SPEC-revision drop specifies storage"). §6.11.2 bracket ("config (§3.1.X config cascade; exact keypath TBD by 5.5)") — resolved by this drop's 5th insertion site (§5.5_5th below): bracket text updated to name the tool-keyed keypath `[tools.lint.<tool-name>]` with per-graph override `[graphs.<key>.tools.lint.<tool-name>]`.
 
 ---
 
@@ -185,10 +196,11 @@ Part XIV §XIV.5 (MVP write surface — `hylla.config.show` + `hylla.config.relo
 Recommended builder order:
 
 1. **Append §3.1.6 confirmation** — after the existing §3.1.6 bullet's text, append the one-sentence cascade anchor from §4.2. The existing §3.1.6 text is preserved verbatim; a new sentence is appended.
-2. **Insert §3.1.15 new section** — after the §3.1.14 bullet (the last bullet in the §3.1 list) and BEFORE the next `###` or `---` separator. Insert the full `### §3.1.15 Configuration cascade (7-layer, L0-L6)` section from §3.2.
+2. **Insert §3.1.15 new section** — after the §3.1.14 bullet (the last bullet in the §3.1 list) and BEFORE the next `###` or `---` separator. Insert the full `### §3.1.15 Configuration cascade (7-layer, L0-L6)` section from §3.2 (including the tool-keyed cascade namespace sub-section).
 3. **Insert §1.1.15 new bullet** — between the §1.1.14 bullet and the §1.1.16 bullet. §1.1.15 text from §5.2 verbatim.
 4. **Insert §5.11 new section** — after §5.10's closing content (before the `---` separator that precedes §6). §5.11 text from §6.2 verbatim.
-5. **Run sentinel battery** — verify all acceptance criteria in §8 below.
+5. **Update §6.11.2 bracket** — find the existing §6.11.2 style-lint bullet (line ~1111) and replace the stale "exact keypath TBD by 5.5" bracket. Full replacement text from §5.5_5th below.
+6. **Run sentinel battery** — verify all acceptance criteria in §8 below.
 
 ---
 
@@ -232,12 +244,12 @@ Recommended builder order:
 - **§14.28** `grep -cE '§3\.1\.16|^### §3\.1\.16' SPEC.md` returns 0 (no spurious §3.1.16 added by this drop).
 - **§14.29** `grep -cE '^### §5\.12' SPEC.md` returns 0 (no spurious §5.12 added).
 - **§14.30** `grep -cE '§1\.1\.15.*§1\.1\.16|§1\.1\.16.*§1\.1\.15' SPEC.md` returns 0 (§1.1.15 and §1.1.16 are distinct bullets; §1.1.16 text untouched).
-- **§14.31** `grep -cE 'DROP_5\.5|workflow/drops.*5\.5' SPEC.md` returns 0 (no workflow drop-IDs in SPEC diff).
+- **§14.31** `git diff HEAD SPEC.md | grep -ciE '^\+.*DROP_[0-9]+(\.[0-9]+)?'` returns 0 (no DROP_N or DROP_N.M literal in any added lines — catches any drop-ID leak, not just DROP_5.5).
 - **§14.32** `grep -cE '\bHylla v2\b|\bHylla 2\b|next-gen Hylla' SPEC.md` returns 0 (no v2 framing).
 - **§14.33** `grep -cE '^- \*\*§1\.1\.14' SPEC.md` returns ≥1 AND `grep -cE '^- \*\*§1\.1\.15' SPEC.md` returns ≥1 AND `grep -cE '^- \*\*§1\.1\.16' SPEC.md` returns ≥1 (§1.1.14, §1.1.15, §1.1.16 all exist; none accidentally deleted).
 - **§14.34** `grep -cE '^### §5\.10' SPEC.md` returns ≥1 AND `grep -cE '^### §5\.11' SPEC.md` returns ≥1 (§5.10 not accidentally overwritten).
 - **§14.35** `grep -cE '^- \*\*§3\.1\.14' SPEC.md` returns ≥1 (§3.1.14 bullet not accidentally deleted).
-- **§14.36** `grep -cE 'hylla\.config\.set' SPEC.md` returns 0 OR returns only inside the "NO `hylla.config.set` in MVP" negation clause — verifies no accidental `hylla.config.set` tool definition was inserted. (Builder note: the check `grep -cE 'hylla\.config\.set' SPEC.md` should return exactly 1 match, located inside the exclusion statement in §5.11.)
+- **§14.36** `grep -cE 'hylla\.config\.set' SPEC.md` returns exactly 2 matches — one inside the §1.1.15 falsifiable clause ("routes config edits through an MCP write tool (`hylla.config.set` does not exist in MVP)") and one inside §5.11's NO-write-tool statement ("NO `hylla.config.set` in MVP"). Both occurrences are negations / exclusions; neither defines the tool. A count of 0 or 1 means verbatim content was omitted; a count ≥3 means an unintended definition was added.
 - **§14.37** `grep -cE 'ObjectCall|ObjectMode|ObjectResult|NewAgentTool|fantasy' SPEC.md` returns 0 (no fantasy library type names — §14.1 LOCK inherited).
 - **§14.38** `grep -cE 'sqlite|SQLite' SPEC.md | grep -v '§1\.1\.13\|§1\.1\.15\|NOT use SQLite\|explicitly NOT used'` returns 0 (SQLite only appears in negation/invariant contexts; no positive use).
 
@@ -245,12 +257,44 @@ Recommended builder order:
 
 - **§14.39** `mage check` from `next/` exits 0. (SPEC.md is markdown-only; trivially green.)
 
+### §6.11.2 bracket closure sentinels (5th insertion site)
+
+- **§14.40** `grep -cE 'exact keypath TBD by 5\.5' SPEC.md` returns 0 (stale bracket text removed from §6.11.2).
+- **§14.41** `awk '/Style lint.*optional.*consumer-configurable/,/Hylla does not bundle/' SPEC.md | grep -cE 'tools\.lint\.<tool-name>'` returns ≥1 (tool-keyed keypath named in §6.11.2 replacement text).
+
+### Tool-keyed namespace sentinels (§6.5 mandate)
+
+- **§14.42** `awk '/^### §3\.1\.15/,/^### /' SPEC.md | grep -cE '\[tools\.<category>\.<tool-name>\]|\[graphs\.<key>\.tools\.'` returns ≥1 (tool-keyed cascade namespace declared in §3.1.15).
+- **§14.43** `awk '/^### §3\.1\.15/,/^### /' SPEC.md | grep -ciE '\[.*\.<language>\]|lint\.<language>|format\.<language>'` returns 0 (no language-keyed cascade keypaths in §3.1.15).
+
+---
+
+## §5.5_5th — 5th insertion site: §6.11.2 bracket update
+
+### §5.5_5th.1 Anchor point
+
+Existing SPEC.md §6.11.2 style-lint bullet (line ~1111):
+
+> **Style lint (optional; consumer-configurable):** consumers declare per-language linter commands in their config (§3.1.X config cascade; exact keypath TBD by 5.5). Examples: `golangci-lint run`, `eslint`, `ruff check`, `clippy`. Hylla shells out to the declared linter post-edit. On linter failure, the edit is either rolled back (strict mode, default) or marked as `draft` (lenient mode) per consumer policy. No linter is configured by default — this is opt-in. The consumer's linter config is consumer-owned; Hylla does not bundle style linters.
+
+### §5.5_5th.2 Required replacement text (verbatim — builder replaces the style-lint bullet in-place; ALL other §6.11.2 content untouched)
+
+> **Style lint (optional; consumer-configurable):** consumers declare linter commands per tool in the config cascade (§3.1.15 `[tools.lint.<tool-name>]` namespace; per-graph overrides via `[graphs.<key>.tools.lint.<tool-name>]`). Examples: `golangci-lint run`, `eslint`, `ruff check`, `clippy`. Hylla shells out to the declared linter post-edit. On linter failure, the edit is either rolled back (strict mode, default) or marked as `draft` (lenient mode) per consumer policy. No linter is configured by default — this is opt-in. The consumer's linter config is consumer-owned; Hylla does not bundle style linters.
+
+**Key changes from original:**
+- "per-language linter commands" → "linter commands per tool" (applies tool-keyed mental model; language is not the grouping axis).
+- "(§3.1.X config cascade; exact keypath TBD by 5.5)" → "(§3.1.15 `[tools.lint.<tool-name>]` namespace; per-graph overrides via `[graphs.<key>.tools.lint.<tool-name>]`)" (closes the bracket + names the canonical keypath family).
+
+### §5.5_5th.3 Evidence cite
+
+OWNERSHIP_CONTRACT.md §6.5 (tool-keyed namespace mandate; `[tools.<category>.<tool-name>]` + per-graph `[graphs.<key>.tools.<category>.<tool-name>]` canonical family). §3.1.15 tool-keyed cascade namespace sub-section (this SKETCH §3.2 new sub-section). SPEC.md §6.11.2 line 1111 (existing bracket text confirmed via Read). §6.11.2-bracket closure is 5.5's scope per CE3 absorption.
+
 ---
 
 ## §9 Open questions — routed to orchestrator
 
-- **§9.1 Per-tenant server-wide goroutine cap keypath.** §7.2 says "Default 4 workers per tenant; config-cascade-owned." The per-tenant SERVER-WIDE goroutine cap (distinct from per-spawn `concurrency_max`) needs a cascade keypath. 5.5 does NOT invent this keypath — it defers to the multi-tenant SPEC-revision drop (likely 5.6 or a future sub-drop). §3.1.15 acknowledges "per-tenant goroutine slot count is cascade-owned; keypath declared at multi-tenant dispatch sub-drop." Orchestrator: confirm 5.6 picks this up, or open a remediation sub-drop.
-- **§9.2 Style-lint config keypath.** §6.11.2 has "config (§3.1.X config cascade; exact keypath TBD by 5.5)." The bracket says 5.5 names the keypath. Decision: the style-lint config is consumer-declared per-language under the L2/L3 TOML layer. 5.5's §3.1.15 provides the layer home (L2/L3 TOML); the exact keypath shape (e.g. `[graphs.<key>.lint.<language>]`) is builder-drop scope for §6.11.2's consuming drop. 5.5 resolves the layer; the exact TOML key shape is §6.11.2-owning drop's to finalize. This is acceptable without a new bracket. Orchestrator: confirm this interpretation OR ask dev.
+- **§9.1 Per-tenant server-wide goroutine cap keypath.** §7.2 says "Default 4 workers per tenant; config-cascade-owned." The per-tenant SERVER-WIDE goroutine cap (distinct from per-spawn `concurrency_max`) needs a cascade keypath. 5.5 does NOT invent this keypath — it defers to a future multi-tenant SPEC-revision drop. §3.1.15 acknowledges "per-tenant goroutine slot count is cascade-owned; keypath declared at the multi-tenant dispatch sub-drop." Orchestrator: confirm a future drop picks this up, or open a remediation sub-drop.
+- **§9.2 Style-lint config keypath.** RESOLVED by R2 absorption. §6.11.2 bracket now updated (5th insertion site, §5.5_5th). The canonical keypath family for consumer-declared linters is `[tools.lint.<tool-name>]` (process default) + `[graphs.<key>.tools.lint.<tool-name>]` (per-graph override), per OWNERSHIP_CONTRACT §6.5. No remaining open question.
 
 ---
 
@@ -268,3 +312,4 @@ All LOCKs take effect on dev sign-off. Builder MUST NOT deviate from locked deci
 - **§14.8** LOCK: Validation is a named-but-empty future axis. No validation rules run in MVP.
 - **§14.9** LOCK: Time-travel on config is real. L4 DGraph mirror carries `version_start/version_end` per §3.1.2.
 - **§14.10** LOCK: All cascade resolution paths, DGraph mirror reads/writes, MCP config tool dispatch, shadow config reads/writes cross-ref §1.1.17 / §7 per OWNERSHIP_CONTRACT.md §6 mandate.
+- **§14.11** LOCK: Tool-config cascade is keyed by TOOL, not by language. Canonical keypath family: `[tools.<category>.<tool-name>]` (process default) + `[graphs.<key>.tools.<category>.<tool-name>]` (per-graph override). No `<language>` axis in any tool-config cascade keypath, per OWNERSHIP_CONTRACT §6.5. This applies to all tool categories: `lint`, `format`, `lsp`, `parser`, `doc`.

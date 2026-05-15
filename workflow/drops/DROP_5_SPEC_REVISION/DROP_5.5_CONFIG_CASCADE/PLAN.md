@@ -29,9 +29,9 @@ After 5.5, SPEC has formal 7-layer config cascade + canonical-TOML invariant + M
 
 ## Planner
 
-Single droplet decomposition, matching 5.1.1/5.2.1/5.3.1/5.7.1/5.4.1 precedent. One builder round touches SPEC.md at four insertion/append points.
+Single droplet decomposition, matching 5.1.1/5.2.1/5.3.1/5.7.1/5.4.1 precedent. One builder round touches SPEC.md at five insertion/amendment points. R2 absorbs: CE1 (DROP-ID leak → generic forward-pointer), CE2 (sentinel §14.36 count 1→2), CE3 (§6.11.2 stale bracket → 5th site), mental-model shift to tool-keyed cascade namespace per OWNERSHIP_CONTRACT §6.5.
 
-### Droplet 5.5.1 — SPEC.md amendments: config cascade + §1.1.15 + §5.11 + §3.1.6 confirmation
+### Droplet 5.5.1 — SPEC.md amendments: config cascade + §1.1.15 + §5.11 + §3.1.6 confirmation + §6.11.2 bracket closure
 
 | Field | Value |
 |---|---|
@@ -40,19 +40,22 @@ Single droplet decomposition, matching 5.1.1/5.2.1/5.3.1/5.7.1/5.4.1 precedent. 
 | Packages | — (markdown only) |
 | Blocked by | — (sole droplet) |
 
-**Builder action sequence (4 insertions, in order):**
+**Builder action sequence (5 insertions/amendments, in order):**
 
-1. **Append §3.1.6 confirmation** — append one sentence to the existing §3.1.6 bullet confirming `[graphs.<key>]` sections are the L3 cascade layer home.
-2. **Insert §3.1.15 new section** — after §3.1.14 bullet, insert `### §3.1.15 Configuration cascade (7-layer, L0-L6)` with the full 7-layer table, bootstrap discipline, `models.<algo_id>` keypath family, per-tenant config isolation, DGraph mirror, time-travel, validation forward-pointer, and concrete example.
-3. **Insert §1.1.15 new bullet** — between §1.1.14 and §1.1.16 bullets. Config git-trackable + TOML-canonical + DGraph-mirror-read-only + SQLite-not-used-for-config invariant.
-4. **Insert §5.11 new section** — after §5.10, before the `---` separator. `hylla.config.show` + `hylla.config.reload` + `shadow.config.isolate`; NO `hylla.config.set`; future L4.5 + validation forward-pointer.
+1. **Append §3.1.6 confirmation** — append one sentence to the existing §3.1.6 bullet confirming `[graphs.<key>]` sections are the L3 cascade layer home. Text from SKETCH §4.2.
+2. **Insert §3.1.15 new section** — after §3.1.14 bullet, insert `### §3.1.15 Configuration cascade (7-layer, L0-L6)` with the full 7-layer table, bootstrap discipline, `models.<algo_id>` keypath family, per-tenant config isolation, DGraph mirror, time-travel, validation forward-pointer, concrete example, and the tool-keyed cascade namespace sub-section. Text from SKETCH §3.2.
+3. **Insert §1.1.15 new bullet** — between §1.1.14 and §1.1.16 bullets. Config git-trackable + TOML-canonical + DGraph-mirror-read-only + SQLite-not-used-for-config invariant. Text from SKETCH §5.2.
+4. **Insert §5.11 new section** — after §5.10, before the `---` separator. `hylla.config.show` + `hylla.config.reload` + `shadow.config.isolate`; NO `hylla.config.set`; future L4.5 + validation forward-pointer. Text from SKETCH §6.2.
+5. **Update §6.11.2 style-lint bullet** — replace the stale "exact keypath TBD by 5.5" bracket with the tool-keyed keypath reference. Replacement text from SKETCH §5.5_5th.2. All other §6.11.2 content (parse-error detection, §6.11.3 responsibility table) is untouched.
 
 **Acceptance criteria:**
-- All §14.1-§14.39 sentinels in SKETCH.md §8 pass.
-- §3.1.15 section exists with all 7 layers named (L0-L6), precedence rule stated, `models.<algo_id>` keypath family declared, cascade resolution + DGraph mirror writes cross-ref §1.1.17/§7.
+- All §14.1-§14.43 sentinels in SKETCH.md §8 pass.
+- §3.1.15 section exists with all 7 layers named (L0-L6), precedence rule stated, `models.<algo_id>` keypath family declared, cascade resolution + DGraph mirror writes cross-ref §1.1.17/§7, and tool-keyed cascade namespace sub-section naming `[tools.<category>.<tool-name>]` + `[graphs.<key>.tools.<category>.<tool-name>]` keypath family.
 - §1.1.15 bullet exists between §1.1.14 and §1.1.16 with git-trackable + TOML-canonical + no-SQLite-for-config invariant text.
 - §5.11 section exists with `hylla.config.show` + `hylla.config.reload` + `shadow.config.isolate` — all three tool dispatch paths cross-ref §1.1.17/§7. No `hylla.config.set`.
 - §3.1.6 bullet has L3 cascade home sentence appended.
+- §6.11.2 style-lint bullet references `[tools.lint.<tool-name>]` and `[graphs.<key>.tools.lint.<tool-name>]`; no "exact keypath TBD by 5.5" stale text remains.
+- No `<language>` axis appears in any cascade keypath in the new SPEC text (sentinel §14.43 passes).
 - No existing SPEC.md section renumbered or accidentally deleted.
 - `mage check` from `next/` exits 0.
 
@@ -60,7 +63,8 @@ Single droplet decomposition, matching 5.1.1/5.2.1/5.3.1/5.7.1/5.4.1 precedent. 
 
 ## Notes
 
-- Part XIV of `POLYGLOT_GDD_DESIGN_NOTES.md` is the canonical content source; SKETCH §3-§6 reproduces the required verbatim SPEC text.
+- Part XIV of `POLYGLOT_GDD_DESIGN_NOTES.md` is the canonical content source; SKETCH §3-§6 + §5.5_5th reproduce the required verbatim SPEC text.
 - §3.1.15 uses a `###` header (not a bullet) because it has multi-part table content, matching the §3.1.3 structural precedent.
 - Next free slots confirmed by reading SPEC.md directly: §1.1.15 (gap between §1.1.14 line 39 and §1.1.16 line 40), §3.1.15 (after §3.1.14 last bullet), §5.11 (after §5.10 last section).
-- Open questions (§9 in SKETCH): per-tenant server-wide goroutine cap keypath deferred to 5.6; style-lint exact keypath shape deferred to builder drop for §6.11.2. Both are acknowledged as brackets in §3.1.15 prose without blocking 5.5.1.
+- Open questions (§9 in SKETCH): per-tenant server-wide goroutine cap keypath remains deferred to a future multi-tenant SPEC-revision drop (§9.1). Style-lint keypath shape (§9.2) RESOLVED in R2: bracket updated as 5th insertion site using `[tools.lint.<tool-name>]` keypath family per OWNERSHIP_CONTRACT §6.5.
+- R2 adds: tool-keyed cascade namespace sub-section in §3.1.15 verbatim; LOCK §14.11; sentinels §14.40-§14.43; SKETCH §5.5_5th (5th insertion site); broad-sweep of all `<language>` axis keypaths cleared.
