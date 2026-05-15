@@ -207,3 +207,185 @@ Method: `git log -S<token> --oneline f0e5e2d -- SPEC.md` pickaxe; matches indica
 ### Hylla Feedback
 
 N/A — droplet touched only `SPEC.md` (markdown). Hylla indexes Go files; no Hylla query attempted or needed for this markdown-only QA. (Memory rule `feedback_hylla_feedback_rebuild_only` honored: would only file an entry here for rebuild-MCP-friction issues, of which none arose.)
+
+## Droplet 5.7.1 — Round 2
+
+**Verdict:** pass
+
+**Reviewer:** go-qa-proof-agent
+**Date:** 2026-05-14
+**Commit reviewed:** `64b3422 docs(drop-5.7): build qa r1 + orch fix renumber miss`
+**Baseline (R1 commit):** `f0e5e2d feat(spec): drop 5.7 amends spec for concurrent-by-construction`
+**R1 verdict context:** FAIL on CE-R1.1 (SPEC.md:52 trailing `§8` not renumbered to `§9`); SUS-R1.1 (SPEC.md:441 `§8.4 lighter-touch` ambiguous) routed to dev. Orch-direct single-token R2 fix landed; SUS-R1.1 dev-dispositioned (ii)+(iii) (leave-as-is + flag for future SPEC-hygiene drop).
+**Verification method:** Read tool against SPEC.md @ `64b3422`; `git diff f0e5e2d 64b3422 -- SPEC.md` for R2 fix scope; `git grep -nE "§(8|9|10|11|12|13)\."` for broader stale-§-ref sweep; `git log -S<token>` pickaxe for sentinel regression check; Read tool against REFINEMENTS.md for SUS-R1.1 + CE-R1.1 entries.
+
+### CE-R1.1 fix verification
+
+**Method:** Read SPEC.md:52 verbatim; cross-check against `git diff f0e5e2d 64b3422 -- SPEC.md`.
+
+**SPEC.md:52 post-fix (verbatim):**
+
+> `Build-order sequencing per dev (one of multiple valid framings — see §9): Swift app first (\`stil-swift\`), Wails desktop + bubbletea TUI roughly parallel (FE skeleton starts ASAP per dev direction 2026-05-12 / design notes Part XVI; lykta-styled bubbletea per \`hylla-architecture.md §1.1\` + \`§2.2\`), then hosted web. Architectural primary-UI identity per \`hylla-architecture.md §1.1\` + \`hylla-project.md:146\`: Wails desktop (formerly designated Electron — superseded by Wails per design notes Part XVI) is the primary UI for non-developer reach. Both framings carry forward to §9.`
+
+**Verification:**
+
+- **First §-ref:** `(one of multiple valid framings — see §9)` — was already `§9` in R1 builder commit (per SKETCH §7 inbound-xref table line 52 entry; R1 PASS row). Still `§9`. ✓
+- **Second §-ref:** `Both framings carry forward to §9.` — was `§8` in `f0e5e2d`, fixed to `§9` in `64b3422`. R2 orch-direct fix confirmed applied. ✓
+- **Diff scope:** `git diff f0e5e2d 64b3422 -- SPEC.md` shows `1 file changed, 1 insertion(+), 1 deletion(-)` — single-token edit, no surrounding text touched. ✓
+- **Semantic intent:** both `§9` refs target post-renumber §9 "Consumer contracts" (SPEC.md:1258 `## 9. Consumer contracts`). Build-order sequencing + architectural primary-UI identity both belong to consumer-roadmap content. Semantic intent preserved. ✓
+
+**CE-R1.1 fix verdict: PASS.**
+
+### R1-PASS regression verification
+
+**Method:** sampled 10 A-bullets across the 54-bullet table for regression check; verified §1.1.17 verbatim text unchanged; verified §7 7-sub-section structure intact; verified §3.1.3 3 new rows intact; re-ran 5 prohibited-content sentinel families against `64b3422`.
+
+**A-bullet sample (10 bullets across the span):**
+
+| A-bullet | Sentinel | R2 result | Evidence |
+|---|---|---|---|
+| A1 | §1.1.17 Concurrent-by-construction header | PASS | SPEC.md:31 `- **§1.1.17 — Concurrent-by-construction.** Hylla is concurrent by construction.` (unchanged from R1) |
+| A5 | `^## 7\. Execution Model` | PASS | SPEC.md:1087 `## 7. Execution Model` (unchanged) |
+| A8 | `enrichment_ineligible` in §7.1 | PASS | SPEC.md:1093 `or status \`enrichment_ineligible\`` (unchanged) |
+| A11 | `min(NumCPU` in §7.2 | PASS | SPEC.md:1113 `Default: \`min(NumCPU * 2, 16)\`; minimum 1.`; SPEC.md:1115 `the process ceiling is \`min(NumCPU * 4, 64)\`` (unchanged) |
+| A31 | `^## 8\. Quality bars` | PASS | SPEC.md:1219 `## 8. Quality bars` (unchanged) |
+| A33.a | `§11 migration\|§12 deferred` ≥1 | PASS | SPEC.md:17 `it lives only in §11 migration and §12 deferred` (unchanged) |
+| A33.b | `§10 migration\|§11 deferred` returns 0 | PASS | Cross-verified by independent broader sweep: no instances of `§10 migration` or `§11 deferred` in current SPEC.md |
+| A45.b | fail-loud hard-invariant in §7.7 | PASS | SPEC.md (§7.7 body) `This is a hard invariant.` per R1 evidence (no R2 change to §7) |
+| A46 | no tier-coupled prose in 5.7 diff | PASS | `git log -Shaiku --oneline 64b3422 -- SPEC.md` returns only `274bf2d` (DROP_2 SPEC synthesis, pre-5.7); same for `sonnet` and `opus`. No 5.7 / R2 commits add tier-coupled prose. |
+| A47 | no fantasy library type names in 5.7 diff | PASS | `git log -SObjectCall --oneline 64b3422 -- SPEC.md`, `git log -SObjectMode ...`, `git log -SNoObjectGeneratedError ...`, `git log -Sfantasy ...` all return empty. |
+
+**§1.1.17 verbatim:** SPEC.md:31 character-for-character matches R1 PASS state (no edit in R2 diff). All 6 clauses (a)-(f), em-dashes, `50×` U+00D7, forward-ref to §7 preserved. ✓
+
+**§7 7-sub-section structure:** R2 diff is line-52-only; §7 sub-section headers at 1091 (§7.1 Ready-queue scheduler), 1109 (§7.2), 1132 (§7.3), 1150 (§7.4), 1169 (§7.5), 1186 (§7.6), 1200 (§7.7) verified unchanged from R1 line cites. Re-read of §7.2 body (lines 1109-1115) confirms pool-size + process-ceiling + WARNING-log content intact. ✓
+
+**§3.1.3 3-row presence:** R2 diff is line-52-only; rows at SPEC.md:233 (`scope_binding.tenant_id`), 242 (`capability_tier.concurrency_max`), 243 (`capability_tier.dispatch_priority`) verified unchanged from R1 by re-read of lines 231-245. En-dash characters preserved. ✓
+
+**5 prohibited-content sentinel families (re-run against `64b3422`):**
+
+| Sentinel family | Tokens | R2 result |
+|---|---|---|
+| §13.45 DROP-IDs / workflow-paths | `DROP_5`, `workflow/drops` | PASS — `git log -SDROP_5 --oneline 64b3422 -- SPEC.md` returns only `00419af` (DROP_2-era spec round 3, pre-5.7); no `64b3422` / `f0e5e2d` rows. |
+| §13.46 bare `5.[1-7]` | manual diff scan | PASS — R2 diff scope is line 52 only; no bare `5.X` tokens added. |
+| §13.47 Hylla v2 framing | `Hylla v2`, `next-gen`, `Hylla successor` | PASS — `git log -S<token> --oneline 64b3422 -- SPEC.md` returns empty for all three. |
+| §13.56 Anthropic tier prose | `haiku`, `sonnet`, `opus` | PASS — pickaxe returns only `274bf2d` (DROP_2 SPEC synthesis), no 5.7 / R2 rows. |
+| §13.57 fantasy library type names | `ObjectCall`, `ObjectMode`, `NoObjectGeneratedError`, `fantasy` | PASS — all four pickaxes return empty. |
+
+**Regression verdict: PASS.** All R1 PASS axes remain intact. R2 fix surgically scoped to a single token on SPEC.md:52; no collateral effects on §-1.1.17 / §7 / §3.1.3 / sentinel families.
+
+### Broader stale-§-ref sweep
+
+**Method:** `git grep -nE "§(8|9|10|11|12|13)\.?"` across SPEC.md @ `64b3422`; per-line semantic classification of each match into one of three buckets: (i) internal SPEC §-ref correctly post-renumber, (ii) external doc / external SKETCH §-ref (correctly NOT renumbered), (iii) stale internal §-ref (would be a finding).
+
+**Top-level §-ref classification (filtered to §7-§13):**
+
+| Line | Context | Classification | Verdict |
+|---|---|---|---|
+| 17 | `it lives only in §11 migration and §12 deferred` | (i) internal post-renumber | ✓ |
+| 31 | `See §7 for the execution model` | (i) internal post-renumber | ✓ |
+| 52 | `see §9 ... carry forward to §9` | (i) internal post-renumber (R2-fixed) | ✓ |
+| 185 | `surface flagged for §12 deferred rationalization` | (i) internal post-renumber | ✓ |
+| 324 | `(§10)` (`hylla-cloud-auth`) | (i) internal post-renumber | ✓ |
+| 346 | `Roadmap-deferred per §12` | (i) internal post-renumber | ✓ |
+| 508 | `[FUTURE §1.1.17] / [FUTURE §7]` | (i) internal post-renumber | ✓ |
+| 572 | `[FUTURE §1.1.17] / [FUTURE §7]` | (i) internal post-renumber | ✓ |
+| 583 | `DROP_1 §5 ... §8 LOCKED decisions` | (ii) external DROP_1 SKETCH ref | ✓ |
+| 593 | `see §9.4` (Tillsyn profile-file pattern) | (i) internal post-renumber | ✓ |
+| 692 | `wiring per §11` | (i) internal post-renumber | ✓ |
+| 830 | `is per §1.1.17 and §7` | (i) internal post-renumber | ✓ |
+| 860 | `PDF (per §12.13 ...)` | (i) internal post-renumber | ✓ |
+| 876 | `§12.13 deferred` | (i) internal post-renumber | ✓ |
+| 990 | `[FUTURE §1.1.17] / [FUTURE §7]` | (i) internal post-renumber | ✓ |
+| 1215 | `§7 is the canonical cross-ref` | (i) internal post-renumber | ✓ |
+| 1293 | `(greenfield; see §10)` | (i) internal post-renumber | ✓ |
+| 1304 | `(greenfield; §10)` | (i) internal post-renumber | ✓ |
+| 1437 | `DROP_13: TUI rebuild ... (§9.1)` | (i) internal post-renumber | ✓ |
+| 1439 | `DROP_15: ... (§11.6)` | (i) internal post-renumber | ✓ |
+| 1440 | `DROP_16: hosted API + cloud-auth (§10; greenfield)` | (i) internal post-renumber | ✓ |
+| 1455 | `roadmap-deferred per §12` | (i) internal post-renumber | ✓ |
+| 1463-1475 | `§12.1` through `§12.13` (Deferred / out-of-scope section bodies) | (i) internal post-renumber | ✓ |
+| 1487 | `DROP_1_MCP_SERVICE_LAYER/SKETCH.md ... §5 ... §8 LOCKED` | (ii) external DROP_1 SKETCH ref | ✓ |
+| 1506 | `hylla-architecture.md ... §7` | (ii) external doc ref | ✓ |
+| 1511 | `Tillsyn-side anchors (cited in §5 / §9)` | (i) internal post-renumber | ✓ |
+| 1524 | `Acceptance criteria (per SKETCH §7)` | (ii) external SKETCH ref | ✓ |
+
+**External-doc-style §-refs (DROP_1 §8.X LOCKED pattern, correctly NOT renumbered):**
+
+| Line | Verbatim | Classification |
+|---|---|---|
+| 19 | `(DROP_1 §8.4 LOCKED)` | (ii) external DROP_1 SKETCH ref ✓ |
+| 23 | `(DROP_1 §8.5 LOCKED schema-rewriting)` | (ii) external DROP_1 SKETCH ref ✓ |
+| 234 | `Carry-forward coarse tier gate per §5 + §8.2 LOCKED` | (ii) external DROP_1 SKETCH ref ✓ |
+| 273 | `DROP_1 §8.5 LOCKED — bound params strip` | (ii) external DROP_1 SKETCH ref ✓ |
+| 594 | `(DROP_1 §8.2 LOCKED — no \`orch\` alias)` | (ii) external DROP_1 SKETCH ref ✓ |
+| 595 | `default \`false\` per DROP_1 §8.3 LOCKED` | (ii) external DROP_1 SKETCH ref ✓ |
+| 617 | `Per DROP_1 §8.2, \`full\` tier covers \`hylla.ingest\`` | (ii) external DROP_1 SKETCH ref ✓ |
+| 631 | `the same schema-rewriting machinery DROP_1 §8.5 LOCKED` | (ii) external DROP_1 SKETCH ref ✓ |
+| 639 | `The 3-tier model from DROP_1 §8.2 LOCKED stands unchanged` | (ii) external DROP_1 SKETCH ref ✓ |
+| 643 | `Per dev decision §5.6 + DROP_1 §8.6 LOCKED` | (ii) external DROP_1 SKETCH ref ✓ |
+| 672 | `### §5.7 Schema-stripping for token efficiency (DROP_1 §8.5 LOCKED)` | (ii) external DROP_1 SKETCH ref ✓ |
+| 1241 | `per DROP_1 §8.2 LOCKED` | (ii) external DROP_1 SKETCH ref ✓ |
+| 1463 | `§12.1 Daemon mode (DROP_1 §7.5 deferred)` | (ii) external DROP_1 SKETCH ref ✓ |
+| 1291 | `per \`hylla-architecture.md §1.1\` + \`§9.1\`` | (ii) external hylla-architecture.md ref ✓ |
+
+**SUS-R1.1 line (deferred per dev disposition):**
+
+- **Line 441** `### §4.3 Algorithm registry — pluggable per dev decision (§8.4 lighter-touch)` — same pre-existing line per R1; dev disposition (ii)+(iii): leave-as-is + flag in REFINEMENTS.md for future SPEC-hygiene drop. NOT a R2 finding. Per the SUS-R1.1 REFINEMENTS.md entry, the ambiguity will be resolved by a future SPEC-hygiene drop verifying whether the semantic target is internal SPEC §9.4 (Tillsyn profile-file pattern) or external doc (likely DROP_2 SKETCH §8.4 or design-notes).
+
+**Sweep verdict: PASS.** All 27+ §7-§13 references in SPEC.md classify as either (i) correctly-post-renumber internal refs or (ii) external doc refs that should NOT have been renumbered. Zero (iii) stale internal §-refs found beyond the dev-deferred SUS-R1.1 on line 441.
+
+### REFINEMENTS.md verification
+
+**Method:** Read REFINEMENTS.md lines 67-72 (DROP_5.7 section).
+
+**SUS-R1.1 entry (line 70) — verbatim head + tail:**
+
+> `- **SUS-R1.1 — SPEC.md:441 \`§4.3 Algorithm registry ... (§8.4 lighter-touch)\` reference ambiguous.** Both build-QA R1 twins flagged this as suspected pre-existing reference. Two valid interpretations: (a) internal SPEC §8.4 ref that should have been renumbered to §9.4 by 5.7 (CE if so); (b) external dev-decision shorthand referencing some DROP_2 SKETCH §8.4 or design-notes location (correct as is). Pre-existing line, not 5.7-introduced. Dev accepted (ii) leave-as-is + flag here for future SPEC-hygiene drop. **Fix candidate:** future SPEC-hygiene drop (post-DROP_5 close) verifies the \`lighter-touch\` semantic target — if internal, renumber to §9.4; if external, add a comment clarifying the external doc reference. _Source: DROP_5.7 BUILDER_QA_PROOF.md + BUILDER_QA_FALSIFICATION.md droplet 5.7.1 R1 both routed SUS-R1.1 to dev._`
+
+- Both interpretations (a) internal-CE / (b) external-correct-as-is enumerated ✓
+- Dev disposition (ii) leave-as-is + (iii) flag-for-future-SPEC-hygiene-drop captured ✓
+- Source citation routes to both R1 BUILDER_QA_PROOF.md + BUILDER_QA_FALSIFICATION.md ✓
+
+**CE-R1.1 lesson entry (line 71) — verbatim head + tail:**
+
+> `- **CE-R1.1 root-cause lesson — SKETCH renumber-enumeration tables must list per-occurrence, not per-line.** Build-QA R1 found SPEC.md:52 had two \`§8\` occurrences on the same line. SKETCH §7 inbound-ref table listed line 52 once. Builder fixed the first, missed the second. **Lesson for future renumber-sweep SKETCHes (DROP_5b retroactive + post-DROP_5 SPEC-revision drops):** SKETCH enumeration tables must call out per-occurrence count when a line has multiple §-refs. Plan-QA falsification must include a per-line \`awk '$0 ~ /§[7-9]|§1[0-3]/' SPEC.md\` sweep to catch multi-occurrence lines. _Source: DROP_5.7 BUILDER_QA_PROOF.md + BUILDER_QA_FALSIFICATION.md droplet 5.7.1 R1 both converged on CE-R1.1._`
+
+- Per-occurrence-enumeration cascade-workflow lesson captured ✓
+- Forward-application scope (DROP_5b retroactive + post-DROP_5 SPEC-revision drops) named ✓
+- Plan-QA falsification axis recommendation included ✓
+- Source citation routes to both R1 BUILDER_QA_PROOF.md + BUILDER_QA_FALSIFICATION.md ✓
+
+**REFINEMENTS.md verdict: PASS.** Both entries present, well-formed, with proper source citations + actionable forward-looking guidance.
+
+### Proof certificate (R2)
+
+- **Premises:**
+  1. CE-R1.1 R2 fix must update SPEC.md:52 trailing `§8` to `§9` with semantic intent preserved (Consumer contracts target).
+  2. R1 PASS axes must still hold post-R2 fix (no regression introduced).
+  3. No other stale internal §-refs exist in SPEC.md (beyond the dev-deferred SUS-R1.1 on line 441).
+  4. REFINEMENTS.md SUS-R1.1 + CE-R1.1 lesson entries must be present and well-formed.
+
+- **Evidence:**
+  - Read SPEC.md:52 verbatim (post-`64b3422`).
+  - `git diff f0e5e2d 64b3422 -- SPEC.md`: 1 file / +1 / -1 — confirms surgical scope.
+  - Read SPEC.md lines 31, 233-245, 1087-1115, 1219, 1258, 1336, 1375, 1459, 1479 for R1-PASS regression.
+  - `git log -S<token> --oneline 64b3422 -- SPEC.md` for 5 prohibited-content sentinel families (DROP_5, haiku, sonnet, opus, ObjectCall, ObjectMode, NoObjectGeneratedError, fantasy, Hylla v2, next-gen, Hylla successor) — all pickaxes return either empty or pre-5.7 commits only.
+  - `git grep -nE "§(7|8|9|10|11|12|13)\.?"` across SPEC.md @ `64b3422` for broader sweep — 27 internal-post-renumber refs verified, 14 external-doc refs correctly NOT renumbered, 1 dev-deferred ambiguous ref (SUS-R1.1) excluded from finding scope.
+  - Read REFINEMENTS.md lines 67-72 for entry verification.
+
+- **Trace or cases:**
+  - SPEC.md:52 line-level R2 fix verified.
+  - 10 A-bullet sample regression check (A1, A5, A8, A11, A31, A33.a, A33.b, A45.b, A46, A47) all PASS post-R2.
+  - 27 internal §7-§13 refs classified post-renumber-correct.
+  - 14 external-doc-style §-refs classified correctly-not-renumbered.
+  - SUS-R1.1 dev-deferred per disposition (ii)+(iii).
+  - 5 prohibited-content sentinel families pickaxe-verified no regression.
+  - REFINEMENTS.md SUS-R1.1 + CE-R1.1 entries present.
+
+- **Conclusion:** PASS. CE-R1.1 fix correctly applied (single-token, surgical). R1 PASS axes intact (no regression). Broader stale-§-ref sweep confirms no additional findings beyond the dev-deferred SUS-R1.1. REFINEMENTS.md entries well-formed with proper source citations.
+
+- **Unknowns:** none. SUS-R1.1 ambiguity is dev-resolved (deferred to future SPEC-hygiene drop); no further questions for the orchestrator.
+
+### Hylla Feedback
+
+N/A — droplet touched only `SPEC.md` (markdown). Hylla indexes Go files; no Hylla query attempted or needed for this markdown-only R2 QA. (Memory rule `feedback_hylla_feedback_rebuild_only` honored.)

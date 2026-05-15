@@ -101,3 +101,84 @@ Worklog (BUILDER_WORKLOG.md:5-83) claims 54/54 A-bullets PASS. Independent verif
 ## Hylla Feedback
 
 N/A — droplet 5.7.1 touched non-Go files only (SPEC.md is markdown). Hylla indexes Go only; no Hylla query attempted or needed for this falsification pass. All evidence gathered via `Read`, `Bash` (`rg`), and `git show` against the post-5.7 worktree state + pre-5.7 captured to `/tmp/spec_pre5_7.md` and `/tmp/spec_drop_5_7_diff.txt`.
+
+---
+
+## Droplet 5.7.1 — Round 2
+
+**Verdict:** pass
+
+**Attacker:** `go-qa-falsification-agent` (opus, cold-read on R2 fix commit `64b3422`)
+
+**Attack scope:** Orch-direct R2 fix landed a single-line edit at `SPEC.md:52` (the second `§8` → `§9`). R2 attacks: (A1) R2-fix correctness, (A2) **multi-occurrence-line broad sweep — the recurring pattern**, (A3) semantic-target validation, (A4) sub-section header consistency, (A5) negative-sentinel re-test on R2 diff, (A6) REFINEMENTS sanity check, (A7) SUS-R1.1 re-attack with `lighter-touch` semantic search.
+
+### Attack-vector matrix (R2)
+
+| # | Vector | Status | Notes |
+|---|---|---|---|
+| A1 | CE-R1.1 fix correctness | mitigated | `git diff 64b3422~1..64b3422 -- SPEC.md` shows exactly 1 line changed (50% insert / 50% delete of same line). Both `§N` refs on SPEC.md:52 now resolve to `§9` (`see §9` + `carry forward to §9`). Surrounding grammar / sentence flow intact. Semantic intent preserved — both refs now point at "Consumer contracts." |
+| A2 | **Multi-occurrence-line broad sweep — THE PATTERN** | mitigated | Per-line scan of SPEC.md against `git diff f0e5e2d~1..f0e5e2d -- SPEC.md` (the pre-R2 renumber-sweep diff dump, all 425 diff lines + 1526 SPEC lines reviewed) for ANY OTHER line containing two-or-more top-level `§N` refs (N∈{7-13}). **Result:** every multi-§ line either (i) has all refs in non-renumber-impacted ranges (`§1.X`, `§3.X`, `§4.X`, `§5.X`, `§6.X`), (ii) is an external-doc cross-ref where `§N` is bound to a preceding external doc name (`hylla-architecture.md §N`), or (iii) was correctly bumped by R1 sweep. **No additional miss found. Pattern broken.** Detailed enumeration below. |
+| A3 | Semantic-target validation per remaining §8-§13 ref | mitigated | Every `§8`, `§9`, `§10`, `§11`, `§12`, `§13` literal-top-level ref in current SPEC.md verified against semantic target. All match post-renumber section headers. No drift discovered. |
+| A4 | Sub-section header consistency | mitigated | All §8.X (1221-1255), §9.X (1262-1331), §10.X (1343-1371), §11.X (1379-1456), §12.X (1463-1475), §13 (1479 — no §13.X subsections) headers correctly numbered. No header at old §7.X / §8.X positions. |
+| A5 | Negative-sentinel re-test on R2 diff | mitigated | R2 diff = 1 line (SPEC.md:52). Sentinels §13.45/§13.46/§13.47/§13.56/§13.57 re-applied: zero matches. R2 fix introduces zero drop-ID / tier-name / v2-naming / fantasy-leakage / anthropic-tier-leakage strings. |
+| A6 | REFINEMENTS sanity check | mitigated | `REFINEMENTS.md:68-71` contains two new bullets under `### DROP_5.7 — Build-QA R1 dispositions + SUS-R1.1 deferral (queued 2026-05-14)`: (i) SUS-R1.1 ref deferral with future-fix candidate + dev rationale ("Pre-existing line, not 5.7-introduced. Dev accepted (ii) leave-as-is + flag here for future SPEC-hygiene drop"), and (ii) CE-R1.1 root-cause lesson ("SKETCH renumber-enumeration tables must list per-occurrence, not per-line"). Both bullets accurate; no fabrication. |
+| A7 | **SUS-R1.1 re-attack — `lighter-touch` semantic-target search** | **resolves SUS-R1.1: EXTERNAL ref (R1's analysis on this point was incomplete)** | See SUS-R1.1-resolved below. |
+
+### Multi-occurrence-line sweep — explicit per-line enumeration
+
+Read of SPEC.md (1526 lines, fully captured) + cross-check against R1 renumber diff (425 lines). Lines with two-or-more top-level `§N` refs where N∈{7-13}:
+
+1. **SPEC.md:17** — `(it lives only in §11 migration and §12 deferred, never as a target capability)`. Two refs: §11, §12. **Verified:** §11=Migration, §12=Deferred. Both correctly bumped from pre-5.7 §10/§11. Semantically intact (HTTP transport drop discussed in §11.5; HTTP/HTTPS hosted API deferred per §12 framing). PASS.
+2. **SPEC.md:52** — R2-fix target. Two refs: `§9` + `§9` (post-R2). **Verified:** both correct. PASS.
+3. **SPEC.md:1291** — `per hylla-architecture.md §1.1 + §9.1`. The trailing `§9.1` is bound to the preceding `hylla-architecture.md` external-doc citation (syntax: `<ext-doc> §1.1 + §9.1` reads as `<ext-doc> §1.1 + <ext-doc> §9.1`). Pre-5.7 form was identical (`f0e5e2d~1:SPEC.md:1156` already had `§9.1` — not §8.1). **External-doc ref, unchanged through renumber.** PASS.
+4. **SPEC.md:1394** — `Tillsyn's drop_4c_6/4c.7/4c.8 wiring lands the per-kind plumbing on the Tillsyn side; the rebuild's MCP receiver handles the dynamic config tuple per §5.` Single internal ref `§5` (unchanged through renumber); the `4c_6/4c.7/4c.8` are Tillsyn drop names, not §-refs. PASS.
+5. **SPEC.md:1402** — `HTTP MCP transport on :7389/mcp exists on current tree (per §2.2).` Single ref. PASS.
+6. **SPEC.md:1455** — `Per §3.7 + §3.1.13: rebuild MVP enforces forward-only ingest. "Go back to older versions" planning is roadmap-deferred per §12; the SPEC does not design for it now.` Three refs: §3.7 (unchanged), §3.1.13 (unchanged), §12 (renumbered from §11). All correct. PASS.
+7. **SPEC.md:1511** — `Tillsyn-side anchors (cited in §5 / §9)`. Two refs: §5 (unchanged), §9 (renumbered from §8). §5=Capability axes, §9=Consumer contracts. Both load-bearing for Tillsyn. PASS.
+
+**No additional unlisted multi-occurrence miss found.** The R1 narrow-scope pattern that caused SPEC.md:52 second-occurrence miss is the SOLE instance of the recurring failure mode in the SPEC.md surface.
+
+### Suspected counterexamples (R2)
+
+#### SUS-R1.1-resolved — `SPEC.md:441 (§8.4 lighter-touch)` ref is EXTERNAL to SPEC, references DROP_2 SKETCH §8.4 (NOT internal SPEC §8.4)
+
+**Status:** Disposition LEAVES the ref unchanged, but the R1 falsification's claim that `(§8.4 lighter-touch)` "accidentally landed correct via the renumber" pointing at post-renumber §8.4 Concurrency is **INCORRECT**. The ref is and always was EXTERNAL — it cites the DROP_2 SKETCH dev decision about cross-artifact graph design depth, NOT any internal SPEC section.
+
+**Evidence (git archaeology):**
+
+- `git log --all --oneline -S 'lighter-touch'` shows the term was introduced at commit `00419af docs(drop-2): spec round 3 reframe and expansion`.
+- `git grep --line-number 'lighter-touch' 274bf2d` (drop-2 first commit) returns three matches in SPEC.md (lines 160, 209, 239) plus ONE critical match in `workflow/drops/DROP_2_HYLLA_SPEC/PLAN.md:63`:
+
+  > **`SKETCH.md §8` open decisions remaining for Phase 3 dev discuss**: **8.4** (cross-artifact graph design depth — recommend **lighter-touch** "any-edge supported with relation kind + algo provenance"; algorithm choice is rebuild-drop concern); 8.6 (sibling-repo audit deferrals — re-judged after Agent C surfaces any non-priority-chain current-tree consumer).
+
+- The DROP_2 PLAN.md explicitly names "SKETCH.md §8.4" as the originator of the "lighter-touch" recommendation for the cross-artifact graph design. SPEC.md §4.3 heading `### 4.3 Algorithm registry — pluggable per dev decision (§8.4 lighter-touch)` cites THAT external SKETCH §8.4 decision — the parenthetical is shorthand for "see DROP_2 SKETCH §8.4 for the lighter-touch dev decision rationale."
+
+- Cross-check: SPEC.md §8.4 (current) is "Concurrency" (goroutines, ctx, race detector). Pre-renumber §8.4 was "Tillsyn (orchestrator-side stdio-MCP-consumer)". NEITHER section contains "lighter-touch" framing OR algorithm-registry discussion. The internal-ref hypothesis fails on semantic check both pre-renumber and post-renumber.
+
+**Resolution:** dev's R1 disposition ("leave as external + flag for future SPEC-hygiene drop") is **correct** — the ref is external. The REFINEMENTS bullet at line 70 is well-routed. R1 falsification's separate hypothesis that "the renumber accidentally fixed a pre-existing bug" is unsupported; the ref was never broken — only ambiguous to cold-readers who assume internal-SPEC numbering. The future SPEC-hygiene drop should clarify the external citation rather than renumber it.
+
+**Severity:** none for 5.7 close. Stylistic clarity issue, queued in REFINEMENTS.
+
+### R2 broad-sweep concept summary
+
+- **CE-R1.1 fix:** correctly landed at SPEC.md:52 (1 line, both refs now `§9`). Surrounding text intact. PASS.
+- **Multi-occurrence sweep:** 7 multi-§ lines audited (17, 52, 1291, 1394, 1402, 1455, 1511); all PASS. No additional renumber miss.
+- **Semantic-target sweep:** every `§8..§13` literal-top-level ref in current SPEC.md mapped to correct post-renumber section. No drift.
+- **Sub-section header sweep (A4):** §8.1-§8.5, §9.1-§9.6, §10.1-§10.4, §11.1-§11.12, §12.1-§12.13, §13 (no sub) all correctly headed.
+- **R2 negative-sentinel re-test (A5):** zero matches for §13.45 / §13.46 / §13.47 / §13.56 / §13.57 against R2 diff.
+- **REFINEMENTS audit (A6):** entries at lines 70-71 accurate; no fabrication.
+- **SUS-R1.1 re-attack (A7):** ref is EXTERNAL (DROP_2 SKETCH §8.4). R1's "accidentally landed correct" framing was a misreading; correct framing is "ref is external, always was external, leave unchanged." REFINEMENTS bullet at line 70 correctly routes the SPEC-hygiene clarification request.
+
+### Recurring narrow-scope pattern — status
+
+R1 caught one multi-occurrence-line failure (SPEC.md:52). R2 R5-broad-sweep on the entire SPEC.md surface found **zero additional instances** of the same pattern. The pattern is BROKEN on the SPEC.md:52 axis. The lesson captured at `REFINEMENTS.md:71` (SKETCH renumber-enumeration tables must list per-occurrence, not per-line) carries forward to future SPEC-revision drops.
+
+### Recommendations (R2)
+
+1. **Accept R2 verdict:** CE-R1.1 mitigated; multi-occurrence-pattern sweep clean; no new findings. Builder-QA closes green at R2.
+2. **SUS-R1.1 disposition adjusted:** R1's hypothesis that the ref "accidentally landed correct" was incomplete. Correct disposition: ref is EXTERNAL (cites DROP_2 SKETCH §8.4 dev decision), always was external, leave unchanged per R1 dev disposition. Future SPEC-hygiene drop should clarify the external citation by adding a comment OR rewriting the parenthetical to `(per DROP_2 SKETCH §8.4 lighter-touch dev decision)`. Routing: the existing REFINEMENTS bullet at line 70 covers this; no edit needed for 5.7 close.
+3. **Cascade lesson reinforced:** the R5-broad-sweep + R5-build-QA discipline (per `REFINEMENTS.md:66`) caught what the narrow-scope SKETCH §7 table missed. Pattern continues to validate the broad-sweep discipline as load-bearing for renumber drops.
+
+## Hylla Feedback (R2)
+
+N/A — droplet 5.7.1 R2 touched non-Go files only (SPEC.md is markdown). Hylla indexes Go only; no Hylla query attempted or needed for this R2 falsification pass. All evidence gathered via `Read` (SPEC.md, REFINEMENTS.md, BUILDER_QA_FALSIFICATION.md R1), `git diff` / `git show` / `git log` / `git grep` against post-R2 worktree state + commit history. The git-archaeology pass (locating "lighter-touch" introduction via `git log -S` then `git grep --line-number`) was the load-bearing evidence path for SUS-R1.1-resolved; all four steps executed within Bash tool scope without permissioned-grep workarounds.
