@@ -54,7 +54,7 @@ Seven sub-drops (5.1-5.7), sequential ordering enforced by `blocked_by` chain. E
 
 ### Sub-drop 5.4 — GDD primitives + file-write modes + linter/formatter + never-run-tests
 
-- **State:** building (plan accepted 2026-05-14 after plan-QA R1 both pass)
+- **State:** done (closed 2026-05-14)
 - **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.4_GDD_PRIMITIVES_AND_LINTER_RESPONSIBILITY/`
 - **Scope:** SPEC §1.1.3 GDD primitives expansion (`file_write_mode` sub-axis; modes 1+2 in MVP; mode 3 named as planned future). NEW §1.1.X "Hylla never runs tests" hard invariant. NEW §6.X linter + formatter responsibility model (Hylla-owned parse-error always; style-lint optional consumer-configurable; formatter Tier A pure-Go bundled / Tier B fetcher / Tier C system). Part VIII mode-3 deferred-plan captured for post-dogfood refinement.
 - **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Parts VII, VIII.

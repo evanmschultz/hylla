@@ -86,3 +86,93 @@ Additionally, §1.1.3 expansion's Mode 2 bullet (L24) carries: `Structural parsi
 N/A — task touched non-Go files only (SPEC.md is markdown; PLAN.md is markdown). Hylla indexes committed Go code; markdown is out of scope per CLAUDE.md "Code Understanding Rules" rule 3. All verification done via Read + `git diff HEAD~1 HEAD -- SPEC.md`. No MCP friction encountered (Hylla not consulted by design).
 
 One incidental observation, not a Hylla miss: Bash `grep` against SPEC.md is hook-blocked in this session (preserved by a pre-tooluse guard). Read + `git diff` covered every sentinel without falling back to grep. Recording here only because the builder's worklog L17 also noted it — confirms the hook posture is consistent across builder + QA passes for SPEC.md.
+
+## Droplet 5.4.1 — Round 2
+
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-14
+- **Verdict:** **pass**
+- **Scope:** verify the orch-direct R2 A10-fix landed cleanly (SPEC §1.1.3 Mode 1 + Mode 3 now carry direct §1.1.17/§7 anchors), confirm R1-PASS regression on all axes, sweep §6.11.X subsections for cross-ref discipline, confirm no collateral edits.
+- **Evidence basis:** `git show --stat HEAD` (commit `b5954f4`, 2 ins / 2 del on SPEC.md + 2 ins / 2 del on SKETCH.md, plus R1 QA file additions); `git diff HEAD~1 HEAD -- SPEC.md` (the @@ -20,9 +20,9 @@ hunk); direct Read of SPEC.md L19-26, L36-45, L222-236, L1093-1128; direct Read of SKETCH.md L40-56.
+
+### A10 fix verification — SPEC.md + SKETCH.md mirror
+
+| Site | Direct §1.1.17 anchor | Direct §7 anchor | SKETCH mirror | Result |
+|---|---|---|---|---|
+| SPEC.md L23 Mode 1 | `Hylla MCP reads and the reingest pipeline run per §1.1.17 and §7.` | same line | SKETCH.md L51 carries identical sentence (verbatim) | **PASS** |
+| SPEC.md L24 Mode 2 | `Structural parsing, LSP queries, and shadow write operations run per §1.1.17 and §7.` (pre-existing in R1) | same line | SKETCH.md L52 carries identical sentence (pre-existing) | **PASS (pre-existing; unchanged)** |
+| SPEC.md L25 Mode 3 | `All operation paths in this mode — per-language adapter dispatch, formatter and linter runs, multi-edit atomicity — run per §1.1.17 and §7.` | same line | SKETCH.md L53 carries identical sentence (verbatim) | **PASS** |
+
+**SKETCH-SPEC verbatim alignment.** Confirmed by direct Read of SKETCH.md L51 + L53 against SPEC.md L23 + L25. The leading `> - ` quote-bullet prefix on SKETCH lines is structural-only (SKETCH §3.2 quotes the verbatim SPEC bullet); the bullet body matches character-for-character including the em-dash (`—`) and en-dash (`–`) glyphs. LOCK §14.2 (§1.1.3 existing text preserved) is not violated — the A10 fix is APPEND-ONLY to each mode bullet's tail.
+
+### R1-PASS regression check (sampled per orch directive)
+
+Re-verified against current SPEC.md state post-A10-fix:
+
+- **A1 (file_write_mode sub-axis in §1.1.3)** — L21 `The per-spawn \`file_write_mode\` sub-axis (§3.1.3) governs which write surface ...` — unchanged. PASS.
+- **A2 (read-only-graph DEFAULT MVP)** — L23 `**Mode 1 — \`read-only-graph\` (DEFAULT; MVP).**` — bullet header unchanged; only tail extended. PASS.
+- **A3 (shadow-metadata MVP)** — L24 unchanged. PASS.
+- **A4 (hylla-applied PLANNED FUTURE post-dogfood)** — L25 bullet header unchanged; only tail extended. PASS.
+- **A5 (hylla-applied-with-tests literal)** — L25 unchanged. PASS.
+- **A14 (parse-error detection always)** — L1108 + L1110 unchanged. PASS.
+- **A18 (§1.1.17 in §6.11 opener within 20 lines)** — L1099 unchanged. PASS.
+- **A19 (§7 in §6.11 opener within 20 lines)** — L1099 unchanged. PASS.
+- **A23 (no DROP_5.4 / workflow paths in SPEC)** — A10 fix added only `§1.1.17 and §7` anchor text; no drop markers. PASS.
+- **A24 (no Hylla v2 / next-gen Hylla)** — A10 fix added only cross-ref text. PASS.
+- **A25 (no fantasy library types)** — A10 fix added only §-anchors. PASS.
+- **A28 (§1.1.14 bold anchor)** — L39 unchanged. PASS.
+- **A29 (§1.1.15 absent — LOCK §14.3)** — L38 → L39 → L40 sequence confirms §1.1.13 → §1.1.14 → §1.1.16. §1.1.15 not present anywhere in §1.1 block. PASS.
+- **A30 (§1.1.3 "GDD primitives are core" preserved — LOCK §14.2)** — L19 unchanged. The A10 fix appends to L23 + L25 (mode-bullet tails), not to L19 (the §1.1.3 opener). PASS.
+- **A31 (mage check exits 0)** — A10 fix touches SPEC.md (markdown) + SKETCH.md (markdown in workflow tree). No Go code changes. R1's `mage check` exit-0 result is not invalidated by markdown-only edits. PASS (relayed, same basis as R1).
+
+**All 5 LOCKs (§14.1–§14.5) still satisfied:**
+
+- **§14.1 No fantasy library type names** — A10 fix added only §-anchor text; no library types named. PASS.
+- **§14.2 §1.1.3 existing text preserved** — L19 opener + original falsifiable clause unchanged. APPEND-ONLY operation on Mode 1 + Mode 3 bullet tails preserves all pre-existing text. PASS.
+- **§14.3 §1.1.15 untouched** — Read of L36-45 confirms §1.1.13 → §1.1.14 → §1.1.16 sequence; no §1.1.15 bullet. PASS.
+- **§14.4 §6.11 opener cross-refs §1.1.17 AND §7** — L1099 unchanged. PASS.
+- **§14.5 §3.1.3 table not modified by 5.4** — `git diff HEAD~1 HEAD -- SPEC.md` shows the only hunk is `@@ -20,9 +20,9 @@`; the §3.1.3 region starts at L222 and is well outside the diff. Read of L222-236 confirms §3.1.3 table opening + sub-axis registry rows unchanged. PASS.
+
+### Broader §6.11.X cross-ref sweep (new for R2)
+
+Per orch directive: now that Mode 1 + Mode 2 + Mode 3 all carry direct §1.1.17/§7 anchors, sweep §6.11 subsections for the same discipline.
+
+- **§6.11 opener (L1097-1099).** Direct anchor: L1099 `All formatting and linting operations that shell out to external tools or make LSP queries run per §1.1.17 and §7 — they are dispatched as concurrent tasks in the ready-queue, not as blocking sequential calls.` This is an **explicit umbrella-coverage statement** scoped to "All formatting and linting operations" — i.e., the entire §6.11 section's operation surface. PASS.
+- **§6.11.1 Formatters (L1101-1106).** No direct §1.1.17/§7 anchor inside the subsection. BUT §6.11.1's domain is exclusively "Formatters" — fully covered by the L1099 umbrella's lexical scope ("All formatting ... operations"). The PLAN.md Notes L95 explicitly authorizes the opener-umbrella pattern as governing the entire section. Meets the R2 sweep criterion "either direct anchor OR explicit umbrella-coverage statement." PASS.
+- **§6.11.2 Linters (L1108-1111).** Direct anchor present: L1110 `Parse-error detection uses the same concurrent structural parsing path per §1.1.17 and §7.` Direct + umbrella both PASS.
+- **§6.11.3 Responsibility boundary summary (L1113-1122).** Direct anchor present: L1122 footer `**Cross-ref:** formatter dispatch + linter dispatch + parse-error structural parsing all run per §1.1.17 (Concurrent-by-construction) and §7 (Execution Model).` Direct + umbrella both PASS.
+
+**§1.1.14 anchor sweep.** §1.1.14 falsifiable clause names a prohibition (`any Hylla code path that invokes a test runner, executes test binaries, or evaluates test output as a gate ...`) — it forbids a dispatch path rather than asserting one. No §1.1.17/§7 anchor is required for a negative invariant. Confirmed.
+
+**Sweep verdict.** No additional cross-ref gaps detected. The R2 A10-fix closes the §1.1.3 Mode 1 + Mode 3 gaps directly; §6.11.X subsections are covered either directly (§6.11.2, §6.11.3) or via the explicit umbrella at L1099 (§6.11.1).
+
+### No-collateral-edits check
+
+`git show --stat HEAD` (commit `b5954f4`):
+
+```
+ SPEC.md                                            |  4 +-
+ .../BUILDER_QA_FALSIFICATION.md                    | 75 ++++++++++++++++++
+ .../BUILDER_QA_PROOF.md                            | 88 ++++++++++++++++++++++
+ .../SKETCH.md                                      |  4 +-
+ 4 files changed, 167 insertions(+), 4 deletions(-)
+```
+
+- **SPEC.md:** +2 / -2 — exactly the Mode 1 (L23) + Mode 3 (L25) tail-append edits. Confirmed by `git diff HEAD~1 HEAD -- SPEC.md` showing one hunk `@@ -20,9 +20,9 @@` with 2 changed lines in 9-line context. No other SPEC.md regions touched.
+- **SKETCH.md:** +2 / -2 — exactly the mirror edits to §3.2's Mode 1 + Mode 3 quoted bullets (L51 + L53). No other SKETCH.md content touched.
+- **R1 QA file additions:** `BUILDER_QA_FALSIFICATION.md` + `BUILDER_QA_PROOF.md` are R1 commits (expected — R1 review was committed alongside the A10 fix in the same orch-direct commit). Not collateral; these are the R1 review artifacts.
+- **No Go-code edits.** No `*.go` file in the commit. No `magefile.go` edit. No collateral.
+
+### Trace summary
+
+A10 cross-ref gap closed cleanly in one orch-direct R2 edit (commit `b5954f4`). Mode 1 + Mode 3 bullets now carry direct §1.1.17/§7 anchors matching Mode 2's pattern. SKETCH §3.2 mirror edits preserve SKETCH-SPEC verbatim alignment per LOCK-discipline. R1's 31/31 sentinel PASS regresses clean — all sampled bullets verify unchanged or extended-only. All 5 LOCKs (§14.1-§14.5) hold. Broader §6.11.X sweep produces no additional findings: §6.11.1 is umbrella-covered by L1099's explicit "All formatting and linting operations" statement; §6.11.2 + §6.11.3 carry direct anchors. §1.1.14 prohibition needs no anchor. No collateral edits to SPEC.md or other source.
+
+### Conclusion
+
+**Verdict: pass.** R2 A10-fix verified clean. R1-PASS regression intact. Broader cross-ref sweep produces no new findings. Drop 5.4 build-QA proof closes on R2.
+
+### Hylla Feedback
+
+N/A — task touched non-Go files only (SPEC.md + SKETCH.md are markdown). Hylla is Go-only today per CLAUDE.md "Code Understanding Rules" rule 3. All R2 verification done via Read + `git diff HEAD~1 HEAD` + `git show --stat HEAD`. No MCP friction encountered (Hylla not consulted by design).
+
+The same incidental hook-block on Bash `grep` against SPEC.md observed in R1 persisted in R2 — Read + `git diff` covered every sweep target without grep fallback. Not a Hylla concern.

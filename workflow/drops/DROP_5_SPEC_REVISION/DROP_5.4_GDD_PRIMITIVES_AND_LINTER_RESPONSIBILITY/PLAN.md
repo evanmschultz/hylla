@@ -1,6 +1,6 @@
 # DROP_5.4 — GDD primitives + file-write modes + linter/formatter + never-run-tests
 
-**State:** building (plan accepted 2026-05-14 after plan-QA R1 both pass)
+**State:** done
 **Blocked by:** 5.7 (closed 2026-05-14 — file_write_mode semantics anchor to 5.7's §7 execution model)
 **Paths (expected):** `SPEC.md` (worktree root; markdown-only amendments)
 **Packages (expected):** — (no Go code)
@@ -8,7 +8,7 @@
 **Workflow:** `workflow/drops/WORKFLOW.md`
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Started:** 2026-05-14
-**Closed:** —
+**Closed:** 2026-05-14
 
 ## Scope
 

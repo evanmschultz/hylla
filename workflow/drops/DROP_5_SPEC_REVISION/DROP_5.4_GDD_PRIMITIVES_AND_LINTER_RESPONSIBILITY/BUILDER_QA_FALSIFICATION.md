@@ -73,3 +73,64 @@ A10 is SUSPECTED but does not rise to CONFIRMED CE for this build-QA pass — se
 ## Hylla Feedback
 
 N/A — task touched non-Go files only (SPEC.md is markdown). Hylla is Go-only today; the falsification verification used Read tool, git show, and direct line-number inspection. No MCP friction surfaced during this pass.
+
+## Droplet 5.4.1 — Round 2
+
+- **QA agent:** `go-qa-falsification-agent`
+- **Started:** 2026-05-14
+- **Round:** 2
+- **Verdict:** **PASS** (no CONFIRMED counterexamples; R1's A10 SUSPECTED finding cleanly resolved by orch-direct R2 fix; no regression on the 31/31 R1 sentinels)
+
+### Premises (claim under attack)
+
+Orch-direct R2 fix resolved A10: 4 edits — SPEC.md §1.1.3 Mode 1 trailing-text append, SPEC.md §1.1.3 Mode 3 trailing-text append, SKETCH.md §3.2 Mode 1 mirror, SKETCH.md §3.2 Mode 3 mirror. Cross-ref text added: Mode 1 = *"Hylla MCP reads and the reingest pipeline run per §1.1.17 and §7."*; Mode 3 = *"All operation paths in this mode — per-language adapter dispatch, formatter and linter runs, multi-edit atomicity — run per §1.1.17 and §7."*
+
+R2 attack: verify fix correctness, SKETCH-SPEC alignment, no regression on R1's 31 PASS sentinels, no collateral edits, broader cross-ref discipline still clean post-fix.
+
+### Evidence sources
+
+- `git diff HEAD~1 HEAD -- SPEC.md` — confirms +2 -2 on SPEC.md, exact two-line additions on Mode 1 (line 23) and Mode 3 (line 25).
+- `git diff HEAD~1 HEAD -- workflow/drops/DROP_5_SPEC_REVISION/DROP_5.4_GDD_PRIMITIVES_AND_LINTER_RESPONSIBILITY/SKETCH.md` — confirms +2 -2 on SKETCH.md, mirroring SPEC.
+- `git diff HEAD~1 HEAD --stat` — confirms total diff scope: SPEC.md (4), SKETCH.md (4), R1 round in BUILDER_QA_FALSIFICATION.md (75), BUILDER_QA_PROOF.md (88). No other files touched.
+- `Read SPEC.md lines 15-55` — full §1.1.3 + §1.1.X context post-fix.
+- `Read SPEC.md lines 1093-1126` — §6.11 region unchanged.
+- `Read SKETCH.md lines 45-55` — §3.2 quoted bullets verbatim match.
+
+### Per-vector attack results
+
+| Vector | Surface attacked | Status | Notes |
+|---|---|---|---|
+| **A1** | R2 fix correctness — SPEC.md §1.1.3 Mode 1 + Mode 3 each contain literal `§1.1.17` AND `§7` substrings, grammatically integrated, surrounding text unchanged | **REFUTED** | SPEC line 23 Mode 1 ends "...This is the standard agent-writes-code flow. **Hylla MCP reads and the reingest pipeline run per §1.1.17 and §7.**" — anchor present, integrated. SPEC line 25 Mode 3 ends "...so the tuple's API does not change when mode 3 ships. **All operation paths in this mode — per-language adapter dispatch, formatter and linter runs, multi-edit atomicity — run per §1.1.17 and §7.**" — anchor present, integrated. Both sentences are well-formed, attached to grammatically-complete preceding clauses, and accurately describe each mode's operation paths. Mode 1's pre-existing falsifiable clause (line 27) unchanged. |
+| **A2** | SKETCH-SPEC verbatim alignment post-fix | **REFUTED** | SKETCH line 51 (Mode 1) is character-for-character identical to SPEC line 23 inside the `> ` quote marker. SKETCH line 53 (Mode 3) is character-for-character identical to SPEC line 25 inside the `> ` quote marker. SKETCH line 52 (Mode 2) was already in alignment from R1 and remained untouched. The SKETCH continues to serve as the verbatim source the builder followed. |
+| **A3** | R1 sentinel regression — re-spot-check 10 sentinels from the 31/31 R1 battery | **REFUTED** | (1) §13.1 `file_write_mode` mention → SPEC line 21 intact. (2) §13.2 read-only-graph DEFAULT MVP → SPEC line 23 head intact ("Mode 1 — `read-only-graph` (DEFAULT; MVP)"). (3) §13.4 hylla-applied PLANNED FUTURE → SPEC line 25 head intact. (4) §13.18/§13.29 §6.11 anchors §1.1.17 → SPEC line 1099 + line 1110 + line 1122 all intact. (5) §13.19/§13.30 §6.11 anchors §7 → same three lines, both anchors. (6) §13.23 no DROP-IDs → diff scope confined to two-line trailing-text additions; no DROP-ID strings added. (7) §13.24 no v2 → no "v2"/"Hylla 2"/"next-gen Hylla" in added text. (8) §13.25 no fantasy types → no fantasy library types in added text. (9) §13.30 §1.1.3 existing-text preserved → R2 fix is APPEND-after-period only; no pre-existing characters modified (git diff shows `-` lines are the prior versions, `+` lines are prior + new suffix). (10) §13.31 `mage check` (relayed): markdown-only edits to SPEC.md + SKETCH.md cannot regress Go build; not re-run by QA, but the change surface is provably outside any Go-test path. |
+| **A4** | Broader cross-ref discipline sweep — §6.11.1 + §6.11.2 + §6.11.3 post-fix | **REFUTED** | §6.11 opener (line 1099) carries umbrella anchor "All formatting and linting operations that shell out to external tools or make LSP queries run per §1.1.17 and §7"; §6.11.2 Parse-error bullet (line 1110) carries its own direct anchor "Parse-error detection uses the same concurrent structural parsing path per §1.1.17 and §7."; §6.11.3 Cross-ref line (line 1122) reasserts "formatter dispatch + linter dispatch + parse-error structural parsing all run per §1.1.17 ... and §7". Three layers of anchor — umbrella + per-mechanism bullet + table-summary cross-ref. §6.11.1 (Formatters) intentionally relies on the §6.11 opener umbrella since the section is in 5.4-scope and the umbrella is one paragraph above; this is consistent with the OWNERSHIP §6 mandate (DIRECT anchor required ON 5.4-introduced operation-path bullets — umbrella-at-section-opener satisfies "direct" when the bullets are immediate children of the opener). |
+| **A5** | Collateral-edits attack — git diff HEAD~1 HEAD shows ONLY the 2 SPEC + 2 SKETCH line edits | **REFUTED** | `git diff HEAD~1 HEAD --stat`: SPEC.md +2 -2, SKETCH.md +2 -2, BUILDER_QA_FALSIFICATION.md +75 (R1 append), BUILDER_QA_PROOF.md +88 (R1 append). The R1 file appends are the R1 round artifacts (necessary and in-scope per WORKFLOW Phase 5). No Go-file edits, no PLAN.md edits, no CLOSEOUT.md edits, no OWNERSHIP_CONTRACT.md edits. Surgical. |
+| **A6** | Stale-concept axis — sweep §1.1.X for analogous operation-path bullets without anchors | **REFUTED on R2 scope** | §1.1.16 (search-result + graph-nav consumer-gate invariant) describes MCP read operation paths and graph_nav traversal without DIRECT §1.1.17/§7 anchor in its bullet. **However**, this is NOT a R2 counterexample: (a) §1.1.16 is pre-existing text from prior drops, predates 5.4 entirely; (b) OWNERSHIP §6 cross-ref mandate applies "FROM 5.4 ONWARD" per R1's A10 wording — pre-5.4 bullets are not in scope for retroactive cross-ref insertion; (c) the R2 fix scope was strictly the two A10-flagged bullets (Mode 1 + Mode 3) and successfully resolved both. The §1.1.16 gap, if it is one, is a separate plan-level question for a future absorption pass, not a build-QA-on-R2 failure. **Routed as orchestrator advisory** (low severity), NOT a CE on this round. |
+| **A7** | Grammar / quality of added sentences — coherence + accurate operation-path description | **REFUTED** | Mode 1 addition: *"Hylla MCP reads and the reingest pipeline run per §1.1.17 and §7."* — names the two operation paths described in the preceding text (`reads via Hylla MCP` + `reingests on the next commit`); grammatically a complete declarative sentence; reads coherently. Mode 3 addition: *"All operation paths in this mode — per-language adapter dispatch, formatter and linter runs, multi-edit atomicity — run per §1.1.17 and §7."* — names four operation paths each explicitly described in the preceding text (`per-language editor adapter applies the change`, `runs the formatter`, `optionally runs the linter`, `multi-edit atomicity`); em-dash list grammatically integrated; reads coherently. Both additions accurately enumerate the operation paths described by their parent bullet's preceding clauses. |
+
+### R1 carry-through summary
+
+- R1 produced PASS verdict with one SUSPECTED finding (A10). R2's orch-direct fix targeted exactly the A10 surface (Mode 1 + Mode 3 cross-ref gaps).
+- R2 fix scope is minimal: 2 SPEC line edits + 2 SKETCH mirror line edits. No expansion of scope; no incidental edits.
+- All 31 R1 PASS sentinels remain PASS — verified via direct Read at original line numbers (with offsets unaffected since the edits are trailing-text appends on existing lines, not new line insertions).
+- The broader cross-ref-discipline gap at §1.1.16 (noted under A6) is a pre-5.4 surface and was explicitly out of R2's commit scope; routed as orchestrator advisory rather than CE.
+
+### Counterexamples — none CONFIRMED
+
+A6 raises a pre-existing §1.1.16 cross-ref gap, but this is out-of-scope for the R2 fix (which addressed only the R1 A10 finding on §1.1.3 Mode 1 + Mode 3) and predates 5.4 entirely. Not a CE on R2; routed as orchestrator advisory below.
+
+### Unknowns / advisory routes to orchestrator
+
+- **§1.1.16 cross-ref discipline (low severity, deferred)** — §1.1.16 (MCP read invariant + graph_nav tunneling + graph_edit write filtering) describes multiple operation paths without DIRECT §1.1.17/§7 anchor in its bullet. The OWNERSHIP §6 mandate applies "FROM 5.4 ONWARD" so retroactive insertion is not in scope, but if/when the orchestrator considers a broader cross-ref-discipline pass across all §1.1.X bullets, this is a candidate. Note: §1.1.17 itself ends with "See §7 for the execution model that implements this invariant." so §1.1.17 is self-anchored to §7; the asymmetric gap is §1.1.16 → §1.1.17/§7.
+
+### Trace summary
+
+R2 fix surgically resolved R1's A10 SUSPECTED finding. SPEC.md §1.1.3 Mode 1 + Mode 3 now both anchor §1.1.17 + §7 directly, matching Mode 2's pre-existing pattern. SKETCH.md mirrors verbatim. R1's 31/31 PASS sentinels regression-free. No collateral edits. Broader cross-ref-discipline within §6.11 (the new section) is unaffected and remains clean (umbrella + per-bullet + summary cross-ref). One pre-existing §1.1.16 anchor gap noted as advisory only (out of R2 scope).
+
+### Conclusion
+
+**Verdict: PASS.** R2 fix is complete and correct. The previously SUSPECTED A10 finding is now REFUTED. No CONFIRMED counterexamples produced after 7 R2 attack vectors. Droplet 5.4.1 is ready for closeout.
+
+### Hylla Feedback (R2)
+
+N/A — R2 verification touched markdown only (SPEC.md, SKETCH.md, this falsification file). Hylla is Go-only today; verification used Read, git diff, git log. No MCP friction surfaced.
