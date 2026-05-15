@@ -35,7 +35,7 @@ After 5.4, SPEC has formal GDD primitives + file-write-mode behavior + linter re
 
 ### Droplet 5.4.1 — SPEC.md: §1.1.3 expansion + §1.1.14 new invariant + §6.11 linter/formatter model
 
-**State:** todo
+**State:** done
 **Paths:** `SPEC.md`
 **Packages:** — (no Go code; markdown-only)
 **Blocked by:** (none within 5.4; DROP_5.7 is done — unblocked)
