@@ -49,7 +49,7 @@ Hylla supports edges between artifacts of **different kinds**: codebases ↔ cod
 
 ### 1.4 Consumer roadmap (mission-level)
 
-Build-order sequencing per dev (one of multiple valid framings — see §9): Swift app first (`stil-swift`), Wails desktop + bubbletea TUI roughly parallel (FE skeleton starts ASAP per dev direction 2026-05-12 / design notes Part XVI; lykta-styled bubbletea per `hylla-architecture.md §1.1` + `§2.2`), then hosted web. Architectural primary-UI identity per `hylla-architecture.md §1.1` + `hylla-project.md:146`: Wails desktop (formerly designated Electron — superseded by Wails per design notes Part XVI) is the primary UI for non-developer reach. Both framings carry forward to §8.
+Build-order sequencing per dev (one of multiple valid framings — see §9): Swift app first (`stil-swift`), Wails desktop + bubbletea TUI roughly parallel (FE skeleton starts ASAP per dev direction 2026-05-12 / design notes Part XVI; lykta-styled bubbletea per `hylla-architecture.md §1.1` + `§2.2`), then hosted web. Architectural primary-UI identity per `hylla-architecture.md §1.1` + `hylla-project.md:146`: Wails desktop (formerly designated Electron — superseded by Wails per design notes Part XVI) is the primary UI for non-developer reach. Both framings carry forward to §9.
 
 ---
 
