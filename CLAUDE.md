@@ -153,6 +153,7 @@ Plan-QA and build-QA both run as parallel proof + falsification spawns. Plan-QA 
 - **TOML** config via `github.com/pelletier/go-toml/v2`
 - **CLI framework**: `github.com/charmbracelet/fang` for ALL CLI command wiring — cobra root + subcommands wrapped via `fang.Execute(ctx, root, opts...)`. No direct `cobra.Command.Execute()` calls; no alternative CLI parsers (kong / urfave / huh / etc.).
 - **CLI output rendering**: `github.com/evanmschultz/laslig` for ALL non-TUI CLI human-facing output — sections, notices, records, KV blocks, tables, panels, markdown, code blocks, log blocks, transient spinners. Three Policy surfaces: human terminal, plain text non-terminal, JSON machine-readable. Mage targets use laslig's `gotestout` specialist for `go test -json` rendering. **Anything CLI-output-related goes through laslig** — no direct `fmt.Println` / `os.Stdout.Write` for human-facing output (only error fallbacks).
+- **LLM abstraction**: `charm.land/fantasy` for ALL provider-agnostic LLM calls — chat, embeddings, streaming, structured-output (`ObjectCall` + `ObjectResult[T any]`), tool-calling (`Agent` + `NewAgentTool[TInput any]`). Hylla pins to dev's fork; canonical polyglot LLM abstraction layer. No direct OpenAI / Anthropic / Gemini SDK imports; no langchaingo / openai-go / sashabaranov/go-openai. Builder Phase 4 verifies current API surface via Context7 before authoring code.
 - **TUI**: Bubble Tea / Bubbles / Lip Gloss. TUI surfaces do NOT use laslig (TUI has its own rendering stack).
 
 ## Build Verification
