@@ -1,52 +1,36 @@
-# DROP_N — <NAME>
+# DROP_5.5 — Config cascade + MCP config surface
 
 **State:** planning
-**Blocked by:** <DROP_M> | —
-**Paths (expected):** <broad file footprint at start; refined by planner into per-droplet paths>
-**Packages (expected):** <broad package footprint; refined by planner into per-droplet packages>
-**PLAN.md ref:** `PLAN.md` → `DROP_N_<NAME>` row
+**Blocked by:** 5.4 (closed 2026-05-14 — `file_write_mode` semantics live in §1.1.3 / §3.1.3; 5.5 commits cascade storage for tuple knobs)
+**Paths (expected):** `SPEC.md` (worktree root; markdown-only amendments)
+**Packages (expected):** — (no Go code)
+**PLAN.md ref:** `workflow/drops/DROP_5_SPEC_REVISION/PLAN.md` → 5.5 row
 **Workflow:** `workflow/drops/WORKFLOW.md`
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
-**Started:** YYYY-MM-DD
+**Started:** 2026-05-14
 **Closed:** —
 
 ## Scope
 
-<One paragraph. Lifted from the project-root `PLAN.md` container row + dev confirmation during Phase 1. Describes the what and why of this drop at the container level. Droplet-level detail belongs in the Planner section.>
+Amend `SPEC.md` to land:
+
+- **NEW §3.1.X "Configuration cascade"** — 7-layer L0 compile-time → L6 per-spawn-ephemeral; most-specific wins; TOML-canonical + DGraph-mirror with `version_start/version_end`.
+- **NEW §1.1.15** hard invariant — config canonical TOML + git-trackable; DGraph mirror read-only-queryable; SQLite explicitly NOT used (already §1.1.13, but config-specifically restated as an invariant).
+- **NEW §5.X MCP config surface** — `hylla.config.show` + `hylla.config.reload` + `shadow.config.isolate`; NO `hylla.config.set` in MVP; future L4.5 runtime-overrides + validation surface scoped as forward-pointer.
+- **§3.1.6 graph-registry** confirm `[graphs.<key>]` sections are L3 home (cascade layer pinning).
+
+Source-of-truth inputs:
+
+- `POLYGLOT_GDD_DESIGN_NOTES.md` **Part XIV** — canonical design content for config cascade + MCP config surface.
+- `workflow/drops/DROP_5_SPEC_REVISION/OWNERSHIP_CONTRACT.md` — 5.5 owns L0-L6 cascade + MCP config surface + §1.1.15 invariant. Cross-cuts: 5.4's `file_write_mode` semantics anchor here; 5.7's concurrency tuple sub-axes (concurrency_max / dispatch_priority / tenant_id) store here; `models.<algo_id>` keypath family declared here per OWNERSHIP_CONTRACT row 77; algo registry per-tenant scoping references here from 5.6.
+- `workflow/drops/DROP_5_SPEC_REVISION/PLAN.md` — DROP_5 container §1.1.X slot table (§1.1.15 reserved for 5.5).
+
+After 5.5, SPEC has formal 7-layer config cascade + canonical-TOML invariant + MCP config surface + `models.<algo_id>` storage commitment + tuple knob storage for 5.4/5.7 additions.
 
 ## Planner
 
-<Filled by the planner subagent in Phase 1. The planner either emits droplets directly (leaf drop) or emits sub-drop container rows (cascade recursion — each sub-drop gets its own `DROP_N.M_<NAME>/` directory and its own planner run). Each droplet's `state` is mutated in place by the builder during Phase 4. See `workflow/drops/WORKFLOW.md` § "Phase 1 — Plan" for deliverable rules.>
-
-### Droplet N.1 — <title>
-
-- **State:** todo
-- **Paths:** <exact files this droplet writes to>
-- **Packages:** <Go packages this droplet compiles under — droplets sharing a package MUST have explicit `blocked_by`>
-- **Acceptance:** <yes/no-verifiable criteria a QA subagent can check against the code + test output>
-- **Blocked by:** —
-
-### Droplet N.2 — <title>
-
-- **State:** todo
-- **Paths:**
-- **Packages:**
-- **Acceptance:**
-- **Blocked by:** N.1
-
-<…repeat per droplet…>
-
-<Alternatively, when this drop is decomposed into sub-drops rather than droplets:>
-
-### Sub-drop N.1 — <title>
-
-- **State:** planning
-- **Directory:** `workflow/drops/DROP_N.1_<NAME>/`
-- **Scope:** <one line>
-- **Blocked by:** —
-
-<…repeat per sub-drop…>
+<Filled by the planner subagent in Phase 1.>
 
 ## Notes
 
-<Optional. Cross-droplet decisions, library choices made during planning, deferrals to later drops, explicit YAGNI rulings, anything the planner wants reviewers to know but that doesn't belong inside a droplet row.>
+<Optional. Filled by planner.>
