@@ -31,9 +31,9 @@ The contract is a **forward-looking living document**: rows can be added, refine
 | Concurrent-by-construction invariant (§1.1.17 NEW) | **5.7** (dev-confirmed 2026-05-12) | All (mandatory cross-ref where operation paths described — see §6 cross-ref discipline addendum) |
 | Execution Model — ready-queue scheduler + goroutine pools + back-pressure + concurrency limits (§7 NEW) | **5.7** | 5.3 (cascade ORDER stays in 5.3; execution MODEL stays in 5.7), all downstream drops |
 | Decision-maker LLM pattern for non-code corpora (§7 sub-section NEW) | **5.7** | 5.3 (concept extraction for docs), 5.4 (linter responsibility model for doc lanes) |
-| Multi-tenant dispatch model + per-tenant isolation + per-tenant quotas (§7 sub-section NEW) | **5.7** | 5.5 (config cascade per-tenant L_n), 5.6 (algo registry per-tenant scoping) |
+| Concurrent multi-graph + multi-artifact dispatch model (§7.4 sub-section NEW) | **5.7** | 5.5 (config cascade multi-graph separation; graph identity via predicate-field discriminator), 5.6 (algo registry per-artifact scoping) |
 | DB concurrency contract — StoragePort impls MUST support concurrent read + write (§1.1.17 falsification clause) | **5.7** | DROP_7+ StoragePort, DROP_11 DGraph adapter, all post-DROP_5 drops touching DB |
-| Tuple sub-axis additions: `capability_tier.concurrency_max`, `capability_tier.dispatch_priority`, `scope_binding.tenant_id` (per-spawn concurrency + multi-tenant knobs) | **5.7** | 5.5 (config layer storage for these knobs), 5.6 (algo dispatch consults per-spawn limits) |
+| Tuple sub-axis additions: `capability_tier.concurrency_max` (per-spawn worker pool cap) | **5.7** | 5.5 (config layer storage for this knob), 5.6 (algo dispatch consults per-spawn limits) |
 | Falsifiable throughput targets: first-ingest 100k-LOC ≤ 10min on 16-core hardware; incremental 100-file PR ≤ 3min; parallel ≥ 50× serial baseline (§1.1.17 falsification) | **5.7** | None direct; this is the FALSIFICATION SURFACE for §1.1.17 |
 | `enrichment_*` as 5 sibling top-level scalar predicates (§4.1.1 NEW; REPLACES R2's JSON-wrapper proposal) — `enrichment_algo_provenance: string @index(hash)`, `enrichment_algo_version: string @index(hash)`, `enrichment_review_due: bool @index(bool)`, `enrichment_last_reviewed_at: datetime`, `enrichment_review_pass: int`. **3 of 5 carry `@index` decorations on hot query paths; 2 (datetime + int counter) are non-indexed** — date arithmetic + counter comparisons happen client-side. NO JSON wrapper (DGraph v25 doesn't support `@index` on JSON sub-fields; current Hylla doesn't do it). Per Stream A + Stream C + dev decision 2026-05-13. The edge-level `algo_metadata` (design notes Part IX.4) is DISTINCT — different graph element, different schema. | **5.3** | 5.6 (`enrichment_algo_provenance` is STRING POINTER to algo registry entry — 5.3 defines pointer field; 5.6 defines what it points to) |
 | Code-project docs as named scopes (§6.6 doc-format extension) | **5.3** | 5.4 (linter/formatter responsibility for docs) |
@@ -141,7 +141,7 @@ Every SPEC.md text authored after 5.7 lands (and retroactively absorbed into 5.1
 - Doc / paper / non-code enrichment dispatch.
 - Algorithm registry invocation.
 - Shadow create / merge / delete operations.
-- Multi-tenant scoping (per-tenant config resolution, per-tenant goroutine pool, per-tenant quota).
+- Multi-graph / multi-artifact concurrent dispatch (graph identity via predicate-field discriminator; concurrent ingestion and reads across graphs and artifacts per §7.4).
 
 **Cross-refs do NOT duplicate the invariant text. They ANCHOR to it.** Example acceptable form: *"All graph_nav queries are concurrent-safe per §1.1.17 and dispatched per §7 execution model."* Example unacceptable form: re-stating the falsifiable throughput targets or re-defining the ready-queue scheduler in a different section.
 
@@ -149,7 +149,7 @@ Every SPEC.md text authored after 5.7 lands (and retroactively absorbed into 5.1
 
 **Sub-drops 5.1 / 5.2 / 5.3 are exempt at their own SKETCH/build time** (5.7 hasn't landed yet) — DROP_5b absorbs their cross-refs retroactively, mechanically, orch-direct.
 
-**The 5.7 SKETCH author's prompt** carries the directive: "*Your job is to author the §1.1.17 invariant + §7 execution model + 3 concurrency tuple sub-axis additions (`capability_tier.concurrency_max`, `capability_tier.dispatch_priority`, `scope_binding.tenant_id`; the visibility sub-axes were DROPPED from MVP per dev simplification 2026-05-12 — see §1 row + design notes Part XVIII.6 + SKETCH §15.13), AND to extend this OWNERSHIP_CONTRACT.md §6 with any additional operation paths discovered during authoring. Future sub-drops anchor to your SPEC additions; you cannot retroactively change the invariant text without dev approval.*"
+**The 5.7 SKETCH author's prompt** carries the directive: "*Your job is to author the §1.1.17 invariant + §7 execution model + 1 concurrency tuple sub-axis addition (`capability_tier.concurrency_max`; `capability_tier.dispatch_priority` and `scope_binding.tenant_id` were removed — NO multi-tenant in Hylla, per dev decision 2026-05-14; the visibility sub-axes were DROPPED from MVP per dev simplification 2026-05-12 — see §1 row + design notes Part XVIII.6 + SKETCH §15.13), AND to extend this OWNERSHIP_CONTRACT.md §6 with any additional operation paths discovered during authoring. Future sub-drops anchor to your SPEC additions; you cannot retroactively change the invariant text without dev approval.*"
 
 ### §6.5 Tool-keyed namespace mandate — file-centric, not project-language-keyed (dev-confirmed 2026-05-14)
 
@@ -190,7 +190,7 @@ The rebuild SPEC commits Hylla to:
 - **Writing raw DQL queries directly** (no ORM layer).
 - **Marshaling / unmarshaling JSON internally as needed** — JSON-on-node fields are first-class.
 - **`@index` decorations on hot query paths** — e.g. `enrichment_review_due: bool @index(bool)` (5.3 — flat top-level scalar predicate per SKETCH R3 §4 + LOCK §14.3; REPLACES R2's `enrichment_metadata.review_due` JSON-wrapper sub-field), `enrichment_algo_provenance: string @index(hash)` (5.3), `algo_provenance` field in algo registry entries (5.6). NOTE: `visibility` (classifier) was DROPPED from MVP per dev simplification 2026-05-12 — see design notes Part XVIII.6 + SKETCH §15.13; do NOT carry forward as an `@index` example.
-- **Per-tenant DB context** — Hylla org mode requires per-tenant connection routing + per-tenant quota.
+- **Remote-service connection pooling** — Hylla remote-service mode requires appropriately-sized connection pools for concurrent multi-graph multi-user access; pool size is configurable per §7.2 and §7.5.
 
 This becomes a SPAWN-PROMPT discipline mandate: every Agent dispatch for the named sub-drops includes a clause directing the agent to invoke Context7 for current DGraph v25+ semantics before authoring.
 
