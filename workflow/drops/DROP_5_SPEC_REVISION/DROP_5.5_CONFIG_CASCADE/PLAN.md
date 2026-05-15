@@ -1,6 +1,6 @@
 # DROP_5.5 — Config cascade + MCP config surface
 
-**State:** building (plan accepted 2026-05-14 after plan-QA R5 both pass)
+**State:** done
 **Blocked by:** 5.4 (closed 2026-05-14 — `file_write_mode` semantics live in §1.1.3 / §3.1.3; 5.5 commits cascade storage for tuple knobs)
 **Paths (expected):** `SPEC.md` + `POLYGLOT_GDD_DESIGN_NOTES.md` (worktree root; markdown-only amendments; R3 adds POLYGLOT cross-drop edits)
 **Packages (expected):** — (no Go code)
@@ -8,7 +8,7 @@
 **Workflow:** `workflow/drops/WORKFLOW.md`
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Started:** 2026-05-14
-**Closed:** —
+**Closed:** 2026-05-15
 
 ## Scope
 

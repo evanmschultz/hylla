@@ -62,7 +62,7 @@ Seven sub-drops (5.1-5.7), sequential ordering enforced by `blocked_by` chain. E
 
 ### Sub-drop 5.5 — Config cascade + MCP config surface
 
-- **State:** building (plan accepted 2026-05-14 after plan-QA R5 both pass)
+- **State:** done (closed 2026-05-15)
 - **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.5_CONFIG_CASCADE/`
 - **Scope:** NEW §3.1.X "Configuration cascade" (7-layer L0 compile-time → L6 per-spawn-ephemeral; most-specific wins; TOML-canonical + DGraph-mirror with `version_start/version_end`). NEW §1.1.X invariant (config git-trackable; canonical source TOML; DGraph mirror read-only-queryable; SQLite explicitly NOT used). NEW §5.X MCP config surface (`hylla.config.show` + `hylla.config.reload` + `shadow.config.isolate`; NO `hylla.config.set` in MVP; future L4.5 runtime-overrides + validation surface). §3.1.6 graph-registry confirm `[graphs.<key>]` sections are L3 home.
 - **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Part XIV.
