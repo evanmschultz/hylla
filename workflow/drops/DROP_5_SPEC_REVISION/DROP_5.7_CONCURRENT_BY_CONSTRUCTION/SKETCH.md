@@ -113,11 +113,11 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 **Per-tenant cap (multi-tenant mode):**
 
-- Per-tenant goroutine slot count is set via the config cascade (§3.1.X); one tenant cannot starve the pool. Default 4 workers per tenant; config-cascade-owned (exact storage in a future config-cascade SPEC-revision drop).
+- Per-tenant goroutine slot count is set via the config cascade (§3.1.X); one tenant cannot starve the pool. Default 4 workers per tenant; config-cascade-owned (exact storage in 5.5).
 
 **Per-algo cap:**
 
-- CPU-bound algorithms (embeddings, tree-walks) and LLM-call-bound algorithms (summarization, concept-extraction) may carry per-algo concurrency caps to prevent rate-limit saturation. Default values + per-algo overrides are defined in the algorithm registry per §4.3; exact defaults are registry-owned (a future algorithm-registry SPEC-revision drop specifies them). This sub-section declares that per-algo caps EXIST at the SPEC level.
+- CPU-bound algorithms (embeddings, tree-walks) and LLM-call-bound algorithms (summarization, concept-extraction) may carry per-algo concurrency caps to prevent rate-limit saturation. Default values + per-algo overrides are defined in the algorithm registry per §4.3; exact defaults are registry-owned (5.6 specifies them). This sub-section declares that per-algo caps EXIST at the SPEC level.
 
 **Back-pressure:**
 
@@ -154,8 +154,8 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 - Each tenant has its own goroutine quota (default 4 workers per tenant; config-cascade-owned per §3.1.X; §7.4 declares the semantics).
 - Tenant-A's ingestion does NOT starve Tenant-B's queries: separate ready queues per tenant; shared worker pool with per-tenant quota.
-- Tenant config isolation: config cascade layers are per-tenant (§3.1.X; §7.4 references — exact storage in a future config-cascade SPEC-revision drop).
-- Algo registry MAY be shared but per-tenant `algo_provenance_allowlist` (§3.1.3 `trust` group) controls visible algos (scoping detail in a future algorithm-registry SPEC-revision drop).
+- Tenant config isolation: config cascade layers are per-tenant (§3.1.X; §7.4 references — exact storage in 5.5).
+- Algo registry MAY be shared but per-tenant `algo_provenance_allowlist` (§3.1.3 `trust` group) controls visible algos (scoping detail in 5.6).
 
 **Concurrent ingestion across tenants:** multiple tenants ingesting different artifacts concurrently proceed without cross-tenant interference. Dispatch fairness: weighted-round-robin per `capability_tier.dispatch_priority`.
 
@@ -192,11 +192,11 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 **`output_mode` values:**
 
-- `object` — dispatcher uses the language model's object-generation interface (today via `charm.land/fantasy.ObjectCall`); requires provider `ObjectMode` support; returns a typed result (today via `fantasy.ObjectResult[T]`).
-- `tool` — dispatcher uses the language model's tool-calling interface (today via `charm.land/fantasy.Agent` + `NewAgentTool[TInput any]`); returns structured result via tool-calling; requires provider tool-calling support.
-- `auto` — dispatcher probes provider capability at startup. If provider supports `ObjectMode`, uses `object`. If provider supports only tool-calling, uses `tool`. If provider supports neither, fails loudly at startup with a structured error naming the algorithm and the missing capability. No silent fallback.
+- `object` — dispatcher invokes the language model's object-generation interface; requires provider support for structured object output mode; returns a typed result.
+- `tool` — dispatcher invokes the language model's tool-calling interface; returns the structured result via the model's tool-call payload; requires provider tool-calling support.
+- `auto` — dispatcher probes provider capability at startup. If provider supports object-mode output, uses `object`. If provider supports only tool-calling, uses `tool`. If provider supports neither, fails loudly at startup with a structured error naming the algorithm and the missing capability. No silent fallback.
 
-**Fantasy type references (today's implementation library):** `charm.land/fantasy.ObjectMode`, `ObjectCall` (non-generic), `ObjectResult[T any]`, `NoObjectGeneratedError`, `Agent`, `NewAgentTool[TInput any]`. SPEC text describes BEHAVIOR; library type names are illustrative of current implementation only — builder Phase 4 verifies the current fantasy API surface via Context7.
+**Builder implementation note (non-normative; not for inclusion in SPEC §7.6):** today's canonical LLM library per CLAUDE.md tech stack is `charm.land/fantasy`. Fantasy types matching the §7.6 dispatcher behavior: `ObjectCall` (non-generic) + `ObjectResult[T any]` + `NoObjectGeneratedError` for object mode; `Agent` + `NewAgentTool[TInput any]` for tool mode; `ObjectMode` enum for capability probe. SPEC text describes BEHAVIOR; library type names live in this builder note for Phase 4 convenience only — builder Phase 4 verifies the current fantasy API surface via Context7. SPEC §7.6 normative content does NOT name fantasy primitives.
 
 **DISPATCHER LOCK:** a provider–algo mismatch (`output_mode=object` + provider lacking `ObjectMode`) MUST fail loudly at startup. Never at enrichment dispatch time (too late). Mismatch discovery at request-time is a correctness bug.
 
@@ -340,8 +340,8 @@ Exception trigger: if build-QA determines QA-failure-locality is compromised (e.
 - **§9.6** DROP_5b retroactive cross-ref absorption: `[FUTURE §1.1.17]` + `[FUTURE §7]` markers in §4.11, §4.14, §6.7 → resolved by DROP_5b; 5.7 does NOT touch those. The only `[FUTURE §7]` that resolves in 5.7's diff is the one in §6.3 (see §7 above).
 - **§9.7** Per-algo cap default values → 5.5 (config layer) + 5.6 (algo registry entry shape).
 - **§9.8** Tenant config isolation implementation (config cascade layers per-tenant) → 5.5.
-- **§9.9** `output_mode` field shape in algo-entry records → a future algorithm-registry SPEC-revision drop (5.6 territory). 5.7 owns the dispatcher behavior only.
-- **§9.10** `models.<algo_id>` cascade keypath family declaration + storage → 5.5 (config cascade). 5.7 owns the reference + fail-loud semantics. `model_keypath` algo-entry field → a future algorithm-registry SPEC-revision drop (5.6 territory).
+- **§9.9** `output_mode` field shape in algo-entry records → 5.6 (algorithm registry deep detail). 5.7 owns the dispatcher behavior only.
+- **§9.10** `models.<algo_id>` cascade keypath family declaration + storage → 5.5 (config cascade). 5.7 owns the reference + fail-loud semantics. `model_keypath` algo-entry field → 5.6.
 - **§9.11** `enrichment_status` / `enrichment_ineligible` predicate home in DGraph schema → DROP_5b retroactive (§4.1.1 predicate registration). 5.7 authors the LOGICAL STATE in §7.1; the schema-slot is DROP_5b-owned. See OWNERSHIP_CONTRACT.md §1 new row.
 
 ---
@@ -550,6 +550,6 @@ See §9 for the full list. Short form:
 - `[FUTURE §7]` / `[FUTURE §1.1.17]` markers in §4.11, §4.14, §6.7 → DROP_5b retroactive.
 - Per-algo cap default values → 5.5 + 5.6.
 - Config cascade layers per-tenant isolation implementation → 5.5.
-- `output_mode` algo-entry field shape → future algorithm-registry SPEC-revision drop (5.6).
+- `output_mode` algo-entry field shape → 5.6.
 - `models.<algo_id>` cascade keypath family declaration + storage → 5.5; `model_keypath` field → 5.6.
 - `enrichment_status` DGraph predicate home → DROP_5b retroactive (§4.1.1). `[FUTURE §4.1.1-status]` bracket-marker in §7.1 marks the dependency.

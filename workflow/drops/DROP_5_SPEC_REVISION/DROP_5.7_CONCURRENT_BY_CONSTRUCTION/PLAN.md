@@ -36,8 +36,8 @@ Specifically authors:
   - §7.4 Multi-tenant dispatch model (per-tenant goroutine quota; weighted-round-robin per `dispatch_priority`; tenant isolation)
   - §7.5 DB concurrency contract (StoragePort impls MUST support concurrent read AND write; batching MUST NOT block reads)
 - **§3.1.3 tuple sub-axis additions** (open-registry append per 5.2's §3.3) — **3 sub-axes** (visibility sub-axes REMOVED 2026-05-12 per dev simplification — ingest-all-minus-skip-list + read-time filtering via existing tuple sub-axes; NO visibility tuple sub-axis in MVP):
-  - `capability_tier.concurrency_max` (int 1-256; default `min(NumCPU * 2, 16)`)
-  - `capability_tier.dispatch_priority` (int 1-100; default 50)
+  - `capability_tier.concurrency_max` (int 1–256; default `min(NumCPU * 2, 16)`)
+  - `capability_tier.dispatch_priority` (int 1–100; default 50)
   - `scope_binding.tenant_id` (str; unset = single-tenant CLI mode)
 - **Multi-form version pinning compatibility note** (cross-ref to 5.2's §8.1 artifact_allow + version_pin shape; multi-tenant + multi-artifact + concurrent-resolution coherence).
 - **Back-ingest forward-pointer** (XVII.5 — NOT MVP; future capability; tuple shape supports without schema change).
