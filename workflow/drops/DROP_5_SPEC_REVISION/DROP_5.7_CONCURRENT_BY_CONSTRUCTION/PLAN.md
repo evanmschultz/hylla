@@ -144,6 +144,7 @@ Deferred to later sub-drops (NOT in 5.7 scope):
 - A45. `model_keypath` or `models.<algo_id>` keypath family referenced in §7.7. (SKETCH §13.55)
 - A45.b. Fail-loud-on-unset clause (`fail.{0,10}loud|unset.*fail|hard invariant`) present in §7.7. (SKETCH §13.55.b)
 - A46. No provider-coupled tier names (haiku/sonnet/opus) in SPEC.md additions or POLYGLOT_GDD_DESIGN_NOTES.md Part XVII changes. (SKETCH §13.56)
+- A47. No fantasy library type names (ObjectCall / ObjectMode / ObjectResult / NoObjectGeneratedError / NewAgentTool / fantasy) appear in SPEC.md additions; behavioral abstraction only per WHAT-vs-HOW spec-driven-development principle. (SKETCH §13.57; §14.14 LOCK)
 
 **Mage verification target:** `mage check` from `next/` (SPEC.md + POLYGLOT_GDD_DESIGN_NOTES.md edits only; trivially green; target verifies no accidental Go file edits crept in).
 

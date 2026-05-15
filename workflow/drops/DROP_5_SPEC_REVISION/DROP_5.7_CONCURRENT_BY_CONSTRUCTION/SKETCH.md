@@ -1,6 +1,6 @@
-# DROP_5.7 — Concurrent-by-construction invariant + execution model + concurrency tuple sub-axes (SKETCH R2)
+# DROP_5.7 — Concurrent-by-construction invariant + execution model + concurrency tuple sub-axes (SKETCH R3)
 
-**Status:** R2 — broad-sweep absorption of plan-QA R1 + dev design decisions (2026-05-14).
+**Status:** R3 — normative DISPATCHER LOCK behavioral-abstraction fix (CE-R4.1) + fantasy-name sentinel §13.57 + §14.14 LOCK (SUS-R4.1) (2026-05-14).
 **Audience:** dev (sign-off on §13 LOCKS) + builder for Phase 4 + plan-QA twins.
 **Source contracts:** `POLYGLOT_GDD_DESIGN_NOTES.md` Part XVII (primary, canonical); `workflow/drops/DROP_5_SPEC_REVISION/OWNERSHIP_CONTRACT.md` §1 + §6; `SPEC.md` post-5.3 close (§1.1.17 stub at line 31, §3.1.3 table, §7 "Quality bars"); `DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/SKETCH.md` R3 (structural + sentinel template).
 
@@ -198,7 +198,7 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 **Builder implementation note (non-normative; not for inclusion in SPEC §7.6):** today's canonical LLM library per CLAUDE.md tech stack is `charm.land/fantasy`. Fantasy types matching the §7.6 dispatcher behavior: `ObjectCall` (non-generic) + `ObjectResult[T any]` + `NoObjectGeneratedError` for object mode; `Agent` + `NewAgentTool[TInput any]` for tool mode; `ObjectMode` enum for capability probe. SPEC text describes BEHAVIOR; library type names live in this builder note for Phase 4 convenience only — builder Phase 4 verifies the current fantasy API surface via Context7. SPEC §7.6 normative content does NOT name fantasy primitives.
 
-**DISPATCHER LOCK:** a provider–algo mismatch (`output_mode=object` + provider lacking `ObjectMode`) MUST fail loudly at startup. Never at enrichment dispatch time (too late). Mismatch discovery at request-time is a correctness bug.
+**DISPATCHER LOCK:** a provider–algo mismatch (`output_mode=object` + provider lacking structured object-mode output support) MUST fail loudly at startup. Never at enrichment dispatch time (too late). Mismatch discovery at request-time is a correctness bug.
 
 **Ownership split:**
 - 5.7 owns: SPEC §7.6 declaring the dispatcher behavior (reads `output_mode`, switches modes per above rules; validates at startup; fail-loud on mismatch).
@@ -471,6 +471,7 @@ Build-QA proof + falsification agents run these sentinels against SPEC.md (and/o
 **No-tier-coupling sentinel (B1):**
 
 - **§13.56** `git diff HEAD SPEC.md POLYGLOT_GDD_DESIGN_NOTES.md | grep -ciE '^\+.*(haiku|sonnet|opus|cheap.{0,10}model|expensive.{0,10}model|model.class|tier.class)'` returns 0 (no Anthropic-tier-coupled prose in additions).
+- **§13.57** `git diff HEAD SPEC.md | grep -cE '^\+.*\b(ObjectCall|ObjectMode|ObjectResult|NoObjectGeneratedError|NewAgentTool|fantasy)\b'` returns 0 (no fantasy library type names in SPEC additions; library binding lives in CLAUDE.md tech stack and SKETCH builder notes only — WHAT-vs-HOW spec-driven-development principle per SUS-R3.1 dev decision; §14.14 LOCK).
 
 ### §13.45-§13.48 — No-workflow-ID + no-v2 discipline (unchanged from R1)
 
@@ -536,6 +537,10 @@ Provider–algo mismatch for `output_mode` MUST fail at startup, not at first en
 ### §14.13 `models.<algo_id>` fail-loud if unset (B3)
 
 If `models.<algo_id>` is absent at ALL cascade layers for an algorithm that requires a model, startup MUST fail with a structured error. No silent fallback to any default model identifier. The fail-loud rule applies at startup, not at first invocation. Sentinel §13.55 verifies the keypath-family reference in §7.7.
+
+### §14.14 No fantasy library type names in SPEC §7.6 additions (WHAT-vs-HOW boundary)
+
+SPEC §7.6 normative content MUST NOT name fantasy library types (`ObjectCall`, `ObjectMode`, `ObjectResult`, `NoObjectGeneratedError`, `NewAgentTool`, or any `charm.land/fantasy` type). This rule implements the dev-decided WHAT-vs-HOW separation (SUS-R3.1): SPEC describes BEHAVIOR; library type names live in SKETCH builder notes (non-normative) and CLAUDE.md tech stack only. Builder authoring SPEC §7.6 text must use behavioral abstraction (e.g. "object-generation interface," "tool-calling interface," "structured object-mode output support") exclusively. Sentinel §13.57 enforces this as a pre-commit gate on the SPEC.md diff.
 
 ---
 
