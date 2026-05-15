@@ -59,7 +59,7 @@ Deferred to later sub-drops (NOT in 5.7 scope):
 
 ### Droplet 5.7.1 — SPEC.md: §1.1.17 expansion + §7 Execution Model + 3 tuple sub-axes
 
-**State:** todo  
+**State:** done  
 **Paths:** `SPEC.md`, `POLYGLOT_GDD_DESIGN_NOTES.md`, `workflow/drops/DROP_5_SPEC_REVISION/OWNERSHIP_CONTRACT.md`
 **Packages:** — (no Go code; markdown-only)
 **Blocked by:** (none within 5.7; DROP_5.3 must be done before this droplet is started — confirmed via state: blocked→unblocked at 5.3 close)
