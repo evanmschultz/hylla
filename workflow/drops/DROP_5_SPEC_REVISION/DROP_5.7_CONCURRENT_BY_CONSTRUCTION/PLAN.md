@@ -1,6 +1,6 @@
 # DROP_5.7 — Concurrent-by-construction invariant + execution model + concurrency tuple sub-axes
 
-**State:** building (plan accepted 2026-05-14 after plan-QA R5 both pass)
+**State:** done
 **Blocked by:** 5.3 (5.7's §7 Execution Model anchors to 5.3's §6.3 cascade ORDER; 5.3 must land first per dev-confirmed 2026-05-12 sequencing)
 **Paths (expected):** `SPEC.md` (worktree root; markdown-only amendments) + `POLYGLOT_GDD_DESIGN_NOTES.md` (Part XVII line ~1256 single-line tier-prose strip per B1 dev decision) + `workflow/drops/DROP_5_SPEC_REVISION/OWNERSHIP_CONTRACT.md` (append 3 new §1 rows per B1/B2/B3)
 **Packages (expected):** —
@@ -8,7 +8,7 @@
 **Workflow:** `workflow/drops/WORKFLOW.md`
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Started:** 2026-05-12
-**Closed:** —
+**Closed:** 2026-05-14
 
 ## Scope
 
