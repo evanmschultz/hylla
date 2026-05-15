@@ -82,9 +82,9 @@ Deferred to later sub-drops (NOT in 5.7 scope):
    - §7.7 `models.<algo_id>` cascade keypath family (resolver semantics; fail-loud if unset at all cascade layers)
    Content per SKETCH §4.1-§4.8.
 
-5. **Append 3 rows** to §3.1.3 sub-axis registry table per SKETCH §5.1 (ASCII hyphens in range columns, NOT en-dashes). Placement: `capability_tier.concurrency_max` and `capability_tier.dispatch_priority` adjacent to existing `capability_tier.*` rows; `scope_binding.tenant_id` adjacent to existing `scope_binding.*` rows.
+5. **Append 3 rows** to §3.1.3 sub-axis registry table per SKETCH §5.1 (en-dashes in range columns matching existing §3.1.3 style; sentinels §13.38/§13.39 accept en-dash or ASCII hyphen). Placement: `capability_tier.concurrency_max` and `capability_tier.dispatch_priority` adjacent to existing `capability_tier.*` rows; `scope_binding.tenant_id` adjacent to existing `scope_binding.*` rows.
 
-6. **Strip tier-coupled prose from POLYGLOT_GDD_DESIGN_NOTES.md line ~1256** — replace "DM-LLM is a cheap-model role (e.g. haiku-class); enrichment is the expensive-model role (sonnet/opus-class)." with "DM-LLM uses the model bound to algorithm-registry entry `dm-llm` per §4.3; configuration cascade per §3.1.X resolves the model identifier. No provider-coupled tier names." (B1 dev decision; sentinel §13.56 verifies).
+6. **[R2-complete; builder verifies no regression]** Tier-coupled prose strip from `POLYGLOT_GDD_DESIGN_NOTES.md` line ~1256 landed in R2 absorption commit. Builder takes NO action on the design-notes file; sentinel §13.56 (zero `haiku|sonnet|opus|cheap.{0,10}model|expensive.{0,10}model|model.class|tier.class` matches in builder diff) verifies no regression introduced in SPEC additions.
 
 **Acceptance criteria (build-QA verifies all — R2 expanded from 38 to 54 bullets):**
 
@@ -96,7 +96,8 @@ Deferred to later sub-drops (NOT in 5.7 scope):
 - A5. `grep -E '^## 7\. Execution Model' SPEC.md` returns ≥1 match. (SKETCH §13.11)
 - A6. All 7 §7 sub-sections present: §7.1 through §7.7 headers match. (SKETCH §13.12-§13.16 + §13.53-§13.55 for §7.6/§7.7)
 - A7. §7 opening text anchors to §1.1.17. (SKETCH §13.17)
-- A8. `enrichment_ineligible` state defined in §7.1 with `[FUTURE §4.1.1-status]` bracket-marker. (SKETCH §13.18)
+- A8. `enrichment_ineligible` state defined in §7.1. (SKETCH §13.18)
+- A8.b. `[FUTURE §4.1.1-status]` bracket-marker present in §7.1 (schema-slot dependency on DROP_5b retroactive). (SKETCH §13.18.b)
 - A9. `ready-queue` terminology present in §7.1. (SKETCH §13.19)
 - A10. `back-pressure` terminology present in §7.2. (SKETCH §13.20)
 - A11. Goroutine pool formula `min(NumCPU` present in §7.2. (SKETCH §13.21)
@@ -116,8 +117,8 @@ Deferred to later sub-drops (NOT in 5.7 scope):
 - A25. No visibility sub-axes in SPEC.md diff. (SKETCH §13.35)
 - A26. `concurrency_max` row in the §3.1.3 sub-axis registry table itself. (SKETCH §13.36)
 - A27. `dispatch_priority` row in the §3.1.3 sub-axis registry table itself. (SKETCH §13.37)
-- A28. Range `1-256` declared (for `concurrency_max`) with ASCII hyphen (not en-dash). (SKETCH §13.38)
-- A29. Range `1-100` declared (for `dispatch_priority`) with ASCII hyphen (not en-dash). (SKETCH §13.39)
+- A28. Range `1–256` declared (for `concurrency_max`) with en-dash matching existing §3.1.3 style. (SKETCH §13.38; sentinel accepts en-dash or ASCII hyphen)
+- A29. Range `1–100` declared (for `dispatch_priority`) with en-dash matching existing §3.1.3 style. (SKETCH §13.39; sentinel accepts en-dash or ASCII hyphen)
 - A30. `unset` / "single-tenant CLI" semantics for `tenant_id` declared. (SKETCH §13.40)
 - A31. `grep -E '^## 8\. Quality bars' SPEC.md` returns ≥1 (§7→§8 renumber). (SKETCH §13.41)
 - A32. `grep -E '^## 9\. Consumer contracts' SPEC.md` returns ≥1 (§8→§9 renumber). (SKETCH §13.42)
@@ -141,6 +142,7 @@ Deferred to later sub-drops (NOT in 5.7 scope):
 - A43. `output_mode` referenced in §7.6. (SKETCH §13.53)
 - A44. Fail-loud startup mismatch language in §7.6. (SKETCH §13.54)
 - A45. `model_keypath` or `models.<algo_id>` keypath family referenced in §7.7. (SKETCH §13.55)
+- A45.b. Fail-loud-on-unset clause (`fail.{0,10}loud|unset.*fail|hard invariant`) present in §7.7. (SKETCH §13.55.b)
 - A46. No provider-coupled tier names (haiku/sonnet/opus) in SPEC.md additions or POLYGLOT_GDD_DESIGN_NOTES.md Part XVII changes. (SKETCH §13.56)
 
 **Mage verification target:** `mage check` from `next/` (SPEC.md + POLYGLOT_GDD_DESIGN_NOTES.md edits only; trivially green; target verifies no accidental Go file edits crept in).
@@ -155,7 +157,7 @@ Deferred to later sub-drops (NOT in 5.7 scope):
 
 **No OWNERSHIP_CONTRACT.md §6 extension needed:** verified in SKETCH §6.1. All 11 existing operation paths cover 5.7's §7 content. No new paths discovered.
 
-**OWNERSHIP_CONTRACT.md §1 new rows (R2):** 3 new rows added per B1/B2/B3 dev decisions: (1) `enrichment_status` predicate → DROP_5b retroactive; (2) `output_mode` dispatcher behavior → 5.7, algo-entry field → future algorithm-registry SPEC-revision drop; (3) `models.<algo_id>` cascade keypath family → 5.5, `model_keypath` field → future algorithm-registry SPEC-revision drop.
+**OWNERSHIP_CONTRACT.md §1 new rows (R2; R3-pinned to 5.6):** 3 new rows added per B1/B2/B3 dev decisions: (1) `enrichment_status` predicate → DROP_5b retroactive; (2) `output_mode` dispatcher behavior → 5.7, algo-entry field → 5.6 (algorithm registry deep detail); (3) `models.<algo_id>` cascade keypath family → 5.5, `model_keypath` field → 5.6.
 
 **POLYGLOT_GDD_DESIGN_NOTES.md scope extension (R2):** Part XVII line ~1256 — single-line strip of Anthropic tier prose (B1 dev decision). No other Part XVII content changed.
 

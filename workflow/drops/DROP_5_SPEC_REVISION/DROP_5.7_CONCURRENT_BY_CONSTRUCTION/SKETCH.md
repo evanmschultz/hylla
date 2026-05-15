@@ -188,38 +188,38 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 ### §4.7 §7.6 — Structured-output dispatch (NEW — B2 dev decision)
 
-**Context:** algorithm registry entries (§4.3; deep detail in a future algorithm-registry SPEC-revision drop) carry an `output_mode` field declaring the structured-output mechanism the algo requires. The DISPATCHER behavior — reading `output_mode` and switching modes — is 5.7-owned (execution model). The algo-entry field shape is a future algorithm-registry SPEC-revision drop.
+**Context:** algorithm registry entries (§4.3; deep detail in 5.6) carry an `output_mode` field declaring the structured-output mechanism the algo requires. The DISPATCHER behavior — reading `output_mode` and switching modes — is 5.7-owned (execution model). The algo-entry field shape lands in 5.6.
 
 **`output_mode` values:**
 
-- `object` — dispatcher uses `ObjectCall[T]` (requires provider `ObjectMode` support); returns an `ObjectResult[T]`.
-- `tool` — dispatcher uses `AgentTool[T]` via `NewAgentTool[TInput any]`; returns structured result via tool-calling (requires provider tool-calling support).
+- `object` — dispatcher uses the language model's object-generation interface (today via `charm.land/fantasy.ObjectCall`); requires provider `ObjectMode` support; returns a typed result (today via `fantasy.ObjectResult[T]`).
+- `tool` — dispatcher uses the language model's tool-calling interface (today via `charm.land/fantasy.Agent` + `NewAgentTool[TInput any]`); returns structured result via tool-calling; requires provider tool-calling support.
 - `auto` — dispatcher probes provider capability at startup. If provider supports `ObjectMode`, uses `object`. If provider supports only tool-calling, uses `tool`. If provider supports neither, fails loudly at startup with a structured error naming the algorithm and the missing capability. No silent fallback.
 
-**Fantasy type references (cross-ref for builder):** `charm.land/fantasy.ObjectMode`, `ObjectResult[T]`, `NoObjectGeneratedError`, `Agent`, `NewAgentTool[TInput any]`. These are the fantasy-layer primitives the dispatcher uses — new, not yet in tree.
+**Fantasy type references (today's implementation library):** `charm.land/fantasy.ObjectMode`, `ObjectCall` (non-generic), `ObjectResult[T any]`, `NoObjectGeneratedError`, `Agent`, `NewAgentTool[TInput any]`. SPEC text describes BEHAVIOR; library type names are illustrative of current implementation only — builder Phase 4 verifies the current fantasy API surface via Context7.
 
 **DISPATCHER LOCK:** a provider–algo mismatch (`output_mode=object` + provider lacking `ObjectMode`) MUST fail loudly at startup. Never at enrichment dispatch time (too late). Mismatch discovery at request-time is a correctness bug.
 
 **Ownership split:**
 - 5.7 owns: SPEC §7.6 declaring the dispatcher behavior (reads `output_mode`, switches modes per above rules; validates at startup; fail-loud on mismatch).
-- Future algorithm-registry SPEC-revision drop owns: `output_mode` field shape in algo-entry records; per-algo declarations.
+- 5.6 owns: `output_mode` field shape in algo-entry records; per-algo declarations.
 
 **Evidence cite:** dev decision (B2) 2026-05-14; fantasy types from `charm.land/fantasy` API (new, not yet in tree — builder verifies current fantasy API surface at Phase 4 time via Context7).
 
 ### §4.8 §7.7 — `models.<algo_id>` cascade keypath family (NEW — B3 dev decision)
 
-**Context:** algorithm registry entries carry a `model_keypath: string` field (a future algorithm-registry SPEC-revision drop owns the field shape). `model_keypath` references the cascade location of the model identifier for that algorithm — it is NOT the model identifier itself.
+**Context:** algorithm registry entries carry a `model_keypath: string` field (5.6 owns the field shape per §4.3). `model_keypath` references the cascade location of the model identifier for that algorithm — it is NOT the model identifier itself.
 
 **`models.<algo_id>` keypath family:**
 
 - Each algorithm `<algo_id>` in the registry (e.g. `dm_llm`, `concept_extraction`, `summarization`) MAY have a corresponding `models.<algo_id>` key in the config cascade (§3.1.X).
-- The value at `models.<algo_id>` is the model identifier string (e.g. `anthropic/claude-3-5-haiku-20241022` or any provider-prefixed ID per §2.1 capability axis config).
+- The value at `models.<algo_id>` is the provider-prefixed model identifier string (per §2.1 capability axis config — exact format is provider-specific, e.g. `<provider>/<model-id>`). SPEC names no specific model identifiers.
 - Resolution follows the full cascade L_0-L_6; the most-specific non-empty layer wins.
 - **Fail-loud if unset at every cascade layer:** if `models.<algo_id>` is unresolved (absent at all cascade layers for an algo that requires a model), startup MUST fail with a structured error naming the algorithm and the missing keypath. No silent fallback to any default model. This is a hard invariant per `feedback_fail_loud_always`.
 
 **Ownership split:**
-- The `models.<algo_id>` cascade keypath FAMILY is 5.5-territory (config cascade owns keypath family declaration; a future config-cascade SPEC-revision drop specifies storage).
-- The `model_keypath` algo-entry field shape is a future algorithm-registry SPEC-revision drop territory.
+- The `models.<algo_id>` cascade keypath FAMILY is 5.5-territory (config cascade owns keypath family declaration; 5.5 specifies storage).
+- The `model_keypath` algo-entry field shape is 5.6 territory (§4.3 algo-entry shape extension).
 - 5.7 REFERENCES both (DM-LLM in §7.3 uses `models.dm_llm`; the DISPATCHER in §7.6 reads `model_keypath` to resolve the correct cascade key). §7 is the canonical cross-ref for the resolution-and-fail-loud behavior.
 
 **Evidence cite:** dev decision (B3) 2026-05-14.
@@ -234,8 +234,8 @@ Per §3.3 open-registry semantics (5.2): additions do not break existing consume
 
 | Group | Sub-axis | Type | Default | Notes |
 |---|---|---|---|---|
-| `capability_tier` | `capability_tier.concurrency_max` | int (1-256) | `min(NumCPU * 2, 16)` | Per-spawn worker pool size cap. Overrides process default for this spawn only; NEVER raised above process-wide ceiling (ceiling = `min(NumCPU * 4, 64)`; ceiling-hit emits WARNING log). See §7.2. |
-| `capability_tier` | `capability_tier.dispatch_priority` | int (1-100) | 50 | Weighted-round-robin scheduling weight in multi-tenant mode. Higher = more frequent dispatch turns. CLI mode (single-tenant, `tenant_id` unset): irrelevant but accepted. See §7.4. |
+| `capability_tier` | `capability_tier.concurrency_max` | int (1–256) | `min(NumCPU * 2, 16)` | Per-spawn worker pool size cap. Overrides process default for this spawn only; NEVER raised above process-wide ceiling (ceiling = `min(NumCPU * 4, 64)`; ceiling-hit emits WARNING log). See §7.2. |
+| `capability_tier` | `capability_tier.dispatch_priority` | int (1–100) | 50 | Weighted-round-robin scheduling weight in multi-tenant mode. Higher = more frequent dispatch turns. CLI mode (single-tenant, `tenant_id` unset): irrelevant but accepted. See §7.4. |
 | `scope_binding` | `scope_binding.tenant_id` | str | unset | Multi-tenant isolation key. Required when Hylla runs in remote service mode; unset = single-tenant CLI mode. See §7.4. |
 
 **Visibility sub-axes NOT added.** Per dev simplification 2026-05-12: no `visibility` tuple sub-axis in MVP. Read-time filtering via existing `kinds_allow/deny` + `language_allow/deny` sub-axes (5.2-owned). OWNERSHIP_CONTRACT.md §1 + design notes Part XVIII.6 confirm this.
@@ -399,6 +399,7 @@ Build-QA proof + falsification agents run these sentinels against SPEC.md (and/o
 - **§13.16** `grep -E '^### §7\.5' SPEC.md` returns ≥1 match (DB concurrency contract sub-section).
 - **§13.17** `awk '/^## 7\. Execution Model/,/^## [89]\./' SPEC.md | grep -cE '§1\.1\.17'` returns ≥1 (§7 anchors back to §1.1.17 in its opening text).
 - **§13.18** `awk '/^### §7\.1/,/^### §7\.2/' SPEC.md | grep -cE 'enrichment_ineligible'` returns ≥1 (stub-node state defined in §7.1).
+- **§13.18.b** `awk '/^### §7\.1/,/^### §7\.2/' SPEC.md | grep -cE '\[FUTURE §4\.1\.1.status\]'` returns ≥1 (§14.2 LOCK — schema-slot dependency bracket-marker present in §7.1).
 - **§13.19** `awk '/^### §7\.1/,/^### §7\.2/' SPEC.md | grep -cE 'ready.?queue'` returns ≥1.
 - **§13.20** `awk '/^### §7\.2/,/^### §7\.3/' SPEC.md | grep -cE 'back.?pressure'` returns ≥1.
 
@@ -424,11 +425,11 @@ Build-QA proof + falsification agents run these sentinels against SPEC.md (and/o
 - **§13.35** The §3.1.3 table must NOT contain visibility sub-axes: `grep -iE 'visibility.*sub.axis|scope_binding\.visibility' SPEC.md` returns 0.
 - **§13.36** `awk '/^#### Sub-axis registry table/,/^#### scope_binding/' SPEC.md | grep -cE 'concurrency_max'` returns ≥1 (row in the table, not just in prose).
 - **§13.37** `awk '/^#### Sub-axis registry table/,/^#### scope_binding/' SPEC.md | grep -cE 'dispatch_priority'` returns ≥1.
-- **§13.38** `grep -cE '1-256' SPEC.md` returns ≥1 (`concurrency_max` range declared).
-- **§13.39** `grep -cE '1-100' SPEC.md` returns ≥1 (`dispatch_priority` range declared).
+- **§13.38** `grep -cE '1[–-]256' SPEC.md` returns ≥1 (`concurrency_max` range declared; accepts en-dash or ASCII hyphen — existing §3.1.3 convention uses en-dash).
+- **§13.39** `grep -cE '1[–-]100' SPEC.md` returns ≥1 (`dispatch_priority` range declared; accepts en-dash or ASCII hyphen).
 - **§13.40** `grep -cE 'unset.*single.tenant|single.tenant.*CLI' SPEC.md` returns ≥1 (`tenant_id` default semantics).
 
-### §13.41-§13.55 — Section renumbering + internal cross-ref updates + new sentinels (R2 expanded)
+### §13.41-§13.56 — Section renumbering + internal cross-ref updates + new sentinels (R3 expanded; ~63 individual sentinels counting sub-letter variants)
 
 **Top-level header renumbers (all 6 required — plan-QA confirmed 12 sections before 5.7):**
 
@@ -465,6 +466,7 @@ Build-QA proof + falsification agents run these sentinels against SPEC.md (and/o
 **B3 model-keypath sentinels:**
 
 - **§13.55** `awk '/^### §7\.7/,/^## [89]\./' SPEC.md | grep -cE 'model_keypath|models\.<algo_id>'` returns ≥1 (§7.7 — model keypath family present).
+- **§13.55.b** `awk '/^### §7\.7/,/^## [89]\./' SPEC.md | grep -cE 'fail.{0,10}loud|unset.*fail|hard invariant'` returns ≥1 (§14.13 LOCK — fail-loud-on-unset clause present in §7.7).
 
 **No-tier-coupling sentinel (B1):**
 
