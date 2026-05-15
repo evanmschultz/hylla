@@ -46,7 +46,7 @@ Seven sub-drops (5.1-5.7), sequential ordering enforced by `blocked_by` chain. E
 
 ### Sub-drop 5.7 — Concurrent-by-construction invariant + execution model + concurrency tuple sub-axes
 
-- **State:** building (plan R1 complete 2026-05-14; SKETCH.md + PLAN.md ## Planner authored; plan-QA pending)
+- **State:** building (plan accepted 2026-05-14 after plan-QA R5 both pass)
 - **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.7_CONCURRENT_BY_CONSTRUCTION/`
 - **Scope:** NEW §1.1.17 invariant "Concurrent-by-construction" (Hylla concurrent by construction subject to dep-graph constraints; falsifiable throughput targets — first-ingest 100k-LOC ≤ 10min on 16-core hardware, incremental 100-file PR ≤ 3min, parallel ≥ 50× serial baseline). NEW §7 "Execution Model" section (ready-queue scheduler; goroutine pool sizing; back-pressure; concurrency limits per-spawn/per-tenant/per-algo; decision-maker LLM pattern for non-code corpora; multi-tenant dispatch model with per-tenant isolation + per-tenant quota; DB concurrency contract — StoragePort impls MUST support concurrent read + write). NEW §3.1.3 tuple sub-axis additions (`capability_tier.concurrency_max`, `capability_tier.dispatch_priority`, `scope_binding.tenant_id`). Extension of OWNERSHIP_CONTRACT.md §6 with any additional operation paths discovered during authoring.
 - **Source:** Section to author in `POLYGLOT_GDD_DESIGN_NOTES.md` (Part XVII — concurrent-by-construction / execution model / multi-tenant; authored 2026-05-12 by orchestrator as canonical SPEC-revision input). Also incorporates `RESEARCH_PARALLELIZATION.md` findings (current Hylla is sequential structural / serial enrichment / no doc-path).
