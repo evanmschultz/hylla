@@ -238,3 +238,102 @@ None.
 ### Hylla Feedback
 
 N/A — R2 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries warranted.
+
+## Droplet 5b.2 — Round 3
+
+- **Verdict:** pass
+- **Round:** 3
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-16
+- **Claim under review:** R3 absorption pass for NIT-1 §4.2.1 stub enumeration update (form drift between `code.*` and `doc.*`/`concept.*`/`paper.*`). Dev investigated NIT-1 and confirmed NOT a YAGNI breach; absorb in-drop per dev-approved fix-shape. Builder applied 3 edits to SPEC.md: (E1) §4.2.1 heading line 509 adds `code.*` token to enumeration list; (E2) §4.2.1 intro line 511 reframes "three ... beyond code nodes" → "four type-family namespaces"; (E3) §4.2.1 `code.*` entry (line 546 area) replaced R2's single-line pointer-bullet with stub-form header + 4 sub-bullets (`code.Block` / `code.GoBlock` / `code.PythonBlock` / `code.TSBlock`) + deferral line, matching `doc.*`/`concept.*`/`paper.*` stub-block pattern. Markdown-only absorption pass; no mage gate; droplet state stays `done` from R1.
+
+### R3 edit verification
+
+| # | Edit | Evidence | Result |
+|---|---|---|---|
+| E1 | §4.2.1 heading lists all 4 families | Read `SPEC.md:509`: `#### §4.2.1 Type families — doc.* / concept.* / paper.* / code.* (stubs)`. `code.*` token appended in last position; surrounding `/`-delimiter style preserved; `(stubs)` parenthetical preserved. | PASS |
+| E2 | §4.2.1 intro reframed to "four ... namespaces" with no exclusionary framing | Read `SPEC.md:511`: `Hylla's polyglot graph defines four type-family namespaces. Per-type concrete predicate enumeration is deferred to per-format adapter drops (DROP_16+); these stubs commit the namespace.` "three" + "beyond code nodes" both removed; "four" present; deferral clause preserved verbatim. `rg "three type-family|beyond code nodes" SPEC.md` returns 0 matches (zero residue). `rg "four type-family" SPEC.md` returns 1 match at line 511. | PASS |
+| E3 | §4.2.1 `code.*` entry has stub-form header + 4 sub-bullets + deferral line | Read `SPEC.md:546-553`: header line 546 `**`code.*` type family** (structural code nodes; language-neutral core + per-language extensions per §4.2.2):`; 4 sub-bullets at lines 548-551 (`code.Block` core + `code.GoBlock` / `code.PythonBlock` / `code.TSBlock` extensions); deferral line at 553 `Concrete predicates per extension type land in adapter drops (DROP_16+) per §4.2.2.` `git diff HEAD~1 HEAD -- SPEC.md` shows hunk `@@ -543,7 +543,14 @@` replacing R2's single line with the new 8-line block (header + blank + 4 bullets + blank + deferral). | PASS |
+
+### Sub-bullet form parallelism (no concrete-predicate leakage)
+
+| Sub-bullet | Text | Predicate leakage? |
+|---|---|---|
+| `code.Block` | `language-neutral core block container (function, struct, method, class, etc.).` | None — descriptive only |
+| `code.GoBlock` | `Go-specific extension type.` | None |
+| `code.PythonBlock` | `Python-specific extension type.` | None |
+| `code.TSBlock` | `TypeScript / JavaScript extension type.` | None |
+
+Cross-check: concrete `visibility / build_goos / build_goarch / build_tags / go_version / receiver_type_id` predicates remain only at SPEC.md:565 (inside §4.2.2 `code.GoBlock` bullet) — not duplicated into §4.2.1 stubs. YAGNI / adapter-drop-scope discipline preserved.
+
+### NIT-1 closure verification
+
+NIT-1 surfaced in R1 falsification: §4.2.1 stub enumeration had form drift between `code.*` (single pointer-line at R2) and `doc.*` / `concept.*` / `paper.*` (header + sub-bullets each). Post-R3:
+
+- Each family now has a **bold header line** stating its purpose: `**doc.* type family** (structural document nodes):` (L517), `**concept.* type family:**` (L537), `**paper.* type family:**` (L541), `**code.* type family** (structural code nodes; language-neutral core + per-language extensions per §4.2.2):` (L546).
+- Each family has **sub-bullets listing type names**: doc.* 17 entries (L519-535), concept.* 1 entry (L539), paper.* 2 entries (L543-544), code.* 4 entries (L548-551).
+- No family inlines concrete predicates at §4.2.1 level; all concrete predicate-set landing is deferred to adapter drops per the §4.2.2 cross-ref + DROP_16+ deferral.
+
+NIT-1 form drift is **RESOLVED**. The `code.*` entry now structurally matches the other three families. The `(structural code nodes; ... per §4.2.2):` parenthetical on the code.* header carries one bit of context the others lack — defensible because §4.2.2 forward-pointer is the cross-ref obligation specific to `code.*`; the other three families have no analogous downstream §4.2.x to point at.
+
+### R1 + R2 acceptance criterion re-verification (under R3 line-shift)
+
+R3 net change to SPEC.md: +10 -3 = +7 lines, all confined to §4.2.1 area. Downstream §4.2.2 / §7.1 / §6.1 line numbers shift accordingly.
+
+| AC source | Criterion | Pre-R3 line | Post-R3 line | Δ | Result |
+|---|---|---|---|---|---|
+| R1 AC1 | `rg "code\.GoBlock" SPEC.md` ≥ 1 | SPEC:558 (R2) | SPEC:549 (§4.2.1 stub) + SPEC:565 (§4.2.2 prose) | 2 hits | PASS — `rg -c "code\\.GoBlock" SPEC.md` returns 2 |
+| R1 AC2 | `rg "enrichment_status" SPEC.md` ≥ 2 | SPEC:482 + SPEC:494 (R2) | SPEC:482 + SPEC:494 (no shift; pre-§4.2.1 area) | 0 | PASS — `rg -c "enrichment_status" SPEC.md` returns 2 (line-count, not occurrence-count) |
+| R1 AC3 | `rg "\[FUTURE §4\.1\.1-status\]" SPEC.md` = 0 | 0 matches | 0 matches | n/a | PASS — `rg -c "\\[FUTURE §4\\.1\\.1-status\\]" SPEC.md` returns 0 |
+| R1 AC4 | §4.1.1 6 predicates intact | SPEC:477-482 | SPEC:477-482 (no shift) | 0 | PASS — pre-§4.2.1 area unchanged |
+| R1 AC5 | `code.GoBlock` + `code.PythonBlock` + `code.TSBlock` named | SPEC:558/559/560 (§4.2.2 R2 positions) | SPEC:549/550/551 (§4.2.1 stubs, NEW post-R3) + SPEC:565/566/567 (§4.2.2 prose, post-R3 shift) | both present | PASS — each name now appears in BOTH §4.2.1 stub form AND §4.2.2 prose form |
+| R1 spot-check | "5 sibling" / "five sibling" residue | 0 | 0 | n/a | PASS — `rg -ci "5 sibling\|five sibling" SPEC.md` returns 0 |
+| R1 spot-check | §7.1 `(per §4.1.1)` anchor preserved | SPEC:1353 (R2) | SPEC:1360 (R3) | +7 | PASS — Read SPEC:1360 confirms `... or status \`enrichment_ineligible\` (per §4.1.1).` |
+| R1 spot-check | §4.2.2 heading + content intact | SPEC:548 (R2) | SPEC:557 (R3) | +9 | PASS — Read SPEC:557-572 confirms §4.2.2 prose unchanged: `code.Block` core (L561), per-language extensions (L565-567), §6.1 IDBuilder cross-ref (L570) |
+| R2 absorption 1 | §4.2.1 `code.*` forward-pointer present (R2) | SPEC:546 single line (R2) | SPEC:546 header + 4 bullets + deferral (R3 evolution) | replaced | PASS — pointer-only form upgraded to stub-form per dev-approved fix-shape; §4.2.2 + DROP_16+ cross-refs preserved in new deferral line |
+| R2 absorption 2 | `[R2 correction]` annotation in BUILDER_WORKLOG.md | BUILDER_WORKLOG.md:190 | BUILDER_WORKLOG.md:190 (no shift; R3 only appends new entry after line 257) | 0 | PASS — R3 worklog edit is pure-append (lines 259-335); no R2 worklog row modified |
+
+All R1 ACs (6/6) and R2 absorptions (2/2) hold under R3 line-shift.
+
+### Cross-droplet regression check
+
+- **§6.1 (5b.1 R2 territory)**: Read `SPEC.md:952-967` (shifted from R2's 945-960 by +7). All 8 §6.1 bullets intact: `Grammar`, `StructuralMapper`, `EnrichmentHooks`, `RefResolver`, `DepManifestParser`, `StdlibDetector`, `IDBuilder` (R2 form: per-language ID construction strategy), `TailSymbolFor(id)` (R2 form). No 5b.1 regression.
+- **§4.1.1 (5b.2 R1 territory)**: Read `SPEC.md:477-494`. 6-predicate code block + `enrichment_status` field-semantics bullet unchanged (pre-§4.2.1 area, no line-shift).
+- **§4.2.2 (5b.2 R1 territory)**: Read `SPEC.md:557-572`. §4.2.2 prose names `code.Block` core, per-language extensions, §6.1 IDBuilder cross-ref. Content unchanged; only line numbers shifted +9 (from R2's 548).
+- **Cross-droplet sections (§3.1.3 5b.4, §6.2/§6.5 5b.3, §1.1.7/§1.1.16 5b.5/5b.6)**: R3 diff hunks confined to §4.2.1 (`@@ -506,9 +506,9 @@` for heading+intro, `@@ -543,7 +543,14 @@` for entry replacement). No leak.
+
+### Diff scope verification
+
+- `git diff HEAD~1 HEAD --name-only` → exactly 2 files: `SPEC.md`, `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/BUILDER_WORKLOG.md`. No PLAN.md change (state stays `done` from R1). No Go source touched.
+- `git diff HEAD~1 HEAD --stat` → SPEC.md +10 -3 = +7 net; BUILDER_WORKLOG.md +77 -0 (pure append of R3 entry).
+- `git log --oneline -1` head → `6f84516 feat(spec): drop 5b.2 r3 §4.2.1 stub enumeration for code.*` — conventional-commit form, subject-line only, lowercase, no body per CLAUDE.md commit-format rules.
+
+### Findings
+
+**NEW NIT-3 (LOW, OUT-OF-R3-SCOPE).** SPEC.md:513 reads `All \`doc.*\` / \`concept.*\` / \`paper.*\` types share the universal predicate set from §4.1 + §4.1.1 + §4.2 (including \`enrichment_*\` family and \`node_language\`).` This sentence still enumerates only three families and does NOT include `code.*`. Cross-check against §4.2.2:561 — `code.Block` is explicitly stated to carry the universal predicate set (`enrichment_*` family (§4.1.1) + `node_language` listed verbatim). Therefore §4.2.1:513 is internally inconsistent with the post-R3 four-family framing at §4.2.1:509 + §4.2.1:511, and inconsistent with §4.2.2:561's `code.Block` universal-share statement. The R3 brief explicitly did not include line 513 in scope, so this is not a missed-AC against R3 — it is a NEW NIT surfaced by R3 verification. Suggested fix-shape (for R4 absorption or REFINEMENTS.md deferral, per dev policy on NIT handling): change "All `doc.*` / `concept.*` / `paper.*` types share..." to "All four type families share..." or "All `doc.*` / `concept.*` / `paper.*` / `code.*` types share...". The four-family framing is simpler and matches §4.2.1:511's intro framing.
+
+No other findings.
+
+### Missing evidence
+
+None.
+
+### Certificate
+
+- **Premises:** (a) §4.2.1 heading must list all 4 type families; (b) §4.2.1 intro must reframe "three ... beyond code nodes" to "four type-family namespaces" with no exclusionary residue; (c) §4.2.1 `code.*` entry must have stub-form parallelism with `doc.*` / `concept.*` / `paper.*` (header + sub-bullets) without inlining concrete predicates; (d) §4.2.2 forward-pointer + DROP_16+ adapter-drop deferral preserved; (e) NIT-1 form drift resolved; (f) all R1 + R2 ACs re-verify under R3 line-shift; (g) no §6.1 / §4.1.1 / §4.2.2 regression; (h) diff scope confined to 2 files (SPEC.md + BUILDER_WORKLOG.md), no PLAN.md change.
+- **Evidence:** `git log --oneline -5` (HEAD `6f84516`); `git show --stat HEAD` (2 files: SPEC.md +13/-3, BUILDER_WORKLOG.md +77/-0); `git diff HEAD~1 HEAD -- SPEC.md` (2 hunks: `@@ -506,9 +506,9 @@` heading+intro, `@@ -543,7 +543,14 @@` entry replacement); Direct Read of `SPEC.md:500-572` (§4.2.1 area + §4.2.2 boundary), `SPEC.md:477-494` (§4.1.1 unchanged), `SPEC.md:1358-1363` (§7.1 anchor at L1360), `SPEC.md:555` (§4.2.1 closing prose), `SPEC.md:557-572` (§4.2.2 §6.1 cross-ref); rg counts (`code\.GoBlock` = 2, `enrichment_status` = 2, `\[FUTURE §4\.1\.1-status\]` = 0, `5 sibling\|five sibling` = 0, `three type-family\|beyond code nodes` = 0, `four type-family` = 1, `per §4\.1\.1` ≥ 1); Read of pre-R3 SPEC.md (`git show HEAD~1:SPEC.md` lines 505-520) confirming line 513 was the same pre-R3 (i.e. NIT-3 is pre-existing, not introduced by R3); BUILDER_WORKLOG.md R3 section (lines 259-335) attests 3 edits + post-edit verification table.
+- **Trace / cases:**
+  - E1 → SPEC.md:509 has `code.*` token in heading enumeration; previous heading line read `doc.* / concept.* / paper.* (stubs)`, now reads `doc.* / concept.* / paper.* / code.* (stubs)`.
+  - E2 → SPEC.md:511 reframed to "four type-family namespaces"; no "three" or "beyond code nodes" residue (rg = 0).
+  - E3 → SPEC.md:546-553 has stub-form `code.*` block: header line 546 + sub-bullets 548-551 (`code.Block` / `code.GoBlock` / `code.PythonBlock` / `code.TSBlock`) + deferral line 553. Sub-bullet text verified no concrete predicates inlined (only short type-purpose descriptions).
+  - NIT-1 closure → §4.2.1 four entries now each have header + sub-bullets; structural parallelism achieved.
+  - R1+R2 AC re-verify → all 6 R1 ACs + 2 R2 absorptions hold under +7-line shift (§4.2.1-downstream sections shifted; pre-§4.2.1 sections unshifted).
+  - Cross-droplet regression → §6.1 (L952-967, was L945-960), §4.1.1 (L477-494, no shift), §4.2.2 (L557-572, was L548-563) all content-intact.
+  - Diff scope → 2 files (SPEC.md + BUILDER_WORKLOG.md); no PLAN.md, no Go source.
+  - NEW NIT-3 → SPEC.md:513 carries pre-existing exclusionary "doc.* / concept.* / paper.*" enumeration that R3 did not touch (out of brief) but R3's heading + intro reframe to "four" now makes line 513 internally inconsistent. §4.2.2:561 confirms `code.*` shares the universal predicate set, so the omission at L513 is a real (not stylistic) gap.
+- **Conclusion:** PASS. All 3 R3 brief edits landed correctly with no over-reach. NIT-1 form drift resolved cleanly. All R1 + R2 ACs hold under line-shift. No cross-droplet regression. Diff scope minimal. Commit subject conforms to CLAUDE.md commit-format. Droplet 5b.2 stays `done` from R1 with NIT-1 now absorbed in R3. Single NEW NIT-3 surfaced as a follow-up item (LOW severity, out-of-R3-scope, suggested fix-shape provided for dev disposition).
+- **Unknowns:** One open. SPEC.md:513 enumeration of `doc.*` / `concept.*` / `paper.*` (excluding `code.*`) is internally inconsistent with R3's four-family framing. This is a pre-existing line not in R3's brief; R3 correctly stayed in scope. Disposition is dev's call: (a) R4 absorption in this droplet (single 1-line edit), (b) defer to REFINEMENTS.md, or (c) leave as documented NIT-3 in this proof certificate. Surfaced for orchestrator routing.
+
+### Hylla Feedback
+
+N/A — R3 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries warranted.
