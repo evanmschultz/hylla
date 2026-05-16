@@ -70,7 +70,7 @@ Seven sub-drops (5.1-5.7), sequential ordering enforced by `blocked_by` chain. E
 
 ### Sub-drop 5.6 — Concept canonical-ID + shadow implementation + algorithm registry deep detail
 
-- **State:** planning
+- **State:** done (closed 2026-05-15)
 - **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5.6_CONCEPT_REGISTRY_AND_SHADOW_AND_ALGO_REGISTRY/`
 - **Scope:** §4.10 hybrid canonical-ID mechanism (Hylla-internal slug + alias table + optional external-ontology grounding). §4.2 concept-node shape additions (`slug`, `aliases`, `external_refs`). §4.3 algorithm registry deep detail (`internal/algoregistry/` package shape, version lifecycle, replay semantics, three concrete relation_kind algorithm examples). NEW §3.X or §1.1.X shadow-graph implementation (DGraph predicate-prefix-per-shadow with app-layer overlay fallback; validate-at-first-shadow-impl-drop caveat).
 - **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Parts V, IX, X.

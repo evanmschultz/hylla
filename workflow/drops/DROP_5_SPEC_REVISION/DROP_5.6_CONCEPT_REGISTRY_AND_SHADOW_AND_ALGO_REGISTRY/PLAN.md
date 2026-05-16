@@ -1,6 +1,6 @@
 # DROP_5.6 — Concept canonical-ID + shadow implementation + algorithm registry deep detail
 
-**State:** building
+**State:** done
 **Blocked by:** 5.5 (closed 2026-05-15 — `models.<algo_id>` keypath family + tool-keyed cascade namespace are live in §3.1.X; 5.6 commits the algorithm-registry detail that the cascade stores values for)
 **Paths (expected):** `SPEC.md` + `POLYGLOT_GDD_DESIGN_NOTES.md` (worktree root; markdown-only amendments)
 **Packages (expected):** — (no Go code in DROP_5)
@@ -8,7 +8,7 @@
 **Workflow:** `workflow/drops/WORKFLOW.md`
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Started:** 2026-05-15
-**Closed:** —
+**Closed:** 2026-05-15
 
 ## Scope
 
