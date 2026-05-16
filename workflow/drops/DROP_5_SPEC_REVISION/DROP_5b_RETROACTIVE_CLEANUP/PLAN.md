@@ -36,11 +36,192 @@ After 5b closes: only DROP_5c (Go-code retroactive) + DROP_5 container-level QA 
 
 ## Planner
 
-<Filled by `go-planning-agent` in Phase 1. Expected deliverable shape:
-1. Audit table: 12 rows × {row#, SPEC anchor, current state verification result, verdict (LANDED / PARTIAL / STILL NEEDED), action (strike / include sub-scope / include full), evidence file:line citation}.
-2. Droplet decomposition for still-needed items: each droplet with paths, packages (—), acceptance criteria, blocked_by chain (sequential due to SPEC.md single-file).
-3. Notes section: cleanup-pass-only items (rows stricken with rationale); cross-cut references; §6.5 amendment status if owed.>
+### §1 Audit Table — 12 OWNERSHIP_CONTRACT rows
+
+Evidence base: all verdicts backed by `rg` or `Read` tool calls against SPEC.md post-5.6 close.
+
+| Row | Concept (abbreviated) | SPEC anchor checked | Verdict | Action | Evidence (file:line) |
+|-----|----------------------|---------------------|---------|--------|----------------------|
+| 51 | Language field at node level — §4.2 + §6.5 amendment | §4.2.1 + §6.5 | PARTIAL | §4.2 obligation LANDED (node_language at SPEC:513); §6.5 amendment STILL NEEDED | SPEC.md:511-513 (`node_language` in §4.2.1); SPEC.md:1046-1054 (§6.5 has zero `node_language` refs — rg: 2 matches total, both in §4.2.1 area) |
+| 52 | Multilingual single-doc handling — schema + language field on node shape | §4.2.1 | LANDED | Strike from 5b scope. 5b obligation = "(schema locked; language field on node shape)" is satisfied by SPEC:513. Behavioral per-language-sub-node semantics belong to future doc-adapter drops per row's own text. | SPEC.md:513 (`node_language` predicate present); OWNERSHIP_CONTRACT.md:52 row's 5b column text confirms schema-lock as the 5b-specific obligation |
+| 57 | DepManifestParser port — §6.1 adapter contract addition | §6.1 (lines 928-931) + §6.7 (line 1195) | PARTIAL → STILL NEEDED | `DepManifestParser` named at SPEC:1195 in §6.7 dep section but NOT in §6.1 bullet list. Ownership row says "retroactively into 5.1 §6.1 adapter contract" — §6.1 bullet addition still owes. | SPEC.md:928-931 (§6.1 lists 4 ports; DepManifestParser absent); SPEC.md:1195 ("named here; added retroactively to §6.1 adapter contract" annotation present) |
+| 58 | StdlibDetector port — §6.1 adapter contract addition | §6.1 (lines 928-931) + §6.7 (line 1198) | PARTIAL → STILL NEEDED | Same pattern as row 57 — named at SPEC:1198 but not in §6.1 bullet list. | SPEC.md:1198 ("named here; added retroactively to §6.1 adapter contract"); §6.1 list confirmed absent |
+| 67 | tail_symbol per-language derivation — §6.1 adapter contract + TailSymbolFor port | §6.1 (lines 928-931) + §6.7 (line 1223) | PARTIAL → STILL NEEDED | `TailSymbolFor(id)` mentioned at SPEC:1223 as "moves to per-language adapter contract" but NOT in §6.1 bullet list as a named port. | SPEC.md:1223 (TailSymbolFor mentioned; no §6.1 bullet); rg `tail_symbol.*derivation`: 1 match at SPEC:1223 |
+| 71 | code.Block decomposition into language-neutral core + per-language extension types — §4.2 | §4.2 area | STILL NEEDED | Zero evidence of code.Block decomp / code.GoBlock / per-language extension types in SPEC. New §4.2 prose block needed. | rg `code\.Block`: 1 match (SPEC:1221, unrelated parent_id context); rg `GoBlock\|PythonBlock`: zero matches |
+| 72 | IDBuilder port — §6.1 adapter contract | §6.1 | STILL NEEDED | `IDBuilder` / `BuildID` zero matches anywhere in SPEC. §6.1 bullet for per-language ID building strategy is entirely absent. | rg `IDBuilder`: 0 matches; rg `BuildID`: 0 matches; §6.1 bullet list has only Grammar/StructuralMapper/EnrichmentHooks/RefResolver |
+| 73 | §6.2 Structural row doc-namespace reconciliation | §6.2 Structural table row (SPEC:965) | STILL NEEDED | SPEC:965 confirms Structural row uses unprefixed `Document, Section, Heading, Paragraph`. Must substitute `doc.Document, doc.Section, doc.Heading, doc.Paragraph`. | SPEC.md:965 (verbatim: `Document, Section, Heading, Paragraph`); rg `doc\.Document`: zero SPEC matches |
+| 75 | enrichment_status predicate — §4.1.1 6th sibling predicate | §4.1.1 (SPEC:472-482) | STILL NEEDED | `enrichment_status` zero matches in SPEC. §4.1.1 has exactly 5 predicates (lines 477-481). `[FUTURE §4.1.1-status]` bracket at SPEC:1328 confirms slot is expected but not yet filled. | rg `enrichment_status`: 0 matches; SPEC.md:472-482 (5-predicate block confirmed); SPEC.md:1328 (`[FUTURE §4.1.1-status]` present) |
+| 78 | hylla-applied-with-tests enum value in §3.1.3 | §3.1.3 table row (SPEC:246) | STILL NEEDED | SPEC:246 enum: `read-only-graph` / `shadow-metadata` / `hylla-applied` — no `hylla-applied-with-tests`. SPEC:25 names it in §1.1.3 prose as a planned future mode. | SPEC.md:246 (enum confirmed, 3 values only); SPEC.md:25 (`hylla-applied-with-tests` present in §1.1.3 prose) |
+| 79 | §3.1.3 stale note cleanup (forthcoming GDD-primitives wording) | §3.1.3 table row note (SPEC:246) | STILL NEEDED | SPEC:246 note says "mode semantics defined in §1.1.3 by a forthcoming GDD-primitives SPEC-revision drop". 5.4 has landed; §1.1.3 prose (SPEC:19-27) now has the semantics. rg `forthcoming`: 1 match, this exact site. | SPEC.md:246 (verbatim stale text confirmed); rg `forthcoming`: 1 match at SPEC:246 only |
+| 80 | §1.1.16 + §3.1.3 Rules 4-6 + §1.1.7 missing §1.1.17/§7 anchors | §1.1.16 (SPEC:41), §1.1.7 (SPEC:32), §3.1.3 Rules 4-6 (SPEC:267-269) | STILL NEEDED | Seven sites named in OWNERSHIP_CONTRACT §5 forward-pointer all lack §1.1.17/§7 anchors: §1.1.16 (SPEC:41), §1.1.7 (SPEC:32), §3.1.3 Rule 4 (SPEC:267), Rule 5 (SPEC:268), Rule 6 (SPEC:269), §3.1.3 trust sub-axis rules. Per §6 cross-ref discipline, all describe operation paths that must carry §1.1.17/§7 anchors. | SPEC.md:41 (§1.1.16 — no §1.1.17 ref confirmed by Read); SPEC.md:32 (§1.1.7 — no §1.1.17 ref); SPEC.md:267-269 (Rules 4-6 — no §1.1.17 ref) |
+
+**Audit summary: 1 LANDED (row 52) | 1 PARTIAL with §4.2 LANDED + §6.5 still owed (row 51) | 10 STILL NEEDED (rows 57, 58, 67, 71, 72, 73, 75, 78, 79, 80 + row 51's §6.5 piece)**
+
+---
+
+### §2 Droplet Decomposition
+
+All droplets share `SPEC.md` (single file, markdown-only). Sequential `blocked_by` chain enforced across all droplets. Builders must re-anchor against current SPEC.md line numbers before each Edit because prior builders' edits shift line-number positions.
+
+**Droplet 5b.1 — §6.1 adapter contract: add DepManifestParser, StdlibDetector, IDBuilder, TailSymbolFor ports (rows 57, 58, 72, 67)**
+
+- **Paths:** `SPEC.md`
+- **Packages:** — (markdown-only)
+- **Blocked by:** — (first in chain)
+- **State:** todo
+- **Scope:** Add 4 new bullet items to the §6.1 per-language ingestion contract port list (currently at lines 928-931, 4 items: Grammar, StructuralMapper, EnrichmentHooks, RefResolver). Each new bullet follows the existing style (port name in backtick — one-line description).
+  - `DepManifestParser` — reads dep manifests (go.mod, requirements.txt, Cargo.toml, etc.); emits Module nodes + declared-version `depends_on` edges (Pass 1 of §6.7 two-pass dep resolution).
+  - `StdlibDetector` — classifies an import path as stdlib vs third-party per language; used by Pass 2 of §6.7 dep resolution.
+  - `IDBuilder` — per-language ID construction; defines `BuildID(...)` using the language-specific separator convention (`.` for Python, `::` for Rust, `/` for Go package paths, etc.); implements §6.9 stable-slug-on-first-encounter at the per-language level.
+  - `TailSymbolFor(id)` — per-language tail-symbol derivation from the node's ID; backing implementation for the `tail_symbol` field (SPEC:1223 establishes the pointer here).
+- **Acceptance criteria:**
+  1. `rg "DepManifestParser" SPEC.md` returns ≥2 matches (§6.1 bullet + existing §6.7 reference at line 1195).
+  2. `rg "StdlibDetector" SPEC.md` returns ≥2 matches (§6.1 bullet + existing §6.7 reference at line 1198).
+  3. `rg "IDBuilder" SPEC.md` returns ≥1 match (§6.1 bullet — new).
+  4. `rg "TailSymbolFor" SPEC.md` returns ≥2 matches (§6.1 bullet + existing §6.7/§6.9 cross-reference vicinity).
+  5. §6.1 bullet list remains a prose bullet list (same style as existing 4 bullets); no Go code stubs.
+  6. Builder re-anchors against current §6.1 line range before editing (do NOT rely on lines 928-931 literally — re-read to find current position).
+
+---
+
+**Droplet 5b.2 — §4.2 code.Block decomposition + §4.1.1 enrichment_status predicate (rows 71, 75)**
+
+- **Paths:** `SPEC.md`
+- **Packages:** — (markdown-only)
+- **Blocked by:** 5b.1
+- **State:** todo
+- **Scope (row 71 — §4.2 code.Block decomposition):** Add a new prose paragraph under §4.2 (Concept / category nodes) or as a new subsection under §4.2.1 (Type families) describing `code.Block` decomposition. Content: current-tree `code.Block` has Go-specific fields (`visibility`, `build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id`); the rebuild decomposes into: `code.Block` (language-neutral core predicates shared by all code nodes) + per-language extension types (`code.GoBlock`, `code.PythonBlock`, `code.TSBlock`, etc.) for language-specific predicates. Core `code.Block` predicates stay universal; extension types are adapter-drop scope (DROP_6+ per-language adapter drops). The prose should cross-reference §6.1 adapter contract for the extension type pattern.
+- **Scope (row 75 — §4.1.1 enrichment_status predicate):** Add `enrichment_status: string @index(hash) .` as the 6th sibling predicate in the §4.1.1 code block (currently 5 predicates at what will be the post-5b.1 line range for §4.1.1). Add a field-semantics bullet for `enrichment_status` matching the existing bullet style: values are `enriched` (node has completed enrichment) and `enrichment_ineligible` (stub node — external, stdlib, `is_external_non_ingested=true` — treated as enriched for dep-set dispatch purposes per §7.1). Remove the `[FUTURE §4.1.1-status]` bracket at the §7.1 reference site (SPEC:1328 vicinity — re-find line number after 5b.1's edits). Replace bracket with a direct anchor: `(per §4.1.1)`.
+- **Acceptance criteria:**
+  1. `rg "code\.GoBlock" SPEC.md` returns ≥1 match (new §4.2 decomp prose).
+  2. `rg "enrichment_status" SPEC.md` returns ≥2 matches: the §4.1.1 predicate definition + the §7.1 anchor reference (after bracket removal).
+  3. `rg "\[FUTURE §4\.1\.1-status\]" SPEC.md` returns 0 matches (bracket resolved).
+  4. §4.1.1 predicate block now has 6 predicates (add one line to the existing 5-line block).
+  5. `code.Block` decomposition prose names `code.GoBlock`, `code.PythonBlock`, `code.TSBlock` as examples of per-language extension types.
+  6. Builder re-anchors against current §4.1.1 and §4.2 positions before editing.
+
+---
+
+**Droplet 5b.3 — §6.2 doc-namespace reconciliation + §6.5 language catalog amendment (rows 73, 51-§6.5)**
+
+- **Paths:** `SPEC.md`
+- **Packages:** — (markdown-only)
+- **Blocked by:** 5b.2
+- **State:** todo
+- **Scope (row 73 — §6.2 Structural row):** In the §6.2 Tier 1 Document-side table, substitute `doc.Document, doc.Section, doc.Heading, doc.Paragraph` for the current unprefixed `Document, Section, Heading, Paragraph` in the Structural row only. `Academic` and `Code-doc cross` rows remain unchanged (those kind names are not yet in 5.3's `doc.*` namespace per OWNERSHIP_CONTRACT row 73 — deferred to DROP_16+).
+- **Scope (row 51 — §6.5 amendment):** Add a short sentence or parenthetical to §6.5 cross-referencing `node_language` and clarifying the code-vs-human language value dual use. Per Option K: the predicate name stays `node_language`. Acceptable placement: after the MVP language list (line 1048 vicinity) or as a note after the rationale sentence (line 1054 vicinity). Form: note that these language identifiers (`go`, `python`, `typescript`, etc.) are the values stored in `node_language` for code-corpus nodes (§4.2.1), distinct from human language values (`en`, `es`, `zh`) used for doc-corpus nodes. Additionally verify SPEC:513 `node_language` definition — if the mixed example (`en`, `es`, `zh`, `go`, `python`, `<empty>`) does not explicitly distinguish code vs human language domains, add a one-sentence inline clarification to SPEC:513 per Option K.
+- **Acceptance criteria:**
+  1. `rg "doc\.Document" SPEC.md` returns ≥1 match in §6.2 table area (prefixed kind present).
+  2. `rg "^| Structural" SPEC.md` (or equivalent targeting the §6.2 Structural row) shows `doc.Document` (not unprefixed `Document`).
+  3. `rg "node_language" SPEC.md` returns ≥3 matches after amendment (was 2 at audit: adds ≥1 in §6.5 area).
+  4. §6.5 amendment makes explicit that code-language values and human-language values both map to `node_language`; predicate name is `node_language` (Option K locked — no rename).
+  5. `Academic` and `Code-doc cross` rows in §6.2 table retain unprefixed kind names.
+  6. Builder re-anchors against current §6.2 table and §6.5 positions before editing.
+
+---
+
+**Droplet 5b.4 — §3.1.3 file_write_mode: add hylla-applied-with-tests + remove stale note (rows 78, 79)**
+
+- **Paths:** `SPEC.md`
+- **Packages:** — (markdown-only)
+- **Blocked by:** 5b.3
+- **State:** todo
+- **Scope:** Edit the §3.1.3 tuple table row for `capability_tier.file_write_mode` (SPEC:246 vicinity — re-find after prior droplets' edits):
+  - (Row 78) Add `hylla-applied-with-tests` to the enum value list alongside `hylla-applied`: the enum becomes `read-only-graph` / `shadow-metadata` / `hylla-applied` / `hylla-applied-with-tests`. Both `hylla-applied` and `hylla-applied-with-tests` are "PLANNED FUTURE; post-dogfood only" modes per §1.1.3.
+  - (Row 79) Replace the stale note "mode semantics defined in §1.1.3 by a forthcoming GDD-primitives SPEC-revision drop — mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics" with updated text reflecting that 5.4 has landed: "Sub-axis name + enum values registered here; mode semantics defined in §1.1.3 (landed in DROP_5.4) — mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics."
+- **Acceptance criteria:**
+  1. `rg "hylla-applied-with-tests" SPEC.md` returns ≥2 matches: §3.1.3 table row + existing §1.1.3 prose at SPEC:25.
+  2. `rg "forthcoming GDD-primitives" SPEC.md` returns 0 matches (stale text removed).
+  3. The §3.1.3 table row note now references "landed in DROP_5.4" or equivalent.
+  4. Enum field format matches surrounding table rows; all four enum values present in the cell.
+  5. Builder re-anchors against current §3.1.3 table row position before editing.
+
+---
+
+**Droplet 5b.5 — §1.1.16, §1.1.7, §3.1.3 Rules 4-6 + trust sub-axis: add §1.1.17/§7 cross-ref anchors (row 80)**
+
+- **Paths:** `SPEC.md`
+- **Packages:** — (markdown-only)
+- **Blocked by:** 5b.4
+- **State:** todo
+- **Scope:** Add `§1.1.17`/`§7` cross-reference anchors to the following sites (builder must re-find current line numbers after 5b.1-5b.4 edits). Each anchor follows the pattern from §6 cross-ref discipline: append a terse sentence or parenthetical like "All operation paths in this invariant run per §1.1.17 and §7." DO NOT re-state the invariant text; anchor only.
+
+  Sites to anchor:
+  1. **§1.1.7** (token efficiency, SPEC:32 vicinity) — add `§1.1.17`/`§7` anchor. §1.1.7 describes structural-pipeline operation paths (MCP schema-rewriting, `tools/list` generation) that are concurrent operations per §7.
+  2. **§1.1.16** (search-result + graph-nav consumer-gate, SPEC:41 vicinity) — add `§1.1.17`/`§7` anchor. Both search-result filtering and graph-nav tunneling are concurrent operations under the ready-queue scheduler.
+  3. **§3.1.3 Rule 4** (server-side filtering, SPEC:267 vicinity) — add anchor.
+  4. **§3.1.3 Rule 5** (graph-nav tunneling, SPEC:268 vicinity) — add anchor.
+  5. **§3.1.3 Rule 6** (tools/list forward-contract, SPEC:269 vicinity) — add anchor.
+  6. **§3.1.3 trust sub-axis behavioral rules** (SPEC:271 vicinity — read and find the trust sub-axis block after Rule 6) — if trust sub-axis rules describe operation paths (reads, writes), add anchor; if they are purely declarative filter-value rules, skip.
+
+  Per OWNERSHIP_CONTRACT §6 addendum: these sections are 5.2-owned text that pre-dated 5.7; they are grandfathered from the "FROM 5.4 ONWARD" mandate but absorb retroactive anchors here in DROP_5b.
+
+- **Acceptance criteria:**
+  1. `rg "§1\.1\.17" SPEC.md` count increases by ≥5 relative to pre-5b baseline of ~25 matches; post-5b.5 should be ≥30.
+  2. §1.1.16 prose includes a direct `§1.1.17`/`§7` reference (confirmed absent at audit — SPEC:41 has none).
+  3. §1.1.7 prose includes a `§1.1.17`/`§7` reference (confirmed absent at audit — SPEC:32 has none).
+  4. §3.1.3 Rules 4, 5, 6 each include a `§1.1.17`/`§7` reference (confirmed absent at audit — SPEC:267-269 have none).
+  5. No anchor is a re-statement of the §1.1.17 invariant text — anchors only (per §6 discipline).
+  6. Builder re-anchors against current §1.1.7, §1.1.16, §3.1.3 positions before editing.
+
+---
+
+### §3 Droplet Dependency Chain
+
+```
+5b.1 → 5b.2 → 5b.3 → 5b.4 → 5b.5
+```
+
+All sequential (single SPEC.md file). No parallel eligible.
 
 ## Notes
 
-<Filled during planning. Expected content: per-row audit verdict + evidence, §1.1.X invariant pins if any, cross-drop reference audit, explicit YAGNI rulings, library choices unchanged (markdown-only).>
+### §1 Audit Certificate — rg counts at planning time (2026-05-15, post-5.6 close)
+
+These counts are audit-durable evidence. Line numbers may shift after builder edits; use `rg` to re-find current positions.
+
+| Pattern | Count | Relevant lines |
+|---------|-------|----------------|
+| `node_language` in SPEC.md | 2 | 511, 513 (both §4.2.1 area) |
+| `enrichment_status` in SPEC.md | 0 | — |
+| `DepManifestParser` in SPEC.md | 1 | 1195 (§6.7) |
+| `StdlibDetector` in SPEC.md | 1 | 1198 (§6.7) |
+| `IDBuilder` in SPEC.md | 0 | — |
+| `BuildID` in SPEC.md | 0 | — |
+| `TailSymbolFor` in SPEC.md | 0 distinct matches (mentioned in sentence at 1223) | 1223 |
+| `code\.GoBlock` in SPEC.md | 0 | — |
+| `forthcoming GDD-primitives` in SPEC.md | 1 | 246 |
+| `hylla-applied-with-tests` in SPEC.md | 1 | 25 (§1.1.3 prose only; NOT in §3.1.3 enum) |
+| `\[FUTURE §4\.1\.1-status\]` in SPEC.md | 1 | 1328 |
+| §6.2 Structural row unprefixed `Document` | present | 965 |
+| `doc\.Document` in SPEC.md | 0 | — |
+| `§1\.1\.17` cross-ref count in SPEC.md | ~25 | multiple, NOT including §1.1.7, §1.1.16, §3.1.3 Rules |
+
+### §2 Stale-row annotations applied to OWNERSHIP_CONTRACT.md
+
+The following OWNERSHIP_CONTRACT §1 rows have been annotated as part of this cleanup pass (planner-permitted edits):
+
+- **Row 52**: annotated `(LANDED VIA §4.2.1 SPEC.md:513 — schema-lock obligation satisfied; behavioral per-language-sub-node semantics belong to future doc-adapter drops per row's own text)`.
+- **Row 51**: annotated `(§4.2 obligation LANDED VIA 5.3 at SPEC.md:513; §6.5 catalog amendment STILL OWED in 5b.3)`.
+
+### §3 Row 52 LANDED rationale (YAGNI ruling)
+
+OWNERSHIP_CONTRACT row 52 states two obligations: (a) 5b-specific: "schema locked; language field on node shape" and (b) future doc-adapter: "detection sophistication phases." Obligation (a) is satisfied by `node_language` at SPEC.md:513. Adding behavioral semantics (per-language sub-nodes for multilingual docs) to SPEC in DROP_5b would constitute scope expansion beyond the row's stated 5b obligation. YAGNI ruling: the behavioral spec belongs to the future doc-adapter drop that ships multilingual detection — that drop's planner reads the design rationale in OWNERSHIP_CONTRACT row 52 and commits the behavioral prose to SPEC at that time.
+
+### §4 §6.1 adapter contract: four ports rationale
+
+Rows 57, 58, 67, 72 are grouped into droplet 5b.1 because all four are additions to the same §6.1 bullet list. The §6.7 dep-section text annotates that DepManifestParser and StdlibDetector were "named here; added retroactively to §6.1 adapter contract" — the retroactive addition into §6.1 is literally what the ownership row obligates. IDBuilder and TailSymbolFor have zero SPEC presence (IDBuilder: 0 matches) or are mentioned only in §6.7 prose as a cross-reference pointer (TailSymbolFor at line 1223) — both need §6.1 bullet items.
+
+### §5 Discovered Unknown — REFINEMENTS.md SPEC §10/§11.10 + Wails/Logger items
+
+`REFINEMENTS.md:84` defers "SPEC §10 reframe to reference design-notes XII.2 (or absorb XII.2 into a new SPEC §X). Also covers Wails (Part XVI) + Logger port (Part XV) absorption in the same DROP_5b SPEC-revision pass." These items are NOT in the 12-row OWNERSHIP_CONTRACT table. Planner routes to orchestrator: decide whether to add a 5b.6 droplet for these SPEC-hygiene items or defer to a post-DROP_5 SPEC-hygiene drop.
+
+### §6 Cross-row dependencies
+
+- Rows 57/58/67/72: all converge on §6.1 → grouped into 5b.1.
+- Rows 71/75: both in §4.X area → grouped into 5b.2.
+- Rows 73 + 51(§6.5): both in §6.X area → grouped into 5b.3.
+- Rows 78/79: both edits to same §3.1.3 table row → grouped into 5b.4.
+- Row 80: all §1.1.X and §3.1.3 Rules → single 5b.5 anchor pass.
+
+No cross-row dependency conflicts found.
