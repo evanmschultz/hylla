@@ -40,6 +40,7 @@ Hylla is a **flexible primitives provider for graph-driven development across mu
 - **§1.1.15 Config is git-trackable; canonical source is TOML; DGraph mirror is read-only-queryable; SQLite explicitly NOT used for config.** The canonical config source for all Hylla settings is TOML (L1 `~/.hylla/config.toml` for system-level; L2 `<repo>/.hylla/config.toml` for project-level; L3 `[graphs.<key>]` sections for per-graph). Project-level TOML (`<repo>/.hylla/config.toml`) is git-tracked by design — config changes flow through version control, PR review, and history. The L4 DGraph mirror (`kind=ProjectConfig` nodes per §3.1.15) is a read-only-queryable materialized view of the merged TOML config with `version_start/version_end` time-travel; it is NOT the canonical source. Writing config requires editing TOML files + running `hylla.config.reload` (§5.11). SQLite is explicitly NOT used for config storage at any cascade layer — it is not in Hylla's stack at any layer (§1.1.13 extends to config specifically: no SQLite anywhere, including config). *Falsifiable: any Hylla code path that reads config from a source other than TOML + DGraph mirror, OR that writes config to SQLite, OR that treats the DGraph mirror as mutable by agents, OR that routes config edits through an MCP write tool (`hylla.config.set` does not exist in MVP).*
 - **§1.1.16 Search-result + graph-nav consumer-gate invariant.** Every MCP read operation applies the spawn's `scope_binding.kinds_allow / kinds_deny` and `scope_binding.language_allow / language_deny` (§3.1.3) server-side before returning results. The consumer never receives nodes outside their declared scope. This enforcement is in two parts: (1) **Search-result contract** — every `hylla.search.keyword`, `hylla.search.vector`, `hylla.search` (hybrid), `hylla.node.full`, `hylla.refs.find` response filters results server-side; disallowed kinds and disallowed languages are removed before the response reaches the consumer; (2) **Graph-nav tunneling contract** — `hylla.graph_nav` traversal applies the same scope filters; when traversal encounters a node whose kind is outside `kinds_allow` or inside `kinds_deny`, that node is INVISIBLE to the consumer; edges that pass THROUGH a filtered-kind node are tunneled — traversal continues past the filtered intermediate to its next eligible neighbor; for multi-hop chains (A → B_filtered → C_filtered → D_eligible), tunneling continues through the entire filtered chain until an eligible neighbor is reached; the consumer sees no gap in the traversal and filtered intermediate nodes do not appear in the result; when tunneling reaches a dead-end chain with no eligible neighbor, traversal terminates gracefully returning whatever eligible nodes were reached — NOT an error; when tunneling encounters a cycle of filtered nodes, a `traversal-error: filtered-cycle-detected` is returned at runtime (statically detectable cases fail-loud at validate-time). **Write-op symmetric filtering:** `hylla.graph_edit.*` write operations also respect `scope_binding.kinds_allow / kinds_deny` and `scope_binding.language_allow / language_deny` — a write attempt on a node of a disallowed kind raises a structured `out-of-scope-write` error; out-of-scope writes do not silently succeed. This invariant is distinct from §1.1.7 in that it does not reduce token count in the schema — it enforces the consumer's scope gate in real data responses. *Falsifiable: a rebuild MCP read response that returns nodes of a kind outside the spawn's `scope_binding.kinds_allow` filter, OR returns nodes of a language outside `scope_binding.language_allow`, OR includes intermediate nodes of a filtered kind in a `graph_nav` traversal result (tunneling contract), OR allows a `hylla.graph_edit.*` write on a node of a kind outside `scope_binding.kinds_allow`.*
 - **§1.1.17 — Concurrent-by-construction.** Hylla is concurrent by construction. Structural ingestion (parsing, AST extraction, graph building), LLM enrichment (concept extraction, summarization, embedding), DB reads, DB writes, doc/paper enrichment, multi-graph/multi-artifact concurrent dispatch, and consumer-tuple-spawned operations all run concurrently subject to explicit dependency constraints. Sequential execution is permitted ONLY where the dep-graph REQUIRES it (e.g., a node's enrichment waits for its specific deps to be enriched first), and NEVER as the implementation default. Falsifiable: (a) first-ingest of a 100k-LOC mid-sized project exceeds 10 minutes on commodity 16-core hardware; (b) incremental ingest of a 100-file PR exceeds 3 minutes on the same hardware; (c) level-N enrichment cannot dispatch a ready node because level-N-minus-1 hasn't fully completed (level-by-level serial behavior is forbidden — the scheduler MUST be a ready-queue that dispatches as soon as a node's specific deps are satisfied, regardless of level); (d) any DB write path that serializes writes when batching is safe; (e) parallel ingest is not at least 50× faster than serial baseline on the same hardware (relative invariant for future-proofing against hardware changes); (f) a Hylla goroutine that holds a lock across an LLM call, a DB call, or a network call (locks must be SHORT and FINE-GRAINED). See §7 for the execution model that implements this invariant.
+- **§1.1.18 — Concept canonical-ID slug stability.** The `slug` field on a `concept.Concept` node is Hylla-internal and STABLE — once assigned at first concept creation, a slug is NEVER re-assigned, overwritten, or derived again from a changed name. `external_refs` (Wikidata / DBPedia / Schema.org / domain-specific ontology IDs) are auxiliary navigation metadata, NOT join keys. Cross-artifact concept joins use `slug` (the `concept_id` = slug) as the exclusive join key. See §4.2 for the predicate definition; §4.10 for the full hybrid canonical-ID mechanism and explicit synonym statement; §6.9 for the slug derivation algorithm (stable-slug-on-first-encounter rule at §6.9 is the operational mechanism that grounds this invariant at the implementation layer). *Falsifiable: (a) any rebuild code path that changes a concept node's `slug` after first creation; (b) any rebuild code path that uses an `external_refs` value as a storage or join key; (c) any rebuild MCP response to a cross-artifact concept query that resolves the join via an external ID rather than the slug.*
 
 ### 1.2 Soft invariants (target metrics)
 
@@ -252,8 +253,8 @@ The per-spawn dynamic-config tuple is an open sub-axis registry organized into s
 | `capability_tier` | `capability_tier.concurrency_max` | int (1–256) | `min(NumCPU * 2, 16)` | Per-spawn worker pool size cap. Overrides process default for this spawn only; NEVER raised above process-wide ceiling (ceiling = `min(NumCPU * 4, 64)`; ceiling-hit emits WARNING log). See §7.2. |
 | `shadow` | `shadow.access_mode` | enum: `none` / `read` / `write` | `none` | Per §1.1.3 existing behavior; carry-forward stable key name |
 | `shadow` | `shadow.id` | str (specific shadow ID) | (newly-spawned if write mode) | Per §1.1.3 |
-| `trust` | `trust.algo_provenance_allowlist` | list of algo refs | (all) | Empty = trust all; entry format defined in a forthcoming algo-registry SPEC-revision drop |
-| `trust` | `trust.algo_provenance_denylist` | list of algo refs | (none) | Empty = deny nothing; entry format as above |
+| `trust` | `trust.algo_provenance_allowlist` | list of algo refs | (all) | Empty = trust all; entry format: `<algo-name>@<semver>` or `human-curated` sentinel per §4.3 |
+| `trust` | `trust.algo_provenance_denylist` | list of algo refs | (none) | Empty = deny nothing; entry format: `<algo-name>@<semver>` or `human-curated` sentinel per §4.3 |
 | `trust` | `trust.confidence_threshold` | float 0.0–1.0 | 0.0 | 0.0 = accept all confidence levels; 0.8 = only high-confidence edges |
 
 #### scope_binding kind + language filter behavioral rules
@@ -270,7 +271,7 @@ These rules govern ALL MCP read operations (search, refs, nav, node, etc.) when 
 #### trust sub-axis behavioral rules
 
 - **Empty allowlist + empty denylist = trust all.** No algo_provenance filtering by default.
-- **Non-empty allowlist:** only edges whose `algo_provenance` matches an entry are returned. Entry format is defined in a forthcoming algo-registry SPEC-revision drop; consumers that only trust human-curated edges use `algo_provenance_allowlist=[human-curated]` as a valid value regardless of format finalization.
+- **Non-empty allowlist:** only edges whose `algo_provenance` matches an entry are returned. Entry format per §4.3: `<algo-name>@<semver>` (e.g. `embedding-cosine@v0.4.0`) or the sentinel `human-curated`. Consumers that only trust human-curated edges use `algo_provenance_allowlist=[human-curated]`.
 - **Non-empty denylist:** edges whose `algo_provenance` matches an entry are excluded.
 - **Threshold:** edges with `confidence < trust.confidence_threshold` are excluded. Default 0.0 = accept all.
 - **Composition:** allowlist AND NOT denylist AND confidence ≥ threshold — all three filters compose.
@@ -301,7 +302,7 @@ All §3.1.3 tuple sub-axis values (and Hylla process-wide config values beyond t
 | **L2 Project TOML** | One project | Project repo lifetime | `<repo>/.hylla/config.toml` (git-tracked) | Project-default ingest exclusions, project-default `summary_policy` |
 | **L3 Per-graph TOML section** | One graph-registry key | Same as L2 | `[graphs.<key>]` and `[graphs.<key>.<axis>]` tables in L2 file | Per-graph `summary_policy`, per-graph LSP set, per-graph `enrichment_mode`; per-graph `models.<algo_id>` values |
 | **L4 DGraph mirror** | One graph | Until next config reload | DGraph node `kind=ProjectConfig` per graph, with `version_start/version_end` | Read-only queryable mirror of L0-L3; supports time-travel + audit |
-| **L5 Shadow config (optional)** | One shadow | Shadow lifetime | DGraph node `kind=ShadowConfig` in shadow's namespace prefix (§3.X shadow-graph implementation) | Stricter linting for this planning session; different `summary_policy` for a one-off shadow |
+| **L5 Shadow config (optional)** | One shadow | Shadow lifetime | DGraph node `kind=ShadowConfig` in shadow's namespace prefix (§3.8 Shadow-graph implementation strategy) | Stricter linting for this planning session; different `summary_policy` for a one-off shadow |
 | **L6 Per-spawn tuple** | One MCP session | Spawn lifetime (ephemeral) | Process memory | Consumer-passed args at MCP-server init; values in the §3.1.3 sub-axis registry |
 
 **Precedence:** most-specific wins. L6 > L5 > L4 > L3 > L2 > L1 > L0. Effective config is built at MCP-server-init time and cached for the spawn lifetime. Config merge and L4 mirror reads run per §1.1.17 and §7.
@@ -312,7 +313,7 @@ L0 and L1 are mandatorily file-based (Go constants and `~/.hylla/config.toml` re
 
 #### `models.<algo_id>` cascade keypath family
 
-Each algorithm registered in the algorithm registry (§4.3; deep detail in a future algo-registry SPEC-revision drop) MAY have a corresponding `models.<algo_id>` key in the cascade. Examples: `models.dm_llm`, `models.concept_extraction`, `models.summarization`. The value at `models.<algo_id>` is a provider-prefixed model identifier string. Resolution follows L0-L6; the most-specific non-empty layer wins. If `models.<algo_id>` is unresolved at all layers for an algo that requires a model, Hylla MUST fail loudly at startup — no silent fallback to any default model (per §7.7). Any cascade layer (L0 through L6) may set a `models.<algo_id>` value; no layer is the exclusive home. L3 (`[graphs.<key>.models.<algo_id>]`) is the idiomatic home for per-graph model selection.
+Each algorithm registered in the algorithm registry (§4.3; deep detail in §4.3 / §4.3.3) MAY have a corresponding `models.<algo_id>` key in the cascade. Examples: `models.dm_llm`, `models.concept_extraction`, `models.summarization`. The value at `models.<algo_id>` is a provider-prefixed model identifier string. Resolution follows L0-L6; the most-specific non-empty layer wins. If `models.<algo_id>` is unresolved at all layers for an algo that requires a model, Hylla MUST fail loudly at startup — no silent fallback to any default model (per §7.7). Any cascade layer (L0 through L6) may set a `models.<algo_id>` value; no layer is the exclusive home. L3 (`[graphs.<key>.models.<algo_id>]`) is the idiomatic home for per-graph model selection.
 
 #### DGraph mirror — L4
 
@@ -414,6 +415,40 @@ Per dev direction 2026-05-09:
 - "I want to see the older version" is handled by `version_start / version_end` time-travel reads (§3.1.2) — no re-ingest required. Time-travel reads expose prior rows via an `as_of_version` query input on read tools.
 - "Re-ingest from scratch" / "rebuild the graph for an older state" is OUT OF SCOPE for the rebuild MVP. Roadmap-deferred per §12. Future "go back" planning may relax this; the SPEC does not design for it now.
 
+### 3.8 Shadow-graph implementation strategy
+
+This section commits the implementation strategy for Hylla's shadow-graph subsystem (`hylla.shadow.{copy, delete, diff, merge}`). DROP_10 is the first shadow-implementation drop; this section gives that drop its contract. Shadow create, merge, and delete operations run per §1.1.17 and §7 (concurrent-safe; bulk-merge slowness is acceptable — merges are infrequent relative to reads).
+
+**Default strategy: DGraph predicate-prefix-per-shadow.**
+
+Each shadow is allocated a unique namespace prefix applied to all DGraph predicates that shadow contains (e.g., `shadow_alpha.summary` vs canonical `summary`; `shadow_beta.content` vs canonical `content`). This keeps shadow data co-located in the same DGraph instance without requiring multi-tenancy.
+
+- **`shadow.copy`** — allocate a new prefix for the shadow; duplicate canonical predicates under the new prefix (copy-on-write). The canonical namespace is unchanged.
+- **`shadow.merge`** — re-prefix shadow predicates back to canonical, resolving write conflicts. Merge is transactional-best-effort: conflict resolution strategy (last-write-wins / human-curated-wins / merge-error) is shadow-scoped configuration.
+- **`shadow.delete`** — drop all DGraph predicates under the shadow's prefix. Canonical data is unaffected.
+- **DQL semantics:** queries run against a shadow use the shadow's predicate prefix; canonical queries use unprefixed predicates. A consumer operating on `shadow_alpha` sees `shadow_alpha.*` predicates in DQL results; canonical queries are unchanged.
+- **Concurrent shadows:** multiple shadows may coexist; each has a distinct prefix. Concurrent shadow reads do not block canonical reads or other shadow reads. Concurrent shadow writes operate within their prefix namespace and do not contend with canonical writes.
+
+**Validation caveat — validate at DROP_10.**
+
+The predicate-prefix strategy MUST be validated at DROP_10 (first shadow-implementation drop). Validation checklist:
+1. Namespace-isolation correctness — shadow writes do not bleed into canonical namespace and vice versa.
+2. Cross-namespace diff query performance — `shadow.diff` (shadow vs canonical) must complete in acceptable latency for expected shadow sizes.
+3. Merge atomicity — `shadow.merge` must apply deltas atomically; partial-merge failure must not leave the canonical namespace in an inconsistent state.
+4. Namespace cleanup — `shadow.delete` must remove all prefixed predicates completely; no orphaned predicates.
+5. Concurrent-shadow-read + write performance — concurrent shadow usage under realistic query loads must not degrade canonical-namespace performance unacceptably.
+
+If DGraph predicate-prefix isolation does not pass DROP_10 validation on these five criteria, the app-layer overlay fallback activates (see below). The strategy decision (predicate-prefix vs overlay) is DROP_10's call based on validation results; this SPEC commits both paths.
+
+**Fallback: application-layer overlay.**
+
+If predicate-prefix isolation fails DROP_10 validation, Hylla implements shadow state as an application-layer overlay:
+- Shadow writes are tracked in-memory or on-disk as a structured delta set (NOT as DGraph predicates).
+- Shadow reads merge the overlay delta with canonical data at query time (overlay wins on conflict).
+- Shadow merge applies stored deltas to canonical; this is a sequential delta-replay operation.
+- DQL inside shadow scope falls back to canonical DQL queries + overlay merge at the application layer — DQL cannot natively see shadow data in this mode.
+- NOT a separate DGraph instance per shadow — that is unacceptably resource-heavy and violates the single-DB principle (§4.7).
+
 ---
 
 ## 4. Cross-artifact graph + concept/category-edge model
@@ -429,7 +464,7 @@ Every cross-artifact edge carries:
 - `relation_kind` — semantic class (e.g. `implements`, `cites`, `analogous-to`, `prerequisite-of`, `concept-shared`, `algorithm-instance-of`). Open enumeration; rebuild ships defaults but consumers can register new relation kinds.
 - `algo_provenance` — the algorithm that COMPUTED the edge (e.g. `embedding-cosine@v0.3.1`, `concept-tag-jaccard@v0.1.0`, `human-curated`). Required field; lets queries filter by trust level + reproduce the computation.
 - `confidence` — `[0.0, 1.0]` numeric. Algorithm-emitted edges carry computed confidence; human-curated edges default to `1.0`.
-- `metadata` — open key/value bag for algorithm-specific or human-curated annotation.
+- `metadata` — open key/value bag for human-curated annotation or ad-hoc edge metadata. Algorithm-specific structured params go in `algo_metadata` (§4.3.3), NOT in `metadata`.
 - `provenance.source_attribution` — source citation when the edge was inferred from a specific document, paper, or repo file (per the profit-sharing-data-model axis surfaced by droplet 2.2 / `RESEARCH_VISION_DISTILLATION.md` axis (j) — every concept-edge ultimately traces to a citable source so attribution + future profit-sharing flows have a target).
 - `provenance.copyright_holder` — known copyright holder for cited source content; populated when the source is published material with identifiable author / publisher / org.
 - `version_start` / `version_end` — schema-managed temporal fields (per `resources/schema/dgraph_v25.dql:23-39` carry forward); edges close + recreate on update, preserving prior versions.
@@ -463,9 +498,10 @@ NO `enrichment_metadata: string` (JSON blob) predicate. Per DGraph v25 semantics
 Edges between artifacts often go through **concept nodes** — typed nodes representing abstract concepts (e.g. "consensus protocol", "convex optimization", "mutual recursion"). A research paper P references concept C; a codebase X implements concept C; the cross-artifact edge `(P, X, "shared-concept", algo_provenance=concept-tag-jaccard@v0.1.0)` is computed by walking P's concept-tag set ∩ X's concept-tag set.
 
 Concept nodes themselves carry:
-- `concept_id` — stable identifier.
+- `slug` — URL-safe canonical identifier for this concept. Derived per the §6.9 hierarchical-ID slug generation algorithm (lowercase, spaces→hyphens, non-alphanumeric stripped, leading/trailing hyphens removed). Example: `"Convex Optimization"` → `convex-optimization`. Immutable post-creation per §1.1.18 — once assigned at first concept creation, a slug is never re-assigned. The §6.9 stable-slug-on-first-encounter rule is the operational mechanism that grounds this invariant. The §6.9 same-title disambiguation rule (path-suffixed disambiguation for duplicate document titles) is NOT applicable to concept canonical names — concept names are unique within the registry by design, so no disambiguation suffix is appended to concept slugs. The `slug` is the exclusive cross-artifact join key per §4.10.
+- `external_refs` — optional map from ontology namespace to external ontology ID. Keys and values are consumer-curated strings; Hylla does NOT validate, fetch, or join on these values. Example: `{ "wikidata": "Q1234567", "mesh": "D123456", "acm_ccs": "10010147.10010178" }`. Populated via `graph_edit.update_metadata`; absent if no external mapping has been registered. External refs are auxiliary navigation metadata — they are NOT join keys (per §1.1.18 and §4.10).
 - `domain` — domain hierarchy (e.g. `biology/molecular-biology/protein-folding`). Per-domain hierarchies are per-domain; a multi-domain concept ("optimization") carries multiple domain paths.
-- `aliases` — synonym list for matching.
+- `aliases` — synonym list for in-field query matching (backward-compatible; NOT removed). In addition to the flat synonym list, formal alias relationships are represented as `kind=ConceptAlias` graph nodes pointing to the canonical concept via an `alias-of` edge. To register an alias: `graph_edit.add_node(kind=ConceptAlias, slug=<alias-slug>)` + `graph_edit.add_edge(kind=alias-of, source=<alias-slug>, target=<canonical-slug>)`. `hylla.search` matches on both `aliases` list values AND on `kind=ConceptAlias` graph walks. The `aliases` list field is complemented by the graph-node alias pattern; it is not replaced by it. Concrete predicate enumeration for `kind=ConceptAlias` is deferred to the concept-registry rebuild drop (DROP_9).
 - `provenance` — how the concept was added (algorithm-classified / human-curated / external-ontology-imported).
 
 #### §4.2.1 Type families — doc.* / concept.* / paper.* (stubs)
@@ -498,7 +534,7 @@ All `doc.*` / `concept.*` / `paper.*` types share the universal predicate set fr
 
 **`concept.*` type family:**
 
-- **`concept.Concept`** — extracted concept node. Carries `concept_id`, `domain`, `aliases`, `provenance` per §4.2 base definition plus `enrichment_*` predicates.
+- **`concept.Concept`** — extracted concept node. Carries `slug`, `external_refs`, `domain`, `aliases`, `provenance` per §4.2 base definition plus `enrichment_*` predicates.
 
 **`paper.*` type family:**
 
@@ -516,6 +552,68 @@ The rebuild **does not lock specific algorithms in the SPEC**. The SPEC names th
 - A code-aggregation consumer might plug a custom `function-rename-detector` for code-code edges.
 
 The rebuild ships defaults per relation_kind (named in rebuild-drop SKETCHes, NOT in this SPEC) but the registry stays open. Algorithm choice is rebuild-drop scope, not SPEC scope.
+
+Algorithm registry invocation runs per §1.1.17 and §7 (concurrent dispatch; no serial algorithm dispatch unless dependency graph requires it).
+
+#### §4.3.1 Three load-bearing reasons pluggability matters
+
+1. **Per-domain customization.** Different research domains require different similarity algorithms. A biology codebase prioritizing ontology-based concept overlap needs different default edge algorithms than a mathematics codebase where embedding-cosine similarity is idiomatic. Locking defaults in SPEC would force a single trade-off onto every consumer; the registry defers that choice to the rebuild drop that ships each algorithm.
+
+2. **Replaceable-algorithm independent evaluation surface.** When a consumer replaces `embedding-cosine@v0.3.x` with `embedding-cosine@v0.4.0`, the prior edges remain in the graph with their original `algo_provenance@v0.3.x`. The new edges are added alongside (or as a replacement pass) with `algo_provenance@v0.4.0`. Consumers can compare old and new edge sets directly in the graph without data loss. This is only possible because algo identity (`algo_provenance`) is a first-class field on every edge, not a global config constant.
+
+3. **Trust-tier filtering by `algo_provenance`.** The `trust.algo_provenance_allowlist` and `algo_provenance_denylist` sub-axes (§3.1.3) let consumers filter edges by algorithm identity. A consumer that only trusts human-curated edges sets `algo_provenance_allowlist=[human-curated]`; a consumer that mistrusts an old algorithm version sets `algo_provenance_denylist=[embedding-cosine@v0.2.0]`. Neither filter is possible without a per-edge `algo_provenance` field committed by the registry.
+
+#### §4.3.2 Concrete examples per `relation_kind`
+
+These examples are illustrative. Specific algorithm defaults (model versions, threshold values, prompt versions) are owned by the rebuild drop that ships each algorithm — they are NOT SPEC-locked.
+
+**`concept-shared` between codebases:**
+- Default: `embedding-cosine@v0.x.y` — cosine similarity in embedding space between concept-extracted summary vectors.
+- Budget alternative: `concept-tag-jaccard@v0.x.y` — Jaccard coefficient on concept-tag sets; no embedding model required; lower precision but lower cost.
+- High-precision: `llm-pairwise-relevance@v0.x.y` — LLM judges pairwise whether two concept mentions refer to the same underlying concept; higher token cost; higher recall on synonymous concepts.
+- Multiple algorithms coexist via `algo_provenance`; consumers filter which they trust via `trust.algo_provenance_allowlist`.
+
+**`analogous-to` between concepts:**
+- Default: `cross-domain-analogy-via-embedding-distance@v0.x.y` — embedding distance in a cross-domain embedding space.
+- Alternative: `human-curated-analogy-table@v0.x.y` — consumer-maintained analogy registry; `algo_provenance=human-curated`.
+
+**`documents` (doc↔code edge auto-extraction):**
+- Default: `docstring-mention-extraction@v0.x.y` — tree-sitter + doc parser extracts direct symbol mentions from docstrings and cross-references to code symbols.
+- Alternative: `llm-doc-code-link@v0.x.y` — LLM judges whether a doc node describes a code symbol; higher token cost; catches indirect documentation references that mention-extraction misses.
+
+#### §4.3.3 Algorithm registry storage shape
+
+**Edge-level fields (on every cross-artifact edge):**
+
+These fields are DISTINCT from the node-level `enrichment_*` predicates in §4.1.1. Edge-level algo fields live on the edge itself; node-level enrichment predicates live on each enriched graph node. Do not conflate.
+
+- `algo_provenance: string` — required. Format: `<algo-name>@<semver>` (e.g. `embedding-cosine@v0.4.0`) or the sentinel `human-curated`. This is the canonical entry format committed by this section; the `trust.algo_provenance_allowlist` / `denylist` sub-axes in §3.1.3 accept entries in this format.
+- `algo_metadata: JSON object (optional)` — algorithm-specific structured params with an algorithm-defined schema. Example: `{"embedder_model": "starcoder-1.3b", "threshold": 0.78}`. This field is algorithm-owned; callers MUST NOT mix human-curated annotation into `algo_metadata`. **Coexistence with §4.1 `metadata`:** `algo_metadata` (structured, algorithm-specific params) and `metadata` (open key/value bag for human-curated annotation, §4.1) are DISTINCT fields; both coexist on edges; neither replaces the other. `metadata` carries human-curated annotation; `algo_metadata` carries algorithm-defined structured params. Do not use `metadata` for algorithm-specific params.
+- `algo_confidence: float [0.0–1.0]` — algorithm-emitted confidence score for this edge. Human-curated edges default to `1.0`. Used by `trust.confidence_threshold` filtering (§3.1.3).
+
+**Registry internals:**
+
+- Algorithms register via Go `init()` side-effect in the `internal/algoregistry/` package — no explicit registration call is needed in main; Go's `init()` guarantee ensures all registered algorithms are available before any service-layer call.
+- Registry lookup is by `(name string, semver string)` → returns the registry entry or the `ErrAlgoNotFound` sentinel error.
+- No third-party registry library; the registry is plain Go maps + `sync.RWMutex` (simplest; no YAGNI).
+- DROP_8 ships the registry skeleton (the Go interface and `init()` wiring). Algorithm-shipping drops (DROP_29+) register concrete algorithm entries.
+- **Per-artifact scoping (informational):** algorithm registrations may be per-artifact-scoped — a per-graph `[graphs.<key>]` section at L3 can override the default registry entry for that graph. The full per-artifact scoping mechanism is deferred to DROP_8; §3.1.15 names `[graphs.<key>]` as the configuration home for per-graph algorithm selection.
+
+**Additional algo-entry fields:**
+
+- `output_mode: enum { object, tool, auto }` — declares the structured-output mechanism the algorithm requires when dispatching to an LLM. Dispatcher behavior reading this field is defined in §7.6. Non-LLM algorithms set `output_mode=N/A` or omit this field (it is optional for non-LLM entries).
+- `model_keypath: string` — the cascade keypath naming where the model identifier for this algorithm lives in the config cascade (§3.1.15). Example: `model_keypath = "models.dm_llm"`. Resolution semantics and fail-loud-if-unset behavior are defined in §7.7. Non-LLM algorithms omit this field.
+- `replayable: bool` — whether stored `algo_provenance@<semver>` + `algo_metadata` on an edge provide sufficient information to re-run the algorithm and reproduce the edge (same inputs + same params → same result). An algo-registry entry that lacks a replay path MUST declare `replayable: false` explicitly — no silent "unreplayable" entries permitted.
+
+**Version lifecycle:**
+
+- An algorithm version bump creates a NEW registry entry. Existing entries are immutable — their historical edges in the graph remain unchanged and queryable.
+- Deprecation: registry entries carry optional fields `deprecated_at: datetime` and `replacement_version: string`. Queries can filter out deprecated-algo edges via `trust.algo_provenance_denylist=[<algo-name>@<old-semver>]`.
+- Retired-but-replayable: an algorithm entry may be deprecated (no longer used for NEW edges) while its stored `algo_provenance` + `algo_metadata` remain sufficient to REPLAY the computation against existing edges.
+
+**Replay semantics:**
+
+The stored `algo_provenance@<semver>` + `algo_metadata` on an edge provide the audit trail that §1.1.6 + §4.13 require: a consumer can re-run the algorithm (same algorithm version + same stored params) against the original inputs and reproduce or contest the edge. The `replayable: false` flag on a registry entry means the computation cannot be reproduced from stored data alone (e.g., the algorithm depends on external state not captured in `algo_metadata`). Every registry entry MUST declare its replay status — silent omission is prohibited.
 
 ### §4.4 Cross-repo dependency DAG
 
@@ -553,9 +651,36 @@ Concept↔concept query example: "show me concepts prerequisite-to consensus pro
 
 ### §4.10 Cross-graph concept connections (the multi-domain join)
 
-The same concept ("convex optimization") can appear in a math-papers graph, a CS-codebase graph, and a chemistry-papers graph. All three artifact graphs use the SAME `concept_id` — Hylla's concept registry assigns canonical IDs; cross-graph aliases / synonyms map to one ID via `aliases` (§4.2).
+**Synonym clarification:** The term `concept_id` throughout this SPEC refers to a concept's `slug` — they are synonymous. `slug` is the URL-safe canonical form derived from the human-readable concept name; `concept_id` and `slug` carry identical semantics in cross-artifact join contexts. The canonical DGraph predicate name is `slug` (per §4.2). Existing field names `parent_concept_ids` (§4.8) and `children_concept_ids` (§4.8) are NOT renamed — they are valid field-name uses of the same identity, made coherent by this synonym statement.
 
-Cross-graph queries traverse by `concept_id`; the concept becomes the **JOIN KEY across artifact-kind boundaries**. This is what makes "show me all biology papers AND all math papers that share a concept" possible — the join is at the concept layer, not at artifact-content layer.
+**Slug as primary identifier:**
+
+The same concept ("convex optimization") can appear in a math-papers graph, a CS-codebase graph, and a chemistry-papers graph. All three artifact graphs use the SAME `slug` — Hylla's concept registry assigns canonical slugs at first-concept-creation; cross-graph aliases / synonyms map to one canonical slug via the `aliases` list and the `kind=ConceptAlias` alias-table pattern (§4.2).
+
+The `slug` is derived per the §6.9 hierarchical-ID slug generation algorithm and is immutable post-creation per §1.1.18. The concept registry guarantees that each canonical concept name maps to exactly one slug within the registry; slug collisions are resolved by the §6.9 disambiguation mechanism (not applicable to concept names — concept names are unique by registry design).
+
+**Cross-artifact join semantics:**
+
+Cross-graph queries traverse by `slug` (= `concept_id`); the concept becomes the **JOIN KEY across artifact-kind boundaries**. This makes "show me all biology papers AND all math papers that share a concept" possible — the join is at the concept layer, not at artifact-content layer. Example:
+
+- `"show me all functions across all my ingested codebases that implement consensus protocols"` — resolves to `concept.slug == "consensus-protocol"` and returns all artifact nodes with concept edges targeting that slug.
+- `"what concepts unite these 3 codebases?"` — returns shared `slug` values (= shared `concept_id`s) across the 3 artifact graphs.
+- `"same concept_id across multiple artifact graphs"` — means the same `slug` appears in the concept-edge set of multiple artifacts.
+
+**Alias-table graph-node pattern:**
+
+Formal aliases are represented as `kind=ConceptAlias` graph nodes pointing to the canonical concept via an `alias-of` edge. Registration:
+1. `graph_edit.add_node(kind=ConceptAlias, slug=<alias-slug>)` — creates the alias node.
+2. `graph_edit.add_edge(kind=alias-of, source=<alias-slug>, target=<canonical-slug>)` — links alias to canonical.
+
+`hylla.search` matches on both the `aliases` list field values AND on `kind=ConceptAlias` graph walks, providing richer synonym navigability. Concrete predicate enumeration for `kind=ConceptAlias` nodes is deferred to the concept-registry rebuild drop (DROP_9).
+
+**`external_refs` map semantics:**
+
+`external_refs` (§4.2) is an optional consumer-curated map from ontology namespace to external ontology ID (e.g. `{ "wikidata": "Q1234567", "acm_ccs": "10010147.10010178" }`). These values are:
+- NOT join keys — Hylla does NOT use `external_refs` values to resolve cross-artifact concept joins. The exclusive join key is `slug`.
+- NOT validated or fetched — Hylla does not ping Wikidata, DBPedia, MeSH, or any other external ontology at ingest time. External ontology integration is DEFERRED past MVP (YAGNI ruling).
+- Consumer opt-in metadata — populated via `graph_edit.update_metadata`; absent by default.
 
 ### §4.11 Docs ↔ code edges + LLM-driven concept extraction
 
@@ -1226,7 +1351,7 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 **Per-algo cap:**
 
-- CPU-bound algorithms (embeddings, tree-walks) and LLM-call-bound algorithms (summarization, concept-extraction) may carry per-algo concurrency caps to prevent rate-limit saturation. Default values + per-algo overrides are defined in the algorithm registry per §4.3; exact defaults are registry-owned (a future algo-registry SPEC-revision drop specifies them). This sub-section declares that per-algo caps EXIST at the SPEC level.
+- CPU-bound algorithms (embeddings, tree-walks) and LLM-call-bound algorithms (summarization, concept-extraction) may carry per-algo concurrency caps to prevent rate-limit saturation. Default values + per-algo overrides are defined in the algorithm registry per §4.3; exact defaults are owned by algorithm-shipping drops (DROP_29+) — §4.3 specifies the registry contract within which per-algo concurrency caps live, but exact defaults are DROP_29+ scope. This sub-section declares that per-algo caps EXIST at the SPEC level.
 
 **Back-pressure:**
 
@@ -1263,7 +1388,7 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 **Concurrent reads across graphs/artifacts**: per-query goroutines pull from a shared DB connection pool; concurrent read+write per §7.5 contract. Concurrent reads run per §1.1.17 and §7.
 
-**Multi-form version pinning compatibility**: per-spawn `scope_binding.version_pin` / `version_range` (§3.1.3) interacts with concurrent multi-artifact ingestion — each artifact's version is resolved independently and concurrently against the storage backend. Cross-artifact concept-edge resolution (§4.10; deep semantics in a future algo-registry SPEC-revision drop) traverses concurrently across listed artifacts. No schema change needed — the `artifact_allow.*version_pin` opaque-string shape already supports it.
+**Multi-form version pinning compatibility**: per-spawn `scope_binding.version_pin` / `version_range` (§3.1.3) interacts with concurrent multi-artifact ingestion — each artifact's version is resolved independently and concurrently against the storage backend. Cross-artifact concept-edge resolution (§4.10; algorithm registry deep semantics in §4.3) traverses concurrently across listed artifacts. No schema change needed — the `artifact_allow.*version_pin` opaque-string shape already supports it.
 
 **Falsifiable**: a Hylla rebuild that requires per-namespace data separation (DGraph Enterprise multi-tenancy) for routine multi-graph operation; OR a Hylla rebuild that ships a `tenant_id` per-spawn axis as part of MVP.
 
@@ -1286,7 +1411,7 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 
 ### §7.6 Structured-output dispatch
 
-Algorithm registry entries (§4.3; deep detail in a future algo-registry SPEC-revision drop) carry an `output_mode` field declaring the structured-output mechanism the algo requires. The dispatcher reads `output_mode` and switches modes accordingly.
+Algorithm registry entries (§4.3; `output_mode` field shape in §4.3.3) carry an `output_mode` field declaring the structured-output mechanism the algo requires. The dispatcher reads `output_mode` and switches modes accordingly.
 
 **`output_mode` values:**
 
@@ -1296,11 +1421,11 @@ Algorithm registry entries (§4.3; deep detail in a future algo-registry SPEC-re
 
 **Startup validation:** a provider–algo mismatch (`output_mode=object` + provider lacking structured object-mode output support) MUST fail loudly at startup. Never at enrichment dispatch time (too late). Mismatch discovery at request-time is a correctness bug.
 
-**Ownership:** This §7.6 declares the dispatcher behavior. The `output_mode` field shape in algo-entry records is owned by the algorithm registry (deep detail in a future algo-registry SPEC-revision drop).
+**Ownership:** This §7.6 declares the dispatcher behavior. The `output_mode` field shape in algo-entry records is owned by the algorithm registry (§4.3 / §4.3.3).
 
 ### §7.7 `models.<algo_id>` cascade keypath family
 
-Algorithm registry entries carry a `model_keypath: string` field (field shape owned by the algorithm registry per §4.3; deep detail in a future algo-registry SPEC-revision drop). `model_keypath` references the cascade location of the model identifier for that algorithm — it is NOT the model identifier itself.
+Algorithm registry entries carry a `model_keypath: string` field (field shape owned by the algorithm registry per §4.3 / §4.3.3). `model_keypath` references the cascade location of the model identifier for that algorithm — it is NOT the model identifier itself.
 
 **`models.<algo_id>` keypath family:**
 
@@ -1312,7 +1437,7 @@ Algorithm registry entries carry a `model_keypath: string` field (field shape ow
 **Scope:**
 
 - The `models.<algo_id>` cascade keypath FAMILY is owned by the config cascade layer (§3.1.15; storage specified by this drop).
-- The `model_keypath` algo-entry field shape is owned by the algorithm registry (§4.3 algo-entry shape extension; a future algo-registry SPEC-revision drop specifies it).
+- The `model_keypath` algo-entry field shape is owned by the algorithm registry (§4.3 / §4.3.3 algo-entry shape).
 - §7 is the canonical cross-ref for the resolution-and-fail-loud behavior.
 
 ---

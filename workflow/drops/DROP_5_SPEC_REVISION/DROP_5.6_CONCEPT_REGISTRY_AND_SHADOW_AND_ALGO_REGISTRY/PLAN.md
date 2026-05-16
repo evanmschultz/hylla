@@ -35,7 +35,7 @@ After 5.6 closes: DROP_5 has every design-notes axis absorbed except the 5b retr
 
 | Field | Value |
 |---|---|
-| **State** | todo |
+| **State** | done |
 | **Paths** | `SPEC.md` (and `POLYGLOT_GDD_DESIGN_NOTES.md` if cross-drop update notes needed — see Notes §5) |
 | **Packages** | — (markdown only; no Go code) |
 | **Blocked by** | — (only droplet in 5.6) |
