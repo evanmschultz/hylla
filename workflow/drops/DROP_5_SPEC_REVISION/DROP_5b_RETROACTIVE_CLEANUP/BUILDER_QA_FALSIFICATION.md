@@ -299,3 +299,130 @@ All `doc.*` / `concept.*` / `paper.*` / `code.*` types share the universal predi
 ### Hylla Feedback
 
 N/A — R3 review touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries warranted for this markdown-only absorption pass review.
+
+## Droplet 5b.2 — Round 4
+
+- **Reviewer:** `go-qa-falsification-agent` (build-QA falsification absorption review)
+- **Started:** 2026-05-16
+- **Role:** Attack R4's 2 same-NIT-1-class absorption edits (line 513 universal-predicate-set 4-family completion + line 555 outro example 4-family parallelism). CRITICAL: exhaustive §4.2.1 scan for any REMAINING form-asymmetry surface — the R1→R3→R4 stale-pointer cycle precedent demands the 5th-surface hunt be load-bearing, not perfunctory.
+- **Files inspected:** `SPEC.md` §4.1.1 + §4.2 + §4.2.1 + §4.2.2 (lines 472-570 full read); `BUILDER_WORKLOG.md` lines 336-389 (R4 section); `BUILDER_QA_PROOF.md` + `BUILDER_QA_FALSIFICATION.md` R1+R2+R3 history (lines 1-301 reviewed for context); `git diff dfcbb26~1..dfcbb26 -- SPEC.md` (R4 SPEC delta); `git show dfcbb26 --stat` (commit scope); `PLAN.md` lines 87-101 (droplet 5b.2 ACs + state).
+
+### Attack 1 — EXHAUSTIVE §4.2.1 5th-surface scan (LOAD-BEARING)
+
+**Claim under attack:** R4 caught the last remaining surface; no 6th surface remains in §4.2.1 enumerating only 3 type families.
+
+**Method:**
+- `rg -n "doc\.\*"` SPEC.md → 2 hits (lines 509, 513) — both in §4.2.1, both correctly 4-family enumeration.
+- `rg -n "concept\.\*"` SPEC.md → 2 hits (lines 509, 513) — same.
+- `rg -n "paper\.\*"` SPEC.md → 2 hits (lines 509, 513) — same.
+- `rg -n "code\.\*"` SPEC.md → 5 hits (lines 509, 513, 546, 557; one outside §4.2 unrelated) — all consistent.
+- `rg -ni "\bthree\b"` SPEC.md → 0 hits within §4.2.1 (matches at lines 21, 50, 266, 277, 586, 650, 686, 865, 896, 936, 1032, 1036, 1147, 1149, 1522, 1764 — all unrelated: file_write_mode, summary-policy rules, kinds_allow examples, is-a relationships, three-tier model, etc.).
+- `rg -n "type families|type-family"` SPEC.md → 3 hits (lines 509, 511, 557); 509 heading enumerates 4, 511 says "four type-family namespaces", 557 scoped to code.* family only. Consistent.
+- Read SPEC.md lines 509-555 in full prose: every sentence + every list section + outro example enumerates 4 families or scopes to a single family.
+
+**Trace:**
+- Line 509 (heading): "doc.* / concept.* / paper.* / code.* (stubs)" — 4 families.
+- Line 511 (intro): "four type-family namespaces" — 4 families.
+- Line 513 (universal-predicate-set, R4 edit): "All four type families (`doc.*` / `concept.*` / `paper.*` / `code.*`)" — 4 families.
+- Lines 517-535 (doc.* sub-bullets): scoped to doc.* only.
+- Lines 537-539 (concept.* sub-bullets): scoped to concept.* only.
+- Lines 541-544 (paper.* sub-bullets): scoped to paper.* only.
+- Lines 546-553 (code.* sub-bullets + stub paragraph): scoped to code.* only.
+- Line 555 (outro example, R4 edit): includes paper.Paper.doi + doc.Section.heading_level + code.GoBlock.visibility — 3-of-4 examples by design (concept.* nodes carry only the universal set, no concept-specific predicate to exemplify here per the line 539 stub).
+
+**Verdict:** REFUTED, no 5th surface exists. The form-asymmetry pattern (R1→R3→R4 stale-pointer cycle) is genuinely broken in §4.2.1. Exhaustive scan returns ZERO remaining 3-family enumerations.
+
+### Attack 2 — Line 513 wording quality
+
+**Claim under attack:** Option (b) "four type families (`doc.*` / `concept.*` / `paper.*` / `code.*`)" parses cleanly.
+
+**Method:** Read line 513 in full. Subject-verb agreement check ("four type families ... share" — plural subject, plural verb). Parenthetical enumeration preserves all 4 names for grep/cross-reference robustness. Scope phrase ("share the universal predicate set from §4.1 + §4.1.1 + §4.2") matches §4.1.1:474 + §4.2.2:561 evidence chain established by R3.
+
+**Verdict:** REFUTED, line 513 parses cleanly. No stray phrasing issue.
+
+### Attack 3 — Line 555 example list balance + parity
+
+**Claim under attack:** `code.GoBlock.visibility: string @index(hash)` matches example-list style.
+
+**Method:**
+- paper.Paper.doi: `string @index(hash)` — DGraph predicate with hash index.
+- doc.Section.heading_level: `int` — DGraph predicate without index (pre-existing R4-untouched).
+- code.GoBlock.visibility: `string @index(hash)` — DGraph predicate with hash index.
+
+The R4 addition mirrors `paper.Paper.doi`'s decoration shape. The example list is intrinsically heterogeneous (heading_level is `int` without index; doi + visibility are `string @index(hash)`); R4 did not introduce new asymmetry. `visibility` is the FIRST predicate listed in §4.2.2:565 for `code.GoBlock` — canonical Go-specific predicate, load-bearing. `string @index(hash)` is appropriate for small-cardinality enum values (public/private/internal). Decoration choice aligns with §4.2.1:515 (`node_language: string @index(hash)`) and §4.1.1:482 (`enrichment_status: string @index(hash)`) precedent.
+
+**Verdict:** REFUTED, line 555 example shape is plausible + consistent + canonical.
+
+### Attack 4 — Cross-droplet leak
+
+**Claim under attack:** R4 touched only §4.2.1.
+
+**Method:**
+- `git diff dfcbb26~1..dfcbb26 -- SPEC.md` shows TWO hunks: @@ line 510-513 (§4.2.1 universal-predicate-set sentence) + @@ line 552-555 (§4.2.1 outro example).
+- §6.1 (line 952), §7.1 (line 1306+ vicinity), §4.1.1 (line 472), §4.2.2 (line 557) all UNTOUCHED by R4.
+- §6.1 + §4.1.1 + §4.2.2 + §7.1 are the §5b.1 + §5b.2-R1 surfaces; R4 did not regress them.
+
+**Verdict:** REFUTED, zero cross-droplet leak. R4 changes contained strictly to §4.2.1.
+
+### Attack 5 — R1+R2+R3 AC re-verification
+
+**Claim under attack:** All 6 R1 acceptance criteria + R2 + R3 absorption results still hold.
+
+**Method:**
+- AC1 `rg "code\.GoBlock" SPEC.md` → 3 matches (R1 ≥1). PASS.
+- AC2 `rg "enrichment_status" SPEC.md` → 2 matches (R1 ≥2 = §4.1.1 def + §7.1 anchor). PASS.
+- AC3 `rg "\[FUTURE §4\.1\.1-status\]" SPEC.md` → 0 matches. PASS.
+- AC4 §4.1.1 predicate block lines 477-483 — 6 predicates (enrichment_algo_provenance, enrichment_algo_version, enrichment_review_due, enrichment_last_reviewed_at, enrichment_review_pass, enrichment_status). PASS.
+- AC5 §4.2.1 lines 549-551 — code.GoBlock + code.PythonBlock + code.TSBlock named. PASS.
+- AC6 builder re-anchor — BUILDER_WORKLOG.md R4 section line 379 "re-read lines 509-556 before editing" confirms re-anchor. PASS.
+- R2 absorption (line 543-553 code.* stub block from R3) intact at lines 546-553. R3 heading + intro + stub edits intact at lines 509-553.
+
+**Verdict:** REFUTED, all R1+R2+R3 artifacts preserved.
+
+### Attack 6 — Diff scope
+
+**Claim under attack:** R4 commit = exactly 2 files.
+
+**Method:** `git show dfcbb26 --stat` shows SPEC.md (4 lines, +2/-2) + BUILDER_WORKLOG.md (54 lines, +54). Two files. No other file in the commit.
+
+**Verdict:** REFUTED, diff scope clean.
+
+### Attack 7 — PLAN.md immutability
+
+**Claim under attack:** Droplet 5b.2 PLAN.md row remains `state: done`; no AC modifications.
+
+**Method:** Read DROP_5b PLAN.md lines 87-101. Row reads "State: done"; ACs 1-6 identical to R1 version. R4 commit dfcbb26 did not touch PLAN.md.
+
+**Verdict:** REFUTED, PLAN.md immutability holds.
+
+### Attack 8 — Cross-section type-family enumeration sweep (OUTSIDE §4.2.1)
+
+**Claim under attack:** No other section of SPEC.md references the type families in a 3-family form that R4 (scoped to §4.2.1) would have missed.
+
+**Method:**
+- `rg -n "type families|type-family|type famil"` SPEC.md → 3 hits, all within §4.2.1 + §4.2.2.
+- `rg -n "kind=doc\.|kind=concept\.|kind=paper\.|kind=code\."` SPEC.md → 1 hit (`kind=doc.Section` at line ~55 in summary-policy context, scoped to single family — not an enumeration).
+- `rg -n "code\.Block|code\.GoBlock|code\.PythonBlock|code\.TSBlock|doc\.Section|doc\.Doc|paper\.Paper|concept\.Concept"` SPEC.md → all hits within §4.2.1 + §4.2.2 + line 555 example + 1 ConceptAlias historical reference (line 506 §4.2 prose — scoped to single family).
+- §6.1 (line 952 "Per-language ingestion contract"), §6.10 (line 1306), §6.11 (line 1323-1329) — adapter/formatter sections — do not enumerate type families.
+
+**Verdict:** REFUTED, no cross-section 3-family enumeration leak. The form-asymmetry surface is exclusively confined to §4.2.1, and §4.2.1 is now fully 4-family-consistent.
+
+### Verdict
+
+- **Verdict: pass**
+- **Round: 4**
+- **Counterexamples: 0**
+- **Unmitigated: 0**
+- **Form-asymmetry pattern status:** GENUINELY BROKEN. Exhaustive §4.2.1 scan (attack #1) plus cross-section sweep (attack #8) confirm zero remaining 3-family enumerations in SPEC.md.
+
+### Certificate
+
+- **Premises:** (a) R4 absorbed 2 NIT-1-class edits at SPEC.md line 513 (universal-predicate-set 4-family completion) + line 555 (outro example 4-family parallelism), (b) no R1/R2/R3 regression, (c) commit scope = 2 files (SPEC.md + BUILDER_WORKLOG.md), (d) PLAN.md untouched + droplet state remains `done`, (e) exhaustive §4.2.1 5th-surface scan returns zero remaining 3-family enumerations, (f) cross-section sweep confirms no leak outside §4.2.1.
+- **Evidence:** `git show dfcbb26 --stat` (2 files, +56/-2); `git diff dfcbb26~1..dfcbb26 -- SPEC.md` (2 hunks @@ line 510 + @@ line 552, §4.2.1 only); Read SPEC.md lines 472-570 (full §4.1.1 + §4.2 + §4.2.1 + §4.2.2 context); Read BUILDER_WORKLOG.md lines 336-389 (R4 section); `rg -c` counts: `code.GoBlock` → 3, `enrichment_status` → 2, `[FUTURE §4.1.1-status]` → 0; `rg "doc\.\*|concept\.\*|paper\.\*|code\.\*"` → all enumeration occurrences at line 509 + 513, both 4-family; `rg "\bthree\b"` in §4.2.1 → 0 matches; PLAN.md lines 87-101 (droplet 5b.2 state `done`, ACs unchanged).
+- **Trace / cases:** 8 attacks attempted. Attack 1 (EXHAUSTIVE 5th-surface scan, LOAD-BEARING) → REFUTED, form-asymmetry genuinely broken. Attack 2 (line 513 wording) → REFUTED. Attack 3 (line 555 parity) → REFUTED. Attack 4 (cross-droplet leak) → REFUTED. Attack 5 (R1+R2+R3 AC re-verify) → REFUTED, all preserved. Attack 6 (diff scope) → REFUTED. Attack 7 (PLAN.md immutability) → REFUTED. Attack 8 (cross-section sweep outside §4.2.1) → REFUTED.
+- **Conclusion:** **PASS** — zero counterexamples, zero unmitigated findings. R4 absorbed the last 2 surfaces caught by R3 falsification's CE attack #1; §4.2.1 form-asymmetry pattern is now genuinely broken. The R1→R3→R4 stale-pointer cycle terminates at R4 — no R5 needed.
+- **Unknowns:** None.
+
+### Hylla Feedback
+
+N/A — R4 review touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries warranted for this markdown-only absorption pass review.

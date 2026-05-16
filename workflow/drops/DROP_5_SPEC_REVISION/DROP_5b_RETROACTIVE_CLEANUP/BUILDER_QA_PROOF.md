@@ -337,3 +337,76 @@ None.
 ### Hylla Feedback
 
 N/A — R3 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries warranted.
+
+## Droplet 5b.2 — Round 4
+
+- **QA reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-16
+- **Commit under review:** `dfcbb26 feat(spec): drop 5b.2 r4 §4.2.1 line 513 + 555 4-family parallelism`
+- **Scope:** Build-QA PROOF for R4 absorption pass — 2 NIT-1 form-class edits to SPEC.md §4.2.1 closing the 4-family parallelism gap surfaced as NIT-3 in R3 QA. Droplet state remains `done` from R1.
+
+### Certificate
+
+- **Premises:**
+  1. R4 absorption 1 reframes SPEC.md line 513 (universal-predicate-set sentence) to name all 4 type families OR use "four type families" framing — NO ambiguity about `code.*` inclusion.
+  2. R4 absorption 2 extends SPEC.md line 555 outro example list with a `code.*` predicate example while retaining doc + paper examples.
+  3. §4.2.1 internal consistency: heading + intro + stub enumeration + line 513 + line 555 all reference 4 families. NO residual 3-family enumeration in §4.2.1.
+  4. R1+R2+R3 ACs hold under R4's line shift (R4 adds no lines; in-place text reflow only).
+  5. §4.2.2, §7.1, §4.1.1 unchanged by R4.
+  6. Diff scope: 2 files (SPEC.md + BUILDER_WORKLOG.md). No PLAN.md change. No Go source touched.
+
+- **Evidence:**
+  - `git log --oneline -5` confirms HEAD = `dfcbb26 feat(spec): drop 5b.2 r4 §4.2.1 line 513 + 555 4-family parallelism`.
+  - `git diff HEAD~1 HEAD --stat` returns `SPEC.md | 4 ++--` + `BUILDER_WORKLOG.md | 54 ++++++++++++++++++++++` — 2 files, 4 SPEC.md lines changed (2 insertions / 2 deletions in-place; no line growth in SPEC.md).
+  - `git diff HEAD~1 HEAD -- SPEC.md` shows exactly 2 chunks: `@@ -510,7 +510,7 @@` and `@@ -552,7 +552,7 @@`. Both inside §4.2.1.
+  - SPEC.md line 513 post-R4 (Read offset 450, limit 130, line 513): `All four type families (`doc.*` / `concept.*` / `paper.*` / `code.*`) share the universal predicate set from §4.1 + §4.1.1 + §4.2 (including `enrichment_*` family and `node_language`).` — all 4 families explicit in parenthetical. Premise 1 confirmed (option (b) "four type families" framing).
+  - SPEC.md line 555 post-R4 (Read same range, line 555): `Concrete predicate sets per type (e.g. `paper.Paper.doi: string @index(hash)`, `doc.Section.heading_level: int`, `code.GoBlock.visibility: string @index(hash)`) land in per-format adapter drops.` — `code.GoBlock.visibility: string @index(hash)` added; doc + paper examples retained. Premise 2 confirmed.
+  - §4.2.1 4-family internal-consistency walk (Read of SPEC.md L509-555):
+    - L509 heading: `#### §4.2.1 Type families — doc.* / concept.* / paper.* / code.* (stubs)` — 4 families.
+    - L511 intro: `Hylla's polyglot graph defines four type-family namespaces.` — 4 families.
+    - L513 universal-predicate-set: 4 families (per R4 absorption 1).
+    - L517-552 stub enumeration: `doc.*` (L517) + `concept.*` (L537) + `paper.*` (L541) + `code.*` (L546) — 4 stub blocks.
+    - L555 outro example: 3 of 4 families illustrated (doc + paper + code; concept has no SPEC-scope per-type predicates by design — concept fields live in §4.2 base).
+    - `rg 'doc\.\*.*concept\.\*.*paper\.\*' SPEC.md` returns 2 matches: line 509 (heading, lists 4) + line 513 (R4 sentence, lists 4). No 3-family-only enumeration remains. Premise 3 confirmed.
+  - R1+R2+R3 AC re-verification under R4 state:
+    - R1 AC1 (`rg "code\.GoBlock" SPEC.md` ≥1 match): `rg` returns 4 hits — L549 (stub), L555 (R4 outro example), L565 (§4.2.2 prose). PASS (≥1 satisfied; R4 added 1 net new hit at L555).
+    - R1 AC2 (`rg "enrichment_status" SPEC.md` ≥2 matches): `rg` returns 2 hits — L482 (predicate block) + L494 (field-semantics bullet). PASS.
+    - R1 AC3 (`rg "\[FUTURE §4\.1\.1-status\]" SPEC.md` = 0 matches): `rg` returns 0 matches. PASS.
+    - R1 AC4 (§4.1.1 predicate block has 6 predicates including `enrichment_status`): L482 hit in predicate code block confirms 6th predicate present. PASS.
+    - R1 AC5 (§4.2.2 names `code.GoBlock` / `code.PythonBlock` / `code.TSBlock`): Read L557-572 confirms all 3 named. PASS.
+    - R1 AC6 (re-anchor before edit): R4 worklog "Post-edit verification" row 3 documents re-read of L509-556 before editing. PASS.
+    - R2 absorption 1 (§4.2.1 code.* pointer-bullet / stub form): R3 promoted pointer-bullet → stub form; R4 left R3's stub form intact. Read L546-553 confirms code.* stub block (4 stub entries + deferral line) present. PASS.
+    - R2 absorption 2 (R1 worklog AC2 result-text correction): R4 did not touch BUILDER_WORKLOG.md R1 section. Cosmetic correction intact. PASS.
+    - R3 AC ("Heading lists all 4 families"): Read L509 confirms. PASS.
+    - R3 AC ("Intro says 'four type-family namespaces'"): Read L511 confirms. PASS.
+    - R3 AC ("`code.*` sub-bullets match doc.*/concept.*/paper.* stub pattern"): Read L546-552 confirms 4-stub-entries + deferral-line pattern matches doc.* (L517-535) / concept.* (L539) / paper.* (L543-544) structure. PASS.
+    - R3 AC ("No concrete predicates inlined in stub entries"): code.* stub entries (L548-551) are type-name stubs only; concrete predicates remain in §4.2.2. PASS.
+    - R3 AC ("§4.2.2 forward-pointer preserved"): Read L546 ("per §4.2.2") + L553 ("per §4.2.2") confirm. PASS.
+    - R3 AC ("DROP_16+ adapter-drop deferral preserved"): L553 ("Concrete predicates per extension type land in adapter drops (DROP_16+)") confirms. PASS.
+  - §4.2.2 / §7.1 / §4.1.1 unchanged:
+    - `git diff HEAD~1 HEAD -- SPEC.md` shows 2 chunks at L510 and L552, both inside §4.2.1 (heading at L509, ending before §4.2.2 at L557). No §4.2.2 / §7.1 / §4.1.1 lines in the diff.
+    - Read L557-572 (§4.2.2 body) matches R1 worklog "After" content verbatim. PASS.
+  - Diff scope:
+    - `git diff HEAD~1 HEAD --name-only` returns `SPEC.md` + `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/BUILDER_WORKLOG.md` — exactly 2 files. No PLAN.md, no Go source. Premise 6 confirmed.
+  - Markdown-only — no mage gate (per `feedback_no_mage_gate_for_markdown_droplets`).
+
+- **Trace or cases:**
+  - **Case A — line 513 ambiguity check:** the R4 wording "All four type families (`doc.*` / `concept.*` / `paper.*` / `code.*`) share..." explicitly enumerates all 4 family names in the parenthetical AND states the count "four". Both forms in one sentence; a reader cannot infer any subset. NO ambiguity.
+  - **Case B — line 555 parallelism check:** outro example list pre-R4 was 2-of-4 (doc + paper). Post-R4 is 3-of-4 (doc + paper + code). Concept.* has no per-type SPEC-scope predicates by design (concept fields live in §4.2 base, not per-type), so the 3-of-4 ratio matches the SPEC's actual content shape — no fabricated concept example needed.
+  - **Case C — line 555 vs §4.2.2 redundancy:** §4.2.2:565 carries `visibility` as a Go-specific predicate in prose. Line 555 references the same predicate as an illustrative example for §4.2.1's "concrete predicates land in adapter drops" claim. The two references serve different purposes (illustrative-only vs canonical per-language predicate set); not a YAGNI breach. §4.2.2 remains canonical.
+  - **Case D — R3 NIT-3 closure:** R3 QA proof Unknown was: "SPEC.md:513 enumeration of `doc.*` / `concept.*` / `paper.*` (excluding `code.*`) is internally inconsistent with R3's four-family framing. Disposition is dev's call: (a) R4 absorption..." R4 absorption 1 is exactly option (a). NIT-3 closed.
+  - **Case E — no R1+R2+R3 regression:** 14 ACs re-verified above; all PASS under R4 state.
+
+- **Conclusion:** PASS. Both R4 absorptions landed cleanly and exactly as planned. §4.2.1 is now internally consistent across heading + intro + universal-predicate-set sentence + stub enumeration + outro example list — all 4 type families. R3's open NIT-3 closed by R4 absorption 1. R2 / R3 stub-form work preserved. R1 ACs all re-pass under R4 state. §4.2.2, §7.1, §4.1.1 unchanged. Diff scope minimal (2 files, +56/-2 lines, markdown only). Commit subject `feat(spec): drop 5b.2 r4 §4.2.1 line 513 + 555 4-family parallelism` conforms to CLAUDE.md commit-format (lowercase, type+scope+colon, subject-only, no body, ≤72 chars). Droplet 5b.2 stays `done` from R1 with all 3 NIT classes now absorbed across R2/R3/R4.
+
+- **Unknowns:** None. R3's previously-routed NIT-3 was R4's exact target and is now closed. No new findings.
+
+### Verdict
+
+- **Verdict:** pass
+- **Round:** 4
+- **Findings:** 0
+
+### Hylla Feedback
+
+N/A — R4 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries warranted.
