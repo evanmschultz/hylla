@@ -76,9 +76,25 @@ Seven sub-drops (5.1-5.7), sequential ordering enforced by `blocked_by` chain. E
 - **Source:** `POLYGLOT_GDD_DESIGN_NOTES.md` Parts V, IX, X.
 - **Blocked by:** 5.5 (sequential per dev direction; picks up cross-cutting naming from 5.1-5.5).
 
+### Sub-drop 5b — DROP_5 retroactive cleanup sweep (markdown-only)
+
+- **State:** planning
+- **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/`
+- **Scope:** Audit + absorb the `DROP_5b retroactive` rows in `OWNERSHIP_CONTRACT.md` §1 that accumulated during 5.1-5.7 sub-drops (12 markdown rows: 51, 52, 57, 58, 67, 71, 72, 73, 75, 78, 79, 80; row 70 routed to 5c). Planner Phase 1 audits each row for stale-vs-still-needed status (e.g., row 51 `node_language` landed at SPEC.md:513 via 5.3 — verify §4.2.1 inheritance satisfies the §4.2 obligation + check §6.5 catalog amendment; strike row if fully landed) + scopes still-needed items into droplets respecting SPEC.md single-file serialization (sequential builders + re-anchor pass per builder per `PARALLELIZATION_QA_FALSIFICATION.md` CE-5). Markdown-only. Per Option K (dev decision 2026-05-15), `node_language` predicate name is RETAINED; future planner-authoring may sharpen SPEC.md:513 prose to disambiguate code-vs-human language values inline.
+- **Source:** `workflow/drops/DROP_5_SPEC_REVISION/OWNERSHIP_CONTRACT.md` §1 + `REFINEMENTS.md` DROP_5.1/5.3/5.7 entries flagging retroactive obligations.
+- **Blocked by:** 5.6 (sequential per dev direction).
+
+### Sub-drop 5c — Hexagonal violation fix in `next/internal/` (Go-code retroactive)
+
+- **State:** planning
+- **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5c_HEXAGONAL_VIOLATION_FIX/`
+- **Scope:** Fix the hexagonal port-boundary violations flagged in `OWNERSHIP_CONTRACT.md` §1 row 70: `next/internal/ports/parser.go:5-13` imports `golang "internal/lang/go"` (port depends on adapter); `next/internal/ports/lsp.go:5-19` same pattern; `next/internal/ingest/structural/service.go:7-9` imports `go/ast`, `go/token`, `go/types` directly. The "polyglot foundation" claim is structurally false at the port boundary until fixed. Refactor: introduce language-agnostic port types in `next/internal/ports/`; move Go-specific types into `next/internal/lang/go/` (or appropriate adapter package). Go-code retroactive — DISTINCT from 5b (markdown-only). Routed here per dev decision 2026-05-15 (option a — separate sub-drop preserves scope discipline).
+- **Source:** `REFINEMENTS.md` (Stream C §3 finding) + `OWNERSHIP_CONTRACT.md` §1 row 70.
+- **Blocked by:** 5b (sequential per dev direction; could potentially run parallel to 5b since they touch different files — markdown vs Go — but cascade default is sequential. Revisit at 5c planner Phase 1 if parallelism becomes attractive).
+
 ## Container-level QA pass (final)
 
-After all 7 sub-drops close:
+After all sub-drops (5.1-5.7 + 5b + 5c) close:
 
 - Orch spawns container-level QA twins (`CONTAINER_QA_PROOF.md` + `CONTAINER_QA_FALSIFICATION.md`) per AGENT_CASCADE_DESIGN.md §7 ancestor-re-QA pattern. Opus, parallel, background.
 - Twins read the FULL post-amended SPEC.md and verify cross-sub-drop coherence:
