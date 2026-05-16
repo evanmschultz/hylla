@@ -166,10 +166,53 @@ All droplets share `SPEC.md` (single file, markdown-only). Sequential `blocked_b
 
 ---
 
+### Droplet 5b.6 — SPEC §11.10 + §11.11 reframe (parallel-track model) + Logger port (Part XV) + Wails FE track (Part XVI)
+
+| Field | Value |
+|---|---|
+| **State** | todo |
+| **Paths** | `SPEC.md` (worktree root) |
+| **Packages** | — (markdown only) |
+| **Blocked by** | 5b.5 (sequential SPEC.md single-file chain) |
+
+**Scope**: Three-part SPEC amendment sourced from REFINEMENTS.md DROP_5.1 deferral (line 84). All three items are additive new-SPEC-section or in-place reframe work; no existing R1 droplet rows (5b.1-5b.5) are affected.
+
+**Part A — §11.10 + §11.11 reframe (parallel-track model per Part XII.2):**
+SPEC.md §11.10 "Drop sequence" (SPEC:1649-1668) lists DROP_1 through DROP_16 in a single-track sequential list. SPEC.md §11.11 (SPEC:1670-1677) names only intra-Track-1 parallel-eligible work. Neither section references POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2 (parallel Track 1 / Track 2 model, dev-confirmed 2026-05-12). Track 2 FE drops (DROP_6F → DROP_10F+) are completely absent from SPEC. Builder adds:
+- A sentence to §11.10 noting the parallel-track model and cross-referencing `POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2` for the full ordering.
+- A `Track 2 (Hylla FE, parallel with Track 1)` block in §11.11 listing DROP_6F (stil-solid scaffold), DROP_7F (ro-vim → hylla-vim rename + bridge port), DROP_8F (Hylla Wails desktop app skeleton), DROP_9F (graph view component), DROP_10F+ (feature drops). Content verbatim from Part XII.2 lines 778-786. The "first wiring milestone" (DROP_21 MCP service-layer) is included. New `Track 1` header added alongside the new `Track 2` header for symmetry.
+- NOTE: §11.10 is labeled "proposed; subject to dev direction" — the parallel-track content is dev-confirmed per Part XII.2 intro text ("per dev direction 2026-05-12"). Builder preserves the "proposed; subject to dev direction" qualifier on the section header while adding Track 2 as confirmed content.
+
+**Part B — Logger port SPEC sections (per Part XV; dev decision 2026-05-15 to pre-commit in 5b.6):**
+SPEC.md §2.4 (SPEC:150-163) currently says "Logger (`internal/ports/logger.go`) — 10 methods (Charm-log-backed)." This is a current-tree inventory entry. The rebuild Logger is a 5-method port (Debug/Info/Warn/Error/With) backed by slog (Part XV.2). Builder amends §2.4 to add a parenthetical clarifying the rebuild shape: "...10 methods (Charm-log-backed); **rebuild**: 5-method slog-backed port (§2.6 + §1.1.19) — `SetLevel`/`SetPrefix`/etc. setter methods moved to `LoggerConfig` struct consumed at adapter construction."
+
+Builder adds NEW §2.6 "Rebuild Logger port specification" (after existing §2.5 "Public service entrypoints") covering: port interface shape (Debug/Info/Warn/Error/With keyvals), LoggerConfig struct, slog default adapter location (`next/internal/adapters/log/slog/`), NoOp adapter location (`next/internal/adapters/log/noop/`), deferred handlers (TUIHandler/file-rotating/MCP-capture). Prose form matching §2.4 inventory style. Cross-reference §1.1.19. Note: "Logger SPEC text pre-committed in DROP_5b; implementation lands in DROP_6 per Part XII.2 ordering."
+
+Builder adds NEW §1.1.19 hard invariant: "Logger backed by stdlib `log/slog`; no Charm-log or other third-party logger dependency in Hylla source. Falsifiable: any `github.com/charmbracelet/log` import OR any non-stdlib logger import in Hylla source."
+
+**Part C — Wails remaining SPEC gaps (per Part XVI; most absorbed in DROP_5 sub-drops):**
+rg audit (see Notes §7 below) confirms §1.3, §1.4, §4.4, §4.5, §9.3, §10, §11.8 already carry Wails correctly. Remaining 4 Electron mentions are all in parenthetical "superseded by Wails" explanatory form. The primary remaining gap is the §11.11 Track 2 addition (Part A above covers this). Builder verifies `rg "Electron" SPEC.md` counts before editing to confirm no standalone Electron reference remains; if any is found outside a parenthetical, it is updated to Wails.
+
+**Acceptance criteria** (each yes/no-verifiable):
+1. `rg "Track 1\|Track 2" SPEC.md` returns ≥2 matches in the §11.10/§11.11 area — the two-track framing is present.
+2. `rg "XII\.2\|POLYGLOT_GDD_DESIGN_NOTES" SPEC.md` returns ≥1 match in the §11 area — cross-reference to Part XII.2 is present.
+3. `rg "DROP_6F\|DROP_7F\|DROP_8F" SPEC.md` returns ≥3 matches — FE track drops named in §11.11.
+4. `rg "§2\.6" SPEC.md` returns ≥1 match — new Logger port specification section exists.
+5. `rg "log/slog" SPEC.md` returns ≥1 match — rebuild Logger slog backing named in §2.6 or §1.1.19.
+6. `rg "§1\.1\.19" SPEC.md` returns ≥1 match — new Logger invariant present.
+7. §2.4 Logger entry clarifies "10 methods (Charm-log-backed)" is current-tree and names the rebuild replacement (cross-ref §2.6 + §1.1.19).
+8. Builder re-runs `rg "Electron" SPEC.md` and confirms all matches are in parenthetical "superseded" form — no standalone active Electron references remain.
+9. Builder re-anchors against current §11.10, §11.11, §2.4, §2.5 positions after 5b.5's edits (do NOT rely on pre-5b-5 line numbers 1649, 1670, 150, 164 literally — re-read to find current positions).
+10. No §1.1.17/§7 anchors needed for new content: §1.1.19 describes a dependency choice (not an operation path); §11.10/§11.11 additions are drop-sequence planning notes (not behavioral spec).
+
+**Verification mage target**: `mage check` (markdown-only; trivially green).
+
+---
+
 ### §3 Droplet Dependency Chain
 
 ```
-5b.1 → 5b.2 → 5b.3 → 5b.4 → 5b.5
+5b.1 → 5b.2 → 5b.3 → 5b.4 → 5b.5 → 5b.6
 ```
 
 All sequential (single SPEC.md file). No parallel eligible.
@@ -225,3 +268,32 @@ Rows 57, 58, 67, 72 are grouped into droplet 5b.1 because all four are additions
 - Row 80: all §1.1.X and §3.1.3 Rules → single 5b.5 anchor pass.
 
 No cross-row dependency conflicts found.
+
+### §7 5b.6 scope sources + rg-search audit (2026-05-15, post-5.6 close)
+
+**Authority source (REFINEMENTS.md DROP_5.1 entry, lines 82-85, verbatim):**
+
+> "SPEC §10 drop-sequence text vs `POLYGLOT_GDD_DESIGN_NOTES.md` Part XII.2 track-ordering drift. DROP_5.1 build-QA proof surfaced that SPEC §10's 'rebuild drop sequence' prose (inherited from DROP_2) lists a single-track ordering, but `POLYGLOT_GDD_DESIGN_NOTES.md` Part XII.2 — landed mid-DROP_5 with parallel Track 1 (Hylla core) + Track 2 (FE) — supersedes that prose. C1 absorption replaced the orphaned cross-ref (`per §10.10`) with `(rebuild drop sequence is tracked outside SPEC)` to stop the contradiction, but SPEC §10 itself still carries the older single-track framing. **Fix in DROP_5b**: SPEC §10 reframe to reference design-notes XII.2 (or absorb XII.2 into a new SPEC §X) so the contract doc matches the parallel-track decision. Also covers Wails (Part XVI) + Logger port (Part XV) absorption in the same DROP_5b SPEC-revision pass."
+
+Note: "SPEC §10" in the REFINEMENTS entry refers to SPEC §11.10 "Drop sequence (proposed; subject to dev direction)" — confirmed by reading SPEC.md structure: §10 is "Cloud + auth boundary" (SPEC:1562) and §11.10 is the drop-sequence sub-section (SPEC:1649). The "§10.10" in the REFINEMENTS.md body was an earlier cross-ref that was already absorbed (REFINEMENTS confirmed this). 5b.6's target is §11.10 + §11.11.
+
+**POLYGLOT_GDD_DESIGN_NOTES.md source-part line ranges:**
+- Part XII.2 (parallel-track drop sequence): lines 707-786
+- Part XV (Logger port shape): lines 981-1099
+- Part XVI (Wails desktop app): lines 1101-1207
+
+**rg-search audit on SPEC.md at plan time (2026-05-15):**
+
+| Pattern | Count | Notes |
+|---------|-------|-------|
+| `wails` (case-insensitive) | 14 | §1.3, §1.4, §4.4, §4.5, §9.3, §10 (hosted mode), §11.8 — Wails substantially absorbed via DROP_5 sub-drops |
+| `Electron` | 4 | All in parenthetical "(formerly designated Electron — superseded by Wails)" form; no standalone active Electron references |
+| `logger\|Logger\|slog` | 2 | SPEC:156 (current-tree §2.4 inventory: "10 methods Charm-log-backed") + SPEC:175 (adapters list); zero rebuild Logger spec |
+| `parallel-track\|Track 1\|Track 2\|XII\.2` | 0 | Parallel-track model completely absent from SPEC |
+| `§11\.10` cross-ref | 0 | §11.10 heading present (SPEC:1649) but not cross-referenced elsewhere |
+| `DROP_6F\|DROP_7F\|DROP_8F` | 0 | FE track drops absent from SPEC |
+| `§1\.1\.19` | 0 | Next available §1.1.X slot (§1.1.18 at SPEC:43 is last invariant) |
+| `§2\.6` | 0 | Next available §2.X slot (§2.5 at SPEC:164 is last §2 subsection) |
+| `log/slog` | 0 | slog not yet referenced in SPEC |
+
+**Dev decision (2026-05-15, locked):** Option 4.1 — add as single droplet 5b.6 with all three items in one builder round. Justification: all three are markdown-only NEW SPEC sections (no in-place text mutation beyond §2.4 Logger line + §11.10 paragraph); builder can sequence within one round; scope creep risk acceptable given comprehensive-5b-close benefit. Logger SPEC text pre-committed ahead of DROP_6 implementation per dev override of Part XV.9 Option (a) recommendation.
