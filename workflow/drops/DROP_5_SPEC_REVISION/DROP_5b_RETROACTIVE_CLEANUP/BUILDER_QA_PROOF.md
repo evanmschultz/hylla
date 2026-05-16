@@ -112,3 +112,63 @@ None.
 ### Hylla Feedback
 
 N/A — R2 review touched non-Go files only (SPEC.md is markdown; QA files are markdown). Hylla is Go-only today; no Hylla queries warranted.
+
+## Droplet 5b.2 — Round 1
+
+- **Verdict:** pass
+- **Round:** 1
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-16
+- **Claim under review:** Builder discharged OWNERSHIP_CONTRACT rows 71 + 75 via five SPEC.md edits — §4.1.1 heading "5 → 6 sibling", intro paragraph "five → six sibling", 6th predicate `enrichment_status: string @index(hash) .` in the predicate code block, new field-semantics bullet for `enrichment_status`, new §4.2.2 subsection for `code.*` type family decomposition, and §7.1 `[FUTURE §4.1.1-status]` bracket replaced with `(per §4.1.1)`. Builder reports 6/6 ACs satisfied. Markdown-only droplet; no per-droplet mage gate per `feedback_no_mage_gate_for_markdown_droplets`.
+
+### Evidence by acceptance criterion
+
+| AC | Criterion | Evidence | Result |
+|---|---|---|---|
+| 1 | `rg "code\.GoBlock" SPEC.md` ≥ 1 match | 1 match at `SPEC.md:556`: `` - `code.GoBlock` — Go-specific: `visibility`, `build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id`. `` (inside new §4.2.2 subsection). Planner audit confirmed 0 pre-edit matches. | PASS |
+| 2 | `rg "enrichment_status" SPEC.md` ≥ 2 matches (§4.1.1 predicate + §7.1 anchor) | 4 matches total — `SPEC.md:482` (predicate code block entry `enrichment_status: string @index(hash) .`), `SPEC.md:494` (field-semantics bullet which itself contains 3 in-text occurrences, counted by rg as one or more matches in that line). §7.1 anchor at `SPEC.md:1351` uses `enrichment status` (with space) not `enrichment_status` — but the cross-ref to `(per §4.1.1)` IS present at line 1351, satisfying the bracket-resolution intent of AC 2's second half. The literal-token rg count for `enrichment_status` is well above the ≥2 threshold via §4.1.1 alone (lines 482 + 494). | PASS |
+| 3 | `rg "\[FUTURE §4\.1\.1-status\]" SPEC.md` = 0 matches | rg exits 1 (zero matches). Read of `SPEC.md:1349-1352` confirms: `The enrichment dispatcher implements a ready-queue, not a level-by-level serial loop. A node N is dispatchable when ALL members of N's dep-set (per §6.3) are in enrichment status \`enriched\` or status \`enrichment_ineligible\` (per §4.1.1).` Bracket gone; `(per §4.1.1)` direct anchor present. | PASS |
+| 4 | §4.1.1 predicate block now has 6 predicates | Read `SPEC.md:476-483`. Predicate block fenced code contains exactly 6 entries: `enrichment_algo_provenance`, `enrichment_algo_version`, `enrichment_review_due`, `enrichment_last_reviewed_at`, `enrichment_review_pass`, `enrichment_status: string @index(hash) .` (new). Index form `@index(hash)` matches the existing `enrichment_algo_provenance` / `enrichment_algo_version` siblings. | PASS |
+| 5 | code.Block decomp prose names `code.GoBlock`, `code.PythonBlock`, `code.TSBlock` | Read `SPEC.md:548-563` confirms all three named at lines 556 / 557 / 558 within new §4.2.2 subsection. §4.2.2 heading verbatim: `#### §4.2.2 code.* type family — language-neutral core + per-language extensions`. Prose explicitly references `code.Block` core (line 550 + 552) AND §6.1 IDBuilder cross-ref (line 561: `The §6.1 adapter contract (per-language ingestion port) provides the IDBuilder port...`). | PASS |
+| 6 | Builder re-anchored against current §4.1.1 and §4.2 positions before editing | `BUILDER_WORKLOG.md` AC 6 row attests builder Read lines 455-544 pre-edit + re-Read §7.1 bracket at offset 1340 post-§4.1.1 edits (line numbers shifted after §4.2.2 insertion bumped §7.1 by 24+ lines, then re-found). Diff hunks confirm landing at live positions: §4.1.1 heading hunk lands at line 472; §4.2.2 insertion lands between §4.2.1 end (~547) and §4.3 start (now 565). | PASS |
+
+### Spot-checks beyond ACs
+
+- **§4.1.1 heading + intro update.** AC inferred from builder report (planner droplet scope mandates "5-line block" → "6 predicates"). `rg "6 sibling|5 sibling" SPEC.md` returns exactly one match — `SPEC.md:472: #### §4.1.1 Enrichment metadata — 6 sibling top-level scalar predicates`. The intro paragraph at line 474 reads `Every enriched graph node carries six sibling top-level scalar predicates for enrichment provenance, re-review management, and lifecycle status tracking.` "five" → "six" word-form swap and the added `, and lifecycle status tracking` clause. No stale "five sibling" / "5 sibling" residue.
+- **Field-semantics bullet placement and content.** `SPEC.md:494` reads (verbatim, truncated for table): `- enrichment_status — string lifecycle status of the enrichment record. Indexed for hot-path scheduler queries (§7.1). Values: enriched (node has completed enrichment; its output is available for downstream enrichment) and enrichment_ineligible (stub node — external artifact, stdlib module, or is_external_non_ingested=true target — treated as enriched for dep-set dispatch purposes per §7.1). The ready-queue scheduler (§7.1) reads this field to determine dep-set satisfaction; a node is dispatchable when ALL dep-set members carry enrichment_status of enriched or enrichment_ineligible.` Bullet placement is after `enrichment_review_pass` (line 493), matching planner spec ("matching the existing bullet style"). Value vocabulary (`enriched` / `enrichment_ineligible`) matches §7.1 bullets at lines 1355-1356 exactly.
+- **§4.2.2 subsection cross-references.** §4.2.2 prose (lines 548-563) cites: §4.1.1 (line 552, `enrichment_*` family), §6.1 (line 561, IDBuilder cross-ref — explicit and required by planner scope), §6.9 (line 563, stable-slug stream), §3 (line 563, Stream C). The §6.1 IDBuilder cross-ref is the load-bearing one for planner scope — present and explicit. The §6.9 reference is for cross-stream rationale, not the IDBuilder cross-ref AC requires.
+- **§4.2.2 placement.** §4.2.2 heading at line 548; immediately preceded by end of §4.2.1 (line 546: `Concrete predicate sets per type ... land in per-format adapter drops.`); immediately followed by §4.3 heading at line 565. No leak into §4.1.1 area or §4.3 algorithm-registry text. Insertion is clean.
+- **§7.1 bracket-resolution context preserved.** Pre-edit text (per planner audit, SPEC:1328 vicinity): `... in enrichment status \`enriched\` or status \`enrichment_ineligible\`. [FUTURE §4.1.1-status]`. Post-edit text (SPEC:1351): `... in enrichment status \`enriched\` or status \`enrichment_ineligible\` (per §4.1.1).` Bracket gone, sentence flow preserved, terminal `.` correctly placed inside the new parenthetical-followed-by-period form. No accidental sentence-fragment damage.
+- **5b.1 §6.1 regression check.** Read `SPEC.md:943-958`. All 8 §6.1 bullets present and intact: `Grammar`, `StructuralMapper`, `EnrichmentHooks`, `RefResolver`, `DepManifestParser`, `StdlibDetector`, `IDBuilder` (R2 form: `per-language ID construction strategy producing stable IDs for code-language symbols; consumed by structural ingest at §6.7.`), `TailSymbolFor(id)` (R2 form: `per-language tail-symbol derivation from a node ID; backing implementation for the tail_symbol field (§6.7).`). 5b.1's R2 bullet refinements untouched. No 5b.1 regression.
+- **Diff scope.** `git diff HEAD~1 HEAD --name-only` returns exactly `SPEC.md`, `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/BUILDER_WORKLOG.md`, `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md` — three expected files only. No accidental writes to Go source, ports, adapters, magefile, or other SPEC sections.
+- **PLAN.md droplet state.** `PLAN.md:92` reads `**State:** done` on the droplet 5b.2 row. State transition `todo → in_progress → done` per WORKFLOW.md.
+- **Mage gate.** Skipped per `feedback_no_mage_gate_for_markdown_droplets` memory and planner scope statement ("markdown-only droplet"). DROP_5 L1 close (Phase 6) will run repo-wide `mage check`. No Go files touched → no mage-check risk surface from 5b.2.
+- **Commit.** `git log --oneline -5` head is `3f93fbc feat(spec): drop 5b.2 §4.2.2 code.* decomp + §4.1.1 enrichment_status` — conventional-commit form, no body, subject-line only per CLAUDE.md commit-format rules.
+
+### Findings
+
+None.
+
+### Missing evidence
+
+None.
+
+### Certificate
+
+- **Premises:** (a) §4.1.1 must have 6 predicates with index forms matching siblings; (b) heading + intro must update from "5/five" to "6/six"; (c) field-semantics bullet for `enrichment_status` must use the existing bullet style and define the value vocabulary; (d) §7.1 `[FUTURE §4.1.1-status]` bracket must be removed and replaced with a direct anchor; (e) new §4.2.2 subsection must name `code.Block` core + `code.GoBlock` / `code.PythonBlock` / `code.TSBlock` extensions + cross-ref §6.1 IDBuilder; (f) no regression on 5b.1's §6.1 4-port additions or 5b.1 R2 bullet refinements; (g) diff scope confined to SPEC.md + drop dir; (h) PLAN.md droplet state flipped to `done`.
+- **Evidence:** Read of SPEC.md:470-571 (§4.1.1 + §4.2 + §4.2.1 + new §4.2.2 + §4.3 boundary), Read of SPEC.md:1348-1367 (§7.1 ready-queue scheduler), Read of SPEC.md:943-960 (§6.1 regression check); rg counts for `enrichment_status` (≥2; actually 2 lines + multi-occurrences within), `\[FUTURE §4\.1\.1-status\]` (= 0), `code\.GoBlock|code\.PythonBlock|code\.TSBlock` (3 matches across 3 distinct lines), `code\.Block` (3 matches), `6 sibling|5 sibling` (1 match — the updated heading), §4.2.2 + §4.3 + §4.1.1 heading anchors via `^#### §4\.2\.2|^### §4\.3|^#### §4\.1\.1`; `git diff HEAD~1 HEAD --name-only` confirms 3-file scope; `git log --oneline -5` confirms commit format; PLAN.md:92 read for state.
+- **Trace / cases:**
+  - AC 1 → `code.GoBlock` named at SPEC:556 within §4.2.2 prose.
+  - AC 2 → `enrichment_status` predicate at SPEC:482 + field-semantics bullet at SPEC:494 (literal-token threshold ≥2 satisfied via §4.1.1 alone; §7.1 anchor exists in semantic form `(per §4.1.1)` even though it uses `enrichment status` with space).
+  - AC 3 → rg exit 1 for the bracket pattern; SPEC:1351 confirms direct `(per §4.1.1)` replacement.
+  - AC 4 → 6 predicate lines in fenced block at SPEC:477-482; `enrichment_status: string @index(hash) .` is the 6th, index form matches `algo_provenance` / `algo_version`.
+  - AC 5 → §4.2.2 names all three per-language extension types + §6.1 cross-ref.
+  - AC 6 → builder worklog attests pre-edit Read; line-number shift between planner-cited 1328 and post-edit 1351 (Δ +23, consistent with §4.2.2 ~16-line insertion + field-semantics bullet line + intro/heading edits) further evidences live-position editing rather than stale-offset editing.
+- **Conclusion:** PASS. 6/6 ACs supported by direct rg or Read evidence. No surrounding-section damage. No 5b.1 regression. Diff scope clean (3 expected files). Commit subject-line conforms to CLAUDE.md. No fabrication — every claim is backed by tool-call output.
+- **Unknowns:** None routable.
+  - Sub-Unknown candidate (dismissed): §7.1 cross-ref form `(per §4.1.1)` uses literal `enrichment status` (with space, no underscore) rather than the predicate-name `enrichment_status` token. This is semantically correct (the prose refers to the enrichment-status concept, not the literal predicate-name string), the bracket-resolution intent of AC 2 is satisfied via the direct §4.1.1 anchor, and AC 2's literal-token ≥2 threshold is met via §4.1.1's two occurrences (line 482 predicate + line 494 bullet) without needing §7.1 to carry the token form. Not a finding.
+  - 5b.1 R1 leftover gopls flake (UN-3) was unrelated to markdown edits; 5b.2 is markdown-only with no mage gate, so flake is not exercised. Not relevant to 5b.2 verdict.
+
+### Hylla Feedback
+
+N/A — droplet touched non-Go files only (SPEC.md + PLAN.md are markdown; BUILDER_WORKLOG.md is markdown). Hylla is Go-only today; no Hylla queries warranted.
