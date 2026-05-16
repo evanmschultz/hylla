@@ -182,6 +182,7 @@ SPEC.md §11.10 "Drop sequence" (SPEC:1649-1668) lists DROP_1 through DROP_16 in
 - A sentence to §11.10 noting the parallel-track model and cross-referencing `POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2` for the full ordering.
 - A `**Track 2 — Hylla FE (parallel with Track 1)**` bold-label block APPENDED AT THE END of existing §11.11, listing DROP_6F (stil-solid scaffold), DROP_7F (ro-vim → hylla-vim rename + bridge port), DROP_8F (Hylla Wails desktop app skeleton), DROP_9F (graph view component), DROP_10F+ (feature drops). Content verbatim from Part XII.2 lines 778-786. The "first wiring milestone" (DROP_21 MCP service-layer) is included. Builder DOES NOT restructure existing §11.11 bullets under a new `Track 1` sub-header — the existing bullets implicitly ARE Track 1 and must remain as-is. Builder DOES NOT create a new `### 11.X` slot for this content; all Track 2 content appends inside the existing §11.11 body.
 - NOTE: §11.10 is labeled "proposed; subject to dev direction" — the parallel-track content is dev-confirmed per Part XII.2 intro text ("per dev direction 2026-05-12"). Builder preserves the "proposed; subject to dev direction" qualifier on the section header while adding Track 2 as confirmed content.
+- DROP_X NUMBERING RECONCILIATION (R4 addition — UN-R2-1 absorbed, dev decision 2026-05-16): §11.10's 14-item numbered list (verified at SPEC.md:1685-1698 post-5.6 close; re-find line numbers after 5b.5 edits) assigns DROP_6=storage adapter, DROP_7=ingest pipeline foundation, DROP_8=per-language tree-sitter adapters, DROP_9=service layer, DROP_16=hosted API+cloud-auth. These conflict with POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2's canonical 33-drop numbering (DROP_6=Logger port, DROP_7=StoragePort interface, DROP_8=Algorithm registry skeleton, DROP_9=Concept registry+canonical-ID, DROP_16=Go language adapter; verified at POLYGLOT:707-732). Builder must pick one of two options and execute it within this same builder round — see AC 2.
 
 **Part B — Logger port SPEC sections (per Part XV; dev decision 2026-05-15 to pre-commit in 5b.6):**
 SPEC.md §2.4 (SPEC:150-163) currently says "Logger (`internal/ports/logger.go`) — 10 methods (Charm-log-backed)." This is a current-tree inventory entry. The rebuild Logger is a 5-method port (Debug/Info/Warn/Error/With) backed by slog (Part XV.2). Builder amends §2.4 to add a parenthetical clarifying the rebuild shape: "...10 methods (Charm-log-backed); **rebuild**: 5-method slog-backed port (§2.9 + §1.1.19) — `SetLevel`/`SetPrefix`/etc. setter methods moved to `LoggerConfig` struct consumed at adapter construction."
@@ -195,15 +196,19 @@ rg audit (see Notes §7 below) confirms §1.3, §1.4, §4.4, §4.5, §9.3, §10,
 
 **Acceptance criteria** (each yes/no-verifiable):
 1. `rg "Track 1\|Track 2" SPEC.md` returns ≥2 matches in the §11.10/§11.11 area — the two-track framing is present.
-2. `rg "XII\.2\|POLYGLOT_GDD_DESIGN_NOTES" SPEC.md` returns ≥1 match in the §11 area — cross-reference to Part XII.2 is present.
-3. `rg "DROP_6F\|DROP_7F\|DROP_8F" SPEC.md` returns ≥3 matches — FE track drops named in §11.11.
-4. `rg -n "Rebuild Logger port specification" SPEC.md` returns ≥1 match AND `rg -n "^### 2\.9 " SPEC.md` returns exactly 1 match — new Logger port specification section exists at the correct §2.9 slot (§2.6 "Error contracts", §2.7 "Magefile target surface", and §2.8 "Non-Go contract artifacts" are OCCUPIED and must remain untouched).
-5. `rg "log/slog" SPEC.md` returns ≥1 match — rebuild Logger slog backing named in §2.9 or §1.1.19.
-6. `rg "§1\.1\.19" SPEC.md` returns ≥1 match — new Logger invariant present.
-7. §2.4 Logger entry clarifies "10 methods (Charm-log-backed)" is current-tree and names the rebuild replacement (cross-ref §2.9 + §1.1.19).
-8. Builder re-runs `rg "Electron" SPEC.md` and confirms all matches are in parenthetical "superseded" form — no standalone active Electron references remain.
-9. Builder re-anchors against current §1.1.18, §11.10, §11.11, §2.4, §2.5, §2.8 positions after 5b.5's edits (do NOT rely on pre-5b-5 line numbers 43, 1649, 1670, 150, 164, 199 literally — re-read to find current positions). §1.1.19 appends after §1.1.18; §2.9 appends after §2.8.
-10. No §1.1.17/§7 anchors needed for new content: §1.1.19 describes a dependency choice (not an operation path); §11.10/§11.11 additions are drop-sequence planning notes (not behavioral spec).
+2. **[R4 — DROP_X numbering reconciliation]** §11.10's stale single-track DROP_N assignments are eliminated. Builder picks ONE of:
+   - **(i) Cross-ref replacement**: Replace §11.10's 14-item numbered list with a one-sentence cross-ref: "`POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2` is the canonical drop sequence and numbering; SPEC §11.10 is non-authoritative for drop ordering." Verify: `rg "DROP_6.*storage adapter\|DROP_7.*ingest pipeline\|DROP_8.*tree-sitter\|DROP_9.*service layer" SPEC.md` returns 0 matches (stale assignments eliminated). These `rg` patterns are discriminating against other SPEC sections' DROP_N references — §4.2.x uses "adapter drops (DROP_16+)" form only, without "storage adapter" or "ingest pipeline" phrasing.
+   - **(ii) Renumber to match Part XII.2**: Update §11.10's numbered list to match POLYGLOT Part XII.2's canonical 33-drop assignments (DROP_6=Logger port, DROP_7=StoragePort interface, DROP_8=Algorithm registry skeleton, DROP_9=Concept registry+canonical-ID, DROP_16=Go language adapter, etc.). Verify: same `rg` pattern returns 0 matches.
+   - Post-build constraint (either path): `rg "DROP_6.*storage adapter\|DROP_7.*ingest pipeline\|DROP_8.*tree-sitter\|DROP_9.*service layer" SPEC.md` returns **0 matches** — the collision with POLYGLOT Part XII.2 is resolved.
+3. `rg "XII\.2\|POLYGLOT_GDD_DESIGN_NOTES" SPEC.md` returns ≥1 match in the §11 area — cross-reference to Part XII.2 is present.
+4. `rg "DROP_6F\|DROP_7F\|DROP_8F" SPEC.md` returns ≥3 matches — FE track drops named in §11.11.
+5. `rg -n "Rebuild Logger port specification" SPEC.md` returns ≥1 match AND `rg -n "^### 2\.9 " SPEC.md` returns exactly 1 match — new Logger port specification section exists at the correct §2.9 slot (§2.6 "Error contracts", §2.7 "Magefile target surface", and §2.8 "Non-Go contract artifacts" are OCCUPIED and must remain untouched).
+6. `rg "log/slog" SPEC.md` returns ≥1 match — rebuild Logger slog backing named in §2.9 or §1.1.19.
+7. `rg "§1\.1\.19" SPEC.md` returns ≥1 match — new Logger invariant present.
+8. §2.4 Logger entry clarifies "10 methods (Charm-log-backed)" is current-tree and names the rebuild replacement (cross-ref §2.9 + §1.1.19).
+9. Builder re-runs `rg "Electron" SPEC.md` and confirms all matches are in parenthetical "superseded" form — no standalone active Electron references remain.
+10. Builder re-anchors against current §1.1.18, §11.10, §11.11, §2.4, §2.5, §2.8 positions after 5b.5's edits (do NOT rely on pre-5b-5 line numbers 43, 1649, 1670, 150, 164, 199 literally — re-read to find current positions). §1.1.19 appends after §1.1.18; §2.9 appends after §2.8.
+11. No §1.1.17/§7 anchors needed for new content: §1.1.19 describes a dependency choice (not an operation path); §11.10/§11.11 additions are drop-sequence planning notes (not behavioral spec).
 
 **Verification mage target**: `mage check` (markdown-only; trivially green).
 
@@ -297,6 +302,8 @@ Note: "SPEC §10" in the REFINEMENTS entry refers to SPEC §11.10 "Drop sequence
 | `log/slog` | 0 | slog not yet referenced in SPEC |
 
 **Dev decision (2026-05-15, locked):** Option 4.1 — add as single droplet 5b.6 with all three items in one builder round. Justification: all three are markdown-only NEW SPEC sections (no in-place text mutation beyond §2.4 Logger line + §11.10 paragraph); builder can sequence within one round; scope creep risk acceptable given comprehensive-5b-close benefit. Logger SPEC text pre-committed ahead of DROP_6 implementation per dev override of Part XV.9 Option (a) recommendation.
+
+**R4 addition (2026-05-16):** UN-R2-1 (DROP_X numbering collision, surfaced by 5b.2 R2 falsification) absorbed as explicit Part A AC sharpening. Dev decision 2026-05-16: option (a) — add AC to cover DROP_X reconciliation in same 5b.6 builder round. Original UN-R2-1 routing ("surface in REFINEMENTS.md for post-MVP SPEC harmonization") superseded by this dev decision. Collision site: SPEC.md §11.10 lines 1685-1698 (14-item numbered list, DROP_3–DROP_16 in stale single-track ordering) vs POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2 lines 707-732 (canonical 33-drop ordering with different DROP_6–9 and DROP_16 assignments). New AC 2 added; old ACs 2-10 renumbered 3-11. Total AC count for 5b.6: 11.
 
 ### §8 R3 revision record — plan-QA R1 falsification CE absorptions (2026-05-15)
 
