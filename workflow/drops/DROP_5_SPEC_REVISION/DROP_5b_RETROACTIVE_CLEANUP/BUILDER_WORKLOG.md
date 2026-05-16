@@ -469,3 +469,58 @@ MVP language set rationale: covers ~95% of production code volume across the ope
 ### Hylla Feedback
 
 N/A — task touched non-Go files only (SPEC.md + PLAN.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet.
+
+## Droplet 5b.3 — Round 2
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Role:** Absorption pass — §6.2 Structural row canonical alignment with §4.2.1 doc.* type family. Droplet state remains `done` from R1.
+- **Files touched:**
+  - `SPEC.md` (worktree root) — §6.2 Structural row: 4-entry R1 form → 3-entry §4.2.1-canonical form.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/BUILDER_WORKLOG.md` — appended R2 section (this entry).
+
+### Pre-edit re-anchor
+
+Read SPEC.md lines 988-1000 (§6.2 table area) and lines 510-536 (§4.2.1 doc.* canonical) before editing.
+
+### SPEC.md edit — §6.2 Structural row
+
+**Before** (R1 state, line 997):
+```
+| Structural | `doc.Document`, `doc.Section`, `doc.Heading`, `doc.Paragraph` (content-heavy) |
+```
+
+**After** (§4.2.1-aligned, 3 entries):
+```
+| Structural | `doc.Doc`, `doc.Section`, `doc.Paragraph` (content-heavy) |
+```
+
+### Rationale
+
+§4.2.1 at SPEC:517-521 defines the `doc.*` type-family canonical:
+- `doc.Doc` — root container (not `doc.Document`)
+- `doc.Section` — heading-anchored container (heading is an attribute of Section, not a separate type)
+- `doc.Paragraph` — leaf prose block
+
+No `doc.Heading` type exists in §4.2.1. R1 applied the prior AC verbatim (`doc.Document, doc.Section, doc.Heading, doc.Paragraph`) but flagged the §4.2.1 tension as Unknown. Dev resolution 2026-05-16: §6.2 conforms to §4.2.1 canonical. Two changes:
+
+- `doc.Document` → `doc.Doc` (correct root container name per §4.2.1:519)
+- `doc.Heading` dropped (heading is absorbed into `doc.Section` as the heading-anchored container per §4.2.1:520)
+
+### Post-edit verification
+
+| Check | Result |
+|---|---|
+| §6.2 Structural row contains `doc.Doc` | PASS — confirmed by Edit |
+| `doc.Document` no longer in §6.2 Structural row | PASS — substituted out |
+| `doc.Heading` no longer in §6.2 Structural row | PASS — dropped from enumeration |
+| §4.2.1 canonical lines 517-521 unchanged | PASS — edits scoped to §6.2 only |
+| §6.2-vs-§4.2.1 tension resolved | PASS — Structural row now uses exact names from §4.2.1 canonical |
+
+### Mage target run
+
+- Target: SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only absorption pass. No Go files touched.
+
+### Hylla Feedback
+
+N/A — R2 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today.

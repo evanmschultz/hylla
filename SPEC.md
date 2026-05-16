@@ -994,7 +994,7 @@ Symbol-level nodes that are the addressable units a human or agent acts on. Each
 
 | Family | Kinds |
 |---|---|
-| Structural | `doc.Document`, `doc.Section`, `doc.Heading`, `doc.Paragraph` (content-heavy) |
+| Structural | `doc.Doc`, `doc.Section`, `doc.Paragraph` (content-heavy) |
 | Academic (paper-specific) | `Theorem`, `Lemma`, `Proof`, `Definition`, `Corollary`, `Example`, `Remark`, `BibEntry` |
 | Code-doc cross (project docs) | `README`-Section, `CHANGELOG`-Entry, `API-Doc`-Function, `Tutorial`-Step, `RFC`-Section |
 
