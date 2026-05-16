@@ -931,8 +931,8 @@ Each supported language ships as one adapter under `internal/lang/<grammar>` reg
 - `RefResolver` — per-language reference resolution (calls `LSPPort` for languages with LSPs, falls back to grammar-walk for languages without).
 - `DepManifestParser` — reads language-specific dep manifests (`go.mod`, `requirements.txt`, `Cargo.toml`, etc.); emits Module nodes + declared-version `depends_on` edges (Pass 1 of §6.7 two-pass dep resolution).
 - `StdlibDetector` — classifies an import path as stdlib vs third-party per language; used by Pass 2 of §6.7 dep resolution to route imports to the correct resolution target.
-- `IDBuilder` — per-language node-ID construction; defines `BuildID(...)` using the language-specific separator convention (`.` for Python, `::` for Rust, `/` for Go package paths, etc.); implements §6.9 stable-slug-on-first-encounter at the per-language level.
-- `TailSymbolFor` — per-language tail-symbol derivation from a node's ID; backing implementation for the `tail_symbol` field (see §6.7 for the cross-reference pointer).
+- `IDBuilder` — per-language ID construction strategy producing stable IDs for code-language symbols; consumed by structural ingest at §6.7.
+- `TailSymbolFor(id)` — per-language tail-symbol derivation from a node ID; backing implementation for the `tail_symbol` field (§6.7).
 
 Adapters register at init via `lang.Register(grammar, adapter)`. Adding a language = writing one adapter file + registering. No core code change.
 
