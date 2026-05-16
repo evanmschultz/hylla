@@ -198,7 +198,21 @@ rg audit (see Notes §7 below) confirms §1.3, §1.4, §4.4, §4.5, §9.3, §10,
 1. `rg "Track 1\|Track 2" SPEC.md` returns ≥2 matches in the §11.10/§11.11 area — the two-track framing is present.
 2. **[R5 — DROP_X numbering reconciliation; option (i) dropped; option (ii) pinned]** §11.10's numbered list is FULLY RENUMBERED to match POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2 (lines 707-786). Hard floor: DROP_6 through DROP_18 inclusive (foundation layer through first-wave language adapters: DROP_6=Logger port, DROP_7=StoragePort interface, DROP_8=Algorithm registry skeleton, DROP_9=Concept registry+canonical-ID, DROP_10=Shadow-graph, DROP_11=DGraph adapter, DROP_11.5=Config cascade, DROP_12-15=Doc adapters, DROP_16=Go adapter, DROP_17=TS+JS adapter, DROP_18=Swift adapter). Builder may extend through DROP_31+/DROP_X if structurally coherent, but DROP_6-18 is the minimum. DROP_3 / DROP_4 / DROP_5 entries are correct as-is and may be retained; the renumber obligation covers DROP_6 onward only. Note: §4.2.x uses "adapter drops (DROP_16+)" form only, without "storage adapter" or "ingest pipeline" phrasing — the negative rg pattern below does not false-positive against §4.2.x.
    - **Negative check (stale assignments eliminated):** `rg "DROP_6.*storage adapter\|DROP_7.*ingest pipeline\|DROP_8.*tree-sitter\|DROP_9.*service layer" SPEC.md` returns **0 matches**.
-   - **Positive check (canonical assignments present — aligns with existing SPEC cross-refs at SPEC:432/441/553/627/628/704):** `rg "DROP_8.*[Aa]lgorithm registry" SPEC.md` returns ≥1 match AND `rg "DROP_9.*[Cc]oncept registry" SPEC.md` returns ≥1 match AND `rg "DROP_10.*[Ss]hadow" SPEC.md` returns ≥1 match AND `rg "DROP_11.*DGraph adapter" SPEC.md` returns ≥1 match AND `rg "DROP_16.*Go" SPEC.md` returns ≥1 match.
+   - **Positive check (canonical assignments present — aligns with the canonical DROP_N→concept mappings already established at SPEC:432/441/553/627/628/704; those sites use the same mappings in varied surface phrasing; the rg patterns below match §11.10 post-build when builder writes entries in "DROP_N: <concept>" style):** all 14 patterns must return ≥1 match post-build:
+     - `rg "DROP_8.*[Aa]lgorithm registry" SPEC.md` ≥1 (DROP_8 = Algorithm registry skeleton)
+     - `rg "DROP_9.*[Cc]oncept registry" SPEC.md` ≥1 (DROP_9 = Concept registry + canonical-ID)
+     - `rg "DROP_10.*[Ss]hadow" SPEC.md` ≥1 (DROP_10 = Shadow-graph implementation)
+     - `rg "DROP_11.*DGraph adapter" SPEC.md` ≥1 (DROP_11 = DGraph adapter)
+     - `rg "DROP_16.*Go" SPEC.md` ≥1 (DROP_16 = Go language adapter)
+     - `rg "DROP_6.*[Ll]ogger" SPEC.md` ≥1 (DROP_6 = Logger port)
+     - `rg "DROP_7.*StoragePort" SPEC.md` ≥1 (DROP_7 = StoragePort interface)
+     - `rg "DROP_11\.5.*[Cc]onfig" SPEC.md` ≥1 (DROP_11.5 = Config cascade)
+     - `rg "DROP_12.*[Dd]oc adapter" SPEC.md` ≥1 (DROP_12 = Doc adapter spike)
+     - `rg "DROP_13.*[Mm]arkdown" SPEC.md` ≥1 (DROP_13 = Markdown doc adapter)
+     - `rg "DROP_14.*HTML" SPEC.md` ≥1 (DROP_14 = HTML doc adapter)
+     - `rg "DROP_15.*CSS" SPEC.md` ≥1 (DROP_15 = CSS doc adapter)
+     - `rg "DROP_17.*TypeScript\|DROP_17.*TS" SPEC.md` ≥1 (DROP_17 = TS+JS adapter)
+     - `rg "DROP_18.*Swift" SPEC.md` ≥1 (DROP_18 = Swift adapter)
 3. `rg "XII\.2\|POLYGLOT_GDD_DESIGN_NOTES" SPEC.md` returns ≥1 match in the §11 area — cross-reference to Part XII.2 is present.
 4. `rg "DROP_6F\|DROP_7F\|DROP_8F" SPEC.md` returns ≥3 matches — FE track drops named in §11.11.
 5. `rg -n "Rebuild Logger port specification" SPEC.md` returns ≥1 match AND `rg -n "^### 2\.9 " SPEC.md` returns exactly 1 match — new Logger port specification section exists at the correct §2.9 slot (§2.6 "Error contracts", §2.7 "Magefile target surface", and §2.8 "Non-Go contract artifacts" are OCCUPIED and must remain untouched).
@@ -357,3 +371,20 @@ Revisions applied in-place per WORKFLOW.md Phase 3 step 4. R3 QA files remain in
 - Resolution: Notes §8 now carries a preamble noting "pre-R4 AC numbering applies in this section." Three stale "AC 4"/"AC 9" references in CE-1, CE-4, and informational 1.2 updated to "AC 5 (pre-R4: 'AC 4')" / "AC 10 (pre-R4: 'AC 9')" form.
 
 **Authority reference:** always-lean-clean-consistent principle (dev directive 2026-05-16, `feedback_always_lean_clean_consistent`). R5's option-pruning decision flows directly from this directive.
+
+### §10 R6 absorption record (2026-05-16)
+
+Revisions applied in-place per WORKFLOW.md Phase 3 step 4. R4 QA files remain in tree as audit. AC count unchanged (11).
+
+**CE-R4.1 / U-R4.1 absorbed — positive rg patterns extended to full 12-entry floor coverage:**
+- Prior state: AC 2 carried 5 positive rg checks (DROP_8, DROP_9, DROP_10, DROP_11, DROP_16 — the 5 floor entries where existing SPEC cross-refs use canonical numbering). DROP_6, DROP_7, DROP_11.5, DROP_12, DROP_13, DROP_14, DROP_15, DROP_17, DROP_18 had no corresponding positive rg check.
+- Gap: a builder could satisfy all 5 existing positive patterns while omitting DROP_11.5, DROP_17, DROP_18 (and others) from §11.10 without the rg layer detecting the violation. Human QA proof could catch it via AC 2 prose floor enumeration, but automation coverage was incomplete.
+- Resolution: 9 new positive rg patterns added to AC 2 (DROP_6, DROP_7, DROP_11.5, DROP_12, DROP_13, DROP_14, DROP_15, DROP_17, DROP_18). Total positive patterns: 14. All 14 distinct DROP_N values across the 12 floor-entry slots now have a corresponding machine-verifiable rg check.
+- All 9 new patterns confirmed 0-match against current SPEC.md at R6 plan time — these are post-build constraints, not today-state assertions. No false-positive risk.
+
+**Proof finding 1.2 absorbed — AC 2 positive-check label tightened:**
+- Prior state: AC 2 positive-check label read "aligns with existing SPEC cross-refs at SPEC:432/441/553/627/628/704", implying the rg patterns would already match those 6 sites today. Independent rg execution by R4 QA proof found only DROP_10 matches today; DROP_8/9/11/16 patterns return 0 because those 5 sites use canonical assignments in surface phrasings that do not fit the "DROP_N.*concept" rg form (e.g., SPEC:704 reads "concept-registry rebuild drop (DROP_9)" — concept-registry before DROP_9 — so `DROP_9.*[Cc]oncept registry` does not match).
+- Resolution: label rewritten to "aligns with the canonical DROP_N→concept mappings already established at SPEC:432/441/553/627/628/704; those sites use the same mappings in varied surface phrasing; the rg patterns below match §11.10 post-build when builder writes entries in 'DROP_N: <concept>' style." Semantic-alignment-today vs literal-rg-match-post-build are now explicitly distinguished.
+- AC 2 semantics unchanged — all positive checks remain post-build constraints. Only the label's implied today-state is corrected.
+
+**Authority references:** `[[always-lean-clean-consistent]]` dev directive (2026-05-16); `[[nits-first-class]]` principle (nits fixed in-drop, not deferred to REFINEMENTS.md).
