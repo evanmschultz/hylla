@@ -89,7 +89,7 @@ All droplets share `SPEC.md` (single file, markdown-only). Sequential `blocked_b
 - **Paths:** `SPEC.md`
 - **Packages:** — (markdown-only)
 - **Blocked by:** 5b.1
-- **State:** todo
+- **State:** done
 - **Scope (row 71 — §4.2 code.Block decomposition):** Add a new prose paragraph under §4.2 (Concept / category nodes) or as a new subsection under §4.2.1 (Type families) describing `code.Block` decomposition. Content: current-tree `code.Block` has Go-specific fields (`visibility`, `build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id`); the rebuild decomposes into: `code.Block` (language-neutral core predicates shared by all code nodes) + per-language extension types (`code.GoBlock`, `code.PythonBlock`, `code.TSBlock`, etc.) for language-specific predicates. Core `code.Block` predicates stay universal; extension types are adapter-drop scope (DROP_6+ per-language adapter drops). The prose should cross-reference §6.1 adapter contract for the extension type pattern.
 - **Scope (row 75 — §4.1.1 enrichment_status predicate):** Add `enrichment_status: string @index(hash) .` as the 6th sibling predicate in the §4.1.1 code block (currently 5 predicates at what will be the post-5b.1 line range for §4.1.1). Add a field-semantics bullet for `enrichment_status` matching the existing bullet style: values are `enriched` (node has completed enrichment) and `enrichment_ineligible` (stub node — external, stdlib, `is_external_non_ingested=true` — treated as enriched for dep-set dispatch purposes per §7.1). Remove the `[FUTURE §4.1.1-status]` bracket at the §7.1 reference site (SPEC:1328 vicinity — re-find line number after 5b.1's edits). Replace bracket with a direct anchor: `(per §4.1.1)`.
 - **Acceptance criteria:**

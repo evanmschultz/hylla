@@ -469,9 +469,9 @@ Every cross-artifact edge carries:
 - `provenance.copyright_holder` — known copyright holder for cited source content; populated when the source is published material with identifiable author / publisher / org.
 - `version_start` / `version_end` — schema-managed temporal fields (per `resources/schema/dgraph_v25.dql:23-39` carry forward); edges close + recreate on update, preserving prior versions.
 
-#### §4.1.1 Enrichment metadata — 5 sibling top-level scalar predicates
+#### §4.1.1 Enrichment metadata — 6 sibling top-level scalar predicates
 
-Every enriched graph node carries five sibling top-level scalar predicates for enrichment provenance and re-review management. These are NOT a JSON wrapper — they are flat, individually-indexed DGraph predicates matching the current-tree pattern for queryable scalar metadata:
+Every enriched graph node carries six sibling top-level scalar predicates for enrichment provenance, re-review management, and lifecycle status tracking. These are NOT a JSON wrapper — they are flat, individually-indexed DGraph predicates matching the current-tree pattern for queryable scalar metadata:
 
 ```
 enrichment_algo_provenance: string @index(hash) .
@@ -479,6 +479,7 @@ enrichment_algo_version:    string @index(hash) .
 enrichment_review_due:      bool   @index(bool)  .
 enrichment_last_reviewed_at: datetime            .
 enrichment_review_pass:     int                  .
+enrichment_status:          string @index(hash) .
 ```
 
 NO `enrichment_metadata: string` (JSON blob) predicate. Per DGraph v25 semantics: `@index` works on top-level scalar predicates only; sub-field indexing on a JSON blob is unsupported.
@@ -490,6 +491,7 @@ NO `enrichment_metadata: string` (JSON blob) predicate. Per DGraph v25 semantics
 - `enrichment_review_due` — boolean flag set when a node needs re-enrichment. Primary hot-path query: `@filter(eq(enrichment_review_due, true))`. Also the trigger for re-review cadence (§4.14).
 - `enrichment_last_reviewed_at` — datetime of last enrichment pass. Non-indexed; date arithmetic happens client-side.
 - `enrichment_review_pass` — int monotonic counter (incremented on each completed enrichment pass). Non-indexed.
+- `enrichment_status` — string lifecycle status of the enrichment record. Indexed for hot-path scheduler queries (§7.1). Values: `enriched` (node has completed enrichment; its output is available for downstream enrichment) and `enrichment_ineligible` (stub node — external artifact, stdlib module, or `is_external_non_ingested=true` target — treated as enriched for dep-set dispatch purposes per §7.1). The ready-queue scheduler (§7.1) reads this field to determine dep-set satisfaction; a node is dispatchable when ALL dep-set members carry `enrichment_status` of `enriched` or `enrichment_ineligible`.
 
 `enrichment_algo_provenance` format follows the canonical provenance string pattern established by §4.1's `algo_provenance` edge field: `<algo-name>@<model-id>@<prompt-version>` for LLM-driven algorithms; `human-curated` for human overrides.
 
@@ -542,6 +544,23 @@ All `doc.*` / `concept.*` / `paper.*` types share the universal predicate set fr
 - **`paper.Reference`** — cited external paper.
 
 The full 22-entry shape-enum is per `POLYGLOT_REQUIREMENTS_FOR_TA.md` §4.1. Concrete predicate sets per type (e.g. `paper.Paper.doi: string @index(hash)`, `doc.Section.heading_level: int`) land in per-format adapter drops.
+
+#### §4.2.2 code.* type family — language-neutral core + per-language extensions
+
+The current Hylla tree bakes Go-specific fields (`visibility`, `build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id`) directly into `code.Block`. The rebuild decomposes this into two layers:
+
+**Language-neutral core (`code.Block`):** Predicates universal to all code-corpus nodes regardless of language — `summary`, `docstring`, `tail_symbol`, `node_language`, `parent_id`, `enrichment_*` family (§4.1.1), and the structural graph edges (`code.contains @reverse`, `code.depends_on`, `code.depends_on_package`). Any predicate that a Go query, a Python query, and a TypeScript query all need lives here.
+
+**Per-language extension types:** Language-specific predicates are separated into extension types that compose with the core:
+
+- `code.GoBlock` — Go-specific: `visibility`, `build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id`.
+- `code.PythonBlock` — Python-specific predicates (decorators, async marker, etc.); concrete predicate set landed in the Python adapter drop (DROP_16+).
+- `code.TSBlock` — TypeScript-specific predicates (type parameters, access modifiers, declaration kind, etc.); concrete predicate set landed in the TS adapter drop (DROP_16+).
+- Additional per-language extension types follow the same pattern as each language adapter drop lands.
+
+The extension type shape (which predicates each carries) is **adapter-drop scope**, NOT SPEC scope — each per-language adapter drop (DROP_16+) owns its extension type's predicate set. The §6.1 adapter contract (per-language ingestion port) provides the `IDBuilder` port that each extension type's adapter must implement for consistent ID construction across languages.
+
+Per Stream C §3 + §6.9: the core/extension decomposition is the structural foundation for polyglot correctness — no cross-language pollution of the universal query surface.
 
 ### §4.3 Algorithm registry — pluggable per dev decision (§8.4 lighter-touch)
 
@@ -1329,7 +1348,7 @@ This section defines Hylla's concurrent execution model. All operation paths in 
 
 ### §7.1 Ready-queue scheduler
 
-The enrichment dispatcher implements a ready-queue, not a level-by-level serial loop. A node N is dispatchable when ALL members of N's dep-set (per §6.3) are in enrichment status `enriched` or status `enrichment_ineligible`. `[FUTURE §4.1.1-status]`
+The enrichment dispatcher implements a ready-queue, not a level-by-level serial loop. A node N is dispatchable when ALL members of N's dep-set (per §6.3) are in enrichment status `enriched` or status `enrichment_ineligible` (per §4.1.1).
 
 **Enrichment status values (for §7.1 scheduler purposes):**
 

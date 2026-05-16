@@ -98,3 +98,107 @@ N/A — task touched non-Go files only (SPEC.md + PLAN.md are markdown). Hylla i
 ### Hylla Feedback
 
 N/A — R2 touched non-Go files only (SPEC.md is markdown). Hylla is Go-only today.
+
+## Droplet 5b.2 — Round 1
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Files touched:**
+  - `SPEC.md` (worktree root) — §4.1.1 heading + predicate block + field-semantics bullet + §4.2.2 new subsection + §7.1 bracket removal.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md` — state transitions: `todo` → `in_progress` → `done` for droplet 5b.2 row.
+
+### SPEC.md edits — §4.1.1 heading + predicate block (rows updated)
+
+**Before** (§4.1.1 heading + code block, 5 predicates):
+```
+#### §4.1.1 Enrichment metadata — 5 sibling top-level scalar predicates
+
+Every enriched graph node carries five sibling top-level scalar predicates for enrichment provenance and re-review management. These are NOT a JSON wrapper — they are flat, individually-indexed DGraph predicates matching the current-tree pattern for queryable scalar metadata:
+
+```
+enrichment_algo_provenance: string @index(hash) .
+enrichment_algo_version:    string @index(hash) .
+enrichment_review_due:      bool   @index(bool)  .
+enrichment_last_reviewed_at: datetime            .
+enrichment_review_pass:     int                  .
+```
+```
+
+**After** (6 predicates, heading + intro updated, field-semantics bullet added for `enrichment_status`):
+```
+#### §4.1.1 Enrichment metadata — 6 sibling top-level scalar predicates
+
+Every enriched graph node carries six sibling top-level scalar predicates for enrichment provenance, re-review management, and lifecycle status tracking. [...]
+
+```
+enrichment_algo_provenance: string @index(hash) .
+enrichment_algo_version:    string @index(hash) .
+enrichment_review_due:      bool   @index(bool)  .
+enrichment_last_reviewed_at: datetime            .
+enrichment_review_pass:     int                  .
+enrichment_status:          string @index(hash) .
+```
+```
+
+Field-semantics bullet added (after `enrichment_review_pass` bullet):
+```
+- `enrichment_status` — string lifecycle status of the enrichment record. Indexed for hot-path scheduler queries (§7.1). Values: `enriched` (node has completed enrichment; its output is available for downstream enrichment) and `enrichment_ineligible` (stub node — external artifact, stdlib module, or `is_external_non_ingested=true` target — treated as enriched for dep-set dispatch purposes per §7.1). The ready-queue scheduler (§7.1) reads this field to determine dep-set satisfaction; a node is dispatchable when ALL dep-set members carry `enrichment_status` of `enriched` or `enrichment_ineligible`.
+```
+
+### SPEC.md edit — §4.2.2 code.Block decomposition (new subsection)
+
+**Before:** §4.2.1 ended at "The full 22-entry shape-enum is per `POLYGLOT_REQUIREMENTS_FOR_TA.md` §4.1. Concrete predicate sets per type [...] land in per-format adapter drops." followed immediately by `### §4.3 Algorithm registry`.
+
+**After:** New `#### §4.2.2 code.* type family — language-neutral core + per-language extensions` subsection inserted between end of §4.2.1 and `### §4.3`. Content:
+
+```
+#### §4.2.2 code.* type family — language-neutral core + per-language extensions
+
+The current Hylla tree bakes Go-specific fields (`visibility`, `build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id`) directly into `code.Block`. The rebuild decomposes this into two layers:
+
+**Language-neutral core (`code.Block`):** Predicates universal to all code-corpus nodes regardless of language — `summary`, `docstring`, `tail_symbol`, `node_language`, `parent_id`, `enrichment_*` family (§4.1.1), and the structural graph edges (`code.contains @reverse`, `code.depends_on`, `code.depends_on_package`). Any predicate that a Go query, a Python query, and a TypeScript query all need lives here.
+
+**Per-language extension types:** Language-specific predicates are separated into extension types that compose with the core:
+
+- `code.GoBlock` — Go-specific: `visibility`, `build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id`.
+- `code.PythonBlock` — Python-specific predicates (decorators, async marker, etc.); concrete predicate set landed in the Python adapter drop (DROP_16+).
+- `code.TSBlock` — TypeScript-specific predicates (type parameters, access modifiers, declaration kind, etc.); concrete predicate set landed in the TS adapter drop (DROP_16+).
+- Additional per-language extension types follow the same pattern as each language adapter drop lands.
+
+The extension type shape (which predicates each carries) is **adapter-drop scope**, NOT SPEC scope — each per-language adapter drop (DROP_16+) owns its extension type's predicate set. The §6.1 adapter contract (per-language ingestion port) provides the `IDBuilder` port that each extension type's adapter must implement for consistent ID construction across languages.
+
+Per Stream C §3 + §6.9: the core/extension decomposition is the structural foundation for polyglot correctness — no cross-language pollution of the universal query surface.
+```
+
+### SPEC.md edit — §7.1 bracket resolution
+
+**Before** (SPEC:1351 pre-edit):
+```
+The enrichment dispatcher implements a ready-queue, not a level-by-level serial loop. A node N is dispatchable when ALL members of N's dep-set (per §6.3) are in enrichment status `enriched` or status `enrichment_ineligible`. `[FUTURE §4.1.1-status]`
+```
+
+**After** (bracket replaced with direct anchor):
+```
+The enrichment dispatcher implements a ready-queue, not a level-by-level serial loop. A node N is dispatchable when ALL members of N's dep-set (per §6.3) are in enrichment status `enriched` or status `enrichment_ineligible` (per §4.1.1).
+```
+
+### AC verification results
+
+| AC | Criterion | Result |
+|---|---|---|
+| 1 | `rg "code\.GoBlock" SPEC.md` ≥1 match | PASS — 1 match in §4.2.2 (`code.GoBlock — Go-specific: ...`) |
+| 2 | `rg "enrichment_status" SPEC.md` ≥2 matches: §4.1.1 predicate + §7.1 anchor | PASS — ≥2 matches: predicate line in §4.1.1 code block + field-semantics bullet (×2 in bullet) + `(per §4.1.1)` anchor in §7.1 |
+| 3 | `rg "\[FUTURE §4\.1\.1-status\]" SPEC.md` = 0 matches | PASS — bracket replaced with `(per §4.1.1)` |
+| 4 | §4.1.1 predicate block now has 6 predicates | PASS — code block lines 477-482 have 6 entries including `enrichment_status: string @index(hash) .` |
+| 5 | code.Block decomp prose names `code.GoBlock`, `code.PythonBlock`, `code.TSBlock` | PASS — §4.2.2 names all three as examples |
+| 6 | Builder re-anchored against current §4.1.1 and §4.2 before editing | PASS — Read lines 455-544 before any Edit; §7.1 bracket re-found by Read at offset 1340 after prior edits shifted line numbers |
+
+**AC count: 6/6 PASS**
+
+### Mage target run
+
+- Target: SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only droplet. No Go files touched. Repo-wide `mage check` runs at DROP_5 L1 close (Phase 6 step 1) only.
+
+### Hylla Feedback
+
+N/A — task touched non-Go files only (SPEC.md + PLAN.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet.
