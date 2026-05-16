@@ -332,3 +332,57 @@ Concrete predicates per extension type land in adapter drops (DROP_16+) per §4.
 ### Hylla Feedback
 
 N/A — R3 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today.
+
+## Droplet 5b.2 — Round 4
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Role:** Absorption pass — 2 NIT-1 form-class fixes for §4.2.1 universal-predicate-set 4-family completion + outro example parallelism. Droplet state remains `done` from R1.
+- **Files touched:**
+  - `SPEC.md` (worktree root) — §4.2.1 line 513 (universal-predicate-set sentence) + line 555 (outro example list).
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/BUILDER_WORKLOG.md` — appended R4 section (this entry).
+
+### Absorption 1 (PRIMARY) — SPEC.md line 513: universal-predicate-set 4-family completion
+
+**Before** (line 513, post-R3 state):
+```
+All `doc.*` / `concept.*` / `paper.*` types share the universal predicate set from §4.1 + §4.1.1 + §4.2 (including `enrichment_*` family and `node_language`).
+```
+
+**After** (Option b — planner-judged shorter/cleaner):
+```
+All four type families (`doc.*` / `concept.*` / `paper.*` / `code.*`) share the universal predicate set from §4.1 + §4.1.1 + §4.2 (including `enrichment_*` family and `node_language`).
+```
+
+**Rationale:** R3 updated heading + intro + stub-enumeration to include `code.*` as the 4th family. The universal-predicate-set sentence at line 513 was left behind, still citing only 3 families. §4.2.2 explicitly states `code.Block` carries `node_language` + `enrichment_*` (universal predicate set per §4.1.1 + §4.2 "carried by every node"). Option (b) chosen: "All four type families" is shorter and directly references the 4-family count established by the §4.2.1 heading.
+
+### Absorption 2 (OPTIONAL COMPANION) — SPEC.md line 555: outro example 4-family parallelism
+
+**Before** (line 555, post-R3 state):
+```
+Concrete predicate sets per type (e.g. `paper.Paper.doi: string @index(hash)`, `doc.Section.heading_level: int`) land in per-format adapter drops.
+```
+
+**After**:
+```
+Concrete predicate sets per type (e.g. `paper.Paper.doi: string @index(hash)`, `doc.Section.heading_level: int`, `code.GoBlock.visibility: string @index(hash)`) land in per-format adapter drops.
+```
+
+**Rationale:** The outro example list cited doc + paper only. After R3 added `code.*` stub enumeration to §4.2.1, the example list became a 2-of-4 asymmetry. Adding one `code.*` example (`code.GoBlock.visibility`) closes the parallelism gap without inlining concrete predicates for all types (adapter-drop scope preserved).
+
+### Post-edit verification
+
+| Check | Result |
+|---|---|
+| Line 513 now names all 4 families | PASS — "All four type families (`doc.*` / `concept.*` / `paper.*` / `code.*`)" |
+| Line 555 example list includes `code.*` example | PASS — `code.GoBlock.visibility: string @index(hash)` added |
+| No other §4.2.1 content damaged | PASS — re-read lines 509-556 before editing; only targeted lines changed |
+| Both `doc.*`/`concept.*`/`paper.*` references in line 513 preserved | PASS — Option (b) retains all three in parenthetical clarifier |
+
+### Mage target run
+
+- Target: SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only absorption pass. No Go files touched.
+
+### Hylla Feedback
+
+N/A — R4 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today.
