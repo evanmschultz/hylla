@@ -187,7 +187,7 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 | AC | Criterion | Result |
 |---|---|---|
 | 1 | `rg "code\.GoBlock" SPEC.md` ≥1 match | PASS — 1 match in §4.2.2 (`code.GoBlock — Go-specific: ...`) |
-| 2 | `rg "enrichment_status" SPEC.md` ≥2 matches: §4.1.1 predicate + §7.1 anchor | PASS — ≥2 matches: predicate line in §4.1.1 code block + field-semantics bullet (×2 in bullet) + `(per §4.1.1)` anchor in §7.1 |
+| 2 | `rg "enrichment_status" SPEC.md` ≥2 matches: §4.1.1 predicate + §7.1 anchor | PASS — ≥2 `enrichment_status` token matches: predicate line in §4.1.1 code block + field-semantics bullet (×2 in bullet). §7.1 carries `(per §4.1.1)` as a cross-ref anchor pointer to the predicate definition — this is NOT a `enrichment_status` token match but confirms the round-trip. [R2 correction: prior text incorrectly counted the §7.1 `(per §4.1.1)` anchor as a third `enrichment_status` rg match; the AC threshold ≥2 is satisfied by the 2 actual §4.1.1 occurrences; §7.1 is a correct cross-ref, not an additional token match.] |
 | 3 | `rg "\[FUTURE §4\.1\.1-status\]" SPEC.md` = 0 matches | PASS — bracket replaced with `(per §4.1.1)` |
 | 4 | §4.1.1 predicate block now has 6 predicates | PASS — code block lines 477-482 have 6 entries including `enrichment_status: string @index(hash) .` |
 | 5 | code.Block decomp prose names `code.GoBlock`, `code.PythonBlock`, `code.TSBlock` | PASS — §4.2.2 names all three as examples |
@@ -202,3 +202,56 @@ The enrichment dispatcher implements a ready-queue, not a level-by-level serial 
 ### Hylla Feedback
 
 N/A — task touched non-Go files only (SPEC.md + PLAN.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet.
+
+## Droplet 5b.2 — Round 2
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Role:** Absorption pass — 2 mechanical text refinements (LOW NIT-1 + LOW NIT-2). Droplet state remains `done` from R1.
+- **Files touched:**
+  - `SPEC.md` (worktree root) — §4.2.1: added `code.*` type-family pointer-bullet after `paper.*` entry.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/BUILDER_WORKLOG.md` — R1 AC 2 result-text corrected with inline `[R2 correction]` annotation.
+
+### Absorption 1 (LOW NIT-1) — §4.2.1 code.* pointer-bullet
+
+**Before** (§4.2.1, after `paper.*` entry, before closing prose):
+```
+- **`paper.Paper`** — academic paper container.
+- **`paper.Reference`** — cited external paper.
+
+The full 22-entry shape-enum is per `POLYGLOT_REQUIREMENTS_FOR_TA.md` §4.1.
+```
+
+**After** (pointer-bullet inserted):
+```
+- **`paper.Paper`** — academic paper container.
+- **`paper.Reference`** — cited external paper.
+
+**`code.*` type family** — language-neutral core (`code.Block`) + per-language extensions per §4.2.2. Concrete predicates per language land in adapter drops (DROP_16+).
+
+The full 22-entry shape-enum is per `POLYGLOT_REQUIREMENTS_FOR_TA.md` §4.1.
+```
+
+**Rationale:** §4.2.1 enumerates type families `doc.*` / `concept.*` / `paper.*`. §4.2.2 (added by R1) introduces the `code.*` family. A reader of §4.2.1 alone saw no mention of `code.*` as a type family. The pointer-bullet closes the enumeration gap without inlining concrete predicates (adapter-drop scope per YAGNI).
+
+### Absorption 2 (LOW NIT-2) — BUILDER_WORKLOG.md R1 AC 2 result-text correction
+
+**Before** (R1 AC table row 2, as written by R1 builder):
+```
+| 2 | `rg "enrichment_status" SPEC.md` ≥2 matches: §4.1.1 predicate + §7.1 anchor | PASS — ≥2 matches: predicate line in §4.1.1 code block + field-semantics bullet (×2 in bullet) + `(per §4.1.1)` anchor in §7.1 |
+```
+
+**After** (with inline `[R2 correction]` annotation):
+```
+| 2 | `rg "enrichment_status" SPEC.md` ≥2 matches: §4.1.1 predicate + §7.1 anchor | PASS — ≥2 `enrichment_status` token matches: predicate line in §4.1.1 code block + field-semantics bullet (×2 in bullet). §7.1 carries `(per §4.1.1)` as a cross-ref anchor pointer to the predicate definition — this is NOT a `enrichment_status` token match but confirms the round-trip. [R2 correction: prior text incorrectly counted the §7.1 `(per §4.1.1)` anchor as a third `enrichment_status` rg match; the AC threshold ≥2 is satisfied by the 2 actual §4.1.1 occurrences; §7.1 is a correct cross-ref, not an additional token match.] |
+```
+
+**Rationale:** The R1 result text conflated the `(per §4.1.1)` cross-ref anchor string in §7.1 with a third `enrichment_status` rg match. The anchor does not contain the token `enrichment_status`; it is a forward-reference pointer. The AC ≥2 threshold was satisfied by 2 genuine §4.1.1 token matches regardless, so this was a worklog-text cosmetic error only, not an AC failure.
+
+### Mage target run
+
+- Target: SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only absorption pass. No Go files touched.
+
+### Hylla Feedback
+
+N/A — R2 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today.

@@ -543,6 +543,8 @@ All `doc.*` / `concept.*` / `paper.*` types share the universal predicate set fr
 - **`paper.Paper`** — academic paper container.
 - **`paper.Reference`** — cited external paper.
 
+**`code.*` type family** — language-neutral core (`code.Block`) + per-language extensions per §4.2.2. Concrete predicates per language land in adapter drops (DROP_16+).
+
 The full 22-entry shape-enum is per `POLYGLOT_REQUIREMENTS_FOR_TA.md` §4.1. Concrete predicate sets per type (e.g. `paper.Paper.doi: string @index(hash)`, `doc.Section.heading_level: int`) land in per-format adapter drops.
 
 #### §4.2.2 code.* type family — language-neutral core + per-language extensions
