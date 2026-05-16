@@ -107,7 +107,7 @@ All droplets share `SPEC.md` (single file, markdown-only). Sequential `blocked_b
 - **Paths:** `SPEC.md`
 - **Packages:** — (markdown-only)
 - **Blocked by:** 5b.2
-- **State:** todo
+- **State:** done
 - **Scope (row 73 — §6.2 Structural row):** In the §6.2 Tier 1 Document-side table, substitute `doc.Document, doc.Section, doc.Heading, doc.Paragraph` for the current unprefixed `Document, Section, Heading, Paragraph` in the Structural row only. `Academic` and `Code-doc cross` rows remain unchanged (those kind names are not yet in 5.3's `doc.*` namespace per OWNERSHIP_CONTRACT row 73 — deferred to DROP_16+).
 - **Scope (row 51 — §6.5 amendment):** Add a short sentence or parenthetical to §6.5 cross-referencing `node_language` and clarifying the code-vs-human language value dual use. Per Option K: the predicate name stays `node_language`. Acceptable placement: after the MVP language list (line 1048 vicinity) or as a note after the rationale sentence (line 1054 vicinity). Form: note that these language identifiers (`go`, `python`, `typescript`, etc.) are the values stored in `node_language` for code-corpus nodes (§4.2.1), distinct from human language values (`en`, `es`, `zh`) used for doc-corpus nodes. Additionally verify SPEC:513 `node_language` definition — if the mixed example (`en`, `es`, `zh`, `go`, `python`, `<empty>`) does not explicitly distinguish code vs human language domains, add a one-sentence inline clarification to SPEC:513 per Option K.
 - **Acceptance criteria:**

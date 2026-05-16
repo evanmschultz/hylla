@@ -512,7 +512,7 @@ Hylla's polyglot graph defines four type-family namespaces. Per-type concrete pr
 
 All four type families (`doc.*` / `concept.*` / `paper.*` / `code.*`) share the universal predicate set from §4.1 + §4.1.1 + §4.2 (including `enrichment_*` family and `node_language`).
 
-**`node_language: string @index(hash) .`** — language identifier carried by every node: e.g. `en`, `es`, `zh`, `go`, `python`, `<empty>`. Language is a node attribute, NOT an ID prefix (per §6.9 ID-gen contract).
+**`node_language: string @index(hash) .`** — language identifier carried by every node: e.g. `en`, `es`, `zh`, `go`, `python`, `<empty>`. Language is a node attribute, NOT an ID prefix (per §6.9 ID-gen contract). Code-corpus nodes store the programming language (`go`, `python`, `typescript`, etc.); doc-corpus nodes store the human language (`en`, `es`, `zh`, etc.); both use the same `node_language` predicate (per §6.5 catalog + Option K).
 
 **`doc.*` type family** (structural document nodes):
 
@@ -994,7 +994,7 @@ Symbol-level nodes that are the addressable units a human or agent acts on. Each
 
 | Family | Kinds |
 |---|---|
-| Structural | `Document`, `Section`, `Heading`, `Paragraph` (content-heavy) |
+| Structural | `doc.Document`, `doc.Section`, `doc.Heading`, `doc.Paragraph` (content-heavy) |
 | Academic (paper-specific) | `Theorem`, `Lemma`, `Proof`, `Definition`, `Corollary`, `Example`, `Remark`, `BibEntry` |
 | Code-doc cross (project docs) | `README`-Section, `CHANGELOG`-Entry, `API-Doc`-Function, `Tutorial`-Step, `RFC`-Section |
 
@@ -1084,6 +1084,8 @@ The rebuild targets **12 MVP languages** (per design notes Part III.1): Go, Type
 **Always-supported regardless of language tier** (ride the doc-adapter framework, not the language-adapter framework): Markdown, HTML, JSON, YAML, TOML, SQL, plain text.
 
 MVP language set rationale: covers ~95% of production code volume across the open-source ecosystem. JVM coverage via Java + Kotlin (Scala post-MVP). .NET via C#. Apple via Swift. Systems via C / C++ / Rust. Scripting via Python / Ruby. Web via TypeScript / JavaScript.
+
+**`node_language` value domain (code vs human language):** The language identifiers in this catalog (`go`, `python`, `typescript`, `rust`, etc.) are the values stored in `node_language` for code-corpus nodes (§4.2.1). Doc-corpus nodes use `node_language` to store human language values (`en`, `es`, `zh`, etc.). Both code-language and human-language values use the same universal `node_language` predicate — the distinction is by corpus type, not by predicate name (Option K per dev decision 2026-05-15; see §4.2.1 for predicate definition).
 
 ### §6.6 Doc-format adapters + ta-inspiration discipline
 

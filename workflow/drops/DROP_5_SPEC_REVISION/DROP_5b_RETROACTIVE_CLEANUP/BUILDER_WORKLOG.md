@@ -386,3 +386,86 @@ Concrete predicate sets per type (e.g. `paper.Paper.doi: string @index(hash)`, `
 ### Hylla Feedback
 
 N/A — R4 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today.
+
+## Droplet 5b.3 — Round 1
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Files touched:**
+  - `SPEC.md` (worktree root) — §6.2 Structural row: doc-namespace substitution (4 kind names prefixed). §4.2.1 `node_language` definition (line 515 area): inline code-vs-human-language clarification added. §6.5: `node_language` value domain disambiguation paragraph added.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md` — state transitions: `todo` → `in_progress` → `done` for droplet 5b.3 row.
+
+### Pre-edit re-anchor results
+
+| Target | Cited line (pre-5b.3) | Actual current line (re-anchored) |
+|---|---|---|
+| §6.2 Structural row | ~965 (pre-5b) | 997 (after 5b.1 + 5b.2 edits) |
+| §6.5 section start | ~1046-1054 (pre-5b) | 1078 (after 5b.1 + 5b.2 edits) |
+| §4.2.1 `node_language` definition | 513-515 | 513-515 (unchanged by prior droplets) |
+
+### SPEC.md edit 1 — §6.2 Structural row (row 73 obligation)
+
+**Before** (§6.2 Document-side Tier 1 table, Structural row, line 997):
+```
+| Structural | `Document`, `Section`, `Heading`, `Paragraph` (content-heavy) |
+```
+
+**After** (doc-namespace prefixed, same row):
+```
+| Structural | `doc.Document`, `doc.Section`, `doc.Heading`, `doc.Paragraph` (content-heavy) |
+```
+
+Note: `Academic` and `Code-doc cross` rows (lines 998-999) left unchanged — those kind names (`Theorem`, `Lemma`, `README`-Section, etc.) are not yet in the `doc.*` namespace; deferred to per-format-adapter drops (DROP_16+) per OWNERSHIP_CONTRACT row 73.
+
+### SPEC.md edit 2 — §4.2.1 `node_language` inline clarification (row 51 §4.2.1 sub-check)
+
+**Before** (line 515):
+```
+**`node_language: string @index(hash) .`** — language identifier carried by every node: e.g. `en`, `es`, `zh`, `go`, `python`, `<empty>`. Language is a node attribute, NOT an ID prefix (per §6.9 ID-gen contract).
+```
+
+**After** (inline clarification appended to same sentence):
+```
+**`node_language: string @index(hash) .`** — language identifier carried by every node: e.g. `en`, `es`, `zh`, `go`, `python`, `<empty>`. Language is a node attribute, NOT an ID prefix (per §6.9 ID-gen contract). Code-corpus nodes store the programming language (`go`, `python`, `typescript`, etc.); doc-corpus nodes store the human language (`en`, `es`, `zh`, etc.); both use the same `node_language` predicate (per §6.5 catalog + Option K).
+```
+
+**Rationale:** The mixed-example (`en`, `es`, `zh`, `go`, `python`) in the pre-edit definition does not distinguish code vs human language domains. AC check requires disambiguation; added as a one-sentence inline clarification per PLAN.md row 51 scope instruction.
+
+### SPEC.md edit 3 — §6.5 `node_language` value domain paragraph (row 51 §6.5 obligation)
+
+**Before** (§6.5 end, after rationale sentence, before §6.6 heading):
+```
+MVP language set rationale: covers ~95% of production code volume across the open-source ecosystem. JVM coverage via Java + Kotlin (Scala post-MVP). .NET via C#. Apple via Swift. Systems via C / C++ / Rust. Scripting via Python / Ruby. Web via TypeScript / JavaScript.
+
+### §6.6 Doc-format adapters + ta-inspiration discipline
+```
+
+**After** (disambiguation paragraph inserted between rationale sentence and §6.6):
+```
+MVP language set rationale: covers ~95% of production code volume across the open-source ecosystem. JVM coverage via Java + Kotlin (Scala post-MVP). .NET via C#. Apple via Swift. Systems via C / C++ / Rust. Scripting via Python / Ruby. Web via TypeScript / JavaScript.
+
+**`node_language` value domain (code vs human language):** The language identifiers in this catalog (`go`, `python`, `typescript`, `rust`, etc.) are the values stored in `node_language` for code-corpus nodes (§4.2.1). Doc-corpus nodes use `node_language` to store human language values (`en`, `es`, `zh`, etc.). Both code-language and human-language values use the same universal `node_language` predicate — the distinction is by corpus type, not by predicate name (Option K per dev decision 2026-05-15; see §4.2.1 for predicate definition).
+
+### §6.6 Doc-format adapters + ta-inspiration discipline
+```
+
+### AC verification results
+
+| AC | Criterion | Result |
+|---|---|---|
+| 1 | `rg "doc\.Document" SPEC.md` ≥1 match in §6.2 table area | PASS — 1 match at line 997 (§6.2 Structural row) |
+| 2 | Structural row shows `doc.Document` (not unprefixed) | PASS — line 997: `\| Structural \| \`doc.Document\`, \`doc.Section\`, \`doc.Heading\`, \`doc.Paragraph\` (content-heavy) \|` |
+| 3 | `rg "node_language" SPEC.md` ≥3 matches after amendment | PASS — 4 matches: line 513 (universal-predicate-set sentence), line 515 (predicate definition + inline clarification), line ~1088 (§6.5 value-domain paragraph), line ~561 (code.Block universal-predicate bullet) |
+| 4 | §6.5 amendment makes explicit code-language vs human-language dual use; predicate name is `node_language` (Option K) | PASS — §6.5 value-domain paragraph names both (`go`, `python`, `typescript` + `en`, `es`, `zh`) and preserves `node_language` predicate name |
+| 5 | `Academic` and `Code-doc cross` rows retain unprefixed kind names | PASS — lines 998-999 unchanged: `Theorem`, `Lemma`, etc. + `README`-Section, etc. |
+| 6 | Builder re-anchored against current §6.2 table and §6.5 positions before editing | PASS — rg confirmed §6.2 Structural row at line 997 and §6.5 start at line 1078; both Read-confirmed before Edit |
+
+**AC count: 6/6 PASS**
+
+### Mage target run
+
+- Target: SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only droplet. No Go files touched. Repo-wide `mage check` runs at DROP_5 L1 close (Phase 6 step 1) only.
+
+### Hylla Feedback
+
+N/A — task touched non-Go files only (SPEC.md + PLAN.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet.
