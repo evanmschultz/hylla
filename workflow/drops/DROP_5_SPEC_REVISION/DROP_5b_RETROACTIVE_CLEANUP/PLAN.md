@@ -376,10 +376,10 @@ Revisions applied in-place per WORKFLOW.md Phase 3 step 4. R3 QA files remain in
 
 Revisions applied in-place per WORKFLOW.md Phase 3 step 4. R4 QA files remain in tree as audit. AC count unchanged (11).
 
-**CE-R4.1 / U-R4.1 absorbed — positive rg patterns extended to full 12-entry floor coverage:**
+**CE-R4.1 / U-R4.1 absorbed — positive rg patterns extended to full 14-entry floor coverage:**
 - Prior state: AC 2 carried 5 positive rg checks (DROP_8, DROP_9, DROP_10, DROP_11, DROP_16 — the 5 floor entries where existing SPEC cross-refs use canonical numbering). DROP_6, DROP_7, DROP_11.5, DROP_12, DROP_13, DROP_14, DROP_15, DROP_17, DROP_18 had no corresponding positive rg check.
 - Gap: a builder could satisfy all 5 existing positive patterns while omitting DROP_11.5, DROP_17, DROP_18 (and others) from §11.10 without the rg layer detecting the violation. Human QA proof could catch it via AC 2 prose floor enumeration, but automation coverage was incomplete.
-- Resolution: 9 new positive rg patterns added to AC 2 (DROP_6, DROP_7, DROP_11.5, DROP_12, DROP_13, DROP_14, DROP_15, DROP_17, DROP_18). Total positive patterns: 14. All 14 distinct DROP_N values across the 12 floor-entry slots now have a corresponding machine-verifiable rg check.
+- Resolution: 9 new positive rg patterns added to AC 2 (DROP_6, DROP_7, DROP_11.5, DROP_12, DROP_13, DROP_14, DROP_15, DROP_17, DROP_18). Total positive patterns: 14. All 14 distinct DROP_N values across the 14 floor-entry slots (DROP_6 through DROP_18 inclusive of DROP_11.5) now have a corresponding machine-verifiable rg check.
 - All 9 new patterns confirmed 0-match against current SPEC.md at R6 plan time — these are post-build constraints, not today-state assertions. No false-positive risk.
 
 **Proof finding 1.2 absorbed — AC 2 positive-check label tightened:**
