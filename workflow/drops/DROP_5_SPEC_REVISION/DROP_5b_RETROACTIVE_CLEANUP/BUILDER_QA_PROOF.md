@@ -53,3 +53,62 @@ None.
 ### Hylla Feedback
 
 N/A — droplet touched non-Go files only (SPEC.md + PLAN.md are markdown). No Hylla queries warranted; Hylla is Go-only today.
+
+## Droplet 5b.1 — Round 2
+
+- **Verdict:** pass
+- **Round:** 2
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-16
+- **Claim under review:** R2 absorbed 3 R1 QA findings (1 MEDIUM UN-1 + 2 LOW NITs) into mechanical refinements of the existing §6.1 IDBuilder + TailSymbolFor bullets. Droplet state remains `done` from R1 (no re-build, just bullet text refinement). All 6 R1 ACs remain satisfied.
+
+### Absorption-by-absorption evidence
+
+| # | Finding absorbed | Action claimed | Evidence | Result |
+|---|---|---|---|---|
+| 1 | UN-1 (MEDIUM) — IDBuilder bullet claim `implements §6.9 stable-slug-on-first-encounter` was a semantic stretch (§6.9 is doc-tier heading-slug caching, not code-tier ID construction) | R2 rewrote IDBuilder bullet to drop the §6.9 cross-ref; new anchor is §6.7 | Read `SPEC.md:934`: `` - `IDBuilder` — per-language ID construction strategy producing stable IDs for code-language symbols; consumed by structural ingest at §6.7. ``. `rg "§6\.9" SPEC.md` returns 0 matches at line 934 (the only §6.9 hits remaining are at SPEC.md:660 / :1080 / :1260 / :1389 — all unrelated to §6.1). `BuildID(...)` removed. `stable-slug-on-first-encounter` removed. Self-contained one-line declarative form. | PASS |
+| 2 | NIT-2.3 (LOW) — `TailSymbolFor` parens-form drift between §6.1 (bare) and §6.7 (parens) | R2 added `(id)` parens to §6.1 bullet | Read `SPEC.md:935`: `` - `TailSymbolFor(id)` — per-language tail-symbol derivation from a node ID; backing implementation for the `tail_symbol` field (§6.7). ``. `rg "TailSymbolFor\(id\)" SPEC.md` returns 2 matches: SPEC.md:935 (§6.1) + SPEC.md:1227 (§6.7). Forms now match exactly. | PASS |
+| 3 | NIT-2.2 (LOW) — new §6.1 bullets prose-heavier than original 4 (multi-clause `;`-chains) | R2 shortened IDBuilder + TailSymbolFor to one-line declarative form matching original §6.1 voice; DepManifestParser + StdlibDetector explicitly left as-is (builder asserted already-appropriate concision) | Read `SPEC.md:928-935` (all 8 bullets). IDBuilder (934): single declarative phrase, one `;`-separator before §6.7 anchor. TailSymbolFor (935): single declarative phrase + terse `(§6.7)` parenthetical (was verbose `see §6.7 for the cross-reference pointer`). Compared to original `EnrichmentHooks` bullet (930) which itself uses `;` + parenthetical fallback clause — same density. DepManifestParser (932) + StdlibDetector (933) unchanged from R1, each with one `;` separator + §6.7 Pass-1/Pass-2 anchor; this density matches `EnrichmentHooks` precedent, so leaving them is defensible. | PASS |
+
+### R1 AC re-verification (post-R2)
+
+| AC | R1 threshold | Post-R2 rg result | Result |
+|---|---|---|---|
+| 1 | `rg "DepManifestParser" SPEC.md` ≥2 | 2 matches: SPEC.md:932 (§6.1) + SPEC.md:1199 (§6.7) | PASS |
+| 2 | `rg "StdlibDetector" SPEC.md` ≥2 | 2 matches: SPEC.md:933 (§6.1) + SPEC.md:1202 (§6.7) | PASS |
+| 3 | `rg "IDBuilder" SPEC.md` ≥1 | 1 match: SPEC.md:934 (§6.1 only) | PASS |
+| 4 | `rg "TailSymbolFor" SPEC.md` ≥2 | 2 matches: SPEC.md:935 (§6.1, parens form) + SPEC.md:1227 (§6.7, parens form) | PASS |
+| 5 | §6.1 bullet list remains prose bullets; no Go code stubs | Read SPEC.md:928-935: all 8 bullets are `` - `Name` — description. `` form; no fenced code | PASS |
+| 6 | Builder re-anchored against current §6.1 before editing | R2 worklog explicitly cites pre-edit re-read of original 4 bullets (928-931) for style calibration; R2 diff hunk `@@ -931,8 +931,8 @@` confirms edit landed at live position | PASS |
+
+**R1 AC count post-R2: 6/6 PASS.** No regressions.
+
+### Diff hygiene
+
+- `git diff HEAD~1 HEAD --stat`: 2 files touched — `SPEC.md` (+2, -2) + `workflow/drops/.../BUILDER_WORKLOG.md` (+45, -0).
+- `git diff HEAD~1 HEAD -- SPEC.md` hunk: `@@ -931,8 +931,8 @@` — exactly lines 934 (IDBuilder) and 935 (TailSymbolFor) replaced; lines 928-933 (Grammar / StructuralMapper / EnrichmentHooks / RefResolver / DepManifestParser / StdlibDetector) untouched; line 937 (`Adapters register at init via lang.Register…`) untouched.
+- No SPEC content outside lines 934-935 modified by R2. Surrounding §6 / §4 / §3 / §1 unaffected.
+
+### PLAN.md droplet state
+
+`PLAN.md:71` reads `**State:** done`. R2 is a mechanical refinement, not a re-build — state correctly remains `done` from R1 close. No further state transition needed.
+
+### Findings
+
+None.
+
+### Missing evidence
+
+None.
+
+### Certificate
+
+- **Premises:** (a) IDBuilder bullet must no longer reference §6.9; (b) TailSymbolFor §6.1 form must match §6.7's `TailSymbolFor(id)` parens form; (c) prose style across §6.1 bullets must be consistent (no multi-clause `;`-chains beyond the precedent established by `EnrichmentHooks`); (d) all 6 R1 ACs must still hold; (e) no unrelated SPEC edits; (f) droplet state still `done`.
+- **Evidence:** Read of SPEC.md:920-944 (full §6.1 bullet list), Read of SPEC.md:1220-1234 (§6.7 TailSymbolFor cross-ref site), Read of BUILDER_WORKLOG.md `Droplet 5b.1 — Round 2` section, Read of BUILDER_QA_FALSIFICATION.md `Round 1` (original Unknown + NIT texts), Read of PLAN.md:65-83 (droplet 5b.1 row + ACs), `rg "DepManifestParser|StdlibDetector|IDBuilder|TailSymbolFor" SPEC.md`, `rg "§6\.9" SPEC.md`, `rg "TailSymbolFor\(id\)" SPEC.md`, `git diff HEAD~1 HEAD --stat`, `git diff HEAD~1 HEAD -- SPEC.md`.
+- **Trace / cases:** Absorption 1 → IDBuilder bullet rewritten, §6.9 cross-ref removed, §6.7 anchor present, rg confirms no §6.9 reference at line 934. Absorption 2 → §6.1 parens form added, rg `"TailSymbolFor\(id\)"` shows 2 matches (§6.1 + §6.7) — alignment achieved. Absorption 3 → IDBuilder + TailSymbolFor shortened to single declarative phrases; DepManifestParser + StdlibDetector left at EnrichmentHooks-precedent density (defensible). R1 AC re-check → all 6 still PASS (4 rg counts + bullet-form scan + re-anchor attestation). Diff hygiene → only 2 SPEC lines changed (934 + 935), no leak to §6.2 / §6.7 / §6.9 / §4 / §3. State → PLAN.md:71 still `done`.
+- **Conclusion:** PASS. All 3 absorptions landed cleanly. All 6 R1 ACs preserved. No unrelated edits. No fabrication risk — every claim is backed by Read or rg.
+- **Unknowns:** None routable. UN-1 (MEDIUM) is now resolved (absorption 1). UN-2 (LOW) is now resolved (absorption 2). UN-3 (LOW gopls flake) is unchanged from R1 — not blocking 5b.1, monitor at 5b.2 gate if recurs.
+
+### Hylla Feedback
+
+N/A — R2 review touched non-Go files only (SPEC.md is markdown; QA files are markdown). Hylla is Go-only today; no Hylla queries warranted.
