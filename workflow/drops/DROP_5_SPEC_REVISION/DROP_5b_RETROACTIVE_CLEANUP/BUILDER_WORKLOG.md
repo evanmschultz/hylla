@@ -255,3 +255,80 @@ The full 22-entry shape-enum is per `POLYGLOT_REQUIREMENTS_FOR_TA.md` §4.1.
 ### Hylla Feedback
 
 N/A — R2 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today.
+
+## Droplet 5b.2 — Round 3
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Role:** Absorption pass — NIT-1 §4.2.1 stub enumeration update. Dev investigated and confirmed NOT a YAGNI breach. Droplet state remains `done` from R1.
+- **Files touched:**
+  - `SPEC.md` (worktree root) — §4.2.1: heading update, intro reframe, pointer-bullet replacement with stub form.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/BUILDER_WORKLOG.md` — appended R3 section (this entry).
+
+### SPEC.md edit 1 — §4.2.1 heading (line 509)
+
+**Before:**
+```
+#### §4.2.1 Type families — doc.* / concept.* / paper.* (stubs)
+```
+
+**After:**
+```
+#### §4.2.1 Type families — doc.* / concept.* / paper.* / code.* (stubs)
+```
+
+**Rationale:** Heading now lists all four type families defined in §4.2.1, consistent with intro claiming four namespaces.
+
+### SPEC.md edit 2 — §4.2.1 intro (line 511)
+
+**Before:**
+```
+Hylla's polyglot graph defines three type-family namespaces beyond code nodes. Per-type concrete predicate enumeration is deferred to per-format adapter drops (DROP_16+); these stubs commit the namespace.
+```
+
+**After:**
+```
+Hylla's polyglot graph defines four type-family namespaces. Per-type concrete predicate enumeration is deferred to per-format adapter drops (DROP_16+); these stubs commit the namespace.
+```
+
+**Rationale:** "Three ... beyond code nodes" was contradictory once `code.*` was enumerated in §4.2.1 (added R2). Reframed to "four type-family namespaces" — accurate count, no exclusionary framing.
+
+### SPEC.md edit 3 — §4.2.1 code.* entry (line 546 area)
+
+**Before** (single-line pointer-only bullet from R2):
+```
+**`code.*` type family** — language-neutral core (`code.Block`) + per-language extensions per §4.2.2. Concrete predicates per language land in adapter drops (DROP_16+).
+```
+
+**After** (stub form matching doc.*/concept.*/paper.* pattern):
+```
+**`code.*` type family** (structural code nodes; language-neutral core + per-language extensions per §4.2.2):
+
+- **`code.Block`** — language-neutral core block container (function, struct, method, class, etc.).
+- **`code.GoBlock`** — Go-specific extension type.
+- **`code.PythonBlock`** — Python-specific extension type.
+- **`code.TSBlock`** — TypeScript / JavaScript extension type.
+
+Concrete predicates per extension type land in adapter drops (DROP_16+) per §4.2.2.
+```
+
+**Rationale:** Stub form commits type names (same level as doc.*/concept.*/paper.* entries) without inlining concrete predicates (adapter-drop scope per §4.2.2 deferral). Structural parallelism with other three families now consistent.
+
+### Post-edit verification
+
+| Check | Result |
+|---|---|
+| Heading lists all 4 families | PASS — `doc.* / concept.* / paper.* / code.*` |
+| Intro says "four type-family namespaces" | PASS — "beyond code nodes" removed |
+| `code.*` sub-bullets match doc.*/concept.*/paper.* stub pattern | PASS — header + sub-bullets + deferral line |
+| No concrete predicates inlined in stub entries | PASS — GoBlock/PythonBlock/TSBlock bullets are type-name stubs only; predicate details remain in §4.2.2 |
+| §4.2.2 forward-pointer preserved | PASS — "per §4.2.2" in header + "per §4.2.2" in deferral line |
+| DROP_16+ adapter-drop deferral preserved | PASS — "Concrete predicates per extension type land in adapter drops (DROP_16+) per §4.2.2." |
+
+### Mage target run
+
+- Target: SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only absorption pass. No Go files touched.
+
+### Hylla Feedback
+
+N/A — R3 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today.

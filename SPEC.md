@@ -506,9 +506,9 @@ Concept nodes themselves carry:
 - `aliases` — synonym list for in-field query matching (backward-compatible; NOT removed). In addition to the flat synonym list, formal alias relationships are represented as `kind=ConceptAlias` graph nodes pointing to the canonical concept via an `alias-of` edge. To register an alias: `graph_edit.add_node(kind=ConceptAlias, slug=<alias-slug>)` + `graph_edit.add_edge(kind=alias-of, source=<alias-slug>, target=<canonical-slug>)`. `hylla.search` matches on both `aliases` list values AND on `kind=ConceptAlias` graph walks. The `aliases` list field is complemented by the graph-node alias pattern; it is not replaced by it. Concrete predicate enumeration for `kind=ConceptAlias` is deferred to the concept-registry rebuild drop (DROP_9).
 - `provenance` — how the concept was added (algorithm-classified / human-curated / external-ontology-imported).
 
-#### §4.2.1 Type families — doc.* / concept.* / paper.* (stubs)
+#### §4.2.1 Type families — doc.* / concept.* / paper.* / code.* (stubs)
 
-Hylla's polyglot graph defines three type-family namespaces beyond code nodes. Per-type concrete predicate enumeration is deferred to per-format adapter drops (DROP_16+); these stubs commit the namespace.
+Hylla's polyglot graph defines four type-family namespaces. Per-type concrete predicate enumeration is deferred to per-format adapter drops (DROP_16+); these stubs commit the namespace.
 
 All `doc.*` / `concept.*` / `paper.*` types share the universal predicate set from §4.1 + §4.1.1 + §4.2 (including `enrichment_*` family and `node_language`).
 
@@ -543,7 +543,14 @@ All `doc.*` / `concept.*` / `paper.*` types share the universal predicate set fr
 - **`paper.Paper`** — academic paper container.
 - **`paper.Reference`** — cited external paper.
 
-**`code.*` type family** — language-neutral core (`code.Block`) + per-language extensions per §4.2.2. Concrete predicates per language land in adapter drops (DROP_16+).
+**`code.*` type family** (structural code nodes; language-neutral core + per-language extensions per §4.2.2):
+
+- **`code.Block`** — language-neutral core block container (function, struct, method, class, etc.).
+- **`code.GoBlock`** — Go-specific extension type.
+- **`code.PythonBlock`** — Python-specific extension type.
+- **`code.TSBlock`** — TypeScript / JavaScript extension type.
+
+Concrete predicates per extension type land in adapter drops (DROP_16+) per §4.2.2.
 
 The full 22-entry shape-enum is per `POLYGLOT_REQUIREMENTS_FOR_TA.md` §4.1. Concrete predicate sets per type (e.g. `paper.Paper.doi: string @index(hash)`, `doc.Section.heading_level: int`) land in per-format adapter drops.
 
