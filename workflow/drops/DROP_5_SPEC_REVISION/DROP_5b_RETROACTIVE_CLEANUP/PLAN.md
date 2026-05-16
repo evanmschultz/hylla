@@ -68,7 +68,7 @@ All droplets share `SPEC.md` (single file, markdown-only). Sequential `blocked_b
 - **Paths:** `SPEC.md`
 - **Packages:** — (markdown-only)
 - **Blocked by:** — (first in chain)
-- **State:** todo
+- **State:** done
 - **Scope:** Add 4 new bullet items to the §6.1 per-language ingestion contract port list (currently at lines 928-931, 4 items: Grammar, StructuralMapper, EnrichmentHooks, RefResolver). Each new bullet follows the existing style (port name in backtick — one-line description).
   - `DepManifestParser` — reads dep manifests (go.mod, requirements.txt, Cargo.toml, etc.); emits Module nodes + declared-version `depends_on` edges (Pass 1 of §6.7 two-pass dep resolution).
   - `StdlibDetector` — classifies an import path as stdlib vs third-party per language; used by Pass 2 of §6.7 dep resolution.
