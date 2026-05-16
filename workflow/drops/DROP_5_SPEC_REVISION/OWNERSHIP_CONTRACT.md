@@ -95,7 +95,8 @@ Extends container `PLAN.md` slot reservations. Build-time slot recheck per C4 ru
 | §1.1.15 | Config canonical TOML + git-trackable | 5.5 | Reserved |
 | §1.1.16 | Search-result + graph-nav consumer-gate (5.2 NEW per dev-call 1.1 option-c split) | 5.2 | Pinned at 5.2 build time; 5.2 build phase active |
 | §1.1.17 | Concurrent-by-construction invariant — 5.3 lands SLOT + single-paragraph invariant statement stub (per §14.10 REFINED LOCK 2026-05-12); 5.7 owns full falsification clauses + ready-queue scheduler + goroutine pool + back-pressure semantics + execution-model integration | 5.3 (stub) + 5.7 (full clauses) | 5.3 stub status: pending build (PLAN R2 A30); 5.7 expansion: reserved at 5.7 build time |
-| §1.1.18+ | Reserved for 5.6 (concept canonical-ID + shadow impl + algo registry) | 5.6 | Reserved; pinned at 5.6 SKETCH time |
+| §1.1.18+ | Reserved for 5.6 (concept canonical-ID + shadow impl + algo registry) | 5.6 | Reserved; pinned at 5.6 SKETCH time — §1.1.18 landed in SPEC (concept canonical-ID slug stability); §1.1.19 claimed by 5b.6 below |
+| §1.1.19 | Logger backed by stdlib log/slog (rebuild) | 5b.6 | Pinned at 5b.6 plan time per dev decision 2026-05-15 |
 
 **Slot ordering note:** slots are claimed in build-phase order, NOT plan-phase order. Sequence is 5.2 (build active) → 5.3 → 5.7 → 5.4 → 5.5 → 5.6 per dev-confirmed 2026-05-12 sequencing. If a parallel SKETCH-phase concurrent slot-claim conflict surfaces (unlikely given single-orchestrator), the contract is the tie-breaker.
 
