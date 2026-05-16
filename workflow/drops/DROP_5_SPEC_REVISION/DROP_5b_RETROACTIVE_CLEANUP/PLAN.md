@@ -182,7 +182,7 @@ SPEC.md §11.10 "Drop sequence" (SPEC:1649-1668) lists DROP_1 through DROP_16 in
 - A sentence to §11.10 noting the parallel-track model and cross-referencing `POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2` for the full ordering.
 - A `**Track 2 — Hylla FE (parallel with Track 1)**` bold-label block APPENDED AT THE END of existing §11.11, listing DROP_6F (stil-solid scaffold), DROP_7F (ro-vim → hylla-vim rename + bridge port), DROP_8F (Hylla Wails desktop app skeleton), DROP_9F (graph view component), DROP_10F+ (feature drops). Content verbatim from Part XII.2 lines 778-786. The "first wiring milestone" (DROP_21 MCP service-layer) is included. Builder DOES NOT restructure existing §11.11 bullets under a new `Track 1` sub-header — the existing bullets implicitly ARE Track 1 and must remain as-is. Builder DOES NOT create a new `### 11.X` slot for this content; all Track 2 content appends inside the existing §11.11 body.
 - NOTE: §11.10 is labeled "proposed; subject to dev direction" — the parallel-track content is dev-confirmed per Part XII.2 intro text ("per dev direction 2026-05-12"). Builder preserves the "proposed; subject to dev direction" qualifier on the section header while adding Track 2 as confirmed content.
-- DROP_X NUMBERING RECONCILIATION (R4 addition — UN-R2-1 absorbed, dev decision 2026-05-16): §11.10's 14-item numbered list (verified at SPEC.md:1685-1698 post-5.6 close; re-find line numbers after 5b.5 edits) assigns DROP_6=storage adapter, DROP_7=ingest pipeline foundation, DROP_8=per-language tree-sitter adapters, DROP_9=service layer, DROP_16=hosted API+cloud-auth. These conflict with POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2's canonical 33-drop numbering (DROP_6=Logger port, DROP_7=StoragePort interface, DROP_8=Algorithm registry skeleton, DROP_9=Concept registry+canonical-ID, DROP_16=Go language adapter; verified at POLYGLOT:707-732). Builder must pick one of two options and execute it within this same builder round — see AC 2.
+- DROP_X NUMBERING RECONCILIATION (R4 addition — UN-R2-1 absorbed; R5 revision — option (i) dropped, dev decision 2026-05-16): §11.10's 14-item numbered list (verified at SPEC.md:1685-1698 post-5.6 close; re-find line numbers after 5b.5 edits) assigns DROP_6=storage adapter, DROP_7=ingest pipeline foundation, DROP_8=per-language tree-sitter adapters, DROP_9=service layer, DROP_16=hosted API+cloud-auth. These conflict with POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2's canonical 33-drop numbering (DROP_6=Logger port, DROP_7=StoragePort interface, DROP_8=Algorithm registry skeleton, DROP_9=Concept registry+canonical-ID, DROP_16=Go language adapter; verified at POLYGLOT:707-732). Builder MUST fully renumber §11.10's list to match Part XII.2 (see AC 2). Per dev decision 2026-05-16: option (i) cross-ref replacement was considered and dropped — cross-SPEC consistency evidence shows 6 SPEC sections outside §11.10 ALREADY use POLYGLOT-canonical numbering (SPEC:432/441 — DROP_10 shadow-graph; SPEC:553 — DROP_16+ adapters; SPEC:627/628 — DROP_8 algorithm registry; SPEC:704 — DROP_9 concept registry), making §11.10 the ONLY non-canonical site; option (ii) full renumber is the only clean-consistent path.
 
 **Part B — Logger port SPEC sections (per Part XV; dev decision 2026-05-15 to pre-commit in 5b.6):**
 SPEC.md §2.4 (SPEC:150-163) currently says "Logger (`internal/ports/logger.go`) — 10 methods (Charm-log-backed)." This is a current-tree inventory entry. The rebuild Logger is a 5-method port (Debug/Info/Warn/Error/With) backed by slog (Part XV.2). Builder amends §2.4 to add a parenthetical clarifying the rebuild shape: "...10 methods (Charm-log-backed); **rebuild**: 5-method slog-backed port (§2.9 + §1.1.19) — `SetLevel`/`SetPrefix`/etc. setter methods moved to `LoggerConfig` struct consumed at adapter construction."
@@ -196,10 +196,9 @@ rg audit (see Notes §7 below) confirms §1.3, §1.4, §4.4, §4.5, §9.3, §10,
 
 **Acceptance criteria** (each yes/no-verifiable):
 1. `rg "Track 1\|Track 2" SPEC.md` returns ≥2 matches in the §11.10/§11.11 area — the two-track framing is present.
-2. **[R4 — DROP_X numbering reconciliation]** §11.10's stale single-track DROP_N assignments are eliminated. Builder picks ONE of:
-   - **(i) Cross-ref replacement**: Replace §11.10's 14-item numbered list with a one-sentence cross-ref: "`POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2` is the canonical drop sequence and numbering; SPEC §11.10 is non-authoritative for drop ordering." Verify: `rg "DROP_6.*storage adapter\|DROP_7.*ingest pipeline\|DROP_8.*tree-sitter\|DROP_9.*service layer" SPEC.md` returns 0 matches (stale assignments eliminated). These `rg` patterns are discriminating against other SPEC sections' DROP_N references — §4.2.x uses "adapter drops (DROP_16+)" form only, without "storage adapter" or "ingest pipeline" phrasing.
-   - **(ii) Renumber to match Part XII.2**: Update §11.10's numbered list to match POLYGLOT Part XII.2's canonical 33-drop assignments (DROP_6=Logger port, DROP_7=StoragePort interface, DROP_8=Algorithm registry skeleton, DROP_9=Concept registry+canonical-ID, DROP_16=Go language adapter, etc.). Verify: same `rg` pattern returns 0 matches.
-   - Post-build constraint (either path): `rg "DROP_6.*storage adapter\|DROP_7.*ingest pipeline\|DROP_8.*tree-sitter\|DROP_9.*service layer" SPEC.md` returns **0 matches** — the collision with POLYGLOT Part XII.2 is resolved.
+2. **[R5 — DROP_X numbering reconciliation; option (i) dropped; option (ii) pinned]** §11.10's numbered list is FULLY RENUMBERED to match POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2 (lines 707-786). Hard floor: DROP_6 through DROP_18 inclusive (foundation layer through first-wave language adapters: DROP_6=Logger port, DROP_7=StoragePort interface, DROP_8=Algorithm registry skeleton, DROP_9=Concept registry+canonical-ID, DROP_10=Shadow-graph, DROP_11=DGraph adapter, DROP_11.5=Config cascade, DROP_12-15=Doc adapters, DROP_16=Go adapter, DROP_17=TS+JS adapter, DROP_18=Swift adapter). Builder may extend through DROP_31+/DROP_X if structurally coherent, but DROP_6-18 is the minimum. DROP_3 / DROP_4 / DROP_5 entries are correct as-is and may be retained; the renumber obligation covers DROP_6 onward only. Note: §4.2.x uses "adapter drops (DROP_16+)" form only, without "storage adapter" or "ingest pipeline" phrasing — the negative rg pattern below does not false-positive against §4.2.x.
+   - **Negative check (stale assignments eliminated):** `rg "DROP_6.*storage adapter\|DROP_7.*ingest pipeline\|DROP_8.*tree-sitter\|DROP_9.*service layer" SPEC.md` returns **0 matches**.
+   - **Positive check (canonical assignments present — aligns with existing SPEC cross-refs at SPEC:432/441/553/627/628/704):** `rg "DROP_8.*[Aa]lgorithm registry" SPEC.md` returns ≥1 match AND `rg "DROP_9.*[Cc]oncept registry" SPEC.md` returns ≥1 match AND `rg "DROP_10.*[Ss]hadow" SPEC.md` returns ≥1 match AND `rg "DROP_11.*DGraph adapter" SPEC.md` returns ≥1 match AND `rg "DROP_16.*Go" SPEC.md` returns ≥1 match.
 3. `rg "XII\.2\|POLYGLOT_GDD_DESIGN_NOTES" SPEC.md` returns ≥1 match in the §11 area — cross-reference to Part XII.2 is present.
 4. `rg "DROP_6F\|DROP_7F\|DROP_8F" SPEC.md` returns ≥3 matches — FE track drops named in §11.11.
 5. `rg -n "Rebuild Logger port specification" SPEC.md` returns ≥1 match AND `rg -n "^### 2\.9 " SPEC.md` returns exactly 1 match — new Logger port specification section exists at the correct §2.9 slot (§2.6 "Error contracts", §2.7 "Magefile target surface", and §2.8 "Non-Go contract artifacts" are OCCUPIED and must remain untouched).
@@ -307,13 +306,15 @@ Note: "SPEC §10" in the REFINEMENTS entry refers to SPEC §11.10 "Drop sequence
 
 ### §8 R3 revision record — plan-QA R1 falsification CE absorptions (2026-05-15)
 
+**Note: AC numbering in this section is pre-R4. R4 renumbered ACs 2-10 → ACs 3-11; R5 rewrote AC 2 in place (count unchanged at 11). References to "AC 4" below mean current AC 5; references to "AC 9" below mean current AC 10.**
+
 Revisions applied in-place per WORKFLOW.md Phase 3 step 4. No round-heading bumps; R1 QA files remain in tree as audit.
 
 **CE-1 (HIGH) — Logger §-slot §2.6 collision → §2.9:**
 - Root cause: planner rg used `§2\.6` literal (cross-ref form); `### 2.6` header form was not checked. SPEC.md §2 has 8 subsections (§2.1-§2.8); §2.6 "Error contracts" was occupied.
 - Resolution: Logger port specification placed at §2.9 (next-available after §2.8 "Non-Go contract artifacts" at SPEC:181+). Dev decision 2026-05-15.
 - §2.4 port-list bullet keeps the existing `observability/logger` mention as a pointer; deep slog-backed specification lives in §2.9 with cross-ref back.
-- AC 4 rewritten to content-bearing form: `rg -n "Rebuild Logger port specification" SPEC.md ≥ 1` AND `rg -n "^### 2\.9 " SPEC.md = 1`.
+- AC 5 (pre-R4: "AC 4") rewritten to content-bearing form: `rg -n "Rebuild Logger port specification" SPEC.md ≥ 1` AND `rg -n "^### 2\.9 " SPEC.md = 1`.
 
 **CE-2 (MEDIUM) — §11.11 append-only (not restructure):**
 - §11.11 "Parallel vs sequential" is topic-fit for Track 1/Track 2 framing; no new §-slot needed.
@@ -324,13 +325,35 @@ Revisions applied in-place per WORKFLOW.md Phase 3 step 4. No round-heading bump
 - Resolution: defer to post-DROP_5 SPEC-tooling drop. NOT a new 5b.7 droplet. Rationale: sentinel tightening is plan-authoring process discipline, not a SPEC-text obligation; mixing into 5b muddies the markdown-only SPEC-edit scope. Dev decision 2026-05-15.
 - No new droplet added. Explicit deferral recorded here to prevent re-discovery in future sweeps.
 
-**CE-4 (LOW) — AC 9 §1.1.18 omission from re-anchor list:**
-- AC 9 previously named §11.10 / §11.11 / §2.4 / §2.5 but omitted §1.1.18 (which §1.1.19 appends after). 5b.5's edits may shift line numbers through §1.1.18's position.
-- Resolution: AC 9 amended to include §1.1.18 and §2.8 in re-anchor list; hint added that §1.1.19 appends after §1.1.18 and §2.9 appends after §2.8.
+**CE-4 (LOW) — AC 10 (pre-R4: "AC 9") §1.1.18 omission from re-anchor list:**
+- AC 10 (pre-R4 numbering: AC 9) previously named §11.10 / §11.11 / §2.4 / §2.5 but omitted §1.1.18 (which §1.1.19 appends after). 5b.5's edits may shift line numbers through §1.1.18's position.
+- Resolution: AC 10 amended to include §1.1.18 and §2.8 in re-anchor list; hint added that §1.1.19 appends after §1.1.18 and §2.9 appends after §2.8.
 
 **Proof informational 1.1 — §1.1.19 OWNERSHIP_CONTRACT §2 slot-table row:**
 - §1.1.19 claim by 5b.6 was not recorded in OWNERSHIP_CONTRACT §2 slot-reservation table.
 - Resolution: planner R3 adds `§1.1.19 | Logger backed by stdlib log/slog (rebuild) | 5b.6 | Pinned at 5b.6 plan time per dev decision 2026-05-15` row to OWNERSHIP_CONTRACT §2 table.
 
-**Proof informational 1.2 — AC 9 process-vs-outcome shape:**
+**Proof informational 1.2 — AC 10 (pre-R4: "AC 9") process-vs-outcome shape:**
 - Informational only; consistent with earlier droplet AC pattern. No PLAN.md edit.
+
+### §9 R5 absorption record (2026-05-16)
+
+Revisions applied in-place per WORKFLOW.md Phase 3 step 4. R3 QA files remain in tree as audit. AC count unchanged (11).
+
+**CE-R3.3 (HIGH) absorbed — option (i) dropped; option (ii) pinned with explicit upper bound:**
+- Cross-SPEC consistency evidence (verified directly): §11.10 is the ONLY non-canonical-numbering site in SPEC.md. Six sites outside §11.10 already use POLYGLOT-canonical numbering: SPEC:432/441 (DROP_10 shadow-graph validation), SPEC:553 (DROP_16+ adapter drops), SPEC:627/628 (DROP_8 algorithm registry), SPEC:704 (DROP_9 concept registry). Option (i) cross-ref replacement considered and dropped — it leaves a near-empty §11.10 with "Likely shape:" lead-in dangling and a trailing "this captures one valid shape" without a referent; it also fails the always-lean-clean-consistent principle.
+- Resolution: AC 2 rewritten as single-option (option ii) specification. Hard floor: DROP_6-18 inclusive (foundation through first-wave language adapters). DROP_3/4/5 retained as-is. Builder may extend through DROP_31+/DROP_X if coherent.
+- Dev directive: always-lean-clean-consistent (2026-05-16) applied directly — option (ii) is the only path that preserves SPEC's existing internal consistency.
+
+**CE-R3.2 (MEDIUM) resolved — moot by option (i) removal:**
+- CE-R3.2 attacked the "Likely shape:" lead-in dangling under option (i). Since option (i) is removed from AC 2 entirely, CE-R3.2 is automatically resolved with no additional edit required.
+
+**CE-R3.1 (MEDIUM) absorbed — rg constraint widened to positive + negative content check:**
+- Original AC 2 had only a negative rg check (zero matches for stale phrases). A builder could rename the four discriminating phrases without correcting the topology and still pass.
+- Resolution: AC 2 now carries both a negative check (stale phrases gone: `rg "DROP_6.*storage adapter\|DROP_7.*ingest pipeline\|DROP_8.*tree-sitter\|DROP_9.*service layer" SPEC.md = 0`) AND five positive checks (canonical assignments present, keyed to the DROP_N cross-refs already in SPEC outside §11.10: DROP_8/Algorithm registry, DROP_9/Concept registry, DROP_10/Shadow, DROP_11/DGraph adapter, DROP_16/Go).
+
+**CE-R3.4 (LOW) absorbed — Notes §8 AC references updated to current numbering:**
+- Notes §8 used pre-R4 AC numbering throughout ("AC 4", "AC 9" × 3). Post-R4 renumber shifted these to AC 5 and AC 10 respectively.
+- Resolution: Notes §8 now carries a preamble noting "pre-R4 AC numbering applies in this section." Three stale "AC 4"/"AC 9" references in CE-1, CE-4, and informational 1.2 updated to "AC 5 (pre-R4: 'AC 4')" / "AC 10 (pre-R4: 'AC 9')" form.
+
+**Authority reference:** always-lean-clean-consistent principle (dev directive 2026-05-16, `feedback_always_lean_clean_consistent`). R5's option-pruning decision flows directly from this directive.
