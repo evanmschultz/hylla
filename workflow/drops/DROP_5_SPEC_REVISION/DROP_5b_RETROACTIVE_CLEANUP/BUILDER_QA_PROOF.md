@@ -410,3 +410,68 @@ N/A — R3 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown)
 ### Hylla Feedback
 
 N/A — R4 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries warranted.
+
+## Droplet 5b.3 — Round 1
+
+- **Verdict:** pass
+- **Round:** 1
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-16
+- **Claim under review:** R1 substituted `Document, Section, Heading, Paragraph` → `doc.*` prefixed forms in §6.2 Structural row, added inline code-vs-human-language disambig at §4.2.1 `node_language` predicate definition, and added §6.5 `node_language` value-domain paragraph; R2 absorption then aligned the §6.2 Structural row to §4.2.1 canonical (`doc.Doc, doc.Section, doc.Paragraph` — 3 entries; `doc.Document` corrected to `doc.Doc`; `doc.Heading` absorbed into §4.2.1's heading-anchored `doc.Section` model). 6/6 PLAN.md updated ACs satisfied; markdown-only droplet (no mage gate).
+
+### Evidence by acceptance criterion (PLAN.md L113-119)
+
+| AC | Criterion | Evidence | Result |
+|---|---|---|---|
+| 1 | `rg "doc\.Doc\b" SPEC.md` ≥1 match in §6.2 Structural row (canonical type-family root container present, matching §4.2.1) | `rg -n 'doc\.Doc\b' SPEC.md` returns 2 matches: `SPEC.md:519` (§4.2.1 canonical `doc.Doc` stub entry) + `SPEC.md:997` (§6.2 Structural row, the new entry). §6.2 row present. | PASS |
+| 2 | §6.2 Structural row shows `doc.Doc, doc.Section, doc.Paragraph` (3 prefixed entries; `Heading` absorbed into `doc.Section`); `rg "doc\.Document" SPEC.md` = 0; `rg "doc\.Heading" SPEC.md` = 0 | Read `SPEC.md:997` (exact text): `\| Structural \| \`doc.Doc\`, \`doc.Section\`, \`doc.Paragraph\` (content-heavy) \|` — 3 entries, all prefixed. `rg -n 'doc\.Document\|doc\.Heading' SPEC.md` returns 0 matches across entire SPEC.md. R1 wrong form (`doc.Document, doc.Heading`) fully eradicated by R2. | PASS |
+| 3 | `rg "node_language" SPEC.md` ≥3 matches after amendment (was 2 at audit; adds ≥1 in §6.5 area) | `rg -n 'node_language' SPEC.md` returns 4 matches: `SPEC.md:513` (universal-predicate-set sentence, pre-existing from 5b.2-R4), `SPEC.md:515` (predicate definition + new R1 inline disambig), `SPEC.md:561` (§4.2.2 `code.Block` universal-predicates list, pre-existing from 5b.2-R1), `SPEC.md:1088` (new §6.5 value-domain paragraph). Net new in §6.5 = +1 (line 1088). Threshold ≥3 satisfied (4 actual). | PASS |
+| 4 | §6.5 amendment makes explicit code-language vs human-language dual use; predicate name is `node_language` (Option K) | Read `SPEC.md:1088` (verbatim): `**\`node_language\` value domain (code vs human language):** The language identifiers in this catalog (\`go\`, \`python\`, \`typescript\`, \`rust\`, etc.) are the values stored in \`node_language\` for code-corpus nodes (§4.2.1). Doc-corpus nodes use \`node_language\` to store human language values (\`en\`, \`es\`, \`zh\`, etc.). Both code-language and human-language values use the same universal \`node_language\` predicate — the distinction is by corpus type, not by predicate name (Option K per dev decision 2026-05-15; see §4.2.1 for predicate definition).` — names both domains, preserves `node_language` predicate name, explicitly cites Option K. | PASS |
+| 5 | `Academic` and `Code-doc cross` rows in §6.2 table retain unprefixed kind names | Read `SPEC.md:998-999`: row 998 `\| Academic (paper-specific) \| \`Theorem\`, \`Lemma\`, \`Proof\`, \`Definition\`, \`Corollary\`, \`Example\`, \`Remark\`, \`BibEntry\` \|` and row 999 `\| Code-doc cross (project docs) \| \`README\`-Section, \`CHANGELOG\`-Entry, \`API-Doc\`-Function, \`Tutorial\`-Step, \`RFC\`-Section \|` — both unchanged from pre-5b.3 state. No `doc.*` prefixing applied. | PASS |
+| 6 | Builder re-anchors against current §6.2 table and §6.5 positions before editing | BUILDER_WORKLOG.md 5b.3 R1 "Pre-edit re-anchor results" table documents: §6.2 Structural row cited line 965 (pre-5b) confirmed shifted to 997 (post-5b.1 + 5b.2); §6.5 cited 1046-1054 (pre-5b) confirmed shifted to 1078; §4.2.1 node_language cited 513-515 unchanged. R2 worklog records re-read of SPEC.md L988-1000 and L510-536 before §6.2 alignment edit. Both rounds Read-confirmed positions before Edit. | PASS |
+
+**AC count: 6/6 PASS**
+
+### Section 0 — SEMI-FORMAL REASONING
+
+- **Premises (what must hold for the claim to be correct):**
+  1. §6.2 Structural row final state = `doc.Doc, doc.Section, doc.Paragraph` (3 prefixed entries, §4.2.1-canonical aligned).
+  2. SPEC.md carries zero `doc.Document` and zero `doc.Heading` strings (R1 misalignment fully corrected by R2).
+  3. §4.2.1 doc.* canonical (L517-535) preserved — no regression from 5b.3 R1+R2 edits.
+  4. §4.2.1 `node_language` predicate definition (L515) carries inline code-vs-human-language disambig per row 51 §4.2.1 sub-obligation.
+  5. §6.5 carries a value-domain disambig paragraph reinforcing Option K + §4.2.1 cross-ref.
+  6. PLAN.md droplet 5b.3 row state = `done`.
+  7. §4.1.1 (5b.2 territory) + §4.2.2 (5b.2 territory) + §7.1 (5b.2 territory) + §6.1 (5b.1 territory) unchanged by 5b.3 R1+R2 edits.
+
+- **Evidence:**
+  - **Premise 1** confirmed by Read `SPEC.md:997` — exact text `| Structural | \`doc.Doc\`, \`doc.Section\`, \`doc.Paragraph\` (content-heavy) |`.
+  - **Premise 2** confirmed by `rg -n 'doc\.Document|doc\.Heading' SPEC.md` returning 0 matches.
+  - **Premise 3** confirmed by Read `SPEC.md:517-535`: full §4.2.1 doc.* stub block intact — `doc.Doc` (L519), `doc.Section` (L520), `doc.Paragraph` (L521), plus 13 additional doc.* extensions (CodeBlock through ReferenceEntry). The 4 entries the spawn prompt cited as "517-535" are all present; the actual stub block runs 17 entries spanning 17 lines.
+  - **Premise 4** confirmed by Read `SPEC.md:515` — exact text appends the R1 inline disambig sentence: "Code-corpus nodes store the programming language (`go`, `python`, `typescript`, etc.); doc-corpus nodes store the human language (`en`, `es`, `zh`, etc.); both use the same `node_language` predicate (per §6.5 catalog + Option K)." Cross-refs to §6.5 + Option K both present. (Note: spawn prompt cited L513 for inline disambig; actual placement is L515 — the predicate-definition line. L513 is the universal-predicate-set sentence added by 5b.2-R4. Builder's choice of L515 is the correct semantic anchor — disambig belongs at the predicate definition itself, not at the family-level summary line. PLAN.md row 51 scope text explicitly says "verify SPEC:513 `node_language` definition" referring to the predicate definition by section anchor, and the predicate definition has since shifted to L515 by 5b.2 prior edits. Substance over line citation — no finding.)
+  - **Premise 5** confirmed by Read `SPEC.md:1088` — value-domain paragraph between §6.5 rationale (L1086) and §6.6 heading (L1090). Names both code-language values (`go`, `python`, `typescript`, `rust`) and human-language values (`en`, `es`, `zh`). Explicitly states "Option K per dev decision 2026-05-15" and cross-refs §4.2.1.
+  - **Premise 6** confirmed by Read of `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md:110` — `**State:** done` on the 5b.3 droplet row.
+  - **Premise 7** confirmed by `git diff HEAD~3 HEAD -- SPEC.md`: total churn 4 insertions, 2 deletions across 2 chunks — chunk 1 at L512 (§4.2.1 line 515 disambig append), chunk 2 at L994 (§6.2 Structural row substitution) + L1085 area (§6.5 disambig paragraph). No §4.1.1 (L477-498 area), no §4.2.2 (L557-572 area), no §7.1 (L1351 area), no §6.1 (L928-940 area) lines in any diff chunk.
+
+- **Trace or cases:**
+  - **Case A — R1 wrong-form correction by R2:** R1 produced `doc.Document, doc.Section, doc.Heading, doc.Paragraph` (4 entries; both `doc.Document` and `doc.Heading` misaligned with §4.2.1 canonical which commits `doc.Doc` and absorbs heading into `doc.Section`). R2 absorption replaced with `doc.Doc, doc.Section, doc.Paragraph` (3 entries; canonical-aligned). `rg` for either wrong form returns 0 — full eradication. Correction landed cleanly in one R2 edit.
+  - **Case B — §4.2.1 canonical preservation:** R2 edit was scoped to §6.2 only. Read L517-535 confirms `doc.Doc`, `doc.Section`, `doc.Paragraph` and 14 additional doc.* extension types (`doc.CodeBlock`, `doc.List`, `doc.ListItem`, `doc.Table`, `doc.TableRow`, `doc.TableCell`, `doc.Blockquote`, `doc.Image`, `doc.Link`, `doc.Figure`, `doc.FigureCaption`, `doc.Equation`, `doc.Citation`, `doc.Abstract`, `doc.Footnote`, `doc.DefinitionList`, `doc.Frontmatter`, `doc.ReferenceEntry`) all intact. The §6.2 Structural row deliberately enumerates only the 3 "content-heavy" entries — the broader doc.* family lives in §4.2.1.
+  - **Case C — §6.2 row asymmetry with Academic + Code-doc cross rows:** §6.2 Structural row is now `doc.*` prefixed (post-5b.3); Academic and Code-doc cross rows remain unprefixed. Per PLAN.md row 73 scope: "Academic and Code-doc cross rows remain unchanged — those kind names are not yet in the `doc.*` namespace; deferred to per-format-adapter drops (DROP_16+) per OWNERSHIP_CONTRACT row 73." This is a deliberate scope boundary, not a regression.
+  - **Case D — inline disambig anchor placement (L515 vs L513):** spawn prompt cited L513 as the disambig anchor; actual builder placement is L515. L513 is the universal-predicate-set summary line ("All four type families ... share the universal predicate set ... including `enrichment_*` family and `node_language`"). L515 is the `node_language` predicate definition itself. Inline disambig belongs at the predicate definition for direct semantic adjacency. PLAN.md row 51 scope wording references the predicate by section anchor, not line number — the L513 citation in the spawn prompt was a pre-flight orientation pointer to the §4.2.1 area, not a strict line-number requirement. Builder's L515 placement is semantically correct.
+  - **Case E — §6.5 disambig vs §4.2.1 inline disambig redundancy check:** L515 inline says "doc-corpus nodes store the human language (`en`, `es`, `zh`, etc.); both use the same `node_language` predicate (per §6.5 catalog + Option K)". L1088 §6.5 paragraph says "the language identifiers in this catalog (`go`, `python`, `typescript`, `rust`, etc.) are the values stored in `node_language` for code-corpus nodes (§4.2.1). Doc-corpus nodes use `node_language` to store human language values...". The two sites are complementary, not redundant: L515 anchors the disambig at the predicate definition; L1088 anchors it at the language catalog. The bidirectional cross-refs (L515 → §6.5; L1088 → §4.2.1) form a coherent two-anchor explanation pattern. No contradiction or duplication.
+  - **Case F — Option K compliance:** Both new SPEC sites explicitly preserve the `node_language` predicate name. L515: "both use the same `node_language` predicate". L1088: "Both code-language and human-language values use the same universal `node_language` predicate — the distinction is by corpus type, not by predicate name (Option K per dev decision 2026-05-15)". No rename, no split, no parallel predicate. Option K honored.
+  - **Case G — No regression on 5b.1 / 5b.2 territory:** `git diff HEAD~3 HEAD --stat -- SPEC.md` shows 4+/2- across 2 chunks. The chunk locations (L512 and L994) are strictly inside §4.2.1 (L509-555) and §6.2 (L975+ / §6.5 L1078+). §6.1 (L928-940), §4.1.1 (L477-498), §4.2.2 (L557-572), §7.1 (L1351) are all outside the diff chunks. Read-spot-checks of these sections confirm pre-5b.3 state preserved.
+  - **Case H — Droplet state + commit hygiene:** PLAN.md L110 `**State:** done` for 5b.3. Three commits cover R1+R2: `9241bb9 feat(spec): drop 5b.3 §6.2 doc.* + §6.5 language disambig` (R1), `c080e6c docs(drop-5b): orch-direct fix 5b.3 ac to align with §4.2.1 canonical` (orchestrator AC fix), `36da280 feat(spec): drop 5b.3 r2 §6.2 align to §4.2.1 doc.doc canonical` (R2 absorption). All three subject lines comply with conventional-commit + lowercase + subject-only rules per CLAUDE.md. Markdown-only droplet — no `mage check` gate per `feedback_no_mage_gate_for_markdown_droplets` (repo-wide gate fires at DROP_5 L1 close).
+
+- **Conclusion:** PASS. All 6 PLAN.md acceptance criteria satisfied under combined R1 + R2 state. R1's `doc.Document` / `doc.Heading` misalignment fully corrected by R2 absorption to the §4.2.1-canonical 3-entry form. The two new disambig sites (L515 inline + L1088 §6.5 paragraph) form a coherent bidirectional cross-ref explaining Option K's single-predicate dual-domain semantics. No regression on §6.1 / §4.1.1 / §4.2.2 / §7.1 (5b.1 + 5b.2 territory) — diff scope confirmed minimal (4+/2-, 2 chunks, both inside 5b.3-owned sections). Droplet 5b.3 state correctly flipped to `done` in PLAN.md L110.
+
+- **Unknowns:** None. R1 misalignment was already QA-routed to dev → orchestrator-direct AC fix (commit c080e6c) → R2 absorption (commit 36da280); the post-R2 state is what the spawn prompt asks me to verify, and it is clean.
+
+### Verdict
+
+- **Verdict:** pass
+- **Round:** 1
+- **Findings:** 0
+
+### Hylla Feedback
+
+N/A — task touched non-Go files only (SPEC.md is markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet.

@@ -426,3 +426,70 @@ The R4 addition mirrors `paper.Paper.doi`'s decoration shape. The example list i
 ### Hylla Feedback
 
 N/A — R4 review touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries warranted for this markdown-only absorption pass review.
+
+## Droplet 5b.3 — Round 1
+
+- **Verdict:** pass
+- **Round:** 1
+- **Reviewer:** `go-qa-falsification-agent`
+- **Reviewed at:** 2026-05-16
+- **Scope:** Combined R1 + R2 build state for droplet 5b.3. R1 landed §6.2 doc-namespace prefix (4 entries, R1's literal-AC interpretation), §4.2.1:515 inline disambig, §6.5 `node_language` value-domain paragraph. R2 absorbed the §6.2 row into §4.2.1's canonical 3-entry form (`doc.Doc, doc.Section, doc.Paragraph`) per dev resolution 2026-05-16. Final delivered state attacked here.
+
+### Attack execution
+
+Nine attack vectors attempted. Two yield LOW-severity advisory counterexamples; seven REFUTED or EXHAUSTED with no counterexample found.
+
+| # | Attack | Result |
+|---|---|---|
+| 1 | §6.2 collapse 4→3 entries — does any downstream content assume `Heading` is a separate structural kind? | EXHAUSTED — `rg -in "heading"` over SPEC.md returns 5 matches: SPEC.md:520 (`doc.Section` = heading-anchored container, attribute), SPEC.md:555 (`doc.Section.heading_level: int` predicate — heading as Section attribute), SPEC.md:1298, SPEC.md:1300 (heading title → slug derivation, markdown construct not graph kind), SPEC.md:1403 ("section-heading regex" as input). Zero references to `Heading` as an independent graph kind. R2 collapse semantically clean. |
+| 2 | §6.2 Academic + Code-doc cross rows still unprefixed — cross-row consistency | REFUTED — AC #5 explicitly requires unprefixed retention (deferred to DROP_16+ per OWNERSHIP_CONTRACT row 73 + row 64); intentional, not a bug. |
+| 3 | §4.2.1:515 inline disambig over-commits Option K | REFUTED — line 515 wording "both use the same `node_language` predicate (per §6.5 catalog + Option K)" matches Option K = universal predicate exactly. |
+| 4 | §6.5 amendment completeness — both code-lang + human-lang mapped to `node_language` | REFUTED — SPEC.md:1088 explicit: "Both code-language and human-language values use the same universal `node_language` predicate". |
+| 5 | OWNERSHIP_CONTRACT row 73 stale post-R2 absorption | **CE-5b.3.R1-1 (LOW, advisory)** — see below. |
+| 6 | R2 absorbed Heading→`doc.Section` implicitly without inline §6.2 explanation | **CE-5b.3.R1-2 (LOW, advisory)** — see below. |
+| 7 | §6.2 lacks cross-ref pointer to §4.2.1 | Merged into CE-5b.3.R1-2 (same root cause: no in-SPEC pointer from §6.2 row to §4.2.1 canonical). |
+| 8 | Diff scope outside SPEC.md + PLAN.md + BUILDER_WORKLOG.md | REFUTED — `git diff HEAD~3 HEAD --stat`: only those three files, totals +146/-6. Clean. |
+| 9 | R1's §4.2.1:515 disambig + §6.5 amendment survived R2 unchanged | REFUTED — read SPEC.md:515 + SPEC.md:1088 verbatim; both R1 contributions intact. R2 hunk confined to `@@ -994,7 +994,7 @@` SPEC.md:997 only (Structural row). |
+
+### Counterexamples
+
+**CE-5b.3.R1-1 (LOW severity, advisory, unmitigated but non-blocking)** — OWNERSHIP_CONTRACT row 73 prescription stale.
+
+- **Where:** `workflow/drops/DROP_5_SPEC_REVISION/OWNERSHIP_CONTRACT.md` row 73.
+- **What:** Row 73 still prescribes "Fix scope: §6.2 `Structural` row only — substitute `doc.Document, doc.Section, doc.Heading, doc.Paragraph`." Delivered §6.2 actually substitutes `doc.Doc, doc.Section, doc.Paragraph` (3 entries, not 4; `doc.Doc` not `doc.Document`).
+- **Why this is real:** Row 73 is the canonical reconciliation-obligation ledger for DROP_5b retroactive scope. A future reader cross-checking "what did 5b.3 ship vs what did OWNERSHIP_CONTRACT promise" will see divergence. Row 64 already commits the 3-entry root-container model, so the contract is internally inconsistent (row 64 vs row 73).
+- **Why LOW / non-blocking:** Droplet 5b.3's `Paths:` declares `SPEC.md` only — OWNERSHIP_CONTRACT.md is out-of-scope per the droplet's path manifest. PLAN.md row 5b.3 carries the R2 absorption note explicitly, so the audit trail is intact (PLAN.md is the more-canonical document for in-flight droplet rationale). ACs 1-6 all pass against delivered SPEC content.
+- **Suggested follow-up:** A future cleanup droplet (could fold into 5b.4 or a new 5b.X) should rewrite OWNERSHIP_CONTRACT row 73 to reflect: "substitute `doc.Doc, doc.Section, doc.Paragraph` (3 entries; `Heading` absorbed into `doc.Section` per §4.2.1 heading-anchored-container model)". Out of scope for 5b.3 itself.
+
+**CE-5b.3.R1-2 (LOW severity, advisory, unmitigated but non-blocking)** — §6.2 Structural row lacks in-SPEC cross-ref to §4.2.1 canonical.
+
+- **Where:** SPEC.md:997 (the §6.2 Document-side Tier 1 Structural row).
+- **What:** Final delivered row reads `| Structural | \`doc.Doc\`, \`doc.Section\`, \`doc.Paragraph\` (content-heavy) |`. Adjacent rows (Academic at SPEC.md:998 has 8 entries; Code-doc cross at SPEC.md:999 has 5 entries) make the 3-entry Structural row look truncated. A future SPEC reader has no in-SPEC signal that "Heading absorbed into `doc.Section`" is the explanation — they'd need to either (a) navigate to §4.2.1:520 and notice "heading-anchored container", or (b) read PLAN.md row 5b.3 which isn't part of the SPEC artifact.
+- **Why this is real:** SPEC.md is the canonical artifact for cascade consumers; PLAN.md is a workflow artifact. Clarity-of-canonical-form is at stake.
+- **Why LOW / non-blocking:** AC #2 specifies the exact 3-entry form (`doc.Doc, doc.Section, doc.Paragraph`) and is satisfied. ACs do not require a `(per §4.2.1)` pointer. No semantic break; readability/discoverability issue only.
+- **Suggested follow-up:** Trivial addition to §6.2 (could absorb into 5b.4 or a future cleanup droplet): change the row to `| Structural | \`doc.Doc\`, \`doc.Section\`, \`doc.Paragraph\` (content-heavy; canonical type-family per §4.2.1) |`, OR add a one-line note above the Document-side Tier 1 table referencing §4.2.1 as the canonical source for `doc.*` kinds.
+
+### AC re-verification
+
+| AC | Criterion | Result |
+|---|---|---|
+| 1 | `rg "doc\.Doc\b" SPEC.md` ≥1 match in §6.2 Structural row | PASS — `rg "doc\.Doc\b"` returns 2 matches: SPEC.md:519 (§4.2.1 canonical defn) + SPEC.md:997 (§6.2 Structural row). |
+| 2 | §6.2 Structural row = `doc.Doc, doc.Section, doc.Paragraph` (3 entries); `rg "doc\.Document" SPEC.md` = 0; `rg "doc\.Heading" SPEC.md` = 0 | PASS — verified SPEC.md:997 verbatim; `rg "Heading\|doc\.Heading\|doc\.Document"` returns 0 matches SPEC-wide. |
+| 3 | `rg "node_language" SPEC.md` ≥3 matches | PASS — `rg -c "node_language"` returns 4. |
+| 4 | §6.5 amendment makes code-lang + human-lang both → `node_language` explicit; Option K (no rename) | PASS — SPEC.md:1088 paragraph names both value domains, preserves predicate name, cites "Option K per dev decision 2026-05-15". |
+| 5 | Academic + Code-doc cross rows retain unprefixed names | PASS — SPEC.md:998-999 unchanged (`Theorem, Lemma, ...` + `README-Section, ...`). |
+| 6 | Builder re-anchored before edits | PASS — BUILDER_WORKLOG.md:398-404 documents R1 re-anchor table (line 997 Structural row, 1078 §6.5 start, 513-515 §4.2.1); BUILDER_WORKLOG.md:482-484 documents R2 re-anchor (re-read 988-1000 + 510-536). |
+
+**AC count: 6/6 PASS.**
+
+### 5-field certificate
+
+- **Premises:** (a) Combined R1+R2 final state delivers §6.2 Structural row at SPEC.md:997 as 3 entries (`doc.Doc, doc.Section, doc.Paragraph`); (b) §4.2.1:515 carries R1 inline disambig + §6.5:1088 carries R1 value-domain paragraph, both intact post-R2; (c) `Heading` removed SPEC-wide as graph kind, preserved as `doc.Section`'s heading-anchored-container attribute (§4.2.1:520) and `doc.Section.heading_level` predicate (SPEC.md:555); (d) diff scope = SPEC.md + PLAN.md + BUILDER_WORKLOG.md only; (e) PLAN.md state = `done`; (f) ACs 1-6 satisfied.
+- **Evidence:** `git diff HEAD~3 HEAD --stat` (3 files, +146/-6); `git diff HEAD~3 HEAD -- SPEC.md` (3 hunks at lines 512, 994, 1085); Read SPEC.md:505-540 (§4.2.1 canonical + §4.2.1:515 disambig), SPEC.md:980-1000 (§6.2 Document-side Tier 1 table), SPEC.md:1075-1100 (§6.5 amendment), SPEC.md:555 (`doc.Section.heading_level`); `rg "Heading\|doc\.Heading\|doc\.Document" SPEC.md` returns 0; `rg -c "node_language" SPEC.md` returns 4; `rg "doc\.Doc\b" SPEC.md` returns 2; `rg -in "heading" SPEC.md` returns 5 (all attribute / markdown-construct contexts, zero graph-kind references); BUILDER_WORKLOG.md:390-526 (R1 + R2 sections); PLAN.md:105-119 (droplet row, R2 absorption note); OWNERSHIP_CONTRACT.md:64 + :73 (row 64 already commits 3-entry root-container model; row 73 retains stale 4-entry prescription).
+- **Trace or cases:** 9 attacks attempted (table above). 7 REFUTED/EXHAUSTED, 2 yield LOW-severity advisory CEs (CE-5b.3.R1-1 OWNERSHIP_CONTRACT row 73 stale prescription, CE-5b.3.R1-2 §6.2-to-§4.2.1 cross-ref absent). Both CEs are out-of-scope per droplet `Paths: SPEC.md` declaration / AC list; neither blocks droplet completion.
+- **Conclusion:** **PASS** — droplet 5b.3 meets all 6 ACs against final delivered state. R2 absorption resolved R1's prior Unknown (4-entry-vs-§4.2.1 tension) cleanly. Two LOW-severity advisory CEs noted as follow-up candidates for 5b.4 or future cleanup; neither blocks droplet close.
+- **Unknowns:** None.
+
+### Hylla Feedback
+
+N/A — review touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md + OWNERSHIP_CONTRACT.md are markdown). Hylla is Go-only today; no Hylla queries warranted for this markdown-only droplet review.
