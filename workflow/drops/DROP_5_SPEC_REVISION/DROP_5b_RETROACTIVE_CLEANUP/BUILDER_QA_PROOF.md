@@ -172,3 +172,69 @@ None.
 ### Hylla Feedback
 
 N/A — droplet touched non-Go files only (SPEC.md + PLAN.md are markdown; BUILDER_WORKLOG.md is markdown). Hylla is Go-only today; no Hylla queries warranted.
+
+## Droplet 5b.2 — Round 2
+
+- **Verdict:** pass
+- **Round:** 2
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-16
+- **Claim under review:** R2 absorption pass for the 2 LOW NITs surfaced in R1 build-QA. Absorption 1: SPEC.md §4.2.1 gets a new `code.*` type-family pointer-bullet (forward-ref to §4.2.2 + adapter-drop DROP_16+) closing the §4.2.1-reader-doesn't-know-about-`code.*` gap (NIT-1 from FALSIFICATION A6). Absorption 2: BUILDER_WORKLOG.md R1 AC 2 result-text annotated with `[R2 correction]` clarifying that the §7.1 `(per §4.1.1)` is a cross-ref anchor, NOT a third `enrichment_status` token match — AC threshold ≥2 met by §4.1.1's 2 genuine occurrences alone (NIT-2 from FALSIFICATION A10/A11). Markdown-only absorption pass; no mage gate; droplet state stays `done` from R1.
+
+### R2 absorption verification
+
+| # | Absorption | Evidence | Result |
+|---|---|---|---|
+| 1 | SPEC.md §4.2.1 `code.*` pointer-bullet inserted; forward-ref only; no concrete predicates inlined (YAGNI) | `git diff HEAD~1 HEAD -- SPEC.md`: single hunk `@@ -543,6 +543,8 @@` adding 2 lines. Direct Read of `SPEC.md:543-548`: new line 546 reads ``**`code.*` type family** — language-neutral core (`code.Block`) + per-language extensions per §4.2.2. Concrete predicates per language land in adapter drops (DROP_16+).`` Insertion lands after `paper.Reference` (line 544) and before §4.2.1 closing prose at line 548. Style is paragraph-form `**X.* type family**` — matches surrounding `**`concept.*` type family:**` (line 537) and `**`paper.*` type family:**` (line 541) section headers; the absence of a follow-up `-` list is deliberate (no concrete predicates inlined). | PASS |
+| 2 | BUILDER_WORKLOG.md R1 AC 2 result-text gets `[R2 correction]` annotation correctly clarifying rg-match count vs §7.1 anchor-pointer semantics | `git diff HEAD~1 HEAD -- workflow/.../BUILDER_WORKLOG.md`: 1 line modified at row 190 (R1 AC 2 result) + 53 lines added (R2 entry). Direct Read of `BUILDER_WORKLOG.md:190`: corrected text reads ``PASS — ≥2 `enrichment_status` token matches: predicate line in §4.1.1 code block + field-semantics bullet (×2 in bullet). §7.1 carries `(per §4.1.1)` as a cross-ref anchor pointer to the predicate definition — this is NOT a `enrichment_status` token match but confirms the round-trip. [R2 correction: prior text incorrectly counted the §7.1 `(per §4.1.1)` anchor as a third `enrichment_status` rg match; the AC threshold ≥2 is satisfied by the 2 actual §4.1.1 occurrences; §7.1 is a correct cross-ref, not an additional token match.]``. Annotation correctly separates token-match semantics (2 §4.1.1 hits) from anchor-pointer semantics (§7.1 cross-ref). | PASS |
+
+### R1 AC re-verification under +2-line shift
+
+| AC | R1 cited line | R2 actual line | Δ | Result |
+|---|---|---|---|---|
+| 1 `code.GoBlock` ≥1 | SPEC.md:556 | SPEC.md:558 | +2 | PASS (Read `SPEC.md:558`: ``- `code.GoBlock` — Go-specific: `visibility`, `build_goos`, ...``) |
+| 2 `enrichment_status` ≥2 | SPEC.md:482 + SPEC.md:494 | SPEC.md:482 + SPEC.md:494 | 0 | PASS (§4.1.1 area pre-§4.2.1 insertion — no shift; Read confirms predicate at 482 + field-semantics bullet at 494) |
+| 3 `[FUTURE §4.1.1-status]` =0 | (zero matches) | (zero matches) | n/a | PASS (Read `SPEC.md:1353`: anchor reads `(per §4.1.1)`, no bracket residue; line shifted from 1351→1353 consistent with §4.2.1 +2 insertion) |
+| 4 §4.1.1 6 predicates | SPEC.md:477-482 | SPEC.md:477-482 | 0 | PASS (pre-§4.2.1 insertion; 6 entries `algo_provenance` / `algo_version` / `review_due` / `last_reviewed_at` / `review_pass` / `enrichment_status` intact) |
+| 5 `code.GoBlock` + `code.PythonBlock` + `code.TSBlock` named | SPEC.md:556 / 557 / 558 | SPEC.md:558 / 559 / 560 | +2 each | PASS (Read `SPEC.md:558-560`: all three named in §4.2.2 prose) |
+
+### Diff scope verification
+
+- `git diff HEAD~1 HEAD --name-only`: exactly 2 files — `SPEC.md` (+2) + `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/BUILDER_WORKLOG.md` (+54 -1). No PLAN.md change (state stays `done` from R1). No Go source touched.
+- `git log --oneline -2`: HEAD `0495c32 feat(spec): drop 5b.2 r2 §4.2.1 code.* pointer + worklog correction` — conventional-commit form, subject-line only, lowercase, no body per CLAUDE.md commit-format rules.
+
+### Cross-droplet regression check
+
+- **§6.1 (5b.1 territory)**: Read `SPEC.md:945-958`. All 8 §6.1 bullets intact post-R2 line-shift: `Grammar`, `StructuralMapper`, `EnrichmentHooks`, `RefResolver`, `DepManifestParser`, `StdlibDetector`, `IDBuilder` (5b.1 R2 form: "per-language ID construction strategy producing stable IDs for code-language symbols; consumed by structural ingest at §6.7."), `TailSymbolFor(id)` (5b.1 R2 form). Lines shifted 943→945 consistent with R2's +2 insertion at §4.2.1. No 5b.1 regression.
+- **§4.1.1 enrichment_status predicate (5b.2 R1 territory)**: Read `SPEC.md:477-482`. 6-predicate code block unchanged. Field-semantics bullet at `SPEC.md:494` unchanged. R1's enrichment_status work fully preserved.
+- **§4.2.2 (5b.2 R1 territory)**: Read `SPEC.md:550-565`. §4.2.2 prose names `code.Block` core (line 552, 554) + `code.GoBlock` / `code.PythonBlock` / `code.TSBlock` extensions (lines 558-560) + §6.1 IDBuilder cross-ref (line 563). All R1 §4.2.2 content intact; only line numbers shifted by +2.
+- **Cross-droplet sections (§3.1.3 5b.4, §6.2/§6.5 5b.3, §1.1.7/§1.1.16 5b.5/5b.6)**: not in R2 diff hunk; SPEC.md's single R2 hunk `@@ -543,6 +543,8 @@` is confined to §4.2.1 territory.
+
+### Findings
+
+None.
+
+### Missing evidence
+
+None.
+
+### Certificate
+
+- **Premises:** (a) Absorption 1 inserts a forward-pointer-only `code.*` bullet into §4.2.1 with no concrete predicates inlined; (b) Absorption 2 adds an explicit `[R2 correction]` annotation to BUILDER_WORKLOG.md R1 AC 2 row clarifying rg-match-count vs anchor-pointer semantics; (c) all 5 R1 ACs re-verify under the +2-line shift from §4.2.1 insertion; (d) diff scope confined to 2 files (SPEC.md + BUILDER_WORKLOG.md); (e) PLAN.md state stays `done` (no R2 state churn); (f) §6.1 / §4.1.1 / §4.2.2 unchanged.
+- **Evidence:** `git log --oneline -10` (HEAD `0495c32`, HEAD~1 `11a7141`); `git diff HEAD~1 HEAD --name-only` (2 files: SPEC.md + BUILDER_WORKLOG.md); `git diff HEAD~1 HEAD --stat` (SPEC.md +2, BUILDER_WORKLOG.md +54 -1); `git diff HEAD~1 HEAD -- SPEC.md` (single hunk `@@ -543,6 +543,8 @@`); Direct Read of `SPEC.md:520-565` (§4.2.1 area including new `code.*` bullet at 546), `SPEC.md:470-505` (§4.1.1 unchanged), `SPEC.md:1348-1357` (§7.1 anchor at 1353, was 1351; Δ+2), `SPEC.md:945-960` (§6.1 8-port contract unchanged, lines shifted 943→945); Direct Read of `BUILDER_WORKLOG.md:185-254` (R1 AC 2 row corrected at line 190 + new R2 entry at lines 206-253).
+- **Trace / cases:**
+  - Absorption 1 → SPEC.md:546 has new `code.*` pointer-bullet; no concrete predicates inlined; only forward-ref to §4.2.2 + adapter-drop DROP_16+. Style consistent with §4.2.1's `concept.*` / `paper.*` family headers at L537/541.
+  - Absorption 2 → BUILDER_WORKLOG.md:190 R1 AC 2 row corrected with explicit `[R2 correction]` annotation. Semantically accurate: 2 §4.1.1 token matches + 1 §7.1 anchor pointer (not an `enrichment_status` token match).
+  - AC1 re-verify → `code.GoBlock` at SPEC.md:558 (Δ+2 from R1's 556).
+  - AC2 re-verify → `enrichment_status` at SPEC.md:482 + 494 (no shift; pre-§4.2.1 area).
+  - AC3 re-verify → `(per §4.1.1)` anchor at SPEC.md:1353 (Δ+2 from R1's 1351).
+  - AC4 re-verify → 6 predicate lines at SPEC.md:477-482 (no shift).
+  - AC5 re-verify → all three extension types at SPEC.md:558/559/560 (Δ+2 each).
+  - Diff scope → 2 files; no PLAN.md; no Go source.
+  - Cross-droplet → §6.1 / §4.1.1 / §4.2.2 / §3.1.3 / §6.2 / §6.5 / §1.1.7 / §1.1.16 all unchanged.
+- **Conclusion:** PASS. Both R2 absorptions cleanly discharge the 2 LOW NITs from R1 (NIT-1 §4.2.1 enumeration gap + NIT-2 worklog AC 2 cosmetic miscount). All 5 R1 ACs re-verify under the +2-line shift. Diff scope minimal (2 files, +56 -1). No cross-droplet regression. Commit subject conforms to CLAUDE.md commit-format. Droplet 5b.2 stays `done` from R1 with NITs now absorbed.
+- **Unknowns:** None routable. Output-truncation observed in some `rg` invocations during R2 verification (rtk filter behaving inconsistently on parallel calls); covered fully by direct Read of underlying SPEC.md / BUILDER_WORKLOG.md lines, so no impact on R2 verdict.
+
+### Hylla Feedback
+
+N/A — R2 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries warranted.
