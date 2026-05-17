@@ -844,3 +844,227 @@ R1 ACs are retained; R2 verification covers post-R2 state.
 ### Hylla Feedback
 
 N/A — R2 review touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md + OWNERSHIP_CONTRACT.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet review.
+
+---
+
+## Droplet 5b.6 — Round 1 (Falsification)
+
+- **QA agent:** `go-qa-falsification-agent` (model: opus)
+- **Reviewed at:** 2026-05-16 (post-commit `12420d7`)
+- **Files under review:** `SPEC.md` (worktree root) — Part A: §11.10 full renumber + §11.11 Track 2 block; Part B: §1.1.19 new + §2.9 new + §2.4 amendment; Part C: Wails verification (no edits).
+- **Verdict:** **PASS** — zero CONFIRMED HIGH/MED CEs. 1 LOW advisory logged for orchestrator routing.
+
+### Attacks Attempted
+
+#### Attack 1 — §11.10 ↔ POLYGLOT XII.2 canonical alignment
+
+**Premise**: every renumbered DROP_N entry in §11.10's 23-item list must match POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2's canonical DROP_N → concept mapping (lines 707-786).
+
+**Method**: cross-walked all 23 entries against POLYGLOT XII.2 source:
+
+| §11.10 entry | XII.2 source | Match? |
+|---|---|---|
+| 4. DROP_6 Logger port | XII.2:713 DROP_6 Logger port (slog-backed) | yes |
+| 5. DROP_7 StoragePort interface | XII.2:714 DROP_7 StoragePort interface | yes |
+| 6. DROP_8 Algorithm registry skeleton | XII.2:715 DROP_8 Algorithm registry skeleton | yes |
+| 7. DROP_9 Concept registry + canonical-ID | XII.2:716 DROP_9 Concept registry + canonical-ID | yes |
+| 8. DROP_10 Shadow-graph implementation | XII.2:717 DROP_10 Shadow-graph implementation | yes |
+| 9. DROP_11 DGraph adapter | XII.2:718 DROP_11 DGraph adapter | yes |
+| 10. DROP_11.5 Configuration cascade engine | XII.2:719 DROP_11.5 Configuration cascade engine | yes |
+| 11. DROP_12 Doc adapter research-spike | XII.2:723 DROP_12 Doc adapter research-spike | yes |
+| 12. DROP_13 Markdown doc adapter | XII.2:724 DROP_13 Markdown doc adapter | yes |
+| 13. DROP_14 HTML doc adapter | XII.2:725 DROP_14 HTML doc adapter | yes |
+| 14. DROP_15 CSS doc adapter | XII.2:726 DROP_15 CSS doc adapter | yes |
+| 15. DROP_16 Go language adapter | XII.2:732 DROP_16 Go language adapter | yes |
+| 16. DROP_17 TypeScript+JavaScript adapter | XII.2:733 DROP_17 TypeScript+JavaScript | yes |
+| 17. DROP_18 Swift adapter | XII.2:734 DROP_18 Swift adapter | yes |
+| 18. DROP_19 graph_edit.* MCP tools | XII.2:742 DROP_19 graph_edit.* MCP tools | yes |
+| 19. DROP_20 shadow.{copy,delete,diff,merge} | XII.2:743 DROP_20 shadow.{copy,delete,diff,merge} | yes |
+| 20. DROP_21 Per-spawn dynamic-schema MCP | XII.2:744 DROP_21 Per-spawn dynamic-schema MCP service-layer | yes |
+| 21. DROP_22-DROP_28 Second-wave (Python, Rust, C/C++, Java, Kotlin, C#, Ruby) | XII.2:748-754 DROP_22 Python, DROP_23 Rust, DROP_24 C/C++, DROP_25 Java, DROP_26 Kotlin, DROP_27 C#, DROP_28 Ruby | yes (7 langs, same order) |
+| 22. DROP_29+ Algorithm registrations; DROP_30+ re-review cadence | XII.2:758-759 | yes |
+| 23. DROP_31+ Auth + cloud; DROP_X MVP RELEASE | XII.2:763-764 | yes |
+
+All 23 entries align with canonical XII.2 source. No fabrication; no swap; no skip; no reverse. DROP_3 / DROP_4 / DROP_5 entries retained as authorized by AC 2.
+
+**Verdict**: **REFUTED** — no counterexample. §11.10 list is byte-canonical against XII.2.
+
+#### Attack 2 — Track 2 FE block content vs POLYGLOT XII.2 lines 778-786
+
+**Premise**: §11.11's Track 2 block should be verbatim (or semantic-equivalent) from POLYGLOT XII.2 lines 778-786 per PLAN.md droplet 5b.6 Part A directive.
+
+**Method**: line-by-line diff between XII.2:780-786 and SPEC:1756-1762:
+
+- DROP_6F bullet: XII.2 = "Starts as soon as DROP_5 closes — no wait on Hylla foundation." | SPEC = "Starts as soon as DROP_5 closes." Tail "— no wait on Hylla foundation" compressed; semantic-equivalent because the section's preceding intro paragraph at SPEC:1754 already states "Not gated on Track 1 foundation drops."
+- DROP_7F bullet: identical content.
+- DROP_8F bullet: identical content.
+- DROP_9F bullet: XII.2 includes "Similar style to codebase-memory-mcp reference" tail; SPEC drops the tail. Semantic-equivalent compression — reference example dropped from §11.10 short-form (still findable in XII.2 canonical).
+- DROP_10F+ bullet: identical content.
+- First wiring milestone: identical content.
+
+**Verdict**: **REFUTED** — semantic-equivalent transcription. Two minor compressions (foundation-redundancy-tail; mcp-reference-tail) are intentional inline-form adaptations, not drift. AC: "Content verbatim from Part XII.2 lines 778-786" satisfied in spirit per "or semantic-equivalent" carve-out in spawn prompt.
+
+#### Attack 3 — §2.9 Logger port spec completeness (7 elements)
+
+**Premise**: §2.9 must cover (a) 5-method port interface, (b) LoggerConfig struct, (c) slog default adapter location `next/internal/adapters/log/slog/`, (d) NoOp adapter location `next/internal/adapters/log/noop/`, (e) deferred handlers (TUIHandler/file-rotating/MCP-capture), (f) cross-ref §1.1.19, (g) DROP_6 implementation note.
+
+**Method**: read SPEC.md:212-232 and verified element-by-element:
+
+| Element | SPEC reference | Verified? |
+|---|---|---|
+| 5-method port (Debug/Info/Warn/Error/With keyvals) | SPEC:218-222 | yes |
+| LoggerConfig struct | SPEC:224 | yes |
+| slog adapter `next/internal/adapters/log/slog/` | SPEC:226 | yes |
+| NoOp adapter `next/internal/adapters/log/noop/` | SPEC:228 | yes |
+| Deferred handlers (TUIHandler/file-rotating/MCP-capture) | SPEC:230 | yes |
+| Cross-ref §1.1.19 | SPEC:232 ("Cross-reference: §1.1.19 (slog invariant).") | yes |
+| DROP_6 implementation note | SPEC:232 ("Logger SPEC text pre-committed in DROP_5b; implementation lands in DROP_6 per Part XII.2 ordering.") | yes |
+
+All 7 elements present. Section body is prose form matching §2.x inventory style with bold-label sub-sections (e.g., **Port interface**, **LoggerConfig struct**, **Default slog adapter**, **NoOp adapter**, **Deferred handlers**).
+
+**Verdict**: **REFUTED** — no missing element.
+
+#### Attack 4 — §1.1.19 falsifiability clause format + dual-form coverage
+
+**Premise**: §1.1.19's `*Falsifiable:* ...` clause must match §1.1.X invariant convention AND name BOTH `github.com/charmbracelet/log` AND non-stdlib logger forms.
+
+**Method**: read SPEC.md:44 and parsed structure:
+
+- Bold §-label: `**§1.1.19 — Logger backed by stdlib log/slog; no Charm-log or other third-party logger dependency in Hylla source.**` — matches convention.
+- Em-dash prose body: present, names slog backing + explicitly enumerates three example third-party libs (charmbracelet/log, rs/zerolog, uber-go/zap) + "no other third-party logger dependency."
+- Italic `*Falsifiable:* sentence`: `*Falsifiable: any github.com/charmbracelet/log import OR any non-stdlib logger import in Hylla source.*` — present, names BOTH the specific Charm-log import AND the general "any non-stdlib logger import" catch-all. Dual form satisfies the falsifiability requirement.
+
+**Verdict**: **REFUTED** — falsifiability clause is structurally compliant and covers both forms.
+
+#### Attack 5 — §2.4 amendment correctness (original preserved + rebuild appended)
+
+**Premise**: §2.4 Logger bullet must preserve the original "10 methods (Charm-log-backed)" current-tree inventory text AND append the rebuild clarifier (not REPLACE the original).
+
+**Method**: read SPEC.md:157:
+
+```
+- `Logger` (`internal/ports/logger.go`) — 10 methods (Charm-log-backed); **rebuild**: 5-method slog-backed port (§2.9 + §1.1.19) — `SetLevel`/`SetPrefix`/etc. setter methods moved to `LoggerConfig` struct consumed at adapter construction.
+```
+
+Original "10 methods (Charm-log-backed)" verbatim PRESERVED before semicolon. Rebuild clarifier APPENDED with `; **rebuild**: ...` separator pattern (semicolon + bold-label). Inventory entry's original assertion intact; rebuild form additive.
+
+**Verdict**: **REFUTED** — amendment is additive, not replacement. Original current-tree inventory text byte-preserved.
+
+#### Attack 6 — §2.6/§2.7/§2.8 untouched
+
+**Premise**: per PLAN.md AC 5c (and droplet 5b.6 scope explicit "§2.6 through §2.8 are OCCUPIED — do NOT touch them"), §2.6 "Error contracts" / §2.7 "Magefile target surface" / §2.8 "Non-Go contract artifacts" must remain at expected positions relative to §2.4 and §2.9, with no edits.
+
+**Method**: `rg "^### 2\.6|^### 2\.7|^### 2\.8" SPEC.md` returned:
+- `SPEC:182 ### 2.6 Error contracts`
+- `SPEC:188 ### 2.7 Magefile target surface`
+- `SPEC:200 ### 2.8 Non-Go contract artifacts`
+
+Three headers present in numeric order, between §2.4 (151) and §2.9 (212). Read SPEC:182-211 — content matches DROP_5 era prose (5 prose patterns, 19 mage targets, .goreleaser.yml etc., embedded TOML 5224 bytes). No new edits; no renumber; no reordering. `git show 12420d7 -- SPEC.md` diff bounds do not touch lines 182-211.
+
+**Verdict**: **REFUTED** — three sections untouched at correct positions.
+
+#### Attack 7 — §11.10 "proposed; subject to dev direction" qualifier preserved
+
+**Premise**: per PLAN.md droplet 5b.6 scope (line 188) and AC 10, §11.10 header must still carry the "(proposed; subject to dev direction)" qualifier even though Track 2 content is dev-confirmed.
+
+**Method**: `rg "^### 11\.10" SPEC.md` returned `SPEC:1710:### 11.10 Drop sequence (proposed; subject to dev direction)`. Qualifier present and unchanged from pre-build form.
+
+**Verdict**: **REFUTED** — qualifier preserved.
+
+#### Attack 8 — Track 1 explicit-vs-implicit framing
+
+**Premise**: per PLAN.md droplet 5b.6 line 187 ("Builder DOES NOT restructure existing §11.11 bullets under a new `Track 1` sub-header — the existing bullets implicitly ARE Track 1 and must remain as-is."), the builder must NOT add an explicit `**Track 1 — ...**` sub-header restructuring §11.11's existing bullets.
+
+**Method**: read SPEC:1742-1762 — §11.11 body. The existing §11.11 bullets (Sequential + Parallel-eligible) are NOT restructured under a new Track 1 sub-header. They remain as the original two bullet groups, with inline textual updates ("Track 1 foundation deps stack" appears as inline qualifier in the Sequential bullet at SPEC:1744; "Track 2 — Hylla FE (parallel with Track 1):" bold header at SPEC:1752 introduces the new Track 2 block APPENDED AT THE END per PLAN directive).
+
+**Separate observation**: at SPEC:1714, INSIDE §11.10 (drop sequence section), the builder added `**Track 1 — Hylla core (sequential foundation, then parallel adapter layer):**` as a bold-label introductory header above the 23-item numbered list. This is a NEW sub-header in §11.10, not in §11.11. The PLAN.md prohibition was literally scoped to §11.11 bullets only. The §11.10 Track 1 header is a builder structural-organization judgment to clarify which Track the numbered list represents (since the §11.10 intro paragraph at SPEC:1712 names both Track 1 and Track 2 — without the sub-header, a reader could be unclear whether the 23-item list is the Track 1 sequence or a unified sequence).
+
+PLAN.md's literal prohibition is satisfied (no §11.11 sub-header restructure). The §11.10 Track 1 header is technically a new structural element not authorized by the PLAN. Per `[[always-lean-clean-consistent]]` anti-role-separation rule (do not defend asymmetries via "different sections" arguments), I surface this as a LOW advisory rather than mitigating it — the spirit of the PLAN constraint *may* have intended a broader prohibition on explicit Track headers in the §11 area, but the literal text only constrained §11.11. Orchestrator decides whether to absorb (drop the §11.10 Track 1 header, rely on intro-paragraph framing only) or accept (the header improves §11.10 readability and consistency with the new Track 2 framing). Not a CE — does not break any AC or contradict any spec claim.
+
+**Verdict**: **LOW ADVISORY (LOW-5b.6-1)** — §11.10 contains new explicit Track 1 sub-header (SPEC:1714) not explicitly authorized by PLAN. PLAN literal text only prohibited the restructure in §11.11. Orchestrator routing decision.
+
+#### Attack 9 — First-wiring milestone DROP_21 naming
+
+**Premise**: Track 2 block must reference "DROP_21 (per-spawn dynamic-schema MCP service-layer)" as the first wiring milestone per PLAN.md.
+
+**Method**: SPEC:1762: "**First wiring milestone**: as soon as DROP_21 (per-spawn dynamic-schema MCP service-layer) closes on Track 1, swap mock MCP responses for real Hylla calls. Graph behavior becomes verifiable live."
+
+Milestone present. Correctly identified as DROP_21 (matches XII.2:744 + §11.10 entry 20).
+
+**Verdict**: **REFUTED** — milestone correctly named and positioned.
+
+#### Attack 10 — §11.10 23-item list fabrication check (extension beyond XII.2 floor)
+
+**Premise**: PLAN AC 2 set hard floor at DROP_6 through DROP_18. Builder extended through DROP_19-31+, DROP_X. The extended entries must also be canonical per POLYGLOT XII.2; any fabrication beyond XII.2 is a CE.
+
+**Method**: cross-checked extension entries 18-23 (DROP_19 through DROP_X) against XII.2:742-764:
+
+- §11.10 #18 DROP_19 graph_edit.* MCP tools to XII.2:742 DROP_19 graph_edit.* MCP tools (shadow scope) — match.
+- §11.10 #19 DROP_20 shadow.{copy,delete,diff,merge} to XII.2:743 DROP_20 shadow.{copy,delete,diff,merge} — match.
+- §11.10 #20 DROP_21 Per-spawn dynamic-schema MCP service-layer to XII.2:744 DROP_21 Per-spawn dynamic-schema MCP service-layer — match.
+- §11.10 #21 DROP_22-28 Second-wave (Python, Rust, C/C++, Java, Kotlin, C#, Ruby) to XII.2:748-754 (same 7 languages, same order) — match.
+- §11.10 #22 DROP_29+ algo registrations; DROP_30+ re-review cadence to XII.2:758-759 (same dual entry) — match.
+- §11.10 #23 DROP_31+ Auth + cloud; DROP_X MVP RELEASE to XII.2:763-764 (same dual entry) — match.
+
+Zero fabrication. All extension entries canonical per XII.2.
+
+**Verdict**: **REFUTED** — builder extended faithfully without fabrication.
+
+#### Attack 11 — Cross-droplet regression invariants
+
+**Premise**: 5b.1-5b.5 invariants must remain intact post 5b.6 R1 edits.
+
+**Method**: ran all 12 regression `rg` patterns:
+
+| Pattern | Required | Actual | Status |
+|---|---|---|---|
+| `rg -c "forthcoming GDD-primitives" SPEC.md` | 0 | 0 | pass |
+| `rg -c "doc\.Document" SPEC.md` | 0 | 0 | pass |
+| `rg -c "doc\.Heading" SPEC.md` | 0 | 0 | pass |
+| `rg -c "hylla-applied-with-tests" SPEC.md` | >=3 | 3 | pass (floor) |
+| `rg -n "split into two variants" SPEC.md` | preserved | 1 at SPEC:21 | pass |
+| `rg -n "two variants" SPEC.md` | preserved | 3 (SPEC:21, 25, 246) | pass |
+| `rg -n "Trust-filtering operations" SPEC.md` | SPEC:280 anchor preserved | 1 at SPEC:303 | pass (line shift from 5b.6 additions of §1.1.19 + §2.9; anchor text byte-identical) |
+| `rg -c "§1\.1\.17" SPEC.md` | >=33 | 35 | pass |
+| `rg -n "DROP_6.*storage adapter\|DROP_7.*ingest pipeline\|DROP_8.*tree-sitter\|DROP_9.*service layer" SPEC.md` | 0 (stale gone) | 0 | pass |
+| `rg -c "log/slog" SPEC.md` | >=1 | 2 | pass |
+| `rg -c "§1\.1\.19" SPEC.md` | >=1 | 5 | pass |
+| `rg -c "Electron" SPEC.md` (must be parenthetical-only) | 4 parenthetical | 4 (SPEC:61, 65, 1597, 1701; all "superseded by Wails" form) | pass |
+
+All cross-droplet invariants preserved. Line-shift on SPEC:280 to SPEC:303 expected and benign (§1.1.19 added 1 line before §1.2; §2.9 added 22 lines before §3.x).
+
+**Verdict**: **REFUTED** — zero regressions.
+
+#### Attack 12 — Wails verification (Part C)
+
+**Premise**: PLAN.md droplet 5b.6 Part C scope: "Builder verifies `rg "Electron" SPEC.md` counts before editing to confirm no standalone Electron reference remains; if any is found outside a parenthetical, it is updated to Wails."
+
+**Method**: `rg -n "Electron" SPEC.md` returned 4 matches, all parenthetical "superseded" form:
+- SPEC:61 — "supersedes earlier Electron designation per dev direction 2026-05-12"
+- SPEC:65 — "formerly designated Electron — superseded by Wails per design notes Part XVI"
+- SPEC:1597 — "superseding Electron per design notes Part XVI"
+- SPEC:1701 — "supersedes earlier Electron designation per design notes Part XVI"
+
+All four are parenthetical superseded-by-Wails clauses. No standalone active Electron reference remains. Zero edits needed in Part C, as builder asserted in BUILDER_WORKLOG.md.
+
+**Verdict**: **REFUTED** — Part C verification correct; no fabrication of "no edits needed."
+
+### Summary
+
+- **CONFIRMED HIGH CEs**: 0
+- **CONFIRMED MED CEs**: 0
+- **LOW ADVISORIES**: 1 (LOW-5b.6-1: §11.10 explicit Track 1 sub-header at SPEC:1714 not explicitly authorized by PLAN; PLAN's literal prohibition scoped to §11.11 only; orchestrator routing decision)
+- **REFUTED ATTACKS**: 11 of 12
+- **EXHAUSTED ATTACKS** (no counterexample found): 0
+
+### Final Certificate
+
+- **Premises:** (a) §11.10's 23-item renumbered list maps 1:1 against POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2 (lines 707-786) canonical DROP_N to concept assignments; (b) Track 2 FE block at SPEC:1752-1762 is semantic-equivalent to XII.2:778-786 with two minor compressions (foundation-redundancy + mcp-reference tail) intentionally adapted to §11 inline form; (c) §2.9 covers all 7 spawn-prompt-required elements (5-method port + LoggerConfig + slog adapter location + NoOp adapter location + deferred handlers + §1.1.19 cross-ref + DROP_6 implementation note); (d) §1.1.19 falsifiability clause is dual-form (Charm-log specific + non-stdlib catch-all) per §1.1.X convention; (e) §2.4 amendment preserves original "10 methods (Charm-log-backed)" text and appends rebuild clarifier with semicolon separator; (f) §2.6 / §2.7 / §2.8 byte-untouched at SPEC:182/188/200; (g) §11.10 "(proposed; subject to dev direction)" qualifier preserved on header; (h) zero cross-droplet 5b.1-5b.5 invariant regressions across 12 rg patterns; (i) DROP_22-28 second-wave + DROP_29+/30+/31+/X extension entries faithfully canonical per XII.2:748-764 (no fabrication); (j) Part C Wails audit correct — 4 Electron matches all parenthetical superseded form.
+- **Evidence:** `git show 12420d7 --stat` (SPEC.md +67/-20; BUILDER_WORKLOG.md +130/-0; PLAN.md +2/-0); `git show 12420d7 -- SPEC.md` (Edit 1 §1.1.19 insertion at +1 line; Edit 2 §2.9 insertion at +22 lines; Edit 3 §2.4 amendment in-place; Edit 4 §11.10 renumber +28/-14 lines; Edit 5 §11.11 Track 2 append +11 lines); Read SPEC.md:15-66 (§1.1.X invariants block + §1.1.19 confirmation); Read SPEC.md:148-232 (§2.4 amendment + §2.6/§2.7/§2.8 intact + §2.9 new); Read SPEC.md:1708-1762 (§11.10 renumber + §11.11 Track 2 block); Read POLYGLOT_GDD_DESIGN_NOTES.md:700-786 (XII.2 canonical source); Read PLAN.md droplet 5b.6 scope (lines 173-230); Read BUILDER_WORKLOG.md droplet 5b.6 R1 section; `rg -n "^### 11\.10" SPEC.md` (1 match SPEC:1710 with qualifier); `rg -n "Track 1\|Track 2" SPEC.md` (6 matches across §11.10/§11.11 area); `rg "^### 2\.6\|^### 2\.7\|^### 2\.8" SPEC.md` (3 matches at 182/188/200); `rg -c "Rebuild Logger port specification" SPEC.md` (1); `rg "^### 2\.9 " SPEC.md` (1 match SPEC:212); all 14 AC 2 positive patterns >=1; AC 2 negative pattern = 0; AC 4 `DROP_6F|DROP_7F|DROP_8F` = 3 matches; 12 cross-droplet regression rg patterns all pass.
+- **Trace or cases:** 12 attacks attempted. 11 REFUTED with cited evidence (attacks 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12). 1 LOW ADVISORY logged (attack 8 — §11.10 Track 1 sub-header at SPEC:1714 not explicitly authorized by PLAN; spirit-vs-letter judgment; surfaced not mitigated per anti-role-separation rule). Zero CONFIRMED HIGH/MED CEs.
+- **Conclusion:** **PASS** — droplet 5b.6 R1 build is structurally and semantically correct. Part A (§11.10 renumber + §11.11 Track 2) faithfully transcribes POLYGLOT XII.2 canonical content. Part B (§1.1.19 + §2.9 + §2.4 amendment) satisfies all 7 §2.9 elements + dual-form falsifiability + amendment-preservation. Part C (Wails verification) correctly identified no-edit-needed state. All 11 ACs PASS. 12 cross-droplet regression invariants preserved. Final droplet of DROP_5b is CLOSEOUT-READY pending orchestrator decision on the 1 LOW advisory (Track 1 sub-header in §11.10).
+- **Unknowns:** None — the LOW advisory is CLEARLY classified (spirit-vs-letter PLAN constraint interpretation; orchestrator routing decision), not a Section 0 unknown.
+
+### Hylla Feedback
+
+N/A — droplet 5b.6 R1 falsification review touched non-Go files only (SPEC.md + PLAN.md + POLYGLOT_GDD_DESIGN_NOTES.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet review.
