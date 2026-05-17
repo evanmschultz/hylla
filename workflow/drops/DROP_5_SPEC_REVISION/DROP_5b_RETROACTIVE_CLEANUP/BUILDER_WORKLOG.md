@@ -632,3 +632,46 @@ N/A — R3 touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are
 ### Hylla Feedback
 
 N/A — task touched non-Go files only (SPEC.md + PLAN.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet.
+
+## Droplet 5b.4 — Round 2
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Cause:** CE-5b.4.R1-1 (LOW advisory from build-QA falsification R1) — internal contradiction in §1.1.3:21 prose created by R1's enum extension. R1 added `hylla-applied-with-tests` to §3.1.3 (making the enum 4 values) but left §1.1.3:21 claiming "the tuple enum names all three" — which implies 3 enum entries. Mode 3 is legitimately split into 2 variants; the prose was wrong, not the enum.
+- **Files touched:**
+  - `SPEC.md` (worktree root) — §1.1.3:21 single-line prose fix.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md` — R2 absorption note appended to droplet 5b.4 scope block.
+
+### SPEC.md edit — §1.1.3 line 21 (single-line prose fix)
+
+**Before** (SPEC.md:21):
+```
+  The per-spawn `file_write_mode` sub-axis (§3.1.3) governs which write surface is available to an agent within a GDD flow. Three modes are defined; the tuple enum names all three; MVP ships modes 1 + 2 only; mode 3 is named as a planned future axis:
+```
+
+**After** (SPEC.md:21):
+```
+  The per-spawn `file_write_mode` sub-axis (§3.1.3) governs which write surface is available to an agent within a GDD flow. Three modes are defined; the tuple enum names all three modes, with mode 3 split into two variants — `hylla-applied` and `hylla-applied-with-tests`; MVP ships modes 1 + 2 only; mode 3 is named as a planned future axis:
+```
+
+**Wording rationale:** QA-recommended form used verbatim. The clause "names all three modes, with mode 3 split into two variants — `hylla-applied` and `hylla-applied-with-tests`" explicitly acknowledges the 4-value enum reality without changing any other semantic content. Per [[always-lean-clean-consistent]]: this is the cleanest consistent reading — it corrects the false implication (3 enum values) while preserving the mode-centric prose style of the surrounding §1.1.3 text.
+
+### Verification results
+
+| AC | Check | Result |
+|----|-------|--------|
+| 1 | `rg -n "names all three" SPEC.md` — old wording gone OR updated correctly | PASS — 1 match at line 21; match IS the new correct form ("names all three modes, with mode 3 split into two variants..."); old bare "names all three;" removed |
+| 2 | §1.1.3:21 now consistent with §3.1.3:246 4-value enum reality | PASS — Read line 21 confirmed new wording explicitly names both mode-3 variants |
+| 3 | `rg "hylla-applied-with-tests" SPEC.md` ≥2 matches (preserved from R1; +1 from R2) | PASS — 3 matches: lines 21 (R2 addition), 25 (§1.1.3 mode-3 definition), 246 (§3.1.3 table row) |
+| 4 | SPEC.md:25 Mode 3 prose unchanged | PASS — Read lines 20-22 confirmed line 25 not touched; Mode 3 prose intact |
+| 5 | SPEC.md:246 §3.1.3 row unchanged | PASS — confirmed by rg output showing line 246 unchanged |
+
+**AC count: 5/5 PASS**
+
+### Mage target run
+
+- Target: SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only edit. No Go files touched. Repo-wide `mage check` runs at DROP_5 L1 close (Phase 6 step 1) only.
+
+### Hylla Feedback
+
+N/A — task touched non-Go files only (SPEC.md + PLAN.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet.

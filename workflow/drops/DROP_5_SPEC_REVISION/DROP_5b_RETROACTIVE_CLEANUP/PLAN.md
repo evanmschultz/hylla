@@ -135,6 +135,7 @@ All droplets share `SPEC.md` (single file, markdown-only). Sequential `blocked_b
   3. The §3.1.3 table row note now references "landed in DROP_5.4" or equivalent.
   4. Enum field format matches surrounding table rows; all four enum values present in the cell.
   5. Builder re-anchors against current §3.1.3 table row position before editing.
+- **Note (R2 absorption 2026-05-16):** CE-5b.4.R1-1 (LOW, raised by build-QA falsification R1) absorbed. §1.1.3:21 prose contained "the tuple enum names all three" — internally inconsistent with the 4-value enum reality post-R1 (mode 3 split into `hylla-applied` + `hylla-applied-with-tests`). R2 replaces that clause with: "the tuple enum names all three modes, with mode 3 split into two variants — `hylla-applied` and `hylla-applied-with-tests`". Wording selected per [[always-lean-clean-consistent]] + QA-recommended form. SPEC.md:21 is the only edit in this round; surrounding semantic content (MVP ships modes 1+2 only; mode 3 planned future) preserved verbatim.
 
 ---
 
