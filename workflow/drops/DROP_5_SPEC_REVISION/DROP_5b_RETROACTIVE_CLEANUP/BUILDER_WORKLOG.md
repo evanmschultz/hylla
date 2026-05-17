@@ -863,3 +863,133 @@ SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only drop
 ### Hylla Feedback
 
 N/A — droplet 5b.5 R2 touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted.
+
+---
+
+## Droplet 5b.6 — Round 1
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Files touched:**
+  - `SPEC.md` (worktree root) — Part B: §1.1.19 added, §2.9 added, §2.4 Logger entry amended. Part A: §11.10 fully renumbered + reframed, §11.11 Track 2 block appended. Part C: Electron audit confirmed, no new edits needed.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md` — droplet 5b.6 state `todo` → `done`.
+
+### Edit 1 — §1.1.19 new invariant (SPEC.md line 44, post-edit)
+
+**Insertion**: after §1.1.18 (SPEC line 43), before `### 1.2 Soft invariants`. New bullet:
+```
+- **§1.1.19 — Logger backed by stdlib `log/slog`; no Charm-log or other third-party logger dependency in Hylla source.** The rebuild Logger port (§2.9) uses Go's stdlib `log/slog` as the backing implementation. No `github.com/charmbracelet/log` import, no `github.com/rs/zerolog`, no `go.uber.org/zap`, no other third-party logger dependency appears anywhere in Hylla source. *Falsifiable: any `github.com/charmbracelet/log` import OR any non-stdlib logger import in Hylla source.*
+```
+Style: matches §1.1.X invariant form (bold §-label + em-dash prose + *Falsifiable:* sentence).
+
+### Edit 2 — §2.9 new section (SPEC.md lines 212-233, post-edit)
+
+**Insertion**: after §2.8 content (last line `internal/cli/config.default.toml`), before `---` separator and `## 3.`. New `### 2.9 Rebuild Logger port specification` section covering:
+- 5-method port interface with keyvals signature
+- LoggerConfig struct description
+- Default slog adapter path (`next/internal/adapters/log/slog/`)
+- NoOp adapter path (`next/internal/adapters/log/noop/`)
+- Deferred handlers (TUIHandler / file-rotating / MCP-capture)
+- Cross-reference to §1.1.19; note on DROP_6 implementation timing
+
+Style: matches §2.x inventory prose form with bold-label sub-sections.
+
+### Edit 3 — §2.4 Logger entry amendment (SPEC.md line 157, post-edit)
+
+**Before:**
+```
+- `Logger` (`internal/ports/logger.go`) — 10 methods (Charm-log-backed).
+```
+
+**After:**
+```
+- `Logger` (`internal/ports/logger.go`) — 10 methods (Charm-log-backed); **rebuild**: 5-method slog-backed port (§2.9 + §1.1.19) — `SetLevel`/`SetPrefix`/etc. setter methods moved to `LoggerConfig` struct consumed at adapter construction.
+```
+
+### Edit 4 — §11.10 full renumber + reframe (SPEC.md lines 1710-1740, post-edit)
+
+**Before:** 14-item numbered list (DROP_3 through DROP_16) with stale assignments (DROP_6=storage adapter, DROP_7=ingest pipeline, DROP_8=tree-sitter adapters, DROP_9=service layer, DROP_16=hosted API+cloud-auth). No reference to parallel tracks or POLYGLOT XII.2.
+
+**After:** Introductory sentence added naming two-track model + `POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2` cross-ref. `**Track 1 — Hylla core ...**` bold header added. 23-item numbered list replacing the old 14-item list. Canonical POLYGLOT XII.2 DROP_6-18 ordering applied:
+
+| Old | New | Canonical assignment |
+|---|---|---|
+| 4. DROP_6: storage adapter | 4. DROP_6: Logger port (slog-backed) | POLYGLOT XII.2 item 1 |
+| 5. DROP_7: ingest pipeline foundation | 5. DROP_7: StoragePort interface | POLYGLOT XII.2 item 2 |
+| 6. DROP_8: per-language tree-sitter adapters | 6. DROP_8: Algorithm registry skeleton | POLYGLOT XII.2 item 3 |
+| 7. DROP_9: service layer | 7. DROP_9: Concept registry + canonical-ID | POLYGLOT XII.2 item 4 |
+| 8. DROP_10: MCP server | 8. DROP_10: Shadow-graph implementation | POLYGLOT XII.2 item 5 |
+| 9. DROP_11: GDD primitives | 9. DROP_11: DGraph adapter | POLYGLOT XII.2 item 6 |
+| — (absent) | 10. DROP_11.5: Config cascade engine | POLYGLOT XII.2 item 7 |
+| 10. DROP_12: cross-artifact graph | 11. DROP_12: Doc adapter research-spike | POLYGLOT XII.2 item 8 |
+| 11. DROP_13: TUI rebuild | 12. DROP_13: Markdown doc adapter | POLYGLOT XII.2 item 9 |
+| 12. DROP_14: CLI rebuild | 13. DROP_14: HTML doc adapter | POLYGLOT XII.2 item 10 |
+| 13. DROP_15: Tillsyn dogfood | 14. DROP_15: CSS doc adapter | POLYGLOT XII.2 item 11 |
+| 14. DROP_16: hosted API + cloud-auth | 15. DROP_16: Go language adapter | POLYGLOT XII.2 item 12 |
+| — (absent) | 16. DROP_17: TypeScript+JavaScript adapter | POLYGLOT XII.2 item 13 |
+| — (absent) | 17. DROP_18: Swift adapter | POLYGLOT XII.2 item 14 |
+| — (absent) | 18-23. DROP_19–31+, DROP_X | Extended from POLYGLOT XII.2 |
+
+DROP_3/DROP_4/DROP_5 entries unchanged. "proposed; subject to dev direction" qualifier on `### 11.10` header preserved.
+
+### Edit 5 — §11.11 Track 2 block appended (SPEC.md lines 1752-1762, post-edit)
+
+**Before:** §11.11 had only Track 1 parallel-eligibility bullets. `DROP_8a/b/c/d` and `DROP_10/13/14/15/16` serial refs updated to match new canonical numbering.
+
+**After:** Sequential bullet updated to reflect DROP_3→4→5→6→7→8→9→10→11→11.5 blocking chain. Parallel-eligible bullets revised for new DROP numbers. Then appended:
+```
+**Track 2 — Hylla FE (parallel with Track 1):**
+... DROP_6F / DROP_7F / DROP_8F / DROP_9F / DROP_10F+ bullets ...
+**First wiring milestone**: DROP_21 (per-spawn dynamic-schema MCP)...
+```
+Content from POLYGLOT XII.2 lines 778-786 verbatim in structure. Existing §11.11 bullets left as-is (no new Track 1 sub-header added per PLAN.md directive).
+
+### Part C — Wails / Electron audit
+
+`rg "Electron" SPEC.md` — 4 matches, all parenthetical superseded form:
+- SPEC:61 — "supersedes earlier Electron designation per dev direction 2026-05-12"
+- SPEC:65 — "formerly designated Electron — superseded by Wails per design notes Part XVI"
+- SPEC:1597 — "superseding Electron per design notes Part XVI"
+- SPEC:1701 — "supersedes earlier Electron designation per design notes Part XVI"
+
+No standalone active Electron references. Zero new edits needed.
+
+### AC Verification Table (11 ACs)
+
+| AC | Pattern / check | Result |
+|---|---|---|
+| AC 1 | `rg "Track 1\|Track 2" SPEC.md` ≥2 in §11.10/§11.11 area | PASS — 6 matches total |
+| AC 2 negative | `rg "DROP_6.*storage adapter\|DROP_7.*ingest pipeline\|DROP_8.*tree-sitter\|DROP_9.*service layer" SPEC.md` = 0 | PASS — 0 matches |
+| AC 2 positive DROP_6 | `rg "DROP_6.*[Ll]ogger"` ≥1 | PASS — SPEC:1719 |
+| AC 2 positive DROP_7 | `rg "DROP_7.*StoragePort"` ≥1 | PASS — SPEC:1720 |
+| AC 2 positive DROP_8 | `rg "DROP_8.*[Aa]lgorithm registry"` ≥1 | PASS — SPEC:1721 |
+| AC 2 positive DROP_9 | `rg "DROP_9.*[Cc]oncept registry"` ≥1 | PASS — SPEC:1722 |
+| AC 2 positive DROP_10 | `rg "DROP_10.*[Ss]hadow"` ≥1 | PASS — SPEC:1723 |
+| AC 2 positive DROP_11 | `rg "DROP_11.*DGraph adapter"` ≥1 | PASS — SPEC:1724 |
+| AC 2 positive DROP_11.5 | `rg "DROP_11\.5.*[Cc]onfig"` ≥1 | PASS — SPEC:1725 |
+| AC 2 positive DROP_12 | `rg "DROP_12.*[Dd]oc adapter"` ≥1 | PASS — SPEC:1726 |
+| AC 2 positive DROP_13 | `rg "DROP_13.*[Mm]arkdown"` ≥1 | PASS — SPEC:1727 |
+| AC 2 positive DROP_14 | `rg "DROP_14.*HTML"` ≥1 | PASS — SPEC:1728 |
+| AC 2 positive DROP_15 | `rg "DROP_15.*CSS"` ≥1 | PASS — SPEC:1729 |
+| AC 2 positive DROP_16 | `rg "DROP_16.*Go"` ≥1 | PASS — SPEC:1730 |
+| AC 2 positive DROP_17 | `rg "DROP_17.*TypeScript\|DROP_17.*TS"` ≥1 | PASS — SPEC:1731 |
+| AC 2 positive DROP_18 | `rg "DROP_18.*Swift"` ≥1 | PASS — SPEC:1732 |
+| AC 3 | `rg "XII\.2\|POLYGLOT_GDD_DESIGN_NOTES" SPEC.md` ≥1 in §11 area | PASS — SPEC:1712 + 1740 |
+| AC 4 | `rg "DROP_6F\|DROP_7F\|DROP_8F"` ≥3 matches | PASS — 3 matches in §11.11 |
+| AC 5a | `rg "Rebuild Logger port specification"` ≥1 | PASS — SPEC:212 |
+| AC 5b | `rg "^### 2\.9 "` = 1 | PASS — SPEC:212 |
+| AC 5c | §2.6/§2.7/§2.8 untouched | PASS — at SPEC:182/188/200 unchanged |
+| AC 6 | `rg "log/slog"` ≥1 | PASS — 2 matches (SPEC:226 §2.9, SPEC:44 §1.1.19) |
+| AC 7 | `rg "§1\.1\.19"` ≥1 | PASS — 5 matches |
+| AC 8 | §2.4 Logger entry names rebuild replacement | PASS — SPEC:157 with §2.9 + §1.1.19 refs |
+| AC 9 | `rg "Electron"` — all matches parenthetical superseded | PASS — 4 matches all parenthetical |
+| AC 10 | Re-anchored before editing (not relying on stale pre-5b-5 line numbers) | PASS — re-read §11.10 at 1710, §2.8 end at 209, §1.1.18 at 43 after rg queries |
+| AC 11 | No §1.1.17/§7 anchors in new content (§1.1.19 is dependency choice; §11.10/§11.11 are planning notes) | PASS — new content contains no §1.1.17/§7 refs |
+
+### Mage target run
+
+SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only droplet. No Go files touched.
+
+### Hylla Feedback
+
+N/A — droplet 5b.6 R1 touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted.

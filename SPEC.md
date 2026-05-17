@@ -41,6 +41,7 @@ Hylla is a **flexible primitives provider for graph-driven development across mu
 - **§1.1.16 Search-result + graph-nav consumer-gate invariant.** Every MCP read operation applies the spawn's `scope_binding.kinds_allow / kinds_deny` and `scope_binding.language_allow / language_deny` (§3.1.3) server-side before returning results. The consumer never receives nodes outside their declared scope. This enforcement is in two parts: (1) **Search-result contract** — every `hylla.search.keyword`, `hylla.search.vector`, `hylla.search` (hybrid), `hylla.node.full`, `hylla.refs.find` response filters results server-side; disallowed kinds and disallowed languages are removed before the response reaches the consumer; (2) **Graph-nav tunneling contract** — `hylla.graph_nav` traversal applies the same scope filters; when traversal encounters a node whose kind is outside `kinds_allow` or inside `kinds_deny`, that node is INVISIBLE to the consumer; edges that pass THROUGH a filtered-kind node are tunneled — traversal continues past the filtered intermediate to its next eligible neighbor; for multi-hop chains (A → B_filtered → C_filtered → D_eligible), tunneling continues through the entire filtered chain until an eligible neighbor is reached; the consumer sees no gap in the traversal and filtered intermediate nodes do not appear in the result; when tunneling reaches a dead-end chain with no eligible neighbor, traversal terminates gracefully returning whatever eligible nodes were reached — NOT an error; when tunneling encounters a cycle of filtered nodes, a `traversal-error: filtered-cycle-detected` is returned at runtime (statically detectable cases fail-loud at validate-time). **Write-op symmetric filtering:** `hylla.graph_edit.*` write operations also respect `scope_binding.kinds_allow / kinds_deny` and `scope_binding.language_allow / language_deny` — a write attempt on a node of a disallowed kind raises a structured `out-of-scope-write` error; out-of-scope writes do not silently succeed. This invariant is distinct from §1.1.7 in that it does not reduce token count in the schema — it enforces the consumer's scope gate in real data responses. All operation paths in this invariant — search-result filtering, graph-nav tunneling, and write-op scope enforcement — run per §1.1.17 and §7. *Falsifiable: a rebuild MCP read response that returns nodes of a kind outside the spawn's `scope_binding.kinds_allow` filter, OR returns nodes of a language outside `scope_binding.language_allow`, OR includes intermediate nodes of a filtered kind in a `graph_nav` traversal result (tunneling contract), OR allows a `hylla.graph_edit.*` write on a node of a kind outside `scope_binding.kinds_allow`.*
 - **§1.1.17 — Concurrent-by-construction.** Hylla is concurrent by construction. Structural ingestion (parsing, AST extraction, graph building), LLM enrichment (concept extraction, summarization, embedding), DB reads, DB writes, doc/paper enrichment, multi-graph/multi-artifact concurrent dispatch, and consumer-tuple-spawned operations all run concurrently subject to explicit dependency constraints. Sequential execution is permitted ONLY where the dep-graph REQUIRES it (e.g., a node's enrichment waits for its specific deps to be enriched first), and NEVER as the implementation default. Falsifiable: (a) first-ingest of a 100k-LOC mid-sized project exceeds 10 minutes on commodity 16-core hardware; (b) incremental ingest of a 100-file PR exceeds 3 minutes on the same hardware; (c) level-N enrichment cannot dispatch a ready node because level-N-minus-1 hasn't fully completed (level-by-level serial behavior is forbidden — the scheduler MUST be a ready-queue that dispatches as soon as a node's specific deps are satisfied, regardless of level); (d) any DB write path that serializes writes when batching is safe; (e) parallel ingest is not at least 50× faster than serial baseline on the same hardware (relative invariant for future-proofing against hardware changes); (f) a Hylla goroutine that holds a lock across an LLM call, a DB call, or a network call (locks must be SHORT and FINE-GRAINED). See §7 for the execution model that implements this invariant.
 - **§1.1.18 — Concept canonical-ID slug stability.** The `slug` field on a `concept.Concept` node is Hylla-internal and STABLE — once assigned at first concept creation, a slug is NEVER re-assigned, overwritten, or derived again from a changed name. `external_refs` (Wikidata / DBPedia / Schema.org / domain-specific ontology IDs) are auxiliary navigation metadata, NOT join keys. Cross-artifact concept joins use `slug` (the `concept_id` = slug) as the exclusive join key. See §4.2 for the predicate definition; §4.10 for the full hybrid canonical-ID mechanism and explicit synonym statement; §6.9 for the slug derivation algorithm (stable-slug-on-first-encounter rule at §6.9 is the operational mechanism that grounds this invariant at the implementation layer). *Falsifiable: (a) any rebuild code path that changes a concept node's `slug` after first creation; (b) any rebuild code path that uses an `external_refs` value as a storage or join key; (c) any rebuild MCP response to a cross-artifact concept query that resolves the join via an external ID rather than the slug.*
+- **§1.1.19 — Logger backed by stdlib `log/slog`; no Charm-log or other third-party logger dependency in Hylla source.** The rebuild Logger port (§2.9) uses Go's stdlib `log/slog` as the backing implementation. No `github.com/charmbracelet/log` import, no `github.com/rs/zerolog`, no `go.uber.org/zap`, no other third-party logger dependency appears anywhere in Hylla source. *Falsifiable: any `github.com/charmbracelet/log` import OR any non-stdlib logger import in Hylla source.*
 
 ### 1.2 Soft invariants (target metrics)
 
@@ -153,7 +154,7 @@ Hylla's hex boundary today carries 7 ports across 7 files:
 
 - `StoragePort` (`internal/ports/storage.go`) — 38 methods + the `LLMCallLedgerWriter` sub-interface. Includes mutation primitives (`WriteStructural`, `WriteEnrichment`, `UpsertArtifactMetadata`, `UpsertArtifactIndex`, `CopyBranch`, `DeleteBranch`, `TouchOpenStructuralMetadata`, `Close*Definition` family, `DeleteRun`, `ClearRunID`).
 - `LedgerPort` (`internal/ports/ledger.go`) — 5 methods.
-- `Logger` (`internal/ports/logger.go`) — 10 methods (Charm-log-backed).
+- `Logger` (`internal/ports/logger.go`) — 10 methods (Charm-log-backed); **rebuild**: 5-method slog-backed port (§2.9 + §1.1.19) — `SetLevel`/`SetPrefix`/etc. setter methods moved to `LoggerConfig` struct consumed at adapter construction.
 - `LSPPort` (`internal/ports/lsp.go`) — 4 methods. **Coupling**: today the LSP DTOs are Go-specific (`internal/lang/go.Position`, `Definition`, `Reference`); rebuild replaces with grammar-neutral DTOs per §6.
 - `ParserPort` (`internal/ports/parser.go`) — 1 method `ParseFiles(ctx context.Context, paths []string) ([]golang.File, error)` per `internal/ports/parser.go:11-14`. Same coupling as LSPPort.
 - `GitDiffPort` (`internal/ports/git.go`) — 1 method.
@@ -207,6 +208,28 @@ The `dgraph:*` family is its own CLI-as-mage-target surface — consumers (devs 
 - `resources/prompts/blocks/*.tmpl` — 10 block-kind summary templates exhaustively matching `core.BlockKind`.
 - `resources/prompts/repair_summary.tmpl` — repair-pass prompt template.
 - `internal/cli/config.default.toml` (5224 bytes) — embedded TOML for first-run stable-home config seed.
+
+### 2.9 Rebuild Logger port specification
+
+The rebuild Logger port is a 5-method slog-backed replacement for the current-tree 10-method Charm-log-backed `Logger` port (§2.4). Setter methods (`SetLevel`, `SetPrefix`, `SetReportCaller`, etc.) are moved to a `LoggerConfig` struct consumed at adapter construction, not at runtime.
+
+**Port interface** (`next/internal/ports/logger.go`):
+
+- `Debug(msg string, keyvals ...any)` — structured debug log with optional key-value pairs.
+- `Info(msg string, keyvals ...any)` — structured info log.
+- `Warn(msg string, keyvals ...any)` — structured warning log.
+- `Error(msg string, keyvals ...any)` — structured error log.
+- `With(keyvals ...any) Logger` — returns a new Logger with the given key-value pairs bound as default fields.
+
+**LoggerConfig struct** — carries construction-time settings (level, prefix/component label, caller reporting on/off, output writer). Consumed by adapter constructors; not exposed via the port interface.
+
+**Default slog adapter** (`next/internal/adapters/log/slog/`) — stdlib `log/slog`-backed implementation. Per §1.1.19: no Charm-log or other third-party logger dependency.
+
+**NoOp adapter** (`next/internal/adapters/log/noop/`) — discards all log calls. Used in tests and quiet-mode operation.
+
+**Deferred handlers**: `TUIHandler` (routes log output to TUI log pane), file-rotating handler, and MCP-capture handler are deferred to their respective surface drops (TUI / ops / MCP service layer). The port interface does not change when these handlers land.
+
+Cross-reference: §1.1.19 (slog invariant). Note: Logger SPEC text pre-committed in DROP_5b; implementation lands in DROP_6 per Part XII.2 ordering.
 
 ---
 
@@ -1686,33 +1709,57 @@ Per `hylla-architecture.md §2` (product-phase axis surfaced by droplet 2.2 / `R
 
 ### 11.10 Drop sequence (proposed; subject to dev direction)
 
-The rebuild's drop sequence is rebuild-drop scope, not SPEC scope. SPEC names what each drop must produce; the planner subagent at each drop's Phase 1 emits droplets. Likely shape:
+The rebuild's drop sequence is rebuild-drop scope, not SPEC scope. SPEC names what each drop must produce; the planner subagent at each drop's Phase 1 emits droplets. Two parallel tracks run simultaneously from DROP_6 onward — Track 1 (core + language adapters) and Track 2 (Hylla FE / desktop). Full parallel-track model in `POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2`.
+
+**Track 1 — Hylla core (sequential foundation, then parallel adapter layer):**
 
 1. **DROP_3**: scaffold rebuild branch (new `go.mod`, hex package skeleton, new magefile).
 2. **DROP_4**: ports interfaces (carry-forward shape; language-neutral DTOs for `LSPPort` + `ParserPort` per §6).
 3. **DROP_5**: `core` types + config (per §3.1.1 + §3.1.5 + §3.1.6 contracts).
-4. **DROP_6**: storage adapter (DGraph; multi-graph registry per §3.6).
-5. **DROP_7**: ingest pipeline foundation (structural + enrichment + embeddings; forward-only per §3.7).
-6. **DROP_8**: per-language tree-sitter adapters (Go + Python + TypeScript / JavaScript + Rust per §6.5; sub-drops per language; markdown adapter per §6.6 with ta-inspired hand-rolled scanner option per §6.7).
-7. **DROP_9**: service layer per DROP_1 §6.2 (`internal/service/{search,artifact,refs,nav,node,run,ingest}/` + `graph_edit/` + `shadow/` + `chat/`).
-8. **DROP_10**: MCP server with stdio transport + 5-axis dynamic config + schema-rewriting (per §5).
-9. **DROP_11**: GDD primitives (`graph_edit.*` + `shadow.*` tools per §3.4.6).
-10. **DROP_12**: cross-artifact graph + concept-edge model (§4 — recursive concept hierarchies, cross-graph join, docs↔code edges, demonstration use cases per §4.12).
-11. **DROP_13**: TUI rebuild on hex boundary + lykta-styling (§9.1).
-12. **DROP_14**: CLI rebuild (§3.1.8 cross-surface equivalence).
-13. **DROP_15**: dogfood Tillsyn integration (§11.6).
-14. **DROP_16**: hosted API + cloud-auth (§10; greenfield).
+4. **DROP_6**: `Logger` port (slog-backed; §2.9 + §1.1.19). Port shape: `Debug`/`Info`/`Warn`/`Error` + `With(keyvals) Logger`; setters in `LoggerConfig` struct; default slog adapter; NoOp adapter. Foundational — needed by all subsequent subsystems.
+5. **DROP_7**: `StoragePort` interface (no implementation; sets contract for DGraph adapter).
+6. **DROP_8**: Algorithm registry skeleton (`internal/algoregistry/` package + interface + registration API; no algorithms registered yet).
+7. **DROP_9**: Concept registry + canonical-ID mechanism (per V.1 + §4.2 + §6.9).
+8. **DROP_10**: Shadow-graph implementation (DGraph predicate-prefix; validation drop per X.1).
+9. **DROP_11**: DGraph adapter (`StoragePort` concrete implementation; actual persistence layer; required before any ingest drop).
+10. **DROP_11.5**: Configuration cascade engine (TOML parser for L0–L3; DGraph mirror writer for L4; effective-config merger for L6; `hylla.config.show` + `hylla.config.reload` MCP tools per §3.1.15 + Part XIV).
+11. **DROP_12**: Doc adapter research-spike (planner-only drop; no Go code; output is per-format recommendation table per §6 / VI.2).
+12. **DROP_13**: Markdown doc adapter (per spike recommendation; tier-1 doc nodes + tier-2 specialized kinds; hierarchical-ID generation; token-count-aware splitting).
+13. **DROP_14**: HTML doc adapter (parallel with DROP_13; same patterns).
+14. **DROP_15**: CSS doc adapter (parallel with DROP_13; tier-1 only).
+15. **DROP_16**: Go language adapter (gopls Tier-A bundled; tier-1 + tier-2 MVP set + tier-3 opaque body; LSP cross-file references per §1.1.11 + §1.1.12).
+16. **DROP_17**: TypeScript+JavaScript adapter (typescript-language-server Tier-A bundled; JSX + TSX handled).
+17. **DROP_18**: Swift adapter (sourcekit-lsp Tier-A bundled / macOS-system on macOS).
+18. **DROP_19**: `graph_edit.*` MCP tools (shadow scope; mode 2 GDD primitives per §3.4.6).
+19. **DROP_20**: `shadow.{copy,delete,diff,merge}` MCP tools.
+20. **DROP_21**: Per-spawn dynamic-schema MCP service-layer (5+ axis tuple per §3.1.3; tool-filtering by tuple).
+21. **DROP_22–DROP_28**: Second-wave language adapters (Python, Rust, C/C++, Java, Kotlin, C#, Ruby; parallel; same shape as DROP_16–18).
+22. **DROP_29+**: Concept-extraction algorithm registrations; DROP_30+: re-review cadence engine.
+23. **DROP_31+**: Auth + cloud boundary (per §9 + §10). **DROP_X**: MVP RELEASE.
 
-Drop sequence may evolve; this captures one valid shape. Each rebuild drop runs the cascade workflow (Plan → plan-QA → discuss → build → build-QA → verify → closeout).
+Drop sequence may evolve; this captures one valid shape per `POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2`. Each rebuild drop runs the cascade workflow (Plan → plan-QA → discuss → build → build-QA → verify → closeout).
 
 ### 11.11 Parallel vs sequential
 
-- **Sequential** (deps stack): DROP_3 → 4 → 5 → 6 → 7 → 8 (per-language adapter foundation) → 9 → 10 → 11 → 12.
+- **Sequential** (Track 1 foundation deps stack): DROP_3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 11.5 (all blocking; each required by the next).
 - **Parallel-eligible after the foundation**:
-  - Per-language adapters (DROP_8a/b/c/d): all parallel after DROP_4 + DROP_5 + DROP_7 land.
-  - Per-tool MCP service entries (within DROP_10): parallel within the package set.
-  - DROP_13 (TUI) + DROP_14 (CLI): parallel after DROP_10.
-  - DROP_15 (Tillsyn dogfood) + DROP_16 (hosted API): parallel after the rebuild MVP.
+  - Doc adapter layer (DROP_12 spike → DROP_13/14/15): DROP_13/14/15 parallel after DROP_12 spike closes.
+  - First-wave language adapters (DROP_16/17/18): all parallel after DROP_11 + DROP_11.5 land. No shared packages.
+  - Second-wave language adapters (DROP_22–28): parallel after DROP_16–18; same shape.
+  - GDD primitives (DROP_19/20): parallel with adapter layer after DROP_11.
+  - DROP_21 (per-spawn dynamic-schema MCP): after DROP_19 + DROP_20.
+
+**Track 2 — Hylla FE (parallel with Track 1):**
+
+Track 2 starts ASAP after DROP_5 closes. Not gated on Track 1 foundation drops. Components-first architecture — components built in `stil-solid` (shared substrate); strict wiring only in `next/desktop/`. FE agents work across `stil` + `stil-solid` + `hylla-vim` simultaneously.
+
+- **DROP_6F — stil-solid scaffold + component baseline.** Use `stil/main`'s Astro 5 + Solid setup as template; produce the stil-solid package skeleton consuming stil's tokens + bindings. Starts as soon as DROP_5 closes.
+- **DROP_7F — ro-vim → hylla-vim rename + cross-OS bridge port.** Rename repo; abstract bridge layer; extract engine prototype from `stil/main` playground.
+- **DROP_8F — Hylla Wails desktop app skeleton.** Wails Go backend + Astro/Solid frontend skeleton wiring stil-solid components + hylla-vim engine. Mock MCP responses for early development.
+- **DROP_9F — Hylla desktop app graph view** (`<GraphView/>` in stil-solid, wired in `next/desktop/`).
+- **DROP_10F+ — Feature drops** (settings pane, search results, ingest-progress view, capability-tier picker, etc.). Component in stil-solid; wiring in Hylla.
+
+**First wiring milestone**: as soon as DROP_21 (per-spawn dynamic-schema MCP service-layer) closes on Track 1, swap mock MCP responses for real Hylla calls. Graph behavior becomes verifiable live.
 
 ### 11.12 Forward-only ingest invariant carries through
 

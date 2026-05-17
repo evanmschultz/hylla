@@ -174,7 +174,7 @@ All droplets share `SPEC.md` (single file, markdown-only). Sequential `blocked_b
 
 | Field | Value |
 |---|---|
-| **State** | todo |
+| **State** | done |
 | **Paths** | `SPEC.md` (worktree root) |
 | **Packages** | — (markdown only) |
 | **Blocked by** | 5b.5 (sequential SPEC.md single-file chain) |
