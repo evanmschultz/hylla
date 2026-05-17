@@ -524,3 +524,61 @@ No `doc.Heading` type exists in §4.2.1. R1 applied the prior AC verbatim (`doc.
 ### Hylla Feedback
 
 N/A — R2 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today.
+
+## Droplet 5b.3 — Round 3
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Role:** NIT absorption — CE-5b.3.R1-2 (LOW advisory) cross-ref pointer. Droplet state remains `done` from R1.
+- **Files touched:**
+  - `SPEC.md` (worktree root) — §6.2 Document-side Tier 1 table: italic below-table note (Option B) added after Code-doc cross row explaining Structural row's 3-entry canonical alignment to §4.2.1.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md` — R3 absorption note appended to droplet 5b.3 scope bullet.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/BUILDER_WORKLOG.md` — R3 section appended (this entry).
+
+### Cause
+
+CE-5b.3.R1-2 (LOW advisory, raised in build-QA R1+R2): §6.2 Structural row was collapsed in R2 from 4 entries (`doc.Document`, `doc.Section`, `doc.Heading`, `doc.Paragraph`) to 3 canonical entries (`doc.Doc`, `doc.Section`, `doc.Paragraph`) to align with §4.2.1. The §6.2 table carried no in-spec pointer back to §4.2.1, leaving a reader scanning §6.2 to see a "truncated-looking" 3-entry Structural row next to Academic (8 entries) and Code-doc cross (5 entries) with no explanation of the canonical alignment.
+
+### Pre-edit re-anchor
+
+- Read SPEC.md lines 994-1001 (§6.2 Document-side Tier 1 table area): confirmed last table row (`Code-doc cross`) at line 999, blank at line 1000, `#### Tier 2` at line 1001.
+- Read SPEC.md lines 517-521 (§4.2.1 `doc.*` canonical): confirmed "heading-anchored container" verbatim at line 520 for `doc.Section`.
+
+### SPEC.md edit — §6.2 below-table note (Option B)
+
+**Option selected:** B (below-table italic note) — carries the WHY explanation and is more discoverable than an inline parenthetical alone on the Family cell. Option A (inline parenthetical) would leave a reader guessing why 3 entries rather than 4.
+
+**Before** (lines 999-1001):
+```
+| Code-doc cross (project docs) | `README`-Section, `CHANGELOG`-Entry, `API-Doc`-Function, `Tutorial`-Step, `RFC`-Section |
+
+#### Tier 2 — Analysis-substrate (persisted, NOT LLM-summarized)
+```
+
+**After** (note inserted between table close and Tier 2 heading):
+```
+| Code-doc cross (project docs) | `README`-Section, `CHANGELOG`-Entry, `API-Doc`-Function, `Tutorial`-Step, `RFC`-Section |
+
+*The Document-side Structural type-family is canonical at §4.2.1: `doc.Section` is the heading-anchored container per §4.2.1's definition, absorbing what would otherwise be a separate `Heading` entry — hence 3 entries instead of 4.*
+
+#### Tier 2 — Analysis-substrate (persisted, NOT LLM-summarized)
+```
+
+**Rationale:** The note explains (a) WHERE the canonical authority lives (§4.2.1), (b) WHY `doc.Section` absorbs `Heading` (verbatim "heading-anchored container" language from §4.2.1), (c) WHY the count is 3 not 4. Additive — R2's 3-entry Structural row is preserved unchanged.
+
+### Post-edit verification
+
+| Check | Result |
+|---|---|
+| `rg "§4\.2\.1" SPEC.md` in §6.2 area | PASS — new italic note after line 999 contains `§4.2.1` (two occurrences) |
+| §6.2 Structural row still `doc.Doc, doc.Section, doc.Paragraph` | PASS — row at line 997 not edited; R2 absorption preserved |
+| Note wording references §4.2.1 + "heading-anchored container" + 3-vs-4 explanation | PASS — all three elements present in note text |
+| `rg "doc\.Heading" SPEC.md` still 0 matches | PASS — no new `doc.Heading` introduced |
+
+### Mage target run
+
+- Target: SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only absorption pass. No Go files touched.
+
+### Hylla Feedback
+
+N/A — R3 touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today.

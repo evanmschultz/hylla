@@ -998,6 +998,8 @@ Symbol-level nodes that are the addressable units a human or agent acts on. Each
 | Academic (paper-specific) | `Theorem`, `Lemma`, `Proof`, `Definition`, `Corollary`, `Example`, `Remark`, `BibEntry` |
 | Code-doc cross (project docs) | `README`-Section, `CHANGELOG`-Entry, `API-Doc`-Function, `Tutorial`-Step, `RFC`-Section |
 
+*The Document-side Structural type-family is canonical at §4.2.1: `doc.Section` is the heading-anchored container per §4.2.1's definition, absorbing what would otherwise be a separate `Heading` entry — hence 3 entries instead of 4.*
+
 #### Tier 2 — Analysis-substrate (persisted, NOT LLM-summarized)
 
 Sub-symbol nodes enabling graph-traversal heuristics (memory-leak detection, concurrency-bug detection, resource-flow analysis). Persisted with structural parent-child relationships. No dedicated LLM summary call (concept-tag inheritance from parent tier-1 node per §1.2.4.4).
