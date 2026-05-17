@@ -475,3 +475,68 @@ N/A — R4 touched non-Go files only (SPEC.md + BUILDER_WORKLOG.md are markdown)
 ### Hylla Feedback
 
 N/A — task touched non-Go files only (SPEC.md is markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet.
+
+## Droplet 5b.3 — Round 3 (Proof)
+
+- **Verdict:** pass
+- **Round:** 3
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-16
+- **Claim under review:** R3 NIT-absorption of CE-5b.3.R1-2 (LOW advisory, deferred from R1+R2 build-QA): builder added a below-table italic note at SPEC.md:1001 explaining the §6.2 Structural row's 3-entry collapse and cross-referencing §4.2.1 canonical type-family. R3 is additive on a closed droplet — must NOT regress the R1+R2 PASS verdict. Droplet state remains `done`.
+
+### Checklist verification
+
+| # | Check | Evidence | Result |
+|---|---|---|---|
+| 1 | Cross-ref pointer present (`rg "§4\.2\.1" SPEC.md` ≥1 in §6.2 area, lines 995-1010) | `rg -n '§4\.2\.1' SPEC.md` returns matches incl. `SPEC.md:1001` (new R3 note: "is canonical at §4.2.1" + "per §4.2.1's definition" — TWO `§4.2.1` references in the single italic note) and `SPEC.md:1090` (pre-existing 5b.3 R1 §6.5 paragraph). The §6.2 area (995-1010) carries the new cross-ref at L1001. | PASS |
+| 2 | Structural row preserved (SPEC.md:997 still `doc.Doc, doc.Section, doc.Paragraph`) | Read `SPEC.md:997` (verbatim): `\| Structural \| \`doc.Doc\`, \`doc.Section\`, \`doc.Paragraph\` (content-heavy) \|`. R2 absorption intact; R3 added a NEW line below the table, did NOT mutate the table row. | PASS |
+| 3 | Note wording integrity — three required elements | Read `SPEC.md:1001` (verbatim): `*The Document-side Structural type-family is canonical at §4.2.1: \`doc.Section\` is the heading-anchored container per §4.2.1's definition, absorbing what would otherwise be a separate \`Heading\` entry — hence 3 entries instead of 4.*` — (a) explicit `§4.2.1` reference present (two occurrences), (b) "heading-anchored container" phrase verbatim matches §4.2.1 model language at SPEC:520, (c) 3-vs-4 explanation present ("hence 3 entries instead of 4"). All three elements satisfied. | PASS |
+| 4a | No regression — `rg "doc\.Document" SPEC.md` = 0 | `rg -n 'doc\.Document\|doc\.Heading' SPEC.md` returns 0 matches across entire SPEC.md (single combined call). R1 wrong form `doc.Document` did NOT re-appear. | PASS |
+| 4b | No regression — `rg "doc\.Heading" SPEC.md` = 0 | Same `rg` call as 4a: 0 matches. R2 absorption preserved; `doc.Heading` did NOT re-appear. | PASS |
+| 4c | §6.5 language catalog amendment preserved (R1 scope) | Read `SPEC.md:1090` confirms verbatim: `**\`node_language\` value domain (code vs human language):** The language identifiers in this catalog (\`go\`, \`python\`, \`typescript\`, \`rust\`, etc.) are the values stored in \`node_language\` for code-corpus nodes (§4.2.1). Doc-corpus nodes use \`node_language\` to store human language values (\`en\`, \`es\`, \`zh\`, etc.). Both code-language and human-language values use the same universal \`node_language\` predicate — the distinction is by corpus type, not by predicate name (Option K per dev decision 2026-05-15; see §4.2.1 for predicate definition).` Identical to R1+R2 verdict state. | PASS |
+| 4d | §4.2.1:513 area inline disambig preserved (R1 scope) | Read `SPEC.md:515` confirms the R1 inline disambig at the `node_language` predicate definition line is intact: "Code-corpus nodes store the programming language (`go`, `python`, `typescript`, etc.); doc-corpus nodes store the human language (`en`, `es`, `zh`, etc.); both use the same `node_language` predicate (per §6.5 catalog + Option K)." Unchanged from R1+R2 PASS state. | PASS |
+| 5 | PLAN.md droplet 5b.3 row — R3 absorption note appended below R2 note; state still `done` | Read `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md:110` confirms `**State:** done`. L111 scope bullet carries both `**Note (R2 absorption 2026-05-16):**` (pre-existing) AND `**Note (R3 absorption 2026-05-16):**` (newly appended) — the R3 note explicitly references CE-5b.3.R1-2 LOW advisory resolution + below-table italic note (Option B) + explicit §4.2.1 cross-ref + "R3 is a NIT absorption on a closed droplet" language. R2 note intact above R3 note. | PASS |
+| 6 | BUILDER_WORKLOG.md `## Droplet 5b.3 — Round 3` section matches R1+R2 format | `rg -n 'Droplet 5b\.3' BUILDER_WORKLOG.md` returns 3 matches: L390 (R1), L473 (R2), L528 (R3). Read L528-585 confirms R3 section uses identical headings as R1+R2: Builder / Started / Role / Files touched / Cause / Pre-edit re-anchor / SPEC.md edit / Post-edit verification / Mage target run / Hylla Feedback. R3 records the Option B selection rationale, before/after snippet, post-edit `rg` verification table, mage SKIPPED per markdown-only memory rule, and Hylla Feedback = N/A. Format symmetric with R1+R2. | PASS |
+| 7 | Italic note placement — between table close (L999) and Tier 2 heading (L1003), NOT inside table or after Tier 2 heading | Read `SPEC.md:993-1003`: L995-996 table header + separator, L997-999 three Structural / Academic / Code-doc cross data rows (table ends at L999), L1000 blank, **L1001 new italic note**, L1002 blank, L1003 `#### Tier 2 — Analysis-substrate (persisted, NOT LLM-summarized)` heading. Note sits cleanly between table close (L999) and Tier 2 heading (L1003), separated by blank lines on both sides. NOT inside the table. NOT after the Tier 2 heading. Placement correct. | PASS |
+
+**Checklist count: 7/7 (10/10 sub-checks) PASS**
+
+### Section 0 — SEMI-FORMAL REASONING (truncated for file persistence — full Section 0 in orchestrator response)
+
+- **Premises:**
+  1. R3 added a single italic note at SPEC.md:1001 explaining the §6.2 Structural row's 3-entry collapse via §4.2.1 cross-ref.
+  2. R3 is purely additive on the §6.2 area — the Structural row at L997 unchanged from R2 PASS state.
+  3. R3 did NOT touch §4.2.1 (L509-555), §6.5 (L1086-1090), §4.1.1, §4.2.2, §6.1, §7.1 — all R1+R2 scope preserved.
+  4. PLAN.md droplet 5b.3 state remains `done`; R3 absorption note appended below R2 absorption note on the scope bullet.
+  5. BUILDER_WORKLOG.md gains a `## Droplet 5b.3 — Round 3` section with format symmetric to R1+R2.
+  6. The italic note placement is structurally clean (between table close and next heading, separated by blank lines).
+
+- **Evidence:**
+  - **Premise 1** confirmed by Read `SPEC.md:1001` — italic note verbatim text contains two `§4.2.1` references, "heading-anchored container" phrase, and "3 entries instead of 4" explanation.
+  - **Premise 2** confirmed by Read `SPEC.md:997` showing Structural row unchanged: `| Structural | \`doc.Doc\`, \`doc.Section\`, \`doc.Paragraph\` (content-heavy) |`.
+  - **Premise 3** confirmed by combined `rg 'doc\.Document|doc\.Heading' SPEC.md` returning 0 matches (no R1 wrong-form regression), Read `SPEC.md:515` (R1 inline disambig intact), Read `SPEC.md:1090` (R1 §6.5 paragraph intact), Read `SPEC.md:519-520` (§4.2.1 canonical stubs intact). The R3 commit `feat(spec): drop 5b.3 r3 §6.2 cross-ref pointer to §4.2.1 canonical` is scoped to a single italic-note insertion per BUILDER_WORKLOG R3 entry.
+  - **Premise 4** confirmed by Read `PLAN.md:110-111`: state line says `**State:** done`; scope bullet at L111 contains both R2 absorption note (pre-existing) and newly-appended R3 absorption note referencing CE-5b.3.R1-2.
+  - **Premise 5** confirmed by `rg -n 'Droplet 5b\.3' BUILDER_WORKLOG.md` returning 3 hits (R1 L390, R2 L473, R3 L528) and Read L528-585 showing format symmetric to R1+R2 sections.
+  - **Premise 6** confirmed by Read `SPEC.md:993-1003`: note at L1001 with blank L1000 above (separates from L999 table-end) and blank L1002 below (separates from L1003 Tier 2 heading).
+
+- **Trace or cases:**
+  - **Case A — additive-only verification:** R3 git scope = single italic note + PLAN.md note + BUILDER_WORKLOG R3 entry. No table-row mutation. No §4.2.1 / §6.5 / §4.1.1 / §4.2.2 / §6.1 / §7.1 touch. R1+R2 PASS state preserved as-is on those sections.
+  - **Case B — cross-ref discoverability:** A reader scanning the §6.2 table now sees the 3-entry Structural row, then immediately below the table reads a clear italic explanation: canonical at §4.2.1, `doc.Section` is the heading-anchored container, hence 3 not 4. The "truncated-looking" reader-confusion vector that CE-5b.3.R1-2 raised is resolved.
+  - **Case C — language consistency with §4.2.1:** R3 note uses "heading-anchored container" — verbatim match of `SPEC.md:520`'s `doc.Section` definition phrase. Single canonical phrasing across both sites.
+  - **Case D — bidirectional cross-ref pattern:** §4.2.1 area is now pointed to from THREE sites in the spec — L515 inline disambig points to "§6.5 catalog + Option K", L1001 italic note points to "§4.2.1" (×2), L1090 §6.5 paragraph points to "§4.2.1 for predicate definition". The triangle holds.
+  - **Case E — placement structural cleanness:** the note sits in the slot between the data-row closure of the Document-side Tier 1 table and the next subsection heading (`#### Tier 2 — Analysis-substrate`). This is the structurally correct slot for a below-table italic note — neither inside the table grid nor under a different subsection.
+  - **Case F — droplet state hygiene:** PLAN.md state remains `done` (R3 explicitly framed as NIT-absorption on a closed droplet per `[[nits-first-class]]` memory). BUILDER_WORKLOG R3 section + commit landed; R3 PROOF + FALSIFICATION rounds the only remaining work to fully close R3.
+
+- **Conclusion:** PASS. R3 NIT-absorption is clean, additive, structurally placed, language-consistent with §4.2.1, and introduces no regression on the R1+R2 PASS verdict. All 7 spawn-prompt checklist items (10/10 sub-checks) PASS with file:line evidence.
+
+- **Unknowns:** None. R3 scope was narrow (single italic note + worklog + PLAN.md scope-bullet append) and fully verifiable from file evidence.
+
+### Verdict
+
+- **Verdict:** pass
+- **Round:** 3
+- **Findings:** 0
+
+### Hylla Feedback
+
+N/A — R3 task touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only NIT-absorption pass.

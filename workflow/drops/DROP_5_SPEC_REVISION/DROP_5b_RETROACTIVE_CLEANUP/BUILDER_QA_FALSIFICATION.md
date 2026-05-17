@@ -493,3 +493,58 @@ Nine attack vectors attempted. Two yield LOW-severity advisory counterexamples; 
 ### Hylla Feedback
 
 N/A — review touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md + OWNERSHIP_CONTRACT.md are markdown). Hylla is Go-only today; no Hylla queries warranted for this markdown-only droplet review.
+
+## Droplet 5b.3 — Round 3 (Falsification)
+
+- **Verdict:** pass
+- **Round:** 3
+- **Reviewer:** `go-qa-falsification-agent`
+- **Reviewed at:** 2026-05-16
+- **Scope:** R3 NIT absorption of CE-5b.3.R1-2 (LOW advisory from R1 falsification). Builder added a 1-line italic note + blank line at SPEC.md:1001 between the §6.2 Document-side Tier 1 table and the §6.2 Tier 2 heading. Note text: *"The Document-side Structural type-family is canonical at §4.2.1: `doc.Section` is the heading-anchored container per §4.2.1's definition, absorbing what would otherwise be a separate `Heading` entry — hence 3 entries instead of 4."* Droplet state remains `done` from R1; R3 is an absorption pass on a closed droplet.
+
+### Attack execution
+
+Nine attack vectors attempted. All NINE REFUTED — no CE landed.
+
+| # | Attack | Result |
+|---|---|---|
+| 1 | "§4.2.1 actually canonical?" — does §4.2.1 enumerate `doc.Doc`, `doc.Section`, `doc.Paragraph` as Document-side Structural type-family root entries? | REFUTED — SPEC.md:517-521 reads: `**doc.* type family** (structural document nodes):` followed by `**doc.Doc** — root container for a document`, `**doc.Section** — heading-anchored container`, `**doc.Paragraph** — leaf prose block`. §4.2.1 IS the canonical source; R3 note's claim is true. |
+| 2 | "Heading-anchored container" verbatim or close cognate in §4.2.1? | REFUTED — SPEC.md:520 verbatim: `**doc.Section** — heading-anchored container.` Note's "per §4.2.1's definition" attribution is accurate; phrase quoted with attribution, not unmoored. |
+| 3 | Cross-droplet regression — does the R3 note inadvertently undo §6.5 catalog amendment (R1) or §4.2.1:513 inline disambig (R1)? | REFUTED — §6.5 catalog at SPEC.md:1086-1090 intact (Option K + `node_language` value-domain paragraph unchanged); §4.2.1 area at SPEC.md:513-515 intact (`node_language` predicate definition + Option K cross-ref unchanged). Diff scope confirms: `git show 5df8c09 -- SPEC.md` = 2 insertions only, at the §6.2 area, nowhere else. |
+| 4 | Form-asymmetry recurrence — does R3 create a new "only Document-side has the cross-ref note" inconsistency relative to Code-side Tier 1 (SPEC.md:981-991)? | REFUTED — Code-side Tier 1 table uses UNPREFIXED kind names (`Function`, `Module`, `Class`, ...) while §4.2.2 enumerates prefixed names (`code.Block`, `code.GoBlock`, ...). The Code-side §6.2 row is intentionally a SUMMARY/working-set view, not a canonical-type-family mirror — this asymmetry is pre-existing per the design notes Part I.3 source attribution and is intentional (deferred to DROP_16+ adapter drops per OWNERSHIP_CONTRACT row 64). The R3 note documents the Document-side canonical alignment explicitly because Document-side actually mirrors §4.2.1 root containers (3 of 17 `doc.*` entries selected for content-heavy tier 1); Code-side does not mirror §4.2.2 root types and would not benefit from the same cross-ref. No new asymmetry introduced. |
+| 5 | "Hence 3 entries instead of 4" — is the wording over-specific to R1's pre-collapse historical form? | REFUTED — the note also says "absorbing what would otherwise be a separate `Heading` entry", making "4" self-derivable as `3 explicit + 1 absorbed = 4`. A reader without R1/R2 git-blame context still derives the count from the absorbed-Heading logic on the same line. The wording is mathematically motivated, not absorption-history-coupled. |
+| 6 | YAGNI / over-explanation — is Option B (below-table italic note) over-engineered vs. Option A (inline parenthetical like `(canonical per §4.2.1)`)? | REFUTED — per `[[always-lean-clean-consistent]]` memory, the dev's standing preference is the option that produces the cleanest, most-complete end state. Option A would carry WHERE the canonical authority lives but NOT WHY 3 entries (the `Heading`-absorbed-into-`doc.Section` logic). Option B carries WHERE + WHY in one place; an inline parenthetical would leave the next reader scanning §4.2.1:520 to derive the 3-vs-4 explanation themselves. Option B is correctly proportioned for the dev's preference, not over-explained. |
+| 7 | Negative checks — R1+R2 absorptions preserved post-R3? | REFUTED — `rg -c "doc\.Document" SPEC.md` = 0 (R1 absorption intact); `rg -c "doc\.Heading" SPEC.md` = 0 (R2 absorption intact); `rg -c "node_language" SPEC.md` = 4 (R1 §6.5 amendment intact; ≥3 required). All three negative checks PASS. |
+| 8 | PLAN.md ↔ BUILDER_WORKLOG.md ↔ SPEC.md trace coherence — does the R3 PLAN.md note match the R3 SPEC.md edit? Does BUILDER_WORKLOG.md correctly attribute the cause to CE-5b.3.R1-2? | REFUTED — PLAN.md:111 R3 absorption note reads: "CE-5b.3.R1-2 (LOW advisory) resolved — added a below-table italic note (Option B) after the §6.2 Tier 1 Document-side table explaining that the Structural row has 3 entries because the type-family is canonical at §4.2.1 and `doc.Section` is the heading-anchored container per that section's definition." BUILDER_WORKLOG.md:528-585 names CE-5b.3.R1-2 explicitly as cause, documents the pre-edit re-anchor (SPEC.md:994-1001 + SPEC.md:517-521), and shows the exact before/after diff. SPEC.md:1001 carries exactly the note quoted in WORKLOG. All three artifacts coherent. |
+| 9 | Plagiarism / unattributed verbatim quote — does the R3 note copy text from §4.2.1 without quote marks or attribution? | REFUTED — note quotes the phrase "heading-anchored container" but immediately attributes it via "per §4.2.1's definition". Explicit attribution; not plagiarism. The phrase is also functional terminology rather than creative prose — verbatim re-use is correct cross-reference discipline, not copy-paste violation. |
+
+### Counterexamples
+
+None. All 9 attacks REFUTED with evidence.
+
+### Acceptance criteria re-verification (R3 absorption only — droplet ACs 1-6 already verified PASS in R1 falsification)
+
+R3 has no new ACs (absorption on a closed droplet). The R3 edit is constrained to be additive — must not regress AC #2 (Structural row remains `doc.Doc, doc.Section, doc.Paragraph`) or AC #3 (`node_language` ≥3 matches) or any other.
+
+| AC | Criterion | R3 Result |
+|---|---|---|
+| 1 | `rg "doc\.Doc\b" SPEC.md` ≥1 in §6.2 Structural row | PASS — SPEC.md:997 unchanged; canonical defn at SPEC.md:519 unchanged. |
+| 2 | §6.2 Structural row = `doc.Doc, doc.Section, doc.Paragraph` (3 entries); `doc.Document` = 0; `doc.Heading` = 0 | PASS — Read SPEC.md:997 verbatim; `rg -c "doc\.Document\|doc\.Heading"` SPEC-wide = 0. |
+| 3 | `rg "node_language" SPEC.md` ≥3 | PASS — count = 4 (unchanged from R1). |
+| 4 | §6.5 amendment makes code-lang + human-lang both → `node_language` explicit; Option K | PASS — SPEC.md:1090 paragraph unchanged. |
+| 5 | Academic + Code-doc cross rows retain unprefixed names | PASS — SPEC.md:998-999 unchanged. |
+| 6 | Builder re-anchored before edits | PASS — BUILDER_WORKLOG.md:544-545 documents re-anchor (SPEC.md:994-1001 + SPEC.md:517-521 verified pre-edit). |
+
+**AC count: 6/6 PASS (zero regressions from R3).**
+
+### 5-field certificate
+
+- **Premises:** (a) R3 edit is a 2-line insertion at SPEC.md:1001 (italic note + blank line) between the §6.2 Document-side Tier 1 table close and the §6.2 Tier 2 heading; (b) note text matches the wording quoted in BUILDER_WORKLOG.md:562 and PLAN.md:111; (c) §4.2.1 IS the canonical type-family for `doc.*` and uses "heading-anchored container" verbatim for `doc.Section`; (d) R1+R2 absorptions (no `doc.Document`, no `doc.Heading`, `node_language` ≥3) preserved; (e) diff scope confined to SPEC.md + PLAN.md + BUILDER_WORKLOG.md (commit 5df8c09 stat: 3 files, +61/-1); (f) all 6 droplet ACs satisfied with zero regressions from R3.
+- **Evidence:** `git show 5df8c09 --stat` (3 files, +61/-1); `git show 5df8c09 -- SPEC.md` (2 insertions at SPEC.md:999-1001 only); Read SPEC.md:509-572 (§4.2.1 + §4.2.2 canonical type families — `doc.Section` "heading-anchored container" verbatim at line 520); Read SPEC.md:971-1090 (§6.2 catalog + §6.5 amendment — Document-side Tier 1 table at lines 995-999, R3 note at line 1001, §6.5 value-domain paragraph at line 1090); Read BUILDER_WORKLOG.md:528-585 (R3 entry with pre-edit re-anchor, before/after diff, post-edit verification); Read PLAN.md:105-119 (droplet 5b.3 row with R3 absorption note); `rg -c "doc\.Document"` = 0; `rg -c "doc\.Heading"` = 0; `rg -c "node_language"` = 4; `rg "type.family|type-family"` confirms "type-family" terminology consistent with §4.2.1's "type-family namespaces" usage.
+- **Trace or cases:** 9 attacks attempted (table above). All NINE REFUTED with cited evidence. No CONFIRMED counterexample. No LOW-severity advisory CEs introduced.
+- **Conclusion:** **PASS** — R3 cross-ref pointer addition is structurally sound, semantically accurate, cross-droplet-regression-clean, mathematically self-derivable (3+1 absorbed = 4), correctly proportioned per `[[always-lean-clean-consistent]]`, and fully trace-coherent across SPEC.md + PLAN.md + BUILDER_WORKLOG.md. CE-5b.3.R1-2 is now formally absorbed; nothing remains open from the R1 falsification's LOW advisory queue for this droplet. Droplet 5b.3 stays `done`; 5b.3 is fully closed across R1+R2+R3.
+- **Unknowns:** None.
+
+### Hylla Feedback
+
+N/A — R3 review touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today.
