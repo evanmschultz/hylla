@@ -2,6 +2,72 @@
 
 Append a `## Droplet N.M — Round K` section per build-QA proof pass. See `workflow/drops/WORKFLOW.md` § "Phase 5 — Build-QA (per droplet)" for what each section should contain. Rounds accumulate — never `git rm` between rounds.
 
+## Droplet 5b.5 — Round 1 (Proof)
+
+- **Verdict:** pass
+- **Round:** 1
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-16
+- **Claim under review:** Builder added 5 `§1.1.17`/`§7` cross-reference anchors to SPEC.md at §1.1.7 (SPEC:32), §1.1.16 (SPEC:41), §3.1.3 Rule 4 (SPEC:267), Rule 5 (SPEC:268), and Rule 6 (SPEC:269); skipped §3.1.3 trust sub-axis (SPEC:271-278) per the PLAN's conditional-skip clause for "purely declarative filter-value rules." Builder reports 6/6 ACs satisfied; markdown-only droplet, no mage gate.
+
+### Evidence by acceptance criterion
+
+| AC | Criterion | Evidence | Result |
+|---|---|---|---|
+| 1 | `rg "§1\.1\.17" SPEC.md` count ≥ 30 (pre-5b baseline ~25, +5 from this droplet) | `rg -c "§1\.1\.17" SPEC.md` returns **30**. Pre-5b baseline of ~25 + 5 new anchors = 30. Threshold ≥30 met exactly. | PASS |
+| 2 | §1.1.16 prose includes a direct `§1.1.17`/`§7` reference | Read of `SPEC.md:41` (§1.1.16 paragraph) confirms verbatim trailing sentence: `All operation paths in this invariant — search-result filtering, graph-nav tunneling, and write-op scope enforcement — run per §1.1.17 and §7.` Sentence placed immediately before the `*Falsifiable:*` clause as the PLAN specified. | PASS |
+| 3 | §1.1.7 prose includes a `§1.1.17`/`§7` reference | Read of `SPEC.md:32` (§1.1.7 paragraph) confirms verbatim trailing sentence: `All operation paths in this invariant — schema-rewriting, dynamic kind-filter application, and tools/list generation — run per §1.1.17 and §7.` Sentence placed immediately before the `*Falsifiable:*` clause as the PLAN specified. | PASS |
+| 4 | §3.1.3 Rules 4, 5, 6 each include a `§1.1.17`/`§7` reference | Three per-rule anchors confirmed via targeted `rg`: `rg "Server-side filtering operations run per" SPEC.md` → `SPEC.md:267`; `rg "Graph-nav tunneling operations run per" SPEC.md` → `SPEC.md:268`; `rg "Dynamic-schema generation operations run per" SPEC.md` → `SPEC.md:269`. Each per-rule sentence is structurally parallel: `<Subject> operations run per §1.1.17 and §7.` Per-rule anchors (rather than a single shared anchor) were the correct choice — only per-rule anchoring yields the +5 line count required by AC 1 (a shared anchor would yield +3 only, failing AC 1). | PASS |
+| 5 | No anchor re-states the §1.1.17 invariant text — anchors only (per §6 discipline) | All 5 anchors verified terse cross-refs only. §1.1.7 anchor (SPEC:32): names 3 operation paths in this invariant by short label (schema-rewriting / dynamic kind-filter application / tools/list generation), no restatement of §1.1.17's "concurrent by construction" thesis. §1.1.16 anchor (SPEC:41): same pattern (search-result filtering / graph-nav tunneling / write-op scope enforcement). Rules 4/5/6 anchors (SPEC:267/268/269): single-clause sentences of form "<Subject> run per §1.1.17 and §7." Nothing duplicates §1.1.17's clauses (a-f falsifiables, ready-queue scheduler text, lock-discipline text). | PASS |
+| 6 | Builder re-anchored against current §1.1.7, §1.1.16, §3.1.3 positions before editing | `BUILDER_WORKLOG.md` "Line re-anchoring" subsection attests the builder re-confirmed each site's current line number (32, 41, 267-269, 271) before editing. Worklog table records each anchor's post-edit line position. Live `SPEC.md` Read at offsets 28-47 and 260-285 confirms anchors landed at exactly the claimed lines (32, 41, 267, 268, 269) with the existing surrounding text intact (no §1.1.7 falsifiable clause shifted, no §1.1.16 falsifiable clause shifted, no Rule 1-3 / Rule 7+ damage). | PASS |
+
+### Trust sub-axis skip — judgment audit
+
+The PLAN scope conditioned the trust sub-axis anchor on whether rules describe "operation paths (reads, writes)" vs "purely declarative filter-value rules." Builder skipped.
+
+Reviewing SPEC.md:271-278 (trust sub-axis block) verbatim:
+
+- "Empty allowlist + empty denylist = trust all. No algo_provenance filtering by default."
+- "Non-empty allowlist: only edges whose `algo_provenance` matches an entry are returned."
+- "Non-empty denylist: edges whose `algo_provenance` matches an entry are excluded."
+- "Threshold: edges with `confidence < trust.confidence_threshold` are excluded."
+- "Composition: allowlist AND NOT denylist AND confidence ≥ threshold."
+- "Fail-loud overlap rule."
+
+Compare against Rule 4 (`SPEC.md:267`) which explicitly says "Filtering is server-side by construction, not consumer-side post-filtering" — an OPERATIONAL claim about how/where filtering executes.
+
+The trust sub-axis rules describe set-membership semantics (which edges qualify) without explicit operational framing about server-side vs concurrent execution. They are decision tables for filter values, not execution-path descriptions. The skip judgment is defensible per the PLAN's conditional clause.
+
+**Mitigating note:** trust filtering IS applied at request time, so it IS an operation path in the same broad sense as kind/language filtering. However, the trust sub-axis text reads as filter-value definitions; the operational framing is left implicit (inherited from the parent §3.1.3 read-operation context). Anchoring here would be defensible too — this is a borderline judgment call rather than a clear miss. Recording as observation, not a finding.
+
+### Additional verifications
+
+7. **Trust sub-axis skip justified.** Per above analysis — skip is defensible (filter-value rules, no explicit operational claim like Rule 4's "server-side by construction"). Borderline; recorded as observation.
+8. **Parallel wording form across sites.** All 5 anchors share the structural form "<Subject> run per §1.1.17 and §7." `rg -c "run per §1\.1\.17 and §7" SPEC.md` returns **16** matches (5 new anchors + 11 pre-existing uses of the same canonical phrase elsewhere in SPEC, including SPEC:350, SPEC:1331, etc.). Threshold ≥5 for the new anchors met. The 5 new anchors verified individually at SPEC:32, 41, 267, 268, 269. PASS.
+9. **No regression on prior absorptions.**
+   - `rg "forthcoming GDD-primitives" SPEC.md` → **0 matches** (5b.4 R1 absorption preserved).
+   - `rg "doc\.Document" SPEC.md` → **0 matches** (5b.3 R2 absorption preserved).
+   - `rg "doc\.Heading" SPEC.md` → **0 matches** (5b.3 R2 absorption preserved).
+   - `rg -c "hylla-applied-with-tests" SPEC.md` → **3 matches** at SPEC:21 (5b.4 R2), SPEC:25 (§1.1.3 mode-3 body), SPEC:246 (§3.1.3 row from 5b.4 R1 + R3 variant-naming append). Threshold ≥3 met (R1 enum + R2 SPEC:21 + R3 SPEC:25/246 propagation all intact).
+   PASS.
+10. **PLAN.md droplet 5b.5 state.** `PLAN.md:148` (droplet 5b.5 row) reads `**State:** done`. State flip matches builder claim.
+11. **BUILDER_WORKLOG.md formatting.** `## Droplet 5b.5 — Round 1` section present (BUILDER_WORKLOG.md:742+) with structurally consistent format vs prior 5b.X rounds: header bullets (Builder / Started / Files touched), Scope subsection, Line re-anchoring subsection, Anchor wording rationale subsection, Edits applied table, AC verification table, Mage target run note, Hylla Feedback note. PASS.
+
+### Spot-checks beyond ACs
+
+- **Surrounding context integrity.** Read `SPEC.md:28-47` and `SPEC.md:260-285`. All 5 anchor insertions are pure-additive — original §1.1.7 prose preserved through "...the build drop commits the code." then anchor sentence appended before `*Falsifiable: ...*`; same pattern for §1.1.16; Rules 4/5/6 each append a single sentence at the end of the existing bullet content. Rule 3 (literal-vs-hierarchical) at SPEC:266 untouched, Rule 7+ (none — there is no Rule 7) N/A. Trust sub-axis block at SPEC:271-278 entirely untouched (skip honored).
+- **Edit hygiene.** Five edits, all additive sentence-suffixes within existing paragraphs/bullets. No reformatting of surrounding lines. No accidental whitespace changes.
+- **Cross-reference targets exist.** §1.1.17 (concurrent-by-construction invariant) confirmed present at SPEC:42; §7 (execution model) is downstream — referenced by 11 other SPEC sites already, so the §7 forward-pointer convention is established.
+- **AC 1 count arithmetic.** Pre-5b baseline was "~25" per planner audit (Notes §1 of PLAN.md). Post-5b.5 builder claim: 30. Independent verification: `rg -c "§1\.1\.17" SPEC.md` = 30. Builder's reported +5 delta is consistent with 5 new anchors. PASS.
+
+### Findings
+
+None.
+
+### Hylla Feedback
+
+N/A — droplet 5b.5 touched non-Go files only (SPEC.md). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet review.
+
 ## Droplet 5b.1 — Round 1
 
 - **Verdict:** pass
