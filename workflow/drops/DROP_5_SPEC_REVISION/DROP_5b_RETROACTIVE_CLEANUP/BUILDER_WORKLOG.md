@@ -675,3 +675,64 @@ N/A — task touched non-Go files only (SPEC.md + PLAN.md are markdown). Hylla i
 ### Hylla Feedback
 
 N/A — task touched non-Go files only (SPEC.md + PLAN.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet.
+
+## Droplet 5b.4 — Round 3
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Cause:** CE-5b.4.R2-1 (LOW advisory from build-QA falsification R2) — "variants" terminology introduced at SPEC:21 by R2 was not propagated to SPEC:25 (§1.1.3 Mode 3 definition bullet header) or SPEC:246 (§3.1.3 table cell note). All three sites must use consistent "two variants" terminology per `[[always-lean-clean-consistent]]` Rule 6 (asymmetry → align).
+- **Files touched:**
+  - `SPEC.md` (worktree root) — two edits: SPEC:25 header + SPEC:246 note text.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md` — R3 absorption note appended to droplet 5b.4 scope block.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/BUILDER_WORKLOG.md` — R3 section appended (this entry).
+
+### Pre-edit re-anchor
+
+Read SPEC.md lines 18-27 (SPEC:21 anchor + SPEC:25 mode-3 bullet). Read SPEC.md lines 240-250 (SPEC:246 table row). Both targets confirmed at expected line numbers — prior R1/R2 edits did not shift §3.1.3 table or §1.1.3 bullet positions.
+
+### SPEC.md edit 1 — SPEC:25 Mode 3 definition header
+
+**Before** (line 25):
+```
+  - **Mode 3 — `hylla-applied` / `hylla-applied-with-tests` (PLANNED FUTURE; post-dogfood only).** The agent calls structural-edit primitives; ...
+```
+
+**After** (line 25):
+```
+  - **Mode 3 (two variants) — `hylla-applied` / `hylla-applied-with-tests` (PLANNED FUTURE; post-dogfood only).** The agent calls structural-edit primitives; ...
+```
+
+**Wording rationale:** `(two variants)` parenthetical inserted immediately after `Mode 3` and before the em-dash separator. Matches the canonical anchor at SPEC:21 ("mode 3 split into two variants") using the same concept-name "variants". Minimum-wording-change rule applied: only the header text is modified; the body of the Mode 3 bullet (structural-edit description, infrastructure required, estimate) is preserved verbatim.
+
+### SPEC.md edit 2 — SPEC:246 §3.1.3 note text
+
+**Before** (line 246 note column):
+```
+Sub-axis name + enum values registered here; mode semantics defined in §1.1.3 (landed in DROP_5.4) — mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics
+```
+
+**After** (line 246 note column):
+```
+Sub-axis name + enum values registered here; mode semantics defined in §1.1.3 (landed in DROP_5.4); `hylla-applied` and `hylla-applied-with-tests` are the two variants of mode 3 per §1.1.3 — mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics
+```
+
+**Wording rationale:** Variant-naming clause `; \`hylla-applied\` and \`hylla-applied-with-tests\` are the two variants of mode 3 per §1.1.3` inserted between the "landed in DROP_5.4" phrase and the "mode definitions are NOT inlined here" clause. The insertion point preserves the existing note structure (opening registration statement → clarification → negative gate → cross-ref). "two variants of mode 3" mirrors SPEC:21 canonical language. Pre-existing "mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics" closing clause preserved verbatim.
+
+### Verification results
+
+| Check | Result |
+|---|---|
+| SPEC:21 wording unchanged (R2 anchor preserved) | PASS — Read lines 19-22; SPEC:21 not touched in R3; "with mode 3 split into two variants" text confirmed intact |
+| SPEC:25 now contains "(two variants)" | PASS — Edit applied; Read line 25 confirms `**Mode 3 (two variants) — \`hylla-applied\` / \`hylla-applied-with-tests\` (PLANNED FUTURE; post-dogfood only).**` |
+| SPEC:246 note now contains "two variants of mode 3" | PASS — Edit applied; Read line 246 confirms variant-naming clause present before existing "mode definitions are NOT inlined" clause |
+| All three sites (SPEC:21 + SPEC:25 + SPEC:246) use "variants" / "two variants" consistently | PASS — canonical concept-name "variants" present at all three sites |
+| `rg "forthcoming GDD-primitives" SPEC.md` = 0 | PASS — R1 absorption confirmed preserved; term absent from SPEC |
+| `rg "hylla-applied-with-tests" SPEC.md` ≥3 matches | PASS — 3 matches: SPEC:21 (R2 addition), SPEC:25 (§1.1.3 mode-3 definition body), SPEC:246 (§3.1.3 table row note — R3 addition) |
+
+### Mage target run
+
+- Target: SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only absorption pass. No Go files touched.
+
+### Hylla Feedback
+
+N/A — R3 touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet.
