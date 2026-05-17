@@ -798,3 +798,68 @@ SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only drop
 ### Hylla Feedback
 
 N/A — droplet 5b.5 touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted.
+
+## Droplet 5b.5 — Round 2
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Cause:** CE-5b.5.R1-1 (MEDIUM, FORCED) — trust sub-axis block (SPEC:271-278) was incorrectly skipped in R1. R1 judged the trust sub-axis as "purely declarative filter-value rules, no concurrent operation paths." That judgment was wrong: trust filtering IS server-side read filtering — `algo_provenance` allowlist/denylist matching and confidence threshold filtering all run on DGraph reads per §1.1.17 and §7. OWNERSHIP_CONTRACT §5 line 124 explicitly enumerates the trust sub-axis; §6 line 135 "Reads from DGraph" mandate; Rule 4 operational parallelism confirms. ROUTING-B (orchestrator extended scope per `[[always-lean-clean-consistent]]`): audit §1.1.2, §1.1.11, §1.1.14 for missing operation-path anchors.
+- **Files touched:**
+  - `SPEC.md` (worktree root) — 3 new §1.1.17/§7 anchors added: trust sub-axis (FORCED), §1.1.2 (ROUTING-B, operational), §1.1.11 (ROUTING-B, operational). §1.1.14 audited and skipped (ROUTING-B, purely declarative).
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md` — R2 absorption note appended to droplet 5b.5 scope block.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/BUILDER_WORKLOG.md` — R2 section appended (this entry).
+
+### Scope
+
+**Part 1 — CE-5b.5.R1-1 (FORCED):** Add §1.1.17/§7 anchor at trust sub-axis block after Fail-loud overlap rule bullet.
+
+**Part 2 — ROUTING-B audit:**
+- **§1.1.2** — describes parser invocations (tree-sitter grammar registration, structural mapping, AST extraction). Operational. Anchored.
+- **§1.1.11** — describes LSP queries and dep-edge resolution (cross-file reference resolution, cross-package dep edges). Operational. Anchored.
+- **§1.1.14** — describes what Hylla MUST NOT do (never runs tests). Purely declarative prohibition — no concurrent operation paths, only a "never invoke" constraint. Same skip logic as NIT-A deferred form. Skipped.
+
+### Pre-edit re-anchor
+
+Read SPEC.md to confirm line positions post-R1 + post-prior-drops. All positions confirmed before editing:
+- §1.1.2: line 18 (unchanged from R1)
+- §1.1.11: line 36 (unchanged from R1)
+- §1.1.14: line 39 (unchanged from R1)
+- Trust sub-axis: lines 271-278 (SPEC:280 is new anchor insertion point after blank 279)
+
+R1 anchor sites at §1.1.7 (line 32) and §1.1.16 (line 41) confirmed unchanged — not touched in R2 per NIT-A deferred constraint.
+
+### §1.1.14 skip rationale (ROUTING-B audit judgment)
+
+§1.1.14 is a prohibition invariant: "Hylla MUST NOT run tests as part of any ingest cycle, shadow-merge cycle, or mode-3 edit cycle." The falsifiable clause is "any Hylla code path that invokes a test runner, executes test binaries, or evaluates test output as a gate for ingest / shadow-merge / editor-adapter apply." This is a declarative constraint stating what NO operation path does — equivalent to §1.1.8 ("stays pre-1.0 forever") and §1.1.9 ("Apache 2.0 forever"). There is no DGraph read, LLM call, network op, or concurrent dispatch described in this invariant. The §1.1.14 linter integration mention ("reports parse errors and optionally invokes consumer-configured style linters") is specifically scoped to NOT include test execution. Anchor would be circular: §1.1.17 says concurrent operations run concurrently; §1.1.14 says there are NO test-runner operations. No operation to anchor.
+
+### Edits applied (file:line, post-edit)
+
+| Site | Post-edit line | Anchor wording | Judgment |
+|---|---|---|---|
+| Trust sub-axis | 280 | `Trust-filtering operations (allowlist match, denylist match, confidence threshold) run per §1.1.17 and §7.` | ANCHORED (FORCED — CE-5b.5.R1-1) |
+| §1.1.2 | 18 (inline, before `*Falsifiable:*`) | `Polyglot parsing operations (grammar registration, structural mapping, AST extraction) run per §1.1.17 and §7.` | ANCHORED (ROUTING-B — operational) |
+| §1.1.11 | 36 (inline, before `*Falsifiable:*`) | `LSP query and dep-edge resolution operations run per §1.1.17 and §7.` | ANCHORED (ROUTING-B — operational) |
+| §1.1.14 | — | — | SKIPPED (ROUTING-B — purely declarative prohibition; no concurrent operation paths) |
+
+All R1 anchor sites (SPEC:32 §1.1.7, SPEC:41 §1.1.16, SPEC:267 Rule 4, SPEC:268 Rule 5, SPEC:269 Rule 6) confirmed unchanged.
+
+### AC verification
+
+| AC | Verification | Result |
+|---|---|---|
+| `§1.1.17` count > 30 (R1 baseline) | `rg -c "§1\.1\.17" SPEC.md` = 33 | PASS (30 post-R1 → 33 post-R2; +3 new lines) |
+| Trust sub-axis (SPEC:271-280 area) contains `§1.1.17`/`§7` reference | SPEC:280: `Trust-filtering operations (allowlist match, denylist match, confidence threshold) run per §1.1.17 and §7.` | PASS |
+| R1 anchor sites SPEC:32/41/267/268/269 UNCHANGED | Read SPEC:30-43 + 265-270 confirmed; all 5 R1 anchors present, wording intact | PASS |
+| §1.1.2 anchored with operational judgment | SPEC:18 now contains `Polyglot parsing operations (grammar registration, structural mapping, AST extraction) run per §1.1.17 and §7.` before `*Falsifiable:*` | PASS |
+| §1.1.11 anchored with operational judgment | SPEC:36 now contains `LSP query and dep-edge resolution operations run per §1.1.17 and §7.` before `*Falsifiable:*` | PASS |
+| §1.1.14 skip judgment recorded | This worklog R2 section, §1.1.14 skip rationale above | PASS |
+| Each anchor-or-skip decision recorded with rationale | See Edits table + §1.1.14 skip rationale above | PASS |
+| No regression on prior 5b droplets | All R1 trust anchor wording is new standalone sentence; no existing 5b.1-5b.4 SPEC text modified | PASS |
+
+### Mage target run
+
+SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only droplet. No Go files touched.
+
+### Hylla Feedback
+
+N/A — droplet 5b.5 R2 touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted.

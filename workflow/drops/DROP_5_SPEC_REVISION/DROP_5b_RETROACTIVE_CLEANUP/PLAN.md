@@ -158,6 +158,8 @@ All droplets share `SPEC.md` (single file, markdown-only). Sequential `blocked_b
 
   Per OWNERSHIP_CONTRACT §6 addendum: these sections are 5.2-owned text that pre-dated 5.7; they are grandfathered from the "FROM 5.4 ONWARD" mandate but absorb retroactive anchors here in DROP_5b.
 
+  **Note (R2 absorption 2026-05-16):** CE-5b.5.R1-1 (MEDIUM, FORCED) absorbed — trust sub-axis anchor added at SPEC:280 (`Trust-filtering operations (allowlist match, denylist match, confidence threshold) run per §1.1.17 and §7.`). R1 skip judgment was incorrect; trust filtering is server-side read filtering, operationally identical to Rule 4. ROUTING-B scope extension: §1.1.2 anchored (polyglot parsing operations — operational); §1.1.11 anchored (LSP query and dep-edge resolution — operational); §1.1.14 skipped (purely declarative prohibition — "Hylla MUST NOT run tests" — no concurrent operation paths to anchor). `§1.1.17` count: 30 (post-R1) → 33 (post-R2). All R1 anchor sites at SPEC:32/41/267/268/269 preserved unchanged.
+
 - **Acceptance criteria:**
   1. `rg "§1\.1\.17" SPEC.md` count increases by ≥5 relative to pre-5b baseline of ~25 matches; post-5b.5 should be ≥30.
   2. §1.1.16 prose includes a direct `§1.1.17`/`§7` reference (confirmed absent at audit — SPEC:41 has none).
