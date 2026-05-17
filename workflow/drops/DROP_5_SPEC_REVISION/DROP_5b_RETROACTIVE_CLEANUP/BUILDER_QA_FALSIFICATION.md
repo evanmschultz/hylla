@@ -1068,3 +1068,184 @@ All four are parenthetical superseded-by-Wails clauses. No standalone active Ele
 ### Hylla Feedback
 
 N/A — droplet 5b.6 R1 falsification review touched non-Go files only (SPEC.md + PLAN.md + POLYGLOT_GDD_DESIGN_NOTES.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet review.
+
+## Droplet 5b.6 — Round 2 (Falsification)
+
+- **QA agent:** `go-qa-falsification-agent` (model: opus)
+- **Reviewed at:** 2026-05-16 (post-commit `07fa8f1`)
+- **Files under review:** `SPEC.md` (worktree root) — R2 absorption of LOW-5b.6-1 (deletion of `**Track 1 — Hylla core ...**` bold-label sub-header + trailing blank at §11.10, pre-edit lines 1714–1715).
+- **Scope:** verify (1) R2 edit scope correct (only the 2 advisory-targeted lines deleted), (2) all R1-era ACs still PASS, (3) NO new Rule 6 asymmetry introduced by the deletion, (4) trace coherence across SPEC.md + PLAN.md + BUILDER_WORKLOG.md.
+- **Verdict:** **PASS** — zero CONFIRMED HIGH/MED/LOW CEs. All 12 attacks REFUTED.
+
+### Attacks Attempted
+
+#### Attack 1 — Rule 6 new-asymmetry attack (CRITICAL, spawn-prompt directed)
+
+**Premise**: Post-R2 state has §11.10 with no track label and §11.11 with explicit `**Track 2 — Hylla FE (parallel with Track 1):**` bold-label. Per `[[always-lean-clean-consistent]]` Rule 6 ("NEVER defend asymmetry via different-roles / different-contexts / meta-vs-data / invariant-vs-rule arguments"), is this a CONFIRMED CE?
+
+**Method**: read SPEC.md §11.10 (lines 1710–1738) and §11.11 (lines 1740–1760); steelman both directions.
+
+- **Steelman A (would surface as CE)**: same concept ("track label") used inconsistently — §11.10 zero labels, §11.11 one label. Reader scanning §11 could ask "why labeled here and not there?"
+- **Steelman B (refutes CE)**: §11.10 contains ONLY Track 1 content (the 23-item drop sequence is Track 1's complete enumeration). §11.11 contains BOTH Track 1 content (Sequential + Parallel-eligible bullets at 1742–1748) AND Track 2 content (the FE block at 1750–1760). When a section holds ONE track, implicit framing works (section header + intro paragraph contextualize). When a section holds MULTIPLE co-located tracks, an explicit divider is STRUCTURALLY LOAD-BEARING to mark where Track 2 begins vs continuing Track 1's Parallel-eligible enumeration.
+
+**Counter-tests**:
+- Could §11.10 be made to MATCH §11.11 (re-add Track 1 header + add a Track 2 header)? No — would re-introduce the exact R1 issue (explicit Track 1 in a single-track section) and contradict the dev-authorized R2 absorption.
+- Could §11.11's Track 2 header be removed (force-symmetric implicit form)? Then the DROP_6F bullet would visually adjoin the DROP_21 bullet (last Parallel-eligible item) with no boundary. Track 2 FE content would merge into §11.11's Track 1 Parallel-eligible block — strictly worse outcome.
+
+**Rule 6 applicability**: Rule 6 prohibits defending asymmetry via role / context / meta-data / invariant-rule distinctions. The §11.10 vs §11.11 distinction here is **content-cardinality** (1 track vs 2 tracks co-located in the section body), which is an observable structural fact of the markdown content itself, not a role / context / type-of-thing distinction. Removing the §11.11 Track 2 header to "align" would delete a load-bearing visual separator without semantic gain.
+
+**Verdict**: **REFUTED** — not a Rule 6 CE. PLAN.md line 201 already captures this rationale: "§11.11's `**Track 2 — Hylla FE**` bold-label is preserved (it has no implicit counterpart; Track 2 has no prior naming in that section)." R2 absorbed the actual R1 advisory; the remaining `**Track 2**` header serves a structural disambiguation role grounded in content cardinality, not in role/context separation.
+
+#### Attack 2 — Removed-too-much (collateral deletion)
+
+**Premise**: R2 commit `07fa8f1` should delete EXACTLY 2 lines (the `**Track 1 ...**` line + trailing blank). Any collateral deletion of the intro paragraph, blank-after-intro, or first list item is a CE.
+
+**Method**: `git diff c7fb983 07fa8f1 -- SPEC.md` returned exactly 2 deletions, 0 additions:
+- `-**Track 1 — Hylla core (sequential foundation, then parallel adapter layer):**`
+- `-` (blank line)
+
+Verified intro paragraph at SPEC:1712 reads in full: "The rebuild's drop sequence is rebuild-drop scope, not SPEC scope. SPEC names what each drop must produce; the planner subagent at each drop's Phase 1 emits droplets. Two parallel tracks run simultaneously from DROP_6 onward — Track 1 (core + language adapters) and Track 2 (Hylla FE / desktop). Full parallel-track model in `POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2`." Blank line at SPEC:1713 preserved. First list item at SPEC:1714 reads "1. **DROP_3**: scaffold rebuild branch (new `go.mod`, hex package skeleton, new magefile)."
+
+**Verdict**: **REFUTED** — scope surgical; zero collateral.
+
+#### Attack 3 — §11.10 23-item list integrity + all 14 positive AC patterns
+
+**Premise**: PLAN.md droplet 5b.6 AC 2 mandates 14 positive `rg` patterns each ≥1 match; AC also requires negative stale pattern = 0 matches.
+
+**Method**:
+
+| Check | Command | Required | Actual |
+|---|---|---|---|
+| Numbered DROP entries | `rg "^[0-9]+\. \*\*DROP_" SPEC.md` count | 23 | 23 (SPEC:1714–1736) |
+| DROP_6 Logger | `rg "DROP_6.*[Ll]ogger" SPEC.md` | ≥1 | ≥1 (1717) |
+| DROP_7 StoragePort | `rg "DROP_7.*StoragePort" SPEC.md` | ≥1 | ≥1 (1718) |
+| DROP_8 Algorithm registry | `rg "DROP_8.*[Aa]lgorithm registry" SPEC.md` | ≥1 | ≥1 (1719) |
+| DROP_9 Concept registry | `rg "DROP_9.*[Cc]oncept registry" SPEC.md` | ≥1 | ≥1 (1720) |
+| DROP_10 Shadow | `rg "DROP_10.*[Ss]hadow" SPEC.md` | ≥1 | ≥1 (1721) |
+| DROP_11 DGraph adapter | `rg "DROP_11.*DGraph adapter" SPEC.md` | ≥1 | ≥1 (1722) |
+| DROP_11.5 Config | `rg "DROP_11\.5.*[Cc]onfig" SPEC.md` | ≥1 | ≥1 (1723) |
+| DROP_12 Doc adapter | `rg "DROP_12.*[Dd]oc adapter" SPEC.md` | ≥1 | ≥1 (1724) |
+| DROP_13 Markdown | `rg "DROP_13.*[Mm]arkdown" SPEC.md` | ≥1 | ≥1 (1725) |
+| DROP_14 HTML | `rg "DROP_14.*HTML" SPEC.md` | ≥1 | ≥1 (1726) |
+| DROP_15 CSS | `rg "DROP_15.*CSS" SPEC.md` | ≥1 | ≥1 (1727) |
+| DROP_16 Go | `rg "DROP_16.*Go" SPEC.md` | ≥1 | ≥1 (1728) |
+| DROP_17 TS+JS | `rg "DROP_17.*TypeScript\|DROP_17.*TS" SPEC.md` | ≥1 | ≥1 (1729) |
+| DROP_18 Swift | `rg "DROP_18.*Swift" SPEC.md` | ≥1 | ≥1 (1730) |
+| Negative (stale assignments) | `rg "DROP_6.*storage adapter\|DROP_7.*ingest pipeline\|DROP_8.*tree-sitter\|DROP_9.*service layer" SPEC.md` | 0 | 0 |
+
+All 14 positive patterns ≥1; negative pattern = 0. 23-item list count preserved.
+
+**Verdict**: **REFUTED** — list integrity perfect post-R2.
+
+#### Attack 4 — §11.10 intro paragraph + POLYGLOT XII.2 cross-ref preservation
+
+**Premise**: §11.10 intro paragraph at SPEC:1712 must preserve (a) the two-track-naming sentence and (b) the explicit POLYGLOT XII.2 cross-reference.
+
+**Method**: Read SPEC:1712 (cited verbatim in Attack 2). `rg "XII\.2\|POLYGLOT_GDD_DESIGN_NOTES" SPEC.md` returns 5 matches including SPEC:1712 (in-paragraph cross-ref) + SPEC:1738 (post-list "may evolve" footer) — both inside §11.10.
+
+**Verdict**: **REFUTED** — intro + cross-ref byte-preserved.
+
+#### Attack 5 — §11.10 "proposed; subject to dev direction" qualifier preserved
+
+**Premise**: PLAN.md droplet 5b.6 AC 10 / scope line 188 mandates the qualifier remain on the §11.10 header even though Track 2 content is dev-confirmed.
+
+**Method**: SPEC:1710 reads `### 11.10 Drop sequence (proposed; subject to dev direction)`. `rg "proposed; subject to dev direction" SPEC.md` = 1 match.
+
+**Verdict**: **REFUTED** — qualifier preserved.
+
+#### Attack 6 — §11.11 Track 2 block preservation
+
+**Premise**: R2 edit was scoped to §11.10 ONLY; §11.11's Track 2 block (1750–1760) must be byte-identical to R1 state.
+
+**Method**: Read SPEC:1750–1760. Confirmed intact: `**Track 2 — Hylla FE (parallel with Track 1):**` bold-label at 1750; intro paragraph at 1752; DROP_6F (1754) / DROP_7F (1755) / DROP_8F (1756) / DROP_9F (1757) / DROP_10F+ (1758) five bullets; "First wiring milestone" line at 1760. `rg "DROP_6F\|DROP_7F\|DROP_8F\|DROP_9F\|DROP_10F" SPEC.md` = 5 matches, all in §11.11.
+
+**Verdict**: **REFUTED** — Track 2 block fully preserved.
+
+#### Attack 7 — §11.11 sequential + parallel-eligible bullets preservation
+
+**Premise**: §11.11's original implicit-Track-1 bullets at lines 1742–1748 (Sequential + Parallel-eligible parent + 5 sub-bullets) must remain untouched.
+
+**Method**: Read SPEC:1742–1748. Sequential bullet at 1742 reads "**Sequential** (Track 1 foundation deps stack): DROP_3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 11.5 (all blocking; each required by the next)." Parallel-eligible parent at 1743 + 5 sub-bullets (1744 Doc adapter, 1745 First-wave language, 1746 Second-wave language, 1747 GDD primitives, 1748 DROP_21) all intact.
+
+**Verdict**: **REFUTED** — bullets unchanged.
+
+#### Attack 8 — Cross-droplet regression invariants
+
+**Premise**: all 9 cross-droplet invariants from 5b.1–5b.5 must remain intact post R2.
+
+**Method**:
+
+| Pattern | Required | Actual |
+|---|---|---|
+| `rg -c "forthcoming GDD-primitives" SPEC.md` | 0 | 0 |
+| `rg -c "doc\.Document" SPEC.md` | 0 | 0 |
+| `rg -c "doc\.Heading" SPEC.md` | 0 | 0 |
+| `rg -c "hylla-applied-with-tests" SPEC.md` | ≥3 | 3 |
+| `rg -c "§1\.1\.17" SPEC.md` | ≥33 | 33 |
+| `rg "split into two variants" SPEC.md` SPEC:21 | preserved | 1 match (SPEC:21) |
+| `rg "Trust-filtering operations" SPEC.md` | preserved | 1 match (SPEC:303) |
+| `rg -c "§1\.1\.19" SPEC.md` | ≥1 | 5 |
+| `rg -c "log/slog" SPEC.md` | ≥1 | 2 |
+| `rg "Rebuild Logger port specification" SPEC.md` | ≥1 | 1 match (SPEC:212) |
+
+All 10 cross-droplet invariants preserved. No line-shift in §1 / §2 / §3 area expected (R2 deleted 2 lines at §11.10 only; §1.1.19, §2.9, §3.x, §4.x all upstream).
+
+**Verdict**: **REFUTED** — zero cross-droplet regressions.
+
+#### Attack 9 — Trace coherence (PLAN.md ↔ BUILDER_WORKLOG.md ↔ SPEC.md ↔ commit)
+
+**Premise**: R2 artifacts must all reference the same edit semantically.
+
+**Method**: read all four:
+- **PLAN.md line 200–201** (R2 absorption note): "LOW-5b.6-1 from build-QA falsification identified asymmetry: R1 added a `**Track 1 — Hylla core ...**` explicit bold-label sub-header in §11.10 above the 23-item renumbered list, while §11.11 uses implicit-Track-1 framing (no such header). Per `[[always-lean-clean-consistent]]` Rule 6 ... the explicit Track 1 sub-header at SPEC:1714 was deleted. ... §11.11's `**Track 2 — Hylla FE**` bold-label is preserved (it has no implicit counterpart; Track 2 has no prior naming in that section). Droplet state remains `done`."
+- **BUILDER_WORKLOG.md lines 999–1051** (R2 section): before/after diff at SPEC:1714–1715 + verification table (Track 1 gone / Track 2 preserved / 23-item list intact / intro preserved / POLYGLOT XII.2 ref intact / qualifier intact / §1.1.19 intact / §2.9 intact / no 5b.1–5b.5 regression).
+- **SPEC.md** post-R2: §11.10 flows intro → blank → 23-item list; §11.11 retains all prior bullets + Track 2 block.
+- **Commit `07fa8f1`**: subject "feat(spec): drop 5b.6 r2 drop §11.10 track 1 header for §11.11 parity"; diff stat = SPEC.md +0/-2.
+
+All four artifacts coherent on edit scope, location, and rationale.
+
+**Verdict**: **REFUTED** — trace coherent end-to-end.
+
+#### Attack 10 — First-wiring-milestone DROP_21 naming preservation
+
+**Premise**: Track 2 block at SPEC:1760 must reference "DROP_21 (per-spawn dynamic-schema MCP service-layer)" as the first wiring milestone.
+
+**Method**: SPEC:1760: "**First wiring milestone**: as soon as DROP_21 (per-spawn dynamic-schema MCP service-layer) closes on Track 1, swap mock MCP responses for real Hylla calls. Graph behavior becomes verifiable live." Verbatim preserved from R1 state.
+
+**Verdict**: **REFUTED** — milestone naming intact.
+
+#### Attack 11 — Mage gate compliance for markdown-only R2
+
+**Premise**: R2 must not trigger `mage check` (markdown-only droplet per `feedback_no_mage_gate_for_markdown_droplets`).
+
+**Method**: BUILDER_WORKLOG.md R2 section line 1047 reads "SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only droplet. No Go files touched." Diff confirms only SPEC.md + PLAN.md + BUILDER_WORKLOG.md (all markdown) touched.
+
+**Verdict**: **REFUTED** — gate-skip correctly applied.
+
+#### Attack 12 — Did R2 introduce any other CE-able diff side-effect
+
+**Premise**: catch any silent side-effect not directly named in PLAN or worklog.
+
+**Method**: `git diff c7fb983 07fa8f1 -- SPEC.md` = exactly 2 lines deleted, 0 added. PLAN.md diff = +2 lines added (R2 absorption note). BUILDER_WORKLOG.md diff = R2 section append. No source-code files touched. No QA files touched (this falsification round is the first R2 QA artifact). Zero silent side-effects.
+
+**Verdict**: **REFUTED** — no silent side-effects.
+
+### Summary
+
+- **CONFIRMED HIGH CEs**: 0
+- **CONFIRMED MED CEs**: 0
+- **CONFIRMED LOW CEs / ADVISORIES**: 0
+- **REFUTED ATTACKS**: 12 of 12
+- **EXHAUSTED ATTACKS** (no counterexample found): 0
+
+### Final Certificate
+
+- **Premises:** (a) R2 commit `07fa8f1` deletes exactly the LOW-5b.6-1 advisory target (Track 1 bold-label + trailing blank) with zero collateral; (b) post-R2 §11.10 flows intro → blank → 23-item numbered list with no track sub-header; (c) §11.11's Track 2 bold-label is structurally load-bearing (separates co-located Track 1 + Track 2 content in the same section) and is NOT a Rule 6 violation against §11.10's now-implicit framing (different content cardinality, not role separation); (d) all 14 positive AC 2 patterns and the negative stale pattern preserve their R1-era counts; (e) all 9 cross-droplet 5b.1–5b.5 invariants preserve their R1-era counts; (f) §11.10 header qualifier "proposed; subject to dev direction" preserved; (g) §11.11 sequential + parallel-eligible bullets + Track 2 block + first-wiring-milestone all byte-identical to R1; (h) trace coherent across PLAN.md absorption note + BUILDER_WORKLOG.md R2 section + SPEC.md edit + commit subject.
+- **Evidence:** `git diff c7fb983 07fa8f1 -- SPEC.md` (-2 / +0; both deletions at SPEC:1714–1715 area); `git log --oneline -15` (R2 commit `07fa8f1` follows R1 close `c7fb983`); Read SPEC.md:1710–1738 (§11.10 full body) + SPEC.md:1740–1760 (§11.11 full body) + SPEC.md:19–27 (`split into two variants` preservation at SPEC:21); `rg "^\*\*Track 1" SPEC.md` = 0; `rg "^[0-9]+\. \*\*DROP_" SPEC.md` count = 23; `rg "Track 1\|Track 2" SPEC.md` shows Track 1 references only in intro-paragraph prose and §11.11 Sequential bullet (no surviving `**Track 1**` bold-label header); 14 positive AC patterns all ≥1 match; 1 negative AC pattern = 0 matches; 5 FE drops `DROP_6F\|DROP_7F\|DROP_8F\|DROP_9F\|DROP_10F` = 5 matches in §11.11; 10 cross-droplet regression patterns all preserved; PLAN.md lines 200–201 (R2 absorption note) + BUILDER_WORKLOG.md lines 999–1051 (R2 section with before/after + verification table) confirm trace.
+- **Trace or cases:** 12 attacks attempted across (1) Rule 6 new-asymmetry CRITICAL attack, (2) removed-too-much scope, (3) 23-item list + 14 positive AC + negative stale pattern, (4) intro paragraph + POLYGLOT XII.2 cross-ref, (5) header qualifier, (6) §11.11 Track 2 block preservation, (7) §11.11 sequential bullets preservation, (8) cross-droplet regression invariants, (9) trace coherence, (10) first-wiring-milestone DROP_21 naming, (11) mage gate compliance for markdown-only R2, (12) silent side-effect catch-all. All 12 REFUTED with cited evidence. Zero CONFIRMED HIGH/MED/LOW CEs.
+- **Conclusion:** **PASS** — droplet 5b.6 R2 absorption of LOW-5b.6-1 is surgically correct. Scope strictly limited to deleting the redundant §11.10 Track 1 sub-header + trailing blank. The remaining `**Track 2 — Hylla FE**` header at §11.11 is structurally load-bearing (separates co-located Track 1 + Track 2 content) and does NOT constitute a new Rule 6 asymmetry: the §11.10/§11.11 distinction post-R2 is between sections of different content cardinality (single-track vs co-located dual-track), not between equivalent sites where one happens to be labeled. Steelman attempts to "force-symmetric" by either re-adding §11.10's header or removing §11.11's header both produce strictly worse outcomes (re-introduces R1 issue / merges Track 2 bullets into Track 1's Parallel-eligible block). All R1-era invariants and ACs preserved. Droplet 5b.6 is now CLOSEOUT-READY with zero open advisories.
+- **Unknowns:** None.
+
+### Hylla Feedback
+
+N/A — droplet 5b.6 R2 falsification review touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet review.
