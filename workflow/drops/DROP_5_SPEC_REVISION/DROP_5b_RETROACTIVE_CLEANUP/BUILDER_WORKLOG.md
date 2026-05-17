@@ -993,3 +993,59 @@ SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only drop
 ### Hylla Feedback
 
 N/A — droplet 5b.6 R1 touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted.
+
+---
+
+## Droplet 5b.6 — Round 2
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Cause:** LOW-5b.6-1 advisory from build-QA falsification (R1 round). Asymmetry identified: §11.10 had explicit `**Track 1 — Hylla core (sequential foundation, then parallel adapter layer):**` bold-label sub-header above the 23-item renumbered list; §11.11's Track 1 content uses implicit framing (no such header). Per `[[always-lean-clean-consistent]]` Rule 6: align §11.10 to match §11.11's implicit structure by removing the explicit Track 1 sub-header.
+- **Files touched:**
+  - `SPEC.md` (worktree root) — deleted `**Track 1 ...**` bold-label + its trailing blank line at (pre-edit) SPEC:1714-1715.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md` — appended R2 absorption note under droplet 5b.6 scope.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/BUILDER_WORKLOG.md` — this entry.
+
+### SPEC.md edit — §11.10 Track 1 explicit sub-header removal
+
+**Edit location (pre-edit):** SPEC.md lines 1714–1715.
+
+**Before:**
+```
+[1712] The rebuild's drop sequence is rebuild-drop scope ... Full parallel-track model in `POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2`.
+[1713] (blank)
+[1714] **Track 1 — Hylla core (sequential foundation, then parallel adapter layer):**
+[1715] (blank)
+[1716] 1. **DROP_3**: scaffold rebuild branch ...
+```
+
+**After:**
+```
+[1712] The rebuild's drop sequence is rebuild-drop scope ... Full parallel-track model in `POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2`.
+[1713] (blank)
+[1714] 1. **DROP_3**: scaffold rebuild branch ...
+```
+
+Structure result: intro paragraph → blank line → numbered list (23 items). Matches §11.11's implicit Track 1 framing (no explicit Track 1 sub-header). §11.11's `**Track 2 — Hylla FE (parallel with Track 1):**` bold-label is preserved — it has no implicit counterpart, so Track 2 naming remains explicit there.
+
+### Verification results
+
+| Check | Command | Result |
+|---|---|---|
+| Track 1 bold-label gone | `rg "^\*\*Track 1" SPEC.md` = 0 | PASS — 0 matches |
+| Track 2 block preserved | `rg "Track 2" SPEC.md` ≥1 | PASS — 3 matches (SPEC:1712 intro, SPEC:1750 §11.11 header, SPEC:1752 body) |
+| 23-item list intact | `rg "^\d+\. \*\*DROP_" SPEC.md` = 23 | PASS — 23 matches at SPEC:1714–1736 |
+| Intro paragraph intact | SPEC:1712 visible after read | PASS |
+| POLYGLOT XII.2 cross-ref intact | `rg "XII\.2\|POLYGLOT_GDD_DESIGN_NOTES"` ≥1 in §11 area | PASS — SPEC:1712 + 1738 |
+| "proposed; subject to dev direction" qualifier | `rg "proposed; subject to dev direction"` ≥1 | PASS — SPEC:1710 |
+| §1.1.19 Logger content intact | `rg "slog invariant\|slog-backed port"` | PASS — SPEC:157 + 232 |
+| §2.9 Logger section intact | `rg "Rebuild Logger port specification"` ≥1 | PASS (R1 verified) |
+| No regression on 5b.1-5b.5 content | Structure read SPEC:1708–1756 | PASS — no 5b.1-5b.5 content in edit range |
+
+### Mage target run
+
+SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only droplet. No Go files touched.
+
+### Hylla Feedback
+
+N/A — droplet 5b.6 R2 touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today.

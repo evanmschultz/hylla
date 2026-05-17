@@ -1711,8 +1711,6 @@ Per `hylla-architecture.md §2` (product-phase axis surfaced by droplet 2.2 / `R
 
 The rebuild's drop sequence is rebuild-drop scope, not SPEC scope. SPEC names what each drop must produce; the planner subagent at each drop's Phase 1 emits droplets. Two parallel tracks run simultaneously from DROP_6 onward — Track 1 (core + language adapters) and Track 2 (Hylla FE / desktop). Full parallel-track model in `POLYGLOT_GDD_DESIGN_NOTES.md Part XII.2`.
 
-**Track 1 — Hylla core (sequential foundation, then parallel adapter layer):**
-
 1. **DROP_3**: scaffold rebuild branch (new `go.mod`, hex package skeleton, new magefile).
 2. **DROP_4**: ports interfaces (carry-forward shape; language-neutral DTOs for `LSPPort` + `ParserPort` per §6).
 3. **DROP_5**: `core` types + config (per §3.1.1 + §3.1.5 + §3.1.6 contracts).
