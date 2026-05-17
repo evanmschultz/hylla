@@ -1,6 +1,6 @@
 # DROP_5b — DROP_5 retroactive cleanup sweep (markdown-only)
 
-**State:** building
+**State:** done
 **Blocked by:** 5.6 (closed 2026-05-15)
 **Paths (expected):** `SPEC.md` (worktree root; markdown-only amendments) + `workflow/drops/DROP_5_SPEC_REVISION/OWNERSHIP_CONTRACT.md` (planner-permitted edits to mark stale rows + strike obsolete cross-refs as part of Phase 1 cleanup audit)
 **Packages (expected):** — (no Go code in 5b; Go-code retroactive routed to DROP_5c)
@@ -8,7 +8,7 @@
 **Workflow:** `workflow/drops/WORKFLOW.md`
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Started:** 2026-05-15
-**Closed:** —
+**Closed:** 2026-05-16
 
 ## Scope
 
