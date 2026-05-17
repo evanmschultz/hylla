@@ -145,7 +145,7 @@ All droplets share `SPEC.md` (single file, markdown-only). Sequential `blocked_b
 - **Paths:** `SPEC.md`
 - **Packages:** — (markdown-only)
 - **Blocked by:** 5b.4
-- **State:** todo
+- **State:** done
 - **Scope:** Add `§1.1.17`/`§7` cross-reference anchors to the following sites (builder must re-find current line numbers after 5b.1-5b.4 edits). Each anchor follows the pattern from §6 cross-ref discipline: append a terse sentence or parenthetical like "All operation paths in this invariant run per §1.1.17 and §7." DO NOT re-state the invariant text; anchor only.
 
   Sites to anchor:

@@ -736,3 +736,65 @@ Sub-axis name + enum values registered here; mode semantics defined in §1.1.3 (
 ### Hylla Feedback
 
 N/A — R3 touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet.
+
+---
+
+## Droplet 5b.5 — Round 1
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Files touched:**
+  - `SPEC.md` (worktree root) — 5 anchor sentences added at §1.1.7, §1.1.16, §3.1.3 Rule 4, Rule 5, Rule 6.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md` — state transition: `todo` → `done` for droplet 5b.5 row.
+
+### Scope
+
+Add `§1.1.17`/`§7` cross-reference anchors to 6 SPEC sites (per OWNERSHIP_CONTRACT row 80). Trust sub-axis block (lines 271-278) was evaluated and skipped — purely declarative filter-value rules with no concurrent operation paths.
+
+### Line re-anchoring
+
+Builder re-found current line positions after 5b.1-5b.4 edits:
+- §1.1.7: line 32 (unchanged from pre-5b vicinity estimate)
+- §1.1.16: line 41 (unchanged from pre-5b vicinity estimate)
+- Rule 4: line 267
+- Rule 5: line 268
+- Rule 6: line 269
+- Trust sub-axis: line 271 — SKIP (purely declarative)
+
+### Anchor wording rationale
+
+Per-rule anchors chosen for Rules 4, 5, 6 (not a single shared anchor) because count requirement demands +5 new `§1.1.17` lines (25 pre → ≥30 post); shared anchor would yield only 3 new lines (25+3=28, fails AC 1). Per-rule gives exactly 5 new lines (25+5=30).
+
+Wording form — structurally parallel across all 5 sites: `[Subject] run per §1.1.17 and §7.`
+
+Placement — §1.1.7 and §1.1.16: inserted as new sentence before `*Falsifiable:*` clause. Rules 4/5/6: appended at end of each bullet.
+
+### Edits applied (file:line, post-edit)
+
+| Site | Post-edit line | Anchor wording |
+|---|---|---|
+| §1.1.7 | 32 | `All operation paths in this invariant — schema-rewriting, dynamic kind-filter application, and tools/list generation — run per §1.1.17 and §7.` |
+| §1.1.16 | 41 | `All operation paths in this invariant — search-result filtering, graph-nav tunneling, and write-op scope enforcement — run per §1.1.17 and §7.` |
+| Rule 4 | 267 | `Server-side filtering operations run per §1.1.17 and §7.` |
+| Rule 5 | 268 | `Graph-nav tunneling operations run per §1.1.17 and §7.` |
+| Rule 6 | 269 | `Dynamic-schema generation operations run per §1.1.17 and §7.` |
+| Trust sub-axis | 271 | SKIPPED — declarative filter semantics, no concurrent operation paths |
+
+### AC verification
+
+| AC | Verification | Result |
+|---|---|---|
+| AC 1: `§1.1.17` count ≥ 30 | `rg -c "§1\.1\.17" SPEC.md` = 30 | PASS (25 pre-edit → 30 post-edit; +5 new lines) |
+| AC 2: §1.1.16 includes `§1.1.17`/`§7` reference | SPEC:41 now contains `run per §1.1.17 and §7.` | PASS |
+| AC 3: §1.1.7 includes `§1.1.17`/`§7` reference | SPEC:32 now contains `run per §1.1.17 and §7.` | PASS |
+| AC 4: §3.1.3 Rules 4, 5, 6 each include `§1.1.17`/`§7` reference | Rules 4 (267), 5 (268), 6 (269) each have per-rule anchor | PASS |
+| AC 5: No anchor re-states §1.1.17 invariant text | All 5 anchors are terse cross-refs; none restate "Hylla is concurrent by construction…" | PASS |
+| AC 6: Builder re-anchored against current positions before editing | Confirmed via Read at lines 32, 41, 267-269 before editing | PASS |
+
+### Mage target run
+
+SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only droplet. No Go files touched.
+
+### Hylla Feedback
+
+N/A — droplet 5b.5 touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted.
