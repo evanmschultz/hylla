@@ -582,3 +582,53 @@ CE-5b.3.R1-2 (LOW advisory, raised in build-QA R1+R2): §6.2 Structural row was 
 ### Hylla Feedback
 
 N/A — R3 touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today.
+
+## Droplet 5b.4 — Round 1
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-16
+- **Files touched:**
+  - `SPEC.md` (worktree root) — §3.1.3 `capability_tier.file_write_mode` table row (line 246): enum extended + stale note replaced.
+  - `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md` — state transition: `todo` → `done` for droplet 5b.4 row.
+
+### Pre-edit re-anchor results
+
+| Target | Cited line (pre-5b.4) | Actual current line (re-anchored) |
+|---|---|---|
+| §3.1.3 `file_write_mode` row | ~246 (pre-5b) | 246 (confirmed: `rg -n "file_write_mode" SPEC.md` → `SPEC.md:246`; Read at offset 238 confirmed table row) |
+
+### SPEC.md edit — §3.1.3 file_write_mode row (line 246)
+
+**Before** (line 246):
+```
+| `capability_tier` | `capability_tier.file_write_mode` | enum: `read-only-graph` / `shadow-metadata` / `hylla-applied` | `read-only-graph` | Sub-axis name + enum values registered here; mode semantics defined in §1.1.3 by a forthcoming GDD-primitives SPEC-revision drop — mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics |
+```
+
+**After** (line 246):
+```
+| `capability_tier` | `capability_tier.file_write_mode` | enum: `read-only-graph` / `shadow-metadata` / `hylla-applied` / `hylla-applied-with-tests` | `read-only-graph` | Sub-axis name + enum values registered here; mode semantics defined in §1.1.3 (landed in DROP_5.4) — mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics |
+```
+
+**Changes applied:**
+1. (Row 78) Added `/ \`hylla-applied-with-tests\`` to the enum value list. Enum is now 4-value: `read-only-graph` / `shadow-metadata` / `hylla-applied` / `hylla-applied-with-tests`.
+2. (Row 79) Replaced stale "mode semantics defined in §1.1.3 by a forthcoming GDD-primitives SPEC-revision drop — mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics" with "Sub-axis name + enum values registered here; mode semantics defined in §1.1.3 (landed in DROP_5.4) — mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics".
+
+### AC verification results
+
+| AC | Criterion | Result |
+|---|---|---|
+| 1 | `rg "hylla-applied-with-tests" SPEC.md` ≥2 matches | PASS — 2 matches: line 246 (§3.1.3 table row) + line 25 (§1.1.3 prose) |
+| 2 | `rg "forthcoming GDD-primitives" SPEC.md` = 0 matches | PASS — 0 matches (exit code 1 from rg; stale text removed) |
+| 3 | §3.1.3 table row note references "landed in DROP_5.4" | PASS — `rg "landed in DROP_5\.4" SPEC.md` returns 1 match at line 246 |
+| 4 | Enum field format matches surrounding rows; all 4 values present | PASS — Read line 246 confirmed `enum: \`read-only-graph\` / \`shadow-metadata\` / \`hylla-applied\` / \`hylla-applied-with-tests\`` matching ` / `-separated backtick format of line 245 (`level`) and line 247 (`summary_lane`) |
+| 5 | Builder re-anchored against current §3.1.3 table row position before editing | PASS — `rg -n "file_write_mode" SPEC.md` + Read at offset 238 confirmed line 246 before Edit |
+
+**AC count: 5/5 PASS**
+
+### Mage target run
+
+- Target: SKIPPED per `feedback_no_mage_gate_for_markdown_droplets` — markdown-only droplet. No Go files touched. Repo-wide `mage check` runs at DROP_5 L1 close (Phase 6 step 1) only.
+
+### Hylla Feedback
+
+N/A — task touched non-Go files only (SPEC.md + PLAN.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only droplet.

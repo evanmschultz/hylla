@@ -125,7 +125,7 @@ All droplets share `SPEC.md` (single file, markdown-only). Sequential `blocked_b
 - **Paths:** `SPEC.md`
 - **Packages:** — (markdown-only)
 - **Blocked by:** 5b.3
-- **State:** todo
+- **State:** done
 - **Scope:** Edit the §3.1.3 tuple table row for `capability_tier.file_write_mode` (SPEC:246 vicinity — re-find after prior droplets' edits):
   - (Row 78) Add `hylla-applied-with-tests` to the enum value list alongside `hylla-applied`: the enum becomes `read-only-graph` / `shadow-metadata` / `hylla-applied` / `hylla-applied-with-tests`. Both `hylla-applied` and `hylla-applied-with-tests` are "PLANNED FUTURE; post-dogfood only" modes per §1.1.3.
   - (Row 79) Replace the stale note "mode semantics defined in §1.1.3 by a forthcoming GDD-primitives SPEC-revision drop — mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics" with updated text reflecting that 5.4 has landed: "Sub-axis name + enum values registered here; mode semantics defined in §1.1.3 (landed in DROP_5.4) — mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics."
