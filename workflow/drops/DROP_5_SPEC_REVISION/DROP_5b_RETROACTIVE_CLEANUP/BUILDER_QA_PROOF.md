@@ -537,6 +537,91 @@ N/A — task touched non-Go files only (SPEC.md is markdown). Hylla is Go-only t
 - **Round:** 3
 - **Findings:** 0
 
+---
+
+## Droplet 5b.4 — Round 1 (Proof)
+
+- **Verdict:** pass
+- **Round:** 1
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-16
+- **Claim under review:** R1 builder edited the §3.1.3 `capability_tier.file_write_mode` table row at SPEC.md:246. Two changes: (Row 78) extended the enum from 3 to 4 values by adding `hylla-applied-with-tests` to the value list; (Row 79) replaced the stale "forthcoming GDD-primitives SPEC-revision drop" note with "(landed in DROP_5.4)" form reflecting §1.1.3 having shipped. Droplet 5b.4 state flipped `todo` → `done`. Markdown-only; no `mage check` per `[[no-mage-gate-for-markdown-droplets]]`.
+
+### Checklist verification
+
+| # | Check | Evidence | Result |
+|---|---|---|---|
+| 1 | `rg "hylla-applied-with-tests" SPEC.md` ≥2 matches; both LITERAL | `rg -n "hylla-applied-with-tests" SPEC.md` returns 2 matches: `SPEC.md:25` (§1.1.3 Mode 3 prose: "**Mode 3 — `hylla-applied` / `hylla-applied-with-tests`**") and `SPEC.md:246` (§3.1.3 table-row enum cell). Read SPEC.md L20-34 confirmed L25 LITERAL match; Read SPEC.md L240-254 confirmed L246 LITERAL match in enum cell. Both are non-truncated full-string occurrences. | PASS |
+| 2 | `rg "forthcoming GDD-primitives" SPEC.md` = 0 matches | `rg -n "forthcoming GDD-primitives" SPEC.md` returns exit code 1 with 0 matches. Stale note removed. | PASS |
+| 3 | §3.1.3 row note references "landed in DROP_5.4" | `rg -n "landed in DROP_5\.4" SPEC.md` returns 1 match at `SPEC.md:246`. Read SPEC.md:246 verbatim note: "Sub-axis name + enum values registered here; mode semantics defined in §1.1.3 (landed in DROP_5.4) — mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics". | PASS |
+| 4 | Enum format matches surrounding rows; all 4 values present | Read SPEC.md:246 verbatim: `enum: \`read-only-graph\` / \`shadow-metadata\` / \`hylla-applied\` / \`hylla-applied-with-tests\``. All 4 values backtick-quoted, separated by ` / `. Compared with siblings: SPEC.md:245 `enum: \`scoped-read\` / \`scoped-edit\` / \`full\`` and SPEC.md:247 `enum: \`hybrid\` / \`pure-ingest\` / \`pure-agent\` / \`disabled\`` — identical backtick-+-` / ` separator pattern. Format symmetric. | PASS |
+| 5 | §3.1.3 row position correct after prior 5b edits; structurally adjacent to other `capability_tier.*` rows | Read SPEC.md L240-254 confirms `capability_tier.*` rows form a contiguous block: L245 `capability_tier.level`, L246 `capability_tier.file_write_mode` (this droplet), L247 `capability_tier.summary_lane`, L248-253 `capability_tier.summary_policy.*` + `review_cadence` + `concurrency_max`. Builder's pre-edit re-anchor (BUILDER_WORKLOG L596-598) independently confirmed L246 via `rg -n "file_write_mode" SPEC.md` before Edit. | PASS |
+| 6 | §1.1.3 SPEC:25 prose NOT regressed — still names both `hylla-applied` AND `hylla-applied-with-tests` as Mode 3 variants | Read SPEC.md L25 verbatim: "**Mode 3 — `hylla-applied` / `hylla-applied-with-tests` (PLANNED FUTURE; post-dogfood only).** The agent calls structural-edit primitives; Hylla's per-language editor adapter applies the change…" Both names present, Mode 3 framing preserved, "post-dogfood only" qualifier intact. R1 builder did not touch §1.1.3 prose (worklog L590-592 lists files touched = SPEC.md §3.1.3 row only + PLAN.md state-flip). | PASS |
+| 7 | PLAN.md droplet 5b.4 state flipped to `done` | Read `workflow/drops/DROP_5_SPEC_REVISION/DROP_5b_RETROACTIVE_CLEANUP/PLAN.md:128` verbatim: `**State:** done`. State line correctly positioned in droplet 5b.4 block (L123 header through L137 ACs). | PASS |
+| 8 | BUILDER_WORKLOG.md `## Droplet 5b.4 — Round 1` section present, format matching prior 5b.X round sections | `rg -n '^## Droplet 5b\.' BUILDER_WORKLOG.md` returns 10 matches; L586 = `## Droplet 5b.4 — Round 1` (this R1). Read L586-634 confirms section uses same heading structure as prior 5b.X R1 sections: Builder / Started / Files touched / Pre-edit re-anchor results / SPEC.md edit (before/after fenced block) / AC verification table / Mage target run (SKIPPED per markdown-rule) / Hylla Feedback (N/A per Go-only Hylla). Format symmetric with 5b.3 R1 (L390+), 5b.2 R1 (L102+), 5b.1 R1 (L5+). | PASS |
+
+**Checklist count: 8/8 PASS**
+
+### Cross-checks
+
+- **Commit landed:** `git log -1 --oneline` returns `effc80d feat(spec): drop 5b.4 r1 §3.1.3 file_write_mode enum + stale note` — conventional-commit form, lowercase, no body.
+- **Before/after snippet integrity:** BUILDER_WORKLOG L602-610 records before/after of the L246 row. Diff is exactly: enum list `... / \`hylla-applied\`` → `... / \`hylla-applied\` / \`hylla-applied-with-tests\``; note text "defined in §1.1.3 by a forthcoming GDD-primitives SPEC-revision drop" → "defined in §1.1.3 (landed in DROP_5.4)". Two changes, no spurious mutations.
+- **No collateral file edits:** worklog L590-592 lists exactly two touched files (SPEC.md + drop's PLAN.md). No other files in commit.
+
+### Verdict
+
+- **Verdict:** pass
+- **Round:** 1
+- **Findings:** 0
+- **Rationale:** All 8 checklist items PASS with file:line evidence. The 5b.4 R1 builder cleanly extended the §3.1.3 enum to 4 values and replaced the stale "forthcoming" note with the "landed in DROP_5.4" form. No regression on §1.1.3 SPEC:25 (Mode 3 variants prose preserved). Format matches surrounding `capability_tier.*` rows. PLAN.md state flipped to `done`; BUILDER_WORKLOG R1 section present with format symmetric to prior 5b.X R1 sections. Commit landed.
+
+### Hylla Feedback
+
+N/A — review touched non-Go files only (SPEC.md, PLAN.md, BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted.
+
 ### Hylla Feedback
 
 N/A — R3 task touched non-Go files only (SPEC.md + PLAN.md + BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only NIT-absorption pass.
+
+---
+
+## Droplet 5b.4 — Round 2 (Proof)
+
+- **Verdict:** pass
+- **Round:** 2
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed:** 2026-05-16
+- **Claim under review:** R2 builder absorbed CE-5b.4.R1-1 (LOW advisory from R1 build-QA falsification): internal contradiction at SPEC.md:21 where §1.1.3 prose still said "the tuple enum names all three" while R1's §3.1.3 enum extension at SPEC.md:246 made the enum 4-valued. R2 single-line edit at SPEC.md:21 replaces "names all three;" with "names all three modes, with mode 3 split into two variants — `hylla-applied` and `hylla-applied-with-tests`;" — the QA-recommended verbatim form. Droplet state remains `done` from R1; R2 is NIT-absorption on a closed droplet per `[[nits-first-class]]`.
+
+### Checklist verification
+
+| # | Check | Evidence | Result |
+|---|---|---|---|
+| 1 | SPEC.md:21 R2 form present — contains "names all three modes, with mode 3 split into two variants — `hylla-applied` and `hylla-applied-with-tests`" | Read SPEC.md:21 verbatim: `The per-spawn \`file_write_mode\` sub-axis (§3.1.3) governs which write surface is available to an agent within a GDD flow. Three modes are defined; the tuple enum names all three modes, with mode 3 split into two variants — \`hylla-applied\` and \`hylla-applied-with-tests\`; MVP ships modes 1 + 2 only; mode 3 is named as a planned future axis:`. QA-recommended verbatim form present. Old bare wording "names all three;" (without "modes, with mode 3 split...") gone — `rg -n "names all three" SPEC.md` returns 1 match at L21, and that match IS the new correct form. | PASS |
+| 2 | Internal consistency: SPEC.md:21 4-value claim matches SPEC.md:246 §3.1.3 enum 4-value reality | Read SPEC.md:246 verbatim enum cell: `enum: \`read-only-graph\` / \`shadow-metadata\` / \`hylla-applied\` / \`hylla-applied-with-tests\``. SPEC.md:21 now explicitly names both mode-3 variants (`hylla-applied` AND `hylla-applied-with-tests`). The contradiction CE-5b.4.R1-1 raised — prose "three" vs enum "four entries" — is resolved by acknowledging mode 3 splits into two enum variants while remaining one mode. | PASS |
+| 3 | R1 preservation: SPEC.md:246 §3.1.3 row UNCHANGED from R1 (4-value enum + "landed in DROP_5.4" note) | Read SPEC.md:246 verbatim: `\| \`capability_tier\` \| \`capability_tier.file_write_mode\` \| enum: \`read-only-graph\` / \`shadow-metadata\` / \`hylla-applied\` / \`hylla-applied-with-tests\` \| \`read-only-graph\` \| Sub-axis name + enum values registered here; mode semantics defined in §1.1.3 (landed in DROP_5.4) — mode definitions are NOT inlined here; cross-ref §1.1.3 for semantics \|`. Identical to R1 PASS state. R2 did not touch L246. | PASS |
+| 4 | R1+R2 semantics preserved: SPEC.md:25 Mode 3 prose unchanged | Read SPEC.md:25 verbatim: `- **Mode 3 — \`hylla-applied\` / \`hylla-applied-with-tests\` (PLANNED FUTURE; post-dogfood only).** The agent calls structural-edit primitives; Hylla's per-language editor adapter applies the change to the source file, runs the formatter, optionally runs the linter, and returns success or error. The agent never writes raw source. ...` Both mode-3 variant names present, "PLANNED FUTURE; post-dogfood only" qualifier intact. R2 did not touch L25. | PASS |
+| 5 | Count check: `rg "hylla-applied-with-tests" SPEC.md` ≥3 matches post-R2 | `rg -nc "hylla-applied-with-tests" SPEC.md` returns 3 (line-match count). `rg -n "hylla-applied-with-tests" SPEC.md` enumerates: SPEC.md:21 (R2 new — §1.1.3 prose), SPEC.md:25 (R1+R2 preserved — §1.1.3 Mode 3 definition), SPEC.md:246 (R1 — §3.1.3 enum cell). Threshold ≥3 satisfied. | PASS |
+| 6 | No regression on prior droplets — `rg "doc\.Document\|doc\.Heading\|forthcoming GDD-primitives" SPEC.md` all 0 | `rg -n "doc\.Document" SPEC.md` returns 0 matches (exit 1); `rg -n "doc\.Heading" SPEC.md` returns 0 matches (exit 1); `rg -n "forthcoming GDD-primitives" SPEC.md` returns 0 matches (exit 1). 5b.3 R2 doc-namespace canonical-alignment preserved; 5b.4 R1 stale-note removal preserved. | PASS |
+| 7 | PLAN.md droplet 5b.4 state still `done`; R2 absorption note appended below scope bullet | Read PLAN.md:128 verbatim: `**State:** done`. Read PLAN.md:138 verbatim: `**Note (R2 absorption 2026-05-16):** CE-5b.4.R1-1 (LOW, raised by build-QA falsification R1) absorbed. §1.1.3:21 prose contained "the tuple enum names all three" — internally inconsistent with the 4-value enum reality post-R1 (mode 3 split into \`hylla-applied\` + \`hylla-applied-with-tests\`). R2 replaces that clause with: "the tuple enum names all three modes, with mode 3 split into two variants — \`hylla-applied\` and \`hylla-applied-with-tests\`". Wording selected per [[always-lean-clean-consistent]] + QA-recommended form. SPEC.md:21 is the only edit in this round; surrounding semantic content (MVP ships modes 1+2 only; mode 3 planned future) preserved verbatim.` R2 note appended below the existing AC block of the droplet 5b.4 row, droplet state line at L128 unchanged. | PASS |
+| 8 | BUILDER_WORKLOG.md `## Droplet 5b.4 — Round 2` section present, format matching prior 5b.X round sections | `rg -n '^## Droplet 5b\.4' BUILDER_WORKLOG.md` returns 2 matches: L586 (R1), L636 (R2). Read L636-677 confirms section uses identical heading structure as prior 5b.X round sections: Builder / Started / Cause / Files touched / SPEC.md edit (with before/after fenced blocks) / Wording rationale / Verification results (AC table) / Mage target run (SKIPPED per markdown-rule) / Hylla Feedback (N/A per Go-only Hylla). Format symmetric with 5b.2 R2 (L206+), 5b.3 R2 (L473+), 5b.1 R2 (L57+). | PASS |
+
+**Checklist count: 8/8 PASS**
+
+### Cross-checks
+
+- **Commit landed:** `git -C ... log -1 --oneline` returns `9a09ad7 feat(spec): drop 5b.4 r2 §1.1.3 align prose with 4-value enum` — conventional-commit form, lowercase, scoped to drop 5b.4 r2, no body.
+- **R2 single-line edit scope:** BUILDER_WORKLOG L642-643 lists exactly two touched files (SPEC.md §1.1.3:21 single-line + this drop's PLAN.md absorption-note append). No collateral edits elsewhere in SPEC.md.
+- **Wording matches QA-recommended form verbatim:** R1 falsification advisory recommended the exact form "names all three modes, with mode 3 split into two variants — `hylla-applied` and `hylla-applied-with-tests`". SPEC.md:21 carries this string verbatim — no paraphrase drift.
+- **Bidirectional consistency triangle:** SPEC.md:21 (§1.1.3 prose) ↔ SPEC.md:25 (Mode 3 definition) ↔ SPEC.md:246 (§3.1.3 enum cell) all now name both mode-3 variants. The three sites are internally consistent.
+
+### Verdict
+
+- **Verdict:** pass
+- **Round:** 2
+- **Findings:** 0
+- **Rationale:** All 8 checklist items PASS with file:line evidence. R2 single-line edit at SPEC.md:21 cleanly absorbs CE-5b.4.R1-1 by adopting the QA-recommended verbatim form. The contradiction between §1.1.3 prose ("three") and §3.1.3 enum (4 values) is resolved by acknowledging mode 3 splits into two enum variants while remaining one logical mode. R1 scope preserved verbatim on SPEC.md:25 and SPEC.md:246. No regression on prior 5b droplets (doc.Document / doc.Heading / forthcoming GDD-primitives all 0 matches). PLAN.md droplet state stays `done` with R2 absorption note appended; BUILDER_WORKLOG R2 section format symmetric to prior round sections. Commit landed.
+
+### Hylla Feedback
+
+N/A — review touched non-Go files only (SPEC.md, PLAN.md, BUILDER_WORKLOG.md are markdown). Hylla is Go-only today; no Hylla queries were warranted or attempted for this markdown-only absorption round.
