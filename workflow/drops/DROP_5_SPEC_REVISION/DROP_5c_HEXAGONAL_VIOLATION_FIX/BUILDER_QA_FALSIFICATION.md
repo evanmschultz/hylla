@@ -157,3 +157,173 @@ The Godoc on both `coverageGate` and `packagesWithTests` was extended to documen
 ### Hylla Feedback
 
 N/A — magefile is `//go:build mage` build tooling, which Hylla does not index. All evidence gathered via `Read`, `Bash` (mage invocations, `git show`, `git diff-tree`), and `go doc path/filepath.Dir` / `go doc path/filepath.WalkDir` / `go doc path/filepath.IsLocal` (stdlib verification). Hylla MCP unavailable this session per spawn prompt overrides.
+
+## Droplet 5c.1 — Round 1 (Falsification)
+
+- **QA agent:** `go-qa-falsification-agent`
+- **Model:** opus
+- **Started:** 2026-05-18
+- **Target file:** `next/internal/ports/types.go` (NEW, 248 LOC, 8 exported DTO types)
+- **A5 re-verified:** `cd next && mage checkPkg internal/ports` → `? github.com/evanmschultz/hylla-next/internal/ports [no test files]`, exit 0
+- **Repo-wide gate:** `cd next && mage check` → clean (no `FAIL` lines; `internal/core` 100%, `internal/ports` no test files)
+
+### Attack Surface Coverage
+
+| # | Attack | Verdict | Severity |
+|---|---|---|---|
+| 1 | Language-neutrality field leak | REFUTED | — |
+| 2 | Hidden Go-specific imports | REFUTED | — |
+| 3 | Godoc completeness | REFUTED | — |
+| 4 | LOC creep beyond cascade ceiling | LATENT | LOW |
+| 5 | Type-naming conflicts (Position / Range / Import / Decl) | REFUTED | — |
+| 6 | §3.2.2 / §6.1 forward-compat coverage | REFUTED | — |
+| 7 | A5 `mage checkPkg internal/ports` PASS | REFUTED | — |
+| 8 | `mage check` repo-wide regression | REFUTED | — |
+| 9 | `types.go` file location (flat vs sub-pkg) | REFUTED | — |
+| 10 | `Kind string` vs typed enum (fail-loud) | LATENT | LOW |
+| 11 | fileURI Godoc presence on URI-bearing types | REFUTED | — |
+| 12 | Cross-droplet shape coherence with 5c.2 | REFUTED | — |
+
+### Attack Details
+
+#### Attack 1 — Language-neutrality field leak (REFUTED)
+
+**Hypothesis:** Some exported field name in `types.go` carries Go-specific vocabulary (e.g. `Pos`, `Span`, `TypeSpec`, `ReceiverType`, `Vendoring`, `GoVersion`, `BuildTags`).
+
+**Evidence:** Full field census from `Read` of `types.go`:
+- `Position{Line, Column}` — both neutral coordinate names. `Line` 0-based, `Column` 0-based byte (explicitly chosen over the LSP wire-format `character` field name per Godoc lines 23-26).
+- `Range{Start, End}` — neutral interval endpoints.
+- `Import{Path, Alias}` — both neutral; Godoc names Go/Node/Python examples symmetrically (lines 47-49, 53-55).
+- `Decl{Name, Kind, ContainerType, NameRange, BodyRange, Doc}` — `ContainerType` deliberately replaces old-tree `Receiver` (which IS Go-specific); Godoc lines 76-79 explicitly cite Go method receivers, TS class methods, Rust impl blocks as instances of the neutral concept.
+- `ParsedFile{URI, Path, PackageName, PackageImportPath, Decls, Imports, Doc}` — `PackageName` / `PackageImportPath` carry the abstract package-or-module concept (Godoc cites Go `package foo`, TS module names, npm `name`).
+- `Definition{PackageImportPath, Name, ContainerType, Kind, Doc, URI, Position}` — no leak.
+- `PackageInfo{ImportPath, Name, ModulePath, Version, LanguageVersion}` — `LanguageVersion` deliberately replaces `GoVersion` (planner's A3 forbidden list); Godoc cites Go `go 1.22`, Node `engines.node`, Python `python_requires`.
+- `Reference{URI, Range, PackageImportPath, Name, ContainerType, Kind}` — no leak.
+
+**Conclusion:** No exported field name leaks Go-specific vocabulary. Builder design-decision notes in `BUILDER_WORKLOG.md` lines 43-49 document the explicit neutralization choices (`ContainerType` not `Receiver`, `LanguageVersion` not `GoVersion`, no `Source []byte`, no `core.BuildLabels`). REFUTED.
+
+#### Attack 2 — Hidden Go-specific imports (REFUTED)
+
+**Hypothesis:** Some import smuggles Go-stdlib AST machinery (`go/ast`, `go/token`, `go/types`) or an `internal/lang/go` reference into the port-layer DTO file.
+
+**Evidence:** Full `Read` of `types.go` shows NO `import` block whatsoever — the file is pure struct declarations with primitive Go types (`int`, `string`) plus self-references between the package's own DTO types. Line 13 is `package ports` followed directly by the first type. Zero imports = zero forbidden imports. REFUTED.
+
+#### Attack 3 — Godoc completeness (REFUTED)
+
+**Hypothesis:** At least one exported type or exported field lacks a Godoc comment.
+
+**Evidence:** `Read`-confirmed spot-check across the 8 types:
+- File-level package doc: lines 1-12 (purpose, hexagonal invariant cite, language-neutrality contract).
+- `Position`: lines 15-18 type Godoc; `Line` lines 20-21; `Column` lines 23-26. ✓
+- `Range`: lines 29-32; `Start` line 34; `End` line 37. ✓
+- `Import`: lines 41-45; `Path` lines 48-50; `Alias` lines 53-56. ✓
+- `Decl`: lines 59-62; every field (`Name`, `Kind`, `ContainerType`, `NameRange`, `BodyRange`, `Doc`) has 2-6 line Godoc. ✓
+- `ParsedFile`: lines 96-105 (with explicit URI encoding contract); every field documented including the `Path` vs `URI` distinction (lines 113-116). ✓
+- `Definition`: lines 144-150 type Godoc with URI reference; every field documented. ✓
+- `PackageInfo`: lines 182-184 type Godoc; every field (including `LanguageVersion` lines 207-212) documented. ✓
+- `Reference`: lines 215-220 type Godoc with URI reference; every field documented. ✓
+
+Every exported type AND every exported field carries a Godoc comment. REFUTED.
+
+#### Attack 4 — LOC creep beyond cascade ceiling (LATENT — LOW)
+
+**Hypothesis:** 248 LOC exceeds the cascade's ~80 LOC typical / 200 LOC soft ceiling for a single droplet (per `CLAUDE.md` § "Drops and Droplets"). Planner missed a split opportunity (5c.1a basic types `Position`/`Range`/`Import`/`Decl` + 5c.1b composite types `ParsedFile`/`Definition`/`PackageInfo`/`Reference`).
+
+**Walk-through:** The 248 LOC breaks down roughly as:
+- ~13 LOC file-level package doc comment.
+- ~150 LOC Godoc comments on types and fields (the planner mandated Godoc on every exported type AND every exported field — A4).
+- ~85 LOC actual struct declarations.
+
+The cascade's LOC bound is a working-memory and review-surface bound — it's meant to keep a builder subagent's edit scope tight enough to land cleanly in one shot. Godoc lines are contract documentation, not edit complexity. The 8 types compile to ~85 LOC of struct code, which sits well under the ceiling. A split into 5c.1a + 5c.1b would only fragment a single logical contract (`ports` DTO surface) across two droplets sharing the same package and same file naming, with no parallelism gain (still serial via `blocked_by`).
+
+**Severity LOW:** PLAN.md §Notes "Decision: DTO types in `next/internal/ports/types.go`, not a sub-package" explicitly cites "total LOC is well under 200" as motivation — that prediction was off (actual 248). Not a build defect; routing note for future similar droplets: when Godoc-heavy DTO bundles are planned, the planner should account for the full LOC budget including Godoc, not just struct LOC, and either (a) split the droplet, or (b) explicitly note the LOC overrun is Godoc-dominated and approve it.
+
+**Routing:** No action required for 5c.1. Future planner-level QA on Godoc-heavy DTO droplets should flag this LOC-prediction asymmetry.
+
+#### Attack 5 — Type-naming conflicts with `go/token` / `go/ast` (REFUTED)
+
+**Hypothesis:** `ports.Position`, `ports.Range`, `ports.Import`, `ports.Decl` collide with `go/token.Position`, `go/token.Pos`, `go/ast.ImportSpec`, `go/ast.Decl` in a way that confuses adopters.
+
+**Evidence:** Both packages are in distinct import paths. Adopters disambiguate via qualified-ident — `ports.Position` vs `token.Position` — which is standard Go practice. The rebuild's tree-sitter-based parser (per SPEC §6.1) is the only consumer that would import both `go/token` and `next/internal/ports`, and per CLAUDE.md the rebuild's structural service is forbidden from importing `go/ast` / `go/token` / `go/types` anyway (PLAN.md §1 violation site 3). Adopter confusion is structurally prevented.
+
+**Conclusion:** No collision in practice. REFUTED.
+
+#### Attack 6 — §3.2.2 / §6.1 forward-compat coverage (REFUTED)
+
+**Hypothesis:** The 8 DTOs miss something `StructuralMapper` (§6.1) or `RefResolver` will need when DROP_9+ lands.
+
+**Evidence:** PLAN.md §Language-neutral DTO design scope enumerates the needed shapes: "source position (`Position`), source span (`Range`), parsed-file summary (`ParsedFile`), declaration descriptor (`Decl`), import descriptor (`Import`), resolved definition (`Definition`), package metadata (`PackageInfo`), symbol reference (`Reference`)." All 8 are present and named exactly as enumerated. `ParsedFile.Decls` + `ParsedFile.Imports` give structural mappers per-file decomposition; `Definition`/`Reference` give the LSP-side authoritative-location + usage-site pair `RefResolver` needs to build dependency edges; `PackageInfo` covers package-level graph nodes. REFUTED.
+
+#### Attack 7 — A5 `mage checkPkg internal/ports` PASS (REFUTED)
+
+**Verified live:**
+```
+$ cd /Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/next && mage checkPkg internal/ports
+?   	github.com/evanmschultz/hylla-next/internal/ports	[no test files]
+```
+Exit 0. This is the A5 acceptance criterion satisfied retroactively post-5c.1.5 magefile fix. REFUTED.
+
+#### Attack 8 — `mage check` repo-wide regression (REFUTED)
+
+**Verified live:**
+```
+$ cd /Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/next && mage check
+	github.com/evanmschultz/hylla-next/cmd/hylla		coverage: 0.0% of statements
+ok  	github.com/evanmschultz/hylla-next/internal/core	(cached)	coverage: 100.0% of statements
+?   	github.com/evanmschultz/hylla-next/internal/ports	[no test files]
+```
+No `FAIL` banner, no `coverage floor violated` line, no error block. `internal/core` retains 100% coverage; `internal/ports` is `[no test files]` (legitimate testless package, per 5c.1.5 fix). REFUTED.
+
+#### Attack 9 — `types.go` location (flat, not sub-pkg) (REFUTED)
+
+**Evidence:** `Read` confirmed file at `next/internal/ports/types.go` (line 1 absolute path). Package declaration `package ports` at line 13 — flat structure per PLAN.md §Notes CE-2 flat-structure convention (`internal/ports/<port>.go` + `internal/ports/<port>_fake.go`). No sub-package introduced. REFUTED.
+
+#### Attack 10 — `Kind string` vs typed enum (LATENT — LOW)
+
+**Hypothesis:** `Kind string` on `Decl`, `Definition`, `Reference` allows silent typo acceptance (e.g. adapter passes `Kind: "func"` instead of canonical `"function"` → graph layer produces wrong-typed nodes silently). A typed-enum approach (`type DeclKind string; const (DeclKindFunction DeclKind = "function" ...)` ) gives compile-time spelling protection while retaining string wire-format flexibility. Per `[[fail-loud-always]]`: enums fail loud on typos; bare strings silently accept.
+
+**Concrete counterexample:** A future Go adapter that authors `decl.Kind = "func"` (instead of `"function"`) compiles cleanly and produces a `Decl` with a malformed `Kind` string. The graph layer's downstream consumer either (a) validates and fails late, or (b) silently builds a node with wrong kind — silent-failure mode per `[[fail-loud-always]]`.
+
+**Severity LOW:**
+1. Builder's design-decision rationale in `BUILDER_WORKLOG.md` line 44 cites "the graph layer defines the canonical kind vocabulary; the port DTO is the transport." A future graph layer (DROP_9+) can author the canonical `DeclKind` enum and validate at the structural-mapper ingest entry point — that's the natural fail-loud locus, not the port-layer DTO.
+2. SPEC §6.2 (cited in `types.go` line 71 Godoc) is named as the canonical-kind-vocabulary owner. The vocabulary itself doesn't yet exist (rebuild's graph layer hasn't shipped). Locking it as an enum now would freeze a vocabulary that hasn't been designed.
+3. The `Kind string` choice is defensible as a port-layer-transport decision, but the fail-loud surface needs to land *somewhere* downstream.
+
+**Routing:** DROP_9+ (graph layer) MUST introduce a `DeclKind` enum or equivalent validation at the structural-mapper ingest boundary that rejects unknown kind strings loudly. Planner-level QA on DROP_9 should verify this. Surface as REFINEMENTS.md candidate at drop close.
+
+#### Attack 11 — fileURI Godoc presence (REFUTED)
+
+**Hypothesis:** PLAN.md §Notes A20 mandates fileURI/LSP-URI form documentation on every URI-bearing port type. Did 5c.1's types comply?
+
+**Evidence:** PLAN.md §Notes A20 explicitly says "The builder must document this on every `fileURI string` parameter in the `LSPPort` interface Godoc" — this is scoped to 5c.2 (`LSPPort` method signatures). For 5c.1's types, the URI-bearing fields are `ParsedFile.URI` (lines 107-110), `Definition.URI` (lines 173-175), `Reference.URI` (lines 222-223). All three have Godoc citing "LSP-style file URI form" with cross-reference to `ParsedFile` for encoding requirements. `ParsedFile` lines 102-105 carry the canonical contract: scheme prefix `file://`, RFC 3986 percent-encoding, scheme-strip when passing to filesystem APIs. The contract is single-sourced on `ParsedFile`; `Definition` and `Reference` cite it. REFUTED.
+
+#### Attack 12 — Cross-droplet shape coherence with 5c.2 (REFUTED)
+
+**Hypothesis:** 5c.1's types miss something 5c.2's interfaces will need.
+
+**Evidence:** PLAN.md droplet 5c.2 ACs (lines 100-111) name:
+- `ParserPort.ParseFiles(ctx, paths) ([]<DTO>, error)` — 5c.1 ships `ParsedFile`. ✓
+- `LSPPort` methods `Definition`, `PackageInfo`, `References`, `Doc` — 5c.1 ships `Definition`, `PackageInfo`, `Reference`. ✓ (`Doc` is a method returning a doc string, can use `string` directly or extract from `Definition.Doc`; either way, no new DTO required.)
+- LSP positions: 5c.1 ships `Position` which `Definition.Position` already embeds. ✓
+- 5c.2 A6: "Every interface and method has a Godoc comment" — that's authoring discipline for 5c.2, not a 5c.1 type-shape gap.
+
+5c.2 has the DTOs it needs. REFUTED.
+
+### Counterexamples
+
+**None CONFIRMED.** Two LATENT-LOW findings:
+- Attack 4 (LOC creep): 248 LOC > 200 LOC soft ceiling because Godoc dominates (≈60% of file). Planner-level prediction off; build itself correct.
+- Attack 10 (`Kind string` not typed enum): silent-typo risk pushed downstream to graph layer per builder/planner design rationale. Fail-loud surface must land at DROP_9+ structural-mapper ingest.
+
+### Unknowns
+
+- Attack 10's fail-loud landing site: DROP_9+ graph layer must own `DeclKind` validation. Surface in REFINEMENTS.md at drop close so DROP_9 planner-level QA picks it up.
+- Attack 4's LOC-budget pattern: Godoc-heavy DTO droplets predictably blow the 200 LOC soft ceiling. Future planner heuristic: account for Godoc lines in the LOC estimate, or accept the overrun explicitly. Routing item, not a build defect.
+
+### Verdict
+
+**PASS** — no unmitigated HIGH or MED counterexamples. Two LOW-severity routing items (LOC-budget pattern, `Kind string` fail-loud landing site) for future drops; neither blocks 5c.1 close. A5 verified live PASS; full-tree `mage check` clean; all 5 acceptance criteria satisfied with evidence.
+
+### Hylla Feedback
+
+N/A — Hylla MCP unavailable this session per spawn prompt overrides. All evidence gathered via `Read` (types.go, PLAN.md, BUILDER_WORKLOG.md, BUILDER_QA_FALSIFICATION.md prior round), `Bash` (`mage checkPkg internal/ports`, `mage check`). The `next/internal/ports/types.go` file is fresh-Go content the current Hylla index would not yet cover anyway (pre-ingest); fallback to `Read` is the correct evidence channel for fresh code.
