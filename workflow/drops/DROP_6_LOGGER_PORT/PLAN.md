@@ -156,7 +156,7 @@ Note: `next/internal/ports/ports_test.go` (from DROP_5c) already exists with com
 - A3: `next/internal/ports/logger_test.go` exists with at least one `TestX` function.
 - A4: Calling `FakeLogger.Debug("msg", "k", "v")` appends a `FakeLogCall` with `Level="DEBUG"`, `Msg="msg"`, `Keyvals=["k","v"]` to `Calls`. Same shape verified for Info/Warn/Error.
 - A5: `FakeLogger.With("k", "v").Info("msg2")` returns a Logger; calling Info on the returned Logger records the call (the returned logger is non-nil and functional).
-- A6: Zero occurrences of `github.com/charmbracelet/log` in either new file — verified by `rg --type go "charmbracelet/log" next/internal/ports/` returning 0 matches.
+- A6: Zero occurrences of `github.com/charmbracelet/log` in either new file — verified by `rg --type go -i "charmbracelet/log" next/internal/ports/` returning 0 matches.
 - A7: `mage checkPkg internal/ports` passes from `next/` with coverage ≥ 70% on the `ports` package.
 - A8: `FakeLogger.With` uses Impl A (isolated Calls). Verified: after `child := fake.With("k","v"); child.Info("msg")`, `len(fake.Calls) == 0` and `len(child.(*FakeLogger).Calls) == 1`. Parent Calls slice is NOT mutated by calls through a With-derived child.
 
@@ -196,11 +196,11 @@ Import: `"log/slog"`, `"os"`, `"io"` (for Output), `ports` package (`github.com/
 - A4: Calling `adapter.Debug("msg")` on an Adapter constructed with a `bytes.Buffer` output writes content to the buffer (verified in test).
 - A5: Calling `adapter.With("k", "v").Info("msg")` returns a non-nil Logger; subsequent call writes content including the "k" key to the buffer.
 - A6: `cfg.Output == nil` → adapter defaults to `os.Stderr` (verified by constructing with `LoggerConfig{}` and confirming no panic).
-- A7: Zero occurrences of `github.com/charmbracelet/log` in any file under `next/internal/adapters/log/slog/` — verified by `rg --type go "charmbracelet/log" next/internal/adapters/log/slog/` returning 0 matches.
-- A8: Repo-wide SPEC §1.1.19 sentinel (broader — covers charmbracelet AND common non-stdlib loggers including long-tail): `rg --type go "github.com/charmbracelet/log|go.uber.org/zap|github.com/rs/zerolog|github.com/sirupsen/logrus|github.com/golang/glog|k8s.io/klog|github.com/inconshreveable/log15|github.com/apex/log|github.com/op/go-logging|golang.org/x/exp/slog" next/` returns 0 matches.
+- A7: Zero occurrences of `github.com/charmbracelet/log` in any file under `next/internal/adapters/log/slog/` — verified by `rg --type go -i "charmbracelet/log" next/internal/adapters/log/slog/` returning 0 matches.
+- A8: Repo-wide SPEC §1.1.19 sentinel (broader — covers charmbracelet AND common non-stdlib loggers including long-tail): `rg --type go -i "github\.com/charmbracelet/log|go\.uber\.org/zap|github\.com/rs/zerolog|github\.com/sirupsen/logrus|github\.com/golang/glog|k8s\.io/klog|github\.com/inconshreveable/log15|github\.com/apex/log|github\.com/op/go-logging|golang\.org/x/exp/slog" next/` returns 0 matches.
 - A9: No handler files (TUIHandler, FileRotatingHandler, MCPCaptureHandler or similar) appear under `next/internal/adapters/log/` — verified by confirming only `slog/` and `noop/` subdirs exist post-build.
 - A10: `mage checkPkg internal/adapters/log/slog` passes from `next/` with coverage ≥ 70%.
-- A11: `rg --type go "github.com/evanmschultz/hylla/internal/" next/` returns 0 matches (old-tree-import sentinel — guards rebuild-vs-old-tree separation; the rebuild module is `github.com/evanmschultz/hylla-next`).
+- A11: `rg --type go -i "github\.com/evanmschultz/hylla/internal/" next/` returns 0 matches (old-tree-import sentinel — guards rebuild-vs-old-tree separation; the rebuild module is `github.com/evanmschultz/hylla-next`).
 
 ---
 
@@ -236,7 +236,7 @@ Import: `ports` package only (`github.com/evanmschultz/hylla-next/internal/ports
 - A2: `Adapter` satisfies `Logger` interface — compile-time assertion `var _ ports.Logger = (*Adapter)(nil)` present.
 - A3: Calling all 5 methods on `New()` adapter produces no panic (test verifies).
 - A4: `With("k", "v")` returns a non-nil Logger that is also callable without panic.
-- A5: Zero occurrences of `github.com/charmbracelet/log` in any file under `next/internal/adapters/log/noop/` — verified by `rg --type go "charmbracelet/log" next/internal/adapters/log/noop/` returning 0 matches.
+- A5: Zero occurrences of `github.com/charmbracelet/log` in any file under `next/internal/adapters/log/noop/` — verified by `rg --type go -i "charmbracelet/log" next/internal/adapters/log/noop/` returning 0 matches.
 - A6: No `"log/slog"` import in the NoOp adapter source (NoOp does not depend on slog — it discards everything).
 - A7: `mage checkPkg internal/adapters/log/noop` passes from `next/` with coverage ≥ 70%.
 
@@ -292,7 +292,7 @@ DROP_5c (complete)
 
 ### SPEC §1.1.19 falsifiability gate
 
-The canonical §1.1.19 sentinel (6.3 A8) covers charmbracelet AND the most common non-stdlib loggers including long-tail: `rg --type go "github.com/charmbracelet/log|go.uber.org/zap|github.com/rs/zerolog|github.com/sirupsen/logrus|github.com/golang/glog|k8s.io/klog|github.com/inconshreveable/log15|github.com/apex/log|github.com/op/go-logging|golang.org/x/exp/slog" next/`. Scoped to `.go` files via `--type go` to prevent false-positives from README or comment prose. The check fires on 6.3's ACs (slog adapter — highest risk of drift) and covers the full `next/` tree. Additionally, 6.3 A11 guards against old-tree cross-imports (`rg --type go "github.com/evanmschultz/hylla/internal/" next/` — wrong module path for the rebuild).
+The canonical §1.1.19 sentinel (6.3 A8) covers charmbracelet AND the most common non-stdlib loggers including long-tail: `rg --type go -i "github\.com/charmbracelet/log|go\.uber\.org/zap|github\.com/rs/zerolog|github\.com/sirupsen/logrus|github\.com/golang/glog|k8s\.io/klog|github\.com/inconshreveable/log15|github\.com/apex/log|github\.com/op/go-logging|golang\.org/x/exp/slog" next/`. Scoped to `.go` files via `--type go` and case-insensitive via `-i` to cover legacy-capitalized import forms. The check fires on 6.3's ACs (slog adapter — highest risk of drift) and covers the full `next/` tree. Additionally, 6.3 A11 guards against old-tree cross-imports (`rg --type go -i "github\.com/evanmschultz/hylla/internal/" next/` — wrong module path for the rebuild).
 
 ### Hylla Feedback
 
