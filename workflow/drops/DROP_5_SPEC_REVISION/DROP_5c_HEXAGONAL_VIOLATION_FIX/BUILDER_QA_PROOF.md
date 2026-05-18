@@ -32,3 +32,38 @@ None.
 ### Hylla Feedback
 
 N/A — review touched only Go source (`next/magefile.go`, magefile is Go but Hylla MCP disconnected per spawn overrides) and markdown (`BUILDER_WORKLOG.md`, `PLAN.md`). Verification used `git show`, `git log`, `git status`, `Read`. No Hylla query was attempted; the MCP being disconnected was acknowledged in the spawn prompt, not a query miss.
+
+## Droplet 5c.1 — Round 1 (Proof)
+
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed commit:** `0b38174` — `feat(ports): drop 5c.1 add language-neutral dto types + 5c.1.5 qa proof`
+- **Verdict:** **PASS**
+
+Note: 5c.1's `types.go` was created in Phase 4 but its commit was deferred while 5c.1.5 magefile fix landed first. Commit `0b38174` is the retroactive landing of `next/internal/ports/types.go` together with the 5c.1.5 QA proof appendage. A5 is verified retroactively against the now-fixed magefile (commit `9e3087b`).
+
+### AC Verification
+
+| AC | Claim | Evidence | Status |
+|---|---|---|---|
+| A1 | `next/internal/ports/types.go` exists and declares `package ports` (import path `github.com/evanmschultz/hylla-next/internal/ports`) | `Read` of `next/internal/ports/types.go` line 13: `package ports`. Module path is `github.com/evanmschultz/hylla-next` per `next/go.mod` (precedent from prior drops); the file lives at `next/internal/ports/`, yielding canonical import path `github.com/evanmschultz/hylla-next/internal/ports`. `git log --oneline -5` shows commit `0b38174 feat(ports): drop 5c.1 add language-neutral dto types + 5c.1.5 qa proof` landed on `polyglot-foundation`. | PASS |
+| A2 | No import of `internal/lang/go` or any language-specific subpackage | `rg "lang/go\|golang\.\|go/ast\|go/token\|go/types" next/internal/ports/types.go` → 0 matches (EXIT=1). File has no `import` block — pure struct declarations only. | PASS |
+| A3 | No Go-specific field names (`build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id`) | `rg "build_goos\|build_goarch\|build_tags\|go_version\|receiver_type_id\|BuildGOOS\|BuildGOARCH\|BuildTags\|GoVersion\|ReceiverTypeID" next/internal/ports/types.go` → 1 match at line 9 inside the **package Godoc** documenting what is forbidden (`// names (build_tags, go_version, receiver_type_id, build_goos, build_goarch)`). Zero matches in field names. Both snake_case JSON tags and CamelCase Go field names verified absent. The package doc citation is documentation-of-prohibition, not a field, and is an acceptable form of constraint articulation. | PASS |
+| A4 | Every exported type has Godoc | `rg "^type [A-Z]" next/internal/ports/types.go` lists 8 exported types: `Position` (L19), `Range` (L33), `Import` (L46), `Decl` (L63), `ParsedFile` (L106), `Definition` (L151), `PackageInfo` (L185), `Reference` (L221). Manual inspection of preceding lines: every type carries a multi-line Godoc starting with the type name (e.g., L15 `// Position represents...`, L29 `// Range represents...`, L41 `// Import describes...`, L59 `// Decl describes...`, L96 `// ParsedFile captures...`, L144 `// Definition captures...`, L182 `// PackageInfo exposes...`, L215 `// Reference captures...`). Godoc convention satisfied. Field-level Godoc is also present on every exported field (inspection of L20-26, L34-38, L47-56, L63-93, L107-141, L152-179, L185-212, L221-245). | PASS |
+| A5 | `mage checkPkg internal/ports` PASSES from `next/` | Live execution: `cd next && mage checkPkg internal/ports` → `? github.com/evanmschultz/hylla-next/internal/ports [no test files]` → **EXIT=0**. The 5c.1.5 magefile fix (commit `9e3087b`, walk-scope parameter threading) retroactively unblocks this gate for the testless `internal/ports` package as designed. No coverage-floor violation fires because `packagesWithTests("./internal/ports")` returns an empty set (zero `*_test.go` in scoped walk). | PASS |
+
+### Additional Verification
+
+- **§Notes fileURI semantics applied** (acceptable variant): The `fileURI string` parameter convention is specified in PLAN.md §Notes (A20) as a contract for `LSPPort` method signatures landing in 5c.2. 5c.1 is types-only and has no `LSPPort` methods, so a strict `fileURI` parameter does not appear. However, the equivalent semantic is correctly applied: `ParsedFile.URI`, `Definition.URI`, and `Reference.URI` all carry Godoc explicitly documenting LSP-style URI form (e.g., types.go L101-105 `URI is in LSP-style file URI form (e.g. "file:///absolute/path/to/file.go"), not a bare filesystem path. Callers constructing a URI from a filesystem path must apply percent-encoding per RFC 3986...`). This is a stronger placement than required (type-level Godoc rather than parameter-level), and the convention will carry into 5c.2 `LSPPort` method signatures via the same idiom. **Verified compliance with §Notes A20 mandate at the type-DTO level.**
+- **PLAN.md droplet 5c.1 state:** PLAN.md line 62 reads `- **State:** done` under `#### Droplet 5c.1 — Language-neutral DTO types`. Confirmed.
+- **BUILDER_WORKLOG.md section present:** `## Droplet 5c.1 — Round 1` heading at line 5 with builder, files-touched, AC verification table, mage results (with documented pre-existing magefile gap routed to 5c.1.5), design decisions, Hylla feedback. Documentation depth matches cascade audit-trail standard.
+- **Working-tree hygiene:** `git status -s` shows only `?? workflow/drops/DROP_6_LOGGER_PORT/PLAN_QA_PROOF_R4.md` untracked — orthogonal to 5c.1 scope (DROP_6 in-flight planning). `types.go` is committed.
+- **Commit ordering coherence:** Three relevant commits on `polyglot-foundation` HEAD: `9e3087b fix(magefile): scope coverage gate walk to checkpkg target dir` (5c.1.5 fix landing first), `0b38174 feat(ports): drop 5c.1 add language-neutral dto types + 5c.1.5 qa proof` (5c.1 types.go landing after fix is in place), `d1c5e0a docs(drop-5c): droplet 5c.1.5 build-qa both pass` (5c.1.5 QA closeout). Ordering is correct: fix lands, then types.go retroactively passes A5 against fixed gate.
+- **Builder design-decision review:** Worklog lines 41-49 articulate 6 design choices (ContainerType vs Receiver, Kind as string vs enum, LanguageVersion vs GoVersion, Version vs ModuleVersion, no raw bytes, no BuildLabels, URI Godoc per §Notes). Each decision preserves language-neutrality. ContainerType naming (worklog L41) is particularly well-justified: `Receiver` is Go-specific; `ContainerType` captures the neutral concept across Go methods, TS class methods, Rust impl blocks, Python class methods. Validated against types.go L78-79, L162-163, L240-241 — all three sites use ContainerType consistently.
+
+### Findings
+
+None.
+
+### Hylla Feedback
+
+N/A — review touched only Go source (`next/internal/ports/types.go`) and markdown (PLAN.md, BUILDER_WORKLOG.md, BUILDER_QA_PROOF.md). Hylla MCP disconnected per spawn overrides; verification via `Read`, `rg`, `mage checkPkg`, `git log`, `git status`. No Hylla query was attempted; MCP-unavailable was acknowledged in the spawn prompt, not a query miss.

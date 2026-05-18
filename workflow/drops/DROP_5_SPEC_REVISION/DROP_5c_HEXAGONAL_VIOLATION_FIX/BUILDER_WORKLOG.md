@@ -110,3 +110,41 @@ LOC delta: ~40 LOC (mostly Godoc additions; production logic change is 6 lines).
 ### Hylla Feedback
 
 N/A — task touched only `next/magefile.go` (non-Go-package build tooling). Hylla is Go-source-indexed; magefile content is out of Hylla scope. All evidence via `Read` + `Bash` (`mage` invocations).
+
+---
+
+## Droplet 5c.2 — Round 1
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-18
+- **Files touched:**
+  - `next/internal/ports/parser.go` (CREATE, 24 LOC)
+  - `next/internal/ports/lsp.go` (CREATE, 50 LOC)
+
+### AC Verification
+
+| AC | Claim | Evidence |
+|---|---|---|
+| A1 | `next/internal/ports/parser.go` exists, declares `ParserPort` with 1 method | File created; `ParserPort` interface with `ParseFiles(ctx context.Context, paths []string) ([]ParsedFile, error)` |
+| A2 | `next/internal/ports/lsp.go` exists, declares `LSPPort` with 4 methods | File created; `LSPPort` with `Definition`, `PackageInfo`, `References`, `Doc` |
+| A3 | Zero `golang.` type references | `rg "golang\." parser.go lsp.go` → exit 1, 0 matches |
+| A4 | Zero `lang/go` imports | `rg "lang/go" next/internal/ports/` → exit 1, 0 matches |
+| A5 | Zero `go/ast`, `go/token`, `go/types` imports | `rg "go/ast\|go/token\|go/types" parser.go lsp.go` → exit 1, 0 matches |
+| A6 | Godoc on every interface and method | Both interfaces have Godoc; all 5 methods have Godoc; all `fileURI` params documented with LSP URI semantics per PLAN.md §Notes A20 |
+| A7 | `mage checkPkg internal/ports` passes | `mage checkPkg internal/ports` → `? github.com/evanmschultz/hylla-next/internal/ports [no test files]` (exit 0) |
+
+### Mage Results
+
+- `mage checkPkg internal/ports` — PASS: `? github.com/evanmschultz/hylla-next/internal/ports [no test files]` (exit 0, testless gate per 5c.1.5 fix)
+
+### Design Decisions
+
+- `ParseFiles` return type is `[]ParsedFile` (from types.go) — direct substitution for old-tree `[]golang.File`. Exact same name and arity as old-tree method; only the return type changes to a language-neutral DTO.
+- `LSPPort` method signatures match old-tree arity exactly: `Definition`/`References`/`Doc` take `(ctx, fileURI, pos Position)`; `PackageInfo` takes `(ctx, fileURI)` with no position parameter — same as old-tree (package metadata does not need a cursor position, it's file-scoped).
+- `Doc` returns `string` (not a DTO struct): documentation is a raw text blob; no structured type is needed and introducing one would be YAGNI. Old-tree also returns `string`. PLAN.md 5c.2 scope does not prescribe a Doc DTO.
+- `fileURI` Godoc placed in each method's comment block (not inline at parameter level) — standard Go Godoc practice; satisfies A20 mandate from PLAN.md §Notes.
+- Package-level Godoc in each file is a one-liner pointer to `types.go` to avoid duplicating the package description. The canonical package Godoc lives in `types.go` (authored in 5c.1). This follows Go convention: only one file in a package needs the full package Godoc; others may have a brief pointer or none.
+
+### Hylla Feedback
+
+N/A — task touched only new Go files being created in the same session. Hylla MCP was unavailable per spawn prompt overrides. All evidence via `Read` (types.go, PLAN.md, old-tree ports files), `rg` verification, and `mage checkPkg` gate.

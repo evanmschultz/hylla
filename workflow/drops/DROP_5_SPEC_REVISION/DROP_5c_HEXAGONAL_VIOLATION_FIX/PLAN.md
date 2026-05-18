@@ -94,7 +94,7 @@ Hardcodes `tree_sitter_go.Language()`. Adapter drops (DROP_16+) create per-langu
 
 #### Droplet 5c.2 — ParserPort and LSPPort interfaces
 
-- **State:** todo
+- **State:** done
 - **Paths:** `next/internal/ports/parser.go`, `next/internal/ports/lsp.go`
 - **Packages:** `next/internal/ports`
 - **Blocked by:** 5c.1.5
