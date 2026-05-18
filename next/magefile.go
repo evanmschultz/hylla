@@ -81,7 +81,7 @@ func Check() error {
 	if err := goVet("./..."); err != nil {
 		return err
 	}
-	return coverageGate("cover.out")
+	return coverageGate("cover.out", ".")
 }
 
 // CheckPkg runs the same race-detector + go-vet + coverage-gate pipeline as
@@ -119,7 +119,16 @@ func CheckPkg(pkg string) error {
 	if err := goVet(target); err != nil {
 		return err
 	}
-	return coverageGate("cover.out")
+	// Pass target as the walk root so coverageGate only inspects test-file
+	// presence within the target package directory, not the full tree. Without
+	// this scoping, a legitimately testless target package (e.g.
+	// internal/ports, a types-only package before its test droplet lands) would
+	// cause coverageGate to scan the entire next/ tree, find test-bearing
+	// sibling packages (e.g. internal/core), then report them as
+	// "placeholder-test" failures because their coverage data is absent from
+	// the single-package cover.out. See DROP_5c droplet 5c.1.5 root-cause
+	// analysis.
+	return coverageGate("cover.out", target)
 }
 
 // Fix runs the rebuild's formatter. Prefers gofumpt if installed (per project
@@ -176,10 +185,22 @@ func goVet(target string) error {
 // gate per SKETCH §9.5 — they have no tests, so they have no coverage to
 // enforce. This matches Go's standard granularity (per-package, not per-file).
 //
+// walkRoot controls which directory subtree is walked when scanning for
+// *_test.go files. Check passes "." (full tree). CheckPkg passes the target
+// package directory (e.g. "./internal/ports") so that the gate only considers
+// test-file presence within that package and does not misreport sibling
+// packages as placeholder-test failures when their coverage data is absent
+// from the single-package cover.out.
+//
+//   - "zero test files in walkRoot" (legitimate testless package) → gate is a
+//     no-op; returns nil.
+//   - "*_test.go present in walkRoot but no TestX functions ran" (placeholder
+//     test) → fails loudly per [[fail-loud-always]].
+//
 // The profile may legitimately not exist (e.g. `go test ./...` against a tree
 // with zero test files in any package); that is treated as
 // gate-passes-trivially.
-func coverageGate(profilePath string) error {
+func coverageGate(profilePath, walkRoot string) error {
 	f, err := os.Open(profilePath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -260,7 +281,10 @@ func coverageGate(profilePath string) error {
 	// §9.5 the gate applies only to packages with tests; testless packages
 	// are excluded. The walk maps import paths back to filesystem dirs by
 	// finding go.mod above the working dir, then matching pkg suffixes.
-	hasTests, err := packagesWithTests()
+	// walkRoot scopes the scan to the relevant subtree (full tree for Check,
+	// single package dir for CheckPkg) so sibling packages do not bleed into
+	// a per-package gate run.
+	hasTests, err := packagesWithTests(walkRoot)
 	if err != nil {
 		return fmt.Errorf("scan for test files: %w", err)
 	}
@@ -293,20 +317,26 @@ func coverageGate(profilePath string) error {
 	return nil
 }
 
-// packagesWithTests walks the rebuild tree from the working directory and
-// returns the set of package import paths that have at least one *_test.go
-// file. The import path is constructed by reading the module path from go.mod
-// and appending the package's relative directory.
+// packagesWithTests walks the rebuild tree rooted at root and returns the set
+// of package import paths that have at least one *_test.go file. The import
+// path is constructed by reading the module path from go.mod and appending the
+// package's relative directory.
+//
+// root is the filesystem directory to walk. Callers pass "." for a full-tree
+// scan (Check) or a specific package directory such as "./internal/ports" for a
+// single-package scan (CheckPkg). Scoping the walk prevents false-positive
+// placeholder-test failures when a per-package cover.out is absent for sibling
+// packages that were not part of the tested target.
 //
 // This is the SKETCH §9.5 testless-carve-out enforcement point: only packages
 // in this set are subject to the coverage gate.
-func packagesWithTests() (map[string]bool, error) {
+func packagesWithTests(root string) (map[string]bool, error) {
 	modPath, err := readModulePath("go.mod")
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]bool{}
-	err = filepath.WalkDir(".", func(path string, d fs.DirEntry, walkErr error) error {
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}

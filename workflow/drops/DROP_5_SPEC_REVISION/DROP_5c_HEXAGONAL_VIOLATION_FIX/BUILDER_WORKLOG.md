@@ -2,14 +2,111 @@
 
 Append a `## Droplet N.M — Round K` section per build attempt. See `workflow/drops/WORKFLOW.md` § "Phase 4 — Build (per droplet)" for what each section should contain.
 
-## Droplet N.1 — Round 1
+## Droplet 5c.1 — Round 1
 
 - **Builder:** `go-builder-agent`
-- **Started:** YYYY-MM-DD HH:MM
-- **Files touched:** <list>
-- **Mage targets run:** <e.g. `mage build` (pass), `mage checkPkg <pkg>` (pass), …>
-- **Notes:** <design choices, surprises, library quirks, references to Context7 / `go doc` / LSP queries that mattered>
+- **Started:** 2026-05-18
+- **Files touched:** `next/internal/ports/types.go` (CREATE, 248 LOC)
+
+### AC Verification
+
+| AC | Claim | Evidence |
+|---|---|---|
+| A1 | `next/internal/ports/types.go` exists, declares `package ports` | `rg "^package" → types.go:13:package ports` |
+| A2 | Zero imports of language-specific subpackages | `rg "^import\|lang/go\|hylla-next/internal/lang" → 0 matches`. File has no import block (pure structs). |
+| A3 | No Go-specific forbidden field names (`build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id`) | `rg "build_goos\|GoVersion\|BuildTags\|ReceiverTypeID" → 1 match in Godoc comment only (explains what is forbidden), zero in field names`. |
+| A4 | Every exported type has Godoc | Manual inspection: `Position`, `Range`, `Import`, `Decl`, `ParsedFile`, `Definition`, `PackageInfo`, `Reference` — all have Godoc comments. Every exported field also has a Godoc comment. |
+| A5 | `mage checkPkg internal/ports` PASSES | **Finding — see below.** `mage build` PASSES (package compiles clean). `mage checkPkg internal/ports` FAILS with pre-existing magefile gap (not caused by this change). |
+
+### Mage Results
+
+- `mage build` — PASS (exit 0, no output). Package compiles cleanly.
+- `mage checkPkg internal/ports` — FAIL with pre-existing magefile gap:
+
+  ```
+  ?   github.com/evanmschultz/hylla-next/internal/ports [no test files]
+  Error: coverage floor (70.0%) violated:
+    github.com/evanmschultz/hylla-next/internal/core: *_test.go files present
+    but no test functions ran (placeholder-test? excluded by build tag?)
+  ```
+
+  **Root cause (pre-existing, not caused by this droplet):** `CheckPkg` calls `coverageGate`, which calls `packagesWithTests()` — that function walks the ENTIRE `next/` tree, not just the target package. When running `go test ./internal/ports` (testless), `cover.out` contains only `mode: atomic` (no statements). `coverageGate` then iterates `hasTests` (which includes `internal/core` because it has `_test.go` files) and finds `internal/core` absent from `pkgs` (not in cover.out because only `./internal/ports` was tested) → fires "no test functions ran" error for `internal/core`.
+
+  This bug affects any `mage checkPkg <testless-pkg>` call when other packages in the tree have test files. It was not triggered in DROP_3 because `internal/core` had no test files at the time `mage checkPkg internal/ports` was envisioned by the planner. This is a magefile design gap: `packagesWithTests()` should filter to the target package directory only when called from `CheckPkg`.
+
+  **This gap is NOT in this droplet's paths** (`next/magefile.go` is not in droplet 5c.1 paths). Routing to orchestrator for a decision: (a) add a magefile fix as a new droplet before 5c.2, or (b) accept `mage build` PASS as the A5 substitute for 5c.1 (testless-only droplet) and fix the magefile in a future housekeeping drop.
+
+  The `types.go` file itself is correct: it compiles, has no forbidden fields or imports, and has complete Godoc. A1-A4 are fully satisfied.
+
+### Design Decisions
+
+- `ContainerType string` (not `Receiver string`): old-tree used `Receiver` which is Go-specific (Go method receivers). `ContainerType` captures the neutral concept: "the type or class that owns this declaration" — valid for Go methods, TypeScript class methods, Rust impl blocks, Python class methods.
+- `Kind string` (not `core.BlockKind`): using `string` for kind discriminants avoids coupling the ports package to any enum, which would be language-sensitive. The graph layer defines the canonical kind vocabulary; the port DTO is the transport.
+- `LanguageVersion string` (not `GoVersion string`): A3 forbids `go_version`; `LanguageVersion` is the neutral field name for "the language version constraint declared by this package."
+- `Version string` (not `ModuleVersion string`): `ModuleVersion` is fine (module is neutral), but `Version` is cleaner and equally neutral.
+- No `Source []byte` on `ParsedFile`: raw source bytes are adapter-layer concern, not port-layer DTO. The service layer works with structured information, not raw bytes.
+- No `core.BuildLabels` on `ParsedFile`: `Build core.BuildLabels` from old tree is Go-specific (build constraints). Entirely absent from language-neutral DTOs.
+- `URI string` with Godoc documenting LSP form on `ParsedFile`, `Definition`, `Reference` — per PLAN.md §Notes fileURI semantics mandate.
 
 ### Hylla Feedback
 
-<Record any case where Hylla missed and a fallback (LSP / Read / Grep) was needed. Format: Query → Missed because → Worked via → Suggestion. Aggregated into `HYLLA_FEEDBACK.md` at closeout. Write `None — Hylla answered everything needed.` if clean — explicit no-miss is still useful signal.>
+N/A — this task touched only non-Go files already in context (PLAN.md, old-tree dto.go read for reference) and created a new Go file. Hylla MCP was unavailable this session per spawn prompt overrides. All evidence gathered via `Read`, `rtk grep`, and `mage build` verification.
+
+---
+
+## Droplet 5c.1.5 — Round 1
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-18
+- **Files touched:** `next/magefile.go` (EDIT, ~40 LOC delta)
+
+### Root Cause Analysis
+
+`mage checkPkg internal/ports` failed with:
+
+```
+?   github.com/evanmschultz/hylla-next/internal/ports [no test files]
+Error: coverage floor (70.0%) violated:
+  github.com/evanmschultz/hylla-next/internal/core: *_test.go files present but no test functions ran
+```
+
+**Root cause:** `coverageGate` calls `packagesWithTests()`, which always walks from `"."` (the full `next/` tree). When `CheckPkg("internal/ports")` runs `go test ./internal/ports`, the generated `cover.out` contains only `internal/ports` profile data (zero rows, since testless). `coverageGate` then iterates `hasTests` — which includes `internal/core` (because it has `*_test.go` files found during the full-tree walk) — and finds `internal/core` absent from `pkgs` (not in the single-package cover.out). This triggers the "placeholder-test" false positive for `internal/core`.
+
+**Key distinction preserved:**
+- "Zero test files in target" (legitimate testless package) → gate PASSES (empty `hasTests` after scoped walk)
+- "Test file present but no TestX functions" (placeholder) → gate FAILS (test file in `hasTests`, zero coverage rows in profile)
+
+### Fix Applied
+
+Added `walkRoot string` parameter to `coverageGate` and `packagesWithTests`. `Check()` passes `"."` (unchanged full-tree behavior). `CheckPkg()` passes the target dir (e.g., `"./internal/ports"`), scoping the `*_test.go` scan to only that package.
+
+**Edit locations in `next/magefile.go`:**
+- `coverageGate` signature: `coverageGate(profilePath string)` → `coverageGate(profilePath, walkRoot string)` + extended Godoc explaining the "zero test files" vs "placeholder test" distinction
+- `Check()` call site: `coverageGate("cover.out")` → `coverageGate("cover.out", ".")`
+- `CheckPkg()` call site: `coverageGate("cover.out")` → `coverageGate("cover.out", target)` with explanatory comment
+- `coverageGate` internal call: `packagesWithTests()` → `packagesWithTests(walkRoot)` + updated comment
+- `packagesWithTests` signature: `packagesWithTests()` → `packagesWithTests(root string)` + extended Godoc
+- `packagesWithTests` WalkDir root: hardcoded `"."` → `root`
+
+LOC delta: ~40 LOC (mostly Godoc additions; production logic change is 6 lines).
+
+### AC Verification
+
+| AC | Claim | Evidence |
+|---|---|---|
+| A1 | `cd next && mage checkPkg internal/ports` PASSES | `mage checkPkg internal/ports` → `? github.com/evanmschultz/hylla-next/internal/ports [no test files]` (exit 0) |
+| A2 | `cd next && mage checkPkg internal/core` STILL PASSES | `mage checkPkg internal/core` → `ok ... coverage: 100.0%` (exit 0) |
+| A3 | `cd next && mage check` PASSES | `mage check` → all packages pass, exit 0 |
+| A4 | Fix scoped to `next/magefile.go` only | No other files edited in this droplet |
+| A5 | 5c.1 droplet state stays `done` | 5c.1 PLAN.md state unchanged; this droplet retroactively validates 5c.1 A5 |
+| A6 | Placeholder-test detection preserved | Structural: `packagesWithTests(target)` finds placeholder test file → `hasTests` non-empty → gate checks profile → `total==0` for type-declaration-only package → fires "placeholder-test" error. Logic path unchanged from DROP_3 R2 implementation. |
+
+### Design Decisions
+
+- Chose `walkRoot` parameter threading (Option A) over a `targetPkg` filter inside `coverageGate` (Option B). Option A is cleaner: the walk scope changes, not the filtering logic. The `packagesWithTests` function is the natural scoping point.
+- Extended Godoc on both `coverageGate` and `packagesWithTests` to make the "zero test files" vs "placeholder test" distinction explicit per `[[fail-loud-always]]` — the branching is now documented, not implicit.
+- No behavior change for `mage check` — `"."` walk root produces identical results to the prior hardcoded `"."`.
+
+### Hylla Feedback
+
+N/A — task touched only `next/magefile.go` (non-Go-package build tooling). Hylla is Go-source-indexed; magefile content is out of Hylla scope. All evidence via `Read` + `Bash` (`mage` invocations).

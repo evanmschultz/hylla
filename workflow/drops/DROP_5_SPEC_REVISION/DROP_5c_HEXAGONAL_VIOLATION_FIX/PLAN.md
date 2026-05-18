@@ -76,7 +76,7 @@ Hardcodes `tree_sitter_go.Language()`. Adapter drops (DROP_16+) create per-langu
 
 #### Droplet 5c.1.5 — Magefile testless-package handling fix (dev-approved Path A 2026-05-16)
 
-- **State:** todo
+- **State:** done
 - **Paths:** `next/magefile.go`
 - **Packages:** — (magefile is build tooling, not a Go package consumer)
 - **Blocked by:** 5c.1
