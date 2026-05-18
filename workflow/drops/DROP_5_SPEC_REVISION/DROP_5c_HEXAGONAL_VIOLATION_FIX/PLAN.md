@@ -59,7 +59,7 @@ Hardcodes `tree_sitter_go.Language()`. Adapter drops (DROP_16+) create per-langu
 
 #### Droplet 5c.1 — Language-neutral DTO types
 
-- **State:** todo
+- **State:** done
 - **Paths:** `next/internal/ports/types.go`
 - **Packages:** `next/internal/ports`
 - **Blocked by:** —
@@ -74,12 +74,30 @@ Hardcodes `tree_sitter_go.Language()`. Adapter drops (DROP_16+) create per-langu
 
 ---
 
+#### Droplet 5c.1.5 — Magefile testless-package handling fix (dev-approved Path A 2026-05-16)
+
+- **State:** todo
+- **Paths:** `next/magefile.go`
+- **Packages:** — (magefile is build tooling, not a Go package consumer)
+- **Blocked by:** 5c.1
+- **Scope:** Fix `CheckPkg`'s testless-package gate logic so that `mage checkPkg <pkg>` PASSES cleanly when `<pkg>` has zero test files (legitimate testless package, NOT a placeholder-test stub). The current `CheckPkg` walks the entire `next/` tree via `packagesWithTests()` and the single-package `cover.out` assembly mismatches when a testless package exists alongside packages with tests. Root cause documented in 5c.1 builder worklog (mage build PASS but mage checkPkg FAIL on `next/internal/ports/` with only `types.go`). Per CLAUDE.md "If a mage target has a bug, fix the target — don't bypass". Per [[always-lean-clean-consistent]] Rule 6: align magefile behavior with cascade's legitimate testless-package pattern (5c.1 = types-only; coverage assertion deferred to 5c.3 fakes+tests). After fix, re-run `mage checkPkg internal/ports` to retroactively verify 5c.1 A5 (5c.1 droplet stays `done` — this droplet retroactively unblocks its gate, not re-runs its build).
+
+- **Acceptance:**
+  - A1: `cd next && mage checkPkg internal/ports` PASSES (exit 0) — testless package gate is now correct.
+  - A2: `cd next && mage checkPkg internal/core` STILL PASSES (no regression on test-bearing package gate).
+  - A3: `cd next && mage check` PASSES (no regression on full-tree gate).
+  - A4: Fix is scoped to `next/magefile.go` only — no other source file touched.
+  - A5: 5c.1 droplet state stays `done` (this droplet retroactively unblocks A5 verification; the orchestrator re-runs the gate post-builder).
+  - A6: Magefile change preserves the existing placeholder-test detection (per `next/magefile.go:268-289` zero-rows-check from DROP_3 R2) — a true placeholder test (test file with zero TestX functions) STILL fails the gate. Distinguish: "zero test files" (legitimate) vs "zero TestX functions in present test files" (placeholder).
+
+---
+
 #### Droplet 5c.2 — ParserPort and LSPPort interfaces
 
 - **State:** todo
 - **Paths:** `next/internal/ports/parser.go`, `next/internal/ports/lsp.go`
 - **Packages:** `next/internal/ports`
-- **Blocked by:** 5c.1
+- **Blocked by:** 5c.1.5
 - **Scope:** Create `next/internal/ports/parser.go` and `next/internal/ports/lsp.go`. `ParserPort` declares exactly 1 method `ParseFiles(ctx context.Context, paths []string) ([]<DTO>, error)` where `<DTO>` is the parsed-file type from 5c.1 — NOT `golang.File`. `LSPPort` declares the 4 methods from the old-tree shape (Definition, PackageInfo, References, Doc) using language-neutral DTO parameter and return types from 5c.1 — NOT `golang.Position`, `golang.Definition`, etc. Context import (`"context"`) is the ONLY external import; no `internal/lang/go` or Go-stdlib AST/token/types imports. Godoc on every interface and method, explaining why (not how). Both files are NEW — not yet in the rebuild tree.
 
 - **Acceptance:**
