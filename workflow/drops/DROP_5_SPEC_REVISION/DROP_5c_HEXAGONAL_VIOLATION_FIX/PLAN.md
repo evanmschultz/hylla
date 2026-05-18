@@ -24,6 +24,8 @@ The `go/ast`/`go/token`/`go/types` coupling in the old tree's structural service
 
 ## Planner
 
+**R2 absorption (2026-05-16):** CE-1 routed to closeout — PLAN.md §Notes commits to OWNERSHIP_CONTRACT row 70 framing update at drop-close; CE-2 pinned flat-structure convention for future port drops in §Notes; A13 dropped redundant repo-wide `mage check` from 5c.3 A9 (touched-package gate only; repo-wide is Phase 6 drop-close); A15/Proof-1.1 wording precision applied to 5c.1 A1 (module-vs-import-path); A20 fileURI URI semantics committed in §Notes with Godoc mandate on LSPPort method signatures.
+
 ### §1 Audit findings
 
 **Violation site 1 — `internal/ports/parser.go` (old tree, reference):**
@@ -64,7 +66,7 @@ Hardcodes `tree_sitter_go.Language()`. Adapter drops (DROP_16+) create per-langu
 - **Scope:** Create `next/internal/ports/types.go` (new file, new package `ports` under module `github.com/evanmschultz/hylla-next`). Define language-neutral value types used by both `ParserPort` and `LSPPort`: source position, source range, parsed-file summary (file path + package name + imports + declarations), declaration descriptor (name, kind-string, doc), import descriptor (path, alias), resolved definition (package path, name, doc, URI, position), package metadata (import path, name, module path, version), symbol reference (URI, range, package path, name, kind-string). Types are language-agnostic — no Go-specific fields (`build_goos`, `build_tags`, `go_version`, `receiver_type_id`, `build_goarch`). Godoc on every type and field. All types are NEW — not yet in the rebuild tree.
 
 - **Acceptance:**
-  - A1: `next/internal/ports/types.go` exists and declares package `ports` (module `github.com/evanmschultz/hylla-next/internal/ports`).
+  - A1: `next/internal/ports/types.go` exists and declares package `ports` (import path `github.com/evanmschultz/hylla-next/internal/ports` within module `github.com/evanmschultz/hylla-next`).
   - A2: No import of `github.com/evanmschultz/hylla-next/internal/lang/go` (or any language-specific subpackage) in `types.go`.
   - A3: No Go-specific field names appear in any declared struct (`build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id` are absent).
   - A4: Every exported type has a Godoc comment.
@@ -108,7 +110,6 @@ Hardcodes `tree_sitter_go.Language()`. Adapter drops (DROP_16+) create per-langu
   - A6: Zero imports of `go/ast`, `go/token`, `go/types` in any of the 3 new files.
   - A7: Zero imports of `github.com/evanmschultz/hylla/internal/lang/go` in any of the 3 new files — verified by `rg "lang/go" next/internal/ports/`.
   - A8: `mage checkPkg internal/ports` passes from `next/` with coverage ≥ 70% on the `ports` package (fake methods + test assertions provide statement coverage).
-  - A9: `mage check` passes from `next/` with no regressions on `next/internal/core/` (existing package unaffected by new ports package).
 
 ---
 
@@ -133,6 +134,18 @@ Since `next/internal/ports/` does not yet exist and no rebuild code imports it, 
 ### Mage context
 
 Builder runs from the `next/` directory (NOT the worktree root) or passes the correct path context. `mage checkPkg internal/ports` works from `next/` per `next/magefile.go:108-123`. `mage check` runs full suite from `next/`.
+
+### Closeout commitment: OWNERSHIP_CONTRACT row 70 framing update (CE-1)
+
+OWNERSHIP_CONTRACT row 70 cites violation paths with `next/internal/ports/parser.go:5-13`, `next/internal/ports/lsp.go:5-19`, `next/internal/ingest/structural/service.go:7-9`, and `next/internal/adapters/parser/treesitter/parser.go:33-38`. None of these files exist in `next/` — the citations were authored pre-emptively when row 70 was written. After DROP_5c closes, the row text must not read "FIX VIOLATIONS" because no violations existed in `next/` to fix. At drop-close (CLOSEOUT.md / L1 closeout sweep), OWNERSHIP_CONTRACT row 70 must be updated to reflect: "DROP_5c LANDED — CREATED clean language-neutral ports in `next/internal/ports/` (paths were absent in `next/` pre-drop; violations remain only in old-tree reference tree and are pre-fixed by design via correct rebuild architecture). DROP_6+ precondition met."
+
+### Future port-drop structure convention (CE-2)
+
+DROP_5c picks flat structure for fakes: `ports/parser_fake.go` and `ports/lsp_fake.go` (one file per port, all in package `ports`). This is the convention for `next/internal/ports/`. Future port drops (DROP_6 Logger, DROP_7 StoragePort, and any later service-layer ports) inherit flat structure (`internal/ports/<port>.go` for interface, `internal/ports/<port>_fake.go` for fake) unless port-specific complexity — for example, multiple variant implementations needing isolation, or a port's fake requiring so many internal helpers that a sub-package is cleaner — explicitly justifies a sub-package split. When a future drop introduces a sub-package split, that drop refactors the whole `internal/ports/` tree to match the new shape in the same droplet, avoiding mixed flat-and-nested asymmetry per `[[always-lean-clean-consistent]]` Rule 6.
+
+### `fileURI` semantics — LSP URI form (A20)
+
+The `LSPPort` methods that accept a `fileURI string` parameter (for example `References`, `Definition`, and `Doc` in the old-tree shape) use the LSP wire-protocol file URI form: `file:///absolute/path/to/file.go`, per the Language Server Protocol specification §3.14 `TextDocumentIdentifier`. This is distinct from a bare filesystem path (`/absolute/path/to/file.go`). The builder must document this on every `fileURI string` parameter in the `LSPPort` interface Godoc — e.g.: `// fileURI is an LSP-style file URI (e.g. "file:///path/to/file.go"), not a bare filesystem path.` Callers constructing a `fileURI` from a filesystem path must apply URI encoding; callers consuming a `fileURI` must strip the `file://` scheme before passing to filesystem APIs.
 
 ### Hylla Feedback
 
