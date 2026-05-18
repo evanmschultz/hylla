@@ -28,6 +28,8 @@ Cross-references: SPEC §2.9 (full Logger port spec), §1.1.19 (slog-only hard i
 
 ## Planner
 
+> **R2 absorption (2026-05-18):** Plan-QA R1 both twins passed. Six findings absorbed: (1) pinned FakeLogger.With to Impl A (isolated Calls per child) via new Decision + tightened 6.2 AC A8; (2) broadened §1.1.19 sentinel in 6.3 to catch non-charmbracelet loggers + added old-tree-import sentinel; (3) corrected §1 Evidence setter count from 7 to 5 with adapter-only clarification; (4) rewrote 6.1 Blocked-by parenthetical (F1); (5) removed forward-looking claim from 6.1 A7 (F2).
+
 ### §1 Evidence summary
 
 **SPEC §2.9 Logger port spec (verbatim-read):**
@@ -55,7 +57,7 @@ Deferred (NOT in DROP_6): TUIHandler, file-rotating handler, MCP-capture handler
 
 **old-tree reference (directly read):** `internal/adapters/observability/logger/log.go` imports `github.com/charmbracelet/log` + `lipgloss` + `termenv`. This is what the rebuild REPLACES. The rebuild never imports from the old tree.
 
-**old-tree `internal/ports/logger.go` (directly read):** 10-method interface including setter methods (SetLevel, SetPrefix, SetReportTimestamp, SetReportCaller, SetTimeFormat, SetColorProfile, SetProcessLogStyles). These setters are moved to LoggerConfig in the rebuild — they do NOT appear on the rebuild's Logger interface.
+**old-tree `internal/ports/logger.go` (directly read):** 10-method interface including 5 setter methods (SetLevel, SetPrefix, SetReportTimestamp, SetReportCaller, SetTimeFormat). SetColorProfile and SetProcessLogStyles are NOT on the port — they are concrete-adapter-only methods on the Charm-log-backed `*Logger` struct in `internal/adapters/observability/logger/log.go` (termenv-typed parameters; not port-level). All 5 port setters are moved to LoggerConfig in the rebuild — they do NOT appear on the rebuild's Logger interface.
 
 **slog API (Context7-confirmed):** `(*slog.Logger).With(args ...any) *slog.Logger`. Our port's `With(keyvals ...any) Logger` wraps this cleanly — the slog adapter's `With` method wraps `a.inner.With(keyvals...)` in a `Logger` interface value.
 
@@ -103,7 +105,7 @@ TUIHandler, file-rotating handler, MCP-capture handler are NOT created even as s
 - **Paths:**
   - `next/internal/ports/logger.go` (new)
 - **Packages:** `next/internal/ports`
-- **Blocked by:** DROP_5c (complete — 5c creates `next/internal/ports/` package; 6.1 adds to it after 5c.3 closes)
+- **Blocked by:** DROP_5c (must be fully closed; DROP_5c creates `next/internal/ports/` package which 6.1 extends after 5c.3 closes)
 
 **Scope:** Create `next/internal/ports/logger.go`. Declare:
 1. `Logger` interface with 5 methods: `Debug(msg string, keyvals ...any)`, `Info(msg string, keyvals ...any)`, `Warn(msg string, keyvals ...any)`, `Error(msg string, keyvals ...any)`, `With(keyvals ...any) Logger`.
@@ -120,7 +122,7 @@ Imports: `"io"`, `"log/slog"`. No third-party imports. No old-tree imports.
 - A4: `LoggerConfig` struct exists with at least fields `Level`, `Output`, `AddSource`, `Component` — all exported with Godoc comments.
 - A5: `LoggerConfig` imports `"log/slog"` for the `Level` field type. No `github.com/charmbracelet/log` import anywhere in the file.
 - A6: Every exported declaration (interface + struct + all methods if any) has a Godoc comment.
-- A7: `mage checkPkg internal/ports` passes from `next/` (package compiles cleanly; no test file added by this droplet; gate is a no-op for testless additions since existing test files from DROP_5c satisfy the "has tests" check).
+- A7: `mage checkPkg internal/ports` passes from `next/` (package compiles cleanly; no test file added by this droplet; coverage gate passes because DROP_5c.3 already lands tests in this package, and 6.1 adds zero new statements).
 
 ---
 
@@ -158,6 +160,7 @@ Note: `next/internal/ports/ports_test.go` (from DROP_5c) already exists with com
 - A5: `FakeLogger.With("k", "v").Info("msg2")` returns a Logger; calling Info on the returned Logger records the call (the returned logger is non-nil and functional).
 - A6: Zero imports of `github.com/charmbracelet/log` in either new file.
 - A7: `mage checkPkg internal/ports` passes from `next/` with coverage ≥ 70% on the `ports` package.
+- A8: `FakeLogger.With` uses Impl A (isolated Calls). Verified: after `child := fake.With("k","v"); child.Info("msg")`, `len(fake.Calls) == 0` and `len(child.(*FakeLogger).Calls) == 1`. Parent Calls slice is NOT mutated by calls through a With-derived child.
 
 ---
 
@@ -196,9 +199,10 @@ Import: `"log/slog"`, `"os"`, `"io"` (for Output), `ports` package (`github.com/
 - A5: Calling `adapter.With("k", "v").Info("msg")` returns a non-nil Logger; subsequent call writes content including the "k" key to the buffer.
 - A6: `cfg.Output == nil` → adapter defaults to `os.Stderr` (verified by constructing with `LoggerConfig{}` and confirming no panic).
 - A7: Zero occurrences of `github.com/charmbracelet/log` in any file under `next/internal/adapters/log/slog/` — verified by `rg "charmbracelet/log" next/internal/adapters/log/slog/`.
-- A8: `rg "github.com/charmbracelet/log" next/` returns 0 matches (repo-wide SPEC §1.1.19 check).
+- A8: Repo-wide SPEC §1.1.19 sentinel (broader — covers charmbracelet AND common non-stdlib loggers): `rg "github.com/charmbracelet/log|go.uber.org/zap|github.com/rs/zerolog|github.com/sirupsen/logrus|github.com/golang/glog|k8s.io/klog" next/` returns 0 matches.
 - A9: No handler files (TUIHandler, FileRotatingHandler, MCPCaptureHandler or similar) appear under `next/internal/adapters/log/` — verified by confirming only `slog/` and `noop/` subdirs exist post-build.
 - A10: `mage checkPkg internal/adapters/log/slog` passes from `next/` with coverage ≥ 70%.
+- A11: `rg "github.com/evanmschultz/hylla/internal/" next/` returns 0 matches (old-tree-import sentinel — guards rebuild-vs-old-tree separation; the rebuild module is `github.com/evanmschultz/hylla-next`).
 
 ---
 
@@ -241,6 +245,10 @@ Import: `ports` package only (`github.com/evanmschultz/hylla-next/internal/ports
 ---
 
 ## Notes
+
+### Decision: FakeLogger.With uses Impl A (isolated Calls per With-child)
+
+Plan-QA R1 CE-1 identified two valid implementations for `FakeLogger.With` Calls semantics; both satisfied the original A5 but would diverge under service-package tests written against either. This drop picks **Impl A**: `FakeLogger.With(keyvals ...any) Logger` returns a NEW `*FakeLogger` whose `Calls` slice is independent of the parent's `Calls` slice. Calls through the With-derived child are recorded ONLY in the child's Calls; the parent's Calls is NOT mutated. Chained `With` semantics: `WithAttrs` accumulates across the chain (merged, not overwritten), per Decision 7 prose. This pinning is load-bearing for service-package test ergonomics in DROP_7+ — each `With`-derived logger is self-contained. Builders must NOT implement Impl B (shared backing array). The Godoc on `FakeLogger.With` must state the isolation invariant. AC A8 on 6.2 enforces this.
 
 ### Decision: flat-structure CE-2 for Logger port
 
@@ -286,7 +294,7 @@ DROP_5c (complete)
 
 ### SPEC §1.1.19 falsifiability gate
 
-Every AC suite includes a `rg "github.com/charmbracelet/log" next/` check (repo-wide on `next/`). This is the canonical §1.1.19 sentinel. The check fires on 6.3's ACs (slog adapter — highest risk of drift) and implicitly covers the full `next/` tree.
+The canonical §1.1.19 sentinel (6.3 A8) now covers charmbracelet AND the most common non-stdlib loggers: `rg "github.com/charmbracelet/log|go.uber.org/zap|github.com/rs/zerolog|github.com/sirupsen/logrus|github.com/golang/glog|k8s.io/klog" next/`. The check fires on 6.3's ACs (slog adapter — highest risk of drift) and covers the full `next/` tree. Additionally, 6.3 A11 guards against old-tree cross-imports (`github.com/evanmschultz/hylla/internal/` — wrong module path for the rebuild).
 
 ### Hylla Feedback
 
