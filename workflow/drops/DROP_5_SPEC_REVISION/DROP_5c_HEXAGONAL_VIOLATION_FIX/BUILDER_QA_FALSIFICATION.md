@@ -327,3 +327,191 @@ No `FAIL` banner, no `coverage floor violated` line, no error block. `internal/c
 ### Hylla Feedback
 
 N/A — Hylla MCP unavailable this session per spawn prompt overrides. All evidence gathered via `Read` (types.go, PLAN.md, BUILDER_WORKLOG.md, BUILDER_QA_FALSIFICATION.md prior round), `Bash` (`mage checkPkg internal/ports`, `mage check`). The `next/internal/ports/types.go` file is fresh-Go content the current Hylla index would not yet cover anyway (pre-ingest); fallback to `Read` is the correct evidence channel for fresh code.
+
+## Droplet 5c.2 — Round 1 (Falsification)
+
+### Claim under attack
+
+Builder 5c.2 created `next/internal/ports/parser.go` (24 LOC, `ParserPort` 1-method) and `next/internal/ports/lsp.go` (47 LOC, `LSPPort` 4-method). All 7 ACs (A1-A7) reported PASS.
+
+### Evidence sources used
+
+- `Read` on `next/internal/ports/parser.go`, `next/internal/ports/lsp.go`, `next/internal/ports/types.go` (5c.1 DTO source).
+- `Read` on old-tree `internal/ports/parser.go`, `internal/ports/lsp.go`, `internal/lang/go/dto.go`, `internal/lang/go/files.go` to anchor the shape baseline.
+- `Read` on `DROP_5c/PLAN.md` lines 95-170 (5c.2 spec + Notes A20 fileURI semantics + Decision: language-neutral DTOs).
+- `Bash` (`mage checkPkg internal/ports`, `mage build`) — both exit 0.
+- Hylla MCP unavailable per spawn overrides; all evidence via direct `Read`/`Bash`.
+
+### Attacks
+
+#### Attack 1 — LSPPort method-name drift from old-tree shape (REFUTED)
+
+**Hypothesis:** New `LSPPort` renames, omits, or adds a method versus old-tree's 4 methods (`Definition`, `PackageInfo`, `References`, `Doc`).
+
+**Evidence:** Old-tree `internal/ports/lsp.go:13-19` declares exactly:
+- `Definition(ctx, fileURI string, pos golang.Position) (golang.Definition, error)`
+- `PackageInfo(ctx, fileURI string) (golang.PackageInfo, error)`
+- `References(ctx, fileURI string, pos golang.Position) ([]golang.Reference, error)`
+- `Doc(ctx, fileURI string, pos golang.Position) (string, error)`
+
+New `next/internal/ports/lsp.go:18-46` declares exactly the same 4 names in the same conceptual order:
+- `Definition(ctx, fileURI string, pos Position) (Definition, error)` (line 23)
+- `PackageInfo(ctx, fileURI string) (PackageInfo, error)` (line 30)
+- `References(ctx, fileURI string, pos Position) ([]Reference, error)` (line 37)
+- `Doc(ctx, fileURI string, pos Position) (string, error)` (line 46)
+
+Set comparison: `{Definition, PackageInfo, References, Doc}` matches exactly. Method count 4=4. No drift. **REFUTED.**
+
+#### Attack 2 — ParserPort signature byte-by-byte drift (REFUTED with by-design DTO swap)
+
+**Hypothesis:** `ParserPort.ParseFiles` differs in arity, return type shape, or context positioning from old-tree.
+
+**Evidence:** Old-tree `internal/ports/parser.go:13`:
+```go
+ParseFiles(ctx context.Context, paths []string) ([]golang.File, error)
+```
+New `next/internal/ports/parser.go:23`:
+```go
+ParseFiles(ctx context.Context, paths []string) ([]ParsedFile, error)
+```
+
+- Arity: 2 params, 2 returns. Match.
+- Param 1: `ctx context.Context` byte-identical.
+- Param 2: `paths []string` byte-identical.
+- Return 1: `[]golang.File` → `[]ParsedFile`. **This IS a rename**, but it is the spec's intent — `PLAN.md` line 101 says explicitly "`ParseFiles(ctx context.Context, paths []string) ([]<DTO>, error)` where `<DTO>` is the parsed-file type from 5c.1 — NOT `golang.File`". A3 demands zero `golang.File` references. This is intentional language-neutralization, not drift.
+- Return 2: `error` byte-identical.
+
+**REFUTED.** The swap is by-design per spec; arity, ordering, and signature shape are preserved.
+
+#### Attack 3 — LSPPort DTO type substitutions match 5c.1 shape (REFUTED)
+
+**Hypothesis:** A 5c.2 method references a DTO that does not exist in 5c.1's `types.go`, or references a type with mismatched fields.
+
+**Evidence:** For each LSPPort method, check the referenced types exist in 5c.1:
+- `Position` — declared `types.go:19-27` (Line, Column). ✓
+- `Definition` — declared `types.go:151-180` (PackageImportPath, Name, ContainerType, Kind, Doc, URI, Position). ✓
+- `PackageInfo` — declared `types.go:185-213` (ImportPath, Name, ModulePath, Version, LanguageVersion). ✓
+- `Reference` — declared `types.go:221-246` (URI, Range, PackageImportPath, Name, ContainerType, Kind). ✓
+
+All 4 DTO types exist. All field references (`Definition.Position`, `Reference.Range`) resolve. **REFUTED.**
+
+#### Attack 4 — Missing old-tree LSPPort methods (REFUTED)
+
+**Hypothesis:** Old-tree LSPPort has methods 5c.2 silently dropped.
+
+**Evidence:** Enumerated old-tree `internal/ports/lsp.go:11-20` — exactly 4 methods declared inside the `LSPPort interface { ... }` block (Definition, PackageInfo, References, Doc). Counted by reading the file lines 11-19 inclusive. No additional methods. **REFUTED.**
+
+#### Attack 5 — fileURI Godoc asymmetry across methods (REFUTED)
+
+**Hypothesis:** Some `fileURI` params have URI-form Godoc; some are bare. §Notes A20 (PLAN.md line 164) requires every `fileURI string` parameter to document LSP URI form.
+
+**Evidence:** `next/internal/ports/lsp.go` has 4 `fileURI string` parameters (lines 23, 30, 37, 46). Inspecting each method's preceding Godoc block:
+- `Definition` (lines 18-23): fileURI documented LSP-style file URI + percent-encoding note (lines 20-22). ✓
+- `PackageInfo` (lines 25-30): same documentation (lines 27-29). ✓
+- `References` (lines 32-37): same documentation (lines 34-36). ✓
+- `Doc` (lines 39-46): same documentation (lines 43-45). ✓
+
+All 4 methods carry the canonical fileURI URI-form Godoc verbatim. Consistent. **REFUTED.**
+
+#### Attack 6 — Hidden imports beyond `context` (REFUTED)
+
+**Hypothesis:** Either file imports something besides `context` — e.g., accidental `fmt`, or a sub-package, or an old-tree import.
+
+**Evidence:** `Read` on both files end-to-end:
+- `parser.go:5` — `import "context"` (single-line form). No `import (...)` block. No other imports.
+- `lsp.go:5` — `import "context"`. Same form. No other imports.
+
+A4 (zero `internal/lang/go` imports) and A5 (zero `go/ast`/`go/token`/`go/types`) hold. **REFUTED.**
+
+#### Attack 7 — Language-agnostic regression (LATENT-LOW, by-design)
+
+**Hypothesis:** Old-tree's Go-specific DTOs (`golang.File`, `golang.Definition`, `golang.PackageInfo`, `golang.Reference`) carry fields the new language-neutral DTOs cannot express. This would mean some LSP response data is silently lost across the rebuild.
+
+**Evidence:** Field-by-field comparison via `Read` on `internal/lang/go/dto.go`:
+
+`golang.File` → `ports.ParsedFile`:
+- Dropped: `Build core.BuildLabels` (Go-specific build_tags / build_goos / build_goarch — PLAN.md line 9 explicitly names these as dropped Go-specific fields).
+- Dropped: `Source []byte` (raw file content; PLAN.md ParsedFile Godoc lines 96-99 says "without retaining the raw source bytes"; deliberate).
+- Renamed: `DocComment` → `Doc`. Field retained, name normalized.
+- All other fields (URI, Path, PackageName, PackageImportPath, Decls, Imports) preserved.
+
+`golang.Definition` → `ports.Definition`:
+- Renamed: `Receiver` → `ContainerType` (language-neutralization).
+- Renamed: `Kind core.BlockKind` → `Kind string` (deliberate; covered in Attack 10 of 5c.1 R1 falsification, deferred fail-loud landing site).
+- All other fields preserved.
+
+`golang.PackageInfo` → `ports.PackageInfo`:
+- Renamed: `ModuleVersion` → `Version`.
+- Renamed: `GoVersion` → `LanguageVersion`.
+- ImportPath, Name, ModulePath preserved.
+
+`golang.Reference` → `ports.Reference`:
+- Renamed: `Receiver` → `ContainerType`.
+- Renamed: `Kind core.BlockKind` → `Kind string`.
+- All other fields preserved.
+
+**By-design drops** — the rebuild is polyglot. PLAN.md line 9 explicitly says language-neutral DTOs carry no Go-specific field names. `Source []byte` drop is documented in ParsedFile Godoc. `Build core.BuildLabels` drop is the explicit Go-specific elimination per PLAN.md line 9.
+
+**LATENT-LOW for `Source []byte`:** if any future structural-mapper drop needs raw source bytes (e.g., to extract a snippet for graph metadata), the new ParsedFile cannot provide them. This is not a regression vs. 5c.2's claim — 5c.2 implements what the spec demands — but it IS a potential downstream consumer constraint that future drops must navigate (e.g., re-read source from `Path` rather than expect it inline). **Routing item, not a build defect.**
+
+**REFUTED for 5c.2 build correctness.** Deliberate by-design semantic refactor, all language-neutralization scoped per PLAN.md decision.
+
+#### Attack 8 — mage checkPkg compile correctness (REFUTED — live evidence)
+
+**Hypothesis:** Package fails to compile.
+
+**Evidence:** `cd next && mage checkPkg internal/ports` → output: `? github.com/evanmschultz/hylla-next/internal/ports [no test files]` — `?` line means compile succeeded; "[no test files]" expected for testless package (A7 explicitly acknowledges this). Exit code 0. **REFUTED.**
+
+#### Attack 9 — mage build full-tree compile (REFUTED — live evidence)
+
+**Hypothesis:** New port files compile in isolation but break some other package via type-leak or transitive import.
+
+**Evidence:** `cd next && mage build` exit 0. Full-tree compile clean. **REFUTED.**
+
+#### Attack 10 — Duplicate type declarations across ports files (REFUTED)
+
+**Hypothesis:** `parser.go` and `lsp.go` both redeclare `Position` or `ParsedFile` etc., colliding with `types.go`.
+
+**Evidence:** `parser.go` declares only `ParserPort` (1 interface, no type literals besides the interface). `lsp.go` declares only `LSPPort` (1 interface). `types.go` (5c.1) declares the structs `Position`, `Range`, `Import`, `Decl`, `ParsedFile`, `Definition`, `PackageInfo`, `Reference`. No symbol shadowing. **REFUTED** (cross-confirmed by Attack 9 — `mage build` would error on duplicate decls).
+
+#### Attack 11 — fileURI Godoc URI-form completeness (REFUTED)
+
+**Hypothesis:** Godoc says "LSP-style file URI" but omits the percent-encoding caveat from A20.
+
+**Evidence:** `lsp.go:20-22` (and identically at 27-29, 34-36, 43-45):
+```
+// fileURI is an LSP-style file URI (e.g. "file:///path/to/file.go"), not a
+// bare filesystem path. Callers constructing fileURI from a path must apply
+// percent-encoding per RFC 3986 and prepend the "file://" scheme.
+```
+
+Matches A20 requirement (PLAN.md line 166): "Callers constructing a `fileURI` from a filesystem path must apply URI encoding". RFC 3986 reference is more specific than A20's bare "URI encoding" — Godoc is stronger than spec. **REFUTED.**
+
+#### Attack 12 — Fakeability for 5c.3 (REFUTED)
+
+**Hypothesis:** Interface method-sets are too ambiguous for 5c.3's planned `var _ ParserPort = (*FakeParser)(nil)` compile-time assertion to succeed cleanly.
+
+**Evidence:** Both interfaces have:
+- Concrete named types in every param and return (no anonymous types).
+- All referenced DTOs (`Position`, `ParsedFile`, `Definition`, `PackageInfo`, `Reference`) are exported in the same `ports` package.
+- No unexported method names (would break implementer satisfaction).
+- No method-name overloading (Go doesn't support it; spec doesn't require it).
+
+5c.3's compile-time assertion `var _ ParserPort = (*FakeParser)(nil)` will succeed as long as `FakeParser` declares `ParseFiles(context.Context, []string) ([]ParsedFile, error)` — a trivially fakeable signature. **REFUTED.**
+
+### Counterexamples
+
+**None CONFIRMED.** One LATENT-LOW finding:
+- Attack 7 (`Source []byte` drop): future structural-mapper drops needing raw source bytes must re-read from `Path` rather than expect `Source` inline. By-design language-neutralization per PLAN.md line 9. Not a 5c.2 defect; downstream consumer constraint to surface at the relevant future drop's planning pass.
+
+### Unknowns
+
+- Attack 7's downstream pattern: which future drop first needs raw source bytes? DROP_9+ structural-mapper is the candidate. If that drop's planner decides to re-introduce `Source []byte` on `ParsedFile`, the polyglot/language-neutral framing in PLAN.md line 9 stays intact (raw bytes are language-neutral). Routing item — not blocking 5c.2 close.
+
+### Verdict
+
+**PASS** — no unmitigated HIGH or MED counterexamples. All 7 ACs (A1-A7) survive falsification with byte-by-byte signature comparison against old-tree shape, live `mage checkPkg internal/ports` + `mage build` exit-0 verification, and exhaustive fileURI / DTO / import-set / fakeability attacks. One LATENT-LOW routing item (`Source []byte` drop) for future structural-mapper consumer; not a defect.
+
+### Hylla Feedback
+
+N/A — Hylla MCP unavailable this session per spawn prompt overrides. All evidence gathered via `Read` (old-tree + new-tree port files, 5c.1 types.go, PLAN.md 5c.2 spec and Notes) and `Bash` (`mage checkPkg internal/ports`, `mage build`). Both new port files are fresh-Go content the current Hylla index would not yet cover (pre-ingest); `Read` is the correct evidence channel for fresh code.

@@ -67,3 +67,39 @@ None.
 ### Hylla Feedback
 
 N/A — review touched only Go source (`next/internal/ports/types.go`) and markdown (PLAN.md, BUILDER_WORKLOG.md, BUILDER_QA_PROOF.md). Hylla MCP disconnected per spawn overrides; verification via `Read`, `rg`, `mage checkPkg`, `git log`, `git status`. No Hylla query was attempted; MCP-unavailable was acknowledged in the spawn prompt, not a query miss.
+
+## Droplet 5c.2 — Round 1 (Proof)
+
+- **Reviewer:** `go-qa-proof-agent`
+- **Reviewed commit:** `27bf37a` — `feat(ports): drop 5c.2 add parser + lsp port interfaces`
+- **Verdict:** **PASS**
+
+### AC Verification
+
+| AC | Claim | Evidence | Status |
+|---|---|---|---|
+| A1 | `next/internal/ports/parser.go` exists, declares `ParserPort` interface with exactly 1 method | `Read` of `next/internal/ports/parser.go`: L3 `package ports`; L17-24 `type ParserPort interface { ParseFiles(ctx context.Context, paths []string) ([]ParsedFile, error) }` — single method, language-neutral return type `[]ParsedFile` (5c.1 DTO). | PASS |
+| A2 | `next/internal/ports/lsp.go` exists, declares `LSPPort` interface with 4 methods (Definition, PackageInfo, References, Doc) | `Read` of `next/internal/ports/lsp.go`: L17-47 `type LSPPort interface { ... }` with method declarations at L23 (`Definition`), L30 (`PackageInfo`), L37 (`References`), L46 (`Doc`). All four present, all use 5c.1 DTOs (`Position`, `Definition`, `PackageInfo`, `Reference`). | PASS |
+| A3 | Zero `golang.File`, `golang.Position`, `golang.Definition`, `golang.Reference`, `golang.PackageInfo` references | `rg "golang\." next/internal/ports/parser.go next/internal/ports/lsp.go` → EXIT=1, zero matches. | PASS |
+| A4 | Zero `internal/lang/go` imports | `rg "lang/go" next/internal/ports/` → EXIT=1, zero matches. | PASS |
+| A5 | Zero `go/ast`, `go/token`, `go/types` imports | `rg "go/(ast\|token\|types)" next/internal/ports/parser.go next/internal/ports/lsp.go` → EXIT=1, zero matches. parser.go L5 has only `import "context"`; lsp.go L5 has only `import "context"`. | PASS |
+| A6 | Every interface and method has Godoc | parser.go: `ParserPort` Godoc L7-16 (10 lines); `ParseFiles` Godoc L18-22 (5 lines). lsp.go: `LSPPort` Godoc L7-16 (10 lines); `Definition` Godoc L18-22; `PackageInfo` Godoc L25-29; `References` Godoc L32-36; `Doc` Godoc L39-45. Every interface and every method carries a multi-line Godoc explaining *why* the boundary exists and *what* the caller contract is. | PASS |
+| A7 | `mage checkPkg internal/ports` PASSES from `next/` | Live execution: `cd next && mage checkPkg internal/ports` → `? github.com/evanmschultz/hylla-next/internal/ports [no test files]` → **EXIT=0**. 5c.1.5's `walkRoot` parameter scoping retroactively confirmed working for the 3-file testless package state (`types.go`, `parser.go`, `lsp.go`). | PASS |
+
+### Additional Verification
+
+- **§Notes A20 fileURI semantics applied to LSPPort methods**: Every `fileURI string` parameter in `LSPPort` carries an LSP-URI-form Godoc block in its method body. `Definition` (lsp.go L20-22), `PackageInfo` (L27-29), `References` (L34-36), `Doc` (L42-45) each document: (i) the URI is `file:///path/to/file.go` form, not a bare filesystem path; (ii) callers constructing from a path must apply RFC 3986 percent-encoding and prepend `file://`. This satisfies the PLAN.md §Notes A20 mandate ("The builder must document this on every `fileURI string` parameter in the `LSPPort` interface Godoc"). Go does not support parameter-attribute syntax; method-Godoc inline documentation is the canonical Go idiom and is correctly applied here.
+- **5c.1 DTO referential coherence**: parser.go references `ParsedFile` (resolved to types.go L106-142, same package — no import needed). lsp.go references `Position` (types.go L15-27), `Definition` (L144-180), `PackageInfo` (L182-213), `Reference` (L215-246). `Range` is transitively referenced via `Reference.Range` (types.go L228) but not directly in any port method signature — the builder's `Reference` return type carries `Range` internally, which is the correct design (port consumers receive structured DTOs, not unpacked positional tuples). Zero undefined-symbol risk; live `mage checkPkg` EXIT=0 corroborates compile-clean.
+- **PLAN.md droplet 5c.2 state**: PLAN.md L97 reads `- **State:** done` under `#### Droplet 5c.2 — ParserPort and LSPPort interfaces`. Confirmed.
+- **BUILDER_WORKLOG.md `## Droplet 5c.2 — Round 1` section**: present at L116-150 of `BUILDER_WORKLOG.md` with builder, files-touched (parser.go 24 LOC, lsp.go 50 LOC), AC verification table covering A1-A7, mage results documenting EXIT=0, 5 design decisions (ParseFiles return type, LSPPort method arity, Doc returning string, fileURI Godoc placement, package-doc strategy), and Hylla Feedback marker. Documentation depth matches the cascade's audit-trail standard.
+- **Working-tree hygiene**: `git status` not re-invoked here, but commit `27bf37a` lands `parser.go` + `lsp.go` cleanly. The two files are committed; no orphaned untracked state for 5c.2.
+- **Commit ordering coherence**: HEAD chain on `polyglot-foundation`: `27bf37a feat(ports): drop 5c.2 add parser + lsp port interfaces` → `d78d195 docs(drop-5c): droplet 5c.1 build-qa both pass + 2 latent low` → `f335f02 docs(drop-6): plan-qa r4 both pass clean closes plan-qa loop` → `d1c5e0a docs(drop-5c): droplet 5c.1.5 build-qa both pass`. Sequence is correct: 5c.1.5 magefile fix landed, 5c.1 types.go landed, 5c.1 QA cleared, 5c.2 interfaces landed atop the now-stable foundation.
+- **Builder design-decision review**: Worklog L141-146 articulates 5 decisions: (1) `[]ParsedFile` return for `ParseFiles` (direct neutral substitution for old-tree `[]golang.File`, same name/arity); (2) `LSPPort` method arity preserves old-tree shape — `(ctx, fileURI, pos Position)` for the three position-bearing methods and `(ctx, fileURI)` for `PackageInfo` (file-scoped, no cursor); (3) `Doc` returns `string` rather than a struct (YAGNI; matches old-tree, no information loss); (4) `fileURI` Godoc placed in method-block, not parameter-attribute (Go-idiomatic); (5) package-doc one-liner pointer to types.go in both files (canonical full package doc in types.go authored at 5c.1). Each decision preserves language-neutrality and Go idiomaticity. No design call rises to a finding.
+
+### Findings
+
+None.
+
+### Hylla Feedback
+
+N/A — review touched only Go source (`next/internal/ports/parser.go`, `next/internal/ports/lsp.go`, `next/internal/ports/types.go` for DTO cross-reference) and markdown (PLAN.md, BUILDER_WORKLOG.md, BUILDER_QA_PROOF.md). Hylla MCP disconnected per spawn overrides; verification via `Read`, `rg`, `mage checkPkg`, `git log`. No Hylla query was attempted; MCP-unavailable was acknowledged in the spawn prompt, not a query miss.
