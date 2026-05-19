@@ -113,7 +113,7 @@ Hardcodes `tree_sitter_go.Language()`. Adapter drops (DROP_16+) create per-langu
 
 #### Droplet 5c.3 — Fake implementations and test coverage
 
-- **State:** done
+- **State:** done *(R2 absorption: 2026-05-18 — added zero-value subtests to `TestFakeLSP_Definition` + `TestFakeLSP_PackageInfo`; 100% coverage maintained)*
 - **Paths:** `next/internal/ports/parser_fake.go`, `next/internal/ports/lsp_fake.go`, `next/internal/ports/ports_test.go`
 - **Packages:** `next/internal/ports`
 - **Blocked by:** 5c.2

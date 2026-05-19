@@ -193,3 +193,43 @@ N/A — task touched only new Go files being created in the same session (plus r
 ### Hylla Feedback
 
 N/A — task touched only new Go files being created in the same session. Hylla MCP was unavailable per spawn prompt overrides. All evidence via `Read` (types.go, PLAN.md, old-tree ports files), `rg` verification, and `mage checkPkg` gate.
+
+---
+
+## Droplet 5c.3 — Round 2
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-18
+- **Trigger:** LATENT-LOW Attack-14 from 5c.3 R1 build-QA falsification — subtest-coverage asymmetry: `TestFakeLSP_Definition` and `TestFakeLSP_PackageInfo` lacked explicit zero-value subtests present in the other three TestX functions.
+- **Files touched:** `next/internal/ports/ports_test.go` (EDIT — 2 subtests added, ~22 LOC)
+
+### Change Description
+
+Added matching `"zero-value returns zero X success"` subtests to close the stylistic gap per `[[always-lean-clean-consistent]]` Rule 6 + `[[nits-first-class]]`. Pattern copied exactly from the three existing zero-value subtests:
+
+| Function | Subtest label added | Call | Assertion |
+|---|---|---|---|
+| `TestFakeLSP_Definition` | `"zero-value returns zero Definition success"` | `f.Definition(ctx, "", ports.Position{})` | `got != (ports.Definition{})` |
+| `TestFakeLSP_PackageInfo` | `"zero-value returns zero PackageInfo success"` | `f.PackageInfo(ctx, "")` | `got != (ports.PackageInfo{})` |
+
+### AC Verification
+
+| AC | Claim | Evidence |
+|---|---|---|
+| A8 | `mage checkPkg internal/ports` passes with 100% coverage | `mage checkPkg internal/ports` → `ok github.com/evanmschultz/hylla-next/internal/ports 1.269s coverage: 100.0% of statements` (exit 0) |
+| Symmetry | All 5 TestX functions now have matching zero-value subtests | Pattern parity confirmed by reading ports_test.go before and after edit |
+| Scope | Only `ports_test.go` edited | Source files (parser_fake.go, lsp_fake.go, types.go, parser.go, lsp.go) not touched |
+
+### Mage Results
+
+- `mage checkPkg internal/ports` — PASS: `ok github.com/evanmschultz/hylla-next/internal/ports 1.269s coverage: 100.0% of statements`
+
+### Design Decisions
+
+- Used struct-comparison form `got != (ports.Definition{})` and `got != (ports.PackageInfo{})` — idiomatic Go for "zero-value struct equality." Both `Definition` and `PackageInfo` are comparable structs (all fields are value types: `string`s). No reflect.DeepEqual needed.
+- Subtest label follows the existing style exactly: `"zero-value returns zero Definition success"` / `"zero-value returns zero PackageInfo success"` mirrors `"zero-value returns nil slice success"` (References) and `"zero-value returns empty string success"` (Doc) — each label names the specific zero form for that return type.
+- `ports.Position{}` as the position arg in `TestFakeLSP_Definition` — matches the task description's directive. The FakeLSP ignores the arg anyway; using the typed zero value is the most explicit form.
+
+### Hylla Feedback
+
+N/A — task touched `next/internal/ports/ports_test.go` only. Hylla MCP unavailable per spawn prompt overrides. All evidence via `Read` (ports_test.go pre-edit, PLAN.md, lsp_fake.go structure) and `mage checkPkg` gate.

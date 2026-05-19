@@ -91,6 +91,17 @@ func TestFakeLSP_Definition(t *testing.T) {
 			t.Fatalf("got err %v, want %v", err, sentinel)
 		}
 	})
+
+	t.Run("zero-value returns zero Definition success", func(t *testing.T) {
+		f := &ports.FakeLSP{}
+		got, err := f.Definition(ctx, "", ports.Position{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != (ports.Definition{}) {
+			t.Fatalf("got non-zero Definition from zero-value FakeLSP, want zero value")
+		}
+	})
 }
 
 // TestFakeLSP_PackageInfo verifies that FakeLSP.PackageInfo returns its
@@ -121,6 +132,17 @@ func TestFakeLSP_PackageInfo(t *testing.T) {
 		_, err := f.PackageInfo(ctx, "file:///pkg/foo.go")
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("got err %v, want %v", err, sentinel)
+		}
+	})
+
+	t.Run("zero-value returns zero PackageInfo success", func(t *testing.T) {
+		f := &ports.FakeLSP{}
+		got, err := f.PackageInfo(ctx, "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != (ports.PackageInfo{}) {
+			t.Fatalf("got non-zero PackageInfo from zero-value FakeLSP, want zero value")
 		}
 	})
 }
