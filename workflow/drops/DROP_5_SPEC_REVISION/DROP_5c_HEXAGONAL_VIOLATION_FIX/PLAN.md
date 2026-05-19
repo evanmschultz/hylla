@@ -1,6 +1,6 @@
 # DROP_5c — Hexagonal violation fix in `next/internal/` (Go-code retroactive)
 
-**State:** planning
+**State:** done
 **Blocked by:** DROP_5b (closed 2026-05-16)
 **Paths (expected):**
 - `next/internal/ports/types.go` (new — language-neutral DTO types)
@@ -14,7 +14,7 @@
 **Workflow:** `workflow/drops/WORKFLOW.md`
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Started:** 2026-05-16
-**Closed:** —
+**Closed:** 2026-05-16
 
 ## Scope
 

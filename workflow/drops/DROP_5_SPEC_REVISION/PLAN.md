@@ -86,7 +86,7 @@ Seven sub-drops (5.1-5.7), sequential ordering enforced by `blocked_by` chain. E
 
 ### Sub-drop 5c — Hexagonal violation fix in `next/internal/` (Go-code retroactive)
 
-- **State:** planning
+- **State:** done (closed 2026-05-16)
 - **Directory:** `workflow/drops/DROP_5_SPEC_REVISION/DROP_5c_HEXAGONAL_VIOLATION_FIX/`
 - **Scope:** Fix the hexagonal port-boundary violations flagged in `OWNERSHIP_CONTRACT.md` §1 row 70: `next/internal/ports/parser.go:5-13` imports `golang "internal/lang/go"` (port depends on adapter); `next/internal/ports/lsp.go:5-19` same pattern; `next/internal/ingest/structural/service.go:7-9` imports `go/ast`, `go/token`, `go/types` directly. The "polyglot foundation" claim is structurally false at the port boundary until fixed. Refactor: introduce language-agnostic port types in `next/internal/ports/`; move Go-specific types into `next/internal/lang/go/` (or appropriate adapter package). Go-code retroactive — DISTINCT from 5b (markdown-only). Routed here per dev decision 2026-05-15 (option a — separate sub-drop preserves scope discipline).
 - **Source:** `REFINEMENTS.md` (Stream C §3 finding) + `OWNERSHIP_CONTRACT.md` §1 row 70.
