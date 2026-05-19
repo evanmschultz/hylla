@@ -40,6 +40,7 @@ This worktree is on the **`polyglot-foundation`** branch — the Hylla rebuild's
 | DROP_3 | Rebuild scaffolding — first cut of `next/` (core types + skeleton tree) | done | DROP_2 | `workflow/drops/DROP_3_REBUILD_SCAFFOLD/` | 2026-05-12 |
 | DROP_4 | EnrichmentMode enum (SPEC §3.1.5) — small follow-up shakedown drop in `next/internal/core/` | done | DROP_3 | `workflow/drops/DROP_4_ENRICHMENT_MODE_ENUM/` | 2026-05-12 |
 | DROP_5 | SPEC revision absorbing POLYGLOT_GDD_DESIGN_NOTES.md — container drop with 7 sequential sub-drops (5.1-5.7; 5.7 inserted per dev-confirmed 2026-05-12 hybrid concurrent-by-construction pattern) + 5b retroactive cleanup + 5c hex-violation fix + final container QA | done | DROP_4 | `workflow/drops/DROP_5_SPEC_REVISION/` | 2026-05-16 |
+| DROP_6 | Logger port (stdlib `log/slog`-backed) — `ports.Logger` interface + LoggerConfig + slog adapter + NoOp adapter + FakeLogger; 4 droplets (6.1 interface, 6.2 fake, 6.3 slog adapter, 6.4 noop adapter); per POLYGLOT XII.2 + SPEC §1.1.19 / §2.4 / §2.9 | done | DROP_5 | `workflow/drops/DROP_6_LOGGER_PORT/` | 2026-05-16 |
 
 ## Notes
 

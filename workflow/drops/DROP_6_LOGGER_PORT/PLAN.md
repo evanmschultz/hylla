@@ -1,6 +1,6 @@
 # DROP_6 — Logger port (slog-backed)
 
-**State:** planning
+**State:** done (closed 2026-05-16)
 **Blocked by:** DROP_5 (specifically DROP_5c — must be fully complete before any DROP_6 builder run; DROP_5c creates `next/internal/ports/` and establishes the flat-structure convention DROP_6 inherits)
 **Paths (expected):**
 - `next/internal/ports/logger.go` (new — Logger interface + LoggerConfig struct)
