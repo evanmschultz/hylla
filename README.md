@@ -1,22 +1,44 @@
-# next/ — Hylla rebuild root
+# Hylla — rebuild (`polyglot-foundation` branch)
 
-This directory is the Hylla rebuild's working root on the `polyglot-foundation` branch. All new code lives under `next/`. The old tree at the branch root (`cmd/`, `internal/`, `magefile.go`, etc.) is **reference-only** — kept on this branch for git-history continuity, never imported by rebuild code, scheduled for removal in a later cleanup drop.
+Hylla is a polyglot code-graph ingest and query engine. This branch (`polyglot-foundation`) is the active rebuild trunk. The Go source tree lives at the worktree root — no subdirectory separation. The rebuild proceeds drop-by-drop per the cascade workflow described in `CLAUDE.md` and `workflow/drops/WORKFLOW.md`.
 
-## Why a subdirectory
+## Repository layout
 
-Per `SPEC.md` (closed under DROP_2 on `main`) and the rebuild framing:
+```
+cmd/hylla/          CLI entrypoint
+internal/           implementation packages (ports, adapters, core, ...)
+magefile.go         build + test automation (mage targets)
+go.mod / go.sum     module: github.com/evanmschultz/hylla
+CLAUDE.md           project rules, orchestrator role boundaries, build discipline
+PLAN.md             cascade drop index
+SPEC.md             foundational rebuild specification
+workflow/drops/     per-drop planning, build, and QA artifacts
+```
 
-- The rebuild is a clean-slate implementation that absorbs the SPEC's concepts as contracts, not the old tree's code as a starting point.
-- Keeping the old code visible at the branch root lets us reference it during planning without coupling rebuild code to it.
-- Hylla ingests `next/` as a separate artifact (`github.com/evanmschultz/hylla-next@polyglot-foundation`) so subagent search returns only rebuild code, not old code, on the rebuild artifact. The old tree on `main` remains queryable via its own `github.com/evanmschultz/hylla@main` artifact when reference is needed.
+## Prerequisites
 
-## What lives here
+- Go 1.26+
+- [Mage](https://magefile.org/) (`go install github.com/magefile/mage@v1.17.0`)
+- Docker (required for `mage check` — uses testcontainers for integration tests)
 
-Filled in as DROP_3+ progress. Initially empty save for this README. The first rebuild drop scaffolds the SPEC §2 / §6 contracts and the minimum tree shape (top-level `cmd/` + `internal/` + `magefile.go` mirrored INSIDE `next/`).
+## Common commands
 
-## How to work here
+```sh
+mage build       # compile the binary
+mage check       # full deterministic verification (format, vet, test, coverage)
+mage checkPkg <pkg>  # verify one package (used per-droplet during build)
+mage fix         # run gofumpt formatting
+```
 
-- This worktree is at `/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/`.
-- All rebuild work — planner, builder, QA — operates with `pwd` inside the worktree root. Subagents should treat `next/` as the rebuild's project root for path-relative reasoning.
-- Cascade workflow docs (`PLAN.md`, `CLAUDE.md`, `WORKFLOW.md`, `workflow/drops/`) stay at the worktree root, not inside `next/`. Drop dirs cite `next/` paths in their planner sections.
-- Hylla queries against `github.com/evanmschultz/hylla-next@polyglot-foundation` return rebuild code only. Queries against `github.com/evanmschultz/hylla@main` return the old tree for reference.
+**Never use raw `go build` / `go test` / `go vet`.** Always go through mage. See `mage -l` for the full target list.
+
+## Design documents
+
+- `SPEC.md` — canonical rebuild specification (DROP_2, closed 2026-05-11).
+- `POLYGLOT_GDD_DESIGN_NOTES.md` — cross-drop design input for rebuild drops DROP_5 onward.
+- `CLAUDE.md` — orchestrator rules, agent bindings, tech stack, Go quality rules.
+- `AGENT_CASCADE_DESIGN.md` — cascade workflow concept source.
+
+## Branch history note
+
+The `polyglot-foundation` branch previously carried the old Hylla tree at root alongside the rebuild under a `next/` subdirectory. DROP_6.5 (2026-05-18) collapsed the rebuild to root and removed the old tree. Git history for earlier drops reflects the pre-collapse layout.

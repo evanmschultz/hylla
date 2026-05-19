@@ -66,16 +66,16 @@ Per-drop lifecycle is canonical in `workflow/drops/WORKFLOW.md` (Phases 1–7: p
 
 ## Branch Context — polyglot-foundation
 
-This worktree is on the **`polyglot-foundation`** branch. The rebuild lives under **`next/`** (see `next/README.md`). The old tree at branch root is **reference-only** — never imported by rebuild code. Rebuild work treats `next/` as the project root for path-relative reasoning; cascade workflow docs (`PLAN.md`, `CLAUDE.md`, `WORKFLOW.md`, `workflow/drops/`, `SPEC.md`) stay at worktree root, not inside `next/`.
+This worktree is on the **`polyglot-foundation`** branch. The rebuild is the only tree — Go source lives at worktree root (`cmd/`, `internal/`, `magefile.go`, `go.mod`). Cascade workflow docs (`PLAN.md`, `CLAUDE.md`, `WORKFLOW.md`, `workflow/drops/`, `SPEC.md`) also stay at worktree root. The old tree that previously lived at branch root has been fully removed (DROP_6.5).
 
 ## Hylla Self-Ingest Baseline
 
-Hylla ingests committed code as the primary evidence source for builder / QA / planner subagents. The rebuild branch has **two artifacts in play** — one for the rebuild, one for the old tree as reference.
+Hylla ingests committed code as the primary evidence source for builder / QA / planner subagents. Post-DROP_6.5 collapse, there is one artifact for this branch.
 
-- **Rebuild artifact**: `github.com/evanmschultz/hylla-next@polyglot-foundation` — ingested from the `next/` subdirectory of this worktree (`source_dir` + `artifact_id` override on `hylla_ingest`). Subagent queries about rebuild code use this artifact.
-- **Reference artifact**: `github.com/evanmschultz/hylla@main` — ingested from the `main/` worktree (the current tree). Subagent queries about the old surface, prior design rationale, or SPEC-cited current behavior use this artifact.
+- **Branch artifact**: `github.com/evanmschultz/hylla@polyglot-foundation` — ingested from the worktree root. Subagent queries about rebuild code use this artifact.
+- **Reference artifact**: `github.com/evanmschultz/hylla@main` — ingested from the `main/` worktree. Subagent queries about prior design rationale or SPEC-cited current behavior use this artifact.
 - **Ingest is drop-end only**, not per-droplet. Only the orchestrator triggers ingest. Always `enrichment_mode=full_enrichment`, never before `git push` + CI green. Subagents never trigger ingest.
-- **Ingest invocation hint (rebuild artifact):** `hylla_ingest(source_url="https://github.com/evanmschultz/hylla.git", ref=<commit-hash>, branch="polyglot-foundation", artifact_id="github.com/evanmschultz/hylla-next", source_dir="next", enrichment_mode="full_enrichment")`. Note: `ref` must be a commit hash; `main` / `polyglot-foundation` as a literal ref fails resolution (observed 2026-05-12; tracked in `HYLLA_FEEDBACK.md`).
+- **Ingest invocation hint (branch artifact):** `hylla_ingest(source_url="https://github.com/evanmschultz/hylla.git", ref=<commit-hash>, branch="polyglot-foundation", artifact_id="github.com/evanmschultz/hylla", enrichment_mode="full_enrichment")`. Note: `ref` must be a commit hash; `main` / `polyglot-foundation` as a literal ref fails resolution (observed 2026-05-12; tracked in `HYLLA_FEEDBACK.md`).
 
 ### Code Understanding Rules
 
@@ -94,7 +94,7 @@ Hylla currently misses some axes (notably bare library-name / import-name keywor
 - **Skip Hylla entirely for**: package / import names (Grep), non-Go files (Read / Grep / Glob), files changed since last ingest (`git diff`), qualified-ident spot-checks where the file is already known (Read).
 - **Narrow `fields` per intent.** Contract / interface doc → `fields=["docstring"]`; behavior block / exact code string → `fields=["content"]`; broad concept / cross-file theme → `fields=["summary"]`.
 - **Graph-walk after any foothold.** Once any Hylla call returns a related node, pivot to `hylla_graph_nav` and `hylla_refs_find` to expand. Re-running keyword search rarely improves; graph walk almost always does.
-- **Schema gotchas.** `hylla_search` (hybrid / vector) takes `field` (singular). `hylla_search_keyword` takes `fields` (plural). `artifact_ref` is `github.com/evanmschultz/hylla@main`.
+- **Schema gotchas.** `hylla_search` (hybrid / vector) takes `field` (singular). `hylla_search_keyword` takes `fields` (plural). `artifact_ref` is `github.com/evanmschultz/hylla@polyglot-foundation` (rebuild) or `github.com/evanmschultz/hylla@main` (old-tree reference).
 
 ## Evidence Sources
 
@@ -138,8 +138,7 @@ Plan-QA and build-QA both run as parallel proof + falsification spawns. Plan-QA 
 ## Project Structure
 
 - `cmd/hylla/` — CLI entrypoint for the Hylla binary. All flag / route wiring here; dispatches into internal packages.
-- `internal/` — implementation packages. Each subdirectory is one bounded domain (config, ingest, enrichment, graph, runtime, tui, etc.). Nothing here is a public API.
-- `resources/` — example corpora / assets (`resources/arxiv/...`).
+- `internal/` — implementation packages. Each subdirectory is one bounded domain (ports, adapters, core, etc.). Nothing here is a public API.
 - `magefile.go` — canonical build/test automation at repo root.
 - `docs/` — reference documentation.
 - `worklogs/` — **gitignored**, legacy worklogs from before the cascade adoption. Read-only / archival.
@@ -203,7 +202,7 @@ Key targets: `mage build`, `mage check` (default — deterministic verification)
 - **CLI help coverage** — every command path you touch must keep complete help through `h`, `help`, `-h`, and `--help`, with realistic examples and no runtime boot/log noise on help-only invocations.
 - **Cross-surface alignment** — when CLI changes expose metadata or cost state, verify the matching TUI/graph-explorer and MCP surfaces stay aligned too.
 - **No placeholder test files.** A `*_test.go` file must contain at least one `TestX` function. Empty / skeleton test files game the coverage gate (a tested package with zero test functions reports 0% coverage but technically passes Go's "package has tests" check). If you don't have a test yet, don't write the file.
-- **CLI-subcommand test gate (polyglot-foundation branch).** When a future drop adds a real CLI subcommand to `next/cmd/hylla/` (anything beyond the help stub from DROP_3), it MUST add a co-located `*_test.go` for that subcommand. DROP_3's `cmd/hylla` testless carve-out applies only to the help stub itself; later drops do not inherit the carve-out. Falsification-QA on any CLI drop verifies a `next/cmd/hylla/<subcommand>_test.go` exists with at least one `TestX` function before clearing build-QA.
+- **CLI-subcommand test gate (polyglot-foundation branch).** When a future drop adds a real CLI subcommand to `cmd/hylla/` (anything beyond the help stub from DROP_3), it MUST add a co-located `*_test.go` for that subcommand. DROP_3's `cmd/hylla` testless carve-out applies only to the help stub itself; later drops do not inherit the carve-out. Falsification-QA on any CLI drop verifies a `cmd/hylla/<subcommand>_test.go` exists with at least one `TestX` function before clearing build-QA.
 
 ### Build Discipline
 

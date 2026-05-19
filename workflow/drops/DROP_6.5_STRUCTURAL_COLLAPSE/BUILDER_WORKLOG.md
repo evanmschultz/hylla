@@ -114,3 +114,32 @@ None — pure git rm operation.
 ### Hylla Feedback
 
 N/A — task touched only non-Go imports (all edits were string renames within existing Go files; no new symbols, no structural queries needed). Hylla is Go-code semantics only; import path renaming across committed files is a text replacement with no benefit from graph-walk or vector search.
+
+## Droplet 6.5.4 — Round 1
+
+- **Builder:** go-builder-agent (subagent)
+- **Completed:** 2026-05-18
+- **Files edited (all markdown/YAML — no Go files):**
+  - `CLAUDE.md` — Branch Context section rewritten (single-tree post-collapse); Hylla Self-Ingest section rewritten (one artifact, `hylla@polyglot-foundation`; `source_dir="next"` removed); `resources/` bullet removed from Project Structure (directory absent post-6.5.2.5); CLI test gate § `next/cmd/hylla/` → `cmd/hylla/`; schema gotchas note updated with dual artifact ref.
+  - `SPEC.md` — logger section: `next/internal/ports/logger.go` → `internal/ports/logger.go` (line 216); `next/internal/adapters/log/slog/` → `internal/adapters/log/slog/` (line 226); `next/internal/adapters/log/noop/` → `internal/adapters/log/noop/` (line 228). Track 2: `next/desktop/` → `desktop/` at lines 1752+1757.
+  - `README.md` — full rewrite: forward-facing rebuild project README describing post-collapse tree, build commands, design docs.
+  - `PLAN.md` (root) — Branch Context row updated (single-tree statement; old tree removed); Hylla artifacts row updated (`hylla-next@polyglot-foundation` → `hylla@polyglot-foundation`, `next/` removed). Historical drop rows and Notes untouched.
+  - `.github/workflows/ci.yml` — removed `mage bootstrap` steps and associated "Install pinned Go tools" + "Show pinned tool versions" steps from `check` job; removed `mage bootstrap` steps from `llm-provider-live` and `llm-mcp-live` jobs; replaced `mage checkLive` calls with `if: false` stub steps and explanatory comments.
+  - `workflow/drops/DROP_6.5_STRUCTURAL_COLLAPSE/PLAN.md` — droplet 6.5.4 state `todo` → `done`.
+- **Mage targets run:** None — markdown/YAML only. No Go files touched (A6.5.4.7).
+- **`.golangci.yml`**: confirmed no `next/` or `hylla-next` references. No edit needed.
+- **`.goreleaser.yml`**: confirmed no `next/` or `hylla-next` references. No edit needed.
+
+### AC verification
+
+- A6.5.4.1: `next/` — zero occurrences in CLAUDE.md (Branch Context, Self-Ingest, Project Structure, CLI test gate all updated). `hylla-next` — zero occurrences (artifact ref updated). `source_dir.*next` — zero occurrences (ingest hint updated). PASS.
+- A6.5.4.2: `next/` — zero occurrences in SPEC.md (lines 216, 226, 228, 1752, 1757 all updated). PASS.
+- A6.5.4.3: PLAN.md changes limited to Branch Context (line 19) and Hylla artifacts (lines 25–26). Historical DROP_3/4/5/6 rows (lines 40–43) and Notes (lines 45–49) byte-identical. PASS.
+- A6.5.4.4: `mage bootstrap` — zero occurrences in ci.yml. `mage checkLive` — zero occurrences in ci.yml (replaced with `if: false` stubs). PASS.
+- A6.5.4.5: README.md exists at root; describes post-collapse tree, build commands, design docs. No mention of `next/` subdirectory structure. PASS.
+- A6.5.4.6: `.golangci.yml` and `.goreleaser.yml` confirmed — no stale `next/`-prefixed or `hylla-next` references. PASS.
+- A6.5.4.7: Zero `.go` files in this droplet's diff. Markdown + YAML only. PASS.
+
+### Hylla Feedback
+
+N/A — task touched only non-Go files (markdown, YAML). Hylla is Go-code only; no Hylla queries needed or applicable.

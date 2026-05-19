@@ -95,16 +95,6 @@ jobs:
             - name: Install Mage
               run: go install github.com/magefile/mage@v1.17.0
 
-            - name: Install pinned Go tools
-              run: mage bootstrap
-
-            - name: Show pinned tool versions
-              run: |
-                  mage --version
-                  gofumpt -version || true
-                  gopls version
-                  golangci-lint version
-
             - name: Run deterministic checks
               run: mage check
 
@@ -148,10 +138,6 @@ jobs:
               if: steps.secret.outputs.available == 'true'
               run: go install github.com/magefile/mage@v1.17.0
 
-            - name: Install pinned Go tools
-              if: steps.secret.outputs.available == 'true'
-              run: mage bootstrap
-
             - name: Write CI config
               if: steps.secret.outputs.available == 'true'
               shell: bash
@@ -202,9 +188,11 @@ jobs:
                       enrichment_mode = "full_enrichment"
                   EOF
 
+            # Live integration target is not yet defined in the rebuild magefile.
+            # This job will be re-enabled when LLM-sensitive rebuild code lands.
             - name: Run provider live checks
-              if: steps.secret.outputs.available == 'true'
-              run: mage checkLive
+              if: false
+              run: echo "provider live checks deferred — no rebuild checkLive target yet"
 
     llm-mcp-live:
         needs:
@@ -246,10 +234,6 @@ jobs:
               if: steps.secret.outputs.available == 'true'
               run: go install github.com/magefile/mage@v1.17.0
 
-            - name: Install pinned Go tools
-              if: steps.secret.outputs.available == 'true'
-              run: mage bootstrap
-
             - name: Write CI config
               if: steps.secret.outputs.available == 'true'
               shell: bash
@@ -300,6 +284,8 @@ jobs:
                       enrichment_mode = "full_enrichment"
                   EOF
 
+            # Live integration target is not yet defined in the rebuild magefile.
+            # This job will be re-enabled when LLM-sensitive rebuild code lands.
             - name: Run MCP live checks
-              if: steps.secret.outputs.available == 'true'
-              run: mage checkLive
+              if: false
+              run: echo "MCP live checks deferred — no rebuild checkLive target yet"

@@ -155,7 +155,7 @@ Collapse the `next/` subdirectory into the worktree root, eliminating the dual-t
 
 ### Droplet 6.5.4 — Forward-looking doc updates (CLAUDE.md, SPEC.md, README.md)
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `CLAUDE.md` — all `next/` references in forward-looking sections updated (≥6 occurrences across 3 sections):
     1. Branch Context section (line 69 area): remove `next/` framing; describe single-tree structure post-collapse

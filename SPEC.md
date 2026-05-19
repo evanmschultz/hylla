@@ -213,7 +213,7 @@ The `dgraph:*` family is its own CLI-as-mage-target surface — consumers (devs 
 
 The rebuild Logger port is a 5-method slog-backed replacement for the current-tree 10-method Charm-log-backed `Logger` port (§2.4). Setter methods (`SetLevel`, `SetPrefix`, `SetReportCaller`, etc.) are moved to a `LoggerConfig` struct consumed at adapter construction, not at runtime.
 
-**Port interface** (`next/internal/ports/logger.go`):
+**Port interface** (`internal/ports/logger.go`):
 
 - `Debug(msg string, keyvals ...any)` — structured debug log with optional key-value pairs.
 - `Info(msg string, keyvals ...any)` — structured info log.
@@ -223,9 +223,9 @@ The rebuild Logger port is a 5-method slog-backed replacement for the current-tr
 
 **LoggerConfig struct** — carries construction-time settings (level, prefix/component label, caller reporting on/off, output writer). Consumed by adapter constructors; not exposed via the port interface.
 
-**Default slog adapter** (`next/internal/adapters/log/slog/`) — stdlib `log/slog`-backed implementation. Per §1.1.19: no Charm-log or other third-party logger dependency.
+**Default slog adapter** (`internal/adapters/log/slog/`) — stdlib `log/slog`-backed implementation. Per §1.1.19: no Charm-log or other third-party logger dependency.
 
-**NoOp adapter** (`next/internal/adapters/log/noop/`) — discards all log calls. Used in tests and quiet-mode operation.
+**NoOp adapter** (`internal/adapters/log/noop/`) — discards all log calls. Used in tests and quiet-mode operation.
 
 **Deferred handlers**: `TUIHandler` (routes log output to TUI log pane), file-rotating handler, and MCP-capture handler are deferred to their respective surface drops (TUI / ops / MCP service layer). The port interface does not change when these handlers land.
 
@@ -1749,12 +1749,12 @@ Drop sequence may evolve; this captures one valid shape per `POLYGLOT_GDD_DESIGN
 
 **Track 2 — Hylla FE (parallel with Track 1):**
 
-Track 2 starts ASAP after DROP_5 closes. Not gated on Track 1 foundation drops. Components-first architecture — components built in `stil-solid` (shared substrate); strict wiring only in `next/desktop/`. FE agents work across `stil` + `stil-solid` + `hylla-vim` simultaneously.
+Track 2 starts ASAP after DROP_5 closes. Not gated on Track 1 foundation drops. Components-first architecture — components built in `stil-solid` (shared substrate); strict wiring only in `desktop/`. FE agents work across `stil` + `stil-solid` + `hylla-vim` simultaneously.
 
 - **DROP_6F — stil-solid scaffold + component baseline.** Use `stil/main`'s Astro 5 + Solid setup as template; produce the stil-solid package skeleton consuming stil's tokens + bindings. Starts as soon as DROP_5 closes.
 - **DROP_7F — ro-vim → hylla-vim rename + cross-OS bridge port.** Rename repo; abstract bridge layer; extract engine prototype from `stil/main` playground.
 - **DROP_8F — Hylla Wails desktop app skeleton.** Wails Go backend + Astro/Solid frontend skeleton wiring stil-solid components + hylla-vim engine. Mock MCP responses for early development.
-- **DROP_9F — Hylla desktop app graph view** (`<GraphView/>` in stil-solid, wired in `next/desktop/`).
+- **DROP_9F — Hylla desktop app graph view** (`<GraphView/>` in stil-solid, wired in `desktop/`).
 - **DROP_10F+ — Feature drops** (settings pane, search results, ingest-progress view, capability-tier picker, etc.). Component in stil-solid; wiring in Hylla.
 
 **First wiring milestone**: as soon as DROP_21 (per-spawn dynamic-schema MCP service-layer) closes on Track 1, swap mock MCP responses for real Hylla calls. Graph behavior becomes verifiable live.
