@@ -172,6 +172,43 @@ func TestAdapter_Component_AttachedAsAttr(t *testing.T) {
 	}
 }
 
+// TestAdapter_With_ChainAccumulatesAttrs verifies that chaining multiple With
+// calls accumulates all bound attributes into the grandchild logger's output
+// (AC A5 — structural symmetry with the noop chained-With contract). The slog
+// stdlib guarantees additive With semantics; this test confirms the adapter
+// does not break that contract.
+func TestAdapter_With_ChainAccumulatesAttrs(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	cfg := ports.LoggerConfig{
+		Level:  slog.LevelDebug,
+		Output: &buf,
+	}
+	a := slogadapter.New(cfg)
+
+	grandchild := a.With("key1", "val1").With("key2", "val2")
+	if grandchild == nil {
+		t.Fatal("chained With() returned nil Logger")
+	}
+
+	grandchild.Info("chain-test")
+
+	got := buf.String()
+	if !strings.Contains(got, "key1") {
+		t.Fatalf("chained-With output %q does not contain first-level key 'key1'", got)
+	}
+	if !strings.Contains(got, "val1") {
+		t.Fatalf("chained-With output %q does not contain first-level value 'val1'", got)
+	}
+	if !strings.Contains(got, "key2") {
+		t.Fatalf("chained-With output %q does not contain second-level key 'key2'", got)
+	}
+	if !strings.Contains(got, "val2") {
+		t.Fatalf("chained-With output %q does not contain second-level value 'val2'", got)
+	}
+}
+
 // TestAdapter_AddSource_PropagatesFlag verifies that constructing with
 // AddSource=true produces output that includes source location information.
 // slog's text handler emits a "source" key when AddSource is enabled.

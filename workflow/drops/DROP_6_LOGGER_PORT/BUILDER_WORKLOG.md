@@ -110,3 +110,22 @@ N/A — task touched new Go files on polyglot-foundation branch not yet in any H
 ### Hylla Feedback
 
 N/A — task touched new Go files on polyglot-foundation branch not yet in any Hylla ingest (new package + directory). All evidence from direct Read of PLAN.md 6.3, `next/internal/ports/logger.go`, and `next/magefile.go`. Hylla MCP disconnected per spawn prompt override.
+
+## Droplet 6.3 — Round 2
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-18
+- **Trigger:** R1 build-QA falsification PASS with one LOW advisory — chained-With test gap (no multi-level chain test in slog adapter).
+- **Files touched:**
+  - `next/internal/adapters/log/slog/adapter_test.go` (added `TestAdapter_With_ChainAccumulatesAttrs`)
+  - `workflow/drops/DROP_6_LOGGER_PORT/PLAN.md` (R2 absorption note on droplet 6.3)
+- **Production code changed:** None. `adapter.go` is immutable.
+- **Mage targets run:** `mage checkPkg internal/adapters/log/slog` (pass — 100.0% coverage)
+- **Change:**
+  - Added `TestAdapter_With_ChainAccumulatesAttrs`: constructs slog adapter with `bytes.Buffer`; chains `.With("key1","val1").With("key2","val2")`; logs via grandchild; asserts "key1", "val1", "key2", "val2" all appear in output. Test is parallel-safe.
+  - Structural symmetry with noop adapter's `TestAdapter_With_ChainDoesNotPanic` (L99-110 of noop test): noop proves no-panic; slog proves attribute accumulation (observable because slog writes to buffer).
+  - Advisory closed: chained-With test gap eliminated.
+
+### Hylla Feedback
+
+N/A — task touched Go test file on polyglot-foundation branch not yet in any Hylla ingest. All evidence from direct Read of `adapter_test.go` and `next/internal/adapters/log/noop/adapter_test.go`. Hylla MCP disconnected per spawn prompt override.

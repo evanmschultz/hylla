@@ -167,9 +167,10 @@ Note: `next/internal/ports/ports_test.go` (from DROP_5c) already exists with com
 - **State:** done
 - **Paths:**
   - `next/internal/adapters/log/slog/adapter.go` (new — new package, new directory)
-  - `next/internal/adapters/log/slog/adapter_test.go` (new)
+  - `next/internal/adapters/log/slog/adapter_test.go` (new; R2 adds `TestAdapter_With_ChainAccumulatesAttrs`)
 - **Packages:** `next/internal/adapters/log/slog`
 - **Blocked by:** 6.1 (needs Logger interface from ports package)
+- **R2 (absorbed LOW advisory):** Build-QA falsification raised a LOW advisory — chained-With test gap. R2 adds `TestAdapter_With_ChainAccumulatesAttrs` to `adapter_test.go`: constructs a slog adapter with `bytes.Buffer`, chains `.With("key1","val1").With("key2","val2")`, logs via grandchild, asserts both attributes appear in output. Structural symmetry with 6.4's `TestAdapter_With_ChainDoesNotPanic`. Production code (`adapter.go`) is immutable. Coverage remains 100%.
 
 **Scope:** Create `next/internal/adapters/log/slog/adapter.go` and its test.
 
