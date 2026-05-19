@@ -126,7 +126,7 @@ Imports: `"io"`, `"log/slog"`. No third-party imports. No old-tree imports.
 
 #### Droplet 6.2 — FakeLogger + Logger tests
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `next/internal/ports/logger_fake.go` (new)
   - `next/internal/ports/logger_test.go` (new — may extend existing `ports_test.go` pattern; must NOT replace it)
@@ -164,7 +164,7 @@ Note: `next/internal/ports/ports_test.go` (from DROP_5c) already exists with com
 
 #### Droplet 6.3 — slog adapter
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `next/internal/adapters/log/slog/adapter.go` (new — new package, new directory)
   - `next/internal/adapters/log/slog/adapter_test.go` (new)
@@ -206,7 +206,7 @@ Import: `"log/slog"`, `"os"`, `"io"` (for Output), `ports` package (`github.com/
 
 #### Droplet 6.4 — NoOp adapter
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `next/internal/adapters/log/noop/adapter.go` (new — new package, new directory)
   - `next/internal/adapters/log/noop/adapter_test.go` (new)
