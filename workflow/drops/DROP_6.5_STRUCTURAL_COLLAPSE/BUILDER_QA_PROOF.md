@@ -132,3 +132,78 @@ None.
 ### Hylla Feedback
 
 N/A — droplet 6.5.2 touched zero Go file contents (pure file-rename + .gitignore edits); Hylla MCP is not in scope for this verification. `ls` / `rg` / `git log --follow` / `git status` / direct `.gitignore` read cover every claim.
+
+## Droplet 6.5.3 — Round 1 (Proof)
+
+**Reviewer:** go-qa-proof-agent (opus)
+**Date:** 2026-05-18
+**Commit reviewed:** `733f3ec feat(structural): drop 6.5.3 rename module hylla-next to hylla`
+**Verdict:** PASS
+
+### Premises
+
+- Droplet 6.5.3's claim: the module path renames from `github.com/evanmschultz/hylla-next` to `github.com/evanmschultz/hylla` across `go.mod` (module declaration), every Go production / test file using the import path, the `internal/core/artifact_ref.go` line 27 godoc example (NOT exempt because it's godoc, not test data), and every stale `next/`-prefixed string in `magefile.go` docstrings / comments / error messages. Test data string literals in `internal/core/artifact_ref_test.go` (lines 33/34/38/39) are EXEMPT and remain literal-form `github.com/evanmschultz/hylla-next`. `mage check` PASSes from worktree root with coverage gate holding. Per-file Edit method (no global sed). PLAN.md droplet state flipped to `done`; BUILDER_WORKLOG.md Round 1 section present.
+- Acceptance criteria A6.5.3.1–A6.5.3.4 (per PLAN.md droplet rows 147–151) must each hold.
+- Spawn-task additional checks: surplus magefile sites (6 `next/` cleared, not the 2 originally inventoried); test-data exemption preserved verbatim; PLAN.md droplet 6.5.3 `state: done`; BUILDER_WORKLOG.md `## Droplet 6.5.3 — Round 1` heading present; no regression from 5b/5c/DROP_6 work (SPEC.md unchanged, prior drops' source preserved at import-path level only).
+
+### Evidence
+
+- **`rg -t go "hylla-next" .`** at worktree root returns exactly 4 matches in 1 file: `internal/core/artifact_ref_test.go` lines 33/34/38/39. All four are the test-data string literals explicitly carved out as exempt by PLAN.md droplet 6.5.3 line 137. Zero matches in any other Go file (no `cmd/`, no `internal/adapters/`, no other `internal/core/` file, no `internal/ports/`, no `magefile.go`).
+- **`head -3 go.mod`** shows `module github.com/evanmschultz/hylla` (no `-next` suffix) on line 1, blank line 2, `go 1.26.1` line 3.
+- **`mage check`** fresh run from worktree root: PASS. Final output:
+  - `github.com/evanmschultz/hylla/cmd/hylla` — coverage 0.0% (testless package; coverage gate no-op for testless packages per droplet 5c.1.5 root-cause documentation).
+  - `github.com/evanmschultz/hylla/internal/adapters/log/noop` — 100.0% coverage.
+  - `github.com/evanmschultz/hylla/internal/adapters/log/slog` — 100.0% coverage.
+  - `github.com/evanmschultz/hylla/internal/core` — 100.0% coverage.
+  - `github.com/evanmschultz/hylla/internal/ports` — 100.0% coverage.
+- **`rg "next/" magefile.go`** returns zero matches (no output, exit 1). All 6 surplus magefile sites cleared (per builder's fail-loud finding that 6, not 2, sites needed update).
+- **`rg "hylla-next" internal/core/artifact_ref_test.go`** returns 4 matches (lines 33/34/38/39 — the test-data exemption rows). Exemption is preserved as planned.
+- **`git show --stat 733f3ec`** lists 13 files changed: `go.mod` (2 ±), `internal/adapters/log/noop/adapter.go` (2 ±), `internal/adapters/log/noop/adapter_test.go` (4 ±), `internal/adapters/log/slog/adapter.go` (2 ±), `internal/adapters/log/slog/adapter_test.go` (4 ±), `internal/core/artifact_ref.go` (2 ±), `internal/core/artifact_ref_test.go` (2 ±), `internal/core/enrichment_mode_test.go` (2 ±), `internal/ports/logger_test.go` (2 ±), `internal/ports/ports_test.go` (2 ±), `magefile.go` (23 ±, 11+/12−), `BUILDER_WORKLOG.md` (35+/0−), drop PLAN.md (1+/1−). Total: 59 insertions, 25 deletions. Per-file Edit signature: every production-source file changes ≤4 lines except `magefile.go` which has 23 changed lines across 6 distinct anchor sites (package doc, binDir godoc, Build godoc, CheckPkg godoc, CheckPkg inline + error message, coverageGate comment example).
+- **`git show 733f3ec -- magefile.go`** diff shows the 6 anchor sites individually edited: line 1 package-doc comment; lines 36-44 binDir godoc + binDir comment-block; line 47 Build godoc; line 96-105 CheckPkg godoc; line 113 CheckPkg error message; line 125 CheckPkg inline comment; line 215 coverageGate godoc example. Each anchor is a distinct surgical replacement, consistent with per-file Edit tool usage rather than a single global regex.
+- **`internal/core/artifact_ref.go` line 27** (godoc, not exempt): reads `"github.com/evanmschultz/hylla"` (no `-next`) — godoc rename confirmed.
+- **PLAN.md droplet 6.5.3 line 133**: `- **State:** done`.
+- **BUILDER_WORKLOG.md line 83**: `## Droplet 6.5.3 — Round 1`. Section lines 83–116 carry builder identity, completion date, full per-file edit list with line-level callouts (incl. test-data exemption note for `artifact_ref_test.go` lines 33/34/38/39), method (`All edits via Edit tool (per-file, surgical); no global sed`), mage targets run + per-package coverage results, per-AC PASS lines, and Hylla Feedback (N/A — text-only renames).
+- **SPEC.md `next/` reference check** (`rg -n "next/" SPEC.md`): 3 matches — line 228 (`next/internal/adapters/log/noop/`), line 1752 (`next/desktop/`), line 1757 (`next/desktop/`). These are correctly DEFERRED to droplet 6.5.4 forward-doc scope (PLAN.md droplet 6.5.4 lines 164–167 explicitly own these); droplet 6.5.3 was not authorized to touch SPEC.md, and didn't. The droplet 6.5.3 commit's file list contains zero `SPEC.md` entries.
+- **`git log --oneline -5`** confirms commit landed atop droplet 6.5.2.5 cleanly: 733f3ec → 161924e (6.5.2.5) → aff7d65 (6.5.2 build-qa) → 2c2e800 (6.5.2) → 8c81c78 (6.5.1 build-qa).
+
+### Trace or cases
+
+**A6.5.3.1 — `rg "hylla-next" go.mod internal/ cmd/ magefile.go` zero matches in import paths and module decls; test-data exemption preserved.**
+The repo-wide Go-typed `rg "hylla-next"` returns 4 matches, all on lines 33/34/38/39 of `internal/core/artifact_ref_test.go`. These are the exact lines PLAN.md droplet 6.5.3 line 137 declares EXEMPT (test data, not import paths). Every other production / test Go file is clean; `magefile.go` is clean; `go.mod` is clean (module decl `hylla`, no `-next`); `cmd/hylla/` has zero matches. **Holds.**
+
+**A6.5.3.2 — `mage check` PASS from worktree root.**
+Fresh `mage check` invocation from worktree root completes with no errors. Coverage report shows 100% on the four packages with tests (`internal/adapters/log/noop`, `internal/adapters/log/slog`, `internal/core`, `internal/ports`); `cmd/hylla` is testless (0.0% — gate no-op for testless packages per the magefile's documented coverage-gate behavior). No "placeholder-test" coverage failure surfaced; all packages compile under the new module path `github.com/evanmschultz/hylla/...`. **Holds.**
+
+**A6.5.3.3 — `rg "next/" magefile.go` zero matches.**
+Direct ripgrep on `magefile.go` returns no output and exit 1 (zero matches). All 6 surplus `next/`-prefixed string sites cleared: package doc (line 1), binDir godoc + binDir comment (lines 39-44), Build godoc (line 47), CheckPkg godoc + inline comment + error message (lines 95-125), coverageGate comment example (line 215). Builder's R1 BUILDER_WORKLOG.md fail-loud line 98 explicitly enumerates these — and the `git show 733f3ec -- magefile.go` diff confirms each anchor was edited. **Holds.**
+
+**A6.5.3.4 — Per-file Edit approach (no global sed).**
+Direct evidence comes from two sources: (1) the commit stat shows 11 distinct production / test Go files each modified independently with surgical insertion/deletion counts (2-4 lines each except magefile.go at 23 lines / 6 anchor sites); (2) BUILDER_WORKLOG.md line 105 declares `All edits via Edit tool (per-file, surgical); no global sed`. A global sed would have produced uniform regex artifacts across files; the actual diff shows file-specific contextual edits including the load-bearing exemption on `artifact_ref_test.go` (the import line at the top renamed; the test data string literals at lines 33/34/38/39 left intact — a discipline a `sed s/hylla-next/hylla/g` invocation could not achieve without manual reverts). **Holds.**
+
+**Spawn additional check 5 (surplus magefile sites cleared).**
+PLAN.md droplet row 145 listed 2 explicit magefile sites (package-doc + binDir godoc) plus a generic "any other `next/`-prefixed strings in comments" sweep clause. Builder's R1 worklog declares 6 actual sites found (line 98), all enumerated explicitly. Post-edit `rg "next/" magefile.go` returns 0. The fail-loud absorption of the 4 additional sites is the correct execution of the planner's sweep clause. **Holds.**
+
+**Spawn additional check 6 (string-literal exemption preserved verbatim).**
+`rg "hylla-next" internal/core/artifact_ref_test.go` returns exactly 4 matches at lines 33/34/38/39. PLAN.md droplet 6.5.3 line 137 + A6.5.3.1 carve-out (line 148) explicitly designate these as EXEMPT. The test data string literals carry the pre-rename artifact ID intentionally — `ArtifactRef`'s `Format()` test logic exercises the exact string the rebuild artifact carried at the moment those tests were authored. Builder correctly renamed only the import statement at the top of the file (caught in the 2-line diff for `artifact_ref_test.go` in the commit stat) and left the string literals untouched. **Holds.**
+
+**Spawn additional check 7 (PLAN.md droplet 6.5.3 state = done + BUILDER_WORKLOG.md Round 1 present).**
+PLAN.md line 133 inside `### Droplet 6.5.3 — Module rename: go.mod + all Go import paths + stale magefile strings`: `- **State:** done`. BUILDER_WORKLOG.md line 83: `## Droplet 6.5.3 — Round 1`. Section lines 83–116 fully populated. **Holds.**
+
+**Spawn additional check 8 (no regression from 5b/5c/DROP_6).**
+SPEC.md is not in the 6.5.3 commit's file list (`git show --stat 733f3ec` enumerates 13 files, none are SPEC.md). The 3 `next/` references remaining in SPEC.md (lines 228, 1752, 1757) are correctly owned by droplet 6.5.4 per PLAN.md lines 164–167. DROP_5b's `internal/ports/logger.go` and slog/noop adapters from DROP_6 are present in the commit's file list — but only the import-path string changed; the underlying `LoggerPort` interface, slog/noop adapter implementations, and per-package test coverage all hold (mage check on each package reports 100% coverage post-rename). The droplet's surface is byte-identical to its pre-rename state except for the module path string. **Holds.**
+
+### Conclusion
+
+**PASS.** Droplet 6.5.3 R1 build implements its declared scope exactly: module declaration in `go.mod` renamed from `github.com/evanmschultz/hylla-next` to `github.com/evanmschultz/hylla`; 10 Go files (8 import statements + `internal/core/artifact_ref.go:27` godoc + the `internal/core/artifact_ref_test.go` import) updated; the 4 test-data string literals in `artifact_ref_test.go` (lines 33/34/38/39) correctly left intact per the PLAN-blessed exemption; 6 stale `next/`-prefixed sites in `magefile.go` (planner had inventoried 2 explicitly with a sweep-clause; builder fail-loud-absorbed 4 more) cleared; per-file Edit method used throughout (no global sed); `mage check` PASS at 100% coverage on the four test-bearing packages and gate no-op on the testless `cmd/hylla` package; PLAN.md droplet state flipped to `done`; BUILDER_WORKLOG.md `## Droplet 6.5.3 — Round 1` section complete and accurate. SPEC.md's residual 3 `next/` references at lines 228/1752/1757 are correctly deferred to droplet 6.5.4's forward-doc scope and are not a finding against this droplet. All four ACs (A6.5.3.1–A6.5.3.4) and all four spawn additional checks (surplus magefile sites, test-data exemption, PLAN/worklog state, no regression) hold. This is the **terminal integration verify** for DROP_6.5's Go-code surface — the rebuild now lives at root under the `github.com/evanmschultz/hylla` module path with a clean compile and 100% test-bearing-package coverage.
+
+### Unknowns
+
+None affecting the verdict.
+
+### Findings
+
+None.
+
+### Hylla Feedback
+
+N/A — droplet 6.5.3 touched only string content within already-known Go files (import-path renames + godoc-string rename + magefile docstring sweep). No new symbols, no graph-walk needed, no semantic discovery questions. Verification used `rg` / `git show` / direct `Read` / `mage check` only. Hylla MCP would have offered no additional grounding for a text-replacement verification.

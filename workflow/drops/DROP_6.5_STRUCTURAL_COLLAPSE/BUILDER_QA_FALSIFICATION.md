@@ -147,3 +147,73 @@ PASS — droplet 6.5.2 R1 build is structurally clean. All 15 in-scope attempted
 ### Hylla Feedback
 
 N/A — droplet 6.5.2 touched zero Go file contents (pure file-rename + .gitignore + markdown edits). Falsification probed via `git show --stat`, `git log --follow`, `git ls-files`, direct `Read` of `.gitignore` / `go.mod` / moved Go files. Hylla MCP not in scope; Hylla would be stale on the just-moved tree until next reingest anyway.
+
+---
+
+## Droplet 6.5.3 — Round 1 (Falsification)
+
+**Verdict:** PASS — no counterexample. Module rename landed cleanly; `mage check` confirms post-rename compile + test green at 100% coverage on the 4 testable packages; forward-doc scope correctly reserved for 6.5.4.
+
+### Premises
+
+The builder claims droplet 6.5.3 renamed module `github.com/evanmschultz/hylla-next` → `github.com/evanmschultz/hylla` cleanly: (a) `go.mod` declares the new module path, (b) every Go import statement points at the new path, (c) `magefile.go` stale-string sweep absorbed all `next/` references including the 6 sites the builder surfaced beyond the original 2 planner-anchored ones, (d) `mage check` from worktree root passes with 4 packages at 100% coverage, (e) forward-doc files (CLAUDE.md, SPEC.md, root PLAN.md) and CI YAML are byte-identical to the pre-droplet state (scope reserved for 6.5.4), (f) per A6.5.3.1 test-data exempt strings in `internal/core/artifact_ref_test.go` cases-struct fixtures are the ONLY remaining `hylla-next` literals in Go/magefile/go.mod scope.
+
+### Evidence
+
+- `head -1 go.mod` → `module github.com/evanmschultz/hylla` (no `-next` suffix). ✓
+- `rg "hylla-next" magefile.go internal/ cmd/ go.mod` → 4 matches, ALL inside the cases-struct literal in `internal/core/artifact_ref_test.go:33,34,38,39` (test-fixture string data exercising `ArtifactRef` parser; explicitly exempt per A6.5.3.1). Zero matches in import declarations or module decl. ✓
+- Read of `internal/core/artifact_ref_test.go` confirms line 11 import = `"github.com/evanmschultz/hylla/internal/core"` (renamed); lines 33-39 are inside `cases := []struct{…}{ … }` literal, NOT import block. ✓
+- Read of all 8 Go import sites planner enumerated: `internal/core/enrichment_mode_test.go:11`, `internal/adapters/log/noop/adapter.go:13`, `internal/adapters/log/noop/adapter_test.go:6-7`, `internal/adapters/log/slog/adapter.go:15`, `internal/adapters/log/slog/adapter_test.go:9-10`, `internal/ports/logger_test.go:6`, `internal/ports/ports_test.go:8` — every import path on the new `github.com/evanmschultz/hylla/internal/…` form. ✓
+- Read of `internal/core/artifact_ref.go:27` godoc example string = `"github.com/evanmschultz/hylla"` (planner explicitly called out this NON-exempt godoc string in droplet path bullet; correctly updated, NOT left as `hylla-next`). ✓
+- `rg "next/" magefile.go` → 0 matches; A6.5.3.3 holds. Diff inspection (`git show 733f3ec -- magefile.go`) confirms 7 distinct sites updated: package comment line 3 (`next/` → `the Hylla rebuild`), binDir docstring (`under next/` → empty / `bin/hylla` substituted), Build docstring (`next/bin/hylla` → `bin/hylla`), CheckPkg pre-validation comment block (`escape next/` → `escape the module root`, `next/ itself` → `everything`), CheckPkg error message (`must be inside next/` → `must be a relative path inside the module root`), CheckPkg coverage scan comment (`entire next/ tree` → `entire module tree`), coverageGate path example (`hylla-next/cmd/hylla` → `hylla/cmd/hylla`). All 6 sites the builder surfaced plus the 1 `hylla-next` line covered. ✓
+- Live `mage check` from worktree root: 4 packages report on the new `github.com/evanmschultz/hylla/internal/…` paths, all at `coverage: 100.0% of statements`; `cmd/hylla` reports `coverage: 0.0%` (DROP_3 help-stub carve-out, planner-explicit). No build failure or test failure surfaced. ✓
+- `git status --short` → clean (commit absorbed all changes; zero broken-state residue). ✓
+- `git diff 161924e -- CLAUDE.md SPEC.md PLAN.md` → empty (forward-doc files byte-identical to pre-6.5.3 commit 161924e = 6.5.2.5 nuke). ✓
+- `rg "mage bootstrap|mage checkLive" .github/workflows/ci.yml` → 5 matches still present (correctly reserved for 6.5.4 per attack #11 expectation). ✓
+- `ls /…/resources/` → `No such file or directory`; 6.5.2.5 nuke holds (attack #12). ✓
+- `git show --stat 733f3ec` → only files touched: go.mod, 8 internal/ Go files, magefile.go, drop's BUILDER_WORKLOG.md, drop's PLAN.md state-flip. Zero `.github/`, zero `SPEC.md`, zero root `PLAN.md`, zero `CLAUDE.md`, zero `README.md`. Scope clean. ✓
+
+### Attempted Counterexamples
+
+- **CE-1: `hylla-next` Go-scope residue in non-exempt sites.** Refuted. Every Go-scope `hylla-next` match is inside the `cases` struct literal in `artifact_ref_test.go` (test fixtures), not in imports or module declarations. A6.5.3.1 explicitly exempts these.
+- **CE-2: godoc example string at `artifact_ref.go:27` left as `hylla-next`.** Refuted. Read confirms the godoc reads `"github.com/evanmschultz/hylla"`. Planner-required edit landed.
+- **CE-3: One of the 8 import sites missed.** Refuted. Direct Read of all 8 enumerated files confirms each import uses the new `github.com/evanmschultz/hylla/internal/…` form.
+- **CE-4: `next/` residue in magefile.** Refuted. `rg "next/" magefile.go` returns 0 matches; A6.5.3.3 satisfied. The 6 builder-surfaced sites + the godoc + the `hylla-next` line all landed (verified by direct diff inspection).
+- **CE-5: `mage check` failure or coverage regression.** Refuted. Live run shows 4 testable packages at 100% coverage on the renamed module path; cmd/hylla at 0.0% is the DROP_3 help-stub carve-out (planner-explicit, not a regression). No `FAIL` or `--- FAIL` markers in output. Coverage matches pre-collapse baseline (100% on all 4 testable packages).
+- **CE-6: go.mod has `-next` suffix or unexpected dependency.** Refuted. `head -1 go.mod` = `module github.com/evanmschultz/hylla`; full file is 3 lines (module + blank + `go 1.26.1`). No dependencies to drift.
+- **CE-7: Coverage gate-gaming (placeholder test files reporting 0%).** Refuted. Each of the 4 testable packages has real test functions (verified earlier via Read of each `*_test.go`); 100% on each. The 0.0% on `cmd/hylla` is intentional carve-out for the testless help stub per DROP_3 acceptance — not gate-gaming.
+- **CE-8: Broken-state residue in working tree.** Refuted. `git status --short` clean.
+- **CE-9: Forward-doc scope drift (CLAUDE.md / SPEC.md / root PLAN.md modified outside 6.5.4 scope).** Refuted. `git diff 161924e -- CLAUDE.md SPEC.md PLAN.md` returns empty diff. Files byte-identical to 6.5.2.5 commit.
+- **CE-10: `.github/workflows/ci.yml` touched in 6.5.3 (should be 6.5.4).** Refuted. `git show --stat 733f3ec` shows zero `.github/` files in commit; `rg "mage bootstrap|mage checkLive" ci.yml` returns 5 matches (still present, awaiting 6.5.4).
+- **CE-11: Old-tree `resources/*.go` files survived.** Refuted. `ls resources/` returns `No such file or directory`. 6.5.2.5 nuke holds; rename can't break what doesn't exist.
+- **CE-12: Per-file edit approach violated (A6.5.3.4) — bulk sed used.** Refuted by commit-diff inspection. Each file shows surgical, semantic edits (e.g., `next/bin/hylla` → `bin/hylla` in docstrings rewords surrounding prose, not just substitutes the substring). Pattern is consistent with per-file `Edit`-tool work, not a global sed sweep.
+- **CE-13: Surplus magefile sites unaddressed (builder found 6 not 2 per spawn brief).** Refuted. Diff shows all 6 sites updated (package comment, binDir docstring, Build docstring, CheckPkg pre-validation comment, CheckPkg error message, CheckPkg coverage scan comment) + coverageGate path example + line-212 `hylla-next` → `hylla`. Surplus surfaced + absorbed.
+
+### Trace / Cases
+
+| Attack | Method | Result |
+|---|---|---|
+| 1. Hidden `hylla-next` residue (non-Go scope) | `rg "hylla-next" .` full-repo sweep | All non-Go matches are forward docs (6.5.4 scope), historical drop dirs (audit trail), RESEARCH dir (historical), POLYGLOT_* / REFINEMENTS / SESSION_HANDOFF (project-level docs out of 6.5.3 scope), or test-data exempt. REFUTED — no in-scope residue. |
+| 2. Test-data exemption correctness | Read `artifact_ref_test.go` full | Lines 33-39 are inside `cases := []struct{…}{ … }` literal (test fixtures). Line 11 import is renamed. REFUTED. |
+| 3. `mage check` live re-run | Live `mage check` from polyglot-foundation root | 4 packages at 100% coverage on renamed paths; cmd/hylla at 0.0% (carve-out). No FAIL markers. REFUTED. |
+| 4. Surplus magefile sites cleared | `rg "next/" magefile.go` + diff inspection | 0 matches; 6 surplus + 1 hylla-next line all updated. REFUTED. |
+| 5. No old-tree imports surviving | `rg "github.com/evanmschultz/hylla-next" --type go .` | Only exempt test-fixture matches in `artifact_ref_test.go`. REFUTED. |
+| 6. go.mod integrity | `head -1 go.mod` + full Read | `module github.com/evanmschultz/hylla`; no `-next` suffix. REFUTED. |
+| 7. Coverage non-regression | Live mage output | 4 testable packages at 100% (pre-collapse baseline matches). REFUTED. |
+| 8. No broken-state residue | `git status --short` | Empty. REFUTED. |
+| 9. Forward-docs unchanged | `git diff 161924e -- CLAUDE.md SPEC.md PLAN.md` | Empty diff. REFUTED. |
+| 10. Cascade impact on historical drop dirs | Sweep matches | All `workflow/drops/DROP_3.../`, `DROP_4.../`, `DROP_5.../`, `DROP_5c.../`, `DROP_5.3.../`, `DROP_5.6.../`, `RESEARCH/` matches are historical audit-trail. Explicitly OUT of 6.5.3 scope per attack-#10 framing. REFUTED. |
+| 11. ci.yml not touched | `git show --stat` + `rg "mage bootstrap"` | Zero `.github/` files in 6.5.3 commit; ci.yml still has 5 mage bootstrap / checkLive references awaiting 6.5.4. REFUTED. |
+| 12. Old-tree `resources/*.go` absent | `ls resources/` | `No such file or directory`. REFUTED. |
+
+### Conclusion
+
+PASS — no counterexample. Every attack family attempted produced a REFUTED counterexample backed by direct file Read, live `rg` sweep, live `mage check` output, or `git diff`/`git show` evidence. The droplet's claim (module path renamed cleanly, 8 Go import sites updated, magefile `next/` references swept, godoc example refreshed, mage check PASS at 100% on 4 testable packages, forward-doc scope reserved for 6.5.4) survives adversarial review.
+
+### Unknowns
+
+None in-scope for 6.5.3. The 4-package 100% coverage state and renamed-module compile are now the verified baseline for the L1-drop close (Phase 6) and for downstream 6.5.4 forward-doc work.
+
+### Hylla Feedback
+
+N/A — Hylla index is stale on the just-renamed module (rebuild artifact `hylla-next@polyglot-foundation` indexed pre-rename, and reingest is drop-end-only per CLAUDE.md). Falsification probed via direct filesystem `rg` / `Read`, `git show` / `git diff`, and live `mage check`. Hylla MCP not in scope for this droplet's verification.
