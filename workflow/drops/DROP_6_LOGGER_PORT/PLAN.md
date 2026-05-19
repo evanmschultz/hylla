@@ -99,7 +99,7 @@ TUIHandler, file-rotating handler, MCP-capture handler are NOT created even as s
 
 #### Droplet 6.1 — Logger interface + LoggerConfig struct
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `next/internal/ports/logger.go` (new)
 - **Packages:** `next/internal/ports`
