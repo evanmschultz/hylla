@@ -739,3 +739,183 @@ Naming pattern: `<MethodName>Result` (typed by method's success return) + `<Meth
 ### Hylla Feedback
 
 N/A — Hylla MCP unavailable this session per spawn prompt overrides. All evidence gathered via `Read` (parser_fake.go, lsp_fake.go, ports_test.go, parser.go, lsp.go) and `Bash` (`mage checkPkg internal/ports`, `mage check`). Bash `grep -E` permission was denied; fell back to in-`Read` import inspection. The 5c.3 fakes + test file are fresh-Go content the current Hylla index would not cover (pre-ingest); `Read` is the correct evidence channel for fresh code.
+
+## Droplet 5c.3 — Round 2 (Falsification)
+
+### Claim under attack
+
+R1 surfaced LATENT-LOW Attack-14: 2 of 5 TestX functions (`TestFakeLSP_Definition`, `TestFakeLSP_PackageInfo`) lacked explicit zero-value subtests while the other 3 carried them. R2 absorbed the finding by adding two zero-value subtests (+22 LOC on `ports_test.go`), restoring symmetry across all 5 TestX functions. Builder reports: source files unchanged; coverage stays 100%; `mage check` clean.
+
+### Evidence sources used
+
+- `git log --oneline -20` → R1 close `dbb49b6`, R2 commit `3bf5f6e`.
+- `git diff dbb49b6..3bf5f6e --stat` and `--name-only` → only `next/internal/ports/ports_test.go` (+22), `BUILDER_WORKLOG.md` (+40), `PLAN.md` (1-line state-note tweak) touched.
+- `git diff dbb49b6..3bf5f6e -- next/internal/ports/ports_test.go` → exactly two new `t.Run` blocks appended into `TestFakeLSP_Definition` and `TestFakeLSP_PackageInfo`.
+- `git diff dbb49b6..3bf5f6e -- next/internal/ports/parser_fake.go next/internal/ports/lsp_fake.go next/internal/ports/types.go next/internal/ports/parser.go next/internal/ports/lsp.go` → empty (no source-file changes).
+- `Read` on `next/internal/ports/ports_test.go` lines 1-237 (full post-R2 file).
+- `Read` on `PLAN.md` for the R2 absorption note format.
+- `Bash`: `cd next && mage checkPkg internal/ports` → `ok ... (cached) coverage: 100.0% of statements`. `cd next && mage check` → exit 0, no FAIL banner.
+- Hylla MCP unavailable per spawn overrides.
+
+### Attack Surface Coverage
+
+| # | Attack | Verdict | Severity |
+|---|---|---|---|
+| 1 | New subtest naming asymmetry vs pre-existing 3 | REFUTED | — |
+| 2 | New subtest structure asymmetry (struct vs scalar zero-value) | REFUTED | — |
+| 3 | Coverage gate still 100% on `internal/ports` | REFUTED | — |
+| 4 | Repo-wide `mage check` regression | REFUTED | — |
+| 5 | Source-file scope bleed (non-test files mutated) | REFUTED | — |
+| 6 | PLAN.md R2 note format (forward-looking vs historical rollup) | REFUTED | — |
+| 7 | Compile-time interface assertions still present | REFUTED | — |
+| 8 | Forbidden imports introduced via R2 | REFUTED | — |
+| 9 | Subtest count consistency across all 5 TestX | REFUTED | — |
+| 10 | Symmetric zero-value-check semantics (`==` form vs `nil`/`""`) | REFUTED | — |
+
+### Attack Details
+
+#### Attack 1 — Subtest naming asymmetry (REFUTED)
+
+**Hypothesis:** R2's new subtest names diverge from the pre-existing 3 zero-value subtests' naming pattern.
+
+**Evidence:** Census of all 5 zero-value subtest names in `ports_test.go`:
+- `TestFakeParser_ParseFiles` line 51: `"zero-value returns empty success"` (pre-existing).
+- `TestFakeLSP_Definition` line 95: `"zero-value returns zero Definition success"` (**new R2**).
+- `TestFakeLSP_PackageInfo` line 138: `"zero-value returns zero PackageInfo success"` (**new R2**).
+- `TestFakeLSP_References` line 187: `"zero-value returns nil slice success"` (pre-existing).
+- `TestFakeLSP_Doc` line 226: `"zero-value returns empty string success"` (pre-existing).
+
+Pattern: `"zero-value returns <description> success"` consistently across all 5. The `<description>` slot varies by zero-value semantics (`empty` for slices that conceptually empty, `nil slice` for explicit-nil slices, `empty string` for strings, `zero <Type>` for struct types). Naming is symmetric in shape and idiom. **REFUTED.**
+
+#### Attack 2 — Subtest structure asymmetry (REFUTED)
+
+**Hypothesis:** R2's new subtests use a different assertion structure than the pre-existing 3, breaking the symmetry the R2 patch claims to restore.
+
+**Evidence:** Per-subtest structure census:
+
+Pre-existing `TestFakeParser_ParseFiles/zero-value` (lines 51-60):
+```go
+f := &ports.FakeParser{}
+got, err := f.ParseFiles(ctx, nil)
+if err != nil { t.Fatalf("unexpected error: %v", err) }
+if got != nil { t.Fatalf("got non-nil result from zero-value FakeParser, want nil") }
+```
+
+R2 new `TestFakeLSP_Definition/zero-value` (lines 95-104):
+```go
+f := &ports.FakeLSP{}
+got, err := f.Definition(ctx, "", ports.Position{})
+if err != nil { t.Fatalf("unexpected error: %v", err) }
+if got != (ports.Definition{}) { t.Fatalf("got non-zero Definition from zero-value FakeLSP, want zero value") }
+```
+
+R2 new `TestFakeLSP_PackageInfo/zero-value` (lines 138-147): identical pattern with `PackageInfo` types.
+
+Pre-existing `TestFakeLSP_References/zero-value` (lines 187-196): same shape with `got != nil` slice check.
+Pre-existing `TestFakeLSP_Doc/zero-value` (lines 226-235): same shape with `got != ""` string check.
+
+All 5 share the 4-step skeleton: (1) construct zero-value fake, (2) call method with zero/empty args, (3) `t.Fatalf` on unexpected err, (4) `t.Fatalf` on non-zero return per type's zero-value semantics. The struct-typed zero-value check uses `got != (ports.Definition{})` — the idiomatic Go comparable-struct zero-value comparison — which is the analog of the slice's `!= nil` and string's `!= ""` checks. Structure is symmetric in form; the zero-value test merely changes per the type's identity. **REFUTED.**
+
+#### Attack 3 — Coverage gate still 100% (REFUTED, live)
+
+**Verified live:** `cd next && mage checkPkg internal/ports` →
+```
+ok  	github.com/evanmschultz/hylla-next/internal/ports	(cached)	coverage: 100.0% of statements
+```
+Exit 0. The 22 added LOC are pure test code (additional subtests calling already-exercised methods). Coverage path: the new subtests call `FakeLSP.Definition` and `FakeLSP.PackageInfo` with zero-value inputs — both methods were already 100% covered by the prior success+error subtests, so the new subtests are coverage-additive (more invocations of the same statements) and cannot regress coverage. **REFUTED.**
+
+#### Attack 4 — Repo-wide `mage check` regression (REFUTED, live)
+
+**Verified live:** `cd next && mage check; echo "EXIT=$?"` →
+```
+github.com/evanmschultz/hylla-next/cmd/hylla	coverage: 0.0% of statements
+ok  	github.com/evanmschultz/hylla-next/internal/core	(cached)	coverage: 100.0% of statements
+ok  	github.com/evanmschultz/hylla-next/internal/ports	(cached)	coverage: 100.0% of statements
+EXIT=0
+```
+No FAIL banner. No coverage-floor violation. `internal/core` unchanged at 100%. `internal/ports` unchanged at 100%. `cmd/hylla` testless carve-out unchanged. **REFUTED.**
+
+#### Attack 5 — Source-file scope bleed (REFUTED)
+
+**Hypothesis:** R2 quietly touches non-test source files (`parser_fake.go`, `lsp_fake.go`, `types.go`, `parser.go`, `lsp.go`) under cover of the "test-only" claim.
+
+**Evidence:** `git diff dbb49b6..3bf5f6e --name-only` returned exactly 3 files:
+- `next/internal/ports/ports_test.go` (the target test file)
+- `workflow/drops/DROP_5_SPEC_REVISION/DROP_5c_HEXAGONAL_VIOLATION_FIX/BUILDER_WORKLOG.md` (R2 worklog entry)
+- `workflow/drops/DROP_5_SPEC_REVISION/DROP_5c_HEXAGONAL_VIOLATION_FIX/PLAN.md` (R2 state-note)
+
+The targeted source diff `git diff dbb49b6..3bf5f6e -- next/internal/ports/parser_fake.go next/internal/ports/lsp_fake.go next/internal/ports/types.go next/internal/ports/parser.go next/internal/ports/lsp.go` returned **empty output** = byte-identical R1→R2. All 5 source files unchanged. **REFUTED.**
+
+#### Attack 6 — PLAN.md R2 note format (REFUTED)
+
+**Hypothesis:** R2's PLAN.md note introduces a historical/rollup-style section violating the project's forward-looking-only constraint on plan docs.
+
+**Evidence:** `PLAN.md` line 116 (5c.3 droplet header):
+```
+- **State:** done *(R2 absorption: 2026-05-18 — added zero-value subtests to `TestFakeLSP_Definition` + `TestFakeLSP_PackageInfo`; 100% coverage maintained)*
+```
+
+This is an inline italic-annotation on the droplet's state line, not a new section, not a rollup list, not a "Resolved by R1" history block. It documents the current durable state of the droplet (still `done`, with the surgical absorption noted for audit traceability). The convention matches 5c.2's `R2 absorption (2026-05-16)` paragraph at line 27 — same in-place annotation pattern used across the cascade. Per `[[plan-docs-living-only]]`, the doc carries forward-looking content; this annotation is current-state metadata (which round absorbed which finding), not a historical-resolution rollup. **REFUTED.**
+
+#### Attack 7 — Compile-time interface assertions still present (REFUTED)
+
+**Hypothesis:** R2's edit to `ports_test.go` accidentally removed or shadowed the `var _ ports.ParserPort = ...` / `var _ ports.LSPPort = ...` compile-time assertions.
+
+**Evidence:** Post-R2 `ports_test.go` lines 14-15:
+```go
+var _ ports.ParserPort = (*ports.FakeParser)(nil)
+var _ ports.LSPPort = (*ports.FakeLSP)(nil)
+```
+Both present, declared at package scope. R2's diff added lines only inside `t.Run` blocks at offsets +91 and +123; the package-scope decls at lines 14-15 are untouched. **REFUTED.**
+
+#### Attack 8 — Forbidden imports introduced via R2 (REFUTED)
+
+**Hypothesis:** Adding subtests that call new APIs forces a new `import` — possibly `go/ast`, `golang`-prefixed, or `internal/lang/go` reference.
+
+**Evidence:** Post-R2 `ports_test.go` lines 3-9 import block (unchanged from R1):
+```go
+import (
+    "context"
+    "errors"
+    "testing"
+
+    "github.com/evanmschultz/hylla-next/internal/ports"
+)
+```
+
+The new subtests use only existing imports — `context.Background()` (already imported), `ports.FakeLSP{}` / `ports.Position{}` / `ports.Definition{}` / `ports.PackageInfo{}` (already imported). `errors` is preserved for the error-path subtests in the same TestX functions. No new imports. Zero `internal/lang/go` references. Zero `go/ast` / `go/token` / `go/types` references. **REFUTED.**
+
+#### Attack 9 — Subtest count consistency (REFUTED)
+
+**Hypothesis:** R2 partially absorbs but leaves some other TestX with asymmetric subtest count.
+
+**Evidence:** Post-R2 subtest count per TestX function:
+- `TestFakeParser_ParseFiles`: 3 (success / error / zero-value).
+- `TestFakeLSP_Definition`: **3** (success / error / zero-value) — R2 added the third.
+- `TestFakeLSP_PackageInfo`: **3** (success / error / zero-value) — R2 added the third.
+- `TestFakeLSP_References`: 3 (success / error / zero-value).
+- `TestFakeLSP_Doc`: 3 (success / error / zero-value).
+
+All 5 TestX functions now carry 3 subtests in the same order (success → error → zero-value). The R1 LATENT-LOW symmetry gap is closed completely. **REFUTED.**
+
+#### Attack 10 — Zero-value-check semantics symmetry (REFUTED)
+
+**Hypothesis:** The struct-typed zero-value check (`got != (ports.Definition{})`) is semantically weaker than the nil/empty-string checks used elsewhere — i.e., the R2 subtests pass trivially even if the fake misbehaved.
+
+**Walk-through:** For `FakeLSP.Definition`, the only ways the test can fail are: (a) method returns non-nil err (caught by the `err != nil` branch), (b) method returns a `Definition` with any non-zero field (caught by `got != (ports.Definition{})`). Go struct equality is field-by-field; `(ports.Definition{})` is the all-fields-zero struct. So `got != (ports.Definition{})` fails iff *any* field of `got` is non-zero. This is the same semantic strength as `got != nil` for slice types and `got != ""` for string types — each asserts "the result identifies as the type's zero value." Counterexample search: if `FakeLSP.Definition` were buggy and returned `Definition{Name: "leaked"}` from a zero-value fake, the new subtest's `got != (ports.Definition{})` would catch it (zero != non-zero in any field → comparison is true → `t.Fatalf` fires). **REFUTED.**
+
+### Counterexamples
+
+**None CONFIRMED.** None LATENT. R2's absorption of R1 Attack-14 is complete and surgical: 22 added LOC, all in `ports_test.go`, all inside the targeted two TestX functions, zero source-file changes, zero coverage regression, zero `mage check` regression, full naming/structure/semantics symmetry restored across all 5 TestX functions.
+
+### Unknowns
+
+None. R1 Attack-14's surfaced asymmetry is closed; R2's patch is byte-scoped to the test file and the 2 PLAN.md/worklog notes; live verification confirms no regression on any gate.
+
+### Verdict
+
+**PASS** (clean) — no LATENT and no CONFIRMED counterexamples on this round. R2 successfully absorbed R1's single LATENT-LOW finding via the smallest viable patch (22 LOC, test-file-only, two surgical `t.Run` additions). The diminishing-returns boundary from the spawn prompt is satisfied: surfacing stylistic micro-NITs beyond R1's already-absorbed finding would be over-attack; R2 falsification declares PASS clean and clears 5c.3 for closeout.
+
+### Hylla Feedback
+
+N/A — Hylla MCP unavailable this session per spawn prompt overrides. All evidence gathered via `git diff` / `git log` / `git show` (R1→R2 commit-range delta), `Read` (post-R2 `ports_test.go` + `PLAN.md`), and `Bash` (`mage checkPkg internal/ports`, `mage check`). The diff between commits is the authoritative evidence channel for round-over-round QA; Hylla would not be the right tool here even if available (Hylla indexes committed snapshots, not per-commit deltas). One Bash `grep -n` invocation was denied by sandbox; `Read` fallback was sufficient.

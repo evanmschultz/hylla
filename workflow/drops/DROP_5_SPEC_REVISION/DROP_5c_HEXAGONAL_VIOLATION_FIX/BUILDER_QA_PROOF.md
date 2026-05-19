@@ -143,3 +143,54 @@ None.
 ### Hylla Feedback
 
 N/A — review touched only Go source (`next/internal/ports/parser_fake.go`, `next/internal/ports/lsp_fake.go`, `next/internal/ports/ports_test.go`, plus `next/internal/ports/parser.go` + `next/internal/ports/lsp.go` for signature cross-reference) and markdown (PLAN.md, BUILDER_WORKLOG.md, BUILDER_QA_PROOF.md). Hylla MCP disconnected per spawn overrides; verification via `Read`, `mage checkPkg`, `mage check`. No Hylla query was attempted; MCP-unavailable was acknowledged in the spawn prompt, not a query miss.
+
+---
+
+## Droplet 5c.3 — Round 2 (Proof)
+
+- **Reviewer:** `go-qa-proof-agent` (opus)
+- **Mode:** PROOF (evidence-completeness pass)
+- **Reviewed:** R2 absorption commit `3bf5f6e` adding zero-value subtests to `TestFakeLSP_Definition` + `TestFakeLSP_PackageInfo` in `next/internal/ports/ports_test.go`
+- **Verdict: PASS**
+
+### Premises
+
+1. R2 adds zero-value subtests to the two TestX functions that lacked them per LATENT-LOW Attack-14.
+2. The new subtests match the pattern of the three pre-existing zero-value subtests (Parser, References, Doc).
+3. Coverage on `internal/ports` remains 100%.
+4. Production files (`parser_fake.go`, `lsp_fake.go`, `types.go`, `parser.go`, `lsp.go`) are unchanged.
+5. `mage check` is green repo-wide.
+6. PLAN.md carries the R2 absorption note with state still `done`.
+7. BUILDER_WORKLOG.md carries a `## Droplet 5c.3 — Round 2` section.
+8. The three pre-existing zero-value subtests are untouched.
+
+### Evidence
+
+| Premise | Evidence pointer | Result |
+|---|---|---|
+| P1 — new zero-value subtests present | `ports_test.go:95-104` (`"zero-value returns zero Definition success"` calling `f.Definition(ctx, "", ports.Position{})` and asserting `got != (ports.Definition{})`); `ports_test.go:138-147` (`"zero-value returns zero PackageInfo success"` calling `f.PackageInfo(ctx, "")` and asserting `got != (ports.PackageInfo{})`) | PASS |
+| P2 — symmetry with pre-existing pattern | Side-by-side compare: Parser zero-value `ports_test.go:51-60`, References zero-value `ports_test.go:187-196`, Doc zero-value `ports_test.go:226-235`. All five use the same shape: `t.Run("zero-value ...", func(t *testing.T) { f := &ports.FakeX{}; got, err := f.Method(ctx, <zero-args>); if err != nil { t.Fatalf(...) }; if got != <zero-expected> { t.Fatalf(...) } })`. Labels are typed per zero-form (`empty success` for slice/string, `zero X success` for comparable structs) — consistent with existing labels | PASS |
+| P3 — coverage 100% | `cd next && mage checkPkg internal/ports` → `ok github.com/evanmschultz/hylla-next/internal/ports (cached) coverage: 100.0% of statements`. Cache hit reflects R2 commit state (test file is the most recent edit) | PASS |
+| P4 — production files unchanged | `git log --oneline -- next/internal/ports/parser_fake.go next/internal/ports/lsp_fake.go next/internal/ports/types.go next/internal/ports/parser.go next/internal/ports/lsp.go` returns 3 entries: `991e8ff` (5c.3 R1), `27bf37a` (5c.2), `0b38174` (5c.1). R2 commit `3bf5f6e` is absent — none of these files touched in R2 | PASS |
+| P5 — repo-wide mage check green | `cd next && mage check` → all packages report `ok ... coverage: ...`; `internal/ports` shows 100%, `internal/core` 100%, `cmd/hylla` 0.0% (carve-out per CLAUDE.md). No failures | PASS |
+| P6 — PLAN.md R2 note + state=done | `PLAN.md:116` reads `**State:** done *(R2 absorption: 2026-05-18 — added zero-value subtests to TestFakeLSP_Definition + TestFakeLSP_PackageInfo; 100% coverage maintained)*` | PASS |
+| P7 — BUILDER_WORKLOG.md Round 2 section | `BUILDER_WORKLOG.md:199-235` contains `## Droplet 5c.3 — Round 2` with trigger, files-touched, change description (subtest table), AC verification, mage results, design decisions, and Hylla Feedback subsections | PASS |
+| P8 — pre-existing zero-value subtests unchanged | R2 diff is `+22 lines` across two insertion blocks; the Parser/References/Doc zero-value subtests appear in the post-R2 file at the same line ranges they would occupy after the two inserts (`ports_test.go:51-60`, `:187-196`, `:226-235`) — content matches the R1 form verbatim | PASS |
+
+### Trace
+
+- **Subtest pattern parity walk** — for each of the 5 TestX functions, located its `"zero-value ..."` subtest in `ports_test.go`. All five follow the same 4-step structure: (1) zero-value struct literal `f := &ports.FakeX{}`, (2) method invocation with zero / empty args, (3) error nil-check, (4) result zero-form check. Subtest labels disambiguate by zero-form: `"empty success"` for slice/string returns (nil slice / empty string), `"zero X success"` for comparable struct returns (`Definition`, `PackageInfo`). Pattern is symmetric, not merely "added two subtests."
+- **R2 commit scope walk** — `git show --stat 3bf5f6e` confirms three files changed: `ports_test.go` (+22 -0), `BUILDER_WORKLOG.md` (+40 -0), `PLAN.md` (+1 -1). No production-file changes in R2. The PLAN.md `-1 +1` is the state-line annotation update, not a state flip.
+- **Coverage-gate trace** — `internal/ports` has 5 production methods (Definition, References, PackageInfo, Doc, ParseFiles) each one return statement. Coverage = 5/5 = 100%. The two new zero-value subtests cover the same return statements already covered by the success / error subtests, so the coverage number is unchanged — but the subtest matrix is now uniformly symmetric across all 5 TestX functions, which is the actual deliverable.
+
+### Conclusion
+
+R2 absorption is complete and correct. All 7 verification checklist items pass with direct file-level evidence. The LATENT-LOW Attack-14 stylistic asymmetry is closed: every TestX function in `ports_test.go` now carries success / error / zero-value subtests in the same shape. Coverage stays at 100%, production code is untouched, repo-wide `mage check` is green, PLAN.md and BUILDER_WORKLOG.md carry the R2 record. **PASS.**
+
+### Unknowns
+
+None. All checklist items have direct evidence pointers in the table above.
+
+### Hylla Feedback
+
+N/A — review touched only Go test source (`next/internal/ports/ports_test.go`), commit metadata (`git show`, `git log`), markdown (PLAN.md, BUILDER_WORKLOG.md, BUILDER_QA_PROOF.md), and mage targets. Hylla MCP disconnected per spawn overrides — verification via `Read`, `Bash` (git + mage), no Hylla query attempted.
