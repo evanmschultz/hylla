@@ -67,7 +67,7 @@ Collapse the `next/` subdirectory into the worktree root, eliminating the dual-t
 
 ### Droplet 6.5.1 — Delete old tree at root
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `cmd/` (delete entire directory)
   - `internal/` (delete entire directory)
