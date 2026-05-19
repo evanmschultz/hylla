@@ -530,3 +530,81 @@ N/A — Hylla MCP disconnected per spawn prompt override. All evidence gathered 
 - **T1** — Twelve attack families all REFUTED with concrete evidence (5-method 1:1 interface match, two compile-time assertions, four-scale discard-by-design Godoc, honest 100% coverage via 2+ invocations per method including chained With, §1.1.19 sentinel green across 18 Go files in `next/`, `git diff e87ebe9 663e8d4 --stat` shows zero cross-droplet regression, three slog-vs-noop asymmetries each justified, `mage checkPkg internal/adapters/log/noop` 100.0% coverage); zero CONFIRMED counterexamples.
 - **T2** — No counterexamples.
 - **T3** — **PASS** — droplet 6.4 R1 clears build-QA falsification.
+
+## Droplet 6.3 — Round 2
+
+- **QA Agent:** `go-qa-falsification-agent`
+- **Reviewed commit:** `e60398d test(slog): drop 6.3 r2 add chained-with accumulation test`
+- **Files in scope:**
+  - `next/internal/adapters/log/slog/adapter_test.go` (+37 lines, `TestAdapter_With_ChainAccumulatesAttrs`)
+- **Verdict:** **PASS**
+- **Counterexamples found:** 0 (zero CONFIRMED)
+- **Mage targets re-run:** `mage checkPkg ./internal/adapters/log/slog` → `ok` cached at 100.0% coverage of statements.
+
+# Section 0 — SEMI-FORMAL REASONING
+
+## Proposal
+
+- **Premises:** R2 builder claims (1) a new test `TestAdapter_With_ChainAccumulatesAttrs` exercises the chained-With path on the slog adapter; (2) the test asserts BOTH bound keyval pairs (k1/v1 + k2/v2) appear in output; (3) no production code (`adapter.go`) was touched; (4) coverage stays 100%; (5) structural symmetry with noop adapter's chained-With test is maintained.
+- **Evidence:** `git show e60398d --stat` (only `adapter_test.go` + 2 workflow MDs changed); `git show e60398d -- next/internal/adapters/log/slog/adapter.go` (empty — no production diff); Read of `next/internal/adapters/log/slog/adapter_test.go` lines 175-210 (new test) and `next/internal/adapters/log/noop/adapter_test.go` lines 97-110 (sibling chained test for symmetry comparison); `mage checkPkg ./internal/adapters/log/slog` returns `ok ... coverage: 100.0% of statements`; `git log --oneline -10` shows R2 commit on top of R1.
+- **Plan:** attack 6 listed surfaces (chain depth, dual-keyval assertion, coverage drop, production drift, sibling regression, naming asymmetry) plus the standard Go falsification attack families (concurrency, error swallowing, raw-go bypass, etc.).
+- **Unknowns:** none.
+
+## QA Proof
+
+- **Premises:** every attack family was attempted with concrete evidence; failure to construct a counterexample is recorded as REFUTED, not omitted.
+- **Evidence:** see findings 1.1-1.6 below — each lists a concrete evidence anchor (line numbers, mage command output, git diff).
+- **Trace:** 6 explicit attacks + 4 standard Go families (concurrency / error swallow / raw-go / YAGNI) covered.
+- **Conclusion:** evidence-completeness gate green.
+- **Unknowns:** none.
+
+## QA Falsification
+
+- **Premises:** can I construct a counterexample for any claim?
+- **Evidence:**
+  - Attack: "test exercises single-With not chained-With" → REFUTED. Line 190 reads `a.With("key1", "val1").With("key2", "val2")` — that is method-chained `.With(...).With(...)`, returning the grandchild from the second invocation. Verified by Read.
+  - Attack: "test only asserts one keyval pair" → REFUTED. Lines 198-209 contain 4 `strings.Contains` checks: `"key1"`, `"val1"`, `"key2"`, `"val2"`. All four must appear or the test fails.
+  - Attack: "coverage dropped" → REFUTED. `mage checkPkg ./internal/adapters/log/slog` reports `100.0% of statements`.
+  - Attack: "production code drifted" → REFUTED. `git show e60398d --stat` shows zero hunks in `adapter.go`. `git show e60398d -- next/internal/adapters/log/slog/adapter.go` returns empty.
+  - Attack: "sibling-package regression (6.1/6.2/6.4 or 5c.X)" → REFUTED. Only 3 files changed in R2 (test file + 2 workflow MDs); zero touch to ports/, noop/, fake/, 5c packages.
+  - Attack: "naming-convention drift" → REFUTED. `TestAdapter_With_*` family already contains `RetainsFields`, `OriginalUnmodified`, `ChainAccumulatesAttrs` — new test name follows the established `TestAdapter_With_<Behavior>` shape.
+  - Attack: "asymmetric semantics vs noop's `ChainDoesNotPanic`" → REFUTED with justification. Noop discards output (no-panic is the only observable assertion possible); slog writes to buffer (accumulation is observable AND required by AC A5). The name difference reflects appropriate semantic divergence per port-contract: same structural symmetry (parallel test exists per adapter), divergent assertion strength (proportional to observable surface).
+  - Attack: "race / concurrency hazard introduced" → REFUTED. Test calls `t.Parallel()` AND uses a fresh local `bytes.Buffer` + fresh adapter per test invocation (lines 181, 183-188). No shared state. The slog stdlib documents that `*slog.Logger.With` returns a new logger; the buffer is goroutine-local.
+  - Attack: "error swallowing / raw-go invocation / `mage install` smell" → REFUTED. No errors swallowed (test uses `t.Fatalf` for every failure path); no raw `go test` in commit; no `mage install` in worklog.
+  - Attack: "YAGNI / abstraction pressure" → REFUTED. Test is a single function with literal string fixtures; no helper abstraction; no premature generalization.
+- **Trace or cases:** 10 attacks, 10 REFUTED, 0 CONFIRMED.
+- **Conclusion:** no counterexample.
+- **Unknowns:** none.
+
+## Convergence
+
+(a) QA Falsification produced zero unmitigated counterexamples — all 10 attempted attacks REFUTED with concrete evidence (Read, `git show --stat`, `mage checkPkg`). (b) QA Proof confirmed evidence completeness — every claim has a specific line-number / commit-hash / mage-output anchor. (c) No Unknowns. Verdict: **PASS**.
+
+# QA Falsification Review
+
+## 1. Findings
+
+- 1.1 **Test correctness — chained-With path** — Line 190 `a.With("key1", "val1").With("key2", "val2")` is method-chained, not a single-With with multiple keyvals. The second `.With(...)` is invoked on the return of the first, producing a true grandchild logger. REFUTED via Read.
+- 1.2 **Both keyval pairs asserted** — Lines 198-209 contain 4 `strings.Contains` checks covering `"key1"`, `"val1"`, `"key2"`, `"val2"`. If either pair is missing from output, the test fails. REFUTED via Read.
+- 1.3 **Coverage stays 100%** — `mage checkPkg ./internal/adapters/log/slog` reports `ok ... coverage: 100.0% of statements`. R1 coverage was 100%; R2 adds a test (cannot reduce coverage). REFUTED via mage.
+- 1.4 **No production drift** — `git show e60398d --stat` shows 3 files changed: `adapter_test.go`, `BUILDER_WORKLOG.md`, `PLAN.md`. `adapter.go` not touched. REFUTED via `git show`.
+- 1.5 **No sibling-package regression** — diff scope is bounded to one test file. Packages `ports/`, `adapters/log/noop/`, `adapters/log/fake/`, and 5c packages untouched. REFUTED via `git show --stat`.
+- 1.6 **No naming-convention drift** — Test follows the existing `TestAdapter_With_<Behavior>` family. Asymmetry vs noop's `ChainDoesNotPanic` is semantically appropriate (noop discards output → no-panic; slog writes output → accumulation assertion). REFUTED via Read of both test files.
+
+## 2. Counterexamples
+
+None. Zero CONFIRMED.
+
+## 3. Summary
+
+**PASS** — droplet 6.3 R2 clears build-QA falsification clean. R1 LOW advisory (chained-With test gap) closed by new `TestAdapter_With_ChainAccumulatesAttrs`. Production code immutable. Coverage holds at 100%. No sibling regression. No new asymmetry. Diminishing-returns gate respected — R2 is a pure test addition absorbing a LOW; expected small attack surface and the surface was small.
+
+## Hylla Feedback
+
+N/A — droplet touched a single Go test file on the polyglot-foundation branch not yet in any Hylla ingest. All evidence gathered via `Read`, `git show`, and `mage checkPkg`. No Hylla MCP query was needed.
+
+## TL;DR (6.3 R2)
+
+- **T1** — Ten attack families REFUTED with concrete evidence (line-numbered chained `.With(...).With(...)` at L190; 4 `strings.Contains` assertions covering both keyval pairs at L198-209; `mage checkPkg` 100.0% coverage; `git show --stat` confirms zero production diff and bounded test-file scope; `t.Parallel` + fresh `bytes.Buffer` per test rules out race; naming asymmetry vs noop justified by observable-surface difference).
+- **T2** — No counterexamples.
+- **T3** — **PASS** — droplet 6.3 R2 clears build-QA falsification; R1 LOW advisory closed.

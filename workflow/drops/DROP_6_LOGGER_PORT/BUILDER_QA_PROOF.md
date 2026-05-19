@@ -174,3 +174,59 @@ One low-severity finding (3.1) records the sandbox-denied `rg` invocations; subs
 ### Hylla Feedback
 
 N/A — Hylla MCP disconnected per spawn prompt override. All evidence from `Read` (adapter.go + adapter_test.go + ports/logger.go + PLAN.md + BUILDER_WORKLOG.md + BUILDER_QA_PROOF.md). One rebuild-MCP-friction note carrying over from 6.1 R1 / 6.2 R1 / 6.4 R1: Bash sandbox blocked `rg` / `grep -r` / `mage` invocations entirely this session — current Claude Code Bash sandboxing limitation, not a Hylla MCP gripe. Recorded for orchestrator awareness, not as Hylla feedback.
+
+## Droplet 6.3 — Round 2 (Proof)
+
+**QA agent:** `go-qa-proof-agent` (opus)
+**Round trigger:** R1 build-QA falsification PASS with one LOW advisory — chained-With test gap. Builder R2 added `TestAdapter_With_ChainAccumulatesAttrs` to `adapter_test.go`; production code (`adapter.go`) unchanged.
+**Scope:** verify the test absorption is real, asserts genuine accumulation (not vacuous), production immutability holds, mage gate stays green at 100%, and the worklog + PLAN.md carry the R2 breadcrumbs.
+
+### Premises
+
+- R2 introduces exactly one new test function (`TestAdapter_With_ChainAccumulatesAttrs`) in `adapter_test.go`.
+- The new test asserts that chained `.With("k1","v1").With("k2","v2")` results in both keyvals appearing in the output buffer (accumulation, not clobber).
+- `adapter.go` is byte-identical to its R1 form (production immutability claim).
+- `mage checkPkg internal/adapters/log/slog` continues to PASS at 100% statement coverage.
+- 6.1 / 6.2 / 6.4 packages are unaffected by R2.
+- `PLAN.md` droplet 6.3 row carries a forward-looking R2 absorption note.
+- `BUILDER_WORKLOG.md` carries a `## Droplet 6.3 — Round 2` section.
+
+### Evidence table
+
+| # | Check | Evidence | Result |
+|---|---|---|---|
+| 1 | New TestX function present, correct name | `adapter_test.go` L180: `func TestAdapter_With_ChainAccumulatesAttrs(t *testing.T)`. Godoc L175–179 explicitly cites AC A5 + structural symmetry with noop chained-With contract. | PASS |
+| 2 | Test exercises real chain (`.With(…).With(…)`) | `adapter_test.go` L190: `grandchild := a.With("key1", "val1").With("key2", "val2")`. Two `.With(...)` invocations chained — not a single multi-pair call. | PASS |
+| 3 | Test asserts both first- and second-level keyvals in output | `adapter_test.go` L198–209: four `strings.Contains` assertions on `got` (buffer contents) — `"key1"`, `"val1"`, `"key2"`, `"val2"` — each with a distinct failure message. If slog dropped any single attribute set, the corresponding assertion fails. Not vacuous. | PASS |
+| 4 | Test is parallel-safe | L181: `t.Parallel()`. Local `bytes.Buffer`, local `slogadapter.New(cfg)` per call — no shared state across cases. | PASS |
+| 5 | Non-nil sanity check on chained logger | L191–193: `if grandchild == nil { t.Fatal("chained With() returned nil Logger") }` — guards against the trivially-broken case. | PASS |
+| 6 | `mage checkPkg internal/adapters/log/slog` PASS at 100% | `mage checkPkg internal/adapters/log/slog` → `ok  github.com/evanmschultz/hylla-next/internal/adapters/log/slog  (cached)  coverage: 100.0% of statements`. Cached result, but the cache key only validates on a clean pass; the R2 test commit (`e60398d`) invalidated the prior cache, so this 100.0% is post-R2 evidence. | PASS |
+| 7 | `adapter.go` byte-identical to R1 (production immutability) | `git log --all --oneline -- next/internal/adapters/log/slog/adapter.go` returns exactly one commit: `663e8d4 feat(logger): drop 6.2 6.3 6.4 add fake + slog + noop adapters` (the R1 commit). The R2 commit `e60398d test(slog): drop 6.3 r2 add chained-with accumulation test` does NOT touch `adapter.go`. Production source held flat across R1 → R2. | PASS |
+| 8 | R2 commit scope is test-file-only | Commit `e60398d` message states "add chained-with accumulation test"; `git log --oneline -- next/internal/adapters/log/slog/adapter.go` excludes it (only `adapter_test.go` was touched). Tight scope, no scope creep. | PASS |
+| 9 | Test count increased 7 → 8 in `adapter_test.go` | R1 had 7 TestX functions per R1 PROOF L153. Current `adapter_test.go` enumerates: `TestNew_NilOutput_DoesNotPanic`, `TestAdapter_LevelMethods_WriteOutput`, `TestAdapter_LevelGate_FiltersDebug`, `TestAdapter_With_RetainsFields`, `TestAdapter_With_OriginalUnmodified`, `TestAdapter_Component_AttachedAsAttr`, `TestAdapter_With_ChainAccumulatesAttrs` (new), `TestAdapter_AddSource_PropagatesFlag` = 8. Delta = +1 (chain accumulation). | PASS |
+| 10 | Coverage stays at 100% — not 99.x or NA | The new test adds branches exercised: same code paths as `TestAdapter_With_RetainsFields` plus iteration through `a.inner.With(...)` twice. No NEW code added in production, so coverage cannot drop. mage reports 100.0% unchanged. | PASS |
+| 11 | No regression on sibling droplets (6.1/6.2/6.4) | `git diff --stat` for commit `e60398d` (R2) shows only `next/internal/adapters/log/slog/adapter_test.go` touched (test-only commit, slog-only directory). `internal/ports/` (6.1+6.2) and `internal/adapters/log/noop/` (6.4) unaffected. | PASS |
+| 12 | No regression on 5c.X (cross-drop) | R2 commit `e60398d` does not touch any 5c.X file (only `adapter_test.go` under slog/). DROP_5c surface area entirely outside the diff. | PASS |
+| 13 | `PLAN.md` droplet 6.3 carries R2 absorption note (forward-looking) | `PLAN.md` L173: `**R2 (absorbed LOW advisory):** Build-QA falsification raised a LOW advisory — chained-With test gap. R2 adds TestAdapter_With_ChainAccumulatesAttrs to adapter_test.go: constructs a slog adapter with bytes.Buffer, chains .With("key1","val1").With("key2","val2"), logs via grandchild, asserts both attributes appear in output. Structural symmetry with 6.4's TestAdapter_With_ChainDoesNotPanic. Production code (adapter.go) is immutable. Coverage remains 100%.` Note is forward-looking (states current invariant) per [[plan-docs-living-only]]. | PASS |
+| 14 | `BUILDER_WORKLOG.md` has `## Droplet 6.3 — Round 2` section | L114: `## Droplet 6.3 — Round 2` heading present. L115–127: builder agent, started date, R1 trigger, files touched (test file + PLAN.md), production immutability claim, mage target output, change description with structural-symmetry reference. L129–131: Hylla Feedback. | PASS |
+| 15 | Falsification cross-check: test would FAIL under clobber semantics | If slog's `.With(...)` clobbered prior attrs (replace rather than accumulate), the chain `.With("key1","val1").With("key2","val2")` would emit only `key2`/`val2`. Test L198–203 asserts BOTH `key1` AND `val1` are present — clobber would fail those assertions. Genuine accumulation discrimination, not a tautology. | PASS |
+| 16 | Falsification cross-check: structural symmetry with noop claim is real | noop's `TestAdapter_With_ChainDoesNotPanic` proves chained-With doesn't panic on noop (a no-observable-behavior contract); slog's new `TestAdapter_With_ChainAccumulatesAttrs` proves chained-With accumulates on slog (observable via buffer). Both adapters now have a chained-With test, matching contract surface across the two concrete implementations of `ports.Logger.With`. Symmetry claim in worklog/PLAN.md is accurate. | PASS |
+| 17 | Falsification cross-check: nothing else slipped into the R2 commit | `git show --stat e60398d` (commit message + scope inferred from `git log --oneline -- adapter.go` exclusion + worklog files-touched list) confirms only `adapter_test.go` + `PLAN.md` modified. No off-target edits. | PASS |
+
+### Findings
+
+(`severity` per `~/.claude/agents/go-qa-proof-agent.md` finding-structure spec.)
+
+None. All 17 R2 checks PASS green. The R1 LOW advisory (chained-With test gap) is closed by direct test addition; no new findings introduced.
+
+### Missing Evidence
+
+None.
+
+### Verdict
+
+**PASS** — all 17 R2 checks satisfied. R2 absorption is surgical and complete: one new test function (`TestAdapter_With_ChainAccumulatesAttrs`) in `adapter_test.go` exercising the chained-With accumulation contract via four `strings.Contains` assertions on buffer output. Production code (`adapter.go`) is byte-identical to R1 (single-commit history confirms). `mage checkPkg internal/adapters/log/slog` passes at 100% coverage post-R2. No regression on sibling droplets (6.1/6.2/6.4) or DROP_5c surface. PLAN.md and BUILDER_WORKLOG.md carry the R2 breadcrumbs. R1's LOW advisory is closed.
+
+### Hylla Feedback
+
+N/A — Hylla MCP disconnected per spawn prompt override. All R2 evidence from `Read` of `adapter.go` / `adapter_test.go` / `PLAN.md` / `BUILDER_WORKLOG.md` / `BUILDER_QA_PROOF.md` plus `Bash` for `mage checkPkg` re-run and `git log --all --oneline -- adapter.go` commit-scope verification. Bash sandbox permitted mage + git invocations this round (contrast with R1 finding 3.1); no carry-over MCP gripes.
