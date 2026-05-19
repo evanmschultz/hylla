@@ -55,3 +55,27 @@ None — Hylla MCP disconnected this session; markdown-only orchestration work.
 ### Hylla Feedback
 
 None — Hylla MCP disconnected; structural ops handled via git directly.
+
+## Droplet 6.5.2.5 — Round 1
+
+- **Builder:** orchestrator (insert droplet post-6.5.2 falsification surfaced old-tree `resources/*` residual; dev approved Path A nuke 2026-05-16).
+- **Completed:** 2026-05-16
+- **Operation:** `git rm -rf resources/llm resources/prompts resources/schema` — deleted 28+ tracked files across 3 subdirectories. `resources/` directory itself auto-removed since it contained no other files.
+- **Files deleted:**
+  - `resources/llm/`: catalog.go, catalog_test.go, metadata_store.go, metadata_store_test.go, model_pricing.go, model_pricing.json, model_pricing_test.go, structured.go, structured_models.json, structured_test.go
+  - `resources/prompts/`: blocks/*.tmpl (10 files), repair.go, repair_summary.tmpl, repair_test.go, store.go, store_test.go
+  - `resources/schema/`: dgraph_v25.dql, embed.go
+- **Mage targets run:** None — intentional broken-compile state continues until 6.5.3 module rename.
+- **Notes:** Per 6.5.2 falsification observation, these old-tree files would compile under the renamed `hylla` module post-6.5.3 and fail `mage check` (spot-check showed broken syntax in `resources/llm/catalog.go`). CLAUDE.md "Project Structure" §"resources/" description update (currently says `example corpora / assets`) routed to 6.5.4 forward-doc scope.
+
+### AC verification
+
+- A6.5.2.5.1: `resources/llm/`, `resources/prompts/`, `resources/schema/` absent. PASS.
+- A6.5.2.5.2: `resources/` directory itself also auto-removed. PASS.
+- A6.5.2.5.3: `git rm` tracked deletions; no untracked surviving. PASS.
+- A6.5.2.5.4: CLAUDE.md untouched here (routed to 6.5.4). PASS.
+- A6.5.2.5.5: No mage check (broken-compile state). PASS.
+
+### Hylla Feedback
+
+None — pure git rm operation.

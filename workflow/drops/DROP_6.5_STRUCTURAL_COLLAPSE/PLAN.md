@@ -109,6 +109,25 @@ Collapse the `next/` subdirectory into the worktree root, eliminating the dual-t
 
 ---
 
+### Droplet 6.5.2.5 — Nuke old-tree `resources/` contents (dev-approved Path A 2026-05-16)
+
+- **State:** done
+- **Paths:**
+  - `resources/llm/` (5 .go + 4 _test.go + 2 .json — entire subdirectory)
+  - `resources/prompts/` (2 .go + 1 _test.go + 11 .tmpl — entire subdirectory)
+  - `resources/schema/` (1 .go + 1 .dql — entire subdirectory)
+- **Packages:** N/A (old-tree leftovers, never imported by rebuild).
+- **Scope:** Per 6.5.2 build-QA falsification observation: `resources/` contained 16 old-tree `.go` files (broken syntax per spot-check at `resources/llm/catalog.go`) + their data files. CLAUDE.md "Project Structure" §"resources/" describes `example corpora / assets (resources/arxiv/...)` — aspirational; actual contents are old-tree implementation. Planner audit conflated description with reality. Post-collapse with module renamed to `hylla` (6.5.3), `go build ./...` would compile these and fail. Per dev decision 2026-05-16 (Path A) + `[[always-lean-clean-consistent]]`: nuke all `resources/*` so the clean-collapse end state contains zero old-tree filesystem residual. If data is needed later, re-add intentionally in a future drop.
+- **Acceptance:**
+  - A6.5.2.5.1: `resources/llm/`, `resources/prompts/`, `resources/schema/` do not exist.
+  - A6.5.2.5.2: If `resources/` directory itself still exists, it's empty (rmdir candidate). If absent, also acceptable.
+  - A6.5.2.5.3: `git status` shows deletions for tracked resources files; no new untracked.
+  - A6.5.2.5.4: CLAUDE.md "Project Structure" §"resources/" description update routed to 6.5.4 forward-doc scope (do NOT touch CLAUDE.md here).
+  - A6.5.2.5.5: No `mage check` — module path still `hylla-next` (broken-compile state continues until 6.5.3).
+- **Blocked by:** 6.5.2
+
+---
+
 ### Droplet 6.5.3 — Module rename: go.mod + all Go import paths + stale magefile strings
 
 - **State:** todo
