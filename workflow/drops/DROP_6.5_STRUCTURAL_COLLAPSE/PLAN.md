@@ -53,11 +53,11 @@ Collapse the `next/` subdirectory into the worktree root, eliminating the dual-t
 **String literals NOT renamed:** `artifact_ref_test.go` contains test-data strings `"github.com/evanmschultz/hylla-next"` and `"github.com/evanmschultz/hylla-next@polyglot-foundation"` — these are parser test inputs exercising `ArtifactRef.Parse` against a specific artifact ID form. The parser handles arbitrary artifact IDs; these test cases remain valid regardless of the current module's name.
 
 **Forward-looking docs requiring update:**
-- `CLAUDE.md` — ≥6 occurrences of `next/` across 3 forward-looking sections: Branch Context § (line 69 ×3 + line 75 ×1), CLI subcommand test gate § (line 206 ×2). The audit originally cited "3 occurrences" conflating section count with occurrence count; the `rg "next/" CLAUDE.md` AC backstop (A6.5.4.1) catches all of them regardless.
+- `CLAUDE.md` — ≥6 occurrences of `next/` across 3 forward-looking sections: Branch Context § (line 69 ×3 + line 75 ×1), CLI subcommand test gate § (line 206 ×2). The `rg "next/" CLAUDE.md` AC backstop (A6.5.4.1) catches all of them. CLAUDE.md line 78 also contains `hylla-next` and `source_dir="next"` (no trailing slash — not matched by `next/` pattern); A6.5.4.1's additional backstops cover these.
 - `SPEC.md` — 3 occurrences at lines 216/226/228 (logger port section; file path examples now at root)
 - `SPEC.md` lines 1752/1757 — references to `next/desktop/` are Hylla rebuild's own `next/` (Wails desktop app wiring in DROP_8F/9F context, NOT a stil-solid project path). Change `next/desktop/` → `desktop/` in both lines. These ARE in scope for 6.5.4.
 - `README.md` — will be `git mv`'d from `next/README.md`; content needs rewrite (old content describes `next/` subdirectory rationale which no longer applies post-collapse)
-- `.gitignore` — three changes: (1) `/next/bin/` entry → `/bin/`; (2) remove dead `/hylla` entry (old-tree binary, never created by rebuild magefile); (3) add `cover.out` entry (rebuild magefile writes this on every `mage check`; currently untracked but also not gitignored)
+- `.gitignore` — three changes: (1) `/next/bin/` entry → `/bin/`; (2) remove dead `/hylla` entry (old-tree binary, never created by rebuild magefile); (3) remove redundant `coverage.out` entry (already covered by `*.out` wildcard at line 12). `cover.out` (rebuild magefile's coverage artifact) is also already covered by `*.out`; no new entry needed.
 
 **CI YAML:** Uses `go-version-file: go.mod` (root) and `mage check` (root) — both correct post-collapse. However, `ci.yml` line 99 invokes `mage bootstrap` and lines 207/305 invoke `mage checkLive`; neither target exists in the rebuild's magefile (`Build`, `Check`, `CheckPkg`, `Fix` only). These old-tree CI scaffolding steps must be removed in 6.5.4 to prevent CI hard-failure on push.
 
@@ -97,13 +97,13 @@ Collapse the `next/` subdirectory into the worktree root, eliminating the dual-t
   - `next/cover.out` → `cover.out` (git mv only if `git ls-files next/cover.out` confirms it is tracked; if not tracked, plain `mv` or `rm` — file must leave `next/` either way so `next/` can be deleted)
   - `next/bin/hylla` — gitignored; delete via `rm -rf next/bin/` (not git-tracked)
   - `next/` — directory should be empty after moves; delete if empty
-  - `.gitignore` — three edits: (1) `/next/bin/` entry → `/bin/`; (2) remove dead `/hylla` entry (line 53); (3) add `cover.out` line (below existing `coverage.out` entry)
+  - `.gitignore` — three edits: (1) `/next/bin/` entry → `/bin/`; (2) remove dead `/hylla` entry (line 53); (3) remove redundant `coverage.out` entry (line 62 — already covered by `*.out` wildcard at line 12)
 - **Packages:** None — no import changes yet; Go files are moved but module path still `hylla-next` (broken compile until 6.5.3). Builder does NOT run `mage check` at end of this droplet.
 - **Acceptance:**
   - A6.5.2.1: `git status` shows renames (not copies) for all moved files: `next/cmd/hylla/main.go` → `cmd/hylla/main.go`, `next/internal/...` → `internal/...`, `next/magefile.go` → `magefile.go`, `next/go.mod` → `go.mod`, `next/README.md` → `README.md`.
   - A6.5.2.2: `ls` at root confirms: `cmd/`, `internal/`, `magefile.go`, `go.mod`, `README.md` present. No `next/` directory present.
   - A6.5.2.3: `git ls-files next/cover.out` was checked; if tracked, `cover.out` appears at root in `git status` as a rename; if untracked, file was moved or removed so `next/` is clean.
-  - A6.5.2.4: `.gitignore` has three edits: (1) `/next/bin/` → `/bin/`; (2) `/hylla` entry removed; (3) `cover.out` entry added (adjacent to `coverage.out`). `rg "^/next/bin/" .gitignore` — zero matches; `rg "^/hylla$" .gitignore` — zero matches; `rg "^cover\.out$" .gitignore` — one match.
+  - A6.5.2.4: `.gitignore` has three edits: (1) `/next/bin/` → `/bin/`; (2) `/hylla` entry removed; (3) redundant `coverage.out` line removed. `rg "^/next/bin/" .gitignore` — zero matches; `rg "^/hylla$" .gitignore` — zero matches; `rg "^coverage\.out$" .gitignore` — zero matches. The `*.out` wildcard (line 12) already covers `cover.out` and `coverage.out`; no additional entry needed.
   - A6.5.2.5: No `mage check` — module path is still `hylla-next` post-move; compile is intentionally broken until 6.5.3.
 - **Blocked by:** 6.5.1
 
@@ -158,9 +158,9 @@ Collapse the `next/` subdirectory into the worktree root, eliminating the dual-t
   - `.goreleaser.yml` — check for stale path references (expected: none; builder verifies and updates if found)
 - **Packages:** N/A — markdown/config only. No `mage check` required.
 - **Acceptance:**
-  - A6.5.4.1: `rg "next/" CLAUDE.md` — zero matches. All ≥6 forward-looking occurrences updated (3 sections: Branch Context, CLI subcommand test gate, Hylla Self-Ingest).
+  - A6.5.4.1: `rg "next/" CLAUDE.md` — zero matches. All ≥6 forward-looking occurrences updated (3 sections: Branch Context, CLI subcommand test gate, Hylla Self-Ingest). Additionally: `rg "hylla-next" CLAUDE.md` — zero matches (lines 75+78 artifact ref updated); `rg "source_dir.*next" CLAUDE.md` — zero matches (line 78 ingest invocation hint updated). These backstops close strings not matched by the `next/` pattern (no trailing slash).
   - A6.5.4.2: `rg "next/" SPEC.md` — zero matches. Logger section lines 216/226/228 show root-relative paths; lines 1752/1757 updated from `next/desktop/` to `desktop/`.
-  - A6.5.4.3: `rg "next/" PLAN.md` from project root — lines 19+25 (Branch Context + Self-Ingest) show no `next/` path references; historical drop rows (lines 40/41/49) untouched.
+  - A6.5.4.3: `git diff HEAD PLAN.md` (project root) shows changes ONLY in the Branch Context row (line 19 area) and Hylla Self-Ingest row (line 25 area); DROP_3/DROP_4/DROP_5/DROP_6 historical rows (lines 40/41/49 and surrounding) and Notes bullets are byte-identical before and after. Historical rows retain `next/` correctly (they are historical truth); only the two forward-looking rows change.
   - A6.5.4.4: `rg "mage bootstrap" .github/workflows/ci.yml` — zero matches; `rg "mage checkLive" .github/workflows/ci.yml` — zero matches. CI no longer references undefined rebuild targets.
   - A6.5.4.5: `README.md` describes the post-collapse tree accurately: no mention of `next/` subdirectory structure.
   - A6.5.4.6: `.golangci.yml` and `.goreleaser.yml` confirmed to have no stale `next/`-prefixed path references (or updated if found).
@@ -175,7 +175,7 @@ Collapse the `next/` subdirectory into the worktree root, eliminating the dual-t
 
 **Rebuild artifact ref change:** After collapse, the rebuild IS the main tree on this branch. The Hylla Self-Ingest artifact ref for rebuild code (`github.com/evanmschultz/hylla-next@polyglot-foundation`) will need updating to `github.com/evanmschultz/hylla@polyglot-foundation` in CLAUDE.md and for any future ingest calls. This is captured in droplet 6.5.4's CLAUDE.md update scope.
 
-**`cover.out` tracking decision:** `git ls-files next/cover.out` returns empty — file is untracked. Builder moves or removes it in 6.5.2 so `next/` is empty (A6.5.2.2). `cover.out` is now explicitly added to `.gitignore` in 6.5.2 (proactive; rebuild's `mage check` writes it to root on every run; without the gitignore entry a careless `git add .` would commit it). The existing `coverage.out` entry does not cover `cover.out`.
+**`cover.out` tracking decision:** `git ls-files next/cover.out` returns empty — file is untracked. Builder moves or removes it in 6.5.2 so `next/` is empty (A6.5.2.2). `cover.out` (rebuild magefile's coverage output) is already gitignored by the `*.out` wildcard at `.gitignore:12` — no explicit entry needed. The pre-existing `coverage.out` line 62 is likewise redundant with `*.out`; 6.5.2 removes both the `/hylla` dead entry and the `coverage.out` redundant entry as a clean tidying pass.
 
 **`next/README.md` rewrite scope (6.5.4):** The content that explains WHY there was a `next/` subdirectory is now historical. The new README.md should describe the current tree shape (post-collapse rebuild at root, cascade workflow under `workflow/drops/`, spec at SPEC.md) — essentially a forward-facing project README. Keep it concise; the detailed project guide lives in CLAUDE.md.
 
