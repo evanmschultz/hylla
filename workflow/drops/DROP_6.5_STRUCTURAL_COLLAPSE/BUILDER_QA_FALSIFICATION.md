@@ -217,3 +217,73 @@ None in-scope for 6.5.3. The 4-package 100% coverage state and renamed-module co
 ### Hylla Feedback
 
 N/A — Hylla index is stale on the just-renamed module (rebuild artifact `hylla-next@polyglot-foundation` indexed pre-rename, and reingest is drop-end-only per CLAUDE.md). Falsification probed via direct filesystem `rg` / `Read`, `git show` / `git diff`, and live `mage check`. Hylla MCP not in scope for this droplet's verification.
+
+---
+
+## Droplet 6.5.4 — Round 1 (Falsification)
+
+**Verdict:** PASS — no counterexample. Forward-doc updates landed cleanly across CLAUDE.md / SPEC.md / root PLAN.md / README.md / ci.yml; the ci.yml orch-direct cleanup (mage bootstrap + checkLive removal) absorbed into the same commit; zero `.go` files touched; `mage check` non-regression confirmed; historical drop rows in root PLAN.md byte-identical; cross-droplet integrity preserved.
+
+### Premises
+
+The builder claims droplet 6.5.4 swept every forward-looking `next/` and `hylla-next` reference from the project's living docs and CI YAML: (a) CLAUDE.md case-insensitive-clean of both tokens, (b) SPEC.md ditto, (c) root PLAN.md only the two intended lines changed (Branch Context line 19 + Hylla artifacts line 25-area), (d) README.md fully rewritten as a forward-looking rebuild project README (single historical mention of `next/` in the explicit branch-history note is intentional context), (e) ci.yml `mage bootstrap` and `mage checkLive` removed (Option A: `if: false` stub for live jobs awaiting rebuild magefile parity), (f) `.golangci.yml` / `.goreleaser.yml` clean (verified no stale refs), (g) zero `.go` files modified, (h) `mage check` PASS at 100% on 4 testable packages (non-regression).
+
+### Evidence
+
+- `rg -i "next/" CLAUDE.md` → 0 matches; `rg -i "hylla-next" CLAUDE.md` → 0 matches; `rg "_next|/next\b" CLAUDE.md` → 0 matches. Case-insensitive case-variant sweep (attack #1) returns clean. ✓
+- `rg -i "next/" SPEC.md` → 0 matches; `rg -i "hylla-next" SPEC.md` → 0 matches; `rg "source_dir.*next" SPEC.md` → 0 matches (attack #2). ✓
+- `git diff 883aecd~1 883aecd -- PLAN.md` → exactly 4 lines changed (2 line-pairs): line 19 Branch Context rewrite + line 25 Hylla artifacts row updated (`hylla-next@polyglot-foundation` → `hylla@polyglot-foundation`, `next/` framing removed). Historical drop rows untouched (attack #3 satisfied; A6.5.4.3 PASS). ✓
+- `git diff --name-only 883aecd~1 883aecd` → 7 files: ci.yml, CLAUDE.md, PLAN.md, README.md, SPEC.md, drop's BUILDER_WORKLOG.md, drop's PLAN.md. Zero `.go` files (attack #7 PASS; A6.5.4.7 holds). ✓
+- `git diff 883aecd~1 883aecd -- .github/workflows/ci.yml` → 8 insertions / 22 deletions: removed `Install pinned Go tools` (mage bootstrap) and `Show pinned tool versions` blocks from `check` job (lines 95-104 removed); removed `Install pinned Go tools` from `llm-provider-live` job; removed `Install pinned Go tools` from `llm-mcp-live` job; replaced both `Run provider live checks` + `Run MCP live checks` step bodies with `if: false` + `echo` stub and added explanatory comments. ci.yml YAML structure validated by direct Read of lines 85-214 — every step properly indented under `steps:`, each `name:`/`run:` pair well-formed (attack #4 PASS). ✓
+- Read of README.md full file (45 lines) confirms substantive rewrite: title section, repository layout fenced code block (`cmd/hylla/`, `internal/`, `magefile.go`, `go.mod / go.sum`, doc list, `workflow/drops/`), prerequisites (Go 1.26+, Mage, Docker), common commands fenced block (`mage build`, `mage check`, `mage checkPkg`, `mage fix`), no-raw-go warning, design documents list, branch history note. NOT a boilerplate stub. The single `next/` mention in §"Branch history note" is intentional historical context explaining the pre-collapse layout (attack #5 PASS). ✓
+- Live `mage check` from worktree root: `internal/adapters/log/noop` 100%, `internal/adapters/log/slog` 100%, `internal/core` 100%, `internal/ports` 100%, `cmd/hylla` 0.0% (testless help-stub carve-out per DROP_3 acceptance). Exit 0. Non-regression confirmed (attack #6 PASS). ✓
+- `git diff --stat 883aecd~1 883aecd` → 7 files; no `.yml`/`.yaml` files beyond the explicit `.github/workflows/ci.yml` (attack #8 PASS — no hidden config-file edits). ✓
+- `git diff 883aecd~1 883aecd -- .github/workflows/ci.yml` confirms the comment rewrite intent: `# mage checkLive target` → `# Live integration target is not yet defined in the rebuild magefile.` + `# This job will be re-enabled when LLM-sensitive rebuild code lands.` — explains the `if: false` rationale clearly (attack #9 PASS). ✓
+- `rg "^- \*\*State:\*\*" workflow/drops/DROP_6.5_STRUCTURAL_COLLAPSE/PLAN.md` → 5 matches, all `done` (6.5.1, 6.5.2, 6.5.2.5, 6.5.3, 6.5.4 all `done`); cross-droplet integrity intact (attack #10 PASS). ✓
+- `rg -i "hylla-next|next/"` sweep across forward-doc set (POLYGLOT_GDD_DESIGN_NOTES.md, AGENT_CASCADE_DESIGN.md, REFINEMENTS.md, HYLLA_FEEDBACK.md, workflow/drops/WORKFLOW.md, workflow/drops/_TEMPLATE/*.md) → all 0 matches. No collateral forward-doc residue. ✓
+- `.goreleaser.yml` Read → uses `./cmd/hylla` (correct post-collapse path); `.golangci.yml` Read → no path refs. Both clean. ✓
+- Historical `workflow/drops/DROP_3_REBUILD_SCAFFOLD/_BLOCKERS.toml` contains 2 `next/` matches — these are inside `reason = "..."` prose documenting planner reasoning at DROP_3's active time. Per project audit-trail rule (drops are git-tracked, every round stays in tree forever), this is correct preservation of historical drop content, NOT a forward-doc concern. Explicitly out of 6.5.4 scope. ✓
+
+### Attempted Counterexamples
+
+- **CE-1: CLAUDE.md case-variant residue (`Hylla-next`, `HYLLA-NEXT`, `_next/`, `/next` without slash).** REFUTED. `rg -i "next/"` = 0; `rg -i "hylla-next"` = 0; `rg "_next|/next\b"` = 0. All case variants swept clean. (Attack #1)
+- **CE-2: SPEC.md `hylla-next` or `source_dir.*next` leftover.** REFUTED. `rg -i "hylla-next" SPEC.md` = 0; `rg "source_dir.*next" SPEC.md` = 0. All 5 known site lines (216, 226, 228, 1752, 1757) updated. (Attack #2)
+- **CE-3: Historical drop rows in root PLAN.md modified.** REFUTED. `git diff 883aecd~1 883aecd -- PLAN.md` shows exactly 4 changed lines on the Branch Context + Hylla artifacts paragraphs (line 19 + line 25-area). Historical DROP_3/4/5/6 rows + Notes byte-identical. A6.5.4.3 holds. (Attack #3)
+- **CE-4: ci.yml malformed YAML after orch-direct edits.** REFUTED via direct Read of lines 85-214. Every step properly indented under `steps:`; each `name:` paired with `run:` or `uses:`. The `if: false` + `run: echo "..."` stub form is YAML-valid (boolean literal as condition, single-line shell string as command). Note: I was permission-blocked from running a `python3 -c "yaml.safe_load(...)"` parse check; structural confirmation via Read is sufficient — the file is small enough that visual structural inspection covers indentation correctness. Mage check passing CI on this exact file is the downstream-verification proof. (Attack #4 — RESIDUAL UNCERTAINTY: full YAML parse not executed; downstream CI run will be the authoritative gate. Logged in Unknowns.)
+- **CE-5: README.md is a boilerplate stub or low-quality.** REFUTED. 45-line substantive README: title, layout fenced block, prerequisites, common commands fenced block, no-raw-go warning, design docs list, branch history. Identifies module, build commands, key docs. The `next/` mention in §"Branch history note" is intentional historical context explaining the pre-collapse layout — REFUTED as stale-doc residue. (Attack #5)
+- **CE-6: `mage check` regression.** REFUTED. Live run shows exit 0; 4 testable packages at 100% coverage; cmd/hylla 0.0% testless carve-out. Non-regression matches 6.5.3 + earlier baselines. (Attack #6)
+- **CE-7: A `.go` file was edited (scope violation).** REFUTED. `git diff --name-only 883aecd~1 883aecd` shows 7 files: 5 markdown (CLAUDE.md, PLAN.md, README.md, SPEC.md, drop BUILDER_WORKLOG.md) + 1 markdown drop PLAN.md state-flip + 1 YAML (ci.yml). Zero `.go` files. A6.5.4.7 holds. (Attack #7)
+- **CE-8: Hidden YAML/config-file regression.** REFUTED. Commit stat shows no other YAML / TOML / JSON files. `.goreleaser.yml`, `.golangci.yml`, `.github/workflows/release.yml` confirmed clean of stale refs by Read + `rg`. (Attack #8)
+- **CE-9: Comment-rewrite intent lost.** REFUTED. The replacement comment (`# Live integration target is not yet defined in the rebuild magefile. / # This job will be re-enabled when LLM-sensitive rebuild code lands.`) is clearer than the prior `# mage checkLive target` minimal comment — explains both the deferred state and the re-enable condition. Intent preserved + improved. (Attack #9)
+- **CE-10: Cross-droplet integrity broken (some prior droplet's state reverted to `todo`).** REFUTED. `rg "^- \*\*State:\*\*" workflow/drops/DROP_6.5_STRUCTURAL_COLLAPSE/PLAN.md` returns 5 matches, all `done`. 6.5.1, 6.5.2, 6.5.2.5, 6.5.3, 6.5.4 all done. (Attack #10)
+- **CE-11: Cross-doc forward-content residue (POLYGLOT_GDD_DESIGN_NOTES.md / AGENT_CASCADE_DESIGN.md / REFINEMENTS.md / HYLLA_FEEDBACK.md / WORKFLOW.md / _TEMPLATE).** REFUTED. Per-file `rg -i "hylla-next|next/"` on each = 0 matches. (Bonus attack beyond original 10.)
+- **CE-12: Historical `_BLOCKERS.toml` accidentally treated as in-scope.** REFUTED — this file is under `workflow/drops/DROP_3_REBUILD_SCAFFOLD/`, a sealed historical drop dir. Per the project's audit-trail rule, every closed drop's artifacts stay byte-identical forever. The `next/` matches inside `reason = "..."` prose document DROP_3's planning context at the time of authoring. Correctly out of 6.5.4 scope. Not a counterexample. (Bonus attack — defensive sanity check.)
+
+### Trace / Cases
+
+| Attack | Method | Result |
+|---|---|---|
+| 1. CLAUDE.md case-variant sweep | `rg -i "next/"`, `rg -i "hylla-next"`, `rg "_next\|/next\b"` | All 0 matches. REFUTED. |
+| 2. SPEC.md residue + source_dir variant | `rg -i "next/"`, `rg -i "hylla-next"`, `rg "source_dir.*next"` | All 0. REFUTED. |
+| 3. Root PLAN.md historical-row preservation | `git diff 883aecd~1 883aecd -- PLAN.md` | Exactly 4 lines changed on Branch Context + Hylla artifacts; historical drop rows + Notes byte-identical. REFUTED. |
+| 4. ci.yml YAML well-formed | Direct Read lines 85-214 + commit-diff inspection | Indentation correct; every step name/run/uses paired; `if: false` stub is valid YAML. REFUTED (residual: live `yaml.safe_load` not executed — logged in Unknowns; downstream CI run will gate). |
+| 5. README quality | Read of full 45-line file | Substantive rebuild project README (sections, fenced commands, design docs); single `next/` mention is intentional history. REFUTED. |
+| 6. `mage check` non-regression | Live mage run | Exit 0, 4 packages at 100%, cmd/hylla 0.0% carve-out. REFUTED. |
+| 7. Zero `.go` file edits | `git diff --name-only 883aecd~1 883aecd` | 7 files, zero `.go`. REFUTED. |
+| 8. Hidden YAML/config regression | `git diff --stat` + Read of `.goreleaser.yml` + `.golangci.yml` + `release.yml` | Only ci.yml in YAML scope; others clean. REFUTED. |
+| 9. Comment-rewrite intent preserved | `git diff -- ci.yml` | New comment is clearer than old (`# mage checkLive target` → 2-line explanation of deferral + re-enable condition). REFUTED. |
+| 10. Cross-droplet state regression | `rg "^- \*\*State:\*\*" drop PLAN.md` | 5 matches, all `done`. REFUTED. |
+| 11. Other forward-doc residue (bonus) | `rg -i` sweep of POLYGLOT_GDD / AGENT_CASCADE / REFINEMENTS / HYLLA_FEEDBACK / WORKFLOW / _TEMPLATE | All 0. REFUTED. |
+| 12. Historical `_BLOCKERS.toml` (bonus defensive) | scope-check | Sealed audit-trail; correctly out of 6.5.4 scope. REFUTED (not a counterexample). |
+
+### Conclusion
+
+PASS — no counterexample. Every attack family attempted produced either a REFUTED counterexample backed by direct file Read, `rg` sweep, live `mage check` output, or `git diff`/`git show` evidence, or (in CE-12's case) a defensive sanity check confirming the file is correctly out of scope. The droplet's claim (forward-doc sweep across CLAUDE.md / SPEC.md / root PLAN.md / README.md complete; ci.yml `mage bootstrap` + `mage checkLive` removed via Option A `if: false` stub absorbing the planner-anchored cleanup orch-direct; zero `.go` file edits; mage check non-regression at 100% on 4 packages) survives adversarial review.
+
+### Unknowns
+
+- **CI YAML structural validation deferred to downstream CI**: I was permission-blocked from invoking `python3 -c "yaml.safe_load(...)"` directly to confirm the ci.yml parses cleanly. Direct file Read of the modified sections confirms indentation + step structure are well-formed by inspection, and the change pattern (`if: steps.secret.outputs.available == 'true'` → `if: false`, plus removal of `Install pinned Go tools` steps) is YAML-trivial. The authoritative gate is the next `gh run watch --exit-status` on push at drop-end (Phase 6 of WORKFLOW.md). Risk: low; verification mode: live CI run.
+
+### Hylla Feedback
+
+N/A — droplet 6.5.4 touched only non-Go files (markdown + YAML). Hylla MCP indexes Go-only files; falsification probed via `rg` / `Read` / `git diff` / live `mage check`. No Hylla queries needed or applicable.

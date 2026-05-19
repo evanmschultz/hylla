@@ -207,3 +207,78 @@ None.
 ### Hylla Feedback
 
 N/A — droplet 6.5.3 touched only string content within already-known Go files (import-path renames + godoc-string rename + magefile docstring sweep). No new symbols, no graph-walk needed, no semantic discovery questions. Verification used `rg` / `git show` / direct `Read` / `mage check` only. Hylla MCP would have offered no additional grounding for a text-replacement verification.
+
+## Droplet 6.5.4 — Round 1 (Proof)
+
+**Reviewer:** go-qa-proof-agent (opus)
+**Date:** 2026-05-18
+**Commit reviewed:** `883aecd docs(structural): drop 6.5.4 forward-doc updates + ci.yml option a`
+**Verdict:** PASS
+
+### Premises
+
+- Droplet 6.5.4's claim: all forward-looking `next/` / `hylla-next` / `source_dir="next"` references cleared from CLAUDE.md, SPEC.md, project-root PLAN.md (Branch Context + Hylla artifacts rows only — historical drop rows preserved), and `.github/workflows/ci.yml` (`mage bootstrap` steps removed, `mage checkLive` invocations stubbed); README.md rewritten as forward-facing rebuild README; `.golangci.yml` / `.goreleaser.yml` confirmed clean; zero `.go` files in the droplet diff; no regression on `mage check`; PLAN.md droplet 6.5.4 state flipped to `done`; BUILDER_WORKLOG.md `## Droplet 6.5.4 — Round 1` section present.
+- Acceptance criteria A6.5.4.1–A6.5.4.7 (per drop PLAN.md rows 180–186, post-R3-amended scope) must each hold.
+- Spawn additional checks: no regression on `mage check`; PLAN.md droplet 6.5.4 state = `done`; BUILDER_WORKLOG.md Round 1 section present.
+
+### Evidence
+
+- **`rg "next/" CLAUDE.md`**, **`rg "hylla-next" CLAUDE.md`**, **`rg 'source_dir.*next' CLAUDE.md`**: each returns 0 matches.
+- **`rg "next/" SPEC.md`**: 0 matches.
+- **`git diff HEAD~5 HEAD -- PLAN.md`**: `1 file changed, 2 insertions(+), 2 deletions(-)`. Diff hunk header `@@ -16,13 +16,13 @@` shows changes confined to a single 13-line window centered on the Branch Context section. The two line-level changes are at line 19 (Branch Context paragraph: `next/` framing → "rebuild is the only tree") and line 25 (first Hylla artifact bullet: `hylla-next@polyglot-foundation` ingested from `next/` → `hylla@polyglot-foundation` ingested from the worktree root). No other section of PLAN.md touched.
+- **`rg "mage bootstrap|mage checkLive" .github/workflows/ci.yml`**: 0 matches. **`rg -n "checkLive|bootstrap" .github/workflows/ci.yml`** returns only 2 matches at lines 195 and 291 — both inside `echo "... checkLive ..."` strings in the deferred-job stub bodies (not actual `mage checkLive` invocations); the orch-direct comment rewrite removed the literal `mage checkLive` substring as instructed.
+- **`cat README.md`** (50 lines): forward-facing rebuild README. Header `# Hylla — rebuild (\`polyglot-foundation\` branch)`; describes Go source at worktree root with no subdirectory separation; lists `cmd/hylla/`, `internal/`, `magefile.go`, `go.mod`, `CLAUDE.md`, `PLAN.md`, `SPEC.md`, `workflow/drops/` layout; lists prerequisites (Go 1.26+, Mage v1.17.0, Docker); lists mage commands (`build`, `check`, `checkPkg`, `fix`); points to design docs (SPEC.md, POLYGLOT_GDD_DESIGN_NOTES.md, CLAUDE.md, AGENT_CASCADE_DESIGN.md); branch-history note at end records the DROP_6.5 collapse without preserving stale `next/`-rationale framing. Zero mentions of `next/` subdirectory as a current artifact.
+- **`rg "next/" .golangci.yml`**, **`rg "hylla-next" .golangci.yml`**, **`rg "next/" .goreleaser.yml`**, **`rg "hylla-next" .goreleaser.yml`**: all 0 matches.
+- **`git diff --stat HEAD~1 HEAD`** (commit 883aecd) lists 7 files changed: `.github/workflows/ci.yml` (30 ±, 7+/23−), `CLAUDE.md` (17 ±, 4+/13−), `PLAN.md` (4 ±, 2+/2−), `README.md` (50 ±, 36+/14−), `SPEC.md` (10 ±, 5+/5−), `workflow/drops/DROP_6.5_STRUCTURAL_COLLAPSE/BUILDER_WORKLOG.md` (29+/0−), `workflow/drops/DROP_6.5_STRUCTURAL_COLLAPSE/PLAN.md` (2 ±, 1+/1−). **Zero `.go` files in the file list.** All edits are markdown / YAML / TOML or droplet-internal workflow updates.
+- **Project-wide `rg "next/" -l --hidden`** returns no files outside `workflow/drops/` (which contain historical drop content correctly preserved).
+- **Project-wide `rg "hylla-next" -l --hidden`** returns no files outside `workflow/drops/` (workflow drop historical content correctly preserved).
+- **`mage check`** from worktree root (post-droplet): `internal/adapters/log/noop` 100%, `internal/adapters/log/slog` 100%, `internal/core` 100%, `internal/ports` 100%, `cmd/hylla` testless (gate no-op). Identical to droplet 6.5.3 R1 baseline — no regression.
+- **PLAN.md droplet 6.5.4 row 158**: `- **State:** done`.
+- **BUILDER_WORKLOG.md lines 118–145**: `## Droplet 6.5.4 — Round 1` section. Records builder identity (go-builder-agent), completion date 2026-05-18, complete per-file edit list (CLAUDE.md sections rewritten, SPEC.md lines 216/226/228 + 1752/1757 updated, README.md full rewrite, root PLAN.md Branch Context + Hylla artifacts rows, ci.yml `mage bootstrap` removed + `mage checkLive` stubbed via `if: false`, drop PLAN.md state flip), explicit per-AC PASS lines for A6.5.4.1–A6.5.4.7, confirmations on `.golangci.yml` / `.goreleaser.yml` cleanliness, and Hylla Feedback (N/A — markdown/YAML only).
+- **`git log --oneline -10`**: commit `883aecd docs(structural): drop 6.5.4 forward-doc updates + ci.yml option a` is HEAD. Sits cleanly atop droplet 6.5.3 build-QA close (`feacf95`) → 6.5.3 build (`733f3ec`) → 6.5.2.5 (`161924e`) → 6.5.2 (`aff7d65` + `2c2e800`) → 6.5.1 build-QA (`8c81c78`) → 6.5.1 (`5adf924`).
+- **Drop dir state**: `BUILDER_QA_PROOF.md` (this file), `BUILDER_QA_FALSIFICATION.md`, `BUILDER_WORKLOG.md`, `CLOSEOUT.md`, `PLAN.md`, plus 3 plan-QA pairs (`PLAN_QA_PROOF.md` + `R2` + `R3` and matching falsification rounds) — all expected per the cascade audit-trail discipline.
+
+### Trace or cases
+
+**A6.5.4.1 — CLAUDE.md has zero `next/`, zero `hylla-next`, zero `source_dir.*next` occurrences.**
+Direct `rg` queries each return 0. The Branch Context section now says "The rebuild lives at the worktree root" (single-tree statement); the Hylla Self-Ingest section's single artifact ref reads `github.com/evanmschultz/hylla@polyglot-foundation` ingested from the worktree root (no `source_dir` override); the Project Structure list no longer carries a `next/` bullet; the CLI subcommand test gate paragraph refers to `cmd/hylla/` (root) without `next/` prefix. All three planned update sites + the implicit `resources/` bullet removal cleared. **Holds.**
+
+**A6.5.4.2 — SPEC.md has zero `next/` occurrences.**
+`rg "next/" SPEC.md` returns 0. The 5 historically inventoried sites (logger section lines 216 / 226 / 228 — file path examples now root-relative; track-2 lines 1752 / 1757 — Wails desktop wiring now `desktop/` not `next/desktop/`) all clear. **Holds.**
+
+**A6.5.4.3 — `git diff HEAD~5 HEAD -- PLAN.md` shows changes ONLY in Branch Context + Hylla Self-Ingest sections.**
+Full diff is a single `@@ -16,13 +16,13 @@` hunk: 2 lines changed (line 19 Branch Context paragraph; line 25 first Hylla artifact bullet). Lines 30 (DROP_1 note), 31 (DROP_2 note), 32 (DROP_3-onward note), 38–43 (Drop Tree rows DROP_1–DROP_6 with their `next/`-containing historical titles), 47–49 (Notes bullets), and every other line of the file are byte-identical pre/post. The 5-commit `HEAD~5..HEAD` window confirms no prior structural-collapse droplet edited PLAN.md (only 6.5.4 did). Historical row preservation is correct — those rows record what was true at the time of those drops. **Holds.**
+
+**A6.5.4.4 — `rg "mage bootstrap|mage checkLive" .github/workflows/ci.yml` returns 0.**
+The literal `mage bootstrap` and `mage checkLive` substrings are gone. The two surviving `checkLive` substrings at lines 195/291 are inside `echo` strings declaring "provider live checks deferred — no rebuild checkLive target yet" and "MCP live checks deferred — no rebuild checkLive target yet" respectively. These are explanatory comments inside `if: false` stub jobs, not actual invocations — the AC's exact-substring `mage checkLive` query passes them by. The orch-direct comment rewrite mentioned in the spawn-task context successfully removed the literal `mage <target>` substring while preserving the deferral-explanation prose. **Holds.**
+
+**A6.5.4.5 — README.md exists at root with rebuild-project content (not the obsolete `next/`-rationale content from `git mv`).**
+`README.md` (50 lines, 2.0K) opens with `# Hylla — rebuild (\`polyglot-foundation\` branch)` and immediately states "The Go source tree lives at the worktree root — no subdirectory separation." Repository layout block lists root-relative paths only (`cmd/hylla/`, `internal/`, `magefile.go`, etc.). Prerequisites, mage commands, design documents, and a closing branch-history note round it out. The closing note explicitly acknowledges that "The `polyglot-foundation` branch previously carried the old Hylla tree at root alongside the rebuild under a `next/` subdirectory. DROP_6.5 (2026-05-18) collapsed the rebuild to root and removed the old tree." This is the correct framing of `next/` as historical, not the obsolete forward-facing `next/`-as-current content the pre-rewrite README carried. **Holds.**
+
+**A6.5.4.6 — `.golangci.yml` + `.goreleaser.yml` confirmed clean.**
+Direct `rg` queries against both files for both `next/` and `hylla-next` patterns each return 0. Builder's R1 worklog declared no edits were needed; the verification confirms no edits should have been needed. **Holds.**
+
+**A6.5.4.7 — `git diff --stat HEAD~1 HEAD` shows zero `.go` files touched.**
+Commit 883aecd's file list: `.github/workflows/ci.yml`, `CLAUDE.md`, `PLAN.md`, `README.md`, `SPEC.md`, `workflow/drops/DROP_6.5_STRUCTURAL_COLLAPSE/BUILDER_WORKLOG.md`, `workflow/drops/DROP_6.5_STRUCTURAL_COLLAPSE/PLAN.md` — 7 files, all markdown / YAML / workflow-tracking. Zero `.go` files. **Holds.**
+
+**Spawn additional check 7 — `mage check` PASS, no regression.**
+Fresh `mage check` from worktree root completes successfully. Per-package coverage identical to droplet 6.5.3 R1's terminal verify: `internal/adapters/log/noop` 100%, `internal/adapters/log/slog` 100%, `internal/core` 100%, `internal/ports` 100%, `cmd/hylla` 0% (testless package; gate no-op). The markdown/YAML-only droplet introduced no Go-compilation surface change; the mage gate confirms zero regression. **Holds.**
+
+**Spawn additional check 8 — PLAN.md droplet 6.5.4 state = `done` + BUILDER_WORKLOG.md Round 1 section present.**
+Drop PLAN.md line 158 inside `### Droplet 6.5.4 — Forward-looking doc updates (CLAUDE.md, SPEC.md, README.md)`: `- **State:** done`. BUILDER_WORKLOG.md line 118: `## Droplet 6.5.4 — Round 1`. Section lines 118–145 carry complete builder record. **Holds.**
+
+### Conclusion
+
+**PASS.** Droplet 6.5.4 R1 build clears every `next/` / `hylla-next` / `source_dir="next"` forward-looking reference from CLAUDE.md, SPEC.md, and the project-root PLAN.md's Branch Context + Hylla artifacts rows; preserves historical drop rows byte-identical (DROP_3 / DROP_4 / DROP_5 / DROP_6 rows retain their `next/`-containing titles correctly as historical truth); rewrites README.md as a forward-facing rebuild project README that frames `next/` as historical rather than current; removes the `mage bootstrap` and `mage checkLive` invocations from `.github/workflows/ci.yml` (the latter via `if: false` stub-job replacement with explanatory deferral comments — verifying the orch-direct fix that scrubbed the literal `mage checkLive` substring); confirms `.golangci.yml` and `.goreleaser.yml` are clean; touches zero `.go` files in the diff; passes `mage check` at 100% coverage on the four test-bearing packages with no regression from droplet 6.5.3 R1's baseline; and flips PLAN.md droplet 6.5.4 state to `done` with a complete BUILDER_WORKLOG.md Round 1 entry. All seven ACs (A6.5.4.1–A6.5.4.7) hold; both spawn additional checks (no regression + PLAN/worklog state) hold. This is the **terminal markdown/YAML forward-doc cleanup** for DROP_6.5 — combined with droplet 6.5.3 R1's Go-code terminal verify, DROP_6.5's structural collapse is complete: the rebuild's Go module + tree shape + forward-looking docs + CI config all reflect the post-collapse end state.
+
+### Unknowns
+
+None affecting the verdict.
+
+### Findings
+
+None.
+
+### Hylla Feedback
+
+N/A — droplet 6.5.4 touched only markdown + YAML files (CLAUDE.md, SPEC.md, PLAN.md, README.md, .github/workflows/ci.yml, drop-internal workflow docs). Hylla is Go-code semantics only; no Hylla queries were needed or applicable for forward-doc verification. Verification used `rg` / `git diff` / `git log` / `cat` / `Read` / `mage check` only.
