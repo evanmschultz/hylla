@@ -1,6 +1,6 @@
 # DROP_6.5 — STRUCTURAL_COLLAPSE
 
-**State:** planning
+**State:** done
 **Blocked by:** —
 **Paths (expected):** `cmd/`, `internal/`, `magefile.go`, `go.mod`, `go.sum`, `README.md`, `.gitignore`, `CLAUDE.md`, `SPEC.md`, `next/` (full subtree — moved to root)
 **Packages (expected):** `github.com/evanmschultz/hylla-next/internal/core`, `github.com/evanmschultz/hylla-next/internal/ports`, `github.com/evanmschultz/hylla-next/internal/adapters/log/noop`, `github.com/evanmschultz/hylla-next/internal/adapters/log/slog`, `github.com/evanmschultz/hylla-next/cmd/hylla` (all renamed → `github.com/evanmschultz/hylla/...`)
@@ -8,7 +8,7 @@
 **Workflow:** `workflow/drops/WORKFLOW.md`
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Started:** 2026-05-18
-**Closed:** —
+**Closed:** 2026-05-18
 
 ## Scope
 
