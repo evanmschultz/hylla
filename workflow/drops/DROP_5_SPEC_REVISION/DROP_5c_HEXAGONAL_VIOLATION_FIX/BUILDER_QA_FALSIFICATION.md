@@ -515,3 +515,227 @@ Matches A20 requirement (PLAN.md line 166): "Callers constructing a `fileURI` fr
 ### Hylla Feedback
 
 N/A — Hylla MCP unavailable this session per spawn prompt overrides. All evidence gathered via `Read` (old-tree + new-tree port files, 5c.1 types.go, PLAN.md 5c.2 spec and Notes) and `Bash` (`mage checkPkg internal/ports`, `mage build`). Both new port files are fresh-Go content the current Hylla index would not yet cover (pre-ingest); `Read` is the correct evidence channel for fresh code.
+
+## Droplet 5c.3 — Round 1 (Falsification)
+
+### Claim under attack
+
+Builder 5c.3 created three files in `next/internal/ports/`:
+- `parser_fake.go` (33 LOC, `package ports`): `FakeParser` test double implementing `ParserPort` with `Files []ParsedFile` + `Err error` fields.
+- `lsp_fake.go` (75 LOC, `package ports`): `FakeLSP` test double implementing `LSPPort` with per-method `<Method>Result` + `<Method>Err` field pairs.
+- `ports_test.go` (215 LOC, `package ports_test`): 5 `TestX` functions + 2 compile-time interface-satisfaction assertions.
+
+Builder reported: `mage checkPkg internal/ports` PASS at 100.0% coverage.
+
+### Evidence sources used
+
+- `Read` on `next/internal/ports/parser_fake.go`, `next/internal/ports/lsp_fake.go`, `next/internal/ports/ports_test.go`, `next/internal/ports/parser.go`, `next/internal/ports/lsp.go`.
+- `Bash` (`mage checkPkg internal/ports`, `mage check`) — both exit 0.
+- Direct-inspection import audit (Bash `grep -E` denied; falling back to in-Read inspection — both fakes import only `"context"`; ports_test.go imports only `context`, `errors`, `testing`, `github.com/evanmschultz/hylla-next/internal/ports`).
+- Hylla MCP unavailable per spawn overrides.
+
+### Attack Surface Coverage
+
+| # | Attack | Verdict | Severity |
+|---|---|---|---|
+| 1 | 100% coverage cache-stale | REFUTED | — |
+| 2 | Test exercise completeness (every method hit) | REFUTED | — |
+| 3 | Compile-time assertion presence | REFUTED | — |
+| 4 | Package convention (`ports` vs `ports_test`) | REFUTED | — |
+| 5 | Placeholder-test guard (≥1 TestX) | REFUTED | — |
+| 6 | Fail-loud-always on zero-value FakeLSP | REFUTED | — |
+| 7 | Forbidden imports (`go/ast`, `golang.*`, `internal/lang/go`) | REFUTED | — |
+| 8 | Test naming convention (`Test<Type>_<Method>`) | REFUTED | — |
+| 9 | Table-driven form for input variants | REFUTED | — |
+| 10 | Hex-violation absorbed (zero Go-specific types in fakes) | REFUTED | — |
+| 11 | `mage check` repo-wide PASS | REFUTED | — |
+| 12 | fileURI Godoc on fake methods | REFUTED | — |
+| 13 | FakeLSP per-method result+err symmetry | REFUTED | — |
+| 14 | Subtest-coverage symmetry across 5 TestX functions | LATENT | LOW |
+
+### Attack Details
+
+#### Attack 1 — 100% coverage cache-stale (REFUTED)
+
+**Hypothesis:** The reported `coverage: 100.0% of statements` comes from a cached test run that predates a regression.
+
+**Walk-through:** `mage checkPkg internal/ports` shows `(cached)` marker. `mage check` repo-wide *also* shows `internal/ports (cached) coverage: 100.0% of statements` and exits 0 with no FAIL banner. Go's test cache is invalidated by source-file mtime changes, so if any of `parser_fake.go`, `lsp_fake.go`, or `ports_test.go` had been edited post-cache, the cache marker would be absent. Both invocations report cached + 100%, which means the cached result is the current source-truth snapshot. REFUTED.
+
+#### Attack 2 — Test exercise completeness (REFUTED)
+
+**Hypothesis:** Some method on `FakeParser` or `FakeLSP` is exported but never called by any test, so the 100% coverage masks an unexercised branch.
+
+**Walk-through:** Per-method exercise audit:
+- `FakeParser.ParseFiles` — called in `TestFakeParser_ParseFiles` lines 28, 45, 53 (success, error, zero-value subtests). ✓
+- `FakeLSP.Definition` — called in `TestFakeLSP_Definition` lines 77, 89. ✓
+- `FakeLSP.PackageInfo` — called in `TestFakeLSP_PackageInfo` lines 109, 121. ✓
+- `FakeLSP.References` — called in `TestFakeLSP_References` lines 144, 159, 167 (success, error, zero-value subtests). ✓
+- `FakeLSP.Doc` — called in `TestFakeLSP_Doc` lines 186, 198, 206 (success, error, zero-value subtests). ✓
+
+Every exported method on both fakes is exercised. 100% coverage is real coverage, not cached-from-stale-build. REFUTED.
+
+#### Attack 3 — Compile-time assertion presence (REFUTED)
+
+**Hypothesis:** One or both compile-time assertions missing — the interface-drift safety net depends on both.
+
+**Evidence:** `ports_test.go` lines 14-15:
+```go
+var _ ports.ParserPort = (*ports.FakeParser)(nil)
+var _ ports.LSPPort = (*ports.FakeLSP)(nil)
+```
+Both present, declared at package scope (file-level, not function-scoped — so the assertion fires at every compile, not just at test runtime). REFUTED.
+
+#### Attack 4 — Package convention (REFUTED)
+
+**Hypothesis:** Files placed in wrong packages (fakes in `ports_test`, or test in `ports`).
+
+**Evidence:**
+- `parser_fake.go:3` — `package ports` (production-package, so service-layer test packages can import without circular dep). ✓
+- `lsp_fake.go:3` — `package ports`. ✓
+- `ports_test.go:1` — `package ports_test` (external test package; imports `github.com/evanmschultz/hylla-next/internal/ports`). ✓
+
+Convention is correct per A7 hint in PLAN.md (5c.3 spec): fakes in `package ports` to be importable as `ports.FakeParser` / `ports.FakeLSP` by service-layer tests; the test file in `package ports_test` to avoid bidirectional coupling. REFUTED.
+
+#### Attack 5 — Placeholder-test guard (REFUTED)
+
+**Hypothesis:** `ports_test.go` has zero `TestX` functions (placeholder file gaming the coverage gate).
+
+**Evidence:** TestX function inventory in `ports_test.go`:
+1. `TestFakeParser_ParseFiles` (line 19).
+2. `TestFakeLSP_Definition` (line 65).
+3. `TestFakeLSP_PackageInfo` (line 98).
+4. `TestFakeLSP_References` (line 130).
+5. `TestFakeLSP_Doc` (line 179).
+
+5 TestX functions, matching builder's claim. The 5c.1.5 zero-rows placeholder-test guard (DROP_3 R2 detection branch) is satisfied. REFUTED.
+
+#### Attack 6 — Fail-loud-always on zero-value FakeLSP (REFUTED)
+
+**Hypothesis:** `FakeLSP.Definition()` when `DefinitionResult` is unset returns `Definition{}` silently — possible silent-zero-coercion violation of `[[fail-loud-always]]`.
+
+**Evidence:** Godoc on `FakeLSP` (lsp_fake.go lines 12-15):
+```
+Zero-value behaviour: if a result field is not set and the corresponding error
+field is nil, the method returns the Go zero value for its result type. This
+is explicit and expected — callers that require a non-zero result must set the
+appropriate field before the call. No silent coercion occurs.
+```
+
+Same explicit documentation pattern on `FakeParser` (parser_fake.go lines 12-14).
+
+Per `[[fail-loud-always]]`, the rule against silent default-coercion applies to *production* code paths. A test double's contract is "return what you were configured to return" — zero-value-in / zero-value-out is the deterministic transparent passthrough, not a silent default. The Godoc makes this the explicit and documented contract. Tests in `ports_test.go` lines 51-60, 165-174, 204-213 *explicitly assert* the zero-value behavior, codifying the contract.
+
+If the fakes silently coerced unset zero-values into "sensible defaults" (e.g., `DefinitionResult` returning a synthetic Definition with `Name="unknown"`), THAT would be the silent default-coercion violation. The actual implementation does the opposite — verbatim passthrough — which is the principled fail-loud-by-design choice for a test double. REFUTED.
+
+#### Attack 7 — Forbidden imports (REFUTED)
+
+**Hypothesis:** Some import smuggles Go-AST (`go/ast`, `go/token`, `go/types`), the old-tree `golang` package, or the old-tree `internal/lang/go` subpackage into the language-neutral port-layer fakes.
+
+**Evidence:** Direct file inspection (Bash `grep -E` was denied; falling back to in-Read inspection of import blocks):
+- `parser_fake.go:5` — `import "context"` (single-line form, no `import (...)` block, no other imports).
+- `lsp_fake.go:5` — `import "context"`. Same form.
+- `ports_test.go:3-9` — `import (...)` block contains exactly `"context"`, `"errors"`, `"testing"`, `"github.com/evanmschultz/hylla-next/internal/ports"`. No Go-AST imports. No `golang` references. No `internal/lang/go` references.
+
+A4 (zero `internal/lang/go` imports) and A5-equivalent (zero `go/ast`/`go/token`/`go/types`) hold for 5c.3. REFUTED.
+
+#### Attack 8 — Test naming convention (REFUTED)
+
+**Hypothesis:** TestX function names violate CLAUDE.md's `TestFunc_State_Expected` or `Test<Type>_<Behavior>` convention.
+
+**Evidence:** All 5 TestX functions use `Test<Type>_<Method>` form:
+- `TestFakeParser_ParseFiles` (type=FakeParser, method=ParseFiles).
+- `TestFakeLSP_Definition` / `_PackageInfo` / `_References` / `_Doc`.
+
+Subtests inside each via `t.Run("<scenario>", ...)` use descriptive scenario names ("returns configured files on success", "returns configured error", "zero-value returns empty success"). Both layers idiomatic. REFUTED.
+
+#### Attack 9 — Table-driven form for input variants (REFUTED)
+
+**Hypothesis:** CLAUDE.md says "Table-driven for anything with input variants" — the tests use `t.Run` subtests instead of explicit `[]struct{...}` tables.
+
+**Walk-through:** Table-driven form is the idiomatic Go pattern when a single test logic shape repeats across input variants with identical assertion structure. The 5c.3 tests are structurally *different* per subtest: success path asserts on returned slice contents; error path asserts `errors.Is`; zero-value path asserts `got == nil` / `got == ""`. The assertion shapes differ enough that a table would either (a) need a discriminated union of assertion types (over-engineering for 5 tests), or (b) collapse into a generic `if err != expected` form that loses precision.
+
+The `t.Run` subtest form is the correct Go idiom for "this method has 2-3 structurally-distinct scenarios." The CLAUDE.md rule applies to *homogeneous* input-variant tables; this is heterogeneous-scenario coverage. REFUTED.
+
+#### Attack 10 — Hex-violation absorbed (REFUTED)
+
+**Hypothesis:** The fakes leak Go-specific types — defeating the entire DROP_5c purpose.
+
+**Evidence:** Field-by-field inspection of both fakes:
+
+`FakeParser` (parser_fake.go):
+- `Files []ParsedFile` — uses `ports.ParsedFile` (language-neutral DTO from 5c.1).
+- `Err error` — stdlib `error`.
+
+`FakeLSP` (lsp_fake.go):
+- `DefinitionResult Definition` — `ports.Definition` (language-neutral).
+- `PackageInfoResult PackageInfo` — `ports.PackageInfo` (language-neutral).
+- `ReferencesResult []Reference` — `[]ports.Reference` (language-neutral).
+- `DocResult string` — stdlib `string`.
+- All `*Err` fields — stdlib `error`.
+
+Method signatures use `context.Context`, `string`, `ports.Position` (language-neutral from 5c.1), and the language-neutral DTOs above. No `golang.File`, no `golang.Definition`, no `core.BlockKind`, no `core.BuildLabels`. Hex violation absorbed. REFUTED.
+
+#### Attack 11 — `mage check` repo-wide PASS (REFUTED — live evidence)
+
+**Verified live:**
+```
+$ cd /Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/next && mage check
+	github.com/evanmschultz/hylla-next/cmd/hylla		coverage: 0.0% of statements
+ok  	github.com/evanmschultz/hylla-next/internal/core	(cached)	coverage: 100.0% of statements
+ok  	github.com/evanmschultz/hylla-next/internal/ports	(cached)	coverage: 100.0% of statements
+```
+Exit 0. No FAIL banner. No coverage-floor violation. `internal/core` retains 100% (no regression). `internal/ports` now at 100% (up from `[no test files]` at 5c.2 close). cmd/hylla testless carve-out per CLAUDE.md unchanged. REFUTED.
+
+#### Attack 12 — fileURI Godoc on fake methods (REFUTED)
+
+**Hypothesis:** §Notes A20 requires every `fileURI string` parameter to document URI form; the fakes' method Godocs omit this.
+
+**Walk-through:** PLAN.md §Notes A20 scopes the URI-form documentation requirement to the *interface contract* (`LSPPort` in `lsp.go`), which carries the canonical Godoc on all 4 methods. The fakes are *implementations* of that contract; their parameter Godocs document parameter-as-`_` ("Parameters are named _ to document that they are intentionally unused in this test double" — lsp_fake.go lines 45-46, 52-53, 59-60, 66-67) because the fake transparently ignores all inputs. Re-documenting URI form on each fake method would duplicate the interface contract and violate DRY. The interface contract owns the URI semantics; the fake honors the contract by signature compatibility (verified via Attack 3's compile-time assertion). REFUTED.
+
+#### Attack 13 — FakeLSP per-method result+err symmetry (REFUTED)
+
+**Hypothesis:** Field-naming asymmetry across the 4 LSP methods.
+
+**Evidence:** `FakeLSP` field census (lsp_fake.go lines 16-42):
+- `DefinitionResult Definition` + `DefinitionErr error`. ✓
+- `PackageInfoResult PackageInfo` + `PackageInfoErr error`. ✓
+- `ReferencesResult []Reference` + `ReferencesErr error`. ✓
+- `DocResult string` + `DocErr error`. ✓
+
+Naming pattern: `<MethodName>Result` (typed by method's success return) + `<MethodName>Err` (always `error`). Applied consistently across all 4 methods. Per `[[always-lean-clean-consistent]]`, this is the cleanest minimal-asymmetry shape. REFUTED.
+
+#### Attack 14 — Subtest-coverage symmetry (LATENT — LOW)
+
+**Hypothesis:** Subtest count differs across the 5 TestX functions in a way that suggests incomplete coverage:
+- `TestFakeParser_ParseFiles`: 3 subtests (success / error / zero-value).
+- `TestFakeLSP_Definition`: 2 subtests (success / error) — **NO zero-value subtest**.
+- `TestFakeLSP_PackageInfo`: 2 subtests (success / error) — **NO zero-value subtest**.
+- `TestFakeLSP_References`: 3 subtests (success / error / zero-value).
+- `TestFakeLSP_Doc`: 3 subtests (success / error / zero-value).
+
+`Definition` and `PackageInfo` lack the explicit "zero-value returns Definition{} success" / "zero-value returns PackageInfo{} success" subtests that the other three TestX functions carry. Per `[[always-lean-clean-consistent]]` Rule 6, an asymmetry should be surfaced.
+
+**Severity LOW:**
+1. Coverage is 100% regardless — the zero-value path is structurally identical to the success path with empty input (Go's zero value is the default-success return). The 100% line-coverage metric is unaffected.
+2. The zero-value semantics for `Definition{}` and `PackageInfo{}` are documented in the FakeLSP Godoc (lines 12-15) — the contract is explicit even without a dedicated subtest.
+3. The other three TestX functions test zero-value via `got != nil` (slice) / `got != ""` (string) assertions, which exercise different zero-value-identity checks than struct-typed `Definition{}` / `PackageInfo{}` would need. A struct-typed zero-value test would assert `got == ports.Definition{}`, which is a less-meaningful equality check (any all-zero-field Definition equals the zero-value Definition by definition).
+4. The asymmetry is a stylistic gap, not a functional one. The contract is preserved by Godoc; the coverage gate is satisfied; no test logic is missing.
+
+**Routing:** REFINEMENTS.md candidate — *if* the dev wants symmetric subtest structure across all 5 TestX functions, add two 3-line subtests (`TestFakeLSP_Definition/zero-value returns Definition{} success` and `TestFakeLSP_PackageInfo/zero-value returns PackageInfo{} success`). Not blocking 5c.3 close. The cleaner long-term play might be a tiny table-driven harness for the 4 LSP methods if symmetric subtest structure is wanted — but that's a refactor decision, not a defect fix.
+
+### Counterexamples
+
+**None CONFIRMED.** One LATENT-LOW finding:
+- Attack 14 (subtest-coverage asymmetry): 2 of 5 TestX functions lack explicit zero-value subtests. Coverage still 100%; contract documented in Godoc. Stylistic gap per `[[always-lean-clean-consistent]]` Rule 6; not a defect. Surface in REFINEMENTS.md at drop close.
+
+### Unknowns
+
+- Attack 14's resolution route: orchestrator decides whether to absorb a 2-subtest patch in a 5c.3 R2 (3-line touch) or defer to REFINEMENTS.md. Default per `[[nits-first-class]]` is fix-in-drop via R2 absorption; defer only if scope-bounded reasons apply. Surface to dev for the call.
+
+### Verdict
+
+**PASS** — no unmitigated HIGH or MED counterexamples. All claims survive falsification: 100% coverage is real (Attack 1-2), compile-time assertions present (Attack 3), package conventions correct (Attack 4), 5 TestX functions confirmed (Attack 5), zero-value behavior is principled and documented (Attack 6), imports clean (Attack 7), naming convention idiomatic (Attack 8), test-form choice defensible (Attack 9), hex violation absorbed (Attack 10), `mage check` repo-wide green (Attack 11), Godoc duplication appropriately avoided (Attack 12), field-naming pattern symmetric (Attack 13). One LATENT-LOW stylistic asymmetry (Attack 14) routed to dev for fix-in-drop-vs-REFINEMENTS decision.
+
+### Hylla Feedback
+
+N/A — Hylla MCP unavailable this session per spawn prompt overrides. All evidence gathered via `Read` (parser_fake.go, lsp_fake.go, ports_test.go, parser.go, lsp.go) and `Bash` (`mage checkPkg internal/ports`, `mage check`). Bash `grep -E` permission was denied; fell back to in-`Read` import inspection. The 5c.3 fakes + test file are fresh-Go content the current Hylla index would not cover (pre-ingest); `Read` is the correct evidence channel for fresh code.
