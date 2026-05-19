@@ -50,8 +50,7 @@ Thumbs.db
 /.go-cache/
 .cache/
 *.log
-/hylla
-/next/bin/
+/bin/
 /.hylla/config.toml
 /.hylla/graph/
 /.hylla/cache/
@@ -59,7 +58,6 @@ Thumbs.db
 **/.hylla/runtime/
 /PRIVATE_COSTS_NOTES.md
 /worklogs/
-coverage.out
 coverage.html
 
 # Test fixture repos (cloned from GitHub, not tracked)

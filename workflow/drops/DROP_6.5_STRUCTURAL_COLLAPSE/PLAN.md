@@ -87,7 +87,7 @@ Collapse the `next/` subdirectory into the worktree root, eliminating the dual-t
 
 ### Droplet 6.5.2 — Move rebuild tree from `next/` to root + update .gitignore
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `next/cmd/` → `cmd/` (git mv)
   - `next/internal/` → `internal/` (git mv)
