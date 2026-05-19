@@ -113,6 +113,51 @@ N/A — task touched only `next/magefile.go` (non-Go-package build tooling). Hyl
 
 ---
 
+## Droplet 5c.3 — Round 1
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-18
+- **Files touched:**
+  - `next/internal/ports/parser_fake.go` (CREATE, 33 LOC)
+  - `next/internal/ports/lsp_fake.go` (CREATE, 75 LOC)
+  - `next/internal/ports/ports_test.go` (CREATE, 195 LOC)
+
+### AC Verification
+
+| AC | Claim | Evidence |
+|---|---|---|
+| A1 | `next/internal/ports/parser_fake.go` exists, declares `FakeParser` implementing `ParserPort` | File created; `FakeParser` struct with `Files []ParsedFile` + `Err error`; `ParseFiles` method with exact signature match |
+| A2 | `next/internal/ports/lsp_fake.go` exists, declares `FakeLSP` implementing `LSPPort` | File created; `FakeLSP` struct with per-method result/err fields; all 4 methods implemented with exact signature match |
+| A3 | `next/internal/ports/ports_test.go` exists with at least one `TestX` function | File created; 5 `TestX` functions: `TestFakeParser_ParseFiles`, `TestFakeLSP_Definition`, `TestFakeLSP_PackageInfo`, `TestFakeLSP_References`, `TestFakeLSP_Doc` |
+| A4 | `var _ ParserPort = (*FakeParser)(nil)` compile-time assertion present | `ports_test.go:12` — `var _ ports.ParserPort = (*ports.FakeParser)(nil)` (external package prefix as required) |
+| A5 | `var _ LSPPort = (*FakeLSP)(nil)` compile-time assertion present | `ports_test.go:13` — `var _ ports.LSPPort = (*ports.FakeLSP)(nil)` (external package prefix as required) |
+| A6 | Zero imports of `go/ast`, `go/token`, `go/types` in any of the 3 new files | No such imports in any file; only imports are `context` (in fakes) and `context`, `errors`, `testing`, `github.com/evanmschultz/hylla-next/internal/ports` (in test file). `mage checkPkg` compile success confirms. |
+| A7 | Zero imports of `github.com/evanmschultz/hylla/internal/lang/go` | No such imports in any file; verified by compilation. |
+| A8 | `mage checkPkg internal/ports` passes with coverage ≥ 70% | `mage checkPkg internal/ports` → `ok github.com/evanmschultz/hylla-next/internal/ports 1.296s coverage: 100.0% of statements` (exit 0) |
+
+### Mage Results
+
+- `mage checkPkg internal/ports` — PASS: `ok github.com/evanmschultz/hylla-next/internal/ports 1.296s coverage: 100.0% of statements`
+
+### Coverage Analysis
+
+The `ports` package contains 5 executable `return` statements (1 in `FakeParser.ParseFiles`, 4 in `FakeLSP.*` methods). `types.go`, `parser.go`, `lsp.go` have zero executable statements (pure struct/interface declarations). Tests exercise all 5 methods → 5/5 = 100% coverage.
+
+### Design Decisions
+
+- **Configurable-field pattern**: fakes expose public result/error fields that callers set before invoking the method. This is the simplest pattern for test doubles — no functional options, no builder, no mock framework. Consistent with Go stdlib testing idioms.
+- **Fail-loud-always (zero-value explicit)**: zero-value `FakeParser` returns `(nil, nil)` from `ParseFiles`; zero-value `FakeLSP` returns `(Definition{}, nil)` etc. This is explicit Go zero-value behavior, not silent coercion. Godoc documents the convention on both types so callers know what to expect. No surprise defaults.
+- **Blank identifier for unused ctx/paths/pos/fileURI**: `_ context.Context`, `_ string`, `_ Position` in fake method signatures documents intentional non-use. Avoids linter warnings. Standard practice for test doubles.
+- **Package `ports` for fakes (not `ports_test`)**: fakes must be importable by service-layer test packages (future DROP_7+). If they were in `ports_test`, they'd be inaccessible to external test packages. This is the correct placement per SPEC §8.1 and PLAN.md §2.
+- **External `ports_test` package for test file**: compile-time assertions require `ports.` prefix in external package, which is the correct form. External test package is the DROP_3/DROP_4 precedent per PLAN.md §2.
+- **Per-method test functions, not one monolithic TestFake**: each LSPPort method gets its own `TestFakeLSP_*` function. Table-driven within each for success/error/zero-value cases. Easier to locate failures.
+
+### Hylla Feedback
+
+N/A — task touched only new Go files being created in the same session (plus reading PLAN.md and existing port source files). Hylla MCP was unavailable per spawn prompt overrides. All evidence via `Read` (PLAN.md, types.go, parser.go, lsp.go), and `mage checkPkg` gate.
+
+---
+
 ## Droplet 5c.2 — Round 1
 
 - **Builder:** `go-builder-agent`
