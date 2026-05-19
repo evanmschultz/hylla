@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	slogadapter "github.com/evanmschultz/hylla-next/internal/adapters/log/slog"
-	"github.com/evanmschultz/hylla-next/internal/ports"
+	slogadapter "github.com/evanmschultz/hylla/internal/adapters/log/slog"
+	"github.com/evanmschultz/hylla/internal/ports"
 )
 
 // Compile-time assertion: *Adapter must satisfy ports.Logger.

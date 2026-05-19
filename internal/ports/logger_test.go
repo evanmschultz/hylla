@@ -3,7 +3,7 @@ package ports_test
 import (
 	"testing"
 
-	"github.com/evanmschultz/hylla-next/internal/ports"
+	"github.com/evanmschultz/hylla/internal/ports"
 )
 
 // Compile-time interface-satisfaction assertion. This declaration causes a

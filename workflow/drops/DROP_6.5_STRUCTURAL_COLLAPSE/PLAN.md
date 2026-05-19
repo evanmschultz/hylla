@@ -130,7 +130,7 @@ Collapse the `next/` subdirectory into the worktree root, eliminating the dual-t
 
 ### Droplet 6.5.3 — Module rename: go.mod + all Go import paths + stale magefile strings
 
-- **State:** todo
+- **State:** done
 - **Paths:**
   - `go.mod` — change module declaration from `github.com/evanmschultz/hylla-next` to `github.com/evanmschultz/hylla`
   - `internal/core/artifact_ref.go` — update line 27 godoc example string from `"github.com/evanmschultz/hylla-next"` to `"github.com/evanmschultz/hylla"` (godoc, not test data; NOT exempt)

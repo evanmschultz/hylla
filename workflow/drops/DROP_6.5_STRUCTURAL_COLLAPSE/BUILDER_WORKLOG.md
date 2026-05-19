@@ -79,3 +79,38 @@ None — Hylla MCP disconnected; structural ops handled via git directly.
 ### Hylla Feedback
 
 None — pure git rm operation.
+
+## Droplet 6.5.3 — Round 1
+
+- **Builder:** go-builder-agent (subagent)
+- **Completed:** 2026-05-18
+- **Files edited (per PLAN.md droplet 6.5.3 scope, per-file Edit discipline):**
+  - `go.mod` — module declaration `github.com/evanmschultz/hylla-next` → `github.com/evanmschultz/hylla`
+  - `internal/core/artifact_ref.go` — godoc string at line 27 renamed (NOT exempt)
+  - `internal/core/artifact_ref_test.go` — import at line 11 renamed; test data string literals at lines 33/34/38/39 left intact (EXEMPT per PLAN.md)
+  - `internal/core/enrichment_mode_test.go` — import renamed
+  - `internal/adapters/log/noop/adapter.go` — import renamed
+  - `internal/adapters/log/noop/adapter_test.go` — 2 imports renamed
+  - `internal/adapters/log/slog/adapter.go` — import renamed
+  - `internal/adapters/log/slog/adapter_test.go` — 2 imports renamed
+  - `internal/ports/logger_test.go` — import renamed
+  - `internal/ports/ports_test.go` — import renamed
+  - `magefile.go` — package doc comment (line 3), binDir godoc (lines 39-44), Build godoc (line 47), CheckPkg godoc (lines 98-103), CheckPkg inline comment (line 125), error message (line 113), coverageGate comment example (line 215)
+- **Mage targets run:** `mage check` — PASS
+  - `github.com/evanmschultz/hylla/internal/adapters/log/noop`: 100.0% coverage
+  - `github.com/evanmschultz/hylla/internal/adapters/log/slog`: 100.0% coverage
+  - `github.com/evanmschultz/hylla/internal/core`: 100.0% coverage
+  - `github.com/evanmschultz/hylla/internal/ports`: 100.0% coverage
+  - `github.com/evanmschultz/hylla/cmd/hylla`: testless package, coverage gate no-op (correct)
+- **Method:** All edits via Edit tool (per-file, surgical); no global sed.
+
+### AC verification
+
+- A6.5.3.1: All `hylla-next` import path occurrences removed from `go.mod`, `internal/`, `cmd/`, `magefile.go`. `artifact_ref_test.go` test data string literals still contain `"github.com/evanmschultz/hylla-next"` as intended (exempt). PASS.
+- A6.5.3.2: `mage check` PASS from worktree root. All 4 packages with tests at 100% coverage. PASS.
+- A6.5.3.3: All `next/` references removed from magefile (package doc, binDir comment, Build godoc, CheckPkg godoc + inline comment + error message, coverageGate comment example). PASS.
+- A6.5.3.4: Per-file Edit approach used exclusively. PASS.
+
+### Hylla Feedback
+
+N/A — task touched only non-Go imports (all edits were string renames within existing Go files; no new symbols, no structural queries needed). Hylla is Go-code semantics only; import path renaming across committed files is a text replacement with no benefit from graph-walk or vector search.

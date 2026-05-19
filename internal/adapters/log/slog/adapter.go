@@ -12,7 +12,7 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/evanmschultz/hylla-next/internal/ports"
+	"github.com/evanmschultz/hylla/internal/ports"
 )
 
 // Adapter wraps a *slog.Logger and satisfies the ports.Logger interface. All

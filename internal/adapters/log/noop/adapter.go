@@ -10,7 +10,7 @@
 // caller at construction time, not by this package.
 package noop
 
-import "github.com/evanmschultz/hylla-next/internal/ports"
+import "github.com/evanmschultz/hylla/internal/ports"
 
 // Compile-time assertion: *Adapter must satisfy ports.Logger.
 var _ ports.Logger = (*Adapter)(nil)

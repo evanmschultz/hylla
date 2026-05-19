@@ -8,7 +8,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/evanmschultz/hylla-next/internal/core"
+	"github.com/evanmschultz/hylla/internal/core"
 )
 
 // TestArtifactRef_String exercises every empty/populated combination of

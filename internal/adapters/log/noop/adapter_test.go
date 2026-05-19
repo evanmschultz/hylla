@@ -3,8 +3,8 @@ package noop_test
 import (
 	"testing"
 
-	"github.com/evanmschultz/hylla-next/internal/adapters/log/noop"
-	"github.com/evanmschultz/hylla-next/internal/ports"
+	"github.com/evanmschultz/hylla/internal/adapters/log/noop"
+	"github.com/evanmschultz/hylla/internal/ports"
 )
 
 // Compile-time assertion: *noop.Adapter must satisfy ports.Logger.

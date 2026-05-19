@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/evanmschultz/hylla-next/internal/ports"
+	"github.com/evanmschultz/hylla/internal/ports"
 )
 
 // Compile-time interface-satisfaction assertions. These declarations cause a

@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/evanmschultz/hylla-next/internal/core"
+	"github.com/evanmschultz/hylla/internal/core"
 )
 
 // TestEnrichmentMode_IsValid exercises set-membership for all valid constants,

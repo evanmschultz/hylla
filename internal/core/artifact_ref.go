@@ -24,7 +24,7 @@ package core
 type ArtifactRef struct {
 	// ArtifactID is the artifact's stable identifier — for a Git codebase
 	// this is the canonical module / repository path (e.g.
-	// "github.com/evanmschultz/hylla-next"). The shape is intentionally
+	// "github.com/evanmschultz/hylla"). The shape is intentionally
 	// loose: a paper artifact uses its DOI, a mixed-content corpus uses a
 	// curator-chosen slug. SPEC §3.1.1 defers shape rules to the artifact
 	// kind.

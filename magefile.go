@@ -1,6 +1,6 @@
 //go:build mage
 
-// Package main defines Mage targets for the rebuild tree under next/.
+// Package main defines Mage targets for the Hylla rebuild.
 //
 // DROP_3 ships exactly four targets per PLAN.md droplet 3.1 acceptance bullet
 // 3.1.A2: Build, Check (default), CheckPkg, Fix. Additional surfaces (dev,
@@ -36,15 +36,14 @@ var Default = Check
 // gate). The 70.0 here is the rebuild's authoritative floor.
 const coverageThreshold = 70.0
 
-// binDir is the rebuild's local binary output directory under next/.
+// binDir is the rebuild's local binary output directory.
 //
-// `mage build` writes the hylla binary to next/bin/hylla. The path is
-// rebuild-local so it never collides with the old tree's bin/ at worktree
-// root, and so build-QA can locate the binary deterministically for the
+// `mage build` writes the hylla binary to bin/hylla. The path is
+// rebuild-local and build-QA can locate the binary deterministically for the
 // 3.1.A3 byte-exact help-stub check.
 const binDir = "bin"
 
-// Build compiles the rebuild's hylla CLI binary into next/bin/hylla.
+// Build compiles the rebuild's hylla CLI binary into bin/hylla.
 //
 // Routes through `go build` inside this magefile (the canonical path per
 // CLAUDE.md § "Build Verification") rather than letting callers run raw go
@@ -96,9 +95,9 @@ func Check() error {
 // `mage checkPkg internal/core`).
 //
 // The argument is gated through path/filepath.IsLocal so any input that would
-// escape next/ (containing "..", absolute, empty, Windows-reserved) is
-// rejected before go test / go vet are invoked. `.` is rejected explicitly
-// (filepath.IsLocal accepts ".") since "run go test against next/ itself" is
+// escape the module root (containing "..", absolute, empty, Windows-reserved)
+// is rejected before go test / go vet are invoked. `.` is rejected explicitly
+// (filepath.IsLocal accepts ".") since "run go test against everything" is
 // what `mage check` already does; CheckPkg is the per-package gate. A `:` is
 // rejected defensively to catch Windows-style drive letters and URI-shaped
 // inputs that IsLocal does not flag on Unix.
@@ -110,7 +109,7 @@ func CheckPkg(pkg string) error {
 		return fmt.Errorf("checkPkg: pkg argument is required (e.g. `mage checkPkg internal/core`)")
 	}
 	if strings.ContainsRune(pkg, ':') || !filepath.IsLocal(pkg) || filepath.Clean(pkg) == "." {
-		return fmt.Errorf("checkPkg: %q is not a local package path (must be inside next/)", pkg)
+		return fmt.Errorf("checkPkg: %q is not a local package path (must be a relative path inside the module root)", pkg)
 	}
 	target := "./" + strings.TrimPrefix(pkg, "./")
 	if err := goTest(target); err != nil {
@@ -123,7 +122,7 @@ func CheckPkg(pkg string) error {
 	// presence within the target package directory, not the full tree. Without
 	// this scoping, a legitimately testless target package (e.g.
 	// internal/ports, a types-only package before its test droplet lands) would
-	// cause coverageGate to scan the entire next/ tree, find test-bearing
+	// cause coverageGate to scan the entire module tree, find test-bearing
 	// sibling packages (e.g. internal/core), then report them as
 	// "placeholder-test" failures because their coverage data is absent from
 	// the single-package cover.out. See DROP_5c droplet 5c.1.5 root-cause
@@ -212,7 +211,7 @@ func coverageGate(profilePath, walkRoot string) error {
 
 	// per-package totals: pkg -> (covered statements, total statements). The
 	// pkg key is the package's import path as it appears in the profile (e.g.
-	// github.com/evanmschultz/hylla-next/cmd/hylla).
+	// github.com/evanmschultz/hylla/cmd/hylla).
 	type cov struct {
 		covered int64
 		total   int64
