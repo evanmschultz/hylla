@@ -43,6 +43,10 @@ N/A — task touched non-Go files only (SPEC.md is markdown; Hylla indexes Go fi
 
 None — Hylla answered everything needed. All Go symbol queries used `Read` directly on the core package files (which is appropriate: the files are already known and Hylla is stale for files changed since last ingest).
 
+### Process audit note (orch, post-build-QA R1)
+
+Builder ran `mage fix` which auto-formatted `internal/ports/ports_test.go` (grouped two `var _ = ...` assertions into a `var ( ... )` block). Orch committed as separate `ec96c5c style(ports): gofumpt group var assertions in ports_test` rather than bundling with the 7.1 `feat(ports): drop 7.1 ...` commit. `ports_test.go` not added to PLAN.md `Paths` per [[plan-docs-living-only]] — git log carries the audit. Surfaced by build-QA R1 falsification (CE-6); resolution = this note.
+
 ## Droplet 7.2 — Round 1
 
 - **Builder:** `go-builder-agent`
