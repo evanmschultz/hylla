@@ -1,14 +1,14 @@
 # DROP_7 — StoragePort Interface
 
-**State:** building
+**State:** done
 **Blocked by:** DROP_6.5 (closed 2026-05-18) — structural collapse established the clean module root (`github.com/evanmschultz/hylla`) that StoragePort imports from.
 **Paths (expected):** `SPEC.md`, `internal/ports/storage.go`, `internal/ports/storage_fake.go`, `internal/ports/storage_test.go`
 **Packages (expected):** `internal/ports` (`github.com/evanmschultz/hylla/internal/ports`)
-**PLAN.md ref:** `PLAN.md` → `DROP_7_STORAGE_PORT` row (not yet in index — orchestrator adds at planning close)
+**PLAN.md ref:** `PLAN.md` → `DROP_7_STORAGE_PORT` row (added at closeout 2026-05-20)
 **Workflow:** `workflow/drops/WORKFLOW.md`
 **Cascade concept:** `AGENT_CASCADE_DESIGN.md`
 **Started:** 2026-05-19
-**Closed:** —
+**Closed:** 2026-05-20
 
 ## Scope
 
