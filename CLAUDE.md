@@ -4,70 +4,97 @@ This file lives in the **primary work checkout** at `/Users/evanschultz/Document
 
 Hylla currently runs the cascade workflow with **plain Markdown files only** — no coordination runtime. Tillsyn is the upstream project that will eventually provide the runtime; while it is being built, hylla operates the same cascade discipline using an MD-only adopter pattern. **All operational references in this repo are local** — `WORKFLOW.md`, `_TEMPLATE/`, `AGENT_CASCADE_DESIGN.md`, etc. all live under this checkout.
 
-## Coordination Model — At a Glance
+## Coordination Model At A Glance
 
-Three documents own the coordination model; they do not duplicate each other:
+Hylla uses **ta** as the canonical coordination substrate. All planning, drop tracking, droplet state, plan-QA, and build-QA live as ta records under `.ta/cascade/`.
 
-- **`PLAN.md`** (this directory) — overarching drop tree (level_1 container drops + state + `blocked_by` + per-drop dir link). Updated *after* a drop closes or *after* a planner restructures the tree. Not edited mid-build.
-- **`workflow/drops/WORKFLOW.md`** — canonical per-drop lifecycle (planner → plan-QA → discuss → revise → builder → build-QA → verify → closeout). Owns: drop directory shape, file lifecycles, phase order, the **Agent Spawn Contract** (preamble pasted into every subagent spawn), restart recovery.
-- **`CLAUDE.md`** (this file) — orchestrator role boundaries, agent bindings, evidence sources, language quality rules, build discipline, commit format, safety. Does not own per-phase mechanics — those live in `workflow/drops/WORKFLOW.md`.
+**Substrate**: `.ta/cascade/drops/drop_<N>/drop.toml` carries `cascade.drop` + nested `cascade.planner` / `cascade.droplet` / `cascade.qa_proof` / `cascade.qa_falsification` / `cascade.failure` records. Schema declared in `.ta/schema.toml`. Read via `mcp__ta__get` / `mcp__ta__search` / `mcp__ta__list_sections`; write via `mcp__ta__create` / `mcp__ta__update`. Batch creation via `items[]` array — single MCP call lands many records.
 
-Per-drop work artifacts live under `workflow/drops/DROP_N_<NAME>/`. The directory is stamped from `workflow/drops/_TEMPLATE/` at Phase 1 start and persists through closeout. **Drops are git-tracked** — every QA round and every builder round stays in the tree forever (audit-trail integrity is load-bearing).
+**Methodology source (read, do not duplicate)**: `/Users/evanschultz/Documents/Code/hylla/ta/main/docs/cascade-methodology.md` is the canonical methodology contract. `/Users/evanschultz/Documents/Code/hylla/ta/main/docs/agent-backend-routing.md` is the canonical multi-backend dispatch contract. Both live in the ta repo; this project READS them.
 
-**Active aggregation files at project root** (the only two right now): `REFINEMENTS.md` (usage findings worth revisiting) and `HYLLA_FEEDBACK.md` (Hylla self-use ergonomic / search-quality issues — Hylla dogfoods itself). Drop closeout (Phase 7) appends to these. **Ledger and wiki rollups are deferred** — we are running lean while the cascade beds in; closeout writes only refinements + hylla feedback for now.
+**Visual workflow management**: The Astro/Solid web app at `web/` renders `.ta/cascade/` records as HTML for browser-based viewing + managing the cascade tree. Part of the broader astro/solid/wails stack.
 
-- **Read `PLAN.md` + `workflow/drops/WORKFLOW.md` at session start and after every compaction.** CLAUDE.md auto-loads; the other two do not — read them deliberately on the first turn after cold-start or compaction before substantive orchestration.
-- **Do not use Claude Code's built-in `TaskCreate` / `TaskUpdate` / `TaskList` / `TaskGet` / `TaskStop` / `TaskOutput`.** They evaporate on compaction/restart. Decompose finer procedural granularity into atomic units inside the active drop's `PLAN.md` instead.
-- **No new top-level markdown files for work tracking.** Per-drop dirs under `workflow/drops/` are the worklog substrate. The legacy `worklogs/` directory is gitignored and held only for archival reference — do not write new content there.
-- **The legacy planning docs** (`LEGACY_PLAN.md` formerly `PLAN.md`, `AGILE_PLAN.md`, `ARCHITECTURE.md`, `COST_TRACKING_PLAN.md`, `roadmap.md`, `REFACTOR.md`, `FINDINGS.md`, etc.) are reference material from before the cascade adoption. They are **read-only** unless explicitly tasked otherwise. New planning lands in cascade drops.
+**Rules**:
 
-## Drops and Droplets
+- **All cascade work lands in ta records**, not markdown files. `workflow/drops/`, `WORKFLOW.md`, `_TEMPLATE/`, `AGENT_CASCADE_DESIGN.md`, the root `PLAN.md` table — all removed. Closed drops DROP_1 through DROP_7 are preserved as `cascade.drop` records with `state: complete`. Git history carries the immutable audit beyond what the records summarize.
+- **Read project state via ta MCP at session start and after every compaction.** CLAUDE.md auto-loads; ta records do not. First-turn protocol: `mcp__ta__list_sections --scope cascade --all` then `mcp__ta__get` on active drops to anchor.
+- **Do NOT use Claude Code's `TaskCreate` / `TaskUpdate` / `TaskList` / `TaskGet` / `TaskStop` / `TaskOutput`.** Cascade state lives in ta records (durable, queryable, MCP-addressable); in-session task tools evaporate on compaction.
+- **No markdown files for work tracking, planning, or coordination.** ta cascade records are the substrate.
+- **Edit CLAUDE.md / AGENTS.md via ta**, never via `Edit`/`Write`. Sections are addressable as `CLAUDE.<slug>` records (`agents_md.section` schema; list_sections returns `CLAUDE.section.<slug>` display form, but get/update address as `CLAUDE.<slug>`). Use `mcp__ta__update --items[]` for batch edits.
+## Drops And Droplets
 
-- A **drop** is a container unit of work — one row in `PLAN.md`, one directory under `workflow/drops/`. Drops are declared in `PLAN.md` and refined in their own dir.
-- A **droplet** is the cascade's atomic build unit — the smallest work a builder can finish in one shot. Target: one source file + its co-located test, a few blocks of change (~80 LOC net typical, ~200 LOC soft ceiling, ≤3 files). Droplets are **sub-package** — many droplets can target files in one Go package, and they serialize with explicit `blocked_by` because a Go package shares one compile.
-- **Planner nodes** live at package level and above. **LLM QA** (plan-QA + build-QA) fires at package level and above. **Automated QA** (`mage checkPkg <pkg>` for per-package, `mage check` for repo-wide) runs at package level, once per package, covering every droplet that touched the package.
-- Drops nest infinitely. A planner either decomposes a drop into sub-drops or emits droplets at the leaves. Planner-calls-planner is the cascade's recursion primitive.
-- **Atomic-granularity rule:** a droplet is "atomic" when a single builder subagent can finish it cleanly, its acceptance criteria are yes/no-verifiable, and its `paths` / `packages` footprint is explicit. If a droplet is too large, **add more droplets inside its parent plan** rather than stretching one droplet.
-- Ordering: parent-child nesting (a parent cannot close while any child is incomplete) + `blocked_by` for sibling and cross-node ordering. Each dir with >1 immediate child also carries a `_BLOCKERS.toml` ledger mirroring the `PLAN.md` `Blocked by:` bullets — see `workflow/drops/WORKFLOW.md` § "`_BLOCKERS.toml` — Sibling Blocker Ledger." No `depends_on` field.
-- State: per-drop `state` in the drop dir's `PLAN.md` header (`planning` / `building` / `done` / `blocked`); per-droplet `state` in the Planner section's row (`todo` / `in_progress` / `done` / `blocked`); container-level `state` in the project-root `PLAN.md`.
+- A **drop** is a `cascade.drop` record at `.ta/cascade/drops/drop_<N>/drop.toml`. The L1 root of one self-contained unit of work. Carries `drop_number`, `state`, `outcome`, `paths`, `packages`, `acceptance_criteria`, `comments`, blockers.
+- A **droplet** is a `cascade.droplet` record — the atomic build unit. **Target: 1-2 small code blocks INCLUDING tests** (cascade methodology hard rule). Touches one file (or tight cluster). The 7B builder model (qwen2.5-coder:7b) handles this scope cleanly + fails loudly on under-decomposed droplets — that failure IS the desired signal. Fix by re-decomposing the planner, NOT by routing to a bigger model.
+- **Planner nodes** (`cascade.planner` records; `structural_type: segment` for splits, `confluence` for gates) live at package level and above. LLM QA (plan-QA + build-QA) fires at planner nodes, never below droplet.
+- **Automated QA** (`mage checkPkg <pkg>` per package, `mage check` full module) runs at package level. Per-droplet QA twins auto-spawn via `cascade.droplet.auto_spawn` (F23 schema rule).
+- **Atomic-granularity rule**: a droplet is "atomic" when one builder dispatch finishes it cleanly with 1-2 small blocks. If larger, add more droplets to the parent planner via `mcp__ta__create --items[]` rather than stretching.
+- **Ordering**: `blockers` array on each cascade record names ancestor/sibling node ids that must reach `state: complete` before this node starts.
+- **State machine**: `todo → in_progress → complete | failed`. `outcome: success | failure | blocked | empty`. Always `mcp__ta__update` to record transitions.
 
-Full per-drop lifecycle is in `workflow/drops/WORKFLOW.md`. Cascade concept source is `AGENT_CASCADE_DESIGN.md` (this directory).
+**Methodology source**: `ta/main/docs/cascade-methodology.md`. This file does not duplicate it.
+## Orchestrator As Hub
 
-## Orchestrator-as-Hub
+The parent Claude Code session launched by the dev from this directory is **the orchestrator**. Every other role (builder, qa-proof, qa-falsification, planning, closeout) is a subagent dispatched via `bin/agent-dispatch.sh`.
 
-The parent Claude Code session launched by the dev from this directory is always **the orchestrator**. Every other role (builder, qa-proof, qa-falsification, planning, research) is a subagent spawned via the `Agent` tool.
+**CRITICAL: The orchestrator NEVER writes Go code.** Every `.go` change goes through a builder subagent. The orchestrator reads code for planning/research; writes only to cascade records (via `mcp__ta__update`) and configuration files (`.mcp.json`, `.gitignore`, `.claude/settings.json`, etc.).
 
-**CRITICAL: The orchestrator NEVER writes Go code.** The parent session must not use `Edit`, `Write`, or any other tool to modify `.go` source or test files. Every code change — every single one — goes through a builder subagent. Orchestrator reads code for planning/research and edits markdown only (this file, `PLAN.md`, drop dir mds, `REFINEMENTS.md`, `HYLLA_FEEDBACK.md`, agent `.md` files in `~/.claude/agents/`).
+### Agent Bindings — Project-Defined ONLY
 
-### Agent Bindings (Cascade Defaults)
+Hylla uses the project-local `.claude/agents/ta-*.md` personas EXCLUSIVELY. Do NOT use `~/.claude/agents/go-*-agent.md` or any other global persona for any role under this checkout. Project personas are tracked via the `.gitignore` whitelist (`!.claude/agents/ta-*.md`) and are ta records under the `claude_agents.agent` schema.
 
-Hylla is a Go project. Every spawn uses the `go-*` agent variants from `~/.claude/agents/`.
-
-| Role | Agent | Model | Edits Source? |
+| Role | Persona | Backend Primary | Edits Source? |
 |---|---|---|---|
-| Planner | `go-planning-agent` | sonnet (opus at L1 if budget allows) | No |
-| Plan QA Proof | `go-qa-proof-agent` | opus | No |
-| Plan QA Falsification | `go-qa-falsification-agent` | opus | No |
-| Builder | `go-builder-agent` | sonnet | **Yes** (only role that does) |
-| Build QA Proof | `go-qa-proof-agent` | sonnet (opus if droplet is high-risk) | No |
-| Build QA Falsification | `go-qa-falsification-agent` | sonnet (opus if droplet is high-risk) | No |
-| Research | Claude's built-in `Explore` subagent | sonnet | No |
-| Commit (later refinement) | `commit-message-agent` | haiku | No |
+| Planner | `ta-go-planning` | codex-exec gpt-5.4 (effort=medium) | No |
+| Plan QA Proof | `ta-go-qa-proof` | claude-native opus | No |
+| Plan QA Falsification | `ta-go-qa-falsification` | codex-exec gpt-5.4 (effort=xhigh) | No |
+| Builder | `ta-go-builder` | ollama-local qwen2.5-coder:7b | **Yes** |
+| Build QA Proof | `ta-go-qa-proof` | claude-native opus | No |
+| Build QA Falsification | `ta-go-qa-falsification` | codex-exec gpt-5.4 (effort=xhigh) | No |
+| Closeout | `ta-closeout` | claude-native opus | No |
 
-The agents are **global** (`~/.claude/agents/`) and some reference coordination-runtime tools (e.g. `till_*`, `capture_state`, `attention_item`, `handoff`, `capability_lease`, `auth_request`) that hylla does not use. **Every spawn from this project's orchestrator carries the override preamble from `workflow/drops/WORKFLOW.md` § "Agent Spawn Contract"** — single canonical source. Do not duplicate it here.
+Chain definitions: `.claude/agent-chains.sh`. Dispatcher: `bin/agent-dispatch.sh`. Full multi-backend explainer: `ta/main/docs/agent-backend-routing.md`.
 
-## Build-QA-Commit Loop
+### Multi-Backend Agent Dispatch (summary)
 
-Per-drop lifecycle is canonical in `workflow/drops/WORKFLOW.md` (Phases 1–7: plan, plan-QA, discuss + cleanup, build, build-QA, verify, closeout). This file does not duplicate the phase steps.
+The dispatcher walks per-role fallback chains. Backends:
+- **`ollama-local`** — Local Ollama daemon at `http://localhost:11434`. Spawns `claude -p --bare` with `ANTHROPIC_BASE_URL` redirected. ZERO Anthropic token cost. Only model in chains: `qwen2.5-coder:7b` (builder primary).
+- **`codex-exec`** — `codex exec --ephemeral` headless. Default model: `gpt-5.4`.
+- **`claude-native`** — `claude -p` with `ANTHROPIC_BASE_URL` UNSET. Consumes Anthropic tokens. Primary for qa-proof + closeout.
 
-**Follow WORKFLOW.md's phases in order, exactly as written. No skipped phases. No reordered phases. No shortcut paths.** If a phase looks redundant for a particular drop, return the question to the dev — do not unilaterally drop it.
+Dispatch:
+```
+echo "<prompt>" | ./bin/agent-dispatch.sh --role ta-go-builder --cwd "$(pwd)"
+```
 
-**Code is NEVER committed or pushed without per-droplet QA passing first**, and **Hylla self-reingest is drop-end only** — both rules are enforced inside WORKFLOW.md's phases. Subagents never trigger reingest.
+Long prompts: `--prompt-file ./task.md`. Dry-run: `--dry-run`.
 
-## Branch Context — polyglot-foundation
+Persona `tools:` YAML frontmatter line IS the sandbox spec — dispatcher passes it as `--allowedTools` to spawned Claude Code session. Verified empirically: `--allowedTools` filters tools from the model's visible toolset.
 
-This worktree is on the **`polyglot-foundation`** branch. The rebuild is the only tree — Go source lives at worktree root (`cmd/`, `internal/`, `magefile.go`, `go.mod`). Cascade workflow docs (`PLAN.md`, `CLAUDE.md`, `WORKFLOW.md`, `workflow/drops/`, `SPEC.md`) also stay at worktree root. The old tree that previously lived at branch root has been fully removed (DROP_6.5).
+### Persona contract
 
+- **Builders**: READ-ONLY on cascade records. Edit source code via Edit/Write/LSP; CANNOT `mcp__ta__update` cascade records. Orchestrator transitions state after dispatch returns.
+- **QA roles**: READ-ONLY on cascade records. QA output is the verdict; orchestrator records findings via `mcp__ta__update`.
+- **Planners + Closeout**: Have `mcp__ta__update` + `mcp__ta__create`. Planners author sub-planner + droplet records. Closeout proposes commit messages; orchestrator runs the actual commit.
+
+### Editing personas
+
+Personas are ta records under `claude_agents.agent` schema. **NEVER use `Edit` or `Write` on `.claude/agents/ta-*.md` directly** — update via `mcp__ta__update` on the agent record id.
+## Build Qa Commit Loop
+
+Per-drop lifecycle is canonical in `ta/main/docs/cascade-methodology.md` (§ 4 QA Placement + § 5 Nesting Model + § 6 Failure Handling). This file does not duplicate the phase steps.
+
+**Follow the methodology phases in order.** Plan → Plan-QA → Discuss + Cleanup → (loop until plan good) → Build (per droplet) → Build-QA (per planner-family close) → Verify → Closeout → next drop. No skipped phases.
+
+**Code is NEVER committed without per-droplet build-QA twins passing.** Per-droplet QA twins auto-spawn via the `cascade.droplet.auto_spawn` schema rule (F23). Build-QA twins at planner-family close integrate the sub-tree.
+
+**Hylla self-reingest is drop-end only**, post-`git push`. Only the orchestrator triggers `mcp__hylla__hylla_ingest`. Subagents never trigger reingest.
+
+State transitions on cascade records flow via `mcp__ta__update`. The orchestrator does the transition after a builder/QA returns; builders and QA records are READ-ONLY on cascade records per the persona contract.
+## Branch Context Polyglot Foundation
+
+This worktree is on the **`polyglot-foundation`** branch — the Hylla rebuild's working trunk. The rebuild is the only tree; Go source lives at worktree root (`cmd/`, `internal/`, `magefile.go`). The old tree was removed in DROP_6.5 (2026-05-18).
+
+Cascade substrate: `.ta/cascade/` (ta records). Visual workflow viewer: `web/` (Astro/Solid). Multi-backend dispatcher: `bin/agent-dispatch.sh` + `.claude/agent-chains.sh`. Project-local personas: `.claude/agents/ta-*.md`.
 ## Hylla Self-Ingest Baseline
 
 Hylla ingests committed code as the primary evidence source for builder / QA / planner subagents. Post-DROP_6.5 collapse, there is one artifact for this branch.
@@ -104,37 +131,39 @@ In order:
 2. **`git diff`** — uncommitted local deltas / files changed since last ingest.
 3. **Context7 + `go doc` + `LSP`** — external / language / tooling semantics.
 
-## Semi-Formal Reasoning
+## Semi Formal Reasoning
 
-For semantic, high-risk, or ambiguous work:
+For semantic, high-risk, or ambiguous work, render an explicit `# Section 0 — SEMI-FORMAL REASONING` block:
 
 - **Premises** — what must be true.
-- **Evidence** — grounded in Hylla / `git diff` / Context7 / `go doc` / `LSP`.
+- **Evidence** — grounded in Hylla / `git diff` / Context7 / `go doc` / `LSP` / ta records.
 - **Trace or cases** — concrete paths through the code.
 - **Conclusion** — the claim.
 - **Unknowns** — what remains uncertain. Routed to the orchestrator (subagents return Unknowns in their final response; orchestrator surfaces to dev).
 
-Short and inspectable. Full Section 0 spec lives in `~/.claude/output-styles/tillsyn-flow.md` § "Section 0 — SEMI-FORMAL REASONING (Pre-Body Block)" — 5 passes for orchestrators (Planner / Builder / QA Proof / QA Falsification / Convergence), 4 passes for subagents (Proposal / QA Proof / QA Falsification / Convergence). The Agent Spawn Contract preamble (in WORKFLOW.md) requires Section 0 from every subagent — but Section 0 stays in the orchestrator-facing response **only**, never inside `PLAN.md` / `BUILDER_WORKLOG.md` / `BUILDER_QA_*.md` / `PLAN_QA_*.md` / `CLOSEOUT.md`.
+Short and inspectable. Full Section 0 spec lives in `~/.claude/output-styles/tillsyn-flow.md` § "Section 0 — SEMI-FORMAL REASONING (Pre-Body Block)" — 5 passes for orchestrators (Planner / Builder / QA Proof / QA Falsification / Convergence), 4 passes for subagents (Proposal / QA Proof / QA Falsification / Convergence).
 
-## QA Discipline
+**Section 0 stays in the orchestrator-facing response only** — never inside any cascade record's `description` / `implementation_notes_*` / `acceptance_criteria` / `completion_notes` / `transition_notes` fields, and never inside `CLAUDE.md` / `AGENTS.md` section bodies. The certificate is reasoning context for that turn, not durable substrate content.
+## Qa Discipline
 
-**No build droplet is `done` without per-droplet QA passing.** This is a gate, not a suggestion. Two asymmetric passes, not duplicates:
+**No build droplet is `state: complete` without per-droplet QA passing.** Gate, not suggestion. Two asymmetric passes:
 
-- **QA Proof** — evidence completeness, reasoning coherence, trace coverage. Asks: *"does the evidence support the claim?"*
-- **QA Falsification** — counterexamples, alternate traces, hidden dependencies, contract mismatches, YAGNI pressure. Asks: *"can I construct a case where this is wrong?"*
+- **QA Proof** (`cascade.qa_proof` record, `role: qa-proof`) — evidence completeness, reasoning coherence, trace coverage. Asks: *does the evidence support the claim?*
+- **QA Falsification** (`cascade.qa_falsification` record, `role: qa-falsification`) — counterexamples, alternate traces, hidden dependencies, contract mismatches, YAGNI pressure. Asks: *can I construct a case where this is wrong?*
 
-Plan-QA and build-QA both run as parallel proof + falsification spawns. Plan-QA writes round-suffixed files (`PLAN_QA_PROOF.md` for round 1, `PLAN_QA_PROOF_R2.md` for round 2, etc.; same pattern for falsification). Build-QA appends rounds to single durable files (`BUILDER_QA_PROOF.md`, `BUILDER_QA_FALSIFICATION.md`) using `## Droplet N.M — Round K` headings. **Never `git rm` QA files between rounds — every round stays in tree for audit.** Full file-lifecycle table in `workflow/drops/WORKFLOW.md`.
+Plan-QA and build-QA both run as parallel proof + falsification dispatches. Each QA record's `target_id` field points at the action item being verified/attacked. Verdict + findings land in the QA record's `implementation_notes_agent` / `completion_evidence` / `acceptance_criteria` fields via `mcp__ta__update` from the orchestrator after the QA dispatch returns.
 
-**Planner-level LLM QA.** LLM QA fires at planner nodes (package level and above), not below. A droplet that passes its package's automated gate AND passes the planner-above's build-QA is `done`. If a planner's descendants fail their gates, the planner is re-QA'd (ancestor re-QA — see `AGENT_CASCADE_DESIGN.md` § 7).
+**Audit retention is mechanism, not policy.** Every QA round is a distinct cascade record. Failed rounds keep `state: failed`; new rounds spawn as new records. `mcp__ta__search --scope cascade --match '{"role": "qa-proof"}'` enumerates all proof QA across the project.
 
+**Planner-level LLM QA.** LLM QA fires at planner nodes (package level and above), never below droplet. A droplet that passes its package's automated gate (`mage checkPkg`) AND passes the planner-above's build-QA is complete. Failed descendants trigger ancestor re-QA per `cascade-methodology.md` § 7.
 ## Orchestrator Role Boundaries
 
-- **Orchestrator** (this parent Claude Code session) — plans, routes, delegates, cleans up. **Never edits Go code.** May edit markdown docs (this file, `PLAN.md`, drop dir mds, `REFINEMENTS.md`, `HYLLA_FEEDBACK.md`, agent `.md` files in `~/.claude/agents/`).
-- **Builder subagent** — the ONLY role that edits Go code. Spawned via the `Agent` tool with the spawn contract preamble + builder appendix.
-- **QA subagents** (proof + falsification) — gated to QA roles. Read, verify, write to their own `*_QA_*.md` file, return verdict to orch, die. Never edit code.
-- **Planner subagent** — fills the drop's `PLAN.md` Planner section (Phase 1) and revises it across plan-QA rounds (Phase 3). May spawn sub-planners (cascade recursion). Never edits code.
-- **Dev / human** — approves design calls during plan-QA discussion (Phase 3), reviews build-QA findings (Phase 5).
-
+- **Orchestrator** (this parent Claude Code session) — plans, routes, dispatches, transitions cascade state, runs the final commit/push. **Never edits Go code.** May `mcp__ta__update` cascade records, ta-tracked markdown sections (CLAUDE.md, AGENTS.md via `agents_md.section`), and configuration files (`.mcp.json`, `.gitignore`, `.claude/settings.json`).
+- **Builder subagent** (`ta-go-builder`) — the ONLY role that edits Go code. Dispatched via `bin/agent-dispatch.sh`. READ-ONLY on cascade records.
+- **QA subagents** (`ta-go-qa-proof` + `ta-go-qa-falsification`) — gated to QA roles. Read, verify, return verdict text. READ-ONLY on cascade records.
+- **Planner subagent** (`ta-go-planning`) — emits `cascade.planner` + `cascade.droplet` children via `mcp__ta__create --items[]`. May spawn sub-planners (cascade recursion). Never edits source code.
+- **Closeout subagent** (`ta-closeout`) — final coordinator before commit. Marks droplets complete via `mcp__ta__update`; proposes commit message; orchestrator runs the actual commit.
+- **Dev / human** — approves design calls during plan-QA discussion phase, reviews build-QA findings.
 ## Project Structure
 
 - `cmd/hylla/` — CLI entrypoint for the Hylla binary. All flag / route wiring here; dispatches into internal packages.
@@ -286,11 +315,15 @@ Rules:
 
 ## Recovery After Session Restart
 
-Filesystem + git, no coordination-runtime calls. Full procedure in `workflow/drops/WORKFLOW.md` § "Recovery After Restart". Quick form:
+Recovery is ta-substrate + git. Quick protocol:
 
 1. `git status` — uncommitted work.
 2. `git log --oneline -20` — recent commits.
-3. Read `PLAN.md` — container states.
-4. List `workflow/drops/*/PLAN.md` headers — per-drop phase state.
-5. Per active drop: presence of `PLAN_QA_*.md` = mid-plan-QA loop; absence + `BUILDER_WORKLOG.md` exists = mid-build; `CLOSEOUT.md` with `state: done` = drop closed.
-6. Per active droplet: scan latest `## Droplet N.M — Round K` heading in `BUILDER_WORKLOG.md` + both `BUILDER_QA_*.md` to figure out next step.
+3. `mcp__ta__list_sections --scope cascade --all` — every cascade record id in the project.
+4. `mcp__ta__search --scope cascade --match '{"state": "in_progress"}' --all` — active records.
+5. For each active drop: `mcp__ta__get` on the drop record + every child to determine cascade tree state.
+6. For each `cascade.droplet` in_progress: read latest associated `cascade.qa_proof` + `cascade.qa_falsification` records to find next action (build round / QA round / discussion).
+
+Memory files at `~/.claude/projects/<encoded-cwd>/memory/MEMORY.md` (auto-loaded) carry session-spanning context. Read them for standing rules + handoff state.
+
+**ta MCP must be loaded** for full recovery. Confirm via ToolSearch query `select:mcp__ta__get`. If missing, check `.mcp.json` exists + `enabledMcpjsonServers: ["ta"]` is in `.claude/settings.json`, then restart Claude Code.

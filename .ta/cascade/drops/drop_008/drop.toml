@@ -1,0 +1,15 @@
+[root]
+blockers = ["drop_007.drop.root"]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-19T00:00:00Z"
+description = "StoragePort interface declaration (no implementation; sets contract for DGraph adapter). SPEC §2.10 author + internal/ports/storage.go interface + DTOs + FakeStorage + tests. 3 droplets (7.0 SPEC author, 7.1 interface + DTOs, 7.2 fake + tests). 4 plan-QA rounds (R1 9 CEs → R2 5 CEs → R3 3 CEs → R4 absorbed). 2 build-QA rounds (R1 6 CEs → R2 fully absorbed at 100% coverage). Per POLYGLOT XII.2 + SPEC §2.10."
+drop_number = 8.0
+labels = ["storage-port", "ports", "interface-only"]
+outcome = "success"
+packages = ["github.com/evanmschultz/hylla/internal/ports"]
+paths = ["SPEC.md", "internal/ports/storage.go", "internal/ports/storage_fake.go", "internal/ports/storage_test.go"]
+role = "planner"
+state = "complete"
+structural_type = "drop"
+title = "StoragePort interface"
+updated_at = "2026-05-20T00:00:00Z"

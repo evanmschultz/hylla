@@ -1,0 +1,15 @@
+[root]
+blockers = ["drop_005.drop.root"]
+completed_at = "2026-05-16T00:00:00Z"
+created_at = "2026-05-16T00:00:00Z"
+description = "ports.Logger interface + LoggerConfig + slog adapter + NoOp adapter + FakeLogger. 4 droplets (6.1 interface, 6.2 fake, 6.3 slog adapter, 6.4 noop adapter). Per POLYGLOT XII.2 + SPEC §1.1.19 / §2.4 / §2.9."
+drop_number = 6.0
+labels = ["logger-port", "slog"]
+outcome = "success"
+packages = ["github.com/evanmschultz/hylla/internal/ports", "github.com/evanmschultz/hylla/internal/adapters/log/slog", "github.com/evanmschultz/hylla/internal/adapters/log/noop"]
+paths = ["internal/ports/logger.go", "internal/ports/logger_fake.go", "internal/ports/logger_test.go", "internal/adapters/log/slog/", "internal/adapters/log/noop/"]
+role = "planner"
+state = "complete"
+structural_type = "drop"
+title = "Logger port (stdlib log/slog-backed)"
+updated_at = "2026-05-16T00:00:00Z"

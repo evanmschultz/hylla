@@ -1,0 +1,425 @@
+format_version = 3
+
+[AGENTS]
+[AGENTS.section]
+[AGENTS.section.automation-and-cli-output-direction]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[AGENTS.section.build-run]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[AGENTS.section.commits-prs]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[AGENTS.section.core-coding-paradigms-from-claude-md]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[AGENTS.section.dependency-update-policy]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[AGENTS.section.editing-and-git-safety]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[AGENTS.section.fixture-repo-workflow]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[AGENTS.section.project-structure]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[AGENTS.section.security-config]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[AGENTS.section.tech-stack]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[AGENTS.section.testing-guidelines]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE]
+[CLAUDE.branch-context-polyglot-foundation]
+created = 2026-05-20T22:24:19.801807Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:24:19.801807Z
+
+[CLAUDE.build-qa-commit-loop]
+created = 2026-05-20T22:24:19.755719Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:24:19.755719Z
+
+[CLAUDE.coordination-model-at-a-glance]
+created = 2026-05-20T22:24:19.718867Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:24:19.718867Z
+
+[CLAUDE.drops-and-droplets]
+created = 2026-05-20T22:24:19.731227Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:24:19.731227Z
+
+[CLAUDE.orchestrator-as-hub]
+created = 2026-05-20T22:24:19.742916Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:24:19.742916Z
+
+[CLAUDE.orchestrator-role-boundaries]
+created = 2026-05-20T22:24:19.780793Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:24:19.780793Z
+
+[CLAUDE.qa-discipline]
+created = 2026-05-20T22:24:19.770605Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:24:19.770605Z
+
+[CLAUDE.recovery-after-session-restart]
+created = 2026-05-20T22:24:19.79175Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:24:19.79175Z
+
+[CLAUDE.section]
+[CLAUDE.section.bare-root-and-worktree-discipline]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.branch-context-polyglot-foundation]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.build-qa-commit-loop]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.build-verification]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.coordination-model-at-a-glance]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.drops-and-droplets]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.evidence-sources]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.fixture-repo-workflow]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.git-commit-format]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.go-development-rules]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.hylla-self-ingest-baseline]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.orchestrator-as-hub]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.orchestrator-role-boundaries]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.project-structure]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.qa-discipline]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.recovery-after-session-restart]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.safety]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.semi-formal-reasoning]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.skill-and-slash-command-routing]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.section.tech-stack]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[CLAUDE.semi-formal-reasoning]
+created = 2026-05-20T22:24:19.811752Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-20T22:24:19.811752Z
+
+[README]
+[README.section]
+[README.section.branch-history-note]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'readme'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[README.section.common-commands]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'readme'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[README.section.design-documents]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'readme'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[README.section.prerequisites]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'readme'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[README.section.repository-layout]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'readme'
+type = 'section'
+updated = 2026-05-20T22:22:45.400151Z
+
+[drop_001]
+[drop_001.drop]
+[drop_001.drop.root]
+created = 2026-05-20T22:25:59.184687Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-20T22:25:59.184687Z
+
+[drop_002]
+[drop_002.drop]
+[drop_002.drop.root]
+created = 2026-05-20T22:25:59.197335Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-20T22:25:59.197335Z
+
+[drop_003]
+[drop_003.drop]
+[drop_003.drop.root]
+created = 2026-05-20T22:25:59.207383Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-20T22:25:59.207383Z
+
+[drop_004]
+[drop_004.drop]
+[drop_004.drop.root]
+created = 2026-05-20T22:25:59.21848Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-20T22:25:59.21848Z
+
+[drop_005]
+[drop_005.drop]
+[drop_005.drop.root]
+created = 2026-05-20T22:25:59.230589Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-20T22:25:59.230589Z
+
+[drop_006]
+[drop_006.drop]
+[drop_006.drop.root]
+created = 2026-05-20T22:25:59.241338Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-20T22:25:59.241338Z
+
+[drop_007]
+[drop_007.drop]
+[drop_007.drop.root]
+created = 2026-05-20T22:25:59.252439Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-20T22:25:59.252439Z
+
+[drop_008]
+[drop_008.drop]
+[drop_008.drop.root]
+created = 2026-05-20T22:25:59.263386Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-20T22:25:59.263386Z
+
+[ta-closeout]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z
+
+[ta-go-builder]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z
+
+[ta-go-planning]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z
+
+[ta-go-qa-falsification]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z
+
+[ta-go-qa-proof]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z
+
+[ta-ta-closeout]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z
+
+[ta-ta-fe-builder]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z
+
+[ta-ta-fe-planning]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z
+
+[ta-ta-fe-qa-falsification]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z
+
+[ta-ta-fe-qa-proof]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z
+
+[ta-ta-go-builder]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z
+
+[ta-ta-go-planning]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z
+
+[ta-ta-go-qa-falsification]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z
+
+[ta-ta-go-qa-proof]
+created = 2026-05-20T22:22:45.400151Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-20T22:22:45.400151Z

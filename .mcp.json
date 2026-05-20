@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "ta": {
+      "command": "ta",
+      "args": [
+        "--project",
+        "/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation"
+      ]
+    }
+  }
+}
