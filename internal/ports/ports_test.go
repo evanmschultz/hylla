@@ -11,8 +11,10 @@ import (
 // Compile-time interface-satisfaction assertions. These declarations cause a
 // compile error immediately if FakeParser or FakeLSP drifts from their
 // respective port interfaces — no test run needed to catch the mismatch.
-var _ ports.ParserPort = (*ports.FakeParser)(nil)
-var _ ports.LSPPort = (*ports.FakeLSP)(nil)
+var (
+	_ ports.ParserPort = (*ports.FakeParser)(nil)
+	_ ports.LSPPort    = (*ports.FakeLSP)(nil)
+)
 
 // TestFakeParser_ParseFiles verifies that FakeParser returns its configured
 // Files and Err fields verbatim, regardless of the ctx and paths arguments.
