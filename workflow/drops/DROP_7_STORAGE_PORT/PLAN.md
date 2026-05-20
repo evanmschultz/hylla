@@ -1,6 +1,6 @@
 # DROP_7 — StoragePort Interface
 
-**State:** planning
+**State:** building
 **Blocked by:** DROP_6.5 (closed 2026-05-18) — structural collapse established the clean module root (`github.com/evanmschultz/hylla`) that StoragePort imports from.
 **Paths (expected):** `SPEC.md`, `internal/ports/storage.go`, `internal/ports/storage_fake.go`, `internal/ports/storage_test.go`
 **Packages (expected):** `internal/ports` (`github.com/evanmschultz/hylla/internal/ports`)
