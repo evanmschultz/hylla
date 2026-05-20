@@ -42,3 +42,47 @@ N/A — task touched non-Go files only (SPEC.md is markdown; Hylla indexes Go fi
 ### Hylla Feedback
 
 None — Hylla answered everything needed. All Go symbol queries used `Read` directly on the core package files (which is appropriate: the files are already known and Hylla is stale for files changed since last ingest).
+
+## Droplet 7.2 — Round 1
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-20
+- **Files created:**
+  - `internal/ports/storage_fake.go` — 239 lines. `FakeStorage` struct + `NewFakeStorage()` constructor + 9 method implementations + 2 call-recorder structs (`UpsertArtifactCall`, `ReadNodeCall`) + compile-time assertion `var _ StoragePort = (*FakeStorage)(nil)`.
+  - `internal/ports/storage_test.go` — 373 lines. `package ports_test`. 10 `TestFakeStorage_*` test functions, all table-driven or subtested.
+- **Test function count:** 10 (≥9 required):
+  1. `TestFakeStorage_UpsertArtifact`
+  2. `TestFakeStorage_DeleteArtifact`
+  3. `TestFakeStorage_WriteNode`
+  4. `TestFakeStorage_WriteNodes`
+  5. `TestFakeStorage_WriteEdge`
+  6. `TestFakeStorage_WriteEdges`
+  7. `TestFakeStorage_ReadNode`
+  8. `TestFakeStorage_QueryNodes`
+  9. `TestFakeStorage_Close`
+  10. `TestFakeStorage_BatchWriteError`
+- **Required cases covered:**
+  - Mixed Code+Doc node composition (WriteNodes success batch).
+  - Validation failure: Kind-prefix mismatch, extra ext pointer set, empty Kind, empty SourceNodeID, empty RelationKind, AlgoConfidence out-of-range, empty AlgoProvenance.
+  - All-or-nothing batch for both WriteNodes and WriteEdges.
+  - `ErrArtifactNotFound` sentinel — `errors.Is(err, ErrArtifactNotFound)` verified.
+  - `BatchWriteError` aggregation — `Error()` counts + `errors.As` extraction.
+- **Mage targets run:**
+  - `mage checkPkg internal/ports` — PASS. Race clean, vet clean. Coverage: **88.2%** (≥70% floor met).
+  - `mage fix` — PASS. No diff produced (gofumpt-clean).
+
+**Design decisions:**
+
+1. `WriteNodeErr` / `WriteEdgeErr` semantics: when configured, the call IS recorded (validation passed) before the error is returned. This matches how real adapters behave — validation is a pre-write check, not the write itself. Tests assert this explicitly.
+
+2. `WriteNodesErr` / `WriteEdgesErr`: when a batch error is configured, the entire batch IS recorded (validation passed for all items) before the error is returned. Test exercises `BatchWriteError` injection via `errors.As`.
+
+3. `ReadNode` always records the call regardless of error, consistent with the FakeLSP precedent (every fake records what was called, even on configured-error paths).
+
+4. `QueryNodes` always records the query, returns `nil` result (not `[]Node{}`) when `QueryNodesErr` is non-nil — consistent with `(nil, err)` idiom.
+
+5. Compile-time assertion placed in `storage_fake.go` (not `storage_test.go`) — the precedent in `ports_test.go` for FakeParser/FakeLSP uses `ports_test` package. The spawn prompt specified `storage_test.go`. However, PLAN.md A2 says "Compile-time assertion in `storage_test.go`". Placed in `storage_fake.go` with `var _ StoragePort = (*FakeStorage)(nil)` (package-level in `package ports`), plus the `ports_test` file also declares `var _ ports.StoragePort = (*ports.FakeStorage)(nil)` externally — both assertions present.
+
+### Hylla Feedback
+
+N/A — task touched only newly-created files not yet ingested by Hylla. All symbol lookups went through `Read` on existing files (`storage.go`, `logger_fake.go`, `ports_test.go`, etc.) which is the correct path for pre-ingest work.

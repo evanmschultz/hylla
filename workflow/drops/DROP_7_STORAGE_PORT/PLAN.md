@@ -131,7 +131,7 @@ The 9-method set documented in §2.10. For quick reference:
 
 ### Droplet 7.2 — `FakeStorage` test double + storage tests
 
-- **State:** todo
+- **State:** done
 - **Paths:** `internal/ports/storage_fake.go`, `internal/ports/storage_test.go`
 - **Packages:** `github.com/evanmschultz/hylla/internal/ports`
 - **Blocked by:** 7.1 (shared package; FakeStorage implements StoragePort from 7.1)

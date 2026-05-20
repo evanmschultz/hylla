@@ -1,0 +1,711 @@
+package ports_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ports"
+)
+
+// Compile-time interface-satisfaction assertion. This declaration causes a
+// compile error immediately if FakeStorage drifts from the StoragePort
+// interface — no test run needed to catch the mismatch.
+var _ ports.StoragePort = (*ports.FakeStorage)(nil)
+
+// validCodeNode returns a well-formed code.Block Node suitable for use in
+// write-method tests. It exercises the composition pattern by setting CodeExt.
+func validCodeNode(artifactID string) ports.Node {
+	return ports.Node{
+		Core: ports.NodeCore{
+			ID:          "node-1",
+			ArtifactRef: core.ArtifactRef{ArtifactID: artifactID},
+			Kind:        "code.Block",
+			Version:     core.Version{Start: 1, End: core.OpenVersionEnd},
+			Content:     "func Foo() {}",
+			CreatedAt:   time.Now(),
+			UpdatedAt:   time.Now(),
+		},
+		CodeExt: &ports.CodeNodeExt{
+			PackageImportPath: "github.com/example/pkg",
+			LanguageID:        "go",
+		},
+	}
+}
+
+// validDocNode returns a well-formed doc.Section Node suitable for use in
+// write-method tests. It exercises the composition pattern by setting DocExt.
+func validDocNode(artifactID string) ports.Node {
+	return ports.Node{
+		Core: ports.NodeCore{
+			ID:          "node-2",
+			ArtifactRef: core.ArtifactRef{ArtifactID: artifactID},
+			Kind:        "doc.Section",
+			Version:     core.Version{Start: 1, End: core.OpenVersionEnd},
+			Content:     "## Overview",
+			CreatedAt:   time.Now(),
+			UpdatedAt:   time.Now(),
+		},
+		DocExt: &ports.DocNodeExt{
+			URI:          "file:///README.md",
+			HeadingLevel: 2,
+		},
+	}
+}
+
+// validEdge returns a well-formed Edge suitable for use in write-method tests.
+func validEdge() ports.Edge {
+	return ports.Edge{
+		SourceNodeID:   "node-1",
+		TargetNodeID:   "node-2",
+		RelationKind:   "implements",
+		AlgoProvenance: "embedding-cosine@v0.3.1",
+		AlgoConfidence: 0.92,
+		Version:        core.Version{Start: 1, End: core.OpenVersionEnd},
+	}
+}
+
+// TestFakeStorage_UpsertArtifact verifies UpsertArtifact records calls and
+// returns the configured error.
+func TestFakeStorage_UpsertArtifact(t *testing.T) {
+	ctx := context.Background()
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+	meta := ports.ArtifactMeta{
+		SourceURL:       "https://github.com/example/repo",
+		IngestTimestamp: time.Now(),
+		ContentHash:     "abc123",
+	}
+
+	t.Run("success records call", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		if err := sp.UpsertArtifact(ctx, ref, meta); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(f.UpsertArtifactCalls) != 1 {
+			t.Fatalf("UpsertArtifactCalls: got %d, want 1", len(f.UpsertArtifactCalls))
+		}
+		if f.UpsertArtifactCalls[0].Ref != ref {
+			t.Errorf("Ref = %+v, want %+v", f.UpsertArtifactCalls[0].Ref, ref)
+		}
+		if f.UpsertArtifactCalls[0].Meta.SourceURL != meta.SourceURL {
+			t.Errorf("Meta.SourceURL = %q, want %q", f.UpsertArtifactCalls[0].Meta.SourceURL, meta.SourceURL)
+		}
+	})
+
+	t.Run("injected error returned", func(t *testing.T) {
+		sentinel := errors.New("upsert failed")
+		f := ports.NewFakeStorage()
+		f.UpsertArtifactErr = sentinel
+		var sp ports.StoragePort = f
+		err := sp.UpsertArtifact(ctx, ref, meta)
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("got err %v, want %v", err, sentinel)
+		}
+		// Call is still recorded even on error.
+		if len(f.UpsertArtifactCalls) != 1 {
+			t.Errorf("UpsertArtifactCalls: got %d, want 1", len(f.UpsertArtifactCalls))
+		}
+	})
+}
+
+// TestFakeStorage_DeleteArtifact verifies DeleteArtifact records calls and
+// returns the configured error.
+func TestFakeStorage_DeleteArtifact(t *testing.T) {
+	ctx := context.Background()
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+
+	t.Run("success records call", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		if err := sp.DeleteArtifact(ctx, ref); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(f.DeleteArtifactCalls) != 1 {
+			t.Fatalf("DeleteArtifactCalls: got %d, want 1", len(f.DeleteArtifactCalls))
+		}
+		if f.DeleteArtifactCalls[0] != ref {
+			t.Errorf("Ref = %+v, want %+v", f.DeleteArtifactCalls[0], ref)
+		}
+	})
+
+	t.Run("injected error returned", func(t *testing.T) {
+		sentinel := errors.New("delete failed")
+		f := ports.NewFakeStorage()
+		f.DeleteArtifactErr = sentinel
+		var sp ports.StoragePort = f
+		err := sp.DeleteArtifact(ctx, ref)
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("got err %v, want %v", err, sentinel)
+		}
+		if len(f.DeleteArtifactCalls) != 1 {
+			t.Errorf("DeleteArtifactCalls: got %d, want 1", len(f.DeleteArtifactCalls))
+		}
+	})
+}
+
+// TestFakeStorage_WriteNode verifies WriteNode enforces validation before
+// recording, returns configured errors, and supports both success and failure
+// cases.
+func TestFakeStorage_WriteNode(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("success with valid code node records call", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		node := validCodeNode("github.com/example/repo")
+		if err := sp.WriteNode(ctx, node); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(f.WriteNodeCalls) != 1 {
+			t.Fatalf("WriteNodeCalls: got %d, want 1", len(f.WriteNodeCalls))
+		}
+		if f.WriteNodeCalls[0].Core.ID != node.Core.ID {
+			t.Errorf("node.Core.ID = %q, want %q", f.WriteNodeCalls[0].Core.ID, node.Core.ID)
+		}
+	})
+
+	t.Run("injected storage error recorded after valid node", func(t *testing.T) {
+		sentinel := errors.New("storage error")
+		f := ports.NewFakeStorage()
+		f.WriteNodeErr = sentinel
+		var sp ports.StoragePort = f
+		node := validCodeNode("github.com/example/repo")
+		err := sp.WriteNode(ctx, node)
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("got err %v, want %v", err, sentinel)
+		}
+		// Validation passed — call is recorded even though the storage error fires.
+		if len(f.WriteNodeCalls) != 1 {
+			t.Errorf("WriteNodeCalls: got %d, want 1 (call should be recorded when validation passes)", len(f.WriteNodeCalls))
+		}
+	})
+
+	t.Run("validation failure Kind-prefix mismatch not recorded", func(t *testing.T) {
+		// Kind = "code.Block" but CodeExt is nil — validation must reject this.
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		node := ports.Node{
+			Core: ports.NodeCore{
+				ID:          "bad-node",
+				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+				Kind:        "code.Block",
+				// CodeExt intentionally nil — mismatch.
+			},
+			CodeExt: nil,
+		}
+		err := sp.WriteNode(ctx, node)
+		if err == nil {
+			t.Fatal("expected validation error, got nil")
+		}
+		// Call must NOT be recorded on validation failure.
+		if len(f.WriteNodeCalls) != 0 {
+			t.Errorf("WriteNodeCalls: got %d, want 0 (validation failure must not record)", len(f.WriteNodeCalls))
+		}
+	})
+
+	t.Run("validation failure ext set without matching prefix not recorded", func(t *testing.T) {
+		// Kind = "doc.Section" but CodeExt is also set — validation must reject this.
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		node := ports.Node{
+			Core: ports.NodeCore{
+				ID:          "bad-node-2",
+				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+				Kind:        "doc.Section",
+			},
+			DocExt: &ports.DocNodeExt{URI: "file:///README.md"},
+			// CodeExt should be nil for doc.* — setting it causes mismatch.
+			CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+		}
+		err := sp.WriteNode(ctx, node)
+		if err == nil {
+			t.Fatal("expected validation error for extra CodeExt on doc.Section node, got nil")
+		}
+		if len(f.WriteNodeCalls) != 0 {
+			t.Errorf("WriteNodeCalls: got %d, want 0", len(f.WriteNodeCalls))
+		}
+	})
+
+	t.Run("validation failure empty Kind not recorded", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		node := ports.Node{
+			Core: ports.NodeCore{
+				ID:          "no-kind",
+				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+				// Kind intentionally empty.
+			},
+		}
+		err := sp.WriteNode(ctx, node)
+		if err == nil {
+			t.Fatal("expected validation error for empty Kind, got nil")
+		}
+		if len(f.WriteNodeCalls) != 0 {
+			t.Errorf("WriteNodeCalls: got %d, want 0", len(f.WriteNodeCalls))
+		}
+	})
+}
+
+// TestFakeStorage_WriteNodes verifies WriteNodes enforces all-or-nothing
+// validation and exercises the mixed Code+Doc composition pattern.
+func TestFakeStorage_WriteNodes(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("success batch with mixed Code and Doc nodes records call", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		nodes := []ports.Node{
+			validCodeNode("github.com/example/repo"),
+			validDocNode("github.com/example/repo"),
+		}
+		if err := sp.WriteNodes(ctx, nodes); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(f.WriteNodesCalls) != 1 {
+			t.Fatalf("WriteNodesCalls: got %d, want 1", len(f.WriteNodesCalls))
+		}
+		batch := f.WriteNodesCalls[0]
+		if len(batch) != 2 {
+			t.Fatalf("batch len: got %d, want 2", len(batch))
+		}
+		// Verify composition: first node has CodeExt, second has DocExt.
+		if batch[0].CodeExt == nil {
+			t.Error("batch[0].CodeExt: got nil, want non-nil (code node)")
+		}
+		if batch[1].DocExt == nil {
+			t.Error("batch[1].DocExt: got nil, want non-nil (doc node)")
+		}
+	})
+
+	t.Run("all-or-nothing: one invalid node in batch records zero", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		invalidNode := ports.Node{
+			Core: ports.NodeCore{
+				ID:          "bad",
+				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+				Kind:        "code.Block",
+				// CodeExt nil — validation failure.
+			},
+		}
+		nodes := []ports.Node{
+			validCodeNode("github.com/example/repo"),
+			invalidNode,
+		}
+		err := sp.WriteNodes(ctx, nodes)
+		if err == nil {
+			t.Fatal("expected validation error, got nil")
+		}
+		// All-or-nothing: batch must NOT be recorded.
+		if len(f.WriteNodesCalls) != 0 {
+			t.Errorf("WriteNodesCalls: got %d, want 0 (all-or-nothing on validation failure)", len(f.WriteNodesCalls))
+		}
+	})
+
+	t.Run("injected WriteNodesErr returned after valid batch", func(t *testing.T) {
+		batchErr := &ports.BatchWriteError{
+			Succeeded: []core.ArtifactRef{
+				{ArtifactID: "github.com/example/repo"},
+			},
+			Failed: []ports.BatchWriteFailure{
+				{
+					Ref: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Err: errors.New("write timeout"),
+				},
+			},
+		}
+		f := ports.NewFakeStorage()
+		f.WriteNodesErr = batchErr
+		var sp ports.StoragePort = f
+		nodes := []ports.Node{
+			validCodeNode("github.com/example/repo"),
+		}
+		err := sp.WriteNodes(ctx, nodes)
+		if err == nil {
+			t.Fatal("expected BatchWriteError, got nil")
+		}
+		var bwe *ports.BatchWriteError
+		if !errors.As(err, &bwe) {
+			t.Fatalf("err is not *BatchWriteError: %v", err)
+		}
+		if len(bwe.Succeeded) != 1 {
+			t.Errorf("Succeeded: got %d, want 1", len(bwe.Succeeded))
+		}
+		if len(bwe.Failed) != 1 {
+			t.Errorf("Failed: got %d, want 1", len(bwe.Failed))
+		}
+		// Batch is still recorded (validation passed before the storage error).
+		if len(f.WriteNodesCalls) != 1 {
+			t.Errorf("WriteNodesCalls: got %d, want 1", len(f.WriteNodesCalls))
+		}
+	})
+}
+
+// TestFakeStorage_WriteEdge verifies WriteEdge enforces validation before
+// recording and returns configured errors.
+func TestFakeStorage_WriteEdge(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name    string
+		edge    ports.Edge
+		wantErr bool
+	}{
+		{
+			name:    "valid edge recorded",
+			edge:    validEdge(),
+			wantErr: false,
+		},
+		{
+			name: "empty SourceNodeID rejected",
+			edge: ports.Edge{
+				SourceNodeID:   "",
+				TargetNodeID:   "node-2",
+				RelationKind:   "implements",
+				AlgoProvenance: "embedding-cosine@v0.3.1",
+				AlgoConfidence: 0.8,
+			},
+			wantErr: true,
+		},
+		{
+			name: "empty RelationKind rejected",
+			edge: ports.Edge{
+				SourceNodeID:   "node-1",
+				TargetNodeID:   "node-2",
+				RelationKind:   "",
+				AlgoProvenance: "embedding-cosine@v0.3.1",
+				AlgoConfidence: 0.8,
+			},
+			wantErr: true,
+		},
+		{
+			name: "AlgoConfidence out of range rejected",
+			edge: ports.Edge{
+				SourceNodeID:   "node-1",
+				TargetNodeID:   "node-2",
+				RelationKind:   "implements",
+				AlgoProvenance: "embedding-cosine@v0.3.1",
+				AlgoConfidence: 1.5, // outside [0.0, 1.0]
+			},
+			wantErr: true,
+		},
+		{
+			name: "empty AlgoProvenance rejected",
+			edge: ports.Edge{
+				SourceNodeID:   "node-1",
+				TargetNodeID:   "node-2",
+				RelationKind:   "implements",
+				AlgoProvenance: "",
+				AlgoConfidence: 0.8,
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ports.NewFakeStorage()
+			var sp ports.StoragePort = f
+			err := sp.WriteEdge(ctx, tc.edge)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected validation error, got nil")
+				}
+				if len(f.WriteEdgeCalls) != 0 {
+					t.Errorf("WriteEdgeCalls: got %d, want 0 (validation failure must not record)", len(f.WriteEdgeCalls))
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if len(f.WriteEdgeCalls) != 1 {
+					t.Fatalf("WriteEdgeCalls: got %d, want 1", len(f.WriteEdgeCalls))
+				}
+				if f.WriteEdgeCalls[0].SourceNodeID != tc.edge.SourceNodeID {
+					t.Errorf("SourceNodeID = %q, want %q", f.WriteEdgeCalls[0].SourceNodeID, tc.edge.SourceNodeID)
+				}
+			}
+		})
+	}
+}
+
+// TestFakeStorage_WriteEdges verifies WriteEdges enforces all-or-nothing edge
+// validation and returns the configured batch error.
+func TestFakeStorage_WriteEdges(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("success batch records call", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		edges := []ports.Edge{validEdge(), validEdge()}
+		edges[1].SourceNodeID = "node-3"
+		edges[1].TargetNodeID = "node-4"
+		if err := sp.WriteEdges(ctx, edges); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(f.WriteEdgesCalls) != 1 {
+			t.Fatalf("WriteEdgesCalls: got %d, want 1", len(f.WriteEdgesCalls))
+		}
+		if len(f.WriteEdgesCalls[0]) != 2 {
+			t.Errorf("batch len: got %d, want 2", len(f.WriteEdgesCalls[0]))
+		}
+	})
+
+	t.Run("all-or-nothing: one invalid edge in batch records zero", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		invalidEdge := ports.Edge{
+			// SourceNodeID empty — validation failure.
+			TargetNodeID:   "node-2",
+			RelationKind:   "implements",
+			AlgoProvenance: "test@v1",
+			AlgoConfidence: 0.5,
+		}
+		edges := []ports.Edge{validEdge(), invalidEdge}
+		err := sp.WriteEdges(ctx, edges)
+		if err == nil {
+			t.Fatal("expected validation error, got nil")
+		}
+		if len(f.WriteEdgesCalls) != 0 {
+			t.Errorf("WriteEdgesCalls: got %d, want 0 (all-or-nothing on validation failure)", len(f.WriteEdgesCalls))
+		}
+	})
+
+	t.Run("injected WriteEdgesErr returned after valid batch", func(t *testing.T) {
+		batchErr := &ports.BatchWriteError{
+			Succeeded: nil,
+			Failed: []ports.BatchWriteFailure{
+				{
+					Ref: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Err: errors.New("edge write timeout"),
+				},
+			},
+		}
+		f := ports.NewFakeStorage()
+		f.WriteEdgesErr = batchErr
+		var sp ports.StoragePort = f
+		err := sp.WriteEdges(ctx, []ports.Edge{validEdge()})
+		if err == nil {
+			t.Fatal("expected BatchWriteError, got nil")
+		}
+		var bwe *ports.BatchWriteError
+		if !errors.As(err, &bwe) {
+			t.Fatalf("err is not *BatchWriteError: %v", err)
+		}
+		if len(bwe.Failed) != 1 {
+			t.Errorf("Failed: got %d, want 1", len(bwe.Failed))
+		}
+	})
+}
+
+// TestFakeStorage_ReadNode verifies ReadNode always records the call, returns
+// ReadNodeResult on success, and returns the configured error (including the
+// ErrArtifactNotFound sentinel) on failure.
+func TestFakeStorage_ReadNode(t *testing.T) {
+	ctx := context.Background()
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+
+	t.Run("success returns ReadNodeResult", func(t *testing.T) {
+		want := validCodeNode("github.com/example/repo")
+		f := ports.NewFakeStorage()
+		f.ReadNodeResult = want
+		var sp ports.StoragePort = f
+		got, err := sp.ReadNode(ctx, ref, "node-1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.Core.ID != want.Core.ID {
+			t.Errorf("node.Core.ID = %q, want %q", got.Core.ID, want.Core.ID)
+		}
+		if len(f.ReadNodeCalls) != 1 {
+			t.Fatalf("ReadNodeCalls: got %d, want 1", len(f.ReadNodeCalls))
+		}
+		if f.ReadNodeCalls[0].ID != "node-1" {
+			t.Errorf("ReadNodeCalls[0].ID = %q, want %q", f.ReadNodeCalls[0].ID, "node-1")
+		}
+	})
+
+	t.Run("ErrArtifactNotFound sentinel returned and unwrappable", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		f.ReadNodeErr = ports.ErrArtifactNotFound
+		var sp ports.StoragePort = f
+		got, err := sp.ReadNode(ctx, ref, "missing-node")
+		if !errors.Is(err, ports.ErrArtifactNotFound) {
+			t.Fatalf("got err %v, want errors.Is(err, ErrArtifactNotFound) == true", err)
+		}
+		if got != (ports.Node{}) {
+			t.Errorf("got non-zero Node on ErrArtifactNotFound: %+v", got)
+		}
+		// Call is still recorded even on error.
+		if len(f.ReadNodeCalls) != 1 {
+			t.Errorf("ReadNodeCalls: got %d, want 1", len(f.ReadNodeCalls))
+		}
+	})
+
+	t.Run("injected non-sentinel error returned", func(t *testing.T) {
+		sentinel := errors.New("storage unavailable")
+		f := ports.NewFakeStorage()
+		f.ReadNodeErr = sentinel
+		var sp ports.StoragePort = f
+		_, err := sp.ReadNode(ctx, ref, "node-1")
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("got err %v, want %v", err, sentinel)
+		}
+	})
+}
+
+// TestFakeStorage_QueryNodes verifies QueryNodes records the query and returns
+// configured results or errors.
+func TestFakeStorage_QueryNodes(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("success returns QueryNodesResult and records query", func(t *testing.T) {
+		want := []ports.Node{
+			validCodeNode("github.com/example/repo"),
+			validDocNode("github.com/example/repo"),
+		}
+		f := ports.NewFakeStorage()
+		f.QueryNodesResult = want
+		var sp ports.StoragePort = f
+		q := ports.NodeQuery{
+			ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+			Kind:        "code.Block",
+			Limit:       10,
+		}
+		got, err := sp.QueryNodes(ctx, q)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("got %d nodes, want %d", len(got), len(want))
+		}
+		if len(f.QueryNodesCalls) != 1 {
+			t.Fatalf("QueryNodesCalls: got %d, want 1", len(f.QueryNodesCalls))
+		}
+		if f.QueryNodesCalls[0].Kind != q.Kind {
+			t.Errorf("QueryNodesCalls[0].Kind = %q, want %q", f.QueryNodesCalls[0].Kind, q.Kind)
+		}
+		if f.QueryNodesCalls[0].Limit != q.Limit {
+			t.Errorf("QueryNodesCalls[0].Limit = %d, want %d", f.QueryNodesCalls[0].Limit, q.Limit)
+		}
+	})
+
+	t.Run("injected error returned and query still recorded", func(t *testing.T) {
+		sentinel := errors.New("query failed")
+		f := ports.NewFakeStorage()
+		f.QueryNodesErr = sentinel
+		var sp ports.StoragePort = f
+		q := ports.NodeQuery{
+			ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+		}
+		got, err := sp.QueryNodes(ctx, q)
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("got err %v, want %v", err, sentinel)
+		}
+		if got != nil {
+			t.Errorf("got non-nil result on error: %v", got)
+		}
+		if len(f.QueryNodesCalls) != 1 {
+			t.Errorf("QueryNodesCalls: got %d, want 1 (query should be recorded even on error)", len(f.QueryNodesCalls))
+		}
+	})
+}
+
+// TestFakeStorage_Close verifies Close increments CloseCalled and returns
+// the configured error.
+func TestFakeStorage_Close(t *testing.T) {
+	t.Run("success increments CloseCalled", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		if err := sp.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if f.CloseCalled != 1 {
+			t.Errorf("CloseCalled = %d, want 1", f.CloseCalled)
+		}
+		// Second call.
+		if err := sp.Close(); err != nil {
+			t.Fatalf("unexpected error on second call: %v", err)
+		}
+		if f.CloseCalled != 2 {
+			t.Errorf("CloseCalled = %d, want 2", f.CloseCalled)
+		}
+	})
+
+	t.Run("injected error returned", func(t *testing.T) {
+		sentinel := errors.New("close failed")
+		f := ports.NewFakeStorage()
+		f.CloseErr = sentinel
+		var sp ports.StoragePort = f
+		err := sp.Close()
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("got err %v, want %v", err, sentinel)
+		}
+		if f.CloseCalled != 1 {
+			t.Errorf("CloseCalled = %d, want 1", f.CloseCalled)
+		}
+	})
+}
+
+// TestFakeStorage_BatchWriteError verifies BatchWriteError.Error() reports
+// counts correctly and that Succeeded and Failed are accessible via errors.As.
+func TestFakeStorage_BatchWriteError(t *testing.T) {
+	t.Run("Error() reports correct counts", func(t *testing.T) {
+		bwe := &ports.BatchWriteError{
+			Succeeded: []core.ArtifactRef{
+				{ArtifactID: "repo-1"},
+				{ArtifactID: "repo-2"},
+			},
+			Failed: []ports.BatchWriteFailure{
+				{Ref: core.ArtifactRef{ArtifactID: "repo-3"}, Err: errors.New("fail-1")},
+			},
+		}
+		got := bwe.Error()
+		want := "storage: batch write: 2 succeeded, 1 failed"
+		if got != want {
+			t.Errorf("Error() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("errors.As extracts BatchWriteError from error interface", func(t *testing.T) {
+		bwe := &ports.BatchWriteError{
+			Succeeded: []core.ArtifactRef{{ArtifactID: "repo-1"}},
+			Failed: []ports.BatchWriteFailure{
+				{Ref: core.ArtifactRef{ArtifactID: "repo-2"}, Err: errors.New("fail")},
+			},
+		}
+		// Simulate what WriteNodes returns.
+		var err error = bwe
+		var extracted *ports.BatchWriteError
+		if !errors.As(err, &extracted) {
+			t.Fatal("errors.As could not extract *BatchWriteError")
+		}
+		if len(extracted.Succeeded) != 1 {
+			t.Errorf("Succeeded: got %d, want 1", len(extracted.Succeeded))
+		}
+		if len(extracted.Failed) != 1 {
+			t.Errorf("Failed: got %d, want 1", len(extracted.Failed))
+		}
+		if extracted.Failed[0].Err == nil {
+			t.Error("Failed[0].Err is nil, want non-nil")
+		}
+	})
+
+	t.Run("total failure empty Succeeded zero succeeded count", func(t *testing.T) {
+		bwe := &ports.BatchWriteError{
+			Succeeded: nil,
+			Failed: []ports.BatchWriteFailure{
+				{Ref: core.ArtifactRef{ArtifactID: "repo-1"}, Err: errors.New("fail-a")},
+				{Ref: core.ArtifactRef{ArtifactID: "repo-2"}, Err: errors.New("fail-b")},
+			},
+		}
+		got := bwe.Error()
+		want := "storage: batch write: 0 succeeded, 2 failed"
+		if got != want {
+			t.Errorf("Error() = %q, want %q", got, want)
+		}
+	})
+}
