@@ -90,3 +90,59 @@ Builder ran `mage fix` which auto-formatted `internal/ports/ports_test.go` (grou
 ### Hylla Feedback
 
 N/A — task touched only newly-created files not yet ingested by Hylla. All symbol lookups went through `Read` on existing files (`storage.go`, `logger_fake.go`, `ports_test.go`, etc.) which is the correct path for pre-ingest work.
+
+## Droplet 7.2 — Round 2
+
+- **Builder:** `go-builder-agent`
+- **Round:** R2 (absorb 5 build-QA R1 falsification CEs — all coverage-gap class)
+- **Files touched:** `internal/ports/storage_test.go` only
+- **LOC delta:** +228 lines added (new test function + 15 cases + CE-1 WriteEdge case), -63 lines removed (3 redundant validation subtests from `TestFakeStorage_WriteNode`). Net: ~+165 lines.
+
+**New test functions / table cases added:**
+
+- `TestFakeStorage_WriteNode_ValidationMatrix` — new, 15 cases total:
+  - `code_happy_CodeExt_set` (wantErr: false)
+  - `code_ExtraExtSet_DocExt_also_set` — CE-4 fix (storage.go:147-152)
+  - `code_ExtNil_CodeExt_nil` (storage.go:144-146)
+  - `doc_happy_DocExt_set` (wantErr: false)
+  - `doc_ExtraExtSet_CodeExt_also_set` (storage.go:157-162)
+  - `doc_ExtNil_DocExt_nil` — CE-5 fix (storage.go:154-156)
+  - `concept_happy_ConceptExt_set` — CE-3 fix (storage.go:163-166)
+  - `concept_ExtraExtSet_CodeExt_also_set` — CE-3 fix (storage.go:167-172)
+  - `concept_ExtNil_ConceptExt_nil` — CE-3 fix (storage.go:163-166)
+  - `paper_happy_PaperExt_set` — CE-3 fix (storage.go:173-176)
+  - `paper_ExtraExtSet_CodeExt_also_set` — CE-3 fix (storage.go:177-182)
+  - `paper_ExtNil_PaperExt_nil` — CE-3 fix (storage.go:173-176)
+  - `universal_empty_ArtifactID` — CE-2 fix (storage.go:136-138)
+  - `universal_empty_Kind` (storage.go:133-135)
+  - `unknown_prefix_accepted_no_ext` — ADV-2 documentation (storage.go:185)
+
+- `TestFakeStorage_WriteEdge` table: added `"empty TargetNodeID rejected"` case — CE-1 fix (storage.go:376-378).
+
+**Removed (migrated into matrix):**
+- `TestFakeStorage_WriteNode/"validation failure Kind-prefix mismatch not recorded"` — covered by `code_ExtNil_CodeExt_nil`
+- `TestFakeStorage_WriteNode/"validation failure ext set without matching prefix not recorded"` — covered by `doc_ExtraExtSet_CodeExt_also_set`
+- `TestFakeStorage_WriteNode/"validation failure empty Kind not recorded"` — covered by `universal_empty_Kind`
+
+**Mage targets run:**
+- `mage fix` — PASS. No diff.
+- `mage checkPkg internal/ports` — PASS. Race clean, vet clean. Coverage: **100.0%** (R1 was 88.2%; R2 delta: +11.8pp).
+
+**cover.out audit (R2) — zero-count lines in storage.go: NONE.**
+
+All 5 CE branch ranges now have count ≥ 1:
+
+| CE | Branch (storage.go) | R1 count | R2 count |
+|----|---------------------|----------|----------|
+| CE-1 | 376.26,378.3 (TargetNodeID-empty) | 0 | 1 |
+| CE-2 | 136.36,138.3 (ArtifactID-empty) | 0 | 1 |
+| CE-3 | 163.52-167.72 (concept.* both arms) | 0 | ≥1 |
+| CE-3 | 173.50-177.74 (paper.* both arms) | 0 | ≥1 |
+| CE-4 | 147.75,152.4 (code.* extra-ext) | 0 | 1 |
+| CE-5 | 154.25,156.4 (doc.* DocExt-nil) | 0 | 1 |
+
+**ADV-2 documentation:** `unknown_prefix_accepted_no_ext` case in `TestFakeStorage_WriteNode_ValidationMatrix` documents and locks the extensibility contract. The test function-level Godoc block explains the matrix shape and the ADV-2 case. The case itself carries an inline comment explaining "unknown prefix is the extensibility hook for future Kind families."
+
+### Hylla Feedback
+
+N/A — task touched only `storage_test.go` (uncommitted since R1, not yet ingested). All symbol lookups went through `Read` on existing files. No Hylla MCP queries were needed or attempted.

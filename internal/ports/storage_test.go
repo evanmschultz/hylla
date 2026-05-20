@@ -146,9 +146,9 @@ func TestFakeStorage_DeleteArtifact(t *testing.T) {
 	})
 }
 
-// TestFakeStorage_WriteNode verifies WriteNode enforces validation before
-// recording, returns configured errors, and supports both success and failure
-// cases.
+// TestFakeStorage_WriteNode verifies WriteNode records calls on success and
+// returns configured storage errors. Validation-failure behaviour is covered
+// exhaustively by TestFakeStorage_WriteNode_ValidationMatrix.
 func TestFakeStorage_WriteNode(t *testing.T) {
 	ctx := context.Background()
 
@@ -182,71 +182,288 @@ func TestFakeStorage_WriteNode(t *testing.T) {
 			t.Errorf("WriteNodeCalls: got %d, want 1 (call should be recorded when validation passes)", len(f.WriteNodeCalls))
 		}
 	})
+}
 
-	t.Run("validation failure Kind-prefix mismatch not recorded", func(t *testing.T) {
-		// Kind = "code.Block" but CodeExt is nil — validation must reject this.
-		f := ports.NewFakeStorage()
-		var sp ports.StoragePort = f
-		node := ports.Node{
-			Core: ports.NodeCore{
-				ID:          "bad-node",
-				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
-				Kind:        "code.Block",
-				// CodeExt intentionally nil — mismatch.
-			},
-			CodeExt: nil,
-		}
-		err := sp.WriteNode(ctx, node)
-		if err == nil {
-			t.Fatal("expected validation error, got nil")
-		}
-		// Call must NOT be recorded on validation failure.
-		if len(f.WriteNodeCalls) != 0 {
-			t.Errorf("WriteNodeCalls: got %d, want 0 (validation failure must not record)", len(f.WriteNodeCalls))
-		}
-	})
+// TestFakeStorage_WriteNode_ValidationMatrix covers the full NodeCore.Validate
+// branch matrix across all four recognised Kind prefixes (code.*, doc.*,
+// concept.*, paper.*) plus universal guards and the unknown-prefix
+// extensibility contract.
+//
+// Matrix shape:
+//
+//	4 prefixes × 3 ext-states (happy / ExtNil / ExtraExtSet)  = 12 cases
+//	2 universal guards (empty Kind, empty ArtifactID)          =  2 cases
+//	1 unknown-prefix extensibility contract (ADV-2)            =  1 case
+//	                                                           ─────────
+//	                                                            15 cases
+//
+// Each case creates a fresh FakeStorage so state never leaks between rows.
+// On wantErr=true the call must NOT be recorded; on wantErr=false the call
+// MUST be recorded exactly once.
+func TestFakeStorage_WriteNode_ValidationMatrix(t *testing.T) {
+	ctx := context.Background()
 
-	t.Run("validation failure ext set without matching prefix not recorded", func(t *testing.T) {
-		// Kind = "doc.Section" but CodeExt is also set — validation must reject this.
-		f := ports.NewFakeStorage()
-		var sp ports.StoragePort = f
-		node := ports.Node{
-			Core: ports.NodeCore{
-				ID:          "bad-node-2",
-				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
-				Kind:        "doc.Section",
-			},
-			DocExt: &ports.DocNodeExt{URI: "file:///README.md"},
-			// CodeExt should be nil for doc.* — setting it causes mismatch.
-			CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
-		}
-		err := sp.WriteNode(ctx, node)
-		if err == nil {
-			t.Fatal("expected validation error for extra CodeExt on doc.Section node, got nil")
-		}
-		if len(f.WriteNodeCalls) != 0 {
-			t.Errorf("WriteNodeCalls: got %d, want 0", len(f.WriteNodeCalls))
-		}
-	})
+	cases := []struct {
+		name    string
+		node    ports.Node
+		wantErr bool
+	}{
+		// ── code.* ───────────────────────────────────────────────────────────
 
-	t.Run("validation failure empty Kind not recorded", func(t *testing.T) {
-		f := ports.NewFakeStorage()
-		var sp ports.StoragePort = f
-		node := ports.Node{
-			Core: ports.NodeCore{
-				ID:          "no-kind",
-				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
-				// Kind intentionally empty.
+		{
+			// Happy path: code.Block with CodeExt set, all others nil.
+			name: "code_happy_CodeExt_set",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "c1",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "code.Block",
+				},
+				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
 			},
-		}
-		err := sp.WriteNode(ctx, node)
-		if err == nil {
-			t.Fatal("expected validation error for empty Kind, got nil")
-		}
-		if len(f.WriteNodeCalls) != 0 {
-			t.Errorf("WriteNodeCalls: got %d, want 0", len(f.WriteNodeCalls))
-		}
-	})
+			wantErr: false,
+		},
+		{
+			// CE-4 (storage.go:147-152): code.Block with CodeExt set but DocExt
+			// also set — validation must reject the extra pointer.
+			name: "code_ExtraExtSet_DocExt_also_set",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "c2",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "code.Block",
+				},
+				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+				DocExt:  &ports.DocNodeExt{URI: "file:///README.md"},
+			},
+			wantErr: true,
+		},
+		{
+			// storage.go:144-146: code.Block with CodeExt nil — validation must
+			// reject because the required pointer is absent.
+			name: "code_ExtNil_CodeExt_nil",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "c3",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "code.Block",
+				},
+				CodeExt: nil,
+			},
+			wantErr: true,
+		},
+
+		// ── doc.* ────────────────────────────────────────────────────────────
+
+		{
+			// Happy path: doc.Section with DocExt set, all others nil.
+			name: "doc_happy_DocExt_set",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "d1",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "doc.Section",
+				},
+				DocExt: &ports.DocNodeExt{URI: "file:///README.md", HeadingLevel: 2},
+			},
+			wantErr: false,
+		},
+		{
+			// storage.go:157-162: doc.Section with DocExt set but CodeExt also
+			// set — validation must reject the extra pointer.
+			name: "doc_ExtraExtSet_CodeExt_also_set",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "d2",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "doc.Section",
+				},
+				DocExt:  &ports.DocNodeExt{URI: "file:///README.md"},
+				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+			},
+			wantErr: true,
+		},
+		{
+			// CE-5 (storage.go:154-156): doc.Section with DocExt nil — validation
+			// must reject because the required pointer is absent.
+			name: "doc_ExtNil_DocExt_nil",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "d3",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "doc.Section",
+				},
+				DocExt: nil,
+			},
+			wantErr: true,
+		},
+
+		// ── concept.* ────────────────────────────────────────────────────────
+
+		{
+			// CE-3 (storage.go:163-166): concept.Concept with ConceptExt set.
+			// Happy path — all other ext pointers nil.
+			name: "concept_happy_ConceptExt_set",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "k1",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "concept.Concept",
+				},
+				ConceptExt: &ports.ConceptNodeExt{Slug: "dependency-injection"},
+			},
+			wantErr: false,
+		},
+		{
+			// CE-3 (storage.go:167-172): concept.Concept with ConceptExt set but
+			// CodeExt also set — validation must reject the extra pointer.
+			name: "concept_ExtraExtSet_CodeExt_also_set",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "k2",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "concept.Concept",
+				},
+				ConceptExt: &ports.ConceptNodeExt{Slug: "dependency-injection"},
+				CodeExt:    &ports.CodeNodeExt{LanguageID: "go"},
+			},
+			wantErr: true,
+		},
+		{
+			// CE-3 (storage.go:163-166): concept.Concept with ConceptExt nil —
+			// validation must reject because the required pointer is absent.
+			name: "concept_ExtNil_ConceptExt_nil",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "k3",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "concept.Concept",
+				},
+				ConceptExt: nil,
+			},
+			wantErr: true,
+		},
+
+		// ── paper.* ──────────────────────────────────────────────────────────
+
+		{
+			// CE-3 (storage.go:173-176): paper.Paper with PaperExt set.
+			// Happy path — all other ext pointers nil.
+			name: "paper_happy_PaperExt_set",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "p1",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "paper.Paper",
+				},
+				PaperExt: &ports.PaperNodeExt{DOI: "10.1145/3563213"},
+			},
+			wantErr: false,
+		},
+		{
+			// CE-3 (storage.go:177-182): paper.Paper with PaperExt set but CodeExt
+			// also set — validation must reject the extra pointer.
+			name: "paper_ExtraExtSet_CodeExt_also_set",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "p2",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "paper.Paper",
+				},
+				PaperExt: &ports.PaperNodeExt{DOI: "10.1145/3563213"},
+				CodeExt:  &ports.CodeNodeExt{LanguageID: "go"},
+			},
+			wantErr: true,
+		},
+		{
+			// CE-3 (storage.go:173-176): paper.Paper with PaperExt nil —
+			// validation must reject because the required pointer is absent.
+			name: "paper_ExtNil_PaperExt_nil",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "p3",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "paper.Paper",
+				},
+				PaperExt: nil,
+			},
+			wantErr: true,
+		},
+
+		// ── universal guards ─────────────────────────────────────────────────
+
+		{
+			// CE-2 (storage.go:136-138): ArtifactRef.ArtifactID empty — the
+			// universal ArtifactID guard fires before the switch.
+			name: "universal_empty_ArtifactID",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:   "u1",
+					Kind: "code.Block",
+					// ArtifactRef.ArtifactID intentionally empty.
+				},
+				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+			},
+			wantErr: true,
+		},
+		{
+			// storage.go:133-135: Kind empty — the universal Kind guard fires
+			// before the ArtifactID guard and before the switch.
+			name: "universal_empty_Kind",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "u2",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					// Kind intentionally empty.
+				},
+			},
+			wantErr: true,
+		},
+
+		// ── unknown-prefix extensibility contract (ADV-2) ────────────────────
+
+		{
+			// storage.go:185: unknown prefix falls through the switch to
+			// "return nil". This is the extensibility hook for future Kind
+			// families — an unrecognised prefix with no *Ext pointer is accepted
+			// without error. Consumers registering new prefixes must not break
+			// against the current four-prefix switch. This test documents and
+			// locks the contract.
+			name: "unknown_prefix_accepted_no_ext",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "x1",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "structural.Node",
+					// No *Ext set — unknown prefix, no extension requirement.
+				},
+			},
+			wantErr: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ports.NewFakeStorage()
+			var sp ports.StoragePort = f
+			err := sp.WriteNode(ctx, tc.node)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected validation error, got nil")
+				}
+				if len(f.WriteNodeCalls) != 0 {
+					t.Errorf("WriteNodeCalls: got %d, want 0 (validation failure must not record)", len(f.WriteNodeCalls))
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if len(f.WriteNodeCalls) != 1 {
+					t.Fatalf("WriteNodeCalls: got %d, want 1", len(f.WriteNodeCalls))
+				}
+			}
+		})
+	}
 }
 
 // TestFakeStorage_WriteNodes verifies WriteNodes enforces all-or-nothing
@@ -399,6 +616,19 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 				TargetNodeID:   "node-2",
 				RelationKind:   "implements",
 				AlgoProvenance: "",
+				AlgoConfidence: 0.8,
+			},
+			wantErr: true,
+		},
+		{
+			// CE-1 (storage.go:376-378): TargetNodeID empty — mirrors the
+			// existing SourceNodeID-empty case for symmetric invariant coverage.
+			name: "empty TargetNodeID rejected",
+			edge: ports.Edge{
+				SourceNodeID:   "node-1",
+				TargetNodeID:   "",
+				RelationKind:   "implements",
+				AlgoProvenance: "embedding-cosine@v0.3.1",
 				AlgoConfidence: 0.8,
 			},
 			wantErr: true,
