@@ -17,3 +17,28 @@ Append a `## Droplet N.M — Round K` section per build attempt. See `workflow/d
 ### Hylla Feedback
 
 N/A — task touched non-Go files only (SPEC.md is markdown; Hylla indexes Go files only).
+
+## Droplet 7.1 — Round 1
+
+- **Builder:** `go-builder-agent`
+- **Started:** 2026-05-20
+- **Files touched:** `internal/ports/storage.go` (new), `workflow/drops/DROP_7_STORAGE_PORT/PLAN.md` (state transitions)
+- **LOC:** 338 lines total in `storage.go`; exported symbols: `ErrArtifactNotFound` (var), `NodeCore` (struct + Validate method), `CodeNodeExt`, `DocNodeExt`, `ConceptNodeExt`, `PaperNodeExt` (structs), `Node` (struct), `Edge` (struct + Validate method), `ArtifactMeta`, `NodeQuery`, `BatchWriteFailure`, `BatchWriteError` (struct + Error method), `StoragePort` (interface) = 14 exported symbols.
+- **Mage targets run:**
+  - `mage build` — passed (clean compilation)
+  - `mage fix` — passed (no diff; file was already gofumpt-clean)
+  - `mage checkPkg internal/ports` — build/vet/race-test passed; existing tests (FakeParser, FakeLSP, FakeLogger) all green. Coverage 27.7% < 70.0% floor — expected per A6 note: "the floor is met by the package total after droplet 7.2 completes." This droplet adds no test file; 7.2 will add `storage_test.go` which restores the floor.
+
+**§2.10 interpretation calls:**
+
+1. `NodeCore.Validate(node *Node) error` venue: §2.10 literally commits `NodeCore.Validate()` as the validation method but the fail-loud invariant requires access to the enclosing Node's *Ext pointers to verify Kind-prefix ↔ ext-pointer match. Implemented as `(c *NodeCore) Validate(node *Node) error` — receiver is NodeCore, parameter is the enclosing Node. This matches the PLAN.md interpretation note ("method signature can be `(c *NodeCore) Validate(node *Node) error` — passing the enclosing Node for ext-pointer access").
+
+2. `NodeCore` universal predicates: §2.10 says "§4.1 node-level predicates (summary, content, docstring, enrichment metadata per §4.1.1)". Committed the minimum coherent set from §4.1.1: `Summary`, `Content`, `Docstring`, `Language`, plus the six enrichment predicates (`EnrichmentAlgoProvenance`, `EnrichmentAlgoVersion`, `EnrichmentStatus`, `EnrichmentReviewDue`, `CreatedAt`, `UpdatedAt`). `EnrichmentLastReviewedAt` and `EnrichmentReviewPass` from §4.1.1 omitted as they are described as non-indexed utility fields; can be added in a future drop per the "Field set will be expanded" doctrine.
+
+3. `Edge` fields: §4.1 enumerates `source_node_id`, `target_node_id`, `relation_kind`, `algo_provenance`, `confidence`, `metadata`, `algo_metadata`, `version_start`/`version_end` (represented as `core.Version`). §4.1 also mentions `provenance.source_attribution` and `provenance.copyright_holder` — these are edge-level attribution fields for concept-edge tracing (§4.1 para 7). These are deferred: §2.10's DTO description lists the confirmed fields (`SourceNodeID`, `TargetNodeID`, `RelationKind`, `AlgoProvenance`, `AlgoConfidence`, `AlgoMetadata`, `Metadata`, `Version`) and does not enumerate `provenance.source_attribution` / `provenance.copyright_holder` in the committed DTO field set. Kept minimal per §2.10.
+
+4. `ArtifactMeta` fields: §2.10 says "Fields include at minimum the artifact's source URL, ingest timestamp, and content-hash." Added `SourceURL`, `IngestTimestamp`, `ContentHash`, and `Description` as a minimum coherent set.
+
+### Hylla Feedback
+
+None — Hylla answered everything needed. All Go symbol queries used `Read` directly on the core package files (which is appropriate: the files are already known and Hylla is stale for files changed since last ingest).

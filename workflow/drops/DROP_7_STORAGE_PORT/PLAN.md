@@ -83,7 +83,7 @@ DROP_7 introduces the `StoragePort` interface into `internal/ports/` — the hex
 
 ### Droplet 7.1 — `StoragePort` interface + storage DTOs
 
-- **State:** todo
+- **State:** done
 - **Paths:** `internal/ports/storage.go`
 - **Packages:** `github.com/evanmschultz/hylla/internal/ports`
 - **Blocked by:** 7.0 (§2.10 must be authored before builder implements against it)
