@@ -50,7 +50,8 @@ Thumbs.db
 /.go-cache/
 .cache/
 *.log
-/bin/
+/bin/*
+!/bin/agent-dispatch.sh
 /.hylla/config.toml
 /.hylla/graph/
 /.hylla/cache/
@@ -69,7 +70,11 @@ coverage.html
 /.bare.git/
 
 # Agent ignores
-.claude/
+.claude/*
+!.claude/agent-chains.sh
+!.claude/agents/
+.claude/agents/*
+!.claude/agents/ta-*.md
 .codex/
 
 /.hylla/runtime/
