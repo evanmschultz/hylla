@@ -327,3 +327,154 @@ U2. Whether the test-shape migration (ADV-3) should land in R2 or be deferred to
 ### Hylla Feedback
 
 None — task touched only freshly-committed Go files (not yet ingested) and SPEC.md / drop workflow markdown. All symbol queries went through `Read` directly (correct path for pre-ingest content) and `cover.out` directly (Go-tool artifact, not a Hylla domain). No Hylla MCP queries were attempted because none were needed.
+
+---
+
+## Droplet 7.0+7.1+7.2 — Round 2
+
+- **QA agent:** `go-qa-falsification-agent` (build-QA falsification, R2 — planner-family close)
+- **Scope:** R2 absorption commit `36f7560 test(ports): drop 7.2 r2 expand validation matrix to 100% coverage` covering droplet 7.2's test expansion. Verify R1 CE-1..5 + ADV-2/3 closure and surface any NEW CEs introduced by R2.
+- **Verdict:** **pass** (zero CONFIRMED counterexamples; one informational note)
+- **Counterexamples confirmed:** 0
+- **Mage gate baseline (reproduced):** `mage checkPkg internal/ports` → `ok ... github.com/evanmschultz/hylla/internal/ports (cached) coverage: 100.0% of statements`. `mage fix` → no diff.
+
+### Attack Results Summary
+
+| # | Attack vector | Result |
+|---|---|---|
+| 1 | Coverage authenticity — table-cargo-cult check | REFUTED (every wantErr case asserts `len(Calls) == 0`; every happy case asserts `len(Calls) == 1`) |
+| 2 | Validation-matrix completeness — 12 of 4×3 cells distinct | REFUTED (all 12 cells present, each with distinct Kind value within its prefix family) |
+| 3 | Edge.Validate full-invariant coverage post-R2 | REFUTED (all 5 invariants tested — see CE-walkthrough below) |
+| 4 | ADV-2 contract clarity — silent vs. asserted | REFUTED (case asserts both wantErr=false AND Calls recording; not a silent no-op) |
+| 5 | R1 CE genuine closure (delete-prod-branch repro check) | REFUTED for all five (each CE branch is the unique error-emitting path; deleting the branch would make the test fail with `expected validation error, got nil`) |
+| 6 | Production code untouched in R2 | REFUTED (`git diff a558dd9..HEAD -- internal/ports/storage.go internal/ports/storage_fake.go` is empty) |
+| 7 | BatchWriteError tests still present and meaningful | REFUTED (`TestFakeStorage_BatchWriteError` retained with `errors.As` + `Error()` + total-failure subtests) |
+| 8 | PLAN.md state hygiene post-R2 | REFUTED (droplet 7.2 still `done`; no new ACs added to PLAN.md; R2 dispatch-context ACs A-R2-1..7 stay out of PLAN.md per [[plan-docs-living-only]]) |
+| 9 | mage gate reproducibility | REFUTED (100.0% coverage reproduced locally; `mage fix` no diff) |
+| 10 | cover.out forensics — zero-count line audit | REFUTED (lines 12-69 of cover.out — every storage.go and storage_fake.go statement has count ≥ 1; literal zero-count lines: NONE) |
+| 11 | Test isolation under -race | REFUTED (`mage checkPkg` runs with race detector; each subtest creates a fresh `ports.NewFakeStorage()`; no package-level mutable state in `storage_test.go`) |
+| 12 | R3 CE non-regression (B.1/B.2/B.3) | REFUTED (B.1 Edge.Validate explicit; B.2 BatchWriteError structured + tested; B.3 Version caller-supplied — all present) |
+| 13 | Out-of-scope edits in R2 | REFUTED (`git show 36f7560 --stat` = exactly 2 files: `storage_test.go` + `BUILDER_WORKLOG.md` — both in declared R2 scope) |
+| 14 | Fabrication self-check | REFUTED (every CE candidate quotes file:line + literal source; mage run reproduced locally; cover.out read directly) |
+| 15 | Memory-rule conflicts | REFUTED ([[fail-loud-always]] satisfied — ADV-2 is documented extensibility hook, not silent default-coercion; [[always-lean-clean-consistent]] satisfied — matrix is symmetric 4×3) |
+| INFO-1 | Matrix-size framing ("15 cases" vs. structural 16) | INFORMATIONAL (non-blocking framing note; see below) |
+
+---
+
+### Attack 5 detail — R1 CE genuine closure (delete-prod-branch repro)
+
+This is the most adversarial attack: if the R2 test would still pass with the corresponding production branch deleted, the coverage is fake. Walked each:
+
+- **CE-1 (Edge.Validate TargetNodeID-empty)** — case at `storage_test.go:626-634` sets `TargetNodeID: ""` with all other Edge fields valid. If `storage.go:376-378` were deleted, `Validate` would return nil (next invariants pass), `WriteEdge` would record the call. Test would then fail at L644 `t.Fatal("expected validation error, got nil")` AND L647-649 `WriteEdgeCalls: got 1, want 0`. Coverage is REAL.
+- **CE-2 (NodeCore.Validate ArtifactID-empty)** — case at `storage_test.go:395-407` sets `Kind: "code.Block"` + `CodeExt: non-nil` + `ArtifactRef.ArtifactID: ""`. If `storage.go:136-138` were deleted, Kind-guard passes, ArtifactID-guard removed, switch matches `code.*` arm, `CodeExt != nil` passes, extra-ext guard passes (only CodeExt set), `return nil`. Test would fail at L451 `expected validation error, got nil`. Coverage is REAL.
+- **CE-3 (concept.* + paper.* full arms — 6 cases)** — each case at `storage_test.go:303-391` exercises a distinct concept.* or paper.* arm. If `storage.go:163-182` (concept + paper arms) were deleted, those Kinds would fall through to the unknown-prefix `return nil` path. The `*_ExtNil_*Ext_nil` cases would fail validation expectation; the `*_ExtraExtSet_*` cases would fail validation expectation; the `*_happy_*` cases would still pass but for the WRONG reason (silent acceptance, not validated success). The wantErr=true subset gives genuine branch-kill detection. Coverage is REAL.
+- **CE-4 (code.* extra-ext-set)** — case at `storage_test.go:226-240` sets `Kind: "code.Block"` + `CodeExt + DocExt` both set. If `storage.go:147-152` deleted, code.* arm passes CodeExt-nil check (it's set), extra-ext guard removed, `return nil`. Test fails at L451. Coverage is REAL.
+- **CE-5 (doc.* DocExt-nil)** — case at `storage_test.go:287-298` sets `Kind: "doc.Section"` + `DocExt: nil`. If `storage.go:154-156` deleted, doc.* arm passes the (now-removed) DocExt-nil check, falls into extra-ext guard (CodeExt/ConceptExt/PaperExt all nil), passes, `return nil`. Test fails at L451. Coverage is REAL.
+
+All five R1 CEs are GENUINELY closed — each test would fail if its corresponding production branch were removed.
+
+---
+
+### Attack 4 detail — ADV-2 contract assertion
+
+`storage_test.go:432-441` — `unknown_prefix_accepted_no_ext`:
+```go
+node: ports.Node{
+    Core: ports.NodeCore{
+        ID:          "x1",
+        ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+        Kind:        "structural.Node",
+    },
+},
+wantErr: false,
+```
+
+Test loop at L445-466: `wantErr: false` branch asserts `err == nil` AND `len(f.WriteNodeCalls) == 1`. The case is NOT a silent no-op — it asserts both (a) validation returned nil for unknown prefix and (b) the call was recorded. The Godoc block at L425-432 documents this as the "extensibility hook for future Kind families."
+
+[[fail-loud-always]] check: ADV-2's "unknown prefix accepted" is NOT silent precedence — it is a documented closed validation set (4 prefixes) where unknown prefixes are *explicit* extensibility contract per §2.10 line 125 (`"// (All other prefixes have no extension requirement.)"`). The test locks the contract; future tightening (if dev chooses) would break this test loudly. No fail-loud violation.
+
+---
+
+### Attack 2 detail — Validation-matrix 4×3 distinct-cell check
+
+12 of the 15 cases occupy a 4×3 prefix × ext-state matrix. Each cell has a distinct Kind value within its prefix family:
+
+| ext-state \ prefix | code.* | doc.* | concept.* | paper.* |
+|---|---|---|---|---|
+| happy | `code.Block` (c1, L213-225) | `doc.Section` (d1, L258-270) | `concept.Concept` (k1, L303-316) | `paper.Paper` (p1, L349-362) |
+| ExtraExtSet | `code.Block` (c2, L226-240) | `doc.Section` (d2, L271-285) | `concept.Concept` (k2, L317-331) | `paper.Paper` (p2, L363-377) |
+| ExtNil | `code.Block` (c3, L241-254) | `doc.Section` (d3, L286-299) | `concept.Concept` (k3, L332-345) | `paper.Paper` (p3, L378-391) |
+
+Within each prefix, the three cells use distinct `Core.ID` values (e.g. `c1`/`c2`/`c3`) and the ext-state-distinguishing differences are in the *Ext pointers, not Kind. Re-using the same Kind across the three ext-state cells per prefix is correct — the matrix is about ext-state behavior at a fixed Kind, not Kind-variation. REFUTED: no missing cells, no Kind reuse across distinct cells in a way that would conflate behavior.
+
+---
+
+### Attack 3 detail — Edge.Validate full-invariant coverage post-R2
+
+Edge.Validate's 5 invariants per `storage.go:372-391`:
+
+1. **SourceNodeID non-empty** (L373-375) — tested at storage_test.go:580-589 (`"empty SourceNodeID rejected"`).
+2. **TargetNodeID non-empty** (L376-378) — tested at storage_test.go:623-635 (`"empty TargetNodeID rejected"`, CE-1 fix).
+3. **RelationKind non-empty** (L379-381) — tested at storage_test.go:591-600 (`"empty RelationKind rejected"`).
+4. **AlgoProvenance non-empty** (L382-384) — tested at storage_test.go:613-622 (`"empty AlgoProvenance rejected"`).
+5. **AlgoConfidence ∈ [0.0, 1.0]** (L385-390) — tested at storage_test.go:602-611 (`"AlgoConfidence out of range rejected"`).
+
+All 5 invariants have a corresponding wantErr=true case with `len(WriteEdgeCalls) == 0` assertion. REFUTED: no gap.
+
+---
+
+### INFO-1 — Matrix-size framing: "15 cases" vs. structural 16
+
+**Severity:** INFORMATIONAL (not a CE; framing convention note).
+
+The R2 worklog and the test Godoc both describe the matrix as "15 cases" with breakdown `(4 × 3) + 2 + 1 = 15`. Counted literally, however, the structural breakdown of the matrix's invariants is `(4 prefixes × 3 ext-states) + 2 universal guards + 1 unknown-prefix = 16 distinct test scenarios`. The actual `cases` slice at storage_test.go:206-443 has 15 entries because the unknown-prefix scenario is exercised by the single `unknown_prefix_accepted_no_ext` case, while every prefix×ext-state cell maps 1:1 to one entry.
+
+This is a framing convention (treat unknown-prefix as "extensibility hook" rather than counting a fourth dimension), not a structural gap. The 15 cases are sufficient to land 100% coverage — no missing branch. Recording here for awareness; no remediation required.
+
+---
+
+### Premises
+
+P1. SPEC §2.10 binds the StoragePort contract; the R2 absorption commit must close R1 CE-1..5 with REAL branch coverage (deleting the production branch breaks the test), not nominal (test passes regardless of branch).
+P2. Production code (`storage.go`, `storage_fake.go`) MUST be unchanged across R2 — R2 is test-expansion-only.
+P3. Mage gate must reproduce locally; coverage claim of 100% must be literal (zero zero-count lines in cover.out).
+P4. PLAN.md scope envelope (`internal/ports/storage_test.go`) must contain every R2 production-tree edit.
+
+### Evidence
+
+E1. `internal/ports/storage_test.go` read in full (942 lines post-R2).
+E2. `internal/ports/storage.go` read at validation venues (lines 125-186, 365-393).
+E3. `git diff a558dd9..HEAD -- internal/ports/storage.go internal/ports/storage_fake.go` → EMPTY. Production code untouched.
+E4. `git show 36f7560 --stat` → exactly 2 files: `storage_test.go` (+292/-62) + `BUILDER_WORKLOG.md` (+56). No scope leak.
+E5. `mage checkPkg internal/ports` reproduced → `coverage: 100.0% of statements`.
+E6. `mage fix` reproduced → no diff.
+E7. `cover.out` read in full (69 lines). Every line covering storage.go (L12-45) and storage_fake.go (L46-69) has count ≥ 1.
+E8. BUILDER_WORKLOG.md R2 entry (lines 94-148) cross-checked against actual test file.
+E9. PLAN.md droplet 7.2 state still `done`; no new ACs added.
+
+### Trace / cases
+
+- Trace 1 (CE-1..5 genuine closure): each R1 CE branch identified; corresponding R2 test case located; delete-prod-branch hypothetical walked — each test would fail meaningfully (REFUTED).
+- Trace 2 (validation-matrix completeness): 4×3 cells enumerated against test file, each cell mapped to specific line range with distinct Core.ID; all present (REFUTED).
+- Trace 3 (Edge.Validate full coverage): 5 invariants mapped to 5 test cases including CE-1 closure (REFUTED).
+- Trace 4 (ADV-2 contract): `unknown_prefix_accepted_no_ext` exercises happy-path branch L185 with explicit wantErr=false + Calls=1 assertion. Not silent no-op (REFUTED).
+- Trace 5 (R3 CE non-regression): B.1 (Edge.Validate method, storage.go:372) present + tested. B.2 (BatchWriteError + BatchWriteFailure structs at storage.go:457-493) present + tested by `TestFakeStorage_BatchWriteError`. B.3 (Version caller-supplied: NodeCore.Version field + Edge.Version field) present in production; tests use `core.Version{Start: 1, End: core.OpenVersionEnd}` (e.g. storage_test.go:26, 66) — caller commits the version, no storage-assignment (REFUTED).
+- Trace 6 (scope envelope): R2 commit touches exactly `storage_test.go` + `BUILDER_WORKLOG.md`. CE-6 from R1 (ports_test.go undeclared touch) was orchestrator-absorbed via worklog note at BUILDER_WORKLOG.md:46-48; that resolution holds. No new scope leak in R2 (REFUTED).
+- Trace 7 (mage reproducibility): `mage checkPkg internal/ports` reports 100.0%; cover.out validates literal 100% — every line in storage.go and storage_fake.go is `count ≥ 1` (REFUTED).
+- Trace 8 (test isolation): each subtest in `TestFakeStorage_WriteNode_ValidationMatrix` allocates a fresh `ports.NewFakeStorage()` (L447). No package-level mutable state in `storage_test.go`. Race detector clean (REFUTED).
+
+### Conclusion
+
+**Verdict: pass (zero CONFIRMED counterexamples).** R2 genuinely closes all six R1 CEs (CE-1..5 via test expansion; CE-6 via orchestrator worklog note from R1, audit trail confirmed at BUILDER_WORKLOG.md:46-48). The 100% coverage claim is literally true — every statement in storage.go and storage_fake.go is exercised. The validation-matrix shape is symmetric, properly cell-distinct, and each branch is unique (delete-prod-branch repros confirm). ADV-2's "unknown prefix accepted" is properly documented as extensibility hook with explicit positive assertion (not silent no-op). No memory-rule conflicts. No scope leak in R2. Mage gate reproducible.
+
+The QA Proof sibling's coverage-completeness check should land green for the same reasons.
+
+INFO-1 is a framing convention note (the "15 vs. 16" structural count is purely descriptive, not a coverage gap). No remediation required.
+
+### Unknowns
+
+None. Every attack landed REFUTED or produced an informational note.
+
+### Hylla Feedback
+
+None — task touched only freshly-committed Go files (still not Hylla-ingested for this branch — last ingest predates DROP_7), drop workflow markdown, and the cover.out Go-tool artifact. All symbol queries went through `Read` directly (correct path for pre-ingest content) and `cover.out` directly. No Hylla MCP queries were attempted because none were needed.
