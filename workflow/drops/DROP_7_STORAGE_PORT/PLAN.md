@@ -20,7 +20,7 @@ DROP_7 introduces the `StoragePort` interface into `internal/ports/` — the hex
 
 ### Droplet 7.0 — Author SPEC §2.10 "Rebuild StoragePort specification"
 
-- **State:** todo
+- **State:** done
 - **Paths:** `SPEC.md`
 - **Packages:** N/A (markdown-only — no Go package touched)
 - **Blocked by:** —
