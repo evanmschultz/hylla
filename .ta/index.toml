@@ -310,14 +310,116 @@ updated = 2026-05-20T22:25:59.21848Z
 
 [drop_005]
 [drop_005.drop]
+[drop_005.drop.droplet_5c_1]
+created = 2026-05-20T22:50:02.249001Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:50:02.249001Z
+
+[drop_005.drop.droplet_5c_1_5]
+created = 2026-05-20T22:50:02.260591Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:50:02.260591Z
+
+[drop_005.drop.droplet_5c_2]
+created = 2026-05-20T22:50:02.271149Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:50:02.271149Z
+
+[drop_005.drop.droplet_5c_3]
+created = 2026-05-20T22:50:02.281045Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:50:02.281045Z
+
 [drop_005.drop.root]
 created = 2026-05-20T22:25:59.230589Z
 db_name = 'cascade'
 type = 'drop'
 updated = 2026-05-20T22:25:59.230589Z
 
+[drop_005.drop.sub_5_1]
+created = 2026-05-20T22:49:14.912997Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-05-20T22:49:14.912997Z
+
+[drop_005.drop.sub_5_2]
+created = 2026-05-20T22:49:14.924269Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-05-20T22:49:14.924269Z
+
+[drop_005.drop.sub_5_3]
+created = 2026-05-20T22:49:14.935152Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-05-20T22:49:14.935152Z
+
+[drop_005.drop.sub_5_4]
+created = 2026-05-20T22:49:14.94519Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-05-20T22:49:14.94519Z
+
+[drop_005.drop.sub_5_5]
+created = 2026-05-20T22:49:14.955239Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-05-20T22:49:14.955239Z
+
+[drop_005.drop.sub_5_6]
+created = 2026-05-20T22:49:14.96513Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-05-20T22:49:14.96513Z
+
+[drop_005.drop.sub_5_7]
+created = 2026-05-20T22:49:14.9753Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-05-20T22:49:14.9753Z
+
+[drop_005.drop.sub_5b]
+created = 2026-05-20T22:49:14.985166Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-05-20T22:49:14.985166Z
+
+[drop_005.drop.sub_5c]
+created = 2026-05-20T22:49:14.995171Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-05-20T22:49:14.995171Z
+
 [drop_006]
 [drop_006.drop]
+[drop_006.drop.droplet_6_1]
+created = 2026-05-20T22:49:15.006303Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:49:15.006303Z
+
+[drop_006.drop.droplet_6_2]
+created = 2026-05-20T22:49:15.016229Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:49:15.016229Z
+
+[drop_006.drop.droplet_6_3]
+created = 2026-05-20T22:49:15.026227Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:49:15.026227Z
+
+[drop_006.drop.droplet_6_4]
+created = 2026-05-20T22:49:15.036247Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:49:15.036247Z
+
 [drop_006.drop.root]
 created = 2026-05-20T22:25:59.241338Z
 db_name = 'cascade'
@@ -326,6 +428,36 @@ updated = 2026-05-20T22:25:59.241338Z
 
 [drop_007]
 [drop_007.drop]
+[drop_007.drop.droplet_6_5_1]
+created = 2026-05-20T22:49:15.047388Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:49:15.047388Z
+
+[drop_007.drop.droplet_6_5_2]
+created = 2026-05-20T22:49:15.057181Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:49:15.057181Z
+
+[drop_007.drop.droplet_6_5_2_5]
+created = 2026-05-20T22:49:15.067287Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:49:15.067287Z
+
+[drop_007.drop.droplet_6_5_3]
+created = 2026-05-20T22:49:15.077192Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:49:15.077192Z
+
+[drop_007.drop.droplet_6_5_4]
+created = 2026-05-20T22:49:15.087632Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:49:15.087632Z
+
 [drop_007.drop.root]
 created = 2026-05-20T22:25:59.252439Z
 db_name = 'cascade'
@@ -334,6 +466,54 @@ updated = 2026-05-20T22:25:59.252439Z
 
 [drop_008]
 [drop_008.drop]
+[drop_008.drop.build_qa_falsification_r2]
+created = 2026-05-20T22:50:02.331093Z
+db_name = 'cascade'
+type = 'qa_falsification'
+updated = 2026-05-20T22:50:02.331093Z
+
+[drop_008.drop.build_qa_proof_r2]
+created = 2026-05-20T22:50:02.321123Z
+db_name = 'cascade'
+type = 'qa_proof'
+updated = 2026-05-20T22:50:02.321123Z
+
+[drop_008.drop.droplet_7_0]
+created = 2026-05-20T22:49:15.098294Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:49:15.098294Z
+
+[drop_008.drop.droplet_7_1]
+created = 2026-05-20T22:49:15.108204Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:49:15.108204Z
+
+[drop_008.drop.droplet_7_2]
+created = 2026-05-20T22:49:15.118207Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-20T22:49:15.118207Z
+
+[drop_008.drop.plan_qa_falsification_r1]
+created = 2026-05-20T22:50:02.301096Z
+db_name = 'cascade'
+type = 'qa_falsification'
+updated = 2026-05-20T22:50:02.301096Z
+
+[drop_008.drop.plan_qa_proof_r1]
+created = 2026-05-20T22:50:02.291234Z
+db_name = 'cascade'
+type = 'qa_proof'
+updated = 2026-05-20T22:50:02.291234Z
+
+[drop_008.drop.plan_qa_proof_r3]
+created = 2026-05-20T22:50:02.311015Z
+db_name = 'cascade'
+type = 'qa_proof'
+updated = 2026-05-20T22:50:02.311015Z
+
 [drop_008.drop.root]
 created = 2026-05-20T22:25:59.263386Z
 db_name = 'cascade'
