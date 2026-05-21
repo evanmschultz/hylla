@@ -13,6 +13,6 @@
     "@hylla/stil": "file:../../../../stil/main"
   },
   "devDependencies": {
-    "astro": "6.1.10"
+    "astro": "^6.3.6"
   }
 }

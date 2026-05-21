@@ -1,11 +1,11 @@
-// Astro 6.1.10 config for ta's HTML template substrate.
+// Astro 6.1.10 config — Hylla's local copy of ta's templates_embed.
 //
-// outDir is RESOLVED FROM THIS package root (web/templates_embed/) and points
-// UPWARD into the Go embed package's dist directory at
-// internal/templates_html_embed/dist/. The Go side //go:embeds that dist tree
-// at compile time (D-B3 wires the embed.FS); this build is what fills it.
+// outDir defaults to ./dist/ inside this directory. We DO NOT mirror ta's
+// go:embed-target path (../../internal/templates_html_embed/dist/) because
+// Hylla doesn't have that Go embed package — that's ta-specific. Wails app
+// will consume the build from wherever it gets wired in a later drop.
 import { defineConfig } from 'astro/config';
 
 export default defineConfig({
-  outDir: '../../internal/templates_html_embed/dist/',
+  server: { port: 4347, host: true },
 });
