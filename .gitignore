@@ -79,3 +79,18 @@ coverage.html
 
 /.hylla/runtime/
 .tillsyn/
+
+# Transient inspection artifacts (orchestrator-side playwright MCP captures)
+/hylla-route-*.png
+/hylla-r2-*.png
+/hylla-r3-*.png
+/.playwright-mcp/
+
+# wails build artifacts
+/ui/build/
+/ui/frontend/dist/
+/ui/frontend/node_modules/
+/ui/frontend/.astro/
+/ui/frontend/test-results/
+/ui/frontend/playwright-report/
+/ui/frontend/wailsjs/
