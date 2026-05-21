@@ -71,8 +71,8 @@ type FakeStorage struct {
 	// WriteNodesErr is returned by WriteNodes after all validations pass. Nil
 	// means success for the entire batch. If WriteNodesErr is non-nil, all
 	// inputs are still recorded (validation passed). Callers that need to test
-	// BatchWriteError partial-success handling should set WriteNodesErr to a
-	// *BatchWriteError value.
+	// partial-success handling should set WriteNodesErr to a
+	// *batch.Result[Node] value per SPEC §2.10.
 	WriteNodesErr error
 
 	// WriteEdgeErr is returned by WriteEdge after validation passes. Nil means
@@ -81,7 +81,8 @@ type FakeStorage struct {
 
 	// WriteEdgesErr is returned by WriteEdges after all validations pass. Nil
 	// means success for the entire batch. Callers that need to test
-	// BatchWriteError handling should set WriteEdgesErr to a *BatchWriteError.
+	// partial-success handling should set WriteEdgesErr to a
+	// *batch.Result[Edge] value per SPEC §2.10.
 	WriteEdgesErr error
 
 	// ReadNodeResult is returned by ReadNode when ReadNodeErr is nil.

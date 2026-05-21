@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/evanmschultz/hylla/internal/batch"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
@@ -523,14 +524,14 @@ func TestFakeStorage_WriteNodes(t *testing.T) {
 	})
 
 	t.Run("injected WriteNodesErr returned after valid batch", func(t *testing.T) {
-		batchErr := &ports.BatchWriteError{
-			Succeeded: []core.ArtifactRef{
-				{ArtifactID: "github.com/example/repo"},
-			},
-			Failed: []ports.BatchWriteFailure{
+		committed := validCodeNode("github.com/example/repo")
+		failedNode := validDocNode("github.com/example/repo")
+		batchErr := &batch.Result[ports.Node]{
+			Succeeded: []ports.Node{committed},
+			Failed: []batch.Failure[ports.Node]{
 				{
-					Ref: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
-					Err: errors.New("write timeout"),
+					Item: failedNode,
+					Err:  errors.New("write timeout"),
 				},
 			},
 		}
@@ -542,11 +543,11 @@ func TestFakeStorage_WriteNodes(t *testing.T) {
 		}
 		err := sp.WriteNodes(ctx, nodes)
 		if err == nil {
-			t.Fatal("expected BatchWriteError, got nil")
+			t.Fatal("expected *batch.Result[Node], got nil")
 		}
-		var bwe *ports.BatchWriteError
+		var bwe *batch.Result[ports.Node]
 		if !errors.As(err, &bwe) {
-			t.Fatalf("err is not *BatchWriteError: %v", err)
+			t.Fatalf("err is not *batch.Result[Node]: %v", err)
 		}
 		if len(bwe.Succeeded) != 1 {
 			t.Errorf("Succeeded: got %d, want 1", len(bwe.Succeeded))
@@ -705,12 +706,13 @@ func TestFakeStorage_WriteEdges(t *testing.T) {
 	})
 
 	t.Run("injected WriteEdgesErr returned after valid batch", func(t *testing.T) {
-		batchErr := &ports.BatchWriteError{
+		failedEdge := validEdge()
+		batchErr := &batch.Result[ports.Edge]{
 			Succeeded: nil,
-			Failed: []ports.BatchWriteFailure{
+			Failed: []batch.Failure[ports.Edge]{
 				{
-					Ref: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
-					Err: errors.New("edge write timeout"),
+					Item: failedEdge,
+					Err:  errors.New("edge write timeout"),
 				},
 			},
 		}
@@ -719,11 +721,11 @@ func TestFakeStorage_WriteEdges(t *testing.T) {
 		var sp ports.StoragePort = f
 		err := sp.WriteEdges(ctx, []ports.Edge{validEdge()})
 		if err == nil {
-			t.Fatal("expected BatchWriteError, got nil")
+			t.Fatal("expected *batch.Result[Edge], got nil")
 		}
-		var bwe *ports.BatchWriteError
+		var bwe *batch.Result[ports.Edge]
 		if !errors.As(err, &bwe) {
-			t.Fatalf("err is not *BatchWriteError: %v", err)
+			t.Fatalf("err is not *batch.Result[Edge]: %v", err)
 		}
 		if len(bwe.Failed) != 1 {
 			t.Errorf("Failed: got %d, want 1", len(bwe.Failed))
@@ -880,38 +882,39 @@ func TestFakeStorage_Close(t *testing.T) {
 	})
 }
 
-// TestFakeStorage_BatchWriteError verifies BatchWriteError.Error() reports
-// counts correctly and that Succeeded and Failed are accessible via errors.As.
-func TestFakeStorage_BatchWriteError(t *testing.T) {
+// TestFakeStorage_BatchResult verifies the canonical *batch.Result payload
+// returned by WriteNodes / WriteEdges per SPEC §2.10 reports counts
+// correctly and exposes Succeeded / Failed via errors.As.
+func TestFakeStorage_BatchResult(t *testing.T) {
 	t.Run("Error() reports correct counts", func(t *testing.T) {
-		bwe := &ports.BatchWriteError{
-			Succeeded: []core.ArtifactRef{
-				{ArtifactID: "repo-1"},
-				{ArtifactID: "repo-2"},
+		bwe := &batch.Result[ports.Node]{
+			Succeeded: []ports.Node{
+				validCodeNode("repo-1"),
+				validCodeNode("repo-2"),
 			},
-			Failed: []ports.BatchWriteFailure{
-				{Ref: core.ArtifactRef{ArtifactID: "repo-3"}, Err: errors.New("fail-1")},
+			Failed: []batch.Failure[ports.Node]{
+				{Item: validDocNode("repo-3"), Err: errors.New("fail-1")},
 			},
 		}
 		got := bwe.Error()
-		want := "storage: batch write: 2 succeeded, 1 failed"
+		want := "batch: 1/3 items failed"
 		if got != want {
 			t.Errorf("Error() = %q, want %q", got, want)
 		}
 	})
 
-	t.Run("errors.As extracts BatchWriteError from error interface", func(t *testing.T) {
-		bwe := &ports.BatchWriteError{
-			Succeeded: []core.ArtifactRef{{ArtifactID: "repo-1"}},
-			Failed: []ports.BatchWriteFailure{
-				{Ref: core.ArtifactRef{ArtifactID: "repo-2"}, Err: errors.New("fail")},
+	t.Run("errors.As extracts *batch.Result[Node] from error interface", func(t *testing.T) {
+		bwe := &batch.Result[ports.Node]{
+			Succeeded: []ports.Node{validCodeNode("repo-1")},
+			Failed: []batch.Failure[ports.Node]{
+				{Item: validDocNode("repo-2"), Err: errors.New("fail")},
 			},
 		}
 		// Simulate what WriteNodes returns.
 		var err error = bwe
-		var extracted *ports.BatchWriteError
+		var extracted *batch.Result[ports.Node]
 		if !errors.As(err, &extracted) {
-			t.Fatal("errors.As could not extract *BatchWriteError")
+			t.Fatal("errors.As could not extract *batch.Result[Node]")
 		}
 		if len(extracted.Succeeded) != 1 {
 			t.Errorf("Succeeded: got %d, want 1", len(extracted.Succeeded))
@@ -925,15 +928,15 @@ func TestFakeStorage_BatchWriteError(t *testing.T) {
 	})
 
 	t.Run("total failure empty Succeeded zero succeeded count", func(t *testing.T) {
-		bwe := &ports.BatchWriteError{
+		bwe := &batch.Result[ports.Node]{
 			Succeeded: nil,
-			Failed: []ports.BatchWriteFailure{
-				{Ref: core.ArtifactRef{ArtifactID: "repo-1"}, Err: errors.New("fail-a")},
-				{Ref: core.ArtifactRef{ArtifactID: "repo-2"}, Err: errors.New("fail-b")},
+			Failed: []batch.Failure[ports.Node]{
+				{Item: validCodeNode("repo-1"), Err: errors.New("fail-a")},
+				{Item: validDocNode("repo-2"), Err: errors.New("fail-b")},
 			},
 		}
 		got := bwe.Error()
-		want := "storage: batch write: 0 succeeded, 2 failed"
+		want := "batch: 2/2 items failed"
 		if got != want {
 			t.Errorf("Error() = %q, want %q", got, want)
 		}

@@ -448,60 +448,6 @@ type NodeQuery struct {
 	Cursor string
 }
 
-// BatchWriteFailure records a single failed write within a batch operation.
-// It is an element of BatchWriteError.Failed, pairing the artifact ref that
-// failed with the underlying error.
-//
-// Authoritative source: SPEC §2.10 (B.2 absorption — mid-batch write-failure
-// semantic for WriteNodes and WriteEdges).
-type BatchWriteFailure struct {
-	// Ref identifies the artifact associated with the failed node or edge
-	// write. Callers use this to determine which items in the original
-	// batch failed and may need retry.
-	Ref core.ArtifactRef
-
-	// Err is the underlying error for this specific write failure. Always
-	// non-nil.
-	Err error
-}
-
-// BatchWriteError is returned by WriteNodes and WriteEdges when one or more
-// writes fail AFTER validation has already passed for every item in the batch.
-//
-// Semantics per SPEC §2.10:
-//   - Empty Succeeded signals total failure (all writes failed).
-//   - Non-empty Succeeded signals partial success (some writes committed,
-//     some failed). Partial success is never silently swallowed — callers
-//     MUST inspect the error and decide on retry strategy.
-//   - Callers distinguish total vs partial failure via len(Succeeded).
-//   - Retries of failed items go through the normal single-write path
-//     (WriteNode / WriteEdge).
-//
-// BatchWriteError implements the error interface. Callers use errors.As to
-// extract the structured payload for partial-success handling.
-//
-// Authoritative source: SPEC §2.10. Supporting ref: §1.1.16 fail-loud
-// invariant (partial-success is silent precedence — explicitly forbidden).
-type BatchWriteError struct {
-	// Succeeded lists the artifact refs whose writes committed successfully
-	// within the batch. Empty slice means total failure.
-	Succeeded []core.ArtifactRef
-
-	// Failed lists the artifact refs and underlying errors for writes that
-	// did not commit. Always non-empty when a BatchWriteError is returned.
-	Failed []BatchWriteFailure
-}
-
-// Error implements the error interface. It returns a concise summary of the
-// batch outcome (how many succeeded, how many failed).
-func (e *BatchWriteError) Error() string {
-	return fmt.Sprintf(
-		"storage: batch write: %d succeeded, %d failed",
-		len(e.Succeeded),
-		len(e.Failed),
-	)
-}
-
 // StoragePort is the hexagonal boundary between Hylla's service layer and any
 // storage backend. It declares exactly 9 methods covering the artifact
 // lifecycle, node writes (single + batch), edge writes (single + batch), node
@@ -549,8 +495,11 @@ type StoragePort interface {
 	// Atomic on validation failure: all nodes are validated via
 	// NodeCore.Validate first; if ANY fails, zero writes are committed.
 	// After validation passes, concurrent fan-out is allowed. Mid-batch
-	// write failures after validation return a *BatchWriteError with
-	// Succeeded and Failed fields so the caller can resume. Per SPEC §2.10.
+	// write failures after validation return a *batch.Result[Node] carrying
+	// the nodes that committed and per-item Failure records for those that
+	// did not. Callers use errors.As(err, &target) to extract the structured
+	// payload; partial-success is NEVER silently swallowed per §1.1.16
+	// fail-loud invariant. Per SPEC §2.10.
 	WriteNodes(ctx context.Context, nodes []Node) error
 
 	// WriteEdge writes a single graph edge. Concurrent-by-construction per
@@ -563,7 +512,11 @@ type StoragePort interface {
 	// (d); same serialization constraint as WriteNodes. Atomic on validation
 	// failure: all edges are validated via Edge.Validate first; if ANY
 	// fails, zero writes are committed. Mid-batch write failures after
-	// validation return a *BatchWriteError. Per SPEC §2.10.
+	// validation return a *batch.Result[Edge] carrying the edges that
+	// committed and per-item Failure records for those that did not.
+	// Callers use errors.As(err, &target) to extract the structured payload;
+	// partial-success is NEVER silently swallowed per §1.1.16 fail-loud
+	// invariant. Per SPEC §2.10.
 	WriteEdges(ctx context.Context, edges []Edge) error
 
 	// ReadNode reads a single node by artifact ref and node ID. Defaults to
