@@ -1,8 +1,8 @@
-# Hylla — Project CLAUDE.md (Cascade Workflow, MD-Only)
+# Hylla — Project CLAUDE.md (ta cascade substrate)
 
-This file lives in the **primary work checkout** at `/Users/evanschultz/Documents/Code/hylla/hylla/main/`. Real coding, building, testing, and committing happens here. **The dev launches work orchestrators from this directory.** Sessions launched from a bare-root one level up (if any) are **steward-style** orchestrators with cross-worktree scope, not feature work.
+This file lives in the **primary work checkout** at `/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/`. Real coding, building, testing, and committing happens here. **The dev launches work orchestrators from this directory.**
 
-Hylla currently runs the cascade workflow with **plain Markdown files only** — no coordination runtime. Tillsyn is the upstream project that will eventually provide the runtime; while it is being built, hylla operates the same cascade discipline using an MD-only adopter pattern. **All operational references in this repo are local** — `WORKFLOW.md`, `_TEMPLATE/`, `AGENT_CASCADE_DESIGN.md`, etc. all live under this checkout.
+Hylla uses **ta** as the canonical coordination substrate. Cascade records live as TOML files under `.ta/cascade/`, edited via `mcp__ta__*` MCP tools. Multi-backend agent dispatch via `bin/agent-dispatch.sh` + `.claude/agent-chains.sh`. Project-local personas at `.claude/agents/ta-*.md`. Visual workflow viewer at `web/templates_embed/` (Astro/Solid, served on port 4347 by default). See the sections below for the canonical detail.
 
 ## Coordination Model At A Glance
 
@@ -156,6 +156,19 @@ Plan-QA and build-QA both run as parallel proof + falsification dispatches. Each
 **Audit retention is mechanism, not policy.** Every QA round is a distinct cascade record. Failed rounds keep `state: failed`; new rounds spawn as new records. `mcp__ta__search --scope cascade --match '{"role": "qa-proof"}'` enumerates all proof QA across the project.
 
 **Planner-level LLM QA.** LLM QA fires at planner nodes (package level and above), never below droplet. A droplet that passes its package's automated gate (`mage checkPkg`) AND passes the planner-above's build-QA is complete. Failed descendants trigger ancestor re-QA per `cascade-methodology.md` § 7.
+
+## Playwright is mandatory for UI work
+
+**Standing rule [[qa-agents-always-run-playwright]]**: Playwright runs are required at every QA + verification gate that touches UI surfaces (`ui/` wails app, `web/templates_embed/`, any future browser-rendered surface).
+
+- **`ta-fe-qa-proof`** + **`ta-fe-qa-falsification`**: MUST run `pnpm test:e2e` on every plan-QA + build-QA pass touching FE artifacts. Verdict cannot be `pass` without a playwright run reported in the QA record.
+- **`ta-go-qa-proof`** + **`ta-go-qa-falsification`**: MUST run `pnpm test:e2e` when the Go change crosses the wails binding surface (`ui/main.go`, `ui/types.go`) or affects FE-readable data.
+- **`ta-closeout`**: MUST verify playwright is part of build-QA evidence before marking a FE-touching drop complete.
+- **Orchestrator**: runs playwright at milestone boundaries (e.g. wails milestone 1/2/3), when surfacing build state to dev, and any time a FE-touching change is committed. Milestone is NOT done if playwright fails.
+
+For tight builder iteration loops, `pnpm test:e2e --grep '<test-name>'` targets a single test (cost-aware). Full suite at QA gates + closeout only.
+
+Persona `tools:` lines for FE QA must include `Bash(pnpm test:e2e)` + `Bash(pnpm exec playwright *)` — update via `mcp__ta__update` on the agent record, NEVER Edit/Write the persona file directly.
 ## Orchestrator Role Boundaries
 
 - **Orchestrator** (this parent Claude Code session) — plans, routes, dispatches, transitions cascade state, runs the final commit/push. **Never edits Go code.** May `mcp__ta__update` cascade records, ta-tracked markdown sections (CLAUDE.md, AGENTS.md via `agents_md.section`), and configuration files (`.mcp.json`, `.gitignore`, `.claude/settings.json`).
@@ -174,16 +187,28 @@ Plan-QA and build-QA both run as parallel proof + falsification dispatches. Each
 
 ## Tech Stack
 
-- **Go 1.26+**
+**Dependency policy (load-bearing)**: Hylla uses the **absolute latest stable versions** of every library/dependency. No pinning to old versions as a workaround. If `latest` has a bug, fix the underlying conflict (upgrade siblings, find a better lib, file upstream issue) — never downgrade just to make the build pass. Applies to every `go.mod`, every `package.json`, every config that references a versioned dep. Audit before each new drop kicks off. `pnpm.overrides` / go.mod `replace` directives are reserved for security patches or forks, NOT "make latest work" downgrade hacks. See memory [[always-latest-libraries]] for full discipline.
+
+**Go**:
+- **Go 1.26+** (latest stable Go toolchain)
 - **Docker** (required for `mage dev` and tests using `testcontainers-go`)
 - **DGraph v25** with `dgo` client
 - **`testcontainers-go`** for real-integration tests (no mocks)
-- **TOML** config via `github.com/pelletier/go-toml/v2`
-- **CLI framework**: `github.com/charmbracelet/fang` for ALL CLI command wiring — cobra root + subcommands wrapped via `fang.Execute(ctx, root, opts...)`. No direct `cobra.Command.Execute()` calls; no alternative CLI parsers (kong / urfave / huh / etc.).
-- **CLI output rendering**: `github.com/evanmschultz/laslig` for ALL non-TUI CLI human-facing output — sections, notices, records, KV blocks, tables, panels, markdown, code blocks, log blocks, transient spinners. Three Policy surfaces: human terminal, plain text non-terminal, JSON machine-readable. Mage targets use laslig's `gotestout` specialist for `go test -json` rendering. **Anything CLI-output-related goes through laslig** — no direct `fmt.Println` / `os.Stdout.Write` for human-facing output (only error fallbacks).
-- **LLM abstraction**: `charm.land/fantasy` for ALL provider-agnostic LLM calls — chat, embeddings, streaming, structured-output (`ObjectCall` + `ObjectResult[T any]`), tool-calling (`Agent` + `NewAgentTool[TInput any]`). Hylla pins to dev's fork; canonical polyglot LLM abstraction layer. No direct OpenAI / Anthropic / Gemini SDK imports; no langchaingo / openai-go / sashabaranov/go-openai. Builder Phase 4 verifies current API surface via Context7 before authoring code.
-- **TUI**: Bubble Tea / Bubbles / Lip Gloss. TUI surfaces do NOT use laslig (TUI has its own rendering stack).
+- **TOML** config via `github.com/pelletier/go-toml/v2` (latest)
+- **Mage** via `github.com/magefile/mage` (latest) — build automation
+- **Wails v2** via `github.com/wailsapp/wails/v2` (latest) — desktop app shell at `ui/`
+- **CLI framework**: `github.com/charmbracelet/fang` (latest) for ALL CLI command wiring — cobra root + subcommands wrapped via `fang.Execute(ctx, root, opts...)`. No direct `cobra.Command.Execute()` calls; no alternative CLI parsers.
+- **CLI output rendering**: `github.com/evanmschultz/laslig` (latest) for ALL non-TUI CLI human-facing output — sections, notices, records, KV blocks, tables, panels, markdown, code blocks, log blocks, transient spinners. Three Policy surfaces: human terminal, plain text non-terminal, JSON machine-readable. No direct `fmt.Println` / `os.Stdout.Write` for human-facing output (only error fallbacks).
+- **LLM abstraction**: `charm.land/fantasy` (latest) for ALL provider-agnostic LLM calls — chat, embeddings, streaming, structured-output, tool-calling. Hylla pins to dev's fork; canonical polyglot LLM abstraction layer. No direct OpenAI / Anthropic / Gemini SDK imports.
+- **TUI**: Bubble Tea / Bubbles / Lip Gloss / Glamour / Iosevka (all latest).
 
+**Frontend (wails ui/ app)**:
+- **Astro** (latest) + **SolidJS** via `@astrojs/solid-js` (latest)
+- **Playwright** `@playwright/test` (latest) for E2E
+- **Vitest** (latest) for unit/integration
+- **pnpm 10+** as package manager
+- Output: `static` so wails `//go:embed`s the dist tree
+- `@hylla/stil` design system (local file: dep at `../../../../stil/main`)
 ## Build Verification
 
 Per-droplet verification (during build-QA, Phase 5 of WORKFLOW.md): builder runs `mage checkPkg <pkg>` for the touched Go package. Drop-end verification (after all droplets pass build-QA, Phase 6 of WORKFLOW.md): `mage check` from the primary worktree, then `git push`, then `gh run watch --exit-status` until CI green.

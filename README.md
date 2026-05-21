@@ -18,7 +18,7 @@ workflow/drops/     per-drop planning, build, and QA artifacts
 ## Prerequisites
 
 - Go 1.26+
-- [Mage](https://magefile.org/) (`go install github.com/magefile/mage@v1.17.0`)
+- [Mage](https://magefile.org/) (`go install github.com/magefile/mage@v1.17.2`)
 - Docker (required for `mage check` — uses testcontainers for integration tests)
 
 ## Common commands
