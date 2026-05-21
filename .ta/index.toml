@@ -576,19 +576,25 @@ updated = 2026-05-21T05:50:31.942251Z
 created = 2026-05-21T03:05:32.566183Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T05:45:41.657289Z
+updated = 2026-05-21T07:13:56.23628Z
 
 [drop_010.drop.droplet_10_1]
 created = 2026-05-21T03:05:32.589346Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T05:45:41.670746Z
+updated = 2026-05-21T07:20:10.878205Z
 
 [drop_010.drop.droplet_10_2]
 created = 2026-05-21T03:05:32.601367Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T05:45:41.682633Z
+updated = 2026-05-21T07:30:40.483378Z
+
+[drop_010.drop.droplet_10_3]
+created = 2026-05-21T06:36:25.442297Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-21T07:36:50.494646Z
 
 [drop_010.drop.plan_qa_falsification_r1]
 created = 2026-05-21T03:47:37.873191Z
@@ -606,7 +612,7 @@ updated = 2026-05-21T03:47:37.86351Z
 created = 2026-05-21T02:52:03.126216Z
 db_name = 'cascade'
 type = 'drop'
-updated = 2026-05-21T05:49:15.457686Z
+updated = 2026-05-21T07:36:50.50914Z
 
 [ta-closeout]
 created = 2026-05-20T22:22:45.400151Z
