@@ -680,19 +680,19 @@ updated = 2026-05-21T17:44:38.733132Z
 created = 2026-05-21T00:20:01.221418Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-21T17:44:38.744231Z
+updated = 2026-05-21T18:09:40.820477Z
 
 [ta-fe-qa-falsification]
 created = 2026-05-21T00:20:01.235944Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-21T17:44:38.765159Z
+updated = 2026-05-21T18:09:40.880925Z
 
 [ta-fe-qa-proof]
 created = 2026-05-21T00:20:01.246539Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-21T17:44:38.754358Z
+updated = 2026-05-21T18:09:40.851238Z
 
 [ta-go-builder]
 created = 2026-05-20T22:22:45.400151Z
