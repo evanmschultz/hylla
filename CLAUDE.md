@@ -55,22 +55,22 @@ Hylla uses the project-local `.claude/agents/ta-*.md` personas EXCLUSIVELY. Do N
 
 | Role | Persona | Primary Tier | Dispatch Channel | Edits Source? |
 |---|---|---|---|---|
-| Planner | `ta-{go,fe}-planning` | codex-exec gpt-5.5 (effort=low) | `bin/agent-dispatch.sh` | No |
+| Planner | `ta-{go,fe}-planning` | codex-exec gpt-5.4 (effort=high) | `bin/agent-dispatch.sh` | No |
 | Plan QA Proof | `ta-{go,fe}-qa-proof` | claude-native opus | `Agent` tool | No |
-| Plan QA Falsification | `ta-{go,fe}-qa-falsification` | codex-exec gpt-5.5 (effort=medium) | `bin/agent-dispatch.sh` | No |
+| Plan QA Falsification | `ta-{go,fe}-qa-falsification` | codex-exec gpt-5.4 (effort=high) | `bin/agent-dispatch.sh` | No |
 | Builder | `ta-{go,fe}-builder` | claude-native haiku | `Agent` tool | **Yes** |
 | Build QA Proof | `ta-{go,fe}-qa-proof` | claude-native opus | `Agent` tool | No |
-| Build QA Falsification | `ta-{go,fe}-qa-falsification` | codex-exec gpt-5.5 (effort=medium) | `bin/agent-dispatch.sh` | No |
+| Build QA Falsification | `ta-{go,fe}-qa-falsification` | codex-exec gpt-5.4 (effort=high) | `bin/agent-dispatch.sh` | No |
 | Closeout | `ta-closeout` | claude-native opus | `Agent` tool | No |
 
 Chain definitions: `.claude/agent-chains.sh` (maintained by ta team). Dispatcher: `bin/agent-dispatch.sh` (maintained by ta team). Full multi-backend explainer: `ta/main/docs/agent-backend-routing.md`.
 
-Chain principle: **cheap-first → escalate ON FAILURE**. Tier 1 = cheapest tier that clears the role's quality floor for its TYPICAL work. Higher tiers are backend redundancy when tier 1 is unavailable, NOT graceful degradation. Plan-QA-falsif and build-QA-falsif share one chain (medium primary for build's typical case; high tier-2 for plan's harder attack) — the orchestrator's tool-call audit detects when medium is insufficient and re-dispatches.
+Chain principle: **codex-only chain for bash-dispatched roles; equal-tier Anthropic fallback is orchestrator-managed via Agent tool**. On codex rate-limit or failure, the dispatcher exits with `[disp] CODEX_EXHAUSTED role=<role>` on stderr. The orchestrator catches that signal and re-dispatches via the native `Agent` tool with `model=sonnet` (equal-tier substitute for planner / build-QA-falsif). Escalation to opus is a JUDGMENT call by the orchestrator on REPEATED sonnet failures for plan-QA-falsif slices — not automatic. The `claude -p` subprocess fallback was retired 2026-05-21 to keep claude-native billing on the Claude Code subscription, never `ANTHROPIC_API_KEY`.
 
 ### Backend Reference
 
-- **`claude-native`** — Anthropic API. When invoked via `Agent` tool (Channel 1), it's the standard subagent dispatch. When invoked as a fallback tier inside the .sh chain (Channel 2), it consumes the same Anthropic tokens. Primary for builder (haiku, 3x cheaper than sonnet per Anthropic pricing), qa-proof (opus quality floor), closeout (opus quality floor).
-- **`codex-exec`** — `codex exec --ephemeral` headless. Default model: `gpt-5.5`. Uses the dev's ChatGPT subscription. Effort levels: `low` / `medium` / `high` / `xhigh`. The .sh-only channel. Primary for planning (effort=low) and qa-falsification (effort=medium with high tier-2 escalation).
+- **`claude-native`** — Anthropic backend. Invoked via the native `Agent` tool (Channel 1) — runs on the Claude Code subscription, NEVER `claude -p` subprocess (retired 2026-05-21 to keep billing on subscription, not on `ANTHROPIC_API_KEY`). Primary for builder (haiku), qa-proof (opus), closeout (opus). Also the orchestrator-managed equal-tier fallback (sonnet) when codex exhausts for planning / qa-falsification.
+- **`codex-exec`** — `codex exec --ephemeral` headless. Default model: `gpt-5.4` with effort=high. Uses the dev's ChatGPT subscription. The .sh-only channel. Primary for planning and qa-falsification. On rate-limit or other failure, the dispatcher exits with CODEX_EXHAUSTED and the orchestrator falls back via the Agent tool.
 - **`ollama-local`** — REMOVED 2026-05-21. Local 30B builder model created VRAM/thermal pressure when running multiple agents in parallel, slowing iteration loops. Replaced by claude-native haiku for speed + concurrency. Local Ollama is no longer in any chain.
 
 Dispatch examples:
@@ -279,7 +279,7 @@ Key targets: `mage build`, `mage check` (default — deterministic verification)
 
 - Tests **co-located** as `*_test.go`. Naming: `TestFunc_State_Expected`.
 - **Table-driven** for anything with input variants. Behavior-oriented assertions.
-- **Real integrations via `testcontainers-go`** — no mocks. Fixture repos clone into `.test-fixtures/` (gitignored) on demand by mage targets.
+- **Always do integration tests with testcontainers** for adapters + end-to-end paths. **Mocks (FakeStorage / FakeAlgorithmRegistry / etc.) ONLY when absolutely best practice** — e.g. thin pass-through service-layer unit tests where the service is a 1-line delegate to a port, OR fast-feedback unit tests that complement (not replace) real integration tests. Adapters + DGraph-touching code paths ALWAYS use testcontainers per dev directive 2026-05-21.
 - **Live LLM tests are opt-in** — use `mage integration` when provider/config/enrichment/MCP live behavior changed. Default verification path is `mage check`.
 - **For UI inspection**, use `mage inspect`.
 - **CLI help coverage** — every command path you touch must keep complete help through `h`, `help`, `-h`, and `--help`, with realistic examples and no runtime boot/log noise on help-only invocations.
@@ -291,6 +291,7 @@ Key targets: `mage build`, `mage check` (default — deterministic verification)
 
 - Plain `mage <target>` from the worktree root. **No ad-hoc env overrides** (no `GOCACHE=...`, no workspace-local cache dirs like `.go-cache-*`).
 - If a target is missing or broken, **add/fix the target** — never bypass with raw `go` commands.
+- `mage checkPkg` accepts the relative directory form (`./internal/<pkg>`), NOT the full Go import path — builders/QA must use the relative form per the magefile's normalization.
 
 ### After Touching Go Code
 
@@ -298,7 +299,10 @@ Key targets: `mage build`, `mage check` (default — deterministic verification)
 
 ### Dependencies
 
-- Ask the dev to run `go get` / module updates in their own shell. **No checksum bypass flags** (`GOPROXY=direct`, `GOSUMDB=off`, `--no-verify`).
+- **Orchestrator** may run `go get`, `go mod tidy`, `go mod verify` directly to add/update module dependencies. Always use `@latest` versions (per Hylla policy: latest stable for every dep).
+- **Agents** (builders, QA, planners) NEVER run `go get` or any `go mod` mutation. If a builder needs a new dependency that's not in go.mod, the builder surfaces it via Hylla Feedback and the orchestrator runs the `go get`.
+- **No checksum bypass flags** (`GOPROXY=direct`, `GOSUMDB=off`, `--no-verify`). Never weaken module verification.
+- **`go mod tidy` removes any dep not imported in source** — don't pre-add deps speculatively. Only `go get` what current droplets actually import; defer e.g. testcontainers / errgroup additions until the droplets that import them land.
 
 ### Reference Lookups
 
@@ -308,7 +312,6 @@ Key targets: `mage build`, `mage check` (default — deterministic verification)
 ### Markdown Authoring
 
 - Drop dir mds are markdown-first. Use fenced code blocks for snippets, tables for structured data, headings per `workflow/drops/WORKFLOW.md`. No HTML.
-
 ## Fixture Repo Workflow
 
 - Fixture repos live in **separate GitHub repositories** (e.g. `hylla-fixture-go`).
