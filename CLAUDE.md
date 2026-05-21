@@ -24,7 +24,7 @@ Hylla uses **ta** as the canonical coordination substrate. All planning, drop tr
 ## Drops And Droplets
 
 - A **drop** is a `cascade.drop` record at `.ta/cascade/drops/drop_<N>/drop.toml`. The L1 root of one self-contained unit of work. Carries `drop_number`, `state`, `outcome`, `paths`, `packages`, `acceptance_criteria`, `comments`, blockers.
-- A **droplet** is a `cascade.droplet` record — the atomic build unit. **Target: 1-2 small code blocks INCLUDING tests** (cascade methodology hard rule). Touches one file (or tight cluster). The 7B builder model (qwen2.5-coder:7b) handles this scope cleanly + fails loudly on under-decomposed droplets — that failure IS the desired signal. Fix by re-decomposing the planner, NOT by routing to a bigger model.
+- A **droplet** is a `cascade.droplet` record — the atomic build unit. **Target: 1-2 small code blocks INCLUDING tests** (cascade methodology hard rule). Touches one file (or tight cluster). The 30B builder model (qwen3-coder:30b via `bin/agent-dispatch.sh`) executes droplet-scope work concretely. If a droplet feels too big, add more droplets to the parent planner via `mcp__ta__create --items[]` — do NOT route to a stronger / non-local model.
 - **Planner nodes** (`cascade.planner` records; `structural_type: segment` for splits, `confluence` for gates) live at package level and above. LLM QA (plan-QA + build-QA) fires at planner nodes, never below droplet.
 - **Automated QA** (`mage checkPkg <pkg>` per package, `mage check` full module) runs at package level. Per-droplet QA twins auto-spawn via `cascade.droplet.auto_spawn` (F23 schema rule).
 - **Atomic-granularity rule**: a droplet is "atomic" when one builder dispatch finishes it cleanly with 1-2 small blocks. If larger, add more droplets to the parent planner via `mcp__ta__create --items[]` rather than stretching.
@@ -34,41 +34,56 @@ Hylla uses **ta** as the canonical coordination substrate. All planning, drop tr
 **Methodology source**: `ta/main/docs/cascade-methodology.md`. This file does not duplicate it.
 ## Orchestrator As Hub
 
-The parent Claude Code session launched by the dev from this directory is **the orchestrator**. Every other role (builder, qa-proof, qa-falsification, planning, closeout) is a subagent dispatched via `bin/agent-dispatch.sh`.
+The parent Claude Code session launched by the dev from this directory is **the orchestrator**. Every other role (builder, qa-proof, qa-falsification, planning, closeout) is a subagent. **Dispatch channel is determined by the role's primary backend tier** — see Agent Bindings table below.
 
-**CRITICAL: The orchestrator NEVER writes Go code.** Every `.go` change goes through a builder subagent. The orchestrator reads code for planning/research; writes only to cascade records (via `mcp__ta__update`) and configuration files (`.mcp.json`, `.gitignore`, `.claude/settings.json`, etc.).
+**CRITICAL: The orchestrator NEVER writes Go code.** Every `.go` change goes through a builder subagent. The orchestrator reads code for planning/research; writes only to cascade records (via `mcp__ta__update`), CLAUDE.md/AGENTS.md sections (via `mcp__ta__update`), and configuration files (`.mcp.json`, `.gitignore`, `.claude/settings.json`, `.github/workflows/`, etc.).
+
+### Dispatch Channel Split (CRITICAL)
+
+Two non-overlapping dispatch channels, picked by the role's primary tier in `.claude/agent-chains.sh`:
+
+- **Channel 1 — `Agent` tool** for roles whose primary tier is `claude-native` (haiku / sonnet / opus). Call Claude Code's built-in `Agent` tool with `subagent_type=ta-<role>`. The persona's `tools:` YAML frontmatter is read as the allowed-tool list. Consumes Anthropic tokens.
+- **Channel 2 — `bin/agent-dispatch.sh`** for roles whose primary tier is `ollama-local` or `codex-exec`. The .sh walks the fallback chain in `.claude/agent-chains.sh`. ZERO Anthropic token cost on the local-Ollama tier; codex uses the dev's ChatGPT subscription.
+
+**DO NOT cross channels.** Using the Agent tool for a builder / planning / qa-falsification role implicitly forces claude-native, bypasses the fallback chain, and burns Anthropic tokens where local Ollama or codex would have sufficed. Using the .sh for a qa-proof / closeout role re-routes the primary tier through Bash + dispatcher overhead with no upside — those roles' primary IS Claude.
+
+The .sh dispatcher itself + chain definitions in `.claude/agent-chains.sh` are maintained by the ta team. The orchestrator does NOT edit those files — surface issues via dev message instead.
 
 ### Agent Bindings — Project-Defined ONLY
 
-Hylla uses the project-local `.claude/agents/ta-*.md` personas EXCLUSIVELY. Do NOT use `~/.claude/agents/go-*-agent.md` or any other global persona for any role under this checkout. Project personas are tracked via the `.gitignore` whitelist (`!.claude/agents/ta-*.md`) and are ta records under the `claude_agents.agent` schema.
+Hylla uses the project-local `.claude/agents/ta-*.md` personas EXCLUSIVELY. Do NOT use `~/.claude/agents/go-*-agent.md` or any other global persona for any role under this checkout. Project personas are tracked via the `.gitignore` whitelist (`!.claude/agents/ta-*.md`) and are ta records under the `claude_agents.agent` schema. Both `ta-go-*` and `ta-fe-*` personas exist; agent-chains.sh routes both language families through the same chain functions.
 
-| Role | Persona | Backend Primary | Edits Source? |
-|---|---|---|---|
-| Planner | `ta-go-planning` | codex-exec gpt-5.4 (effort=medium) | No |
-| Plan QA Proof | `ta-go-qa-proof` | claude-native opus | No |
-| Plan QA Falsification | `ta-go-qa-falsification` | codex-exec gpt-5.4 (effort=xhigh) | No |
-| Builder | `ta-go-builder` | ollama-local qwen2.5-coder:7b | **Yes** |
-| Build QA Proof | `ta-go-qa-proof` | claude-native opus | No |
-| Build QA Falsification | `ta-go-qa-falsification` | codex-exec gpt-5.4 (effort=xhigh) | No |
-| Closeout | `ta-closeout` | claude-native opus | No |
+| Role | Persona | Primary Tier | Dispatch Channel | Edits Source? |
+|---|---|---|---|---|
+| Planner | `ta-{go,fe}-planning` | codex-exec gpt-5.5 (effort=low) | `bin/agent-dispatch.sh` | No |
+| Plan QA Proof | `ta-{go,fe}-qa-proof` | claude-native opus | `Agent` tool | No |
+| Plan QA Falsification | `ta-{go,fe}-qa-falsification` | codex-exec gpt-5.5 (effort=xhigh) | `bin/agent-dispatch.sh` | No |
+| Builder | `ta-{go,fe}-builder` | ollama-local qwen3-coder:30b | `bin/agent-dispatch.sh` | **Yes** |
+| Build QA Proof | `ta-{go,fe}-qa-proof` | claude-native opus | `Agent` tool | No |
+| Build QA Falsification | `ta-{go,fe}-qa-falsification` | codex-exec gpt-5.5 (effort=xhigh) | `bin/agent-dispatch.sh` | No |
+| Closeout | `ta-closeout` | claude-native opus | `Agent` tool | No |
 
-Chain definitions: `.claude/agent-chains.sh`. Dispatcher: `bin/agent-dispatch.sh`. Full multi-backend explainer: `ta/main/docs/agent-backend-routing.md`.
+Chain definitions: `.claude/agent-chains.sh` (maintained by ta team). Dispatcher: `bin/agent-dispatch.sh` (maintained by ta team). Full multi-backend explainer: `ta/main/docs/agent-backend-routing.md`.
 
-### Multi-Backend Agent Dispatch (summary)
+### Backend Reference
 
-The dispatcher walks per-role fallback chains. Backends:
-- **`ollama-local`** — Local Ollama daemon at `http://localhost:11434`. Spawns `claude -p --bare` with `ANTHROPIC_BASE_URL` redirected. ZERO Anthropic token cost. Only model in chains: `qwen2.5-coder:7b` (builder primary).
-- **`codex-exec`** — `codex exec --ephemeral` headless. Default model: `gpt-5.4`.
-- **`claude-native`** — `claude -p` with `ANTHROPIC_BASE_URL` UNSET. Consumes Anthropic tokens. Primary for qa-proof + closeout.
+- **`ollama-local`** — Local Ollama daemon at `http://localhost:11434`. Spawns `claude -p --bare` with `ANTHROPIC_BASE_URL` redirected. ZERO Anthropic token cost. Builder primary: `qwen3-coder:30b` (~18GB; slot count 2 for VRAM/thermal budget). The qwen2.5-coder:7b was deprecated 2026-05-20 after a fabrication finding — see memory `feedback_dispatch_7b_fabrication.md`. Local Ollama is the .sh-only channel.
+- **`codex-exec`** — `codex exec --ephemeral` headless. Default model: `gpt-5.5`. Uses the dev's ChatGPT subscription. Effort levels: `low` / `medium` / `high` / `xhigh`. The .sh-only channel.
+- **`claude-native`** — Anthropic API. When invoked via `Agent` tool (Channel 1), it's the standard subagent dispatch. When invoked as a fallback tier inside the .sh chain (Channel 2), it consumes the same Anthropic tokens. Either way, this is the costliest tier; primary for qa-proof + closeout.
 
-Dispatch:
+Dispatch examples:
+
 ```
+# Channel 1 (Agent tool) — qa-proof, closeout
+Agent(subagent_type="ta-go-qa-proof", description="...", prompt="...")
+
+# Channel 2 (.sh dispatcher) — builder, planning, qa-falsification
 echo "<prompt>" | ./bin/agent-dispatch.sh --role ta-go-builder --cwd "$(pwd)"
 ```
 
-Long prompts: `--prompt-file ./task.md`. Dry-run: `--dry-run`.
+Long prompts to the .sh dispatcher: `--prompt-file ./task.md`. Dry-run: `--dry-run`.
 
-Persona `tools:` YAML frontmatter line IS the sandbox spec — dispatcher passes it as `--allowedTools` to spawned Claude Code session. Verified empirically: `--allowedTools` filters tools from the model's visible toolset.
+Persona `tools:` YAML frontmatter line IS the sandbox spec — both channels read it (Agent tool as the allowed-tool list, .sh dispatcher as `--allowedTools` passed to the spawned `claude -p` session).
 
 ### Persona contract
 

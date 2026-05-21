@@ -91,13 +91,13 @@ updated = 2026-05-20T22:24:19.718867Z
 created = 2026-05-20T22:24:19.731227Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-20T22:24:19.731227Z
+updated = 2026-05-21T18:51:19.125687Z
 
 [CLAUDE.orchestrator-as-hub]
 created = 2026-05-20T22:24:19.742916Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-20T22:24:19.742916Z
+updated = 2026-05-21T18:50:44.338497Z
 
 [CLAUDE.orchestrator-role-boundaries]
 created = 2026-05-20T22:24:19.780793Z
