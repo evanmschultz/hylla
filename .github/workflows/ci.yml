@@ -5,6 +5,7 @@ on:
     push:
         branches:
             - main
+            - polyglot-foundation
     workflow_dispatch:
         inputs:
             run_live_llm:
