@@ -1,0 +1,61 @@
+---
+// Graphs — inspect the per-artifact code graph.
+//
+// Empty-state shell for milestone 1.5. Real graph rendering arrives in a
+// later drop once the graph-explorer surface lands.
+
+import StilLayout from "../layouts/StilLayout.astro";
+---
+
+<StilLayout title="Hylla — Graphs" topbarTitle="Graphs" selected="graphs">
+  <section class="page-head">
+    <h1 class="page-title">Graphs</h1>
+  </section>
+
+  <section class="empty-card" aria-labelledby="empty-heading">
+    <h2 id="empty-heading" class="empty-title">Select an artifact</h2>
+    <p class="empty-body">
+      Pick an artifact from the list to render its graph.
+    </p>
+  </section>
+</StilLayout>
+
+<style>
+  .page-head {
+    margin-bottom: var(--space-6, 1.5rem);
+  }
+
+  .page-title {
+    font-family: var(--font-serif, ui-serif, Georgia, serif);
+    font-size: var(--text-3xl, 1.875rem);
+    font-weight: var(--weight-regular, 400);
+    line-height: var(--leading-tight, 1.15);
+    letter-spacing: var(--tracking-tight, -0.01em);
+    color: var(--text-primary);
+    margin: 0;
+  }
+
+  .empty-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2, 0.5rem);
+    padding: var(--space-5, 1.25rem);
+    background: var(--bg-surface);
+    border-radius: var(--radius-3, 8px);
+    max-width: 640px;
+  }
+
+  .empty-title {
+    font-family: var(--font-serif, ui-serif, Georgia, serif);
+    font-size: var(--text-xl, 1.25rem);
+    font-weight: var(--weight-regular, 400);
+    color: var(--text-primary);
+    margin: 0;
+  }
+
+  .empty-body {
+    color: var(--text-secondary);
+    margin: 0;
+    line-height: var(--leading-relaxed, 1.6);
+  }
+</style>

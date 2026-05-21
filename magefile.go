@@ -385,3 +385,38 @@ func readModulePath(goModPath string) (string, error) {
 	}
 	return "", fmt.Errorf("module directive not found in %s", goModPath)
 }
+
+// UiDev runs `wails dev` inside ui/. Hot-reload Wails+Astro loop: launches the
+// Astro dev server on http://localhost:4348 (per ui/frontend/astro.config.mjs +
+// ui/wails.json frontend:dev:serverUrl), builds the Go host with the `wails`
+// build tag, opens a native WebView window with live-reload wired to both
+// sides. Invoke as `mage uiDev` from the project root.
+//
+// Requires the wails v2 CLI on $PATH and pnpm. Run `go mod tidy` +
+// `cd ui/frontend && pnpm install` before first invocation.
+func UiDev() error {
+	cmd := exec.Command("wails", "dev")
+	cmd.Dir = "ui"
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Stdin = os.Stdin
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("wails dev: %w", err)
+	}
+	return nil
+}
+
+// UiBuild runs `wails build` inside ui/. Production binary emitting
+// ui/build/bin/Hylla.app on macOS (platform-equivalent paths on Linux/Windows).
+// Embeds the built Astro output at compile time via //go:embed in ui/main.go.
+// Invoke as `mage uiBuild` from the project root.
+func UiBuild() error {
+	cmd := exec.Command("wails", "build")
+	cmd.Dir = "ui"
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("wails build: %w", err)
+	}
+	return nil
+}
