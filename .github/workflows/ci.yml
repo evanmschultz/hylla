@@ -96,6 +96,11 @@ jobs:
             - name: Install Mage
               run: go install github.com/magefile/mage@v1.17.2
 
+            - name: Stub ui/frontend/dist for embed directive
+              run: |
+                  mkdir -p ui/frontend/dist
+                  echo "ci-placeholder" > ui/frontend/dist/.placeholder
+
             - name: Run deterministic checks
               run: mage check
 
