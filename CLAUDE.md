@@ -81,9 +81,11 @@ Agent(subagent_type="ta-go-qa-proof", description="...", prompt="...")
 echo "<prompt>" | ./bin/agent-dispatch.sh --role ta-go-builder --cwd "$(pwd)"
 ```
 
-Long prompts to the .sh dispatcher: `--prompt-file ./task.md`. Dry-run: `--dry-run`.
+Pass prompts inline via `--prompt "..."` or via stdin pipe. **Never use `--prompt-file`** — temp files obscure the call site and don't reproduce; the dispatcher accepts the prompt directly. Dry-run: `--dry-run`.
 
 Persona `tools:` YAML frontmatter line IS the sandbox spec — both channels read it (Agent tool as the allowed-tool list, .sh dispatcher as `--allowedTools` passed to the spawned `claude -p` session).
+
+**Tool-call audit after every dispatch.** Open the dispatch output and verify the agent's claims against the actual stream — codex `mcp: <server>/<tool> (completed)` lines plus claude-native/ollama JSON envelope `tool_use` events. Self-reported "verdict: pass" or "tool X succeeded" is not authoritative; if the stream doesn't show the required tool calls (record updates, file edits, tests), the work didn't happen — re-dispatch or finish orchestrator-direct. Out-of-scope tool calls (anything outside the persona's `tools:` allowlist) should be flagged as a discipline violation.
 
 ### Persona contract
 

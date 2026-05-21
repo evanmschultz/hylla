@@ -6,6 +6,10 @@
         "--project",
         "/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation"
       ]
+    },
+    "hylla": {
+      "command": "/Users/evanschultz/go/bin/hylla",
+      "args": ["mcp"]
     }
   }
 }
