@@ -282,6 +282,102 @@ The rebuild `StoragePort` is a 9-method hexagonal boundary between Hylla's servi
 
 Cross-reference: §1.1.5 (hexagonal), §1.1.16 (scope-gate write-op), §1.1.17 (d) (concurrent batch writes), §3.1.1 (ArtifactRef), §3.1.2 (version_start/version_end), §3.1.13 (forward-only ingest), §4.1 (edge contract), §4.7 (storage shape). Note: StoragePort SPEC text pre-committed in DROP_7; first implementation lands in DROP_11 (DGraph adapter) per POLYGLOT XII.2.
 
+### 2.11 Rebuild Algorithm Registry specification
+
+The rebuild `AlgorithmRegistry` is a 2-method hexagonal boundary between Hylla's service layer and any concrete algorithm registry implementation. The sibling `Algorithm` contract is the 6-method interface each registered algorithm satisfies. Both are declared in `internal/ports/algorithm.go` (flat-structure convention per the §2.10 `StoragePort` precedent — NOT an `algorithm/` subdirectory). The first concrete in-memory implementation lands at `internal/adapters/algoregistry/` in a future drop (post-DROP_10; new landing site, not yet in tree). DROP_10 ships the port interface, the `Algorithm` contract, DTO types, sentinel errors, and the `FakeAlgorithmRegistry` test double; no concrete in-memory adapter and no concrete algorithm entries are authored here. Grounded in §1.1.4 (primitives-not-policy), §1.1.5 (hexagonal), §1.1.6 (auditability), §3.1.3 (per-spawn config + trust filtering), §4.1.1 (edge-level algo fields), §4.3.3 (algorithm registry storage shape).
+
+**Port interface** (`internal/ports/algorithm.go`):
+
+- `Register(ctx context.Context, algo Algorithm) error` — registers an executable `Algorithm` under its self-declared `(Name(), Semver())` identity. Concrete-by-construction per §1.1.5. The implementation MUST call `algo.Validate()` BEFORE storing — on validation failure, `Register` performs a STRUCTURAL sentinel-ownership check per CE-C2 PATH X with CE-R6.3 chain-walk semantics: `errors.Is(validateErr, ErrAlgoNotFound)` or `errors.Is(validateErr, ErrAlgoAlreadyRegistered)` walks the entire unwrap chain, so wrapped sentinels are caught. If the chain bears a registry-owned sentinel, `Register` WRAPS the violation into the CE-R6.4 reformulated structural error `"algorithm: Register: <name>@<semver>: concrete Algorithm.Validate returned an error in the registry-owned-sentinel chain (forbidden per SPEC §2.11): <validateErr>"` using `%v` (NOT `%w`) — callers cannot unwrap back to the sentinel; they see the structural failure, never the sentinel. Otherwise (non-sentinel validation error), `Register` returns the raw validate error verbatim (no wrap) per CE-F4 + drop_008 `storage_fake.go` precedent. On identity collision against a previously registered `(Name(), Semver())` pair, `Register` MUST return `ErrAlgoAlreadyRegistered`.
+- `Resolve(ctx context.Context, name, semver string) (Algorithm, error)` — looks up an executable `Algorithm` by `(name, semver)` identity. Returns the registered `Algorithm` (which exposes `Entry()` for metadata) on hit, or the `ErrAlgoNotFound` sentinel error on miss. MUST NEVER return `(nil, nil)`.
+
+**Explicit non-method**: NO `List` method. Enumeration of all registered algorithms is deferred until a concrete consumer needs it (CE-9 YAGNI deferral; matches §2.10's discipline of declining `StorageConfig` at the port level). The future surface (TUI / MCP introspection / health-check) that needs enumeration will add the method then, in a non-breaking way.
+
+**`Algorithm` contract interface** (`internal/ports/algorithm.go`):
+
+The contract each registered algorithm implements:
+
+- `Name() string` — algorithm identity. Pairs with `Semver()` to form the registry's `(name, semver)` lookup key.
+- `Semver() string` — algorithm version. Bumps create NEW registry entries per §4.3.3 version-lifecycle invariant (existing entries are immutable).
+- `OutputMode() AlgorithmOutputMode` — declares the structured-output mechanism per §4.3.3:708. Non-LLM algorithms return `AlgorithmOutputModeNA`.
+- `Entry() AlgorithmEntry` — derives the canonical 8-field metadata row for this algorithm. The registry stores executable `Algorithm` values, not flat `AlgorithmEntry` rows; `Entry()` is the projection used for §3.1.3 trust filtering, deprecation queries, and §4.3.3 metadata surfacing.
+- `Validate() error` — structural self-validation invoked by `AlgorithmRegistry.Register` BEFORE storage. Concrete implementations MUST enforce at least: `Name()` non-empty, `Semver()` non-empty, `OutputMode()` is one of the four known constants, `AlgorithmEntry.Replayable` is explicitly declared (non-nil pointer), AND `AlgorithmEntry.ModelKeypath` non-empty when `OutputMode()` is an LLM mode (`object` / `tool` / `auto`) per CE-FF2 PATH A (LLM-conditional). **Concrete `Algorithm.Validate()` implementations MUST NOT return `ErrAlgoNotFound` or `ErrAlgoAlreadyRegistered`. The prohibition extends to WRAPPING: `Algorithm.Validate()` MUST NOT surface these sentinels ANYWHERE in the returned error's unwrap chain. `Register` checks via `errors.Is`, which walks the entire chain — wrapped sentinels are caught.** Those sentinels are reserved for the registry's own miss + collision semantics; returning them — or wrapping any error that contains them — from a per-algorithm `Validate()` conflates validation with collision/miss. The `AlgorithmRegistry.Register` implementation enforces the prohibition STRUCTURALLY at runtime per CE-C2 PATH X + CE-R6.3 chain-walk (see Port interface above + Fail-loud invariants below).
+- `Run(ctx context.Context, in AlgorithmInput) (AlgorithmOutput, error)` — executes the algorithm against the input node set, returning the result and the algorithm-defined metadata for replay. Context-cancellable per §1.1.17.
+
+**DTO types** (all declared in `internal/ports/algorithm.go`; new, not yet in tree):
+
+- `AlgorithmEntry` — the 8-field canonical metadata row per §4.3.3:706-720. Fields:
+  - `Name string` — algorithm identity (mirrors `Algorithm.Name()`).
+  - `Semver string` — algorithm version (mirrors `Algorithm.Semver()`).
+  - `OutputMode AlgorithmOutputMode` — structured-output mechanism per §4.3.3:708.
+  - `ModelKeypath string` — cascade keypath naming the model identifier for this algorithm per §4.3.3:709. Required when `OutputMode` is an LLM mode (`object` / `tool` / `auto`); empty when `OutputMode` is `AlgorithmOutputModeNA` (non-LLM).
+  - `Replayable *bool` — explicit replay-status declaration per §4.3.3:720 (`silent omission is prohibited`). Pointer-to-bool encodes "explicitly declared" (non-nil) vs "caller forgot" (nil). `Validate()` rejects nil.
+  - `AlgoMetadata map[string]any` — algorithm-defined structured params per §4.3.3:695 (the unified `algo_metadata` vocabulary; distinct from the `metadata` open key/value bag).
+  - `DeprecatedAt *time.Time` — optional deprecation timestamp per §4.3.3:715. Nil = active entry; non-nil = deprecated (no longer used for NEW edges; existing edges remain queryable).
+  - `ReplacementVersion string` — optional successor identifier per §4.3.3:715. Empty when no replacement is named; non-empty alongside non-nil `DeprecatedAt` to point callers at the recommended successor.
+
+  Carries `AlgorithmEntry.Validate() error` method (see Fail-loud invariants below).
+
+- `AlgorithmOutputMode` — enum naming the LLM-dispatch mechanism per §4.3.3:708. The constant set:
+
+  ```go
+  type AlgorithmOutputMode string
+
+  const (
+      AlgorithmOutputModeObject AlgorithmOutputMode = "object"  // structured object result
+      AlgorithmOutputModeTool   AlgorithmOutputMode = "tool"    // function/tool invocation
+      AlgorithmOutputModeAuto   AlgorithmOutputMode = "auto"    // LLM-chosen at runtime
+      AlgorithmOutputModeNA     AlgorithmOutputMode = "N/A"     // non-LLM algorithm
+  )
+  ```
+
+  Per CE-C1, the non-LLM constant value is the literal string `"N/A"` (matching SPEC §4.3.3:708's `output_mode=N/A` text verbatim) — NOT `"na"` or `"none"` or any other alias.
+
+- `AlgorithmInput` — input payload passed to `Algorithm.Run`. Fields:
+  - `ArtifactRef core.ArtifactRef` — the artifact scope the algorithm operates within (per §3.1.1).
+  - `NodeSet []string` — pre-resolved node IDs the algorithm should operate over. Caller-supplied as `[]string` per CE-F6 (future-narrowable to a typed `core.NodeID` alias when a future drop expands `internal/core/`; the alias migration is non-breaking per §3.1.2 forward-compatibility discipline).
+  - `AlgoMetadata map[string]any` — algorithm-defined input params per §4.3.3:695. The algorithm reads its own keys; unknown keys are NOT silently ignored (algorithms validate their expected key set on entry per fail-loud-always).
+
+- `AlgorithmOutput` — return payload from `Algorithm.Run`. Fields:
+  - `AlgoMetadata map[string]any` — algorithm-defined output params per §4.3.3:695. Same field name as `AlgorithmInput.AlgoMetadata` so callers can persist + replay symmetrically (input metadata + run = same output metadata + result, modulo non-replayable algorithms which declare `Replayable=false`).
+  - `Result any` — algorithm-defined result payload. Type-erased at the port boundary; concrete callers cast based on the resolved algorithm's contract.
+
+**Sentinel errors** (exactly 2; declared in `internal/ports/algorithm.go`):
+
+- `ErrAlgoNotFound` — `Resolve` MUST return this on (name, semver) miss. NEVER returned by `Algorithm.Validate()`.
+- `ErrAlgoAlreadyRegistered` — `Register` MUST return this on (name, semver) collision against a previously registered pair. NEVER returned by `Algorithm.Validate()`.
+
+NO third sentinel. `Register` returns the raw `algo.Validate()` error verbatim for non-sentinel validation failures (per drop_008's `storage_fake.go` precedent). The structural-wrap exception below is the SOLE exception to raw-return.
+
+**Sentinel-ownership rule** (CE-FF1 + CE-C2 PATH X + CE-R6.3 chain-walk, load-bearing): concrete `Algorithm.Validate()` implementations MUST NOT return the registry-owned sentinels (`ErrAlgoNotFound` or `ErrAlgoAlreadyRegistered`). **The prohibition extends to WRAPPING. Concrete `Algorithm.Validate()` MUST NOT surface these sentinels ANYWHERE in the returned error's unwrap chain. `Register` checks via `errors.Is`, which walks the entire chain — wrapped sentinels are caught.** Those sentinels are reserved for the registry's own miss + collision semantics; returning them — or wrapping any error that contains them — from a per-algorithm `Validate()` conflates validation with collision/miss. `AlgorithmRegistry.Register` enforces this STRUCTURALLY at runtime per CE-C2 PATH X with CE-R6.3 chain-walk: if `algo.Validate()` returns an error whose chain matches a registry-owned sentinel (caught by `errors.Is`), `Register` WRAPS the violation into the CE-R6.4 reformulated structural error `"algorithm: Register: <name>@<semver>: concrete Algorithm.Validate returned an error in the registry-owned-sentinel chain (forbidden per SPEC §2.11): <validateErr>"`. The wrap uses `%v` (NOT `%w`) so `errors.Is` on the resulting error does NOT unwrap to the original sentinel — callers see the structural failure, never the sentinel.
+
+**Adapter locations (planted as future drop landing sites; new, not yet in tree):**
+
+- Port interface + DTOs + sentinel errors + `FakeAlgorithmRegistry`: `internal/ports/algorithm.go` (and sibling test files within `internal/ports/`). Landed by DROP_10.
+- First concrete in-memory adapter: `internal/adapters/algoregistry/` — future drop landing site (post-DROP_10) per POLYGLOT XII.2. Will be a plain Go map + `sync.RWMutex` implementation (no third-party registry library).
+- Algorithm-shipping drops (DROP_29+) bring concrete `Algorithm` implementations + register them against the concrete in-memory adapter.
+
+**Fail-loud invariants** (§1.1.16 + fail-loud-always standing rule):
+
+- `AlgorithmEntry.Validate() error` MUST enforce exactly the following FIVE conditions per CE-FF2 PATH A + CE-C4:
+  1. `Name` non-empty.
+  2. `Semver` non-empty.
+  3. `OutputMode` is one of the four known constants (`AlgorithmOutputModeObject` / `AlgorithmOutputModeTool` / `AlgorithmOutputModeAuto` / `AlgorithmOutputModeNA`).
+  4. `Replayable` is non-nil (explicitly declared per §4.3.3:720; nil is `"caller forgot"` — fail-loud).
+  5. `ModelKeypath` is non-empty when `OutputMode` is an LLM mode (`object` / `tool` / `auto`). When `OutputMode` is `AlgorithmOutputModeNA`, `ModelKeypath` MAY be empty. The runtime error string on this condition is `"algorithm: AlgorithmEntry.Validate: ModelKeypath must be non-empty when OutputMode is LLM mode (<mode>)"` — NO inline SPEC anchor in the runtime string per CE-C4 (the SPEC anchor lives in godoc + this §2.11 body; the runtime string stays terse).
+
+- `AlgorithmRegistry.Register` MUST call `algo.Validate()` BEFORE storing. On validation failure, `Register` performs the CE-C2 PATH X + CE-R6.3 chain-walk structural sentinel-ownership check: if `errors.Is(validateErr, ErrAlgoNotFound)` or `errors.Is(validateErr, ErrAlgoAlreadyRegistered)` returns true (chain-walk catches wrapped sentinels), `Register` WRAPS the violation into the CE-R6.4 reformulated structural error `"algorithm: Register: <name>@<semver>: concrete Algorithm.Validate returned an error in the registry-owned-sentinel chain (forbidden per SPEC §2.11): <validateErr>"` using `%v` (NOT `%w`). Non-sentinel validation errors return raw verbatim. On (name, semver) identity collision against a previously registered pair, `Register` MUST return `ErrAlgoAlreadyRegistered` (the registry's own sentinel, used at the registry layer, not at the per-algorithm `Validate()` layer).
+
+- **Sentinel-ownership invariant** (CE-FF1 + CE-C2 PATH X + CE-R6.3, restated for emphasis): concrete `Algorithm.Validate()` MUST NOT return registry-owned sentinels — **the prohibition extends to WRAPPING (chain-walk catches wrapped sentinels)**. Concrete `Algorithm.Validate()` MUST NOT surface `ErrAlgoNotFound` or `ErrAlgoAlreadyRegistered` ANYWHERE in the returned error's unwrap chain. `Register` checks via `errors.Is`, which walks the entire chain — wrapped sentinels are caught. `Register` enforces this STRUCTURALLY at runtime via the CE-R6.4 reformulated structural error format above.
+
+- `AlgorithmRegistry.Resolve` MUST return `ErrAlgoNotFound` on (name, semver) miss — NEVER `(nil, nil)`. Silent nil-return on miss is a fail-loud violation.
+
+- Missing-method silent-coercion is prohibited: every concrete `Algorithm` MUST implement all six interface methods; partial implementation surfaces as a compile-time error (Go interface satisfaction is structural and total).
+
+**LLM-call-ledger deferral**: same as §2.10 — LLM-call-ledger persistence (current-tree `LLMCallLedgerWriter`) is deferred to a separate future `LLMLedgerPort`; it is NOT part of `AlgorithmRegistry` scope.
+
+Cross-reference: §1.1.4 (primitives-not-policy), §1.1.6 (auditability + replay), §1.1.17 (concurrency + context cancellation), §3.1.3 (per-spawn config + trust filtering against `algo_provenance` + `confidence`), §4.1.1 (edge-level algo fields persisted from `AlgorithmEntry`), §4.3.3 (algorithm registry storage shape — `output_mode` :708, `model_keypath` :709, `replayable` :720, `deprecated_at` + `replacement_version` :715), §4.3 (algorithm catalog). Note: AlgorithmRegistry SPEC + port interface (`internal/ports/algorithm.go`) + DTOs + sentinel errors + `FakeAlgorithmRegistry` test double all ship in DROP_10 (this drop); first concrete in-memory implementation adapter lands at `internal/adapters/algoregistry/` in a future drop per POLYGLOT XII.2.
+
 ---
 
 ## 3. Rebuild target — concepts as contracts, implementations clean-slate
@@ -697,10 +793,11 @@ These fields are DISTINCT from the node-level `enrichment_*` predicates in §4.1
 
 **Registry internals:**
 
-- Algorithms register via Go `init()` side-effect in the `internal/algoregistry/` package — no explicit registration call is needed in main; Go's `init()` guarantee ensures all registered algorithms are available before any service-layer call.
-- Registry lookup is by `(name string, semver string)` → returns the registry entry or the `ErrAlgoNotFound` sentinel error.
-- No third-party registry library; the registry is plain Go maps + `sync.RWMutex` (simplest; no YAGNI).
-- DROP_8 ships the registry skeleton (the Go interface and `init()` wiring). Algorithm-shipping drops (DROP_29+) register concrete algorithm entries.
+- The `AlgorithmRegistry` port interface lives at `internal/ports/algorithm.go` (hexagonal boundary per §3.2.2 + §1.1.5; matches the `StoragePort` precedent in §2.10). The first concrete in-memory implementation lands at `internal/adapters/algoregistry/` in a future drop (post-DROP_10; future landing site, new, not yet in tree).
+- Algorithms register via the concrete registry adapter's `Register(ctx, algo)` call — the adapter MAY internally use Go `init()` side-effect for ergonomic algorithm self-registration once concrete algorithms ship (DROP_29+); the port interface itself is init-free per hexagonal boundary discipline.
+- Registry lookup is via `Resolve(ctx, name, semver)` → returns the executable `Algorithm` (which exposes `Entry()` for metadata) or the `ErrAlgoNotFound` sentinel error.
+- No third-party registry library; the in-memory adapter is plain Go maps + `sync.RWMutex` (simplest; no YAGNI).
+- DROP_10 ships the port interface + DTOs + `FakeAlgorithmRegistry` test double. Algorithm-shipping drops (DROP_29+) bring concrete algorithm entries against the concrete in-memory adapter.
 - **Per-artifact scoping (informational):** algorithm registrations may be per-artifact-scoped — a per-graph `[graphs.<key>]` section at L3 can override the default registry entry for that graph. The full per-artifact scoping mechanism is deferred to DROP_8; §3.1.15 names `[graphs.<key>]` as the configuration home for per-graph algorithm selection.
 
 **Additional algo-entry fields:**
@@ -1767,7 +1864,7 @@ The rebuild's drop sequence is rebuild-drop scope, not SPEC scope. SPEC names wh
 3. **DROP_5**: `core` types + config (per §3.1.1 + §3.1.5 + §3.1.6 contracts).
 4. **DROP_6**: `Logger` port (slog-backed; §2.9 + §1.1.19). Port shape: `Debug`/`Info`/`Warn`/`Error` + `With(keyvals) Logger`; setters in `LoggerConfig` struct; default slog adapter; NoOp adapter. Foundational — needed by all subsequent subsystems.
 5. **DROP_7**: `StoragePort` interface (no implementation; sets contract for DGraph adapter; §2.10).
-6. **DROP_8**: Algorithm registry skeleton (`internal/algoregistry/` package + interface + registration API; no algorithms registered yet).
+6. **DROP_10**: Algorithm registry skeleton (`AlgorithmRegistry` port interface at `internal/ports/algorithm.go` + DTOs + sentinel errors + `FakeAlgorithmRegistry`; first concrete in-memory adapter lands at `internal/adapters/algoregistry/` in a future drop).
 7. **DROP_9**: Concept registry + canonical-ID mechanism (per V.1 + §4.2 + §6.9).
 8. **DROP_10**: Shadow-graph implementation (DGraph predicate-prefix; validation drop per X.1).
 9. **DROP_11**: DGraph adapter (`StoragePort` concrete implementation; actual persistence layer; required before any ingest drop).

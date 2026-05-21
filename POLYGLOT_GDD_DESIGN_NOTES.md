@@ -603,7 +603,7 @@ Each edge persists three algo fields:
 - `algo_metadata` (JSON object, optional): algorithm-specific parameters — e.g. `{"embedder_model": "starcoder-1.3b", "threshold": 0.78, "context_window": 512}`.
 - `algo_confidence` (float, 0.0-1.0): algorithm-emitted or human-curated.
 
-Registry as a Hylla-internal package: `internal/algoregistry/`. Algorithms register via init() side-effect: name, semver, signature, default parameters. Lifecycle:
+Registry shape (hexagonal): the `AlgorithmRegistry` port interface lives at `internal/ports/algorithm.go` (flat-structure convention; matches the `StoragePort` precedent at `internal/ports/storage.go`). The first concrete in-memory adapter lands at `internal/adapters/algoregistry/` in a future drop (post-DROP_10). Algorithms register via the concrete adapter's `Register(ctx, algo)` call — the adapter MAY internally use Go `init()` side-effect for ergonomic self-registration once concrete algorithms ship (DROP_29+); the port interface itself is init-free per hexagonal boundary discipline. Each registered algorithm self-describes via name, semver, output mode, model keypath (LLM modes only), and default parameters. Lifecycle:
 
 - Algorithm version bump = new entry.
 - Old entry stays (immutable history).
@@ -712,7 +712,7 @@ Each is a separate rebuild drop with its own SKETCH → plan → build → QA cy
 
 1. **DROP_6 — `Logger` port (slog-backed)** (small, foundational; needed by all subsequent subsystems). Port shape: 4 log methods (Debug / Info / Warn / Error) + `With(keyvals ...any) Logger` for structured context propagation; setters moved to a `LoggerConfig` struct consumed at adapter construction (down from current tree's 10-method port at `main/internal/ports/logger.go`). Default adapter: `log/slog`-backed (stdlib; no Charm-log dependency). `NoOp` adapter for tests + quiet mode. **2-droplet split** per cohesion + ≤3-files/droplet soft rule: 6.1 port interface + NoOp adapter + tests; 6.2 slog adapter + tests (~270 LOC total across 5 files; 6.2 blocked by 6.1). TUIHandler / file-rotating handler / MCP-capture handler DEFERRED to their respective surface drops (TUI / ops / MCP service). Full port-shape detail in Part XV.
 2. **DROP_7 — `StoragePort` interface (no implementation)** (interface declaration; sets contract for DGraph adapter later).
-3. **DROP_8 — Algorithm registry skeleton** (`internal/algoregistry/` package + interface + registration API; no algorithms registered yet).
+3. **DROP_10 — Algorithm registry skeleton** (`AlgorithmRegistry` port interface at `internal/ports/algorithm.go` + DTOs + sentinel errors + `FakeAlgorithmRegistry` test double; first concrete in-memory adapter lands at `internal/adapters/algoregistry/` in a future drop; no algorithms registered yet).
 4. **DROP_9 — Concept registry + canonical-ID mechanism** (per V.1).
 5. **DROP_10 — Shadow-graph implementation (DGraph predicate-prefix; validation drop)** (per X.1; validates the recommendation against DGraph 25 namespaces).
 6. **DROP_11 — DGraph adapter (StoragePort concrete implementation)** (the actual persistence layer; required before any ingest drop).
