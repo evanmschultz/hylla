@@ -94,7 +94,7 @@ jobs:
               run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
             - name: Install Mage
-              run: go install github.com/magefile/mage@v1.17.0
+              run: go install github.com/magefile/mage@v1.17.2
 
             - name: Run deterministic checks
               run: mage check
@@ -137,7 +137,7 @@ jobs:
 
             - name: Install Mage
               if: steps.secret.outputs.available == 'true'
-              run: go install github.com/magefile/mage@v1.17.0
+              run: go install github.com/magefile/mage@v1.17.2
 
             - name: Write CI config
               if: steps.secret.outputs.available == 'true'
@@ -233,7 +233,7 @@ jobs:
 
             - name: Install Mage
               if: steps.secret.outputs.available == 'true'
-              run: go install github.com/magefile/mage@v1.17.0
+              run: go install github.com/magefile/mage@v1.17.2
 
             - name: Write CI config
               if: steps.secret.outputs.available == 'true'
