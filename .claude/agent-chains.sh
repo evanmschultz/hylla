@@ -19,19 +19,20 @@
 # 429/401 on overload or auth, and any non-zero exit advances the dispatcher
 # to the next tier.
 #
-# Architectural rule (thermal-safe + cascade-compliant):
+# Architectural rule (cascade-compliant):
 #
-#   ONLY ONE local Ollama model in the chains: qwen2.5-coder:7b.
+#   Builder local model: qwen3-coder:30b (set 2026-05-20 after 7B fabrication
+#   findings — see memory feedback_dispatch_7b_fabrication.md).
 #
-#   The cascade methodology (docs/cascade-methodology.md) requires builder
-#   droplets to touch 1-4 small blocks of code. A 7B coder handles that
-#   atomic-scope workload fine. Larger local models (20B+, 30B+) demand
-#   tens of GB of KV cache, melt the fan on sustained load, and would only
-#   be reached if a planner under-decomposed a droplet — which is the wrong
-#   fix anyway (fix the planner, not the model).
+#   The 7B (qwen2.5-coder:7b) was producing fabricated success output via the
+#   dispatcher: it emitted plausible Section 0 reasoning + verification-gate
+#   claims with ZERO actual tool calls, and the dispatcher's exit-0+nonempty
+#   heuristic treated that as success. The 30B coder is dev-installed and
+#   actually executes the multi-step build/test/verify flow. Slot count is
+#   reduced to 2 because 30B models use ~18GB each — thermal + VRAM budget.
 #
-#   Builder fallback when the 7B slot is unavailable: codex (cheap effort),
-#   then claude haiku. NOT a larger local model.
+#   Builder fallback when the local slot is unavailable: codex (cheap effort),
+#   then claude haiku.
 #
 #   Planning + QA roles never use local Ollama at all — they need stronger
 #   reasoning, and the cost of routing to cloud APIs is justified by the
@@ -49,11 +50,12 @@ emit_chain_for_role() {
 }
 
 # --- Builder ---------------------------------------------------------------
-# Atomic 1-4 small blocks per cascade methodology. The 7B handles it.
-# Primary is local; fallback is codex (cheap), then claude haiku.
+# qwen3-coder:30b primary (2026-05-20 swap after 7B fabrication issue).
+# 18GB model — slot count 2 (thermal + VRAM budget).
+# Fallback is codex (cheap effort), then claude haiku.
 chain_builder() {
   cat <<'EOF'
-ollama-local|qwen2.5-coder:7b||20|4
+ollama-local|qwen3-coder:30b||30|2
 codex-exec|gpt-5.4|--sandbox workspace-write -c model_reasoning_effort=low||
 claude-native|haiku||||
 EOF

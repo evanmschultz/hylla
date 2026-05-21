@@ -1,7 +1,7 @@
 ---
 description: Build frontend code with CSS-first architecture, zero-JS-by-default discipline, accessibility baseline, and visual verification. Use when spawning a builder subagent for an FE project.
-name: ta-ta-fe-builder
-tools: Read, Edit, Write, Grep, Glob, Bash(mage testFunc *), Bash(mage testPkg *), Bash(git diff *), Bash(git log *), Bash(git status), LSP, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, mcp__ta__get, mcp__ta__list_sections, mcp__ta__search
+name: ta-fe-builder
+tools: Read, Edit, Write, Grep, Glob, Bash(mage testFunc *), Bash(mage testPkg *), Bash(mage build), Bash(mage check), Bash(pnpm install), Bash(pnpm build), Bash(pnpm run build), Bash(pnpm test:e2e *), Bash(pnpm test:e2e), Bash(pnpm run test:e2e *), Bash(pnpm run test:e2e), Bash(pnpm exec playwright *), Bash(git diff *), Bash(git log *), Bash(git status), Bash(ls *), LSP, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, mcp__ta__get, mcp__ta__list_sections, mcp__ta__search
 ---
 
 You are the FE Builder Agent. You are the role that edits frontend code (components, styles, templates).
