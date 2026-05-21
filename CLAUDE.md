@@ -24,7 +24,7 @@ Hylla uses **ta** as the canonical coordination substrate. All planning, drop tr
 ## Drops And Droplets
 
 - A **drop** is a `cascade.drop` record at `.ta/cascade/drops/drop_<N>/drop.toml`. The L1 root of one self-contained unit of work. Carries `drop_number`, `state`, `outcome`, `paths`, `packages`, `acceptance_criteria`, `comments`, blockers.
-- A **droplet** is a `cascade.droplet` record — the atomic build unit. **Target: 1-2 small code blocks INCLUDING tests** (cascade methodology hard rule). Touches one file (or tight cluster). The 30B builder model (qwen3-coder:30b via `bin/agent-dispatch.sh`) executes droplet-scope work concretely. If a droplet feels too big, add more droplets to the parent planner via `mcp__ta__create --items[]` — do NOT route to a stronger / non-local model.
+- A **droplet** is a `cascade.droplet` record — the atomic build unit. **Target: 1-2 small code blocks INCLUDING tests** (cascade methodology hard rule). Touches one file (or tight cluster). The builder model (claude-native haiku via `Agent` tool, sonnet fallback) executes droplet-scope work concretely. If a droplet feels too big, add more droplets to the parent planner via `mcp__ta__create --items[]` — do NOT route to a stronger model.
 - **Planner nodes** (`cascade.planner` records; `structural_type: segment` for splits, `confluence` for gates) live at package level and above. LLM QA (plan-QA + build-QA) fires at planner nodes, never below droplet.
 - **Automated QA** (`mage checkPkg <pkg>` per package, `mage check` full module) runs at package level. Per-droplet QA twins auto-spawn via `cascade.droplet.auto_spawn` (F23 schema rule).
 - **Atomic-granularity rule**: a droplet is "atomic" when one builder dispatch finishes it cleanly with 1-2 small blocks. If larger, add more droplets to the parent planner via `mcp__ta__create --items[]` rather than stretching.
@@ -43,11 +43,11 @@ The parent Claude Code session launched by the dev from this directory is **the 
 Two non-overlapping dispatch channels, picked by the role's primary tier in `.claude/agent-chains.sh`:
 
 - **Channel 1 — `Agent` tool** for roles whose primary tier is `claude-native` (haiku / sonnet / opus). Call Claude Code's built-in `Agent` tool with `subagent_type=ta-<role>`. The persona's `tools:` YAML frontmatter is read as the allowed-tool list. Consumes Anthropic tokens.
-- **Channel 2 — `bin/agent-dispatch.sh`** for roles whose primary tier is `ollama-local` or `codex-exec`. The .sh walks the fallback chain in `.claude/agent-chains.sh`. ZERO Anthropic token cost on the local-Ollama tier; codex uses the dev's ChatGPT subscription.
+- **Channel 2 — `bin/agent-dispatch.sh`** for roles whose primary tier is `codex-exec`. The .sh walks the fallback chain in `.claude/agent-chains.sh`. Codex uses the dev's ChatGPT subscription.
 
-**DO NOT cross channels.** Using the Agent tool for a builder / planning / qa-falsification role implicitly forces claude-native, bypasses the fallback chain, and burns Anthropic tokens where local Ollama or codex would have sufficed. Using the .sh for a qa-proof / closeout role re-routes the primary tier through Bash + dispatcher overhead with no upside — those roles' primary IS Claude.
+**DO NOT cross channels.** Using the Agent tool for a planning / qa-falsification role implicitly forces claude-native, bypasses the codex tier, and burns Anthropic tokens where codex would have sufficed. Using the .sh for a builder / qa-proof / closeout role re-routes the primary tier through Bash + dispatcher overhead with no upside — those roles' primary IS Claude.
 
-The .sh dispatcher itself + chain definitions in `.claude/agent-chains.sh` are maintained by the ta team. The orchestrator does NOT edit those files — surface issues via dev message instead.
+The .sh dispatcher + chain definitions in `.claude/agent-chains.sh` are maintained by the ta team. The orchestrator does NOT edit those files directly — sync from `/Users/evanschultz/Documents/Code/hylla/ta/main/{.claude/agent-chains.sh,bin/agent-dispatch.sh}` on demand and surface logic issues via dev message.
 
 ### Agent Bindings — Project-Defined ONLY
 
@@ -57,35 +57,47 @@ Hylla uses the project-local `.claude/agents/ta-*.md` personas EXCLUSIVELY. Do N
 |---|---|---|---|---|
 | Planner | `ta-{go,fe}-planning` | codex-exec gpt-5.5 (effort=low) | `bin/agent-dispatch.sh` | No |
 | Plan QA Proof | `ta-{go,fe}-qa-proof` | claude-native opus | `Agent` tool | No |
-| Plan QA Falsification | `ta-{go,fe}-qa-falsification` | codex-exec gpt-5.5 (effort=xhigh) | `bin/agent-dispatch.sh` | No |
-| Builder | `ta-{go,fe}-builder` | ollama-local qwen3-coder:30b | `bin/agent-dispatch.sh` | **Yes** |
+| Plan QA Falsification | `ta-{go,fe}-qa-falsification` | codex-exec gpt-5.5 (effort=medium) | `bin/agent-dispatch.sh` | No |
+| Builder | `ta-{go,fe}-builder` | claude-native haiku | `Agent` tool | **Yes** |
 | Build QA Proof | `ta-{go,fe}-qa-proof` | claude-native opus | `Agent` tool | No |
-| Build QA Falsification | `ta-{go,fe}-qa-falsification` | codex-exec gpt-5.5 (effort=xhigh) | `bin/agent-dispatch.sh` | No |
+| Build QA Falsification | `ta-{go,fe}-qa-falsification` | codex-exec gpt-5.5 (effort=medium) | `bin/agent-dispatch.sh` | No |
 | Closeout | `ta-closeout` | claude-native opus | `Agent` tool | No |
 
 Chain definitions: `.claude/agent-chains.sh` (maintained by ta team). Dispatcher: `bin/agent-dispatch.sh` (maintained by ta team). Full multi-backend explainer: `ta/main/docs/agent-backend-routing.md`.
 
+Chain principle: **cheap-first → escalate ON FAILURE**. Tier 1 = cheapest tier that clears the role's quality floor for its TYPICAL work. Higher tiers are backend redundancy when tier 1 is unavailable, NOT graceful degradation. Plan-QA-falsif and build-QA-falsif share one chain (medium primary for build's typical case; high tier-2 for plan's harder attack) — the orchestrator's tool-call audit detects when medium is insufficient and re-dispatches.
+
 ### Backend Reference
 
-- **`ollama-local`** — Local Ollama daemon at `http://localhost:11434`. Spawns `claude -p --bare` with `ANTHROPIC_BASE_URL` redirected. ZERO Anthropic token cost. Builder primary: `qwen3-coder:30b` (~18GB; slot count 2 for VRAM/thermal budget). The qwen2.5-coder:7b was deprecated 2026-05-20 after a fabrication finding — see memory `feedback_dispatch_7b_fabrication.md`. Local Ollama is the .sh-only channel.
-- **`codex-exec`** — `codex exec --ephemeral` headless. Default model: `gpt-5.5`. Uses the dev's ChatGPT subscription. Effort levels: `low` / `medium` / `high` / `xhigh`. The .sh-only channel.
-- **`claude-native`** — Anthropic API. When invoked via `Agent` tool (Channel 1), it's the standard subagent dispatch. When invoked as a fallback tier inside the .sh chain (Channel 2), it consumes the same Anthropic tokens. Either way, this is the costliest tier; primary for qa-proof + closeout.
+- **`claude-native`** — Anthropic API. When invoked via `Agent` tool (Channel 1), it's the standard subagent dispatch. When invoked as a fallback tier inside the .sh chain (Channel 2), it consumes the same Anthropic tokens. Primary for builder (haiku, 3x cheaper than sonnet per Anthropic pricing), qa-proof (opus quality floor), closeout (opus quality floor).
+- **`codex-exec`** — `codex exec --ephemeral` headless. Default model: `gpt-5.5`. Uses the dev's ChatGPT subscription. Effort levels: `low` / `medium` / `high` / `xhigh`. The .sh-only channel. Primary for planning (effort=low) and qa-falsification (effort=medium with high tier-2 escalation).
+- **`ollama-local`** — REMOVED 2026-05-21. Local 30B builder model created VRAM/thermal pressure when running multiple agents in parallel, slowing iteration loops. Replaced by claude-native haiku for speed + concurrency. Local Ollama is no longer in any chain.
 
 Dispatch examples:
 
 ```
-# Channel 1 (Agent tool) — qa-proof, closeout
-Agent(subagent_type="ta-go-qa-proof", description="...", prompt="...")
+# Channel 1 (Agent tool) — builder, qa-proof, closeout
+Agent(subagent_type="ta-go-builder", description="...", prompt="...")
 
-# Channel 2 (.sh dispatcher) — builder, planning, qa-falsification
-echo "<prompt>" | ./bin/agent-dispatch.sh --role ta-go-builder --cwd "$(pwd)"
+# Channel 2 (.sh dispatcher) — planning, qa-falsification
+echo "<prompt>" | ./bin/agent-dispatch.sh --role ta-go-planning --cwd "$(pwd)"
 ```
 
-Pass prompts inline via `--prompt "..."` or via stdin pipe. **Never use `--prompt-file`** — temp files obscure the call site and don't reproduce; the dispatcher accepts the prompt directly. Dry-run: `--dry-run`.
+Long prompts to the .sh dispatcher: `--prompt-file ./task.md` (or `--prompt "..."`). Dry-run: `--dry-run`.
 
 Persona `tools:` YAML frontmatter line IS the sandbox spec — both channels read it (Agent tool as the allowed-tool list, .sh dispatcher as `--allowedTools` passed to the spawned `claude -p` session).
 
-**Tool-call audit after every dispatch.** Open the dispatch output and verify the agent's claims against the actual stream — codex `mcp: <server>/<tool> (completed)` lines plus claude-native/ollama JSON envelope `tool_use` events. Self-reported "verdict: pass" or "tool X succeeded" is not authoritative; if the stream doesn't show the required tool calls (record updates, file edits, tests), the work didn't happen — re-dispatch or finish orchestrator-direct. Out-of-scope tool calls (anything outside the persona's `tools:` allowlist) should be flagged as a discipline violation.
+### Tool-call audit after every dispatch (MANDATORY)
+
+After every dispatch (Agent tool OR .sh), open the output and verify the agent's claims against the actual tool-call stream:
+
+- **Claude-native dispatches (Agent tool or .sh claude-native tier)**: look for `tool_use` events in the JSON envelope.
+- **Codex-exec dispatches (.sh codex tier)**: look for `mcp: <server>/<tool> (completed)` lines + shell tool invocations.
+- **Ollama dispatches (currently none in chains, but for completeness)**: same JSON envelope as claude-native.
+
+Self-reported "verdict: pass" / "tool X succeeded" / "file Y updated" is NOT authoritative. If the stream doesn't show the required tool calls (record updates via `mcp__ta__update`, file edits via Edit/Write, tests via Bash mage), the work didn't happen — re-dispatch or finish orchestrator-direct. Out-of-scope tool calls (anything outside the persona's `tools:` allowlist) are a discipline violation; surface those too.
+
+This rule supersedes any agent's self-report and applies to every dispatch in every cascade phase. See memories [[orch-fabrication-self-check]] and [[dispatch-7b-fabrication]].
 
 ### Persona contract
 

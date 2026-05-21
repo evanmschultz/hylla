@@ -91,13 +91,13 @@ updated = 2026-05-20T22:24:19.718867Z
 created = 2026-05-20T22:24:19.731227Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-21T18:51:19.125687Z
+updated = 2026-05-21T22:01:25.631475Z
 
 [CLAUDE.orchestrator-as-hub]
 created = 2026-05-20T22:24:19.742916Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-21T18:50:44.338497Z
+updated = 2026-05-21T22:01:25.61693Z
 
 [CLAUDE.orchestrator-role-boundaries]
 created = 2026-05-20T22:24:19.780793Z
@@ -662,7 +662,7 @@ updated = 2026-05-21T17:22:21.475072Z
 created = 2026-05-21T17:14:01.711399Z
 db_name = 'cascade'
 type = 'drop'
-updated = 2026-05-21T17:30:12.136502Z
+updated = 2026-05-21T18:57:39.044073Z
 
 [ta-closeout]
 created = 2026-05-20T22:22:45.400151Z
