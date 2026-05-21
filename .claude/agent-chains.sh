@@ -7,36 +7,20 @@
 #   backend | model | opts | wait_max | slots
 #
 # Fields:
-#   backend   ollama-local | codex-exec | claude-native
-#             (ollama-cloud removed — no verified cloud model tag in user's plan)
-#   model     model tag (qwen2.5-coder:7b, gpt-5.4, opus, haiku, sonnet)
+#   backend   codex-exec | claude-native
+#             (ollama-local removed 2026-05-21 — see chain_builder rationale)
+#   model     model tag (gpt-5.5, opus, sonnet, haiku)
 #   opts      backend-specific flags (codex: --sandbox / -c effort=...) or empty
-#   wait_max  seconds to wait acquiring a lock slot (Ollama tier only)
-#   slots     max concurrent slots for the Ollama tier (4 default; bounded by NUM_PARALLEL)
+#   wait_max  unused now that ollama is removed
+#   slots     unused now that ollama is removed
 #
-# Lock policy: ONLY the ollama-local tier uses flock-style slot acquisition.
-# codex-exec and claude-native dispatch directly — the external API returns
-# 429/401 on overload or auth, and any non-zero exit advances the dispatcher
-# to the next tier.
+# Lock policy: codex-exec and claude-native dispatch directly — the external
+# API returns 429/401 on overload or auth, and any non-zero exit advances
+# the dispatcher to the next tier.
 #
-# Architectural rule (cascade-compliant):
-#
-#   Builder local model: qwen3-coder:30b (set 2026-05-20 after 7B fabrication
-#   findings — see memory feedback_dispatch_7b_fabrication.md).
-#
-#   The 7B (qwen2.5-coder:7b) was producing fabricated success output via the
-#   dispatcher: it emitted plausible Section 0 reasoning + verification-gate
-#   claims with ZERO actual tool calls, and the dispatcher's exit-0+nonempty
-#   heuristic treated that as success. The 30B coder is dev-installed and
-#   actually executes the multi-step build/test/verify flow. Slot count is
-#   reduced to 2 because 30B models use ~18GB each — thermal + VRAM budget.
-#
-#   Builder fallback when the local slot is unavailable: codex (cheap effort),
-#   then claude haiku.
-#
-#   Planning + QA roles never use local Ollama at all — they need stronger
-#   reasoning, and the cost of routing to cloud APIs is justified by the
-#   smaller volume per cascade.
+# Chain principle: cheap-first → escalate ON FAILURE. Tier 1 = cheapest tier
+# that clears the role's quality floor for its TYPICAL work. Higher tiers
+# are backend redundancy when tier 1 is unavailable, NOT graceful degradation.
 
 emit_chain_for_role() {
   case "$1" in
@@ -50,61 +34,68 @@ emit_chain_for_role() {
 }
 
 # --- Builder ---------------------------------------------------------------
-# qwen3-coder:30b primary (2026-05-20 swap after 7B fabrication issue).
-# 18GB model — slot count 2 (thermal + VRAM budget).
-# Fallback is codex (cheap effort), then claude haiku.
+# Atomic 1-2 small blocks per cascade methodology. Claude Haiku is fast +
+# cheap (3x cheaper than Sonnet per Anthropic API pricing). Local Ollama
+# (qwen3-coder:30b) was dropped 2026-05-21 — running many 30B agents in
+# parallel pressured VRAM/thermal budget and slowed iteration loops.
+# Cheap-first: haiku primary, sonnet fallback if haiku fails.
 chain_builder() {
   cat <<'EOF'
-ollama-local|qwen3-coder:30b||30|2
-codex-exec|gpt-5.4|--sandbox workspace-write -c model_reasoning_effort=low||
 claude-native|haiku||||
+claude-native|sonnet||||
 EOF
 }
 
 # --- Planning --------------------------------------------------------------
-# Decomposition needs strong reasoning. Cloud APIs throughout.
+# Cheap-first: codex 5.5 low primary (cheapest sufficient for decomposition);
+# codex 5.5 medium tier-2 if low fails; claude sonnet + opus as cross-backend
+# redundancy.
 chain_planning() {
   cat <<'EOF'
-codex-exec|gpt-5.4|--sandbox read-only -c model_reasoning_effort=medium||
-codex-exec|gpt-5.4|--sandbox read-only -c model_reasoning_effort=low||
-claude-native|opus||||
+codex-exec|gpt-5.5|--sandbox read-only -c model_reasoning_effort=low||
+codex-exec|gpt-5.5|--sandbox read-only -c model_reasoning_effort=medium||
 claude-native|sonnet||||
+claude-native|opus||||
 EOF
 }
 
 # --- QA Falsification ------------------------------------------------------
-# Adversarial reasoning — deepest available.
-# Tier 1 uses effort=xhigh (the highest your codex tier exposes; verified
-# working with current ChatGPT-tier auth as of 2026-05-19). If you switch
-# to a business / API-key tier that exposes gpt-5-codex, swap the tier-1
-# model to gpt-5-codex (which is reasoning-specialized and outperforms
-# gpt-5.4 at xhigh effort for adversarial tasks).
+# Adversarial reasoning. Cheap-first: medium handles build-QA-falsif (the
+# typical case where the plan was already vetted in plan-QA); high tier-2
+# handles plan-QA-falsif via escalation when medium is insufficient.
+# Claude opus is cross-backend redundancy.
+#
+# Sandbox: workspace-write so the QA agent can run `mage check` / `mage testPkg`
+# (which writes to go build cache + pnpm node_modules + /tmp). The persona's
+# tools: line is the actual write-discipline (no Edit/Write/Bash(go *)/etc.);
+# codex's sandbox is defense-in-depth, not the primary gate.
 chain_qa_falsification() {
   cat <<'EOF'
-codex-exec|gpt-5.4|--sandbox read-only -c model_reasoning_effort=xhigh||
-codex-exec|gpt-5.4|--sandbox read-only -c model_reasoning_effort=high||
-codex-exec|gpt-5.4|--sandbox read-only -c model_reasoning_effort=medium||
+codex-exec|gpt-5.5|--sandbox workspace-write -c model_reasoning_effort=medium||
+codex-exec|gpt-5.5|--sandbox workspace-write -c model_reasoning_effort=high||
 claude-native|opus||||
-claude-native|sonnet||||
 EOF
 }
 
 # --- QA Proof --------------------------------------------------------------
-# Evidence verification. Claude Opus primary; cloud-API fallback only.
+# Evidence verification. Quality floor IS opus — no graceful-degradation
+# tier to sonnet (if opus fails, fall to codex; sonnet would underqualify
+# for proof reasoning). Sandbox: workspace-write so the QA agent can run
+# `mage check`. Persona tools: line gates source-write discipline.
 chain_qa_proof() {
   cat <<'EOF'
 claude-native|opus||||
-codex-exec|gpt-5.4|--sandbox read-only -c model_reasoning_effort=medium||
-claude-native|sonnet||||
+codex-exec|gpt-5.5|--sandbox workspace-write -c model_reasoning_effort=medium||
 EOF
 }
 
 # --- Closeout -------------------------------------------------------------
-# Final coordinator before commit. Claude Opus primary; cloud-API only.
+# Final coordinator before commit. Quality floor IS opus. Sandbox:
+# workspace-write so closeout can run `mage check`. Persona tools: line
+# gates source-write discipline (no Edit/Write tools).
 chain_closeout() {
   cat <<'EOF'
 claude-native|opus||||
-codex-exec|gpt-5.4|--sandbox read-only -c model_reasoning_effort=medium||
-claude-native|sonnet||||
+codex-exec|gpt-5.5|--sandbox workspace-write -c model_reasoning_effort=medium||
 EOF
 }

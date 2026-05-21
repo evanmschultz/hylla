@@ -35,6 +35,7 @@ LOCK_DIR="/tmp/agent-dispatch"
 ROLE=""
 CWD="${PWD}"
 PROMPT_FILE=""
+PROMPT_STRING=""
 DRY_RUN=0
 MODEL_OVERRIDE=""
 HELD_LOCK=""
@@ -50,6 +51,10 @@ to stderr. Exit 0 on success (any tier), exit 1 if all tiers exhausted.
 Options:
   --role <name>          Required. e.g. ta-go-builder, ta-go-qa-falsification
   --cwd <abs-path>       Working directory for the dispatched agent (default: PWD)
+  --prompt <string>      Inline task prompt string. Highest precedence: wins over
+                         --prompt-file and stdin. Use when the orchestrator wants
+                         to avoid `echo "..." | dispatcher` (each new echo + pipe
+                         triggers a fresh permission prompt; --prompt does not).
   --prompt-file <path>   Read task prompt from this file (default: stdin)
   --model <tag>          Override tier-1 model (later tiers unchanged).
                          For atomic 1-4 block builder droplets per cascade
@@ -90,6 +95,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --role)         ROLE="$2";           shift 2 ;;
     --cwd)          CWD="$2";            shift 2 ;;
+    --prompt)       PROMPT_STRING="$2";  shift 2 ;;
     --prompt-file)  PROMPT_FILE="$2";    shift 2 ;;
     --model)        MODEL_OVERRIDE="$2"; shift 2 ;;
     --dry-run)      DRY_RUN=1;           shift ;;
@@ -142,8 +148,12 @@ TOOLS_LINE="$(awk '
   }
 ' "${PERSONA_FILE}")"
 
-# Read task prompt.
-if [[ -n "${PROMPT_FILE}" ]]; then
+# Read task prompt. Precedence: --prompt (inline string) > --prompt-file > stdin.
+# --prompt is the orchestrator-friendly path: avoids `echo "..." | dispatcher`
+# which triggers a fresh permission prompt on every distinct compound command.
+if [[ -n "${PROMPT_STRING}" ]]; then
+  TASK_PROMPT="${PROMPT_STRING}"
+elif [[ -n "${PROMPT_FILE}" ]]; then
   [[ ! -f "${PROMPT_FILE}" ]] && { echo "Prompt file missing: ${PROMPT_FILE}" >&2; exit 1; }
   TASK_PROMPT="$(cat "${PROMPT_FILE}")"
 else
@@ -308,12 +318,46 @@ ${TASK_PROMPT}"
 
   local cmd=( codex exec
     --ephemeral
-    --ignore-user-config
     --ignore-rules
     --skip-git-repo-check
     -C "${CWD}"
     -m "${model}"
   )
+
+  # Codex MCP injection. Background:
+  #   (1) --ignore-user-config NOT set — codex loads ~/.codex/config.toml
+  #       + overlays our -c overrides.
+  #   (2) ta is NOT in user codex config (Claude-Code-only MCP today). Inject
+  #       ta server definition + per-tool approval explicitly.
+  #   (3) Approval syntax: per-tool `approval_mode = "approve"` is the
+  #       form that ACTUALLY pre-approves under --ephemeral (approval:
+  #       never). Server-level `default_tools_approval_mode = "auto"` is
+  #       documented but NOT implemented for raw mcp_servers per upstream
+  #       issue #16501 — verified empirically: hylla calls still cancel
+  #       with that setting. Per-tool form mirrors user's working gopls
+  #       config in ~/.codex/config.toml and is the pattern codex docs
+  #       show. "approve" in codex's per-tool config = pre-approved,
+  #       NOT requires-TTY (the docs are inconsistent; empirical
+  #       behavior confirms pre-approval).
+  local ta_tools_toml="" tool
+  for tool in get update list_sections search schema create delete move init; do
+    [[ -n "${ta_tools_toml}" ]] && ta_tools_toml+=","
+    ta_tools_toml+="${tool}={approval_mode=\"approve\"}"
+  done
+  cmd+=( -c "mcp_servers.ta={command=\"ta\",args=[\"--project\",\"${CWD}\"],tools={${ta_tools_toml}}}" )
+
+  # Hylla MCP injection (stdio transport — hylla CLI added stdio support
+  # 2026-05-21). Tool names are the canonical names hylla MCP server
+  # registers (queried directly via tools/list JSON-RPC — see hylla
+  # source). All read-only; excludes write tools (hylla.config.refresh,
+  # hylla.ingest). Per-tool quoted keys required because dots inside an
+  # inline-table key otherwise create nested structure.
+  local hylla_tools_toml="" hylla_tool
+  for hylla_tool in hylla.artifact.list hylla.artifact.metadata hylla.artifact.overview hylla.dql.query hylla.graph.list hylla.graph.nav hylla.node.full hylla.refs.find hylla.run.get hylla.run.list hylla.search hylla.search.keyword hylla.search.vector hylla.task.get; do
+    [[ -n "${hylla_tools_toml}" ]] && hylla_tools_toml+=","
+    hylla_tools_toml+="\"${hylla_tool}\"={approval_mode=\"approve\"}"
+  done
+  cmd+=( -c "mcp_servers.hylla={command=\"/Users/evanschultz/go/bin/hylla\",args=[\"mcp\"],tools={${hylla_tools_toml}}}" )
 
   if [[ -n "${opts}" ]]; then
     # shellcheck disable=SC2206  # intentional word-split on opts
