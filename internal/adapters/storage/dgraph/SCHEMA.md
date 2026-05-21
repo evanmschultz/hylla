@@ -1,0 +1,174 @@
+# DGraph Schema — Hylla Storage Adapter
+
+This document is the prose explainer for `schema.dql`. It is **not** embedded
+into the adapter binary. The adapter embeds `schema.dql` directly via
+`//go:embed schema.dql`; no parser, no marker-block extraction, no fenced
+content stripping. The DQL file is raw declarations from the first byte to the
+last and gets handed unmodified to the DGraph `Alter` RPC at startup.
+
+Authoritative sources: SPEC §2.10 (StoragePort), SPEC §4.1 (predicates),
+SPEC §4.7 (storage shape), POLYGLOT IX.4 (polyglot graph schema contract).
+
+## Purpose
+
+`schema.dql` declares the DGraph predicates and node types that back the
+StoragePort 9-method contract from SPEC §2.10:
+
+- `UpsertArtifact` / `DeleteArtifact` exercise the `Artifact` type predicates.
+- `WriteNode` / `WriteNodes` / `ReadNode` / `QueryNodes` exercise the `Node`
+  type plus its extension predicates.
+- `WriteEdge` / `WriteEdges` exercise the `Edge` type predicates.
+- `Close` is adapter lifecycle only; no schema impact.
+
+The schema is the only declarative contract DGraph itself enforces. Every
+other invariant in SPEC §2.10 (forward-only ingest, scope-gate, fail-loud
+validation, the Kind-prefix to extension-pointer pairing) is enforced
+procedurally by the adapter — see "Forward-Only Invariant" below.
+
+## Predicate Groups
+
+The DQL file groups predicates into four families that mirror the
+`internal/ports/storage.go` DTO shape:
+
+1. **Universal node predicates** — the 16 fields carried by every `Node`
+   regardless of kind. Map one-to-one with `ports.NodeCore` (SPEC §4.1
+   universal predicates).
+2. **Extension predicates** — the 8 fields populated only when a Node's Kind
+   prefix matches the corresponding extension. Map to `ports.CodeNodeExt`,
+   `ports.DocNodeExt`, `ports.ConceptNodeExt`, `ports.PaperNodeExt`
+   (SPEC §4.2.1 + §4.2.2). The Kind prefix to extension pointer pairing is
+   procedural (enforced by `NodeCore.Validate(&node)` in the port layer
+   before any write), not a DGraph schema constraint.
+3. **Edge predicates** — the 9 fields carried by every `Edge`, including the
+   per-edge version window (SPEC §4.1 edge contract).
+4. **Artifact metadata predicates** — the 4 fields carried by every
+   `Artifact` (SPEC §3.1.1 ArtifactRef as foundation key + §2.10
+   `ArtifactMeta`).
+
+## Index Rationale
+
+Index choices follow the dominant query shapes that StoragePort callers
+exercise. Each index is justified by a specific port method or invariant; no
+predicate carries an index "just in case."
+
+- `@index(hash)` on `artifact_id`, `branch`, `node_id`, `kind`, `language`,
+  `language_id`, `enrichment_algo_provenance`, `enrichment_algo_version`,
+  `enrichment_status`, `package_import_path`, `domain`, `uri`,
+  `source_node_id`, `target_node_id`, `relation_kind`, `algo_provenance`,
+  `source_url`, `content_hash` — these are the equality-filter primaries.
+  `QueryNodes` filters on (artifact_id, branch, kind); `ReadNode` filters on
+  (artifact_id, branch, node_id); cross-artifact edge walks filter on
+  (relation_kind, algo_provenance); artifact lookups filter on
+  (artifact_id, branch). Hash indexes are cheaper than `exact` for pure
+  equality lookups, which is the only access pattern these predicates carry.
+- `@index(exact)` on `slug` and `doi` — these are externally-stable identity
+  keys (the slug-stability invariant from SPEC §1.1.18 and the DOI external
+  reference convention) and may participate in range or sorted-equality
+  lookups beyond pure hash equality.
+- `@index(int)` on `version_start`, `version_end`, `edge_version_start`,
+  `edge_version_end`, `heading_level`, `publication_year` — these support the
+  version-window range filters that SPEC §3.1.2 historical reads and SPEC
+  §3.1.13 forward-only ingest validation depend on, plus heading-level /
+  publication-year range queries.
+- `@index(float)` on `algo_confidence` — confidence thresholds (e.g. "edges
+  with confidence ≥ 0.7") are a documented edge query shape per SPEC §4.1.
+- `@index(bool)` on `enrichment_review_due` — the hot-path scan that selects
+  re-enrichment candidates per SPEC §4.1.1; boolean index lets the scan be
+  a fast filter rather than a full predicate sweep.
+- `@index(hour)` on `created_at`, `updated_at`, `ingest_timestamp` —
+  ingest-window range queries are coarse-grained (per-hour is sufficient
+  resolution); finer indexing would inflate index size without serving any
+  current query path.
+- No index on `summary`, `content`, `docstring`, `algo_metadata`,
+  `edge_metadata`, `artifact_description` — these are large free-text or
+  JSON-string payloads with no committed equality or range query path.
+  Indexing them would inflate the schema footprint without serving any
+  StoragePort method. Free-text or full-text search over these is reserved
+  for a separate retrieval layer (out of scope for the rebuild's MVP graph
+  storage contract).
+
+## JSON-String Metadata Bags
+
+`algo_metadata` and `edge_metadata` are declared as plain `string` rather
+than DGraph object predicates. Both carry serialized JSON written by the
+adapter from `ports.Edge.AlgoMetadata` (`map[string]any`) and
+`ports.Edge.Metadata` (`map[string]any`) respectively.
+
+Rationale:
+
+- The bag shapes are open-ended. DGraph schema enforcement would either
+  freeze a key vocabulary (contradicting SPEC §4.1's open-enumeration
+  edge metadata contract) or require declaring every key as its own
+  predicate (exploding the schema with one entry per algorithm parameter).
+- JSON serialization keeps the contents opaque to DGraph indexing while
+  still being queryable via downstream readers that parse the string.
+- The adapter is the sole writer of these strings and the sole consumer
+  on read; no other component reasons over the internal JSON structure
+  from inside DGraph itself.
+
+This shape mirrors `ports.ArtifactMeta.Description` and the other free-text
+predicates: DGraph stores it, no index, the adapter owns the contents.
+
+## Forward-Only Invariant
+
+SPEC §3.1.13 makes the (`artifact_id`, `branch`, `node_id`) triple
+forward-only: a write that sets `version_start` below the current row's
+`version_start` is rejected. SPEC §3.1.2 separately mandates that any
+historical row carry a closed `version_end` (otherwise the row is
+considered current).
+
+This invariant is enforced **procedurally by the adapter**, NOT by DGraph
+schema. The schema declares `version_start` and `version_end` as plain
+indexed integers; the adapter:
+
+1. On every `WriteNode` / `WriteNodes` / `WriteEdge` / `WriteEdges`, reads
+   the current row for the (artifact_id, branch, node_id) triple inside
+   the same transaction.
+2. Compares the caller-supplied `Version.Start` against the existing row's
+   `version_start` and rejects writes that rewind.
+3. On a forward write, closes the prior row's `version_end` before
+   appending the new row.
+
+The schema cannot express this contract on its own because DGraph's
+declarative constraints have no notion of "compare against existing row
+value." Surfacing the procedural ownership here keeps the design boundary
+explicit: schema = predicate shapes + index choices; adapter = invariant
+enforcement.
+
+Forward-only also does not block delete. `DeleteArtifact` tombstones the
+artifact and removes its associated Node and Edge rows; this is distinct
+from rewinding a version window per SPEC §2.10.
+
+## Embedding Contract
+
+The adapter file in this directory uses:
+
+```
+//go:embed schema.dql
+var schemaDQL string
+```
+
+(or equivalent) and passes `schemaDQL` directly to DGraph's `Alter` RPC at
+startup. The embedded payload is the file's bytes from start to EOF —
+including the comment lines, which DGraph's schema parser ignores per its
+documented `#` line-comment grammar.
+
+`SCHEMA.md` (this file) is **not** embedded. Removing or renaming it has
+zero effect on the adapter binary. It is documentation for human readers
+and CI lints; the source of truth for the DGraph alteration is
+`schema.dql`.
+
+No marker-block extraction, no fenced-code parsing, no `extractDQLBlock`
+helper. The droplet's design constraint (root R2 CE-8) is direct embed: the
+DQL file is the embedded payload as-is, and any future deviation from that
+contract requires its own droplet, not an ad-hoc parser insertion.
+
+## References
+
+- SPEC §2.10 — Rebuild StoragePort specification (the 9-method contract,
+  fail-loud invariants, `ArtifactMeta`, `NodeQuery`).
+- SPEC §4.1 — node and edge predicate contract; open-enumeration edge
+  metadata.
+- SPEC §4.7 — storage shape; query scoping; version-pinned reads.
+- POLYGLOT IX.4 — polyglot graph schema contract; cross-language node-kind
+  prefix convention; per-kind extension layering.
