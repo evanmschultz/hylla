@@ -1,0 +1,793 @@
+[root]
+blockers = []
+created_at = "2026-05-20T00:00:00Z"
+description = """
+Algorithm Registry interface + fakes + tests per POLYGLOT XII.2. Mirrors DROP_8 (StoragePort) shape: SPEC §2.X author droplet → interface + DTOs droplet → FakeAlgorithm + tests droplet.
+
+## CURRENT ABSORPTION STATE (post-R3)
+
+R1 plan-QA flagged 10 CEs. R2 planner absorbed CE-1..CE-10 in droplet bodies (dev ratified all directions). R2 plan-QA falsification flagged 6 additional CEs (CE-F1..F6); CE-F1 + CE-F6 absorbed by orch directly into this root description, CE-F2/F3/F4/F5 absorbed by R3 planner into the 3 droplets via in-place update. Dev ratified PATH α for CE-F3/F4 (drop ErrAlgoIdentityMismatch sentinel + conform to drop_008's storage_fake.go raw-return precedent).
+
+## Target interface shape (CURRENT, post-R3 — reflects all absorbed CEs)
+
+```go
+package ports
+
+// Algorithm self-describes its identity, execution mode, and run behavior.
+type Algorithm interface {
+    Name() string
+    Semver() string
+    OutputMode() AlgorithmOutputMode
+    Entry() AlgorithmEntry      // metadata row derived from the algorithm
+    Validate() error            // structural self-validation before registration
+    Run(ctx context.Context, in AlgorithmInput) (AlgorithmOutput, error)
+}
+
+// AlgorithmRegistry resolves algorithms by (name, semver).
+type AlgorithmRegistry interface {
+    Register(ctx context.Context, algo Algorithm) error
+    Resolve(ctx context.Context, name, semver string) (Algorithm, error)
+}
+
+// Sentinels (2; per CE-F3/F4 α path, no ErrAlgoIdentityMismatch).
+// Register returns the raw `algo.Validate()` error verbatim per drop_008 precedent.
+var (
+    ErrAlgoNotFound          = errors.New("algorithm not found")
+    ErrAlgoAlreadyRegistered = errors.New("algorithm already registered")
+)
+
+// AlgorithmEntry is the 8-field metadata row per SPEC §4.3.3:709 + :715 + :720.
+type AlgorithmEntry struct {
+    Name               string
+    Semver             string
+    OutputMode         AlgorithmOutputMode
+    ModelKeypath       string                  // SPEC §4.3.3:709
+    Replayable         *bool                   // SPEC §4.3.3:720 nil = unset (caller forgot)
+    AlgoMetadata       map[string]any          // SPEC §4.3.3:695 unified vocab
+    DeprecatedAt       *time.Time              // SPEC §4.3.3:715 nil = active
+    ReplacementVersion string                  // SPEC §4.3.3:715 empty = no replacement
+}
+
+type AlgorithmInput struct {
+    ArtifactRef  core.ArtifactRef
+    NodeSet      []string                     // node IDs; future-narrowable to typed core.NodeID alias when DROP-future expands internal/core/
+    AlgoMetadata map[string]any               // SPEC §4.3.3:695
+}
+
+type AlgorithmOutput struct {
+    AlgoMetadata map[string]any               // same field name as input for replay
+    Result       any
+}
+
+// AlgorithmOutputMode is the LLM-dispatch mechanism enum per SPEC §4.3.3:708.
+// Not a result-shape (which would be a separate type if needed).
+type AlgorithmOutputMode string
+
+const (
+    AlgorithmOutputModeObject AlgorithmOutputMode = "object"  // structured object result
+    AlgorithmOutputModeTool   AlgorithmOutputMode = "tool"    // function/tool invocation
+    AlgorithmOutputModeAuto   AlgorithmOutputMode = "auto"    // LLM-chosen at runtime
+    AlgorithmOutputModeNA     AlgorithmOutputMode = "N/A"     // non-LLM algorithm
+)
+```
+
+Verified anchors: SPEC §4.3.3:708 `output_mode: enum { object, tool, auto }` + N/A; SPEC §4.3.3:709 `model_keypath`; SPEC §4.3.3:715 `deprecated_at` + `replacement_version`; SPEC §4.3.3:720 `silent omission is prohibited`. core.NodeID does NOT exist (DROP_3 locked core surface).
+
+## CE absorption audit
+
+- **CE-1..CE-10** (R1 falsification): absorbed by R2 planner in droplet bodies. Dev ratified all directions.
+- **CE-F1** (R2 falsification, root OutputMode enum stale): absorbed by orch in this description.
+- **CE-F2** (root AlgorithmEntry missing 3 SPEC fields): absorbed by orch above + R3 planner in droplet_10_0/10_1.
+- **CE-F3 + CE-F4** (sentinel + wrap pattern): absorbed PATH α — droplet_10_2 Register returns raw validateErr, no ErrAlgoIdentityMismatch sentinel.
+- **CE-F5** (droplet_10_0 LOC band 150-220 → 200-350): absorbed by R3 planner in droplet_10_0.
+- **CE-F6** (droplet_10_1 NodeSet conditional → pre-resolved []string): absorbed by orch above + R3 planner.
+
+## Follow-ups (post-build, not in DROP_10 scope)
+
+- **XII.2 numbering audit**: POLYGLOT_GDD_DESIGN_NOTES.md XII.2:713-720 list drifts from actual cascade ordering (e.g. XII.2:717 calls DROP_10 'Shadow-graph implementation' but this drop is the Algorithm Registry skeleton). droplet_10_0 rewrites only the file-location parenthetical. Track separately.
+- **R3 plan-QA twins**: fire proof + falsification on the R3-absorbed plan before building.
+"""
+drop_number = 10.0
+implementation_notes_agent = "DISPATCH-1 (codex-exec gpt-5.4, shell bqcfnv14q): codex correctly failed loud per [[fail-loud-always]] — its sandboxed session had NO mcp__ta__* / mcp__hylla__* / Read/Grep/Glob/LSP tools available, only platform shell which the persona forbids. Codex refused to fabricate droplets. Dispatcher exited 0 because output was non-empty, fallback chain never advanced. Re-dispatching via Claude Code Agent tool (native, MCP inherited)."
+labels = ["algorithm-registry", "interface-only", "polyglot-xii-2", "planning"]
+last_failure_context = """
+R2 plan-QA proof PASS (4 surfaced decisions adjudicated; orch fixed CE-F1 OutputMode enum + CE-F6 NodeID via Rec A update). R2 plan-QA falsification FAIL with 6 CEs (2 HIGH + 3 MEDIUM + 1 LOW). CE-F1 already absorbed by orch. R3 absorbs remaining 4 CEs + CE-F2 root fix. Dev ratified PATH α for CE-F3/F4 (drop ErrAlgoIdentityMismatch sentinel, conform to storage_fake.go raw-return).
+
+## R3 ABSORPTION DIRECTIVES (CURRENT)
+
+R3 planner applies the following to droplet_10_0 / droplet_10_1 / droplet_10_2 via `mcp__ta__update`. Also corrects the root description's 'Target interface shape' code block where noted.
+
+### CE-F2 [HIGH] — AlgorithmEntry missing 3 SPEC-mandated fields
+
+Add to `AlgorithmEntry` struct AND root target shape:
+- `ModelKeypath string` (per SPEC §4.3.3:709)
+- `DeprecatedAt *time.Time` (per SPEC §4.3.3:715)
+- `ReplacementVersion string` (per SPEC §4.3.3:715)
+
+Final AlgorithmEntry has 8 fields: Name, Semver, OutputMode, ModelKeypath, Replayable *bool, AlgoMetadata map[string]any, DeprecatedAt *time.Time, ReplacementVersion string. Update droplet_10_1 acceptance criteria + droplet_10_2 test matrix to cover these.
+
+### CE-F3 + CE-F4 [PATH α dev-ratified] — drop sentinel + conform to storage_fake.go raw-return
+
+- DELETE `ErrAlgoIdentityMismatch` from the sentinels list. Final sentinels (2): `ErrAlgoNotFound`, `ErrAlgoAlreadyRegistered`.
+- FakeAlgorithmRegistry.Register returns the raw `algo.Validate()` error (no wrap, no sentinel). Conforms to drop_008's storage_fake.go precedent (WriteNode/WriteEdge return Validate errors raw).
+- Caller pattern: `errors.Is(err, ErrAlgoAlreadyRegistered)` for collision detection; raw `validateErr` string-message for per-rule validation failures (acceptable per storage precedent).
+- Update droplet_10_1 sentinel list (now 2 sentinels). Update droplet_10_2 test cases (drop `errors.Is(err, ErrAlgoIdentityMismatch)` assertions; assert raw error returned from Register when algo.Validate() fails).
+
+### CE-F5 [LOW] — droplet_10_0 LOC band
+
+Widen droplet_10_0 LOC estimate from `~150-220 LOC of markdown` to `~200-350 LOC of markdown`. Reflects realistic §2.11 depth (3-4× wider than §2.10's 50 LOC precedent + 3 amendment locations).
+
+### CE-F6 [LOW] — droplet_10_1 NodeSet pre-resolved
+
+In droplet_10_1's AlgorithmInput field block, REMOVE the conditional 'if core.NodeID exists use it; else fallback to []string'. Pre-resolve deterministically: `NodeSet []string // node IDs; future narrowing to typed core.NodeID is a non-breaking alias-rename when DROP-future expands internal/core/`. core.NodeID does NOT exist (DROP_3 locked core surface).
+
+## Target interface shape post-R3 (synced)
+
+```go
+package ports
+
+type Algorithm interface {
+    Name() string
+    Semver() string
+    OutputMode() AlgorithmOutputMode
+    Entry() AlgorithmEntry
+    Validate() error
+    Run(ctx context.Context, in AlgorithmInput) (AlgorithmOutput, error)
+}
+
+type AlgorithmRegistry interface {
+    Register(ctx context.Context, algo Algorithm) error
+    Resolve(ctx context.Context, name, semver string) (Algorithm, error)
+}
+
+var (
+    ErrAlgoNotFound          = errors.New("algorithm not found")
+    ErrAlgoAlreadyRegistered = errors.New("algorithm already registered")
+)
+
+type AlgorithmEntry struct {
+    Name              string
+    Semver            string
+    OutputMode        AlgorithmOutputMode
+    ModelKeypath      string                 // SPEC §4.3.3:709
+    Replayable        *bool                  // SPEC §4.3.3:720 nil = unset (caller forgot)
+    AlgoMetadata      map[string]any         // SPEC §4.3.3:695 unified vocab
+    DeprecatedAt      *time.Time             // SPEC §4.3.3:715 nil = active
+    ReplacementVersion string                // SPEC §4.3.3:715 empty = no replacement
+}
+
+type AlgorithmInput struct {
+    ArtifactRef  core.ArtifactRef
+    NodeSet      []string                    // node IDs; future-narrowable to core.NodeID alias when DROP-future expands core surface
+    AlgoMetadata map[string]any              // SPEC §4.3.3:695
+}
+
+type AlgorithmOutput struct {
+    AlgoMetadata map[string]any              // same field name as input for replay
+    Result       any
+}
+
+type AlgorithmOutputMode string
+
+const (
+    AlgorithmOutputModeObject AlgorithmOutputMode = "object"
+    AlgorithmOutputModeTool   AlgorithmOutputMode = "tool"
+    AlgorithmOutputModeAuto   AlgorithmOutputMode = "auto"
+    AlgorithmOutputModeNA     AlgorithmOutputMode = "N/A"
+)
+```
+
+## Follow-ups (post-build, not in DROP_10 scope)
+
+- **XII.2 numbering audit**: POLYGLOT_GDD_DESIGN_NOTES.md XII.2:713-720 list drifts from actual cascade ordering. droplet_10_0 rewrites only the file-location parenthetical. Track separately.
+"""
+packages = ["github.com/evanmschultz/hylla/internal/ports"]
+paths = []
+role = "planner"
+started_at = "2026-05-20T00:00:00Z"
+state = "in_progress"
+structural_type = "drop"
+title = "Algorithm Registry skeleton"
+updated_at = "2026-05-20T00:00:00Z"
+[droplet_10_0]
+blockers = []
+created_at = "2026-05-20T00:00:00Z"
+description = """
+Author SPEC.md §2.11 'Rebuild Algorithm Registry specification' as a markdown-only droplet AND amend three existing locations in SPEC.md + POLYGLOT_GDD_DESIGN_NOTES.md to reflect the dev-ratified PATH α (port + adapter split). Mirrors the §2.10 StoragePort precedent in shape, depth, and cross-reference style. No Go code; no mage gate per [[no-mage-gate-for-markdown-droplets]].
+
+## R3 ABSORPTION CONTEXT (REQUIRED — read drop_010.drop.root description FIRST)
+
+R2 plan-QA falsification flagged 6 CEs. Orch absorbed CE-F1 (OutputMode enum) via Rec A pre-R3. R3 absorbs the remaining 4 CEs + CE-F2. Dev ratified PATH α for CE-F3/F4 (drop ErrAlgoIdentityMismatch sentinel entirely; FakeAlgorithmRegistry.Register returns the raw algo.Validate() error verbatim, conforming to drop_008's storage_fake.go precedent where WriteNode/WriteEdge return Validate errors raw).
+
+Key R3 deltas this droplet authors into SPEC §2.11:
+- AlgorithmEntry has 8 fields: Name, Semver, OutputMode, ModelKeypath, Replayable *bool, AlgoMetadata, DeprecatedAt *time.Time, ReplacementVersion string (CE-F2 adds ModelKeypath + DeprecatedAt + ReplacementVersion per SPEC §4.3.3:709 + :715).
+- Sentinels block declares EXACTLY 2 sentinels: ErrAlgoNotFound, ErrAlgoAlreadyRegistered (CE-F3 drops ErrAlgoIdentityMismatch entirely).
+- Register-time validation contract: registry MUST call algo.Validate() before storing; on failure, Register returns the raw validate error verbatim (NO wrap, NO sentinel layer) per CE-F4 + storage_fake.go precedent. Callers branch on collision via errors.Is(err, ErrAlgoAlreadyRegistered) and rely on raw-message inspection for per-rule validation failures (acceptable per storage precedent).
+
+## INSERTION POINT FOR NEW §2.11
+
+Insert §2.11 immediately AFTER §2.10 'Rebuild StoragePort specification' (currently ending at SPEC.md:283 with the cross-reference paragraph). The new section ends BEFORE the `---` horizontal rule at SPEC.md:285. Result: a new ### 2.11 heading slots between §2.10's closing cross-reference paragraph and the existing § 3 separator.
+
+## REQUIRED EXISTING-TEXT AMENDMENTS (path α — dev ratified)
+
+Three existing locations describe the registry as `internal/algoregistry/` only. All three MUST be rewritten to describe the port + adapter split:
+
+### Amendment 1 — SPEC.md §4.3.3 line 700
+
+Current text (verbatim, lines 698-703):
+```
+**Registry internals:**
+
+- Algorithms register via Go `init()` side-effect in the `internal/algoregistry/` package — no explicit registration call is needed in main; Go's `init()` guarantee ensures all registered algorithms are available before any service-layer call.
+- Registry lookup is by `(name string, semver string)` → returns the registry entry or the `ErrAlgoNotFound` sentinel error.
+- No third-party registry library; the registry is plain Go maps + `sync.RWMutex` (simplest; no YAGNI).
+- DROP_8 ships the registry skeleton (the Go interface and `init()` wiring). Algorithm-shipping drops (DROP_29+) register concrete algorithm entries.
+```
+
+Replace with (the bullets must continue to describe registration semantics + lookup-by-(name,semver) + plain-Go-maps; ONLY the file-location wording changes):
+```
+**Registry internals:**
+
+- The `AlgorithmRegistry` port interface lives at `internal/ports/algorithm.go` (hexagonal boundary per §3.2.2 + §1.1.5; matches the `StoragePort` precedent in §2.10). The first concrete in-memory implementation lands at `internal/adapters/algoregistry/` in a future drop (post-DROP_10; future landing site, new, not yet in tree).
+- Algorithms register via the concrete registry adapter's `Register(ctx, algo)` call — the adapter MAY internally use Go `init()` side-effect for ergonomic algorithm self-registration once concrete algorithms ship (DROP_29+); the port interface itself is init-free per hexagonal boundary discipline.
+- Registry lookup is via `Resolve(ctx, name, semver)` → returns the executable `Algorithm` (which exposes `Entry()` for metadata) or the `ErrAlgoNotFound` sentinel error.
+- No third-party registry library; the in-memory adapter is plain Go maps + `sync.RWMutex` (simplest; no YAGNI).
+- DROP_10 ships the port interface + DTOs + `FakeAlgorithmRegistry` test double. Algorithm-shipping drops (DROP_29+) bring concrete algorithm entries against the concrete in-memory adapter.
+```
+
+### Amendment 2 — POLYGLOT_GDD_DESIGN_NOTES.md IX.4 lines 606-611
+
+Current text (verbatim, lines 606-611):
+```
+Registry as a Hylla-internal package: `internal/algoregistry/`. Algorithms register via init() side-effect: name, semver, signature, default parameters. Lifecycle:
+
+- Algorithm version bump = new entry.
+- Old entry stays (immutable history).
+- Deprecation = registry flag (`deprecated_at`, `replacement_version`). Queries can opt out of deprecated-algo edges.
+- Replay semantics: persisted version + metadata mean an edge can be reproduced (run same algorithm + same parameters against same nodes) to verify or contest. This is the auditability property §1.1.6 + §4.13 require.
+```
+
+Replace with:
+```
+Registry is split per hexagonal architecture (§3.2.2): the port interface lives at `internal/ports/algorithm.go`; the concrete in-memory adapter lives at `internal/adapters/algoregistry/`. Algorithms register against the concrete adapter (the adapter MAY use init() side-effect for ergonomic self-registration once concrete algorithms ship). The port interface is init-free per hexagonal discipline. Each registered algorithm self-describes via `Name()`, `Semver()`, `OutputMode()`, `Entry()`, `Validate()`, `Run()` methods on the `Algorithm` interface. Lifecycle:
+
+- Algorithm version bump = new entry.
+- Old entry stays (immutable history).
+- Deprecation = registry flag (`deprecated_at`, `replacement_version`). Queries can opt out of deprecated-algo edges.
+- Replay semantics: persisted version + metadata mean an edge can be reproduced (run same algorithm + same parameters against same nodes) to verify or contest. This is the auditability property §1.1.6 + §4.13 require.
+```
+
+### Amendment 3 — POLYGLOT_GDD_DESIGN_NOTES.md XII.2 line 715
+
+Current text (verbatim, line 715):
+```
+3. **DROP_8 — Algorithm registry skeleton** (`internal/algoregistry/` package + interface + registration API; no algorithms registered yet).
+```
+
+Replace with:
+```
+3. **DROP_8 — Algorithm registry skeleton** (`internal/ports/algorithm.go` port interface + `Algorithm` contract + DTOs + `FakeAlgorithmRegistry` test double; concrete `internal/adapters/algoregistry/` in-memory adapter lands in a future drop alongside algorithm-shipping drops).
+```
+
+Note: XII.2's numbered DROP labels are historical — the actual drop landing this skeleton is DROP_10 in the current cascade ordering. Do NOT renumber DROP_8 → DROP_10 in XII.2 inside this droplet (the XII.2 numbering audit is a separate concern); only rewrite the parenthetical file-location clause.
+
+## QUOTED EVIDENCE ANCHORS (for the §2.11 body to cite verbatim)
+
+**SPEC §4.3.3 Algorithm registry storage shape — Additional algo-entry fields (SPEC.md:706-710, verbatim):**
+
+> - `output_mode: enum { object, tool, auto }` — declares the structured-output mechanism the algorithm requires when dispatching to an LLM. Dispatcher behavior reading this field is defined in §7.6. Non-LLM algorithms set `output_mode=N/A` or omit this field (it is optional for non-LLM entries).
+> - `model_keypath: string` — the cascade keypath naming where the model identifier for this algorithm lives in the config cascade (§3.1.15). Example: `model_keypath = "models.dm_llm"`. Resolution semantics and fail-loud-if-unset behavior are defined in §7.7. Non-LLM algorithms omit this field.
+> - `replayable: bool` — whether stored `algo_provenance@<semver>` + `algo_metadata` on an edge provide sufficient information to re-run the algorithm and reproduce the edge.
+
+**SPEC §4.3.3 — Version lifecycle, deprecation (SPEC.md:715, verbatim):**
+
+> Deprecation: registry entries carry optional fields `deprecated_at: datetime` and `replacement_version: string`. Queries can filter out deprecated-algo edges via `trust.algo_provenance_denylist=[<algo-name>@<old-semver>]`.
+
+**SPEC §4.3.3 — Replay semantics (SPEC.md:720, verbatim):**
+
+> Every registry entry MUST declare its replay status — silent omission is prohibited.
+
+## REQUIRED §2.11 SECTION STRUCTURE (mirror §2.10 verbatim)
+
+§2.11 'Rebuild Algorithm Registry specification' MUST contain, in order:
+
+1. **Opening paragraph** — names the port interface (`AlgorithmRegistry`) + sibling `Algorithm` contract; declares the file (`internal/ports/algorithm.go`); names the future concrete in-memory adapter landing site (`internal/adapters/algoregistry/`); cites SPEC §4.3 + §4.3.3 + POLYGLOT IX.4 + POLYGLOT XII.2 as source. State explicitly that DROP_10 ships interface + DTOs + FakeAlgorithmRegistry only; no adapter code authored here.
+
+2. **Port interface block** — declare `AlgorithmRegistry` minimum-viable method set per CE-2/CE-3/CE-9 absorption:
+   - `Register(ctx context.Context, algo Algorithm) error` — registers an algorithm. Algorithm self-describes (Name/Semver/OutputMode/Entry/Validate). Returns `ErrAlgoAlreadyRegistered` on (name, semver) collision per §4.3.3 immutability clause. On `algo.Validate()` failure, Register returns the raw validate error verbatim (no wrap, no sentinel layer) per CE-F4 + drop_008 storage_fake.go precedent. The full error message names the rule violated; callers branching on collision use `errors.Is(err, ErrAlgoAlreadyRegistered)`; callers branching on per-rule validation failure inspect the raw error message (acceptable per storage precedent).
+   - `Resolve(ctx context.Context, name, semver string) (Algorithm, error)` — returns the executable Algorithm or `ErrAlgoNotFound` sentinel per §4.3.3:701. The returned Algorithm exposes `Entry() AlgorithmEntry` so callers can pull metadata without a separate Lookup call (CE-3 collapse).
+
+   Explicit non-method: NO `List` method per CE-9 YAGNI deferral. Document the deferral in the body: 'List enumeration is deferred until a concrete consumer surfaces; add via non-breaking interface extension when needed.'
+
+3. **`Algorithm` contract interface block** — the contract each registered algorithm implements (per CE-2 self-describe model + CE-5 Validate):
+   - `Name() string` — algorithm name component of `<name>@<semver>` per §4.3.3.
+   - `Semver() string` — semver component per §4.3.3.
+   - `OutputMode() AlgorithmOutputMode` — per §4.3.3 line 708 `output_mode` enum.
+   - `Entry() AlgorithmEntry` — metadata row derived from the algorithm's self-reported identity. Used by registry storage; equivalent to a struct projection.
+   - `Validate() error` — self-validation per CE-5. Registry MUST call this before storing; failure → Register returns the raw validate error verbatim (no wrap, no sentinel) per CE-F4 + storage_fake.go precedent. Enforces Name + Semver non-empty, OutputMode is one of the four declared constants, Replayable is explicitly declared (per Replayable pointer rule below).
+   - `Run(ctx context.Context, in AlgorithmInput) (AlgorithmOutput, error)` — invocation entrypoint. Concurrent-by-construction per §1.1.17. ctx is mandatory.
+
+4. **DTO types block** — each declared in `internal/ports/algorithm.go`. Mirror §2.10 DTO style:
+   - `AlgorithmEntry` — registry-row metadata projection. **EXACTLY 8 fields per CE-F2** in this declared order: `Name string`, `Semver string`, `OutputMode AlgorithmOutputMode`, `ModelKeypath string` (SPEC §4.3.3:709), **`Replayable *bool`** (pointer per CE-6; nil = caller forgot — Validate() rejects), `AlgoMetadata map[string]any` (unified vocab per CE-7), `DeprecatedAt *time.Time` (SPEC §4.3.3:715; nil = active), `ReplacementVersion string` (SPEC §4.3.3:715; empty = no replacement; non-empty when DeprecatedAt non-nil is recommended but not Validate-enforced at this layer). Carries `AlgorithmEntry.Validate() error` enforcing: Name non-empty, Semver non-empty, OutputMode in {object,tool,auto,na}, Replayable != nil. ModelKeypath is REQUIRED only for LLM modes (Object/Tool/Auto); non-LLM (NA) algorithms may leave it empty per SPEC §4.3.3:709 ("Non-LLM algorithms omit this field"). Document the LLM-conditional requirement in §2.11 body.
+   - `AlgorithmOutputMode` — string enum constant family: `AlgorithmOutputModeObject`, `AlgorithmOutputModeTool`, `AlgorithmOutputModeAuto`, `AlgorithmOutputModeNA`. Per §4.3.3:708.
+   - `AlgorithmInput` — committed field set: `ArtifactRef core.ArtifactRef`, `NodeSet []string // node IDs; future-narrowable to typed core.NodeID alias when DROP-future expands internal/core/` (CE-F6 pre-resolved; core.NodeID does NOT exist per DROP_3 package-surface lock), **`AlgoMetadata map[string]any`** (unified per CE-7; replaces the old `Params` name).
+   - `AlgorithmOutput` — committed field set: **`AlgoMetadata map[string]any`** (same field name as input per CE-7 replay-feedback semantics; the output's AlgoMetadata feeds back as input's AlgoMetadata on re-run), `Result any` (algorithm-specific result payload — nodes, edges, scores, or ranking depending on OutputMode).
+
+5. **Sentinel errors block — EXACTLY 2 sentinels per CE-F3** (mirror §2.10's `ErrArtifactNotFound`):
+   - `ErrAlgoNotFound` — returned by `Resolve` per SPEC §4.3.3:701.
+   - `ErrAlgoAlreadyRegistered` — returned by `Register` on (name, semver) collision per §4.3.3:712-714 version-immutability invariant. SPEC §4.3.3 does not explicitly name this sentinel; §2.11 introduces it as the load-bearing fail-loud signal.
+
+   Explicit non-sentinel: NO `ErrAlgoIdentityMismatch` per CE-F3 + dev-ratified PATH α + drop_008 storage_fake.go precedent. Document the absence in §2.11 body: 'Validation failures from `algo.Validate()` propagate the raw error verbatim through `Register` — no sentinel wrap, conforming to the drop_008 StoragePort precedent where `WriteNode`/`WriteEdge` return per-DTO `Validate()` errors raw. Callers needing programmatic branching on collision use `errors.Is(err, ErrAlgoAlreadyRegistered)`; per-rule validation failures are inspected via the raw error message.'
+
+6. **Adapter location block** — mirror §2.10's adapter-locations paragraph:
+   - In-memory concrete registry: `internal/adapters/algoregistry/` — future drop landing site (post-DROP_10; new, not yet in tree). The package will provide a `sync.RWMutex`-protected in-memory map keyed by (name, semver).
+   - Per-artifact-scoped registry overrides per §4.3.3:704 ('per-graph `[graphs.<key>]` section at L3 can override') — DEFERRED to the algoregistry implementation drop.
+
+7. **Fail-loud invariants block** — mirror §2.10's fail-loud section:
+   - `AlgorithmEntry.Validate()` requires: Name non-empty, Semver non-empty, OutputMode is one of the four declared constants (switch-with-default-error pattern), `Replayable != nil` (CE-6 + §4.3.3:720 'silent omission is prohibited' — the pointer-vs-bool distinction is what makes the SPEC's no-silent-omission rule structurally enforceable).
+   - `Register` MUST call `algo.Validate()` BEFORE storing; failure → the raw validate error is returned verbatim (NO wrap, NO sentinel layer) per CE-F4. MUST return `ErrAlgoAlreadyRegistered` on (name, semver) collision — never silently overwrite.
+   - `Resolve` MUST return `ErrAlgoNotFound` on miss — never `(nil, nil)`.
+   - Out-of-scope writes / lookups: not applicable at this layer (registry is not consumer-scoped; scope filtering happens at the §3.1.3 `trust.algo_provenance_allowlist` layer, NOT the registry).
+
+8. **Closing cross-reference paragraph** — mirror §2.10's last paragraph. Cite §1.1.4 (primitives-not-policy), §1.1.6 (consumer-defined gating — `trust.algo_provenance_allowlist`), §1.1.17 (concurrent dispatch), §3.1.3 (`trust.algo_provenance_*` sub-axes consume the entry format), §4.1.1 vs §4.3.3 (edge-level algo_* fields DISTINCT from node-level enrichment_*), §4.3 (the registry contract section). End with: 'Note: AlgorithmRegistry SPEC text pre-committed in DROP_10; first concrete in-memory implementation lands at a future algoregistry drop per POLYGLOT XII.2.'
+
+## FILES THIS DROPLET WRITES
+
+- `SPEC.md` — Insert §2.11 between line 283 and 285 (~200-350 LOC of markdown per CE-F5 widened band — 3× §2.10's 50 LOC reflects 8-field DTO + 2-sentinel block + 3 amendment locations + LLM-conditional ModelKeypath body text). Amend §4.3.3 lines 698-703 per Amendment 1.
+- `POLYGLOT_GDD_DESIGN_NOTES.md` — Amend IX.4 lines 606-611 per Amendment 2. Amend XII.2 line 715 per Amendment 3.
+
+## ACCEPTANCE CRITERIA
+
+- **A1**: SPEC.md contains a new `### 2.11 Rebuild Algorithm Registry specification` heading between §2.10 closing paragraph and the `---` separator (currently SPEC.md:285).
+- **A2**: §2.11 body declares `internal/ports/algorithm.go` as the interface location AND `internal/adapters/algoregistry/` as the future concrete-registry landing site, consistent with the dev-ratified PATH α architecture.
+- **A3**: §2.11 declares `AlgorithmRegistry` interface with EXACTLY two methods: `Register(ctx, algo) error` and `Resolve(ctx, name, semver) (Algorithm, error)`. NO `Lookup`. NO `List`. NO `Algorithm()` getter method.
+- **A4**: §2.11 declares `Algorithm` interface with the six methods: `Name`, `Semver`, `OutputMode`, `Entry`, `Validate`, `Run`. Each method documents a SPEC §4.3 / §4.3.3 anchor.
+- **A5**: §2.11 declares DTO types `AlgorithmEntry` with EXACTLY 8 fields per CE-F2: `Name`, `Semver`, `OutputMode`, `ModelKeypath`, `Replayable *bool`, `AlgoMetadata map[string]any`, `DeprecatedAt *time.Time`, `ReplacementVersion string`. `AlgorithmOutputMode` (with 4 enum constants), `AlgorithmInput` (with `AlgoMetadata` field name — NOT `Params`; `NodeSet []string` pre-resolved per CE-F6), `AlgorithmOutput` (with `AlgoMetadata` field name — NOT `Metadata`).
+- **A6**: §2.11 declares EXACTLY 2 sentinel errors per CE-F3: `ErrAlgoNotFound`, `ErrAlgoAlreadyRegistered`. NO `ErrAlgoIdentityMismatch`. §2.11 body explicitly documents the raw-validate-error-return contract on Register (conforms to drop_008 storage_fake.go precedent).
+- **A7**: §2.11 closes with a cross-reference paragraph naming §1.1.4 + §1.1.6 + §1.1.17 + §3.1.3 + §4.3 + §4.3.3, plus the 'Note: AlgorithmRegistry SPEC text pre-committed in DROP_10' sentence.
+- **A8**: SPEC.md §4.3.3 lines 698-703 are rewritten per Amendment 1 — the `internal/algoregistry/` reference becomes `internal/ports/algorithm.go` (port) + `internal/adapters/algoregistry/` (concrete future drop).
+- **A9**: POLYGLOT_GDD_DESIGN_NOTES.md IX.4 lines 606-611 rewritten per Amendment 2 — port + adapter split documented.
+- **A10**: POLYGLOT_GDD_DESIGN_NOTES.md XII.2 line 715 rewritten per Amendment 3 — DROP_8 bullet now names `internal/ports/algorithm.go` + future `internal/adapters/algoregistry/`.
+- **A11**: NO Go code is written in this droplet. ONLY SPEC.md + POLYGLOT_GDD_DESIGN_NOTES.md are changed.
+
+## VERIFICATION GATES
+
+- Markdown-only droplet — NO `mage check` / `mage checkPkg` per [[no-mage-gate-for-markdown-droplets]].
+- Manual scan: `grep '^### 2\\\\\\\\.11 ' SPEC.md` returns exactly one hit.
+- Manual scan: `grep 'internal/algoregistry/' SPEC.md POLYGLOT_GDD_DESIGN_NOTES.md` returns ONLY references qualified by `internal/adapters/algoregistry/` (the new concrete location) — no bare `internal/algoregistry/` references remain.
+- Manual scan: §2.11 length is ~200-350 LOC of markdown per CE-F5 widened band (§2.10 is ~50 LOC; 3× wider reflects 8-field DTO + 2-sentinel block + 3 amendment locations + LLM-conditional ModelKeypath body text).
+- Manual scan: §2.11 sentinel block enumerates EXACTLY 2 sentinels; `ErrAlgoIdentityMismatch` appears NOWHERE in §2.11.
+- Build-QA twins verify cross-reference symmetry against §2.10 + §4.3.3 + amendment consistency.
+
+## EVIDENCE TRAIL
+
+- SPEC.md:234-285 (§2.10 — the structural precedent to mirror).
+- SPEC.md:688-720 (§4.3.3 — source contract; lines 698-703 rewritten per Amendment 1; lines 709 + 715 source the 3 new AlgorithmEntry fields per CE-F2).
+- POLYGLOT_GDD_DESIGN_NOTES.md:598-611 (IX.4 — lines 606-611 rewritten per Amendment 2).
+- POLYGLOT_GDD_DESIGN_NOTES.md:715 (XII.2 — rewritten per Amendment 3).
+- drop_010.drop.root description — R3 ABSORPTION DIRECTIVES + target interface shape post-R3 (load-bearing).
+- drop_008.drop.droplet_7_0 (§2.10 author droplet — exact precedent, complete).
+- drop_008 storage_fake.go (WriteNode/WriteEdge raw-validate-error precedent for CE-F4 conformance).
+
+## ATOMICITY CHECK
+
+Markdown-only droplet, three files touched (SPEC.md heavy add + 2x targeted replace; POLYGLOT_GDD_DESIGN_NOTES.md 2x targeted replace). Single edit pass per file. Within atomic-droplet bounds per [[atomic-granularity-rule]]: this is atomic — one builder dispatch completes it cleanly.
+"""
+labels = ["spec-author", "algorithm-registry", "markdown-only"]
+outcome = ""
+packages = []
+parent_id = "drop_010.drop.root"
+paths = ["SPEC.md"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "DROP_10.0 SPEC §2.11 Algorithm Registry specification"
+updated_at = "2026-05-20T00:00:00Z"
+[droplet_10_1]
+blockers = ["drop_010.drop.droplet_10_0"]
+created_at = "2026-05-20T00:00:00Z"
+description = """
+Author `internal/ports/algorithm.go` declaring the AlgorithmRegistry + Algorithm interfaces + their DTO types + sentinel errors per the just-authored SPEC §2.11 (PATH α). Mirrors `internal/ports/storage.go` (drop_008.drop.droplet_7_1) in package convention, godoc style, sentinel-error pattern, Validate() method pattern, and compile-time assertions.
+
+## R3 ABSORPTION CONTEXT (REQUIRED — read drop_010.drop.root description FIRST)
+
+R2 plan-QA falsification flagged 6 CEs. Orch absorbed CE-F1 (OutputMode enum) pre-R3. R3 absorbs CE-F2 (3 new AlgorithmEntry fields), CE-F3 (drop ErrAlgoIdentityMismatch sentinel), CE-F4 (conform to storage_fake.go raw-return), CE-F6 (NodeSet pre-resolved as []string with future-narrow note). This droplet incorporates all four.
+
+Key R3 deltas this droplet authors into `internal/ports/algorithm.go`:
+- AlgorithmEntry has 8 fields per CE-F2: Name, Semver, OutputMode, ModelKeypath, Replayable *bool, AlgoMetadata, DeprecatedAt *time.Time, ReplacementVersion string.
+- Sentinels block declares EXACTLY 2 sentinels per CE-F3: ErrAlgoNotFound, ErrAlgoAlreadyRegistered. NO ErrAlgoIdentityMismatch.
+- Register-time contract documented in Algorithm + AlgorithmRegistry godoc: on `algo.Validate()` failure, Register returns the raw error verbatim (no wrap, no sentinel) per CE-F4 + drop_008 storage_fake.go precedent.
+- AlgorithmInput.NodeSet is pre-resolved to `[]string` per CE-F6 (core.NodeID does NOT exist per DROP_3 package-surface lock); godoc documents future-narrowing to a typed alias as non-breaking.
+
+## REFERENCE FILE (read before writing)
+
+`internal/ports/storage.go` (lines 1-587) — the structural precedent. Same package (`internal/ports`), same import grouping (stdlib first, then `github.com/evanmschultz/hylla/internal/core`), same godoc cadence (every exported symbol cites a SPEC anchor), same sentinel-error pattern (`ErrArtifactNotFound = errors.New("artifact not found")`), same Validate() method pattern (per-DTO method returning explicit `fmt.Errorf` strings with `storage: <Type>.Validate: <reason>` prefix — for this file use `algorithm: <Type>.Validate: <reason>`).
+
+## REQUIRED EXPORTED SYMBOLS (new, not yet in tree)
+
+### Sentinel errors (EXACTLY TWO per CE-F3)
+
+```go
+var ErrAlgoNotFound          = errors.New("algorithm not found")
+var ErrAlgoAlreadyRegistered = errors.New("algorithm already registered")
+```
+
+NO `ErrAlgoIdentityMismatch`. Per CE-F3 + dev-ratified PATH α + drop_008 storage_fake.go precedent: validation failures from `algo.Validate()` propagate raw through `Register` (no wrap, no sentinel layer).
+
+Godoc on each sentinel: cite SPEC §4.3.3 anchor; reference `errors.Is` usage pattern; mirror storage.go:20-27 style.
+
+### Enum constants
+
+```go
+type AlgorithmOutputMode string
+
+const (
+    AlgorithmOutputModeObject  AlgorithmOutputMode = "object"
+    AlgorithmOutputModeTool    AlgorithmOutputMode = "tool"
+    AlgorithmOutputModeAuto    AlgorithmOutputMode = "auto"
+    AlgorithmOutputModeNA      AlgorithmOutputMode = "na"
+)
+```
+
+Godoc on `AlgorithmOutputMode` cites SPEC §4.3.3:708 `output_mode` enum + §7.6 dispatcher behavior.
+
+### DTO types
+
+#### AlgorithmEntry — EXACTLY 8 fields per CE-F2 (SPEC §4.3.3:706-715)
+
+```go
+type AlgorithmEntry struct {
+    Name               string
+    Semver             string
+    OutputMode         AlgorithmOutputMode
+    ModelKeypath       string             // SPEC §4.3.3:709 — required for LLM modes; non-LLM (NA) may omit
+    Replayable         *bool              // SPEC §4.3.3:720 + CE-6: nil = unset; Validate() rejects
+    AlgoMetadata       map[string]any     // SPEC §4.3.3:695 + CE-7: unified vocab
+    DeprecatedAt       *time.Time         // SPEC §4.3.3:715: nil = active
+    ReplacementVersion string             // SPEC §4.3.3:715: empty = no replacement
+}
+```
+
+Godoc on each field cites SPEC §4.3.3 anchor (lines 706-710 for output_mode + model_keypath + replayable; line 715 for deprecated_at + replacement_version).
+
+`func (e *AlgorithmEntry) Validate() error` — enforces per CE-5/CE-6:
+- Name non-empty → `fmt.Errorf("algorithm: AlgorithmEntry.Validate: Name must be non-empty per SPEC §4.3.3")`.
+- Semver non-empty → same prefix style.
+- OutputMode is one of {Object, Tool, Auto, NA}: switch with `default: return fmt.Errorf("algorithm: AlgorithmEntry.Validate: OutputMode %q not in {object,tool,auto,na} per SPEC §4.3.3:708", e.OutputMode)`.
+- `Replayable != nil` per CE-6 + SPEC §4.3.3:720 'silent omission is prohibited' → `fmt.Errorf("algorithm: AlgorithmEntry.Validate: Replayable must be explicitly declared per SPEC §4.3.3:720; nil indicates caller forgot")`.
+
+NOT enforced at this DTO layer (intentionally; matches storage.go precedent of narrow DTO validation):
+- ModelKeypath required-when-LLM-mode (LLM-conditional rule documented in godoc but enforced by the algorithm itself or a future cascade-config layer, not the registry DTO).
+- ReplacementVersion non-empty when DeprecatedAt non-nil (informational; queries can still filter without an enforced replacement).
+
+#### AlgorithmInput — CE-F6 NodeSet pre-resolved
+
+```go
+type AlgorithmInput struct {
+    ArtifactRef  core.ArtifactRef
+    NodeSet      []string        // node IDs; future-narrowable to typed core.NodeID alias when DROP-future expands internal/core/ (non-breaking alias rename)
+    AlgoMetadata map[string]any  // CE-7: unified vocab per SPEC §4.3.3:695
+}
+```
+
+Godoc on `NodeSet`: 'Node IDs as plain strings. Future-narrowing to a typed `core.NodeID` is a non-breaking alias-rename when DROP-future expands `internal/core/`. `core.NodeID` does NOT exist in the current `internal/core/` package surface (DROP_3 locked).' Do NOT introduce `core.NodeID` in this droplet (out of scope; cross-package change).
+
+#### AlgorithmOutput
+
+```go
+type AlgorithmOutput struct {
+    AlgoMetadata map[string]any  // CE-7: same field name as Input → replay-feedback semantics
+    Result       any             // algorithm-specific result payload
+}
+```
+
+Godoc on `AlgoMetadata`: 'Same field name as `AlgorithmInput.AlgoMetadata` per SPEC §4.3.3 replay semantics — output\\'s AlgoMetadata feeds back as input\\'s AlgoMetadata on re-run.' Godoc on `Result`: 'Algorithm-specific result payload. Concrete shape depends on the algorithm; consumers type-assert based on `Entry().OutputMode` or `algo_provenance`.'
+
+### Interfaces
+
+#### Algorithm (per CE-2 self-describe + CE-5 Validate)
+
+```go
+type Algorithm interface {
+    Name() string
+    Semver() string
+    OutputMode() AlgorithmOutputMode
+    Entry() AlgorithmEntry
+    Validate() error
+    Run(ctx context.Context, in AlgorithmInput) (AlgorithmOutput, error)
+}
+```
+
+Godoc on the interface: cites SPEC §2.11 + §4.3.3; states 'each registered algorithm self-describes via these methods; the registry stores the projected `Entry()` and resolves by (name, semver)'. Godoc on `Validate()` MUST state: 'Returned error is propagated raw through `AlgorithmRegistry.Register` (no wrap, no sentinel) per the drop_008 StoragePort precedent — callers inspect the raw message for per-rule validation failures.'
+
+#### AlgorithmRegistry (per CE-1 rename + CE-3 collapse + CE-9 drop List + CE-F4 raw-return contract)
+
+```go
+type AlgorithmRegistry interface {
+    Register(ctx context.Context, algo Algorithm) error
+    Resolve(ctx context.Context, name, semver string) (Algorithm, error)
+}
+```
+
+Godoc on the interface: 'Minimum-viable surface per SPEC §2.11. `Register` validates the algorithm via `algo.Validate()` before storing; on validation failure, the raw validate error is returned verbatim (no wrap, no sentinel layer — conforms to the drop_008 StoragePort precedent where `WriteNode`/`WriteEdge` return per-DTO `Validate()` errors raw). On (name, semver) collision, `Register` returns `ErrAlgoAlreadyRegistered`. `Resolve` returns the executable Algorithm or `ErrAlgoNotFound`. The returned Algorithm exposes `Entry()` for metadata access — no separate Lookup method per CE-3 collapse.' Godoc on each method cites the specific SPEC anchor.
+
+## REQUIRED FILE STRUCTURE (top-to-bottom)
+
+1. Package clause + package-level godoc paragraph naming this as the AlgorithmRegistry declaration per SPEC §2.11. Cite storage.go precedent.
+2. Imports: stdlib (`context`, `errors`, `fmt`, `time`) then `github.com/evanmschultz/hylla/internal/core`.
+3. Sentinel errors block (EXACTLY 2 sentinels).
+4. `AlgorithmOutputMode` type + 4 constants.
+5. `AlgorithmEntry` struct (8 fields) + `Validate()` method.
+6. `AlgorithmInput` + `AlgorithmOutput` structs.
+7. `Algorithm` interface.
+8. `AlgorithmRegistry` interface.
+
+## FILES THIS DROPLET WRITES
+
+- `internal/ports/algorithm.go` (new file, target 220-340 LOC reflecting 8-field AlgorithmEntry + 2-sentinel block + LLM-conditional ModelKeypath godoc).
+
+## ACCEPTANCE CRITERIA
+
+- **A1**: `internal/ports/algorithm.go` exists with `package ports` clause.
+- **A2**: Exports EXACTLY the symbols listed above: `ErrAlgoNotFound`, `ErrAlgoAlreadyRegistered` (EXACTLY 2 sentinels per CE-F3), `AlgorithmOutputMode` type + 4 enum constants, `AlgorithmEntry` struct (8 fields) + `Validate()` method, `AlgorithmInput`, `AlgorithmOutput`, `Algorithm` interface, `AlgorithmRegistry` interface.
+- **A3**: `AlgorithmRegistry` interface declares EXACTLY two methods: `Register(ctx, algo Algorithm) error` and `Resolve(ctx, name, semver string) (Algorithm, error)`. NO `Lookup`. NO `List`. NO `Algorithm()` getter.
+- **A4**: `Algorithm` interface declares EXACTLY six methods: `Name`, `Semver`, `OutputMode`, `Entry`, `Validate`, `Run`. The `Run` signature is `Run(ctx context.Context, in AlgorithmInput) (AlgorithmOutput, error)`.
+- **A5**: `AlgorithmEntry` has EXACTLY 8 fields per CE-F2 in this declared order: `Name string`, `Semver string`, `OutputMode AlgorithmOutputMode`, `ModelKeypath string`, `Replayable *bool`, `AlgoMetadata map[string]any`, `DeprecatedAt *time.Time`, `ReplacementVersion string`. `Replayable` is `*bool` (NOT `bool`) per CE-6.
+- **A6**: `AlgorithmInput.NodeSet` is type `[]string` per CE-F6 pre-resolution. Field godoc documents the future-narrowing to typed `core.NodeID` as a non-breaking alias rename. `AlgorithmInput.AlgoMetadata` (NOT `Params`) per CE-7. `AlgorithmOutput.AlgoMetadata` (NOT `Metadata`) per CE-7.
+- **A7**: Every exported symbol carries a godoc comment that cites a SPEC anchor (§4.3 / §4.3.3 / §2.11 / §1.1.17 / §7.6 / etc.).
+- **A8**: Sentinel errors use `errors.New("...")` per the storage.go precedent (NOT `fmt.Errorf`).
+- **A9**: `AlgorithmEntry.Validate()` returns `fmt.Errorf("algorithm: AlgorithmEntry.Validate: <reason>")` on each failure — mirroring storage.go's `"storage: NodeCore.Validate: ..."` prefix style.
+- **A10**: `Validate()` enforces all FOUR required conditions: Name non-empty, Semver non-empty, OutputMode in {Object, Tool, Auto, NA}, `Replayable != nil`. (ModelKeypath LLM-conditional rule + ReplacementVersion-when-deprecated rule are godoc'd but NOT enforced at the DTO layer — matches storage.go narrow-validation precedent.)
+- **A11**: NO concrete adapter / registry implementation in this file. NO FakeAlgorithmRegistry yet (that's droplet 10.2). Just the interface + DTOs + sentinels.
+- **A12**: NO method on AlgorithmRegistry shares a name with any type in the package — verifies CE-1 rename (`Resolve` not `Algorithm()`).
+- **A13**: NO `ErrAlgoIdentityMismatch` declared anywhere in the file per CE-F3.
+- **A14**: `Algorithm.Validate()` and `AlgorithmRegistry.Register` godoc explicitly state the raw-validate-error-return contract per CE-F4 + storage_fake.go precedent.
+
+## VERIFICATION GATES
+
+- `mage checkPkg github.com/evanmschultz/hylla/internal/ports` — passes (compile + vet + lint + existing tests still pass).
+- `mage check` — NOT required at droplet-close per WORKFLOW Phase 5; runs at L1 drop close per Phase 6.
+- `mage fix` formatting clean.
+- `gofumpt -l internal/ports/algorithm.go` — no output.
+- LSP: zero diagnostics on the new file.
+
+## EVIDENCE TRAIL
+
+- `internal/ports/storage.go` (lines 1-587) — structural precedent. Sentinel pattern at 20-27. Validate() pattern with `fmt.Errorf("storage: <Type>.Validate: ...")` prefix.
+- `internal/ports/storage_fake.go` (drop_008.drop.droplet_7_2 product, 277 LOC) — raw-validate-error-return precedent for CE-F4 conformance (WriteNode/WriteEdge return Validate errors raw, no wrap).
+- SPEC.md §2.11 (authored by droplet 10.0, blocker) — interface contract with 8-field AlgorithmEntry + 2-sentinel block.
+- SPEC.md §4.3.3 (lines 688-720, post-Amendment 1) — registry semantics source. Lines 709 + 715 source ModelKeypath + DeprecatedAt + ReplacementVersion per CE-F2.
+- POLYGLOT_GDD_DESIGN_NOTES.md IX.4 (lines 598-611, post-Amendment 2) — registry shape source.
+- drop_010.drop.root description — R3 ABSORPTION DIRECTIVES + target interface shape post-R3 (load-bearing).
+
+## ATOMICITY CHECK
+
+One file (target 220-340 LOC: 2 sentinels + 1 enum type + 4 enum consts + AlgorithmEntry with 8 fields + 1 Validate method + AlgorithmInput + AlgorithmOutput + 2 interfaces with full godoc). One code block. Builder completes in 1-2 dispatches. Per [[atomic-granularity-rule]]: this is atomic.
+"""
+labels = ["interface", "dtos", "algorithm-registry"]
+outcome = ""
+packages = ["github.com/evanmschultz/hylla/internal/ports"]
+parent_id = "drop_010.drop.root"
+paths = ["internal/ports/algorithm.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "DROP_10.1 AlgorithmRegistry interface + DTOs"
+updated_at = "2026-05-20T00:00:00Z"
+[droplet_10_2]
+blockers = ["drop_010.drop.droplet_10_1"]
+created_at = "2026-05-20T00:00:00Z"
+description = """
+Author `internal/ports/algorithm_fake.go` (FakeAlgorithmRegistry + FakeAlgorithm test doubles) + `internal/ports/algorithm_test.go` (100% statement-coverage test suite using table-driven validation matrices, 12-15 cases per CE-8). Mirrors drop_008.drop.droplet_7_2 (storage_fake.go + storage_test.go) in pattern, godoc style, and test-knob conventions.
+
+## R3 ABSORPTION CONTEXT (REQUIRED — read drop_010.drop.root description FIRST)
+
+R2 plan-QA falsification flagged 6 CEs. Orch absorbed CE-F1 pre-R3. R3 absorbs CE-F2 (test matrix covers 3 new AlgorithmEntry fields), CE-F3 (no ErrAlgoIdentityMismatch sentinel), CE-F4 (Register returns raw algo.Validate() error verbatim — no wrap; tests assert via err != nil + state-not-stored, not via errors.Is sentinel match). This droplet incorporates all three.
+
+Key R3 deltas this droplet authors:
+- FakeAlgorithmRegistry.Register returns the raw `algo.Validate()` error verbatim (NO wrap, NO sentinel). Conforms to drop_008 storage_fake.go's WriteNode/WriteEdge precedent.
+- Test matrix assertions for validation-failure cases use `err != nil && len(reg.RegisterCalls) == 0` (state-not-stored) — NOT `errors.Is(err, ErrAlgoIdentityMismatch)` (sentinel does not exist per CE-F3).
+- Matrix includes cases exercising the 3 new AlgorithmEntry fields per CE-F2: ModelKeypath (LLM-conditional documented; not Validate-enforced at DTO layer), DeprecatedAt (nil = active path + non-nil = deprecated-still-registerable path), ReplacementVersion (non-empty when DeprecatedAt non-nil — informational, not Validate-enforced).
+
+## REFERENCE FILES (read before writing)
+
+- `internal/ports/storage_fake.go` (drop_008.drop.droplet_7_2 product) — exact structural precedent for the fake. Note: WriteNode/WriteEdge return per-DTO Validate errors RAW (no wrap, no sentinel). This droplet's Register mirrors that pattern.
+- `internal/ports/storage_test.go` (drop_008.drop.droplet_7_2 product, post-R2 ~900 LOC) — exact structural precedent for the test suite. Note the consolidated `TestFakeStorage_WriteNode_ValidationMatrix` (the canonical matrix pattern) and the raw-error assertion idiom: tests check `err != nil` + state-not-mutated, NOT sentinel `errors.Is`.
+
+## REQUIRED EXPORTED SYMBOLS IN algorithm_fake.go (new, not yet in tree)
+
+### Call-record types
+
+- `AlgorithmRegisterCall struct { Algo Algorithm }` — records a single Register invocation. The algorithm self-describes per CE-2 (no separate Entry arg). Mirrors `UpsertArtifactCall`.
+- `AlgorithmResolveCall struct { Name, Semver string }` — records a single Resolve invocation. Mirrors `ReadNodeCall`. Per CE-1 rename + CE-3 collapse — there is NO separate AlgorithmLookupCall + AlgorithmGetCall pair.
+
+### FakeAlgorithmRegistry struct
+
+Behavior knobs (each defaults to nil/zero per storage_fake.go convention):
+
+- `RegisterErr error` — returned by Register AFTER algo.Validate() passes. If non-nil, the call is still recorded (validation passed; the storage error is a separate failure mode).
+- `ResolveResult Algorithm` — returned by Resolve when `ResolveErr` is nil.
+- `ResolveErr error` — returned by Resolve. Set to `ErrAlgoNotFound` to exercise the sentinel-error path.
+
+Call-recording fields:
+
+- `RegisterCalls []AlgorithmRegisterCall` — recorded only when algo.Validate() passes (validation failure short-circuits without mutating Calls).
+- `ResolveCalls []AlgorithmResolveCall` — always recorded.
+
+- `mu sync.Mutex` — protects all Calls slices per §1.1.17.
+
+### Constructor + interface assertion
+
+- `func NewFakeAlgorithmRegistry() *FakeAlgorithmRegistry` — returns zero-valued fake.
+- `var _ AlgorithmRegistry = (*FakeAlgorithmRegistry)(nil)` — compile-time interface satisfaction.
+
+### Method implementations
+
+Each mirrors the storage_fake.go pattern. Key invariants:
+
+- `Register(ctx, algo)` (CE-F4 raw-return per drop_008 precedent):
+  1. Call `algo.Validate()`. If non-nil, return the validate error VERBATIM (`return validateErr` — NO wrap, NO sentinel). The call is NOT recorded (state-not-stored on failure).
+  2. If validation passes, record the call under mu.Lock.
+  3. Return `RegisterErr`.
+  Critically: NO `fmt.Errorf("register: %w: %v", ErrAlgoIdentityMismatch, validateErr)` wrap. The sentinel does not exist per CE-F3.
+- `Resolve(ctx, name, semver)`: always record the call under mu.Lock, then return `(ResolveResult, nil)` when `ResolveErr == nil`, else `(nil, ResolveErr)`.
+
+### FakeAlgorithm struct (companion test double for the Algorithm interface)
+
+Minimal struct implementing the `Algorithm` interface so tests can verify `Register(ctx, algo)` accepts a valid algo + Resolve returns a working executable.
+
+```go
+type FakeAlgorithm struct {
+    NameValue       string
+    SemverValue     string
+    OutputModeValue AlgorithmOutputMode
+    EntryValue      AlgorithmEntry
+    ValidateErr     error          // when non-nil, Validate() returns this — exercises Algorithm.Validate() failure path (Register returns raw)
+    RunResult       AlgorithmOutput
+    RunErr          error
+    RunCalls        []AlgorithmInput
+    mu              sync.Mutex
+}
+```
+
+Plus:
+- `func NewFakeAlgorithm(name, semver string) *FakeAlgorithm` — returns a FakeAlgorithm with Name/Semver set + EntryValue derived (8 fields: Name=name, Semver=semver, OutputMode=AlgorithmOutputModeNA, ModelKeypath="" since non-LLM mode, Replayable=ptr(true), AlgoMetadata=nil, DeprecatedAt=nil, ReplacementVersion="").
+- `Name() string`, `Semver() string`, `OutputMode() AlgorithmOutputMode`, `Entry() AlgorithmEntry`, `Validate() error`, `Run(ctx, in) (out, err)` — all six methods of the Algorithm interface.
+- `var _ Algorithm = (*FakeAlgorithm)(nil)` compile-time assertion.
+
+Validate() semantics: when `f.ValidateErr != nil`, return `f.ValidateErr`; otherwise return `f.EntryValue.Validate()` (delegate to the AlgorithmEntry's own Validate).
+
+## REQUIRED EXPORTED SYMBOLS IN algorithm_test.go (new, not yet in tree)
+
+### Helper builders (test-package level)
+
+- `validAlgorithmEntry()` — returns a well-formed 8-field `AlgorithmEntry` (Name="embedding-cosine", Semver="v0.4.0", OutputMode=AlgorithmOutputModeObject, ModelKeypath="models.embedder", Replayable=ptr(true), AlgoMetadata=nil, DeprecatedAt=nil, ReplacementVersion=""). Mirrors `validCodeNode` in storage_test.go. Use a small `func boolPtr(b bool) *bool { return &b }` helper at test-package level since `*bool` literals don't exist in Go.
+- `validAlgorithm()` — returns `NewFakeAlgorithm("embedding-cosine", "v0.4.0")` configured so `Validate()` returns nil.
+- `timePtr(t time.Time) *time.Time { return &t }` — helper for DeprecatedAt cases.
+
+### Test functions
+
+Every exported symbol from algorithm.go AND algorithm_fake.go needs at least one passing test path. Naming: `TestFakeAlgorithmRegistry_<Method>` for fake-method tests; `TestAlgorithmEntry_<Aspect>` for DTO tests.
+
+1. `TestFakeAlgorithmRegistry_Register` — sub-tests:
+   - success-records-call (valid algo → call recorded, no error).
+   - injected-storage-error-still-records-call (validation passes; RegisterErr non-nil → call still recorded, error returned verbatim).
+
+2. `TestFakeAlgorithmRegistry_Register_ValidationMatrix` — **PER CE-8: 12-15 cases**. Consolidated table-driven case list covering EVERY branch of `AlgorithmEntry.Validate()` PLUS `Algorithm.Validate()` short-circuit. Cases (CE-F3 + CE-F4: validation-failure cases assert `err != nil && len(reg.RegisterCalls) == 0` — NOT `errors.Is(err, ErrAlgoIdentityMismatch)`; the raw validate error message is the signal):
+   - `happy_path_object_mode` (all valid, OutputMode=Object, ModelKeypath set) → wantErr=false.
+   - `happy_path_tool_mode` → wantErr=false.
+   - `happy_path_auto_mode` → wantErr=false.
+   - `happy_path_na_mode_empty_ModelKeypath` (OutputMode=NA, ModelKeypath="") → wantErr=false (non-LLM mode allows empty ModelKeypath per SPEC §4.3.3:709).
+   - `empty_Name` → wantErr=true, assert err != nil + RegisterCalls empty + raw error message contains "Name".
+   - `empty_Semver` → wantErr=true, assert err != nil + RegisterCalls empty + raw error message contains "Semver".
+   - `unknown_OutputMode` (set to `AlgorithmOutputMode("bogus")`) → wantErr=true, assert err != nil + RegisterCalls empty + raw error message contains "OutputMode".
+   - `nil_Replayable_pointer` (the CE-6 enforcement case) → wantErr=true, assert err != nil + RegisterCalls empty + raw error message contains "Replayable".
+   - `replayable_true_pointer` → wantErr=false (verifies pointer-to-true is valid).
+   - `replayable_false_pointer` → wantErr=false (verifies pointer-to-false is ALSO valid — only nil is rejected, per CE-6 'caller forgot' semantic).
+   - `injected_ValidateErr_on_algorithm` (FakeAlgorithm.ValidateErr non-nil with a sentinel-like custom error; entry itself is otherwise valid) → wantErr=true, assert err != nil + RegisterCalls empty + returned error is the same instance the algorithm's Validate() emitted (raw, not wrapped; per CE-F4).
+   - `deprecated_entry_still_registerable` (DeprecatedAt=timePtr(time.Now()) + ReplacementVersion="v0.5.0" + Replayable=ptr(true)) → wantErr=false (verifies deprecation does NOT block registration; CE-F2 DeprecatedAt path).
+   - `empty_ModelKeypath_non_LLM_algo` (ModelKeypath="" + OutputMode=NA + Replayable=ptr(false)) → wantErr=false (per SPEC §4.3.3:709 non-LLM algorithms omit ModelKeypath; CE-F2 ModelKeypath path).
+   - `with_AlgoMetadata_populated` (AlgoMetadata=map[string]any{"threshold": 0.78}) → wantErr=false.
+
+   = **14 cases** (sits within the 12-15 target band per CE-8 + the drop_008 15-case precedent).
+
+   On wantErr=true the call MUST NOT be recorded (`len(reg.RegisterCalls) == 0`); on wantErr=false it MUST be recorded exactly once. Each case constructs a fresh FakeAlgorithmRegistry so state never leaks. Mirrors `TestFakeStorage_WriteNode_ValidationMatrix` raw-error assertion idiom.
+
+3. `TestFakeAlgorithmRegistry_Resolve` — sub-tests:
+   - success-returns-configured-result (ResolveResult set; call recorded; returned algorithm is the configured FakeAlgorithm).
+   - sentinel-error-path (set ResolveErr = ErrAlgoNotFound; assert errors.Is(err, ErrAlgoNotFound); returned Algorithm is nil).
+
+4. `TestFakeAlgorithm_RunRecords` — verifies FakeAlgorithm.Run() records the input + returns configured result + error.
+
+5. `TestFakeAlgorithm_SelfDescribe` — verifies Name(), Semver(), OutputMode(), Entry() return the configured values. Entry() returns the 8-field EntryValue verbatim.
+
+6. `TestFakeAlgorithm_Validate` — sub-tests:
+   - delegates_to_EntryValue_Validate (ValidateErr nil; EntryValue invalid → Validate returns EntryValue.Validate's error).
+   - injected_ValidateErr_returned (ValidateErr non-nil → Validate returns the injected error).
+
+7. `TestFakeAlgorithmRegistry_ConcurrentSafety` — spawns ≥10 goroutines each calling Register + Resolve ≥100 times; asserts no race (relies on `go test -race` default in mage gates).
+
+8. `TestAlgorithmRegistry_InterfaceAssertion` — file-level `var _ AlgorithmRegistry = (*FakeAlgorithmRegistry)(nil)` already in fake; this test additionally constructs the fake and assigns to an `AlgorithmRegistry`-typed variable to defend against future drift.
+
+9. `TestAlgorithmEntry_Validate_Standalone` — covers the entry's Validate() method DIRECTLY (without going through Register). Cases: same matrix as above but called as `entry.Validate()` not via Register. Avoids miscounting matrix coverage where Register short-circuits before EntryValidate runs. Implementation hint: REUSE the same `cases` slice as the matrix test via a top-level helper or just iterate the cases once for `entry.Validate()` and once for `Register`.
+
+## FILES THIS DROPLET WRITES
+
+- `internal/ports/algorithm_fake.go` (new, target 250-400 LOC for fake + FakeAlgorithm).
+- `internal/ports/algorithm_test.go` (new, target 500-800 LOC for matrix + all sub-tests).
+
+Per CE-10: default is single fake file. Only split into `internal/ports/algorithm_algo_fake.go` if final size exceeds `storage_fake.go`'s 277 LOC by ≥30%; check before split and document the split-decision in the file's package-godoc. Default assumption: stay single-file.
+
+## ACCEPTANCE CRITERIA
+
+- **A1**: `internal/ports/algorithm_fake.go` exists, exports `FakeAlgorithmRegistry`, `NewFakeAlgorithmRegistry`, `FakeAlgorithm`, `NewFakeAlgorithm`, and the call-record types `AlgorithmRegisterCall` + `AlgorithmResolveCall`.
+- **A2**: `var _ AlgorithmRegistry = (*FakeAlgorithmRegistry)(nil)` AND `var _ Algorithm = (*FakeAlgorithm)(nil)` compile-time assertions present.
+- **A3**: FakeAlgorithmRegistry.Register calls `algo.Validate()` BEFORE recording — validation failure short-circuits without mutating Calls slices AND returns the raw validate error VERBATIM (no wrap, no sentinel) per CE-F4 + drop_008 storage_fake.go precedent. Mirrors storage_fake.go WriteNode raw-return pattern.
+- **A4**: `internal/ports/algorithm_test.go` exists with at minimum the nine test functions listed above.
+- **A5**: `TestFakeAlgorithmRegistry_Register_ValidationMatrix` enumerates **12-15 cases** per CE-8 (target = 14, the table above). Every branch of `AlgorithmEntry.Validate()` + Algorithm.Validate() short-circuit is exercised. Matrix includes the 3 CE-F2 paths: ModelKeypath empty-with-NA (allowed), DeprecatedAt-with-ReplacementVersion (allowed; non-blocking), ReplacementVersion empty (allowed).
+- **A6**: Validation-failure cases use `err != nil && len(reg.RegisterCalls) == 0` assertions per CE-F4 — NOT `errors.Is(err, ErrAlgoIdentityMismatch)`. `injected_ValidateErr_on_algorithm` case additionally asserts the returned error IS the same error instance the algorithm's Validate() emitted (raw, not wrapped). Only the `Resolve` sentinel-error path uses `errors.Is(err, ErrAlgoNotFound)`.
+- **A7**: Concurrent-safety test spawns ≥10 goroutines and runs ≥100 calls each; passes under `-race`.
+- **A8**: Statement coverage on the `internal/ports` package for the algorithm.go + algorithm_fake.go new lines is 100% — mirrors drop_008.drop.droplet_7_2 final 100% achievement.
+- **A9**: ALL existing storage_test.go test cases still pass (no regression).
+- **A10**: NO test file contains an empty TestX stub per [[no-placeholder-test-files]].
+- **A11**: NO Lookup, List, or `Algorithm()` getter method is tested — verifies CE-1/CE-3/CE-9 absorbed.
+- **A12**: `AlgoMetadata` field name appears in both AlgorithmInput AND AlgorithmOutput test usages — verifies CE-7 unified vocabulary.
+- **A13**: `Replayable *bool` is exercised with nil, ptr(true), AND ptr(false) cases — verifies CE-6 pointer-vs-bool distinction is structurally enforced (not just documented).
+- **A14**: NO references to `ErrAlgoIdentityMismatch` anywhere in algorithm_fake.go or algorithm_test.go per CE-F3. The sentinel does not exist.
+- **A15**: Tests exercise all 3 CE-F2 fields (ModelKeypath, DeprecatedAt, ReplacementVersion) at least once each in valid + edge cases. `TestFakeAlgorithm_SelfDescribe` asserts Entry() returns all 8 fields correctly.
+
+## VERIFICATION GATES
+
+- `mage checkPkg github.com/evanmschultz/hylla/internal/ports` — passes including race detector.
+- `mage check` — passes module-wide at planner-family close (this is the last droplet in DROP_10; WORKFLOW Phase 6 verify-and-push runs here).
+- Coverage: 100% statement coverage on algorithm.go + algorithm_fake.go new lines. The 70% per-package floor is the hard gate; 100% is the matched-precedent target.
+- `mage fix` formatting clean.
+- LSP: zero diagnostics.
+
+## EVIDENCE TRAIL
+
+- `internal/ports/storage_fake.go` (drop_008.drop.droplet_7_2 final, 277 LOC, 100% statement coverage) — structural precedent + raw-validate-error-return precedent for CE-F4 conformance.
+- `internal/ports/storage_test.go` (drop_008.drop.droplet_7_2 final post-R2) — test-pattern precedent + raw-error assertion idiom (err != nil + state-not-mutated, NOT sentinel errors.Is).
+- `internal/ports/algorithm.go` (authored by droplet 10.1, blocker) — the interface this droplet's tests must cover. 8-field AlgorithmEntry + 2-sentinel block.
+- drop_008.drop.droplet_7_2 record — the prior closure that achieved 100% coverage with 2 build-QA rounds.
+- drop_010.drop.root description — R3 ABSORPTION DIRECTIVES (load-bearing).
+
+## ATOMICITY CHECK
+
+Two files (fake ~250-400 LOC + test ~500-800 LOC). Fake is mostly mechanical (2 call-record structs + 2 method bodies + FakeAlgorithm + 6 method bodies + mu locking; raw-return removes the wrap-with-sentinel codepath, simpler than R2). Test is table-driven (one cases slice + iteration loop). Sub-test counts within block count: 1 matrix (single block-set) + 7 sub-test test functions (each 2-3 sub-cases). Per [[atomic-granularity-rule]]: this is atomic if the builder stays within targets. SPLIT TRIGGER: if the test file exceeds ~800 LOC during build, the builder MUST `mcp__ta__create` a third droplet (`droplet_10_3`) for the Validate-standalone + concurrent-safety + interface-assertion tests rather than stretching. Default assumption: stay two-file.
+"""
+labels = ["fake", "tests", "algorithm-registry"]
+outcome = ""
+packages = ["github.com/evanmschultz/hylla/internal/ports"]
+parent_id = "drop_010.drop.root"
+paths = ["internal/ports/algorithm_fake.go", "internal/ports/algorithm_test.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "DROP_10.2 FakeAlgorithmRegistry + tests"
+updated_at = "2026-05-20T00:00:00Z"
+[plan_qa_proof_r1]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = "Verdict: PASS. Every cited SPEC + POLYGLOT line range verifies against source files (SPEC §2.1-§2.10 numbering, §4.3.3 lines 698-720, POLYGLOT IX.4 lines 598-611, POLYGLOT XII.2 line 715). drop_008 storage precedent claims hold (storage_fake.go 277 LOC, storage_test.go ValidationMatrix at line 203). §2.11 is genuinely next-available subsection (rg-verified). The 5 plan-QA surfaces all PROVEN with evidence anchors. 2 cosmetic recommendations: (a) method-rename `AlgorithmRegistry.Algorithm` → `GetAlgorithm` matching storage verb-prefix precedent (ReadNode, not Node); (b) §2.11 closing paragraph adds one-line note that SPEC §4.3.3 + POLYGLOT IX.4/XII.2 legacy `internal/algoregistry/` text will be corrected in a follow-up docs drop. Soft gap (non-blocking): planner cited storage_test.go as 538 LOC; file is now 941 LOC (R2 expansion); stale stat, not load-bearing."
+labels = ["plan-qa", "round-1", "drop-10", "pass-with-recs"]
+outcome = "success"
+parent_id = "drop_010.drop.root"
+role = "qa-proof"
+state = "complete"
+target_id = "drop_010.drop.root"
+title = "DROP_10 plan-QA R1 proof (Algorithm Registry decomposition)"
+updated_at = "2026-05-20T00:00:00Z"
+
+[plan_qa_falsification_r1]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = "Verdict: FAIL. 10 CEs total: 5 HIGH + 3 MEDIUM + 2 LOW. HIGH: (CE-1) method/type collision `AlgorithmRegistry.Algorithm()` returning type `Algorithm` violates [[always-lean-clean-consistent]]; rename to Resolve or GetAlgorithm per storage verb-prefix precedent. (CE-2) `Register(ctx, entry, algo)` couples metadata + executable; SPEC §4.3.3:700 + POLYGLOT IX.4:606 describe registration as init() side-effect with entry alone; algo self-describes. Path A (rec): Register(ctx, algo Algorithm) error. (CE-3) Lookup + Algorithm getter pair duplicates SPEC's single-resolver model; collapse to one method (entry carries Algo Algorithm field, Lookup returns full row). (CE-4) Registry package location: SPEC + POLYGLOT all say internal/algoregistry/; drop says internal/ports/algorithm.go. DEV-CALL needed: α port+adapter split (rec, matches StoragePort precedent + amends SPEC §4.3.3 text) vs β algoregistry-only (no SPEC amend, breaks hex convention). (CE-5) `Algorithm` interface lacks Validate() companion + Register-time identity cross-check (algo.Name() == entry.Name); silent identity divergence breaks replay (SPEC §4.3.3:718). MEDIUM: (CE-6) `Replayable bool` zero-value cannot enforce SPEC §4.3.3:720 \"no silent omission\"; change to *bool nil-check. (CE-7) AlgorithmOutput.Metadata + AlgorithmInput.Params naming divergence; unify to AlgoMetadata matching SPEC §4.3.3:695. (CE-8) Test-matrix 7 cases is light for 100% coverage; realistic ~10-15 (matches droplet_7_2's 15). LOW: (CE-9) List YAGNI if CE-3 collapses; (CE-10) fake-file carries double surface vs storage_fake.go precedent. R2 planner re-dispatch absorbs all HIGH + MEDIUM after dev settles CE-4."
+labels = ["plan-qa", "round-1", "drop-10", "10-findings", "fail"]
+outcome = "failure"
+parent_id = "drop_010.drop.root"
+role = "qa-falsification"
+state = "complete"
+target_id = "drop_010.drop.root"
+title = "DROP_10 plan-QA R1 falsification (Algorithm Registry decomposition)"
+updated_at = "2026-05-20T00:00:00Z"
