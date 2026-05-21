@@ -15,6 +15,7 @@ import (
 // mcpRuntime captures a constructed MCP server and transport details.
 type mcpRuntime struct {
 	server     *mcpServer                      // server is the wrapped MCP server.
+	mcpSrv     *mcpserver.MCPServer            // mcpSrv is the underlying transport-agnostic MCP server.
 	httpServer *mcpserver.StreamableHTTPServer // httpServer handles Streamable HTTP transport.
 	listenAddr string                          // listenAddr is the HTTP listen address.
 	endpoint   string                          // endpoint is the MCP endpoint path.
@@ -90,12 +91,13 @@ func (r *Runner) buildMCPRuntime(ctx context.Context, options mcpOptions, logger
 	if err != nil {
 		return nil, err
 	}
-	httpServer, listenAddr, endpoint, err := server.streamableHTTPServer(options)
+	httpServer, mcpSrv, listenAddr, endpoint, err := server.streamableHTTPServer(options)
 	if err != nil {
 		return nil, err
 	}
 	return &mcpRuntime{
 		server:     server,
+		mcpSrv:     mcpSrv,
 		httpServer: httpServer,
 		listenAddr: listenAddr,
 		endpoint:   endpoint,

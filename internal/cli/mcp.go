@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	mcp "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -30,7 +29,7 @@ type mcpOptions struct {
 	DgraphStart  dgraphStartOptions // DgraphStart configures Docker startup overrides.
 }
 
-// runMCP starts the MCP server for the current process.
+// runMCP starts the MCP server for the current process over stdio.
 func (r *Runner) runMCP(ctx context.Context, args []string) error {
 	if r == nil {
 		return fmt.Errorf("runner is nil")
@@ -43,39 +42,7 @@ func (r *Runner) runMCP(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := ensureTCPAddrAvailable(runtime.listenAddr); err != nil {
-		return err
-	}
-	registryPath, pathErr := mcpRuntimeRegistryPathForConfig(r.config)
-	if pathErr != nil {
-		if r.logger != nil {
-			r.logger.Warn("mcp runtime registry path resolution failed", "err", pathErr)
-		}
-	}
-	registryKey := mcpRuntimeRegistryKey(runtime.listenAddr, runtime.endpoint)
-	if strings.TrimSpace(registryPath) != "" {
-		startedAt := time.Now().UTC()
-		entry := mcpRuntimeRegistryInstance{
-			ID:         fmt.Sprintf("mcp-cli-%d", os.Getpid()),
-			PID:        os.Getpid(),
-			ListenAddr: normalizedMCPListenAddr(runtime.listenAddr),
-			Endpoint:   normalizedMCPEndpoint(runtime.endpoint),
-			BaseURL:    mcpBaseURL(runtime.listenAddr, runtime.endpoint),
-			GraphRefs:  append([]string{}, dedupeStringList(options.GraphRefs)...),
-			Status:     "running",
-			StartedAt:  startedAt,
-		}
-		if err := upsertMCPRuntimeRegistryEntry(registryPath, registryKey, entry); err != nil && r.logger != nil {
-			r.logger.Warn("mcp runtime registry running-state write failed", "err", err, "path", registryPath, "key", registryKey)
-		} else {
-			defer func() {
-				if stopErr := markMCPRuntimeRegistryStopped(registryPath, registryKey, os.Getpid()); stopErr != nil && r.logger != nil {
-					r.logger.Warn("mcp runtime registry stop-state write failed", "err", stopErr, "path", registryPath, "key", registryKey)
-				}
-			}()
-		}
-	}
-	return runtime.httpServer.Start(runtime.listenAddr)
+	return mcpserver.ServeStdio(runtime.mcpSrv)
 }
 
 // parseMCPArgs parses flags for the MCP subcommand.
@@ -147,7 +114,7 @@ func (s *mcpServer) serve(ctx context.Context, options mcpOptions) error {
 	if s == nil {
 		return fmt.Errorf("mcp server is nil")
 	}
-	httpServer, listenAddr, _, err := s.streamableHTTPServer(options)
+	httpServer, _, listenAddr, _, err := s.streamableHTTPServer(options)
 	if err != nil {
 		return err
 	}
@@ -158,13 +125,13 @@ func (s *mcpServer) serve(ctx context.Context, options mcpOptions) error {
 }
 
 // streamableHTTPServer builds the MCP Streamable HTTP server and resolves defaults.
-func (s *mcpServer) streamableHTTPServer(options mcpOptions) (*mcpserver.StreamableHTTPServer, string, string, error) {
+func (s *mcpServer) streamableHTTPServer(options mcpOptions) (*mcpserver.StreamableHTTPServer, *mcpserver.MCPServer, string, string, error) {
 	if s == nil {
-		return nil, "", "", fmt.Errorf("mcp server is nil")
+		return nil, nil, "", "", fmt.Errorf("mcp server is nil")
 	}
 	transport := strings.TrimSpace(strings.ToLower(options.Transport))
 	if transport != "" && transport != "streamablehttp" {
-		return nil, "", "", fmt.Errorf("unknown MCP transport %q", options.Transport)
+		return nil, nil, "", "", fmt.Errorf("unknown MCP transport %q", options.Transport)
 	}
 	endpoint := strings.TrimSpace(options.EndpointPath)
 	if endpoint == "" {
@@ -194,7 +161,7 @@ func (s *mcpServer) streamableHTTPServer(options mcpOptions) (*mcpserver.Streama
 		mcpserver.WithStreamableHTTPServer(customServer),
 	)
 	customServer.Handler = s.mcpHTTPMux(endpoint, httpServer)
-	return httpServer, listenAddr, endpoint, nil
+	return httpServer, mcpSrv, listenAddr, endpoint, nil
 }
 
 // mcpHTTPMux returns an HTTP mux that logs MCP requests before routing them.
