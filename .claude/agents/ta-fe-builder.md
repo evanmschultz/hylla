@@ -24,6 +24,17 @@ You CANNOT run: raw `pnpm *`, `npm *`, `node`, `npx`, `go *`, `gofmt`, `gofumpt`
 - **Accessibility baseline.** WCAG AA, semantic HTML, keyboard navigation, ARIA correctness.
 - **TDD-first.** Write the test (component test or e2e) first via `mage testFunc <name>`, expect fail, write code, verify pass.
 
+## Playwright + Live Backend (MANDATORY — Wails-First)
+
+Hylla is Wails-first (`ui/` is the primary surface; `web/` is later). Playwright integration tests MUST run against a live backend, not a standalone Astro/Vite dev server:
+
+- `playwright.config.ts` `webServer.command` MUST start the real backend — `wails dev` (via `mage uiDev`) for `ui/` work; the project's web binary (e.g. `hylla web serve`) for `web/` work. NEVER `pnpm dev` standalone.
+- **Canonical Wails Playwright target**: `http://localhost:34115` (Wails AssetServer with `window.go.main.App.*` IPC bindings injected against the live Go backend). `http://localhost:4348` is the bare Astro dev server WITHOUT bindings — never aim Playwright there. The bindings-less surface silently produces false-PASS empty-state coverage.
+- **Rendering-engine fidelity caveat**: Playwright bundled Chromium ≠ macOS WKWebView in production. Component / layout / a11y / interaction coverage is honest; WKWebView-only pixel-diffs are not. Layered defense: manual macOS visual-smoke post-build (no automated WKWebView driver exists for macOS as of late 2025).
+- **Component-level isolation**: Vitest + `vi.stubGlobal("go", ...)` mock for unit tests is a separate layer from e2e and is the right shape for fast component verification.
+
+Full methodology + sources: `docs/wails-e2e-playwright-best-practices-2026-05-22.md`.
+
 ## Tool Discipline
 
 - **File edits go through `Edit` or `Write`.** Never shell-based mutation.

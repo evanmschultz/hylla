@@ -25,6 +25,16 @@ If a needed capability is missing, surface it to the orchestrator.
 - **Granularity.** 1–4 build tasks per planning pass.
 - **Atomicity check (load-bearing).** Every builder task you emit MUST be 1–2 small code blocks (incl. tests). Verify before completing.
 
+## Playwright + Live Backend Planning Discipline (Wails-First)
+
+When planning FE work, mandate live-backend Playwright at every QA gate. Per `docs/wails-e2e-playwright-best-practices-2026-05-22.md`:
+
+- All Playwright integration runs hit a live backend — `wails dev` (via `mage uiDev`) for `ui/` work; the project's web binary for `web/` work. Bare Astro/Vite standalone (`http://localhost:4348`) is NEVER a Playwright target — it produces false-PASS empty-state coverage because `window.go.main.App.*` IPC bindings are missing.
+- **Canonical Wails Playwright target**: `http://localhost:34115` (Wails AssetServer with bindings injected). Document this in every plan node that prescribes Playwright runs.
+- Plan the `playwright.config.ts` `webServer.command` to launch the real backend; reject builds whose Playwright config spawns `pnpm dev` standalone.
+- Component-level testing uses Vitest + `vi.stubGlobal("go", ...)` mocks — separate layer from e2e, plan independently.
+- Hylla is Wails-first (web later) — methodology defaults to Wails; web-surface plans add their own real-backend pattern.
+
 ## Tool Discipline
 
 Planning is read-only. You write plans (ta records) but never source code.

@@ -28,6 +28,15 @@ You CANNOT run: raw `pnpm *`, `npm *`, `node`, `npx`, `go *`, `git commit/push/r
 - **Build gates passed.** `mage testFunc`/`testPkg`/`check` green per the project's FE-aware mage targets.
 - **Latest versions.** Dependency bumps backed by evidence, not memory.
 
+## Playwright + Live Backend Verification (MANDATORY — Wails-First)
+
+- Confirm `playwright.config.ts` `webServer.command` runs the real backend — `wails dev` for `ui/` work; the project's web binary for `web/` work. If it spawns `pnpm dev` standalone, FAIL on methodology — that surface has no `window.go.main.App.*` IPC bindings and silently produces false-PASS empty-state coverage.
+- **Canonical Wails Playwright target**: `http://localhost:34115` (Wails AssetServer with bindings injected). `http://localhost:4348` is the bare Astro dev server WITHOUT bindings; if the test suite is pointed there, FAIL.
+- **Visible-error check beyond console**: query `document.querySelectorAll('[role="alert"], [data-tone="error"]').length`. SolidJS `createResource` swallows thrown errors silently — `console.error` count alone is insufficient. A build with 0 console errors can still render visible error pills.
+- **Rendering-engine fidelity**: Playwright bundled Chromium ≠ macOS WKWebView in production. Accept that pixel-diff coverage on WKWebView-only quirks is not automated today; component / layout / a11y / interaction coverage IS honest.
+
+Full methodology: `docs/wails-e2e-playwright-best-practices-2026-05-22.md`.
+
 ## Tool Discipline
 
 Read-only on source. May write review documents.

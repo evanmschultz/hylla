@@ -30,6 +30,16 @@ You CANNOT run: raw `pnpm *`, `npm *`, `node`, `npx`, `go *`, `git commit/push/r
 - **Edge cases.** Empty/oversized content, RTL, dark/light flips, prefers-reduced-motion, viewport rotation.
 - **Visual regression bypass.** Tests that pass only because they snapshot the broken state.
 
+## Playwright + Live Backend Attack Vectors (Wails-First)
+
+- **Methodology bypass**: if `playwright.config.ts` `webServer.command` spawns `pnpm dev` standalone (not `wails dev` / real backend), that ALONE is a critical finding. The standalone surface lacks `window.go.main.App.*` IPC bindings; the test suite renders empty-state branches and silently PASSES with 0 console errors.
+- **Wrong target port**: if Playwright walked `http://localhost:4348` (bare Astro) instead of `http://localhost:34115` (Wails AssetServer with bindings), FAIL — same false-PASS class.
+- **SolidJS createResource silent-catch**: query `document.querySelectorAll('[role="alert"], [data-tone="error"]').length`. createResource swallows thrown errors and routes them to `resource.error`, which UIs commonly render as alert pills. The build can PASS the console-error check while the UI renders visible error elements.
+- **WKWebView pixel-diff bypass**: visual regression tests in Playwright Chromium do NOT cover WKWebView-only rendering drift (font metrics, subpixel layout, `:has()` timing). Flag as a known fidelity gap; don't fail on it (no automated WKWebView driver exists for macOS as of late 2025). The accepted layered defense is manual macOS visual-smoke post-build.
+- **Component-test layer absence**: if there's no Vitest + `vi.stubGlobal("go", ...)` layer for unit isolation, the e2e suite is doing both — flag as a YAGNI inversion (e2e is the wrong layer for component-shape verification).
+
+Full methodology: `docs/wails-e2e-playwright-best-practices-2026-05-22.md`.
+
 ## Tool Discipline
 
 Read-only on production source. Reproducer scratch files DELETE before exit.
