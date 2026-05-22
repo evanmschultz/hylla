@@ -1,0 +1,285 @@
+[root]
+blockers = []
+created_at = "2026-05-21T22:35:00Z"
+description = """
+FE milestone 2-A: pure Solid component work for wails desktop (later adapted as astro-solid web per SPEC §9.3 + §8.3:1674). **NO Go binding changes; NO `ui/main.go` edits; NO service-layer dependency.** Mock-data driven per POLYGLOT XVI.3:1133.
+
+## Scope (5-8 droplets per research agent)
+- Artifact list view row component (`ui/frontend/src/components/ArtifactRow.tsx`-equivalent in Solid + stil chrome).
+- Search input + result row components.
+- Graph view stub (Solid + mock graph data; canvas/SVG visualization stub).
+- Ingest progress bar component (mock-data progress).
+- Settings panel form (no save — pure UI shell).
+- Mobile chrome wiring per SPEC §9.3:1746 (`data-aside-toggle`, `data-aside-launch="<mode>"`, `data-mobile-command-fab`) on structural primitives.
+- Playwright E2E coverage expansion per `[[qa-agents-always-run-playwright]]` standing rule.
+- @hylla/stil chrome refinement (already wired in drop_009).
+
+## Out of scope (explicit)
+- ANY change to `ui/main.go`, `ui/types.go`, `ui/app_test.go`, `ui/frontend/src/types/wails.d.ts`.
+- ANY new `App.*` Go method or wails binding.
+- ANY reference to real Hylla MCP data — mock data only.
+
+## Parallel with DROP_11
+100% file-disjoint from `internal/adapters/storage/dgraph/`. Different language family (TS/JSX/Solid vs Go). Different concerns.
+
+## Acceptance criteria
+- A1: 5-8 new Solid components landed under `ui/frontend/src/components/`.
+- A2: Playwright tests cover each new component's golden-path interaction.
+- A3: `pnpm run build` green; `pnpm test:e2e` green.
+- A4: Visual regressions covered via Playwright snapshots where appropriate.
+- A5: ZERO modifications to Go files in `ui/` (validated by git diff of `ui/*.go`).
+- A6: Mobile chrome `data-*` attributes applied per SPEC §9.3:1746.
+
+## Reference precedents
+- POLYGLOT XVI.3:1128-1135 + SPEC §9.3:1738-1748 (wails-desktop architecture).
+- SPEC §8.3:1674 (consumer-thin-frontend invariant — guarantees astro-solid web port works the same).
+- drop_009 (wails milestone 1.5 shell shipped — App + Ping binding, 6 Astro routes, @hylla/stil wired).
+"""
+drop_number = 15.0
+packages = []
+paths = ["ui/frontend/src/components/"]
+role = "planner"
+state = "todo"
+structural_type = "drop"
+title = "drop_015: FE-milestone-2-A pure Solid components (no Go bindings)"
+updated_at = "2026-05-21T22:35:00Z"
+
+[droplet_15_1_artifact_row]
+acceptance_criteria = """
+A1: `ArtifactRow.tsx` is a pure Solid component under `ui/frontend/src/components/`.
+A2: All data is mock/prop driven; no Wails, Go binding, or service-layer import appears.
+A3: Row semantics, keyboard focus, and accessible action naming are covered.
+A4: Colocated Playwright component coverage exercises render/focus/selected state at 375px, 768px, and 1280px where supported.
+A5: No file outside `ui/frontend/src/components/` changes.
+A6: Atomicity remains 1 component block + 1 Playwright spec block.
+"""
+blockers = []
+created_at = "2026-05-21T23:00:00Z"
+description = """
+Build `ArtifactRow` as a pure Solid component under `ui/frontend/src/components/` using mock artifact props only. Scope is limited to component-local code and any colocated component Playwright test file inside the same directory. Reuse existing stil class/token conventions where visible from nearby component/page imports; do not import Wails bindings, `App.*`, service clients, or generated `wails.d.ts` types.
+
+Implementation shape: one small component block (`ArtifactRow.tsx`) and one small colocated Playwright component-test block (`ArtifactRow.pw.spec.ts` or existing local naming convention under `ui/frontend/src/components/`). The row should render artifact title/ref, kind/source metadata, status affordance, and a keyboard-focusable primary action target. CSS-first layout: use semantic row/listitem markup, CSS Grid for metadata columns, container-query-ready class hooks, and no JS layout measurement.
+
+Island justification: no client-side state is required beyond Solid props; event handling should be limited to optional callback props for selection/opening if needed by tests.
+
+Responsive coverage: verify at 375px, 768px, and 1280px that title wraps without overlap, metadata remains scannable, and action focus is reachable.
+
+Accessibility: expose a single clear accessible name for the row/action, maintain visible focus, and avoid div-only clickable controls.
+
+Verification gates: run the repo's FE build and Playwright gate if available (`pnpm run build`, `pnpm test:e2e` per drop root). FE Mage targets are not confirmed in TA; if orchestrator requires Mage-only gates, record missing FE Mage target as a blocker. Atomicity verification: 2 small code blocks total, component plus colocated Playwright spec.
+"""
+labels = ["fe", "solid", "component", "playwright-required", "drop-15"]
+packages = []
+parent_id = "drop_015.drop.root"
+paths = ["ui/frontend/src/components/ArtifactRow.tsx", "ui/frontend/src/components/ArtifactRow.pw.spec.ts"]
+role = "planner"
+state = "todo"
+structural_type = "droplet"
+title = "ArtifactRow pure Solid component with colocated Playwright coverage"
+updated_at = "2026-05-21T23:00:00Z"
+
+[droplet_15_2_search_components]
+acceptance_criteria = """
+A1: `SearchInput` and `SearchResultRow` live only under `ui/frontend/src/components/`.
+A2: `SearchInput` golden path covers type, clear, submit, and disabled empty-submit behavior.
+A3: `SearchResultRow` is prop/mock driven and has keyboard/a11y coverage.
+A4: No Wails, Go binding, generated binding, or service imports are used.
+A5: Responsive behavior is verified at 375px, 768px, and 1280px.
+A6: Atomicity remains 1 small component block plus 1 Playwright spec block.
+"""
+blockers = []
+created_at = "2026-05-21T23:00:00Z"
+description = """
+Build `SearchInput` and `SearchResultRow` under `ui/frontend/src/components/` with mock-data usage only. Keep the implementation pure: no real search client, no Wails calls, no service-layer dependency. This droplet may include a colocated component Playwright spec inside `src/components/` only.
+
+Implementation shape: one small component block may contain both components as separate files if the repo pattern favors it, plus one small Playwright spec block. `SearchInput` can use minimal client-side state because text entry, clear behavior, and submitted query are intrinsic input interactions; justify any additional state. `SearchResultRow` should remain prop-only.
+
+CSS-first plan: use form/search semantics (`role=search` only if needed), native `<input type="search">`, CSS Grid for result metadata, `:has(input:focus-visible)` for focused container styling when supported, and progressive fallback through normal focus-visible selectors. Do not implement JS-based responsive layout.
+
+Responsive coverage: 375px single-column stacked results; 768px compact two-column metadata; 1280px denser row with score/source aligned by grid.
+
+Accessibility: label the search input, ensure clear/submit controls are buttons with accessible names, preserve keyboard order, and announce result title/source in row text without duplicate noisy labels.
+
+Verification gates: `pnpm run build`, colocated Playwright component spec, and `pnpm test:e2e` if the suite discovers component specs. FE Mage target availability is unknown and should be surfaced by the orchestrator if Mage-only execution is mandatory. Atomicity verification: 1 small component block plus 1 Playwright spec block.
+"""
+labels = ["fe", "solid", "search", "playwright-required", "drop-15"]
+packages = []
+parent_id = "drop_015.drop.root"
+paths = ["ui/frontend/src/components/SearchInput.tsx", "ui/frontend/src/components/SearchResultRow.tsx", "ui/frontend/src/components/SearchComponents.pw.spec.ts"]
+role = "planner"
+state = "todo"
+structural_type = "droplet"
+title = "SearchInput and SearchResultRow pure Solid components"
+updated_at = "2026-05-21T23:00:00Z"
+
+[droplet_15_3_graph_view_stub]
+acceptance_criteria = """
+A1: `GraphView.tsx` renders deterministic mock graph data as a pure component.
+A2: Visualization uses CSS/SVG responsiveness, not JS layout measurement.
+A3: Accessible graph labelling is present and keyboard behavior is covered for interactive nodes if any.
+A4: Playwright verifies nodes/edges and viewport stability at 375px, 768px, and 1280px.
+A5: No files outside `ui/frontend/src/components/` change.
+A6: Atomicity remains 1 small component block plus 1 Playwright spec block.
+"""
+blockers = []
+created_at = "2026-05-21T23:00:00Z"
+description = """
+Build a `GraphView` pure Solid component under `ui/frontend/src/components/` that renders a static/mock graph visualization stub. Use mock node/edge props and a deterministic SVG layout; do not introduce real graph fetching, canvas measurement loops, WebGL, Wails calls, or service-layer data.
+
+Implementation shape: one small `GraphView.tsx` component block and one small colocated Playwright component spec block. Prefer SVG for inspectable deterministic snapshots over canvas unless an existing component pattern already uses canvas. If canvas is chosen, include accessible fallback text/list semantics because canvas content is not exposed to assistive tech by default.
+
+CSS-first plan: responsive SVG via `viewBox` and CSS container sizing; use CSS variables/classes for node status colors; avoid JS layout calculations. If highlighting is included, keep it prop driven or use simple local selected id state only for user selection, with a clear island justification.
+
+Responsive coverage: 375px graph should remain legible with simplified labels or horizontal scroll avoided; 768px shows overview plus legend; 1280px uses available width without stretching labels into overlap.
+
+Accessibility: expose graph title/description through `<svg role="img" aria-labelledby=...>` or equivalent, keep node labels text-visible, and ensure any selectable nodes are buttons/list items outside SVG or accessible SVG elements with keyboard behavior.
+
+Verification gates: `pnpm run build`, component Playwright spec, full `pnpm test:e2e` if discoverable. Record FE Mage-target absence if the repo still has no `mage testFunc`/`mage testPkg` FE equivalent. Atomicity verification: 1 component block plus 1 Playwright spec block.
+"""
+labels = ["fe", "solid", "graph", "playwright-required", "drop-15"]
+packages = []
+parent_id = "drop_015.drop.root"
+paths = ["ui/frontend/src/components/GraphView.tsx", "ui/frontend/src/components/GraphView.pw.spec.ts"]
+role = "planner"
+state = "todo"
+structural_type = "droplet"
+title = "GraphView mock-data SVG stub with component Playwright coverage"
+updated_at = "2026-05-21T23:00:00Z"
+
+[droplet_15_4_ingest_progress_bar]
+acceptance_criteria = """
+A1: `IngestProgressBar.tsx` is prop/mock driven and component-only.
+A2: Pending, running, complete, and error states render without service or Wails imports.
+A3: Progress semantics expose accessible name and value.
+A4: Playwright covers state rendering and responsive layout at 375px, 768px, and 1280px.
+A5: No file outside `ui/frontend/src/components/` changes.
+A6: Atomicity remains 1 small component block plus 1 Playwright spec block.
+"""
+blockers = []
+created_at = "2026-05-21T23:00:00Z"
+description = """
+Build `IngestProgressBar` under `ui/frontend/src/components/` using mock progress props only. It should represent an ingestion run's status, processed/total count, percent, and compact status text without calling Wails or service APIs.
+
+Implementation shape: one small `IngestProgressBar.tsx` component block and one small colocated Playwright component spec block. No timer or polling should be introduced; progress is prop-driven. Client-side state is not needed unless the component includes an optional disclosure for details, which should be justified explicitly.
+
+CSS-first plan: use native `<progress>` where practical with CSS layer/class styling, or an ARIA `role="progressbar"` fallback if native styling constraints require it. Use CSS Grid/Flex for label/value layout, `@container`-ready class names for compact/regular presentations, and no JS measurement.
+
+Responsive coverage: 375px labels stack without overflow; 768px count and percent align cleanly; 1280px remains compact and does not over-expand.
+
+Accessibility: expose progress name/value, clamp invalid percentages, avoid color-only status, and ensure status text is readable in high-contrast contexts.
+
+Verification gates: `pnpm run build`, colocated Playwright component spec, `pnpm test:e2e` if test discovery includes it. Surface FE Mage-target gap if mandatory. Atomicity verification: 1 component block plus 1 Playwright spec block.
+"""
+labels = ["fe", "solid", "ingest", "a11y", "playwright-required", "drop-15"]
+packages = []
+parent_id = "drop_015.drop.root"
+paths = ["ui/frontend/src/components/IngestProgressBar.tsx", "ui/frontend/src/components/IngestProgressBar.pw.spec.ts"]
+role = "planner"
+state = "todo"
+structural_type = "droplet"
+title = "IngestProgressBar mock progress component with accessibility coverage"
+updated_at = "2026-05-21T23:00:00Z"
+
+[droplet_15_5_settings_panel_form]
+acceptance_criteria = """
+A1: `SettingsPanelForm.tsx` is a pure component under `ui/frontend/src/components/`.
+A2: Form controls are mock/default driven with no persistence or external data calls.
+A3: Field labels, grouping, and keyboard behavior are covered.
+A4: Playwright exercises changing controls and verifies no save/API side effect is required.
+A5: No file outside `ui/frontend/src/components/` changes.
+A6: Atomicity remains 1 small component block plus 1 Playwright spec block.
+"""
+blockers = []
+created_at = "2026-05-21T23:00:00Z"
+description = """
+Build `SettingsPanelForm` under `ui/frontend/src/components/` as a pure UI shell for settings. It must not save settings, call Wails, mutate generated types, or reach into service code. It should be mock/default-value driven and suitable for later wiring.
+
+Implementation shape: one small `SettingsPanelForm.tsx` component block and one small colocated Playwright component spec block. Local client-side state is justified only for controlled form inputs, toggles, and unsaved-preview behavior; there is no persistence side effect.
+
+CSS-first plan: semantic `<form>`/`fieldset`/`legend` structure, CSS Grid for labels/controls, `:has(:focus-visible)` for section focus treatment where supported, and `@container`-ready class hooks for panel/embedded modes. Avoid JS-based layout or media-query state.
+
+Responsive coverage: 375px controls stack and labels remain readable; 768px uses two-column label/control rhythm where space allows; 1280px does not create excessive line lengths.
+
+Accessibility: every input has an explicit label, toggles use checkbox semantics unless there is an existing switch component, grouped options use fieldsets, disabled save affordance is clearly non-functional or omitted to satisfy no-save scope.
+
+Verification gates: `pnpm run build`, colocated Playwright component spec, full FE E2E if discoverable. FE Mage target gap remains unknown from TA evidence. Atomicity verification: 1 component block plus 1 Playwright spec block.
+"""
+labels = ["fe", "solid", "settings", "a11y", "playwright-required", "drop-15"]
+packages = []
+parent_id = "drop_015.drop.root"
+paths = ["ui/frontend/src/components/SettingsPanelForm.tsx", "ui/frontend/src/components/SettingsPanelForm.pw.spec.ts"]
+role = "planner"
+state = "todo"
+structural_type = "droplet"
+title = "SettingsPanelForm pure UI shell without persistence"
+updated_at = "2026-05-21T23:00:00Z"
+
+[droplet_15_6_mobile_chrome_primitives]
+acceptance_criteria = """
+A1: Component primitives emit `data-aside-toggle`, `data-aside-launch="<mode>"`, and `data-mobile-command-fab`.
+A2: Controls use semantic buttons and accessible names.
+A3: Playwright verifies attributes, focus, and keyboard activation at required viewports.
+A4: No file outside `ui/frontend/src/components/` changes.
+A5: No Wails, Go binding, generated type, layout, or service code is touched.
+A6: Atomicity remains 1 small component block plus 1 Playwright spec block.
+"""
+blockers = []
+created_at = "2026-05-21T23:00:00Z"
+description = """
+Build component-only mobile chrome structural primitives under `ui/frontend/src/components/` that expose SPEC §9.3:1746 attributes without touching Astro layouts, Wails bindings, or Go. This should provide reusable primitives for later route/layout adoption: aside toggle, aside launch control with mode, and mobile command FAB.
+
+Implementation shape: one small component block such as `MobileChromePrimitives.tsx` and one small colocated Playwright component spec block. Keep primitives presentational and prop-driven. Client-side state is unnecessary unless a component locally reflects pressed/open state for accessibility; prefer caller-provided `expanded`/`mode` props.
+
+Required attributes: render `data-aside-toggle`, `data-aside-launch="<mode>"`, and `data-mobile-command-fab` on the correct semantic button/control elements. Use literal attributes so later non-Solid/CSS consumers can target them.
+
+CSS-first plan: controls should be layout-neutral and classable; mobile presentation belongs to CSS using media/container queries, not JS viewport checks. Use icon/button semantics from existing dependency patterns if available, but do not add dependencies.
+
+Responsive coverage: 375px controls are thumb-sized and non-overlapping; 768px remains usable in tablet chrome; 1280px can be hidden/compact via CSS hooks without JS.
+
+Accessibility: buttons need accessible names, `aria-expanded`/`aria-controls` where appropriate, and keyboard activation through native button behavior.
+
+Verification gates: `pnpm run build`, colocated Playwright spec, `pnpm test:e2e` if discoverable. If existing routes do not consume these primitives yet, the acceptance target is component-level coverage only. Atomicity verification: 1 component block plus 1 Playwright spec block.
+"""
+labels = ["fe", "solid", "mobile-chrome", "data-attributes", "playwright-required", "drop-15"]
+packages = []
+parent_id = "drop_015.drop.root"
+paths = ["ui/frontend/src/components/MobileChromePrimitives.tsx", "ui/frontend/src/components/MobileChromePrimitives.pw.spec.ts"]
+role = "planner"
+state = "todo"
+structural_type = "droplet"
+title = "Mobile chrome data-attribute component primitives"
+updated_at = "2026-05-21T23:00:00Z"
+
+[droplet_15_7_component_index_and_e2e_manifest]
+acceptance_criteria = """
+A1: Components-local exports/manifest covers all new pure Solid components.
+A2: Representative component smoke coverage remains under `ui/frontend/src/components/`.
+A3: Playwright manifest checks required viewports where supported.
+A4: Missing component-test discovery is reported rather than solved by editing config outside scope.
+A5: Go/Wails/generated binding files remain untouched.
+A6: Atomicity remains 1 small export block plus 1 Playwright manifest block.
+"""
+blockers = ["drop_015.drop.droplet_15_1_artifact_row", "drop_015.drop.droplet_15_2_search_components", "drop_015.drop.droplet_15_3_graph_view_stub", "drop_015.drop.droplet_15_4_ingest_progress_bar", "drop_015.drop.droplet_15_5_settings_panel_form", "drop_015.drop.droplet_15_6_mobile_chrome_primitives"]
+created_at = "2026-05-21T23:00:00Z"
+description = """
+Add a component-only export/coverage manifest under `ui/frontend/src/components/` so the new pure Solid components can be discovered consistently without changing routes, layouts, Go code, Wails generated types, or top-level test config. This droplet is intentionally last and depends on droplets 15.1-15.6 because it references their exported names.
+
+Implementation shape: one small `index.ts` barrel block plus one small colocated Playwright manifest/smoke spec block under components. If the repo already has a component index, update it only within `ui/frontend/src/components/`. If no Playwright component discovery exists for specs under components, this droplet should instead create a simple component-local test manifest file and mark test-runner wiring as an orchestrator gap rather than editing config outside scope.
+
+CSS-first / zero-JS impact: no runtime layout logic is introduced. This is export and coverage aggregation only.
+
+Responsive coverage: the manifest spec should import/render minimal examples for the component set and run viewport assertions for 375px, 768px, and 1280px if supported by the existing Playwright setup.
+
+Accessibility: smoke checks should include no obvious accessible-name regressions for buttons/search/progress/graph labels.
+
+Verification gates: `pnpm run build`, `pnpm test:e2e` if specs are discovered, and a manual/orchestrator check that `git diff -- ui/*.go ui/types.go ui/app_test.go ui/frontend/src/types/wails.d.ts` is empty. Mage FE targets are not established by available TA evidence. Atomicity verification: 1 export block plus 1 Playwright manifest block.
+"""
+labels = ["fe", "solid", "exports", "playwright-required", "drop-15"]
+packages = []
+parent_id = "drop_015.drop.root"
+paths = ["ui/frontend/src/components/index.ts", "ui/frontend/src/components/components-smoke.pw.spec.ts"]
+role = "planner"
+state = "todo"
+structural_type = "droplet"
+title = "Components barrel and Playwright coverage manifest under components"
+updated_at = "2026-05-21T23:00:00Z"

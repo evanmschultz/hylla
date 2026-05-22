@@ -1,0 +1,73 @@
+[root]
+blockers = ["drop_013.drop.root", "drop_011.drop.root"]
+created_at = "2026-05-21T23:15:00Z"
+description = """
+Future drop — ships the full artifact-read service that drop_013 deferred via YAGNI. Captures everything we'd otherwise forget by shipping the small drop_013 skeleton without artifact.
+
+## Scope
+
+### 1. StoragePort interface evolution
+
+- Add `ReadArtifact(ctx context.Context, ref core.ArtifactRef) (ArtifactMeta, error)` to StoragePort interface at `internal/ports/storage.go`. Returns `ports.ErrArtifactNotFound` on miss (never `(ArtifactMeta{}, nil)` per SPEC §2.10 fail-loud).
+- Update SPEC §2.10 + bump method count from 9 to 10.
+- Update godoc on StoragePort interface declaration.
+
+### 2. Adapter implementations
+
+- `internal/ports/storage_fake.go` — implement `ReadArtifact` on `FakeStorage` matching the test-double precedent (Calls recording, return-knob, mutex protection).
+- `internal/adapters/storage/dgraph/` — implement `ReadArtifact` on the DGraph adapter (DQL query on artifact_id + branch + artifact-type filter, server-side scope).
+
+### 3. Service layer: artifact package
+
+- `internal/service/artifact/` (NEW) — `Artifact` interface + constructor `New(storage ports.StoragePort) Artifact` + `Get(ctx, ref) (ArtifactMeta, error)` thin pass-through to `storage.ReadArtifact`.
+- Service-layer unit tests via FakeStorage (mock is best practice for thin pass-through verification).
+
+### 4. Integration tests (testcontainers — MANDATORY per dev directive 2026-05-21)
+
+- `internal/adapters/storage/dgraph/artifact_read_integration_test.go` — `//go:build integration` tag. testcontainers DGraph fixture. Exercises:
+  - UpsertArtifact + ReadArtifact round-trip.
+  - ReadArtifact miss returns ErrArtifactNotFound (errors.Is succeeds).
+  - ArtifactRef scope isolation (write artifact A, read artifact B should miss).
+  - Concurrent ReadArtifact safety (parallel goroutines under race detector).
+- Service-layer integration smoke test wires the real DGraph adapter behind `service.Artifact.Get` to verify end-to-end pass-through.
+
+### 5. SPEC.md amendment
+
+- Section §2.10 — add `ReadArtifact` to the 9-method surface, making it 10 methods. Update the fail-loud invariant list. Add a worked example showing the round-trip.
+- Reference precedent: drop_008 + δ+ added internal/batch shared shape; this drop similarly evolves the interface surface.
+
+## Architectural intent (extensible + maintainable)
+
+- Service-layer interface stays SMALL (Get only; no business logic). Future enhancements (list-artifacts, search-artifacts-by-tag) land in their OWN small drops, not bloating this one.
+- ArtifactMeta DTO at `internal/ports/storage.go` stays minimal — the existing 4 fields (SourceURL, IngestTimestamp, ContentHash, Description). Extensions land via a future `ArtifactMetaExt` pointer pattern if needed (mirrors the Node*Ext extension pattern).
+- ReadArtifact return shape matches ReadNode contract (sentinel on miss, never nil-nil).
+
+## Blockers
+
+- drop_013.drop.root closing (service-layer skeleton must exist first so the new `internal/service/artifact/` slots into the established pattern).
+- DROP_11 closing (DGraph adapter must exist to add ReadArtifact implementation to it).
+
+## Acceptance criteria
+
+- A1: StoragePort interface extended to 10 methods with ReadArtifact declared + godoc updated.
+- A2: FakeStorage implements ReadArtifact with test-double behavior matching precedent.
+- A3: DGraph adapter implements ReadArtifact with server-side ArtifactRef scope filter.
+- A4: internal/service/artifact/ package created with thin Get pass-through + unit tests.
+- A5: Integration tests via testcontainers exercise all paths (round-trip, miss, scope-isolation, concurrent safety).
+- A6: SPEC §2.10 amended to declare the 10-method surface.
+- A7: `mage check` + `mage integration` both green; package coverage ≥ 70% (target 100%).
+
+## Reference precedents
+
+- SPEC §2.10 (StoragePort interface), §8.3:1674 (consumer = thin frontend), §3.1.1 (ArtifactRef foundation key), §3.4.3 (forward-only).
+- drop_008 (StoragePort interface shipped), drop_013 (service-layer skeleton), DROP_11 (DGraph concrete adapter).
+- δ+ precedent (commits 4ccc8cc/1afabe1/c6c5c68): how interface-shape evolutions land as pre-amendments separated from feature drops.
+"""
+drop_number = 16.0
+packages = ["github.com/evanmschultz/hylla/internal/ports", "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph", "github.com/evanmschultz/hylla/internal/service/artifact"]
+paths = ["internal/ports/storage.go", "internal/ports/storage_fake.go", "internal/adapters/storage/dgraph/", "internal/service/artifact/", "SPEC.md"]
+role = "planner"
+state = "todo"
+structural_type = "drop"
+title = "drop_016: artifact-read service + StoragePort.ReadArtifact (full)"
+updated_at = "2026-05-21T23:15:00Z"

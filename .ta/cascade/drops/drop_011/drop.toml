@@ -95,384 +95,96 @@ structural_type = "drop"
 title = "DGraph adapter (StoragePort concrete implementation)"
 updated_at = "2026-05-21T00:00:00Z"
 [droplet_11_0]
+acceptance_criteria = """
+A1: `internal/adapters/storage/dgraph/schema.dql` exists and contains raw DQL only, with no markdown fences and no prose.
+A2: `internal/adapters/storage/dgraph/SCHEMA.md` exists and contains prose only; it is not the embedded payload.
+A3: `schema.dql` declares the required node, extension, edge, artifact metadata predicates and the `Node`, `Edge`, and `Artifact` type declarations.
+A4: `SCHEMA.md` explains index choices, JSON-string metadata predicates, and the procedural forward-only invariant.
+A5: `SCHEMA.md` cites SPEC §2.10, SPEC §4.1, SPEC §4.7, and POLYGLOT IX.4.
+A6: No Go code is authored in this droplet, and no `extractDQLBlock` marker contract is introduced.
+"""
 blockers = []
+completed_at = "2026-05-21T22:50:00Z"
 created_at = "2026-05-21T00:00:00Z"
 description = """
-Author the DGraph DQL schema (predicate declarations + indexes) backing the StoragePort 9-method contract. Markdown-only — no Go code. The adapter (droplet_11_1+) loads this schema text at adapter init via `//go:embed SCHEMA.md` and extracts the fenced DQL code block, then calls `dgraphClient.Alter(ctx, &api.Operation{Schema: <block>})` exactly once per `NewClient`.
+Author the DGraph schema deliverables for the StoragePort 9-method contract. This droplet is documentation/schema only and writes two files: `internal/adapters/storage/dgraph/schema.dql` (new, not yet in tree; raw DQL only) and `internal/adapters/storage/dgraph/SCHEMA.md` (new, not yet in tree; prose explainer only, never embedded). Evidence: root plan states the actual 9 methods are `UpsertArtifact`, `DeleteArtifact`, `WriteNode`, `WriteNodes`, `WriteEdge`, `WriteEdges`, `ReadNode`, `QueryNodes`, `Close`; root R2 CE-8 requires direct `schema.dql` embedding in droplet_11_1 and no parser.
 
-## File this droplet writes
+Required `schema.dql` content: canonical predicate declarations for universal node predicates (`artifact_id`, `branch`, `node_id`, `kind`, `version_start`, `version_end`, `summary`, `content`, `docstring`, `language`, `enrichment_algo_provenance`, `enrichment_algo_version`, `enrichment_status`, `enrichment_review_due`, `created_at`, `updated_at`), extension predicates (`package_import_path`, `language_id`, `uri`, `heading_level`, `slug`, `domain`, `doi`, `publication_year`), edge predicates (`source_node_id`, `target_node_id`, `relation_kind`, `algo_provenance`, `algo_confidence`, `algo_metadata`, `edge_metadata`, `edge_version_start`, `edge_version_end`), artifact metadata predicates (`source_url`, `ingest_timestamp`, `content_hash`, `artifact_description`), and `type Node`, `type Edge`, `type Artifact` declarations. Keep DQL raw: no markdown fences, no prose, no parser markers.
 
-`internal/adapters/storage/dgraph/SCHEMA.md` (new, not yet in tree).
+Required `SCHEMA.md` content: explain the schema purpose, index rationale, JSON-string metadata bags, forward-only invariant, and references to SPEC §2.10, §4.1, §4.7, POLYGLOT IX.4. State explicitly that the adapter embeds `schema.dql` via `//go:embed schema.dql`; `SCHEMA.md` is not embedded.
 
-## Required content
-
-### Section 1 — opening paragraph
-
-Declare the file's purpose: canonical DQL schema for Hylla's StoragePort DGraph adapter (SPEC §2.10 9-method surface). Cite SPEC §2.10:240-248 (interface), SPEC §4.1 (edge contract), SPEC §4.7 (storage shape), POLYGLOT IX.4:1260-1279 (storage + concurrency contract).
-
-### Section 2 — fenced DQL schema block (the load-bearing payload)
-
-A single ```` ```dql ```` fenced block containing the canonical predicate declarations. Required predicate set (derived directly from `internal/ports/storage.go` NodeCore + Edge field maps):
-
-**Universal node predicates** (NodeCore fields per storage.go:42-110):
-- `artifact_id: string @index(hash) .` — required for ArtifactRef-scoped queries (SPEC §3.1.1 foundation key).
-- `branch: string @index(hash) .` — second half of ArtifactRef.
-- `node_id: string @index(hash) .` — third component of the (ArtifactID, Branch, ID) forward-only key (SPEC §3.1.13).
-- `kind: string @index(hash, trigram) .` — `code.*` / `doc.*` / `concept.*` / `paper.*` prefix discriminator. Trigram lets QueryNodes filter by prefix at server side.
-- `version_start: int @index(int) .` — SPEC §3.1.2 version window start.
-- `version_end: int @index(int) .` — SPEC §3.1.2 + §3.1.13. Open rows carry `core.OpenVersionEnd` (math.MaxInt64). The int index lets reads filter `version_end == OpenVersionEnd` cheaply.
-- `summary: string .` — §4.1.1 enrichment.
-- `content: string .` — §4.1 universal.
-- `docstring: string .` — §4.1 universal.
-- `language: string @index(hash) .` — §4.2.1 node_language.
-- `enrichment_algo_provenance: string @index(hash) .` — §4.1.1.
-- `enrichment_algo_version: string .`
-- `enrichment_status: string @index(hash) .`
-- `enrichment_review_due: bool @index(bool) .`
-- `created_at: datetime .`
-- `updated_at: datetime .`
-
-**Extension predicates** (CodeNodeExt / DocNodeExt / ConceptNodeExt / PaperNodeExt per storage.go:200-270):
-- `package_import_path: string @index(hash) .`
-- `language_id: string @index(hash) .`
-- `uri: string @index(hash) .`
-- `heading_level: int .`
-- `slug: string @index(hash) .` — §1.1.18 slug-stability.
-- `domain: string @index(trigram) .`
-- `doi: string @index(hash) .`
-- `publication_year: int @index(int) .`
-
-**Edge predicates** (Edge fields per storage.go:316-355):
-- `source_node_id: string @index(hash) .`
-- `target_node_id: string @index(hash) .`
-- `relation_kind: string @index(hash) .` — §4.1 open enumeration.
-- `algo_provenance: string @index(hash) .`
-- `algo_confidence: float @index(float) .`
-- `algo_metadata: string .` — JSON-encoded `map[string]any` per §4.1 (DGraph has no native map type; serialise on write, deserialise on read).
-- `edge_metadata: string .` — second JSON-encoded bag (open key-value).
-- `edge_version_start: int @index(int) .` — edge-scoped version window per SPEC §2.10 "caller-supplied semantics ... same as NodeCore.Version".
-- `edge_version_end: int @index(int) .`
-
-**Artifact-metadata predicates** (ArtifactMeta per storage.go:402-419):
-- `source_url: string .`
-- `ingest_timestamp: datetime .`
-- `content_hash: string @index(hash) .` — content-addressed dedup per §3.1.13.
-- `artifact_description: string .`
-
-**DQL type declarations**:
-- `type Node { artifact_id branch node_id kind version_start version_end summary content docstring language enrichment_algo_provenance enrichment_algo_version enrichment_status enrichment_review_due created_at updated_at package_import_path language_id uri heading_level slug domain doi publication_year }`
-- `type Edge { source_node_id target_node_id relation_kind algo_provenance algo_confidence algo_metadata edge_metadata edge_version_start edge_version_end }`
-- `type Artifact { artifact_id branch source_url ingest_timestamp content_hash artifact_description }`
-
-### Section 3 — index rationale paragraph
-
-Per-predicate explanation of why each `@index(...)` choice was made. Tie each to a query the StoragePort surface has to satisfy: `artifact_id @index(hash)` for ReadNode/QueryNodes; `kind @index(hash, trigram)` for QueryNodes prefix filter; `version_end @index(int)` for the SPEC §3.1.2 current-row filter; `content_hash @index(hash)` for forward-only dedup per §3.1.13.
-
-### Section 4 — forward-only invariant note
-
-A short paragraph stating: the schema does NOT carry version-window enforcement; that lives in the adapter write path (droplets 11_2 + 11_4). The schema declares the predicates so reads can filter, but rewind-detection is procedural code per SPEC §2.10 fail-loud invariants.
-
-### Section 5 — cross-reference paragraph
-
-Cites SPEC §2.10, §4.1, §4.7, POLYGLOT IX.4. Names the consumer (droplet_11_1's `client.go` via `//go:embed SCHEMA.md` — surface this as the load-mechanism so the planner doesn't have to re-decide later).
-
-## Acceptance criteria
-
-- **A1**: File exists at `internal/adapters/storage/dgraph/SCHEMA.md`.
-- **A2**: File contains EXACTLY ONE fenced ```` ```dql ```` block.
-- **A3**: Universal node predicate set (15 predicates) declared verbatim per Section 2.
-- **A4**: Extension predicate set (8 predicates) declared verbatim per Section 2.
-- **A5**: Edge predicate set (9 predicates) declared verbatim per Section 2.
-- **A6**: Artifact-metadata predicate set (4 predicates) declared verbatim per Section 2.
-- **A7**: Three `type` declarations present (`Node`, `Edge`, `Artifact`).
-- **A8**: Index rationale paragraph cites each `@index(...)` choice + the storage-port query it serves.
-- **A9**: Forward-only invariant note explicit (declares schema does NOT enforce; adapter does).
-- **A10**: Cross-reference paragraph names SPEC §2.10, §4.1, §4.7, POLYGLOT IX.4.
-- **A11**: NO Go code authored.
-
-## Verification gates
-
-- Markdown-only droplet — NO `mage check` / `mage checkPkg` per [[no-mage-gate-for-markdown-droplets]].
-- Manual scan: exactly one ```` ```dql ```` fenced block.
-- Manual scan: every Section 2 predicate name present.
-- Manual scan: no Go source files written under `internal/adapters/storage/dgraph/`.
-
-## Atomicity check
-
-Single markdown file, single edit pass, ~150-220 LOC of markdown. Atomic per [[atomic-granularity-rule]].
-
-## Evidence trail
-
-- `internal/ports/storage.go:42-355` — NodeCore + extension + Edge field maps.
-- `internal/ports/storage.go:402-419` — ArtifactMeta fields.
-- `SPEC.md:234-283` — §2.10 method contract.
-- `POLYGLOT_GDD_DESIGN_NOTES.md:1260-1279` — IX.4 + XVII.2.5.
-- `internal/core/artifact_ref.go:80-102` — `core.Version` + `OpenVersionEnd` constant the schema must accept.
-
-## Plan-QA-worthy decisions surfaced
-
-- **DQL-D1**: `kind @index(hash, trigram)` — dual index. Trigram is necessary for the `code.*` prefix filter; hash for exact-match. Plan-QA-worthy because DGraph hash + trigram together cost ~2x storage. Accept or downgrade to hash-only and use server-side regex.
-- **DQL-D2**: `algo_metadata` + `edge_metadata` serialised as JSON strings rather than DGraph predicate-per-key. Plan-QA-worthy because predicate-per-key would let consumers query into the bag at server side; JSON makes it opaque. SPEC §4.1 names the bag explicitly as an opaque map; the schema reflects that. Confirm with dev.
-- **DQL-D3**: edge version fields are named `edge_version_start` / `edge_version_end` (NOT shared with node `version_start` / `version_end`) to avoid predicate collision across node + edge node types. DGraph predicates are global; sharing would couple node + edge version semantics structurally.
+Atomicity verification: this is 2 small non-Go files, no code paths, no tests beyond manual scan. This is 1-2 small blocks.
 """
 labels = ["dgraph", "schema", "markdown-only", "drop-11"]
+outcome = "success"
 packages = []
 parent_id = "drop_011.drop.root"
-paths = ["internal/adapters/storage/dgraph/SCHEMA.md"]
+paths = ["internal/adapters/storage/dgraph/schema.dql", "internal/adapters/storage/dgraph/SCHEMA.md"]
 role = "planner"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "DGraph DQL schema authoring (markdown-only)"
-updated_at = "2026-05-21T00:00:00Z"
-
+updated_at = "2026-05-21T22:50:00Z"
 [droplet_11_1]
+acceptance_criteria = """
+A1: `client.go` declares `Config` with exactly Endpoint, PoolSize, ConnectTimeout, TLSCertPath, TLSKeyPath, TLSCAPath.
+A2: `Adapter` includes unexported cfg/conn/client fields plus `closed atomic.Bool`.
+A3: `errClosed = errors.New("dgraph: adapter closed")` exists once, and `checkOpen()` returns `errClosed` when `a.closed.Load()` is true.
+A4: `NewAdapter(ctx context.Context, cfg Config) (*Adapter, error)` signature exact; it validates config before dialing.
+A5: Schema embed uses `//go:embed schema.dql` with `var schemaDQL string`; no `extractDQLBlock`, no markdown parser, no missing-marker error path.
+A6: `NewAdapter` uses `grpc.NewClient(cfg.Endpoint, grpc.WithTransportCredentials(transportCreds))`, not a positional credentials argument.
+A7: Insecure mode uses `insecure.NewCredentials()`; mTLS mode uses `credentials.NewTLS(...)` after loading the configured cert/key/CA paths.
+A8: `NewAdapter` builds `dgo.NewDgraphClient(api.NewDgraphClient(conn))` and calls `Alter(ctx, &api.Operation{Schema: schemaDQL})` exactly once.
+A9: `Close()` sets `closed.Store(true)`, nil-guards the receiver/conn, closes conn once, and double-close is a no-op or returns the same non-panic outcome.
+A10: `client_test.go` table-tests Config validation and closed-state helper behavior without live Docker.
+A11: No StoragePort interface assertion lands here; it remains for droplet_11_6.
+"""
 blockers = ["drop_011.drop.droplet_11_0"]
+completed_at = "2026-05-21T23:15:00Z"
 created_at = "2026-05-21T00:00:00Z"
 description = """
-Author the DGraph adapter's connection layer: `Config` DTO, `NewAdapter` constructor, `Close()` lifecycle, embedded schema apply. This droplet establishes the `Adapter` type that subsequent droplets (11_2..11_5) add methods to. No StoragePort write/read methods land here — only the lifecycle scaffolding + the `var _ ports.StoragePort = (*Adapter)(nil)` compile-time assertion stub (commented out until 11_5 lands all 9 methods; uncommented in 11_6).
+Author the DGraph adapter connection/lifecycle layer: `Config`, `Adapter`, `NewAdapter`, `Close`, direct embedded schema apply, and closed-state scaffolding for downstream methods. Evidence: root CE-2 requires dgo/v250 with `grpc.NewClient(cfg.Endpoint, grpc.WithTransportCredentials(transportCreds))`; Context7 `/dgraph-io/dgraph` confirms `github.com/dgraph-io/dgo/v250`, `api.NewDgraphClient(conn)`, and `dgo.NewDgraphClient(...)`. Root CE-3 requires `closed atomic.Bool`, `errClosed = errors.New("dgraph: adapter closed")`, and `checkOpen()` in this droplet. Root CE-8 requires direct `//go:embed schema.dql`; no `extractDQLBlock` parser or missing-marker path.
 
-## Files this droplet writes
+Files: `internal/adapters/storage/dgraph/client.go` (new, not yet in tree) and `internal/adapters/storage/dgraph/client_test.go` (new, not yet in tree). Required imports include `_ "embed"`, `context`, `crypto/tls`/credential loading as needed, `errors`, `fmt`, `sync/atomic`, `time`, `github.com/dgraph-io/dgo/v250`, `github.com/dgraph-io/dgo/v250/protos/api`, `google.golang.org/grpc`, `google.golang.org/grpc/credentials`, and `google.golang.org/grpc/credentials/insecure`.
 
-- `internal/adapters/storage/dgraph/client.go` (new) — Adapter type + Config DTO + NewAdapter + Close + embedded schema.
-- `internal/adapters/storage/dgraph/client_test.go` (new) — table-driven Config validation + NewAdapter happy-path with grpc.NewClient (no Docker; pure constructor wiring test).
+Required symbols: `Config` with Endpoint, PoolSize, ConnectTimeout, TLSCertPath, TLSKeyPath, TLSCAPath; `func (c Config) Validate() error`; `type Adapter struct { cfg Config; conn *grpc.ClientConn; client *dgo.Dgraph; closed atomic.Bool }`; `var errClosed = errors.New("dgraph: adapter closed")`; `func (a *Adapter) checkOpen() error`; `func NewAdapter(ctx context.Context, cfg Config) (*Adapter, error)`; `func (a *Adapter) Close() error`; `//go:embed schema.dql` followed by `var schemaDQL string`.
 
-## Required imports
+Client construction must be exactly equivalent to: `transportCreds := insecure.NewCredentials()` for local/dev or `credentials.NewTLS(...)` for mTLS; `conn, err := grpc.NewClient(cfg.Endpoint, grpc.WithTransportCredentials(transportCreds))`; `dgraphClient := dgo.NewDgraphClient(api.NewDgraphClient(conn))`; `dgraphClient.Alter(ctx, &api.Operation{Schema: schemaDQL})` once.
 
-```go
-import (
-    _ "embed"
-    "context"
-    "fmt"
-    "time"
-
-    "github.com/dgraph-io/dgo/v250"
-    "github.com/dgraph-io/dgo/v250/protos/api"
-    "google.golang.org/grpc"
-    "google.golang.org/grpc/credentials"
-    "google.golang.org/grpc/credentials/insecure"
-)
-```
-
-The `_ "embed"` blank import enables `//go:embed SCHEMA.md` per stdlib `embed` package contract.
-
-## Required exported symbols
-
-### Config — adapter-owned config DTO (NOT at port level per SPEC §2.10:265)
-
-```go
-// Config is the DGraph adapter's connection + schema configuration. It carries
-// only adapter-specific fields; the StoragePort interface declares no
-// StorageConfig type per SPEC §2.10:265 (avoiding the hexagonal anti-pattern of
-// coupling internal/ports/ to DGraph).
-type Config struct {
-    // Endpoint is the DGraph Alpha gRPC address, e.g. "localhost:9080".
-    // Required; empty is a Validate() failure.
-    Endpoint string
-
-    // PoolSize is the gRPC connection pool size. Per POLYGLOT IX.4:1277:
-    // CLI ~10, service larger. Zero or negative defaults to 10.
-    PoolSize int
-
-    // ConnectTimeout caps NewAdapter's wait for the initial gRPC dial.
-    // Zero defaults to 10s.
-    ConnectTimeout time.Duration
-
-    // TLSCertPath, TLSKeyPath, TLSCAPath are the mTLS keypair paths per SPEC
-    // §3.1.15 cascade keypaths. ALL three empty means insecure (dev only);
-    // ALL three non-empty means mTLS; any partial set is a Validate() failure.
-    // Full cascade-engine resolution lands in DROP_11.5; this droplet accepts
-    // them as flat strings.
-    TLSCertPath string
-    TLSKeyPath  string
-    TLSCAPath   string
-}
-
-// Validate enforces Config invariants before NewAdapter dials. Returns an
-// explicit error on any failure per [[fail-loud-always]].
-func (c Config) Validate() error { /* see acceptance criteria A6 */ }
-```
-
-### Adapter — the struct subsequent droplets attach methods to
-
-```go
-// Adapter is Hylla's DGraph-backed StoragePort implementation per SPEC §2.10.
-// The complete StoragePort method surface lands across droplets 11_2..11_5;
-// this droplet ships only the lifecycle (Config, NewAdapter, Close, schema
-// apply). The interface assertion lands in droplet_11_6 once all 9 methods are
-// present.
-type Adapter struct {
-    cfg    Config
-    conn   *grpc.ClientConn
-    client *dgo.Dgraph
-}
-
-// NewAdapter dials DGraph, applies the embedded schema, and returns the live
-// Adapter. Caller MUST call Close() at shutdown.
-func NewAdapter(ctx context.Context, cfg Config) (*Adapter, error) {
-    if err := cfg.Validate(); err != nil {
-        return nil, fmt.Errorf("dgraph: NewAdapter: invalid config: %w", err)
-    }
-    // ... dial with grpc.NewClient + TLS opt, build *dgo.Dgraph, apply schema.
-}
-
-// Close releases the gRPC connection. Per SPEC §2.10 Close-then-call returns an
-// error; that contract is enforced in droplet_11_6 once the method surface is
-// complete (a closed-flag check on every method).
-func (a *Adapter) Close() error { /* conn.Close + nil-guard */ }
-```
-
-### Embedded schema
-
-```go
-//go:embed SCHEMA.md
-var schemaMarkdown string
-
-// extractDQLBlock pulls the fenced ```dql ... ``` block out of SCHEMA.md and
-// returns just the DQL body. Returns an error if the marker is absent.
-func extractDQLBlock(md string) (string, error) { /* see A9 */ }
-```
-
-`NewAdapter` calls `extractDQLBlock(schemaMarkdown)` then `a.client.Alter(ctx, &api.Operation{Schema: dql})` once.
-
-## Acceptance criteria
-
-- **A1**: `client.go` declares `Config` struct with EXACTLY the 6 fields listed above (Endpoint, PoolSize, ConnectTimeout, TLSCertPath, TLSKeyPath, TLSCAPath).
-- **A2**: `client.go` declares `Adapter` struct with cfg/conn/client fields (unexported).
-- **A3**: `NewAdapter(ctx context.Context, cfg Config) (*Adapter, error)` signature exact.
-- **A4**: `Close() error` receiver on `*Adapter`.
-- **A5**: `//go:embed SCHEMA.md` directive present immediately above `var schemaMarkdown string`.
-- **A6**: `Config.Validate()` enforces: Endpoint non-empty; PoolSize >= 0 (zero coerced to 10 inside NewAdapter, NOT Validate); ConnectTimeout >= 0 (zero coerced inside NewAdapter); TLS triple all-empty OR all-non-empty (partial = error).
-- **A7**: PoolSize <= 0 defaults to 10 per POLYGLOT IX.4:1277 CLI sizing — coercion happens inside NewAdapter, NOT Validate.
-- **A8**: ConnectTimeout <= 0 defaults to 10s — coercion inside NewAdapter.
-- **A9**: `extractDQLBlock` returns the DQL body between the FIRST ```` ```dql ```` opener and its matching ```` ``` ```` closer. Missing opener returns `fmt.Errorf("dgraph: schema: no ```dql block found in SCHEMA.md")`.
-- **A10**: `NewAdapter` dials via `grpc.NewClient(cfg.Endpoint, transportCreds)` where `transportCreds = insecure.NewCredentials()` when TLS triple empty, else `credentials.NewTLS(...)` built from the three paths.
-- **A11**: `NewAdapter` builds `dgraphClient := dgo.NewDgraphClient(api.NewDgraphClient(conn))` per Context7 dgo/v250 pattern.
-- **A12**: `NewAdapter` calls `dgraphClient.Alter(ctx, &api.Operation{Schema: dql})` exactly once and wraps the error with `fmt.Errorf("dgraph: NewAdapter: schema apply: %w", err)`.
-- **A13**: `Close()` releases the conn with `a.conn.Close()` + nil-guard; double-Close is a no-op (returns nil; full closed-flag enforcement deferred to droplet_11_6).
-- **A14**: Godoc on Config, Adapter, NewAdapter, Close, extractDQLBlock — explain WHY, cite SPEC §2.10:265 (no StorageConfig at port level), POLYGLOT IX.4:1277 (pool sizing).
-- **A15**: `client_test.go` declares `package dgraph_test` and tests Config.Validate via a table-driven matrix covering: empty Endpoint (err); valid minimal Config (ok); negative PoolSize (ok — Validate accepts; NewAdapter coerces); TLS partial-set (err, all three combinations); TLS full-set (ok); TLS none (ok).
-- **A16**: `client_test.go` includes a `TestExtractDQLBlock` table-driven test covering: well-formed input (returns body); missing opener (returns error); missing closer (returns error).
-- **A17**: NO live DGraph connection from `client_test.go` — testcontainers integration lives in droplet_11_6.
-
-## Verification gates
-
-- `mage checkPkg internal/adapters/storage/dgraph` — passes per CLAUDE.md "Build Verification".
-- Coverage gate ≥70% on the new package per `magefile.go:37` `coverageThreshold`.
-- Compile: `package dgraph_test` for the test file matches the storage_test.go precedent (drop_008).
-- No `var _ ports.StoragePort = (*Adapter)(nil)` assertion yet — partial method surface would fail compile. Assertion lands in droplet_11_6.
-
-## Atomicity check
-
-Two files. client.go ~150-220 LOC (Config + Adapter + NewAdapter + Close + extractDQLBlock + godoc). client_test.go ~180-250 LOC (Config.Validate matrix + extractDQLBlock matrix). Total well within [[atomic-granularity-rule]] envelope.
-
-## Dependency surface (ORCH must add before dispatching builder)
-
-- `go get github.com/dgraph-io/dgo/v250@latest` — Context7-verified latest for DGraph v25.
-- `go get google.golang.org/grpc@latest` — transitive; orch confirms it lands on the latest stable.
-
-Per CLAUDE.md "Dependencies": planner does not run `go get`; orchestrator does, before builder dispatch.
-
-## Evidence trail
-
-- `internal/ports/storage.go:505-587` — StoragePort interface.
-- `SPEC.md:234-283` — §2.10.
-- `SPEC.md:265` — "NO StorageConfig at port level".
-- `POLYGLOT_GDD_DESIGN_NOTES.md:1266-1277` — pool sizing.
-- Context7 `/dgraph-io/dgraph` — dgo/v250 import paths + NewDgraphClient pattern.
-- `internal/adapters/log/slog/adapter.go` — adapter-package layout precedent.
-- `internal/ports/storage_fake.go` (drop_008) — validation-before-record discipline.
-- `magefile.go:107-131` — CheckPkg signature.
+Atomicity verification: client.go plus client_test.go only, lifecycle code plus validation tests. This is 1-2 small blocks.
 """
 labels = ["dgraph", "client", "config", "drop-11"]
+outcome = "success"
 packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
 parent_id = "drop_011.drop.root"
 paths = ["internal/adapters/storage/dgraph/client.go", "internal/adapters/storage/dgraph/client_test.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "dgo client config + connection wiring + schema apply"
-updated_at = "2026-05-21T00:00:00Z"
-
+updated_at = "2026-05-21T23:15:00Z"
 [droplet_11_2]
+acceptance_criteria = """
+A1: `node.go` declares exactly two exported methods on `*Adapter`: `UpsertArtifact` and `WriteNode`.
+A2: First executable line of `UpsertArtifact` is `if err := a.checkOpen(); err != nil { return err }`.
+A3: First executable line of `WriteNode` is `if err := a.checkOpen(); err != nil { return err }`; node validation occurs after the guard.
+A4: `WriteNode` wraps validation errors with `dgraph: WriteNode: validate:` and issues no mutation on validation failure.
+A5: `WriteNode` performs forward-only check before mutation and includes `forward-only violation` in the violation error.
+A6: `WriteNode` uses `a.client.NewTxn()`, `defer txn.Discard(ctx)`, and `api.Mutation{SetJson: pb, CommitNow: true}`.
+A7: `UpsertArtifact` uses a DGraph upsert keyed by artifact_id and branch; empty ArtifactID returns a validation error.
+A8: Tests cover closed-adapter guard before validation using an invalid input against a closed adapter and assert `errors.Is(err, errClosed)` from same-package or equivalent package-visible test strategy.
+A9: Validation-failure tests run without Docker; live mutation paths may skip unless `HYLLA_INTEGRATION=1`.
+"""
 blockers = ["drop_011.drop.droplet_11_1"]
 created_at = "2026-05-21T00:00:00Z"
 description = """
-Author the single-node write surface: `UpsertArtifact` + `WriteNode`. Both methods land on `*Adapter` (declared in droplet_11_1's `client.go`). Each method MUST call the relevant validate function (`node.Core.Validate(&node)`) BEFORE any DGraph mutation per SPEC §2.10 fail-loud invariants (storage.go:132-186) and per the FakeStorage precedent (storage_fake.go:178-186).
+Author `UpsertArtifact` and `WriteNode` on `*Adapter`. Evidence: root CE-1 confirms the 9-method surface and droplet_11_2 covers `UpsertArtifact`/`WriteNode`; root CE-3 requires every downstream public method to call `if err := a.checkOpen(); err != nil { return err }` as the first executable line before validation.
 
-## Files this droplet writes
+Files: `internal/adapters/storage/dgraph/node.go` (new, not yet in tree) and `internal/adapters/storage/dgraph/node_test.go` (new, not yet in tree). Method signatures: `func (a *Adapter) UpsertArtifact(ctx context.Context, ref core.ArtifactRef, meta ports.ArtifactMeta) error`; `func (a *Adapter) WriteNode(ctx context.Context, node ports.Node) error`.
 
-- `internal/adapters/storage/dgraph/node.go` (new) — UpsertArtifact + WriteNode methods on *Adapter + private mapping helpers (`nodeToJSON`, `artifactMetaToJSON`).
-- `internal/adapters/storage/dgraph/node_test.go` (new) — table-driven tests using a NewAdapter fixture (mocked or skip if Docker absent — see Verification).
+Required behavior: both methods start with the `checkOpen()` guard before any validation or mapping. `WriteNode` then validates `node.Core.Validate(&node)`, maps NodeCore/ext fields to DGraph JSON, checks forward-only version order, and mutates through `txn.Mutate(... CommitNow: true)`. `UpsertArtifact` validates fail-loud on empty `ref.ArtifactID`, maps artifact metadata, and uses a DGraph upsert query/mutation keyed by `(artifact_id, branch)`. Errors wrap with `dgraph: WriteNode:` or `dgraph: UpsertArtifact:` stage context.
 
-## Method signatures (verbatim from internal/ports/storage.go:528, 543)
-
-```go
-// UpsertArtifact implements ports.StoragePort.
-// Per SPEC §2.10:240 + storage.go:524-528.
-func (a *Adapter) UpsertArtifact(ctx context.Context, ref core.ArtifactRef, meta ports.ArtifactMeta) error
-
-// WriteNode implements ports.StoragePort.
-// Per SPEC §2.10:242 + storage.go:537-543.
-func (a *Adapter) WriteNode(ctx context.Context, node ports.Node) error
-```
-
-Return types and parameter names match the interface EXACTLY (Go does not enforce parameter names but consistency matters for godoc).
-
-## Required behavior
-
-### WriteNode
-
-1. **Validate first** — `if err := node.Core.Validate(&node); err != nil { return fmt.Errorf("dgraph: WriteNode: validate: %w", err) }`. Validation failure short-circuits — NO mutation issued.
-2. **Map to DGraph JSON** — `nodeToJSON(node)` builds a `map[string]any` with `dgraph.type="Node"` + every populated NodeCore predicate + the matching *Ext predicates (CodeExt → package_import_path/language_id, etc.).
-3. **Forward-only check** — pre-mutation, run a single-tuple read query `q(func: eq(artifact_id, $aid)) @filter(eq(node_id, $nid) AND eq(branch, $br))` to fetch existing `version_start`. If the existing `version_start > node.Core.Version.Start`, return `fmt.Errorf("dgraph: WriteNode: forward-only violation: existing version %d > write version %d for (%s, %s, %s)", existing, node.Core.Version.Start, ref.ArtifactID, ref.Branch, node.Core.ID)`. Per SPEC §3.1.13 + §2.10 fail-loud invariants.
-4. **Mutation** — `txn := a.client.NewTxn(); defer txn.Discard(ctx)` then `txn.Mutate(ctx, &api.Mutation{SetJson: pb, CommitNow: true})` where `pb` is the marshalled JSON.
-5. **Error wrap** — every error path uses `fmt.Errorf("dgraph: WriteNode: <stage>: %w", err)` so callers can unwrap to inner errors via `errors.Is` / `errors.As`.
-
-### UpsertArtifact
-
-1. **Map to DGraph JSON** — `artifactMetaToJSON(ref, meta)` builds a map with `dgraph.type="Artifact"` + artifact_id, branch, source_url, ingest_timestamp, content_hash, artifact_description.
-2. **Upsert mutation** — DGraph `Upsert` block: a query that finds the existing artifact UID (if any) by `(artifact_id, branch)` + a mutation that sets the predicates. Use `txn.Do(ctx, &api.Request{Query: ..., Mutations: ..., CommitNow: true})`.
-3. **Error wrap** — `fmt.Errorf("dgraph: UpsertArtifact: <stage>: %w", err)`.
-
-## Acceptance criteria
-
-- **A1**: `node.go` declares EXACTLY two exported methods on `*Adapter`: `UpsertArtifact` + `WriteNode`. Signatures verbatim match `internal/ports/storage.go:528 + :543`.
-- **A2**: WriteNode's FIRST executable statement is `if err := node.Core.Validate(&node); err != nil { ... }` — validation precedes mutation per SPEC §2.10:273.
-- **A3**: WriteNode wraps validation errors as `fmt.Errorf("dgraph: WriteNode: validate: %w", err)` so `errors.Is(returnedErr, originalValidateErr)` is true.
-- **A4**: WriteNode performs forward-only check via a read of existing `version_start` BEFORE issuing the mutation.
-- **A5**: Forward-only violation error string contains the literal `"forward-only violation"` so QA + tests can grep for it.
-- **A6**: WriteNode mutation runs via `txn := a.client.NewTxn(); defer txn.Discard(ctx)` then `txn.Mutate(ctx, &api.Mutation{SetJson: pb, CommitNow: true})`.
-- **A7**: UpsertArtifact uses a DGraph Upsert block (query + mutation) via `txn.Do(ctx, &api.Request{...})`.
-- **A8**: `nodeToJSON(n ports.Node) ([]byte, error)` private helper exists and: (a) populates only the predicates whose Go field is non-zero/non-empty; (b) sets `dgraph.type` to `"Node"`; (c) emits the right extension predicates based on the populated *Ext pointer (NOT based on Kind-prefix parsing — Validate already coupled them).
-- **A9**: `artifactMetaToJSON(ref core.ArtifactRef, meta ports.ArtifactMeta) ([]byte, error)` private helper exists with the same field-mapping discipline.
-- **A10**: NO call to either method ever returns `nil, nil` on a missing-row path — only validation/mutation errors are nil-when-success.
-- **A11**: Godoc on each exported method cites SPEC §2.10 method paragraph + the fail-loud invariant being enforced.
-- **A12**: `node_test.go` declares `package dgraph_test`. Tests cover:
-  - WriteNode: validation failure (invalid Kind+CodeExt combo) — assert error contains `"dgraph: WriteNode: validate:"` substring + assert `errors.Is(err, <expected sentinel-shaped wrapped err>)`. NO mutation issued (verified by mock or skipped if no Docker; mark `t.Skip` if `os.Getenv("HYLLA_INTEGRATION")` is unset; integration tests own the live-path coverage in 11_6).
-  - WriteNode: well-formed code.Block via validCodeNode helper — happy path only runs under `HYLLA_INTEGRATION=1`.
-  - UpsertArtifact: empty ArtifactID rejected (passes through; ArtifactMeta has no Validate yet — but UpsertArtifact MAY add a guard: `if ref.ArtifactID == "" { return fmt.Errorf("dgraph: UpsertArtifact: ArtifactID required") }`).
-- **A13**: Validation-failure unit tests MUST run without Docker — they short-circuit BEFORE any DGraph call. Use a `*Adapter` instance with a nil `client` (Validate runs first, returns before the nil deref). OR construct a sentinel-injected adapter.
-- **A14**: Test helpers `validCodeNode` / `validDocNode` from storage_test.go (drop_008) are NOT reused directly (different package); the test file declares minimal local copies.
-
-## Verification gates
-
-- `mage checkPkg internal/adapters/storage/dgraph` — passes.
-- Coverage gate ≥70%. Validation-failure paths give coverage without Docker.
-- Integration coverage of mutation paths is the responsibility of droplet_11_6; this droplet's tests skip live paths via `t.Skip("requires HYLLA_INTEGRATION=1 + docker")` when unset.
-
-## Atomicity check
-
-node.go ~200-280 LOC (2 methods + 2 private helpers + godoc). node_test.go ~200-280 LOC. Within atomic envelope. If the builder returns >400 LOC code, signal a split — UpsertArtifact and WriteNode could become 11_2a + 11_2b.
-
-## Evidence trail
-
-- `internal/ports/storage.go:524-543` — UpsertArtifact + WriteNode signatures.
-- `internal/ports/storage.go:132-186` — NodeCore.Validate contract.
-- `internal/ports/storage_fake.go:178-186` — validate-first-then-record precedent.
-- `SPEC.md:240` — UpsertArtifact contract.
-- `SPEC.md:242` — WriteNode contract.
-- `SPEC.md:273-277` — fail-loud invariants for write methods.
-- Context7 `/dgraph-io/dgraph` — `txn.Mutate` + `txn.Do` Upsert block pattern.
+Atomicity verification: one production file and one test file, two public methods plus private mapping helpers. This is 1-2 small blocks.
 """
 labels = ["dgraph", "write", "drop-11"]
 packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
@@ -483,82 +195,27 @@ state = "todo"
 structural_type = "droplet"
 title = "WriteNode + UpsertArtifact + Validate-prefix error wrap"
 updated_at = "2026-05-21T00:00:00Z"
-
 [droplet_11_3]
+acceptance_criteria = """
+A1: `edge.go` declares exactly two exported methods on `*Adapter`: `WriteEdge` and `DeleteArtifact`.
+A2: First executable line of `WriteEdge` is `if err := a.checkOpen(); err != nil { return err }`; edge validation occurs after the guard.
+A3: First executable line of `DeleteArtifact` is `if err := a.checkOpen(); err != nil { return err }`; ref validation/lookup occurs after the guard.
+A4: `WriteEdge` wraps validation errors with `dgraph: WriteEdge: validate:` and issues no mutation on validation failure.
+A5: `WriteEdge` performs forward-only check on `edge_version_start` before mutation.
+A6: `edgeToJSON` encodes nil metadata maps as empty string, not `null`, and sets `dgraph.type` to `Edge`.
+A7: `DeleteArtifact` returns `ports.ErrArtifactNotFound` so `errors.Is(err, ports.ErrArtifactNotFound)` succeeds on absent artifact.
+A8: Tests cover the closed guard before validation and the validation matrix without Docker; live mutation/delete tests may skip unless `HYLLA_INTEGRATION=1`.
+"""
 blockers = ["drop_011.drop.droplet_11_2"]
 created_at = "2026-05-21T00:00:00Z"
 description = """
-Author the edge write + artifact-delete surface: `WriteEdge` + `DeleteArtifact`. Same fail-loud discipline as droplet_11_2 — `edge.Validate()` runs first (SPEC §2.10:274, storage.go:372-392). DeleteArtifact MUST return `ports.ErrArtifactNotFound` (NOT `nil, nil`) when the artifact is absent per SPEC §2.10:241 + storage.go:530-535.
+Author `WriteEdge` and `DeleteArtifact` on `*Adapter`. Evidence: root CE-1 confirms the actual 9-method surface; root CE-3 requires every downstream public method to call `checkOpen()` as the first executable line before validation.
 
-## Files this droplet writes
+Files: `internal/adapters/storage/dgraph/edge.go` (new, not yet in tree) and `internal/adapters/storage/dgraph/edge_test.go` (new, not yet in tree). Method signatures: `func (a *Adapter) WriteEdge(ctx context.Context, edge ports.Edge) error`; `func (a *Adapter) DeleteArtifact(ctx context.Context, ref core.ArtifactRef) error`.
 
-- `internal/adapters/storage/dgraph/edge.go` (new) — WriteEdge + DeleteArtifact methods on *Adapter + `edgeToJSON` helper + `algoMetadataJSON` / `edgeMetadataJSON` JSON-serialise helpers for the open `map[string]any` bags.
-- `internal/adapters/storage/dgraph/edge_test.go` (new) — table-driven validation-failure tests + skip-if-no-Docker mutation tests.
+Required behavior: both methods start with `if err := a.checkOpen(); err != nil { return err }`. `WriteEdge` then validates `edge.Validate()`, maps edge predicates including JSON-string `algo_metadata` and `edge_metadata`, checks forward-only edge version order, and mutates through DGraph. `DeleteArtifact` validates a non-empty ArtifactID/branch scope, looks up artifact rows by `(artifact_id, branch)`, returns `ports.ErrArtifactNotFound` on miss, and cascades delete for artifact, nodes, and edges in the artifact scope.
 
-## Method signatures (verbatim from storage.go:560, 535)
-
-```go
-// WriteEdge implements ports.StoragePort. Per SPEC §2.10:244 + storage.go:556-560.
-func (a *Adapter) WriteEdge(ctx context.Context, edge ports.Edge) error
-
-// DeleteArtifact implements ports.StoragePort. Per SPEC §2.10:241 + storage.go:530-535.
-func (a *Adapter) DeleteArtifact(ctx context.Context, ref core.ArtifactRef) error
-```
-
-## Required behavior
-
-### WriteEdge
-
-1. **Validate first** — `if err := edge.Validate(); err != nil { return fmt.Errorf("dgraph: WriteEdge: validate: %w", err) }`.
-2. **Map to DGraph JSON** — `edgeToJSON(edge)` builds a `map[string]any` with `dgraph.type="Edge"` + source_node_id, target_node_id, relation_kind, algo_provenance, algo_confidence, algo_metadata (JSON-string), edge_metadata (JSON-string), edge_version_start, edge_version_end.
-3. **Forward-only check** — pre-mutation, query existing `edge_version_start` for the (source, target, relation_kind) triple. Reject rewinds per SPEC §3.1.13.
-4. **Mutation** — `txn.Mutate(ctx, &api.Mutation{SetJson: pb, CommitNow: true})`.
-5. **Error wrap** — `fmt.Errorf("dgraph: WriteEdge: <stage>: %w", err)`.
-
-### DeleteArtifact
-
-1. **Lookup** — `q(func: eq(artifact_id, $aid)) @filter(eq(branch, $br)) { uid }`. If the result has zero results, return `ports.ErrArtifactNotFound` directly (NOT wrapped — sentinel must remain unwrappable via `errors.Is`).
-2. **Cascading delete** — DGraph `DeleteJson` mutation that drops the artifact UID + every node + every edge referencing the artifact_id. Use a multi-stage transaction: first query, then issue the delete.
-3. **Tombstone semantics** — per SPEC §2.10:241 + §3.1.13: delete tombstones the artifact. Practically this means the cascading delete is real (no soft-delete tombstone flag in MVP); the SPEC text is informational — adapter does a hard delete.
-4. **Error wrap** — `fmt.Errorf("dgraph: DeleteArtifact: <stage>: %w", err)` EXCEPT the ErrArtifactNotFound path which returns the raw sentinel for unwrap.
-
-## Acceptance criteria
-
-- **A1**: `edge.go` declares EXACTLY two exported methods on `*Adapter`: `WriteEdge` + `DeleteArtifact`.
-- **A2**: WriteEdge's FIRST executable statement is `if err := edge.Validate(); err != nil { ... }`.
-- **A3**: WriteEdge wraps validation errors as `fmt.Errorf("dgraph: WriteEdge: validate: %w", err)`.
-- **A4**: WriteEdge performs forward-only check on edge_version_start.
-- **A5**: WriteEdge mutation runs via `txn := a.client.NewTxn(); defer txn.Discard(ctx)` then `txn.Mutate(ctx, ...)`.
-- **A6**: DeleteArtifact returns `ports.ErrArtifactNotFound` VERBATIM (not wrapped) on miss so `errors.Is(returnedErr, ports.ErrArtifactNotFound)` is true.
-- **A7**: DeleteArtifact uses a single transaction (`txn.Do` with query+mutation) where possible; if two transactions are needed, the second discards on error.
-- **A8**: `edgeToJSON(e ports.Edge) ([]byte, error)` private helper: (a) populates only non-zero fields; (b) sets `dgraph.type="Edge"`; (c) JSON-encodes the AlgoMetadata + Metadata maps to `algo_metadata` + `edge_metadata` string predicates.
-- **A9**: `algoMetadataJSON` + `edgeMetadataJSON` are NOT separate helpers — both go through `encoding/json.Marshal` directly inside `edgeToJSON`. Nil map encodes to `""` (empty string), not `"null"` — explicit guard.
-- **A10**: Godoc on each exported method cites SPEC §2.10 method paragraph + the fail-loud invariant.
-- **A11**: `edge_test.go` declares `package dgraph_test`. Tests cover:
-  - WriteEdge validation matrix: empty SourceNodeID, empty TargetNodeID, empty RelationKind, empty AlgoProvenance, AlgoConfidence=1.5, AlgoConfidence=-0.1 — all return errors with `"dgraph: WriteEdge: validate:"` substring. NO mutation issued.
-  - WriteEdge happy path: skip-if-no-Docker.
-  - DeleteArtifact: assert `errors.Is(err, ports.ErrArtifactNotFound)` when called against an absent ref under HYLLA_INTEGRATION=1; without integration env, the test asserts only the validation/wiring shape.
-- **A12**: Validation-failure unit tests run without Docker (short-circuit before client call).
-
-## Verification gates
-
-- `mage checkPkg internal/adapters/storage/dgraph` — passes.
-- Coverage ≥70%.
-- Integration paths skipped when `HYLLA_INTEGRATION` unset.
-
-## Atomicity check
-
-edge.go ~180-260 LOC. edge_test.go ~200-280 LOC. Within envelope.
-
-## Evidence trail
-
-- `internal/ports/storage.go:556-560` — WriteEdge.
-- `internal/ports/storage.go:530-535` — DeleteArtifact.
-- `internal/ports/storage.go:372-392` — Edge.Validate.
-- `internal/ports/storage.go:20-27` — ErrArtifactNotFound sentinel.
-- `SPEC.md:241` — DeleteArtifact contract.
-- `SPEC.md:244` — WriteEdge contract.
-- `SPEC.md:275-277` — fail-loud invariants.
+Atomicity verification: one production file and one test file, two public methods plus JSON mapping helper. This is 1-2 small blocks.
 """
 labels = ["dgraph", "edge", "delete", "drop-11"]
 packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
@@ -569,104 +226,31 @@ state = "todo"
 structural_type = "droplet"
 title = "WriteEdge + DeleteArtifact + ErrArtifactNotFound mapping"
 updated_at = "2026-05-21T00:00:00Z"
-
 [droplet_11_4]
+acceptance_criteria = """
+A1: `batch.go` declares exactly two exported methods: `WriteNodes` and `WriteEdges`.
+A2: First executable line of each method is `if err := a.checkOpen(); err != nil { return err }`, before empty-slice and validation handling.
+A3: Each method validates every item before issuing any write; first validation failure returns with zero writes.
+A4: Concurrent fan-out uses `errgroup.WithContext(ctx)` and `g.SetLimit(a.cfg.PoolSize)` after validation passes.
+A5: `WriteNodes` partial failure returns `*batch.Result[ports.Node]` as the error, with populated `Succeeded` and `Failed` slices.
+A6: `WriteEdges` partial failure returns `*batch.Result[ports.Edge]` as the error, with populated `Succeeded` and `Failed` slices.
+A7: Tests assert `errors.As(err, &target)` round-trips for `var target *batch.Result[ports.Edge]` on edge partial failure.
+A8: Tests also cover `errors.As` for `*batch.Result[ports.Node]`, empty batches, all-or-nothing validation, and closed guard before validation.
+A9: No `ports.BatchWriteError` or `ports.BatchWriteFailure` shape remains in this droplet.
+"""
 blockers = ["drop_011.drop.droplet_11_3"]
 created_at = "2026-05-21T00:00:00Z"
 description = """
-Author the batch write surface: `WriteNodes` + `WriteEdges`. CRITICAL contract per SPEC §2.10:243 + §2.10:245 + §1.1.17(d): adapters MUST fan-out writes concurrently after validation passes — serialising is a falsifiable violation. Both methods enforce all-or-nothing validation, then concurrent per-item writes via `errgroup` with PoolSize cap, then accumulate per-item failures into `*ports.BatchWriteError{Succeeded, Failed}`.
+Author batch write surface `WriteNodes` and `WriteEdges`. Evidence: root CE-5 says δ+ adopted shared `internal/batch.Result[T any]`; `WriteNodes` returns `*batch.Result[ports.Node]` as error on partial failure and `WriteEdges` returns `*batch.Result[ports.Edge]` as error on partial failure. Root CE-3 requires both public methods to call `checkOpen()` as the first executable line before validation. Root CE-1 confirms these are the only batch methods in the 9-method surface.
 
-## Files this droplet writes
+Files: `internal/adapters/storage/dgraph/batch.go` (new, not yet in tree) and `internal/adapters/storage/dgraph/batch_test.go` (new, not yet in tree). Method signatures: `func (a *Adapter) WriteNodes(ctx context.Context, nodes []ports.Node) error`; `func (a *Adapter) WriteEdges(ctx context.Context, edges []ports.Edge) error`.
 
-- `internal/adapters/storage/dgraph/batch.go` (new) — WriteNodes + WriteEdges methods on *Adapter.
-- `internal/adapters/storage/dgraph/batch_test.go` (new) — concurrency + all-or-nothing + BatchWriteError-extraction tests.
+Required behavior: both methods start with `if err := a.checkOpen(); err != nil { return err }`. Empty slices return nil after the guard. Validate all items before any write. After validation succeeds, fan out concurrently using `errgroup.WithContext(ctx)` and `g.SetLimit(a.cfg.PoolSize)`, delegating to `a.WriteNode`/`a.WriteEdge` to avoid duplicated write logic. Accumulate successes and failures under synchronization. On partial failure, construct `&batch.Result[ports.Node]{Succeeded: ..., Failed: []batch.Failure[ports.Node]{...}}` or `&batch.Result[ports.Edge]{Succeeded: ..., Failed: []batch.Failure[ports.Edge]{...}}` and return it as `error`.
 
-## Required imports (delta over previous droplets)
-
-```go
-import (
-    "context"
-    "sync"
-
-    "golang.org/x/sync/errgroup"
-
-    "github.com/evanmschultz/hylla/internal/core"
-    "github.com/evanmschultz/hylla/internal/ports"
-)
-```
-
-## Method signatures (verbatim from storage.go:554, 567)
-
-```go
-// WriteNodes implements ports.StoragePort. Per SPEC §2.10:243 + storage.go:545-554.
-func (a *Adapter) WriteNodes(ctx context.Context, nodes []ports.Node) error
-
-// WriteEdges implements ports.StoragePort. Per SPEC §2.10:245 + storage.go:562-567.
-func (a *Adapter) WriteEdges(ctx context.Context, edges []ports.Edge) error
-```
-
-## Required behavior
-
-### WriteNodes — three-pass
-
-1. **Pass 1 — validate ALL** — loop `for i := range nodes { if err := nodes[i].Core.Validate(&nodes[i]); err != nil { return fmt.Errorf("dgraph: WriteNodes: validate index %d: %w", i, err) } }`. ANY validation failure returns immediately with ZERO writes committed (all-or-nothing on validation per SPEC §2.10:243 + storage_fake.go:193-199).
-2. **Pass 2 — concurrent fan-out** — `g, gctx := errgroup.WithContext(ctx); g.SetLimit(a.cfg.PoolSize)`. For each node, `g.Go(func() error { return a.WriteNode(gctx, n) })`. Use the existing WriteNode method from droplet_11_2 so logic is not duplicated.
-3. **Pass 3 — accumulate failures** — track success/failure under a single `sync.Mutex` per goroutine. After `g.Wait()`, build `*ports.BatchWriteError{Succeeded, Failed}` and return it IF `len(Failed) > 0`. Return nil if all succeeded.
-
-### WriteEdges — same pattern as WriteNodes
-
-Validate via `edges[i].Validate()`, fan-out via `a.WriteEdge`, accumulate into `*ports.BatchWriteError`.
-
-## Acceptance criteria
-
-- **A1**: `batch.go` declares EXACTLY two exported methods: `WriteNodes` + `WriteEdges`.
-- **A2**: WriteNodes pass 1 validates EVERY node before issuing any mutation. The first validation failure short-circuits with ZERO writes (verified by test: 2-node batch with second invalid — assert WriteNode never called on either; mock the underlying mutation path or check via a test-only spy hook).
-- **A3**: WriteNodes pass 2 uses `errgroup.WithContext(ctx) + g.SetLimit(a.cfg.PoolSize)`. NO sequential loop calling WriteNode one-at-a-time (that would violate SPEC §1.1.17(d)).
-- **A4**: WriteNodes returns a `*ports.BatchWriteError` (pointer, not value) when any per-item write fails after validation. Callers extract via `var bwe *ports.BatchWriteError; errors.As(err, &bwe)` per storage.go:483 godoc.
-- **A5**: BatchWriteError.Succeeded is a non-nil slice when at least one write succeeded; nil/empty when all failed (per storage.go:485-493 contract).
-- **A6**: BatchWriteError.Failed entries carry `core.ArtifactRef` (per BatchWriteFailure shape at storage.go:457-466). For node batches use `node.Core.ArtifactRef`; for edge batches reconstruct the ref from edge metadata (Edge doesn't carry ArtifactRef directly; use zero-value ArtifactRef + capture index via custom wrap if needed — surface this as plan-QA-worthy if reconstruction is ambiguous).
-- **A7**: All-or-nothing validation: a 5-item batch with item[2] failing validation returns the validation error wrapped, and the test asserts zero WriteNode calls via a test-only counter on Adapter (use a `nodeWriteCounter` package-private atomic counter visible only in `_test.go` via the same package... actually use `package dgraph_test` and assert via integration — under HYLLA_INTEGRATION=1, post-batch query returns zero new rows).
-- **A8**: WriteEdges mirrors WriteNodes acceptance A1-A7 for edges.
-- **A9**: Empty batch (`len(nodes) == 0`) returns nil immediately (no error, no goroutines spawned). Same for empty edges.
-- **A10**: Godoc on each method explicitly cites SPEC §1.1.17(d) concurrent-fan-out invariant + SPEC §2.10:243/:245 all-or-nothing semantics.
-- **A11**: `batch_test.go` declares `package dgraph_test`. Tests cover:
-  - Empty batch returns nil.
-  - All-valid batch under HYLLA_INTEGRATION=1 returns nil + post-batch query confirms all nodes present.
-  - One-invalid-in-middle batch returns validation error with `"validate index 2:"` substring + zero post-batch new rows.
-  - Concurrency assertion: a 10-item batch under HYLLA_INTEGRATION=1 + PoolSize=5 completes in less wall time than 10× single WriteNode latency (measured via `time.Now`); accepts the test as a smoke-check, not a hard timing assertion (CI variance).
-  - BatchWriteError extraction via `errors.As` works for partial-failure paths (use a poisoned record that the adapter can't write — easiest with a malformed JSON injection via test helper, but if no such hook exists, skip this case to integration tests in 11_6).
-
-## Verification gates
-
-- `mage checkPkg internal/adapters/storage/dgraph` — passes.
-- Race detector clean (mage Check / CheckPkg already runs -race per magefile.go:162).
-- Coverage ≥70%.
-
-## Atomicity check
-
-batch.go ~200-300 LOC (two methods + accumulator helper + godoc). batch_test.go ~250-350 LOC. Close to the upper envelope; if builder returns >400 LOC code, split into 11_4a (WriteNodes) + 11_4b (WriteEdges).
-
-## Dependency surface (ORCH must add before dispatching builder)
-
-- `go get golang.org/x/sync@latest` — for errgroup.
-
-## Plan-QA-worthy decision
-
-- **BAT-D1**: BatchWriteError.Failed[i].Ref for edge batches — Edge has no ArtifactRef field. Options: (a) capture ArtifactRef from a per-batch implicit context (caller passes a single ArtifactRef alongside the edge batch — interface signature would change, blocked); (b) emit zero-value Ref + the index in Err.Error() so callers map back via position; (c) the Edge gains an implicit Ref by carrying source_node.ArtifactRef. SPEC §2.10:457-466 names `Ref core.ArtifactRef` but Edge doesn't have it. Surface to plan-QA: pick (b) — zero-value ArtifactRef with wrap error containing the index. Document the gap in BatchWriteError godoc.
-
-## Evidence trail
-
-- `internal/ports/storage.go:545-554` — WriteNodes contract.
-- `internal/ports/storage.go:562-567` — WriteEdges contract.
-- `internal/ports/storage.go:457-503` — BatchWriteError + BatchWriteFailure types.
-- `internal/ports/storage_fake.go:193-207` — all-or-nothing-then-record precedent.
-- `SPEC.md:243` — WriteNodes full text incl. fan-out invariant.
-- `SPEC.md:245` — WriteEdges full text.
-- `SPEC.md:279` — falsifiable invariant on serial-fan-out violation.
-- `POLYGLOT_GDD_DESIGN_NOTES.md:1275-1277` — DB concurrency contract.
+Atomicity verification: one production file and one test file, two public methods and one small accumulator pattern. This is 1-2 small blocks; split if implementation grows past the builder budget.
 """
 labels = ["dgraph", "batch", "concurrency", "drop-11"]
-packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
+packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph", "github.com/evanmschultz/hylla/internal/batch"]
 parent_id = "drop_011.drop.root"
 paths = ["internal/adapters/storage/dgraph/batch.go", "internal/adapters/storage/dgraph/batch_test.go"]
 role = "builder"
@@ -674,83 +258,29 @@ state = "todo"
 structural_type = "droplet"
 title = "WriteNodes + WriteEdges batch fan-out + BatchWriteError accumulation"
 updated_at = "2026-05-21T00:00:00Z"
-
 [droplet_11_5]
-blockers = ["drop_011.drop.droplet_11_4"]
+acceptance_criteria = """
+A1: `query.go` declares exactly two exported methods: `ReadNode` and `QueryNodes`.
+A2: First executable line of `ReadNode` is `if err := a.checkOpen(); err != nil { return ports.Node{}, err }`.
+A3: First executable line of `QueryNodes` is `if err := a.checkOpen(); err != nil { return nil, err }`.
+A4: `ReadNode` server-side filters by artifact_id, branch, node_id, and `version_end == core.OpenVersionEnd`.
+A5: `ReadNode` returns `ports.ErrArtifactNotFound` on miss so `errors.Is(err, ports.ErrArtifactNotFound)` succeeds.
+A6: `QueryNodes` applies `eq(artifact_id, $aid) AND eq(branch, $br)` from `q.ArtifactRef` server-side, not client-side post-filter.
+A7: `QueryNodes` returns a validation error for empty `q.ArtifactRef.ArtifactID` per fail-loud-always.
+A8: `QueryNodes` applies kind, limit/default limit, cursor, and current-version filters server-side where supported by DQL.
+A9: Tests enforce the ArtifactRef filter by writing/querying two artifact scopes and proving only the requested scope returns, without relying on client-side post-filter.
+A10: Tests cover closed guard before validation, ReadNode miss, malformed cursor, and `jsonToNode` extension dispatch.
+"""
+blockers = ["drop_011.drop.droplet_11_1"]
 created_at = "2026-05-21T00:00:00Z"
 description = """
-Author the read surface: `ReadNode` + `QueryNodes`. Read methods MUST return `ports.ErrArtifactNotFound` on miss — never `(Node{}, nil)` per SPEC §2.10:246 + storage.go:569-573. QueryNodes applies the scope-gate filter server-side per SPEC §1.1.16 (out-of-scope kinds never reach the caller).
+Author read surface `ReadNode` and `QueryNodes`. Evidence: root CE-7 requires blocker changed to droplet_11_1 because this file is disjoint from batch.go and only needs Adapter scaffolding. Root CE-4 requires `QueryNodes` to apply `eq(artifact_id, $aid) AND eq(branch, $br)` from `q.ArtifactRef` server-side per SPEC §3.1.1; empty ArtifactID returns validation error. Root CE-3 requires both public methods to call `checkOpen()` as the first executable line before validation.
 
-## Files this droplet writes
+Files: `internal/adapters/storage/dgraph/query.go` (new, not yet in tree) and `internal/adapters/storage/dgraph/query_test.go` (new, not yet in tree). Method signatures: `func (a *Adapter) ReadNode(ctx context.Context, ref core.ArtifactRef, id string) (ports.Node, error)`; `func (a *Adapter) QueryNodes(ctx context.Context, q ports.NodeQuery) ([]ports.Node, error)`.
 
-- `internal/adapters/storage/dgraph/query.go` (new) — ReadNode + QueryNodes methods on *Adapter + `jsonToNode` reverse-mapping helper.
-- `internal/adapters/storage/dgraph/query_test.go` (new) — table-driven query + ErrArtifactNotFound + scope-gate tests.
+Required behavior: `ReadNode` first checks open using `if err := a.checkOpen(); err != nil { return ports.Node{}, err }`, then validates non-empty ArtifactID/branch/id, filters server-side by artifact_id, branch, node_id, and `version_end == core.OpenVersionEnd`, returns raw `ports.ErrArtifactNotFound` on miss, and decodes the row into `ports.Node`. `QueryNodes` first checks open using `if err := a.checkOpen(); err != nil { return nil, err }`, then validates `q.ArtifactRef.ArtifactID` fail-loud, applies `eq(artifact_id, $aid) AND eq(branch, $br)` server-side, applies current-version filter, kind filter, limit, and cursor pagination server-side, and decodes all rows.
 
-## Method signatures (verbatim from storage.go:573, 580)
-
-```go
-// ReadNode implements ports.StoragePort. Per SPEC §2.10:246 + storage.go:569-573.
-func (a *Adapter) ReadNode(ctx context.Context, ref core.ArtifactRef, id string) (ports.Node, error)
-
-// QueryNodes implements ports.StoragePort. Per SPEC §2.10:247 + storage.go:575-580.
-func (a *Adapter) QueryNodes(ctx context.Context, q ports.NodeQuery) ([]ports.Node, error)
-```
-
-## Required behavior
-
-### ReadNode
-
-1. **Default to current version** — query filters `version_end == core.OpenVersionEnd` (i.e. `eq(version_end, $open)` where $open = math.MaxInt64) per SPEC §3.1.2 + storage.go:570.
-2. **DQL query** — `query q($aid: string, $br: string, $nid: string, $open: int) { node(func: eq(artifact_id, $aid)) @filter(eq(branch, $br) AND eq(node_id, $nid) AND eq(version_end, $open)) { artifact_id branch node_id kind version_start version_end summary content docstring language enrichment_algo_provenance enrichment_algo_version enrichment_status enrichment_review_due created_at updated_at package_import_path language_id uri heading_level slug domain doi publication_year } }`.
-3. **Miss → ErrArtifactNotFound** — if `len(resp.Json.node) == 0`, return `ports.Node{}, ports.ErrArtifactNotFound`.
-4. **Hit → unmarshal + populate** — `jsonToNode(resp.Json.node[0])` returns a populated `ports.Node` with the right *Ext pointer set based on Kind prefix.
-
-### QueryNodes
-
-1. **Default current version** — same `version_end == OpenVersionEnd` filter.
-2. **Scope filter** — when `q.Kind` is non-empty, apply `eq(kind, $kind)` filter server-side per SPEC §1.1.16 scope-gate.
-3. **Pagination** — when `q.Cursor` is non-empty, decode it as an opaque base64 string holding the last node's UID; use `after: $uid` DQL pagination. Empty cursor starts from the beginning.
-4. **Limit** — when `q.Limit > 0`, apply `first: <limit>`. Zero or negative means no limit (adapter-defined default applied at 1000 to prevent runaway).
-5. **Per-result unmarshal** — `jsonToNode` per row.
-
-## Acceptance criteria
-
-- **A1**: `query.go` declares EXACTLY two exported methods: `ReadNode` + `QueryNodes`.
-- **A2**: ReadNode returns `ports.ErrArtifactNotFound` on miss so `errors.Is(err, ports.ErrArtifactNotFound)` is true.
-- **A3**: ReadNode default-filters on `version_end == core.OpenVersionEnd` so current-version reads dominate.
-- **A4**: ReadNode populates the correct *Ext pointer based on Kind prefix (code.* → CodeExt, doc.* → DocExt, etc.). Unknown prefix populates none.
-- **A5**: QueryNodes applies `kind` filter server-side when `q.Kind != ""` per SPEC §1.1.16.
-- **A6**: QueryNodes applies `first: <limit>` when `q.Limit > 0`; defaults to 1000 when ≤0.
-- **A7**: QueryNodes pagination via `q.Cursor` decodes base64 → last UID → DQL `after:` pagination. Empty cursor starts at beginning. Malformed cursor returns `fmt.Errorf("dgraph: QueryNodes: malformed cursor: %w", err)` (NOT silently coerced to empty per [[fail-loud-always]]).
-- **A8**: `jsonToNode(raw json.RawMessage) (ports.Node, error)` private helper: unmarshals the per-predicate map into NodeCore + the matching *Ext pointer. Sets `Version.End = core.OpenVersionEnd` when the unmarshalled `version_end` equals `math.MaxInt64`.
-- **A9**: Godoc on each method cites SPEC §2.10 method paragraph + §3.1.2 version-pinned read.
-- **A10**: `query_test.go` declares `package dgraph_test`. Tests cover:
-  - ReadNode miss under HYLLA_INTEGRATION=1 → `errors.Is(err, ports.ErrArtifactNotFound)` true + returned Node is the zero value.
-  - ReadNode hit under HYLLA_INTEGRATION=1 → populated Node matches what WriteNode wrote.
-  - QueryNodes empty result → empty slice + nil error (NOT ErrArtifactNotFound — empty result is success).
-  - QueryNodes with Kind filter → only matching kind returned.
-  - QueryNodes with Limit=2 + 5 rows present → exactly 2 returned + Cursor non-empty.
-  - QueryNodes malformed cursor → error.
-  - jsonToNode unit test (no Docker): table-driven over (kind=code.Block, kind=doc.Section, kind=concept.Concept, kind=paper.Paper, kind=structural.Node) → correct *Ext pointer populated.
-
-## Verification gates
-
-- `mage checkPkg internal/adapters/storage/dgraph` — passes.
-- Coverage ≥70%. jsonToNode unit tests give coverage of the unmarshal branch without Docker.
-
-## Atomicity check
-
-query.go ~200-300 LOC. query_test.go ~220-300 LOC. Within envelope.
-
-## Evidence trail
-
-- `internal/ports/storage.go:569-573` — ReadNode.
-- `internal/ports/storage.go:575-580` — QueryNodes.
-- `internal/ports/storage.go:431-449` — NodeQuery DTO shape.
-- `internal/core/artifact_ref.go:93-102` — OpenVersionEnd constant.
-- `SPEC.md:246-247` — read-method contracts.
-- `SPEC.md:275` — ErrArtifactNotFound invariant.
-- Context7 `/dgraph-io/dgraph` — `NewReadOnlyTxn` + DQL query parameter pattern.
+Atomicity verification: one production file and one test file, two public methods plus decode helper. This is 1-2 small blocks.
 """
 labels = ["dgraph", "read", "query", "drop-11"]
 packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
@@ -761,140 +291,28 @@ state = "todo"
 structural_type = "droplet"
 title = "ReadNode + QueryNodes + ErrArtifactNotFound + scope-gate filter"
 updated_at = "2026-05-21T00:00:00Z"
-
 [droplet_11_6]
+acceptance_criteria = """
+A1: `interface_assertion.go` declares `var _ ports.StoragePort = (*Adapter)(nil)`.
+A2: `integration_test.go` starts with `//go:build integration` and uses `package dgraph_test`.
+A3: Fixture uses a literal pinned image tag of the form `dgraph/standalone:v25.X.Y`; no `:latest`, no floating tag, no placeholder remains after builder verification.
+A4: Builder records the DockerHub latest-stable verification in completion notes and commits the literal tag.
+A5: Integration tests cover all 9 StoragePort methods and Close-then-call behavior.
+A6: QueryNodes integration test proves server-side ArtifactRef scope by using at least two artifact refs and asserting only the requested scope is returned.
+A7: Batch partial failure tests use `errors.As` with `*batch.Result[ports.Edge]`; no `ports.BatchWriteError` expectation remains.
+A8: `magefile.go` declares `Integration()` with integration build tag and `HYLLA_INTEGRATION=1`, and documents Docker requirement.
+A9: This droplet does not add `closed atomic.Bool`, `errClosed`, `checkOpen`, or public-method guard edits; those belong to 11_1 through 11_5.
+"""
 blockers = ["drop_011.drop.droplet_11_5"]
 created_at = "2026-05-21T00:00:00Z"
 description = """
-Author the integration-test surface: testcontainers-go DGraph v25 fixture spinning up a real DGraph Alpha + Zero pair, end-to-end exercise of all 9 StoragePort methods against the live container, and the compile-time `var _ ports.StoragePort = (*Adapter)(nil)` assertion. Also adds the `Integration` Mage target gated by `HYLLA_INTEGRATION=1` per CLAUDE.md "`mage integration` is opt-in".
+Author the integration-test and final assertion surface only: testcontainers-go DGraph fixture, `integration_test.go`, `interface_assertion.go`, and `mage Integration` target. Evidence: root CE-3 says this droplet must drop the closed-flag ripple entirely because lifecycle/guards are handled in 11_1 through 11_5. Root CE-6 requires a concrete pinned `dgraph/standalone:v25.X.Y` tag; builder verifies current latest stable via DockerHub at droplet start and commits the literal tag. Root CE-1 confirms the interface assertion targets the 9-method StoragePort surface.
 
-## Files this droplet writes
+Files: `internal/adapters/storage/dgraph/interface_assertion.go` (new, not yet in tree), `internal/adapters/storage/dgraph/integration_test.go` (new, not yet in tree), and `magefile.go` (modify). `interface_assertion.go` contains `var _ ports.StoragePort = (*Adapter)(nil)`. `integration_test.go` uses `//go:build integration`, package `dgraph_test`, testcontainers-go, and a pinned `dgraph/standalone:v25.X.Y` image. `magefile.go` adds `Integration()` to run `go test -race -tags=integration -timeout=10m ./...` with `HYLLA_INTEGRATION=1`.
 
-- `internal/adapters/storage/dgraph/interface_assertion.go` (new) — single-line file with the compile-time assertion.
-- `internal/adapters/storage/dgraph/integration_test.go` (new) — testcontainers-go fixture + full StoragePort surface test.
-- `magefile.go` (modify) — add `Integration` target.
+Required integration coverage: exercise `UpsertArtifact`, `DeleteArtifact`, `WriteNode`, `WriteNodes`, `WriteEdge`, `WriteEdges`, `ReadNode`, `QueryNodes`, and `Close` against the live container, including batch partial failure via `errors.As` to `*batch.Result[ports.Edge]`, QueryNodes ArtifactRef scope isolation, ErrArtifactNotFound on read/delete miss, and Close-then-call returning `errClosed`/closed error from the guards already planned upstream.
 
-## Required content
-
-### interface_assertion.go (exactly 7 lines)
-
-```go
-package dgraph
-
-import "github.com/evanmschultz/hylla/internal/ports"
-
-// Compile-time assertion: *Adapter satisfies ports.StoragePort. Mirrors the
-// FakeStorage pattern at storage_fake.go:152.
-var _ ports.StoragePort = (*Adapter)(nil)
-```
-
-If any of droplets 11_1..11_5 dropped a method, the build fails HERE — that's the load-bearing interface-drift gate per drop_008 precedent.
-
-### integration_test.go
-
-```go
-//go:build integration
-
-package dgraph_test
-
-import (
-    "context"
-    "errors"
-    "testing"
-    "time"
-
-    "github.com/testcontainers/testcontainers-go"
-    "github.com/testcontainers/testcontainers-go/wait"
-
-    "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
-    "github.com/evanmschultz/hylla/internal/core"
-    "github.com/evanmschultz/hylla/internal/ports"
-)
-```
-
-Use the `//go:build integration` tag so `mage check` (default) does NOT pick up this file; `mage integration` builds with `-tags=integration`.
-
-The testcontainers fixture spins up DGraph v25 — use the Standalone image `dgraph/standalone:v25.x.x` (latest verified via Context7) which bundles Alpha + Zero. Wait on `wait.ForLog("DGraph Alpha started in healthy state")` or HTTP 200 on the `/health` endpoint at port 8080.
-
-### Required test functions
-
-- `TestIntegration_UpsertArtifact_then_ReadArtifact` — call UpsertArtifact then verify via a raw DQL query (skip if a future ReadArtifact method lands; for now just confirm the mutation succeeds).
-- `TestIntegration_WriteNode_ReadNode_roundtrip` — full happy-path: UpsertArtifact + WriteNode + ReadNode + assert all NodeCore fields round-trip + Ext pointer populated correctly.
-- `TestIntegration_WriteNode_ErrArtifactNotFound_on_ReadMiss` — UpsertArtifact only, then ReadNode for non-existent ID → `errors.Is(err, ports.ErrArtifactNotFound)` true.
-- `TestIntegration_WriteEdge_then_query` — WriteEdge then DQL-query that the edge predicates round-trip.
-- `TestIntegration_WriteNodes_concurrent_batch` — 20-node batch, PoolSize=5, assert all 20 land + post-batch QueryNodes returns 20.
-- `TestIntegration_WriteNodes_AllOrNothing_on_ValidationFailure` — 5-node batch with node[2] invalid → returns validation error + post-batch QueryNodes returns 0.
-- `TestIntegration_WriteEdges_BatchWriteError_PartialSuccess` — construct a batch where some edges hit a constraint violation (forward-only rewind) post-validation → BatchWriteError with non-empty Succeeded + non-empty Failed.
-- `TestIntegration_QueryNodes_ScopeFilter_KindRestricts` — write 10 code nodes + 10 doc nodes; QueryNodes with Kind="code.Block" returns only the 10 code rows.
-- `TestIntegration_DeleteArtifact_cascadesNodes` — UpsertArtifact + WriteNodes(5) + DeleteArtifact + ReadNode → ErrArtifactNotFound; QueryNodes returns 0.
-- `TestIntegration_Close_then_call_returns_error` — Close() then any method → error string contains "closed" or similar. (Builder MAY need to add a closed-flag check on *Adapter in this droplet — explicit acceptance criterion A6 below.)
-
-### magefile.go modification
-
-Add target:
-
-```go
-// Integration runs the rebuild's opt-in integration tests against live testcontainer
-// fixtures. Per CLAUDE.md "Build Verification" §4: `mage integration` is opt-in —
-// only run when the drop's scope touches live provider / MCP enrichment / config
-// behavior, or for the DGraph adapter (DROP_11+).
-//
-// Requires Docker running. Sets HYLLA_INTEGRATION=1 + builds with -tags=integration.
-func Integration() error {
-    cmd := exec.Command("go", "test", "-race", "-tags=integration", "-timeout=10m", "./...")
-    cmd.Env = append(os.Environ(), "HYLLA_INTEGRATION=1")
-    cmd.Stdout = os.Stdout
-    cmd.Stderr = os.Stderr
-    if err := cmd.Run(); err != nil {
-        return fmt.Errorf("mage integration: %w", err)
-    }
-    return nil
-}
-```
-
-## Acceptance criteria
-
-- **A1**: `interface_assertion.go` declares the compile-time assertion `var _ ports.StoragePort = (*Adapter)(nil)`. If droplets 11_1..11_5 missed a method, THIS file refuses to compile.
-- **A2**: `integration_test.go` has the `//go:build integration` build tag at the top so it's excluded from `mage check`.
-- **A3**: testcontainers-go fixture uses `dgraph/standalone:latest` (or the verified-latest tag) image + waits on the Alpha health endpoint before any test runs.
-- **A4**: All 10 listed test functions present. Each uses a fresh container OR a shared container with per-test ArtifactRef isolation (planner accepts either; builder picks per testcontainers best practice).
-- **A5**: `magefile.go` declares `Integration()` target with `-tags=integration` + HYLLA_INTEGRATION=1 env.
-- **A6**: `*Adapter` gains a `closed atomic.Bool` field; every method (UpsertArtifact, DeleteArtifact, WriteNode, WriteNodes, WriteEdge, WriteEdges, ReadNode, QueryNodes) checks `if a.closed.Load() { return ...errClosed }` (or `ports.Node{}, errClosed` for read methods) BEFORE any other work. Close() sets `a.closed.Store(true)`. `errClosed = errors.New("dgraph: adapter is closed")` (or similar) declared once in `client.go`. THIS adds a single-method-edit to client.go + 8 single-line guards across the other 5 files — declare each guard as a one-line edit per file per [[atomic-granularity-rule]]; if the builder hits >2 blocks, split the closed-guard work into a sibling droplet 11_6.5.
-- **A7**: integration_test.go file uses `package dgraph_test` (external test package, matching the precedent across drop_008/drop_010).
-- **A8**: NO test in integration_test.go reaches outside the StoragePort interface — every assertion is via interface methods + raw DQL queries for ground truth.
-- **A9**: Mage Integration target documents in godoc that Docker MUST be running + cites CLAUDE.md "`mage integration` is opt-in".
-- **A10**: Drop-end commit message convention noted in droplet completion notes: when ALL 7 droplets close green, drop_011 closeout opens with this droplet's completion as the precondition for `mage integration` going green.
-
-## Verification gates
-
-- `mage check` — passes (integration_test.go excluded by build tag).
-- `mage checkPkg internal/adapters/storage/dgraph` — passes (the interface_assertion.go forces all 9 methods to be present + correctly-typed).
-- `mage integration` — under HYLLA_INTEGRATION=1 + Docker running, all 10 integration tests pass.
-- Coverage gate ≥70% on the dgraph package via mage check (NOT integration; integration tests aren't counted toward the unit gate).
-
-## Atomicity check
-
-This droplet is the LARGEST. integration_test.go ~300-450 LOC across 10 test functions. interface_assertion.go ~7 LOC. magefile.go +15-25 LOC. closed-flag work adds ~10 LOC across 6 files. Total: borderline. If builder returns >500 LOC test code, split closed-flag work + Mage target into a sibling 11_6.5 droplet. Planner accepts the risk + flags it as a SPLIT-CANDIDATE in build-QA.
-
-## Dependency surface (ORCH must add before dispatching builder)
-
-- `go get github.com/testcontainers/testcontainers-go@latest`.
-- `go get github.com/testcontainers/testcontainers-go/wait@latest`.
-
-## Evidence trail
-
-- `internal/ports/storage.go:505-587` — full StoragePort interface (interface_assertion.go's load-bearing target).
-- `internal/ports/storage_fake.go:152` — interface-assertion pattern precedent.
-- `magefile.go:107-131` — CheckPkg pattern (Integration mirrors but with -tags + env).
-- `CLAUDE.md` "Build Verification" §4 — opt-in integration discipline.
-- `SPEC.md:586` — Close-then-call contract.
-- Context7 `/dgraph-io/dgraph` — `dgraph/standalone` Docker image + healthcheck pattern.
-
-## Plan-QA-worthy decisions surfaced
-
-- **INT-D1**: One container per test OR one shared container with per-test ArtifactRef isolation — testcontainers-go best practice is shared-when-possible for speed; per-test for isolation. Planner picks shared + per-test ArtifactRef as the default; flag for plan-QA confirmation.
-- **INT-D2**: closed-flag enforcement on Close() is a cross-droplet ripple. If the builder returns over-budget, defer the 6-file closed-guard edits to droplet 11_6.5. Surfaced as SPLIT-CANDIDATE.
-- **INT-D3**: `dgraph/standalone` Docker image tag — pin to the LATEST stable v25.x.x. Surfaced because Context7 returned `v250` for the Go client but image versioning is separate; builder verifies via DockerHub before pinning.
+Atomicity verification: integration_test.go plus a tiny assertion file plus a small Mage target. This is 1-2 small blocks if tests stay focused; split if the integration file grows beyond builder budget.
 """
 labels = ["dgraph", "testcontainers", "integration", "mage", "drop-11"]
 packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
@@ -905,3 +323,29 @@ state = "todo"
 structural_type = "droplet"
 title = "testcontainers-go DGraph fixture + integration_test.go + interface assertion + mage Integration target"
 updated_at = "2026-05-21T00:00:00Z"
+
+[build_qa_proof_droplet_11_1]
+completed_at = "2026-05-21T23:55:00Z"
+created_at = "2026-05-21T23:55:00Z"
+description = "Verdict: PASS. All 11 droplet_11_1 acceptance criteria (A1-A11) verified with direct file:line evidence in client.go + client_test.go. Config shape exact (A1), Adapter shape exact (A2), errClosed + checkOpen scaffolding correct (A3), NewAdapter signature + validate-first (A4), //go:embed schema.dql + var schemaDQL string with no parser (A5), grpc.NewClient with WithTransportCredentials (A6), insecure.NewCredentials + credentials.NewTLS (A7), dgo + api.NewDgraphClient + single Alter (A8), Close idempotent + nil-guards + single conn.Close (A9), table-driven Config + closed-state tests with no Docker (A10), no StoragePort interface assertion deferred to droplet 11_6 (A11). Test extension: 4 new NewAdapter error-path unit tests + makeSelfSignedCertKey helper bring pkg coverage from 47.5% to 86.4% (above 70% gate). No //go:build tag on client_test.go. No Docker dependency. mage checkPkg ./internal/adapters/storage/dgraph reports coverage: 86.4% of statements."
+labels = ["build-qa", "round-1", "go", "pass-clean", "test-extension"]
+outcome = "success"
+parent_id = "drop_011.drop.root"
+role = "qa-proof"
+state = "complete"
+target_id = "drop_011.drop.droplet_11_1"
+title = "Go build-QA R1 proof (droplet_11_1 — client + test extension)"
+updated_at = "2026-05-21T23:55:00Z"
+
+[build_qa_falsification_droplet_11_1]
+completed_at = "2026-05-21T23:55:00Z"
+created_at = "2026-05-21T23:55:00Z"
+description = "Verdict: PASS. No defensible counterexample reproduced. Attack vectors: (1) TestNewAdapter_UnreachableEndpoint_AlterTimeoutWraps port-1 flakiness — held under mage checkPkg + mage check; (2) Adapter.closed atomic.Bool race vs Close + checkOpen concurrent invocations — checkOpen returns raw errClosed, nil-receiver guarded, idempotent Close path correct; (3) errClosed sentinel propagation across wrap path — errors.Is(err, errClosed) holds; (4) idempotent Close semantics on conn.Close error first-call — code returns nil on second call after closed flag is set, acceptable per A9 'same non-panic outcome'; (5) TLS edge cases (empty cert, malformed PEM, cert path = directory) — held; (6) AC drift A1-A11 vs code — all satisfied; (7) R2 absorption directives CE-2/CE-3/CE-8 — all applied correctly; (8) coverage gaming — new tests assert error content + nil/non-nil outcomes, not bare line touching; (9) makeSelfSignedCertKey helper produces valid PEM that tls.LoadX509KeyPair accepts (so test 3 reaches CA branch as claimed); (10) mage checkPkg AND mage check both green at 86.4% pkg coverage. Non-blocking observation: persona allowlist references `mage testFunc *` but the magefile has no testFunc target — surface as follow-up cleanup, not blocking this drop."
+labels = ["build-qa", "round-1", "go", "pass-clean", "test-extension"]
+outcome = "success"
+parent_id = "drop_011.drop.root"
+role = "qa-falsification"
+state = "complete"
+target_id = "drop_011.drop.droplet_11_1"
+title = "Go build-QA R1 falsification (droplet_11_1 — client + test extension)"
+updated_at = "2026-05-21T23:55:00Z"

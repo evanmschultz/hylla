@@ -93,11 +93,17 @@ db_name = 'agents_md'
 type = 'section'
 updated = 2026-05-21T22:01:25.631475Z
 
+[CLAUDE.go-development-rules]
+created = 2026-05-21T23:28:46.044295Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-21T23:28:46.044295Z
+
 [CLAUDE.orchestrator-as-hub]
 created = 2026-05-20T22:24:19.742916Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-21T22:01:25.61693Z
+updated = 2026-05-22T00:57:31.439276Z
 
 [CLAUDE.orchestrator-role-boundaries]
 created = 2026-05-20T22:24:19.780793Z
@@ -616,53 +622,183 @@ updated = 2026-05-21T07:36:50.50914Z
 
 [drop_011]
 [drop_011.drop]
+[drop_011.drop.build_qa_falsification_droplet_11_1]
+created = 2026-05-22T01:02:41.248237Z
+db_name = 'cascade'
+type = 'qa_falsification'
+updated = 2026-05-22T01:02:41.248237Z
+
+[drop_011.drop.build_qa_proof_droplet_11_1]
+created = 2026-05-22T01:02:41.235623Z
+db_name = 'cascade'
+type = 'qa_proof'
+updated = 2026-05-22T01:02:41.235623Z
+
 [drop_011.drop.droplet_11_0]
 created = 2026-05-21T17:22:21.407402Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T17:22:21.407402Z
+updated = 2026-05-21T23:12:37.724757Z
 
 [drop_011.drop.droplet_11_1]
 created = 2026-05-21T17:22:21.420741Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T17:22:21.420741Z
+updated = 2026-05-21T23:27:40.057645Z
 
 [drop_011.drop.droplet_11_2]
 created = 2026-05-21T17:22:21.432658Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T17:22:21.432658Z
+updated = 2026-05-21T22:52:32.789819Z
 
 [drop_011.drop.droplet_11_3]
 created = 2026-05-21T17:22:21.443531Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T17:22:21.443531Z
+updated = 2026-05-21T22:52:32.800984Z
 
 [drop_011.drop.droplet_11_4]
 created = 2026-05-21T17:22:21.453514Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T17:22:21.453514Z
+updated = 2026-05-21T22:52:32.811786Z
 
 [drop_011.drop.droplet_11_5]
 created = 2026-05-21T17:22:21.463557Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T17:22:21.463557Z
+updated = 2026-05-21T22:52:32.822468Z
 
 [drop_011.drop.droplet_11_6]
 created = 2026-05-21T17:22:21.475072Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T17:22:21.475072Z
+updated = 2026-05-21T22:52:32.833054Z
 
 [drop_011.drop.root]
 created = 2026-05-21T17:14:01.711399Z
 db_name = 'cascade'
 type = 'drop'
 updated = 2026-05-21T18:57:39.044073Z
+
+[drop_012]
+[drop_012.drop]
+[drop_012.drop.planner_recommendations]
+created = 2026-05-21T23:05:56.195917Z
+db_name = 'cascade'
+type = 'planner'
+updated = 2026-05-21T23:08:35.345635Z
+
+[drop_012.drop.root]
+created = 2026-05-21T22:58:48.51105Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-21T22:58:48.51105Z
+
+[drop_013]
+[drop_013.drop]
+[drop_013.drop.droplet_13_0]
+created = 2026-05-21T23:08:00.761224Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-21T23:08:00.761224Z
+
+[drop_013.drop.droplet_13_1]
+created = 2026-05-21T23:08:00.774847Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-21T23:27:40.076774Z
+
+[drop_013.drop.droplet_13_2]
+created = 2026-05-21T23:08:00.789084Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-21T23:08:00.789084Z
+
+[drop_013.drop.root]
+created = 2026-05-21T22:58:48.521993Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-21T23:27:40.086881Z
+
+[drop_014]
+[drop_014.drop]
+[drop_014.drop.droplet_14_1]
+created = 2026-05-21T23:07:06.887664Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-21T23:23:01.028948Z
+
+[drop_014.drop.droplet_14_2]
+created = 2026-05-21T23:07:27.631905Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-21T23:27:40.04246Z
+
+[drop_014.drop.root]
+created = 2026-05-21T22:58:48.537144Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-21T23:34:03.089967Z
+
+[drop_015]
+[drop_015.drop]
+[drop_015.drop.droplet_15_1_artifact_row]
+created = 2026-05-21T23:07:15.257096Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-21T23:07:15.257096Z
+
+[drop_015.drop.droplet_15_2_search_components]
+created = 2026-05-21T23:08:26.236956Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-21T23:08:26.236956Z
+
+[drop_015.drop.droplet_15_3_graph_view_stub]
+created = 2026-05-21T23:08:26.266836Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-21T23:08:26.266836Z
+
+[drop_015.drop.droplet_15_4_ingest_progress_bar]
+created = 2026-05-21T23:08:26.278753Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-21T23:08:26.278753Z
+
+[drop_015.drop.droplet_15_5_settings_panel_form]
+created = 2026-05-21T23:08:26.289061Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-21T23:08:26.289061Z
+
+[drop_015.drop.droplet_15_6_mobile_chrome_primitives]
+created = 2026-05-21T23:08:26.299755Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-21T23:08:26.299755Z
+
+[drop_015.drop.droplet_15_7_component_index_and_e2e_manifest]
+created = 2026-05-21T23:08:26.310766Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-21T23:08:26.310766Z
+
+[drop_015.drop.root]
+created = 2026-05-21T22:58:48.547981Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-21T22:58:48.547981Z
+
+[drop_016]
+[drop_016.drop]
+[drop_016.drop.root]
+created = 2026-05-21T23:29:16.720253Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-21T23:29:16.720253Z
 
 [ta-closeout]
 created = 2026-05-20T22:22:45.400151Z
@@ -710,13 +846,13 @@ updated = 2026-05-21T17:44:38.701153Z
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-21T17:44:38.722465Z
+updated = 2026-05-22T00:56:47.192786Z
 
 [ta-go-qa-proof]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-21T17:44:38.712272Z
+updated = 2026-05-22T00:56:47.180168Z
 
 [ta-ta-closeout]
 created = 2026-05-20T22:22:45.400151Z

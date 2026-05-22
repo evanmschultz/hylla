@@ -1,0 +1,66 @@
+[root]
+blockers = []
+created_at = "2026-05-21T22:35:00Z"
+description = """
+Doc adapter research spike per SPEC §11.10:1872 + POLYGLOT XII.2:723. **Planner-only deliverable** — NO Go code; produce a per-format recommendation table covering Markdown, HTML, CSS doc formats with: parser-library recommendation, structural-node mapping plan, embedding strategy, edge-emission plan to code symbols.
+
+## Scope
+- Per-format recommendation rows for `.md`, `.html`, `.css` (plus optional `.rst`, `.txt`).
+- Library-vs-tree-sitter-vs-custom decision per format.
+- Cross-reference SPEC §4.11 doc↔code edges + §3.4.3.
+- Output: a single planner record's `description` field carrying the recommendation table — no source files touched.
+
+## Parallel with DROP_11
+This is planner-only research. File-disjoint from DROP_11 (DGraph adapter). Per research agent CE-3 finding, parallel-eligible with DROP_11.
+
+## Acceptance criteria
+- A1: Recommendation table covers Markdown + HTML + CSS at minimum.
+- A2: Each row cites SPEC + at least one Context7 library reference.
+- A3: No Go source files modified; planner record holds the deliverable.
+- A4: Downstream DROP_13/14/15 (doc adapters) can dispatch directly off this spike's recommendations without re-research.
+
+## Reference precedents
+- SPEC §11.10:1872 (DROP_12 declaration), §3.4.3 (docs↔code edges new requirement), §4.11 (doc-section/docstring → code edges).
+- POLYGLOT XII.2:723 (per-format recommendation intent).
+"""
+drop_number = 12.0
+packages = []
+paths = []
+role = "planner"
+state = "todo"
+structural_type = "drop"
+title = "drop_012: doc adapter research spike (SPEC §11.10 DROP_12)"
+updated_at = "2026-05-21T22:35:00Z"
+
+[planner_recommendations]
+completed_at = "2026-05-21T22:50:00Z"
+created_at = "2026-05-21T22:50:00Z"
+description = """
+# Doc Adapter Recommendation Table
+
+| Format extension(s) | Library / grammar / custom decision + rationale | Structural-node mapping plan | Embedding strategy | Edge-emission plan to code symbols per SPEC §4.11 | Context7 library ref |
+|---|---|---|---|---|---|
+| `.md`, `.markdown` | Use `github.com/yuin/goldmark` rather than tree-sitter or custom parsing. Rationale: Context7 `/yuin/goldmark` documents a Go-native AST pipeline, parser options for auto heading IDs and attributes, and GFM extensions for tables, task lists, links, and footnotes. This gives source-structured nodes without inventing a Markdown parser. | Map document root to artifact node. Map headings to doc-section nodes keyed by heading path + generated/explicit slug. Attach paragraphs, lists, tables, block quotes, and fenced code blocks as child content spans. Preserve fenced code language and heading ancestry as metadata. | Embed section chunks, not whole files. For each heading section, concatenate heading path, nearby prose, list/table summaries, and short fenced-code summaries. Keep fenced code as metadata and optionally embed only comments/prose-like snippets to avoid code-heavy vectors. | Emit candidate doc→code edges when a section contains explicit symbol references, fenced code with language tags, relative links to source files, anchors matching known symbol slugs, or docstring-style API descriptions. Downstream implementation must resolve candidates through existing code-symbol graph lookup before persisting edges; unresolved candidates stay metadata, not graph edges. SPEC anchors: §3.4.3 docs↔code requirement; §4.11 doc-section/docstring → code edges. | `/yuin/goldmark`: AST pipeline, parser options including `parser.WithAutoHeadingID()` / `parser.WithAttribute()`, and GFM extensions. |
+| `.html`, `.htm` | Use `golang.org/x/net/html` tokenizer/tree parser for implementation, with HTML semantic behavior informed by Context7 `/w3c/html`; avoid regex and avoid browser DOM dependencies in the adapter. Rationale: HTML is malformed-tolerant and tree-structured; a streaming/token tree parser supports headings, anchors, links, metadata, and code blocks without running JS. | Map `<html>`/document root to artifact node. Map `<section>`, `<article>`, heading ranks `<h1>`-`<h6>`, and elements with stable `id` attributes to doc-section nodes. Map `<pre><code>`, `<dl>`, `<table>`, navigation landmarks, and anchor text as structured children/metadata. Preserve URL, id, class, rel, and heading hierarchy. | Embed visible text by section subtree. Exclude script/style text from prose embeddings by default; store them as metadata or route CSS text to the CSS adapter when standalone enough. Include heading path, anchor id, nearby link labels, and code-block summaries. | Emit candidate edges from `<a href>` to repo-relative paths/fragments, from code/pre content with known language classes, from `id`/fragment anchors matching documented symbols, and from API-like definition lists/tables. Resolve through code-symbol lookup before writing SPEC §4.11 edges. External URLs become resource refs unless they target the same artifact corpus. | `/w3c/html`: semantic sections, links, attributes, anchors, and HTML section taxonomy. Implementation library candidate: `golang.org/x/net/html` to be verified by downstream builder before code. |
+| `.css` | Use a dedicated CSS parser or tree-sitter CSS grammar; do not use regex. Rationale: CSS has nested at-rules, grouped selectors, comments, declaration blocks, functions, and strings. Context7 did not return a Go-specific parser in the allowed query budget, so downstream implementation must confirm the exact Go module/grammar before coding. | Map stylesheet root to artifact node. Map top-level rules, grouped selector rules, at-rules (`@media`, `@supports`, `@keyframes`, `@import`, `@layer`), declarations, and comment blocks to structured nodes. Preserve selector list, declaration property names, source ranges, and at-rule nesting as metadata. | Embed selector/declaration summaries by rule group: selector list, at-rule context, property names, custom properties, and nearby comments. Avoid embedding minified raw CSS as a single chunk; chunk by rule/at-rule and cap long declaration bodies. | Emit candidate edges from selectors to HTML/component symbols only when selectors reference stable IDs/classes/data attributes that downstream code-symbol lookup can resolve. Emit import/resource edges for `@import` and `url(...)`. Emit doc→code edges for comments that name files/symbols, but persist SPEC §4.11 code-symbol edges only after resolution. | `/websites/css-tricks_almanac`: selector structures including grouped, descendant, and attribute selectors. Exact parser library is a downstream verification unknown. |
+| `.rst` | Optional. Prefer a real reStructuredText parser if the corpus contains RST; otherwise defer. Do not custom-parse beyond a conservative plain-text fallback. Rationale: RST directives, roles, and references are too semantic for ad hoc parsing. | Map title adornment sections, directives, literal blocks, field lists, and references to doc-section nodes where the parser exposes them. If no parser is selected, map only coarse paragraph blocks under one document node. | Embed by section when parsed; otherwise paragraph-window chunks with file path and inferred heading metadata. | Emit candidate edges from explicit roles/references, literal-block language tags, and symbol-like API mentions only after downstream code-symbol resolution. | No Context7 library-specific RST ref was resolved in this spike; downstream must verify parser choice if RST becomes in-scope. |
+| `.txt`, `.text` | Optional. Use custom conservative segmentation only: headings by simple underline/all-caps heuristics, blank-line paragraph grouping, and no syntax claims. Rationale: TXT has no reliable grammar; keep behavior low-risk. | Map file to artifact node, coarse sections to doc-section nodes when headings are clear, and paragraphs as content spans. Preserve line offsets. | Embed paragraph windows with path, inferred heading, and neighboring context. | Emit no automatic code-symbol edges by default. Only explicit file paths, fully qualified symbols, or unambiguous inline references become candidates, and all require downstream resolution before SPEC §4.11 edge persistence. | No Context7 library needed; this is a deliberately minimal custom fallback. |
+
+## Downstream Dispatch Notes
+
+- Do not create a universal doc parser abstraction until at least two concrete adapters prove shared behavior. Start with consumer-side interfaces and keep parser-specific AST handling internal to each adapter.
+- Minimum viable downstream split: Markdown adapter, HTML adapter, CSS adapter. RST/TXT should remain deferred unless fixture corpus evidence requires them.
+- Builder tasks must verify concrete repository symbols, package paths, and test names with Hylla/LSP before writing task descriptions. This spike intentionally avoids claiming those symbols.
+- Verification for implementation drops should include table-driven parser fixtures covering headings/anchors, links, code blocks, malformed input, empty files, and unresolved code-symbol candidates.
+- Race-sensitive paths are low for pure parsing, but future adapters should avoid shared mutable parser state or protect caches explicitly.
+"""
+labels = ["drop-12", "doc-adapter", "planner-only", "research"]
+outcome = "success"
+packages = []
+parent_id = "drop_012.drop.root"
+paths = []
+role = "planner"
+state = "complete"
+structural_type = "segment"
+title = "doc adapter format recommendations"
+updated_at = "2026-05-21T22:50:00Z"
