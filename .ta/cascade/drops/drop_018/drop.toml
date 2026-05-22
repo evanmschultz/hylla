@@ -1,0 +1,44 @@
+[root]
+blockers = ["drop_017.drop.root"]
+created_at = "2026-05-22T01:30:00Z"
+description = """
+Responsive design plan + execution for Hylla's 6 FE routes (Dashboard, Artifacts, Graphs, Search, Ingestion, Settings) across 375px / 768px / 1280px viewports. Hylla is Wails-first today but designed for later web reuse (same Astro+Solid tree), so responsive must work even though desktop Wails min-width is wider.
+
+## Approach (per research recommendations)
+
+- **Breakpoints**: 375 / 768 / 1280 (mobile / tablet / desktop). Target 375 even on Wails desktop for future web reuse.
+- **Layering**: media queries for shell-level transitions only; `@container` for component-level adaptation; `@layer` for Hylla-local overrides on top of `@hylla/stil`; `:has()` for state styling where it replaces JS. NO JS viewport logic.
+- **Layout strategy (hybrid)**: shell stays desktop-capable (Wails-first today); cards / lists / forms / secondary panels are mobile-first internally so the tree ports cleanly to later web use.
+- **Route priority** (per research §3.12): shared shell first → Artifacts + Search → Graphs + Ingestion → Dashboard + Settings.
+- **@hylla/stil is authority** for tokens / chrome / spacing / typography. Prefer Hylla wrapper classes + `@layer` overrides; upstream into Stil if responsive shell behavior is fundamentally missing.
+
+## Verification
+
+- Playwright at each viewport (375 / 768 / 1280) via Playwright `devices` config + project matrix.
+- Visual smoke on each route at each breakpoint.
+- Manual macOS visual-smoke layered defense for WKWebView fidelity (Chromium-vs-WebKit2 gap).
+
+## Sequencing
+
+- **Blocked on drop_017.drop.root**: responsive QA before honest Playwright is low-trust (would verify against the binding-less surface). Planner can fire NOW (research-only); builders gate on drop_017 close.
+
+## Planner-spawned droplets (to be created by the planner dispatch)
+
+Planner will decompose into route-specific droplets per the route priority. Likely shape: shell-responsive droplet (highest priority, shared dependency) → per-route droplets (Artifacts, Search first; then Graphs, Ingestion; then Dashboard, Settings).
+
+## Reference precedents
+
+- `drop_009` (wails milestone 1.5 — the 6 FE routes shell).
+- `drop_015` (FE-milestone-2-A pure Solid — component layer, plan-QA R2 pending dev CE-1).
+- `@hylla/stil` design system at `../../../../stil/main`.
+- `docs/wails-e2e-playwright-best-practices-2026-05-22.md` §4 (WKWebView fidelity caveat).
+"""
+drop_number = 18.0
+labels = ["fe", "responsive", "mobile-adaptable", "wails", "phase-2"]
+packages = ["ui/frontend"]
+paths = []
+role = "planner"
+state = "todo"
+structural_type = "drop"
+title = "Responsive design — 6-route mobile-adaptable across 375/768/1280 viewports"
+updated_at = "2026-05-22T01:30:00Z"

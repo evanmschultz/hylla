@@ -800,6 +800,40 @@ db_name = 'cascade'
 type = 'drop'
 updated = 2026-05-21T23:29:16.720253Z
 
+[drop_017]
+[drop_017.drop]
+[drop_017.drop.droplet_17_1]
+created = 2026-05-22T03:12:20.854599Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-22T03:12:20.854599Z
+
+[drop_017.drop.droplet_17_2]
+created = 2026-05-22T03:12:20.865661Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-22T03:12:20.865661Z
+
+[drop_017.drop.droplet_17_3]
+created = 2026-05-22T03:12:20.876269Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-22T03:12:20.876269Z
+
+[drop_017.drop.root]
+created = 2026-05-22T03:12:20.837905Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-22T03:12:20.837905Z
+
+[drop_018]
+[drop_018.drop]
+[drop_018.drop.root]
+created = 2026-05-22T03:12:20.88633Z
+db_name = 'cascade'
+type = 'drop'
+updated = 2026-05-22T03:12:20.88633Z
+
 [ta-closeout]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
