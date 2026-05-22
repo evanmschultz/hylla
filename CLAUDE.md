@@ -87,6 +87,24 @@ Long prompts to the .sh dispatcher: `--prompt-file ./task.md` (or `--prompt "...
 
 Persona `tools:` YAML frontmatter line IS the sandbox spec — both channels read it (Agent tool as the allowed-tool list, .sh dispatcher as `--allowedTools` passed to the spawned `claude -p` session).
 
+### Pre-dispatch persona allowlist check (MANDATORY)
+
+BEFORE any `Agent` tool dispatch (claude-native channel), audit the spawn prompt against the target persona's `tools:` YAML allowlist:
+
+1. Enumerate every Bash command, MCP tool, and shell invocation the spawn prompt explicitly asks the agent to run.
+2. Fetch the persona record via `mcp__ta__get` (e.g. id `ta-go-qa-proof`) and verify each is present in `tools:`.
+3. If any is missing, EITHER:
+   - Update the persona via `mcp__ta__update` to add the missing entry to `tools:` BEFORE dispatching, OR
+   - Reformulate the spawn prompt to use only allowlisted commands and have orch verify anything else independently after the agent returns.
+
+The `Agent` tool enforces the persona allowlist as a hard gate — commands outside it bubble to the dev for per-call approval, breaking the [[dispatch-without-consent-on-routine]] pattern.
+
+Most common gap (observed 2026-05-21): personas allow `Bash(mage testFunc *)` + `Bash(mage testPkg *)` + `Bash(mage check)` but NOT `Bash(mage checkPkg *)`. For coverage-gate verification, either add `Bash(mage checkPkg *)` to the persona OR ask the agent to run `mage testPkg` and verify coverage orch-side via `mage checkPkg`. Both `ta-go-qa-proof` and `ta-go-qa-falsification` were patched 2026-05-21 to include `Bash(mage checkPkg *)`.
+
+Codex-exec dispatches (`bin/agent-dispatch.sh`) DON'T enforce the persona allowlist at exec time — codex's `--sandbox workspace-write` is broader. So the gap surfaces only on Agent-tool roles (claude-native: builder, qa-proof, closeout), NOT on bash-dispatched roles (codex-exec: planning, qa-falsification). Don't assume "it worked on falsification, it'll work on proof".
+
+See memory [[verify-persona-allowlist]].
+
 ### Tool-call audit after every dispatch (MANDATORY)
 
 After every dispatch (Agent tool OR .sh), open the output and verify the agent's claims against the actual tool-call stream:
