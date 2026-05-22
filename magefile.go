@@ -389,8 +389,14 @@ func readModulePath(goModPath string) (string, error) {
 // UiDev runs `wails dev` inside ui/. Hot-reload Wails+Astro loop: launches the
 // Astro dev server on http://localhost:4348 (per ui/frontend/astro.config.mjs +
 // ui/wails.json frontend:dev:serverUrl), builds the Go host with the `wails`
-// build tag, opens a native WebView window with live-reload wired to both
-// sides. Invoke as `mage uiDev` from the project root.
+// build tag, runs the Wails AssetServer on http://localhost:34115 with
+// window.go.main.App.* IPC bindings injected against the live Go backend,
+// opens a native WebView window pointing at 34115 with live-reload wired to
+// both sides. Invoke as `mage uiDev` from the project root.
+//
+// Playwright / FE QA target: http://localhost:34115 (NOT 4348 — the bare
+// Astro standalone has no window.go bindings and silently produces empty-
+// state false-PASSES). See docs/wails-e2e-playwright-best-practices-2026-05-22.md.
 //
 // Requires the wails v2 CLI on $PATH and pnpm. Run `go mod tidy` +
 // `cd ui/frontend && pnpm install` before first invocation.
