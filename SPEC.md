@@ -280,6 +280,8 @@ The rebuild `StoragePort` is a 9-method hexagonal boundary between Hylla's servi
 
 **LLM-call-ledger deferral:** LLM-call-ledger persistence (current-tree `LLMCallLedgerWriter`) is deferred to a separate future `LLMLedgerPort`; it is NOT part of `StoragePort` scope.
 
+**Planned future method — `ReadArtifact` (drop_016):** `ReadArtifact(ctx context.Context, ref core.ArtifactRef) (ArtifactMeta, error)` is planned as the 10th `StoragePort` method. Returns `ArtifactMeta` on hit; returns `ErrArtifactNotFound` on miss (never `(ArtifactMeta{}, nil)` per fail-loud invariant). Deferred from drop_013 service-layer skeleton via YAGNI per dev decision 2026-05-21 — full scope (interface evolution + `FakeStorage` impl + DGraph adapter impl + `testcontainers-go` integration tests + `internal/service/artifact/` wiring + this SPEC §2.10 amendment to 10-method surface) tracked in `drop_016.drop.root`. Reactivation trigger: when a real consumer needs artifact-read (likely after the FE-real-wiring milestone at DROP_21 per POLYGLOT XII.2:786 / SPEC §11.10:1908). Until drop_016 ships, artifact metadata can be inferred from `QueryNodes` results scoped to an artifact, but no direct read path exists.
+
 Cross-reference: §1.1.5 (hexagonal), §1.1.16 (scope-gate write-op), §1.1.17 (d) (concurrent batch writes), §3.1.1 (ArtifactRef), §3.1.2 (version_start/version_end), §3.1.13 (forward-only ingest), §4.1 (edge contract), §4.7 (storage shape). Note: StoragePort SPEC text pre-committed in DROP_7; first implementation lands in DROP_11 (DGraph adapter) per POLYGLOT XII.2.
 
 ### 2.11 Rebuild Algorithm Registry specification
