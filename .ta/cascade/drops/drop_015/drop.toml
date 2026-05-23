@@ -1,5 +1,22 @@
 [root]
 blockers = []
+comments = [{author = "orch", body = """
+drop_015 R1 plan-QA re-established in Phase C (proof + falsification dual-dispatch). Both verdicts: FAIL. Aggregate R2 absorption directives for next planner round:
+
+CE-A (testDir mismatch / Playwright discovery lane): committed playwright.config.ts has testDir:'./tests' but all 7 droplets plan colocated *.pw.spec.ts under ui/frontend/src/components/. R2 must pick one lane: move colocated specs into ui/frontend/tests/components/ (testDir:'./tests' covers recursively) OR widen testDir to ['./tests', './src/components'] via a planner-authorized config droplet. Cannot leave as 'orchestrator gap'.
+
+CE-B (15_6 stil duplication): @hylla/stil ALREADY ships Topbar.astro (data-toggle-focus, data-aside-launch='ai', data-aside-toggle) + MobileCommandFab.astro (data-aside-toggle, data-mobile-command-fab). 15_6 plans duplicate Solid-side primitives without identifying a consumer that needs them. R2 must EITHER delete 15_6 (consume stil primitives in drop_018 routes instead) OR document the specific Solid-side consumer that requires the variant.
+
+CE-C (15_2 atomicity overrun): plans 3 files (SearchInput + SearchResultRow + spec) against cascade's 1-2 small block rule. R2 must split into 15_2a (SearchInput + spec) + 15_2b (SearchResultRow + spec) OR rewrite atomicity framing with explicit cascade-methodology citation.
+
+CE-D (15_7 escape hatch): 15_7 says 'create a manifest file and mark test-runner wiring as orchestrator gap' — implicitly nullifying 15_1–15_6 AC4 'Playwright covers …'. R2 must either drop 15_7's escape (and confirm 15_1–5_6 AC4 enforceable under the chosen testDir lane) OR rewrite 15_1–5_6 AC4 to read 'Playwright manifest-coverage' explicitly.
+
+CE-E (Vitest component layer missing per falsif): plan lacks Vitest + vi.stubGlobal('go', ...) for component-shape verification. E2E (Playwright) is wrong layer for unit component verification — YAGNI inversion per fe-qa-falsification persona's standing attack pattern. R2 should add a Vitest setup droplet OR explicitly accept e2e-only coverage with a documented carve-out.
+
+CE-F (verification text staleness): every droplet's QA gate language references 34115 + bare pnpm test:e2e from repo root. Methodology landed 34917 (Hylla port pin) + cwd='../..' in playwright.config + cd ui/frontend && pnpm test:e2e per docs/wails-e2e-playwright-best-practices-2026-05-22.md §0 (added in commit 02157f5). R2 must refresh all 7 droplets' verification text. Also strict WCAG tag gate is now wcag2a+wcag2aa+wcag21a+wcag21aa per droplet_17_3 R2 — drop_015 Playwright/axe plans must inherit that.
+
+Next step: dispatch ta-fe-planning for R2 absorption of CE-A through CE-F. R2 planner output replaces / re-emits the 7 droplets accordingly. Phase D scope.
+""", id = "plan-qa-r1-results-2026-05-23", timestamp = "2026-05-23T05:55:00Z"}]
 created_at = "2026-05-21T22:35:00Z"
 description = """
 FE milestone 2-A: pure Solid component work for wails desktop (later adapted as astro-solid web per SPEC §9.3 + §8.3:1674). **NO Go binding changes; NO `ui/main.go` edits; NO service-layer dependency.** Mock-data driven per POLYGLOT XVI.3:1133.
@@ -43,7 +60,6 @@ state = "todo"
 structural_type = "drop"
 title = "drop_015: FE-milestone-2-A pure Solid components (no Go bindings)"
 updated_at = "2026-05-21T22:35:00Z"
-
 [droplet_15_1_artifact_row]
 acceptance_criteria = """
 A1: `ArtifactRow.tsx` is a pure Solid component under `ui/frontend/src/components/`.

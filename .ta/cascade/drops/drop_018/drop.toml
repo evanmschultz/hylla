@@ -83,10 +83,12 @@ A2: `/artifacts` uses CSS-first responsive structure so route content remains re
 A3: `/search` adapts with CSS only; no new viewport-dependent client state or hydration directive is introduced.
 A4: Route-local layout changes prefer Grid/Flex plus `@container`; any `:has()` use is limited to state styling with fallback for critical focus/error visibility.
 A5: Semantic structure and keyboard flow remain intact across all three target widths.
-A6: The verification contract explicitly requires live-backend Playwright at `http://localhost:34115` and records the missing FE Mage wrapper as an external gap.
+A6: The verification contract explicitly requires live-backend Playwright at `http://localhost:34917` (Hylla-pinned Wails AssetServer port via `wails dev -devserver localhost:34917` in magefile.go UiDev) and records the missing FE Mage wrapper as an external gap.
 A7: Atomicity holds: 2 files and 2 small edit blocks total.
 """
 blockers = ["drop_017.drop.root", "drop_018.drop.droplet_18_1_shell"]
+comments = [{author = "orch", body = "Phase C build complete. ta-fe-builder (sonnet) added 2 @media blocks to each of ui/frontend/src/pages/artifacts.astro + search.astro, mirroring shell breakpoints (880px tablet narrowing, 640px mobile compaction). CSS-first, zero JS, no new hydration directives. Semantic structure unchanged — only typography + padding scaling. pnpm test:e2e 7/7 PASS in 1.8s post-edit. Files-disjoint + atomic per A7.", id = "phase-c-build-2026-05-23", timestamp = "2026-05-23T05:55:00Z"}]
+completed_at = "2026-05-23T05:55:00Z"
 created_at = "2026-05-22T01:30:00Z"
 description = """
 Implement responsive route-local layout updates in `ui/frontend/src/pages/artifacts.astro` and `ui/frontend/src/pages/search.astro` only. This is the first route pair after the shell per the root priority. Keep the work CSS-first: use Grid/Flex plus `@container` inside the route surfaces, and keep any breakpoint media queries scoped to route-level macro rearrangement only if container queries cannot express the change. Do not add viewport JS, resize listeners, or new hydration directives.
@@ -100,15 +102,15 @@ QA gate contract: after `drop_017` closes, QA runs the honest Playwright matrix 
 Atomicity verification: two page files, one small route block per file.
 """
 labels = ["fe", "responsive", "artifacts", "search", "wails", "playwright-required", "drop-18"]
+outcome = "success"
 packages = ["ui/frontend"]
 parent_id = "drop_018.drop.root"
 paths = ["ui/frontend/src/pages/artifacts.astro", "ui/frontend/src/pages/search.astro"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Artifacts and Search routes adapt without new hydration"
 updated_at = "2026-05-22T01:30:00Z"
-
 [droplet_18_3_graphs_ingestion]
 acceptance_criteria = """
 A1: Only `ui/frontend/src/pages/graphs.astro` and `ui/frontend/src/pages/ingestion.astro` change.

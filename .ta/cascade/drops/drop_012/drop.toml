@@ -96,6 +96,8 @@ updated_at = "2026-05-22T18:30:00Z"
 
 [droplet_12_1]
 blockers = ["drop_012.drop.planner_recommendations"]
+comments = [{author = "orch", body = "Phase C build complete. ta-go-builder (sonnet) created internal/ports/doc.go + doc_test.go: DocReferenceKind (6 constants for relative-path/fragment-anchor/symbol-mention/fenced-code/selector/import-url evidence axes), DocReferenceCandidate.Validate(), DocParseResult.Validate() (calls node.Core.Validate per node + candidate validate per candidate). Zero mutations to ParsedFile or ParserPort. Pure unit tests via direct struct construction, no mocks. 100% pkg coverage on internal/ports (held at 100%).", id = "phase-c-build-2026-05-23", timestamp = "2026-05-23T05:55:00Z"}]
+completed_at = "2026-05-23T05:55:00Z"
 created_at = "2026-05-22T18:30:00Z"
 description = """
 Evidence-first build task for a shared doc-adapter result contract.
@@ -121,15 +123,15 @@ Acceptance criteria:
 """
 irreducible = true
 labels = ["drop-12", "doc-adapter", "ports-contract"]
+outcome = "success"
 packages = ["github.com/evanmschultz/hylla/internal/ports"]
 parent_id = "drop_012.drop.segment_impl_doc_adapters"
 paths = ["internal/ports/doc.go", "internal/ports/doc_test.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "DROP_12.1 shared doc parse result contract in internal/ports"
 updated_at = "2026-05-22T18:30:00Z"
-
 [droplet_12_2]
 blockers = ["drop_012.drop.droplet_12_1"]
 created_at = "2026-05-22T18:30:00Z"

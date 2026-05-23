@@ -67,7 +67,144 @@ drop_number = 16.0
 packages = ["github.com/evanmschultz/hylla/internal/ports", "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph", "github.com/evanmschultz/hylla/internal/service/artifact"]
 paths = ["internal/ports/storage.go", "internal/ports/storage_fake.go", "internal/adapters/storage/dgraph/", "internal/service/artifact/", "SPEC.md"]
 role = "planner"
-state = "todo"
+started_at = "2026-05-23T06:16:00Z"
+state = "in_progress"
 structural_type = "drop"
 title = "drop_016: artifact-read service + StoragePort.ReadArtifact (full)"
-updated_at = "2026-05-21T23:15:00Z"
+transition_notes = "Planner emitted 5 atomic builder droplets for drop_016: ports/fake/test ripple, DGraph adapter read path plus interface assertion refresh, artifact service skeleton, live integration coverage, and SPEC §2.10 amendment. Interface-assertion update is intentionally folded into the DGraph implementation droplet because the existing compile-time lock currently encodes the 9-method StoragePort surface."
+updated_at = "2026-05-23T06:16:00Z"
+[droplet_16_1]
+acceptance_criteria = """
+A1: `internal/ports/storage.go` declares `ReadArtifact(ctx context.Context, ref core.ArtifactRef) (ArtifactMeta, error)` on `StoragePort` and updates the godoc to a 10-method surface.
+A2: `internal/ports/storage_fake.go` implements `ReadArtifact` with the same concurrency-safe call-recording and configured-result/configured-error behavior already proven by `FakeStorage.ReadNode`.
+A3: `internal/ports/storage_test.go` adds table-driven coverage for FakeStorage ReadArtifact success, miss-sentinel, arbitrary error, and call-recording behavior.
+A4: The miss path returns `ErrArtifactNotFound` so `errors.Is(err, ErrArtifactNotFound)` succeeds; the fake never returns `(ArtifactMeta{}, nil)` for a configured miss.
+A5: No new helper abstraction is introduced beyond the minimal fake-side parity surface required by the interface evolution.
+"""
+blockers = []
+created_at = "2026-05-23T06:15:00Z"
+description = """
+Extend the ports surface first so downstream builder droplets can compile against a real `StoragePort.ReadArtifact` contract. Evidence: Hylla proves `internal/ports/StoragePort` still documents an exact 9-method surface in `internal/ports/storage.go`, `internal/ports/FakeStorage.ReadNode` already records calls under `mu` and returns either a configured result or configured error, and `internal/ports/TestFakeStorage_ReadNode` already pins the expected sentinel-error behavior. `gopls` confirms the active package path is `github.com/evanmschultz/hylla/internal/ports`.
+
+Required work: add `ReadArtifact(ctx context.Context, ref core.ArtifactRef) (ArtifactMeta, error)` to `StoragePort`; update the interface godoc from 9 methods to 10; add the matching FakeStorage read-side knobs and call-recording surface following the existing `ReadNode` precedent; and extend `storage_test.go` with table-driven coverage for success, `ErrArtifactNotFound`, arbitrary error propagation, and call recording. Any new symbols introduced for the fake call log or knobs are new, not yet in tree, and must follow the existing FakeStorage naming pattern rather than inventing a different abstraction.
+
+Atomicity verification: this droplet stays inside one package and one tightly-coupled interface ripple. It is 1-2 small blocks: one interface/fake edit cluster plus one focused test update cluster.
+"""
+labels = ["storageport", "ports", "fake-storage", "drop-16"]
+packages = ["github.com/evanmschultz/hylla/internal/ports"]
+parent_id = "drop_016.drop.root"
+paths = ["internal/ports/storage.go", "internal/ports/storage_fake.go", "internal/ports/storage_test.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "StoragePort ReadArtifact + FakeStorage parity + ports tests"
+updated_at = "2026-05-23T06:15:00Z"
+
+[droplet_16_2]
+acceptance_criteria = """
+A1: `internal/adapters/storage/dgraph/artifact.go` declares `ReadArtifact` on `*Adapter` with return type `(ports.ArtifactMeta, error)`.
+A2: The first executable line of `ReadArtifact` is the `checkOpen()` guard, matching the existing read-side ordering contract.
+A3: `ReadArtifact` performs a server-side lookup scoped by `ref.ArtifactID` and `ref.Branch` and restricted to artifact rows; no client-side post-filter is relied on to enforce scope.
+A4: On miss, `ReadArtifact` returns `ports.ErrArtifactNotFound` so `errors.Is(err, ports.ErrArtifactNotFound)` succeeds.
+A5: `internal/adapters/storage/dgraph/artifact_test.go` covers closed-guard ordering, nil-client protection, miss sentinel behavior, and the artifact-scope query shape without requiring Docker.
+A6: `internal/adapters/storage/dgraph/interface_assertion.go` continues to declare `var _ ports.StoragePort = (*Adapter)(nil)` and now compiles against the 10-method interface surface.
+"""
+blockers = ["drop_016.drop.droplet_16_1"]
+created_at = "2026-05-23T06:15:00Z"
+description = """
+Implement the concrete DGraph read path after the port exists. Evidence: Hylla proves `internal/adapters/storage/dgraph/Adapter.ReadNode` already uses `checkOpen()` first and a server-side DQL filter over artifact scope, `Adapter.QueryNodes` already hard-pins server-side `(artifact_id, branch)` filtering, and `drop_011.drop.droplet_11_6` plus `gopls` prove `internal/adapters/storage/dgraph/interface_assertion.go` currently locks a 9-method `ports.StoragePort`, so that one-line assertion must be refreshed when the interface grows to 10 methods. Context7 `/dgraph-io/dgraph` confirms the package’s Go-client/query pattern: read-only/query transactions, DQL variables, and `grpc.NewClient` + `dgo/v250` usage remain the canonical form.
+
+Required work: add `func (a *Adapter) ReadArtifact(ctx context.Context, ref core.ArtifactRef) (ports.ArtifactMeta, error)` (new, not yet in tree) in a dedicated read-side file; use the same first-line `checkOpen()` guard discipline as the existing read methods; issue a server-side DQL lookup scoped by `artifact_id` and `branch` and restricted to artifact rows only; map the returned row into `ports.ArtifactMeta`; return `ports.ErrArtifactNotFound` on miss; add focused non-Docker unit tests for closed-adapter guard ordering, nil-client guard, miss sentinel, and query-shape/scope behavior; and update the existing compile-time `var _ ports.StoragePort = (*Adapter)(nil)` assertion so the package locks the 10-method surface instead of silently drifting.
+
+Atomicity verification: this is one new production read file, one focused unit test file, and a one-line assertion refresh in an existing file. That remains 1-2 small blocks for the builder.
+"""
+labels = ["dgraph", "read", "artifact", "drop-16"]
+packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
+parent_id = "drop_016.drop.root"
+paths = ["internal/adapters/storage/dgraph/artifact.go", "internal/adapters/storage/dgraph/artifact_test.go", "internal/adapters/storage/dgraph/interface_assertion.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "DGraph ReadArtifact adapter + compile-time interface lock update"
+updated_at = "2026-05-23T06:15:00Z"
+
+[droplet_16_3]
+acceptance_criteria = """
+A1: `internal/service/artifact/artifact.go` declares a small `Artifact` interface and a `New(storage ports.StoragePort) Artifact` constructor.
+A2: The service exposes exactly one method, `Get`, and that method delegates directly to `storage.ReadArtifact` without adding caching, translation, or business logic.
+A3: `internal/service/artifact/artifact_test.go` uses `ports.FakeStorage` only; it does not import the DGraph adapter.
+A4: Unit tests cover success, `ports.ErrArtifactNotFound`, arbitrary error propagation, and verification that the underlying fake recorded the expected `ArtifactRef`.
+A5: The package remains a thin service facade consistent with the existing `internal/service/search` and `internal/service/node` patterns.
+"""
+blockers = ["drop_016.drop.droplet_16_1"]
+created_at = "2026-05-23T06:15:00Z"
+description = """
+Create the deferred service-layer package once the port supports artifact reads. Evidence: Hylla package summaries show `internal/service/search` and `internal/service/node` are both intentionally thin pass-through facades over `ports.StoragePort`, and `drop_013.drop.root` explicitly says the artifact-service skeleton was deferred until a real `StoragePort.ReadArtifact` existed. `gopls` confirms the current service packages live under `github.com/evanmschultz/hylla/internal/service/...` and follow the `New(...)` constructor + one-method interface pattern.
+
+Required work: create `internal/service/artifact/` with `Artifact` (new, not yet in tree), `New(storage ports.StoragePort) Artifact` (new, not yet in tree), and `Get(ctx, ref) (ports.ArtifactMeta, error)` (new, not yet in tree) as a strict pass-through to `storage.ReadArtifact`; mirror the existing service-layer style instead of inventing extra helpers or business logic; and add unit tests using `ports.FakeStorage` to prove successful delegation, miss-sentinel propagation, arbitrary error propagation, and call recording. If the existing `search`/`node` constructors enforce a nil-storage fail-fast behavior, mirror that same constructor contract here rather than creating a package-specific exception.
+
+Atomicity verification: this is one new service package with one constructor, one method, and one focused test file. It is 1-2 small blocks.
+"""
+labels = ["service-layer", "artifact-service", "drop-16"]
+packages = ["github.com/evanmschultz/hylla/internal/service/artifact"]
+parent_id = "drop_016.drop.root"
+paths = ["internal/service/artifact/artifact.go", "internal/service/artifact/artifact_test.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "artifact service package skeleton with thin Get pass-through"
+updated_at = "2026-05-23T06:15:00Z"
+
+[droplet_16_4]
+acceptance_criteria = """
+A1: `internal/adapters/storage/dgraph/artifact_read_integration_test.go` starts with `//go:build integration` and reuses the existing pinned DGraph fixture strategy from the package’s current integration suite.
+A2: Live coverage proves `UpsertArtifact` followed by `ReadArtifact` returns the stored `ports.ArtifactMeta` fields.
+A3: A miss returns `ports.ErrArtifactNotFound` so `errors.Is(err, ports.ErrArtifactNotFound)` succeeds.
+A4: Scope isolation is proven with at least two distinct `core.ArtifactRef` values; reading artifact B after writing only artifact A must miss.
+A5: Concurrent `ReadArtifact` calls are exercised in a race-sensitive way appropriate for `-race` execution.
+A6: One live smoke path calls the new artifact service facade over the real DGraph adapter to prove end-to-end pass-through.
+"""
+blockers = ["drop_016.drop.droplet_16_2", "drop_016.drop.droplet_16_3"]
+created_at = "2026-05-23T06:15:00Z"
+description = """
+Add the mandatory live coverage after both the adapter and service exist. Evidence: `drop_011.drop.droplet_11_6` already proves this repo has a pinned DGraph testcontainers fixture and `//go:build integration` coverage in `internal/adapters/storage/dgraph/integration_test.go`; `drop_013.drop.root` explicitly deferred artifact-service integration to `drop_016`; and Context7 `/testcontainers/testcontainers-go` confirms the current container-testing pattern of `testcontainers.Run(...)`, wait strategies, and cleanup helpers is still canonical for Go integration tests.
+
+Required work: add `internal/adapters/storage/dgraph/artifact_read_integration_test.go` (new, not yet in tree) under `//go:build integration`, reusing the existing DGraph fixture/image/wait strategy rather than inventing a second lifecycle abstraction. Cover four adapter-level cases: `UpsertArtifact` + `ReadArtifact` round-trip, miss returns `ports.ErrArtifactNotFound`, scope isolation across at least two `core.ArtifactRef` values, and concurrent `ReadArtifact` calls under race-sensitive fan-out. Also include one end-to-end smoke path that wires the real adapter through `artifact.New(storage).Get` (constructor and method are new, not yet in tree) so the service layer is proven against live storage without adding a separate service-package integration harness.
+
+Atomicity verification: this droplet is one focused integration file that reuses the existing fixture and adds only artifact-read scenarios plus one service smoke path. That is 1-2 small blocks.
+"""
+labels = ["integration", "testcontainers", "artifact-read", "drop-16"]
+packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
+parent_id = "drop_016.drop.root"
+paths = ["internal/adapters/storage/dgraph/artifact_read_integration_test.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "ReadArtifact integration coverage with testcontainers and service smoke"
+updated_at = "2026-05-23T06:15:00Z"
+
+[droplet_16_5]
+acceptance_criteria = """
+A1: `SPEC.md` §2.10 names a 10-method `StoragePort` surface and explicitly lists `ReadArtifact`.
+A2: The spec’s fail-loud text states that artifact-read miss returns `ErrArtifactNotFound` rather than a nil error with zero-value metadata.
+A3: The amendment includes a short worked example or narrative round-trip covering `UpsertArtifact` then `ReadArtifact`.
+A4: No unrelated spec sections are rewritten; the change stays scoped to the StoragePort/artifact-read contract.
+"""
+blockers = ["drop_016.drop.droplet_16_1"]
+created_at = "2026-05-23T06:15:00Z"
+description = """
+Amend the normative spec after the interface shape is planned and pinned. Evidence: Hylla proves `StoragePort` is still documented as a 9-method surface today, the root drop requires a §2.10 amendment to 10 methods, and the root description cites prior interface-shape amendment precedent from the earlier `internal/batch` evolution. This droplet is markdown-only and should not introduce any new implementation work beyond describing the new contract.
+
+Required work: update `SPEC.md` §2.10 so the StoragePort surface becomes 10 methods and explicitly includes `ReadArtifact`; update the fail-loud invariants to say artifact-read miss returns `ErrArtifactNotFound`; and add a concise worked example showing `UpsertArtifact` followed by `ReadArtifact` round-trip behavior. Keep the amendment aligned with the existing storage-port prose style and with the repository’s prior interface-amendment wording discipline.
+
+Atomicity verification: this is a single markdown section amendment in one file. It is 1 small block.
+"""
+labels = ["spec", "docs", "storageport", "drop-16"]
+packages = []
+parent_id = "drop_016.drop.root"
+paths = ["SPEC.md"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "SPEC §2.10 artifact-read amendment"
+updated_at = "2026-05-23T06:15:00Z"
